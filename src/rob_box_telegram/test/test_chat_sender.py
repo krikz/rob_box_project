@@ -53,7 +53,9 @@ class Bot:
         self.calls.append(("delete", kw["chat_id"], kw["message_id"]))
 
 
-def make(bot=None, rich=False, last_incoming=None):
+def make(bot=None, rich=False, last_incoming=None, draft=True):
+    """``draft=True`` - индикатор личного чата черновиком (так написаны тесты черновика); в бою он выключен по
+    умолчанию (``DRAFT_ENV``), это проверяют тесты с ``draft=None`` и ``draft=False``."""
     clock = Clock()
 
     async def sleep(seconds):
@@ -61,7 +63,10 @@ def make(bot=None, rich=False, last_incoming=None):
         await asyncio.sleep(0)
 
     extra = {} if last_incoming is None else {"last_incoming": last_incoming}
-    return cs.ChatSender(bot or Bot(), clock=clock, sleep=sleep, log=logging.getLogger("t"), rich=rich, **extra), clock
+    return (
+        cs.ChatSender(bot or Bot(), clock=clock, sleep=sleep, log=logging.getLogger("t"), rich=rich, draft=draft, **extra),
+        clock,
+    )
 
 
 class Spy(Bot):
@@ -160,6 +165,36 @@ class ChatSenderTest(unittest.IsolatedAsyncioTestCase):
         await sender.deliver(PRIVATE, "Раз")
         await sender.deliver(PRIVATE, "Два")
         assert [c[0] for c in sender.bot.calls] == ["api", "send", "send"] and sender._rich_ok is False
+
+    async def test_refusal_about_one_chat_does_not_switch_rich_off_for_the_others(self):
+        # Приёмка #4243 на роботе 07.12: ответ в несуществующий чат выключил rich всем до перезапуска бота.
+        class BadRequest(Exception):  # имена как у telegram.error
+            pass
+
+        class Forbidden(Exception):
+            pass
+
+        refusals = {1: BadRequest("Chat not found"), 2: Forbidden("Forbidden: bot was blocked by the user")}
+
+        class Picky(Bot):
+            async def do_api_request(self, endpoint, api_kwargs=None):
+                if api_kwargs["chat_id"] in refusals:
+                    raise refusals[api_kwargs["chat_id"]]
+                return await super().do_api_request(endpoint, api_kwargs)
+
+            async def send_message(self, **kw):
+                if kw["chat_id"] in refusals:
+                    raise refusals[kw["chat_id"]]
+                return await super().send_message(**kw)
+
+        sender, _ = make(Picky())
+        sender._rich_ok = True
+        for chat_id, error in ((1, BadRequest), (2, Forbidden)):
+            with pytest.raises(error):  # адресату не дошло - отказ виден тому, кто отправлял
+                await sender.deliver(chat_id, "Ответ")
+        assert sender._rich_ok is True
+        await sender.deliver(PRIVATE, "Ответ")
+        assert [c[:2] for c in sender.bot.calls] == [("api", "sendRichMessage")]
 
     async def test_timeout_on_send_is_retried_and_the_reply_is_not_lost(self):
         class TimedOut(Exception):  # имя как у telegram.error.TimedOut
@@ -299,6 +334,28 @@ class StopButtonTest(unittest.IsolatedAsyncioTestCase):
         assert endpoint == "sendMessageDraft" and kwargs["can_stop"] is True
         assert "keep_on_stop" not in kwargs  # остановленному ходу показывать нечего
         await sender.close()
+
+    async def test_private_chat_gets_the_message_with_the_inline_stop_button_by_default(self):
+        # Приёмка 07.12: родную кнопку черновика приложение владельца не рисует. Кнопка должна быть видна везде.
+        with mock.patch.dict(os.environ):
+            os.environ.pop(cs.DRAFT_ENV, None)
+            sender, _ = make(Spy(), draft=None)
+        sender.begin(PRIVATE, REF)
+        sender.set_progress(PRIVATE, "Думаю…")
+        await spin(30)
+        markup = {"inline_keyboard": [[{"text": cs.STOP_LABEL, "callback_data": cs.STOP_CALLBACK}]]}
+        assert sender.bot.api == [], "черновик по умолчанию не шлётся"
+        assert sender.bot.sent and sender.bot.sent[0]["chat_id"] == PRIVATE
+        assert sender.bot.sent[0]["reply_markup"] == markup and sender.bot.sent[0]["disable_notification"] is True
+        assert await sender.stop(PRIVATE) is True
+        assert sender.bot.calls[-1][0] == "delete", "сообщение-индикатор убрано вместе с кнопкой"
+
+    async def test_draft_indicator_is_switched_on_only_by_an_explicit_env_value(self):
+        for value, expected in (("1", True), ("true", True), ("ON", True), ("yes", True), ("", False), ("0", False),
+                                ("off", False), ("да", False)):
+            with mock.patch.dict(os.environ, {cs.DRAFT_ENV: value}):
+                sender, _ = make(draft=None)
+            assert sender._draft is expected, value
 
     async def test_group_progress_message_keeps_an_inline_stop_button_through_edits(self):
         sender, _ = make(Spy())
