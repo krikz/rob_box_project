@@ -1,0 +1,266 @@
+"""#4243: ответ-цитата и кнопка «стоп» чата Telegram — сторона ROS-хоста ``dialog_node``.
+
+Реплика из чата несёт ссылку на сообщение человека; каждый вывод её хода уходит с этой ссылкой, конец хода —
+отдельным выводом ``turn_end``. Просьба «стоп» отменяет идущий и ждущие ходы чата и отвечает фразой кода.
+"""
+
+from __future__ import annotations
+
+import sys
+import types
+
+import pytest
+
+from rob_box_core.msg_stub import install_dialog_msgs_stub
+
+M = install_dialog_msgs_stub()
+try:  # настоящий rosidl-пакет (CI) или заглушка сервиса DialogControl (Windows)
+    import rob_box_dialog_msgs.srv  # noqa: F401
+except ImportError:
+
+    class _Request:
+        ACTION_HOLD, ACTION_RESUME, ACTION_RESET = 0, 1, 2
+
+        def __init__(self, action=0, set_by="", ttl_s=0.0):
+            self.action, self.set_by, self.ttl_s = action, set_by, ttl_s
+
+    _srv = types.ModuleType("rob_box_dialog_msgs.srv")
+    _srv.DialogControl = type("DialogControl", (), {"Request": _Request, "Response": lambda: types.SimpleNamespace()})
+    sys.modules["rob_box_dialog_msgs.srv"] = _srv
+    sys.modules["rob_box_dialog_msgs"].srv = _srv
+
+import asyncio  # noqa: E402
+import concurrent.futures  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+
+from rob_box_dialog.command import parse  # noqa: E402
+from rob_box_dialog_host.command_bridge import CommandResponse, for_turn  # noqa: E402
+from rob_box_llm.provider import ToolResult  # noqa: E402
+from rob_box_voice import dialog_node as dn  # noqa: E402
+from rob_box_voice.core import chat_reply  # noqa: E402
+
+TIME = type(M.TurnEvent().stamp)
+REF = "tg:42:700"
+SAY = {"speech": "Сейчас 12:30."}
+LOOK = {"actions": [{"tool": "get_current_time", "args": {}}]}
+
+
+def _reply(args):
+    """Ответ цепочки в режиме команд: команда хода из аргументов вызова ``command`` модели."""
+    return CommandResponse(command=for_turn(parse(args)))
+
+
+class _LLM:
+    """LLM чата: отвечает по очереди; ``hang`` — первый вызов висит, пока задачу хода не отменят."""
+
+    def __init__(self, responses, hang=False):
+        self.responses, self.calls, self.hang = list(responses), 0, hang
+        self.answered_by = "deepseek"
+        self.started = threading.Event()
+
+    async def complete(self, messages, tools=(), settings=None):
+        self.calls += 1
+        self.started.set()
+        if self.hang:
+            await asyncio.sleep(60)
+        return self.responses.pop(0)
+
+
+class _Tools:
+    """Тулы чата: ``hang`` — исполнение висит (действие уже отдано владельцу), пока ход не отменят."""
+
+    def __init__(self, hang=False):
+        self.calls, self.hang = [], hang
+        self.started = threading.Event()
+
+    async def execute(self, call):
+        self.calls.append(call.name)
+        self.started.set()
+        if self.hang:
+            await asyncio.sleep(60)
+        return ToolResult(tool_call_id=call.id, content="ok", data={"status": "done"})
+
+
+def _make(monkeypatch, llm, tools):
+    monkeypatch.setattr(
+        dn,
+        "build_llm",
+        lambda node, counter, agent="personality": (
+            (llm, "Ты пульт робота.") if agent == "telegram" else (_LLM([]), "Ты робот.")
+        ),
+    )
+    monkeypatch.setattr(dn, "build_tools", lambda node: types.SimpleNamespace(execute=tools.execute))
+    monkeypatch.setattr(dn, "build_chat_tools", lambda node, personality_tools: tools)
+    made = dn.DialogNode()
+    stamp = TIME(sec=1, nanosec=0)
+    made.get_clock = lambda: types.SimpleNamespace(now=lambda: types.SimpleNamespace(to_msg=lambda: stamp))
+    return made
+
+
+def _say(made, text, ref="", chat_id=42):
+    msg = M.Utterance()
+    msg.text, msg.source, msg.chat_id, msg.provider = text, M.Utterance.SOURCE_TELEGRAM, chat_id, "telegram"
+    msg.utterance_id = ref
+    made._on_utterance(msg)
+    return made.last_chat_turn
+
+
+def _stop(made, chat_id=42):
+    dn.on_chat_stop(made, types.SimpleNamespace(data=f"telegram:{chat_id}"))
+
+
+def _outputs(made):
+    pubs = [p for t, p in made._publishers if t == "/dialog/output"]
+    return [c.args[0] for p in pubs for c in p.publish.call_args_list]
+
+
+def _wait(event):
+    assert event.wait(timeout=10), "ход не дошёл до нужного места за 10 с"
+
+
+def _turn_ends(made, count):
+    """Дождаться ``count`` выводов «конец хода». Отмена приходит в задачу хода из другого потока: Future уже
+    отменён, а блок ``finally`` хода ещё только выполняется в цикле ноды."""
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        ends = [o for o in _outputs(made) if o.kind == chat_reply.TURN_END_KIND]
+        if len(ends) >= count:
+            return ends
+        time.sleep(0.01)
+    raise AssertionError(f"за 5 с выводов «конец хода» меньше {count}: {[o.kind for o in _outputs(made)]}")
+
+
+# --- ссылка на сообщение и конец хода ------------------------------------------------------------------------
+
+
+def test_every_output_of_a_turn_carries_the_message_ref_and_the_turn_ends_with_a_marker(monkeypatch):
+    made = _make(monkeypatch, _LLM([_reply(SAY)]), _Tools())
+    try:
+        _say(made, "который час", REF).result(timeout=10)
+        outputs = _outputs(made)
+        replies = [o for o in outputs if not o.kind]
+        assert [(o.text, o.speech_id) for o in replies] == [("Сейчас 12:30.", REF)]
+        assert all(o.speech_id == REF for o in outputs if o.kind == "progress")
+        last = outputs[-1]
+        assert (last.kind, last.text, last.speech_id, last.channel_ref) == (
+            chat_reply.TURN_END_KIND,
+            "",
+            REF,
+            "telegram:42",
+        )
+        assert [o.kind for o in outputs].count(chat_reply.TURN_END_KIND) == 1
+    finally:
+        made.shutdown()
+
+
+def test_turn_without_a_message_ref_keeps_plain_ids_and_still_ends_with_a_marker(monkeypatch):
+    # Реплика от кнопки меню или старого бота: ссылки нет. Вывод идёт с прежним id, конец хода — с пустым.
+    made = _make(monkeypatch, _LLM([_reply(SAY)]), _Tools())
+    try:
+        _say(made, "который час").result(timeout=10)
+        outputs = _outputs(made)
+        reply = next(o for o in outputs if not o.kind)
+        assert reply.speech_id and not chat_reply.is_ref(reply.speech_id)
+        assert (outputs[-1].kind, outputs[-1].speech_id) == (chat_reply.TURN_END_KIND, "")
+    finally:
+        made.shutdown()
+
+
+def test_coordinator_call_starts_no_turn_and_sends_no_marker(monkeypatch):
+    made = _make(monkeypatch, _LLM([_reply(SAY)]), _Tools())
+    try:
+        made.last_chat_turn = None
+        assert _say(made, "Клод, проверь сборку", REF) is None
+        assert _outputs(made) == []
+    finally:
+        made.shutdown()
+
+
+# --- кнопка «стоп» -------------------------------------------------------------------------------------------
+
+
+def test_stop_cancels_the_running_turn_and_answers_with_a_code_phrase(monkeypatch):
+    llm = _LLM([_reply(SAY)], hang=True)
+    made = _make(monkeypatch, llm, _Tools())
+    try:
+        turn = _say(made, "расскажи длинную сказку", REF)
+        _wait(llm.started)
+        _stop(made)
+        with pytest.raises(concurrent.futures.CancelledError):
+            turn.result(timeout=10)
+        assert [o.speech_id for o in _turn_ends(made, 1)] == [REF]
+        outputs = _outputs(made)
+        stopped = [o for o in outputs if o.kind == chat_reply.STOPPED_KIND]
+        assert [(o.text, o.speech_id, o.channel_ref) for o in stopped] == [
+            (chat_reply.STOPPED_TEXT, REF, "telegram:42")
+        ]
+        assert [o.text for o in outputs if not o.kind] == [], "ответа отменённого хода в чате нет"
+        assert llm.calls == 1
+    finally:
+        made.shutdown()
+
+
+def test_stop_after_an_action_was_handed_to_its_owner_says_so(monkeypatch):
+    # Действие уже у владельца: отменить его нельзя. «Остановил» без оговорки было бы неправдой.
+    tools = _Tools(hang=True)
+    made = _make(monkeypatch, _LLM([_reply(LOOK)]), tools)
+    try:
+        turn = _say(made, "который час", REF)
+        _wait(tools.started)
+        _stop(made)
+        with pytest.raises(concurrent.futures.CancelledError):
+            turn.result(timeout=10)
+        stopped = [o.text for o in _outputs(made) if o.kind == chat_reply.STOPPED_KIND]
+        assert stopped == [chat_reply.STOPPED_AFTER_ACTION_TEXT]
+        _turn_ends(made, 1)
+        assert REF not in made._chat_send.acted, "отметка хода убрана вместе с ходом"
+    finally:
+        made.shutdown()
+
+
+def test_stop_cancels_queued_turns_too_and_answers_once(monkeypatch):
+    llm = _LLM([_reply(SAY), _reply(SAY)], hang=True)
+    made = _make(monkeypatch, llm, _Tools())
+    try:
+        first = _say(made, "первый вопрос", REF)
+        _wait(llm.started)
+        second = _say(made, "второй вопрос", "tg:42:701")  # ждёт конца первого хода этого чата
+        _stop(made)
+        for turn in (first, second):
+            with pytest.raises(concurrent.futures.CancelledError):
+                turn.result(timeout=10)
+        assert sorted(o.speech_id for o in _turn_ends(made, 2)) == [REF, "tg:42:701"]
+        outputs = _outputs(made)
+        assert [o.text for o in outputs if o.kind == chat_reply.STOPPED_KIND] == [chat_reply.STOPPED_TEXT]
+        assert llm.calls == 1, "второй ход до LLM не дошёл"
+    finally:
+        made.shutdown()
+
+
+def test_stop_with_nothing_running_is_silent(monkeypatch):
+    made = _make(monkeypatch, _LLM([_reply(SAY)]), _Tools())
+    try:
+        _say(made, "который час", REF).result(timeout=10)
+        before = len(_outputs(made))
+        _stop(made)
+        _stop(made, chat_id=777)
+        dn.on_chat_stop(made, types.SimpleNamespace(data="мусор"))
+        assert len(_outputs(made)) == before, "ответ уже ушёл: останавливать нечего, говорить тоже"
+    finally:
+        made.shutdown()
+
+
+def test_stop_of_one_chat_does_not_touch_another(monkeypatch):
+    llm = _LLM([_reply(SAY), _reply(SAY)], hang=True)
+    made = _make(monkeypatch, llm, _Tools())
+    try:
+        mine = _say(made, "мой вопрос", "tg:7:5", chat_id=7)
+        _wait(llm.started)
+        _stop(made, chat_id=42)
+        assert not mine.done()
+        _stop(made, chat_id=7)
+        with pytest.raises(concurrent.futures.CancelledError):
+            mine.result(timeout=10)
+    finally:
+        made.shutdown()

@@ -23,6 +23,11 @@ Executor → respond``, :class:`rob_box_dialog.turn.TurnEngine`); транспо
 эпохе, в чат — фраза кода об исполнении (лицо в тишине Личности не показывается — фраза о причине, #4142). Путь пения
 и реестр голосов у чата те же, что у Личности, музыка в его сессии — музыка робота (#4142).
 
+Ответ-цитата и «стоп» чата (#4243, договор — ``core.chat_reply``): реплика из чата несёт в ``utterance_id`` ссылку
+на сообщение человека, и каждый ``DialogOutput`` её хода уходит с этой ссылкой в ``speech_id``; конец хода —
+``DialogOutput kind=turn_end``. Подписка ``/dialog/chat/stop`` (кнопка «стоп» в чате) отменяет идущий и ждущие ходы
+чата тем же путём, что перебивание отменяет ход Личности, и отвечает фразой кода ``kind=stopped``.
+
 Перебивание (PR-9 #3703, ``rob_box_dialog.interrupt``): ясный стоп — с ``/dialog/interrupt_request`` (ранний
 сегмент STT) или с адресованной реплики — отменяет речь эпохи (граница по слову) и все хода в полёте: отмена задачи
 хода доходит до ``await`` LLM-провайдера, HTTP-запрос закрывает его клиент. Ход стопа (Tier-1) кладёт эпоху + 1.
@@ -59,6 +64,7 @@ from rob_box_core.speaker_wire import speaker_result_to_payload
 from rob_box_core.tools_db import TOOLS_E2E_DB_DEFAULT, tools_db_path
 from rob_box_dialog import face_group
 from rob_box_dialog import knowledge as kn
+from rob_box_dialog import phrases
 from rob_box_dialog.address import (
     BARE_WAKE,
     HELD,
@@ -71,7 +77,7 @@ from rob_box_dialog.address import (
 )
 from rob_box_dialog.backlog import Backlog
 from rob_box_dialog.chats import LOG_MARK as CHAT_LOG_MARK
-from rob_box_dialog.chats import PROGRESS_KIND, ChatPorts, ChatTurns, channel_ref
+from rob_box_dialog.chats import PROGRESS_KIND, ChatPorts, ChatTurns, channel_ref, chat_of
 from rob_box_dialog.e2e_events import open_events
 from rob_box_dialog.execute import transport_timeouts
 from rob_box_dialog.interrupt import TurnsInFlight, on_interrupt
@@ -117,6 +123,7 @@ from rob_box_voice.core.sound_answer import (
 from rob_box_voice.observability import is_metrics_enabled, start_metrics_server
 
 from . import robot_profile
+from .core import chat_reply
 from .core import dialog_v2_parity as parity
 from .core import echo_window, greeting_window, identity_question, plan_host
 from .core.backlog_voice import note_backlog_voice
@@ -478,6 +485,7 @@ def build_chats(
     robot: Any = None,
     sing: Any = None,
     voices: Any = None,
+    send: Any = None,
 ) -> ChatTurns:
     """Телеграм-агент: своя LLM-цепочка, исполнитель — свой под общим планировщиком Личности (те же владельцы),
     ответ — ``DialogOutput``; ``hold`` — держит ли оператор Личность (отказ ``say_aloud``, §9.2.3); ``robot`` — пульт
@@ -486,14 +494,8 @@ def build_chats(
     Suno, «с Suno», «на синтезаторе», «спой голосом X»)."""
     counter = CallCounter()
     llm, system = build_llm(node, counter, kn.TEXT_CHANNEL_AGENT)
-    pub = node.create_publisher(DialogOutput, "/dialog/output", 10)
+    send = send if send is not None else ChatOutput(node)
     log = node.get_logger().info
-
-    def send(ref: str, text: str, speech_id: str, role: str = "", kind: str = "") -> None:
-        msg = DialogOutput()
-        msg.agent, msg.channel_ref, msg.text, msg.speech_id = kn.TEXT_CHANNEL_AGENT, ref, text, speech_id
-        msg.role, msg.kind = role, kind
-        pub.publish(msg)
 
     def progress(ref: str, label: str) -> None:
         send(ref, label, "", kind=PROGRESS_KIND)
@@ -536,6 +538,72 @@ def build_chats(
     return chats
 
 
+class ChatOutput:
+    """Издатель ``/dialog/output`` агента чата: реплики, подписи шагов, снимки, границы хода.
+
+    #4243: у вывода, сделанного внутри хода, в ``speech_id`` уходит ссылка на сообщение человека, начавшее ход
+    (``chat_reply.REPLY_REF``): чат привязывает ответ к вопросу цитатой. Поле для текста в чат раньше несло
+    случайный id, который никто не читал, — речи у этого текста нет. Вывод вне хода идёт с прежним id.
+
+    Заодно здесь видно, успел ли ход что-то начать делать: подпись шага, отличная от «Думаю…», значит, что
+    действие уже отдано владельцу (:attr:`acted`). От этого зависит фраза кнопки «стоп».
+    """
+
+    def __init__(self, node: Any) -> None:
+        self._pub = node.create_publisher(DialogOutput, "/dialog/output", 10)
+        self._thinking = phrases.text("chat.progress.thinking")
+        #: Ссылки ходов, в которых шаг действия уже начат.
+        self.acted: set = set()
+
+    def __call__(self, ref: str, text: str, speech_id: str, role: str = "", kind: str = "") -> None:
+        msg = DialogOutput()
+        msg.agent, msg.channel_ref, msg.text = kn.TEXT_CHANNEL_AGENT, ref, text
+        msg.speech_id = chat_reply.output_id(speech_id)
+        msg.role, msg.kind = role, kind
+        if kind == PROGRESS_KIND and text != self._thinking:
+            self.acted.add(chat_reply.REPLY_REF.get())
+        self._pub.publish(msg)
+
+
+async def chat_turn(node: Any, chat_id: int, decision: Addressed, ref: str) -> Any:
+    """Ход чата со ссылкой на сообщение человека (#4243).
+
+    Ссылка ставится задаче хода: каждый вывод, сделанный внутри хода (и вереницами, которые он запустил), уходит
+    с ней, и чат знает, на что это ответ. Чем бы ход ни кончился — ответом, молчанием, отменой, — в чат уходит
+    «конец хода»: по нему гаснет индикатор.
+    """
+    chat_reply.REPLY_REF.set(ref)
+    try:
+        return await node._chats.run(chat_id, decision)
+    finally:
+        node._chat_send(channel_ref(chat_id), "", ref, kind=chat_reply.TURN_END_KIND)
+        node._chat_send.acted.discard(ref)
+
+
+def on_chat_stop(node: Any, msg: Any) -> None:
+    """Кнопка «стоп» в чате (#4243): отменить идущий и ждущие ходы этого чата.
+
+    Отмена задачи хода — тот же путь, что у перебивания голосом: движок закрывает ход как ``cancelled``. Действие,
+    уже отданное владельцу, отменить нельзя; если ход успел его начать, фраза говорит об этом прямо. Ходов нет
+    (ответ уже ушёл) — молчим: человек и так видит ответ.
+    """
+    chat_id = chat_of(str(getattr(msg, "data", "") or ""))
+    if chat_id is None:
+        return
+    running = node._chat_turns.take(chat_id)
+    if not running:
+        node.get_logger().info(f"{CHAT_LOG_MARK} {channel_ref(chat_id)} стоп: ходов нет, останавливать нечего")
+        return
+    acted = any(ref in node._chat_send.acted for ref, _future in running)
+    for _ref, future in running:
+        future.cancel()
+    said = chat_reply.STOPPED_AFTER_ACTION_TEXT if acted else chat_reply.STOPPED_TEXT
+    node._chat_send(channel_ref(chat_id), said, running[0][0] or uuid.uuid4().hex, kind=chat_reply.STOPPED_KIND)
+    node.get_logger().info(
+        f"{CHAT_LOG_MARK} {channel_ref(chat_id)} стоп: отменено ходов {len(running)}, действие начато: {acted}"
+    )
+
+
 class DialogNode(Node):
     """ROS-хост хода v2: подписки → ``TurnEngine``, порты → топики."""
 
@@ -546,6 +614,8 @@ class DialogNode(Node):
         start_metrics(self)
         self.last_turn: Any = None  # concurrent.futures.Future последнего хода (журнал, тесты)
         self.last_chat_turn: Any = None  # то же для хода телеграм-агента
+        #: Ходы чатов в работе и в очереди (#4243): по ним кнопка «стоп» находит, что отменять.
+        self._chat_turns = chat_reply.ChatTurnBook()
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, name="dialog_v2_loop")
         self._turn_lock = asyncio.Lock()
@@ -587,6 +657,7 @@ class DialogNode(Node):
         voices = functools.partial(tts_voices, self)  # реестр имён Tier-1 «голос <имя>» (#4086) — и для чата (#4142)
         sing = build_sing(self, lambda: self._reporter.all_states())  # путь пения (#4079): один на Личность и чат
         chat_sing = sing.for_log(CHAT_LOG_MARK)  # тот же выбор, строка лога чата не похожа на голосовую (ревью #4153)
+        self._chat_send = ChatOutput(self)
         self._chats = build_chats(
             self,
             self._tool_executor,
@@ -596,6 +667,7 @@ class DialogNode(Node):
             robot=RobotRemote(self),  # пульт робота (#4040): порты Личности ниже
             sing=chat_sing,
             voices=voices,
+            send=self._chat_send,
         )
         self._ports = V2Ports(
             self,
@@ -666,6 +738,8 @@ class DialogNode(Node):
             _LATCHED,
         )
         self.create_subscription(InterruptRequest, "/dialog/interrupt_request", self._on_interrupt, 10)
+        # Кнопка «стоп» чата (#4243).
+        self.create_subscription(String, chat_reply.STOP_TOPIC, functools.partial(on_chat_stop, self), 10)
 
     # -- вход ---------------------------------------------------------------------------------------------------
 
@@ -674,7 +748,7 @@ class DialogNode(Node):
         now = time.time()
         self.get_logger().info(f"🎤 STT: {log_label(msg)}")
         if msg.source == UtteranceMsg.SOURCE_TELEGRAM and msg.chat_id:
-            self._on_chat(int(msg.chat_id), msg.text, now)
+            self._on_chat(int(msg.chat_id), msg.text, now, chat_reply.ref_of_utterance(msg))
             return
         uid = str(getattr(msg, "utterance_id", "") or "")
         heard = heard_from(msg, now=now, person_ref=person_ref_from(self._speakers, uid), faces=self._faces)
@@ -701,12 +775,13 @@ class DialogNode(Node):
         )
         self.last_turn = self._turns.add(asyncio.run_coroutine_threadsafe(turn, self._loop), uid)
 
-    def _on_chat(self, chat_id: int, text: str, now: float) -> None:
-        """Реплика чата — ход телеграм-агента этого чата (не Личности); «Клод …» — никому (координатору)."""
+    def _on_chat(self, chat_id: int, text: str, now: float, ref: str = "") -> None:
+        """Реплика чата — ход телеграм-агента этого чата (не Личности); «Клод …» — никому (координатору).
+        ``ref`` — ссылка на сообщение человека (``Utterance.utterance_id`` реплики из чата, #4243)."""
         decision = self._chats.decide(chat_id, text, now)
         if isinstance(decision, Addressed):
-            turn = in_tool_turn({"heard_text": decision.text}, self._chats.run(chat_id, decision))
-            self.last_chat_turn = asyncio.run_coroutine_threadsafe(turn, self._loop)
+            turn = in_tool_turn({"heard_text": decision.text}, chat_turn(self, chat_id, decision, ref))
+            self.last_chat_turn = self._chat_turns.add(chat_id, ref, asyncio.run_coroutine_threadsafe(turn, self._loop))
 
     async def _turn(
         self, decision: Addressed, greeting: Optional[SceneFrame] = None, greeting_epoch: Optional[int] = None

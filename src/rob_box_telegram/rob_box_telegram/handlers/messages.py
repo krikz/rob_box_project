@@ -19,7 +19,7 @@ from telegram import Update
 from telegram.error import TimedOut, NetworkError
 from telegram.ext import ContextTypes
 
-from ..auth import authorized
+from ..auth import authorized, is_authorized
 from ..inbox import SAVE_ATTACHMENTS_FOR, log_incoming, quote_of, save_attachment, stash_attachment
 from ..radio import get_radio_mode
 from ..voice_processor import transcribe_voice
@@ -41,6 +41,37 @@ async def _react_eyes(update: Update) -> None:
         await update.message.set_reaction("👀")
     except Exception as e:
         logger.debug("set_reaction(👀) not available or failed: %s", e)
+
+
+# ─── Каждое обновление: номер входящего сообщения и «стоп» на черновике (#4243) ─
+
+
+def stopped_chat_id(update) -> int:
+    """Чат, в котором человек нажал «стоп» на черновике ответа, или 0.
+
+    Обновление ``stopped_message_generation`` (Bot API 10.3) библиотека ещё не знает: оно приходит сырым словарём в
+    ``api_kwargs``. В нём чат и номер черновика; черновик у бота один на чат, поэтому хватает чата.
+    """
+    stopped = (getattr(update, "api_kwargs", None) or {}).get("stopped_message_generation")
+    chat_id = (stopped.get("chat") or {}).get("id") if isinstance(stopped, dict) else None
+    return chat_id if isinstance(chat_id, int) and not isinstance(chat_id, bool) else 0
+
+
+async def every_update_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Стоит в группе -1: видит каждое обновление до остальных обработчиков и ничего у них не отнимает.
+
+    * Запоминает номер входящего сообщения чата: по нему отправщик решает, нужна ли ответу цитата (ответ сразу под
+      вопросом понятен и так; цитата нужна, когда человек успел написать что-то ещё).
+    * Ловит нажатие «стоп» на черновике и просит ноду остановить ход. Чужому чату — молча ничего.
+    """
+    node = _node(context)
+    message = getattr(update, "message", None)
+    chat = getattr(update, "effective_chat", None)
+    if message is not None and chat is not None:
+        node.incoming.note(chat.id, message.message_id)
+    chat_id = stopped_chat_id(update)
+    if chat_id and is_authorized(chat_id):
+        node.request_chat_stop(chat_id)
 
 
 # ─── Photos / documents → строка [tg-in] с файлом для координатора ─────────────
@@ -123,6 +154,7 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
     if buf is not None:
         # Already buffering — append text and reset timer
         buf["texts"].append(user_text)
+        buf.setdefault("message_ids", []).append(update.message.message_id)
         # Cancel previous scheduled task
         if buf.get("task") and not buf["task"].done():
             buf["task"].cancel()
@@ -134,6 +166,8 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
     # First message — start buffering
     new_buf = {
         "texts": [user_text],
+        # #4243: номера склеиваемых сообщений; ответ привязывается к первому — с него начинается вопрос.
+        "message_ids": [update.message.message_id],
         "task": None,
     }
     context.user_data["msg_buffer"] = new_buf
@@ -158,7 +192,8 @@ async def _flush_buffer(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> Non
     # gate (chat messages are explicit address) and route the LLM reply
     # back into this chat. The chat_id is also recorded as "active chat"
     # so voice-initiated replies echo here too.
-    node.forward_to_stt(combined_text, chat_id=chat_id)
+    message_ids = buf.get("message_ids") or [None]
+    node.forward_to_stt(combined_text, chat_id=chat_id, message_id=message_ids[0])
 
 
 # ─── Voice messages ──────────────────────────────────────────────────────
@@ -254,7 +289,7 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
         await update.message.reply_text(f"🎤 Распознано: _{text}_", parse_mode="Markdown")
         saved = save_attachment(ogg_bytes, update.message.message_id, "ogg") if chat_id in SAVE_ATTACHMENTS_FOR else ""
         log_incoming(node, chat_id, text, reply_to=quote_of(update.message), file=saved or "")
-        node.forward_to_stt(text, chat_id=chat_id)
+        node.forward_to_stt(text, chat_id=chat_id, message_id=update.message.message_id)
 
 
 async def _reply_radio_result(update: Update, chat_id: int, result) -> None:
