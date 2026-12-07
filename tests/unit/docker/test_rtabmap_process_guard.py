@@ -39,11 +39,11 @@ process_guard = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(process_guard)
 
 BASH = shutil.which("bash")
-SLEEP = shutil.which("sleep")
-linux_only = pytest.mark.skipif(
-    sys.platform != "linux" or BASH is None or SLEEP is None,
-    reason="нужны Linux /proc, bash и sleep",
-)
+linux_only = pytest.mark.skipif(sys.platform != "linux" or BASH is None, reason="нужны Linux /proc и bash")
+
+#: Подставной узел: процесс с заданным именем ``comm``. Имя ставит сам процесс записью в /proc/self/comm —
+#: копия ``sleep`` под чужим именем не годится там, где coreutils собраны одним многоимённым бинарём.
+DUMMY_NODE = "import sys, time; open('/proc/self/comm', 'w').write(sys.argv[1]); time.sleep(300)"
 
 
 # ── Логика сторожа на подставных снимках ─────────────────────────────────────
@@ -142,12 +142,19 @@ def test_check_command_exit_code(monkeypatch: pytest.MonkeyPatch, capsys: pytest
 # ── Настоящие процессы ───────────────────────────────────────────────────────
 
 
-def named_sleeper(directory: Path, name: str) -> subprocess.Popen:
-    """Процесс, у которого ``comm`` равен ``name``: копия ``sleep`` под этим именем."""
-    binary = directory / name
-    if not binary.exists():
-        shutil.copy2(SLEEP, binary)
-    return subprocess.Popen([str(binary), "300"])
+def named_sleeper(name: str) -> subprocess.Popen:
+    """Процесс, у которого ``comm`` равен ``name``."""
+    return subprocess.Popen([sys.executable, "-c", DUMMY_NODE, name])
+
+
+def wait_for_names(names: set, timeout_s: float = 10.0) -> None:
+    """Дождаться, пока все процессы с этими именами видны в /proc."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if names <= process_guard.running_names():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"процессы не появились: {sorted(names - process_guard.running_names())}")
 
 
 def stop(*processes: subprocess.Popen) -> None:
@@ -158,17 +165,18 @@ def stop(*processes: subprocess.Popen) -> None:
 
 
 @linux_only
-def test_guard_exits_when_a_required_process_is_killed(tmp_path: Path) -> None:
+def test_guard_exits_when_a_required_process_is_killed() -> None:
     # Имена свои, не rtabmap: тест не должен зависеть от чужих процессов на хосте.
-    first = named_sleeper(tmp_path, "rbxguard_one")
-    second = named_sleeper(tmp_path, "rbxguard_two")
+    first = named_sleeper("rbxguard_one")
+    second = named_sleeper("rbxguard_two")
     guard = subprocess.Popen(
         [sys.executable, str(GUARD_PATH), "run", "--interval", "0.2", "--grace", "10", "rbxguard_one", "rbxguard_two"],
         stderr=subprocess.PIPE,
         encoding="utf-8",
     )
     try:
-        time.sleep(1.5)
+        wait_for_names({"rbxguard_one", "rbxguard_two"})
+        time.sleep(1.0)  # несколько сверок при живых процессах
         assert guard.poll() is None, "сторож вышел при живых процессах"
         second.send_signal(signal.SIGKILL)
         second.wait(timeout=10)
@@ -200,9 +208,9 @@ python3() {
 # Подставной launch: поднимает два «узла» и живёт, пока жив хоть один, как ros2 launch.
 # Вывод «узлов» — в /dev/null: осиротев, они не должны держать открытым stdout теста.
 ros2() {
-    "$DUMMY_DIR/rtabmap" 300 >/dev/null 2>&1 &
+    "$REAL_PYTHON" -c "$DUMMY_NODE" rtabmap >/dev/null 2>&1 &
     echo $! > "$DUMMY_DIR/rtabmap.pid"
-    "$DUMMY_DIR/icp_odometry" 300 >/dev/null 2>&1 &
+    "$REAL_PYTHON" -c "$DUMMY_NODE" icp_odometry >/dev/null 2>&1 &
     echo $! > "$DUMMY_DIR/icp_odometry.pid"
     wait
 }
@@ -231,13 +239,12 @@ def test_start_script_exits_when_icp_odometry_dies(tmp_path: Path) -> None:
     foreign = process_guard.running_names() & {"rtabmap", "icp_odometry"}
     if foreign:
         pytest.skip(f"на хосте уже есть процессы {sorted(foreign)} — тест не отличит их от своих")
-    for name in ("rtabmap", "icp_odometry"):
-        shutil.copy2(SLEEP, tmp_path / name)
     env = {
         **os.environ,
         "SCRIPT": START_SCRIPT.as_posix(),
         "REPO_COMMON": COMMON.as_posix(),
         "REAL_PYTHON": sys.executable,
+        "DUMMY_NODE": DUMMY_NODE,
         "DUMMY_DIR": tmp_path.as_posix(),
         "ROS_DISTRO": "humble",
     }
@@ -254,8 +261,12 @@ def test_start_script_exits_when_icp_odometry_dies(tmp_path: Path) -> None:
     pids = []
     try:
         pids = [pid_from(tmp_path / "rtabmap.pid"), pid_from(tmp_path / "icp_odometry.pid")]
-        time.sleep(1.5)
-        assert script.poll() is None, "скрипт вышел при живых узлах"
+        wait_for_names({"rtabmap", "icp_odometry"})
+        time.sleep(1.0)  # несколько сверок сторожа при живых узлах
+        if script.poll() is not None:
+            for pid in pids:
+                kill_quietly(pid)
+            pytest.fail(f"скрипт вышел при живых узлах (код {script.returncode}):\n{script.stdout.read()}")
         os.kill(pids[1], signal.SIGKILL)  # icp_odometry умер, rtabmap и launch живы
         assert script.wait(timeout=20) != 0
         # Подставной rtabmap осиротел (настоящий launch погасил бы узел сам) — убираем до чтения вывода.
