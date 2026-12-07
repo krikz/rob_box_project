@@ -211,6 +211,55 @@ def test_finished_one_shot_container_is_not_red():
     assert len(robot.sent) == 1 and "код выхода 2" in robot.sent[0]
 
 
+def test_finished_one_shot_container_removed_later_is_forgotten_silently():
+    # Приёмка 07.12: пустышку, отработавшую с кодом 0, убрали — сторож не должен писать «контейнер пропал».
+    robot = Robot()
+    robot.set("main", box("nav2"), box("migrate", health="none", restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"), box("migrate", state="exited", health="none", exit_code=0, restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"))  # docker rm
+    robot.run(3600)
+    assert robot.sent == []
+    assert "main/migrate" not in robot.state["containers"]
+
+
+def test_failed_one_shot_container_removed_later_is_still_reported():
+    robot = Robot()
+    robot.set("main", box("nav2"), box("migrate", health="none", restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"), box("migrate", state="exited", health="none", exit_code=2, restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"))
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1 and "Main / migrate" in robot.sent[0]
+
+
+def test_one_shot_container_started_again_and_then_lost_is_reported():
+    # «Отработал» — свойство последнего снимка, а не клеймо: запустили снова и он пропал на ходу — это пропажа.
+    robot = Robot()
+    robot.set("main", box("nav2"), box("migrate", health="none", restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"), box("migrate", state="exited", health="none", exit_code=0, restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"), box("migrate", health="none", restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"))
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1 and "Main / migrate — красный 5 мин: контейнер пропал" in robot.sent[0]
+
+
+def test_state_saved_before_the_finished_flag_still_loads():
+    # Состояние сторожа лежит на диске: запись, сохранённая прежней версией, поля finished не имеет.
+    robot = Robot()
+    robot.run(60)
+    for record in robot.state["containers"].values():
+        record.pop("finished", None)
+    robot.set("main", box("nav2"))  # rtabmap пропал
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1 and "Main / rtabmap — красный 5 мин: контейнер пропал" in robot.sent[0]
+
+
 def test_container_that_never_ran_is_ignored():
     robot = Robot()
     robot.set("main", box("nav2"), box("ollama", state="created", health="none"))
