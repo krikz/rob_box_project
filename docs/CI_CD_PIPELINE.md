@@ -218,7 +218,7 @@ push:
 
 **Inputs:**
 - `branch` (string, required) - ветка для сборки (например, `main`, `develop`, `feature/xyz`)
-- `pi_type` (choice, required) - тип Pi: `main`, `vision`, или `base`
+- `pi_type` (choice, required) - тип Pi: `main`, `sound`, `vision` или `base`
 - `service` (string, required) - название сервиса для сборки
 - `push_to_registry` (boolean, default: `true`) - публиковать ли в локальный registry
 - `create_issue_on_failure` (boolean, default: `true`) - создавать GitHub issue при ошибке сборки
@@ -257,6 +257,12 @@ Base images:
 - Идеально для итеративной разработки и быстрого тестирования изменений
 - Экономит время: сборка одного сервиса занимает 1-5 минут вместо 30-60 минут для всех сервисов
 - Автоматически создает GitHub issue при ошибке сборки с детальной информацией
+- При `push_to_registry: true` закрепляет собранный образ: кладёт в реестр тег `<docker_tag>-<sha>` и коммитит его
+  в `docker/*/.image-versions.<docker_tag>` той ветки, из которой шла сборка (`ci: <образ> SHA tag → <тег>`).
+  Следующий деплой ставит именно этот образ. Имя поля берётся из `docker/build-manifest.yaml`; базовые образы и
+  сервисы без поля (`image_versions: false`) в `.image-versions` не пишутся. До #5264 этот шаг не выполнялся,
+  и одиночная сборка до робота не доезжала
+- Запускать с `--ref` той же ветки, что и вход `branch`: тег называется по коммиту запуска
 
 **Пример использования:**
 1. Открыть GitHub Actions в репозитории

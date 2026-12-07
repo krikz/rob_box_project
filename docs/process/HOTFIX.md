@@ -32,7 +32,8 @@ runtime-скиптами).
 **SHA-теги в текущей ветке:** SHA-теги `.image-versions.*` коммитятся напрямую
 в ветку, на которой запущен build (`develop` для разработки, `feature/*` для
 тестов, `main` для production) через job `update-image-versions` в
-`L-Build Pi Services.yml` →
+`L-Build Pi Services.yml` и шаг `Tag with SHA and update .image-versions` в
+`L-Build Single Service.yml` (#5264) →
 `scripts/ci/push-image-versions.sh` (retry+rebase+timeout). Per-service ветки
 `ci/image-visions-main/-vision` НЕ используются (был реверт в #1244, см. §ADR-0094).
 Это устраняет класс конфликтов при local-деплое (деплой читает файл из

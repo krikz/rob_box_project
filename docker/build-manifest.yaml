@@ -393,7 +393,8 @@ pis:
 # Итого: 18 сервисов (4 Vision + 6 Sound + 8 Main). "L-Build Single Service.yml"
 # и base-образы (ros2-zenoh/depthai/pcl/rtabmap как базовые образы,
 # zenoh-router) сознательно вне области манифеста (план §11, открытый
-# вопрос №2).
+# вопрос №2). Одно исключение (#5264): имя поля .image-versions одиночная
+# сборка берёт отсюда (`--mode tags`), а не из своей таблицы — та отставала.
 #
 # Почему в манифесте НЕТ сервиса vesc-nexus, хотя есть субмодуль
 # src/vesc_nexus: образ docker/main/vesc_nexus/Dockerfile удалён 21.09.2026
