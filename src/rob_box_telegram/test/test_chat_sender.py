@@ -53,14 +53,35 @@ class Bot:
         self.calls.append(("delete", kw["chat_id"], kw["message_id"]))
 
 
-def make(bot=None, rich=False):
+def make(bot=None, rich=False, last_incoming=None):
     clock = Clock()
 
     async def sleep(seconds):
         clock.now += seconds
         await asyncio.sleep(0)
 
-    return cs.ChatSender(bot or Bot(), clock=clock, sleep=sleep, log=logging.getLogger("t"), rich=rich), clock
+    extra = {} if last_incoming is None else {"last_incoming": last_incoming}
+    return cs.ChatSender(bot or Bot(), clock=clock, sleep=sleep, log=logging.getLogger("t"), rich=rich, **extra), clock
+
+
+class Spy(Bot):
+    """Бот, который помнит аргументы вызовов целиком: кнопки и цитаты видны только в них."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.sent, self.edited, self.api = [], [], []
+
+    async def send_message(self, **kw):
+        self.sent.append(kw)
+        return await super().send_message(**kw)
+
+    async def edit_message_text(self, **kw):
+        self.edited.append(kw)
+        return await super().edit_message_text(**kw)
+
+    async def do_api_request(self, endpoint, api_kwargs=None):
+        self.api.append((endpoint, api_kwargs))
+        return await super().do_api_request(endpoint, api_kwargs)
 
 
 async def spin(n=60):
@@ -259,3 +280,124 @@ class ChatSenderTest(unittest.IsolatedAsyncioTestCase):
         sender, _ = make(Spy())
         await sender.deliver(PRIVATE, "слово " * 2000)
         assert len(sent) >= 3 and all(kw["link_preview_options"] == {"is_disabled": True} for kw in sent)
+
+
+REF = "tg:495039871:700"
+GROUP_REF = "tg:-100123:700"
+QUOTE = {"message_id": 700, "allow_sending_without_reply": True}
+
+
+class StopButtonTest(unittest.IsolatedAsyncioTestCase):
+    """#4243: кнопка «стоп» на индикаторе хода и конец хода от хоста."""
+
+    async def test_private_draft_carries_the_native_stop_button(self):
+        sender, _ = make(Spy())
+        sender.begin(PRIVATE, REF)
+        sender.set_progress(PRIVATE, "Думаю…")
+        await spin(200)
+        endpoint, kwargs = sender.bot.api[0]
+        assert endpoint == "sendMessageDraft" and kwargs["can_stop"] is True
+        assert "keep_on_stop" not in kwargs  # остановленному ходу показывать нечего
+        await sender.close()
+
+    async def test_group_progress_message_keeps_an_inline_stop_button_through_edits(self):
+        sender, _ = make(Spy())
+        sender.begin(GROUP, GROUP_REF)
+        sender.set_progress(GROUP, "Думаю…")
+        await spin(30)
+        sender.set_progress(GROUP, "Делаю…")
+        await spin(30)
+        markup = {"inline_keyboard": [[{"text": cs.STOP_LABEL, "callback_data": cs.STOP_CALLBACK}]]}
+        assert sender.bot.sent[0]["reply_markup"] == markup
+        assert sender.bot.edited and all(kw["reply_markup"] == markup for kw in sender.bot.edited)
+        await sender.close()
+
+    async def test_stop_removes_the_indicator_and_says_whether_a_turn_was_running(self):
+        sender, _ = make(Spy())
+        sender.begin(GROUP, GROUP_REF)
+        sender.set_progress(GROUP, "Думаю…")
+        await spin(30)
+        assert await sender.stop(GROUP) is True
+        assert GROUP not in sender._turns
+        assert sender.bot.calls[-1] == ("delete", GROUP, 101)  # сообщение-индикатор убрано вместе с кнопкой
+        assert await sender.stop(GROUP) is False  # второй раз останавливать нечего
+        assert await sender.stop(PRIVATE) is False
+
+    async def test_turn_end_clears_the_indicator_of_a_turn_that_said_nothing(self):
+        # Ход ответил лицом на роботе или кончился без слов: раньше «печатает» висело до TURN_MAX_S.
+        sender, clock = make()
+        sender.begin(PRIVATE, REF)
+        await spin(10)
+        await sender.turn_ended(PRIVATE, REF)
+        assert PRIVATE not in sender._turns and clock.now < cs.TURN_MAX_S
+        await sender.turn_ended(PRIVATE, REF)  # повтор и конец хода без индикатора — не ошибка
+
+    async def test_turn_end_keeps_the_indicator_while_another_question_waits(self):
+        sender, _ = make()
+        sender.begin(PRIVATE, REF)
+        sender.begin(PRIVATE, "tg:495039871:701")  # второй вопрос, пока идёт первый ход
+        await sender.turn_ended(PRIVATE, REF)
+        assert PRIVATE in sender._turns
+        await sender.turn_ended(PRIVATE, "tg:495039871:701")
+        assert PRIVATE not in sender._turns
+
+
+class ReplyQuoteTest(unittest.IsolatedAsyncioTestCase):
+    """#4243: ответ-цитата появляется, когда без неё непонятно, на что ответ."""
+
+    async def test_private_answer_right_under_the_question_has_no_quote(self):
+        sender, _ = make(Spy(), last_incoming=lambda _chat: 700)
+        await sender.deliver(PRIVATE, "Сейчас 12:30.", ref=REF)
+        assert "reply_parameters" not in sender.bot.sent[0]
+
+    async def test_private_answer_is_quoted_once_when_the_human_wrote_something_after_the_question(self):
+        sender, _ = make(Spy(), last_incoming=lambda _chat: 703)
+        await sender.deliver(PRIVATE, "Сейчас 12:30.", ref=REF)
+        await sender.deliver(PRIVATE, "Заряд 80 %.", ref=REF)  # тот же ответ продолжается
+        assert sender.bot.sent[0]["reply_parameters"] == QUOTE
+        assert "reply_parameters" not in sender.bot.sent[1]
+
+    async def test_quote_appears_on_a_later_part_if_the_human_wrote_in_between(self):
+        latest = {"id": 700}
+        sender, _ = make(Spy(), last_incoming=lambda _chat: latest["id"])
+        await sender.deliver(PRIVATE, "Пою на роботе…", ref=REF)
+        latest["id"] = 705
+        await sender.deliver(PRIVATE, "Озвучил (12 с).", ref=REF)
+        assert "reply_parameters" not in sender.bot.sent[0]
+        assert sender.bot.sent[1]["reply_parameters"] == QUOTE
+
+    async def test_group_answer_is_always_quoted_once(self):
+        sender, _ = make(Spy(), last_incoming=lambda _chat: 700)
+        await sender.deliver(GROUP, "Раз.", ref=GROUP_REF)
+        await sender.deliver(GROUP, "Два.", ref=GROUP_REF)
+        assert sender.bot.sent[0]["reply_parameters"] == QUOTE
+        assert "reply_parameters" not in sender.bot.sent[1]
+
+    async def test_only_the_first_piece_of_a_long_reply_is_quoted(self):
+        sender, _ = make(Spy(), last_incoming=lambda _chat: 999)
+        await sender.deliver(PRIVATE, "слово " * 2000, ref=REF)
+        assert len(sender.bot.sent) >= 3
+        assert sender.bot.sent[0]["reply_parameters"] == QUOTE
+        assert all("reply_parameters" not in kw for kw in sender.bot.sent[1:])
+
+    async def test_output_without_a_message_ref_is_never_quoted(self):
+        # Поздний итог действия приходит вне хода, с id реплики вместо ссылки; чужой чат и мусор — тоже без цитаты.
+        sender, _ = make(Spy(), last_incoming=lambda _chat: 999)
+        for ref in ("", "3f2a9c0e5b7d4a1f", "tg:42:700", "tg:495039871:0", "tg:495039871:x"):
+            await sender.deliver(PRIVATE, "Озвучил.", ref=ref)
+        assert all("reply_parameters" not in kw for kw in sender.bot.sent)
+
+    async def test_rich_message_is_quoted_by_the_same_rule(self):
+        sender, _ = make(Spy(), rich=True, last_incoming=lambda _chat: 999)
+        await sender.deliver(PRIVATE, "Ответ", ref=REF)
+        endpoint, kwargs = sender.bot.api[0]
+        assert endpoint == "sendRichMessage" and kwargs["reply_parameters"] == QUOTE
+        assert not sender.bot.sent
+
+    async def test_progress_indicator_is_not_a_reply(self):
+        sender, _ = make(Spy(), last_incoming=lambda _chat: 999)
+        sender.begin(GROUP, GROUP_REF)
+        sender.set_progress(GROUP, "Думаю…")
+        await spin(30)
+        assert "reply_parameters" not in sender.bot.sent[0]
+        await sender.close()
