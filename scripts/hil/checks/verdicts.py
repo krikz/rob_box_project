@@ -651,6 +651,24 @@ def _move_goal_frame(voice: Sequence[Event]) -> Tuple[List[str], List[str]]:
     return [], ["цель frame_id=map"]
 
 
+#: Радиус, в котором Nav2 засчитывает цель: ``general_goal_checker.xy_goal_tolerance`` боевого
+#: ``docker/main/config/nav2/nav2_params.yaml`` (сверяет тест). Робот встаёт на границе допуска, а не
+#: в точке цели: «вперёд на метр» в HIL 07.12.2026 дало сдвиг 0.759 м в двух заездах из двух (#5160).
+MOVE_GOAL_TOLERANCE_M = 0.25
+#: Запас на расхождение правды Gazebo и позы робота в ``map``: локализация и клетка costmap 0.05 м.
+MOVE_TRUTH_MARGIN_M = 0.05
+
+
+def move_shift_window(expected_m: float) -> Tuple[float, float]:
+    """Окно сдвига правды Gazebo для относительной цели: цель ± допуск цели ± запас локализации.
+
+    Прежнее окно ±25 % от дистанции для метра начиналось ровно на границе допуска цели (0.75 м):
+    штатная остановка давала запас 9 мм, и сантиметр ошибки локализации красил бы проверку без дефекта.
+    """
+    slack = MOVE_GOAL_TOLERANCE_M + MOVE_TRUTH_MARGIN_M
+    return expected_m - slack, expected_m + slack
+
+
 def _move_shift_facts(probe: Sequence[Event], lo: float, hi: float) -> Tuple[List[str], List[str]]:
     shift = _track_shift(probe)
     if shift is None:
@@ -686,7 +704,8 @@ def v_move_ahead(voice: Sequence[Event], probe: Sequence[Event], expected_m: flo
 
     PASS: move_direction вызван и выполнен успешно; в логе тула цель в map
     (строка ``[navigate_to_pose] цель: frame_id=map``); сдвиг TRACK Gazebo
-    в [0.75, 1.25] м. Тул не вызвался — NOT_TRIGGERED, не PASS. Нет логов — NO_DATA.
+    в окне :func:`move_shift_window` — для метра [0.70, 1.30] м.
+    Тул не вызвался — NOT_TRIGGERED, не PASS. Нет логов — NO_DATA.
     """
     sc = ("#5160", "move_ahead")
     if not voice and not probe:
@@ -699,7 +718,7 @@ def v_move_ahead(voice: Sequence[Event], probe: Sequence[Event], expected_m: flo
     bad, facts = _move_outcome(done, failed)
     for extra_bad, extra_ok in (
         _move_goal_frame(voice),
-        _move_shift_facts(probe, expected_m * 0.75, expected_m * 1.25),
+        _move_shift_facts(probe, *move_shift_window(expected_m)),
         _probe_own_goal(probe),
     ):
         bad.extend(extra_bad)
