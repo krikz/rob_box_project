@@ -77,6 +77,7 @@ import json
 import logging
 import random
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field, fields, replace
 from types import MappingProxyType
@@ -1220,7 +1221,12 @@ def aloud_asked(text: str, wake_words: Optional[Sequence[str]] = None) -> bool:
 def unasked_aloud(log: Any, turn: "_Turn", agent: str, cmd: Command) -> Command:
     """Чат Telegram: ``say_aloud`` исполняется только при явной просьбе озвучить (:func:`aloud_asked`, #4505): ответ
     в чат - текстом, динамики робота молчат. Иначе код отбрасывает действие и пишет причину в лог. Подхват бэклога и
-    другие агенты не затрагиваются."""
+    другие агенты не затрагиваются.
+
+    Отброшенный вызов не уносит с собой ответ (rob_box_project#5268): модель кладёт в ``say_aloud`` ту же реплику,
+    что пишет в чат (так сказано в описании тула), и бывает, что кладёт её только туда. Если после отбрасывания
+    команде нечего ни сказать, ни сделать, текст вызова становится ответом в чат (:func:`aloud_as_answer`): человек
+    спросил, модель ответила, ошиблась она только каналом."""
     if agent != kn.TEXT_CHANNEL_AGENT or turn.pickup or aloud_asked(turn.text, turn.wake_words):
         return cmd
     dropped = tuple(a for a in cmd.actions if a.tool == kn.ALOUD_TOOL)
@@ -1228,7 +1234,24 @@ def unasked_aloud(log: Any, turn: "_Turn", agent: str, cmd: Command) -> Command:
         return cmd
     log.info(f"{LOG_MARK} {kn.ALOUD_TOOL} отброшен: человек не просил озвучить (ответ - текстом в чат) "
              f"turn={turn.turn_id}")
-    return replace(cmd, actions=tuple(a for a in cmd.actions if a not in dropped))
+    kept = replace(cmd, actions=tuple(a for a in cmd.actions if a not in dropped))
+    answer = aloud_as_answer(kept, dropped)
+    if answer is None:
+        return kept
+    log.info(f"{LOG_MARK} текст {kn.ALOUD_TOOL} ушёл ответом в чат: других слов у команды нет "
+             f"({len(answer)} зн.) turn={turn.turn_id}")
+    return fit_speech(replace(kept, speech=answer))
+
+
+def aloud_as_answer(kept: Command, dropped: Sequence[ToolCall]) -> Optional[str]:
+    """Текст отброшенных ``say_aloud`` как ответ в чат или ``None``. Только когда без него команда пуста: нет речи,
+    вопроса, выступления, ``passed`` и других действий (об исходе действий говорит код, слова рядом с ними -
+    ``VIOLATION_SPEECH_WITH_ACTIONS``). Управляющие символы, кроме перевода строки, речи не положены - убираются."""
+    if kept.speech or kept.ask is not None or kept.perform is not None or kept.passed or kept.actions:
+        return None
+    texts = (str(call.args.get("text") or "") for call in dropped)
+    clean = ("".join(c for c in text if c == "\n" or unicodedata.category(c) != "Cc").strip() for text in texts)
+    return "\n".join(text for text in clean if text) or None
 
 
 def carried_groups(called: Sequence[str]) -> Tuple[str, ...]:
