@@ -187,5 +187,14 @@ if [ "$SPEED_ZONES_ON" = true ]; then
         -p node_names:=[speed_mask_server,costmap_filter_info_server] &
 fi
 
+# Сторож lifecycle для healthcheck (#5242): один узел на всю жизнь контейнера
+# вместо нового узла на каждую проверку. Итог читает /scripts/healthcheck.sh.
+# disown — чтобы wait ниже ждал только узлы Nav2: обвязка сторожа вечная, и с
+# ней контейнер не завершился бы, даже когда все узлы умерли. `|| true`: голый
+# disown под set -e роняет скрипт, если сторож уже завершился («no such job»),
+# а сторож, который не запустился, должен покрасить healthcheck, а не убить Nav2.
+python3 /scripts/lifecycle_probe.py --supervise &
+disown "$!" 2>/dev/null || true
+
 # Держим скрипт живым
 wait

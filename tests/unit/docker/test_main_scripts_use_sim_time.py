@@ -128,8 +128,19 @@ NAV2_NODES = [
 PARAMS = "/config/nav2/nav2_params.yaml"
 
 
+# #5242: сторож lifecycle для healthcheck — один узел на всю жизнь контейнера вместо узла на каждую
+# проверку. Не узел Nav2: параметров и remap у него нет, флаг сим-времени его не касается.
+NAV2_WATCH = "RUN: python3 /scripts/lifecycle_probe.py --supervise"
+
+
+def nav2_node_lines(out: str) -> list[str]:
+    """Команды узлов Nav2 без сторожа healthcheck."""
+    return [line for line in commands(out) if line != NAV2_WATCH]
+
+
 def nav2_expected(sim_args: str) -> list[str]:
     lines = [
+        NAV2_WATCH,
         "RUN: ros2 run nav2_lifecycle_manager lifecycle_manager --ros-args "
         f"--params-file {PARAMS} {sim_args}-r __node:=lifecycle_manager_navigation",
     ]
@@ -366,7 +377,8 @@ def test_nav2_overlays_go_after_robot_params_on_every_node():
     a, b = (SIM_NAV2 / "global_static.yaml").as_posix(), (SIM_NAV2 / "controller_rpp.yaml").as_posix()
     r = run_script("nav2/start_nav2_direct.sh", {"NAV2_PARAMS_OVERLAYS": f"{a} {b}"})
     assert r.returncode == 0, r.stdout
-    lines = commands(r.stdout)
+    assert NAV2_WATCH in commands(r.stdout)
+    lines = nav2_node_lines(r.stdout)
     assert len(lines) == len(NAV2_NODES) + 1
     for line in lines:
         assert f"--params-file {PARAMS} --params-file {a} --params-file {b} " in line, line
@@ -431,7 +443,8 @@ def test_nav2_speed_zones_with_mask_adds_overlay_and_publishers():
     mask = "/config/nav2/speed_mask.yaml"  # стенд считает /config/* существующим
     r = run_script("nav2/start_nav2_direct.sh", {"NAV2_SPEED_MASK_YAML": mask})
     assert r.returncode == 0, r.stdout
-    lines = commands(r.stdout)
+    assert NAV2_WATCH in commands(r.stdout)
+    lines = nav2_node_lines(r.stdout)
     assert len(lines) == len(NAV2_NODES) + 1 + len(SPEED_MASK_NODES)
     for line in lines:
         if _is_speed_mask_line(line):
