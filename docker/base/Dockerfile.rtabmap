@@ -1,6 +1,13 @@
 # Базовый образ для RTAB-Map SLAM
 # Наследуется от официального образа RTAB-Map и добавляет Zenoh
-FROM introlab3it/rtabmap_ros:humble-latest
+#
+# Апстрим закреплён по digest (#5255). `humble-latest` — плавающий тег: пересборка базы 25.11.2026 молча
+# привезла ревизию rtabmap_ros с ошибкой в icp_odometry (аварийный выход на `!hasPendingData_`), и робот
+# девять суток стоял без одометрии. Этот digest — сборка апстрима от 05.12.2026 01:01Z, первая с исправлением
+# introlab/rtabmap_ros 0a9e48f5e (#1483). Обновление апстрима — осознанная правка этой строки:
+#   docker buildx imagetools inspect introlab3it/rtabmap_ros:humble-latest   # взять Digest индекса
+# и прогон HIL до деплоя. Гард: tests/unit/docker/test_rtabmap_process_guard.py.
+FROM introlab3it/rtabmap_ros:humble-latest@sha256:25c10972cbeb6b0e8adbba905edae1c57dc1daf7838793247fc781b5223b9852
 
 # Build arguments
 #   APT_PROXY        — адрес apt-cacher-ng (опциональный)
