@@ -13,7 +13,7 @@ from rob_box_dialog.command import Command, Invalid, ToolCall, parse, unkept_don
 from rob_box_dialog.respond import ActionResult
 from rob_box_dialog.session import Session
 from rob_box_dialog.tools_view import available_tools, groups_for
-from rob_box_dialog.turn import Answer, TurnEngine, carried_groups, query_answer, unasked_aloud
+from rob_box_dialog.turn import Answer, TurnEngine, aloud_as_answer, carried_groups, query_answer, unasked_aloud
 from rob_box_dialog.words import done_claims
 
 FACES = {"people_list", "person_photo", "name_person"}
@@ -203,6 +203,68 @@ def test_other_agents_and_other_actions_are_untouched():
     other = Command(actions=(ToolCall("name_person", {"id": "fff371fe", "name": "К"}), *_aloud().actions))
     out = unasked_aloud(LOG, _Turn("привет"), "telegram", other)
     assert [a.tool for a in out.actions] == ["name_person"]
+
+
+# --- 5a. отброшенный say_aloud не уносит ответ (rob_box_project#5268) ----------------------------------------
+
+DAY = "Мой день — смена на колёсах. Утром зарядка и самопроверка, днём встречи и разговоры."
+
+
+def _answer_in_aloud(text=DAY):
+    return Command(actions=(ToolCall(kn.ALOUD_TOOL, {"text": text}),))
+
+
+def test_dropped_say_aloud_that_was_the_whole_answer_becomes_the_chat_reply(caplog):
+    # Живая приёмка 07.12: на вопрос в чате модель ответила одним say_aloud, код его отбросил - чат получил молчание.
+    with caplog.at_level(logging.INFO):
+        out = unasked_aloud(LOG, _Turn("расскажи подробнее про свой рабочий день"), "telegram", _answer_in_aloud())
+    assert out.actions == () and out.speech == DAY
+    assert "say_aloud отброшен" in caplog.text and "ушёл ответом в чат" in caplog.text
+
+
+def test_own_words_of_the_command_are_not_replaced_by_the_dropped_text():
+    said = Command(speech="Вот мой день.", actions=_answer_in_aloud().actions)
+    out = unasked_aloud(LOG, _Turn("расскажи про свой день"), "telegram", said)
+    assert out.actions == () and out.speech == "Вот мой день."
+
+
+def test_dropped_text_does_not_join_other_actions():
+    # Об исходе действия говорит код; слова рядом с действиями были бы VIOLATION_SPEECH_WITH_ACTIONS.
+    both = Command(actions=(ToolCall("name_person", {"id": "fff371fe", "name": "К"}), *_answer_in_aloud().actions))
+    out = unasked_aloud(LOG, _Turn("расскажи про свой день"), "telegram", both)
+    assert [a.tool for a in out.actions] == ["name_person"] and out.speech is None
+
+
+def test_overlong_dropped_text_is_cut_like_any_speech():
+    long_text = " ".join(["Это предложение ответа робота о его дне."] * 20)
+    out = unasked_aloud(LOG, _Turn("расскажи про свой день"), "telegram", _answer_in_aloud(long_text))
+    assert out.speech and len(out.speech) <= kn.SPEECH_ACCEPT_MAX_CHARS
+    assert out.speech.startswith("Это предложение ответа робота о его дне.")
+
+
+@pytest.mark.parametrize("args", [{}, {"text": ""}, {"text": "  \x07 "}, {"text": None}])
+def test_dropped_call_without_words_gives_no_reply(args):
+    empty = Command(actions=(ToolCall(kn.ALOUD_TOOL, args),))
+    out = unasked_aloud(LOG, _Turn("расскажи про свой день"), "telegram", empty)
+    assert out.actions == () and out.speech is None
+
+
+def test_control_characters_are_removed_and_line_breaks_stay():
+    calls = (
+        ToolCall(kn.ALOUD_TOOL, {"text": "Первая\x00 строка.\nВторая."}),
+        ToolCall(kn.ALOUD_TOOL, {"text": "Третья."}),
+    )
+    assert aloud_as_answer(Command(), calls) == "Первая строка.\nВторая.\nТретья."
+
+
+def test_turn_with_the_answer_in_say_aloud_replies_in_chat_and_stays_silent_aloud():
+    ports = Ports([Answer(_answer_in_aloud(), "deepseek")])
+
+    done = asyncio.run(_engine(ports).run(Addressed("расскажи подробнее про свой рабочий день", SOURCE_TELEGRAM)))
+
+    assert ports.said == [DAY], "ответ модели дошёл до чата"
+    assert ports.executed == [], "динамики молчат: озвучить человек не просил"
+    assert (done.stage, done.status) == ("done", "finished"), (done.stage, done.status, done.reason)
 
 
 # --- 6. обещание снимков без person_photo ----------------------------------------------------------------------
