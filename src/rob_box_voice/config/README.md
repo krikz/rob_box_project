@@ -9,7 +9,7 @@ Per-node ROS2 parameter files (issue #1004 fix, ADR-0004).
 | audio_node.yaml     | audio_node     | ReSpeaker VAD, sample rate, эхо-гейты    |
 | stt_node.yaml       | stt_node       | Vosk/Yandex STT, fallback/retry (979)    |
 | tts_node.yaml       | tts_node       | Yandex/Silero/MiniMax TTS provider       |
-| dialogue_node.yaml  | dialogue_node  | LLM (MiniMax primary, DeepSeek fallback) |
+| dialog_node.yaml    | dialog_node    | Диалог v2: цепочки LLM Личности и чата   |
 | sound_node.yaml     | sound_node     | Sound effects pack, volume, animation   |
 | led_node.yaml       | led_node       | LED matrix brightness/colors            |
 | command_node.yaml   | command_node   | Nav2 команды (waypoints — через MCP)    |

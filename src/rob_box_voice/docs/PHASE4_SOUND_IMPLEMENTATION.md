@@ -1,5 +1,9 @@
 # Phase 4: Sound Effects Node
 
+> **Исторический документ (#4354).** Описывает голосовой стек октября–ноября 2025 года с диалогом v1
+> (`dialogue_node`). Диалог v1 удалён; актуальное устройство —
+> [docs/architecture/dialog-v2-overview.md](../../../docs/architecture/dialog-v2-overview.md).
+
 ## Обзор
 
 **Статус**: ✅ Реализовано  

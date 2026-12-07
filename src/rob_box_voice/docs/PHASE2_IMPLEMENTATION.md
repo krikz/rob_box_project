@@ -1,5 +1,9 @@
 # 🎯 Voice Assistant Phase 2 Implementation
 
+> **Исторический документ (#4354).** Описывает голосовой стек октября–ноября 2025 года с диалогом v1
+> (`dialogue_node`). Диалог v1 удалён; актуальное устройство —
+> [docs/architecture/dialog-v2-overview.md](../../../docs/architecture/dialog-v2-overview.md).
+
 **Дата:** 2025-10-13  
 **Статус:** ✅ Dialogue + TTS ноды реализованы  
 **Базис:** robbox_chat_streaming.py (проверенный, рабочий скрипт)

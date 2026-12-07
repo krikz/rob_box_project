@@ -1,5 +1,17 @@
 # rob_box_voice
 
+> **Устарело (#4354).** Этот файл описывает голосовой стек ноября 2025 года с диалогом v1:
+> `dialogue_node`, очередь запросов, `utils/llm_client.py`. Диалог v1 удалён. Разделы про архитектуру,
+> параметры `dialogue_node`, структуру пакета и модель потоков ниже — история, не инструкция.
+>
+> Что работает сейчас:
+> - узлы пакета: `audio_node`, `stt_node`, `dialog_node`, `tts_node`, `sound_node`, `led_node`,
+>   `command_node`, `speaker_id_node` (`setup.py`, `console_scripts`);
+> - диалог v2 — `dialog_node` как ROS-хост хода, ядро в `rob_box_dialog`:
+>   [docs/architecture/dialog-v2-overview.md](../../docs/architecture/dialog-v2-overview.md),
+>   [ADR-0150](../../docs/adr/0150-dialog-v2-session-command-event.md);
+> - параметры — по файлу на узел: [config/README.md](config/README.md).
+
 AI Voice Assistant для автономного ровера РОББОКС с ReSpeaker Mic Array v2.0
 
 ## Описание
@@ -319,8 +331,8 @@ ros2 run rob_box_voice stt_node
 # TTS
 ros2 run rob_box_voice tts_node
 
-# Диалог + LLM
-ros2 run rob_box_voice dialogue_node
+# Диалог + LLM (v2; узла dialogue_node больше нет)
+ros2 run rob_box_voice dialog_node
 
 # Звук
 ros2 run rob_box_voice sound_node
