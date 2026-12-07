@@ -555,21 +555,48 @@ jobs:
           # уже использует L-Build Pi Services — GHCR не пушится (issue #1503).
           load: ${{ !inputs.push_to_registry }}
 
+      - name: Ensure PyYAML (зависимость scripts/ci/gen_build_matrix.py)
+        # Нужен шагу ниже: имя поля .image-versions берётся из docker/build-manifest.yaml.
+        if: inputs.push_to_registry != false && needs.prepare.outputs.docker_tag != 'local' && inputs.pi_type != 'base'
+        run: |
+          python3 -c "import yaml" 2>/dev/null && exit 0
+          python3 -m pip install --quiet --no-cache-dir --user pyyaml \
+            || python3 -m pip install --quiet --no-cache-dir --user --break-system-packages pyyaml \
+            || true
+          python3 -c "import yaml; print('PyYAML', yaml.__version__)"
+
       - name: Tag with SHA and update .image-versions
-        if: inputs.push_to_registry == 'true' && needs.prepare.outputs.docker_tag != 'local'
+        # Issue #5264: условие — как у "L: Build Pi Services". Прежнее
+        # `inputs.push_to_registry == 'true'` сравнивало булев вход со строкой и
+        # было ложным всегда: шаг не выполнился ни разу, одиночная сборка
+        # оставляла в .image-versions прежний тег, и деплой ставил старый образ.
+        if: inputs.push_to_registry != false && needs.prepare.outputs.docker_tag != 'local'
         # Bugfix issue #1482: вместо `git rev-parse --short HEAD` используем
         # `${GITHUB_SHA::7}` — это commit, который ТРИГГЕРНУЛ workflow run,
-        # неизменный на всём протяжении run. Прежний `git rev-parse --short HEAD`
-        # брал локальный HEAD, который мог сместиться после
-        # scripts/ci/commit-image-versions.sh `git checkout -B` →
-        # .image-versions указывал на несуществующий image.
+        # неизменный на всём протяжении run. Локальный HEAD сдвигается после
+        # `git pull --rebase` внутри scripts/ci/push-image-versions.sh, и
+        # .image-versions указывал бы на несуществующий image.
+        env:
+          IMAGE_NAME: ${{ needs.prepare.outputs.image_name }}
+          BUILD_BRANCH: ${{ inputs.branch }}
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
           LOCAL_TAG="${{ needs.prepare.outputs.local_tag }}"
           DOCKER_TAG="${{ needs.prepare.outputs.docker_tag }}"
-          SERVICE_NAME="${{ needs.prepare.outputs.service_name }}"
           PI_TYPE="${{ inputs.pi_type }}"
           NEW_TAG="${DOCKER_TAG}-${SHORT_SHA}"
+
+          # Сборка идёт из ветки inputs.branch, а тег называется по коммиту запуска.
+          # Обычно это один коммит. Если нет — образ рабочий и в реестре есть, но
+          # имя тега говорит не о том коммите, из которого он собран.
+          BUILT_SHA="$(git rev-parse HEAD)"
+          if [ "$BUILT_SHA" != "$GITHUB_SHA" ]; then
+            if [ "$GITHUB_REF_NAME" != "$BUILD_BRANCH" ]; then
+              echo "::warning::Запуск с ветки ${GITHUB_REF_NAME}, сборка из ${BUILD_BRANCH}: собран коммит ${BUILT_SHA::7}, а тег назван по ${SHORT_SHA}. Запускайте с --ref ${BUILD_BRANCH}."
+            else
+              echo "::notice::Ветка ${BUILD_BRANCH} ушла вперёд после запуска: собран коммит ${BUILT_SHA::7}, тег назван по ${SHORT_SHA}."
+            fi
+          fi
 
           # Push SHA-tagged immutable image to local registry
           SHA_TAG="${LOCAL_TAG}-${SHORT_SHA}"
@@ -578,56 +605,48 @@ jobs:
           echo "✅ Immutable SHA tag pushed: $SHA_TAG"
 
           # Acceptance B (#1482): verify SHA-image is in registry BEFORE
-          # committing it into per-service .image-versions.{tag}. Иначе
-          # deploy тянет несуществующий тег, робот не обновляется.
-          # Тело проверки живёт в scripts/ci/verify-image-in-registry.sh:
-          # копий этой функции было ТРИ (оба L-Build + Single Service), и они
-          # уже разъехались на одну строку сообщения. План
-          # docs/plans/2026-09-15-image-versions-seam.md §7.4.
-          verify_in_registry() {
-            bash scripts/ci/verify-image-in-registry.sh "${LOCAL_REGISTRY}" "$1"
-          }
-          if ! verify_in_registry "${SHA_TAG}"; then
+          # committing it into .image-versions.{tag}. Иначе deploy тянет
+          # несуществующий тег, робот не обновляется.
+          # Тело проверки живёт в scripts/ci/verify-image-in-registry.sh (одна
+          # копия на все сборки, docs/plans/2026-09-15-image-versions-seam.md §7.4).
+          # Скрипту нужны тег ВНУТРИ репозитория и сам репозиторий реестра, а не
+          # полная ссылка: с полной ссылкой он спрашивает несуществующий адрес
+          # и отвечает «нет образа» (#5264).
+          REGISTRY_REPO="${LOCAL_TAG#*/}"
+          REGISTRY_REPO="${REGISTRY_REPO%%:*}"
+          if ! bash scripts/ci/verify-image-in-registry.sh "${LOCAL_REGISTRY}" "${SHA_TAG##*:}" "${REGISTRY_REPO}"; then
             echo "   ⚠️  .image-versions НЕ будет обновлён этим коммитом" >&2
             exit 1
           fi
 
-          # Map service_name to .image-versions env var name
-          case "$SERVICE_NAME" in
-            voice_assistant)       VERSION_VAR="VOICE_ASSISTANT_TAG" ;;
-            telegram_bot)          VERSION_VAR="TELEGRAM_BOT_TAG" ;;
-            # supervisor: поле в docker/sound (avatar-supervisor и avatar-arbiter, PR-7) —
-            # write-image-versions.sh пишет во все файлы, где оно объявлено.
-            supervisor)            VERSION_VAR="SUPERVISOR_TAG" ;;
-            oak-d)                 VERSION_VAR="OAK_D_TAG" ;;
-            led_matrix)            VERSION_VAR="LED_MATRIX_TAG" ;;
-            ceiling-camera)        VERSION_VAR="CEILING_CAMERA_TAG" ;;
-            # rtabmap собирается ТОЛЬКО для Main Pi (pis.main манифеста). Ветка
-            # PI_TYPE=vision писала сюда RTABMAP_SYNC_TAG — phantom-поле без
-            # владельца, его не читал ни compose, ни скрипты (проверено
-            # scripts/ci/check_image_versions_usage.sh). Поле удалено из
-            # .image-versions.*, и эта ветка удалена вместе с ним: иначе
-            # один запуск Single Service вернул бы его обратно.
-            rtabmap)               VERSION_VAR="RTABMAP_TAG" ;;
-            twist_mux)             VERSION_VAR="TWIST_MUX_TAG" ;;
-            robot_state_publisher) VERSION_VAR="ROBOT_STATE_PUBLISHER_TAG" ;;
-            ros2_control)          VERSION_VAR="ROS2_CONTROL_TAG" ;;
-            lslidar)               VERSION_VAR="LSLIDAR_TAG" ;;
-            perception)            VERSION_VAR="PERCEPTION_TAG" ;;
-            nav2)                  VERSION_VAR="NAV2_TAG" ;;
-            apriltag)              VERSION_VAR="APRILTAG_TAG" ;;
-            *)                     VERSION_VAR="" ;;
-          esac
+          # Базовый образ: неизменяемый тег положен, а .image-versions его не
+          # касается — там закреплены только сервисные образы. Без этой ветки
+          # база rtabmap записала бы RTABMAP_TAG сервисного образа, которого нет.
+          if [ "$PI_TYPE" = "base" ]; then
+            echo "ℹ️  Базовый образ ${IMAGE_NAME}: .image-versions не обновляется"
+            exit 0
+          fi
 
+          # Имя поля .image-versions — из docker/build-manifest.yaml, того же
+          # источника, что у "L: Build Pi Services" (ручная таблица здесь отстала:
+          # в ней не было quest и vision-hailo). Строка вывода:
+          # "<ИМЯ_ПОЛЯ> <тег без префикса реестра>".
+          TAG_MAP="$(python3 scripts/ci/gen_build_matrix.py \
+            --manifest docker/build-manifest.yaml \
+            --pi "$PI_TYPE" \
+            --mode tags --format shell \
+            --docker-tag "$DOCKER_TAG" \
+            --ros-distro "$ROS_DISTRO")"
+          VERSION_VAR="$(awk -v tag="${IMAGE_NAME}-${ROS_DISTRO}-${DOCKER_TAG}" '$2 == tag {print $1}' <<< "$TAG_MAP")"
           if [ -z "$VERSION_VAR" ]; then
-            echo "⚠️  No .image-versions mapping for '$SERVICE_NAME' (base image) — skipping"
+            echo "ℹ️  ${IMAGE_NAME}: в манифесте pis.${PI_TYPE} нет поля .image-versions для этого образа — пропуск"
             exit 0
           fi
 
           # Поле пишется во все docker/*/.image-versions.${DOCKER_TAG}, где оно
           # объявлено (ADR-0159 §2.5: PERCEPTION_TAG читают main и sound) — тот же
           # скрипт, что у "L: Build Pi Services". Пусто — файла под тег нет
-          # (local) или поле нигде не объявлено.
+          # или поле нигде не объявлено.
           VERSIONS_FILES="$(bash scripts/ci/write-image-versions.sh "$DOCKER_TAG" "$NEW_TAG" "$VERSION_VAR")"
           if [ -z "$VERSIONS_FILES" ]; then
             echo "⚠️  ${VERSION_VAR}: нет docker/*/.image-versions.${DOCKER_TAG} с этим полем — skipping version update"
@@ -635,21 +654,24 @@ jobs:
           fi
           mapfile -t FILES <<< "$VERSIONS_FILES"
 
-          # ✅ РЕТРО #1139 v2 (13.08, t_bd9b7713): коммитим .image-versions
-          # в ОТДЕЛЬНУЮ per-service ветку ci/image-versions-{pi_type} — текущая
-          # ветка не засоряется 'ci: ... → ...' коммитами. Ветка базируется
-          # на origin-типе и НЕ сбрасывается → теги накапливаются и не теряются.
           git config user.email "ci@rob-box.local"
           git config user.name "Rob Box CI"
           git add "${FILES[@]}"
           if git diff --cached --quiet; then
             echo "ℹ️  No changes to commit"
-          else
-            bash scripts/ci/commit-image-versions.sh \
-              "ci/image-versions-${PI_TYPE}" \
-              "ci: ${SERVICE_NAME} → ${NEW_TAG} [skip ci]" \
-              "${FILES[@]}"
+            exit 0
           fi
+
+          # Decision #1316, ADR-0094: тег коммитится ПРЯМО в текущую ветку —
+          # деплой читает .image-versions из неё. Отдельные ветки
+          # ci/image-versions-* деплой не читает, поэтому сюда они не возвращаются.
+          # Round-веток e2e (issue #1826) здесь не бывает: для них docker_tag = local,
+          # и шаг не выполняется по условию выше.
+          CURRENT_BRANCH="$(git branch --show-current)"
+          git commit -m "ci: ${IMAGE_NAME} SHA tag → ${NEW_TAG} [skip ci]"
+          # VAR нужен пушу: при конфликте rebase в общем .image-versions.*
+          # переписывается только строка этой сборки.
+          bash scripts/ci/push-image-versions.sh "$CURRENT_BRANCH" "$IMAGE_NAME" "$VERSION_VAR"
 
   # Итоговая сводка
   summary:
