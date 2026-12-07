@@ -9,9 +9,12 @@
 #
 # on:
 #   1. проверки: ssh до четырёх машин, настройки, пути карт и реестра (не боевые), образ сима;
+#      линк песочницы — интерфейс HIL_SANDBOX_IFACE есть и с несущей, адрес HIL_SANDBOX_IP на нём (#5270);
 #      read-only проба e2e_mode робота (e2e_probe) до любых записей на Pi — продолжает ТОЛЬКО
 #      по достоверному false: рекреация voice-assistant сбросила бы e2e_mode марафона (#4686);
 #   2. замок HIL_LOCK (/tmp/hil.lock) на Main Pi — деплой его видит и не идёт;
+#   2b. проба линка (#5270): роутер песочницы поднят, сим-образ видит /robot_state_publisher робота.
+#      Не видит — пробный роутер гасится, замок снимается, робот не тронут (моторы и контур работают);
 #   3. Main: docker stop ros2-control lslidar — моторы (CAN → VESC) получают команды
 #      только от ros2-control; Vision: docker stop oak-d ceiling-camera;
 #   3b. Sound: снапшот боевого `SELECT * FROM maps` (только чтение) в HIL_MAPS_SNAPSHOT;
@@ -65,6 +68,23 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o Serv
 # Пауза между пробами Health.Status. Короче interval healthcheck nav2 (15 с) смысла нет,
 # но 5 с ловит healthy раньше, если проба уже легла в Health.Log.
 : "${HIL_OFF_READY_POLL_S:=5}"
+
+# Локальный python для вердиктов кода (checks/world_check.py, checks/off_ready.py). Имя на веру не
+# берём: под Windows «python3» в PATH — заглушка магазина, она ничего не исполняет, и off тогда не
+# дождался бы готовности ни одного сервиса и оставил бы замок (#5270). Берём первого, кто исполняет код.
+hil_pick_python() {
+    local candidate
+    for candidate in "${HIL_PY:-}" python3 python; do
+        [ -n "$candidate" ] || continue
+        if "$candidate" -c 'import sys; sys.exit(0)' >/dev/null 2>&1; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+# Путь для локального python: в Git Bash с MSYS_NO_PATHCONV=1 «/d/...» и «/tmp/...» Windows-python не откроет.
+pypath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 
 MAIN_STOP=(ros2-control lslidar)
 VISION_STOP=(oak-d ceiling-camera)
@@ -451,14 +471,14 @@ sim_down() {
 # world.sdf.old гейт не включает.
 sim_world_gate_required() {  # sim_world_gate_required <expect> <args>
     local ans
-    ans=$(python3 -X utf8 "$HERE/checks/world_check.py" --gate-required "$1" --args "$2" 2>/dev/null || true)
+    ans=$("$HIL_PY" -X utf8 "$(pypath "$HERE/checks/world_check.py")" --gate-required "$1" --args "$2" 2>/dev/null || true)
     [ "$ans" = required ]
 }
 # Копия Compose на песочнице — штатный Depot? (полный маршрут, M1, R7).
 # Код печатает required|skip. Пустой ответ — не «skip»: файл не прочитан.
 sim_on_must_check_depot() {  # sim_on_must_check_depot <expect> <локальный файл compose>
     local ans
-    ans=$(python3 -X utf8 "$HERE/checks/world_check.py" --on-must-check "$1" --compose-file "$2" 2>/dev/null || true)
+    ans=$("$HIL_PY" -X utf8 "$(pypath "$HERE/checks/world_check.py")" --on-must-check "$1" --compose-file "$(pypath "$2")" 2>/dev/null || true)
     [ "$ans" = required ]
 }
 sim_check_expect_world() {
@@ -491,8 +511,8 @@ sim_check_expect_world() {
     tmp=$(mktemp -d)
     printf '%s\n' "$mounts" >"$tmp/mounts"
     printf '%s' "$sdf" >"$tmp/sdf"
-    line=$(python3 -X utf8 "$HERE/checks/world_check.py" "$expect" \
-        --args "$args" --mounts-file "$tmp/mounts" --sdf-file "$tmp/sdf") || rc=$?
+    line=$("$HIL_PY" -X utf8 "$(pypath "$HERE/checks/world_check.py")" "$expect" \
+        --args "$args" --mounts-file "$(pypath "$tmp/mounts")" --sdf-file "$(pypath "$tmp/sdf")") || rc=$?
     rm -rf "$tmp"
     if [ -n "${HIL_WORLD_CHECK_DIR:-}" ]; then
         printf '%s\n' "$line" >"$HIL_WORLD_CHECK_DIR/verdict.txt"
@@ -586,6 +606,67 @@ preflight() {
     rsh "$HIL_SANDBOX_HOST" "docker image inspect $(q "$HIL_SIM_IMAGE") >/dev/null" \
         || die "на песочнице нет образа $HIL_SIM_IMAGE (docker build -f docker/sim/Dockerfile -t $HIL_SIM_IMAGE .)"
     log "ROBOT_ID=$HIL_ROBOT_ID, песочница $HIL_SANDBOX_IP (iface=${HIL_SANDBOX_IFACE:-—}), роутеры робота: $HIL_ROBOT_ROUTERS"
+    check_sandbox_link
+}
+
+# Линк песочницы до любых действий на роботе (#5270): интерфейс есть и с несущей, адрес
+# HIL_SANDBOX_IP на машине (при заданном интерфейсе — именно на нём). Только чтение `ip`
+# на песочнице. Провод без несущей — отказ здесь, а не через пять минут на гейте.
+check_sandbox_link() {
+    local link addrs
+    if [ -n "$HIL_SANDBOX_IFACE" ]; then
+        link=$(rsh "$HIL_SANDBOX_HOST" "ip -o link show dev $(q "$HIL_SANDBOX_IFACE") 2>/dev/null" || true)
+        [ -n "$link" ] \
+            || die "песочница: интерфейса $HIL_SANDBOX_IFACE нет (HIL_SANDBOX_IFACE) — линк к роботу привязать не к чему"
+        case "$link" in
+            *LOWER_UP*) ;;
+            *) die "песочница: у $HIL_SANDBOX_IFACE нет несущей (кабель не подключён?) — линк к роботу не поднимется. Запас по Wi-Fi: HIL_SANDBOX_IP=<адрес Wi-Fi песочницы> HIL_SANDBOX_IFACE=<её Wi-Fi-интерфейс или пусто>" ;;
+        esac
+        addrs=$(rsh "$HIL_SANDBOX_HOST" "ip -o -4 addr show dev $(q "$HIL_SANDBOX_IFACE") 2>/dev/null" || true)
+        printf '%s\n' "$addrs" | grep -qF " $HIL_SANDBOX_IP/" \
+            || die "песочница: на $HIL_SANDBOX_IFACE нет адреса $HIL_SANDBOX_IP (HIL_SANDBOX_IP) — роутеру песочницы нечего слушать"
+    else
+        addrs=$(rsh "$HIL_SANDBOX_HOST" "ip -o -4 addr show 2>/dev/null" || true)
+        printf '%s\n' "$addrs" | grep -qF " $HIL_SANDBOX_IP/" \
+            || die "песочница: адреса $HIL_SANDBOX_IP нет ни на одном интерфейсе (HIL_SANDBOX_IP)"
+    fi
+}
+
+# Узел, по которому судим линк песочница ↔ робот: RSP Main Pi (тот же, что у сторожа rob_box_sim.hil).
+ROBOT_LINK_NODE="/robot_state_publisher"
+# Сырьё отказа пробы линка: что песочница знает о своих адресах и что пишет её роутер.
+link_probe_evidence() {
+    {
+        printf 'сырьё линка: HIL_SANDBOX_IP=%s HIL_SANDBOX_IFACE=%s connect=%s\n' \
+            "$HIL_SANDBOX_IP" "${HIL_SANDBOX_IFACE:-—}" "$(zenoh_connect)"
+        printf 'сырьё линка, ip -br addr песочницы:\n'
+        rsh "$HIL_SANDBOX_HOST" "ip -br addr 2>&1" || printf 'ip не ответил\n'
+        printf 'сырьё линка, журнал роутера песочницы (tail 15):\n'
+        rsh "$HIL_SANDBOX_HOST" "docker logs --tail 15 $(q "$HIL_SIM_PREFIX-zenoh-router") 2>&1 | cut -c1-240" \
+            || printf 'docker logs не ответил\n'
+    } >&2
+}
+# Проба линка песочница ↔ робот (#5270): замок уже взят, на роботе ещё ничего не тронуто.
+# Поднимает роутер песочницы теми же настройками, что пойдут в HIL, и смотрит граф глазами
+# сим-образа: виден RSP робота — линк есть и ROBOT_ID совпал. Робот ещё в бою, его ros2-control
+# жив, поэтому число /controller_manager здесь не судим — это дело гейта после остановки моторов.
+link_probe() {
+    local try out nodes
+    log "проба линка: роутер песочницы и снимок графа сим-образом (моторы ещё не тронуты)"
+    if ! sim_compose up -d --no-build zenoh-router >/dev/null 2>&1; then
+        log "❌ роутер песочницы не поднялся (compose up zenoh-router)"
+        return 1
+    fi
+    for try in $(seq 1 "$HIL_LINK_PROBE_TRIES"); do
+        out=$(rsh "$HIL_SANDBOX_HOST" "cd $(q "$HIL_SANDBOX_REPO") && $(sim_env) timeout $(q "$HIL_LINK_PROBE_TIMEOUT_S") docker compose -p $(q "$HIL_SIM_PROJECT") -f docker/sim/compose.yaml -f docker/sim/compose.hil.yaml run --rm --no-deps -T gazebo /ros_scripts/ros_with_namespace.sh python3 -m rob_box_sim.hil count --settle $(q "$HIL_LINK_PROBE_SETTLE_S") 2>/dev/null" || true)
+        if printf '%s\n' "$out" | grep -qx -- "$ROBOT_LINK_NODE"; then
+            nodes=$(printf '%s\n' "$out" | grep -c '^/')
+            log "✅ линк есть: песочница видит $ROBOT_LINK_NODE робота (узлов в графе: $nodes, снимок $try)"
+            return 0
+        fi
+    done
+    link_probe_evidence
+    return 1
 }
 
 validate_hil_run_token() {
@@ -615,6 +696,14 @@ cmd_on() {
     fi
     who+=" maps=$HIL_MAPS_DIR"
     rpi "$HIL_MAIN_HOST" lock-take "$HIL_LOCK" "$who" || die "HIL уже включён или замок остался: scripts/hil/hil.sh status / off"
+    # Линк проверяется после замка (второй on не тронет роутер работающего HIL) и до остановки
+    # моторов (#5270): робот ещё цел, отказ стоит секунды, а не простоя контура и голоса. Штатный
+    # off здесь не нужен — на Pi ничего не менялось; гасим пробный роутер и снимаем замок сами.
+    if ! link_probe; then
+        sim_down
+        rpi "$HIL_MAIN_HOST" lock-release "$HIL_LOCK" >/dev/null || log "⚠️  замок $HIL_LOCK не снят — scripts/hil/hil.sh off"
+        die "песочница не видит $ROBOT_LINK_NODE робота: линка Zenoh нет или ROBOT_ID не совпадает. Робот не тронут, замок снят; сырьё выше"
+    fi
     # Замок взят: дальше любой die возвращает робота штатным off, а не подсказкой (#5138).
     HIL_LOCK_HELD=1
 
@@ -797,7 +886,7 @@ cmd_restart() {
 svc_ready_word() {  # svc_ready_word <host> <контейнер>
     local raw word
     raw=$(rpi "$1" health "$2" 2>/dev/null) || raw=""
-    word=$(printf '%s\n' "$raw" | python3 -X utf8 "$HERE/checks/off_ready.py" --readiness --inspect - 2>/dev/null) || word=""
+    word=$(printf '%s\n' "$raw" | "$HIL_PY" -X utf8 "$(pypath "$HERE/checks/off_ready.py")" --readiness --inspect - 2>/dev/null) || word=""
     case "$word" in
         healthy|unhealthy|starting|none|absent) printf '%s' "$word" ;;
         *) printf '%s' starting ;;
@@ -878,7 +967,7 @@ off_ready_one() {  # off_ready_one <host> <контейнер> <returned-at> <no
     local host="$1" name="$2" returned="$3" now="$4" raw before
     raw=$(rpi "$host" health "$name" 2>/dev/null) || raw=""
     before=$(pre_field_of "$name")
-    printf '%s\n' "$raw" | python3 -X utf8 "$HERE/checks/off_ready.py" \
+    printf '%s\n' "$raw" | "$HIL_PY" -X utf8 "$(pypath "$HERE/checks/off_ready.py")" \
         --inspect - --before "$before" --returned-at "$returned" --now "$now" \
         | awk 'NR==1 { w=$0; next } { printf "%s\t%s\n", w, $0; found=1 } END { if (!found) print w }'
 }
@@ -1041,6 +1130,12 @@ cmd_status() {
     esac
 }
 
+# Вердикты кода нужны только on (мир Depot) и off (готовность сервисов): status и restart python не зовут.
+case "${1:-}" in
+    on | off)
+        HIL_PY=$(hil_pick_python) \
+            || die "нет рабочего локального python (пробовал: ${HIL_PY:-} python3 python) — вердикты кода checks/*.py не выполнить; задай HIL_PY=<интерпретатор>" ;;
+esac
 case "${1:-}" in
     on) cmd_on ;;
     off) cmd_off ;;
