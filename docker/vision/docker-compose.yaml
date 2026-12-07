@@ -243,6 +243,36 @@ services:
       - '--store_container_labels=false'
     restart: unless-stopped
 
+  # Агент здоровья узла (#5261): отдаёт сторожу на Sound Pi состояние контейнеров этой Pi
+  # (GET http://<узел>:9108/containers). Читает docker.sock, только GET.
+  # non-ROS service: ROS и Zenoh не использует, depends_on: zenoh-router не требуется —
+  # агент обязан отвечать и тогда, когда роутер красный.
+  health-agent:
+    # Образ led-matrix — ради python3: он уже стоит на Vision Pi, своего образа агенту не нужно.
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:led-matrix-${ROS_DISTRO:-humble}-${LED_MATRIX_TAG:-${IMAGE_TAG}}
+    container_name: health-agent-vision
+    pull_policy: if_not_present
+    network_mode: host
+    # mem_limit ADR-0111: процесс python на стандартной библиотеке, 20 MB RSS.
+    mem_limit: 64m
+    memswap_limit: 64m
+    environment:
+      - HEALTH_AGENT_HOST=vision
+      - HEALTH_AGENT_PROJECT=vision  # имя compose-проекта этой Pi: чужие контейнеры в снимок не попадают
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    entrypoint: ["python3", "/ros_scripts/health/container_agent.py"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9108/health', timeout=3)\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    labels:
+      logging: "promtail"
+
   # non-ROS service: Loki log shipper (profile: monitoring).
   # Не использует ROS/Zenoh, depends_on: zenoh-router не требуется.
   # Promtail - сбор логов из Docker контейнеров и отправка на машину мониторинга

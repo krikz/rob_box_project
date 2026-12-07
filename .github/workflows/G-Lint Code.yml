@@ -490,6 +490,7 @@ jobs:
             tests/unit/scripts/test_setup_vision_pi_swap.py \
             tests/unit/scripts/test_setup_vision_pi_systemd_unit.py \
             tests/unit/scripts/test_shifu_decisions_tags.py \
+            tests/unit/scripts/test_single_service_tag_step.py \
             tests/unit/scripts/test_start_ros2_control_urdf_path.py \
             tests/unit/scripts/test_start_vision_hailo_yaml_loader.py \
             tests/unit/scripts/test_tars_stats.py \

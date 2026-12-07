@@ -1,5 +1,9 @@
 # 🔍 Voice Assistant Infrastructure Audit
 
+> **Исторический документ (#4354).** Описывает голосовой стек октября–ноября 2025 года с диалогом v1
+> (`dialogue_node`). Диалог v1 удалён; актуальное устройство —
+> [docs/architecture/dialog-v2-overview.md](../../../docs/architecture/dialog-v2-overview.md).
+
 **Дата проверки:** 2025-10-13  
 **Проверенная ветка:** `feature/voice-assistant`  
 **Последний коммит:** 59540b6

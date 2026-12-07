@@ -692,6 +692,73 @@ services:
       - '--store_container_labels=false'
     restart: unless-stopped
 
+  # Агент здоровья узла (#5261): отдаёт сторожу на Sound Pi состояние контейнеров этой Pi
+  # (GET http://<узел>:9108/containers). Читает docker.sock, только GET.
+  # non-ROS service: ROS и Zenoh не использует, depends_on: zenoh-router не требуется —
+  # агент обязан отвечать и тогда, когда роутер красный.
+  health-agent:
+    # Образ telegram-bot — ради python3: он уже стоит на Sound Pi, своего образа агенту не нужно.
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:telegram-bot-${ROS_DISTRO:-humble}-${TELEGRAM_BOT_TAG:-${IMAGE_TAG}}
+    container_name: health-agent-sound
+    pull_policy: if_not_present
+    network_mode: host
+    # mem_limit ADR-0111: процесс python на стандартной библиотеке, 20 MB RSS.
+    mem_limit: 64m
+    memswap_limit: 64m
+    environment:
+      - HEALTH_AGENT_HOST=sound
+      - HEALTH_AGENT_PROJECT=sound  # имя compose-проекта этой Pi: чужие контейнеры в снимок не попадают
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    entrypoint: ["python3", "/ros_scripts/health/container_agent.py"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9108/health', timeout=3)\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    labels:
+      logging: "promtail"
+
+  # Сторож контейнеров (#5261): раз в 30 с опрашивает агентов здоровья трёх Pi и пишет владельцу в Telegram,
+  # когда контейнер красный дольше пяти минут, и когда он вернулся. Пороги и правила «без спама» —
+  # docker/common/scripts/health/alert_rules.py. Пишет напрямую в Bot API, не через telegram-bot:
+  # сообщение о красном telegram-bot должно уйти и тогда, когда красный он сам.
+  # non-ROS service: ROS и Zenoh не использует, depends_on: zenoh-router не требуется.
+  health-alert:
+    # Образ telegram-bot — ради python3: он уже стоит на Sound Pi, своего образа сторожу не нужно.
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:telegram-bot-${ROS_DISTRO:-humble}-${TELEGRAM_BOT_TAG:-${IMAGE_TAG}}
+    container_name: health-alert
+    pull_policy: if_not_present
+    network_mode: host
+    # mem_limit ADR-0111: процесс python на стандартной библиотеке, 20 MB RSS.
+    mem_limit: 64m
+    memswap_limit: 64m
+    environment:
+      # Агенты трёх Pi (узел=url через запятую).
+      - HEALTH_AGENTS=${HEALTH_AGENTS:-main=http://10.1.1.10:9108,vision=http://10.1.1.21:9108,sound=http://10.1.1.22:9108}
+      # Чат владельца. Пусто — сторож красный: сообщать некому.
+      - HEALTH_ALERT_CHAT_ID=${HEALTH_ALERT_CHAT_ID:-495039871}
+      - HEALTH_ALERT_STATE=/state/alert_state.json
+    env_file:
+      - .env.secrets  # TELEGRAM_BOT_TOKEN
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      # Состояние сторожа: перезапуск посреди случая не должен давать второе сообщение.
+      - health-alert-state:/state
+    entrypoint: ["python3", "/ros_scripts/health/container_alert.py"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 /ros_scripts/health/container_alert.py --check"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    labels:
+      logging: "promtail"
+
   # non-ROS service: Loki log shipper (profile: monitoring).
   # Не использует ROS/Zenoh, depends_on: zenoh-router не требуется.
   promtail:
@@ -726,3 +793,5 @@ volumes:
   # содержимое vision_quest-certs в sound_quest-certs (команды — в описании PR-7)
   # и перевести DNS quest.rob_box.local на 10.1.1.12.
   quest-certs:
+  # Состояние сторожа контейнеров (#5261): какие случаи уже сообщены владельцу.
+  health-alert-state:
