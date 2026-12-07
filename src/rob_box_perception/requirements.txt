@@ -1,4 +1,4 @@
 # DeepSeek API (совместимо с OpenAI SDK)
-openai>=3.60.0
+openai>=3.63.0
 # Timezone support (TimeAwarenessProvider)
 pytz
