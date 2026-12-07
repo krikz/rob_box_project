@@ -17,6 +17,7 @@
 * ``unhealthy`` по healthcheck docker;
 * контейнер, который уже работал, а теперь не ``running`` (``exited``, ``restarting``, ``dead``) или пропал.
   Одноразовый контейнер (политика перезапуска ``no``), завершившийся с кодом 0, — не красный: он отработал.
+  Убрали такой контейнер — он забыт молча: пропажа отработавшего не происшествие.
 
 ``starting`` — ни красный, ни зелёный: он не обнуляет ни тот, ни другой счётчик.
 """
@@ -69,6 +70,15 @@ def _host_title(host: str) -> str:
     return f"{HOST_TITLES.get(host, host)} Pi"
 
 
+def finished(container: Mapping[str, Any]) -> bool:
+    """Одноразовый контейнер отработал: политика перезапуска ``no``, вышел сам с кодом 0."""
+    return (
+        str(container.get("restart_policy") or "") == "no"
+        and str(container.get("state") or "") == "exited"
+        and int(container.get("exit_code") or 0) == 0
+    )
+
+
 def classify(container: Mapping[str, Any], was_running: bool) -> Tuple[str, str]:
     """Цвет контейнера по снимку агента и причина красного."""
     state = str(container.get("state") or "")
@@ -76,9 +86,9 @@ def classify(container: Mapping[str, Any], was_running: bool) -> Tuple[str, str]
     if state != "running":
         if not was_running:
             return PENDING, ""  # ещё ни разу не работал: создан, но не запущен
+        if finished(container):
+            return GREEN, ""
         exit_code = int(container.get("exit_code") or 0)
-        if str(container.get("restart_policy") or "") == "no" and state == "exited" and exit_code == 0:
-            return GREEN, ""  # одноразовый контейнер отработал
         return RED, f"не работает: {state or 'нет состояния'}, код выхода {exit_code}"
     if health == "unhealthy":
         reason = " ".join(str(container.get("reason") or "").split())
@@ -94,6 +104,7 @@ def _new_container(now: float) -> Dict[str, Any]:
         "last_seen": now,
         "present": True,
         "was_running": False,
+        "finished": False,
         "red_since": None,
         "green_since": None,
         "reason": "",
@@ -176,13 +187,15 @@ def observe(state: Dict[str, Any], snapshots: Mapping[str, Optional[Mapping[str,
             record["last_seen"], record["present"] = now, True
             if container.get("state") == "running":
                 record["was_running"] = True
+            record["finished"] = finished(container)
             _note_start(record, container, now)
             color, reason = classify(container, record["was_running"])
             _apply_color(record, color, reason, now)
         for key in [key for key in state["containers"] if key.startswith(f"{host}/") and key not in seen]:
             record = state["containers"][key]
             record["present"] = False
-            if now - record["last_seen"] >= FORGET_AFTER_S or not record["was_running"]:
+            # Отработавший одноразовый контейнер убрали (docker rm, compose down): это не пропажа.
+            if now - record["last_seen"] >= FORGET_AFTER_S or not record["was_running"] or record.get("finished"):
                 del state["containers"][key]
                 continue
             _apply_color(record, RED, "контейнер пропал", now)
