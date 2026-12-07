@@ -112,7 +112,8 @@ HIL_CHECKS_OWNER=hil-checks scripts/hil/checks/run_cancel_matrix.sh        # м�
   (`scripts/robot_dev/inject.sh`). Цель создаёт тул `move_direction`, проба в режиме `watch` только пишет
   `TRACK` правды Gazebo и своей цели не шлёт. PASS: в `voice.log` есть «Отправлен запрос …: move_direction»,
   «✅ Инструмент move_direction выполнен успешно» и строка `[navigate_to_pose] цель: frame_id=map`; сдвиг
-  первого и последнего `TRACK` в [0.75, 1.25] м; в `probe.log` нет `NAV_SENT`. Тул не вызвался —
+  первого и последнего `TRACK` в [0.70, 1.30] м — цель ± `xy_goal_tolerance` 0.25 ± 0.05 на локализацию (Nav2
+  останавливает робота на границе допуска: живой прогон 07.12 дал 0.759 м); в `probe.log` нет `NAV_SENT`. Тул не вызвался —
   `NOT_TRIGGERED`, не PASS. Пустые логи — `NO_DATA`. Живьём ещё не гонял: робот заморожен.
 - **`nav_aborted`** (#3789, #4435). Реплика `ABORT_PHRASE` уходит в диалог (`scripts/robot_dev/inject.sh`), проба
   слушает статусы. PASS: тул навигации вернул ABORTED, а `tts_node` сказал фразу ключа `motion.rejected.aborted`
