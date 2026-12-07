@@ -200,6 +200,15 @@ services:
       zenoh-router:
         condition: service_healthy
     restart: unless-stopped
+    # #5255: оба процесса обязаны жить. 28.11 icp_odometry умер, а контейнер девять суток был Up
+    # без проверки. Проба — по именам процессов, без ROS-узла (#5242). Перезапуск делает сторож в
+    # start_rtabmap.sh (docker/common/scripts/process_guard.py); эта проба — чтобы отказ был виден снаружи.
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -x icp_odometry >/dev/null && pgrep -x rtabmap >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
     labels:
       logging: "promtail"
 

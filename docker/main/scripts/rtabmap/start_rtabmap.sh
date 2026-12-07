@@ -82,4 +82,33 @@ if [ -n "${RTABMAP_SIM_TAG_LINEAR_VARIANCE:-}" ]; then
 fi
 
 echo "[start_rtabmap.sh] Launching with ${MODE_LAUNCH_ARGS[*]}: $*"
-exec "$@" "${IMU_ARGS[@]}" "${MODE_LAUNCH_ARGS[@]}" "${TAG_ARGS[@]}" "${SIM_TIME_LAUNCH_ARGS[@]}"
+
+# ── Сторож процессов (#5255) ────────────────────────────────────────────────
+# ros2 launch переживает смерть своего узла: 28.11.2026 icp_odometry упал на утверждении
+# апстрима, а контейнер девять суток оставался Up без одометрии. Поэтому launch идёт в
+# фоне, рядом — сторож обязательных процессов (читает /proc, ROS-узел не создаёт).
+# Выходит первый из двух — гасим второго и выходим: `restart: unless-stopped` поднимает
+# контейнер заново. Тот же список процессов — в healthcheck сервиса rtabmap
+# (docker-compose.yaml); их согласие держит tests/unit/docker/test_rtabmap_process_guard.py.
+REQUIRED_PROCESSES=(rtabmap)
+for launch_arg in "$@"; do
+    if [ "$launch_arg" = "icp_odometry:=true" ]; then
+        REQUIRED_PROCESSES+=(icp_odometry)
+    fi
+done
+
+"$@" "${IMU_ARGS[@]}" "${MODE_LAUNCH_ARGS[@]}" "${TAG_ARGS[@]}" "${SIM_TIME_LAUNCH_ARGS[@]}" &
+LAUNCH_PID=$!
+python3 /ros_scripts/process_guard.py run "${REQUIRED_PROCESSES[@]}" &
+GUARD_PID=$!
+
+# docker stop шлёт SIGTERM нам (PID 1) — передаём детям, иначе ждали бы SIGKILL.
+trap 'kill -TERM "$LAUNCH_PID" "$GUARD_PID" 2>/dev/null; wait; exit 143' TERM INT
+
+# Любой выход, включая 0 у launch, — повод перезапуска контейнера.
+wait -n "$LAUNCH_PID" "$GUARD_PID"
+STATUS=$?
+echo "[start_rtabmap.sh] launch или сторож процессов завершились (код $STATUS), перезапуск контейнера" >&2
+kill -TERM "$LAUNCH_PID" "$GUARD_PID" 2>/dev/null
+wait
+exit "$STATUS"

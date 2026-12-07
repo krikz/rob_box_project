@@ -11,7 +11,7 @@ rtabmap, Nav2. Отличаются две переменные окружени
 шага 2** (эталоны ниже сняты с develop ``662b7f6cd`` этим же стендом).
 
 Как устроен стенд: настоящий скрипт исполняется в ``bash``, но ``exec``,
-``ros2``, ``xacro``, ``python3``, ``sleep``, ``wait`` и ``source /opt/ros/...``
+``ros2``, ``xacro``, ``python3``, ``sleep``, ``wait``, ``kill`` и ``source /opt/ros/...``
 подменены функциями, которые печатают, что бы запустилось. ``exec`` ещё
 печатает содержимое params-файла из ``/tmp``, если он передан. ROS и Docker
 не нужны.
@@ -62,6 +62,9 @@ xacro() { echo "XACRO: $*" >&2; echo '<robot name="stub"/>' ; }
 python3() { echo "RUN: python3 $*"; }
 sleep() { :; }
 wait() { :; }
+# start_rtabmap.sh (#5255) после wait гасит фоновые launch и сторожа. Здесь wait подменён и возвращается
+# сразу — настоящий kill убил бы подставные команды раньше, чем они напечатают свою строку.
+kill() { :; }
 . "$SCRIPT" "$@"
 """
 
@@ -71,6 +74,9 @@ SIM_SWITCHES = (
 )
 
 RTABMAP_ARGS = ["ros2", "launch", "rtabmap_launch", "rtabmap.launch.py", "use_sim_time:=false"]
+# #5255: launch идёт в фоне под сторожем процессов, а не через exec. Аргументы launch прежние.
+# В этих аргументах нет icp_odometry:=true, поэтому сторож следит только за rtabmap.
+RTABMAP_GUARD = "RUN: python3 /ros_scripts/process_guard.py run rtabmap"
 
 
 def run_script(rel: str, env_extra: dict[str, str] | None = None, args: list[str] | None = None):
@@ -144,7 +150,8 @@ TWIST_MUX_EXPECTED = [
 RTABMAP_EXPECTED = sorted(
     [
         "RUN: python3 /scripts/patch_rtabmap_launch.py",
-        "EXEC: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
+        RTABMAP_GUARD,
+        "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
         "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true",
     ]
 )
@@ -185,6 +192,18 @@ def test_rtabmap_without_flag_is_unchanged():
     r = run_script("rtabmap/start_rtabmap.sh", args=RTABMAP_ARGS)
     assert r.returncode == 0, r.stdout
     assert commands(r.stdout) == RTABMAP_EXPECTED
+
+
+def test_rtabmap_guard_watches_icp_odometry_when_launch_starts_it():
+    # Команда сервиса rtabmap в docker-compose.yaml несёт icp_odometry:=true: сторож (#5255) следит за обоими узлами.
+    args = RTABMAP_ARGS[:4] + ["icp_odometry:=true"] + RTABMAP_ARGS[4:]
+    r = run_script("rtabmap/start_rtabmap.sh", args=args)
+    assert r.returncode == 0, r.stdout
+    assert "RUN: python3 /ros_scripts/process_guard.py run rtabmap icp_odometry" in commands(r.stdout)
+    assert (
+        "RUN: ros2 launch rtabmap_launch rtabmap.launch.py icp_odometry:=true use_sim_time:=false "
+        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true"
+    ) in commands(r.stdout)
 
 
 def test_robot_state_publisher_without_flag_is_unchanged():
@@ -235,7 +254,8 @@ def test_rtabmap_sim_time_goes_after_compose_args():
     assert commands(r.stdout) == sorted(
         [
             "RUN: python3 /scripts/patch_rtabmap_launch.py",
-            "EXEC: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
+            RTABMAP_GUARD,
+            "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true use_sim_time:=true",
         ]
     )
@@ -270,7 +290,8 @@ def test_bad_use_sim_time_fails_loudly(rel, args):
     r = run_script(rel, {"USE_SIM_TIME": "yes"}, args)
     assert r.returncode != 0
     assert "USE_SIM_TIME='yes'" in r.stdout
-    assert not any(line.startswith("EXEC: ") for line in r.stdout.splitlines())
+    # rtabmap запускает launch не через exec, а в фоне под сторожем (#5255) — его тоже быть не должно.
+    assert not any(line.startswith(("EXEC: ", "RUN: ros2 launch")) for line in r.stdout.splitlines())
 
 
 def test_bad_urdf_sim_fails_loudly():
@@ -295,7 +316,7 @@ def test_rtabmap_reads_imu_topic_from_flag():
     r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_IMU_TOPIC": "/imu/data"}, RTABMAP_ARGS)
     assert r.returncode == 0, r.stdout
     assert (
-        "EXEC: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
+        "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
         "imu_topic:=/imu/data wait_imu_to_init:=true localization:=true"
     ) in commands(r.stdout)
 
@@ -446,7 +467,8 @@ def test_rtabmap_mapping_in_sim_starts_fresh_incremental_map():
     assert commands(r.stdout) == sorted(
         [
             "RUN: python3 /scripts/patch_rtabmap_launch.py",
-            "EXEC: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
+            RTABMAP_GUARD,
+            "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
             "localization:=false args:=--delete_db_on_start use_sim_time:=true",
         ]
@@ -461,7 +483,7 @@ def test_rtabmap_mapping_refused_on_robot(env):
     r = run_script("rtabmap/start_rtabmap.sh", env, RTABMAP_ARGS)
     assert r.returncode != 0
     assert "RTABMAP_START_MODE=mapping" in r.stdout
-    assert not any(line.startswith("EXEC: ") for line in r.stdout.splitlines())
+    assert not any(line.startswith(("EXEC: ", "RUN: ros2 launch")) for line in r.stdout.splitlines())
 
 
 def test_rtabmap_bad_start_mode_fails_loudly():
@@ -470,7 +492,7 @@ def test_rtabmap_bad_start_mode_fails_loudly():
     )
     assert r.returncode != 0
     assert "RTABMAP_START_MODE='slam'" in r.stdout
-    assert not any(line.startswith("EXEC: ") for line in r.stdout.splitlines())
+    assert not any(line.startswith(("EXEC: ", "RUN: ros2 launch")) for line in r.stdout.splitlines())
 
 
 # ── Вес тега-ориентира (#4346, стенд локализации): только в симе ────────────
@@ -486,7 +508,8 @@ def test_rtabmap_sim_tag_variance_becomes_launch_arg():
     assert commands(r.stdout) == sorted(
         [
             "RUN: python3 /scripts/patch_rtabmap_launch.py",
-            "EXEC: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
+            RTABMAP_GUARD,
+            "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
             "localization:=true tag_linear_variance:=0.01 use_sim_time:=true",
         ]
@@ -497,7 +520,7 @@ def test_rtabmap_sim_tag_variance_refused_on_robot():
     r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_SIM_TAG_LINEAR_VARIANCE": "0.01"}, RTABMAP_ARGS)
     assert r.returncode != 0
     assert "RTABMAP_SIM_TAG_LINEAR_VARIANCE" in r.stdout
-    assert not any(line.startswith("EXEC: ") for line in r.stdout.splitlines())
+    assert not any(line.startswith(("EXEC: ", "RUN: ros2 launch")) for line in r.stdout.splitlines())
 
 
 @pytest.mark.parametrize("value", ["abc", "0.01 x:=1", "-1"])
@@ -508,4 +531,4 @@ def test_rtabmap_sim_tag_variance_must_be_a_number(value):
         RTABMAP_ARGS,
     )
     assert r.returncode != 0
-    assert not any(line.startswith("EXEC: ") for line in r.stdout.splitlines())
+    assert not any(line.startswith(("EXEC: ", "RUN: ros2 launch")) for line in r.stdout.splitlines())
