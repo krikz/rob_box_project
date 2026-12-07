@@ -4,15 +4,17 @@
 
 1. сразу - действие «печатает» (``sendChatAction typing``; Telegram гасит его через 5 с, поэтому повтор каждые 4 с);
 2. если ход длится дольше ``PROGRESS_AFTER_S`` и код хода прислал подпись шага («Думаю…», «Делаю…») - ОДИН индикатор,
-   который правится, а не поток новых сообщений: в личном чате это черновик ``sendMessageDraft`` (Bot API 9.3+,
-   доступен всем ботам с 9.5; временный, исчезает сам, когда уходит настоящее сообщение), в группе или если
-   черновик отвергнут - одно сообщение, которое правится ``editMessageText`` и удаляется перед ответом;
+   который правится, а не поток новых сообщений: сообщение с кнопкой «стоп», которое правится ``editMessageText``
+   и удаляется перед ответом. В личном чате вместо него можно включить черновик ``sendMessageDraft``
+   (``DRAFT_ENV``; Bot API 9.3+, временный, исчезает сам, когда уходит настоящее сообщение); отвергнут черновик -
+   идёт то же сообщение;
 3. ответ - сообщения :func:`chat_render.render`; если Telegram отверг разметку, та же реплика уходит голым текстом.
 
 Кнопка «стоп» и ответ-цитата (#4243, договор с хостом диалога - :mod:`.chat_refs`):
 
-* на индикаторе хода есть кнопка «стоп»: у черновика - родная (``can_stop``, Bot API 10.3; нажатие приходит
-  обновлением ``stopped_message_generation``), у правимого сообщения - инлайн-кнопка. Нажатие снимает индикатор
+* на индикаторе хода есть кнопка «стоп»: у правимого сообщения - инлайн-кнопка (видна в любом приложении,
+  поэтому это индикатор по умолчанию и в личном чате), у черновика - родная (``can_stop``, Bot API 10.3; нажатие
+  приходит обновлением ``stopped_message_generation``; рисуют её не все приложения). Нажатие снимает индикатор
   (:meth:`ChatSender.stop`); просьбу остановить ход хосту шлёт нода;
 * ответ привязывается к сообщению человека цитатой (``reply_parameters``), когда без неё непонятно, на что он:
   в группе - всегда, в личном чате - только если после вопроса человек написал что-то ещё. Одна цитата на вопрос
@@ -80,6 +82,20 @@ _RICH_OFF = frozenset({"0", "false", "no", "off"})
 def rich_enabled_from_env() -> bool:
     """Rich включены, если переменная не задана или не из списка «выключено»."""
     return os.environ.get(RICH_ENV, "").strip().lower() not in _RICH_OFF
+
+
+#: Переменная окружения: индикатор хода в личном чате - черновиком Bot API (``sendMessageDraft``) с родной кнопкой
+#: «стоп» (``can_stop``). По умолчанию выключено: приёмка #4243 07.12 - Telegram параметр принимает, а приложение
+#: владельца кнопку не рисует; пока идёт черновик, на месте «Отправить» у него крутится спиннер. Поэтому индикатор
+#: везде один: правимое сообщение с инлайн-кнопкой, она есть в любом приложении. Включить: ``1`` / ``true`` /
+#: ``yes`` / ``on``.
+DRAFT_ENV = "TELEGRAM_DRAFT_INDICATOR"
+_DRAFT_ON = frozenset({"1", "true", "yes", "on"})
+
+
+def draft_enabled_from_env() -> bool:
+    """Черновик включён, только если переменная задана и из списка «включено»."""
+    return os.environ.get(DRAFT_ENV, "").strip().lower() in _DRAFT_ON
 
 
 Sleep = Callable[[float], Awaitable[Any]]
@@ -164,6 +180,17 @@ def _is_markup_error(exc: Exception) -> bool:
     return "parse entities" in str(exc).lower() or "can't parse" in str(exc).lower()
 
 
+#: Отказы Telegram, в которых дело в адресате, а не в сообщении.
+_RECIPIENT_REFUSALS = ("chat not found", "bot was blocked", "bot was kicked", "user is deactivated")
+
+
+def _is_recipient_error(exc: Exception) -> bool:
+    """Telegram отказал из-за адресата (чата нет, бот заблокирован или выгнан): про сам вид сообщения такой
+    отказ ничего не говорит. ``Forbidden`` - имя класса python-telegram-bot, как в :func:`_is_transient`."""
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    return "Forbidden" in names or any(mark in str(exc).lower() for mark in _RECIPIENT_REFUSALS)
+
+
 def _with_reply(kwargs: Dict[str, Any], reply_to: Optional[int]) -> Dict[str, Any]:
     """Аргументы отправки с ответом-цитатой (``reply_parameters`` Bot API), если она нужна. Вопрос удалён - ответ
     всё равно уходит, просто без цитаты."""
@@ -177,8 +204,10 @@ class ChatSender:
 
     def __init__(self, bot: Any, clock: Callable[[], float] = time.monotonic, sleep: Sleep = asyncio.sleep,
                  log: logging.Logger = _LOG, rich: Optional[bool] = None,
-                 last_incoming: Callable[[int], int] = lambda _chat_id: 0) -> None:
+                 last_incoming: Callable[[int], int] = lambda _chat_id: 0, draft: Optional[bool] = None) -> None:
         self.bot = bot
+        #: Индикатор личного чата черновиком (иначе - правимым сообщением с кнопкой, как в группе).
+        self._draft = draft_enabled_from_env() if draft is None else draft
         # Rich messages - по умолчанию вкл.: PTB 21.11.1 метода не знает, шлём сырым do_api_request; отказ - откат на HTML навсегда
         self._rich_ok = rich_enabled_from_env() if rich is None else rich
         self._clock = clock
@@ -196,7 +225,7 @@ class ChatSender:
             turn.started = self._clock()  # новое сообщение подряд - срок хода считаем заново
             _wait_for(turn, ref)
             return
-        turn = _Turn(started=self._clock())
+        turn = _Turn(started=self._clock(), draft_ok=self._draft)
         _wait_for(turn, ref)
         self._turns[chat_id] = turn
         turn.task = asyncio.ensure_future(self._pulse(chat_id, turn))
@@ -365,12 +394,18 @@ class ChatSender:
 
     async def _send_rich(self, chat_id: int, item: chat_render.Rendered, reply_to: Optional[int] = None) -> bool:
         """Реплика богатым сообщением (``rich_message.html`` - тот же HTML, что у :func:`chat_render.render`); ``False`` -
-        Telegram отказал, дальше идёт обычный HTML (и до перезапуска rich больше не пробуем)."""
+        Telegram отказал, дальше идёт обычный HTML. Отказ по существу выключает rich до перезапуска; отказ по
+        адресату (:func:`_is_recipient_error`) - нет."""
         kwargs = _with_reply({"chat_id": chat_id, "rich_message": {"html": item.text}}, reply_to)
         try:
             await self._retry("sendRichMessage", lambda: self.bot.do_api_request("sendRichMessage", api_kwargs=kwargs))
             return True
         except Exception as exc:  # noqa: BLE001
+            if _is_recipient_error(exc):
+                # Отказ по адресату: одному чату не дошло - остальным rich не выключаем (приёмка #4243, 07.12:
+                # один ответ в несуществующий чат выключил rich всем до перезапуска бота).
+                self._log.warning("sendRichMessage chat=%s: отказ по адресату (%r), rich остаётся", chat_id, exc)
+                return False
             self._rich_ok = _is_transient(exc)  # сеть моргнула - rich остаётся; отказ сервера - выключаем
             self._log.warning("sendRichMessage отвергнут (%r): ответы идут обычным HTML, chat=%s", exc, chat_id)
             return False
@@ -392,6 +427,6 @@ class ChatSender:
 
 
 __all__ = [
-    "ACTION_TYPING", "ChatSender", "DRAFT_ID", "KIND_BEGIN", "KIND_STOP", "PROGRESS_AFTER_S", "RETRY_ATTEMPTS",
+    "ACTION_TYPING", "ChatSender", "DRAFT_ENV", "DRAFT_ID", "KIND_BEGIN", "KIND_STOP", "PROGRESS_AFTER_S", "RETRY_ATTEMPTS",
     "RICH_ENV", "STOP_CALLBACK", "STOP_LABEL", "TURN_MAX_S",
 ]
