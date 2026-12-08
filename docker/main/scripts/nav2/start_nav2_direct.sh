@@ -7,7 +7,7 @@ echo "Starting Nav2 nodes directly..."
 
 # Source ROS2
 source /opt/ros/humble/setup.bash
-# #4475: WouldSpinOnStall зовёт rob_box_teleop.turn_in_place.free_spin — тот файл,
+# #4475: WouldSpinOnStall зовёт rob_box_teleop.turn_in_place.turn_before_follow — тот файл,
 # что проверяет pytest. Том compose кладёт пакет в /opt/rob_box/teleop.
 if [ -d /opt/rob_box/teleop/rob_box_teleop ]; then
     export PYTHONPATH="/opt/rob_box/teleop${PYTHONPATH:+:}${PYTHONPATH}"

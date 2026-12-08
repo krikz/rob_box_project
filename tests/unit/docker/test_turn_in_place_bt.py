@@ -1,8 +1,16 @@
 """Дерево NavigateToPose вставляет разворот до свободного курса перед FollowPath (#4475).
 
-Угол считает ``turn_in_place.free_spin`` (pytest рядом). Узел ``WouldSpinOnStall``
-только вызывает его и пишет угол в доску. Нет угла — доска получает 0: Humble Spin
-на 0 рад сразу успешен и колёс не трогает. Фиксированные 1.57 рад в эту ветку не ставятся.
+Угол считает ``turn_in_place.turn_before_follow`` (pytest рядом). Узел ``WouldSpinOnStall``
+только вызывает его и пишет угол в доску, ``TurnSpin`` шлёт разворот на этот угол.
+Нет угла — доска получает 0: Spin behavior_server на 0 рад сразу успешен и колёс не
+трогает. Фиксированные 1.57 рад в эту ветку не ставятся.
+
+HIL 08.12 нашёл, что ветка не работала с рождения, по трём причинам сразу: подписку узла
+на ``/scan`` никто не крутил; штатный ``Spin`` дерева читал угол до того, как он появлялся
+на доске; путь переводился в корпус на штамп планирования, и после разворота он снова
+оказывался «позади». Тесты ниже держат устройство всех трёх починок; что разворот
+действительно едет, проверяет прогон HIL (``docs/runbooks/hil-turns.md``), а не эти
+проверки текста.
 """
 
 from __future__ import annotations
@@ -19,6 +27,12 @@ DOCKERFILE = REPO / "docker" / "main" / "nav2" / "Dockerfile"
 SIM_DOCKERFILE = REPO / "docker" / "sim" / "Dockerfile"
 PLUGIN = REPO / "docker" / "main" / "nav2" / "would_spin_on_stall.cpp"
 BRIDGE = REPO / "docker" / "main" / "nav2" / "turn_in_place_py.hpp"
+#: Клиент действия Spin для узла TurnSpin: без этих библиотек .so не слинкуется.
+TURN_SPIN_LIBRARIES = (
+    "-lrclcpp_action",
+    "-lnav2_msgs__rosidl_typesupport_cpp",
+    "-laction_msgs__rosidl_typesupport_cpp",
+)
 
 
 def _root() -> ET.Element:
@@ -29,20 +43,42 @@ def test_follow_path_is_preceded_by_a_computed_spin():
     recovery = _root().find("BehaviorTree/RecoveryNode")
     follow = recovery.find("PipelineSequence/RecoveryNode[@name='FollowPath']")
     sequence = follow.find("Sequence[@name='TurnThenFollow']")
-    assert [child.tag for child in sequence] == ["Fallback", "Spin", "FollowPath"]
+    assert [child.tag for child in sequence] == ["Fallback", "TurnSpin", "FollowPath"]
     stall = sequence.find("Fallback/WouldSpinOnStall")
     assert stall.get("path") == "{path}"
     assert stall.get("turn_spin_dist") == "{turn_spin_dist}"
-    turn_spin = sequence.find("Spin")
+    turn_spin = sequence.find("TurnSpin")
     assert turn_spin.get("spin_dist") == "{turn_spin_dist}"
-    # Humble Spin default is_recovery=true → increment_recovery_count на каждом
-    # старте TurnThenFollow (в т.ч. Spin 0) при годном пути. Разворот — не recovery.
-    assert turn_spin.get("is_recovery") == "false"
+    # Штатный Spin Humble читает spin_dist в конструкторе: угол с доски до него не
+    # доходит, в ветке его быть не должно ни напрямую, ни глубже.
+    assert sequence.find(".//Spin") is None
     # Нет угла — 0, а не фиксированные 1.57 рад recovery.
     blackboard = sequence.find("Fallback/SetBlackboard")
     assert blackboard.get("output_key") == "turn_spin_dist"
     assert blackboard.get("value") == "0.0"
-    assert sequence.find(".//Spin").get("spin_dist") != "1.57"
+    assert turn_spin.get("spin_dist") != "1.57"
+
+
+def test_turn_spin_reads_the_angle_on_every_start():
+    """TurnSpin берёт угол с доски в on_tick, а не в конструкторе, и шлёт действие ``spin``."""
+    code = _code(PLUGIN.read_text(encoding="utf-8"))
+    turn_spin = code[code.index("class TurnSpin"):code.index("}  // namespace rob_box")]
+    assert "nav2_behavior_tree::BtActionNode<nav2_msgs::action::Spin>" in turn_spin
+    tick_start = turn_spin.index("void on_tick() override")
+    on_tick = turn_spin[tick_start : turn_spin.index("static BT::PortsList providedPorts()")]
+    assert 'getInput("spin_dist", dist);' in on_tick
+    assert "goal_.target_yaw = dist;" in on_tick
+    constructor = turn_spin[:tick_start]
+    assert "getInput" not in constructor
+    assert "increment_recovery_count" not in turn_spin
+    registration = code[code.index("BT_REGISTER_NODES(factory)"):]
+    assert 'std::make_unique<rob_box::TurnSpin>(name, "spin", config)' in registration
+    assert 'factory.registerBuilder<rob_box::TurnSpin>("TurnSpin", builder)' in registration
+    # Клиент действия Spin линкуется в обоих образах, где грузится дерево.
+    for dockerfile in (DOCKERFILE, SIM_DOCKERFILE):
+        text = dockerfile.read_text(encoding="utf-8")
+        for library in TURN_SPIN_LIBRARIES:
+            assert library in text, f"{dockerfile.parent.name}/Dockerfile: нет {library}"
 
 
 def test_recovery_spin_stays_a_fixed_recovery():
@@ -62,7 +98,7 @@ def test_recovery_spin_stays_a_fixed_recovery():
     assert recovery.find(".//Script") is None
 
 
-def test_plugin_is_loaded_and_calls_free_spin():
+def test_plugin_is_loaded_and_calls_turn_before_follow():
     params = yaml.safe_load(PARAMS.read_text(encoding="utf-8"))
     libs = params["bt_navigator"]["ros__parameters"]["plugin_lib_names"]
     assert "rob_box_would_spin_on_stall_bt_node" in libs
@@ -70,7 +106,7 @@ def test_plugin_is_loaded_and_calls_free_spin():
     assert "free_heading_spin_rad" in text
     assert 'registerNodeType<rob_box::WouldSpinOnStall>("WouldSpinOnStall")' in text
     bridge = BRIDGE.read_text(encoding="utf-8")
-    assert "from rob_box_teleop.turn_in_place import free_spin" in bridge
+    assert "from rob_box_teleop.turn_in_place import turn_before_follow" in bridge
     assert "body_from_nav2_params" in bridge
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
     assert "librob_box_would_spin_on_stall_bt_node.so" in dockerfile
@@ -84,9 +120,11 @@ def test_plugin_is_loaded_and_calls_free_spin():
     assert "tf2_geometry_msgs/tf2_geometry_msgs.hpp" in text
     assert "-lorocos-kdl" in dockerfile
     # Скан и путь уже в base_footprint: map-yaw прячет стену за спину.
-    assert "free_heading_spin_rad(points, way, clearance, spin)" in text
+    assert "free_heading_spin_rad(points, way, clearance, has_goal_yaw, goal_yaw, spin)" in text
     assert "yaw_of(pose.pose.orientation)" not in text
-    assert "free_spin(body, (0.0, 0.0, 0.0), points, path, float(clearance_m))" in bridge
+    assert "turn_before_follow(body, (0.0, 0.0, 0.0), points, path, float(clearance_m), goal_yaw)" in bridge
+    # Ветка «нос в стене» на роботе выключена: узел её не зовёт (заголовок turn_in_place).
+    assert "free_spin" not in bridge
     # Humble ConditionNode::halt() final — сброс start_ в tick, иначе вторая
     # цель видит сдвиг от первой. Угол по-прежнему в base_footprint, не map-yaw.
     assert "void halt() override" not in text
@@ -94,3 +132,65 @@ def test_plugin_is_loaded_and_calls_free_spin():
     assert "start_valid_ = false" in text
     assert "status() == BT::NodeStatus::IDLE" in text
     assert "new_path" in text
+
+
+def _code(text: str) -> str:
+    """Исходник без строк-комментариев: проверяется код, а не рассказ о нём."""
+    return "\n".join(line for line in text.splitlines() if not line.strip().startswith("//"))
+
+
+def test_plugin_services_its_own_scan_subscription():
+    """Узел дерева на доске в Humble никто не крутит: подписке нужны своя группа и свой исполнитель.
+
+    HIL 08.12 (#4475): подписка в группе по умолчанию не получила ни одного скана, узел отвечал
+    FAILURE на каждом из 298 тиков, предповорот не сработал ни разу. Тест держит устройство
+    подписки; что скан доходит и узел отвечает SUCCESS, проверяется прогоном HIL, не этим тестом.
+    """
+    code = _code(PLUGIN.read_text(encoding="utf-8"))
+    assert "create_callback_group(" in code
+    assert "rclcpp::CallbackGroupType::MutuallyExclusive, false" in code
+    assert "callback_group_executor_.add_callback_group(callback_group_, node_->get_node_base_interface())" in code
+    assert "sub_option.callback_group = callback_group_" in code
+    # Единственная подписка узла создаётся с этой группой.
+    assert code.count("create_subscription<") == 1
+    subscription = code[code.index("create_subscription<"):]
+    assert "sub_option);" in subscription[: subscription.index("}\n")]
+    # tick() прокручивает исполнитель до первой проверки scan_.
+    tick = code[code.index("BT::NodeStatus tick() override"):]
+    assert "callback_group_executor_.spin_some();" in tick
+    assert tick.index("callback_group_executor_.spin_some();") < tick.index("!scan_")
+
+
+def test_plugin_takes_a_scan_that_arrived_during_the_tick():
+    """Скан из очереди мог прийти до прошлого тика: очередь сливается, берётся пришедший сейчас."""
+    code = _code(PLUGIN.read_text(encoding="utf-8"))
+    tick = code[code.index("BT::NodeStatus tick() override"):]
+    drain = tick.index("callback_group_executor_.spin_some();")
+    reset = tick.index("scan_.reset();")
+    wait = tick.index("callback_group_executor_.spin_once(kScanWaitSlice)")
+    assert drain < reset < wait < tick.index("!getInput(\"path\", path)")
+    assert "constexpr int kScanWaitSlices = 4;" in code
+    assert "constexpr std::chrono::milliseconds kScanWaitSlice{50};" in code
+
+
+def test_plugin_passes_goal_yaw_only_when_the_planner_gave_one():
+    """Курс цели — последняя поза пути в base_footprint; нулевой кватернион — курса нет, в Python уходит None."""
+    code = _code(PLUGIN.read_text(encoding="utf-8"))
+    assert "if (i + 1 == path.poses.size() && oriented)" in code
+    assert "goal_yaw = yaw_of(in.pose.orientation);" in code
+    bridge = _code(BRIDGE.read_text(encoding="utf-8"))
+    assert "bool has_goal_yaw, double goal_yaw, double & spin_rad" in bridge
+    assert 'PyDict_SetItemString(globals, "goal_yaw", Py_None);' in bridge
+    assert "if (has_goal_yaw && std::isfinite(goal_yaw))" in bridge
+
+
+def test_plugin_transforms_the_path_at_scan_time():
+    """Путь преобразуется в base_footprint на время скана, а не на время планирования.
+
+    HIL 08.12, прогон door_turn_3: со штампом планирования tf2 брал позу корпуса до разворота, путь
+    снова «оказывался позади», и узел заказывал второй разворот на тот же угол.
+    """
+    code = _code(PLUGIN.read_text(encoding="utf-8"))
+    path_in_base = code[code.index("bool path_in_base("):]
+    restamp = path_in_base.index("in.header.stamp = scan_->header.stamp;")
+    assert restamp < path_in_base.index("tf_->transform(in, base_frame_")

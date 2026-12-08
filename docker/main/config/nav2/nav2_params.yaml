@@ -31,7 +31,7 @@ bt_navigator:
     - nav2_smooth_path_action_bt_node
     - nav2_follow_path_action_bt_node
     - nav2_spin_action_bt_node
-    # #4475: WouldSpinOnStall — угол разворота до свободного курса (free_spin).
+    # #4475: WouldSpinOnStall — угол разворота перед FollowPath (turn_before_follow); в том же .so узел TurnSpin.
     - rob_box_would_spin_on_stall_bt_node
     - nav2_wait_action_bt_node
     - nav2_back_up_action_bt_node
@@ -129,6 +129,15 @@ controller_server:
       linear_granularity: 0.05
       angular_granularity: 0.025
       transform_tolerance: 0.5  # Increased from 0.3 - tolerate ICP latency
+      # Отрезок пути, который DWB отдаёт критикам (dwb_local_planner.cpp, transformGlobalPlan, Nav2 1.1.20):
+      # начало — первая точка ближе prune_distance, конец — первая ОТ НАЧАЛА точка дальше
+      # forward_prune_distance. При умолчаниях 2.0 / 2.0 начало лежит ровно на пороге, и зубец пути в
+      # 1–2 см обрывает отрезок на первой же точке: критики получают одну точку в 2 м позади робота, DWB
+      # выбирает ход назад, а Oscillation после смены знака v запирает ход вперёд. HIL turn90 08.12 (#5276):
+      # при 2.0 / 2.0 — 7 из 15 прогонов с командой «назад» через 2 м после поворота, 2 провала;
+      # при 1.0 / 2.0 — 0 из 8, все восемь чисто. Хвост позади робота критикам не нужен, запас 1 м зубцу не достать.
+      prune_distance: 1.0
+      forward_prune_distance: 2.0
       xy_goal_tolerance: 0.25  # Match general_goal_checker
       trans_stopped_velocity: 0.03  # Don't classify slow arc motion as a full stop
       short_circuit_trajectory_evaluation: true

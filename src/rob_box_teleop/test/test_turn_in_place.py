@@ -11,7 +11,15 @@ import math
 import yaml
 
 from rob_box_teleop import proximity as px
-from rob_box_teleop.turn_in_place import REAR_AXLE_X_M, _swept_pose, facing_wall, free_spin
+from rob_box_teleop.turn_in_place import (
+    REAR_AXLE_X_M,
+    _swept_pose,
+    body_gap,
+    facing_wall,
+    free_spin,
+    turn_before_follow,
+    turn_to_path_behind,
+)
 from rob_box_teleop.turn_then_follow import FOLLOW, SPIN, next_bt_node
 
 BODY = px.Body(-0.3036, 0.3064, -0.3025, 0.3025)
@@ -47,7 +55,7 @@ def test_facing_partition_with_path_spins_before_follow():
     scan = _ahead(WALL_AHEAD_M)
     path = [(0.0, 0.0), (0.2, 0.6), (1.2, 0.6)]
     assert facing_wall(BODY, pose, scan, CLEARANCE_M)
-    node, spin = next_bt_node(BODY, pose, scan, path, CLEARANCE_M, progress_m=0.0)
+    node, spin = next_bt_node(BODY, pose, scan, path, CLEARANCE_M, progress_m=0.0, wall_turn=True)
     assert node == SPIN
     assert spin == free_spin(BODY, pose, scan, path, CLEARANCE_M)
     assert spin is not None and 0.0 < abs(spin) < math.pi
@@ -68,9 +76,11 @@ def test_moving_robot_is_not_preempted_by_spin():
     pose = (0.0, 0.0, 0.0)
     scan = _ahead(WALL_AHEAD_M)
     path = [(0.2, 0.6), (1.2, 0.6)]
-    assert next_bt_node(BODY, pose, scan, path, CLEARANCE_M, progress_m=0.08) == (FOLLOW, None)
-    assert next_bt_node(BODY, pose, scan, path, CLEARANCE_M, progress_m=0.0, vx=0.05) == (FOLLOW, None)
-    assert next_bt_node(BODY, pose, scan, path, CLEARANCE_M, progress_m=0.0, wz=0.2) == (FOLLOW, None)
+    assert next_bt_node(BODY, pose, scan, path, CLEARANCE_M, progress_m=0.08, wall_turn=True) == (FOLLOW, None)
+    assert next_bt_node(BODY, pose, scan, path, CLEARANCE_M, progress_m=0.0, vx=0.05, wall_turn=True) == (FOLLOW, None)
+    assert next_bt_node(BODY, pose, scan, path, CLEARANCE_M, progress_m=0.0, wz=0.2, wall_turn=True) == (FOLLOW, None)
+    # Стоит и не продвинулся — та же поза даёт разворот: отказы выше вызваны движением, а не позой.
+    assert next_bt_node(BODY, pose, scan, path, CLEARANCE_M, progress_m=0.0, wall_turn=True)[0] == SPIN
 
 
 def test_no_path_does_not_insert_spin():
@@ -104,7 +114,7 @@ def test_short_turn_out_of_dead_end_when_arc_stays_clear():
     pose = (0.0, 0.0, 0.0)
     scan = _ahead(WALL_AHEAD_M) + _sides(half_m=1.5)  # стены далеко, короткая дуга свободна
     path = [(0.0, 0.0), (0.15, 0.8), (1.0, 0.8)]
-    node, spin = next_bt_node(BODY, pose, scan, path, CLEARANCE_M, progress_m=0.0)
+    node, spin = next_bt_node(BODY, pose, scan, path, CLEARANCE_M, progress_m=0.0, wall_turn=True)
     assert node == SPIN
     assert spin is not None and 0.0 < abs(spin) < math.pi / 2
 
@@ -124,7 +134,7 @@ def test_section8_opening_facing_partition_spins_toward_the_gap():
     spin = free_spin(BODY, pose, partition, pose_path, CLEARANCE_M, pivot_x=REAR_AXLE_X_M)
     assert spin is not None and 0.0 < spin < math.pi / 2
     assert abs(spin - 1.57) > 0.2
-    node, commanded = next_bt_node(BODY, pose, partition, pose_path, CLEARANCE_M, progress_m=0.0)
+    node, commanded = next_bt_node(BODY, pose, partition, pose_path, CLEARANCE_M, progress_m=0.0, wall_turn=True)
     assert (node, commanded) == (SPIN, spin)
 
 
@@ -159,3 +169,203 @@ def test_clearance_is_the_guard_spin_stop_not_a_new_threshold():
     planner = doc["planner_server"]["ros__parameters"]["GridBased"]
     assert planner["allow_unknown"] is True
     assert CLEARANCE_M == 0.10
+
+
+# --- путь уходит назад (#4475, HIL 08.12: цель позади — DWB едет к ней задом) ---------------
+
+
+def _straight_back(length_m, step_m=0.125):
+    """Путь прямо назад от базы, как его даёт NavFn: точки через ``step_m``."""
+    count = int(round(length_m / step_m))
+    return [(-step_m * i, 0.0) for i in range(count + 1)]
+
+
+def _wall_y(y, x_from, x_to, step_m=0.02):
+    count = int(round((x_to - x_from) / step_m))
+    return tuple((x_from + step_m * i, y) for i in range(count + 1))
+
+
+def _wall_x(x, y_from, y_to, step_m=0.02):
+    count = int(round((y_to - y_from) / step_m))
+    return tuple((x, y_from + step_m * i) for i in range(count + 1))
+
+
+def _door_turn_scan():
+    """Старт сцены door_turn стенда в base_footprint: перегородка в 0.76 м позади, проём 0.90 м.
+
+    Мир: робот (1.24, 0) лицом на запад, перегородка x = 2, проём |y| < 0.45, цель (3, 0).
+    """
+    return _wall_x(-0.76, 0.45, 2.0) + _wall_x(-0.76, -2.0, -0.45)
+
+
+def _dead_end_scan():
+    """Тупик 1.1 × 4.5 м стенда: торец в 0.25 м перед носом, боковые стены на ±0.55."""
+    front = _wall_x(BODY.x_max + 0.25, -DEAD_END_HALF_M, DEAD_END_HALF_M)
+    return front + _wall_y(DEAD_END_HALF_M, -3.0, 0.55) + _wall_y(-DEAD_END_HALF_M, -3.0, 0.55)
+
+
+def _arc_min_gap(pose, scan, spin, steps=200, pivot_x=REAR_AXLE_X_M):
+    return min(body_gap(BODY, _swept_pose(pose, spin * i / steps, pivot_x), scan) for i in range(1, steps + 1))
+
+
+def test_path_behind_in_open_room_turns_to_face_it():
+    """Путь уходит прямо назад, вокруг свободно — разворот лицом к пути, а не ход задом."""
+    pose = (0.0, 0.0, 0.0)
+    spin = turn_to_path_behind(BODY, pose, (), _straight_back(1.76), CLEARANCE_M)
+    assert spin is not None
+    assert math.isclose(abs(spin), math.pi, abs_tol=1e-9)
+
+
+def test_door_turn_start_turns_before_the_doorway():
+    """Старт door_turn: проём за спиной, дуга разворота проходит мимо косяков с запасом защиты."""
+    pose = (0.0, 0.0, 0.0)
+    scan = _door_turn_scan()
+    path = _straight_back(1.76)
+    assert not facing_wall(BODY, pose, scan, CLEARANCE_M)
+    spin = turn_to_path_behind(BODY, pose, scan, path, CLEARANCE_M)
+    assert spin is not None and math.isclose(abs(spin), math.pi, abs_tol=1e-9)
+    assert _arc_min_gap(pose, scan, spin) >= CLEARANCE_M
+    # После разворота первая точка пути за корпусом — прямо по курсу.
+    turned = _swept_pose(pose, spin, REAR_AXLE_X_M)
+    ahead = math.atan2(path[-1][1] - turned[1], path[-1][0] - turned[0]) - turned[2]
+    assert abs(math.atan2(math.sin(ahead), math.cos(ahead))) < 0.05
+
+
+def test_dead_end_path_behind_is_left_to_reverse():
+    """Тупик 1.1 м: полный оборот вокруг задней оси не влезает (§10.3) — разворот не шлётся."""
+    pose = (0.0, 0.0, 0.0)
+    scan = _dead_end_scan()
+    path = _straight_back(2.5)
+    assert turn_to_path_behind(BODY, pose, scan, path, CLEARANCE_M) is None
+    assert turn_before_follow(BODY, pose, scan, path, CLEARANCE_M, math.pi) is None
+    assert next_bt_node(BODY, pose, scan, path, CLEARANCE_M, progress_m=0.0, goal_yaw=math.pi) == (FOLLOW, None)
+
+
+def test_goal_facing_the_same_way_keeps_reverse():
+    """«Сдай назад»: цель позади, но смотрит туда же, куда нос, — разворота нет, DWB пятится."""
+    pose = (0.0, 0.0, 0.0)
+    path = _straight_back(1.0)
+    assert turn_before_follow(BODY, pose, (), path, CLEARANCE_M, 0.0) is None
+    assert turn_before_follow(BODY, pose, (), path, CLEARANCE_M, math.radians(80)) is None
+    turned = turn_before_follow(BODY, pose, (), path, CLEARANCE_M, math.pi)
+    assert turned is not None and math.isclose(abs(turned), math.pi, abs_tol=1e-9)
+    assert turn_before_follow(BODY, pose, (), path, CLEARANCE_M, math.radians(100)) == turned
+    # Курс цели отсчитывается от курса корпуса, а не от нуля системы.
+    ahead_of_reversed = [(0.125 * i, 0.0) for i in range(9)]
+    assert turn_before_follow(BODY, (0.0, 0.0, math.pi), (), ahead_of_reversed, CLEARANCE_M, math.pi) is None
+
+
+def test_unknown_goal_yaw_gives_no_turn():
+    """Планировщик не дал курса цели — разворота нет: без него «сдай назад» не отличить."""
+    pose = (0.0, 0.0, 0.0)
+    path = _straight_back(1.76)
+    assert turn_before_follow(BODY, pose, (), path, CLEARANCE_M, None) is None
+    assert next_bt_node(BODY, pose, (), path, CLEARANCE_M, progress_m=0.0) == (FOLLOW, None)
+    node, spin = next_bt_node(BODY, pose, (), path, CLEARANCE_M, progress_m=0.0, goal_yaw=math.pi)
+    assert node == SPIN and math.isclose(abs(spin), math.pi, abs_tol=1e-9)
+
+
+def test_wall_turn_branch_is_off_on_the_robot():
+    """«Нос в стене»: угол `free_spin` считает, но узел дерева его не шлёт — ветка ждёт прогона в HIL."""
+    pose = (0.0, 0.0, 0.0)
+    scan = _ahead(WALL_AHEAD_M)
+    path = [(0.0, 0.0), (0.2, 0.6), (1.2, 0.6)]
+    assert free_spin(BODY, pose, scan, path, CLEARANCE_M) is not None
+    assert turn_before_follow(BODY, pose, scan, path, CLEARANCE_M, 0.0) is None
+    assert turn_before_follow(BODY, pose, scan, path, CLEARANCE_M, math.pi) is None
+    assert next_bt_node(BODY, pose, scan, path, CLEARANCE_M, progress_m=0.0, goal_yaw=0.0) == (FOLLOW, None)
+
+
+def test_blocked_short_side_turns_the_other_way():
+    """Стена слева в 0.56 м: короткая дуга влево её задевает, длинная вправо держит запас защиты."""
+    pose = (0.0, 0.0, 0.0)
+    scan = _wall_y(0.56, -1.2, 1.0)
+    path = [(0.0, 0.0), (-0.4, 0.07), (-1.5, 0.26)]  # азимут +170°: короткая сторона — влево
+    short = math.atan2(0.26, -1.5)
+    assert short > 0.0 and _arc_min_gap(pose, scan, short) < CLEARANCE_M
+    spin = turn_to_path_behind(BODY, pose, scan, path, CLEARANCE_M)
+    assert spin is not None and math.isclose(spin, short - 2.0 * math.pi, abs_tol=1e-9)
+    for pivot in (REAR_AXLE_X_M, 0.0):
+        assert _arc_min_gap(pose, scan, spin, pivot_x=pivot) >= CLEARANCE_M
+
+
+def test_walls_on_both_sides_give_no_turn():
+    """Коридор 1.0 м: обе дуги задевают стену — None, фиксированный угол не подставляется."""
+    pose = (0.0, 0.0, 0.0)
+    scan = _wall_y(0.50, -1.0, 1.0) + _wall_y(-0.50, -1.0, 1.0)
+    assert turn_to_path_behind(BODY, pose, scan, _straight_back(1.76), CLEARANCE_M) is None
+
+
+def test_path_to_the_side_or_under_the_body_is_not_a_path_behind():
+    """Путь вбок (азимут до ±90°) ведёт контроллер; путь короче корпуса — цель под корпусом."""
+    pose = (0.0, 0.0, 0.0)
+    side = [(0.0, 0.0), (0.05, 0.4), (0.1, 1.2)]
+    assert turn_to_path_behind(BODY, pose, (), side, CLEARANCE_M) is None
+    assert turn_to_path_behind(BODY, pose, (), _straight_back(0.25), CLEARANCE_M) is None
+    assert turn_to_path_behind(BODY, pose, (), _straight_back(0.5), CLEARANCE_M) is None
+    assert turn_to_path_behind(BODY, pose, (), _straight_back(0.75), CLEARANCE_M) is not None
+    assert turn_to_path_behind(BODY, pose, (), [], CLEARANCE_M) is None
+
+
+def test_path_wiggle_near_the_start_does_not_skew_the_turn():
+    """Путь у старта гуляет на клетку costmap вбок: азимут берётся с длины корпуса, не с её половины.
+
+    HIL 08.12: путь (−0.15, −0.01), (−0.30, −0.05) давал разворот на 170° вместо 177° — нос у проёма
+    смотрел мимо оси, защита стопила по косяку.
+    """
+    pose = (0.0, 0.0, 0.0)
+    path = [(0.0, 0.0), (-0.15, -0.01), (-0.30, -0.05), (-0.45, -0.05), (-0.60, -0.05), (-0.75, -0.04), (-1.76, 0.0)]
+    spin = turn_to_path_behind(BODY, pose, (), path, CLEARANCE_M)
+    assert spin is not None
+    assert math.pi - abs(spin) < math.radians(4.0)
+    half_body = math.atan2(-0.05, -0.45)  # первая точка за полдлины корпуса — так было бы 6°
+    assert math.pi - abs(half_body) > math.radians(6.0)
+
+
+def test_turn_keeps_the_guard_clearance_on_the_whole_arc():
+    """Препятствие в 0.60 м сбоку от задней оси: угол корпуса проходит в 0.06 м — меньше запаса защиты."""
+    pose = (0.0, 0.0, 0.0)
+    post = tuple((REAR_AXLE_X_M + 0.01 * i, 0.60) for i in range(-2, 3))
+    mirrored = tuple((x, -y) for x, y in post)
+    path = _straight_back(1.76)
+    assert turn_to_path_behind(BODY, pose, post + mirrored, path, CLEARANCE_M) is None
+    # Тот же столб только слева: вправо дуга свободна.
+    spin = turn_to_path_behind(BODY, pose, post, [(0.0, 0.0), (-0.4, -0.01), (-1.76, -0.04)], CLEARANCE_M)
+    assert spin is not None and spin < 0.0
+
+
+def test_arc_is_checked_around_the_base_too():
+    """Центр вращения живого робота не мерен (§10.4): дуга должна держать запас и вокруг базы.
+
+    Вокруг задней оси передние углы выходят вперёд до 0.399 м от базы, вокруг базы — до 0.431 м.
+    Столб в 0.51 м прямо по курсу: в первом случае до него 0.11 м, во втором 0.08 м — меньше
+    запаса защиты 0.10 м. Разворот не шлётся, пока свободна только одна из двух дуг.
+    """
+    pose = (0.0, 0.0, 0.0)
+    post = tuple((0.51, -0.02 + 0.01 * i) for i in range(5))
+    path = _straight_back(1.76)
+    for spin in (math.pi, -math.pi):
+        assert _arc_min_gap(pose, post, spin, pivot_x=REAR_AXLE_X_M) >= CLEARANCE_M
+        assert _arc_min_gap(pose, post, spin, pivot_x=0.0) < CLEARANCE_M
+    assert turn_to_path_behind(BODY, pose, post, path, CLEARANCE_M) is None
+    farther = tuple((0.56, y) for _x, y in post)
+    spin = turn_to_path_behind(BODY, pose, farther, path, CLEARANCE_M)
+    assert spin is not None and math.isclose(abs(spin), math.pi, abs_tol=1e-9)
+
+
+def test_points_inside_the_body_do_not_block_the_turn():
+    """Колёса, сам корпус и отражения внутри контура — не препятствие, как у защиты."""
+    pose = (0.0, 0.0, 0.0)
+    own = ((0.0, 0.0), (-0.17, 0.0), (0.25, -0.2), (-0.30, 0.30), (BODY.x_max, 0.0))
+    spin = turn_to_path_behind(BODY, pose, own, _straight_back(1.76), CLEARANCE_M)
+    assert spin is not None and math.isclose(abs(spin), math.pi, abs_tol=1e-9)
+
+
+def test_one_ghost_return_does_not_block_the_turn():
+    """Один луч-призрак на дуге разворот не запрещает; две точки — уже препятствие (min_points защиты)."""
+    pose = (0.0, 0.0, 0.0)
+    path = _straight_back(1.76)
+    ghost = ((REAR_AXLE_X_M, 0.60), (REAR_AXLE_X_M, -0.60))  # по одному лучу с каждой стороны
+    assert turn_to_path_behind(BODY, pose, ghost, path, CLEARANCE_M) is not None
+    pair = ghost + ((REAR_AXLE_X_M + 0.01, 0.60), (REAR_AXLE_X_M + 0.01, -0.60))
+    assert turn_to_path_behind(BODY, pose, pair, path, CLEARANCE_M) is None

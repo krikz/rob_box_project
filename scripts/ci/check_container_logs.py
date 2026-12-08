@@ -18,7 +18,10 @@ check_container_status.sh.
     отчёта RECOVERED BEFORE START, без поднятия счётчиков;
   * `deployment_issue_dedup.extract_relevant_log_line` (тот же модуль, что
     раньше вызывался как `python3 deployment_issue_dedup.py extract-log`) —
-    critical и warning с исключениями по scope;
+    critical и warning с исключениями по scope; разбор идёт после чтения дампов
+    всех контейнеров Pi: каждому передаются дампы соседей (`sibling_logs`) —
+    эхо health_monitor о слепоте proximity_guard сверяется со строкой самой ноды
+    в контейнере proximity-guard;
   * findings JSONL (FINDINGS_FILE), текстовый отчёт (LOGS_FILE),
     outputs critical_count / warning_count / has_issues в GITHUB_OUTPUT.
 
@@ -220,14 +223,23 @@ def check_logs(run: RemoteRunner, *, scope: str, environment: str, compose_dir: 
     report: list[str] = []
     findings: list[dict] = []
 
+    # Сначала дампы всех контейнеров Pi, потом разбор: одному правилу нужен сосед.
+    # Эхо health_monitor (контейнер perception) о слепоте proximity_guard — дубль
+    # собственной строки ноды, а она лежит в дампе контейнера proximity-guard.
+    dumps = []
     for container in list_containers(run, compose_dir):
-        print(f"Checking logs for: {container}")
         start = inspect_start(run, container)
         since = start[0] if start else None
         logs_start, logs_end = fetch_logs(run, container, since=since)
-        logs = f"{logs_start}\n{SEPARATOR}\n{logs_end}"
+        dumps.append((container, start, since, logs_start, f"{logs_start}\n{SEPARATOR}\n{logs_end}"))
 
-        critical = dedup.extract_relevant_log_line(logs, scope=scope, severity="critical", container=container)
+    for container, start, since, logs_start, logs in dumps:
+        print(f"Checking logs for: {container}")
+        siblings = "\n".join(other_logs for other, _start, _since, _head, other_logs in dumps if other != container)
+
+        critical = dedup.extract_relevant_log_line(
+            logs, scope=scope, severity="critical", container=container, sibling_logs=siblings
+        )
         if critical:
             critical_count += 1
             print(f"  ❌ CRITICAL errors found in {container}")
@@ -238,7 +250,9 @@ def check_logs(run: RemoteRunner, *, scope: str, environment: str, compose_dir: 
                 )
             )
 
-        warning = dedup.extract_relevant_log_line(logs, scope=scope, severity="warning", container=container)
+        warning = dedup.extract_relevant_log_line(
+            logs, scope=scope, severity="warning", container=container, sibling_logs=siblings
+        )
         if warning:
             warning_count += 1
             print(f"  ⚠️  Warnings found in {container}")

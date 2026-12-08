@@ -1655,7 +1655,7 @@ STOP_TOOL_PHRASES: Mapping[str, Any] = MappingProxyType({
 #: классе ``action.motion``, но «Приехал.»/«Не могу поехать.» о карте - ложь (живой 04.11 14:51: старт карты - «Приехал.»,
 #: отказ «уже идёт картографирование» - «Не могу поехать.»). Фразу строит код по данным исхода тула. Поля данных:
 #: :data:`MAP_NAME_FIELD` - имя карты (аргумент вызова, у ``finish_mapping``/``load_map`` ещё и имя активной карты),
-#: :data:`MAP_NEW_FIELD` - старт на чистой базе (``start_mapping``), :data:`MAP_PARTIAL_FIELD` - часть шагов
+#: :data:`MAP_NEW_FIELD` - новая карта с нуля (``start_mapping``), :data:`MAP_PARTIAL_FIELD` - часть шагов
 #: оптимизации не удалась (``optimize_map``), :data:`MAP_ACTIVE_FIELD` - имя карты, что пишется сейчас (отказ FSM,
 #: :data:`MAP_ACTIVE_REASON`), ``reason`` - структурная причина отказа (:data:`MAP_FAILURE_REASONS`).
 MAP_NAME_FIELD = "map_name"
@@ -1663,15 +1663,19 @@ MAP_NEW_FIELD = "new_location"
 MAP_PARTIAL_FIELD = "partial"
 MAP_ACTIVE_FIELD = "active_map"
 MAP_ACTIVE_REASON = "mapping_active"
-#: База rtabmap одна (#4392): ``load_map`` с именем карты, чья геометрия стёрта новой картой, - отказ этой причиной,
-#: в :data:`MAP_ACTIVE_FIELD` - имя карты, что в базе. «Загрузил X» звучит, только если в базе и есть X.
+#: У каждой карты свой файл базы rtabmap (#4346). ``load_map`` с именем карты, у которой файла нет (её геометрию
+#: заменила другая карта, #4392), - отказ этой причиной, в :data:`MAP_ACTIVE_FIELD` - имя карты, что загружена сейчас.
+#: «Загрузил X» звучит, только если X и загружена.
 MAP_NOT_STORED_REASON = "map_not_stored"
+#: ``load_map``: в файле карты нет ни одного узла (её не успели записать или файла уже нет) - загружать нечего, прежняя
+#: карта возвращена; её имя - в :data:`MAP_ACTIVE_FIELD`.
+MAP_EMPTY_REASON = "map_empty"
 MAP_FAILURE_REASONS: Tuple[str, ...] = (
     "service_error", "unavailable", "timeout", "no_response", "map_not_found", "map_lookup_failed",
 )
 MAP_FAILED = ByData(("reason", MAP_ACTIVE_FIELD), {
     **{(reason, named): f"mapping.failed.{reason}{'' if named else '_unnamed'}"
-       for reason in (MAP_ACTIVE_REASON, MAP_NOT_STORED_REASON) for named in (True, False)},
+       for reason in (MAP_ACTIVE_REASON, MAP_NOT_STORED_REASON, MAP_EMPTY_REASON) for named in (True, False)},
     **{(reason, named): f"mapping.failed.{reason}" for reason in MAP_FAILURE_REASONS for named in (True, False)},
 }, "mapping.failed", present=(MAP_ACTIVE_FIELD,))
 MAP_START_DONE = ByData((MAP_NEW_FIELD, MAP_NAME_FIELD), {
@@ -1684,8 +1688,8 @@ MAP_NAMED_DONE = {
     "load": ByData((MAP_NAME_FIELD,), {(True,): "mapping.loaded", (False,): "mapping.loaded_unnamed"},
                    present=(MAP_NAME_FIELD,)),
 }
-#: Забыть карту (``delete_map``, #4392): строки старых карт удаляются, карту в базе - нельзя (причина
-#: :data:`MAP_DELETE_ACTIVE_REASON`), её можно только перезаписать новым картографированием.
+#: Забыть карту (``delete_map``, #4392): строки карт удаляются, а ту, что загружена сейчас, - нельзя (причина
+#: :data:`MAP_DELETE_ACTIVE_REASON`): сначала загрузить или записать другую (#4346).
 MAP_DELETE_ACTIVE_REASON = "map_in_db"
 MAP_DELETE_FAILED = ByData(("reason",), {
     (MAP_DELETE_ACTIVE_REASON,): "mapping.delete.in_db",

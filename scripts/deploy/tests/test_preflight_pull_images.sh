@@ -10,6 +10,8 @@
 # 2. Порядок шагов в ".github/workflows/L-Deploy and Verify.yml": для каждого
 #    Pi шаг Pull (с preflight) стоит ДО Stop Containers, не маскируется
 #    `|| echo`, не имеет continue-on-error, и нигде нет --ignore-pull-failures.
+# 3. Повтор pull (issue #5280): разовый сбой реестра не роняет выкатку, отказ
+#    всех попыток роняет её как раньше, мусор в числе попыток до docker не доходит.
 #
 # Запуск: bash scripts/deploy/tests/test_preflight_pull_images.sh
 
@@ -30,6 +32,8 @@ ko() { echo "FAIL: $1"; failures=$((failures + 1)); }
 # --- фейковый docker -------------------------------------------------------
 # Пишет каждый вызов в $FAKE_DOCKER_LOG. Поведение:
 #   FAKE_PULL_RC        — код возврата `compose pull` (default 0)
+#   FAKE_PULL_FAILS     — сколько первых вызовов `compose pull` падают с ошибкой
+#                         сети, как 08.12 (#5280); дальше — FAKE_PULL_RC
 #   FAKE_IMAGES         — вывод `compose config --images` (по строке)
 #   FAKE_PRESENT        — образы, которые `image inspect` считает локальными
 mkdir -p "$WORK/bin"
@@ -41,6 +45,11 @@ case "$1 $2" in
     if [ "${3:-}" = "--images" ]; then printf '%s\n' "$FAKE_IMAGES"; fi
     exit 0 ;;
   "compose pull")
+    pulls=$(grep -c '^docker compose pull' "$FAKE_DOCKER_LOG")
+    if [ "$pulls" -le "${FAKE_PULL_FAILS:-0}" ]; then
+      echo 'zenoh-router Error Head "https://registry-1.docker.io/v2/eclipse/zenoh/manifests/1.10.2": net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers)' >&2
+      exit 1
+    fi
     exit "${FAKE_PULL_RC:-0}" ;;
   "image inspect")
     printf '%s\n' "$FAKE_PRESENT" | grep -qxF -- "$3" && exit 0
@@ -49,6 +58,13 @@ esac
 exit 0
 EOF
 chmod +x "$WORK/bin/docker"
+
+# Фейковый sleep: пауза между попытками pull пишется в тот же журнал и не ждёт.
+cat > "$WORK/bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+echo "sleep $*" >> "$FAKE_DOCKER_LOG"
+EOF
+chmod +x "$WORK/bin/sleep"
 
 ALL_IMAGES=$'reg/rob_box:rtabmap-humble-dev\nreg/rob_box:nav2-humble-dev\neclipse/zenoh:1.6.2\nreg/rob_box:nav2-humble-dev'
 
@@ -70,6 +86,8 @@ run_deploy() {
 check()  { local msg=$1; shift; if "$@"; then ok "$msg"; else ko "$msg"; fi; }
 refute() { local msg=$1; shift; if "$@"; then ko "$msg"; else ok "$msg"; fi; }
 logged() { grep -qE -- "$1" "$FAKE_DOCKER_LOG"; }
+# logged_times <регэксп> <число> — строк журнала с регэкспом ровно столько.
+logged_times() { [ "$(grep -cE -- "$1" "$FAKE_DOCKER_LOG")" -eq "$2" ]; }
 DESTRUCTIVE='^docker (compose (down|up|rm|stop)|rm|stop|container prune)'
 
 # --- case 1: образа нет в реестре (pull падает), локально тоже нет ---------
@@ -78,6 +96,9 @@ export FAKE_PRESENT=$'reg/rob_box:nav2-humble-dev\neclipse/zenoh:1.6.2'
 refute "case1: pull failure ⇒ exit 1" run_deploy
 refute "case1: no down/rm/up called" logged "$DESTRUCTIVE"
 refute "case1: pull without --ignore-pull-failures" logged '--ignore-pull-failures'
+check "case1: pull tried 3 times by default (#5280)" logged_times '^docker compose pull --policy always$' 3
+check "case1: default pause 20 s between attempts" logged_times '^sleep 20$' 2
+check "case1: attempts named in the error" grep -q 'попыток: 3' "$WORK/out.txt"
 
 # --- case 2: pull «успешен», но образа нет локально (напр. registry_source=skip)
 export REGISTRY_SOURCE=skip FAKE_PULL_RC=0
@@ -93,6 +114,46 @@ check "case3: all images present ⇒ exit 0" run_deploy
 check "case3: pulled with --policy always" logged '^docker compose pull --policy always$'
 check "case3: stop proceeds (down)" logged '^docker compose down'
 check "case3: start proceeds (up -d)" logged '^docker compose up -d'
+check "case3: one pull is enough when it succeeds" logged_times '^docker compose pull' 1
+refute "case3: no pause when the first pull succeeds" logged '^sleep '
+
+# --- case 4 (#5280): реестр не ответил один раз, вторая попытка проходит ---
+export FAKE_PULL_FAILS=1
+check "case4: one registry timeout ⇒ exit 0" run_deploy
+check "case4: second pull made" logged_times '^docker compose pull --policy always$' 2
+check "case4: one pause between the two pulls" logged_times '^sleep 20$' 1
+check "case4: retry announced as a warning" grep -q '::warning title=Deploy preflight (#5280)::' "$WORK/out.txt"
+check "case4: stop proceeds (down)" logged '^docker compose down'
+check "case4: start proceeds (up -d)" logged '^docker compose up -d'
+
+# --- case 5 (#5280): число попыток и пауза задаются окружением ---------------
+export FAKE_PULL_FAILS=1 PREFLIGHT_PULL_ATTEMPTS=1
+refute "case5: PREFLIGHT_PULL_ATTEMPTS=1 ⇒ no retry, exit 1" run_deploy
+check "case5: pull called once" logged_times '^docker compose pull' 1
+refute "case5: no down/rm/up called" logged "$DESTRUCTIVE"
+export FAKE_PULL_FAILS=4 PREFLIGHT_PULL_ATTEMPTS=5 PREFLIGHT_PULL_PAUSE_S=7
+check "case5: 5 attempts cover 4 failures ⇒ exit 0" run_deploy
+check "case5: pull called 5 times" logged_times '^docker compose pull' 5
+check "case5: pause from PREFLIGHT_PULL_PAUSE_S" logged_times '^sleep 7$' 4
+# Пустая переменная — умолчание, как и незаданная: workflow может передать пустую строку.
+export FAKE_PULL_FAILS=2 PREFLIGHT_PULL_ATTEMPTS='' PREFLIGHT_PULL_PAUSE_S=''
+check "case5: empty values mean defaults ⇒ third attempt passes" run_deploy
+check "case5: defaults give 3 pulls" logged_times '^docker compose pull' 3
+check "case5: defaults give 20 s pauses" logged_times '^sleep 20$' 2
+
+# --- case 6 (#5280): мусор в числах — отказ до первого обращения к docker ----
+export FAKE_PULL_FAILS=0
+for bad in 0 -1 many 2.5; do
+    export PREFLIGHT_PULL_ATTEMPTS="$bad" PREFLIGHT_PULL_PAUSE_S=20
+    refute "case6: PREFLIGHT_PULL_ATTEMPTS='$bad' ⇒ exit 1" run_deploy
+    refute "case6: PREFLIGHT_PULL_ATTEMPTS='$bad' ⇒ docker not called" logged '^docker '
+done
+for bad in -1 soon 1.5; do
+    export PREFLIGHT_PULL_ATTEMPTS=3 PREFLIGHT_PULL_PAUSE_S="$bad"
+    refute "case6: PREFLIGHT_PULL_PAUSE_S='$bad' ⇒ exit 1" run_deploy
+    refute "case6: PREFLIGHT_PULL_PAUSE_S='$bad' ⇒ docker not called" logged '^docker '
+done
+unset PREFLIGHT_PULL_ATTEMPTS PREFLIGHT_PULL_PAUSE_S FAKE_PULL_FAILS
 
 # --- workflow order ---------------------------------------------------------
 if python3 - "$WORKFLOW" <<'PY'

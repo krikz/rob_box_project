@@ -470,6 +470,7 @@ jobs:
             tests/unit/scripts/test_hil_runvideo_exit.py \
             tests/unit/scripts/test_hil_speed_run_scene.py \
             tests/unit/scripts/test_hil_speed_verdict.py \
+            tests/unit/scripts/test_hil_turn_summary.py \
             tests/unit/scripts/test_hil_video_pip_placement.py \
             tests/unit/scripts/test_hil_video_scripts.py \
             tests/unit/scripts/test_hil_world_check.py \

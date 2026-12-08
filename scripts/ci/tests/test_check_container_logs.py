@@ -328,3 +328,56 @@ def test_short_report_lines_are_not_clipped():
     report = "\n".join(result["report"])
     assert "boot line" in report and "last line" in report
     assert "обрезано" not in report
+
+
+# --- эхо health_monitor и строка proximity_guard в разных контейнерах (run 48077579766) ---
+#
+# Деплой 08.12.2026 покраснел на одной строке: эхо в perception. В контейнере proximity-guard
+# в том же окне стояли строка слепоты ноды и возврат через 4 с. Строки ниже — из того прогона.
+
+GUARD_ECHO = (
+    "[health_monitor-4]   [ERROR] proximity_guard (74s ago): 🛡️ нет свежих скана или одометрии (> 0.5 с) — "
+    "зона НЕ контро"
+)
+GUARD_BLIND = (
+    "[ERROR] [1796739061.198243178] [proximity_guard]: 🛡️ нет свежих скана или одометрии (> 0.5 с) — "
+    "зона НЕ контролируется"
+)
+GUARD_OK = "[INFO] [1796739065.085431118] [proximity_guard]: 🛡️ скан и одометрия идут — зона под контролем"
+
+
+def _findings(result) -> list[tuple[str, str, str]]:
+    return [(f["container"], f["severity"], f["raw_text"]) for f in result["findings"]]
+
+
+def test_guard_echo_in_perception_is_not_critical_when_guard_container_recovered():
+    # Порядок контейнеров в `compose ps` не важен: соседи читаются до разбора.
+    for names in (("perception", "proximity-guard"), ("proximity-guard", "perception")):
+        dumps = {"perception": GUARD_ECHO, "proximity-guard": f"{GUARD_BLIND}\n{GUARD_OK}"}
+        _, result = run({name: dumps[name] for name in names}, scope="main")
+
+        assert result["critical"] == 0, names
+        # Стартовая слепота не прячется: warning контейнера защиты, один.
+        assert _findings(result) == [("proximity-guard", "warning", GUARD_BLIND)], names
+
+
+def test_unrecovered_guard_blindness_is_one_critical_in_the_guard_container():
+    _, result = run({"perception": GUARD_ECHO, "proximity-guard": GUARD_BLIND}, scope="main")
+
+    assert result["critical"] == 1
+    assert _findings(result) == [("proximity-guard", "critical", GUARD_BLIND)]
+
+
+def test_guard_echo_stays_critical_when_guard_container_has_no_blind_line():
+    # Контейнер защиты перезапустился или его лог не прочитан: сверять эхо не с чем.
+    _, result = run({"perception": GUARD_ECHO, "proximity-guard": GUARD_OK}, scope="main")
+
+    assert result["critical"] == 1
+    assert _findings(result) == [("perception", "critical", GUARD_ECHO)]
+
+
+def test_logs_of_every_container_are_read_once_before_classification():
+    pi, _ = run({"perception": GUARD_ECHO, "proximity-guard": f"{GUARD_BLIND}\n{GUARD_OK}"}, scope="main")
+
+    log_commands = [command for command in pi.commands if "docker logs" in command]
+    assert len(log_commands) == 4  # по два чтения (начало и хвост) на контейнер, без повторов
