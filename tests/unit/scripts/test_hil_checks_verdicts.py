@@ -607,11 +607,38 @@ def test_move_ahead_no_data_when_empty():
 
 def test_move_ahead_fail_when_shift_short_or_frame_not_map():
     short = vd.v_move_ahead(vd.parse_docker(_move_voice()), vd.parse_probe(_tracks(1.80, 0.06, 2.10, 0.06)))
-    assert short.status == vd.FAIL and "вне [0.75, 1.25]" in short.line()
+    assert short.status == vd.FAIL and "вне [0.70, 1.30]" in short.line()
     wrong = vd.v_move_ahead(
         vd.parse_docker(_move_voice(frame="base_footprint")), vd.parse_probe(_tracks(1.80, 0.06, 2.80, 0.06))
     )
     assert wrong.status == vd.FAIL and "не в map" in wrong.line()
+
+
+def test_move_ahead_window_covers_stop_at_goal_tolerance_edge():
+    """HIL 07.12.2026, два заезда из двух: Nav2 остановил робота на границе допуска цели — сдвиг 0.759 м."""
+    voice = vd.parse_docker(_move_voice())
+    live = vd.v_move_ahead(voice, vd.parse_probe(_tracks(0.0, 0.0, 0.759, 0.022)))
+    assert live.status == vd.PASS and "0.759 м" in live.line()
+    # Сантиметр ошибки локализации у границы допуска — не дефект движения.
+    edge = vd.v_move_ahead(voice, vd.parse_probe(_tracks(0.0, 0.0, 0.741, 0.0)))
+    assert edge.status == vd.PASS, edge.line()
+    # Короче допуска цели с запасом — робот не доехал.
+    short = vd.v_move_ahead(voice, vd.parse_probe(_tracks(0.0, 0.0, 0.690, 0.0)))
+    assert short.status == vd.FAIL and "вне [0.70, 1.30]" in short.line()
+    # И перелёт дальше допуска с запасом — тоже.
+    far = vd.v_move_ahead(voice, vd.parse_probe(_tracks(0.0, 0.0, 1.310, 0.0)))
+    assert far.status == vd.FAIL and "вне [0.70, 1.30]" in far.line()
+
+
+def test_move_goal_tolerance_is_the_combat_nav2_value():
+    """Окно вердикта стоит на допуске цели боевого Nav2, а не на числе, выдуманном в проверке."""
+    import yaml
+
+    params = yaml.safe_load((ROOT / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml").read_text("utf-8"))
+    checker = params["controller_server"]["ros__parameters"]["general_goal_checker"]
+    assert vd.MOVE_GOAL_TOLERANCE_M == pytest.approx(checker["xy_goal_tolerance"])
+    low, high = vd.move_shift_window(1.0)
+    assert (low, high) == pytest.approx((0.70, 1.30))
 
 
 def test_move_ahead_fail_when_probe_sent_its_own_goal():

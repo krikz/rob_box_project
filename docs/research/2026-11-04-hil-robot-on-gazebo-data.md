@@ -583,6 +583,12 @@ git clone -b develop https://github.com/krikz/rob_box_project ~/rob_box_hil   # 
 cd ~/rob_box_hil && docker build -f docker/sim/Dockerfile -t rob_box_sim:hil .
 ```
 
+Чекаут и образ песочницы сами не обновляются. После правок `docker/sim/**`, `src/rob_box_sim/**`, роутера
+(`docker/main/docker-compose.yaml`, сервис `zenoh-router`) или транспорта (`docker/base/vendor/**`) их надо
+обновить теми же двумя командами: `git -C ~/rob_box_hil fetch origin develop && git -C ~/rob_box_hil checkout --detach origin/develop`,
+затем `docker build`. 07.12.2026 чекаут стоял на коммите от 06.11, образ — на `rmw_zenoh 0.1.8` при `0.1.11` у робота (#5270);
+граф робота такой образ видел, совместимость данных между сериями не проверялась.
+
 С машины оператора (нужны ssh-ключи к `10.1.1.10`, `10.1.1.11`, `10.1.1.250`; пароли не используются):
 
 ```bash
@@ -595,6 +601,14 @@ scripts/hil/hil.sh off             # сим гаснет первым, зате�
 
 Настройки лежат в `scripts/hil/hil.conf`. Их можно переопределить переменной (`HIL_SANDBOX_IP=10.1.1.250 HIL_SANDBOX_IFACE= scripts/hil/hil.sh on`)
 или своим файлом (`HIL_CONF=~/my-hil.conf`). Мир задаёт `HIL_SIM_WORLD=polygon`.
+
+Линк песочница ↔ робот `on` проверяет дважды, оба раза до остановки моторов (#5270). До замка: интерфейс
+`HIL_SANDBOX_IFACE` на песочнице есть и с несущей, адрес `HIL_SANDBOX_IP` на нём (при пустом интерфейсе — на любом).
+После замка: поднимается роутер песочницы, и сим-образ снимает граф (`python3 -m rob_box_sim.hil count`) — в нём должен
+быть `/robot_state_publisher` робота. Отказ на любом из шагов робота не трогает: пробный роутер гасится, замок снимается.
+Запас по Wi-Fi, когда провод без несущей: `HIL_SANDBOX_IP=10.1.1.250 HIL_SANDBOX_IFACE=` (без привязки) или
+`HIL_SANDBOX_IFACE=wlo1`. До #5270 пустое значение молча превращалось в `enp2s0`, и запас не работал.
+Для сценариев, чувствительных к задержкам линка, Wi-Fi хуже провода.
 
 Что делает `off`: на Main и Vision выполняется `docker compose -f docker-compose.yaml -f /tmp/hil/<pi>.images.yaml up -d --no-deps --pull never`
 для тех же сервисов. Образы закреплены по работающим контейнерам, поэтому `off` не тянет новые теги и не зависит от `IMAGE_TAG`
