@@ -81,7 +81,33 @@ if [ -n "${RTABMAP_SIM_TAG_LINEAR_VARIANCE:-}" ]; then
     echo "[start_rtabmap.sh] Sim tag variance: ${TAG_ARGS[*]}"
 fi
 
-echo "[start_rtabmap.sh] Launching with ${MODE_LAUNCH_ARGS[*]}: $*"
+# ── Последняя загруженная база (#4346) ──────────────────────────────────────
+# В команде сервиса всегда database_path:=/maps/rtabmap.db. Базу на ходу меняет сервис load_database
+# (тулы start_mapping и load_map), и после перезапуска контейнера узел поднял бы базу из compose, а не ту,
+# в которой работал. Какая база загружена, узел сообщает только в журнале — его читает active_db.py record
+# (ниже, на выводе launch) и пишет путь в файл состояния на томе карт. Здесь этот путь подставляется в
+# команду, если база на месте. Только для localization: mapping в симе стартует с --delete_db_on_start,
+# и подставлять туда базу места значило бы стереть её.
+ACTIVE_DB_STATE="${RTABMAP_ACTIVE_DB_STATE:-/maps/.active_db}"
+LAUNCH_ARGS=("$@")
+if [ "$RTABMAP_START_MODE" = "localization" ]; then
+    for index in "${!LAUNCH_ARGS[@]}"; do
+        case "${LAUNCH_ARGS[index]}" in
+            database_path:=*)
+                compose_db="${LAUNCH_ARGS[index]#database_path:=}"
+                active_db="$(python3 /scripts/active_db.py resolve --state "$ACTIVE_DB_STATE" --default "$compose_db")"
+                # Ответ проверяется ещё раз здесь: в команду узла идёт только путь базы на томе карт.
+                if [[ "$active_db" =~ ^/maps/[A-Za-z0-9_./-]+\.db$ && "$active_db" != *..* \
+                    && "$active_db" != "$compose_db" ]]; then
+                    echo "[start_rtabmap.sh] база с прошлого запуска: $active_db (в команде сервиса: $compose_db)"
+                    LAUNCH_ARGS[index]="database_path:=$active_db"
+                fi
+                ;;
+        esac
+    done
+fi
+
+echo "[start_rtabmap.sh] Launching with ${MODE_LAUNCH_ARGS[*]}: ${LAUNCH_ARGS[*]}"
 
 # ── Сторож процессов (#5255) ────────────────────────────────────────────────
 # ros2 launch переживает смерть своего узла: 28.11.2026 icp_odometry упал на утверждении
@@ -91,13 +117,25 @@ echo "[start_rtabmap.sh] Launching with ${MODE_LAUNCH_ARGS[*]}: $*"
 # контейнер заново. Тот же список процессов — в healthcheck сервиса rtabmap
 # (docker-compose.yaml); их согласие держит tests/unit/docker/test_rtabmap_process_guard.py.
 REQUIRED_PROCESSES=(rtabmap)
-for launch_arg in "$@"; do
+for launch_arg in "${LAUNCH_ARGS[@]}"; do
     if [ "$launch_arg" = "icp_odometry:=true" ]; then
         REQUIRED_PROCESSES+=(icp_odometry)
     fi
 done
 
-"$@" "${IMU_ARGS[@]}" "${MODE_LAUNCH_ARGS[@]}" "${TAG_ARGS[@]}" "${SIM_TIME_LAUNCH_ARGS[@]}" &
+# Вывод launch идёт через active_db.py record: строки дальше как есть, путь подтверждённой загрузки — в
+# файл состояния. Только stdout: узлы пишут через launch именно туда. Подстановка процесса, а не конвейер:
+# $! остаётся PID самого launch — его ждёт wait -n и ему уходит SIGTERM. Скрипт не запускается (старый
+# чекаут, ошибка в файле) — launch идёт без записи: без неё робот работает, без launch — нет.
+LAUNCH_COMMAND=(
+    "${LAUNCH_ARGS[@]}" "${IMU_ARGS[@]}" "${MODE_LAUNCH_ARGS[@]}" "${TAG_ARGS[@]}" "${SIM_TIME_LAUNCH_ARGS[@]}"
+)
+if python3 /scripts/active_db.py selftest >/dev/null 2>&1; then
+    "${LAUNCH_COMMAND[@]}" > >(python3 /scripts/active_db.py record --state "$ACTIVE_DB_STATE") &
+else
+    echo "[start_rtabmap.sh] WARN: active_db.py не запускается — загруженная база не запоминается" >&2
+    "${LAUNCH_COMMAND[@]}" &
+fi
 LAUNCH_PID=$!
 python3 /ros_scripts/process_guard.py run "${REQUIRED_PROCESSES[@]}" &
 GUARD_PID=$!

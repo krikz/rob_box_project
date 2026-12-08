@@ -59,7 +59,11 @@ ros2() {
     if [[ "$1 $2" == "topic list" ]]; then echo /odom; fi
 }
 xacro() { echo "XACRO: $*" >&2; echo '<robot name="stub"/>' ; }
-python3() { echo "RUN: python3 $*"; }
+python3() {
+    echo "RUN: python3 $*"
+    # active_db.py record (#4346) стоит на выводе launch и пропускает его дальше как есть.
+    if [[ "$1" == /scripts/active_db.py && "$2" == record ]]; then cat; fi
+}
 sleep() { :; }
 wait() { :; }
 # start_rtabmap.sh (#5255) после wait гасит фоновые launch и сторожа. Здесь wait подменён и возвращается
@@ -77,6 +81,8 @@ RTABMAP_ARGS = ["ros2", "launch", "rtabmap_launch", "rtabmap.launch.py", "use_si
 # #5255: launch идёт в фоне под сторожем процессов, а не через exec. Аргументы launch прежние.
 # В этих аргументах нет icp_odometry:=true, поэтому сторож следит только за rtabmap.
 RTABMAP_GUARD = "RUN: python3 /ros_scripts/process_guard.py run rtabmap"
+# #4346: вывод launch идёт через запись последней загруженной базы; самой команды launch это не меняет.
+RTABMAP_RECORDER = "RUN: python3 /scripts/active_db.py record --state /maps/.active_db"
 
 
 def run_script(rel: str, env_extra: dict[str, str] | None = None, args: list[str] | None = None):
@@ -162,6 +168,7 @@ RTABMAP_EXPECTED = sorted(
     [
         "RUN: python3 /scripts/patch_rtabmap_launch.py",
         RTABMAP_GUARD,
+        RTABMAP_RECORDER,
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
         "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true",
     ]
@@ -266,6 +273,7 @@ def test_rtabmap_sim_time_goes_after_compose_args():
         [
             "RUN: python3 /scripts/patch_rtabmap_launch.py",
             RTABMAP_GUARD,
+            RTABMAP_RECORDER,
             "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true use_sim_time:=true",
         ]
@@ -481,6 +489,7 @@ def test_rtabmap_mapping_in_sim_starts_fresh_incremental_map():
         [
             "RUN: python3 /scripts/patch_rtabmap_launch.py",
             RTABMAP_GUARD,
+            RTABMAP_RECORDER,
             "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
             "localization:=false args:=--delete_db_on_start use_sim_time:=true",
@@ -522,6 +531,7 @@ def test_rtabmap_sim_tag_variance_becomes_launch_arg():
         [
             "RUN: python3 /scripts/patch_rtabmap_launch.py",
             RTABMAP_GUARD,
+            RTABMAP_RECORDER,
             "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
             "localization:=true tag_linear_variance:=0.01 use_sim_time:=true",
