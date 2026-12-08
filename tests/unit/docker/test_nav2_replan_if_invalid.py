@@ -61,6 +61,53 @@ def test_compute_path_runs_only_when_goal_changed_or_path_invalid():
     assert recovery.find("ComputePathToPose") is None
 
 
+def test_follow_path_retry_gets_a_fresh_path_from_the_robot():
+    """Перед повтором FollowPath путь считается заново (#5292).
+
+    Годный путь в обычной езде не пересчитывается (тест выше), но после срыва FollowPath
+    прежний путь начинается у точки старта, а DWB 1.1.20 ищет начало отрезка только в
+    первых ``prune_distance`` метрах пути и не дальше порога от робота
+    (``test_dwb_plan_window.window``). Робот уехал дальше — отрезок пуст, повтор обречён.
+    """
+    follow = _root().find("BehaviorTree/RecoveryNode/PipelineSequence/RecoveryNode[@name='FollowPath']")
+    assert follow is not None and follow.get("number_of_retries") == "1"
+    assert [child.tag for child in follow] == ["Sequence", "Sequence"]
+    attempt, recover = list(follow)
+    assert attempt.get("name") == "TurnThenFollow" and recover.get("name") == "ClearThenReplan"
+    assert [child.tag for child in recover] == ["ClearEntireCostmap", "ComputePathToPose"]
+    clear = recover.find("ClearEntireCostmap")
+    assert clear.get("service_name") == "local_costmap/clear_entirely_local_costmap"
+    compute = recover.find("ComputePathToPose")
+    # Тот же ключ доски, что читает FollowPath, и тот же планировщик, что в основной ветке.
+    main = _root().find(".//RateController//ComputePathToPose")
+    assert compute.attrib == main.attrib
+    assert attempt.find("FollowPath").get("path") == compute.get("path") == "{path}"
+
+
+def test_old_path_far_behind_gives_dwb_an_empty_window():
+    """Правило DWB, из-за которого повтор со старым путём обречён: длинный путь, робот у его конца."""
+    from test_dwb_plan_window import window  # копия transformGlobalPlan 1.1.20
+
+    doc = yaml.safe_load(PARAMS.read_text(encoding="utf-8"))
+    follow = doc["controller_server"]["ros__parameters"]["FollowPath"]
+    local = doc["local_costmap"]["local_costmap"]["ros__parameters"]
+    prune = follow.get("prune_distance", 2.0)
+    forward = follow.get("forward_prune_distance", 2.0)
+    half = max(local["width"], local["height"]) / 2.0
+    path = [(index * 0.05, 0.0) for index in range(26 * 20 + 1)]  # 26 м по прямой, шаг 5 см
+    # Робот в начале пути и в паре метров от него — отрезок есть.
+    for x in (0.0, 0.5, prune + min(half, prune) - 0.1):
+        begin, end = window(path, (x, 0.1), prune, forward, half)
+        assert end > begin, x
+    # Робот на 25-м метре (HIL 08.12, цель stairs): в первых prune метрах пути нет точки ближе порога.
+    begin, end = window(path, (25.0, 0.4), prune, forward, half)
+    assert begin == end, "DWB нашёл бы место на старом пути — тогда правка дерева не нужна"
+    # Свежий путь от робота — отрезок есть.
+    fresh = [(25.0 + index * 0.05, 0.4) for index in range(40)]
+    begin, end = window(fresh, (25.0, 0.4), prune, forward, half)
+    assert end - begin >= 20
+
+
 def test_stuck_recovery_stays():
     recovery = _root().find("BehaviorTree/RecoveryNode")
     assert recovery is not None and recovery.get("number_of_retries") == "6"
