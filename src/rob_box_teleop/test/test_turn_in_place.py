@@ -12,11 +12,13 @@ import yaml
 
 from rob_box_teleop import proximity as px
 from rob_box_teleop.turn_in_place import (
+    BACK_UP_MAX_M,
     REAR_AXLE_X_M,
     _swept_pose,
     body_gap,
     facing_wall,
     free_spin,
+    path_length,
     turn_before_follow,
     turn_to_path_behind,
 )
@@ -253,6 +255,39 @@ def test_goal_facing_the_same_way_keeps_reverse():
     # Курс цели отсчитывается от курса корпуса, а не от нуля системы.
     ahead_of_reversed = [(0.125 * i, 0.0) for i in range(9)]
     assert turn_before_follow(BODY, (0.0, 0.0, math.pi), (), ahead_of_reversed, CLEARANCE_M, math.pi) is None
+
+
+def test_long_path_behind_turns_even_when_goal_faces_the_same_way():
+    """Из комнаты в комнату по ту же сторону коридора: курс цели тот же, но путь — дорога, а не «сдай назад»."""
+    pose = (0.0, 0.0, 0.0)
+    short, long_way = _straight_back(BACK_UP_MAX_M - 0.1), _straight_back(BACK_UP_MAX_M + 0.1)
+    assert turn_before_follow(BODY, pose, (), short, CLEARANCE_M, 0.0) is None
+    spin = turn_before_follow(BODY, pose, (), long_way, CLEARANCE_M, 0.0)
+    assert spin is not None and math.isclose(abs(spin), math.pi, abs_tol=1e-9)
+    # курс цели неизвестен — длинный путь назад всё равно дорога
+    assert turn_before_follow(BODY, pose, (), long_way, CLEARANCE_M, None) == spin
+    assert next_bt_node(BODY, pose, (), long_way, CLEARANCE_M, progress_m=0.0, goal_yaw=0.0)[0] == SPIN
+
+
+def test_room_exit_to_a_room_on_the_same_side_turns_first():
+    """HIL 08.12, этаж: лестница → кафедра. Нос в комнату, путь — 1.4 м назад в дверь и 7 м вдоль коридора,
+    цель смотрит туда же, куда нос. Прямой путь назад короче порога, но дорога в целом — нет."""
+    pose = (0.0, 0.0, 0.0)
+    back = [(-0.05 * i, 0.0) for i in range(49)]  # 2.4 м назад: из комнаты на ось коридора
+    along = [(-2.4, 0.05 * i) for i in range(1, 141)]  # 7 м вдоль коридора
+    path = back + along
+    assert path_length(back) < BACK_UP_MAX_M < path_length(path)
+    spin = turn_before_follow(BODY, pose, (), path, CLEARANCE_M, 0.0)
+    assert spin is not None and math.isclose(abs(spin), math.pi, abs_tol=1e-9)
+    # путь вперёд той же длины разворота не просит
+    ahead = [(-x, y) for x, y in path]
+    assert turn_before_follow(BODY, pose, (), ahead, CLEARANCE_M, 0.0) is None
+
+
+def test_long_path_behind_in_a_dead_end_is_still_left_to_reverse():
+    """Длинный путь не отменяет проверку дуги: в тупике 1.1 м разворот не влезает — не шлётся."""
+    pose = (0.0, 0.0, 0.0)
+    assert turn_before_follow(BODY, pose, _dead_end_scan(), _straight_back(5.0), CLEARANCE_M, 0.0) is None
 
 
 def test_unknown_goal_yaw_gives_no_turn():
