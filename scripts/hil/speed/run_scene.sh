@@ -156,7 +156,17 @@ ssh "${SSHO[@]}" "$SPEED_SANDBOX" "mkdir -p /home/ros2/shidi-speed && tr -d '\r'
 mn "test -f /tmp/hil.lock" || { log "❌ HIL не включён (/tmp/hil.lock нет)"; exit 2; }
 log "старт: сцена $scene мир $world спавн ($spawn) скорость $speed оверлей '${overlay:-—}'"
 
-SIMENV="HIL_ROBOT_ID=$SPEED_ROBOT_ID HIL_SANDBOX_IP=10.1.1.30 HIL_ZENOH_CONNECT='tcp/10.1.1.10:7447#iface=enp2s0,tcp/10.1.1.11:7447#iface=enp2s0,tcp/10.1.1.12:7447#iface=enp2s0' SIM_IMAGE=rob_box_sim:hil SIM_PREFIX=rob-box-hil SIM_WORLD=polygon SIM_DRI_CARD=/dev/dri/card1 SIM_DRI_RENDER=/dev/dri/renderD128 SPEED_SIM_CMD='$sim_cmd'"
+# Линк песочница ↔ робот — тот, с которым включён HIL: читаем с работающего роутера песочницы (#5270).
+# Раньше здесь стояли константы провода (10.1.1.30, #iface=enp2s0): при HIL, включённом по Wi-Fi,
+# первый же `compose up gazebo` пересоздал бы роутер песочницы с мёртвым линком.
+router_env=$(sb "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' rob-box-hil-zenoh-router 2>/dev/null") || router_env=""
+link_ip=$(printf '%s\n' "$router_env" | sed -n 's/^ZENOH_LISTEN_IP=//p' | tail -n 1)
+link_connect=$(printf '%s\n' "$router_env" | sed -n 's/^ZENOH_CONNECT_ENDPOINTS=//p' | tail -n 1)
+if [ -z "$link_ip" ] || [ -z "$link_connect" ]; then
+    log "❌ роутер песочницы rob-box-hil-zenoh-router не отдал ZENOH_LISTEN_IP / ZENOH_CONNECT_ENDPOINTS — HIL включён не полностью"
+    exit 2
+fi
+SIMENV="HIL_ROBOT_ID=$SPEED_ROBOT_ID HIL_SANDBOX_IP=$link_ip HIL_ZENOH_CONNECT='$link_connect' SIM_IMAGE=rob_box_sim:hil SIM_PREFIX=rob-box-hil SIM_WORLD=polygon SIM_DRI_CARD=/dev/dri/card1 SIM_DRI_RENDER=/dev/dri/renderD128 SPEED_SIM_CMD='$sim_cmd'"
 SIMDC="cd $SPEED_SANDBOX_DIR && $SIMENV docker compose -p rob_box_hil -f docker/sim/compose.yaml -f docker/sim/compose.hil.yaml -f /home/ros2/shidi-speed/sim_spawn.compose.yaml"
 MAINSVC="robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2"
 maps="$SPEED_MAPS_ROOT/$label"

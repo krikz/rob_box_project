@@ -13,6 +13,10 @@
 #   3. on: замок → stop ros2-control/lslidar → stop oak-d/ceiling-camera →
 #      пересоздание шести сервисов с compose.hil.yaml и --no-deps → сим; ID робота
 #      из .env Main Pi; Zenoh-endpoint'ы с #iface;
+#   3b. линк песочница ↔ робот (#5270): пустой HIL_SANDBOX_IFACE остаётся пустым (endpoint'ы без
+#      #iface); интерфейс без несущей, без адреса или отсутствующий — отказ ДО замка; сим-образ не
+#      видит /robot_state_publisher робота — отказ после замка и ДО остановки моторов: замок снят,
+#      пробный роутер погашен, на Pi ничего не менялось;
 #   4. on при существующем замке — отказ, моторы не трогаются;
 #   5. on, если в графе два /controller_manager — сим гасится, выход 1;
 #   5b. on, если у /diff_drive_controller/cmd_vel_unstamped два подписчика (§5.1) —
@@ -186,21 +190,30 @@ case "$1" in
                 -f) case "$2" in *main.hil.yaml) hil=1 ;; *sound.hil.yaml) snd=1 ;; *compose.hil.yaml) sim=1 ;; esac; shift 2 ;;
                 -p) shift 2 ;;
                 --pull) shift 2 ;;
-                up | down) verb="$1"; shift ;;
+                up | down | run) verb="$1"; shift ;;
                 -*) shift ;;
                 *) svcs+=("$1"); shift ;;
             esac
         done
         if [ "$sim" = 1 ]; then
-            if [ "$verb" = up ]; then
+            if [ "$verb" = run ]; then
+                # Проба линка (#5270): снимок графа сим-образом, робот ещё в бою (его контроллер жив).
+                # FAKE_NO_LINK — робота в графе нет: линк Zenoh не встал.
+                echo 1; echo /controller_manager
+                [ -n "${FAKE_NO_LINK:-}" ] || echo /robot_state_publisher
+            elif [ "$verb" = up ] && [ "${svcs[*]}" = zenoh-router ]; then
+                # Один роутер (проба линка): gazebo при этом не создаётся.
+                echo running > "$S/${SIM_PREFIX}-zenoh-router"
+            elif [ "$verb" = up ]; then
                 # FAKE_COMPOSE_CREATED: compose завис на Creating — контейнер создан, не запущен, up падает.
                 if [ -n "${FAKE_COMPOSE_CREATED:-}" ]; then echo created > "$S/${SIM_PREFIX}-gazebo"; exit 1; fi
                 # FAKE_COMPOSE_STAYS_CREATED: up «прошёл», но контейнер так и остался Created.
                 if [ -n "${FAKE_COMPOSE_STAYS_CREATED:-}" ]; then echo created > "$S/${SIM_PREFIX}-gazebo"; exit 0; fi
                 echo running > "$S/${SIM_PREFIX}-gazebo"
             elif [ "$(cat "$S/${SIM_PREFIX}-gazebo" 2>/dev/null)" = created ]; then
+                rm -f "$S/${SIM_PREFIX}-zenoh-router"
                 : # down не снимает Created: контейнер, не дошедший до старта, остаётся (#5138)
-            else rm -f "$S/${SIM_PREFIX}-gazebo"; fi
+            else rm -f "$S/${SIM_PREFIX}-gazebo" "$S/${SIM_PREFIX}-zenoh-router"; fi
         elif [ "$verb" = up ]; then
             for s in "${svcs[@]}"; do
                 if [ -f "$S/$s.broken" ]; then echo restarting > "$S/$s"; else echo running > "$S/$s"; fi
@@ -212,7 +225,31 @@ case "$1" in
 esac
 exit 0
 EOF
-chmod +x "$WORK/bin/ssh" "$WORK/bin/docker"
+cat > "$WORK/bin/ip" <<'EOF'
+#!/usr/bin/env bash
+# Фейковый ip «песочницы» (#5270): `ip -o link show dev <iface>`, `ip -o -4 addr show [dev <iface>]`, `ip -br addr`.
+# На машине один интерфейс FAKE_IFACE (enp2s0) с флагами FAKE_IFACE_FLAGS (без LOWER_UP — нет несущей)
+# и адресом FAKE_IFACE_ADDR (10.1.1.30/32; пусто — адреса нет). Чужое имя после dev — «нет интерфейса».
+iface="${FAKE_IFACE:-enp2s0}"
+flags="${FAKE_IFACE_FLAGS:-BROADCAST,MULTICAST,UP,LOWER_UP}"
+addr="${FAKE_IFACE_ADDR-10.1.1.30/32}"
+want=""
+prev=""
+for a in "$@"; do
+    [ "$prev" = dev ] && want="$a"
+    prev="$a"
+done
+if [ -n "$want" ] && [ "$want" != "$iface" ]; then
+    echo "Device \"$want\" does not exist." >&2
+    exit 1
+fi
+case " $* " in
+    *" link "*) echo "2: $iface: <$flags> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000" ;;
+    *" addr "*) [ -z "$addr" ] || echo "2: $iface    inet $addr scope global $iface" ;;
+esac
+exit 0
+EOF
+chmod +x "$WORK/bin/ssh" "$WORK/bin/docker" "$WORK/bin/ip"
 
 mkdir -p "$WORK/main" "$WORK/vision" "$WORK/sound" "$WORK/sbx/docker/sim"
 echo "ROBOT_ID=RBXTEST01" > "$WORK/main/.env"
@@ -281,6 +318,48 @@ check "compose.hil.yaml Main: /maps только из HIL_MAPS_DIR" \
     '! grep -E "^\s*- \./maps|/data" "$REPO_ROOT/docker/main/compose.hil.yaml" && [ "$(grep -c "HIL_MAPS_DIR:?" "$REPO_ROOT/docker/main/compose.hil.yaml")" -eq 2 ]'
 check "compose.hil.yaml Main: nav2 сохраняет том free_spin (#4475)" \
     'grep -q "/home/ros2/rob_box_project/src/rob_box_teleop/rob_box_teleop:/opt/rob_box/teleop/rob_box_teleop:ro" "$REPO_ROOT/docker/main/compose.hil.yaml"'
+
+# ── 3b. линк песочница ↔ робот — до остановки моторов (#5270) ─────────────
+# Пустой HIL_SANDBOX_IFACE остаётся пустым: запас по Wi-Fi из документации — endpoint'ы без #iface.
+reset_state
+run_hil on HIL_SANDBOX_IP=10.1.1.250 HIL_SANDBOX_IFACE= FAKE_IFACE=wlo1 FAKE_IFACE_ADDR=10.1.1.250/24; rc=$?
+EXPECT_WIFI_ENV="HIL_SANDBOX_IP='10.1.1.250' HIL_ZENOH_CONNECT='tcp/10.1.1.10:7447,tcp/10.1.1.11:7447,tcp/10.1.1.12:7447'"
+check "on: пустой HIL_SANDBOX_IFACE — линк без привязки к интерфейсу (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -qF "$EXPECT_WIFI_ENV" "$WORK/ssh.log" && ! grep -q "iface=" "$WORK/ssh.log"'
+# Провод без несущей: отказ до замка, на роботе ничего не тронуто.
+reset_state
+run_hil on FAKE_IFACE_FLAGS=NO-CARRIER,BROADCAST,MULTICAST,UP; rc=$?
+check "on: у интерфейса песочницы нет несущей — отказ до замка, робот не тронут (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "у enp2s0 нет несущей" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "lock-take" "$WORK/ssh.log" && ! grep -q "docker stop" "$WORK/docker.log" && ! grep -q "compose" "$WORK/docker.log"'
+reset_state
+run_hil on HIL_SANDBOX_IFACE=eth9; rc=$?
+check "on: интерфейса песочницы нет — отказ до замка (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "интерфейса eth9 нет" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "lock-take" "$WORK/ssh.log"'
+reset_state
+run_hil on FAKE_IFACE_ADDR=; rc=$?
+check "on: на интерфейсе нет адреса HIL_SANDBOX_IP — отказ до замка (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "на enp2s0 нет адреса 10.1.1.30" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "lock-take" "$WORK/ssh.log"'
+reset_state
+run_hil on HIL_SANDBOX_IP=10.1.1.250 HIL_SANDBOX_IFACE=; rc=$?
+check "on: без привязки, адреса HIL_SANDBOX_IP нет ни на одном интерфейсе — отказ до замка (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "адреса 10.1.1.250 нет ни на одном интерфейсе" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ]'
+# Сим-образ не видит RSP робота: замок снят, моторы и контур не тронуты, пробный роутер погашен.
+reset_state
+run_hil on FAKE_NO_LINK=1; rc=$?
+check "on: песочница не видит RSP робота — отказ, робот не тронут (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "песочница не видит /robot_state_publisher робота" "$WORK/out.log" && grep -q "Робот не тронут, замок снят" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "docker stop" "$WORK/docker.log" && ! grep -q "main.hil.yaml" "$WORK/docker.log" && ! grep -q "sound.hil.yaml" "$WORK/docker.log"'
+check "on: отказ пробы линка — пробный роутер погашен, сырьё песочницы в выводе, штатный off не звался" \
+    'grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-zenoh-router" ] && grep -q "сырьё линка: HIL_SANDBOX_IP=10.1.1.30 HIL_SANDBOX_IFACE=enp2s0" "$WORK/out.log" && ! grep -q "возвращаю робота в бой" "$WORK/out.log" && ! grep -q "HIL выключен" "$WORK/out.log"'
+check "on: отказ пробы линка — снимков графа сделано HIL_LINK_PROBE_TRIES (3)" \
+    '[ "$(grep -c "rob_box_sim.hil count --settle" "$WORK/ssh.log")" -eq 3 ]'
+# Успех: проба идёт после замка и до остановки моторов.
+reset_state
+run_hil on; rc=$?
+L_LOCK=$(line_of "lock-take" "$WORK/ssh.log")
+L_PROBE=$(line_of "rob_box_sim.hil count --settle '8'" "$WORK/ssh.log")
+L_STOPSSH=$(line_of "remote_pi.sh 'stop'" "$WORK/ssh.log")
+check "on: проба линка после замка и до остановки моторов (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && [ -n "$L_LOCK" ] && [ -n "$L_PROBE" ] && [ -n "$L_STOPSSH" ] && [ "$L_LOCK" -lt "$L_PROBE" ] && [ "$L_PROBE" -lt "$L_STOPSSH" ] && grep -q "линк есть: песочница видит /robot_state_publisher робота" "$WORK/out.log"'
 
 # ── 4. замок уже есть ─────────────────────────────────────────────────────
 reset_state
@@ -483,7 +562,8 @@ check "on: снапшот боевого maps снят и равен SELECT * FR
 L_SNAP=$(line_of "maps-dump" "$WORK/ssh.log")
 L_SWITCH=$(line_of "sound.hil.yaml' up -d" "$WORK/ssh.log")
 L_LOCK=$(line_of "lock-take" "$WORK/ssh.log")
-L_SIMUP=$(line_of "compose.hil.yaml up -d --no-build" "$WORK/docker.log")
+# Сим — это подъём gazebo: роутер песочницы один раз поднимается раньше, пробой линка (#5270).
+L_SIMUP=$(line_of "compose.hil.yaml up -d --no-build zenoh-router gazebo" "$WORK/docker.log")
 L_SNDUP=$(line_of "sound.hil.yaml up" "$WORK/docker.log")
 check "on: порядок замок → снапшот → переключение реестра → сим" \
     '[ -n "$L_SNAP" ] && [ -n "$L_SWITCH" ] && [ "$L_LOCK" -lt "$L_SNAP" ] && [ "$L_SNAP" -lt "$L_SWITCH" ] && [ "$L_SNDUP" -lt "$L_SIMUP" ]'
