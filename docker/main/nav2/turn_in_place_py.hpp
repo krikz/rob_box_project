@@ -1,10 +1,13 @@
-// Мост к rob_box_teleop.turn_in_place.free_spin. Решение о курсе живёт в Python
-// и проверяется pytest; здесь только вызов. false — модуля нет или функция
-// отказала: Spin не слать, дерево идёт в FollowPath.
+// Мост к rob_box_teleop.turn_in_place.turn_before_follow. Решение о развороте живёт
+// в Python и проверяется pytest; здесь только вызов. false — модуля нет или функция
+// отказала: разворот не слать, дерево идёт в FollowPath.
 //
 // points и path уже в base_footprint — поза (0,0,0), не map-yaw. Импорт
 // пробуется снова, пока пакет не появился на PYTHONPATH (том образа nav2).
 // После первого успеха модуль не перечитывается.
+//
+// goal_yaw — курс цели в base_footprint, то есть относительно носа; has_goal_yaw
+// false — курса нет, в Python уходит None, и разворота нет.
 
 #pragma once
 
@@ -20,7 +23,7 @@ namespace rob_box
 inline bool free_heading_spin_rad(
   const std::vector<std::pair<double, double>> & points,
   const std::vector<std::pair<double, double>> & path,
-  double clearance_m, double & spin_rad)
+  double clearance_m, bool has_goal_yaw, double goal_yaw, double & spin_rad)
 {
   static bool ready = false;
   if (!ready) {
@@ -38,11 +41,11 @@ inline bool free_heading_spin_rad(
 
   const char * code =
     "from rob_box_teleop.proximity import Body, body_from_nav2_params\n"
-    "from rob_box_teleop.turn_in_place import free_spin\n"
+    "from rob_box_teleop.turn_in_place import turn_before_follow\n"
     "import yaml\n"
     "with open('/config/nav2/nav2_params.yaml', encoding='utf-8') as fh:\n"
     "    body = body_from_nav2_params(yaml.safe_load(fh))\n"
-    "choice = free_spin(body, (0.0, 0.0, 0.0), points, path, float(clearance_m))\n"
+    "choice = turn_before_follow(body, (0.0, 0.0, 0.0), points, path, float(clearance_m), goal_yaw)\n"
     "spin = None if choice is None else float(choice)\n";
 
   auto as_list = [](const std::vector<std::pair<double, double>> & src) {
@@ -61,7 +64,16 @@ inline bool free_heading_spin_rad(
   PyObject * path_list = as_list(path);
   PyDict_SetItemString(globals, "points", point_list);
   PyDict_SetItemString(globals, "path", path_list);
-  PyDict_SetItemString(globals, "clearance_m", PyFloat_FromDouble(clearance_m));
+  PyObject * clearance_value = PyFloat_FromDouble(clearance_m);
+  PyDict_SetItemString(globals, "clearance_m", clearance_value);
+  Py_DECREF(clearance_value);
+  if (has_goal_yaw && std::isfinite(goal_yaw)) {
+    PyObject * yaw_value = PyFloat_FromDouble(goal_yaw);
+    PyDict_SetItemString(globals, "goal_yaw", yaw_value);
+    Py_DECREF(yaw_value);
+  } else {
+    PyDict_SetItemString(globals, "goal_yaw", Py_None);
+  }
   Py_DECREF(point_list);
   Py_DECREF(path_list);
 

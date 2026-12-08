@@ -24,23 +24,32 @@
             <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
           </RecoveryNode>
         </RateController>
-        <!-- #4475: путь есть, нос упёрт в перегородку или торец, сдвига с начала
-             цели нет — FollowPath стоит (path=0). WouldSpinOnStall пишет угол
-             free_spin в {turn_spin_dist}; следом Spin, потом FollowPath.
-             Угла нет — узел FAILURE, доска получает 0: Humble Spin на 0 рад сразу
-             SUCCEEDED (spin.cpp, remaining_yaw < 1e-6) и колёс не трогает.
-             is_recovery=false: Humble Spin по умолчанию is_recovery=true и на
-             каждом старте TurnThenFollow (в т.ч. Spin 0) делает
-             increment_recovery_count. Разворот до курса — не recovery; счётчик
-             и Spin/Wait RoundRobin — только после провала progress (FollowPath)
-             или невалидного пути (ComputePath), как у NavigateRecovery. -->
+        <!-- #4475: разворот на месте до FollowPath. WouldSpinOnStall считает угол
+             (turn_in_place.turn_before_follow) и пишет его в {turn_spin_dist};
+             следом TurnSpin, потом FollowPath. Сейчас случай один: путь уходит
+             назад, цель смотрит от текущего курса дальше ±90°, сдвига с начала
+             цели нет и дуга свободна — корпус разворачивается лицом к пути
+             (HIL 08.12: к такой цели DWB ехал задом, 0.1 м/с, до стопов защиты).
+             Случай «нос упёрт в перегородку или торец» (free_spin) узел не
+             зовёт: он не работал ни разу и в HIL не проверен (заголовок
+             rob_box_teleop/turn_in_place.py).
+             Угла нет — узел FAILURE, доска получает 0: Spin behavior_server на
+             0 рад сразу SUCCEEDED (spin.cpp, remaining_yaw < 1e-6) и колёс не
+             трогает.
+             TurnSpin, а не штатный Spin: тот в Humble читает spin_dist один раз,
+             в конструкторе, когда ключа на доске ещё нет, и остаётся с углом 0
+             (HIL 08.12: узел записал угол, behavior_server получил «Turning 0.00»).
+             TurnSpin читает порт на каждом старте и счётчик восстановлений не
+             трогает: разворот до курса — не recovery; счётчик и Spin/Wait
+             RoundRobin — только после провала progress (FollowPath) или
+             невалидного пути (ComputePath), как у NavigateRecovery. -->
         <RecoveryNode number_of_retries="1" name="FollowPath">
           <Sequence name="TurnThenFollow">
             <Fallback name="PublishTurnAngle">
               <WouldSpinOnStall path="{path}" turn_spin_dist="{turn_spin_dist}"/>
               <SetBlackboard output_key="turn_spin_dist" value="0.0"/>
             </Fallback>
-            <Spin spin_dist="{turn_spin_dist}" is_recovery="false"/>
+            <TurnSpin spin_dist="{turn_spin_dist}"/>
             <FollowPath path="{path}" controller_id="FollowPath"/>
           </Sequence>
           <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
@@ -58,7 +67,7 @@
              = 0 в обоих проходах. Единственный global-clear в R1-B
              04:33:24.811Z = единственный внешний цикл за 200 с.
              «Running spin … Turning 0.00» — предповорот TurnThenFollow
-             (is_recovery=false), не recovery. Поэтому отъезд стоит в первом
+             (угла нет — 0 рад), не recovery. Поэтому отъезд стоит в первом
              ребёнке, вместе с очисткой карт: каждый внешний цикл физически
              отъезжает. Script и if нет: BT.CPP v3 узел Script не знает
              (прогон 18:47Z, #4797). Выбор угла по зазорам остаётся в Python
