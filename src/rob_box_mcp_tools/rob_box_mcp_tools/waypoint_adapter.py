@@ -214,7 +214,7 @@ class WaypointAdapter:
         return self._store.clear_waypoints()
 
     def get_active_map(self) -> Optional[Dict[str, Any]]:
-        """Active map row (``map_id, name, created_at``) or ``None``."""
+        """Active map row (``map_id, name, created_at, db_path``) or ``None``."""
         return self._store.get_active_map()
 
     def get_active_map_id(self) -> Optional[str]:
@@ -233,9 +233,20 @@ class WaypointAdapter:
         """All maps, newest first — convenience pass-through."""
         return self._store.list_maps()
 
-    def create_map(self, name: Optional[str] = None) -> str:
-        """Create a new map, make it active. Returns the new ``map_id``."""
-        return self._store.create_map(name=name)
+    def create_map(self, name: Optional[str] = None, db_path: Optional[str] = None) -> str:
+        """Create a new map, make it active. Returns the new ``map_id``.
+
+        ``db_path`` — файл базы rtabmap, открытый под эту карту (#4346). Pass-through.
+        """
+        return self._store.create_map(name=name, db_path=db_path)
+
+    def set_active_map(self, map_id: str) -> bool:
+        """Make ``map_id`` the active map after its database was loaded (#4346). Pass-through."""
+        return self._store.set_active_map(map_id)
+
+    def set_map_db_path(self, map_id: str, db_path: str) -> bool:
+        """Record the rtabmap database file of ``map_id`` (#4346). Pass-through."""
+        return self._store.set_map_db_path(map_id, db_path)
 
     def ensure_active_map(self) -> str:
         """Return the active ``map_id``, creating a default map if none."""

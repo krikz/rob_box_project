@@ -3,24 +3,32 @@
 mapping.py - Инструменты для управления картографированием (RTABMap)
 
 Инструменты:
-- StartMappingTool: Начать новое картографирование (с backup)
+- StartMappingTool: Начать новую карту в её собственном файле или продолжить загруженную
 - ContinueMappingTool: Продолжить картографирование
 - FinishMappingTool: Завершить картографирование и перейти в локализацию
 - OptimizeMapTool: Постобработка карты (loop closures + bundle adjustment + cleanup)
-- LoadMapTool: Перезагрузить карту из базы и перейти в режим локализации
+- LoadMapTool: Загрузить карту по имени или перезагрузить текущую, перейти в режим локализации
 - ListMapsTool: Какие карты робот хранит
-- DeleteMapTool: Забыть карту по имени (кроме той, что в базе)
+- DeleteMapTool: Забыть карту по имени (кроме загруженной)
 
-Хранение карт (#4392). База rtabmap у робота ОДНА - ``/maps/rtabmap.db`` (:data:`SLAM_DB_PATH`):
-``start_mapping`` с новой картой стирает её и пишет заново, ``load_map`` перезагружает тот же файл.
-Таблица ``maps`` в БД инструментов - описания карт (имя, точки), геометрия есть только у активной
-(``is_active``): её строку создаёт ``start_mapping`` после успешной очистки базы, переименовывает
-``finish_mapping``. Остальные строки - имена карт, чья геометрия уже стёрта. Поэтому активная строка
-``maps`` - единственное место правды о том, какая карта в базе, и никто, кроме ``create_map``, её не
-переключает: ``load_map`` с чужим именем честно отказывает (``map_not_stored``), а не «загружает».
+Хранение карт (#4346, #4392). У каждой карты свой файл базы rtabmap на томе ``/maps`` Main Pi (имена - в
+``map_places``). ``start_mapping`` с новой картой открывает узлу её файл и пишет путь в строку ``maps`` БД
+инструментов, ``load_map`` по имени загружает файл из строки. Старая общая база ``/maps/rtabmap.db``
+(:data:`LEGACY_DB_PATH`, наследие) новыми картами не стирается.
+
+Активная строка ``maps`` (``is_active``) - место правды о том, какая карта загружена в узел. Её переключают только
+``start_mapping`` (новая карта) и ``load_map`` (после проверки, что база загрузилась). Активная строка без пути -
+карта в наследии: узел стартует с него, а пути строкам пишут только тулы этого модуля. Неактивная строка без пути -
+имя карты, чью геометрию заменила другая: ``load_map`` честно отказывает (``map_not_stored``).
+
+Узел rtabmap об исходе ``load_database`` не сообщает (замер 08.12.2026, RTAB-Map 0.25.2: ответ пуст и при отказе,
+параметр ``database_path`` не меняется), а несуществующий файл при ``clear=false`` молча создаёт пустым. Поэтому
+``load_map`` после загрузки чужой карты спрашивает у узла граф (:func:`_graph_size`): пустой граф - карты в файле
+нет, прежняя база возвращается, активная строка не меняется.
 """
 
-from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
+import time
+from typing import Any, Dict, Iterable, List, Optional, Tuple, TYPE_CHECKING
 
 try:
     from rclpy.callback_groups import ReentrantCallbackGroup
@@ -37,11 +45,27 @@ if TYPE_CHECKING:
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, wait_future
 from rob_box_dialog import knowledge as kn
 
-from ..core.action_outcome import Outcome, classify_service_call
+from ..core.action_outcome import SVC_NO_RESPONSE, SVC_UNAVAILABLE, Outcome, classify_service_call
+from ..map_places import LEGACY_DB_PATH, PlacePathError, is_map_db_path, place_db_path, unnamed_db_path
 from ..waypoint_store import map_name_key
 
-#: Единственная база rtabmap (том ``/maps`` контейнера rtabmap на Main Pi): все карты пишутся в неё (#4346, #4392).
-SLAM_DB_PATH = "/maps/rtabmap.db"
+#: Сроки вызовов узла rtabmap, с. Худший путь тула - каждый вызов до срока и возврат прежней базы - короче срока
+#: класса ``action.motion`` (120 с): ``start_mapping`` 25 + 15 + 10 + 25 + 25 + 10, ``load_map`` 25 + 30 + 25 + 10.
+#: Замер 08.12.2026 на копии боевой карты (14 МБ, 804 узла): загрузка 0,3-4 с, копия 0,3 с, граф 1,3 с.
+MODE_TIMEOUT_S = 10.0
+LOAD_TIMEOUT_S = 25.0
+BACKUP_TIMEOUT_S = 15.0
+GRAPH_TIMEOUT_S = 30.0
+
+#: ``load_map``: в файле карты нет ни одного узла графа - загружать нечего, прежняя база возвращена. Фразу по этой
+#: причине знает ядро диалога с v0.7.38 (``kn.MAP_EMPTY_REASON``); более старое говорит общее «С картой не получилось».
+#: Строка здесь, а не имя из ``kn``: ядро в образе ставится своим пином, отдельно от этого пакета.
+MAP_EMPTY_REASON = "map_empty"
+#: Реестр карт не прочитался или не записался, а имени карты для фразы нет: общая фраза отказа ядра.
+MAP_REGISTRY_REASON = "registry_error"
+
+_LOAD_LABEL = "RTABMap load_database"
+_GRAPH_LABEL = "RTABMap get_map_data"
 
 
 def _create_service_client(node, srv_type, srv_name, callback_group):
@@ -50,10 +74,10 @@ def _create_service_client(node, srv_type, srv_name, callback_group):
     return node.create_client(srv_type, srv_name)
 
 
-def _call_service(client, request, timeout_sec: float, label: str) -> Outcome:
-    """Вызвать сервис и дождаться ответа; исход разбирает ``classify_service_call`` (#3789)."""
+def _call_with_response(client, request, timeout_sec: float, label: str) -> Tuple[Outcome, Any]:
+    """Вызвать сервис и дождаться ответа: исход (``classify_service_call``, #3789) и сам ответ."""
     if client is None or request is None or not client.service_is_ready():
-        return classify_service_call(ready=False, completed=False, response=None, label=label)
+        return classify_service_call(ready=False, completed=False, response=None, label=label), None
     future = client.call_async(request)
     completed = wait_future(future, timeout_sec=timeout_sec)
     response, error = None, None
@@ -62,7 +86,13 @@ def _call_service(client, request, timeout_sec: float, label: str) -> Outcome:
             response = future.result()  # rclpy.Future.result() бросает исключение сервиса
         except Exception as exc:  # noqa: BLE001 - исключение будущего = вызов не удался
             error = str(exc) or type(exc).__name__
-    return classify_service_call(ready=True, completed=completed, response=response, label=label, error=error)
+    outcome = classify_service_call(ready=True, completed=completed, response=response, label=label, error=error)
+    return outcome, response
+
+
+def _call_service(client, request, timeout_sec: float, label: str) -> Outcome:
+    """Вызвать сервис и дождаться ответа; исход разбирает ``classify_service_call`` (#3789)."""
+    return _call_with_response(client, request, timeout_sec, label)[0]
 
 
 def _failed_call(tool, outcome: Outcome, message: str) -> MCPToolResult:
@@ -71,40 +101,170 @@ def _failed_call(tool, outcome: Outcome, message: str) -> MCPToolResult:
     return MCPToolResult(success=False, error=outcome.error, message=message, data={"outcome": outcome.kind, "reason": outcome.kind})
 
 
-def _start_data(map_id, new_location, map_name: str) -> dict:
-    """Данные исхода старта для фразы кода (``kn.MAP_START_DONE``): чистая ли база и под каким именем."""
+def _load_database_client(node, callback_group):
+    """Клиент ``load_database``; ``None`` - ``rtabmap_msgs`` на этой Pi не собран."""
+    try:
+        from rtabmap_msgs.srv import LoadDatabase  # type: ignore
+    except ImportError:
+        return None
+    return _create_service_client(node, LoadDatabase, "/rtabmap/rtabmap/load_database", callback_group)
+
+
+def _load_database(tool, path: str, clear: bool) -> Outcome:
+    """Открыть узлу rtabmap файл базы ``path``; ``clear`` - стереть его и начать с пустого."""
+    from rtabmap_msgs.srv import LoadDatabase  # type: ignore
+
+    request = LoadDatabase.Request()
+    request.database_path = path
+    request.clear = clear
+    outcome = _call_service(tool.load_database_client, request, LOAD_TIMEOUT_S, _LOAD_LABEL)
+    if outcome.success:
+        tool.log_info(f"🗺️ База rtabmap: {path}{' (очищена)' if clear else ''}")
+    return outcome
+
+
+def _restore_database(tool, path: str, failed_load: Optional[Outcome] = None) -> Outcome:
+    """Вернуть узлу прежнюю базу ``path`` после неудачи, чтобы узел и реестр карт не разошлись.
+
+    ``failed_load`` - неудавшаяся загрузка другой базы, из-за которой возвращаемся. Сервиса не было
+    (``unavailable``) - узел ничего не загружал, возвращать нечего. После срока или пустого ответа узел мог успеть
+    переключиться, поэтому возврат нужен.
+    """
+    if failed_load is not None and failed_load.kind == SVC_UNAVAILABLE:
+        return failed_load
+    restored = _load_database(tool, path, clear=False)
+    if not restored.success:
+        tool.log_error(f"❌ Прежняя база {path} не вернулась: {restored.error}")
+    return restored
+
+
+def _graph_size(tool) -> Tuple[Outcome, int]:
+    """Сколько узлов в графе карты, загруженной в rtabmap: ``get_map_data``, вся карта, только граф.
+
+    Без оптимизации графа: на боевой карте (804 узла) это 1,3 с против 5 с (замер 08.12.2026). Ответ без графа -
+    исход ``no_response``: «не знаю» не выдаётся за «пусто».
+    """
+    client = getattr(tool, "get_map_client", None)
+    if client is None:
+        return classify_service_call(ready=False, completed=False, response=None, label=_GRAPH_LABEL), 0
+    from rtabmap_msgs.srv import GetMap  # type: ignore
+
+    request = GetMap.Request()
+    request.global_map = True
+    request.optimized = False
+    request.graph_only = True
+    outcome, response = _call_with_response(client, request, GRAPH_TIMEOUT_S, _GRAPH_LABEL)
+    if not outcome.success:
+        return outcome, 0
+    try:
+        return outcome, len(response.data.graph.poses_id)
+    except (AttributeError, TypeError):
+        return Outcome(SVC_NO_RESPONSE, False, f"{_GRAPH_LABEL}: в ответе нет графа"), 0
+
+
+def _start_data(map_id, new_location, map_name: str, db_path: str) -> dict:
+    """Данные исхода старта для фразы кода (``kn.MAP_START_DONE``): новая ли карта и под каким именем."""
     return {
         **({"map_id": map_id} if map_id else {}),
         kn.MAP_NEW_FIELD: bool(new_location),
         kn.MAP_NAME_FIELD: map_name.strip() or None,
+        "db_path": db_path,
     }
 
 
 def _active_map(store) -> Optional[Dict]:
-    """Строка карты, что сейчас в базе rtabmap (``maps.is_active``), или ``None``. Ошибку БД отдаёт вызывающему."""
+    """Строка карты, что сейчас в узле rtabmap (``maps.is_active``), или ``None``. Ошибку БД отдаёт вызывающему."""
     return store.get_active_map() if store is not None else None
 
 
+def _map_name(row: Optional[Dict]) -> Optional[str]:
+    """Имя карты из её строки ``maps``; строки нет или карта безымянная - ``None``."""
+    return (row or {}).get("name") or None
+
+
 def _active_name(store) -> Optional[str]:
-    """Имя карты в базе для фразы кода; БД недоступна или карта безымянная - ``None`` (имени не выдумываем)."""
+    """Имя загруженной карты для фразы кода; БД недоступна или карта безымянная - ``None`` (имени не выдумываем)."""
     try:
-        return (_active_map(store) or {}).get("name") or None
+        return _map_name(_active_map(store))
     except Exception:  # noqa: BLE001 - имя только для фразы: нет имени - безымянная фраза, а не падение тула
         return None
 
 
+def _registry(store) -> Tuple[Optional[Dict], List[Dict]]:
+    """Активная карта и все строки реестра, новые первыми. Хранилища нет - пусто; ошибку БД отдаёт вызывающему."""
+    if store is None:
+        return None, []
+    return _active_map(store), store.list_maps()
+
+
+def _stored_path(row: Optional[Dict]) -> Optional[str]:
+    """Файл базы карты из её строки ``maps``; пути нет или это не база на томе карт - ``None``."""
+    path = (row or {}).get("db_path")
+    return path if is_map_db_path(path) else None
+
+
+def _loaded_path(active: Optional[Dict]) -> str:
+    """Какой файл сейчас в узле rtabmap, по реестру: файл активной карты, а у активной строки без пути (и когда
+    активной нет) - наследие."""
+    return _stored_path(active) or LEGACY_DB_PATH
+
+
+def stored_map(wanted: str, maps: List[Dict]) -> Optional[Dict]:
+    """Самая новая строка карты с именем ``wanted``, у которой есть файл базы; ``maps`` - новые первыми."""
+    key = map_name_key(wanted)
+    if not key:
+        return None
+    return next((m for m in maps if map_name_key(m.get("name")) == key and _stored_path(m)), None)
+
+
+def new_map_path(name: str, maps: List[Dict], stamp: float) -> str:
+    """Файл для новой карты ``name``.
+
+    У карты с этим именем уже есть файл места - он же: карта записывается заново, второго файла под то же имя не
+    появляется. Иначе путь места из имени. Имени нет или из него не вышел slug - свой файл карты без имени. Наследие
+    новой картой не занимается никогда: карта с именем той, что лежит в наследии, получает файл места.
+    """
+    existing = _stored_path(stored_map(name, maps))
+    if existing is not None and existing != LEGACY_DB_PATH:
+        return existing
+    try:
+        return place_db_path(name)
+    except PlacePathError:
+        return unnamed_db_path(stamp)
+
+
+def _keep_legacy_reachable(tool, active: Optional[Dict], maps: List[Dict]) -> None:
+    """Уходя с карты без своего файла, записать ей наследие: она лежит там, и по имени её можно загрузить снова.
+
+    Наследие уже записано другой строке - не трогаем: чья карта в наследии, реестр знает. Запись не удалась - карта
+    остаётся в файле наследия, но ``load_map`` по имени скажет, что её не осталось; тул из-за этого не падает.
+    """
+    if active is None or _stored_path(active) is not None:
+        return
+    if any(_stored_path(m) == LEGACY_DB_PATH for m in maps):
+        return
+    try:
+        tool.waypoint_store.set_map_db_path(active["map_id"], LEGACY_DB_PATH)
+    except Exception as exc:  # noqa: BLE001 - карта в наследии цела, потеряна только запись о её файле
+        tool.log_warning(f"⚠️ Не записал наследие карте '{active.get('name') or ''}': {exc}")
+
+
 #: Вердикты запроса карты по имени (:func:`resolve_map_request`).
 MAP_IN_DB = "in_db"
+MAP_STORED = "stored"
 MAP_NOT_STORED = "not_stored"
 MAP_UNKNOWN = "unknown"
 
 
 def resolve_map_request(wanted: str, active: Optional[Dict], maps: List[Dict]) -> str:
-    """Что значит имя ``wanted`` при одной базе: карта в базе (:data:`MAP_IN_DB`), карта была, но её геометрия
-    стёрта (:data:`MAP_NOT_STORED`), такой карты не было (:data:`MAP_UNKNOWN`). Пустое имя - карта в базе."""
+    """Что значит имя ``wanted``: карта загружена сейчас (:data:`MAP_IN_DB`, как и пустое имя), у карты есть свой
+    файл (:data:`MAP_STORED`), карта была, но её геометрию заменила другая (:data:`MAP_NOT_STORED`), такой карты не
+    было (:data:`MAP_UNKNOWN`)."""
     key = map_name_key(wanted)
     if not key or (active is not None and map_name_key(active.get("name")) == key):
         return MAP_IN_DB
+    if stored_map(wanted, maps) is not None:
+        return MAP_STORED
     if any(map_name_key(m.get("name")) == key for m in maps):
         return MAP_NOT_STORED
     return MAP_UNKNOWN
@@ -127,16 +287,14 @@ class StartMappingTool(MCPTool):
         self.backup_client = _create_service_client(
             node, Empty, "/rtabmap/rtabmap/backup", self._service_cb_group
         )
-        # LoadDatabase импортируется лениво в execute() — rtabmap_msgs может отсутствовать на Vision Pi
-        try:
-            from rtabmap_msgs.srv import LoadDatabase  # type: ignore
-            self.load_database_client = _create_service_client(
-                node, LoadDatabase, "/rtabmap/rtabmap/load_database", self._service_cb_group
-            )
-        except ImportError:
-            self.load_database_client = None
+        # rtabmap_msgs может отсутствовать на Vision Pi: тогда клиента нет и тул честно отказывает
+        self.load_database_client = _load_database_client(node, self._service_cb_group)
         self.set_mode_mapping_client = _create_service_client(
             node, Empty, "/rtabmap/rtabmap/set_mode_mapping", self._service_cb_group
+        )
+        # Откат после неудачи: до вызова тула узел был в локализации (FSM-гард mcp_server)
+        self.set_mode_localization_client = _create_service_client(
+            node, Empty, "/rtabmap/rtabmap/set_mode_localization", self._service_cb_group
         )
 
     @property
@@ -152,6 +310,7 @@ class StartMappingTool(MCPTool):
             "НЕ вызывай если пользователь: играет в ролевую игру, просит провести экскурсию, "
             "упоминает место в разговоре, просит рассказать о чём-то, даёт тебе роль или персонажа. "
             "Если передан map_name — new_location автоматически True (новая карта с нуля). "
+            "У каждой карты свой файл: новая карта не стирает остальные, карта с тем же именем записывается заново. "
             "Если говорит 'продолжить картирование' — передай new_location=false."
         )
 
@@ -167,7 +326,7 @@ class StartMappingTool(MCPTool):
             MCPToolParameter(
                 name="new_location",
                 type="boolean",
-                description="True — стереть базу и начать с нуля. False — продолжить текущую карту. Если не указан — True когда передан map_name, иначе False.",
+                description="True — новая карта с нуля в своём файле (карта с тем же именем записывается заново, остальные не трогаются). False — продолжить загруженную карту. Если не указан — True когда передан map_name, иначе False.",
                 required=False,
             ),
         ]
@@ -179,94 +338,145 @@ class StartMappingTool(MCPTool):
 
     def execute(self, map_name: str = "", new_location: Optional[bool] = None) -> MCPToolResult:
         """Начать картографирование."""
+        name = (map_name or "").strip()
         # Если new_location не указан явно — выводим из map_name
         if new_location is None:
-            new_location = bool(map_name.strip())
-        self.log_info(f"Запуск картографирования (new_location={new_location}, map_name='{map_name}')")
+            new_location = bool(name)
+        self.log_info(f"Запуск картографирования (new_location={new_location}, map_name='{name}')")
 
-        # 1. Создать backup текущей карты
-        self.log_info("Создание backup карты...")
-        backup_success = self._create_backup()
-        if not backup_success:
-            self.log_warning("⚠️ Backup не удался, продолжаем без backup")
-
-        # 2. Переключить в режим mapping СНАЧАЛА (до LoadDatabase!)
-        # LoadDatabase(clear=True) в localization режиме вызывает краш rtabmap
-        # (pure virtual method called / SIGABRT)
-        from std_srvs.srv import Empty
-
-        # Успех шага — только по ответу сервиса (#3789): без ответа карту не создаём, FSM не трогаем.
-        switched = _call_service(self.set_mode_mapping_client, Empty.Request(), 10.0, "RTABMap set_mode_mapping")
-        if not switched.success:
-            return _failed_call(self, switched, "Не удалось начать картографирование: режим не включился")
-        self.log_info("Режим mapping активирован")
-
-        # 3. Загрузить базу данных (clear=True если новая локация, иначе только reload)
-        # Вызывается ПОСЛЕ set_mode_mapping чтобы избежать краша в localization mode
+        # Проверки до первого вызова узла: после отказа здесь узел и реестр карт не тронуты.
         if self.load_database_client is None:
             return MCPToolResult(
                 success=False,
                 error="RTABMap load_database service недоступен",
                 data={"outcome": "unavailable", "reason": "unavailable"},
             )
+        try:
+            active, maps = _registry(self.waypoint_store)
+        except Exception as exc:  # noqa: BLE001 - без реестра неизвестно, какая база в узле и куда вернуться
+            return self._registry_failed(f"Не удалось прочитать реестр карт: {exc}")
+        current_path = _loaded_path(active)
+        target_path = new_map_path(name, maps, time.time()) if new_location else current_path
 
-        from rtabmap_msgs.srv import LoadDatabase  # type: ignore
-        req = LoadDatabase.Request()
-        req.database_path = SLAM_DB_PATH
-        req.clear = bool(new_location)
-        loaded = _call_service(self.load_database_client, req, 20.0, "RTABMap load_database")
-        if not loaded.success:
-            return _failed_call(self, loaded, "Не удалось начать картографирование: база не загрузилась")
-        action = "очищена и перезагружена" if new_location else "перезагружена"
-        self.log_info(f"База данных {action}")
+        # 1. База и режим узла: новой карте — её файл пустым, продолжению — файл загруженной карты как есть.
+        # Успех каждого шага — только по ответу сервиса (#3789); после неудачи узел возвращён как был.
+        failure = self._open_new(target_path, current_path) if new_location else self._reopen(current_path)
+        if failure is not None:
+            return _failed_call(self, failure, "Не удалось начать картографирование")
+        self.log_info("Режим mapping активирован")
 
-        # 4. Строка карты в ``maps`` - описание того, что теперь в базе (#4392)
-        map_id, spoken_name = self._record_map(map_name, bool(new_location))
+        # 2. Строка карты в ``maps`` — описание того, что теперь в узле (#4392), с её файлом (#4346)
+        try:
+            map_id, spoken_name = self._record_map(name, bool(new_location), target_path, active, maps)
+        except Exception as exc:  # noqa: BLE001 - карта без строки: по имени её потом не загрузить
+            self._roll_back(current_path)
+            return self._registry_failed(f"Не удалось записать карту в реестр: {exc}")
 
-        # 5. Обновить FSM состояние → mapping
+        # 3. Обновить FSM состояние → mapping
         if self.mapping_state is not None:
             self.mapping_state.set_mapping()
             self.log_info(f"🗺️  MappingState → mapping (map='{spoken_name}')")
 
         suffix = f" Карта: '{spoken_name}'." if spoken_name else ""
-        mode_msg = "чистой базе" if new_location else "существующей карте"
+        mode_msg = "новая карта в своём файле" if new_location else "продолжаю загруженную карту"
         return MCPToolResult(
             success=True,
-            data=_start_data(map_id, new_location, spoken_name),
-            message=f"Начинаю картографирование на {mode_msg}. Старая карта сохранена в резервной копии.{suffix}"
+            data=_start_data(map_id, new_location, spoken_name, target_path),
+            message=f"Начинаю картографирование: {mode_msg}.{suffix}",
         )
 
-    def _record_map(self, map_name: str, new_location: bool) -> Tuple[Optional[str], str]:
-        """Новая карта - строка в ``maps`` (становится активной: её геометрия теперь в базе). Возвращает
-        ``(map_id, имя для фразы)``: у новой - названное (если строка создалась), у продолжения - имя карты, что уже
-        в базе, а не аргумент вызова."""
+    def _registry_failed(self, error: str) -> MCPToolResult:
+        self.log_warning(f"⚠️ {error}")
+        return MCPToolResult(
+            success=False,
+            error=error,
+            message="Не удалось начать картографирование: реестр карт недоступен",
+            data={"outcome": MAP_REGISTRY_REASON, "reason": MAP_REGISTRY_REASON},
+        )
+
+    def _backup(self) -> Outcome:
+        """Копия загруженной базы рядом с ней (``<файл>.back``) — её снимает сам узел rtabmap."""
+        from std_srvs.srv import Empty
+
+        return _call_service(self.backup_client, Empty.Request(), BACKUP_TIMEOUT_S, "RTABMap backup")
+
+    def _set_mode(self, client, label: str) -> Outcome:
+        from std_srvs.srv import Empty
+
+        return _call_service(client, Empty.Request(), MODE_TIMEOUT_S, label)
+
+    def _to_mapping(self) -> Outcome:
+        return self._set_mode(self.set_mode_mapping_client, "RTABMap set_mode_mapping")
+
+    def _open_new(self, target_path: str, current_path: str) -> Optional[Outcome]:
+        """Открыть узлу файл новой карты пустым и включить mapping; ``None`` - получилось, иначе исход неудавшегося
+        шага (узел уже возвращён на прежнюю базу и в локализацию).
+
+        Порядок шагов:
+
+        1. Файл новой карты загружается как есть, ещё в режиме локализации: прежнюю базу узел закрывает, не
+           добавив в неё узлов графа (замер 08.12.2026: 804 узла до и после). Включи мы mapping раньше, узел мог бы
+           успеть привязать к прежней карте скан с места, где стоит робот, - а новую карту начинают как раз там,
+           где прежняя не подходит.
+        2. Узел снимает копию загруженной базы (``<файл>.back``): стираться будет она, а не та, что была до вызова.
+           Без подтверждённой копии не стираем. Ответа ждём: отправленная без ожидания, копия могла бы оказаться в
+           очереди узла позади стирающей загрузки.
+        3. Режим mapping.
+        4. Тот же файл загружается со стиранием - уже в режиме mapping: ``clear=true`` в локализации ронял узел
+           (pure virtual method called / SIGABRT).
+        """
+        loaded = _load_database(self, target_path, clear=False)
+        if not loaded.success:
+            if loaded.kind != SVC_UNAVAILABLE:  # срок или пустой ответ: узел мог успеть переключиться
+                self._roll_back(current_path)
+            return loaded
+        for step in (self._backup, self._to_mapping, lambda: _load_database(self, target_path, clear=True)):
+            outcome = step()
+            if not outcome.success:
+                self._roll_back(current_path)
+                return outcome
+        return None
+
+    def _reopen(self, current_path: str) -> Optional[Outcome]:
+        """Продолжение: перечитать файл загруженной карты, снять с него копию и включить mapping; ``None`` -
+        получилось. Без копии продолжаем: ничего не стирается. Файл тот же, что был в узле, - возвращать нечего,
+        после неудачи с режимом возвращается только локализация."""
+        loaded = _load_database(self, current_path, clear=False)
+        if not loaded.success:
+            return loaded
+        backup = self._backup()
+        if not backup.success:
+            self.log_warning(f"⚠️ Копия карты не снята, продолжаем без неё: {backup.error}")
+        switched = self._to_mapping()
+        if not switched.success:
+            self._to_localization()
+            return switched
+        return None
+
+    def _to_localization(self) -> None:
+        """Вернуть режим локализации: до вызова тула узел был в нём (FSM-гард ``mcp_server``)."""
+        back = self._set_mode(self.set_mode_localization_client, "RTABMap set_mode_localization")
+        if not back.success:
+            self.log_error(f"❌ Режим локализации после неудачи не вернулся: {back.error}")
+
+    def _roll_back(self, current_path: str) -> None:
+        """После неудачи вернуть узлу прежнюю базу и режим локализации: реестр и FSM о новой карте не знают."""
+        _restore_database(self, current_path)
+        self._to_localization()
+
+    def _record_map(self, name: str, new_location: bool, target_path: str,
+                    active: Optional[Dict], maps: List[Dict]) -> Tuple[Optional[str], str]:
+        """Новая карта - строка в ``maps`` с её файлом (становится активной: её база теперь в узле). Возвращает
+        ``(map_id, имя для фразы)``: у новой - названное, у продолжения - имя карты, что уже в узле, а не аргумент
+        вызова. Ошибку записи отдаёт вызывающему."""
         if not new_location:
-            return None, _active_name(self.waypoint_store) or ""
+            return None, _map_name(active) or ""
         if self.waypoint_store is None:
-            return None, map_name.strip()
-        try:
-            map_id = self.waypoint_store.create_map(map_name.strip() or None)
-        except Exception as e:  # noqa: BLE001 - строка не создалась: имени у карты в базе нет, так и говорим
-            self.log_warning(f"⚠️ Не удалось создать карту в WaypointStore: {e}")
-            return None, ""
-        self.log_info(f"📍 Новая карта создана: {map_id[:8]}...")
-        return map_id, map_name.strip()
-
-    def _create_backup(self) -> bool:
-        """Создать backup RTABMap базы данных через ROS 2 сервис /rtabmap/rtabmap/backup (fire-and-forget)."""
-        try:
-            if not self.backup_client.service_is_ready():
-                self.log_warning("⚠️ RTABMap backup service ещё не готов, пропускаем")
-                return False
-
-            from std_srvs.srv import Empty
-            request = Empty.Request()
-            self.backup_client.call_async(request)
-            self.log_info("✅ Backup запрос отправлен (fire-and-forget)")
-            return True
-        except Exception as e:
-            self.log_error(f"❌ Backup error: {e}")
-            return False
+            return None, name
+        _keep_legacy_reachable(self, active, maps)
+        map_id = self.waypoint_store.create_map(name or None, db_path=target_path)
+        self.log_info(f"📍 Новая карта создана: {map_id[:8]}... файл {target_path}")
+        return map_id, name
 
 
 class ContinueMappingTool(MCPTool):
@@ -581,7 +791,7 @@ class OptimizeMapTool(MCPTool):
 
 
 class LoadMapTool(MCPTool):
-    """Загрузить существующую карту и перейти в режим локализации."""
+    """Загрузить карту по имени (или перезагрузить текущую) и перейти в режим локализации."""
 
     event_source = "srv:/rtabmap/rtabmap/load_database"
 
@@ -592,14 +802,16 @@ class LoadMapTool(MCPTool):
         self._service_cb_group = ReentrantCallbackGroup() if ReentrantCallbackGroup is not None else None
         from std_srvs.srv import Empty
 
-        # LoadDatabase импортируется лениво — rtabmap_msgs может отсутствовать на Vision Pi
+        # rtabmap_msgs может отсутствовать на Vision Pi: тогда клиентов нет и тул честно отказывает
+        self.load_database_client = _load_database_client(node, self._service_cb_group)
         try:
-            from rtabmap_msgs.srv import LoadDatabase  # type: ignore
-            self.load_database_client = _create_service_client(
-                node, LoadDatabase, "/rtabmap/rtabmap/load_database", self._service_cb_group
+            from rtabmap_msgs.srv import GetMap  # type: ignore
+
+            self.get_map_client = _create_service_client(
+                node, GetMap, "/rtabmap/rtabmap/get_map_data", self._service_cb_group
             )
         except ImportError:
-            self.load_database_client = None
+            self.get_map_client = None
         self.set_mode_localization_client = _create_service_client(
             node, Empty, "/rtabmap/rtabmap/set_mode_localization", self._service_cb_group
         )
@@ -611,9 +823,9 @@ class LoadMapTool(MCPTool):
     @property
     def description(self) -> str:
         return (
-            "Перезагрузить карту из базы и перейти в режим локализации (навигации). "
-            "База карт у робота одна: загрузить можно только карту, что в ней сейчас; "
-            "про карту с другим именем тул честно ответит, что её нет."
+            "Загрузить сохранённую карту по имени и перейти в режим локализации (навигации); "
+            "без имени — перезагрузить текущую. У каждой карты свой файл. "
+            "Если карты с таким именем нет или она не сохранилась, тул честно ответит отказом."
         )
 
     @property
@@ -633,8 +845,8 @@ class LoadMapTool(MCPTool):
 
     def _refuse(self, wanted: str, active_name: Optional[str], reason: str, message: str,
                 error: Optional[str] = None) -> MCPToolResult:
-        """Честный отказ без перезагрузки: причину и фразу строит код (#4392)."""
-        self.log_warning(f"⚠️ load_map('{wanted}'): {reason}, в базе карта '{active_name or ''}'")
+        """Честный отказ: причину и фразу строит код (#4392). В узле и в реестре - прежняя карта."""
+        self.log_warning(f"⚠️ load_map('{wanted}'): {reason}, загружена карта '{active_name or ''}'")
         return MCPToolResult(
             success=False,
             error=error or message,
@@ -643,32 +855,75 @@ class LoadMapTool(MCPTool):
                   kn.MAP_ACTIVE_FIELD: active_name},
         )
 
-    def _check_request(self, wanted: str) -> Tuple[Optional[MCPToolResult], Optional[str]]:
-        """Можно ли загрузить карту ``wanted``: ``(отказ или None, имя карты в базе)``. Ничего не переключает."""
+    def _lookup_failed(self, wanted: str, error: Optional[str] = None) -> MCPToolResult:
+        """Реестр карт не прочитался: неизвестно, какая карта в узле и есть ли названная - ничего не загружаем."""
         if not wanted:
-            return None, _active_name(self.waypoint_store)
-        lookup_failed = f"Не удалось проверить карту «{wanted}», ничего не загружал"
+            message = "Не смог прочитать реестр карт, ничего не загружал"
+            return self._refuse(wanted, None, MAP_REGISTRY_REASON, message, error=error)
+        return self._refuse(wanted, None, "map_lookup_failed",
+                            f"Не удалось проверить карту «{wanted}», ничего не загружал", error=error)
+
+    def _check_request(self, wanted: str) -> Tuple[Optional[MCPToolResult], Optional[Dict], Optional[Dict]]:
+        """Что загружать: ``(отказ или None, строка загруженной карты, строка другой карты или None)``. Вторая строка
+        ``None`` - перезагрузка загруженной карты. Узел и активную строку не трогает; перед уходом с карты без своего
+        файла записывает ей наследие (:func:`_keep_legacy_reachable`)."""
         if self.waypoint_store is None:
-            return self._refuse(wanted, None, "map_lookup_failed", lookup_failed), None
+            return (self._lookup_failed(wanted) if wanted else None), None, None
         try:
-            active = _active_map(self.waypoint_store)
-            maps = self.waypoint_store.list_maps()
+            active, maps = _registry(self.waypoint_store)
         except Exception as exc:  # noqa: BLE001 - нельзя подтвердить имя = нельзя говорить «загружена»
-            return self._refuse(wanted, None, "map_lookup_failed", lookup_failed,
-                                error=f"Не удалось проверить карту '{wanted}' в WaypointStore: {exc}"), None
-        active_name = (active or {}).get("name") or None
+            return self._lookup_failed(wanted, f"Не удалось прочитать реестр карт WaypointStore: {exc}"), None, None
+        active_name = _map_name(active)
         verdict = resolve_map_request(wanted, active, maps)
         if verdict == MAP_NOT_STORED:
-            where = f" — «{active_name}»" if active_name else ", и это не она"
-            return self._refuse(wanted, active_name, kn.MAP_NOT_STORED_REASON,
-                                f"Карту «{wanted}» не храню: база карт у меня одна{where}. Ничего не загружал"), None
+            where = f" Сейчас загружена «{active_name}»." if active_name else ""
+            return self._refuse(
+                wanted, active_name, kn.MAP_NOT_STORED_REASON,
+                f"Карты «{wanted}» у меня не осталось: поверх неё записана другая.{where} Ничего не загружал",
+            ), active, None
         if verdict == MAP_UNKNOWN:
             return self._refuse(wanted, active_name, "map_not_found",
-                                f"Карты «{wanted}» нет, ничего не загружал"), None
-        return None, active_name
+                                f"Карты «{wanted}» нет, ничего не загружал"), active, None
+        if verdict == MAP_STORED:
+            _keep_legacy_reachable(self, active, maps)
+            return None, active, stored_map(wanted, maps)
+        return None, active, None
+
+    def _switch(self, wanted: str, active: Optional[Dict], target: Dict) -> Optional[MCPToolResult]:
+        """Загрузить базу другой карты и сделать её активной; ``None`` - получилось.
+
+        Отказ - в узел возвращена прежняя база, активная строка не менялась. Активной карта становится только после
+        проверки графа: ответ ``load_database`` пуст и тогда, когда файла не было и узел создал его пустым.
+        """
+        previous_path, target_path = _loaded_path(active), target["db_path"]
+        active_name = _map_name(active)
+        loaded = _load_database(self, target_path, clear=False)
+        if not loaded.success:
+            _restore_database(self, previous_path, loaded)
+            return _failed_call(self, loaded, "Не удалось загрузить карту")
+        checked, nodes = _graph_size(self)
+        if not checked.success:
+            _restore_database(self, previous_path)
+            return _failed_call(self, checked, f"Не смог проверить карту «{wanted}», вернул прежнюю")
+        if nodes == 0:
+            restored = _restore_database(self, previous_path)
+            if not restored.success:
+                return _failed_call(self, restored, f"Карта «{wanted}» пустая, а прежняя не вернулась")
+            return self._refuse(wanted, active_name, MAP_EMPTY_REASON,
+                                f"Карта «{wanted}» пустая, загружать нечего. Вернул прежнюю карту")
+        try:
+            activated = self.waypoint_store.set_active_map(target["map_id"])
+        except Exception as exc:  # noqa: BLE001 - реестр не записался: в узле должна остаться карта из реестра
+            _restore_database(self, previous_path)
+            return self._lookup_failed(wanted, f"Не удалось записать активную карту в WaypointStore: {exc}")
+        if not activated:
+            _restore_database(self, previous_path)
+            return self._lookup_failed(wanted, f"Строка карты '{wanted}' пропала из реестра карт")
+        self.log_info(f"🗺️ Загружена карта '{wanted}': {target_path}, узлов графа {nodes}")
+        return None
 
     def execute(self, map_name: str = "") -> MCPToolResult:
-        """Перезагрузить карту из базы и переключиться в режим локализации."""
+        """Загрузить карту (по имени или текущую) и переключиться в режим локализации."""
         # Нет клиента (rtabmap_msgs не собран на этой Pi) — понятная ошибка, не исключение (#3789).
         if self.load_database_client is None:
             return MCPToolResult(
@@ -678,27 +933,30 @@ class LoadMapTool(MCPTool):
                 data={"outcome": "unavailable", "reason": "unavailable"},
             )
 
-        from rtabmap_msgs.srv import LoadDatabase  # type: ignore
         from std_srvs.srv import Empty
 
-        # База одна (#4392): имя не той карты, что в ней, - честный отказ, ничего не перезагружаем.
+        # Имя карты без своего файла или незнакомое - честный отказ, ничего не загружаем (#4392).
         wanted = (map_name or "").strip()
-        refusal, loaded_name = self._check_request(wanted)
+        refusal, active, target = self._check_request(wanted)
         if refusal is not None:
             return refusal
 
-        # Перезагрузить базу данных (clear=False — не стирать, просто reload)
-        req = LoadDatabase.Request()
-        req.database_path = SLAM_DB_PATH
-        req.clear = False
-        loaded = _call_service(self.load_database_client, req, 20.0, "RTABMap load_database")
-        if not loaded.success:
-            return _failed_call(self, loaded, "Не удалось загрузить карту")
-        self.log_info("🗺️ База данных перезагружена")
+        if target is None:
+            # Перезагрузка загруженной карты (clear=False — не стирать, просто перечитать файл)
+            loaded_path = _loaded_path(active)
+            loaded = _load_database(self, loaded_path, clear=False)
+            if not loaded.success:
+                return _failed_call(self, loaded, "Не удалось загрузить карту")
+            loaded_name = _map_name(active)
+        else:
+            refusal = self._switch(wanted, active, target)
+            if refusal is not None:
+                return refusal
+            loaded_path, loaded_name = target["db_path"], _map_name(target)
 
         # Переключить в режим локализации
         switched = _call_service(
-            self.set_mode_localization_client, Empty.Request(), 10.0, "RTABMap set_mode_localization"
+            self.set_mode_localization_client, Empty.Request(), MODE_TIMEOUT_S, "RTABMap set_mode_localization"
         )
         if not switched.success:
             return _failed_call(self, switched, "Карта загружена, но режим навигации не включился")
@@ -708,18 +966,18 @@ class LoadMapTool(MCPTool):
             self.mapping_state.set_localization()
             self.log_info(f"🗺️  MappingState → localization via load_map (map='{loaded_name or ''}')")
 
-        # Имя в фразе - карты, что реально в базе (из ``maps``), а не аргумент вызова.
+        # Имя в фразе - карты, что реально в узле (из ``maps``), а не аргумент вызова.
         suffix = f" Карта: '{loaded_name}'." if loaded_name else ""
         return MCPToolResult(
             success=True,
             message=f"Карта загружена, переключаюсь в режим навигации.{suffix}",
-            data={kn.MAP_NAME_FIELD: loaded_name},
+            data={kn.MAP_NAME_FIELD: loaded_name, "db_path": loaded_path},
         )
 
 
-def _distinct_names(maps: List[Dict], skip: Optional[str]) -> List[str]:
-    """Имена карт без повторов (по :func:`map_name_key`), кроме ``skip`` и безымянных, в порядке ``maps``."""
-    seen = {map_name_key(skip)} if skip else set()
+def _distinct_names(maps: List[Dict], skip: Iterable[Optional[str]] = ()) -> List[str]:
+    """Имена карт без повторов (по :func:`map_name_key`), кроме имён ``skip`` и безымянных, в порядке ``maps``."""
+    seen = {map_name_key(name) for name in skip if name}
     names = []
     for m in maps:
         name = (m.get("name") or "").strip()
@@ -735,7 +993,7 @@ def _maps_failed(error: str) -> MCPToolResult:
 
 
 class ListMapsTool(MCPTool):
-    """Какие карты робот хранит (#4392): одна база - одна карта; остальные имена - без геометрии."""
+    """Какие карты робот хранит (#4346, #4392): загруженная, с файлом (можно загрузить) и имена без карты."""
 
     event_source = "inproc:waypoint_store"
 
@@ -751,7 +1009,8 @@ class ListMapsTool(MCPTool):
     def description(self) -> str:
         return (
             "Какие карты помещений робот хранит: «какие карты знаешь», «на какой ты карте». "
-            "Отвечай по данным тула: база карт одна, остальные имена — старые карты без геометрии."
+            "Отвечай по данным тула: какая карта загружена сейчас, какие ещё можно загрузить, "
+            "какие названия остались без карты."
         )
 
     @property
@@ -766,28 +1025,32 @@ class ListMapsTool(MCPTool):
         if self.waypoint_store is None:
             return _maps_failed("WaypointStore недоступен")
         try:
-            active = _active_map(self.waypoint_store)
-            maps = self.waypoint_store.list_maps()
+            active, maps = _registry(self.waypoint_store)
         except Exception as exc:  # noqa: BLE001 - не прочли БД карт: так и говорим
             return _maps_failed(f"WaypointStore: {exc}")
-        active_name = (active or {}).get("name") or None
-        stale = _distinct_names([m for m in maps if not m.get("is_active")], active_name)
+        active_name = _map_name(active)
+        others = [m for m in maps if not m.get("is_active")]
+        stored = _distinct_names([m for m in others if _stored_path(m)], [active_name])
+        stale = _distinct_names([m for m in others if not _stored_path(m)], [active_name, *stored])
         if active is None:
-            head = "Готовой карты у меня нет."
+            head = "Загруженной карты у меня нет."
         elif active_name:
-            head = f"Храню одну карту — «{active_name}»: база карт у меня одна."
+            head = f"Сейчас загружена карта «{active_name}»."
         else:
-            head = "Храню одну карту, без имени: база карт у меня одна."
+            head = "Сейчас загружена карта без имени."
+        also = " ещё" if active is not None else ""
+        more = f" Могу загрузить{also}: {', '.join(stored)}." if stored else ""
         tail = f" Старые названия без карты: {', '.join(stale)}." if stale else ""
         return MCPToolResult(
             success=True,
-            message=head + tail,
-            data={kn.MAP_NAME_FIELD: active_name, "has_map": active is not None, "stale_names": stale},
+            message=head + more + tail,
+            data={kn.MAP_NAME_FIELD: active_name, "has_map": active is not None, "stored_names": stored,
+                  "stale_names": stale},
         )
 
 
 class DeleteMapTool(MCPTool):
-    """Забыть карту по имени (#4392): строки старых карт удаляются, карту в базе удалить нельзя."""
+    """Забыть карту по имени (#4392): строки карт удаляются, загруженную карту удалить нельзя."""
 
     event_source = "inproc:waypoint_store"
 
@@ -803,7 +1066,7 @@ class DeleteMapTool(MCPTool):
     def description(self) -> str:
         return (
             "Забыть (удалить) карту по имени: «удали карту офис», «забудь карту». "
-            "Карту, что сейчас в базе, удалить нельзя — её можно только перезаписать новым картографированием."
+            "Карту, что загружена сейчас, удалить нельзя — сначала загрузи или запиши другую."
         )
 
     @property
@@ -835,14 +1098,15 @@ class DeleteMapTool(MCPTool):
             active = _active_map(self.waypoint_store)
             if active is not None and map_name_key(active.get("name")) == map_name_key(wanted):
                 return self._fail(wanted, kn.MAP_DELETE_ACTIVE_REASON,
-                                  f"Карту «{wanted}» удалить не могу: она у меня в базе одна, "
-                                  "её можно только перезаписать новой картой")
+                                  f"Карту «{wanted}» удалить не могу: она сейчас загружена. "
+                                  "Сначала загрузи или запиши другую")
             removed = self.waypoint_store.delete_inactive_maps_by_name(wanted)
         except Exception as exc:  # noqa: BLE001 - БД карт упала: не говорим «удалил»
             return self._fail(wanted, "map_lookup_failed", f"Не смог удалить карту «{wanted}»",
                               error=f"WaypointStore: {exc}")
         if removed == 0:
             return self._fail(wanted, "map_not_found", f"Карты «{wanted}» у меня нет, удалять нечего")
+        # Файл базы забытой карты остаётся на томе карт Main Pi (#4346): отсюда его не удалить.
         self.log_info(f"🗑️ Забыта карта '{wanted}' ({removed} строк maps)")
         return MCPToolResult(success=True, message=f"Забыл карту «{wanted}».",
                              data={kn.MAP_NAME_FIELD: wanted, "removed": removed})
