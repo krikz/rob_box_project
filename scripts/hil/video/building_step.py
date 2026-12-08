@@ -7,12 +7,14 @@
 ``rob_box_sim.building_run.event_line``). Решений здесь нет: порядок, цели телепорта и вердикты считает
 ``rob_box_sim.building_run``, шаг только исполняет и пишет.
 
+    building_step.py survey                               проезд-съёмка карты «оператором» через /cmd_vel_web
     building_step.py goto NAME [NAME ...]                 цели NavigateToPose по точкам ROUTE_GOALS_FILE
     building_step.py mark NAME [k=v ...]                  метка с sim time (SEG_START/SEG_END — name=, kind=)
     building_step.py teleport X Y YAW_DEG                 телепорт в Gazebo (set_pose), ждать скачка истины
     building_step.py probe [--turns 1] [--wz 0.3] [--settle 20]   поворот на месте через /cmd_vel_web и выдержка
     building_step.py kidnap NAME                          похищение из building_run.KIDNAPS
     building_step.py arrive NAME [--timeout 300]          ждать, пока истина у точки (голосовой сценарий)
+    building_step.py mapshot NAME                         один снимок /rtabmap/map в /tmp/building/NAME.npz
 
 Переменные: ROUTE_GOALS_FILE (/sim_worlds/building.goals.yaml), BUILDING_WORLD (building), BUILDING_MODEL (rob_box).
 """
@@ -29,8 +31,10 @@ sys.path.insert(0, "/")  # route.py кладёт рядом runvideo/run_buildin
 import rclpy  # noqa: E402
 import route  # noqa: E402
 from geometry_msgs.msg import Twist  # noqa: E402
+from rob_box_sim.geometry2d import Pose2D  # noqa: E402
 
 from rob_box_sim import building_run as br  # noqa: E402
+from rob_box_sim import building_survey as bs  # noqa: E402
 
 GOALS_FILE = os.environ.get("ROUTE_GOALS_FILE", "/sim_worlds/building.goals.yaml")
 WORLD = os.environ.get("BUILDING_WORLD", "building")
@@ -63,7 +67,10 @@ def goto(n, cl, names, stop=None):
     result = None
     for name in names:
         _, x, y, yaw = by[name]
-        result, _ = route.run_goal(n, cl, name, x, y, yaw, stop=stop)
+        # потолок времени — по длине пути от места, где робот стоит (решает building_run): этаж длинный
+        budget = br.goal_timeout_s(n.gt[0], n.gt[1], name) if n.gt else route.TIMEOUT
+        emit(n, "GOAL_BUDGET", name=name, timeout_s=float(budget))
+        result, _ = route.run_goal(n, cl, name, x, y, yaw, timeout=budget, stop=stop)
         spin_for(n, 1.5)
     return result
 
@@ -109,6 +116,147 @@ def probe(n, turns=1.0, wz=0.3, settle=20.0):
     emit(n, "PROBE_END")
 
 
+#: Вход веб-пульта twist_mux (priority 50, timeout 1.0 с): им едет оператор, Nav2 (10) под ним молчит.
+TELEOP_TOPIC = "/cmd_vel_web"
+SURVEY_RATE_HZ = 20.0
+
+
+def _truth(n):
+    return Pose2D(n.gt[0], n.gt[1], math.radians(n.gt[2]))
+
+
+def _teleop(pub, vx=0.0, wz=0.0):
+    msg = Twist()
+    msg.linear.x = float(vx)
+    msg.angular.z = float(wz)
+    pub.publish(msg)
+
+
+def _release(n, pub, sim_s):
+    """Отпустить стик на ``sim_s``: нулевая команда, пока proximity-guard не снимет стоп."""
+    t0 = n.simt()
+    while n.simt() - t0 < sim_s:
+        _teleop(pub)
+        rclpy.spin_once(n, timeout_sec=0.05)
+
+
+def _survey_leg(n, pub, leg, a, drive, stall):
+    """Один отрезок съёмки. Вернуть (ok, боковой уход макс, повторов).
+
+    Решения — ``bs.steer``/``bs.turn_to`` (куда рулить) и ``bs.StallPolicy`` (что делать, когда корпус встал).
+    """
+    period, nxt = 1.0 / SURVEY_RATE_HZ, 0.0
+    turning, cross_max, retries = False, 0.0, 0
+    mark_t, mark = n.simt(), _truth(n)
+    done_line = False
+    while True:
+        rclpy.spin_once(n, timeout_sec=0.02)
+        now = n.simt()
+        if now < nxt:
+            continue
+        nxt = now + period
+        pose = _truth(n)
+        if not done_line:
+            cmd = bs.steer(pose, a, (leg.x, leg.y), turning, leg.slow, drive)
+            turning = cmd.turning
+            if not cmd.turning:
+                cross_max = max(cross_max, abs(cmd.cross))
+            done_line = cmd.done
+            vx, wz = cmd.vx, cmd.wz
+        if done_line:
+            if leg.yaw is None:
+                break
+            wz, turned = bs.turn_to(pose.yaw, leg.yaw, drive)
+            vx = 0.0
+            if turned:
+                break
+        _teleop(pub, vx, wz)
+        if stall.moved(mark, pose):
+            mark_t, mark = now, pose
+        elif stall.stalled(now - mark_t):
+            retries += 1
+            emit(n, "SURVEY_STALL", name=leg.name, x=pose.x, y=pose.y, retry=retries)
+            if stall.give_up(retries):
+                _release(n, pub, 0.5)
+                return False, cross_max, retries
+            _release(n, pub, stall.release_s)
+            mark_t, mark = n.simt(), _truth(n)
+    _teleop(pub)
+    return True, cross_max, retries
+
+
+def survey(n):
+    """Проезд-съёмка карты (решение Шифу 08.12): маршрут и руление — ``rob_box_sim.building_survey``.
+
+    Едет по истине Gazebo через вход веб-пульта, как оператор с джойстиком; Nav2 не участвует. Вернуть 0,
+    если пройдены все отрезки.
+    """
+    if n.gt is None:
+        emit(n, "SURVEY_END", ok=0, reason="no_truth", legs=0, done=0)
+        return 1
+    legs, drive, stall = bs.survey_route(), bs.Drive(), bs.StallPolicy()
+    pub = n.create_publisher(Twist, TELEOP_TOPIC, 10)
+    start = _truth(n)
+    a = bs.pivot_of(start, drive.pivot_m)  # по ломаной идёт центр вращения корпуса, не base_footprint
+    emit(
+        n, "SURVEY_START", legs=len(legs), length_m=bs.route_length(legs, a),
+        est_s=bs.estimate_s(legs, drive, start), x=start.x, y=start.y,
+    )  # fmt: skip
+    t0, em0 = n.simt(), n.em_episodes
+    path, last, done, retries_all, ok = 0.0, start, 0, 0, True
+    for i, leg in enumerate(legs, 1):
+        lt0, lem0 = n.simt(), n.em_episodes
+        ok, cross_max, retries = _survey_leg(n, pub, leg, a, drive, stall)
+        here = _truth(n)
+        path += math.hypot(here.x - last.x, here.y - last.y)
+        last, retries_all = here, retries_all + retries
+        emit(
+            n, "SURVEY_LEG", i=i, name=leg.name, ok=int(ok), dur_s=n.simt() - lt0, cross_max_m=cross_max,
+            x=here.x, y=here.y, yaw=math.degrees(here.yaw), em=n.em_episodes - lem0, retries=retries,
+        )  # fmt: skip
+        if not ok:
+            break
+        done += 1
+        a = (leg.x, leg.y)
+    _release(n, pub, 1.0)
+    emit(
+        n, "SURVEY_END", ok=int(ok and done == len(legs)), legs=len(legs), done=done, path_m=path,
+        dur_s=n.simt() - t0, em=n.em_episodes - em0, retries=retries_all,
+    )  # fmt: skip
+    return 0 if ok and done == len(legs) else 1
+
+
+def mapshot(n, name, timeout_s=90.0):
+    """Один снимок ``/rtabmap/map`` (публикуется с transient_local) в ``/tmp/building/<name>.npz`` — формат
+    снимков ``rob_box_sim.map_recorder``. После перезапуска в локализацию это карта из сохранённой базы."""
+    import numpy as np
+    from nav_msgs.msg import OccupancyGrid
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+
+    got = []
+    qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    sub = n.create_subscription(OccupancyGrid, "/rtabmap/map", got.append, qos)
+    t_end = time.time() + timeout_s
+    while not got and time.time() < t_end:
+        rclpy.spin_once(n, timeout_sec=0.1)
+    n.destroy_subscription(sub)
+    if not got:
+        emit(n, "MAPSHOT", name=name, ok=0)
+        return 1
+    info = got[-1].info
+    data = np.asarray(got[-1].data, dtype=np.int8).reshape(info.height, info.width)
+    os.makedirs("/tmp/building", exist_ok=True)
+    np.savez_compressed(
+        f"/tmp/building/{name}.npz", t=n.simt(), resolution=info.resolution,
+        origin_x=info.origin.position.x, origin_y=info.origin.position.y, data=data,
+    )  # fmt: skip
+    emit(
+        n, "MAPSHOT", name=name, ok=1, width=int(info.width), height=int(info.height),
+        resolution=float(info.resolution), known=int((data >= 0).sum()), occupied=int((data > 50).sum()),
+    )  # fmt: skip
+    return 0
+
+
 def kidnap(n, cl, name):
     k = {x.name: x for x in br.KIDNAPS}[name]
     goto(n, cl, [k.approach])
@@ -141,7 +289,7 @@ def arrive(n, name, timeout):
 
 def main():
     ap = argparse.ArgumentParser(description="шаг прогона здания (#4468)")
-    ap.add_argument("cmd", choices=("goto", "mark", "teleport", "probe", "kidnap", "arrive"))
+    ap.add_argument("cmd", choices=("survey", "goto", "mark", "teleport", "probe", "kidnap", "arrive", "mapshot"))
     ap.add_argument("args", nargs="*")
     ap.add_argument("--turns", type=float, default=1.0)
     ap.add_argument("--wz", type=float, default=0.3)
@@ -156,8 +304,11 @@ def main():
         spin_for_wall = time.time() + 15
         while (n.gt is None or n.simt() == 0) and time.time() < spin_for_wall:
             rclpy.spin_once(n, timeout_sec=0.1)
+    rc = 0
     if a.cmd == "goto":
         goto(n, cl, a.args)
+    elif a.cmd == "survey":
+        rc = survey(n)
     elif a.cmd == "mark":
         event = "MARK"
         kv = dict(x.split("=", 1) for x in a.args[1:])
@@ -172,10 +323,13 @@ def main():
         probe(n, a.turns, a.wz, a.settle)
     elif a.cmd == "kidnap":
         kidnap(n, cl, a.args[0])
+    elif a.cmd == "mapshot":
+        rc = mapshot(n, a.args[0])
     else:
         arrive(n, a.args[0], a.timeout)
     rclpy.shutdown()
+    return rc
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

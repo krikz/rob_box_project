@@ -2,6 +2,9 @@
 
 Что решает этот модуль, а не оператор и не модель:
 
+  * **съёмку карты** перед заездом по точкам (решение Шифу 08.12.2026): маршрут проезда «оператора» и
+    руление — ``rob_box_sim.building_survey``; здесь — вердикты «съёмка пройдена» (:func:`survey_verdict`)
+    и «снятая карта покрывает каждую точку» (:func:`map_cover_verdict`);
   * **порядок объезда** этажа ``building`` (``building_floor``): ближайший сосед по пути через коридор
     (:func:`corridor_cost`) от холла, в конце — назад в холл (замыкание петли для rtabmap);
   * **случайные старты** глобальной локализации (:func:`random_starts`): свободные позы этажа по сиду,
@@ -20,6 +23,7 @@
 
     python -m rob_box_sim.building_run plan --starts 6         # порядок, старты, длина, оценка времени
     python -m rob_box_sim.building_run tour                    # имена целей объезда через пробел
+    python -m rob_box_sim.building_run survey                  # съёмка: отрезков, метров, оценка минут, зазор
     python -m rob_box_sim.building_run starts --starts 6       # «x y yaw°» по строке
     python -m rob_box_sim.building_run nearest X Y             # ближайшая точка-кабинет по пути
     python -m rob_box_sim.building_run label dean              # название точки для голоса и реестра
@@ -44,6 +48,7 @@ from rob_box_sim.coverage_metric import GoalOutcome
 from rob_box_sim.geometry2d import Box, Pose2D, clearance
 
 from rob_box_sim import building_floor as bf
+from rob_box_sim import building_survey as bs
 
 ISSUE = "#4468"
 HOME = "hall"  # точка спавна: (0, 0) мира = начало map
@@ -74,6 +79,13 @@ class Criteria:
     kidnap_m: float = 0.5
     # между замерами с оценкой дольше max_gap_s — оценки не было (рестарт), новая — не скачок
     max_gap_s: float = 1.0
+    # точка на снятой карте: все клетки в cover_m от неё известны и свободны (значение 0…cover_free_max).
+    # 0.3 м — вписанный радиус корпуса: цель Nav2 в такой точке не лежит на неизвестном и не в стене.
+    cover_m: float = 0.3
+    cover_free_max: int = 25
+    # карта снята: на ней известна не меньше этой доли свободной площади этажа (по геометрии мира). Остаток —
+    # щели за мебелью, куда лидар не заглянет (у лестничного марша — 0.2 м вдоль стен): замер покажет, сколько их.
+    cover_area_min: float = 0.95
 
     def tolerance(self, lm):
         """Те же пороги в виде ``loc_metrics.Tolerance`` стенда #4346."""
@@ -256,6 +268,22 @@ class Pace:
     rtf: float = 1.0
 
 
+#: Потолок времени цели на коротком плече — тот же, что у Depot (``route.TIMEOUT``).
+GOAL_TIMEOUT_MIN_S = 200.0
+
+
+def goal_timeout_s(x: float, y: float, name: str, pace: Pace = Pace()) -> float:
+    """Потолок времени цели из позы (x, y) до точки ``name``, sim-секунд: путь по этажу на ``pace.speed_mps``
+    плюс ``per_goal_s`` на разворот и доводку, но не меньше ``GOAL_TIMEOUT_MIN_S``.
+
+    Этаж 58 м: из холла в дальний кабинет 46 м, на 0.15 м/с это больше пяти минут — в 200 с Depot такая цель
+    не укладывается никогда, сколько бы хорошо робот ни ехал.
+    """
+    here = bf.NamedPoint("here", "", x, y, 0.0)
+    path = corridor_cost(here, points_by_name()[name])
+    return max(GOAL_TIMEOUT_MIN_S, path / pace.speed_mps + pace.per_goal_s)
+
+
 def plan_estimate(n_starts: int, voice: int = 0, pace: Pace = Pace()) -> dict:
     """Длина и время прогона по блокам, минуты стены. Это оценка по плану, не замер."""
     tour = explore_tour()
@@ -265,7 +293,8 @@ def plan_estimate(n_starts: int, voice: int = 0, pace: Pace = Pace()) -> dict:
     per_start = 5.0 + restart + 12.0 / pace.speed_mps + pace.per_goal_s  # до ближайшей точки ~12 м [оценка]
     per_kidnap = 2 * (25.0 / pace.speed_mps + pace.per_goal_s) + pace.probe_s
     blocks = {
-        "map": drive + restart,
+        # съёмка «оператором»: нижняя оценка building_survey (без разгонов и остановок защиты)
+        "map": bs.estimate_s(bs.survey_route()) + restart,
         "route": drive + cabinets * 5.0,  # + save_waypoint на каждую точку
         "loc": restart + n_starts * per_start + len(KIDNAPS) * per_kidnap,
         "voice": voice * pace.voice_s,
@@ -273,6 +302,7 @@ def plan_estimate(n_starts: int, voice: int = 0, pace: Pace = Pace()) -> dict:
     out = {k: round(v / pace.rtf / 60.0, 1) for k, v in blocks.items()}
     out["total"] = round(sum(blocks.values()) / pace.rtf / 60.0, 1)
     out["tour_m"] = round(tour_length(tour), 1)
+    out["survey_m"] = round(bs.route_length(bs.survey_route()), 1)
     out["goals"] = cabinets
     return out
 
@@ -609,6 +639,144 @@ def route_verdict(block: str, goals: Sequence[GoalEnd], crit: Criteria = Criteri
     return Verdict(block, PASS if ok == len(goals) else FAIL, tuple(facts))
 
 
+def survey_verdict(segs: Sequence[Segment]) -> Verdict:
+    """Съёмка карты «оператором» (шаг ``survey``, ``building_survey``): PASS — пройдены все отрезки маршрута."""
+    events = [e for s in segs for e in s.events]
+    ends = [e for e in events if e.kind == "SURVEY_END"]
+    legs = [e for e in events if e.kind == "SURVEY_LEG"]
+    if not ends:
+        if any(e.kind == "SURVEY_START" for e in events):
+            done = sum(e.get("ok") == "1" for e in legs)
+            return Verdict(
+                "map", FAIL, (f"съёмка началась и не закончилась (нет SURVEY_END), отрезков пройдено {done}",)
+            )
+        return Verdict("map", NOT_TRIGGERED, ("съёмки не было",))
+    end = ends[-1]
+    total, done = int(end.num("legs") or 0), int(end.num("done") or 0)
+    ok = end.get("ok") == "1" and total > 0 and done == total
+    facts = [
+        f"съёмка: пройдено отрезков {_pct(done, total)}",
+        f"путь {end.num('path_m') or 0.0:.0f} м за {(end.num('dur_s') or 0.0) / 60:.1f} мин",
+        f"стопов защиты {int(end.num('em') or 0)}, повторов после остановки {int(end.num('retries') or 0)}",
+    ]
+    if end.get("reason"):
+        facts.append(f"причина: {end.get('reason')}")
+    crossed = [(e.num("cross_max_m") or 0.0, e.get("name", "?")) for e in legs]
+    if crossed:
+        worst, where = max(crossed)
+        facts.append(f"боковой уход от линии макс {worst:.2f} м ({where})")
+    failed = [e for e in legs if e.get("ok") != "1"]
+    if failed:
+        e = failed[-1]
+        facts.append(f"встал на отрезке {e.get('name')} @({e.get('x')},{e.get('y')})")
+    return Verdict("map", PASS if ok else FAIL, tuple(facts))
+
+
+def _cell(grid: dict, x: float, y: float) -> int | None:
+    """Значение клетки снимка карты в точке (x, y) кадра ``map``; вне снимка — ``None``."""
+    res = float(grid["resolution"])
+    c = int(math.floor((x - float(grid["origin_x"])) / res))
+    r = int(math.floor((y - float(grid["origin_y"])) / res))
+    data = grid["data"]
+    if r < 0 or c < 0 or r >= len(data) or c >= len(data[r]):
+        return None
+    return int(data[r][c])
+
+
+def point_cover(grid: dict, x: float, y: float, crit: Criteria = Criteria()) -> str:
+    """Что на карте вокруг точки: ``free`` — все клетки в ``cover_m`` известны и свободны; иначе худшее из
+    ``outside`` (за краем снимка), ``unknown`` (не снято), ``occupied`` (стена или мебель)."""
+    res = float(grid["resolution"])
+    n = int(math.ceil(crit.cover_m / res))
+    seen = set()
+    for i in range(-n, n + 1):
+        for j in range(-n, n + 1):
+            dx, dy = i * res, j * res
+            if math.hypot(dx, dy) > crit.cover_m:
+                continue
+            v = _cell(grid, x + dx, y + dy)
+            if v is None:
+                seen.add("outside")
+            elif v < 0:
+                seen.add("unknown")
+            elif v > crit.cover_free_max:
+                seen.add("occupied")
+    for kind in ("outside", "unknown", "occupied"):
+        if kind in seen:
+            return kind
+    return "free"
+
+
+def _inside_floor(x: float, y: float) -> bool:
+    """Точка внутри этажа: между наружными стенами или в тамбуре."""
+    if bf.X_WEST < x < bf.X_EAST:
+        return abs(y) < bf.Y_OUT
+    return bf.VESTIBULE_X0 < x <= bf.X_WEST and abs(y) < bf.VESTIBULE_HALF
+
+
+def floor_coverage(grid: dict, res: float = 0.1) -> tuple[int, int, dict[str, tuple[int, int]]]:
+    """Сколько свободной площади этажа на карте известно: (снято клеток, всего клеток, по зонам).
+
+    Свободная площадь — клетки ``res`` внутри этажа, не занятые стенами и мебелью (та же геометрия, что SDF).
+    Клетка снята, если на карте она известна — свободна или занята: неизвестное — это «не снято». Зоны —
+    холл с тамбуром, коридор и каждая комната: видно, где именно съёмка не дошла.
+    """
+    floor = floor_grid(res=res, pad=0.0)
+    zones = {"hall": [0, 0], "corridor": [0, 0]}
+    rooms = [(r.id, r.x0, r.x1, 1.0 if r.side == "north" else -1.0) for r in bf.ROOMS]
+    for name, *_ in rooms:
+        zones[name] = [0, 0]
+    seen = total = 0
+    for r, row in enumerate(floor["data"]):
+        y = floor["origin_y"] + (r + 0.5) * res
+        for c, v in enumerate(row):
+            x = floor["origin_x"] + (c + 0.5) * res
+            if v or not _inside_floor(x, y):
+                continue
+            if x < bf.CORRIDOR_X0:
+                zone = "hall"
+            elif abs(y) < bf.CORRIDOR_AXIS:
+                zone = "corridor"
+            else:
+                zone = next((n for n, x0, x1, s in rooms if x0 <= x < x1 and y * s > 0), "corridor")
+            value = _cell(grid, x, y)
+            total += 1
+            zones[zone][1] += 1
+            if value is not None and value >= 0:
+                seen += 1
+                zones[zone][0] += 1
+    return seen, total, {k: (a, b) for k, (a, b) in zones.items()}
+
+
+def map_cover_verdict(grid: dict | None, crit: Criteria = Criteria()) -> Verdict:
+    """Снятая и сохранённая карта покрывает этаж: PASS — вокруг каждой точки свободно и снято, и на карте
+    известна не меньше ``cover_area_min`` свободной площади этажа.
+
+    ``grid`` — снимок ``/rtabmap/map`` (``map_recorder``: resolution, origin_x, origin_y, data[r][c]).
+    Точки — в кадре ``map`` = мир (съёмка со спавна (0, 0, 0)): это те же координаты, что уйдут целями Nav2.
+    """
+    if grid is None:
+        return Verdict("map_cover", NOT_TRIGGERED, ("снимка карты нет (saved_map.npz, maprec_map/maps)",))
+    points = bf.named_points()
+    kinds = [point_cover(grid, p.x, p.y, crit) for p in points]
+    ok = kinds.count("free")
+    seen, total, zones = floor_coverage(grid)
+    share = seen / total if total else 0.0
+    cell_m2 = 0.1 * 0.1
+    facts = [
+        f"снято {100.0 * share:.1f} % свободной площади этажа ({seen * cell_m2:.0f} из {total * cell_m2:.0f} м², "
+        f"порог {100.0 * crit.cover_area_min:.0f} %)",
+        f"точек на снятой свободной карте {_pct(ok, len(points))} (радиус {crit.cover_m} м)",
+    ]
+    worst = sorted((a / b, name) for name, (a, b) in zones.items() if b)[:5]
+    facts.append("меньше всего снято: " + ", ".join(f"{name} {100.0 * part:.0f} %" for part, name in worst))
+    bad = [f"{p.name}:{k}" for p, k in zip(points, kinds) if k != "free"]
+    if bad:
+        facts.append("не покрыты: " + " ".join(bad))
+    passed = ok == len(points) and share >= crit.cover_area_min
+    return Verdict("map_cover", PASS if passed else FAIL, tuple(facts))
+
+
 def _event_time(seg: Segment) -> float:
     """Момент события отрезка: телепорт (похищение) или конец рестарта стека; нет метки — начало отрезка."""
     if seg.kind == "kidnap":
@@ -644,10 +812,12 @@ def fix_verdict(block: str, segs: Sequence[Segment], samples: Sequence, crit: Cr
     return Verdict(block, PASS if found == len(segs) else FAIL, tuple(facts))
 
 
-def drift_verdict(segs: Sequence[Segment], samples: Sequence, crit: Criteria = Criteria()) -> Verdict:
-    """Дрейф на длинном маршруте по кабинетам: PASS — максимум ошибки не больше ``false_m``."""
+def drift_verdict(
+    segs: Sequence[Segment], samples: Sequence, crit: Criteria = Criteria(), block: str = "drift"
+) -> Verdict:
+    """Дрейф на длинном пути (маршрут по кабинетам, съёмка карты): PASS — максимум ошибки не больше ``false_m``."""
     if not segs:
-        return Verdict("drift", NOT_TRIGGERED, ("маршрута не было",))
+        return Verdict(block, NOT_TRIGGERED, ("маршрута не было" if block == "drift" else "отрезка не было",))
     facts, worst = [], 0.0
     for seg in segs:
         st = drift_stats(samples, seg.t0, seg.t1)
@@ -660,7 +830,7 @@ def drift_verdict(segs: Sequence[Segment], samples: Sequence, crit: Criteria = C
             f"{seg.name}: путь {st['path_m']} м, ошибка средняя {st['mean_m']} м, "
             f"p95 {st['p95_m']} м, макс {st['max_m']} м"
         )
-    return Verdict("drift", PASS if worst <= crit.false_m else FAIL, tuple(facts))
+    return Verdict(block, PASS if worst <= crit.false_m else FAIL, tuple(facts))
 
 
 def similar_verdict(segs: Sequence[Segment], samples: Sequence, crit: Criteria = Criteria()) -> Verdict:
@@ -740,8 +910,14 @@ def evaluate(
     samples: Sequence,
     crit: Criteria = Criteria(),
     tool_results: Sequence[tuple[str, bool, str]] = (),
+    map_grid: dict | None = None,
 ):
-    """Все вердикты прогона по порядку блоков приёмки #4468."""
+    """Все вердикты прогона по порядку блоков приёмки #4468.
+
+    Блок ``map``: съёмка «оператором» (есть события ``SURVEY_*``) судится :func:`survey_verdict`; прежний
+    объезд целями Nav2 (``BUILDING_MAP_DRIVE=goals``) — :func:`route_verdict`. ``map_grid`` — снимок
+    сохранённой карты (:func:`load_map_grid`).
+    """
     segs = segments(events, goals)
 
     def of(*kinds):
@@ -749,8 +925,11 @@ def evaluate(
 
     map_goals = [g for s in of("map") for g in s.goals]
     route_goals = [g for s in of("route") for g in s.goals]
+    surveyed = any(e.kind.startswith("SURVEY_") for s in of("map") for e in s.events)
     return [
-        route_verdict("map", map_goals, crit),
+        survey_verdict(of("map")) if surveyed else route_verdict("map", map_goals, crit),
+        drift_verdict(of("map"), samples, crit, block="map_drift"),
+        map_cover_verdict(map_grid, crit),
         registry_verdict(tool_results),
         route_verdict("route", route_goals, crit),
         drift_verdict(of("route"), samples, crit),
@@ -785,9 +964,39 @@ def load_run(out: Path) -> tuple[list[Event], list[GoalEnd], list, list]:
     return parse_events(lines), parse_goal_ends(lines), samples, tools
 
 
+def load_map_grid(out: Path) -> dict | None:
+    """Снимок карты прогона: ``saved_map.npz`` (шаг ``mapshot`` после перезапуска в локализацию — то, что
+    сохранено и что получит Nav2), иначе последний снимок съёмки ``maprec_map/maps/map_*.npz``. Нет — ``None``."""
+    saved = out / "saved_map.npz"
+    files = [saved] if saved.is_file() else sorted(out.glob("maprec_map/maps/map_*.npz"))
+    if not files:
+        return None
+    import numpy as np  # только здесь: остальной модуль — без numpy
+
+    with np.load(files[-1]) as z:
+        return {
+            "t": float(z["t"]),
+            "resolution": float(z["resolution"]),
+            "origin_x": float(z["origin_x"]),
+            "origin_y": float(z["origin_y"]),
+            "data": z["data"].tolist(),
+            "source": files[-1].name,
+        }
+
+
+def survey_summary() -> str:
+    """Одна строка о съёмке для плана и журнала: отрезки, длина, нижняя оценка времени, зазор корпуса."""
+    legs = bs.survey_route()
+    gap, where = bs.route_clearance(legs)
+    return (
+        f"SURVEY legs={len(legs)} length_m={bs.route_length(legs):.1f} "
+        f"est_min={bs.estimate_s(legs) / 60:.1f} min_clearance_m={gap:.3f}@{where}"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=("plan", "tour", "starts", "nearest", "label", "verdicts"))
+    ap.add_argument("cmd", choices=("plan", "tour", "survey", "starts", "nearest", "label", "verdicts"))
     ap.add_argument("args", nargs="*")
     ap.add_argument("--starts", type=int, default=6)
     ap.add_argument("--seed", type=int, default=4468)
@@ -795,6 +1004,8 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "tour":
         print(" ".join(explore_tour()))
+    elif a.cmd == "survey":
+        print(survey_summary())
     elif a.cmd == "starts":
         for p in random_starts(a.starts, a.seed):
             print(f"{p.x:.2f} {p.y:.2f} {math.degrees(p.yaw):.1f}")
@@ -804,6 +1015,7 @@ def main(argv: list[str] | None = None) -> int:
         print(points_by_name()[a.args[0]].label)
     elif a.cmd == "plan":
         est = plan_estimate(a.starts, a.voice)
+        print(survey_summary())
         print("TOUR " + " ".join(explore_tour()))
         for i, p in enumerate(random_starts(a.starts, a.seed), 1):
             print(f"START {i} x={p.x:.2f} y={p.y:.2f} yaw={math.degrees(p.yaw):.0f} similar={int(in_similar(p.x))}")
@@ -815,7 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
         print("ESTIMATE " + json.dumps(est, ensure_ascii=False))
     else:
         events, goals, samples, tools = load_run(Path(a.args[0]))
-        for v in evaluate(events, goals, samples, tool_results=tools):
+        for v in evaluate(events, goals, samples, tool_results=tools, map_grid=load_map_grid(Path(a.args[0]))):
             print(v.line())
     return 0
 
