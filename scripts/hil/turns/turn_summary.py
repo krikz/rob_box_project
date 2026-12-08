@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
 #: Порядок сцен в таблице — как в run_turn.sh и в §10.1.
-SCENE_ORDER = ("spin", "turn_out", "back_in", "turn90", "door_turn", "open_spin")
+SCENE_ORDER = ("spin", "turn_out", "back_in", "turn90", "door_turn", "back_up", "open_spin")
 SUCCEEDED = "SUCCEEDED"
 _LABEL = re.compile(r"^(?P<scene>.+)_(?P<rep>\d+)$")
 _GUARD_STOP = "→ stop"

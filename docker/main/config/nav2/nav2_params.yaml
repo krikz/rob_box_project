@@ -31,7 +31,7 @@ bt_navigator:
     - nav2_smooth_path_action_bt_node
     - nav2_follow_path_action_bt_node
     - nav2_spin_action_bt_node
-    # #4475: WouldSpinOnStall — угол разворота до свободного курса (free_spin).
+    # #4475: WouldSpinOnStall — угол разворота перед FollowPath (turn_before_follow); в том же .so узел TurnSpin.
     - rob_box_would_spin_on_stall_bt_node
     - nav2_wait_action_bt_node
     - nav2_back_up_action_bt_node

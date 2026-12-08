@@ -8,6 +8,7 @@
 #     back_in    dead_end, спавн (−2.5, 0, π) → цель (0, 0, 0): заезд в тупик
 #     turn90     turn90,   спавн (0, 0, 0) → цель (3.6, 4.0, π/2): Г-поворот
 #     door_turn  polygon,  спавн (1.24, 0, π) → цель (3, 0, 0): разворот в 0.76 м от проёма 0.90
+#     back_up    polygon,  спавн (0, 0, 0) → цель (−0.8, 0, 0): «сдай назад» — цель позади, курс тот же
 #     open_spin  polygon,  спавн (0, 0, 0): Spin 360° в открытом месте (центр вращения, дрейф одометрии)
 #
 # HIL уже включён (scripts/hil/hil.sh on). Сброс позы: gazebo пересоздаётся со спавном сцены, на Main Pi
@@ -18,6 +19,9 @@
 # Пишет $TURNS_OUT/<сцена>_<повтор>/: result.json, track.csv, scans.csv, cmd.csv, bench.out, guard.log,
 # nav2.log, rtabmap.log, run.log. Кадры costmap (frames.npz) остаются на песочнице в $TURNS_SANDBOX_RES.
 # TURNS_EXTRA_OVERLAYS='a.yaml b.yaml' — локальные оверлеи параметров Nav2 на этот прогон (сравнение настроек без деплоя).
+# TURNS_MAIN_COMPOSE='a.yaml b.yaml' — локальные compose-файлы поверх контура Main Pi на этот прогон: опыт с кодом
+# без сборки образа и без деплоя (том с правленым пакетом поверх образа nav2). Сам каталог тома на Main Pi кладёт
+# оператор, под $HIL_REMOTE_DIR; hil.sh off пересоздаёт сервисы без этих файлов.
 # TURNS_WATCH=<локальный .py> — необязательный слушатель на время прогона (например scripts/hil/turns/planwatch.py:
 # план и дерево поведения): исполняется в контейнере gazebo рядом с turnbench.py, его вывод — в watch.log.
 # TURNS_WATCH_ARGS — его ключи после числа секунд (planwatch.py: --eval — оценки DWB). Каталог прогона в контейнере
@@ -27,7 +31,7 @@
 set -uo pipefail
 export MSYS_NO_PATHCONV=1 PYTHONIOENCODING=utf-8
 
-scene="${1:?сцена: spin | turn_out | back_in | turn90 | door_turn | open_spin}"
+scene="${1:?сцена: spin | turn_out | back_in | turn90 | door_turn | back_up | open_spin}"
 rep="${2:?повтор: номер прогона}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
@@ -54,8 +58,9 @@ case "$scene" in
     back_in)   world=dead_end; spawn="-2.5 0 3.1416";   tasks="g:0,0,0@100" ;;
     turn90)    world=turn90;   spawn="0 0 0";           tasks="g:3.6,4.0,1.5708@150" ;;
     door_turn) world=polygon;  spawn="1.24 0 3.1416";   tasks="g:3,0,0@150" ;;
+    back_up)   world=polygon;  spawn="0 0 0";           tasks="g:-0.8,0,0@60" ;;
     open_spin) world=polygon;  spawn="0 0 0";           tasks="s:6.2832@60" ;;
-    *) echo "сцена '$scene': spin | turn_out | back_in | turn90 | door_turn | open_spin" >&2; exit 2 ;;
+    *) echo "сцена '$scene': spin | turn_out | back_in | turn90 | door_turn | back_up | open_spin" >&2; exit 2 ;;
 esac
 read -r SX SY SYAW <<<"$spawn"
 label="${scene}_${rep}"
@@ -121,6 +126,17 @@ if [ -n "$overlay" ]; then
     extra="-f /tmp/hil/nav2tune.compose.yaml"
     log "оверлеи Nav2: $overlay"
 fi
+# Compose-файлы оператора поверх контура Main (TURNS_MAIN_COMPOSE): последними, чтобы их тома и окружение
+# перекрывали боевые и HIL-файлы.
+for f in ${TURNS_MAIN_COMPOSE:-}; do
+    [ -f "$f" ] || { log "❌ compose-файл '$f' не найден (TURNS_MAIN_COMPOSE)"; exit 2; }
+    base=$(basename "$f")
+    # shellcheck disable=SC2029
+    ssh "${SSHO[@]}" "$HIL_MAIN_HOST" "mkdir -p $HIL_REMOTE_DIR/turns_compose && tr -d '\r' > $HIL_REMOTE_DIR/turns_compose/$base" <"$f" \
+        || { log "❌ compose-файл '$f' не доставлен на Main Pi"; exit 4; }
+    extra="$extra -f $HIL_REMOTE_DIR/turns_compose/$base"
+    log "compose Main: $base"
+done
 maps="$TURNS_MAPS_ROOT/${label}_$(date -u +%m%d_%H%M%S)"
 T0=$(mn "date -u +%Y-%m-%dT%H:%M:%SZ")
 # shellcheck disable=SC2086
@@ -128,6 +144,10 @@ mn "mkdir -p $maps && cd $HIL_MAIN_DIR && HIL_MAPS_DIR=$maps HIL_RTABMAP_MODE=ma
     || { log "❌ Main: пересоздание контура не прошло (run.log)"; exit 4; }
 # Что на самом деле получил nav2: без оверлея строки нет вовсе.
 mn "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' nav2 | grep -E '^NAV2_PARAMS_OVERLAYS=' || echo 'NAV2_PARAMS_OVERLAYS не задан'" >>"$RES/run.log" 2>&1
+if [ -n "${TURNS_MAIN_COMPOSE:-}" ]; then
+    # Тома nav2 как их видит docker: по ним в журнале прогона видно, с каким кодом шёл опыт.
+    mn "docker inspect -f '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}' nav2" >>"$RES/run.log" 2>&1
+fi
 
 # 3. сим вверх со спавном сцены: ровно один /controller_manager и оба контроллера активны.
 # Сторож gazebo отказывает, пока не видит /robot_state_publisher робота (Main только что пересоздан), —
