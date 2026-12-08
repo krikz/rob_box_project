@@ -122,6 +122,18 @@ def test_plan_estimate_adds_up():
     assert br.plan_estimate(10)["loc"] > br.plan_estimate(5)["loc"]
 
 
+def test_goal_timeout_grows_with_path_and_keeps_depot_floor():
+    """Короткое плечо — те же 200 с, что у Depot; длинное — по длине пути: 46 м из холла за 200 с не проехать."""
+    pts = br.points_by_name()
+    dean = pts["dean"]
+    assert br.goal_timeout_s(dean.x, dean.y + 1.0, "library") == br.GOAL_TIMEOUT_MIN_S
+    far = br.goal_timeout_s(0.0, 0.0, "room_205")
+    path = br.corridor_cost(pts["hall"], pts["room_205"])
+    assert far == pytest.approx(path / br.Pace().speed_mps + br.Pace().per_goal_s) and far > 400.0
+    home = br.goal_timeout_s(pts["room_212"].x, pts["room_212"].y, "hall")
+    assert home > far  # возврат в холл из торца — самое длинное плечо объезда
+
+
 def test_floor_grid_marks_walls_and_leaves_corridor_free():
     g = br.floor_grid(res=0.1)
 
@@ -243,7 +255,8 @@ def test_loc_part_refuses_without_loc_metrics(monkeypatch):
 def test_cli_plan_prints_tour_starts_estimate(capsys):
     assert br.main(["plan", "--starts", "4", "--seed", "3"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == "TOUR " + " ".join(br.explore_tour())
+    assert out[0] == br.survey_summary()  # съёмка — первой: карту снимают до заезда по точкам
+    assert out[1] == "TOUR " + " ".join(br.explore_tour())
     assert sum(line.startswith("START ") for line in out) == 4
     est = json.loads(next(line for line in out if line.startswith("ESTIMATE "))[len("ESTIMATE ") :])  # noqa: E203
     assert est["goals"] == len(br.explore_tour())
@@ -268,5 +281,11 @@ def test_step_and_report_scripts_compile():
 def test_step_script_uses_module_not_own_rules():
     """Шаг только исполняет: пороги, цели телепорта и запрос set_pose — из building_run (ADR-0148)."""
     text = (REPO / "scripts/hil/video/building_step.py").read_text(encoding="utf-8")
-    for needle in ("br.set_pose_request", "br.similar_target", "br.KIDNAPS", "br.Criteria().arrive_m", "br.event_line"):
+    for needle in (
+        "br.set_pose_request", "br.similar_target", "br.KIDNAPS", "br.Criteria().arrive_m", "br.event_line",
+        "br.goal_timeout_s(",
+    ):  # fmt: skip
+        assert needle in text
+    # съёмка: маршрут и руление — из building_survey, шаг своих правил не держит
+    for needle in ("bs.survey_route()", "bs.steer(", "bs.turn_to(", "bs.Drive()", "bs.StallPolicy()"):
         assert needle in text

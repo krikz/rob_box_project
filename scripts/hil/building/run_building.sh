@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Прогон «большая карта здания» в HIL (#4468, шаг 2): картография этажа, маршрут по кабинетам по сохранённой карте,
-# локализация (рестарт стека, случайные старты, похищения), по желанию — голосом. Runbook: docs/runbooks/hil-building.md.
+# Прогон «большая карта здания» в HIL (#4468, шаг 2): съёмка и сохранение карты этажа, маршрут по кабинетам по
+# сохранённой карте, локализация (рестарт стека, случайные старты, похищения), по желанию — голосом.
+# Порядок — решение Шифу 08.12.2026: карту сначала снимают и сохраняют, цели Nav2 — только после этого.
+# Runbook: docs/runbooks/hil-building.md.
 #
 #   BUILDING_OWNER=<первое слово stand.lock> scripts/hil/building/run_building.sh full    prep + hil.sh on + all + off
 #   scripts/hil/building/run_building.sh plan          порядок объезда, старты, похищения, оценка времени (без стенда)
@@ -10,8 +12,9 @@
 #   scripts/hil/building/run_building.sh stop          остановить рекордер поз и скачать raw (после map|route|loc)
 #   scripts/hil/building/run_building.sh report [OUT]  вердикты и анимации по скачанному каталогу
 #
-# Что решает код (rob_box_sim.building_run): порядок целей, старты, похищения и вердикты «доехал / нашёл себя /
-# ложный скачок». Скрипт только исполняет шаги и собирает raw: шаги в контейнере gazebo песочницы
+# Что решает код (rob_box_sim.building_run и building_survey): маршрут съёмки и руление «оператора», порядок целей,
+# старты, похищения и вердикты «съёмка пройдена / карта покрывает точки / доехал / нашёл себя / ложный скачок».
+# Скрипт только исполняет шаги и собирает raw: шаги в контейнере gazebo песочницы
 # (scripts/hil/video/building_step.py через building_remote.sh), рестарт стека — hil.sh restart на Main Pi,
 # карта и точки в HIL-реестре — тулы start_mapping / finish_mapping / save_waypoint напрямую, мимо LLM
 # (scripts/music/live_check_mcp_call.py, sender harness) на Sound Pi.
@@ -39,6 +42,8 @@ fi
 : "${BUILDING_SEED:=4468}"
 : "${BUILDING_REGISTRY:=1}"            # 1 — карта и точки-кабинеты в HIL-реестре тулами; 0 — без реестра
 : "${BUILDING_MAP_NAME:=здание}"
+: "${BUILDING_MAP_DRIVE:=survey}"      # survey — проезд-съёмка «оператором» через /cmd_vel_web, без целей Nav2;
+                                       # goals — прежний объезд целями Nav2 по ещё не снятой карте (для сравнения)
 : "${BUILDING_RESTART:=rtabmap}"       # что перезапускать как «рестарт стека» (сервисы контура HIL)
 : "${BUILDING_VOICE:=0}"               # 1 — голосовой сценарий (нужен BUILDING_REGISTRY=1 на route)
 : "${BUILDING_VOICE_TARGETS:=dean=Робот, поезжай в деканат.|canteen=Робот, поезжай в столовую.|room_205=Робот, поезжай в аудиторию двести пять.}"
@@ -156,13 +161,22 @@ preflight() {  # preflight <ждём режим rtabmap: mapping|localization|an
 
 block_map() {
     local tour
-    tour=$(br tour)
-    log "картография: объезд ($(wc -w <<<"$tour") целей): $tour"
+    case "$BUILDING_MAP_DRIVE" in
+        survey | goals) ;;
+        *) die "BUILDING_MAP_DRIVE='$BUILDING_MAP_DRIVE': нужно survey или goals" ;;
+    esac
     remote maprec_start maprec_map 1
     if [ "$BUILDING_REGISTRY" = 1 ]; then tool start_mapping "{\"map_name\": \"$BUILDING_MAP_NAME\"}"; fi
     seg_start map map
-    # shellcheck disable=SC2086
-    step explore goto $tour
+    if [ "$BUILDING_MAP_DRIVE" = survey ]; then
+        log "картография: проезд-съёмка «оператором» (/cmd_vel_web, без целей Nav2): $(br survey)"
+        step survey survey
+    else
+        tour=$(br tour)
+        log "картография: объезд целями Nav2 ($(wc -w <<<"$tour") целей): $tour"
+        # shellcheck disable=SC2086
+        step explore goto $tour
+    fi
     seg_end map
     if [ "$BUILDING_REGISTRY" = 1 ]; then tool finish_mapping "{\"map_name\": \"$BUILDING_MAP_NAME\"}"; fi
     remote maprec_stop
@@ -172,6 +186,8 @@ block_map() {
     restart_stack restart_after_map
     step probe probe
     seg_end restart_after_map
+    # карта из сохранённой базы, как её отдаёт rtabmap после перезапуска: её судит вердикт map_cover
+    step mapshot mapshot saved_map
     rsh "$HIL_MAIN_HOST" "ls -l --time-style=+%FT%T \$(sed -n 's/.* maps=\\([^ ]*\\).*/\\1/p' $HIL_LOCK)" >"$OUT/map_files.txt" 2>&1 || true
     fetch
 }
