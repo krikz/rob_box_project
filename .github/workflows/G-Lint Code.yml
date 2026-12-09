@@ -260,6 +260,15 @@ jobs:
             -o addopts="" \
             -p no:cacheprovider
 
+      # G: Auto-merge to Main: отказ `gh pr create` «No commits between main and develop» — не поломка
+      # (PR develop→main влили, пока шёл запуск). Скрипт шага исполняется как есть, gh — фейк в PATH.
+      - name: Auto-merge to Main step self-test
+        run: |
+          python -m pytest scripts/ci/tests/test_auto_merge_to_main_step.py \
+            -v \
+            -o addopts="" \
+            -p no:cacheprovider
+
       # ADR-0168 (#4375): релиз как артефакт (scripts/build/release.py) и агент chuangong (host/chuangong), фаза B.
       # Без сети и Docker: реестр, docker и zenoh — фейки. minisign из apt нужен только тесту совместимости
       # подписи с настоящей утилитой; не поставился — тест пропускается с причиной в выводе -v.
