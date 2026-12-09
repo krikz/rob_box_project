@@ -406,7 +406,7 @@ cd ~/rob_box_project && bash scripts/deploy/sync_host_files.sh --role <роль>
 | Что | Откуда | Когда меняется | Чего скрипт не делает |
 |---|---|---|---|
 | `robbox-<роль>.service` (Sound Pi, Main Pi) | `host/<роль>/` | файл на плате отличается от файла в чекауте | не запускает и не перезапускает юнит; делает только `daemon-reload` |
-| агент chuangong (три платы) | `host/chuangong/` | отличается код или юниты `chuangong.service`, `chuangong.timer` | не меняет `/etc/chuangong/chuangong.env` и состояние таймера |
+| агент chuangong (три платы) | `host/chuangong/` | отличается код или юниты `chuangong.service`, `chuangong.timer` | не меняет `/etc/chuangong/chuangong.env`; таймер не включает и не выключает (изменённый `chuangong.timer` перезапускает, только если таймер активен) |
 
 Правила:
 

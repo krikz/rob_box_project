@@ -20,7 +20,9 @@
 #   2. Агент chuangong. Если код в /opt/rob_box/chuangong/chuangong или юниты
 #      chuangong.service / chuangong.timer отличаются от host/chuangong —
 #      `host/chuangong/install.sh --node <роль>`. Установщик идемпотентен:
-#      /etc/chuangong/chuangong.env (режим агента) и таймер он не меняет.
+#      /etc/chuangong/chuangong.env (режим агента) он не меняет, таймер не
+#      включает и не выключает. Если изменился сам chuangong.timer, активный
+#      таймер перезапускается (`try-restart`), чтобы взять новое расписание.
 #
 # Чего на плате нет, того скрипт не ставит: первая установка — дело
 # scripts/setup/setup_node.sh.
@@ -183,6 +185,12 @@ sync_agent() {
     done
     if ! as_root env CHUANGONG_ROOT="$root" bash "$AGENT_SRC/install.sh" --node "$role"; then
         echo "✗ агент chuangong: host/chuangong/install.sh завершился с ошибкой" >&2
+        return 1
+    fi
+    # Работающий таймер держит прежнее расписание, пока его не перезапустят. try-restart
+    # перезапускает только активный таймер: выключенный остаётся выключенным.
+    if [[ "$differs" == *chuangong.timer* ]] && ! as_root systemctl try-restart chuangong.timer; then
+        echo "✗ агент chuangong: chuangong.timer обновлён, но systemctl try-restart не удался" >&2
         return 1
     fi
     differs="$(agent_differs)"

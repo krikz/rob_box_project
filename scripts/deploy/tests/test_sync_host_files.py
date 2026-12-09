@@ -169,7 +169,7 @@ def test_apply_brings_an_old_agent_to_the_checkout_and_keeps_its_settings(tmp_pa
     assert result.returncode == 0, result.stderr
     assert board.agent_files() == checkout_agent(), "код агента на плате равен коду из чекаута файл в файл"
     assert board.env.read_text(encoding="utf-8") == BOARD_ENV, "режим и реестр агента — настройка платы, не чекаута"
-    assert not any("enable" in call or "start" in call for call in board.calls("systemctl")), "таймер не трогают"
+    assert board.calls("systemctl") == ["systemctl is-active chuangong.service"], "таймер и юниты не трогают"
     assert "агент приведён к чекауту" in result.stdout
 
 
@@ -200,7 +200,7 @@ def test_failed_agent_install_is_an_error_and_the_old_code_stays(tmp_path):
     assert board.agent_files() == before
 
 
-def test_changed_agent_unit_is_a_difference_too(tmp_path):
+def test_changed_timer_is_installed_and_the_running_timer_takes_the_new_schedule(tmp_path):
     board = Board(tmp_path)
     board.install_unit()
     board.install_agent()
@@ -211,6 +211,20 @@ def test_changed_agent_unit_is_a_difference_too(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "chuangong.timer" in result.stdout
     assert (board.systemd / "chuangong.timer").read_bytes() == (AGENT_SRC / "systemd/chuangong.timer").read_bytes()
+    # try-restart: активный таймер берёт новое расписание, выключенный остаётся выключенным.
+    assert "systemctl try-restart chuangong.timer" in board.calls("systemctl")
+    assert not any(call.split()[1] in ("enable", "start", "restart") for call in board.calls("systemctl"))
+
+
+def test_new_code_alone_does_not_restart_the_timer(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent(version="0.1.0")
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert not any("chuangong.timer" in call for call in board.calls("systemctl"))
 
 
 def test_what_is_not_installed_on_the_board_is_not_installed_by_the_sync(tmp_path):
