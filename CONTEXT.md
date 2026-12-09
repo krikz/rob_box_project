@@ -881,6 +881,12 @@ production+local разрешена только при зелёной пред�
 `.image-versions.<тег>` — это то, что CI записал в ветку, а не то, что стоит на плате, — и с указателями
 `current`/`previous` агента chuangong.
 
+**katana** — сборочная машина площадки. На ней работают реестр образов (порт 5000; для Main Pi он же зеркало
+Docker Hub), прокси apt (порт 3142) и раннер GitHub Actions `[self-hosted, rob-box]`; туда же платы шлют журналы
+(`LOKI_HOST`). Сегодня её адрес — `10.1.1.249` в сети робота. Плата помнит этот адрес в трёх файлах хоста, которые
+деплой не меняет (`/etc/docker/daemon.json`, `/etc/chuangong/chuangong.env`, `/etc/apt/apt.conf.d/02proxy`). На новый
+адрес плату переводит `scripts/setup/set_katana_address.sh`, порядок — `docs/runbooks/katana-address-move.md` (#4375).
+
 **Релиз** — именованная единица ПО всего робота: образы трёх ролей по digest, бандлы ролей, манифест ресурсного пака,
 хостовые миграции, `compat.min_previous`. Описан подписанным `release.yaml` (формат —
 `host/chuangong/chuangong/release_format.py`, ADR-0168). _Avoid_: «ветка + теги» — это деплой, а не релиз.

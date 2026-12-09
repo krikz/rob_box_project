@@ -265,6 +265,8 @@ jobs:
       # подписи с настоящей утилитой; не поставился — тест пропускается с причиной в выводе -v.
       # test_registry_name_one_source.py — адрес реестра в пути доставки один (источник — docker/<роль>/.env).
       # test_deploy_host_override.py лежал в репо с 19.11 и не был назван ни в одном workflow (класс ADR-0057).
+      # test_set_katana_address.py — перевод платы на новый адрес katana (daemon.json, chuangong.env, прокси apt):
+      # скрипт идёт через bash на копии файлов с плат, systemctl/docker/curl — фейки в PATH.
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -272,6 +274,7 @@ jobs:
           pip install cryptography
           python -m pytest scripts/build/tests/test_release.py host/chuangong/tests \
             scripts/setup/tests/test_setup_node_wifi_psk.py \
+            scripts/setup/tests/test_set_katana_address.py \
             scripts/ci/tests/test_build_all_release_step.py \
             scripts/ci/tests/test_f_update_robot_workflow.py \
             scripts/ci/tests/test_registry_name_one_source.py \
@@ -1003,6 +1006,13 @@ jobs:
         run: |
           bash scripts/deploy/tests/test_deployed_env.sh
           shellcheck scripts/deploy/deployed_env.sh scripts/deploy/tests/test_deployed_env.sh
+
+      # Issue #4375: скрипт меняет адрес katana в настройках хоста платы и запускается
+      # с sudo — замечание shellcheck здесь блокирует, а не предупреждает.
+      # Поведение проверяет scripts/setup/tests/test_set_katana_address.py (job offline tests).
+      - name: Board katana address script (issue #4375)
+        run: |
+          shellcheck scripts/setup/set_katana_address.sh
 
       # Эпик #4371: HIL. hil.sh не трогает боевые пути (./maps, /data), порядок
       # «замок → стоп моторов → sim time → сим», off гасит сим до возврата
