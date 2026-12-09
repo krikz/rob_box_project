@@ -64,6 +64,11 @@ python3() {
     # active_db.py record (#4346) стоит на выводе launch и пропускает его дальше как есть.
     if [[ "$1" == /scripts/active_db.py && "$2" == record ]]; then cat; fi
 }
+# start_rtabmap.sh (#5312) запускает launch через env --default-signal=INT: возвращает SIGINT действие по
+# умолчанию. Здесь launch — функция оболочки, env её не увидел бы: подставная обёртка просто зовёт команду.
+env() {
+    if [[ "$1" == --default-signal=* ]]; then shift; "$@"; else command env "$@"; fi
+}
 sleep() { :; }
 wait() { :; }
 # start_rtabmap.sh (#5255) после wait гасит фоновые launch и сторожа. Здесь wait подменён и возвращается
@@ -83,6 +88,8 @@ RTABMAP_ARGS = ["ros2", "launch", "rtabmap_launch", "rtabmap.launch.py", "use_si
 RTABMAP_GUARD = "RUN: python3 /ros_scripts/process_guard.py run rtabmap"
 # #4346: вывод launch идёт через запись последней загруженной базы; самой команды launch это не меняет.
 RTABMAP_RECORDER = "RUN: python3 /scripts/active_db.py record --state /maps/.active_db"
+# #5312: сроки штатной остановки узлов для launch — после всех остальных аргументов.
+RTABMAP_STOP = " sigterm_timeout:=120 sigkill_timeout:=10"
 
 
 def run_script(rel: str, env_extra: dict[str, str] | None = None, args: list[str] | None = None):
@@ -170,7 +177,7 @@ RTABMAP_EXPECTED = sorted(
         RTABMAP_GUARD,
         RTABMAP_RECORDER,
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
-        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true",
+        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true" + RTABMAP_STOP,
     ]
 )
 
@@ -220,7 +227,7 @@ def test_rtabmap_guard_watches_icp_odometry_when_launch_starts_it():
     assert "RUN: python3 /ros_scripts/process_guard.py run rtabmap icp_odometry" in commands(r.stdout)
     assert (
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py icp_odometry:=true use_sim_time:=false "
-        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true"
+        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true" + RTABMAP_STOP
     ) in commands(r.stdout)
 
 
@@ -275,7 +282,8 @@ def test_rtabmap_sim_time_goes_after_compose_args():
             RTABMAP_GUARD,
             RTABMAP_RECORDER,
             "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
-            "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true use_sim_time:=true",
+            "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true use_sim_time:=true"
+            + RTABMAP_STOP,
         ]
     )
 
@@ -336,7 +344,7 @@ def test_rtabmap_reads_imu_topic_from_flag():
     assert r.returncode == 0, r.stdout
     assert (
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
-        "imu_topic:=/imu/data wait_imu_to_init:=true localization:=true"
+        "imu_topic:=/imu/data wait_imu_to_init:=true localization:=true" + RTABMAP_STOP
     ) in commands(r.stdout)
 
 
@@ -492,7 +500,7 @@ def test_rtabmap_mapping_in_sim_starts_fresh_incremental_map():
             RTABMAP_RECORDER,
             "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
-            "localization:=false args:=--delete_db_on_start use_sim_time:=true",
+            "localization:=false args:=--delete_db_on_start use_sim_time:=true" + RTABMAP_STOP,
         ]
     )
 
@@ -534,7 +542,7 @@ def test_rtabmap_sim_tag_variance_becomes_launch_arg():
             RTABMAP_RECORDER,
             "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
-            "localization:=true tag_linear_variance:=0.01 use_sim_time:=true",
+            "localization:=true tag_linear_variance:=0.01 use_sim_time:=true" + RTABMAP_STOP,
         ]
     )
 
