@@ -275,12 +275,29 @@ global_costmap:
       # yaml «для порядка» дроп не чинит, дроп сидит на transform_tolerance.
       tf_buffer_duration: 30.0
       track_unknown_space: true
-      # Rolling window mode для работы без статической карты
-      # Размер 50x50м покрывает типичную область работы робота
+      # Планировщик читает карту rtabmap (#4468). Без неё за стеной, которую лидар сейчас не видит (дальше
+      # 2.5 м), для планировщика пусто: на снятой карте этажа 58 x 15 м — 0 целей из 4 (HIL 08.12), путь
+      # шёл сквозь стены в соседнюю аудиторию.
+      # Окно едет за роботом (решение Шифу 03.11 для сима, src/rob_box_sim/config/nav2/global_static.yaml):
+      # при съёмке карта растёт по ходу, и с размером окна по карте цель за её краем планировщик отверг бы.
+      # 120 м, а не 50: цель дальше половины окна — «off the global costmap» (HIL 08.12: 26 м — отказ за
+      # 34 с). Цена на Main Pi в HIL (docs/research/2026-11-05-nav2-hil-tuning.md §15.7): planner_server
+      # 19 % ядра на ходу против 11 %, первый план цели 60–180 мс (NavFn заново заполняет массивы под всё
+      # окно, «Planner loop missed» раз на цель), «Control loop missed» 144–155 строк в минуту против 91–98.
+      # Времена целей на Depot те же; такт самой карты не пропущен ни разу.
+      # Чего это стоит: StaticLayer без карты не «current», и планировщик ждёт её (planner_server.cpp,
+      # waitForCostmap) — как уже ждёт TF map. Дверь, закрытая при съёмке, для планировщика стена, пока
+      # карту не переснимут.
       rolling_window: true
-      width: 50
-      height: 50
-      plugins: ["obstacle_layer", "inflation_layer"]
+      width: 120
+      height: 120
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        enabled: true
+        map_topic: /rtabmap/map
+        map_subscribe_transient_local: true
+        subscribe_to_updates: false
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
@@ -299,11 +316,14 @@ global_costmap:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 3.0
         # Считается от препятствия до центра робота: ближе вписанного радиуса
-        # 0.3225 (0.3025 + padding) — INSCRIBED, дальше спад до 0.57.
-        # 0.57 = описанный радиус 0.459 (с padding) + ~0.10 м — тот же запас, что
-        # был у круга (0.45 + 0.10): стоимость не обрывается раньше угла корпуса
-        # при развороте. В проёме 0.9 м по оси (0.45 от стен) — ~177 из 252.
-        inflation_radius: 0.57
+        # 0.3225 (0.3025 + padding) — INSCRIBED, дальше спад.
+        # 1.5 м (было 0.57, как у local_costmap): уклон стоимости доходит до оси коридора. С 0.57 в коридоре
+        # 2.3 м середина — плато без уклона, путь NavFn идёт по его краю и режет угол в дверь наискось:
+        # к проёму 0.95 м робот подходил с курсом 116–130° при оси 90° и цеплял косяк (HIL 09.12, этаж,
+        # въезд в кафедру: 0, 4 и 8 восстановлений на трёх заездах). С 1.5 путь идёт по оси коридора и
+        # поворачивает в дверь раньше: 4 заезда из 4 без восстановлений, по 72 с. Вписанный радиус тот же:
+        # где робот проходит, от радиуса инфляции не зависит. local_costmap остаётся с 0.57.
+        inflation_radius: 1.5
       always_send_full_costmap: true
 
 planner_server:

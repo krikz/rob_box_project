@@ -1,5 +1,6 @@
-# SIM_GLOBAL_MAP=none — глобальная карта как на роботе: без static_layer,
-# только скан (nav2_params.yaml). Контрольный прогон «до» для шага 6.
+# SIM_GLOBAL_MAP=none — глобальная карта без static_layer, только скан: так было
+# на роботе до #4468 (09.12). Контрольный прогон «до»: планировщик знает стены
+# лишь в радиусе скана. Окно и инфляция остаются боевыми (nav2_params.yaml).
 global_costmap:
   global_costmap:
     ros__parameters:
