@@ -43,6 +43,16 @@ def font(size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(str(REPO_FONT), size)
 
 
+def no_dither() -> int:
+    """Значение «без дизеринга» для ``Image.quantize`` — на любом Pillow.
+
+    ``Image.Dither`` появился в Pillow 9.1. На хосте студии Pillow системный и старше: там константа лежит
+    в самом модуле (``Image.NONE``). 09.12 кнопка «Анимация» из-за этого дважды ответила
+    «module 'PIL.Image' has no attribute 'Dither'» (#5320), а CI со свежим Pillow был зелёным.
+    """
+    return getattr(Image, "Dither", Image).NONE
+
+
 BADGE_TEXT = "РОББОКС"
 EDGE = 90  # поле слева и справа до текста
 CAPTION_GAP = 30  # зазор между нижней подписью и знаком
@@ -164,7 +174,7 @@ def make_led_gif(out: Path) -> None:
     total, hold = 44, 14
     frames = [led_frame(i, total, hold) for i in range(total)]
     pal = frames[-1].quantize(colors=96, method=Image.MEDIANCUT)
-    q = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in frames]
+    q = [f.quantize(palette=pal, dither=no_dither()) for f in frames]
     durs = [60] * (total - hold) + [100] * (hold - 1) + [1800]
     q[0].save(out, save_all=True, append_images=q[1:], duration=durs, loop=0, optimize=True, disposal=1)
 

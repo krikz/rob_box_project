@@ -12,6 +12,7 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "scripts" / "telegram"))
 
 import infographic  # noqa: E402
+import make_channel_media as media  # noqa: E402
 
 SRC = "docs/research/x.md"
 FIXTURES = {
@@ -53,6 +54,43 @@ def test_gif_from_json_file(tmp_path):
     infographic.render_gif(infographic.load_spec(spec_path), out)
     assert Image.open(out).size == (1000, 560)
     assert out.stat().st_size < 2 * 1024 * 1024
+
+
+class _PillowBefore91:
+    """PIL.Image, каким его видит код на Pillow до 9.1: перечисления ``Image.Dither`` нет, остальное на месте."""
+
+    def __getattr__(self, name):
+        if name == "Dither":
+            raise AttributeError("module 'PIL.Image' has no attribute 'Dither'")
+        return getattr(Image, name)
+
+
+@pytest.fixture
+def old_pillow(monkeypatch):
+    """Системный Pillow хоста студии старше 9.1 (#5320); CI ставит свежий и разницы не видит."""
+    for module in (infographic, media):
+        monkeypatch.setattr(module, "Image", _PillowBefore91())
+
+
+def test_gif_renders_on_pillow_without_dither_enum(tmp_path, old_pillow):
+    """09.12 «Анимация» дважды ответила «module 'PIL.Image' has no attribute 'Dither'» (#5320)."""
+    out = tmp_path / "o.gif"
+    infographic.render_gif({"template": "nodes", "title": "t", **FIXTURES["nodes"]}, out)
+    gif = Image.open(out)
+    assert gif.size == (1000, 560) and gif.n_frames > 1
+
+
+def test_led_gif_renders_on_pillow_without_dither_enum(tmp_path, old_pillow):
+    out = tmp_path / "led.gif"
+    media.make_led_gif(out)
+    assert Image.open(out).n_frames > 1
+
+
+def test_no_dither_is_the_same_value_on_new_pillow():
+    """На свежем Pillow значение то же, что раньше стояло в коде: поведение не меняется."""
+    assert media.no_dither() == 0
+    if hasattr(Image, "Dither"):
+        assert media.no_dither() == Image.Dither.NONE
 
 
 def test_real_examples_render_and_have_sources():
