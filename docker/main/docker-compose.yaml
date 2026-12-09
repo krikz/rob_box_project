@@ -200,6 +200,11 @@ services:
       zenoh-router:
         condition: service_healthy
     restart: unless-stopped
+    # #5312: на остановке узел rtabmap пишет в базу хвост карты и последнюю позу — по ней он после старта
+    # решает, где стоит робот. Умолчание Docker (10 с) оборвало бы запись большой карты. Срок больше сроков
+    # launch из start_rtabmap.sh (RTABMAP_STOP_SAVE_S + RTABMAP_STOP_KILL_S и страж): гард —
+    # tests/unit/docker/test_rtabmap_process_guard.py. Обычная остановка занимает секунды: срок — потолок.
+    stop_grace_period: 150s
     # #5255: оба процесса обязаны жить. 28.11 icp_odometry умер, а контейнер девять суток был Up
     # без проверки. Проба — по именам процессов, без ROS-узла (#5242). Перезапуск делает сторож в
     # start_rtabmap.sh (docker/common/scripts/process_guard.py); эта проба — чтобы отказ был виден снаружи.

@@ -14,8 +14,8 @@ services:
   rtabmap:
     volumes:
       - ${SIM_MAPS_DIR:?SIM_MAPS_DIR — каталог хоста с rtabmap.db}:/maps
-    # rtabmap пишет базу при остановке: время на запись больше, чем 10 с по умолчанию.
-    stop_grace_period: 60s
+    # rtabmap пишет базу при остановке: срок — как у сервиса робота (docker/main/docker-compose.yaml, #5312).
+    stop_grace_period: 150s
 
   nav2:
     volumes:

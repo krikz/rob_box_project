@@ -21,6 +21,7 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "scripts" / "telegram"))
 
 import channel_studio as studio  # noqa: E402
+import studio_intent as intent  # noqa: E402
 import studio_jobs as jobs  # noqa: E402
 import studio_media as smedia  # noqa: E402
 import studio_progress as sp  # noqa: E402
@@ -503,8 +504,12 @@ def test_post_id_for_is_stable():
 # --------------------------------------------------------------------------- 8. свободный текст Шифу
 
 
-def test_active_draft_prefers_reply_then_freshest_and_does_not_guess():
-    """Правило одно с studio_intent.target. 09.11: «самый большой message_id» выбрал не тот черновик."""
+def test_draft_in_question_prefers_reply_then_freshest_and_does_not_guess():
+    """Правило одно — studio_intent.target. 09.11: «самый большой message_id» выбрал не тот черновик.
+
+    Обёртки channel_studio.active_draft больше нет (#5251): разговорный ответ зовёт target сам — ему нужны
+    и кандидаты, чтобы при неясном выборе дать кнопки, а не пустоту.
+    """
     now = time.time()
     state = {
         "posts": {
@@ -513,12 +518,12 @@ def test_active_draft_prefers_reply_then_freshest_and_does_not_guess():
             "done": {"status": "approved", "message_id": 30, "body_html": "c"},
         }
     }
-    assert studio.active_draft(state, reply_to=20) == "new"
-    assert studio.active_draft(state) == "old"  # только что тронутый, а не с бо́льшим message_id
+    assert intent.target(state, reply_to=20) == ("new", [])
+    assert intent.target(state) == ("old", [])  # только что тронутый, а не с бо́льшим message_id
     for record in state["posts"].values():
         record.pop("active_at", None)
-    assert studio.active_draft(state) == ""  # неясно какой — не угадываем
-    assert studio.active_draft({"posts": {}}) == ""
+    assert intent.target(state) == ("", ["new", "old"])  # неясно какой — не угадываем, кандидаты уходят в кнопки
+    assert intent.target({"posts": {}}) == ("", [])
 
 
 def test_free_text_edits_latest_draft_in_place(run_env, monkeypatch):

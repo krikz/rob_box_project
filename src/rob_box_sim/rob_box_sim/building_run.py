@@ -59,11 +59,16 @@ HOME = "hall"  # точка спавна: (0, 0) мира = начало map
 
 @dataclass(frozen=True)
 class Criteria:
-    """Пороги «доехал / нашёл себя / ложный скачок». Числа — не из прогона здания (его ещё не было)."""
+    """Пороги «доехал / нашёл себя / ложный скачок». «Доехал» — по прогону этажа 09.12.2026, остальные —
+    по замерам Depot до него."""
 
-    # доехал: истина Gazebo не дальше arrive_m от точки кабинета. Nav2 xy_goal_tolerance 0.25 м по оценке
-    # (docker/main/config/nav2/nav2_params.yaml) + ошибка оценки (Depot с Odom/ResetCountdown: 0.17–0.34 м).
-    arrive_m: float = 0.5
+    # доехал: истина Gazebo не дальше arrive_m от точки кабинета. Планка та же, что у приёмки Depot
+    # (route.ACCEPT_XY_TOLERANCE): Nav2 останавливается в xy_goal_tolerance 0.25 м по своей оценке
+    # (docker/main/config/nav2/nav2_params.yaml), оценка расходится с истиной до 0.063 м (маршрут этажа
+    # 09.12, средняя 0.033 м) — 0.25 + 0.07. Планка 0.25 м по истине при таком допуске Nav2 недостижима
+    # по построению. Замер: 24 цели этажа — 0.09–0.27 м, 65 целей Depot — до 0.252 м. Решение передано
+    # исполнителю владельцем 09.12.2026; до него здесь стояло предложение 0.5 м.
+    arrive_m: float = 0.32
     # нашёл себя: ошибка оценки держится в found_pos_m / found_yaw_deg не меньше found_hold_s,
     # и случилось это не позже found_budget_s sim-секунд после события (старт стека, телепорт).
     found_pos_m: float = 0.35
@@ -443,10 +448,16 @@ def segments(events: Sequence[Event], goals: Sequence[GoalEnd]) -> list[Segment]
 
 ARRIVED, FALSE_SUCCESS, FAILED = "ARRIVED", "FALSE_SUCCESS", "FAILED"
 
+# Исходы строки GOAL_END, при которых Nav2 закрыл цель успехом. OUTSIDE_TOLERANCE — метка route.py
+# (hil_result): Nav2 вернул SUCCEEDED, а истина Gazebo вне допуска его чекера (0.25 м / 0.22 рад).
+# Для «доехал» это тот же успех Nav2, дальше судит arrive_m. Маршрут этажа 09.12: девять таких точек
+# с ошибкой 0.25–0.27 м считались отказом, вердикт был «доехал 15/24» при 24 закрытых целях.
+NAV2_REACHED = frozenset({"SUCCEEDED", "OUTSIDE_TOLERANCE"})
+
 
 def arrival(goal: GoalEnd, crit: Criteria = Criteria()) -> str:
     """ARRIVED — Nav2 «дошёл» и истина у точки; FALSE_SUCCESS — Nav2 «дошёл», а робот не там; FAILED — не дошёл."""
-    if not goal.outcome.succeeded:
+    if goal.outcome.result not in NAV2_REACHED:
         return FAILED
     return ARRIVED if goal.err_m <= crit.arrive_m else FALSE_SUCCESS
 
@@ -632,6 +643,12 @@ def route_verdict(block: str, goals: Sequence[GoalEnd], crit: Criteria = Criteri
         f"время цели медиана {statistics.median(durs):.0f} с, макс {durs[-1]:.0f} с, всего {sum(durs) / 60:.1f} мин",
         f"стопов защиты {sum(g.outcome.em_episodes for g in goals)}, восстановлений {sum(g.recoveries for g in goals)}",
     ]
+    outside = [g for g in goals if g.outcome.result == "OUTSIDE_TOLERANCE"]
+    if outside:
+        facts.append(
+            f"вне допуска чекера Nav2 по истине: {len(outside)} (ошибка до {max(g.err_m for g in outside):.2f} м): "
+            + " ".join(g.name for g in outside)
+        )
     for kind in (FALSE_SUCCESS, FAILED):
         bad = [f"{g.name}({g.outcome.result},{g.err_m:.2f}м)" for g, k in zip(goals, kinds) if k == kind]
         if bad:
@@ -786,19 +803,31 @@ def _event_time(seg: Segment) -> float:
     return mark.sim if mark is not None else seg.t0
 
 
+def _teleported(seg: Segment) -> bool:
+    """В отрезке есть состоявшийся телепорт (``EVENT TELEPORT … ok=1``)."""
+    return any(e.kind == "TELEPORT" and e.get("ok") == "1" for e in seg.events)
+
+
 def fix_verdict(block: str, segs: Sequence[Segment], samples: Sequence, crit: Criteria = Criteria()) -> Verdict:
-    """Нашёл ли себя в каждом отрезке (рестарт, старт из случайной точки, похищение). PASS — FOUND везде."""
+    """Нашёл ли себя в каждом отрезке (рестарт, старт из случайной точки, похищение). PASS — FOUND везде.
+
+    Старт и похищение без состоявшегося телепорта — ``NO_TELEPORT``: робота не переносили, искать ему было
+    нечего. Такой отрезок не засчитан: блок loc 09.12 записал «FOUND» старту, где шаг teleport упал.
+    """
     if not segs:
         return Verdict(block, NOT_TRIGGERED, ("отрезков не было",))
     facts, found = [], 0
     for seg in segs:
-        fix = fix_result(samples, _event_time(seg), seg.t1, crit)
-        found += fix.status == FOUND
         where = ""
         if seg.start.get("x") is not None:
             where = f" @({seg.start.get('x')},{seg.start.get('y')})" + (
                 " похожее" if in_similar(seg.start.num("x")) else ""
             )
+        if seg.kind in ("start", "kidnap") and not _teleported(seg):
+            facts.append(f"{seg.name}{where}: NO_TELEPORT — робота не перенесли, отрезок не проверен")
+            continue
+        fix = fix_result(samples, _event_time(seg), seg.t1, crit)
+        found += fix.status == FOUND
         tail = ""
         if seg.goals:
             g = seg.goals[-1]
