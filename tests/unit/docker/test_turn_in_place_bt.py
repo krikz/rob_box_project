@@ -161,8 +161,15 @@ def test_plugin_services_its_own_scan_subscription():
     assert tick.index("callback_group_executor_.spin_some();") < tick.index("!scan_")
 
 
-def test_plugin_takes_a_scan_that_arrived_during_the_tick():
-    """Скан из очереди мог прийти до прошлого тика: очередь сливается, берётся пришедший сейчас."""
+def test_plugin_drops_the_oldest_queued_scan_and_takes_the_next():
+    """Первый скан очереди отбрасывается, берётся следующий; очередь пуста — узел ждёт скан.
+
+    Задумано было «слить очередь и взять скан, пришедший во время тика». В Humble ``spin_some()``
+    исполняет одно сообщение на подписку за вызов (ros2/rclcpp #2655), поэтому в ``scan_`` попадает
+    второй по старшинству скан очереди глубиной 5 — ему 0.3–0.4 с (HIL 09.12, #5315: пауза
+    одометрии за 0.15 с до цели развороту не мешала, за 0.55 с — срывала). Тест держит порядок
+    вызовов; возраст скана он не проверяет.
+    """
     code = _code(PLUGIN.read_text(encoding="utf-8"))
     tick = code[code.index("BT::NodeStatus tick() override"):]
     drain = tick.index("callback_group_executor_.spin_some();")
@@ -194,3 +201,49 @@ def test_plugin_transforms_the_path_at_scan_time():
     path_in_base = code[code.index("bool path_in_base("):]
     restamp = path_in_base.index("in.header.stamp = scan_->header.stamp;")
     assert restamp < path_in_base.index("tf_->transform(in, base_frame_")
+
+
+def test_plugin_waits_for_the_odometry_to_catch_up_with_the_scan():
+    """TF на штамп скана ждут дольше, чем одометрия ICP отстаёт на старте цели (#5315).
+
+    Звено ``icp_odom → odom`` на штамп скана появляется, когда ``icp_odometry`` обработает скан
+    с этим штампом. HIL 09.12, этаж, 48 стартов целей: отставание одометрии у старта 0.07–0.64 с,
+    и один раз (0.58 с) TF не успел за прежние 0.1 с — узел ответил FAILURE, разворота не было,
+    робот выехал из кабинета задом и встал в проёме (две цели ABORTED). Тест держит запас и то,
+    что ждут именно позу корпуса на штамп скана; что разворот при отставании состоялся,
+    показывает прогон HIL с паузой одометрии.
+    """
+    code = _code(PLUGIN.read_text(encoding="utf-8"))
+    assert "constexpr double kPoseTfWaitS = 1.0;" in code
+    current_pose = code[code.index("bool current_pose("):code.index("bool points_in_base(")]
+    assert "base.header.stamp = scan_->header.stamp;" in current_pose
+    assert "tf_->transform(base, global_frame_, tf2::durationFromSec(kPoseTfWaitS))" in current_pose
+    # Прежних 0.1 с для позы корпуса в узле не осталось.
+    assert "tf_->transform(base, global_frame_, tf2::durationFromSec(0.1))" not in code
+
+
+def test_plugin_says_why_there_is_no_turn():
+    """Отказ не по геометрии оставляет строку в логе: нет скана, нет TF, скан или путь не перевёлся.
+
+    До #5315 узел молчал: «Turning 0.00» при сорванном TF выглядел так же, как законный отказ от
+    разворота, и причину пришлось восстанавливать по времени ответа узла.
+    """
+    code = _code(PLUGIN.read_text(encoding="utf-8"))
+    tick = code[code.index("BT::NodeStatus tick() override"):code.index("private:")]
+    for reason in (
+        'no_turn("no scan on /scan during the tick");',
+        'no_turn("the scan is not transformed to the base frame");',
+        'no_turn("the path is not transformed to the base frame");',
+    ):
+        assert reason in tick
+        # Сразу за строкой в лог узел отвечает FAILURE: разворот не шлётся.
+        after = tick[tick.index(reason) + len(reason):].lstrip()
+        assert after.startswith("return BT::NodeStatus::FAILURE;")
+    current_pose = code[code.index("bool current_pose("):code.index("bool points_in_base(")]
+    refused = current_pose[current_pose.index("catch (const tf2::TransformException & ex)"):]
+    assert "RCLCPP_WARN(" in refused[: refused.index("return false;")]
+    assert "ex.what()" in refused[: refused.index("return false;")]
+    # Ждали дольше прежнего — это тоже видно: по строке считают, как часто запас нужен.
+    assert "constexpr double kPoseTfUsualWaitS = 0.1;" in code
+    assert "if (waited_s > kPoseTfUsualWaitS)" in current_pose
+    assert "RCLCPP_INFO(" in current_pose[current_pose.index("if (waited_s > kPoseTfUsualWaitS)"):]

@@ -61,9 +61,23 @@ namespace
 {
 // Клетка global/local costmap. Дальше неё с начала цели — уже прогресс, не ноль.
 constexpr double kNoProgressM = 0.05;
-// Ожидание свежего скана: 4 × 50 мс = два периода лидара 10 Гц (lslidar N10).
+// Ожидание скана, если очередь подписки пуста: 4 × 50 мс = два периода лидара 10 Гц (lslidar N10).
 constexpr int kScanWaitSlices = 4;
 constexpr std::chrono::milliseconds kScanWaitSlice{50};
+// Ожидание TF global → base на штамп скана. Звено icp_odom → odom на этот штамп публикует
+// одометрия ICP, когда обработает скан с тем же штампом. Скан узел берёт из очереди, ему
+// 0.3–0.4 с (см. tick()), поэтому обычно TF уже есть. HIL 09.12 (#5315), этаж: одометрия
+// отстала на 0.58 с (обновление ICP 0.18 с вместо 0.03 с), прежних 0.1 с ожидания не
+// хватило. Узел ответил FAILURE, разворота не было, DWB выехал из кабинета задом и встал
+// в проёме: две цели подряд ABORTED, 27 и 32 восстановления. В тот день одометрия
+// отставала на старте каждой из 48 целей, на 0.07–0.64 с. Опыт с паузой одометрии: пауза
+// за 0.15 с до цели развороту не мешает, за 0.55 с — срывает его каждый раз (4 из 4).
+// 1 с — десять периодов лидара; с возрастом скана узел терпит отставание одометрии
+// около 1.3 с. Узел тикается один раз на попытку FollowPath, корпус в это время стоит:
+// секунда ожидания дешевле потерянного разворота.
+constexpr double kPoseTfWaitS = 1.0;
+// Прежнее ожидание. Ждали дольше — строка в лог: по ней видно, как часто запас нужен.
+constexpr double kPoseTfUsualWaitS = 0.1;
 // Время на разворот — умолчание штатного Spin дерева (spin_action.hpp, time_allowance).
 constexpr double kTurnSpinTimeAllowanceS = 10.0;
 
@@ -105,17 +119,28 @@ public:
 
   BT::NodeStatus tick() override
   {
-    // Свежесть скана без часов (в HIL время симовое): узел тикают редко, в очереди
-    // подписки лежат сканы от прошлого тика. Очередь сливается, и берётся скан,
-    // пришедший уже во время этого тика. Ждём не дольше двух периодов лидара 10 Гц;
-    // не пришёл — лидар молчит, угол по старому скану не считается.
+    // Скан без часов (в HIL время симовое). Узел тикают редко, между тиками подписку
+    // никто не крутит, и в её очереди лежат последние сканы: SensorDataQoS, глубина 5,
+    // полсекунды при 10 Гц. spin_some() в Humble исполняет по одному сообщению на
+    // подписку за вызов (ros2/rclcpp #2655), следующий spin_once() берёт ещё одно. В
+    // scan_ поэтому попадает второй по старшинству скан очереди: ему 0.3–0.4 с, а не
+    // «пришедший во время тика», как было задумано. Для выбора угла он годится: корпус
+    // стоит, поза и путь берутся на тот же штамп. Заодно узел не зависит от паузы в
+    // потоке сканов и от того, успела ли одометрия обработать последний скан.
+    // Очередь пуста — ждём не дольше двух периодов лидара 10 Гц; не пришёл — угол не
+    // считается. Возраст скана узел не проверяет: у замолчавшего лидара в очереди
+    // остаются старые сканы (стоящего робота в этом случае держит защита).
     callback_group_executor_.spin_some();
     scan_.reset();
     for (int i = 0; i < kScanWaitSlices && !scan_; ++i) {
       callback_group_executor_.spin_once(kScanWaitSlice);
     }
     nav_msgs::msg::Path path;
-    if (!getInput("path", path) || path.poses.empty() || !scan_ || tf_ == nullptr) {
+    if (!getInput("path", path) || path.poses.empty() || tf_ == nullptr) {
+      return BT::NodeStatus::FAILURE;
+    }
+    if (!scan_) {
+      no_turn("no scan on /scan during the tick");
       return BT::NodeStatus::FAILURE;
     }
     const auto & goal = path.poses.back().pose.position;
@@ -144,12 +169,14 @@ public:
     }
     std::vector<std::pair<double, double>> points;
     if (!points_in_base(points)) {
+      no_turn("the scan is not transformed to the base frame");
       return BT::NodeStatus::FAILURE;
     }
     std::vector<std::pair<double, double>> way;
     double goal_yaw = 0.0;
     bool has_goal_yaw = false;
     if (!path_in_base(path, way, has_goal_yaw, goal_yaw)) {
+      no_turn("the path is not transformed to the base frame");
       return BT::NodeStatus::FAILURE;
     }
     const double clearance = getInput<double>("clearance_m").value_or(0.10);
@@ -162,16 +189,35 @@ public:
   }
 
 private:
+  // Узел ответил FAILURE не по геометрии: разворота не будет, и в логе должно быть почему.
+  // До #5315 узел молчал, и причину отказа пришлось восстанавливать по времени ответа.
+  void no_turn(const char * why) const
+  {
+    RCLCPP_WARN(node_->get_logger(), "WouldSpinOnStall: %s, no turn before FollowPath", why);
+  }
+
   bool current_pose(geometry_msgs::msg::PoseStamped & pose) const
   {
     geometry_msgs::msg::PoseStamped base;
     base.header.frame_id = base_frame_;
     base.header.stamp = scan_->header.stamp;
     base.pose.orientation.w = 1.0;
+    const auto asked = std::chrono::steady_clock::now();
     try {
-      pose = tf_->transform(base, global_frame_, tf2::durationFromSec(0.1));
-    } catch (const tf2::TransformException &) {
+      pose = tf_->transform(base, global_frame_, tf2::durationFromSec(kPoseTfWaitS));
+    } catch (const tf2::TransformException & ex) {
+      RCLCPP_WARN(
+        node_->get_logger(),
+        "WouldSpinOnStall: no TF %s -> %s at the scan stamp within %.1f s, no turn before FollowPath: %s",
+        base_frame_.c_str(), global_frame_.c_str(), kPoseTfWaitS, ex.what());
       return false;
+    }
+    const double waited_s =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count();
+    if (waited_s > kPoseTfUsualWaitS) {
+      RCLCPP_INFO(
+        node_->get_logger(), "WouldSpinOnStall: waited %.2f s for TF %s -> %s at the scan stamp",
+        waited_s, base_frame_.c_str(), global_frame_.c_str());
     }
     return true;
   }
