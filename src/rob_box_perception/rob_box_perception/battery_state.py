@@ -71,6 +71,17 @@ def extract_battery_voltage(joint_names, interface_values) -> Optional[float]:
     return None
 
 
+def voltage_from_battery_state(present, voltage) -> Optional[float]:
+    """Напряжение из полей ``sensor_msgs/BatteryState`` (``None`` - данных нет).
+
+    Обратная сторона ``battery_fields``: при устаревшем замере издатель ставит
+    ``present=False`` и NaN, и читатель не должен принять это за ноль вольт.
+    """
+    if not present:
+        return None
+    return valid_voltage(voltage)
+
+
 def ema_step(previous: Optional[float], sample: float, dt_s: float, tau_s: float) -> float:
     """Один шаг EMA с постоянной времени ``tau_s`` (не зависит от частоты выборок).
 

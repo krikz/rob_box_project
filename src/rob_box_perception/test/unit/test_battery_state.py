@@ -87,6 +87,33 @@ def test_invalid_voltage_values_are_none(bad):
 
 
 # ---------------------------------------------------------------------------
+# voltage_from_battery_state: читатель /battery_state (#5301)
+# ---------------------------------------------------------------------------
+
+def test_reader_takes_voltage_of_present_battery():
+    assert bs.voltage_from_battery_state(True, 41.0) == 41.0
+
+
+def test_reader_ignores_voltage_when_not_present():
+    """present=False - издатель сказал «данных нет»; число в voltage не читаем."""
+    assert bs.voltage_from_battery_state(False, 41.0) is None
+    assert bs.voltage_from_battery_state(False, float('nan')) is None
+
+
+@pytest.mark.parametrize('bad', [0.0, -3.0, float('nan'), float('inf'), None])
+def test_reader_rejects_meaningless_voltage(bad):
+    assert bs.voltage_from_battery_state(True, bad) is None
+
+
+def test_reader_understands_what_publisher_says():
+    """Круг: поля издателя (battery_fields) читаются обратно тем же модулем."""
+    fresh = bs.battery_fields(41.0, age_s=0.5)
+    assert bs.voltage_from_battery_state(fresh.present, fresh.voltage) == 41.0
+    stale = bs.battery_fields(41.0, age_s=60.0)
+    assert bs.voltage_from_battery_state(stale.present, stale.voltage) is None
+
+
+# ---------------------------------------------------------------------------
 # battery_fields: кривая берётся из rob_box_core.battery (одно место знания)
 # ---------------------------------------------------------------------------
 

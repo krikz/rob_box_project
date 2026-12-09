@@ -298,24 +298,24 @@ _nav_msg.Odometry = _Odometry
 sys.modules['nav_msgs'] = _nav
 sys.modules['nav_msgs.msg'] = _nav_msg
 
-# ── control_msgs shim ────────────────────────────────────────────────────
-# context_aggregator_node.py imports DynamicJointState from control_msgs.msg
-# (used in the /dynamic_joint_states subscriber for battery telemetry).
-_control = _types.ModuleType('control_msgs')
-_control_msg = _types.ModuleType('control_msgs.msg')
+# ── sensor_msgs shim ─────────────────────────────────────────────────────
+# context_aggregator_node.py imports BatteryState from sensor_msgs.msg
+# (the /battery_state subscriber for battery telemetry, #5301).
+_sensor = _types.ModuleType('sensor_msgs')
+_sensor_msg = _types.ModuleType('sensor_msgs.msg')
 
 
-class _DynamicJointState:
+class _BatteryState:
 
-    def __init__(self):
-        self.joint_names: List[str] = []
-        self.interface_values: List[Any] = []
+    def __init__(self, present: bool = False, voltage: float = float('nan')):
+        self.present = present
+        self.voltage = voltage
         self.header = MagicMock()
 
 
-_control_msg.DynamicJointState = _DynamicJointState
-sys.modules['control_msgs'] = _control
-sys.modules['control_msgs.msg'] = _control_msg
+_sensor_msg.BatteryState = _BatteryState
+sys.modules['sensor_msgs'] = _sensor
+sys.modules['sensor_msgs.msg'] = _sensor_msg
 
 # ── rob_box_perception_msgs shim ─────────────────────────────────────────
 # context_aggregator_node.py tries to import ``PerceptionEvent`` from this
@@ -629,63 +629,40 @@ class TestContextAggregator(unittest.TestCase):
         # Вызываем callback (просто проверяем что не падает)
         self.node.on_user_speech(stt_msg)
 
-    def test_device_snapshot_subscription(self):
-        """Тест: Подписка на ros2_control joint_states (батарея)."""
-        # Проверяем callback
-        self.assertTrue(hasattr(self.node, 'on_joint_states'))
-
-        self.assertIsNotNone(self.node.current_sensors)
+    def test_battery_comes_from_battery_state_not_joint_states(self):
+        """#5301: батарея - из /battery_state (2 Гц), поток ros2_control (50 Гц) узел не слушает."""
+        self.assertIn('/battery_state', self.node._subs)
+        self.assertNotIn('/dynamic_joint_states', self.node._subs)
+        self.assertEqual(self.node._subs['/battery_state'], self.node.on_battery_state)
         self.assertIsInstance(self.node.current_sensors, dict)
 
-    @staticmethod
-    def _joint_state(joints):
-        """DynamicJointState: joints = [(joint, [(interface, value), ...]), ...] (#4001)."""
-        return _types.SimpleNamespace(
-            joint_names=[name for name, _ in joints],
-            interface_values=[
-                _types.SimpleNamespace(
-                    interface_names=[i for i, _ in ifaces],
-                    values=[v for _, v in ifaces])
-                for _, ifaces in joints
-            ])
-
-    def test_joint_states_battery_voltage_read_from_battery_joint(self):
-        """#4001: joint 'battery' + интерфейс 'voltage' -> current_sensors['battery']."""
-        self.node.on_joint_states(self._joint_state([
-            ('left_front_wheel_joint', [('position', 1.0), ('velocity', 0.5)]),
-            ('battery', [('voltage', 41.0)]),
-        ]))
+    def test_battery_state_voltage_reaches_sensors(self):
+        """#4001: напряжение из /battery_state -> current_sensors['battery']."""
+        self.node.on_battery_state(_BatteryState(present=True, voltage=41.0))
         self.assertEqual(self.node.current_sensors['battery'], 41.0)
 
-    def test_joint_states_battery_first_joint_order(self):
-        """Порядок joints произвольный: battery может быть первым."""
-        self.node.on_joint_states(self._joint_state([
-            ('battery', [('voltage', 40.5)]),
-            ('left_front_wheel_joint', [('position', 1.0)]),
-        ]))
-        self.assertEqual(self.node.current_sensors['battery'], 40.5)
-
-    def test_joint_states_without_battery_keeps_sensors_untouched(self):
-        """Нет joint battery - current_sensors не меняется (не выдумываем напряжение)."""
+    def test_battery_state_without_data_keeps_sensors_untouched(self):
+        """present=False (замер устарел) - прошлое напряжение не стираем и не выдумываем."""
         self.node.current_sensors = {'battery': 39.0}
-        self.node.on_joint_states(self._joint_state([
-            ('left_front_wheel_joint', [('position', 1.0), ('velocity', 0.5)]),
-        ]))
+        self.node.on_battery_state(_BatteryState(present=False, voltage=float('nan')))
         self.assertEqual(self.node.current_sensors, {'battery': 39.0})
 
-    def test_joint_states_without_battery_does_not_create_key(self):
+    def test_battery_state_without_data_does_not_create_key(self):
         self.node.current_sensors = {}
-        self.node.on_joint_states(self._joint_state([
-            ('left_front_wheel_joint', [('position', 1.0)]),
-        ]))
+        self.node.on_battery_state(_BatteryState(present=False, voltage=float('nan')))
         self.assertNotIn('battery', self.node.current_sensors)
 
-    def test_joint_states_zero_voltage_is_not_data(self):
-        """0 В на 10S - «нет данных», ключ не перезаписывается нулём."""
+    def test_battery_state_not_present_voltage_is_ignored(self):
+        """present=False с числом в voltage - всё равно «нет данных»."""
         self.node.current_sensors = {'battery': 41.0}
-        self.node.on_joint_states(self._joint_state([
-            ('battery', [('voltage', 0.0)]),
-        ]))
+        self.node.on_battery_state(_BatteryState(present=False, voltage=12.0))
+        self.assertEqual(self.node.current_sensors['battery'], 41.0)
+
+    def test_battery_state_zero_or_nan_voltage_is_not_data(self):
+        """0 В и NaN на 10S - «нет данных», ключ не перезаписывается."""
+        self.node.current_sensors = {'battery': 41.0}
+        self.node.on_battery_state(_BatteryState(present=True, voltage=0.0))
+        self.node.on_battery_state(_BatteryState(present=True, voltage=float('nan')))
         self.assertEqual(self.node.current_sensors['battery'], 41.0)
 
     def test_memory_window(self):
