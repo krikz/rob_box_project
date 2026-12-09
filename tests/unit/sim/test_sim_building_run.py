@@ -182,6 +182,20 @@ def test_arrival_kinds():
     assert br.arrival(failed) == br.FAILED
 
 
+def test_arrival_counts_outside_tolerance_as_nav2_success():
+    """OUTSIDE_TOLERANCE ставит route.py, когда Nav2 вернул SUCCEEDED, а истина вне допуска его чекера
+    (0.25 м / 0.22 рад). Для «доехал» это успех Nav2: судит arrive_m 0.5 м. Этаж 09.12: девять точек
+    с ошибкой 0.25–0.27 м считались отказом — вердикт «доехал 15/24» при 24 закрытых целях."""
+    near, far = br.parse_goal_ends(
+        [goal_end("room_204", res="OUTSIDE_TOLERANCE", err=0.269), goal_end("lost", res="OUTSIDE_TOLERANCE", err=0.8)]
+    )
+    assert near.outcome.result == "OUTSIDE_TOLERANCE"
+    assert br.arrival(near) == br.ARRIVED
+    assert br.arrival(far) == br.FALSE_SUCCESS
+    for status in ("STATUS_ABORTED", "STATUS_CANCELED", "TIMEOUT", "REJECTED", "INTERRUPTED"):
+        assert br.arrival(br.parse_goal_ends([goal_end("x", res=status, err=0.1)])[0]) == br.FAILED, status
+
+
 def test_segments_attach_goals_and_events_by_sim_time():
     lines = [
         br.event_line("SEG_START", 0.0, name="map", kind="map"),
@@ -210,6 +224,24 @@ def test_route_verdict_pass_fail_and_facts():
     assert bad.status == br.FAIL
     assert "FALSE_SUCCESS: c(SUCCEEDED,3.00м)" in bad.line() and "FAILED: d(TIMEOUT" in bad.line()
     assert br.route_verdict("route", []).status == br.NOT_TRIGGERED
+
+
+def test_route_verdict_names_points_outside_the_checker_tolerance():
+    """Точка вне допуска чекера — не отказ маршрута, но в строке вердикта она названа: сколько, какие, до скольки."""
+    goals = br.parse_goal_ends(
+        [
+            goal_end("dean", err=0.233),
+            goal_end("dept_103", res="OUTSIDE_TOLERANCE", err=0.262),
+            goal_end("room_204", res="OUTSIDE_TOLERANCE", err=0.269),
+        ]
+    )
+    verdict = br.route_verdict("route", goals)
+    assert verdict.status == br.PASS
+    assert "доехал 3/3 (100 %)" in verdict.line()
+    assert "вне допуска чекера Nav2 по истине: 2 (ошибка до 0.27 м): dept_103 room_204" in verdict.line()
+    assert "FAILED" not in verdict.line()
+    clean = br.route_verdict("route", goals[:1])
+    assert "вне допуска" not in clean.line()
 
 
 TOOLS_LOG = """2026-11-10T09:00:00Z TOOL start_mapping {"map_name": "здание"}
