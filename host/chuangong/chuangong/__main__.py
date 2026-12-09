@@ -74,6 +74,16 @@ def _status_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--release", default="", help="ожидаемый релиз (пусто — не сверять)")
     p.add_argument("--wait-s", type=float, default=360.0)
     p.add_argument("--summary", default="", help="файл для markdown-итога (GITHUB_STEP_SUMMARY)")
+    p.add_argument(
+        "--registry",
+        default="",
+        help="реестр площадки, например http://10.1.1.249:5000: сверить указатель канала с отчётами узлов "
+        "(пусто — реестр не читать)",
+    )
+    p.add_argument("--channel", default=_env("CHANNEL", "dev"), help="канал, чей указатель читать в реестре")
+    p.add_argument(
+        "--pubkey", default="", help="открытый ключ подписи релиза (пусто — ключ из репо или /etc/chuangong)"
+    )
 
 
 def _validate_inputs_parser(sub: argparse._SubParsersAction) -> None:
@@ -194,17 +204,36 @@ def cmd_cancel(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    from .status import collect, render, verdict
+    from .status import collect, registry_pointer, render, verdict
     from .zenoh_rest import ZenohRest
 
     found, notes = collect(ZenohRest(args.zenoh), args.robot_id, args.wait_s)
-    ok, problems = verdict(found, args.release or None)
-    text = render(args.robot_id, found, ok, problems, notes)
+    pointer, pointer_error, registry_line = None, None, ""
+    if args.registry:
+        from .registry import Registry
+
+        pointer, pointer_error = registry_pointer(Registry(args.registry), args.channel, _status_pubkey(args.pubkey))
+        registry_line = (
+            f"канал `{args.channel}` → `{pointer}`, подпись верна ({args.registry})"
+            if pointer
+            else f"указатель канала `{args.channel}` не прочитан ({args.registry})"
+        )
+        notes.append(f"реестр {args.registry}, канал {args.channel}: {pointer or pointer_error}")
+    ok, problems = verdict(found, args.release or None, pointer=pointer, pointer_error=pointer_error)
+    text = render(args.robot_id, found, ok, problems, notes, registry_line)
     print(text)
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as fh:
             fh.write(text)
     return 0 if ok else 1
+
+
+def _status_pubkey(explicit: str) -> Path:
+    """Ключ проверки подписи для пульта: заданный явно, иначе ключ из репо (рядом с пакетом), иначе ключ платы."""
+    if explicit:
+        return Path(explicit)
+    in_repo = Path(__file__).resolve().parents[1] / "keys" / "release.pub"
+    return in_repo if in_repo.is_file() else Path(_env("PUBKEY", "/etc/chuangong/release.pub"))
 
 
 def cmd_validate_inputs(args: argparse.Namespace) -> int:

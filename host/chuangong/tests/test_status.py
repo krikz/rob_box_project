@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from chuangong.status import collect, render, verdict
+import pytest
+from chuangong import __main__ as cli
+from chuangong import release_format as rf
+from chuangong.registry import RegistryError
+from chuangong.status import collect, registry_pointer, render, verdict
 from fakes import FakeZenoh
 
 
@@ -49,3 +53,130 @@ def test_no_wait_no_subscription():
     found, notes = collect(z, "RBXU100001", wait_s=0)
     assert found == {}
     assert len(notes) == 1
+
+
+# --- сверка с реестром: status проверяет весь путь доставки (сборка → реестр → три платы → пульт), #4375
+
+
+def _all_nodes(available="2026.11.09-1"):
+    return {n: _rec(n, available=available) for n in ("main", "vision", "sound")}
+
+
+def test_registry_pointer_is_read_the_way_a_node_reads_it(world):
+    assert registry_pointer(world.registry, "dev", world.pubkey) == ("2026.11.09-1", None)
+
+
+def test_registry_pointer_gives_a_reason_instead_of_raising(world, tmp_path):
+    tampered = rf.dumps(world.release).replace(b"abc1234", b"evil999")  # как в test_agent: подпись не сойдётся
+    world.publish("2026.11.09-1", release_bytes=tampered)
+    name, reason = registry_pointer(world.registry, "dev", world.pubkey)
+    assert name is None and reason.startswith("bad_signature")
+
+    world.publish("2026.11.09-1")
+    name, reason = registry_pointer(world.registry, "dev", tmp_path / "нет-ключа.pub")
+    assert name is None and reason.startswith("no_pubkey")
+
+    world.transport.manifests.clear()
+    assert registry_pointer(world.registry, "dev", world.pubkey) == (None, "нет указателя канала dev")
+
+
+def test_unreachable_registry_is_a_problem_not_a_crash(world):
+    class Down:
+        def get_manifest(self, repo, reference):
+            raise RegistryError("GET http://registry.test/v2/…: [Errno 113] No route to host")
+
+    name, reason = registry_pointer(Down(), "dev", world.pubkey)
+    assert name is None and reason.startswith("registry_unreachable")
+    ok, problems = verdict(_all_nodes(), None, pointer=name, pointer_error=reason)
+    assert not ok and problems == [f"реестр: {reason}"]
+
+
+def test_path_is_closed_when_all_nodes_see_the_registry_pointer(world):
+    pointer, error = registry_pointer(world.registry, "dev", world.pubkey)
+    ok, problems = verdict(_all_nodes(), None, pointer=pointer, pointer_error=error)
+    assert ok and problems == []
+    text = render("RBXU100001", _all_nodes(), ok, problems, [], "канал `dev` → `2026.11.09-1`, подпись верна")
+    assert "**Реестр:** канал `dev` → `2026.11.09-1`, подпись верна" in text
+    assert text.index("**Реестр:**") < text.index("**Итог:**")
+
+
+def test_node_behind_the_registry_pointer_is_named(world):
+    """Сборка выложила новый релиз, а плата его не видит: раньше status был зелёным — узлы согласны между собой."""
+    world.publish("2026.11.10-1")
+    pointer, error = registry_pointer(world.registry, "dev", world.pubkey)
+    assert (pointer, error) == ("2026.11.10-1", None)
+    found = _all_nodes()  # все три видят вчерашний релиз
+    assert verdict(found, None) == (True, [])  # без сверки с реестром отставания не видно
+    ok, problems = verdict(found, None, pointer=pointer, pointer_error=error)
+    assert not ok
+    assert problems == [f"{n}: в реестре 2026.11.10-1, узел видит 2026.11.09-1" for n in ("main", "sound", "vision")]
+
+
+def test_render_without_registry_is_unchanged():
+    found = _all_nodes()
+    assert "Реестр" not in render("RBXU100001", found, True, [], [])
+
+
+# --- CLI
+
+
+class _Zenoh:
+    def __init__(self, url):
+        self.url = url
+
+    def get(self, selector):
+        return [(KEY + n, _rec(n)) for n in ("main", "vision", "sound")]
+
+    def subscribe(self, selector, timeout_s):
+        return []
+
+
+@pytest.fixture
+def status_cli(world, monkeypatch):
+    """`chuangong status` с подставными zenoh и реестром; возвращает функцию запуска."""
+    import chuangong.registry as registry_module
+    import chuangong.zenoh_rest as zenoh_module
+
+    monkeypatch.setattr(zenoh_module, "ZenohRest", _Zenoh)
+    monkeypatch.setattr(registry_module, "Registry", lambda url: world.registry)
+
+    def run(*extra):
+        return cli.main(
+            ["status", "--robot-id", "RBXU100001", "--zenoh", "http://main.test:8000", "--wait-s", "0", *extra]
+        )
+
+    return run
+
+
+def test_cli_without_registry_does_not_touch_it(status_cli, world, capsys):
+    assert status_cli() == 0
+    assert "Реестр" not in capsys.readouterr().out
+    assert world.transport.calls == []
+
+
+def test_cli_with_registry_checks_the_whole_path(status_cli, world, capsys, tmp_path):
+    summary = tmp_path / "summary.md"
+    args = ("--registry", "http://registry.test", "--pubkey", str(world.pubkey), "--summary", str(summary))
+    assert status_cli(*args) == 0
+    out = capsys.readouterr().out
+    assert "**Реестр:** канал `dev` → `2026.11.09-1`, подпись верна (http://registry.test)" in out
+    assert "реестр http://registry.test, канал dev: 2026.11.09-1" in out  # в «как собирали»
+    assert summary.read_text(encoding="utf-8") in out
+
+    world.publish("2026.11.10-1")  # новый релиз в реестре, платы его ещё не видят
+    assert status_cli(*args) == 1
+    assert "main: в реестре 2026.11.10-1, узел видит 2026.11.09-1" in capsys.readouterr().out
+
+
+def test_cli_reports_unreadable_pointer_and_fails(status_cli, world, capsys):
+    world.transport.manifests.clear()
+    assert status_cli("--registry", "http://registry.test", "--pubkey", str(world.pubkey)) == 1
+    out = capsys.readouterr().out
+    assert "**Реестр:** указатель канала `dev` не прочитан (http://registry.test)" in out
+    assert "- реестр: нет указателя канала dev" in out
+
+
+def test_status_pubkey_defaults_to_the_key_in_the_repo(tmp_path):
+    assert cli._status_pubkey(str(tmp_path / "k.pub")) == tmp_path / "k.pub"
+    in_repo = cli._status_pubkey("")
+    assert in_repo.name == "release.pub" and in_repo.parent.name == "keys" and in_repo.is_file()

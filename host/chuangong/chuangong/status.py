@@ -3,10 +3,15 @@
 Только чтение: ни ssh, ни команд роботу. Сначала `get` (вернёт данные, только если в роутере есть узкое
 хранилище), затем подписка SSE до `wait_s` — агенты публикуют состояние каждые 5 минут.
 Итог строит код: таблица и вердикт; «всё хорошо» — только если отчитались все три узла без ошибок.
+
+С `--registry` пульт сам читает указатель канала в реестре — тем же кодом, что и плата (подпись, схема), —
+и сверяет с отчётами узлов. Так одна команда проверяет весь путь доставки: сборка → реестр → три платы →
+пульт. Она же — приёмка «выхода из сети робота» (#4375): запустить с машины, которая в сети робота не стоит.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from . import state as st
@@ -42,13 +47,38 @@ def collect(zenoh: Any, robot_id: str, wait_s: float, nodes: tuple[str, ...] = s
     return found, notes
 
 
-def verdict(found: dict[str, dict], release: str | None, nodes: tuple[str, ...] = st.NODES) -> tuple[bool, list[str]]:
+def registry_pointer(registry: Any, channel: str, pubkey: Path) -> tuple[str | None, str | None]:
+    """Что лежит в реестре под указателем канала: (имя релиза, None) или (None, причина)."""
+    from .agent import FetchError, fetch_signed
+
+    try:
+        release = fetch_signed(registry, channel, pubkey)
+    except FetchError as exc:
+        return None, f"{exc.reason}: {exc.detail}"
+    if release is None:
+        return None, f"нет указателя канала {channel}"
+    return release["release"], None
+
+
+def verdict(
+    found: dict[str, dict],
+    release: str | None,
+    nodes: tuple[str, ...] = st.NODES,
+    pointer: str | None = None,
+    pointer_error: str | None = None,
+) -> tuple[bool, list[str]]:
+    """(всё ли хорошо, проблемы). `pointer` / `pointer_error` — итог `registry_pointer`, если реестр сверяли."""
     problems = [f"{n}: нет отчёта агента" for n in nodes if n not in found]
+    if pointer_error:
+        problems.append(f"реестр: {pointer_error}")
     for node, rec in sorted(found.items()):
         if rec.get("state") in {s.value for s in st.ERROR_STATES}:
             problems.append(f"{node}: {rec.get('state')} — {rec.get('reason')}")
         if release and release not in (rec.get("available"), rec.get("staged")):
             problems.append(f"{node}: релиз {release} не виден (available={rec.get('available')})")
+        if pointer and pointer not in (rec.get("available"), rec.get("staged")):
+            # Узел тикает раз в 5 минут: сразу после публикации релиза это отставание, а не поломка.
+            problems.append(f"{node}: в реестре {pointer}, узел видит {rec.get('available')}")
     releases = {rec.get("available") for rec in found.values()}
     if len(releases) > 1:
         problems.append(f"узлы видят разные релизы: {sorted(map(str, releases))}")
@@ -58,7 +88,14 @@ def verdict(found: dict[str, dict], release: str | None, nodes: tuple[str, ...] 
 _COLUMNS = ("state", "available", "staged", "current", "mode", "hil_locked", "dirty", "ts", "reason")
 
 
-def render(robot_id: str, found: dict[str, dict], ok: bool, problems: list[str], notes: list[str]) -> str:
+def render(
+    robot_id: str,
+    found: dict[str, dict],
+    ok: bool,
+    problems: list[str],
+    notes: list[str],
+    registry_line: str = "",
+) -> str:
     lines = [f"## chuangong: {robot_id}", ""]
     lines.append("| node | " + " | ".join(_COLUMNS) + " |")
     lines.append("|" + "---|" * (len(_COLUMNS) + 1))
@@ -66,6 +103,8 @@ def render(robot_id: str, found: dict[str, dict], ok: bool, problems: list[str],
         rec = found.get(node)
         cells = [str(rec.get(c)) if rec else "—" for c in _COLUMNS]
         lines.append(f"| {node} | " + " | ".join(c.replace("|", "/") for c in cells) + " |")
+    if registry_line:
+        lines += ["", f"**Реестр:** {registry_line}"]
     lines += ["", "**Итог:** " + ("все узлы отчитались, ошибок нет" if ok else "есть проблемы"), ""]
     lines += [f"- {p}" for p in problems]
     lines += ["", "<details><summary>как собирали</summary>", ""] + [f"- {n}" for n in notes] + ["", "</details>"]
