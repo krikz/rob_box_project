@@ -31,6 +31,7 @@ from make_channel_media import (  # noqa: E402
     RecordingDraw,
     draw_footer,
     font,
+    no_dither,
     wrap,
 )
 
@@ -222,7 +223,7 @@ def render_gif(spec: dict, out: Path, size_name: str = "card") -> None:
     steps = 4  # кадров на появление одного элемента
     frames = [render(spec, size_name, k / steps) for k in range(n * steps + 1)]
     pal = frames[-1].quantize(colors=64, method=Image.MEDIANCUT)
-    q = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in frames]
+    q = [f.quantize(palette=pal, dither=no_dither()) for f in frames]
     durs = [70] * (len(q) - 1) + [2500]
     q[0].save(out, save_all=True, append_images=q[1:], duration=durs, loop=0, optimize=True, disposal=1)
 
