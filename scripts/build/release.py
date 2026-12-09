@@ -47,7 +47,6 @@ from chuangong.registry import Registry  # noqa: E402
 
 BUILD_MANIFEST = "docker/build-manifest.yaml"
 RESOURCE_PACK_MANIFEST = "docker/vision/scripts/resource_pack/manifest.yaml"
-DEFAULT_IMAGE_PREFIX = "10.1.1.249:5000/krikz/rob_box"
 
 # Что едет в бандл роли: каталог роли и всё, на что её compose ссылается через ../ (гард в тестах сверяет).
 # src/* — только пакеты, которые compose роли монтирует целиком (не весь src/).
@@ -191,6 +190,36 @@ def image_tag_for(
     tag = image_tag if spec.get("image_versions", False) is not False else docker_tag
     ctx = GBM.BuildContext("", "", "", ros_distro, "", tag)
     return GBM.tag_basename(name, spec, ctx)
+
+
+def role_env_path(role: str) -> str:
+    return f"docker/{role}/.env"
+
+
+def role_image_prefix(repo_root: Path, role: str) -> str:
+    """Имя репозитория образов роли — SERVICE_IMAGE_PREFIX из `docker/<роль>/.env`.
+
+    Читается блоб git, тот же, что едет в бандл: по этому `.env` compose на плате соберёт
+    имена образов. Своей копии адреса реестра у сборщика нет (#4375).
+    """
+    path = role_env_path(role)
+    try:
+        data = git_blobs(repo_root, [f":{path}"])[f":{path}"]
+        return rf.compose_image_prefix(data.decode("utf-8"))
+    except (subprocess.CalledProcessError, ValueError, IndexError) as exc:
+        raise BuildError(f"{path}: не прочитан из git ({exc})") from exc
+    except rf.ReleaseError as exc:
+        raise BuildError(f"{path}: {exc}") from exc
+
+
+def images_repository(repo_root: Path) -> str:
+    """Путь репозитория образов в реестре (`krikz/rob_box`) — часть имени после хоста, одна на все роли."""
+    repos = {
+        role: role_image_prefix(repo_root, role).split("/", 1)[1] for role in rf.ROLES
+    }
+    if len(set(repos.values())) != 1:
+        raise BuildError(f"роли называют репозиторий образов по-разному: {repos}")
+    return repos[rf.ROLES[0]]
 
 
 # --- бандл ----------------------------------------------------------------------------------------------------
@@ -340,6 +369,19 @@ def check_bundle_image_versions(
         raise rf.ReleaseError(f"{role}: {path}: нет переменных {missing}")
 
 
+def check_bundle_image_prefix(release: dict[str, Any], role: str, data: bytes) -> None:
+    """`.env` из бандла роли и образы роли в релизе называют репозиторий образов одинаково."""
+    path = role_env_path(role)
+    raw = bundle_member(data, path)
+    if raw is None:
+        raise rf.ReleaseError(f"{role}: в бандле нет {path}")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise rf.ReleaseError(f"{role}: {path}: не UTF-8") from exc
+    rf.check_images_match_compose(release, role, text)
+
+
 # --- релиз ----------------------------------------------------------------------------------------------------
 
 
@@ -352,6 +394,12 @@ def _role_entry(
         )
     )
     own, external_raw = compose_images(compose)
+    prefix = role_image_prefix(repo_root, role)
+    if args["image_prefix"] and args["image_prefix"] != prefix:
+        raise BuildError(
+            f"{role}: --image-prefix {args['image_prefix']!r} не совпал с {rf.IMAGE_PREFIX_VAR}="
+            f"{prefix!r} из {role_env_path(role)} — compose роли не нашёл бы образы релиза"
+        )
     images = {}
     for name in own:
         if name not in services:
@@ -365,7 +413,7 @@ def _role_entry(
             args["docker_tag"],
             args["ros_distro"],
         )
-        images[name] = f"{args['image_prefix']}@{require_digest(tag, resolve)}"
+        images[name] = f"{prefix}@{require_digest(tag, resolve)}"
     # Сторонние образы — только digest; плавающий тег без записи в таблице → BuildError.
     external = [pin_external_image(img, resolve_external) for img in external_raw]
     # Бандл не должен врать: .image-versions.<docker_tag> = тег/digest релиза, не устаревший файл из git.
@@ -416,13 +464,17 @@ def build_release(
     image_tag: str,
     docker_tag: str,
     resolve: Callable[[str], str],
-    image_prefix: str = DEFAULT_IMAGE_PREFIX,
+    image_prefix: str | None = None,
     min_previous: str | None = None,
     created: str | None = None,
     *,
     resolve_external: Callable[[str], str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, bytes]]:
-    """Собрать release и бандлы. Сторонний резолвер принимает полный ref образа."""
+    """Собрать release и бандлы. Сторонний резолвер принимает полный ref образа.
+
+    Образы роли называются по `SERVICE_IMAGE_PREFIX` из её `.env`. `image_prefix` — только сверка:
+    задан и не совпал с `.env` роли — BuildError.
+    """
     rf.check_release_name(release)
     manifest = GBM.load_manifest(repo_root / BUILD_MANIFEST)
     services = all_services(manifest)
@@ -491,6 +543,7 @@ def verify_release_dir(out: Path, public_text: str) -> dict[str, Any]:
         check_bundle_image_versions(
             release, role, bundle, tag_digest_map(release, role, manifest)
         )
+        check_bundle_image_prefix(release, role, bundle)
     return release
 
 
@@ -577,7 +630,7 @@ def _resolver(args: argparse.Namespace) -> tuple[Callable[[str], str], Callable[
     if not args.resolve_registry:
         raise BuildError("нужен --digests или --resolve-registry")
     reg = Registry(args.resolve_registry)
-    repo = args.image_prefix.split("/", 1)[1]
+    repo = images_repository(REPO_ROOT)
 
     def from_local_registry(tag: str) -> str:
         return reg.manifest_digest(repo, tag)
@@ -614,7 +667,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         args.image_tag,
         args.docker_tag,
         resolve,
-        image_prefix=args.image_prefix,
+        image_prefix=args.image_prefix or None,
         min_previous=args.min_previous or None,
         resolve_external=resolve_external,
     )
@@ -658,8 +711,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     b.add_argument(
         "--image-prefix",
-        default=DEFAULT_IMAGE_PREFIX,
-        help="имя репозитория образов, как его видит робот",
+        default="",
+        help="сверка: имя репозитория образов, как его видит робот; берётся из "
+        "SERVICE_IMAGE_PREFIX в docker/<роль>/.env, несовпадение — отказ",
     )
     b.add_argument(
         "--resolve-registry",

@@ -39,7 +39,9 @@ from chuangong.registry import Registry  # noqa: E402
 from chuangong.stage import DockerCli, extract_bundle  # noqa: E402
 from fakes import FakeDocker, FakeTransport, FakeZenoh  # noqa: E402
 
-PREFIX = "10.1.1.249:5000/krikz/rob_box"
+# Имя репозитория образов — из .env роли, как у сборщика: адрес реестра в тесте не повторяется (#4375).
+PREFIX = rf.compose_image_prefix((REPO_ROOT / "docker" / "main" / ".env").read_text(encoding="utf-8"))
+OTHER_PREFIX = "registry.in.robbox.tech/krikz/rob_box"
 ZENOH_IMAGE = "eclipse/zenoh:1.10.2"
 
 
@@ -279,6 +281,43 @@ def test_verify_refuses_substituted_bundle(tmp_path, built):
     (out / release["roles"]["sound"]["bundle"]["file"]).write_bytes(built[1]["main"])
     with pytest.raises(rf.ReleaseError, match="подмена"):
         release_py.verify_release_dir(out, public)
+
+
+def test_release_names_images_the_way_each_role_compose_will(built):
+    """Имя образа в релизе — SERVICE_IMAGE_PREFIX из .env роли: по нему compose на плате ищет образ."""
+    release, bundles, _ = built
+    for role in rf.ROLES:
+        env_in_bundle = release_py.bundle_member(bundles[role], f"docker/{role}/.env")
+        assert env_in_bundle is not None, f"{role}: .env не попал в бандл"
+        want = rf.compose_image_prefix(env_in_bundle.decode("utf-8"))
+        assert release_py.role_image_prefix(REPO_ROOT, role) == want
+        named = {ref.split("@", 1)[0] for ref in release["roles"][role]["images"].values()}
+        assert named == {want}, role
+    assert release_py.images_repository(REPO_ROOT) == PREFIX.split("/", 1)[1]
+
+
+def test_explicit_image_prefix_must_match_the_role_env():
+    """--image-prefix — только сверка: другое имя, чем в .env роли, останавливает сборку."""
+    with pytest.raises(release_py.BuildError, match="не совпал с SERVICE_IMAGE_PREFIX"):
+        release_py.build_release(
+            REPO_ROOT, "2026.11.09-p", "dev", "b704404", "dev-b704404", "dev", _fake_digest, image_prefix=OTHER_PREFIX
+        )
+
+
+def test_verify_refuses_release_whose_images_compose_would_not_find(tmp_path, built):
+    """Релиз назвал образы не тем реестром, что .env в бандле: stage скачает одно, compose спросит другое."""
+    release, bundles, _ = built
+    renamed = copy.deepcopy(release)
+    for role in rf.ROLES:
+        images = renamed["roles"][role]["images"]
+        renamed["roles"][role]["images"] = {svc: ref.replace(PREFIX, OTHER_PREFIX) for svc, ref in images.items()}
+    out = tmp_path / "out"
+    release_py.write_release_dir(out, renamed, bundles)
+    secret, public = minisign.generate_keypair()
+    release_py.sign_release_dir(out, secret)
+    with pytest.raises(rf.ReleaseError, match="compose роли ждёт") as caught:
+        release_py.verify_release_dir(out, public)
+    assert OTHER_PREFIX in str(caught.value) and PREFIX in str(caught.value)
 
 
 def test_unpinned_image_cannot_be_released(built):

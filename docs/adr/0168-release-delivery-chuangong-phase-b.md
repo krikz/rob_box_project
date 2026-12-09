@@ -32,6 +32,9 @@
   профили); имя тега — из `docker/build-manifest.yaml` ровно как compose берёт сегодня: сервис с `*_TAG` — SHA-тег
   (`oak-d-humble-dev-b704404`), без поля — тег канала (`teleop-humble-dev`, `quest-humble-dev`, `supercollider-dev`).
   Digest — из реестра (`--resolve-registry`) или из JSON (`--digests`). Незакреплённый образ схема не пропускает.
+  Имя репозитория образов (`<реестр>/krikz/rob_box`) сборщик берёт из `SERVICE_IMAGE_PREFIX` в `docker/<роль>/.env` —
+  того же файла, что едет в бандл: stage качает образ по имени из релиза, а `compose up --pull never` ищет его по
+  `.env`. `verify` сверяет образы релиза с `.env` бандла; своей копии адреса реестра у сборщика нет (#4375).
   Сторонние образы compose (`eclipse/zenoh:1.6.2`, cadvisor, promtail, `ollama:latest`) записаны в `external_images`
   **по тегу, не закреплены** — честный пробел до фазы C.
 - **Бандл роли** `bundle-<роль>-<релиз>.tar.gz` — отслеживаемые git файлы `BUNDLE_PATHS[роль]` (каталог роли,
