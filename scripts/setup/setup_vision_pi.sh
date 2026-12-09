@@ -295,7 +295,9 @@ MOTDEOF
 #   - Фикс:
 #     * ExecStart: `docker compose up -d --pull never` — гарантированно работать
 #       на локальном кэше, даже если registry лежит. Образы обновляет деплой,
-#       автозапуск не делает pull и не ждёт registry.
+#       автозапуск не делает pull и не ждёт registry. Команду запускает
+#       scripts/deploy/deployed_env.sh с окружением деплоя (issue #5324): с одним
+#       .env compose просил образы с голым тегом канала, которых на плате нет.
 #     * After= только docker.service. network-online.target в After= без Wants=
 #       не поднимает сеть и не держит docker (issue #4533).
 #     * ExecStartPost: логировать `docker compose ps` (exit-codes) в journal для
@@ -342,7 +344,12 @@ StandardError=journal
 LogLevelMax=info
 
 # Гарантированный запуск стека на локальном кэше, без сетевых pull.
-ExecStart=/usr/bin/docker compose up -d --pull never
+# Окружение compose — то, с которым стек поднял деплой (#5324): его выбирает
+# scripts/deploy/deployed_env.sh. С одним .env юнит собирал имена образов с голым
+# тегом канала, а таких образов на плате нет. Скрипта в чекауте нет (ветка старше
+# #5324) — запуск как раньше. В строке нет знаков доллара и процента: их подставил
+# бы сам systemd.
+ExecStart=/bin/bash -c 'if [ -f ../../scripts/deploy/deployed_env.sh ]; then exec /bin/bash ../../scripts/deploy/deployed_env.sh exec /usr/bin/docker compose up -d --pull never; fi; exec /usr/bin/docker compose up -d --pull never'
 
 # Диагностика: после up -d логируем состояние (имя, статус, exit code).
 # Если что-то не поднялось — это видно в journalctl по exit-code.

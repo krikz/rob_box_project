@@ -1,0 +1,29 @@
+--- a/nav2_util/src/lifecycle_node.cpp
++++ b/nav2_util/src/lifecycle_node.cpp
+@@ -62,7 +62,11 @@
+     this->get_name(),
+     shared_from_this());
+ 
+-  bond_->setHeartbeatPeriod(0.10);
++  // #5301: at 0.10 s seven servers and the manager put 140 messages a second
++  // on /bond, and every Nav2 process receives all of them: 3.5-7 % of a Main
++  // Pi core each, about a third of a core in total, moving or not. At 0.50 s
++  // the manager still has eight heartbeats inside its 4 s timeout.
++  bond_->setHeartbeatPeriod(0.50);
+   bond_->setHeartbeatTimeout(4.0);
+   bond_->start();
+ }
+--- a/nav2_lifecycle_manager/src/lifecycle_manager.cpp
++++ b/nav2_lifecycle_manager/src/lifecycle_manager.cpp
+@@ -189,7 +189,10 @@
+     bond_map_[node_name] =
+       std::make_shared<bond::Bond>("bond", node_name, shared_from_this());
+     bond_map_[node_name]->setHeartbeatTimeout(timeout_s);
+-    bond_map_[node_name]->setHeartbeatPeriod(0.10);
++    // #5301: same period as the servers (nav2_util LifecycleNode::createBond).
++    // Servers do not time out on the manager (bond_disable_heartbeat_timeout),
++    // and a bond forms on the first heartbeat, well inside timeout / 2.
++    bond_map_[node_name]->setHeartbeatPeriod(0.50);
+     bond_map_[node_name]->start();
+     if (
+       !bond_map_[node_name]->waitUntilFormed(

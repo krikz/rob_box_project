@@ -263,6 +263,8 @@ jobs:
       # ADR-0168 (#4375): релиз как артефакт (scripts/build/release.py) и агент chuangong (host/chuangong), фаза B.
       # Без сети и Docker: реестр, docker и zenoh — фейки. minisign из apt нужен только тесту совместимости
       # подписи с настоящей утилитой; не поставился — тест пропускается с причиной в выводе -v.
+      # test_registry_name_one_source.py — адрес реестра в пути доставки один (источник — docker/<роль>/.env).
+      # test_deploy_host_override.py лежал в репо с 19.11 и не был назван ни в одном workflow (класс ADR-0057).
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -272,6 +274,8 @@ jobs:
             scripts/setup/tests/test_setup_node_wifi_psk.py \
             scripts/ci/tests/test_build_all_release_step.py \
             scripts/ci/tests/test_f_update_robot_workflow.py \
+            scripts/ci/tests/test_registry_name_one_source.py \
+            scripts/ci/tests/test_deploy_host_override.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
@@ -476,6 +480,7 @@ jobs:
             tests/unit/scripts/test_hil_world_check.py \
             tests/unit/scripts/test_issue_5170_hil_off_ready.py \
             tests/unit/scripts/test_issue_5151_scan_drop_lag.py \
+            tests/unit/scripts/test_issue_5324_boot_unit_env.py \
             tests/unit/scripts/test_lite_kit_dns_patch.py \
             tests/unit/scripts/test_log_watch.py \
             tests/unit/scripts/test_log_watch_cases.py \
@@ -990,6 +995,14 @@ jobs:
       - name: Deploy image cleanup keeps in-use tags (issue #5089)
         run: |
           bash scripts/deploy/tests/test_docker_prune_safe.sh
+
+      # Issue #5324: юнит автозапуска после перезагрузки поднимает стек с окружением
+      # деплоя (запись .deployed.env или .image-versions чекаута), а не с голым тегом
+      # канала из .env — таких образов на плате нет. Фейковые docker и git в PATH.
+      - name: Boot unit starts the stack with the deploy environment (issue #5324)
+        run: |
+          bash scripts/deploy/tests/test_deployed_env.sh
+          shellcheck scripts/deploy/deployed_env.sh scripts/deploy/tests/test_deployed_env.sh
 
       # Эпик #4371: HIL. hil.sh не трогает боевые пути (./maps, /data), порядок
       # «замок → стоп моторов → sim time → сим», off гасит сим до возврата

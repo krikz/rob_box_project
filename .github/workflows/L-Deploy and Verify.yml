@@ -413,13 +413,16 @@ jobs:
           # чужой wait-online) тоже не ловится Restart=/ExecStart=.
           # TimeoutStartSec=900: дефолт 90 с короче service_healthy, старый unit
           # без этой строки тоже не ловится Restart=/ExecStart= (#4533).
+          # #5324: ExecStart обязан звать scripts/deploy/deployed_env.sh — юнит с голым
+          # `docker compose up` собирает имена образов без .image-versions, и после
+          # перезагрузки стек не поднимается. Старый юнит переставляется этим шагом.
           if sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
               "cd ~/rob_box_project && \
                diff -q scripts/setup/setup_vision_pi.sh <(git show origin/develop:scripts/setup/setup_vision_pi.sh) >/dev/null 2>&1 && \
                diff -q scripts/monitoring/robbox_vision_health_check.sh <(git show origin/develop:scripts/monitoring/robbox_vision_health_check.sh) >/dev/null 2>&1 && \
                systemctl cat robbox-vision.service >/dev/null 2>&1 && \
                systemctl cat robbox-vision.service | grep -q '^Restart=on-failure$' && \
-               systemctl cat robbox-vision.service | grep -q '^ExecStart=/usr/bin/docker compose up -d --pull never$' && \
+               systemctl cat robbox-vision.service | grep -q '^ExecStart=.*scripts/deploy/deployed_env.sh exec /usr/bin/docker compose up -d --pull never' && \
                ! systemctl cat robbox-vision.service | grep -q '^ExecStartPre=.*compose pull' && \
                ! systemctl cat robbox-vision.service | grep -q '^After=.*network-online.target' && \
                systemctl cat robbox-vision.service | grep -q '^TimeoutStartSec=900$' && \
@@ -627,6 +630,7 @@ jobs:
              export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
              if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
+             { bash ~/rob_box_project/scripts/deploy/deployed_env.sh record || echo '::warning title=Deploy env record (#5324)::окружение деплоя не записано — после перезагрузки юнит возьмёт .image-versions из чекаута'; } && \
              echo '🔧 retro t_d01fe536+t_9d35468d+round-403: cleanup stale containers/networks'; \
              docker network rm vision_default 2>/dev/null || true; \
              docker container prune -f 2>/dev/null || true; \
@@ -873,6 +877,7 @@ jobs:
              export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
              if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
+             { bash ~/rob_box_project/scripts/deploy/deployed_env.sh record || echo '::warning title=Deploy env record (#5324)::окружение деплоя не записано — после перезагрузки юнит возьмёт .image-versions из чекаута'; } && \
              echo '🔧 cleanup stale containers/networks (sound)'; \
              docker network rm sound_default 2>/dev/null || true; \
              docker container prune -f 2>/dev/null || true; \
@@ -912,7 +917,7 @@ jobs:
 
           if [ "$start_rc" -ne 0 ]; then
             # Контейнеры уже сняты шагом «[Sound Pi] Stop Containers»; не поднялись — голоса у робота нет.
-            echo "::error::Sound Pi без контейнеров: старт стека не прошёл (exit=$start_rc, SSH-попыток: $attempt из $SSH_ATTEMPTS) после снятия контейнеров, робот без голоса. Поднять вручную на Sound Pi: cd ~/rob_box_project/docker/sound && IMAGE_TAG=${{ env.IMAGE_TAG }} SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} docker compose up -d --force-recreate --pull never --remove-orphans"
+            echo "::error::Sound Pi без контейнеров: старт стека не прошёл (exit=$start_rc, SSH-попыток: $attempt из $SSH_ATTEMPTS) после снятия контейнеров, робот без голоса. Поднять вручную на Sound Pi (скрипт подставит *_TAG из записи деплоя или .image-versions, #5324): cd ~/rob_box_project/docker/sound && IMAGE_TAG=${{ env.IMAGE_TAG }} SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} bash ../../scripts/deploy/deployed_env.sh exec docker compose up -d --force-recreate --pull never --remove-orphans"
             exit "$start_rc"
           fi
 
@@ -1066,6 +1071,7 @@ jobs:
              export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
              if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
+             { bash ~/rob_box_project/scripts/deploy/deployed_env.sh record || echo '::warning title=Deploy env record (#5324)::окружение деплоя не записано — после перезагрузки юнит возьмёт .image-versions из чекаута'; } && \
              echo '🔧 retro t_9d35468d: prune stale containers + force-recreate'; \
              docker container prune -f 2>/dev/null || true; \
              echo '🔧 round-403 fix #2499: явный rm для всех compose-контейнеров (name-slot release)'; \
