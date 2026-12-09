@@ -434,6 +434,38 @@ def test_m3_keeps_publishing_after_rotation_throws_it_out_of_the_window(node_par
     assert yaw._floor is False
 
 
+def test_r5_drives_back_into_the_window_after_the_turn_throws_it_out(node_params):
+    """R5 09.12 (#5297): курс доведён, поза в 0.354 м — нода едет назад, а не отдаёт пол.
+
+    До правки здесь был done: один ноль и тишина, DWB защёлкнут, 24 с стояния до recovery.
+    """
+    goal = (-4.0, -3.0, 0.0)
+    at_point = (-3.917, -2.985, math.radians(-137.7))
+    thrown = (-3.667, -2.881, math.radians(3.2))
+    node = _node(node_params)
+    yaw = node._yaw
+    _arm(node, at_point, goal)
+    yaw._tick()
+    assert yaw._stage.finishing
+    assert _yaw_twists(node)[-1].linear.x == 0.0 and _yaw_twists(node)[-1].angular.z > 0.0
+
+    yaw._lookup._buffer.lookup_transform = lambda *args: _tf(thrown)
+    for _ in range(5):
+        yaw._tick()
+    returning = _yaw_twists(node)[-5:]
+    assert all(t.linear.x == pytest.approx(-yag.APPROACH_MAX_VX_M_S) for t in returning)
+    assert yaw._hold == pytest.approx(goal) and yaw._floor is True
+
+    inside = (goal[0] + 0.19, goal[1] + 0.02, math.radians(1.0))
+    yaw._lookup._buffer.lookup_transform = lambda *args: _tf(inside)
+    before = len(_yaw_twists(node))
+    for _ in range(_STALL_TICKS):
+        yaw._tick()
+    after = _yaw_twists(node)[before:]
+    assert len(after) == 1 and (after[0].linear.x, after[0].angular.z) == (0.0, 0.0)
+    assert yaw._hold is None and yaw._floor is False
+
+
 def test_escape_beyond_radius_publishes_one_zero_then_silence(node_params):
     node = _node(node_params)
     yaw = node._yaw
