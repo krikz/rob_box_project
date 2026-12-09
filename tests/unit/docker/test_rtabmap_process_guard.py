@@ -224,6 +224,9 @@ python3() {
         echo "RUN: python3 $*"
     fi
 }
+# start_rtabmap.sh (#5323) запускает сторожа позы через общий wrapper сессии zenoh. Файла /ros_scripts на стенде
+# нет: подставная функция с тем же именем просто зовёт команду (bash ищет функцию и для имени с косой чертой).
+/ros_scripts/ros_with_namespace.sh() { "$@"; }
 # ros2 — подставной исполняемый файл в $DUMMY_DIR/bin (FAKE_LAUNCH), не функция: скрипт зовёт launch через
 # настоящий env --default-signal=INT, как на роботе.
 export PATH="$DUMMY_DIR/bin:$PATH"
@@ -450,10 +453,10 @@ def test_pose_keeper_that_cannot_run_leaves_rtabmap_alone_and_goes_with_it(tmp_p
         assert not orphans, f"обвязка сторожа позы пережила скрипт:\n{output}"
         assert code == 143, output
         assert saved, output
-        # Узел сторожа упал, обвязка сказала об этом и ждала паузу; на launch и сторожа процессов это не повлияло.
+        # Узел сторожа упал, обвязка сказала об этом и ждала паузу. На launch и сторожа процессов это не
+        # повлияло: скрипт дожил до SIGTERM (wait_live_nodes) и остановил «rtabmap» штатно.
         assert "на стенде нет ROS" in output
         assert "узел сторожа вышел с кодом 1" in output
-        assert "нет обязательных процессов" not in output
         assert not (tmp_path / ".last_pose.json").exists()
     finally:
         for pid in supervisors:

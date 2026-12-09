@@ -69,6 +69,9 @@ python3() {
 env() {
     if [[ "$1" == --default-signal=* ]]; then shift; "$@"; else command env "$@"; fi
 }
+# start_rtabmap.sh (#5323) запускает сторожа позы через общий wrapper сессии zenoh. Файла /ros_scripts на стенде
+# нет: подставная функция с тем же именем просто зовёт команду (bash ищет функцию и для имени с косой чертой).
+/ros_scripts/ros_with_namespace.sh() { "$@"; }
 sleep() { :; }
 wait() { :; }
 # start_rtabmap.sh (#5255) после wait гасит фоновые launch и сторожа. Здесь wait подменён и возвращается

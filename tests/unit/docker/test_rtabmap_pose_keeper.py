@@ -732,7 +732,7 @@ def start_script_code() -> str:
 
 def test_start_script_runs_the_keeper_beside_the_node() -> None:
     code = start_script_code()
-    started = 'python3 /scripts/pose_keeper.py supervise "${POSE_KEEPER_ARGS[@]}" &'
+    started = '/ros_scripts/ros_with_namespace.sh python3 /scripts/pose_keeper.py supervise "${POSE_KEEPER_ARGS[@]}" &'
     assert started in code
     # После launch и сторожа процессов: их $! не должен достаться сторожу позы.
     assert code.index("GUARD_PID=$!") < code.index(started) < code.index("POSE_KEEPER_PID=$!")
@@ -743,6 +743,19 @@ def test_start_script_runs_the_keeper_beside_the_node() -> None:
     # Скрипт не запускается (старый чекаут, ошибка в файле) — rtabmap стартует без сторожа, с предупреждением.
     assert "if python3 /scripts/pose_keeper.py selftest >/dev/null 2>&1; then" in code
     assert "pose_keeper.py не запускается" in code
+
+
+def test_keeper_node_gets_its_own_small_zenoh_session() -> None:
+    # Пул приёма zenoh — на каждый линк (#4307): с конфигом контейнера rtabmap (16 МБ) узел сторожа держал бы
+    # около 130 МБ ради одного сообщения в секунду. Свой файл конфига — чтобы не переписать конфиг узлов rtabmap.
+    code = start_script_code()
+    session = "ZENOH_RX_BUFFER_SIZE=65535 ZENOH_SESSION_CONFIG_OUT=/tmp/zenoh_session_config_pose_keeper.json5"
+    assert session in code
+    wrapper = (ROOT / "docker/common/scripts/ros_with_namespace.sh").read_text(encoding="utf-8")
+    assert 'GENERATED_CONFIG="${ZENOH_SESSION_CONFIG_OUT:-/tmp/zenoh_session_config.json5}"' in wrapper
+    assert 'ZENOH_RX_BUFFER_SIZE="${ZENOH_RX_BUFFER_SIZE:-16777216}"' in wrapper
+    assert 'export ZENOH_SESSION_CONFIG_URI="$GENERATED_CONFIG"' in wrapper
+    assert wrapper.rstrip().endswith('exec "$@"')  # $! в стартовом скрипте остаётся PID обвязки
 
 
 def test_start_script_stops_the_keeper_with_the_node() -> None:
