@@ -76,6 +76,19 @@ REENGAGE_COOLDOWN_S = 5.0
 # Меньше этого — тот же замороженный план, часы захвата не сбрасываем.
 GOAL_CHANGE_EPS_M = 0.005
 GOAL_CHANGE_EPS_RAD = 0.01
+# Когда нужна поза (#5301). Слушатель TF в Python разбирает каждое сообщение /tf: на роботе их
+# 109 в секунду, и на это уходила пятая часть ядра Main Pi в покое и треть в движении (HIL Depot
+# 09.12). Захват возможен только внутри xy_goal_tolerance, поэтому вдали от хвоста свежего плана
+# нода TF не слушает. Ниже — из чего складывается «вдали».
+# Дерево перепланирует раз в столько секунд (RateController hz="1.0" в обоих деревьях).
+REPLAN_PERIOD_S = 1.0
+# Прогрев слушателя: подписка и первое сообщение самого редкого звена цепочки (10 Гц), с запасом.
+TF_WARMUP_S = 1.0
+# Запас дистанции поверх расчёта.
+LISTEN_MARGIN_M = 0.30
+# Уже слушаем — перестаём только на столько дальше порога: на самой границе планы подряд
+# не должны включать и снимать подписки раз в секунду.
+LISTEN_HYSTERESIS_M = 0.50
 
 
 def shortest_yaw(current: float, goal: float) -> float:
@@ -121,6 +134,24 @@ def goal_differs(
     if pose_distance(a, b) > eps_m:
         return True
     return abs(shortest_yaw(float(a[2]), float(b[2]))) > eps_rad
+
+
+def listen_range_m(xy_tolerance_m: float, max_speed_m_s: float, plan_stale_s: float) -> float:
+    """Ближе этого от хвоста плана поза уже должна быть под рукой, м.
+
+    «Далеко» решается по плану не старше ``plan_stale_s``, следующий план придёт через
+    ``REPLAN_PERIOD_S``, слушателю нужен ``TF_WARMUP_S``. За это время робот на полной скорости
+    не должен успеть войти в окно ``xy_tolerance_m``.
+    """
+    lead_s = plan_stale_s + REPLAN_PERIOD_S + TF_WARMUP_S
+    return xy_tolerance_m + max_speed_m_s * lead_s + LISTEN_MARGIN_M
+
+
+def tail_is_far(start: Optional[Pose], tail: Optional[Pose], range_m: float) -> bool:
+    """Начало плана дальше ``range_m`` от его хвоста. Нет одной из точек — не далеко: слушаем."""
+    if start is None or tail is None:
+        return False
+    return pose_distance(start, tail) > range_m
 
 
 def _plugin(section: Mapping, name: str) -> Mapping:

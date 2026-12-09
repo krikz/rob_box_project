@@ -46,6 +46,13 @@ priority 15 вечно перебивает Nav2 (Depot Gate 2, 20.11: M2/M5/R1/
 FollowPath дерево может выполнять BackUp, Spin или Wait при живом родителе.
 Снять ранее начатый подъезд — ровно один нулевой Twist, дальше тишина.
 Замки руля (51 и 90) глушат подъезд так же, как Nav2.
+
+TF слушаем только у цели (#5301). Слушатель в Python разбирает каждое сообщение ``/tf``
+(109 в секунду на роботе): пятая часть ядра Main Pi в покое, треть — в движении. Поза нужна
+лишь там, где возможен захват, поэтому слушателя нет, пока нет живого FollowPath, и пока
+свежий ``/plan`` начинается дальше ``yag.listen_range_m`` от своего хвоста: начало плана —
+поза робота на момент расчёта, дерево считает его раз в секунду. План замер или его нет —
+слушаем, как раньше. При включении буфер чистится: старая поза не сойдёт за нынешнюю.
 """
 
 from __future__ import annotations
@@ -57,7 +64,7 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import Path
 
 from rob_box_core.follow_path_halt import YAW_AT_GOAL_CMD_VEL_TOPIC
-from rob_box_core.tf_lookup import NoTransform, Tf2Lookup, TransformStale
+from rob_box_core.tf_lookup import NoTransform, Tf2Lookup, TransformStale, stop_listening
 from rob_box_teleop import yaw_at_goal as yag
 
 PLAN_TOPIC = "/plan"
@@ -107,6 +114,25 @@ def goal_from_plan(
     return tail
 
 
+def fresh_plan_ends(path, now_s: float, stale_s: float = PLAN_STALE_S) -> Optional[tuple]:
+    """``(начало, хвост)`` свежего ``/plan`` в кадре карты, иначе ``None``.
+
+    Начало плана — поза робота на момент расчёта: ``planner_server`` берёт её сам. Пустой,
+    чужой, без времени, старше ``stale_s`` или «из будущего» (часы сима прыгнули назад) план
+    о том, где робот сейчас, не говорит ничего.
+    """
+    poses = getattr(path, "poses", None) or []
+    header = getattr(path, "header", None)
+    stamp = getattr(header, "stamp", None)
+    if not poses or stamp is None or getattr(header, "frame_id", "") != MAP_FRAME:
+        return None
+    age_s = now_s - (stamp.sec + stamp.nanosec * 1e-9)
+    if age_s < -stale_s or age_s > stale_s:
+        return None
+    first, last = poses[0].pose.position, poses[-1].pose.position
+    return (float(first.x), float(first.y), 0.0), (float(last.x), float(last.y), 0.0)
+
+
 class YawAtGoal:
     """Поза и удержанная цель → ``approach_at_goal`` → twist в ``/cmd_vel_yaw``.
 
@@ -127,12 +153,14 @@ class YawAtGoal:
     def _wire(self, node) -> None:
         import tf2_ros  # noqa: PLC0415 — TF нужен только живой ноде
 
-        buffer = tf2_ros.Buffer()
+        self._tf2 = tf2_ros
+        self._buffer = tf2_ros.Buffer()
         # Боевой Tf2Lookup (Time/Duration), как map_pose/vision_hailo. Не lambda s: s:
         # tf2_ros.Buffer.lookup_transform ждёт Time, не float — иначе TypeError каждый тик
         # и /cmd_vel_yaw молчит (Depot 17.11 20:27Z, #4788 в образе, разворота нет).
-        self._lookup = Tf2Lookup(buffer)
-        self._tf_listener = tf2_ros.TransformListener(buffer, node)
+        self._lookup = Tf2Lookup(self._buffer)
+        self._tf_listener = None  # живёт только у цели, см. _listen (#5301)
+        self._listen_range = yag.listen_range_m(self._xy, self._max_v, PLAN_STALE_S)
         node.create_subscription(Path, PLAN_TOPIC, self._on_plan, 10)
         self._cmd_vel = node.create_publisher(Twist, YAW_AT_GOAL_CMD_VEL_TOPIC, 10)
         self._plan = None
@@ -146,7 +174,8 @@ class YawAtGoal:
         node.create_timer(1.0 / max(rate, 1.0), self._tick)
         node.get_logger().info(
             f"#4694 финальный подъезд: xy≤{self._xy:.2f} м, yaw≤{self._yaw:.2f} рад, "
-            f"w≤{self._omega:.2f} рад/с, v≤{self._max_v:.2f} м/с"
+            f"w≤{self._omega:.2f} рад/с, v≤{self._max_v:.2f} м/с; "
+            f"TF слушаю ближе {self._listen_range:.2f} м от хвоста плана"
         )
 
     def _load_tolerances(self, path: str) -> tuple:
@@ -165,6 +194,30 @@ class YawAtGoal:
         except (NoTransform, TransformStale, ValueError):
             return None
         return (tf.translation[0], tf.translation[1], tf.yaw)
+
+    def _far_from_tail(self, now: float) -> bool:
+        """Свежий план говорит, что робот далеко от хвоста: захват невозможен, поза не нужна."""
+        ends = fresh_plan_ends(self._plan, now)
+        if ends is None:
+            return False
+        listening = self._tf_listener is not None
+        limit = self._listen_range + (yag.LISTEN_HYSTERESIS_M if listening else 0.0)
+        return yag.tail_is_far(ends[0], ends[1], limit)
+
+    def _listen(self, wanted: bool) -> None:
+        """Слушатель TF есть, только пока нужна поза (#5301)."""
+        if wanted == (self._tf_listener is not None):
+            return
+        if wanted:
+            # В буфере — поза с прошлого раза. Без очистки первые тики, пока свежих
+            # сообщений нет, приняли бы её за нынешнюю.
+            self._buffer.clear()
+            self._tf_listener = self._tf2.TransformListener(self._buffer, self._node)
+            self._node.get_logger().info("#5301 цель близко — слушаю TF")
+            return
+        listener, self._tf_listener = self._tf_listener, None
+        stop_listening(self._node, listener)
+        self._node.get_logger().info("#5301 поза не нужна — TF не слушаю")
 
     def _forget(self, now: float, block: bool) -> None:
         """Цель больше не держим. ``block`` — потолок: столько тишины до нового захвата."""
@@ -230,8 +283,15 @@ class YawAtGoal:
             self._hold = None
             self._stage.forget()
             self._release()
+            self._listen(False)
             return
         now = self._now()
+        if self._hold is None and self._far_from_tail(now):
+            self._stage.forget()
+            self._release()
+            self._listen(False)
+            return
+        self._listen(True)
         pose = self._pose()
         if pose is None:
             self._release()  # цель не забываем: TF вернётся — доезжаем ту же
