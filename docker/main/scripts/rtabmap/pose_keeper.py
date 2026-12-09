@@ -9,8 +9,8 @@
 
 * пока узел работает, читает позу ``map → base`` из статистики ``/rtabmap/info`` (раз в обновление, 1 Гц —
   слушатель TF в Python стоил бы долей ядра) и пишет её в файл рядом с картой, когда робот сдвинулся или
-  встал. Вместе с позой — отпечаток файла базы на этот момент: inode, размер, время изменения. Запись целиком,
-  через временный файл и ``fsync``;
+  встал. Вместе с позой — отпечаток файла базы на этот момент: inode, размер, время изменения. Файл — две
+  ячейки по блоку: новая запись ложится поверх более старой, оборванная запись оставляет прошлую;
 * на старте контейнера один раз сравнивает позу, с которой поднялся узел, с записанной. Файл базы с момента
   записи не менялся — значит, узел при закрытии в неё ничего не дописал и поза в базе старше записанной:
   сторож отдаёт записанную через ``/rtabmap/initialpose``.
@@ -46,6 +46,7 @@ import subprocess
 import sys
 import time
 import uuid
+import zlib
 from collections import deque
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -54,6 +55,12 @@ from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
 DEFAULT_STATE = "/maps/.last_pose.json"
 DEFAULT_ACTIVE_DB_STATE = "/maps/.active_db"
 STATE_VERSION = 1
+#: Файл сторожа — SLOTS ячеек по SLOT_BYTES: каждая лежит в своём блоке файловой системы (ext4, 4 КиБ).
+#: Запись идёт на место, в более старую ячейку: размер файла не меняется, журнал файловой системы не нужен.
+#: Замер на карте памяти Main Pi 10.12.2026: запись через временный файл и rename стоила устройству
+#: 70–100 КиБ (два сброса журнала), час езды с записью раз в секунду — 244–354 МиБ при фоне 99–132 МиБ.
+SLOT_BYTES = 4096
+SLOTS = 2
 
 #: Ключи позы ``map → base`` в статистике ``/rtabmap/info`` (RTAB-Map 0.25.2, замер на роботе 09.12.2026).
 STAT_X = "Loop/MapToBase_x/m"
@@ -142,16 +149,34 @@ class State:
         return Pose(self.pose_x, self.pose_y, self.pose_yaw_deg)
 
 
-def load_state(path: str) -> Optional[State]:
-    """Прочитать файл сторожа. ``None`` — файла нет или он не читается: такой записи не верим."""
-    try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+def encode_slot(state: State, sequence: int) -> bytes:
+    """Ячейка файла: контрольная сумма, JSON записи с номером и пробелы до размера блока. Читается глазами."""
+    payload = dict(asdict(state), seq=sequence)
+    body = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    line = b"%08x " % zlib.crc32(body) + body
+    if len(line) >= SLOT_BYTES:
+        raise ValueError(f"запись {len(line)} байт не помещается в ячейку {SLOT_BYTES}")
+    return line + b" " * (SLOT_BYTES - len(line) - 1) + b"\n"
+
+
+def decode_slot(raw: bytes) -> Optional[Tuple[int, State]]:
+    """Номер и запись из ячейки. ``None`` — ячейка пуста, оборвана или не наша: такой записи не верим."""
+    checksum, separator, body = raw.strip(b" \n\x00").partition(b" ")
+    if not separator or len(checksum) != 8:
         return None
-    if not isinstance(raw, dict) or raw.get("version") != STATE_VERSION:
+    try:
+        if int(checksum, 16) != zlib.crc32(body):
+            return None
+        record = json.loads(body.decode("utf-8"))
+    except ValueError:
+        return None
+    if not isinstance(record, dict) or record.get("version") != STATE_VERSION:
+        return None
+    sequence = record.get("seq")
+    if isinstance(sequence, bool) or not isinstance(sequence, int):
         return None
     known = {field.name for field in fields(State)}
-    state = State(**{key: value for key, value in raw.items() if key in known})
+    state = State(**{key: value for key, value in record.items() if key in known})
     for name in ("pose_x", "pose_y", "pose_yaw_deg"):
         value = getattr(state, name)
         if value is None:
@@ -162,30 +187,74 @@ def load_state(path: str) -> Optional[State]:
         value = getattr(state, name)
         if value is not None and not isinstance(value, str):
             return None
-    return state
+    return sequence, state
+
+
+def read_slots(path: str) -> Optional[List[Optional[Tuple[int, State]]]]:
+    """Ячейки файла сторожа. ``None`` — файла нет или он не того размера (не наш формат)."""
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return None
+    if len(raw) != SLOTS * SLOT_BYTES:
+        return None
+    return [decode_slot(raw[index * SLOT_BYTES : (index + 1) * SLOT_BYTES]) for index in range(SLOTS)]
+
+
+def load_state(path: str) -> Optional[State]:
+    """Самая свежая целая запись файла сторожа. ``None`` — файла нет или в нём нет ни одной целой записи."""
+    whole = [slot for slot in read_slots(path) or [] if slot is not None]
+    if not whole:
+        return None
+    return max(whole, key=lambda slot: slot[0])[1]
+
+
+def flush_to_disk(descriptor: int) -> None:
+    """Довести данные файла до накопителя; ``fdatasync`` не трогает журнал, когда размер файла не менялся."""
+    if hasattr(os, "fdatasync"):
+        os.fdatasync(descriptor)
+    else:
+        os.fsync(descriptor)
+
+
+def create_state_file(target: Path, state: State) -> None:
+    """Новый файл сторожа: первая ячейка — запись, вторая пуста. Через временный файл, ``fsync`` и ``rename``."""
+    temporary = target.with_name(target.name + ".tmp")
+    with open(temporary, "wb") as handle:
+        handle.write(encode_slot(state, 1) + b" " * (SLOT_BYTES * (SLOTS - 1) - 1) + b"\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, target)
+    if hasattr(os, "O_DIRECTORY"):
+        directory = os.open(str(target.parent), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
 
 def save_state(path: str, state: State) -> bool:
-    """Записать файл целиком и довести до диска: временный файл, ``fsync``, ``rename``, ``fsync`` каталога.
+    """Записать позу в более старую ячейку файла и довести до накопителя. ``False`` — записать не удалось.
 
-    Обрыв питания посреди записи оставляет прежний файл. ``False`` — записать не удалось.
+    Обрыв питания посреди записи портит только ту ячейку, в которую шла запись: в другой цела прошлая поза.
+    Файла нет или он другого формата — создаётся заново.
     """
     target = Path(path)
-    temporary = target.with_name(target.name + ".tmp")
-    payload = json.dumps(asdict(state), ensure_ascii=False, sort_keys=True) + "\n"
     try:
-        with open(temporary, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, target)
-        if hasattr(os, "O_DIRECTORY"):
-            directory = os.open(str(target.parent), os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-    except OSError:
+        slots = read_slots(path)
+        if slots is None:
+            create_state_file(target, state)
+            return True
+        sequences = [slot[0] if slot is not None else -1 for slot in slots]
+        oldest = sequences.index(min(sequences))
+        descriptor = os.open(path, os.O_WRONLY | getattr(os, "O_BINARY", 0))
+        try:
+            os.lseek(descriptor, oldest * SLOT_BYTES, os.SEEK_SET)
+            os.write(descriptor, encode_slot(state, max(sequences) + 1))
+            flush_to_disk(descriptor)
+        finally:
+            os.close(descriptor)
+    except (OSError, ValueError):
         return False
     return True
 
@@ -493,25 +562,26 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
             say(f"у {arguments.initialpose_topic} нет подписчика — узел позу принять не сможет")
         keeper.on_update(pose, message.ref_id)
 
-    timers = []
-
-    def warn_if_silent() -> None:
-        for timer in timers:
-            timer.cancel()
-        if heard["updates"] == 0:
-            say(f"за {SILENCE_WARNING_S:.0f} с из {arguments.info_topic} не пришло ни одной позы — запись не идёт")
-
     node.create_subscription(Info, arguments.info_topic, on_info, 5)
-    timers.append(node.create_timer(SILENCE_WARNING_S, warn_if_silent))
     say(
         f"слушаю {arguments.info_topic}, файл {arguments.state}, запуск {arguments.boot}, "
         f"старт в режиме {arguments.start_mode}"
     )
     executor = SingleThreadedExecutor()
     executor.add_node(node)
+    # Тишину меряем монотонными часами процесса: таймер ROS в симе срабатывает сразу, когда часы узла
+    # прыгают с нуля на время /clock (стенд HIL 10.12.2026).
+    silent_until: Optional[float] = time.monotonic() + SILENCE_WARNING_S
     try:
         while not stopping:
             executor.spin_once(timeout_sec=SPIN_STEP_S)
+            if silent_until is not None and (heard["updates"] or time.monotonic() >= silent_until):
+                if not heard["updates"]:
+                    say(
+                        f"за {SILENCE_WARNING_S:.0f} с из {arguments.info_topic} не пришло ни одной позы — "
+                        "запись не идёт"
+                    )
+                silent_until = None
     finally:
         try:
             node.destroy_node()

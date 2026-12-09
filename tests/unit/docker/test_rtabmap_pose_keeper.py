@@ -9,7 +9,7 @@
 
 * решение на старте (:func:`decide`) — таблица случаев, включая границы порогов;
 * когда поза пишется (``Recorder``): сдвиг, остановка, дрожание стоящего робота;
-* файл сторожа: запись целиком, битый файл — «записи нет»;
+* файл сторожа: две ячейки, запись поверх более старой; оборванная запись оставляет прошлую позу;
 * сценарии целиком (``Keeper``) на настоящих файлах: обрыв, штатная остановка, двойной обрыв, перезапуск
   самого сторожа, узел не принял позу, робот поехал раньше подтверждения;
 * обвязка ``supervise``: перезапуск с растущей паузой, остановка по SIGTERM;
@@ -28,6 +28,7 @@ import signal
 import subprocess
 import sys
 import time
+import zlib
 from pathlib import Path
 
 import pytest
@@ -226,32 +227,93 @@ def test_median_heading_survives_the_180_degree_seam() -> None:
 # ── Файл сторожа ─────────────────────────────────────────────────────────────
 
 
+def slot_with(body: str) -> bytes:
+    """Ячейка с верной контрольной суммой и произвольным содержимым — как её записал бы другой писатель."""
+    raw = body.encode("utf-8")
+    line = b"%08x " % zlib.crc32(raw) + raw
+    return line + b" " * (pose_keeper.SLOT_BYTES - len(line) - 1) + b"\n"
+
+
+EMPTY_SLOT = b" " * (pose_keeper.SLOT_BYTES - 1) + b"\n"
+GOOD_RECORD = '{"version": 1, "seq": 7, "pose_x": 1, "pose_y": 2, "pose_yaw_deg": 3}'
+
+
 def test_state_survives_a_round_trip_and_leaves_no_temporary_file(tmp_path: Path) -> None:
     path = tmp_path / ".last_pose.json"
     state = recorded_state(ref_id=3380, written_at="2026-12-09T20:27:29Z")
     assert pose_keeper.save_state(str(path), state)
     assert pose_keeper.load_state(str(path)) == state
     assert sorted(entry.name for entry in tmp_path.iterdir()) == [".last_pose.json"]
-    assert path.read_text(encoding="utf-8").endswith("\n")
+    # Две ячейки по блоку; файл читается глазами: строка на ячейку, в первой — запись.
+    raw = path.read_bytes()
+    assert len(raw) == pose_keeper.SLOTS * pose_keeper.SLOT_BYTES
+    first, second = raw.decode("utf-8").splitlines()
+    assert json.loads(first.split(" ", 1)[1])["pose_x"] == RECORDED.x
+    assert second.strip() == ""
 
 
-@pytest.mark.parametrize(
-    "content",
-    [
-        "",
-        "{",
-        "[]",
-        '{"version": 99, "pose_x": 1, "pose_y": 2, "pose_yaw_deg": 3}',
-        '{"version": 1, "pose_x": NaN, "pose_y": 2, "pose_yaw_deg": 3}',
-        '{"version": 1, "pose_x": "1.0", "pose_y": 2, "pose_yaw_deg": 3}',
-        '{"version": 1, "pose_x": true, "pose_y": 2, "pose_yaw_deg": 3}',
-        '{"version": 1, "pose_x": 1, "pose_y": 2, "pose_yaw_deg": 3, "db": 7}',
-    ],
-)
-def test_broken_state_file_is_no_record(tmp_path: Path, content: str) -> None:
+def test_each_write_goes_over_the_older_slot_and_the_file_never_grows(tmp_path: Path) -> None:
     path = tmp_path / ".last_pose.json"
-    path.write_text(content, encoding="utf-8")
+    for index in range(1, 8):
+        assert pose_keeper.save_state(str(path), recorded_state(pose_x=float(index)))
+        assert pose_keeper.load_state(str(path)).pose_x == float(index)
+        assert path.stat().st_size == pose_keeper.SLOTS * pose_keeper.SLOT_BYTES
+        slots = pose_keeper.read_slots(str(path))
+        if index > 1:
+            # В файле всегда две последние записи: новая легла поверх более старой.
+            assert sorted(slot[1].pose_x for slot in slots) == [float(index - 1), float(index)]
+            assert sorted(slot[0] for slot in slots) == [index - 1, index]
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [".last_pose.json"]
+
+
+@pytest.mark.parametrize("torn", ["zeros", "half", "flipped_bit"])
+def test_write_cut_by_power_loss_leaves_the_previous_pose(tmp_path: Path, torn: str) -> None:
+    path = tmp_path / ".last_pose.json"
+    for index in (1, 2, 3):
+        pose_keeper.save_state(str(path), recorded_state(pose_x=float(index)))
+    raw = bytearray(path.read_bytes())
+    slots = pose_keeper.read_slots(str(path))
+    newest = 0 if slots[0][0] > slots[1][0] else 1
+    begin = newest * pose_keeper.SLOT_BYTES
+    if torn == "zeros":
+        raw[begin : begin + pose_keeper.SLOT_BYTES] = bytes(pose_keeper.SLOT_BYTES)
+    elif torn == "half":  # половина ячейки — от записи, которую оборвали
+        raw[begin + 60 : begin + pose_keeper.SLOT_BYTES] = bytes(pose_keeper.SLOT_BYTES - 60)
+    else:
+        raw[begin + 40] ^= 0x01
+    path.write_bytes(bytes(raw))
+    assert pose_keeper.load_state(str(path)).pose_x == 2.0
+    # Следующая запись ложится в испорченную ячейку, целая остаётся.
+    assert pose_keeper.save_state(str(path), recorded_state(pose_x=4.0))
+    assert sorted(slot[1].pose_x for slot in pose_keeper.read_slots(str(path))) == [2.0, 4.0]
+
+
+BROKEN_FILES = {
+    "пустой файл": b"",
+    "обрывок": b"{",
+    "один JSON, не две ячейки": b'{"version": 1, "pose_x": 1, "pose_y": 2, "pose_yaw_deg": 3}\n',
+    "две пустые ячейки": EMPTY_SLOT + EMPTY_SLOT,
+    "нули": bytes(2 * 4096),
+    "не объект": slot_with("[]") + EMPTY_SLOT,
+    "чужая версия": slot_with(GOOD_RECORD.replace('"version": 1', '"version": 99')) + EMPTY_SLOT,
+    "номер строкой": slot_with(GOOD_RECORD.replace('"seq": 7', '"seq": "7"')) + EMPTY_SLOT,
+    "NaN в позе": slot_with(GOOD_RECORD.replace('"pose_x": 1', '"pose_x": NaN')) + EMPTY_SLOT,
+    "поза строкой": slot_with(GOOD_RECORD.replace('"pose_x": 1', '"pose_x": "1.0"')) + EMPTY_SLOT,
+    "поза булева": slot_with(GOOD_RECORD.replace('"pose_x": 1', '"pose_x": true')) + EMPTY_SLOT,
+    "база числом": slot_with(GOOD_RECORD[:-1] + ', "db": 7}') + EMPTY_SLOT,
+    "сумма не та": b"00000000 " + slot_with(GOOD_RECORD)[9:] + EMPTY_SLOT,
+}
+
+
+@pytest.mark.parametrize("content", list(BROKEN_FILES.values()), ids=list(BROKEN_FILES))
+def test_broken_state_file_is_no_record(tmp_path: Path, content: bytes) -> None:
+    path = tmp_path / ".last_pose.json"
+    path.write_bytes(content)
     assert pose_keeper.load_state(str(path)) is None
+    # И такой файл не мешает писать дальше: чужой формат заменяется, пустые ячейки заполняются.
+    assert pose_keeper.save_state(str(path), recorded_state())
+    assert pose_keeper.load_state(str(path)).pose == RECORDED
+    assert path.stat().st_size == pose_keeper.SLOTS * pose_keeper.SLOT_BYTES
 
 
 def test_missing_state_file_is_no_record(tmp_path: Path) -> None:
@@ -260,12 +322,28 @@ def test_missing_state_file_is_no_record(tmp_path: Path) -> None:
 
 def test_unknown_fields_of_a_newer_writer_are_ignored(tmp_path: Path) -> None:
     path = tmp_path / ".last_pose.json"
-    path.write_text('{"version": 1, "pose_x": 1, "pose_y": 2, "pose_yaw_deg": 3, "later": "x"}', encoding="utf-8")
+    path.write_bytes(slot_with(GOOD_RECORD[:-1] + ', "later": "x"}') + EMPTY_SLOT)
     assert pose_keeper.load_state(str(path)).pose == Pose(1, 2, 3)
 
 
 def test_failed_write_is_reported_not_raised(tmp_path: Path) -> None:
     assert pose_keeper.save_state(str(tmp_path / "нет_каталога" / ".last_pose.json"), State()) is False
+
+
+def test_record_fits_the_slot_with_room_to_spare() -> None:
+    longest = recorded_state(
+        boot="f" * 32,
+        pose_x=-123.45678901234567,
+        pose_y=-123.45678901234567,
+        pose_yaw_deg=-179.99999999999997,
+        db="/maps/" + "очень-длинное-имя-места-" * 8 + ".db",
+        db_stamp="18446744073709551615:9223372036854775807:1796851875137499365",
+        ref_id=2**31,
+        written_at="2026-12-09T21:40:48Z",
+    )
+    line = pose_keeper.encode_slot(longest, 2**40).rstrip(b" \n")
+    assert len(line) < pose_keeper.SLOT_BYTES // 2
+    assert len(pose_keeper.encode_slot(longest, 1)) == pose_keeper.SLOT_BYTES
 
 
 def test_database_stamp_follows_every_change_of_the_file(tmp_path: Path) -> None:
