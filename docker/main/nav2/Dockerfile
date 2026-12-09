@@ -81,6 +81,12 @@ RUN apt-get update && apt-get install -y \
 #   Past the skip limit the check fails closed. The decision lives in
 #   behavior_server (ADR-0148). Both server executables allocate the patched
 #   classes. Ship them with their cores and all plugins using TimedBehavior.
+# - bond heartbeat every 0.5 s instead of 0.1 s (#5301): seven servers and the
+#   manager put 140 messages a second on /bond, every Nav2 process receives
+#   all of them, 3.5-7 % of a Main Pi core each. The period is a literal in
+#   nav2_util (LifecycleNode::createBond, linked into every server) and in
+#   nav2_lifecycle_manager; Humble has no parameter for it. The 4 s timeout
+#   and what the manager does on a broken bond are unchanged.
 COPY controller_goal_tf_fail.patch /tmp/controller_goal_tf_fail.patch
 COPY controller_goal_tf_epoch.patch /tmp/controller_goal_tf_epoch.patch
 COPY controller_progress_abort.patch /tmp/controller_progress_abort.patch
@@ -89,9 +95,11 @@ COPY navfn_refuse_unknown_tail.patch /tmp/navfn_refuse_unknown_tail.patch
 COPY navfn_gradient_origin.patch /tmp/navfn_gradient_origin.patch
 COPY costmap_publish_on_clear.patch /tmp/costmap_publish_on_clear.patch
 COPY behavior_costmap_freshness.patch /tmp/behavior_costmap_freshness.patch
+COPY bond_heartbeat_period.patch /tmp/bond_heartbeat_period.patch
 RUN apt-get update && apt-get install -y \
     build-essential \
     curl \
+    libboost-program-options-dev \
     patch \
     python3-dev \
     python3-colcon-common-extensions \
@@ -109,6 +117,7 @@ RUN apt-get update && apt-get install -y \
     && patch -d /tmp/nav2-fix/src/navigation2 -p1 </tmp/navfn_gradient_origin.patch \
     && patch -d /tmp/nav2-fix/src/navigation2 -p1 </tmp/costmap_publish_on_clear.patch \
     && patch -d /tmp/nav2-fix/src/navigation2 -p1 </tmp/behavior_costmap_freshness.patch \
+    && patch -d /tmp/nav2-fix/src/navigation2 -p1 </tmp/bond_heartbeat_period.patch \
     && rm -rf /var/lib/apt/lists/*
 RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/nav2-fix && \
     colcon build --symlink-install --base-paths /tmp/nav2-fix/src/navigation2 \
@@ -144,10 +153,22 @@ RUN /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/nav2-fix &
            fi; \
          done; \
        done \
+    && echo "#5301: nav2_util and nav2_lifecycle_manager are built by a second colcon run, after the four packages above are already compiled against the stock nav2_util: their build is as it was. Tests are off: nav2_util's need test_msgs, which the image does not carry." \
+    && /bin/bash -c "source /opt/ros/${ROS_DISTRO}/setup.bash && cd /tmp/nav2-fix && \
+        colcon build --symlink-install --base-paths /tmp/nav2-fix/src/navigation2 \
+            --packages-select nav2_util nav2_lifecycle_manager \
+            --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF" \
+    && cp /tmp/nav2-fix/install/nav2_util/lib/libnav2_util_core.so \
+        /opt/ros/${ROS_DISTRO}/lib/libnav2_util_core.so \
+    && cp /tmp/nav2-fix/install/nav2_lifecycle_manager/lib/libnav2_lifecycle_manager_core.so \
+        /opt/ros/${ROS_DISTRO}/lib/libnav2_lifecycle_manager_core.so \
+    && cp /tmp/nav2-fix/install/nav2_lifecycle_manager/lib/nav2_lifecycle_manager/lifecycle_manager \
+        /opt/ros/${ROS_DISTRO}/lib/nav2_lifecycle_manager/lifecycle_manager \
     && rm -rf /tmp/nav2-fix /tmp/controller_goal_tf_fail.patch /tmp/controller_goal_tf_epoch.patch \
         /tmp/controller_progress_abort.patch /tmp/controller_stuck_against.patch \
         /tmp/navfn_refuse_unknown_tail.patch /tmp/navfn_gradient_origin.patch \
-        /tmp/costmap_publish_on_clear.patch /tmp/behavior_costmap_freshness.patch
+        /tmp/costmap_publish_on_clear.patch /tmp/behavior_costmap_freshness.patch \
+        /tmp/bond_heartbeat_period.patch
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     for server in nav2_controller/controller_server nav2_behaviors/behavior_server; do \
         deps=$(LC_ALL=C ldd -r "/opt/ros/${ROS_DISTRO}/lib/$server" 2>&1) || { echo "$deps"; exit 1; }; \
@@ -155,7 +176,18 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
         if echo "$deps" | grep -Eq 'not found|undefined symbol:'; then exit 1; fi; \
         core="lib${server#*/}_core.so"; \
         echo "$deps" | grep -Fq "$core => /opt/ros/${ROS_DISTRO}/lib/$core (" || exit 1; \
-    done
+    done; \
+    echo "#5301: every server and the manager must load the rebuilt nav2_util, not a copy left in the build tree."; \
+    for binary in nav2_lifecycle_manager/lifecycle_manager nav2_controller/controller_server \
+        nav2_planner/planner_server nav2_bt_navigator/bt_navigator; do \
+        deps=$(LC_ALL=C ldd -r "/opt/ros/${ROS_DISTRO}/lib/$binary" 2>&1) || { echo "$deps"; exit 1; }; \
+        if echo "$deps" | grep -Eq 'not found|undefined symbol:'; then echo "$deps"; exit 1; fi; \
+        echo "$deps" | grep -Fq "libnav2_util_core.so => /opt/ros/${ROS_DISTRO}/lib/libnav2_util_core.so (" \
+            || { echo "$binary: nav2_util не из /opt/ros"; echo "$deps"; exit 1; }; \
+    done; \
+    LC_ALL=C ldd "/opt/ros/${ROS_DISTRO}/lib/nav2_lifecycle_manager/lifecycle_manager" \
+        | grep -Fq "libnav2_lifecycle_manager_core.so => /opt/ros/${ROS_DISTRO}/lib/libnav2_lifecycle_manager_core.so (" \
+        || exit 1
 # #4475: узел дерева WouldSpinOnStall. Угол считает rob_box_teleop.turn_in_place
 # (том compose, PYTHONPATH в start_nav2_direct.sh) — тот файл, что проверяет pytest.
 # doTransform<PoseStamped> в tf2_geometry_msgs.hpp зовёт KDL. Без -lorocos-kdl
