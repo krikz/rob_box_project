@@ -254,13 +254,21 @@ def test_publish_after_shown_post_targets_that_post_and_asks_by_button():
     assert state["posts"]["i20261106-1-post"]["status"] == "proposed"  # словами не публикуем — только кнопкой
 
 
-def test_talk_and_actions_pick_the_same_draft():
-    """Одно правило «какой черновик»: разговор (active_draft) и действия (target) не расходятся."""
+def test_talk_and_actions_pick_the_same_draft(tmp_path, monkeypatch):
+    """Одно правило «какой черновик»: разговор (reply_to_shifu) и действия (target) не расходятся."""
     import time
 
     state = _two_drafts(time.time())
-    assert studio.active_draft(state) == intent.target(state)[0] == "i20261106-1-post"
+    assert intent.target(state) == ("i20261106-1-post", [])
     assert intent.target(state, reply_to=128) == ("i20261106-1-post", [])  # reply на присланный пост
+    # Разговор: кнопку-предложение код строит к тому же черновику, что выбрал бы для действия.
+    state_path = tmp_path / "state.json"
+    st.save_state(state_path, state)
+    monkeypatch.setattr(studio, "run_reply_agent", lambda text, idea: '{"answer": "Можно короче.", "offer": "shorter"}')
+    bot = Bot()
+    assert studio.reply_to_shifu(bot, state_path, "не длинно ли вышло?", lambda *a: None)
+    answer = [call[1] for call in bot.calls if call[0] == "editMessageText"][-1]
+    assert "с черновиком i20261106-1-post" in answer and "p20261109-810" not in answer
 
 
 def test_publish_confirmation_names_the_draft_and_carries_publish_button():
