@@ -14,15 +14,26 @@ source /ros_scripts/use_sim_time.sh
 # (tests/unit/docker/test_main_scripts_use_sim_time.py). mapping — как StartMapping
 # с new_location=true (rob_box_mcp_tools/tools/mapping.py): localization:=false
 # (Mem/IncrementalMemory=true) и пустая база (--delete_db_on_start).
+#
+# Базу стирает только первый старт контейнера (#5341). Перезапуск того же контейнера — сторож процессов уронил
+# скрипт, `docker start` после остановки — приходит с тем же окружением и стёр бы карту идущей съёмки (стенд HIL
+# 09.12.2026: 637 узлов). Метка первого старта лежит в файловой системе контейнера, не на томе карт: новый
+# контейнер (`compose up --force-recreate`, `hil.sh on`) её не видит и начинает карту заново.
 RTABMAP_START_MODE="${RTABMAP_START_MODE:-localization}"
+MAPPING_STARTED_MARK="${RTABMAP_MAPPING_STARTED_MARK:-/var/tmp/rtabmap_mapping_started}"
 case "$RTABMAP_START_MODE" in
     localization) MODE_LAUNCH_ARGS=("localization:=true") ;;
     mapping)
-        MODE_LAUNCH_ARGS=("localization:=false" "args:=--delete_db_on_start")
         if [ "$USE_SIM_TIME" != "true" ]; then
             # Стереть боевую карту стартом контейнера нельзя: mapping — только в симе.
             echo "❌ ОШИБКА: RTABMAP_START_MODE=mapping допустим только с USE_SIM_TIME=true (сим)" >&2
             exit 1
+        fi
+        if [ -e "$MAPPING_STARTED_MARK" ]; then
+            MODE_LAUNCH_ARGS=("localization:=false")
+            echo "[start_rtabmap.sh] контейнер перезапущен в mapping: база съёмки не стирается (метка $MAPPING_STARTED_MARK)"
+        else
+            MODE_LAUNCH_ARGS=("localization:=false" "args:=--delete_db_on_start")
         fi
         ;;
     *)
@@ -164,6 +175,9 @@ done
 # чекаут, ошибка в файле) — launch идёт без записи: без неё робот работает, без launch — нет.
 # env --default-signal=INT: фоновой задаче неинтерактивный bash ставит SIGINT в «игнорировать», и launch,
 # унаследовав это, сигнала остановки не услышал бы. env возвращает действие по умолчанию и делает exec.
+if [ "$RTABMAP_START_MODE" = "mapping" ] && ! : >"$MAPPING_STARTED_MARK"; then
+    echo "[start_rtabmap.sh] WARN: метка $MAPPING_STARTED_MARK не ставится — перезапуск контейнера сотрёт карту съёмки" >&2
+fi
 LAUNCH_COMMAND=(
     env --default-signal=INT
     "${LAUNCH_ARGS[@]}" "${IMU_ARGS[@]}" "${MODE_LAUNCH_ARGS[@]}" "${TAG_ARGS[@]}" "${SIM_TIME_LAUNCH_ARGS[@]}"
