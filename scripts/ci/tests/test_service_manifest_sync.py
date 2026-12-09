@@ -482,3 +482,33 @@ def test_adjacent_image_versions_fields_have_one_writer():
 
 def test_manifest_declares_all_pis():
     assert set(_pis()) >= {"vision", "sound", "main"}, _pis()
+
+
+# --- 10. одиночная сборка умеет каждый сервис манифеста ------------------------
+#
+# "L: Build Single Service" держит свою таблицу сервисов (план §11, вопрос №2), и
+# она отставала: до 09.12.2026 в ней не было teleop — образа трёх сервисов compose
+# (teleop, proximity-guard, followpath-watchdog). Правку rob_box_teleop нельзя было
+# собрать в одиночку, только всеми образами Main. Манифест здесь ведущий: сервис,
+# появившийся в нём, обязан появиться и в выборе, и в ветке case.
+
+
+@pytest.mark.parametrize(
+    "pi", sorted(gen_build_matrix.load_manifest(MANIFEST_PATH)["pis"])
+)
+def test_single_service_can_build_every_manifest_service(pi: str):
+    options = _on(_load_yaml(SINGLE_WF))["workflow_dispatch"]["inputs"]["service"][
+        "options"
+    ]
+    body = SINGLE_WF.read_text(encoding="utf-8")
+    for name, spec in _services(pi).items():
+        assert name in options, f"{pi}/{name}: нет в выборе service одиночной сборки"
+        assert re.search(
+            rf'^\s*"{re.escape(name)}"(\|"[a-z0-9_]+")?\)\s*$', body, re.MULTILINE
+        ), f"{pi}/{name}: нет ветки case в одиночной сборке"
+        assert (
+            f'IMAGE_NAME="{name}"' in body
+        ), f"{pi}/{name}: IMAGE_NAME обязан совпадать с именем компонента манифеста"
+        assert (
+            f'DOCKERFILE="{spec["dockerfile"]}"' in body
+        ), f"{pi}/{name}: Dockerfile одиночной сборки расходится с манифестом"
