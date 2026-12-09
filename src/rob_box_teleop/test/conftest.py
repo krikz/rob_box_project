@@ -86,6 +86,10 @@ class FakeNode:
         self.__dict__.setdefault("subscriptions", []).append((topic, callback))
         return MagicMock()
 
+    def destroy_subscription(self, subscription):
+        self.__dict__.setdefault("destroyed_subscriptions", []).append(subscription)
+        return True
+
     def create_timer(self, period, callback):
         self.__dict__.setdefault("timers", []).append((period, callback))
         return MagicMock()
