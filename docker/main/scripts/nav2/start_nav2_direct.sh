@@ -91,6 +91,28 @@ if ros2 topic list | grep -q "^/odom$"; then
     echo "✓ /odom topic found"
 fi
 
+# Штатная остановка (#5321). docker stop шлёт SIGTERM этому скрипту: он PID 1 контейнера, а PID 1 без
+# обработчика сигнал не получает вовсе. Узлы работали до SIGKILL по сроку docker (на роботе 10 с, в HIL —
+# все 150 с) и не проходили deactivate/cleanup.
+# Сигнал уходит самим узлам: каждый — ребёнок обёртки `ros2 run`, а обёртка Humble ребёнку его не передаёт.
+# rclcpp ловит SIGTERM и завершает узел штатно; обёртка выходит следом, её и ждёт wait. Обёртку не трогаем:
+# убитая раньше узла, она осиротила бы его, wait вернулся бы сразу, и контейнер вышел бы посреди остановки.
+# Обёртка без детей (узел запущен без неё) получает сигнал сама. Узел не вышел — docker добьёт по сроку.
+stop_nodes() {
+    trap '' TERM INT
+    echo "[start_nav2_direct.sh] остановка: SIGTERM узлам Nav2, жду их выхода" >&2
+    local wrapper
+    for wrapper in $(jobs -p); do
+        if ! pkill -TERM -P "$wrapper" 2>/dev/null; then
+            kill -TERM "$wrapper" 2>/dev/null || true
+        fi
+    done
+    wait
+    echo "[start_nav2_direct.sh] узлы Nav2 вышли" >&2
+    exit 143
+}
+trap stop_nodes TERM INT
+
 # Запуск lifecycle manager в фоне
 ros2 run nav2_lifecycle_manager lifecycle_manager \
     --ros-args \
