@@ -72,10 +72,6 @@
       "scope": "external"
     },
     {
-      "key": "dead_input|/rtabmap/initialpose|",
-      "scope": "external"
-    },
-    {
       "key": "dead_input|/rtabmap/landmark_detections|",
       "scope": "external"
     },

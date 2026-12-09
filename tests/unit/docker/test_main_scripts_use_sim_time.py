@@ -60,6 +60,11 @@ ros2() {
 }
 xacro() { echo "XACRO: $*" >&2; echo '<robot name="stub"/>' ; }
 python3() {
+    # pose_keeper.py start-pose (#5323): START_POSE_ANSWER — что он ответил бы стартовому скрипту.
+    if [[ "$1" == /scripts/pose_keeper.py && "$2" == start-pose && -n "${START_POSE_ANSWER:-}" ]]; then
+        echo "$START_POSE_ANSWER"
+        return
+    fi
     echo "RUN: python3 $*"
     # active_db.py record (#4346) стоит на выводе launch и пропускает его дальше как есть.
     if [[ "$1" == /scripts/active_db.py && "$2" == record ]]; then cat; fi
@@ -69,6 +74,9 @@ python3() {
 env() {
     if [[ "$1" == --default-signal=* ]]; then shift; "$@"; else command env "$@"; fi
 }
+# start_rtabmap.sh (#5323) запускает сторожа позы через общий wrapper сессии zenoh. Файла /ros_scripts на стенде
+# нет: подставная функция с тем же именем просто зовёт команду (bash ищет функцию и для имени с косой чертой).
+/ros_scripts/ros_with_namespace.sh() { "$@"; }
 sleep() { :; }
 wait() { :; }
 # start_rtabmap.sh (#5255) после wait гасит фоновые launch и сторожа. Здесь wait подменён и возвращается
@@ -90,6 +98,13 @@ RTABMAP_GUARD = "RUN: python3 /ros_scripts/process_guard.py run rtabmap"
 RTABMAP_RECORDER = "RUN: python3 /scripts/active_db.py record --state /maps/.active_db"
 # #5312: сроки штатной остановки узлов для launch — после всех остальных аргументов.
 RTABMAP_STOP = " sigterm_timeout:=120 sigkill_timeout:=10"
+# #5323: сторож позы — свой узел рядом с rtabmap; команды launch он не меняет. В RTABMAP_ARGS нет
+# database_path:=, поэтому и --default-db нет. В симе узел получает то же время, что и остальные.
+RTABMAP_POSE_KEEPER = (
+    "RUN: python3 /scripts/pose_keeper.py supervise --state /maps/.last_pose.json "
+    "--start-mode localization --active-db-state /maps/.active_db"
+)
+RTABMAP_POSE_KEEPER_SIM = RTABMAP_POSE_KEEPER + " --ros-args -p use_sim_time:=true"
 
 
 def run_script(rel: str, env_extra: dict[str, str] | None = None, args: list[str] | None = None):
@@ -176,6 +191,7 @@ RTABMAP_EXPECTED = sorted(
         "RUN: python3 /scripts/patch_rtabmap_launch.py",
         RTABMAP_GUARD,
         RTABMAP_RECORDER,
+        RTABMAP_POSE_KEEPER,
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
         "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true" + RTABMAP_STOP,
     ]
@@ -231,6 +247,57 @@ def test_rtabmap_guard_watches_icp_odometry_when_launch_starts_it():
     ) in commands(r.stdout)
 
 
+def test_rtabmap_pose_keeper_gets_the_database_of_the_service_command():
+    # Команда сервиса в docker-compose.yaml несёт database_path:=/maps/rtabmap.db: по файлу этой базы сторож
+    # позы (#5323) решает, закрывался ли узел штатно.
+    args = RTABMAP_ARGS + ["database_path:=/maps/rtabmap.db"]
+    r = run_script("rtabmap/start_rtabmap.sh", args=args)
+    assert r.returncode == 0, r.stdout
+    assert RTABMAP_POSE_KEEPER + " --default-db /maps/rtabmap.db" in commands(r.stdout)
+
+
+# ── Поза после обрыва питания (#5323): аргумент initial_pose ────────────────
+# Без записи сторожа (или когда ей нельзя верить) start-pose молчит — команда робота прежняя (RTABMAP_EXPECTED).
+
+TRUSTED_POSE = "4.399045 3.512977 0.000000 0.000000 0.000000 1.732121"
+
+
+def test_rtabmap_trusted_pose_becomes_the_initial_pose_argument():
+    r = run_script("rtabmap/start_rtabmap.sh", {"START_POSE_ANSWER": TRUSTED_POSE}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert (
+        "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
+        f"initial_pose:={TRUSTED_POSE} "
+        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true" + RTABMAP_STOP
+    ) in commands(r.stdout)
+    assert f"начальная поза из записи сторожа: {TRUSTED_POSE}" in r.stdout
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "RUN: python3 /scripts/pose_keeper.py start-pose",
+        "4.399045 3.512977 1.732121",
+        TRUSTED_POSE + " 7.000000",
+        TRUSTED_POSE + "; reboot",
+        "1e3 2.0 0.0 0.0 0.0 1.0",
+        "x:=1 y:=2",
+    ],
+)
+def test_rtabmap_takes_only_six_numbers_as_the_initial_pose(answer):
+    r = run_script("rtabmap/start_rtabmap.sh", {"START_POSE_ANSWER": answer}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert commands(r.stdout) == RTABMAP_EXPECTED
+    assert "initial_pose" not in r.stdout
+
+
+def test_rtabmap_mapping_start_never_gets_an_initial_pose():
+    env = {"USE_SIM_TIME": "true", "RTABMAP_START_MODE": "mapping", "START_POSE_ANSWER": TRUSTED_POSE}
+    r = run_script("rtabmap/start_rtabmap.sh", env, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert "initial_pose" not in r.stdout
+
+
 def test_robot_state_publisher_without_flag_is_unchanged():
     r = run_script("robot_state_publisher/start_robot_state_publisher.sh")
     assert r.returncode == 0, r.stdout
@@ -281,6 +348,7 @@ def test_rtabmap_sim_time_goes_after_compose_args():
             "RUN: python3 /scripts/patch_rtabmap_launch.py",
             RTABMAP_GUARD,
             RTABMAP_RECORDER,
+            RTABMAP_POSE_KEEPER_SIM,
             "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true use_sim_time:=true"
             + RTABMAP_STOP,
@@ -498,6 +566,8 @@ def test_rtabmap_mapping_in_sim_starts_fresh_incremental_map():
             "RUN: python3 /scripts/patch_rtabmap_launch.py",
             RTABMAP_GUARD,
             RTABMAP_RECORDER,
+            # Сторож знает режим старта: в mapping он позу узлу не отдаёт, только пишет.
+            RTABMAP_POSE_KEEPER_SIM.replace("--start-mode localization", "--start-mode mapping"),
             "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
             "localization:=false args:=--delete_db_on_start use_sim_time:=true" + RTABMAP_STOP,
@@ -540,6 +610,7 @@ def test_rtabmap_sim_tag_variance_becomes_launch_arg():
             "RUN: python3 /scripts/patch_rtabmap_launch.py",
             RTABMAP_GUARD,
             RTABMAP_RECORDER,
+            RTABMAP_POSE_KEEPER_SIM,
             "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
             "localization:=true tag_linear_variance:=0.01 use_sim_time:=true" + RTABMAP_STOP,

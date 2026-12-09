@@ -19,6 +19,10 @@
 * ``start_rtabmap.sh`` на подставном launch: SIGTERM скрипту (``docker stop``) — «узел» получил SIGINT, дописал
   «базу», и только потом скрипт вышел;
 * сроки launch, ``stop_grace_period`` сервиса и сроки стендов согласованы.
+
+Сторож позы (#5323) — третий фоновый процесс того же скрипта. Проверяется на настоящей обвязке
+``pose_keeper.py supervise``: её узел не может работать (ROS на стенде нет) — «rtabmap» работает и останавливается
+как раньше, а обвязка уходит вместе со скриптом.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 GUARD_PATH = ROOT / "docker" / "common" / "scripts" / "process_guard.py"
 START_SCRIPT = ROOT / "docker" / "main" / "scripts" / "rtabmap" / "start_rtabmap.sh"
+POSE_KEEPER = ROOT / "docker" / "main" / "scripts" / "rtabmap" / "pose_keeper.py"
 COMMON = ROOT / "docker" / "common"
 
 _spec = importlib.util.spec_from_file_location("process_guard", GUARD_PATH)
@@ -209,10 +214,19 @@ python3() {
         local command="$2"
         shift 2
         "$REAL_PYTHON" "$REPO_COMMON/scripts/process_guard.py" "$command" --interval 0.2 --grace 10 "$@"
+    elif [[ "$1" == /scripts/pose_keeper.py && -n "${REPO_POSE_KEEPER:-}" ]]; then
+        # Настоящий сторож позы (#5323). supervise — через exec: $! в скрипте обязан быть PID самой обвязки,
+        # как на роботе, где python3 — исполняемый файл, а не функция оболочки.
+        shift
+        if [[ "$1" == supervise ]]; then exec "$REAL_PYTHON" "$REPO_POSE_KEEPER" "$@"; fi
+        "$REAL_PYTHON" "$REPO_POSE_KEEPER" "$@"
     else
         echo "RUN: python3 $*"
     fi
 }
+# start_rtabmap.sh (#5323) запускает сторожа позы через общий wrapper сессии zenoh. Файла /ros_scripts на стенде
+# нет: подставная функция с тем же именем просто зовёт команду (bash ищет функцию и для имени с косой чертой).
+/ros_scripts/ros_with_namespace.sh() { "$@"; }
 # ros2 — подставной исполняемый файл в $DUMMY_DIR/bin (FAKE_LAUNCH), не функция: скрипт зовёт launch через
 # настоящий env --default-signal=INT, как на роботе.
 export PATH="$DUMMY_DIR/bin:$PATH"
@@ -279,8 +293,12 @@ def kill_quietly(pid: int) -> None:
         pass
 
 
-def start_live_script(tmp_path: Path, save_s: float = 0.0) -> subprocess.Popen:
-    """``start_rtabmap.sh`` с командой сервиса на подставном launch; узлы и их PID — в ``tmp_path``."""
+def start_live_script(tmp_path: Path, save_s: float = 0.0, pose_keeper: bool = False) -> subprocess.Popen:
+    """``start_rtabmap.sh`` с командой сервиса на подставном launch; узлы и их PID — в ``tmp_path``.
+
+    ``pose_keeper`` — запустить настоящую обвязку сторожа позы. Её узлу подсунут ``rclpy``, который не
+    импортируется: так на любой машине узел падает сразу, а файл состояния лежит в ``tmp_path``.
+    """
     foreign = process_guard.running_names() & {"rtabmap", "icp_odometry"}
     if foreign:
         pytest.skip(f"на хосте уже есть процессы {sorted(foreign)} — тест не отличит их от своих")
@@ -300,6 +318,17 @@ def start_live_script(tmp_path: Path, save_s: float = 0.0) -> subprocess.Popen:
     }
     for switch in ("USE_SIM_TIME", "RTABMAP_START_MODE", "RTABMAP_SIM_TAG_LINEAR_VARIANCE", "RTABMAP_IMU_TOPIC"):
         env.pop(switch, None)
+    if pose_keeper:
+        no_ros = tmp_path / "no_ros"
+        no_ros.mkdir()
+        (no_ros / "rclpy.py").write_text('raise ImportError("на стенде нет ROS")\n', encoding="utf-8")
+        env.update(
+            {
+                "REPO_POSE_KEEPER": POSE_KEEPER.as_posix(),
+                "RTABMAP_POSE_STATE": (tmp_path / ".last_pose.json").as_posix(),
+                "PYTHONPATH": no_ros.as_posix(),
+            }
+        )
     args = ["ros2", "launch", "rtabmap_launch", "rtabmap.launch.py", "icp_odometry:=true", "use_sim_time:=false"]
     return subprocess.Popen(
         [BASH, "-c", LIVE_PRELUDE, "bash", *args],
@@ -374,6 +403,64 @@ def test_docker_stop_lets_rtabmap_finish_writing_the_database(tmp_path: Path) ->
         save, kill = stop_timeouts()
         assert argv[-2:] == [f"sigterm_timeout:={save}", f"sigkill_timeout:={kill}"]
     finally:
+        finish_live_script(tmp_path, script)
+
+
+def pose_keeper_supervisors(tmp_path: Path) -> list:
+    """PID обвязок сторожа позы этого теста: в их команде — путь файла состояния из ``tmp_path``."""
+    state = (tmp_path / ".last_pose.json").as_posix()
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            words = (entry / "cmdline").read_bytes().decode("utf-8", "replace").split("\0")
+        except OSError:
+            continue
+        if "supervise" in words and state in words:
+            found.append(int(entry.name))
+    return found
+
+
+def wait_until_gone(pids: list, timeout_s: float = 10.0) -> list:
+    """Дождаться выхода процессов; вернуть тех, кто остался."""
+    deadline = time.monotonic() + timeout_s
+    alive = list(pids)
+    while alive and time.monotonic() < deadline:
+        alive = [pid for pid in alive if Path(f"/proc/{pid}").exists()]
+        time.sleep(0.05)
+    return alive
+
+
+@linux_only
+def test_pose_keeper_that_cannot_run_leaves_rtabmap_alone_and_goes_with_it(tmp_path: Path) -> None:
+    script = start_live_script(tmp_path, save_s=0.5, pose_keeper=True)
+    supervisors: list = []
+    try:
+        wait_live_nodes(tmp_path, script)  # узел сторожа уже упал на импорте — скрипт и «узлы» живы
+        supervisors = pose_keeper_supervisors(tmp_path)
+        assert len(supervisors) == 1, supervisors
+        script.send_signal(signal.SIGTERM)
+        code = script.wait(timeout=30)
+        saved = (tmp_path / "rtabmap.saved").exists()
+        # Обвязка обязана уйти сама по SIGTERM от скрипта. Осталась — убрать до чтения вывода: иначе чтение
+        # ждало бы её вечно, а тест висел бы вместо того, чтобы упасть.
+        orphans = wait_until_gone(supervisors)
+        for pid in orphans:
+            kill_quietly(pid)
+        finish_live_script(tmp_path, script)
+        output = script.stdout.read()
+        assert not orphans, f"обвязка сторожа позы пережила скрипт:\n{output}"
+        assert code == 143, output
+        assert saved, output
+        # Узел сторожа упал, обвязка сказала об этом и ждала паузу. На launch и сторожа процессов это не
+        # повлияло: скрипт дожил до SIGTERM (wait_live_nodes) и остановил «rtabmap» штатно.
+        assert "на стенде нет ROS" in output
+        assert "узел сторожа вышел с кодом 1" in output
+        assert not (tmp_path / ".last_pose.json").exists()
+    finally:
+        for pid in supervisors:
+            kill_quietly(pid)
         finish_live_script(tmp_path, script)
 
 

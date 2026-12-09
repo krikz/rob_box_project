@@ -107,6 +107,29 @@ if [ "$RTABMAP_START_MODE" = "localization" ]; then
     done
 fi
 
+# ── Поза после обрыва питания (#5323) ───────────────────────────────────────
+# Узел пишет последнюю позу в базу только при своём закрытии: после обрыва питания он поднялся бы там, где его
+# в последний раз остановили штатно. pose_keeper.py в работе пишет позу в файл рядом с картой (узел сторожа
+# запускается ниже, рядом с launch). Здесь, до запуска узла: если записи можно верить — файл базы с момента
+# записи не менялся, то есть узел был оборван, — поза уходит узлу аргументом launch initial_pose, и он с первого
+# обновления стоит где надо. Позже, через тему, было бы хуже: пока узел стоит в старой позе, Nav2 рисует
+# препятствия в глобальной карте стоимости не там. Ответ проверяется ещё раз: в команду идут только шесть чисел.
+POSE_STATE="${RTABMAP_POSE_STATE:-/maps/.last_pose.json}"
+POSE_KEEPER_ARGS=(--state "$POSE_STATE" --start-mode "$RTABMAP_START_MODE" --active-db-state "$ACTIVE_DB_STATE")
+for launch_arg in "${LAUNCH_ARGS[@]}"; do
+    case "$launch_arg" in
+        database_path:=*) POSE_KEEPER_ARGS+=(--default-db "${launch_arg#database_path:=}") ;;
+    esac
+done
+if [ "$RTABMAP_START_MODE" = "localization" ]; then
+    start_pose="$(python3 /scripts/pose_keeper.py start-pose "${POSE_KEEPER_ARGS[@]}")"
+    start_pose_format='^-?[0-9]+\.[0-9]+( -?[0-9]+\.[0-9]+){5}$'
+    if [[ "$start_pose" =~ $start_pose_format ]]; then
+        echo "[start_rtabmap.sh] узел был оборван — начальная поза из записи сторожа: $start_pose"
+        LAUNCH_ARGS+=("initial_pose:=$start_pose")
+    fi
+fi
+
 echo "[start_rtabmap.sh] Launching with ${MODE_LAUNCH_ARGS[*]}: ${LAUNCH_ARGS[*]}"
 
 # ── Штатная остановка (#5312) ───────────────────────────────────────────────
@@ -156,13 +179,38 @@ LAUNCH_PID=$!
 python3 /ros_scripts/process_guard.py run "${REQUIRED_PROCESSES[@]}" &
 GUARD_PID=$!
 
+# ── Узел сторожа позы (#5323) ───────────────────────────────────────────────
+# Пишет позу в файл рядом с картой, пока rtabmap работает (что с записью делается на старте — выше, у
+# initial_pose). Если узел всё же поднялся не в записанной позе, отдаёт её через /rtabmap/initialpose.
+# supervise — обвязка: держит узел сторожа живым. Обязательным процессом сторож не считается: без него rtabmap
+# работает как раньше, и перезапускать из-за него контейнер незачем. Запуск — после launch и сторожа процессов:
+# выше $! должен остаться их PID.
+if [ "${#SIM_TIME_ROS_ARGS[@]}" -gt 0 ]; then
+    POSE_KEEPER_ARGS+=(--ros-args "${SIM_TIME_ROS_ARGS[@]}")
+fi
+POSE_KEEPER_PID=""
+if python3 /scripts/pose_keeper.py selftest >/dev/null 2>&1; then
+    # Узлу сторожа — своя сессия zenoh с малым пулом приёма (#4307). С конфигом контейнера (16 МБ на линк, под
+    # облака rtabmap) он держал бы около 130 МБ памяти ради одного сообщения в секунду: замер на роботе — RSS 136 МБ.
+    # Общий wrapper пишет конфиг сессии в отдельный файл и делает exec: $! остаётся PID обвязки.
+    ZENOH_RX_BUFFER_SIZE=65535 ZENOH_SESSION_CONFIG_OUT=/tmp/zenoh_session_config_pose_keeper.json5 \
+        /ros_scripts/ros_with_namespace.sh python3 /scripts/pose_keeper.py supervise "${POSE_KEEPER_ARGS[@]}" &
+    POSE_KEEPER_PID=$!
+else
+    echo "[start_rtabmap.sh] WARN: pose_keeper.py не запускается — после обрыва питания поза не восстановится" >&2
+fi
+
 # Остановить launch штатно и дождаться его: он выходит, когда rtabmap дописал базу. Сторож гасится первым —
 # icp_odometry выходит раньше rtabmap, и сторож принял бы это за отказ. Таймер — на случай, когда launch
 # не выходит и после собственных сроков: тогда SIGKILL, иначе перезапуск по отказу узла ждал бы вечно.
-# Таймер — один процесс sleep, а не подоболочка: после kill от него не остаётся сироты.
+# Таймер — один процесс sleep, а не подоболочка: после kill от него не остаётся сироты. Сторож позы гасится
+# тут же и без ожидания: его запись — файл целиком через rename, оборвать её нельзя.
 stop_launch() {
     local limit=$((RTABMAP_STOP_SAVE_S + RTABMAP_STOP_KILL_S + 10)) timer_pid finished=""
     kill -TERM "$GUARD_PID" 2>/dev/null
+    if [ -n "$POSE_KEEPER_PID" ]; then
+        kill -TERM "$POSE_KEEPER_PID" 2>/dev/null
+    fi
     kill -INT "$LAUNCH_PID" 2>/dev/null
     sleep "$limit" &
     timer_pid=$!
