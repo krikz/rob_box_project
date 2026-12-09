@@ -5,6 +5,8 @@
 # scripts/deploy/deployed_env.sh гоняется с фейковыми `docker` и `git` в PATH.
 # Фейковый docker собирает имена образов так же, как docker/<роль>/docker-compose.yaml:
 # тег сервиса (*_TAG), иначе тег канала (IMAGE_TAG из оболочки или из .env).
+# Переменные тегов в тесте вымышленные (DEMO_*_TAG): настоящее имя из .image-versions в этом
+# файле сторож scripts/ci/check_image_versions_usage.sh принял бы за потребителя тега.
 #
 #  1. Случай #5324 как на Sound Pi 09.12.2026: на плате только образы с SHA-тегом,
 #     записи деплоя нет — команда юнита получает SHA-теги, а не голый тег канала.
@@ -44,8 +46,8 @@ env_file_value() { sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1; }
 images() {
     local tag="${IMAGE_TAG:-$(env_file_value IMAGE_TAG)}"
     local prefix="${SERVICE_IMAGE_PREFIX:-$(env_file_value REGISTRY)/krikz/rob_box}"
-    echo "$prefix:voice-assistant-humble-${VOICE_ASSISTANT_TAG:-$tag}"
-    echo "$prefix:quest-humble-${QUEST_TAG:-$tag}"
+    echo "$prefix:voice-assistant-humble-${DEMO_VOICE_TAG:-$tag}"
+    echo "$prefix:quest-humble-${DEMO_QUEST_TAG:-$tag}"
     echo "eclipse/zenoh:1.10.2"
 }
 case "$1 $2" in
@@ -82,13 +84,13 @@ REGISTRY=10.1.1.249:5000
 PREFIX="$REGISTRY/krikz/rob_box"
 HEAD_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 HEAD_B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-CLEAN_ENV=(-u IMAGE_TAG -u SERVICE_IMAGE_PREFIX -u VOICE_ASSISTANT_TAG -u QUEST_TAG -u ROBBOX_DEPLOYED_ENV_FILE)
+CLEAN_ENV=(-u IMAGE_TAG -u SERVICE_IMAGE_PREFIX -u DEMO_VOICE_TAG -u DEMO_QUEST_TAG -u ROBBOX_DEPLOYED_ENV_FILE)
 
 # Каталог роли как на Sound Pi 09.12: .env с тегом канала и файл версий с SHA-тегами.
 new_project() {
     PROJ="$(mktemp -d "$WORK/proj.XXXXXX")"
     printf 'ROS_DISTRO=humble\nIMAGE_TAG=dev\nREGISTRY=%s\n' "$REGISTRY" > "$PROJ/.env"
-    printf '# Sound Pi image versions — staging\n\nVOICE_ASSISTANT_TAG=dev-31dca63\nQUEST_TAG=dev-315f79e\n' \
+    printf '# Sound Pi image versions — staging\n\nDEMO_VOICE_TAG=dev-31dca63\nDEMO_QUEST_TAG=dev-315f79e\n' \
         > "$PROJ/.image-versions.dev"
     export FAKE_LOG="$PROJ/docker.log"
     : > "$FAKE_LOG"
@@ -141,15 +143,15 @@ new_project
 check "case2: record ⇒ exit 0" deploy_record dev "$PREFIX" "$HEAD_A"
 check "case2: IMAGE_TAG записан" grep -qxF 'IMAGE_TAG=dev' "$PROJ/.deployed.env"
 check "case2: SERVICE_IMAGE_PREFIX записан" grep -qxF "SERVICE_IMAGE_PREFIX=$PREFIX" "$PROJ/.deployed.env"
-check "case2: VOICE_ASSISTANT_TAG записан" grep -qxF 'VOICE_ASSISTANT_TAG=dev-31dca63' "$PROJ/.deployed.env"
-check "case2: QUEST_TAG записан" grep -qxF 'QUEST_TAG=dev-315f79e' "$PROJ/.deployed.env"
+check "case2: DEMO_VOICE_TAG записан" grep -qxF 'DEMO_VOICE_TAG=dev-31dca63' "$PROJ/.deployed.env"
+check "case2: DEMO_QUEST_TAG записан" grep -qxF 'DEMO_QUEST_TAG=dev-315f79e' "$PROJ/.deployed.env"
 check "case2: коммит чекаута в шапке" grep -qxF "# git_head: $HEAD_A" "$PROJ/.deployed.env"
 check "case2: время записи в шапке" grep -qE '^# recorded_at: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' "$PROJ/.deployed.env"
 refute "case2: временных файлов не осталось" compgen -G "$PROJ/.deployed.env.*"
 
 # --- case 3: деплой production из чекаута develop — без записи юнит этого не узнает
 new_project
-printf 'VOICE_ASSISTANT_TAG=latest-1111111\nQUEST_TAG=latest-2222222\n' > "$PROJ/.image-versions.latest"
+printf 'DEMO_VOICE_TAG=latest-1111111\nDEMO_QUEST_TAG=latest-2222222\n' > "$PROJ/.image-versions.latest"
 GHCR=ghcr.io/krikz/rob_box
 check "case3: record ⇒ exit 0" deploy_record latest "$GHCR" "$HEAD_A"
 export FAKE_PRESENT="$GHCR:voice-assistant-humble-latest-1111111"$'\n'"$GHCR:quest-humble-latest-2222222"$'\neclipse/zenoh:1.10.2'
@@ -161,7 +163,7 @@ check "case3: в журнале названа запись деплоя" said "
 # --- case 4: запись своего коммита идёт раньше файла версий --------------------
 new_project
 check "case4: record ⇒ exit 0" deploy_record dev "$PREFIX" "$HEAD_A"
-printf 'VOICE_ASSISTANT_TAG=dev-9999999\nQUEST_TAG=dev-9999999\n' > "$PROJ/.image-versions.dev"
+printf 'DEMO_VOICE_TAG=dev-9999999\nDEMO_QUEST_TAG=dev-9999999\n' > "$PROJ/.image-versions.dev"
 export FAKE_PRESENT="$DEPLOYED"$'\n'"$PREFIX:voice-assistant-humble-dev-9999999"$'\n'"$PREFIX:quest-humble-dev-9999999"
 check "case4: команда юнита выполнена" unit_start "$HEAD_A"
 check "case4: взята запись, а не файл версий" up_saw "$PREFIX:voice-assistant-humble-dev-31dca63"
@@ -169,7 +171,7 @@ check "case4: взята запись, а не файл версий" up_saw "$P
 # --- case 5: запись с чужого коммита, её образы убраны — берётся чекаут -------
 new_project
 check "case5: record ⇒ exit 0" deploy_record dev "$PREFIX" "$HEAD_A"
-printf 'VOICE_ASSISTANT_TAG=dev-9999999\nQUEST_TAG=dev-9999999\n' > "$PROJ/.image-versions.dev"
+printf 'DEMO_VOICE_TAG=dev-9999999\nDEMO_QUEST_TAG=dev-9999999\n' > "$PROJ/.image-versions.dev"
 export FAKE_PRESENT="$PREFIX:voice-assistant-humble-dev-9999999"$'\n'"$PREFIX:quest-humble-dev-9999999"$'\neclipse/zenoh:1.10.2'
 check "case5: команда юнита выполнена" unit_start "$HEAD_B"
 check "case5: образы чекаута, а не устаревшей записи" up_saw "$PREFIX:voice-assistant-humble-dev-9999999"
@@ -178,7 +180,7 @@ check "case5: в журнале сказано, что запись с друг�
 # --- case 6: код обновили, новые образы не скачаны — стек поднимается на записи
 new_project
 check "case6: record ⇒ exit 0" deploy_record dev "$PREFIX" "$HEAD_A"
-printf 'VOICE_ASSISTANT_TAG=dev-9999999\nQUEST_TAG=dev-9999999\n' > "$PROJ/.image-versions.dev"
+printf 'DEMO_VOICE_TAG=dev-9999999\nDEMO_QUEST_TAG=dev-9999999\n' > "$PROJ/.image-versions.dev"
 export FAKE_PRESENT="$DEPLOYED"
 check "case6: команда юнита выполнена" unit_start "$HEAD_B"
 check "case6: образы записи — то, что стояло до перезагрузки" up_saw "$PREFIX:voice-assistant-humble-dev-31dca63"
@@ -187,7 +189,7 @@ check "case6: недостающий образ чекаута назван" sai
 # --- case 7: запись с чужого коммита, оба набора на плате — берётся чекаут ----
 new_project
 check "case7: record ⇒ exit 0" deploy_record dev "$PREFIX" "$HEAD_A"
-printf 'VOICE_ASSISTANT_TAG=dev-9999999\nQUEST_TAG=dev-9999999\n' > "$PROJ/.image-versions.dev"
+printf 'DEMO_VOICE_TAG=dev-9999999\nDEMO_QUEST_TAG=dev-9999999\n' > "$PROJ/.image-versions.dev"
 export FAKE_PRESENT="$DEPLOYED"$'\n'"$PREFIX:voice-assistant-humble-dev-9999999"$'\n'"$PREFIX:quest-humble-dev-9999999"
 check "case7: команда юнита выполнена" unit_start "$HEAD_B"
 check "case7: образы чекаута" up_saw "$PREFIX:voice-assistant-humble-dev-9999999"
@@ -195,7 +197,7 @@ check "case7: образы чекаута" up_saw "$PREFIX:voice-assistant-humbl
 # --- case 8: git не отвечает — записи верим ------------------------------------
 new_project
 check "case8: record ⇒ exit 0" deploy_record dev "$PREFIX" "$HEAD_A"
-printf 'VOICE_ASSISTANT_TAG=dev-9999999\nQUEST_TAG=dev-9999999\n' > "$PROJ/.image-versions.dev"
+printf 'DEMO_VOICE_TAG=dev-9999999\nDEMO_QUEST_TAG=dev-9999999\n' > "$PROJ/.image-versions.dev"
 export FAKE_PRESENT="$DEPLOYED"$'\n'"$PREFIX:voice-assistant-humble-dev-9999999"$'\n'"$PREFIX:quest-humble-dev-9999999"
 check "case8: команда юнита выполнена" unit_start ""
 check "case8: взята запись" up_saw "$PREFIX:voice-assistant-humble-dev-31dca63"
@@ -223,7 +225,7 @@ new_project
 check "case11: record ⇒ exit 0" deploy_record dev "$PREFIX" "$HEAD_A"
 # Строка должна попасть в файл дословно: исполнить её может только тот, кто сделает source.
 # shellcheck disable=SC2016
-printf 'QUEST_TAG=$(touch %s/pwned)\n' "$PROJ" >> "$PROJ/.deployed.env"
+printf 'DEMO_QUEST_TAG=$(touch %s/pwned)\n' "$PROJ" >> "$PROJ/.deployed.env"
 export FAKE_PRESENT="$DEPLOYED"
 check "case11: команда юнита выполнена" unit_start "$HEAD_A"
 refute "case11: строка из записи не исполнена" test -e "$PROJ/pwned"
@@ -233,7 +235,7 @@ check "case11: битая строка названа" said "строка не �
 # --- case 12: record отказывает на значении не из тега и убирает старую запись -
 new_project
 check "case12: первая запись сделана" deploy_record dev "$PREFIX" "$HEAD_A"
-printf 'VOICE_ASSISTANT_TAG=dev-31dca63\nQUEST_TAG=dev-315f79e\n' > "$PROJ/.image-versions.bad"
+printf 'DEMO_VOICE_TAG=dev-31dca63\nDEMO_QUEST_TAG=dev-315f79e\n' > "$PROJ/.image-versions.bad"
 refute "case12: record с пробелом и ; в значении ⇒ exit 1" deploy_record bad "$PREFIX; touch $PROJ/pwned" "$HEAD_A"
 refute "case12: старая запись удалена" test -e "$PROJ/.deployed.env"
 refute "case12: временных файлов не осталось" compgen -G "$PROJ/.deployed.env.*"
@@ -256,7 +258,7 @@ export FAKE_PRESENT="$DEPLOYED"
     cd "$PROJ" || exit 99
     # shellcheck disable=SC2016
     env "${CLEAN_ENV[@]}" PATH="$WORK/bin:$PATH" FAKE_HEAD="$HEAD_A" \
-        bash "$SCRIPT" exec bash -c 'echo "$VOICE_ASSISTANT_TAG $QUEST_TAG"; exit 7'
+        bash "$SCRIPT" exec bash -c 'echo "$DEMO_VOICE_TAG $DEMO_QUEST_TAG"; exit 7'
 ) > "$PROJ/out.txt" 2> "$PROJ/err.txt"
 check "case14: код возврата команды — 7" test "$?" -eq 7
 check "case14: команда видит теги" grep -qxF 'dev-31dca63 dev-315f79e' "$PROJ/out.txt"
@@ -270,7 +272,7 @@ export FAKE_PRESENT="$DEPLOYED"
 ) > "$PROJ/out.txt" 2> "$PROJ/err.txt"
 check "case15: show ⇒ exit 0" test "$?" -eq 0
 check "case15: выбор напечатан" grep -qF '.image-versions.dev из чекаута — все образы на плате' "$PROJ/out.txt"
-check "case15: переменные напечатаны" grep -qxF 'VOICE_ASSISTANT_TAG=dev-31dca63' "$PROJ/out.txt"
+check "case15: переменные напечатаны" grep -qxF 'DEMO_VOICE_TAG=dev-31dca63' "$PROJ/out.txt"
 refute "case15: compose up не вызывался" grep -q '^docker compose up' "$FAKE_LOG"
 
 # --- case 16: без команды и с неизвестной подкомандой — код 2 -------------------

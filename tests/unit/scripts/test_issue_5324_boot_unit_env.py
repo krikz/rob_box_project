@@ -128,8 +128,8 @@ env_file_value() { sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1; }
 images() {
     local tag="${IMAGE_TAG:-$(env_file_value IMAGE_TAG)}"
     local prefix="${SERVICE_IMAGE_PREFIX:-$(env_file_value REGISTRY)/krikz/rob_box}"
-    echo "$prefix:voice-assistant-humble-${VOICE_ASSISTANT_TAG:-$tag}"
-    echo "$prefix:quest-humble-${QUEST_TAG:-$tag}"
+    echo "$prefix:voice-assistant-humble-${DEMO_VOICE_TAG:-$tag}"
+    echo "$prefix:quest-humble-${DEMO_QUEST_TAG:-$tag}"
 }
 case "$1 $2" in
     "compose config") images; exit 0 ;;
@@ -146,7 +146,7 @@ def _board(tmp_path: Path, with_script: bool) -> tuple[Path, Path, Path]:
     role_dir.mkdir(parents=True)
     (role_dir / ".env").write_text(f"ROS_DISTRO=humble\nIMAGE_TAG=dev\nREGISTRY={REGISTRY}\n", encoding="utf-8")
     (role_dir / ".image-versions.dev").write_text(
-        "# Sound Pi image versions\n\nVOICE_ASSISTANT_TAG=dev-31dca63\nQUEST_TAG=dev-315f79e\n", encoding="utf-8"
+        "# Sound Pi image versions\n\nDEMO_VOICE_TAG=dev-31dca63\nDEMO_QUEST_TAG=dev-315f79e\n", encoding="utf-8"
     )
     if with_script:
         target = tmp_path / "rob_box_project" / "scripts" / "deploy"
