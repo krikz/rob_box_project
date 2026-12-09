@@ -476,6 +476,7 @@ jobs:
             tests/unit/scripts/test_hil_world_check.py \
             tests/unit/scripts/test_issue_5170_hil_off_ready.py \
             tests/unit/scripts/test_issue_5151_scan_drop_lag.py \
+            tests/unit/scripts/test_issue_5324_boot_unit_env.py \
             tests/unit/scripts/test_lite_kit_dns_patch.py \
             tests/unit/scripts/test_log_watch.py \
             tests/unit/scripts/test_log_watch_cases.py \
@@ -990,6 +991,14 @@ jobs:
       - name: Deploy image cleanup keeps in-use tags (issue #5089)
         run: |
           bash scripts/deploy/tests/test_docker_prune_safe.sh
+
+      # Issue #5324: юнит автозапуска после перезагрузки поднимает стек с окружением
+      # деплоя (запись .deployed.env или .image-versions чекаута), а не с голым тегом
+      # канала из .env — таких образов на плате нет. Фейковые docker и git в PATH.
+      - name: Boot unit starts the stack with the deploy environment (issue #5324)
+        run: |
+          bash scripts/deploy/tests/test_deployed_env.sh
+          shellcheck scripts/deploy/deployed_env.sh scripts/deploy/tests/test_deployed_env.sh
 
       # Эпик #4371: HIL. hil.sh не трогает боевые пути (./maps, /data), порядок
       # «замок → стоп моторов → sim time → сим», off гасит сим до возврата

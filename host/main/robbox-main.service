@@ -21,7 +21,12 @@ Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/home/ros2/rob_box_project/docker/main
 # --pull never: образы приходят деплоем, без сети на загрузке не рефетчим.
-ExecStart=/usr/bin/docker compose up -d --pull never
+# Окружение compose — то, с которым стек поднял деплой (#5324): его выбирает
+# scripts/deploy/deployed_env.sh. С одним .env юнит собирал имена образов с голым
+# тегом канала, а таких образов на плате нет. Скрипта в чекауте нет (ветка старше
+# #5324) — запуск как раньше. В строке нет знаков доллара и процента: их подставил
+# бы сам systemd.
+ExecStart=/bin/bash -c 'if [ -f ../../scripts/deploy/deployed_env.sh ]; then exec /bin/bash ../../scripts/deploy/deployed_env.sh exec /usr/bin/docker compose up -d --pull never; fi; exec /usr/bin/docker compose up -d --pull never'
 ExecStop=/usr/bin/docker compose down
 User=ros2
 # Restart= у oneshot — systemd >= 244 (на Main Pi 257).
