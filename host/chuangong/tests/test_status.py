@@ -191,6 +191,10 @@ def test_status_pubkey_defaults_to_the_key_in_the_repo(tmp_path):
 # --- версия агента на плате против кода пульта
 
 
+# Что пульт советует, когда агент на плате отстал от репозитория (#4375).
+AGENT_REMEDY = "его обновит деплой develop (scripts/deploy/sync_host_files.sh)"
+
+
 def test_outdated_agent_on_a_node_is_named():
     """09.12: на платах агент 0.1.0 от 11.11 — без activate/rollback/cancel, а status был зелёным."""
     found = _all_nodes()
@@ -200,7 +204,7 @@ def test_outdated_agent_on_a_node_is_named():
     assert verdict(found, None) == (True, [])  # без ожидаемой версии — как раньше
     ok, problems = verdict(found, None, expected_agent="0.2.3")
     assert not ok
-    assert problems == ["sound: агент 0.1.0, в репо 0.2.3 — переустановить (host/chuangong/install.sh)"]
+    assert problems == [f"sound: агент 0.1.0, в репо 0.2.3 — {AGENT_REMEDY}"]
     text = render("RBXU100001", found, ok, problems, [])
     assert text.splitlines()[2].endswith("| reason | agent_version |")
     assert "| sound | available | 2026.11.09-1 |" in text and text.count("| 0.1.0 |") == 1
@@ -211,7 +215,7 @@ def test_cli_fails_while_nodes_run_an_older_agent(status_cli, monkeypatch, capsy
     assert status_cli() == 1
     out = capsys.readouterr().out
     for node in ("main", "vision", "sound"):
-        assert f"- {node}: агент 0.1.0, в репо {AGENT_VERSION} — переустановить (host/chuangong/install.sh)" in out
+        assert f"- {node}: агент 0.1.0, в репо {AGENT_VERSION} — {AGENT_REMEDY}" in out
 
 
 # --- образы релиза под указателем канала лежат в реестре (#4375) -----------------------------------------------

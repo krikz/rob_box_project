@@ -109,8 +109,9 @@ def verdict(
     `missing_images` / `images_error` — итог `release_images`: образы релиза, которых нет в реестре, и причина,
     по которой проверку не удалось довести до конца.
 
-    `expected_agent` — версия агента в коде пульта. Агент на плату ставит только install.sh (деплой его не
-    обновляет): 09.12 на платах стоял 0.1.0 от 11.11 без единой команды фазы C, а пульт об этом молчал (#4375).
+    `expected_agent` — версия агента в коде пульта. 09.12 на платах стоял 0.1.0 от 11.11 без единой команды
+    фазы C, а пульт об этом молчал (#4375). Теперь агента на плате приводит к чекауту деплой develop и main
+    (`scripts/deploy/sync_host_files.sh`); версия сверяется здесь, чтобы отставание было видно между деплоями.
     """
     problems = [f"{n}: нет отчёта агента" for n in nodes if n not in found]
     if pointer_error:
@@ -128,7 +129,7 @@ def verdict(
         if expected_agent and rec.get("agent_version") != expected_agent:
             problems.append(
                 f"{node}: агент {rec.get('agent_version')}, в репо {expected_agent} — "
-                "переустановить (host/chuangong/install.sh)"
+                "его обновит деплой develop (scripts/deploy/sync_host_files.sh)"
             )
         if release and release not in (rec.get("available"), rec.get("staged")):
             problems.append(f"{node}: релиз {release} не виден (available={rec.get('available')})")
