@@ -37,9 +37,13 @@ for v in data[expr.strip(".[]")]:
 
 
 class FakeRegistry:
-    def __init__(self, repos):
+    def __init__(self, repos, raw=None, broken=()):
         # repos: {repo: {tag: (digest, created)}}
+        # raw: {путь после /v2/: bytes} — ответ как есть (манифест и блоб релиза, #4375)
+        # broken: пути после /v2/, на которые реестр отвечает 500
         self.repos = repos
+        self.raw = raw or {}
+        self.broken = set(broken)
         self.deleted = []
         outer = self
 
@@ -62,6 +66,10 @@ class FakeRegistry:
                     return self._send(200, b"{}")
                 if self.path == "/v2/_catalog":
                     return self._send(200, json.dumps({"repositories": list(outer.repos)}).encode())
+                if self.path[len("/v2/") :] in outer.broken:
+                    return self._send(500)
+                if self.path[len("/v2/") :] in outer.raw:
+                    return self._send(200, outer.raw[self.path[len("/v2/") :]])
                 repo = "/".join(parts[2:-2])
                 kind, ref = parts[-2], parts[-1]
                 tags = outer.repos.get(repo, {})
@@ -104,7 +112,8 @@ def _run(reg, tmp_path, *args):
         jq_py.write_text(JQ_SHIM, encoding="utf-8", newline="\n")
         jq.write_text(
             f"#!/bin/sh\nexec '{py}' '{jq_py.as_posix()}' \"$@\"\n",
-            encoding="utf-8", newline="\n",
+            encoding="utf-8",
+            newline="\n",
         )
         jq.chmod(jq.stat().st_mode | stat.S_IEXEC)
     if os.name == "nt" or shutil.which("python3") is None:  # на Windows python3 — заглушка Store
@@ -118,7 +127,12 @@ def _run(reg, tmp_path, *args):
     env["PYTHONIOENCODING"] = "utf-8"
     r = subprocess.run(
         [BASH, SCRIPT.as_posix(), *args],
-        env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
     )
     # защита от вакуумного PASS: скрипт обязан увидеть репозитории
     assert "No repositories found" not in r.stdout, r.stdout + r.stderr
@@ -184,5 +198,112 @@ def test_dry_run_deletes_nothing(tmp_path):
         r = _run(reg, tmp_path, "--keep", "1", "--dry-run")
         assert r.returncode == 0, r.stdout + r.stderr
         assert reg.deleted == []
+    finally:
+        reg.close()
+
+
+# --- #4375: образ релиза под указателем канала чистка не удаляет ---------------------------------------------
+#
+# release.yaml называет образы по digest. Указатель канала двигает только полная сборка, а sha-теги сервиса
+# плодит и сборка одного сервиса: после N таких сборок образ из релиза стал бы N+1-м по счёту.
+
+RELEASE_REPO = "krikz/rob_box/release"
+MT_RELEASE = "application/vnd.robbox.release.manifest.v1+yaml"
+NAV2_IN_RELEASE = "sha256:" + "a1" * 32
+
+
+def _channel_release(channel, release, digests):
+    """Ответы реестра для указателя канала: манифест артефакта и release.yaml в блобе."""
+    lines = [f"release: {release}", f"channel: {channel}", "roles:", "  main:", "    images:"]
+    lines += [f"      svc{n}: 10.1.1.249:5000/krikz/rob_box@{d}" for n, d in enumerate(digests)]
+    manifest = {"layers": [{"mediaType": MT_RELEASE, "digest": "sha256:" + "f0" * 32}]}
+    return {
+        f"{RELEASE_REPO}/manifests/{channel}": json.dumps(manifest).encode(),
+        f"{RELEASE_REPO}/blobs/sha256:" + "f0" * 32: ("\n".join(lines) + "\n").encode(),
+    }
+
+
+def _nav2_after_three_single_service_builds():
+    """Релиз канала собран на aaaaaaa; потом nav2 трижды пересобирали отдельно."""
+    return {
+        "krikz/rob_box": {
+            "nav2-humble-dev-aaaaaaa": (NAV2_IN_RELEASE, "2026-12-01T00:00:00Z"),
+            "nav2-humble-dev-bbbbbbb": ("sha256:" + "b2" * 32, "2026-12-02T00:00:00Z"),
+            "nav2-humble-dev-ccccccc": ("sha256:" + "c3" * 32, "2026-12-03T00:00:00Z"),
+            "nav2-humble-dev-ddddddd": ("sha256:" + "d4" * 32, "2026-12-04T00:00:00Z"),
+        }
+    }
+
+
+def test_image_of_the_channel_release_survives_newer_single_service_builds(tmp_path):
+    reg = FakeRegistry(
+        _nav2_after_three_single_service_builds(),
+        raw=_channel_release("dev", "dev-aaaaaaa-1429", [NAV2_IN_RELEASE]),
+    )
+    try:
+        r = _run(reg, tmp_path, "--keep", "2")
+        out = r.stdout + r.stderr
+        assert r.returncode == 0, out
+        tags = reg.repos["krikz/rob_box"]
+        assert "nav2-humble-dev-aaaaaaa" in tags, "образ релиза канала удалён: релиз больше не скачать\n" + out
+        assert "образ релиза канала dev → dev-aaaaaaa-1429" in out, out
+        assert "nav2-humble-dev-bbbbbbb" not in tags, "обычная чистка должна работать: третий по свежести тег лишний"
+        assert sorted(tags) == ["nav2-humble-dev-aaaaaaa", "nav2-humble-dev-ccccccc", "nav2-humble-dev-ddddddd"]
+    finally:
+        reg.close()
+
+
+def test_without_a_channel_pointer_the_cleanup_works_as_before(tmp_path):
+    """Реестр без релизов (404 на указатель): защищать нечего, лишние теги удаляются."""
+    reg = FakeRegistry(_nav2_after_three_single_service_builds())
+    try:
+        r = _run(reg, tmp_path, "--keep", "2")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert sorted(reg.repos["krikz/rob_box"]) == ["nav2-humble-dev-ccccccc", "nav2-humble-dev-ddddddd"]
+    finally:
+        reg.close()
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [f"{RELEASE_REPO}/manifests/dev", f"{RELEASE_REPO}/blobs/sha256:" + "f0" * 32],
+    ids=["указатель", "release.yaml"],
+)
+def test_unreadable_channel_release_means_nothing_is_deleted(tmp_path, broken):
+    """Что защищать — неизвестно: реестр ответил ошибкой на указатель или на release.yaml."""
+    reg = FakeRegistry(
+        _nav2_after_three_single_service_builds(),
+        raw=_channel_release("dev", "dev-aaaaaaa-1429", [NAV2_IN_RELEASE]),
+        broken=[broken],
+    )
+    try:
+        r = _run(reg, tmp_path, "--keep", "2")
+        out = r.stdout + r.stderr
+        assert r.returncode == 0, out
+        assert len(reg.repos["krikz/rob_box"]) == 4, out
+        assert reg.deleted == []
+        assert "релиз под указателем канала не прочитан" in out
+    finally:
+        reg.close()
+
+
+def test_every_channel_protects_its_own_release(tmp_path):
+    """dev ушёл вперёд, stable стоит на старом релизе: образ stable не удаляется, хотя он самый старый."""
+    raw = _channel_release("dev", "dev-ddddddd-1500", ["sha256:" + "d4" * 32])
+    stable = _channel_release("stable", "2026.12.01-1", [NAV2_IN_RELEASE])
+    # у каналов разные блобы release.yaml
+    stable_blob = "sha256:" + "e5" * 32
+    stable[f"{RELEASE_REPO}/manifests/stable"] = json.dumps(
+        {"layers": [{"mediaType": MT_RELEASE, "digest": stable_blob}]}
+    ).encode()
+    stable[f"{RELEASE_REPO}/blobs/{stable_blob}"] = stable.pop(f"{RELEASE_REPO}/blobs/sha256:" + "f0" * 32)
+    raw.update(stable)
+    reg = FakeRegistry(_nav2_after_three_single_service_builds(), raw=raw)
+    try:
+        r = _run(reg, tmp_path, "--keep", "1")
+        out = r.stdout + r.stderr
+        assert r.returncode == 0, out
+        assert sorted(reg.repos["krikz/rob_box"]) == ["nav2-humble-dev-aaaaaaa", "nav2-humble-dev-ddddddd"], out
+        assert "образ релиза канала stable → 2026.12.01-1" in out
     finally:
         reg.close()

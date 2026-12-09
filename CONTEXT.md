@@ -898,7 +898,8 @@ Docker Hub), прокси apt (порт 3142) и раннер GitHub Actions `[s
 `host/chuangong/chuangong/release_format.py`, ADR-0168). _Avoid_: «ветка + теги» — это деплой, а не релиз.
 
 **Канал** — линия релизов (`dev`, потом `test`, `stable`). **Указатель канала** — тег `krikz/rob_box/release:<канал>`
-в реестре на текущий релиз канала; сдвинуть его — промоушен.
+в реестре на текущий релиз канала; сдвинуть его — промоушен. Образы релиза под указателем чистка реестра не удаляет
+(`cleanup_registry.sh`), а пульт проверяет, что они на месте (`F: Update Robot` status) — #4375.
 
 **Ключ подписи релиза** — пара minisign Ed25519. Открытая половина — в репо, `host/chuangong/keys/release.pub`
 (на Pi — `/etc/chuangong/release.pub`); закрытая — только секрет CI `CHUANGONG_SIGNING_KEY`, в репо её нет.
