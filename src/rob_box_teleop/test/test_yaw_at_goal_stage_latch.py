@@ -138,7 +138,8 @@ def test_new_goal_clears_the_finish_latch():
     stage.step(pose, _GOAL, _XY, _YAW, _MAX_V, _MAX_W)
     assert stage.finishing
     other = (1.0, 0.0, 0.0)
-    far = (1.0 + 0.20, 0.0, 1.5)
+    # Курс 2.5 рад: до точки носом 0.64 рад, до курса цели 2.5 — вход с точки, не с курса (#5297).
+    far = (1.0 + 0.20, 0.0, 2.5)
     step = stage.step(far, other, _XY, _YAW, _MAX_V, _MAX_W)
     assert not stage.finishing
     assert step is not None and step.reason == "доворот на точку"
