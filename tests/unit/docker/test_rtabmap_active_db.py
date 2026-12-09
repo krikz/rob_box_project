@@ -324,6 +324,7 @@ def run_start(tmp_path: Path, env_extra: dict[str, str] | None = None, args: lis
             "REAL_PYTHON": sys.executable,
             "ACTIVE_DB": ACTIVE_DB.as_posix(),
             "RTABMAP_ACTIVE_DB_STATE": (tmp_path / ".active_db").as_posix(),
+            "RTABMAP_MAPPING_STARTED_MARK": (tmp_path / "mapping_started").as_posix(),  # #5341: свой «контейнер» на тест
             "ROS_DISTRO": "humble",
         }
     )

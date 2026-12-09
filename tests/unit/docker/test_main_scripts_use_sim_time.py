@@ -19,9 +19,12 @@ rtabmap, Nav2. Отличаются две переменные окружени
 
 from __future__ import annotations
 
+import atexit
 import os
 import shutil
 import subprocess
+import tempfile
+import uuid
 from pathlib import Path
 
 import pytest
@@ -32,6 +35,10 @@ COMMON = REPO_ROOT / "docker" / "common"
 
 BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(BASH is None, reason="нет bash в PATH")
+
+#: Метки первого старта rtabmap в mapping (#5341): у каждого запуска стенда своя, как у нового контейнера.
+MAPPING_MARKS = Path(tempfile.mkdtemp(prefix="rtabmap_marks_"))
+atexit.register(shutil.rmtree, MAPPING_MARKS, ignore_errors=True)
 
 PRELUDE = r"""
 source() {
@@ -114,6 +121,7 @@ def run_script(rel: str, env_extra: dict[str, str] | None = None, args: list[str
             "SCRIPT": (MAIN_SCRIPTS / rel).as_posix(),
             "REPO_COMMON": COMMON.as_posix(),
             "ROS_DISTRO": "humble",
+            "RTABMAP_MAPPING_STARTED_MARK": (MAPPING_MARKS / uuid.uuid4().hex).as_posix(),
         }
     )
     env.update(env_extra or {})
@@ -573,6 +581,47 @@ def test_rtabmap_mapping_in_sim_starts_fresh_incremental_map():
             "localization:=false args:=--delete_db_on_start use_sim_time:=true" + RTABMAP_STOP,
         ]
     )
+
+
+def test_rtabmap_restarted_mapping_container_keeps_the_map(tmp_path):
+    # #5341: перезапуск того же контейнера (сторож процессов, docker start) приходит с тем же окружением.
+    # Базу стирает только первый старт; второй продолжает съёмку в ту же базу.
+    mark = tmp_path / "started"
+    env = {"USE_SIM_TIME": "true", "RTABMAP_START_MODE": "mapping", "RTABMAP_MAPPING_STARTED_MARK": mark.as_posix()}
+
+    first = run_script("rtabmap/start_rtabmap.sh", env, RTABMAP_ARGS)
+    assert first.returncode == 0, first.stdout
+    assert "localization:=false args:=--delete_db_on_start use_sim_time:=true" in first.stdout
+    assert mark.exists()
+
+    second = run_script("rtabmap/start_rtabmap.sh", env, RTABMAP_ARGS)
+    assert second.returncode == 0, second.stdout
+    launch = [line for line in commands(second.stdout) if line.startswith("RUN: ros2 launch")]
+    assert launch == [
+        "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
+        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=false use_sim_time:=true" + RTABMAP_STOP
+    ]
+    assert "база съёмки не стирается" in second.stdout
+
+
+def test_rtabmap_localization_start_ignores_and_never_sets_the_mapping_mark(tmp_path):
+    mark = tmp_path / "started"
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_MAPPING_STARTED_MARK": mark.as_posix()}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert commands(r.stdout) == RTABMAP_EXPECTED
+    assert not mark.exists()
+    mark.write_text("", encoding="utf-8")  # метка от прошлой жизни контейнера команду робота не меняет
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_MAPPING_STARTED_MARK": mark.as_posix()}, RTABMAP_ARGS)
+    assert commands(r.stdout) == RTABMAP_EXPECTED
+
+
+def test_rtabmap_mapping_refused_on_robot_leaves_no_mark(tmp_path):
+    mark = tmp_path / "started"
+    r = run_script(
+        "rtabmap/start_rtabmap.sh", {"RTABMAP_START_MODE": "mapping", "RTABMAP_MAPPING_STARTED_MARK": mark.as_posix()}, RTABMAP_ARGS
+    )
+    assert r.returncode != 0
+    assert not mark.exists()
 
 
 @pytest.mark.parametrize(
