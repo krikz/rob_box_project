@@ -136,6 +136,9 @@ systemd-таймеру раз в 5 минут.
    sudoers в фазе B не нужен. **На трёх Pi агент стоит** (**измерено** 09.12.2026): стоял 0.1.0, обновлён до 0.2.3 —
    код файл в файл равен `origin/develop` `d34f50685`, режим `observe`, таймер включён, `check_install.sh
    --expect-enabled` без замечаний. Режим `stage` на платах не включали.
+   Дальше агент на плате следует чекауту сам: шаг деплоя `develop` и `main` «Host files follow the checkout»
+   (`scripts/deploy/sync_host_files.sh`, #4375) сравнивает код и юниты с `host/chuangong` и зовёт `install.sh`,
+   если они отличаются.
 4. Потребитель `metrics.prom` (node_exporter textfile или Alloy, ADR-0001) — сейчас у файла потребителя нет.
 5. По желанию — узкое хранилище zenoh на `robots/*/ops/chuangong/**` в роутере Main Pi (правка конфига роли):
    `status` ответит сразу, а не после тика.
