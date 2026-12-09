@@ -72,6 +72,111 @@ def test_interval_uses_latest_posted(queue):
     assert lib.pick_next(lib.load_queue(queue), T0) is None
 
 
+# Разбор 27.11 (#5251): причина пропуска склеивалась из двух — «нет approved-поста с наступившим not_before»
+# и «нужно ≥ 48 ч» шли вместе, какое бы из ограничений ни сработало. Теперь причина и выбор — из одного разбора.
+
+
+def _skip(queue, now, tmp_path):
+    """(решение, строки вывода, код возврата) боевого запуска публикатора в момент now; сеть запрещена."""
+    out = []
+    rc = channel_post.run(queue, tmp_path, now, lambda *a: pytest.fail("сеть при пропуске"), False, out=out.append)
+    return lib.next_post(lib.load_queue(queue), now), out, rc
+
+
+def test_skip_reason_no_approved_post(queue, tmp_path):
+    """Одобренных нет вовсе — так и сказано; про 48 ч и not_before ни слова."""
+    make_post(queue, 1, status="posted", message_id="7", posted_at=(T0 - timedelta(days=22)).isoformat())
+    make_post(queue, 2, status="draft")
+    choice, out, rc = _skip(queue, T0, tmp_path)
+    assert (choice.post, choice.reason, choice.waiting) == (None, lib.SKIP_NO_APPROVED, None)
+    assert rc == 0 and len(out) == 1
+    assert "нет одобренных постов" in out[0]
+    assert "48" not in out[0] and "рано" not in out[0]
+    assert "19.10 в 11:00 по GMT+1" in out[0]  # прошлая публикация — временем Шифу, а не UTC
+
+
+def test_skip_reason_no_approved_on_empty_queue(queue, tmp_path):
+    choice, out, rc = _skip(queue, T0, tmp_path)
+    assert choice.reason == lib.SKIP_NO_APPROVED and choice.last is None
+    assert rc == 0 and out == ["Публиковать нечего: в очереди нет одобренных постов (status: approved)."]
+
+
+def test_skip_reason_not_before_has_not_come(queue, tmp_path):
+    """Одобренный пост есть, пауза выдержана, но срок не наступил — назван пост и его срок."""
+    make_post(queue, 1, status="posted", message_id="7", posted_at=(T0 - timedelta(days=5)).isoformat())
+    make_post(queue, 2, not_before="2026-11-14T10:00:00Z")
+    make_post(queue, 3, not_before="2026-11-12T10:00:00Z")  # выйдет первым: срок раньше, хотя номер больше
+    choice, out, rc = _skip(queue, T0, tmp_path)
+    assert (choice.reason, choice.waiting.name, choice.gap_until) == (lib.SKIP_NOT_DUE, "003-p.md", None)
+    assert rc == 0 and len(out) == 1
+    assert "003-p.md" in out[0] and "12.11 в 11:00 по GMT+1" in out[0]
+    assert "48" not in out[0] and "нечего" not in out[0]
+
+
+def test_skip_reason_48h_gap_not_kept(queue, tmp_path):
+    """Одобренный пост готов, но с прошлой публикации прошло 26 ч — причина только в паузе."""
+    make_post(queue, 1, status="posted", message_id="7", posted_at=(T0 - timedelta(hours=26)).isoformat())
+    make_post(queue, 2)
+    choice, out, rc = _skip(queue, T0, tmp_path)
+    assert (choice.reason, choice.waiting.name) == (lib.SKIP_GAP, "002-p.md")
+    assert choice.gap_until == T0 + timedelta(hours=22)
+    assert rc == 0 and len(out) == 1
+    assert "002-p.md готов" in out[0] and "26 ч из 48" in out[0]
+    assert "11.11 в 09:00 по GMT+1" in out[0]  # когда пауза истечёт
+    assert "нечего" not in out[0] and "срок" not in out[0]
+
+
+def test_skip_reason_both_limits_at_once(queue, tmp_path):
+    """И срок не наступил, и пауза не выдержана — названы оба ограничения и самый ранний выход."""
+    make_post(queue, 1, status="posted", message_id="7", posted_at=(T0 - timedelta(hours=26)).isoformat())
+    make_post(queue, 2, not_before="2026-11-12T10:00:00Z")
+    choice, out, rc = _skip(queue, T0, tmp_path)
+    assert (choice.reason, choice.waiting.name) == (lib.SKIP_NOT_DUE_AND_GAP, "002-p.md")
+    assert rc == 0 and len(out) == 1
+    assert "срок одобренного поста 002-p.md (12.11 в 11:00 по GMT+1) ещё не наступил" in out[0]
+    assert "26 ч из 48" in out[0]
+    assert out[0].endswith("выйдет не раньше 12.11 в 11:00 по GMT+1.")  # позже из двух: срок, а не конец паузы
+
+
+def test_four_skip_reasons_give_four_different_messages(queue, tmp_path):
+    """Одна склейка на все случаи и была поломкой: у каждой причины свой текст."""
+    posted = dict(status="posted", message_id="7")
+    cases = {
+        lib.SKIP_NO_APPROVED: [dict(num=1, posted_at=(T0 - timedelta(days=5)).isoformat(), **posted)],
+        lib.SKIP_NOT_DUE: [
+            dict(num=1, posted_at=(T0 - timedelta(days=5)).isoformat(), **posted),
+            dict(num=2, not_before="2026-11-12T10:00:00Z"),
+        ],
+        lib.SKIP_GAP: [dict(num=1, posted_at=(T0 - timedelta(hours=26)).isoformat(), **posted), dict(num=2)],
+        lib.SKIP_NOT_DUE_AND_GAP: [
+            dict(num=1, posted_at=(T0 - timedelta(hours=26)).isoformat(), **posted),
+            dict(num=2, not_before="2026-11-12T10:00:00Z"),
+        ],
+    }
+    texts = {}
+    for reason, posts in cases.items():
+        for path in queue.glob("*.md"):
+            path.unlink()
+        for post in posts:
+            make_post(queue, **post)
+        choice, out, rc = _skip(queue, T0, tmp_path)
+        assert (choice.reason, rc) == (reason, 0)
+        texts[reason] = out[0]
+    assert len(set(texts.values())) == 4
+
+
+def test_pick_and_reason_come_from_the_same_decision(queue):
+    """pick_next — это пост из next_post: выбор и причина не могут разойтись."""
+    make_post(queue, 1, status="posted", message_id="7", posted_at=(T0 - timedelta(hours=49)).isoformat())
+    make_post(queue, 2)
+    posts = lib.load_queue(queue)
+    choice = lib.next_post(posts, T0)
+    assert choice.post.name == "002-p.md" and choice.reason == "" and choice.gap_until is None
+    assert lib.pick_next(posts, T0) is choice.post
+    with pytest.raises(ValueError):
+        lib.skip_text(choice, T0)  # пост выбран — причины пропуска нет, выдумывать её нельзя
+
+
 def test_bad_status_is_an_error(queue):
     make_post(queue, 1, status="maybe")
     with pytest.raises(ValueError):
