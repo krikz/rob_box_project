@@ -689,22 +689,6 @@ def poll_once(
     return handled
 
 
-def active_draft(state: dict, reply_to: Optional[int] = None) -> str:
-    """Черновик, к которому относится сообщение Шифу. Решает код, не модель (ADR-0148).
-
-    Правило одно — ``studio_intent.target``: reply на черновик (его сообщение, ролик или
-    присланный пост), единственный, только что показанный, единственный свежий. Неясно
-    какой или черновиков нет — пустая строка, сообщение уходит в обычный ответ модели.
-
-    Разбор 09.11: здесь было своё правило («черновик с самым большим message_id»), и на
-    «публикуем» после поста про навигацию кнопка ушла к черновику про диалог.
-    """
-    import studio_intent
-
-    post_id, _candidates = studio_intent.target(state, "", reply_to)
-    return post_id
-
-
 def _parse_callback(callback: dict) -> tuple:
     """(kind, item_id, action, от Шифу ли) или (None, …), если кнопка не наша."""
     match = CALLBACK_RE.match(callback.get("data") or "")
@@ -879,11 +863,16 @@ def capture_message(state: dict, message: dict) -> str:
     return text
 
 
-def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print) -> bool:
+def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print, reply_to: Optional[int] = None) -> bool:
     """Ответить Шифу на его вопрос: агент думает, сообщение редактируется ответом.
 
     Так видно, что студия работает: сначала «Думаю…», потом в этом же сообщении ответ.
+
+    ``reply_to`` — сообщение, на которое Шифу ответил. Вместе с его словами оно выбирает черновик, о котором
+    речь, тем же правилом, что у просьб о действии (``studio_intent.target``, ADR-0148).
     """
+    import studio_intent
+
     state = st.load_state(state_path)
     placeholder = bot.send_message(SHIFU_CHAT_ID, "Думаю над твоим вопросом…")
     message_id = (placeholder.get("result") or {}).get("message_id") if placeholder.get("ok") else None
@@ -891,37 +880,45 @@ def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print) -> bo
     # Если есть пост на обсуждении — говорим о нём: он и есть «текущий
     # черновик». Раньше бот показывал текст отдельной идеи, а в канал уходил
     # другой объект — Шифу думал, что текст «подменили» (07.11).
-    post = active_draft(state)
+    #
+    # Разбор 27.11 (#5251): reply_to и слова Шифу до выбора черновика не доходили, а при нескольких
+    # черновиках кнопка не строилась вовсе — модель обещала «нажми post», а нажимать было нечего.
+    post, candidates = studio_intent.target(state, text, reply_to)
     if post:
-      record = (state.get("posts") or {}).get(post) or {}
-      if record.get("body_html"):
-          idea = dict(
-              idea,
-              id=post,
-              title=record.get("title") or idea.get("title"),
-              body_html=record.get("body_html"),
-              facts=record.get("fact_keys") or idea.get("facts") or [],
-          )
+        record = (state.get("posts") or {}).get(post) or {}
+        if record.get("body_html"):
+            idea = dict(
+                idea,
+                id=post,
+                title=record.get("title") or idea.get("title"),
+                body_html=record.get("body_html"),
+                facts=record.get("fact_keys") or idea.get("facts") or [],
+            )
     answer, offer = split_reply(run_reply_agent(text, idea))
     if not answer:
         answer = "Не смог ответить сейчас — модель не дала ответа, который прошёл бы проверку."
-    draft = post or active_draft(state)
     buttons = None
-    if draft and offer:
+    if post and offer:
         # Модель предлагает действие полем offer, кнопку строит код (#4513).
         # Просьбу Шифу запоминаем: без неё кнопка собрала бы ролик по
         # умолчанию, а он просил «вертикальным, до сверху, после снизу»
         # (Шифу, 07.11: «чот оно меня пока не понимает»).
-        buttons = keyboard([[{"text": OFFER_LABELS[offer], "callback_data": f"studio:post:{draft}:{offer}"}]])
-        answer += f"\n\nКнопка ниже сделает это с черновиком {draft}."
-    elif draft:
+        buttons = keyboard([[{"text": OFFER_LABELS[offer], "callback_data": f"studio:post:{post}:{offer}"}]])
+        answer += f"\n\nКнопка ниже сделает это с черновиком {post}."
+    elif post:
         # Подсказку строит код, а не модель: как править черновик — знает студия, а не LLM.
         answer += (
-            f"\n\nПросьбу к черновику {draft} («короче», «анимацию», «ролик до/после», «убери …») пиши прямо сюда — "
+            f"\n\nПросьбу к черновику {post} («короче», «анимацию», «ролик до/после», «убери …») пиши прямо сюда — "
             "студия сделает её на месте."
         )
-    elif offer and any(r.get("status") == "proposed" for r in (state.get("posts") or {}).values()):
-        answer += "\n\nЧерновиков на обсуждении несколько — ответь на нужный, и студия сделает это с ним."
+    elif offer and candidates:
+        # Неясно, о каком из черновиков речь: не пустота вместо обещанной кнопки, а выбор кнопками —
+        # как у просьб о действии (studio_messages._ask). Нажатие сделает offer с выбранным черновиком.
+        buttons = studio_intent.pick_keyboard(state, candidates, offer)
+        answer += (
+            f"\n\nЧерновиков на обсуждении несколько — выбери кнопкой ниже, с каким это сделать "
+            f"(«{OFFER_LABELS[offer]}»)."
+        )
     elif offer:
         answer += "\n\nЧерновика на обсуждении нет — делать это не над чем."
     if message_id:
@@ -935,7 +932,7 @@ def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print) -> bo
         for note in current.get("messages", []):
             if note.get("text") == text and note.get("role", "shifu") == "shifu" and not note.get("answered"):
                 note["answered"] = True
-        if offer and draft:
+        if offer and (post or candidates):
             # Просьбу, ради которой предложена кнопка, надо помнить: без неё
             # нажатие собрало бы ролик по умолчанию, а Шифу просил «вертикальным,
             # до сверху, после снизу» (07.11: «чот оно меня пока не понимает»).
@@ -1323,6 +1320,11 @@ def register_post(state_path: Path, post: dict) -> None:
         record = state.setdefault("posts", {}).setdefault(post_id, {})
         record.setdefault("id", post_id)
         record.setdefault("status", "proposed")
+        # Метка появления черновика — по ней считается TTL (studio_state.expire_stale_drafts). Пишется здесь,
+        # а не через POST_FIELDS: в post.json её нет, а боевой путь draft_job → register_post без неё оставлял
+        # черновики вечными (разбор 27.11, #5251: четыре proposed-черновика без метки, старшему 306 ч).
+        # setdefault: регистрация идёт дважды на пост (до и после отправки) — метка остаётся первой.
+        record.setdefault("created_at", st.now_iso())
         record.setdefault("title", post.get("title", ""))
         if post.get("body_html") or post.get("body"):
             record["body_html"] = post.get("body_html") or post.get("body")

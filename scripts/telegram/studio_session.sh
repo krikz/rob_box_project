@@ -18,10 +18,10 @@ if [ ! -f "$SECRETS" ]; then
 fi
 
 set +e
-# shellcheck disable=SC1090
 # set -a: переменные из файла секретов должны попасть в ОКРУЖЕНИЕ дочерних процессов.
 # Без него python3 внутри скрипта не видит TG_STUDIO_BOT_TOKEN — ровно так и падал опрос.
 set -a
+# shellcheck disable=SC1090
 . "$SECRETS"
 set +a
 set -e
@@ -57,12 +57,16 @@ sys.path.insert(0, sys.argv[2])
 import studio_state as st
 
 path = sys.argv[1]
+undated = []
 with st.state_transaction(path) as state:
-    expired = st.expire_stale_drafts(state)
+    expired = st.expire_stale_drafts(state, undated=undated)
 if expired:
     print(f"  протухло черновиков: {len(expired)} → {', '.join(expired)}")
 else:
     print("  протухших черновиков нет")
+if undated:
+    # Возраст такого черновика узнать не из чего. Вечным он не остаётся: 48 ч считаются с этого прохода.
+    print(f"  без метки времени: {len(undated)} → {', '.join(undated)} — отсчёт 48 ч начат сейчас")
 PY
 
 FACTS="$WORK/facts.json"
