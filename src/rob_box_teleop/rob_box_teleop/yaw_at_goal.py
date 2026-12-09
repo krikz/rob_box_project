@@ -78,16 +78,20 @@ GOAL_CHANGE_EPS_M = 0.005
 GOAL_CHANGE_EPS_RAD = 0.01
 # Когда нужна поза (#5301). Слушатель TF в Python разбирает каждое сообщение /tf: на роботе их
 # 109 в секунду, и на это уходила пятая часть ядра Main Pi в покое и треть в движении (HIL Depot
-# 09.12). Захват возможен только внутри xy_goal_tolerance, поэтому вдали от хвоста свежего плана
-# нода TF не слушает. Ниже — из чего складывается «вдали».
-# Дерево перепланирует раз в столько секунд (RateController hz="1.0" в обоих деревьях).
-REPLAN_PERIOD_S = 1.0
+# 09.12). Захват возможен только внутри xy_goal_tolerance, поэтому вдали от хвоста плана нода TF
+# не слушает. «Вдали» она узнаёт без позы: план считается один раз на цель (#4682) и начинается
+# в позе робота, а сколько робот с тех пор проехал, говорит колёсная одометрия. До хвоста не
+# меньше, чем |начало плана → хвост| минус пройденное (неравенство треугольника).
+# Одометрию нода берёт из-за ворот (rob_box_core.message_gate) раз в столько секунд.
+ODOM_SAMPLE_PERIOD_S = 0.5
+# Замер одометрии старше этого о пройденном пути не говорит ничего: слушаем TF, как раньше.
+ODOM_FRESH_S = 1.5
 # Прогрев слушателя: подписка и первое сообщение самого редкого звена цепочки (10 Гц), с запасом.
 TF_WARMUP_S = 1.0
-# Запас дистанции поверх расчёта.
-LISTEN_MARGIN_M = 0.30
-# Уже слушаем — перестаём только на столько дальше порога: на самой границе планы подряд
-# не должны включать и снимать подписки раз в секунду.
+# Запас дистанции: снос колёсной одометрии за цель, поправка map→odom, возраст опорного замера.
+LISTEN_MARGIN_M = 0.50
+# Уже слушаем — перестаём только на столько дальше порога: на самой границе слушатель
+# не должен появляться и исчезать.
 LISTEN_HYSTERESIS_M = 0.50
 
 
@@ -136,22 +140,25 @@ def goal_differs(
     return abs(shortest_yaw(float(a[2]), float(b[2]))) > eps_rad
 
 
-def listen_range_m(xy_tolerance_m: float, max_speed_m_s: float, plan_stale_s: float) -> float:
-    """Ближе этого от хвоста плана поза уже должна быть под рукой, м.
+def listen_range_m(xy_tolerance_m: float, speed_m_s: float) -> float:
+    """Ближе этого от хвоста плана (по нижней оценке) поза уже должна быть под рукой, м.
 
-    «Далеко» решается по плану не старше ``plan_stale_s``, следующий план придёт через
-    ``REPLAN_PERIOD_S``, слушателю нужен ``TF_WARMUP_S``. За это время робот на полной скорости
-    не должен успеть войти в окно ``xy_tolerance_m``.
+    Оценка стареет на период замера одометрии и на срок её годности, слушателю нужен прогрев.
+    За это время робот на скорости ``speed_m_s`` не должен успеть войти в окно ``xy_tolerance_m``.
     """
-    lead_s = plan_stale_s + REPLAN_PERIOD_S + TF_WARMUP_S
-    return xy_tolerance_m + max_speed_m_s * lead_s + LISTEN_MARGIN_M
+    lead_s = ODOM_SAMPLE_PERIOD_S + ODOM_FRESH_S + TF_WARMUP_S
+    return xy_tolerance_m + speed_m_s * lead_s + LISTEN_MARGIN_M
 
 
-def tail_is_far(start: Optional[Pose], tail: Optional[Pose], range_m: float) -> bool:
-    """Начало плана дальше ``range_m`` от его хвоста. Нет одной из точек — не далеко: слушаем."""
+def remaining_at_least_m(start: Optional[Pose], tail: Optional[Pose], travelled_m: float) -> float:
+    """Нижняя оценка расстояния до хвоста плана, м: ``|начало → хвост| − пройдено``.
+
+    Пройдено — прямое смещение от начала плана, поэтому оценка верна при любой форме пути.
+    Нет одной из точек — ноль: «далеко» из неизвестного не следует.
+    """
     if start is None or tail is None:
-        return False
-    return pose_distance(start, tail) > range_m
+        return 0.0
+    return pose_distance(start, tail) - travelled_m
 
 
 def _plugin(section: Mapping, name: str) -> Mapping:
