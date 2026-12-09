@@ -7,12 +7,23 @@
 # - Docker Registry - локальное хранилище Docker образов
 # - apt-cacher-ng - кэш APT пакетов для ускорения сборки
 
+# Журнал контейнера ограничен (#4375): драйвер json-file без max-size пишет в один файл, пока контейнер
+# не пересоздадут. До этой настройки журналы обнулял только деплой; у робота вне сети и у сборочной
+# машины деплоев нет неделями. Потолок на контейнер — max-size x max-file = 200 МБ.
+# Promtail читает журналы через API docker (docker_sd_configs), ротация ему не мешает.
+x-container-logs: &container-logs
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "4"
+
 services:
   # Docker Registry - локальное хранилище образов
   # Доступ: http://<build-machine-ip>:5000
   registry:
     image: registry:2.8.3
     container_name: build-registry
+    logging: *container-logs
     network_mode: host
     volumes:
       - ./data/registry:/var/lib/registry
@@ -34,6 +45,7 @@ services:
   apt-cacher-ng:
     image: sameersbn/apt-cacher-ng:3.7.4-20220421
     container_name: build-apt-cache
+    logging: *container-logs
     init: true  # ОБЯЗАТЕЛЬНО! Без этого контейнер падает
     network_mode: host
     volumes:
@@ -54,6 +66,7 @@ services:
   deepseek-proxy:
     image: ghcr.io/berriai/litellm:main-latest
     container_name: build-deepseek-proxy
+    logging: *container-logs
     network_mode: host
     env_file:
       - .env.secrets
@@ -74,6 +87,7 @@ services:
   github-runner-1:
     image: myoung34/github-runner:latest
     container_name: build-github-runner-1
+    logging: *container-logs
     network_mode: host
     privileged: true  # Требуется для Docker-in-Docker
     volumes:
@@ -100,6 +114,7 @@ services:
   github-runner-2:
     image: myoung34/github-runner:latest
     container_name: build-github-runner-2
+    logging: *container-logs
     network_mode: host
     privileged: true
     volumes:
@@ -126,6 +141,7 @@ services:
   github-runner-3:
     image: myoung34/github-runner:latest
     container_name: build-github-runner-3
+    logging: *container-logs
     network_mode: host
     privileged: true
     volumes:
@@ -152,6 +168,7 @@ services:
   github-runner-4:
     image: myoung34/github-runner:latest
     container_name: build-github-runner-4
+    logging: *container-logs
     network_mode: host
     privileged: true
     volumes:
@@ -178,6 +195,7 @@ services:
   github-runner-5:
     image: myoung34/github-runner:latest
     container_name: build-github-runner-5
+    logging: *container-logs
     network_mode: host
     privileged: true
     volumes:
@@ -204,6 +222,7 @@ services:
   github-runner-6:
     image: myoung34/github-runner:latest
     container_name: build-github-runner-6
+    logging: *container-logs
     network_mode: host
     privileged: true
     volumes:
@@ -230,6 +249,7 @@ services:
   github-runner-7:
     image: myoung34/github-runner:latest
     container_name: build-github-runner-7
+    logging: *container-logs
     network_mode: host
     privileged: true
     volumes:
@@ -256,6 +276,7 @@ services:
   github-runner-8:
     image: myoung34/github-runner:latest
     container_name: build-github-runner-8
+    logging: *container-logs
     network_mode: host
     privileged: true
     volumes:
@@ -282,6 +303,7 @@ services:
   github-runner-e2e:
     image: myoung34/github-runner:latest
     container_name: build-github-runner-e2e
+    logging: *container-logs
     network_mode: host
     privileged: true
     volumes:
@@ -326,6 +348,7 @@ services:
   registry-ui:
     image: joxit/docker-registry-ui:latest
     container_name: build-registry-ui
+    logging: *container-logs
     network_mode: host
     environment:
       - REGISTRY_TITLE=Rob Box Local Registry
