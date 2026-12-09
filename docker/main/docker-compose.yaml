@@ -10,11 +10,22 @@
 # Дефолт = адрес eth0 этого Pi; переопределение — в .env.
 x-zenoh-listen-ip: &zenoh_listen_ip "ZENOH_LISTEN_IP=${ZENOH_LISTEN_IP:-10.1.1.10}"
 
+# Журнал контейнера ограничен (#4375): драйвер json-file без max-size пишет в один файл, пока контейнер
+# не пересоздадут. До этой настройки журналы обнулял только деплой; у робота вне сети и у сборочной
+# машины деплоев нет неделями. Потолок на контейнер — max-size x max-file = 200 МБ.
+# Promtail читает журналы через API docker (docker_sd_configs), ротация ему не мешает.
+x-container-logs: &container-logs
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "4"
+
 services:
   # Zenoh Router - центральный роутер для связи между Pi и облаком
   zenoh-router:
     image: eclipse/zenoh:1.10.2
     container_name: zenoh-router
+    logging: *container-logs
     network_mode: host
     environment:
       - RUST_LOG=zenoh=info
@@ -41,6 +52,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:twist-mux-${ROS_DISTRO:-humble}-${TWIST_MUX_TAG:-${IMAGE_TAG}}
     container_name: twist-mux
+    logging: *container-logs
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -75,6 +87,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:robot-state-publisher-${ROS_DISTRO:-humble}-${ROBOT_STATE_PUBLISHER_TAG:-${IMAGE_TAG}}
     container_name: robot-state-publisher
+    logging: *container-logs
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -103,6 +116,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:rtabmap-${ROS_DISTRO:-humble}-${RTABMAP_TAG:-${IMAGE_TAG}}
     container_name: rtabmap
+    logging: *container-logs
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -227,6 +241,7 @@ services:
   imu-filter:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:rtabmap-${ROS_DISTRO:-humble}-${RTABMAP_TAG:-${IMAGE_TAG}}
     container_name: imu-filter
+    logging: *container-logs
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -258,6 +273,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:ros2-control-${ROS_DISTRO:-humble}-${ROS2_CONTROL_TAG:-${IMAGE_TAG}}
     container_name: ros2-control
+    logging: *container-logs
     network_mode: host
     privileged: true  # Для доступа к CAN интерфейсу
     environment:
@@ -305,6 +321,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:lslidar-${ROS_DISTRO:-humble}-${LSLIDAR_TAG:-${IMAGE_TAG}}
     container_name: lslidar
+    logging: *container-logs
     network_mode: host
     privileged: true  # Для доступа к USB/Serial устройству
     devices:
@@ -337,6 +354,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:perception-${ROS_DISTRO:-humble}-${PERCEPTION_TAG:-${IMAGE_TAG}}
     container_name: perception
+    logging: *container-logs
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -395,6 +413,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:nav2-${ROS_DISTRO:-humble}-${NAV2_TAG:-${IMAGE_TAG}}
     container_name: nav2
+    logging: *container-logs
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -462,6 +481,7 @@ services:
   cadvisor:
     image: gcr.io/cadvisor/cadvisor:v0.52.1
     container_name: cadvisor
+    logging: *container-logs
     profiles: ["monitoring"]
     network_mode: host
     privileged: true
@@ -487,6 +507,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
     container_name: teleop
+    logging: *container-logs
     network_mode: host
     privileged: true  # Нужен для доступа к serial портам
     environment:
@@ -535,6 +556,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
     container_name: proximity-guard
+    logging: *container-logs
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -576,6 +598,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
     container_name: followpath-watchdog
+    logging: *container-logs
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -615,6 +638,7 @@ services:
     # Образ teleop — ради python3: он уже стоит на Main Pi, своего образа агенту не нужно.
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
     container_name: health-agent
+    logging: *container-logs
     network_mode: host
     environment:
       - HEALTH_AGENT_HOST=main
@@ -641,6 +665,7 @@ services:
   promtail:
     image: grafana/promtail:3.6.11  # #3659: клиент Docker API согласуется с демоном (2.9.2 жёстко 1.42 < min 1.44 на Docker 29)
     container_name: promtail
+    logging: *container-logs
     profiles: ["monitoring"]
     network_mode: host
     environment:

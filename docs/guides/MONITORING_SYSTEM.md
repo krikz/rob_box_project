@@ -107,6 +107,12 @@ cd ~/rob_box_project/docker/vision
 - ros2-control, twist-mux, micro-ros-agent
 - robot-state-publisher
 
+Журнал контейнера на диске ограничен: 4 файла по 50 МБ, то есть не больше 200 МБ на контейнер (якорь
+`x-container-logs` в `docker/main`, `docker/vision`, `docker/sound`, `docker/build`, `docker/monitoring`; сторож —
+`tests/unit/docker/test_container_log_rotation.py`). `docker logs` показывает только эти файлы; история длиннее
+лежит в Loki. Предел действует на контейнер с момента его создания: на роботе — после деплоя, на сборочной
+машине — после `docker compose up -d` в каталоге стека.
+
 ## Использование Grafana
 
 ### Просмотр логов

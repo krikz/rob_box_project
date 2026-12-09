@@ -516,6 +516,21 @@ docker exec -it build-apt-cache rm -rf /var/cache/apt-cacher-ng/uburep
 # (пакеты будут закэшированы заново при следующей сборке)
 ```
 
+**Журналы контейнеров.** У каждого сервиса этого стека и стека `docker/monitoring` журнал ограничен: 4 файла
+по 50 МБ (`logging: *container-logs` в compose). Предел действует на контейнер с момента его создания. После
+обновления чекаута пересоздайте контейнеры — старый журнал удаляется вместе со старым контейнером:
+
+```bash
+# Сначала убедитесь, что раннеры не выполняют задач: пересоздание раннера обрывает его задачу.
+cd docker/build && docker compose up -d
+cd ../monitoring && docker compose up -d
+# Проверка: у контейнера есть предел
+docker inspect --format '{{.Name}} {{.HostConfig.LogConfig.Config}}' $(docker ps -q)
+```
+
+Реестр при пересоздании недоступен несколько секунд. Замер 09.12.2026: без предела журналы `build-deepseek-proxy`,
+`loki` и `build-registry` занимали 24 ГБ.
+
 ### Runner не выполняет workflows
 
 **Проблема:** Workflows запускаются, но runner не подхватывает их

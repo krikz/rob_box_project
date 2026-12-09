@@ -4,12 +4,23 @@
 # Дефолт = адрес eth0 этого Pi; переопределение — в .env.
 x-zenoh-listen-ip: &zenoh_listen_ip "ZENOH_LISTEN_IP=${ZENOH_LISTEN_IP:-10.1.1.11}"
 
+# Журнал контейнера ограничен (#4375): драйвер json-file без max-size пишет в один файл, пока контейнер
+# не пересоздадут. До этой настройки журналы обнулял только деплой; у робота вне сети и у сборочной
+# машины деплоев нет неделями. Потолок на контейнер — max-size x max-file = 200 МБ.
+# Promtail читает журналы через API docker (docker_sd_configs), ротация ему не мешает.
+x-container-logs: &container-logs
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "4"
+
 services:
   # Zenoh Router - локальный роутер для Vision Pi, подключается к Main Pi
   # Namespace НЕ используется здесь - он добавляется только на Main Pi при отправке в облако
   zenoh-router:
     image: eclipse/zenoh:1.10.2
     container_name: zenoh-router-vision
+    logging: *container-logs
     # issue #2610 + GH task t_b79d0581: не пытаться рефетчить образ, который
     # уже лежит локально. С `pull_policy: missing`/`always` compose
     # при `up -d` без сети возвращает exit 1 и валит весь стек.
@@ -48,6 +59,7 @@ services:
     # Tag tracked in docker/vision/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:oak-d-${ROS_DISTRO:-humble}-${OAK_D_TAG:-${IMAGE_TAG}}
     container_name: oak-d
+    logging: *container-logs
     pull_policy: if_not_present
     network_mode: host
     privileged: true
@@ -107,6 +119,7 @@ services:
     # Tag tracked in docker/vision/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:led-matrix-${ROS_DISTRO:-humble}-${LED_MATRIX_TAG:-${IMAGE_TAG}}
     container_name: led-matrix
+    logging: *container-logs
     pull_policy: if_not_present
     network_mode: host
     # mem_limit ADR-0111 (issue #2621): 406 MB RSS замер, даём 512 MB
@@ -149,6 +162,7 @@ services:
     # Tag tracked in docker/vision/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:ceiling-camera-${ROS_DISTRO:-humble}-${CEILING_CAMERA_TAG:-${IMAGE_TAG}}
     container_name: ceiling-camera
+    logging: *container-logs
     pull_policy: if_not_present
     network_mode: host
     # mem_limit ADR-0111 (issue #2621): 206 MB RSS замер, даём 512 MB
@@ -223,6 +237,7 @@ services:
   cadvisor:
     image: ghcr.io/google/cadvisor:v0.60.6  # #4332: 0.52.1 не видит docker с containerd snapshotter (нужен >=0.54.0, google/cadvisor#3709); в gcr.io выше 0.52.1 нет
     container_name: cadvisor-vision
+    logging: *container-logs
     profiles: ["monitoring"]
     pull_policy: if_not_present
     network_mode: host
@@ -251,6 +266,7 @@ services:
     # Образ led-matrix — ради python3: он уже стоит на Vision Pi, своего образа агенту не нужно.
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:led-matrix-${ROS_DISTRO:-humble}-${LED_MATRIX_TAG:-${IMAGE_TAG}}
     container_name: health-agent-vision
+    logging: *container-logs
     pull_policy: if_not_present
     network_mode: host
     # mem_limit ADR-0111: процесс python на стандартной библиотеке, 20 MB RSS.
@@ -279,6 +295,7 @@ services:
   promtail:
     image: grafana/promtail:3.6.11  # #3659: клиент Docker API согласуется с демоном (2.9.2 жёстко 1.42 < min 1.44 на Docker 29)
     container_name: promtail-vision
+    logging: *container-logs
     profiles: ["monitoring"]
     pull_policy: if_not_present
     network_mode: host
@@ -302,6 +319,7 @@ services:
   ollama:
     image: ollama/ollama:latest
     container_name: ollama
+    logging: *container-logs
     profiles: ["ai"]
     pull_policy: if_not_present
     network_mode: host
@@ -332,6 +350,7 @@ services:
     # Tag tracked in docker/vision/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:vision-hailo-${ROS_DISTRO:-humble}-${VISION_HAILO_TAG:-${IMAGE_TAG}}
     container_name: vision-hailo
+    logging: *container-logs
     pull_policy: if_not_present
     network_mode: host
     # devices для /dev/hailo0 обязателен для real inference (Phase 1.5).
@@ -409,6 +428,7 @@ services:
   vision-face:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:vision-hailo-${ROS_DISTRO:-humble}-${VISION_HAILO_TAG:-${IMAGE_TAG}}
     container_name: vision-face
+    logging: *container-logs
     pull_policy: if_not_present
     network_mode: host
     devices:
