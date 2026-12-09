@@ -353,6 +353,52 @@ healthy-роутера) не найдена: порядок старта её н
 Гард структуры: `tests/unit/docker/test_main_compose_zenoh_start_order.py` —
 короткая форма `- zenoh-router` у любого сервиса валит тест.
 
+#### После перезагрузки юнит поднимает то, что поставил деплой (#5324)
+
+Шаг «Start Containers» экспортирует `IMAGE_TAG`, `SERVICE_IMAGE_PREFIX` и `*_TAG` из
+`.image-versions.<IMAGE_TAG>` и перед `compose up` записывает их на плату — **запись деплоя**
+`docker/<роль>/.deployed.env` (вне git, `scripts/deploy/deployed_env.sh record`). Сбой записи —
+предупреждение в логе шага, `compose up` он не отменяет.
+
+Юнит `robbox-<роль>.service` запускает прежнюю команду `docker compose up -d --pull never`
+через `scripts/deploy/deployed_env.sh exec`. Скрипт выбирает окружение из кандидатов:
+
+| Кандидат | Откуда | Когда идёт первым |
+|---|---|---|
+| запись | `.deployed.env` | запись сделана на коммите, который сейчас в чекауте |
+| версии | `.image-versions.<IMAGE_TAG из .env>` | записи нет или она с другого коммита |
+| `.env` | только `.env` | других кандидатов нет |
+
+Берётся первый кандидат, все образы которого лежат на плате. Если такого нет — первый по
+порядку: `compose up` упадёт и назовёт недостающий образ. Выбор и причина — в журнале юнита
+(`journalctl -u robbox-<роль>.service`, строки `deployed_env:`). Посмотреть выбор, ничего не
+запуская:
+
+```bash
+cd ~/rob_box_project/docker/<роль> && bash ../../scripts/deploy/deployed_env.sh show
+```
+
+Поднять стек руками с тем же окружением:
+
+```bash
+cd ~/rob_box_project/docker/<роль> && bash ../../scripts/deploy/deployed_env.sh exec docker compose up -d --pull never
+```
+
+Зачем. С одним `.env` юнит собирал имена образов с голым тегом канала (`…-humble-dev`), а деплой
+ставит SHA-теги (`…-humble-dev-31dca63`). Образов с голым тегом на плате нет, а юнит при остановке
+делает `compose down` — после штатной перезагрузки стек не поднялся бы (Sound Pi, 09.12.2026, #5324).
+
+Как юнит попадает на плату. Vision Pi — шаг деплоя «Reinstall Systemd Units» переставляет его сам.
+Sound Pi и Main Pi — вручную, один раз после обновления кода (деплой их юниты не ставит, ADR-0159 §2.5):
+
+```bash
+cd ~/rob_box_project && sudo install -m 0644 host/<роль>/robbox-<роль>.service /etc/systemd/system/ \
+  && sudo systemctl daemon-reload
+```
+
+Пока новый юнит не установлен, на плате работает старый: перезагружать её штатно нельзя.
+Проверка: `systemctl cat robbox-<роль>.service | grep deployed_env.sh`.
+
 ### 4. Initialization Wait
 
 ```
