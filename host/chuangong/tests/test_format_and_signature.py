@@ -131,6 +131,50 @@ def test_check_bundle_rejects_substitution(world):
         rf.check_bundle(world.release, "vision", world.bundles["main"])
 
 
+ROLE_ENV = (
+    "# Docker configuration\n"
+    "#REGISTRY=ghcr.io\n"
+    "IMAGE_TAG=dev\n"
+    "REGISTRY=10.1.1.249:5000\n"
+    "REPOSITORY_OWNER=krikz\n"
+    "SERVICE_IMAGE_PREFIX=${REGISTRY}/${REPOSITORY_OWNER}/rob_box\n"
+)
+
+
+def test_compose_image_prefix_is_read_the_way_compose_reads_env():
+    """`${ИМЯ}` раскрывается из строк выше, закомментированная строка не считается."""
+    assert rf.compose_image_prefix(ROLE_ENV) == "10.1.1.249:5000/krikz/rob_box"
+    renamed = ROLE_ENV.replace("REGISTRY=10.1.1.249:5000", 'REGISTRY="registry.in.robbox.tech"')
+    assert rf.compose_image_prefix(renamed) == "registry.in.robbox.tech/krikz/rob_box"
+
+
+@pytest.mark.parametrize(
+    "env_text",
+    [
+        "IMAGE_TAG=dev\n",  # переменной нет вовсе
+        "SERVICE_IMAGE_PREFIX=${REGISTRY}/krikz/rob_box\n",  # REGISTRY не задан — имя начинается с «/»
+        "REGISTRY=10.1.1.249:5000\nSERVICE_IMAGE_PREFIX=$REGISTRY/krikz/rob_box\n",  # форму без скобок не раскрываем
+        "SERVICE_IMAGE_PREFIX=rob_box\n",  # нет ни хоста, ни пути
+    ],
+)
+def test_compose_image_prefix_refuses_what_is_not_an_image_repository(env_text):
+    with pytest.raises(rf.ReleaseError, match="SERVICE_IMAGE_PREFIX"):
+        rf.compose_image_prefix(env_text)
+
+
+def test_release_images_must_be_named_like_the_role_compose(world):
+    """Тот же релиз годен для .env со своим реестром и не годен для .env с другим — названы сервис и оба имени."""
+    release = world.release
+    service, ref = next(iter(release["roles"]["vision"]["images"].items()))
+    own = ref.split("@", 1)[0]
+    rf.check_images_match_compose(release, "vision", f"SERVICE_IMAGE_PREFIX={own}\n")
+    with pytest.raises(rf.ReleaseError) as caught:
+        rf.check_images_match_compose(release, "vision", "SERVICE_IMAGE_PREFIX=registry.in.robbox.tech/krikz/rob_box\n")
+    message = str(caught.value)
+    assert f"roles.vision.images.{service}" in message
+    assert own in message and "registry.in.robbox.tech/krikz/rob_box" in message
+
+
 def test_artifact_manifest_layers(world):
     import json
 

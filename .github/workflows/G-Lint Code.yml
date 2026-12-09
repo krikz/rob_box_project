@@ -263,6 +263,8 @@ jobs:
       # ADR-0168 (#4375): релиз как артефакт (scripts/build/release.py) и агент chuangong (host/chuangong), фаза B.
       # Без сети и Docker: реестр, docker и zenoh — фейки. minisign из apt нужен только тесту совместимости
       # подписи с настоящей утилитой; не поставился — тест пропускается с причиной в выводе -v.
+      # test_registry_name_one_source.py — адрес реестра в пути доставки один (источник — docker/<роль>/.env).
+      # test_deploy_host_override.py лежал в репо с 19.11 и не был назван ни в одном workflow (класс ADR-0057).
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -272,6 +274,8 @@ jobs:
             scripts/setup/tests/test_setup_node_wifi_psk.py \
             scripts/ci/tests/test_build_all_release_step.py \
             scripts/ci/tests/test_f_update_robot_workflow.py \
+            scripts/ci/tests/test_registry_name_one_source.py \
+            scripts/ci/tests/test_deploy_host_override.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
