@@ -126,8 +126,13 @@ def test_evaluate_blocks():
     lines, samples = synthetic_run()
     events, goals = br.parse_events(lines), br.parse_goal_ends(lines)
     v = {x.block: x for x in br.evaluate(events, goals, samples)}
-    assert list(v) == ["map", "registry", "route", "drift", "restart", "global_loc", "similar", "kidnap", "voice"]
+    assert list(v) == [
+        "map", "map_drift", "map_cover", "registry", "route", "drift", "restart", "global_loc", "similar", "kidnap",
+        "voice",
+    ]  # fmt: skip
     assert v["map"].status == br.PASS
+    assert v["map_drift"].status == br.PASS and "макс 0.0 м" in v["map_drift"].line()
+    assert v["map_cover"].status == br.NOT_TRIGGERED  # снимка карты в синтетике нет — «не проверено», не PASS
     assert v["registry"].status == br.NOT_TRIGGERED
     assert v["route"].status == br.FAIL and "FALSE_SUCCESS: room_201" in v["route"].line()
     assert v["drift"].status == br.PASS and "макс 0.3 м" in v["drift"].line()
@@ -170,7 +175,7 @@ def test_report_script_writes_verdicts_md_and_gif(tmp_path):
     assert rep.main([str(out), "--frames", "3"]) == 0
     verdicts = (out / "verdicts.txt").read_text(encoding="utf-8").splitlines()
     assert verdicts[0].startswith("VERDICT - preflight PASS")  # предусловия сохранены
-    assert sum(x.startswith("VERDICT #4468 ") for x in verdicts) == 9
+    assert sum(x.startswith("VERDICT #4468 ") for x in verdicts) == 11
     md = (out / "report.md").read_text(encoding="utf-8")
     assert "| start_1 | start |" in md
     gifs = sorted(p.name for p in (out / "anim").glob("*.gif"))

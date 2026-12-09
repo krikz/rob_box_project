@@ -10,9 +10,18 @@ DWB ``RotateToGoal`` обязан крутить на месте внутри ``
 
 Поэтому нода — не «только разворот», а детерминированный финальный подъезд: держит цель,
 пока сама не доедет, даже если план замер; сначала доворачивает нос на точку и едет к ней;
-у точки доворачивает на курс цели; отдаёт пол mux одним нулём и молчит. Допуск goal checker'а
-(0.25 м / 0.22 рад) и допуск приёмки (0.32 м / 0.35 рад) не ослабляем: точка подъезда
-``APPROACH_TARGET_M`` выбрана так, что даже после сноса разворотом поза остаётся внутри окна.
+у точки доворачивает на курс цели; если доворот вынес позу из окна — возвращает её прямым
+ходом; отдаёт пол mux одним нулём и молчит. Допуск goal checker'а (0.25 м / 0.22 рад) и допуск
+приёмки (0.32 м / 0.35 рад) не ослабляем.
+
+Снос на довороте — не константа (#5297). Шасси вращается вокруг своего центра, а не вокруг
+``base_footprint``: в HIL это задняя ось, 0.144 м позади (docs/research/2026-11-05-nav2-hil-tuning.md
+§10), и доворот на угол Δ сдвигает позу на хорду 2·0.144·sin(Δ/2) — до 0.29 м. Запас
+``APPROACH_TARGET_M`` + ``ROTATION_SWEEP_M`` держит окно только на малых доворотах. Depot 09.12:
+доворот на 138° вынес позу с 0.084 на 0.354 м, нода довела курс и замолчала, DWB защёлкнут —
+24 с стояния до «Failed to make progress» и recovery (M1, M4, R5: 21 случай из 24 за ночь).
+Центр вращения живого робота не мерен, поэтому возврат его не знает: после доворота корпус
+стоит по курсу цели, и прямой ход вдоль носа снимает продольную часть сноса при любом центре.
 
 Решение — чистая функция. Нода подаёт сюда позу и удержанную цель и публикует решённый
 ``Twist`` (и ``linear.x``, и ``angular.z``) в ``/cmd_vel_yaw`` (twist_mux priority 15, выше
@@ -51,6 +60,12 @@ APPROACH_MAX_VX_M_S = 0.10
 APPROACH_MAX_W_RAD_S = 0.30
 # Доворачиваем курс чуть глубже допуска checker'а, чтобы done не сел ровно на границу.
 FINISH_YAW_MARGIN_RAD = 0.05
+# Возврат в окно после доворота: едем, пока поза не окажется глубже границы xy-допуска на этот
+# запас. Checker принимает цель на самой границе и гасит FollowPath раньше; запас нужен, чтобы
+# подъезд не остановился ровно на ней сам.
+RETURN_XY_MARGIN_M = 0.05
+# Продольный остаток меньше этого прямым ходом не убрать — стоп, чтобы не дёргаться на шуме позы.
+RETURN_ALONG_EPS_M = 0.02
 # Поза ушла дальше этого от удержанной цели — это уже не финал, пол обратно Nav2.
 ESCAPE_RADIUS_M = 0.60
 # Дольше этого одну цель не держим: замороженный хвост не должен крутить вечно.
@@ -182,35 +197,88 @@ def approach_at_goal(
     Дальше ``APPROACH_TARGET_M`` нос не на точке — доворот на месте; нос на точке —
     ход не быстрее ``min(max_v, APPROACH_MAX_VX_M_S)`` с подруливанием.
     Ближе — доворот на курс цели чуть глубже ``yaw_tol``. Оба в допуске — ``done``.
-    ``xy_tol`` здесь не решает такт (окно захвата — у ноды), но это допуск checker'а:
-    точка подъезда обязана оставить после сноса разворотом запас внутри него.
+    ``xy_tol`` — допуск checker'а: окно захвата проверяет нода, а заключительный этап
+    по нему решает, вынес ли доворот позу наружу (``_return_into_window``).
     """
-    del xy_tol  # допуск checker'а; окно захвата проверяет нода, не такт
     if max_v <= 0.0 or max_w <= 0.0 or pose is None or goal is None:
         return None
     dist = pose_distance(pose, goal)
     if dist > APPROACH_TARGET_M:
         return _toward_point(pose, goal, max_v, max_w)
-    return _finish_yaw(pose, goal, yaw_tol, max_w)
+    return _finish_yaw(pose, goal, xy_tol, yaw_tol, max_v, max_w)
 
 
-def _finish_yaw(pose: Pose, goal: Pose, yaw_tol: float, max_w: float) -> Approach:
-    """Заключительный этап: только курс цели, без возврата к курсу-на-точку.
+def goal_in_body(pose: Pose, goal: Pose) -> tuple:
+    """Точка цели в системе корпуса: ``(вдоль носа, влево)``, м."""
+    dx = float(goal[0]) - float(pose[0])
+    dy = float(goal[1]) - float(pose[1])
+    cos_yaw, sin_yaw = math.cos(float(pose[2])), math.sin(float(pose[2]))
+    return dx * cos_yaw + dy * sin_yaw, -dx * sin_yaw + dy * cos_yaw
 
-    Ход здесь снова открыл бы границу, а заметание разворота само качает dist
-    через любой порог меньше ``ROTATION_SWEEP_M`` (модель: порог 0.088 м, знак
-    wz скачет 35 раз за 8 с). Вход на 0.10 м даёт худший радиус 0.188 м — ниже
-    checker 0.25 и планки приёмки 0.32.
+
+def cross_from_goal_line(pose: Pose, goal: Pose) -> float:
+    """Боковое смещение позы от прямой «точка цели, курс цели», м (влево от курса цели — плюс)."""
+    dx = float(pose[0]) - float(goal[0])
+    dy = float(pose[1]) - float(goal[1])
+    return -dx * math.sin(float(goal[2])) + dy * math.cos(float(goal[2]))
+
+
+def _finish_yaw(
+    pose: Pose, goal: Pose, xy_tol: float, yaw_tol: float, max_v: float, max_w: float
+) -> Approach:
+    """Заключительный этап: курс цели, затем возврат в окно. К курсу-на-точку не возвращаемся.
+
+    Доворот на точку здесь снова открыл бы границу, а заметание разворота само качает dist
+    через любой порог меньше ``ROTATION_SWEEP_M`` (модель: порог 0.088 м, знак wz скачет
+    35 раз за 8 с). Порядок жёсткий: сначала курс, потом ход. Ход идёт вдоль носа, который
+    уже смотрит по курсу цели, и курса не портит; разворот после хода снова снёс бы позу.
     """
-    return _align_goal_yaw(pose, goal, yaw_tol, max_w)
-
-
-def _align_goal_yaw(pose: Pose, goal: Pose, yaw_tol: float, max_w: float) -> Approach:
-    """Курс цели, когда точка уже ближе заметания. Иначе стоп."""
     dyaw = shortest_yaw(float(pose[2]), float(goal[2]))
     if abs(dyaw) > yaw_tol - FINISH_YAW_MARGIN_RAD:
         return _align(dyaw, max_w, "доворот к курсу цели")
+    back = _return_into_window(pose, goal, xy_tol, max_v, dyaw)
+    if back is not None:
+        return back
     return Approach(0.0, 0.0, True, "цель в допуске")
+
+
+def _return_into_window(
+    pose: Pose, goal: Pose, xy_tol: float, max_v: float, dyaw: float
+) -> Optional[Approach]:
+    """Курс уже цели, а поза вне окна — прямой ход вдоль носа. ``None`` — возвращать нечего.
+
+    Нечего — когда поза глубже границы допуска на ``RETURN_XY_MARGIN_M`` или продольного
+    остатка нет (``RETURN_ALONG_EPS_M``): боковое смещение прямым ходом не убрать, и крутить
+    ради него нельзя — этап снова пошёл бы по кругу. Тогда ``done``, как до #5297; дальше
+    решает Nav2. Скорость — как на подъезде к точке; курс на ходу держит ``omega`` по ``dyaw``.
+    """
+    if pose_distance(pose, goal) <= xy_tol - RETURN_XY_MARGIN_M:
+        return None
+    along, _ = goal_in_body(pose, goal)
+    if abs(along) <= RETURN_ALONG_EPS_M:
+        return None
+    speed = math.copysign(min(max_v, APPROACH_MAX_VX_M_S), along)
+    omega = max(-APPROACH_MAX_W_RAD_S, min(APPROACH_MAX_W_RAD_S, dyaw))
+    return Approach(speed, omega, False, "возврат в окно прямым ходом")
+
+
+def _course_first(pose: Pose, goal: Pose, xy_tol: float) -> bool:
+    """Дальше точки подъезда, но до курса цели ближе, чем носом до точки, — начать с курса.
+
+    Так поза входит в окно повторно: после сноса доворотом или после того, как DWB сдал назад.
+    Точка тогда сбоку или позади, а курс почти цели. Доворот на точку здесь — лишний круг:
+    Depot 09.12 (#5297) — нос ушёл на 80° к точке позади, дуга сама занесла позу в
+    ``APPROACH_TARGET_M``, этап защёлкнулся, и команда за такт сменилась с −0.6 на +0.6 рад/с.
+    Курс первым короче всегда (|δ| ≤ |β| + |δ − β|), но бокового смещения не убирает, поэтому
+    только когда оно уже внутри окна с запасом возврата. И только из окна checker'а: удержанная
+    цель живёт до радиуса побега, а ехать к ней задом полметра — уже не финал.
+    """
+    if pose_distance(pose, goal) > xy_tol:
+        return False
+    dyaw = abs(shortest_yaw(float(pose[2]), float(goal[2])))
+    if dyaw >= abs(bearing_to(pose, goal)):
+        return False
+    return abs(cross_from_goal_line(pose, goal)) <= xy_tol - RETURN_XY_MARGIN_M
 
 
 class ApproachStage:
@@ -221,7 +289,9 @@ class ApproachStage:
     ``ROTATION_SWEEP_M``, dist скачет через 0.10 м, знак ``wz`` перекидывается
     (Gate 2 21.11, passA_yaw.log 283–322). Защёлка входит при dist ≤ 0.10 и не
     отпускает этап, пока цель та же и поза внутри радиуса побега. Внутри этапа
-    сначала подъезд к точке, затем доворот на курс цели — без возврата наружу.
+    доворот на курс цели, затем возврат в окно прямым ходом — без доворота на точку.
+    Второй вход (#5297) — когда до курса цели ближе, чем носом до точки
+    (``_course_first``): поза вернулась в окно боком или задом, и начинать с точки незачем.
 
     Сброс — явные события ноды: новая цель (``goal_differs``), побег
     (dist > ``ESCAPE_RADIUS_M``), потолок времени и done (``forget``). Гистерезис
@@ -257,10 +327,13 @@ class ApproachStage:
             self._goal = None
         elif pose_distance(pose, self._goal) > ESCAPE_RADIUS_M:
             self._goal = None
-        if self._goal is None and pose_distance(pose, goal) <= APPROACH_TARGET_M:
+        if self._goal is None and (
+            pose_distance(pose, goal) <= APPROACH_TARGET_M
+            or _course_first(pose, goal, xy_tol)
+        ):
             self._goal = goal
         if self._goal is not None:
-            step = _finish_yaw(pose, goal, yaw_tol, max_w)
+            step = _finish_yaw(pose, goal, xy_tol, yaw_tol, max_v, max_w)
             if step.done:
                 self.forget()
             return step

@@ -99,6 +99,7 @@ The `L: Build Single Service` workflow allows you to build just one Docker image
 robot-state-publisher    (robot_state_publisher)
 rtabmap
 twist-mux               (twist_mux)
+teleop                  (один образ для teleop, proximity-guard, followpath-watchdog)
 micro-ros-agent         (micro_ros_agent)
 ros2-control            (ros2_control)
 nav2

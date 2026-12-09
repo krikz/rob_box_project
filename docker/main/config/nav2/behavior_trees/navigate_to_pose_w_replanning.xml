@@ -26,10 +26,15 @@
         </RateController>
         <!-- #4475: разворот на месте до FollowPath. WouldSpinOnStall считает угол
              (turn_in_place.turn_before_follow) и пишет его в {turn_spin_dist};
-             следом TurnSpin, потом FollowPath. Сейчас случай один: путь уходит
-             назад, цель смотрит от текущего курса дальше ±90°, сдвига с начала
-             цели нет и дуга свободна — корпус разворачивается лицом к пути
-             (HIL 08.12: к такой цели DWB ехал задом, 0.1 м/с, до стопов защиты).
+             следом TurnSpin, потом FollowPath. Путь уходит назад, сдвига с начала
+             цели нет и дуга свободна — корпус разворачивается лицом к пути, если
+             цель смотрит от текущего курса дальше ±90° (HIL 08.12: к такой цели
+             DWB ехал задом, 0.1 м/с, до стопов защиты) или путь длиннее
+             BACK_UP_MAX_M, куда бы цель ни смотрела (HIL 08.12, этаж: из комнаты
+             робот выезжал задом, крутился в проёме и вставал поперёк двери —
+             до 34 восстановлений и отказа цели; с разворотом 5 выездов из 5 без
+             срыва FollowPath). Короткий путь назад к цели с тем же курсом —
+             «сдай назад», разворота нет.
              Случай «нос упёрт в перегородку или торец» (free_spin) узел не
              зовёт: он не работал ни разу и в HIL не проверен (заголовок
              rob_box_teleop/turn_in_place.py).
@@ -52,7 +57,26 @@
             <TurnSpin spin_dist="{turn_spin_dist}"/>
             <FollowPath path="{path}" controller_id="FollowPath"/>
           </Sequence>
-          <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+          <!-- #5292: перед повтором FollowPath путь считается заново, от текущей позы.
+               Годный путь дерево не пересчитывает (#4682), и после срыва на доске лежит
+               прежний — целиком, от точки старта. DWB 1.1.20 (transformGlobalPlan) ищет
+               начало отрезка только в первых prune_distance метрах пути и за такт
+               стирает столько же: старый путь он догоняет сам метра на три
+               (tests/unit/docker/test_dwb_plan_window.py), дальше — «Resulting plan
+               has 0 poses», «Controller patience exceeded», и так на каждом повторе
+               до отказа цели.
+               HIL 08.12, этаж: путь 26 м, заминка у двери на 25-м метре — 106 строк
+               «0 poses» и ABORT; путь 13 м, робот в 0.33 м от цели — 87 строк и ABORT.
+               Свежий путь начинается у робота. Повтор один: второй срыв уходит во
+               внешнее восстановление, и после него дерево снова подаёт путь с доски.
+               Посчитан давно — первый же FollowPath падает с «0 poses», и эта ветка
+               считает путь заново (HIL 08.12, цель hall: 7 строк «0 poses», через
+               1.5 с цель взята). Планировщик отказал — ветка падает, и дальше внешнее
+               восстановление, как раньше. -->
+          <Sequence name="ClearThenReplan">
+            <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+          </Sequence>
         </RecoveryNode>
       </PipelineSequence>
       <ReactiveFallback name="RecoveryFallback">

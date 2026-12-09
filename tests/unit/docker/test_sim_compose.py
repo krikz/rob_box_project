@@ -247,17 +247,20 @@ def test_nav2_overlays_touch_only_compared_sections_and_name_plugin():
     }
 
 
-def test_sim_global_costmap_takes_rtabmap_map_and_robot_does_not():
+def test_sim_and_robot_global_costmap_take_rtabmap_map():
+    # С #4468 слой карты стоит и на роботе: сим по умолчанию повторяет боевые слои, а не опережает их.
     doc = yaml.safe_load((SIM_NAV2 / "global_static.yaml").read_text(encoding="utf-8"))
     gc = doc["global_costmap"]["global_costmap"]["ros__parameters"]
     assert gc["plugins"][0] == "static_layer"
     assert gc["static_layer"]["map_topic"] == "/rtabmap/map"
     robot = yaml.safe_load((MAIN / "config" / "nav2" / "nav2_params.yaml").read_text(encoding="utf-8"))
-    robot_plugins = robot["global_costmap"]["global_costmap"]["ros__parameters"]["plugins"]
-    assert "static_layer" not in robot_plugins
-    # «none» — контроль «как на роботе»: тот же список слоёв, что в боевом файле
+    robot_gc = robot["global_costmap"]["global_costmap"]["ros__parameters"]
+    assert gc["plugins"] == robot_gc["plugins"]
+    assert gc["static_layer"] == robot_gc["static_layer"]
+    # «none» — контроль «как было на роботе до #4468»: те же слои без карты
     none = yaml.safe_load((SIM_NAV2 / "global_none.yaml").read_text(encoding="utf-8"))
-    assert none["global_costmap"]["global_costmap"]["ros__parameters"]["plugins"] == robot_plugins
+    none_plugins = none["global_costmap"]["global_costmap"]["ros__parameters"]["plugins"]
+    assert none_plugins == [name for name in robot_gc["plugins"] if name != "static_layer"]
 
 
 def test_sim_smoother_chain_on_by_default_robot_has_no_switch():
