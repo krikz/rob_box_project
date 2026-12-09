@@ -798,19 +798,31 @@ def _event_time(seg: Segment) -> float:
     return mark.sim if mark is not None else seg.t0
 
 
+def _teleported(seg: Segment) -> bool:
+    """В отрезке есть состоявшийся телепорт (``EVENT TELEPORT … ok=1``)."""
+    return any(e.kind == "TELEPORT" and e.get("ok") == "1" for e in seg.events)
+
+
 def fix_verdict(block: str, segs: Sequence[Segment], samples: Sequence, crit: Criteria = Criteria()) -> Verdict:
-    """Нашёл ли себя в каждом отрезке (рестарт, старт из случайной точки, похищение). PASS — FOUND везде."""
+    """Нашёл ли себя в каждом отрезке (рестарт, старт из случайной точки, похищение). PASS — FOUND везде.
+
+    Старт и похищение без состоявшегося телепорта — ``NO_TELEPORT``: робота не переносили, искать ему было
+    нечего. Такой отрезок не засчитан: блок loc 09.12 записал «FOUND» старту, где шаг teleport упал.
+    """
     if not segs:
         return Verdict(block, NOT_TRIGGERED, ("отрезков не было",))
     facts, found = [], 0
     for seg in segs:
-        fix = fix_result(samples, _event_time(seg), seg.t1, crit)
-        found += fix.status == FOUND
         where = ""
         if seg.start.get("x") is not None:
             where = f" @({seg.start.get('x')},{seg.start.get('y')})" + (
                 " похожее" if in_similar(seg.start.num("x")) else ""
             )
+        if seg.kind in ("start", "kidnap") and not _teleported(seg):
+            facts.append(f"{seg.name}{where}: NO_TELEPORT — робота не перенесли, отрезок не проверен")
+            continue
+        fix = fix_result(samples, _event_time(seg), seg.t1, crit)
+        found += fix.status == FOUND
         tail = ""
         if seg.goals:
             g = seg.goals[-1]
