@@ -31,8 +31,12 @@ jobs:
           RC=$?
           echo "$OUT"
           if [ $RC -ne 0 ]; then
+            # Два отказа gh — не поломка: PR уже открыт, либо main уже содержит develop
+            # (PR develop→main влили, пока шёл этот запуск: 09.12.2026, run 48394402965).
             if echo "$OUT" | grep -qi "already exists"; then
               echo "PR develop→main already exists — nothing to do."
+            elif echo "$OUT" | grep -qi "No commits between"; then
+              echo "main already contains develop — nothing to release."
             else
               echo "::error::gh pr create failed (see output above)"
               exit $RC
