@@ -319,6 +319,23 @@ def test_without_a_password_sudo_is_called_plainly(tmp_path):
     ]
 
 
+def test_locale_that_the_board_does_not_have_adds_no_noise_of_its_own(tmp_path):
+    """Раннер передаёт по ssh LC_ALL=en_US.UTF-8, а на Vision Pi и Sound Pi такой локали нет.
+
+    Сам bash предупреждает об этом один раз на старте — это не наше. Но строки скрипта не должны добавлять
+    свои предупреждения: в деплое 09.12.2026 их было по четыре на плату.
+    """
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent(version="0.1.0")
+
+    result = board.run("--apply", LC_ALL="xx_XX.UTF-8")
+
+    assert result.returncode == 0, result.stderr
+    assert "sync_host_files.sh: line" not in result.stderr, result.stderr
+    assert board.agent_files() == checkout_agent()
+
+
 @pytest.mark.parametrize("args", [(), ("--role", "katana"), ("--role", "sound", "--restart")])
 def test_bad_arguments(tmp_path, args):
     result = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, encoding="utf-8", timeout=30)
