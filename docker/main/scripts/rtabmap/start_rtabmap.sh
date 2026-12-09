@@ -109,11 +109,23 @@ fi
 
 echo "[start_rtabmap.sh] Launching with ${MODE_LAUNCH_ARGS[*]}: ${LAUNCH_ARGS[*]}"
 
+# ── Штатная остановка (#5312) ───────────────────────────────────────────────
+# Узел rtabmap пишет в базу хвост карты и последнюю позу только при своём закрытии. ros2 launch (Humble)
+# гасит узлы по SIGINT и только по нему: SIGTERM он не ловит, и узлы погибали от SIGKILL при выходе
+# контейнера — последняя поза в базу не попадала никогда, после перезапуска rtabmap ставил робота туда,
+# где закончили съёмку карты. Сроки launch: через sigterm_timeout после SIGINT он шлёт узлу SIGTERM
+# (у rtabmap обработчики к этому времени сняты — запись оборвётся), ещё через sigkill_timeout — SIGKILL.
+# RTABMAP_STOP_SAVE_S — запас на запись большой карты. stop_grace_period сервиса rtabmap
+# (docker-compose.yaml) обязан быть больше суммы сроков: tests/unit/docker/test_rtabmap_graceful_stop.py.
+RTABMAP_STOP_SAVE_S=120
+RTABMAP_STOP_KILL_S=10
+STOP_LAUNCH_ARGS=("sigterm_timeout:=$RTABMAP_STOP_SAVE_S" "sigkill_timeout:=$RTABMAP_STOP_KILL_S")
+
 # ── Сторож процессов (#5255) ────────────────────────────────────────────────
 # ros2 launch переживает смерть своего узла: 28.11.2026 icp_odometry упал на утверждении
 # апстрима, а контейнер девять суток оставался Up без одометрии. Поэтому launch идёт в
 # фоне, рядом — сторож обязательных процессов (читает /proc, ROS-узел не создаёт).
-# Выходит первый из двух — гасим второго и выходим: `restart: unless-stopped` поднимает
+# Выходит первый из двух — останавливаем второго и выходим: `restart: unless-stopped` поднимает
 # контейнер заново. Тот же список процессов — в healthcheck сервиса rtabmap
 # (docker-compose.yaml); их согласие держит tests/unit/docker/test_rtabmap_process_guard.py.
 REQUIRED_PROCESSES=(rtabmap)
@@ -125,10 +137,14 @@ done
 
 # Вывод launch идёт через active_db.py record: строки дальше как есть, путь подтверждённой загрузки — в
 # файл состояния. Только stdout: узлы пишут через launch именно туда. Подстановка процесса, а не конвейер:
-# $! остаётся PID самого launch — его ждёт wait -n и ему уходит SIGTERM. Скрипт не запускается (старый
+# $! остаётся PID самого launch — его ждёт wait -n и ему уходит SIGINT. Скрипт не запускается (старый
 # чекаут, ошибка в файле) — launch идёт без записи: без неё робот работает, без launch — нет.
+# env --default-signal=INT: фоновой задаче неинтерактивный bash ставит SIGINT в «игнорировать», и launch,
+# унаследовав это, сигнала остановки не услышал бы. env возвращает действие по умолчанию и делает exec.
 LAUNCH_COMMAND=(
+    env --default-signal=INT
     "${LAUNCH_ARGS[@]}" "${IMU_ARGS[@]}" "${MODE_LAUNCH_ARGS[@]}" "${TAG_ARGS[@]}" "${SIM_TIME_LAUNCH_ARGS[@]}"
+    "${STOP_LAUNCH_ARGS[@]}"
 )
 if python3 /scripts/active_db.py selftest >/dev/null 2>&1; then
     "${LAUNCH_COMMAND[@]}" > >(python3 /scripts/active_db.py record --state "$ACTIVE_DB_STATE") &
@@ -140,13 +156,32 @@ LAUNCH_PID=$!
 python3 /ros_scripts/process_guard.py run "${REQUIRED_PROCESSES[@]}" &
 GUARD_PID=$!
 
-# docker stop шлёт SIGTERM нам (PID 1) — передаём детям, иначе ждали бы SIGKILL.
-trap 'kill -TERM "$LAUNCH_PID" "$GUARD_PID" 2>/dev/null; wait; exit 143' TERM INT
+# Остановить launch штатно и дождаться его: он выходит, когда rtabmap дописал базу. Сторож гасится первым —
+# icp_odometry выходит раньше rtabmap, и сторож принял бы это за отказ. Таймер — на случай, когда launch
+# не выходит и после собственных сроков: тогда SIGKILL, иначе перезапуск по отказу узла ждал бы вечно.
+# Таймер — один процесс sleep, а не подоболочка: после kill от него не остаётся сироты.
+stop_launch() {
+    local limit=$((RTABMAP_STOP_SAVE_S + RTABMAP_STOP_KILL_S + 10)) timer_pid finished=""
+    kill -TERM "$GUARD_PID" 2>/dev/null
+    kill -INT "$LAUNCH_PID" 2>/dev/null
+    sleep "$limit" &
+    timer_pid=$!
+    # Кто вышел первым — launch или таймер: wait -p (bash 5.1+) пишет его PID в finished.
+    wait -n -p finished "$LAUNCH_PID" "$timer_pid" 2>/dev/null
+    if [ "$finished" = "$timer_pid" ]; then
+        echo "[start_rtabmap.sh] launch не вышел за $limit с после SIGINT — SIGKILL" >&2
+        kill -KILL "$LAUNCH_PID" 2>/dev/null
+    fi
+    kill -TERM "$timer_pid" 2>/dev/null
+    wait "$LAUNCH_PID" 2>/dev/null
+}
+
+# docker stop шлёт SIGTERM нам (PID 1): без обработчика ядро его PID 1 не доставит, ждали бы SIGKILL.
+trap 'echo "[start_rtabmap.sh] остановка: SIGINT в launch, жду запись базы" >&2; stop_launch; exit 143' TERM INT
 
 # Любой выход, включая 0 у launch, — повод перезапуска контейнера.
 wait -n "$LAUNCH_PID" "$GUARD_PID"
 STATUS=$?
 echo "[start_rtabmap.sh] launch или сторож процессов завершились (код $STATUS), перезапуск контейнера" >&2
-kill -TERM "$LAUNCH_PID" "$GUARD_PID" 2>/dev/null
-wait
+stop_launch
 exit "$STATUS"

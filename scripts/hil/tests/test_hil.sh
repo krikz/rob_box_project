@@ -721,9 +721,9 @@ reset_state
 run_hil on >/dev/null
 : > "$WORK/docker.log"; : > "$WORK/ssh.log"
 run_hil "restart rtabmap" HIL_RTABMAP_MODE=localization HIL_MAPS_DIR="$WORK/other_maps"; rc=$?
-L_RSTOP=$(line_of "stop --time 60 rtabmap" "$WORK/docker.log")
+L_RSTOP=$(line_of "stop --time 150 rtabmap" "$WORK/docker.log")
 L_RUP=$(line_of "main.hil.yaml up -d --no-deps --pull never --force-recreate rtabmap" "$WORK/docker.log")
-check "restart rtabmap: выход 0 (rc=$rc), сначала docker stop --time 60, потом up --force-recreate только rtabmap" \
+check "restart rtabmap: выход 0 (rc=$rc), сначала docker stop --time 150, потом up --force-recreate только rtabmap" \
     '[ "$rc" -eq 0 ] && [ -n "$L_RSTOP" ] && [ -n "$L_RUP" ] && [ "$L_RSTOP" -lt "$L_RUP" ] && ! grep -q "force-recreate rtabmap ." "$WORK/docker.log"' \
     || cat "$WORK/out.log"
 check "restart: карта из замка (HIL_MAPS_DIR окружения не берётся), режим localization" \

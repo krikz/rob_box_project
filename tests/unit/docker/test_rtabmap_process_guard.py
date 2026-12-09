@@ -11,6 +11,14 @@
   (дальше контейнер поднимает ``restart: unless-stopped``);
 * healthcheck сервиса в compose называет те же процессы, что и стартовый скрипт;
 * база ``Dockerfile.rtabmap`` закреплена по digest, а не по плавающему тегу.
+
+Штатная остановка (#5312). Узел ``rtabmap`` пишет в базу хвост карты и последнюю позу только при своём закрытии,
+а ``ros2 launch`` гасит узлы только по SIGINT. До правки ``docker stop`` до узла не доходил вовсе: последняя поза
+в базу не попадала, после перезапуска rtabmap ставил робота туда, где закончили съёмку. Проверяется:
+
+* ``start_rtabmap.sh`` на подставном launch: SIGTERM скрипту (``docker stop``) — «узел» получил SIGINT, дописал
+  «базу», и только потом скрипт вышел;
+* сроки launch, ``stop_grace_period`` сервиса и сроки стендов согласованы.
 """
 
 from __future__ import annotations
@@ -205,16 +213,53 @@ python3() {
         echo "RUN: python3 $*"
     fi
 }
-# Подставной launch: поднимает два «узла» и живёт, пока жив хоть один, как ros2 launch.
-# Вывод «узлов» — в /dev/null: осиротев, они не должны держать открытым stdout теста.
-ros2() {
-    "$REAL_PYTHON" -c "$DUMMY_NODE" rtabmap >/dev/null 2>&1 &
-    echo $! > "$DUMMY_DIR/rtabmap.pid"
-    "$REAL_PYTHON" -c "$DUMMY_NODE" icp_odometry >/dev/null 2>&1 &
-    echo $! > "$DUMMY_DIR/icp_odometry.pid"
-    wait
-}
+# ros2 — подставной исполняемый файл в $DUMMY_DIR/bin (FAKE_LAUNCH), не функция: скрипт зовёт launch через
+# настоящий env --default-signal=INT, как на роботе.
+export PATH="$DUMMY_DIR/bin:$PATH"
 . "$SCRIPT" "$@"
+"""
+
+#: Подставной узел стартового скрипта. По SIGINT выходит; «rtabmap» перед выходом DUMMY_SAVE_S секунд
+#: «пишет базу» и ставит метку — как настоящий узел в деструкторе.
+FAKE_NODE = r"""
+import os, signal, sys, time
+name = sys.argv[1]
+open("/proc/self/comm", "w").write(name)
+stopped = []
+signal.signal(signal.SIGINT, lambda *_: stopped.append(1))
+while not stopped:
+    time.sleep(0.02)
+if name == "rtabmap":
+    time.sleep(float(os.environ.get("DUMMY_SAVE_S", "0")))
+    with open(os.path.join(os.environ["DUMMY_DIR"], "rtabmap.saved"), "w") as handle:
+        handle.write("saved\n")
+"""
+
+#: Подставной ``ros2 launch``: поднимает два «узла» и живёт, пока жив хоть один. Как настоящий launch (Humble),
+#: гасит узлы только по SIGINT; если SIGINT при старте стоял в «игнорировать» (фоновая задача bash без
+#: ``env --default-signal``), не слышит его вовсе — так проба ловит именно отказ #5312.
+FAKE_LAUNCH = r"""#!/usr/bin/env python3
+import os, signal, subprocess, sys, time
+directory = os.environ["DUMMY_DIR"]
+with open(os.path.join(directory, "launch.argv"), "w") as handle:
+    handle.write("\n".join(sys.argv[1:]))
+nodes = {}
+for name in ("rtabmap", "icp_odometry"):
+    nodes[name] = subprocess.Popen(
+        [sys.executable, "-c", os.environ["FAKE_NODE"], name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    with open(os.path.join(directory, name + ".pid"), "w") as handle:
+        handle.write(str(nodes[name].pid))
+def forward(*_):
+    for node in nodes.values():
+        if node.poll() is None:
+            node.send_signal(signal.SIGINT)
+if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN:
+    signal.signal(signal.SIGINT, forward)
+# Список, а не генератор: poll() должен дойти до каждого узла — убитый иначе остался бы зомби,
+# и сторож процессов видел бы его имя в /proc.
+while any([node.poll() is None for node in nodes.values()]):
+    time.sleep(0.02)
 """
 
 
@@ -234,53 +279,102 @@ def kill_quietly(pid: int) -> None:
         pass
 
 
-@linux_only
-def test_start_script_exits_when_icp_odometry_dies(tmp_path: Path) -> None:
+def start_live_script(tmp_path: Path, save_s: float = 0.0) -> subprocess.Popen:
+    """``start_rtabmap.sh`` с командой сервиса на подставном launch; узлы и их PID — в ``tmp_path``."""
     foreign = process_guard.running_names() & {"rtabmap", "icp_odometry"}
     if foreign:
         pytest.skip(f"на хосте уже есть процессы {sorted(foreign)} — тест не отличит их от своих")
+    fake_ros2 = tmp_path / "bin" / "ros2"
+    fake_ros2.parent.mkdir()
+    fake_ros2.write_text(FAKE_LAUNCH, encoding="utf-8")
+    fake_ros2.chmod(0o755)
     env = {
         **os.environ,
         "SCRIPT": START_SCRIPT.as_posix(),
         "REPO_COMMON": COMMON.as_posix(),
         "REAL_PYTHON": sys.executable,
-        "DUMMY_NODE": DUMMY_NODE,
+        "FAKE_NODE": FAKE_NODE,
         "DUMMY_DIR": tmp_path.as_posix(),
+        "DUMMY_SAVE_S": str(save_s),
         "ROS_DISTRO": "humble",
     }
     for switch in ("USE_SIM_TIME", "RTABMAP_START_MODE", "RTABMAP_SIM_TAG_LINEAR_VARIANCE", "RTABMAP_IMU_TOPIC"):
         env.pop(switch, None)
     args = ["ros2", "launch", "rtabmap_launch", "rtabmap.launch.py", "icp_odometry:=true", "use_sim_time:=false"]
-    script = subprocess.Popen(
+    return subprocess.Popen(
         [BASH, "-c", LIVE_PRELUDE, "bash", *args],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         encoding="utf-8",
     )
-    pids = []
-    try:
-        pids = [pid_from(tmp_path / "rtabmap.pid"), pid_from(tmp_path / "icp_odometry.pid")]
-        wait_for_names({"rtabmap", "icp_odometry"})
-        time.sleep(1.0)  # несколько сверок сторожа при живых узлах
-        if script.poll() is not None:
-            for pid in pids:
-                kill_quietly(pid)
-            pytest.fail(f"скрипт вышел при живых узлах (код {script.returncode}):\n{script.stdout.read()}")
-        os.kill(pids[1], signal.SIGKILL)  # icp_odometry умер, rtabmap и launch живы
-        assert script.wait(timeout=20) != 0
-        # Подставной rtabmap осиротел (настоящий launch погасил бы узел сам) — убираем до чтения вывода.
+
+
+def wait_live_nodes(tmp_path: Path, script: subprocess.Popen) -> list:
+    """Дождаться обоих «узлов» и убедиться, что скрипт при них живёт. Вернуть PID: rtabmap, icp_odometry."""
+    pids = [pid_from(tmp_path / "rtabmap.pid"), pid_from(tmp_path / "icp_odometry.pid")]
+    wait_for_names({"rtabmap", "icp_odometry"})
+    time.sleep(1.0)  # несколько сверок сторожа при живых узлах
+    if script.poll() is not None:
         for pid in pids:
             kill_quietly(pid)
+        pytest.fail(f"скрипт вышел при живых узлах (код {script.returncode}):\n{script.stdout.read()}")
+    return pids
+
+
+def finish_live_script(tmp_path: Path, script: subprocess.Popen) -> None:
+    for name in ("rtabmap", "icp_odometry"):
+        pid_file = tmp_path / f"{name}.pid"
+        if pid_file.exists() and pid_file.read_text(encoding="utf-8").strip():
+            kill_quietly(int(pid_file.read_text(encoding="utf-8").strip()))
+    if script.poll() is None:
+        script.kill()
+        script.wait(timeout=10)
+
+
+@linux_only
+def test_start_script_exits_when_icp_odometry_dies(tmp_path: Path) -> None:
+    script = start_live_script(tmp_path)
+    try:
+        pids = wait_live_nodes(tmp_path, script)
+        os.kill(pids[1], signal.SIGKILL)  # icp_odometry умер, rtabmap и launch живы
+        assert script.wait(timeout=20) != 0
+        saved = (tmp_path / "rtabmap.saved").exists()
+        # Узлы, если остались, убрать до чтения вывода: осиротевший сторож держал бы stdout теста открытым.
+        finish_live_script(tmp_path, script)
         output = script.stdout.read()
         assert "нет обязательных процессов: icp_odometry" in output
         assert "перезапуск контейнера" in output
+        # Оставшийся узел не убит, а остановлен штатно: rtabmap дописал «базу» и вышел сам.
+        assert saved, output
     finally:
-        for pid in pids:
-            kill_quietly(pid)
-        if script.poll() is None:
-            script.kill()
-            script.wait(timeout=10)
+        finish_live_script(tmp_path, script)
+
+
+@linux_only
+def test_docker_stop_lets_rtabmap_finish_writing_the_database(tmp_path: Path) -> None:
+    save_s = 1.5
+    script = start_live_script(tmp_path, save_s=save_s)
+    try:
+        wait_live_nodes(tmp_path, script)
+        asked = time.monotonic()
+        script.send_signal(signal.SIGTERM)  # docker stop: SIGTERM процессу PID 1 контейнера
+        code = script.wait(timeout=30)
+        took = time.monotonic() - asked
+        saved = (tmp_path / "rtabmap.saved").exists()
+        # Узлы, если остались, убрать до чтения вывода: осиротевший сторож держал бы stdout теста открытым.
+        finish_live_script(tmp_path, script)
+        output = script.stdout.read()
+        assert code == 143, output
+        # Узел получил SIGINT и дописал «базу» раньше, чем скрипт (а с ним контейнер) вышел.
+        assert saved, f"скрипт вышел за {took:.2f} с, «база» не дописана:\n{output}"
+        assert took >= save_s, f"скрипт вышел за {took:.2f} с — не дождался записи {save_s} с"
+        # Сроки эскалации launch переданы ему последними аргументами.
+        argv = (tmp_path / "launch.argv").read_text(encoding="utf-8").splitlines()
+        save, kill = stop_timeouts()
+        assert argv[-2:] == [f"sigterm_timeout:={save}", f"sigkill_timeout:={kill}"]
+    finally:
+        finish_live_script(tmp_path, script)
 
 
 # ── Compose и база ───────────────────────────────────────────────────────────
@@ -319,6 +413,57 @@ def test_start_script_runs_launch_under_the_guard() -> None:
     assert not re.search(r'^exec "\$@"', script, flags=re.MULTILINE)
     # Сторож лежит в общем каталоге скриптов, а сервис rtabmap этот каталог монтирует.
     assert "../common/scripts:/ros_scripts:ro" in rtabmap_service()["volumes"]
+
+
+# ── Штатная остановка: сроки и сигнал (#5312) ────────────────────────────────
+
+
+def stop_timeouts() -> tuple:
+    """Сроки launch из стартового скрипта: (до SIGTERM узлу, ещё до SIGKILL), секунды."""
+    script = START_SCRIPT.read_text(encoding="utf-8")
+    save = re.search(r"^RTABMAP_STOP_SAVE_S=(\d+)$", script, flags=re.MULTILINE)
+    kill = re.search(r"^RTABMAP_STOP_KILL_S=(\d+)$", script, flags=re.MULTILINE)
+    assert save and kill, "в start_rtabmap.sh нет RTABMAP_STOP_SAVE_S / RTABMAP_STOP_KILL_S"
+    return int(save.group(1)), int(kill.group(1))
+
+
+def grace_seconds(value) -> int:
+    match = re.fullmatch(r"(\d+)s", str(value))
+    assert match, f"срок остановки должен быть в секундах, например 150s: {value!r}"
+    return int(match.group(1))
+
+
+def test_start_script_stops_launch_with_sigint() -> None:
+    script = START_SCRIPT.read_text(encoding="utf-8")
+    # launch (Humble) гасит узлы только по SIGINT; SIGTERM убил бы его, а узлы погибли бы с контейнером.
+    assert 'kill -INT "$LAUNCH_PID"' in script
+    assert 'kill -TERM "$LAUNCH_PID"' not in script
+    # Фоновой задаче bash ставит SIGINT в «игнорировать» — launch должен стартовать с действием по умолчанию.
+    assert re.search(r"^\s+env --default-signal=INT$", script, flags=re.MULTILINE)
+    assert '"sigterm_timeout:=$RTABMAP_STOP_SAVE_S" "sigkill_timeout:=$RTABMAP_STOP_KILL_S"' in script
+    # Срок launch до SIGTERM узлу — запас на запись большой карты: умолчание launch (5 с) её обрывало бы.
+    save, _kill = stop_timeouts()
+    assert save >= 60
+
+
+def test_stop_grace_period_outlasts_launch_timeouts() -> None:
+    save, kill = stop_timeouts()
+    grace = grace_seconds(rtabmap_service()["stop_grace_period"])
+    # Страж срока в stop_launch убивает launch через save + kill + 10 с: Docker обязан ждать дольше.
+    assert grace > save + kill + 10
+    # Стенды останавливают rtabmap своими сроками — они не должны быть короче срока сервиса.
+    hil_conf = (ROOT / "scripts/hil/hil.conf").read_text(encoding="utf-8")
+    hil_stop = re.search(r'^: "\$\{HIL_RESTART_STOP_S:=(\d+)\}"$', hil_conf, flags=re.MULTILINE)
+    assert hil_stop and int(hil_stop.group(1)) >= grace
+    # compose.loc.yaml несёт теги compose (!reset) — yaml.safe_load его не читает, срок берём из текста сервиса.
+    sim_loc = (ROOT / "docker/sim/compose.loc.yaml").read_text(encoding="utf-8")
+    sim_grace = re.search(
+        r"^  rtabmap:\n(?:    .*\n|\n)*?    stop_grace_period: (\d+s)$", sim_loc, flags=re.MULTILINE
+    )
+    assert sim_grace and grace_seconds(sim_grace.group(1)) >= grace
+    loc_bench = (ROOT / "docker/sim/run_loc_bench.sh").read_text(encoding="utf-8")
+    bench_stop = re.search(r'docker stop -t (\d+) "\$SIM_PREFIX-rtabmap"', loc_bench)
+    assert bench_stop and int(bench_stop.group(1)) >= grace
 
 
 def test_rtabmap_base_image_is_pinned_by_digest() -> None:

@@ -298,6 +298,11 @@ ros2() {
     echo "RUN: ros2 $*"
     if [ -n "${LAUNCH_PRINTS:-}" ]; then printf '%s' "$LAUNCH_PRINTS"; fi
 }
+# start_rtabmap.sh (#5312) запускает launch через env --default-signal=INT: возвращает SIGINT действие по
+# умолчанию. Здесь launch — функция оболочки, env её не увидел бы: подставная обёртка просто зовёт команду.
+env() {
+    if [[ "$1" == --default-signal=* ]]; then shift; "$@"; else command env "$@"; fi
+}
 sleep() { :; }
 wait() { :; }
 kill() { :; }
@@ -354,8 +359,11 @@ def test_start_script_starts_with_the_recorded_place_database(tmp_path):
     assert "database_path:=/maps/masterskaja.db" in line
     assert "database_path:=/maps/rtabmap.db" not in line
     assert "база с прошлого запуска: /maps/masterskaja.db" in result.stdout
-    # Остальная команда прежняя: режим и IMU дописаны после аргументов compose.
-    assert line.endswith("imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true")
+    # Остальная команда прежняя: режим и IMU дописаны после аргументов compose, за ними — сроки остановки (#5312).
+    assert line.endswith(
+        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true"
+        " sigterm_timeout:=120 sigkill_timeout:=10"
+    )
 
 
 @needs_bash
