@@ -204,6 +204,7 @@ def cmd_cancel(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    from . import AGENT_VERSION
     from .status import collect, registry_pointer, render, verdict
     from .zenoh_rest import ZenohRest
 
@@ -219,7 +220,9 @@ def cmd_status(args: argparse.Namespace) -> int:
             else f"указатель канала `{args.channel}` не прочитан ({args.registry})"
         )
         notes.append(f"реестр {args.registry}, канал {args.channel}: {pointer or pointer_error}")
-    ok, problems = verdict(found, args.release or None, pointer=pointer, pointer_error=pointer_error)
+    ok, problems = verdict(
+        found, args.release or None, pointer=pointer, pointer_error=pointer_error, expected_agent=AGENT_VERSION
+    )
     text = render(args.robot_id, found, ok, problems, notes, registry_line)
     print(text)
     if args.summary:

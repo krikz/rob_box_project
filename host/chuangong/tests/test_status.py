@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from chuangong import AGENT_VERSION
 from chuangong import __main__ as cli
 from chuangong import release_format as rf
 from chuangong.registry import RegistryError
@@ -121,11 +122,13 @@ def test_render_without_registry_is_unchanged():
 
 
 class _Zenoh:
+    agent_version = AGENT_VERSION  # узлы со свежей установкой; тест про старый агент подменяет
+
     def __init__(self, url):
         self.url = url
 
     def get(self, selector):
-        return [(KEY + n, _rec(n)) for n in ("main", "vision", "sound")]
+        return [(KEY + n, _rec(n, agent_version=self.agent_version)) for n in ("main", "vision", "sound")]
 
     def subscribe(self, selector, timeout_s):
         return []
@@ -180,3 +183,29 @@ def test_status_pubkey_defaults_to_the_key_in_the_repo(tmp_path):
     assert cli._status_pubkey(str(tmp_path / "k.pub")) == tmp_path / "k.pub"
     in_repo = cli._status_pubkey("")
     assert in_repo.name == "release.pub" and in_repo.parent.name == "keys" and in_repo.is_file()
+
+
+# --- версия агента на плате против кода пульта
+
+
+def test_outdated_agent_on_a_node_is_named():
+    """09.12: на платах агент 0.1.0 от 11.11 — без activate/rollback/cancel, а status был зелёным."""
+    found = _all_nodes()
+    for record in found.values():
+        record["agent_version"] = "0.2.3"
+    found["sound"]["agent_version"] = "0.1.0"
+    assert verdict(found, None) == (True, [])  # без ожидаемой версии — как раньше
+    ok, problems = verdict(found, None, expected_agent="0.2.3")
+    assert not ok
+    assert problems == ["sound: агент 0.1.0, в репо 0.2.3 — переустановить (host/chuangong/install.sh)"]
+    text = render("RBXU100001", found, ok, problems, [])
+    assert text.splitlines()[2].endswith("| reason | agent_version |")
+    assert "| sound | available | 2026.11.09-1 |" in text and text.count("| 0.1.0 |") == 1
+
+
+def test_cli_fails_while_nodes_run_an_older_agent(status_cli, monkeypatch, capsys):
+    monkeypatch.setattr(_Zenoh, "agent_version", "0.1.0")
+    assert status_cli() == 1
+    out = capsys.readouterr().out
+    for node in ("main", "vision", "sound"):
+        assert f"- {node}: агент 0.1.0, в репо {AGENT_VERSION} — переустановить (host/chuangong/install.sh)" in out

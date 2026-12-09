@@ -66,14 +66,24 @@ def verdict(
     nodes: tuple[str, ...] = st.NODES,
     pointer: str | None = None,
     pointer_error: str | None = None,
+    expected_agent: str | None = None,
 ) -> tuple[bool, list[str]]:
-    """(всё ли хорошо, проблемы). `pointer` / `pointer_error` — итог `registry_pointer`, если реестр сверяли."""
+    """(всё ли хорошо, проблемы). `pointer` / `pointer_error` — итог `registry_pointer`, если реестр сверяли.
+
+    `expected_agent` — версия агента в коде пульта. Агент на плату ставит только install.sh (деплой его не
+    обновляет): 09.12 на платах стоял 0.1.0 от 11.11 без единой команды фазы C, а пульт об этом молчал (#4375).
+    """
     problems = [f"{n}: нет отчёта агента" for n in nodes if n not in found]
     if pointer_error:
         problems.append(f"реестр: {pointer_error}")
     for node, rec in sorted(found.items()):
         if rec.get("state") in {s.value for s in st.ERROR_STATES}:
             problems.append(f"{node}: {rec.get('state')} — {rec.get('reason')}")
+        if expected_agent and rec.get("agent_version") != expected_agent:
+            problems.append(
+                f"{node}: агент {rec.get('agent_version')}, в репо {expected_agent} — "
+                "переустановить (host/chuangong/install.sh)"
+            )
         if release and release not in (rec.get("available"), rec.get("staged")):
             problems.append(f"{node}: релиз {release} не виден (available={rec.get('available')})")
         if pointer and pointer not in (rec.get("available"), rec.get("staged")):
@@ -85,7 +95,7 @@ def verdict(
     return not problems, problems
 
 
-_COLUMNS = ("state", "available", "staged", "current", "mode", "hil_locked", "dirty", "ts", "reason")
+_COLUMNS = ("state", "available", "staged", "current", "mode", "hil_locked", "dirty", "ts", "reason", "agent_version")
 
 
 def render(
