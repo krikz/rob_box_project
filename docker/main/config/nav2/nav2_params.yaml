@@ -257,7 +257,14 @@ global_costmap:
   global_costmap:
     ros__parameters:
       update_frequency: 1.0
-      publish_frequency: 1.0
+      # 0 — карта не публикуется (costmap_2d_ros.cpp: publish_cycle_ < 0). Окно 120 x 120 м — это 5.76 МБ в
+      # /global_costmap/costmap_raw каждую секунду надёжным потоком, а читает его один smoother_server, которого
+      # дерево не зовёт. HIL Depot 09.12, второй проход: получатель не успел, planner_server встал в publish() на
+      # 5 с («Unable to push non droppable network message … Closing transport!»), пульс bond не ушёл 4 с, и
+      # lifecycle_manager сбросил весь Nav2 посреди цели: одна цель сорвана, две отвергнуты. Планировщик и
+      # IsPathValid берут карту из памяти planner_server, топик им не нужен. Диагностике, которой он нужен
+      # (planwatch.py, bag повтора M1), — оверлей publish_frequency: 1.0.
+      publish_frequency: 0.0
       global_frame: map
       robot_base_frame: base_footprint
       use_sim_time: false

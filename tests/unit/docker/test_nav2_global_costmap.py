@@ -80,3 +80,20 @@ def test_global_inflation_slopes_to_the_corridor_axis_and_local_does_not_change(
     # Локальная карта — про корпус в проёме, а не про путь: её радиус прежний и меньше глобального.
     assert lc["inflation_layer"]["inflation_radius"] == 0.57
     assert _inflation_cost(corridor_half, lc) == 0
+
+
+def test_global_costmap_is_not_published_and_local_still_is():
+    """Окно 120 x 120 м — мегабайты в секунду надёжным потоком; читать их в работе некому (#5298).
+
+    HIL Depot 09.12: получатель не успел, planner_server встал в publish(), пульс bond не ушёл 4 с —
+    lifecycle_manager сбросил Nav2 посреди цели. Локальная карта (5 x 5 м) нужна behavior_server.
+    """
+    gc, lc = _costmap("global_costmap"), _costmap("local_costmap")
+    cells = (gc["width"] / gc["resolution"]) * (gc["height"] / gc["resolution"])
+    assert cells > 5_000_000, "окно стало маленьким — пересмотреть, нужна ли тишина"
+    assert gc["publish_frequency"] == 0.0
+    assert lc["publish_frequency"] > 0.0
+    # Сим карту публикует: снимок берёт nav_bench.
+    for name in ("global_static.yaml", "global_none.yaml"):
+        overlay = yaml.safe_load((REPO / "src" / "rob_box_sim" / "config" / "nav2" / name).read_text(encoding="utf-8"))
+        assert overlay["global_costmap"]["global_costmap"]["ros__parameters"]["publish_frequency"] == 1.0
