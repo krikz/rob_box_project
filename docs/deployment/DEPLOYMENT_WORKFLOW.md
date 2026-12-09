@@ -388,16 +388,45 @@ cd ~/rob_box_project/docker/<роль> && bash ../../scripts/deploy/deployed_env
 ставит SHA-теги (`…-humble-dev-31dca63`). Образов с голым тегом на плате нет, а юнит при остановке
 делает `compose down` — после штатной перезагрузки стек не поднялся бы (Sound Pi, 09.12.2026, #5324).
 
-Как юнит попадает на плату. Vision Pi — шаг деплоя «Reinstall Systemd Units» переставляет его сам.
-Sound Pi и Main Pi — вручную, один раз после обновления кода (деплой их юниты не ставит, ADR-0159 §2.5):
-
-```bash
-cd ~/rob_box_project && sudo install -m 0644 host/<роль>/robbox-<роль>.service /etc/systemd/system/ \
-  && sudo systemctl daemon-reload
-```
-
 Пока новый юнит не установлен, на плате работает старый: перезагружать её штатно нельзя.
 Проверка: `systemctl cat robbox-<роль>.service | grep deployed_env.sh`.
+
+#### Хостовые файлы платы следуют чекауту (#4375)
+
+Юнит автозапуска `robbox-<роль>.service` и агент доставки chuangong лежат на плате вне чекаута:
+`/etc/systemd/system` и `/opt/rob_box/chuangong`. Обновление чекаута их не меняет. Замер 09.12.2026: агент на
+трёх платах был 0.1.0 при 0.2.3 в репозитории, а юнит из #5324 на Sound Pi и Main Pi ставили руками.
+
+Шаг деплоя «Host files follow the checkout» на каждой плате после обновления чекаута выполняет:
+
+```bash
+cd ~/rob_box_project && bash scripts/deploy/sync_host_files.sh --role <роль> --apply
+```
+
+| Что | Откуда | Когда меняется | Чего скрипт не делает |
+|---|---|---|---|
+| `robbox-<роль>.service` (Sound Pi, Main Pi) | `host/<роль>/` | файл на плате отличается от файла в чекауте | не запускает и не перезапускает юнит; делает только `daemon-reload` |
+| агент chuangong (три платы) | `host/chuangong/` | отличается код или юниты `chuangong.service`, `chuangong.timer` | не меняет `/etc/chuangong/chuangong.env`; таймер не включает и не выключает (изменённый `chuangong.timer` перезапускает, только если таймер активен) |
+
+Правила:
+
+- Шаг идёт только при деплое `develop` и `main`. Ветка e2e-раунда хостовые файлы не меняет.
+- Скрипт приводит к чекауту только то, что на плате уже установлено. Первая установка — `scripts/setup/setup_node.sh`.
+- На Vision Pi юнит по-прежнему переставляет шаг «Reinstall Systemd Units»: в `host/vision` своего юнита нет.
+- Сбой шага — предупреждение `Host files sync (#4375)` в итоге деплоя. Деплой продолжается, плата работает на прежних файлах.
+- ADR-0159 §2.5 откладывал такой шаг для Sound Pi, «пока `robbox-sound.service` не понадобится в CI». #5324 — этот случай.
+
+Посмотреть расхождения на плате, ничего не меняя:
+
+```bash
+cd ~/rob_box_project && bash scripts/deploy/sync_host_files.sh --role <роль>
+```
+
+Привести к чекауту руками, если шаг деплоя дал предупреждение (нужен sudo):
+
+```bash
+cd ~/rob_box_project && bash scripts/deploy/sync_host_files.sh --role <роль> --apply
+```
 
 ### 4. Initialization Wait
 
