@@ -66,8 +66,10 @@ pypath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else pri
 PYSEP=":"
 if command -v cygpath >/dev/null 2>&1; then PYSEP=";"; fi  # Windows-python: разделитель PYTHONPATH — «;»
 br() {  # br <аргументы rob_box_sim.building_run>: план и вердикты считает код
+    # tr: python под Windows печатает CRLF, а read оставляет \r в последнем поле. Курс «-24.5\r» шаг teleport
+    # читал как ключ argparse и падал: три старта из шести блока loc 09.12 прошли без телепорта.
     PYTHONPATH="$(pypath "$REPO_ROOT/src/rob_box_sim")${PYTHONPATH:+$PYSEP$PYTHONPATH}" "$PY" -X utf8 \
-        -m rob_box_sim.building_run "$@"
+        -m rob_box_sim.building_run "$@" | tr -d '\r'
 }
 remote() { rsh "$HIL_SANDBOX_HOST" "BUILDING_DIR=$D G=$GZ bash $D/building_remote.sh $*"; }
 

@@ -8,6 +8,9 @@
 from __future__ import annotations
 
 import math
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -440,6 +443,47 @@ def test_run_building_surveys_before_goals_by_default():
     assert block.index("step survey survey") < block.index("step explore goto")
     assert block.index("tool finish_mapping") < block.index("restart_stack restart_after_map")
     assert block.index("restart_stack restart_after_map") < block.index("step mapshot mapshot saved_map")
+
+
+def test_run_building_strips_carriage_returns_from_the_planner(tmp_path):
+    """Оператор на Windows: python печатает CRLF, а ``read`` оставляет ``\\r`` в последнем поле строки.
+
+    Курс «-24.5\\r» шаг ``teleport`` читал как ключ argparse («unrecognized arguments») и падал, положительный
+    курс ``float()`` переваривал. Блок ``loc`` 09.12: три старта из шести прошли без телепорта.
+    """
+    text = (REPO / "scripts/hil/building/run_building.sh").read_text(encoding="utf-8")
+    start = text.index("br() {")
+    function = text[start : text.index("\n}\n", start) + 3]  # noqa: E203
+    fake_python = tmp_path / "fake_python.sh"
+    fake_python.write_text("#!/bin/sh\nprintf '21.26 0.14 -24.5\\r\\n40.95 -4.27 102.6\\r\\n'\n", encoding="utf-8", newline="\n")
+    fake_python.chmod(0o755)
+    harness = "\n".join(
+        [
+            "set -euo pipefail",
+            "REPO_ROOT=/nonexistent",
+            "PYSEP=:",
+            "pypath() { printf '%s' \"$1\"; }",
+            f"PY='{fake_python.as_posix()}'",
+            function,
+            "while read -r x y yaw; do printf '[%s]' \"$yaw\"; done < <(br starts)",
+        ]
+    )
+    result = subprocess.run([_bash(), "-c", harness], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "[-24.5][102.6]"
+
+
+def _bash() -> str:
+    """bash для проверки оркестра. Под Windows «bash» из System32 — это WSL с другой файловой системой,
+    поэтому берём тот, что несёт Git for Windows: он же исполняет run_building.sh у оператора."""
+    if os.name != "nt":
+        return "bash"
+    git = Path(shutil.which("git") or "").resolve()
+    for root in git.parents[1:3]:
+        for relative in ("bin/bash.exe", "usr/bin/bash.exe"):
+            if (root / relative).is_file():
+                return str(root / relative)
+    pytest.skip("рядом с git.exe нет bash из Git for Windows")
 
 
 def test_cli_survey_line(capsys):

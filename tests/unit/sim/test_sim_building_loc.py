@@ -143,6 +143,25 @@ def test_evaluate_blocks():
     assert v["similar"].status == br.PASS  # телепорт и рестарт не скачки
 
 
+def test_start_without_teleport_is_not_counted_as_found():
+    """Шаг teleport упал — робота не переносили, искать ему было нечего. Блок loc 09.12 записал такому старту
+    «FOUND … затем library:ARRIVED»: честный итог — отрезок не проверен, блок не PASS."""
+    lines, samples = synthetic_run()
+    no_teleport = [x for x in lines if not ("TELEPORT" in x and "x=40.000" in x)]
+    assert len(no_teleport) == len(lines) - 1
+    v = {x.block: x for x in br.evaluate(br.parse_events(no_teleport), br.parse_goal_ends(no_teleport), samples)}
+    assert v["global_loc"].status == br.FAIL
+    assert "нашёл себя 0/1" in v["global_loc"].line()
+    assert "start_1 @(40.000,0.000) похожее: NO_TELEPORT" in v["global_loc"].line()
+    assert "FOUND" not in v["global_loc"].line()
+    # телепорт был, но не удался (ok=0) — то же самое
+    failed = [x.replace("ok=1", "ok=0") if ("TELEPORT" in x and "x=40.000" in x) else x for x in lines]
+    v = {x.block: x for x in br.evaluate(br.parse_events(failed), br.parse_goal_ends(failed), samples)}
+    assert "start_1 @(40.000,0.000) похожее: NO_TELEPORT" in v["global_loc"].line()
+    # рестарту на месте телепорт не нужен
+    assert v["restart"].status == br.PASS
+
+
 def write_run(tmp_path: Path):
     lines, samples = synthetic_run()
     (tmp_path / "steps").mkdir()
