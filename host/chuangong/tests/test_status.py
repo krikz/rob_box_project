@@ -7,7 +7,7 @@ from chuangong import AGENT_VERSION
 from chuangong import __main__ as cli
 from chuangong import release_format as rf
 from chuangong.registry import RegistryError
-from chuangong.status import collect, registry_pointer, render, verdict
+from chuangong.status import collect, registry_pointer, registry_release, release_images, render, verdict
 from fakes import FakeZenoh
 
 
@@ -162,8 +162,11 @@ def test_cli_with_registry_checks_the_whole_path(status_cli, world, capsys, tmp_
     args = ("--registry", "http://registry.test", "--pubkey", str(world.pubkey), "--summary", str(summary))
     assert status_cli(*args) == 0
     out = capsys.readouterr().out
-    assert "**Реестр:** канал `dev` → `2026.11.09-1`, подпись верна (http://registry.test)" in out
-    assert "реестр http://registry.test, канал dev: 2026.11.09-1" in out  # в «как собирали»
+    registry_line = "канал `dev` → `2026.11.09-1`, подпись верна, образы релиза в реестре: 6 из 6"
+    assert f"**Реестр:** {registry_line} (http://registry.test)" in out
+    assert (
+        "реестр http://registry.test, канал dev: 2026.11.09-1; образы релиза в реестре: 6 из 6" in out
+    )  # «как собирали»
     assert summary.read_text(encoding="utf-8") in out
 
     world.publish("2026.11.10-1")  # новый релиз в реестре, платы его ещё не видят
@@ -209,3 +212,93 @@ def test_cli_fails_while_nodes_run_an_older_agent(status_cli, monkeypatch, capsy
     out = capsys.readouterr().out
     for node in ("main", "vision", "sound"):
         assert f"- {node}: агент 0.1.0, в репо {AGENT_VERSION} — переустановить (host/chuangong/install.sh)" in out
+
+
+# --- образы релиза под указателем канала лежат в реестре (#4375) -----------------------------------------------
+#
+# release.yaml называет образы по digest, ночная чистка реестра считает их по тегам. Указатель канала двигает
+# только полная сборка; после N сборок одного сервиса его образ из релиза вычищается. Подпись при этом верна.
+
+
+def _drop_image(world, role, service):
+    """Чистка реестра удалила манифест образа; release.yaml и указатель канала остались."""
+    repo, digest = world.images[role][service].split("/", 1)[1].split("@")
+    del world.transport.manifests[(repo, digest)]
+
+
+def test_release_images_are_all_in_the_registry(world):
+    release, error = registry_release(world.registry, "dev", world.pubkey)
+    assert error is None
+    assert release_images(world.registry, release) == (6, [], None)
+
+
+def test_image_purged_from_the_registry_is_named_by_role_and_service(world):
+    _drop_image(world, "main", "main-svc1")
+    _drop_image(world, "sound", "sound-svc0")
+    release, _ = registry_release(world.registry, "dev", world.pubkey)
+
+    checked, missing, error = release_images(world.registry, release)
+
+    assert (checked, missing, error) == (6, ["main/main-svc1", "sound/sound-svc0"], None)
+
+
+def test_images_are_checked_without_downloading_them(world):
+    """18 образов робота весят гигабайты: пульт спрашивает HEAD манифеста, блобы не трогает."""
+    release, _ = registry_release(world.registry, "dev", world.pubkey)
+    world.transport.calls.clear()
+
+    release_images(world.registry, release)
+
+    assert {method for method, _, _ in world.transport.calls} == {"HEAD"}
+    assert all("/manifests/sha256:" in url for _, url, _ in world.transport.calls)
+
+
+def test_external_images_are_not_looked_up_in_the_site_registry(world):
+    """Сторонние образы плата берёт из их реестров: в реестре площадки их нет, и это не пропажа."""
+    release, _ = registry_release(world.registry, "dev", world.pubkey)
+    world.transport.calls.clear()
+
+    release_images(world.registry, release)
+
+    assert not [url for _, url, _ in world.transport.calls if "ab" * 32 in url or "zenoh" in url]
+
+
+def test_registry_that_fails_midway_is_a_reason_not_a_crash(world):
+    release, _ = registry_release(world.registry, "dev", world.pubkey)
+
+    class Flaky:
+        def manifest_exists(self, repo, digest):
+            raise RegistryError("манифест krikz/rob_box:sha256:…: HTTP 502")
+
+    checked, missing, error = release_images(Flaky(), release)
+
+    assert checked == 0 and missing == []
+    assert error.startswith("main/main-svc0: ") and "HTTP 502" in error
+
+
+def test_path_is_not_closed_while_the_release_cannot_be_downloaded(world):
+    """Три узла видят релиз, подпись верна — и всё же релиз не доставить: это не «всё хорошо»."""
+    ok, problems = verdict(_all_nodes(), None, pointer="2026.11.09-1", missing_images=["main/main-svc1"])
+
+    assert not ok
+    assert problems == [
+        "реестр: у релиза 2026.11.09-1 нет образов main/main-svc1 — релиз не скачать. "
+        "Пересобрать (L: Build All Services) и проверить чистку реестра"
+    ]
+
+
+def test_unfinished_image_check_is_a_problem_too(world):
+    ok, problems = verdict(_all_nodes(), None, pointer="2026.11.09-1", images_error="main/main-svc0: HTTP 502")
+
+    assert not ok
+    assert problems == ["реестр: образы релиза 2026.11.09-1 не проверены — main/main-svc0: HTTP 502"]
+
+
+def test_cli_fails_and_names_the_purged_image(status_cli, world, capsys):
+    _drop_image(world, "vision", "vision-svc0")
+
+    assert status_cli("--registry", "http://registry.test", "--pubkey", str(world.pubkey)) == 1
+
+    out = capsys.readouterr().out
+    assert "подпись верна, образов релиза в реестре нет: 1 из 6 (http://registry.test)" in out
+    assert "нет образов vision/vision-svc0 — релиз не скачать" in out
