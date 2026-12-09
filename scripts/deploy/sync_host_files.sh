@@ -107,8 +107,11 @@ as_root() {
 
 agent_version() { sed -n 's/^AGENT_VERSION *= *"\(.*\)"$/\1/p' "$1/__init__.py" 2> /dev/null; }
 
-# Отпечаток кода агента: имена и содержимое всех *.py каталога.
-agent_print() { (cd "$1" 2> /dev/null && LC_ALL=C sha256sum -- *.py 2> /dev/null); }
+# Отпечаток кода агента: имена и содержимое всех *.py каталога, в порядке локали C.
+# LC_ALL экспортируется в подоболочке до раскрытия *.py: присваивание перед командой (`LC_ALL=C cmd`)
+# на порядок имён не влияет, а при выходе bash возвращает прежнюю локаль и ругается, если её на плате нет
+# (деплой 09.12.2026: «setlocale: LC_ALL: cannot change locale (en_US.UTF-8)» по четыре строки на плату).
+agent_print() { (cd "$1" 2> /dev/null && export LC_ALL=C && sha256sum -- *.py 2> /dev/null); }
 
 sync_unit() {
     local unit="robbox-$role.service"
