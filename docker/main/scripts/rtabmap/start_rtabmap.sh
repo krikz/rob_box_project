@@ -107,6 +107,29 @@ if [ "$RTABMAP_START_MODE" = "localization" ]; then
     done
 fi
 
+# ── Поза после обрыва питания (#5323) ───────────────────────────────────────
+# Узел пишет последнюю позу в базу только при своём закрытии: после обрыва питания он поднялся бы там, где его
+# в последний раз остановили штатно. pose_keeper.py в работе пишет позу в файл рядом с картой (узел сторожа
+# запускается ниже, рядом с launch). Здесь, до запуска узла: если записи можно верить — файл базы с момента
+# записи не менялся, то есть узел был оборван, — поза уходит узлу аргументом launch initial_pose, и он с первого
+# обновления стоит где надо. Позже, через тему, было бы хуже: пока узел стоит в старой позе, Nav2 рисует
+# препятствия в глобальной карте стоимости не там. Ответ проверяется ещё раз: в команду идут только шесть чисел.
+POSE_STATE="${RTABMAP_POSE_STATE:-/maps/.last_pose.json}"
+POSE_KEEPER_ARGS=(--state "$POSE_STATE" --start-mode "$RTABMAP_START_MODE" --active-db-state "$ACTIVE_DB_STATE")
+for launch_arg in "${LAUNCH_ARGS[@]}"; do
+    case "$launch_arg" in
+        database_path:=*) POSE_KEEPER_ARGS+=(--default-db "${launch_arg#database_path:=}") ;;
+    esac
+done
+if [ "$RTABMAP_START_MODE" = "localization" ]; then
+    start_pose="$(python3 /scripts/pose_keeper.py start-pose "${POSE_KEEPER_ARGS[@]}")"
+    start_pose_format='^-?[0-9]+\.[0-9]+( -?[0-9]+\.[0-9]+){5}$'
+    if [[ "$start_pose" =~ $start_pose_format ]]; then
+        echo "[start_rtabmap.sh] узел был оборван — начальная поза из записи сторожа: $start_pose"
+        LAUNCH_ARGS+=("initial_pose:=$start_pose")
+    fi
+fi
+
 echo "[start_rtabmap.sh] Launching with ${MODE_LAUNCH_ARGS[*]}: ${LAUNCH_ARGS[*]}"
 
 # ── Штатная остановка (#5312) ───────────────────────────────────────────────
@@ -156,20 +179,12 @@ LAUNCH_PID=$!
 python3 /ros_scripts/process_guard.py run "${REQUIRED_PROCESSES[@]}" &
 GUARD_PID=$!
 
-# ── Сторож позы (#5323) ─────────────────────────────────────────────────────
-# Узел пишет последнюю позу в базу только при своём закрытии: после обрыва питания rtabmap ставит робота туда,
-# где его в последний раз остановили штатно. pose_keeper.py в работе пишет позу в файл рядом с картой, а на
-# старте, если файл базы с момента записи не менялся (узел оборван), отдаёт её узлу через /rtabmap/initialpose.
+# ── Узел сторожа позы (#5323) ───────────────────────────────────────────────
+# Пишет позу в файл рядом с картой, пока rtabmap работает (что с записью делается на старте — выше, у
+# initial_pose). Если узел всё же поднялся не в записанной позе, отдаёт её через /rtabmap/initialpose.
 # supervise — обвязка: держит узел сторожа живым. Обязательным процессом сторож не считается: без него rtabmap
 # работает как раньше, и перезапускать из-за него контейнер незачем. Запуск — после launch и сторожа процессов:
 # выше $! должен остаться их PID.
-POSE_STATE="${RTABMAP_POSE_STATE:-/maps/.last_pose.json}"
-POSE_KEEPER_ARGS=(--state "$POSE_STATE" --start-mode "$RTABMAP_START_MODE" --active-db-state "$ACTIVE_DB_STATE")
-for launch_arg in "${LAUNCH_ARGS[@]}"; do
-    case "$launch_arg" in
-        database_path:=*) POSE_KEEPER_ARGS+=(--default-db "${launch_arg#database_path:=}") ;;
-    esac
-done
 if [ "${#SIM_TIME_ROS_ARGS[@]}" -gt 0 ]; then
     POSE_KEEPER_ARGS+=(--ros-args "${SIM_TIME_ROS_ARGS[@]}")
 fi

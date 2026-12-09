@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import random
 import signal
@@ -158,6 +159,74 @@ def test_recorded_pose_is_not_given_back(state, start_mode, database, stamp, nod
 def test_restore_threshold_edges(node_pose, expected) -> None:
     restore, _reason = pose_keeper.decide(recorded_state(), "localization", DB, STAMP, node_pose)
     assert restore is expected
+
+
+# ── Поза до запуска узла ─────────────────────────────────────────────────────
+# Основной путь: start_rtabmap.sh спрашивает start-pose и передаёт позу узлу аргументом launch initial_pose.
+# Через тему поза приходит после первого обновления узла, и Nav2 успевает нарисовать препятствия не там.
+
+
+def test_untouched_database_makes_the_record_trusted_without_asking_the_node() -> None:
+    pose, reason = pose_keeper.trusted_record(recorded_state(), "localization", DB, STAMP)
+    assert pose == RECORDED
+    assert "не менялся" in reason and "оборван" in reason
+
+
+@pytest.mark.parametrize(
+    "state,start_mode,database,stamp,why",
+    [
+        (None, "localization", DB, STAMP, "файла с позой нет"),
+        (recorded_state(pose_yaw_deg=None), "localization", DB, STAMP, "в файле нет позы"),
+        (recorded_state(), "mapping", DB, STAMP, "старт в режиме mapping"),
+        (recorded_state(), "localization", "/maps/sklad.db", STAMP, "для другой базы"),
+        (recorded_state(), "localization", DB, None, "не читается"),
+        (recorded_state(), "localization", DB, "3367937:14073856:1796845999000000000", "менялся"),
+    ],
+)
+def test_record_is_not_trusted(state, start_mode, database, stamp, why) -> None:
+    pose, reason = pose_keeper.trusted_record(state, start_mode, database, stamp)
+    assert pose is None
+    assert why in reason
+
+
+def test_launch_pose_is_six_numbers_with_the_heading_in_radians() -> None:
+    assert pose_keeper.launch_pose(Pose(-3.5, 2.25, -90.0)) == "-3.500000 2.250000 0.000000 0.000000 0.000000 -1.570796"
+    text = pose_keeper.launch_pose(Pose(4.3990445, 3.5129771, 99.24324))
+    x, y, z, roll, pitch, yaw = (float(value) for value in text.split(" "))
+    assert (z, roll, pitch) == (0.0, 0.0, 0.0)
+    # Шесть знаков после запятой: микрон и доля угловой секунды — точнее записанной позы.
+    assert x == pytest.approx(4.3990445, abs=1e-6) and y == pytest.approx(3.5129771, abs=1e-6)
+    assert yaw == pytest.approx(math.radians(99.24324), abs=1e-6)
+    assert all(len(value.split(".")[1]) == 6 for value in text.split(" "))
+
+
+def test_start_pose_command_prints_the_pose_only_for_a_trusted_record(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    database = tmp_path / "rtabmap.db"
+    database.write_bytes(b"map")
+    state = tmp_path / ".last_pose.json"
+    arguments = ["--state", str(state), "--active-db-state", str(tmp_path / ".active_db"), "--default-db", str(database)]
+
+    assert pose_keeper.main(["start-pose", *arguments]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "" and "файла с позой нет" in captured.err
+
+    recorded = recorded_state(db=str(database), db_stamp=pose_keeper.db_stamp(str(database)))
+    pose_keeper.save_state(str(state), recorded)
+    assert pose_keeper.main(["start-pose", *arguments]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == pose_keeper.launch_pose(RECORDED) + "\n"  # на stdout — только поза: её читает скрипт
+    assert "начальная поза узлу" in captured.err
+
+    assert pose_keeper.main(["start-pose", *arguments, "--start-mode", "mapping"]) == 0
+    assert capsys.readouterr().out == ""
+
+    with open(database, "ab") as handle:  # узел закрылся штатно и дописал базу
+        handle.write(b"last pose")
+    assert pose_keeper.main(["start-pose", *arguments]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "" and "менялся" in captured.err
 
 
 # ── Когда поза пишется ───────────────────────────────────────────────────────
@@ -461,6 +530,21 @@ def test_power_cut_gives_the_parked_pose_back(robot: Robot, capsys: pytest.Captu
     assert robot.received == [PARKED]
     assert robot.recorded().boot == "boot-2"
     assert "поза восстановлена" in capsys.readouterr().err
+
+
+def test_node_that_got_the_pose_at_start_is_left_alone(robot: Robot, capsys: pytest.CaptureFixture) -> None:
+    first = robot.boot()
+    first.on_update(HOME, ref_id=1)
+    drive(first, HOME, PARKED)
+    # Обрыв. Стартовый скрипт спросил start-pose и передал позу узлу до запуска: узел поднялся уже в ней.
+    database, stamp = str(robot.database), pose_keeper.db_stamp(str(robot.database))
+    given, _reason = pose_keeper.trusted_record(robot.recorded(), "localization", database, stamp)
+    assert given == PARKED
+    second = robot.boot()
+    second.on_update(Pose(PARKED.x + 0.004, PARKED.y - 0.003, PARKED.yaw_deg + 0.2), ref_id=1)
+    assert robot.received == []  # через тему отдавать нечего
+    assert "совпадает с записанной" in capsys.readouterr().err
+    assert robot.recorded().boot == "boot-2"
 
 
 def test_graceful_stop_leaves_the_node_pose_alone(robot: Robot, capsys: pytest.CaptureFixture) -> None:
@@ -853,6 +937,22 @@ def test_start_script_gives_the_keeper_the_database_mode_and_state_of_this_start
     # База — та, что ушла в команду узла после подстановки базы прошлого запуска (#4346).
     assert code.index('LAUNCH_ARGS[index]="database_path:=$active_db"') < code.index("POSE_KEEPER_ARGS+=(--default-db")
     assert 'POSE_KEEPER_ARGS+=(--ros-args "${SIM_TIME_ROS_ARGS[@]}")' in code
+
+
+def test_start_script_hands_the_trusted_pose_to_the_node_before_it_starts() -> None:
+    code = start_script_code()
+    asked = 'start_pose="$(python3 /scripts/pose_keeper.py start-pose "${POSE_KEEPER_ARGS[@]}")"'
+    given = 'LAUNCH_ARGS+=("initial_pose:=$start_pose")'
+    assert asked in code and given in code
+    # Только в localization, только шесть чисел, и до того, как команда launch собрана.
+    block = code[code.index('POSE_STATE="${RTABMAP_POSE_STATE') : code.index('echo "[start_rtabmap.sh] Launching with')]
+    assert 'if [ "$RTABMAP_START_MODE" = "localization" ]; then' in block
+    assert "start_pose_format='^-?[0-9]+\\.[0-9]+( -?[0-9]+\\.[0-9]+){5}$'" in block
+    assert 'if [[ "$start_pose" =~ $start_pose_format ]]; then' in block
+    assert block.index(asked) < block.index(given)
+    assert code.index(given) < code.index("LAUNCH_COMMAND=(")
+    # База у start-pose — та, что уйдёт узлу после подстановки базы прошлого запуска (#4346).
+    assert code.index('LAUNCH_ARGS[index]="database_path:=$active_db"') < code.index(asked)
 
 
 def test_keeper_state_lives_on_the_writable_maps_volume() -> None:

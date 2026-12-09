@@ -11,9 +11,15 @@
   слушатель TF в Python стоил бы долей ядра) и пишет её в файл рядом с картой, когда робот сдвинулся или
   встал. Вместе с позой — отпечаток файла базы на этот момент: inode, размер, время изменения. Файл — две
   ячейки по блоку: новая запись ложится поверх более старой, оборванная запись оставляет прошлую;
-* на старте контейнера один раз сравнивает позу, с которой поднялся узел, с записанной. Файл базы с момента
-  записи не менялся — значит, узел при закрытии в неё ничего не дописал и поза в базе старше записанной:
-  сторож отдаёт записанную через ``/rtabmap/initialpose``.
+* на старте контейнера записанная поза возвращается узлу, если файл базы с момента записи не менялся —
+  значит, узел при закрытии в неё ничего не дописал и поза в базе старше записанной. Основной путь — до запуска
+  узла: ``start_rtabmap.sh`` спрашивает ``start-pose`` и передаёт позу аргументом launch ``initial_pose``, узел с
+  первого обновления стоит где надо. Запасной — после запуска: узел сторожа сравнивает позу, с которой поднялся
+  rtabmap, с записанной и, если они разошлись, отдаёт записанную через ``/rtabmap/initialpose``.
+
+Почему основной путь — до запуска. Через тему поза приходит после первого обновления узла: стенд HIL 10.12.2026 —
+около секунды rtabmap публиковал ``map → odom`` со старой позой, Nav2 за это время нарисовал в глобальной карте
+стоимости стены не там, и следующая цель шла в объезд (93 с вместо 40).
 
 Почему свидетель — файл базы, а не пометка «остановлен штатно». В localization узел не трогает файл ни при
 открытии, ни в работе, а при штатном закрытии дописывает всегда (робот, 09.12.2026: контейнер запущен в
@@ -25,13 +31,15 @@
 
 Использование::
 
-    pose_keeper.py supervise --state /maps/.last_pose.json --start-mode localization \
-                             --active-db-state /maps/.active_db --default-db /maps/rtabmap.db [--ros-args ...]
+    pose_keeper.py start-pose --state /maps/.last_pose.json --start-mode localization \
+                              --active-db-state /maps/.active_db --default-db /maps/rtabmap.db
+    pose_keeper.py supervise  ...те же ключи... [--ros-args ...]
     pose_keeper.py run --boot <метка запуска> ...те же ключи...
     pose_keeper.py show --state /maps/.last_pose.json
     pose_keeper.py selftest
 
-``supervise`` запускает ``start_rtabmap.sh``: держит узел ``run`` живым и выдаёт ему метку запуска контейнера.
+``start-pose`` и ``supervise`` зовёт ``start_rtabmap.sh``. Первая печатает позу для ``initial_pose`` (или
+ничего), вторая держит узел ``run`` живым и выдаёт ему метку запуска контейнера.
 """
 
 from __future__ import annotations
@@ -280,6 +288,33 @@ def active_db(active_db_state: str, default_db: str) -> str:
     return recorded or default_db
 
 
+def trusted_record(
+    state: Optional[State],
+    start_mode: str,
+    database: str,
+    stamp: Optional[str],
+) -> Tuple[Optional[Pose], str]:
+    """Записанная поза, если ей можно верить на этом старте, и причина одной фразой.
+
+    Можно — когда всё сразу: старт в localization, запись сделана для этой же базы и файл базы с тех пор
+    не менялся. Тогда поза в базе старше записанной.
+    """
+    if state is None:
+        return None, "файла с позой нет"
+    recorded = state.pose
+    if recorded is None:
+        return None, "в файле нет позы"
+    if start_mode != MODE_LOCALIZATION:
+        return None, f"старт в режиме {start_mode}"
+    if state.db != database:
+        return None, f"запись сделана для другой базы: {state.db}"
+    if stamp is None:
+        return None, f"файл базы {database} не читается"
+    if state.db_stamp != stamp:
+        return None, "файл базы менялся после записи позы: поза в базе не старше записанной"
+    return recorded, "файл базы после записи позы не менялся — узел оборван"
+
+
 def decide(
     state: Optional[State],
     start_mode: str,
@@ -287,28 +322,22 @@ def decide(
     stamp: Optional[str],
     node_pose: Pose,
 ) -> Tuple[bool, str]:
-    """Отдавать ли узлу записанную позу. Возвращает (да/нет, причина одной фразой).
+    """Отдавать ли работающему узлу записанную позу. Возвращает (да/нет, причина одной фразой).
 
-    Да — только когда всё сразу: старт в localization, запись сделана для этой же базы, файл базы с тех пор
-    не менялся, а поза узла расходится с записанной заметнее дрожания.
+    Да — когда записи можно верить (:func:`trusted_record`), а поза узла расходится с ней заметнее дрожания.
     """
-    if state is None:
-        return False, "файла с позой нет"
-    recorded = state.pose
+    recorded, reason = trusted_record(state, start_mode, database, stamp)
     if recorded is None:
-        return False, "в файле нет позы"
-    if start_mode != MODE_LOCALIZATION:
-        return False, f"старт в режиме {start_mode}"
-    if state.db != database:
-        return False, f"запись сделана для другой базы: {state.db}"
-    if stamp is None:
-        return False, f"файл базы {database} не читается"
-    if state.db_stamp != stamp:
-        return False, "файл базы менялся после записи позы: поза в базе не старше записанной"
+        return False, reason
     moved, turned = node_pose.distance_to(recorded)
     if close_enough(node_pose, recorded):
         return False, f"поза узла совпадает с записанной ({moved:.2f} м, {turned:.1f}°)"
-    return True, f"файл базы после записи позы не менялся — узел оборван; расхождение {moved:.2f} м и {turned:.1f}°"
+    return True, f"{reason}; расхождение {moved:.2f} м и {turned:.1f}°"
+
+
+def launch_pose(pose: Pose) -> str:
+    """Поза в формате аргумента ``initial_pose`` rtabmap.launch.py: ``x y z roll pitch yaw``, углы в радианах."""
+    return f"{pose.x:.6f} {pose.y:.6f} 0.000000 0.000000 0.000000 {math.radians(pose.yaw_deg):.6f}"
 
 
 def median_pose(poses: Sequence[Pose]) -> Pose:
@@ -652,6 +681,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Поза робота переживает обрыв питания (#5323)")
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in (
+        ("start-pose", "до запуска узла: напечатать позу для initial_pose, если записи можно верить"),
         ("supervise", "обвязка: держать узел run живым, выдать ему метку запуска контейнера"),
         ("run", "узел: писать позу и один раз на старте решить, отдавать ли её rtabmap"),
         ("show", "напечатать файл сторожа"),
@@ -665,6 +695,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         command.add_argument("--start-mode", default=MODE_LOCALIZATION)
         command.add_argument("--active-db-state", default=DEFAULT_ACTIVE_DB_STATE)
         command.add_argument("--default-db", default="", help="база из команды сервиса")
+        if name == "start-pose":
+            continue
         command.add_argument("--info-topic", default="/rtabmap/info")
         command.add_argument("--initialpose-topic", default="/rtabmap/initialpose")
         command.add_argument("--map-frame", default="map")
@@ -676,6 +708,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if arguments.command == "show":
         state = load_state(arguments.state)
         print(json.dumps(asdict(state), ensure_ascii=False, sort_keys=True) if state else "{}")
+        return 0
+    if arguments.command == "start-pose":
+        database = active_db(arguments.active_db_state, arguments.default_db)
+        recorded, reason = trusted_record(
+            load_state(arguments.state), arguments.start_mode, database, db_stamp(database)
+        )
+        if recorded is None:
+            say(f"начальную позу узлу не задаю: {reason}")
+            return 0
+        say(f"начальная поза узлу — записанная {recorded.text()}: {reason}")
+        print(launch_pose(recorded))
         return 0
     if arguments.command == "supervise":
         node_command = [
