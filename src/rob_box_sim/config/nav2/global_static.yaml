@@ -19,6 +19,8 @@
 global_costmap:
   global_costmap:
     ros__parameters:
+      # В симе карта публикуется: её снимок берёт rob_box_sim.nav_bench. На роботе — нет (nav2_params.yaml).
+      publish_frequency: 1.0
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
