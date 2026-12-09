@@ -41,8 +41,9 @@ from rob_box_core.battery import voltage_to_percent  # noqa: F401 (реэксп�
 # Батарея: вольты → проценты
 # ---------------------------------------------------------------------------
 # ``PerceptionEvent.battery_voltage`` — напряжение бортовой шины в вольтах
-# (context_aggregator_node берёт его из /dynamic_joint_states: joint ``battery``,
-# интерфейс ``voltage``). Кривая «вольты -> проценты» и пороги (10S Li-ion,
+# (context_aggregator_node берёт его из /battery_state; туда его кладёт
+# battery_state_publisher из joint ``battery`` ros2_control, интерфейс ``voltage``).
+# Кривая «вольты -> проценты» и пороги (10S Li-ion,
 # 32..42 В) живут в одном месте — ``rob_box_core.battery``; здесь только импорт.
 #
 # Важно: агрегатор пишет 0.0, когда данных о батарее ещё не было

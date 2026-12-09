@@ -21,7 +21,7 @@ Perception Context Aggregator node.
 - /voice/speech/request (ответы робота: реплики агента personality, dialog v2)
 - /voice/command/intent (intent команд)
 - /voice/command/feedback (feedback команд)
-- /dynamic_joint_states (joint battery, интерфейс voltage)
+- /battery_state (напряжение батареи, 2 Гц; публикует battery_state_publisher того же контейнера)
 
 Публикует:
 - /perception/context_update (PerceptionEvent) - агрегированный контекст
@@ -32,8 +32,6 @@ import json
 import time
 from typing import Dict, List, Optional
 
-from control_msgs.msg import DynamicJointState
-
 from geometry_msgs.msg import Pose, PoseWithCovarianceStamped
 
 from nav_msgs.msg import Odometry
@@ -43,7 +41,7 @@ from rcl_interfaces.msg import Log
 import rclpy
 from rclpy.node import Node
 
-from rob_box_perception.battery_state import extract_battery_voltage
+from rob_box_perception.battery_state import voltage_from_battery_state
 from rob_box_perception.apriltag_view import VisibleTags
 from rob_box_perception.core.robot_speech import SPEECH_REQUEST_TOPIC, robot_said
 from rob_box_perception.motion_state import MotionEstimator
@@ -63,6 +61,7 @@ from rob_box_perception.vision_hailo_loader import (
 )
 
 from rob_box_dialog_msgs.msg import SpeechRequest, Utterance
+from sensor_msgs.msg import BatteryState
 from std_msgs.msg import String
 
 # Custom messages
@@ -200,11 +199,13 @@ class ContextAggregatorNode(Node):
         #     10
         # )
 
-        # Battery monitoring from ros2_control
-        self.joint_states_sub = self.create_subscription(
-            DynamicJointState,
-            '/dynamic_joint_states',
-            self.on_joint_states,
+        # Батарея - из /battery_state (2 Гц), а не из потока ros2_control
+        # /dynamic_joint_states: там 50 сообщений в секунду, и их разбор в Python
+        # стоил узлу около 9 % ядра Main Pi ради одного числа (#5301).
+        self.battery_sub = self.create_subscription(
+            BatteryState,
+            '/battery_state',
+            self.on_battery_state,
             10
         )
 
@@ -426,9 +427,9 @@ class ContextAggregatorNode(Node):
             if len(self.recent_warnings) > 5:
                 self.recent_warnings.pop(0)
 
-    def on_joint_states(self, msg: DynamicJointState):
-        """Напряжение батареи: joint ``battery``, интерфейс ``voltage`` (#4001)."""
-        volts = extract_battery_voltage(msg.joint_names, msg.interface_values)
+    def on_battery_state(self, msg: BatteryState):
+        """Напряжение батареи из ``/battery_state`` (#4001, #5301); «нет данных» прошлое не стирает."""
+        volts = voltage_from_battery_state(msg.present, msg.voltage)
         if volts is not None:
             self.current_sensors['battery'] = volts
 
