@@ -6,6 +6,9 @@ name: "F: Update Robot"
 # update/rollback/cancel при валидных полях — not_wired (job exit != 0), не зелёный «успех без дела».
 # Команда и отчёт — один operation_id (= github.run_id). Ни ssh, ни cron/push/PR.
 # status — чтение отчётов chuangong через zenoh REST. Cancel на Pi — host/chuangong cancel.
+# status заодно читает указатель канала в реестре и сверяет его с отчётами плат: одна команда проверяет
+# весь путь доставки (сборка → реестр → три платы → пульт). Запущенная с раннера вне сети робота, она же —
+# приёмка фазы A (#4375). Адреса берутся из переменных раннера ROBBOX_MAIN_HOST / ROBBOX_REGISTRY_HOST.
 # Живой прогон update не делался.
 
 on:
@@ -35,9 +38,17 @@ on:
         type: number
         default: 6
       zenoh_url:
-        description: "REST zenoh-роутера Main Pi. Временно адрес; фаза A — имя main.<robot_id>.in.robbox.tech"
+        description: "REST zenoh-роутера Main Pi. Пусто — http://$ROBBOX_MAIN_HOST:8000 раннера (без переменной 10.1.1.10); фаза A — имя main.<robot_id>.in.robbox.tech"
         type: string
-        default: "http://10.1.1.10:8000"
+        default: ""
+      registry_url:
+        description: "Реестр площадки для сверки указателя канала. Пусто — http://$ROBBOX_REGISTRY_HOST раннера (без переменной 10.1.1.249:5000)"
+        type: string
+        default: ""
+      channel:
+        description: "Канал робота, чей указатель сверять с отчётами плат"
+        type: string
+        default: "dev"
 
 permissions:
   contents: read
@@ -99,6 +110,8 @@ jobs:
           RELEASE: ${{ inputs.release }}
           TIMEOUT_MIN: ${{ inputs.timeout_min }}
           ZENOH_URL: ${{ inputs.zenoh_url }}
+          REGISTRY_URL: ${{ inputs.registry_url }}
+          CHANNEL: ${{ inputs.channel }}
           OPERATION_ID: ${{ needs.validate.outputs.operation_id }}
         working-directory: host/chuangong
         run: |
@@ -106,6 +119,10 @@ jobs:
           export PYTHONIOENCODING=utf-8 PYTHONDONTWRITEBYTECODE=1
           # timeout_min — number в dispatch: допускает дробное (0.5), bash-arithmetic с float упал бы.
           WAIT_S="$(python3 -c 'import sys; print(int(float(sys.argv[1]) * 60))' "$TIMEOUT_MIN")"
+          # Адреса — из переменных раннера, как в L: Deploy and Verify (#4375): смена топологии без правки
+          # workflow. Без переменных остаются нынешние адреса.
+          ZENOH_URL="${ZENOH_URL:-http://${ROBBOX_MAIN_HOST:-10.1.1.10}:8000}"
+          REGISTRY_URL="${REGISTRY_URL:-http://${ROBBOX_REGISTRY_HOST:-10.1.1.249:5000}}"
           {
             echo "### operation_id"
             echo ""
@@ -115,6 +132,8 @@ jobs:
           python3 -m chuangong status \
             --robot-id "$ROBOT_ID" \
             --zenoh "$ZENOH_URL" \
+            --registry "$REGISTRY_URL" \
+            --channel "${CHANNEL:-dev}" \
             --release "$RELEASE" \
             --wait-s "$WAIT_S" \
             --summary "$GITHUB_STEP_SUMMARY"

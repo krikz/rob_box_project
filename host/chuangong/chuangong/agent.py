@@ -78,7 +78,12 @@ class FetchError(RuntimeError):
 
 def fetch_release(cfg: Config, registry: Registry, ref: str | None = None) -> dict[str, Any] | None:
     """Канал или точное имя → release.yaml с проверенной подписью. None — нет указателя канала."""
-    reference = ref or cfg.channel
+    return fetch_signed(registry, cfg.channel, cfg.pubkey, ref)
+
+
+def fetch_signed(registry: Registry, channel: str, pubkey: Path, ref: str | None = None) -> dict[str, Any] | None:
+    """То же без конфига платы: указатель канала читает и пульт (`status --registry`), со своей стороны сети."""
+    reference = ref or channel
     try:
         _, manifest = registry.get_manifest(rf.RELEASE_REPO, reference)
     except RegistryError as exc:
@@ -95,17 +100,17 @@ def fetch_release(cfg: Config, registry: Registry, ref: str | None = None) -> di
     except (rf.ReleaseError, RegistryError) as exc:
         raise FetchError("artifact_broken", str(exc)) from exc
     try:
-        public = minisign.load_public_key(cfg.pubkey.read_text(encoding="utf-8"))
+        public = minisign.load_public_key(pubkey.read_text(encoding="utf-8"))
         minisign.verify(data, sig.decode("utf-8", "replace"), public)
     except OSError as exc:
-        raise FetchError("no_pubkey", f"{cfg.pubkey}: {exc}") from exc
+        raise FetchError("no_pubkey", f"{pubkey}: {exc}") from exc
     except minisign.SignatureError as exc:
         raise FetchError("bad_signature", str(exc)) from exc
     try:
         release = rf.loads(data)
     except rf.ReleaseError as exc:
         raise FetchError("bad_release", str(exc)) from exc
-    if release["channel"] != cfg.channel:
+    if release["channel"] != channel:
         raise FetchError("wrong_channel", f"указатель {reference} ведёт на релиз канала {release['channel']}")
     if ref is not None and release["release"] != ref:
         raise FetchError("wrong_release", f"запрошен {ref}, артефакт содержит {release['release']}")
