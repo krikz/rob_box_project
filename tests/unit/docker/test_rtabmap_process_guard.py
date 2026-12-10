@@ -421,10 +421,10 @@ def test_docker_stop_lets_rtabmap_finish_writing_the_database(tmp_path: Path) ->
         # Узел получил SIGINT и дописал «базу» раньше, чем скрипт (а с ним контейнер) вышел.
         assert saved, f"скрипт вышел за {took:.2f} с, «база» не дописана:\n{output}"
         assert took >= save_s, f"скрипт вышел за {took:.2f} с — не дождался записи {save_s} с"
-        # Сроки эскалации launch переданы ему последними аргументами.
+        # Сроки эскалации launch и уровень журнала одометрии (#5361) переданы ему последними аргументами.
         argv = (tmp_path / "launch.argv").read_text(encoding="utf-8").splitlines()
         save, kill = stop_timeouts()
-        assert argv[-2:] == [f"sigterm_timeout:={save}", f"sigkill_timeout:={kill}"]
+        assert argv[-3:] == [f"sigterm_timeout:={save}", f"sigkill_timeout:={kill}", "odom_log_level:=warn"]
     finally:
         finish_live_script(tmp_path, script)
 
@@ -518,8 +518,15 @@ def test_healthcheck_names_the_same_processes_as_the_start_script() -> None:
 def test_icp_odometry_logs_from_warn_and_rtabmap_stays_on_info() -> None:
     # #5361: на INFO узел одометрии пишет «Odom: ratio=…» на каждый скан — 10 строк в секунду, 104 из 116 КБ журнала
     # контейнера в минуту (робот, 10.12.2026), 150 МБ в сутки на карту памяти Main Pi.
-    command = rtabmap_service()["command"]
-    assert "odom_log_level:=warn" in command
+    service = rtabmap_service()
+    # Уровень — из окружения сервиса, по умолчанию warn; в launch его передаёт start_rtabmap.sh. В самой команде
+    # сервиса аргумента нет: один источник, и стенд меняет уровень окружением, не переписывая команду.
+    assert "RTABMAP_ODOM_LOG_LEVEL=${RTABMAP_ODOM_LOG_LEVEL:-warn}" in service["environment"]
+    command = service["command"]
+    assert not [argument for argument in command if argument.startswith("odom_log_level:=")]
+    script = START_SCRIPT.read_text(encoding="utf-8")
+    assert 'ODOM_LOG_LEVEL="${RTABMAP_ODOM_LOG_LEVEL:-warn}"' in script
+    assert 'ODOM_LOG_ARGS=("odom_log_level:=$ODOM_LOG_LEVEL")' in script
     # Узел rtabmap остаётся на INFO: строки «rtabmap (N): Rate=…» мы читаем из Loki (замеры цены обновления).
     assert not [argument for argument in command if argument.startswith("log_level:=")]
     # Аргумент имеет смысл, только пока одометрию поднимает тот же launch.

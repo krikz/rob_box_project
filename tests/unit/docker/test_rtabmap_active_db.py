@@ -366,7 +366,7 @@ def test_start_script_starts_with_the_recorded_place_database(tmp_path):
     # Остальная команда прежняя: режим и IMU дописаны после аргументов compose, за ними — сроки остановки (#5312).
     assert line.endswith(
         "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true"
-        " sigterm_timeout:=120 sigkill_timeout:=10"
+        " sigterm_timeout:=120 sigkill_timeout:=10 odom_log_level:=warn"
     )
 
 
