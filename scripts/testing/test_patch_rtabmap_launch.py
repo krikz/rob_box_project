@@ -203,9 +203,16 @@ _NOT_OURS = (
     "Rtabmap/DetectionRate",
     "RGBD/NeighborLinkRefining",
     "RGBD/OptimizeFromGraphEnd",
-    "RGBD/LinearUpdate",
-    "RGBD/AngularUpdate",
 )
+
+# #5307: шаг узлов задан явно, но только умолчанием апстрима. Узел на старте берёт из базы карты каждый
+# параметр, которого нет в запуске (стенд HIL 10.12.2026: боевой запуск на карте, снятой с шагом 0.3, -
+# `ros2 param get /rtabmap/rtabmap RGBD/LinearUpdate` ответил 0.3). Явное значение от карты не зависит.
+# Ретюнинг шага (#5161) тест ловит как раньше: любое значение, кроме умолчания, - красный.
+_PINNED_TO_UPSTREAM_DEFAULT = {
+    "RGBD/LinearUpdate": "0.1",
+    "RGBD/AngularUpdate": "0.1",
+}
 
 
 def test_measured_optimizer_params_are_locked_and_not_duplicated():
@@ -226,6 +233,10 @@ def test_measured_optimizer_params_are_locked_and_not_duplicated():
 
     for key in _NOT_OURS:
         assert key not in module.RTABMAP_PARAMS, key
+        assert key not in module.ICP_ODOMETRY_PARAMS, key
+
+    for key, upstream_default in _PINNED_TO_UPSTREAM_DEFAULT.items():
+        assert module.RTABMAP_PARAMS[key] == upstream_default, key
         assert key not in module.ICP_ODOMETRY_PARAMS, key
 
     keys = list(module.RTABMAP_PARAMS)
