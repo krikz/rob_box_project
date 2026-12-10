@@ -4,6 +4,10 @@
 подписанному release.yaml → распаковка во временный каталог → rename в `<releases_root>/<релиз>/<роль>` с
 маркером `.chuangong-staged`. Образы: `docker pull <repo>@sha256:…` только тех, которых ещё нет.
 Повторный запуск идемпотентен: готовый бандл и уже скачанные образы не трогаются.
+
+Рядом с маркером лежит `.chuangong-images` — образы роли этого релиза, по строке. Скачанный заранее образ не
+занят ни одним контейнером, и уборка деплоя (`scripts/deploy/docker_prune_safe.sh`) его бы удалила: следующий тик
+качал бы его заново. Уборка читает эти списки и не трогает образы релизов, каталоги которых лежат на плате.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ import shutil
 import subprocess
 import tarfile
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterable, Protocol
 
 import yaml
 
@@ -22,6 +26,8 @@ from . import release_format as rf
 from .registry import Registry, RegistryError
 
 MARKER = ".chuangong-staged"
+# Образы роли релиза, по строке: договор с scripts/deploy/docker_prune_safe.sh (он читает файл как текст).
+IMAGES_LIST = ".chuangong-images"
 MAX_BUNDLE_UNPACKED = 512 * 1024 * 1024
 # Сжатые слои в реестре → распакованный образ в /var/lib/docker: на наших образах 2–4× (docker images vs registry).
 IMAGE_UNPACK_FACTOR = 3
@@ -414,6 +420,20 @@ def bundle_staged(dest: Path, sha256: str) -> bool:
     return marker.is_file() and marker.read_text(encoding="utf-8").strip() == sha256
 
 
+def write_images_list(dest: Path, refs: Iterable[str]) -> None:
+    """Список образов роли в каталоге staged-релиза; тот же список второй раз на диск не пишется."""
+    text = "".join(f"{ref}\n" for ref in sorted(set(refs)))
+    target = dest / IMAGES_LIST
+    try:
+        if target.read_text(encoding="utf-8") == text:
+            return
+    except OSError:
+        pass
+    tmp = target.with_name(f"{IMAGES_LIST}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, target)
+
+
 def _images_need(registry: Registry, refs: list[str]) -> int:
     need = 0
     for ref in refs:
@@ -499,6 +519,8 @@ class RoleStager:
         disk = self.check_space(release, role, plan)
         if not plan["bundle_done"]:
             self.stage_bundle(release, role)
+        # До pull: образ под защитой уборки с той минуты, как он появился на плате.
+        write_images_list(Path(plan["dest"]), release["roles"][role]["images"].values())
         failed = self.pull_images(plan["images_missing"])
         progress = {
             "bundle": "done",

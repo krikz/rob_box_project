@@ -30,6 +30,9 @@
 # Best-effort: любой сбой docker — предупреждение, код возврата всегда 0.
 # Деплой из-за уборки не падает (так же, как `|| echo warning` в шаге).
 #
+# Кроме контейнеров, образ держит релиз, который агент обновления скачал
+# заранее: список образов лежит в каталоге релиза (.chuangong-images, #4375).
+#
 # Использование (на борту, из каталога compose-проекта):
 #   bash scripts/deploy/docker_prune_safe.sh
 #   bash scripts/deploy/docker_prune_safe.sh --dry-run
@@ -92,6 +95,35 @@ while IFS= read -r cid; do
 done < <(printf '%s\n' "$container_ids")
 
 in_use() { grep -qxF -- "$1" "$in_use_file"; }
+
+# --- образы релизов, которые агент обновления скачал заранее (#4375) -------
+# chuangong в режиме stage кладёт релиз в $RELEASES_ROOT/<релиз>/<роль> и
+# тянет его образы по digest. Контейнеров на них нет до активации: уборка
+# удаляла бы их в каждом деплое, а следующий тик агента качал бы заново.
+# Договор — файл .chuangong-images в каталоге релиза, по строке на образ
+# (host/chuangong/chuangong/stage.py). Пока каталог релиза лежит на плате,
+# его образы считаются занятыми; каталог убрали или релиз отменён
+# (.chuangong-cancelled) — образы снова мусор.
+# Берутся только ссылки по digest: другого агент в файл не пишет.
+RELEASES_ROOT="${CHUANGONG_RELEASES_ROOT:-/opt/rob_box/releases}"
+release_images=0
+for list in "$RELEASES_ROOT"/*/*/.chuangong-images; do
+    [ -f "$list" ] || continue
+    # Отменённый релиз (chuangong cancel) активирован не будет: его образы — мусор.
+    [ ! -e "${list%/*}/.chuangong-cancelled" ] || continue
+    while IFS= read -r ref || [ -n "$ref" ]; do
+        case "$ref" in
+            *@sha256:*) ;;
+            *) continue ;;
+        esac
+        iid="$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null)" || continue
+        [ -n "$iid" ] || continue
+        in_use "$iid" && continue
+        printf '%s\n' "$iid" >> "$in_use_file"
+        release_images=$((release_images + 1))
+    done < "$list"
+done
+[ "$release_images" -eq 0 ] || echo "release images kept: $release_images (списки в $RELEASES_ROOT)"
 
 # --- удаление: только образы, на которые не ссылается ни один контейнер ---
 # `docker images -aq` без --no-trunc печатает 12 hex. `inspect .Image` —
