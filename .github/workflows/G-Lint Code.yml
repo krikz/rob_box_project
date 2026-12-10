@@ -283,6 +283,8 @@ jobs:
       # машины и шаг деплоя идут через bash на настоящих репозиториях git во временном каталоге.
       # test_setup_memory_cgroup.py — новая плата получает cgroup_enable=memory, если загрузчик запретил
       # контроллер memory (#5352): setup_node.sh идёт через bash на копиях файлов ядра.
+      # test_main_can_overlays.py — чистая карта Main Pi получает оверлеи CAN-шилда и после них перезагрузку
+      # (#5369): скрипты host/main идут через bash на снимках config.txt с плат, systemctl и ip — фейки в PATH.
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -293,6 +295,7 @@ jobs:
             scripts/setup/tests/test_set_katana_address.py \
             scripts/setup/tests/test_setup_needrestart.py \
             scripts/setup/tests/test_setup_memory_cgroup.py \
+            scripts/setup/tests/test_main_can_overlays.py \
             scripts/deploy/tests/test_sync_host_files.py \
             scripts/ci/tests/test_deploy_host_files_step.py \
             scripts/ci/tests/test_build_all_release_step.py \
@@ -1051,6 +1054,13 @@ jobs:
       - name: Board katana address script (issue #4375)
         run: |
           shellcheck scripts/setup/set_katana_address.sh
+
+      # Issue #5369: скрипты пишут в config.txt загрузчика Main Pi и ставят сервис CAN, запускаются
+      # с sudo — замечание shellcheck здесь блокирует. Поведение проверяет
+      # scripts/setup/tests/test_main_can_overlays.py (job offline tests).
+      - name: Main Pi CAN overlays and host installer (issue 5369)
+        run: |
+          shellcheck host/main/ensure_can_overlays.sh host/main/install_host_scripts.sh
 
       # Issue #4375: платы за пробросом портов на роутере робота. board_ssh_targets.sh пишет файл
       # настроек ssh деплоя, check_board_role.sh останавливает деплой на чужой плате — замечание
