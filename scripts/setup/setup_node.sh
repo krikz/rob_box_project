@@ -1321,6 +1321,43 @@ setup_needrestart() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
+# УЧЁТ ПАМЯТИ КОНТЕЙНЕРОВ: КОНТРОЛЛЕР MEMORY В CGROUP (#5352)
+# ═══════════════════════════════════════════════════════════════════════════
+# Загрузчик Raspberry Pi на части ядер передаёт ядру cgroup_disable=memory. Тогда контроллера memory нет:
+# docker не считает память контейнеров, `docker stats` и cAdvisor показывают ноль, пределы памяти в compose
+# не действуют. Замер 10.12.2026: так было на Main Pi (Ubuntu 25.04, ядро 6.14.0-1019-raspi); на Vision Pi и
+# Sound Pi (Ubuntu 24.04, ядро 6.8) контроллер включён и без параметра.
+# Параметр cgroup_enable=memory в /boot/firmware/cmdline.txt отменяет запрет загрузчика. Он действует после
+# перезагрузки платы; саму перезагрузку эта функция не делает.
+
+setup_memory_cgroup() {
+    log_step "Учёт памяти контейнеров: контроллер memory в cgroup (#5352)"
+    local controllers="${ROBBOX_CGROUP_CONTROLLERS:-/sys/fs/cgroup/cgroup.controllers}"
+    local cmdline="${ROBBOX_CMDLINE_FILE:-/boot/firmware/cmdline.txt}"
+    if grep -qw memory "$controllers" 2>/dev/null; then
+        log_success "контроллер memory включён — docker считает память контейнеров"
+        return 0
+    fi
+    if [ ! -f "$cmdline" ]; then
+        log_warning "$cmdline не найден — cgroup_enable=memory не записан, docker память контейнеров не считает"
+        return 0
+    fi
+    if grep -qw 'cgroup_enable=memory' "$cmdline"; then
+        log_info "cgroup_enable=memory уже записан в $cmdline — подействует после перезагрузки платы"
+        return 0
+    fi
+    # cmdline.txt — одна строка. Параметр дописывается в её конец; вторая строка ядру не видна.
+    if sudo cp -p "$cmdline" "$cmdline.bak-robbox" \
+        && sudo sed -i '1 s/[[:space:]]*$/ cgroup_enable=memory/' "$cmdline" \
+        && grep -qw 'cgroup_enable=memory' "$cmdline"; then
+        log_success "cgroup_enable=memory записан в $cmdline (копия — $cmdline.bak-robbox)"
+        log_warning "Параметр подействует после перезагрузки платы"
+    else
+        log_warning "cgroup_enable=memory не записан в $cmdline — docker память контейнеров не считает"
+    fi
+}
+
+# ═══════════════════════════════════════════════════════════════════════════
 # ИТОГОВАЯ ИНФОРМАЦИЯ
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -1414,6 +1451,7 @@ main() {
     setup_node_specific
     setup_chuangong
     setup_needrestart
+    setup_memory_cgroup
     
     # Итоги
     print_summary

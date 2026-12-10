@@ -279,6 +279,8 @@ jobs:
       # test_sync_host_files.py — юнит автозапуска, агент chuangong и настройка needrestart на плате следуют
       # чекауту (скрипт идёт через bash в подменённом корне); test_deploy_host_files_step.py — шаги деплоя,
       # которые его зовут; test_setup_needrestart.py — тот же файл needrestart на новой плате (#5364).
+      # test_setup_memory_cgroup.py — новая плата получает cgroup_enable=memory, если загрузчик запретил
+      # контроллер memory (#5352): setup_node.sh идёт через bash на копиях файлов ядра.
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -288,6 +290,7 @@ jobs:
             scripts/setup/tests/test_setup_node_wifi_psk.py \
             scripts/setup/tests/test_set_katana_address.py \
             scripts/setup/tests/test_setup_needrestart.py \
+            scripts/setup/tests/test_setup_memory_cgroup.py \
             scripts/deploy/tests/test_sync_host_files.py \
             scripts/ci/tests/test_deploy_host_files_step.py \
             scripts/ci/tests/test_build_all_release_step.py \
