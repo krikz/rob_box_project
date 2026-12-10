@@ -417,3 +417,46 @@ def test_activation_blocks_unless_executor_returns_role_switched(tmp_path, monke
     assert rec["executed"] == [rec["detail"]]
     assert seen["roles"] == ["vision"], "после не-role_switched цепочка не должна идти дальше"
     assert seen["releases_root"] == cfg.releases_root
+
+
+def test_compose_failure_under_the_real_executor_is_a_record_not_a_traceback(tmp_path, monkeypatch):
+    """compose_up упал под настоящим исполнителем: activate возвращает запись, а не исключение.
+
+    До правки StageError уходил из execute_role через activate наверх. cmd_c1 ловит только
+    ValueError — пульт получал трассировку, а роль оставалась остановленной (#4917).
+    """
+    from chuangong.role_switch import execute_role
+    from chuangong.stage import StageError
+
+    class _FirstUpFails(_Docker):
+        def compose_up(self, project_dir, images=None, image_tag=None):
+            super().compose_up(project_dir, images=images, image_tag=image_tag)
+            if self.compose_calls.count("compose_up") == 1:
+                raise StageError("compose_up_failed", "нет образа (фейк)", dir=str(project_dir))
+
+    cfg = _cfg(tmp_path)
+    cfg.state_dir.mkdir()
+    (cfg.state_dir / "state.json").write_text(
+        json.dumps({"current": "2026.11.08-1", "previous": None}), encoding="utf-8"
+    )
+    monkeypatch.setattr("chuangong.activation.fetch_release", lambda *a, **k: _release(k.get("ref") or a[2]))
+    monkeypatch.setattr(
+        "chuangong.activation.ActivationMachine._preflight", lambda self, record, release: (object(), {})
+    )
+    docker = _FirstUpFails()
+    machine = ActivationMachine(
+        cfg, Deps(registry=None, docker=docker, zenoh=None), health=_Health(), executor=execute_role
+    )
+
+    rec = machine.activate("2026.11.09-1", execute=True)
+
+    assert rec["state"] == "blocked"
+    assert rec["reason"] == "role_switch_failed"
+    role = rec["detail"]
+    assert role["role"] == "vision"
+    assert role["state"] == "role_rolled_back", role
+    assert role["reason"] == "step_failed"
+    assert role["detail"]["action"] == "compose_up"
+    # Vision остановлен, не поднялся, остановлен снова и поднят из прежнего бандла.
+    assert docker.compose_calls == ["compose_down", "compose_up", "compose_down", "compose_up"]
+    assert [r["role"] for r in rec["executed"]] == ["vision"]
