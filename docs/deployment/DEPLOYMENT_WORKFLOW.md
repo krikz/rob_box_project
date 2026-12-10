@@ -133,7 +133,7 @@ gh workflow run "L-Deploy and Verify.yml" \
 пины `docker/{main,vision,sound}/.image-versions.<IMAGE_TAG>` из того же
 checkout'а, разрешает каждый `*_TAG` в имя образа
 (`TELEOP_TAG=latest-b2e7144` → `teleop-humble-latest-b2e7144`) и проверяет
-манифест в `${ROBBOX_REGISTRY_HOST:-10.1.1.249:5000}/krikz/rob_box`.
+манифест в `${ROBBOX_REGISTRY_HOST:-192.168.2.122:5000}/krikz/rob_box`.
 
 Fail-closed: отсутствующий в registry пин, плавающий пин (`latest`, `dev`,
 `test`, `local` вместо `latest-<sha>`), недоступный registry или отсутствие

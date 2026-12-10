@@ -59,7 +59,7 @@ prometheus_client>=0.26.0
 # OTel SDK + OTLP-экспортёр + httpx auto-instrumentation. Optional — если
 # пакетов нет, rob_box_voice.observability.tracing превращается в no-op.
 # Endpoint задаётся через OTEL_EXPORTER_OTLP_ENDPOINT (default
-# http://10.1.1.249:4317 — otel-collector на мониторинг-машине).
+# http://192.168.2.122:4317 — otel-collector на мониторинг-машине).
 opentelemetry-sdk>=1.46.1
 opentelemetry-exporter-otlp>=1.46.1
 opentelemetry-instrumentation-httpx>=0.67b1

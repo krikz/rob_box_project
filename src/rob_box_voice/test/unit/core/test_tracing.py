@@ -95,7 +95,7 @@ def test_get_otlp_endpoint_default() -> None:
     prev = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
     try:
         os.environ.pop("OTEL_EXPORTER_OTLP_ENDPOINT", None)
-        assert get_otlp_endpoint() == "http://10.1.1.249:4317"
+        assert get_otlp_endpoint() == "http://192.168.2.122:4317"
     finally:
         if prev is not None:
             os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = prev
