@@ -515,6 +515,17 @@ def test_healthcheck_names_the_same_processes_as_the_start_script() -> None:
     assert all(len(name) <= process_guard.COMM_LIMIT for name in in_healthcheck)
 
 
+def test_icp_odometry_logs_from_warn_and_rtabmap_stays_on_info() -> None:
+    # #5361: на INFO узел одометрии пишет «Odom: ratio=…» на каждый скан — 10 строк в секунду, 104 из 116 КБ журнала
+    # контейнера в минуту (робот, 10.12.2026), 150 МБ в сутки на карту памяти Main Pi.
+    command = rtabmap_service()["command"]
+    assert "odom_log_level:=warn" in command
+    # Узел rtabmap остаётся на INFO: строки «rtabmap (N): Rate=…» мы читаем из Loki (замеры цены обновления).
+    assert not [argument for argument in command if argument.startswith("log_level:=")]
+    # Аргумент имеет смысл, только пока одометрию поднимает тот же launch.
+    assert "icp_odometry:=true" in command
+
+
 def test_start_script_runs_launch_under_the_guard() -> None:
     script = START_SCRIPT.read_text(encoding="utf-8")
     assert "python3 /ros_scripts/process_guard.py run" in script
