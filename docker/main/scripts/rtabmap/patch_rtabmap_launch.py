@@ -43,7 +43,11 @@ LAUNCH_FILE = "/opt/ros/humble/share/rtabmap_launch/launch/rtabmap.launch.py"
 SENTINEL = '"Mem/IncrementalMemory"'
 
 # ── Parameters (the only place; decisions per parameter — docs/research/2026-11-05-nav2-hil-tuning.md §9.6) ──
-# Everything not listed runs with the rtabmap default (rtabmap 0.24.2, Parameters.h).
+# Everything not listed runs with the rtabmap default (rtabmap 0.24.2, Parameters.h) on a NEW database.
+# On an EXISTING database the node restores every parameter not listed here from the database itself
+# (``Update RTAB-Map parameter "..."="..." from database`` in the node log, CoreWrapper ``onInit``): the map
+# carries the parameters it was recorded with. An explicit entry here always wins. So a parameter whose
+# value must not depend on which map is loaded has to be listed, even when the value is the default (#5307).
 RTABMAP_PARAMS = {
     "Grid/Sensor": "0",  # LiDAR only for the occupancy grid
     "Grid/MaxObstacleHeight": "1.5",  # obstacles above 1.5 m ignored
@@ -59,6 +63,11 @@ RTABMAP_PARAMS = {
     "RGBD/OptimizeMaxError": "5.0",  # reject loop closures with a large graph error
     "Optimizer/Strategy": "1",  # g2o: GTSAM failed on ill-posed graphs in localization
     "Optimizer/GravitySigma": "0",  # no IMU gravity constraints
+    # Node step (#5307). The values are the rtabmap defaults and are listed so that they do not come from
+    # the database: HIL 10.12.2026, production launch on a map recorded with 0.3 —
+    # ``ros2 param get /rtabmap/rtabmap RGBD/LinearUpdate`` answered 0.3; with the entry below, 0.1.
+    "RGBD/LinearUpdate": "0.1",  # m between nodes (mapping) and between localization attempts
+    "RGBD/AngularUpdate": "0.1",  # rad, same
 }
 
 # icp_odometry: Odom/* exist only here (CoreWrapper erases Odom/* from the rtabmap node).
