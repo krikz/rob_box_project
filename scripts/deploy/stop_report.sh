@@ -85,7 +85,9 @@ if [ "$journal_rc" -ne 0 ]; then
     echo "$prefix: не проверено — журнал dockerd не читается (код $journal_rc)"
     exit "$rc"
 fi
-if ! printf '%s\n' "$known" | grep -q .; then
+# Без конвейера: при `pipefail` связка `printf | grep -q` изредка даёт 141 - grep выходит на первой строке,
+# а printf ещё пишет. Тогда отчёт сказал бы «не работал ни один контейнер» про плату с полным стеком.
+if [ -z "${known//[[:space:]]/}" ]; then
     echo "$prefix: не проверено — до остановки не работал ни один контейнер"
     exit "$rc"
 fi
