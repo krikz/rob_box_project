@@ -1058,7 +1058,7 @@ jobs:
       # Issue #5369: скрипты пишут в config.txt загрузчика Main Pi и ставят сервис CAN, запускаются
       # с sudo — замечание shellcheck здесь блокирует. Поведение проверяет
       # scripts/setup/tests/test_main_can_overlays.py (job offline tests).
-      - name: Main Pi CAN overlays and host installer (issue #5369)
+      - name: Main Pi CAN overlays and host installer (issue 5369)
         run: |
           shellcheck host/main/ensure_can_overlays.sh host/main/install_host_scripts.sh
 
