@@ -8,6 +8,7 @@ deactivate/cleanup.
 
 * SIGTERM скрипту — каждый «узел» получил SIGTERM, закончил «остановку», и только потом скрипт вышел;
 * сигнал идёт узлу, а не обёртке ``ros2 run``: обёртка Humble ребёнку его не передаёт;
+* узел, который по SIGTERM не выходит (#5360), получает SIGKILL по сроку самого скрипта, с именем в журнале;
 * устройство обработчика в самом скрипте (эта часть идёт и на Windows).
 
 Что настоящие узлы Nav2 по SIGTERM выходят за секунды, показывает ``time docker stop nav2`` на роботе.
@@ -16,6 +17,7 @@ deactivate/cleanup.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -45,7 +47,8 @@ NODES = (
 )
 
 #: Подставной узел: по SIGTERM DUMMY_STOP_S секунд «проходит deactivate» и ставит метку, как rclcpp-узел.
-#: SIGINT не слушает: фоновой задаче неинтерактивный bash ставит его в «игнорировать».
+#: SIGINT не слушает: фоновой задаче неинтерактивный bash ставит его в «игнорировать». Имя из DUMMY_DEAF —
+#: узел, который SIGTERM получил, но не выходит: как controller_server, не закрывший сессию zenoh (#5360).
 FAKE_NODE = r"""
 import os, signal, sys, time
 name = sys.argv[1]
@@ -55,6 +58,8 @@ with open(os.path.join(os.environ["DUMMY_DIR"], name + ".pid"), "w") as handle:
     handle.write(str(os.getpid()))
 while not stopped:
     time.sleep(0.02)
+while name in os.environ.get("DUMMY_DEAF", "").split(","):
+    time.sleep(0.02)
 time.sleep(float(os.environ.get("DUMMY_STOP_S", "0")))
 with open(os.path.join(os.environ["DUMMY_DIR"], name + ".stopped"), "w") as handle:
     handle.write("stopped\n")
@@ -62,13 +67,19 @@ with open(os.path.join(os.environ["DUMMY_DIR"], name + ".stopped"), "w") as hand
 
 #: Подставной ``ros2``. ``topic list`` отвечает, что /odom есть. ``run`` — как обёртка Humble: поднимает узел
 #: ребёнком и ждёт его, сигналов ему не передаёт (SIGTERM самой обёртке убивает её, узел остаётся сиротой).
+#: Узел запускается под своим именем (ссылка на интерпретатор): у настоящего узла первое слово командной
+#: строки — путь к исполняемому файлу, по нему скрипт и называет того, кто не вышел.
 FAKE_ROS2 = r"""#!/usr/bin/env python3
 import os, subprocess, sys
 if sys.argv[1:3] == ["topic", "list"]:
     print("/odom")
     sys.exit(0)
 if sys.argv[1] == "run":
-    node = subprocess.Popen([sys.executable, "-c", os.environ["FAKE_NODE"], sys.argv[3]])
+    link = os.path.join(os.environ["DUMMY_DIR"], "lib", sys.argv[3])
+    os.makedirs(os.path.dirname(link), exist_ok=True)
+    if not os.path.lexists(link):
+        os.symlink(sys.executable, link)
+    node = subprocess.Popen([link, "-c", os.environ["FAKE_NODE"], sys.argv[3]])
     sys.exit(node.wait())
 sys.exit(2)
 """
@@ -91,7 +102,7 @@ export PATH="$DUMMY_DIR/bin:$PATH"
 """
 
 
-def start_script(tmp_path: Path, stop_s: float) -> subprocess.Popen:
+def start_script(tmp_path: Path, stop_s: float, **extra: str) -> subprocess.Popen:
     fake_ros2 = tmp_path / "bin" / "ros2"
     fake_ros2.parent.mkdir()
     fake_ros2.write_text(FAKE_ROS2, encoding="utf-8")
@@ -104,8 +115,16 @@ def start_script(tmp_path: Path, stop_s: float) -> subprocess.Popen:
         "DUMMY_DIR": tmp_path.as_posix(),
         "DUMMY_STOP_S": str(stop_s),
     }
-    for switch in ("USE_SIM_TIME", "NAV2_PARAMS_OVERLAYS", "NAV2_SPEED_MASK_YAML", "NAV2_SMOOTH_CMD_VEL"):
+    for switch in (
+        "USE_SIM_TIME",
+        "NAV2_PARAMS_OVERLAYS",
+        "NAV2_SPEED_MASK_YAML",
+        "NAV2_SMOOTH_CMD_VEL",
+        "NAV2_STOP_WAIT_S",
+        "DUMMY_DEAF",
+    ):
         env.pop(switch, None)
+    env.update(extra)
     return subprocess.Popen(
         [BASH, "-c", PRELUDE],
         env=env,
@@ -162,11 +181,73 @@ def test_docker_stop_lets_every_node_finish(tmp_path: Path) -> None:
         clean_up(tmp_path, script)
 
 
+def process_is_gone(pid: int, timeout_s: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        # Зомби (родитель — тестовый процесс не бывает, но сирота ждёт init) тоже считается ушедшим.
+        try:
+            if Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").split(")")[-1].split()[0] == "Z":
+                return True
+        except OSError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@linux_only
+def test_node_that_does_not_exit_is_killed_by_the_script_own_deadline_and_named(tmp_path: Path) -> None:
+    # #5360: в двух деплоях controller_server получил SIGTERM, но не закрыл сессию zenoh и не вышел. Скрипт ждал
+    # его без срока, контейнер убивал docker через 10–20 с, и кто не вышел — в журнале не было.
+    wait_s = 2
+    script = start_script(tmp_path, 0.2, NAV2_STOP_WAIT_S=str(wait_s), DUMMY_DEAF="controller_server")
+    try:
+        pids = node_pids(tmp_path)
+        time.sleep(0.5)  # скрипт дошёл до своего wait
+        assert script.poll() is None, script.stdout.read()
+        asked = time.monotonic()
+        script.send_signal(signal.SIGTERM)
+        code = script.wait(timeout=20)
+        took = time.monotonic() - asked
+        stopped = sorted(path.stem for path in tmp_path.glob("*.stopped"))
+        deaf_is_gone = process_is_gone(pids["controller_server"])
+        clean_up(tmp_path, script)
+        output = script.stdout.read()
+        assert code == 143, output
+        # Остальные семь узлов остановились штатно, глухой — убит.
+        assert stopped == sorted(set(NODES) - {"controller_server"}), output
+        assert deaf_is_gone, output
+        assert f"не вышли за {wait_s} с после SIGTERM: controller_server — SIGKILL" in output
+        assert "узлы Nav2 вышли" not in output
+        # Ждали свой срок, а не срок docker: целые секунды bash дают до секунды сверху.
+        assert wait_s - 1 <= took < wait_s + 3, f"скрипт вышел за {took:.2f} с\n{output}"
+    finally:
+        clean_up(tmp_path, script)
+
+
+def test_script_own_deadline_is_shorter_than_docker_stop_and_longer_than_a_normal_stop() -> None:
+    yaml = pytest.importorskip("yaml")
+    text = START_SCRIPT.read_text(encoding="utf-8")
+    default = re.search(r'^NAV2_STOP_WAIT_S="\$\{NAV2_STOP_WAIT_S:-(\d+)\}"$', text, flags=re.MULTILINE)
+    assert default, "срок ожидания узлов задан одной строкой с переопределением из окружения"
+    wait_s = int(default.group(1))
+    # Обычная остановка — 0.7–1.3 с (Loki, 17 остановок 09–10.12.2026): срок с запасом в несколько раз.
+    assert wait_s >= 4
+    # У сервиса nav2 своего stop_grace_period нет — docker stop даёт 10 с. Скрипт обязан успеть сам, с запасом
+    # на SIGKILL и выход.
+    compose = yaml.safe_load((ROOT / "docker/main/docker-compose.yaml").read_text(encoding="utf-8"))
+    grace = compose["services"]["nav2"].get("stop_grace_period", "10s")
+    assert grace.endswith("s") and wait_s + 2 <= int(grace[:-1])
+
+
 def test_stop_handler_signals_nodes_not_wrappers() -> None:
     """Устройство обработчика: сигнал — детям обёрток, обёртки ждёт ``wait``; ловушка стоит до первого узла."""
     text = START_SCRIPT.read_text(encoding="utf-8")
     code = "\n".join(line for line in text.splitlines() if not line.strip().startswith("#"))
-    handler = code[code.index("stop_nodes() {"):code.index("trap stop_nodes TERM INT")]
+    handler = code[code.index("stop_nodes() {") : code.index("trap stop_nodes TERM INT")]
     # Повторный сигнал во время остановки её не обрывает.
     assert "trap '' TERM INT" in handler
     assert 'pkill -TERM -P "$wrapper"' in handler
@@ -174,7 +255,10 @@ def test_stop_handler_signals_nodes_not_wrappers() -> None:
     # Обёртке сигнал уходит, только когда детей у неё нет: убитая раньше узла, она осиротила бы его.
     assert 'if ! pkill -TERM -P "$wrapper" 2>/dev/null; then' in handler
     assert handler.index('pkill -TERM -P "$wrapper"') < handler.index('kill -TERM "$wrapper"')
-    assert handler.index("done") < handler.index("wait") < handler.index("exit 143")
+    # Сначала сигнал всем, потом ожидание со сроком, и только по сроку — SIGKILL тем, кто остался.
+    assert handler.index('pkill -TERM -P "$wrapper"') < handler.index("jobs -pr") < handler.index("SIGKILL")
+    assert handler.index('pkill -KILL -P "$wrapper"') > handler.index('echo "[start_nav2_direct.sh] не вышли за')
+    assert handler.count("exit 143") == 2 and handler.rstrip().endswith("exit 143\n}")
     # Ловушка стоит до запуска первого узла, а узлы запускаются фоновыми задачами этого же скрипта.
     assert code.index("trap stop_nodes TERM INT") < code.index("ros2 run nav2_lifecycle_manager lifecycle_manager")
     # Сторож healthcheck по-прежнему снят с учёта: wait его не ждёт, сигнал ему не нужен.
