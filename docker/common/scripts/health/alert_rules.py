@@ -20,6 +20,13 @@
   Убрали такой контейнер — он забыт молча: пропажа отработавшего не происшествие.
 
 ``starting`` — ни красный, ни зелёный: он не обнуляет ни тот, ни другой счётчик.
+
+Что считается стартом для правила «перезапускается по кругу» (#5392): новый запуск того же контейнера
+(``id`` не изменился) в ту же загрузку платы (``boot_id``), в которую он работал в прошлый раз. Деплой
+создаёт контейнер заново, перезагрузка платы запускает все контейнеры — это действия оператора, не круг.
+
+Отметки времени в состоянии — по часам платы. Когда часы шагают (плата без RTC после включения),
+сторож зовёт :func:`shift_clock`: отметки сдвигаются на величину шага, отсчёты остаются прежними.
 """
 
 from __future__ import annotations
@@ -47,6 +54,9 @@ RESTART_WINDOW_S = 600.0
 FORGET_AFTER_S = 86400.0
 #: Сколько строк в одном сообщении; остальное — «и ещё N».
 MAX_LINES = 12
+#: Часы платы ушли от монотонных больше чем на столько за один такт — это шаг часов, а не ход времени.
+#: chrony правит малую разницу плавно; шаг он делает после включения платы без RTC (#5349).
+CLOCK_JUMP_S = 10.0
 
 HOST_TITLES = {"main": "Main", "vision": "Vision", "sound": "Sound"}
 
@@ -54,7 +64,14 @@ GREEN, RED, PENDING = "green", "red", "pending"
 
 
 def new_state() -> Dict[str, Any]:
-    return {"version": 1, "hosts": {}, "containers": {}, "last_red_message": None, "last_green_message": None}
+    return {
+        "version": 1,
+        "hosts": {},
+        "containers": {},
+        "last_red_message": None,
+        "last_green_message": None,
+        "saved_at": None,
+    }
 
 
 def key_of(host: str, name: str) -> str:
@@ -114,6 +131,8 @@ def _new_container(now: float) -> Dict[str, Any]:
         "muted": False,
         "started_at": "",
         "restart_count": 0,
+        "container_id": "",
+        "boot_id": "",
         "starts": [],
         "loop_alerted": False,
     }
@@ -135,13 +154,36 @@ def _apply_color(record: Dict[str, Any], color: str, reason: str, now: float) ->
         record["green_since"] = None
 
 
-def _note_start(record: Dict[str, Any], container: Mapping[str, Any], now: float) -> None:
+def _note_start(record: Dict[str, Any], container: Mapping[str, Any], boot_id: str, now: float) -> None:
+    """Отметить старт контейнера для правила «по кругу».
+
+    Старт — новый ``started_at`` или рост ``restart_count`` у того же контейнера (``id`` прежний) в ту же
+    загрузку платы, в которую сторож видел его работающим. Не старт (#5392, 10.12.2026 — перезагрузка платы и
+    деплой подряд дали «по кругу» про исправные контейнеры):
+
+    * деплой создал контейнер заново — ``id`` другой;
+    * плата перезагрузилась — ``boot_id`` другой, чем у прошлой работы контейнера.
+
+    Агент без ``id`` и ``boot_id`` (старый) — считается по-старому, по ``started_at`` и ``restart_count``.
+    Запись без этих полей (состояние от старого сторожа) при первом снимке с полями старт не считает:
+    что было раньше, неизвестно.
+    """
     started_at = str(container.get("started_at") or "")
     restart_count = int(container.get("restart_count") or 0)
+    container_id = str(container.get("id") or "")
     known = bool(record["started_at"])
-    if known and (started_at != record["started_at"] or restart_count > record["restart_count"]):
+    same_container = not container_id or container_id == record.get("container_id")
+    same_boot = not boot_id or boot_id == record.get("boot_id")
+    restarted = started_at != record["started_at"] or restart_count > record["restart_count"]
+    if known and same_container and same_boot and restarted:
         record["starts"].append(now)
     record["started_at"], record["restart_count"] = started_at, restart_count
+    if container_id:
+        record["container_id"] = container_id
+    # Работающий контейнер запущен в нынешнюю загрузку платы: её и запоминаем. У остановленного остаётся
+    # загрузка его последней работы — так первый старт после перезагрузки отличим от перезапуска.
+    if boot_id and container.get("state") == "running":
+        record["boot_id"] = boot_id
     record["starts"] = [moment for moment in record["starts"] if now - moment < RESTART_WINDOW_S]
 
 
@@ -176,6 +218,7 @@ def observe(state: Dict[str, Any], snapshots: Mapping[str, Optional[Mapping[str,
         if info["hil"]:
             _silence_host(state, host)
             continue
+        boot_id = str(snapshot.get("boot_id") or "")
         seen = set()
         for container in snapshot.get("containers") or ():
             name = str(container.get("name") or "")
@@ -188,7 +231,7 @@ def observe(state: Dict[str, Any], snapshots: Mapping[str, Optional[Mapping[str,
             if container.get("state") == "running":
                 record["was_running"] = True
             record["finished"] = finished(container)
-            _note_start(record, container, now)
+            _note_start(record, container, boot_id, now)
             color, reason = classify(container, record["was_running"])
             _apply_color(record, color, reason, now)
         for key in [key for key in state["containers"] if key.startswith(f"{host}/") and key not in seen]:
@@ -200,6 +243,29 @@ def observe(state: Dict[str, Any], snapshots: Mapping[str, Optional[Mapping[str,
                 continue
             _apply_color(record, RED, "контейнер пропал", now)
             record["starts"] = [moment for moment in record["starts"] if now - moment < RESTART_WINDOW_S]
+
+
+def shift_clock(state: Dict[str, Any], delta: float) -> None:
+    """Часы платы шагнули на ``delta`` секунд: сдвинуть на столько же все отметки времени состояния.
+
+    Отсчёты сторожа — разности «сейчас минус отметка». Шаг часов меняет разность на свою величину, хотя
+    столько времени не прошло: 10.12.2026 после включения Sound Pi стартовал с часами из прошлого, chrony
+    перевёл их вперёд, и узел, который загружался две минуты, «не отвечал 1416 ч 34 мин» (#5392).
+    После сдвига отметок каждый отсчёт такой же, как до шага. Флаги «уже сказано» не трогаются.
+    """
+
+    def moved(value: Any) -> Any:
+        return value + delta if isinstance(value, (int, float)) and not isinstance(value, bool) else value
+
+    for info in state["hosts"].values():
+        info["down_since"] = moved(info.get("down_since"))
+    for record in state["containers"].values():
+        for field in ("first_seen", "last_seen", "red_since", "green_since", "alerted_red_since"):
+            record[field] = moved(record.get(field))
+        for field in ("incidents", "starts"):
+            record[field] = [moved(moment) for moment in record.get(field) or []]
+    for field in ("last_red_message", "last_green_message", "saved_at"):
+        state[field] = moved(state.get(field))
 
 
 def _watched(state: Mapping[str, Any], key: str) -> bool:
