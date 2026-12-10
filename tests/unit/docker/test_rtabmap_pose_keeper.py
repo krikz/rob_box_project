@@ -14,6 +14,7 @@
   самого сторожа, узел не принял позу, робот поехал раньше подтверждения;
 * обвязка ``supervise``: перезапуск с растущей паузой, остановка по SIGTERM;
 * скачок позы (``JumpGuard``, #5339): когда узел зовёт очистку глобальной карты стоимости Nav2, а когда нет;
+* «потерялся» (``LostGuard``, #5379): путь без привязки к карте — когда узел пишет об этом, а когда молчит;
 * ``start_rtabmap.sh``: сторож запускается рядом с узлом и не входит в обязательные процессы.
 
 Чего здесь нет: узел ROS (``run``), приём позы самим rtabmap и то, что Nav2 по запросу действительно убирает
@@ -647,11 +648,16 @@ def test_keeper_own_subscription_to_the_pose_topic_does_not_count_as_the_node_li
     assert pose_keeper.node_listens([("/rtabmap", "rtabmap")], own) is True
 
 
-def test_node_tells_the_guard_about_every_pose_given_to_rtabmap() -> None:
+def test_node_tells_the_guards_about_every_pose_given_to_rtabmap() -> None:
     code = inspect.getsource(pose_keeper.run_node)
     # Чужие сообщения — подпиской на тему, своё — прямо при отправке: оно может и не вернуться.
-    assert "arguments.initialpose_topic, lambda _message: guard.pose_was_set()" in code
-    assert code.count("guard.pose_was_set()") == 2
+    assert "arguments.initialpose_topic, lambda _message: pose_was_set()" in code
+    assert "publisher.publish(message)\n        pose_was_set()" in code
+    # Обе дороги ведут в одну функцию, а она говорит обоим сторожам: скачка и «потерялся».
+    told = code[
+        code.index("def pose_was_set() -> None:") : code.index("# Позу узлу задаёт не только сторож")
+    ]  # noqa: E203
+    assert "guard.pose_was_set()" in told and "lost.pose_was_set()" in told
     assert "STAT_ODOMETRY_PATH" in code
     # Счётчик подписчиков издателя считает и подписку самого сторожа: ждать узел по нему нельзя.
     assert "get_subscription_count" not in code and "rtabmap_listens()" in code
@@ -667,6 +673,166 @@ def test_run_command_takes_the_costmap_service_and_an_empty_name_switches_cleari
     # Ключ есть только у узла и его обвязки: решению до запуска узла (start-pose) Nav2 не нужен.
     with pytest.raises(SystemExit):
         pose_keeper.main(["start-pose", "--clear-costmap-service", "x"])
+
+
+# ── Потерялся: путь без привязки к карте (#5379) ─────────────────────────────
+#
+# Числа — со стенда HIL 10.12.2026 (этаж building, карта с шагом узлов 0.3 м без меток), сырьё — в #5379 и PR.
+
+#: Исправный маршрут этажа (24 цели, 1670 обновлений узла, 688 привязок), запись проиграна через LostGuard:
+#: между привязками к карте проходит самое большее столько пути (медиана 0.29 м), сторож не сказал ни строки.
+MEASURED_ORDINARY_GAP_M = 0.45
+#: Поза с ошибкой, которую rtabmap сам не лечит (курс +20° и +24°, сдвиг 0.3 и 0.4 м): привязок нет весь опыт,
+#: самый короткий — столько пути.
+MEASURED_LOST_PATH_M = 9.3
+#: Езда на стенде: 0.15 м/с при обновлениях раз в секунду.
+DRIVE_STEP_M = 0.15
+LOST_LINE = "[pose_keeper] {} м пути без единой привязки к карте: rtabmap место не узнаёт, поза может быть неверной"
+BACK_LINE = "[pose_keeper] привязка к карте вернулась: без неё пройдено {} м"
+LONGEST_LINE = "[pose_keeper] наибольший путь между привязками к карте за запуск: {} м"
+
+
+class Driving:
+    """Робот едет по прямой шагами: каждое обновление — сдвиг вдоль X и признак привязки."""
+
+    def __init__(self, lost, step_m: float = DRIVE_STEP_M) -> None:
+        self.lost = lost
+        self.step_m = step_m
+        self.x = 0.0
+        self.lost.on_update(Pose(self.x, 0.0, 0.0), True)
+
+    def drive(self, updates: int, linked: bool = False, step_m: float = None) -> None:
+        for _ in range(updates):
+            self.x += self.step_m if step_m is None else step_m
+            self.lost.on_update(Pose(self.x, 0.0, 0.0), linked)
+
+
+def test_lost_threshold_sits_far_above_an_ordinary_gap_and_below_a_real_loss() -> None:
+    assert pose_keeper.LOST_PATH_M >= 10 * MEASURED_ORDINARY_GAP_M
+    assert pose_keeper.LOST_PATH_M < MEASURED_LOST_PATH_M
+    # Строка «новый наибольший промежуток» на исправном маршруте стенда не появляется вовсе.
+    assert MEASURED_ORDINARY_GAP_M < pose_keeper.LOST_NOTE_FROM_M < pose_keeper.LOST_PATH_M
+    # Шаг счёта пути выше дрожания стоящего робота и ниже езды за одно обновление.
+    assert MEASURED_JITTER_RANGE_M < pose_keeper.LOST_STEP_M < DRIVE_STEP_M
+
+
+def test_standing_robot_is_never_lost_however_long_it_stands(capsys: pytest.CaptureFixture) -> None:
+    """Стоя привязок нет ни одной, а одометрия насчитывает дрожание — час стоянки не должен стать «потерялся»."""
+    lost = pose_keeper.LostGuard()
+    rng = random.Random(5379)
+    lost.on_update(STAND_HERE, True)
+    for _ in range(3600):
+        jitter = Pose(
+            STAND_HERE.x + rng.uniform(-0.5, 0.5) * MEASURED_JITTER_RANGE_M,
+            STAND_HERE.y + rng.uniform(-0.5, 0.5) * MEASURED_JITTER_RANGE_M,
+            STAND_HERE.yaw_deg + rng.uniform(-0.5, 0.5) * MEASURED_JITTER_RANGE_DEG,
+        )
+        lost.on_update(jitter, False)
+    assert lost.unlinked_m == 0.0
+    assert guard_log(capsys) == []
+
+
+def test_turn_in_place_adds_no_path(capsys: pytest.CaptureFixture) -> None:
+    lost = pose_keeper.LostGuard()
+    lost.on_update(STAND_HERE, True)
+    for turn in range(0, 3600, 17):
+        lost.on_update(Pose(STAND_HERE.x, STAND_HERE.y, (STAND_HERE.yaw_deg + turn) % 360.0 - 180.0), False)
+    assert lost.unlinked_m == 0.0
+    assert guard_log(capsys) == []
+
+
+def test_ordinary_drive_with_bindings_is_silent(capsys: pytest.CaptureFixture) -> None:
+    """Исправная езда: привязка раз в два-три обновления, промежуток не больше замеренного."""
+    lost = pose_keeper.LostGuard()
+    robot = Driving(lost)
+    for _ in range(400):
+        robot.drive(2, linked=False)
+        robot.drive(1, linked=True)
+    assert 3 * DRIVE_STEP_M <= MEASURED_ORDINARY_GAP_M + DRIVE_STEP_M
+    assert lost.unlinked_m == 0.0
+    assert guard_log(capsys) == []
+
+
+def test_drive_without_bindings_is_reported_at_the_threshold_and_then_every_threshold_again(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    lost = pose_keeper.LostGuard()
+    robot = Driving(lost)
+    below = int(pose_keeper.LOST_PATH_M / DRIVE_STEP_M) - 1
+    robot.drive(below)
+    assert guard_log(capsys) == []
+    robot.drive(2)
+    assert guard_log(capsys) == [LOST_LINE.format("5.1")]
+    # Дальше молчит до следующих пяти метров: строка на каждое обновление журнал бы забила.
+    robot.drive(30)
+    assert guard_log(capsys) == []
+    robot.drive(5)
+    assert guard_log(capsys) == [LOST_LINE.format("10.2")]
+
+
+def test_binding_after_a_reported_loss_says_how_far_the_robot_went_and_starts_over(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    lost = pose_keeper.LostGuard()
+    robot = Driving(lost)
+    robot.drive(41)
+    assert guard_log(capsys) == [LOST_LINE.format("5.1")]
+    robot.drive(1, linked=True)
+    assert guard_log(capsys) == [BACK_LINE.format("6.3")]
+    assert (lost.unlinked_m, lost.reported_m) == (0.0, 0.0)
+    # Счёт начат заново: до следующей строки — снова полный порог.
+    robot.drive(30)
+    assert guard_log(capsys) == []
+    robot.drive(5)
+    assert guard_log(capsys) == [LOST_LINE.format("5.1")]
+
+
+def test_pose_given_to_the_node_starts_the_count_again(capsys: pytest.CaptureFixture) -> None:
+    """Позу задал человек или метка: прежний путь без привязки к ней не относится, и сам скачок — не путь."""
+    lost = pose_keeper.LostGuard()
+    robot = Driving(lost)
+    robot.drive(30)
+    lost.pose_was_set()
+    robot.x += 7.0  # поза разом в другом месте карты
+    robot.drive(30)
+    assert lost.unlinked_m == pytest.approx(29 * DRIVE_STEP_M)
+    assert guard_log(capsys) == []
+
+
+def test_long_gap_below_the_threshold_is_noted_only_when_it_is_the_new_longest(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """Для порога на живом роботе: в журнал идёт каждый новый наибольший промежуток, а не каждый промежуток."""
+    lost = pose_keeper.LostGuard()
+    robot = Driving(lost)
+    robot.drive(9, linked=False)
+    robot.drive(1, linked=True)
+    assert guard_log(capsys) == [LONGEST_LINE.format("1.5")]
+    # Такой же и чуть длиннее — молчит: шаг до следующей строки LOST_NOTE_STEP_M.
+    robot.drive(10, linked=False)
+    robot.drive(1, linked=True)
+    assert guard_log(capsys) == []
+    robot.drive(13, linked=False)
+    robot.drive(1, linked=True)
+    assert guard_log(capsys) == [LONGEST_LINE.format("2.1")]
+    # Короткие промежутки исправной езды в журнал не идут никогда.
+    robot.drive(3, linked=False)
+    robot.drive(1, linked=True)
+    assert guard_log(capsys) == []
+
+
+def test_first_update_only_sets_the_starting_point() -> None:
+    lost = pose_keeper.LostGuard()
+    lost.on_update(Pose(40.0, -3.0, 10.0), False)
+    assert lost.unlinked_m == 0.0 and lost.anchor == Pose(40.0, -3.0, 10.0)
+
+
+def test_node_feeds_the_lost_guard_in_localization_only() -> None:
+    code = inspect.getsource(pose_keeper.run_node)
+    # При съёмке карты привязок по соседству может не быть вовсе: «потерялся» там не определён.
+    assert "lost = LostGuard() if arguments.start_mode == MODE_LOCALIZATION else None" in code
+    # Привязка — обновление, в котором узел отдал поправку map → odom.
+    assert "lost.on_update(pose, correction is not None)" in code
 
 
 # ── Решение на старте ────────────────────────────────────────────────────────
