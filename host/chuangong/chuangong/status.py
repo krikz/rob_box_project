@@ -16,19 +16,36 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import state as st
 from .zenoh_rest import ZenohError
+
+# Заметка о подписке, которая кончилась раньше срока; по ней `verdict` отличает «агент молчит» от «не дослушали».
+CUT_SHORT = "поток оборвался"
+# Подписка считается оборванной, если кончилась раньше срока больше чем на столько секунд.
+CUT_SHORT_MARGIN_S = 5.0
 
 
 def _node_of(key: str) -> str:
     return key.rstrip("/").rsplit("/", 1)[-1]
 
 
-def collect(zenoh: Any, robot_id: str, wait_s: float, nodes: tuple[str, ...] = st.NODES) -> tuple[dict, list[str]]:
-    """({узел: запись}, заметки о том, как собирали)."""
+def collect(
+    zenoh: Any,
+    robot_id: str,
+    wait_s: float,
+    nodes: tuple[str, ...] = st.NODES,
+    clock: Callable[[], float] = time.monotonic,
+) -> tuple[dict, list[str]]:
+    """({узел: запись}, заметки о том, как собирали).
+
+    Поток подписки может кончиться раньше срока: роутер Main Pi закрыл соединение (деплой, перезапуск стека).
+    10.12.2026 пульт слушал 124 с из 360 — в это время шёл деплой — и доложил «sound: нет отчёта агента», хотя
+    агент тикал штатно. Такая подписка помечается в заметке, чтобы итог не выдавал обрыв за молчание агента.
+    """
     selector = st.state_selector(robot_id)
     found: dict[str, dict[str, Any]] = {}
     notes: list[str] = []
@@ -40,13 +57,18 @@ def collect(zenoh: Any, robot_id: str, wait_s: float, nodes: tuple[str, ...] = s
     except ZenohError as exc:
         notes.append(f"GET {selector}: ошибка {exc}")
     if len(found) < len(nodes) and wait_s > 0:
+        started = clock()
         try:
             for key, val in zenoh.subscribe(selector, wait_s):
                 if _node_of(key) in nodes and isinstance(val, dict):
                     found[_node_of(key)] = val
                 if len(found) == len(nodes):
                     break
-            notes.append(f"подписка {selector} до {int(wait_s)} с: узлов {len(found)}")
+            note = f"подписка {selector} до {int(wait_s)} с: узлов {len(found)}"
+            lasted = clock() - started
+            if len(found) < len(nodes) and lasted < wait_s - CUT_SHORT_MARGIN_S:
+                note += f"; {CUT_SHORT} через {int(lasted)} с — роутер закрыл соединение"
+            notes.append(note)
         except ZenohError as exc:
             notes.append(f"подписка {selector}: ошибка {exc}")
     return found, notes
@@ -103,6 +125,7 @@ def verdict(
     expected_agent: str | None = None,
     missing_images: list[str] | None = None,
     images_error: str | None = None,
+    notes: list[str] | None = None,
 ) -> tuple[bool, list[str]]:
     """(всё ли хорошо, проблемы). `pointer` / `pointer_error` — итог `registry_pointer`, если реестр сверяли.
 
@@ -113,7 +136,12 @@ def verdict(
     фазы C, а пульт об этом молчал (#4375). Теперь агента на плате приводит к чекауту деплой develop и main
     (`scripts/deploy/sync_host_files.sh`); версия сверяется здесь, чтобы отставание было видно между деплоями.
     """
-    problems = [f"{n}: нет отчёта агента" for n in nodes if n not in found]
+    # `notes` — заметки `collect`: если подписку оборвали раньше срока, отсутствие отчёта ничего не говорит об агенте.
+    cut = next((note for note in notes or [] if CUT_SHORT in note), None)
+    silent = "нет отчёта агента"
+    if cut:
+        silent += " — подписку оборвали раньше срока, это не доказывает отказ агента; повторите запуск"
+    problems = [f"{n}: {silent}" for n in nodes if n not in found]
     if pointer_error:
         problems.append(f"реестр: {pointer_error}")
     if missing_images:

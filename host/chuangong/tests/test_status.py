@@ -56,6 +56,43 @@ def test_no_wait_no_subscription():
     assert len(notes) == 1
 
 
+# --- подписка, оборванная раньше срока: 10.12.2026 пульт слушал 124 с из 360 (шёл деплой, роутер Main Pi
+# перезапускался) и доложил «sound: нет отчёта агента» при исправно тикающем агенте.
+
+
+def _clock(*moments):
+    ticks = iter(moments)
+    return lambda: next(ticks)
+
+
+def test_subscription_cut_short_is_not_reported_as_a_silent_agent():
+    z = FakeZenoh(stream=[(KEY + n, _rec(n)) for n in ("main", "vision")])
+    found, notes = collect(z, "RBXU100001", wait_s=360, clock=_clock(1000.0, 1124.0))
+    assert set(found) == {"main", "vision"}
+    assert notes[-1].endswith("до 360 с: узлов 2; поток оборвался через 124 с — роутер закрыл соединение")
+
+    ok, problems = verdict(found, None, notes=notes)
+    assert not ok
+    assert problems == [
+        "sound: нет отчёта агента — подписку оборвали раньше срока, это не доказывает отказ агента; повторите запуск"
+    ]
+    assert "поток оборвался через 124 с" in render("RBXU100001", found, ok, problems, notes)
+
+
+def test_subscription_that_lasted_its_time_reports_a_silent_agent():
+    z = FakeZenoh(stream=[(KEY + n, _rec(n)) for n in ("main", "vision")])
+    found, notes = collect(z, "RBXU100001", wait_s=360, clock=_clock(1000.0, 1358.0))
+    assert "поток оборвался" not in notes[-1]
+    assert verdict(found, None, notes=notes) == (False, ["sound: нет отчёта агента"])
+
+
+def test_all_nodes_early_is_not_a_cut_subscription():
+    z = FakeZenoh(stream=[(KEY + n, _rec(n)) for n in ("main", "vision", "sound")])
+    found, notes = collect(z, "RBXU100001", wait_s=360, clock=_clock(1000.0, 1010.0))
+    assert "поток оборвался" not in notes[-1]
+    assert verdict(found, None, notes=notes) == (True, [])
+
+
 # --- сверка с реестром: status проверяет весь путь доставки (сборка → реестр → три платы → пульт), #4375
 
 
