@@ -225,6 +225,12 @@ stop_launch() {
     if [ -n "$POSE_KEEPER_PID" ]; then
         kill -TERM "$POSE_KEEPER_PID" 2>/dev/null
     fi
+    # Launch уже вышел сам (упали все его узлы, ошибка в аргументах), и основной wait забрал его статус: ждать
+    # некого. Без этой проверки wait ниже остался бы с одним таймером, и контейнер без узлов стоял бы весь срок
+    # записи базы: робот, 10.12.2026 — 140 с без локализации (#5355).
+    if ! kill -0 "$LAUNCH_PID" 2>/dev/null; then
+        return 0
+    fi
     kill -INT "$LAUNCH_PID" 2>/dev/null
     sleep "$limit" &
     timer_pid=$!

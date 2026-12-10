@@ -381,6 +381,29 @@ def test_start_script_exits_when_icp_odometry_dies(tmp_path: Path) -> None:
 
 
 @linux_only
+def test_start_script_exits_at_once_when_launch_goes_away_on_its_own(tmp_path: Path) -> None:
+    # Робот, 10.12.2026 (#5355): оба узла упали на старте, launch вышел сам, основной wait забрал его статус —
+    # а остановка launch ждала уже не существующий процесс весь срок записи базы. Контейнер 140 с стоял без
+    # узлов и не перезапускался.
+    script = start_live_script(tmp_path)
+    try:
+        pids = wait_live_nodes(tmp_path, script)
+        asked = time.monotonic()
+        for pid in pids:
+            os.kill(pid, signal.SIGKILL)  # узлов нет — подставной launch, как настоящий, выходит сам
+        script.wait(timeout=20)
+        took = time.monotonic() - asked
+        finish_live_script(tmp_path, script)
+        output = script.stdout.read()
+        assert "перезапуск контейнера" in output
+        assert "launch не вышел" not in output, output
+        save, kill = stop_timeouts()
+        assert took < 10 < save + kill, f"скрипт вышел за {took:.1f} с:\n{output}"
+    finally:
+        finish_live_script(tmp_path, script)
+
+
+@linux_only
 def test_docker_stop_lets_rtabmap_finish_writing_the_database(tmp_path: Path) -> None:
     save_s = 1.5
     script = start_live_script(tmp_path, save_s=save_s)
