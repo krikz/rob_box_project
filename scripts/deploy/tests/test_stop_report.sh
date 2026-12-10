@@ -203,6 +203,25 @@ then ok "workflow: three boards stop the stack through the report"
 else ko "workflow wiring"
 fi
 
+# --- большой стек: отчёт не зависит от гонки в конвейере --------------------
+# 400 контейнеров - список длиннее буфера конвейера. С `printf | grep -q` под pipefail проверка «список
+# пуст» изредка срабатывала на непустом списке (код 141). Двадцать прогонов подряд дают один и тот же ответ.
+reset_state
+: > "$WORK/survivors.txt"
+for number in $(seq 1 400); do
+    printf '%064x svc-%s\n' "$number" "$number"
+done > "$WORK/containers.txt"
+cp "$WORK/containers.txt" "$WORK/many.txt"
+stable=1
+for _ in $(seq 1 20); do
+    cp "$WORK/many.txt" "$WORK/containers.txt"
+    run_report run stop-command compose down
+    grep -qx "stop: все 400 контейнеров вышли по сигналу" "$WORK/out.txt" || stable=0
+done
+check "many: 400 containers are counted the same way twenty times" test "$stable" -eq 1
+
+check "script: no pipeline decides whether the snapshot is empty" \
+    bash -c "! grep -nE 'printf .*known.*\\| *grep -q' \"\$1\"" _ "$SCRIPT"
 check "script: bash -n" bash -n "$SCRIPT"
 
 echo "----"
