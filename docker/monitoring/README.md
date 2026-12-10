@@ -355,6 +355,14 @@ http://<monitoring-machine-ip>:9090/targets
 
 Все targets должны быть в состоянии UP.
 
+3. Проверьте, каким путём Prometheus ходит на платы. Адреса плат лежат не в `config/prometheus.yml`, а в файле
+   целей: `config/targets/direct/robot.yml` (машина мониторинга в сети робота, по умолчанию) или
+   `config/targets/port-forward/robot.yml` (машина за роутером робота, пробросы портов). Набор выбирает
+   переменная `ROBOT_SCRAPE_PATH` в `.env`, адрес роутера — `ROBOT_ROUTER_ADDRESS`. Порядок переключения,
+   таблица пробросов и разбор ошибок — `docs/runbooks/katana-address-move.md`, раздел 10.
+   Новую цель добавляйте в оба файла с одинаковыми метками: это проверяет
+   `scripts/testing/test_monitoring_config.py`.
+
 ## Устранение неполадок при развёртывании
 
 ### Ошибка: "docker-compose: command not found"

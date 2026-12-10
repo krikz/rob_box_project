@@ -7,59 +7,23 @@ rule_files:
   - /etc/prometheus/prometheus_rules.yml
 
 scrape_configs:
-  # Scrape cAdvisor metrics from Main Pi
-  - job_name: 'cadvisor-main'
-    static_configs:
-      - targets: ['10.1.1.10:8080']
-        labels:
-          host: 'main-pi'
-
-  # Scrape cAdvisor metrics from Vision Pi
-  - job_name: 'cadvisor-vision'
-    static_configs:
-      - targets: ['10.1.1.11:8080']
-        labels:
-          host: 'vision-pi'
-
-  # ADR-0159 — cAdvisor Sound Pi (profile `monitoring` в docker/sound). Адрес eth0
-  # (.12), как у Main/Vision; на wlan0 (.22) те же порты тоже отвечают.
-  - job_name: 'cadvisor-sound'
-    static_configs:
-      - targets: ['10.1.1.12:8080']
-        labels:
-          host: 'sound-pi'
-
-  # Issue #1160 — voice-assistant metrics (Sound Pi с ADR-0159, network_mode: host)
-  # Каждая ROS2-нода биндит свой порт (см. rob_box_voice.observability):
-  # 9100 dialog_node (LLM latency / fallback), 9110 tts_node,
-  # 9111 stt_node, 9112 speaker_id_node, 9113 audio_node.
-  - job_name: 'voice-assistant'
-    static_configs:
-      - targets:
-          - '10.1.1.12:9100'  # dialog_node
-          - '10.1.1.12:9110'  # tts_node
-          - '10.1.1.12:9111'  # stt_node
-          - '10.1.1.12:9112'  # speaker_id_node
-          - '10.1.1.12:9113'  # audio_node
-        labels:
-          host: 'sound-pi'
-          service: 'voice-assistant'
-
-  # Issue #1160 — telegram-bot metrics (Sound Pi с ADR-0159 PR-7; до этого Vision Pi)
-  - job_name: 'telegram-bot'
-    static_configs:
-      - targets: ['10.1.1.12:9101']
-        labels:
-          host: 'sound-pi'
-          service: 'telegram-bot'
-
-  # Issue #1160 — supercollider music metrics (Sound Pi с ADR-0159)
-  - job_name: 'supercollider'
-    static_configs:
-      - targets: ['10.1.1.12:9102']
-        labels:
-          host: 'sound-pi'
-          service: 'supercollider'
+  # Цели на роботе: cAdvisor трёх плат (ADR-0159) и метрики сервисов Sound Pi (issue #1160:
+  # voice-assistant 9100/9110–9113, telegram-bot 9101, supercollider 9102).
+  #
+  # Адреса лежат в файле целей, а не здесь, потому что путь к платам зависит от того, где стоит эта
+  # машина (issue #4375): в сети робота — config/targets/direct, за роутером робота —
+  # config/targets/port-forward. Каталог выбирает переменная ROBOT_SCRAPE_PATH в docker-compose.yaml.
+  #
+  # Метки job, instance, host и service каждой цели заданы в файле целей. Метка job из файла заменяет
+  # имя этого задания: ряды по-прежнему называются cadvisor-main, cadvisor-vision, cadvisor-sound,
+  # voice-assistant, telegram-bot и supercollider — на них стоят правила (prometheus_rules.yml),
+  # панели Grafana и ТАРС. Цель без метки job получила бы job="robot"; этого не допускает
+  # scripts/testing/test_monitoring_config.py.
+  - job_name: 'robot'
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/targets/*.yml
+        refresh_interval: 1m
 
   # Issue #1234, этап 2 — otel-collector: свои метрики (health pipeline).
   # Collector слушает /metrics на :8889 (host-сеть, та же машина мониторинга).

@@ -3,6 +3,10 @@
 # - MAIN_PI_IP: IP адрес Main Pi (по умолчанию 10.1.1.10)
 # - VISION_PI_IP: IP адрес Vision Pi (по умолчанию 10.1.1.11)
 # - SOUND_PI_IP: IP адрес Sound Pi (по умолчанию 10.1.1.12, ADR-0159)
+# - ROBOT_SCRAPE_PATH: каким путём Prometheus ходит на платы (issue #4375):
+#     direct        — эта машина в сети робота, адреса плат 10.1.1.10–12 (по умолчанию);
+#     port-forward  — эта машина за роутером робота, пробросы портов на его внешнем адресе.
+# - ROBOT_ROUTER_ADDRESS: внешний адрес роутера робота; нужен только для port-forward.
 
 # Журнал контейнера ограничен (#4375): драйвер json-file без max-size пишет в один файл, пока контейнер
 # не пересоздадут. До этой настройки журналы обнулял только деплой; у робота вне сети и у сборочной
@@ -31,9 +35,16 @@ services:
     container_name: prometheus
     logging: *container-logs
     network_mode: host
+    # Имя robot-router стоит в файле целей config/targets/port-forward/robot.yml. Адрес 192.0.2.1 — из
+    # диапазона для документации (RFC 5737), он никому не принадлежит: если включить port-forward и
+    # забыть ROBOT_ROUTER_ADDRESS, все цели робота станут down, а не попадут на чужую машину.
+    extra_hosts:
+      - "robot-router:${ROBOT_ROUTER_ADDRESS:-192.0.2.1}"
     volumes:
       - ./config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./config/prometheus_rules.yml:/etc/prometheus/prometheus_rules.yml:ro
+      # Цели робота (file_sd). Каталог, а не файл: Prometheus видит правку файла целей без перезапуска.
+      - ./config/targets/${ROBOT_SCRAPE_PATH:-direct}:/etc/prometheus/targets:ro
       - prometheus-data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
