@@ -28,13 +28,13 @@
 остановили: любая запись в базу после записи позы — и сторож позу не трогает. Позу, сохранённую в базе позже
 своей записи, он не перебьёт никогда; худшее, что он может сделать, — не вернуть позу, которую мог бы.
 
-Второе дело того же узла — скачок позы (#5339). Когда поправка ``map → odom`` за одно обновление сдвигает
-робота в кадре карты заметно, сканы до скачка легли в глобальную карту стоимости Nav2 не там, и лучи очистки
-достают эти клетки только в трёх метрах от робота: стенд HIL 10.12.2026 — 113 клеток-призраков поперёк коридора,
-цель шла в объезд, 90.6 с вместо 38. На таком скачке узел зовёт ``clear_entirely_global_costmap``: карта стоимости
-собирается заново из карты помещения и свежих сканов. Причина скачка ему не важна — возврат позы через тему,
-привязка по метке (#4346), привязка после долгой езды по одной одометрии. Локальная карта стоимости живёт в кадре
-одометрии, поправка её не двигает.
+Второе дело того же узла — скачок позы (#5339). Когда робот на карте разом оказывается не там, куда мог доехать,
+сканы до скачка лежат в глобальной карте стоимости Nav2 не на месте, и лучи очистки достают эти клетки только в
+трёх метрах от робота: стенд HIL 10.12.2026 — 113 клеток-призраков поперёк коридора, цель шла в объезд, 90.6 с
+вместо 38. На скачке узел зовёт ``clear_entirely_global_costmap``: карта стоимости собирается заново из карты
+помещения и свежих сканов. Локальная карта стоимости живёт в кадре одометрии, скачок её не двигает.
+Сам rtabmap о скачке не сообщает, и поправку ``map → odom`` отдаёт в статистике только в обновлениях с привязкой:
+после позы, заданной через тему, её нет вовсе (тот же стенд). Поэтому признаков три — см. :class:`JumpGuard`.
 
 Чего сторож не делает: не открывает базу и не лечит перенос выключенного робота — это метки (#4346).
 
@@ -105,16 +105,20 @@ SUBSCRIBER_WAIT_UPDATES = 10
 #: Через сколько секунд без единого обновления сказать об этом в журнале (один раз).
 SILENCE_WARNING_S = 60.0
 
-#: Поправка ``map → odom`` в той же статистике: по её смене видно скачок позы (#5339).
+#: Скачок позы (#5339) — из той же статистики. Путь, насчитанный одометрией, есть в каждом обновлении; поправка
+#: ``map → odom`` — только в обновлениях с привязкой (стенд HIL 10.12.2026: 75 из 170 на ходу, стоя — ни в одном).
+STAT_ODOMETRY_PATH = "Odometry/Distance/m"
 STAT_ODOM_X = "Loop/MapToOdom_x/m"
 STAT_ODOM_Y = "Loop/MapToOdom_y/m"
 STAT_ODOM_YAW = "Loop/MapToOdom_yaw/deg"
-#: Скачок — смена поправки сдвинула робота в кадре карты на столько за одно обновление. В обычной езде (стенд
-#: HIL 10.12.2026, 149 обновлений, привязка по соседству в 138) поправка меняется не больше чем на 0.0098 м и
-#: 0.156°; призраков в карте стоимости дали скачки на 2.9 м и 80–90°. Порог — у допуска доезда до цели (0.25 м):
-#: на дальности слоя препятствий 2.5 м поворот на 5° сдвигает отметку на 0.22 м.
+#: Скачок — робот на карте сдвинулся на столько сверх того, что проехал, или привязка разом повернула его на
+#: столько. Порог сдвига — у допуска доезда до цели (0.25 м); поворот на 5° сдвигает отметку скана на дальности
+#: слоя препятствий 2.5 м на 0.22 м. Обычная езда — на два порядка ниже: см. замеры в тестах.
 JUMP_MOVE_M = 0.25
 JUMP_TURN_DEG = 5.0
+#: Сколько обновлений после сообщения в теме начальной позы любой сдвиг позы от порога считается скачком, без
+#: скидки на езду: поворот на месте по пути не отличить, а узел применяет заданную позу на ближайшем обновлении.
+POSE_SET_UPDATES = 3
 #: Через сколько обновлений после скачка очистить карту стоимости второй раз: её цикл (1 Гц) с обновлениями
 #: rtabmap не связан, и последний скан «до скачка» она может нанести уже после первой очистки.
 JUMP_SECOND_CLEAR_UPDATES = 2
@@ -430,6 +434,14 @@ def pose_from_stats(
     return Pose(found[names[0]], found[names[1]], found[names[2]])
 
 
+def stat_from_stats(keys: Sequence[str], values: Sequence[float], name: str) -> Optional[float]:
+    """Одно число из статистики обновления. ``None`` — узел его не дал."""
+    for key, value in zip(keys, values):
+        if key == name:
+            return float(value) if math.isfinite(value) else None
+    return None
+
+
 def compose(outer: Pose, inner: Pose) -> Pose:
     """Преобразование ``outer ∘ inner`` на плоскости: ``inner`` задан в кадре ``outer``."""
     angle = math.radians(outer.yaw_deg)
@@ -460,36 +472,78 @@ def jump_of(previous_correction: Pose, correction: Pose, base: Pose) -> Tuple[fl
 
 
 class JumpGuard:
-    """Скачок позы локализации → очистить глобальную карту стоимости Nav2 (#5339). Без ROS: проверяет pytest."""
+    """Скачок позы локализации → очистить глобальную карту стоимости Nav2 (#5339). Без ROS: проверяет pytest.
+
+    Скачок — робот на карте разом оказался не там, куда мог доехать. Признаки, от частного к общему:
+
+    * узлу только что задали позу (сообщение в теме начальной позы), и поза ``map → base`` сдвинулась от порога —
+      без скидки на езду: поворот на месте иначе не увидеть;
+    * поза сдвинулась дальше, чем одометрия насчитала пути за то же обновление, — что бы её ни сдвинуло;
+    * привязка сдвинула поправку ``map → odom`` — сюда попадает и поворот без сдвига.
+    """
 
     def __init__(self, clear: Callable[[], bool]) -> None:
         #: Отправить запрос очистки; ``False`` — сервис Nav2 сейчас не слушает.
         self.clear = clear
-        self.previous: Optional[Pose] = None
+        self.base: Optional[Pose] = None
+        self.odometry_path: Optional[float] = None
+        self.correction: Optional[Pose] = None
+        #: Сколько ближайших обновлений сдвиг позы сравнивается без скидки на езду; 0 — позу не задавали.
+        self.pose_set_updates = 0
         #: Через сколько обновлений вторая очистка; 0 — не ждём.
         self.clear_again_in = 0
         self.retries_left = 0
         self.deaf_reported = False
+        self.blind_reported = False
 
-    def on_update(self, base: Pose, correction: Optional[Pose]) -> None:
-        """Одно обновление rtabmap: поза ``map → base`` и поправка ``map → odom`` (если узел её дал)."""
+    def pose_was_set(self) -> None:
+        """Узлу задали позу: в теме начальной позы прошло сообщение — своё или чужое."""
+        self.pose_set_updates = POSE_SET_UPDATES
+
+    def on_update(self, base: Pose, correction: Optional[Pose] = None, odometry_path: Optional[float] = None) -> None:
+        """Одно обновление rtabmap: поза ``map → base``, поправка ``map → odom`` и путь одометрии, если они есть."""
         if self.clear_again_in > 0:
             self.clear_again_in -= 1
             if self.clear_again_in == 0 and not self._clear() and self.retries_left > 0:
                 self.retries_left -= 1
                 self.clear_again_in = 1
-        if correction is None:
+        if odometry_path is None and not self.blind_reported:
+            self.blind_reported = True
+            say(f"в статистике узла нет {STAT_ODOMETRY_PATH}: скачок позы увижу только по заданной позе и по привязке")
+        jump = self._jump(base, correction, odometry_path)
+        self.base, self.odometry_path = base, odometry_path
+        self.pose_set_updates = max(0, self.pose_set_updates - 1)
+        if jump is not None:
+            # Скачок сменил поправку, и не обязательно в обновлении с привязкой: прежняя для сравнения не годится.
+            self.correction = None
+        if correction is not None:
+            self.correction = correction
+        if jump is None:
             return
-        previous, self.previous = self.previous, correction
-        if previous is None:
-            return
-        moved, turned = jump_of(previous, correction, base)
-        if moved < JUMP_MOVE_M and turned < JUMP_TURN_DEG:
-            return
-        say(f"скачок позы на {moved:.2f} м и {turned:.1f}°: очищаю глобальную карту стоимости Nav2")
+        moved, turned, why = jump
+        say(f"скачок позы на {moved:.2f} м и {turned:.1f}° ({why}): очищаю глобальную карту стоимости Nav2")
         self._clear()
         self.clear_again_in = JUMP_SECOND_CLEAR_UPDATES
         self.retries_left = JUMP_CLEAR_RETRIES
+
+    def _jump(
+        self, base: Pose, correction: Optional[Pose], odometry_path: Optional[float]
+    ) -> Optional[Tuple[float, float, str]]:
+        if self.base is None:
+            return None
+        moved, turned = base.distance_to(self.base)
+        if self.pose_set_updates > 0 and (moved >= JUMP_MOVE_M or turned >= JUMP_TURN_DEG):
+            return moved, turned, "узлу задали позу"
+        if odometry_path is not None and self.odometry_path is not None:
+            # Путь одометрии не убывает; убыл — одометрию перезапустили, и про этот шаг она ничего не говорит.
+            driven = max(0.0, odometry_path - self.odometry_path)
+            if moved - driven >= JUMP_MOVE_M:
+                return moved, turned, f"по одометрии робот проехал {driven:.2f} м"
+        if correction is not None and self.correction is not None:
+            moved, turned = jump_of(self.correction, correction, base)
+            if moved >= JUMP_MOVE_M or turned >= JUMP_TURN_DEG:
+                return moved, turned, "привязка сдвинула поправку map → odom"
+        return None
 
     def _clear(self) -> bool:
         cleared = self.clear()
@@ -499,6 +553,15 @@ class JumpGuard:
             say("Nav2 очистку карты стоимости не слушает — после скачка в ней могут остаться препятствия не там")
         self.deaf_reported = not cleared
         return cleared
+
+
+def node_listens(subscribers: Sequence[Tuple[str, str]], own: Tuple[str, str]) -> bool:
+    """На тему начальной позы подписан кто-то, кроме самого сторожа.
+
+    Сторож подписан на неё сам — ради чужих сообщений (:meth:`JumpGuard.pose_was_set`), — и счётчик подписчиков
+    издателя эту подписку тоже считает (rmw_zenoh, стенд HIL 10.12.2026). Узлу rtabmap она позу не передаст.
+    """
+    return any(subscriber != own for subscriber in subscribers)
 
 
 def utc_now() -> str:
@@ -639,7 +702,7 @@ class Keeper:
 
 
 def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int:
-    """Узел ROS: подписка на ``/rtabmap/info``, публикация в ``/rtabmap/initialpose``."""
+    """Узел ROS: подписка на ``/rtabmap/info`` и на тему начальной позы, публикация в неё же."""
     import rclpy
     from geometry_msgs.msg import PoseWithCovarianceStamped
     from rclpy.executors import SingleThreadedExecutor
@@ -656,27 +719,6 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
         signal.signal(number, lambda signum, _frame: stopping.append(signum))
     node = Node("pose_keeper")
     publisher = node.create_publisher(PoseWithCovarianceStamped, arguments.initialpose_topic, 1)
-
-    def publish_pose(pose: Pose) -> None:
-        message = PoseWithCovarianceStamped()
-        message.header.frame_id = arguments.map_frame
-        message.header.stamp = node.get_clock().now().to_msg()
-        message.pose.pose.position.x = pose.x
-        message.pose.pose.position.y = pose.y
-        half = math.radians(pose.yaw_deg) / 2.0
-        message.pose.pose.orientation.z = math.sin(half)
-        message.pose.pose.orientation.w = math.cos(half)
-        publisher.publish(message)
-
-    keeper = Keeper(
-        arguments.state,
-        arguments.boot,
-        arguments.start_mode,
-        arguments.active_db_state,
-        arguments.default_db,
-        publish_pose,
-    )
-    heard = {"updates": 0, "waiting": 0}
 
     # Очистка карты стоимости Nav2 после скачка позы (#5339). Типа сервиса в образе нет или имя пустое —
     # сторож позы работает как раньше, очистки нет.
@@ -696,6 +738,37 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
         return True
 
     guard = JumpGuard(clear_costmap)
+    # Позу узлу задаёт не только сторож: привязка по метке (#4346), тул, человек из RViz. Тема одна.
+    node.create_subscription(
+        PoseWithCovarianceStamped, arguments.initialpose_topic, lambda _message: guard.pose_was_set(), 5
+    )
+
+    def publish_pose(pose: Pose) -> None:
+        message = PoseWithCovarianceStamped()
+        message.header.frame_id = arguments.map_frame
+        message.header.stamp = node.get_clock().now().to_msg()
+        message.pose.pose.position.x = pose.x
+        message.pose.pose.position.y = pose.y
+        half = math.radians(pose.yaw_deg) / 2.0
+        message.pose.pose.orientation.z = math.sin(half)
+        message.pose.pose.orientation.w = math.cos(half)
+        publisher.publish(message)
+        guard.pose_was_set()  # своё сообщение из темы может и не вернуться — говорим сторожу скачка сами
+
+    keeper = Keeper(
+        arguments.state,
+        arguments.boot,
+        arguments.start_mode,
+        arguments.active_db_state,
+        arguments.default_db,
+        publish_pose,
+    )
+    heard = {"updates": 0, "waiting": 0}
+    own = (node.get_namespace(), node.get_name())
+
+    def rtabmap_listens() -> bool:
+        subscribers = node.get_subscriptions_info_by_topic(arguments.initialpose_topic)
+        return node_listens([(info.node_namespace, info.node_name) for info in subscribers], own)
 
     def on_info(message: Info) -> None:
         pose = pose_from_stats(message.stats_keys, message.stats_values)
@@ -703,11 +776,13 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
             return
         heard["updates"] += 1
         guard.on_update(
-            pose, pose_from_stats(message.stats_keys, message.stats_values, (STAT_ODOM_X, STAT_ODOM_Y, STAT_ODOM_YAW))
+            pose,
+            pose_from_stats(message.stats_keys, message.stats_values, (STAT_ODOM_X, STAT_ODOM_Y, STAT_ODOM_YAW)),
+            stat_from_stats(message.stats_keys, message.stats_values, STAT_ODOMETRY_PATH),
         )
         # Позу узлу отдаём, только когда он подписан: сообщение раньше подписки пропало бы молча. Подписки
         # нет и через SUBSCRIBER_WAIT_UPDATES обновлений — решаем без неё: запись позы от неё не зависит.
-        if not keeper.decided and publisher.get_subscription_count() == 0:
+        if not keeper.decided and not rtabmap_listens():
             heard["waiting"] += 1
             if heard["waiting"] <= SUBSCRIBER_WAIT_UPDATES:
                 return
