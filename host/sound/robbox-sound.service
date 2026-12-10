@@ -11,8 +11,13 @@
 [Unit]
 Description=ROBBOX Sound Pi Docker Containers
 After=docker.service network-online.target time-sync.target
-Wants=network-online.target time-sync.target
-Requires=docker.service
+Wants=docker.service network-online.target time-sync.target
+# Wants=docker.service, а не Requires= (issue #5324). С Requires= сбой первого старта docker
+# отменяет задание юнита («Dependency failed»), и повторов нет: Restart=on-failure действует
+# только на сбой самого юнита. Vision Pi 10.12.2026: containerd не уложился в 90 с, docker упал
+# и через 9 с поднялся сам, а юнит стека остался inactive. С Wants= юнит стартует после любой
+# попытки docker; `compose up` при неготовом docker падает, и Restart= повторяет запуск.
+# Перезапуск docker стек не пересоздаёт: контейнеры возвращает сам docker (restart: unless-stopped).
 # Повторы без лимита: узел без голоса хуже узла, который долбится раз в 15 с.
 StartLimitIntervalSec=0
 

@@ -9,9 +9,8 @@ Issues #2610, #4533 — ``robbox-vision.service`` должен пережива�
 * Pre-pull запрещён: образы обновляет деплой, автозапуск не ждёт registry.
 * ``ExecStartPost=-docker compose ps --format json``
   — логирование итогов с exit-codes для диагностики.
-* ``Restart=on-failure`` + ``RestartSec=30``
-  + ``StartLimitIntervalSec=600`` + ``StartLimitBurst=5``
-  — автоматический рестарт при сбое, защита от зацикливания.
+* ``Restart=on-failure`` + ``RestartSec=30`` + ``StartLimitIntervalSec=0``
+  — повтор запуска при сбое без предела числа повторов (issue #5324).
 * ``ExecStop=docker compose down`` — корректное завершение при reboot.
 
 Эти тесты извлекают heredoc-блок из ``setup_vision_pi.sh`` и проверяют,
@@ -174,11 +173,11 @@ def test_unit_template_has_restart_policy() -> None:
 
 
 def test_unit_template_has_start_limit_in_unit_section() -> None:
-    """StartLimitIntervalSec / StartLimitBurst — в [Unit], не в [Service].
+    """StartLimitIntervalSec — в [Unit], не в [Service].
 
-    Справочная проверка против известной регрессии: если их положить в
+    Справочная проверка против известной регрессии: если ключ положить в
     [Service], systemd молча игнорирует ('Unknown key name … in section
-    Service, ignoring'), и rate-limit не работает.
+    Service, ignoring'), и действует предел по умолчанию.
     """
     body = _extract_unit_template()
     # Найдём границы секций.
@@ -193,9 +192,6 @@ def test_unit_template_has_start_limit_in_unit_section() -> None:
     assert re.search(r"^StartLimitIntervalSec=\d+", unit_text, re.MULTILINE), (
         "StartLimitIntervalSec= должен быть в [Unit] (не в [Service], "
         "иначе systemd молча игнорирует)"
-    )
-    assert re.search(r"^StartLimitBurst=\d+", unit_text, re.MULTILINE), (
-        "StartLimitBurst= должен быть в [Unit] (не в [Service])"
     )
     # Анти-регрессия: убедимся, что их нет в [Service].
     assert "StartLimitIntervalSec" not in service_text, (
