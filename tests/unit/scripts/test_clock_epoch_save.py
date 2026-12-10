@@ -29,6 +29,8 @@ pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is No
 SYNCHRONIZED = "Reference ID    : 0A01010A (10.1.1.10)\nLeap status     : Normal\n"
 NOT_SYNCHRONIZED = "Reference ID    : 00000000 ()\nLeap status     : Not synchronised\n"
 DAY = 86400
+#: Что зовёт скрипт, кроме chronyc; bash и cat нужны подменному chronyc.
+TOOLS = ("bash", "cat", "date", "sed", "stat", "touch")
 
 
 class Clock:
@@ -39,6 +41,12 @@ class Clock:
         self.epoch.parent.mkdir()
         self.bin = tmp_path / "bin"
         self.bin.mkdir()
+        # Только те программы, что нужны скрипту. Настоящий chronyc машины, где идёт тест, в PATH не попадает:
+        # на раннере CI он есть и отвечает «часы сверены».
+        self.tools = tmp_path / "tools"
+        self.tools.mkdir()
+        for name in TOOLS:
+            (self.tools / name).symlink_to(shutil.which(name))
 
     def chrony(self, tracking: str | None) -> None:
         """``tracking`` — ответ ``chronyc tracking``; ``None`` — chronyd не отвечает."""
@@ -52,11 +60,10 @@ class Clock:
         os.utime(self.epoch, (moment, moment))
 
     def run(self, path_has_chronyc: bool = True) -> subprocess.CompletedProcess:
-        tools = "/usr/bin:/bin"
         return subprocess.run(
-            ["bash", str(SCRIPT)],
+            [shutil.which("bash"), str(SCRIPT)],
             env={
-                "PATH": f"{self.bin}{os.pathsep}{tools}" if path_has_chronyc else tools,
+                "PATH": f"{self.bin}{os.pathsep}{self.tools}" if path_has_chronyc else str(self.tools),
                 "ROBBOX_CLOCK_EPOCH_FILE": str(self.epoch),
             },
             capture_output=True,
