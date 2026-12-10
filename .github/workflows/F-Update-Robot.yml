@@ -106,6 +106,18 @@ jobs:
           sparse-checkout: host/chuangong
           sparse-checkout-cone-mode: true
 
+      # Зависимости chuangong status: PyYAML (release.yaml) и cryptography (подпись minisign на Ed25519).
+      # На плате их ставит host/chuangong/install.sh из apt. Раннер — контейнер: после его пересоздания
+      # пакетов в нём нет (10.12.2026, run 48534502238: ModuleNotFoundError: No module named 'yaml').
+      # Первая команда pip отказывает на Python с PEP 668 — тогда вторая, как в L: Build All Services.
+      - name: Ensure PyYAML and cryptography (зависимости chuangong status)
+        run: |
+          set -euo pipefail
+          python3 -c "import yaml, cryptography" 2>/dev/null \
+            || python3 -m pip install --quiet --no-cache-dir --user pyyaml cryptography \
+            || python3 -m pip install --quiet --no-cache-dir --user --break-system-packages pyyaml cryptography
+          python3 -c "import yaml, cryptography; print('PyYAML', yaml.__version__, 'cryptography', cryptography.__version__)"
+
       - name: Status from zenoh (read-only)
         env:
           ROBOT_ID: ${{ inputs.robot_id }}
