@@ -302,9 +302,11 @@ MOTDEOF
 #       не поднимает сеть и не держит docker (issue #4533).
 #     * ExecStartPost: логировать `docker compose ps` (exit-codes) в journal для
 #       диагностики, какие именно сервисы не поднялись.
-#     * Restart=on-failure + RestartSec=30 + StartLimitBurst=5 за 600s:
-#       при сбое systemd автоматически рестартует unit, не давая упасть всему стеку
-#       из-за одной ошибки.
+#     * Restart=on-failure + RestartSec=30, повторы без предела (StartLimitIntervalSec=0):
+#       при сбое systemd повторяет запуск, пока стек не поднимется. Предел 5 стартов за
+#       600 с снят (issue #5324): pull из юнита убран, шторма повторов нет, а юнит,
+#       упёршийся в предел, оставлял Vision Pi без стека до ручного запуска.
+#     * Wants=docker.service, а не Requires=: сбой первого старта docker не отменяет юнит.
 #     * ExecStop=down — корректное завершение при рестарте/reboot.
 setup_autostart() {
     log_step "Настройка автозапуска Docker контейнеров"
@@ -319,12 +321,17 @@ Description=ROBBOX Vision Pi Docker Containers
 # LED не ждёт сеть (issue #4533): After=network-online без Wants=
 # не поднимает wait-online и не держит docker.service.
 After=docker.service
-Requires=docker.service
+# Wants=, а не Requires= (issue #5324). С Requires= сбой первого старта docker отменяет
+# задание юнита («Dependency failed»), и повторов нет: Restart=on-failure действует только
+# на сбой самого юнита. 10.12.2026: containerd не уложился в 90 с, docker упал и через 9 с
+# поднялся сам, а этот юнит остался inactive. С Wants= юнит стартует после любой попытки
+# docker; compose up при неготовом docker падает, и Restart= повторяет запуск.
+# Перезапуск docker стек не пересоздаёт: контейнеры возвращает сам docker (restart: unless-stopped).
+Wants=docker.service
 
-# Rate limit: не более 5 стартов за 10 минут (см. Restart=on-failure ниже).
-# Защищает от зацикливания при повторяющемся сбое compose.
-StartLimitIntervalSec=600
-StartLimitBurst=5
+# Повторы без предела, как у robbox-main.service и robbox-sound.service: плата без стека
+# хуже платы, которая пробует раз в 30 с. Образы юнит не тянет, шторма повторов нет.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -371,7 +378,7 @@ ExecStop=/usr/bin/docker compose down
 
 # Рестарт-политика: при падении повторить через 30s. Это даёт стеку шанс
 # восстановиться после временного сбоя compose (issue #2610: oneshot без Restart
-# = одно падение и навсегда, а с Restart=on-failure + rate-limit — устойчиво).
+# = одно падение и навсегда). Повторы без предела: предел снят в секции Unit.
 Restart=on-failure
 RestartSec=30
 # issue #4533: дефолт TimeoutStartSec=90s короче ожидания service_healthy

@@ -2,8 +2,8 @@
 # ============================================================================
 # sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324, #5364).
 #
-# Зачем. Юнит автозапуска `robbox-<роль>.service`, агент доставки chuangong и
-# настройка needrestart лежат вне чекаута (/etc/systemd/system,
+# Зачем. Юнит автозапуска `robbox-<роль>.service`, агент доставки chuangong,
+# настройка needrestart и срок старта containerd лежат вне чекаута (/etc/systemd/system,
 # /opt/rob_box/chuangong, /etc/needrestart/conf.d). Деплой обновлял чекаут, а
 # эти файлы — нет. Замер 09.12.2026: агент на трёх платах оставался 0.1.0 при
 # 0.2.3 в репозитории, а новый юнит из #5324 на Sound Pi и Main Pi пришлось
@@ -28,11 +28,17 @@
 #      /etc/needrestart/conf.d/. Файл переводит needrestart в режим списка: после
 #      автоматического обновления библиотек он называет службы, но сам их не
 #      перезапускает (#5364). Службы скрипт не трогает.
+#   4. Срок старта containerd. host/common/containerd/10-robbox-start-timeout.conf →
+#      /etc/systemd/system/containerd.service.d/; затем `systemctl daemon-reload`.
+#      На Vision Pi containerd не укладывался в 90 с, docker падал, юнит стека
+#      отменялся (#5324). containerd НЕ перезапускается: срок действует со
+#      следующего старта службы.
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
 # на плате ещё нет: это настройка уже установленной программы. Признак «программа
-# установлена» — каталог /etc/needrestart/conf.d.
+# установлена» — каталог /etc/needrestart/conf.d. Так же ставится срок старта
+# containerd; признак — файл юнита containerd.service в каталогах systemd.
 #
 # Параметры:
 #   --role <роль>    main | vision | sound
@@ -95,6 +101,8 @@ AGENT_DIR="$root/opt/rob_box/chuangong/chuangong"
 AGENT_SRC="$REPO/host/chuangong"
 NEEDRESTART_DIR="$root/etc/needrestart/conf.d"
 NEEDRESTART_SRC="$REPO/host/common/needrestart/50-robbox.conf"
+CONTAINERD_DROPIN_DIR="$SYSTEMD_DIR/containerd.service.d"
+CONTAINERD_DROPIN_SRC="$REPO/host/common/containerd/10-robbox-start-timeout.conf"
 
 pending=0
 synced=0
@@ -250,12 +258,63 @@ sync_needrestart() {
     echo "  установлен $dst; службы не перезапускались"
 }
 
+containerd_installed() {
+    local directory
+    for directory in "$root/usr/lib/systemd/system" "$root/lib/systemd/system" "$SYSTEMD_DIR"; do
+        if [ -f "$directory/containerd.service" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+sync_containerd_timeout() {
+    local name="containerd 10-robbox-start-timeout.conf" dst="$CONTAINERD_DROPIN_DIR/10-robbox-start-timeout.conf"
+    if [ ! -f "$CONTAINERD_DROPIN_SRC" ]; then
+        echo "= $name: в чекауте нет host/common/containerd/10-robbox-start-timeout.conf — пропуск"
+        return 0
+    fi
+    if ! containerd_installed; then
+        echo "— $name: containerd на плате не установлен (нет containerd.service) — пропуск"
+        return 0
+    fi
+    if cmp -s "$CONTAINERD_DROPIN_SRC" "$dst"; then
+        echo "= $name: совпадает с чекаутом"
+        return 0
+    fi
+    if [ -f "$dst" ]; then
+        echo "~ $name: отличается от чекаута"
+        diff -u "$dst" "$CONTAINERD_DROPIN_SRC" | sed -e '1,2d' -e 's/^/    /'
+    else
+        echo "~ $name: на плате нет — срок старта containerd 90 с, при долгой загрузке docker падает"
+    fi
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    if ! as_root install -D -m 0644 "$CONTAINERD_DROPIN_SRC" "$dst"; then
+        echo "✗ $name: установка не удалась" >&2
+        return 1
+    fi
+    if ! as_root systemctl daemon-reload; then
+        echo "✗ $name: файл установлен, но systemctl daemon-reload не удался" >&2
+        return 1
+    fi
+    if ! cmp -s "$CONTAINERD_DROPIN_SRC" "$dst"; then
+        echo "✗ $name: после установки файл на плате не равен файлу из чекаута" >&2
+        return 1
+    fi
+    synced=$((synced + 1))
+    echo "  установлен $dst, daemon-reload сделан; containerd не перезапускался"
+}
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
+sync_containerd_timeout || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 3. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 4. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then

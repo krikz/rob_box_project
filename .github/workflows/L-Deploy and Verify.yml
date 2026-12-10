@@ -416,6 +416,9 @@ jobs:
           # #5324: ExecStart обязан звать scripts/deploy/deployed_env.sh — юнит с голым
           # `docker compose up` собирает имена образов без .image-versions, и после
           # перезагрузки стек не поднимается. Старый юнит переставляется этим шагом.
+          # #5324 (10.12.2026): юнит с Requires=docker.service отменяется, когда docker не
+          # поднялся с первого раза (Dependency failed), и повторов нет. Новый юнит ставит
+          # Wants=; старый с Requires= остальные условия проходит, поэтому отрицание явное.
           if sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
               "cd ~/rob_box_project && \
                diff -q scripts/setup/setup_vision_pi.sh <(git show origin/develop:scripts/setup/setup_vision_pi.sh) >/dev/null 2>&1 && \
@@ -425,6 +428,7 @@ jobs:
                systemctl cat robbox-vision.service | grep -q '^ExecStart=.*scripts/deploy/deployed_env.sh exec /usr/bin/docker compose up -d --pull never' && \
                ! systemctl cat robbox-vision.service | grep -q '^ExecStartPre=.*compose pull' && \
                ! systemctl cat robbox-vision.service | grep -q '^After=.*network-online.target' && \
+               ! systemctl cat robbox-vision.service | grep -q '^Requires=docker.service' && \
                systemctl cat robbox-vision.service | grep -q '^TimeoutStartSec=900$' && \
                test -f /etc/systemd/system/robbox-vision-health.timer && \
                systemctl is-enabled --quiet robbox-vision-health.timer && \

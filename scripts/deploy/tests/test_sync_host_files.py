@@ -1,5 +1,5 @@
-"""scripts/deploy/sync_host_files.sh: юнит автозапуска, агент chuangong и настройка needrestart на плате
-следуют чекауту (#4375, #5324, #5364).
+"""scripts/deploy/sync_host_files.sh: юнит автозапуска, агент chuangong, настройка needrestart и срок старта
+containerd на плате следуют чекауту (#4375, #5324, #5364).
 
 Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl`` подменён
 в PATH и пишет свои аргументы в журнал; повышения прав нет. Агента ставит настоящий
@@ -21,6 +21,7 @@ REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "deploy" / "sync_host_files.sh"
 AGENT_SRC = REPO / "host" / "chuangong"
 NEEDRESTART_SRC = REPO / "host" / "common" / "needrestart" / "50-robbox.conf"
+CONTAINERD_SRC = REPO / "host" / "common" / "containerd" / "10-robbox-start-timeout.conf"
 pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 OLD_UNIT = "[Service]\nExecStart=/usr/bin/docker compose up -d --pull never\n"
@@ -58,6 +59,9 @@ class Board:
         self.env = self.root / "etc/chuangong/chuangong.env"
         # Каталога нет, пока тест не скажет, что needrestart на плате установлен.
         self.needrestart = self.root / "etc/needrestart/conf.d/50-robbox.conf"
+        # Юнита containerd нет, пока тест не скажет, что containerd на плате установлен.
+        self.containerd_unit = self.root / "usr/lib/systemd/system/containerd.service"
+        self.containerd_timeout = self.systemd / "containerd.service.d/10-robbox-start-timeout.conf"
         self.log = tmp_path / "calls.log"
         self.bin = tmp_path / "bin"
         self.systemd.mkdir(parents=True)
@@ -94,6 +98,14 @@ class Board:
         self.needrestart.parent.mkdir(parents=True, exist_ok=True)
         if text is not None:
             self.needrestart.write_text(text, encoding="utf-8")
+
+    def install_containerd(self, text: str | None = None) -> None:
+        """containerd на плате стоит (есть его юнит); с ``text`` — ещё и наш файл срока с таким содержимым."""
+        self.containerd_unit.parent.mkdir(parents=True, exist_ok=True)
+        self.containerd_unit.write_text("[Service]\nExecStart=/usr/bin/containerd\n", encoding="utf-8")
+        if text is not None:
+            self.containerd_timeout.parent.mkdir(parents=True, exist_ok=True)
+            self.containerd_timeout.write_text(text, encoding="utf-8")
 
     def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         full_env = {
@@ -273,7 +285,7 @@ def test_failed_unit_install_is_an_error_and_the_agent_is_still_synced(tmp_path)
     assert "установка не удалась" in result.stderr
     assert board.unit.read_text(encoding="utf-8") == OLD_UNIT
     assert board.agent_files() == checkout_agent(), "сбой одного файла не оставляет второй отставшим"
-    assert "не удалось привести к чекауту: 1 из 3" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 4" in result.stderr
 
 
 def test_failed_daemon_reload_is_an_error(tmp_path):
@@ -437,8 +449,108 @@ def test_failed_needrestart_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "needrestart 50-robbox.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 3" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 4" in result.stderr
     assert not board.needrestart.exists()
+    assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
+
+
+def test_containerd_file_gives_the_service_more_than_the_default_ninety_seconds() -> None:
+    """Единственная настройка файла — срок старта; он длиннее 90 с, которых Vision Pi не хватало (#5324)."""
+    code = [
+        line.strip()
+        for line in CONTAINERD_SRC.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert code[0] == "[Service]"
+    assert len(code) == 2 and code[1].startswith("TimeoutStartSec=")
+    assert 180 <= int(code[1].split("=", 1)[1]) <= 900
+
+
+def test_containerd_timeout_is_installed_on_a_board_that_has_containerd(tmp_path):
+    """Vision Pi 10.12.2026: containerd не уложился в 90 с, docker упал, юнит стека отменился."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_containerd()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.containerd_timeout.read_bytes() == CONTAINERD_SRC.read_bytes()
+    assert "приведено к чекауту: 1" in result.stdout
+    assert "containerd не перезапускался" in result.stdout
+    # Срок действует со следующего старта службы: работающий containerd и контейнеры не трогаются.
+    assert board.calls("systemctl") == ["systemctl daemon-reload"]
+
+
+def test_show_names_the_missing_containerd_timeout_and_writes_nothing(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_containerd()
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "containerd 10-robbox-start-timeout.conf: на плате нет" in result.stdout
+    assert "Расхождений: 1" in result.stdout and "--apply" in result.stdout
+    assert not board.containerd_timeout.parent.exists()
+    assert board.calls() == []
+
+
+def test_containerd_timeout_edited_on_the_board_returns_to_the_checkout(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_containerd("[Service]\nTimeoutStartSec=30\n")
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "containerd 10-robbox-start-timeout.conf: отличается от чекаута" in result.stdout
+    assert "-TimeoutStartSec=30" in result.stdout, "разница показана: видно, что было на плате"
+    assert board.containerd_timeout.read_bytes() == CONTAINERD_SRC.read_bytes()
+
+
+def test_containerd_timeout_that_matches_is_left_alone(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_containerd(CONTAINERD_SRC.read_text(encoding="utf-8"))
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo")
+
+    assert result.returncode == 0, result.stderr
+    assert "containerd 10-robbox-start-timeout.conf: совпадает с чекаутом" in result.stdout
+    assert "расхождений нет" in result.stdout
+    assert board.calls() == []
+
+
+def test_board_without_containerd_gets_no_timeout_file(tmp_path):
+    """Юнита containerd.service нет — программы нет; скрипт каталог containerd.service.d не создаёт."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "containerd на плате не установлен" in result.stdout
+    assert not board.containerd_timeout.parent.exists()
+
+
+def test_failed_containerd_timeout_install_is_an_error_and_the_rest_is_still_synced(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit(OLD_UNIT)
+    board.install_agent()
+    board.install_containerd()
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_SUDO_FAIL="10-robbox-start-timeout.conf")
+
+    assert result.returncode == 1
+    assert "containerd 10-robbox-start-timeout.conf: установка не удалась" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 4" in result.stderr
+    assert not board.containerd_timeout.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
 

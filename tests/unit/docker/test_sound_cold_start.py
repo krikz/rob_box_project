@@ -53,6 +53,16 @@ def test_unit_waits_for_network_and_time_sync() -> None:
         assert target in unit["Wants"].split(), f"{target} нет в Wants= (одного After мало)"
 
 
+def test_failed_docker_start_does_not_cancel_the_unit() -> None:
+    """#5324, Vision Pi 10.12.2026: с Requires=docker.service сбой первого старта docker отменял юнит
+    («Dependency failed»), и повторов не было. Нужны порядок (After=) и мягкая зависимость (Wants=)."""
+    unit = _unit()["Unit"]
+    assert "docker.service" in unit["After"].split()
+    assert "docker.service" in unit["Wants"].split()
+    for hard in ("Requires", "BindsTo", "Requisite"):
+        assert "docker.service" not in unit.get(hard, "").split(), f"{hard}=docker.service отменяет юнит при сбое docker"
+
+
 def test_unit_starts_without_network_pull() -> None:
     svc = _unit()["Service"]
     assert svc["Type"] == "oneshot"

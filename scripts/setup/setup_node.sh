@@ -629,11 +629,16 @@ setup_autostart() {
 [Unit]
 Description=ROBBOX $NODE_NAME Docker Containers
 After=docker.service network-online.target
-Requires=docker.service
+# Wants=, а не Requires= (issue #5324): сбой первого старта docker не отменяет юнит,
+# запуск повторяет Restart=on-failure. Повторы без предела.
+Wants=docker.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+Restart=on-failure
+RestartSec=15
 WorkingDirectory=$DOCKER_COMPOSE_DIR
 # --pull never: старт при загрузке не зависит от сети и registry (образы кладёт деплой),
 # как в robbox-vision.service из setup_vision_pi.sh (его сверяет L: Deploy and Verify).
