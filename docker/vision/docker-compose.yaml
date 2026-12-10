@@ -24,6 +24,12 @@ x-container-logs: &container-logs
 #   init + SIGINT + группа процессов  `ros2 run`: обёртка сигнал узлу не передаёт, поэтому SIGINT получают
 #                                     обёртка и узел вместе, как по Ctrl-C в терминале.
 # Сервис, у которого SIGTERM ловит стартовый скрипт или сам узел, этих строк не получает.
+# Исключение - клиенты службы hailort_service (том /tmp/hailort_uds.sock): им `stop_signal: SIGKILL`.
+# Когда клиент HailoRT 4.24 выходит штатно, служба на хосте падает с SIGSEGV. Когда клиента убивают,
+# она пишет "Client disconnected" и работает дальше. Замер 10.12.2026: три остановки по SIGINT - три
+# падения службы (деплои 48460479939, 48461724912, 48466512913); до этого месяц остановок, где клиента
+# убивал docker по таймауту, - ни одного. Служба возвращается за секунду, но узел, который успел к ней
+# подключиться до падения, после этого копит память до предела и умирает по OOM (#5365).
 # Сторож: tests/unit/docker/test_container_stop.py.
 x-stop-process-group: &stop-process-group "TINI_KILL_PROCESS_GROUP=1"
 
@@ -374,8 +380,8 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:vision-hailo-${ROS_DISTRO:-humble}-${VISION_HAILO_TAG:-${IMAGE_TAG}}
     container_name: vision-hailo
     logging: *container-logs
-    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
-    stop_signal: SIGINT
+    # Остановка (#5340, #5365, пояснение в начале файла): клиент hailort_service - только SIGKILL.
+    stop_signal: SIGKILL
     pull_policy: if_not_present
     network_mode: host
     # devices для /dev/hailo0 обязателен для real inference (Phase 1.5).
@@ -436,8 +442,9 @@ services:
       #      нода обновляет его после каждого успешного infer(), НЕ по
       #      факту публикации события (rob_box_perception.utils.heartbeat).
       #
-      # Если heartbeat протух — контейнер уходит в unhealthy и docker
-      # перезапустит (или operator увидит через promtail + grafana).
+      # Если heartbeat протух — контейнер уходит в unhealthy. Docker красный
+      # контейнер сам НЕ перезапускает: о нём через 5 минут сообщит сторож
+      # health-alert (Telegram), его покажут promtail + grafana (#5365).
       test: ["CMD-SHELL", "/scripts/healthcheck_frame.sh"]
       interval: 30s
       timeout: 10s
@@ -454,8 +461,8 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:vision-hailo-${ROS_DISTRO:-humble}-${VISION_HAILO_TAG:-${IMAGE_TAG}}
     container_name: vision-face
     logging: *container-logs
-    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
-    stop_signal: SIGINT
+    # Остановка (#5340, #5365, пояснение в начале файла): клиент hailort_service - только SIGKILL.
+    stop_signal: SIGKILL
     pull_policy: if_not_present
     network_mode: host
     devices:
