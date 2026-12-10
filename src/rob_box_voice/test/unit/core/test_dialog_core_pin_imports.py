@@ -13,6 +13,10 @@ import <подмодуль>`` не ловится — пустой ``__init__.py
 Сеть нужна один раз на прогон (tarball тега, ~3 МБ, публичный репо, без токена);
 ``ROB_BOX_DIALOG_CORE_PIN_DIR`` подставляет уже распакованный ``src/`` тега. Без сети и без
 подмены тест падает, а не зеленеет и не пропускается.
+
+Скачивание повторяется до трёх раз, если сбой проходит сам: ответ 5xx или 429, обрыв, таймаут.
+10.12.2026 один ``HTTP Error 504: Gateway Time-out`` от GitHub дважды за вечер красил прогон CI
+(PR #5428 и #5429), хотя пин был цел. Ответ 404 (тега нет) не повторяется: это настоящий отказ.
 """
 
 from __future__ import annotations
@@ -22,8 +26,12 @@ import io
 import os
 import re
 import tarfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
+
+import pytest
 
 _REPO = Path(__file__).resolve().parents[5]
 _DOCKERFILE = _REPO / "docker" / "sound" / "voice_assistant" / "Dockerfile"
@@ -116,12 +124,34 @@ def _missing(sources: dict[str, str]) -> list[str]:
     ]
 
 
-def _fetch_pin_src(tag: str) -> Path:
-    """Распаковать ``src/`` тега ядра во временный каталог (tarball публичного репо, один запрос)."""
-    url = f"https://github.com/krikz/rob_box_dialog_core/archive/refs/tags/{tag}.tar.gz"
+_FETCH_ATTEMPTS = 3
+_FETCH_PAUSES_S = (2.0, 6.0)
+
+
+def _is_transient(error: BaseException) -> bool:
+    """Сбой, который проходит сам: 5xx, 429, обрыв, таймаут. 404 (тега нет) — настоящий отказ."""
+    if isinstance(error, urllib.error.HTTPError):  # подкласс URLError — проверяется первым
+        return error.code >= 500 or error.code == 429
+    return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+
+def _download(url: str, *, opener=urllib.request.urlopen, sleep=time.sleep) -> bytes:
+    """Скачать ``url``; сбой, который проходит сам, повторить (всего до ``_FETCH_ATTEMPTS`` попыток)."""
     request = urllib.request.Request(url, headers={"User-Agent": "rob-box-pin-guard"})
-    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 — тег из своего Dockerfile
-        payload = response.read()
+    for attempt in range(1, _FETCH_ATTEMPTS + 1):
+        try:
+            with opener(request, timeout=60) as response:  # noqa: S310 — тег из своего Dockerfile
+                return response.read()
+        except Exception as error:  # noqa: BLE001 — что повторять, решает _is_transient
+            if attempt == _FETCH_ATTEMPTS or not _is_transient(error):
+                raise
+            sleep(_FETCH_PAUSES_S[min(attempt, len(_FETCH_PAUSES_S)) - 1])
+    raise AssertionError("недостижимо: цикл либо возвращает, либо поднимает")
+
+
+def _fetch_pin_src(tag: str) -> Path:
+    """Распаковать ``src/`` тега ядра во временный каталог (tarball публичного репо)."""
+    payload = _download(f"https://github.com/krikz/rob_box_dialog_core/archive/refs/tags/{tag}.tar.gz")
     root = Path(os.environ.get("PYTEST_DEBUG_TEMPROOT", "/tmp")) / f"dialog-core-pin-{tag}"
     root.mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as archive:
@@ -138,3 +168,86 @@ def test_hosts_import_only_names_present_in_dialog_core_pin():
         src_root = _fetch_pin_src(_pin())
     missing = _missing(_pin_sources(src_root))
     assert not missing, "хост импортирует имя, которого нет в пине образа:\n" + "\n".join(missing)
+
+
+# --- скачивание пина: повтор сбоя, который проходит сам (сети тестам не нужно) ---
+
+
+class _Reply:
+    def __init__(self, payload: bytes) -> None:
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info) -> bool:
+        return False
+
+    def read(self) -> bytes:
+        return self.payload
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://example.invalid/pin.tar.gz", code, "фейк", {}, None)
+
+
+def _opener(outcomes: list):
+    """Открыватель по сценарию: исключение поднимается, байты отдаются ответом."""
+    calls = []
+
+    def opener(request, timeout):
+        calls.append(request.full_url)
+        outcome = outcomes[len(calls) - 1]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return _Reply(outcome)
+
+    return opener, calls
+
+
+def test_download_retries_a_gateway_timeout_and_returns_the_payload():
+    """Два 504 подряд, затем ответ: скачивание удаётся, между попытками — паузы."""
+    opener, calls = _opener([_http_error(504), _http_error(504), b"tarball"])
+    pauses = []
+
+    payload = _download("https://example.invalid/pin.tar.gz", opener=opener, sleep=pauses.append)
+
+    assert payload == b"tarball"
+    assert len(calls) == 3
+    assert pauses == list(_FETCH_PAUSES_S)
+
+
+def test_download_gives_up_after_the_last_attempt():
+    """Сбой держится — тест падает тем же исключением, а не зеленеет и не пропускается."""
+    opener, calls = _opener([_http_error(504)] * _FETCH_ATTEMPTS)
+    pauses = []
+
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        _download("https://example.invalid/pin.tar.gz", opener=opener, sleep=pauses.append)
+
+    assert caught.value.code == 504
+    assert len(calls) == _FETCH_ATTEMPTS
+    assert len(pauses) == _FETCH_ATTEMPTS - 1
+
+
+def test_download_does_not_retry_a_missing_tag():
+    """404 — тега нет: повтор его не создаст, отказ сразу."""
+    opener, calls = _opener([_http_error(404), b"tarball"])
+    pauses = []
+
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        _download("https://example.invalid/pin.tar.gz", opener=opener, sleep=pauses.append)
+
+    assert caught.value.code == 404
+    assert len(calls) == 1 and pauses == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [urllib.error.URLError("temporary failure in name resolution"), TimeoutError("timed out"), ConnectionResetError()],
+)
+def test_download_retries_a_broken_connection(error):
+    opener, calls = _opener([error, b"tarball"])
+
+    assert _download("https://example.invalid/pin.tar.gz", opener=opener, sleep=lambda seconds: None) == b"tarball"
+    assert len(calls) == 2
