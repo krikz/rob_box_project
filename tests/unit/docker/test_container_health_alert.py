@@ -730,6 +730,85 @@ def test_restart_with_the_board_clock_behind_the_saved_state_keeps_the_watchdog_
     assert "Main / rtabmap — красный 5 мин: unhealthy: rtabmap: нет одометрии" in world.sent[1]
 
 
+def test_restart_does_not_join_two_brief_reds_into_five_minutes(tmp_path):
+    # #5392, 10.12.2026 11:00–11:06Z. Деплой: контейнеры Sound Pi секунду стоят created, сторож запущен этим же
+    # деплоем и записал состояние на первом такте. Через пять минут мягкая перезагрузка Sound Pi: на первом
+    # такте после загрузки контейнеры снова created. Сторож написал «красный 5 мин: не работает: created».
+    state_path = tmp_path / "alert_state.json"
+    world = World()
+    drive(world, state_path, ticks=3)
+    world.snapshots["sound"] = snap("sound", box("telegram-bot", container_id="t2", state="created"), boot_id=BOOT_1)
+    drive(world, state_path, ticks=1)
+    assert world.sent == []
+    world.pass_time(270)  # контейнер давно работает, но сторожа остановили раньше, чем он записал это на диск
+    world.snapshots["sound"] = snap("sound", box("telegram-bot", container_id="t3", state="created"), boot_id=BOOT_2)
+    start = world.tick
+
+    def before_tick(world):
+        if world.tick == start + 1:
+            world.snapshots["sound"] = snap("sound", box("telegram-bot", container_id="t3"), boot_id=BOOT_2)
+
+    drive(world, state_path, ticks=12, before_tick=before_tick)
+    assert world.sent == []
+
+
+def test_unreported_red_is_counted_from_the_restart(tmp_path):
+    # Сторожа перезапустили, когда nav2 был красным три минуты и о нём ещё не сказано. Время без сторожа красным
+    # не считается: сообщение приходит через пять минут наблюдения после запуска — не раньше и не позже.
+    state_path = tmp_path / "alert_state.json"
+    world = World()
+    world.snapshots["main"] = snap("main", UNHEALTHY_NAV2, box("rtabmap", container_id="r1"), boot_id=BOOT_1)
+    drive(world, state_path, ticks=6)
+    assert world.sent == []
+    start = world.tick
+    drive(world, state_path, ticks=13)
+    assert world.checkpoints[start + 10] == [], "сообщение раньше пяти минут наблюдения"
+    assert len(world.sent) == 1 and "Main / nav2 — красный 5 мин" in world.sent[0]
+
+
+def test_unreported_pi_silence_does_not_survive_a_restart(tmp_path):
+    # То же для узла: агент молчал на первом такте (его пересоздавал деплой), через пять минут сторож запущен
+    # снова, и на первом такте узел опять молчит (плата загружается). Два мгновения — не «не отвечает 5 мин».
+    state_path = tmp_path / "alert_state.json"
+    world = World()
+    drive(world, state_path, ticks=2)
+    vision = world.snapshots["vision"]
+    world.snapshots["vision"] = None
+    drive(world, state_path, ticks=1)
+    world.snapshots["vision"] = vision
+    world.pass_time(270)
+    world.snapshots["vision"] = None
+    start = world.tick
+
+    def before_tick(world):
+        if world.tick == start + 1:
+            world.snapshots["vision"] = vision
+
+    drive(world, state_path, ticks=12, before_tick=before_tick)
+    assert world.sent == []
+
+
+def test_resume_keeps_what_was_already_said():
+    robot = Robot()
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.snapshots["vision"] = None
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1 and "Main / nav2" in robot.sent[0] and "Vision Pi не отвечает" in robot.sent[0]
+    robot.set("sound", box("telegram-bot", health="unhealthy", reason="нет связи с Bot API"))
+    robot.snapshots["main"] = None
+    robot.run(60)
+    before = json.loads(json.dumps(robot.state))
+    rules.resume(robot.state)
+
+    assert robot.state["containers"]["main/nav2"] == before["containers"]["main/nav2"], "о nav2 уже сказано"
+    assert robot.state["hosts"]["vision"] == before["hosts"]["vision"], "о Vision Pi уже сказано"
+    bot = robot.state["containers"]["sound/telegram-bot"]
+    assert before["containers"]["sound/telegram-bot"]["red_since"] is not None
+    assert bot["red_since"] is None and bot["reason"] == "" and bot["alerted"] is False
+    assert before["hosts"]["main"]["down_since"] is not None
+    assert robot.state["hosts"]["main"]["down_since"] is None and robot.state["hosts"]["main"]["down_alerted"] is False
+
+
 def test_shift_clock_moves_every_timestamp_and_keeps_the_flags():
     robot = Robot()
     robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))

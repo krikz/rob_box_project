@@ -27,6 +27,9 @@
 
 Отметки времени в состоянии — по часам платы. Когда часы шагают (плата без RTC после включения),
 сторож зовёт :func:`shift_clock`: отметки сдвигаются на величину шага, отсчёты остаются прежними.
+
+Время, когда сторож не работал, красным не считается: при запуске он зовёт :func:`resume`, и красное, о
+котором ещё не сказано, отсчитывается заново с первого такта.
 """
 
 from __future__ import annotations
@@ -243,6 +246,28 @@ def observe(state: Dict[str, Any], snapshots: Mapping[str, Optional[Mapping[str,
                 continue
             _apply_color(record, RED, "контейнер пропал", now)
             record["starts"] = [moment for moment in record["starts"] if now - moment < RESTART_WINDOW_S]
+
+
+def resume(state: Dict[str, Any]) -> None:
+    """Сторож запустился: красное и молчание узла, о которых ещё не сказано, считаются заново.
+
+    Пока сторож не работал, он не видел ни контейнеров, ни узлов. Отметка «красный с …» из сохранённого
+    состояния после запуска значила бы «красный всё время, пока я не смотрел». 10.12.2026 это дало ложное
+    сообщение (#5392): во время деплоя четыре контейнера Sound Pi секунду стояли ``created``, через пять минут
+    Sound Pi перезагрузили, и на первом такте после загрузки они снова были ``created`` — сторож сложил два
+    мгновения в «красный 5 мин». Состояние пишется на диск раз в пять минут, поэтому отметка в файле может
+    остаться и от случая, который давно прошёл.
+
+    То, о чём уже сказано (``alerted``, ``muted``, ``down_alerted``), не трогается: повтора не будет, а
+    «вернулось» придёт. Старты для правила «по кругу» — события, а не отсчёт: они тоже остаются.
+    """
+    for info in state["hosts"].values():
+        if not info.get("down_alerted"):
+            info["down_since"] = None
+    for record in state["containers"].values():
+        if not record.get("alerted") and not record.get("muted"):
+            record["red_since"] = None
+            record["reason"] = ""
 
 
 def shift_clock(state: Dict[str, Any], delta: float) -> None:

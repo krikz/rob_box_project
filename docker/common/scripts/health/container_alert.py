@@ -224,6 +224,7 @@ def run(
 ) -> int:
     """Вечный цикл сторожа; ``ticks`` ограничивает его только в тесте."""
     state = load_state(state_path)
+    rules.resume(state)  # время, когда сторож не работал, красным не считается
     saved_steady: Optional[float] = None
     previous: Optional[Tuple[float, float]] = None
     done = 0
