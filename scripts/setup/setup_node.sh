@@ -970,7 +970,7 @@ setup_sensor_hub() {
 #      Pi их нет, и каждый раз приходится лезть внутрь контейнера).
 #   5. zram-своп — та же функция, что для Vision Pi (#2621, ADR-0111):
 #      voice-assistant один держит mem_limit 5g на 8 ГБ узле.
-#   6. /etc/docker/daemon.json: insecure-registries 10.1.1.249:5000 — как на
+#   6. /etc/docker/daemon.json: insecure-registries 192.168.2.122:5000 — как на
 #      Vision Pi; без него деплой с registry_source=local не тянет образы.
 #      Ключ дописывается к существующему файлу, docker перезапускается только
 #      при изменении.
@@ -1130,10 +1130,10 @@ UDEVEOF
 }
 
 # Локальный registry на katana — insecure-registries в daemon.json. Нужен всем трём
-# ролям: compose тянет ${SERVICE_IMAGE_PREFIX}=10.1.1.249:5000/krikz/rob_box (docker/<роль>/.env).
+# ролям: compose тянет ${SERVICE_IMAGE_PREFIX}=192.168.2.122:5000/krikz/rob_box (docker/<роль>/.env).
 # До #4375 шаг был только у Sound Pi, а другого установщика daemon.json в репо нет (замер 09.11:
-# на всех трёх Pi в daemon.json есть 10.1.1.249:5000). SOUND_* принимаются как старые имена.
-LOCAL_REGISTRY="${LOCAL_REGISTRY:-${SOUND_LOCAL_REGISTRY:-10.1.1.249:5000}}"
+# на всех трёх Pi в daemon.json есть 192.168.2.122:5000). SOUND_* принимаются как старые имена.
+LOCAL_REGISTRY="${LOCAL_REGISTRY:-${SOUND_LOCAL_REGISTRY:-192.168.2.122:5000}}"
 DAEMON_JSON="${DAEMON_JSON:-${SOUND_DAEMON_JSON:-/etc/docker/daemon.json}}"
 
 setup_docker_registry() {

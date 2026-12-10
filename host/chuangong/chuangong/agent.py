@@ -29,7 +29,7 @@ class Config:
     robot_id: str
     node: str
     channel: str = "dev"
-    registry_url: str = "http://10.1.1.249:5000"
+    registry_url: str = "http://192.168.2.122:5000"
     pubkey: Path = Path("/etc/chuangong/release.pub")
     state_dir: Path = Path("/var/lib/chuangong")
     releases_root: Path = Path("/opt/rob_box/releases")

@@ -239,10 +239,13 @@ services:
       # http://prometheus:9090 с робота не резолвились (из-за чего молча не
       # работали operator.admin-тулзы container_status / read_logs(loki) /
       # show_metrics). Задаём адрес явно.
-      - MONITORING_HOST=${MONITORING_HOST:-10.1.1.249}
-      - PROMETHEUS_URL=${PROMETHEUS_URL:-http://${MONITORING_HOST:-10.1.1.249}:9090}
-      - LOKI_URL=${LOKI_URL:-http://${MONITORING_HOST:-10.1.1.249}:3100}
-      - GRAFANA_URL=${GRAFANA_URL:-http://${MONITORING_HOST:-10.1.1.249}:3000}
+      - MONITORING_HOST=${MONITORING_HOST:-192.168.2.122}
+      - PROMETHEUS_URL=${PROMETHEUS_URL:-http://${MONITORING_HOST:-192.168.2.122}:9090}
+      - LOKI_URL=${LOKI_URL:-http://${MONITORING_HOST:-192.168.2.122}:3100}
+      - GRAFANA_URL=${GRAFANA_URL:-http://${MONITORING_HOST:-192.168.2.122}:3000}
+      # #4375: трассы голосовых узлов идут в otel-collector на той же машине мониторинга. Адрес задан здесь,
+      # потому что умолчание в образе (rob_box_voice/observability/tracing.py) меняется только пересборкой.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-http://${MONITORING_HOST:-192.168.2.122}:4317}
     env_file:
       - .env.secrets  # API keys: MIMO_API_KEY, DEEPSEEK_API_KEY (для fallback), YANDEX_API_KEY, YANDEX_FOLDER_ID, KIE_API (ADR-0158, генерация музыки)
     volumes:
@@ -410,10 +413,10 @@ services:
       # /api/v1/query_range, Loki /loki/api/v1/query_range) и публикует ряды
       # точек в /avatar/tars/panel_data. Стек мониторинга живёт на katana,
       # не в этой compose-сети — адрес задаём явно (см. metrics_source.py).
-      - MONITORING_HOST=${MONITORING_HOST:-10.1.1.249}
-      - PROMETHEUS_URL=${PROMETHEUS_URL:-http://${MONITORING_HOST:-10.1.1.249}:9090}
-      - LOKI_URL=${LOKI_URL:-http://${MONITORING_HOST:-10.1.1.249}:3100}
-      - GRAFANA_URL=${GRAFANA_URL:-http://${MONITORING_HOST:-10.1.1.249}:3000}
+      - MONITORING_HOST=${MONITORING_HOST:-192.168.2.122}
+      - PROMETHEUS_URL=${PROMETHEUS_URL:-http://${MONITORING_HOST:-192.168.2.122}:9090}
+      - LOKI_URL=${LOKI_URL:-http://${MONITORING_HOST:-192.168.2.122}:3100}
+      - GRAFANA_URL=${GRAFANA_URL:-http://${MONITORING_HOST:-192.168.2.122}:3000}
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     # issue #2111 — БЕЗ ЭТОГО У ТАРС НЕТ LLM ВООБЩЕ.
     # avatar_supervisor._build_operator_llm строит провайдеров из ключей в
@@ -829,7 +832,7 @@ services:
     pull_policy: if_not_present
     network_mode: host
     environment:
-      - LOKI_HOST=${LOKI_HOST:-10.1.1.249}
+      - LOKI_HOST=${LOKI_HOST:-192.168.2.122}
     volumes:
       - ./config/monitoring/promtail-config.yaml:/etc/promtail/config.yml:ro
       - /var/log:/var/log:ro

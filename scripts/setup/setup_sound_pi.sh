@@ -18,7 +18,7 @@
 #   - config.txt: usb_max_current_enable=1, enable_uart=1 (нужна перезагрузка)
 #   - udev: /dev/sensor_hub для TTL-USB конвертера ESP32
 #   - alsa-utils, каталоги /opt/rob_box/{models,samples,scores}, zram-своп
-#   - /etc/docker/daemon.json: insecure-registries 10.1.1.249:5000 (деплой с registry_source=local)
+#   - /etc/docker/daemon.json: insecure-registries 192.168.2.122:5000 (деплой с registry_source=local)
 #   - chrony --role sound (клиент времени Main Pi, ADR-0137)
 # ═══════════════════════════════════════════════════════════════════════════
 

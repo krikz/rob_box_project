@@ -110,7 +110,7 @@ services:
   # Issue #1234, этап 2 — OpenTelemetry Collector: приём OTLP-трейсов от
   # voice-нод (dialogue/tts/stt) и экспорт в Tempo. Слушает 4317 (gRPC) и
   # 4318 (HTTP) на host-сети; voice-ноды шлют на OTEL_EXPORTER_OTLP_ENDPOINT
-  # (default http://10.1.1.249:4317).
+  # (default http://192.168.2.122:4317).
   otel-collector:
     image: otel/opentelemetry-collector:0.105.0
     container_name: otel-collector

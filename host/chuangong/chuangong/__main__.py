@@ -23,7 +23,7 @@ def _runtime_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--robot-id", default=_env("ROBOT_ID", ""))
     p.add_argument("--node", default=_env("NODE", ""), choices=st.NODES)
     p.add_argument("--channel", default=_env("CHANNEL", "dev"))
-    p.add_argument("--registry", default=_env("REGISTRY", "http://10.1.1.249:5000"))
+    p.add_argument("--registry", default=_env("REGISTRY", "http://192.168.2.122:5000"))
     p.add_argument("--pubkey", default=_env("PUBKEY", "/etc/chuangong/release.pub"))
     p.add_argument("--state-dir", default=_env("STATE_DIR", "/var/lib/chuangong"))
     p.add_argument("--releases-root", default=_env("RELEASES_ROOT", "/opt/rob_box/releases"))
@@ -77,7 +77,7 @@ def _status_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--registry",
         default="",
-        help="реестр площадки, например http://10.1.1.249:5000: сверить указатель канала с отчётами узлов "
+        help="реестр площадки, например http://192.168.2.122:5000: сверить указатель канала с отчётами узлов "
         "(пусто — реестр не читать)",
     )
     p.add_argument("--channel", default=_env("CHANNEL", "dev"), help="канал, чей указатель читать в реестре")
