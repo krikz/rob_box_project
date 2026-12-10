@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324, #5364).
+# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324, #5349, #5364).
 #
 # Зачем. Юнит автозапуска `robbox-<роль>.service`, агент доставки chuangong,
 # настройка needrestart и срок старта containerd лежат вне чекаута (/etc/systemd/system,
@@ -33,12 +33,19 @@
 #      На Vision Pi containerd не укладывался в 90 с, docker падал, юнит стека
 #      отменялся (#5324). containerd НЕ перезапускается: срок действует со
 #      следующего старта службы.
+#   5. Часы после обрыва питания. host/common/clock/robbox-clock-save.sh →
+#      /usr/local/sbin/robbox-clock-save, юниты robbox-clock-save.service и .timer →
+#      /etc/systemd/system/; затем `systemctl daemon-reload`. Таймер раз в минуту
+#      запоминает время платы: после обрыва питания она стартует с часами «минута
+#      до обрыва», а не с датой из прошлого (#5349). При первой установке таймер
+#      включается; позже скрипт его не включает и не выключает.
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
 # на плате ещё нет: это настройка уже установленной программы. Признак «программа
 # установлена» — каталог /etc/needrestart/conf.d. Так же ставится срок старта
-# containerd; признак — файл юнита containerd.service в каталогах systemd.
+# containerd (признак — файл юнита containerd.service в каталогах systemd) и таймер
+# часов (признак — каталог /etc/chrony: скрипт часов спрашивает chrony).
 #
 # Параметры:
 #   --role <роль>    main | vision | sound
@@ -103,6 +110,8 @@ NEEDRESTART_DIR="$root/etc/needrestart/conf.d"
 NEEDRESTART_SRC="$REPO/host/common/needrestart/50-robbox.conf"
 CONTAINERD_DROPIN_DIR="$SYSTEMD_DIR/containerd.service.d"
 CONTAINERD_DROPIN_SRC="$REPO/host/common/containerd/10-robbox-start-timeout.conf"
+CLOCK_SRC="$REPO/host/common/clock"
+CLOCK_SCRIPT_DST="$root/usr/local/sbin/robbox-clock-save"
 
 pending=0
 synced=0
@@ -308,13 +317,91 @@ sync_containerd_timeout() {
     echo "  установлен $dst, daemon-reload сделан; containerd не перезапускался"
 }
 
+# Что из файлов часов не совпадает с чекаутом: скрипт, служба, таймер.
+clock_differs() {
+    local differs="" unit
+    if ! cmp -s "$CLOCK_SRC/robbox-clock-save.sh" "$CLOCK_SCRIPT_DST"; then
+        differs="скрипт"
+    fi
+    for unit in robbox-clock-save.service robbox-clock-save.timer; do
+        if ! cmp -s "$CLOCK_SRC/$unit" "$SYSTEMD_DIR/$unit"; then
+            differs="${differs:+$differs, }$unit"
+        fi
+    done
+    printf '%s' "$differs"
+}
+
+sync_clock_save() {
+    local name="часы robbox-clock-save" differs unit first_install=0
+    if [ ! -f "$CLOCK_SRC/robbox-clock-save.sh" ]; then
+        echo "= $name: в чекауте нет host/common/clock/robbox-clock-save.sh — пропуск"
+        return 0
+    fi
+    if [ ! -d "$root/etc/chrony" ]; then
+        echo "— $name: chrony на плате не установлен (нет /etc/chrony) — пропуск"
+        return 0
+    fi
+    differs="$(clock_differs)"
+    if [ -z "$differs" ]; then
+        echo "= $name: совпадает с чекаутом"
+        return 0
+    fi
+    if [ ! -f "$SYSTEMD_DIR/robbox-clock-save.timer" ]; then
+        first_install=1
+        echo "~ $name: на плате нет — после обрыва питания плата стартует с часами из прошлого"
+    else
+        echo "~ $name: отличается от чекаута ($differs)"
+    fi
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    if ! as_root install -D -m 0755 "$CLOCK_SRC/robbox-clock-save.sh" "$CLOCK_SCRIPT_DST"; then
+        echo "✗ $name: установка скрипта не удалась" >&2
+        return 1
+    fi
+    for unit in robbox-clock-save.service robbox-clock-save.timer; do
+        if ! as_root install -m 0644 "$CLOCK_SRC/$unit" "$SYSTEMD_DIR/$unit"; then
+            echo "✗ $name: установка $unit не удалась" >&2
+            return 1
+        fi
+    done
+    if ! as_root systemctl daemon-reload; then
+        echo "✗ $name: файлы установлены, но systemctl daemon-reload не удался" >&2
+        return 1
+    fi
+    # Первая установка включает таймер. Позже скрипт его не включает и не выключает: выключенный
+    # руками таймер остаётся выключенным. Изменённый таймер перезапускается, только если он работает.
+    if [ "$first_install" -eq 1 ]; then
+        if ! as_root systemctl enable --now robbox-clock-save.timer; then
+            echo "✗ $name: файлы установлены, но таймер не включился" >&2
+            return 1
+        fi
+    elif [[ "$differs" == *robbox-clock-save.timer* ]] && ! as_root systemctl try-restart robbox-clock-save.timer; then
+        echo "✗ $name: таймер обновлён, но systemctl try-restart не удался" >&2
+        return 1
+    fi
+    differs="$(clock_differs)"
+    if [ -n "$differs" ]; then
+        echo "✗ $name: после установки всё ещё отличается от чекаута ($differs)" >&2
+        return 1
+    fi
+    synced=$((synced + 1))
+    if [ "$first_install" -eq 1 ]; then
+        echo "  установлены $CLOCK_SCRIPT_DST и юниты robbox-clock-save; таймер включён"
+    else
+        echo "  обновлены $CLOCK_SCRIPT_DST и юниты robbox-clock-save; таймер не включался и не выключался"
+    fi
+}
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
 sync_containerd_timeout || failed=$((failed + 1))
+sync_clock_save || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 4. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 5. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then
