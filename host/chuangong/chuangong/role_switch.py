@@ -6,9 +6,11 @@
 Штатный activate dry-run зовёт ``plan_role`` и кладёт шаги в план — список
 сервисов/actions здесь один, не дублируется в activation.
 
-switch_current двигает указатели через pointers.advance; после compose_up —
-ROLE_CHECKS на docker; host_migrations пока только в журнале. Живой compose
-на роботе — следующий шаг.
+Порядок шага: compose_down → host_migrations → compose_up → ROLE_CHECKS на docker →
+health_after → switch_current. Указатели current/previous двигает только последнее
+действие (pointers.advance), после подтверждённых проверок: при сбое compose_up или
+проверок current не называет релиз, который не поднялся (#4917). host_migrations
+пока только в журнале. Живой compose на роботе — следующий шаг.
 """
 
 from __future__ import annotations
@@ -20,8 +22,11 @@ from typing import Any, Callable
 from . import pointers
 from . import release_format as rf
 
-# Единственный список actions роли (activation._planned берёт шаги из plan_role).
-ROLE_ACTIONS = ("compose_down", "switch_current", "host_migrations", "compose_up")
+# Единственный список actions роли (activation._planned берёт шаги из plan_role), в порядке исполнения.
+# Между compose_up и COMMIT_ACTION исполнитель гоняет ROLE_CHECKS и health_after.
+ROLE_ACTIONS = ("compose_down", "host_migrations", "compose_up", "switch_current")
+# Действие, которое двигает указатели. Исполняется последним и только после проверок.
+COMMIT_ACTION = "switch_current"
 
 # Имена из L: Deploy and Verify (scripts/ci + шаги топиков).
 CHECK_CONTAINER_STATUS = "check_container_status"
@@ -233,12 +238,20 @@ def _apply_step(
     step: dict[str, Any],
     commands: list[dict[str, Any]],
     state_dir: Path,
+    *,
+    commit: bool,
 ) -> None:
-    """Прогнать actions шага. compose_* — docker; switch_current — pointers.advance."""
+    """Прогнать actions шага. compose_* — docker; switch_current — pointers.advance.
+
+    ``commit=False`` — все действия, кроме COMMIT_ACTION: стек остановлен и поднят, указатели
+    не тронуты. ``commit=True`` — только COMMIT_ACTION. Вызывающий ставит между ними проверки.
+    """
     images = dict(step.get("images") or {})
     migrations = list(step.get("migrations") or [])
     image_tag = step.get("image_tag") if isinstance(step.get("image_tag"), str) else None
     for action in step["actions"]:
+        if (action == COMMIT_ACTION) != commit:
+            continue
         if action == "compose_down":
             docker.compose_down(project_dir)
             commands.append({"action": "compose_down", "dir": str(project_dir)})
@@ -328,15 +341,20 @@ def execute_role(
     previous_release: dict[str, Any] | None = None,
     releases_root: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Исполнить plan_role: compose_*, pointers.advance, ROLE_CHECKS.
+    """Исполнить plan_role: compose_*, ROLE_CHECKS, health_after, pointers.advance.
 
     ``state_dir`` — каталог указателей current/previous (передаёт вызывающий;
-    путь /var/lib на хосте теста не подставляется). После actions шага —
+    путь /var/lib на хосте теста не подставляется). После compose_up шага —
     ``docker.check_*`` из ROLE_CHECKS (FakeDocker пишет вызов). Fail проверки →
     ``blocked`` / ``role_check_failed``, не state успеха. ``health_after`` —
     доп. проверка после checks (callable или HealthResult). unhealthy → план
     отката роли и его actions (не «успех»). Падение advance не глотается.
     Живой compose на роботе этим PR не гоняем: тесты — FakeDocker.
+
+    Указатели двигает только ``switch_current``, и он идёт последним: после ROLE_CHECKS
+    и ``health_after``. Сбой ``compose_up``, проверки роли или health оставляет current
+    и previous такими, какими они были до вызова (#4917). Откат после unhealthy пишет
+    current = прежний релиз тоже только после проверок поднятого прежнего стека.
 
     ``releases_root`` — корень распакованных бандлов. Откат (``compose_down`` /
     ``compose_up``) поднимается из ``releases_root/<прежний релиз>/<role>/docker/<role>``.
@@ -352,7 +370,7 @@ def execute_role(
 
     commands: list[dict[str, Any]] = []
     for step in planned["plan"]:
-        _apply_step(docker, project_dir, step, commands, state_dir)
+        _apply_step(docker, project_dir, step, commands, state_dir, commit=False)
         step["execute"] = True
         check_fail = _run_role_checks(docker, project_dir, step, commands)
         if check_fail is not None:
@@ -370,26 +388,59 @@ def execute_role(
     result["commands"] = commands
     result["plan"] = [dict(step) for step in planned["plan"]]
 
-    if health_after is None:
-        return result
-
-    checked = health_after() if callable(health_after) else health_after
-    if not isinstance(checked, HealthResult):
-        raise RoleSwitchError("bad_health_after", type(checked).__name__)
-    result["health"] = asdict(checked)
-
-    if checked.status != "unhealthy":
+    checked: HealthResult | None = None
+    if health_after is not None:
+        checked = health_after() if callable(health_after) else health_after
+        if not isinstance(checked, HealthResult):
+            raise RoleSwitchError("bad_health_after", type(checked).__name__)
+        result["health"] = asdict(checked)
+        if checked.status == "unhealthy":
+            return _roll_back_unhealthy(
+                release,
+                role,
+                checked,
+                docker=docker,
+                project_dir=project_dir,
+                state_dir=state_dir,
+                commands=commands,
+                previous=previous,
+                previous_release=previous_release,
+                releases_root=releases_root,
+            )
         if checked.status not in ("not_verified", "healthy"):
             result["state"] = "blocked"
             result["reason"] = "health_check_not_verified"
             result["detail"] = asdict(checked)
             return result
-        result["state"] = "role_switched"
-        return result
 
-    # Откат поднимает прежний бандл по его digest, не каталог упавшего релиза (#4917).
-    # План отката — от упавшего релиза (previous = его имя), а поднимается бандл
-    # прежнего релиза по его digest, не каталог упавшего (#4917).
+    # Проверки прошли: только теперь current называет новый релиз.
+    for step in planned["plan"]:
+        _apply_step(docker, project_dir, step, commands, state_dir, commit=True)
+    if checked is not None:
+        result["state"] = "role_switched"
+    return result
+
+
+def _roll_back_unhealthy(
+    release: dict[str, Any],
+    role: str,
+    checked: HealthResult,
+    *,
+    docker: Any,
+    project_dir: Path,
+    state_dir: Path,
+    commands: list[dict[str, Any]],
+    previous: str | None,
+    previous_release: dict[str, Any] | None,
+    releases_root: Path | str | None,
+) -> dict[str, Any]:
+    """Откат роли после unhealthy: поднять прежний стек, проверить, записать указатели.
+
+    План отката — от упавшего релиза (previous = имя прежнего), а поднимается бандл
+    прежнего релиза по его digest, не каталог упавшего (#4917). К этому моменту
+    указатели не двигались: ``switch_current`` отката подтверждает current = прежний
+    релиз после проверок и ничего не меняет, если он уже там.
+    """
     rollback = plan_role(release, role, previous=previous, health=checked)
     rollback_dir = project_dir
     rollback_images = None
@@ -399,7 +450,7 @@ def execute_role(
     for step in rollback["plan"]:
         if rollback_images is not None:
             step["images"] = rollback_images
-        _apply_step(docker, rollback_dir, step, commands, state_dir)
+        _apply_step(docker, rollback_dir, step, commands, state_dir, commit=False)
         step["execute"] = True
         # Откат: checks шага тоже гоняем; fail → blocked, не «успех на previous».
         check_fail = _run_role_checks(docker, project_dir, step, commands)
@@ -412,6 +463,7 @@ def execute_role(
             out["reason"] = "role_check_failed"
             out["detail"] = check_fail
             return out
+        _apply_step(docker, rollback_dir, step, commands, state_dir, commit=True)
     out = dict(rollback)
     out["execute"] = True
     out["commands"] = commands
