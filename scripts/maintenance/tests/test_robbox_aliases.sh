@@ -137,7 +137,13 @@ check "rbstop: ran in the role directory" grep -q '^docker compose down :: cwd=s
 refute "static: no alias pulls images by the channel tag" grep -nE 'compose pull --policy always' "$ALIASES"
 refute "static: no alias starts the stack with a bare compose up" \
     grep -nE "^alias [a-z-]+='[^']*docker compose up -d'" "$ALIASES"
+# rbcheck зовёт scripts/diagnostics/diagnose_data_flow.sh: диагностика стек не перезапускает.
+DIAGNOSE="$REPO_ROOT/scripts/diagnostics/diagnose_data_flow.sh"
+check "static: rbcheck still points at the diagnostic" grep -qF "diagnostics/diagnose_data_flow.sh" "$ALIASES"
+refute "static: the diagnostic does not stop or start the stack" \
+    grep -nE "^[^#]*docker[- ]compose[^|]*(down|up)" "$DIAGNOSE"
 check "script: bash -n" bash -n "$ALIASES"
+check "diagnostic: bash -n" bash -n "$DIAGNOSE"
 
 echo "----"
 echo "passed=$pass failed=$failures"
