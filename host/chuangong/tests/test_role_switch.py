@@ -86,11 +86,12 @@ def test_plan_role_uses_digest_images_and_deploy_checks():
     assert step["op"] == "switch_role"
     assert step["execute"] is False
     assert step["actions"] == list(ROLE_ACTIONS)
+    # switch_current — последним: указатели двигаются после compose_up и проверок (#4917).
     assert step["actions"] == [
         "compose_down",
-        "switch_current",
         "host_migrations",
         "compose_up",
+        "switch_current",
     ]
     assert step["images"] == plan["images"]
     assert step["checks"] == list(ROLE_CHECKS)
@@ -197,16 +198,17 @@ def test_execute_role_records_compose_by_digest_and_marks_switched(tmp_path):
     assert ("compose_down", str(project)) in docker.commands
     assert ("compose_up", str(project), images) in docker.commands
     actions = [c["action"] for c in result["commands"]]
+    # Указатель current меняется последним: после compose_up и всех проверок роли (#4917).
     assert actions == [
         "compose_down",
-        "switch_current",
         "host_migrations",
         "compose_up",
         CHECK_CONTAINER_STATUS,
         CHECK_CONTAINER_LOGS,
         CHECK_ROS2_TOPICS,
+        "switch_current",
     ]
-    assert result["commands"][2]["migrations"] == ["scripts/setup/ensure_vision.sh"]
+    assert result["commands"][1]["migrations"] == ["scripts/setup/ensure_vision.sh"]
     # digest, не тег канала
     up = next(c for c in result["commands"] if c["action"] == "compose_up")
     for ref in up["images"].values():
@@ -670,7 +672,9 @@ def test_execute_role_switch_current_advance_error_is_not_success(tmp_path):
     state_dir.mkdir(parents=True)
     # symlink current → advance обязан упасть compose_symlink_untouched
     (state_dir / "current").symlink_to(tmp_path / "elsewhere")
-    docker = FakeDocker()
+    # topics заданы: проверки роли проходят, и исполнитель доходит до switch_current —
+    # он идёт последним (#4917).
+    docker = FakeDocker(topics=["/camera/camera/color/image_raw/compressed"])
     project = tmp_path / "docker" / "vision"
     project.mkdir(parents=True)
 
@@ -685,3 +689,135 @@ def test_execute_role_switch_current_advance_error_is_not_success(tmp_path):
             health_after=HealthResult("healthy", "ok"),
         )
     assert exc.value.reason == "compose_symlink_untouched"
+
+
+# --- #4917, свойство 2: current меняется только после подтверждённых проверок ---
+
+
+def _pointer_case(tmp_path, *, docker):
+    """Роль vision, current = прежний релиз, previous пуст. Возвращает всё нужное тесту."""
+    release = _release_fixture("2026.11.10-1")
+    previous = "2026.11.09-1"
+    state_dir = tmp_path / "var" / "chuangong"
+    state_dir.mkdir(parents=True)
+    (state_dir / "current").write_text(previous + "\n", encoding="utf-8")
+    project = tmp_path / "docker" / "vision"
+    project.mkdir(parents=True)
+    kwargs = {
+        "docker": docker,
+        "project_dir": project,
+        "state_dir": state_dir,
+        "previous": previous,
+        "previous_release": _release_fixture(previous),
+        "releases_root": tmp_path / "opt" / "rob_box" / "releases",
+    }
+    return release, previous, state_dir, kwargs
+
+
+class _ComposeUpFails(FakeDocker):
+    """compose_up падает так же, как DockerCli: StageError('compose_up_failed')."""
+
+    def compose_up(self, project_dir, images=None):
+        from chuangong.stage import StageError
+
+        self.commands.append(("compose_up", str(project_dir), dict(images or {})))
+        raise StageError("compose_up_failed", "нет образа (фейк)", dir=str(project_dir))
+
+
+def test_current_is_untouched_when_compose_up_fails(tmp_path):
+    """compose_up не поднял новый релиз — current по-прежнему называет прежний.
+
+    До правки порядок был compose_down → switch_current → compose_up: при этом сбое
+    current уже называл релиз, который не поднялся.
+    """
+    from chuangong import pointers
+    from chuangong.stage import StageError
+
+    docker = _ComposeUpFails(topics=["/camera/camera/color/image_raw/compressed"])
+    release, previous, state_dir, kwargs = _pointer_case(tmp_path, docker=docker)
+
+    with pytest.raises(StageError) as exc:
+        execute_role(release, "vision", health_after=HealthResult("healthy", "ok"), **kwargs)
+
+    assert exc.value.reason == "compose_up_failed"
+    assert pointers.load(state_dir) == (previous, None)
+    assert not (state_dir / "previous").exists()
+
+
+def test_current_is_untouched_when_a_role_check_fails(tmp_path):
+    """Проверка роли не прошла — указатели не тронуты, состояние blocked."""
+    from chuangong import pointers
+
+    docker = FakeDocker(
+        topics=["/camera/camera/color/image_raw/compressed"],
+        check_errors={CHECK_CONTAINER_STATUS: "vision-svc0 restarting"},
+    )
+    release, previous, state_dir, kwargs = _pointer_case(tmp_path, docker=docker)
+
+    result = execute_role(release, "vision", health_after=HealthResult("healthy", "ok"), **kwargs)
+
+    assert result["state"] == "blocked"
+    assert result["reason"] == "role_check_failed"
+    assert "switch_current" not in [c["action"] for c in result["commands"]]
+    assert pointers.load(state_dir) == (previous, None)
+
+
+def test_current_is_untouched_when_health_is_not_a_known_status(tmp_path):
+    """Health вернул статус вне списка — blocked, указатели не тронуты."""
+    from chuangong import pointers
+
+    docker = FakeDocker(topics=["/camera/camera/color/image_raw/compressed"])
+    release, previous, state_dir, kwargs = _pointer_case(tmp_path, docker=docker)
+
+    result = execute_role(release, "vision", health_after=HealthResult("degraded", "half of nodes"), **kwargs)
+
+    assert result["state"] == "blocked"
+    assert result["reason"] == "health_check_not_verified"
+    assert "switch_current" not in [c["action"] for c in result["commands"]]
+    assert pointers.load(state_dir) == (previous, None)
+
+
+def test_unhealthy_rollback_leaves_current_on_the_previous_release(tmp_path):
+    """Unhealthy → откат: current остаётся прежним релизом, previous не называет упавший.
+
+    До правки указатели успевали сдвинуться вперёд и назад: после отката previous
+    называл релиз, который не прошёл health.
+    """
+    from chuangong import pointers
+
+    docker = FakeDocker(topics=["/camera/camera/color/image_raw/compressed"])
+    release, previous, state_dir, kwargs = _pointer_case(tmp_path, docker=docker)
+
+    result = execute_role(release, "vision", health_after=HealthResult("unhealthy", "vision-svc0 restarting"), **kwargs)
+
+    assert result["state"] == "rollback_planned"
+    assert result["execute"] is True
+    assert pointers.load(state_dir) == (previous, None)
+    # Указатель подтверждён один раз — после проверок поднятого прежнего стека.
+    switches = [c for c in result["commands"] if c["action"] == "switch_current"]
+    assert [c["release"] for c in switches] == [previous]
+    assert switches[0]["current"] == previous
+    actions = [c["action"] for c in result["commands"]]
+    assert actions[-1] == "switch_current"
+    assert actions.index("switch_current") > max(i for i, a in enumerate(actions) if a == CHECK_ROS2_TOPICS)
+
+
+def test_healthy_switch_commits_current_after_every_check(tmp_path):
+    """Успех: switch_current — последняя команда, после compose_up и трёх проверок."""
+    from chuangong import pointers
+
+    docker = FakeDocker(topics=["/camera/camera/color/image_raw/compressed"])
+    release, previous, state_dir, kwargs = _pointer_case(tmp_path, docker=docker)
+    seen_at_health = {}
+
+    def _health():
+        # В момент health указатели ещё прежние: новый релиз не подтверждён.
+        seen_at_health["pointers"] = pointers.load(state_dir)
+        return HealthResult("healthy", "ok")
+
+    result = execute_role(release, "vision", health_after=_health, **kwargs)
+
+    assert result["state"] == "role_switched"
+    assert seen_at_health["pointers"] == (previous, None)
+    assert pointers.load(state_dir) == ("2026.11.10-1", previous)
+    assert [c["action"] for c in result["commands"]][-1] == "switch_current"
