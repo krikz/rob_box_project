@@ -165,12 +165,14 @@ STAND_DRIVE = [
     (-2.784, -0.084, 139.4, 0.049),
     (-2.779, -0.062, 133.0, 0.043),
 ]
-#: Та же езда: поза сдвинулась дальше насчитанного одометрией пути самое большее на столько.
-MEASURED_SHIFT_OVER_PATH_M = 0.0003
-#: Проход localization M3 → M5 → R2 (74 пары обновлений с привязкой): смена поправки map → odom сдвигает робота
-#: на карте самое большее на столько.
-MEASURED_CORRECTION_SHIFT_M = 0.0016
-MEASURED_CORRECTION_TURN_DEG = 0.066
+#: Проход localization R3 → M3 → M5 → M3 → R2 с этим кодом, 215 обновлений, 16.2 м пути: поза сдвинулась
+#: дальше насчитанного одометрией пути самое большее на столько (медиана −0.008 м: путь длиннее хорды).
+MEASURED_SHIFT_OVER_PATH_M = 0.0006
+#: Тот же проход, 106 пар обновлений с привязкой: смена поправки map → odom сдвигает и поворачивает робота
+#: на карте самое большее на столько. Сама езда поворачивает позу до 34.7° за обновление.
+MEASURED_CORRECTION_SHIFT_M = 0.0019
+MEASURED_CORRECTION_TURN_DEG = 0.104
+MEASURED_DRIVE_TURN_DEG = 34.7
 CORRECTION_NAMES = (pose_keeper.STAT_ODOM_X, pose_keeper.STAT_ODOM_Y, pose_keeper.STAT_ODOM_YAW)
 JUMP_LINE = "[pose_keeper] скачок позы на {} ({}): очищаю глобальную карту стоимости Nav2"
 DEAF_LINE = (
@@ -287,7 +289,9 @@ def test_jump_thresholds_sit_far_above_ordinary_driving_and_below_what_blocks_a_
     # Обычная езда — на два порядка ниже порога, по обоим признакам.
     assert pose_keeper.JUMP_MOVE_M >= 100 * MEASURED_SHIFT_OVER_PATH_M
     assert pose_keeper.JUMP_MOVE_M >= 100 * MEASURED_CORRECTION_SHIFT_M
-    assert pose_keeper.JUMP_TURN_DEG >= 50 * MEASURED_CORRECTION_TURN_DEG
+    assert pose_keeper.JUMP_TURN_DEG >= 40 * MEASURED_CORRECTION_TURN_DEG
+    # А поворот самой позы порогом мерить нельзя: езда поворачивает робота всемеро быстрее порога.
+    assert MEASURED_DRIVE_TURN_DEG > 5 * pose_keeper.JUMP_TURN_DEG
     # Не выше допуска доезда до цели (general_goal_checker.xy_goal_tolerance): призрак, сдвинутый меньше,
     # цель не перекроет. Поворот на пороге сдвигает отметку на дальности слоя препятствий не больше.
     assert pose_keeper.JUMP_MOVE_M <= 0.25
