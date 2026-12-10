@@ -838,6 +838,8 @@ services:
       - /var/log:/var/log:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Позиции чтения — на томе: пересоздание контейнера не начинает чтение журналов заново (#5409).
+      - promtail-positions:/var/lib/promtail
     command: -config.file=/etc/promtail/config.yml -config.expand-env=true
     restart: unless-stopped
 
@@ -859,3 +861,6 @@ volumes:
   quest-certs:
   # Состояние сторожа контейнеров (#5261): какие случаи уже сообщены владельцу.
   health-alert-state:
+  # Позиции чтения promtail (#5409). Раньше они лежали в /tmp контейнера и пропадали при каждом деплое:
+  # promtail перечитывал /var/log с начала и слал в Loki сотни тысяч старых строк с временем деплоя.
+  promtail-positions:

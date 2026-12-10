@@ -3,7 +3,8 @@ server:
   grpc_listen_port: 0
 
 positions:
-  filename: /tmp/positions.yaml
+  # Том promtail-positions (docker-compose.yaml): позиции переживают пересоздание контейнера (#5409).
+  filename: /var/lib/promtail/positions.yaml
 
 clients:
   - url: http://${LOKI_HOST:-192.168.2.122}:3100/loki/api/v1/push
