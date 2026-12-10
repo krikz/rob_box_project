@@ -183,8 +183,26 @@ def parse_post(path: Path) -> Post:
     )
 
 
+#: Имя файла очереди: номер из трёх и более цифр, дефис, слаг. Студия нумерует свои посты с 900 и потолка
+#: не имеет (channel_studio._queue_number), поэтому после 999-… идёт 1000-… — это тоже файл очереди (#5319).
+_QUEUE_FILE = re.compile(r"^(\d{3,})-.+\.md$")
+
+
+def queue_number(name: str) -> Optional[int]:
+    """Номер поста из имени файла очереди. None — файл не из очереди (README.md, 12-заметка.md)."""
+    match = _QUEUE_FILE.match(name)
+    return int(match.group(1)) if match else None
+
+
 def load_queue(queue_dir: Path) -> list:
-    return [parse_post(p) for p in sorted(queue_dir.glob("[0-9][0-9][0-9]-*.md"))]
+    """Посты очереди по возрастанию номера.
+
+    Порядок — по номеру, а не по имени: по алфавиту «1000-…» стоит раньше «900-…», и публикатор взял бы
+    тысячный пост вперёд девятисотого.
+    """
+    numbered = [(queue_number(path.name), path) for path in queue_dir.glob("[0-9]*-*.md")]
+    in_queue = sorted((item for item in numbered if item[0] is not None), key=lambda item: (item[0], item[1].name))
+    return [parse_post(path) for _, path in in_queue]
 
 
 def last_posted_at(posts: list) -> Optional[datetime]:
@@ -609,7 +627,11 @@ def make_transport(kind: str = "robot", robot: str = "ros2@10.1.1.22", token: Op
 
 
 def number_of(post: Post) -> int:
-    return int(post.name[:3])
+    """Номер поста по имени его файла. Все ведущие цифры, а не первые три: у «1000-…» номер 1000, не 100."""
+    number = queue_number(post.name)
+    if number is None:
+        raise ValueError(f"{post.name}: имя файла не начинается с номера поста")
+    return number
 
 
 def set_front_matter(path: Path, **updates) -> None:

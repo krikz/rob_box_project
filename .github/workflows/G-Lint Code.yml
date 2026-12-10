@@ -523,6 +523,7 @@ jobs:
             tests/unit/scripts/test_telegram_infographic.py \
             tests/unit/scripts/test_telegram_layout.py \
             tests/unit/scripts/test_telegram_limits.py \
+            tests/unit/scripts/test_telegram_queue_number.py \
             tests/unit/scripts/test_telegram_story.py \
             tests/unit/scripts/test_telegram_studio.py \
             tests/unit/scripts/test_telegram_studio_buttons.py \
