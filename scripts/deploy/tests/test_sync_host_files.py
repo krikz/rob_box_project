@@ -1,5 +1,5 @@
 """scripts/deploy/sync_host_files.sh: юнит автозапуска, агент chuangong, настройка needrestart, срок старта
-containerd и таймер часов на плате следуют чекауту (#4375, #5324, #5349, #5364).
+containerd, таймер часов и починка журналов контейнеров на плате следуют чекауту (#4375, #5324, #5349, #5364, #5384).
 
 Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl`` подменён
 в PATH и пишет свои аргументы в журнал; повышения прав нет. Агента ставит настоящий
@@ -24,6 +24,8 @@ NEEDRESTART_SRC = REPO / "host" / "common" / "needrestart" / "50-robbox.conf"
 CONTAINERD_SRC = REPO / "host" / "common" / "containerd" / "10-robbox-start-timeout.conf"
 CLOCK_SRC = REPO / "host" / "common" / "clock"
 CLOCK_UNITS = ("robbox-clock-save.service", "robbox-clock-save.timer")
+DOCKER_LOG_SRC = REPO / "host" / "common" / "docker-logs"
+DOCKER_LOG_UNIT = "robbox-docker-log-repair.service"
 pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 OLD_UNIT = "[Service]\nExecStart=/usr/bin/docker compose up -d --pull never\n"
@@ -67,6 +69,9 @@ class Board:
         # Каталога chrony нет, пока тест не скажет, что chrony на плате установлен.
         self.chrony = self.root / "etc/chrony"
         self.clock_script = self.root / "usr/local/sbin/robbox-clock-save"
+        # Юнита docker нет, пока тест не скажет, что docker на плате установлен.
+        self.docker_unit = self.root / "usr/lib/systemd/system/docker.service"
+        self.docker_log_script = self.root / "usr/local/sbin/robbox-docker-log-repair"
         self.log = tmp_path / "calls.log"
         self.bin = tmp_path / "bin"
         self.systemd.mkdir(parents=True)
@@ -120,6 +125,22 @@ class Board:
             shutil.copy(CLOCK_SRC / "robbox-clock-save.sh", self.clock_script)
             for unit in CLOCK_UNITS:
                 shutil.copy(CLOCK_SRC / unit, self.systemd / unit)
+
+    def install_docker(self, log_repair_files: bool = False) -> None:
+        """docker на плате стоит (есть его юнит); с ``log_repair_files`` — ещё и починка журналов из чекаута."""
+        self.docker_unit.parent.mkdir(parents=True, exist_ok=True)
+        self.docker_unit.write_text("[Service]\nExecStart=/usr/bin/dockerd\n", encoding="utf-8")
+        if log_repair_files:
+            self.docker_log_script.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(DOCKER_LOG_SRC / "robbox-docker-log-repair.py", self.docker_log_script)
+            shutil.copy(DOCKER_LOG_SRC / DOCKER_LOG_UNIT, self.systemd / DOCKER_LOG_UNIT)
+
+    def docker_log_repair_matches(self) -> bool:
+        files = [
+            (DOCKER_LOG_SRC / "robbox-docker-log-repair.py", self.docker_log_script),
+            (DOCKER_LOG_SRC / DOCKER_LOG_UNIT, self.systemd / DOCKER_LOG_UNIT),
+        ]
+        return all(target.exists() and source.read_bytes() == target.read_bytes() for source, target in files)
 
     def clock_matches(self) -> bool:
         files = [(CLOCK_SRC / "robbox-clock-save.sh", self.clock_script)]
@@ -304,7 +325,7 @@ def test_failed_unit_install_is_an_error_and_the_agent_is_still_synced(tmp_path)
     assert "установка не удалась" in result.stderr
     assert board.unit.read_text(encoding="utf-8") == OLD_UNIT
     assert board.agent_files() == checkout_agent(), "сбой одного файла не оставляет второй отставшим"
-    assert "не удалось привести к чекауту: 1 из 5" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 6" in result.stderr
 
 
 def test_failed_daemon_reload_is_an_error(tmp_path):
@@ -468,7 +489,7 @@ def test_failed_needrestart_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "needrestart 50-robbox.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 5" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 6" in result.stderr
     assert not board.needrestart.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -568,7 +589,7 @@ def test_failed_containerd_timeout_install_is_an_error_and_the_rest_is_still_syn
 
     assert result.returncode == 1
     assert "containerd 10-robbox-start-timeout.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 5" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 6" in result.stderr
     assert not board.containerd_timeout.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -674,7 +695,98 @@ def test_failed_clock_timer_start_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "таймер не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 5" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 6" in result.stderr
+
+
+def test_docker_log_repair_is_installed_and_enabled_on_a_board_that_has_docker(tmp_path):
+    """10.12.2026 после обрыва питания ``docker logs`` показывал журнал только до выключения (#5384)."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_docker()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.docker_log_repair_matches()
+    assert os.access(board.docker_log_script, os.X_OK), "скрипт запускает служба: он исполняемый"
+    assert "приведено к чекауту: 1" in result.stdout
+    assert "юнит включён" in result.stdout
+    # Включён, но не запущен: при работающем docker журналы никто не трогает, docker не перезапускается.
+    assert board.calls("systemctl") == ["systemctl daemon-reload", f"systemctl enable {DOCKER_LOG_UNIT}"]
+
+
+def test_show_names_the_missing_docker_log_repair_and_writes_nothing(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_docker()
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "журналы robbox-docker-log-repair: на плате нет" in result.stdout
+    assert "Расхождений: 1" in result.stdout and "--apply" in result.stdout
+    assert not board.docker_log_script.exists()
+    assert not (board.systemd / DOCKER_LOG_UNIT).exists()
+    assert board.calls() == []
+
+
+def test_changed_docker_log_repair_script_is_updated_and_the_unit_is_left_as_it_is(tmp_path):
+    """Юнит, который выключили руками, обновление скрипта не включает."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_docker(log_repair_files=True)
+    board.docker_log_script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "журналы robbox-docker-log-repair: отличается от чекаута (скрипт)" in result.stdout
+    assert board.docker_log_repair_matches()
+    assert "юнит не включался и не выключался" in result.stdout
+    assert board.calls("systemctl") == ["systemctl daemon-reload"]
+
+
+def test_docker_log_repair_that_matches_is_left_alone(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_docker(log_repair_files=True)
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo")
+
+    assert result.returncode == 0, result.stderr
+    assert "журналы robbox-docker-log-repair: совпадает с чекаутом" in result.stdout
+    assert "расхождений нет" in result.stdout
+    assert board.calls() == []
+
+
+def test_board_without_docker_gets_no_log_repair(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "docker на плате не установлен" in result.stdout
+    assert not board.docker_log_script.exists()
+    assert not (board.systemd / DOCKER_LOG_UNIT).exists()
+
+
+def test_failed_docker_log_repair_enable_is_an_error(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_docker()
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_SUDO_FAIL="enable")
+
+    assert result.returncode == 1
+    assert "юнит не включился" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 6" in result.stderr
 
 
 @pytest.mark.parametrize("args", [(), ("--role", "katana"), ("--role", "sound", "--restart")])

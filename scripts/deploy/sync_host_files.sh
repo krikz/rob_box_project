@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324, #5349, #5364).
+# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324, #5349, #5364, #5384).
 #
 # Зачем. Юнит автозапуска `robbox-<роль>.service`, агент доставки chuangong,
 # настройка needrestart и срок старта containerd лежат вне чекаута (/etc/systemd/system,
@@ -39,13 +39,21 @@
 #      запоминает время платы: после обрыва питания она стартует с часами «минута
 #      до обрыва», а не с датой из прошлого (#5349). При первой установке таймер
 #      включается; позже скрипт его не включает и не выключает.
+#   6. Журналы контейнеров после обрыва питания. host/common/docker-logs/robbox-docker-log-repair.py →
+#      /usr/local/sbin/robbox-docker-log-repair, юнит robbox-docker-log-repair.service →
+#      /etc/systemd/system/; затем `systemctl daemon-reload`. Юнит перед каждым стартом docker
+#      обрезает повреждённый обрывом питания хвост json-журналов: без этого `docker logs` и
+#      `docker logs --since` молча показывают журнал только до выключения (#5384). При первой
+#      установке юнит включается (без запуска: при работающем docker он ничего не делает);
+#      позже скрипт его не включает и не выключает. docker НЕ перезапускается.
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
 # на плате ещё нет: это настройка уже установленной программы. Признак «программа
 # установлена» — каталог /etc/needrestart/conf.d. Так же ставится срок старта
-# containerd (признак — файл юнита containerd.service в каталогах systemd) и таймер
-# часов (признак — каталог /etc/chrony: скрипт часов спрашивает chrony).
+# containerd (признак — файл юнита containerd.service в каталогах systemd), таймер
+# часов (признак — каталог /etc/chrony: скрипт часов спрашивает chrony) и починка
+# журналов (признак — файл юнита docker.service).
 #
 # Параметры:
 #   --role <роль>    main | vision | sound
@@ -112,6 +120,9 @@ CONTAINERD_DROPIN_DIR="$SYSTEMD_DIR/containerd.service.d"
 CONTAINERD_DROPIN_SRC="$REPO/host/common/containerd/10-robbox-start-timeout.conf"
 CLOCK_SRC="$REPO/host/common/clock"
 CLOCK_SCRIPT_DST="$root/usr/local/sbin/robbox-clock-save"
+DOCKER_LOG_SRC="$REPO/host/common/docker-logs"
+DOCKER_LOG_SCRIPT_DST="$root/usr/local/sbin/robbox-docker-log-repair"
+DOCKER_LOG_UNIT="robbox-docker-log-repair.service"
 
 pending=0
 synced=0
@@ -267,15 +278,18 @@ sync_needrestart() {
     echo "  установлен $dst; службы не перезапускались"
 }
 
-containerd_installed() {
+# Служба стоит на плате: её юнит лежит в одном из каталогов systemd.
+service_installed() {
     local directory
     for directory in "$root/usr/lib/systemd/system" "$root/lib/systemd/system" "$SYSTEMD_DIR"; do
-        if [ -f "$directory/containerd.service" ]; then
+        if [ -f "$directory/$1" ]; then
             return 0
         fi
     done
     return 1
 }
+
+containerd_installed() { service_installed containerd.service; }
 
 sync_containerd_timeout() {
     local name="containerd 10-robbox-start-timeout.conf" dst="$CONTAINERD_DROPIN_DIR/10-robbox-start-timeout.conf"
@@ -394,14 +408,83 @@ sync_clock_save() {
     fi
 }
 
+# Что из файлов починки журналов не совпадает с чекаутом: скрипт, юнит.
+docker_log_repair_differs() {
+    local differs=""
+    if ! cmp -s "$DOCKER_LOG_SRC/robbox-docker-log-repair.py" "$DOCKER_LOG_SCRIPT_DST"; then
+        differs="скрипт"
+    fi
+    if ! cmp -s "$DOCKER_LOG_SRC/$DOCKER_LOG_UNIT" "$SYSTEMD_DIR/$DOCKER_LOG_UNIT"; then
+        differs="${differs:+$differs, }$DOCKER_LOG_UNIT"
+    fi
+    printf '%s' "$differs"
+}
+
+sync_docker_log_repair() {
+    local name="журналы robbox-docker-log-repair" differs first_install=0
+    if [ ! -f "$DOCKER_LOG_SRC/robbox-docker-log-repair.py" ]; then
+        echo "= $name: в чекауте нет host/common/docker-logs/robbox-docker-log-repair.py — пропуск"
+        return 0
+    fi
+    if ! service_installed docker.service; then
+        echo "— $name: docker на плате не установлен (нет docker.service) — пропуск"
+        return 0
+    fi
+    differs="$(docker_log_repair_differs)"
+    if [ -z "$differs" ]; then
+        echo "= $name: совпадает с чекаутом"
+        return 0
+    fi
+    if [ ! -f "$SYSTEMD_DIR/$DOCKER_LOG_UNIT" ]; then
+        first_install=1
+        echo "~ $name: на плате нет — после обрыва питания docker logs молча показывает журнал только до выключения"
+    else
+        echo "~ $name: отличается от чекаута ($differs)"
+    fi
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    if ! as_root install -D -m 0755 "$DOCKER_LOG_SRC/robbox-docker-log-repair.py" "$DOCKER_LOG_SCRIPT_DST"; then
+        echo "✗ $name: установка скрипта не удалась" >&2
+        return 1
+    fi
+    if ! as_root install -m 0644 "$DOCKER_LOG_SRC/$DOCKER_LOG_UNIT" "$SYSTEMD_DIR/$DOCKER_LOG_UNIT"; then
+        echo "✗ $name: установка $DOCKER_LOG_UNIT не удалась" >&2
+        return 1
+    fi
+    if ! as_root systemctl daemon-reload; then
+        echo "✗ $name: файлы установлены, но systemctl daemon-reload не удался" >&2
+        return 1
+    fi
+    # Первая установка включает юнит, но не запускает: он идёт перед стартом docker, а при работающем docker
+    # журналы не трогает. Позже скрипт его не включает и не выключает: выключенный руками остаётся выключенным.
+    if [ "$first_install" -eq 1 ] && ! as_root systemctl enable "$DOCKER_LOG_UNIT"; then
+        echo "✗ $name: файлы установлены, но юнит не включился" >&2
+        return 1
+    fi
+    differs="$(docker_log_repair_differs)"
+    if [ -n "$differs" ]; then
+        echo "✗ $name: после установки всё ещё отличается от чекаута ($differs)" >&2
+        return 1
+    fi
+    synced=$((synced + 1))
+    if [ "$first_install" -eq 1 ]; then
+        echo "  установлены $DOCKER_LOG_SCRIPT_DST и $DOCKER_LOG_UNIT; юнит включён, сработает перед следующим стартом docker"
+    else
+        echo "  обновлены $DOCKER_LOG_SCRIPT_DST и $DOCKER_LOG_UNIT; юнит не включался и не выключался"
+    fi
+}
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
 sync_containerd_timeout || failed=$((failed + 1))
 sync_clock_save || failed=$((failed + 1))
+sync_docker_log_repair || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 5. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 6. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then
