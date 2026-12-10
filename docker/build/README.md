@@ -328,9 +328,37 @@ docker logs -f build-github-runner
 
 ### Обновление инфраструктуры
 
+Сборочная машина сама чекаут не обновляет. Правка `docker/build` или `docker/monitoring`, влитая в `develop`,
+начинает действовать только после двух шагов на машине:
+
 ```bash
-./scripts/update_and_restart.sh
+cd ~/rob_box_project && git pull --ff-only
+cd docker/monitoring && docker compose up -d      # если менялся docker/monitoring
+cd ../build && docker compose up -d               # если менялся docker/build
 ```
+
+`docker compose up -d` в `docker/build` перезапускает все раннеры, если пересоздаёт `registry` или
+`apt-cacher-ng`: раннеры зависят от них. Выполняйте его, когда на раннерах машины нет заданий (`L:` и `F:`).
+
+Полная перезагрузка стека — `./scripts/update_and_restart.sh`. Скрипт скачивает свежие образы и выполняет
+`docker compose down`: реестр и все раннеры останавливаются. Не запускайте его, пока идут сборки или деплой.
+
+#### Признак: чекаут отстал (#5381)
+
+10.12.2026 чекаут сборочной машины отставал от `develop` на 3330 коммитов. Четыре влитые правки не действовали от
+суток до 73 дней, и этого не было видно. Теперь машина раз в полчаса пишет файл
+`/tmp/robbox_build_checkout_lag.env`: на сколько коммитов чекаут отстал по `docker/build` и `docker/monitoring` и
+сколько файлов этих каталогов изменено на машине руками. Шаг деплоя `[Build machine] Checkout lag (#5381)` читает
+файл и печатает предупреждение. Скрипт ничего не обновляет и не применяет.
+
+Установка — один раз, в cron пользователя, от которого работает стек:
+
+```bash
+( crontab -l 2>/dev/null; echo '*/30 * * * * bash $HOME/rob_box_project/docker/build/scripts/checkout_lag.sh >/dev/null 2>&1' ) | crontab -
+bash ~/rob_box_project/docker/build/scripts/checkout_lag.sh && cat /tmp/robbox_build_checkout_lag.env
+```
+
+Ожидайте строки `behind_build=0` и `behind_monitoring=0` сразу после `git pull`.
 
 ### Очистка старых образов
 
