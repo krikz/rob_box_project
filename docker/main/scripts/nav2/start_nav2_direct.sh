@@ -97,7 +97,21 @@ fi
 # Сигнал уходит самим узлам: каждый — ребёнок обёртки `ros2 run`, а обёртка Humble ребёнку его не передаёт.
 # rclcpp ловит SIGTERM и завершает узел штатно; обёртка выходит следом, её и ждёт wait. Обёртку не трогаем:
 # убитая раньше узла, она осиротила бы его, wait вернулся бы сразу, и контейнер вышел бы посреди остановки.
-# Обёртка без детей (узел запущен без неё) получает сигнал сама. Узел не вышел — docker добьёт по сроку.
+# Обёртка без детей (узел запущен без неё) получает сигнал сама.
+# Ждём узлы свой срок, а не срок docker (#5360). Обычно они выходят за 0.7–1.3 с (Loki, 17 остановок
+# 09–10.12.2026). Узел, не закрывший сессию zenoh, сам не выходит никогда: controller_server в двух деплоях из
+# девятнадцати остановок — его убивал docker через 10–20 с, и в журнале не оставалось, кто это был. По сроку
+# оставшимся уходит SIGKILL, а их имена — в журнал. Срок меньше 10 с, которые docker stop даёт контейнеру.
+NAV2_STOP_WAIT_S="${NAV2_STOP_WAIT_S:-6}"
+
+# Имена узлов под обёрткой `ros2 run`: имя исполняемого файла из командной строки ребёнка.
+node_names() {
+    local child
+    for child in $(pgrep -P "$1" 2>/dev/null || true); do
+        basename "$(tr '\0' '\n' <"/proc/$child/cmdline" 2>/dev/null | head -n 1)" 2>/dev/null || true
+    done
+}
+
 stop_nodes() {
     trap '' TERM INT
     echo "[start_nav2_direct.sh] остановка: SIGTERM узлам Nav2, жду их выхода" >&2
@@ -107,8 +121,23 @@ stop_nodes() {
             kill -TERM "$wrapper" 2>/dev/null || true
         fi
     done
+    local deadline=$((SECONDS + NAV2_STOP_WAIT_S)) left="" names=""
+    while [ -n "$(jobs -pr)" ] && [ "$SECONDS" -lt "$deadline" ]; do
+        sleep 0.2
+    done
+    left=$(jobs -pr)
+    if [ -z "$left" ]; then
+        wait
+        echo "[start_nav2_direct.sh] узлы Nav2 вышли" >&2
+        exit 143
+    fi
+    names=$(for wrapper in $left; do node_names "$wrapper"; done | sort | tr '\n' ' ')
+    echo "[start_nav2_direct.sh] не вышли за $NAV2_STOP_WAIT_S с после SIGTERM: ${names% } — SIGKILL" >&2
+    for wrapper in $left; do
+        pkill -KILL -P "$wrapper" 2>/dev/null || true
+        kill -KILL "$wrapper" 2>/dev/null || true
+    done
     wait
-    echo "[start_nav2_direct.sh] узлы Nav2 вышли" >&2
     exit 143
 }
 trap stop_nodes TERM INT

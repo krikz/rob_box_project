@@ -54,6 +54,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import sys
+import time
 from typing import Any, Dict, List, Optional
 
 import rclpy
@@ -118,6 +121,15 @@ DEFAULT_FRAME_STALE_SEC = 30.0
 # Этот параметр общий для всех event_type — HEF-specific tuning
 # делается через `hailo_models.yaml` в Phase 2/3.
 DEFAULT_CONFIDENCE_THRESHOLD = 0.5
+
+# Сколько секунд подряд инференс, который уже работал, может не проходить,
+# прежде чем процесс выйдет (issue #5365). Замер 10.12.2026: служба
+# hailort_service перезапустилась под работающими узлами, оба узла звали
+# мёртвый конвейер дважды в секунду, набирали 2-4 МБ/с и через 4 и 8 минут
+# были убиты по OOM. Сами они вернуться не могли: HailoRT называет ошибку
+# невосстановимой, а сокет службы в контейнере остаётся от прошлого её
+# запуска. Новый процесс в новом контейнере подключается с нуля.
+DEFAULT_INFER_FAILURE_EXIT_SEC = 20.0
 #: Факт «кадр пуст» (#3780 C). Не `/vision/hailo/events`: тот идёт в контекст Личности.
 FRAME_CLEAR_TOPIC = '/vision/frame_clear'
 
@@ -167,6 +179,12 @@ class VisionHailoNode(Node):
             healthcheck'ом как смерть ноды. Docker healthcheck
             (``healthcheck_frame.sh`` / ``healthcheck_face_frame.sh``)
             проверяет возраст этого файла вместо ``ros2 topic echo``.
+        infer_failure_exit_sec (float, default 20.0): инференс на реальном
+            кадре уже проходил и не проходит столько секунд подряд —
+            процесс выходит с кодом 1, docker поднимает контейнер заново
+            (issue #5365). 0 и меньше — не выходить. Узел, у которого
+            инференс не прошёл ни разу (нет HEF, устройство занято),
+            не выходит: он остаётся в degraded, как и раньше.
     """
 
     #: Имя ROS-ноды. Переопределяется сабклассом ``vision_face_node``
@@ -175,6 +193,17 @@ class VisionHailoNode(Node):
 
     #: Дефолтный confidence threshold (переопределяется сабклассом).
     DEFAULT_CONFIDENCE_THRESHOLD: float = 0.5
+
+    # Выход при потере инференса (issue #5365). Значения заданы и на уровне
+    # класса: тесты собирают ноду через __new__, минуя __init__.
+    infer_failure_exit_sec: float = DEFAULT_INFER_FAILURE_EXIT_SEC
+    #: Инференс на реальном кадре прошёл хотя бы раз в этом процессе.
+    _had_real_infer: bool = False
+    #: Момент первого отказа в текущей серии (monotonic), None — серии нет.
+    _failing_since: Optional[float] = None
+    #: Часы и выход — подменяются в тестах.
+    _monotonic = staticmethod(time.monotonic)
+    _exit_process = staticmethod(os._exit)
 
     def __init__(self) -> None:
         super().__init__(self.NODE_NAME)
@@ -203,6 +232,10 @@ class VisionHailoNode(Node):
         # Heartbeat живости (issue #2703, #2704). Пустая строка = авто
         # (/tmp/{NODE_NAME}_heartbeat).
         self.declare_parameter('heartbeat_path', '')
+        # Выход при потере инференса (issue #5365), см. константу.
+        self.declare_parameter(
+            'infer_failure_exit_sec', DEFAULT_INFER_FAILURE_EXIT_SEC
+        )
 
         self.hailo_enabled = bool(self.get_parameter('hailo_enabled').value)
         hef_path_param = str(self.get_parameter('hef_path').value).strip()
@@ -240,6 +273,9 @@ class VisionHailoNode(Node):
         # issue #2703/#2704: heartbeat живости, независимый от детекций.
         # Обновляется в _tick() ПОСЛЕ успешного infer() (см. beat() ниже).
         self._heartbeat = FileHeartbeat(self.heartbeat_path)
+        self.infer_failure_exit_sec = float(
+            self.get_parameter('infer_failure_exit_sec').value
+        )
 
         if self.gaze_source_name not in KNOWN_GAZE_SOURCES:
             raise ValueError(
@@ -517,7 +553,9 @@ class VisionHailoNode(Node):
                     f'({self._consecutive_failures}/{self._max_logged_failures}). '
                     f'Кадр пропущен.'
                 )
-            # Дальше — тишина до первого успеха (см. ниже).
+            # Дальше — тишина до первого успеха (см. ниже). Если инференс
+            # уже работал и не возвращается — выход (issue #5365).
+            self._exit_if_inference_is_lost(exc)
             return
 
         # Успех — сброс счётчика и degraded-флага.
@@ -528,6 +566,12 @@ class VisionHailoNode(Node):
             )
         self._consecutive_failures = 0
         self._degraded_logged = False
+        self._failing_since = None
+        # Инференс «работал» — только если через лоадер прошёл реальный
+        # кадр. Без кадра real-лоадер возвращает [] и HailoRT не трогает:
+        # такой успех о службе ничего не говорит (issue #5365).
+        if image_for_infer is not None:
+            self._had_real_infer = True
 
         # issue #2703/#2704: heartbeat — ПО ФАКТУ успешного infer(), а НЕ
         # по факту публикации события. Пустая сцена (raw_events == [] или
@@ -541,6 +585,43 @@ class VisionHailoNode(Node):
         filtered = filter_by_confidence(raw_events, self.confidence_threshold)
         for event_dict in filtered:
             self._publish_event(event_dict, frame)
+
+    def _exit_if_inference_is_lost(self, exc: BaseException) -> None:
+        """Инференс работал и не возвращается — выйти из процесса (issue #5365).
+
+        Выход нужен, когда под работающим узлом перезапустилась служба
+        ``hailort_service``: конвейер HailoRT после этого не восстановить,
+        а сокет службы в контейнере остаётся от прошлого её запуска. Docker
+        (``restart: unless-stopped``) поднимает контейнер заново, новый
+        процесс подключается к службе с нуля.
+
+        Узел не выходит, если инференс на реальном кадре не прошёл ни разу:
+        отказ инициализации (нет HEF, устройство занято) перезапуск не
+        лечит, а контейнер перезапускался бы по кругу.
+
+        Выход — ``os._exit``, без деструкторов: штатное освобождение
+        конвейера роняет службу HailoRT 4.24 (SIGSEGV), а оборванного
+        клиента она переживает («Client disconnected»).
+        """
+        now = self._monotonic()
+        if self._failing_since is None:
+            self._failing_since = now
+        limit = float(self.infer_failure_exit_sec)
+        if limit <= 0.0 or not self._had_real_infer:
+            return
+        failing_for = now - self._failing_since
+        if failing_for < limit:
+            return
+        self.get_logger().fatal(
+            f'Инференс работал и не проходит уже {failing_for:.0f} с '
+            f'({self._consecutive_failures} отказов подряд, последний: '
+            f'{exc!r}). Выхожу с кодом 1: docker поднимет контейнер заново, '
+            f'новый процесс подключится к hailort_service с нуля '
+            f'(issue #5365).'
+        )
+        sys.stdout.flush()
+        sys.stderr.flush()
+        self._exit_process(1)
 
     def _publish_frame_clear(self, raw_events: List[Dict[str, Any]], frame: Optional[Any]) -> None:
         """Реальный пустой кадр — факт «никого нет» (#3780 C). Заглушка кадр не очищает."""

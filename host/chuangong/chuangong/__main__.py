@@ -205,23 +205,40 @@ def cmd_cancel(args: argparse.Namespace) -> int:
 
 def cmd_status(args: argparse.Namespace) -> int:
     from . import AGENT_VERSION
-    from .status import collect, registry_pointer, render, verdict
+    from .status import collect, registry_release, release_images, render, verdict
     from .zenoh_rest import ZenohRest
 
     found, notes = collect(ZenohRest(args.zenoh), args.robot_id, args.wait_s)
     pointer, pointer_error, registry_line = None, None, ""
+    missing_images, images_error = None, None
     if args.registry:
         from .registry import Registry
 
-        pointer, pointer_error = registry_pointer(Registry(args.registry), args.channel, _status_pubkey(args.pubkey))
-        registry_line = (
-            f"канал `{args.channel}` → `{pointer}`, подпись верна ({args.registry})"
-            if pointer
-            else f"указатель канала `{args.channel}` не прочитан ({args.registry})"
-        )
-        notes.append(f"реестр {args.registry}, канал {args.channel}: {pointer or pointer_error}")
+        registry = Registry(args.registry)
+        release, pointer_error = registry_release(registry, args.channel, _status_pubkey(args.pubkey))
+        if release:
+            pointer = release["release"]
+            checked, missing_images, images_error = release_images(registry, release)
+            if images_error:
+                images_line = "образы релиза не проверены"
+            elif missing_images:
+                images_line = f"образов релиза в реестре нет: {len(missing_images)} из {checked}"
+            else:
+                images_line = f"образы релиза в реестре: {checked} из {checked}"
+            registry_line = f"канал `{args.channel}` → `{pointer}`, подпись верна, {images_line} ({args.registry})"
+            notes.append(f"реестр {args.registry}, канал {args.channel}: {pointer}; {images_line}")
+        else:
+            registry_line = f"указатель канала `{args.channel}` не прочитан ({args.registry})"
+            notes.append(f"реестр {args.registry}, канал {args.channel}: {pointer_error}")
     ok, problems = verdict(
-        found, args.release or None, pointer=pointer, pointer_error=pointer_error, expected_agent=AGENT_VERSION
+        found,
+        args.release or None,
+        pointer=pointer,
+        pointer_error=pointer_error,
+        expected_agent=AGENT_VERSION,
+        missing_images=missing_images,
+        images_error=images_error,
+        notes=notes,
     )
     text = render(args.robot_id, found, ok, problems, notes, registry_line)
     print(text)

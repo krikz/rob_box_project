@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# ============================================================================
+# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324).
+#
+# Зачем. Юнит автозапуска `robbox-<роль>.service` и агент доставки chuangong
+# лежат вне чекаута (/etc/systemd/system, /opt/rob_box/chuangong). Деплой
+# обновлял чекаут, а эти файлы — нет. Замер 09.12.2026: агент на трёх платах
+# оставался 0.1.0 при 0.2.3 в репозитории, а новый юнит из #5324 на Sound Pi
+# и Main Pi пришлось ставить руками.
+#
+# Что делает. Запускается на плате, из чекаута:
+#   sync_host_files.sh --role main|vision|sound           показать расхождения
+#   sync_host_files.sh --role <роль> --apply              привести к чекауту
+#
+#   1. Юнит. host/<роль>/robbox-<роль>.service → /etc/systemd/system/, если
+#      юнит на плате установлен и отличается; затем `systemctl daemon-reload`.
+#      Юнит НЕ запускается и НЕ перезапускается: контейнеры не трогаются.
+#      В host/vision своего юнита нет — на Vision Pi его переставляет шаг
+#      деплоя reinstall_vision_pi_systemd.sh.
+#   2. Агент chuangong. Если код в /opt/rob_box/chuangong/chuangong или юниты
+#      chuangong.service / chuangong.timer отличаются от host/chuangong —
+#      `host/chuangong/install.sh --node <роль>`. Установщик идемпотентен:
+#      /etc/chuangong/chuangong.env (режим агента) он не меняет, таймер не
+#      включает и не выключает. Если изменился сам chuangong.timer, активный
+#      таймер перезапускается (`try-restart`), чтобы взять новое расписание.
+#
+# Чего на плате нет, того скрипт не ставит: первая установка — дело
+# scripts/setup/setup_node.sh.
+#
+# Параметры:
+#   --role <роль>    main | vision | sound
+#   --apply          записать (нужен sudo); без него — только показать
+#   --root <каталог> корень, под которым лежат /etc и /opt (для тестов)
+# Переменные:
+#   SUDO_PASSWORD    пароль sudo, если нет TTY (так зовёт деплой)
+#   SYNC_HOST_SUDO   команда повышения прав (по умолчанию sudo)
+#
+# Коды возврата: 0 — совпадает или приведено; 1 — привести не удалось;
+# 2 — неверные параметры.
+# ============================================================================
+
+set -uo pipefail
+
+role=""
+apply=0
+root=""
+sudo_cmd="${SYNC_HOST_SUDO-sudo}"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+usage() { awk 'NR > 2 && /^# ====/ { exit } NR > 2 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; }
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --role)
+            role="${2:-}"
+            shift 2 || { usage >&2; exit 2; }
+            ;;
+        --apply)
+            apply=1
+            shift
+            ;;
+        --root)
+            root="${2:-}"
+            shift 2 || { usage >&2; exit 2; }
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "sync_host_files: неизвестный параметр: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+case "$role" in
+    main | vision | sound) ;;
+    *)
+        echo "sync_host_files: нужен --role main|vision|sound (получено: '$role')" >&2
+        exit 2
+        ;;
+esac
+
+SYSTEMD_DIR="$root/etc/systemd/system"
+AGENT_DIR="$root/opt/rob_box/chuangong/chuangong"
+AGENT_SRC="$REPO/host/chuangong"
+
+pending=0
+synced=0
+failed=0
+
+# Пароль sudo без TTY подаётся на stdin каждой команде (`sudo -S`), а не кладётся в кэш один раз.
+# Без TTY кэш sudo привязан к pid родителя: команда из подоболочки или конвейера его не видит и
+# просит пароль снова (замер 09.12.2026 на трёх платах, sudo 1.9.15 и 1.9.16). С паролем на stdin
+# вызов не зависит от того, откуда его сделали. Команды под sudo здесь stdin не читают.
+as_root() {
+    if [ -n "$sudo_cmd" ] && [ -n "${SUDO_PASSWORD:-}" ]; then
+        # shellcheck disable=SC2086  # команда повышения прав может быть из двух слов
+        printf '%s\n' "$SUDO_PASSWORD" | $sudo_cmd -S -p '' "$@"
+        return
+    fi
+    # shellcheck disable=SC2086  # пустая команда повышения прав — запуск как есть (тесты)
+    $sudo_cmd "$@"
+}
+
+agent_version() { sed -n 's/^AGENT_VERSION *= *"\(.*\)"$/\1/p' "$1/__init__.py" 2> /dev/null; }
+
+# Отпечаток кода агента: имена и содержимое всех *.py каталога, в порядке локали C.
+# LC_ALL экспортируется в подоболочке до раскрытия *.py: присваивание перед командой (`LC_ALL=C cmd`)
+# на порядок имён не влияет, а при выходе bash возвращает прежнюю локаль и ругается, если её на плате нет
+# (деплой 09.12.2026: «setlocale: LC_ALL: cannot change locale (en_US.UTF-8)» по четыре строки на плату).
+agent_print() { (cd "$1" 2> /dev/null && export LC_ALL=C && sha256sum -- *.py 2> /dev/null); }
+
+sync_unit() {
+    local unit="robbox-$role.service"
+    local src="$REPO/host/$role/$unit" dst="$SYSTEMD_DIR/$unit"
+    if [ ! -f "$src" ]; then
+        echo "= $unit: в чекауте нет host/$role/$unit — пропуск"
+        return 0
+    fi
+    if [ ! -f "$dst" ]; then
+        echo "— $unit: на плате не установлен — пропуск (первая установка: scripts/setup/setup_node.sh)"
+        return 0
+    fi
+    if cmp -s "$src" "$dst"; then
+        echo "= $unit: совпадает с чекаутом"
+        return 0
+    fi
+    echo "~ $unit: отличается от чекаута"
+    diff -u "$dst" "$src" | sed -e '1,2d' -e 's/^/    /'
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    if ! as_root install -m 0644 "$src" "$dst"; then
+        echo "✗ $unit: установка не удалась" >&2
+        return 1
+    fi
+    if ! as_root systemctl daemon-reload; then
+        echo "✗ $unit: файл установлен, но systemctl daemon-reload не удался" >&2
+        return 1
+    fi
+    if ! cmp -s "$src" "$dst"; then
+        echo "✗ $unit: после установки файл на плате не равен файлу из чекаута" >&2
+        return 1
+    fi
+    synced=$((synced + 1))
+    echo "  установлен $dst, daemon-reload сделан; юнит не перезапускался"
+}
+
+agent_differs() {
+    local differs="" unit
+    if [ "$(agent_print "$AGENT_SRC/chuangong")" != "$(agent_print "$AGENT_DIR")" ]; then
+        differs="код"
+    fi
+    for unit in chuangong.service chuangong.timer; do
+        if ! cmp -s "$AGENT_SRC/systemd/$unit" "$SYSTEMD_DIR/$unit"; then
+            differs="${differs:+$differs, }$unit"
+        fi
+    done
+    printf '%s' "$differs"
+}
+
+sync_agent() {
+    local differs
+    if [ ! -f "$AGENT_DIR/__init__.py" ]; then
+        echo "— агент chuangong: на плате не установлен — пропуск (первая установка: scripts/setup/setup_node.sh)"
+        return 0
+    fi
+    differs="$(agent_differs)"
+    if [ -z "$differs" ]; then
+        echo "= агент chuangong: совпадает с чекаутом (версия $(agent_version "$AGENT_DIR"))"
+        return 0
+    fi
+    echo "~ агент chuangong: отличается от чекаута ($differs); на плате $(agent_version "$AGENT_DIR"), в чекауте $(agent_version "$AGENT_SRC/chuangong")"
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    # Код не подменяется под идущим тиком: python дочитывает модули по ходу работы,
+    # и тик на смеси старого и нового кода упал бы или отчитался бы неверно.
+    local waited=0
+    while [ "$(systemctl is-active chuangong.service 2> /dev/null)" = activating ] && [ "$waited" -lt 60 ]; do
+        sleep 3
+        waited=$((waited + 3))
+    done
+    if ! as_root env CHUANGONG_ROOT="$root" bash "$AGENT_SRC/install.sh" --node "$role"; then
+        echo "✗ агент chuangong: host/chuangong/install.sh завершился с ошибкой" >&2
+        return 1
+    fi
+    # Работающий таймер держит прежнее расписание, пока его не перезапустят. try-restart
+    # перезапускает только активный таймер: выключенный остаётся выключенным.
+    if [[ "$differs" == *chuangong.timer* ]] && ! as_root systemctl try-restart chuangong.timer; then
+        echo "✗ агент chuangong: chuangong.timer обновлён, но systemctl try-restart не удался" >&2
+        return 1
+    fi
+    differs="$(agent_differs)"
+    if [ -n "$differs" ]; then
+        echo "✗ агент chuangong: после установки всё ещё отличается от чекаута ($differs)" >&2
+        return 1
+    fi
+    synced=$((synced + 1))
+    echo "  агент приведён к чекауту: версия $(agent_version "$AGENT_DIR"); /etc/chuangong/chuangong.env и таймер не менялись"
+}
+
+sync_unit || failed=$((failed + 1))
+sync_agent || failed=$((failed + 1))
+
+if [ "$failed" -ne 0 ]; then
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 2. Плата работает на прежних файлах" >&2
+    exit 1
+fi
+if [ "$pending" -ne 0 ]; then
+    echo "sync_host_files: это показ. Расхождений: $pending. Привести к чекауту — тот же вызов с --apply"
+elif [ "$synced" -ne 0 ]; then
+    echo "sync_host_files: приведено к чекауту: $synced"
+else
+    echo "sync_host_files: расхождений нет"
+fi

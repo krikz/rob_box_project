@@ -303,6 +303,9 @@ ros2() {
 env() {
     if [[ "$1" == --default-signal=* ]]; then shift; "$@"; else command env "$@"; fi
 }
+# start_rtabmap.sh (#5323) запускает сторожа позы через общий wrapper сессии zenoh. Файла /ros_scripts на стенде
+# нет: подставная функция с тем же именем просто зовёт команду (bash ищет функцию и для имени с косой чертой).
+/ros_scripts/ros_with_namespace.sh() { "$@"; }
 sleep() { :; }
 wait() { :; }
 kill() { :; }
@@ -321,6 +324,7 @@ def run_start(tmp_path: Path, env_extra: dict[str, str] | None = None, args: lis
             "REAL_PYTHON": sys.executable,
             "ACTIVE_DB": ACTIVE_DB.as_posix(),
             "RTABMAP_ACTIVE_DB_STATE": (tmp_path / ".active_db").as_posix(),
+            "RTABMAP_MAPPING_STARTED_MARK": (tmp_path / "mapping_started").as_posix(),  # #5341: свой «контейнер» на тест
             "ROS_DISTRO": "humble",
         }
     )
@@ -362,7 +366,7 @@ def test_start_script_starts_with_the_recorded_place_database(tmp_path):
     # Остальная команда прежняя: режим и IMU дописаны после аргументов compose, за ними — сроки остановки (#5312).
     assert line.endswith(
         "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true"
-        " sigterm_timeout:=120 sigkill_timeout:=10"
+        " sigterm_timeout:=120 sigkill_timeout:=10 odom_log_level:=warn"
     )
 
 

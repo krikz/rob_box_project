@@ -14,15 +14,26 @@ source /ros_scripts/use_sim_time.sh
 # (tests/unit/docker/test_main_scripts_use_sim_time.py). mapping — как StartMapping
 # с new_location=true (rob_box_mcp_tools/tools/mapping.py): localization:=false
 # (Mem/IncrementalMemory=true) и пустая база (--delete_db_on_start).
+#
+# Базу стирает только первый старт контейнера (#5341). Перезапуск того же контейнера — сторож процессов уронил
+# скрипт, `docker start` после остановки — приходит с тем же окружением и стёр бы карту идущей съёмки (стенд HIL
+# 09.12.2026: 637 узлов). Метка первого старта лежит в файловой системе контейнера, не на томе карт: новый
+# контейнер (`compose up --force-recreate`, `hil.sh on`) её не видит и начинает карту заново.
 RTABMAP_START_MODE="${RTABMAP_START_MODE:-localization}"
+MAPPING_STARTED_MARK="${RTABMAP_MAPPING_STARTED_MARK:-/var/tmp/rtabmap_mapping_started}"
 case "$RTABMAP_START_MODE" in
     localization) MODE_LAUNCH_ARGS=("localization:=true") ;;
     mapping)
-        MODE_LAUNCH_ARGS=("localization:=false" "args:=--delete_db_on_start")
         if [ "$USE_SIM_TIME" != "true" ]; then
             # Стереть боевую карту стартом контейнера нельзя: mapping — только в симе.
             echo "❌ ОШИБКА: RTABMAP_START_MODE=mapping допустим только с USE_SIM_TIME=true (сим)" >&2
             exit 1
+        fi
+        if [ -e "$MAPPING_STARTED_MARK" ]; then
+            MODE_LAUNCH_ARGS=("localization:=false")
+            echo "[start_rtabmap.sh] контейнер перезапущен в mapping: база съёмки не стирается (метка $MAPPING_STARTED_MARK)"
+        else
+            MODE_LAUNCH_ARGS=("localization:=false" "args:=--delete_db_on_start")
         fi
         ;;
     *)
@@ -62,6 +73,21 @@ else
     IMU_ARGS=("imu_topic:=/camera/imu/data" "wait_imu_to_init:=false")
     echo "[start_rtabmap.sh] IMU off (RTABMAP_IMU_TOPIC пуст): ${IMU_ARGS[*]}"
 fi
+
+# ── Журнал узла одометрии (#5361) ────────────────────────────────────────────
+# На INFO icp_odometry печатает «Odom: ratio=… delay=…» на каждый скан: 104 из 116 КБ журнала контейнера в минуту,
+# 150 МБ в сутки на карту памяти (робот, 10.12.2026). По умолчанию — warn. info возвращают, когда задержки одометрии
+# разбирают по журналу (#5317): RTABMAP_ODOM_LOG_LEVEL=info в окружении сервиса. Неизвестное значение launch принял
+# бы молча и оставил узел без журнала вовсе — поэтому сверяем здесь.
+ODOM_LOG_LEVEL="${RTABMAP_ODOM_LOG_LEVEL:-warn}"
+case "$ODOM_LOG_LEVEL" in
+    debug | info | warn | error) ;;
+    *)
+        echo "[start_rtabmap.sh] WARN: RTABMAP_ODOM_LOG_LEVEL='$ODOM_LOG_LEVEL' — не уровень журнала, беру warn" >&2
+        ODOM_LOG_LEVEL=warn
+        ;;
+esac
+ODOM_LOG_ARGS=("odom_log_level:=$ODOM_LOG_LEVEL")
 
 # ── Вес тега-ориентира в графе (#4346, стенд локализации): только сим ────────
 # RTABMAP_SIM_TAG_LINEAR_VARIANCE ставит только docker/sim (SIM_TAG_LINEAR_VARIANCE):
@@ -107,6 +133,29 @@ if [ "$RTABMAP_START_MODE" = "localization" ]; then
     done
 fi
 
+# ── Поза после обрыва питания (#5323) ───────────────────────────────────────
+# Узел пишет последнюю позу в базу только при своём закрытии: после обрыва питания он поднялся бы там, где его
+# в последний раз остановили штатно. pose_keeper.py в работе пишет позу в файл рядом с картой (узел сторожа
+# запускается ниже, рядом с launch). Здесь, до запуска узла: если записи можно верить — файл базы с момента
+# записи не менялся, то есть узел был оборван, — поза уходит узлу аргументом launch initial_pose, и он с первого
+# обновления стоит где надо. Позже, через тему, было бы хуже: пока узел стоит в старой позе, Nav2 рисует
+# препятствия в глобальной карте стоимости не там. Ответ проверяется ещё раз: в команду идут только шесть чисел.
+POSE_STATE="${RTABMAP_POSE_STATE:-/maps/.last_pose.json}"
+POSE_KEEPER_ARGS=(--state "$POSE_STATE" --start-mode "$RTABMAP_START_MODE" --active-db-state "$ACTIVE_DB_STATE")
+for launch_arg in "${LAUNCH_ARGS[@]}"; do
+    case "$launch_arg" in
+        database_path:=*) POSE_KEEPER_ARGS+=(--default-db "${launch_arg#database_path:=}") ;;
+    esac
+done
+if [ "$RTABMAP_START_MODE" = "localization" ]; then
+    start_pose="$(python3 /scripts/pose_keeper.py start-pose "${POSE_KEEPER_ARGS[@]}")"
+    start_pose_format='^-?[0-9]+\.[0-9]+( -?[0-9]+\.[0-9]+){5}$'
+    if [[ "$start_pose" =~ $start_pose_format ]]; then
+        echo "[start_rtabmap.sh] узел был оборван — начальная поза из записи сторожа: $start_pose"
+        LAUNCH_ARGS+=("initial_pose:=$start_pose")
+    fi
+fi
+
 echo "[start_rtabmap.sh] Launching with ${MODE_LAUNCH_ARGS[*]}: ${LAUNCH_ARGS[*]}"
 
 # ── Штатная остановка (#5312) ───────────────────────────────────────────────
@@ -141,10 +190,13 @@ done
 # чекаут, ошибка в файле) — launch идёт без записи: без неё робот работает, без launch — нет.
 # env --default-signal=INT: фоновой задаче неинтерактивный bash ставит SIGINT в «игнорировать», и launch,
 # унаследовав это, сигнала остановки не услышал бы. env возвращает действие по умолчанию и делает exec.
+if [ "$RTABMAP_START_MODE" = "mapping" ] && ! : >"$MAPPING_STARTED_MARK"; then
+    echo "[start_rtabmap.sh] WARN: метка $MAPPING_STARTED_MARK не ставится — перезапуск контейнера сотрёт карту съёмки" >&2
+fi
 LAUNCH_COMMAND=(
     env --default-signal=INT
     "${LAUNCH_ARGS[@]}" "${IMU_ARGS[@]}" "${MODE_LAUNCH_ARGS[@]}" "${TAG_ARGS[@]}" "${SIM_TIME_LAUNCH_ARGS[@]}"
-    "${STOP_LAUNCH_ARGS[@]}"
+    "${STOP_LAUNCH_ARGS[@]}" "${ODOM_LOG_ARGS[@]}"
 )
 if python3 /scripts/active_db.py selftest >/dev/null 2>&1; then
     "${LAUNCH_COMMAND[@]}" > >(python3 /scripts/active_db.py record --state "$ACTIVE_DB_STATE") &
@@ -156,13 +208,44 @@ LAUNCH_PID=$!
 python3 /ros_scripts/process_guard.py run "${REQUIRED_PROCESSES[@]}" &
 GUARD_PID=$!
 
+# ── Узел сторожа позы (#5323) ───────────────────────────────────────────────
+# Пишет позу в файл рядом с картой, пока rtabmap работает (что с записью делается на старте — выше, у
+# initial_pose). Если узел всё же поднялся не в записанной позе, отдаёт её через /rtabmap/initialpose.
+# supervise — обвязка: держит узел сторожа живым. Обязательным процессом сторож не считается: без него rtabmap
+# работает как раньше, и перезапускать из-за него контейнер незачем. Запуск — после launch и сторожа процессов:
+# выше $! должен остаться их PID.
+if [ "${#SIM_TIME_ROS_ARGS[@]}" -gt 0 ]; then
+    POSE_KEEPER_ARGS+=(--ros-args "${SIM_TIME_ROS_ARGS[@]}")
+fi
+POSE_KEEPER_PID=""
+if python3 /scripts/pose_keeper.py selftest >/dev/null 2>&1; then
+    # Узлу сторожа — своя сессия zenoh с малым пулом приёма (#4307). С конфигом контейнера (16 МБ на линк, под
+    # облака rtabmap) он держал бы около 130 МБ памяти ради одного сообщения в секунду: замер на роботе — RSS 136 МБ.
+    # Общий wrapper пишет конфиг сессии в отдельный файл и делает exec: $! остаётся PID обвязки.
+    ZENOH_RX_BUFFER_SIZE=65535 ZENOH_SESSION_CONFIG_OUT=/tmp/zenoh_session_config_pose_keeper.json5 \
+        /ros_scripts/ros_with_namespace.sh python3 /scripts/pose_keeper.py supervise "${POSE_KEEPER_ARGS[@]}" &
+    POSE_KEEPER_PID=$!
+else
+    echo "[start_rtabmap.sh] WARN: pose_keeper.py не запускается — после обрыва питания поза не восстановится" >&2
+fi
+
 # Остановить launch штатно и дождаться его: он выходит, когда rtabmap дописал базу. Сторож гасится первым —
 # icp_odometry выходит раньше rtabmap, и сторож принял бы это за отказ. Таймер — на случай, когда launch
 # не выходит и после собственных сроков: тогда SIGKILL, иначе перезапуск по отказу узла ждал бы вечно.
-# Таймер — один процесс sleep, а не подоболочка: после kill от него не остаётся сироты.
+# Таймер — один процесс sleep, а не подоболочка: после kill от него не остаётся сироты. Сторож позы гасится
+# тут же и без ожидания: его запись — файл целиком через rename, оборвать её нельзя.
 stop_launch() {
     local limit=$((RTABMAP_STOP_SAVE_S + RTABMAP_STOP_KILL_S + 10)) timer_pid finished=""
     kill -TERM "$GUARD_PID" 2>/dev/null
+    if [ -n "$POSE_KEEPER_PID" ]; then
+        kill -TERM "$POSE_KEEPER_PID" 2>/dev/null
+    fi
+    # Launch уже вышел сам (упали все его узлы, ошибка в аргументах), и основной wait забрал его статус: ждать
+    # некого. Без этой проверки wait ниже остался бы с одним таймером, и контейнер без узлов стоял бы весь срок
+    # записи базы: робот, 10.12.2026 — 140 с без локализации (#5355).
+    if ! kill -0 "$LAUNCH_PID" 2>/dev/null; then
+        return 0
+    fi
     kill -INT "$LAUNCH_PID" 2>/dev/null
     sleep "$limit" &
     timer_pid=$!
