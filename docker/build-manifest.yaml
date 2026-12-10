@@ -370,6 +370,14 @@ pis:
         tag:
           ros_distro: true
         image_versions: NAV2_TAG
+        # #5286: параметры и дерево поведения nav2 монтируются из чекаута платы
+        # (docker/main/config), а узлы дерева и заплатки Nav2 зашиты в образ.
+        # Дерево с узлом, которого в образе нет, bt_navigator не загрузит.
+        # Поэтому деплой до первого ssh сверяет: эти пути в коммите образа
+        # (NAV2_TAG=<тег>-<коммит>) и в выкатываемом чекауте — одно и то же
+        # содержимое (scripts/ci/check_image_sources.py). Правка здесь без
+        # пересборки образа останавливает деплой.
+        sources: [docker/main/nav2]
 
       lslidar:
         dockerfile: docker/main/lslidar/Dockerfile

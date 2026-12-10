@@ -20,6 +20,8 @@ docker/build-manifest.yaml.
     wave_entries(services, ctx)     -> [[элемент matrix, ...], ...] по волнам
     max_wave_count(manifest)        -> сколько wave-job'ов нужно workflow
     image_versions_map(services)    -> {ИМЯ_ПЕРЕМЕННОЙ: имя_сервиса}
+    services_with_sources(manifest) -> [(pi, сервис, ИМЯ_ПЕРЕМЕННОЙ, [пути])] —
+                                        чьи образы деплой сверяет с чекаутом (#5286)
     build_context(manifest, ...)    -> BuildContext (префиксы реестров,
                                         ros_distro, apt_proxy, docker_tag)
     matrix_entry(name, svc, ...)    -> один элемент matrix: полностью
@@ -160,6 +162,8 @@ def _validate_services(pi_name: str, services: dict[str, Any]) -> None:
                 f"or false)"
             )
 
+        _validate_sources(pi_name, name, svc)
+
         # Зависимость только внутри своего Pi (ADR-0159 PR-3): "L: Build All
         # Services" собирает Pi ПАРАЛЛЕЛЬНО, порядок между Pi не задан — ребро
         # в чужой Pi означало бы сборку FROM старого образа (гонка 09.09.2026,
@@ -170,6 +174,51 @@ def _validate_services(pi_name: str, services: dict[str, Any]) -> None:
                     f"pis.{pi_name}.services.{name}: depends_on references unknown "
                     f"service {dep!r} (зависимость обязана быть в pis.{pi_name})"
                 )
+
+
+def _validate_sources(pi_name: str, name: str, svc: dict[str, Any]) -> None:
+    """Поле `sources` (#5286): пути репозитория, из которых собирается образ.
+
+    Деплой сверяет их в коммите образа и в выкатываемом чекауте
+    (scripts/ci/check_image_sources.py). Коммит образа берётся из пина
+    .image-versions.*, поэтому без image_versions сверять не с чем. Существование
+    путей на диске здесь не проверяется: загрузка манифеста диск не читает.
+    """
+    if "sources" not in svc:
+        return
+    where = f"pis.{pi_name}.services.{name}"
+    sources = svc["sources"]
+    if not isinstance(sources, list) or not sources:
+        raise ManifestError(
+            f"{where}: sources={sources!r} — ожидался непустой список путей"
+        )
+    for path in sources:
+        if not isinstance(path, str) or not path.strip():
+            raise ManifestError(
+                f"{where}: sources содержит {path!r} — ожидался путь от корня репозитория"
+            )
+        parts = path.split("/")
+        if (
+            path != path.strip()
+            or "\\" in path
+            or path.startswith("/")
+            or path.endswith("/")
+        ):
+            raise ManifestError(
+                f"{where}: sources содержит {path!r} — путь от корня репозитория через '/', "
+                f"без пробелов по краям и без '/' в начале и в конце"
+            )
+        if any(part in ("", ".", "..") for part in parts):
+            raise ManifestError(
+                f"{where}: sources содержит {path!r} — без '.', '..' и пустых частей"
+            )
+    if len(set(sources)) != len(sources):
+        raise ManifestError(f"{where}: sources содержит повторы: {sources!r}")
+    if svc.get("image_versions", False) is False:
+        raise ManifestError(
+            f"{where}: sources задан, а image_versions: false — коммит образа берётся из пина "
+            f".image-versions.*, без него сверять не с чем"
+        )
 
 
 # --- выборка сервисов -----------------------------------------------------
@@ -228,6 +277,23 @@ def image_versions_map(services: dict[str, Any]) -> dict[str, str]:
         iv = svc.get("image_versions", False)
         if iv is not False:
             out[str(iv)] = name
+    return out
+
+
+def services_with_sources(
+    manifest: dict[str, Any]
+) -> list[tuple[str, str, str, list[str]]]:
+    """[(pi, сервис, ИМЯ_ПЕРЕМЕННОЙ, [пути])] для сервисов с полем `sources` (#5286).
+
+    Порядок — как в манифесте. Потребитель — scripts/ci/check_image_sources.py.
+    """
+    out: list[tuple[str, str, str, list[str]]] = []
+    for pi_name, pi_data in manifest["pis"].items():
+        for name, svc in ((pi_data or {}).get("services") or {}).items():
+            if "sources" in svc:
+                out.append(
+                    (pi_name, name, str(svc["image_versions"]), list(svc["sources"]))
+                )
     return out
 
 

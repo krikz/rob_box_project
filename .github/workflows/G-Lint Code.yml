@@ -391,6 +391,21 @@ jobs:
             -o addopts="" \
             -p no:cacheprovider
 
+      # Предпроверки деплоя, которые идут до первого ssh на плату.
+      # test_check_image_sources.py (#5286) — образ собран из тех же исходников, что лежат в
+      # выкатываемом чекауте (поле sources манифеста, scripts/ci/check_image_sources.py). Репозитории —
+      # настоящий git во временном каталоге, мелкий чекаут — настоящий `git clone --depth 1`, GitHub —
+      # http.server на 127.0.0.1: сеть не нужна.
+      # test_verify_prod_local_tags.py (#5110) — пины .image-versions.* есть в реестре. Файл лежал в репо
+      # с 23.11 и не был назван ни в одном workflow (класс ADR-0057); реестр в нём — тоже http.server.
+      - name: Deploy preflight guards (#5110, #5286)
+        run: |
+          python -m pytest scripts/ci/tests/test_check_image_sources.py \
+            scripts/ci/tests/test_verify_prod_local_tags.py \
+            -v \
+            -o addopts="" \
+            -p no:cacheprovider
+
       # issue #3013: парсер closing-keywords и логика авто-закрытия issues
       # после merge в develop ("G-Auto-close Issues on Develop Merge.yml").
       # gh подменён в тестах — сеть не нужна.
