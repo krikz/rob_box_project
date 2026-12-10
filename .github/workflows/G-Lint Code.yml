@@ -1012,6 +1012,14 @@ jobs:
         run: |
           bash scripts/deploy/tests/test_docker_prune_safe.sh
 
+      # Issue #5340: docker молча убивает контейнер, который не вышел по сигналу остановки.
+      # Деплой останавливает стек через stop_report.sh: тот по журналу dockerd называет
+      # убитых поимённо. Фейковые docker и journalctl в PATH.
+      - name: Deploy stop report names killed containers (issue #5340)
+        run: |
+          bash scripts/deploy/tests/test_stop_report.sh
+          shellcheck scripts/deploy/stop_report.sh scripts/deploy/tests/test_stop_report.sh
+
       # Issue #5324: юнит автозапуска после перезагрузки поднимает стек с окружением
       # деплоя (запись .deployed.env или .image-versions чекаута), а не с голым тегом
       # канала из .env — таких образов на плате нет. Фейковые docker и git в PATH.
