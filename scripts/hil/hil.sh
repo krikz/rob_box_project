@@ -130,6 +130,18 @@ q() {
     local s="$1" sq="'\\''"
     printf "'%s'" "${s//"'"/$sq}"
 }
+# Есть ли в тексте строка или подстрока — подстановкой bash, без конвейера (#5387). Конвейер
+# «printf текста в grep -q» под pipefail отвечает «нет» про строку, которая есть: grep выходит на
+# первом совпадении, printf не успевает дописать текст длиннее буфера конвейера (64 КиБ), получает
+# SIGPIPE, и конвейер возвращает 141.
+has_line() {  # has_line <текст> <строка целиком>
+    case $'\n'"$1"$'\n' in *$'\n'"$2"$'\n'*) return 0 ;; esac
+    return 1
+}
+has_text() {  # has_text <текст> <подстрока>
+    case "$1" in *"$2"*) return 0 ;; esac
+    return 1
+}
 
 REMOTE_PI="$HIL_REMOTE_DIR/remote_pi.sh"
 rpi() {  # rpi <host> <подкоманда> <аргументы>...
@@ -391,9 +403,9 @@ sim_gate_evidence() {
     fi
     local n clock=нет truth=нет drive=нет
     n=$(printf '%s\n' "$topics" | grep -c .)
-    if printf '%s\n' "$topics" | grep -qx '/clock'; then clock=есть; fi
-    if printf '%s\n' "$topics" | grep -qx "$SIM_TRUTH_ODOM"; then truth=есть; fi
-    if printf '%s\n' "$topics" | grep -qx "$SIM_DRIVE_ODOM"; then drive=есть; fi
+    if has_line "$topics" /clock; then clock=есть; fi
+    if has_line "$topics" "$SIM_TRUTH_ODOM"; then truth=есть; fi
+    if has_line "$topics" "$SIM_DRIVE_ODOM"; then drive=есть; fi
     printf 'сырьё sim: /clock %s, %s %s, %s %s, топиков %s; /odom здесь не проверяем: его в симе нет\n' \
         "$clock" "$SIM_TRUTH_ODOM" "$truth" "$SIM_DRIVE_ODOM" "$drive" "$n" >&2
 }
@@ -416,9 +428,9 @@ sim_cm_timeout_cause() {  # sim_cm_timeout_cause <inspect-строка> <topic-l
         return 0
     fi
     local clock=0 truth=0 drive=0
-    if printf '%s\n' "$topics" | grep -qx '/clock'; then clock=1; fi
-    if printf '%s\n' "$topics" | grep -qx "$SIM_TRUTH_ODOM"; then truth=1; fi
-    if printf '%s\n' "$topics" | grep -qx "$SIM_DRIVE_ODOM"; then drive=1; fi
+    if has_line "$topics" /clock; then clock=1; fi
+    if has_line "$topics" "$SIM_TRUTH_ODOM"; then truth=1; fi
+    if has_line "$topics" "$SIM_DRIVE_ODOM"; then drive=1; fi
     if [ "$status" = running ] && [ "$truth" = 0 ] && [ "$clock" = 0 ]; then
         printf 'Gazebo жив, но кадр odom не публикуется: модель/плагин не поднялись (нет %s и /clock); hil.sh off' \
             "$SIM_TRUTH_ODOM"
@@ -623,11 +635,11 @@ check_sandbox_link() {
             *) die "песочница: у $HIL_SANDBOX_IFACE нет несущей (кабель не подключён?) — линк к роботу не поднимется. Запас по Wi-Fi: HIL_SANDBOX_IP=<адрес Wi-Fi песочницы> HIL_SANDBOX_IFACE=<её Wi-Fi-интерфейс или пусто>" ;;
         esac
         addrs=$(rsh "$HIL_SANDBOX_HOST" "ip -o -4 addr show dev $(q "$HIL_SANDBOX_IFACE") 2>/dev/null" || true)
-        printf '%s\n' "$addrs" | grep -qF " $HIL_SANDBOX_IP/" \
+        has_text "$addrs" " $HIL_SANDBOX_IP/" \
             || die "песочница: на $HIL_SANDBOX_IFACE нет адреса $HIL_SANDBOX_IP (HIL_SANDBOX_IP) — роутеру песочницы нечего слушать"
     else
         addrs=$(rsh "$HIL_SANDBOX_HOST" "ip -o -4 addr show 2>/dev/null" || true)
-        printf '%s\n' "$addrs" | grep -qF " $HIL_SANDBOX_IP/" \
+        has_text "$addrs" " $HIL_SANDBOX_IP/" \
             || die "песочница: адреса $HIL_SANDBOX_IP нет ни на одном интерфейсе (HIL_SANDBOX_IP)"
     fi
 }
@@ -659,7 +671,7 @@ link_probe() {
     fi
     for try in $(seq 1 "$HIL_LINK_PROBE_TRIES"); do
         out=$(rsh "$HIL_SANDBOX_HOST" "cd $(q "$HIL_SANDBOX_REPO") && $(sim_env) timeout $(q "$HIL_LINK_PROBE_TIMEOUT_S") docker compose -p $(q "$HIL_SIM_PROJECT") -f docker/sim/compose.yaml -f docker/sim/compose.hil.yaml run --rm --no-deps -T gazebo /ros_scripts/ros_with_namespace.sh python3 -m rob_box_sim.hil count --settle $(q "$HIL_LINK_PROBE_SETTLE_S") 2>/dev/null" || true)
-        if printf '%s\n' "$out" | grep -qx -- "$ROBOT_LINK_NODE"; then
+        if has_line "$out" "$ROBOT_LINK_NODE"; then
             nodes=$(printf '%s\n' "$out" | grep -c '^/')
             log "✅ линк есть: песочница видит $ROBOT_LINK_NODE робота (узлов в графе: $nodes, снимок $try)"
             return 0
