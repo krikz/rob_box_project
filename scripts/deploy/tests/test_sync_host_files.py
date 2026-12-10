@@ -1,5 +1,5 @@
-"""scripts/deploy/sync_host_files.sh: юнит автозапуска, агент chuangong, настройка needrestart и срок старта
-containerd на плате следуют чекауту (#4375, #5324, #5364).
+"""scripts/deploy/sync_host_files.sh: юнит автозапуска, агент chuangong, настройка needrestart, срок старта
+containerd и таймер часов на плате следуют чекауту (#4375, #5324, #5349, #5364).
 
 Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl`` подменён
 в PATH и пишет свои аргументы в журнал; повышения прав нет. Агента ставит настоящий
@@ -22,6 +22,8 @@ SCRIPT = REPO / "scripts" / "deploy" / "sync_host_files.sh"
 AGENT_SRC = REPO / "host" / "chuangong"
 NEEDRESTART_SRC = REPO / "host" / "common" / "needrestart" / "50-robbox.conf"
 CONTAINERD_SRC = REPO / "host" / "common" / "containerd" / "10-robbox-start-timeout.conf"
+CLOCK_SRC = REPO / "host" / "common" / "clock"
+CLOCK_UNITS = ("robbox-clock-save.service", "robbox-clock-save.timer")
 pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 OLD_UNIT = "[Service]\nExecStart=/usr/bin/docker compose up -d --pull never\n"
@@ -62,6 +64,9 @@ class Board:
         # Юнита containerd нет, пока тест не скажет, что containerd на плате установлен.
         self.containerd_unit = self.root / "usr/lib/systemd/system/containerd.service"
         self.containerd_timeout = self.systemd / "containerd.service.d/10-robbox-start-timeout.conf"
+        # Каталога chrony нет, пока тест не скажет, что chrony на плате установлен.
+        self.chrony = self.root / "etc/chrony"
+        self.clock_script = self.root / "usr/local/sbin/robbox-clock-save"
         self.log = tmp_path / "calls.log"
         self.bin = tmp_path / "bin"
         self.systemd.mkdir(parents=True)
@@ -106,6 +111,20 @@ class Board:
         if text is not None:
             self.containerd_timeout.parent.mkdir(parents=True, exist_ok=True)
             self.containerd_timeout.write_text(text, encoding="utf-8")
+
+    def install_chrony(self, clock_files: bool = False) -> None:
+        """chrony на плате стоит (есть ``/etc/chrony``); с ``clock_files`` — ещё и файлы часов из чекаута."""
+        self.chrony.mkdir(parents=True, exist_ok=True)
+        if clock_files:
+            self.clock_script.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(CLOCK_SRC / "robbox-clock-save.sh", self.clock_script)
+            for unit in CLOCK_UNITS:
+                shutil.copy(CLOCK_SRC / unit, self.systemd / unit)
+
+    def clock_matches(self) -> bool:
+        files = [(CLOCK_SRC / "robbox-clock-save.sh", self.clock_script)]
+        files += [(CLOCK_SRC / unit, self.systemd / unit) for unit in CLOCK_UNITS]
+        return all(target.exists() and source.read_bytes() == target.read_bytes() for source, target in files)
 
     def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         full_env = {
@@ -285,7 +304,7 @@ def test_failed_unit_install_is_an_error_and_the_agent_is_still_synced(tmp_path)
     assert "установка не удалась" in result.stderr
     assert board.unit.read_text(encoding="utf-8") == OLD_UNIT
     assert board.agent_files() == checkout_agent(), "сбой одного файла не оставляет второй отставшим"
-    assert "не удалось привести к чекауту: 1 из 4" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 5" in result.stderr
 
 
 def test_failed_daemon_reload_is_an_error(tmp_path):
@@ -449,7 +468,7 @@ def test_failed_needrestart_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "needrestart 50-robbox.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 4" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 5" in result.stderr
     assert not board.needrestart.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -549,9 +568,113 @@ def test_failed_containerd_timeout_install_is_an_error_and_the_rest_is_still_syn
 
     assert result.returncode == 1
     assert "containerd 10-robbox-start-timeout.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 4" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 5" in result.stderr
     assert not board.containerd_timeout.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
+
+
+def test_clock_save_is_installed_and_its_timer_started_on_a_board_that_has_chrony(tmp_path):
+    """10.12.2026 после обрыва питания платы стартовали с 29.09 и 12.10 (#5349)."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_chrony()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.clock_matches()
+    assert os.access(board.clock_script, os.X_OK), "скрипт запускает служба: он исполняемый"
+    assert "приведено к чекауту: 1" in result.stdout
+    assert "таймер включён" in result.stdout
+    assert board.calls("systemctl") == ["systemctl daemon-reload", "systemctl enable --now robbox-clock-save.timer"]
+
+
+def test_show_names_the_missing_clock_save_and_writes_nothing(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_chrony()
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "часы robbox-clock-save: на плате нет" in result.stdout
+    assert "Расхождений: 1" in result.stdout and "--apply" in result.stdout
+    assert not board.clock_script.exists()
+    assert not (board.systemd / "robbox-clock-save.timer").exists()
+    assert board.calls() == []
+
+
+def test_changed_clock_script_is_updated_and_the_timer_is_left_as_it_is(tmp_path):
+    """Таймер, который выключили руками, обновление скрипта не включает."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_chrony(clock_files=True)
+    board.clock_script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "часы robbox-clock-save: отличается от чекаута (скрипт)" in result.stdout
+    assert board.clock_matches()
+    assert "таймер не включался и не выключался" in result.stdout
+    assert board.calls("systemctl") == ["systemctl daemon-reload"]
+
+
+def test_changed_clock_timer_takes_the_new_schedule_only_if_it_runs(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_chrony(clock_files=True)
+    (board.systemd / "robbox-clock-save.timer").write_text("[Timer]\nOnUnitActiveSec=3600\n", encoding="utf-8")
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.clock_matches()
+    assert board.calls("systemctl") == ["systemctl daemon-reload", "systemctl try-restart robbox-clock-save.timer"]
+
+
+def test_clock_save_that_matches_is_left_alone(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_chrony(clock_files=True)
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo")
+
+    assert result.returncode == 0, result.stderr
+    assert "часы robbox-clock-save: совпадает с чекаутом" in result.stdout
+    assert "расхождений нет" in result.stdout
+    assert board.calls() == []
+
+
+def test_board_without_chrony_gets_no_clock_save(tmp_path):
+    """Каталога /etc/chrony нет — скрипту часов некого спросить; файлы не ставятся."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "chrony на плате не установлен" in result.stdout
+    assert not board.clock_script.exists()
+
+
+def test_failed_clock_timer_start_is_an_error(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_chrony()
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_SUDO_FAIL="--now")
+
+    assert result.returncode == 1
+    assert "таймер не включился" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 5" in result.stderr
 
 
 @pytest.mark.parametrize("args", [(), ("--role", "katana"), ("--role", "sound", "--restart")])

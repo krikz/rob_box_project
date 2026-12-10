@@ -479,6 +479,7 @@ jobs:
           python -m pytest \
             tests/unit/scripts/test_archive_e2e_artifacts.py \
             tests/unit/scripts/test_cleanup_registry_floating_tags.py \
+            tests/unit/scripts/test_clock_epoch_save.py \
             tests/unit/scripts/test_eval_stall_verdict.py \
             tests/unit/scripts/test_gh_config_dir.py \
             tests/unit/scripts/test_hailo_device_smoke.py \
