@@ -10,9 +10,9 @@
 #   2. hil.sh не трогает боевые пути: HIL_MAPS_DIR = ./maps Main Pi, /maps, /data,
 #      относительный путь — отказ ДО первого ssh; в командах `on` нет /data и
 #      боевого ./maps, карта rtabmap — HIL_MAPS_DIR;
-#   3. on: замок → stop ros2-control/lslidar → stop oak-d/ceiling-camera →
-#      пересоздание шести сервисов с compose.hil.yaml и --no-deps → сим; ID робота
-#      из .env Main Pi; Zenoh-endpoint'ы с #iface;
+#   3. on: замок → stop ros2-control/lslidar → stop oak-d/ceiling-camera и узлов зрения
+#      vision-hailo/vision-face (#5412) → пересоздание шести сервисов с compose.hil.yaml и
+#      --no-deps → сим; ID робота из .env Main Pi; Zenoh-endpoint'ы с #iface;
 #   3b. линк песочница ↔ робот (#5270): пустой HIL_SANDBOX_IFACE остаётся пустым (endpoint'ы без
 #      #iface); интерфейс без несущей, без адреса или отсутствующий — отказ ДО замка; сим-образ не
 #      видит /robot_state_publisher робота — отказ после замка и ДО остановки моторов: замок снят,
@@ -29,6 +29,12 @@
 #      у каждой своя строка; после отказа гейта робот возвращён в бой, на успехе off не звался;
 #   5e. текст длиннее буфера конвейера (#5387): список из 6002 тем даёт гейту ту же причину,
 #      wait_log находит первую строку журнала в 360 КБ, в hil.sh и hil/checks нет «printf | grep -q»;
+#   5f. контроллеры сима (#5295): гейт не объявляет «HIL включён», пока joint_state_broadcaster и
+#      diff_drive_controller не active; выключенный включается сам; не включился или проба молчит —
+#      отказ, робот возвращён в бой;
+#   6b. образы возврата (#5325): pin пишет ссылку, с которой контейнер создан (тег или digest), и пометку
+#      замка; off берёт закрепление своего on и не закрепляет заново по HIL-контейнерам; чужая пометка —
+#      закрепление по тому, что стоит;
 #   6. off: сим гаснет ДО возврата ros2-control; замок снимается последним;
 #   7. scripts/deploy/check_hil_lock.sh: свободно / замок / нет ответа;
 #   8. реестр карт и точек (#4392): on снимает снапшот боевого maps и пересоздаёт
@@ -141,6 +147,9 @@ case "$1" in
                             [ -f "$S/$name.wpdb" ] && echo "WAYPOINT_DB_PATH=$(cat "$S/$name.wpdb")"; echo PATH=/x ;;
             *"join .Args"*) [ -f "$S/$name.args" ] && cat "$S/$name.args" || true ;;
             *".Mounts"*) [ -f "$S/$name.mounts" ] && cat "$S/$name.mounts" || true ;;
+            # pin (#5325): ссылка, с которой контейнер создан. Файл $S/<имя>.cimage — образ, подменённый
+            # в сеансе (compose с image: по digest); нет файла — образ из ветки develop.
+            *".Config.Image"*) [ -f "$S/$name.cimage" ] && cat "$S/$name.cimage" || echo "ghcr.io/krikz/rob_box:$name-humble-dev-abc" ;;
             *".Image"*) [ -f "$S/$name.image" ] && cat "$S/$name.image" || echo sha256:fake ;;
         esac ;;
     image) exit 0 ;;
@@ -178,6 +187,22 @@ case "$1" in
                 echo "Type: geometry_msgs/msg/Twist"
                 echo "Publisher count: 1"
                 echo "Subscription count: ${FAKE_CMD_VEL_SUBS:-1}" ;;
+            *"control list_controllers"*)  # #5295: состояние контроллеров сима
+                # FAKE_CONTROLLERS — «имя состояние» через «;» (по умолчанию оба active); контроллер, которого
+                # в списке нет, не печатается. Включённые через switch_controller — в $S/controllers.activated.
+                # FAKE_CONTROLLERS_HANG — проба не отвечает.
+                [ -n "${FAKE_CONTROLLERS_HANG:-}" ] && sleep "$FAKE_CONTROLLERS_HANG"
+                printf '%s\n' "${FAKE_CONTROLLERS:-joint_state_broadcaster active;diff_drive_controller active}" | tr ';' '\n' \
+                    | while read -r cname cstate; do
+                        [ -n "$cname" ] || continue
+                        grep -qx "$cname" "$S/controllers.activated" 2>/dev/null && cstate=active
+                        # Вывод Humble: «имя[тип] состояние», с цветом.
+                        printf '\033[92m%s[%s/Type] %s\033[0m\n' "$cname" "$cname" "$cstate"
+                    done ;;
+            *"switch_controller"*)  # #5295: включить контроллеры из activate_controllers: [a, b]
+                # FAKE_CONTROLLERS_STUCK — сервис отвечает, состояние не меняется.
+                [ -n "${FAKE_CONTROLLERS_STUCK:-}" ] && exit 0
+                printf '%s\n' "$*" | sed -n 's/.*activate_controllers: \[\([^]]*\)\].*/\1/p' | tr ',' '\n' | tr -d ' ' >> "$S/controllers.activated" ;;
             *)  # счёт /controller_manager. FAKE_CM_HANG — проба не отвечает (зависший exec, #5138).
                 [ -n "${FAKE_CM_HANG:-}" ] && sleep "$FAKE_CM_HANG"
                 [ -n "${FAKE_ZENOH_LOG:-}" ] && echo "INFO zenoh::net::runtime: Using ZID: 1a2b3c"
@@ -185,8 +210,9 @@ case "$1" in
         esac ;;
     ps)
         case "$*" in
-            *working_dir=*) for s in ros2-control lslidar robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera voice-assistant; do
-                                echo "$s ghcr.io/krikz/rob_box:$s-humble-dev-abc"; done ;;
+            # «сервис идентификатор»: образ pin берёт отдельно, из Config.Image (#5325).
+            *working_dir=*) for s in ros2-control lslidar robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera vision-hailo vision-face voice-assistant; do
+                                echo "$s $s"; done ;;
         esac ;;
     compose)
         shift
@@ -280,7 +306,7 @@ run_hil() {  # run_hil "<cmd> [аргументы]" [VAR=val ...]
         HIL_MAIN_DIR="$WORK/main" HIL_VISION_DIR="$WORK/vision" HIL_SOUND_DIR="$WORK/sound" HIL_SANDBOX_REPO="$WORK/sbx" \
         HIL_MAPS_SNAPSHOT="$WORK/sndstate/prod_maps.before.txt" \
         HIL_LOCK="$WORK/tmp/hil.lock" HIL_REMOTE_DIR="$WORK/remote" HIL_MAPS_DIR="$WORK/hilmaps" \
-        HIL_SIM_PREFIX=t-hil HIL_WAIT_CM_S=5 HIL_PROBE_TIMEOUT_S=1 \
+        HIL_SIM_PREFIX=t-hil HIL_WAIT_CM_S=5 HIL_PROBE_TIMEOUT_S=1 HIL_CONTROLLERS_SETTLE_S=0 \
         "$@" bash "$HIL" "${cmd[@]}" > "$WORK/out.log" 2>&1
 }
 line_of() { grep -n -m1 -- "$1" "$2" | cut -d: -f1; }
@@ -303,6 +329,10 @@ L_STOPSSH=$(line_of "remote_pi.sh 'stop'" "$WORK/ssh.log")
 L_STOPM=$(line_of "docker stop --time 20 ros2-control" "$WORK/docker.log")
 check "on: ros2-control и lslidar остановлены" 'grep -q "stop --time 20 ros2-control" "$WORK/docker.log" && grep -q "stop --time 20 lslidar" "$WORK/docker.log"'
 check "on: oak-d и ceiling-camera остановлены" 'grep -q "stop --time 20 oak-d" "$WORK/docker.log" && grep -q "stop --time 20 ceiling-camera" "$WORK/docker.log"'
+check "on: узлы зрения vision-hailo и vision-face остановлены (#5412)" \
+    'grep -q "stop --time 20 vision-hailo" "$WORK/docker.log" && grep -q "stop --time 20 vision-face" "$WORK/docker.log"'
+check "on: контроллеры сима проверены до «HIL включён» (#5295)" \
+    '[ "$(line_of "контроллеры сима active: joint_state_broadcaster diff_drive_controller" "$WORK/out.log")" -lt "$(line_of "HIL включён" "$WORK/out.log")" ] && ! grep -q "switch_controller" "$WORK/docker.log"'
 L_SIMTIME=$(line_of "main.hil.yaml up -d --no-deps --pull never robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2" "$WORK/docker.log")
 L_SIMUP=$(line_of "compose.hil.yaml up -d --no-build zenoh-router gazebo" "$WORK/docker.log")
 check "on: шесть сервисов пересозданы с compose.hil.yaml и --no-deps" '[ -n "$L_SIMTIME" ]'
@@ -533,6 +563,39 @@ check "гейт: Creating — своя строка, не общее «compose u
     '[ "$rc" -eq 1 ] && grep -q "gazebo создан и не стартовал (compose завис на Creating" "$WORK/out.log" && ! grep -q "compose up не прошёл" "$WORK/out.log"'
 check "гейт: Creating — контейнер снят, робот возвращён (sim time снят, моторы подняты, замок снят)" \
     '[ ! -f "$WORK/state/t-hil-gazebo" ] && [ ! -f "$WORK/state/nav2.simt" ] && [ "$(cat "$WORK/state/ros2-control")" = running ] && [ ! -e "$WORK/tmp/hil.lock" ]'
+
+# ── 5f. контроллеры сима: «HIL включён» только с active (#5295) ───────────
+# Гейт §5.1 проходит и с выключенными контроллерами: /controller_manager один, подписку на cmd_vel_unstamped
+# diff_drive_controller создаёт на configure. Depot 09.12.2026: «HIL включён», а TF odom нет.
+# Один контроллер выключен — включается сам, и только он.
+reset_state
+run_hil on FAKE_CONTROLLERS='joint_state_broadcaster inactive;diff_drive_controller active'; rc=$?
+check "контроллеры: выключенный joint_state_broadcaster включён, on прошёл (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "контроллеры сима не active (проба 1 из 4): joint_state_broadcaster;" "$WORK/out.log" && grep -q "контроллеры сима active: joint_state_broadcaster diff_drive_controller" "$WORK/out.log" && grep -q "HIL включён" "$WORK/out.log"'
+check "контроллеры: включался только выключенный" \
+    'grep -q "switch_controller.*activate_controllers: \[joint_state_broadcaster\]" "$WORK/docker.log" && ! grep -q "activate_controllers: \[.*diff_drive_controller" "$WORK/docker.log"'
+# Оба выключены (spawner не дождался) — включаются одним вызовом.
+reset_state
+run_hil on FAKE_CONTROLLERS='joint_state_broadcaster inactive;diff_drive_controller inactive'; rc=$?
+check "контроллеры: оба выключены — включены одним вызовом, on прошёл (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "activate_controllers: \[joint_state_broadcaster, diff_drive_controller\]" "$WORK/docker.log" && [ "$(grep -c "switch_controller" "$WORK/docker.log")" -eq 1 ]'
+# Контроллера нет в списке вовсе (не загружен) — это тоже «не active».
+reset_state
+run_hil on FAKE_CONTROLLERS='joint_state_broadcaster active' FAKE_CONTROLLERS_STUCK=1; rc=$?
+check "контроллеры: diff_drive_controller не загружен — отказ с именем, rc=$rc" \
+    '[ "$rc" -eq 1 ] && grep -q "контроллеры сима не включились за 4 проб: diff_drive_controller — одометрии и TF odom в симе нет" "$WORK/out.log" && ! grep -q "HIL включён" "$WORK/out.log"'
+# Не включаются — отказ после HIL_CONTROLLERS_TRIES проб, робот возвращён в бой.
+reset_state
+run_hil on FAKE_CONTROLLERS='joint_state_broadcaster inactive;diff_drive_controller unconfigured' FAKE_CONTROLLERS_STUCK=1; rc=$?
+check "контроллеры: не включились — отказ, три попытки включения на четыре пробы (rc=$rc)" \
+    '[ "$rc" -eq 1 ] && grep -q "контроллеры сима не включились за 4 проб: joint_state_broadcaster diff_drive_controller" "$WORK/out.log" && [ "$(grep -c "switch_controller" "$WORK/docker.log")" -eq 3 ] && ! grep -q "HIL включён" "$WORK/out.log"'
+check "контроллеры: не включились — сим погашен, робот возвращён (sim time снят, моторы подняты, замок снят)" \
+    '[ ! -f "$WORK/state/t-hil-gazebo" ] && [ ! -f "$WORK/state/nav2.simt" ] && [ "$(cat "$WORK/state/ros2-control")" = running ] && [ ! -e "$WORK/tmp/hil.lock" ] && grep -q "HIL выключен, робот в боевом режиме" "$WORK/out.log"'
+# Проба контроллеров не ответила — своя строка, не «не включились».
+reset_state
+run_hil on FAKE_CONTROLLERS_HANG=30; rc=$?
+check "контроллеры: проба не ответила — своя строка, rc=$rc, робот возвращён" \
+    '[ "$rc" -eq 1 ] && grep -q "контейнер gazebo жив, проба контроллеров не ответила за 1 с" "$WORK/out.log" && ! grep -q "не включились" "$WORK/out.log" && [ "$(cat "$WORK/state/ros2-control")" = running ] && [ ! -e "$WORK/tmp/hil.lock" ]'
 
 # ── 6. off ────────────────────────────────────────────────────────────────
 reset_state
@@ -946,12 +1009,20 @@ PINWORK="$(mktemp -d)"
 mkdir -p "$PINWORK/bin" "$PINWORK/compose"
 cat > "$PINWORK/bin/docker" <<'EOF'
 #!/usr/bin/env bash
-# Фикстура docker ps: nav2 дважды (склейка/осиротевший recreate), образ разный.
+# Фикстура docker ps: nav2 дважды (склейка/осиротевший recreate), образ разный. ps отдаёт «сервис
+# идентификатор», образ — docker inspect {{.Config.Image}} (#5325). PIN_NAV2_IMAGE — образ первого nav2.
 case "$1" in
     ps)
-        echo "nav2 ghcr.io/krikz/rob_box:nav2-first"
-        echo "imu-filter ghcr.io/krikz/rob_box:imu-v1"
-        echo "nav2 ghcr.io/krikz/rob_box:nav2-dup"
+        echo "nav2 c1"
+        echo "imu-filter c2"
+        echo "nav2 c3"
+        ;;
+    inspect)
+        case "${@: -1}" in
+            c1) echo "${PIN_NAV2_IMAGE:-ghcr.io/krikz/rob_box:nav2-first}" ;;
+            c2) echo "ghcr.io/krikz/rob_box:imu-v1" ;;
+            c3) echo "ghcr.io/krikz/rob_box:nav2-dup" ;;
+        esac
         ;;
 esac
 exit 0
@@ -977,7 +1048,56 @@ PATH="$PIN_PATH" bash "$REPO_ROOT/scripts/hil/remote_pi.sh" pin "$PINWORK/compos
     >"$PINWORK/pin2.log" 2>&1
 check "повторный pin: nav2 по-прежнему один ключ" \
     '[ "$(grep -c "^  nav2:" "$PIN_OUT")" -eq 1 ] && [ "$(grep -c "image:" "$PIN_OUT")" -eq 2 ]'
+check "pin без пометки: первой строкой сразу services" '[ "$(head -1 "$PIN_OUT")" = "services:" ]'
+# #5325: контейнер создан по digest. Колонка .Image из docker ps печатала для него имя без тега и без
+# digest, compose читал его как :latest, и hil.sh off падал на «No such image» (HIL 09.12.2026).
+PIN_DIGEST='10.1.1.249:5000/krikz/rob_box@sha256:994fcc0000000000000000000000000000000000000000000000000000000000'
+PATH="$PIN_PATH" PIN_NAV2_IMAGE="$PIN_DIGEST" bash "$REPO_ROOT/scripts/hil/remote_pi.sh" pin "$PINWORK/compose" "$PIN_OUT" \
+    "HIL on since 2026-12-09T18:20:00Z by vector@pc sandbox=10.1.1.30 maps=/home/ros2/rob_box_hil/maps" >"$PINWORK/pin3.log" 2>&1
+check "pin: образ по digest записан целиком, с digest" \
+    'grep -A1 "^  nav2:" "$PIN_OUT" | grep -qF "image: \"$PIN_DIGEST\""'
+check "pin с пометкой: строка замка — первой строкой файла, дальше services" \
+    '[ "$(head -1 "$PIN_OUT")" = "# hil-lock: HIL on since 2026-12-09T18:20:00Z by vector@pc sandbox=10.1.1.30 maps=/home/ros2/rob_box_hil/maps" ] && [ "$(sed -n 2p "$PIN_OUT")" = "services:" ]'
+check "pin с пометкой: файл остаётся YAML с двумя сервисами" \
+    'python3 -c "import sys, yaml; d = yaml.safe_load(open(sys.argv[1], encoding=\"utf-8\")); assert sorted(d[\"services\"]) == [\"imu-filter\", \"nav2\"], d" "$PIN_OUT"'
 rm -rf "$PINWORK"
+
+# ── 6b. образы возврата: off берёт закрепление своего on (#5325) ─────────
+# Сеанс подменил образ nav2 (четвёртый файл compose с image: по digest): HIL-контейнер nav2 создан из
+# другого образа. off обязан вернуть образ, который стоял до on, а не тот, что стоит сейчас.
+reset_state
+run_hil on >/dev/null
+PIN_MAIN="$WORK/remote/main.images.yaml"
+check "on: закрепление Main помечено строкой замка" \
+    '[ "$(head -1 "$PIN_MAIN")" = "# hil-lock: $(cat "$WORK/tmp/hil.lock")" ]'
+check "on: закрепление Sound помечено той же строкой замка" \
+    '[ "$(head -1 "$WORK/remote/sound.images.yaml")" = "# hil-lock: $(cat "$WORK/tmp/hil.lock")" ]'
+printf '%s\n' '10.1.1.249:5000/krikz/rob_box@sha256:994fcc' > "$WORK/state/nav2.cimage"
+: > "$WORK/docker.log"; : > "$WORK/ssh.log"
+run_hil off; rc=$?
+check "off после подмены образа: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]' || cat "$WORK/out.log"
+check "off: Main и Sound не закрепляются заново — образы из закрепления on" \
+    '! grep -q "working_dir=$WORK/main" "$WORK/docker.log" && ! grep -q "working_dir=$WORK/sound" "$WORK/docker.log" && [ "$(grep -c "образы — из закрепления on" "$WORK/out.log")" -eq 2 ]'
+check "off: в закреплении nav2 — образ до on, подменённого нет" \
+    'grep -A1 "^  nav2:" "$PIN_MAIN" | grep -q "nav2-humble-dev-abc" && ! grep -q "994fcc" "$PIN_MAIN"'
+check "off: Vision закрепляется по своим контейнерам (их HIL не пересоздаёт)" \
+    'grep -q "working_dir=$WORK/vision" "$WORK/docker.log"'
+# Файл закрепления от другого сеанса (пометка — чужой замок): ему не верим, закрепляем по тому, что стоит.
+reset_state
+run_hil on >/dev/null
+sed -i '1s/.*/# hil-lock: HIL on since 2026-11-01T00:00:00Z by other@host sandbox=10.1.1.30 maps=\/old/' "$PIN_MAIN"
+: > "$WORK/docker.log"
+run_hil off; rc=$?
+check "off с чужой пометкой в закреплении: Main закрепляется заново (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "working_dir=$WORK/main" "$WORK/docker.log" && [ "$(grep -c "образы — из закрепления on" "$WORK/out.log")" -eq 1 ]'
+# Файла закрепления нет вовсе (перезагрузка платы стёрла /tmp) — как раньше.
+reset_state
+run_hil on >/dev/null
+rm -f "$PIN_MAIN" "$WORK/remote/sound.images.yaml"
+: > "$WORK/docker.log"
+run_hil off; rc=$?
+check "off без файлов закрепления: закрепление по тому, что стоит, выход 0 (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "working_dir=$WORK/main" "$WORK/docker.log" && grep -q "working_dir=$WORK/sound" "$WORK/docker.log"'
 
 # ── 12. штатный Depot сам выставляет HIL_EXPECT_WORLD; Polygon без env молчит (#4694) ──
 # run_depot.sh on без заранее выставленного env: копия Compose — обычный Polygon →
