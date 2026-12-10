@@ -9,7 +9,9 @@ host/
 ├── main/              # Скрипты для Main Pi
 │   ├── setup_can.sh              # Настройка CAN интерфейсов
 │   ├── can-setup.service         # Systemd service для автозапуска CAN
-│   └── install_host_scripts.sh   # Установщик скриптов на Pi
+│   ├── ensure_can_overlays.sh    # Оверлеи CAN-шилда в config.txt (#5369); зовёт установщик
+│   ├── install_host_scripts.sh   # Установщик скриптов на Pi
+│   └── robbox-main.service       # Автозапуск стека Main Pi (ставит scripts/setup/setup_node.sh)
 │
 ├── vision/            # Скрипты для Vision Pi
 │
@@ -50,16 +52,20 @@ host/
 sudo apt-get install -y can-utils iproute2
 ```
 
-**Device Tree Configuration** (`/boot/config.txt`):
+**Device Tree Configuration** (`/boot/firmware/config.txt`). Строки сняты с работающего Main Pi 10.12.2026
+(CAN-шилд на два MCP2515: `can0` — прерывание GPIO 23, `can1` — прерывание GPIO 25):
 ```ini
-# CAN0 interface
-dtoverlay=mcp2515-can0,oscillator=16000000,interrupt=25
-
-# CAN1 interface (если нужен второй)
-dtoverlay=mcp2515-can1,oscillator=16000000,interrupt=24
+dtparam=spi=on
+dtoverlay=mcp2515-can1,oscillator=16000000,interrupt=25
+dtoverlay=mcp2515-can0,oscillator=16000000,interrupt=23
+dtoverlay=spi-bcm2835-overlay
 ```
 
-После изменений:
+Руками эти строки не пишите. Их дописывает `install_host_scripts.sh` (скрипт `ensure_can_overlays.sh`):
+только недостающие, в секцию `[all]`, с копией прежнего файла `config.txt.bak-robbox-can`.
+До 10.12.2026 здесь стояли другие номера прерываний (25 и 24); на работающей плате их нет.
+
+Оверлеи действуют после перезагрузки платы:
 ```bash
 sudo reboot
 ```
@@ -74,9 +80,14 @@ sudo ./install_host_scripts.sh
 
 Скрипт выполнит:
 - ✅ Копирование `setup_can.sh` в `/opt/rob_box/`
+- ✅ Проверку оверлеев CAN в `/boot/firmware/config.txt`; недостающие строки он дописывает
 - ✅ Установку systemd service `can-setup.service`
 - ✅ Включение автозапуска при загрузке Pi
 - ✅ Запуск CAN интерфейсов (can0 и can1)
+
+Если скрипт дописал оверлеи (чистая карта), сервис он включает, но не запускает, и просит перезагрузить плату.
+После перезагрузки сервис поднимает `can0` и `can1` сам. Порядок переустановки Main Pi целиком —
+`docs/runbooks/main-pi-reinstall.md`.
 
 **Ручная установка:**
 ```bash
@@ -153,14 +164,16 @@ sudo /opt/rob_box/setup_can.sh can1
 ```
 
 **Решение:**
-1. Проверьте `/boot/config.txt`:
+1. Проверьте `/boot/firmware/config.txt`:
    ```bash
-   cat /boot/config.txt | grep mcp2515
+   grep mcp2515 /boot/firmware/config.txt
    ```
 2. Должны быть строки:
    ```
-   dtoverlay=mcp2515-can0,oscillator=16000000,interrupt=25
+   dtoverlay=mcp2515-can1,oscillator=16000000,interrupt=25
+   dtoverlay=mcp2515-can0,oscillator=16000000,interrupt=23
    ```
+   Нет строк — запустите `sudo bash host/main/ensure_can_overlays.sh`.
 3. Перезагрузите Pi:
    ```bash
    sudo reboot
