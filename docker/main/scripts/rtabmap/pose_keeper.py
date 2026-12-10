@@ -28,6 +28,14 @@
 остановили: любая запись в базу после записи позы — и сторож позу не трогает. Позу, сохранённую в базе позже
 своей записи, он не перебьёт никогда; худшее, что он может сделать, — не вернуть позу, которую мог бы.
 
+Второе дело того же узла — скачок позы (#5339). Когда поправка ``map → odom`` за одно обновление сдвигает
+робота в кадре карты заметно, сканы до скачка легли в глобальную карту стоимости Nav2 не там, и лучи очистки
+достают эти клетки только в трёх метрах от робота: стенд HIL 10.12.2026 — 113 клеток-призраков поперёк коридора,
+цель шла в объезд, 90.6 с вместо 38. На таком скачке узел зовёт ``clear_entirely_global_costmap``: карта стоимости
+собирается заново из карты помещения и свежих сканов. Причина скачка ему не важна — возврат позы через тему,
+привязка по метке (#4346), привязка после долгой езды по одной одометрии. Локальная карта стоимости живёт в кадре
+одометрии, поправка её не двигает.
+
 Чего сторож не делает: не открывает базу и не лечит перенос выключенного робота — это метки (#4346).
 
 Использование::
@@ -96,6 +104,24 @@ RESTORE_REPEAT_UPDATES = 4
 SUBSCRIBER_WAIT_UPDATES = 10
 #: Через сколько секунд без единого обновления сказать об этом в журнале (один раз).
 SILENCE_WARNING_S = 60.0
+
+#: Поправка ``map → odom`` в той же статистике: по её смене видно скачок позы (#5339).
+STAT_ODOM_X = "Loop/MapToOdom_x/m"
+STAT_ODOM_Y = "Loop/MapToOdom_y/m"
+STAT_ODOM_YAW = "Loop/MapToOdom_yaw/deg"
+#: Скачок — смена поправки сдвинула робота в кадре карты на столько за одно обновление. В обычной езде (стенд
+#: HIL 10.12.2026, 149 обновлений, привязка по соседству в 138) поправка меняется не больше чем на 0.0098 м и
+#: 0.156°; призраков в карте стоимости дали скачки на 2.9 м и 80–90°. Порог — у допуска доезда до цели (0.25 м):
+#: на дальности слоя препятствий 2.5 м поворот на 5° сдвигает отметку на 0.22 м.
+JUMP_MOVE_M = 0.25
+JUMP_TURN_DEG = 5.0
+#: Через сколько обновлений после скачка очистить карту стоимости второй раз: её цикл (1 Гц) с обновлениями
+#: rtabmap не связан, и последний скан «до скачка» она может нанести уже после первой очистки.
+JUMP_SECOND_CLEAR_UPDATES = 2
+#: Сколько обновлений подряд повторять вторую очистку, если Nav2 её не принял: узел сторожа только что запущен и
+#: сервис ещё не нашёл, либо Nav2 сам поднимается. Дальше — только строка в журнале.
+JUMP_CLEAR_RETRIES = 30
+DEFAULT_CLEAR_COSTMAP_SERVICE = "/global_costmap/clear_entirely_global_costmap"
 
 #: Обвязка: пауза перед новым запуском упавшего узла. Каждый новый узел оставляет в роутерах zenoh около
 #: 100 КиБ (замеры — docker/main/scripts/nav2/healthcheck_budget.py), поэтому у узла, который падает сразу,
@@ -391,15 +417,88 @@ class Recorder:
         return middle
 
 
-def pose_from_stats(keys: Sequence[str], values: Sequence[float]) -> Optional[Pose]:
-    """Поза ``map → base`` из статистики обновления. ``None`` — узел её в этом обновлении не дал."""
+def pose_from_stats(
+    keys: Sequence[str], values: Sequence[float], names: Tuple[str, str, str] = (STAT_X, STAT_Y, STAT_YAW)
+) -> Optional[Pose]:
+    """Поза из статистики обновления: по умолчанию ``map → base``. ``None`` — узел её в этом обновлении не дал."""
     found: Dict[str, float] = {}
     for key, value in zip(keys, values):
-        if key in (STAT_X, STAT_Y, STAT_YAW):
+        if key in names:
             found[key] = float(value)
     if len(found) != 3 or not all(math.isfinite(value) for value in found.values()):
         return None
-    return Pose(found[STAT_X], found[STAT_Y], found[STAT_YAW])
+    return Pose(found[names[0]], found[names[1]], found[names[2]])
+
+
+def compose(outer: Pose, inner: Pose) -> Pose:
+    """Преобразование ``outer ∘ inner`` на плоскости: ``inner`` задан в кадре ``outer``."""
+    angle = math.radians(outer.yaw_deg)
+    return Pose(
+        outer.x + math.cos(angle) * inner.x - math.sin(angle) * inner.y,
+        outer.y + math.sin(angle) * inner.x + math.cos(angle) * inner.y,
+        outer.yaw_deg + inner.yaw_deg,
+    )
+
+
+def inverse(pose: Pose) -> Pose:
+    angle = math.radians(pose.yaw_deg)
+    return Pose(
+        -math.cos(angle) * pose.x - math.sin(angle) * pose.y,
+        math.sin(angle) * pose.x - math.cos(angle) * pose.y,
+        -pose.yaw_deg,
+    )
+
+
+def jump_of(previous_correction: Pose, correction: Pose, base: Pose) -> Tuple[float, float]:
+    """Насколько смена поправки ``map → odom`` сдвинула робота в кадре карты: метры и градусы.
+
+    Сравнивается, где робот стоит по новой поправке (``base``) и где стоял бы при той же одометрии по прежней.
+    Сама поправка для этого не годится: её поворот идёт вокруг начала кадра одометрии, а не вокруг робота.
+    """
+    in_odometry = compose(inverse(correction), base)
+    return base.distance_to(compose(previous_correction, in_odometry))
+
+
+class JumpGuard:
+    """Скачок позы локализации → очистить глобальную карту стоимости Nav2 (#5339). Без ROS: проверяет pytest."""
+
+    def __init__(self, clear: Callable[[], bool]) -> None:
+        #: Отправить запрос очистки; ``False`` — сервис Nav2 сейчас не слушает.
+        self.clear = clear
+        self.previous: Optional[Pose] = None
+        #: Через сколько обновлений вторая очистка; 0 — не ждём.
+        self.clear_again_in = 0
+        self.retries_left = 0
+        self.deaf_reported = False
+
+    def on_update(self, base: Pose, correction: Optional[Pose]) -> None:
+        """Одно обновление rtabmap: поза ``map → base`` и поправка ``map → odom`` (если узел её дал)."""
+        if self.clear_again_in > 0:
+            self.clear_again_in -= 1
+            if self.clear_again_in == 0 and not self._clear() and self.retries_left > 0:
+                self.retries_left -= 1
+                self.clear_again_in = 1
+        if correction is None:
+            return
+        previous, self.previous = self.previous, correction
+        if previous is None:
+            return
+        moved, turned = jump_of(previous, correction, base)
+        if moved < JUMP_MOVE_M and turned < JUMP_TURN_DEG:
+            return
+        say(f"скачок позы на {moved:.2f} м и {turned:.1f}°: очищаю глобальную карту стоимости Nav2")
+        self._clear()
+        self.clear_again_in = JUMP_SECOND_CLEAR_UPDATES
+        self.retries_left = JUMP_CLEAR_RETRIES
+
+    def _clear(self) -> bool:
+        cleared = self.clear()
+        if cleared and self.deaf_reported:
+            say("Nav2 принял очистку карты стоимости")
+        elif not cleared and not self.deaf_reported:
+            say("Nav2 очистку карты стоимости не слушает — после скачка в ней могут остаться препятствия не там")
+        self.deaf_reported = not cleared
+        return cleared
 
 
 def utc_now() -> str:
@@ -579,11 +678,33 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
     )
     heard = {"updates": 0, "waiting": 0}
 
+    # Очистка карты стоимости Nav2 после скачка позы (#5339). Типа сервиса в образе нет или имя пустое —
+    # сторож позы работает как раньше, очистки нет.
+    clear_client = None
+    if arguments.clear_costmap_service:
+        try:
+            from nav2_msgs.srv import ClearEntireCostmap
+
+            clear_client = node.create_client(ClearEntireCostmap, arguments.clear_costmap_service)
+        except ImportError:
+            say("в образе нет nav2_msgs — карту стоимости после скачка позы не очищаю")
+
+    def clear_costmap() -> bool:
+        if clear_client is None or not clear_client.service_is_ready():
+            return False
+        clear_client.call_async(ClearEntireCostmap.Request())
+        return True
+
+    guard = JumpGuard(clear_costmap)
+
     def on_info(message: Info) -> None:
         pose = pose_from_stats(message.stats_keys, message.stats_values)
         if pose is None:
             return
         heard["updates"] += 1
+        guard.on_update(
+            pose, pose_from_stats(message.stats_keys, message.stats_values, (STAT_ODOM_X, STAT_ODOM_Y, STAT_ODOM_YAW))
+        )
         # Позу узлу отдаём, только когда он подписан: сообщение раньше подписки пропало бы молча. Подписки
         # нет и через SUBSCRIBER_WAIT_UPDATES обновлений — решаем без неё: запись позы от неё не зависит.
         if not keeper.decided and publisher.get_subscription_count() == 0:
@@ -702,6 +823,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         command.add_argument("--info-topic", default="/rtabmap/info")
         command.add_argument("--initialpose-topic", default="/rtabmap/initialpose")
         command.add_argument("--map-frame", default="map")
+        command.add_argument(
+            "--clear-costmap-service",
+            default=DEFAULT_CLEAR_COSTMAP_SERVICE,
+            help="сервис очистки глобальной карты стоимости Nav2 после скачка позы; пусто — не очищать",
+        )
     commands.add_parser("selftest", help="код 0, если скрипт запускается")
     arguments = parser.parse_args(raw)
 

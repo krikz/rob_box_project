@@ -13,9 +13,11 @@
 * сценарии целиком (``Keeper``) на настоящих файлах: обрыв, штатная остановка, двойной обрыв, перезапуск
   самого сторожа, узел не принял позу, робот поехал раньше подтверждения;
 * обвязка ``supervise``: перезапуск с растущей паузой, остановка по SIGTERM;
+* скачок позы (``JumpGuard``, #5339): когда узел зовёт очистку глобальной карты стоимости Nav2, а когда нет;
 * ``start_rtabmap.sh``: сторож запускается рядом с узлом и не входит в обязательные процессы.
 
-Чего здесь нет: узел ROS (``run``) и приём позы самим rtabmap — это проверяется на стенде HIL, вывод — в PR.
+Чего здесь нет: узел ROS (``run``), приём позы самим rtabmap и то, что Nav2 по запросу действительно убирает
+препятствия-призраки, — это проверяется на стенде HIL, вывод — в PR.
 """
 
 from __future__ import annotations
@@ -98,6 +100,343 @@ def test_pose_is_read_from_the_three_statistics_keys() -> None:
 )
 def test_update_without_a_complete_finite_pose_is_skipped(keys, values) -> None:
     assert pose_keeper.pose_from_stats(keys, values) is None
+
+
+# ── Скачок позы: очистка глобальной карты стоимости Nav2 (#5339) ──────────────
+
+#: Стенд HIL 10.12.2026, запасной путь сторожа: узел поднялся с позой прошлой штатной остановки (R2), а стоял
+#: в R3; одометрия после перезапуска контейнера — с нуля, то есть поправка map → odom равна позе робота.
+STAND_WRONG = Pose(-2.0, 0.0, 180.0)
+STAND_RIGHT = Pose(-3.7, 2.34, 90.0)
+#: Тот же стенд, обычная езда по маршруту (149 обновлений): сама поправка меняется за обновление не больше чем
+#: на столько. Робота это двигает сильнее на длину дуги: поправка поворачивает вокруг начала одометрии.
+MEASURED_CORRECTION_STEP_M = 0.0098
+MEASURED_CORRECTION_STEP_DEG = 0.156
+#: Дальше от начала одометрии робот на маршруте Depot не уезжал.
+ROUTE_REACH_M = 13.5
+CORRECTION_NAMES = (pose_keeper.STAT_ODOM_X, pose_keeper.STAT_ODOM_Y, pose_keeper.STAT_ODOM_YAW)
+
+
+def same_pose(pose: Pose, other: Pose) -> bool:
+    moved, turned = pose.distance_to(other)
+    return moved < 1e-9 and turned < 1e-9
+
+
+def correction_for(base: Pose, base_in_odometry: Pose) -> Pose:
+    """Поправка ``map → odom``, при которой робот с такой одометрией стоит в ``base``."""
+    return pose_keeper.compose(base, pose_keeper.inverse(base_in_odometry))
+
+
+class Costmap:
+    """Сервис очистки Nav2: считает запросы. ``listening = False`` — сервис не найден."""
+
+    def __init__(self) -> None:
+        self.listening = True
+        self.asked = 0
+        self.cleared = 0
+
+    def clear(self) -> bool:
+        self.asked += 1
+        if self.listening:
+            self.cleared += 1
+        return self.listening
+
+
+def guard_log(capsys: pytest.CaptureFixture) -> list:
+    return [line for line in capsys.readouterr().err.splitlines() if line.startswith("[pose_keeper]")]
+
+
+def test_correction_is_read_from_its_own_statistics_keys() -> None:
+    keys = [pose_keeper.STAT_X, pose_keeper.STAT_ODOM_YAW, pose_keeper.STAT_Y, pose_keeper.STAT_ODOM_X]
+    keys += [pose_keeper.STAT_YAW, pose_keeper.STAT_ODOM_Y]
+    values = [1.0, 30.0, 2.0, -0.4, 3.0, 0.7]
+    assert pose_keeper.pose_from_stats(keys, values, CORRECTION_NAMES) == Pose(-0.4, 0.7, 30.0)
+    assert pose_keeper.pose_from_stats(keys, values) == Pose(1.0, 2.0, 3.0)
+    # Обновление без поправки — не ноль, а «нет данных».
+    assert pose_keeper.pose_from_stats(keys[:1], values[:1], CORRECTION_NAMES) is None
+
+
+def test_transforms_compose_and_invert_on_the_plane() -> None:
+    # Одометрия «метр вперёд» при поправке «повёрнут на 90° в точке (1, 2)» — робот в (1, 3), смотрит на 90°.
+    assert same_pose(pose_keeper.compose(Pose(1.0, 2.0, 90.0), Pose(1.0, 0.0, 0.0)), Pose(1.0, 3.0, 90.0))
+    correction = Pose(1.5, -0.7, 40.0)
+    in_odometry = Pose(3.0, 2.0, -110.0)
+    base = pose_keeper.compose(correction, in_odometry)
+    assert same_pose(pose_keeper.compose(pose_keeper.inverse(correction), base), in_odometry)
+    assert same_pose(correction_for(base, in_odometry), correction)
+
+
+def test_unchanged_correction_is_no_jump_wherever_the_robot_drives() -> None:
+    correction = Pose(0.4, -0.3, 12.0)
+    for in_odometry in (Pose(0.0, 0.0, 0.0), Pose(9.0, -4.0, 170.0), Pose(-30.0, 55.0, -91.0)):
+        base = pose_keeper.compose(correction, in_odometry)
+        assert pose_keeper.jump_of(correction, correction, base) == pytest.approx((0.0, 0.0), abs=1e-9)
+
+
+def test_jump_is_how_far_the_robot_moved_on_the_map_not_how_far_the_correction_did() -> None:
+    # Поправка сдвинулась на метр без поворота — робот на карте сдвинулся на тот же метр.
+    in_odometry = Pose(6.0, 1.0, 20.0)
+    before = Pose(0.2, 0.1, 3.0)
+    after = Pose(1.2, 0.1, 3.0)
+    assert pose_keeper.jump_of(before, after, pose_keeper.compose(after, in_odometry)) == pytest.approx((1.0, 0.0))
+
+    # Поправка только повернулась на 2° — её сдвиг нулевой, поворот ниже порога. Но робот в 10 м от начала
+    # одометрии уехал на карте на длину дуги, 0.35 м: сканы до и после лягут в разные клетки.
+    far = Pose(10.0, 0.0, 0.0)
+    before = Pose(0.0, 0.0, 0.0)
+    after = Pose(0.0, 0.0, 2.0)
+    moved, turned = pose_keeper.jump_of(before, after, pose_keeper.compose(after, far))
+    assert moved == pytest.approx(2.0 * 10.0 * math.sin(math.radians(1.0)))
+    assert turned == pytest.approx(2.0)
+    assert moved > pose_keeper.JUMP_MOVE_M and turned < pose_keeper.JUMP_TURN_DEG
+
+    # И наоборот: робот повернулся на месте на 3° вдали от начала одометрии. Поправка сдвинулась на полметра,
+    # а отметки сканов вокруг робота — на сантиметры: это не скачок.
+    base_before = Pose(8.0, 6.0, 45.0)
+    base_after = Pose(8.0, 6.0, 48.0)
+    in_odometry = Pose(10.0, 0.0, 0.0)
+    before = correction_for(base_before, in_odometry)
+    after = correction_for(base_after, in_odometry)
+    assert before.distance_to(after)[0] > 0.5
+    moved, turned = pose_keeper.jump_of(before, after, base_after)
+    assert moved == pytest.approx(0.0, abs=1e-9) and turned == pytest.approx(3.0)
+    assert moved < pose_keeper.JUMP_MOVE_M and turned < pose_keeper.JUMP_TURN_DEG
+
+
+def test_stand_jump_is_measured_as_the_distance_between_the_two_poses() -> None:
+    moved, turned = pose_keeper.jump_of(STAND_WRONG, STAND_RIGHT, STAND_RIGHT)
+    assert moved == pytest.approx(math.hypot(1.7, 2.34))  # 2.89 м
+    assert turned == pytest.approx(90.0)
+
+
+def test_jump_thresholds_sit_far_above_ordinary_localization_and_below_what_blocks_a_goal() -> None:
+    # Худшее, что обычная езда делает с позой робота за обновление: сдвиг поправки плюс дуга её поворота.
+    ordinary_move = MEASURED_CORRECTION_STEP_M + ROUTE_REACH_M * math.radians(MEASURED_CORRECTION_STEP_DEG)
+    assert ordinary_move < 0.05
+    assert pose_keeper.JUMP_MOVE_M >= 5 * ordinary_move
+    assert pose_keeper.JUMP_TURN_DEG >= 30 * MEASURED_CORRECTION_STEP_DEG
+    # Не выше допуска доезда до цели (general_goal_checker.xy_goal_tolerance): призрак, сдвинутый меньше,
+    # цель не перекроет. Поворот на пороге сдвигает отметку на дальности слоя препятствий не больше.
+    assert pose_keeper.JUMP_MOVE_M <= 0.25
+    assert 2.5 * math.radians(pose_keeper.JUMP_TURN_DEG) <= 0.25
+    # Стендовый скачок — далеко за порогом.
+    assert math.hypot(1.7, 2.34) > 10 * pose_keeper.JUMP_MOVE_M
+    assert pose_keeper.JUMP_SECOND_CLEAR_UPDATES >= 1 and pose_keeper.JUMP_CLEAR_RETRIES >= 1
+
+
+def test_guard_clears_the_costmap_of_the_configured_global_costmap() -> None:
+    yaml = pytest.importorskip("yaml")
+    params = yaml.safe_load((ROOT / "docker/main/config/nav2/nav2_params.yaml").read_text(encoding="utf-8"))
+    # Имя сервиса — «/<пространство узла>/clear_entirely_<имя узла>» (nav2_costmap_2d, ClearCostmapService).
+    assert pose_keeper.DEFAULT_CLEAR_COSTMAP_SERVICE == "/global_costmap/clear_entirely_global_costmap"
+    costmap = params["global_costmap"]["global_costmap"]["ros__parameters"]
+    # Чистим ту карту, что живёт в кадре карты и копит сканы; после очистки слой карты помещения её вернёт.
+    assert costmap["global_frame"] == "map"
+    assert costmap["plugins"][:2] == ["static_layer", "obstacle_layer"]
+    # Локальная карта стоимости — в кадре одометрии: поправка map → odom её не двигает, чистить нечего.
+    assert params["local_costmap"]["local_costmap"]["ros__parameters"]["global_frame"] == "odom"
+
+
+def test_first_update_has_nothing_to_compare_with(capsys: pytest.CaptureFixture) -> None:
+    costmap = Costmap()
+    guard = pose_keeper.JumpGuard(costmap.clear)
+    # Узел сторожа запущен, когда робот давно не в начале карты: первая поправка — не скачок.
+    guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    assert costmap.asked == 0
+    assert guard_log(capsys) == []
+
+
+def test_ordinary_drive_never_clears_the_costmap(capsys: pytest.CaptureFixture) -> None:
+    costmap = Costmap()
+    guard = pose_keeper.JumpGuard(costmap.clear)
+    randomness = random.Random(5339)
+    correction = Pose(0.3, -0.2, 4.0)
+    for update in range(600):
+        # Робот едет от начала одометрии до края маршрута и обратно; поправка дрожит вчетверо сильнее замера.
+        reach = ROUTE_REACH_M * abs(math.sin(update / 60.0))
+        in_odometry = Pose(reach, 0.5 * math.sin(update / 7.0), 90.0 * math.sin(update / 25.0))
+        correction = Pose(
+            correction.x + randomness.uniform(-4, 4) * MEASURED_CORRECTION_STEP_M / math.sqrt(2.0),
+            correction.y + randomness.uniform(-4, 4) * MEASURED_CORRECTION_STEP_M / math.sqrt(2.0),
+            correction.yaw_deg + randomness.uniform(-4, 4) * MEASURED_CORRECTION_STEP_DEG,
+        )
+        guard.on_update(pose_keeper.compose(correction, in_odometry), correction)
+    assert costmap.asked == 0
+    assert guard_log(capsys) == []
+
+
+def test_jump_clears_at_once_and_once_more_two_updates_later(capsys: pytest.CaptureFixture) -> None:
+    costmap = Costmap()
+    guard = pose_keeper.JumpGuard(costmap.clear)
+    for _ in range(3):
+        guard.on_update(STAND_WRONG, STAND_WRONG)
+    assert costmap.asked == 0
+
+    guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    assert costmap.cleared == 1  # сразу: планировщик не должен считать путь по призракам
+    guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    assert costmap.cleared == 1
+    guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    assert costmap.cleared == 2  # и ещё раз: скан «до скачка» карта могла нанести после первой очистки
+    for _ in range(50):
+        guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    assert (costmap.asked, costmap.cleared) == (2, 2)
+    assert guard_log(capsys) == ["[pose_keeper] скачок позы на 2.89 м и 90.0°: очищаю глобальную карту стоимости Nav2"]
+
+
+@pytest.mark.parametrize(
+    "after,why",
+    [
+        (Pose(-2.0 + pose_keeper.JUMP_MOVE_M, 0.0, 180.0), "сдвиг ровно на пороге"),
+        (Pose(-2.0, 0.0, 180.0 + pose_keeper.JUMP_TURN_DEG), "поворот ровно на пороге"),
+        (Pose(-2.0, 0.6, 180.0), "сдвиг без поворота"),
+        (Pose(-2.0, 0.0, -150.0), "поворот без сдвига"),
+    ],
+)
+def test_either_a_shift_or_a_turn_from_the_threshold_up_is_a_jump(after: Pose, why: str) -> None:
+    costmap = Costmap()
+    guard = pose_keeper.JumpGuard(costmap.clear)
+    guard.on_update(STAND_WRONG, STAND_WRONG)
+    guard.on_update(after, after)
+    assert costmap.cleared == 1, why
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        Pose(-2.0 + pose_keeper.JUMP_MOVE_M - 0.01, 0.0, 180.0),
+        Pose(-2.0, 0.0, 180.0 + pose_keeper.JUMP_TURN_DEG - 0.1),
+        Pose(-2.0 - 0.17, 0.17, 180.0 - 4.0),  # 0.24 м и 4°: оба чуть ниже порога
+    ],
+)
+def test_change_below_both_thresholds_is_left_alone(after: Pose) -> None:
+    costmap = Costmap()
+    guard = pose_keeper.JumpGuard(costmap.clear)
+    guard.on_update(STAND_WRONG, STAND_WRONG)
+    guard.on_update(after, after)
+    assert costmap.asked == 0
+
+
+def test_small_turn_of_the_correction_far_from_the_odometry_origin_is_a_jump() -> None:
+    costmap = Costmap()
+    guard = pose_keeper.JumpGuard(costmap.clear)
+    far = Pose(10.0, 0.0, 0.0)
+    guard.on_update(far, Pose(0.0, 0.0, 0.0))
+    turned = Pose(0.0, 0.0, 2.0)
+    guard.on_update(pose_keeper.compose(turned, far), turned)
+    assert costmap.cleared == 1
+
+
+def test_update_without_a_correction_neither_jumps_nor_stops_the_second_clearing() -> None:
+    costmap = Costmap()
+    guard = pose_keeper.JumpGuard(costmap.clear)
+    guard.on_update(STAND_WRONG, STAND_WRONG)
+    # Обновления без поправки: сравнивать не с чем, прежняя поправка остаётся в силе.
+    for _ in range(3):
+        guard.on_update(STAND_WRONG, None)
+    guard.on_update(STAND_WRONG, STAND_WRONG)
+    assert costmap.asked == 0
+    guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    assert costmap.cleared == 1
+    # Вторая очистка считает обновления, а не поправки.
+    guard.on_update(STAND_RIGHT, None)
+    guard.on_update(STAND_RIGHT, None)
+    assert costmap.cleared == 2
+
+
+def test_jump_right_after_a_jump_starts_the_count_again() -> None:
+    costmap = Costmap()
+    guard = pose_keeper.JumpGuard(costmap.clear)
+    guard.on_update(STAND_WRONG, STAND_WRONG)
+    guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    assert costmap.cleared == 1
+    guard.on_update(STAND_WRONG, STAND_WRONG)  # узел позу не удержал и прыгнул обратно
+    assert costmap.cleared == 2
+    guard.on_update(STAND_WRONG, STAND_WRONG)
+    assert costmap.cleared == 2
+    guard.on_update(STAND_WRONG, STAND_WRONG)
+    assert costmap.cleared == 3
+    for _ in range(10):
+        guard.on_update(STAND_WRONG, STAND_WRONG)
+    assert costmap.cleared == 3
+
+
+def test_nav2_that_does_not_listen_yet_is_asked_until_it_takes_the_second_clearing(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    costmap = Costmap()
+    costmap.listening = False  # узел сторожа только что запущен и сервис Nav2 ещё не нашёл
+    guard = pose_keeper.JumpGuard(costmap.clear)
+    guard.on_update(STAND_WRONG, STAND_WRONG)
+    guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    assert (costmap.asked, costmap.cleared) == (1, 0)
+    for _ in range(6):
+        guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    # Первая очистка пропала, вторую узел повторяет на каждом обновлении.
+    assert (costmap.asked, costmap.cleared) == (6, 0)
+    costmap.listening = True
+    guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    assert (costmap.asked, costmap.cleared) == (7, 1)
+    for _ in range(20):
+        guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    assert (costmap.asked, costmap.cleared) == (7, 1)
+    assert guard_log(capsys) == [
+        "[pose_keeper] скачок позы на 2.89 м и 90.0°: очищаю глобальную карту стоимости Nav2",
+        "[pose_keeper] Nav2 очистку карты стоимости не слушает — после скачка в ней могут остаться препятствия не там",
+        "[pose_keeper] Nav2 принял очистку карты стоимости",
+    ]
+
+
+def test_nav2_that_never_listens_is_asked_a_bounded_number_of_times_and_reported_once(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    costmap = Costmap()
+    costmap.listening = False
+    guard = pose_keeper.JumpGuard(costmap.clear)
+    guard.on_update(STAND_WRONG, STAND_WRONG)
+    guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    for _ in range(10 * pose_keeper.JUMP_CLEAR_RETRIES):
+        guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    # Запрос на скачке, вторая очистка и её повторы — и всё: узел не стучится в Nav2 вечно.
+    assert costmap.asked == 2 + pose_keeper.JUMP_CLEAR_RETRIES
+    lines = guard_log(capsys)
+    assert len(lines) == 2 and "не слушает" in lines[1]
+
+    # Следующий скачок — новая попытка, и строка о глухом Nav2 не повторяется, пока он не ответил.
+    guard.on_update(STAND_WRONG, STAND_WRONG)
+    assert costmap.asked == 3 + pose_keeper.JUMP_CLEAR_RETRIES
+    assert [line for line in guard_log(capsys) if "не слушает" in line] == []
+
+
+def test_first_clearing_refused_and_second_taken_is_enough(capsys: pytest.CaptureFixture) -> None:
+    costmap = Costmap()
+    costmap.listening = False
+    guard = pose_keeper.JumpGuard(costmap.clear)
+    guard.on_update(STAND_WRONG, STAND_WRONG)
+    guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    costmap.listening = True
+    guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    for _ in range(10):
+        guard.on_update(STAND_RIGHT, STAND_RIGHT)
+    assert (costmap.asked, costmap.cleared) == (2, 1)
+    assert [line.split("] ", 1)[1][:20] for line in guard_log(capsys)] == [
+        "скачок позы на 2.89 ",
+        "Nav2 очистку карты с",
+        "Nav2 принял очистку ",
+    ]
+
+
+def test_run_command_takes_the_costmap_service_and_an_empty_name_switches_clearing_off(monkeypatch) -> None:
+    seen = []
+    monkeypatch.setattr(pose_keeper, "run_node", lambda arguments, ros_arguments: seen.append(arguments) or 0)
+    assert pose_keeper.main(["run", "--boot", "b1"]) == 0
+    assert seen[-1].clear_costmap_service == pose_keeper.DEFAULT_CLEAR_COSTMAP_SERVICE
+    assert pose_keeper.main(["run", "--boot", "b1", "--clear-costmap-service", ""]) == 0
+    assert seen[-1].clear_costmap_service == ""
+    # Ключ есть только у узла и его обвязки: решению до запуска узла (start-pose) Nav2 не нужен.
+    with pytest.raises(SystemExit):
+        pose_keeper.main(["start-pose", "--clear-costmap-service", "x"])
 
 
 # ── Решение на старте ────────────────────────────────────────────────────────
@@ -206,7 +545,14 @@ def test_start_pose_command_prints_the_pose_only_for_a_trusted_record(
     database = tmp_path / "rtabmap.db"
     database.write_bytes(b"map")
     state = tmp_path / ".last_pose.json"
-    arguments = ["--state", str(state), "--active-db-state", str(tmp_path / ".active_db"), "--default-db", str(database)]
+    arguments = [
+        "--state",
+        str(state),
+        "--active-db-state",
+        str(tmp_path / ".active_db"),
+        "--default-db",
+        str(database),
+    ]
 
     assert pose_keeper.main(["start-pose", *arguments]) == 0
     captured = capsys.readouterr()
