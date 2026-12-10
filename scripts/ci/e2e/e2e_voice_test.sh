@@ -26,7 +26,10 @@
 #   FAIL c понятным сообщением. Отключить: --acceptance-skip (НЕ
 #   рекомендуется — smoke-false-PASS, ADR-0022 §4.1 R1).
 #
-# Env (обязательные): YANDEX_API_KEY, ROBOT_HOST=10.1.1.22 (Sound Pi), SSHPASS
+# Env (обязательные): YANDEX_API_KEY, SSHPASS
+# Env (адрес Sound Pi): ROBOT_HOST и ROBOT_SSH_PORT. Не заданы — 192.168.2.121 и 2222: так katana видит
+#                     Sound Pi через проброс порта на роутере робота (#4375, #5411). Внутри сети робота
+#                     задайте ROBOT_HOST=10.1.1.22; порт без ROBOT_SSH_PORT тогда 22.
 # Env (опциональные): E2E_MAX_ATTEMPTS=3, E2E_REACTION_WINDOW=40,
 #                     E2E_RETRY_PAUSE=10, E2E_RECORD_EXTRA=20,
 #                     E2E_ACCEPT_WINDOW=15 (v2: нет ПРИНЯТО за столько секунд -- переиграть фразу, #3954),
@@ -50,7 +53,15 @@ E2E_REACTION_WINDOW="${E2E_REACTION_WINDOW:-40}"   # сек ждём полны�
 E2E_RETRY_PAUSE="${E2E_RETRY_PAUSE:-10}"
 E2E_RECORD_EXTRA="${E2E_RECORD_EXTRA:-15}"          # хвост записи после реакции
 E2E_RECORDING="${E2E_RECORDING:-1}"                 # 1 = писать микрофон (issue #1353)
-ROBOT_HOST="${ROBOT_HOST:-10.1.1.22}"   # Sound Pi (wlan0): voice-assistant и telegram-bot, ADR-0159 (PR-7)
+# Sound Pi: voice-assistant и telegram-bot, ADR-0159 (PR-7). С 10.12.2026 katana стоит вне сети робота (#4375)
+# и видит Sound Pi через проброс порта на роутере робота. Адрес задан, а порт нет — порт 22: так же считает
+# деплой (scripts/ci/board_ssh_targets.sh) и шаг «E2E hosts» в L-E2E Voice Test.yml.
+if [ -n "${ROBOT_HOST:-}" ]; then
+    ROBOT_SSH_PORT="${ROBOT_SSH_PORT:-22}"
+else
+    ROBOT_HOST="192.168.2.121"
+    ROBOT_SSH_PORT="${ROBOT_SSH_PORT:-2222}"
+fi
 ROBOT_USER="${ROBOT_USER:-ros2}"
 # GITHUB_RUN_ID — передаётся из workflow L-E2E Voice Test.yml (${{ github.run_id }}),
 # используется как RUN_ID (→ OUT_DIR и симлинк /tmp/dialog_e2e_<run_id>.wav).
@@ -65,7 +76,7 @@ GITHUB_RUN_ID="${GITHUB_RUN_ID:-}"
 # литерал перед командой, не через переменную.
 # ConnectTimeout=10: недостижимый робот не держит харнесс ~127 с до TCP-таймаута
 # на каждом ssh (#3921). BatchMode НЕ добавлять -- sshpass передаёт пароль.
-ROBOT_SSH="sshpass -p ${SSHPASS:-open} ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=10 ${ROBOT_USER}@${ROBOT_HOST}"
+ROBOT_SSH="sshpass -p ${SSHPASS:-open} ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=10 -p ${ROBOT_SSH_PORT} ${ROBOT_USER}@${ROBOT_HOST}"
 # Override для локального тестирования (юнит-тесты): если задан ROBOT_SSH_OVERRIDE,
 # используем его вместо ssh-команды. Позволяет bash-юнит-тестам подсунуть
 # stub без реального sshpass+robot.
@@ -87,14 +98,14 @@ YANDEX_SPEED="${YANDEX_SPEED:-1.0}"
 #   silero  — ЛОКАЛЬНЫЙ torch-синтез, ключ не нужен вообще.
 #
 # ГДЕ ИСПОЛНЯЕТСЯ ЭТОТ ФАЙЛ (22.09.2026): не в раннер-контейнере, а на ХОСТЕ
-# katana — ros2@10.1.1.249. Job `runs-on: e2e` только scp'ит харнесс туда и
+# katana — ros2@192.168.2.122 (до 10.12.2026 — 10.1.1.249). Job `runs-on: e2e` только scp'ит харнесс туда и
 # дёргает его по ssh (L-E2E Voice Test.yml, шаг «Push atomic harness»). Поэтому
 # зависимости silero живут на ХОСТЕ, а не внутри build-github-runner-*: во всех
 # девяти раннер-контейнерах (образ myoung34/github-runner) стоит python 3.8 БЕЗ
 # torch и numpy — и это нормально, synth_silero там не выполняется никогда.
 # `docker exec build-github-runner-e2e python3 -c "import torch"` проверяет НЕ ТУ
 # машину; правильная проверка —
-#   ssh ros2@10.1.1.249 'python3 -c "import torch, numpy; print(torch.__version__)"'
+#   ssh ros2@192.168.2.122 'python3 -c "import torch, numpy; print(torch.__version__)"'
 #
 # Состояние 249 на 22.09.2026: python 3.10.12, torch 2.8.0+cu128, numpy 2.2.6
 # (в ~ros2/.local), модель — ~/.cache/rob_box_voice/tts_models/v4_ru.pt (40 МБ,
@@ -1626,7 +1637,7 @@ sys.stderr.write(json.dumps({
 PY
 }
 
-# Синтез Silero (локальный torch на ХОСТЕ katana 10.1.1.249, НЕ в раннер-
+# Синтез Silero (локальный torch на ХОСТЕ katana, НЕ в раннер-
 # контейнере — см. блок про E2E_TTS_PROVIDER_ORDER): text + voice → out_wav.
 # Ключей не требует и в сеть не ходит — это тот самый «всегда живой» донор,
 # ради которого затевался выбор провайдера.
@@ -1634,7 +1645,7 @@ PY
 # Модель — torch.package (НЕ torch.jit), как в tts_node:2007. Путь ищем в том
 # же порядке, что нода, плюс кеши билд-машины; если нигде нет — тянем через
 # torch.hub (один раз, дальше он кеширует в ~/.cache/torch/hub).
-# Загрузка модели ~0.6s + синтез ~2s на фразу (замер на 10.1.1.249): дешевле
+# Загрузка модели ~0.6s + синтез ~2s на фразу (замер на katana): дешевле
 # сетевого round-trip, поэтому держать модель между шагами смысла нет.
 synth_silero() {  # $1=text $2=voice $3=out_wav
     local text="$1" voice="$2" out="$3"
@@ -1664,7 +1675,7 @@ except ImportError as exc:
     # по интерпретатору: на 249 это /usr/bin/python3 3.10 с ~ros2/.local.
     fail("PythonError",
          "torch/numpy недоступны (%s). python=%s %s. Харнесс должен исполняться "
-         "на ХОСТЕ katana 10.1.1.249, где они стоят в ~ros2/.local; внутри "
+         "на ХОСТЕ katana, где они стоят в ~ros2/.local; внутри "
          "build-github-runner-* их нет и быть не должно."
          % (exc, sys.executable, sys.version.split()[0]))
 

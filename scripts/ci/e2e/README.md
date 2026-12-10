@@ -2,7 +2,8 @@
 
 Скрипты, вызываемые GitHub Actions workflow'ами проекта (`L: E2E Voice Test`,
 `L: Deploy and Verify`, build-воркфлоу) или девопс-операциями вручную. Копии
-этих файлов на build host (10.1.1.249) появляются либо через `scp` из шага
+этих файлов на build host (katana, `192.168.2.122`; в тексте ниже — «249», по прежнему адресу
+`10.1.1.249`) появляются либо через `scp` из шага
 workflow, либо через ручной `rsync`/`scp` от дежурного инженера.
 
 Помечено:
@@ -24,13 +25,17 @@ workflow, либо через ручной `rsync`/`scp` от дежурного
 Запуск:
 
 ```bash
-ssh ros2@10.1.1.249 bash /tmp/e2e_voice_test.sh \
+ssh ros2@192.168.2.122 bash /tmp/e2e_voice_test.sh \
   --text "Робот, привет как дела" --voice anton --retries 3 --react-window 40
 
-ssh ros2@10.1.1.249 bash /tmp/e2e_voice_test.sh --scenario /tmp/scenario.json
+ssh ros2@192.168.2.122 bash /tmp/e2e_voice_test.sh --scenario /tmp/scenario.json
 ```
 
-Env: `ROBOT_HOST`, `SSHPASS`; ключи TTS — по выбранному провайдеру (см. ниже).
+Env: `ROBOT_HOST`, `ROBOT_SSH_PORT`, `SSHPASS`; ключи TTS — по выбранному провайдеру (см. ниже).
+Адрес Sound Pi: без `ROBOT_HOST` харнесс идёт на `192.168.2.121` порт `2222` — это проброс на роутере
+робота, так katana видит плату после переезда сетей (#4375, #5411). Внутри сети робота задайте
+`ROBOT_HOST=10.1.1.22`; порт без `ROBOT_SSH_PORT` тогда 22. Workflow передаёт оба значения сам
+(шаг «E2E hosts»: `ROBBOX_SOUND_HOST` и `ROBBOX_SOUND_SSH_PORT` из окружения раннера).
 Подробности — `docs/design/E2E_TESTING_DESIGN_v2.md` §A.10.
 
 #### Выбор TTS-провайдера (`--tts-provider`)
@@ -49,7 +54,7 @@ Env: `ROBOT_HOST`, `SSHPASS`; ключи TTS — по выбранному пр�
 
 ```bash
 # прибить провайдера явно (никакой подмены — упадёт именно на нём)
-ssh ros2@10.1.1.249 bash /tmp/e2e_voice_test.sh --scenario /tmp/scenario.json \
+ssh ros2@192.168.2.122 bash /tmp/e2e_voice_test.sh --scenario /tmp/scenario.json \
   --tts-provider silero
 ```
 
@@ -169,7 +174,7 @@ test_issue_1429_no_recording_wav_dupe.py`.
 Запуск:
 
 ```bash
-ssh ros2@10.1.1.249 "export YANDEX_API_KEY=\$(cat /tmp/yandex_key.txt); \
+ssh ros2@192.168.2.122 "export YANDEX_API_KEY=\$(cat /tmp/yandex_key.txt); \
   python3 /tmp/yts.py 'Робот, привет меня зовут Саша' anton /tmp/cmd.wav"
 ```
 
@@ -189,7 +194,7 @@ workspace чистит кэш, дальше `docker compose up -d` подним�
 свежими. **Вызывается девопсом вручную**, не из workflow.
 
 ```bash
-ssh ros2@10.1.1.249 'bash /tmp/restart_runners.sh'
+ssh ros2@192.168.2.122 'bash /tmp/restart_runners.sh'
 ```
 
 Контекст возникновения: round-42 e2e упал на «no free space», см.

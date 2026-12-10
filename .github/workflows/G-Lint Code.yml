@@ -611,6 +611,7 @@ jobs:
             tests/unit/e2e_scripts/test_issue_5077_series_marker.py \
             tests/unit/e2e_scripts/test_issue_5094_acceptance_window.py \
             tests/unit/e2e_scripts/test_issue_5131_n1002_self_named.py \
+            tests/unit/e2e_scripts/test_issue_5411_e2e_hosts.py \
             tests/unit/e2e_scripts/test_marathon_foundation_decision.py \
             tests/unit/e2e_scripts/test_scenarios_use_barge_in.py \
             tests/unit/e2e_scripts/test_tts_provider_selection.py \
