@@ -23,6 +23,11 @@ PID 1       Пример                                      Что нужно 
 
 SIGINT, а не SIGTERM: узел rclpy на rmw_zenoh (rclpy 3.3.22, rmw_zenoh_cpp 0.1.11) по SIGTERM закрывает
 сессию и остаётся в ``spin``; по SIGINT выходит за доли секунды. Опыты — в описании PR.
+
+Исключение — клиенты службы ``hailort_service`` (том ``/tmp/hailort_uds.sock``): им ``stop_signal: SIGKILL``.
+Штатный выход клиента HailoRT 4.24 роняет службу на хосте с SIGSEGV; убитого клиента служба переживает
+(«Client disconnected»). Замер 10.12.2026: три остановки по SIGINT — три падения службы, до этого месяц
+остановок по SIGKILL — ни одного (#5365). Другим сервисам SIGKILL запрещён: это отказ от штатной остановки.
 """
 
 from __future__ import annotations
@@ -45,6 +50,8 @@ IMAGES_THAT_HANDLE_SIGTERM = (
     "grafana/promtail",
     "ollama/ollama",
 )
+# Сокет службы hailort_service на хосте. Сервис с таким томом — клиент HailoRT.
+HAILORT_SOCKET = "/tmp/hailort_uds.sock"
 TRAP_TERM = re.compile(r"^\s*trap\b.*\bTERM\b", re.MULTILINE)
 EXEC_LINE = re.compile(r"^\s*exec\s+(.+)$", re.MULTILINE)
 SIGTERM_HANDLER = re.compile(r"signal\.signal\(\s*signal\.SIGTERM")
@@ -176,8 +183,18 @@ def _environment(service: dict) -> list[str]:
     return [str(item) for item in environment]
 
 
+def _is_hailort_client(service: dict) -> bool:
+    """Сервис подключает сокет службы ``hailort_service`` — значит, держит в ней конвейер HailoRT."""
+    return any(
+        isinstance(volume, str) and volume.split(":")[0] == HAILORT_SOCKET for volume in service.get("volumes", [])
+    )
+
+
 def _missing(kind: str, service: dict) -> list[str]:
     """Каких строк compose не хватает сервису с таким PID 1."""
+    if _is_hailort_client(service):
+        # Штатный выход клиента роняет службу на хосте (#5365): клиента только убивать.
+        return [] if service.get("stop_signal") == "SIGKILL" else ["stop_signal: SIGKILL (клиент hailort_service)"]
     need: list[str] = []
     if kind in ("plain", "run") and service.get("init") is not True:
         need.append("init: true")
@@ -199,6 +216,22 @@ def test_every_service_hears_docker_stop(role: str) -> None:
         f"docker/{role}/docker-compose.yaml: эти сервисы `docker stop` не услышат и будут убиты по таймауту: "
         f"{problems}. Пояснение — в начале compose-файла, раздел «Остановка контейнера»"
     )
+
+
+def test_sigkill_only_for_hailort_clients() -> None:
+    """SIGKILL — не способ «починить» остановку: он разрешён только клиентам ``hailort_service``."""
+    clients = set()
+    for role in ROLES:
+        for name, service in _services(role).items():
+            if _is_hailort_client(service):
+                clients.add((role, name))
+            else:
+                assert service.get("stop_signal") != "SIGKILL", (
+                    f"docker/{role}: сервис {name} останавливается по SIGKILL, а клиентом hailort_service не "
+                    "является. Настройте штатную остановку по его PID 1 (раздел «Остановка контейнера»)"
+                )
+    # Правило не пустое: если том сокета переименуют, тест это покажет, а не станет молча зелёным.
+    assert clients == {("vision", "vision-hailo"), ("vision", "vision-face")}
 
 
 @pytest.mark.parametrize("role", ROLES)
