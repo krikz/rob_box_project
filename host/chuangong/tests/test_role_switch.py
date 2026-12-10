@@ -1044,3 +1044,170 @@ def test_rollback_hands_the_previous_image_tag_to_the_adapter(tmp_path):
 
     assert result["state"] == "role_rolled_back", result
     assert docker.tags == [release["image_tag"], "dev-0ld7a61"]
+
+
+# --- #4917: сверка до compose_down — бандлы и образы обоих релизов на плате ---
+
+
+def _ready_case(tmp_path):
+    """Плата, готовая к переключению vision: оба бандла распакованы, все образы на месте."""
+    from chuangong.stage import MARKER
+
+    release = _release_fixture("2026.11.10-1")
+    previous_release = _release_fixture("2026.11.09-1")
+    releases_root = tmp_path / "opt" / "rob_box" / "releases"
+    present = []
+    for data in (release, previous_release):
+        bundle = releases_root / data["release"] / "vision"
+        compose_dir = bundle / "docker" / "vision"
+        compose_dir.mkdir(parents=True)
+        (compose_dir / "docker-compose.yaml").write_text("services: {}\n", encoding="utf-8")
+        (bundle / MARKER).write_text(data["roles"]["vision"]["bundle"]["sha256"] + "\n", encoding="utf-8")
+        present.extend(data["roles"]["vision"]["images"].values())
+    docker = FakeDocker(present=present, topics=[VISION_TOPIC])
+    state_dir = tmp_path / "var" / "chuangong"
+    state_dir.mkdir(parents=True)
+    (state_dir / "current").write_text("2026.11.09-1\n", encoding="utf-8")
+    project = tmp_path / "docker" / "vision"
+    project.mkdir(parents=True)
+    kwargs = {
+        "docker": docker,
+        "project_dir": project,
+        "state_dir": state_dir,
+        "previous": "2026.11.09-1",
+        "previous_release": previous_release,
+        "releases_root": releases_root,
+        "require_ready": True,
+        "health_after": HealthResult("healthy", "ok"),
+    }
+    return release, docker, kwargs
+
+
+def _assert_not_ready(result, docker, *expected):
+    assert result["state"] == "blocked", result
+    assert result["reason"] == "not_ready"
+    assert [p["what"] for p in result["detail"]["problems"]] == list(expected)
+    assert result["detail"]["what"] == expected[0]
+    # Стек не тронут: ни одной команды docker, плана никто не исполнял.
+    assert docker.commands == []
+    assert result["execute"] is False
+    assert "commands" not in result
+
+
+def test_ready_board_switches_the_role(tmp_path):
+    """Всё на месте — сверка проходит молча, роль переключается как без неё."""
+    release, docker, kwargs = _ready_case(tmp_path)
+
+    result = execute_role(release, "vision", **kwargs)
+
+    assert result["state"] == "role_switched", result
+    assert [c[0] for c in docker.commands][:2] == ["compose_down", "compose_up"]
+
+
+def test_missing_target_bundle_blocks_before_the_stack_is_stopped(tmp_path):
+    from chuangong.stage import MARKER
+
+    release, docker, kwargs = _ready_case(tmp_path)
+    (kwargs["releases_root"] / "2026.11.10-1" / "vision" / MARKER).unlink()
+
+    result = execute_role(release, "vision", **kwargs)
+
+    _assert_not_ready(result, docker, "target_bundle_missing")
+    assert result["detail"]["problems"][0]["release"] == "2026.11.10-1"
+
+
+def test_bundle_with_another_sha_is_not_a_staged_bundle(tmp_path):
+    """Маркер есть, но sha256 в нём не тот, что в подписанном релизе, — бандл не считается готовым."""
+    from chuangong.stage import MARKER
+
+    release, docker, kwargs = _ready_case(tmp_path)
+    (kwargs["releases_root"] / "2026.11.10-1" / "vision" / MARKER).write_text("e" * 64 + "\n", encoding="utf-8")
+
+    result = execute_role(release, "vision", **kwargs)
+
+    _assert_not_ready(result, docker, "target_bundle_missing")
+
+
+def test_missing_target_image_blocks_and_names_the_image(tmp_path):
+    release, docker, kwargs = _ready_case(tmp_path)
+    gone = release["roles"]["vision"]["images"]["vision-svc1"]
+    docker.present.discard(gone)
+
+    result = execute_role(release, "vision", **kwargs)
+
+    _assert_not_ready(result, docker, "target_images_missing")
+    assert result["detail"]["problems"][0]["images"] == [gone]
+
+
+def test_missing_previous_image_blocks_because_rollback_could_not_start_it(tmp_path):
+    """Образ прежнего релиза убран с платы — откат его не поднимет, значит и переключать нельзя."""
+    release, docker, kwargs = _ready_case(tmp_path)
+    gone = kwargs["previous_release"]["roles"]["vision"]["images"]["vision-svc0"]
+    docker.present.discard(gone)
+
+    result = execute_role(release, "vision", **kwargs)
+
+    _assert_not_ready(result, docker, "previous_images_missing")
+    assert result["detail"]["problems"][0]["images"] == [gone]
+
+
+def test_missing_previous_bundle_blocks(tmp_path):
+    import shutil
+
+    release, docker, kwargs = _ready_case(tmp_path)
+    shutil.rmtree(kwargs["releases_root"] / "2026.11.09-1")
+
+    result = execute_role(release, "vision", **kwargs)
+
+    _assert_not_ready(result, docker, "previous_bundle_missing", "previous_compose_missing")
+
+
+def test_previous_named_without_its_release_blocks(tmp_path):
+    release, docker, kwargs = _ready_case(tmp_path)
+    kwargs["previous_release"] = None
+
+    result = execute_role(release, "vision", **kwargs)
+
+    _assert_not_ready(result, docker, "previous_release_missing")
+
+
+def test_previous_release_of_another_name_blocks(tmp_path):
+    """Передан release.yaml не того релиза, что назван прежним: откат поднял бы не то."""
+    release, docker, kwargs = _ready_case(tmp_path)
+    kwargs["previous_release"] = _release_fixture("2026.11.01-7")
+
+    result = execute_role(release, "vision", **kwargs)
+
+    _assert_not_ready(result, docker, "previous_release_mismatch")
+    assert result["detail"]["problems"][0]["got"] == "2026.11.01-7"
+
+
+def test_readiness_without_releases_root_blocks(tmp_path):
+    release, docker, kwargs = _ready_case(tmp_path)
+    kwargs["releases_root"] = None
+
+    result = execute_role(release, "vision", **kwargs)
+
+    _assert_not_ready(result, docker, "releases_root_missing")
+
+
+def test_first_release_on_a_board_checks_only_the_target(tmp_path):
+    """previous не назван — откатываться не на что, сверяется только новый релиз."""
+    release, docker, kwargs = _ready_case(tmp_path)
+    kwargs["previous"] = None
+    kwargs["previous_release"] = None
+
+    result = execute_role(release, "vision", **kwargs)
+
+    assert result["state"] == "role_switched", result
+
+
+def test_readiness_is_off_by_default(tmp_path):
+    """Без require_ready исполнитель не сверяет раскладку: прежние вызовы работают как раньше."""
+    release, docker, kwargs = _ready_case(tmp_path)
+    del kwargs["require_ready"]
+    docker.present.clear()
+
+    result = execute_role(release, "vision", **kwargs)
+
+    assert result["state"] == "role_switched", result
