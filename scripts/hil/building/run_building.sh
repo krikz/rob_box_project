@@ -112,6 +112,9 @@ restart_stack() {  # restart_stack <метка>: рестарт стека в р
     HIL_RTABMAP_MODE=localization bash "$REPO_ROOT/scripts/hil/hil.sh" restart $BUILDING_RESTART >>"$OUT/restart.log" 2>&1 \
         || log "⚠️  hil.sh restart $BUILDING_RESTART: ошибка (restart.log)"
     mark restart_end "seg=$1"
+    # hil.sh возвращается, когда контейнер запущен, а rtabmap ещё грузит базу. Позу из базы узел привязывает к
+    # первому кадру: поворот шага probe до него остаётся ошибкой курса (l03b 10.12.2026: 24°, маршрут 1/24).
+    step wait_loc wait_loc
 }
 
 fetch() {

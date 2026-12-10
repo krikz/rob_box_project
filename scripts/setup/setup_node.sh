@@ -506,7 +506,7 @@ if [ -n "$DOCKER_COMPOSE_DIR" ]; then
     echo -e "  \${BLUE}rbstatus\${NC}          - Check containers status"
     echo -e "  \${BLUE}rblogs\${NC}            - View all container logs"
     echo -e "  \${BLUE}rbrestart\${NC}         - Restart all containers"
-    echo -e "  \${BLUE}rbupdate\${NC}          - Full update (stop → git pull → docker pull → start)"
+    echo -e "  \${BLUE}rbupdate\${NC}          - How the robot is updated (by deploy, not from the board)"
     echo -e "  \${BLUE}rbhealth\${NC}          - Complete system health check"
     echo -e "  \${BLUE}rbdebug\${NC}           - Show logs of failing containers"
 else
@@ -629,11 +629,16 @@ setup_autostart() {
 [Unit]
 Description=ROBBOX $NODE_NAME Docker Containers
 After=docker.service network-online.target
-Requires=docker.service
+# Wants=, а не Requires= (issue #5324): сбой первого старта docker не отменяет юнит,
+# запуск повторяет Restart=on-failure. Повторы без предела.
+Wants=docker.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+Restart=on-failure
+RestartSec=15
 WorkingDirectory=$DOCKER_COMPOSE_DIR
 # --pull never: старт при загрузке не зависит от сети и registry (образы кладёт деплой),
 # как в robbox-vision.service из setup_vision_pi.sh (его сверяет L: Deploy and Verify).
@@ -1287,6 +1292,35 @@ setup_chuangong() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
+# NEEDRESTART: ТОЛЬКО СПИСОК СЛУЖБ (#5364)
+# ═══════════════════════════════════════════════════════════════════════════
+# Ubuntu после автоматического обновления библиотек сама перезапускает службы, которые ими пользуются
+# (needrestart в «режиме Ubuntu»). На работающем роботе это сеть, время, containerd и служба Hailo.
+# Замер 10.12.2026, Vision Pi, 03:30:57Z: 15 служб за две секунды, детекции пропали на 8 минут.
+# Файл host/common/needrestart/50-robbox.conf переводит needrestart в режим списка. Обновления ставятся
+# как раньше; новая библиотека начинает действовать после перезагрузки платы.
+# На работающей плате тот же файл держит в порядке шаг деплоя scripts/deploy/sync_host_files.sh.
+
+setup_needrestart() {
+    log_step "needrestart: только список служб, без перезапуска (#5364)"
+    local src="$HOME/rob_box_project/host/common/needrestart/50-robbox.conf"
+    local dir="${ROBBOX_NEEDRESTART_DIR:-/etc/needrestart/conf.d}"
+    if [ ! -f "$src" ]; then
+        log_warning "$src не найден — needrestart не настроен"
+        return 0
+    fi
+    if [ ! -d "$dir" ]; then
+        log_info "needrestart не установлен ($dir нет) — настраивать нечего"
+        return 0
+    fi
+    if sudo install -m 0644 "$src" "$dir/50-robbox.conf"; then
+        log_success "needrestart: после обновления библиотек службы сами не перезапускаются"
+    else
+        log_warning "needrestart: файл не установлен — после обновления библиотек Ubuntu сама перезапустит службы"
+    fi
+}
+
+# ═══════════════════════════════════════════════════════════════════════════
 # ИТОГОВАЯ ИНФОРМАЦИЯ
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -1333,9 +1367,10 @@ print_summary() {
         echo -e "   ${CYAN}echo YOUR_TOKEN | docker login ghcr.io -u YOUR_USERNAME --password-stdin${NC}"
         echo ""
         echo -e "${BLUE}4. Запуск Docker контейнеров:${NC}"
+        echo -e "   Первый запуск стека делает деплой: GitHub → Actions → «L: Deploy and Verify»."
+        echo -e "   Он выкатывает закреплённые образы и записывает, с чем поднял стек (#5324)."
         echo -e "   ${CYAN}cd $DOCKER_COMPOSE_DIR${NC}"
-        echo -e "   ${CYAN}docker compose pull${NC}   # или просто ${CYAN}rbpull${NC}"
-        echo -e "   ${CYAN}docker compose up -d${NC}  # или просто ${CYAN}rbstart${NC}"
+        echo -e "   ${CYAN}rbstart${NC}               # после деплоя: поднять стек как он выкачен"
         echo ""
         echo -e "${BLUE}5. Проверка статуса:${NC}"
         echo -e "   ${CYAN}rbstatus${NC}     # docker compose ps"
@@ -1378,6 +1413,7 @@ main() {
     setup_autostart
     setup_node_specific
     setup_chuangong
+    setup_needrestart
     
     # Итоги
     print_summary

@@ -8,6 +8,9 @@
 Без спама (решение Шифу 07.12) — пороги и паузы в ``alert_rules.py``: одно сообщение на случай и одно о
 возврате, покрасневшее вместе — одним сообщением, мигающий контейнер замолкает.
 
+Часы платы шагают (платы без RTC, #5349), а отсчёты сторожа идут по ним. Поэтому каждый такт сторож
+сверяет ход часов платы с монотонными часами и при шаге сдвигает отметки состояния (#5392).
+
 Режимы:
 
 * без флага — вечный цикл;
@@ -27,7 +30,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import alert_rules as rules
 
@@ -107,6 +110,30 @@ def save_state(path: str, state: Mapping[str, Any]) -> None:
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(state, handle, ensure_ascii=False)
     os.replace(tmp, path)
+
+
+def settle_clock(state: Dict[str, Any], previous: Optional[Tuple[float, float]], now: float, steady: float) -> float:
+    """Сдвинуть отметки состояния, если часы платы шагнули. Возвращает величину шага; 0 — шага не было.
+
+    ``previous`` — часы платы и монотонные часы прошлого такта. Между тактами они идут одинаково; разница
+    больше ``CLOCK_JUMP_S`` — шаг часов платы (chrony после включения без RTC).
+
+    Первый такт после запуска (``previous is None``): прошлого такта нет. Если часы платы позади времени,
+    когда состояние сохранили, плата включилась с часами из прошлого и chrony их ещё не сверил. Отметки
+    состояния переводятся в нынешние часы платы: потом, когда chrony шагнёт вперёд, они сдвинутся вместе
+    со всеми. Без этого сохранённые отметки после шага оказались бы в будущем, и отсчёты по ним встали бы.
+    """
+    if previous is None:
+        saved = state.get("saved_at")
+        behind = isinstance(saved, (int, float)) and not isinstance(saved, bool) and now < saved - rules.CLOCK_JUMP_S
+        jump = now - saved if behind else 0.0
+    else:
+        jump = (now - previous[0]) - (steady - previous[1])
+        if abs(jump) <= rules.CLOCK_JUMP_S:
+            jump = 0.0
+    if jump:
+        rules.shift_clock(state, jump)
+    return jump
 
 
 def tick(state: Dict[str, Any], agents: Mapping[str, str], now: float, fetch: Fetch, send: Send) -> List[str]:
@@ -193,14 +220,21 @@ def run(
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     ticks: Optional[int] = None,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> int:
     """Вечный цикл сторожа; ``ticks`` ограничивает его только в тесте."""
     state = load_state(state_path)
-    saved_at = 0.0
+    rules.resume(state)  # время, когда сторож не работал, красным не считается
+    saved_steady: Optional[float] = None
+    previous: Optional[Tuple[float, float]] = None
     done = 0
     print(f"container_alert: старт, агенты: {', '.join(f'{h}={u}' for h, u in agents.items())}", flush=True)
     while ticks is None or done < ticks:
-        now = clock()
+        now, steady = clock(), monotonic()
+        jump = settle_clock(state, previous, now, steady)
+        previous = (now, steady)
+        if jump:
+            print(f"container_alert: часы платы шагнули на {jump:+.0f} с — отметки времени сдвинуты", flush=True)
         try:
             sent = tick(state, agents, now, fetch, send)
         except Exception as exc:  # noqa: BLE001 — сторож не должен умереть от одного кривого снимка
@@ -208,10 +242,11 @@ def run(
             sent = []
         for message in sent:
             print(f"container_alert: отправлено:\n{message}", flush=True)
-        if sent or now - saved_at >= SAVE_EVERY_S:
+        if sent or saved_steady is None or steady - saved_steady >= SAVE_EVERY_S:
             try:
+                state["saved_at"] = now
                 save_state(state_path, state)
-                saved_at = now
+                saved_steady = steady
             except OSError as exc:
                 print(f"container_alert: состояние не сохранено: {type(exc).__name__}", flush=True)
         if done % STATUS_EVERY_TICKS == 0:

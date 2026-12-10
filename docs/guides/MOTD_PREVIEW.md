@@ -53,7 +53,7 @@ Quick Commands:
   rbstatus          - Check containers status
   rblogs            - View all container logs
   rbrestart         - Restart all containers
-  rbupdate          - Full update (stop → git pull → docker pull → start)
+  rbupdate          - How the robot is updated (by deploy, not from the board)
   rbhealth          - Complete system health check
   rbdebug           - Show logs of failing containers
 
@@ -108,7 +108,7 @@ Quick Commands:
   rbstatus          - Check containers status
   rblogs            - View all container logs
   rbrestart         - Restart all containers
-  rbupdate          - Full update (stop → git pull → docker pull → start)
+  rbupdate          - How the robot is updated (by deploy, not from the board)
   rbhealth          - Complete system health check
   rbdebug           - Show logs of failing containers
 
@@ -179,46 +179,14 @@ zenoh-bridge      0.5%     45MB / 8GB
 
 ```bash
 $ rbupdate
-Останавливаем контейнеры...
-[+] Running 6/6
- ✔ Container zenoh-bridge       Stopped
- ✔ Container apriltag           Stopped
- ✔ Container voice-assistant    Stopped
- ✔ Container led-matrix         Stopped
- ✔ Container lslidar            Stopped
- ✔ Container oak-d              Stopped
-
-Обновляем код...
-Already up to date.
-
-Обновляем образы...
-[+] Pulling 6/6
- ✔ oak-d Pulled
- ✔ lslidar Pulled
- ✔ led-matrix Pulled
- ✔ voice-assistant Pulled
- ✔ apriltag Pulled
- ✔ zenoh-bridge Pulled
-
-Запускаем контейнеры...
-[+] Running 6/6
- ✔ Container oak-d              Started
- ✔ Container lslidar            Started
- ✔ Container led-matrix         Started
- ✔ Container voice-assistant    Started
- ✔ Container apriltag           Started
- ✔ Container zenoh-bridge       Started
-
-✓ Готово!
-
-NAME                STATUS
-oak-d               Up 2 seconds (health: starting)
-lslidar             Up 2 seconds (health: starting)
-led-matrix          Up 2 seconds
-voice-assistant     Up 2 seconds
-apriltag            Up 2 seconds
-zenoh-bridge        Up 2 seconds
+Робот обновляется деплоем, а не с платы.
+  GitHub → Actions → «L: Deploy and Verify», ветка develop.
+  Деплой выкатывает закреплённые образы и записывает, с чем поднял стек.
+  Перезапустить стек как он выкачен: rbstop и rbstart в каталоге своей роли.
 ```
+
+До #5324 `rbupdate` делал `git pull` и `docker compose pull` на плате и поднимал стек на образах с тегом канала —
+не на тех, что выкатил деплой. Теперь он только объясняет, как обновляется робот.
 
 ### Пример использования `rbdebug`
 
@@ -250,11 +218,9 @@ rblogs               # Просмотр логов
 ### 2. Обновление проекта
 
 ```bash
-rbupdate             # Остановка → git pull → docker pull → запуск
-# Или по шагам:
+rbupdate             # Подсказка: робот обновляется деплоем «L: Deploy and Verify», а не с платы
+# Перезапуск стека на тех же образах, что выкатил деплой:
 rbstop               # Остановить контейнеры
-rbpullgit            # Обновить код
-rbpull               # Обновить образы
 rbstart              # Запустить
 ```
 

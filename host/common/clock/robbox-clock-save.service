@@ -1,0 +1,14 @@
+# Время платы для следующего включения (issue #5349).
+#
+# Обновляет время файла /usr/lib/clock-epoch. systemd при старте переводит часы вперёд на это
+# время, если RTC питание не пережил. Запускает robbox-clock-save.timer раз в минуту.
+# Подробности — в /usr/local/sbin/robbox-clock-save (host/common/clock/robbox-clock-save.sh).
+[Unit]
+Description=ROBBOX: save the clock for the next power-on (issue 5349)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/robbox-clock-save
+# Служба идёт раз в минуту: строки о её старте и завершении в журнал не пишутся,
+# остаются только предупреждения и ошибки.
+LogLevelMax=notice

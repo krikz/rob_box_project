@@ -445,6 +445,25 @@ def test_run_building_surveys_before_goals_by_default():
     assert block.index("restart_stack restart_after_map") < block.index("step mapshot mapshot saved_map")
 
 
+def test_run_building_waits_for_rtabmap_before_touching_the_robot():
+    """После рестарта оркестр ждёт первого обновления rtabmap и только потом поворачивает робота.
+
+    Позу из базы узел привязывает к первому обработанному кадру. Прогон l03b 10.12.2026: поворот шага probe
+    начался на 1.4 с раньше кадра — ошибка курса 24° на весь маршрут, доехал 1 из 24 (карта без меток).
+    """
+    text = (REPO / "scripts/hil/building/run_building.sh").read_text(encoding="utf-8")
+    start = text.index("restart_stack() {")
+    function = text[start : text.index("\n}\n", start)]  # noqa: E203
+    assert function.index("hil.sh\" restart") < function.index("mark restart_end") < function.index("step wait_loc wait_loc")
+    # каждый рестарт в блоках идёт через restart_stack, и следом — шаг, который трогает робота
+    for block in ("block_map() {", "block_loc() {"):
+        body = text[text.index(block) :]  # noqa: E203
+        body = body[: body.index("\n}\n")]
+        assert body.index("restart_stack ") < body.index("step probe probe")
+    step = (REPO / "scripts/hil/video/building_step.py").read_text(encoding="utf-8")
+    assert 'elif a.cmd == "wait_loc":' in step and "rc = wait_loc(n)" in step
+
+
 def test_run_building_strips_carriage_returns_from_the_planner(tmp_path):
     """Оператор на Windows: python печатает CRLF, а ``read`` оставляет ``\\r`` в последнем поле строки.
 

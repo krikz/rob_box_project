@@ -8,13 +8,17 @@ JSON. Только чтение, только ``GET``.
 ``GET /containers`` — снимок::
 
     {"host": "main", "project": "main", "time": 1796660000.0, "hil_locked": false,
-     "containers": [{"name": "nav2", "state": "running", "health": "unhealthy", "exit_code": 0,
+     "boot_id": "ee323176-1feb-4981-a073-cc81f5798244",
+     "containers": [{"name": "nav2", "id": "3f5accc2d19b", "state": "running", "health": "unhealthy", "exit_code": 0,
                      "started_at": "2026-12-07T15:35:39.2Z", "restart_count": 0, "restart_policy": "unless-stopped",
                      "reason": "nav2 healthcheck: /planner_server is 'inactive', want active"}]}
 
 В снимке — только контейнеры compose-проекта этой Pi (метка ``com.docker.compose.project``): стендовые и
 разовые контейнеры сторожа не касаются. ``reason`` — хвост вывода последней проверки docker, без ANSI и без
 служебных строк zenoh. ``hil_locked`` — на узле стоит замок HIL: контейнеры гасят намеренно, сторож молчит.
+
+``id`` контейнера и ``boot_id`` платы нужны правилу «перезапускается по кругу» (#5392): деплой создаёт
+контейнер заново (``id`` другой), перезагрузка платы меняет ``boot_id`` — сторож не считает это стартами.
 
 ``GET /health`` — 200, если docker отвечает (healthcheck самого агента).
 
@@ -39,6 +43,10 @@ PROJECT_LABEL = "com.docker.compose.project"
 DEFAULT_PORT = 9108
 #: Сколько знаков причины красного уходит сторожу.
 REASON_MAX = 200
+#: Идентификатор загрузки платы. Ядро у контейнера и хоста одно: файл в контейнере тот же, что на хосте.
+BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
+#: Сколько знаков id контейнера уходит сторожу (как в ``docker ps``).
+ID_LENGTH = 12
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 #: Строки лога zenoh, которые rmw печатает в stdout любой пробы: к причине отказа они не относятся.
@@ -96,6 +104,7 @@ def describe(inspect: Mapping[str, Any]) -> Dict[str, Any]:
             reason = "проверка не уложилась в timeout"
     return {
         "name": str(inspect.get("Name") or "").lstrip("/"),
+        "id": str(inspect.get("Id") or "")[:ID_LENGTH],
         "state": str(state.get("Status") or ""),
         "health": status,
         "exit_code": int(state.get("ExitCode") or 0),
@@ -106,12 +115,22 @@ def describe(inspect: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
+def read_boot_id(path: str = BOOT_ID_PATH) -> str:
+    """Идентификатор нынешней загрузки платы; файла нет — пустая строка (сторож тогда считает по-старому)."""
+    try:
+        with open(path, encoding="ascii") as handle:
+            return handle.read().strip()
+    except (OSError, ValueError):
+        return ""
+
+
 def snapshot(
     host: str,
     project: str,
     hil_lock: str = "",
     get: Callable[[str], Any] = docker_get,
     now: Callable[[], float] = time.time,
+    boot_id: Callable[[], str] = read_boot_id,
 ) -> Dict[str, Any]:
     """Снимок контейнеров compose-проекта ``project``. Ошибка docker — исключение: агент отдаст 503."""
     containers: List[Dict[str, Any]] = []
@@ -125,6 +144,7 @@ def snapshot(
         "project": project,
         "time": now(),
         "hil_locked": bool(hil_lock) and os.path.exists(hil_lock),
+        "boot_id": boot_id(),
         "containers": containers,
     }
 

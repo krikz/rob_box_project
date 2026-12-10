@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -121,3 +122,49 @@ def test_runner_variables_move_status_without_editing_the_workflow():
 def test_explicit_inputs_win_over_runner_variables(runner_env):
     inputs = {"zenoh_url": "http://127.0.0.1:18000", "registry_url": "https://registry.example"}
     assert _resolved(inputs, runner_env) == {"zenoh": "http://127.0.0.1:18000", "registry": "https://registry.example"}
+
+
+# --- status ставит свои зависимости сам: раннер — контейнер, после пересоздания в нём их нет (#4375)
+
+#: Имя модуля в коде агента → имя пакета для pip.
+PIP_NAMES = {"yaml": "pyyaml", "cryptography": "cryptography"}
+
+
+def _third_party_imports() -> set:
+    """Сторонние модули, которые импортирует код агента chuangong (в том числе внутри функций)."""
+    found = set()
+    for path in sorted((REPO_ROOT / "host" / "chuangong" / "chuangong").glob("*.py")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            words = line.split()
+            if len(words) >= 2 and words[0] in ("import", "from") and not words[1].startswith("."):
+                found.add(words[1].split(".")[0].rstrip(","))
+    return found - set(sys.stdlib_module_names) - {"chuangong"}
+
+
+def _status_step_runs() -> list:
+    return [str(step.get("run", "")) for step in _wf()["jobs"]["status"]["steps"]]
+
+
+def test_status_job_installs_its_python_dependencies_before_the_status_call():
+    """10.12.2026, run 48534502238: раннеры пересоздали, и status упал с `No module named 'yaml'`."""
+    runs = _status_step_runs()
+    ensure = [index for index, run in enumerate(runs) if "pip install" in run]
+    status = [index for index, run in enumerate(runs) if "python3 -m chuangong status" in run]
+    assert len(ensure) == 1 and len(status) == 1
+    assert ensure[0] < status[0], "зависимости ставятся после вызова status"
+    assert 'python3 -c "import yaml, cryptography" 2>/dev/null' in runs[ensure[0]], "уже стоят — pip не зовут"
+    assert "--break-system-packages" in runs[ensure[0]], "Python раннера с PEP 668 отказывает первой команде pip"
+
+
+def test_every_third_party_import_of_the_agent_is_installed_by_the_status_job():
+    """Новый сторонний импорт в агенте без строки в workflow снова уронит status на чистом раннере."""
+    third_party = _third_party_imports()
+    assert third_party, "сторонние импорты агента не найдены — разбор импортов сломан"
+    assert third_party <= set(PIP_NAMES), f"нет имени пакета для: {sorted(third_party - set(PIP_NAMES))}"
+    ensure = next(run for run in _status_step_runs() if "pip install" in run)
+    pip_lines = [line for line in ensure.splitlines() if "pip install" in line]
+    assert len(pip_lines) == 2, "ждём две команды pip: обычную и для Python с PEP 668"
+    for module in sorted(third_party):
+        for line in pip_lines:
+            assert PIP_NAMES[module] in line.split(), f"{module}: пакет {PIP_NAMES[module]} не ставится: {line.strip()}"
+        assert module in ensure.split("2>/dev/null")[0], f"{module}: не проверяется перед установкой"

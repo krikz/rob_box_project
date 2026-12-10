@@ -142,6 +142,18 @@ def test_vision_reinstall_rejects_unit_with_stale_compose_pull_pre():
     ), "skip-условие reinstall не отвергает unit без TimeoutStartSec=900 (#4533)"
 
 
+def test_vision_reinstall_rejects_unit_that_requires_docker():
+    """#5324, 10.12.2026: юнит с `Requires=docker.service` отменялся, когда docker не поднимался с первого
+    раза. Новый юнит ставит `Wants=`. Старый проходит остальные проверки контракта, поэтому skip-условие
+    обязано отвергать его явно — иначе исправление не дойдёт до уже установленной платы."""
+    steps = dict(_steps(WORKFLOW_PATH.read_text(encoding="utf-8")))
+    body = steps[VISION_REINSTALL_STEP]
+    assert re.search(
+        r"!\s*systemctl cat robbox-vision\.service \| grep -q '\^Requires=docker\.service'",
+        body,
+    ), "skip-условие reinstall не отвергает unit с Requires=docker.service (#5324)"
+
+
 # ── ADR-0159: Sound Pi как третий узел деплоя ───────────────────────────────────
 
 def _compose_dirs():

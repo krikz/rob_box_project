@@ -108,7 +108,9 @@ wait_log() {  # wait_log <host> <контейнер> <since ISO> <регекс> 
     local t_end=$((SECONDS + $5)) text
     while [ "$SECONDS" -lt "$t_end" ]; do
         text=$(rsh "$1" "docker logs --since $3 $2 2>&1" || true)
-        if printf '%s\n' "$text" | grep -q -E "$4"; then return 0; fi
+        # Журнал — на вход grep подстановкой, не конвейером: под pipefail конвейер с grep -q
+        # отвечает «нет» про строку, после которой в журнале больше 64 КиБ (#5387).
+        if grep -q -E -- "$4" <<<"$text"; then return 0; fi
         sleep 5
     done
     return 1
@@ -476,7 +478,7 @@ main() {
     if [ ${#sel[@]} -eq 0 ] || [ "${sel[0]}" = all ]; then sel=("${ALL[@]}"); fi
     case "${sel[0]}" in -h | --help) sed -n '2,22p' "$0"; exit 0 ;; esac
     for sc in "${sel[@]}"; do
-        printf '%s\n' "${ALL[@]}" | grep -qx "$sc" || die "нет сценария '$sc'; есть: ${ALL[*]}"
+        grep -qx -- "$sc" <<<"$(printf '%s\n' "${ALL[@]}")" || die "нет сценария '$sc'; есть: ${ALL[*]}"
     done
     mkdir -p "$OUT"
     log "raw: $OUT; сценарии: ${sel[*]}"

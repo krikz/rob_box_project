@@ -276,8 +276,9 @@ jobs:
       # test_deploy_host_override.py лежал в репо с 19.11 и не был назван ни в одном workflow (класс ADR-0057).
       # test_set_katana_address.py — перевод платы на новый адрес katana (daemon.json, chuangong.env, прокси apt):
       # скрипт идёт через bash на копии файлов с плат, systemctl/docker/curl — фейки в PATH.
-      # test_sync_host_files.py — юнит автозапуска и агент chuangong на плате следуют чекауту (скрипт идёт через
-      # bash в подменённом корне); test_deploy_host_files_step.py — шаги деплоя, которые его зовут.
+      # test_sync_host_files.py — юнит автозапуска, агент chuangong и настройка needrestart на плате следуют
+      # чекауту (скрипт идёт через bash в подменённом корне); test_deploy_host_files_step.py — шаги деплоя,
+      # которые его зовут; test_setup_needrestart.py — тот же файл needrestart на новой плате (#5364).
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -286,6 +287,7 @@ jobs:
           python -m pytest scripts/build/tests/test_release.py host/chuangong/tests \
             scripts/setup/tests/test_setup_node_wifi_psk.py \
             scripts/setup/tests/test_set_katana_address.py \
+            scripts/setup/tests/test_setup_needrestart.py \
             scripts/deploy/tests/test_sync_host_files.py \
             scripts/ci/tests/test_deploy_host_files_step.py \
             scripts/ci/tests/test_build_all_release_step.py \
@@ -477,6 +479,7 @@ jobs:
           python -m pytest \
             tests/unit/scripts/test_archive_e2e_artifacts.py \
             tests/unit/scripts/test_cleanup_registry_floating_tags.py \
+            tests/unit/scripts/test_clock_epoch_save.py \
             tests/unit/scripts/test_eval_stall_verdict.py \
             tests/unit/scripts/test_gh_config_dir.py \
             tests/unit/scripts/test_hailo_device_smoke.py \
@@ -523,6 +526,7 @@ jobs:
             tests/unit/scripts/test_telegram_infographic.py \
             tests/unit/scripts/test_telegram_layout.py \
             tests/unit/scripts/test_telegram_limits.py \
+            tests/unit/scripts/test_telegram_queue_number.py \
             tests/unit/scripts/test_telegram_story.py \
             tests/unit/scripts/test_telegram_studio.py \
             tests/unit/scripts/test_telegram_studio_buttons.py \
@@ -1029,6 +1033,10 @@ jobs:
           shellcheck scripts/deploy/deployed_env.sh scripts/deploy/tests/test_deployed_env.sh
           # #4375: скрипт идёт на плате с sudo — замечание shellcheck блокирует.
           shellcheck scripts/deploy/sync_host_files.sh
+          # Алиасы оператора на плате (rbstart, rbupdate): стек поднимается с окружением деплоя,
+          # робот с платы не обновляется. Настоящие алиасы и deployed_env.sh, фейковые docker и git.
+          bash scripts/maintenance/tests/test_robbox_aliases.sh
+          shellcheck scripts/maintenance/tests/test_robbox_aliases.sh
 
       # Issue #4375: скрипт меняет адрес katana в настройках хоста платы и запускается
       # с sudo — замечание shellcheck здесь блокирует, а не предупреждает.
@@ -1036,6 +1044,14 @@ jobs:
       - name: Board katana address script (issue #4375)
         run: |
           shellcheck scripts/setup/set_katana_address.sh
+
+      # Issue #4375: платы за пробросом портов на роутере робота. board_ssh_targets.sh пишет файл
+      # настроек ssh деплоя, check_board_role.sh останавливает деплой на чужой плате — замечание
+      # shellcheck здесь блокирует. Поведение проверяет scripts/ci/tests/test_deploy_host_override.py
+      # (шаг Release delivery self-tests).
+      - name: Deploy board targets and role check (issue #4375)
+        run: |
+          shellcheck scripts/ci/board_ssh_targets.sh scripts/deploy/check_board_role.sh
 
       # Эпик #4371: HIL. hil.sh не трогает боевые пути (./maps, /data), порядок
       # «замок → стоп моторов → sim time → сим», off гасит сим до возврата

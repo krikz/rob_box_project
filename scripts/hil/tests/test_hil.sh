@@ -27,6 +27,8 @@
 #      Голого /odom в симе нет — фейк его не кормит, иначе тест проверяет фикстуру, не граф.
 #   5d. проба не ответила / контейнер не стартовал / compose завис на Creating —
 #      у каждой своя строка; после отказа гейта робот возвращён в бой, на успехе off не звался;
+#   5e. текст длиннее буфера конвейера (#5387): список из 6002 тем даёт гейту ту же причину,
+#      wait_log находит первую строку журнала в 360 КБ, в hil.sh и hil/checks нет «printf | grep -q»;
 #   6. off: сим гаснет ДО возврата ros2-control; замок снимается последним;
 #   7. scripts/deploy/check_hil_lock.sh: свободно / замок / нет ответа;
 #   8. реестр карт и точек (#4392): on снимает снапшот боевого maps и пересоздаёт
@@ -165,6 +167,10 @@ case "$1" in
                     # контроллер /diff_drive_controller/odom. Голого /odom в симе нет.
                     __DEFAULT__) printf '%s\n' /clock /sim/ground_truth/odom /diff_drive_controller/odom ;;
                     __NONE__) ;;
+                    # #5387: список длиннее буфера конвейера (64 КиБ), темы мира стоят первыми.
+                    __BIG__)
+                        printf '%s\n' /clock /sim/ground_truth/odom
+                        seq -f '/filler/topic_%05g/with/a/reasonably/long/name' 1 6000 ;;
                     *) printf '%s\n' "$FAKE_TOPICS" ;;
                 esac ;;
             *"topic info"*)  # §5.1: Subscription count cmd_vel_unstamped (FAKE_CMD_VEL_SUBS, умолч. 1)
@@ -448,6 +454,44 @@ check "гейт (г): сырья нет — прежнее сообщение, r
     '[ "$rc" -eq 1 ] && grep -q "за 5 с контроллер Gazebo не появился" "$WORK/out.log" && ! grep -q "модель/плагин" "$WORK/out.log" && [ ! -f "$WORK/state/t-hil-gazebo" ]'
 check "гейт (г): сырьё говорит, что inspect и topic list не ответили, и /odom не проверяем" \
     'grep -q "сырьё gazebo inspect: inspect не ответил" "$WORK/out.log" && grep -q "ros2 topic list пуст или не ответил (/clock нет, /sim/ground_truth/odom нет, /diff_drive_controller/odom нет, топиков 0); /odom здесь не проверяем: его в симе нет" "$WORK/out.log"'
+# ── 5e. текст длиннее буфера конвейера (#5387) ────────────────────────────
+# Проверка «строка есть» конвейером printf → grep -q под pipefail отвечает «нет» про строку, которая
+# есть: grep выходит на первом совпадении, printf не успевает дописать текст длиннее 64 КиБ и получает
+# SIGPIPE, конвейер возвращает 141.
+# (д) 6002 темы, /clock и ground_truth стоят первыми. Причина должна быть та же, что в (в). Прежний
+# код здесь называл причину (б) «модель/плагин не поднялись» про мир, который идёт.
+reset_state
+run_hil on FAKE_CM=0 FAKE_GZ_STATUS=running FAKE_GZ_EXIT=0 FAKE_GZ_RESTART=0 FAKE_TOPICS=__BIG__; rc=$?
+check "гейт (д): 6002 темы — причина про ros2_control, как в (в), rc=$rc" \
+    '[ "$rc" -eq 1 ] && grep -q "мир идёт, ros2_control не поднял контроллеры (нет /diff_drive_controller/odom)" "$WORK/out.log" && ! grep -q "модель/плагин не поднялись" "$WORK/out.log"'
+check "гейт (д): сырьё видит /clock и ground_truth в списке из 6002 тем" \
+    'grep -q "сырьё sim: /clock есть, /sim/ground_truth/odom есть, /diff_drive_controller/odom нет, топиков 6002; /odom здесь не проверяем: его в симе нет" "$WORK/out.log"'
+# wait_log из run_checks.sh: журнал в 360 КБ, искомая строка — первая. Функция берётся из скрипта
+# как есть, rsh и sleep подменены. Прежний код отвечал «строки нет» и ждал до таймаута.
+{
+    echo "[proximity-guard] зона под контролем"
+    seq -f '[nav2] %05g строка журнала после искомой, чтобы текст не уместился в буфер конвейера' 1 2500
+} > "$WORK/big.log"
+WAIT_LOG_SRC=$(sed -n '/^wait_log() {/,/^}/p' "$REPO_ROOT/scripts/hil/checks/run_checks.sh")
+check "wait_log найдена в run_checks.sh" '[ -n "$WAIT_LOG_SRC" ]'
+cat > "$WORK/wait_log_driver.sh" <<'EOF'
+#!/usr/bin/env bash
+# Гоняет wait_log из run_checks.sh под теми же set, что у скрипта. $1 — регекс.
+set -euo pipefail
+rsh() { cat "$BIG_LOG"; }
+sleep() { :; }
+eval "$WAIT_LOG_SRC"
+wait_log main proximity-guard 2026-01-01T00:00:00Z "$1" 1
+EOF
+WAIT_LOG_SRC="$WAIT_LOG_SRC" BIG_LOG="$WORK/big.log" bash "$WORK/wait_log_driver.sh" 'зона под контролем'; wl_rc=$?
+check "wait_log: первая строка журнала в $(wc -c < "$WORK/big.log") байт найдена (rc=$wl_rc)" '[ "$wl_rc" -eq 0 ]'
+WAIT_LOG_SRC="$WAIT_LOG_SRC" BIG_LOG="$WORK/big.log" bash "$WORK/wait_log_driver.sh" 'такой строки в журнале нет'; wl_rc=$?
+check "wait_log: строки в журнале нет — честное «нет» (rc=$wl_rc)" '[ "$wl_rc" -eq 1 ]'
+# Ни в одном из трёх скриптов «есть ли строка» не решает конвейер printf → grep -q (комментарии не в счёт).
+for f in scripts/hil/hil.sh scripts/hil/checks/run_checks.sh scripts/hil/checks/run_cancel_matrix.sh; do
+    check "$f: нет конвейера printf → grep -q" \
+        '! grep -nE "printf .*\| *grep +(-[A-Za-z]* +)*-[A-Za-z]*q" "$REPO_ROOT/$f" | grep -v "^[0-9]*:[[:space:]]*#"'
+done
 # Успешный путь не задет: контроллер есть — причины таймаута в выводе нет,
 # и штатный off не звался (моторы остановлены, sim time стоит, замок держится).
 reset_state

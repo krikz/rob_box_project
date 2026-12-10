@@ -33,8 +33,10 @@ def box(
     started_at="2026-12-07T15:35:39Z",
     restart_count=0,
     restart_policy="unless-stopped",
+    container_id=None,
 ):
-    return {
+    """Запись снимка агента. Без ``container_id`` — как от агента до #5392: поля ``id`` в записи нет."""
+    record = {
         "name": name,
         "state": state,
         "health": health,
@@ -44,10 +46,17 @@ def box(
         "restart_count": restart_count,
         "restart_policy": restart_policy,
     }
+    if container_id is not None:
+        record["id"] = container_id
+    return record
 
 
-def snap(host, *containers, hil=False):
-    return {"host": host, "project": host, "time": 0.0, "hil_locked": hil, "containers": list(containers)}
+def snap(host, *containers, hil=False, boot_id=None):
+    """Снимок агента. Без ``boot_id`` — как от агента до #5392."""
+    snapshot = {"host": host, "project": host, "time": 0.0, "hil_locked": hil, "containers": list(containers)}
+    if boot_id is not None:
+        snapshot["boot_id"] = boot_id
+    return snapshot
 
 
 class Robot:
@@ -79,8 +88,8 @@ class Robot:
             self.now += TICK
             alert.tick(self.state, self.agents, self.now, self._fetch, self._send)
 
-    def set(self, host, *containers, hil=False):
-        self.snapshots[host] = snap(host, *containers, hil=hil)
+    def set(self, host, *containers, hil=False, boot_id=None):
+        self.snapshots[host] = snap(host, *containers, hil=hil, boot_id=boot_id)
 
 
 UNHEALTHY_NAV2 = box("nav2", health="unhealthy", reason="nav2 healthcheck: /planner_server is 'inactive', want active")
@@ -382,6 +391,97 @@ def test_single_restart_is_not_a_loop():
     assert robot.sent == []
 
 
+BOOT_1, BOOT_2 = "ee323176-1feb-4981-a073-cc81f5798244", "0b6f3c1e-7a52-4a1d-9d0e-5f1c2b3a4d5e"
+
+
+def test_reboot_and_deploy_in_a_row_are_not_a_restart_loop():
+    # #5392, 10.12.2026 08:34–08:48Z: мягкая перезагрузка платы и деплой подряд — сторож написал «по кругу»
+    # про 15 исправных контейнеров. Перезагрузка и пересоздание деплоем — действия оператора, не круг.
+    robot = Robot()
+    robot.set("sound", box("voice-assistant", container_id="aaa", started_at="2026-12-10T08:00:00Z"), boot_id=BOOT_1)
+    robot.run(60)
+    robot.snapshots["sound"] = None  # плата перезагружается: агент молчит
+    robot.run(90)
+    robot.set("sound", box("voice-assistant", container_id="aaa", started_at="2026-12-10T08:35:10Z"), boot_id=BOOT_2)
+    robot.run(30)
+    assert robot.state["containers"]["sound/voice-assistant"]["starts"] == [], "первый старт после перезагрузки"
+    robot.run(5 * 60)
+    # Деплой: compose down и up -d создают контейнер заново. Три деплоя за десять минут — три новых контейнера.
+    for container_id, started_at in (("bbb", "08:42:00"), ("ccc", "08:44:00"), ("ddd", "08:46:00")):
+        robot.set(
+            "sound",
+            box("voice-assistant", container_id=container_id, started_at=f"2026-12-10T{started_at}Z"),
+            boot_id=BOOT_2,
+        )
+        robot.run(120)
+    assert robot.state["containers"]["sound/voice-assistant"]["starts"] == [], "пересоздание деплоем"
+    robot.run(3600)
+    assert robot.sent == []
+
+
+def test_first_start_after_reboot_is_not_counted_even_when_the_agent_answers_first():
+    # После перезагрузки агент отвечает раньше, чем docker запустил остальные контейнеры: первый снимок новой
+    # загрузки показывает контейнер ещё остановленным, второй — запущенным. Это первый старт загрузки, не перезапуск.
+    robot = Robot()
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T07:00:00Z"), boot_id=BOOT_1)
+    robot.run(60)
+    robot.set(
+        "vision",
+        box("oak-d", container_id="aaa", started_at="2026-12-10T07:00:00Z", state="exited", exit_code=255),
+        boot_id=BOOT_2,
+    )
+    robot.run(30)
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T08:12:00Z"), boot_id=BOOT_2)
+    robot.run(30)
+    assert robot.state["containers"]["vision/oak-d"]["starts"] == []
+    # 08:15Z: oak-d дал кадр со второго запуска. Два перезапуска того же контейнера в эту загрузку — ещё не круг.
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T08:13:00Z"), boot_id=BOOT_2)
+    robot.run(60)
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T08:14:00Z"), boot_id=BOOT_2)
+    robot.run(60)
+    assert robot.sent == []
+    # Третий перезапуск за десять минут — круг: тот же контейнер, та же загрузка.
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T08:15:00Z"), boot_id=BOOT_2)
+    robot.run(60)
+    assert len(robot.sent) == 1 and "Vision / oak-d — перезапускается по кругу: стартов 3 за 10 мин" in robot.sent[0]
+
+
+def test_same_container_restarting_in_one_boot_is_still_a_loop():
+    # Настоящий круг: docker перезапускает один и тот же контейнер (политика перезапуска), плата не перезагружалась.
+    robot = Robot()
+    for attempt in range(5):
+        robot.set(
+            "vision",
+            box(
+                "oak-d",
+                container_id="aaa",
+                health="starting",
+                started_at=f"2026-12-07T16:0{attempt}:00Z",
+                restart_count=attempt,
+            ),
+            boot_id=BOOT_1,
+        )
+        robot.run(60)
+    loops = [message for message in robot.sent if "перезапускается по кругу" in message]
+    assert len(loops) == 1, robot.sent
+    assert "Vision / oak-d — перезапускается по кругу: стартов 3 за 10 мин" in loops[0]
+
+
+def test_state_saved_before_ids_does_not_count_the_upgrade_deploy_as_a_start():
+    # Состояние записал сторож до #5392: в записи контейнера нет container_id и boot_id. Деплой этой правки
+    # создаёт контейнер заново — что было до него, неизвестно, старт не считается. Дальше счёт обычный.
+    robot = Robot()
+    robot.run(60)
+    record = robot.state["containers"]["vision/oak-d"]
+    del record["container_id"], record["boot_id"]
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T10:17:00Z"), boot_id=BOOT_1)
+    robot.run(60)
+    assert record["starts"] == [] and record["container_id"] == "aaa" and record["boot_id"] == BOOT_1
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T10:19:00Z"), boot_id=BOOT_1)
+    robot.run(30)
+    assert len(record["starts"]) == 1
+
+
 # --- узел молчит, HIL -----------------------------------------------------------------------------------------
 
 
@@ -496,11 +596,246 @@ def test_run_loop_survives_a_broken_snapshot_and_saves_state(tmp_path, capsys):
         clock=now,
         sleep=lambda _s: None,
         ticks=4,
+        monotonic=lambda: clock["t"],  # монотонные часы идут вместе с часами платы: шагов нет
     )
     assert code == 0
     assert len(sent) == 1 and "Main / nav2" in sent[0]
     assert json.loads(state_path.read_text(encoding="utf-8"))["containers"]["main/nav2"]["alerted"] is True
     assert "такт упал" in capsys.readouterr().out
+
+
+# --- часы платы шагают (платы без RTC) -------------------------------------------------------------------------
+
+
+class World:
+    """Подменные часы платы, монотонные часы и снимки для ``alert.run``: такт — 30 с, как в сторожe."""
+
+    def __init__(self, wall=T0):
+        self.wall = wall
+        self.steady = 500.0
+        self.tick = 0
+        self.sent: list[str] = []
+        self.checkpoints: dict[int, list[str]] = {}
+        self.snapshots = {
+            "main": snap("main", box("nav2", container_id="n1"), box("rtabmap", container_id="r1"), boot_id=BOOT_1),
+            "vision": snap("vision", box("oak-d", container_id="o1"), boot_id=BOOT_1),
+            "sound": snap("sound", box("telegram-bot", container_id="t1"), boot_id=BOOT_1),
+        }
+
+    def pass_time(self, seconds=TICK):
+        self.wall += seconds
+        self.steady += seconds
+        self.tick += 1
+
+
+def drive(world, state_path, ticks, before_tick=lambda world: None):
+    """Один запуск сторожа на ``ticks`` тактов. ``before_tick`` меняет мир перед тактом ``world.tick``."""
+
+    def clock():
+        before_tick(world)
+        world.checkpoints[world.tick] = list(world.sent)
+        return world.wall
+
+    agents = {host: f"http://{host}" for host in world.snapshots}
+    code = alert.run(
+        agents,
+        str(state_path),
+        lambda text: world.sent.append(text) or True,
+        fetch=lambda url: world.snapshots[url.removeprefix("http://")],
+        clock=clock,
+        sleep=world.pass_time,
+        ticks=ticks,
+        monotonic=lambda: world.steady,
+    )
+    assert code == 0
+    world.pass_time()  # сторож остановлен; до следующего запуска проходит такт
+
+
+def test_clock_step_after_power_on_does_not_report_a_booting_pi(tmp_path, capsys):
+    # #5392, 10.12.2026 08:10Z: после включения Sound Pi стартовал с часами из прошлого, Vision Pi ещё
+    # загружался. chrony перевёл часы на 1416,5 часа вперёд — сторож написал «Vision Pi не отвечает 1416 ч 34 мин».
+    behind = 1416.5 * 3600
+    world = World(wall=T0 - behind)
+    world.snapshots["vision"] = None
+
+    def before_tick(world):
+        if world.tick == 3:
+            world.wall += behind  # chrony сверил часы платы
+        if world.tick == 6:
+            world.snapshots["vision"] = snap("vision", box("oak-d", container_id="o1"), boot_id=BOOT_2)
+
+    drive(world, tmp_path / "alert_state.json", ticks=40, before_tick=before_tick)
+    assert world.sent == []
+    assert "часы платы шагнули на +5099400 с" in capsys.readouterr().out
+
+
+def test_silent_pi_is_reported_after_five_real_minutes_across_a_clock_step(tmp_path):
+    # Шаг часов вперёд не приближает сообщение, шаг назад его не отменяет: считаются настоящие минуты.
+    for step in (90.0, -3600.0):
+        world = World()
+        world.snapshots["vision"] = None
+
+        def before_tick(world, step=step):
+            if world.tick == 4:
+                world.wall += step
+
+        state_path = tmp_path / f"alert_state_{int(step)}.json"
+        drive(world, state_path, ticks=13, before_tick=before_tick)
+        assert world.checkpoints[10] == [], f"шаг {step}: сообщение ушло раньше пяти минут"
+        assert len(world.sent) == 1, world.sent
+        assert "Vision Pi не отвечает 5 мин: агент здоровья недоступен" in world.sent[0]
+
+
+def test_small_clock_correction_is_not_a_step(tmp_path, capsys):
+    # chrony правит малую разницу плавно: секунды за такт — не шаг, отметки не трогаются.
+    world = World()
+    world.snapshots["vision"] = None
+
+    def before_tick(world):
+        if world.tick in (2, 5):
+            world.wall += 4.0
+
+    drive(world, tmp_path / "alert_state.json", ticks=8, before_tick=before_tick)
+    assert "часы платы шагнули" not in capsys.readouterr().out
+
+
+def test_restart_with_the_board_clock_behind_the_saved_state_keeps_the_watchdog_working(tmp_path):
+    # Плата без RTC и без сохранённого времени включается с часами из прошлого. Состояние на диске записано
+    # по верным часам: его отметки «в будущем». Без перевода отметок пауза между красными сообщениями
+    # (last_red_message) держала бы сторожа немым, пока часы не догонят, а после шага chrony — ещё дольше.
+    state_path = tmp_path / "alert_state.json"
+    world = World()
+    world.snapshots["main"] = snap("main", UNHEALTHY_NAV2, box("rtabmap", container_id="r1"), boot_id=BOOT_1)
+    drive(world, state_path, ticks=13)
+    assert len(world.sent) == 1 and "Main / nav2 — красный 5 мин" in world.sent[0]
+
+    behind = 59 * 86400.0
+    world.wall -= behind  # питание выключили и включили: часы платы из прошлого
+    world.snapshots["main"] = snap("main", UNHEALTHY_NAV2, box("rtabmap", container_id="r1"), boot_id=BOOT_2)
+
+    def before_tick(world):
+        if world.tick == 16:
+            world.wall += behind  # chrony сверил часы
+        if world.tick == 18:  # новая неисправность уже по верным часам
+            world.snapshots["main"] = snap(
+                "main",
+                UNHEALTHY_NAV2,
+                box("rtabmap", container_id="r1", health="unhealthy", reason="rtabmap: нет одометрии"),
+                boot_id=BOOT_2,
+            )
+
+    drive(world, state_path, ticks=20, before_tick=before_tick)
+    assert len(world.sent) == 2, world.sent
+    assert "Main / nav2" not in world.sent[1], "о красном nav2 сказано до выключения"
+    assert "Main / rtabmap — красный 5 мин: unhealthy: rtabmap: нет одометрии" in world.sent[1]
+
+
+def test_restart_does_not_join_two_brief_reds_into_five_minutes(tmp_path):
+    # #5392, 10.12.2026 11:00–11:06Z. Деплой: контейнеры Sound Pi секунду стоят created, сторож запущен этим же
+    # деплоем и записал состояние на первом такте. Через пять минут мягкая перезагрузка Sound Pi: на первом
+    # такте после загрузки контейнеры снова created. Сторож написал «красный 5 мин: не работает: created».
+    state_path = tmp_path / "alert_state.json"
+    world = World()
+    drive(world, state_path, ticks=3)
+    world.snapshots["sound"] = snap("sound", box("telegram-bot", container_id="t2", state="created"), boot_id=BOOT_1)
+    drive(world, state_path, ticks=1)
+    assert world.sent == []
+    world.pass_time(270)  # контейнер давно работает, но сторожа остановили раньше, чем он записал это на диск
+    world.snapshots["sound"] = snap("sound", box("telegram-bot", container_id="t3", state="created"), boot_id=BOOT_2)
+    start = world.tick
+
+    def before_tick(world):
+        if world.tick == start + 1:
+            world.snapshots["sound"] = snap("sound", box("telegram-bot", container_id="t3"), boot_id=BOOT_2)
+
+    drive(world, state_path, ticks=12, before_tick=before_tick)
+    assert world.sent == []
+
+
+def test_unreported_red_is_counted_from_the_restart(tmp_path):
+    # Сторожа перезапустили, когда nav2 был красным три минуты и о нём ещё не сказано. Время без сторожа красным
+    # не считается: сообщение приходит через пять минут наблюдения после запуска — не раньше и не позже.
+    state_path = tmp_path / "alert_state.json"
+    world = World()
+    world.snapshots["main"] = snap("main", UNHEALTHY_NAV2, box("rtabmap", container_id="r1"), boot_id=BOOT_1)
+    drive(world, state_path, ticks=6)
+    assert world.sent == []
+    start = world.tick
+    drive(world, state_path, ticks=13)
+    assert world.checkpoints[start + 10] == [], "сообщение раньше пяти минут наблюдения"
+    assert len(world.sent) == 1 and "Main / nav2 — красный 5 мин" in world.sent[0]
+
+
+def test_unreported_pi_silence_does_not_survive_a_restart(tmp_path):
+    # То же для узла: агент молчал на первом такте (его пересоздавал деплой), через пять минут сторож запущен
+    # снова, и на первом такте узел опять молчит (плата загружается). Два мгновения — не «не отвечает 5 мин».
+    state_path = tmp_path / "alert_state.json"
+    world = World()
+    drive(world, state_path, ticks=2)
+    vision = world.snapshots["vision"]
+    world.snapshots["vision"] = None
+    drive(world, state_path, ticks=1)
+    world.snapshots["vision"] = vision
+    world.pass_time(270)
+    world.snapshots["vision"] = None
+    start = world.tick
+
+    def before_tick(world):
+        if world.tick == start + 1:
+            world.snapshots["vision"] = vision
+
+    drive(world, state_path, ticks=12, before_tick=before_tick)
+    assert world.sent == []
+
+
+def test_resume_keeps_what_was_already_said():
+    robot = Robot()
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.snapshots["vision"] = None
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1 and "Main / nav2" in robot.sent[0] and "Vision Pi не отвечает" in robot.sent[0]
+    robot.set("sound", box("telegram-bot", health="unhealthy", reason="нет связи с Bot API"))
+    robot.snapshots["main"] = None
+    robot.run(60)
+    before = json.loads(json.dumps(robot.state))
+    rules.resume(robot.state)
+
+    assert robot.state["containers"]["main/nav2"] == before["containers"]["main/nav2"], "о nav2 уже сказано"
+    assert robot.state["hosts"]["vision"] == before["hosts"]["vision"], "о Vision Pi уже сказано"
+    bot = robot.state["containers"]["sound/telegram-bot"]
+    assert before["containers"]["sound/telegram-bot"]["red_since"] is not None
+    assert bot["red_since"] is None and bot["reason"] == "" and bot["alerted"] is False
+    assert before["hosts"]["main"]["down_since"] is not None
+    assert robot.state["hosts"]["main"]["down_since"] is None and robot.state["hosts"]["main"]["down_alerted"] is False
+
+
+def test_shift_clock_moves_every_timestamp_and_keeps_the_flags():
+    robot = Robot()
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.snapshots["vision"] = None
+    robot.run(6 * 60)
+    robot.set("sound", box("telegram-bot", started_at="2026-12-07T16:00:00Z", restart_count=1))
+    robot.run(30)
+    robot.state["saved_at"] = robot.now
+    before = json.loads(json.dumps(robot.state))
+    rules.shift_clock(robot.state, 1000.0)
+
+    nav2, old_nav2 = robot.state["containers"]["main/nav2"], before["containers"]["main/nav2"]
+    for field in ("first_seen", "last_seen", "red_since", "alerted_red_since"):
+        assert nav2[field] == old_nav2[field] + 1000.0, field
+    assert nav2["incidents"] == [moment + 1000.0 for moment in old_nav2["incidents"]] and nav2["incidents"]
+    assert nav2["green_since"] is None and nav2["alerted"] is True and nav2["reason"] == old_nav2["reason"]
+    bot, old_bot = robot.state["containers"]["sound/telegram-bot"], before["containers"]["sound/telegram-bot"]
+    assert bot["starts"] == [moment + 1000.0 for moment in old_bot["starts"]] and len(bot["starts"]) == 1
+    assert bot["green_since"] == old_bot["green_since"] + 1000.0
+    assert robot.state["hosts"]["vision"]["down_since"] == before["hosts"]["vision"]["down_since"] + 1000.0
+    assert robot.state["hosts"]["vision"]["down_alerted"] is True
+    assert robot.state["hosts"]["main"]["down_since"] is None
+    assert robot.state["last_red_message"] == before["last_red_message"] + 1000.0
+    assert robot.state["last_green_message"] is None
+    assert robot.state["saved_at"] == before["saved_at"] + 1000.0
+    # Отсчёты не изменились: то, что было пора сказать до шага, пора и после него — и ничего сверх того.
+    assert rules.due(robot.state, robot.now + 1000.0) == rules.due(before, robot.now)
 
 
 # --- сторож: окружение и healthcheck --------------------------------------------------------------------------
@@ -560,7 +895,13 @@ def _inspect(name, status="running", health="healthy", output="", exit_code=0, p
     state = {"Status": status, "ExitCode": exit_code, "StartedAt": "2026-12-07T15:35:39.2Z"}
     if health != "none":
         state["Health"] = {"Status": health, "Log": [{"ExitCode": probe_exit, "Output": output}]}
-    return {"Name": f"/{name}", "State": state, "RestartCount": 2, "HostConfig": {"RestartPolicy": {"Name": policy}}}
+    return {
+        "Id": "3f5accc2d19bc9ff2a819d0dc78eae1d6f3735ef2cf41fb7a16090872b8f5c41",
+        "Name": f"/{name}",
+        "State": state,
+        "RestartCount": 2,
+        "HostConfig": {"RestartPolicy": {"Name": policy}},
+    }
 
 
 def test_agent_reports_only_its_compose_project():
@@ -576,11 +917,13 @@ def test_agent_reports_only_its_compose_project():
     def get(path):
         return listing if path.startswith("/containers/json") else inspects[path.split("/")[2]]
 
-    result = agent.snapshot("main", "main", get=get, now=lambda: 5.0)
+    result = agent.snapshot("main", "main", get=get, now=lambda: 5.0, boot_id=lambda: "boot-1")
     assert result["host"] == "main" and result["hil_locked"] is False and result["time"] == 5.0
+    assert result["boot_id"] == "boot-1"
     assert result["containers"] == [
         {
             "name": "nav2",
+            "id": "3f5accc2d19b",
             "state": "running",
             "health": "unhealthy",
             "exit_code": 0,
@@ -621,6 +964,16 @@ def test_agent_sees_hil_lock(tmp_path):
     lock.write_text("", encoding="utf-8")
     assert agent.snapshot("main", "main", str(lock), get=get)["hil_locked"] is True
     assert agent.snapshot("vision", "vision", "", get=get)["hil_locked"] is False
+
+
+def test_agent_reads_the_boot_id_of_the_board(tmp_path):
+    boot_file = tmp_path / "boot_id"
+    boot_file.write_text("ee323176-1feb-4981-a073-cc81f5798244\n", encoding="ascii")
+    assert agent.read_boot_id(str(boot_file)) == "ee323176-1feb-4981-a073-cc81f5798244"
+    # Файла нет — пустая строка: сторож считает старты по-старому, агент не падает.
+    assert agent.read_boot_id(str(tmp_path / "missing")) == ""
+    assert agent.BOOT_ID_PATH == "/proc/sys/kernel/random/boot_id"
+    assert agent.describe({"Name": "/nav2"})["id"] == ""
 
 
 # --- compose: агент на каждой Pi, сторож на Sound -------------------------------------------------------------
