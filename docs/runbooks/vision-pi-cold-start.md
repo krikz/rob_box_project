@@ -59,7 +59,7 @@ ssh pi@vision-pi 'cat ~/.local/state/robbox_vision_health.prom'
 
 **Симптомы:** pull при деплое или ручном обновлении вернул ошибку;
 в выводе видно `no such host`/`i/o timeout` для `ghcr.io` или build-host
-(katana, 10.1.1.249:5000).
+(katana, 192.168.2.122:5000).
 
 **Что делать:**
 

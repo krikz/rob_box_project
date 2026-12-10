@@ -26,7 +26,7 @@
   настраивает глобальный ``TracerProvider`` + ``BatchSpanProcessor`` с
   OTLP-экспортёром и включает httpx auto-instrumentation
   (``opentelemetry-instrumentation-httpx``). Endpoint читается из
-  ``OTEL_EXPORTER_OTLP_ENDPOINT`` (default ``http://10.1.1.249:4317`` —
+  ``OTEL_EXPORTER_OTLP_ENDPOINT`` (default ``http://192.168.2.122:4317`` —
   otel-collector на мониторинг-машине).
 * ``start_span(name, attributes)`` — контекст-менеджер. Всегда можно
   использовать в прод-коде; без OTel отдаёт no-op span с теми же методами
@@ -71,10 +71,10 @@ except Exception:  # noqa: BLE001 — exercised via unit tests
     TracerProvider = None  # type: ignore[assignment,misc]
     BatchSpanProcessor = None  # type: ignore[assignment,misc]
 
-# Default OTLP endpoint — otel-collector на мониторинг-машине (249).
+# Default OTLP endpoint — otel-collector на мониторинг-машине (katana).
 # Переопределяется через OTEL_EXPORTER_OTLP_ENDPOINT (стандартная env OTel).
 DEFAULT_OTLP_ENDPOINT: str = os.environ.get(
-    "OTEL_EXPORTER_OTLP_ENDPOINT", "http://10.1.1.249:4317"
+    "OTEL_EXPORTER_OTLP_ENDPOINT", "http://192.168.2.122:4317"
 )
 
 # Трейсер по умолчанию для всех нод voice-пакета.
