@@ -12,11 +12,13 @@
 # «No such image: .../nav2-humble-dev-acd5a8d». Образ в registry был жив,
 # локально тот же sha лежал под старым тегом — пропало именно имя.
 #
-# Почему prune посчитал in-use тег unused, не установлено (recreate на
-# живом роботе запрещён). Скрипт делает уборку безопасной независимо от
-# причины: тег, на который ссылается ЛЮБОЙ контейнер (running или stopped),
-# не снимается. Мусор — образы, на которые не ссылается ни один контейнер,
-# — по-прежнему удаляется, иначе шаг теряет смысл.
+# Причина (#5347, воспроизведено опытом): `docker image prune -a` снимает
+# имена занятого образа по одному и останавливается только на последнем.
+# У образа с двумя тегами пропадает тот, из которого создан контейнер, и
+# остаётся старый; освобождено 0B. Скрипт таких образов не касается: тег,
+# на который ссылается ЛЮБОЙ контейнер (running или stopped), не снимается.
+# Мусор — образы, на которые не ссылается ни один контейнер, — удаляется,
+# иначе шаг теряет смысл.
 #
 # После уборки — детерминированная проверка: каждый образ из
 # `docker compose config --images` должен проходить `docker image inspect`.
@@ -97,9 +99,48 @@ in_use() { grep -qxF -- "$1" "$in_use_file"; }
 # никогда не сходится, и in-use уходит в rmi (демон без -f отказывает,
 # но защита — не скрипт, а отказ демона, плюс лживый WARN).
 # --no-trunc даёт тот же sha256:+64hex, что и .Image. Один ID встречается
-# несколько раз (по тегу) — удаляем один раз. `docker rmi` по полному ID
-# снимает ВСЕ теги образа; раз ни один контейнер на него не ссылается,
-# терять нечего. In-use ID не передаём в rmi вообще.
+# несколько раз (по тегу) — берём один раз. In-use ID и его имена в rmi
+# не передаём вообще.
+#
+# Удаляем по именам, а не по ID (#5347). `docker rmi <id>` без -f отказывает,
+# когда у образа больше одного имени: «image is referenced in multiple
+# repositories». На платах у старого образа от 2 до 23 имён: каждая сборка
+# даёт сервису без изменений ещё один SHA-тег на тот же образ. Уборка по ID
+# поэтому не удаляла ничего: замер 09.12.2026 — 52 образа на трёх платах,
+# 22,6 ГБ на Main Pi, `docker system df` до и после шага одинаков.
+# `docker rmi <имя>` снимает одно имя, последнее имя удаляет сам образ.
+# -f не используется: образ, который успел занять контейнер, демон на
+# последнем имени не отдаст, а снятое раньше имя вернёт restore_tags ниже.
+
+image_exists() { docker image inspect "$1" >/dev/null 2>&1; }
+
+# names_of <id> <RepoTags|RepoDigests> — имена образа этого вида, по строке.
+names_of() {
+    docker image inspect -f "{{range .$2}}{{println .}}{{end}}" "$1" 2>/dev/null | sed '/^$/d'
+}
+
+# remove_unused_image <id> — код 0: образа на плате больше нет.
+# Сначала теги одним вызовом, потом ссылки по digest, потом сам ID (образ
+# без имён). Успех — это отсутствие образа, а не код rmi: последний тег
+# удаляет образ вместе с его digest-ссылками, и rmi по ним уже нечего снимать.
+remove_unused_image() {
+    local iid="$1" kind out reason="" names=()
+    for kind in RepoTags RepoDigests; do
+        image_exists "$iid" || break
+        mapfile -t names < <(names_of "$iid" "$kind")
+        [ "${#names[@]}" -gt 0 ] || continue
+        out="$(docker rmi "${names[@]}" 2>&1)" || reason="$(printf '%s\n' "$out" | grep -v '^$' | tail -n 1)"
+    done
+    if image_exists "$iid"; then
+        out="$(docker rmi "$iid" 2>&1)" || reason="$(printf '%s\n' "$out" | grep -v '^$' | tail -n 1)"
+    fi
+    if image_exists "$iid"; then
+        warn "не удалил неиспользуемый образ $iid: ${reason:-docker причину не назвал}"
+        return 1
+    fi
+    echo "removed unused image $iid"
+}
+
 unused_file="$(mktemp)"
 images_rc=0
 all_ids="$(docker images -aq --no-trunc 2>/dev/null)" || images_rc=$?
@@ -116,16 +157,22 @@ else
     if [ -s "$unused_file" ]; then
         if [ "$dry_run" -eq 1 ]; then
             echo "DRY-RUN: удалил бы образы без контейнеров:"
-            sed 's/^/  /' "$unused_file"
-        else
             while IFS= read -r iid; do
                 [ -n "$iid" ] || continue
-                if docker rmi "$iid" >/dev/null 2>&1; then
-                    echo "removed unused image $iid"
+                echo "  $iid (имён: $(names_of "$iid" RepoTags | wc -l))"
+            done < "$unused_file"
+        else
+            removed=0
+            kept=0
+            while IFS= read -r iid; do
+                [ -n "$iid" ] || continue
+                if remove_unused_image "$iid"; then
+                    removed=$((removed + 1))
                 else
-                    warn "не удалил неиспользуемый образ $iid (возможно, его держит build cache — это не тег контейнера)"
+                    kept=$((kept + 1))
                 fi
             done < "$unused_file"
+            echo "unused images: удалено $removed, не удалено $kept"
         fi
     else
         echo "unused images: none"
