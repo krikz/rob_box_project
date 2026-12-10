@@ -276,6 +276,16 @@ class Pace:
 #: Потолок времени цели на коротком плече — тот же, что у Depot (``route.TIMEOUT``).
 GOAL_TIMEOUT_MIN_S = 200.0
 
+#: Готовность rtabmap после перезапуска — первое сообщение в этой теме: в localization узел пишет в неё позу на
+#: каждом обновлении (стенд 10.12.2026: 9 сообщений за 9 с). Позу из базы узел привязывает к первому
+#: обработанному кадру; робот, который к этому кадру уже повернулся, получает этот поворот ошибкой курса.
+#: Прогон l03b 10.12.2026: контейнер запущен в 05:31:17Z, первый кадр — 05:31:23.97Z, поворот шага probe начался
+#: на 1.4 с раньше кадра — ошибка курса 24° держалась 15 минут и 36 м пути, маршрут 1/24 (карта без меток).
+LOC_READY_TOPIC = "/rtabmap/localization_pose"
+#: Сколько секунд стены шаг ``wait_loc`` ждёт это сообщение. В том же прогоне от запуска контейнера до первого
+#: кадра прошло 6.9 с (база этажа — 96 МБ, 1313 узлов).
+LOC_READY_TIMEOUT_S = 120.0
+
 
 def goal_timeout_s(x: float, y: float, name: str, pace: Pace = Pace()) -> float:
     """Потолок времени цели из позы (x, y) до точки ``name``, sim-секунд: путь по этажу на ``pace.speed_mps``
@@ -803,6 +813,16 @@ def _event_time(seg: Segment) -> float:
     return mark.sim if mark is not None else seg.t0
 
 
+def _ready_fact(seg: Segment) -> str:
+    """Через сколько секунд после рестарта rtabmap дал первое обновление (``EVENT LOC_READY`` шага ``wait_loc``)."""
+    ready = seg.first("LOC_READY")
+    if ready is None:
+        return ""
+    if ready.get("ok") != "1":
+        return f" rtabmap не дал обновления за {ready.num('wait_s') or 0.0:.0f} с"
+    return f" rtabmap_ready_s={ready.sim - _event_time(seg):.1f}"
+
+
 def _teleported(seg: Segment) -> bool:
     """В отрезке есть состоявшийся телепорт (``EVENT TELEPORT … ok=1``)."""
     return any(e.kind == "TELEPORT" and e.get("ok") == "1" for e in seg.events)
@@ -828,10 +848,10 @@ def fix_verdict(block: str, segs: Sequence[Segment], samples: Sequence, crit: Cr
             continue
         fix = fix_result(samples, _event_time(seg), seg.t1, crit)
         found += fix.status == FOUND
-        tail = ""
+        tail = _ready_fact(seg)
         if seg.goals:
             g = seg.goals[-1]
-            tail = f" затем {g.name}:{arrival(g, crit)}"
+            tail += f" затем {g.name}:{arrival(g, crit)}"
         facts.append(f"{seg.name}{where}: {fix.facts()}{tail}")
     facts.insert(
         0,

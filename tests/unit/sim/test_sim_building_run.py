@@ -327,7 +327,7 @@ def test_step_script_uses_module_not_own_rules():
     text = (REPO / "scripts/hil/video/building_step.py").read_text(encoding="utf-8")
     for needle in (
         "br.set_pose_request", "br.similar_target", "br.KIDNAPS", "br.Criteria().arrive_m", "br.event_line",
-        "br.goal_timeout_s(",
+        "br.goal_timeout_s(", "br.LOC_READY_TOPIC", "br.LOC_READY_TIMEOUT_S",
     ):  # fmt: skip
         assert needle in text
     # съёмка: маршрут и руление — из building_survey, шаг своих правил не держит
