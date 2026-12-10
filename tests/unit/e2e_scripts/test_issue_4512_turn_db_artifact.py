@@ -43,7 +43,7 @@ def test_collect_function_reads_wal_and_never_live_data():
 
 
 def test_workflow_pushes_helper_and_does_not_upload_db_or_tar():
-    assert "scripts/ci/e2e/dialog_db_summary.py ros2@10.1.1.249:/tmp/dialog_db_summary.py" in WORKFLOW
+    assert 'scripts/ci/e2e/dialog_db_summary.py "ros2@${E2E_HOST}:/tmp/dialog_db_summary.py"' in WORKFLOW
     assert "/tmp/dialog_db_summary.py && echo HARNESS_PUSHED" in WORKFLOW
     # репо публичное: тексты реплик не в артефакт -- в upload-паттернах нет ни *.tar, ни *.db
     patterns = re.findall(r"/tmp/e2e_artifacts_\$\{\{ github\.run_id \}\}/\S+", WORKFLOW)
