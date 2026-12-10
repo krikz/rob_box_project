@@ -20,12 +20,27 @@ x-container-logs: &container-logs
     max-size: "50m"
     max-file: "4"
 
+# Остановка контейнера (#5340). `docker stop` и `compose down` шлют сигнал только PID 1 контейнера, а PID 1
+# получает лишь те сигналы, на которые сам поставил обработчик. `ros2 launch`, `ros2 run`, python-скрипты и
+# zenohd обработчика SIGTERM не ставят: контейнер стоял до таймаута и получал SIGKILL (замер 09.12.2026,
+# деплой 48428607848: 23 контейнера из 29, шаг остановки 42-63 с на плату). Узел rclpy на rmw_zenoh по
+# SIGTERM к тому же не выходит, по SIGINT выходит штатно. Поэтому сервис получает одно из трёх:
+#   init: true                        PID 1 - docker-init, сигнал доходит до процесса (zenohd, python-скрипт);
+#   stop_signal: SIGINT               `ros2 launch`: гасит свои узлы сам и ждёт их;
+#   init + SIGINT + группа процессов  `ros2 run`: обёртка сигнал узлу не передаёт, поэтому SIGINT получают
+#                                     обёртка и узел вместе, как по Ctrl-C в терминале.
+# Сервис, у которого SIGTERM ловит стартовый скрипт или сам узел, этих строк не получает.
+# Сторож: tests/unit/docker/test_container_stop.py.
+x-stop-process-group: &stop-process-group "TINI_KILL_PROCESS_GROUP=1"
+
 services:
   # Zenoh Router - центральный роутер для связи между Pi и облаком
   zenoh-router:
     image: eclipse/zenoh:1.10.2
     container_name: zenoh-router
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
+    init: true
     network_mode: host
     environment:
       - RUST_LOG=zenoh=info
@@ -53,6 +68,9 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:twist-mux-${ROS_DISTRO:-humble}-${TWIST_MUX_TAG:-${IMAGE_TAG}}
     container_name: twist-mux
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    init: true
+    stop_signal: SIGINT
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -63,6 +81,7 @@ services:
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
       - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -88,6 +107,9 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:robot-state-publisher-${ROS_DISTRO:-humble}-${ROBOT_STATE_PUBLISHER_TAG:-${IMAGE_TAG}}
     container_name: robot-state-publisher
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    init: true
+    stop_signal: SIGINT
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -98,6 +120,7 @@ services:
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
       - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -242,6 +265,9 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:rtabmap-${ROS_DISTRO:-humble}-${RTABMAP_TAG:-${IMAGE_TAG}}
     container_name: imu-filter
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    init: true
+    stop_signal: SIGINT
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -254,6 +280,7 @@ services:
       - LD_LIBRARY_PATH=/opt/ros/${ROS_DISTRO:-humble}/opt/zenoh_cpp_vendor/lib:/opt/ros/${ROS_DISTRO:-humble}/lib/aarch64-linux-gnu:/opt/ros/${ROS_DISTRO:-humble}/lib
       - *rtabmap_imu_topic  # выход фильтра = вход rtabmap; пусто → фильтр выключен
       - IMU_FILTER_INPUT=${IMU_FILTER_INPUT:-/camera/camera/imu}  # сырой IMU OAK-D (Vision Pi)
+      - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -274,6 +301,9 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:ros2-control-${ROS_DISTRO:-humble}-${ROS2_CONTROL_TAG:-${IMAGE_TAG}}
     container_name: ros2-control
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    init: true
+    stop_signal: SIGINT
     network_mode: host
     privileged: true  # Для доступа к CAN интерфейсу
     environment:
@@ -292,6 +322,7 @@ services:
       # false — по eRPM холлов VESC. Ставить в .env Main Pi только после
       # проверки рулеткой (план в PR feat/wheel-odom-closed-loop-erpm).
       - DIFF_DRIVE_OPEN_LOOP=${DIFF_DRIVE_OPEN_LOOP:-}
+      - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -322,6 +353,8 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:lslidar-${ROS_DISTRO:-humble}-${LSLIDAR_TAG:-${IMAGE_TAG}}
     container_name: lslidar
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
+    stop_signal: SIGINT
     network_mode: host
     privileged: true  # Для доступа к USB/Serial устройству
     devices:
@@ -355,6 +388,8 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:perception-${ROS_DISTRO:-humble}-${PERCEPTION_TAG:-${IMAGE_TAG}}
     container_name: perception
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
+    stop_signal: SIGINT
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -508,6 +543,8 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
     container_name: teleop
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
+    init: true
     network_mode: host
     privileged: true  # Нужен для доступа к serial портам
     environment:
@@ -639,6 +676,8 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
     container_name: health-agent
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
+    init: true
     network_mode: host
     environment:
       - HEALTH_AGENT_HOST=main

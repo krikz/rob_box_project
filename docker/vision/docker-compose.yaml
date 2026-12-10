@@ -14,6 +14,19 @@ x-container-logs: &container-logs
     max-size: "50m"
     max-file: "4"
 
+# Остановка контейнера (#5340). `docker stop` и `compose down` шлют сигнал только PID 1 контейнера, а PID 1
+# получает лишь те сигналы, на которые сам поставил обработчик. `ros2 launch`, `ros2 run`, python-скрипты и
+# zenohd обработчика SIGTERM не ставят: контейнер стоял до таймаута и получал SIGKILL (замер 09.12.2026,
+# деплой 48428607848: 23 контейнера из 29, шаг остановки 42-63 с на плату). Узел rclpy на rmw_zenoh по
+# SIGTERM к тому же не выходит, по SIGINT выходит штатно. Поэтому сервис получает одно из трёх:
+#   init: true                        PID 1 - docker-init, сигнал доходит до процесса (zenohd, python-скрипт);
+#   stop_signal: SIGINT               `ros2 launch`: гасит свои узлы сам и ждёт их;
+#   init + SIGINT + группа процессов  `ros2 run`: обёртка сигнал узлу не передаёт, поэтому SIGINT получают
+#                                     обёртка и узел вместе, как по Ctrl-C в терминале.
+# Сервис, у которого SIGTERM ловит стартовый скрипт или сам узел, этих строк не получает.
+# Сторож: tests/unit/docker/test_container_stop.py.
+x-stop-process-group: &stop-process-group "TINI_KILL_PROCESS_GROUP=1"
+
 services:
   # Zenoh Router - локальный роутер для Vision Pi, подключается к Main Pi
   # Namespace НЕ используется здесь - он добавляется только на Main Pi при отправке в облако
@@ -21,6 +34,8 @@ services:
     image: eclipse/zenoh:1.10.2
     container_name: zenoh-router-vision
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
+    init: true
     # issue #2610 + GH task t_b79d0581: не пытаться рефетчить образ, который
     # уже лежит локально. С `pull_policy: missing`/`always` compose
     # при `up -d` без сети возвращает exit 1 и валит весь стек.
@@ -120,6 +135,8 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:led-matrix-${ROS_DISTRO:-humble}-${LED_MATRIX_TAG:-${IMAGE_TAG}}
     container_name: led-matrix
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
+    stop_signal: SIGINT
     pull_policy: if_not_present
     network_mode: host
     # mem_limit ADR-0111 (issue #2621): 406 MB RSS замер, даём 512 MB
@@ -163,6 +180,9 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:ceiling-camera-${ROS_DISTRO:-humble}-${CEILING_CAMERA_TAG:-${IMAGE_TAG}}
     container_name: ceiling-camera
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    init: true
+    stop_signal: SIGINT
     pull_policy: if_not_present
     network_mode: host
     # mem_limit ADR-0111 (issue #2621): 206 MB RSS замер, даём 512 MB
@@ -185,6 +205,7 @@ services:
       # выход /ceiling_camera/apriltag/{detections,tf}, не /detections OAK-D.
       # Выключено: камера не откалибрована (docs/guides/ceiling-camera-calibration.md).
       - CEILING_APRILTAG_ENABLED=${CEILING_APRILTAG_ENABLED:-false}
+      - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -267,6 +288,8 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:led-matrix-${ROS_DISTRO:-humble}-${LED_MATRIX_TAG:-${IMAGE_TAG}}
     container_name: health-agent-vision
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
+    init: true
     pull_policy: if_not_present
     network_mode: host
     # mem_limit ADR-0111: процесс python на стандартной библиотеке, 20 MB RSS.
@@ -351,6 +374,8 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:vision-hailo-${ROS_DISTRO:-humble}-${VISION_HAILO_TAG:-${IMAGE_TAG}}
     container_name: vision-hailo
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
+    stop_signal: SIGINT
     pull_policy: if_not_present
     network_mode: host
     # devices для /dev/hailo0 обязателен для real inference (Phase 1.5).
@@ -429,6 +454,8 @@ services:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:vision-hailo-${ROS_DISTRO:-humble}-${VISION_HAILO_TAG:-${IMAGE_TAG}}
     container_name: vision-face
     logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
+    stop_signal: SIGINT
     pull_policy: if_not_present
     network_mode: host
     devices:
