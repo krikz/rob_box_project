@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Тест scripts/deploy/stop_report.sh (issue #5340): отчёт называет контейнеры,
+# которых docker убил по таймауту, не меняет код команды остановки и не выдаёт
+# «не проверено» за «всё вышло».
+#
+# Замер 09.12.2026 (деплой 48428607848): из 29 контейнеров 23 не вышли по
+# SIGTERM за 20 с. В выводе `compose down` это не видно: строки `Stopped`
+# одинаковые. Видно только в журнале dockerd — строка из него взята сюда как есть.
+#
+# Фейковые docker и journalctl в PATH. Запуск: bash scripts/deploy/tests/test_stop_report.sh
+
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+SCRIPT="$REPO_ROOT/scripts/deploy/stop_report.sh"
+WORKFLOW="$REPO_ROOT/.github/workflows/L-Deploy and Verify.yml"
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+pass=0
+failures=0
+ok() { echo "PASS: $1"; pass=$((pass + 1)); }
+ko() { echo "FAIL: $1"; failures=$((failures + 1)); }
+check()  { local msg=$1; shift; if "$@"; then ok "$msg"; else ko "$msg"; fi; }
+refute() { local msg=$1; shift; if "$@"; then ko "$msg"; else ok "$msg"; fi; }
+
+mkdir -p "$WORK/bin"
+# docker ps -a --no-trunc: содержимое $WORK/containers.txt («<id> <имя>» по строке).
+cat > "$WORK/bin/docker" << 'FAKE'
+#!/usr/bin/env bash
+if [ "${1:-}" = "ps" ]; then
+    cat "$FAKE_STATE/containers.txt"
+    exit 0
+fi
+echo "fake docker: unexpected: $*" >&2
+exit 1
+FAKE
+# journalctl: содержимое $WORK/journal.txt; FAKE_JOURNAL_RC != 0 — журнал не читается.
+cat > "$WORK/bin/journalctl" << 'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_STATE/journalctl.args"
+[ "${FAKE_JOURNAL_RC:-0}" -eq 0 ] || exit "$FAKE_JOURNAL_RC"
+cat "$FAKE_STATE/journal.txt"
+FAKE
+# Команда остановки: пишет свои аргументы и выходит с кодом FAKE_STOP_RC.
+cat > "$WORK/bin/stop-command" << 'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_STATE/stop.args"
+exit "${FAKE_STOP_RC:-0}"
+FAKE
+chmod +x "$WORK/bin/docker" "$WORK/bin/journalctl" "$WORK/bin/stop-command"
+
+NAV2_ID="f635eb037d87e968ffeabc57dee2688bd9f17aa2e263c409b6cb96d02b10b076"
+ROUTER_ID="a26f5e56a00d651679b27041f826d12443c1f77db8ebae5c63783777f47b1ae0"
+FACE_ID="05b8e0e6e4abfa58237a7b1628faeab83cd1f57b333b53af80c89f733f74ff8f"
+ALIEN_ID="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+# Строка dockerd как на Vision Pi 10.12.2026 (journalctl -u docker -o cat), меняется только ID и сигнал.
+kill_line() {
+    printf 'time="2026-12-10T02:16:00.966385861+03:00" level=info msg="Container failed to exit within 20s of signal %s - using the force" container=%s spanID=19c53726f52748fd traceID=edf2352cf85df5467827f16d187f8579\n' "$2" "$1"
+}
+
+reset_state() {
+    printf '%s nav2\n%s zenoh-router-vision\n%s vision-face\n' "$NAV2_ID" "$ROUTER_ID" "$FACE_ID" > "$WORK/containers.txt"
+    : > "$WORK/journal.txt"
+    : > "$WORK/journalctl.args"
+    : > "$WORK/stop.args"
+    : > "$WORK/out.txt"
+    export FAKE_STATE="$WORK" FAKE_STOP_RC=0 FAKE_JOURNAL_RC=0
+}
+
+run_report() {
+    PATH="$WORK/bin:$PATH" bash "$SCRIPT" "$@" > "$WORK/out.txt" 2>&1
+}
+
+# --- все вышли по сигналу ---------------------------------------------------
+reset_state
+echo 'time="2026-12-10T02:16:00+03:00" level=info msg="ignoring event" container=whatever' >> "$WORK/journal.txt"
+check "clean: exits with the stop command code 0" run_report run stop-command compose down --timeout 20
+check "clean: says everyone left on the signal" grep -qx "stop: все 3 контейнеров вышли по сигналу" "$WORK/out.txt"
+refute "clean: no warning" grep -q "::warning" "$WORK/out.txt"
+check "clean: the stop command ran once with its arguments" test "$(cat "$WORK/stop.args")" = "compose down --timeout 20"
+check "clean: journal is read for the docker unit" grep -q -- "-u docker" "$WORK/journalctl.args"
+check "clean: journal is read from the moment before the stop" grep -Eq -- "--since @[0-9]+" "$WORK/journalctl.args"
+
+# --- двое убиты, третий вышел; чужой контейнер в журнале не считается --------
+reset_state
+{
+    kill_line "$ROUTER_ID" 15
+    kill_line "$FACE_ID" 2
+    kill_line "$ALIEN_ID" 15
+} >> "$WORK/journal.txt"
+check "killed: exits 0 (report does not change the code)" run_report --label "Vision Pi" run stop-command compose down
+check "killed: names both with signal and grace" \
+    grep -qx "stop \[Vision Pi\]: убито по таймауту 2 из 3: zenoh-router-vision (сигнал 15, срок 20s), vision-face (сигнал 2, срок 20s)" "$WORK/out.txt"
+refute "killed: container that left on the signal is not named" grep -q "nav2" "$WORK/out.txt"
+check "killed: warning for the run summary carries the label" grep -q "^::warning title=Контейнеры убиты по таймауту (Vision Pi)::2 из 3" "$WORK/out.txt"
+
+# --- код команды остановки возвращается как есть -----------------------------
+reset_state
+export FAKE_STOP_RC=7
+run_report run stop-command compose down
+check "rc: stop command code is returned" test "$?" -eq 7
+check "rc: report is still printed" grep -q "^stop: все 3 контейнеров вышли по сигналу" "$WORK/out.txt"
+
+# --- журнал не читается: «не проверено», а не «все вышли» --------------------
+reset_state
+export FAKE_JOURNAL_RC=1
+kill_line "$ROUTER_ID" 15 >> "$WORK/journal.txt"
+check "no-journal: exits with the stop command code" run_report run stop-command compose down
+check "no-journal: says not checked" grep -q "^stop: не проверено — журнал dockerd не читается" "$WORK/out.txt"
+refute "no-journal: does not claim everyone left" grep -q "вышли по сигналу" "$WORK/out.txt"
+
+# --- контейнеров до остановки не было ---------------------------------------
+reset_state
+: > "$WORK/containers.txt"
+check "empty: exits 0" run_report run stop-command compose down
+check "empty: says not checked" grep -q "^stop: не проверено — список контейнеров до остановки пуст" "$WORK/out.txt"
+check "empty: the stop command still ran" test -s "$WORK/stop.args"
+
+# --- без команды — отказ, ничего не запущено ---------------------------------
+reset_state
+run_report run
+check "usage: no command is an error" test "$?" -eq 2
+refute "usage: nothing was run" test -s "$WORK/stop.args"
+
+# --- workflow: три платы останавливают стек через отчёт ----------------------
+if python3 - "$WORKFLOW" << 'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+errors = []
+for board, role in (("Vision Pi", "vision"), ("Sound Pi", "sound"), ("Main Pi", "main")):
+    step = f"[{board}] Stop Containers"
+    parts = [part for part in re.split(r"(?m)^      - name: ", text)[1:] if part.splitlines()[0].strip().strip('"') == step]
+    if not parts:
+        errors.append(f"шаг не найден: {step}")
+        continue
+    code = "\n".join(line for line in parts[0].splitlines() if not line.strip().startswith("#"))
+    want = (
+        f"cd ~/rob_box_project/docker/{role} && bash ../../scripts/deploy/stop_report.sh --label \"{board}\" "
+        "run docker compose down --remove-orphans --timeout 20"
+    )
+    if want not in code:
+        errors.append(f"{step}: остановка идёт не через stop_report.sh")
+if errors:
+    print("\n".join(errors))
+    sys.exit(1)
+PY
+then ok "workflow: three boards stop the stack through the report"
+else ko "workflow wiring"
+fi
+
+check "script: bash -n" bash -n "$SCRIPT"
+
+echo "----"
+echo "passed=$pass failed=$failures"
+[ "$failures" -eq 0 ]

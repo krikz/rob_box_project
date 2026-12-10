@@ -600,7 +600,7 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
           sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            'cd ~/rob_box_project/docker/vision && docker compose down --remove-orphans --timeout 20' \
+            'cd ~/rob_box_project/docker/vision && bash ../../scripts/deploy/stop_report.sh --label "Vision Pi" run docker compose down --remove-orphans --timeout 20' \
             || echo "⚠️  Warning: Failed to stop containers (may not be running)"
 
       - name: "[Vision Pi] Start Containers"
@@ -880,7 +880,7 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
           sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-            'cd ~/rob_box_project/docker/sound && docker compose down --remove-orphans --timeout 20' \
+            'cd ~/rob_box_project/docker/sound && bash ../../scripts/deploy/stop_report.sh --label "Sound Pi" run docker compose down --remove-orphans --timeout 20' \
             || echo "⚠️  Warning: Failed to stop containers (may not be running)"
 
       - name: "[Sound Pi] Start Containers"
@@ -1075,7 +1075,7 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
           sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
-            'cd ~/rob_box_project/docker/main && docker compose down --remove-orphans --timeout 20' \
+            'cd ~/rob_box_project/docker/main && bash ../../scripts/deploy/stop_report.sh --label "Main Pi" run docker compose down --remove-orphans --timeout 20' \
             || echo "⚠️  Warning: Failed to stop containers (may not be running)"
 
       - name: "[Main Pi] Start Containers"
