@@ -243,7 +243,7 @@ jobs:
         env:
           SSHPASS: open
         run: |
-          # Ключи живут в voice-assistant контейнере на роботе (как в ensure_voice_file.sh).
+          # Ключи живут в voice-assistant контейнере на роботе.
           # Достаём их локально на runner'е — атомарный скрипт получит их
           # через env (export ... в ssh-команде ниже). НЕ копируем на 249:
           # scp в /tmp падал Permission denied из-за root-owned файлов от

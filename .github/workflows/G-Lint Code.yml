@@ -285,6 +285,8 @@ jobs:
       # контроллер memory (#5352): setup_node.sh идёт через bash на копиях файлов ядра.
       # test_main_can_overlays.py — чистая карта Main Pi получает оверлеи CAN-шилда и после них перезагрузку
       # (#5369): скрипты host/main идут через bash на снимках config.txt с плат, systemctl и ip — фейки в PATH.
+      # test_diagnose_runner_network.py — диагностика сети раннера проверяет цели деплоя и сеть не меняет (#5411):
+      # скрипт идёт через bash, платы и реестр — серверы на 127.0.0.1.
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -303,6 +305,7 @@ jobs:
             scripts/ci/tests/test_registry_name_one_source.py \
             scripts/ci/tests/test_deploy_host_override.py \
             scripts/ci/tests/test_build_checkout_lag.py \
+            scripts/ci/tests/test_diagnose_runner_network.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
@@ -1085,6 +1088,8 @@ jobs:
       - name: Deploy board targets and role check (issue #4375)
         run: |
           shellcheck scripts/ci/board_ssh_targets.sh scripts/deploy/check_board_role.sh
+          # #5411: диагностика сети раннера идёт на сборочной машине — замечание shellcheck блокирует.
+          shellcheck scripts/ci/diagnose_runner_network.sh
 
       # Issue #5381: cron-скрипт сборочной машины и шаг деплоя, который читает его файл из /tmp машины.
       # Шаг деплоя не должен исполнять этот файл — замечание shellcheck здесь блокирует.
