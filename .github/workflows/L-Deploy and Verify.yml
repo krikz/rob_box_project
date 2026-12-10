@@ -106,9 +106,21 @@ jobs:
           # Настройка переменных окружения.
           # Адреса — из переменных раннера (смена топологии без правки workflow, #4375);
           # без них остаются нынешние, байт в байт.
-          echo "vision_pi_ip=${ROBBOX_VISION_HOST:-10.1.1.11}" >> $GITHUB_ENV
-          echo "sound_pi_ip=${ROBBOX_SOUND_HOST:-10.1.1.12}" >> $GITHUB_ENV
-          echo "main_pi_ip=${ROBBOX_MAIN_HOST:-10.1.1.10}" >> $GITHUB_ENV
+          vision_host="${ROBBOX_VISION_HOST:-10.1.1.11}"
+          sound_host="${ROBBOX_SOUND_HOST:-10.1.1.12}"
+          main_host="${ROBBOX_MAIN_HOST:-10.1.1.10}"
+          echo "vision_pi_ip=$vision_host" >> $GITHUB_ENV
+          echo "sound_pi_ip=$sound_host" >> $GITHUB_ENV
+          echo "main_pi_ip=$main_host" >> $GITHUB_ENV
+          # Порт ssh на плату (#4375): ROBBOX_MAIN_SSH_PORT / ROBBOX_VISION_SSH_PORT / ROBBOX_SOUND_SSH_PORT.
+          # Сборочная машина вне сети робота видит платы через проброс портов на роутере робота:
+          # адрес у трёх плат один, порт ssh у каждой свой. Тогда скрипт пишет файл настроек ssh с
+          # именами robbox-main / robbox-vision / robbox-sound, и *_pi_ip становятся этими именами.
+          # Все порты 22 — он печатает только адрес и порт для проверки связи, деплой идёт как раньше.
+          board_targets="$(bash scripts/ci/board_ssh_targets.sh "$main_host" "$vision_host" "$sound_host" \
+            "${RUNNER_TEMP:-/tmp}/robbox_ssh_config")"
+          printf '%s\n' "$board_targets" >> $GITHUB_ENV
+          ssh_target_opts="$(printf '%s\n' "$board_targets" | sed -n 's/^ssh_target_opts=//p')"
           case "${{ inputs.environment }}" in
             production)
               echo "IMAGE_TAG=latest" >> $GITHUB_ENV
@@ -182,7 +194,8 @@ jobs:
           # ConnectTimeout=10      — fail fast if Pi unreachable
           # ServerAliveInterval=5  — send keepalive every 5s to detect broken connections
           # ServerAliveCountMax=3  — drop after 3 missed keepalives (15s)
-          echo "SSH_OPTS=-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3" >> $GITHUB_ENV
+          # ssh_target_opts пуст или `-F <файл настроек ssh> ` для плат за пробросом портов (см. выше).
+          echo "SSH_OPTS=${ssh_target_opts}-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3" >> $GITHUB_ENV
 
           # Установка sshpass для автоматической аутентификации
           sudo apt-get update -qq
@@ -247,61 +260,38 @@ jobs:
           echo ""
           echo "2. Checking network connectivity..."
           
-          # Проверка сетевой доступности хостов
+          # Проверка сетевой доступности хостов.
+          # ping идёт только на адрес самой платы (порт ssh 22). За пробросом портов (#4375) на ping
+          # отвечает роутер робота, а не плата: ответ ничего не говорит о плате, а молчание роутера
+          # не мешает ssh. Там связь с платой показывает только порт ssh.
           CONNECTIVITY_OK=true
-          
-          echo "Testing Vision Pi (${{ env.vision_pi_ip }})..."
-          if ping -c 1 -W 2 ${{ env.vision_pi_ip }} &> /dev/null; then
-            echo "✅ Vision Pi is reachable via ICMP"
-          else
-            echo "⚠️  Vision Pi is NOT reachable via ICMP (ping)"
-            CONNECTIVITY_OK=false
-          fi
-          
-          # Проверка доступности SSH порта
-          if timeout 3 bash -c "</dev/tcp/${{ env.vision_pi_ip }}/22" 2>/dev/null; then
-            echo "✅ Vision Pi SSH port (22) is open"
-          else
-            echo "❌ Vision Pi SSH port (22) is NOT accessible"
-            CONNECTIVITY_OK=false
-          fi
-          
-          echo ""
-          echo "Testing Sound Pi (${{ env.sound_pi_ip }})..."
-          if ping -c 1 -W 2 ${{ env.sound_pi_ip }} &> /dev/null; then
-            echo "✅ Sound Pi is reachable via ICMP"
-          else
-            echo "⚠️  Sound Pi is NOT reachable via ICMP (ping)"
-            CONNECTIVITY_OK=false
-          fi
 
-          # Проверка доступности SSH порта
-          if timeout 3 bash -c "</dev/tcp/${{ env.sound_pi_ip }}/22" 2>/dev/null; then
-            echo "✅ Sound Pi SSH port (22) is open"
-          else
-            echo "❌ Sound Pi SSH port (22) is NOT accessible"
-            CONNECTIVITY_OK=false
-          fi
+          probe_board() {
+            local label="$1" addr="$2" port="$3"
+            echo "Testing $label ($addr)..."
+            if [ "$port" != 22 ]; then
+              echo "ℹ️  $label: ping skipped — behind a port forward the router answers, not the board"
+            elif ping -c 1 -W 2 "$addr" &> /dev/null; then
+              echo "✅ $label is reachable via ICMP"
+            else
+              echo "⚠️  $label is NOT reachable via ICMP (ping)"
+              CONNECTIVITY_OK=false
+            fi
 
-          echo ""
-          echo "Testing Main Pi (${{ env.main_pi_ip }})..."
-          if ping -c 1 -W 2 ${{ env.main_pi_ip }} &> /dev/null; then
-            echo "✅ Main Pi is reachable via ICMP"
-          else
-            echo "⚠️  Main Pi is NOT reachable via ICMP (ping)"
-            CONNECTIVITY_OK=false
-          fi
-          
-          # Проверка доступности SSH порта
-          if timeout 3 bash -c "</dev/tcp/${{ env.main_pi_ip }}/22" 2>/dev/null; then
-            echo "✅ Main Pi SSH port (22) is open"
-          else
-            echo "❌ Main Pi SSH port (22) is NOT accessible"
-            CONNECTIVITY_OK=false
-          fi
-          
-          echo ""
-          
+            # Проверка доступности SSH порта
+            if timeout 3 bash -c "</dev/tcp/$addr/$port" 2>/dev/null; then
+              echo "✅ $label SSH port ($port) is open"
+            else
+              echo "❌ $label SSH port ($port) is NOT accessible"
+              CONNECTIVITY_OK=false
+            fi
+            echo ""
+          }
+
+          probe_board "Vision Pi" "${{ env.vision_pi_addr }}" "${{ env.vision_pi_ssh_port }}"
+          probe_board "Sound Pi" "${{ env.sound_pi_addr }}" "${{ env.sound_pi_ssh_port }}"
+          probe_board "Main Pi" "${{ env.main_pi_addr }}" "${{ env.main_pi_ssh_port }}"
+
           if [ "$CONNECTIVITY_OK" = false ]; then
             echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
             echo "❌ DEPLOYMENT FAILED: Target hosts unreachable"
@@ -321,9 +311,9 @@ jobs:
             echo "  3. Use SSH tunneling or a bastion host with public IP"
             echo ""
             echo "Target IPs:"
-            echo "  • Vision Pi: ${{ env.vision_pi_ip }}"
-            echo "  • Sound Pi: ${{ env.sound_pi_ip }}"
-            echo "  • Main Pi: ${{ env.main_pi_ip }}"
+            echo "  • Vision Pi: ${{ env.vision_pi_addr }} (ssh ${{ env.vision_pi_ssh_port }})"
+            echo "  • Sound Pi: ${{ env.sound_pi_addr }} (ssh ${{ env.sound_pi_ssh_port }})"
+            echo "  • Main Pi: ${{ env.main_pi_addr }} (ssh ${{ env.main_pi_ssh_port }})"
             echo ""
             exit 1
           fi
@@ -331,6 +321,25 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "✅ All connectivity checks passed"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+      # #4375: за адресом должна стоять плата с ожидаемой ролью. За пробросом портов у трёх плат один
+      # адрес и разные порты ssh: ошибка в строке проброса привела бы стек одной платы на другую.
+      # Шаг стоит ДО замка HIL и до любых остановок: замок тоже спрашивают у Main Pi.
+      # Выход check_board_role.sh: 1 — плата называет другую роль, 2 — плата не ответила.
+      # Плата без /etc/chuangong/chuangong.env (до первой установки агента) даёт предупреждение.
+      - name: "[All Pi] Board role check (#4375)"
+        if: '!inputs.dry_run'
+        run: |
+          failed=0
+          for pair in "main:${{ env.main_pi_ip }}" "vision:${{ env.vision_pi_ip }}" "sound:${{ env.sound_pi_ip }}"; do
+            role="${pair%%:*}"; target="${pair#*:}"
+            bash scripts/deploy/check_board_role.sh "$role" \
+              sshpass -p 'open' ssh -o LogLevel=ERROR $SSH_OPTS ros2@"$target" || failed=1
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "❌ Деплой остановлен до каких-либо действий на платах."
+            exit 1
+          fi
 
       # Эпик #4371: при включённом HIL (scripts/hil/hil.sh on) ros2-control на Main Pi
       # намеренно остановлен, а стек навигации едет по Gazebo. Деплой (down + up -d)

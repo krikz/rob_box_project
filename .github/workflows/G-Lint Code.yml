@@ -1045,6 +1045,14 @@ jobs:
         run: |
           shellcheck scripts/setup/set_katana_address.sh
 
+      # Issue #4375: платы за пробросом портов на роутере робота. board_ssh_targets.sh пишет файл
+      # настроек ssh деплоя, check_board_role.sh останавливает деплой на чужой плате — замечание
+      # shellcheck здесь блокирует. Поведение проверяет scripts/ci/tests/test_deploy_host_override.py
+      # (шаг Release delivery self-tests).
+      - name: Deploy board targets and role check (issue #4375)
+        run: |
+          shellcheck scripts/ci/board_ssh_targets.sh scripts/deploy/check_board_role.sh
+
       # Эпик #4371: HIL. hil.sh не трогает боевые пути (./maps, /data), порядок
       # «замок → стоп моторов → sim time → сим», off гасит сим до возврата
       # ros2-control; деплой падает при замке /tmp/hil.lock. Фейковые ssh/docker.
