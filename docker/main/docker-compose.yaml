@@ -219,6 +219,11 @@ services:
       - rtabmap_viz:=false
       - rviz:=false
       - visual_odometry:=false
+      # Узел одометрии пишет в журнал от WARN (#5361). На INFO он печатал «Odom: ratio=…» на каждый скан,
+      # 10 строк в секунду: 104 из 116 КБ журнала контейнера в минуту, 150 МБ в сутки на карту памяти и в Loki
+      # (замер на роботе 10.12.2026). Те же числа есть в /rtabmap/odom_info, потерю одометрии узел пишет WARN.
+      # Узел rtabmap остаётся на INFO: его строки «rtabmap (N): Rate=…» читаем из Loki.
+      - odom_log_level:=warn
       # start_rtabmap.sh always injects localization:=true as the safe default.
       # Mapping mode is enabled later through an explicit ROS2 service call.
       - database_path:=/maps/rtabmap.db
