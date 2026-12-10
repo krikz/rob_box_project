@@ -26,6 +26,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -331,3 +333,88 @@ def test_session_wrapper_rejects_bad_rx_buffer(bad: str, tmp_path: Path) -> None
     assert res.returncode != 0
     assert "NODE-STARTED" not in res.stdout
     assert "ZENOH_RX_BUFFER_SIZE" in res.stdout
+
+
+# ── Конфиг сессии на месте всегда целый (#5354) ───────────────────────────────
+
+
+@needs_bash
+@pytest.mark.skipif(sys.platform != "linux", reason="гонка процессов — на Linux, как в контейнере")
+def test_concurrent_wrappers_never_expose_an_empty_or_partial_session_config(tmp_path: Path) -> None:
+    """Робот, 10.12.2026: ``docker exec rtabmap /ros_scripts/ros_with_namespace.sh …`` во время старта контейнера.
+
+    Обёртка собирала ``/tmp/zenoh_session_config.json5`` на месте: ``cp`` шаблона поверх файла и три ``sed -i``.
+    Два запуска пересеклись, файл остался пустым, rtabmap и icp_odometry прочли его и упали
+    (``Invalid configuration file``, ``RCLBadAlloc``). Читатель обязан видеть только целый конфиг.
+    """
+    res, out = _render_session(tmp_path)
+    assert res.returncode == 0, res.stdout + res.stderr
+    expected = out.read_bytes()
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "ROBOT_ID": "RBXU100001",
+        "ZENOH_LISTEN_IP": "10.1.1.11",
+        "ZENOH_SESSION_TEMPLATE": SESSION_TEMPLATE.as_posix(),
+        "ZENOH_SESSION_CONFIG_OUT": out.as_posix(),
+    }
+    stop = threading.Event()
+    seen_broken: list[str] = []
+    reads = [0]
+
+    def read_like_a_starting_node() -> None:
+        while not stop.is_set() and not seen_broken:
+            try:
+                data = out.read_bytes()
+            except FileNotFoundError:
+                seen_broken.append("файла нет")
+                return
+            reads[0] += 1
+            if data != expected:
+                seen_broken.append(f"{len(data)} байт вместо {len(expected)}")
+
+    reader = threading.Thread(target=read_like_a_starting_node)
+    reader.start()
+    codes = []
+    try:
+        for _ in range(30):
+            wrappers = [
+                subprocess.Popen(
+                    [BASH, NS_SCRIPT.as_posix(), "true"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+                for _ in range(4)
+            ]
+            codes += [wrapper.wait(timeout=30) for wrapper in wrappers]
+            if seen_broken:
+                break
+    finally:
+        stop.set()
+        reader.join()
+    assert not seen_broken, f"читатель увидел неполный конфиг: {seen_broken[0]} (прочитал {reads[0]} раз)"
+    assert set(codes) == {0}, f"обёртка отказала в гонке: коды {sorted(set(codes))}"
+    assert reads[0] > 100
+    assert out.read_bytes() == expected
+    # Временных файлов сборки рядом не осталось.
+    assert [path.name for path in tmp_path.iterdir()] == [out.name]
+
+
+@needs_bash
+def test_failed_render_keeps_the_previous_config_and_leaves_no_temporary_file(tmp_path: Path) -> None:
+    res, out = _render_session(tmp_path)
+    assert res.returncode == 0, res.stdout + res.stderr
+    good = out.read_bytes()
+    broken = tmp_path / "template.json5"
+    broken.write_text(SESSION_TEMPLATE.read_text(encoding="utf-8") + "\n// ${NOT_A_PLACEHOLDER}\n", encoding="utf-8")
+    res, _ = _render_session(tmp_path, ZENOH_SESSION_TEMPLATE=broken.as_posix())
+    assert res.returncode != 0
+    assert "NODE-STARTED" not in res.stdout
+    # Узлы, которые уже работают с прежним конфигом или стартуют рядом, читают его же — целый.
+    assert out.read_bytes() == good
+    assert sorted(path.name for path in tmp_path.iterdir()) == [out.name, broken.name]
+
+
+@needs_bash
+def test_session_config_is_readable_by_every_user_of_the_container(tmp_path: Path) -> None:
+    res, out = _render_session(tmp_path)
+    assert res.returncode == 0, res.stdout + res.stderr
+    if sys.platform == "linux":
+        assert out.stat().st_mode & 0o777 == 0o644
