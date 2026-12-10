@@ -279,6 +279,8 @@ jobs:
       # test_sync_host_files.py — юнит автозапуска, агент chuangong и настройка needrestart на плате следуют
       # чекауту (скрипт идёт через bash в подменённом корне); test_deploy_host_files_step.py — шаги деплоя,
       # которые его зовут; test_setup_needrestart.py — тот же файл needrestart на новой плате (#5364).
+      # test_build_checkout_lag.py — отставание чекаута сборочной машины видно в деплое (#5381): cron-скрипт
+      # машины и шаг деплоя идут через bash на настоящих репозиториях git во временном каталоге.
       # test_setup_memory_cgroup.py — новая плата получает cgroup_enable=memory, если загрузчик запретил
       # контроллер memory (#5352): setup_node.sh идёт через bash на копиях файлов ядра.
       - name: Release delivery self-tests (ADR-0168, #4375)
@@ -297,6 +299,7 @@ jobs:
             scripts/ci/tests/test_f_update_robot_workflow.py \
             scripts/ci/tests/test_registry_name_one_source.py \
             scripts/ci/tests/test_deploy_host_override.py \
+            scripts/ci/tests/test_build_checkout_lag.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
@@ -1055,6 +1058,12 @@ jobs:
       - name: Deploy board targets and role check (issue #4375)
         run: |
           shellcheck scripts/ci/board_ssh_targets.sh scripts/deploy/check_board_role.sh
+
+      # Issue #5381: cron-скрипт сборочной машины и шаг деплоя, который читает его файл из /tmp машины.
+      # Шаг деплоя не должен исполнять этот файл — замечание shellcheck здесь блокирует.
+      - name: Build machine checkout lag (issue #5381)
+        run: |
+          shellcheck docker/build/scripts/checkout_lag.sh scripts/ci/report_build_checkout_lag.sh
 
       # Эпик #4371: HIL. hil.sh не трогает боевые пути (./maps, /data), порядок
       # «замок → стоп моторов → sim time → сим», off гасит сим до возврата

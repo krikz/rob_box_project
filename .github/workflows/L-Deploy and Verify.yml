@@ -98,6 +98,14 @@ jobs:
           fetch-depth: 1
           clean: true
 
+      # #5381: из чекаута сборочной машины работают docker/build, docker/monitoring и ночная очистка реестра.
+      # 10.12.2026 он отставал на 3330 коммитов, и этого не было видно. Машина раз в полчаса пишет файл
+      # состояния (docker/build/scripts/checkout_lag.sh, cron); /tmp машины подключён в раннеры. Шаг только
+      # показывает предупреждение: деплой он не останавливает и идёт и в dry_run.
+      - name: "[Build machine] Checkout lag (#5381)"
+        run: |
+          bash scripts/ci/report_build_checkout_lag.sh /tmp/robbox_build_checkout_lag.env
+
       - name: Setup SSH and Environment
         id: setup
         run: |
