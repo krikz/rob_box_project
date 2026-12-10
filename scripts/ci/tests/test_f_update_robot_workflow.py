@@ -101,7 +101,7 @@ def test_status_reads_the_registry_pointer():
 
 def test_status_addresses_default_to_the_current_ones():
     """Без входов и без переменных раннера адреса прежние, байт в байт."""
-    assert _resolved({}, {}) == {"zenoh": "http://10.1.1.10:8000", "registry": "http://10.1.1.249:5000"}
+    assert _resolved({}, {}) == {"zenoh": "http://10.1.1.10:8000", "registry": "http://192.168.2.122:5000"}
 
 
 def test_runner_variables_move_status_without_editing_the_workflow():

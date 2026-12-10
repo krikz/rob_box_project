@@ -715,7 +715,7 @@ services:
     profiles: ["monitoring"]
     network_mode: host
     environment:
-      - LOKI_HOST=${LOKI_HOST:-10.1.1.249}
+      - LOKI_HOST=${LOKI_HOST:-192.168.2.122}
     volumes:
       - ./config/monitoring/promtail-config.yaml:/etc/promtail/config.yml:ro
       - /var/log:/var/log:ro
