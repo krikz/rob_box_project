@@ -276,8 +276,9 @@ jobs:
       # test_deploy_host_override.py лежал в репо с 19.11 и не был назван ни в одном workflow (класс ADR-0057).
       # test_set_katana_address.py — перевод платы на новый адрес katana (daemon.json, chuangong.env, прокси apt):
       # скрипт идёт через bash на копии файлов с плат, systemctl/docker/curl — фейки в PATH.
-      # test_sync_host_files.py — юнит автозапуска и агент chuangong на плате следуют чекауту (скрипт идёт через
-      # bash в подменённом корне); test_deploy_host_files_step.py — шаги деплоя, которые его зовут.
+      # test_sync_host_files.py — юнит автозапуска, агент chuangong и настройка needrestart на плате следуют
+      # чекауту (скрипт идёт через bash в подменённом корне); test_deploy_host_files_step.py — шаги деплоя,
+      # которые его зовут; test_setup_needrestart.py — тот же файл needrestart на новой плате (#5364).
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -286,6 +287,7 @@ jobs:
           python -m pytest scripts/build/tests/test_release.py host/chuangong/tests \
             scripts/setup/tests/test_setup_node_wifi_psk.py \
             scripts/setup/tests/test_set_katana_address.py \
+            scripts/setup/tests/test_setup_needrestart.py \
             scripts/deploy/tests/test_sync_host_files.py \
             scripts/ci/tests/test_deploy_host_files_step.py \
             scripts/ci/tests/test_build_all_release_step.py \

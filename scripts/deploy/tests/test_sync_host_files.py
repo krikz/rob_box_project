@@ -1,4 +1,5 @@
-"""scripts/deploy/sync_host_files.sh: юнит автозапуска и агент chuangong на плате следуют чекауту (#4375, #5324).
+"""scripts/deploy/sync_host_files.sh: юнит автозапуска, агент chuangong и настройка needrestart на плате
+следуют чекауту (#4375, #5324, #5364).
 
 Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl`` подменён
 в PATH и пишет свои аргументы в журнал; повышения прав нет. Агента ставит настоящий
@@ -19,6 +20,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "deploy" / "sync_host_files.sh"
 AGENT_SRC = REPO / "host" / "chuangong"
+NEEDRESTART_SRC = REPO / "host" / "common" / "needrestart" / "50-robbox.conf"
 pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 OLD_UNIT = "[Service]\nExecStart=/usr/bin/docker compose up -d --pull never\n"
@@ -54,6 +56,8 @@ class Board:
         self.unit = self.systemd / f"robbox-{role}.service"
         self.agent = self.root / "opt/rob_box/chuangong/chuangong"
         self.env = self.root / "etc/chuangong/chuangong.env"
+        # Каталога нет, пока тест не скажет, что needrestart на плате установлен.
+        self.needrestart = self.root / "etc/needrestart/conf.d/50-robbox.conf"
         self.log = tmp_path / "calls.log"
         self.bin = tmp_path / "bin"
         self.systemd.mkdir(parents=True)
@@ -84,6 +88,12 @@ class Board:
             )
         if drop is not None:
             (self.agent / drop).unlink()
+
+    def install_needrestart(self, text: str | None = None) -> None:
+        """needrestart на плате стоит (есть ``conf.d``); с ``text`` — ещё и наш файл с таким содержимым."""
+        self.needrestart.parent.mkdir(parents=True, exist_ok=True)
+        if text is not None:
+            self.needrestart.write_text(text, encoding="utf-8")
 
     def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         full_env = {
@@ -263,7 +273,7 @@ def test_failed_unit_install_is_an_error_and_the_agent_is_still_synced(tmp_path)
     assert "установка не удалась" in result.stderr
     assert board.unit.read_text(encoding="utf-8") == OLD_UNIT
     assert board.agent_files() == checkout_agent(), "сбой одного файла не оставляет второй отставшим"
-    assert "не удалось привести к чекауту: 1 из 2" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 3" in result.stderr
 
 
 def test_failed_daemon_reload_is_an_error(tmp_path):
@@ -334,6 +344,102 @@ def test_locale_that_the_board_does_not_have_adds_no_noise_of_its_own(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "sync_host_files.sh: line" not in result.stderr, result.stderr
     assert board.agent_files() == checkout_agent()
+
+
+def test_needrestart_file_puts_the_program_into_list_mode_and_nothing_else() -> None:
+    """Единственная строка кода файла — режим списка; остальное — пояснение (#5364)."""
+    code = [
+        line.strip()
+        for line in NEEDRESTART_SRC.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert code == ["$nrconf{restart} = 'l';"]
+
+
+def test_needrestart_file_is_installed_on_a_board_that_has_needrestart(tmp_path):
+    """10.12.2026 на платах файла не было: needrestart сам перезапускал сеть, время, containerd и hailort."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_needrestart()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.needrestart.read_bytes() == NEEDRESTART_SRC.read_bytes()
+    assert "приведено к чекауту: 1" in result.stdout
+    assert "службы не перезапускались" in result.stdout
+    assert board.calls() == [], "файл настройки: ни одной службы скрипт не трогает"
+
+
+def test_show_names_the_missing_needrestart_file_and_writes_nothing(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_needrestart()
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "needrestart 50-robbox.conf: на плате нет" in result.stdout
+    assert "Расхождений: 1" in result.stdout and "--apply" in result.stdout
+    assert not board.needrestart.exists()
+
+
+def test_needrestart_file_edited_on_the_board_returns_to_the_checkout(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_needrestart("$nrconf{restart} = 'a';\n")
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "needrestart 50-robbox.conf: отличается от чекаута" in result.stdout
+    assert "-$nrconf{restart} = 'a';" in result.stdout, "разница показана: видно, что было на плате"
+    assert board.needrestart.read_bytes() == NEEDRESTART_SRC.read_bytes()
+
+
+def test_needrestart_file_that_matches_is_left_alone(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_needrestart(NEEDRESTART_SRC.read_text(encoding="utf-8"))
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo")
+
+    assert result.returncode == 0, result.stderr
+    assert "needrestart 50-robbox.conf: совпадает с чекаутом" in result.stdout
+    assert "расхождений нет" in result.stdout
+    assert board.calls() == []
+
+
+def test_board_without_needrestart_gets_no_file(tmp_path):
+    """Каталога /etc/needrestart/conf.d нет — программы нет; скрипт каталог не создаёт."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "needrestart на плате не установлен" in result.stdout
+    assert not board.needrestart.parent.exists()
+
+
+def test_failed_needrestart_install_is_an_error_and_the_rest_is_still_synced(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit(OLD_UNIT)
+    board.install_agent()
+    board.install_needrestart()
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_SUDO_FAIL="50-robbox.conf")
+
+    assert result.returncode == 1
+    assert "needrestart 50-robbox.conf: установка не удалась" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 3" in result.stderr
+    assert not board.needrestart.exists()
+    assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
 
 @pytest.mark.parametrize("args", [(), ("--role", "katana"), ("--role", "sound", "--restart")])
