@@ -98,7 +98,7 @@ echo -e "  ${CYAN}rbalias${NC}     - Показать список всех ал
 echo -e "  ${CYAN}rbhelp${NC}      - Открыть полную документацию"
 echo -e "  ${CYAN}rbhealth${NC}    - Проверить состояние системы"
 echo -e "  ${CYAN}rbstatus${NC}    - Показать статус контейнеров"
-echo -e "  ${CYAN}rbupdate${NC}    - Обновить проект и перезапустить"
+echo -e "  ${CYAN}rbupdate${NC}    - Как обновляется робот (деплоем, не с платы)"
 echo ""
 echo -e "${YELLOW}Важно:${NC} Для применения в новых терминалах выполните:"
 echo -e "  ${CYAN}source $SHELL_CONFIG${NC}"

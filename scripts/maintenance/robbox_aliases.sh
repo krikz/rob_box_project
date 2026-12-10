@@ -23,12 +23,26 @@ export ROBBOX_COLOR_NC='\033[0m'
 # 🐳 DOCKER MANAGEMENT
 # ═══════════════════════════════════════════════════════════════════════════
 
+# Команда compose в окружении, с которым стек поднял деплой (#5324): теги образов берутся из записи
+# деплоя docker/<роль>/.deployed.env, а не из одного .env. Голый `docker compose up -d` на плате собирает
+# имена образов с тегом канала (…-humble-dev). Таких образов на плате нет, а из реестра пришёл бы другой
+# набор, чем выкачен: стек молча пересоздался бы на чужих образах. Запускать из каталога своей роли.
+_rb_as_deployed() {
+    local script="$HOME/rob_box_project/scripts/deploy/deployed_env.sh"
+    if [ ! -f "$script" ]; then
+        echo "нет $script (чекаут старше #5324) — запускаю как есть: $*" >&2
+        "$@"
+        return
+    fi
+    bash "$script" exec "$@"
+}
+
 alias rbstop='docker compose down'
-alias rbstart='docker compose up -d'
+alias rbstart='_rb_as_deployed docker compose up -d --pull never'
 alias rbrestart='docker compose restart'
 alias rbstatus='docker compose ps'
 alias rblogs='docker compose logs -f'
-alias rbpull='docker compose pull --policy always'
+alias rbpull='_rb_as_deployed docker compose pull'
 
 # Навигация
 alias rbvision='cd ~/rob_box_project/docker/vision'
@@ -49,12 +63,27 @@ alias rblog-supervisor='docker compose logs -f supervisor'
 # Логи сервисов Main Pi
 alias rblog-zenoh='docker compose logs -f zenoh-router'
 
-# Полное обновление
-alias rbupdate='rbstop && git pull origin develop && docker compose pull --policy always && rbstart'
+# Обновление. С платы робот не обновляется: `git pull` и `docker compose pull` дали бы образы с тегом
+# канала вместо закреплённых, и запись деплоя перестала бы отвечать тому, что работает (#5324).
+_rb_update_hint() {
+    echo -e "${ROBBOX_COLOR_CYAN}Робот обновляется деплоем, а не с платы.${ROBBOX_COLOR_NC}"
+    echo "  GitHub → Actions → «L: Deploy and Verify», ветка develop."
+    echo "  Деплой выкатывает закреплённые образы и записывает, с чем поднял стек."
+    echo "  Перезапустить стек как он выкачен: rbstop и rbstart в каталоге своей роли."
+    return 1
+}
+rbupdate() { _rb_update_hint; }
 
 # Остановка всех узлов
 alias rbstop-all='cd ~/rob_box_project/docker/vision && docker compose down; cd ~/rob_box_project/docker/sound && docker compose down; cd ~/rob_box_project/docker/main && docker compose down'
-alias rbstart-all='cd ~/rob_box_project/docker/vision && docker compose up -d; cd ~/rob_box_project/docker/sound && docker compose up -d; cd ~/rob_box_project/docker/main && docker compose up -d'
+
+# На плате живёт одна роль. Прежний rbstart-all поднимал на этой плате стеки всех трёх ролей.
+_rb_one_role_hint() {
+    echo -e "${ROBBOX_COLOR_CYAN}На плате живёт одна роль.${ROBBOX_COLOR_NC}"
+    echo "  Зайдите в её каталог (rbmain, rbvision или rbsound) и дайте rbstart."
+    return 1
+}
+alias rbstart-all='_rb_one_role_hint'
 
 # ═══════════════════════════════════════════════════════════════════════════
 # 🔍 МОНИТОРИНГ И ДИАГНОСТИКА
@@ -115,19 +144,8 @@ alias rbpush='cd ~/rob_box_project && git push origin'
 alias rbdiff='cd ~/rob_box_project && git diff'
 alias rblog='cd ~/rob_box_project && git log --oneline -10'
 
-# Синхронизация с GitHub
-rbsync() {
-    echo -e "${ROBBOX_COLOR_CYAN}Останавливаем контейнеры...${ROBBOX_COLOR_NC}"
-    rbstop
-    echo -e "${ROBBOX_COLOR_CYAN}Обновляем код...${ROBBOX_COLOR_NC}"
-    cd ~/rob_box_project && git pull origin develop
-    echo -e "${ROBBOX_COLOR_CYAN}Обновляем образы...${ROBBOX_COLOR_NC}"
-    docker compose pull --policy always
-    echo -e "${ROBBOX_COLOR_CYAN}Запускаем контейнеры...${ROBBOX_COLOR_NC}"
-    rbstart
-    echo -e "${ROBBOX_COLOR_GREEN}✓ Готово!${ROBBOX_COLOR_NC}"
-    rbstatus
-}
+# Синхронизация с GitHub: то же, что rbupdate — робот обновляется деплоем (#5324).
+rbsync() { _rb_update_hint; }
 
 # ═══════════════════════════════════════════════════════════════════════════
 # 🛠️ COLCON BUILD
@@ -203,7 +221,8 @@ rbalias() {
     echo ""
     echo -e "${ROBBOX_COLOR_BLUE}Docker:${ROBBOX_COLOR_NC}"
     echo "  rbstart, rbstop, rbrestart, rbstatus, rblogs, rbpull"
-    echo "  rbvision, rbsound, rbmain, rbupdate, rbsync"
+    echo "  rbvision, rbsound, rbmain"
+    echo "  rbupdate, rbsync — подсказка: робот обновляется деплоем, не с платы"
     echo ""
     echo -e "${ROBBOX_COLOR_BLUE}Мониторинг:${ROBBOX_COLOR_NC}"
     echo "  rbhealth, rbcheck, rbmonitor, rbfailing, rbdebug, rbresources"
