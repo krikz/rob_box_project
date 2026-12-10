@@ -83,6 +83,7 @@ sudo ./install_host_scripts.sh
 Скрипт выполнит:
 - ✅ Копирование `setup_can.sh` в `/opt/rob_box/`
 - ✅ Проверку оверлеев CAN в `/boot/firmware/config.txt`; недостающие строки он дописывает
+- ✅ На Ubuntu 26.04 — установку `/etc/flash-kernel/piboot-validate` (см. раздел про Ubuntu 26.04 ниже)
 - ✅ Установку systemd service `can-setup.service`
 - ✅ Включение автозапуска при загрузке Pi
 - ✅ Запуск CAN интерфейсов (can0 и can1)
@@ -90,6 +91,45 @@ sudo ./install_host_scripts.sh
 Если скрипт дописал оверлеи (чистая карта), сервис он включает, но не запускает, и просит перезагрузить плату.
 После перезагрузки сервис поднимает `can0` и `can1` сам. Порядок переустановки Main Pi целиком —
 `docs/runbooks/main-pi-reinstall.md`.
+
+### 2a. Ubuntu 26.04: загрузку ведёт piboot-try
+
+> Источник — пакет `piboot-try` 1.1ubuntu0.1 из Ubuntu 26.04, прочитан 10.12.2026. На Main Pi робота
+> раскладка проверяется при обновлении платы (#5369). До проверки считайте этот раздел описанием пакета.
+
+На Ubuntu 26.04 пакет `piboot-try` заменяет `flash-kernel`. Он меняет раскладку `/boot/firmware`:
+
+| Что | Ubuntu 24.04 и 25.04 | Ubuntu 26.04 |
+|---|---|---|
+| ядро, initrd, `cmdline.txt`, dtb, оверлеи | в корне `/boot/firmware/` | в `/boot/firmware/current/` |
+| `config.txt` | в корне | в корне; в начало дописаны `os_prefix=current/` и `[tryboot] os_prefix=new/`, в конец — `dtparam=watchdog=on` |
+| новое ядро после обновления | заменяет старое, старое остаётся как `*.bak` | кладётся в `/boot/firmware/new/` и загружается один раз на пробу |
+
+Что это значит для Main Pi:
+
+- **Оверлеи CAN** остаются в `config.txt` в корне. `ensure_can_overlays.sh` находит их там же.
+- **`cgroup_enable=memory`** лежит в `current/cmdline.txt`. Новое ядро получает копию `cmdline.txt` из `current/`.
+  `scripts/setup/setup_node.sh` пишет параметр в `current/` и в `new/`, если новое ядро уже ждёт пробы.
+- **После обновления ядра плата загружается дважды.** Первая загрузка — со старого ядра, служба
+  `piboot-try-reboot` сразу перезагружает плату на новое. Вторая — проба нового ядра.
+- **Годится ли новое ядро**, решает `/etc/flash-kernel/piboot-validate`. Скрипт пакета всегда отвечает «да».
+  Наш скрипт (`host/main/piboot-validate`) отвечает «да», только если ядро создало сетевую карту (`eth0` или
+  `end0`), `can0` и `can1`; каждого интерфейса он ждёт до 30 с. Ответ «нет» — плата помечает ядро `bad` и сама
+  перезагружается на прежнее ядро. Скрипт пакета установщик сохраняет рядом как `piboot-validate.dist`.
+
+Команды на плате:
+
+```bash
+sudo piboot-try --status                 # пусто — стабильное состояние; иначе написано, что ждёт пробы или отвергнуто
+cat /boot/firmware/current/state         # good
+cat /boot/firmware/new/state             # unknown — ждёт пробы; bad — отвергнуто; файла нет — нового ядра нет
+journalctl -b -u piboot-try-validate     # что ответил piboot-validate в этой загрузке
+sudo piboot-try --reset-new              # отвергнутое ядро проверить ещё раз при следующей перезагрузке
+sudo piboot-try --restore-old            # вернуть прежнее ядро из old/
+```
+
+Если новое ядро отвергнуто из-за CAN, сначала проверьте шилд и `dmesg | grep -i mcp251`, затем
+`sudo piboot-try --reset-new` и перезагрузку.
 
 **Ручная установка:**
 ```bash

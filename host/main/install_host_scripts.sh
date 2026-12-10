@@ -11,6 +11,7 @@
 # Переменные для тестов (scripts/setup/tests/test_main_can_overlays.py); на плате их не задавайте:
 #   ROBBOX_INSTALL_DIR, ROBBOX_SYSTEMD_DIR  — каталоги установки вместо /opt/rob_box и /etc/systemd/system
 #   ROBBOX_BOOT_CONFIG                      — путь к config.txt
+#   ROBBOX_FLASH_KERNEL_DIR                 — каталог настроек piboot-try вместо /etc/flash-kernel
 #   ROBBOX_INSTALL_ALLOW_NON_ROOT=1         — не требовать root
 
 set -e
@@ -37,6 +38,7 @@ fi
 # Определяем директорию установки
 INSTALL_DIR="${ROBBOX_INSTALL_DIR:-/opt/rob_box}"
 SYSTEMD_DIR="${ROBBOX_SYSTEMD_DIR:-/etc/systemd/system}"
+FLASH_KERNEL_DIR="${ROBBOX_FLASH_KERNEL_DIR:-/etc/flash-kernel}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo -e "${GREEN}📋 Configuration:${NC}"
@@ -99,6 +101,37 @@ case "$overlay_rc" in
         exit 1
         ;;
 esac
+
+echo ""
+
+# ═══════════════════════════════════════════════════════════════
+# 3a. Проверка нового ядра на Ubuntu 26.04 (piboot-try, #5369)
+# ═══════════════════════════════════════════════════════════════
+# На Ubuntu 26.04 новое ядро загружается на пробу, и служба piboot-try-validate спрашивает скрипт
+# piboot-validate, годится ли оно. Скрипт пакета всегда отвечает «да». Наш отвечает «да», только если
+# ядро создало сетевую карту и обе шины CAN; иначе плата сама возвращается на прежнее ядро.
+# На Ubuntu 24.04 и 25.04 пакета piboot-try нет — шаг пропускается.
+echo -e "${YELLOW}🧪 Проверка нового ядра (piboot-try)...${NC}"
+
+VALIDATE_TARGET="${FLASH_KERNEL_DIR}/piboot-validate"
+if [ ! -f "${SCRIPT_DIR}/piboot-validate" ]; then
+    echo -e "${RED}❌ Error: piboot-validate not found!${NC}"
+    exit 1
+fi
+if [ ! -f "$VALIDATE_TARGET" ]; then
+    echo "ℹ️  ${VALIDATE_TARGET} нет: на плате нет piboot-try (Ubuntu до 26.04) — шаг пропущен"
+elif cmp -s "${SCRIPT_DIR}/piboot-validate" "$VALIDATE_TARGET"; then
+    echo -e "${GREEN}✅ piboot-validate уже наш${NC}"
+else
+    # Копия хранит скрипт пакета: её пишем один раз, второй запуск её не затирает нашим файлом.
+    if [ ! -f "${VALIDATE_TARGET}.dist" ]; then
+        cp "$VALIDATE_TARGET" "${VALIDATE_TARGET}.dist"
+    fi
+    cp "${SCRIPT_DIR}/piboot-validate" "$VALIDATE_TARGET"
+    chmod 0755 "$VALIDATE_TARGET"
+    echo -e "${GREEN}✅ Installed: ${VALIDATE_TARGET} (скрипт пакета — ${VALIDATE_TARGET}.dist)${NC}"
+    echo "   Новое ядро принимается, только если видны сетевая карта, can0 и can1."
+fi
 
 echo ""
 

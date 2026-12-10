@@ -329,6 +329,8 @@ def run_installer(tmp_path: Path, config_text: str) -> tuple[subprocess.Complete
         "ROBBOX_INSTALL_DIR": str(tmp_path / "opt"),
         "ROBBOX_SYSTEMD_DIR": str(tmp_path / "systemd"),
         "ROBBOX_BOOT_CONFIG": str(config),
+        # Каталог piboot-try — временный: на машине с Ubuntu 26.04 установщик иначе полез бы в /etc.
+        "ROBBOX_FLASH_KERNEL_DIR": str(tmp_path / "flash-kernel"),
     }
     result = subprocess.run(
         ["bash", str(INSTALLER)], env=env, capture_output=True, text=True, encoding="utf-8", timeout=60
