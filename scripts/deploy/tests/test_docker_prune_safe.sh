@@ -79,6 +79,10 @@ OLD_ID="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 UNUSED_ID="sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 DANGLING_ID="sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
+# Каталог релизов агента обновления — свой у теста, а не /opt/rob_box/releases машины, где идёт тест.
+RELEASES="$WORK/releases"
+export CHUANGONG_RELEASES_ROOT="$RELEASES"
+
 run_script() {
     export FAKE_STATE="$WORK"
     PATH="$WORK/bin:$PATH" bash "$SCRIPT" "$@" > "$WORK/out.txt" 2>&1
@@ -193,6 +197,51 @@ refute "b-fail: WARN does not blame build cache" grep -q "build cache" "$WORK/ou
 refute "b-fail: the other unused image is still removed" has_id "$OLD_ID"
 check "b-fail: summary counts the failure" grep -q "unused images: удалено 1, не удалено 1" "$WORK/out.txt"
 unset FAKE_RMI_FAIL FAKE_RMI_FAIL_TEXT
+
+# --- (ж) образы релиза, который агент обновления скачал заранее (#4375) ----
+# chuangong в режиме stage тянет образы релиза по digest до активации:
+# контейнеров на них нет. Список лежит в каталоге релиза; пока каталог на
+# месте, уборка эти образы не трогает.
+STAGED_REF="10.1.1.249:5000/krikz/rob_box@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+STAGED_ID="sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+STAGED_DIR="$RELEASES/dev-d34f506-1429/vision"
+
+reset_state
+mkdir -p "$STAGED_DIR"
+printf '%s\n' "$STAGED_REF" > "$STAGED_DIR/.chuangong-images"
+add_image "$STAGED_ID" "$STAGED_REF"
+add_image "$UNUSED_ID" "$TWO_A"
+export FAKE_COMPOSE_RC=1 FAKE_COMPOSE_IMAGES=""
+check "g: exits 0" run_script
+check "g: image of a staged release is kept" has_id "$STAGED_ID"
+refute "g: its name is not passed to rmi" rmi_logged "$STAGED_REF"
+refute "g: its id is not passed to rmi" rmi_logged "$STAGED_ID"
+refute "g: unused neighbour is gone" has_id "$UNUSED_ID"
+check "g: log counts kept release images" grep -q "release images kept: 1" "$WORK/out.txt"
+
+check "g-dry: dry-run exits 0" run_script --dry-run
+refute "g-dry: dry-run does not list the staged image" grep -q "$STAGED_ID" "$WORK/out.txt"
+
+# Релиз отменён (chuangong cancel): активирован не будет, образ — мусор.
+: > "$STAGED_DIR/.chuangong-cancelled"
+check "g-cancelled: exits 0" run_script
+refute "g-cancelled: image of a cancelled release is gone" has_id "$STAGED_ID"
+rm -f "$STAGED_DIR/.chuangong-cancelled"
+add_image "$STAGED_ID" "$STAGED_REF"
+
+# Каталог релиза убрали — его образ снова мусор.
+rm -rf "$RELEASES"
+check "g-gone: exits 0" run_script
+refute "g-gone: image of a removed release is gone" has_id "$STAGED_ID"
+
+# В списке не ссылка по digest: строка не считается, образ уходит как мусор.
+reset_state
+mkdir -p "$STAGED_DIR"
+printf '%s\n' "$TWO_A" > "$STAGED_DIR/.chuangong-images"
+add_image "$UNUSED_ID" "$TWO_A"
+check "g-tag: exits 0" run_script
+refute "g-tag: a tag in the list protects nothing" has_id "$UNUSED_ID"
+rm -rf "$RELEASES"
 
 # --- (в) --dry-run ничего не удаляет и не тегирует -------------------------
 reset_state

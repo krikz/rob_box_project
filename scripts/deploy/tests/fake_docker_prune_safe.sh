@@ -125,6 +125,7 @@ if [ "${1:-}" = "image" ] && [ "${2:-}" = "inspect" ]; then
     fi
     case "$fmt" in
         "") ;;
+        '{{.Id}}') printf '%s\n' "$id" ;;
         *RepoTags*) awk -F '\t' -v id="$id" '$1 == id && $2 != "-" && $2 !~ /@sha256:/ { print $2 }' "$images" ;;
         *RepoDigests*) awk -F '\t' -v id="$id" '$1 == id && $2 ~ /@sha256:/ { print $2 }' "$images" ;;
         *) echo "fake docker: unknown image inspect format: $fmt" >&2; exit 1 ;;
