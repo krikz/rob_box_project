@@ -163,12 +163,22 @@ fi
 # старый кэш графа (32 узла из 64). repair_unclosed_db.py дописывает обратные строки и сбрасывает кэш; базу,
 # закрытую штатно, он на запись не открывает. Стоит ПОСЛЕ решения сторожа о позе: починка меняет файл базы,
 # а сторож сверяет его отметку. Сбой починки старту не мешает: без неё узел работает как раньше.
+#
+# По той же причине запись сторожа после починки переносится на новую отметку файла (restamp): позу в базе
+# починка не трогает, запись верна, но с прежней отметкой ей не поверили бы на следующем старте. Сторож пишет
+# позу заново только с первым обновлением узла (робот, 10.12.2026: через 16 с после починки) — обрыв питания
+# в этом окне вернул бы робота в позу из базы. Переносится только запись, которой сторож верил перед починкой:
+# отметка берётся прямо перед ней (stamp), и restamp сверяет с ней запись.
 if [ "$RTABMAP_START_MODE" = "localization" ]; then
     for launch_arg in "${LAUNCH_ARGS[@]}"; do
         case "$launch_arg" in
             database_path:=*)
-                python3 /scripts/repair_unclosed_db.py repair "${launch_arg#database_path:=}" \
+                repair_db="${launch_arg#database_path:=}"
+                stamp_before="$(python3 /scripts/pose_keeper.py stamp "$repair_db" 2>/dev/null)"
+                python3 /scripts/repair_unclosed_db.py repair "$repair_db" \
                     || echo "[start_rtabmap.sh] WARN: repair_unclosed_db.py: база не достроена, узел стартует с ней как есть" >&2
+                python3 /scripts/pose_keeper.py restamp --state "$POSE_STATE" --db "$repair_db" --was "$stamp_before" \
+                    || echo "[start_rtabmap.sh] WARN: pose_keeper.py restamp: запись позы не перенесена" >&2
                 ;;
         esac
     done

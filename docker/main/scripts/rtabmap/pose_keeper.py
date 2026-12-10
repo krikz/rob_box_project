@@ -42,6 +42,14 @@
 путь без привязки и пишет в журнал, когда он вырос сверх порога, — см. :class:`LostGuard`. Пока только журнал:
 порог для живого робота ещё не снят, тревогу владельцу по нему решать после.
 
+Исключение из «файл менялся — записи не верим» одно: починка базы на старте (#5397).
+``repair_unclosed_db.py`` достраивает базу, которую узел не успел закрыть, до запуска узла и этим меняет её файл.
+Позу в базе починка не трогает, запись сторожа остаётся верной — но её отпечаток уже не тот, и на следующем
+старте ей бы не поверили: второй обрыв питания раньше первого обновления узла (робот, 10.12.2026 — 16 с от
+починки до первой записи сторожа) вернул бы робота в позу из базы. Поэтому ``start_rtabmap.sh`` берёт отпечаток
+прямо перед починкой (``stamp``) и сразу после неё переносит запись на новый (``restamp``) — только если запись
+держала именно тот отпечаток, то есть между записью и починкой в базу никто не писал.
+
 Чего сторож не делает: не открывает базу и не лечит перенос выключенного робота — это метки (#4346).
 
 Использование::
@@ -50,11 +58,14 @@
                               --active-db-state /maps/.active_db --default-db /maps/rtabmap.db
     pose_keeper.py supervise  ...те же ключи... [--ros-args ...]
     pose_keeper.py run --boot <метка запуска> ...те же ключи...
+    pose_keeper.py stamp /maps/rtabmap.db
+    pose_keeper.py restamp --state /maps/.last_pose.json --db /maps/rtabmap.db --was <отпечаток до починки>
     pose_keeper.py show --state /maps/.last_pose.json
     pose_keeper.py selftest
 
-``start-pose`` и ``supervise`` зовёт ``start_rtabmap.sh``. Первая печатает позу для ``initial_pose`` (или
-ничего), вторая держит узел ``run`` живым и выдаёт ему метку запуска контейнера.
+``start-pose``, ``stamp``, ``restamp`` и ``supervise`` зовёт ``start_rtabmap.sh``. Первая печатает позу для
+``initial_pose`` (или ничего), вторая и третья переносят запись через починку базы, последняя держит узел
+``run`` живым и выдаёт ему метку запуска контейнера.
 """
 
 from __future__ import annotations
@@ -370,6 +381,37 @@ def trusted_record(
     if state.db_stamp != stamp:
         return None, "файл базы менялся после записи позы: поза в базе не старше записанной"
     return recorded, "файл базы после записи позы не менялся — узел оборван"
+
+
+def carry_record(
+    state_path: str,
+    database: str,
+    was: str,
+    stamp: Callable[[str], Optional[str]] = db_stamp,
+) -> Tuple[bool, str]:
+    """Перенести запись позы на нынешний отпечаток базы после её починки на старте (#5397).
+
+    ``was`` — отпечаток файла прямо перед починкой. Запись переносится, только если она сделана для этой базы и
+    держит именно его: тогда между записью и починкой в базу никто не писал, и поза в базе по-прежнему старше
+    записанной. Меняется один отпечаток; поза, запуск и время записи остаются. Возвращает (перенесена ли, причина
+    одной фразой).
+    """
+    state = load_state(state_path)
+    if state is None or state.pose is None:
+        return False, "записи позы нет"
+    if state.db != database:
+        return False, f"запись сделана для другой базы: {state.db}"
+    if not was or state.db_stamp != was:
+        return False, "файл базы перед починкой уже не совпадал с записью позы"
+    now = stamp(database)
+    if now is None:
+        return False, f"файл базы {database} не читается"
+    if now == was:
+        return False, "файл базы не менялся"
+    state.db_stamp = now
+    if not save_state(state_path, state):
+        return False, f"не могу записать {state_path}"
+    return True, f"запись позы {state.pose.text()} перенесена на файл базы после починки"
 
 
 def decide(
@@ -986,10 +1028,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             default=DEFAULT_CLEAR_COSTMAP_SERVICE,
             help="сервис очистки глобальной карты стоимости Nav2 после скачка позы; пусто — не очищать",
         )
+    stamp_command = commands.add_parser("stamp", help="напечатать отпечаток файла базы (пусто — файла нет)")
+    stamp_command.add_argument("database")
+    restamp_command = commands.add_parser(
+        "restamp", help="после починки базы на старте: перенести запись позы на новый отпечаток файла"
+    )
+    restamp_command.add_argument("--state", default=DEFAULT_STATE)
+    restamp_command.add_argument("--db", required=True, help="база, которую чинили")
+    restamp_command.add_argument("--was", required=True, help="отпечаток файла базы прямо перед починкой")
     commands.add_parser("selftest", help="код 0, если скрипт запускается")
     arguments = parser.parse_args(raw)
 
     if arguments.command == "selftest":
+        return 0
+    if arguments.command == "stamp":
+        print(db_stamp(arguments.database) or "")
+        return 0
+    if arguments.command == "restamp":
+        carried, reason = carry_record(arguments.state, arguments.db, arguments.was)
+        if carried:
+            say(f"базу достроили на старте: {reason}")
+            return 0
+        if reason.startswith("не могу записать"):
+            say(f"ОШИБКА: {reason} — после второго обрыва питания подряд поза не восстановится")
+            return 1
         return 0
     if arguments.command == "show":
         state = load_state(arguments.state)
