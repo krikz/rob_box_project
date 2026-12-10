@@ -26,11 +26,21 @@ check()  { local msg=$1; shift; if "$@"; then ok "$msg"; else ko "$msg"; fi; }
 refute() { local msg=$1; shift; if "$@"; then ko "$msg"; else ok "$msg"; fi; }
 
 mkdir -p "$WORK/bin"
-# docker ps -a --no-trunc: содержимое $WORK/containers.txt («<id> <имя>» по строке).
+# docker ps --no-trunc: работающие контейнеры из $WORK/containers.txt («<id> <имя>» по строке).
+# С форматом «ID имя» — строки целиком, с форматом «ID» — только ID. Флага -a скрипт не даёт:
+# остановленный до команды контейнер командой не остановлен. Файл ps-broken — docker не отвечает.
 cat > "$WORK/bin/docker" << 'FAKE'
 #!/usr/bin/env bash
 if [ "${1:-}" = "ps" ]; then
-    cat "$FAKE_STATE/containers.txt"
+    [ ! -e "$FAKE_STATE/ps-broken" ] || exit 1
+    case " $* " in
+        *" -a "*) echo "fake docker: ps -a не ожидался" >&2; exit 1 ;;
+    esac
+    case "$*" in
+        *'{{.ID}} {{.Names}}'*) cat "$FAKE_STATE/containers.txt" ;;
+        *'{{.ID}}'*) awk '{ print $1 }' "$FAKE_STATE/containers.txt" ;;
+        *) echo "fake docker: неизвестный формат ps: $*" >&2; exit 1 ;;
+    esac
     exit 0
 fi
 echo "fake docker: unexpected: $*" >&2
@@ -43,10 +53,14 @@ printf '%s\n' "$*" >> "$FAKE_STATE/journalctl.args"
 [ "${FAKE_JOURNAL_RC:-0}" -eq 0 ] || exit "$FAKE_JOURNAL_RC"
 cat "$FAKE_STATE/journal.txt"
 FAKE
-# Команда остановки: пишет свои аргументы и выходит с кодом FAKE_STOP_RC.
+# Команда остановки: пишет свои аргументы и выходит с кодом FAKE_STOP_RC. После неё работают только
+# контейнеры из survivors.txt — как cadvisor и promtail в деплое, которых `compose down` не трогает.
+# FAKE_BREAK_PS=1 — после остановки docker перестаёт отвечать.
 cat > "$WORK/bin/stop-command" << 'FAKE'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_STATE/stop.args"
+cp "$FAKE_STATE/survivors.txt" "$FAKE_STATE/containers.txt"
+[ "${FAKE_BREAK_PS:-0}" -ne 1 ] || : > "$FAKE_STATE/ps-broken"
 exit "${FAKE_STOP_RC:-0}"
 FAKE
 chmod +x "$WORK/bin/docker" "$WORK/bin/journalctl" "$WORK/bin/stop-command"
@@ -55,19 +69,28 @@ NAV2_ID="f635eb037d87e968ffeabc57dee2688bd9f17aa2e263c409b6cb96d02b10b076"
 ROUTER_ID="a26f5e56a00d651679b27041f826d12443c1f77db8ebae5c63783777f47b1ae0"
 FACE_ID="05b8e0e6e4abfa58237a7b1628faeab83cd1f57b333b53af80c89f733f74ff8f"
 ALIEN_ID="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+CADVISOR_ID="1b1e79161999e9a06031f7752abde5737d4e482d154578f66b67e123f24a8712"
+PROMTAIL_ID="ef4a53ebf4ab2ac137e2610e88111903802771f34c0ea43e642b6f1d73007480"
 
 # Строка dockerd как на Vision Pi 10.12.2026 (journalctl -u docker -o cat), меняется только ID и сигнал.
 kill_line() {
     printf 'time="2026-12-10T02:16:00.966385861+03:00" level=info msg="Container failed to exit within 20s of signal %s - using the force" container=%s spanID=19c53726f52748fd traceID=edf2352cf85df5467827f16d187f8579\n' "$2" "$1"
 }
 
+# Плата до остановки: три контейнера стека и два контейнера мониторинга. Команда остановки оставляет
+# работать только мониторинг — так `compose down` без профиля monitoring ведёт себя в деплое.
 reset_state() {
-    printf '%s nav2\n%s zenoh-router-vision\n%s vision-face\n' "$NAV2_ID" "$ROUTER_ID" "$FACE_ID" > "$WORK/containers.txt"
+    printf '%s cadvisor-vision\n%s promtail-vision\n' "$CADVISOR_ID" "$PROMTAIL_ID" > "$WORK/survivors.txt"
+    {
+        printf '%s nav2\n%s zenoh-router-vision\n%s vision-face\n' "$NAV2_ID" "$ROUTER_ID" "$FACE_ID"
+        cat "$WORK/survivors.txt"
+    } > "$WORK/containers.txt"
+    rm -f "$WORK/ps-broken"
     : > "$WORK/journal.txt"
     : > "$WORK/journalctl.args"
     : > "$WORK/stop.args"
     : > "$WORK/out.txt"
-    export FAKE_STATE="$WORK" FAKE_STOP_RC=0 FAKE_JOURNAL_RC=0
+    export FAKE_STATE="$WORK" FAKE_STOP_RC=0 FAKE_JOURNAL_RC=0 FAKE_BREAK_PS=0
 }
 
 run_report() {
@@ -78,7 +101,8 @@ run_report() {
 reset_state
 echo 'time="2026-12-10T02:16:00+03:00" level=info msg="ignoring event" container=whatever' >> "$WORK/journal.txt"
 check "clean: exits with the stop command code 0" run_report run stop-command compose down --timeout 20
-check "clean: says everyone left on the signal" grep -qx "stop: все 3 контейнеров вышли по сигналу" "$WORK/out.txt"
+# Деплой 48466512913 сказал «все 9», «все 11», «все 15» при 7, 9 и 13 остановленных: в счёт шли cadvisor и promtail.
+check "clean: counts the stopped containers, not everything on the board" grep -qx "stop: все 3 контейнеров вышли по сигналу" "$WORK/out.txt"
 refute "clean: no warning" grep -q "::warning" "$WORK/out.txt"
 check "clean: the stop command ran once with its arguments" test "$(cat "$WORK/stop.args")" = "compose down --timeout 20"
 check "clean: journal is read for the docker unit" grep -q -- "-u docker" "$WORK/journalctl.args"
@@ -115,9 +139,37 @@ refute "no-journal: does not claim everyone left" grep -q "вышли по си�
 # --- контейнеров до остановки не было ---------------------------------------
 reset_state
 : > "$WORK/containers.txt"
+: > "$WORK/survivors.txt"
 check "empty: exits 0" run_report run stop-command compose down
-check "empty: says not checked" grep -q "^stop: не проверено — список контейнеров до остановки пуст" "$WORK/out.txt"
+check "empty: says not checked" grep -q "^stop: не проверено — до остановки не работал ни один контейнер" "$WORK/out.txt"
 check "empty: the stop command still ran" test -s "$WORK/stop.args"
+
+# --- команда никого не остановила: «не проверено», а не «все 0 вышли» ----------
+reset_state
+cp "$WORK/containers.txt" "$WORK/survivors.txt"
+check "nothing-stopped: exits 0" run_report run stop-command compose down
+check "nothing-stopped: says not checked" grep -qx "stop: не проверено — команда не остановила ни одного контейнера" "$WORK/out.txt"
+refute "nothing-stopped: does not claim everyone left" grep -q "вышли по сигналу" "$WORK/out.txt"
+
+# --- docker после остановки не отвечает: счёта нет, отчёт так и говорит --------
+reset_state
+export FAKE_BREAK_PS=1 FAKE_STOP_RC=3
+run_report run stop-command compose down
+check "ps-broken: stop command code is returned" test "$?" -eq 3
+check "ps-broken: says not checked" grep -qx "stop: не проверено — список контейнеров после остановки не получен" "$WORK/out.txt"
+refute "ps-broken: does not claim everyone left" grep -q "вышли по сигналу" "$WORK/out.txt"
+
+# --- `docker restart`: убитый контейнер снова работает с тем же ID и всё равно назван ---
+reset_state
+{
+    printf '%s nav2\n' "$NAV2_ID"
+    cat "$WORK/survivors.txt"
+} > "$WORK/containers.txt"
+cp "$WORK/containers.txt" "$WORK/survivors.txt"
+kill_line "$NAV2_ID" 15 >> "$WORK/journal.txt"
+check "restart: exits 0" run_report --label "Main Pi" run stop-command restart nav2
+check "restart: the killed container is counted and named" \
+    grep -qx "stop \[Main Pi\]: убито по таймауту 1 из 1: nav2 (сигнал 15, срок 20s)" "$WORK/out.txt"
 
 # --- без команды — отказ, ничего не запущено ---------------------------------
 reset_state
