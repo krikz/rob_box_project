@@ -392,12 +392,13 @@ jobs:
             -p no:cacheprovider
 
       # Предпроверки деплоя, которые идут до первого ssh на плату.
-      # test_check_image_sources.py (#5286) — образ собран из тех же исходников, что лежат в
-      # выкатываемом чекауте (поле sources манифеста, scripts/ci/check_image_sources.py). Репозитории —
-      # настоящий git во временном каталоге, мелкий чекаут — настоящий `git clone --depth 1`, GitHub —
-      # http.server на 127.0.0.1: сеть не нужна.
-      # test_verify_prod_local_tags.py (#5110) — пины .image-versions.* есть в реестре. Файл лежал в репо
-      # с 23.11 и не был назван ни в одном workflow (класс ADR-0057); реестр в нём — тоже http.server.
+      # Первый файл (#5286) — образ собран из тех же исходников, что лежат в выкатываемом чекауте (поле
+      # sources манифеста, scripts/ci/check_image_sources.py). Репозитории — настоящий git во временном
+      # каталоге, мелкий чекаут — настоящий `git clone --depth 1`, GitHub — http.server на 127.0.0.1:
+      # сеть не нужна.
+      # Второй (#5110) — пины .image-versions.* есть в реестре. Файл лежал в репо с 23.11 и не был назван
+      # ни в одном workflow (класс ADR-0057); реестр в нём — тоже http.server.
+      # Имена файлов в комментарии не повторены: см. шаг «scripts/ci tests no workflow named».
       - name: Deploy preflight guards (#5110, #5286)
         run: |
           python -m pytest scripts/ci/tests/test_check_image_sources.py \
@@ -639,10 +640,23 @@ jobs:
             -o addopts="" \
             -p no:cacheprovider
 
-      # Issue #5176: новый test_*.py в этих двух каталогах обязан быть назван
-      # в каком-нибудь workflow или в allowlist с непустой причиной. Хвост,
-      # лежавший на origin/develop (123 файла), разобран в #5179: 117 названы
-      # шагом выше, 6 — в allowlist с причиной. Hard gate.
+      # scripts/ci/tests подключается поштучно, и эти два файла не называл ни один workflow (класс ADR-0057):
+      # деплой обновляет сабмодули после каждого reset --hard (#4579); сводка G: Run Tests не выдаёт skipped
+      # интеграцию за пройденную (#5116). Оба читают только файлы репозитория.
+      # Имена файлов здесь нарочно не повторены: сторож подключения ниже ищет имя в тексте workflow и не
+      # отличает комментарий от команды — имя в комментарии скрыло бы от него удаление строки pytest.
+      - name: scripts/ci tests no workflow named (ADR-0057 class)
+        run: |
+          python -m pytest scripts/ci/tests/test_deploy_updates_submodules.py \
+            scripts/ci/tests/test_test_summary.py \
+            -v \
+            -o addopts="" \
+            -p no:cacheprovider
+
+      # Issue #5176: новый test_*.py в tests/unit/scripts, tests/unit/e2e_scripts и
+      # scripts/ci/tests обязан быть назван в каком-нибудь workflow или в allowlist
+      # с непустой причиной. Хвост, лежавший на origin/develop (123 файла), разобран
+      # в #5179: 117 названы шагом выше, 6 — в allowlist с причиной. Hard gate.
       - name: Script-test wiring guard (issue #5176)
         run: |
           python scripts/lint/script_test_wiring.py --ref origin/develop
