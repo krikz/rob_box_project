@@ -36,6 +36,12 @@
 Сам rtabmap о скачке не сообщает, и поправку ``map → odom`` отдаёт в статистике только в обновлениях с привязкой:
 после позы, заданной через тему, её нет вовсе (тот же стенд). Поэтому признаков три — см. :class:`JumpGuard`.
 
+Третье дело — заметить, что робот потерялся (#5379). Ошибку позы больше 15° или 0.2 м rtabmap по одному лидару
+не исправляет вовсе, и привязок к карте при ней нет ни одной: стенд HIL 10.12.2026, курс неверен на 24° — 0
+обновлений с привязкой из 55, на исправном маршруте — привязка не реже чем через полметра пути. Узел считает
+путь без привязки и пишет в журнал, когда он вырос сверх порога, — см. :class:`LostGuard`. Пока только журнал:
+порог для живого робота ещё не снят, тревогу владельцу по нему решать после.
+
 Чего сторож не делает: не открывает базу и не лечит перенос выключенного робота — это метки (#4346).
 
 Использование::
@@ -129,6 +135,22 @@ JUMP_SECOND_CLEAR_UPDATES = 2
 #: сервис ещё не нашёл, либо Nav2 сам поднимается. Дальше — только строка в журнале.
 JUMP_CLEAR_RETRIES = 30
 DEFAULT_CLEAR_COSTMAP_SERVICE = "/global_costmap/clear_entirely_global_costmap"
+
+#: Потерялся (#5379) — путь без единой привязки к карте. Привязка — обновление, в котором узел отдал поправку
+#: ``map → odom`` (стенд, 1670 обновлений: совпадает с ``proximity_detection_id`` без единого расхождения).
+#: Исправный маршрут этажа (стенд HIL 10.12.2026, карта с шагом узлов 0.3 м, 24 цели, 688 привязок): между
+#: привязками проходит самое большее 0.45 м пути, медиана 0.29 м. С неверной позой (курс +20°, +24°; сдвиг 0.3,
+#: 0.4 м) привязок нет все 9–10 м опыта и все 36 м сорванного маршрута. Порог — в одиннадцать раз выше
+#: исправного: живой робот со своим шумом лидара и людьми в кадре ещё не мерян.
+LOST_PATH_M = 5.0
+#: Шаг, которым считается путь: поза должна уйти от прошлой отметки на столько. Выше дрожания оценки стоящего
+#: робота (живой робот, 09.12.2026: размах 0.035 м) — стоянка любой длины пути не прибавляет.
+LOST_STEP_M = 0.10
+#: Промежуток между привязками, с которого он идёт в журнал как новый наибольший за запуск, и шаг, на который
+#: должен вырасти следующий. Выше наибольшего исправного на стенде: строки появятся только там, где порог
+#: придётся пересматривать, и их будет считаное число.
+LOST_NOTE_FROM_M = 1.0
+LOST_NOTE_STEP_M = 0.5
 
 #: Обвязка: пауза перед новым запуском упавшего узла. Каждый новый узел оставляет в роутерах zenoh около
 #: 100 КиБ (замеры — docker/main/scripts/nav2/healthcheck_budget.py), поэтому у узла, который падает сразу,
@@ -558,6 +580,56 @@ class JumpGuard:
         return cleared
 
 
+class LostGuard:
+    """Сколько робот проехал без единой привязки к карте (#5379). Без ROS: проверяет pytest.
+
+    Путь считается по самой позе ``map → base`` шагами от LOST_STEP_M, а не по пути одометрии: стоящему роботу
+    одометрия насчитывает дрожание (стенд — 0.011–0.023 м за обновление, это 5 м за пять минут), а привязок
+    стоя нет ни одной — он «терялся» бы на каждой стоянке. Поворот на месте пути тоже не прибавляет.
+    Привязка счёт обнуляет; заданная узлу поза — тоже: с неё узел ищет привязку заново.
+    """
+
+    def __init__(self) -> None:
+        #: Поза, от которой отсчитывается следующий шаг пути; ``None`` — первое обновление её задаст.
+        self.anchor: Optional[Pose] = None
+        #: Путь без привязки с последней привязки, заданной позы или старта узла.
+        self.unlinked_m = 0.0
+        #: При каком пути без привязки сказано в последний раз; 0 — не сказано.
+        self.reported_m = 0.0
+        #: Наибольший промежуток между привязками, уже попавший в журнал.
+        self.noted_m = 0.0
+
+    def pose_was_set(self) -> None:
+        """Узлу задали позу: прежний путь без привязки к новой позе не относится."""
+        self.anchor = None
+        self.unlinked_m = 0.0
+        self.reported_m = 0.0
+
+    def on_update(self, base: Pose, linked: bool) -> None:
+        """Одно обновление rtabmap: поза ``map → base`` и была ли в нём привязка к карте."""
+        if self.anchor is not None:
+            moved, _turned = base.distance_to(self.anchor)
+            if moved >= LOST_STEP_M:
+                self.unlinked_m += moved
+                self.anchor = base
+        if linked:
+            if self.reported_m > 0.0:
+                say(f"привязка к карте вернулась: без неё пройдено {self.unlinked_m:.1f} м")
+            elif self.unlinked_m >= max(LOST_NOTE_FROM_M, self.noted_m + LOST_NOTE_STEP_M):
+                self.noted_m = self.unlinked_m
+                say(f"наибольший путь между привязками к карте за запуск: {self.unlinked_m:.1f} м")
+            self.unlinked_m = 0.0
+            self.reported_m = 0.0
+        elif self.unlinked_m >= self.reported_m + LOST_PATH_M:
+            self.reported_m = self.unlinked_m
+            say(
+                f"{self.unlinked_m:.1f} м пути без единой привязки к карте: rtabmap место не узнаёт, "
+                "поза может быть неверной"
+            )
+        if linked or self.anchor is None:
+            self.anchor = base
+
+
 def node_listens(subscribers: Sequence[Tuple[str, str]], own: Tuple[str, str]) -> bool:
     """На тему начальной позы подписан кто-то, кроме самого сторожа.
 
@@ -741,10 +813,16 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
         return True
 
     guard = JumpGuard(clear_costmap)
+    # «Потерялся» — понятие режима localization: при съёмке карты привязок по соседству может не быть вовсе.
+    lost = LostGuard() if arguments.start_mode == MODE_LOCALIZATION else None
+
+    def pose_was_set() -> None:
+        guard.pose_was_set()
+        if lost is not None:
+            lost.pose_was_set()
+
     # Позу узлу задаёт не только сторож: привязка по метке (#4346), тул, человек из RViz. Тема одна.
-    node.create_subscription(
-        PoseWithCovarianceStamped, arguments.initialpose_topic, lambda _message: guard.pose_was_set(), 5
-    )
+    node.create_subscription(PoseWithCovarianceStamped, arguments.initialpose_topic, lambda _message: pose_was_set(), 5)
 
     def publish_pose(pose: Pose) -> None:
         message = PoseWithCovarianceStamped()
@@ -756,7 +834,7 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
         message.pose.pose.orientation.z = math.sin(half)
         message.pose.pose.orientation.w = math.cos(half)
         publisher.publish(message)
-        guard.pose_was_set()  # своё сообщение из темы может и не вернуться — говорим сторожу скачка сами
+        pose_was_set()  # своё сообщение из темы может и не вернуться — говорим сторожам сами
 
     keeper = Keeper(
         arguments.state,
@@ -778,11 +856,13 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
         if pose is None:
             return
         heard["updates"] += 1
-        guard.on_update(
-            pose,
-            pose_from_stats(message.stats_keys, message.stats_values, (STAT_ODOM_X, STAT_ODOM_Y, STAT_ODOM_YAW)),
-            stat_from_stats(message.stats_keys, message.stats_values, STAT_ODOMETRY_PATH),
+        correction = pose_from_stats(
+            message.stats_keys, message.stats_values, (STAT_ODOM_X, STAT_ODOM_Y, STAT_ODOM_YAW)
         )
+        odometry_path = stat_from_stats(message.stats_keys, message.stats_values, STAT_ODOMETRY_PATH)
+        guard.on_update(pose, correction, odometry_path)
+        if lost is not None:
+            lost.on_update(pose, correction is not None)
         # Позу узлу отдаём, только когда он подписан: сообщение раньше подписки пропало бы молча. Подписки
         # нет и через SUBSCRIBER_WAIT_UPDATES обновлений — решаем без неё: запись позы от неё не зависит.
         if not keeper.decided and not rtabmap_listens():
