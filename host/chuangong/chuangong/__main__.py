@@ -238,6 +238,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         expected_agent=AGENT_VERSION,
         missing_images=missing_images,
         images_error=images_error,
+        notes=notes,
     )
     text = render(args.robot_id, found, ok, problems, notes, registry_line)
     print(text)
