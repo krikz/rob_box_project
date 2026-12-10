@@ -1287,6 +1287,35 @@ setup_chuangong() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
+# NEEDRESTART: ТОЛЬКО СПИСОК СЛУЖБ (#5364)
+# ═══════════════════════════════════════════════════════════════════════════
+# Ubuntu после автоматического обновления библиотек сама перезапускает службы, которые ими пользуются
+# (needrestart в «режиме Ubuntu»). На работающем роботе это сеть, время, containerd и служба Hailo.
+# Замер 10.12.2026, Vision Pi, 03:30:57Z: 15 служб за две секунды, детекции пропали на 8 минут.
+# Файл host/common/needrestart/50-robbox.conf переводит needrestart в режим списка. Обновления ставятся
+# как раньше; новая библиотека начинает действовать после перезагрузки платы.
+# На работающей плате тот же файл держит в порядке шаг деплоя scripts/deploy/sync_host_files.sh.
+
+setup_needrestart() {
+    log_step "needrestart: только список служб, без перезапуска (#5364)"
+    local src="$HOME/rob_box_project/host/common/needrestart/50-robbox.conf"
+    local dir="${ROBBOX_NEEDRESTART_DIR:-/etc/needrestart/conf.d}"
+    if [ ! -f "$src" ]; then
+        log_warning "$src не найден — needrestart не настроен"
+        return 0
+    fi
+    if [ ! -d "$dir" ]; then
+        log_info "needrestart не установлен ($dir нет) — настраивать нечего"
+        return 0
+    fi
+    if sudo install -m 0644 "$src" "$dir/50-robbox.conf"; then
+        log_success "needrestart: после обновления библиотек службы сами не перезапускаются"
+    else
+        log_warning "needrestart: файл не установлен — после обновления библиотек Ubuntu сама перезапустит службы"
+    fi
+}
+
+# ═══════════════════════════════════════════════════════════════════════════
 # ИТОГОВАЯ ИНФОРМАЦИЯ
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -1379,6 +1408,7 @@ main() {
     setup_autostart
     setup_node_specific
     setup_chuangong
+    setup_needrestart
     
     # Итоги
     print_summary
