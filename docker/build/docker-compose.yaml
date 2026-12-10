@@ -2,7 +2,7 @@
 # Локальная инфраструктура для сборки Docker образов в локальной сети
 #
 # Компоненты:
-# - DeepSeek Proxy (LiteLLM) — OpenAI API для интеграционных тестов
+# - DeepSeek Proxy (LiteLLM) — OpenAI API для интеграционных тестов; профиль integration, сам не запускается
 # - GitHub Actions self-hosted runner - выполняет workflow локально
 # - Docker Registry - локальное хранилище Docker образов
 # - apt-cacher-ng - кэш APT пакетов для ускорения сборки
@@ -55,7 +55,9 @@ services:
       # - ./config/acng.conf:/etc/apt-cacher-ng/acng.conf:ro
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "test -f /var/run/apt-cacher-ng/pid || exit 1"]
+      # Проверка спрашивает сам сервер на его порту. Прежняя искала файл /var/run/apt-cacher-ng/pid, а образ
+      # sameersbn создаёт там только socket: контейнер стоял unhealthy при исправной работе (#5382).
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3142/acng-report.html || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -63,7 +65,15 @@ services:
   # DeepSeek Proxy (LiteLLM) — OpenAI-совместимый API для тестов
   # Проксирует запросы к DeepSeek API, подставляя ключ из .env.secrets.
   # Тестовые контейнеры обращаются на localhost:4000/v1 без знания ключа.
+  #
+  # Сам не запускается (#5382): сервис в профиле integration, `docker compose up -d` его не трогает.
+  # Интеграционные тесты, которым он нужен, выключены, и ни один workflow на порт 4000 не ходит. При этом
+  # образ main-latest без LITELLM_MASTER_KEY выходит сразу после старта: с 05.11.2026 контейнер
+  # перезапускался по кругу (217 812 перезапусков к 10.12.2026) и писал журнал.
+  # Запуск, когда прокси понадобится: добавьте LITELLM_MASTER_KEY в .env.secrets и выполните
+  #   docker compose --profile integration up -d deepseek-proxy
   deepseek-proxy:
+    profiles: ["integration"]
     image: ghcr.io/berriai/litellm:main-latest
     container_name: build-deepseek-proxy
     logging: *container-logs
