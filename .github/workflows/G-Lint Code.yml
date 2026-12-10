@@ -1030,6 +1030,10 @@ jobs:
           shellcheck scripts/deploy/deployed_env.sh scripts/deploy/tests/test_deployed_env.sh
           # #4375: скрипт идёт на плате с sudo — замечание shellcheck блокирует.
           shellcheck scripts/deploy/sync_host_files.sh
+          # Алиасы оператора на плате (rbstart, rbupdate): стек поднимается с окружением деплоя,
+          # робот с платы не обновляется. Настоящие алиасы и deployed_env.sh, фейковые docker и git.
+          bash scripts/maintenance/tests/test_robbox_aliases.sh
+          shellcheck scripts/maintenance/tests/test_robbox_aliases.sh
 
       # Issue #4375: скрипт меняет адрес katana в настройках хоста платы и запускается
       # с sudo — замечание shellcheck здесь блокирует, а не предупреждает.
