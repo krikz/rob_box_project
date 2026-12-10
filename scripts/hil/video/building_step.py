@@ -11,6 +11,7 @@
     building_step.py goto NAME [NAME ...]                 цели NavigateToPose по точкам ROUTE_GOALS_FILE
     building_step.py mark NAME [k=v ...]                  метка с sim time (SEG_START/SEG_END — name=, kind=)
     building_step.py teleport X Y YAW_DEG                 телепорт в Gazebo (set_pose), ждать скачка истины
+    building_step.py wait_loc                             ждать первого обновления rtabmap после перезапуска
     building_step.py probe [--turns 1] [--wz 0.3] [--settle 20]   поворот на месте через /cmd_vel_web и выдержка
     building_step.py kidnap NAME                          похищение из building_run.KIDNAPS
     building_step.py arrive NAME [--timeout 300]          ждать, пока истина у точки (голосовой сценарий)
@@ -30,7 +31,7 @@ sys.path.insert(0, "/")  # route.py кладёт рядом runvideo/run_buildin
 
 import rclpy  # noqa: E402
 import route  # noqa: E402
-from geometry_msgs.msg import Twist  # noqa: E402
+from geometry_msgs.msg import PoseWithCovarianceStamped, Twist  # noqa: E402
 from rob_box_sim.geometry2d import Pose2D  # noqa: E402
 
 from rob_box_sim import building_run as br  # noqa: E402
@@ -94,6 +95,23 @@ def teleport(n, x, y, yaw_deg, wait_wall_s=15.0):
     fx, fy = (before[0], before[1]) if before else (float("nan"), float("nan"))
     emit(n, "TELEPORT", ok=ok, rc=rc.returncode, x=float(x), y=float(y), yaw=float(yaw_deg), from_x=fx, from_y=fy)
     return ok
+
+
+def wait_loc(n, timeout_s=br.LOC_READY_TIMEOUT_S):
+    """Ждать первого обновления rtabmap после перезапуска: сообщения в ``br.LOC_READY_TOPIC``.
+
+    Позу из базы узел привязывает к первому обработанному кадру. Пока его нет, робота трогать нельзя: всё, что
+    он успел проехать и повернуть, останется ошибкой позы (прогон l03b 10.12.2026 — 24° курса на весь маршрут).
+    Код 1 — обновления за срок не было; оркестр идёт дальше, отрезок это покажет вердиктом.
+    """
+    got = []
+    sub = n.create_subscription(PoseWithCovarianceStamped, br.LOC_READY_TOPIC, got.append, 10)
+    t0, wall_end = n.simt(), time.time() + timeout_s
+    while not got and time.time() < wall_end:
+        rclpy.spin_once(n, timeout_sec=0.1)
+    emit(n, "LOC_READY", ok=int(bool(got)), wait_s=float(n.simt() - t0))
+    n.destroy_subscription(sub)
+    return 0 if got else 1
 
 
 def probe(n, turns=1.0, wz=0.3, settle=20.0):
@@ -289,7 +307,9 @@ def arrive(n, name, timeout):
 
 def main():
     ap = argparse.ArgumentParser(description="шаг прогона здания (#4468)")
-    ap.add_argument("cmd", choices=("survey", "goto", "mark", "teleport", "probe", "kidnap", "arrive", "mapshot"))
+    ap.add_argument(
+        "cmd", choices=("survey", "goto", "mark", "teleport", "wait_loc", "probe", "kidnap", "arrive", "mapshot")
+    )
     ap.add_argument("args", nargs="*")
     ap.add_argument("--turns", type=float, default=1.0)
     ap.add_argument("--wz", type=float, default=0.3)
@@ -319,6 +339,8 @@ def main():
         emit(n, event, **kv)
     elif a.cmd == "teleport":
         teleport(n, float(a.args[0]), float(a.args[1]), float(a.args[2]))
+    elif a.cmd == "wait_loc":
+        rc = wait_loc(n)
     elif a.cmd == "probe":
         probe(n, a.turns, a.wz, a.settle)
     elif a.cmd == "kidnap":

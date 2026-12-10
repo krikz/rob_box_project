@@ -202,3 +202,25 @@ def test_report_script_writes_verdicts_md_and_gif(tmp_path):
         f"{n}.gif" for n in ("map", "restart_after_map", "route", "start_1", "kidnap_similar", "voice_1")
     )
     assert all((out / "anim" / g).stat().st_size > 0 for g in gifs)
+
+
+def restart_run(*ready_events):
+    """Один отрезок рестарта: событие шага wait_loc (или без него) и оценка, совпадающая с истиной."""
+    lines = [
+        ev("SEG_START", 30.0, name="restart_here", kind="restart"),
+        ev("MARK", 35.0, name="restart_end"),
+        *ready_events,
+        ev("SEG_END", 200.0, name="restart_here"),
+    ]
+    events = br.parse_events(x + "\n" for x in lines)
+    return br.fix_verdict("restart", br.segments(events, []), line_samples(30, 200, 5.6, 5.6))
+
+
+def test_restart_verdict_tells_when_rtabmap_gave_its_first_update():
+    """Шаг wait_loc пишет ``LOC_READY``: вердикт называет, через сколько секунд после рестарта rtabmap ожил."""
+    ready = restart_run(ev("LOC_READY", 41.5, ok=1, wait_s=5.2))
+    assert ready.status == br.PASS and "rtabmap_ready_s=6.5" in ready.line()
+    silent = restart_run(ev("LOC_READY", 155.0, ok=0, wait_s=119.6))
+    assert "rtabmap не дал обновления за 120 с" in silent.line()
+    # прогоны до шага wait_loc: события нет — в вердикте о готовности ни слова
+    assert "rtabmap" not in restart_run().line()
