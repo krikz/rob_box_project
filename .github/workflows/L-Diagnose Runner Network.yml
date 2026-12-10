@@ -37,14 +37,26 @@ jobs:
           fetch-depth: 1
           clean: true
 
-      - name: Адреса и маршруты раннера
+      - name: Адреса и маршрут раннера
         shell: bash
         run: |
+          # В образе раннера команды ip нет (прогон 48667199279), поэтому читаем hostname и /proc.
+          # Печатаются только адреса сетей площадки и робота (192.168.x, 10.x): остальные адреса
+          # машины журналу публичного репозитория не нужны.
           echo "раннер: $(hostname)"
-          echo "--- ip addr ---"
-          ip -4 addr show 2>/dev/null | grep -E 'inet |^[0-9]+:' || echo "(команды ip нет)"
-          echo "--- ip route ---"
-          ip route 2>/dev/null || echo "(команды ip нет)"
+          echo "--- адреса в сетях площадки и робота ---"
+          hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^(192\.168\.|10\.)' \
+            || echo "(адресов 192.168.x и 10.x нет или hostname -I не работает)"
+          echo "--- маршрут по умолчанию ---"
+          found=0
+          while read -r iface destination gateway _; do
+            if [ "$destination" = "00000000" ]; then
+              printf 'через %d.%d.%d.%d, интерфейс %s\n' \
+                "0x${gateway:6:2}" "0x${gateway:4:2}" "0x${gateway:2:2}" "0x${gateway:0:2}" "$iface"
+              found=1
+            fi
+          done < /proc/net/route
+          [ "$found" = 1 ] || echo "(маршрута по умолчанию нет)"
 
       - name: Переменные раннера с адресами
         shell: bash
