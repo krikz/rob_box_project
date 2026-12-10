@@ -142,6 +142,18 @@ previous; raw: state.json, docker ps, journal chuangong. Живого откат
 на прежний релиз без ручного входа. Raw: запись исполнителя, `docker ps`, файлы `current` и `previous`.
 Сейчас: `NOT_IMPLEMENTED` — живого исполнения не было.
 
+**Сверка до остановки стека.** Цепочка активации зовёт исполнителя с `require_ready=True`. До `compose_down`
+исполнитель сверяет: бандл нового релиза распакован и его образы на плате; `release.yaml` прежнего релиза
+передан и называет прежний релиз; бандл прежнего релиза распакован, в нём есть compose роли, его образы на плате.
+Не готово — `blocked` / `not_ready`, в `detail.problems` перечень нехваток, `execute=false`, docker не тронут.
+
+**PASS (офлайн):** `host/chuangong/tests/test_role_switch.py` —
+`test_missing_target_image_blocks_and_names_the_image`,
+`test_missing_previous_image_blocks_because_rollback_could_not_start_it`,
+`test_missing_previous_bundle_blocks`, `test_previous_release_of_another_name_blocks`;
+`host/chuangong/tests/test_role_wiring.py` —
+`test_real_executor_does_not_stop_the_stack_when_a_bundle_is_missing`.
+
 **Чего этот путь не делает.** Он возвращает одну роль. Роли, которые цепочка активации переключила раньше,
 остаются на новом релизе: возврат всего робота — отдельная работа (§1.4, `fleet_op.run`).
 

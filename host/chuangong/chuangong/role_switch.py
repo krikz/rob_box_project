@@ -16,6 +16,9 @@ health_after → switch_current. Указатели current/previous двига�
 ведёт к одному и тому же: исполнитель поднимает прежний релиз из его бандла по его digest
 и проверяет его. Итог — ``role_rolled_back`` или ``rollback_failed``; исключение наверх
 не уходит, роль без стека не остаётся молча (#4917).
+
+``require_ready=True`` — сверка до ``compose_down``: бандлы и образы нового и прежнего
+релиза лежат на плате. Не готово — ``blocked`` / ``not_ready``, стек не тронут (#4917).
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from typing import Any, Callable
 
 from . import pointers
 from . import release_format as rf
+from .stage import bundle_staged
 
 # Единственный список actions роли (activation._planned берёт шаги из plan_role), в порядке исполнения.
 # Между compose_up и COMMIT_ACTION исполнитель гоняет ROLE_CHECKS и health_after.
@@ -358,6 +362,66 @@ def _rollback_compose_dir(
     return Path(releases_root) / release_name / role / "docker" / role
 
 
+COMPOSE_FILE_NAME = "docker-compose.yaml"
+
+
+def switch_readiness(
+    release: dict[str, Any],
+    role: str,
+    *,
+    docker: Any,
+    releases_root: Path | str | None,
+    previous: str | None,
+    previous_release: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Готова ли плата переключить роль и, при сбое, вернуть прежний релиз. ``None`` — готова.
+
+    Сверка идёт до ``compose_down`` и ничего не меняет: читает маркеры бандлов и спрашивает
+    docker, есть ли образ. Иначе нехватка всплыла бы после остановки стека: новый релиз
+    не поднять, а прежний — нечем.
+
+    Проверяется:
+
+    * бандл нового релиза распакован (маркер stage с тем же sha256) и его образы на плате;
+    * если прежний релиз назван: его ``release.yaml`` передан и называет тот же релиз,
+      бандл распакован, в нём есть compose роли, образы на плате.
+
+    Без ``previous`` (первый релиз на плате) проверяется только новый релиз: откатываться не на что.
+    """
+    if releases_root is None:
+        # Корень бандлов не передан — сверить нечего, а значит и ручаться не за что.
+        return {"what": "releases_root_missing", "problems": [{"what": "releases_root_missing"}]}
+    root = Path(releases_root)
+    problems: list[dict[str, Any]] = []
+
+    def check_release(label: str, data: dict[str, Any]) -> None:
+        entry = _role_entry(data, role)
+        name = data["release"]
+        bundle_dir = root / name / role
+        if not bundle_staged(bundle_dir, entry["bundle"]["sha256"]):
+            problems.append({"what": f"{label}_bundle_missing", "release": name, "dir": str(bundle_dir)})
+        missing = sorted(ref for ref in _digest_images(role, entry).values() if not docker.image_present(ref))
+        if missing:
+            problems.append({"what": f"{label}_images_missing", "release": name, "images": missing})
+
+    check_release("target", release)
+    if previous is not None and previous != release["release"]:
+        if previous_release is None:
+            problems.append({"what": "previous_release_missing", "release": previous})
+        elif previous_release.get("release") != previous:
+            problems.append(
+                {"what": "previous_release_mismatch", "release": previous, "got": previous_release.get("release")}
+            )
+        else:
+            check_release("previous", previous_release)
+            compose = _rollback_compose_dir(Path("."), role, previous_release, root) / COMPOSE_FILE_NAME
+            if not compose.is_file():
+                problems.append({"what": "previous_compose_missing", "release": previous, "file": str(compose)})
+    if not problems:
+        return None
+    return {"what": problems[0]["what"], "problems": problems}
+
+
 def execute_role(
     release: dict[str, Any],
     role: str,
@@ -369,6 +433,7 @@ def execute_role(
     health_after: Callable[[], HealthResult] | HealthResult | None = None,
     previous_release: dict[str, Any] | None = None,
     releases_root: Path | str | None = None,
+    require_ready: bool = False,
 ) -> dict[str, Any]:
     """Исполнить plan_role: compose_*, ROLE_CHECKS, health_after, pointers.advance.
 
@@ -397,6 +462,11 @@ def execute_role(
 
     Исключение действия шага наверх не уходит: оно записано в ``commands`` и в ``detail``.
 
+    ``require_ready=True`` — до ``compose_down`` идёт ``switch_readiness``: бандлы и образы
+    нового и прежнего релиза на плате. Не готово — ``blocked`` / ``not_ready`` с перечнем
+    нехваток в ``detail``; ``execute`` остаётся ``False``, docker не тронут. Цепочка
+    активации передаёт ``True``; дефолт ``False`` оставлен вызовам без раскладки бандлов.
+
     ``releases_root`` — корень распакованных бандлов. Откат (``compose_down`` /
     ``compose_up``) поднимается из ``releases_root/<прежний релиз>/<role>/docker/<role>``.
     ``None`` (дефолт) сохраняет прежний путь от ``project_dir`` — см. ``_rollback_compose_dir``.
@@ -408,6 +478,21 @@ def execute_role(
     planned = plan_role(release, role, previous=previous)
     if planned["state"] != "role_switch_planned":
         return planned
+
+    if require_ready:
+        not_ready = switch_readiness(
+            release,
+            role,
+            docker=docker,
+            releases_root=releases_root,
+            previous=previous,
+            previous_release=previous_release,
+        )
+        if not_ready is not None:
+            planned["state"] = "blocked"
+            planned["reason"] = "not_ready"
+            planned["detail"] = not_ready
+            return planned
 
     commands: list[dict[str, Any]] = []
 
