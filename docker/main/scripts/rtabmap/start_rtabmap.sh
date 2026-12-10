@@ -74,6 +74,21 @@ else
     echo "[start_rtabmap.sh] IMU off (RTABMAP_IMU_TOPIC пуст): ${IMU_ARGS[*]}"
 fi
 
+# ── Журнал узла одометрии (#5361) ────────────────────────────────────────────
+# На INFO icp_odometry печатает «Odom: ratio=… delay=…» на каждый скан: 104 из 116 КБ журнала контейнера в минуту,
+# 150 МБ в сутки на карту памяти (робот, 10.12.2026). По умолчанию — warn. info возвращают, когда задержки одометрии
+# разбирают по журналу (#5317): RTABMAP_ODOM_LOG_LEVEL=info в окружении сервиса. Неизвестное значение launch принял
+# бы молча и оставил узел без журнала вовсе — поэтому сверяем здесь.
+ODOM_LOG_LEVEL="${RTABMAP_ODOM_LOG_LEVEL:-warn}"
+case "$ODOM_LOG_LEVEL" in
+    debug | info | warn | error) ;;
+    *)
+        echo "[start_rtabmap.sh] WARN: RTABMAP_ODOM_LOG_LEVEL='$ODOM_LOG_LEVEL' — не уровень журнала, беру warn" >&2
+        ODOM_LOG_LEVEL=warn
+        ;;
+esac
+ODOM_LOG_ARGS=("odom_log_level:=$ODOM_LOG_LEVEL")
+
 # ── Вес тега-ориентира в графе (#4346, стенд локализации): только сим ────────
 # RTABMAP_SIM_TAG_LINEAR_VARIANCE ставит только docker/sim (SIM_TAG_LINEAR_VARIANCE):
 # launch-аргумент tag_linear_variance → landmark_linear_variance узла rtabmap
@@ -181,7 +196,7 @@ fi
 LAUNCH_COMMAND=(
     env --default-signal=INT
     "${LAUNCH_ARGS[@]}" "${IMU_ARGS[@]}" "${MODE_LAUNCH_ARGS[@]}" "${TAG_ARGS[@]}" "${SIM_TIME_LAUNCH_ARGS[@]}"
-    "${STOP_LAUNCH_ARGS[@]}"
+    "${STOP_LAUNCH_ARGS[@]}" "${ODOM_LOG_ARGS[@]}"
 )
 if python3 /scripts/active_db.py selftest >/dev/null 2>&1; then
     "${LAUNCH_COMMAND[@]}" > >(python3 /scripts/active_db.py record --state "$ACTIVE_DB_STATE") &

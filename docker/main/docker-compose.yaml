@@ -160,6 +160,13 @@ services:
       # Включить: RTABMAP_IMU_TOPIC=/imu/data в .env (выход imu_filter_madgwick,
       # сервис imu-filter) и пересоздать rtabmap + imu-filter.
       - &rtabmap_imu_topic RTABMAP_IMU_TOPIC=${RTABMAP_IMU_TOPIC:-}
+      # Уровень журнала узла одометрии (#5361): start_rtabmap.sh передаёт его launch как odom_log_level.
+      # warn — без строки «Odom: ratio=… delay=…» на каждый скан: на INFO это 104 из 116 КБ журнала контейнера
+      # в минуту, 150 МБ в сутки на карту памяти и в Loki (замер на роботе 10.12.2026). Потерю одометрии узел
+      # пишет WARN. info нужен, когда задержки одометрии разбирают по журналу (#5317): RTABMAP_ODOM_LOG_LEVEL=info
+      # в .env и пересоздать сервис, на стенде — в окружении сервиса rtabmap добавочным файлом compose.
+      # Узел rtabmap остаётся на INFO: его строки «rtabmap (N): Rate=…» читаем из Loki.
+      - RTABMAP_ODOM_LOG_LEVEL=${RTABMAP_ODOM_LOG_LEVEL:-warn}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -219,11 +226,6 @@ services:
       - rtabmap_viz:=false
       - rviz:=false
       - visual_odometry:=false
-      # Узел одометрии пишет в журнал от WARN (#5361). На INFO он печатал «Odom: ratio=…» на каждый скан,
-      # 10 строк в секунду: 104 из 116 КБ журнала контейнера в минуту, 150 МБ в сутки на карту памяти и в Loki
-      # (замер на роботе 10.12.2026). Те же числа есть в /rtabmap/odom_info, потерю одометрии узел пишет WARN.
-      # Узел rtabmap остаётся на INFO: его строки «rtabmap (N): Rate=…» читаем из Loki.
-      - odom_log_level:=warn
       # start_rtabmap.sh always injects localization:=true as the safe default.
       # Mapping mode is enabled later through an explicit ROS2 service call.
       - database_path:=/maps/rtabmap.db

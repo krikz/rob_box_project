@@ -95,6 +95,7 @@ kill() { :; }
 SIM_SWITCHES = (
     "USE_SIM_TIME", "URDF_SIM", "NAV2_PARAMS_OVERLAYS", "NAV2_SMOOTH_CMD_VEL", "RTABMAP_START_MODE",
     "RTABMAP_SIM_TAG_LINEAR_VARIANCE",
+    "RTABMAP_ODOM_LOG_LEVEL",
 )
 
 RTABMAP_ARGS = ["ros2", "launch", "rtabmap_launch", "rtabmap.launch.py", "use_sim_time:=false"]
@@ -105,6 +106,8 @@ RTABMAP_GUARD = "RUN: python3 /ros_scripts/process_guard.py run rtabmap"
 RTABMAP_RECORDER = "RUN: python3 /scripts/active_db.py record --state /maps/.active_db"
 # #5312: сроки штатной остановки узлов для launch — после всех остальных аргументов.
 RTABMAP_STOP = " sigterm_timeout:=120 sigkill_timeout:=10"
+# #5361: узел одометрии пишет в журнал от WARN — последним аргументом launch, уровень из окружения сервиса.
+RTABMAP_ODOM_LOG = " odom_log_level:=warn"
 # #5323: сторож позы — свой узел рядом с rtabmap; команды launch он не меняет. В RTABMAP_ARGS нет
 # database_path:=, поэтому и --default-db нет. В симе узел получает то же время, что и остальные.
 RTABMAP_POSE_KEEPER = (
@@ -201,7 +204,7 @@ RTABMAP_EXPECTED = sorted(
         RTABMAP_RECORDER,
         RTABMAP_POSE_KEEPER,
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
-        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true" + RTABMAP_STOP,
+        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true" + RTABMAP_STOP + RTABMAP_ODOM_LOG,
     ]
 )
 
@@ -251,7 +254,7 @@ def test_rtabmap_guard_watches_icp_odometry_when_launch_starts_it():
     assert "RUN: python3 /ros_scripts/process_guard.py run rtabmap icp_odometry" in commands(r.stdout)
     assert (
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py icp_odometry:=true use_sim_time:=false "
-        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true" + RTABMAP_STOP
+        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true" + RTABMAP_STOP + RTABMAP_ODOM_LOG
     ) in commands(r.stdout)
 
 
@@ -276,7 +279,7 @@ def test_rtabmap_trusted_pose_becomes_the_initial_pose_argument():
     assert (
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
         f"initial_pose:={TRUSTED_POSE} "
-        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true" + RTABMAP_STOP
+        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true" + RTABMAP_STOP + RTABMAP_ODOM_LOG
     ) in commands(r.stdout)
     assert f"начальная поза из записи сторожа: {TRUSTED_POSE}" in r.stdout
 
@@ -359,7 +362,7 @@ def test_rtabmap_sim_time_goes_after_compose_args():
             RTABMAP_POSE_KEEPER_SIM,
             "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true use_sim_time:=true"
-            + RTABMAP_STOP,
+            + RTABMAP_STOP + RTABMAP_ODOM_LOG,
         ]
     )
 
@@ -420,8 +423,28 @@ def test_rtabmap_reads_imu_topic_from_flag():
     assert r.returncode == 0, r.stdout
     assert (
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
-        "imu_topic:=/imu/data wait_imu_to_init:=true localization:=true" + RTABMAP_STOP
+        "imu_topic:=/imu/data wait_imu_to_init:=true localization:=true" + RTABMAP_STOP + RTABMAP_ODOM_LOG
     ) in commands(r.stdout)
+
+
+@pytest.mark.parametrize("level", ["debug", "info", "warn", "error"])
+def test_rtabmap_odometry_log_level_comes_from_the_service_environment(level):
+    # #5361: по умолчанию warn (см. RTABMAP_ODOM_LOG). info возвращают, когда задержки одометрии разбирают
+    # по строкам «Odom: ratio=… delay=…» в журнале (#5317).
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_ODOM_LOG_LEVEL": level}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    launch = [line for line in commands(r.stdout) if line.startswith("RUN: ros2 launch")]
+    assert len(launch) == 1 and launch[0].endswith(RTABMAP_STOP + f" odom_log_level:={level}")
+
+
+@pytest.mark.parametrize("value", ["verbose", "INFO", "warn; reboot", "1"])
+def test_rtabmap_unknown_odometry_log_level_falls_back_to_warn_and_says_so(value):
+    # Неизвестный уровень launch принял бы молча — узел остался бы без журнала или с чужим уровнем.
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_ODOM_LOG_LEVEL": value}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    launch = [line for line in commands(r.stdout) if line.startswith("RUN: ros2 launch")]
+    assert len(launch) == 1 and launch[0].endswith(RTABMAP_STOP + RTABMAP_ODOM_LOG)
+    assert "RTABMAP_ODOM_LOG_LEVEL=" in r.stdout and "беру warn" in r.stdout
 
 
 def test_rtabmap_empty_imu_flag_is_old_dead_topic():
@@ -578,7 +601,7 @@ def test_rtabmap_mapping_in_sim_starts_fresh_incremental_map():
             RTABMAP_POSE_KEEPER_SIM.replace("--start-mode localization", "--start-mode mapping"),
             "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
-            "localization:=false args:=--delete_db_on_start use_sim_time:=true" + RTABMAP_STOP,
+            "localization:=false args:=--delete_db_on_start use_sim_time:=true" + RTABMAP_STOP + RTABMAP_ODOM_LOG,
         ]
     )
 
@@ -599,7 +622,9 @@ def test_rtabmap_restarted_mapping_container_keeps_the_map(tmp_path):
     launch = [line for line in commands(second.stdout) if line.startswith("RUN: ros2 launch")]
     assert launch == [
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
-        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=false use_sim_time:=true" + RTABMAP_STOP
+        "imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=false use_sim_time:=true"
+        + RTABMAP_STOP
+        + RTABMAP_ODOM_LOG
     ]
     assert "база съёмки не стирается" in second.stdout
 
@@ -662,7 +687,7 @@ def test_rtabmap_sim_tag_variance_becomes_launch_arg():
             RTABMAP_POSE_KEEPER_SIM,
             "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
             "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
-            "localization:=true tag_linear_variance:=0.01 use_sim_time:=true" + RTABMAP_STOP,
+            "localization:=true tag_linear_variance:=0.01 use_sim_time:=true" + RTABMAP_STOP + RTABMAP_ODOM_LOG,
         ]
     )
 
