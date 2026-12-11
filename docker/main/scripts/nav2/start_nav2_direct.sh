@@ -31,6 +31,13 @@ PARAMS="/config/nav2/nav2_params.yaml"
 #     0.3 с. Spin и BackUp идут тем же путём: штатный Spin стартует ступенькой с нуля до
 #     max_rotational_vel. Без переменной (или false) smoother слушает тот же cmd_vel и
 #     пишет в никуда, а контроллер и поведения пишут в mux сами.
+#   NAV2_BT_PLUGIN_CHECK — только профиль docker/sim (#5484), на роботе пусто. Дерево поведения приходит из
+#     чекаута, плагин дерева в чистом симе — из образа сима. Образ старше дерева — bt_navigator не загружает
+#     дерево с незнакомым узлом и не активируется, без строки о причине. Скрипт по этому пути сверяет отметку
+#     образа с исходниками чекаута (docker/sim/nav2_plugin_fresh.sh): не сошлось — узлы не стартуют.
+if [ -n "${NAV2_BT_PLUGIN_CHECK:-}" ]; then
+    bash "$NAV2_BT_PLUGIN_CHECK"
+fi
 PARAMS_ARGS=(--params-file "$PARAMS")
 read -r -a OVERLAYS <<< "${NAV2_PARAMS_OVERLAYS:-}"
 for overlay in "${OVERLAYS[@]}"; do
