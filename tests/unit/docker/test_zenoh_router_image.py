@@ -1,7 +1,7 @@
 """Рецепт образа роутера zenoh с исправлением возврата ExprId (ADR-0179, #5242).
 
 Образ собирается редко и долго, поэтому сборку эти тесты не запускают. Они сторожат то, на чём образ держится:
-закреплённые версии, один патч, одно имя образа во всех местах и ту же версию zenoh, что стоит в compose плат.
+закреплённые версии, один патч, одно имя образа во всех местах — в рецепте, в workflow и в compose трёх плат.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ PATCH = ROUTER_DIR / "patches" / "zenoh-pr2835-reclaim-expr-ids.patch"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "L-Build Zenoh Router.yml"
 ADR = REPO_ROOT / "docs" / "adr" / "0179-zenoh-router-expr-id-fix-own-image.md"
 BOARDS = ("main", "vision", "sound")
+REGISTRY_CLEANUP = REPO_ROOT / "docker" / "build" / "scripts" / "cleanup_registry.sh"
 
 
 def _dockerfile() -> str:
@@ -122,15 +123,23 @@ def test_workflow_builds_this_recipe_through_the_common_action() -> None:
 
 
 @pytest.mark.parametrize("board", BOARDS)
-def test_recipe_version_is_the_version_the_boards_run(board: str) -> None:
-    """Рецепт собирает ту же версию zenoh, что стоит на платах: смена версии в compose без рецепта — красный тест."""
+def test_boards_run_the_image_this_recipe_builds(board: str) -> None:
+    """Плата берёт образ с тем именем, под которым его кладёт в реестр workflow: другое имя — «No such image»."""
     compose = yaml.safe_load((REPO_ROOT / "docker" / board / "docker-compose.yaml").read_text(encoding="utf-8"))
     image = compose["services"]["zenoh-router"]["image"]
-    version = _zenoh_version()
-    assert image in (
-        f"eclipse/zenoh:{version}",
-        f"${{SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}}:{_image_tag()}",
-    ), image
+    assert image == f"${{SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}}:{_image_tag()}", image
+
+
+def test_registry_cleanup_does_not_take_the_router_tag_for_a_build_version() -> None:
+    """Уборка реестра удаляет старые теги вида `<имя>-<sha>`. Тег роутера постоянный: под этот вид он не попадает.
+
+    Иначе после нескольких сборок других образов уборка сняла бы единственный образ роутера, и деплой встал бы
+    на предпроверке.
+    """
+    cleanup = REGISTRY_CLEANUP.read_text(encoding="utf-8")
+    build_version = r"^(.*)-([0-9a-f]{7,40})$"
+    assert f'sha_re = re.compile(r"{build_version}")' in cleanup, "правило уборки изменилось: сверить тег роутера"
+    assert re.match(build_version, _image_tag()) is None, _image_tag()
 
 
 def test_workflow_checks_the_built_image_on_the_target_architecture() -> None:

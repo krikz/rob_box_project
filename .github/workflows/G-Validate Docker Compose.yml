@@ -199,8 +199,9 @@ jobs:
         run: |
           echo "📁 Проверка структуры директорий сервисов..."
 
-          # Каталоги сборки сервисов: <pi>/<каталог>. zenoh-router — образ
-          # eclipse/zenoh из compose, своего Dockerfile нет (ADR-0159 PR-2a);
+          # Каталоги сборки сервисов: <pi>/<каталог>. zenoh-router — общий для
+          # трёх плат образ, его рецепт лежит в docker/common/zenoh-router
+          # (ADR-0179), сторож — tests/unit/docker/test_zenoh_router_image.py;
           # apriltag удалён (интегрирован в oak-d). Голосовой стек и supervisor
           # собираются для Sound Pi из docker/sound (ADR-0159 PR-3). Полную
           # сверку всех Dockerfile манифеста с диском делает
