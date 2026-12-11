@@ -5,6 +5,11 @@
 `scripts/ci/diagnose_runner_network.sh`: соединения TCP и запросы GET по адресам из переменных раннера.
 
 Скрипт идёт через bash; платы, реестр и REST zenoh — серверы на 127.0.0.1 в этом же процессе. Без сети.
+
+Метки TOS (11.12.2026). Сеансы ssh с раннера замирали сразу после входа: до машины раннера не доходили пакеты
+с метками 0x08 и 0x10, которые ставит sshd плат. Порт был открыт, баннер приходил, и диагностика была зелёной.
+Теперь скрипт шлёт эхо-запросы с метками (`scripts/ci/icmp_tos_probe.py`). В тестах пробу заменяет подставная
+программа: ICMP в CI недоступен.
 """
 
 from __future__ import annotations
@@ -15,7 +20,10 @@ import re
 import shutil
 import socket
 import socketserver
+import stat
+import struct
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -23,6 +31,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "ci" / "diagnose_runner_network.sh"
+PROBE = REPO / "scripts" / "ci" / "icmp_tos_probe.py"
 WORKFLOW = REPO / ".github" / "workflows" / "L-Diagnose Runner Network.yml"
 DEPLOY = REPO / ".github" / "workflows" / "L-Deploy and Verify.yml"
 UPDATE = REPO / ".github" / "workflows" / "F-Update-Robot.yml"
@@ -97,6 +106,32 @@ def _closed_port() -> int:
         return probe.getsockname()[1]
 
 
+FAKE_TOS_PROBE = """#!/usr/bin/env bash
+# Подставная проба меток TOS: <адрес> <метка> <срок>. Пишет вызов в журнал.
+# FAKE_TOS_PLAIN_CODE — код для запроса без метки; FAKE_TOS_LOST — метки через пробел, на которые ответа нет.
+echo "$1 $2 $3" >>"$FAKE_TOS_LOG"
+if [ "$2" = 0 ]; then
+    exit "${FAKE_TOS_PLAIN_CODE:-0}"
+fi
+case " ${FAKE_TOS_LOST:-} " in
+    *" $2 "*) exit 1 ;;
+esac
+exit 0
+"""
+
+
+def _fake_tos_probe(tmp_path: Path) -> dict[str, str]:
+    probe = tmp_path / "fake_tos_probe.sh"
+    probe.write_text(FAKE_TOS_PROBE, encoding="utf-8")
+    probe.chmod(probe.stat().st_mode | stat.S_IXUSR)
+    return {"DIAGNOSE_TOS_PROBE": str(probe), "FAKE_TOS_LOG": str(tmp_path / "tos_probe.log")}
+
+
+def _tos_calls(tmp_path: Path) -> list[str]:
+    log = tmp_path / "tos_probe.log"
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
 def _run(tmp_path: Path, **env_extra: str) -> tuple[subprocess.CompletedProcess, str]:
     summary = tmp_path / "summary.md"
     env = {
@@ -104,6 +139,7 @@ def _run(tmp_path: Path, **env_extra: str) -> tuple[subprocess.CompletedProcess,
         "HOME": str(tmp_path),
         "DIAGNOSE_TIMEOUT": "2",
         "GITHUB_STEP_SUMMARY": str(summary),
+        **_fake_tos_probe(tmp_path),
         "ROBBOX_MAIN_HOST": "127.0.0.1",
         "ROBBOX_VISION_HOST": "127.0.0.1",
         "ROBBOX_SOUND_HOST": "127.0.0.1",
@@ -212,6 +248,134 @@ def test_bad_variable_stops_the_script_before_any_connection(tmp_path, listen, v
     assert result.returncode == 2, result.stdout + result.stderr
     assert message in result.stderr
     assert summary == ""
+
+
+TOS_ROW = "путь до плат, метки TOS"
+
+
+def test_tos_marks_are_probed_once_per_board_address(tmp_path, listen):
+    """За пробросом портов у трёх плат один адрес: три запроса, а не девять."""
+    result, _ = _run(tmp_path, **_healthy(listen))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    row = _row(result.stdout, TOS_ROW)
+    assert row.startswith("| ✅ |") and "`127.0.0.1`" in row and "с метками 0x10 и 0x08 приходят" in row
+    assert _tos_calls(tmp_path) == ["127.0.0.1 0 2", "127.0.0.1 0x10 2", "127.0.0.1 0x08 2"]
+
+
+def test_lost_marked_replies_make_the_run_red_while_ssh_ports_look_fine(tmp_path, listen):
+    """Отказ 11.12.2026: порт открыт, баннер ssh приходит, а пакеты с меткой до раннера не доходят."""
+    result, _ = _run(tmp_path, **_healthy(listen), FAKE_TOS_LOST="0x08")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    row = _row(result.stdout, TOS_ROW)
+    assert row.startswith("| ❌ |") and "без метки приходит, с меткой 0x08 — нет" in row
+    assert "Сеанс ssh замрёт сразу после входа" in row and "katana-address-move.md, §9.6" in row
+    for board in ("Main Pi", "Vision Pi", "Sound Pi"):
+        assert _row(result.stdout, f"{board}, ssh").startswith("| ✅ |")
+    assert "Обязательных целей не отвечает: 1" in result.stdout
+
+
+def test_both_lost_marks_are_named(tmp_path, listen):
+    result, _ = _run(tmp_path, **_healthy(listen), FAKE_TOS_LOST="0x08 0x10")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "с меткой 0x10 0x08 — нет" in _row(result.stdout, TOS_ROW)
+
+
+@pytest.mark.parametrize(
+    ("plain_code", "message"),
+    [
+        ("1", "на эхо-запрос без метки ответа нет за 2 с: метки TOS не проверены"),
+        ("3", "проба ICMP недоступна (нет python3 или прав на сокет): метки TOS не проверены"),
+    ],
+)
+def test_tos_check_that_cannot_run_is_a_warning_not_a_verdict(tmp_path, listen, plain_code, message):
+    """Нет ответа и без метки либо нет прав на ICMP — про метки сказать нечего: предупреждение, код 0."""
+    result, _ = _run(tmp_path, **_healthy(listen), FAKE_TOS_PLAIN_CODE=plain_code, FAKE_TOS_LOST="0x08 0x10")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    row = _row(result.stdout, TOS_ROW)
+    assert row.startswith("| ⚠️ |") and message in row
+    assert _tos_calls(tmp_path) == ["127.0.0.1 0 2"], "после негодной пробы без метки запросы с метками не нужны"
+
+
+def test_each_distinct_board_address_gets_its_own_tos_row(tmp_path, listen):
+    """Раннер в сети робота: у плат три адреса, у каждого свой путь."""
+    env = _healthy(listen) | {"ROBBOX_VISION_HOST": "127.0.0.2", "ROBBOX_SOUND_HOST": "127.0.0.3"}
+
+    result, _ = _run(tmp_path, **env)
+
+    rows = [line for line in result.stdout.splitlines() if f"| {TOS_ROW} |" in line]
+    assert [re.search(r"`(127\.0\.0\.\d)`", row).group(1) for row in rows] == ["127.0.0.1", "127.0.0.2", "127.0.0.3"]
+    assert len(_tos_calls(tmp_path)) == 9
+
+
+def test_real_probe_is_the_python_file_next_to_the_script():
+    script = SCRIPT.read_text(encoding="utf-8")
+
+    assert 'python3 "$script_dir/icmp_tos_probe.py" "$1" "$2" "$timeout_s"' in script
+    assert PROBE.is_file()
+
+
+def _load_probe():
+    sys.path.insert(0, str(PROBE.parent))
+    try:
+        import icmp_tos_probe
+    finally:
+        sys.path.pop(0)
+    return icmp_tos_probe
+
+
+def test_probe_builds_a_valid_echo_request():
+    probe = _load_probe()
+
+    packet = probe.echo_request(0x1234, 7, b"token-of-12b")
+
+    kind, code, _checksum, identifier, sequence = struct.unpack("!BBHHH", packet[:8])
+    assert (kind, code, identifier, sequence) == (8, 0, 0x1234, 7)
+    assert packet[8:] == b"token-of-12b"
+    assert probe.checksum(packet) == 0, "сумма пакета вместе с полем контрольной суммы должна дать ноль"
+    assert probe.checksum(b"\x00\x01\xf2\x03\xf4\xf5\xf6\xf7") == 0x220D, "пример из RFC 1071"
+
+
+def test_probe_recognises_only_the_reply_to_its_own_request():
+    probe = _load_probe()
+    token = b"token-of-12b"
+    reply = struct.pack("!BBHHH", 0, 0, 0, 0x1234, 7) + token
+    ip_header = bytes([0x45]) + bytes(19)
+
+    assert probe.is_reply(reply, False, token)
+    assert probe.is_reply(ip_header + reply, True, token)
+    assert probe.is_reply(bytes([0x46]) + bytes(23) + reply, True, token), "заголовок IP с опциями длиннее 20 байт"
+    assert not probe.is_reply(reply, False, b"another-12-b")
+    assert not probe.is_reply(struct.pack("!BBHHH", 8, 0, 0, 0x1234, 7) + token, False, token), "это запрос, не ответ"
+    assert not probe.is_reply(ip_header + reply, False, token), "без разбора заголовка IP ответ не узнаётся"
+    assert not probe.is_reply(b"", True, token)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        [],
+        ["192.168.2.121"],
+        ["192.168.2.121", "0x08"],
+        ["192.168.2.121", "метка", "3"],
+        ["192.168.2.121", "256", "3"],
+        ["192.168.2.121", "0x08", "0"],
+        ["192.168.2.121", "0x08", "3", "лишнее"],
+    ],
+)
+def test_probe_rejects_bad_arguments(arguments, capsys):
+    probe = _load_probe()
+
+    assert probe.main(arguments) == 2
+    assert "icmp_tos_probe.py <адрес> <метка TOS> <срок, с>" in capsys.readouterr().err
+
+
+def test_probe_reports_an_unparsable_address_as_impossible():
+    """Имя с пустой частью отвергается до запроса DNS: тест сети не трогает."""
+    assert _load_probe().main(["узел..без-части", "0x08", "1"]) == 3
 
 
 def test_defaults_are_the_ones_the_deploy_uses():

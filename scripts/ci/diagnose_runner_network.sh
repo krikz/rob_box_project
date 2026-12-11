@@ -8,13 +8,17 @@
 #
 # Что делает. Проверяет те же адреса и порты, которыми ходят `L: Deploy and Verify`, `F: Update Robot`
 # и `L: E2E Voice Test`. Адреса берёт из тех же переменных раннера с теми же умолчаниями.
-# Ничего не меняет: только соединения TCP и запросы GET.
+# Ничего не меняет: только соединения TCP, запросы GET и эхо-запросы ICMP.
 #
 # Обязательные цели (отказ любой — код возврата 1):
 #   ssh плат       ROBBOX_MAIN_HOST / ROBBOX_VISION_HOST / ROBBOX_SOUND_HOST и порты
 #                  ROBBOX_MAIN_SSH_PORT / ROBBOX_VISION_SSH_PORT / ROBBOX_SOUND_SSH_PORT.
 #                  Без переменных: 10.1.1.10, 10.1.1.11, 10.1.1.12, порт 22 — как у деплоя.
 #                  Порт должен ответить строкой `SSH-`: открытый порт без неё — проброс ведёт не на ssh.
+#   метки TOS      эхо-запрос на адрес платы без метки и с метками 0x10 и 0x08. Ответ без метки есть,
+#                  а с меткой нет — сеанс ssh замрёт сразу после входа: sshd плат ставит эти метки
+#                  (IPQoS lowdelay throughput). Порт и баннер ssh при этом в порядке (11.12.2026).
+#                  Ответа нет и без метки либо проба невозможна — предупреждение, код возврата не меняет.
 #   REST zenoh     http://ROBBOX_MAIN_HOST:8000/@/local/router — им ходит `F: Update Robot`.
 #   реестр         http://ROBBOX_REGISTRY_HOST/v2/ (без переменной 192.168.2.122:5000).
 # Необязательные (отказ виден в таблице, код возврата не меняет):
@@ -24,6 +28,8 @@
 #
 # Переменная DIAGNOSE_TIMEOUT — срок одной проверки в секундах (по умолчанию 5).
 # Переменная DIAGNOSE_ZENOH_REST_PORT — порт REST zenoh (по умолчанию 8000); нужна тестам, на раннере её не задают.
+# Переменная DIAGNOSE_TOS_PROBE — программа вместо scripts/ci/icmp_tos_probe.py (параметры: адрес, метка, срок);
+# нужна тестам, на раннере её не задают.
 # Таблица печатается в stdout и, если задан GITHUB_STEP_SUMMARY, дописывается в сводку запуска.
 #
 # Коды возврата: 0 — все обязательные цели отвечают; 1 — хотя бы одна не отвечает;
@@ -32,6 +38,7 @@
 
 set -uo pipefail
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 timeout_s="${DIAGNOSE_TIMEOUT:-5}"
 zenoh_rest_port="${DIAGNOSE_ZENOH_REST_PORT:-8000}"
 
@@ -148,11 +155,54 @@ check_http() {
     fi
 }
 
+# Эхо-запрос с меткой TOS: <адрес> <метка>. Код: 0 — ответ пришёл, 1 — ответа нет, другой — проба невозможна.
+tos_probe() {
+    if [ -n "${DIAGNOSE_TOS_PROBE:-}" ]; then
+        "$DIAGNOSE_TOS_PROBE" "$1" "$2" "$timeout_s"
+        return
+    fi
+    command -v python3 > /dev/null 2>&1 || return 3
+    python3 "$script_dir/icmp_tos_probe.py" "$1" "$2" "$timeout_s"
+}
+
+# sshd плат после начала сеанса метит свои пакеты: 0x10 — сеанс с терминалом, 0x08 — без него. Эхо-ответ несёт
+# метку запроса, поэтому показывает, доходят ли такие пакеты до раннера. Вход на плату для этого не нужен.
+check_tos_path() {
+    local host="$1" code lost="" tos what="путь до плат, метки TOS"
+    tos_probe "$host" 0
+    code=$?
+    if [ "$code" -eq 1 ]; then
+        add_row no "$what" "$host" fail "на эхо-запрос без метки ответа нет за ${timeout_s} с: метки TOS не проверены"
+        return 0
+    elif [ "$code" -ne 0 ]; then
+        add_row no "$what" "$host" fail "проба ICMP недоступна (нет python3 или прав на сокет): метки TOS не проверены"
+        return 0
+    fi
+    for tos in 0x10 0x08; do
+        tos_probe "$host" "$tos" || lost="$lost $tos"
+    done
+    if [ -z "$lost" ]; then
+        add_row yes "$what" "$host" ok "эхо-ответы с метками 0x10 и 0x08 приходят"
+    else
+        add_row yes "$what" "$host" fail "эхо-ответ без метки приходит, с меткой$lost — нет. $tos_hint"
+    fi
+}
+
 forward_hint="Проверьте переменные раннера и проброс порта на роутере робота (docs/runbooks/katana-address-move.md, §9)."
+tos_hint="Сеанс ssh замрёт сразу после входа: sshd плат ставит эти метки. Порт и баннер ssh при этом в порядке (docs/runbooks/katana-address-move.md, §9.6)."
 
 check_ssh yes "Main Pi, ssh" "$main_host" "$main_port" "$forward_hint"
 check_ssh yes "Vision Pi, ssh" "$vision_host" "$vision_port" "$forward_hint"
 check_ssh yes "Sound Pi, ssh" "$sound_host" "$sound_port" "$forward_hint"
+# За пробросом портов у трёх плат один адрес: путь до него проверяется один раз.
+tos_checked=" "
+for board_host in "$main_host" "$vision_host" "$sound_host"; do
+    case "$tos_checked" in
+        *" $board_host "*) continue ;;
+    esac
+    tos_checked="$tos_checked$board_host "
+    check_tos_path "$board_host"
+done
 check_http yes "Main Pi, REST zenoh" "http://$main_host:$zenoh_rest_port/@/local/router" \
     "Этим адресом ходит F: Update Robot; нужен проброс порта 8000."
 check_http yes "реестр образов" "http://$registry/v2/" "Без реестра деплой не скачает образы."
