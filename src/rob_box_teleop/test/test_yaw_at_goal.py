@@ -527,7 +527,11 @@ def test_time_cap_publishes_one_zero_then_blocks_reengage(node_params):
     _take_floor(node)
     yaw._now = lambda: 100.0 + yag.ENGAGE_TIME_CAP_S + 0.1
     yaw._tick()
-    assert yaw._hold is None and yaw._floor is False
+    assert yaw._hold is None
+    # Ноль сказан; пол считается нашим, пока mux держит наш вход (#5482), — без новых сообщений.
+    for _ in range(yag.HANDOVER_MUX_TICKS):
+        yaw._tick()
+    assert yaw._floor is False
     cap_at = 100.0 + yag.ENGAGE_TIME_CAP_S + 0.1
     assert yaw._block_until == pytest.approx(cap_at + yag.REENGAGE_COOLDOWN_S)
     twists_at_cap = len(_yaw_twists(node))

@@ -214,8 +214,9 @@ def test_release_publishes_exactly_one_zero(node_params, hard):
     pub = {t: p for t, p in node.publishers}[topic]
     yaw._now = lambda: 100.0
     yaw._floor = True
-    yaw._release(hard=hard)
-    yaw._release(hard=hard)
+    # После нуля пол ещё HANDOVER_MUX_TICKS тактов наш — без сообщений; оборванная поездка отдаёт его сразу.
+    for _ in range(2 + yag.HANDOVER_MUX_TICKS):
+        yaw._release(hard=hard)
     zeros = [m for m in pub.messages if m.linear.x == 0.0 and m.angular.z == 0.0]
     assert zeros == pub.messages
     assert len(zeros) == 1

@@ -54,9 +54,16 @@ Nav2) только пока подъезд идёт. ``None`` и ``done`` нод
 и сглаживатель ведёт их у себя. Подъезд закончен, контроллер шлёт ноль, сглаживатель гасит своё
 состояние до 0.6 с — а mux уже через 0.2 с отдаёт ему пол: на колёса проходил хвост до 0.24 рад/с,
 около 2° в сторону курса цели. Поэтому после спуска нода держит ноль, пока поток Nav2 в ``/cmd_vel``
-затухает (``stream_decaying``), не дольше ``SETTLE_CAP_S``. Поток вырос или стоит на месте — это уже
-новая команда Nav2 (следующая цель, recovery), и пол отдаётся сразу. Оборванную поездку (отмена,
-срыв FollowPath) нода не дотягивает вовсе: один ноль, пол сразу у recovery и «стоп».
+затухает (``stream_decaying``).
+
+Третий — пол, который возвращается к уже едущему Nav2: следующая цель пришла сразу за прежней,
+дерево начало recovery, контроллер защёлкнут и крутит своё. mux отдаёт пол через 0.2 с после
+нашего последнего сообщения, и на колёса шла ступенька от нашего нуля до того, что сглаживатель
+успел набрать (чистый сим 12.12.2026, цели подряд: до 0.45 рад/с). Поэтому, когда Nav2 командует
+движение, нода ведёт свою команду к его потоку теми же пределами и замолкает, когда команды сошлись
+и поток перестал меняться: mux получает от Nav2 то же, что только что слал подъезд. Всё это —
+``FloorHandover``, не дольше ``HANDOVER_CAP_S``. Оборванную поездку (отмена, срыв FollowPath) нода
+не дотягивает вовсе: один ноль, пол сразу у recovery и «стоп».
 """
 
 from __future__ import annotations
@@ -112,10 +119,24 @@ REENGAGE_COOLDOWN_S = 5.0
 # первого: статус, опоздавший на такт, успевает, а настоящий подъезд (контроллер защёлкнут и цель не
 # принял) начинается на те же 0.2 с позже.
 ENGAGE_AFTER_TICKS = 3
-# Снятие пола (#5482): после спуска команды до нуля нода держит ноль, пока поток Nav2 в /cmd_vel затухает —
-# сглаживатель дотормаживает то, что контроллер считал под нашим полом. Дольше этого не держим: свой потолок
-# (0.8 рад/с при 1.0 рад/с²) сглаживатель гасит за 0.8 с.
-SETTLE_CAP_S = 1.0
+# Отдача пола (#5482, FloorHandover): спуск команды, ноль, пока сглаживатель Nav2 дотормаживает своё, или
+# сведение команды с потоком Nav2, если тот уже едет. Дольше этого пол не держим: спуск с 0.6 рад/с — 0.6 с,
+# свой потолок (0.8 рад/с при 1.0 рад/с²) сглаживатель гасит или набирает за 0.8 с.
+HANDOVER_CAP_S = 2.0
+# Столько первых тактов отдачи пола нода не идёт за потоком Nav2, даже если FollowPath ещё жив: контроллер
+# принимает цель тактом-двумя позже ноды (#5455), и до его нуля в потоке — прежняя команда DWB, от которой
+# подъезд и спасал. Тот же счёт, что у ENGAGE_AFTER_TICKS.
+HANDOVER_FOLLOW_AFTER_TICKS = 3
+# Столько тактов после своего нуля нода ещё считает пол своим и смотрит на поток Nav2: вход подъезда у twist_mux
+# живёт 0.2 с после последнего сообщения (timeout в twist_mux.yaml), и всё, что Nav2 начнёт за это время, mux
+# отдаст колёсам разом, ступенькой (чистый сим 12.12.2026, цели подряд: 0 → 0.30…0.40 рад/с). Пока пол наш, нода
+# успевает повести команду за новым потоком. Число держит тест по twist_mux.yaml и такту 10 Гц.
+HANDOVER_MUX_TICKS = 2
+# Поток «не меняется»: между соседними замерами (такт ноды) он сдвинулся меньше, чем на половину шага
+# сглаживателя за тот же такт (0.2 м/с² и 1.0 рад/с² при 10 Гц). Пол, отданный такому потоку, через 0.2 с
+# таймаута mux встречает почти ту же команду.
+STREAM_STEADY_V_M_S = 0.01
+STREAM_STEADY_W_RAD_S = 0.05
 # Замер потока Nav2 старше этого о потоке не говорит: он молчит, ждать нечего. Поток идёт на 20 Гц, ворота
 # открываются каждый такт (10 Гц) — живой поток даёт замер не старше 0.15 с.
 STREAM_FRESH_S = 0.25
@@ -397,14 +418,110 @@ def stream_at_rest(vx: float, omega: float) -> bool:
 
 def stream_decaying(previous: tuple, current: tuple) -> bool:
     """Поток Nav2 затухает: от замера ``previous`` к ``current`` (оба ``(vx, omega)``) ничего не выросло,
-    и хоть что-то убыло.
+    и хоть что-то убыло — заметнее, чем на ``STREAM_STEADY_*``.
 
-    Так выглядит торможение сглаживателя после нуля контроллера. Рост или та же команда — уже не остаток,
-    а новое движение Nav2 (следующая цель, recovery, защёлкнутый контроллер): ждать его конца подъезд не вправе.
+    Так выглядит торможение сглаживателя после нуля контроллера: за такт ноды он сбрасывает 0.05 м/с и 0.1 рад/с.
+    Рост или та же команда — уже не остаток, а движение Nav2 (следующая цель, recovery, защёлкнутый контроллер).
+    Порог нужен и против шума чисел: −0.6000000000000001 и −0.6 — одна команда, а не затухание.
     """
-    grew = abs(current[0]) > abs(previous[0]) or abs(current[1]) > abs(previous[1])
-    fell = abs(current[0]) < abs(previous[0]) or abs(current[1]) < abs(previous[1])
+    grew = (
+        abs(current[0]) > abs(previous[0]) + STREAM_STEADY_V_M_S
+        or abs(current[1]) > abs(previous[1]) + STREAM_STEADY_W_RAD_S
+    )
+    fell = (
+        abs(current[0]) < abs(previous[0]) - STREAM_STEADY_V_M_S
+        or abs(current[1]) < abs(previous[1]) - STREAM_STEADY_W_RAD_S
+    )
     return fell and not grew
+
+
+def stream_steady(previous: tuple, current: tuple) -> bool:
+    """Поток Nav2 не меняется: от замера к замеру сдвиг меньше половины шага сглаживателя за такт ноды."""
+    return (
+        abs(current[0] - previous[0]) <= STREAM_STEADY_V_M_S
+        and abs(current[1] - previous[1]) <= STREAM_STEADY_W_RAD_S
+    )
+
+
+class FloorHandover:
+    """Как подъезд отдаёт пол mux, такт за тактом (#5482). Чистая логика: команды, без ROS.
+
+    Каждый такт — ``step(now, sample, nav_live)``: ``sample`` — свежая команда Nav2 в ``/cmd_vel``
+    ``(ход, курс, когда)`` или ``None``; ``nav_live`` — жив ли FollowPath. Ответ — ``(команда, отдан, как)``:
+    команду (если не ``None``) нода публикует; ``отдан`` — после этого такта она молчит.
+
+    * Nav2 стоит или молчит — команда спускается к нулю пределами ограничителей. После нуля пол ещё
+      ``HANDOVER_MUX_TICKS`` тактов наш (столько mux держит наш вход): нода молчит и смотрит на поток.
+    * Поток Nav2 затухает при неживом FollowPath — это хвост торможения сглаживателя: спуск и ноль, пока
+      поток не встанет. На колёса хвост не проходит.
+    * Nav2 командует движение (FollowPath жив — следующая цель или защёлкнутый контроллер; либо поток не
+      затухает — recovery) — команда идёт к потоку и пол отдаётся, когда она с ним сошлась, а поток не
+      меняется. Первые ``HANDOVER_FOLLOW_AFTER_TICKS`` тактов за потоком не идём: контроллер мог ещё не принять цель.
+    * Дольше ``HANDOVER_CAP_S`` пол не держится ни в каком случае.
+    """
+
+    def __init__(self, drive: "DriveRamp", turn: "TurnRamp") -> None:
+        self._drive = drive
+        self._turn = turn
+        self._began: Optional[float] = None
+        self._ticks = 0
+        self._zero_at: Optional[float] = None
+        self._zero_until: Optional[float] = None
+        self._quiet = 0
+        self._seen: Optional[tuple] = None
+
+    @property
+    def active(self) -> bool:
+        return self._began is not None
+
+    def reset(self) -> None:
+        """Пол отдан или подъезд снова едет: следующая отдача начнётся заново."""
+        self._began = self._zero_at = self._zero_until = self._seen = None
+        self._ticks = self._quiet = 0
+
+    def step(self, now: float, sample: Optional[tuple], nav_live: bool) -> tuple:
+        if self._began is None:
+            self.reset()
+            self._began = now
+        self._ticks += 1
+        seen, self._seen = self._seen, sample
+        # Новое сообщение за такт пришло и оно выше мёртвой зоны: Nav2 что-то командует или дотормаживает.
+        moving = (
+            sample is not None
+            and (seen is None or sample[2] > seen[2])
+            and not stream_at_rest(sample[0], sample[1])
+        )
+        if now - self._began > HANDOVER_CAP_S:
+            return None, True, "поток Nav2 не унялся за срок" if moving else "срок отдачи пола вышел"
+        follow = (
+            moving
+            and seen is not None
+            and self._ticks > HANDOVER_FOLLOW_AFTER_TICKS
+            and (nav_live or not stream_decaying(seen[:2], sample[:2]))
+        )
+        if follow:
+            self._zero_at, self._quiet = None, 0
+            lead = (float(sample[0]), float(sample[1]))
+            command = (self._drive.step(lead[0]), self._turn.step(lead[1]))
+            if command == lead and stream_steady(seen[:2], sample[:2]):
+                return command, True, "команда сведена с потоком Nav2"
+            return command, False, "веду команду к потоку Nav2"
+        command = (self._drive.step(0.0), self._turn.step(0.0))
+        if command != (0.0, 0.0):
+            self._zero_at, self._quiet = None, 0
+            return command, False, "спуск"
+        if self._zero_at is None or moving:
+            # Ноль этим тактом: первый после спуска или очередной над хвостом торможения сглаживателя.
+            if self._zero_at is None:
+                self._zero_at = now
+            self._zero_until, self._quiet = now, 0
+            return command, False, "держу ноль" if moving else "спуск до нуля"
+        # Nav2 стоит или молчит, ноль уже сказан. Пол наш, пока mux держит наш вход: молчим и смотрим на поток.
+        self._quiet += 1
+        if self._quiet < HANDOVER_MUX_TICKS:
+            return None, False, "жду таймаут mux"
+        held = self._zero_until - self._zero_at
+        return None, True, "спуск до нуля" if held <= 0.0 else f"спуск до нуля, ноль держал {held:.1f} с"
 
 
 @dataclass(frozen=True)

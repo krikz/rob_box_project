@@ -3,7 +3,8 @@
 Стенд HIL 11.12.2026, сглаживатель Nav2 в цепочке команды (#5455): от Nav2 скачков хода на колёсах нет
 (наибольший шаг 0.045 м/с), а подъезд даёт 32 и 37 скачков ≥ 0.05 м/с за проход Depot — берёт пол командой
 0.10 м/с сразу и снимает одним нулём. Второй остаток — хвост торможения сглаживателя после снятия пола:
-до 0.24 рад/с на ~0.2 с у 4 подъездов из 9 на коротких целях.
+до 0.24 рад/с на ~0.2 с у 4 подъездов из 9 на коротких целях. Третий (чистый сим 12.12.2026, цели подряд) —
+ступенька до 0.45 рад/с, когда пол возвращается к Nav2, который уже едет к следующей цели.
 
 Модель шасси — та же, что в test_yaw_at_goal_turn_ramp.py: поворот вокруг задней оси в 0.144 м позади
 ``base_footprint``, ход вдоль носа.
@@ -98,12 +99,28 @@ def test_rest_thresholds_are_the_dead_zone_of_the_smoother():
     assert yag.STREAM_REST_W_RAD_S == pytest.approx(float(dead_zone[2]))
 
 
-def test_settle_cap_outlasts_the_longest_braking_of_the_smoother():
-    """Сглаживатель гасит свой потолок по курсу и по ходу не дольше срока удержания нуля."""
-    smoother = _nav2()["velocity_smoother"]["ros__parameters"]
+def test_handover_cap_covers_our_descent_and_the_longest_ramp_of_the_smoother():
+    """Спуск подъезда с полной угловой скорости плюс самый долгий разгон или торможение сглаживателя — в срок."""
+    doc = _nav2()
+    smoother = doc["velocity_smoother"]["ros__parameters"]
     turn = float(smoother["max_velocity"][2]) / abs(float(smoother["max_decel"][2]))
-    drive = float(smoother["max_velocity"][0]) / abs(float(smoother["max_decel"][0]))
-    assert max(turn, drive) <= yag.SETTLE_CAP_S
+    drive = float(smoother["max_velocity"][0]) / float(smoother["max_accel"][0])
+    descent = _MAX_W / yag.turn_accel_from_nav2(doc)
+    assert descent + max(turn, drive) <= yag.HANDOVER_CAP_S
+
+
+def test_floor_stays_ours_for_as_long_as_the_mux_holds_our_input():
+    """twist_mux отдаёт пол через timeout входа подъезда после последнего сообщения: столько тактов нода и ждёт."""
+    mux_file = REPO / "docker" / "main" / "config" / "twist_mux" / "twist_mux.yaml"
+    mux = yaml.safe_load(mux_file.read_text(encoding="utf-8"))
+    timeout_s = float(mux["twist_mux"]["ros__parameters"]["topics"]["yaw_at_goal"]["timeout"])
+    assert yag.HANDOVER_MUX_TICKS * _DT == pytest.approx(timeout_s)
+
+
+def test_steady_thresholds_are_half_a_step_of_the_smoother_per_tick():
+    accel, _decel = yag.drive_accel_from_nav2(_nav2())
+    assert yag.STREAM_STEADY_V_M_S == pytest.approx(accel * _DT / 2.0)
+    assert yag.STREAM_STEADY_W_RAD_S == pytest.approx(yag.turn_accel_from_nav2(_nav2()) * _DT / 2.0)
 
 
 # -- расчёт ----------------------------------------------------------------------------------------
@@ -171,6 +188,144 @@ def test_stream_decays_when_nothing_grows_and_something_falls():
     # Курс гаснет, а ход растёт — Nav2 уже едет к следующей цели.
     assert not yag.stream_decaying((0.0, 0.3), (0.02, 0.2))
     assert not yag.stream_decaying((0.0, 0.1), (0.0, -0.2))
+    # Шум чисел и сдвиг меньше половины шага сглаживателя — не затухание: хвост гаснет по 0.05 м/с и 0.1 рад/с за такт.
+    assert not yag.stream_decaying((0.0, -0.6000000000000001), (0.0, -0.6))
+    assert not yag.stream_decaying((0.15, 0.30), (0.14, 0.28))
+
+
+def test_stream_is_steady_when_it_moves_less_than_half_a_step():
+    assert yag.stream_steady((0.15, 0.60), (0.15, 0.60))
+    assert yag.stream_steady((0.15, 0.30), (0.14, 0.26))
+    assert not yag.stream_steady((0.10, 0.30), (0.12, 0.30))
+    assert not yag.stream_steady((0.10, 0.30), (0.10, 0.40))
+
+
+# -- отдача пола: чистая логика ------------------------------------------------------------------------
+
+
+def _handover(vx=0.0, omega=0.0):
+    """Отдача пола с команды подъезда ``(vx, omega)``: ограничители стоят на ней, как в ноде в такт снятия."""
+    drive, turn = yag.DriveRamp(_ACCEL, _DECEL, _DT), yag.TurnRamp(_TURN_ACCEL, _DT)
+    drive.start(vx)
+    turn.start(omega)
+    return yag.FloorHandover(drive, turn)
+
+
+def _play(handover, stream, nav_live=False, start=100.0):
+    """Такты отдачи пола по 0.1 с: ``stream[i]`` — команда Nav2 перед тактом (``None`` — новой нет).
+
+    Возвращает опубликованные команды и пояснение последнего такта. ``nav_live`` — одно значение или по такту.
+    """
+    published, sample, how = [], None, ""
+    for index, command in enumerate(stream):
+        now = start + _DT * (index + 1)
+        if command is not None:
+            sample = (command[0], command[1], now)
+        live = nav_live[index] if isinstance(nav_live, (list, tuple)) else nav_live
+        out, given, how = handover.step(now, sample, live)
+        if out is not None:
+            published.append(out)
+        if given:
+            break
+    return published, how
+
+
+def test_handover_with_nav2_silent_is_a_descent_and_one_zero():
+    handover = _handover(vx=0.10)
+    published, _how = _play(handover, [None] * 2)
+    assert _flat(published) == pytest.approx(_flat([(0.05, 0.0), (0.0, 0.0)]))
+    assert handover.active  # ноль сказан, но mux ещё держит наш вход
+    more, how = _play(handover, [None] * 6, start=100.2)
+    assert more == [] and how == "спуск до нуля"
+
+
+def test_handover_holds_zero_over_the_tail_of_the_smoother():
+    """FollowPath закончился, поток гаснет по 0.1 рад/с за такт — это хвост: на колёса он не проходит."""
+    stream = [(0.0, 0.5), (0.0, 0.4), (0.0, 0.3), (0.0, 0.2), (0.0, 0.1), (0.0, 0.0), (0.0, 0.0)]
+    published, how = _play(_handover(vx=0.10), stream)
+    assert _flat(published) == pytest.approx(_flat([(0.05, 0.0)] + [(0.0, 0.0)] * 4))
+    assert how.startswith("спуск до нуля, ноль держал 0.")
+
+
+def test_goal_that_starts_right_after_our_zero_is_still_followed():
+    """Чистый сим 12.12.2026: наш ноль, и через такт следующая цель уже крутит корпус. mux держит наш вход ещё
+    0.2 с — раньше за это время сглаживатель набирал 0.30…0.40 рад/с, и колёса получали их ступенькой."""
+    stream = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, -0.1), (0.0, -0.2), (0.0, -0.3)]
+    stream += [(0.0, -0.4), (0.0, -0.5), (0.0, -0.6), (0.0, -0.6), (0.0, -0.6)]
+    published, how = _play(_handover(omega=0.3), stream, nav_live=True)
+    turns = [omega for _vx, omega in published]
+    # Спуск 0.3 → 0, ноль; такт тишины под таймаутом mux; новая команда Nav2 — и подъезд идёт за ней.
+    assert turns == pytest.approx([0.2, 0.1, 0.0, -0.1, -0.2, -0.3, -0.4, -0.5, -0.6, -0.6])
+    assert how == "команда сведена с потоком Nav2"
+
+
+def test_goal_that_starts_after_the_mux_let_go_is_not_ours():
+    """Два такта тишины после нуля — mux уже отдал пол Nav2: дальше поток идёт на колёса сам, подъезд молчит."""
+    stream = [(0.0, 0.0)] * 5 + [(0.0, -0.1), (0.0, -0.2)]
+    published, how = _play(_handover(omega=0.1), stream, nav_live=True)
+    assert [omega for _vx, omega in published] == pytest.approx([0.0])
+    assert how == "спуск до нуля"
+
+
+def test_handover_follows_nav2_that_already_drives_and_ends_on_its_command():
+    """Следующая цель: FollowPath жив, поток растёт до 0.6 рад/с и держится — команда идёт к нему и сходится."""
+    stream = [(0.0, 0.1 * step) for step in range(1, 7)] + [(0.0, 0.6)] * 6
+    published, how = _play(_handover(), stream, nav_live=True)
+    turns = [omega for _vx, omega in published]
+    assert how == "команда сведена с потоком Nav2"
+    assert turns[-1] == pytest.approx(0.6)
+    # Первые три такта за потоком не идём (контроллер мог ещё не принять прежнюю цель), дальше — по шагу за такт.
+    assert yag.HANDOVER_FOLLOW_AFTER_TICKS == yag.ENGAGE_AFTER_TICKS == 3
+    assert turns == pytest.approx([0.0, 0.0, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6])
+    assert max(abs(b - a) for a, b in zip([0.0] + turns, turns)) <= _TURN_ACCEL * _DT + 1e-9
+
+
+def test_handover_does_not_stop_on_a_stream_that_still_changes():
+    """Сошлись на такт, а поток ещё разгоняется: отдать пол сейчас — через 0.2 с таймаута mux будет ступенька."""
+    stream = [(0.0, 0.2)] * 3 + [(0.0, 0.3), (0.0, 0.4), (0.0, 0.5), (0.0, 0.6)]
+    handover = _handover()
+    published, how = _play(handover, stream, nav_live=True)
+    assert how == "веду команду к потоку Nav2"
+    assert handover.active
+    assert [omega for _vx, omega in published] == pytest.approx([0.0, 0.0, 0.0, 0.1, 0.2, 0.3, 0.4])
+
+
+def test_handover_follows_a_slowing_stream_only_while_follow_path_is_live():
+    """Тот же гаснущий поток: при живом FollowPath это команда контроллера (сбавил ход), без него — хвост."""
+    stream = [(0.15, 0.3), (0.15, 0.3), (0.15, 0.3), (0.12, 0.2), (0.10, 0.1)]
+    live, _how = _play(_handover(), stream, nav_live=True)
+    tail, _how = _play(_handover(), stream, nav_live=False)
+    assert live[-1][0] > 0.0 and live[-1][1] > 0.0
+    assert all(command == (0.0, 0.0) for command in tail)
+
+
+def test_handover_gives_recovery_the_floor_without_a_step():
+    """FollowPath не жив, а поток растёт — дерево начало recovery (Spin): команда идёт к нему, а не ждёт нуля."""
+    tail = [(0.0, 0.3), (0.0, 0.2), (0.0, 0.1)]
+    stream = tail + [(0.0, -0.1 * step) for step in range(1, 7)] + [(0.0, -0.6)] * 4
+    published, how = _play(_handover(), stream, nav_live=False)
+    assert how == "команда сведена с потоком Nav2"
+    assert list(published[-1]) == pytest.approx([0.0, -0.6])
+    # Хвост прежней цели (0.3 → 0.1) под нулём, дальше — за разворотом recovery по шагу за такт.
+    turns = [omega for _vx, omega in published]
+    assert turns == pytest.approx([0.0, 0.0, 0.0, -0.1, -0.2, -0.3, -0.4, -0.5, -0.6, -0.6])
+
+
+def test_handover_never_outlasts_the_cap():
+    """Nav2 едет по пути и команда меняется каждый такт — сойтись не с чем: через HANDOVER_CAP_S пол отдан как есть."""
+    stream = [(0.10, 0.2 if step % 2 else 0.4) for step in range(60)]
+    published, how = _play(_handover(), stream, nav_live=True)
+    assert how == "поток Nav2 не унялся за срок"
+    assert len(published) * _DT == pytest.approx(yag.HANDOVER_CAP_S, abs=1.5 * _DT)
+    assert all(_within_limits(a, b) for a, b in _drive_steps(published))
+
+
+def test_handover_starts_over_after_reset():
+    handover = _handover(vx=0.10)
+    _play(handover, [None])
+    assert handover.active
+    handover.reset()
+    assert not handover.active
 
 
 # -- замкнутый цикл --------------------------------------------------------------------------------
@@ -504,7 +659,13 @@ def test_decision_back_during_the_descent_resumes_without_a_new_wait(watchdog):
     assert watchdog._yaw._floor is True
 
 
-# -- ноль держится, пока сглаживатель Nav2 дотормаживает ---------------------------------------------
+# -- отдача пола в ноде: хвост сглаживателя под нулём, едущему Nav2 — без ступеньки ---------------------------
+
+
+def _arrive(node):
+    """Цель в допуске, и контроллер её принял: поза у точки, FollowPath SUCCEEDED (поток дальше — хвост)."""
+    _stand(node, ARRIVED)
+    _status(node, FOLLOW_STATUS_TOPIC, fo.STATUS_SUCCEEDED)
 
 
 def _zeros_after_descent(node):
@@ -519,7 +680,7 @@ def test_zero_is_held_while_the_smoother_brakes_what_dwb_asked_under_our_floor(w
     Поток гаснет по 0.1 рад/с за такт: 0.4 → 0.3 → 0.2 → 0.1 → 0. Нода держит ноль, пока он не встал.
     """
     _at_full_speed(watchdog)
-    _stand(watchdog, ARRIVED)
+    _arrive(watchdog)
     stream = [(0.0, 0.5), (0.0, 0.4), (0.0, 0.3), (0.0, 0.2), (0.0, 0.1), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
     _tick(watchdog, len(stream), nav=stream)
     # Спуск занял такт (поток 0.5), ноль сказан при потоке 0.4 и держался при 0.3, 0.2, 0.1; на 0.0 — тишина.
@@ -529,39 +690,55 @@ def test_zero_is_held_while_the_smoother_brakes_what_dwb_asked_under_our_floor(w
 
 def test_floor_is_ours_while_the_zero_is_held(watchdog):
     _at_full_speed(watchdog)
-    _stand(watchdog, ARRIVED)
+    _arrive(watchdog)
     _tick(watchdog, 3, nav=[(0.0, 0.5), (0.0, 0.4), (0.0, 0.3)])
     assert watchdog._yaw._floor is True
     _tick(watchdog, 4, nav=[(0.0, 0.2), (0.0, 0.1), (0.0, 0.0), (0.0, 0.0)])
     assert watchdog._yaw._floor is False
 
 
-def test_growing_stream_is_a_new_command_of_nav2_and_gets_the_floor(watchdog):
-    """Следующая цель уже разгоняется: держать ноль над ней нельзя — она получила бы пол ступенькой."""
+def test_next_goal_that_already_drives_gets_the_floor_without_a_step(watchdog):
+    """Цели подряд (чистый сим 12.12.2026): прежняя принята, следующая уже крутит корпус к пути.
+
+    До правки пол возвращался через 0.2 с после нашего нуля, и на колёса шла ступенька 0 → 0.28…0.45 рад/с.
+    Теперь команда идёт к потоку Nav2 по 0.1 рад/с за такт и последняя наша команда — та, что шлёт он сам.
+    """
     _at_full_speed(watchdog)
-    _stand(watchdog, ARRIVED)
-    stream = [(0.0, 0.3), (0.0, 0.2), (0.03, 0.2), (0.05, 0.2), (0.07, 0.2), (0.09, 0.2)]
-    _tick(watchdog, len(stream), nav=stream)
-    # Ноль сказан при (0, 0.2); на (0.03, 0.2) ход вырос — молчим.
-    assert _zeros_after_descent(watchdog) == 1
+    _arrive(watchdog)
+    # Хвост прежней цели гаснет два такта, затем новая цель: FollowPath снова жив, план уходит далеко.
+    _tick(watchdog, 2, nav=[(0.0, 0.2), (0.0, 0.1)])
+    _status(watchdog, FOLLOW_STATUS_TOPIC, fo.STATUS_EXECUTING, goal=2, stamp_s=101)
+    far = (NODE_GOAL[0] + 6.0, NODE_GOAL[1])
+    watchdog._yaw._on_odom(_odom())
+    start = (NODE_GOAL[0], NODE_GOAL[1])
+    watchdog._yaw._on_plan(_plan(start, tail=(far[0], far[1], 0.0), stamp_s=watchdog.clock["t"]))
+    stream = [(0.0, -0.1 * step) for step in range(1, 7)] + [(0.0, -0.6)] * 6
+    for sample in stream:
+        watchdog._yaw._on_odom(_odom())
+        _tick(watchdog, 1, nav=[sample])
+    commands = _commands(watchdog)
+    turns = [wz for _vx, wz in commands]
     assert watchdog._yaw._floor is False
+    assert list(commands[-1]) == pytest.approx([0.0, -0.6])  # последняя команда подъезда — команда Nav2
+    assert max(abs(b - a) for a, b in zip(turns, turns[1:])) <= _TURN_ACCEL * _DT + 1e-9
+    assert all(_within_limits(a, b) for a, b in _drive_steps(commands, first=yag.APPROACH_MAX_VX_M_S))
 
 
-def test_steady_stream_is_a_latched_controller_not_a_tail(watchdog):
-    """Контроллер цель не принял и крутит своё 0.6 рад/с: ждать нечего, пол его."""
+def test_latched_controller_gets_the_floor_back_without_a_step(watchdog):
+    """Подъезд довёл курс, а контроллер цель не принял и крутит своё 0.6 рад/с: пол ему — сведением, не нулём."""
     _at_full_speed(watchdog)
-    _stand(watchdog, ARRIVED)
-    _tick(watchdog, 8, nav=[(0.0, 0.6)] * 8)
-    # Первый замер после спуска сравнить не с чем; следующий такой же — не затухает. Второго нуля нет:
-    # timeout 0.2 с у mux идёт от единственного нуля, как до #5482.
-    assert _zeros_after_descent(watchdog) == 1
+    _stand(watchdog, ARRIVED)  # FollowPath по-прежнему EXECUTING
+    _tick(watchdog, 12, nav=[(0.0, 0.6)] * 12)
+    turns = [wz for _vx, wz in _commands(watchdog)]
+    # Три такта контроллеру на то, чтобы принять цель; не принял — команда идёт к его потоку.
+    assert turns == pytest.approx([0.0, 0.0, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6])
     assert watchdog._yaw._floor is False
 
 
 def test_silent_stream_is_nothing_to_wait_for(watchdog):
     """Сообщений в /cmd_vel больше нет (сглаживатель встал и замолчал): последний замер не держит пол."""
     _at_full_speed(watchdog)
-    _stand(watchdog, ARRIVED)
+    _arrive(watchdog)
     _tick(watchdog, 8, nav=[(0.0, 0.5), (0.0, 0.4), None, None, None, None, None, None])
     assert _zeros_after_descent(watchdog) == 1
     assert watchdog._yaw._floor is False
@@ -569,22 +746,23 @@ def test_silent_stream_is_nothing_to_wait_for(watchdog):
 
 def test_stream_at_rest_from_the_start_costs_one_zero(watchdog):
     _at_full_speed(watchdog)
-    _stand(watchdog, ARRIVED)
+    _arrive(watchdog)
     _tick(watchdog, 8, nav=[(0.0, 0.0)] * 8)
     assert _zeros_after_descent(watchdog) == 1
 
 
-def test_zero_is_not_held_longer_than_the_cap(watchdog):
-    """Поток гаснет медленнее, чем умеет сглаживатель: через SETTLE_CAP_S пол отдан, в журнале — предупреждение."""
+def test_floor_is_not_held_longer_than_the_cap(watchdog):
+    """Контроллер цель не принял и дёргает команду каждый такт — сойтись не с чем: через HANDOVER_CAP_S пол отдан,
+    в журнале — предупреждение."""
     _at_full_speed(watchdog)
-    _stand(watchdog, ARRIVED)
-    stream = [(0.0, 0.60 - 0.01 * index) for index in range(30)]
+    _stand(watchdog, ARRIVED)  # FollowPath по-прежнему EXECUTING
+    stream = [(0.0, 0.2 if index % 2 else 0.4) for index in range(40)]
     _tick(watchdog, len(stream), nav=stream)
-    held_ticks = _zeros_after_descent(watchdog)
-    assert held_ticks == int(round(yag.SETTLE_CAP_S / _DT)) + 1
+    commands = _commands(watchdog)
+    assert len(commands) * _DT == pytest.approx(yag.HANDOVER_CAP_S, abs=1.5 * _DT)
     assert watchdog._yaw._floor is False
     warnings = [call.args[0] for call in watchdog.get_logger().warning.call_args_list]
-    assert any("#5482" in line and "не затух" in line for line in warnings)
+    assert any("#5482" in line and "не унялся" in line for line in warnings)
 
 
 def test_stale_sample_from_before_the_approach_is_not_a_stream(watchdog):
@@ -593,7 +771,7 @@ def test_stale_sample_from_before_the_approach_is_not_a_stream(watchdog):
     yaw._on_nav_cmd(_twist(0.0, 0.6))
     _at_full_speed(watchdog)
     assert watchdog.clock["t"] - yaw._nav_cmd[2] > yag.STREAM_FRESH_S
-    _stand(watchdog, ARRIVED)
+    _arrive(watchdog)
     _tick(watchdog, 8)
     assert _zeros_after_descent(watchdog) == 1
 
