@@ -876,10 +876,12 @@ def count_continuation_failures(logs: str) -> list:
 #
 # «посчитай до сорока» → модель «Считаю… Один… Десять.» (80 симв.) -- шаг зелёный: ждал только
 # ``SpeechEvent started``. Конец речи окно не видит (n803 barge-in). Длину плана судим по TTS и по
-# старту выступления: ``full_count`` на «до сорока» → poem ``segments=4`` (десяток, COUNT_PER_SEGMENT).
+# старту выступления: счёт кодом на «до сорока» → poem ``segments=8`` (по пять чисел, COUNT_PER_SEGMENT).
 
-#: Десяток чисел на сегмент выступления-счёта (``knowledge.COUNT_PER_SEGMENT``): ``segments=N`` → до N×10.
-_COUNT_PER_SEGMENT = 10
+#: Чисел на сегмент выступления-счёта (``knowledge.COUNT_PER_SEGMENT`` ядра диалога): ``segments=N`` → до N×5.
+#: С ядра 0.7.45 (#4342, решение Шифу 11.12) сегмент счёта -- пять чисел, раньше было десять: с прежним множителем
+#: счёт, урезанный до десяти (два сегмента), сошёл бы за двадцать.
+_COUNT_PER_SEGMENT = 5
 _PERFORM_SEGS_RE = re.compile(r"выступление старт kind=\w+\b[^\n]*\bsegments=(\d+)")
 
 
@@ -902,7 +904,7 @@ def count_reach(logs: str) -> int:
 
     Берёт максимум из числительных в ``🔊 TTS`` (:func:`robot_speech` -- весь план, не только звучавшее; составные
     целиком, :func:`_spoken_numbers`) и из ``выступление старт … segments=N`` × :data:`_COUNT_PER_SEGMENT` (счёт кодом на
-    «до сорока» -- poem из 4 сегментов, а barge-in режет окно на первом; без segments урезание до десяти и полный poem
+    «до сорока» -- poem из 8 сегментов, а barge-in режет окно на первом; без segments урезание до десяти и полный poem
     неразличимы). Речь промежуточной фразы хода (:func:`filler_speech_ids`) в план не входит.
     """
     fillers = filler_speech_ids(logs)
