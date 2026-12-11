@@ -19,4 +19,4 @@
 Живой symlink `current` и хостовые миграции — следующий шаг; compose в тестах через FakeDocker.
 """
 
-AGENT_VERSION = "0.2.4"
+AGENT_VERSION = "0.2.5"
