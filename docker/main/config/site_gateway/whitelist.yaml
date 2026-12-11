@@ -1,0 +1,96 @@
+# Белый список шлюза «робот — площадка» (ADR-0178 §2.5).
+#
+# Что это. Шлюз — отдельный роутер zenoh на Main Pi: к роутеру платы он подключён по tcp, к роутеру площадки —
+# по ws. Через линк к площадке проходит только то, что названо здесь. Всё остальное шлюз отклоняет.
+#
+# Откуда список. Он равен тому, что публикует, читает и вызывает узел консоли quest_node
+# (src/rob_box_quest/rob_box_quest/quest_node.py, nav2_goal.py). За равенством следит тест
+# tests/unit/docker/test_site_gateway.py: новая тема в узле без строки здесь — красный тест.
+#
+# Как применить правку. Конфиг шлюза zenoh_site_gateway.json5 собирается из этого файла:
+#   python scripts/quest/render_site_gateway.py --write
+# Руками zenoh_site_gateway.json5 не правят: тест сверяет его со сборкой.
+#
+# Имена — полные имена ROS без пространства имён робота: его даёт сессия zenoh (robots/<ROBOT_ID>).
+
+version: 1
+
+# ROS_DOMAIN_ID стека: второй участок ключа zenoh после пространства имён робота.
+domain_id: 0
+
+# Темы, которые площадка публикует роботу.
+to_robot:
+  - /cmd_vel_quest
+  - /cmd_vel_emergency
+  - /teleop_heartbeat
+  - /avatar/voice_in
+  - /audio/quest_in
+  - /audio/quest_wake
+  - /avatar/wake_stream
+  - /avatar/set_voice_mode
+  - /avatar/set_voice
+  - /avatar/preview_voice
+  - /avatar/voice_pipeline
+  - /voice/sound/stop
+
+# Темы робота без истории: площадка получает сообщение, только если подписана в момент публикации.
+from_robot:
+  - /odom
+  - /scan
+  - /plan
+  - /rtabmap/localization_pose
+  - /camera/camera/color/image_raw/compressed
+  - /camera/camera/depth/image_rect_raw/compressedDepth
+  - /ceiling_camera/image_raw/compressed
+  - /device/snapshot
+  - /sensors/motor_state/front_left
+  - /avatar/tts/audio
+  - /avatar/tts/audio_meta
+  - /avatar/stt/result
+  - /avatar/command_result
+  - /avatar/preview_voice/result
+  - /avatar/preview_voice/audio
+  - /avatar/preview_voice/error
+  - /avatar/tars/stage
+  - /avatar/tars/panel_url
+  - /avatar/tars/panel_data
+  - /tars1/text
+  - /voice/speech/request
+  - /voice/speech/event
+  - /voice/speaker/result
+  - /voice/tts/provider_state
+
+# «Защёлкнутые» темы робота (TRANSIENT_LOCAL): поздний подписчик площадки получает последнее значение.
+# Сюда — только темы с маленькими сообщениями: ответ с историей zenoh шлёт без права на потерю, и большой
+# ответ в медленный линк задерживает издателя на роботе (ADR-0178 §2.4).
+from_robot_latched:
+  - /avatar/state
+  - /voice/music/state
+  - /voice/llm_status
+  - /voice/wake_words
+  - /voice/tts/voices
+
+# «Защёлкнутые» темы с большими сообщениями: история площадке запрещена, приходят только новые публикации.
+from_robot_latched_no_history:
+  - /rtabmap/map
+
+# Сервисы робота, которые вызывает площадка.
+services:
+  - /supervisor/execute
+
+# Действия робота, которые вызывает площадка.
+actions:
+  - /navigate_to_pose
+
+# Имена, которые узел берёт не из строки в вызове, а из константы или параметра: выражение в коде -> имя ROS.
+# Значение параметра — его умолчание в declare_parameter; compose и launch эти параметры не переопределяют.
+code_names:
+  self._avatar_tts_audio_topic: /avatar/tts/audio
+  self._avatar_tts_audio_meta_topic: /avatar/tts/audio_meta
+  self._avatar_stt_result_topic: /avatar/stt/result
+  speech_client.SPEECH_REQUEST_TOPIC: /voice/speech/request
+  speech_client.SPEECH_EVENT_TOPIC: /voice/speech/event
+  AVATAR_TARS_STAGE_TOPIC: /avatar/tars/stage
+  AVATAR_COMMAND_RESULT_TOPIC: /avatar/command_result
+  battery_topic: /device/snapshot
+  NAV2_ACTION_NAME: /navigate_to_pose

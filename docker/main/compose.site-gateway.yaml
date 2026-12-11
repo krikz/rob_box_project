@@ -1,0 +1,53 @@
+# Роутер-шлюз «робот — площадка» на Main Pi (ADR-0178 §2.2, этап Э1).
+#
+# Отдельный файл, а не сервис в docker-compose.yaml: Э1 — проба. Деплой этот файл не читает: имя не попадает
+# под docker/*/docker-compose*.yaml. Шлюз запускают и останавливают руками, на Main Pi:
+#
+#   cd ~/rob_box_project/docker/main
+#   ZENOH_SITE_ENDPOINT=ws/<адрес роутера площадки>:7448 \
+#     docker compose -p site-gateway -f compose.site-gateway.yaml up -d
+#   docker compose -p site-gateway -f compose.site-gateway.yaml down
+#
+# Проект compose свой (-p site-gateway): `compose down` основного стека шлюз не трогает, и наоборот.
+#
+# Роутер платы (сервис zenoh-router основного стека) не меняется и не перезапускается: шлюз подключается к нему
+# как ещё один сосед-роутер. Что проходит через шлюз — config/site_gateway/whitelist.yaml.
+#
+# Переменные:
+#   ZENOH_SITE_ENDPOINT  обязательна: ws/<адрес>:<порт> роутера площадки
+#   ZENOH_LISTEN_IP      адрес роутера этой платы (10.1.1.10)
+
+services:
+  zenoh-site-gateway:
+    image: eclipse/zenoh:1.10.2
+    container_name: zenoh-site-gateway
+    # Журнал ограничен, как у сервисов основного стека (#4375).
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "4"
+    # PID 1 сам SIGTERM не ловит (#5340): сигнал до zenohd доводит docker-init.
+    init: true
+    network_mode: host
+    # Роутеры Vision Pi и Sound Pi при сериях короткоживущих узлов росли до своего лимита 128 МиБ (#5242).
+    # Шлюз видит те же объявления. Его убийство по лимиту отрезает площадку, робота не трогает.
+    mem_limit: 128m
+    memswap_limit: 128m
+    environment:
+      - RUST_LOG=zenoh=info
+      - ZENOH_LISTEN_IP=${ZENOH_LISTEN_IP:-10.1.1.10}
+      - ZENOH_SITE_ENDPOINT=${ZENOH_SITE_ENDPOINT:?задай адрес роутера площадки - ws/<адрес>:7448}
+    volumes:
+      - ./config/site_gateway:/site_gateway:ro
+      - ../common/scripts/zenoh-router:/scripts:ro
+    entrypoint: ["/bin/sh", "/scripts/start_zenoh_site_gateway.sh"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8001/@/local/router || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    labels:
+      logging: "promtail"
