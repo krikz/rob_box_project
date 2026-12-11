@@ -38,7 +38,7 @@ omegaconf>=2.4.0
 
 # === Dialogue & LLM ===
 # DeepSeek / OpenAI compatible API
-openai>=3.63.0
+openai>=3.66.0
 
 # === Утилиты ===
 pyyaml>=6.0.4

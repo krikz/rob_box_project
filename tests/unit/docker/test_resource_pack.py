@@ -1072,3 +1072,47 @@ def test_env_vars_are_honoured(tmp_path: Path, http_root: Path, http_base: str) 
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert (root / "models" / "env.hef").read_bytes() == payload
+
+
+# ===========================================================================
+# #5453: разобранный манифест читается без конвейера `printf … |`
+# ===========================================================================
+def _wide_manifest(path: Path) -> list[str]:
+    """Манифест, у которого и разобранный текст, и список имён в несколько раз больше буфера канала ядра (64 КиБ).
+
+    На таком тексте `printf … | awk '{…; exit}'` и `printf … | grep -q` получают SIGPIPE всегда, а не раз из ста:
+    писатель не может дописать, пока читатель не прочтёт, а читатель выходит на первом совпадении.
+    Записей мало, имена длинные: скрипт зовёт awk на каждую запись, и 400 коротких записей шли бы 15 с.
+    """
+    names = [f"r{index}-" + "x" * 30000 for index in range(8)]
+    write_manifest(
+        path,
+        [
+            hef_entry(name, f"http://127.0.0.1:9/{index}.hef", "0" * 64, required="soft")
+            for index, name in enumerate(names)
+        ],
+    )
+    return names
+
+
+@pytest.mark.parametrize("position", [0, -1], ids=["first", "last"])
+def test_manifest_larger_than_pipe_buffer_is_read_whole(tmp_path: Path, position: int) -> None:
+    """На прежнем коде: первая запись — «такой записи в манифесте нет» (код 2), последняя — код 141."""
+    names = _wide_manifest(tmp_path / "m.yaml")
+    assert sum(len(name) + 1 for name in names) > 3 * 65536
+    wanted = names[position]
+
+    result = run_pack(tmp_path / "m.yaml", tmp_path / "opt", "--only", wanted, "--dry-run")
+
+    assert result.returncode == 0, f"код {result.returncode}\n{result.stdout[-600:]}\n{result.stderr[-600:]}"
+    assert f"{wanted}: DRY-RUN — скачал бы http://127.0.0.1:9/{names.index(wanted)}.hef" in result.stdout
+    assert "такой записи в манифесте нет" not in result.stderr
+
+
+def test_parsed_manifest_is_never_piped_from_printf() -> None:
+    """Под pipefail читатель, который выходит раньше писателя, даёт 141. Писателя быть не должно."""
+    code = [line for line in SCRIPT.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
+    piped = [line.strip() for line in code if re.search(r'printf\b[^|]*"\$(MANIFEST_KV|ALL_NAMES)"\s*\|', line)]
+    assert not piped, piped
+    early_exit = [line.strip() for line in code if re.search(r"\|\s*grep\s+-[a-zA-Z]*q", line)]
+    assert not early_exit, early_exit
