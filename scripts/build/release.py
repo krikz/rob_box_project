@@ -11,6 +11,8 @@
 Что в релизе (формат — host/chuangong/chuangong/release_format.py, единственный источник):
   * образы роли по digest — список сервисов берётся из docker/<роль>/docker-compose.yaml (то, что роль реально
     запускает), имя тега — из docker/build-manifest.yaml (`*_TAG` → SHA-тег, без поля → изменяемый тег канала);
+    свой образ с постоянным тегом (роутер zenoh, ADR-0179) назван в compose целиком и идёт сюда же, под именем
+    сервиса compose;
   * бандл роли — детерминированный tar.gz (mtime 0, uid 0, сортировка) из git-файлов `BUNDLE_PATHS[роль]`
     и build-манифеста, без секретов (`.env.secrets` не отслеживается и ещё раз отсекается здесь);
   * манифест ресурсного пака (sha256), хостовые миграции, compat.min_previous.
@@ -83,6 +85,11 @@ RESOURCE_PACK_ROLES = ("vision", "sound")
 _SECRET_NAMES = re.compile(r"(^|/)\.env\.(secrets|local)$|\.secrets$|\.key$")
 _OWN_IMAGE = re.compile(
     r"^\$\{SERVICE_IMAGE_PREFIX:-[^}]+\}:(?P<svc>[a-z0-9-]+?)-\$\{(ROS_DISTRO|IMAGE_TAG)"
+)
+# Свой образ с постоянным тегом (ADR-0179, роутер zenoh): тег называет версию и исправление и стоит в compose
+# целиком. От коммита сервисов и канала он не зависит, в docker/build-manifest.yaml такого образа нет.
+_OWN_STATIC_IMAGE = re.compile(
+    r"^\$\{SERVICE_IMAGE_PREFIX:-[^}]+\}:(?P<tag>[a-z0-9][a-z0-9._-]*)$"
 )
 # digest образа: плавающий тег и пустая строка сюда не проходят (сборка отказывает).
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -158,7 +165,10 @@ GBM = _load_gen_build_matrix()
 
 
 def compose_images(compose: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """(наши сервисы-образы, сторонние образы) из compose роли — все профили."""
+    """(наши сервисы-образы, сторонние образы) из compose роли — все профили.
+
+    Свой образ с постоянным тегом сюда не входит: его отдаёт `compose_static_images`.
+    """
     own, external = set(), set()
     for svc in (compose.get("services") or {}).values():
         image = (svc or {}).get("image")
@@ -167,6 +177,8 @@ def compose_images(compose: dict[str, Any]) -> tuple[list[str], list[str]]:
         m = _OWN_IMAGE.match(image)
         if m:
             own.add(m.group("svc"))
+        elif _OWN_STATIC_IMAGE.match(image):
+            continue
         elif "${" in image:
             raise BuildError(
                 f"образ {image!r}: не наш шаблон и не литерал — не знаю, как закрепить"
@@ -174,6 +186,20 @@ def compose_images(compose: dict[str, Any]) -> tuple[list[str], list[str]]:
         else:
             external.add(image)
     return sorted(own), sorted(external)
+
+
+def compose_static_images(compose: dict[str, Any]) -> dict[str, str]:
+    """`{сервис compose: тег}` своих образов с постоянным тегом — все профили.
+
+    Ключ — имя сервиса compose, а не часть тега: по имени сервиса stage на плате подставляет digest
+    релиза в override (`chuangong.stage.external_override`).
+    """
+    static: dict[str, str] = {}
+    for name, svc in (compose.get("services") or {}).items():
+        m = _OWN_STATIC_IMAGE.match(str((svc or {}).get("image") or ""))
+        if m:
+            static[str(name)] = m.group("tag")
+    return dict(sorted(static.items()))
 
 
 def all_services(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -414,6 +440,13 @@ def _role_entry(
             args["ros_distro"],
         )
         images[name] = f"{prefix}@{require_digest(tag, resolve)}"
+    # Свой образ с постоянным тегом лежит в том же реестре; тег берётся из compose как есть.
+    for name, tag in compose_static_images(compose).items():
+        if name in images:
+            raise BuildError(
+                f"{role}: {name} — и сервис сборки, и сервис compose с образом {tag!r}: два digest под одним именем"
+            )
+        images[name] = f"{prefix}@{require_digest(tag, resolve)}"
     # Сторонние образы — только digest; плавающий тег без записи в таблице → BuildError.
     external = [pin_external_image(img, resolve_external) for img in external_raw]
     # Бандл не должен врать: .image-versions.<docker_tag> = тег/digest релиза, не устаревший файл из git.
@@ -561,7 +594,8 @@ def image_versions_text(
         "",
     ]
     for name, ref in sorted(release["roles"][role]["images"].items()):
-        var = services[name].get("image_versions", False)
+        # Образа с постоянным тегом в манифесте сборки нет: переменной *_TAG у него нет тоже.
+        var = services.get(name, {}).get("image_versions", False)
         if var is False:
             continue
         value = release["image_tag"] + ("@" + ref.split("@", 1)[1] if pinned else "")

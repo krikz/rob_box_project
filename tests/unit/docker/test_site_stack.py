@@ -86,10 +86,23 @@ def test_site_router_port_is_the_one_the_robot_gateway_dials() -> None:
     assert '"ws/${ZENOH_SITE_IP}:7448"' in ROUTER_CONFIG.read_text(encoding="utf-8")
 
 
-def test_site_router_runs_the_same_zenoh_as_the_robot() -> None:
+def _zenoh_version(image: str) -> str:
+    """Версия zenoh из имени образа роутера: штатного `eclipse/zenoh:<версия>` или своего
+    `…:zenoh-router-<версия>-pr<номер>` (ADR-0179)."""
+    match = re.fullmatch(r"eclipse/zenoh:(\d+\.\d+\.\d+)", image) or re.search(
+        r":zenoh-router-(\d+\.\d+\.\d+)-pr\d+$", image
+    )
+    assert match, f"имя образа роутера не называет версию zenoh: {image}"
+    return match.group(1)
+
+
+def test_site_router_runs_the_same_zenoh_version_as_the_robot() -> None:
+    """Роутер платы — свой образ с исправлением (ADR-0179). Роутер площадки до результата на роботе штатный,
+    той же версии."""
     main_router = yaml.safe_load(MAIN_COMPOSE.read_text(encoding="utf-8"))["services"]["zenoh-router"]
     router = _services()["zenoh-site-router"]
-    assert router["image"] == main_router["image"]
+    assert router["image"].startswith("eclipse/zenoh:"), router["image"]
+    assert _zenoh_version(router["image"]) == _zenoh_version(main_router["image"])
     assert router["init"] is True, "zenohd сам SIGTERM не ловит (#5340)"
     assert router["network_mode"] == "host"
     assert router["logging"]["options"] == {"max-size": "50m", "max-file": "4"}
