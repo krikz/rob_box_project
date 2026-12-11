@@ -42,6 +42,11 @@
 путь без привязки и пишет в журнал, когда он вырос сверх порога, — см. :class:`LostGuard`. Пока только журнал:
 порог для живого робота ещё не снят, тревогу владельцу по нему решать после.
 
+Четвёртое дело — заслонка меток (#5404): в режиме съёмки метка, на которую смотрит стоящий робот, заставляла
+rtabmap оставлять в карте узел каждую секунду. Обнаружения меток идут в rtabmap через этот узел; расчёт и
+обвязка — в ``tag_gate.py`` рядом, здесь только их подключение (ключи ``--tags-in`` и ``--tags-out``). Без
+ключей узел меток не касается, и rtabmap слушает детектор сам.
+
 Исключение из «файл менялся — записи не верим» одно: починка базы на старте (#5397).
 ``repair_unclosed_db.py`` достраивает базу, которую узел не успел закрыть, до запуска узла и этим меняет её файл.
 Позу в базе починка не трогает, запись сторожа остаётся верной — но её отпечаток уже не тот, и на следующем
@@ -61,7 +66,7 @@
     pose_keeper.py stamp /maps/rtabmap.db
     pose_keeper.py restamp --state /maps/.last_pose.json --db /maps/rtabmap.db --was <отпечаток до починки>
     pose_keeper.py show --state /maps/.last_pose.json
-    pose_keeper.py selftest
+    pose_keeper.py selftest [--tag-gate]
 
 ``start-pose``, ``stamp``, ``restamp`` и ``supervise`` зовёт ``start_rtabmap.sh``. Первая печатает позу для
 ``initial_pose`` (или ничего), вторая и третья переносят запись через починку базы, последняя держит узел
@@ -919,6 +924,16 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
         f"слушаю {arguments.info_topic}, файл {arguments.state}, запуск {arguments.boot}, "
         f"старт в режиме {arguments.start_mode}"
     )
+    # Заслонка меток (#5404). start_rtabmap.sh даёт ключи, только когда узел rtabmap подписан на её выход:
+    # не поднимется она — rtabmap останется без меток. Поэтому ошибку здесь не глотаем: узел падает, обвязка
+    # пишет это в журнал и поднимает его снова.
+    tags = None
+    if arguments.tags_in and arguments.tags_out:
+        import tag_gate
+
+        tags = tag_gate.Relay(
+            node, arguments.tags_in, arguments.tags_out, arguments.tags_odom, arguments.tags_node, say
+        )
     executor = SingleThreadedExecutor()
     executor.add_node(node)
     # Тишину меряем монотонными часами процесса: таймер ROS в симе срабатывает сразу, когда часы узла
@@ -927,6 +942,8 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
     try:
         while not stopping:
             executor.spin_once(timeout_sec=SPIN_STEP_S)
+            if tags is not None:
+                tags.tick()
             if silent_until is not None and (heard["updates"] or time.monotonic() >= silent_until):
                 if not heard["updates"]:
                     say(
@@ -1028,6 +1045,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             default=DEFAULT_CLEAR_COSTMAP_SERVICE,
             help="сервис очистки глобальной карты стоимости Nav2 после скачка позы; пусто — не очищать",
         )
+        command.add_argument("--tags-in", default="", help="тема детектора меток; пусто — заслонки меток нет")
+        command.add_argument("--tags-out", default="", help="тема, на которую подписан узел rtabmap")
+        command.add_argument("--tags-odom", default="/odom", help="одометрия, по которой узел меряет сдвиг")
+        command.add_argument("--tags-node", default="/rtabmap/rtabmap", help="узел rtabmap: его режим и пороги")
     stamp_command = commands.add_parser("stamp", help="напечатать отпечаток файла базы (пусто — файла нет)")
     stamp_command.add_argument("database")
     restamp_command = commands.add_parser(
@@ -1036,10 +1057,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     restamp_command.add_argument("--state", default=DEFAULT_STATE)
     restamp_command.add_argument("--db", required=True, help="база, которую чинили")
     restamp_command.add_argument("--was", required=True, help="отпечаток файла базы прямо перед починкой")
-    commands.add_parser("selftest", help="код 0, если скрипт запускается")
+    selftest_command = commands.add_parser("selftest", help="код 0, если скрипт запускается")
+    selftest_command.add_argument(
+        "--tag-gate", action="store_true", help="и заслонка меток: её модуль и типы сообщений есть в образе"
+    )
     arguments = parser.parse_args(raw)
 
     if arguments.command == "selftest":
+        if arguments.tag_gate:
+            try:
+                import tag_gate
+
+                tag_gate.ros_types()
+            except ImportError as error:
+                say(f"заслонка меток не запустится: {error}")
+                return 1
         return 0
     if arguments.command == "stamp":
         print(db_stamp(arguments.database) or "")

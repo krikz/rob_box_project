@@ -455,14 +455,41 @@ def wait_until_gone(pids: list, timeout_s: float = 10.0) -> list:
     return alive
 
 
+def wait_for_the_crash_report(supervisor: int, timeout_s: float = 10.0) -> None:
+    """Дождаться, пока обвязка заметит падение своего узла и скажет о нём в журнале.
+
+    Узел падает на импорте за доли секунды, обвязка сверяет его раз в ``SUPERVISE_POLL_S`` (0.5 с): вместе —
+    около секунды, столько же ждёт ``wait_live_nodes``. На занятой машине остановка приходила раньше строки
+    обвязки, и тест падал (песочница, 11.12.2026: 1 раз из 7). Здесь ждём сам факт: у обвязки был потомок и
+    его не стало, — и ещё шаг её сверки.
+    """
+    children = Path(f"/proc/{supervisor}/task/{supervisor}/children")
+    started = time.monotonic()
+    had_child = False
+    while time.monotonic() - started < timeout_s:
+        try:
+            alive = bool(children.read_text(encoding="utf-8").strip())
+        except OSError:
+            return
+        had_child = had_child or alive
+        if had_child and not alive:
+            break
+        # Потомка не видно две секунды — он упал раньше первой сверки здесь.
+        if not had_child and time.monotonic() - started > 2.0:
+            break
+        time.sleep(0.02)
+    time.sleep(1.0)  # два шага сверки обвязки
+
+
 @linux_only
 def test_pose_keeper_that_cannot_run_leaves_rtabmap_alone_and_goes_with_it(tmp_path: Path) -> None:
     script = start_live_script(tmp_path, save_s=0.5, pose_keeper=True)
     supervisors: list = []
     try:
-        wait_live_nodes(tmp_path, script)  # узел сторожа уже упал на импорте — скрипт и «узлы» живы
+        wait_live_nodes(tmp_path, script)  # узел сторожа падает на импорте — скрипт и «узлы» живы
         supervisors = pose_keeper_supervisors(tmp_path)
         assert len(supervisors) == 1, supervisors
+        wait_for_the_crash_report(supervisors[0])
         script.send_signal(signal.SIGTERM)
         code = script.wait(timeout=30)
         saved = (tmp_path / "rtabmap.saved").exists()
