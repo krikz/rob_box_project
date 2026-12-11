@@ -144,13 +144,19 @@ previous; raw: state.json, docker ps, journal chuangong. Живого откат
 
 **Сверка до остановки стека.** Цепочка активации зовёт исполнителя с `require_ready=True`. До `compose_down`
 исполнитель сверяет: бандл нового релиза распакован и его образы на плате; `release.yaml` прежнего релиза
-передан и называет прежний релиз; бандл прежнего релиза распакован, в нём есть compose роли, его образы на плате.
+передан и называет прежний релиз; бандл прежнего релиза распакован, в нём есть compose роли, его образы на плате;
+сервисы роли сейчас работают на образах прежнего релиза.
 Не готово — `blocked` / `not_ready`, в `detail.problems` перечень нехваток, `execute=false`, docker не тронут.
+
+Последняя сверка (`running_images_drift`) ловит случай, когда после `adopt` стек сменил обычный деплой
+`L: Deploy and Verify`: указатель `current` называет один релиз, а работает другой. Откат вернул бы плату
+не туда, откуда она ушла. Действие оператора: повторить `adopt` на том, что работает, затем активацию.
 
 **PASS (офлайн):** `host/chuangong/tests/test_role_switch.py` —
 `test_missing_target_image_blocks_and_names_the_image`,
 `test_missing_previous_image_blocks_because_rollback_could_not_start_it`,
-`test_missing_previous_bundle_blocks`, `test_previous_release_of_another_name_blocks`;
+`test_missing_previous_bundle_blocks`, `test_previous_release_of_another_name_blocks`,
+`test_stack_changed_by_a_deploy_since_adoption_blocks_the_switch`;
 `host/chuangong/tests/test_role_wiring.py` —
 `test_real_executor_does_not_stop_the_stack_when_a_bundle_is_missing`.
 
