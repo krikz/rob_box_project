@@ -35,8 +35,10 @@ _LOG = logging.getLogger(__name__)
 THEME_CACHE = "theme_cache"
 #: Причина «генерации нет» у трека сета темы, которому взят трек кэша стиля: по теме в кэше нет ничего (29.10).
 STYLE_CACHE = "style_cache"
-#: Сколько треков кэша читать в контекст (на роботе 13.10 их 9).
-CACHE_LIMIT = 200
+#: Сколько треков кэша читать в контекст: весь кэш. Его размер держит квота диска (``GEN_LIBRARY_QUOTA_MB``, около
+#: трёхсот треков), а не это число. Было 200 «с запасом» при девяти треках 13.10; 11.12 в кэше 267, каверы от 13.10 в
+#: двести последних по дате создания не попали - и путь заказал лежащий на диске кавер заново за 12 кредитов.
+CACHE_LIMIT = 100000
 
 
 def _hours_ago(stamp: Optional[str], now: datetime) -> Optional[float]:
@@ -64,7 +66,8 @@ def cache_track(row: Any, now: datetime) -> CacheTrack:
 
 
 def cache_tracks(library: Any, now: Optional[datetime] = None) -> Tuple[CacheTrack, ...]:
-    """Треки кэша, файл которых есть на диске; библиотеки нет или SQLite упал — пусто."""
+    """Треки кэша, файл которых есть на диске, - все, а не последние по дате создания: кавер, которого путь не
+    видит, робот закажет заново за деньги. Библиотеки нет или SQLite упал — пусто."""
     if library is None:
         return ()
     listed = library.list_tracks(limit=CACHE_LIMIT, sort_by="recent")
