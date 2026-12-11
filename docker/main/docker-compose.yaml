@@ -478,6 +478,10 @@ services:
       # Зоны скорости (решение Шифу 10.11): путь к yaml маски SpeedFilter внутри контейнера.
       # Пусто — зоны выключены (как раньше); задан — nav2 требует маску на месте (start_nav2_direct.sh).
       - NAV2_SPEED_MASK_YAML=${NAV2_SPEED_MASK_YAML:-}
+      # Сглаживатель Nav2 в цепочке команды (#5455, решение владельца 11.12.2026): controller_server и
+      # behavior_server → cmd_vel_nav → velocity_smoother → cmd_vel. Команда меняется не быстрее пределов
+      # velocity_smoother из nav2_params.yaml. false в .env — как до 11.12: контроллер пишет в twist_mux сам.
+      - NAV2_SMOOTH_CMD_VEL=${NAV2_SMOOTH_CMD_VEL:-true}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro

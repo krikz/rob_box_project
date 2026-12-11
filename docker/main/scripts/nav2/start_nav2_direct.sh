@@ -19,14 +19,18 @@ source /ros_scripts/use_sim_time.sh
 
 PARAMS="/config/nav2/nav2_params.yaml"
 
-# Только профиль docker/sim (шаг 6 плана Gazebo). На роботе обе переменные пусты,
-# и команды узлов те же (tests/unit/docker/test_main_scripts_use_sim_time.py).
-#   NAV2_PARAMS_OVERLAYS — yaml через пробел, кладутся --params-file ПОСЛЕ
-#     nav2_params.yaml: одноимённые параметры оверлея сильнее. Копии
-#     nav2_params.yaml под сим нет — оверлей меняет только то, что сравнивают.
-#   NAV2_SMOOTH_CMD_VEL=true — цепочка как в nav2_bringup navigation_launch.py:
-#     controller_server → cmd_vel_nav → velocity_smoother → cmd_vel (twist_mux).
-#     Без неё smoother слушает тот же cmd_vel и пишет в никуда.
+#   NAV2_PARAMS_OVERLAYS — только профиль docker/sim (шаг 6 плана Gazebo), на роботе пусто.
+#     yaml через пробел, кладутся --params-file ПОСЛЕ nav2_params.yaml: одноимённые
+#     параметры оверлея сильнее. Копии nav2_params.yaml под сим нет — оверлей меняет
+#     только то, что сравнивают.
+#   NAV2_SMOOTH_CMD_VEL=true — сглаживатель в цепочке команды, как в nav2_bringup
+#     navigation_launch.py: controller_server и behavior_server → cmd_vel_nav →
+#     velocity_smoother → cmd_vel (twist_mux). На роботе её ставит compose (#5455, решение
+#     владельца 11.12.2026): DWB меняет команду скачками, колёсная одометрия open_loop
+#     интегрирует команду до ограничителя шасси и уходит от корпуса — на стенде до 7.6° за
+#     0.3 с. Spin и BackUp идут тем же путём: штатный Spin стартует ступенькой с нуля до
+#     max_rotational_vel. Без переменной (или false) smoother слушает тот же cmd_vel и
+#     пишет в никуда, а контроллер и поведения пишут в mux сами.
 PARAMS_ARGS=(--params-file "$PARAMS")
 read -r -a OVERLAYS <<< "${NAV2_PARAMS_OVERLAYS:-}"
 for overlay in "${OVERLAYS[@]}"; do
@@ -56,13 +60,15 @@ case "${NAV2_SPEED_MASK_YAML:-}" in
         ;;
 esac
 CONTROLLER_REMAP=()
+BEHAVIOR_REMAP=()
 SMOOTHER_REMAP=()
 case "${NAV2_SMOOTH_CMD_VEL:-false}" in
     false) ;;
     true)
         CONTROLLER_REMAP=(-r cmd_vel:=cmd_vel_nav)
+        BEHAVIOR_REMAP=(-r cmd_vel:=cmd_vel_nav)
         SMOOTHER_REMAP=(-r cmd_vel:=cmd_vel_nav -r cmd_vel_smoothed:=cmd_vel)
-        echo "velocity_smoother в цепочке: cmd_vel_nav → cmd_vel"
+        echo "velocity_smoother в цепочке: controller_server и behavior_server → cmd_vel_nav → cmd_vel"
         ;;
     *)
         echo "❌ ОШИБКА: NAV2_SMOOTH_CMD_VEL='$NAV2_SMOOTH_CMD_VEL' — только true или false" >&2
@@ -180,6 +186,7 @@ ros2 run nav2_behaviors behavior_server \
     --ros-args \
     "${PARAMS_ARGS[@]}" \
     "${SIM_TIME_ROS_ARGS[@]}" \
+    "${BEHAVIOR_REMAP[@]}" \
     -r __node:=behavior_server \
     -r /tf:=tf \
     -r /tf_static:=tf_static &

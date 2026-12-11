@@ -343,7 +343,8 @@ def test_approach_still_engages_inside_the_window(watchdog):
     yaw._buffer.lookup_transform = lambda *args: _tf(inside)
     yaw._on_plan(_plan(_start_at(5.0)))
     _drive(watchdog, 4.8)
-    yaw._tick()
+    for _ in range(yag.ENGAGE_AFTER_TICKS):  # пол берётся, когда решение «ехать» продержалось (#5455)
+        yaw._tick()
     assert len(yaw._tf2.created) == 1
     assert yaw._hold == pytest.approx(GOAL)
     assert len(_yaw_twists(watchdog)) == 1

@@ -310,6 +310,28 @@ def test_orphan_synthetic_fail(probe, wd):
     assert vd.v_orphan_synthetic(probe, vd.parse_docker(wd), 2.0).status == vd.FAIL
 
 
+def test_orphan_synthetic_allows_the_smoother_to_brake_after_the_cancel():
+    """#5455: после отмены сглаживатель Nav2 тормозит до 0.6 с — это не «сирота едет дальше»."""
+    cancelled_at = 1.0 + 1.7
+    braking = [pr(cancelled_at + 0.3, "MUX", v="+0.050", w="+0.0"), pr(cancelled_at + 0.6, "MUX", v="+0.0", w="+0.05")]
+    assert vd.v_orphan_synthetic(_orphan_probe(extra=braking), vd.parse_docker(WD), 2.0).status == vd.PASS
+    still_driving = [pr(cancelled_at + vd.STOP_TAIL_S + 0.1, "MUX", v="+0.050", w="+0.0")]
+    assert vd.v_orphan_synthetic(_orphan_probe(extra=still_driving), vd.parse_docker(WD), 2.0).status == vd.FAIL
+
+
+def test_stop_tail_covers_the_longest_braking_of_the_robot_smoother():
+    """Запас проверки — не число с потолка: худшее торможение сглаживателя по боевому yaml плюс два его такта."""
+    import yaml
+
+    nav2 = yaml.safe_load((vd.ROOT / "docker/main/config/nav2/nav2_params.yaml").read_text(encoding="utf-8"))
+    smoother = nav2["velocity_smoother"]["ros__parameters"]
+    planner = nav2["controller_server"]["ros__parameters"]["FollowPath"]
+    spin_rad_s = nav2["behavior_server"]["ros__parameters"]["max_rotational_vel"]
+    linear_s = planner["max_vel_x"] / abs(smoother["max_decel"][0])
+    angular_s = max(planner["max_vel_theta"], spin_rad_s) / abs(smoother["max_decel"][2])
+    assert max(linear_s, angular_s) + 2.0 / smoother["smoothing_frequency"] <= vd.STOP_TAIL_S
+
+
 def test_orphan_synthetic_not_triggered_without_room():
     probe = vd.parse_probe([pr(0, "ORPHAN_SKIP", why="мало_места", free="0.30")])
     assert vd.v_orphan_synthetic(probe, [], 2.0).status == vd.NOT_TRIGGERED

@@ -46,6 +46,11 @@ MOVE_EPS = 0.01
 HOLD_DRIFT_M = 0.03
 #: Сколько сторожу сирот дать сверх ``orphan_timeout_s`` (1.5 с sim): такт 0.1 с + отмена.
 DEFAULT_GRACE_S = 2.0
+#: Сколько после отмены FollowPath выход twist_mux ещё может быть ненулевым (с, sim). Со сглаживателем Nav2 в
+#: цепочке (#5455) робот по нулю контроллера не встаёт в тот же такт, а тормозит: с 0.15 м/с при 0.5 м/с² — 0.3 с,
+#: с 0.6 рад/с при 1.0 рад/с² — 0.6 с (``velocity_smoother.max_decel`` в nav2_params.yaml). Остальное — запас на
+#: такт сглаживателя и доставку. Что запас покрывает худший хвост, проверяет тест по боевому yaml.
+STOP_TAIL_S = 1.0
 #: Окно после события, в котором ждём фразу робота (с, стена).
 PHRASE_WINDOW_S = 30.0
 #: Писк и голос защиты после входа в «стоп» (с, стена; часы Main и Sound Pi разные — запас).
@@ -353,7 +358,7 @@ def v_orphan_synthetic(probe: Sequence[Event], watchdog: Sequence[Event], grace_
     facts.append(f"сирота ехала: {len(drove)} ненулевых команд mux до отмены")
     fired = grep(watchdog, rf"#4458 сирота FollowPath goal_id={re.escape(goal[:8])}")
     facts.append(f"журнал сторожа: {fired[0].text.strip()[:160] if fired else 'строки о цели нет'}")
-    after = moving_mux(probe, _sim(res[0]) + 0.5, math.inf)
+    after = moving_mux(probe, _sim(res[0]) + STOP_TAIL_S, math.inf)
     if after:
         facts.append(f"после отмены выход twist_mux ≠ 0: {len(after)} команд")
     bad = status != "CANCELED" or dur > grace_s or not fired or bool(after) or bool(kinds(probe, "FP_SELF_CANCEL"))

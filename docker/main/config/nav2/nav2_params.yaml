@@ -454,19 +454,37 @@ waypoint_follower:
       enabled: true
       waypoint_pause_duration: 200
 
+# В цепочке команды на роботе с #5455 (решение владельца 11.12.2026; NAV2_SMOOTH_CMD_VEL=true в compose):
+# controller_server и behavior_server → cmd_vel_nav → velocity_smoother → cmd_vel (twist_mux).
+# Зачем. DWB берёт команду из окна, достижимого за весь sim_time (1.5 с), и меняет её скачком: на стенде HIL
+# 11.12.2026 — 414–475 скачков курса за проход 12 кабинетов. До колёс скачок не доходит (ограничитель
+# diff_drive_controller), но колёсная одометрия open_loop интегрирует команду до ограничителя и уходит от корпуса —
+# до 7.6° за 0.3 с; icp_odometry берёт её начальным приближением. Со сглаживателем: скачков нет, 99-й процентиль
+# расхождения 0.78°, время прохода то же.
+# Все пределы обязаны быть не ниже пределов самого DWB (иначе робот не выполняет траекторию, которую контроллер
+# посчитал) и не выше ограничителя шасси (иначе одометрия снова интегрирует команду, которой колёса не
+# выполняют). Это и мёртвую зону проверяет tests/unit/docker/test_nav2_velocity_smoother_chain.py.
 velocity_smoother:
   ros__parameters:
     use_sim_time: false
     smoothing_frequency: 20.0
     scale_velocities: false
+    # OPEN_LOOP: отсчёт от своей прошлой команды, а не от одометрии. С CLOSED_LOOP шаг разгона за такт
+    # (0.2 м/с² · 0.05 с = 0.01 м/с) меньше мёртвой зоны, и робот с места не тронулся бы.
     feedback: "OPEN_LOOP"
-    max_velocity: [0.2, 0.0, 0.8]  # не в цепочке на роботе (NAV2_SMOOTH_CMD_VEL=false)
-    min_velocity: [-0.15, 0.0, -0.8]  # Symmetric limits
-    max_accel: [0.2, 0.0, 1.0]  # Match DWB acceleration limits
-    max_decel: [-0.2, 0.0, -1.0]  # Match DWB deceleration limits
+    # Потолки шире скоростей DWB (0.15 м/с, 0.6 рад/с) и Spin (0.6 рад/с): скорость сглаживатель не режет.
+    max_velocity: [0.2, 0.0, 0.8]
+    min_velocity: [-0.15, 0.0, -0.8]
+    # Разгон: 0.2 м/с² и 1.0 рад/с² — с ними шёл стенд 11.12.
+    max_accel: [0.2, 0.0, 1.0]
+    # Торможение по курсу — как разгон. Линейное круче: по нулю контроллера (цель принята, отмена, «стой»)
+    # робот встаёт с 0.15 м/с за 0.3 с и 2.3 см пути, а не за 0.75 с и 5.6 см.
+    max_decel: [-0.5, 0.0, -1.0]
     odom_topic: "odom"
     odom_duration: 0.1
-    deadband_velocity: [0.02, 0.0, 0.05]  # Small deadband: linear 2cm/s, angular ~3deg/s
+    # Команда ниже мёртвой зоны обнуляется: 2 см/с и ~3°/с. BackUp дерева идёт на 2.5 см/с, Spin не медленнее
+    # 0.2 рад/с — оба выше.
+    deadband_velocity: [0.02, 0.0, 0.05]
     velocity_timeout: 1.0
 
 lifecycle_manager_navigation:

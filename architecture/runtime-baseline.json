@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source": "L: Architecture Audit run 36422274238 (2026-09-28, Main Pi nav2 container), re-parsed from raw ros2 topic info",
-  "note": "Known runtime findings. New ones are marked in runtime-findings.md; remove a key once it is fixed. Tracked in #3104-#3108. multiple_writers несут поле debt (PR, снимающий долг; гард scripts/lint/ownership_check.py). tools/architecture_runtime_findings.py --write-baseline пересобирает файл БЕЗ debt - после перезаписи верни поля. /voice/stt/result убран в PR-2 (#3687): топик заменён Utterance.",
+  "note": "Known runtime findings. New ones are marked in runtime-findings.md; remove a key once it is fixed. Tracked in #3104-#3108. multiple_writers несут поле debt (PR, снимающий долг; гард scripts/lint/ownership_check.py). tools/architecture_runtime_findings.py --write-baseline пересобирает файл БЕЗ debt - после перезаписи верни поля. /voice/stt/result убран в PR-2 (#3687): топик заменён Utterance. /cmd_vel_smoothed убран в #5455: сглаживатель Nav2 встал в цепочку и пишет в /cmd_vel; multiple_writers|/cmd_vel_nav| добавлен там же, до первого аудита на роботе с цепочкой.",
   "known": [
     {
       "key": "dead_input|/avatar/tts/control|",
@@ -209,10 +209,6 @@
     },
     {
       "key": "dead_output|/ceiling_camera/image_raw|",
-      "scope": "external"
-    },
-    {
-      "key": "dead_output|/cmd_vel_smoothed|",
       "scope": "external"
     },
     {
@@ -484,6 +480,11 @@
       "key": "multiple_writers|/cmd_vel|",
       "scope": "external",
       "debt": "внешний долг (twist_mux/джойстик/Nav2 пишут по замыслу): вне эпика #3683"
+    },
+    {
+      "key": "multiple_writers|/cmd_vel_nav|",
+      "scope": "external",
+      "debt": "по замыслу, не снимается (#5455): вход сглаживателя Nav2 пишут controller_server и behavior_server, а сторож сирот FollowPath кладёт туда ноль остановки (rob_box_core.follow_path_halt.HaltTwist)"
     },
     {
       "key": "duplicate_publishers|/panel_image|/voice_animation_player",

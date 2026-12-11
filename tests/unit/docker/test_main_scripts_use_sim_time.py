@@ -600,18 +600,30 @@ def test_nav2_missing_overlay_fails_loudly():
     assert not any(line.startswith("RUN: ros2 run") for line in r.stdout.splitlines())
 
 
-def test_nav2_smoother_chain_remaps_controller_and_smoother_only():
+def test_nav2_smoother_chain_remaps_everything_that_drives_and_nothing_else():
+    """#5455: в сглаживатель идут контроллер и поведения (Spin, BackUp) — оба пишут cmd_vel сами."""
     r = run_script("nav2/start_nav2_direct.sh", {"NAV2_SMOOTH_CMD_VEL": "true"})
     assert r.returncode == 0, r.stdout
     assert "-r cmd_vel:=cmd_vel_nav -r /tf:=tf" in _nav2_cmd(r.stdout, "nav2_controller controller_server")
+    assert "-r cmd_vel:=cmd_vel_nav -r __node:=behavior_server" in _nav2_cmd(r.stdout, "nav2_behaviors behavior_server")
     assert "-r cmd_vel:=cmd_vel_nav -r cmd_vel_smoothed:=cmd_vel -r __node:=velocity_smoother" in _nav2_cmd(
         r.stdout, "nav2_velocity_smoother velocity_smoother"
     )
     others = [
         line for line in commands(r.stdout)
-        if "controller_server" not in line and "velocity_smoother" not in line
+        if not any(node in line for node in ("controller_server", "behavior_server", "velocity_smoother"))
     ]
     assert others and not any("cmd_vel" in line for line in others)
+
+
+def test_nav2_smoother_chain_has_exactly_one_writer_into_the_mux():
+    """В /cmd_vel пишет только сглаживатель: второй писатель рядом с его потоком — рывок на колёсах."""
+    r = run_script("nav2/start_nav2_direct.sh", {"NAV2_SMOOTH_CMD_VEL": "true"})
+    assert r.returncode == 0, r.stdout
+    into_mux = [line for line in nav2_node_lines(r.stdout) if "cmd_vel_smoothed:=cmd_vel" in line]
+    raw = [line for line in nav2_node_lines(r.stdout) if "-r cmd_vel:=cmd_vel_nav" in line]
+    assert len(into_mux) == 1 and "velocity_smoother" in into_mux[0]
+    assert len(raw) == 3  # контроллер, поведения и вход самого сглаживателя
 
 
 def test_nav2_bad_smoother_switch_fails_loudly():

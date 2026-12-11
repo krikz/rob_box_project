@@ -297,4 +297,7 @@ Raw: `~/shidi-sim-step6/results/{dwb-robot,dwb-navfn,rpp-navfn,mppi-navfn,dwb-ur
    Или сначала DWB + новый габарит (меньше риска, но рывки остаются)?
 3. **velocity_smoother в цепочке на роботе** — отдельным PR с правкой `start_nav2_direct.sh` (включить
    `NAV2_SMOOTH_CMD_VEL=true` в боевом compose)?
+   **Решено 11.12.2026: пробуем** (`docs/shifu-decisions.md`, карточка #5455). Compose Main ставит
+   `NAV2_SMOOTH_CMD_VEL=true`; в сглаживатель идут и поведения (`behavior_server`: Spin, BackUp), а не только
+   контроллер, как в §3. Замеры стенда HIL и что изменилось в остановках — в #5455.
 4. **IMU (madgwick)** для corridor и **глубина OAK-D в costmap** для low_obstacle — уже открытые вопросы, см. §7.

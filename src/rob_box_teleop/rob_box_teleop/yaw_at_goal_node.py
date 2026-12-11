@@ -62,6 +62,12 @@ TF слушаем только у цели (#5301). Слушатель в Python
 ушёл на 10.6°). ``TurnRamp`` меняет команду не быстрее ``FollowPath.acc_lim_theta`` и на такте
 захвата стартует с угловой скорости шасси по колёсной одометрии: пол нода забирает у
 контроллера на ходу. Одометрию у цели (пока слушаем TF) берём каждый такт, не раз в полсекунды.
+
+Пол нода берёт не с первого такта (#5455): решение «ехать» должно продержаться ``ENGAGE_AFTER_TICKS``
+тактов подряд. Конец FollowPath она узнаёт из темы статуса — бывает, тактом позже, чем контроллер принял
+цель. На стенде со сглаживателем Nav2 в цепочке нода из-за этого брала пол на один такт у двух целей из
+трёх: команда 0.10 м/с, ноль — и плавное торможение сглаживателя превращалось в рывок. Удержанная цель
+и потолок времени считаются с первого такта, как раньше; откладывается только команда.
 """
 
 from __future__ import annotations
@@ -185,6 +191,7 @@ class YawAtGoal:
         self._engaged_at = 0.0
         self._block_until = 0.0
         self._floor = False  # пол у mux: был наш Twist, снять можно только одним нулём
+        self._wanted = 0  # сколько тактов подряд решение — ехать, а пол ещё не наш (#5455)
         self._reason = ""
         self._stage = yag.ApproachStage()
         rate = max(float(node.get_parameter("check_rate_hz").value), 1.0)
@@ -366,6 +373,11 @@ class YawAtGoal:
             self._release()
             return
         if not self._floor:
+            # Пол берём, когда решение «ехать» продержалось несколько тактов: один такт — это запоздавший
+            # статус FollowPath, а не застрявший контроллер (#5455).
+            self._wanted += 1
+            if self._wanted < yag.ENGAGE_AFTER_TICKS:
+                return
             self._ramp.start(self._turn_rate(self._now()))
         self._publish(step.vx, self._ramp.step(step.omega))
         self._log_reason(step, pose, goal)
@@ -383,6 +395,7 @@ class YawAtGoal:
 
     def _release(self) -> None:
         """Снять пол у mux, если мы его держали. Иначе — ни одного сообщения."""
+        self._wanted = 0
         if not self._floor:
             return
         self._node.get_logger().info(
