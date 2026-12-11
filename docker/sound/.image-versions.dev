@@ -3,7 +3,7 @@
 # supercollider тега здесь нет: compose берёт supercollider-${IMAGE_TAG} (манифест: image_versions: false).
 # PERCEPTION_TAG — для sensor-bridge (profile sensors); образ perception собирает Main-сборка.
 
-VOICE_ASSISTANT_TAG=dev-012c6d4
+VOICE_ASSISTANT_TAG=dev-a7fa795
 TELEGRAM_BOT_TAG=dev-3d8c5ff
 SUPERVISOR_TAG=dev-091f3b0
 QUEST_TAG=dev-091f3b0
