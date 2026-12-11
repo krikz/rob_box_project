@@ -42,7 +42,12 @@ from fakes import FakeDocker, FakeTransport, FakeZenoh  # noqa: E402
 # Имя репозитория образов — из .env роли, как у сборщика: адрес реестра в тесте не повторяется (#4375).
 PREFIX = rf.compose_image_prefix((REPO_ROOT / "docker" / "main" / ".env").read_text(encoding="utf-8"))
 OTHER_PREFIX = "registry.in.robbox.tech/krikz/rob_box"
-ZENOH_IMAGE = "eclipse/zenoh:1.10.2"
+_MAIN_COMPOSE = yaml.safe_load((REPO_ROOT / "docker" / "main" / "docker-compose.yaml").read_text(encoding="utf-8"))
+# Сторонний образ, который есть в compose каждой роли: по нему проверяется закрепление сторонних.
+EXTERNAL_IMAGE = _MAIN_COMPOSE["services"]["promtail"]["image"]
+# Свой образ роутера zenoh (ADR-0179): тег стоит в compose целиком, в манифесте сборки его нет.
+ROUTER_SERVICE = "zenoh-router"
+ROUTER_TAG = _MAIN_COMPOSE["services"][ROUTER_SERVICE]["image"].rsplit(":", 1)[1]
 
 
 def _fake_digest(tag: str) -> str:
@@ -82,6 +87,7 @@ def test_roles_take_images_from_their_compose(built):
         "led-matrix",
         "oak-d",
         "vision-hailo",
+        ROUTER_SERVICE,
     }
     assert {
         "voice-assistant",
@@ -90,6 +96,7 @@ def test_roles_take_images_from_their_compose(built):
         "quest",
         "supercollider",
         "perception",
+        ROUTER_SERVICE,
     } == set(release["roles"]["sound"]["images"])
     assert (
         "teleop" in release["roles"]["main"]["images"]
@@ -103,12 +110,16 @@ def test_roles_take_images_from_their_compose(built):
         for ext in release["roles"][role]["external_images"]:
             assert rf.is_pinned_ref(ext), ext
         assert any(
-            ext.startswith(f"{ZENOH_IMAGE}@sha256:")
+            ext.startswith(f"{EXTERNAL_IMAGE}@sha256:")
             for ext in release["roles"][role]["external_images"]
         )
+        # Роутер zenoh — свой образ (ADR-0179): digest его постоянного тега из того же реестра, не сторонний.
+        assert release["roles"][role]["images"][ROUTER_SERVICE] == f"{PREFIX}@{_fake_digest(ROUTER_TAG)}"
+        assert not any("zenoh" in ext for ext in release["roles"][role]["external_images"]), role
     # *_TAG-сервисы — по SHA-тегу, остальные — по тегу канала (как compose берёт сегодня)
     assert "oak-d-humble-dev-b704404" in asked
-    assert ZENOH_IMAGE in asked  # resolve ключ — полный ref compose
+    assert EXTERNAL_IMAGE in asked  # resolve ключ — полный ref compose
+    assert ROUTER_TAG in asked  # постоянный тег — как есть, без канала и коммита
     assert (
         "supercollider-dev" in asked
         and "teleop-humble-dev-b704404" in asked
@@ -460,7 +471,7 @@ def test_external_image_tag_without_digest_refuses_build():
     """Плавающий сторонний образ без digest в таблице — build_release отказывает."""
 
     def resolve(tag: str) -> str:
-        # сервис-теги без «/»; compose external (eclipse/zenoh, …) — KeyError
+        # сервис-теги без «/»; compose external (grafana/promtail, …) — KeyError
         if "/" in tag:
             raise KeyError(tag)
         return _fake_digest(tag)
@@ -495,6 +506,9 @@ def test_cli_build_sign_verify(tmp_path):
         _, external = release_py.compose_images(compose)
         for img in external:
             digests[img] = _fake_digest(img)
+        # свой образ с постоянным тегом — ключ = тег из compose
+        for tag in release_py.compose_static_images(compose).values():
+            digests[tag] = _fake_digest(tag)
     (tmp_path / "d.json").write_text(__import__("json").dumps(digests))
     secret, public = minisign.generate_keypair()
     (tmp_path / "k").write_text(secret)
@@ -545,6 +559,7 @@ def test_cli_resolves_local_tags_and_external_refs(tmp_path, monkeypatch, capsys
     for name, spec in release_py.all_services(manifest).items():
         tag = release_py.image_tag_for(name, spec, "dev-b704404", "dev", "humble")
         transport.manifests[(repo, tag)] = f'{{"tag":"{tag}"}}'.encode()
+    transport.manifests[(repo, ROUTER_TAG)] = f'{{"tag":"{ROUTER_TAG}"}}'.encode()
     monkeypatch.setattr(registry_module.UrllibTransport, "open", lambda self, *args: transport.open(*args))
 
     external_commands = []
@@ -584,8 +599,11 @@ def test_cli_resolves_local_tags_and_external_refs(tmp_path, monkeypatch, capsys
             "--out", str(tmp_path), "--resolve-registry", registry,
         ]
     )
-    ref = ZENOH_IMAGE
+    # Роли идут по порядку, сторонние образы роли — по алфавиту: отказ останавливает сборку на первом образе Main.
+    ref = release_py.compose_images(_MAIN_COMPOSE)[1][0]
     assert [command[-1] for command in external_commands].count(ref) == 1
+    # Свой образ роутера — в реестре площадки: Docker Buildx о нём не спрашивают.
+    assert not any("zenoh" in command[-1] for command in external_commands)
     assert all(url.startswith(f"{registry}/v2/{repo}/manifests/") for _, url, _ in transport.calls)
     assert all(":" not in url.rsplit("/", 1)[1] for _, url, _ in transport.calls)
     output = tmp_path / rf.RELEASE_FILE
@@ -602,6 +620,9 @@ def test_cli_resolves_local_tags_and_external_refs(tmp_path, monkeypatch, capsys
     tag = "nav2-humble-dev-b704404"
     digest = hashlib.sha256(transport.manifests[(repo, tag)]).hexdigest()
     assert release["roles"]["main"]["images"]["nav2"] == f"{PREFIX}@sha256:{digest}"
+    router_digest = hashlib.sha256(transport.manifests[(repo, ROUTER_TAG)]).hexdigest()
+    for role in rf.ROLES:
+        assert release["roles"][role]["images"][ROUTER_SERVICE] == f"{PREFIX}@sha256:{router_digest}"
 
 
 def test_publish_then_agent_sees_release(tmp_path, built):
@@ -632,3 +653,83 @@ def test_compose_images_rejects_unknown_template():
         release_py.compose_images(
             yaml.safe_load("services:\n  x:\n    image: ${OTHER}:tag\n")
         )
+
+
+_THREE_KINDS = (
+    "services:\n"
+    "  zenoh-router:\n"
+    "    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:zenoh-router-1.10.2-pr2835\n"
+    "  nav2:\n"
+    "    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:nav2-${ROS_DISTRO:-humble}-${NAV2_TAG:-${IMAGE_TAG}}\n"
+    "  supercollider:\n"
+    "    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:supercollider-${IMAGE_TAG:-local}\n"
+    "  promtail:\n"
+    "    image: grafana/promtail:3.6.11\n"
+)
+
+
+def test_own_image_with_a_constant_tag_is_named_by_its_compose_service():
+    """ADR-0179: тег без переменных — свой образ с постоянным тегом. Имя — сервис compose: по нему stage
+    подставляет digest. Образ сборки и сторонний образ остаются там, где были."""
+    compose = yaml.safe_load(_THREE_KINDS)
+    assert release_py.compose_static_images(compose) == {"zenoh-router": "zenoh-router-1.10.2-pr2835"}
+    assert release_py.compose_images(compose) == (["nav2", "supercollider"], ["grafana/promtail:3.6.11"])
+
+
+def test_constant_tag_in_another_repository_is_not_ours():
+    """Постоянный тег считается своим только в репозитории SERVICE_IMAGE_PREFIX: чужую переменную сборщик не знает."""
+    compose = yaml.safe_load("services:\n  x:\n    image: ${BASE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box_base}:tool-1.0\n")
+    assert release_py.compose_static_images(compose) == {}
+    with pytest.raises(release_py.BuildError, match="не наш шаблон"):
+        release_py.compose_images(compose)
+
+
+def test_missing_router_image_refuses_build():
+    """Образа роутера нет в реестре — релиз не собирается и называет тег: плата не получит compose без образа."""
+
+    def resolve(tag: str) -> str:
+        if tag == ROUTER_TAG:
+            raise KeyError(tag)
+        return _fake_digest(tag)
+
+    with pytest.raises(release_py.BuildError, match=re.escape(ROUTER_TAG)):
+        release_py.build_release(
+            REPO_ROOT,
+            "2026.12.11-router",
+            "dev",
+            "b704404",
+            "dev-b704404",
+            "dev",
+            resolve,
+            created="2026-12-11T00:00:00Z",
+        )
+
+
+def test_constant_tag_under_the_name_of_a_built_service_refuses_build(monkeypatch):
+    """Сервис compose с постоянным тегом назван как сервис сборки: под одним именем было бы два digest."""
+    monkeypatch.setattr(release_py, "compose_static_images", lambda compose: {"nav2": "nav2-9.9.9-fix"})
+    with pytest.raises(release_py.BuildError, match="два digest под одним именем"):
+        release_py.build_release(
+            REPO_ROOT,
+            "2026.12.11-clash",
+            "dev",
+            "b704404",
+            "dev-b704404",
+            "dev",
+            _fake_digest,
+            created="2026-12-11T00:00:00Z",
+        )
+
+
+def test_router_image_has_no_tag_variable_in_image_versions(built):
+    """У образа с постоянным тегом нет *_TAG: в .image-versions роли он не попадает и сборку файла не ломает."""
+    release, bundles, _ = built
+    manifest = release_py.GBM.load_manifest(REPO_ROOT / release_py.BUILD_MANIFEST)
+    for role in rf.ROLES:
+        router_digest = release["roles"][role]["images"][ROUTER_SERVICE].split("@", 1)[1]
+        assert router_digest not in release_py.tag_digest_map(release, role, manifest).values()
+        assert router_digest not in release_py.image_versions_text(release, role, manifest, pinned=True)
+        in_bundle = release_py.bundle_member(
+            bundles[role], release_py.image_versions_bundle_path(role, release["docker_tag"])
+        )
+        assert in_bundle is not None and router_digest.encode() not in in_bundle

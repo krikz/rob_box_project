@@ -8,8 +8,9 @@
     python -X utf8 scripts/docs/shifu_decisions_tags.py              # проверка + сводка «тег → число записей»
     python -X utf8 scripts/docs/shifu_decisions_tags.py --write-toc  # пересобрать оглавление по тегам
 
-Проверка падает (код 1), если у записи нет якоря или тегов, тег не из словаря, тегов больше четырёх, якорь повторяется
-или оглавление между ``<!-- toc:begin -->`` и ``<!-- toc:end -->`` расходится с тегами записей.
+Проверка падает (код 1), если у записи нет якоря или тегов, тег не из словаря, тегов больше четырёх, якорь повторяется,
+оглавление между ``<!-- toc:begin -->`` и ``<!-- toc:end -->`` расходится с тегами записей или в файле есть CR:
+свод хранится с LF на любой платформе, ``--write-toc`` пишет LF и на Windows.
 """
 
 from __future__ import annotations
@@ -130,13 +131,22 @@ def render_toc(vocab: Sequence[str], entries: Sequence[Entry]) -> List[str]:
     return out
 
 
+def line_ending_errors(raw: bytes) -> List[str]:
+    """Свод хранится с LF. ``Path.write_text`` на Windows писал CRLF: весь файл в диффе, конфликт в каждом открытом PR."""
+    carriage_returns = raw.count(b"\r")
+    if not carriage_returns:
+        return []
+    return [f"в файле {carriage_returns} символов CR — окончания строк должны быть LF: запусти с --write-toc"]
+
+
 def write_toc(path: Path) -> None:
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = path.read_bytes().decode("utf-8").splitlines()
     vocab = parse_dictionary(lines)
     entries, _ = parse_entries(lines)
     b, e = _between(lines, TOC_BEGIN, TOC_END)
     new = list(lines[: b + 1]) + render_toc(vocab, entries) + list(lines[e:])
-    path.write_text("\n".join(new) + "\n", encoding="utf-8")
+    # Байтами, не write_text: в текстовом режиме Windows превращает каждый "\n" в CRLF.
+    path.write_bytes(("\n".join(new) + "\n").encode("utf-8"))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -147,8 +157,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     path = Path(args.path)
     if args.write_toc:
         write_toc(path)
-    lines = path.read_text(encoding="utf-8").splitlines()
-    errors = check(lines)
+    raw = path.read_bytes()
+    lines = raw.decode("utf-8").splitlines()
+    errors = line_ending_errors(raw) + check(lines)
     for err in errors:
         print(f"FAIL: {err}")
     if errors:

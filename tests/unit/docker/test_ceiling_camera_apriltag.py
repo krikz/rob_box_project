@@ -277,6 +277,18 @@ def test_camera_info_matches_usb_cam_mode():
     assert _container_to_host(p["camera_info_url"][len("file://") :]) == CAMERA_INFO.resolve()
 
 
+def test_camera_info_is_the_calibration_not_the_estimate():
+    """В конфиге калибровка (11.12.2026), а не оценка по одному кадру тега: fx = fy = 1316, D = 0."""
+    text = CAMERA_INFO.read_text(encoding="utf-8")
+    info = yaml.safe_load(text)
+    k = info["camera_matrix"]["data"]
+    d = info["distortion_coefficients"]["data"]
+    assert "RMS" in text and "ОЦЕНКА" not in text
+    assert abs(k[0] / k[4] - 1) < 0.01  # пиксели квадратные
+    # Узкий угол обзора определяет только k1 (инструкция, §2); остальные коэффициенты — нули.
+    assert d[0] < -0.1 and d[1:] == [0, 0, 0, 0]
+
+
 def test_usb_cam_frame_id_is_the_urdf_optical_frame():
     """usb_cam 0.8 читает ``frame_id`` (camera_frame_id игнорирует → default_cam)."""
     p = _usb_cam_params()
@@ -352,3 +364,56 @@ def test_calibrate_recovers_synthetic_focal(tmp_path):
     assert k[1][1] == pytest.approx(1300, rel=0.03)
     assert rms < 1.0
     assert obj.shape == (cols * rows, 3)
+
+
+def test_release_object_refuses_board_that_looks_the_same_after_half_turn():
+    """8×6 углов (9×7 клеток) совпадает с собой при повороте на 180°: углы между кадрами не сопоставить."""
+    with pytest.raises(SystemExit, match="разной чётности"):
+        calib.calibrate([], 8, 6, 0.025, release_object=True)
+
+
+def test_sector_detector_numbers_corners_the_same_way_after_half_turn():
+    """Доска 10×7 клеток, повёрнутая на 180°: угол с тем же номером — то же место листа."""
+    cv2 = pytest.importorskip("cv2")
+    cols, rows, px = 9, 6, 40
+    board = np.full(((rows + 3) * px, (cols + 3) * px), 255, np.uint8)
+    for r in range(rows + 1):
+        for c in range(cols + 1):
+            if (r + c) % 2 == 0:
+                board[(r + 1) * px : (r + 2) * px, (c + 1) * px : (c + 2) * px] = 0
+    board = cv2.GaussianBlur(board, (5, 5), 1.0)
+    upright = calib.find_corners(board, cols, rows, sector=True).reshape(-1, 2)
+    turned = calib.find_corners(np.ascontiguousarray(board[::-1, ::-1]), cols, rows, sector=True).reshape(-1, 2)
+    h, w = board.shape
+    # Угол 0 — у тёмной угловой клетки; на растре это левый верхний внутренний угол.
+    assert upright[0] == pytest.approx([2 * px - 0.5, 2 * px - 0.5], abs=1.0)
+    assert turned == pytest.approx(np.array([w - 1, h - 1]) - upright, abs=0.5)
+
+
+def test_release_object_recovers_camera_from_board_that_is_not_flat():
+    """Лист ушёл из плоскости на 3 мм (как на съёмке 11.12.2026): плоская модель завышает фокус на 2 %
+    и уводит центр на 34 px, уточнение формы возвращает камеру."""
+    cv2 = pytest.importorskip("cv2")
+    cols, rows, sq = 9, 6, 0.019
+    k_true = np.array([[1350.0, 0, 330.0], [0, 1350.0, 212.0], [0, 0, 1]])
+    d_true = np.array([-0.41, 0.0, 0.0, 0.0, 0.0])
+    nominal = calib.board_points(cols, rows, sq)
+    warped = nominal.astype(np.float64)
+    u, v = warped[:, 0] / ((cols - 1) * sq), warped[:, 1] / ((rows - 1) * sq)
+    warped[:, 2] = 0.003 * (u * v - 2.0 * u * (1 - u) * (v - 0.5))  # скрутка и прогиб, до 3 мм
+    rng = np.random.default_rng(7)
+    views = []
+    while len(views) < 24:
+        rvec = np.array([rng.uniform(-0.8, 0.8), rng.uniform(-0.8, 0.8), rng.uniform(-0.6, 0.6)])
+        tvec = np.array([rng.uniform(-0.13, -0.02), rng.uniform(-0.09, 0.0), rng.uniform(0.45, 0.75)])
+        pts, _ = cv2.projectPoints(warped, rvec, tvec, k_true, d_true)
+        pts = pts.reshape(-1, 2)
+        if pts.min() > 5 and pts[:, 0].max() < 635 and pts[:, 1].max() < 475:
+            views.append((pts + rng.normal(0, 0.03, pts.shape)).astype(np.float32).reshape(-1, 1, 2))
+    rms_flat, k_flat, _, _ = calib.solve(nominal, views, (640, 480), cols, False, "k1")
+    rms, k, d, per_view = calib.solve(nominal, views, (640, 480), cols, True, "k1")
+    assert rms_flat > 0.3 and abs(k_flat[0][0] - 1350) > 13 and abs(k_flat[0][2] - 330) > 15
+    assert rms < 0.1 and per_view.max() < 0.1
+    assert k[0][0] == pytest.approx(1350, rel=0.003) and k[1][1] == pytest.approx(1350, rel=0.003)
+    assert k[0][2] == pytest.approx(330, abs=3) and k[1][2] == pytest.approx(212, abs=3)
+    assert d[0] == pytest.approx(-0.41, abs=0.02) and list(d[1:]) == [0, 0, 0, 0]

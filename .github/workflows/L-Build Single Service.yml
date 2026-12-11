@@ -73,8 +73,10 @@ on:
           - ceiling-camera
           - apriltag
           - vision-hailo
-          # zenoh-router здесь нет: compose берёт готовый образ eclipse/zenoh,
-          # а docker/{main,vision}/zenoh-router/Dockerfile (rmw_zenohd, ни разу
+          # zenoh-router здесь нет: его образ (eclipse/zenoh с исправлением,
+          # ADR-0179) собирает отдельный workflow "L: Build Zenoh Router" из
+          # docker/common/zenoh-router. Тег постоянный, от коммита не зависит.
+          # docker/{main,vision}/zenoh-router/Dockerfile (rmw_zenohd, ни разу
           # не использованный compose) удалены в ADR-0159 PR-2a.
           # Base images
           - ros2-zenoh

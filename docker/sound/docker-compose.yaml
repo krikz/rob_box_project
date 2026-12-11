@@ -43,7 +43,9 @@ services:
   # остаётся через Main. Откат на «звезду» (вариант А) — убрать второй адрес.
   # Namespace НЕ используется здесь - он добавляется только на Main Pi при отправке в облако
   zenoh-router:
-    image: eclipse/zenoh:1.10.2
+    # Свой образ: штатный eclipse/zenoh 1.10.2 с исправлением возврата ExprId (ADR-0179, #5242). Его собирает
+    # workflow "L: Build Zenoh Router" из docker/common/zenoh-router. Тег постоянный: пина в .image-versions нет.
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:zenoh-router-1.10.2-pr2835
     container_name: zenoh-router-sound
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.

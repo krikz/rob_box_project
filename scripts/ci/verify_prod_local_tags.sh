@@ -32,6 +32,13 @@
 # берёт `${IMAGE_TAG}` напрямую (`supercollider-dev`). Это отдельная известная
 # дыра пинов, а не часть .image-versions.
 #
+# Свой образ с постоянным тегом (ADR-0179: роутер zenoh,
+# `image: ${SERVICE_IMAGE_PREFIX:-…}:zenoh-router-1.10.2-pr2835`) проверяется тоже.
+# Пина у него нет: тег стоит в compose целиком и берётся оттуда. Без такого образа
+# в registry плата получила бы новый compose, pull бы упал, а после перезагрузки
+# `compose up --pull never` не нашёл бы образ роутера: роль без связи.
+# Паритет с release.py держит test_verify_prod_local_tags.py.
+#
 # Коды возврата:
 #   0 — все пины разрешаются, плавающих нет;
 #   1 — есть отсутствующий/плавающий пин или registry недоступен (деплой
@@ -56,6 +63,16 @@ if [ ! -x "$VERIFY_IMAGE" ] && [ ! -f "$VERIFY_IMAGE" ]; then
     echo "::error title=Deploy preflight (#5110)::не найден $VERIFY_IMAGE — проверить пины нечем, деплой остановлен"
     exit 1
 fi
+
+# static_compose_tags — теги своих образов, которые compose ролей называет целиком,
+# без переменных в теге. По строке, без повторов.
+static_compose_tags() {
+    local compose
+    for compose in "$ROOT"/docker/*/docker-compose.yaml; do
+        # shellcheck disable=SC2016  # ${SERVICE_IMAGE_PREFIX…} здесь — текст из compose, а не переменная оболочки
+        sed -n 's/^[[:space:]]*image:[[:space:]]*\${SERVICE_IMAGE_PREFIX:-[^}]*}:\([a-z0-9][a-z0-9._-]*\)[[:space:]]*\(#.*\)\{0,1\}$/\1/p' "$compose"
+    done | sort -u
+}
 
 echo "🔎 preflight #5110: пины .image-versions.${TAG} против http://${REGISTRY}/v2/${REPO}"
 
@@ -126,6 +143,19 @@ for pin_file in "${pin_files[@]}"; do
     done < "$pin_file"
 done
 
+static_checked=()
+static_missing=()
+while IFS= read -r static_tag; do
+    [ -n "$static_tag" ] || continue
+    if bash "$VERIFY_IMAGE" "$REGISTRY" "$static_tag" "$REPO" >/dev/null 2>&1; then
+        echo "   ✅ $static_tag (постоянный тег из compose)"
+        static_checked+=("$static_tag")
+    else
+        echo "   ❌ $static_tag (постоянный тег из compose)"
+        static_missing+=("$static_tag")
+    fi
+done < <(static_compose_tags)
+
 if [ "${#floating[@]}" -gt 0 ]; then
     for item in "${floating[@]}"; do
         echo "::error title=Deploy preflight (#5110)::плавающий пин — ${item}. Пин обязан быть SHA-тегом сборки (например latest-b2e7144), иначе деплой молча выкачает чужой/старый образ"
@@ -138,10 +168,19 @@ if [ "${#missing[@]}" -gt 0 ]; then
     done
 fi
 
-if [ "${#floating[@]}" -gt 0 ] || [ "${#missing[@]}" -gt 0 ]; then
-    echo "❌ preflight #5110: FAIL — плавающих пинов ${#floating[@]}, отсутствующих в registry ${#missing[@]} (проверено ${#checked[@]} образов)"
+if [ "${#static_missing[@]}" -gt 0 ]; then
+    for item in "${static_missing[@]}"; do
+        echo "::error title=Deploy preflight (ADR-0179)::образа с постоянным тегом нет в registry ${REGISTRY} — ${item}. Compose роли называет этот тег целиком, пина у него нет. Образ роутера zenoh собирает workflow «L: Build Zenoh Router». Деплой остановлен ДО SSH: контейнеры на Pi не тронуты"
+    done
+fi
+
+if [ "${#floating[@]}" -gt 0 ] || [ "${#missing[@]}" -gt 0 ] || [ "${#static_missing[@]}" -gt 0 ]; then
+    echo "❌ preflight #5110: FAIL — плавающих пинов ${#floating[@]}, отсутствующих в registry ${#missing[@]} (проверено ${#checked[@]} образов), образов с постоянным тегом нет: ${#static_missing[@]}"
     exit 1
 fi
 
+if [ "${#static_checked[@]}" -gt 0 ]; then
+    echo "✅ preflight ADR-0179: образы с постоянным тегом есть в registry ${REGISTRY} — ${static_checked[*]}"
+fi
 echo "✅ preflight #5110: все ${#checked[@]} пинов .image-versions.${TAG} есть в registry ${REGISTRY} — можно деплоить"
 exit 0

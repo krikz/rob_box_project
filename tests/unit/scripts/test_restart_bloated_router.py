@@ -76,12 +76,13 @@ class Board:
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "status").write_text(f"Name:\tzenohd\nVmRSS:\t{kib} kB\n", encoding="utf-8", newline="\n")
 
-    def run(self, *arguments: str) -> subprocess.CompletedProcess:
+    def run(self, *arguments: str, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         env = {
             **os.environ,
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "FAKE_DOCKER_DIR": str(self.state),
             "RESTART_ROUTER_PROC_ROOT": str(self.proc),
+            **(env_extra or {}),
         }
         return subprocess.run(
             [BASH, str(SCRIPT), *arguments],
@@ -161,12 +162,38 @@ def test_container_without_a_healthcheck_is_ready_when_it_runs(board: Board) -> 
 
 @pytest.mark.parametrize(
     ("usage", "megabytes"),
-    [("512KiB / 128MiB", 0), ("1.5GiB / 15.6GiB", 1536), ("127.9MiB / 128MiB", 127)],
+    [
+        ("512KiB / 128MiB", 0),
+        ("1.5GiB / 15.6GiB", 1536),
+        ("127.9MiB / 128MiB", 127),
+        ("2GiB / 15.6GiB", 2048),
+        ("1.07GiB / 15.6GiB", 1095),
+        ("08.5MiB / 128MiB", 8),
+        ("700000B / 128MiB", 0),
+    ],
 )
 def test_memory_units_of_docker_stats(board: Board, usage: str, megabytes: int) -> None:
     board.set(usage=usage + "\n")
     result = board.run("--dry-run", "--threshold-mib", "100000")
     assert f"занято {megabytes} МиБ" in result.stdout, result.stdout + result.stderr
+
+
+def test_fraction_does_not_depend_on_the_locale_or_on_awk(board: Board) -> None:
+    """11.12.2026, песочница стенда: mawk при русской локали читал «1.5GiB» как 1 ГиБ. Дробь считает сам bash."""
+    board.set(usage="1.5GiB / 15.6GiB\n")
+    result = board.run("--dry-run", env_extra={"LC_ALL": "ru_RU.UTF-8", "LANG": "ru_RU.UTF-8"})
+    assert "занято 1536 МиБ" in result.stdout, result.stdout + result.stderr
+    code = SCRIPT.read_text(encoding="utf-8")
+    convert = code[code.index("to_kib() {") : code.index("memory_kib() {")]
+    assert "awk" not in "\n".join(line for line in convert.splitlines() if not line.lstrip().startswith("#"))
+
+
+@pytest.mark.parametrize("usage", ["abc / 128MiB", "1.2.3MiB / 128MiB", "12 / 128MiB", "12TiB / 1PiB", ".MiB / 1MiB"])
+def test_unreadable_docker_stats_falls_back_to_the_process_memory(board: Board, usage: str) -> None:
+    board.set(usage=usage + "\n")
+    board.rss(64 * 1024)
+    result = board.run("--dry-run")
+    assert result.returncode == 0 and "занято 64 МиБ" in result.stdout, result.stdout + result.stderr
 
 
 def test_board_without_container_memory_accounting_uses_the_process_memory(board: Board) -> None:

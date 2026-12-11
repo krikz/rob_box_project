@@ -16,10 +16,14 @@
     ищет углы шахматки, считает K и дисторсию, пишет YAML в формате
     camera_info_manager (тот же, что ost.yaml у camera_calibration).
 
-        python ceiling_calib.py calibrate --images ./ceiling_calib --cols 8 --rows 6 \\
-            --square 0.025 --out ceiling_camera.yaml
+        python ceiling_calib.py calibrate --images ./ceiling_calib --cols 9 --rows 6 \\
+            --square 0.025 --release-object --distortion k1 --out ceiling_camera.yaml
 
-``--cols``/``--rows`` — число ВНУТРЕННИХ углов (доска 9×7 клеток → 8×6).
+``--cols``/``--rows`` — число ВНУТРЕННИХ углов (доска 10×7 клеток → 9×6).
+
+``--release-object`` — доска жёсткая, но не идеально плоская (лист на плите): её форма
+уточняется вместе с камерой. Без него лист, ушедший из плоскости на 1–2 мм, даёт RMS
+больше 1 px (съёмка 11.12.2026: 1,03 px против 0,21 px).
 """
 
 from __future__ import annotations
@@ -36,6 +40,19 @@ CAMERA_NAME = "ceiling_camera"
 #: Минимум кадров с найденной доской. camera_calibration требует сопоставимое
 #: число; меньше — K и дисторсия плохо обусловлены.
 MIN_VIEWS = 15
+#: Какие коэффициенты plumb_bob свободны, остальные равны нулю (имена флагов OpenCV).
+#: У камеры с узким углом обзора (≈27°×20°) k2, k3 и тангенциальные не определяются:
+#: на съёмке 11.12.2026 ошибку на отложенных кадрах они не уменьшали, а центр кадра
+#: с ними гулял на десятки пикселей.
+DISTORTION_MODELS = {
+    "full": (),
+    "k1k2": ("CALIB_FIX_K3", "CALIB_ZERO_TANGENT_DIST"),
+    "k1": ("CALIB_FIX_K3", "CALIB_FIX_K2", "CALIB_ZERO_TANGENT_DIST"),
+}
+#: Кадр выбрасывается, если его ошибка больше стольких медиан по кадрам и больше
+#: OUTLIER_VIEW_FLOOR: так уходит кадр с промахом детектора (смаз, дефект печати).
+OUTLIER_VIEW_FACTOR = 3.0
+OUTLIER_VIEW_FLOOR = 0.5
 
 
 # --------------------------------------------------------------------- YAML
@@ -53,6 +70,7 @@ def camera_info_yaml(
     rms: Optional[float] = None,
     views: Optional[int] = None,
     camera_name: str = CAMERA_NAME,
+    note: Optional[str] = None,
 ) -> str:
     """YAML для camera_info_manager (usb_cam ``camera_info_url``).
 
@@ -68,6 +86,8 @@ def camera_info_yaml(
     head = [f"# Калибровка {camera_name}: ceiling_calib.py calibrate, {time.strftime('%Y-%m-%d')}"]
     if rms is not None:
         head.append(f"# RMS ошибка репроекции: {rms:.3f} px, кадров с доской: {views}")
+    if note:
+        head.append(f"# {note}")
     lines = head + [
         f"image_width: {int(width)}",
         f"image_height: {int(height)}",
@@ -114,13 +134,53 @@ def board_points(cols: int, rows: int, square: float) -> np.ndarray:
     return grid
 
 
-def calibrate(images: Sequence[Path], cols: int, rows: int, square: float):
-    """→ (width, height, K, D, rms, число кадров с доской). Нужен OpenCV."""
+def canonical_order(img: np.ndarray, corners: np.ndarray, cols: int, rows: int) -> np.ndarray:
+    """Одна нумерация углов на всех кадрах: клетка снаружи от угла 0 — тёмная.
+
+    Детектор может начать сетку с любого из двух противоположных углов доски. Форму доски
+    можно уточнять, только если номер угла означает одно и то же место листа на каждом
+    кадре. Два варианта различимы по цвету клеток, когда доска не совпадает с собой при
+    повороте на 180°: число внутренних углов по сторонам разной чётности (9×6 — да, 8×6 — нет).
+    """
     import cv2
 
-    obj = board_points(cols, rows, square)
-    obj_pts, img_pts, size = [], [], None
+    grid = np.mgrid[0:cols, 0:rows].T.reshape(-1, 2).astype(np.float32)
+    homography, _ = cv2.findHomography(grid, corners.reshape(-1, 2))
+    ii, jj = np.meshgrid(np.arange(-1, cols), np.arange(-1, rows))
+    centers = np.stack([ii.ravel() + 0.5, jj.ravel() + 0.5], axis=1).astype(np.float32)
+    px = np.round(cv2.perspectiveTransform(centers.reshape(-1, 1, 2), homography).reshape(-1, 2)).astype(int)
+    h, w = img.shape
+    inside = (px[:, 0] >= 0) & (px[:, 0] < w) & (px[:, 1] >= 0) & (px[:, 1] < h)
+    luma = img[px[inside, 1], px[inside, 0]].astype(float)
+    even = ((ii + jj) % 2 == 0).ravel()[inside]
+    if luma[even].mean() < luma[~even].mean():
+        return corners
+    return corners[::-1].copy()
+
+
+def find_corners(img: np.ndarray, cols: int, rows: int, sector: bool) -> Optional[np.ndarray]:
+    """Углы доски (N×1×2, float32) или None.
+
+    ``sector`` — секторный детектор OpenCV: точнее обычного и находит доску с дефектами
+    печати, на которых обычный промахивается (съёмка 11.12.2026: 39 кадров против 35 из 40).
+    """
+    import cv2
+
+    if sector:
+        ok, corners = cv2.findChessboardCornersSB(img, (cols, rows), flags=cv2.CALIB_CB_ACCURACY)
+        return canonical_order(img, corners.astype(np.float32), cols, rows) if ok else None
+    ok, corners = cv2.findChessboardCorners(img, (cols, rows))
+    if not ok:
+        return None
     crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 1e-3)
+    return cv2.cornerSubPix(img, corners, (5, 5), (-1, -1), crit)
+
+
+def load_corners(images: Sequence[Path], cols: int, rows: int, sector: bool):
+    """→ (имена кадров с доской, их углы, размер кадра)."""
+    import cv2
+
+    names, img_pts, size = [], [], None
     for path in images:
         img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
         if img is None:
@@ -130,17 +190,62 @@ def calibrate(images: Sequence[Path], cols: int, rows: int, square: float):
             size = img.shape[::-1]
         elif img.shape[::-1] != size:
             raise SystemExit(f"{path.name}: размер {img.shape[::-1]} ≠ {size} — смешаны режимы камеры")
-        ok, corners = cv2.findChessboardCorners(img, (cols, rows))
-        print(f"  {'доска' if ok else 'нет  '}: {path.name}")
-        if not ok:
-            continue
-        corners = cv2.cornerSubPix(img, corners, (5, 5), (-1, -1), crit)
-        obj_pts.append(obj)
-        img_pts.append(corners)
-    if len(obj_pts) < MIN_VIEWS:
-        raise SystemExit(f"доска найдена на {len(obj_pts)} кадрах, нужно ≥ {MIN_VIEWS}")
-    rms, k, d, _, _ = cv2.calibrateCamera(obj_pts, img_pts, size, None, None)
-    return size[0], size[1], k, d.ravel(), float(rms), len(obj_pts)
+        corners = find_corners(img, cols, rows, sector)
+        print(f"  {'доска' if corners is not None else 'нет  '}: {path.name}")
+        if corners is not None:
+            names.append(path.name)
+            img_pts.append(corners)
+    return names, img_pts, size
+
+
+def solve(obj: np.ndarray, img_pts: Sequence[np.ndarray], size, cols: int, release_object: bool, distortion: str):
+    """→ (rms, K, D, ошибка по кадрам).
+
+    ``release_object`` — метод «освобождённого объекта» (Strobl, Hirzinger, 2011;
+    ``cv2.calibrateCameraRO``): координаты углов на доске уточняются вместе с камерой,
+    закреплены угол 0, правый верхний и высота последнего. Доска должна быть жёсткой.
+    """
+    import cv2
+
+    flags = 0
+    for name in DISTORTION_MODELS[distortion]:
+        flags |= getattr(cv2, name)
+    objs = [obj] * len(img_pts)
+    if release_object:
+        res = cv2.calibrateCameraROExtended(objs, img_pts, size, cols - 1, None, None, flags=flags)
+    else:
+        res = cv2.calibrateCameraExtended(objs, img_pts, size, None, None, flags=flags)
+    return float(res[0]), res[1], res[2].ravel(), res[-1].ravel()
+
+
+def calibrate(
+    images: Sequence[Path],
+    cols: int,
+    rows: int,
+    square: float,
+    release_object: bool = False,
+    distortion: str = "full",
+):
+    """→ (width, height, K, D, rms, число кадров в расчёте). Нужен OpenCV."""
+    if release_object and (cols + rows) % 2 == 0:
+        raise SystemExit(
+            f"--release-object: доска {cols}×{rows} совпадает с собой при повороте на 180°, углы на кадрах "
+            "не сопоставить. Нужна доска с числом внутренних углов разной чётности, например 9×6"
+        )
+    obj = board_points(cols, rows, square)
+    names, img_pts, size = load_corners(images, cols, rows, sector=release_object)
+    if len(img_pts) < MIN_VIEWS:
+        raise SystemExit(f"доска найдена на {len(img_pts)} кадрах, нужно ≥ {MIN_VIEWS}")
+    rms, k, d, per_view = solve(obj, img_pts, size, cols, release_object, distortion)
+    median = float(np.median(per_view))
+    limit = max(OUTLIER_VIEW_FACTOR * median, OUTLIER_VIEW_FLOOR)
+    keep = [i for i, err in enumerate(per_view) if err <= limit]
+    if MIN_VIEWS <= len(keep) < len(img_pts):
+        for i in sorted(set(range(len(img_pts))) - set(keep)):
+            print(f"  выброшен: {names[i]} — ошибка {per_view[i]:.2f} px при медиане по кадрам {median:.2f} px")
+        img_pts = [img_pts[i] for i in keep]
+        rms, k, d, per_view = solve(obj, img_pts, size, cols, release_object, distortion)
+    return size[0], size[1], k, d, rms, len(img_pts)
 
 
 # ----------------------------------------------------------------- capture
@@ -198,17 +303,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     k.add_argument("--rows", type=int, required=True, help="внутренних углов по вертикали")
     k.add_argument("--square", type=float, required=True, help="сторона клетки, м")
     k.add_argument("--out", type=Path, default=Path("ceiling_camera.yaml"))
+    k.add_argument(
+        "--release-object",
+        action="store_true",
+        help="уточнять форму доски (лист на плите не идеально плоский); углы ищет секторный детектор",
+    )
+    k.add_argument(
+        "--distortion",
+        choices=sorted(DISTORTION_MODELS),
+        default="full",
+        help="свободные коэффициенты: full — k1 k2 p1 p2 k3, k1k2, k1 (для узкого угла обзора)",
+    )
     a = ap.parse_args(argv)
     if a.cmd == "capture":
         return capture(a.out, a.count, a.every, a.topic)
     files = sorted(p for p in a.images.iterdir() if p.suffix.lower() in (".pgm", ".png", ".jpg", ".jpeg"))
-    w, h, kmat, d, rms, views = calibrate(files, a.cols, a.rows, a.square)
-    a.out.write_text(camera_info_yaml(w, h, kmat, d, rms, views), encoding="utf-8")
+    w, h, kmat, d, rms, views = calibrate(files, a.cols, a.rows, a.square, a.release_object, a.distortion)
+    note = (
+        f"Форма доски: {'уточнена (calibrateCameraRO)' if a.release_object else 'плоскость'}; дисторсия: {a.distortion}"
+    )
+    a.out.write_text(camera_info_yaml(w, h, kmat, d, rms, views, note=note), encoding="utf-8")
     print(f"\n{w}×{h}: fx={kmat[0][0]:.1f} fy={kmat[1][1]:.1f} cx={kmat[0][2]:.1f} cy={kmat[1][2]:.1f}")
-    print(f"D={np.round(d, 4).tolist()}  RMS={rms:.3f} px  кадров с доской: {views}")
+    print(f"D={np.round(d, 4).tolist()}  RMS={rms:.3f} px  кадров в расчёте: {views}")
     print(f"Записано: {a.out}")
     if rms > 1.0:
         print("ВНИМАНИЕ: RMS > 1 px — переснимите (смаз, доска не плоская, мало наклонов)")
+        if not a.release_object:
+            print("          Если лист закреплён на плите — пересчитайте те же кадры с --release-object")
     return 0
 
 
