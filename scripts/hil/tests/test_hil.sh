@@ -35,7 +35,10 @@
 #   6b. образы возврата (#5325): pin пишет ссылку, с которой контейнер создан (тег или digest), и пометку
 #      замка; off берёт закрепление своего on и не закрепляет заново по HIL-контейнерам; чужая пометка —
 #      закрепление по тому, что стоит;
-#   6. off: сим гаснет ДО возврата ros2-control; замок снимается последним;
+#   6. off: сим гаснет ДО возврата ros2-control; замок снимается последним из шагов возврата;
+#   6c. роутеры zenoh после off (#5242): скрипт перезапуска доставлен на плату и зовётся на трёх платах ПОСЛЕ
+#      снятия замка; роутер выше порога перезапускается, ниже — нет; порог из HIL_ROUTER_RESTART_MIB,
+#      0 — не трогать; роутер не найден — строка ⚠️, а выход off и «робот в боевом режиме» те же;
 #   7. scripts/deploy/check_hil_lock.sh: свободно / замок / нет ответа;
 #   8. реестр карт и точек (#4392): on снимает снапшот боевого maps и пересоздаёт
 #      voice-assistant на Sound Pi с WAYPOINT_DB_PATH=/data/hil/…; off возвращает боевой
@@ -153,6 +156,9 @@ case "$1" in
             *".Image"*) [ -f "$S/$name.image" ] && cat "$S/$name.image" || echo sha256:fake ;;
         esac ;;
     image) exit 0 ;;
+    # Память роутера, как её печатает docker stats (#5242). FAKE_ROUTER_USAGE перебивает.
+    stats) echo "${FAKE_ROUTER_USAGE:-30MiB / 128MiB}" ;;
+    restart) : ;;
     logs) printf '%s\n' "${FAKE_GZ_LOGS:-fake gazebo log line}" ;;
     exec)
         case "$*" in
@@ -210,6 +216,9 @@ case "$1" in
         esac ;;
     ps)
         case "$*" in
+            # Имена работающих контейнеров платы: по ним restart_bloated_router.sh находит роутер (#5242).
+            # FAKE_NO_ROUTER — роутера на плате нет.
+            "ps --format {{.Names}}") [ -n "${FAKE_NO_ROUTER:-}" ] || echo zenoh-router ;;
             # «сервис идентификатор»: образ pin берёт отдельно, из Config.Image (#5325).
             *working_dir=*) for s in ros2-control lslidar robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera vision-hailo vision-face voice-assistant; do
                                 echo "$s $s"; done ;;
@@ -609,7 +618,54 @@ check "off: сим гаснет до возврата ros2-control" '[ -n "$L_DO
 check "off: возврат без compose.hil.yaml, sim time снят" \
     '! grep -E "main.hil.yaml up" "$WORK/docker.log" && [ ! -f "$WORK/state/nav2.simt" ] && [ "$(cat "$WORK/state/ros2-control")" = running ]'
 check "off: oak-d и ceiling-camera подняты" '[ "$(cat "$WORK/state/oak-d")" = running ] && [ "$(cat "$WORK/state/ceiling-camera")" = running ]'
-check "off: замок снят последним" '[ ! -e "$WORK/tmp/hil.lock" ] && [ "$(tail -n 1 "$WORK/ssh.log" | grep -c lock-release)" -eq 1 ]'
+check "off: замок снят последним из шагов возврата" \
+    '[ ! -e "$WORK/tmp/hil.lock" ] && [ "$(grep -v restart_bloated_router "$WORK/ssh.log" | tail -n 1 | grep -c lock-release)" -eq 1 ]'
+
+# ── 6c. роутеры zenoh после off (#5242) ───────────────────────────────────
+L_UNLOCK=$(line_of "lock-release" "$WORK/ssh.log")
+L_ROUTER=$(line_of "restart_bloated_router.sh' --threshold-mib '80'" "$WORK/ssh.log")
+check "off: скрипт перезапуска роутера доставлен на плату без правок" \
+    'cmp -s "$REPO_ROOT/scripts/maintenance/restart_bloated_router.sh" "$WORK/remote/restart_bloated_router.sh"'
+check "off: роутеры спрошены на трёх платах, после снятия замка, порог 80" \
+    '[ -n "$L_UNLOCK" ] && [ -n "$L_ROUTER" ] && [ "$L_UNLOCK" -lt "$L_ROUTER" ] && [ "$(grep -c "restart_bloated_router.sh. --threshold-mib .80." "$WORK/ssh.log")" -eq 3 ] && grep -q "^main|.*restart_bloated_router" "$WORK/ssh.log" && grep -q "^vision|.*restart_bloated_router" "$WORK/ssh.log" && grep -q "^sound|.*restart_bloated_router" "$WORK/ssh.log"'
+check "off: роутер ниже порога не перезапущен" \
+    '! grep -q "^docker restart" "$WORK/docker.log" && [ "$(grep -c "занято 30 МиБ, порог 80 МиБ; перезапуск не нужен" "$WORK/out.log")" -eq 3 ]'
+
+reset_state
+run_hil on >/dev/null
+: > "$WORK/docker.log"; : > "$WORK/ssh.log"
+run_hil off FAKE_ROUTER_USAGE="96MiB / 128MiB"; rc=$?
+check "off: роутер выше порога перезапущен на каждой плате, off — выход 0 (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && [ "$(grep -c "^docker restart -t 10 zenoh-router$" "$WORK/docker.log")" -eq 3 ] && [ "$(grep -c "роутер zenoh-router: running через" "$WORK/out.log")" -eq 3 ] && grep -q "HIL выключен, робот в боевом режиме" "$WORK/out.log"' || cat "$WORK/out.log"
+
+reset_state
+run_hil on >/dev/null
+: > "$WORK/docker.log"; : > "$WORK/ssh.log"
+run_hil off FAKE_ROUTER_USAGE="96MiB / 128MiB" HIL_ROUTER_RESTART_MIB=0; rc=$?
+check "off: HIL_ROUTER_RESTART_MIB=0 — роутеры не трогаются и не спрашиваются (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && ! grep -q "restart_bloated_router.sh. --threshold" "$WORK/ssh.log" && ! grep -q "^docker restart" "$WORK/docker.log" && grep -q "роутеры zenoh не трогаю (HIL_ROUTER_RESTART_MIB=0)" "$WORK/out.log"'
+
+reset_state
+run_hil on >/dev/null
+: > "$WORK/docker.log"; : > "$WORK/ssh.log"
+run_hil off FAKE_ROUTER_USAGE="60MiB / 128MiB" HIL_ROUTER_RESTART_MIB=50; rc=$?
+check "off: порог берётся из HIL_ROUTER_RESTART_MIB (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && [ "$(grep -c "restart_bloated_router.sh. --threshold-mib .50." "$WORK/ssh.log")" -eq 3 ] && [ "$(grep -c "^docker restart -t 10 zenoh-router$" "$WORK/docker.log")" -eq 3 ]'
+
+reset_state
+run_hil on >/dev/null
+: > "$WORK/docker.log"; : > "$WORK/ssh.log"
+run_hil off HIL_ROUTER_RESTART_MIB=много; rc=$?
+check "off: порог не число — ⚠️, роутеры не трогаются, возврат робота тот же (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "⚠️  HIL_ROUTER_RESTART_MIB=.много. — не целое число МиБ" "$WORK/out.log" && ! grep -q "restart_bloated_router.sh. --threshold" "$WORK/ssh.log" && grep -q "HIL выключен, робот в боевом режиме" "$WORK/out.log"'
+
+# Роутера на плате нет (или он не поднялся): это не отказ возврата робота.
+reset_state
+run_hil on >/dev/null
+: > "$WORK/docker.log"; : > "$WORK/ssh.log"
+run_hil off FAKE_NO_ROUTER=1; rc=$?
+check "off: роутер не найден — три строки ⚠️, выход off 0 и «робот в боевом режиме» (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && [ "$(grep -c "⚠️  .*: роутер zenoh не перезапущен или не поднялся — проверь руками" "$WORK/out.log")" -eq 3 ] && grep -q "работающего контейнера zenoh-router\* нет" "$WORK/out.log" && grep -q "✅ HIL выключен, робот в боевом режиме" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ]' || cat "$WORK/out.log"
 
 # ── 6b. status: лог zenoh в stdout перед числом; docker inspect без контейнера ──
 reset_state
@@ -689,7 +745,7 @@ check "off: voice-assistant без sound.hil.yaml, WAYPOINT_DB_PATH снят" \
 check "off: в логе сверка «реестр не изменился» и строки до/после" \
     'grep -q "боевой реестр карт (SELECT \* FROM maps) за HIL не изменился" "$WORK/out.log" && grep -q "до    1|aaaa-1111|мастерская" "$WORK/out.log" && grep -q "после 2|bbbb-2222|хил-офис" "$WORK/out.log"'
 check "off: снапшот после успешной сверки убран, замок снят последним" \
-    '[ ! -e "$WORK/sndstate/prod_maps.before.txt" ] && [ ! -e "$WORK/tmp/hil.lock" ] && [ "$(tail -n 1 "$WORK/ssh.log" | grep -c lock-release)" -eq 1 ]'
+    '[ ! -e "$WORK/sndstate/prod_maps.before.txt" ] && [ ! -e "$WORK/tmp/hil.lock" ] && [ "$(grep -v restart_bloated_router "$WORK/ssh.log" | tail -n 1 | grep -c lock-release)" -eq 1 ]'
 
 # Боевой maps изменился за HIL (кто-то переключил is_active) — off возвращает робота, но выход 3 и diff.
 reset_state
