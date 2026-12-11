@@ -266,6 +266,10 @@ ssh ros2@<плата> 'bash ~/rob_box_project/scripts/maintenance/restart_bloate
    docker build -t rob_box_zenoh_router:1.10.2-pr2835 docker/common/zenoh-router
    ```
 
+   Сборка идёт около 25 минут (песочница, 11.12.2026: 24 мин 16 с). Сеть нужна: сборка скачивает инструменты Rust
+   и исходный код zenoh. На шаге `build 9/9` журнал около 7 минут стоит на строке `downloading 3 components` — это
+   загрузка, не зависание.
+
 3. Проверьте версию. Слово `modified` обязательно:
 
    ```bash
