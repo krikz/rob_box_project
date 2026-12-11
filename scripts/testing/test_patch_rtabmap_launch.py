@@ -215,6 +215,31 @@ _PINNED_TO_UPSTREAM_DEFAULT = {
 }
 
 
+def test_dropped_frames_are_not_written_to_the_database(tmp_path):
+    """#5462: кадр, который узел отбросил, в базу карты не пишется.
+
+    В съёмке кадр до порога сдвига в граф не идёт, но с умолчанием rtabmap (Mem/NotLinkedNodesKept=true)
+    ложился в базу строкой Node с весом -9, со сканом и сеткой: живой робот 11.12.2026, 380 с стоянки -
+    347 таких строк при 2 узлах графа, 0.93 МБ в минуту. Параметр стоит явным параметром узла rtabmap,
+    значит от базы не зависит (узел берёт из базы только то, чего нет в запуске).
+    """
+    module = load_module()
+    assert module.RTABMAP_PARAMS["Mem/NotLinkedNodesKept"] == "false"
+    assert "Mem/NotLinkedNodesKept" not in module.ICP_ODOMETRY_PARAMS
+
+    launch_file = tmp_path / "rtabmap.launch.py"
+    launch_file.write_text(_ICP_AND_RTABMAP_NODES, encoding="utf-8")
+    module.LAUNCH_FILE = str(launch_file)
+    assert module.patch() is True
+
+    patched = launch_file.read_text(encoding="utf-8")
+    rtabmap_node = patched[patched.index("executable='rtabmap'") :]
+    assert rtabmap_node.count('"Mem/NotLinkedNodesKept": "false",') == 1
+    assert '"Mem/NotLinkedNodesKept"' not in _icp_block(patched)
+    # Launch сам ставит Mem/IncrementalMemory после наших параметров: порядок прежний.
+    assert rtabmap_node.index('"Mem/NotLinkedNodesKept"') < rtabmap_node.index('"Mem/IncrementalMemory"')
+
+
 def test_measured_optimizer_params_are_locked_and_not_duplicated():
     """#5161: Strategy=1, GravitySigma=0, Force3DoF=true - ровно один раз, в узле rtabmap.
 
