@@ -16,7 +16,9 @@
 #   2b. проба линка (#5270): роутер песочницы поднят, сим-образ видит /robot_state_publisher робота.
 #      Не видит — пробный роутер гасится, замок снимается, робот не тронут (моторы и контур работают);
 #   3. Main: docker stop ros2-control lslidar — моторы (CAN → VESC) получают команды
-#      только от ros2-control; Vision: docker stop oak-d ceiling-camera;
+#      только от ros2-control; Vision: docker stop oak-d ceiling-camera vision-hailo vision-face —
+#      узлам зрения без камер делать нечего, а под sim time они пишут TF_OLD_DATA по 215
+#      предупреждений в секунду, 64 МБ журналов за 10 минут (#5412);
 #   3b. Sound: снапшот боевого `SELECT * FROM maps` (только чтение) в HIL_MAPS_SNAPSHOT;
 #      voice-assistant пересоздаётся с docker/sound/compose.hil.yaml — реестр карт и точек
 #      (maps/waypoints) в отдельном файле HIL_WAYPOINT_DB, остальная память боевая (#4392);
@@ -27,11 +29,14 @@
 #      робота Gazebo не стартует, второй контроллер позже — Gazebo гасится;
 #   6. ждём: в графе ровно один /controller_manager, контейнер ros2-control не работает —
 #      значит, единственный контроллер — Gazebo; у /diff_drive_controller/cmd_vel_unstamped
-#      ровно один подписчик (§5.1). Иначе сим гасится, робот остаётся без моторов.
+#      ровно один подписчик (§5.1). Иначе сим гасится, робот остаётся без моторов;
+#   7. контроллеры сима joint_state_broadcaster и diff_drive_controller — active (#5295): выключенные
+#      включаются; не включились за HIL_CONTROLLERS_TRIES проб — отказ, робот возвращается в бой.
 # off: сим гасится первым, затем на Main — Created-контейнеры MAIN_SIM_TIME (в т.ч. с
 #   hash-префиксом вроде abe6c83d1f0a_imu-filter) docker rm, иначе следующий recreate
 #   Conflict; дальше Vision и Sound `docker compose up -d --no-deps` тех же сервисов с
-#   теми же образами (закреплены по работающим контейнерам), замок снимается;
+#   теми же образами; образы Main и Sound закрепляет on, по боевым контейнерам, — off берёт
+#   этот файл, а не образы HIL-контейнеров (#5325); замок снимается;
 #   восстановление пересоздаёт voice-assistant — активный e2e_mode сбросится: громкое
 #   предупреждение в логе, сам off не блокируем (restore возвращает моторы, #4686);
 #   последним — сверка боевого `SELECT * FROM maps` со снапшотом on: изменился — выход 3.
@@ -87,7 +92,7 @@ hil_pick_python() {
 pypath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 
 MAIN_STOP=(ros2-control lslidar)
-VISION_STOP=(oak-d ceiling-camera)
+VISION_STOP=(oak-d ceiling-camera vision-hailo vision-face)
 MAIN_SIM_TIME=(robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2)
 SIM_SERVICES=(zenoh-router gazebo)
 # Сервис и контейнер Sound Pi с mcp_server — владельцем реестра карт и точек (WaypointStore).
@@ -473,6 +478,58 @@ sim_cmd_vel_subs() {
     fi
     printf '%s\n' "$out" | sed -n 's/^Subscription count: *//p' | tail -n 1 | grep -E '^[0-9]+$' || echo -
 }
+# Контроллеры сима (#5295). Гейт выше проходит и с выключенными контроллерами: /controller_manager в графе
+# один, а подписку на cmd_vel_unstamped diff_drive_controller создаёт ещё на configure. Без active у него нет
+# одометрии и TF odom, без joint_state_broadcaster — joint_states: «HIL включён», а робот в симе не едет
+# (Depot 09.12.2026, дважды за ночь: песочница занята, spawner не дождался). Строки «имя состояние»;
+# «timeout» — проба не ответила за срок.
+SIM_CONTROLLERS=(joint_state_broadcaster diff_drive_controller)
+: "${HIL_CONTROLLERS_TRIES:=4}"
+: "${HIL_CONTROLLERS_SETTLE_S:=5}"
+sim_controllers_state() {
+    local out rc=0
+    out=$(sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" \
+        "/entrypoint.sh ros2 control list_controllers 2>/dev/null") || rc=$?
+    if [ "$rc" -eq 124 ]; then
+        echo timeout
+        return 0
+    fi
+    # «имя[тип] состояние» (Humble) или «имя тип состояние»; цвет вывода снимается.
+    printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g' \
+        | awk 'NF >= 2 && $NF ~ /^(active|inactive|unconfigured|finalized)$/ { name = $1; sub(/\[.*/, "", name); print name, $NF }'
+}
+sim_controllers_activate() {  # sim_controllers_activate <контроллер>...
+    local list
+    list=$(printf '%s, ' "$@")
+    sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" \
+        "/entrypoint.sh ros2 service call /controller_manager/switch_controller controller_manager_msgs/srv/SwitchController $(q "{activate_controllers: [${list%, }], strictness: 1}")" \
+        >/dev/null 2>&1 || true
+}
+# Оба контроллера active — иначе включить и проверить снова; не вышло — сим не годен, робот возвращается в бой.
+sim_controllers_gate() {
+    local attempt state name missing=()
+    for attempt in $(seq 1 "$HIL_CONTROLLERS_TRIES"); do
+        state=$(sim_controllers_state)
+        if [ "$state" = timeout ]; then
+            sim_gate_evidence
+            die "контейнер gazebo жив, проба контроллеров не ответила за ${HIL_PROBE_TIMEOUT_S} с"
+        fi
+        missing=()
+        for name in "${SIM_CONTROLLERS[@]}"; do
+            has_line "$state" "$name active" || missing+=("$name")
+        done
+        if [ "${#missing[@]}" -eq 0 ]; then
+            log "✅ контроллеры сима active: ${SIM_CONTROLLERS[*]}"
+            return 0
+        fi
+        log "⚠️  контроллеры сима не active (проба $attempt из $HIL_CONTROLLERS_TRIES): ${missing[*]}; сейчас: $(printf '%s' "$state" | tr '\n' ';')"
+        [ "$attempt" -lt "$HIL_CONTROLLERS_TRIES" ] || break
+        sim_controllers_activate "${missing[@]}"
+        sleep "$HIL_CONTROLLERS_SETTLE_S"
+    done
+    sim_gate_evidence
+    die "контроллеры сима не включились за $HIL_CONTROLLERS_TRIES проб: ${missing[*]} — одометрии и TF odom в симе нет"
+}
 sim_down() {
     log "песочница: гашу zenoh-router и gazebo ($HIL_SIM_PROJECT)"
     sim_compose down --timeout 20 || log "⚠️  compose down на песочнице вернул ошибку"
@@ -735,7 +792,7 @@ cmd_on() {
     log "Sound: снапшот боевого реестра карт ($HIL_PROD_TOOLS_DB, только чтение) → $HIL_MAPS_SNAPSHOT"
     sound_snapshot_maps || die "Sound: снапшот боевого maps не снят — реестр не переключаю; hil.sh off"
     log "Sound: ${SOUND_SWITCH[*]} → реестр карт и точек $HIL_WAYPOINT_DB (остальная память боевая)"
-    rpi "$HIL_SOUND_HOST" pin "$HIL_SOUND_DIR" "$HIL_REMOTE_DIR/sound.images.yaml" \
+    rpi "$HIL_SOUND_HOST" pin "$HIL_SOUND_DIR" "$HIL_REMOTE_DIR/sound.images.yaml" "$who" \
         || die "Sound: образы не закреплены; hil.sh off"
     rsh "$HIL_SOUND_HOST" "cd $(q "$HIL_SOUND_DIR") && HIL_WAYPOINT_DB=$(q "$HIL_WAYPOINT_DB") docker compose -f docker-compose.yaml -f $(q "$HIL_REMOTE_DIR/sound.images.yaml") -f $(q "$HIL_REMOTE_DIR/sound.hil.yaml") up -d --no-deps --pull never ${SOUND_SWITCH[*]}" \
         || die "Sound: пересоздание ${SOUND_SWITCH[*]} с HIL-реестром не прошло; hil.sh off"
@@ -750,7 +807,7 @@ cmd_on() {
 
     log "Main: ${MAIN_SIM_TIME[*]} → USE_SIM_TIME=true, карта $HIL_MAPS_DIR ($HIL_RTABMAP_MODE)"
     rsh "$HIL_MAIN_HOST" "mkdir -p $(q "$HIL_MAPS_DIR")"
-    rpi "$HIL_MAIN_HOST" pin "$HIL_MAIN_DIR" "$HIL_REMOTE_DIR/main.images.yaml"
+    rpi "$HIL_MAIN_HOST" pin "$HIL_MAIN_DIR" "$HIL_REMOTE_DIR/main.images.yaml" "$who"
     main_sim_up "${MAIN_SIM_TIME[@]}" || die "Main: пересоздание с sim time не прошло; hil.sh off"
 
     # Перед стартом Gazebo: контроллер робота точно не работает.
@@ -846,6 +903,7 @@ cmd_on() {
         fi
         sleep 5
     done
+    sim_controllers_gate
     # Гейт до «HIL включён» / первой цели. Обязательность решает код, не case в shell:
     # HIL_EXPECT_WORLD=depot (штатный сценарий сам его выставляет) или точный
     # world:=/sim_video/world.sdf. Обычный polygon без переменной и world.sdf.old — молчит (#4694).
@@ -984,6 +1042,23 @@ off_ready_one() {  # off_ready_one <host> <контейнер> <returned-at> <no
         | awk 'NR==1 { w=$0; next } { printf "%s\t%s\n", w, $0; found=1 } END { if (!found) print w }'
 }
 
+# Образы для возврата из HIL (#5325). Их закрепляет on — по боевым контейнерам, до пересоздания под HIL, и
+# первой строкой файла пишет строку замка. Здесь файл берётся как есть, если пометка — нынешний замок.
+# Закреплять заново по тому, что стоит сейчас, нельзя: стоят HIL-контейнеры, и сеанс с подменой образа
+# (HIL_NAV2TUNE_COMPOSE с image:) «вернул» бы подменённый образ вместо боевого (HIL 09.12.2026: off упал на
+# «No such image», робот остался наполовину в HIL). Пометки нет или она от другого сеанса (off без on,
+# перезагрузка платы стёрла файл) — закрепление по тому, что стоит, как раньше.
+off_pin() {  # off_pin <host> <каталог compose> <файл>
+    local lock note
+    lock=$(rsh "$HIL_MAIN_HOST" "cat $(q "$HIL_LOCK") 2>/dev/null" || true)
+    note=$(rsh "$1" "sed -n '1s/^# hil-lock: //p' $(q "$3") 2>/dev/null" || true)
+    if [ -n "$lock" ] && [ "$note" = "$lock" ]; then
+        log "    образы — из закрепления on ($3)"
+        return 0
+    fi
+    rpi "$1" pin "$2" "$3"
+}
+
 cmd_off() {
     check_hil_off_owner
     check_net
@@ -1005,7 +1080,7 @@ cmd_off() {
     esac
 
     log "Main: возвращаю ${MAIN_SIM_TIME[*]} ${MAIN_STOP[*]} (боевое окружение, те же образы)"
-    rpi "$HIL_MAIN_HOST" pin "$HIL_MAIN_DIR" "$HIL_REMOTE_DIR/main.images.yaml"
+    off_pin "$HIL_MAIN_HOST" "$HIL_MAIN_DIR" "$HIL_REMOTE_DIR/main.images.yaml"
     main_rm_created_sim
     rpi "$HIL_MAIN_HOST" compose "$HIL_MAIN_DIR" -f docker-compose.yaml -f "$HIL_REMOTE_DIR/main.images.yaml" \
         up -d --no-deps --pull never "${MAIN_SIM_TIME[@]}" "${MAIN_STOP[@]}"
@@ -1014,7 +1089,7 @@ cmd_off() {
     rpi "$HIL_VISION_HOST" compose "$HIL_VISION_DIR" -f docker-compose.yaml -f "$HIL_REMOTE_DIR/vision.images.yaml" \
         up -d --no-deps --pull never "${VISION_STOP[@]}"
     log "Sound: возвращаю ${SOUND_SWITCH[*]} на боевой реестр карт и точек"
-    rpi "$HIL_SOUND_HOST" pin "$HIL_SOUND_DIR" "$HIL_REMOTE_DIR/sound.images.yaml"
+    off_pin "$HIL_SOUND_HOST" "$HIL_SOUND_DIR" "$HIL_REMOTE_DIR/sound.images.yaml"
     rpi "$HIL_SOUND_HOST" compose "$HIL_SOUND_DIR" -f docker-compose.yaml -f "$HIL_REMOTE_DIR/sound.images.yaml" \
         up -d --no-deps --pull never "${SOUND_SWITCH[@]}"
 
@@ -1124,7 +1199,7 @@ cmd_status() {
     echo "── Main Pi"
     status_pi "$HIL_MAIN_HOST" "${MAIN_STOP[@]}" "${MAIN_SIM_TIME[@]}"
     echo "── Vision Pi"
-    status_pi "$HIL_VISION_HOST" "${VISION_STOP[@]}" vision-face
+    status_pi "$HIL_VISION_HOST" "${VISION_STOP[@]}"
     echo "── Sound Pi (реестр карт и точек: WAYPOINT_DB_PATH, unset = боевой)"
     status_pi "$HIL_SOUND_HOST" "${SOUND_SWITCH[@]}"
     if rsh "$HIL_SOUND_HOST" "test -f $(q "$REMOTE_PI")" 2>/dev/null; then
