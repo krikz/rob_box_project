@@ -23,9 +23,11 @@
 # Ограничения. Команда, которая сама публикует в /parameter_events, через этот скрипт данные не отправит.
 # Роутер платы недоступен — команда завершается с кодом 1 за 3 с; как служба она показала бы пустой граф с кодом 0.
 #
-# -t <секунды>  остановить команду по времени: SIGINT, через 5 с — SIGKILL. Код возврата 124 — остановлена
-#               по времени, 137 — пришлось убить. Причина ключа: `timeout N ros2 topic hz` шлёт SIGTERM, узел CLI
-#               от него не завершается и остаётся в контейнере после выхода docker exec.
+# -t <секунды>  остановить команду по времени: SIGINT всей группе процессов команды, через 5 с — SIGKILL. Код
+#               возврата 124 — остановлена по времени, 137 — пришлось убить. Причина ключа: `timeout N ros2 topic hz`
+#               шлёт SIGTERM, узел CLI от него не завершается и остаётся в контейнере после выхода docker exec.
+#               Время считает сам скрипт (python3), а не `timeout`: `timeout -s INT -k 5` из uutils coreutils
+#               (Ubuntu 26.04) убивает команду сразу, без SIGINT.
 #
 # Конфиг сессии берётся готовый: ZENOH_SESSION_CONFIG_URI контейнера, его при старте службы создал
 # ros_with_namespace.sh. Если файла нет (новый контейнер `docker compose run`), скрипт создаёт его тем же
@@ -101,7 +103,70 @@ if [ ! -s "$SESSION_CONFIG" ]; then
 fi
 export ZENOH_SESSION_CONFIG_URI="$SESSION_CONFIG"
 
-if [ -n "$TOOL_TIMEOUT" ]; then
-    exec timeout -s INT -k 5 "$TOOL_TIMEOUT" "$@"
+if [ -z "$TOOL_TIMEOUT" ]; then
+    exec "$@"
 fi
-exec "$@"
+
+# Ограничение по времени. Команда получает свою группу процессов: SIGINT приходит и обёртке `ros2 run`, и узлу,
+# как по Ctrl-C в терминале. Зомби в счёт не идут: в контейнере без init их никто не убирает. Код таймера python3
+# читает с дескриптора 3: в `docker top` остаётся строка `python3 /dev/fd/3 <секунды> <команда>`.
+exec python3 /dev/fd/3 "$TOOL_TIMEOUT" "$@" 3<<'PY'
+import os
+import signal
+import subprocess
+import sys
+import time
+
+limit, command = float(sys.argv[1]), sys.argv[2:]
+# Обработчики ставятся до запуска команды. Скрипт, запущенный в фоне, наследует SIGINT в состоянии «игнорировать»;
+# команда унаследовала бы его и на SIGINT не ответила. Обработчик при exec сбрасывается в действие по умолчанию.
+asked = []
+for number in (signal.SIGINT, signal.SIGTERM):
+    signal.signal(number, lambda received, frame: asked.append(received))
+try:
+    child = subprocess.Popen(command, start_new_session=True)
+except OSError as error:
+    print(f"ros_tool.sh: {command[0]}: {error.strerror}", file=sys.stderr)
+    sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
+
+
+def running():
+    """Число живых процессов в группе команды."""
+    count = 0
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", "rb") as source:
+                state, _parent, group = source.read().rsplit(b")", 1)[1].split()[:3]
+        except (OSError, ValueError, IndexError):
+            continue
+        if int(group) == child.pid and state != b"Z":
+            count += 1
+    return count
+
+
+def send(number):
+    try:
+        os.killpg(child.pid, number)
+    except ProcessLookupError:
+        pass
+
+
+deadline = time.monotonic() + limit
+while child.poll() is None and time.monotonic() < deadline and not asked:
+    time.sleep(0.05)
+if child.poll() is not None and not asked:
+    sys.exit(child.returncode if child.returncode >= 0 else 128 - child.returncode)
+
+# Время вышло, или скрипт сам получил SIGINT или SIGTERM: команде — SIGINT, через 5 с — SIGKILL.
+send(signal.SIGINT)
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline and (child.poll() is None or running()):
+    time.sleep(0.05)
+if child.poll() is None or running():
+    send(signal.SIGKILL)
+    child.wait()
+    sys.exit(137)
+sys.exit(128 + asked[0] if asked else 124)
+PY

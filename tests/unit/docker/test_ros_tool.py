@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -233,12 +234,16 @@ time.sleep(60)
 """
 
 
+def _waiter(handler: str) -> tuple[str, ...]:
+    return (sys.executable, "-c", _WAITER.format(handler=handler))
+
+
 @needs_bash
 @linux_only
 def test_time_limit_stops_the_command_with_sigint(tmp_path: Path) -> None:
     """Узел CLI от SIGTERM не завершается (стенд ПК, 11.12.2026); от SIGINT выходит сам и закрывает сессию."""
     started = time.monotonic()
-    res = _run(tmp_path, "-t", "1", sys.executable, "-c", _WAITER.format(handler="on_int"))
+    res = _run(tmp_path, "-t", "1", *_waiter("on_int"))
     elapsed = time.monotonic() - started
     assert res.returncode == 124, res.stdout + res.stderr
     assert "ПОЛУЧЕН-SIGINT" in res.stdout
@@ -249,12 +254,100 @@ def test_time_limit_stops_the_command_with_sigint(tmp_path: Path) -> None:
 @linux_only
 def test_command_deaf_to_sigint_is_killed_five_seconds_later(tmp_path: Path) -> None:
     started = time.monotonic()
-    res = _run(tmp_path, "-t", "1", sys.executable, "-c", _WAITER.format(handler="signal.SIG_IGN"))
+    res = _run(tmp_path, "-t", "1", *_waiter("signal.SIG_IGN"))
     elapsed = time.monotonic() - started
-    # timeout шлёт SIGKILL всей своей группе и гибнет вместе с командой: оболочка и docker exec видят 137,
-    # subprocess — «убит сигналом 9».
-    assert res.returncode in (137, -9), res.stdout + res.stderr
+    assert res.returncode == 137, res.stdout + res.stderr
     assert 5.5 < elapsed < 9.0, f"SIGKILL ждали через 5 с после SIGINT: {elapsed:.1f} с"
+
+
+@needs_bash
+@linux_only
+def test_time_limit_reaches_the_node_behind_a_wrapper(tmp_path: Path) -> None:
+    """`ros2 run` — обёртка, узел — её потомок, и сигнал она не передаёт. SIGINT получает вся группа команды."""
+    wrapper = f"{sys.executable} -c '{_WAITER.format(handler='on_int')}' & wait"
+    started = time.monotonic()
+    res = _run(tmp_path, "-t", "1", "bash", "-c", wrapper)
+    elapsed = time.monotonic() - started
+    assert res.returncode == 124, res.stdout + res.stderr
+    assert "ПОЛУЧЕН-SIGINT" in res.stdout, "потомок обёртки сигнала не получил и остался бы жить"
+    assert elapsed < 4.0, f"{elapsed:.1f} с"
+
+
+@needs_bash
+@linux_only
+def test_command_that_ends_in_time_keeps_its_exit_code(tmp_path: Path) -> None:
+    assert _run(tmp_path, "-t", "5", "bash", "-c", "echo готово; exit 7").returncode == 7
+    res = _run(tmp_path, "-t", "5", "bash", "-c", "kill -TERM $$")
+    assert res.returncode == 143, "смерть команды от сигнала видна как 128 + номер сигнала"
+
+
+@needs_bash
+@linux_only
+def test_time_limit_reports_a_missing_command(tmp_path: Path) -> None:
+    res = _run(tmp_path, "-t", "5", "нет-такой-команды-ros")
+    assert res.returncode == 127
+    assert "нет-такой-команды-ros" in res.stderr
+
+
+@needs_bash
+@linux_only
+def test_sigterm_to_the_tool_stops_the_command_with_sigint(tmp_path: Path) -> None:
+    """`docker stop` или внешний `timeout` шлют SIGTERM скрипту. Команда получает SIGINT и выходит сама."""
+    config = tmp_path / "session.json5"
+    config.write_text("СЛУЖЕБНЫЙ КОНФИГ\n", encoding="utf-8")
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "ZENOH_SESSION_CONFIG_URI": config.as_posix(),
+        "ROS_TOOL_RMW_LIBRARY": (tmp_path / "нет.so").as_posix(),
+    }
+    process = subprocess.Popen(
+        [BASH, TOOL_SCRIPT.as_posix(), "-t", "30", *_waiter("on_int")],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        assert process.stdout.readline().strip() == "ГОТОВ"
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=10)
+    finally:
+        process.kill()
+    assert process.returncode == 143, stdout + stderr
+    assert "ПОЛУЧЕН-SIGINT" in stdout
+
+
+@needs_bash
+@linux_only
+def test_time_limit_works_when_the_tool_starts_with_sigint_ignored(tmp_path: Path) -> None:
+    """Скрипт в фоне (`ros_tool.sh -t 5 ... &`) наследует SIGINT как «игнорировать». Команде это не передаётся."""
+    config = tmp_path / "session.json5"
+    config.write_text("СЛУЖЕБНЫЙ КОНФИГ\n", encoding="utf-8")
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "ZENOH_SESSION_CONFIG_URI": config.as_posix(),
+        "ROS_TOOL_RMW_LIBRARY": (tmp_path / "нет.so").as_posix(),
+    }
+    started = time.monotonic()
+    res = subprocess.run(
+        [BASH, TOOL_SCRIPT.as_posix(), "-t", "1", "sleep", "30"],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN),
+    )
+    elapsed = time.monotonic() - started
+    assert res.returncode == 124, f"команда на SIGINT не ответила: код {res.returncode} за {elapsed:.1f} с"
+    assert elapsed < 4.0, f"{elapsed:.1f} с"
+
+
+def test_time_limit_does_not_depend_on_coreutils_timeout() -> None:
+    """`timeout -s INT -k 5` из uutils coreutils 0.10 (Ubuntu 26.04) убивает команду сразу, без SIGINT."""
+    code = [line for line in TOOL_SCRIPT.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
+    assert not any(re.search(r"\btimeout\b", line) for line in code), "время считает сам скрипт"
 
 
 def test_script_is_executable_in_git() -> None:
