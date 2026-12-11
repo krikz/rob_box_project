@@ -71,6 +71,10 @@ fi
 OUT="$HIL_CHECKS_OUT"
 GZ="$HIL_SIM_PREFIX-gazebo"
 REMOTE_PROBE=/tmp/hil_checks/hil_probe.py
+# Команда ROS в контейнере сима идёт через ros_tool.sh (#5242): узел пробы не публикует в /parameter_events, и
+# очередь у процессов робота со слушателем TF не растёт (64 КиБ на сообщение, ADR-0179 §4, опыт Э7). Ключ -m peer:
+# режим сессии прежний — проба получает /clock и правду Gazebo напрямую, а не через роутер песочницы.
+SIM_TOOL="/ros_scripts/ros_tool.sh -m peer /entrypoint.sh"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 ALL=(orphan zone guard_off corner doorway nav_aborted stop_idle stop_active orphan_natural controller_abort client_kill host_cancel move_ahead)
 NAV_TOOLS_RX='navigate_to_coordinates|navigate_to_waypoint|move_direction'
@@ -94,7 +98,7 @@ verdict() {  # verdict <сценарий> <каталог> [аргументы v
 }
 probe() {  # probe <файл> <аргументы probe.py>: проба в контейнере gazebo песочницы, шум zenoh отрезан
     local f="$1"; shift
-    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ /entrypoint.sh python3 -u /hil_probe.py $*" 2>&1 \
+    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ $SIM_TOOL python3 -u /hil_probe.py $*" 2>&1 \
         | grep --line-buffered -v -i -E 'zenoh|^\s*$' >"$f" || true
 }
 probe_stop() { rsh "$HIL_SANDBOX_HOST" "docker exec $GZ touch /tmp/hil_probe.stop" || true; }
@@ -178,7 +182,9 @@ guard_env() {
         | grep -E '^(HIL_GUARD_SOUND|USE_SIM_TIME)=' || true
 }
 expr_capture() {  # expr_capture <файл> <секунд>: запросы мигалки (ExpressionRequest) глазами Main Pi
-    rsh "$HIL_MAIN_HOST" "docker exec -e PYTHONUNBUFFERED=1 proximity-guard bash -c 'source /opt/ros/humble/setup.bash; source /workspace/install/setup.bash; timeout $2 ros2 topic echo /voice/expression/request' 2>&1" >"$1" || true
+    # Через ros_tool.sh (#5242): узел на плате робота — в режиме client и без своих /parameter_events. Время ограничивает
+    # ключ -t: он шлёт SIGINT, и узел выходит сам. `timeout N` шлёт SIGTERM, от него узел CLI остаётся в контейнере.
+    rsh "$HIL_MAIN_HOST" "docker exec -e PYTHONUNBUFFERED=1 proximity-guard /ros_scripts/ros_tool.sh -t $2 bash -c 'source /opt/ros/humble/setup.bash; source /workspace/install/setup.bash; exec ros2 topic echo /voice/expression/request' 2>&1" >"$1" || true
 }
 zone_run() {  # zone_run <каталог>: наезд + raw (общая часть zone и guard_off)
     local d="$1" t0 epid
@@ -270,7 +276,7 @@ sc_doorway() {
 }
 cm_count() {  # число /controller_manager глазами сторожа в gazebo; нет числа — «-», не ноль.
     local out rc=0
-    out=$(rsh "$HIL_SANDBOX_HOST" "timeout ${HIL_PROBE_TIMEOUT_S:-30} docker exec $GZ /entrypoint.sh python3 -m rob_box_sim.hil count --settle 3 2>/dev/null") || rc=$?
+    out=$(rsh "$HIL_SANDBOX_HOST" "timeout ${HIL_PROBE_TIMEOUT_S:-30} docker exec $GZ $SIM_TOOL python3 -m rob_box_sim.hil count --settle 3 2>/dev/null") || rc=$?
     if [ "$rc" -eq 124 ]; then echo timeout; return 0; fi
     printf '%s\n' "$out" | grep -E '^[0-9]+$' | tail -n 1 | grep . || echo -
 }
@@ -469,7 +475,7 @@ sc_host_cancel() {
     # В Humble у `ros2 action` команды cancel нет (info, list, send_goal). Отмена — сервисом действия: пустой запрос
     # (нулевой GoalInfo) отменяет все цели. Маркер кладётся ДО вызова: вердикт ищет конец родительской цели после
     # маркера, а сам вызов CLI идёт секунды. KILL по таймауту: узел CLI на SIGTERM висит на закрытии сессии zenoh.
-    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ /entrypoint.sh bash -lc \"source /opt/ros/humble/setup.bash; touch /tmp/hil_probe.host_cancel; timeout -s KILL 20 ros2 service call /navigate_to_pose/_action/cancel_goal action_msgs/srv/CancelGoal '{}'; echo cancel_rc=\\\$?\"" \
+    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ $SIM_TOOL bash -lc \"source /opt/ros/humble/setup.bash; touch /tmp/hil_probe.host_cancel; timeout -s KILL 20 ros2 service call /navigate_to_pose/_action/cancel_goal action_msgs/srv/CancelGoal '{}'; echo cancel_rc=\\\$?\"" \
         >"$d/cancel.txt" 2>&1 || true
     grace_sleep 8
     probe_stop

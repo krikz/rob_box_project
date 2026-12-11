@@ -112,6 +112,25 @@ def test_override_is_client_mode_with_one_deny_rule_for_own_parameter_events() -
 
 
 @needs_bash
+def test_peer_mode_only_stops_own_parameter_events(tmp_path: Path) -> None:
+    """Команда на песочнице стенда: режим сессии прежний, путь данных от сима прямой; в /parameter_events она молчит."""
+    res = _run(tmp_path, "-m", "peer", *_print_variable("ZENOH_CONFIG_OVERRIDE"))
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == MEASURED_OVERRIDE.removeprefix('mode="client";')
+    assert sorted(_pairs(res.stdout)) == ["access_control"]
+
+
+@needs_bash
+def test_mode_and_time_limit_keys_combine_in_any_order(tmp_path: Path) -> None:
+    for keys in (("-m", "peer", "-t", "5"), ("-t", "5", "-m", "peer")):
+        res = _run(tmp_path, *keys, *_print_variable("ZENOH_CONFIG_OVERRIDE"))
+        assert res.returncode == 0, res.stderr
+        assert "mode=" not in res.stdout
+    res = _run(tmp_path, "-m", "client", *_print_variable("ZENOH_CONFIG_OVERRIDE"))
+    assert res.stdout == MEASURED_OVERRIDE
+
+
+@needs_bash
 def test_callers_override_is_kept_and_the_tool_pairs_come_last(tmp_path: Path) -> None:
     res = _run(
         tmp_path,
@@ -206,6 +225,9 @@ def test_command_exit_code_and_arguments_pass_through(tmp_path: Path) -> None:
         (("-t", "9s", "echo"), "нужно целое число секунд"),
         (("-t", "", "echo"), "нужно целое число секунд"),
         (("--timeout", "9", "echo"), "неизвестный ключ"),
+        (("-m",), "нужен режим"),
+        (("-m", "router", "echo"), "нужен режим peer или client"),
+        (("-m", "peer"), "нужна команда"),
     ],
 )
 def test_bad_usage_is_refused_before_the_command_runs(arguments: tuple[str, ...], reason: str, tmp_path: Path) -> None:

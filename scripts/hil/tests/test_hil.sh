@@ -299,6 +299,17 @@ chmod +x "$WORK/bin/ssh" "$WORK/bin/docker" "$WORK/bin/ip"
 mkdir -p "$WORK/main" "$WORK/vision" "$WORK/sound" "$WORK/sbx/docker/sim"
 echo "ROBOT_ID=RBXTEST01" > "$WORK/main/.env"
 touch "$WORK/sbx/docker/sim/compose.hil.yaml"
+# ros_tool.sh (#5242): предпроверка `hil.sh on` ищет его в чекауте песочницы и рядом с каталогами compose плат
+# ($WORK/main/.. и $WORK/sound/.. — один каталог $WORK).
+TOOL_SBX="$WORK/sbx/docker/common/scripts/ros_tool.sh"
+TOOL_PI="$WORK/common/scripts/ros_tool.sh"
+put_tools() {
+    mkdir -p "$(dirname "$TOOL_SBX")" "$(dirname "$TOOL_PI")"
+    printf '#!/bin/sh\n' > "$TOOL_SBX"
+    printf '#!/bin/sh\n' > "$TOOL_PI"
+    chmod +x "$TOOL_SBX" "$TOOL_PI"
+}
+put_tools
 
 PROD_MAPS='1|aaaa-1111|мастерская|1793000000.0|1
 2|bbbb-2222|хил-офис|1793100000.0|0'
@@ -349,6 +360,20 @@ check "on: compose песочницы получает HIL_ROUTER_IMAGE при �
     '[ "$N_SIM_COMPOSE" -gt 0 ] && [ "$N_SIM_COMPOSE" -eq "$N_SIM_COMPOSE_IMG" ]'
 check "on: в журнале назван образ, из которого поднят роутер песочницы (#5242)" \
     'grep -q "роутер песочницы: образ $ROUTER_IMAGE" "$WORK/out.log"'
+# Команды ROS стенда идут через ros_tool.sh (#5242): узел пробы не публикует в /parameter_events робота.
+L_TOOL_SBX=$(line_of "sbx|test -x '$TOOL_SBX'" "$WORK/ssh.log")
+L_TOOL_MAIN=$(line_of "main|test -x '$WORK/main/../common/scripts/ros_tool.sh'" "$WORK/ssh.log")
+L_TOOL_SOUND=$(line_of "sound|test -x '$WORK/sound/../common/scripts/ros_tool.sh'" "$WORK/ssh.log")
+check "on: ros_tool.sh проверен в чекауте песочницы и на Main и Sound до замка (#5242)" \
+    '[ -n "$L_TOOL_SBX" ] && [ -n "$L_TOOL_MAIN" ] && [ -n "$L_TOOL_SOUND" ] && [ "$L_TOOL_SBX" -lt "$L_LOCK_TAKE" ] && [ "$L_TOOL_MAIN" -lt "$L_LOCK_TAKE" ] && [ "$L_TOOL_SOUND" -lt "$L_LOCK_TAKE" ]'
+N_SIM_ROS=$(grep -c -E "docker exec .?t-hil-gazebo.? .*(ros2 |rob_box_sim\.hil )" "$WORK/ssh.log")
+N_SIM_ROS_TOOL=$(grep -E "docker exec .?t-hil-gazebo.? .*(ros2 |rob_box_sim\.hil )" "$WORK/ssh.log" | grep -c -F "/ros_scripts/ros_tool.sh -m peer /entrypoint.sh ")
+check "on: каждая команда ROS в контейнере сима идёт через ros_tool.sh -m peer ($N_SIM_ROS_TOOL из $N_SIM_ROS, #5242)" \
+    '[ "$N_SIM_ROS" -gt 0 ] && [ "$N_SIM_ROS" -eq "$N_SIM_ROS_TOOL" ]'
+check "on: проба линка в новом контейнере идёт через ros_tool.sh -m peer, обёртка службы в ней не зовётся (#5242)" \
+    'grep -q "run --rm --no-deps -T gazebo /ros_scripts/ros_tool.sh -m peer python3 -m rob_box_sim.hil count --settle" "$WORK/ssh.log" && ! grep -q "gazebo /ros_scripts/ros_with_namespace.sh python3" "$WORK/ssh.log"'
+check "on: проба e2e_mode на Sound Pi идёт через ros_tool.sh (#5242)" \
+    'grep -q "^sound|docker exec .* /ros_scripts/ros_tool.sh bash -c .*ros2 param get /speaker_id_node e2e_mode" "$WORK/ssh.log"'
 L_LOCK=$(line_of "lock-take" "$WORK/ssh.log")
 L_STOPSSH=$(line_of "remote_pi.sh 'stop'" "$WORK/ssh.log")
 L_STOPM=$(line_of "docker stop --time 20 ros2-control" "$WORK/docker.log")
@@ -425,6 +450,19 @@ check "on: роутер песочницы поднят не из HIL_ROUTER_IMA
     '[ "$rc" -ne 0 ] && grep -q "роутер песочницы запущен из образа .eclipse/zenoh:1.10.2., а настроен $ROUTER_IMAGE" "$WORK/out.log" && grep -q "роутер песочницы не из образа $ROUTER_IMAGE" "$WORK/out.log" && grep -q "Робот не тронут, замок снят" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "docker stop" "$WORK/docker.log"'
 check "on: чужой образ роутера песочницы — пробный роутер погашен, граф не снимался, причина названа верно" \
     'grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-zenoh-router" ] && ! grep -q "rob_box_sim.hil count --settle" "$WORK/ssh.log" && ! grep -q "песочница не видит" "$WORK/out.log"'
+# Чекаут песочницы или плата без ros_tool.sh (#5242): отказ до замка, робот не тронут.
+reset_state
+rm -f "$TOOL_SBX"
+run_hil on; rc=$?
+put_tools
+check "on: в чекауте песочницы нет ros_tool.sh — отказ до замка, ни одна служба робота не остановлена (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "в чекауте песочницы .* нет docker/common/scripts/ros_tool.sh — обнови его до develop" "$WORK/out.log" && ! grep -q "lock-take" "$WORK/ssh.log" && [ ! -f "$WORK/tmp/hil.lock" ] && ! grep -q "stop" "$WORK/docker.log"'
+reset_state
+rm -f "$TOOL_PI"
+run_hil on; rc=$?
+put_tools
+check "on: на плате нет ros_tool.sh — отказ до замка с подсказкой про деплой (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "на main нет .*common/scripts/ros_tool.sh — на плате нужен деплой develop" "$WORK/out.log" && ! grep -q "lock-take" "$WORK/ssh.log" && [ ! -f "$WORK/tmp/hil.lock" ]'
 # Образ роутера задаётся настройкой: штатный — для сравнения.
 reset_state
 run_hil on HIL_ROUTER_IMAGE=eclipse/zenoh:1.10.2; rc=$?
