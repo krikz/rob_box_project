@@ -11,8 +11,8 @@ DWB ``RotateToGoal`` обязан крутить на месте внутри ``
 Поэтому нода — не «только разворот», а детерминированный финальный подъезд: держит цель,
 пока сама не доедет, даже если план замер; сначала доворачивает нос на точку и едет к ней;
 у точки доворачивает на курс цели; если доворот вынес позу из окна — возвращает её прямым
-ходом; отдаёт пол mux одним нулём и молчит. Допуск goal checker'а (0.25 м / 0.22 рад) и допуск
-приёмки (0.32 м / 0.35 рад) не ослабляем.
+ходом; отдаёт пол mux спуском команды до нуля и молчит (#5482). Допуск goal checker'а
+(0.25 м / 0.22 рад) и допуск приёмки (0.32 м / 0.35 рад) не ослабляем.
 
 Снос на довороте — не константа (#5297). Шасси вращается вокруг своего центра, а не вокруг
 ``base_footprint``: в HIL это задняя ось, 0.144 м позади (docs/research/2026-11-05-nav2-hil-tuning.md
@@ -42,6 +42,21 @@ Nav2) только пока подъезд идёт. ``None`` и ``done`` нод
 разворота она уже сообщает +0.6 рад/с, а корпус ещё 0.4 с идёт от −0.6 — за разворот уходит от
 корпуса на 8–12°, и ``icp_odometry`` берёт её начальным приближением. Поэтому предел подъезда
 обязан быть не выше ограничителя шасси (тест ``test_turn_accel_stays_within_chassis_limiter``).
+
+Команда хода — тоже через ограничитель, и пол отдаётся спуском (#5482). Со сглаживателем Nav2 в
+цепочке (#5455) ступеньки подъезда остались единственными скачками команды на колёсах: стенд HIL
+11.12.2026 — 32 и 37 скачков хода ≥ 0.05 м/с за проход Depot, все от подъезда (взял пол — сразу
+0.10 м/с, отдал — один ноль). ``DriveRamp`` ведёт ход пределами сглаживателя: разгон
+``velocity_smoother.max_accel``, торможение ``max_decel`` — те же, с которыми идёт Nav2, и не выше
+ограничителя шасси. На такте захвата и ход, и курс стартуют с того, чем шасси едет сейчас.
+
+Второй остаток — торможение сглаживателя. Пока пол у подъезда, DWB продолжает считать команды,
+и сглаживатель ведёт их у себя. Подъезд закончен, контроллер шлёт ноль, сглаживатель гасит своё
+состояние до 0.6 с — а mux уже через 0.2 с отдаёт ему пол: на колёса проходил хвост до 0.24 рад/с,
+около 2° в сторону курса цели. Поэтому после спуска нода держит ноль, пока поток Nav2 в ``/cmd_vel``
+затухает (``stream_decaying``), не дольше ``SETTLE_CAP_S``. Поток вырос или стоит на месте — это уже
+новая команда Nav2 (следующая цель, recovery), и пол отдаётся сразу. Оборванную поездку (отмена,
+срыв FollowPath) нода не дотягивает вовсе: один ноль, пол сразу у recovery и «стоп».
 """
 
 from __future__ import annotations
@@ -97,6 +112,17 @@ REENGAGE_COOLDOWN_S = 5.0
 # первого: статус, опоздавший на такт, успевает, а настоящий подъезд (контроллер защёлкнут и цель не
 # принял) начинается на те же 0.2 с позже.
 ENGAGE_AFTER_TICKS = 3
+# Снятие пола (#5482): после спуска команды до нуля нода держит ноль, пока поток Nav2 в /cmd_vel затухает —
+# сглаживатель дотормаживает то, что контроллер считал под нашим полом. Дольше этого не держим: свой потолок
+# (0.8 рад/с при 1.0 рад/с²) сглаживатель гасит за 0.8 с.
+SETTLE_CAP_S = 1.0
+# Замер потока Nav2 старше этого о потоке не говорит: он молчит, ждать нечего. Поток идёт на 20 Гц, ворота
+# открываются каждый такт (10 Гц) — живой поток даёт замер не старше 0.15 с.
+STREAM_FRESH_S = 0.25
+# Поток «стоит»: команда не больше мёртвой зоны сглаживателя (velocity_smoother.deadband_velocity; равенство
+# держит тест по боевому yaml).
+STREAM_REST_V_M_S = 0.02
+STREAM_REST_W_RAD_S = 0.05
 # Свежий хвост /plan отличается от удержанного — checker сравнивает с новым, берём его.
 # Меньше этого — тот же замороженный план, часы захвата не сбрасываем.
 GOAL_CHANGE_EPS_M = 0.005
@@ -253,10 +279,47 @@ def turn_accel_from_nav2(doc: Mapping) -> float:
     return accel
 
 
+SMOOTHER_NODE = "velocity_smoother"
+
+
+def _smoother_limit(params: Mapping, key: str) -> float:
+    values = params.get(key)
+    if not isinstance(values, (list, tuple)) or not values:
+        raise ValueError(f"{SMOOTHER_NODE}.{key} нет или это не список")
+    try:
+        limit = abs(float(values[0]))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{SMOOTHER_NODE}.{key}[0] не число: {exc}") from exc
+    if limit <= 0.0:
+        raise ValueError(f"{SMOOTHER_NODE}.{key}[0] не задаёт предела: {values[0]}")
+    return limit
+
+
+def drive_accel_from_nav2(doc: Mapping) -> tuple:
+    """``(разгон, торможение)`` по ходу, м/с², оба положительные: пределы сглаживателя Nav2.
+
+    ``velocity_smoother.max_accel[0]`` и ``max_decel[0]`` — с ними Nav2 ведёт робота в цепочке (#5455), и они
+    не выше ограничителя шасси (``tests/unit/docker/test_nav2_velocity_smoother_chain.py``). Подъезд берёт те же:
+    своя константа разошлась бы с ними при первой настройке. Нет блока или предела — ``ValueError``.
+    """
+    params = doc.get(SMOOTHER_NODE, {})
+    params = params.get("ros__parameters") if isinstance(params, Mapping) else None
+    if not isinstance(params, Mapping):
+        raise ValueError(f"{SMOOTHER_NODE}.ros__parameters нет")
+    return _smoother_limit(params, "max_accel"), _smoother_limit(params, "max_decel")
+
+
+#: Запас сравнения шага: 0.1 − 0.1 в числах с плавающей точкой даёт не ноль, а 2.8e-17, и спуск к нулю
+#: тянулся бы лишний такт с командой, которой нет (#5482). На девять порядков меньше любого шага ограничителя.
+_SLEW_EPS = 1e-9
+
+
 def slew(previous: float, wanted: float, limit_per_s: float, dt_s: float) -> float:
-    """``wanted``, но не дальше ``limit_per_s · dt_s`` от ``previous``."""
+    """``wanted``, но не дальше ``limit_per_s · dt_s`` от ``previous``. В пределах шага — ровно ``wanted``."""
     step = limit_per_s * dt_s
-    return max(previous - step, min(previous + step, wanted))
+    if abs(wanted - previous) <= step + _SLEW_EPS:
+        return wanted
+    return previous + math.copysign(step, wanted - previous)
 
 
 class TurnRamp:
@@ -265,8 +328,8 @@ class TurnRamp:
     Один объект на ноду. ``start`` — такт, которым подъезд забирает пол: отсчёт идёт от угловой
     скорости, с которой шасси едет сейчас (её даёт колёсная одометрия), а не от нуля — иначе
     встречный доворот контроллера сменился бы нашим за один такт. Скорости нет — от нуля.
-    Остановку подъезда ограничитель не трогает: нода снимает пол одним нулём, и доворот к
-    этому такту уже замедлен самим решением (``omega`` = остаток угла).
+    Остановка идёт через него же (#5482): нода отдаёт пол спуском команды до нуля. Оборванную поездку
+    (отмена, срыв FollowPath) нода снимает одним нулём — там пол нужен recovery и «стоп» сразу.
     """
 
     def __init__(self, accel_rad_s2: float, dt_s: float) -> None:
@@ -286,6 +349,62 @@ class TurnRamp:
         """Команда этого такта: к ``wanted_rad_s`` не быстрее предела."""
         self._omega = slew(self._omega, float(wanted_rad_s), self._accel, self._dt)
         return self._omega
+
+
+def slew_drive(previous: float, wanted: float, accel: float, decel: float, dt_s: float) -> float:
+    """Скорость хода к ``wanted``: набирать не быстрее ``accel``, сбрасывать не быстрее ``decel``.
+
+    Смена направления — сначала сброс до нуля: такт, которым скорость проходит ноль, на нём и встаёт,
+    набор в другую сторону начинается следующим.
+    """
+    if previous * wanted < 0.0:
+        return slew(previous, 0.0, decel, dt_s)
+    if abs(wanted) < abs(previous):
+        return slew(previous, wanted, decel, dt_s)
+    return slew(previous, wanted, accel, dt_s)
+
+
+class DriveRamp:
+    """Команда хода между тактами: разгон не быстрее ``accel_m_s2``, торможение — ``decel_m_s2`` (#5482).
+
+    Один объект на ноду, как :class:`TurnRamp`. ``start`` — такт, которым подъезд забирает пол: отсчёт от
+    скорости, с которой шасси едет сейчас. Сглаживатель Nav2 в это время ещё тормозит робота, и команда
+    с нуля была бы ступенькой вниз, а с 0.10 м/с — вверх.
+    """
+
+    def __init__(self, accel_m_s2: float, decel_m_s2: float, dt_s: float) -> None:
+        if accel_m_s2 <= 0.0 or decel_m_s2 <= 0.0 or dt_s <= 0.0:
+            raise ValueError(f"пределы и такт положительны, получено {accel_m_s2}, {decel_m_s2} и {dt_s}")
+        self._accel = accel_m_s2
+        self._decel = decel_m_s2
+        self._dt = dt_s
+        self._vx = 0.0
+
+    def start(self, measured_m_s: Optional[float]) -> None:
+        """Начало подъезда: текущая скорость хода шасси или ноль, если она неизвестна."""
+        self._vx = 0.0 if measured_m_s is None else float(measured_m_s)
+
+    def step(self, wanted_m_s: float) -> float:
+        """Команда этого такта: к ``wanted_m_s`` в пределах разгона и торможения."""
+        self._vx = slew_drive(self._vx, float(wanted_m_s), self._accel, self._decel, self._dt)
+        return self._vx
+
+
+def stream_at_rest(vx: float, omega: float) -> bool:
+    """Команда Nav2 в ``/cmd_vel`` стоит: и ход, и курс не больше мёртвой зоны сглаживателя."""
+    return abs(vx) <= STREAM_REST_V_M_S and abs(omega) <= STREAM_REST_W_RAD_S
+
+
+def stream_decaying(previous: tuple, current: tuple) -> bool:
+    """Поток Nav2 затухает: от замера ``previous`` к ``current`` (оба ``(vx, omega)``) ничего не выросло,
+    и хоть что-то убыло.
+
+    Так выглядит торможение сглаживателя после нуля контроллера. Рост или та же команда — уже не остаток,
+    а новое движение Nav2 (следующая цель, recovery, защёлкнутый контроллер): ждать его конца подъезд не вправе.
+    """
+    grew = abs(current[0]) > abs(previous[0]) or abs(current[1]) > abs(previous[1])
+    fell = abs(current[0]) < abs(previous[0]) or abs(current[1]) < abs(previous[1])
+    return fell and not grew
 
 
 @dataclass(frozen=True)

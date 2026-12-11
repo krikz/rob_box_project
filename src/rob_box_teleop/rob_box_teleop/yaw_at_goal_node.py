@@ -16,7 +16,7 @@ Gate 2 21.11 M3: «разворот на месте» по истине шёл �
 Механизм: захват только внутри ``xy_goal_tolerance``; дальше ``APPROACH_TARGET_M`` (0.10 м)
 сначала доворот носа на точку, потом ход не быстрее ``min(0.10, FollowPath.max_speed_xy)``;
 у точки — доворот на курс цели; если он вынес позу из окна — возврат прямым ходом вдоль носа;
-затем ровно один нулевой Twist и тишина. Допуск checker'а и допуск приёмки нода не ослабляет.
+затем спуск команды до нуля и тишина. Допуск checker'а и допуск приёмки нода не ослабляет.
 
 Возврат (#5297). Запас 0.10 + 0.088 = 0.188 м держит окно только на малых доворотах: шасси
 вращается вокруг своего центра, в HIL это задняя ось в 0.144 м позади, и доворот на 138°
@@ -44,8 +44,15 @@ Twist идёт в ``/cmd_vel_yaw`` (twist_mux priority 15, выше Nav2, timeou
 priority 15 вечно перебивает Nav2 (Depot Gate 2, 20.11: M2/M5/R1/R2/R3, 20/20 ``wz=0``).
 Подъезд разрешён при живых родительском action и FollowPath. После завершения
 FollowPath дерево может выполнять BackUp, Spin или Wait при живом родителе.
-Снять ранее начатый подъезд — ровно один нулевой Twist, дальше тишина.
 Замки руля (51 и 90) глушат подъезд так же, как Nav2.
+
+Как нода отдаёт пол (#5482). Поездка доехала (цель в допуске, FollowPath SUCCEEDED, потолок, побег) —
+команда спускается к нулю пределами сглаживателя Nav2, и нода держит ноль, пока поток Nav2 в ``/cmd_vel``
+затухает: сглаживатель дотормаживает то, что контроллер считал под нашим полом, и без этого хвост до
+0.24 рад/с проходил на колёса (стенд HIL 11.12.2026). Не дольше ``SETTLE_CAP_S``; поток вырос или стоит —
+это новая команда Nav2, пол отдаётся сразу. Поездку оборвали (отмена, срыв FollowPath: ``cut_short``) —
+ровно один нулевой Twist и тишина, как раньше: пол сразу нужен recovery и «стоп». Поток Nav2 нода берёт
+из-за ворот, по одному сообщению на такт и только пока пол у неё.
 
 TF слушаем только у цели (#5301). Слушатель в Python разбирает каждое сообщение ``/tf``
 (109 в секунду на роботе): пятая часть ядра Main Pi в покое, треть — в движении. Поза нужна
@@ -62,6 +69,9 @@ TF слушаем только у цели (#5301). Слушатель в Python
 ушёл на 10.6°). ``TurnRamp`` меняет команду не быстрее ``FollowPath.acc_lim_theta`` и на такте
 захвата стартует с угловой скорости шасси по колёсной одометрии: пол нода забирает у
 контроллера на ходу. Одометрию у цели (пока слушаем TF) берём каждый такт, не раз в полсекунды.
+Команда хода идёт через такой же ограничитель (#5482, ``DriveRamp``): разгон и торможение — пределы
+сглаживателя Nav2 из того же файла, старт — со скорости хода шасси. Раньше подъезд брал пол командой
+0.10 м/с сразу: стенд HIL 11.12.2026 — 32 и 37 скачков хода ≥ 0.05 м/с за проход Depot, все отсюда.
 
 Пол нода берёт не с первого такта (#5455): решение «ехать» должно продержаться ``ENGAGE_AFTER_TICKS``
 тактов подряд. Конец FollowPath она узнаёт из темы статуса — бывает, тактом позже, чем контроллер принял
@@ -80,7 +90,7 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry, Path
 from rclpy.callback_groups import CallbackGroup
 
-from rob_box_core.follow_path_halt import YAW_AT_GOAL_CMD_VEL_TOPIC
+from rob_box_core.follow_path_halt import NAV_CMD_VEL_TOPIC, YAW_AT_GOAL_CMD_VEL_TOPIC
 from rob_box_core.message_gate import gated_callback_group
 from rob_box_core.tf_lookup import NoTransform, Tf2Lookup, TransformStale, stop_listening
 from rob_box_teleop import yaw_at_goal as yag
@@ -157,12 +167,21 @@ class YawAtGoal:
     ``create_subscription`` / ``create_publisher`` / ``create_timer`` / ``get_logger``.
     """
 
-    def __init__(self, node, may_approach_goal: Callable[[], bool]) -> None:
+    def __init__(
+        self,
+        node,
+        may_approach_goal: Callable[[], bool],
+        cut_short: Callable[[], bool] = lambda: False,
+    ) -> None:
         self._node = node
         self._may_approach_goal = may_approach_goal
+        # Подъезд запрещён потому, что поездку оборвали (отмена, срыв FollowPath), а не потому, что она доехала:
+        # тогда пол отдаётся одним нулём, без спуска и ожидания (#5482).
+        self._cut_short = cut_short
         nav2 = self._load_nav2(str(node.get_parameter("nav2_params_file").value))
         self._xy, self._yaw, self._omega, self._max_v = yag.tolerances_from_nav2(nav2)
         self._turn_accel = yag.turn_accel_from_nav2(nav2)
+        self._drive_accel, self._drive_decel = yag.drive_accel_from_nav2(nav2)
         self._tf_timeout = float(node.get_parameter("tf_timeout_s").value)
         self._wire(node)
 
@@ -182,6 +201,14 @@ class YawAtGoal:
         node.create_subscription(Odometry, ODOM_TOPIC, self._on_odom, 1, callback_group=self._odom_gate)
         self._odom = None  # (x, y, скорость, когда) — последний замер колёсной одометрии
         self._odom_wz = 0.0  # угловая скорость того же замера, рад/с
+        self._odom_vx = 0.0  # скорость хода того же замера со знаком, м/с
+        # Поток Nav2 на входе mux (выход сглаживателя) — тоже за воротами: одно сообщение на такт и только
+        # пока пол у подъезда. По нему нода решает, держать ли ноль после спуска (#5482).
+        self._nav_gate = gated_callback_group(CallbackGroup)
+        node.create_subscription(Twist, NAV_CMD_VEL_TOPIC, self._on_nav_cmd, 1, callback_group=self._nav_gate)
+        self._nav_cmd = None  # (ход, курс, когда) — последняя команда Nav2 в /cmd_vel
+        self._nav_seen = None  # замер потока, с которым сравнивали прошлым тактом удержания нуля
+        self._zero_at = None  # когда спуск дошёл до нуля; None — спуска нет или он ещё идёт
         self._plan_origin = None  # (x, y) одометрии на момент прихода плана
         self._ticks = 0
         node.create_subscription(Path, PLAN_TOPIC, self._on_plan, 10)
@@ -190,17 +217,19 @@ class YawAtGoal:
         self._hold = None
         self._engaged_at = 0.0
         self._block_until = 0.0
-        self._floor = False  # пол у mux: был наш Twist, снять можно только одним нулём
+        self._floor = False  # пол у mux: был наш Twist, последним сообщением обязан быть ноль
         self._wanted = 0  # сколько тактов подряд решение — ехать, а пол ещё не наш (#5455)
         self._reason = ""
         self._stage = yag.ApproachStage()
         rate = max(float(node.get_parameter("check_rate_hz").value), 1.0)
         self._odom_every = max(1, int(round(rate * yag.ODOM_SAMPLE_PERIOD_S)))
         self._ramp = yag.TurnRamp(self._turn_accel, 1.0 / rate)
+        self._drive = yag.DriveRamp(self._drive_accel, self._drive_decel, 1.0 / rate)
         node.create_timer(1.0 / rate, self._tick)
         node.get_logger().info(
             f"#4694 финальный подъезд: xy≤{self._xy:.2f} м, yaw≤{self._yaw:.2f} рад, "
-            f"w≤{self._omega:.2f} рад/с (изменение ≤{self._turn_accel:.2f} рад/с²), v≤{self._max_v:.2f} м/с; "
+            f"w≤{self._omega:.2f} рад/с (изменение ≤{self._turn_accel:.2f} рад/с²), v≤{self._max_v:.2f} м/с "
+            f"(разгон ≤{self._drive_accel:.2f}, торможение ≤{self._drive_decel:.2f} м/с²); "
             f"TF слушаю ближе {yag.listen_range_m(self._xy, self._max_v):.2f} м от хвоста плана"
         )
 
@@ -219,6 +248,10 @@ class YawAtGoal:
         speed = math.hypot(float(twist.linear.x), float(twist.linear.y))
         self._odom = (float(position.x), float(position.y), speed, self._now())
         self._odom_wz = float(twist.angular.z)
+        self._odom_vx = float(twist.linear.x)
+
+    def _on_nav_cmd(self, msg) -> None:
+        self._nav_cmd = (float(msg.linear.x), float(msg.angular.z), self._now())
 
     def _fresh_odom(self, now: float) -> Optional[tuple]:
         """Последний замер одометрии, если он не старше ``ODOM_FRESH_S`` и не «из будущего»."""
@@ -239,6 +272,10 @@ class YawAtGoal:
     def _turn_rate(self, now: float) -> Optional[float]:
         """Угловая скорость шасси по свежей колёсной одометрии, иначе ``None``."""
         return None if self._fresh_odom(now) is None else self._odom_wz
+
+    def _drive_rate(self, now: float) -> Optional[float]:
+        """Скорость хода шасси (со знаком) по свежей колёсной одометрии, иначе ``None``."""
+        return None if self._fresh_odom(now) is None else self._odom_vx
 
     def _now(self) -> float:
         return self._node.get_clock().now().nanoseconds * 1e-9
@@ -341,10 +378,12 @@ class YawAtGoal:
 
     def _tick(self) -> None:
         self._sample_odom()
+        if self._floor:
+            self._nav_gate.open()  # к следующему такту — свежая команда Nav2: по ней решается удержание нуля
         if not self._may_approach_goal():
             self._hold = None
             self._stage.forget()
-            self._release()
+            self._release(hard=self._cut_short())
             self._listen(False)
             return
         now = self._now()
@@ -378,8 +417,12 @@ class YawAtGoal:
             self._wanted += 1
             if self._wanted < yag.ENGAGE_AFTER_TICKS:
                 return
-            self._ramp.start(self._turn_rate(self._now()))
-        self._publish(step.vx, self._ramp.step(step.omega))
+            # Пол берём на ходу: обе команды стартуют с того, чем шасси едет сейчас (#5297, #5482).
+            now = self._now()
+            self._ramp.start(self._turn_rate(now))
+            self._drive.start(self._drive_rate(now))
+        self._zero_at = None  # спуск, если шёл, отменён: подъезд снова едет
+        self._publish(self._drive.step(step.vx), self._ramp.step(step.omega))
         self._log_reason(step, pose, goal)
         self._floor = True
 
@@ -393,16 +436,62 @@ class YawAtGoal:
         )
         self._reason = step.reason
 
-    def _release(self) -> None:
-        """Снять пол у mux, если мы его держали. Иначе — ни одного сообщения."""
+    def _release(self, hard: bool = False) -> None:
+        """Подъезд этим тактом не едет. Пол наш — отдать его mux; без пола — ни одного сообщения.
+
+        Обычно — спуском (#5482): команда идёт к нулю пределами разгона и торможения, по сообщению за такт;
+        дойдя до нуля, нода держит его, пока поток Nav2 затухает (``_nav_settling``), и замолкает. Последнее
+        сообщение — всегда ноль. ``hard`` — поездку оборвали: ровно один ноль этим же тактом.
+        """
         self._wanted = 0
         if not self._floor:
             return
-        self._node.get_logger().info(
-            "#4694 финальный подъезд снят — один ноль, дальше тишина, пол у Nav2"
-        )
-        self._publish(0.0, 0.0)
+        if hard:
+            self._publish(0.0, 0.0)
+            self._drop_floor("поездку оборвали, один ноль")
+            return
+        vx, omega = self._drive.step(0.0), self._ramp.step(0.0)
+        if vx != 0.0 or omega != 0.0:
+            self._zero_at = None
+            self._publish(vx, omega)
+            return
+        now = self._now()
+        if self._zero_at is None:  # спуск дошёл до нуля этим тактом: это и есть ноль снятия
+            self._zero_at, self._nav_seen = now, None
+            self._publish(0.0, 0.0)
+            if self._nav_settling(now):
+                return
+        elif self._nav_settling(now):
+            self._publish(0.0, 0.0)
+            return
+        held = now - self._zero_at
+        self._drop_floor("спуск до нуля" if held <= 0.0 else f"спуск до нуля, ноль держал {held:.1f} с")
+
+    def _nav_settling(self, now: float) -> bool:
+        """Сглаживатель Nav2 ещё дотормаживает своё: держать ноль. Поток молчит, стоит, вырос или срок вышел — нет."""
+        sample = self._nav_cmd
+        if sample is None or not 0.0 <= now - sample[2] <= yag.STREAM_FRESH_S:
+            return False
+        if yag.stream_at_rest(sample[0], sample[1]):
+            return False
+        if now - self._zero_at > yag.SETTLE_CAP_S:
+            self._node.get_logger().warning(
+                f"#5482 поток Nav2 не затух за {yag.SETTLE_CAP_S:.1f} с (vx={sample[0]:.2f} w={sample[1]:.2f}) — "
+                "пол отдаю как есть"
+            )
+            return False
+        seen, self._nav_seen = self._nav_seen, sample
+        if seen is None:
+            return True  # первый замер после спуска: остаток виден, сравнивать пока не с чем
+        if sample[2] <= seen[2]:
+            return False  # нового сообщения за такт нет: поток замолчал
+        return yag.stream_decaying(seen[:2], sample[:2])
+
+    def _drop_floor(self, how: str) -> None:
+        self._node.get_logger().info(f"#4694 финальный подъезд снят — {how}, дальше тишина, пол у Nav2")
         self._floor = False
+        self._zero_at = None
+        self._nav_seen = None
         self._reason = ""
 
     def _publish(self, vx: float, omega: float) -> None:

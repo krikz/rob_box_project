@@ -12,6 +12,8 @@ Gate 2 Depot 21.11: чистый ``approach_at_goal`` переключал ре�
 
 import math
 
+import pytest
+
 from rob_box_teleop import yaw_at_goal as yag
 
 # Допуски боевого checker'а (nav2_params.yaml general_goal_checker).
@@ -189,8 +191,13 @@ def test_same_goal_does_not_clear_the_latch_when_sweep_crosses_the_boundary():
     assert step.omega < 0.0  # курс цели 0, поза ~2.6: короткий поворот отрицательный
 
 
-def test_release_publishes_exactly_one_zero(node_params):
-    """Контракт ноды: ровно один нулевой Twist на снятии пола, дальше тишина."""
+@pytest.mark.parametrize("hard", [False, True])
+def test_release_publishes_exactly_one_zero(node_params, hard):
+    """Контракт ноды: снятие пола кончается ровно одним нулевым Twist, дальше тишина.
+
+    Команда уже стоит (ограничители на нуле) — спуску идти некуда, и обычное снятие, и снятие оборванной
+    поездки (``hard``, #5482) дают один ноль. Спуск с ненулевой команды — test_yaw_at_goal_drive_ramp.py.
+    """
     from rob_box_core.follow_path_halt import YAW_AT_GOAL_CMD_VEL_TOPIC as topic
     from rob_box_teleop.followpath_watchdog_node import FollowPathWatchdogNode
 
@@ -205,9 +212,10 @@ def test_release_publishes_exactly_one_zero(node_params):
     node = FollowPathWatchdogNode()
     yaw = node._yaw
     pub = {t: p for t, p in node.publishers}[topic]
+    yaw._now = lambda: 100.0
     yaw._floor = True
-    yaw._release()
-    yaw._release()
+    yaw._release(hard=hard)
+    yaw._release(hard=hard)
     zeros = [m for m in pub.messages if m.linear.x == 0.0 and m.angular.z == 0.0]
     assert zeros == pub.messages
     assert len(zeros) == 1

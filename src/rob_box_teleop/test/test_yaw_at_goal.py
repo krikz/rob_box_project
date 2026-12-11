@@ -1,4 +1,4 @@
-"""Финальный подъезд к цели (#4694): держим цель, доворачиваем, едем, один ноль.
+"""Финальный подъезд к цели (#4694): держим цель, доворачиваем, едем, отдаём пол нулём.
 
 Допуск yaw не выдумываем — читаем goal checker. Старый ``turn_at_goal`` заменён на
 ``approach_at_goal``: «разворот на месте» по истине идёт по окружности 0.088 м и сам
@@ -226,7 +226,10 @@ def test_node_drives_m2_on_its_own_topic_and_does_not_touch_controller_cmd_vel(n
     published = {topic: pub.messages for topic, pub in node.publishers}
     assert published[NAV_CMD_VEL_TOPIC] == []
     twists = published[YAW_AT_GOAL_CMD_VEL_TOPIC]
-    assert len(twists) == 1 and twists[0].linear.x == pytest.approx(0.10) and twists[0].angular.z != 0.0
+    # Ход — с места и через ограничитель (#5482): первый такт — шаг разгона, а не сразу 0.10 м/с.
+    first_step = yag.drive_accel_from_nav2(_params())[0] / node._params["check_rate_hz"]
+    assert len(twists) == 1 and twists[0].linear.x == pytest.approx(first_step) and twists[0].angular.z != 0.0
+    assert 0.0 < first_step < yag.APPROACH_MAX_VX_M_S
 
 
 def test_tf_lookup_passes_time_objects_not_floats(node_params):
@@ -416,7 +419,8 @@ def test_m3_keeps_publishing_after_rotation_throws_it_out_of_the_window(node_par
     """M3: захват на 0.24 м, разворот вынес на 0.396 м, план заморожен — не молчим, доезжаем.
 
     Старая нода здесь отпускала пол: goal_from_plan за окном 2 с возвращал None.
-    Удержанная цель этого не позволяет. У точки и на курсе — ровно один ноль.
+    Удержанная цель этого не позволяет. У точки и на курсе — спуск команды до нуля (#5482):
+    ноль ровно один, он последний.
     """
     node = _node(node_params)
     yaw = node._yaw
@@ -440,8 +444,12 @@ def test_m3_keeps_publishing_after_rotation_throws_it_out_of_the_window(node_par
         yaw._tick()
     after = _yaw_twists(node)[before:]
     zeros = [t for t in after if t.linear.x == 0.0 and t.angular.z == 0.0]
-    assert zeros == [after[0]]
-    assert len(after) == 1
+    assert zeros == [after[-1]]
+    # Спуск: каждая команда слабее прошлой, и курс, и ход.
+    turns = [abs(t.angular.z) for t in _yaw_twists(node)[before - 1 :]]
+    drives = [abs(t.linear.x) for t in _yaw_twists(node)[before - 1 :]]
+    assert turns == sorted(turns, reverse=True) and drives == sorted(drives, reverse=True)
+    assert len(after) <= 6  # 0.6 рад/с при 1.0 рад/с² — не дольше шести тактов
     assert yaw._floor is False
 
 
@@ -464,7 +472,8 @@ def test_r5_drives_back_into_the_window_after_the_turn_throws_it_out(node_params
     for _ in range(5):
         yaw._tick()
     returning = _yaw_twists(node)[-5:]
-    assert all(t.linear.x == pytest.approx(-yag.APPROACH_MAX_VX_M_S) for t in returning)
+    # Назад — тоже через ограничитель (#5482): пять тактов разгона до потолка подъезда.
+    assert [t.linear.x for t in returning] == pytest.approx([-0.02, -0.04, -0.06, -0.08, -yag.APPROACH_MAX_VX_M_S])
     assert yaw._hold == pytest.approx(goal) and yaw._floor is True
 
     inside = (goal[0] + 0.19, goal[1] + 0.02, math.radians(1.0))
@@ -473,7 +482,9 @@ def test_r5_drives_back_into_the_window_after_the_turn_throws_it_out(node_params
     for _ in range(_STALL_TICKS):
         yaw._tick()
     after = _yaw_twists(node)[before:]
-    assert len(after) == 1 and (after[0].linear.x, after[0].angular.z) == (0.0, 0.0)
+    # Вернулись в окно: ход сходит торможением −0.10 → −0.05 → 0, ноль один и последний.
+    assert [t.linear.x for t in after] == pytest.approx([-0.05, 0.0])
+    assert (after[-1].linear.x, after[-1].angular.z) == (0.0, 0.0)
     assert yaw._hold is None and yaw._floor is False
 
 

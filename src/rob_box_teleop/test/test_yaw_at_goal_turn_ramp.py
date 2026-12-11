@@ -313,14 +313,19 @@ def test_node_without_fresh_odometry_starts_from_rest(watchdog):
 
 
 def test_node_restarts_the_ramp_each_time_it_takes_the_floor(watchdog):
-    """Пол сняли на ходу (FollowPath закончился) и взяли снова: отсчёт — от новой скорости шасси."""
+    """Пол сняли на ходу (FollowPath закончился) и взяли снова: отсчёт — от новой скорости шасси.
+
+    Снятие — спуск тем же пределом (#5482): −0.4 → 0 за четыре такта, а не один ноль.
+    """
     yaw = watchdog._yaw
     yaw._on_odom(_odom(turn=0.0))
     for _ in range(_SILENT_TICKS + 4):
         yaw._tick()
     _status(watchdog, FOLLOW_STATUS_TOPIC, fo.STATUS_SUCCEEDED)
-    yaw._tick()
-    assert _turn_commands(watchdog) == pytest.approx([-0.1, -0.2, -0.3, -0.4, 0.0])
+    for _ in range(6):
+        yaw._tick()
+    assert _turn_commands(watchdog) == pytest.approx([-0.1, -0.2, -0.3, -0.4, -0.3, -0.2, -0.1, 0.0])
+    assert yaw._floor is False
     _status(watchdog, FOLLOW_STATUS_TOPIC, fo.STATUS_EXECUTING)
     yaw._on_odom(_odom(turn=0.2))
     for _ in range(_SILENT_TICKS + 1):
