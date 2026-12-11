@@ -155,7 +155,8 @@ case "$1" in
             *".Config.Image"*) [ -f "$S/$name.cimage" ] && cat "$S/$name.cimage" || echo "ghcr.io/krikz/rob_box:$name-humble-dev-abc" ;;
             *".Image"*) [ -f "$S/$name.image" ] && cat "$S/$name.image" || echo sha256:fake ;;
         esac ;;
-    image) exit 0 ;;
+    # FAKE_NO_IMAGE=<имя> — такого образа на машине нет (docker image inspect <имя> отвечает 1).
+    image) [ -n "${FAKE_NO_IMAGE:-}" ] && [ "$(last "$@")" = "$FAKE_NO_IMAGE" ] && exit 1; exit 0 ;;
     # Память роутера, как её печатает docker stats (#5242). FAKE_ROUTER_USAGE перебивает.
     stats) echo "${FAKE_ROUTER_USAGE:-30MiB / 128MiB}" ;;
     restart) : ;;
@@ -245,6 +246,9 @@ case "$1" in
             elif [ "$verb" = up ] && [ "${svcs[*]}" = zenoh-router ]; then
                 # Один роутер (проба линка): gazebo при этом не создаётся.
                 echo running > "$S/${SIM_PREFIX}-zenoh-router"
+                # Образ роутера песочницы (#5242) — из HIL_ROUTER_IMAGE, как его читает compose.hil.yaml.
+                # FAKE_SANDBOX_ROUTER_IMAGE — чекаут песочницы со старым compose.hil.yaml: настройку не читает.
+                printf '%s\n' "${FAKE_SANDBOX_ROUTER_IMAGE:-${HIL_ROUTER_IMAGE:-образ-не-передан}}" > "$S/${SIM_PREFIX}-zenoh-router.cimage"
             elif [ "$verb" = up ]; then
                 # FAKE_COMPOSE_CREATED: compose завис на Creating — контейнер создан, не запущен, up падает.
                 if [ -n "${FAKE_COMPOSE_CREATED:-}" ]; then echo created > "$S/${SIM_PREFIX}-gazebo"; exit 1; fi
@@ -254,7 +258,7 @@ case "$1" in
             elif [ "$(cat "$S/${SIM_PREFIX}-gazebo" 2>/dev/null)" = created ]; then
                 rm -f "$S/${SIM_PREFIX}-zenoh-router"
                 : # down не снимает Created: контейнер, не дошедший до старта, остаётся (#5138)
-            else rm -f "$S/${SIM_PREFIX}-gazebo" "$S/${SIM_PREFIX}-zenoh-router"; fi
+            else rm -f "$S/${SIM_PREFIX}-gazebo" "$S/${SIM_PREFIX}-zenoh-router" "$S/${SIM_PREFIX}-zenoh-router.cimage"; fi
         elif [ "$verb" = up ]; then
             for s in "${svcs[@]}"; do
                 if [ -f "$S/$s.broken" ]; then echo restarting > "$S/$s"; else echo running > "$S/$s"; fi
@@ -333,6 +337,18 @@ reset_state
 run_hil on; rc=$?
 check "on: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]' || cat "$WORK/out.log"
 check "on: замок взят" '[ -f "$WORK/tmp/hil.lock" ] && grep -q "HIL on since" "$WORK/tmp/hil.lock"'
+# Роутер песочницы — образ с исправлением zenoh (#5242, ADR-0179).
+ROUTER_IMAGE="rob_box_zenoh_router:1.10.2-pr2835"
+L_ROUTER_IMG=$(line_of "sbx|docker image inspect '$ROUTER_IMAGE'" "$WORK/ssh.log")
+L_LOCK_TAKE=$(line_of "lock-take" "$WORK/ssh.log")
+check "on: образ роутера песочницы проверен на песочнице до замка (#5242)" \
+    '[ -n "$L_ROUTER_IMG" ] && [ -n "$L_LOCK_TAKE" ] && [ "$L_ROUTER_IMG" -lt "$L_LOCK_TAKE" ]'
+N_SIM_COMPOSE=$(grep -c "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log")
+N_SIM_COMPOSE_IMG=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c "HIL_ROUTER_IMAGE='$ROUTER_IMAGE' ")
+check "on: compose песочницы получает HIL_ROUTER_IMAGE при каждом вызове ($N_SIM_COMPOSE_IMG из $N_SIM_COMPOSE, #5242)" \
+    '[ "$N_SIM_COMPOSE" -gt 0 ] && [ "$N_SIM_COMPOSE" -eq "$N_SIM_COMPOSE_IMG" ]'
+check "on: в журнале назван образ, из которого поднят роутер песочницы (#5242)" \
+    'grep -q "роутер песочницы: образ $ROUTER_IMAGE" "$WORK/out.log"'
 L_LOCK=$(line_of "lock-take" "$WORK/ssh.log")
 L_STOPSSH=$(line_of "remote_pi.sh 'stop'" "$WORK/ssh.log")
 L_STOPM=$(line_of "docker stop --time 20 ros2-control" "$WORK/docker.log")
@@ -397,6 +413,32 @@ check "on: отказ пробы линка — пробный роутер по
     'grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-zenoh-router" ] && grep -q "сырьё линка: HIL_SANDBOX_IP=10.1.1.30 HIL_SANDBOX_IFACE=enp2s0" "$WORK/out.log" && ! grep -q "возвращаю робота в бой" "$WORK/out.log" && ! grep -q "HIL выключен" "$WORK/out.log"'
 check "on: отказ пробы линка — снимков графа сделано HIL_LINK_PROBE_TRIES (3)" \
     '[ "$(grep -c "rob_box_sim.hil count --settle" "$WORK/ssh.log")" -eq 3 ]'
+# Образа роутера на песочнице нет (#5242): отказ до замка, с командой сборки.
+reset_state
+run_hil on FAKE_NO_IMAGE="$ROUTER_IMAGE"; rc=$?
+check "on: нет образа роутера песочницы — отказ до замка, названа команда сборки (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "на песочнице нет образа роутера $ROUTER_IMAGE" "$WORK/out.log" && grep -q "docker build -t $ROUTER_IMAGE docker/common/zenoh-router" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "lock-take" "$WORK/ssh.log" && ! grep -q "docker stop" "$WORK/docker.log"'
+# Чекаут песочницы со старым compose.hil.yaml настройку не читает: роутер поднялся бы штатный.
+reset_state
+run_hil on FAKE_SANDBOX_ROUTER_IMAGE=eclipse/zenoh:1.10.2; rc=$?
+check "on: роутер песочницы поднят не из HIL_ROUTER_IMAGE — отказ, робот не тронут (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "роутер песочницы запущен из образа .eclipse/zenoh:1.10.2., а настроен $ROUTER_IMAGE" "$WORK/out.log" && grep -q "роутер песочницы не из образа $ROUTER_IMAGE" "$WORK/out.log" && grep -q "Робот не тронут, замок снят" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "docker stop" "$WORK/docker.log"'
+check "on: чужой образ роутера песочницы — пробный роутер погашен, граф не снимался, причина названа верно" \
+    'grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-zenoh-router" ] && ! grep -q "rob_box_sim.hil count --settle" "$WORK/ssh.log" && ! grep -q "песочница не видит" "$WORK/out.log"'
+# Образ роутера задаётся настройкой: штатный — для сравнения.
+reset_state
+run_hil on HIL_ROUTER_IMAGE=eclipse/zenoh:1.10.2; rc=$?
+check "on: HIL_ROUTER_IMAGE=eclipse/zenoh:1.10.2 — стенд поднят со штатным роутером песочницы (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "sbx|docker image inspect .eclipse/zenoh:1.10.2." "$WORK/ssh.log" && grep -q "роутер песочницы: образ eclipse/zenoh:1.10.2" "$WORK/out.log" && ! grep -q "$ROUTER_IMAGE" "$WORK/ssh.log"'
+run_hil off; rc=$?
+check "off после on со штатным роутером песочницы: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]'
+# Имя образа уходит в команду на песочнице: чужие символы — отказ до ssh.
+for bad in "bad image" "x;reboot" '$(id)' "-rf"; do
+    reset_state
+    run_hil on HIL_ROUTER_IMAGE="$bad"; rc=$?
+    check "on отказывает при HIL_ROUTER_IMAGE='$bad' (rc=$rc), ssh не вызывался" \
+        '[ "$rc" -ne 0 ] && grep -q "HIL_ROUTER_IMAGE=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+done
 # Успех: проба идёт после замка и до остановки моторов.
 reset_state
 run_hil on; rc=$?

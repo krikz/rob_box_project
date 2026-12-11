@@ -130,6 +130,15 @@ def test_boards_run_the_image_this_recipe_builds(board: str) -> None:
     assert image == f"${{SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}}:{_image_tag()}", image
 
 
+def test_sandbox_image_is_named_after_the_same_version_and_fix() -> None:
+    """Песочница HIL собирает роутер из этого же рецепта под своим именем. Имя называет ту же версию и то же
+    исправление: смена версии в рецепте без песочницы — красный тест."""
+    name = f"rob_box_zenoh_router:{_zenoh_version()}-pr2835"
+    for relative in ("scripts/hil/hil.conf", "docker/sim/compose.hil.yaml", "docs/runbooks/hil-turns.md"):
+        assert name in (REPO_ROOT / relative).read_text(encoding="utf-8"), relative
+    assert name in (ROUTER_DIR / "README.md").read_text(encoding="utf-8")
+
+
 def test_registry_cleanup_does_not_take_the_router_tag_for_a_build_version() -> None:
     """Уборка реестра удаляет старые теги вида `<имя>-<sha>`. Тег роутера постоянный: под этот вид он не попадает.
 

@@ -16,6 +16,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SIM = REPO_ROOT / "docker" / "sim"
 MAIN = REPO_ROOT / "docker" / "main"
+HIL_CONF = REPO_ROOT / "scripts" / "hil" / "hil.conf"
 
 NAV_SERVICES = ("robot-state-publisher", "twist-mux", "rtabmap", "imu-filter", "nav2")
 
@@ -96,15 +97,28 @@ def test_hil_publishes_under_robot_id_not_sim():
     assert _env(SIM_HIL["zenoh-router"])["ZENOH_CONNECT_ENDPOINTS"].startswith("${HIL_ZENOH_CONNECT:?")
 
 
-def test_sim_and_sandbox_router_run_the_stock_zenoh_of_the_robot_version():
+def test_sim_router_runs_the_stock_zenoh_of_the_robot_version():
     """Роутер сима наследует сервис Main Pi, но не его образ: у платы это образ arm64 из реестра площадки
-    (ADR-0179), а сим и песочница HIL — amd64. Без своей строки `image:` песочница не поднялась бы."""
+    (ADR-0179), а сим — amd64. У сима один роутер, памяти он не копит: образ штатный, той же версии zenoh."""
     image = SIM_BASE["zenoh-router"]["image"]
     assert image.startswith("eclipse/zenoh:"), image
-    assert "image" not in SIM_HIL["zenoh-router"], "оверлей HIL образ роутера не меняет"
     version = image.split(":", 1)[1]
     robot_image = MAIN_BASE["zenoh-router"]["image"]
     assert re.search(rf":zenoh-router-{re.escape(version)}-pr\d+$", robot_image), (image, robot_image)
+
+
+def test_sandbox_router_in_hil_runs_the_fixed_zenoh_of_the_robot():
+    """В HIL роутер песочницы подключён к роутерам робота, и узлы стенда рождаются у него. Со штатным роутером
+    каждый такой узел оставляет память в роутерах и узлах робота (ADR-0179 §4, опыт Э6). Поэтому оверлей ставит
+    образ с тем же исправлением и той же версии zenoh, что у плат; имя — одно в оверлее и в hil.conf."""
+    image = SIM_HIL["zenoh-router"]["image"]
+    default = re.fullmatch(r"\$\{HIL_ROUTER_IMAGE:-(rob_box_zenoh_router:(\d+\.\d+\.\d+-pr\d+))\}", image)
+    assert default, image
+    robot_image = MAIN_BASE["zenoh-router"]["image"]
+    assert robot_image.endswith(f":zenoh-router-{default.group(2)}"), (image, robot_image)
+    in_conf = re.search(r'^: "\$\{HIL_ROUTER_IMAGE:=([^}]+)\}"$', HIL_CONF.read_text(encoding="utf-8"), re.M)
+    assert in_conf, "в scripts/hil/hil.conf нет умолчания HIL_ROUTER_IMAGE"
+    assert in_conf.group(1) == default.group(1)
 
 
 def test_base_sim_mode_stays_isolated():
