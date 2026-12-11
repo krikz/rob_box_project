@@ -180,6 +180,10 @@ STOP_WAIT_S = 5.0
 SUPERVISE_POLL_S = 0.5
 #: Шаг ожидания узла: через столько он замечает сигнал остановки.
 SPIN_STEP_S = 1.0
+#: То же с заслонкой меток (#5404): пропущенное пробуждение цикла задерживает обнаружения метки на весь шаг
+#: ожидания (песочница, 11.12.2026: дважды за 100 с). С заслонкой шаг короче — метка опаздывает в rtabmap
+#: не больше чем на него.
+TAGS_SPIN_STEP_S = 0.2
 
 MODE_LOCALIZATION = "localization"
 
@@ -940,8 +944,9 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
     # прыгают с нуля на время /clock (стенд HIL 10.12.2026).
     silent_until: Optional[float] = time.monotonic() + SILENCE_WARNING_S
     try:
+        spin_step_s = SPIN_STEP_S if tags is None else TAGS_SPIN_STEP_S
         while not stopping:
-            executor.spin_once(timeout_sec=SPIN_STEP_S)
+            executor.spin_once(timeout_sec=spin_step_s)
             if tags is not None:
                 tags.tick()
             if silent_until is not None and (heard["updates"] or time.monotonic() >= silent_until):

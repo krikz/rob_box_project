@@ -156,10 +156,22 @@ def test_stale_odometry_passes_and_fresh_one_closes_again() -> None:
     gate.on_pose(0.0, 0.0, 0.0, 0.0)
     assert gate.allow(TAG, 0.0)
     assert not gate.allow(TAG, 0.9)
-    assert gate.allow(TAG, 0.0 + tag_gate.POSE_FRESH_S + 0.5)  # одометрия замолчала
+    assert gate.allow(TAG, tag_gate.POSE_FRESH_S + 0.5)  # одометрия замолчала
 
-    gate.on_pose(0.0, 0.0, 0.0, 3.0)
-    assert not gate.allow(TAG, 3.0)
+    gate.on_pose(0.0, 0.0, 0.0, tag_gate.POSE_FRESH_S + 1.0)
+    assert not gate.allow(TAG, tag_gate.POSE_FRESH_S + 1.0)
+
+
+def test_one_stalled_step_of_the_keeper_loop_does_not_let_a_detection_through() -> None:
+    # Песочница 11.12.2026: цикл узла сторожа пропустил пробуждение и простоял шаг ожидания (секунду); после него
+    # обнаружение метки обработалось раньше накопившейся одометрии. Одометрия при этом шла — просто не прочитана.
+    gate = mapping_gate()
+    gate.on_pose(0.0, 0.0, 0.0, 0.0)
+    assert gate.allow(TAG, 0.0)
+    gate.on_pose(0.0, 0.0, 0.0, 10.0)
+
+    assert not gate.allow(TAG, 11.3)  # поза «старше» шага ожидания, но робот никуда не делся
+    assert tag_gate.POSE_FRESH_S > 2.0
 
 
 def test_nan_odometry_is_not_a_pose() -> None:
@@ -642,4 +654,6 @@ def test_keeper_node_wires_the_gate_and_steps_it_in_its_loop() -> None:
 
     assert "tag_gate.Relay(" in code
     assert code.index("tags.tick()") > code.index("executor.spin_once")
+    # С заслонкой цикл просыпается чаще: пропущенное пробуждение задерживает метку не больше чем на этот шаг.
+    assert "spin_step_s = SPIN_STEP_S if tags is None else TAGS_SPIN_STEP_S" in code
     assert "if arguments.tags_in and arguments.tags_out:" in code
