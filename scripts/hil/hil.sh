@@ -280,6 +280,9 @@ check_hil_paths() {
         on | off) ;;
         *) die "HIL_GUARD_SOUND='$HIL_GUARD_SOUND' — on или off" ;;
     esac
+    # Имя образа уходит в команду compose на песочнице: только символы имени образа и тега.
+    [[ "$HIL_ROUTER_IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]*$ ]] \
+        || die "HIL_ROUTER_IMAGE='$HIL_ROUTER_IMAGE' — нужно имя образа роутера песочницы (имя:тег)"
     check_hil_registry
 }
 
@@ -379,8 +382,8 @@ sound_verify_maps() {
 # ── Песочница ─────────────────────────────────────────────────────────────
 
 sim_env() {
-    printf 'HIL_ROBOT_ID=%s HIL_SANDBOX_IP=%s HIL_ZENOH_CONNECT=%s SIM_IMAGE=%s SIM_PREFIX=%s SIM_WORLD=%s SIM_DRI_CARD=%s SIM_DRI_RENDER=%s' \
-        "$(q "$HIL_ROBOT_ID")" "$(q "$HIL_SANDBOX_IP")" "$(q "$(zenoh_connect)")" "$(q "$HIL_SIM_IMAGE")" \
+    printf 'HIL_ROBOT_ID=%s HIL_SANDBOX_IP=%s HIL_ZENOH_CONNECT=%s HIL_ROUTER_IMAGE=%s SIM_IMAGE=%s SIM_PREFIX=%s SIM_WORLD=%s SIM_DRI_CARD=%s SIM_DRI_RENDER=%s' \
+        "$(q "$HIL_ROBOT_ID")" "$(q "$HIL_SANDBOX_IP")" "$(q "$(zenoh_connect)")" "$(q "$HIL_ROUTER_IMAGE")" "$(q "$HIL_SIM_IMAGE")" \
         "$(q "$HIL_SIM_PREFIX")" "$(q "$HIL_SIM_WORLD")" "$(q "$HIL_SIM_DRI_CARD")" "$(q "$HIL_SIM_DRI_RENDER")"
 }
 sim_compose() {  # sim_compose <args compose>...
@@ -677,7 +680,11 @@ preflight() {
         || die "на песочнице нет $HIL_SANDBOX_REPO с docker/sim/compose.hil.yaml (см. план §8)"
     rsh "$HIL_SANDBOX_HOST" "docker image inspect $(q "$HIL_SIM_IMAGE") >/dev/null" \
         || die "на песочнице нет образа $HIL_SIM_IMAGE (docker build -f docker/sim/Dockerfile -t $HIL_SIM_IMAGE .)"
-    log "ROBOT_ID=$HIL_ROBOT_ID, песочница $HIL_SANDBOX_IP (iface=${HIL_SANDBOX_IFACE:-—}), роутеры робота: $HIL_ROBOT_ROUTERS"
+    # Образ роутера песочницы (#5242): без него compose пошёл бы за ним в сеть и встал бы на пробе линка,
+    # когда замок уже взят. Отказ здесь, до замка и до робота, с командой сборки.
+    rsh "$HIL_SANDBOX_HOST" "docker image inspect $(q "$HIL_ROUTER_IMAGE") >/dev/null" \
+        || die "на песочнице нет образа роутера $HIL_ROUTER_IMAGE (docker build -t $HIL_ROUTER_IMAGE docker/common/zenoh-router; docs/runbooks/hil-turns.md §8.2)"
+    log "ROBOT_ID=$HIL_ROBOT_ID, песочница $HIL_SANDBOX_IP (iface=${HIL_SANDBOX_IFACE:-—}), роутеры робота: $HIL_ROBOT_ROUTERS, роутер песочницы: $HIL_ROUTER_IMAGE"
     check_sandbox_link
 }
 
@@ -722,13 +729,22 @@ link_probe_evidence() {
 # Поднимает роутер песочницы теми же настройками, что пойдут в HIL, и смотрит граф глазами
 # сим-образа: виден RSP робота — линк есть и ROBOT_ID совпал. Робот ещё в бою, его ros2-control
 # жив, поэтому число /controller_manager здесь не судим — это дело гейта после остановки моторов.
+# Код 2 — роутер песочницы поднялся не из образа HIL_ROUTER_IMAGE (#5242): чекаут песочницы со старым
+# compose.hil.yaml эту настройку не читает и молча поднял бы штатный роутер. С ним сеанс стенда снова растил
+# бы память роутеров и узлов робота, а узнать об этом можно было бы только по `docker stats` после сеанса.
 link_probe() {
-    local try out nodes
+    local try out nodes router_image
     log "проба линка: роутер песочницы и снимок графа сим-образом (моторы ещё не тронуты)"
     if ! sim_compose up -d --no-build zenoh-router >/dev/null 2>&1; then
         log "❌ роутер песочницы не поднялся (compose up zenoh-router)"
         return 1
     fi
+    router_image=$(rsh "$HIL_SANDBOX_HOST" "docker inspect -f '{{.Config.Image}}' $(q "$HIL_SIM_PREFIX-zenoh-router")" 2>/dev/null || true)
+    if [ "$router_image" != "$HIL_ROUTER_IMAGE" ]; then
+        log "❌ роутер песочницы запущен из образа '${router_image:-не прочитан}', а настроен $HIL_ROUTER_IMAGE"
+        return 2
+    fi
+    log "роутер песочницы: образ $router_image"
     for try in $(seq 1 "$HIL_LINK_PROBE_TRIES"); do
         out=$(rsh "$HIL_SANDBOX_HOST" "cd $(q "$HIL_SANDBOX_REPO") && $(sim_env) timeout $(q "$HIL_LINK_PROBE_TIMEOUT_S") docker compose -p $(q "$HIL_SIM_PROJECT") -f docker/sim/compose.yaml -f docker/sim/compose.hil.yaml run --rm --no-deps -T gazebo /ros_scripts/ros_with_namespace.sh python3 -m rob_box_sim.hil count --settle $(q "$HIL_LINK_PROBE_SETTLE_S") 2>/dev/null" || true)
         if has_line "$out" "$ROBOT_LINK_NODE"; then
@@ -771,9 +787,14 @@ cmd_on() {
     # Линк проверяется после замка (второй on не тронет роутер работающего HIL) и до остановки
     # моторов (#5270): робот ещё цел, отказ стоит секунды, а не простоя контура и голоса. Штатный
     # off здесь не нужен — на Pi ничего не менялось; гасим пробный роутер и снимаем замок сами.
-    if ! link_probe; then
+    local probe_rc=0
+    link_probe || probe_rc=$?
+    if [ "$probe_rc" -ne 0 ]; then
         sim_down
         rpi "$HIL_MAIN_HOST" lock-release "$HIL_LOCK" >/dev/null || log "⚠️  замок $HIL_LOCK не снят — scripts/hil/hil.sh off"
+        if [ "$probe_rc" -eq 2 ]; then
+            die "роутер песочницы не из образа $HIL_ROUTER_IMAGE: чекаут $HIL_SANDBOX_REPO на песочнице не читает HIL_ROUTER_IMAGE в docker/sim/compose.hil.yaml — обнови его до develop. Робот не тронут, замок снят"
+        fi
         die "песочница не видит $ROBOT_LINK_NODE робота: линка Zenoh нет или ROBOT_ID не совпадает. Робот не тронут, замок снят; сырьё выше"
     fi
     # Замок взят: дальше любой die возвращает робота штатным off, а не подсказкой (#5138).
