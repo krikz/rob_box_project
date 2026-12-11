@@ -23,6 +23,8 @@ host/
 └── chuangong/         # Агент доставки релиза на каждой Pi (ADR-0168, фаза B: fetch + проверка подписи +
     ├── chuangong/     #   stage + отчёт; ничего не переключает). Python 3 + PyYAML + cryptography, без pip.
     ├── systemd/       # chuangong.service/.timer и пример /etc/chuangong/chuangong.env — в репо, НЕ установлены
+    ├── agent_fingerprint.json  # версия агента и отпечаток его кода: код изменился — подними AGENT_VERSION
+    │                  #   и запиши отпечаток (tests/test_agent_version_guard.py --write), иначе тест красный
     └── tests/         # pytest без сети и Docker (фейки реестра, docker, zenoh)
 ```
 
