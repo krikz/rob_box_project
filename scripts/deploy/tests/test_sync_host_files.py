@@ -231,7 +231,11 @@ def test_apply_brings_an_old_agent_to_the_checkout_and_keeps_its_settings(tmp_pa
     assert result.returncode == 0, result.stderr
     assert board.agent_files() == checkout_agent(), "код агента на плате равен коду из чекаута файл в файл"
     assert board.env.read_text(encoding="utf-8") == BOARD_ENV, "режим и реестр агента — настройка платы, не чекаута"
-    assert board.calls("systemctl") == ["systemctl is-active chuangong.service"], "таймер и юниты не трогают"
+    # Таймер и юниты только спрашивают: установщик узнаёт, включён ли таймер, чтобы честно это назвать.
+    assert sorted(board.calls("systemctl")) == [
+        "systemctl is-active chuangong.service",
+        "systemctl is-enabled --quiet chuangong.timer",
+    ], "таймер и юниты не трогают"
     assert "агент приведён к чекауту" in result.stdout
 
 
@@ -286,7 +290,8 @@ def test_new_code_alone_does_not_restart_the_timer(tmp_path):
     result = board.run("--apply")
 
     assert result.returncode == 0, result.stderr
-    assert not any("chuangong.timer" in call for call in board.calls("systemctl"))
+    timer_calls = [call for call in board.calls("systemctl") if "chuangong.timer" in call]
+    assert timer_calls == ["systemctl is-enabled --quiet chuangong.timer"], "таймер только спрошен, не перезапущен"
 
 
 def test_what_is_not_installed_on_the_board_is_not_installed_by_the_sync(tmp_path):
