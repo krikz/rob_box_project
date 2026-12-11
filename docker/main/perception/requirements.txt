@@ -1,5 +1,5 @@
 # DeepSeek API (OpenAI-compatible SDK)
-openai>=3.63.0
+openai>=3.66.0
 
 # Timezone support for TimeAwarenessProvider
 pytz>=2026.6
