@@ -104,9 +104,12 @@ def test_names_match_the_nav2_start_script():
     """Имена темы и узла — те, что ставит start_nav2_direct.sh: разошлись — ноль уйдёт мимо сглаживателя."""
     from pathlib import Path
 
-    script = (Path(__file__).resolve().parents[3] / "docker/main/scripts/nav2/start_nav2_direct.sh").read_text(
-        encoding="utf-8"
-    )
+    script_path = Path(__file__).resolve().parents[3] / "docker/main/scripts/nav2/start_nav2_direct.sh"
+    if not script_path.exists():
+        # Скрипт запуска Nav2 живёт в rob_box_project. В CI ядра он есть после scripts/ci/robot_overlay.sh,
+        # в чистом чекауте ядра сверять не с чем.
+        pytest.skip("нет чекаута робота: сверка имён с start_nav2_direct.sh идёт после robot_overlay.sh")
+    script = script_path.read_text(encoding="utf-8")
     raw = fph.NAV_RAW_CMD_VEL_TOPIC.lstrip("/")
     direct = fph.NAV_CMD_VEL_TOPIC.lstrip("/")
     assert f"SMOOTHER_REMAP=(-r cmd_vel:={raw} -r cmd_vel_smoothed:={direct})" in script
