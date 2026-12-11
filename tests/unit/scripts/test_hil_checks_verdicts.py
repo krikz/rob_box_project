@@ -508,6 +508,53 @@ def test_host_cancel_pass_and_not_triggered_without_cancel():
     assert vd.v_host_cancel(vd.parse_probe(_drop_rows(killed=False, canceled=False)), 2.0).status == vd.NOT_TRIGGERED
 
 
+def _latched_history():
+    """Что слушатель печатает на старте: тема статуса хранит все цели с запуска сервера действия."""
+    return [
+        pr(0.1, "NAV_STATUS", goal="old_nav", status="SUCCEEDED"),
+        pr(0.1, "FP_STATUS", goal="old_fp", status="SUCCEEDED"),
+        pr(0.1, "FP_STATUS", goal="older_fp", status="CANCELED"),
+    ]
+
+
+def test_host_cancel_ignores_succeeded_goals_of_the_past():
+    """Стенд 11.12.2026 (#5483): честная отмена давала FAIL «ложный приехал» из-за SUCCEEDED прошлой цели."""
+    v = vd.v_host_cancel(vd.parse_probe(_latched_history() + _drop_rows(killed=False)), 2.0)
+    assert v.status == vd.PASS, v.line()
+    # Своя цель, принятая в этой пробе и дошедшая до SUCCEEDED, по-прежнему красная.
+    own = _latched_history() + _drop_rows(killed=False, fp_end="SUCCEEDED")
+    assert vd.v_host_cancel(vd.parse_probe(own), 2.0).status == vd.FAIL
+
+
+def _arrived_after_mark(mark):
+    return [
+        pr(1.0, "NAV_STATUS", goal="n1", status="EXECUTING"),
+        pr(1.2, "FP_STATUS", goal="f1", status="EXECUTING"),
+        pr(2.0, "MUX", v="+0.080", w="+0.000"),
+        mark,
+        pr(10.6, "FP_STATUS", goal="f1", status="SUCCEEDED"),
+        pr(10.7, "NAV_STATUS", goal="n1", status="SUCCEEDED"),
+        pr(11.0, "MUX", v="+0.000", w="+0.000"),
+    ]
+
+
+def test_client_kill_says_that_the_robot_drove_on_to_the_goal():
+    """Сервер действия о смерти клиента не знает: цель доезжает. Это не срабатывание защиты и не её отказ."""
+    rows = _arrived_after_mark(pr(3.0, "CLIENT_KILLED", pid="4242", signal="TERM"))
+    v = vd.v_client_kill(vd.parse_probe(rows), 2.0)
+    assert v.status == vd.NOT_TRIGGERED
+    line = v.line()
+    assert "после маркера родитель SUCCEEDED sim=10.70" in line and "ехал ещё 7.7 с" in line
+    assert "сервер действия о смерти клиента не узнал" in line
+
+
+def test_host_cancel_fails_when_the_goal_arrives_after_the_cancel():
+    rows = _arrived_after_mark(pr(3.0, "HOST_CANCEL", action="navigate_to_pose"))
+    v = vd.v_host_cancel(vd.parse_probe(rows), 2.0)
+    assert v.status == vd.FAIL
+    assert "отмена с хоста робота не остановила" in v.line()
+
+
 def test_host_cancel_counts_only_observed_follow():
     rows = [pr(0.0, "FP_STATUS", goal="replayed", status="ABORTED")] + _drop_rows(killed=False)
     v = vd.v_host_cancel(vd.parse_probe(rows), 2.0)
