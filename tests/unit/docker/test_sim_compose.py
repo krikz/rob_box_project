@@ -263,10 +263,12 @@ def test_sim_and_robot_global_costmap_take_rtabmap_map():
     assert none_plugins == [name for name in robot_gc["plugins"] if name != "static_layer"]
 
 
-def test_sim_smoother_chain_on_by_default_robot_has_no_switch():
+def test_smoother_chain_is_on_by_default_in_sim_and_on_the_robot():
+    # #5455, решение владельца 11.12.2026: сглаживатель в цепочке и на роботе. Оверлеи параметров — только сим.
     assert _env(SIM_COMPOSE["nav2"])["NAV2_SMOOTH_CMD_VEL"] == "${SIM_SMOOTH_CMD_VEL:-true}"
     env = _env(MAIN_COMPOSE["nav2"])
-    assert "NAV2_SMOOTH_CMD_VEL" not in env and "NAV2_PARAMS_OVERLAYS" not in env
+    assert env["NAV2_SMOOTH_CMD_VEL"] == "${NAV2_SMOOTH_CMD_VEL:-true}"
+    assert "NAV2_PARAMS_OVERLAYS" not in env
 
 
 # ── Видео картографии: rtabmap в mapping только в симе ───────────────────────
