@@ -5,9 +5,8 @@
 Тулы навигации (``rob_box_mcp_tools.tools.navigation.ControllerHalt``) и нода-сторож
 (``rob_box_teleop.followpath_watchdog_node``) берут имена отсюда.
 
-``HaltTwist`` — нулевая скорость от имени Nav2 (#5455). Ею пользуется сторож. Тулы навигации пока публикуют ноль
-сами, прямо в ``NAV_CMD_VEL_TOPIC``: образ ``voice-assistant`` ставит этот пакет из тега ``rob_box_dialog_core``
-(ADR-0167), и новое имя появится там только после выпуска ядра и подъёма пина.
+``HaltTwist`` — нулевая скорость от имени Nav2 (#5455). Ею пользуются и сторож, и тулы навигации (#5481).
+Образ ``voice-assistant`` ставит этот пакет из тега ``rob_box_dialog_core`` (ADR-0167): класс там с v0.7.41.
 """
 
 from typing import Callable
