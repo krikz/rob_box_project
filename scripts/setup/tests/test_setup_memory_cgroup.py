@@ -6,6 +6,9 @@
 
 setup_node.sh подключается с ROBBOX_SETUP_SOURCE_ONLY=1 (только функции), sudo подменён функцией, файлы
 ядра — во временном каталоге (ROBBOX_CGROUP_CONTROLLERS, ROBBOX_CMDLINE_FILE). Без сети, без root.
+
+На Ubuntu 26.04 загрузку ведёт piboot-try (#5369): cmdline.txt лежит в /boot/firmware/current/, а новое ядро
+ждёт пробной загрузки в /boot/firmware/new/ со своей копией. Эта раскладка проверяется через ROBBOX_BOOT_DIR.
 """
 
 from __future__ import annotations
@@ -130,3 +133,101 @@ def test_setup_calls_the_step_for_every_node():
     text = SETUP.read_text(encoding="utf-8")
     main_body = re.search(r"(?ms)^main\(\) \{\n(.*?)^\}", text).group(1)
     assert re.search(r"(?m)^\s+setup_memory_cgroup$", main_body)
+
+
+# --------------------------------------------------------------------------- Ubuntu 26.04, piboot-try (#5369)
+
+
+def _run_boot_dir(tmp_path: Path, files: dict[str, bytes], controllers: str = WITHOUT_MEMORY):
+    """Раскладка /boot/firmware во временном каталоге; путь к cmdline.txt функция выбирает сама."""
+    boot = tmp_path / "firmware"
+    for relative, content in files.items():
+        target = boot / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    boot.mkdir(parents=True, exist_ok=True)
+    controllers_path = tmp_path / "cgroup.controllers"
+    controllers_path.write_text(controllers, encoding="ascii")
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(tmp_path),
+        "SETUP": str(SETUP),
+        "ROBBOX_CGROUP_CONTROLLERS": str(controllers_path),
+        "ROBBOX_BOOT_DIR": str(boot),
+        "SUDO_LOG": str(tmp_path / "sudo.log"),
+    }
+    result = subprocess.run(
+        ["bash", "-c", HARNESS], env=env, capture_output=True, text=True, encoding="utf-8", timeout=60
+    )
+    return result, boot
+
+
+def test_piboot_try_layout_gets_the_parameter_in_current(tmp_path):
+    """Ubuntu 26.04: cmdline.txt лежит в current/, в корне раздела его нет."""
+    original = MAIN_CMDLINE.encode() + b"\n"
+
+    result, boot = _run_boot_dir(tmp_path, {"current/cmdline.txt": original, "current/state": b"good\n"})
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (boot / "current" / "cmdline.txt").read_bytes() == MAIN_CMDLINE.encode() + b" cgroup_enable=memory\n"
+    assert (boot / "current" / "cmdline.txt.bak-robbox").read_bytes() == original
+    assert not (boot / "cmdline.txt").exists(), "файл в корне раздела создавать нельзя: загрузчик его не читает"
+
+
+def test_kernel_waiting_for_its_trial_boot_gets_the_parameter_too(tmp_path):
+    """В new/ лежит ядро, которое загрузится на пробу: его cmdline.txt снят с current/ раньше нашей правки."""
+    original = MAIN_CMDLINE.encode() + b"\n"
+
+    result, boot = _run_boot_dir(
+        tmp_path,
+        {"current/cmdline.txt": original, "new/cmdline.txt": original, "new/state": b"unknown\n"},
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    for directory in ("current", "new"):
+        written = (boot / directory / "cmdline.txt").read_bytes()
+        assert written == MAIN_CMDLINE.encode() + b" cgroup_enable=memory\n", directory
+        assert written.count(b"cgroup_enable=memory") == 1
+
+
+def test_only_the_file_without_the_parameter_is_written(tmp_path):
+    """current/ уже с параметром (перенесён со старой раскладки), new/ — без: пишется только new/."""
+    with_parameter = MAIN_CMDLINE.encode() + b" cgroup_enable=memory\n"
+
+    result, boot = _run_boot_dir(
+        tmp_path,
+        {"current/cmdline.txt": with_parameter, "new/cmdline.txt": MAIN_CMDLINE.encode() + b"\n"},
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (boot / "current" / "cmdline.txt").read_bytes() == with_parameter
+    assert not (boot / "current" / "cmdline.txt.bak-robbox").exists()
+    assert (boot / "new" / "cmdline.txt").read_bytes() == with_parameter
+    assert "уже записан" in result.stdout
+
+
+def test_legacy_layout_is_still_found_through_the_boot_directory(tmp_path):
+    """Ubuntu 24.04 и 25.04: cmdline.txt в корне раздела — как раньше."""
+    result, boot = _run_boot_dir(tmp_path, {"cmdline.txt": MAIN_CMDLINE.encode()})
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (boot / "cmdline.txt").read_bytes() == MAIN_CMDLINE.encode() + b" cgroup_enable=memory"
+
+
+def test_current_wins_over_a_stale_file_in_the_partition_root(tmp_path):
+    """После переезда в корне мог остаться чужой cmdline.txt: загрузчик читает current/, правим его."""
+    stale = b"console=tty1 root=LABEL=old\n"
+
+    result, boot = _run_boot_dir(tmp_path, {"cmdline.txt": stale, "current/cmdline.txt": MAIN_CMDLINE.encode() + b"\n"})
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (boot / "cmdline.txt").read_bytes() == stale
+    assert b"cgroup_enable=memory" in (boot / "current" / "cmdline.txt").read_bytes()
+
+
+def test_empty_boot_directory_is_a_warning(tmp_path):
+    result, boot = _run_boot_dir(tmp_path, {})
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "не найден" in result.stdout
+    assert list(boot.iterdir()) == []

@@ -285,6 +285,8 @@ jobs:
       # контроллер memory (#5352): setup_node.sh идёт через bash на копиях файлов ядра.
       # test_main_can_overlays.py — чистая карта Main Pi получает оверлеи CAN-шилда и после них перезагрузку
       # (#5369): скрипты host/main идут через bash на снимках config.txt с плат, systemctl и ip — фейки в PATH.
+      # test_main_piboot_layout.py — Main Pi на Ubuntu 26.04 (piboot-try, #5369): новое ядро принимается только
+      # с сетевой картой и двумя шинами CAN; оверлеи CAN находятся в config.txt после переезда раскладки.
       # test_diagnose_runner_network.py — диагностика сети раннера проверяет цели деплоя и сеть не меняет (#5411):
       # скрипт идёт через bash, платы и реестр — серверы на 127.0.0.1.
       - name: Release delivery self-tests (ADR-0168, #4375)
@@ -298,6 +300,7 @@ jobs:
             scripts/setup/tests/test_setup_needrestart.py \
             scripts/setup/tests/test_setup_memory_cgroup.py \
             scripts/setup/tests/test_main_can_overlays.py \
+            scripts/setup/tests/test_main_piboot_layout.py \
             scripts/deploy/tests/test_sync_host_files.py \
             scripts/ci/tests/test_deploy_host_files_step.py \
             scripts/ci/tests/test_build_all_release_step.py \
@@ -1091,9 +1094,12 @@ jobs:
       # Issue #5369: скрипты пишут в config.txt загрузчика Main Pi и ставят сервис CAN, запускаются
       # с sudo — замечание shellcheck здесь блокирует. Поведение проверяет
       # scripts/setup/tests/test_main_can_overlays.py (job offline tests).
+      # piboot-validate решает, принять ли новое ядро на Ubuntu 26.04: ошибка в нём оставит плату
+      # на старом ядре или примет ядро без CAN. Поведение — scripts/setup/tests/test_main_piboot_layout.py.
       - name: Main Pi CAN overlays and host installer (issue 5369)
         run: |
           shellcheck host/main/ensure_can_overlays.sh host/main/install_host_scripts.sh
+          shellcheck --shell=sh host/main/piboot-validate
 
       # Issue #4375: платы за пробросом портов на роутере робота. board_ssh_targets.sh пишет файл
       # настроек ssh деплоя, check_board_role.sh останавливает деплой на чужой плате — замечание

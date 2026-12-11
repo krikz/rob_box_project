@@ -1356,34 +1356,60 @@ setup_needrestart() {
 # docker не считает память контейнеров, `docker stats` и cAdvisor показывают ноль, пределы памяти в compose
 # не действуют. Замер 10.12.2026: так было на Main Pi (Ubuntu 25.04, ядро 6.14.0-1019-raspi); на Vision Pi и
 # Sound Pi (Ubuntu 24.04, ядро 6.8) контроллер включён и без параметра.
-# Параметр cgroup_enable=memory в /boot/firmware/cmdline.txt отменяет запрет загрузчика. Он действует после
+# Параметр cgroup_enable=memory в cmdline.txt отменяет запрет загрузчика. Он действует после
 # перезагрузки платы; саму перезагрузку эта функция не делает.
+#
+# Где лежит cmdline.txt:
+#   Ubuntu 24.04 и 25.04 — /boot/firmware/cmdline.txt;
+#   Ubuntu 26.04 (пакет piboot-try) — /boot/firmware/current/cmdline.txt. Новое ядро ждёт пробной загрузки
+#   в /boot/firmware/new/ со своей копией cmdline.txt: piboot-try снимает её с current/ в момент установки ядра.
+#   Поэтому параметр пишется в оба файла, иначе первая загрузка нового ядра пройдёт без него.
+#   Источник: пакет piboot-try 1.1ubuntu0.1, /usr/share/flash-kernel/functions, метод pi-try.
+
+# Файлы cmdline.txt, которые читает загрузчик этой платы, по строке. Пусто — файла нет.
+memory_cgroup_cmdline_files() {
+    local boot_dir="${ROBBOX_BOOT_DIR:-/boot/firmware}"
+    if [ -n "${ROBBOX_CMDLINE_FILE:-}" ]; then
+        [ -f "$ROBBOX_CMDLINE_FILE" ] && echo "$ROBBOX_CMDLINE_FILE"
+        return 0
+    fi
+    if [ -f "$boot_dir/current/cmdline.txt" ]; then
+        echo "$boot_dir/current/cmdline.txt"
+        [ -f "$boot_dir/new/cmdline.txt" ] && echo "$boot_dir/new/cmdline.txt"
+        return 0
+    fi
+    [ -f "$boot_dir/cmdline.txt" ] && echo "$boot_dir/cmdline.txt"
+    return 0
+}
 
 setup_memory_cgroup() {
     log_step "Учёт памяти контейнеров: контроллер memory в cgroup (#5352)"
     local controllers="${ROBBOX_CGROUP_CONTROLLERS:-/sys/fs/cgroup/cgroup.controllers}"
-    local cmdline="${ROBBOX_CMDLINE_FILE:-/boot/firmware/cmdline.txt}"
+    local cmdline files
     if grep -qw memory "$controllers" 2>/dev/null; then
         log_success "контроллер memory включён — docker считает память контейнеров"
         return 0
     fi
-    if [ ! -f "$cmdline" ]; then
-        log_warning "$cmdline не найден — cgroup_enable=memory не записан, docker память контейнеров не считает"
+    files="$(memory_cgroup_cmdline_files)"
+    if [ -z "$files" ]; then
+        log_warning "cmdline.txt не найден в ${ROBBOX_CMDLINE_FILE:-${ROBBOX_BOOT_DIR:-/boot/firmware}} — cgroup_enable=memory не записан, docker память контейнеров не считает"
         return 0
     fi
-    if grep -qw 'cgroup_enable=memory' "$cmdline"; then
-        log_info "cgroup_enable=memory уже записан в $cmdline — подействует после перезагрузки платы"
-        return 0
-    fi
-    # cmdline.txt — одна строка. Параметр дописывается в её конец; вторая строка ядру не видна.
-    if sudo cp -p "$cmdline" "$cmdline.bak-robbox" \
-        && sudo sed -i '1 s/[[:space:]]*$/ cgroup_enable=memory/' "$cmdline" \
-        && grep -qw 'cgroup_enable=memory' "$cmdline"; then
-        log_success "cgroup_enable=memory записан в $cmdline (копия — $cmdline.bak-robbox)"
-        log_warning "Параметр подействует после перезагрузки платы"
-    else
-        log_warning "cgroup_enable=memory не записан в $cmdline — docker память контейнеров не считает"
-    fi
+    while IFS= read -r cmdline; do
+        if grep -qw 'cgroup_enable=memory' "$cmdline"; then
+            log_info "cgroup_enable=memory уже записан в $cmdline — подействует после перезагрузки платы"
+            continue
+        fi
+        # cmdline.txt — одна строка. Параметр дописывается в её конец; вторая строка ядру не видна.
+        if sudo cp -p "$cmdline" "$cmdline.bak-robbox" \
+            && sudo sed -i '1 s/[[:space:]]*$/ cgroup_enable=memory/' "$cmdline" \
+            && grep -qw 'cgroup_enable=memory' "$cmdline"; then
+            log_success "cgroup_enable=memory записан в $cmdline (копия — $cmdline.bak-robbox)"
+            log_warning "Параметр подействует после перезагрузки платы"
+        else
+            log_warning "cgroup_enable=memory не записан в $cmdline — docker память контейнеров не считает"
+        fi
+    done <<< "$files"
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
