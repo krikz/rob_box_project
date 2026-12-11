@@ -384,7 +384,10 @@ def switch_readiness(
 
     * бандл нового релиза распакован (маркер stage с тем же sha256) и его образы на плате;
     * если прежний релиз назван: его ``release.yaml`` передан и называет тот же релиз,
-      бандл распакован, в нём есть compose роли, образы на плате.
+      бандл распакован, в нём есть compose роли, образы на плате;
+    * сервисы роли сейчас работают на образах прежнего релиза (``running_images_drift``).
+      Если после adopt стек сменил обычный деплой, «прежний релиз» уже не то, что работает:
+      откат вернул бы плату не туда, откуда она ушла.
 
     Без ``previous`` (первый релиз на плате) проверяется только новый релиз: откатываться не на что.
     """
@@ -417,9 +420,38 @@ def switch_readiness(
             compose = _rollback_compose_dir(Path("."), role, previous_release, root) / COMPOSE_FILE_NAME
             if not compose.is_file():
                 problems.append({"what": "previous_compose_missing", "release": previous, "file": str(compose)})
+            problems.extend(_running_drift(docker, role, previous_release))
     if not problems:
         return None
     return {"what": problems[0]["what"], "problems": problems}
+
+
+def _running_drift(docker: Any, role: str, previous_release: dict[str, Any]) -> list[dict[str, Any]]:
+    """Сервисы роли, которые работают не на образах прежнего релиза. Пусто — расхождения нет.
+
+    Сравниваются идентификаторы образов: ``docker.image_id(ref)`` прежнего релиза и образ работающего
+    контейнера сервиса (``docker.running_compose_image_ids()``), как это делает adopt. Сервисы compose,
+    которых в ``roles.<role>.images`` нет (сторонние образы), не сравниваются. Образ, которого нет на
+    плате, уже назван в ``previous_images_missing`` и здесь пропускается.
+    """
+    expected = {
+        service: docker.image_id(ref)
+        for service, ref in _digest_images(role, _role_entry(previous_release, role)).items()
+    }
+    try:
+        running = docker.running_compose_image_ids()
+    except Exception as exc:  # noqa: BLE001 — что работает, узнать не удалось: ручаться за откат нельзя
+        reason = str(getattr(exc, "reason", None) or type(exc).__name__)
+        detail = str(getattr(exc, "detail", None) or exc)
+        return [{"what": "running_probe_failed", "error": reason, "detail": detail}]
+    drift = [
+        {"service": service, "expected": image_id, "running": running.get(service) or []}
+        for service, image_id in sorted(expected.items())
+        if image_id is not None and running.get(service) != [image_id]
+    ]
+    if not drift:
+        return []
+    return [{"what": "running_images_drift", "release": previous_release["release"], "services": drift}]
 
 
 def execute_role(
@@ -463,7 +495,8 @@ def execute_role(
     Исключение действия шага наверх не уходит: оно записано в ``commands`` и в ``detail``.
 
     ``require_ready=True`` — до ``compose_down`` идёт ``switch_readiness``: бандлы и образы
-    нового и прежнего релиза на плате. Не готово — ``blocked`` / ``not_ready`` с перечнем
+    нового и прежнего релиза на плате, сервисы роли работают на образах прежнего релиза.
+    Не готово — ``blocked`` / ``not_ready`` с перечнем
     нехваток в ``detail``; ``execute`` остаётся ``False``, docker не тронут. Цепочка
     активации передаёт ``True``; дефолт ``False`` оставлен вызовам без раскладки бандлов.
 

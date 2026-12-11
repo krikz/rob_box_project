@@ -107,6 +107,13 @@ class _Docker:
     def image_present(self, ref):
         return True
 
+    def image_id(self, ref):
+        return "sha256:the-only-image"
+
+    def running_compose_image_ids(self):
+        # _release даёт каждой роли один сервис <роль>-svc на одном и том же образе.
+        return {f"{role}-svc": ["sha256:the-only-image"] for role in ("vision", "sound", "main")}
+
     def hotpatched_containers(self):
         return []
 

@@ -1065,6 +1065,11 @@ def _ready_case(tmp_path):
         (bundle / MARKER).write_text(data["roles"]["vision"]["bundle"]["sha256"] + "\n", encoding="utf-8")
         present.extend(data["roles"]["vision"]["images"].values())
     docker = FakeDocker(present=present, topics=[VISION_TOPIC])
+    # Идентификатор образа — по его ссылке; сейчас работают образы прежнего релиза.
+    docker.image_ids = {ref: f"sha256:id-of-{ref[-12:]}" for ref in present}
+    docker.compose_images = {
+        service: {docker.image_ids[ref]} for service, ref in previous_release["roles"]["vision"]["images"].items()
+    }
     state_dir = tmp_path / "var" / "chuangong"
     state_dir.mkdir(parents=True)
     (state_dir / "current").write_text("2026.11.09-1\n", encoding="utf-8")
@@ -1211,3 +1216,72 @@ def test_readiness_is_off_by_default(tmp_path):
     result = execute_role(release, "vision", **kwargs)
 
     assert result["state"] == "role_switched", result
+
+
+# --- #4917: до compose_down работают именно образы прежнего релиза ---
+
+
+def test_stack_changed_by_a_deploy_since_adoption_blocks_the_switch(tmp_path):
+    """После adopt стек сменил обычный деплой: работает не то, что называет current.
+
+    Откат на «прежний релиз» вернул бы плату не туда, откуда она ушла, — переключать нельзя.
+    """
+    release, docker, kwargs = _ready_case(tmp_path)
+    docker.compose_images["vision-svc1"] = {"sha256:id-of-a-later-deploy"}
+
+    result = execute_role(release, "vision", **kwargs)
+
+    _assert_not_ready(result, docker, "running_images_drift")
+    problem = result["detail"]["problems"][0]
+    assert problem["release"] == "2026.11.09-1"
+    assert [entry["service"] for entry in problem["services"]] == ["vision-svc1"]
+    assert problem["services"][0]["running"] == ["sha256:id-of-a-later-deploy"]
+    assert problem["services"][0]["expected"].startswith("sha256:id-of-")
+
+
+def test_role_service_that_is_not_running_counts_as_drift(tmp_path):
+    release, docker, kwargs = _ready_case(tmp_path)
+    del docker.compose_images["vision-svc0"]
+
+    result = execute_role(release, "vision", **kwargs)
+
+    _assert_not_ready(result, docker, "running_images_drift")
+    assert result["detail"]["problems"][0]["services"] == [
+        {
+            "service": "vision-svc0",
+            "expected": docker.image_ids[kwargs["previous_release"]["roles"]["vision"]["images"]["vision-svc0"]],
+            "running": [],
+        }
+    ]
+
+
+def test_services_outside_the_release_are_not_compared(tmp_path):
+    """Сторонние сервисы compose (роутер zenoh, сборщики журналов) в образах релиза не названы."""
+    release, docker, kwargs = _ready_case(tmp_path)
+    docker.compose_images["zenoh-router"] = {"sha256:id-of-eclipse-zenoh"}
+
+    result = execute_role(release, "vision", **kwargs)
+
+    assert result["state"] == "role_switched", result
+
+
+def test_docker_probe_failure_blocks_the_switch(tmp_path):
+    """Что работает, узнать не удалось — ручаться за откат нельзя."""
+    release, docker, kwargs = _ready_case(tmp_path)
+    docker.compose_probe_errors["vision-svc0"] = "permission denied"
+
+    result = execute_role(release, "vision", **kwargs)
+
+    _assert_not_ready(result, docker, "running_probe_failed")
+    assert result["detail"]["problems"][0]["error"] == "compose_probe_failed"
+
+
+def test_missing_previous_image_is_reported_once_not_as_drift(tmp_path):
+    """Образа прежнего релиза нет на плате: это previous_images_missing, дрейф по нему не считается."""
+    release, docker, kwargs = _ready_case(tmp_path)
+    gone = kwargs["previous_release"]["roles"]["vision"]["images"]["vision-svc0"]
+    docker.present.discard(gone)
+
+    result = execute_role(release, "vision", **kwargs)
+
+    _assert_not_ready(result, docker, "previous_images_missing")
