@@ -24,6 +24,8 @@
 #
 # Запуск из корня репо (песочница 10.1.1.250, Intel iGPU — card1):
 #   docker build -f docker/sim/Dockerfile -t rob_box_sim:local .
+# Образ пересобирается после правки плагина дерева Nav2 (docker/main/nav2/): с образом из других исходников
+# сервис nav2 не стартует и называет причину (nav2_plugin_fresh.sh, #5484).
 #   SIM_DRI_CARD=/dev/dri/card1 docker compose -f docker/sim/compose.yaml up -d --no-build
 #
 # Контрольный прогон P0 (#5180) — N стартов, штатный healthcheck трёх узлов,
@@ -46,6 +48,7 @@
 #   SIM_CAMERA_YAW_ERROR  поворот оси камеры относительно URDF, рад (0) — гипотеза калибровки, #4346
 #   SIM_APRILTAG_SIZE  size apriltag_node, м (0.119 — как на роботе; 0.16 — как до 11.03.2026)
 #   SIM_TAG_LINEAR_VARIANCE  вес тега в графе rtabmap (пусто — 0.0001 из rtabmap.launch.py)
+#   SIM_STALE_NAV2_PLUGIN  allow — nav2 стартует с плагином дерева, собранным из других исходников (#5484)
 #
 # Теги (#4346): мир polygon_tags + SIM_CAMERA=true + профиль tags (apriltag_node):
 #   SIM_WORLD=polygon_tags SIM_CAMERA=true docker compose -f docker/sim/compose.yaml --profile tags up -d
@@ -203,11 +206,20 @@ services:
         /sim_nav2/planner_${SIM_PLANNER:-navfn}.yaml
         /sim_nav2/footprint_${SIM_FOOTPRINT:-urdf}.yaml
       NAV2_SMOOTH_CMD_VEL: ${SIM_SMOOTH_CMD_VEL:-true}
+      # #5484: дерево поведения приходит из чекаута, плагин дерева — из образа сима. Боевой скрипт запуска перед
+      # узлами зовёт эту проверку: образ, собранный из других исходников плагина, nav2 не запускает и пишет,
+      # что пересобрать. Своей команды у сервиса нет — запуск тот же, что на роботе.
+      NAV2_BT_PLUGIN_CHECK: /sim_checks/nav2_plugin_fresh.sh
+      #   SIM_STALE_NAV2_PLUGIN  allow — стартовать с несвежим плагином (опыт с деревом под старый плагин)
+      SIM_STALE_NAV2_PLUGIN: ${SIM_STALE_NAV2_PLUGIN:-}
     volumes:
       - sim-maps:/maps:ro
       - ../../src/rob_box_sim/config/nav2:/sim_nav2:ro
       # extends заменяет volumes целиком: том #4475 из main сюда не переезжает.
       - ../../src/rob_box_teleop/rob_box_teleop:/opt/rob_box/teleop/rob_box_teleop:ro
+      # #5484: проверка свежести плагина дерева и исходники, с которыми она сверяет отметку образа.
+      - ./nav2_plugin_fresh.sh:/sim_checks/nav2_plugin_fresh.sh:ro
+      - ../main/nav2:/checkout_nav2:ro
     # У робота nav2 ждёт ещё ros2-control и lslidar; в симе их заменяет gazebo.
     depends_on: !override
       - zenoh-router

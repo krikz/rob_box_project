@@ -10,6 +10,8 @@
 #
 # Сборка из корня репо:
 #   docker build -f docker/sim/Dockerfile -t rob_box_sim:local .
+# Пересобирать после правки плагина дерева Nav2 (docker/main/nav2/*.cpp, *.hpp): nav2 в симе с образом,
+# собранным из других исходников, не стартует и говорит об этом (docker/sim/nav2_plugin_fresh.sh, #5484).
 #
 # Отличия от образов робота (arm64, ghcr.io/krikz/rob_box_base:*):
 #   * rtabmap — бинарь ros-humble-rtabmap-ros из репозитория ROS, а не
@@ -113,7 +115,13 @@ RUN material=/usr/share/ignition/ignition-rendering6/ogre2/media/materials/scrip
     fi \
     && rm -f "$lidar_patch"
 
+# #5484: дерево поведения приходит из чекаута (том /config), плагин — из образа. Образ старше дерева —
+# bt_navigator не загружает дерево с узлом, которого в плагине нет, и молча не активируется. Поэтому рядом с .so
+# лежит отметка: sha256 исходников, из которых он собран. Её сверяет docker/sim/nav2_plugin_fresh.sh перед
+# стартом nav2 в симе. Список файлов в отметке — тот же, что в COPY (tests/unit/docker/test_sim_nav2_plugin_fresh.py).
 COPY docker/main/nav2/would_spin_on_stall.cpp docker/main/nav2/turn_in_place_py.hpp /tmp/turn-bt/
+RUN mkdir -p /opt/rob_box && cd /tmp/turn-bt \
+    && sha256sum would_spin_on_stall.cpp turn_in_place_py.hpp > /opt/rob_box/nav2_bt_plugin.sha256
 RUN /bin/bash -c "source /opt/ros/humble/setup.bash && cd /tmp/turn-bt && \
     g++ -std=c++17 -fPIC -shared -DBT_PLUGIN_EXPORT \
       -I/opt/ros/humble/include \
