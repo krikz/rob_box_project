@@ -58,6 +58,8 @@ class RingReflex:
         self._timer: Optional[Any] = None
         self._silenced = False
         self.mode = REST
+        #: Сколько кадров анимации тишины кольцо приняло с последнего входа в тишину (строка лога ``led_node``, #3984).
+        self.silence_frames = 0
 
     def _cancel_timer(self) -> None:
         if self._timer is not None:
@@ -84,6 +86,7 @@ class RingReflex:
         if not self._ring.mono(*SOFTWARE_MODES[self.mode][step % SILENCE_STEPS]):
             self.mode = REST
             return
+        self.silence_frames += 1
         self._timer = self._call_later(SILENCE_STEP_S, functools.partial(self._breathe, step + 1))
 
     def on_turn_event(self, turn_id: str, stage: str, status: str) -> Optional[str]:
@@ -102,12 +105,19 @@ class RingReflex:
         self._timer = self._call_later(FLASH_S if mode in FLASHES else HOLD_MAX_S, self._rest)
         return mode
 
-    def on_state(self, state: str) -> None:
+    def on_state(self, state: str) -> Optional[str]:
         """Состояние диалога: ``silenced`` включает анимацию тишины, выход из неё возвращает покой (остальное решают
-        стадии)."""
+        стадии).
+
+        Возвращает режим кольца после смены или ``None``, если тишина не менялась. На входе в тишину ``REST`` значит,
+        что первый кадр на кольцо не ушёл и анимации нет.
+        """
         silenced = state.strip().lower() == "silenced"
         if silenced == self._silenced:
-            return
+            return None
         self._cancel_timer()
         self._silenced = silenced
+        if silenced:
+            self.silence_frames = 0
         self._rest()
+        return self.mode
