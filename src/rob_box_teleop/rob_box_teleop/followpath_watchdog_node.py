@@ -8,8 +8,9 @@
 Там же финальный подъезд к цели (#4694, ``YawAtGoal``): держит цель, едет, twist в ``/cmd_vel_yaw``.
 
 Срабатывание — как у тулов навигации (#4456): отмена цели ``controller_server`` через
-``/follow_path/_action/cancel_goal`` (по ``goal_id``) и нулевой ``Twist`` в ``/cmd_vel`` (имена — общие,
-``rob_box_core.follow_path_halt``). Каждое срабатывание пишется в журнал с ``goal_id`` и временем.
+``/follow_path/_action/cancel_goal`` (по ``goal_id``) и нулевой ``Twist`` от имени Nav2 — в ``/cmd_vel``, а когда
+в цепочке сглаживатель Nav2, на его вход (``rob_box_core.follow_path_halt.HaltTwist``, #5455).
+Каждое срабатывание пишется в журнал с ``goal_id`` и временем.
 Выход по SIGTERM (``docker stop``) — чистый: нода запускается без ``ros2 run`` и сама ловит SIGTERM.
 """
 
@@ -24,7 +25,7 @@ from geometry_msgs.msg import Twist
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
-from rob_box_core.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, NAV_CMD_VEL_TOPIC, ZERO_TWIST_REPEATS
+from rob_box_core.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, HaltTwist
 from rob_box_teleop import followpath_orphan as fo
 from rob_box_teleop.yaw_at_goal_node import YawAtGoal
 
@@ -84,7 +85,7 @@ class FollowPathWatchdogNode(Node):
             )
         self.create_subscription(GoalStatusArray, FOLLOW_STATUS_TOPIC, self._on_follow, qos)
         self._cancel_client = self.create_client(CancelGoal, FOLLOW_PATH_CANCEL_SRV)
-        self._cmd_vel = self.create_publisher(Twist, NAV_CMD_VEL_TOPIC, 10)
+        self._halt_twist = HaltTwist(self, Twist)
         self.create_timer(1.0 / max(rate, 1.0), self._tick)
         self._yaw = YawAtGoal(self, self._may_approach_goal)
         sources = ", ".join(source for source, _ in PARENT_STATUS_TOPICS)
@@ -118,17 +119,16 @@ class FollowPathWatchdogNode(Node):
 
     def _halt(self, goal_id: str, now: float, decision: fo.Decision) -> None:
         parent_status = fo.STATUS_NAMES.get(decision.parent_status, decision.parent_status)
-        self.get_logger().warning(
-            f"#4458 сирота FollowPath goal_id={goal_id} t={now:.3f}: "
-            f"{decision.parent_source} {decision.parent_goal} в {parent_status} дольше {self._timeout} с "
-            f"— отмена follow_path и cmd_vel=0"
-        )
         request = CancelGoal.Request()
         request.goal_info = self._follow_infos[goal_id]
         future = self._cancel_client.call_async(request)
         future.add_done_callback(lambda f, g=goal_id: self._on_cancel_done(g, f))
-        for _ in range(ZERO_TWIST_REPEATS):
-            self._cmd_vel.publish(Twist())
+        zero_topic = self._halt_twist.publish()
+        self.get_logger().warning(
+            f"#4458 сирота FollowPath goal_id={goal_id} t={now:.3f}: "
+            f"{decision.parent_source} {decision.parent_goal} в {parent_status} дольше {self._timeout} с "
+            f"— отмена follow_path и ноль в {zero_topic}"
+        )
 
     def _on_cancel_done(self, goal_id: str, future) -> None:
         try:
@@ -137,8 +137,7 @@ class FollowPathWatchdogNode(Node):
             self.get_logger().error(f"#4458 cancel_goal goal_id={goal_id}: сбой вызова: {exc}")
             return
         self.get_logger().info(f"#4458 cancel_goal goal_id={goal_id}: return_code={code}")
-        for _ in range(ZERO_TWIST_REPEATS):
-            self._cmd_vel.publish(Twist())
+        self._halt_twist.publish()
 
 
 def _raise_keyboard_interrupt(signum, frame) -> None:

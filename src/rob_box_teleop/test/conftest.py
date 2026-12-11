@@ -102,6 +102,11 @@ class FakeNode:
     def create_client(self, *args, **kwargs):
         return MagicMock()
 
+    def get_subscriptions_info_by_topic(self, topic):
+        # Граф: кто подписан на тему. Тест кладёт имена узлов в node.graph_subscribers[topic] (#5455).
+        names = self.__dict__.get("graph_subscribers", {}).get(topic, [])
+        return [types.SimpleNamespace(node_name=name) for name in names]
+
     def get_name(self):
         return self._name
 
