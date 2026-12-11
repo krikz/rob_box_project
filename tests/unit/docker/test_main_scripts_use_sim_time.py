@@ -67,6 +67,11 @@ ros2() {
 }
 xacro() { echo "XACRO: $*" >&2; echo '<robot name="stub"/>' ; }
 python3() {
+    # pose_keeper.py selftest --tag-gate (#5404): TAG_GATE_SELFTEST=fail — заслонка меток в образе не запускается.
+    if [[ "$1" == /scripts/pose_keeper.py && "$2" == selftest && "$3" == --tag-gate \
+        && "${TAG_GATE_SELFTEST:-}" == fail ]]; then
+        return 1
+    fi
     # pose_keeper.py start-pose (#5323): START_POSE_ANSWER — что он ответил бы стартовому скрипту.
     if [[ "$1" == /scripts/pose_keeper.py && "$2" == start-pose && -n "${START_POSE_ANSWER:-}" ]]; then
         echo "$START_POSE_ANSWER"
@@ -96,6 +101,7 @@ SIM_SWITCHES = (
     "USE_SIM_TIME", "URDF_SIM", "NAV2_PARAMS_OVERLAYS", "NAV2_SMOOTH_CMD_VEL", "RTABMAP_START_MODE",
     "RTABMAP_SIM_TAG_LINEAR_VARIANCE",
     "RTABMAP_ODOM_LOG_LEVEL",
+    "RTABMAP_TAG_GATE",
 )
 
 RTABMAP_ARGS = ["ros2", "launch", "rtabmap_launch", "rtabmap.launch.py", "use_sim_time:=false"]
@@ -265,6 +271,82 @@ def test_rtabmap_pose_keeper_gets_the_database_of_the_service_command():
     r = run_script("rtabmap/start_rtabmap.sh", args=args)
     assert r.returncode == 0, r.stdout
     assert RTABMAP_POSE_KEEPER + " --default-db /maps/rtabmap.db" in commands(r.stdout)
+
+
+# ── Заслонка меток (#5404): узел слушает метки через узел сторожа ──────────
+# Команда сервиса в docker-compose.yaml несёт tag_topic:=/detections и odom_topic:=/odom. В RTABMAP_ARGS их нет,
+# поэтому эталон «как на роботе» выше заслонку не видит; здесь — команда с ними.
+
+TAG_ARGS = RTABMAP_ARGS + ["tag_topic:=/detections", "odom_topic:=/odom"]
+TAG_LAUNCH_TAIL = (
+    " odom_topic:=/odom imu_topic:=/camera/imu/data wait_imu_to_init:=false localization:=true"
+    + RTABMAP_STOP
+    + RTABMAP_ODOM_LOG
+)
+TAG_GATE_KEYS = " --tags-in /detections --tags-out /rtabmap/tag_detections --tags-odom /odom"
+
+
+def test_rtabmap_listens_to_the_tag_gate_and_the_pose_keeper_feeds_it():
+    r = run_script("rtabmap/start_rtabmap.sh", args=TAG_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert (
+        "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false tag_topic:=/rtabmap/tag_detections"
+        + TAG_LAUNCH_TAIL
+    ) in commands(r.stdout)
+    assert RTABMAP_POSE_KEEPER + TAG_GATE_KEYS in commands(r.stdout)
+    assert "заслонка меток: узел слушает /rtabmap/tag_detections" in r.stdout
+
+
+def test_rtabmap_tag_gate_keys_stand_before_the_ros_arguments_of_the_pose_keeper():
+    # Всё после --ros-args сторож отдаёт rclpy: ключи заслонки там пропали бы.
+    r = run_script("rtabmap/start_rtabmap.sh", {"USE_SIM_TIME": "true"}, TAG_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert RTABMAP_POSE_KEEPER + TAG_GATE_KEYS + " --ros-args -p use_sim_time:=true" in commands(r.stdout)
+
+
+@pytest.mark.parametrize(
+    "env, said",
+    [
+        ({"RTABMAP_TAG_GATE": "off"}, "заслонка меток выключена (RTABMAP_TAG_GATE=off)"),
+        ({"TAG_GATE_SELFTEST": "fail"}, "WARN: заслонка меток не запускается"),
+    ],
+)
+def test_rtabmap_listens_to_the_detector_itself_when_the_gate_is_off_or_cannot_start(env, said):
+    # Узел, подписанный на выход заслонки, которой нет, меток не увидел бы вовсе: команда остаётся прежней.
+    r = run_script("rtabmap/start_rtabmap.sh", env, TAG_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert (
+        "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false tag_topic:=/detections"
+        + TAG_LAUNCH_TAIL
+    ) in commands(r.stdout)
+    assert RTABMAP_POSE_KEEPER in commands(r.stdout)
+    assert "--tags-in" not in r.stdout
+    assert said in r.stdout
+
+
+def test_rtabmap_without_a_tag_topic_has_no_gate():
+    r = run_script("rtabmap/start_rtabmap.sh", args=RTABMAP_ARGS + ["odom_topic:=/odom"])
+    assert r.returncode == 0, r.stdout
+    assert RTABMAP_POSE_KEEPER in commands(r.stdout)
+    assert "--tags-" not in r.stdout
+
+
+def test_rtabmap_refuses_an_unknown_tag_gate_value():
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_GATE": "yes"}, TAG_ARGS)
+    assert r.returncode == 1
+    assert "RTABMAP_TAG_GATE='yes'" in r.stdout
+    assert not any(line.startswith("RUN: ros2 launch") for line in commands(r.stdout))
+
+
+def test_rtabmap_service_command_carries_the_topics_the_gate_needs():
+    # Заслонка берёт вход и одометрию из команды сервиса: без tag_topic:= её просто нет (тест выше).
+    import yaml
+
+    compose = yaml.safe_load((REPO_ROOT / "docker" / "main" / "docker-compose.yaml").read_text(encoding="utf-8"))
+    service = compose["services"]["rtabmap"]
+    assert "tag_topic:=/detections" in service["command"]
+    assert "odom_topic:=/odom" in service["command"]
+    assert "RTABMAP_TAG_GATE=${RTABMAP_TAG_GATE:-on}" in service["environment"]
 
 
 # ── Поза после обрыва питания (#5323): аргумент initial_pose ────────────────

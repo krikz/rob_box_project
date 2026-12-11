@@ -156,6 +156,50 @@ if [ "$RTABMAP_START_MODE" = "localization" ]; then
     fi
 fi
 
+# ── Заслонка меток (#5404) ───────────────────────────────────────────────────
+# В режиме съёмки узел с меткой rtabmap оставляет в карте всегда, как бы мало робот ни сдвинулся: стоянка в виду
+# метки — узел в секунду (живой робот, 10.12.2026: 223 узла за 243 с из одной точки). Обнаружения меток идут в
+# узел через заслонку в узле сторожа позы (tag_gate.py): в съёмке — окнами, по окну на порог сдвига, в
+# localization — все. Узел подписывается на выход заслонки, только когда она точно запустится: иначе меток он не
+# увидел бы вовсе. Поэтому проверка — здесь, до launch; не прошла — команда прежняя, узел слушает детектор сам.
+# RTABMAP_TAG_GATE=off — то же по воле оператора (сравнение на стенде, запасной выход на роботе).
+# Стоит после start-pose: ключи заслонки понимают только команды supervise и run сторожа.
+TAG_GATE_TOPIC=/rtabmap/tag_detections
+case "${RTABMAP_TAG_GATE:-on}" in
+    on)
+        if python3 /scripts/pose_keeper.py selftest --tag-gate >/dev/null 2>&1; then
+            tag_gate_on=false
+            for index in "${!LAUNCH_ARGS[@]}"; do
+                case "${LAUNCH_ARGS[index]}" in
+                    tag_topic:=*)
+                        POSE_KEEPER_ARGS+=(--tags-in "${LAUNCH_ARGS[index]#tag_topic:=}" --tags-out "$TAG_GATE_TOPIC")
+                        LAUNCH_ARGS[index]="tag_topic:=$TAG_GATE_TOPIC"
+                        tag_gate_on=true
+                        echo "[start_rtabmap.sh] заслонка меток: узел слушает $TAG_GATE_TOPIC, детектор — через узел сторожа"
+                        ;;
+                esac
+            done
+            # Сдвиг робота заслонка меряет по той же одометрии, что и узел: тема — из его же команды.
+            if [ "$tag_gate_on" = true ]; then
+                for launch_arg in "${LAUNCH_ARGS[@]}"; do
+                    case "$launch_arg" in
+                        odom_topic:=*) POSE_KEEPER_ARGS+=(--tags-odom "${launch_arg#odom_topic:=}") ;;
+                    esac
+                done
+            fi
+        else
+            echo "[start_rtabmap.sh] WARN: заслонка меток не запускается — узел слушает детектор сам, стоянка у метки в съёмке плодит узлы" >&2
+        fi
+        ;;
+    off)
+        echo "[start_rtabmap.sh] заслонка меток выключена (RTABMAP_TAG_GATE=off): узел слушает детектор сам"
+        ;;
+    *)
+        echo "❌ ОШИБКА: RTABMAP_TAG_GATE='$RTABMAP_TAG_GATE' — допустимо on или off" >&2
+        exit 1
+        ;;
+esac
+
 # ── База, которую узел не успел закрыть (#5397) ──────────────────────────────
 # Оборванная съёмка (кнопка питания, KILL) оставляет связи графа в базе односторонними — от нового узла к
 # старому; обратные строки узел дописывает, когда закрывает съёмку. По такой базе продолжение съёмки теряет

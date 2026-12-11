@@ -36,7 +36,8 @@
 #   hash-префиксом вроде abe6c83d1f0a_imu-filter) docker rm, иначе следующий recreate
 #   Conflict; дальше Vision и Sound `docker compose up -d --no-deps` тех же сервисов с
 #   теми же образами; образы Main и Sound закрепляет on, по боевым контейнерам, — off берёт
-#   этот файл, а не образы HIL-контейнеров (#5325); замок снимается;
+#   этот файл, а не образы HIL-контейнеров (#5325); замок снимается; после замка роутер zenoh
+#   платы, занявший HIL_ROUTER_RESTART_MIB и больше, перезапускается (#5242) — отказ тут off не роняет;
 #   восстановление пересоздаёт voice-assistant — активный e2e_mode сбросится: громкое
 #   предупреждение в логе, сам off не блокируем (restore возвращает моторы, #4686);
 #   последним — сверка боевого `SELECT * FROM maps` со снапшотом on: изменился — выход 3.
@@ -149,6 +150,7 @@ has_text() {  # has_text <текст> <подстрока>
 }
 
 REMOTE_PI="$HIL_REMOTE_DIR/remote_pi.sh"
+ROUTER_RESTART="$HIL_REMOTE_DIR/restart_bloated_router.sh"
 rpi() {  # rpi <host> <подкоманда> <аргументы>...
     local host="$1"; shift
     local args=() a
@@ -336,6 +338,7 @@ push_helpers() {
     local host
     for host in "$HIL_MAIN_HOST" "$HIL_VISION_HOST" "$HIL_SOUND_HOST"; do
         rput "$host" "$HERE/remote_pi.sh" "$REMOTE_PI"
+        rput "$host" "$REPO_ROOT/scripts/maintenance/restart_bloated_router.sh" "$ROUTER_RESTART"
     done
     rput "$HIL_MAIN_HOST" "$REPO_ROOT/docker/main/compose.hil.yaml" "$HIL_REMOTE_DIR/main.hil.yaml"
     rput "$HIL_SOUND_HOST" "$REPO_ROOT/docker/sound/compose.hil.yaml" "$HIL_REMOTE_DIR/sound.hil.yaml"
@@ -1059,6 +1062,29 @@ off_pin() {  # off_pin <host> <каталог compose> <файл>
     rpi "$1" pin "$2" "$3"
 }
 
+# Раздутые роутеры zenoh — после возврата робота и снятия замка (#5242). Каждый узел, который появился и
+# исчез за сеанс, оставил в каждом роутере 200–300 КиБ; у лимита 128 МиБ ядро убивает роутер посреди следующего
+# сеанса. Здесь робот стоит, и перезапуск обходится несколькими секундами связи между платами.
+# Возврат робота важнее: плата не ответила или роутер не поднялся — строка ⚠️, код возврата off не меняется.
+off_restart_routers() {
+    case "$HIL_ROUTER_RESTART_MIB" in
+        0) log "роутеры zenoh не трогаю (HIL_ROUTER_RESTART_MIB=0)"; return 0 ;;
+        "" | *[!0-9]*)
+            log "⚠️  HIL_ROUTER_RESTART_MIB='$HIL_ROUTER_RESTART_MIB' — не целое число МиБ, роутеры zenoh не трогаю"
+            return 0
+            ;;
+    esac
+    local host out
+    for host in "$HIL_MAIN_HOST" "$HIL_VISION_HOST" "$HIL_SOUND_HOST"; do
+        if out=$(rsh "$host" "bash $(q "$ROUTER_RESTART") --threshold-mib $(q "$HIL_ROUTER_RESTART_MIB")" 2>&1); then
+            log "$host: ${out//$'\n'/; }"
+        else
+            log "⚠️  $host: роутер zenoh не перезапущен или не поднялся — проверь руками (${out//$'\n'/; })"
+        fi
+    done
+    return 0
+}
+
 cmd_off() {
     check_hil_off_owner
     check_net
@@ -1168,6 +1194,7 @@ cmd_off() {
     check_hil_off_owner
     rsh "$HIL_MAIN_HOST" "rm -f -- $(q "$HIL_PRE_STATE")" || true
     rpi "$HIL_MAIN_HOST" lock-release "$HIL_LOCK"
+    off_restart_routers
     local tail_note=""
     [ "$warn" = 0 ] || tail_note="; ⚠️  сервисов нерабочих и до on: $warn (см. ⚠️ выше, чинить отдельно)"
     case "$reg" in
