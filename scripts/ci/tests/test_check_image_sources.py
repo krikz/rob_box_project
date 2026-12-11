@@ -698,3 +698,19 @@ def test_workflow_runs_the_check_before_any_ssh_in_every_mode():
     # Чтение репозитория токену разрешено.
     permissions = data["jobs"]["deploy-and-verify"]["permissions"]
     assert permissions.get("contents") == "read"
+
+
+def test_deploy_form_does_not_default_to_an_environment_the_check_stops():
+    """Форма деплоя по умолчанию не выбирает окружение, которое сверка останавливает.
+
+    До 11.12.2026 умолчанием было production. Его пин nav2 (.image-versions.latest) — от
+    октября, исходники docker/main/nav2 с тех пор менялись: сверка останавливает такой
+    деплой до ssh (сухие прогоны 48665201541 и 48665098175). Решение владельца 11.12:
+    умолчание — staging, production выбирается явно.
+    """
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    triggers = data.get("on", data.get(True))  # PyYAML читает ключ `on` как True
+    environment = triggers["workflow_dispatch"]["inputs"]["environment"]
+
+    assert environment["default"] == "staging"
+    assert {"production", "staging"} <= set(environment["options"])

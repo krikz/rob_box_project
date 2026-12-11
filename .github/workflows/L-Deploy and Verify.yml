@@ -15,7 +15,11 @@ on:
       environment:
         description: 'Целевое окружение'
         required: true
-        default: 'production'
+        # Умолчание staging (решение владельца 11.12.2026, #5286). До этого стояло production: его пины
+        # (.image-versions.latest) давно не обновлялись, и предпроверка образов останавливает такой деплой до ssh —
+        # форма по умолчанию вела в отказ, а до предпроверки (инцидент 10.11, #4653) — на старые образы.
+        # Рабочий деплой develop — staging; production выбирается явно.
+        default: 'staging'
         type: choice
         options:
           - production
@@ -175,7 +179,7 @@ jobs:
           # 20.10) → контейнеры пересоздались на старых образах → робот
           # деградировал. Причина НЕ в механике rerun: GitHub честно
           # повторяет inputs каждой попытки, а сам run был задиспатчен с
-          # environment=production (default формы) вместе с
+          # environment=production (тогда — default формы) вместе с
           # registry_source=local. До #4763 шаги pull/start не грузили
           # .image-versions.${IMAGE_TAG} при registry_source=local, и compose
           # разрешал образы в голый ${IMAGE_TAG} = latest.
