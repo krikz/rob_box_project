@@ -83,6 +83,10 @@ services:
     extends:
       file: ../main/docker-compose.yaml
       service: zenoh-router
+    # Образ назван здесь, а не унаследован. Роутер платы работает на своём образе arm64 из реестра площадки
+    # (ADR-0179); сим и песочница HIL — amd64. До результата на роботе роутер здесь штатный, той же версии zenoh
+    # (ADR-0179 §2 п. 5). Версию сверяет tests/unit/docker/test_hil_compose.py.
+    image: eclipse/zenoh:1.10.2
     container_name: ${SIM_PREFIX:-rob-box-sim}-zenoh-router
     network_mode: none
     restart: "no"

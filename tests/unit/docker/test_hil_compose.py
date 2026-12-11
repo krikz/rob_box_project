@@ -96,6 +96,17 @@ def test_hil_publishes_under_robot_id_not_sim():
     assert _env(SIM_HIL["zenoh-router"])["ZENOH_CONNECT_ENDPOINTS"].startswith("${HIL_ZENOH_CONNECT:?")
 
 
+def test_sim_and_sandbox_router_run_the_stock_zenoh_of_the_robot_version():
+    """Роутер сима наследует сервис Main Pi, но не его образ: у платы это образ arm64 из реестра площадки
+    (ADR-0179), а сим и песочница HIL — amd64. Без своей строки `image:` песочница не поднялась бы."""
+    image = SIM_BASE["zenoh-router"]["image"]
+    assert image.startswith("eclipse/zenoh:"), image
+    assert "image" not in SIM_HIL["zenoh-router"], "оверлей HIL образ роутера не меняет"
+    version = image.split(":", 1)[1]
+    robot_image = MAIN_BASE["zenoh-router"]["image"]
+    assert re.search(rf":zenoh-router-{re.escape(version)}-pr\d+$", robot_image), (image, robot_image)
+
+
 def test_base_sim_mode_stays_isolated():
     # Боевой режим сима не меняется: ID sim, сети нет.
     assert _env(SIM_BASE["zenoh-router"])["ROBOT_ID"] == "sim"
