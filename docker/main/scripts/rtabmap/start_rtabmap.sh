@@ -247,8 +247,9 @@ if [ "${#SIM_TIME_ROS_ARGS[@]}" -gt 0 ]; then
 fi
 POSE_KEEPER_PID=""
 if python3 /scripts/pose_keeper.py selftest >/dev/null 2>&1; then
-    # Узлу сторожа — своя сессия zenoh с малым пулом приёма (#4307). С конфигом контейнера (16 МБ на линк, под
-    # облака rtabmap) он держал бы около 130 МБ памяти ради одного сообщения в секунду: замер на роботе — RSS 136 МБ.
+    # Узлу сторожа — своя сессия zenoh с малым пулом приёма (#4307). С пулом 16 МБ на линк он держал около 130 МБ
+    # памяти ради одного сообщения в секунду: замер на роботе — RSS 136 МБ. С #5242 малый пул — общее умолчание;
+    # значение названо явно, чтобы сторож не зависел от настройки контейнера rtabmap.
     # Общий wrapper пишет конфиг сессии в отдельный файл и делает exec: $! остаётся PID обвязки.
     ZENOH_RX_BUFFER_SIZE=65535 ZENOH_SESSION_CONFIG_OUT=/tmp/zenoh_session_config_pose_keeper.json5 \
         /ros_scripts/ros_with_namespace.sh python3 /scripts/pose_keeper.py supervise "${POSE_KEEPER_ARGS[@]}" &
