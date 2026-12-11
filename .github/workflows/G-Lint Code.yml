@@ -1107,6 +1107,7 @@ jobs:
       - name: Site gateway start script (ADR-0178)
         run: |
           shellcheck --shell=sh docker/common/scripts/zenoh-router/start_zenoh_site_gateway.sh
+          shellcheck --shell=sh docker/site/scripts/start_zenoh_site_router.sh
 
       # Issue #4375: платы за пробросом портов на роутере робота. board_ssh_targets.sh пишет файл
       # настроек ssh деплоя, check_board_role.sh останавливает деплой на чужой плате — замечание
