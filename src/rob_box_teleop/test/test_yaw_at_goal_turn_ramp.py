@@ -24,6 +24,7 @@ from rob_box_teleop.followpath_watchdog_node import FOLLOW_STATUS_TOPIC, PARENT_
 
 REPO = Path(__file__).resolve().parents[3]
 NAV2 = REPO / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml"
+CONTROLLERS = REPO / "docker" / "main" / "config" / "controllers" / "controller_manager.yaml"
 
 # Допуски боевого checker'а и скорости FollowPath (nav2_params.yaml).
 _XY = 0.25
@@ -39,6 +40,21 @@ GOAL = (0.0, 0.0, 0.0)
 # Поза в окне, до точки 0.12 м: нос сначала идёт на точку (по часовой), заметание заносит позу
 # в 0.10 м, этап защёлкивается, и доворот к курсу цели идёт против часовой.
 FLIP_START = (0.12, 0.0, math.radians(-120.0))
+
+
+def test_turn_accel_stays_within_chassis_limiter():
+    """Предел подъезда не выше ограничителя ``diff_drive_controller`` — иначе шасси отстаёт от команды.
+
+    Колёсная одометрия ``open_loop`` интегрирует команду до ограничителя. Стенд HIL 11.12.2026, код до
+    правки: разворот −0.6 → +0.6 рад/с за такт ограничитель 3.0 рад/с² растянул на 0.4 с, одометрия за
+    это время ушла от корпуса на 8–12° (худшие 0.3 с — 14.4°), а ``icp_odometry`` берёт её начальным
+    приближением. С пределом 1.0 рад/с² ограничитель не срабатывает: худшие 0.3 с — 4.2°, и те от Nav2.
+    """
+    nav2 = yaml.safe_load(NAV2.read_text(encoding="utf-8"))
+    chassis = yaml.safe_load(CONTROLLERS.read_text(encoding="utf-8"))["diff_drive_controller"]["ros__parameters"]
+    assert chassis["angular.z.has_acceleration_limits"] is True
+    assert yag.turn_accel_from_nav2(nav2) == pytest.approx(_ACCEL)
+    assert _ACCEL <= float(chassis["angular.z.max_acceleration"])
 
 
 def _move(pose, vx, omega, dt=_DT):
