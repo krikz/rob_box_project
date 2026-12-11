@@ -125,6 +125,13 @@ COPY src/rob_box_mcp_tools/package.xml /ws/src/rob_box_mcp_tools/
 #     и music_skill (search_artist_style) пробуют импорт ddgs ПЕРВЫМ
 #   - duckduckgo-search — fallback в web_search.py (импорт-цепочка
 #     ddgs → duckduckgo_search), нельзя убирать
+#   - opentelemetry-sdk, opentelemetry-exporter-otlp, opentelemetry-instrumentation-httpx —
+#     трассы stt_node и tts_node (#1234, #5413). Без них rob_box_voice.observability.tracing —
+#     no-op: до 11.12.2026 в образ попадал только opentelemetry-api (зависимость mcp), и трасс
+#     с робота не было вовсе. Версии закреплены под opentelemetry-api 1.46.1 из voice-base:
+#     `pip install --dry-run` в образе dev-d769a04 ставит 12 пакетов и не трогает ни одного
+#     стоящего (grpcio и protobuf уже есть). Список сверяет с requirements.txt
+#     tests/unit/docker/test_voice_image_otel_packages.py.
 RUN pip3 install --no-cache-dir --retries 5 --timeout 300 \
     "aiohttp>=3.9.1,<4.0" \
     "prometheus_client>=0.20.0" \
@@ -132,8 +139,12 @@ RUN pip3 install --no-cache-dir --retries 5 --timeout 300 \
     "coverage>=7.0" \
     "pyyaml>=6.0" \
     "ddgs>=9.0.0" \
-    "duckduckgo-search>=8.0.0" && \
-    python3 -c "import numpy, scipy.signal; print('numpy', numpy.__version__, 'scipy', scipy.__version__)"
+    "duckduckgo-search>=8.0.0" \
+    "opentelemetry-sdk==1.46.1" \
+    "opentelemetry-exporter-otlp==1.46.1" \
+    "opentelemetry-instrumentation-httpx==0.67b1" && \
+    python3 -c "import numpy, scipy.signal; print('numpy', numpy.__version__, 'scipy', scipy.__version__)" && \
+    python3 -c "from opentelemetry.sdk.trace import TracerProvider; from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter; from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor; print('opentelemetry: sdk, otlp grpc exporter, httpx instrumentation — ok')"
 
 # IDL-пакеты — готовые из общего образа msgs (stage `msgs` в шапке), а не
 # компиляцией здесь. Стоит ПОСЛЕ pip-слоя: новый MSGS_IMAGE не пересобирает
