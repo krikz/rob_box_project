@@ -167,6 +167,11 @@ services:
       # в .env и пересоздать сервис, на стенде — в окружении сервиса rtabmap добавочным файлом compose.
       # Узел rtabmap остаётся на INFO: его строки «rtabmap (N): Rate=…» читаем из Loki.
       - RTABMAP_ODOM_LOG_LEVEL=${RTABMAP_ODOM_LOG_LEVEL:-warn}
+      # Заслонка меток (#5404): в режиме съёмки узел с меткой rtabmap оставляет в карте всегда, и робот,
+      # стоящий в виду метки, добавлял узел каждую секунду (10.12.2026: 223 узла за 243 с из одной точки).
+      # on — обнаружения идут в узел через заслонку в узле сторожа позы (scripts/rtabmap/tag_gate.py): в съёмке
+      # окнами, по окну на порог сдвига, в localization все. off — узел слушает детектор сам, как раньше.
+      - RTABMAP_TAG_GATE=${RTABMAP_TAG_GATE:-on}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
