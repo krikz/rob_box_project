@@ -33,6 +33,9 @@
 # ros_with_namespace.sh. Если файла нет (новый контейнер `docker compose run`), скрипт создаёт его тем же
 # ros_with_namespace.sh, без вывода. Свой вывод скрипт не печатает: stdout — только вывод команды.
 #
+# Журнал zenoh команды — только ошибки (RUST_LOG=zenoh=error). Службы работают с zenoh=info, и zenoh пишет журнал
+# в stdout: у команды со своим узлом это пять лишних строк перед ответом. Другой уровень: ROS_TOOL_RUST_LOG.
+#
 # ROS_TOOL_RMW_LIBRARY переопределяется только для проверки вне контейнера.
 
 set -e
@@ -74,6 +77,7 @@ TOOL_ACCESS_CONTROL+='subjects:[{id:"any"}],policies:[{rules:["no_parameter_even
 TOOL_OVERRIDE="mode=\"client\";$TOOL_ACCESS_CONTROL"
 # Переменная вызывающего сохраняется. Пары скрипта идут последними: при совпадении ключа действует последняя.
 export ZENOH_CONFIG_OVERRIDE="${ZENOH_CONFIG_OVERRIDE:+$ZENOH_CONFIG_OVERRIDE;}$TOOL_OVERRIDE"
+export RUST_LOG="${ROS_TOOL_RUST_LOG:-zenoh=error}"
 
 # Окружение ROS: docker exec не проходит через точку входа образа.
 if ! command -v ros2 >/dev/null 2>&1; then

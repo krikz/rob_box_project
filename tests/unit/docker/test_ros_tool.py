@@ -125,6 +125,15 @@ def test_callers_override_is_kept_and_the_tool_pairs_come_last(tmp_path: Path) -
 
 
 @needs_bash
+def test_command_logs_only_zenoh_errors_unless_asked(tmp_path: Path) -> None:
+    """Службы работают с RUST_LOG=zenoh=info, а zenoh пишет журнал в stdout: пробе это пять лишних строк."""
+    res = _run(tmp_path, *_print_variable("RUST_LOG"), RUST_LOG="zenoh=info")
+    assert res.stdout == "zenoh=error"
+    res = _run(tmp_path, *_print_variable("RUST_LOG"), RUST_LOG="zenoh=info", ROS_TOOL_RUST_LOG="zenoh=debug")
+    assert res.stdout == "zenoh=debug"
+
+
+@needs_bash
 def test_existing_session_config_is_used_as_is(tmp_path: Path) -> None:
     """Файл конфига читают узлы служб в режиме peer. Команда его не трогает (и гонки #5354 при этом нет)."""
     res = _run(tmp_path, *_print_variable("ZENOH_SESSION_CONFIG_URI"))
