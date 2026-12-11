@@ -541,6 +541,7 @@ jobs:
             tests/unit/scripts/test_oak_frame_watchdog.py \
             tests/unit/scripts/test_oscillation_eval_verdict.py \
             tests/unit/scripts/test_push_image_versions.py \
+            tests/unit/scripts/test_quest_probe_stop_times.py \
             tests/unit/scripts/test_remove_dead_mapping_state.py \
             tests/unit/scripts/test_robbox_aliases_targets.py \
             tests/unit/scripts/test_scsynth_block_bench.py \
