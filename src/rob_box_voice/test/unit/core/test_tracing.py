@@ -9,6 +9,8 @@
    переинициализирует (с opentelemetry — возвращает ``True``).
 3. **Span-хелперы** — с доступным OTel создают реальный span (проверяем
    через ``is_recording``/атрибуты); без OTel — no-op span.
+4. **Итог в журнале узла** (#5413) — ``init_tracing_logged`` пишет логгером узла
+   и «включены», и «нет» с причиной; узлы зовут именно её.
 
 Pure Python — no ROS, no rclpy. ``opentelemetry`` не обязателен: если пакет
 установлен, дополнительные тесты проходят; если нет — проверяется только
@@ -21,15 +23,24 @@ Run with::
 
 from __future__ import annotations
 
+import re
+import types
+from pathlib import Path
+
 import pytest
 
 from rob_box_voice.observability import (
     get_otlp_endpoint,
     init_tracing,
+    init_tracing_logged,
     is_tracing_enabled,
     start_span,
     start_span_handle,
+    tracing,
+    tracing_refusal,
 )
+
+PACKAGE_DIR = Path(tracing.__file__).resolve().parent.parent
 
 
 class TestNoopBehaviour:
@@ -86,6 +97,85 @@ class TestTracingWithOtel:
         span.close()
         # После close повторные set_attribute — no-op (не падает).
         span.set_attribute("voice", "female-chengshu")
+
+
+class _Journal:
+    """Логгер узла ROS для теста: помнит строки по уровням."""
+
+    def __init__(self) -> None:
+        self.rows: list = []
+
+    def info(self, message: str) -> None:
+        self.rows.append(("info", message))
+
+    def warning(self, message: str) -> None:
+        self.rows.append(("warning", message))
+
+
+class TestTracingStatusInNodeJournal:
+    """#5413: включены ли трассы, видно по журналу узла — модуль через ``logging`` до него не дописывается."""
+
+    def test_one_line_whatever_the_environment(self):
+        """В любом окружении (с пакетами и без) — ровно одна строка, уровень по исходу, причина отказа в строке."""
+        journal = _Journal()
+        started = init_tracing_logged("probe_node", journal)
+        assert len(journal.rows) == 1
+        level, line = journal.rows[0]
+        assert "service=probe_node" in line
+        if started:
+            assert level == "info" and "трассы включены" in line and get_otlp_endpoint() in line
+            assert tracing_refusal() == ""
+        else:
+            assert level == "warning" and "трасс нет" in line
+            assert tracing_refusal() and tracing_refusal() in line
+
+    def test_missing_packages_are_named_with_the_import_error(self, monkeypatch):
+        """Случай робота 27.11–11.12: пакетов в образе нет. Строка WARNING называет причину импорта."""
+        reason = "ModuleNotFoundError(\"No module named 'opentelemetry'\")"
+        monkeypatch.setattr(tracing, "_OTEL_AVAILABLE", False)
+        monkeypatch.setattr(tracing, "_IMPORT_ERROR", reason)
+        journal = _Journal()
+        assert init_tracing_logged("stt_node", journal) is False
+        assert journal.rows == [
+            ("warning", f"OpenTelemetry: трасс нет, service=stt_node: пакеты opentelemetry не импортируются: {reason}")
+        ]
+
+    def test_provider_failure_is_named_with_its_exception(self, monkeypatch):
+        def broken(*_args, **_kwargs):
+            raise RuntimeError("нет экспортёра")
+
+        monkeypatch.setattr(tracing, "_OTEL_AVAILABLE", True)
+        monkeypatch.setattr(tracing, "_TRACING_INITIALIZED", False)
+        monkeypatch.setattr(tracing, "_INIT_ERROR", "")
+        monkeypatch.setattr(tracing, "Resource", types.SimpleNamespace(create=broken))
+        journal = _Journal()
+        assert init_tracing_logged("tts_node", journal) is False
+        assert journal.rows == [
+            (
+                "warning",
+                "OpenTelemetry: трасс нет, service=tts_node: провайдер не поднялся: RuntimeError('нет экспортёра')",
+            )
+        ]
+        assert tracing._TRACING_INITIALIZED is False
+
+    def test_success_names_the_service_and_the_endpoint(self, monkeypatch):
+        monkeypatch.setattr(tracing, "_OTEL_AVAILABLE", True)
+        monkeypatch.setattr(tracing, "_TRACING_INITIALIZED", True)  # провайдер уже поднят в этом процессе
+        monkeypatch.setattr(tracing, "_INIT_ERROR", "")
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.example:4317")
+        journal = _Journal()
+        assert init_tracing_logged("tts_node", journal) is True
+        assert journal.rows == [
+            ("info", "OpenTelemetry: трассы включены, service=tts_node, otlp=http://collector.example:4317")
+        ]
+        assert tracing_refusal() == ""
+
+    @pytest.mark.parametrize("module_file, service", [("stt_node.py", "stt_node"), ("tts_node.py", "tts_node")])
+    def test_nodes_report_through_their_own_logger(self, module_file, service):
+        """Узел зовёт ``init_tracing_logged`` со своим логгером; голого ``init_tracing`` в узлах нет."""
+        source = (PACKAGE_DIR / module_file).read_text(encoding="utf-8")
+        assert f'init_tracing_logged("{service}", self.get_logger())' in source
+        assert not re.search(r"^\s*init_tracing\(", source, re.MULTILINE)
 
 
 def test_get_otlp_endpoint_default() -> None:

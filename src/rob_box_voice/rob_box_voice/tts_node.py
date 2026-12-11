@@ -371,11 +371,11 @@ def _format_to_content_type(fmt):
 # Issue #1160 — Prometheus metrics (этап 1 observability).
 # ``prometheus_client`` — optional dep; если её нет, всё превращается в
 # no-op и старт сервера тихо возвращает ``False``.
-# Issue #1234 — OpenTelemetry traces (этап 2): init_tracing вызывается в
+# Issue #1234 — OpenTelemetry traces (этап 2): init_tracing_logged вызывается в
 # __init__ ДО создания MiniMax-провайдера (его httpx-клиент должен попасть
 # под авто-инструментацию); ``start_span_handle`` — для span ``tts.synthesize``.
 from rob_box_voice.observability import (
-    init_tracing,
+    init_tracing_logged,
     is_metrics_enabled,
     record_tts_synthesize,
     start_metrics_server,
@@ -744,8 +744,8 @@ class TTSNode(Node):
         # Issue #1234 — OpenTelemetry traces (этап 2). Вызываем ДО создания
         # провайдеров (MiniMax provider открывает httpx-клиент при первом
         # синтезе) — авто-инструментация httpx должна быть включена раньше.
-        # Если opentelemetry-пакетов нет — no-op (см. observability.tracing).
-        init_tracing("tts_node")
+        # Если opentelemetry-пакетов нет — no-op (см. observability.tracing). Итог — строкой в журнал узла (#5413).
+        init_tracing_logged("tts_node", self.get_logger())
 
         # Параметры
         # yandex (primary) | silero (fallback) | minimax (HTTP, opt-in)
