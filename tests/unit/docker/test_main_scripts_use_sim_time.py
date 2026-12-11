@@ -283,18 +283,30 @@ TAG_LAUNCH_TAIL = (
     + RTABMAP_STOP
     + RTABMAP_ODOM_LOG
 )
-TAG_GATE_KEYS = " --tags-in /detections --tags-out /rtabmap/tag_detections --tags-odom /odom"
+TAG_GATE_KEYS = " --tags-in /detections --tags-out /rtabmap/apriltag/detections --tags-odom /odom"
 
 
 def test_rtabmap_listens_to_the_tag_gate_and_the_pose_keeper_feeds_it():
     r = run_script("rtabmap/start_rtabmap.sh", args=TAG_ARGS)
     assert r.returncode == 0, r.stdout
     assert (
-        "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false tag_topic:=/rtabmap/tag_detections"
+        "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false tag_topic:=/rtabmap/apriltag/detections"
         + TAG_LAUNCH_TAIL
     ) in commands(r.stdout)
     assert RTABMAP_POSE_KEEPER + TAG_GATE_KEYS in commands(r.stdout)
-    assert "заслонка меток: узел слушает /rtabmap/tag_detections" in r.stdout
+    assert "заслонка меток: узел слушает /rtabmap/apriltag/detections" in r.stdout
+
+
+def test_rtabmap_tag_gate_topic_is_not_the_deprecated_input_of_the_node():
+    # #5462: узел rtabmap живёт в пространстве имён /rtabmap и подписан на оба имени входа меток — новое
+    # apriltag/detections (launch переназначает его на tag_topic) и устаревшее tag_detections, то есть на
+    # /rtabmap/tag_detections. Заслонка, пишущая в эту тему, кормила узел дважды, и в журнале стоял WARN
+    # «"tag_detections" input topic name for apriltag_msgs is deprecated» (живой робот, 11.12.2026).
+    r = run_script("rtabmap/start_rtabmap.sh", args=TAG_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert "/rtabmap/tag_detections" not in r.stdout
+    assert "tag_topic:=/rtabmap/apriltag/detections" in r.stdout
+    assert "--tags-out /rtabmap/apriltag/detections" in r.stdout
 
 
 def test_rtabmap_tag_gate_keys_stand_before_the_ros_arguments_of_the_pose_keeper():

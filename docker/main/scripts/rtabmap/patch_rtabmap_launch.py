@@ -68,6 +68,12 @@ RTABMAP_PARAMS = {
     # ``ros2 param get /rtabmap/rtabmap RGBD/LinearUpdate`` answered 0.3; with the entry below, 0.1.
     "RGBD/LinearUpdate": "0.1",  # m between nodes (mapping) and between localization attempts
     "RGBD/AngularUpdate": "0.1",  # rad, same
+    # Frames the node drops are not written to the database (#5462). In mapping, a frame taken before the robot
+    # moved by the step above never enters the graph, but with the rtabmap default (true) ``Memory::moveToTrash``
+    # still saved it as a ``Node`` row of weight -9 without links, scan and grid included: live robot 11.12.2026,
+    # 380 s standing still — 347 such rows next to 2 graph nodes, 0.93 MB per minute; 43% of the rows of the
+    # floor map from the stand. The graph, the working memory and localization never read those rows.
+    "Mem/NotLinkedNodesKept": "false",
 }
 
 # icp_odometry: Odom/* exist only here (CoreWrapper erases Odom/* from the rtabmap node).

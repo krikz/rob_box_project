@@ -164,7 +164,11 @@ fi
 # увидел бы вовсе. Поэтому проверка — здесь, до launch; не прошла — команда прежняя, узел слушает детектор сам.
 # RTABMAP_TAG_GATE=off — то же по воле оператора (сравнение на стенде, запасной выход на роботе).
 # Стоит после start-pose: ключи заслонки понимают только команды supervise и run сторожа.
-TAG_GATE_TOPIC=/rtabmap/tag_detections
+# Имя темы — не /rtabmap/tag_detections (#5462): узел rtabmap подписан и на устаревшее имя входа tag_detections,
+# в его пространстве имён это та самая тема. Заслонка, пишущая в неё, кормила узел дважды — через новый вход
+# apriltag/detections (launch переназначает его на tag_topic) и через устаревший, с WARN «"tag_detections" input
+# topic name for apriltag_msgs is deprecated» в журнале.
+TAG_GATE_TOPIC=/rtabmap/apriltag/detections
 case "${RTABMAP_TAG_GATE:-on}" in
     on)
         if python3 /scripts/pose_keeper.py selftest --tag-gate >/dev/null 2>&1; then
