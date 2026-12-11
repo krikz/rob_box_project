@@ -17,6 +17,7 @@ ceiling_apriltag:
       refine: true
       sharpening: 0.25
       debug: false
-    # Поза по PnP берёт fx, fy, cx, cy из camera_info.P. Пока ceiling_camera.yaml
-    # не откалиброван, поза — оценка (docs/guides/ceiling-camera-calibration.md).
+    # Поза по PnP берёт fx, fy, cx, cy из camera_info.P. ceiling_camera.yaml откалиброван
+    # 11.12.2026, но дисторсию (k1 = −0,41) узел не учитывает: у края кадра поза смещена
+    # (docs/guides/ceiling-camera-calibration.md, §4).
     pose_estimation_method: "pnp"
