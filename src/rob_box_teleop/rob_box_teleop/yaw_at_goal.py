@@ -27,6 +27,14 @@ DWB ``RotateToGoal`` обязан крутить на месте внутри ``
 ``Twist`` (и ``linear.x``, и ``angular.z``) в ``/cmd_vel_yaw`` (twist_mux priority 15, выше
 Nav2) только пока подъезд идёт. ``None`` и ``done`` нода не льёт нулями: timeout 0.2 с
 должен истечь.
+
+Команда курса меняется не быстрее углового ускорения DWB (#5297, п. 2). Решение считается
+заново каждый такт, и между этапами знак ``angular.z`` меняется сразу: доворот на точку
+−0.6 рад/с, такт спустя доворот к курсу цели +0.6. Depot 09.12: на таком развороте
+``icp_odometry`` потерял кадр, оценка курса ушла на 10.6° и не вернулась до конца прохода.
+``TurnRamp`` держит изменение команды в ``FollowPath.acc_lim_theta`` (тот же файл, что и
+скорости) и на входе в подъезд стартует с той угловой скорости, с которой шасси уже едет:
+пол у mux нода забирает у контроллера на ходу.
 """
 
 from __future__ import annotations
@@ -203,6 +211,64 @@ def tolerances_from_nav2(doc: Mapping) -> tuple:
             f"допуски цели неположительны: xy={xy} yaw={yaw} w={omega} v={speed}"
         )
     return xy, yaw, omega, speed
+
+
+def turn_accel_from_nav2(doc: Mapping) -> float:
+    """Предел углового ускорения боевого DWB, рад/с²: ``FollowPath.acc_lim_theta``.
+
+    С ним контроллер разгоняет и тормозит поворот сам; подъезд меняет команду не быстрее.
+    Нет блока, чужой плагин, нечисло или неположительное — ``ValueError``, не тихий дефолт.
+    """
+    params = doc.get("controller_server", {}).get("ros__parameters", {})
+    if not isinstance(params, Mapping):
+        raise ValueError("controller_server.ros__parameters нет")
+    planner = _plugin(params, "FollowPath")
+    if planner.get("plugin") != PLANNER_PLUGIN:
+        raise ValueError(
+            f"FollowPath.plugin={planner.get('plugin')!r}, ждали {PLANNER_PLUGIN}"
+        )
+    try:
+        accel = float(planner["acc_lim_theta"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"acc_lim_theta не число: {exc}") from exc
+    if accel <= 0.0:
+        raise ValueError(f"acc_lim_theta неположительно: {accel}")
+    return accel
+
+
+def slew(previous: float, wanted: float, limit_per_s: float, dt_s: float) -> float:
+    """``wanted``, но не дальше ``limit_per_s · dt_s`` от ``previous``."""
+    step = limit_per_s * dt_s
+    return max(previous - step, min(previous + step, wanted))
+
+
+class TurnRamp:
+    """Команда курса между тактами меняется не быстрее ``accel_rad_s2`` (#5297, п. 2).
+
+    Один объект на ноду. ``start`` — такт, которым подъезд забирает пол: отсчёт идёт от угловой
+    скорости, с которой шасси едет сейчас (её даёт колёсная одометрия), а не от нуля — иначе
+    встречный доворот контроллера сменился бы нашим за один такт. Скорости нет — от нуля.
+    Остановку подъезда ограничитель не трогает: нода снимает пол одним нулём, и доворот к
+    этому такту уже замедлен самим решением (``omega`` = остаток угла).
+    """
+
+    def __init__(self, accel_rad_s2: float, dt_s: float) -> None:
+        if accel_rad_s2 <= 0.0 or dt_s <= 0.0:
+            raise ValueError(
+                f"ускорение и такт положительны, получено {accel_rad_s2} и {dt_s}"
+            )
+        self._accel = accel_rad_s2
+        self._dt = dt_s
+        self._omega = 0.0
+
+    def start(self, measured_rad_s: Optional[float]) -> None:
+        """Начало подъезда: текущая угловая скорость шасси или ноль, если она неизвестна."""
+        self._omega = 0.0 if measured_rad_s is None else float(measured_rad_s)
+
+    def step(self, wanted_rad_s: float) -> float:
+        """Команда этого такта: к ``wanted_rad_s`` не быстрее предела."""
+        self._omega = slew(self._omega, float(wanted_rad_s), self._accel, self._dt)
+        return self._omega
 
 
 @dataclass(frozen=True)

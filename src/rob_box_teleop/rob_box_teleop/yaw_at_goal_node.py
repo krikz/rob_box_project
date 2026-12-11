@@ -56,6 +56,12 @@ TF слушаем только у цели (#5301). Слушатель в Python
 чем ``|начало плана → хвост|`` минус пройденное. Нет плана, нет свежей одометрии, план пришёл
 раньше первого замера — слушаем, как раньше. При включении буфер чистится: старая поза не
 сойдёт за нынешнюю.
+
+Команда курса — через ограничитель (#5297, п. 2). Между этапами подъезда решение меняет знак
+``angular.z`` за один такт (Depot 09.12: −0.6 → +0.6 рад/с, ``icp_odometry`` потерял кадр, курс
+ушёл на 10.6°). ``TurnRamp`` меняет команду не быстрее ``FollowPath.acc_lim_theta`` и на такте
+захвата стартует с угловой скорости шасси по колёсной одометрии: пол нода забирает у
+контроллера на ходу. Одометрию у цели (пока слушаем TF) берём каждый такт, не раз в полсекунды.
 """
 
 from __future__ import annotations
@@ -148,9 +154,9 @@ class YawAtGoal:
     def __init__(self, node, may_approach_goal: Callable[[], bool]) -> None:
         self._node = node
         self._may_approach_goal = may_approach_goal
-        self._xy, self._yaw, self._omega, self._max_v = self._load_tolerances(
-            str(node.get_parameter("nav2_params_file").value)
-        )
+        nav2 = self._load_nav2(str(node.get_parameter("nav2_params_file").value))
+        self._xy, self._yaw, self._omega, self._max_v = yag.tolerances_from_nav2(nav2)
+        self._turn_accel = yag.turn_accel_from_nav2(nav2)
         self._tf_timeout = float(node.get_parameter("tf_timeout_s").value)
         self._wire(node)
 
@@ -169,6 +175,7 @@ class YawAtGoal:
         self._odom_gate.open()
         node.create_subscription(Odometry, ODOM_TOPIC, self._on_odom, 1, callback_group=self._odom_gate)
         self._odom = None  # (x, y, скорость, когда) — последний замер колёсной одометрии
+        self._odom_wz = 0.0  # угловая скорость того же замера, рад/с
         self._plan_origin = None  # (x, y) одометрии на момент прихода плана
         self._ticks = 0
         node.create_subscription(Path, PLAN_TOPIC, self._on_plan, 10)
@@ -182,16 +189,17 @@ class YawAtGoal:
         self._stage = yag.ApproachStage()
         rate = max(float(node.get_parameter("check_rate_hz").value), 1.0)
         self._odom_every = max(1, int(round(rate * yag.ODOM_SAMPLE_PERIOD_S)))
+        self._ramp = yag.TurnRamp(self._turn_accel, 1.0 / rate)
         node.create_timer(1.0 / rate, self._tick)
         node.get_logger().info(
             f"#4694 финальный подъезд: xy≤{self._xy:.2f} м, yaw≤{self._yaw:.2f} рад, "
-            f"w≤{self._omega:.2f} рад/с, v≤{self._max_v:.2f} м/с; "
+            f"w≤{self._omega:.2f} рад/с (изменение ≤{self._turn_accel:.2f} рад/с²), v≤{self._max_v:.2f} м/с; "
             f"TF слушаю ближе {yag.listen_range_m(self._xy, self._max_v):.2f} м от хвоста плана"
         )
 
-    def _load_tolerances(self, path: str) -> tuple:
+    def _load_nav2(self, path: str) -> dict:
         with open(path, encoding="utf-8") as handle:
-            return yag.tolerances_from_nav2(yaml.safe_load(handle))
+            return yaml.safe_load(handle)
 
     def _on_plan(self, msg) -> None:
         self._plan = msg
@@ -203,6 +211,7 @@ class YawAtGoal:
         position, twist = msg.pose.pose.position, msg.twist.twist
         speed = math.hypot(float(twist.linear.x), float(twist.linear.y))
         self._odom = (float(position.x), float(position.y), speed, self._now())
+        self._odom_wz = float(twist.angular.z)
 
     def _fresh_odom(self, now: float) -> Optional[tuple]:
         """Последний замер одометрии, если он не старше ``ODOM_FRESH_S`` и не «из будущего»."""
@@ -211,10 +220,18 @@ class YawAtGoal:
         return self._odom
 
     def _sample_odom(self) -> None:
-        """Раз в ``ODOM_SAMPLE_PERIOD_S`` пустить из-за ворот одно сообщение одометрии."""
+        """Пустить из-за ворот одно сообщение одометрии: раз в ``ODOM_SAMPLE_PERIOD_S``, у цели — каждый такт.
+
+        У цели (слушатель TF включён) замер нужен свежим: с его угловой скорости стартует
+        ограничитель команды курса, когда подъезд забирает пол (#5297, п. 2).
+        """
         self._ticks += 1
-        if self._ticks % self._odom_every == 0:
+        if self._tf_listener is not None or self._ticks % self._odom_every == 0:
             self._odom_gate.open()
+
+    def _turn_rate(self, now: float) -> Optional[float]:
+        """Угловая скорость шасси по свежей колёсной одометрии, иначе ``None``."""
+        return None if self._fresh_odom(now) is None else self._odom_wz
 
     def _now(self) -> float:
         return self._node.get_clock().now().nanoseconds * 1e-9
@@ -348,7 +365,9 @@ class YawAtGoal:
             self._stage.forget()
             self._release()
             return
-        self._publish(step.vx, step.omega)
+        if not self._floor:
+            self._ramp.start(self._turn_rate(self._now()))
+        self._publish(step.vx, self._ramp.step(step.omega))
         self._log_reason(step, pose, goal)
         self._floor = True
 
