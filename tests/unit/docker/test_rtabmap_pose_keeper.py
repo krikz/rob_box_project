@@ -971,6 +971,53 @@ def test_start_pose_command_prints_the_pose_only_for_a_trusted_record(
     assert captured.out == "" and "менялся" in captured.err
 
 
+def test_stamp_and_restamp_commands_carry_the_record_over_a_repair(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    database = tmp_path / "rtabmap.db"
+    database.write_bytes(b"map")
+    state = tmp_path / ".last_pose.json"
+    pose_keeper.save_state(str(state), recorded_state(db=str(database), db_stamp=pose_keeper.db_stamp(str(database))))
+    start_pose_arguments = [
+        "start-pose",
+        "--state",
+        str(state),
+        "--active-db-state",
+        str(tmp_path / ".active_db"),
+        "--default-db",
+        str(database),
+    ]
+
+    assert pose_keeper.main(["stamp", str(database)]) == 0
+    was = capsys.readouterr().out
+    assert was == pose_keeper.db_stamp(str(database)) + "\n"  # на stdout — только отпечаток: его читает скрипт
+    was = was.strip()
+    assert pose_keeper.main(["stamp", str(tmp_path / "missing.db")]) == 0
+    assert capsys.readouterr().out == "\n"
+
+    # Базу чинить не пришлось: переносить нечего, в журнале ни строки.
+    restamp = ["restamp", "--state", str(state), "--db", str(database), "--was", was]
+    assert pose_keeper.main(restamp) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+
+    with open(database, "ab") as handle:  # починка дописала обратные строки связей
+        handle.write(b"reverse links")
+    assert pose_keeper.main(start_pose_arguments) == 0
+    assert capsys.readouterr().out == ""
+    assert pose_keeper.main(restamp) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "" and "перенесена" in captured.err
+    assert pose_keeper.load_state(str(state)).db_stamp == pose_keeper.db_stamp(str(database))
+    assert pose_keeper.main(start_pose_arguments) == 0
+    assert capsys.readouterr().out == pose_keeper.launch_pose(RECORDED) + "\n"
+
+    # Повторный вызов с прежним отпечатком ничего не меняет и молчит.
+    assert pose_keeper.main(restamp) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+
+
 # ── Когда поза пишется ───────────────────────────────────────────────────────
 
 
@@ -1344,6 +1391,112 @@ def test_every_power_cut_in_a_row_restores_the_same_pose(robot: Robot) -> None:
     assert robot.received == [PARKED, PARKED, PARKED]
 
 
+# Починка базы на старте (#5397). repair_unclosed_db.py достраивает базу, которую узел не успел закрыть, и этим
+# меняет её файл. Позу в базе починка не трогает: запись сторожа остаётся верной, и стартовый скрипт переносит её
+# на новый отпечаток файла (carry_record). Без переноса записи не поверили бы на следующем же старте.
+
+
+def repair_at_start(robot: Robot) -> None:
+    """Починка на старте контейнера дописала в базу обратные строки связей."""
+    with open(robot.database, "ab") as handle:
+        handle.write(b"reverse links")
+
+
+def start_pose(robot: Robot):
+    """Поза, которую стартовый скрипт получил бы от ``start-pose``; ``None`` — записи не верят."""
+    database = str(robot.database)
+    recorded, _reason = pose_keeper.trusted_record(
+        robot.recorded(), "localization", database, pose_keeper.db_stamp(database)
+    )
+    return recorded
+
+
+def test_second_power_cut_after_a_start_that_repaired_the_database_still_restores(robot: Robot) -> None:
+    first = robot.boot()
+    first.on_update(HOME, ref_id=1)
+    drive(first, HOME, PARKED)
+    before = robot.recorded()
+    # Обрыв питания. Стартовый скрипт: поза узлу, отпечаток базы, починка, перенос записи.
+    assert start_pose(robot) == PARKED
+    was = pose_keeper.db_stamp(str(robot.database))
+    repair_at_start(robot)
+    assert start_pose(robot) is None  # без переноса: файл базы уже не тот, что в записи
+    carried, reason = pose_keeper.carry_record(str(robot.state), str(robot.database), was)
+    assert carried and "перенесена" in reason
+    # Второй обрыв — раньше, чем узел дал сторожу первое обновление.
+    assert start_pose(robot) == PARKED
+    after = robot.recorded()
+    assert after.db_stamp == pose_keeper.db_stamp(str(robot.database))
+    # Переносится только отпечаток: поза, запуск, узел графа и время записи — прежние.
+    assert (after.pose, after.boot, after.ref_id, after.written_at) == (
+        before.pose,
+        before.boot,
+        before.ref_id,
+        before.written_at,
+    )
+
+
+def test_node_that_missed_the_start_pose_after_a_repair_gets_it_through_the_topic(robot: Robot) -> None:
+    first = robot.boot()
+    first.on_update(HOME, ref_id=1)
+    drive(first, HOME, PARKED)
+    was = pose_keeper.db_stamp(str(robot.database))
+    repair_at_start(robot)
+    assert pose_keeper.carry_record(str(robot.state), str(robot.database), was)[0]
+    # Узел аргумент initial_pose не принял и поднялся там, где его остановили штатно: запасной путь цел.
+    second = robot.boot()
+    second.on_update(HOME, ref_id=1)
+    assert robot.received == [PARKED]
+
+
+def test_record_is_not_carried_when_the_node_closed_the_database_after_it(robot: Robot) -> None:
+    first = robot.boot()
+    first.on_update(HOME, ref_id=1)
+    drive(first, HOME, PARKED)
+    robot.close_gracefully()  # в базе поза новее записанной
+    was = pose_keeper.db_stamp(str(robot.database))
+    repair_at_start(robot)
+    untouched = robot.state.read_bytes()
+    carried, reason = pose_keeper.carry_record(str(robot.state), str(robot.database), was)
+    assert not carried and "не совпадал" in reason
+    assert robot.state.read_bytes() == untouched
+    assert start_pose(robot) is None
+
+
+def test_record_is_not_carried_without_a_repair_or_without_a_record(robot: Robot) -> None:
+    database = str(robot.database)
+    was = pose_keeper.db_stamp(database)
+    # Первый старт робота: записи ещё нет.
+    assert pose_keeper.carry_record(str(robot.state), database, was) == (False, "записи позы нет")
+    first = robot.boot()
+    first.on_update(HOME, ref_id=1)
+    drive(first, HOME, PARKED)
+    untouched = robot.state.read_bytes()
+    # Базу чинить не пришлось: файл тот же, файл сторожа не переписывается.
+    carried, reason = pose_keeper.carry_record(str(robot.state), database, was)
+    assert not carried and "не менялся" in reason
+    # Отпечаток до починки взять не удалось.
+    carried, reason = pose_keeper.carry_record(str(robot.state), database, "")
+    assert not carried and "не совпадал" in reason
+    # Запись сделана на другой карте.
+    carried, reason = pose_keeper.carry_record(str(robot.state), "/maps/sklad.db", was)
+    assert not carried and "для другой базы" in reason
+    # Файл базы пропал.
+    carried, reason = pose_keeper.carry_record(str(robot.state), database, was, stamp=lambda _path: None)
+    assert not carried and "не читается" in reason
+    assert robot.state.read_bytes() == untouched
+
+
+def test_carried_record_that_cannot_be_written_is_reported(robot: Robot, monkeypatch) -> None:
+    first = robot.boot()
+    first.on_update(HOME, ref_id=1)
+    was = pose_keeper.db_stamp(str(robot.database))
+    repair_at_start(robot)
+    monkeypatch.setattr(pose_keeper, "save_state", lambda _path, _state: False)
+    arguments = ["restamp", "--state", str(robot.state), "--db", str(robot.database), "--was", was]
+    assert pose_keeper.main(arguments) == 1
+
+
 def test_mapping_start_never_gets_a_pose(robot: Robot) -> None:
     first = robot.boot()
     first.on_update(HOME, ref_id=1)
@@ -1695,6 +1848,21 @@ def test_start_script_hands_the_trusted_pose_to_the_node_before_it_starts() -> N
     assert code.index(given) < code.index("LAUNCH_COMMAND=(")
     # База у start-pose — та, что уйдёт узлу после подстановки базы прошлого запуска (#4346).
     assert code.index('LAUNCH_ARGS[index]="database_path:=$active_db"') < code.index(asked)
+
+
+def test_start_script_carries_the_record_over_the_repair_of_the_database() -> None:
+    code = start_script_code()
+    stamp = 'stamp_before="$(python3 /scripts/pose_keeper.py stamp "$repair_db" 2>/dev/null)"'
+    repair = 'python3 /scripts/repair_unclosed_db.py repair "$repair_db"'
+    carry = 'python3 /scripts/pose_keeper.py restamp --state "$POSE_STATE" --db "$repair_db" --was "$stamp_before"'
+    assert code.count(stamp) == 1 and code.count(repair) == 1 and code.count(carry) == 1
+    # отпечаток — после решения о позе и прямо перед починкой, перенос — сразу после неё и до запуска узла
+    assert code.index("pose_keeper.py start-pose") < code.index(stamp) < code.index(repair) < code.index(carry)
+    assert code.index(carry) < code.index('"${LAUNCH_COMMAND[@]}"')
+    assert code[code.index(stamp) + len(stamp) : code.index(repair)].strip() == ""
+    # сбой переноса старту не мешает
+    statement = code[code.index(carry) : code.index(";;", code.index(carry))]
+    assert "|| echo" in statement and "exit" not in statement
 
 
 def test_keeper_state_lives_on_the_writable_maps_volume() -> None:

@@ -262,7 +262,7 @@ rate(container_network_receive_bytes_total[5m]) / 1024 / 1024
    плюс child-spans от httpx (внешние HTTP-вызовы LLM/TTS).
 
 Voice-ноды шлют трейсы на OTLP-эндпоинт из env `OTEL_EXPORTER_OTLP_ENDPOINT`
-(по умолчанию `http://10.1.1.249:4317` — otel-collector на этой машине).
+(по умолчанию `http://192.168.2.122:4317` — otel-collector на этой машине).
 
 ## Управление
 
@@ -354,6 +354,14 @@ http://<monitoring-machine-ip>:9090/targets
 ```
 
 Все targets должны быть в состоянии UP.
+
+3. Проверьте, каким путём Prometheus ходит на платы. Адреса плат лежат не в `config/prometheus.yml`, а в файле
+   целей: `config/targets/direct/robot.yml` (машина мониторинга в сети робота, по умолчанию) или
+   `config/targets/port-forward/robot.yml` (машина за роутером робота, пробросы портов). Набор выбирает
+   переменная `ROBOT_SCRAPE_PATH` в `.env`, адрес роутера — `ROBOT_ROUTER_ADDRESS`. Порядок переключения,
+   таблица пробросов и разбор ошибок — `docs/runbooks/katana-address-move.md`, раздел 10.
+   Новую цель добавляйте в оба файла с одинаковыми метками: это проверяет
+   `scripts/testing/test_monitoring_config.py`.
 
 ## Устранение неполадок при развёртывании
 
@@ -472,8 +480,8 @@ sudo netstat -tulpn | grep -E ':(3000|3100|9090)'
 **Симптомы:**
 ```
 level=warn caller=client.go:419 msg="error sending batch, will retry"
-error="Post http://10.1.1.249:3100/loki/api/v1/push: context deadline exceeded"
-error="dial tcp 10.1.1.249:3100: connect: no route to host"
+error="Post http://192.168.2.122:3100/loki/api/v1/push: context deadline exceeded"
+error="dial tcp 192.168.2.122:3100: connect: no route to host"
 ```
 
 **Причина:** Promtail не может подключиться к серверу Loki на машине мониторинга.

@@ -69,7 +69,7 @@ _LOG = logging.getLogger(__name__)
 # ----------------------------------------------------------------------------
 
 # Стек мониторинга (docker/monitoring/docker-compose.yaml) живёт НЕ рядом с
-# нодами: Prometheus/Loki/Grafana подняты на build-машине katana (10.1.1.249)
+# нодами: Prometheus/Loki/Grafana подняты на build-машине katana (192.168.2.122)
 # в host-сети, а voice-assistant / avatar-supervisor крутятся на Vision Pi
 # тоже в host-сети. Docker-DNS между ними нет — старые дефолты
 # ``http://prometheus:9090`` / ``http://loki:3100`` с робота не резолвились
@@ -77,8 +77,8 @@ _LOG = logging.getLogger(__name__)
 # задан ни одной строкой compose), из-за чего молча не работали ещё
 # ``container_status`` и ``read_logs(source=loki)``. Прямой адрес katana
 # отвечает из контейнера avatar-supervisor: /-/healthy → 200.
-_DEFAULT_LOKI_URL = os.environ.get("LOKI_URL", "http://10.1.1.249:3100")
-_DEFAULT_PROM_URL = os.environ.get("PROMETHEUS_URL", "http://10.1.1.249:9090")
+_DEFAULT_LOKI_URL = os.environ.get("LOKI_URL", "http://192.168.2.122:3100")
+_DEFAULT_PROM_URL = os.environ.get("PROMETHEUS_URL", "http://192.168.2.122:9090")
 # Таймаут HTTP-запросов — на Pi4 локальные сервисы отвечают <200ms,
 # ставим 2s (запас на cold-cache PromQL и медленный Loki).
 _HTTP_TIMEOUT_SEC = float(os.environ.get("OPERATOR_ADMIN_HTTP_TIMEOUT", "2.0"))

@@ -339,13 +339,13 @@ docker logs grafana | tail -50
 docker ps | grep -E "otel-collector|tempo"
 
 # 2. Collector принимает OTLP? (health extension на :13133)
-curl http://10.1.1.249:13133/
+curl http://192.168.2.122:13133/
 
 # 3. Tempo отвечает?
-curl http://10.1.1.249:3200/ready
+curl http://192.168.2.122:3200/ready
 
 # 4. Voice-нода шлёт трейсы? Endpoint должен быть виден из контейнера робота:
-#    OTEL_EXPORTER_OTLP_ENDPOINT (default http://10.1.1.249:4317)
+#    OTEL_EXPORTER_OTLP_ENDPOINT (default http://192.168.2.122:4317)
 #    В логах ноды ищите "OpenTelemetry tracing initialized"
 #    Если лога нет — opentelemetry-пакеты не установлены (no-op) или collector недоступен.
 

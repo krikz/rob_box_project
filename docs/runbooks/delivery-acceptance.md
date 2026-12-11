@@ -104,6 +104,65 @@ previous; raw: state.json, docker ps, journal chuangong. Живого откат
 
 Восстановление стека доказывает тест исполнителя, не эта фикстура.
 
+### 1.5 Исполнитель роли: сбой после начала переключения **[код] офлайн; [фаза C] живой**
+
+Исполнитель одной роли — `role_switch.execute_role`. Порядок шага:
+`compose_down` → `host_migrations` → `compose_up` → проверки роли → health → `switch_current`.
+Указатель `current` меняется последним.
+
+Сбой после `compose_down` ведёт к одному пути: исполнитель поднимает прежний релиз из его бандла
+по его digest и проверяет его. Исключение наверх не уходит.
+
+| Что случилось | Итог роли (`state`) | `reason` | Указатели |
+|---|---|---|---|
+| Упало `compose_down` или `compose_up` | `role_rolled_back` | `step_failed` | прежние |
+| Проверки прошли, но `switch_current` не записал указатель | стек возвращён на прежний релиз; `role_rolled_back`, если указатель записался при откате, иначе `rollback_failed` | `step_failed` | прежние |
+| Не прошла проверка роли | `role_rolled_back` | `role_check_failed` | прежние |
+| Health вернул `unhealthy` | `role_rolled_back` | `health_check_failed` | прежние |
+| Прежний стек не поднялся или не прошёл проверки | `rollback_failed`, причина отката в `rollback_detail` | причина первого сбоя | прежние |
+| Откатываться не на что | `blocked`, поле `rollback_unavailable` | причина первого сбоя | прежние |
+
+Значения `rollback_unavailable`: `no_previous` — прежний релиз неизвестен; `previous_is_target` — прежний релиз
+и есть цель; `previous_release_missing` — прежний релиз назван, но его `release.yaml` исполнителю не передан.
+В третьем случае откат не начинается: `compose_down` остановил бы стек, а поднять прежний было бы нечем.
+
+`rollback_planned` остаётся состоянием плана (`execute=false`). Исполненный откат — `role_rolled_back`.
+
+**PASS (офлайн):** `host/chuangong/tests/test_role_switch.py` —
+`test_compose_up_failure_restores_the_previous_release`,
+`test_role_check_failure_restores_the_previous_release`,
+`test_unhealthy_rollback_leaves_current_on_the_previous_release`,
+`test_failed_rollback_is_reported_not_raised`,
+`test_pointer_failure_after_a_verified_switch_rolls_the_stack_back`,
+`test_unhealthy_without_previous_release_does_not_start_a_rollback`.
+Цепочка активации: `test_compose_failure_under_the_real_executor_is_a_record_not_a_traceback`
+в `host/chuangong/tests/test_role_wiring.py`.
+
+**PASS (живо, фаза C):** сломайте `compose up` одной роли (образ релиза удалён с платы). Роль возвращается
+на прежний релиз без ручного входа. Raw: запись исполнителя, `docker ps`, файлы `current` и `previous`.
+Сейчас: `NOT_IMPLEMENTED` — живого исполнения не было.
+
+**Сверка до остановки стека.** Цепочка активации зовёт исполнителя с `require_ready=True`. До `compose_down`
+исполнитель сверяет: бандл нового релиза распакован и его образы на плате; `release.yaml` прежнего релиза
+передан и называет прежний релиз; бандл прежнего релиза распакован, в нём есть compose роли, его образы на плате;
+сервисы роли сейчас работают на образах прежнего релиза.
+Не готово — `blocked` / `not_ready`, в `detail.problems` перечень нехваток, `execute=false`, docker не тронут.
+
+Последняя сверка (`running_images_drift`) ловит случай, когда после `adopt` стек сменил обычный деплой
+`L: Deploy and Verify`: указатель `current` называет один релиз, а работает другой. Откат вернул бы плату
+не туда, откуда она ушла. Действие оператора: повторить `adopt` на том, что работает, затем активацию.
+
+**PASS (офлайн):** `host/chuangong/tests/test_role_switch.py` —
+`test_missing_target_image_blocks_and_names_the_image`,
+`test_missing_previous_image_blocks_because_rollback_could_not_start_it`,
+`test_missing_previous_bundle_blocks`, `test_previous_release_of_another_name_blocks`,
+`test_stack_changed_by_a_deploy_since_adoption_blocks_the_switch`;
+`host/chuangong/tests/test_role_wiring.py` —
+`test_real_executor_does_not_stop_the_stack_when_a_bundle_is_missing`.
+
+**Чего этот путь не делает.** Он возвращает одну роль. Роли, которые цепочка активации переключила раньше,
+остаются на новом релизе: возврат всего робота — отдельная работа (§1.4, `fleet_op.run`).
+
 ---
 
 ## 2. Отдельные сценарии

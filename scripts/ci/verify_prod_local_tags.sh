@@ -17,7 +17,7 @@
 #   verify_prod_local_tags.sh [TAG]        # TAG по умолчанию — $IMAGE_TAG
 #
 # Окружение:
-#   ROBBOX_REGISTRY_HOST — хост:порт локального registry (10.1.1.249:5000)
+#   ROBBOX_REGISTRY_HOST — хост:порт локального registry (192.168.2.122:5000)
 #   REGISTRY_REPO        — репозиторий в registry (krikz/rob_box)
 #   VERIFY_IMAGE_SCRIPT  — путь к scripts/ci/verify-image-in-registry.sh
 #                          (по умолчанию — рядом с этим скриптом)
@@ -42,7 +42,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-REGISTRY="${ROBBOX_REGISTRY_HOST:-10.1.1.249:5000}"
+REGISTRY="${ROBBOX_REGISTRY_HOST:-192.168.2.122:5000}"
 REPO="${REGISTRY_REPO:-krikz/rob_box}"
 VERIFY_IMAGE="${VERIFY_IMAGE_SCRIPT:-$ROOT/scripts/ci/verify-image-in-registry.sh}"
 

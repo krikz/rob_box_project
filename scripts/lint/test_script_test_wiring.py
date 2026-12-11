@@ -50,6 +50,25 @@ class WiringGuardTest(unittest.TestCase):
             missing = guard.unwired("origin/develop", self.root, self.allow)
         self.assertEqual(missing, ["test_issue_9999_new.py"])
 
+    def test_new_file_in_scripts_ci_tests_fails(self) -> None:
+        # Каталог тестов скриптов CI тоже подключается поштучно (10.12.2026):
+        # test_verify_prod_local_tags.py пролежал в нём 17 дней, не названный нигде.
+        ci_tests = self.root / "scripts" / "ci" / "tests"
+        ci_tests.mkdir(parents=True)
+        (ci_tests / "test_new_deploy_guard.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+        with self._patch_tree(set()):
+            missing = guard.unwired("origin/develop", self.root, self.allow)
+        self.assertEqual(missing, ["test_new_deploy_guard.py"])
+
+    def test_shell_tests_are_out_of_scope(self) -> None:
+        # Гард судит только test_*.py: bash-тесты каталога он не видит и не краснеет на них.
+        ci_tests = self.root / "scripts" / "ci" / "tests"
+        ci_tests.mkdir(parents=True)
+        (ci_tests / "test_push_image_versions.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        with self._patch_tree(set()):
+            missing = guard.unwired("origin/develop", self.root, self.allow)
+        self.assertEqual(missing, [])
+
     def test_file_unwired_on_develop_is_grandfathered(self) -> None:
         (self.scripts / "test_old.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
         with self._patch_tree({"test_old.py"}, ref_workflows="jobs: {}\n"):
@@ -120,6 +139,14 @@ class WiringGuardTest(unittest.TestCase):
         for name in (
             "test_issue_5170_hil_off_ready.py",
             "test_issue_5077_series_marker.py",
+            # scripts/ci/tests: семь файлов, которые до 10.12.2026 не называл ни один workflow.
+            "test_verify_prod_local_tags.py",
+            "test_deploy_updates_submodules.py",
+            "test_test_summary.py",
+            "test_deployment_issue_dedup_card_noise.py",
+            "test_deployment_issue_dedup_zenoh_router_container.py",
+            "test_deployment_issue_dedup_zenoh_startup.py",
+            "test_deployment_issue_dedup_zenoh_startup_real.py",
         ):
             self.assertIn(name, text, name)
 

@@ -1,0 +1,166 @@
+// СОБРАНО scripts/quest/render_site_gateway.py из whitelist.yaml и zenoh_site_gateway.template.json5.
+// Руками не править: python scripts/quest/render_site_gateway.py --write
+{
+  // Роутер-шлюз «робот — площадка» (ADR-0178 §2.2). Отдельный контейнер zenohd на Main Pi.
+  //
+  // Зачем отдельный. Правила доступа и потери при заторе живут только здесь. Роутер платы
+  // (docker/common/config/zenoh_router_config.json5) не меняется и не перезапускается; ошибка в правилах
+  // отрезает площадку, а не ломает робота.
+  //
+  // Этот файл — шаблон. Блок access_control в него вставляет scripts/quest/render_site_gateway.py из
+  // whitelist.yaml; адреса при старте подставляет docker/common/scripts/zenoh-router/start_zenoh_site_gateway.sh:
+  //   ZENOH_LISTEN_IP      адрес роутера этой платы
+  //   ZENOH_SITE_ENDPOINT  адрес роутера площадки, протокол не tcp (ws/<адрес>:7448)
+  mode: "router",
+
+  // Оба соединения исходящие. Шлюз повторяет подключение без предела: площадка недоступна — робот работает.
+  connect: {
+    timeout_ms: { router: -1, peer: -1, client: 0 },
+    endpoints: ["tcp/${ZENOH_LISTEN_IP}:7447", "${ZENOH_SITE_ENDPOINT}"],
+    exit_on_failure: { router: false, peer: false, client: true },
+    retry: { period_init_ms: 1000, period_max_ms: 4000, period_increase_factor: 2 },
+  },
+
+  // Шлюз никого не принимает: слушает только петлевой адрес.
+  listen: { endpoints: ["tcp/127.0.0.1:7449"] },
+  scouting: { multicast: { enabled: false } },
+
+  // Потери при заторе (ADR-0178 §2.4). Всё, что публикуется в линк к площадке, при заторе теряется, а не ждёт:
+  // иначе издатель RELIABLE + KEEP_ALL на роботе стоит в publish(), пока линк не освободится.
+  qos: {
+    network: [
+      { id: "site-lossy", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
+        key_exprs: ["**"], overwrite: { congestion_control: "drop" } },
+    ],
+  },
+
+  // Правила доступа (ADR-0178 §2.5). Блок собран из whitelist.yaml. Запрет по умолчанию: в zenoh явный
+  // запрет сильнее явного разрешения, поэтому белый список строится только так.
+  access_control: {
+    enabled: true,
+    default_permission: "deny",
+    rules: [
+      // Линк к роутеру платы: всё названное. Участки ключа с «@» знаки * и ** не покрывают.
+      { id: "inside-all", messages: ["put", "delete", "declare_subscriber", "query", "declare_queryable", "reply", "liveliness_token", "declare_liveliness_subscriber", "liveliness_query"],
+        flows: ["ingress", "egress"], permission: "allow",
+        key_exprs: [
+          "**",
+          "**/@ros2_lv/**",
+          "**/@adv/**",
+        ] },
+      // Объявления подписчиков и обработчиков запросов.
+      { id: "site-declarations", messages: ["declare_subscriber", "declare_queryable"],
+        flows: ["ingress", "egress"], permission: "allow",
+        key_exprs: ["**"] },
+      // Граф ROS: токены узлов, тем и сервисов. Площадка видит имена, данные — по правилам ниже.
+      { id: "site-graph", messages: ["liveliness_token", "declare_liveliness_subscriber", "liveliness_query"],
+        flows: ["ingress", "egress"], permission: "allow",
+        key_exprs: ["**/@ros2_lv/**"] },
+      // Темы с площадки на робота.
+      { id: "site-sends", messages: ["put", "delete"],
+        flows: ["ingress"], permission: "allow",
+        key_exprs: [
+          "robots/*/0/cmd_vel_quest/*/*",
+          "robots/*/0/cmd_vel_emergency/*/*",
+          "robots/*/0/teleop_heartbeat/*/*",
+          "robots/*/0/avatar/voice_in/*/*",
+          "robots/*/0/audio/quest_in/*/*",
+          "robots/*/0/audio/quest_wake/*/*",
+          "robots/*/0/avatar/wake_stream/*/*",
+          "robots/*/0/avatar/set_voice_mode/*/*",
+          "robots/*/0/avatar/set_voice/*/*",
+          "robots/*/0/avatar/preview_voice/*/*",
+          "robots/*/0/avatar/voice_pipeline/*/*",
+          "robots/*/0/voice/sound/stop/*/*",
+        ] },
+      // Темы с робота на площадку; ход и состояние действий.
+      { id: "site-receives", messages: ["put", "delete"],
+        flows: ["egress"], permission: "allow",
+        key_exprs: [
+          "robots/*/0/odom/*/*",
+          "robots/*/0/scan/*/*",
+          "robots/*/0/plan/*/*",
+          "robots/*/0/rtabmap/localization_pose/*/*",
+          "robots/*/0/camera/camera/color/image_raw/compressed/*/*",
+          "robots/*/0/camera/camera/depth/image_rect_raw/compressedDepth/*/*",
+          "robots/*/0/ceiling_camera/image_raw/compressed/*/*",
+          "robots/*/0/device/snapshot/*/*",
+          "robots/*/0/sensors/motor_state/front_left/*/*",
+          "robots/*/0/avatar/tts/audio/*/*",
+          "robots/*/0/avatar/tts/audio_meta/*/*",
+          "robots/*/0/avatar/stt/result/*/*",
+          "robots/*/0/avatar/command_result/*/*",
+          "robots/*/0/avatar/preview_voice/result/*/*",
+          "robots/*/0/avatar/preview_voice/audio/*/*",
+          "robots/*/0/avatar/preview_voice/error/*/*",
+          "robots/*/0/avatar/tars/stage/*/*",
+          "robots/*/0/avatar/tars/panel_url/*/*",
+          "robots/*/0/avatar/tars/panel_data/*/*",
+          "robots/*/0/tars1/text/*/*",
+          "robots/*/0/voice/speech/request/*/*",
+          "robots/*/0/voice/speech/event/*/*",
+          "robots/*/0/voice/speaker/result/*/*",
+          "robots/*/0/voice/tts/provider_state/*/*",
+          "robots/*/0/avatar/state/*/*",
+          "robots/*/0/voice/music/state/*/*",
+          "robots/*/0/voice/llm_status/*/*",
+          "robots/*/0/voice/wake_words/*/*",
+          "robots/*/0/voice/tts/voices/*/*",
+          "robots/*/0/rtabmap/map/*/*",
+          "robots/*/0/navigate_to_pose/_action/**",
+        ] },
+      // Вызовы сервисов и действий с площадки. К темам запросов нет: добора пропущенного у площадки нет.
+      { id: "site-calls", messages: ["query"],
+        flows: ["ingress"], permission: "allow",
+        key_exprs: [
+          "robots/*/0/supervisor/execute/*/*",
+          "robots/*/0/navigate_to_pose/_action/**",
+        ] },
+      // Ответы сервисов и действий; ответ с историей «защёлкнутой» темы несёт ключ самой темы.
+      { id: "site-gets-replies", messages: ["reply"],
+        flows: ["egress"], permission: "allow",
+        key_exprs: [
+          "robots/*/0/supervisor/execute/*/*",
+          "robots/*/0/navigate_to_pose/_action/**",
+          "robots/*/0/avatar/state/*/*",
+          "robots/*/0/voice/music/state/*/*",
+          "robots/*/0/voice/llm_status/*/*",
+          "robots/*/0/voice/wake_words/*/*",
+          "robots/*/0/voice/tts/voices/*/*",
+        ] },
+      // История «защёлкнутых» тем: площадка ищет кэш издателя и спрашивает последнее значение.
+      { id: "site-history-asks", messages: ["declare_subscriber", "declare_liveliness_subscriber", "liveliness_query", "liveliness_token", "query"],
+        flows: ["ingress"], permission: "allow",
+        key_exprs: [
+          "robots/*/0/avatar/state/*/*/@adv/**",
+          "robots/*/0/voice/music/state/*/*/@adv/**",
+          "robots/*/0/voice/llm_status/*/*/@adv/**",
+          "robots/*/0/voice/wake_words/*/*/@adv/**",
+          "robots/*/0/voice/tts/voices/*/*/@adv/**",
+        ] },
+      // История «защёлкнутых» тем: робот объявляет кэш издателя и отвечает.
+      { id: "site-history-answers", messages: ["declare_queryable", "liveliness_token", "put", "reply"],
+        flows: ["egress"], permission: "allow",
+        key_exprs: [
+          "robots/*/0/avatar/state/*/*/@adv/**",
+          "robots/*/0/voice/music/state/*/*/@adv/**",
+          "robots/*/0/voice/llm_status/*/*/@adv/**",
+          "robots/*/0/voice/wake_words/*/*/@adv/**",
+          "robots/*/0/voice/tts/voices/*/*/@adv/**",
+        ] },
+    ],
+    // Субъект — протокол линка: tcp — роутер платы, ws — площадка.
+    subjects: [
+      { id: "board", link_protocols: ["tcp"] },
+      { id: "site", link_protocols: ["ws"] },
+    ],
+    policies: [
+      { id: "board-all", rules: ["inside-all"], subjects: ["board"] },
+      { id: "site-whitelist", rules: ["site-declarations", "site-graph", "site-sends", "site-receives", "site-calls", "site-gets-replies", "site-history-asks", "site-history-answers"], subjects: ["site"] },
+    ],
+  },
+
+  // Состояние шлюза читает healthcheck: http://127.0.0.1:8001/@/local/router
+  adminspace: { enabled: true, permissions: { read: true, write: false } },
+  plugins: { rest: { http_port: "127.0.0.1:8001" } },
+}

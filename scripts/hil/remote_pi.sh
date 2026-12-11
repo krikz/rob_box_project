@@ -6,7 +6,7 @@
 #   remote_pi.sh lock-take <файл> <текст>    атомарно создать замок; есть — код 4
 #   remote_pi.sh lock-show <файл>            содержимое замка или «нет»
 #   remote_pi.sh lock-release <файл>         снять замок
-#   remote_pi.sh pin <compose-каталог> <out> оверлей image: <образ контейнера> для всех
+#   remote_pi.sh pin <compose-каталог> <out> [пометка] оверлей image: <образ контейнера> для всех
 #                                            сервисов compose-проекта этого каталога
 #   remote_pi.sh stop <контейнер>...         docker stop; проверка, что не работает
 #   remote_pi.sh state <контейнер>...        «имя running|exited|absent USE_SIM_TIME=…»
@@ -69,13 +69,26 @@ case "$cmd" in
         # с одним com.docker.compose.service (осиротевший recreate, hash-префикс
         # в имени) — повтор ключа ломает compose («mapping key already defined»)
         # и оставляет замок HIL (#4371). Первый выигрывает (ps: newest first).
-        dir="$1"; out="$2"
+        # Образ — ссылка, с которой контейнер создан ({{.Config.Image}}): с тегом или digest (#5325).
+        # Колонка .Image из docker ps для контейнера, созданного по digest, печатает имя без тега и
+        # без digest; compose читает его как :latest, и возврат из HIL падал на «No such image».
+        # Третий аргумент — пометка сеанса: первой строкой файла. По ней off узнаёт закрепление
+        # своего on и не закрепляет заново по HIL-контейнерам.
+        dir="$1"; out="$2"; note="${3:-}"
         mkdir -p "$(dirname "$out")"
-        docker ps -a --filter "label=com.docker.compose.project.working_dir=$dir" \
-            --format '{{.Label "com.docker.compose.service"}} {{.Image}}' \
-            | awk 'BEGIN { print "services:" }
-                   NF == 2 && !seen[$1]++ { printf "  %s:\n    image: \"%s\"\n", $1, $2 }' \
-            > "$out"
+        {
+            [ -z "$note" ] || printf '# hil-lock: %s\n' "$note"
+            echo "services:"
+            docker ps -a --filter "label=com.docker.compose.project.working_dir=$dir" \
+                --format '{{.Label "com.docker.compose.service"}} {{.ID}}' \
+                | while read -r service id; do
+                    [ -n "$service" ] && [ -n "$id" ] || continue
+                    image=$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null) || continue
+                    [ -n "$image" ] || continue
+                    printf '%s %s\n' "$service" "$image"
+                done \
+                | awk 'NF == 2 && !seen[$1]++ { printf "  %s:\n    image: \"%s\"\n", $1, $2 }'
+        } > "$out"
         n=$(grep -c 'image:' "$out" || true)
         if [ "$n" -eq 0 ]; then
             echo "в $dir нет контейнеров compose — нечего закреплять (стек не поднят?)" >&2

@@ -9,16 +9,22 @@ host/
 ├── main/              # Скрипты для Main Pi
 │   ├── setup_can.sh              # Настройка CAN интерфейсов
 │   ├── can-setup.service         # Systemd service для автозапуска CAN
-│   └── install_host_scripts.sh   # Установщик скриптов на Pi
+│   ├── ensure_can_overlays.sh    # Оверлеи CAN-шилда в config.txt (#5369); зовёт установщик
+│   ├── install_host_scripts.sh   # Установщик скриптов на Pi
+│   └── robbox-main.service       # Автозапуск стека Main Pi (ставит scripts/setup/setup_node.sh)
 │
 ├── vision/            # Скрипты для Vision Pi
 │
 ├── common/            # Файлы для всех трёх плат
+│   ├── docker-logs/   # robbox-docker-log-repair: перед стартом docker обрезает хвост json-журналов контейнеров,
+│   │                  #   повреждённый обрывом питания, — иначе `docker logs` молча показывает старое (#5384)
 │   └── needrestart/   # 50-robbox.conf: needrestart только перечисляет службы, сам не перезапускает (#5364)
 │
 └── chuangong/         # Агент доставки релиза на каждой Pi (ADR-0168, фаза B: fetch + проверка подписи +
     ├── chuangong/     #   stage + отчёт; ничего не переключает). Python 3 + PyYAML + cryptography, без pip.
     ├── systemd/       # chuangong.service/.timer и пример /etc/chuangong/chuangong.env — в репо, НЕ установлены
+    ├── agent_fingerprint.json  # версия агента и отпечаток его кода: код изменился — подними AGENT_VERSION
+    │                  #   и запиши отпечаток (tests/test_agent_version_guard.py --write), иначе тест красный
     └── tests/         # pytest без сети и Docker (фейки реестра, docker, zenoh)
 ```
 
@@ -50,16 +56,20 @@ host/
 sudo apt-get install -y can-utils iproute2
 ```
 
-**Device Tree Configuration** (`/boot/config.txt`):
+**Device Tree Configuration** (`/boot/firmware/config.txt`). Строки сняты с работающего Main Pi 10.12.2026
+(CAN-шилд на два MCP2515: `can0` — прерывание GPIO 23, `can1` — прерывание GPIO 25):
 ```ini
-# CAN0 interface
-dtoverlay=mcp2515-can0,oscillator=16000000,interrupt=25
-
-# CAN1 interface (если нужен второй)
-dtoverlay=mcp2515-can1,oscillator=16000000,interrupt=24
+dtparam=spi=on
+dtoverlay=mcp2515-can1,oscillator=16000000,interrupt=25
+dtoverlay=mcp2515-can0,oscillator=16000000,interrupt=23
+dtoverlay=spi-bcm2835-overlay
 ```
 
-После изменений:
+Руками эти строки не пишите. Их дописывает `install_host_scripts.sh` (скрипт `ensure_can_overlays.sh`):
+только недостающие, в секцию `[all]`, с копией прежнего файла `config.txt.bak-robbox-can`.
+До 10.12.2026 здесь стояли другие номера прерываний (25 и 24); на работающей плате их нет.
+
+Оверлеи действуют после перезагрузки платы:
 ```bash
 sudo reboot
 ```
@@ -74,9 +84,54 @@ sudo ./install_host_scripts.sh
 
 Скрипт выполнит:
 - ✅ Копирование `setup_can.sh` в `/opt/rob_box/`
+- ✅ Проверку оверлеев CAN в `/boot/firmware/config.txt`; недостающие строки он дописывает
+- ✅ На Ubuntu 26.04 — установку `/etc/flash-kernel/piboot-validate` (см. раздел про Ubuntu 26.04 ниже)
 - ✅ Установку systemd service `can-setup.service`
 - ✅ Включение автозапуска при загрузке Pi
 - ✅ Запуск CAN интерфейсов (can0 и can1)
+
+Если скрипт дописал оверлеи (чистая карта), сервис он включает, но не запускает, и просит перезагрузить плату.
+После перезагрузки сервис поднимает `can0` и `can1` сам. Порядок переустановки Main Pi целиком —
+`docs/runbooks/main-pi-reinstall.md`.
+
+### 2a. Ubuntu 26.04: загрузку ведёт piboot-try
+
+> Источник — пакет `piboot-try` 1.1ubuntu0.1 из Ubuntu 26.04, прочитан 10.12.2026. На Main Pi робота
+> раскладка проверяется при обновлении платы (#5369). До проверки считайте этот раздел описанием пакета.
+
+На Ubuntu 26.04 пакет `piboot-try` заменяет `flash-kernel`. Он меняет раскладку `/boot/firmware`:
+
+| Что | Ubuntu 24.04 и 25.04 | Ubuntu 26.04 |
+|---|---|---|
+| ядро, initrd, `cmdline.txt`, dtb, оверлеи | в корне `/boot/firmware/` | в `/boot/firmware/current/` |
+| `config.txt` | в корне | в корне; в начало дописаны `os_prefix=current/` и `[tryboot] os_prefix=new/`, в конец — `dtparam=watchdog=on` |
+| новое ядро после обновления | заменяет старое, старое остаётся как `*.bak` | кладётся в `/boot/firmware/new/` и загружается один раз на пробу |
+
+Что это значит для Main Pi:
+
+- **Оверлеи CAN** остаются в `config.txt` в корне. `ensure_can_overlays.sh` находит их там же.
+- **`cgroup_enable=memory`** лежит в `current/cmdline.txt`. Новое ядро получает копию `cmdline.txt` из `current/`.
+  `scripts/setup/setup_node.sh` пишет параметр в `current/` и в `new/`, если новое ядро уже ждёт пробы.
+- **После обновления ядра плата загружается дважды.** Первая загрузка — со старого ядра, служба
+  `piboot-try-reboot` сразу перезагружает плату на новое. Вторая — проба нового ядра.
+- **Годится ли новое ядро**, решает `/etc/flash-kernel/piboot-validate`. Скрипт пакета всегда отвечает «да».
+  Наш скрипт (`host/main/piboot-validate`) отвечает «да», только если ядро создало сетевую карту (`eth0` или
+  `end0`), `can0` и `can1`; каждого интерфейса он ждёт до 30 с. Ответ «нет» — плата помечает ядро `bad` и сама
+  перезагружается на прежнее ядро. Скрипт пакета установщик сохраняет рядом как `piboot-validate.dist`.
+
+Команды на плате:
+
+```bash
+sudo piboot-try --status                 # пусто — стабильное состояние; иначе написано, что ждёт пробы или отвергнуто
+cat /boot/firmware/current/state         # good
+cat /boot/firmware/new/state             # unknown — ждёт пробы; bad — отвергнуто; файла нет — нового ядра нет
+journalctl -b -u piboot-try-validate     # что ответил piboot-validate в этой загрузке
+sudo piboot-try --reset-new              # отвергнутое ядро проверить ещё раз при следующей перезагрузке
+sudo piboot-try --restore-old            # вернуть прежнее ядро из old/
+```
+
+Если новое ядро отвергнуто из-за CAN, сначала проверьте шилд и `dmesg | grep -i mcp251`, затем
+`sudo piboot-try --reset-new` и перезагрузку.
 
 **Ручная установка:**
 ```bash
@@ -153,14 +208,16 @@ sudo /opt/rob_box/setup_can.sh can1
 ```
 
 **Решение:**
-1. Проверьте `/boot/config.txt`:
+1. Проверьте `/boot/firmware/config.txt`:
    ```bash
-   cat /boot/config.txt | grep mcp2515
+   grep mcp2515 /boot/firmware/config.txt
    ```
 2. Должны быть строки:
    ```
-   dtoverlay=mcp2515-can0,oscillator=16000000,interrupt=25
+   dtoverlay=mcp2515-can1,oscillator=16000000,interrupt=25
+   dtoverlay=mcp2515-can0,oscillator=16000000,interrupt=23
    ```
+   Нет строк — запустите `sudo bash host/main/ensure_can_overlays.sh`.
 3. Перезагрузите Pi:
    ```bash
    sudo reboot

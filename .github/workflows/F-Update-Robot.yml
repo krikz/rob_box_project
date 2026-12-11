@@ -44,7 +44,7 @@ on:
         type: string
         default: ""
       registry_url:
-        description: "Реестр площадки для сверки указателя канала. Пусто — http://$ROBBOX_REGISTRY_HOST раннера (без переменной 10.1.1.249:5000)"
+        description: "Реестр площадки для сверки указателя канала. Пусто — http://$ROBBOX_REGISTRY_HOST раннера (без переменной 192.168.2.122:5000)"
         type: string
         default: ""
       channel:
@@ -136,7 +136,7 @@ jobs:
           # Адреса — из переменных раннера, как в L: Deploy and Verify (#4375): смена топологии без правки
           # workflow. Без переменных остаются нынешние адреса.
           ZENOH_URL="${ZENOH_URL:-http://${ROBBOX_MAIN_HOST:-10.1.1.10}:8000}"
-          REGISTRY_URL="${REGISTRY_URL:-http://${ROBBOX_REGISTRY_HOST:-10.1.1.249:5000}}"
+          REGISTRY_URL="${REGISTRY_URL:-http://${ROBBOX_REGISTRY_HOST:-192.168.2.122:5000}}"
           {
             echo "### operation_id"
             echo ""

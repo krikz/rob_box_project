@@ -223,6 +223,78 @@ def test_image_versions_map_skips_false():
     assert gen_build_matrix.image_versions_map(services) == {"OAK_D_TAG": "oak-d"}
 
 
+# --- sources: пути, которые деплой сверяет с чекаутом (#5286) --------------
+
+
+def _service_with_sources(sources_line: str, image_versions: str = "NAV2_TAG") -> str:
+    return f"""\
+      nav2:
+        dockerfile: docker/main/nav2/Dockerfile
+        build_context: docker/main/nav2
+        base: null
+        tag:
+          ros_distro: true
+        image_versions: {image_versions}
+        {sources_line}
+"""
+
+
+def test_services_with_sources_lists_pi_service_variable_and_paths(tmp_path):
+    manifest_path = _write_manifest(
+        tmp_path,
+        _service_with_sources("sources: [docker/main/nav2, docker/main/bt/nodes.cpp]")
+        + """\
+      plain:
+        dockerfile: docker/main/plain/Dockerfile
+        build_context: "."
+        base: null
+        tag:
+          ros_distro: true
+        image_versions: PLAIN_TAG
+""",
+        pi="main",
+    )
+    manifest = gen_build_matrix.load_manifest(manifest_path)
+
+    assert gen_build_matrix.services_with_sources(manifest) == [
+        ("main", "nav2", "NAV2_TAG", ["docker/main/nav2", "docker/main/bt/nodes.cpp"])
+    ]
+
+
+@pytest.mark.parametrize(
+    "sources_line",
+    [
+        "sources: []",
+        "sources: docker/main/nav2",
+        "sources: [docker/main/nav2, 5]",
+        'sources: [""]',
+        "sources: [/docker/main/nav2]",
+        "sources: [docker/main/nav2/]",
+        "sources: [docker/main/../main/nav2]",
+        "sources: [./docker/main/nav2]",
+        "sources: [docker//main]",
+        "sources: ['docker\\main\\nav2']",
+        "sources: [' docker/main/nav2']",
+        "sources: [docker/main/nav2, docker/main/nav2]",
+    ],
+)
+def test_malformed_sources_are_rejected(tmp_path, sources_line):
+    """Путь, который git не найдёт, выключил бы сверку молча — манифест не грузится."""
+    manifest_path = _write_manifest(tmp_path, _service_with_sources(sources_line))
+    with pytest.raises(gen_build_matrix.ManifestError, match="sources"):
+        gen_build_matrix.load_manifest(manifest_path)
+
+
+def test_sources_without_image_versions_are_rejected(tmp_path):
+    """Коммит образа берётся из пина .image-versions.*: без пина сверять не с чем."""
+    manifest_path = _write_manifest(
+        tmp_path,
+        _service_with_sources("sources: [docker/main/nav2]", image_versions="false"),
+    )
+    with pytest.raises(gen_build_matrix.ManifestError, match="image_versions: false"):
+        gen_build_matrix.load_manifest(manifest_path)
+
+
 # --- 6. smoke-тест на реальном манифесте -----------------------------------
 
 

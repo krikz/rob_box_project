@@ -360,7 +360,7 @@ resources:
   # ---------- библиотека партитур (ADR-0154 §8 В7, решение Шифу 07.10) ----------
   # score_index.db + JSON ScoreMaterial (engine/score_library.py). Собирает
   # katana: scripts/music/build_score_library.py build → scores-<версия>.tar.gz,
-  # publish → registry katana (10.1.1.249:5000) как OCI-артефакт с тегом
+  # publish → registry katana (192.168.2.122:5000) как OCI-артефакт с тегом
   # score-library-<версия>. Хук берёт блоб по sha256 из
   # score_library.lock.json (в git — только lock; архив и партитуры —
   # нет, ADR-0154 В1 / ADR-0155 В1). Новая версия = новый lock-файл:

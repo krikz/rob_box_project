@@ -1,0 +1,108 @@
+# Стек площадки для пробы Э1 (ADR-0178 §4): роутер zenoh площадки и консоль Quest. Стоит на katana.
+#
+# Порядок пробы целиком — docs/runbooks/quest-site-probe.md. Коротко, на katana:
+#
+#   cd ~/rob_box_project/docker/site
+#   export ZENOH_SITE_IP=<адрес katana в сети площадки> ROBOT_ID=<ID робота> QUEST_PIN=<PIN>
+#   export SERVICE_IMAGE_PREFIX=<реестр>/krikz/rob_box QUEST_TAG=<тег образа quest, как на роботе>
+#   docker compose -p site -f compose.site.yaml up -d zenoh-site-router      # сначала роутер
+#   docker compose -p site -f compose.site.yaml up -d quest                  # затем консоль
+#   docker compose -p site -f compose.site.yaml down
+#
+# Файл назван compose.site.yaml, а не docker-compose.yaml: деплой и аудит архитектуры читают
+# docker/*/docker-compose*.y*ml, а этот стек они запускать и проверять не должны.
+#
+# Обязательные переменные (умолчаний нет: без них compose падает, а не стартует с чужим значением):
+#   ZENOH_SITE_IP         адрес этой машины в сети площадки; на нём роутер принимает шлюзы роботов
+#   ROBOT_ID              ID робота: пространство имён zenoh, в котором работает консоль
+#   QUEST_PIN             PIN входа в консоль. Умолчания из стека робота здесь нет намеренно
+#   SERVICE_IMAGE_PREFIX  откуда брать образ quest
+#   QUEST_TAG             тег образа quest; тот же, что на роботе (docker/sound/.image-versions.*)
+
+services:
+  # Роутер zenoh площадки: ws/<ZENOH_SITE_IP>:7448 — шлюзам роботов, tcp/127.0.0.1:7447 — сервисам этой машины.
+  zenoh-site-router:
+    image: eclipse/zenoh:1.10.2
+    container_name: zenoh-site-router
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "4"
+    # PID 1 сам SIGTERM не ловит (#5340): сигнал до zenohd доводит docker-init.
+    init: true
+    network_mode: host
+    mem_limit: 256m
+    memswap_limit: 256m
+    environment:
+      - RUST_LOG=zenoh=info
+      - ZENOH_SITE_IP=${ZENOH_SITE_IP:?задай адрес этой машины в сети площадки}
+    volumes:
+      - ./config:/site_config:ro
+      - ./scripts:/scripts:ro
+    entrypoint: ["/bin/sh", "/scripts/start_zenoh_site_router.sh"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8002/@/local/router || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  # Консоль Quest. В Э1 это образ робота (linux/arm64) под эмуляцией: задержка завышена, это проба, а не сервис.
+  # Окружение и команда повторяют сервис quest из docker/sound/docker-compose.yaml; отличия подписаны.
+  quest:
+    image: ${SERVICE_IMAGE_PREFIX:?задай реестр образов}:quest-humble-${QUEST_TAG:?задай тег образа quest}
+    platform: linux/arm64
+    container_name: rob-box-quest-site
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "4"
+    pull_policy: if_not_present
+    network_mode: host
+    mem_limit: 1g
+    memswap_limit: 1g
+    environment:
+      - ROS_DOMAIN_ID=0
+      - ROS_DISTRO=humble
+      - RMW_IMPLEMENTATION=rmw_zenoh_cpp
+      - ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+      - ROBOT_ID=${ROBOT_ID:?задай ID робота}
+      - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
+      # Отличие: роутер площадки принимает свои сервисы на петлевом адресе.
+      - ZENOH_LISTEN_IP=127.0.0.1
+      # Отличие: start_quest.sh ждёт REST роутера на localhost:8000, а на katana этот порт занят другим сервисом.
+      # Одна попытка вместо десяти; готовность роутера обеспечивает depends_on.
+      - ZENOH_ROUTER_CHECK_ATTEMPTS=1
+      - PYTHONUNBUFFERED=1
+      - ROB_BOX_VOICE_PRESETS_YAML=/config/voice_presets.yaml
+      - QUEST_HOST=${QUEST_HOST:-quest.site.local}
+      # Отличие: в сертификат попадает адрес этой машины в сети площадки.
+      - QUEST_IP=${ZENOH_SITE_IP:?задай адрес этой машины в сети площадки}
+      - CERT_DAYS=${QUEST_CERT_DAYS:-365}
+      - WS_PORT=${QUEST_WS_PORT:-8766}
+      # Отличие: умолчания нет.
+      - QUEST_PIN=${QUEST_PIN:?задай PIN входа в консоль}
+    volumes:
+      - quest-site-certs:/certs
+      - ../sound/config:/config:ro
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ../sound/scripts/quest:/scripts:ro
+    command: ["/ros_scripts/ros_with_namespace.sh", "/bin/bash", "/scripts/start_quest.sh"]
+    depends_on:
+      zenoh-site-router:
+        condition: service_healthy
+    # Проба: упавшую консоль не перезапускаем, а смотрим журнал.
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f 'caddy run' >/dev/null && pgrep -f 'ros2 run rob_box_quest' >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 10s
+      start_period: 120s
+      retries: 3
+
+volumes:
+  quest-site-certs:

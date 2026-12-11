@@ -15,7 +15,11 @@ on:
       environment:
         description: 'Целевое окружение'
         required: true
-        default: 'production'
+        # Умолчание staging (решение владельца 11.12.2026, #5286). До этого стояло production: его пины
+        # (.image-versions.latest) давно не обновлялись, и предпроверка образов останавливает такой деплой до ssh —
+        # форма по умолчанию вела в отказ, а до предпроверки (инцидент 10.11, #4653) — на старые образы.
+        # Рабочий деплой develop — staging; production выбирается явно.
+        default: 'staging'
         type: choice
         options:
           - production
@@ -79,7 +83,7 @@ jobs:
     # Всегда используем self-hosted runner, так как:
     # - Raspberry Pi устройства в локальной сети (10.1.1.x) недоступны из GitHub hosted runners
     # - Требуется SSH доступ к устройствам
-    # - Локальный registry (10.1.1.249:5000) доступен только на self-hosted машине
+    # - Локальный registry (192.168.2.122:5000) доступен только на self-hosted машине
     runs-on: [self-hosted, rob-box]
     permissions:
       contents: read
@@ -160,8 +164,8 @@ jobs:
               echo "registry_display=GitHub Container Registry (ghcr.io)" >> $GITHUB_ENV
               ;;
             local)
-              echo "SERVICE_IMAGE_PREFIX=${ROBBOX_REGISTRY_HOST:-10.1.1.249:5000}/krikz/rob_box" >> $GITHUB_ENV
-              echo "registry_display=Local Build Machine Registry (${ROBBOX_REGISTRY_HOST:-10.1.1.249:5000})" >> $GITHUB_ENV
+              echo "SERVICE_IMAGE_PREFIX=${ROBBOX_REGISTRY_HOST:-192.168.2.122:5000}/krikz/rob_box" >> $GITHUB_ENV
+              echo "registry_display=Local Build Machine Registry (${ROBBOX_REGISTRY_HOST:-192.168.2.122:5000})" >> $GITHUB_ENV
               ;;
             skip)
               echo "SERVICE_IMAGE_PREFIX=ghcr.io/krikz/rob_box" >> $GITHUB_ENV
@@ -175,7 +179,7 @@ jobs:
           # 20.10) → контейнеры пересоздались на старых образах → робот
           # деградировал. Причина НЕ в механике rerun: GitHub честно
           # повторяет inputs каждой попытки, а сам run был задиспатчен с
-          # environment=production (default формы) вместе с
+          # environment=production (тогда — default формы) вместе с
           # registry_source=local. До #4763 шаги pull/start не грузили
           # .image-versions.${IMAGE_TAG} при registry_source=local, и compose
           # разрешал образы в голый ${IMAGE_TAG} = latest.
@@ -224,6 +228,26 @@ jobs:
         if: ${{ !inputs.dry_run && inputs.registry_source == 'local' }}
         run: |
           bash scripts/ci/verify_prod_local_tags.sh "${{ env.IMAGE_TAG }}"
+
+      # Issue #5286: образ и чекаут платы — две половины одного сервиса. Параметры и дерево
+      # поведения nav2 приходят из чекаута (тома compose), узлы дерева и заплатки Nav2 — из
+      # образа; дерево с узлом, которого в образе нет, bt_navigator не загрузит. 08.12.2026
+      # develop три минуты был в таком состоянии (влит #5283, образ ещё собирался), а пины
+      # production (.image-versions.latest) указывают на образ nav2 от 20.10.2026.
+      # Шаг сверяет сервисы с полем `sources` в docker/build-manifest.yaml: пути в коммите
+      # образа (из пина <тег>-<коммит>) и в этом чекауте обязаны совпасть содержимым.
+      # Расхождение или невозможность сверить останавливают деплой здесь, до первого ssh.
+      # Шаг только читает (git и GET к GitHub), поэтому идёт при любом registry_source и в
+      # dry_run: сухой прогон тоже должен сказать, что деплой не пройдёт.
+      - name: "[Preflight] Verify images are built from the checkout sources (#5286)"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -c "import yaml" 2>/dev/null \
+            || python3 -m pip install --quiet --no-cache-dir --user pyyaml \
+            || python3 -m pip install --quiet --no-cache-dir --user --break-system-packages pyyaml \
+            || true
+          python3 scripts/ci/check_image_sources.py --image-tag "${{ env.IMAGE_TAG }}"
 
       - name: Verify SSH Tools and Connectivity
         if: '!inputs.dry_run'

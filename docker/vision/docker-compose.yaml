@@ -329,12 +329,14 @@ services:
     pull_policy: if_not_present
     network_mode: host
     environment:
-      - LOKI_HOST=${LOKI_HOST:-10.1.1.249}
+      - LOKI_HOST=${LOKI_HOST:-192.168.2.122}
     volumes:
       - ./config/monitoring/promtail-config.yaml:/etc/promtail/config.yml:ro
       - /var/log:/var/log:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Позиции чтения — на томе: пересоздание контейнера не начинает чтение журналов заново (#5409).
+      - promtail-positions:/var/lib/promtail
     command: -config.file=/etc/promtail/config.yml -config.expand-env=true
     restart: unless-stopped
 
@@ -555,5 +557,9 @@ services:
     labels:
       logging: "promtail"
 
-# Именованных томов на Vision Pi больше нет: sc_synthdefs (voice-assistant ↔ supercollider) и
-# quest-certs (rob_box_quest) переехали вместе со своими сервисами в docker/sound/docker-compose.yaml.
+# Named volumes. sc_synthdefs (voice-assistant ↔ supercollider) и quest-certs (rob_box_quest) переехали
+# вместе со своими сервисами в docker/sound/docker-compose.yaml.
+volumes:
+  # Позиции чтения promtail (#5409). Раньше они лежали в /tmp контейнера и пропадали при каждом деплое:
+  # promtail перечитывал /var/log с начала и слал в Loki сотни тысяч старых строк с временем деплоя.
+  promtail-positions:

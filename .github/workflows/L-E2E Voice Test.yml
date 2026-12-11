@@ -197,18 +197,53 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg sshpass
 
+      - name: E2E hosts (#5411)
+        # После переезда сетей (#4375) katana стоит в сети площадки, а Sound Pi — за пробросом порта
+        # на роутере робота. Адреса берутся из окружения раннера (docker/build/.env.local):
+        #   E2E_HOST              — хост katana: там играет звук и работает харнесс;
+        #   ROBBOX_SOUND_HOST     — адрес, по которому раннер видит Sound Pi (то же имя, что у деплоя);
+        #   ROBBOX_SOUND_SSH_PORT — порт ssh Sound Pi по этому адресу.
+        # Переменных нет — действуют умолчания новой сети. Адрес Sound Pi задан, а порт нет — порт 22:
+        # так же считает деплой (scripts/ci/board_ssh_targets.sh).
+        run: |
+          set -euo pipefail
+          e2e_host="${E2E_HOST:-192.168.2.122}"
+          if [ -n "${ROBBOX_SOUND_HOST:-}" ]; then
+            robot_host="$ROBBOX_SOUND_HOST"
+            robot_port="${ROBBOX_SOUND_SSH_PORT:-22}"
+          else
+            robot_host="192.168.2.121"
+            robot_port="${ROBBOX_SOUND_SSH_PORT:-2222}"
+          fi
+          for value in "$e2e_host" "$robot_host"; do
+            if ! printf '%s' "$value" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9.-]*$'; then
+              echo "E2E_FATAL: адрес '$value' неверный" >&2
+              exit 2
+            fi
+          done
+          if ! printf '%s' "$robot_port" | grep -Eq '^[0-9]{1,5}$'; then
+            echo "E2E_FATAL: порт ssh Sound Pi '$robot_port' неверный" >&2
+            exit 2
+          fi
+          {
+            echo "E2E_HOST=$e2e_host"
+            echo "E2E_ROBOT_HOST=$robot_host"
+            echo "E2E_ROBOT_SSH_PORT=$robot_port"
+          } >> "$GITHUB_ENV"
+          echo "e2e hosts: katana $e2e_host; Sound Pi $robot_host порт $robot_port"
+
       - name: Pre-flight check
         env:
           SSHPASS: open
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.249 "pactl info | head -3"
-          sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.22 "docker ps --filter name=voice-assistant --format '{{.Status}}'"
+          sshpass -e ssh -o StrictHostKeyChecking=no "ros2@${E2E_HOST}" "pactl info | head -3"
+          sshpass -e ssh -o StrictHostKeyChecking=no -p "${E2E_ROBOT_SSH_PORT}" "ros2@${E2E_ROBOT_HOST}" "docker ps --filter name=voice-assistant --format '{{.Status}}'"
 
       - name: Ensure TTS keys on build machine
         env:
           SSHPASS: open
         run: |
-          # Ключи живут в voice-assistant контейнере на роботе (как в ensure_voice_file.sh).
+          # Ключи живут в voice-assistant контейнере на роботе.
           # Достаём их локально на runner'е — атомарный скрипт получит их
           # через env (export ... в ssh-команде ниже). НЕ копируем на 249:
           # scp в /tmp падал Permission denied из-за root-owned файлов от
@@ -219,9 +254,9 @@ jobs:
           # файл — валидное состояние, а не повод валить весь прогон.
           YKEY_LOCAL=/tmp/yandex_key_$$.txt
           MMKEY_LOCAL=/tmp/minimax_key_$$.txt
-          sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.22 \
+          sshpass -e ssh -o StrictHostKeyChecking=no -p "${E2E_ROBOT_SSH_PORT}" "ros2@${E2E_ROBOT_HOST}" \
             "docker exec voice-assistant printenv YANDEX_API_KEY" > "$YKEY_LOCAL" || true
-          sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.22 \
+          sshpass -e ssh -o StrictHostKeyChecking=no -p "${E2E_ROBOT_SSH_PORT}" "ros2@${E2E_ROBOT_HOST}" \
             "docker exec voice-assistant printenv MINIMAX_API_KEY" > "$MMKEY_LOCAL" || true
           echo "yandex key bytes:  $(wc -c < "$YKEY_LOCAL")"
           echo "minimax key bytes: $(wc -c < "$MMKEY_LOCAL")"
@@ -283,25 +318,25 @@ jobs:
           chmod +x scripts/ci/e2e/e2e_voice_test.sh
           chmod +x scripts/ci/e2e/e2e_voice_lib.sh
           chmod +x scripts/ci/e2e/e2e_voice_wake_gate.sh
-          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_voice_test.sh ros2@10.1.1.249:/tmp/e2e_voice_test.sh
-          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_voice_lib.sh ros2@10.1.1.249:/tmp/e2e_voice_lib.sh
-          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_voice_wake_gate.sh ros2@10.1.1.249:/tmp/e2e_voice_wake_gate.sh
+          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_voice_test.sh "ros2@${E2E_HOST}:/tmp/e2e_voice_test.sh"
+          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_voice_lib.sh "ros2@${E2E_HOST}:/tmp/e2e_voice_lib.sh"
+          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_voice_wake_gate.sh "ros2@${E2E_HOST}:/tmp/e2e_voice_wake_gate.sh"
           # #5077: решение «удалять ли e2e-БД» — функция в отдельном файле, харнесс её source'ит.
-          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_series_marker.sh ros2@10.1.1.249:/tmp/e2e_series_marker.sh
-          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_tool_match.py ros2@10.1.1.249:/tmp/e2e_tool_match.py
-          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_audio_metrics.py ros2@10.1.1.249:/tmp/e2e_audio_metrics.py
-          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_baseline_diff.py ros2@10.1.1.249:/tmp/e2e_baseline_diff.py
-          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_events.py ros2@10.1.1.249:/tmp/e2e_events.py
-          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/dialog_db_summary.py ros2@10.1.1.249:/tmp/dialog_db_summary.py
-          sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.249 "ls -la /tmp/e2e_voice_test.sh /tmp/e2e_voice_lib.sh /tmp/e2e_voice_wake_gate.sh /tmp/e2e_series_marker.sh /tmp/e2e_tool_match.py /tmp/e2e_audio_metrics.py /tmp/e2e_baseline_diff.py /tmp/e2e_events.py /tmp/dialog_db_summary.py && echo HARNESS_PUSHED"
+          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_series_marker.sh "ros2@${E2E_HOST}:/tmp/e2e_series_marker.sh"
+          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_tool_match.py "ros2@${E2E_HOST}:/tmp/e2e_tool_match.py"
+          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_audio_metrics.py "ros2@${E2E_HOST}:/tmp/e2e_audio_metrics.py"
+          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_baseline_diff.py "ros2@${E2E_HOST}:/tmp/e2e_baseline_diff.py"
+          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/e2e_events.py "ros2@${E2E_HOST}:/tmp/e2e_events.py"
+          sshpass -e scp -o StrictHostKeyChecking=no scripts/ci/e2e/dialog_db_summary.py "ros2@${E2E_HOST}:/tmp/dialog_db_summary.py"
+          sshpass -e ssh -o StrictHostKeyChecking=no "ros2@${E2E_HOST}" "ls -la /tmp/e2e_voice_test.sh /tmp/e2e_voice_lib.sh /tmp/e2e_voice_wake_gate.sh /tmp/e2e_series_marker.sh /tmp/e2e_tool_match.py /tmp/e2e_audio_metrics.py /tmp/e2e_baseline_diff.py /tmp/e2e_events.py /tmp/dialog_db_summary.py && echo HARNESS_PUSHED"
           # CRLF sanitization (single-line): отрезаем \r и \n от начала/конца.
           # Внутри значения CR/LF недопустимы для имён файлов/путей.
           SCENARIO_FILE_CLEAN=$(printf '%s' "$SCENARIO_FILE" | tr -d '\r\n')
           ACCEPTANCE_FILE_CLEAN=$(printf '%s' "$ACCEPTANCE_FILE" | tr -d '\r\n')
           # scenario (если задан) — кладём в /tmp на 249
           if [ -n "$SCENARIO_FILE_CLEAN" ]; then
-            sshpass -e scp -o StrictHostKeyChecking=no "$SCENARIO_FILE_CLEAN" ros2@10.1.1.249:/tmp/e2e_scenario.json
-            sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.249 "ls -la /tmp/e2e_scenario.json && echo SCENARIO_PUSHED"
+            sshpass -e scp -o StrictHostKeyChecking=no "$SCENARIO_FILE_CLEAN" "ros2@${E2E_HOST}:/tmp/e2e_scenario.json"
+            sshpass -e ssh -o StrictHostKeyChecking=no "ros2@${E2E_HOST}" "ls -la /tmp/e2e_scenario.json && echo SCENARIO_PUSHED"
           else
             echo "NO_SCENARIO"
           fi
@@ -309,8 +344,8 @@ jobs:
           # Если не задан, харнесс сам ищет <scenario_dir>/acceptance.json
           # (auto-discovery) либо падает с gating error.
           if [ -n "$ACCEPTANCE_FILE_CLEAN" ]; then
-            sshpass -e scp -o StrictHostKeyChecking=no "$ACCEPTANCE_FILE_CLEAN" ros2@10.1.1.249:/tmp/e2e_acceptance.json
-            sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.249 "ls -la /tmp/e2e_acceptance.json && echo ACCEPTANCE_PUSHED"
+            sshpass -e scp -o StrictHostKeyChecking=no "$ACCEPTANCE_FILE_CLEAN" "ros2@${E2E_HOST}:/tmp/e2e_acceptance.json"
+            sshpass -e ssh -o StrictHostKeyChecking=no "ros2@${E2E_HOST}" "ls -la /tmp/e2e_acceptance.json && echo ACCEPTANCE_PUSHED"
           else
             echo "NO_EXPLICIT_ACCEPTANCE (auto-discovery / gating will apply)"
           fi
@@ -419,8 +454,8 @@ jobs:
           # ниже не находит primary_dir=/tmp/e2e_v2_${RID} → fallback тянул STALE legacy
           # каталоги (e2e_v2_20260813_031333 и т.п.) → в звуковой артефакт попадало
           # «что-то левое» (ретро 22.08 t_944df2c5, issue #1506).
-          sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.249 \
-            "export YANDEX_API_KEY='${YKEY}'; export MINIMAX_API_KEY='${MMKEY}'; export ROBOT_HOST=10.1.1.22; export SSHPASS='open'; export GITHUB_RUN_ID='${RID}'; export E2E_SERIES_ID='${SERIES_CLEAN}'; \
+          sshpass -e ssh -o StrictHostKeyChecking=no "ros2@${E2E_HOST}" \
+            "export YANDEX_API_KEY='${YKEY}'; export MINIMAX_API_KEY='${MMKEY}'; export ROBOT_HOST='${E2E_ROBOT_HOST}'; export ROBOT_SSH_PORT='${E2E_ROBOT_SSH_PORT}'; export SSHPASS='open'; export GITHUB_RUN_ID='${RID}'; export E2E_SERIES_ID='${SERIES_CLEAN}'; \
              ${CMD} 2>&1 | tee /tmp/e2e_atomic_out.log"
 
           echo "=== E2E stdout ==="
@@ -431,7 +466,7 @@ jobs:
           # весь шаг ПОСЛЕ успешно завершённого прогона робота, а вместе с
           # ним — все шаги без if: always(). Полностью зелёный прогон
           # превращался в красный CI без единого отличимого признака.
-          sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.249 "cat /tmp/e2e_atomic_out.log" || true
+          sshpass -e ssh -o StrictHostKeyChecking=no "ros2@${E2E_HOST}" "cat /tmp/e2e_atomic_out.log" || true
 
       - name: Verdict from atomic harness
         env:
@@ -441,9 +476,9 @@ jobs:
           # Разделяем «ssh не дошёл» и «харнесс не дал вердикта»: первое —
           # инфра и требует отдельной формулировки, второе — настоящий
           # красный. До этого оба выглядели как «verdict missing».
-          OUT="$(sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.249 "cat /tmp/e2e_atomic_out.log 2>/dev/null")" || OUT=""
+          OUT="$(sshpass -e ssh -o StrictHostKeyChecking=no "ros2@${E2E_HOST}" "cat /tmp/e2e_atomic_out.log 2>/dev/null")" || OUT=""
           if [ -z "$OUT" ]; then
-            echo "❌ не удалось прочитать /tmp/e2e_atomic_out.log с 10.1.1.249 (ssh/scp или пустой лог)."
+            echo "❌ не удалось прочитать /tmp/e2e_atomic_out.log с ${E2E_HOST} (ssh/scp или пустой лог)."
             echo "   Это ИНФРА билд-машины, а не регресс робота — не заводи баг на voice-стек по этому шагу."
             exit 1
           fi
@@ -522,7 +557,7 @@ jobs:
         run: |
           RID="${{ github.run_id }}"
           LOG="/tmp/voice_e2e_${RID}.log"
-          sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.22 \
+          sshpass -e ssh -o StrictHostKeyChecking=no -p "${E2E_ROBOT_SSH_PORT}" "ros2@${E2E_ROBOT_HOST}" \
             "docker logs voice-assistant --since 15m 2>&1" > "$LOG" || \
             echo "Failed" > "$LOG"
           echo "Log lines: $(wc -l < "$LOG")"
@@ -626,7 +661,7 @@ jobs:
           VERDICT_TXT_LOCAL="/tmp/e2e_verdict_${RID}.txt"
           echo "--- VERDICT_PULL: тяну /tmp/e2e_v2_${RID}/verdict.txt с 249 ---"
           if sshpass -e scp -o StrictHostKeyChecking=no \
-              "ros2@10.1.1.249:/tmp/e2e_v2_${RID}/verdict.txt" \
+              "ros2@${E2E_HOST}:/tmp/e2e_v2_${RID}/verdict.txt" \
               "$VERDICT_TXT_LOCAL" 2>&1 | tail -3; then
             if [ -s "$VERDICT_TXT_LOCAL" ]; then
               V_BYTES=$(stat -c %s "$VERDICT_TXT_LOCAL" 2>/dev/null || echo 0)
@@ -754,7 +789,7 @@ jobs:
           #    двойное экранирование через ssh.
           #    stderr НЕ глушим: по нему отличаем сбой запроса от «фактов нет».
           DB_ERR="/tmp/e2e_dbfacts_err_${RID}.txt"
-          DB_OUT="$(sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.22 \
+          DB_OUT="$(sshpass -e ssh -o StrictHostKeyChecking=no -p "${E2E_ROBOT_SSH_PORT}" "ros2@${E2E_ROBOT_HOST}" \
             "docker exec voice-assistant python3 -c \"import json,sqlite3; c=sqlite3.connect('file:/data/voice_memory.db?mode=ro',uri=True); t=c.execute('SELECT COUNT(*) FROM voice_facts').fetchone()[0]; b=c.execute('SELECT COUNT(*) FROM voice_facts WHERE speaker_id IS NOT NULL').fetchone()[0]; r=c.execute('SELECT id,fact,category,speaker_id FROM voice_facts ORDER BY created_at DESC LIMIT 5').fetchall(); print(json.dumps({'total':t,'speaker_bound':b,'recent':[[str(x) for x in q] for q in r]},ensure_ascii=False))\"" 2>"$DB_ERR")" || DB_OUT=""
           if [ -z "$DB_OUT" ]; then
             # Пусто — значит мы НЕ СПРОСИЛИ, а не «фактов нет». Разные вещи,
@@ -861,8 +896,8 @@ jobs:
           mkdir -p "$ART_DIR"
 
           # 1) Список найденных файлов на 249 — для диагностики
-          echo "=== files on 10.1.1.249 matching expected patterns ==="
-          sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.249 '
+          echo "=== files on ${E2E_HOST} matching expected patterns ==="
+          sshpass -e ssh -o StrictHostKeyChecking=no "ros2@${E2E_HOST}" '
             set +e
             for f in /tmp/dialog_e2e_'"${RID}"'.wav \
                      /tmp/dialog_e2e_*.wav \
@@ -903,7 +938,7 @@ jobs:
           #    harness упал до mkdir), берём 2 самых свежих /tmp/e2e_v2_*
           #    по mtime — отладочный набор всё равно нужен.
           primary_dir="/tmp/e2e_v2_${RID}"
-          if sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.249 \
+          if sshpass -e ssh -o StrictHostKeyChecking=no "ros2@${E2E_HOST}" \
                "[ -d '$primary_dir' ]" 2>/dev/null; then
             e2e_v2_dirs="$primary_dir"
             echo "  primary: $primary_dir"
@@ -918,7 +953,7 @@ jobs:
               echo "  rsync -a $d/ → $ART_DIR/$bn/"
               sshpass -e rsync -a \
                 -e 'ssh -o StrictHostKeyChecking=no' \
-                "ros2@10.1.1.249:$d/" "$ART_DIR/$bn/" 2>&1 | tail -5 || true
+                "ros2@${E2E_HOST}:$d/" "$ART_DIR/$bn/" 2>&1 | tail -5 || true
             done
           else
             echo "  no /tmp/e2e_v2_* dirs on 249"
@@ -951,11 +986,11 @@ jobs:
           fi
 
           # 3) Полный stdout харнесса (если нет — skip)
-          if sshpass -e ssh -o StrictHostKeyChecking=no ros2@10.1.1.249 \
+          if sshpass -e ssh -o StrictHostKeyChecking=no "ros2@${E2E_HOST}" \
                '[ -f /tmp/e2e_atomic_out.log ]' 2>/dev/null; then
             echo "  scp /tmp/e2e_atomic_out.log"
             sshpass -e scp -o StrictHostKeyChecking=no \
-              ros2@10.1.1.249:/tmp/e2e_atomic_out.log "$ART_DIR/e2e_atomic_out.log" 2>&1 \
+              "ros2@${E2E_HOST}:/tmp/e2e_atomic_out.log" "$ART_DIR/e2e_atomic_out.log" 2>&1 \
               | tail -5 || true
           fi
 
@@ -969,7 +1004,7 @@ jobs:
           for src in "/tmp/dialog_e2e_${RID}.wav"; do
             echo "  try scp $src"
             sshpass -e scp -o StrictHostKeyChecking=no \
-              "ros2@10.1.1.249:$src" "$ART_DIR/$(basename $src)" 2>&1 | tail -3 || true
+              "ros2@${E2E_HOST}:$src" "$ART_DIR/$(basename $src)" 2>&1 | tail -3 || true
           done
           # Запись этого прогона уже rsync'нута в $ART_DIR/e2e_v2_${RID}/recording.wav
           # (шаг 2). НЕ тянем /tmp/dialog_e2e_*.wav и НЕ глобим

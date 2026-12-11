@@ -283,6 +283,12 @@ jobs:
       # машины и шаг деплоя идут через bash на настоящих репозиториях git во временном каталоге.
       # test_setup_memory_cgroup.py — новая плата получает cgroup_enable=memory, если загрузчик запретил
       # контроллер memory (#5352): setup_node.sh идёт через bash на копиях файлов ядра.
+      # test_main_can_overlays.py — чистая карта Main Pi получает оверлеи CAN-шилда и после них перезагрузку
+      # (#5369): скрипты host/main идут через bash на снимках config.txt с плат, systemctl и ip — фейки в PATH.
+      # test_main_piboot_layout.py — Main Pi на Ubuntu 26.04 (piboot-try, #5369): новое ядро принимается только
+      # с сетевой картой и двумя шинами CAN; оверлеи CAN находятся в config.txt после переезда раскладки.
+      # test_diagnose_runner_network.py — диагностика сети раннера проверяет цели деплоя и сеть не меняет (#5411):
+      # скрипт идёт через bash, платы и реестр — серверы на 127.0.0.1.
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -293,6 +299,8 @@ jobs:
             scripts/setup/tests/test_set_katana_address.py \
             scripts/setup/tests/test_setup_needrestart.py \
             scripts/setup/tests/test_setup_memory_cgroup.py \
+            scripts/setup/tests/test_main_can_overlays.py \
+            scripts/setup/tests/test_main_piboot_layout.py \
             scripts/deploy/tests/test_sync_host_files.py \
             scripts/ci/tests/test_deploy_host_files_step.py \
             scripts/ci/tests/test_build_all_release_step.py \
@@ -300,6 +308,7 @@ jobs:
             scripts/ci/tests/test_registry_name_one_source.py \
             scripts/ci/tests/test_deploy_host_override.py \
             scripts/ci/tests/test_build_checkout_lag.py \
+            scripts/ci/tests/test_diagnose_runner_network.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
@@ -384,6 +393,22 @@ jobs:
       - name: Registry-verify script guard (план image-versions §7.4)
         run: |
           python -m pytest scripts/ci/tests/test_verify_image_in_registry.py \
+            -v \
+            -o addopts="" \
+            -p no:cacheprovider
+
+      # Предпроверки деплоя, которые идут до первого ssh на плату.
+      # Первый файл (#5286) — образ собран из тех же исходников, что лежат в выкатываемом чекауте (поле
+      # sources манифеста, scripts/ci/check_image_sources.py). Репозитории — настоящий git во временном
+      # каталоге, мелкий чекаут — настоящий `git clone --depth 1`, GitHub — http.server на 127.0.0.1:
+      # сеть не нужна.
+      # Второй (#5110) — пины .image-versions.* есть в реестре. Файл лежал в репо с 23.11 и не был назван
+      # ни в одном workflow (класс ADR-0057); реестр в нём — тоже http.server.
+      # Имена файлов в комментарии не повторены: см. шаг «scripts/ci tests no workflow named».
+      - name: Deploy preflight guards (#5110, #5286)
+        run: |
+          python -m pytest scripts/ci/tests/test_check_image_sources.py \
+            scripts/ci/tests/test_verify_prod_local_tags.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
@@ -486,6 +511,7 @@ jobs:
             tests/unit/scripts/test_archive_e2e_artifacts.py \
             tests/unit/scripts/test_cleanup_registry_floating_tags.py \
             tests/unit/scripts/test_clock_epoch_save.py \
+            tests/unit/scripts/test_docker_log_repair.py \
             tests/unit/scripts/test_eval_stall_verdict.py \
             tests/unit/scripts/test_gh_config_dir.py \
             tests/unit/scripts/test_hailo_device_smoke.py \
@@ -515,6 +541,7 @@ jobs:
             tests/unit/scripts/test_oak_frame_watchdog.py \
             tests/unit/scripts/test_oscillation_eval_verdict.py \
             tests/unit/scripts/test_push_image_versions.py \
+            tests/unit/scripts/test_quest_probe_stop_times.py \
             tests/unit/scripts/test_remove_dead_mapping_state.py \
             tests/unit/scripts/test_robbox_aliases_targets.py \
             tests/unit/scripts/test_scsynth_block_bench.py \
@@ -611,6 +638,7 @@ jobs:
             tests/unit/e2e_scripts/test_issue_5077_series_marker.py \
             tests/unit/e2e_scripts/test_issue_5094_acceptance_window.py \
             tests/unit/e2e_scripts/test_issue_5131_n1002_self_named.py \
+            tests/unit/e2e_scripts/test_issue_5411_e2e_hosts.py \
             tests/unit/e2e_scripts/test_marathon_foundation_decision.py \
             tests/unit/e2e_scripts/test_scenarios_use_barge_in.py \
             tests/unit/e2e_scripts/test_tts_provider_selection.py \
@@ -619,10 +647,23 @@ jobs:
             -o addopts="" \
             -p no:cacheprovider
 
-      # Issue #5176: новый test_*.py в этих двух каталогах обязан быть назван
-      # в каком-нибудь workflow или в allowlist с непустой причиной. Хвост,
-      # лежавший на origin/develop (123 файла), разобран в #5179: 117 названы
-      # шагом выше, 6 — в allowlist с причиной. Hard gate.
+      # scripts/ci/tests подключается поштучно, и эти два файла не называл ни один workflow (класс ADR-0057):
+      # деплой обновляет сабмодули после каждого reset --hard (#4579); сводка G: Run Tests не выдаёт skipped
+      # интеграцию за пройденную (#5116). Оба читают только файлы репозитория.
+      # Имена файлов здесь нарочно не повторены: сторож подключения ниже ищет имя в тексте workflow и не
+      # отличает комментарий от команды — имя в комментарии скрыло бы от него удаление строки pytest.
+      - name: scripts/ci tests no workflow named (ADR-0057 class)
+        run: |
+          python -m pytest scripts/ci/tests/test_deploy_updates_submodules.py \
+            scripts/ci/tests/test_test_summary.py \
+            -v \
+            -o addopts="" \
+            -p no:cacheprovider
+
+      # Issue #5176: новый test_*.py в tests/unit/scripts, tests/unit/e2e_scripts и
+      # scripts/ci/tests обязан быть назван в каком-нибудь workflow или в allowlist
+      # с непустой причиной. Хвост, лежавший на origin/develop (123 файла), разобран
+      # в #5179: 117 названы шагом выше, 6 — в allowlist с причиной. Hard gate.
       - name: Script-test wiring guard (issue #5176)
         run: |
           python scripts/lint/script_test_wiring.py --ref origin/develop
@@ -1051,6 +1092,24 @@ jobs:
         run: |
           shellcheck scripts/setup/set_katana_address.sh
 
+      # Issue #5369: скрипты пишут в config.txt загрузчика Main Pi и ставят сервис CAN, запускаются
+      # с sudo — замечание shellcheck здесь блокирует. Поведение проверяет
+      # scripts/setup/tests/test_main_can_overlays.py (job offline tests).
+      # piboot-validate решает, принять ли новое ядро на Ubuntu 26.04: ошибка в нём оставит плату
+      # на старом ядре или примет ядро без CAN. Поведение — scripts/setup/tests/test_main_piboot_layout.py.
+      - name: Main Pi CAN overlays and host installer (issue 5369)
+        run: |
+          shellcheck host/main/ensure_can_overlays.sh host/main/install_host_scripts.sh
+          shellcheck --shell=sh host/main/piboot-validate
+
+      # ADR-0178 (#5408): стартовый скрипт шлюза «робот — площадка» идёт на Main Pi в busybox sh. Ошибка в нём —
+      # шлюз без адреса площадки или с линком мимо правил доступа: замечание shellcheck здесь блокирует.
+      # Поведение проверяет tests/unit/docker/test_site_gateway.py (job offline tests).
+      - name: Site gateway start script (ADR-0178)
+        run: |
+          shellcheck --shell=sh docker/common/scripts/zenoh-router/start_zenoh_site_gateway.sh
+          shellcheck --shell=sh docker/site/scripts/start_zenoh_site_router.sh
+
       # Issue #4375: платы за пробросом портов на роутере робота. board_ssh_targets.sh пишет файл
       # настроек ssh деплоя, check_board_role.sh останавливает деплой на чужой плате — замечание
       # shellcheck здесь блокирует. Поведение проверяет scripts/ci/tests/test_deploy_host_override.py
@@ -1058,6 +1117,8 @@ jobs:
       - name: Deploy board targets and role check (issue #4375)
         run: |
           shellcheck scripts/ci/board_ssh_targets.sh scripts/deploy/check_board_role.sh
+          # #5411: диагностика сети раннера идёт на сборочной машине — замечание shellcheck блокирует.
+          shellcheck scripts/ci/diagnose_runner_network.sh
 
       # Issue #5381: cron-скрипт сборочной машины и шаг деплоя, который читает его файл из /tmp машины.
       # Шаг деплоя не должен исполнять этот файл — замечание shellcheck здесь блокирует.

@@ -2,7 +2,7 @@
 
 Смена топологии не должна требовать правки workflow: SSH-адреса Pi и registry
 берутся из ROBBOX_MAIN_HOST / ROBBOX_VISION_HOST / ROBBOX_SOUND_HOST /
-ROBBOX_REGISTRY_HOST, а без них остаются 10.1.1.10 / .11 / .12 / 10.1.1.249:5000
+ROBBOX_REGISTRY_HOST, а без них остаются 10.1.1.10 / .11 / .12 / 192.168.2.122:5000
 байт в байт. Иначе выезд робота за свою сеть ломает деплой до правки четырёх
 веток case.
 
@@ -41,7 +41,7 @@ DEFAULTS = {
     "main_pi_ip": "10.1.1.10",
     "vision_pi_ip": "10.1.1.11",
     "sound_pi_ip": "10.1.1.12",
-    "SERVICE_IMAGE_PREFIX": "10.1.1.249:5000/krikz/rob_box",
+    "SERVICE_IMAGE_PREFIX": "192.168.2.122:5000/krikz/rob_box",
 }
 
 

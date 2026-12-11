@@ -60,11 +60,12 @@ def _start_at(distance_m: float):
     return (GOAL[0] - distance_m, GOAL[1])
 
 
-def _odom(x: float, y: float, speed: float = 0.0):
+def _odom(x: float, y: float, speed: float = 0.0, turn: float = 0.0):
     """Колёсная одометрия: свой кадр, начало не совпадает с картой."""
+    twist = types.SimpleNamespace(linear=types.SimpleNamespace(x=speed, y=0.0), angular=types.SimpleNamespace(z=turn))
     return types.SimpleNamespace(
         pose=types.SimpleNamespace(pose=types.SimpleNamespace(position=types.SimpleNamespace(x=x, y=y, z=0.0))),
-        twist=types.SimpleNamespace(twist=types.SimpleNamespace(linear=types.SimpleNamespace(x=speed, y=0.0))),
+        twist=types.SimpleNamespace(twist=twist),
     )
 
 

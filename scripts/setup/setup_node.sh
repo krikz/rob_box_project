@@ -929,12 +929,30 @@ setup_vision_node() {
 
 setup_main_node() {
     log_info "Настройка Main Pi: zenoh-роутер, навигация, ros2_control (CAN)..."
+
+    # can-utils на хост — для диагностики (candump, cansend), как alsa-utils на Sound Pi.
+    log_info "Установка can-utils (candump/cansend для диагностики CAN на хосте)..."
+    if sudo apt install -y can-utils >/dev/null 2>&1; then
+        log_success "can-utils установлен"
+    else
+        log_warning "can-utils не установился — диагностика CAN только из контейнера ros2-control"
+    fi
+
+    # Сеть как на работающей плате (замер 10.12.2026): eth0 metric 100, wlan0 metric 600. До #5369 этот шаг был
+    # только у Sound Pi, а netplan на Main Pi писали руками.
+    if [ "${ROBBOX_SETUP_SKIP_HW:-0}" = 1 ]; then
+        log_warning "ROBBOX_SETUP_SKIP_HW=1: netplan Main Pi пропущен (нужно железо)"
+    else
+        setup_board_network
+    fi
     setup_docker_registry
     # Main Pi — сервер времени для Vision и Sound (ADR-0137).
     setup_chrony_role main
     # CAN для VESC (host/main/install_host_scripts.sh → can-setup.service) ставится отдельно:
     # без CAN-шилда юнит падает при каждой загрузке. На живом Main Pi он есть (замер 09.11).
-    log_info "CAN (VESC): sudo bash ~/rob_box_project/host/main/install_host_scripts.sh — только с CAN-шилдом"
+    # На чистой карте скрипт дописывает оверлеи CAN в config.txt (#5369); они действуют после перезагрузки.
+    log_info "CAN (VESC): sudo bash ~/rob_box_project/host/main/install_host_scripts.sh — только с CAN-шилдом."
+    log_info "  На чистой карте скрипт дописывает оверлеи в config.txt и просит перезагрузить плату."
     log_success "Базовая настройка Main Pi завершена"
 }
 
@@ -970,7 +988,7 @@ setup_sensor_hub() {
 #      Pi их нет, и каждый раз приходится лезть внутрь контейнера).
 #   5. zram-своп — та же функция, что для Vision Pi (#2621, ADR-0111):
 #      voice-assistant один держит mem_limit 5g на 8 ГБ узле.
-#   6. /etc/docker/daemon.json: insecure-registries 10.1.1.249:5000 — как на
+#   6. /etc/docker/daemon.json: insecure-registries 192.168.2.122:5000 — как на
 #      Vision Pi; без него деплой с registry_source=local не тянет образы.
 #      Ключ дописывается к существующему файлу, docker перезапускается только
 #      при изменении.
@@ -978,8 +996,9 @@ setup_sensor_hub() {
 
 # Пароль Wi-Fi бортовой сети (решение Шифу 09.11): не хранится ни в репо, ни в файле на хосте.
 # Его вводит человек в консоли (read -s, без эха, в лог не пишется). Без TTY (curl | bash) —
-# только через переменную окружения на один запуск: ROBBOX_WIFI_PSK=… bash setup_node.sh sound.
+# только через переменную окружения на один запуск: ROBBOX_WIFI_PSK=… bash setup_node.sh <роль>.
 # Пароль печатается в stdout (для подстановки), сообщения — в stderr.
+# Шаг сети общий для Sound Pi и Main Pi (#5369): setup_board_network.
 WIFI_SSID="${ROBBOX_WIFI_SSID:-ROS2}"
 
 read_wifi_psk() {
@@ -990,7 +1009,7 @@ read_wifi_psk() {
     if [ ! -t 0 ]; then
         log_error "Нужен пароль Wi-Fi сети \"$WIFI_SSID\" для netplan, а терминала нет (curl | bash или без TTY)." >&2
         log_error "Передайте его на один запуск, он нигде не сохранится:" >&2
-        log_error "  ROBBOX_WIFI_PSK='<пароль>' bash ~/rob_box_project/scripts/setup/setup_node.sh sound" >&2
+        log_error "  ROBBOX_WIFI_PSK='<пароль>' bash ~/rob_box_project/scripts/setup/setup_node.sh ${NODE_TYPE:-<роль>}" >&2
         log_error "(пробел перед командой не даст ей попасть в историю bash при HISTCONTROL=ignorespace)" >&2
         return 1
     fi
@@ -1010,9 +1029,19 @@ yaml_dq() {
     printf '%s' "${v//\"/\\\"}"
 }
 
-setup_sound_network() {
-    log_step "Настройка сети Sound Pi: eth0 (metric 100) + wlan0 (metric 600)"
+# Сеть платы: netplan 01-netcfg.yaml, одна схема для Sound Pi и Main Pi.
+# Разница одна — ждёт ли загрузка кабель (поле optional у eth0):
+#   Main Pi  — optional: false. Так на работающей плате (замер 10.12.2026): network-online.target ждёт адрес
+#              на eth0, а за ним стартует стек (host/main/robbox-main.service, #4531);
+#   Sound Pi — optional: true (ADR-0159): плата загружается и без кабеля.
+# wlan0 у обеих — optional: true: резервный канал загрузку не держит.
+setup_board_network() {
+    log_step "Настройка сети ${NODE_NAME}: eth0 (metric 100) + wlan0 (metric 600)"
 
+    local eth0_optional=true
+    if [ "$NODE_TYPE" = main ]; then
+        eth0_optional=false
+    fi
     local netplan_file="${ROBBOX_NETPLAN_FILE:-/etc/netplan/01-netcfg.yaml}"
     if [ -f "$netplan_file" ] && sudo grep -q "route-metric: 100" "$netplan_file"; then
         log_info "$netplan_file уже содержит eth0 metric 100 — пропускаю"
@@ -1023,7 +1052,7 @@ setup_sound_network() {
         ssid_yaml="$(yaml_dq "$WIFI_SSID")"
         # umask 077: файл с паролем ни на миг не читаем для всех (раньше tee создавал его 0644, потом chmod).
         (umask 077; sudo tee "$netplan_file" > /dev/null) << NETPLANEOF
-# ROBBOX Sound Pi (ADR-0159). Копия схемы Vision Pi:
+# ROBBOX ${NODE_NAME} (scripts/setup/setup_node.sh). Схема одна для плат робота:
 # eth0 — основной канал данных (metric 100), wlan0 — резерв/SSH (metric 600).
 # При подключённом кабеле весь трафик идёт через eth0, без кабеля — через wlan0.
 network:
@@ -1032,7 +1061,7 @@ network:
     eth0:
       dhcp4: true
       dhcp-identifier: mac
-      optional: true
+      optional: ${eth0_optional}
       dhcp4-overrides:
         route-metric: 100
       nameservers:
@@ -1130,10 +1159,10 @@ UDEVEOF
 }
 
 # Локальный registry на katana — insecure-registries в daemon.json. Нужен всем трём
-# ролям: compose тянет ${SERVICE_IMAGE_PREFIX}=10.1.1.249:5000/krikz/rob_box (docker/<роль>/.env).
+# ролям: compose тянет ${SERVICE_IMAGE_PREFIX}=192.168.2.122:5000/krikz/rob_box (docker/<роль>/.env).
 # До #4375 шаг был только у Sound Pi, а другого установщика daemon.json в репо нет (замер 09.11:
-# на всех трёх Pi в daemon.json есть 10.1.1.249:5000). SOUND_* принимаются как старые имена.
-LOCAL_REGISTRY="${LOCAL_REGISTRY:-${SOUND_LOCAL_REGISTRY:-10.1.1.249:5000}}"
+# на всех трёх Pi в daemon.json есть 192.168.2.122:5000). SOUND_* принимаются как старые имена.
+LOCAL_REGISTRY="${LOCAL_REGISTRY:-${SOUND_LOCAL_REGISTRY:-192.168.2.122:5000}}"
 DAEMON_JSON="${DAEMON_JSON:-${SOUND_DAEMON_JSON:-/etc/docker/daemon.json}}"
 
 setup_docker_registry() {
@@ -1227,7 +1256,7 @@ setup_sound_node() {
     if [ "${ROBBOX_SETUP_SKIP_HW:-0}" = 1 ]; then
         log_warning "ROBBOX_SETUP_SKIP_HW=1: netplan, config.txt и udev Sound Pi пропущены (нужно железо)"
     else
-        setup_sound_network
+        setup_board_network
         setup_sound_boot_config
         setup_sound_udev
     fi
@@ -1327,34 +1356,60 @@ setup_needrestart() {
 # docker не считает память контейнеров, `docker stats` и cAdvisor показывают ноль, пределы памяти в compose
 # не действуют. Замер 10.12.2026: так было на Main Pi (Ubuntu 25.04, ядро 6.14.0-1019-raspi); на Vision Pi и
 # Sound Pi (Ubuntu 24.04, ядро 6.8) контроллер включён и без параметра.
-# Параметр cgroup_enable=memory в /boot/firmware/cmdline.txt отменяет запрет загрузчика. Он действует после
+# Параметр cgroup_enable=memory в cmdline.txt отменяет запрет загрузчика. Он действует после
 # перезагрузки платы; саму перезагрузку эта функция не делает.
+#
+# Где лежит cmdline.txt:
+#   Ubuntu 24.04 и 25.04 — /boot/firmware/cmdline.txt;
+#   Ubuntu 26.04 (пакет piboot-try) — /boot/firmware/current/cmdline.txt. Новое ядро ждёт пробной загрузки
+#   в /boot/firmware/new/ со своей копией cmdline.txt: piboot-try снимает её с current/ в момент установки ядра.
+#   Поэтому параметр пишется в оба файла, иначе первая загрузка нового ядра пройдёт без него.
+#   Источник: пакет piboot-try 1.1ubuntu0.1, /usr/share/flash-kernel/functions, метод pi-try.
+
+# Файлы cmdline.txt, которые читает загрузчик этой платы, по строке. Пусто — файла нет.
+memory_cgroup_cmdline_files() {
+    local boot_dir="${ROBBOX_BOOT_DIR:-/boot/firmware}"
+    if [ -n "${ROBBOX_CMDLINE_FILE:-}" ]; then
+        [ -f "$ROBBOX_CMDLINE_FILE" ] && echo "$ROBBOX_CMDLINE_FILE"
+        return 0
+    fi
+    if [ -f "$boot_dir/current/cmdline.txt" ]; then
+        echo "$boot_dir/current/cmdline.txt"
+        [ -f "$boot_dir/new/cmdline.txt" ] && echo "$boot_dir/new/cmdline.txt"
+        return 0
+    fi
+    [ -f "$boot_dir/cmdline.txt" ] && echo "$boot_dir/cmdline.txt"
+    return 0
+}
 
 setup_memory_cgroup() {
     log_step "Учёт памяти контейнеров: контроллер memory в cgroup (#5352)"
     local controllers="${ROBBOX_CGROUP_CONTROLLERS:-/sys/fs/cgroup/cgroup.controllers}"
-    local cmdline="${ROBBOX_CMDLINE_FILE:-/boot/firmware/cmdline.txt}"
+    local cmdline files
     if grep -qw memory "$controllers" 2>/dev/null; then
         log_success "контроллер memory включён — docker считает память контейнеров"
         return 0
     fi
-    if [ ! -f "$cmdline" ]; then
-        log_warning "$cmdline не найден — cgroup_enable=memory не записан, docker память контейнеров не считает"
+    files="$(memory_cgroup_cmdline_files)"
+    if [ -z "$files" ]; then
+        log_warning "cmdline.txt не найден в ${ROBBOX_CMDLINE_FILE:-${ROBBOX_BOOT_DIR:-/boot/firmware}} — cgroup_enable=memory не записан, docker память контейнеров не считает"
         return 0
     fi
-    if grep -qw 'cgroup_enable=memory' "$cmdline"; then
-        log_info "cgroup_enable=memory уже записан в $cmdline — подействует после перезагрузки платы"
-        return 0
-    fi
-    # cmdline.txt — одна строка. Параметр дописывается в её конец; вторая строка ядру не видна.
-    if sudo cp -p "$cmdline" "$cmdline.bak-robbox" \
-        && sudo sed -i '1 s/[[:space:]]*$/ cgroup_enable=memory/' "$cmdline" \
-        && grep -qw 'cgroup_enable=memory' "$cmdline"; then
-        log_success "cgroup_enable=memory записан в $cmdline (копия — $cmdline.bak-robbox)"
-        log_warning "Параметр подействует после перезагрузки платы"
-    else
-        log_warning "cgroup_enable=memory не записан в $cmdline — docker память контейнеров не считает"
-    fi
+    while IFS= read -r cmdline; do
+        if grep -qw 'cgroup_enable=memory' "$cmdline"; then
+            log_info "cgroup_enable=memory уже записан в $cmdline — подействует после перезагрузки платы"
+            continue
+        fi
+        # cmdline.txt — одна строка. Параметр дописывается в её конец; вторая строка ядру не видна.
+        if sudo cp -p "$cmdline" "$cmdline.bak-robbox" \
+            && sudo sed -i '1 s/[[:space:]]*$/ cgroup_enable=memory/' "$cmdline" \
+            && grep -qw 'cgroup_enable=memory' "$cmdline"; then
+            log_success "cgroup_enable=memory записан в $cmdline (копия — $cmdline.bak-robbox)"
+            log_warning "Параметр подействует после перезагрузки платы"
+        else
+            log_warning "cgroup_enable=memory не записан в $cmdline — docker память контейнеров не считает"
+        fi
+    done <<< "$files"
 }
 
 # ═══════════════════════════════════════════════════════════════════════════

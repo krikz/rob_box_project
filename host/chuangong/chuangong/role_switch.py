@@ -6,9 +6,19 @@
 Штатный activate dry-run зовёт ``plan_role`` и кладёт шаги в план — список
 сервисов/actions здесь один, не дублируется в activation.
 
-switch_current двигает указатели через pointers.advance; после compose_up —
-ROLE_CHECKS на docker; host_migrations пока только в журнале. Живой compose
-на роботе — следующий шаг.
+Порядок шага: compose_down → host_migrations → compose_up → ROLE_CHECKS на docker →
+health_after → switch_current. Указатели current/previous двигает только последнее
+действие (pointers.advance), после подтверждённых проверок: при сбое compose_up или
+проверок current не называет релиз, который не поднялся (#4917). host_migrations
+пока только в журнале. Живой compose на роботе — следующий шаг.
+
+Сбой после начала переключения — упало действие шага, не прошла проверка роли или health —
+ведёт к одному и тому же: исполнитель поднимает прежний релиз из его бандла по его digest
+и проверяет его. Итог — ``role_rolled_back`` или ``rollback_failed``; исключение наверх
+не уходит, роль без стека не остаётся молча (#4917).
+
+``require_ready=True`` — сверка до ``compose_down``: бандлы и образы нового и прежнего
+релиза лежат на плате. Не готово — ``blocked`` / ``not_ready``, стек не тронут (#4917).
 """
 
 from __future__ import annotations
@@ -19,9 +29,13 @@ from typing import Any, Callable
 
 from . import pointers
 from . import release_format as rf
+from .stage import bundle_staged
 
-# Единственный список actions роли (activation._planned берёт шаги из plan_role).
-ROLE_ACTIONS = ("compose_down", "switch_current", "host_migrations", "compose_up")
+# Единственный список actions роли (activation._planned берёт шаги из plan_role), в порядке исполнения.
+# Между compose_up и COMMIT_ACTION исполнитель гоняет ROLE_CHECKS и health_after.
+ROLE_ACTIONS = ("compose_down", "host_migrations", "compose_up", "switch_current")
+# Действие, которое двигает указатели. Исполняется последним и только после проверок.
+COMMIT_ACTION = "switch_current"
 
 # Имена из L: Deploy and Verify (scripts/ci + шаги топиков).
 CHECK_CONTAINER_STATUS = "check_container_status"
@@ -53,6 +67,20 @@ class RoleSwitchError(ValueError):
         super().__init__(f"{reason}: {detail}")
         self.reason = reason
         self.detail = detail
+
+
+class RoleStepError(RuntimeError):
+    """Действие шага упало. Исполнитель превращает это в откат, а не в трассировку."""
+
+    def __init__(self, action: str, error: BaseException) -> None:
+        self.action = action
+        # StageError и PointerError несут машинную причину; у прочих причина — имя класса.
+        self.reason = str(getattr(error, "reason", None) or type(error).__name__)
+        self.detail = str(getattr(error, "detail", None) or error)
+        super().__init__(f"{action}: {self.reason}: {self.detail}")
+
+    def describe(self) -> dict[str, str]:
+        return {"action": self.action, "error": self.reason, "detail": self.detail}
 
 
 def _digest_images(role: str, entry: dict[str, Any]) -> dict[str, str]:
@@ -233,32 +261,50 @@ def _apply_step(
     step: dict[str, Any],
     commands: list[dict[str, Any]],
     state_dir: Path,
+    *,
+    commit: bool,
 ) -> None:
-    """Прогнать actions шага. compose_* — docker; switch_current — pointers.advance."""
-    images = dict(step.get("images") or {})
-    migrations = list(step.get("migrations") or [])
-    image_tag = step.get("image_tag") if isinstance(step.get("image_tag"), str) else None
+    """Прогнать actions шага. compose_* — docker; switch_current — pointers.advance.
+
+    ``commit=False`` — все действия, кроме COMMIT_ACTION: стек остановлен и поднят, указатели
+    не тронуты. ``commit=True`` — только COMMIT_ACTION. Вызывающий ставит между ними проверки.
+
+    Действие упало — в ``commands`` остаётся запись ``ok=False`` с причиной, наверх идёт
+    ``RoleStepError``. Ловится любое ``Exception``: после ``compose_down`` роль стоит, и
+    вызывающий обязан вернуть прежний стек, какой бы ни была ошибка.
+    """
     for action in step["actions"]:
-        if action == "compose_down":
-            docker.compose_down(project_dir)
-            commands.append({"action": "compose_down", "dir": str(project_dir)})
-        elif action == "compose_up":
-            _compose_up(docker, project_dir, images, image_tag)
-            commands.append({"action": "compose_up", "dir": str(project_dir), "images": images})
-        elif action == "switch_current":
-            advanced = pointers.advance(state_dir, step["release"])
-            commands.append(
-                {
-                    "action": "switch_current",
-                    "release": step["release"],
-                    "current": advanced["current"],
-                    "previous": advanced["previous"],
-                }
-            )
-        elif action == "host_migrations":
-            commands.append({"action": "host_migrations", "migrations": migrations})
-        else:
-            raise RoleSwitchError("unknown_action", action)
+        if (action == COMMIT_ACTION) != commit:
+            continue
+        try:
+            commands.append(_run_action(docker, project_dir, step, action, state_dir))
+        except Exception as exc:  # noqa: BLE001 — причина уходит в итог роли, см. докстринг
+            failed = RoleStepError(action, exc)
+            commands.append({"action": action, "ok": False, "error": failed.reason, "detail": failed.detail})
+            raise failed from exc
+
+
+def _run_action(docker: Any, project_dir: Path, step: dict[str, Any], action: str, state_dir: Path) -> dict[str, Any]:
+    """Одно действие шага. Возвращает запись для журнала ``commands``."""
+    if action == "compose_down":
+        docker.compose_down(project_dir)
+        return {"action": "compose_down", "dir": str(project_dir)}
+    if action == "compose_up":
+        images = dict(step.get("images") or {})
+        image_tag = step.get("image_tag") if isinstance(step.get("image_tag"), str) else None
+        _compose_up(docker, project_dir, images, image_tag)
+        return {"action": "compose_up", "dir": str(project_dir), "images": images}
+    if action == "switch_current":
+        advanced = pointers.advance(state_dir, step["release"])
+        return {
+            "action": "switch_current",
+            "release": step["release"],
+            "current": advanced["current"],
+            "previous": advanced["previous"],
+        }
+    if action == "host_migrations":
+        return {"action": "host_migrations", "migrations": list(step.get("migrations") or [])}
+    raise RoleSwitchError("unknown_action", action)
 
 
 def _run_role_checks(
@@ -316,6 +362,98 @@ def _rollback_compose_dir(
     return Path(releases_root) / release_name / role / "docker" / role
 
 
+COMPOSE_FILE_NAME = "docker-compose.yaml"
+
+
+def switch_readiness(
+    release: dict[str, Any],
+    role: str,
+    *,
+    docker: Any,
+    releases_root: Path | str | None,
+    previous: str | None,
+    previous_release: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Готова ли плата переключить роль и, при сбое, вернуть прежний релиз. ``None`` — готова.
+
+    Сверка идёт до ``compose_down`` и ничего не меняет: читает маркеры бандлов и спрашивает
+    docker, есть ли образ. Иначе нехватка всплыла бы после остановки стека: новый релиз
+    не поднять, а прежний — нечем.
+
+    Проверяется:
+
+    * бандл нового релиза распакован (маркер stage с тем же sha256) и его образы на плате;
+    * если прежний релиз назван: его ``release.yaml`` передан и называет тот же релиз,
+      бандл распакован, в нём есть compose роли, образы на плате;
+    * сервисы роли сейчас работают на образах прежнего релиза (``running_images_drift``).
+      Если после adopt стек сменил обычный деплой, «прежний релиз» уже не то, что работает:
+      откат вернул бы плату не туда, откуда она ушла.
+
+    Без ``previous`` (первый релиз на плате) проверяется только новый релиз: откатываться не на что.
+    """
+    if releases_root is None:
+        # Корень бандлов не передан — сверить нечего, а значит и ручаться не за что.
+        return {"what": "releases_root_missing", "problems": [{"what": "releases_root_missing"}]}
+    root = Path(releases_root)
+    problems: list[dict[str, Any]] = []
+
+    def check_release(label: str, data: dict[str, Any]) -> None:
+        entry = _role_entry(data, role)
+        name = data["release"]
+        bundle_dir = root / name / role
+        if not bundle_staged(bundle_dir, entry["bundle"]["sha256"]):
+            problems.append({"what": f"{label}_bundle_missing", "release": name, "dir": str(bundle_dir)})
+        missing = sorted(ref for ref in _digest_images(role, entry).values() if not docker.image_present(ref))
+        if missing:
+            problems.append({"what": f"{label}_images_missing", "release": name, "images": missing})
+
+    check_release("target", release)
+    if previous is not None and previous != release["release"]:
+        if previous_release is None:
+            problems.append({"what": "previous_release_missing", "release": previous})
+        elif previous_release.get("release") != previous:
+            problems.append(
+                {"what": "previous_release_mismatch", "release": previous, "got": previous_release.get("release")}
+            )
+        else:
+            check_release("previous", previous_release)
+            compose = _rollback_compose_dir(Path("."), role, previous_release, root) / COMPOSE_FILE_NAME
+            if not compose.is_file():
+                problems.append({"what": "previous_compose_missing", "release": previous, "file": str(compose)})
+            problems.extend(_running_drift(docker, role, previous_release))
+    if not problems:
+        return None
+    return {"what": problems[0]["what"], "problems": problems}
+
+
+def _running_drift(docker: Any, role: str, previous_release: dict[str, Any]) -> list[dict[str, Any]]:
+    """Сервисы роли, которые работают не на образах прежнего релиза. Пусто — расхождения нет.
+
+    Сравниваются идентификаторы образов: ``docker.image_id(ref)`` прежнего релиза и образ работающего
+    контейнера сервиса (``docker.running_compose_image_ids()``), как это делает adopt. Сервисы compose,
+    которых в ``roles.<role>.images`` нет (сторонние образы), не сравниваются. Образ, которого нет на
+    плате, уже назван в ``previous_images_missing`` и здесь пропускается.
+    """
+    expected = {
+        service: docker.image_id(ref)
+        for service, ref in _digest_images(role, _role_entry(previous_release, role)).items()
+    }
+    try:
+        running = docker.running_compose_image_ids()
+    except Exception as exc:  # noqa: BLE001 — что работает, узнать не удалось: ручаться за откат нельзя
+        reason = str(getattr(exc, "reason", None) or type(exc).__name__)
+        detail = str(getattr(exc, "detail", None) or exc)
+        return [{"what": "running_probe_failed", "error": reason, "detail": detail}]
+    drift = [
+        {"service": service, "expected": image_id, "running": running.get(service) or []}
+        for service, image_id in sorted(expected.items())
+        if image_id is not None and running.get(service) != [image_id]
+    ]
+    if not drift:
+        return []
+    return [{"what": "running_images_drift", "release": previous_release["release"], "services": drift}]
+
+
 def execute_role(
     release: dict[str, Any],
     role: str,
@@ -327,16 +465,40 @@ def execute_role(
     health_after: Callable[[], HealthResult] | HealthResult | None = None,
     previous_release: dict[str, Any] | None = None,
     releases_root: Path | str | None = None,
+    require_ready: bool = False,
 ) -> dict[str, Any]:
-    """Исполнить plan_role: compose_*, pointers.advance, ROLE_CHECKS.
+    """Исполнить plan_role: compose_*, ROLE_CHECKS, health_after, pointers.advance.
 
     ``state_dir`` — каталог указателей current/previous (передаёт вызывающий;
-    путь /var/lib на хосте теста не подставляется). После actions шага —
-    ``docker.check_*`` из ROLE_CHECKS (FakeDocker пишет вызов). Fail проверки →
-    ``blocked`` / ``role_check_failed``, не state успеха. ``health_after`` —
-    доп. проверка после checks (callable или HealthResult). unhealthy → план
-    отката роли и его actions (не «успех»). Падение advance не глотается.
+    путь /var/lib на хосте теста не подставляется). После compose_up шага —
+    ``docker.check_*`` из ROLE_CHECKS (FakeDocker пишет вызов). ``health_after`` —
+    доп. проверка после checks (callable или HealthResult).
     Живой compose на роботе этим PR не гоняем: тесты — FakeDocker.
+
+    Указатели двигает только ``switch_current``, и он идёт последним: после ROLE_CHECKS
+    и ``health_after``. Сбой ``compose_up``, проверки роли или health оставляет current
+    и previous такими, какими они были до вызова (#4917).
+
+    Итог (``state``):
+
+    * ``role_switched`` — стек поднят, проверки и health прошли, current = новый релиз.
+    * ``role_rolled_back`` — после начала переключения случился сбой (``reason``:
+      ``step_failed``, ``role_check_failed`` или ``health_check_failed``), прежний релиз
+      поднят из своего бандла и прошёл проверки. current = прежний релиз.
+    * ``rollback_failed`` — сбой, и прежний релиз поднять или проверить не удалось
+      (``rollback_detail``). В каком состоянии стек роли, итог не обещает.
+    * ``blocked`` — сбой, а откатываться не на что: ``rollback_unavailable`` называет
+      причину (``no_previous``, ``previous_is_target``, ``previous_release_missing``).
+      Откат без digest прежнего релиза не начинается: он остановил бы стек и не поднял его.
+      Также ``blocked`` / ``health_check_not_verified`` — health вернул неизвестный статус.
+
+    Исключение действия шага наверх не уходит: оно записано в ``commands`` и в ``detail``.
+
+    ``require_ready=True`` — до ``compose_down`` идёт ``switch_readiness``: бандлы и образы
+    нового и прежнего релиза на плате, сервисы роли работают на образах прежнего релиза.
+    Не готово — ``blocked`` / ``not_ready`` с перечнем
+    нехваток в ``detail``; ``execute`` остаётся ``False``, docker не тронут. Цепочка
+    активации передаёт ``True``; дефолт ``False`` оставлен вызовам без раскладки бандлов.
 
     ``releases_root`` — корень распакованных бандлов. Откат (``compose_down`` /
     ``compose_up``) поднимается из ``releases_root/<прежний релиз>/<role>/docker/<role>``.
@@ -350,70 +512,166 @@ def execute_role(
     if planned["state"] != "role_switch_planned":
         return planned
 
+    if require_ready:
+        not_ready = switch_readiness(
+            release,
+            role,
+            docker=docker,
+            releases_root=releases_root,
+            previous=previous,
+            previous_release=previous_release,
+        )
+        if not_ready is not None:
+            planned["state"] = "blocked"
+            planned["reason"] = "not_ready"
+            planned["detail"] = not_ready
+            return planned
+
     commands: list[dict[str, Any]] = []
+
+    def recover(reason: str, detail: Any, health: HealthResult | None = None) -> dict[str, Any]:
+        return _recover(
+            release,
+            role,
+            planned,
+            reason,
+            detail,
+            health,
+            docker=docker,
+            project_dir=project_dir,
+            state_dir=state_dir,
+            commands=commands,
+            previous=previous,
+            previous_release=previous_release,
+            releases_root=releases_root,
+        )
+
     for step in planned["plan"]:
-        _apply_step(docker, project_dir, step, commands, state_dir)
+        try:
+            _apply_step(docker, project_dir, step, commands, state_dir, commit=False)
+        except RoleStepError as exc:
+            return recover("step_failed", exc.describe())
         step["execute"] = True
         check_fail = _run_role_checks(docker, project_dir, step, commands)
         if check_fail is not None:
-            result = dict(planned)
-            result["execute"] = True
-            result["commands"] = commands
-            result["plan"] = [dict(s) for s in planned["plan"]]
-            result["state"] = "blocked"
-            result["reason"] = "role_check_failed"
-            result["detail"] = check_fail
-            return result
+            return recover("role_check_failed", check_fail)
 
     result = dict(planned)
     result["execute"] = True
     result["commands"] = commands
     result["plan"] = [dict(step) for step in planned["plan"]]
 
-    if health_after is None:
-        return result
-
-    checked = health_after() if callable(health_after) else health_after
-    if not isinstance(checked, HealthResult):
-        raise RoleSwitchError("bad_health_after", type(checked).__name__)
-    result["health"] = asdict(checked)
-
-    if checked.status != "unhealthy":
+    checked: HealthResult | None = None
+    if health_after is not None:
+        checked = health_after() if callable(health_after) else health_after
+        if not isinstance(checked, HealthResult):
+            raise RoleSwitchError("bad_health_after", type(checked).__name__)
+        result["health"] = asdict(checked)
+        if checked.status == "unhealthy":
+            return recover("health_check_failed", checked.detail, checked)
         if checked.status not in ("not_verified", "healthy"):
             result["state"] = "blocked"
             result["reason"] = "health_check_not_verified"
             result["detail"] = asdict(checked)
             return result
-        result["state"] = "role_switched"
-        return result
 
-    # Откат поднимает прежний бандл по его digest, не каталог упавшего релиза (#4917).
-    # План отката — от упавшего релиза (previous = его имя), а поднимается бандл
-    # прежнего релиза по его digest, не каталог упавшего (#4917).
-    rollback = plan_role(release, role, previous=previous, health=checked)
-    rollback_dir = project_dir
-    rollback_images = None
-    if previous_release is not None:
-        rollback_dir = _rollback_compose_dir(project_dir, role, previous_release, releases_root)
-        rollback_images = _digest_images(role, _role_entry(previous_release, role))
+    # Проверки прошли: только теперь current называет новый релиз.
+    for step in planned["plan"]:
+        try:
+            _apply_step(docker, project_dir, step, commands, state_dir, commit=True)
+        except RoleStepError as exc:
+            # Новый стек работает, но указатель не записан: состояние не согласовано — назад.
+            return recover("step_failed", exc.describe(), checked)
+    if checked is not None:
+        result["state"] = "role_switched"
+    return result
+
+
+def _recover(
+    release: dict[str, Any],
+    role: str,
+    planned: dict[str, Any],
+    reason: str,
+    detail: Any,
+    health: HealthResult | None,
+    *,
+    docker: Any,
+    project_dir: Path,
+    state_dir: Path,
+    commands: list[dict[str, Any]],
+    previous: str | None,
+    previous_release: dict[str, Any] | None,
+    releases_root: Path | str | None,
+) -> dict[str, Any]:
+    """Сбой после начала переключения: вернуть прежний релиз или честно сказать, что нечем.
+
+    ``health`` — результат health, если он исполнялся (любой статус), иначе ``None``.
+
+    План отката строит ``plan_role`` (та же ветка, что у unhealthy), а поднимается бандл
+    прежнего релиза по его digest и с его ``image_tag``, не каталог упавшего (#4917).
+    Указатели к этому моменту не двигались: ``switch_current`` отката подтверждает
+    current = прежний релиз после проверок и ничего не меняет, если он уже там.
+    """
+    # Health в записи — тот, что был на деле: исполненный или «не исполнялся» из плана.
+    health_record = asdict(health) if health is not None else dict(planned["health"])
+
+    def blocked(unavailable: str) -> dict[str, Any]:
+        """Отката не будет: запись в виде плана переключения, как у прежнего ``blocked``."""
+        out = dict(planned)
+        out["execute"] = True
+        out["commands"] = commands
+        out["plan"] = [dict(step) for step in planned["plan"]]
+        out["health"] = health_record
+        out["state"] = "blocked"
+        out["reason"] = reason
+        out["detail"] = detail
+        out["rollback_unavailable"] = unavailable
+        return out
+
+    rollback = plan_role(release, role, previous=previous, health=HealthResult("unhealthy", str(detail)))
+    rollback["health"] = health_record
+
+    def finish(state: str, **extra: Any) -> dict[str, Any]:
+        out = dict(rollback)
+        out["execute"] = True
+        out["commands"] = commands
+        out["plan"] = [dict(step) for step in rollback["plan"]]
+        out["state"] = state
+        out.update(extra)
+        return out
+
+    if rollback["state"] != "rollback_planned":
+        # previous нет или он и есть цель: plan_role уже сказал blocked.
+        unavailable = "no_previous" if rollback["reason"] == "no_previous" else "previous_is_target"
+        if reason == "health_check_failed":
+            # Запись plan_role как раньше: blocked / no_previous либо blocked / health_check_failed.
+            return finish(rollback["state"], rollback_unavailable=unavailable)
+        return blocked(unavailable)
+
+    if previous_release is None:
+        # Без digest прежнего релиза compose_down остановил бы стек, а поднять было бы нечего.
+        return blocked("previous_release_missing")
+
+    rollback["reason"] = reason
+    rollback["detail"] = detail
+    rollback_dir = _rollback_compose_dir(project_dir, role, previous_release, releases_root)
+    rollback_images = _digest_images(role, _role_entry(previous_release, role))
+    image_tag = previous_release.get("image_tag")
     for step in rollback["plan"]:
-        if rollback_images is not None:
-            step["images"] = rollback_images
-        _apply_step(docker, rollback_dir, step, commands, state_dir)
+        step["images"] = rollback_images
+        if isinstance(image_tag, str) and image_tag.strip():
+            step["image_tag"] = image_tag.strip()
+        try:
+            _apply_step(docker, rollback_dir, step, commands, state_dir, commit=False)
+        except RoleStepError as exc:
+            return finish("rollback_failed", rollback_detail=exc.describe())
         step["execute"] = True
-        # Откат: checks шага тоже гоняем; fail → blocked, не «успех на previous».
+        # Откат: checks шага тоже гоняем; fail → rollback_failed, не «успех на previous».
         check_fail = _run_role_checks(docker, project_dir, step, commands)
         if check_fail is not None:
-            out = dict(rollback)
-            out["execute"] = True
-            out["commands"] = commands
-            out["plan"] = [dict(s) for s in rollback["plan"]]
-            out["state"] = "blocked"
-            out["reason"] = "role_check_failed"
-            out["detail"] = check_fail
-            return out
-    out = dict(rollback)
-    out["execute"] = True
-    out["commands"] = commands
-    out["plan"] = [dict(step) for step in rollback["plan"]]
-    return out
+            return finish("rollback_failed", rollback_detail=check_fail)
+        try:
+            _apply_step(docker, rollback_dir, step, commands, state_dir, commit=True)
+        except RoleStepError as exc:
+            return finish("rollback_failed", rollback_detail=exc.describe())
+    return finish("role_rolled_back")
