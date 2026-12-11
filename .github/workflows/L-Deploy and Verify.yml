@@ -95,10 +95,12 @@ jobs:
         # (при ручном gh workflow run без -f triggered_by_* — defaults).
         run: |
           echo "🔧 Triggered by: ${{ inputs.triggered_by_script }} / agent=${{ inputs.triggered_by_agent }} / card=${{ inputs.triggered_by_card }} / reason=${{ inputs.triggered_by_reason }}"
+      # #5459: раннер и три платы берут один коммит — тот, на котором создан запуск (github.sha), а не голову
+      # ветки на момент своего шага. Повтор запуска кнопкой Re-run выкатывает тот же коммит.
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ github.sha }}
           fetch-depth: 1
           clean: true
 
@@ -399,6 +401,7 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo ""
           echo "Branch: ${{ github.ref_name }}"
+          echo "Commit: ${{ github.sha }}"
           echo "Environment: ${{ inputs.environment }}"
           echo "Image Tag: ${{ env.IMAGE_TAG }}"
           echo "Registry: ${{ env.registry_display }}"
@@ -407,31 +410,33 @@ jobs:
           echo "Main Pi: ${{ env.main_pi_ip }}"
           echo ""
 
+      # #5459: до первого изменения на роботе коммит запуска должен быть в репозитории каждой платы.
+      # Плата без коммита останавливает деплой здесь: ни один контейнер ещё не тронут, и робот не остаётся
+      # с платами на разных коммитах.
+      - name: "[All Pi] Fetch the run commit (#5459)"
+        if: '!inputs.dry_run'
+        run: |
+          echo "📌 Коммит запуска: ${{ github.sha }} (ветка ${{ github.ref_name }})"
+          for pair in "Vision:${{ env.vision_pi_ip }}" "Sound:${{ env.sound_pi_ip }}" "Main:${{ env.main_pi_ip }}"; do
+            name="${pair%%:*}"; ip="${pair#*:}"
+            echo "[$name Pi]"
+            bash scripts/deploy/pin_checkout.sh fetch "${{ github.sha }}" \
+              sshpass -p 'open' ssh $SSH_OPTS ros2@"$ip"
+          done
+
       # ==================== VISION PI DEPLOYMENT ====================
 
       - name: "[Vision Pi] Update Code"
         if: '!inputs.dry_run'
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "📥 Updating Vision Pi code from branch: ${{ github.ref_name }}"
+          echo "📥 Vision Pi: чекаут на коммит запуска ${{ github.sha }} (ветка ${{ github.ref_name }})"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-          # Retry git operations (Pi WiFi to github.com can be flaky)
-          # Use reset --hard because this is a robot deployment, not a dev workstation.
-          # The branch may have been force-pushed (e.g. e2e test rounds reuse branches),
-          # so git pull would fail on divergent histories.
-          for attempt in 1 2 3; do
-            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-              "cd ~/rob_box_project && \
-               git fetch origin && \
-               git checkout ${{ github.ref_name }} && \
-               git reset --hard origin/${{ github.ref_name }} && \
-               git submodule sync --recursive && \
-               git submodule update --init --recursive" \
-              && break
-            echo "⚠️  Attempt $attempt failed, retrying in 5s..."
-            sleep 5
-          done
+          # #5459: чекаут платы = коммит запуска. Не сошлось — шаг падает до остановки контейнеров платы.
+          # checkout -f и reset --hard: это робот, а не рабочая станция; ветку могли переписать (раунды e2e).
+          bash scripts/deploy/pin_checkout.sh checkout "${{ github.ref_name }}" "${{ github.sha }}" \
+            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }}
 
       # t_ea209b2d (issue #3018): привести systemd unit + health-monitor
       # timer на Vision Pi к состоянию из репозитория. Проверяем не только
@@ -715,23 +720,13 @@ jobs:
         if: '!inputs.dry_run'
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "📥 Updating Sound Pi code from branch: ${{ github.ref_name }}"
+          echo "📥 Sound Pi: чекаут на коммит запуска ${{ github.sha }} (ветка ${{ github.ref_name }})"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-          # Retry + reset --hard — по тем же причинам, что на Vision Pi
-          # (force-push'нутые ветки e2e-раундов, flaky WiFi до github.com).
-          for attempt in 1 2 3; do
-            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-              "cd ~/rob_box_project && \
-               git fetch origin && \
-               git checkout ${{ github.ref_name }} && \
-               git reset --hard origin/${{ github.ref_name }} && \
-               git submodule sync --recursive && \
-               git submodule update --init --recursive" \
-              && break
-            echo "⚠️  Attempt $attempt failed, retrying in 5s..."
-            sleep 5
-          done
+          # #5459: чекаут платы = коммит запуска. Не сошлось — шаг падает до остановки контейнеров платы.
+          # checkout -f и reset --hard: это робот, а не рабочая станция; ветку могли переписать (раунды e2e).
+          bash scripts/deploy/pin_checkout.sh checkout "${{ github.ref_name }}" "${{ github.sha }}" \
+            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }}
 
       # #4375: хостовые файлы платы следуют чекауту — см. шаг Vision Pi выше.
       - name: "[Sound Pi] Host files follow the checkout (#4375)"
@@ -995,25 +990,13 @@ jobs:
         if: '!inputs.dry_run'
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "📥 Updating Main Pi code from branch: ${{ github.ref_name }}"
+          echo "📥 Main Pi: чекаут на коммит запуска ${{ github.sha }} (ветка ${{ github.ref_name }})"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-          # Retry git operations (Pi WiFi to github.com can be flaky)
-          # Use reset --hard because this is a robot deployment, not a dev workstation.
-          # The branch may have been force-pushed (e.g. e2e test rounds reuse branches),
-          # so git pull would fail on divergent histories.
-          for attempt in 1 2 3; do
-            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
-              "cd ~/rob_box_project && \
-               git fetch origin && \
-               git checkout ${{ github.ref_name }} && \
-               git reset --hard origin/${{ github.ref_name }} && \
-               git submodule sync --recursive && \
-               git submodule update --init --recursive" \
-              && break
-            echo "⚠️  Attempt $attempt failed, retrying in 5s..."
-            sleep 5
-          done
+          # #5459: чекаут платы = коммит запуска. Не сошлось — шаг падает до остановки контейнеров платы.
+          # checkout -f и reset --hard: это робот, а не рабочая станция; ветку могли переписать (раунды e2e).
+          bash scripts/deploy/pin_checkout.sh checkout "${{ github.ref_name }}" "${{ github.sha }}" \
+            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }}
 
       # #4375: хостовые файлы платы следуют чекауту — см. шаг Vision Pi выше.
       - name: "[Main Pi] Host files follow the checkout (#4375)"
@@ -1745,6 +1728,7 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo ""
           echo "Branch: ${{ github.ref_name }}"
+          echo "Commit: ${{ github.sha }}"
           echo "Environment: ${{ inputs.environment }}"
           echo "Image Tag: ${{ env.IMAGE_TAG }}"
           echo "Registry: ${{ env.registry_display }}"
@@ -1948,6 +1932,7 @@ jobs:
           echo "This was a dry run. No actual deployment was performed."
           echo "The workflow would have deployed:"
           echo "  Branch: ${{ github.ref_name }}"
+          echo "  Commit: ${{ github.sha }}"
           echo "  Environment: ${{ inputs.environment }}"
           echo "  Image Tag: ${{ env.IMAGE_TAG }}"
           echo "  Registry: ${{ env.registry_display }}"

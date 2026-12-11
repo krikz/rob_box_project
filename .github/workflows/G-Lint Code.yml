@@ -289,6 +289,8 @@ jobs:
       # с сетевой картой и двумя шинами CAN; оверлеи CAN находятся в config.txt после переезда раскладки.
       # test_diagnose_runner_network.py — диагностика сети раннера проверяет цели деплоя и сеть не меняет (#5411):
       # скрипт идёт через bash, платы и реестр — серверы на 127.0.0.1.
+      # Закрепление деплоя на коммит запуска (#5459): scripts/deploy/pin_checkout.sh идёт через bash на настоящих
+      # репозиториях git во временном каталоге; «команда до платы» — фейк. Там же — шаги деплоя, которые его зовут.
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -302,6 +304,7 @@ jobs:
             scripts/setup/tests/test_main_can_overlays.py \
             scripts/setup/tests/test_main_piboot_layout.py \
             scripts/deploy/tests/test_sync_host_files.py \
+            scripts/deploy/tests/test_pin_checkout.py \
             scripts/ci/tests/test_deploy_host_files_step.py \
             scripts/ci/tests/test_build_all_release_step.py \
             scripts/ci/tests/test_f_update_robot_workflow.py \
