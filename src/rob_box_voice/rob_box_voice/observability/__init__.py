@@ -46,9 +46,10 @@ OpenTelemetry-трейсы (issue #1234, этап 2)
 ``init_tracing(service_name)`` в ``__init__`` (до создания httpx-клиентов
 провайдеров), затем оборачивает ключевые операции в ``start_span``:
 
-* ``dialogue.llm_call`` — dialog_node (обёртка process_input → LLM)
 * ``tts.synthesize`` — tts_node (обёртка цепочки синтеза)
 * ``stt.recognize`` — stt_node (обёртка распознавания)
+
+Узел диалога трассы не пишет: span ``dialogue.llm_call`` был у узла диалога v1 и ушёл вместе с ним.
 
 Ограничение из #1160: БЕЗ rclpy propagation — трейсы в рамках процесса,
 не связываются между ROS-нодами.
