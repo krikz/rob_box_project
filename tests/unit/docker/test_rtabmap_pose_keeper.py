@@ -1803,14 +1803,15 @@ def test_start_script_runs_the_keeper_beside_the_node() -> None:
 
 
 def test_keeper_node_gets_its_own_small_zenoh_session() -> None:
-    # Пул приёма zenoh — на каждый линк (#4307): с конфигом контейнера rtabmap (16 МБ) узел сторожа держал бы
-    # около 130 МБ ради одного сообщения в секунду. Свой файл конфига — чтобы не переписать конфиг узлов rtabmap.
+    # Пул приёма zenoh — на каждый линк (#4307): с пулом 16 МБ узел сторожа держал около 130 МБ ради одного
+    # сообщения в секунду. С #5242 малый пул — общее умолчание, но сторож называет его явно.
+    # Свой файл конфига — чтобы не переписать конфиг узлов rtabmap.
     code = start_script_code()
     session = "ZENOH_RX_BUFFER_SIZE=65535 ZENOH_SESSION_CONFIG_OUT=/tmp/zenoh_session_config_pose_keeper.json5"
     assert session in code
     wrapper = (ROOT / "docker/common/scripts/ros_with_namespace.sh").read_text(encoding="utf-8")
     assert 'GENERATED_CONFIG="${ZENOH_SESSION_CONFIG_OUT:-/tmp/zenoh_session_config.json5}"' in wrapper
-    assert 'ZENOH_RX_BUFFER_SIZE="${ZENOH_RX_BUFFER_SIZE:-16777216}"' in wrapper
+    assert 'ZENOH_RX_BUFFER_SIZE="${ZENOH_RX_BUFFER_SIZE:-65535}"' in wrapper
     assert 'export ZENOH_SESSION_CONFIG_URI="$GENERATED_CONFIG"' in wrapper
     assert wrapper.rstrip().endswith('exec "$@"')  # $! в стартовом скрипте остаётся PID обвязки
 

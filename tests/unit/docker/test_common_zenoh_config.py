@@ -301,11 +301,63 @@ def _rx_buffer_size(text: str) -> int:
 
 
 @needs_bash
-def test_session_rx_buffer_defaults_to_16mb(tmp_path: Path) -> None:
-    """#4307: без переменной поведение прежнее — 16 МБ (rtabmap и прочие тяжёлые ноды)."""
+def test_session_rx_buffer_defaults_to_one_batch(tmp_path: Path) -> None:
+    """#5242: без переменной пул приёма — один буфер на линк, 65535 (умолчание zenoh и rmw_zenoh).
+
+    Замер на стенде ПК 11.12.2026 (rmw_zenoh 0.1.11, роутер 1.10.2), 100 короткоживущих узлов рядом с долгоживущим:
+    при 16 МБ долгоживущий узел держит 342-514 КиБ на каждый появившийся и исчезнувший узел, при 65535 - 23,5 КиБ.
+    Два подписчика одной темы, 65535 и 16 МБ: сообщения 5,76-200 МБ при RELIABLE KEEP_ALL дошли все у обоих,
+    поток 0,3 МБ 30 Гц BEST_EFFORT через два роутера - 599 и 600 из 600.
+    На роботе при сериях HIL долгоживущие узлы rclpy на Main доходили до 2 ГиБ (#5242, 08.12.2026).
+    """
     res, out = _render_session(tmp_path)
     assert res.returncode == 0, res.stdout + res.stderr
-    assert _rx_buffer_size(out.read_text(encoding="utf-8")) == 16777216
+    assert _rx_buffer_size(out.read_text(encoding="utf-8")) == 65535
+
+
+def _service_env_value(service: dict, key: str) -> str | None:
+    """Значение переменной сервиса compose: окружение бывает списком строк и словарём."""
+    environment = service.get("environment") or []
+    if isinstance(environment, dict):
+        value = environment.get(key)
+        return None if value is None else _interpolate_defaults(str(value))
+    for item in environment:
+        name, _, value = str(item).partition("=")
+        if name == key:
+            return _interpolate_defaults(value)
+    return None
+
+
+class _ComposeLoader(yaml.SafeLoader):
+    """Файлы-наложения compose несут теги ``!override`` и ``!reset``: для чтения окружения они не важны."""
+
+
+def _construct_tagged(loader: yaml.SafeLoader, _suffix: str, node: yaml.Node):
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node, deep=True)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    return loader.construct_scalar(node)
+
+
+_ComposeLoader.add_multi_constructor("!", _construct_tagged)
+
+
+def test_no_service_raises_the_rx_buffer_back() -> None:
+    """Большой пул — плата памятью за каждого соседа. Сервис, которому он нужен, обязан назвать причину здесь."""
+    allowed: dict[str, str] = {}
+    raised = {}
+    compose_files = sorted((REPO_ROOT / "docker").glob("*/docker-compose*.yaml"))
+    compose_files += sorted((REPO_ROOT / "docker").glob("*/compose*.yaml"))
+    assert len(compose_files) >= 3, compose_files
+    for path in compose_files:
+        with path.open(encoding="utf-8") as fh:
+            services = (yaml.load(fh, Loader=_ComposeLoader) or {}).get("services") or {}  # noqa: S506 — свой SafeLoader
+        for name, service in services.items():
+            size = _service_env_value(service, "ZENOH_RX_BUFFER_SIZE")
+            if size is not None and int(size) > 65535:
+                raised[f"{path.parent.name}/{path.name}:{name}"] = size
+    assert raised == allowed, f"пул приёма zenoh больше 65535 без записи в allowed: {raised}"
 
 
 @needs_bash
