@@ -19,7 +19,8 @@
 #                   (priority 50 > Nav2). Progress checker абортит за movement_time_allowance (30 с, не крутим).
 #                   Не nav_aborted: без принятого FollowPath вердикт NOT_TRIGGERED.
 #   client_kill     #4435  цель принята, процесс пробы убит (SIGTERM) без cancel_goal. Робот должен встать.
-#   host_cancel     #4435  ros2 action cancel /navigate_to_pose с хоста (нулевой GoalInfo), не наш тул.
+#   host_cancel     #4435  отмена всех целей /navigate_to_pose с хоста сервисом действия cancel_goal (нулевой
+#                   GoalInfo), не наш тул. Команды `ros2 action cancel` в Humble нет.
 #   move_ahead      #5160  «Робот, вперёд на метр»: цель создаёт move_direction, проба только мерит TRACK.
 #                   До цели — isolation.py: только Gazebo (один /controller_manager),
 #                   боевой ros2-control не running, командных кадров VESC 0. Иначе выход 2.
@@ -399,55 +400,81 @@ sc_controller_abort() {
     dlogs "$HIL_MAIN_HOST" followpath-watchdog "$t0" "$d/watchdog.log"
     verdict controller_abort "$d" --grace "$ORPHAN_GRACE_S" --allowance "$PROGRESS_ALLOWANCE_S"
 }
+grace_sleep() {  # grace_sleep <запас, с>: пауза ORPHAN_GRACE_S + запас
+    # ORPHAN_GRACE_S бывает дробным (умолчание 2.0), а $(( )) в bash дробей не берёт: скрипт падал на
+    # «2.0: syntax error: invalid arithmetic operator» посреди сценария и оставлял маркер в контейнере (#5483).
+    sleep "$ORPHAN_GRACE_S"
+    sleep "$1"
+}
+drop_marks() {  # маркеры kill и отмены прошлого запуска
+    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ rm -f /tmp/hil_probe.killed /tmp/hil_probe.host_cancel" || true
+}
+leave_reason() {  # leave_reason <журнал leave>: почему клиент цели не дошёл до принятого FollowPath
+    grep -a -E 'LEAVE_SKIP|ERROR|NAV_RESULT' "$1" 2>/dev/null | tail -n 1 | cut -c1-160
+}
 sc_client_kill() {
     # #4435: клиент цели убит без cancel_goal. Слушатель — отдельная проба watch.
-    local d="$OUT/client_kill" t0 ppid pid
+    local d="$OUT/client_kill" t0 ppid lpid pid
     mkdir -p "$d"
     t0=$(iso_now)
+    # Маркеры убираем ДО слушателя: он читает их с первого такта, и строка CLIENT_KILLED прошлого запуска
+    # вставала в начало журнала, раньше цели (#5483).
+    drop_marks
     probe "$d/watch.log" watch --secs 90 &
     ppid=$!
     sleep 3
-    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ rm -f /tmp/hil_probe.killed /tmp/hil_probe.host_cancel" || true
-    rsh "$HIL_SANDBOX_HOST" "docker exec -d $GZ /entrypoint.sh python3 -u /hil_probe.py leave --ahead $HOLD_AHEAD_M --after 30" \
-        >"$d/leave_start.txt" 2>&1 || true
-    if ! wait_file "$d/watch.log" "CLIENT_PID" 40; then
-        skip "#4435" client_kill "CLIENT_PID нет за 40 с (FollowPath не принят или проба не стартовала)"
+    # Клиент цели — проба leave. Её вывод нужен оркестру (строка CLIENT_PID), поэтому она идёт через probe
+    # в свой журнал, а не `docker exec -d`: у того вывода нет, и pid искали в журнале слушателя, где его не бывает.
+    probe "$d/leave.log" leave --ahead "$HOLD_AHEAD_M" --after 30 &
+    lpid=$!
+    if ! wait_file "$d/leave.log" "CLIENT_PID" 40; then
+        skip "#4435" client_kill "CLIENT_PID нет за 40 с (FollowPath не принят или проба не стартовала): $(leave_reason "$d/leave.log")"
         probe_stop
         wait "$ppid" || true
+        wait "$lpid" || true
         return 0
     fi
-    pid=$(grep -o -E "pid=[0-9]+" "$d/watch.log" | head -1 | cut -d= -f2)
+    pid=$(grep -a -E "CLIENT_PID" "$d/leave.log" | grep -o -E "pid=[0-9]+" | head -n 1 | cut -d= -f2)
     rsh "$HIL_SANDBOX_HOST" "docker exec $GZ sh -c \"printf %s $pid > /tmp/hil_probe.killed; kill -TERM $pid\"" \
         >"$d/kill.txt" 2>&1 || true
-    sleep $((ORPHAN_GRACE_S + 8))
+    grace_sleep 8
     probe_stop
     wait "$ppid" || true
+    # Окно замера закрыто. Клиент мог пережить SIGTERM (узел rclpy ловит его и висит на закрытии сессии zenoh):
+    # добиваем, чтобы в контейнере не осталось процесса и wait ниже не ждал вечно.
+    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ sh -c \"kill -KILL $pid 2>/dev/null; true\"" >>"$d/kill.txt" 2>&1 || true
+    wait "$lpid" || true
     cat "$d/watch.log" >"$d/probe.log"
     dlogs "$HIL_MAIN_HOST" nav2 "$t0" "$d/nav2.log"
     verdict client_kill "$d" --grace "$ORPHAN_GRACE_S"
 }
 sc_host_cancel() {
-    # #4435: ros2 action cancel с хоста (все цели, нулевой GoalInfo). Не наш тул.
-    local d="$OUT/host_cancel" t0 ppid
+    # #4435: отмена всех целей NavigateToPose с хоста, не нашим тулом.
+    local d="$OUT/host_cancel" t0 ppid lpid
     mkdir -p "$d"
     t0=$(iso_now)
+    drop_marks
     probe "$d/watch.log" watch --secs 90 &
     ppid=$!
     sleep 3
-    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ rm -f /tmp/hil_probe.killed /tmp/hil_probe.host_cancel" || true
-    rsh "$HIL_SANDBOX_HOST" "docker exec -d $GZ /entrypoint.sh python3 -u /hil_probe.py leave --ahead $HOLD_AHEAD_M --after 30" \
-        >"$d/leave_start.txt" 2>&1 || true
+    probe "$d/leave.log" leave --ahead "$HOLD_AHEAD_M" --after 30 &
+    lpid=$!
     if ! wait_file "$d/watch.log" "FP_STATUS .*status=EXECUTING" 40; then
-        skip "#4435" host_cancel "FollowPath не принят за 40 с — отмена с хоста не проверена"
+        skip "#4435" host_cancel "FollowPath не принят за 40 с — отмена с хоста не проверена: $(leave_reason "$d/leave.log")"
         probe_stop
         wait "$ppid" || true
+        wait "$lpid" || true
         return 0
     fi
-    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ /entrypoint.sh bash -lc \"source /opt/ros/humble/setup.bash; ros2 action cancel /navigate_to_pose; touch /tmp/hil_probe.host_cancel\"" \
+    # В Humble у `ros2 action` команды cancel нет (info, list, send_goal). Отмена — сервисом действия: пустой запрос
+    # (нулевой GoalInfo) отменяет все цели. Маркер кладётся ДО вызова: вердикт ищет конец родительской цели после
+    # маркера, а сам вызов CLI идёт секунды. KILL по таймауту: узел CLI на SIGTERM висит на закрытии сессии zenoh.
+    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ /entrypoint.sh bash -lc \"source /opt/ros/humble/setup.bash; touch /tmp/hil_probe.host_cancel; timeout -s KILL 20 ros2 service call /navigate_to_pose/_action/cancel_goal action_msgs/srv/CancelGoal '{}'; echo cancel_rc=\\\$?\"" \
         >"$d/cancel.txt" 2>&1 || true
-    sleep $((ORPHAN_GRACE_S + 8))
+    grace_sleep 8
     probe_stop
     wait "$ppid" || true
+    wait "$lpid" || true
     cat "$d/watch.log" >"$d/probe.log"
     dlogs "$HIL_MAIN_HOST" nav2 "$t0" "$d/nav2.log"
     verdict host_cancel "$d" --grace "$ORPHAN_GRACE_S"
