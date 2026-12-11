@@ -440,7 +440,17 @@ def _abort_log_bad(nav2: Sequence[Event], allowance_s: float) -> Tuple[List[str]
 def _after_abort_bad(probe: Sequence[Event], abort_at: float, grace_s: float) -> List[str]:
     """После abort: нет активного FollowPath, mux = 0, нет ложного SUCCEEDED."""
     bad: List[str] = []
-    if any(e.fields.get("status") == "SUCCEEDED" for e in kinds(probe, "NAV_RESULT", "FP_STATUS")):
+    # SUCCEEDED считается только у целей FollowPath, которые в этой пробе были ACTIVE. Тема статуса действия
+    # хранит все цели с запуска сервера, и слушатель на старте печатает их разом: вчерашний SUCCEEDED чужой цели
+    # делал «ложный приехал» из любой честной отмены (стенд 11.12.2026, host_cancel — #5483).
+    observed = set(observed_follow_goals(probe))
+    arrived = [e for e in kinds(probe, "NAV_RESULT") if e.fields.get("status") == "SUCCEEDED"]
+    arrived += [
+        e
+        for e in kinds(probe, "FP_STATUS")
+        if e.fields.get("status") == "SUCCEEDED" and e.fields.get("goal") in observed
+    ]
+    if arrived:
         bad.append("ложный «приехал»: в пробе есть SUCCEEDED")
     still = follow_active_at(probe, abort_at + grace_s)
     if still:
@@ -539,10 +549,13 @@ def _drop_facts(probe: Sequence[Event], mark: str) -> Tuple[List[str], Optional[
     return facts, (marks[0] if marks else None), observed
 
 
-def _drop_verdict(sc, probe: Sequence[Event], grace_s: float, mark: str, missing: str) -> Verdict:
+def _drop_verdict(
+    sc, probe: Sequence[Event], grace_s: float, mark: str, missing: str, arrival: Tuple[str, str]
+) -> Verdict:
     """После маркера: родитель терминален, FollowPath погашен, mux=0, нет SUCCEEDED.
 
-    Маркера нет или FollowPath не был ACTIVE — NOT_TRIGGERED, не PASS (#4647).
+    Маркера нет или FollowPath не был ACTIVE — NOT_TRIGGERED, не PASS (#4647). ``arrival`` — статус вердикта и
+    пояснение на случай, когда после маркера родительская цель дошла до SUCCEEDED: робот доехал (#5483).
     """
     if not probe:
         return Verdict(*sc, NO_DATA, (NO_PROBE,))
@@ -550,12 +563,18 @@ def _drop_verdict(sc, probe: Sequence[Event], grace_s: float, mark: str, missing
     if mark_ev is None or not observed:
         return Verdict(*sc, NOT_TRIGGERED, tuple(facts + [missing]))
     t_mark = _sim(mark_ev)
-    parent_end = [
-        e
-        for e in kinds(probe, "NAV_STATUS")
-        if e.fields.get("status") in TERMINAL_FAIL and _sim(e) >= t_mark - 0.05
-    ]
+    after_mark = [e for e in kinds(probe, "NAV_STATUS") if _sim(e) >= t_mark - 0.05]
+    parent_end = [e for e in after_mark if e.fields.get("status") in TERMINAL_FAIL]
     if not parent_end:
+        arrived = [e for e in after_mark if e.fields.get("status") == "SUCCEEDED"]
+        if arrived:
+            status, why = arrival
+            arrived_at = _sim(arrived[0])
+            fact = (
+                f"после маркера родитель SUCCEEDED sim={arrived_at:.2f}: "
+                f"робот ехал ещё {arrived_at - t_mark:.1f} с и доехал до цели"
+            )
+            return Verdict(*sc, status, tuple(facts + [fact, why]))
         return Verdict(*sc, NOT_TRIGGERED, tuple(facts + ["родительская цель после маркера не терминальна"]))
     abort_at = _sim(parent_end[0])
     bad = _after_abort_bad(probe, abort_at, grace_s)
@@ -581,17 +600,24 @@ def v_client_kill(probe: Sequence[Event], grace_s: float) -> Verdict:
         grace_s,
         "CLIENT_KILLED",
         "нет CLIENT_KILLED или FollowPath не был принят — kill не проверен",
+        # Сервер действия о смерти клиента не узнаёт, сторож сирот такую цель не гасит (она не сирота): это
+        # известное поведение, а не срабатывание защиты — поэтому не PASS и не FAIL.
+        (NOT_TRIGGERED, "сервер действия о смерти клиента не узнал; сторож такую цель не гасит"),
     )
 
 
 def v_host_cancel(probe: Sequence[Event], grace_s: float) -> Verdict:
-    """#4435: ``ros2 action cancel`` с хоста, не наш тул. Дерево или сторож должны снять FollowPath."""
+    """#4435: отмена всех целей с хоста сервисом ``cancel_goal``, не наш тул.
+
+    Дерево или сторож должны снять FollowPath.
+    """
     return _drop_verdict(
         ("#4435", "host_cancel"),
         probe,
         grace_s,
         "HOST_CANCEL",
         "нет HOST_CANCEL или FollowPath не был принят — отмена с хоста не проверена",
+        (FAIL, "отмена с хоста робота не остановила"),
     )
 
 
