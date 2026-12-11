@@ -28,6 +28,37 @@ ARG BUILD_VERSION=2026-09-09-core-cache-fix
 ARG MSGS_IMAGE=MSGS_IMAGE-build-arg-is-required
 FROM ${MSGS_IMAGE} AS msgs
 
+# Голосовой движок CHIMERA (#5492, ADR-0175): статический CLI из закреплённого SHA.
+# Стадия идёт на платформе сборочной машины, не под qemu, и кросс-компилирует под цель образа:
+# musl-цель несёт свой crt и линкуется rust-lld, внешний gcc под arm64 не нужен (на ПК 69 с).
+# Исходники лежат в /opt/chimera/src не случайно: путь к словарю CLI зашивает при сборке как
+# <исходники>/crates/chimera-cli/../../public/data. В образе по этому пути лежит ссылка на
+# /opt/chimera/data, а каталог crates/chimera-cli пуст и нужен только чтобы «..» разрешались.
+# CHIMERA_SHA — тот же, что PINNED_SHA в rob_box_mcp_tools/chimera_host/invoke.py (тест держит).
+FROM --platform=$BUILDPLATFORM rust:1.91.1 AS chimera
+ARG TARGETARCH
+ARG CHIMERA_SHA=caf270abf893bdc63f6342059d4468f754edf5c6
+WORKDIR /opt/chimera/src
+RUN case "${TARGETARCH}" in \
+        arm64) target=aarch64-unknown-linux-musl ;; \
+        amd64) target=x86_64-unknown-linux-musl ;; \
+        *) echo "CHIMERA: нет цели сборки для ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && rustup target add "${target}" \
+    && git init -q . \
+    && git remote add origin https://github.com/jamesondh/chimera-vocal-synth \
+    && git fetch -q --depth 1 origin "${CHIMERA_SHA}" \
+    && git checkout -q FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "${CHIMERA_SHA}" \
+    && RUSTFLAGS="-C linker=rust-lld" cargo build --release --locked -p chimera-cli --target "${target}" \
+    && mkdir -p /out/data /out/src/crates/chimera-cli /out/src/public \
+    && cp "target/${target}/release/chimera" /out/chimera \
+    && cp public/data/cmudict.txt.gz public/data/mandarin.txt.gz /out/data/ \
+    && cp LICENSE /out/LICENSE.upstream \
+    && cp public/data/CMUDICT-LICENSE.txt public/data/MANDARIN-PINYIN-LICENSE.txt /out/data/ \
+    && ln -s ../../data /out/src/public/data \
+    && printf '%s\n' "${CHIMERA_SHA}" > /out/SOURCE_SHA
+
 FROM ${BASE_IMAGE}
 
 ARG ROS_DISTRO=humble
@@ -299,6 +330,12 @@ ENV SOUND_PACK_DIR=/ws/sound_pack
 # ../../sound_pack:/ws/sound_pack:ro перекрывает тот же путь; без тома остаётся копия образа.
 # CHIMERA_PACKAGE_DIR не задаём: дефолт package_dir() — /ws/sound_pack/chimera.
 COPY sound_pack/chimera /ws/sound_pack/chimera
+
+# Движок CHIMERA (#5492): бинарь, SOURCE_SHA, словари и лицензии из стадии chimera.
+# Проба идёт уже на платформе образа: бинарь запускается и находит словарь по зашитому пути.
+COPY --from=chimera /out /opt/chimera
+RUN /opt/chimera/chimera syllables "привет" > /dev/null \
+    && test -s /opt/chimera/SOURCE_SHA
 
 ENV TTS_CACHE_DIR=/config/voice_assistant/tts_cache
 
