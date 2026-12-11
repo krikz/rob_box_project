@@ -484,7 +484,7 @@
     {
       "key": "multiple_writers|/cmd_vel_nav|",
       "scope": "external",
-      "debt": "по замыслу, не снимается (#5455): вход сглаживателя Nav2 пишут controller_server и behavior_server, а сторож сирот FollowPath кладёт туда ноль остановки (rob_box_core.follow_path_halt.HaltTwist)"
+      "debt": "по замыслу, не снимается (#5455): вход сглаживателя Nav2 пишут controller_server и behavior_server, а сторож сирот FollowPath и тулы навигации (#5481) кладут туда ноль остановки (rob_box_core.follow_path_halt.HaltTwist)"
     },
     {
       "key": "duplicate_publishers|/panel_image|/voice_animation_player",
