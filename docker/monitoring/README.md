@@ -272,6 +272,21 @@ Voice-ноды шлют трейсы на OTLP-эндпоинт из env `OTEL_E
 `src/rob_box_voice/requirements.txt` тест `tests/unit/docker/test_voice_image_otel_packages.py`
 (#5413: до 11.12.2026 пакетов в образе не было, и Tempo был пуст).
 
+Включены ли трассы, каждый из двух узлов пишет при старте одной строкой в свой журнал:
+
+```
+[tts_node]: OpenTelemetry: трассы включены, service=tts_node, otlp=http://192.168.2.122:4317
+[stt_node]: OpenTelemetry: трасс нет, service=stt_node: пакеты opentelemetry не импортируются: ModuleNotFoundError(...)
+```
+
+Первая — INFO, вторая — WARNING с причиной (пакеты не импортируются или провайдер не поднялся).
+«Включены» значит: провайдер поднят и экспортёр создан. Соединение с коллектором экспортёр открывает при первой
+отправке, поэтому дошли ли трассы — смотрите в Tempo. Проверка с робота:
+
+```bash
+docker logs voice-assistant 2>&1 | grep 'OpenTelemetry:'
+```
+
 ## Управление
 
 ### Остановка мониторинга

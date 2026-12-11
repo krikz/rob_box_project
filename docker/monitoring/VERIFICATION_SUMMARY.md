@@ -346,8 +346,11 @@ curl http://192.168.2.122:3200/ready
 
 # 4. Voice-нода шлёт трейсы? Endpoint должен быть виден из контейнера робота:
 #    OTEL_EXPORTER_OTLP_ENDPOINT (default http://192.168.2.122:4317)
-#    В логах ноды ищите "OpenTelemetry tracing initialized"
-#    Если лога нет — opentelemetry-пакеты не установлены (no-op) или collector недоступен.
+#    В журнале узла (docker logs voice-assistant 2>&1 | grep 'OpenTelemetry:') при старте одна строка:
+#      "OpenTelemetry: трассы включены, service=tts_node, otlp=..."  — провайдер поднят, экспортёр создан;
+#      "OpenTelemetry: трасс нет, service=...: <причина>"            — пакеты не импортируются либо провайдер
+#                                                                     не поднялся; причина в строке.
+#    «Включены» не значит «дошли»: недоступный collector виден только по пустому Tempo (шаги 1–3).
 
 # 5. В Grafana: Explore → Tempo → Search → сервис tts_node / stt_node (узел диалога трассы не пишет)
 ```
