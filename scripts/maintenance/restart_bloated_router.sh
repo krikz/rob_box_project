@@ -73,18 +73,31 @@ fi
 
 # Память, КиБ. Сначала то, по чему ядро считает лимит (docker stats). На плате без учёта памяти контейнеров
 # docker stats отдаёт 0 — тогда резидентная память процесса роутера.
-to_kib() {  # "71.15MiB" → 72857
-    awk -v value="$1" 'BEGIN {
-        number = value; sub(/[A-Za-z]+$/, "", number)
-        unit = value; sub(/^[0-9.]+/, "", unit)
-        factor = -1
-        if (unit == "GiB") factor = 1048576
-        if (unit == "MiB") factor = 1024
-        if (unit == "KiB") factor = 1
-        if (unit == "B") factor = 1 / 1024
-        if (number !~ /^[0-9.]+$/ || factor < 0) { print -1; exit }
-        printf "%d\n", number * factor
-    }'
+# Число docker stats переводит сам bash, целыми. awk тут нельзя: mawk читает дробь по локали, и при русской
+# локали «1.5GiB» становилось 1 ГиБ (песочница стенда, 11.12.2026).
+to_kib() {  # "71.15MiB" → 72857, "1.5GiB" → 1572864, "512KiB" → 512
+    local value="$1" number unit whole fraction per_unit
+    number="${value%%[A-Za-z]*}"
+    unit="${value#"$number"}"
+    case "$number" in "" | *[!0-9.]* | *.*.* | .) echo -1; return 0 ;; esac
+    case "$unit" in
+        GiB) per_unit=1048576 ;;
+        MiB) per_unit=1024 ;;
+        KiB) per_unit=1 ;;
+        B) per_unit=0 ;;
+        *) echo -1; return 0 ;;
+    esac
+    whole="${number%%.*}"
+    fraction=""
+    [ "$number" = "$whole" ] || fraction="${number#*.}"
+    fraction="${fraction}000"
+    fraction="${fraction:0:3}"
+    if [ "$per_unit" -eq 0 ]; then
+        echo $((10#${whole:-0} / 1024))
+        return 0
+    fi
+    # 10# — число с ведущим нулём bash иначе читает как восьмеричное.
+    echo $(((10#${whole:-0} * 1000 + 10#$fraction) * per_unit / 1000))
 }
 
 memory_kib() {
