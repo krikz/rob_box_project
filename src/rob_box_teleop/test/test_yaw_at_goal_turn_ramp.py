@@ -277,13 +277,29 @@ def test_node_reads_the_limit_from_the_params_file(watchdog):
     assert watchdog._yaw._turn_accel == pytest.approx(_ACCEL)
 
 
+# Пол нода берёт, когда решение «ехать» продержалось ENGAGE_AFTER_TICKS тактов (#5455): до команды — столько молчания.
+_SILENT_TICKS = yag.ENGAGE_AFTER_TICKS - 1
+
+
 def test_node_takes_the_floor_from_the_turn_rate_of_the_chassis(watchdog):
     """Контроллер довернул корпус на +0.5 рад/с, подъезд хочет −0.6: первые команды +0.4, +0.3, +0.2."""
     yaw = watchdog._yaw
     yaw._on_odom(_odom(turn=0.5))
-    for _ in range(3):
+    for _ in range(_SILENT_TICKS + 3):
         yaw._tick()
     assert _turn_commands(watchdog) == pytest.approx([0.4, 0.3, 0.2])
+
+
+def test_ramp_starts_from_the_rate_measured_when_the_floor_is_taken(watchdog):
+    """За такты ожидания контроллер успел разогнать корпус: отсчёт — от скорости на такте захвата, не на первом."""
+    yaw = watchdog._yaw
+    yaw._on_odom(_odom(turn=0.1))
+    for _ in range(_SILENT_TICKS):
+        yaw._tick()
+    assert _turn_commands(watchdog) == []
+    yaw._on_odom(_odom(turn=0.5))
+    yaw._tick()
+    assert _turn_commands(watchdog) == pytest.approx([0.4])
 
 
 def test_node_without_fresh_odometry_starts_from_rest(watchdog):
@@ -291,7 +307,7 @@ def test_node_without_fresh_odometry_starts_from_rest(watchdog):
     yaw._on_odom(_odom(turn=0.5))
     watchdog.clock["t"] += yag.ODOM_FRESH_S + 0.5  # замер устарел
     yaw._on_plan(_plan((NODE_GOAL[0] - 0.3, NODE_GOAL[1]), stamp_s=watchdog.clock["t"]))
-    for _ in range(3):
+    for _ in range(_SILENT_TICKS + 3):
         yaw._tick()
     assert _turn_commands(watchdog) == pytest.approx([-0.1, -0.2, -0.3])
 
@@ -300,14 +316,15 @@ def test_node_restarts_the_ramp_each_time_it_takes_the_floor(watchdog):
     """Пол сняли на ходу (FollowPath закончился) и взяли снова: отсчёт — от новой скорости шасси."""
     yaw = watchdog._yaw
     yaw._on_odom(_odom(turn=0.0))
-    for _ in range(4):
+    for _ in range(_SILENT_TICKS + 4):
         yaw._tick()
     _status(watchdog, FOLLOW_STATUS_TOPIC, fo.STATUS_SUCCEEDED)
     yaw._tick()
     assert _turn_commands(watchdog) == pytest.approx([-0.1, -0.2, -0.3, -0.4, 0.0])
     _status(watchdog, FOLLOW_STATUS_TOPIC, fo.STATUS_EXECUTING)
     yaw._on_odom(_odom(turn=0.2))
-    yaw._tick()
+    for _ in range(_SILENT_TICKS + 1):
+        yaw._tick()
     assert _turn_commands(watchdog)[-1] == pytest.approx(0.1)
 
 
