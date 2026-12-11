@@ -1491,9 +1491,11 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
           # Проверяем топики OAK-D камеры
+          # Команда ROS идёт через /ros_scripts/ros_tool.sh (#5242): режим client и без своих /parameter_events.
+          # Запущенная как служба, она оставляет память в долгоживущих узлах платы. Так же — на Sound и Main.
           echo "Checking oak-d container topics..."
           TOPICS=$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            "docker exec oak-d bash -c 'source /opt/ros/humble/setup.bash && ros2 topic list 2>/dev/null'" || echo "")
+            "docker exec oak-d /ros_scripts/ros_tool.sh ros2 topic list 2>/dev/null" || echo "")
 
           if [ -z "$TOPICS" ]; then
             echo "❌ No topics found (ROS2 may not be initialized yet)"
@@ -1559,7 +1561,7 @@ jobs:
           # это finding, не провал деплоя.
           echo "Checking voice-assistant container topics..."
           TOPICS=$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-            "docker exec voice-assistant bash -c 'source /opt/ros/humble/setup.bash && ros2 topic list 2>/dev/null'" || echo "")
+            "docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 topic list 2>/dev/null" || echo "")
 
           if [ -z "$TOPICS" ]; then
             echo "❌ No topics found (ROS2 may not be initialized yet)"
@@ -1616,7 +1618,7 @@ jobs:
           # Проверяем топики в rtabmap контейнере
           echo "Checking rtabmap container topics..."
           TOPICS=$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
-            "docker exec rtabmap bash -c 'source /opt/ros/humble/setup.bash && ros2 topic list 2>/dev/null'" || echo "")
+            "docker exec rtabmap /ros_scripts/ros_tool.sh ros2 topic list 2>/dev/null" || echo "")
 
           if [ -z "$TOPICS" ]; then
             echo "❌ No topics found (ROS2 may not be initialized yet)"

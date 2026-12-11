@@ -1,0 +1,107 @@
+#!/bin/bash
+# Короткоживущая команда ROS в работающем контейнере: проба деплоя, CLI, сценарий стенда (#5242, ADR-0179 §2 п. 8).
+#
+#   docker exec <контейнер> /ros_scripts/ros_tool.sh ros2 topic list
+#   docker exec <контейнер> /ros_scripts/ros_tool.sh -t 9 ros2 topic hz /scan
+#   docker exec <контейнер> /ros_scripts/ros_tool.sh python3 /tmp/probe.py
+#
+# Узел службы живёт часами и работает в режиме peer: его запускает ros_with_namespace.sh. Команда-инструмент живёт
+# секунды. Запущенная как служба, она оставляет память в долгоживущих узлах платы. Робот, 11.12.2026, 50 таких
+# узлов подряд на Main Pi: +44 МиБ в процессах ROS платы. Причин две:
+#   1. Режим peer. Узел открывает прямой линк к каждому узлу платы, и у каждого остаётся около 25 КиБ.
+#   2. Сообщение в /parameter_events, которое публикует каждый новый узел. У процессов со слушателем TF (серверы
+#      nav2, rtabmap, icp_odometry) есть скрытый узел, который никто не крутит. Его подписка копит до 1000
+#      сообщений, и каждое сообщение держит приёмный буфер zenoh 64 КиБ.
+#
+# Скрипт запускает команду с ZENOH_CONFIG_OVERRIDE (rmw_zenoh 0.1.11 читает эту переменную):
+#   mode="client"    сессия только с роутером платы, прямых линков к узлам нет;
+#   access_control   сообщения этой команды в /parameter_events из её сессии не выходят.
+# С этой переменной те же 50 узлов оставляют в процессах ROS платы от 1,7 до 4,9 МиБ (три серии). Граф, темы
+# и сервисы команда видит как прежде: данные идут через роутер платы. Файл конфига сессии не меняется, узлы служб
+# читают его в режиме peer.
+#
+# Ограничения. Команда, которая сама публикует в /parameter_events, через этот скрипт данные не отправит.
+# Роутер платы недоступен — команда завершается с кодом 1 за 3 с; как служба она показала бы пустой граф с кодом 0.
+#
+# -t <секунды>  остановить команду по времени: SIGINT, через 5 с — SIGKILL. Код возврата 124 — остановлена
+#               по времени, 137 — пришлось убить. Причина ключа: `timeout N ros2 topic hz` шлёт SIGTERM, узел CLI
+#               от него не завершается и остаётся в контейнере после выхода docker exec.
+#
+# Конфиг сессии берётся готовый: ZENOH_SESSION_CONFIG_URI контейнера, его при старте службы создал
+# ros_with_namespace.sh. Если файла нет (новый контейнер `docker compose run`), скрипт создаёт его тем же
+# ros_with_namespace.sh, без вывода. Свой вывод скрипт не печатает: stdout — только вывод команды.
+#
+# ROS_TOOL_RMW_LIBRARY переопределяется только для проверки вне контейнера.
+
+set -e
+
+usage() {
+    echo "ros_tool.sh: $1" >&2
+    echo "  ros_tool.sh [-t <секунды>] <команда> [аргументы]" >&2
+    echo "  пример: ros_tool.sh -t 9 ros2 topic hz /scan" >&2
+    exit 2
+}
+
+TOOL_TIMEOUT=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -t)
+            [ $# -ge 2 ] || usage "ключу -t нужно число секунд"
+            TOOL_TIMEOUT="$2"
+            case "$TOOL_TIMEOUT" in
+                "" | *[!0-9]*) usage "-t '$TOOL_TIMEOUT' — нужно целое число секунд" ;;
+            esac
+            shift 2
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*) usage "неизвестный ключ '$1'" ;;
+        *) break ;;
+    esac
+done
+[ $# -gt 0 ] || usage "нужна команда"
+
+# Правило доступа zenoh: put этой сессии в ключи .../parameter_events/... наружу не уходит. Остальное разрешено.
+# Точка с запятой внутри значения запрещена: rmw_zenoh делит ZENOH_CONFIG_OVERRIDE на пары по ней.
+TOOL_ACCESS_CONTROL='access_control={enabled:true,default_permission:"allow",'
+TOOL_ACCESS_CONTROL+='rules:[{id:"no_parameter_events",messages:["put"],flows:["egress"],permission:"deny",'
+TOOL_ACCESS_CONTROL+='key_exprs:["**/parameter_events/**"]}],'
+TOOL_ACCESS_CONTROL+='subjects:[{id:"any"}],policies:[{rules:["no_parameter_events"],subjects:["any"]}]}'
+TOOL_OVERRIDE="mode=\"client\";$TOOL_ACCESS_CONTROL"
+# Переменная вызывающего сохраняется. Пары скрипта идут последними: при совпадении ключа действует последняя.
+export ZENOH_CONFIG_OVERRIDE="${ZENOH_CONFIG_OVERRIDE:+$ZENOH_CONFIG_OVERRIDE;}$TOOL_OVERRIDE"
+
+# Окружение ROS: docker exec не проходит через точку входа образа.
+if ! command -v ros2 >/dev/null 2>&1; then
+    for setup in "/opt/ros/${ROS_DISTRO:-humble}/setup.bash" /ws/install/setup.bash; do
+        if [ -f "$setup" ]; then
+            set +e
+            # shellcheck disable=SC1090  # путь зависит от образа
+            . "$setup"
+            set -e
+        fi
+    done
+fi
+
+# Старый rmw_zenoh переменную не читает и молча запустил бы команду в режиме peer. Молчать об этом нельзя.
+RMW_LIBRARY="${ROS_TOOL_RMW_LIBRARY:-/opt/ros/${ROS_DISTRO:-humble}/lib/librmw_zenoh_cpp.so}"
+if [ -f "$RMW_LIBRARY" ] && ! grep -q -a ZENOH_CONFIG_OVERRIDE "$RMW_LIBRARY"; then
+    echo "ros_tool.sh: rmw_zenoh этого образа не читает ZENOH_CONFIG_OVERRIDE — команда идёт в режиме peer" >&2
+fi
+
+SESSION_CONFIG="${ZENOH_SESSION_CONFIG_URI:-/tmp/zenoh_session_config.json5}"
+if [ ! -s "$SESSION_CONFIG" ]; then
+    if ! render_log=$(ZENOH_SESSION_CONFIG_OUT="$SESSION_CONFIG" "$(dirname "$0")/ros_with_namespace.sh" true 2>&1); then
+        echo "ros_tool.sh: конфиг сессии $SESSION_CONFIG не создан:" >&2
+        echo "$render_log" >&2
+        exit 1
+    fi
+fi
+export ZENOH_SESSION_CONFIG_URI="$SESSION_CONFIG"
+
+if [ -n "$TOOL_TIMEOUT" ]; then
+    exec timeout -s INT -k 5 "$TOOL_TIMEOUT" "$@"
+fi
+exec "$@"
