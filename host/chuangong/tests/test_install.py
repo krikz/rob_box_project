@@ -29,13 +29,13 @@ EXPECTED_CLI_COMMANDS = (
 pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 
-def _run(root: Path, *args: str, install: Path = INSTALL) -> subprocess.CompletedProcess:
+def _run(root: Path, *args: str, install: Path = INSTALL, systemctl: str = "false") -> subprocess.CompletedProcess:
     env = dict(
         os.environ,
         CHUANGONG_ROOT=str(root),
         CHUANGONG_SKIP_APT="1",
         CHUANGONG_USER=getpass.getuser(),
-        CHUANGONG_SYSTEMCTL="false",  # с подменённым корнем systemctl звать нельзя — false уронил бы установку
+        CHUANGONG_SYSTEMCTL=systemctl,  # с подменённым корнем systemctl звать нельзя — false уронил бы установку
     )
     return subprocess.run(
         ["bash", str(install), *args],
@@ -73,6 +73,47 @@ def test_install_layout_and_observe_mode(tmp_path):
     assert os.access(tmp_path / "usr/local/bin/chuangong", os.X_OK)
     assert "таймер НЕ включён" in res.stdout
     assert "no_pubkey" in res.stdout
+
+
+def _fake_systemctl(tmp_path: Path, enabled: bool) -> tuple[Path, Path]:
+    """Подменный systemctl: пишет свои аргументы в файл; на is-enabled отвечает кодом 0 или 1."""
+    calls = tmp_path / "systemctl-calls.txt"
+    script = tmp_path / "fake-systemctl"
+    lines = [
+        "#!/bin/sh",
+        f'echo "$*" >> "{calls}"',
+        f'[ "$1" = is-enabled ] && exit {0 if enabled else 1}',
+        "exit 0",
+    ]
+    script.write_text("\n".join(lines) + "\n")
+    script.chmod(0o755)
+    return script, calls
+
+
+def test_enabled_timer_is_reported_and_left_alone(tmp_path):
+    """Деплой 11.12.2026 напечатал «таймер НЕ включён» на трёх платах с включённым таймером."""
+    script, calls = _fake_systemctl(tmp_path, enabled=True)
+    root = tmp_path / "root"
+    root.mkdir()
+
+    res = _run(root, "--node", "main", systemctl=str(script))
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "таймер chuangong.timer уже включён — не трогаю" in res.stdout
+    assert "таймер НЕ включён" not in res.stdout
+    assert calls.read_text().splitlines() == ["is-enabled --quiet chuangong.timer"], "таймер только спрошен"
+
+
+def test_disabled_timer_gets_the_hint(tmp_path):
+    script, calls = _fake_systemctl(tmp_path, enabled=False)
+    root = tmp_path / "root"
+    root.mkdir()
+
+    res = _run(root, "--node", "main", systemctl=str(script))
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "таймер НЕ включён (включить: sudo systemctl enable --now chuangong.timer)" in res.stdout
+    assert calls.read_text().splitlines() == ["is-enabled --quiet chuangong.timer"]
 
 
 def test_second_run_keeps_host_config_and_refreshes_code(tmp_path):

@@ -11,7 +11,8 @@
 #     режим observe: агент смотрит и докладывает, ничего не скачивает и не переключает;
 #   * публичный ключ minisign → /etc/chuangong/release.pub, если передан --pubkey (без ключа агент честно
 #     докладывает fetch_error: no_pubkey);
-#   * юниты chuangong.service/.timer → /etc/systemd/system. Таймер НЕ включается без --enable.
+#   * юниты chuangong.service/.timer → /etc/systemd/system. Таймер НЕ включается без --enable; уже включённый
+#     таймер установщик не трогает и так и пишет.
 #   sudoers не нужен: в фазе B агент работает от пользователя с группой docker и пишет только в свои каталоги.
 #
 # Переменные для тестов и чистой ОС: CHUANGONG_ROOT (префикс корня ФС, по умолчанию пусто),
@@ -127,9 +128,20 @@ if [ "$changed" = 1 ]; then
     [ -n "$ROOT" ] || "$SYSTEMCTL" daemon-reload
 fi
 
+# Без --enable установщик таймер не трогает, но называет его настоящее состояние. Раньше он всегда писал
+# «таймер НЕ включён»: деплой 11.12.2026 напечатал это на трёх платах, где таймер включён и работает.
+# Под подменённым корнем (CHUANGONG_ROOT) systemd хоста не спрашиваем: это чужая система. Исключение —
+# подменённый systemctl (тесты).
+timer_enabled() {
+    { [ -z "$ROOT" ] || [ -n "${CHUANGONG_SYSTEMCTL:-}" ]; } \
+        && "$SYSTEMCTL" is-enabled --quiet chuangong.timer 2>/dev/null
+}
+
 if [ "$ENABLE" = 1 ]; then
     [ -n "$ROOT" ] || "$SYSTEMCTL" enable --now chuangong.timer
     log "таймер chuangong.timer включён (--enable)"
+elif timer_enabled; then
+    log "таймер chuangong.timer уже включён — не трогаю"
 else
     log "таймер НЕ включён (включить: sudo systemctl enable --now chuangong.timer)"
 fi
