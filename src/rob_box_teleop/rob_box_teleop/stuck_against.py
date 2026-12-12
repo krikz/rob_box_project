@@ -1,6 +1,6 @@
 """Отказ прогресса «упёрся в препятствие» (#5003). Решение — код, не лог.
 
-Внешний recovery NavigateToPose (ClearThenBackUp, #5000) тикается только на
+Внешний recovery NavigateToPose (ClearThenEscape, #5000) тикается только на
 FAILURE ветки, а она падает лишь после двух подряд отказов FollowPath.
 Humble ``SimpleProgressChecker`` считает прогрессом любое смещение центра
 больше ``required_movement_radius`` (0.08 м) за ``movement_time_allowance``
