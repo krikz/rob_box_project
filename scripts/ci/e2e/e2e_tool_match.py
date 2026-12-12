@@ -856,7 +856,12 @@ def count_continuation_failures(logs: str) -> list:
 
     Смотрит звучавшую речь окна (:func:`_sounded_speech`), числа целиком, включая составные выше 20 (:func:`_spoken_numbers`):
     счёт был слышен; идёт не с единицы; числа следуют подряд (+1, без возврата и пропусков); после первого числа окна
-    прозвучало слово «шаг». Возвращает список причин (пусто -- продолжение верное)."""
+    прозвучало слово «шаг», и оно идёт С ЧИСЛАМИ: в последней реплике счёта слов «шаг» не меньше, чем чисел.
+    Возвращает список причин (пусто -- продолжение верное).
+
+    Последняя реплика -- потому что первые после правки могут прозвучать в прежнем виде (пред-синтез успел раньше,
+    О7), а конец счёта правка обязана застать. Без этого правила шаг был ложно зелёным: 12.12.2026 (запуск
+    48921012113) робот досчитал до сорока голыми числами и сказал «шаг.» отдельной репликой в конце."""
     speech = _sounded_speech(logs).lower()
     numbers = _spoken_numbers(speech)
     if not numbers:
@@ -869,6 +874,11 @@ def count_continuation_failures(logs: str) -> list:
         failures.append(f"numbers not consecutive: {broken}")
     if not _STEP_RE.search(speech):
         failures.append("word 'шаг' not spoken after the edit")
+        return failures
+    last = next(line for line in reversed(speech.split("\n")) if _spoken_numbers(line))
+    said, steps = len(_spoken_numbers(last)), len(_STEP_RE.findall(last))
+    if steps < said:
+        failures.append(f"word 'шаг' does not follow the numbers: the last count line has {said} numbers and {steps} 'шаг'")
     return failures
 
 

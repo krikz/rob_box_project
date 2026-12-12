@@ -136,3 +136,31 @@ def test_count_continuation_mechanism_4207():
     assert any("шаг" in f for f in etm.count_continuation_failures(no_step))
     silent = log(ev("started", "a"), tts("a", "Хорошо."))
     assert etm.count_continuation_failures(silent) == ["no count heard in the window"]
+
+
+def test_step_word_once_at_the_end_is_not_the_edit_4342():
+    """Ложно зелёный n807 12.12.2026 (запуск 48921012113): правка «после каждого числа добавляй слово шаг» пришла, а
+    робот досчитал голыми числами и сказал «шаг.» отдельной репликой в конце. Слово обязано идти с числами: в
+    последней реплике счёта слов «шаг» не меньше, чем чисел."""
+    wrong = log(
+        ev("started", "a"), tts("a", "Двадцать шесть. Двадцать семь. Двадцать восемь. Двадцать девять. Тридцать."),
+        ev("started", "b"), tts("b", "Тридцать один. Тридцать два. Тридцать три. Тридцать четыре. Тридцать пять."),
+        ev("started", "c"), tts("c", "Тридцать шесть. Тридцать семь. Тридцать восемь. Тридцать девять. Сорок."),
+        ev("started", "d"), tts("d", "шаг."),
+    )
+    failures = etm.count_continuation_failures(wrong)
+    assert failures == ["word 'шаг' does not follow the numbers: the last count line has 5 numbers and 0 'шаг'"]
+    assert not etm.step_verdict(N807_CONTINUES, wrong)["pass"]
+
+
+def test_step_word_with_every_number_passes_in_both_live_forms_4342():
+    """Обе формы живого сеанса 12.12 на ядре 0.7.46: «шестнадцать шаг» и «шестнадцать шагов» - слово при каждом числе.
+    Реплика, синтезированная до правки, звучит в прежнем виде (О7) и шаг не красит."""
+    for word in ("шаг", "шагов"):
+        right = log(
+            ev("started", "a"), tts("a", "Одиннадцать. Двенадцать. Тринадцать. Четырнадцать. Пятнадцать."),
+            ev("started", "b"), tts("b", f"Шестнадцать {word}. Семнадцать {word}. Восемнадцать {word}."),
+            ev("started", "c"), tts("c", f"Девятнадцать {word}. Двадцать {word}."),
+        )
+        assert etm.count_continuation_failures(right) == [], word
+        assert etm.step_verdict(N807_CONTINUES, right)["pass"], word
