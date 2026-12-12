@@ -206,6 +206,9 @@ class Form:
     расширяет. ``needs_speech`` — реплика просит говорить (``tools_view.speech_asked``, #5094): ход нельзя закрыть
     только тем, чего не слышно (``SILENT_DONE_TOOLS``, ``INAUDIBLE_TOOLS``, одно лицо). Нарушение своё
     (``VIOLATION_SPEECH_ASKED``). Поле не в ``FORM_FIELDS``: схему не закрывает, речь рядом с тихой анимацией законна.
+    ``abilities`` — человек спросил, что робот умеет (``tools_view.abilities_asked``, #5538): ответ — рассказ об
+    умениях, «включаю музыку» и «ищу в интернете» в нём — описание, а не обещание действия; гарды обещаний музыки,
+    голоса и поиска такой ход не судят. Тоже не в ``FORM_FIELDS``.
     По умолчанию всё открыто — так зовут валидатор вне хода (режим команд v1, тесты)."""
 
     passed: bool = True
@@ -219,6 +222,7 @@ class Form:
     text: str = field(default="", compare=False)
     library: bool = False
     needs_speech: bool = False
+    abilities: bool = False
 
     def closed(self) -> Tuple[str, ...]:
         """Поля команды, которых в этом ходе нет (порядок ``knowledge.FORM_FIELDS``)."""
@@ -698,9 +702,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
         lambda: _check_ask(cmd.ask),
         lambda: _check_actions(open_actions, available, agent),
         lambda: _check_speech_with_actions(cmd, agent),
-        lambda: _check_music_promise(cmd, agent),
-        lambda: _check_voice_promise(cmd, agent),
-        lambda: _check_search_promise(cmd, agent),
+        lambda: _check_promises(cmd, agent, form),
         lambda: _check_done_claim(cmd, agent),
         lambda: _check_chain_mixed(cmd),
         lambda: _check_args_without_action(cmd),
@@ -1115,6 +1117,18 @@ def _speech_is_dropped(cmd: Command, agent: str) -> bool:
     Вереница (``action_chain.runs_as_chain``) - исключение: её ``speech`` звучит до шагов как план (ADR-0165 §3)."""
     return bool(cmd.speech and loud_actions(cmd) and cmd.perform is None and agent != kn.TEXT_CHANNEL_AGENT
                 and not action_chain.runs_as_chain(cmd.actions))
+
+
+def _check_promises(cmd: Command, agent: str, form: Form) -> None:
+    """Обещания в речи без тула: музыка и громкость, голос и темп, поиск. Ответ на вопрос об умениях
+    (``Form.abilities``, #5538) не судится: «включаю музыку, ищу в интернете» в нём — рассказ о том, что робот умеет,
+    а не обещание сделать это сейчас. Живой ход 12.12.2026: три верных ответа модели на «что ты умеешь» отбиты как
+    ``music_promise`` и ``search_promise``, прозвучало «Сейчас музыка не играет»."""
+    if form.abilities:
+        return
+    _check_music_promise(cmd, agent)
+    _check_voice_promise(cmd, agent)
+    _check_search_promise(cmd, agent)
 
 
 def unkept_promises(cmd: Command) -> Tuple[str, ...]:
