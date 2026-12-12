@@ -448,8 +448,10 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      # W11 (Phase 6 v2): reflection_node removed in W10; check the sensor bridge instead
-      test: ["CMD-SHELL", "bash -c 'source /ws/install/setup.bash && ros2 node list | grep -q perception_bridge'"]
+      # Процесс perception_bridge (reflection_node убран в W10), как у sensor-bridge на Sound Pi.
+      # Команду ros2 проверка не зовёт (#5516, #2703 п.1): `ros2 node list` раз в 15 с запускал интерпретатор
+      # Python, держал на Main Pi демона ros2cli и краснел, когда ломался демон, а не узел.
+      test: ["CMD-SHELL", "pgrep -f '[p]erception_bridge' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
