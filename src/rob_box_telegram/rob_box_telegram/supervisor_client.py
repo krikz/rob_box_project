@@ -29,7 +29,8 @@ ADR-0028 §4.5 разделяет развёртывание супервизо�
   (``mode=active``) без правок в ``telegram_node``.
 * ``mode = "active"`` (Phase 2) — реальные ROS 2 service-calls
   ``/supervisor/acquire_floor`` и ``/supervisor/release_floor``;
-  подписка на ``/avatar/state`` (msgpack в ``std_msgs/String``);
+  подписка на ``/avatar/state`` (msgpack в ``std_msgs/String``, вид в
+  строке задаёт кодек ``rob_box_supervisor.core.state``);
   публикация ``teleop_heartbeat`` (msgpack, см. § heartbeat).
 
 Если в режиме ``active`` супервизор ещё не задеплоен (service-call
@@ -65,6 +66,11 @@ CI без ``rob_box_supervisor``) — мы возвращаемся к преж�
 ``AvatarState()``-default и логируем rate-limited WARN, **не**
 ``json.loads``-fallback (молчаливый fallback ровно то, что спрятал
 баг, не повторяем).
+
+С #5559 вид в строке — ``b64:`` + base64 от msgpack: кадр как latin-1
+``std_msgs/String`` обрезал по первому нулевому байту, и на роботе он не
+разбирался ни здесь, ни в консоли Quest. Изменился только кодек; этот
+модуль по-прежнему зовёт ``decode_from_ros_string``.
 
 Моки для тестов
 ---------------

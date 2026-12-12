@@ -258,8 +258,8 @@ COPY src/rob_box_core/setup.py   /ws/src/rob_box_core/
 # новое config/* сломает билд тем же путём (issue #2250, ретро #2211).
 COPY src/rob_box_core/config /ws/src/rob_box_core/config
 
-# Issue #5559: quest_node разбирает /avatar/state разборщиком супервизора
-#   from rob_box_supervisor.core.state import unpack
+# Issue #5559: quest_node читает /avatar/state кодеком супервизора
+#   from rob_box_supervisor.core.state import payload_from_ros_string, unpack
 # (единственный кодек, AV-14). Пакета в образе не было: импорт стоял внутри
 # try/except с журналом уровня DEBUG, состояние молча отбрасывалось, и шлем не
 # получал ни режима, ни владельцев руля и голоса — панель режимов была

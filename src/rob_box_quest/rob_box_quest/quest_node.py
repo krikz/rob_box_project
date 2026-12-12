@@ -72,7 +72,7 @@ from .core.teleop import TeleopController
 from .server.session import WATCHDOG_TIMEOUT_S as SESSION_WATCHDOG_TIMEOUT_S
 from .server.ws_server import NoOpBridge, WSSServer, build_app
 from .streams.alerts import Alert, AlertThresholds, evaluate_alerts
-from .avatar_state_codec import decode_avatar_state, report_missing_avatar_state_decoder
+from .avatar_state_codec import AvatarStateIntake, node_warning, report_missing_avatar_state_decoder
 from .streams.battery import parse_battery_json, voltage_to_pct
 from .streams.lidar import scan_to_payload
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
@@ -383,6 +383,8 @@ class QuestBridge:
         # Локальный кеш последнего /avatar/state snapshot (msgpack bytes).
         # None до первого прихода callback-а; Bridge.supervisor_state() → None.
         self._avatar_state_cache: Optional[bytes] = None
+        # Разбор строки темы кодеком супервизора; отказ — редкое предупреждение (#5559).
+        self._avatar_state_intake = AvatarStateIntake(warn=node_warning(node))
         # Lock для cache update — не rclpy-thread-safe, ROS-callback-и
         # и WS-handler-ы (aiohttp loop) пишут/читают параллельно.
         self._avatar_state_lock = threading.Lock()
@@ -1460,11 +1462,11 @@ class QuestBridge:
     def on_avatar_state(self, msg) -> None:
         """ROS subscription /avatar/state (transient_local, depth 1).
 
-        Payload — ``std_msgs/String``, декодированный avatar_arbiter-ом как
-        latin-1-mapped msgpack bytes (см. arbiter_node._publish_avatar_state;
-        арбитраж floor вынесен из supervisor_node, issue #1987).
-        Декодируем **только** через ``rob_box_supervisor.core.state.unpack``
-        (AV-14), сохраняем bytes в cache и пушим в WS через ws_server.
+        Payload — ``std_msgs/String``: ``b64:`` + base64 от msgpack-кадра
+        (см. arbiter_node._publish_avatar_state; арбитраж floor вынесен из
+        supervisor_node, issue #1987). Строку читает **только** кодек
+        ``rob_box_supervisor.core.state`` (AV-14, #5559): сам узел байты из
+        строки не достаёт. Кадр сохраняем в cache и пушим в WS через ws_server.
 
         issue #2190 (voice-vr 05): дополнительно обновляем
         ``AvatarStateFloorCache`` через
@@ -1475,18 +1477,12 @@ class QuestBridge:
         Сам update и notify делаются в aiohttp-loop через
         ``_dispatch_state_update``.
         """
-        raw_text = getattr(msg, "data", None)
-        if not isinstance(raw_text, str):
+        # None — другая версия схемы, старый издатель, мусор или в окружении нет кодека;
+        # о каждом случае есть строка в журнале (avatar_state_codec).
+        accepted = self._avatar_state_intake.accept(getattr(msg, "data", None))
+        if accepted is None:
             return
-        try:
-            raw_bytes = raw_text.encode("latin-1")
-        except UnicodeEncodeError:
-            return
-        # Валидация через единый decoder (запрет собственного парсера). None — другая версия
-        # схемы, мусор или в окружении нет кодека (об этом ошибка в журнале, avatar_state_codec).
-        decoded_state = decode_avatar_state(raw_bytes)
-        if decoded_state is None:
-            return
+        raw_bytes, decoded_state = accepted
 
         with self._avatar_state_lock:
             self._avatar_state_cache = raw_bytes
@@ -2768,7 +2764,7 @@ class QuestNode(Node):
         """ROS subscription /avatar/state → Bridge.on_avatar_state.
 
         Делегируем в Bridge, который:
-        1) Валидирует msgpack-формат через rob_box_supervisor.core.state.unpack (AV-14).
+        1) Читает строку темы кодеком rob_box_supervisor.core.state (AV-14, #5559).
         2) Обновляет cache для ``Bridge.supervisor_state()``.
         3) Broadcast STATE_UPDATE в v2-сессии (через run_coroutine_threadsafe).
         """
