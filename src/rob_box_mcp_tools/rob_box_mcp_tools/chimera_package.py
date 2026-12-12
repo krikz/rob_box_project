@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 import wave
-from typing import Mapping, Optional, Tuple
+from typing import Mapping, Optional, Sequence, Tuple
 
 PACKAGE_DIR = "/ws/sound_pack/chimera"  # дефолт: копия в образе, деплой перекрывает тем же путём (compose :ro)
 PROFILE_NAME = "profile.json"
@@ -20,6 +20,8 @@ CHANNELS = 1
 SAMPLE_WIDTH = 2
 
 VerifiedCall = Tuple[str, str, str]  # (существо, вызов, имя файла)
+#: Начало описания поля ``call``. Дальше идут пары поставки (:func:`call_description`).
+CALL_HINT = "Вызов существа для action=call"
 
 
 def package_dir() -> str:
@@ -65,6 +67,27 @@ def enum_values(directory: Optional[str] = None) -> Tuple[Tuple[str, ...], Tuple
     return ("call",), tuple(creatures), names
 
 
+def pairs_text(calls: Sequence[VerifiedCall]) -> str:
+    """«птица — щебет, жужжание; тюлень — писк»: какой вызов чей. Порядок — как в профиле поставки.
+
+    Схема показывает модели два плоских списка: существа и вызовы. Без пар она собирает «птица + писк»
+    и получает отказ ``unsupported_pairing`` (#5492: с битбоксом вызовов стало семь на пять существ).
+    """
+    by_creature: dict = {}
+    for creature, name, _filename in calls:
+        by_creature.setdefault(creature, []).append(name)
+    return "; ".join(f"{creature} — {', '.join(names)}" for creature, names in by_creature.items())
+
+
+def call_description(calls: Sequence[VerifiedCall]) -> str:
+    """Описание поля ``call`` с парами поставки. Вызовов нет — только :data:`CALL_HINT`, без выдуманных пар.
+
+    Одна функция на тул и на генератор каталога: текст, который видит модель, не имеет второй копии.
+    """
+    pairs = pairs_text(calls)
+    return f"{CALL_HINT}. Пары существо — вызовы: {pairs}" if pairs else CALL_HINT
+
+
 def _one(root: str, row: object) -> Optional[VerifiedCall]:
     if not isinstance(row, Mapping):
         return None
@@ -100,9 +123,12 @@ def _wav_ok(path: str) -> bool:
 
 
 __all__ = [
+    "CALL_HINT",
     "PACKAGE_DIR",
     "PROFILE_NAME",
     "VerifiedCall",
+    "call_description",
+    "pairs_text",
     "package_dir",
     "read_calls",
     "verified_clip",

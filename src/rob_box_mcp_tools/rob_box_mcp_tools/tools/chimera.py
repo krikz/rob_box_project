@@ -58,7 +58,7 @@ class ChimeraPerformTool(MCPTool):
             MCPToolParameter(
                 name="call",
                 type="string",
-                description="Вызов существа для action=call",
+                description=delivery.call_description(self._profile),
                 required=False,
                 enum=list(delivery.call_names(self._profile)) or None,
             ),
