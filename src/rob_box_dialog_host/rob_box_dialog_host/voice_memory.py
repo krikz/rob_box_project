@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """
 voice_memory.py  Cross-session persistent memory for the voice assistant.
 
@@ -91,16 +91,13 @@ def _yo_fold(word: str) -> str:
 _EAT_FORMS = frozenset(
     _yo_fold(w)
     for w in (
-        "еда еды еде еду едой едою едам едами едах "
-        "есть ест ем ешь едят едите ешьте "
-        "ел ела ело ели"
+        "еда еды еде еду едой едою едам едами едах есть ест ем ешь едят едите ешьте ел ела ело ели"
     ).split()
 )
 _DRINK_FORMS = frozenset(
     _yo_fold(w)
     for w in (
-        "пить пью пьешь пьёт пьет пьем пьём пьете пьёте пьют пей пейте "
-        "пил пила пило пили"
+        "пить пью пьешь пьёт пьет пьем пьём пьете пьёте пьют пей пейте пил пила пило пили"
     ).split()
 )
 _INFLECTION_FAMILIES = (_EAT_FORMS, _DRINK_FORMS)
@@ -117,6 +114,9 @@ def same_inflection(left: str, right: str) -> bool:
     return any(a in family and b in family for family in _INFLECTION_FAMILIES)
 
 
+# Подстрока короче этого — не обобщение, а шум («а» внутри «жареный»).
+# Целая подстрока токена и семьи форм этот порог не используют.
+# Окончания не снимаются: «пицца» и «пиццу» — разные слова (#3890).
 _MIN_SUBSTRING_CHARS = 3
 
 
@@ -186,6 +186,7 @@ def _fact_hit(row: sqlite3.Row, score: float) -> Dict:
         "source": "fact",
         "kind": "fact",
     }
+
 
 class OllamaEmbedder:
     """
@@ -345,6 +346,7 @@ def _browse_facts(
 # VoiceMemory
 # ---------------------------------------------------------------------------
 
+
 class VoiceMemory:
     """
     Cross-session persistent memory for the ROBOX voice assistant.
@@ -420,9 +422,8 @@ class VoiceMemory:
         self._vec_loaded = self._load_vec_extension()
 
         # Embedder (lazy -- will try on first save_turn call)
-        base_url = (
-            ollama_base_url
-            or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+        base_url = ollama_base_url or os.getenv(
+            "OLLAMA_BASE_URL", "http://localhost:11434"
         )
         self.embedder = OllamaEmbedder(
             base_url=base_url,
@@ -862,10 +863,7 @@ class VoiceMemory:
         fts_results = self._fts_search(query, limit, speaker_id=speaker_id)
 
         # Supplement with vector search if results are sparse
-        if (
-            len(fts_results) < self.FTS_MIN_RESULTS
-            and self.embedder.is_available()
-        ):
+        if len(fts_results) < self.FTS_MIN_RESULTS and self.embedder.is_available():
             vec_results = self._vector_search(query, limit, speaker_id=speaker_id)
             merged = self._merge_results(fts_results, vec_results, limit)
             return merged
@@ -885,14 +883,12 @@ class VoiceMemory:
         with ``str.casefold`` rather than SQL ``LIKE``/``LOWER`` -- SQLite's
         built-in ``LOWER()`` only folds ASCII, so a raw SQL ``LOWER(fact)
         LIKE ?`` silently never matches Cyrillic (the primary language
-        with ``str.casefold`` rather than SQL ``LIKE``/``LOWER`` -- SQLite's
-        built-in ``LOWER()`` only folds ASCII, so a raw SQL ``LOWER(fact)
-        LIKE ?`` silently never matches Cyrillic (the primary language
         here). Matching and rank live in ``rank_fact_rows`` (#4956): whole
         token or inflection family first, then a word-level substring
         fallback. That fallback does not replace the vector path of
         ``_search_turns`` — facts have no embedding index, and on the robot
         Ollama is down (``vec=no``). Respects the same speaker scoping rule
+        as ``save_fact``/``get_facts``: ``speaker_id`` OR legacy NULL rows.
         """
         if limit <= 0:
             return []
@@ -922,7 +918,6 @@ class VoiceMemory:
             return []
 
         return rank_fact_rows(rows, tokens, limit)
-
 
     def _speaker_clause(self, speaker_id: Optional[str]) -> Tuple[str, list]:
         """
@@ -1181,11 +1176,15 @@ class VoiceMemory:
     def get_stats(self) -> Dict:
         """Return memory statistics."""
         with self.lock:
-            turn_count = self.conn.execute("SELECT COUNT(*) FROM voice_turns").fetchone()[0]
+            turn_count = self.conn.execute(
+                "SELECT COUNT(*) FROM voice_turns"
+            ).fetchone()[0]
             session_count = self.conn.execute(
                 "SELECT COUNT(DISTINCT session_id) FROM voice_turns"
             ).fetchone()[0]
-            fact_count = self.conn.execute("SELECT COUNT(*) FROM voice_facts").fetchone()[0]
+            fact_count = self.conn.execute(
+                "SELECT COUNT(*) FROM voice_facts"
+            ).fetchone()[0]
 
         vec_count = 0
         if self._has_vec_table():
@@ -1234,18 +1233,32 @@ class VoiceMemory:
             Dict: {indexed, skipped, total, dim}
         """
         if not self.embedder.is_available():
-            return {"indexed": 0, "skipped": 0, "total": 0, "dim": None, "error": "Ollama not available"}
+            return {
+                "indexed": 0,
+                "skipped": 0,
+                "total": 0,
+                "dim": None,
+                "error": "Ollama not available",
+            }
 
         # Probe dimension
         probe = self.embedder.embed("probe")
         if probe is None:
-            return {"indexed": 0, "skipped": 0, "total": 0, "dim": None, "error": "Failed to get embedding"}
+            return {
+                "indexed": 0,
+                "skipped": 0,
+                "total": 0,
+                "dim": None,
+                "error": "Failed to get embedding",
+            }
 
         dim = len(probe)
         self._ensure_vec_table(dim)
 
         with self.lock:
-            turns = self.conn.execute("SELECT id, content FROM voice_turns ORDER BY id").fetchall()
+            turns = self.conn.execute(
+                "SELECT id, content FROM voice_turns ORDER BY id"
+            ).fetchall()
 
         total = len(turns)
         indexed = 0

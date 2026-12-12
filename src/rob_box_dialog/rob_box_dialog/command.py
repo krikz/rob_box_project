@@ -282,7 +282,7 @@ def tool_schema(name: str, form: Optional[Form] = None) -> Mapping[str, Any]:
     """Схема тула, которую ход показывает модели и которой судит ответ.
 
     Каталог — как есть, кроме семьи ``chimera``: там действие — из реплики (``sing`` / ``speak`` / ``play``),
-    не ``call`` поставки, и поля чужих действий уходят (#5025, #5074, #5152). Одна функция и для схемы
+    не список поставки, и поля чужих действий уходят (#5025, #5074, #5152). Одна функция и для схемы
     модели, и для :func:`validate`.
     Показ модели сужает поля ещё и вне этой семьи (``knowledge.chimera_model_schema``): валидатор вне
     хода каталог не режет, иначе ``sing`` стал бы «лишним полем», а не «не из enum».
@@ -1380,8 +1380,6 @@ def _split_verse_lines(perf: Performance) -> Tuple[Performance, List[str]]:
     return replace(perf, **fields), [note]
 
 
-
-
 def _fit_foreign_roles(cmd: Command) -> Command:
     """Реплика героя, которого нет в ``cast``, не валит выступление (колонка 07.11: анекдот с ``cast`` [Мужик, Попугай]
     и репликой «Продавец» - ``bad_cast``, на повторе то же, прозвучало «Не понял, как это сделать»). Код вписывает
@@ -1582,13 +1580,13 @@ HINTS: Mapping[str, str] = MappingProxyType({
     "edit_without_perform": "edit_pending — только вместе с perform",
     "edit_without_active_perform": "править нечего: выступление не идёт, убери edit_pending",
     "now_vs_uninterruptible": "when=now нельзя: занятое действие не прерывается, нужен after_current",
+    kn.VIOLATION_LIBRARY_REQUEST: kn.LIBRARY_REQUEST_HINT,
+    kn.VIOLATION_SPEECH_ASKED: kn.SPEECH_ASKED_HINT,
     kn.VIOLATION_SING_ROUTE: "путь пения уже решён кодом: live — спой сам в perform (вид из перечня, бит ставит код), "
                              "генерацию и трек не зови; generate — позови generate_music, песню выступлением не пой; "
                              "edit — музыка играет и её правят: позови edit_music, новый трек, сет и генерацию не "
                              "заказывай; битбокс — готовый рисунок: позови chimera_perform (action=call, существо и "
                              "вызов из перечня), выступлением perform его не читай и музыку не заказывай",
-    kn.VIOLATION_LIBRARY_REQUEST: kn.LIBRARY_REQUEST_HINT,
-    kn.VIOLATION_SPEECH_ASKED: kn.SPEECH_ASKED_HINT,
 })
 
 

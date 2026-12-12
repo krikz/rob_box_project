@@ -130,7 +130,8 @@ def needs_words(text: str, cmd: "Command", wake_words: Optional[Sequence[str]] =
 def silent_asked(text: str) -> bool:
     """Просил ли человек ответить без слов: форма из ``knowledge.SILENT_ASK_FORMS`` («молча», «без слов», «не
     говори») или «тихо» рядом с «покажи» (``SILENT_SHOW_FORMS`` + ``FACE_SHOW_STEMS``: «тихо покажи радость»). Целыми
-    словами: «не молчи» и «помолчи» без слов не просят («помолчи» решает Tier-1, «тишина» — :func:`silence_asked`). Таблица одна - ``knowledge``."""
+    словами: «не молчи» и «помолчи» без слов не просят («помолчи» решает Tier-1, «тишина» — :func:`silence_asked`).
+    Таблица одна - ``knowledge``."""
     if has_form(text or "", kn.SILENT_ASK_FORMS):
         return True
     return has_form(text or "", kn.SILENT_SHOW_FORMS) and has_word(text or "", kn.FACE_SHOW_STEMS)
@@ -340,25 +341,7 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     return tuple(get_tool(name) for name in names)
 
 
-__all__ = [
-    "asked_groups",
-    "available_tools",
-    "catalogs_asked",
-    "command_groups",
-    "face_asked",
-    "groups_for",
-    "library_asked",
-    "speech_asked",
-    "motion_named",
-    "motion_refusal",
-    "music_asked",
-    "needs_words",
-    "requested_groups",
-    "robot_asked",
-    "show_asked",
-    "silence_asked",
-    "silent_asked",
-    "voice_asked",
-    "voice_named",
-    "widen_for",
-]
+__all__ = ["asked_groups", "available_tools", "catalogs_asked", "command_groups", "face_asked", "groups_for",
+           "library_asked", "motion_named", "motion_refusal", "music_asked", "needs_words", "requested_groups",
+           "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "voice_asked",
+           "voice_named", "widen_for"]
