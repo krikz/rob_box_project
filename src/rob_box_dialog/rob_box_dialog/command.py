@@ -1169,7 +1169,10 @@ def _check_music_promise(cmd: Command, agent: str) -> None:
         return
     broken = unkept_promises(cmd)
     if broken:
-        raise _Bad(kn.VIOLATION_MUSIC_PROMISE, f"speech обещает {', '.join(broken)} без тула")
+        # ``allowed`` - тулы, что обещание исполняют: по ним мост открывает группу, если в срезе хода их не было
+        # (``command_bridge``: модель обещала то, чего не видела; rob_box_project#5485)
+        keeps = tuple(dict.fromkeys(tool for kind in broken for tool in kn.MUSIC_PROMISES[kind].tools))
+        raise _Bad(kn.VIOLATION_MUSIC_PROMISE, f"speech обещает {', '.join(broken)} без тула", keeps)
 
 
 def unkept_voice_promises(cmd: Command) -> Tuple[str, ...]:
