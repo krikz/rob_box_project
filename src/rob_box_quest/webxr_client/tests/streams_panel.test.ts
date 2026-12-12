@@ -13,18 +13,22 @@ import {
   parseStreamsTargetId,
   streamsTabLabel,
   streamsTargetId,
+  streamsTabCenter,
   STREAMS_PANEL_ANGLE_DEG,
   STREAMS_PANEL_H_M,
-  STREAMS_PANEL_Y_M,
   STREAMS_TAB_H_M,
-  STREAMS_TAB_TARGET_ID,
-  STREAMS_TAB_Y_M
+  STREAMS_TAB_TARGET_ID
 } from "../src/scene/streams_panel";
-import {
-  SUPERVISOR_PANEL_ANGLE_DEG,
-  panelGeometry
-} from "../src/scene/supervisor_panel";
+import { SUPERVISOR_PANEL_ANGLE_DEG } from "../src/scene/supervisor_panel";
 import { VOICE_PIPELINE_ANGLE_DEG } from "../src/scene/voice_pipeline_panel";
+import {
+  CONSOLE_DISTANCE_M,
+  CONSOLE_TOP_ELEVATION_DEG,
+  OPERATOR_EYE_HEIGHT_M,
+  consolePoint,
+  consolePose,
+  sightAngles
+} from "../src/scene/console_layout";
 import type { SubscriptionsView } from "../src/state/subscription_manager";
 
 beforeAll(() => {
@@ -87,14 +91,17 @@ describe("layout", () => {
     expect(l.rows[0].toggle.y).toBeGreaterThan(l.profiles[0].rect.y + l.profiles[0].rect.h);
   });
 
-  it("sits on the right flank, mirrored to supervisor, away from the pipeline", () => {
-    expect(STREAMS_PANEL_ANGLE_DEG).toBe(-SUPERVISOR_PANEL_ANGLE_DEG);
-    // «ГОЛОС» — на другом фланге (слева), «ПОТОКИ» — справа.
+  it("is a console on the right, beyond the modes console, away from the pipeline", () => {
+    // «ГОЛОС» — слева, «РЕЖИМЫ» и «ПОТОКИ» — справа, «ПОТОКИ» дальше от центра.
     expect(Math.sign(STREAMS_PANEL_ANGLE_DEG)).not.toBe(Math.sign(VOICE_PIPELINE_ANGLE_DEG));
-    const g = panelGeometry(STREAMS_PANEL_ANGLE_DEG, 2.4, 1.45);
-    expect(g.position.x).toBeGreaterThan(0);
-    // facing — к оператору (в центр)
-    expect(g.facing.x * g.position.x + g.facing.z * g.position.z).toBeLessThan(0);
+    expect(STREAMS_PANEL_ANGLE_DEG).toBeGreaterThan(SUPERVISOR_PANEL_ANGLE_DEG);
+    const pose = consolePose(STREAMS_PANEL_ANGLE_DEG);
+    expect(pose.position.x).toBeGreaterThan(0);
+    // Пульт в 1,2 м от глаз — а не в 2,4 м за спиной, как раньше.
+    expect(Math.hypot(pose.position.x, pose.position.y - OPERATOR_EYE_HEIGHT_M, pose.position.z)).toBeCloseTo(
+      CONSOLE_DISTANCE_M,
+      6
+    );
   });
 });
 
@@ -141,10 +148,30 @@ describe("streams tab (VR toggle, #3150 хвост)", () => {
     expect(parseStreamsTargetId(STREAMS_TAB_TARGET_ID)).toBeNull();
   });
 
-  it("hangs just below the panel, within ray reach", () => {
-    const panelBottom = STREAMS_PANEL_Y_M - STREAMS_PANEL_H_M / 2;
-    expect(STREAMS_TAB_Y_M + STREAMS_TAB_H_M / 2).toBeLessThan(panelBottom);
-    expect(STREAMS_TAB_Y_M).toBeGreaterThan(0.5);
+  it("sits just above the console's top edge, on its plane and azimuth", () => {
+    const pose = consolePose(STREAMS_PANEL_ANGLE_DEG);
+    const tab = streamsTabCenter();
+    const tabSight = sightAngles(tab);
+    // Над верхней кромкой пульта (а не у ног под нижней)…
+    expect(tabSight.elevationDeg).toBeGreaterThan(CONSOLE_TOP_ELEVATION_DEG);
+    expect(tabSight.elevationDeg).toBeLessThan(CONSOLE_TOP_ELEVATION_DEG + 5);
+    expect(tabSight.azimuthDeg).toBeCloseTo(STREAMS_PANEL_ANGLE_DEG, 6);
+    // …вплотную: зазор между кромкой пульта и вкладкой меньше её высоты.
+    const topEdge = consolePoint(pose, 0, STREAMS_PANEL_H_M / 2);
+    const gap = Math.hypot(tab.x - topEdge.x, tab.y - topEdge.y, tab.z - topEdge.z) - STREAMS_TAB_H_M / 2;
+    expect(gap).toBeGreaterThan(0);
+    expect(gap).toBeLessThan(STREAMS_TAB_H_M);
+  });
+
+  it("the tab mesh stands where streamsTabCenter says, tilted like the console", () => {
+    const p = createStreamsPanel();
+    const tab = streamsTabCenter();
+    expect(p.tab.position.x).toBeCloseTo(tab.x, 6);
+    expect(p.tab.position.y).toBeCloseTo(tab.y, 6);
+    expect(p.tab.position.z).toBeCloseTo(tab.z, 6);
+    expect(p.tab.rotation.x).toBeCloseTo(p.object.rotation.x, 6);
+    expect(p.tab.rotation.y).toBeCloseTo(p.object.rotation.y, 6);
+    p.dispose();
   });
 
   it("label says what the click will do", () => {

@@ -22,7 +22,17 @@ import { resizeSize } from "../interaction/pointer_math";
 import { createNavLayer, type NavLayerHandle } from "../nav/nav_layer";
 import type { NavCancelCmd, NavGoalCmd } from "../wire/protocol_generated";
 import { createStreamMenu, topicFromTargetId, type StreamMenuHandle, type StreamMenuRow } from "./stream_menu";
-import { createTtsPickerMenu, type TtsPickerMenuHandle } from "./tts_picker_menu";
+import { createTtsPickerMenu, TTS_MENU_HEIGHT_M, type TtsPickerMenuHandle } from "./tts_picker_menu";
+import {
+  CONSOLE_DRAG_MIN_Y_M,
+  OPERATOR_EYE_HEIGHT_M,
+  consoleMenuPlacement,
+  createEyeAnchor,
+  recalibrateEyeAnchor,
+  sightAngles,
+  updateEyeAnchor
+} from "./console_layout";
+import { createHoverFrame } from "./hover_frame";
 import { parseTtsTargetId, type TtsPickerState, type TtsPickerTarget } from "../state/tts_picker_state";
 import { createSupervisorPanel, type SupervisorPanelHandle, PANEL_TARGET_PREFIX } from "./supervisor_panel";
 import {
@@ -104,9 +114,12 @@ export const SIDE_PANEL_TOPICS = ["camera_oak_depth"] as const;
 // Углы боковых панелей. Фронт до ±88° занят экраном-стеной и крыльями
 // TARS (tarsWingSectorDeg), поэтому depth стоит справа ЗА крылом TARS2:
 // на −75° она закрывала крыло TARS1 (панель 1.2 м на радиусе 2 м —
-// ±16.7°, сектор 91°…125°). Раскладка флангов целиком:
-//   слева  −100° «ГОЛОС» (рядом с TARS1 — речью), −145° режимы (M);
-//   справа +108° depth,                            +145° «ПОТОКИ».
+// ±16.7°, сектор 91°…125°).
+//
+// Панели управления — не на флангах, а на пультах внизу, в 1,2 м от глаз
+// (issue #5550, console_layout.ts):
+//   слева  −38° «ГОЛОС» (под TARS1 — речью);
+//   справа +38° «РЕЖИМЫ» (под TARS2 — метриками), +98° «ПОТОКИ» (под depth).
 export const SIDE_PANEL_ANGLES_DEG = [108];
 
 // ── Потолочный экран ────────────────────────────────────────────────────
@@ -139,7 +152,7 @@ export const SIDE_PANEL_ANGLES_DEG = [108];
 export const CEILING_SCREEN_POS = { x: 0, y: 2.85, z: 0 };
 export const CEILING_SCREEN_SIZE = { width: 3.2, height: 2.4 };
 /** Высота глаз оператора — экран доворачивается нормалью именно в неё. */
-export const EYE_HEIGHT_M = 1.6;
+export const EYE_HEIGHT_M = OPERATOR_EYE_HEIGHT_M;
 
 /**
  * Наклон потолочного экрана: нормаль плоскости смотрит из центра экрана
@@ -372,8 +385,7 @@ export interface CaptainBridgeHandle {
   statusHud: StatusHud;
   /**
    * 3D-панель управления режимами аватара (R14, ADR-0027 R14 + ADR-0028 §4).
-   * Создаётся сразу, видима после `supervisorPanel.setVisible(true)` (или
-   * переключается клавишей `M` на десктопе).
+   * Правый пульт, видна всегда; на десктопе клавиша `M` прячет и возвращает.
    */
   supervisorPanel: SupervisorPanelHandle;
   /**
@@ -387,7 +399,7 @@ export interface CaptainBridgeHandle {
   /** Перерисовать панель «ПОТОКИ» (и перерегистрировать её кнопки). */
   renderStreams(view: SubscriptionsView): void;
   /**
-   * Показать/скрыть панель «ПОТОКИ» (клавиша P на десктопе, вкладка под
+   * Показать/скрыть панель «ПОТОКИ» (клавиша P на десктопе, вкладка над
    * панелью лучом в VR). Возвращает новое состояние.
    */
   toggleStreamsPanel(): boolean;
@@ -505,7 +517,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     0.05,
     50
   );
-  camera.position.set(0, 1.6, 0); // высота глаз ~1.6м
+  camera.position.set(0, EYE_HEIGHT_M, 0);
 
   // Освещение (видео-панели MeshBasicMaterial — освещение не нужно,
   // но LiDAR/ground лучше читаются с лёгким светом).
@@ -680,7 +692,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       onDrag: (id, position) => {
         // Фон панели голосового пайплайна — ручка перетаскивания.
         if (id === PIPELINE_DRAG_TARGET_ID) {
-          voicePipeline.setPosition(position.x, position.y, position.z);
+          // Луч даёт точку в мире, пульт живёт в группе пультов.
+          voicePipeline.setPosition(position.x, position.y - consoleRig.position.y, position.z);
           return;
         }
         panelMgr.move(id, position.x, position.z, position.y);
@@ -708,13 +721,21 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     }
   });
 
+  // Пульты (issue #5550): «ГОЛОС», «РЕЖИМЫ», «ПОТОКИ» стоят спереди-внизу в
+  // одной группе. Группа ездит по высоте за глазами оператора (якорь —
+  // `updateEyeAnchor` в renderFrame): пульт в 1,2 м от глаз, и у сидящего
+  // оператора без этого он закрыл бы низ экранов.
+  const consoleRig = new THREE.Group();
+  scene.add(consoleRig);
+  const eyeAnchor = createEyeAnchor();
+
   // 3D-панель управления режимами аватара (R14). Каждая кнопка — отдельный
   // меш, raycaster из PointerSystem ловит её по prefix `sup:`. Сама панель
   // не перекрывается stream_menu (renderOrder=15 < 20) и не участвует в
-  // PanelManager-геометрии (это не видео-панель с потоком). По умолчанию
-  // скрыта — оператор открывает её клавишей M на десктопе, в VR лучом контроллера.
+  // PanelManager-геометрии (это не видео-панель с потоком). Видна всегда:
+  // в шлеме нет клавиши M, а другого входа у панели не было.
   const supervisorPanel = createSupervisorPanel();
-  scene.add(supervisorPanel.object);
+  consoleRig.add(supervisorPanel.object);
   for (const t of supervisorPanel.targets()) {
     pointer.addTarget({ id: t.id, object: t.object, draggable: false });
   }
@@ -724,22 +745,27 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   // это панель на мостике, а не всплывающее меню. Кнопки — отдельные меши
   // на слое указателя (prefix `vpl:`), фон панели — ручка перетаскивания.
   const voicePipeline = createVoicePipelinePanel();
-  scene.add(voicePipeline.object);
+  consoleRig.add(voicePipeline.object);
   for (const t of voicePipeline.targets()) {
     pointer.addTarget({ id: t.id, object: t.object, draggable: false });
   }
   // Фон панели тащит всю панель по сфере вокруг оператора. Кнопки ловят
   // луч первыми (они ближе к камере), поэтому перетаскивание не мешает клику.
-  pointer.addTarget({ id: PIPELINE_DRAG_TARGET_ID, object: voicePipeline.object, draggable: true });
+  pointer.addTarget({
+    id: PIPELINE_DRAG_TARGET_ID,
+    object: voicePipeline.object,
+    draggable: true,
+    minY: CONSOLE_DRAG_MIN_Y_M
+  });
 
-  // Панель «ПОТОКИ» (issue #3150): +145°, зеркально панели режимов (−145°).
+  // Панель «ПОТОКИ» (issue #3150): второй правый пульт, правее «РЕЖИМОВ».
   // Набор строк меняется вместе с набором потоков, поэтому цели указателя
   // перерегистрируются при каждой пересборке хит-мешей.
   const streamsPanel = createStreamsPanel();
-  scene.add(streamsPanel.object);
-  // Вкладка «ПОТОКИ» под панелью — единственный способ скрыть/показать
+  consoleRig.add(streamsPanel.object);
+  // Вкладка «ПОТОКИ» над панелью — единственный способ скрыть/показать
   // панель в VR (клавиатуры там нет). Видна и кликается всегда.
-  scene.add(streamsPanel.tab);
+  consoleRig.add(streamsPanel.tab);
   pointer.addTarget({ id: STREAMS_TAB_TARGET_ID, object: streamsPanel.tab, draggable: false });
   let streamsTargetIds: string[] = [];
   function renderStreams(view: SubscriptionsView): void {
@@ -1022,32 +1048,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     return pointer.getHovered() === id ? "hover" : "none";
   }
 
-  // Рамка наведения для КНОПОК. Видео-панели умеют подсвечиваться сами
-  // (VideoPanel.setHighlight), а кнопки меню и панелей — это прозрачные
-  // меши (opacity 0) поверх canvas-текстуры: попал в них луч или прошёл в
-  // сантиметре мимо, картинка была одна и та же. Отсюда и «ложные
-  // срабатывания»: промах оператор замечал только по результату клика.
-  //
-  // Рамка — один меш на всю сцену: он переезжает на наведённую цель,
-  // повторяя её позу и размер. Дешевле, чем держать по подсветке на
-  // каждую из десятков кнопок.
-  const hoverFrame = new THREE.Mesh(
-    new THREE.PlaneGeometry(1, 1),
-    new THREE.MeshBasicMaterial({
-      color: 0x8fd4ff,
-      transparent: true,
-      opacity: 0.22,
-      depthTest: false,
-      depthWrite: false,
-      side: THREE.DoubleSide
-    })
-  );
-  hoverFrame.visible = false;
-  hoverFrame.renderOrder = 29;
-  scene.add(hoverFrame);
-
-  const hoverBox = new THREE.Box3();
-  const hoverSize = new THREE.Vector3();
+  // Рамка наведения для кнопок: один меш, переезжает на цель под лучом
+  // (hover_frame.ts).
+  const hoverFrame = createHoverFrame();
+  scene.add(hoverFrame.object);
 
   /** Поставить рамку на цель под лучом (или спрятать, если цели нет). */
   function updateHoverFrame(): void {
@@ -1055,31 +1059,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     // Панели подсвечиваются своим тоном — рамка им не нужна и только
     // перекрывала бы кадр видео.
     if (id === null || videoPanels.has(id) || id === PIPELINE_DRAG_TARGET_ID) {
-      hoverFrame.visible = false;
+      hoverFrame.place(null);
       return;
     }
-    const target = pointer.getTarget(id);
-    if (!target) {
-      hoverFrame.visible = false;
-      return;
-    }
-    const obj = target.object;
-    obj.updateWorldMatrix(true, false);
-    // Локальный bbox + мировая матрица цели: рамка совпадает с кнопкой,
-    // как бы ни была повёрнута панель.
-    hoverBox.setFromObject(obj, true);
-    hoverBox.getSize(hoverSize);
-    if (hoverSize.x <= 0 || hoverSize.y <= 0) {
-      hoverFrame.visible = false;
-      return;
-    }
-    obj.getWorldPosition(hoverFrame.position);
-    obj.getWorldQuaternion(hoverFrame.quaternion);
-    // Чуть больше кнопки — рамка читается как обводка, а не как заливка.
-    hoverFrame.scale.set(hoverSize.x * 1.04 + 0.012, hoverSize.y * 1.04 + 0.012, 1);
-    // Выносим на волос к оператору, чтобы не тонуть в текстуре панели.
-    hoverFrame.translateZ(0.004);
-    hoverFrame.visible = true;
+    hoverFrame.place(pointer.getTarget(id)?.object ?? null);
   }
 
   function refreshHighlights(): void {
@@ -1116,8 +1099,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   const PIPELINE_POS_STORAGE_KEY = "rob_box_quest.voice_pipeline_pos.v1";
   // Версия записи. 2 — панель переехала с +60° на −100° (ребаланс флангов
   // 29.09): сохранённая позиция v1 стояла бы перед крылом TARS2, её
-  // отбрасываем — как раскладку панелей (PANEL_LAYOUT_VERSION).
-  const PIPELINE_POS_VERSION = 2;
+  // отбрасываем — как раскладку панелей (PANEL_LAYOUT_VERSION). 3 — панель
+  // стала пультом спереди-внизу (#5550): позиция v2 оставила бы её за плечом
+  // в 2,4 м. Координаты — в группе пультов, то есть относительно расчётной
+  // высоты глаз: запись не зависит от того, сидел оператор или стоял.
+  const PIPELINE_POS_VERSION = 3;
 
   // Диагностика 2026-09-08 (nightly-review-fix, issue "voice button stuck
   // on main screen"): в отличие от panel_layout_store (там позиция всегда
@@ -1139,7 +1125,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   // себе): отбрасываем сохранённую позицию, если её 3D-расстояние от
   // дефолтного центра оператора (0, EYE_HEIGHT_M, 0) выходит за разумные
   // границы — либо "прилипло к лицу" (создуп-баг), либо улетело за пределы
-  // мостика. Дефолтный радиус панели — VOICE_PIPELINE_RADIUS_M (2.4 м);
+  // мостика. Пульт по умолчанию стоит в CONSOLE_DISTANCE_M (1,2 м) от глаз;
   // границы дают запас на осознанный драг оператора, но отсекают явный
   // мусор.
   const PIPELINE_POS_MIN_DIST_M = 0.8;
@@ -1335,10 +1321,18 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
 
   function openTtsPickerNearPipeline(): void {
     if (ttsPicker.isVisible()) return;
-    // Меню всплывает над панелью пайплайна и развёрнуто к оператору так же,
-    // как панель — иначе оператор, смотрящий на панель, не увидит меню.
-    const p = voicePipeline.getPosition();
-    ttsPicker.show(new THREE.Vector3(p.x, p.y, p.z), voicePipeline.object.rotation.y);
+    // Меню встаёт над пультом «ГОЛОС», как экран над клавиатурой: на его
+    // азимуте (пульт могли перетащить), вертикально, от кромки пульта вверх,
+    // и ужато так, что самый длинный список кончается на +22° — оператор
+    // поднимает глаза от кнопки и видит его целиком. В позе самого пульта
+    // меню 1,3 × 2 м легло бы на колени.
+    const azimuthDeg = sightAngles(voicePipeline.getPosition()).azimuthDeg;
+    const placement = consoleMenuPlacement(azimuthDeg, TTS_MENU_HEIGHT_M);
+    ttsPicker.showAbove(
+      new THREE.Vector3(placement.bottom.x, placement.bottom.y + consoleRig.position.y, placement.bottom.z),
+      placement.yawRad,
+      placement.scale
+    );
     syncTtsTargets();
   }
 
@@ -1449,7 +1443,16 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
    * текстуры уже не заливаются.
    */
   function renderFrame(): void {
-    tickFps(performance.now());
+    const now = performance.now();
+    tickFps(now);
+    // Пульты идут за высотой глаз. В шлеме `camera.position` — поза головы
+    // из прошлого кадра XR (three.js обновляет её в render()), на десктопе —
+    // расчётные 1,6 м, и группа стоит на месте.
+    const rigY = updateEyeAnchor(eyeAnchor, camera.position.y, now);
+    if (rigY !== consoleRig.position.y) {
+      consoleRig.position.y = rigY;
+      updateHoverFrame();
+    }
     // Прогрев раз в WARM_PERIOD_FRAMES кадров и в самом первом кадре: меню
     // и панели, созданные на ходу, попадают на GPU до того, как их покажут.
     // Уже залитое three.js пропускает сам.
@@ -1546,6 +1549,9 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     // камер; #5539: заливки текстур посреди отрисовки) — но второй
     // render() в буфер XR всё равно не нужен.
     stopDesktopLoop();
+    // Рост оператора и «сидит или стоит» узнаём из первых секунд сессии:
+    // пульты подгоняются под высоту глаз точно, а не в пределах мёртвой зоны.
+    recalibrateEyeAnchor(eyeAnchor);
     // Прогрев перед первым кадром сессии: всё, что ещё не на GPU, заливаем
     // сейчас, а не посреди прохода левого глаза при первом взгляде (#5539).
     warmSceneTextures(renderer, scene);
@@ -1558,6 +1564,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     session.addEventListener("end", () => {
       renderer.setAnimationLoop(null);
       renderer.xr.enabled = false;
+      recalibrateEyeAnchor(eyeAnchor);
       startDesktopLoop();
     });
   }
@@ -1587,8 +1594,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     streamMenu?.dispose();
     ttsPicker.dispose();
     pointerBeam.dispose();
-    hoverFrame.geometry.dispose();
-    (hoverFrame.material as THREE.Material).dispose();
+    hoverFrame.dispose();
     environment?.dispose();
     armTexture.dispose();
     shell.dispose();

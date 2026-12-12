@@ -10,7 +10,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as THREE from "three";
-import { createTtsPickerMenu, MAX_VISIBLE_ROWS } from "../src/scene/tts_picker_menu";
+import { createTtsPickerMenu, MAX_VISIBLE_ROWS, TTS_MENU_HEIGHT_M } from "../src/scene/tts_picker_menu";
 import {
   APPLY_TARGET_ID,
   CLOSE_TARGET_ID,
@@ -244,6 +244,68 @@ describe("tts_picker_menu — слой глубины (как у stream_menu)", 
     expect(menu.object.rotation.y).toBeCloseTo(Math.PI / 2);
     menu.hide();
     expect(menu.isVisible()).toBe(false);
+    menu.dispose();
+  });
+
+  /** Мировой bbox видимых плиток меню. */
+  function visibleBox(menu: ReturnType<typeof createTtsPickerMenu>): THREE.Box3 {
+    menu.object.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    menu.object.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (mesh.isMesh && mesh.visible) box.expandByObject(mesh, true);
+    });
+    return box;
+  }
+
+  function voicesOf(count: number): VoiceInfo[] {
+    return Array.from({ length: count }, (_, i) => ({
+      voice_id: `v${i}`,
+      display_name: `Голос ${i}`,
+      language: "ru-RU",
+      gender: "female",
+      provider: "yandex"
+    }));
+  }
+
+  it("showAbove ставит НИЖНЮЮ кромку меню в точку и ужимает его целиком (меню над пультом)", () => {
+    const menu = createTtsPickerMenu();
+    // Список во всю длину: 9 голосов → 8 строк и листание.
+    menu.render(stateOf([{ kind: "open" }, { kind: "voice_list", voices: voicesOf(MAX_VISIBLE_ROWS + 1) }]));
+    const scale = 0.4;
+    menu.showAbove(new THREE.Vector3(-0.7, 1.2, -0.9), 0.6, scale);
+    expect(menu.isVisible()).toBe(true);
+    expect(menu.object.rotation.y).toBeCloseTo(0.6);
+    expect(menu.object.scale.x).toBeCloseTo(scale);
+
+    const full = visibleBox(menu);
+    expect(full.min.y).toBeCloseTo(1.2, 6);
+    expect(full.max.y - full.min.y).toBeCloseTo(TTS_MENU_HEIGHT_M * scale, 6);
+    menu.dispose();
+  });
+
+  it("короткий список остаётся у пульта: низ на месте, меню просто ниже ростом", () => {
+    const menu = createTtsPickerMenu();
+    menu.render(stateOf([{ kind: "open" }, { kind: "voice_list", voices: voicesOf(MAX_VISIBLE_ROWS + 1) }]));
+    menu.showAbove(new THREE.Vector3(-0.7, 1.2, -0.9), 0.6, 0.4);
+    const full = visibleBox(menu);
+
+    // Пришёл другой список — два голоса: перерисовка сама возвращает низ на место.
+    menu.render(stateOf([{ kind: "open" }, { kind: "voice_list", voices: voicesOf(2) }]));
+    const short = visibleBox(menu);
+    expect(short.min.y).toBeCloseTo(1.2, 6);
+    expect(short.max.y).toBeLessThan(full.max.y - 0.2);
+    menu.dispose();
+  });
+
+  it("обычный show после меню над пультом — снова в полный размер и без привязки", () => {
+    const menu = createTtsPickerMenu();
+    menu.showAbove(new THREE.Vector3(-0.7, 1.2, -0.9), 0.6, 0.4);
+    menu.show(new THREE.Vector3(1, 2, 3), 0);
+    expect(menu.object.scale.x).toBe(1);
+    expect(menu.object.position.y).toBeCloseTo(2.5);
+    menu.render(stateOf([{ kind: "open" }, { kind: "voice_list", voices: voicesOf(2) }]));
+    expect(menu.object.position.y).toBeCloseTo(2.5);
     menu.dispose();
   });
 });
