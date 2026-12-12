@@ -58,7 +58,7 @@ HIL_CHECKS_OWNER=hil-checks scripts/hil/checks/run_cancel_matrix.sh        # м�
 | `HIL_CHECKS_OUT` | куда писать raw; по умолчанию `$TMPDIR/hil_checks/<UTC>` |
 | `STAND_LOCK` | путь к замку стенда координатора |
 | `ABORT_PHRASE` | реплика для ABORTED: точка вне карты, план не строится (по умолчанию x=40, y=40) |
-| `STOP_PHRASES` | фразы через `\|`: пробуются по очереди, пока модель не позовёт `stop_navigation` |
+| `STOP_PHRASES` | фразы через `\|`: пробуются по очереди, пока модель не позовёт `stop_navigation`. Фраза — речь человека: без имени тула и без стоп-слов (#5524) |
 | `ORPHAN_GOAL` | `x,y,yaw°` в `map` для сценария 3b. Мир `polygon`: подход наискось к проёму 1.2 м с востока на запад, например `0.5,0.0,180` |
 | `ORPHAN_LOAD_S` | нагрузить Main Pi на столько секунд (4 пустых цикла под `timeout`), как в 3b при load 10–18 |
 | `ORPHAN_GRACE_S` | за сколько секунд sim после провала цели FollowPath должен погаснуть (2.0 = `orphan_timeout_s` 1.5 + такт) |
