@@ -91,8 +91,8 @@
       </PipelineSequence>
       <ReactiveFallback name="RecoveryFallback">
         <GoalUpdated/>
-        <!-- Восстановления идут по кругу (#5570): очистка карт и BackUp, Spin на 90°,
-             Wait 5 с, снова BackUp. RoundRobin (nav2_behavior_tree, Humble) на
+        <!-- Восстановления идут по кругу (#5570): очистка карт и отъезд, Spin на 90°,
+             Wait 5 с, снова отъезд. RoundRobin (nav2_behavior_tree, Humble) на
              успехе ребёнка сам сдвигает номер на следующего и возвращает SUCCESS;
              обнуляет номер только его halt(). RecoveryNode после удачного
              восстановления зовёт haltChild(1), а тот в BehaviorTree.CPP 3.8.7
@@ -114,22 +114,39 @@
              ли отъезд на каждом цикле, не решено (#5570).
              «Running spin … Turning 0.00» в журнале — предповорот TurnThenFollow
              (угла нет — 0 рад), не восстановление.
+             Отъезд — от препятствия, а не всегда назад (#5570, стенд HIL 12.12.2026,
+             вечер). Корпус стоял задним углом у стены, разворот заперт: BackUp
+             17 раз из 17 кончился отказом «Collision Ahead», Spin 16 раз вышел по
+             сроку, Wait 18 раз отждал — 8 минут на месте. Ход вперёд на 0.4 м
+             освободил корпус за 8 с. Поэтому BackUpElseForward: назад, а если своя
+             проверка столкновения отъезда назад не дала — вперёд на те же 0.15 м
+             (DriveOnHeading, та же проверка, смотрит вперёд). Заперто с обеих
+             сторон — оба отказывают, Sequence падает, RoundRobin идёт к Spin.
+             Перед отъездом секунда ожидания (CostmapRefills). Очистка карт отдаёт
+             behavior_server пустую карту (costmap_publish_on_clear.patch), а
+             следующая приходит через полсекунды: на том стенде BackUp успевал
+             проехать назад 0.6 с и 1–1.6 см, прежде чем проверка видела стену
+             («Costmap copy stale - skipping collision tick», затем отказ), и за
+             17 попыток вдавил корпус в стену на 0.10 м. За секунду local_costmap
+             (5 Гц, публикация 2 Гц) заполняется снова, и отказ приходит до хода.
              Script и if нет: BT.CPP v3 узел Script не знает
              (прогон 18:47Z, #4797). Выбор угла по зазорам остаётся в Python
              (rob_box_sim.corner_backup) и в это дерево не вшит.
-             BackUp — штатный узел v3 (плагин backup уже в behavior_server).
-             Своя проверка столкновения (simulate_ahead_time behavior_server):
-             сзади lethal — отказ за тик, Sequence падает, RoundRobin идёт к
-             Spin. Дистанция 0.15 м — порт по умолчанию, меньше stop_m guard
-             (0.20). Скорость 0.025 м/с не выше moving_v guard (0.03): порог
-             тогда spin_stop_m 0.10, а не stop_m; угроза считается по скорости
-             сближения, а не по расстоянию, а команда «назад» стоп отпускает
-             (proximity.py, решение Шифу 05.11). -->
+             BackUp и DriveOnHeading — штатные узлы v3 (плагины backup и
+             drive_on_heading уже в behavior_server). Дистанция 0.15 м — порт по
+             умолчанию, меньше stop_m guard (0.20). Скорость 0.025 м/с не выше
+             moving_v guard (0.03): порог тогда spin_stop_m 0.10, а не stop_m;
+             угроза считается по скорости сближения, а не по расстоянию, а команда
+             «назад» стоп отпускает (proximity.py, решение Шифу 05.11). -->
         <RoundRobin name="RecoveryActions">
-          <Sequence name="ClearThenBackUp">
+          <Sequence name="ClearThenEscape">
             <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
             <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
-            <BackUp backup_dist="0.15" backup_speed="0.025"/>
+            <Wait name="CostmapRefills" wait_duration="1"/>
+            <Fallback name="BackUpElseForward">
+              <BackUp backup_dist="0.15" backup_speed="0.025"/>
+              <DriveOnHeading dist_to_travel="0.15" speed="0.025" time_allowance="10"/>
+            </Fallback>
           </Sequence>
           <Spin spin_dist="1.57"/>
           <Wait wait_duration="5"/>
