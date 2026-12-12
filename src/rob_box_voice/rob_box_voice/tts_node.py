@@ -105,7 +105,7 @@ from .core.voice_owner import attach_voice_owner
 
 # ADR-0150 PR-3 (#3688) — tts_node владелец речи: SpeechRequest/Cancel/Event,
 # огибающая. Старых JSON-входов речи нет (PR-15 часть 15-core, #3711).
-from .core import tts_cut, tts_stream
+from .core import tts_cut, tts_pieces, tts_stream
 from .core.speech_owner import SpeechOwner, owner_of
 from .core.speech_timing import PREFETCH_PROVIDER
 from rob_box_dialog_host.tts_voice_registry import (
@@ -696,15 +696,14 @@ def _synthesize_chimera(node, voice, language, text: str, ctx: Dict[str, Any]) -
     spoken = _text_or_language_notice(node.get_logger(), "chimera", text, language)
     try:
         node.get_logger().info(f"🔊 Синтез Химерой ({used_voice})...")
-        ctx["audio_np"] = chimera.synthesize_np(chimera.prepare(spoken, ctx.get("beat_s", 0.0)), voice=used_voice)
-        ctx["sample_rate"] = chimera.sample_rate
+        how = _chimera_audio(node, chimera, chimera.prepare(spoken, ctx.get("beat_s", 0.0)), used_voice, ctx)
         ctx["used_provider"] = "chimera"
         ctx["used_voice"] = used_voice
         succeeded = True
         node._sap_reset_provider_fail_streak("chimera")
         node.get_logger().info(
             f"✅ Химера OK: {len(ctx['audio_np'])} samples @ {ctx['sample_rate']} Hz "
-            f"(voice={used_voice}, синтез {time.monotonic() - started:.2f} с)"
+            f"(voice={used_voice}, {how} {time.monotonic() - started:.2f} с)"
         )
     except Exception as exc:  # noqa: BLE001 — отказ одного провайдера не роняет реплику: цепочка идёт дальше
         mark_dead = getattr(node, "_mark_provider_dead", None)
@@ -717,8 +716,27 @@ def _synthesize_chimera(node, voice, language, text: str, ctx: Dict[str, Any]) -
             record_tts_synthesize("chimera", success=succeeded, duration_s=time.monotonic() - started)
 
 
+def _chimera_audio(node, chimera, prepared: str, used_voice: str, ctx: Dict[str, Any]) -> str:
+    """Звук Химеры в ``ctx``; возвращает, что замерено к этому моменту (для строки лога).
+
+    В динамик - по предложениям (``ctx["stream_ok"]``, :mod:`.core.tts_pieces`): первая фраза звучит, пока движок
+    читает следующие; в ``ctx["audio_np"]`` - поток, куски уже в топике речи. Пред-синтез, шлем и «бурундук» -
+    одним рендером, как раньше.
+    """
+    if not ctx.get("stream_ok"):
+        ctx["audio_np"] = chimera.synthesize_np(prepared, voice=used_voice)
+        ctx["sample_rate"] = chimera.sample_rate
+        return "синтез"
+    result = tts_pieces.open_for_playback(
+        node, chimera.pieces(prepared, voice=used_voice), chimera.sample_rate,
+        pause_s=chimera.sentence_pause_s, timeout_s=chimera.piece_timeout_s)
+    ctx["audio_np"], ctx["sample_rate"], ctx["result"] = result["audio_np"], result["sample_rate"], result
+    return "по предложениям, первая фраза через"
+
+
 def _synthesize_by_adapter(node, provider_name: str, voice, language, text: str, ctx: Dict[str, Any]) -> None:
-    """Провайдеры цепочки, что синтезируют реплику целиком одним вызовом адаптера: Яндекс и Химера.
+    """Провайдеры цепочки, чей синтез ведёт адаптер: Яндекс (реплика одним вызовом) и Химера (в динамик - по
+    предложениям, :func:`_chimera_audio`).
 
     Отдельная развилка, а не ветки ``_sap_run_provider_chain``: новый провайдер не растит класс (ADR-0145).
     """
@@ -4171,8 +4189,8 @@ class TTSNode(Node):
         режиме MiniMax каждый чанк уже опубликован до чтения следующего,
         поэтому полный буфер повторно не отправляем.
         """
-        if used_provider == "minimax" and result.get("already_published", False):
-            pass  # поток (#3930): куски уже в топике, provider_state — ниже
+        if result.get("already_published", False):
+            pass  # поток (#3930 MiniMax, #5492 Химера по предложениям): куски уже в топике, provider_state — ниже
         elif sink == "headset":
             # ADR-0078 §4: пробрасываем реальный rate в /avatar/tts/audio,
             # чтобы quest_node передал sample_rate в WS-meta для ручной
