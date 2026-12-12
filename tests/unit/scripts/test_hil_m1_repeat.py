@@ -264,6 +264,30 @@ def test_unreachable_ros2_cli_exits_37_not_hangs(tmp_path):
     assert "ros2 lifecycle get /bt_navigator'" not in code or "ros2_in_nav2" in code
 
 
+def test_cli_time_limit_is_counted_inside_the_container_by_the_tool_script(tmp_path):
+    """`timeout N ros2 param get` в контейнере срока не даёт (#5242, опыт Э8): CLI от SIGTERM не выходит.
+
+    Срок считает `ros_tool.sh -t` (SIGINT, код 124). Подмена ssh записывает команду, которая уходит на Main Pi.
+    """
+    recorder = tmp_path / "ssh"
+    recorder.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >"$SSH_ARGS"\n', encoding="utf-8", newline="\n")
+    recorder.chmod(0o755)
+    harness = (
+        "set -uo pipefail\n"
+        f"PATH={tmp_path}:$PATH\n"
+        f"export SSH_ARGS={tmp_path}/ssh_args.txt\n"
+        "ROS2_CLI_TIMEOUT=15\nSSHO=()\nMAIN=main\nNAV2_CONTAINER=nav2\n"
+        + _fn_body("ros2_in_nav2")
+        + "\nros2_in_nav2 'ros2 lifecycle get /bt_navigator'\n"
+    )
+    subprocess.run(["bash", "-c", harness], check=True, cwd=tmp_path, timeout=20)
+    assert (tmp_path / "ssh_args.txt").read_text(encoding="utf-8").splitlines() == [
+        "main",
+        "docker exec nav2 /ros_scripts/ros_tool.sh -t 15 bash -c "
+        "'source /opt/ros/humble/setup.bash; ros2 lifecycle get /bt_navigator'",
+    ]
+
+
 def test_banner_without_value_is_missing_not_equals_signs():
     """Ночной прогон 19.11: баннер ros_with_namespace.sh без «value is» стал значением."""
     banner = (
@@ -740,6 +764,12 @@ def test_shell_syntax_ok():
     subprocess.run(["bash", "-n", str(REPEAT / "run_m1_repeat.sh")], check=True)
 
 
+def _sim_tool_line() -> str:
+    """Приставка команд сима — строка самого скрипта: вырезанная функция зовёт пробы через неё (#5242)."""
+    text = (REPEAT / "run_m1_repeat.sh").read_text(encoding="utf-8")
+    return next(line for line in text.splitlines() if line.startswith("SIM_TOOL="))
+
+
 def _fn_body(name: str) -> str:
     text = (REPEAT / "run_m1_repeat.sh").read_text(encoding="utf-8")
     start = text.index(f"{name}() {{")
@@ -858,7 +888,7 @@ def test_goal_probe_incomplete_without_readable_trace(logging_status, route_stat
     harness = (
         "set -uo pipefail\n"
         'ART="$PWD"\nBAG_CLOSE_WAIT=1\nREMOTE_OUT=/test\nCONTAINER_OUT=/test\n'
-        "G=gazebo\nNAV2_CONTAINER=nav2\nGOAL_PROBE_DIR=/test\nGOAL=M1\n"
+        "G=gazebo\nNAV2_CONTAINER=nav2\nGOAL_PROBE_DIR=/test\nGOAL=M1\n" + _sim_tool_line() + "\n"
         "sandbox() { return 0; }\ncopy_bag_to_host() { return 0; }\n"
         f'main() {{ printf "%s\\n" "controller log"; return {logging_status}; }}\n'
         'log() { printf "%s\\n" "$*"; }\n'
@@ -878,7 +908,7 @@ def test_goal_end_of_other_point_is_not_this_goals_reach(tmp_path):
     harness = (
         "set -uo pipefail\n"
         'ART="$PWD"\nBAG_CLOSE_WAIT=1\nREMOTE_OUT=/test\nCONTAINER_OUT=/test\n'
-        "G=gazebo\nNAV2_CONTAINER=nav2\nGOAL_PROBE_DIR=/test\nGOAL=R7\nHERE=/test\n"
+        "G=gazebo\nNAV2_CONTAINER=nav2\nGOAL_PROBE_DIR=/test\nGOAL=R7\nHERE=/test\n" + _sim_tool_line() + "\n"
         "sandbox() { return 0; }\ncopy_bag_to_host() { return 0; }\n"
         'main() { printf "%s\\n" "controller log"; return 0; }\n'
         'log() { printf "%s\\n" "$*"; }\n'

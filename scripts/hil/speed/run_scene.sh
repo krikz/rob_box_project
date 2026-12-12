@@ -41,6 +41,9 @@ PYHERE="$(cygpath -m "$HERE" 2>/dev/null || echo "$HERE")"
 : "${SPEED_MAPS_ROOT:=/home/ros2/rob_box_hil/maps_speed}"
 : "${SPEED_BENCH_TIMEOUT:=1800}"
 G=rob-box-hil-gazebo
+# Команда ROS в контейнере сима идёт через ros_tool.sh (#5242): её узел не публикует в /parameter_events, и очередь
+# у процессов робота со слушателем TF не растёт (ADR-0179 §4, опыт Э7). Ключ -m peer: режим сессии прежний.
+SIM_TOOL="/ros_scripts/ros_tool.sh -m peer /entrypoint.sh"
 label="${scene}_v${speed}_r${rep}_$(date -u +%H%M%S)"
 RES="$SPEED_OUT/$label"
 mkdir -p "$RES"
@@ -191,7 +194,7 @@ if [ "$ZONES" = 1 ]; then
         || { log "❌ публикаторы маски не запустились"; exit 4; }
     mask_ok=""
     for _ in $(seq 1 12); do
-        mask_ok=$(mn "docker exec nav2 bash -lc 'source /opt/ros/humble/setup.bash && timeout 15 ros2 topic echo --once /speed_filter_mask >/dev/null 2>&1 && echo OK'" 2>/dev/null)
+        mask_ok=$(mn "docker exec nav2 /ros_scripts/ros_tool.sh -t 15 bash -lc 'source /opt/ros/humble/setup.bash && ros2 topic echo --once /speed_filter_mask >/dev/null 2>&1 && echo OK'" 2>/dev/null)
         [ "$mask_ok" = OK ] && break
         sleep 5
     done
@@ -206,7 +209,7 @@ fi
 # активное состояние — «[92mactive», неактивное — «[96minactive» (подстрока active есть
 # и там), поэтому матч по подстроке active с исключением inactive.
 sim_active_count() {
-    sb "docker exec $G /entrypoint.sh bash -lc 'ros2 control list_controllers --controller-manager /controller_manager 2>/dev/null'" \
+    sb "docker exec $G $SIM_TOOL bash -lc 'ros2 control list_controllers --controller-manager /controller_manager 2>/dev/null'" \
         | awk '/active/ && !/inactive/ { n++ } END { print n + 0 }'
 }
 # У Depot joint_state_broadcaster часто не влезает в 5-с окно switch: меши грузятся,
@@ -216,7 +219,7 @@ sim_active_count() {
 sim_activate_jsb() {
     local n i
     for i in $(seq 1 6); do
-        sb "docker exec $G /entrypoint.sh bash -lc 'ros2 control switch_controllers --controller-manager /controller_manager --activate joint_state_broadcaster >/dev/null 2>&1'" || true
+        sb "docker exec $G $SIM_TOOL bash -lc 'ros2 control switch_controllers --controller-manager /controller_manager --activate joint_state_broadcaster >/dev/null 2>&1'" || true
         sleep 7
         n=$(sim_active_count)
         [ "${n:-0}" -ge 2 ] && return 0
@@ -249,7 +252,7 @@ sim_up() {
     for _ in $(seq 1 36); do
         gz=$(sb "docker inspect -f '{{.State.Status}}' $G 2>/dev/null || echo absent")
         case "$gz" in running*) ;; *) log "gazebo не работает ($gz)"; sb "docker logs --tail 5 $G" >>"$RES/run.log" 2>&1; return 1 ;; esac
-        cm=$(sb "docker exec $G /entrypoint.sh python3 -m rob_box_sim.hil count --settle 3 2>/dev/null | grep -E '^[0-9]+$' | tail -n 1")
+        cm=$(sb "docker exec $G $SIM_TOOL python3 -m rob_box_sim.hil count --settle 3 2>/dev/null | grep -E '^[0-9]+$' | tail -n 1")
         [ "$cm" = 1 ] && { sim_controllers_ok; return $?; }
         if [ -n "$cm" ] && [ "$cm" != 0 ]; then log "❌ /controller_manager=$cm — гашу сим"; sb "$SIMDC rm -sf gazebo"; exit 7; fi
         sleep 5
@@ -275,7 +278,7 @@ sb "docker exec $G mkdir -p /tmp/speed" >>"$RES/run.log" 2>&1
 for f in speed_bench.py speed_verdict.py; do
     ssh "${SSHO[@]}" "$SPEED_SANDBOX" "docker exec -i $G sh -c 'tr -d \"\\\\r\" > /tmp/speed/$f'" <"$HERE/$f"
 done
-sb "docker exec $G /entrypoint.sh timeout $SPEED_BENCH_TIMEOUT python3 -u /tmp/speed/speed_bench.py --world $world --spawn $SX $SY $SYAW --vmax $vmax --tasks '$tasks' --label $label --out /tmp/sp/$label" >"$RES/bench.out" 2>&1
+sb "docker exec $G $SIM_TOOL timeout $SPEED_BENCH_TIMEOUT python3 -u /tmp/speed/speed_bench.py --world $world --spawn $SX $SY $SYAW --vmax $vmax --tasks '$tasks' --label $label --out /tmp/sp/$label" >"$RES/bench.out" 2>&1
 log "bench rc=$?"
 mn "touch $stopf"
 for f in result.json track.csv pose_err.csv; do

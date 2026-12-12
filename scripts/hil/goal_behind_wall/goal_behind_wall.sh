@@ -39,6 +39,9 @@ fi
 : "${HIL_GBW_SPAWN:=0 0 0}"
 
 GZ="${HIL_SIM_PREFIX}-gazebo"
+# Команда ROS в контейнере сима идёт через ros_tool.sh (#5242): её узел не публикует в /parameter_events, и очередь
+# у процессов робота со слушателем TF не растёт (ADR-0179 §4, опыт Э7). Ключ -m peer: режим сессии прежний.
+SIM_TOOL="/ros_scripts/ros_tool.sh -m peer /entrypoint.sh"
 SSHO=(-o BatchMode=yes -o ConnectTimeout=10)
 CAN_WATCH="$REPO_ROOT/scripts/hil/speed/can_watch.py"
 # Тот же топик, что hil.sh:433. В hil.conf его нет, set -u иначе падает.
@@ -91,7 +94,7 @@ main() {
     [ "$gz" = "running" ] || fail "gazebo не работает ($gz) — контроллер сима не единственный"
 
     status=$(rsh "$HIL_SANDBOX_HOST" \
-        "docker exec '$GZ' /entrypoint.sh ros2 topic info '$CMD_VEL_UNSTAMPED' --verbose 2>/dev/null; echo CM_MARK; docker exec '$GZ' /entrypoint.sh ros2 node list 2>/dev/null" \
+        "docker exec '$GZ' $SIM_TOOL ros2 topic info '$CMD_VEL_UNSTAMPED' --verbose 2>/dev/null; echo CM_MARK; docker exec '$GZ' $SIM_TOOL ros2 node list 2>/dev/null" \
         ) || fail "проба графа gazebo не ответила"
     cm=$(printf '%s\n' "$status" | awk '/^CM_MARK$/{p=1;next} p && $0=="/controller_manager"{n++} END{print n+0}')
     [ "$cm" = "1" ] || fail "/controller_manager в графе: $cm (ждали 1, иначе боевой контроллер ещё здесь)"
