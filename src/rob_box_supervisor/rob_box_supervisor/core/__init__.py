@@ -32,6 +32,8 @@ through these helpers and not hand-roll their own msgpack/JSON encoding.
 No silent fallback, no second codec — see the module docstring of
 :mod:`core.state` and the audit
 ``docs/plans/2026-09-02-avatar-epic-state-audit.md`` §1.2 G3 for why.
+Вид в строке — ``b64:`` + base64 от msgpack (issue #5559): нулевых байтов
+``std_msgs/String`` не переносит.
 
 Living them in a dedicated sub-package keeps the ROS-dependent
 ``supervisor_node`` module thin and lets us unit-test the aggregator,
@@ -55,12 +57,15 @@ from .state import (
     AvatarState,
     FloorState,
     SCHEMA_VERSION,
+    WIRE_PREFIX,
     StateTransportError,
     StateVersionError,
     decode_from_ros_string,
     encode_for_ros_string,
     is_ros_string_safe,
     pack,
+    payload_from_ros_string,
+    ros_string_as_delivered,
     unpack,
 )
 
@@ -82,7 +87,10 @@ __all__ = (
     "StateTransportError",
     "pack",
     "unpack",
+    "WIRE_PREFIX",
     "encode_for_ros_string",
+    "payload_from_ros_string",
     "decode_from_ros_string",
+    "ros_string_as_delivered",
     "is_ros_string_safe",
 )
