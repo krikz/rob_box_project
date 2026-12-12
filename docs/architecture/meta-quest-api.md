@@ -596,9 +596,29 @@ QuestNode alert timer 1 Гц):**
   ts_ms: <server_time>}`. Клиент, не получивший 3 подряд (600 мс) → UI
   показывает «CONNECTION LOST», стик подсвечивается красным, grip
   автоматически отпускается (dead-man fail-safe).
-- **Client → server ping:** раз в 5 с клиент шлёт `JSON_EVENT{type: "ping",
-  nonce}`; сервер отвечает `JSON_EVENT{type: "pong", nonce}`. RTT
-  выводится в UI как «Wi-Fi RTT: 23 ms».
+- **Client → server ping:** раз в 200 мс клиент шлёт `JSON_CMD{cmd: "ping",
+  ts_ms}`; сервер отвечает `JSON_EVENT{type: "pong", ts_ms, server_ts_ms}`,
+  по эху своего `ts_ms` клиент считает RTT и показывает его в HUD.
+  `JSON_EVENT{type: "ping"}` от старых клиентов сервер принимает так же.
+- **Сторож сеанса (сервер):** ping нет дольше 0,6 с (`WATCHDOG_TIMEOUT_S`,
+  `server/session.py`) → сервер закрывает сокет кодом 4002
+  `watchdog_timeout`. При той же тишине робота останавливает сторож моста
+  (`core/safety.py`, срок тот же, проверка таймером узла раз в 0,1 с):
+  нулевая команда в `cmd_vel_emergency`. Таймер ping живёт в главном потоке
+  клиента: пауза потока дольше порога — это остановка и разрыв
+  (issue #5579).
+- **Журнал сеанса (сервер, issue #5579).** Вход оператора —
+  `quest: WELCOME session_id=… client=… caps=…`. Закрытие — одна строка:
+  `quest: session closed session_id=… reason=… ws_code=… client=… lived=…s
+  pings=… max_ping_gap=…s silent=…s loop_lag_max=…s`.
+  `reason`: `watchdog`, `auth_fail`, `goodbye`, `error` либо
+  `connection_closed` (сокет закрыл клиент или оборвалась сеть).
+  `max_ping_gap` — самая долгая тишина между ping за сеанс: насколько
+  близко к порогу сторожа он жил. `loop_lag_max` — самое большое опоздание
+  таймера сторожа: если оно сравнимо с порогом, молчал не клиент — был
+  занят цикл событий сервера, и ping лежал в буфере. Срабатывание сторожа —
+  строка WARNING `quest: watchdog trip …` с теми же числами. Строки
+  `logging` пакета выводит в журнал контейнера `rob_box_quest/log_setup.py`.
 - **Reconnect strategy:** клиент при разрыве пытается переподключиться
   exponential backoff (1 с → 30 с). При успехе — `HELLO` с тем же PIN
   (PIN ротируется только при перезапуске контейнера, не при разрыве).
@@ -796,3 +816,4 @@ architect, issue #2196):
 |---|---|---|
 | 2026-09-08 | ADR-0082 / issue #2196 | Снят статус frozen; удалены неподтверждённые команды из реализованного API; добавлены `voice_pipeline`, `voice_listen_*`, `stream_select` и их события; `deadman`/`seq` и `BINARY_FRAME` описаны по фактическому поведению кода. Владелец: architect. |
 | 2026-09-28 | issue #3151 (Captain Bridge волна 2) | Добавлены стрим `nav_path` (0x1104, `/plan`), команды `nav_goal` / `nav_cancel` (→ Nav2 `navigate_to_pose`), события `nav_goal_ack` / `nav_goal_nack` / `nav_status` / `nav_cancel_ack`. |
+| 2026-12-12 | issue #5579 | §7 приведён к коду: ping клиента — `JSON_CMD{cmd: "ping"}` раз в 200 мс (было «раз в 5 с»), описаны сторож сеанса (0,6 с, код 4002) и журнал сеанса (`quest: session closed … reason=…`). Поведение протокола не менялось. |
