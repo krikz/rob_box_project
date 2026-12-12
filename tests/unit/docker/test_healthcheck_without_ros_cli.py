@@ -6,7 +6,7 @@
 работал ``perception`` на Main Pi: ``ros2 node list | grep -q perception_bridge`` раз в 15 секунд.
 
 Скрипты ``healthcheck*.sh`` держит ``src/rob_box_perception/test/unit/test_healthcheck_shell_lint.py``;
-здесь - команды, записанные прямо в compose.
+здесь - команды, записанные прямо в compose и в строках ``HEALTHCHECK`` Dockerfile.
 
 Вторая половина файла (#5561): проверка ``pgrep -f <слово>`` не должна находить собственную оболочку. Docker
 запускает проверку как ``sh -c "pgrep -f twist_mux || exit 1"``; слово есть в командной строке этой оболочки,
@@ -194,3 +194,95 @@ def test_node_checks_name_the_node_executable() -> None:
     }
     for service, pattern in expected_sound.items():
         assert sound[service] == f"CMD-SHELL pgrep -f '{pattern}' || exit 1", service
+
+
+# --- HEALTHCHECK в Dockerfile (#5516) -------------------------------------------------------------------------------
+#
+# Три образа (twist-mux, ros2-control, voice-assistant) несли строку HEALTHCHECK с командой ros2. Compose
+# перекрывал её своей проверкой, строка спала. Запусти кто-нибудь образ без compose - проба раз в 10-30 секунд
+# поднимала бы интерпретатор Python и демон ros2cli. Проверка здоровья службы живёт в compose.
+
+DOCKERFILES = sorted(path for path in (REPO_ROOT / "docker").rglob("Dockerfile*") if path.is_file())
+
+
+def _dockerfile_healthchecks(text: str) -> list[str]:
+    """Команды ``HEALTHCHECK`` из текста Dockerfile: продолжения строк склеены, комментарии пропущены."""
+    commands, current = [], None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if current is None:
+            if not re.match(r"HEALTHCHECK\b", line, flags=re.IGNORECASE):
+                continue
+            current = ""
+        elif line.startswith("#"):
+            continue
+        current += " " + line.rstrip("\\").strip()
+        if not line.endswith("\\"):
+            commands.append(current.strip())
+            current = None
+    return commands
+
+
+def test_dockerfile_healthcheck_reader_joins_lines_and_skips_comments() -> None:
+    text = (
+        "FROM ros:humble\n"
+        "# HEALTHCHECK CMD ros2 node list\n"
+        "HEALTHCHECK --interval=10s --retries=3 \\\n"
+        "    # пояснение между строками\n"
+        "    CMD ros2 node list | grep -q x || exit 1\n"
+        "healthcheck none\n"
+    )
+    assert _dockerfile_healthchecks(text) == [
+        "HEALTHCHECK --interval=10s --retries=3 CMD ros2 node list | grep -q x || exit 1",
+        "healthcheck none",
+    ]
+    assert ROS_CLI_CALL.search(_dockerfile_healthchecks(text)[0])
+
+
+def test_dockerfiles_are_found() -> None:
+    names = {path.relative_to(REPO_ROOT).as_posix() for path in DOCKERFILES}
+    assert {
+        "docker/main/twist_mux/Dockerfile",
+        "docker/main/ros2_control/Dockerfile",
+        "docker/sound/voice_assistant/Dockerfile",
+        "docker/main/nav2/Dockerfile",
+    } <= names
+    with_check = [path for path in DOCKERFILES if _dockerfile_healthchecks(path.read_text(encoding="utf-8"))]
+    assert with_check, "читатель HEALTHCHECK не нашёл ни одной строки: nav2 и led-matrix их несут"
+
+
+def test_dockerfile_healthcheck_does_not_call_ros_cli() -> None:
+    offenders = {}
+    for path in DOCKERFILES:
+        calls = [cmd for cmd in _dockerfile_healthchecks(path.read_text(encoding="utf-8")) if ROS_CLI_CALL.search(cmd)]
+        if calls:
+            offenders[path.relative_to(REPO_ROOT).as_posix()] = calls
+    assert not offenders, (
+        f"HEALTHCHECK образа зовёт команду ros2: {offenders}. Проверка здоровья службы живёт в compose; "
+        "в образе - процесс узла (pgrep со скобкой) либо ничего"
+    )
+
+
+def test_dockerfile_healthcheck_with_pgrep_f_cannot_match_its_own_shell() -> None:
+    """Строка ``HEALTHCHECK CMD <команда>`` тоже идёт через ``sh -c``: шаблону ``pgrep -f`` нужна скобка."""
+    offenders = {}
+    for path in DOCKERFILES:
+        for command in _dockerfile_healthchecks(path.read_text(encoding="utf-8")):
+            plain = [pattern for pattern in _pgrep_f_patterns(command) if not BRACKET.search(pattern)]
+            if plain:
+                offenders[path.relative_to(REPO_ROOT).as_posix()] = plain
+    assert not offenders, f"pgrep -f со словом без скобки находит оболочку самой проверки: {offenders}"
+
+
+def test_images_of_three_services_carry_no_healthcheck() -> None:
+    """Проверка этих служб - одна, в compose. У образа voice-assistant её нет ещё и ради supervisor (FROM него)."""
+    for relative in (
+        "docker/main/twist_mux/Dockerfile",
+        "docker/main/ros2_control/Dockerfile",
+        "docker/sound/voice_assistant/Dockerfile",
+    ):
+        assert _dockerfile_healthchecks((REPO_ROOT / relative).read_text(encoding="utf-8")) == [], relative
+    main = _healthchecks(REPO_ROOT / "docker" / "main" / "docker-compose.yaml")
+    sound = _healthchecks(REPO_ROOT / "docker" / "sound" / "docker-compose.yaml")
+    assert {"twist-mux", "ros2-control"} <= set(main)
+    assert {"voice-assistant", "supervisor", "avatar-arbiter"} <= set(sound)

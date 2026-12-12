@@ -350,9 +350,10 @@ RUN /opt/chimera/chimera syllables "привет" > /dev/null \
 
 ENV TTS_CACHE_DIR=/config/voice_assistant/tts_cache
 
-# Проверка доступности нод
-HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD ros2 node list | grep -q "audio_node" || exit 1
+# Проверки здоровья в образе нет: она записана в compose службы — один источник (#5516).
+# Прежняя строка HEALTHCHECK звала команду ros2: проба запускала бы демон ros2cli в контейнере.
+# Compose её перекрывал, и строка годами расходилась с тем, что проверяется на самом деле.
+# Образ supervisor собирается FROM этого образа: проверку узла audio_node он наследовать не должен.
 
 # Точка входа
 ENTRYPOINT ["/bin/bash", "-c", "source /ws/install/setup.bash && exec \"$@\"", "--"]

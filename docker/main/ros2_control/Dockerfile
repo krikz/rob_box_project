@@ -227,9 +227,9 @@ ENV RUST_LOG=zenoh=info
 ENV ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 ENV ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
 
-# Healthcheck - проверяем что controller_manager запущен
-HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
-    CMD ros2 control list_controllers | grep -q diff_drive_controller || exit 1
+# Проверки здоровья в образе нет: она записана в compose службы — один источник (#5516).
+# Прежняя строка HEALTHCHECK звала команду ros2: проба запускала бы демон ros2cli в контейнере.
+# Compose её перекрывал, и строка годами расходилась с тем, что проверяется на самом деле.
 
 # Команда запуска будет переопределена в docker-compose через startup script
 CMD ["bash", "-c", "echo 'Use docker-compose to start this container'"]
