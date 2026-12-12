@@ -2680,9 +2680,7 @@ async def _json_cmd_teleop_twist(server, ws, session, payload):
     # а не session_id — единый формат «quest:<uuid>» во всех точках
     # (gate/heartbeat/release/STATE_UPDATE). Это «внешнее имя» сессии,
     # которое видит avatar_supervisor.
-    if server._require_teleop_floor and server._avatar_arbiter.floor_holder != (
-        session.server_client_id
-    ):
+    if not _session_holds_teleop_floor(server, session):
         if server._should_send_floor_held_error(session.session_id):
             await server._send_error(
                 ws,
@@ -2707,9 +2705,7 @@ async def _json_cmd_teleop_twist(server, ws, session, payload):
 async def _json_cmd_teleop_heartbeat(server, ws, session, payload):
     ts_ms, seq = _json_cmd_ts_seq(payload)
     # AV-19 (issue #2190): сравниваем с server_client_id (как в gate twist).
-    if server._require_teleop_floor and server._avatar_arbiter.floor_holder != (
-        session.server_client_id
-    ):
+    if not _session_holds_teleop_floor(server, session):
         # Тем не менее feed_client_alive — watchdog WSS-сессии
         # крутится по любой живости клиента.
         server.bridge.feed_client_alive()
@@ -3055,9 +3051,17 @@ JSON_CMD_HANDLERS.update(
 
 
 def _session_holds_teleop_floor(server, session) -> bool:
-    """Гейт teleop_floor в той же форме, что в ``_json_cmd_teleop_twist``."""
+    """Гейт teleop_floor: руль в узле записан за этим сеансом. Один и тот же для twist, heartbeat и nav_goal.
+
+    Запись выдаётся при ``HELLO`` первому сеансу. Если она свободна — прежний сеанс-держатель закрылся, — её
+    получает сеанс, пришедший с командой. Раньше свободную запись не получал никто: сеанс, вошедший при живом
+    держателе, не мог вести робота и после его ухода — сервер молча отбрасывал его twist и heartbeat, арбитр
+    не видел heartbeat и через 0,5 с снимал только что выданный руль (#5594).
+    """
     if not server._require_teleop_floor:
         return True
+    if server._avatar_arbiter.floor_holder is None:
+        server._avatar_arbiter.try_acquire_floor(session.session_id)
     return server._avatar_arbiter.floor_holder == session.server_client_id
 
 

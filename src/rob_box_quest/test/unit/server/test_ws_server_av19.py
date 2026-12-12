@@ -383,6 +383,58 @@ async def test_floor_released_on_unregister(fixed_pin):
             pass
 
 
+async def test_free_floor_goes_to_the_session_that_comes_with_a_command(fixed_pin):
+    """A вошёл первым и ушёл; B, вошедший при живом A, после его ухода ведёт робота (#5594).
+
+    Раньше свободную запись руля не получал никто: twist и heartbeat сеанса B сервер отбрасывал до конца
+    сеанса, арбитр не видел heartbeat и через 0,5 с снимал руль, который только что выдал B.
+    """
+    bridge = SpyBridge()
+    server = WSSServer(bridge=bridge, pin=fixed_pin, require_teleop_floor=True)
+    app = build_app(server)
+    async with TestClient(TestServer(app)) as client:
+        ws_a, _sid_a = await _authenticate(client, fixed_pin)
+        ws_b, sid_b = await _authenticate(client, fixed_pin)
+        await ws_a.close()
+        await asyncio.sleep(0.1)
+        assert server._avatar_arbiter.floor_holder is None
+
+        await _send_teleop_heartbeat(ws_b, seq=1)
+        await _send_teleop_twist(ws_b, seq=2)
+        await asyncio.sleep(0.1)
+
+        me = make_server_client_id(sid_b)
+        assert server._avatar_arbiter.floor_holder == me
+        assert [(client_id, seq) for client_id, _ts, seq in bridge.heartbeats] == [(me, 1), (me, 2)]
+        err = await _read_frame(ws_b, type_filter=FrameType.ERROR, timeout=0.3)
+        assert err is None, f"руль свободен — отказа быть не должно; got={err}"
+        try:
+            await ws_b.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def test_held_floor_is_not_taken_over_by_a_command(fixed_pin):
+    """Пока A на связи, команда B запись руля не перехватывает."""
+    bridge = SpyBridge()
+    server = WSSServer(bridge=bridge, pin=fixed_pin, require_teleop_floor=True)
+    app = build_app(server)
+    async with TestClient(TestServer(app)) as client:
+        ws_a, sid_a = await _authenticate(client, fixed_pin)
+        ws_b, _sid_b = await _authenticate(client, fixed_pin)
+
+        await _send_teleop_twist(ws_b, seq=1)
+        await asyncio.sleep(0.1)
+
+        assert server._avatar_arbiter.floor_holder == make_server_client_id(sid_a)
+        assert bridge.heartbeats == []
+        for ws in (ws_a, ws_b):
+            try:
+                await ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 async def test_stop_emergency_bypasses_gate(fixed_pin):
     """stop_emergency от B (без floor) — ВСЕГДА публикуется."""
     bridge = SpyBridge()

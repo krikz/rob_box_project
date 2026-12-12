@@ -265,7 +265,9 @@ Throttle 30 Гц — ответственность клиента; сервер
 > `require_teleop_floor=true` (ROS-параметр ноды
 > `quest_node`, default `true`) и если руль в узле записан за другой
 > сессией (первая вошедшая сессия записывается при `HELLO`, запись
-> снимается с её концом — `core/avatar_arbiter.py`), сервер:
+> снимается с её концом — `core/avatar_arbiter.py`; свободную запись
+> получает сессия, пришедшая с `teleop_twist`, `teleop_heartbeat` или
+> `nav_goal`), сервер:
 >
 > 1. **Не** публикует `cmd_vel_quest` (robot не двигается).
 > 2. Шлёт `ERROR{FLOOR_HELD}` **rate-limited** (≤ 1 Гц на сессию),
