@@ -387,6 +387,87 @@ def test_session_wrapper_rejects_bad_rx_buffer(bad: str, tmp_path: Path) -> None
     assert "ZENOH_RX_BUFFER_SIZE" in res.stdout
 
 
+# ── Размер батча zenoh у контейнеров со слушателем TF (#5242, опыт Э9) ────────
+
+
+def _tx_batch_size(text: str) -> int:
+    m = re.search(r"\n      tx: \{.*?\n        batch_size: (\d+),", _strip_comments(text), re.S)
+    assert m, "не нашёл transport.link.tx.batch_size"
+    return int(m.group(1))
+
+
+# Сервис -> причина малого батча. Новый сервис сюда попадает только с замером.
+SMALL_BATCH = {
+    "main/docker-compose.yaml:rtabmap": "rtabmap и icp_odometry: скрытый узел слушателя TF, очередь /parameter_events",
+    "main/docker-compose.yaml:nav2": "пять серверов nav2: та же очередь",
+}
+
+
+@needs_bash
+def test_session_tx_batch_defaults_to_the_zenoh_default(tmp_path: Path) -> None:
+    """Без переменной батч прежний, 65535: узлы без непрочитанной очереди ничего не выигрывают от малого батча.
+
+    Стенд ПК 12.12.2026 (опыт Э9б): у узла rclpy остаток от короткоживущего соседа одинаков при 65535 и 8192.
+    """
+    res, out = _render_session(tmp_path)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert _tx_batch_size(out.read_text(encoding="utf-8")) == 65535
+
+
+@needs_bash
+@pytest.mark.parametrize("name", ["rtabmap", "nav2"])
+def test_tf_listener_containers_get_a_small_batch_from_compose(name: str, tmp_path: Path) -> None:
+    """Очередь /parameter_events скрытого узла слушателя TF держит по буферу приёма на сообщение, до 1000 сообщений.
+
+    Буфер приёма имеет размер батча, стороны линка берут меньший батч. Стенд ПК 12.12.2026 (опыт Э9), tf2_echo,
+    6000 сообщений: очередь 52,4 МиБ при 65535, 17,8 при 16384, 9,0 при 8192. Сообщения 2,7 МБ 5 Гц и 5,76 МБ 1 Гц
+    при 8192 доходят так же, как при 65535.
+    """
+    size = _env(_compose("main")["services"][name]).get("ZENOH_TX_BATCH_SIZE")
+    assert size == "8192", f"{name}: ZENOH_TX_BATCH_SIZE={size!r}"
+    res, out = _render_session(tmp_path, ZENOH_TX_BATCH_SIZE=size)
+    assert res.returncode == 0, res.stdout + res.stderr
+    text = out.read_text(encoding="utf-8")
+    assert _tx_batch_size(text) == 8192
+    assert _rx_buffer_size(text) == 65535, "пул приёма не трогаем: при батче 8192 это семь буферов на линк"
+    assert "${" not in text
+
+
+def test_only_listed_services_change_the_batch() -> None:
+    """Малый батч — это больше фрагментов на больших сообщениях. Сервис получает его только с причиной здесь."""
+    changed = {}
+    compose_files = sorted((REPO_ROOT / "docker").glob("*/docker-compose*.yaml"))
+    compose_files += sorted((REPO_ROOT / "docker").glob("*/compose*.yaml"))
+    assert len(compose_files) >= 3, compose_files
+    for path in compose_files:
+        with path.open(encoding="utf-8") as fh:
+            document = yaml.load(fh, Loader=_ComposeLoader) or {}  # noqa: S506 — свой SafeLoader
+        for name, service in (document.get("services") or {}).items():
+            size = _service_env_value(service, "ZENOH_TX_BATCH_SIZE")
+            if size is not None:
+                changed[f"{path.parent.name}/{path.name}:{name}"] = size
+    assert set(changed) == set(SMALL_BATCH), f"батч zenoh задан не там, где записано в SMALL_BATCH: {changed}"
+    assert set(changed.values()) == {"8192"}, changed
+
+
+@needs_bash
+@pytest.mark.parametrize("bad", ["8K", "-1", "8192;", "08192", "4096", "8191", "65536", "99999999999999999999"])
+def test_session_wrapper_rejects_bad_tx_batch(bad: str, tmp_path: Path) -> None:
+    """Ниже 8192 нельзя: на стенде при 4096 из 60 сообщений по 2,7 МБ дошло 57. Выше 65535 батча в zenoh нет."""
+    res, _ = _render_session(tmp_path, ZENOH_TX_BATCH_SIZE=bad)
+    assert res.returncode != 0
+    assert "NODE-STARTED" not in res.stdout
+    assert "ZENOH_TX_BATCH_SIZE" in res.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("good", ["8192", "16384", "65535"])
+def test_session_wrapper_accepts_the_batch_range(good: str, tmp_path: Path) -> None:
+    res, out = _render_session(tmp_path, ZENOH_TX_BATCH_SIZE=good)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert _tx_batch_size(out.read_text(encoding="utf-8")) == int(good)
+
+
 # ── Конфиг сессии на месте всегда целый (#5354) ───────────────────────────────
 
 
