@@ -29,6 +29,8 @@ from rob_box_dialog.words import (STOP_CLEAR, STOP_DISPUTED, clauses, has_form, 
 _TOKEN = re.compile(r"\w+")
 #: ``(voice_id, display_name, *алиасы)`` голосов активного провайдера (реестр ``tts_voice_registry.named_voices_for`` -
 #: у вызывающего): русское название и каждый кириллический алиас голоса (``VOICE_ALIASES``) - отдельными элементами.
+#: Следом - голоса остальных провайдеров, id ссылкой ``провайдер:id`` (``knowledge.VOICE_ELSEWHERE_SEP``,
+#: ``named_voices_elsewhere``): их читает второй круг ``_voice``, когда у звучащего провайдера такого голоса нет.
 Voices = Sequence[Tuple[str, ...]]
 #: Шаг голоса: ``(тул, действие)`` — ключ ``knowledge.VOICE_STEP.requests``.
 Step = Tuple[str, str]
@@ -358,10 +360,22 @@ def _volume_word(word: str) -> bool:
                 or any(_starts(word, stems) for stems in kn.VOLUME_CHANNEL_STEMS.values()))
 
 
+def voice_ref(voice_id: str) -> Tuple[str, str]:
+    """``(провайдер, id)`` записи реестра: голос другого провайдера записан ссылкой ``провайдер:id``
+    (``knowledge.VOICE_ELSEWHERE_SEP``); у голоса звучащего провайдера провайдер пуст."""
+    provider, sep, bare = voice_id.partition(kn.VOICE_ELSEWHERE_SEP)
+    return (provider, bare) if sep else ("", voice_id)
+
+
+def own_voices(voices: Voices) -> List[Tuple[str, ...]]:
+    """Записи реестра о голосах звучащего провайдера (без ссылок на голоса остальных)."""
+    return [entry for entry in voices if not voice_ref(entry[0])[0]]
+
+
 def _voice_tokens(voice_id: str, names: Sequence[str]) -> List[str]:
     """Слова-имена голоса: слова ``names`` (русское название, при втором круге - и алиасы) и хвост id по границам
-    регистра («English_WiseScholar» → «wise», «scholar»)."""
-    split = re.sub(r"([a-z])([A-Z])", r"\1 \2", voice_id.split("_", 1)[-1])
+    регистра («English_WiseScholar» → «wise», «scholar»); провайдер ссылки ``провайдер:id`` именем не считается."""
+    split = re.sub(r"([a-z])([A-Z])", r"\1 \2", voice_ref(voice_id)[1].split("_", 1)[-1])
     return _words(f"{' '.join(names)} {split}")
 
 
@@ -384,24 +398,62 @@ def _is_default_voice(names: Sequence[str]) -> bool:
     return marked and all(_starts(w, kn.VOICE_DEFAULT_STEMS) or w in kn.VOICE_DEFAULT_FILLER for w in names)
 
 
+def _named_whole(names: Sequence[str], voices: Voices, hits: Sequence[str]) -> List[str]:
+    """Из найденных голосов - те, чьё название сказано ЦЕЛИКОМ: у каждого слова названия есть слово фразы с теми же
+    первыми ``VOICE_STEM_LEN`` буквами. «Химера» - это «Химера», а не «Химера детская» или «Химера женская» (#5492:
+    «говори химерой» - мужской); «включи голос весёлый» при «Весёлом парне» и «Весёлой девушке» не называет никого."""
+    n = kn.VOICE_STEM_LEN
+
+    def whole(display: str) -> bool:
+        tokens = _words(display)
+        return bool(tokens) and all(any(len(w) >= n and t[:n] == w[:n] for w in names) for t in tokens)
+
+    return [vid for vid, display, *_ in voices if vid in hits and whole(display)]
+
+
 def _voice(text: str, _snapshot: SessionSnapshot, voices: Voices) -> Optional[Tier1Command]:
     """«включи голос надёжного мужика» → ``set_voice{voice}``: каждое слово вне служебных совпадает (первые
     ``VOICE_STEM_LEN`` букв) со словом ОДНОГО голоса реестра; не нашлось или двое — не Tier-1 (решает LLM).
+    Слово «голос*» обязательно; движок с собственным именем зовут и без него (``knowledge.VOICE_ENGINE_STEMS``:
+    «говори химерой детским», «включи химеру», #5492) - остальное в реплике те же служебные слова и имя голоса.
 
-    Круги: сначала имена голоса как до алиасов (русское название и хвост id) - нашёлся хоть один голос,
+    Круги имён: сначала имена голоса как до алиасов (русское название и хвост id) - нашёлся хоть один голос,
     решает этот круг, даже если голосов несколько (двое - не Tier-1); алиасы (``VOICE_ALIASES``: «джовиалмен»)
     читаются, только когда без них не нашёлся никто. Так слово алиаса не уводит от голоса, к которому слово вело
-    раньше: «гёрл» (``Whispering_girl``) и «героиня» (``Russian_BrightHeroine``) делят три первые буквы."""
+    раньше: «гёрл» (``Whispering_girl``) и «героиня» (``Russian_BrightHeroine``) делят три первые буквы.
+    Из нескольких найденных решает тот единственный, чьё название сказано целиком (:func:`_named_whole`).
+
+    Круги провайдеров: сначала голоса звучащего провайдера - нашёлся хоть один, решает он (как было); нет ни одного -
+    голоса остальных (:func:`voice_ref`), исход ``set_voice{voice, provider}``: «говори голосом Алёны» при звучащем
+    MiniMax - Яндекс, а не выбор модели (марафон n403: «LLM путает алену-яндекс и minimax-голоса»)."""
     words = _words(text)
-    if not any(w.startswith(kn.VOICE_NOUN_STEM) for w in words):
+    if not any(w.startswith(kn.VOICE_NOUN_STEM) or _starts(w, kn.VOICE_ENGINE_STEMS) for w in words):
         return None
     names = [w for w in words if not (w.startswith(kn.VOICE_NOUN_STEM) or w in kn.VOICE_FILLER)]
     if not names:
         return None
     if _is_default_voice(names):
         return Tier1Command("set_voice", MappingProxyType({"voice": kn.VOICE_DEFAULT_ARG}))
-    hits = _voice_hits(names, voices, aliased=False) or _voice_hits(names, voices, aliased=True)
-    return Tier1Command("set_voice", MappingProxyType({"voice": hits[0]})) if len(hits) == 1 else None
+    named = _named_voice(names, voices)
+    return _set_voice(named) if named else None
+
+
+def _named_voice(names: Sequence[str], voices: Voices) -> str:
+    """id записи реестра, которую называют слова фразы, или ``""`` (никого или не одного): круги провайдеров и имён
+    из :func:`_voice`. Нашёлся голос у звучащего провайдера - второй круг (остальные провайдеры) не читается."""
+    own = own_voices(voices)
+    for pool in (own, [entry for entry in voices if entry not in own]):
+        hits = _voice_hits(names, pool, aliased=False) or _voice_hits(names, pool, aliased=True)
+        if hits:
+            chosen = hits if len(hits) == 1 else _named_whole(names, pool, hits)
+            return chosen[0] if len(chosen) == 1 else ""
+    return ""
+
+
+def _set_voice(voice_id: str) -> Tier1Command:
+    """Команда смены голоса по записи реестра: голос другого провайдера несёт и провайдера."""
+    provider, voice = voice_ref(voice_id)
+    return Tier1Command("set_voice", MappingProxyType({"voice": voice, **({"provider": provider} if provider else {})}))
 
 
 def _prosody_word(word: str) -> bool:

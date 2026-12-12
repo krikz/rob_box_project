@@ -119,6 +119,28 @@ class SileroTTSProvider(BaseTTSProvider):
         # Silero v5 — torch.package, не torch.jit.
         return load_silero_package(model_path, self.device)
 
+    # ---- ударения без синтеза ----
+
+    def accent(self, text: str) -> str:
+        """Текст с ударениями модели (``+`` перед ударной гласной: «прив+ет») — без синтеза; модель не загружена
+        или расстановка не удалась — текст как есть.
+
+        Расстановщик (``SileroStress``: словарь, омографы, ``ё``) лежит внутри пакета v5 и зовётся отдельно от
+        ``apply_tts`` (проба 11.12.2026 на ``v5_ru.pt``). Им пользуется Химера (#5492): её движок ударений не ставит.
+        Модель ради этого не грузится: она держит около гигабайта памяти (#929), а ударения — не повод её поднимать.
+        """
+        accentor = next(
+            (part.accentor for part in getattr(self.model, "packages", ()) if callable(getattr(part, "accentor", None))),
+            None,
+        )
+        if accentor is None:
+            return text
+        try:
+            return str(accentor(text))
+        except Exception as exc:  # noqa: BLE001 — ударения не роняют реплику: звучит без них
+            self._logger.warn(f"⚠️ Silero: ударения не расставлены ({exc})")
+            return text
+
     # ---- флаги и подготовка текста ----
 
     def capabilities(self) -> TTSCapabilities:

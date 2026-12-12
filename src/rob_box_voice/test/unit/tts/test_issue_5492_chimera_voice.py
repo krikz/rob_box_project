@@ -1,0 +1,344 @@
+"""Химера — голос каталога, который зовут как любой другой (#5492, слово Шифу 11.12).
+
+«Химера также переключается как и другие голоса … я могу сказать говори химерой детским … или химера — тогда
+включится химера мужской». Здесь — сторона ``tts_node``: цепочка провайдеров, владелец голоса, конвейер синтеза и
+реестр имён хода. Грамматику Tier-1 держит ядро (``rob_box_dialog``, тест ``test_issue_5492_voice_elsewhere``).
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+_PACKAGE_ROOT = Path(__file__).resolve().parents[3]  # rob_box_voice/
+sys.path.insert(0, str(_PACKAGE_ROOT))
+
+from test.unit.tts.conftest import _install_all_mocks  # noqa: E402
+
+_install_all_mocks()
+
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
+
+from rob_box_dialog_host import tts_voice_registry as registry  # noqa: E402
+from rob_box_voice.core import turn_context  # noqa: E402
+from rob_box_voice.core.voice_owner import PROVIDERS, VoiceOwner, engine_refusal, read_state  # noqa: E402
+from rob_box_voice.tts_node import (TTSNode, _LIVE_VOICE_PARAMS, _synthesize_chimera,  # noqa: E402
+                                    _without_fallback_guests, chain_for_requested)
+from rob_box_voice.tts_providers import SileroTTSProvider  # noqa: E402
+from rob_box_voice.tts_providers.chimera import ChimeraError  # noqa: E402
+
+DEFAULT = ["minimax", "yandex", "silero"]
+WITH_CHIMERA = ["chimera", "minimax", "yandex", "silero"]
+
+
+# ── цепочка: Химера звучит только по просьбе ──────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("current, provider, expected", [
+    (DEFAULT, "chimera", WITH_CHIMERA),                          # выбрали Химеру: она первой, запасные за ней
+    (["silero"], "chimera", WITH_CHIMERA),
+    (WITH_CHIMERA, "minimax", DEFAULT),                          # выбрали другой голос: Химера из цепочки уходит
+    (WITH_CHIMERA, "yandex", ["yandex", "minimax", "silero"]),
+    (WITH_CHIMERA, "silero", ["silero"]),
+    (WITH_CHIMERA, "chimera", WITH_CHIMERA),
+])
+def test_chain_for_requested_with_chimera(current, provider, expected):
+    assert chain_for_requested(provider, current) == expected
+
+
+@pytest.mark.parametrize("chain, expected", [
+    (["minimax", "chimera", "yandex", "silero"], DEFAULT),       # запасной Химера не бывает
+    (["minimax", "yandex", "silero", "chimera"], DEFAULT),
+    (["chimera"], ["chimera", "silero"]),                        # Silero — последний рубеж и за Химерой
+    (["chimera", "chimera", "minimax"], ["chimera", "minimax", "silero"]),
+])
+def test_normalized_chain_keeps_chimera_only_in_front(chain, expected):
+    assert TTSNode._normalize_provider_chain(chain) == expected
+    assert _without_fallback_guests(chain)[0] == chain[0]
+
+
+def test_default_chain_and_startup_provider_do_not_know_chimera():
+    """Сама собой Химера не включается: ни в цепочке по умолчанию, ни в цепочке от параметра ``provider``."""
+    assert "chimera" not in TTSNode._default_provider_chain()
+    for provider in ("minimax", "yandex", "silero"):
+        assert "chimera" not in TTSNode._chain_from_provider(provider)
+
+
+class _ChainNode:
+    """Та часть ``TTSNode``, что решает цепочку и голос: настоящие ``_on_set_provider`` и ``_effective_provider``."""
+
+    _on_set_provider = TTSNode._on_set_provider
+    _effective_provider = TTSNode._effective_provider
+    _normalize_provider_chain = staticmethod(TTSNode._normalize_provider_chain)
+    _param_for_set_voice_provider = staticmethod(TTSNode._param_for_set_voice_provider)
+
+    def __init__(self, chain, refusal=""):
+        self.provider_chain = list(chain)
+        self._provider_dead_until = {}
+        self.published = []
+        self.voices = {}
+        self.warmed = []
+        self._chimera_tts = SimpleNamespace(refusal=lambda: refusal, chosen=lambda: self.warmed.append("chimera"))
+
+    def get_logger(self):
+        return SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None)
+
+    def _provider_is_dead(self, name):
+        return False
+
+    def _publish_provider_state(self, reason, provider=None, voice=None):
+        self.published.append((reason, provider, voice))
+
+    def _apply_set_voice(self, param, display, provider, voice, source):
+        self.voices[param] = voice
+
+
+def _owner(tmp_path, node):
+    events = []
+    return VoiceOwner(node, str(tmp_path / "tts_voice_state.json"), lambda *a: events.append(a)), events
+
+
+def _request(owner, **payload):
+    owner.on_request(SimpleNamespace(data=json.dumps(payload, ensure_ascii=False)))
+
+
+# ── владелец голоса ────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_chimera_is_a_provider_of_the_catalog_with_its_own_live_parameter():
+    assert "chimera" in PROVIDERS and set(PROVIDERS) == set(registry.PROVIDER_VOICES)
+    assert _LIVE_VOICE_PARAMS["chimera_voice"] == ("Химера", "chimera")
+    assert TTSNode._param_for_set_voice_provider("chimera") == ("chimera_voice", "Химера")
+    assert TTSNode._resolve_set_voice_provider({}, "chimera_child") == "chimera"
+
+
+def test_tier1_request_with_provider_puts_chimera_on_air(tmp_path):
+    """«говори химерой детским» → ``set_voice{voice: chimera_child, provider: chimera}`` → событие и цепочка согласны."""
+    node = _ChainNode(DEFAULT)
+    owner, events = _owner(tmp_path, node)
+    _request(owner, request_id="r1", voice="chimera_child", provider="chimera")
+    assert events == [("r1", "chimera_child", "chimera_child", "chimera", "")]
+    assert node.provider_chain == WITH_CHIMERA and node._effective_provider() == "chimera"
+    assert node.voices == {"chimera_voice": "chimera_child"}
+    assert read_state(str(tmp_path / "tts_voice_state.json")) == {
+        "provider": "chimera", "requested": "chimera_child", "applied": "chimera_child"}  # переживёт рестарт
+
+
+@pytest.mark.parametrize("asked, applied", [
+    ("Химера", "chimera_male"), ("Химера детская", "chimera_child"), ("Химера детский", "chimera_child"),
+    ("Химера женская", "chimera_female"), ("chimera_female", "chimera_female"),
+])
+def test_voice_named_without_provider_is_found_in_the_catalog(tmp_path, asked, applied):
+    """Модель назвала голос без провайдера: владелец находит его в каталоге, а не отвечает «голос недоступен»."""
+    node = _ChainNode(DEFAULT)
+    owner, events = _owner(tmp_path, node)
+    _request(owner, request_id="r2", voice=asked)
+    assert events == [("r2", asked, applied, "chimera", "")]
+    assert node._effective_provider() == "chimera"
+
+
+def test_another_voice_takes_chimera_off_the_chain(tmp_path):
+    """«говори голосом надёжного мужика» из Химеры: голос MiniMax находится по имени, Химера из цепочки уходит."""
+    node = _ChainNode(WITH_CHIMERA)
+    owner, events = _owner(tmp_path, node)
+    _request(owner, request_id="r3", voice="Надёжный мужчина")
+    assert events == [("r3", "Надёжный мужчина", "Russian_ReliableMan", "minimax", "")]
+    assert node.provider_chain == DEFAULT
+
+
+def test_default_voice_request_returns_the_robot_to_its_usual_chain(tmp_path):
+    node = _ChainNode(WITH_CHIMERA)
+    owner, events = _owner(tmp_path, node)
+    provider, voice = registry.robot_default_voice()
+    _request(owner, request_id="r4", voice=voice, provider=provider)
+    assert events[0][2:] == (voice, provider, "") and node.provider_chain == DEFAULT
+
+
+def test_a_generic_word_does_not_switch_the_robot_to_chimera(tmp_path):
+    """«male» — слово о поле, а не имя голоса: по нему каталог чужого провайдера не ищется."""
+    node = _ChainNode(DEFAULT)
+    owner, events = _owner(tmp_path, node)
+    _request(owner, request_id="r5", voice="male")
+    assert events == [("r5", "male", "male-qn-qingse", "minimax", "voice_unavailable")]
+    assert node.provider_chain == DEFAULT
+
+
+@pytest.mark.parametrize("refusal", ["missing_binary", "sha_mismatch", "missing_data"])
+def test_engine_that_cannot_sound_is_refused_and_nothing_changes(tmp_path, refusal):
+    node = _ChainNode(DEFAULT, refusal=refusal)
+    owner, events = _owner(tmp_path, node)
+    _request(owner, request_id="r6", voice="chimera_male", provider="chimera")
+    assert events == [("r6", "chimera_male", "", "chimera", f"engine_unavailable:{refusal}")]
+    assert node.provider_chain == DEFAULT and node.voices == {}
+    assert not (tmp_path / "tts_voice_state.json").exists()
+
+
+def test_restore_does_not_bring_back_an_engine_that_is_gone(tmp_path):
+    working = _ChainNode(DEFAULT)
+    owner, _ = _owner(tmp_path, working)
+    _request(owner, request_id="r7", voice="chimera_female", provider="chimera")
+
+    restored = _ChainNode(DEFAULT)
+    _owner(tmp_path, restored)[0].restore()
+    assert restored.provider_chain == WITH_CHIMERA and restored.voices == {"chimera_voice": "chimera_female"}
+
+    broken = _ChainNode(DEFAULT, refusal="missing_binary")
+    _owner(tmp_path, broken)[0].restore()
+    assert broken.provider_chain == DEFAULT and broken.voices == {}
+
+
+def test_choosing_chimera_tells_its_adapter_and_other_voices_do_not(tmp_path):
+    """Выбран голос Химеры - адаптер узнаёт об этом (и просит прогреть расстановщик ударений); выбран другой - нет."""
+    node = _ChainNode(DEFAULT)
+    owner, _ = _owner(tmp_path, node)
+    _request(owner, request_id="r8", voice="Russian_ReliableMan", provider="minimax")
+    assert node.warmed == []
+    _request(owner, request_id="r9", voice="chimera_child", provider="chimera")
+    assert node.warmed == ["chimera"]
+
+    restored = _ChainNode(DEFAULT)  # рестарт при звучащей Химере: прогрев просят снова
+    _owner(tmp_path, restored)[0].restore()
+    assert restored.warmed == ["chimera"]
+
+    refused = _ChainNode(DEFAULT, refusal="missing_binary")  # движка нет: голос не выбран, греть нечего
+    refused_owner, _ = _owner(tmp_path / "refused", refused)
+    _request(refused_owner, request_id="r10", voice="chimera_male", provider="chimera")
+    assert refused.warmed == []
+
+
+def test_engine_refusal_asks_only_adapters_that_can_refuse():
+    assert engine_refusal(SimpleNamespace(_chimera_tts=SimpleNamespace(refusal=lambda: "sha_mismatch")), "chimera") \
+        == "sha_mismatch"
+    assert engine_refusal(SimpleNamespace(_yandex_tts=object()), "yandex") == ""
+    assert engine_refusal(SimpleNamespace(), "minimax") == ""
+
+
+# ── конвейер синтеза ───────────────────────────────────────────────────────────────────────────────────────────────
+
+
+class _Chimera:
+    sample_rate = 48000
+
+    def __init__(self, error=None):
+        self.error = error
+        self.asked = []
+
+    def prepare(self, text, beat_s=0.0):
+        return f"<{text}>"
+
+    def synthesize_np(self, text, *, voice=None):
+        self.asked.append((text, voice))
+        if self.error is not None:
+            raise self.error
+        return np.zeros(480, dtype=np.float32)
+
+
+def _synth_node(chain, chimera):
+    node = TTSNode.__new__(TTSNode)
+    node.provider_chain = chain
+    node.cloud_tts_budget_s = 8.0
+    node._provider_is_dead = lambda name: False
+    node._ros_log = MagicMock()
+    node.get_logger = lambda: node._ros_log
+    node._sap_reset_provider_fail_streak = MagicMock()
+    node._mark_provider_dead = MagicMock()
+    node.minimax_voice, node.minimax_model, node.minimax_streaming = "Russian_ReliableMan", "speech-02-hd", False
+    node.chimera_voice = "chimera_male"
+    node._chimera_tts = chimera
+    node.minimax_calls = []
+
+    def minimax_http(text, *, voice=None, language=None, budget_deadline=None):
+        node.minimax_calls.append(text)
+        return {"audio_np": np.ones(160, dtype=np.float32), "sample_rate": 16000}
+
+    node._synthesize_minimax = minimax_http
+    return node
+
+
+def _ctx():
+    return {"audio_np": None, "sample_rate": 16000, "used_provider": None, "used_voice": None, "result": {}}
+
+
+def test_chain_with_chimera_in_front_synthesizes_by_chimera_and_does_not_call_the_cloud():
+    chimera = _Chimera()
+    node = _synth_node(WITH_CHIMERA, chimera)
+    ctx = _ctx()
+    node._sap_run_provider_chain(None, None, "Привет, я робот.", "speaker", ctx)
+    assert (ctx["used_provider"], ctx["used_voice"], ctx["sample_rate"]) == ("chimera", "chimera_male", 48000)
+    assert chimera.asked == [("<Привет, я робот.>", "chimera_male")]  # текст готовит адаптер (``prepare``)
+    assert node.minimax_calls == []
+    node._mark_provider_dead.assert_not_called()
+
+
+def test_a_line_voice_of_the_catalog_reaches_the_engine_and_a_foreign_one_falls_to_the_chosen():
+    chimera = _Chimera()
+    node = _synth_node(WITH_CHIMERA, chimera)
+    node.chimera_voice = "chimera_female"
+    _synthesize_chimera(node, "chimera_child", None, "реплика роли", _ctx())
+    _synthesize_chimera(node, "Russian_ReliableMan", None, "чужой голос", _ctx())
+    _synthesize_chimera(node, None, None, "без голоса", _ctx())
+    assert [voice for _, voice in chimera.asked] == ["chimera_child", "chimera_male", "chimera_female"]
+
+
+def test_engine_failure_marks_chimera_dead_and_the_next_provider_reads_the_line():
+    node = _synth_node(WITH_CHIMERA, _Chimera(ChimeraError("engine_failed", "render код 1")))
+    ctx = _ctx()
+    node._sap_run_provider_chain(None, None, "Привет, я робот.", "speaker", ctx)
+    assert ctx["used_provider"] == "minimax" and node.minimax_calls == ["Привет, я робот."]
+    (name, error), _ = node._mark_provider_dead.call_args
+    assert name == "chimera" and error.reason == "engine_failed"
+
+
+def test_a_line_without_a_syllable_is_read_by_the_next_provider_and_chimera_stays_alive():
+    node = _synth_node(WITH_CHIMERA, _Chimera(ChimeraError("nothing_to_say")))
+    ctx = _ctx()
+    node._sap_run_provider_chain(None, None, "?!", "speaker", ctx)
+    assert ctx["used_provider"] == "minimax"
+    node._mark_provider_dead.assert_not_called()
+
+
+def test_without_chimera_in_the_chain_the_engine_is_never_asked():
+    chimera = _Chimera()
+    node = _synth_node(DEFAULT, chimera)
+    ctx = _ctx()
+    node._sap_run_provider_chain(None, None, "Привет.", "speaker", ctx)
+    assert ctx["used_provider"] == "minimax" and chimera.asked == []
+
+
+# ── реестр имён хода и ударения ──────────────────────────────────────────────────────────────────────────────────
+
+
+def test_turn_voices_are_own_voices_then_references_to_the_rest():
+    node = SimpleNamespace(_actual_tts_provider="minimax", _actual_tts_voice="male-qn-qingse")
+    voices = turn_context.tts_voices(node)
+    own = registry.named_voices_for("minimax")
+    assert voices[:len(own)] == own
+    refs = [entry[0] for entry in voices[len(own):]]
+    assert "chimera:chimera_child" in refs and "yandex:alena" in refs
+    assert all(registry.VOICE_REF_SEP in ref for ref in refs)
+    assert not any(ref.startswith("minimax:") for ref in refs)
+
+
+class _Accentor:
+    def __call__(self, text):
+        return text.replace("привет", "прив+ет")
+
+
+def test_silero_accent_answers_only_while_the_model_is_loaded():
+    silero = SileroTTSProvider(logger=MagicMock())
+    assert silero.accent("привет, робот") == "привет, робот"  # модель не загружена: ради ударений её не грузим
+    silero.model = SimpleNamespace(packages=[SimpleNamespace(accentor=_Accentor())])
+    assert silero.accent("привет, робот") == "прив+ет, робот"
+
+
+def test_silero_accent_failure_leaves_the_text():
+    def broken(_text):
+        raise RuntimeError("jit")
+
+    silero = SileroTTSProvider(logger=MagicMock())
+    silero.model = SimpleNamespace(packages=[SimpleNamespace(accentor=broken)])
+    assert silero.accent("привет") == "привет"
