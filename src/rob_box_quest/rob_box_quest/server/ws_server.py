@@ -28,7 +28,7 @@ from ..core.avatar_arbiter import (
     AcquireResult,
     LocalAvatarArbiterClient,
 )
-from ..core.floor import AvatarFloorSnapshot, AvatarStateFloorCache, FloorViewUpdate
+from ..core.floor import ArbiterFloorView, AvatarFloorSnapshot, AvatarStateFloorCache, FloorViewUpdate
 from ..core.nav_goal import (
     NACK_FLOOR_HELD,
     NACK_NAV2_UNAVAILABLE,
@@ -37,6 +37,7 @@ from ..core.nav_goal import (
 )
 from ..protocol.frame import FrameType, decode_frame, encode_frame
 from ..streams.registry import STREAM_CATALOG, get_stream
+from .command_runner import SessionCommandRunner
 from .session import (
     ErrorCode,
     HEARTBEAT_INTERVAL_S,
@@ -152,6 +153,10 @@ async def _dispatch_json_cmd(self, ws, session, payload) -> bool:
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         await self._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, f"bad JSON_CMD json: {e}")
         return True
+    if payload_obj.get("cmd") in SUPERVISOR_JSON_CMDS:
+        # Команда ждёт ответ супервизора: вне цикла приёма, чтобы ping этого сеанса не стоял в очереди (#5594).
+        _run_supervisor_command(self, ws, session, self._on_json_cmd(ws, session, payload_obj))
+        return True
     await self._on_json_cmd(ws, session, payload_obj)
     return True
 
@@ -176,7 +181,8 @@ async def _dispatch_supervisor(self, ws, session, ftype, payload) -> bool:
     # Supervisor-API (§3 + §11 + AV-16). Только v2-сессии; v1 присылает
     # 0x30..0x32 → ERROR{PROTOCOL_VERSION} (возвращается из самого
     # _handle_supervisor_command).
-    await self._handle_supervisor_command(ws, session, ftype, payload)
+    # Вне цикла приёма: команда ждёт ответ супервизора, а ping этого сеанса не должен стоять в очереди (#5594).
+    _run_supervisor_command(self, ws, session, self._handle_supervisor_command(ws, session, ftype, payload))
     return True
 
 
@@ -214,6 +220,72 @@ async def _dispatch_unknown(self, ws, ftype) -> bool:
         ws, 0, ErrorCode.BAD_PAYLOAD, f"frame type {ftype} not supported"
     )
     return True
+
+
+# Команды JSON_CMD, которые ждут ответ супервизора (руль, режим). Их обработчики приём кадров сеанса не ждёт.
+SUPERVISOR_JSON_CMDS: frozenset = frozenset(
+    {
+        "avatar_set_mode",
+        "avatar_acquire_floor",
+        "avatar_release_floor",
+        "supervisor_set_mode",
+        "supervisor_acquire_floor",
+        "supervisor_release_floor",
+    }
+)
+
+
+async def _call_bridge(bridge_call: Any, *args: Any) -> Any:
+    """Выполнить блокирующий вызов моста в рабочем потоке, не занимая цикл сервера.
+
+    Команды супервизора ждут ответ сервиса ROS (``supervisor_call.SUPERVISOR_EXECUTE_TIMEOUT_S``). В цикле сервера
+    такое ожидание останавливало бы кадры видео и ответы на ping всем сеансам (#5594).
+    """
+    return await asyncio.get_running_loop().run_in_executor(None, bridge_call, *args)
+
+
+def _run_supervisor_command(server: "WSSServer", ws, session: ClientSession, handling: Any) -> None:
+    """Выполнить обработчик команды супервизора отдельной задачей (``SessionCommandRunner``).
+
+    Ошибка обработчика не теряется вместе с задачей: строка в журнал и ``ERROR{INTERNAL}`` клиенту.
+    """
+
+    async def report_crash(exc: Exception) -> None:
+        log.error(
+            "quest: команда супервизора упала session_id=%s: %s: %s",
+            session.session_id,
+            type(exc).__name__,
+            exc,
+            exc_info=exc,
+        )
+        if session.is_open():
+            await server._send_error(ws, 0, ErrorCode.INTERNAL, f"supervisor command: {type(exc).__name__}: {exc}")
+
+    task = server._supervisor_commands.spawn(session.session_id, handling, report_crash)
+    # Сокет мог закрыться, пока шёл отчёт об ошибке: такое исключение задачи никому не нужно.
+    task.add_done_callback(_consume_future_exception)
+
+
+def apply_arbiter_state(
+    server: "WSSServer", state_payload: bytes, snapshot: "AvatarFloorSnapshot"
+) -> "FloorViewUpdate":
+    """Принять очередной ``/avatar/state``: зеркало руля, извещение потерявшему руль, рассылка состояния.
+
+    Порядок кадров важен. ``floor_lost`` не говорит, свободен ли руль, и клиент после него считает руль
+    «неизвестным». Поэтому событие идёт ДО ``STATE_UPDATE``: в обратном порядке оно стирало ответ «свободен»
+    из только что присланного состояния, и до следующего тика арбитра клик стика отклонялся (#5594).
+
+    Извещение получает прежний держатель по арбитру — и когда руль освободился (отпущен, снят сторожем),
+    и когда его отдали другому.
+    """
+    diff = server.update_floor_cache(snapshot)
+    if diff.prev_teleop_holder and (diff.teleop_lost or diff.teleop_replaced):
+        server.notify_floor_lost_external(
+            diff.prev_teleop_holder,
+            reason="avatar_supervisor_released_or_replaced",
+        )
+    server.broadcast_state_update(state_payload)
+    return diff
 
 
 FRAME_HANDLERS: dict = {
@@ -891,6 +963,10 @@ class WSSServer:
         # чтобы один клиент не получал > 1 ошибки в FLOOR_HELD_RATE_LIMIT_S
         # даже если в ws_server прилетают разные teleop_twist-ы).
         self._floor_held_warned_session: dict[str, float] = {}
+        # Команды супервизора (руль, режим) ждут его ответ: они выполняются вне цикла приёма кадров сеанса.
+        self._supervisor_commands = SessionCommandRunner()
+        # Руль по снимкам арбитра (/avatar/state) — отдельно от _floor_cache, куда пишет и местная заглушка.
+        self._arbiter_floor = ArbiterFloorView()
         # issue #1992 observability: счётчики приёма VOICE_AUDIO по
         # stream_id (1=ptt/radio, 2=wake). См. _note_voice_audio_rx().
         self._voice_audio_rx_count: dict[int, int] = {}
@@ -1387,8 +1463,12 @@ class WSSServer:
 
         Метод вызывается из aiohttp-loop (см. ``_dispatch_state_update``),
         поэтому single-thread инвариант кеша соблюдён.
+
+        Разница считается между двумя снимками **арбитра** (``ArbiterFloorView``), а не по общему кэшу:
+        в кэш пишет ещё и местная заглушка, и по нему каждый вход выглядел потерей руля (#5594).
         """
-        return self._floor_cache.update(snapshot)
+        self._floor_cache.update(snapshot)
+        return self._arbiter_floor.update(snapshot)
 
     def notify_floor_lost_external(self, client_id: str, reason: str) -> None:
         """Шлёт ``JSON_EVENT{floor_lost}`` в сокет указанного client_id.
@@ -1770,6 +1850,7 @@ class WSSServer:
         self._sessions.pop(session.session_id, None)
         self._ws_by_session.pop(session.session_id, None)
         self._rate_limiters.pop(session.session_id, None)
+        self._supervisor_commands.forget(session.session_id)
 
     async def _on_hello(
         self,
@@ -1829,8 +1910,9 @@ class WSSServer:
                 "server_time_ms": int(time.time() * 1000),
                 # AV-19: подсказка клиенту о статусе floor (нужно для FSM,
                 # чтобы сразу отрисовать «возьми руль» без ожидания
-                # первого FLOOR_HELD).
-                "teleop_floor_held_by": acquire.held_by,
+                # первого FLOOR_HELD). Отвечает арбитр, если его снимок
+                # уже есть (ArbiterFloorView.holder_hint).
+                "teleop_floor_held_by": self._arbiter_floor.holder_hint(acquire.held_by),
             },
         )
         log.info(
@@ -2390,7 +2472,7 @@ async def _handle_set_mode(
         )
         return
     try:
-        body = server.bridge.supervisor_set_mode(client_id, mode)
+        body = await _call_bridge(server.bridge.supervisor_set_mode, client_id, mode)
     except Exception as exc:  # noqa: BLE001
         # Мост не должен валить event-loop; если падает — это баг
         # реализации Bridge и его надо исправлять, но клиент получит
@@ -2484,7 +2566,7 @@ async def _handle_floor_op(
         )
         return
     try:
-        body = bridge_call(client_id, floor)
+        body = await _call_bridge(bridge_call, client_id, floor)
     except Exception as exc:  # noqa: BLE001
         log.exception("supervisor_floor bridge crashed: %s", exc)
         await server._send_error(
@@ -2787,8 +2869,28 @@ async def _json_cmd_supervisor(server, ws, session, payload):
         ws,
         FrameType.JSON_EVENT,
         0,
-        {"type": "supervisor_state", "state": server.bridge.supervisor_state(), "ts_ms": int(time.time() * 1000)},
+        {
+            "type": "supervisor_state",
+            "state": _supervisor_state_for_json(server.bridge.supervisor_state()),
+            "ts_ms": int(time.time() * 1000),
+        },
     )
+
+
+def _supervisor_state_for_json(snapshot: Any) -> Any:
+    """Снимок супервизора для ``JSON_EVENT{supervisor_state}``.
+
+    Настоящий мост отдаёт снимок кадром msgpack (``bytes``) — так он уходит в ``STATE_UPDATE``. В JSON байты
+    не кладутся: ответ на удавшуюся команду падал на ``json.dumps`` (#5594; с заглушкой моста, отдающей dict,
+    этого не видно). Кадр разворачивается в dict; неразборчивый кадр — ``None``, команда при этом исполнена.
+    """
+    if isinstance(snapshot, (bytes, bytearray)):
+        try:
+            return _unpack_msgpack(bytes(snapshot))
+        except Exception as exc:  # noqa: BLE001 — ответ на команду важнее снимка
+            log.warning("quest: снимок супервизора не разобран для JSON_EVENT: %s", exc)
+            return None
+    return snapshot
 
 
 async def _json_cmd_supervisor_get_state(server, ws) -> None:
@@ -2805,7 +2907,7 @@ async def _json_cmd_supervisor_set_mode(server, ws, client_id, payload) -> bool:
         await server._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, f"mode must be one of {list(VALID_MODES_V2)}; got {mode!r}")
         return False
     try:
-        body = server.bridge.supervisor_set_mode(client_id, mode)
+        body = await _call_bridge(server.bridge.supervisor_set_mode, client_id, mode)
     except Exception as exc:  # noqa: BLE001
         log.exception("supervisor_set_mode bridge crashed: %s", exc)
         await server._send_error(ws, 0, ErrorCode.INTERNAL, f"supervisor_set_mode: {exc}")
@@ -2824,7 +2926,7 @@ async def _json_cmd_supervisor_floor_op(server, ws, client_id, payload) -> bool:
     cmd = payload.get("cmd")
     try:
         method = server.bridge.supervisor_acquire_floor if cmd == "supervisor_acquire_floor" else server.bridge.supervisor_release_floor
-        body = method(client_id, floor)
+        body = await _call_bridge(method, client_id, floor)
     except Exception as exc:  # noqa: BLE001
         log.exception("supervisor_floor bridge crashed: %s", exc)
         await server._send_error(ws, 0, ErrorCode.INTERNAL, f"supervisor floor: {exc}")

@@ -28,7 +28,7 @@ from rob_box_quest.core.floor import (
     make_server_client_id,
 )
 from rob_box_quest.protocol.frame import FrameType, decode_frame, encode_frame
-from rob_box_quest.server.ws_server import NoOpBridge, WSSServer, build_app
+from rob_box_quest.server.ws_server import NoOpBridge, WSSServer, apply_arbiter_state, build_app
 
 
 # ── helpers (copied из test_ws_server_av19 — избегаем cross-test imports) ─
@@ -210,9 +210,11 @@ async def test_notify_floor_lost_external_sends_event_to_holder(fixed_pin):
         # Watchdog-loop не даёт сессии умереть, пока фильтруем events.
         ping_task = asyncio.create_task(_keepalive_pings(ws))
         try:
-            # Имитируем «avatar_supervisor перехватил floor»: cache
-            # переходит с нашего server_client_id на None.
+            # Имитируем «avatar_supervisor перехватил floor»: арбитр сначала
+            # называет держателем наш server_client_id, затем — никого.
+            # Запись местной заглушки при HELLO потерей не считается (#5594).
             prev_holder = make_server_client_id(sid)
+            server.update_floor_cache(AvatarFloorSnapshot(teleop_holder=prev_holder))
             diff = server.update_floor_cache(
                 AvatarFloorSnapshot(teleop_holder=None)
             )
@@ -304,3 +306,116 @@ async def test_notify_floor_lost_external_noop_when_holder_unchanged(fixed_pin):
             await ws.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+# ── #5594: потеря руля считается по снимкам арбитра, а не по местной заглушке ──
+
+
+async def _authenticate_v2(client, pin):
+    """Вход подпротоколом v2: только такие сеансы получают ``STATE_UPDATE``."""
+    ws = await client.ws_connect("/quest", protocols=("robbox-quest-v2",))
+    await _send_hello(ws, pin)
+    _, payload = await _read_frame(ws, type_filter=FrameType.WELCOME, timeout=1.0)
+    return ws, json.loads(payload.decode("utf-8"))["session_id"]
+
+
+async def _frames_for(ws, seconds: float) -> list:
+    """Все кадры сервера за ``seconds``: список (тип, тип события или None)."""
+    seen = []
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            msg = await ws.receive(timeout=0.05)
+        except asyncio.TimeoutError:
+            continue
+        if msg.type != WSMsgType.BINARY:
+            continue
+        ftype, _sid, payload = decode_frame(msg.data)
+        event_type = None
+        if ftype == FrameType.JSON_EVENT:
+            event_type = json.loads(payload.decode("utf-8")).get("type")
+        seen.append((ftype, event_type))
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_first_arbiter_snapshot_after_hello_is_not_a_loss(fixed_pin):
+    """Вход в консоль: арбитр говорит «руль свободен» — ``floor_lost`` клиенту не уходит.
+
+    До #5594 заглушка при HELLO записывала руль на сеанс в общий кэш, первый снимок арбитра давал разницу
+    «был у сеанса — стал ничей», и каждый вход начинался с ``floor_lost`` и тоста «Возьми руль».
+    """
+    server = WSSServer(bridge=NoOpBridge(), pin=fixed_pin, require_teleop_floor=True)
+    async with TestClient(TestServer(build_app(server))) as client:
+        ws, sid = await _authenticate_v2(client, fixed_pin)
+        assert server._avatar_arbiter.floor_holder == make_server_client_id(sid)
+
+        diff = apply_arbiter_state(server, b"\x80", AvatarFloorSnapshot(teleop_holder=None))
+        frames = await _frames_for(ws, 0.3)
+
+        assert diff.teleop_lost is False
+        assert (FrameType.STATE_UPDATE, None) in frames
+        assert (FrameType.JSON_EVENT, "floor_lost") not in frames
+        await ws.close()
+
+
+@pytest.mark.asyncio
+async def test_floor_lost_goes_before_the_state_that_frees_the_floor(fixed_pin):
+    """Руль снят арбитром: клиент получает ``floor_lost`` раньше ``STATE_UPDATE`` «свободен».
+
+    В обратном порядке событие (оно не говорит, свободен ли руль) стирало у клиента ответ состояния.
+    """
+    server = WSSServer(bridge=NoOpBridge(), pin=fixed_pin, require_teleop_floor=True)
+    async with TestClient(TestServer(build_app(server))) as client:
+        ws, sid = await _authenticate_v2(client, fixed_pin)
+        me = make_server_client_id(sid)
+        apply_arbiter_state(server, b"\x80", AvatarFloorSnapshot(teleop_holder=me))
+        await _frames_for(ws, 0.2)
+
+        apply_arbiter_state(server, b"\x80", AvatarFloorSnapshot(teleop_holder=None))
+        wanted = {(FrameType.JSON_EVENT, "floor_lost"), (FrameType.STATE_UPDATE, None)}
+        frames = [frame for frame in await _frames_for(ws, 0.3) if frame in wanted]
+
+        assert frames[:2] == [(FrameType.JSON_EVENT, "floor_lost"), (FrameType.STATE_UPDATE, None)]
+        await ws.close()
+
+
+@pytest.mark.asyncio
+async def test_holder_replaced_by_another_client_gets_floor_lost(fixed_pin):
+    server = WSSServer(bridge=NoOpBridge(), pin=fixed_pin, require_teleop_floor=True)
+    async with TestClient(TestServer(build_app(server))) as client:
+        ws, sid = await _authenticate_v2(client, fixed_pin)
+        apply_arbiter_state(server, b"\x80", AvatarFloorSnapshot(teleop_holder=make_server_client_id(sid)))
+        await _frames_for(ws, 0.2)
+
+        apply_arbiter_state(server, b"\x80", AvatarFloorSnapshot(teleop_holder="telegram:7"))
+        frames = await _frames_for(ws, 0.3)
+
+        assert (FrameType.JSON_EVENT, "floor_lost") in frames
+        await ws.close()
+
+
+async def _welcome_hint(server, client, pin):
+    ws = await _open_ws(client)
+    await _send_hello(ws, pin)
+    _, payload = await _read_frame(ws, type_filter=FrameType.WELCOME, timeout=1.0)
+    body = json.loads(payload.decode("utf-8"))
+    await ws.close()
+    return body["session_id"], body["teleop_floor_held_by"]
+
+
+@pytest.mark.asyncio
+async def test_welcome_names_the_holder_known_to_the_arbiter(fixed_pin):
+    """``WELCOME.teleop_floor_held_by``: есть снимок арбитра — отвечает он, нет — местная заглушка."""
+    server = WSSServer(bridge=NoOpBridge(), pin=fixed_pin, require_teleop_floor=True)
+    async with TestClient(TestServer(build_app(server))) as client:
+        sid, hint = await _welcome_hint(server, client, fixed_pin)
+        assert hint == make_server_client_id(sid), "без арбитра руль выдаёт заглушка, как раньше"
+
+        server.update_floor_cache(AvatarFloorSnapshot(teleop_holder=None))
+        _, hint = await _welcome_hint(server, client, fixed_pin)
+        assert hint is None, "арбитр говорит «свободен» — клиент обязан слать заявку на руль"
+
+        server.update_floor_cache(AvatarFloorSnapshot(teleop_holder="telegram:7"))
+        _, hint = await _welcome_hint(server, client, fixed_pin)
+        assert hint == "telegram:7"
