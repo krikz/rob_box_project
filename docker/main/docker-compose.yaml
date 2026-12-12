@@ -154,6 +154,10 @@ services:
       - ROBOT_ID=${ROBOT_ID}  # Для генерации namespace
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
+      # Батч zenoh 8192 вместо 65535 (#5242, ADR-0179 §4, опыт Э9). У rtabmap и icp_odometry есть скрытый узел
+      # слушателя TF с непрочитанной очередью /parameter_events до 1000 сообщений. Сообщение в ней держит буфер
+      # приёма размером с батч: потолок очереди 62 МиБ на процесс при 65535 и около 9 МиБ при 8192.
+      - ZENOH_TX_BATCH_SIZE=8192
       # КРИТИЧНО: Путь к библиотекам Zenoh (vendor устанавливает в нестандартный путь)
       - LD_LIBRARY_PATH=/opt/ros/${ROS_DISTRO:-humble}/opt/zenoh_cpp_vendor/lib:/opt/ros/${ROS_DISTRO:-humble}/lib/aarch64-linux-gnu:/opt/ros/${ROS_DISTRO:-humble}/lib
       # IMU в оценке движения (решение Шифу 04.11: «заливаем, но пока не включаем»).
@@ -483,6 +487,9 @@ services:
       - ROBOT_ID=${ROBOT_ID}  # Для генерации namespace
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
+      # Батч zenoh 8192 вместо 65535 (#5242, ADR-0179 §4, опыт Э9): у пяти серверов nav2 та же непрочитанная
+      # очередь /parameter_events слушателя TF, что у rtabmap (пояснение — у сервиса rtabmap).
+      - ZENOH_TX_BATCH_SIZE=8192
       - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
       # Зоны скорости (решение Шифу 10.11): путь к yaml маски SpeedFilter внутри контейнера.
       # Пусто — зоны выключены (как раньше); задан — nav2 требует маску на месте (start_nav2_direct.sh).
