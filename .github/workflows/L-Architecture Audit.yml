@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       main_host:
-        description: "Main Pi SSH host"
+        description: "Main Pi SSH host. Empty: runner variable ROBBOX_MAIN_HOST, else 10.1.1.10 (as in L: Deploy and Verify)"
         required: false
-        default: "10.1.1.20"
+        default: ""
         type: string
       main_container:
         description: "Main Pi Docker container containing the ROS2 CLI"
@@ -15,9 +15,9 @@ on:
         default: "nav2"
         type: string
       vision_host:
-        description: "Vision Pi SSH host"
+        description: "Vision Pi SSH host. Empty: runner variable ROBBOX_VISION_HOST, else 10.1.1.11"
         required: false
-        default: "10.1.1.21"
+        default: ""
         type: string
       vision_container:
         description: "Vision Pi Docker container containing the ROS2 CLI"
@@ -25,9 +25,9 @@ on:
         default: "oak-d"
         type: string
       sound_host:
-        description: "Sound Pi SSH host (ADR-0159: voice stack)"
+        description: "Sound Pi SSH host (ADR-0159: voice stack). Empty: runner variable ROBBOX_SOUND_HOST, else 10.1.1.12"
         required: false
-        default: "10.1.1.22"
+        default: ""
         type: string
       sound_container:
         description: "Sound Pi Docker container containing the ROS2 CLI"
@@ -74,11 +74,11 @@ jobs:
     timeout-minutes: 15
     # Inputs reach run: scripts only through env, never as expressions inside the script.
     env:
-      MAIN_HOST: ${{ inputs.main_host }}
+      MAIN_HOST_INPUT: ${{ inputs.main_host }}
       MAIN_CONTAINER: ${{ inputs.main_container }}
-      VISION_HOST: ${{ inputs.vision_host }}
+      VISION_HOST_INPUT: ${{ inputs.vision_host }}
       VISION_CONTAINER: ${{ inputs.vision_container }}
-      SOUND_HOST: ${{ inputs.sound_host }}
+      SOUND_HOST_INPUT: ${{ inputs.sound_host }}
       SOUND_CONTAINER: ${{ inputs.sound_container }}
       RUNTIME_USER: ${{ inputs.runtime_user }}
       RUNTIME_TOPICS: ${{ inputs.runtime_topics }}
@@ -89,6 +89,36 @@ jobs:
         uses: actions/checkout@v7
         with:
           clean: true
+
+      # Куда ходить по ssh (#4375). Сборочная машина стоит вне сети робота и видит платы через проброс портов на
+      # роутере робота: адрес у трёх плат один, порт ssh у каждой свой. Адреса и порты — те же переменные раннера,
+      # что у деплоя (ROBBOX_MAIN_HOST, ROBBOX_MAIN_SSH_PORT и остальные); scripts/ci/board_ssh_targets.sh пишет файл
+      # настроек ssh с именами robbox-main / robbox-vision / robbox-sound. До 13.12.2026 здесь стояли адреса плат
+      # 10.1.1.20–22 из сети робота: после переезда сборочной машины шаг ниже падал с «Connection timed out».
+      - name: Board ssh targets
+        id: targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          main_host="${MAIN_HOST_INPUT:-${ROBBOX_MAIN_HOST:-10.1.1.10}}"
+          vision_host="${VISION_HOST_INPUT:-${ROBBOX_VISION_HOST:-10.1.1.11}}"
+          sound_host="${SOUND_HOST_INPUT:-${ROBBOX_SOUND_HOST:-10.1.1.12}}"
+          ssh_config="${RUNNER_TEMP:-/tmp}/robbox_audit_ssh_config"
+          board_targets="$(bash scripts/ci/board_ssh_targets.sh "$main_host" "$vision_host" "$sound_host" "$ssh_config")"
+          printf '%s\n' "$board_targets" >> "$GITHUB_ENV"
+          if ! printf '%s\n' "$board_targets" | grep -q '^main_pi_ip='; then
+            # Все порты 22: имён нет, платы зовутся по адресам.
+            {
+              echo "main_pi_ip=$main_host"
+              echo "vision_pi_ip=$vision_host"
+              echo "sound_pi_ip=$sound_host"
+            } >> "$GITHUB_ENV"
+          fi
+          if printf '%s\n' "$board_targets" | grep -q '^ssh_target_opts=-F '; then
+            echo "audit_ssh_config=$ssh_config" >> "$GITHUB_ENV"
+          else
+            echo "audit_ssh_config=" >> "$GITHUB_ENV"
+          fi
 
       - name: Check Pi SSH access
         shell: bash
@@ -105,20 +135,22 @@ jobs:
             sudo apt-get install -y sshpass
           fi
           command -v sshpass
-          targets=("$RUNTIME_USER@$MAIN_HOST")
+          targets=("$RUNTIME_USER@$main_pi_ip")
           if [ "$CAPTURE_VISION" = "true" ]; then
-            targets+=("$RUNTIME_USER@$VISION_HOST")
+            targets+=("$RUNTIME_USER@$vision_pi_ip")
           fi
           if [ "$CAPTURE_SOUND" = "true" ]; then
-            targets+=("$RUNTIME_USER@$SOUND_HOST")
+            targets+=("$RUNTIME_USER@$sound_pi_ip")
           fi
+          # ssh_target_opts пуст или `-F <файл настроек ssh> ` (шаг выше). IPQoS=none — как в деплое (#5535).
           for target in "${targets[@]}"; do
-            sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 "$target" "hostname"
+            # shellcheck disable=SC2086  # ssh_target_opts — два слова или ничего
+            sshpass -e ssh $ssh_target_opts -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o IPQoS=none "$target" "hostname"
           done
           echo "Runner: $(hostname)"
-          echo "Main Pi: $RUNTIME_USER@$MAIN_HOST"
-          echo "Vision Pi: $RUNTIME_USER@$VISION_HOST (capture_vision=$CAPTURE_VISION)"
-          echo "Sound Pi: $RUNTIME_USER@$SOUND_HOST (capture_sound=$CAPTURE_SOUND)"
+          echo "Main Pi: $RUNTIME_USER@$main_pi_addr port $main_pi_ssh_port"
+          echo "Vision Pi: $RUNTIME_USER@$vision_pi_addr port $vision_pi_ssh_port (capture_vision=$CAPTURE_VISION)"
+          echo "Sound Pi: $RUNTIME_USER@$sound_pi_addr port $sound_pi_ssh_port (capture_sound=$CAPTURE_SOUND)"
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -154,6 +186,9 @@ jobs:
             if [ -n "$RUNTIME_TOPICS" ]; then
               args+=(--topics "$RUNTIME_TOPICS")
             fi
+            if [ -n "$audit_ssh_config" ]; then
+              args+=(--ssh-config "$audit_ssh_config")
+            fi
             python tools/architecture_runtime_snapshot.py "${args[@]}"
           }
           # Both Pis see one shared Zenoh graph (run 36422274238: 52 == 52 == 52
@@ -165,15 +200,15 @@ jobs:
           if [ "$CAPTURE_VISION" = "true" ] || [ "$CAPTURE_SOUND" = "true" ]; then
             budget=240
           fi
-          capture "$MAIN_HOST" "$MAIN_CONTAINER" architecture/runtime-main.json
-          merge_args=(--capture "Main Pi|$MAIN_HOST|$MAIN_CONTAINER|architecture/runtime-main.json")
+          capture "$main_pi_ip" "$MAIN_CONTAINER" architecture/runtime-main.json
+          merge_args=(--capture "Main Pi|$main_pi_ip|$MAIN_CONTAINER|architecture/runtime-main.json")
           if [ "$CAPTURE_VISION" = "true" ]; then
-            capture "$VISION_HOST" "$VISION_CONTAINER" architecture/runtime-vision.json
-            merge_args+=(--capture "Vision Pi|$VISION_HOST|$VISION_CONTAINER|architecture/runtime-vision.json")
+            capture "$vision_pi_ip" "$VISION_CONTAINER" architecture/runtime-vision.json
+            merge_args+=(--capture "Vision Pi|$vision_pi_ip|$VISION_CONTAINER|architecture/runtime-vision.json")
           fi
           if [ "$CAPTURE_SOUND" = "true" ]; then
-            capture "$SOUND_HOST" "$SOUND_CONTAINER" architecture/runtime-sound.json
-            merge_args+=(--capture "Sound Pi|$SOUND_HOST|$SOUND_CONTAINER|architecture/runtime-sound.json")
+            capture "$sound_pi_ip" "$SOUND_CONTAINER" architecture/runtime-sound.json
+            merge_args+=(--capture "Sound Pi|$sound_pi_ip|$SOUND_CONTAINER|architecture/runtime-sound.json")
           fi
 
           python tools/architecture_runtime_merge.py --output architecture/runtime.json "${merge_args[@]}"
