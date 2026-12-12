@@ -1110,11 +1110,12 @@ jobs:
 
       # ADR-0178 (#5408): стартовый скрипт шлюза «робот — площадка» идёт на Main Pi в busybox sh. Ошибка в нём —
       # шлюз без адреса площадки или с линком мимо правил доступа: замечание shellcheck здесь блокирует.
-      # Поведение проверяет tests/unit/docker/test_site_gateway.py (job offline tests).
-      - name: Site gateway start script (ADR-0178)
+      # Скрипт ворот роутера площадки проверяет список адресов роботов: ошибка в нём — порт, открытый всей сети.
+      # Поведение проверяют tests/unit/docker/test_site_gateway.py и test_site_stack.py (job offline tests).
+      - name: Site gateway and site gate start scripts (ADR-0178)
         run: |
           shellcheck --shell=sh docker/common/scripts/zenoh-router/start_zenoh_site_gateway.sh
-          shellcheck --shell=sh docker/site/scripts/start_zenoh_site_router.sh
+          shellcheck --shell=sh docker/site/scripts/start_site_gate.sh
 
       # Issue #4375: платы за пробросом портов на роутере робота. board_ssh_targets.sh пишет файл
       # настроек ssh деплоя, check_board_role.sh останавливает деплой на чужой плате — замечание
