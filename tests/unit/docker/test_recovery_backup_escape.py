@@ -1,15 +1,13 @@
-"""BackUp достижим в каждом внешнем recovery-цикле NavigateToPose.
+"""Отъезд стоит первым ребёнком внешнего восстановления NavigateToPose, вместе с очисткой карт.
 
-RoundRobin (Humble nav2_behavior_tree) на первом SUCCESS делает haltChildren
-и возвращает SUCCESS; RecoveryNode зовёт haltChild(1), а RoundRobin::halt
-сбрасывает индекс в 0. Дети после первого недостижимы: первый ребёнок —
-единственный, кто при успехе реально выполняется. Раунд 3 Gate 2 (21.11,
-дерево a898292, стенд Depot, 2×10 целей): «Running backup» = 0,
-«Running spin 1.57» = 0; единственный global-clear в R1-B 04:33:24.811Z =
-единственный внешний цикл за 200 с. Поэтому отъезд стоит в первом ребёнке,
-вместе с очисткой карт. BackUp — штатный узел BehaviorTree.CPP v3 (плагин
-``backup`` уже в ``behavior_server``), без Script и без ``if``: Humble
-BT.CPP v3 узел Script не знает (прогон 18:47Z, #4797).
+Здесь проверяется устройство ветки в файле дерева, а не то, что исполняется. Исполняется круг: BackUp, Spin,
+Wait, снова BackUp — место в круге переживает цель, и отъезд достаётся одному восстановлению из трёх (#5570;
+копия правил узлов и запись стенда HIL 12.12.2026 — ``test_recovery_round_robin.py``). До 12.12.2026 в этом
+заголовке было записано, что исполняется только первый ребёнок: так прочитали прогон Gate 2 21.11 (дерево
+a898292, стенд Depot, 2×10 целей), где внешний цикл сработал один раз.
+
+BackUp — штатный узел BehaviorTree.CPP v3 (плагин ``backup`` уже в ``behavior_server``), без Script и без
+``if``: Humble BT.CPP v3 узел Script не знает (прогон 18:47Z, #4797).
 """
 
 from __future__ import annotations
@@ -47,8 +45,8 @@ def _recovery_actions() -> ET.Element:
 def test_recovery_round_robin_backs_up_before_spin():
     """Отъезд — в первом ребёнке RoundRobin, до Spin, без Script и if.
 
-    Первый ребёнок при успехе — единственный, кто реально выполняется:
-    SUCCESS → haltChild(1) → RoundRobin::halt сбрасывает индекс в 0.
+    Порядок детей — это порядок круга, а не «что исполнится»: каждое восстановление берёт следующего
+    (``test_recovery_round_robin.py``).
     """
     actions = _recovery_actions()
     assert [child.tag for child in actions] == [
