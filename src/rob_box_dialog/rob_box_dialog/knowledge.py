@@ -452,6 +452,16 @@ VOICE_DEFAULT_FILLER: Tuple[str, ...] = (
     "верни", "вернись", "вернуть", "обратно", "назад", "снова", "опять", "по", "своим", "твоим", "свое", "своё",
     "роботу", "робот", "мой", "к",
 )
+#: «Говори нормальным мужиком» (rob_box_project#5492, живой 12.12 08:25Z: после анекдота детским и женским телом
+#: Химеры Шифу попросил обычный голос этими словами — голос не сменился, модель ответила «нормальный мужик на
+#: связи»). Просьба об обычном голосе без слова «голос»: речевой глагол (:data:`VOICE_PLAIN_VERB_STEMS`), признак
+#: «обычного» (:data:`VOICE_DEFAULT_STEMS`) и «кем» говорить — точная форма творительного падежа из этой таблицы.
+#: Именительный («нормальный мужик») и другие падежи сюда не входят: «найди нормального мужика» — не про голос.
+VOICE_PLAIN_FORMS: Tuple[str, ...] = ("мужиком", "мужчиной", "парнем", "человеком", "роботом")
+VOICE_PLAIN_VERB_STEMS: Tuple[str, ...] = ("говор", "заговор", "разговарив")
+#: С этими словами та же фраза — разговор С человеком, а не голос: «говори с нормальным мужиком», «поговори со мной
+#: как с нормальным человеком».
+VOICE_PLAIN_NOT_WITH: Tuple[str, ...] = ("с", "со", "про", "о", "об")
 #: Стебель, которым реплика называет Химеру. Тот же, что в :data:`SOUND_STEMS` (группа ``sound``): нового списка нет,
 #: ``has_word`` ловит «химерой» / «химеру» / «химера».
 CHIMERA_STEM = "химер"
@@ -1116,10 +1126,42 @@ SOUND_UNNAMED: Tuple[str, ...] = (
     "robot_angry", "robot_concerned", "robot_confused", "robot_error", "robot_confused_alt", "robot_happy", "robot_power_up",
     "robot_stun", "robot_surprise", "robot_talk_1", "robot_talk_2", "robot_talk_3", "robot_talk_4", "robot_thinking",
     "robot_loop", "ui_activate", "ui_confirm", "ui_note_e")
+#: Стебель битбокса (rob_box_project#5492, слово Шифу 12.12: «хочу раскрыть потенциал химеры в акапелле, битбоксе»).
+#: Открывает группу ``sound`` (рисунки битбокса лежат клипами в поставке Химеры) и семью формы ``beatbox``
+#: (:func:`beatbox_asked`). Слово начинается с «бит» и само открывает группу музыки — срез тулов ею и заполнялся.
+BEATBOX_STEM = "битбокс"
+#: «Существо» поставки Химеры, чьи вызовы — готовые рисунки битбокса (``sound_pack/chimera/profile.json`` монорепо,
+#: каталог тулов: enum ``chimera_perform.creature``). Форма ``beatbox`` сужает перечень до него.
+BEATBOX_CREATURE = "битбокс"
+#: Глаголы, которыми просят битбокс, — точные формы, не основы: «зачитай битбокс», «сделай», «давай», «покажи»,
+#: «умеешь битбокс» (показать — лучший ответ). «Расскажи про битбокс» и «слушал битбокс» этих слов не содержат.
+BEATBOX_ASK_VERBS: Tuple[str, ...] = (
+    "зачитай", "зачитайте", "зачитать", "зачти", "читай", "читайте", "почитай", "прочитай", "прочти",
+    "сделай", "сделайте", "сделать", "давай", "давайте", "дай", "дайте", "выдай", "выдайте", "задай", "забей",
+    "покажи", "покажите", "показать", "изобрази", "изобразите", "изобразить",
+    "исполни", "исполните", "исполнить", "включи", "включите", "включить", "вруби", "врубай", "запусти", "поставь",
+    "спой", "спойте", "спеть", "сыграй", "сыграйте", "сыграть", "сбацай", "заряди", "качни", "жги",
+    "хочу", "хотим", "хочется", "можешь", "сможешь", "умеешь",
+)
+#: Формы слова, в которых битбокс — то, что просят сделать: «зачитай битбокс», «зачитай битбоксом». Родительный и
+#: предложный («история битбокса», «о битбоксе») — разговор о нём: просьбой не считаются.
+BEATBOX_OBJECT_FORMS: Tuple[str, ...] = ("битбокс", "битбоксом", "битбоксик")
+#: Глагол от того же слова — сам по себе просьба: «побитбоксь», «битбоксни».
+BEATBOX_VERB_FORMS: Tuple[str, ...] = (
+    "битбоксни", "битбоксь", "битбоксируй", "побитбоксь", "побитбокси", "забитбоксь", "забитбокси")
+#: Слово прямо перед «битбокс», с которым оно — тема разговора или подложка, а не просьба: «расскажи про битбокс»,
+#: «рэп под битбокс» (подложкой битбокс пока не идёт: рэп читается как раньше).
+BEATBOX_NOT_ASKED_AFTER: Tuple[str, ...] = ("про", "о", "об", "обо", "под", "такое", "значит", "слово")
+#: Отказ и стоп в той же реплике: «не надо битбокс», «хватит битбокса», «выключи битбокс».
+BEATBOX_REFUSALS: Tuple[str, ...] = (
+    "не", "нет", "без", "хватит", "стоп", "довольно", "достаточно", "выключи", "выруби", "останови", "прекрати",
+    "убери")
+#: Короткая реплика из одного слова «битбокс» и обращения («Робот, битбокс!») — просьба без глагола: столько слов.
+BEATBOX_BARE_WORDS_MAX = 3
 #: Основы группы ``sound``: «звук» плюс все названия звуков (порядок таблицы, без повторов).
 #: «химер» открывает разовое выступление Химерой (ADR-0175 §2.1) без новой регулярки в грамматике музыки.
 SOUND_STEMS: Tuple[str, ...] = tuple(dict.fromkeys(
-    ("звук", "химер") + tuple(stem for _, stems in SOUND_ALIASES_RU for stem in stems)))
+    ("звук", "химер", BEATBOX_STEM) + tuple(stem for _, stems in SOUND_ALIASES_RU for stem in stems)))
 #: Группа, которую открывает самопредставление («я Саша», «привет, я Борис», «меня зовут …»; ``words.introduces_self``).
 SELF_INTRO_GROUP = "people"
 #: Голос человека, а не робота: «запомни мой голос», «узнаёшь меня по голосу?» - биометрия собеседника (группа
@@ -4022,7 +4064,10 @@ class SingForm:
     """Что форма хода делает по пути пения: ``closed_tools`` — тулы вне среза и вне команды (новая музыка мимо
     выступления), ``needs_perform`` — команда обязана петь (``perform``), ``needs_tool`` — команда обязана позвать тул,
     ``kinds`` — допустимые ``perform.kind`` (пусто — вид из id пути), ``backings`` — допустимые подложки (пусто — все),
-    ``tool_actions`` — действие тула, которое форма оставляет в схеме (пусто — enum каталога как есть)."""
+    ``tool_actions`` — действие тула, которое форма оставляет в схеме (пусто — enum каталога как есть),
+    ``tool_values`` — значения полей тула, которые форма оставляет в их перечнях (``((поле, значения), …)``),
+    ``perform_closed`` — выступления в этом ходе нет вовсе: поля ``perform`` нет в схеме, команда с ним нарушает
+    форму."""
 
     closed_tools: Tuple[str, ...] = ()
     needs_perform: bool = False
@@ -4030,6 +4075,8 @@ class SingForm:
     kinds: Tuple[str, ...] = ()
     backings: Tuple[str, ...] = ()
     tool_actions: Tuple[str, ...] = ()
+    tool_values: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
+    perform_closed: bool = False
 
 
 #: ``live`` — робот поёт сам: ``perform`` вида из id под синт-подложку (``none`` закрыт), генерация и трек закрыты (бит
@@ -4053,6 +4100,12 @@ SING_FORMS: Mapping[str, SingForm] = MappingProxyType({
     # существо и вызов из схемы уходят — готовый WAV этим ходом не выбирается.
     # «скажи» / «сыграй» берут действие из :func:`chimera_form_actions`, не из этой строки.
     "chimera": SingForm(needs_tool=CHIMERA_TOOL, needs_perform=False, tool_actions=("sing",)),
+    # «зачитай битбокс» (rob_box_project#5492): готовый рисунок битбокса из поставки Химеры — тот же тул, действие
+    # call, существо сужено до битбокса. Выступления нет (живой 12.12 08:21Z: модель зачитала рэп из букв
+    # «бум, тк, пщщ»), заказ музыки закрыт: «битбокс» начинается с «бит», и срез иначе занят музыкой.
+    "beatbox": SingForm(closed_tools=("generate_music", "request_music", "dj_set"), needs_tool=CHIMERA_TOOL,
+                        tool_actions=("call",), tool_values=(("creature", (BEATBOX_CREATURE,)),),
+                        perform_closed=True),
 })
 #: Голова id пути хода «правка играющего» (``edit:<вид>+…``): музыка играет, а реплика её правит («сделай бит
 #: потяжелее», «ускорь», «добавь баса»; кейс Шифу 27.10 посреди рэпа, марафон n504–n506). Решает хост до модели тем же
@@ -4075,16 +4128,50 @@ def chimera_named(text: str) -> bool:
     return has_word(text or "", (CHIMERA_STEM,))
 
 
+def beatbox_asked(text: str) -> bool:
+    """Реплика просит битбокс (rob_box_project#5492): в ней слово «битбокс» в форме просьбы и сама просьба.
+
+    Слово — :data:`BEATBOX_OBJECT_FORMS` («битбокс», «битбоксом»); «история битбокса» — разговор о нём. Просьба —
+    глагол из :data:`BEATBOX_ASK_VERBS` («зачитай битбокс», «давай битбокс», «умеешь битбокс»), глагол от того же
+    слова (:data:`BEATBOX_VERB_FORMS`) или короткая реплика без глагола («Робот, битбокс!»,
+    :data:`BEATBOX_BARE_WORDS_MAX`). Не просьба: вопросительное слово до него («что такое битбокс», «как делать
+    битбокс»), слово темы или подложки прямо перед ним (:data:`BEATBOX_NOT_ASKED_AFTER`), отказ и стоп
+    (:data:`BEATBOX_REFUSALS`). Вейк здесь не снят (таблица вейков — у хоста), поэтому вопрос ищется по всей
+    реплике до слова, а не первым словом. Слова — как у :func:`rob_box_dialog.words.name_tokens`; новой регулярки нет.
+    """
+    from rob_box_dialog.words import name_tokens  # noqa: PLC0415 — words импортирует knowledge: цикл на уровне модуля
+
+    tokens = name_tokens(text or "")
+    spots = [i for i, token in enumerate(tokens) if token in BEATBOX_OBJECT_FORMS]
+    verbs = any(token in BEATBOX_VERB_FORMS for token in tokens)
+    if not (spots or verbs) or _beatbox_talk(tokens, spots):
+        return False
+    return verbs or len(tokens) <= BEATBOX_BARE_WORDS_MAX or bool(set(tokens) & set(BEATBOX_ASK_VERBS))
+
+
+def _beatbox_talk(tokens: Sequence[str], spots: Sequence[int]) -> bool:
+    """Реплика о битбоксе, а не просьба: отказ или стоп, вопросительное слово до него, слово темы прямо перед ним."""
+    first = spots[0] if spots else len(tokens)
+    if set(tokens) & set(BEATBOX_REFUSALS) or set(tokens[:first]) & set(QUESTION_LEADS):
+        return True
+    return any(i and tokens[i - 1] in BEATBOX_NOT_ASKED_AFTER for i in spots)
+
+
 def sing_family(route: str, over_music: bool = False, text: str = "") -> str:
     """Путь пения по id кандидата: ``live:*`` — ``live`` (музыка уже играет, ``over_music`` — ``live_over``); правка
     играющего ``edit:*`` (:data:`EDIT_ROUTE`) — ``edit``; иной непустой (``generate:*``, ``cache:*``) — ``generate``;
     «» — не пение. Живое пение, в реплике которого названа Химера (:func:`chimera_named`), — семья ``chimera``:
     форма требует ``chimera_perform``, а не ``perform`` (#5074). Пустой маршрут с тем же стеблем и глаголом
     «скажи» / «сыграй» (:func:`rob_box_dialog.chimera_offer.verb_action`) — та же семья (#5025): «сыграй» музыкой
-    пением не считается, а схема тула без семьи остаётся ``call``. «Покажи химеру» глагола нет — семья пуста."""
+    пением не считается, а схема тула без семьи остаётся ``call``. «Покажи химеру» глагола нет — семья пуста.
+    Просьба о битбоксе (:func:`beatbox_asked`) на пустом и на живом маршруте — семья ``beatbox`` (#5492): «спой
+    битбокс» хост считает пением, а «зачитай битбокс» — нет, звучать должен один и тот же клип. Генерацию
+    («сгенерируй песню про битбокс») и правку играющего семья не перебивает."""
     head = (route or "").split(":", 1)[0]
     if head == EDIT_ROUTE:
         return "edit"
+    if head in ("", "live") and beatbox_asked(text):
+        return "beatbox"
     if head == "live":
         if chimera_named(text):
             return "chimera"
@@ -4182,7 +4269,7 @@ def sing_kinds(route: str, text: str = "") -> Tuple[str, ...]:
     иначе — из :data:`SING_FORMS`; не пение — пусто (как в схеме). ``text`` — реплика хода: «химер» в ней
     переводит живое пение в семью ``chimera`` (вид из id пути, perform не обязателен)."""
     form = SING_FORMS.get(sing_family(route, text=text))
-    if form is None:
+    if form is None or form.perform_closed:  # семья ``beatbox``: выступления нет, звучит клип тула
         return ()
     kind = route.split(":")[1] if route.count(":") >= 1 else ""
     if form.kinds:
@@ -4219,9 +4306,21 @@ def chimera_tool_schema(schema: Mapping[str, Any], form: SingForm) -> Dict[str, 
         return out
     props["action"] = dict(props["action"])
     props["action"]["enum"] = list(form.tool_actions)
+    for name, values in form.tool_values:
+        _narrow_enum(props, name, values)
     from rob_box_dialog.chimera_offer import offered_schema
 
     return offered_schema(out, form.tool_actions)
+
+
+def _narrow_enum(props: Dict[str, Any], name: str, values: Sequence[str]) -> None:
+    """Перечень поля ``name`` — только ``values`` из тех, что каталог объявил. Каталог ни одного не объявил —
+    перечень остаётся как есть: форма не выдумывает значение, которого поставка не несёт (тул ответит отказом сам)."""
+    field = props.get(name)
+    offered = field.get("enum") if isinstance(field, Mapping) else None
+    kept = [value for value in values if value in (offered or ())]
+    if kept:
+        props[name] = {**field, "enum": kept}
 
 
 def chimera_model_schema(schema: Mapping[str, Any], form: Optional["SingForm"] = None) -> Dict[str, Any]:
@@ -4252,11 +4351,15 @@ def with_sing(schema: Mapping[str, Any], route: str, over_music: bool = False, t
     пении валидатор ставит первой из перечня — синт (или поверх играющего, ``over_music``) решает код
     (``command._fit_sing_backing``). Путь, где можно только петь (песня, рэп), — без полей ролей ``ROLE_FIELDS``: всё
     звучит голосом робота. «Спой … химерой» (``text``, :func:`chimera_named`) — семья ``chimera``: ``perform`` не
-    обязателен. Не пение — без изменений."""
+    обязателен. Форма без выступления (``SingForm.perform_closed``, семья ``beatbox``) — без поля ``perform``.
+    Не пение — без изменений."""
     form = SING_FORMS.get(sing_family(route, over_music, text))
     out = copy.deepcopy(dict(schema))
     perform = out.get("properties", {}).get("perform")
     if form is None or perform is None:
+        return out
+    if form.perform_closed:  # битбокс клипом (#5492): выступления в этом ходе нет — модель его не видит
+        out["properties"].pop("perform")
         return out
     kinds = sing_kinds(route, text)
     perform["properties"]["kind"] = _enum(kinds)
