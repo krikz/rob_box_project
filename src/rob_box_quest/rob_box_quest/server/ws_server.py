@@ -2170,7 +2170,9 @@ class WSSServer:
                         session.max_loop_lag_s,
                     )
                     try:
-                        await ws.close(code=4002, message=b"watchdog_timeout")
+                        await ws.close(
+                            code=WATCHDOG_CLOSE_CODE, message=WATCHDOG_CLOSE_MESSAGE
+                        )
                     finally:
                         session.close()
                     return
@@ -3041,6 +3043,63 @@ def _import_aiohttp_web():
     return web
 
 
+# Чем сторож закрывает сокет: один код и для сторожа сеанса, и для сторожа моста.
+WATCHDOG_CLOSE_CODE = 4002
+WATCHDOG_CLOSE_MESSAGE = b"watchdog_timeout"
+
+
+def _swallow_result(future) -> None:
+    """Забрать исход закрытия сокета: сокет мог закрыться сам, это не ошибка."""
+    if not future.cancelled():
+        future.exception()
+
+
+def close_sessions_on_client_silence(server: "WSSServer") -> int:
+    """Сторож моста сработал — закрыть сеансы молчащих клиентов. Зовётся из потока ROS.
+
+    Сторож моста (стоп робота и блокировка руля) и сторож сеанса (закрытие
+    сокета) следят за одной и той же тишиной, но каждый по своему таймеру:
+    мост проверяет раз в 0,1 с, сеанс — раз в 0,3 с. Тишину 0,6–0,9 с мост
+    замечал, а сторож сеанса мог пропустить: оператор оставался подключён с
+    заблокированным рулём, а блокировку снимает только новый HELLO
+    (issue #5579; сеанс 12.12.2026 в 19:12Z — тишина 0,73 с, руль
+    заблокирован, сеанс жив ещё минуту). Теперь срабатывание моста
+    закрывает сеанс тем же кодом 4002: клиент входит заново, HELLO снимает
+    блокировку.
+
+    Закрываются только сеансы, от которых нет ping дольше порога. Возвращает,
+    сколько закрытий назначено.
+    """
+    loop = server._send_loop
+    if loop is None or loop.is_closed():
+        return 0
+    scheduled = 0
+    for session_id, ws in list(server._ws_by_session.items()):
+        session = server._sessions.get(session_id)
+        if session is None or not session.watchdog_tripped():
+            continue
+        log.warning(
+            "quest: watchdog trip session=%s silent=%.2fs limit=%.1fs "
+            "pings=%d max_ping_gap=%.2fs loop_lag_max=%.2fs (сторож моста)",
+            session.session_id,
+            session.silent_for(),
+            WATCHDOG_TIMEOUT_S,
+            session.ping_count,
+            session.max_ping_gap_s,
+            session.max_loop_lag_s,
+        )
+        session.mark_closing("watchdog")
+        # Состояние «закрыт» — сразу: циклы сеанса (heartbeat, сторож) выходят
+        # сами и не пишут срабатывание второй раз, пока закрывается сокет.
+        session.close()
+        closing = asyncio.run_coroutine_threadsafe(
+            ws.close(code=WATCHDOG_CLOSE_CODE, message=WATCHDOG_CLOSE_MESSAGE), loop
+        )
+        closing.add_done_callback(_swallow_result)
+        scheduled += 1
+    return scheduled
+
+
 def build_app(server: WSSServer):
     """Собрать aiohttp Application: /healthz + /quest WS endpoint."""
     web = _import_aiohttp_web()
@@ -3071,5 +3130,6 @@ __all__ = [
     "NoOpBridge",
     "WSSServer",
     "build_app",
+    "close_sessions_on_client_silence",
     "ACTIVE_PIN",
 ]
