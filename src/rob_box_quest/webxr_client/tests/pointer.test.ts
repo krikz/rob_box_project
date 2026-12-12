@@ -279,6 +279,66 @@ describe("PointerSystem", () => {
     }
   });
 
+  it("a still press on a panel at another radius than the last grab is a click, not a drag", () => {
+    // Порог «клик или драг» считался от точки на сфере ПРОШЛОГО захвата:
+    // после панели в 2 м нажатие на панель в 1,2 м сразу давало «увёл на 0,8 м»,
+    // и панель прыгала под луч вместо клика.
+    const handlers = { onSelect: vi.fn(), onDragStart: vi.fn(), onDrag: vi.fn(), onDragEnd: vi.fn() };
+    const sys = new PointerSystem({ center: CENTER, handlers });
+    const far = panel(0, 1.6, -2);
+    const near = panel(1.2, 1.6, 0);
+    sys.addTarget({ id: "far", object: far, draggable: true });
+    sys.addTarget({ id: "near", object: near, draggable: true });
+
+    // Первый захват — дальняя панель (радиус 2 м).
+    sys.update(forward(false));
+    sys.update(forward(true));
+    sys.update(forward(false));
+    expect(handlers.onSelect).toHaveBeenLastCalledWith("far");
+
+    // Второй — ближняя (радиус 1,2 м), луч не двигается.
+    const right = (pressed: boolean) => ({ origin: CENTER, direction: { x: 1, y: 0, z: 0 }, pressed });
+    sys.update(right(false));
+    sys.update(right(true));
+    sys.update(right(true));
+    sys.update(right(false));
+    expect(handlers.onDragStart).not.toHaveBeenCalled();
+    expect(handlers.onSelect).toHaveBeenLastCalledWith("near");
+  });
+
+  it("measures the drag radius from the target's world position (consoles ride in a moving group)", () => {
+    const handlers = { onDragStart: vi.fn(), onDrag: vi.fn(), onDragEnd: vi.fn() };
+    const sys = new PointerSystem({ center: CENTER, handlers });
+    // Группа пультов опущена на 0,4 м (оператор сел); цель в ней — в 1,2 м от центра сферы.
+    const rig = new THREE.Group();
+    rig.position.y = -0.4;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 0.8), new THREE.MeshBasicMaterial());
+    mesh.position.set(0, 2.0, -1.2); // мировая точка (0, 1.6, −1.2)
+    rig.add(mesh);
+    rig.updateMatrixWorld(true);
+    sys.addTarget({ id: "console", object: mesh, draggable: true, minY: 0.2 });
+
+    sys.update(forward(false));
+    sys.update(forward(true));
+    sys.update(aside(true));
+    const pos = handlers.onDrag.mock.calls.at(-1)![1];
+    expect(Math.hypot(pos.x - CENTER.x, pos.y - CENTER.y, pos.z - CENTER.z)).toBeCloseTo(1.2, 3);
+  });
+
+  it("a target's own minY replaces the video-panel floor limit", () => {
+    const handlers = { onDragStart: vi.fn(), onDrag: vi.fn(), onDragEnd: vi.fn() };
+    const sys = new PointerSystem({ center: CENTER, handlers });
+    const mesh = panel(0, 1.6, -1.2);
+    sys.addTarget({ id: "console", object: mesh, draggable: true, minY: 0.2 });
+    sys.update(forward(false));
+    sys.update(forward(true));
+    // Луч вниз-вперёд под 45°: точка на сфере 1,2 м — на высоте 1,6 − 0,85 = 0,75 м.
+    sys.update({ origin: CENTER, direction: { x: 0, y: -1, z: -1 }, pressed: true });
+    const pos = handlers.onDrag.mock.calls.at(-1)![1];
+    expect(pos.y).toBeCloseTo(1.6 - 1.2 * Math.SQRT1_2, 3);
+    expect(pos.y).toBeLessThan(PANEL_MIN_Y);
+  });
+
   it("never drags a target marked non-draggable (buttons)", () => {
     const { sys, handlers } = setup(false);
     sys.update(forward(false));
@@ -414,6 +474,22 @@ describe("PointerSystem — resize via corner UV", () => {
     sys.update(forward(false));
     expect(handlers.onResizeEnd).toHaveBeenCalledWith("p1", "tl");
     expect(handlers.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("press in the corner of a button is a click: only draggable targets have resize corners", () => {
+    const handlers = {
+      onSelect: vi.fn(),
+      onResizeStart: vi.fn(),
+      onResizeEnd: vi.fn()
+    };
+    const sys = new PointerSystem({ center: CENTER, handlers });
+    sys.addTarget({ id: "button", object: meshWithUv({ x: 0.97, y: 0.04 }), draggable: false });
+    sys.update(forward(false));
+    sys.update(forward(true));
+    sys.update(forward(false));
+    expect(handlers.onResizeStart).not.toHaveBeenCalled();
+    expect(handlers.onResizeEnd).not.toHaveBeenCalled();
+    expect(handlers.onSelect).toHaveBeenCalledWith("button");
   });
 
   it("press in center is a drag, not a resize", () => {

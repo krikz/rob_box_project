@@ -7,8 +7,8 @@
 // «заткнуть робота» (off), и «включить оператора» (avatar_present).
 //
 // Разделение как в остальной сцене: формат/разбор и геометрия — чистая логика
-// (`parseSupervisorState`, `hitTest`, `panelGeometry`), рисование — canvas +
-// CanvasTexture на Plane-меше.
+// (`parseSupervisorState`, `hitTest`, поза пульта в console_layout.ts),
+// рисование — canvas + CanvasTexture на Plane-меше.
 //
 // Источник правды — `SupervisorState`, который супервизор публикует в
 // `/avatar/state` (msgpack: `mode`, `teleop_floor`, `voice_floor`,
@@ -16,12 +16,13 @@
 // панель показывает «неизвестно» и БЛОКИРУЕТ кнопки взятия floor (защита
 // от того, как оператор шлёт вслепую и клиент тут же репортит ack).
 //
-// Геометрия (по ADR-0027 R14 + дизайн §6 фаза P5):
-//   угол −145° от оператора — левый фланг за панелью «ГОЛОС» (−100°),
-//   зеркально «ПОТОКАМ» (+145°); вне сектора крыльев TARS (≈32°…88°);
-//   радиус 2.4 м, высота 1.45 (чуть ниже глаз), facing в центр.
+// Геометрия (issue #5550): правый пульт — спереди-внизу на +38°, под крылом
+// ТАРС 2, в 1,2 м от глаз и наклонён к ним; слева зеркально — «ГОЛОС»
+// (−38°), сбоку справа — «ПОТОКИ» (+98°). Правила и числа — в
+// console_layout.ts.
 
 import * as THREE from "three";
+import { CONSOLE_AZIMUTH_DEG, CONSOLE_HEIGHT_M, consolePose, consoleWidthM } from "./console_layout";
 import { markTextureDirty } from "./texture_uploads";
 import { decodeMsgpackMap } from "../wire/msgpack";
 
@@ -167,40 +168,15 @@ function parseFloor(v: unknown): Floor {
 
 // ───────────────────────── геометрия ─────────────────────────
 
-/** Положение панели режимов в градусах от оператора (−145°, левый фланг). */
-export const SUPERVISOR_PANEL_ANGLE_DEG = -145;
-export const SUPERVISOR_PANEL_RADIUS_M = 2.4;
-export const SUPERVISOR_PANEL_Y_M = 1.45;
-/** Размер панели в метрах: под размер всех кнопок внутри. */
-export const SUPERVISOR_PANEL_W_M = 0.95;
-export const SUPERVISOR_PANEL_H_M = 1.15;
-
-export interface PanelGeometry {
-  position: { x: number; y: number; z: number };
-  /** Нормаль к центру (единичная) — `facing` в сцену. */
-  facing: { x: number; z: number };
-}
-
 /**
- * Чистая геометрия (тестируется без Three.js). Угол отрицательный → слева;
- * −145° ставит панель на левый фланг за «ГОЛОСОМ» (−100°), не залезая
- * ни во фронт-сектор экрана-стены, ни в сектор крыла TARS1.
+ * Панель режимов — правый пульт (issue #5550): спереди-внизу, под крылом
+ * ТАРС 2, наклонена к глазам (console_layout.ts). Раньше стояла за спиной
+ * на −145° и была скрыта; в шлеме её нельзя было открыть вовсе.
  */
-export function panelGeometry(
-  angleDeg = SUPERVISOR_PANEL_ANGLE_DEG,
-  radius = SUPERVISOR_PANEL_RADIUS_M,
-  y = SUPERVISOR_PANEL_Y_M
-): PanelGeometry {
-  const a = (angleDeg * Math.PI) / 180;
-  const x = radius * Math.sin(a);
-  const z = -radius * Math.cos(a);
-  const fx = -Math.sin(a);
-  const fz = Math.cos(a);
-  return {
-    position: { x, y, z },
-    facing: { x: fx, z: fz }
-  };
-}
+export const SUPERVISOR_PANEL_ANGLE_DEG = CONSOLE_AZIMUTH_DEG.modes;
+/** Размер панели в метрах: высота пульта, ширина — по отношению сторон канваса (512×640). */
+export const SUPERVISOR_PANEL_H_M = CONSOLE_HEIGHT_M;
+export const SUPERVISOR_PANEL_W_M = consoleWidthM(512 / 640);
 
 // ───────────────────────── кнопки и hitTest ─────────────────────────
 
@@ -228,12 +204,18 @@ export interface PanelButton {
   hint: string;
 }
 
-/** Раскладка кнопок панели (сверху-вниз). */
+/**
+ * Раскладка кнопок панели (сверху-вниз).
+ *
+ * Кнопок режима три — по режимам, которые оператор может запросить
+ * (`WIRE_MODES` в arbiter_node.py; `telegram_active` включает сам Telegram).
+ * «Только рулю» и «Только голос» (`teleop_only`, `voice_only`) убраны: в
+ * автомате супервизора таких режимов нет, и на обе кнопки он всегда отвечал
+ * `bad_request` (issue #5550).
+ */
 export const PANEL_BUTTONS: ReadonlyArray<PanelButton> = Object.freeze([
   // Режимы
   { kind: "mode", key: "avatar_present", label: "Я оператор", hint: "Полный доступ" },
-  { kind: "mode", key: "teleop_only", label: "Только рулю", hint: "Без диалога" },
-  { kind: "mode", key: "voice_only", label: "Только голос", hint: "Без телеопа" },
   { kind: "mode", key: "mixed", label: "Смешанный", hint: "Руль + голос" },
   { kind: "mode", key: "off", label: "Выключить", hint: "Аватар молчит" },
   // Floor
@@ -242,89 +224,96 @@ export const PANEL_BUTTONS: ReadonlyArray<PanelButton> = Object.freeze([
 ]);
 
 /**
+ * Высоты рядов панели, px при высоте канваса 640 (остальные высоты
+ * масштабируются). На пульте 1 px — около 1,08 dmm: ряд 80 px — цель для
+ * луча в 86 dmm (норма — от 64), подпись 26 px — 28 dmm (норма текста 20–24).
+ */
+const LAYOUT_REF_H = 640;
+const LAYOUT = {
+  padX: 24,
+  padY: 18,
+  header: 46,
+  headerGap: 8,
+  modeRow: 84,
+  modeGap: 8,
+  sectionGap: 14,
+  floorRow: 80,
+  floorGap: 8,
+  dialogue: 84
+} as const;
+
+/**
  * Вычисляет экранный rect для каждой кнопки на канвасе размером
  * `${canvasW}×${canvasH}`. Чистая функция — детерминированно, без Three.js.
  *
  * Раскладка:
  *   ┌───────────────────────────────┐
- *   │  STATE LINE  ← статус аватара │
+ *   │  РЕЖИМЫ            вы оператор│  ← заголовок: имя пульта и режим
  *   ├───────────────────────────────┤
- *   │  [Я оператор]                 │  ← 5 mode-кнопок
- *   │  [Только рулю]                │
- *   │  [Только голос]               │
+ *   │  [Я оператор]                 │  ← mode-кнопки (PANEL_BUTTONS)
  *   │  [Смешанный]                  │
  *   │  [Выключить]                  │
  *   ├───────────────────────────────┤
- *   │  [Взять руль]  [Отдать руль]  │  ← 2 floor-кнопки (teleop + voice)
+ *   │  [Взять руль]  [Отдать руль]  │  ← 2 floor-строки (teleop + voice)
  *   │  [Взять голос] [Отдать голос] │
  *   ├───────────────────────────────┤
  *   │  [Диалог робота: вкл] ◀ toggle │
- *   ├───────────────────────────────┤
- *   │  «Стиль: скоро» — AV-28       │
  *   └───────────────────────────────┘
  *
- * Кнопка «Отдать» показывается только если floor удерживается этим
- * клиентом; «Взять» — если не удерживается. Этот выбор делает
- * `computePanelButtons(state, voiceOff)`.
+ * Ряды идут сверху вниз один за другим и не пересекаются. Раньше mode-кнопки
+ * забирали всю высоту, floor-строки считались от их низа и ложились под
+ * тумблер диалога, а строка «голос» уходила за нижний край канваса: панель
+ * была скрыта за спиной оператора, и этого никто не видел (issue #5550).
  */
 export function computeButtonLayout(canvasW: number, canvasH: number): {
-  stateLine: { x: number; y: number; w: number; h: number };
+  header: { x: number; y: number; w: number; h: number };
   floors: Record<"teleop" | "voice", { acquire: ButtonRect; release: ButtonRect }>;
   modeButtons: ButtonRect[];
   dialogueToggle: ButtonRect;
-  styleStub: { x: number; y: number; w: number; h: number };
 } {
   const modeCount = PANEL_BUTTONS.filter((b) => b.kind === "mode").length;
-  // верх — state line + padding
-  const PAD_X = 24;
-  const PAD_Y = 20;
-  const STATE_LINE_H = 64;
-  const MODE_GAP = 8;
-  const FLOOR_GAP = 8;
-  const DIALOGUE_H = 56;
-  const STYLE_H = 36;
+  const k = canvasH / LAYOUT_REF_H;
+  const padX = LAYOUT.padX;
+  const usableW = canvasW - 2 * padX;
 
-  // modeRows: одинаковой высоты, делят доступное пространство.
-  const modeTotalH = canvasH - 2 * PAD_Y - STATE_LINE_H - DIALOGUE_H - STYLE_H - 2 * FLOOR_GAP;
-  const modeRowH = (modeTotalH - (modeCount - 1) * MODE_GAP) / modeCount;
-
-  const stateLine = { x: PAD_X, y: PAD_Y, w: canvasW - 2 * PAD_X, h: STATE_LINE_H };
+  let y = LAYOUT.padY * k;
+  const header = { x: padX, y, w: usableW, h: LAYOUT.header * k };
+  y += header.h + LAYOUT.headerGap * k;
 
   const modeButtons: ButtonRect[] = [];
   for (let i = 0; i < modeCount; i += 1) {
-    const y = PAD_Y + STATE_LINE_H + i * (modeRowH + MODE_GAP);
     modeButtons.push({
       id: `${PANEL_TARGET_PREFIX}mode:${PANEL_BUTTONS[i].key}`,
       buttonId: `mode:${PANEL_BUTTONS[i].key}`,
-      rect: { x: PAD_X, y, w: canvasW - 2 * PAD_X, h: modeRowH }
+      rect: { x: padX, y, w: usableW, h: LAYOUT.modeRow * k }
     });
+    y += (LAYOUT.modeRow + (i < modeCount - 1 ? LAYOUT.modeGap : 0)) * k;
   }
+  y += LAYOUT.sectionGap * k;
 
   // Floors — две строки (teleop + voice), по 2 кнопки (Взять/Отдать).
-  const floorStartY = PAD_Y + STATE_LINE_H + modeCount * (modeRowH + MODE_GAP) + FLOOR_GAP;
-  const floorRowH = (modeTotalH - FLOOR_GAP) / 4; // две floor-строки делят остаток
+  const floorRowH = LAYOUT.floorRow * k;
+  const teleopY = y;
+  const voiceY = y + floorRowH + LAYOUT.floorGap * k;
   const floors: Record<"teleop" | "voice", { acquire: ButtonRect; release: ButtonRect }> = {
     teleop: {
-      acquire: makeFloorRect("teleop", "acquire", PAD_X, floorStartY, floorRowH, canvasW),
-      release: makeFloorRect("teleop", "release", PAD_X, floorStartY, floorRowH, canvasW)
+      acquire: makeFloorRect("teleop", "acquire", padX, teleopY, floorRowH, canvasW),
+      release: makeFloorRect("teleop", "release", padX, teleopY, floorRowH, canvasW)
     },
     voice: {
-      acquire: makeFloorRect("voice", "acquire", PAD_X, floorStartY + floorRowH + FLOOR_GAP, floorRowH, canvasW),
-      release: makeFloorRect("voice", "release", PAD_X, floorStartY + floorRowH + FLOOR_GAP, floorRowH, canvasW)
+      acquire: makeFloorRect("voice", "acquire", padX, voiceY, floorRowH, canvasW),
+      release: makeFloorRect("voice", "release", padX, voiceY, floorRowH, canvasW)
     }
   };
+  y = voiceY + floorRowH + LAYOUT.sectionGap * k;
 
-  const dialogueY = canvasH - PAD_Y - DIALOGUE_H - STYLE_H - FLOOR_GAP;
   const dialogueToggle: ButtonRect = {
     id: `${PANEL_TARGET_PREFIX}dialogue:toggle`,
     buttonId: "dialogue:toggle",
-    rect: { x: PAD_X, y: dialogueY, w: canvasW - 2 * PAD_X, h: DIALOGUE_H }
+    rect: { x: padX, y, w: usableW, h: LAYOUT.dialogue * k }
   };
 
-  const styleY = canvasH - PAD_Y - STYLE_H;
-  const styleStub = { x: PAD_X, y: styleY, w: canvasW - 2 * PAD_X, h: STYLE_H };
-
-  return { stateLine, floors, modeButtons, dialogueToggle, styleStub };
+  return { header, floors, modeButtons, dialogueToggle };
 }
 
 function makeFloorRect(
@@ -396,6 +385,9 @@ export function hitTest(
 
 // ───────────────────────── тексты / форматирование ─────────────────────────
 
+/** Сколько знаков подсказки (17 px, моноширинный) входит в кнопку во всю ширину панели. */
+export const DIALOGUE_HINT_MAX_CHARS = 43;
+
 /**
  * Подпись «кто держит» для индикатора floor. Использует короткую форму
  * (хвост после `:`) для длинных id, чтобы не растягивать UI. Для id < 8
@@ -420,14 +412,13 @@ export function floorOccupantLabel(
 }
 
 /**
- * Строка статуса аватара в верхней части панели. До STATE_UPDATE —
- * «неизвестно», чтобы кнопки floor были заблокированы.
+ * Режим аватара в заголовке панели. До первого STATE_UPDATE — «нет данных»:
+ * кнопки floor в это время заблокированы, и оператор должен видеть почему.
+ * Кто держит руль и голос, написано на самих кнопках floor.
  */
-export function formatStateLine(s: SupervisorState, selfClientId: string): string {
-  if (isUnknownState(s)) return "статус: неизвестно";
-  const teleop = floorOccupantLabel(s.teleop_floor, selfClientId);
-  const voice = floorOccupantLabel(s.voice_floor, selfClientId);
-  return `${humanMode(s.mode)} | руль: ${teleop} | голос: ${voice}`;
+export function formatModeBadge(s: SupervisorState): { text: string; known: boolean } {
+  if (isUnknownState(s)) return { text: "нет данных", known: false };
+  return { text: humanMode(s.mode), known: true };
 }
 
 /** Русское имя режима аватара для UI. */
@@ -458,18 +449,20 @@ export function formatDialogueToggle(state: SupervisorState, voiceOff: boolean):
   label: string;
   hint: string;
 } {
+  // Подсказка — одна строка 17 px на кнопке шириной 464 px: не длиннее
+  // DIALOGUE_HINT_MAX_CHARS знаков, иначе хвост уходит за край кнопки.
   if (isUnknownState(state)) {
     return { label: "Диалог робота: …", hint: "Статус неизвестен" };
   }
   if (voiceOff) {
     return {
       label: "Диалог робота: ВЫКЛ",
-      hint: "Глушит людей рядом (ReSpeaker). Микрофон очков продолжает работать."
+      hint: "Людей рядом не слышит, микрофон очков — да."
     };
   }
   return {
     label: "Диалог робота: ВКЛ",
-    hint: "Голос рядом слышим, микрофон очков тоже."
+    hint: "Слышит людей рядом и микрофон очков."
   };
 }
 
@@ -503,11 +496,18 @@ export interface SupervisorPanelHandle {
   showToast(message: string, level?: "warn" | "bad"): void;
   /** Адаптировать размер канваса под фактический меш (если пользователь drag-ом отрегулировал масштаб). */
   setCanvasSize(w: number, h: number): void;
+  /** Сколько раз панель перерисована (каждая перерисовка — заливка 512×640 на GPU). */
+  redrawCount(): number;
   dispose(): void;
 }
 
 const CANVAS_W = 512;
 const CANVAS_H = 640;
+/** Сколько висит баннер отказа, мс. */
+const TOAST_MS = 2500;
+/** Кегль подписи кнопки (потолок) и подсказки под ней, px канваса. */
+const LABEL_MAX_PX = 26;
+const HINT_PX = 17;
 const COLORS = {
   bg: "#0a0d11",
   accent: "#2ec27e",
@@ -534,10 +534,11 @@ export function createSupervisorPanel(
 
   const group = new THREE.Group();
   group.renderOrder = 15; // ниже stream_menu (20), чтобы меню видео-панелей всплывало поверх
-  const geom = panelGeometry();
-  group.position.set(geom.position.x, geom.position.y, geom.position.z);
-  group.rotation.y = Math.atan2(geom.facing.x, geom.facing.z);
-  group.visible = false;
+  const pose = consolePose(SUPERVISOR_PANEL_ANGLE_DEG);
+  group.position.set(pose.position.x, pose.position.y, pose.position.z);
+  group.rotation.set(pose.pitchRad, pose.yawRad, 0, "YXZ");
+  // Видна всегда (#5550): в шлеме нет клавиши M, а другого входа у панели не было.
+  group.visible = true;
 
   // Plane-меш для canvas-текстуры.
   const mesh = new THREE.Mesh(
@@ -589,23 +590,59 @@ export function createSupervisorPanel(
 
   let state: SupervisorState = UNKNOWN_STATE;
   let voiceOff = false;
-  let toast: { message: string; level: "warn" | "bad"; untilMs: number } | null = null;
+  let toast: { message: string; level: "warn" | "bad" } | null = null;
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
   const selfClientId = opts.selfClientId ?? "quest";
+  let redraws = 0;
+  let drawnKey = "";
+
+  /**
+   * Всё, от чего зависит картинка. Супервизор шлёт состояние раз в секунду
+   * и тогда, когда ничего не изменилось; панель теперь видна всегда, и
+   * перерисовка на каждое такое сообщение — это 1,3 МБ заливки в секунду
+   * (issue #5539). Перерисовываем, только когда ключ изменился.
+   */
+  function contentKey(): string {
+    const unknown = isUnknownState(state);
+    return JSON.stringify([
+      canvasW,
+      canvasH,
+      unknown,
+      unknown ? null : state.mode,
+      state.teleop_floor.held_by?.client_id ?? null,
+      state.voice_floor.held_by?.client_id ?? null,
+      voiceOff,
+      toast
+    ]);
+  }
+
+  function redrawIfChanged(): void {
+    const key = contentKey();
+    if (key === drawnKey) return;
+    drawnKey = key;
+    draw();
+  }
 
   function draw(): void {
+    redraws += 1;
     ctx.clearRect(0, 0, canvasW, canvasH);
     ctx.fillStyle = COLORS.panel;
     ctx.fillRect(0, 0, canvasW, canvasH);
 
     const layout = computeButtonLayout(canvasW, canvasH);
 
-    // State line
-    drawText(ctx, formatStateLine(state, selfClientId), layout.stateLine.x + 8, layout.stateLine.y + 22, COLORS.accent, 22, "left");
-    if (!isUnknownState(state)) {
-      const since = state.last_event_ts_ms > 0 ? `${state.last_event_ts_ms}` : "";
-      drawText(ctx, `${state.last_event}${since ? " · ts " + since : ""}`,
-        layout.stateLine.x + 8, layout.stateLine.y + 44, COLORS.mute, 14, "left");
-    }
+    // Заголовок: имя пульта слева, режим справа.
+    const badge = formatModeBadge(state);
+    drawText(ctx, "РЕЖИМЫ", layout.header.x, layout.header.y + 8, COLORS.accent, 28, "left");
+    drawText(
+      ctx,
+      badge.text,
+      layout.header.x + layout.header.w,
+      layout.header.y + 12,
+      badge.known ? "#d6dde5" : COLORS.warn,
+      22,
+      "right"
+    );
 
     // Mode buttons
     for (let i = 0; i < PANEL_BUTTONS.length; i += 1) {
@@ -654,38 +691,46 @@ export function createSupervisorPanel(
     const dt = formatDialogueToggle(state, voiceOff);
     drawButton(ctx, layout.dialogueToggle.rect, dt.label, dt.hint, voiceOff ? "warn" : "idle");
 
-    // Style stub (AV-28)
-    drawText(ctx, "Стиль: скоро", layout.styleStub.x + 8, layout.styleStub.y + 22, COLORS.mute, 16, "left");
-
     // Toast (красный/жёлтый баннер сверху)
-    if (toast && toast.untilMs > Date.now()) {
+    if (toast) {
       ctx.fillStyle = toast.level === "bad" ? COLORS.bad : COLORS.warn;
       ctx.fillRect(0, 0, canvasW, 24);
       drawText(ctx, toast.message, 8, 12, "#0a0d11", 16, "left");
-    } else if (toast) {
-      toast = null;
     }
 
     markTextureDirty(texture);
   }
 
+  function clearToast(): void {
+    if (toastTimer !== null) clearTimeout(toastTimer);
+    toastTimer = null;
+    toast = null;
+  }
+
   function showToast(message: string, level: "warn" | "bad" = "warn"): void {
-    toast = { message, level, untilMs: Date.now() + 2500 };
-    draw();
+    clearToast();
+    toast = { message, level };
+    // Баннер гаснет сам: ежесекундное сообщение супервизора панель больше не
+    // перерисовывает, и ждать его, чтобы стереть баннер, нельзя.
+    toastTimer = setTimeout(() => {
+      clearToast();
+      redrawIfChanged();
+    }, TOAST_MS);
+    redrawIfChanged();
   }
 
   function setState(next: SupervisorState): void {
+    const before = contentKey();
     state = next;
-    if (toast) {
-      // Проглатываем старый toast при новом state — пользователь увидел последнее.
-      toast = null;
-    }
-    draw();
+    // Состояние действительно сменилось — баннер про прошлый отказ устарел.
+    // Повтор того же состояния баннер не трогает: иначе он жил бы меньше секунды.
+    if (toast && contentKey() !== before) clearToast();
+    redrawIfChanged();
   }
 
   function setVoiceOff(off: boolean): void {
     voiceOff = off;
-    draw();
+    redrawIfChanged();
   }
 
   function setVisible(v: boolean): void {
@@ -707,10 +752,11 @@ export function createSupervisorPanel(
     canvas.width = canvasW;
     canvas.height = canvasH;
     rebuildButtonMeshes();
-    draw();
+    redrawIfChanged();
   }
 
   function dispose(): void {
+    clearToast();
     for (const [, m] of buttonMeshes) m.geometry.dispose();
     buttonMat.dispose();
     texture.dispose();
@@ -719,7 +765,7 @@ export function createSupervisorPanel(
   }
 
   // Первая отрисовка — сразу показываем UNKNOWN.
-  draw();
+  redrawIfChanged();
 
   return {
     object: group,
@@ -733,6 +779,7 @@ export function createSupervisorPanel(
     toggleVisible: toggleVisibleFn,
     showToast,
     setCanvasSize,
+    redrawCount: () => redraws,
     dispose
   };
 }
@@ -770,13 +817,15 @@ function drawButton(ctx: CanvasRenderingContext2D, r: ButtonVisualProps["rect"],
 
   ctx.fillStyle =
     visual === "active" ? "#0a0d11" : visual === "blocked" ? COLORS.mute : "#d6dde5";
-  ctx.font = `bold ${Math.max(14, Math.min(22, Math.floor(r.h * 0.42)))}px monospace`;
+  // На пульте 1 px ≈ 1,08 dmm: подпись 26 px — 28 dmm, подсказка 17 px — 18 dmm
+  // (норма текста 20–24 dmm; подсказка вторична и чуть мельче).
+  ctx.font = `bold ${Math.max(14, Math.min(LABEL_MAX_PX, Math.floor(r.h * 0.42)))}px monospace`;
   ctx.textBaseline = "top";
-  ctx.fillText(label, r.x + 12, r.y + 8);
+  ctx.fillText(label, r.x + 12, r.y + 10);
 
-  ctx.font = `12px monospace`;
-  ctx.fillStyle = visual === "active" ? "rgba(10,13,17,0.7)" : COLORS.mute;
-  ctx.fillText(hint, r.x + 12, r.y + r.h - 18);
+  ctx.font = `${HINT_PX}px monospace`;
+  ctx.fillStyle = visual === "active" ? "rgba(10,13,17,0.75)" : COLORS.mute;
+  ctx.fillText(hint, r.x + 12, r.y + r.h - HINT_PX - 10);
 }
 
 function drawText(

@@ -20,7 +20,7 @@
 
 import * as THREE from "three";
 import { markTextureDirty } from "./texture_uploads";
-import { panelGeometry } from "./supervisor_panel";
+import { CONSOLE_AZIMUTH_DEG, CONSOLE_HEIGHT_M, consolePose, consoleWidthM, faceEye } from "./console_layout";
 import {
   PROGRESS_STEPS,
   type ProgressStep,
@@ -138,13 +138,12 @@ export const LANG_LABELS: Readonly<Record<VoiceLanguage, string>> = {
 export const CANVAS_W = 512;
 
 /**
- * Геометрия панели: левый фланг (−100°), сразу за крылом TARS1 (речь TARS —
- * рядом с голосовым пайплайном). На +60° панель закрывала крыло TARS2.
+ * Геометрия панели — левый пульт (issue #5550): спереди-внизу, под крылом
+ * TARS1 (речь TARS — рядом с голосовым пайплайном), наклонён к глазам
+ * (console_layout.ts). Раньше панель стояла на −100°, за пределом поворота
+ * головы.
  */
-export const VOICE_PIPELINE_ANGLE_DEG = -100;
-export const VOICE_PIPELINE_RADIUS_M = 2.4;
-export const VOICE_PIPELINE_Y_M = 1.4;
-export const VOICE_PIPELINE_W_M = 0.95;
+export const VOICE_PIPELINE_ANGLE_DEG = CONSOLE_AZIMUTH_DEG.voice;
 
 export interface Rect {
   x: number;
@@ -357,11 +356,12 @@ export function pipelineCanvasHeight(layout: PipelineLayout): number {
 export const CANVAS_H = pipelineCanvasHeight(computePipelineLayout(CANVAS_W));
 
 /**
- * Высота панели держится в аспекте канваса — иначе текст и кнопки
- * растягиваются, а hit-test (нормированные UV → пиксели канваса) начинает
- * промахиваться мимо того, что оператор видит.
+ * Высота панели — высота пульта; ширина держится в аспекте канваса — иначе
+ * текст и кнопки растягиваются, а hit-test (нормированные UV → пиксели
+ * канваса) начинает промахиваться мимо того, что оператор видит.
  */
-export const VOICE_PIPELINE_H_M = (VOICE_PIPELINE_W_M * CANVAS_H) / CANVAS_W;
+export const VOICE_PIPELINE_H_M = CONSOLE_HEIGHT_M;
+export const VOICE_PIPELINE_W_M = consoleWidthM(CANVAS_W / CANVAS_H);
 
 // ───────────────────────── состояние для отрисовки ─────────────────────────
 
@@ -479,9 +479,9 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
 
   const group = new THREE.Group();
   group.renderOrder = 15; // как supervisor-панель
-  const geom = panelGeometry(VOICE_PIPELINE_ANGLE_DEG, VOICE_PIPELINE_RADIUS_M, VOICE_PIPELINE_Y_M);
-  group.position.set(geom.position.x, geom.position.y, geom.position.z);
-  group.rotation.y = Math.atan2(geom.facing.x, geom.facing.z);
+  const pose = consolePose(VOICE_PIPELINE_ANGLE_DEG);
+  group.position.set(pose.position.x, pose.position.y, pose.position.z);
+  group.rotation.set(pose.pitchRad, pose.yawRad, 0, "YXZ");
 
   const mesh = new THREE.Mesh(
     new THREE.PlaneGeometry(VOICE_PIPELINE_W_M, VOICE_PIPELINE_H_M),
@@ -756,9 +756,10 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
     },
     setPosition(x: number, y: number, z: number): void {
       group.position.set(x, y, z);
-      // Нормаль к центру (оператор в 0,0): direction = normalize(-x, -z).
-      const len = Math.hypot(x, z) || 1;
-      group.rotation.y = Math.atan2(-x / len, -z / len);
+      // Панель всегда смотрит оператору в глаза: и повернута к нему, и
+      // наклонена — на какой бы высоте её ни оставили.
+      const facing = faceEye({ x, y, z });
+      group.rotation.set(facing.pitchRad, facing.yawRad, 0, "YXZ");
     },
     getPosition(): { x: number; y: number; z: number } {
       return { x: group.position.x, y: group.position.y, z: group.position.z };

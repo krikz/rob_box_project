@@ -25,10 +25,9 @@ import {
   renderHud,
   VOICE_PIPELINE_ANGLE_DEG,
   VOICE_PIPELINE_H_M,
-  VOICE_PIPELINE_RADIUS_M,
-  VOICE_PIPELINE_W_M,
-  VOICE_PIPELINE_Y_M
+  VOICE_PIPELINE_W_M
 } from "../src/scene/voice_pipeline_panel";
+import { CONSOLE_HEIGHT_M, consolePose, sightAngles } from "../src/scene/console_layout";
 import type { VoiceLanguage, VoicePreset } from "../src/wire/messages";
 
 describe("renderHud", () => {
@@ -221,12 +220,19 @@ describe("hitTest", () => {
 });
 
 describe("геометрия панели", () => {
-  it("панель на левом фланге (−100°, рядом с крылом TARS1) и не в нуле", () => {
+  it("левый пульт спереди-внизу, под крылом TARS1 (issue #5550)", () => {
+    // Было −100°: за пределом удобного поворота головы.
     expect(VOICE_PIPELINE_ANGLE_DEG).toBeLessThan(0);
-    expect(VOICE_PIPELINE_RADIUS_M).toBeGreaterThan(0);
-    expect(VOICE_PIPELINE_Y_M).toBeGreaterThan(0);
-    expect(VOICE_PIPELINE_W_M).toBeGreaterThan(0);
-    expect(VOICE_PIPELINE_H_M).toBeGreaterThan(0);
+    expect(VOICE_PIPELINE_ANGLE_DEG).toBeGreaterThanOrEqual(-45);
+    const pose = consolePose(VOICE_PIPELINE_ANGLE_DEG);
+    expect(pose.position.x).toBeLessThan(0);
+    expect(pose.position.z).toBeLessThan(0);
+    expect(sightAngles(pose.position).elevationDeg).toBeLessThan(-20);
+  });
+
+  it("высота — высота пульта, ширина — в аспекте канваса (hit-test не промахивается)", () => {
+    expect(VOICE_PIPELINE_H_M).toBe(CONSOLE_HEIGHT_M);
+    expect(VOICE_PIPELINE_W_M / VOICE_PIPELINE_H_M).toBeCloseTo(CANVAS_W / CANVAS_H, 6);
   });
 });
 

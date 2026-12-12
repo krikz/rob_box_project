@@ -53,6 +53,12 @@ const BUTTON_H = 0.14;
 export const MAX_VISIBLE_ROWS = 8;
 /** Высота строки листания (◀ / счётчик / ▶). */
 const PAGER_H = 0.12;
+/**
+ * Полная высота меню, м: заголовок, все строки, листание, кнопки и подвал.
+ * По ней меню ужимают, когда открывают над пультом (console_layout.ts).
+ */
+export const TTS_MENU_HEIGHT_M =
+  HEADER_H + ROW_GAP + MAX_VISIBLE_ROWS * (ROW_H + ROW_GAP) + (PAGER_H + ROW_GAP) + (BUTTON_H + ROW_GAP) + FOOTER_H;
 /** Доля ширины под каждую стрелку листания. */
 const PAGER_ARROW_FRAC = 0.2;
 
@@ -78,6 +84,12 @@ export interface TtsPickerMenuHandle {
   render(state: TtsPickerState): void;
   /** Показать меню рядом с точкой (та же поза, что у stream_menu). */
   show(position: THREE.Vector3, facingAngleY: number): void;
+  /**
+   * Показать меню над пультом: середина его нижней кромки стоит в `bottom`,
+   * меню ужато в `scale` раз и растёт вверх (см. `consoleMenuPlacement`).
+   * Список стал длиннее или короче — низ остаётся на месте.
+   */
+  showAbove(bottom: THREE.Vector3, facingAngleY: number, scale: number): void;
   hide(): void;
   isVisible(): boolean;
   dispose(): void;
@@ -185,6 +197,23 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
   let prevEnabled = false;
   let nextEnabled = false;
 
+  /** Высота меню при текущем числе строк, м (без масштаба группы). */
+  let contentHeight = TTS_MENU_HEIGHT_M;
+  /** Привязка «над пультом»: где стоит нижняя кромка и во сколько раз меню ужато. */
+  let anchor: { bottom: THREE.Vector3; scale: number } | null = null;
+
+  /** Поставить меню так, чтобы его нижняя кромка стояла в точке привязки. */
+  function applyAnchor(): void {
+    if (!anchor) return;
+    // Начало координат меню — центр заголовка, на HEADER_H/2 ниже верхней кромки.
+    group.position.set(
+      anchor.bottom.x,
+      anchor.bottom.y + (contentHeight - HEADER_H / 2) * anchor.scale,
+      anchor.bottom.z
+    );
+    group.scale.setScalar(anchor.scale);
+  }
+
   /** Раскладка: header сверху, строки вниз, листание, кнопки и footer. */
   function layout(rowCount: number, showPager: boolean): void {
     let y = 0;
@@ -233,6 +262,8 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
     y -= BUTTON_H + ROW_GAP;
 
     footer.mesh.position.set(0, y - FOOTER_H / 2, 0);
+    contentHeight = HEADER_H / 2 - (y - FOOTER_H);
+    applyAnchor();
   }
 
   function drawHeader(state: TtsPickerState): void {
@@ -379,7 +410,15 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
     show(position: THREE.Vector3, facingAngleY: number): void {
       // Меню встаёт над точкой привязки и повёрнуто так же, как панель —
       // ровно как stream_menu.show (тот же слой глубины).
+      anchor = null;
       group.position.set(position.x, position.y + 0.5, position.z);
+      group.rotation.y = facingAngleY;
+      group.scale.setScalar(1);
+      group.visible = true;
+    },
+    showAbove(bottom: THREE.Vector3, facingAngleY: number, scale: number): void {
+      anchor = { bottom: bottom.clone(), scale };
+      applyAnchor();
       group.rotation.y = facingAngleY;
       group.visible = true;
     },

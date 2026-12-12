@@ -9,16 +9,24 @@
 // Состояние и транспорт живут в `SubscriptionManager` (state/), сцена только
 // рисует `SubscriptionsView` и сообщает клики через `onStreamsAction`.
 //
-// Геометрия: +145° от оператора, радиус 2.4 м — зеркально панели режимов
-// (−145°). Правый фланг за depth-панелью (+108°): крыло TARS2 лежит в
-// секторе ≈ 32°..88°, панель (0.95 м ≈ ±11°) — 134°..156°.
+// Геометрия (issue #5550): пульт справа-внизу на +98°, под видеопанелью
+// глубины (+108°); в 1,2 м от глаз и наклонён к ним. Потоки настраивают раз
+// за сеанс, поэтому спереди стоят «ГОЛОС» и «РЕЖИМЫ», а этот пульт — сбоку.
+// Правила и числа — в console_layout.ts.
 //
-// Скрыть/показать: клавиша P на десктопе и ярлык-вкладка под панелью в VR
+// Скрыть/показать: клавиша P на десктопе и ярлык-вкладка над панелью в VR
 // (STREAMS_TAB_TARGET_ID) — вкладка видна всегда, даже когда панель скрыта.
 
 import * as THREE from "three";
 import { markTextureDirty } from "./texture_uploads";
-import { panelGeometry } from "./supervisor_panel";
+import {
+  CONSOLE_AZIMUTH_DEG,
+  CONSOLE_HEIGHT_M,
+  consolePoint,
+  consolePose,
+  consoleWidthM,
+  type Vec3
+} from "./console_layout";
 import {
   PROFILE_IDS,
   PROFILE_LABELS,
@@ -26,30 +34,43 @@ import {
   type SubscriptionsView
 } from "../state/subscription_manager";
 
-export const STREAMS_PANEL_ANGLE_DEG = 145;
-export const STREAMS_PANEL_RADIUS_M = 2.4;
-export const STREAMS_PANEL_Y_M = 1.45;
-export const STREAMS_PANEL_W_M = 0.95;
+/**
+ * Панель «ПОТОКИ» — пульт справа-внизу (issue #5550), под видеопанелью
+ * глубины, наклонён к глазам (console_layout.ts). Раньше стояла за спиной
+ * на +145° в 2,4 м.
+ */
+export const STREAMS_PANEL_ANGLE_DEG = CONSOLE_AZIMUTH_DEG.streams;
 const CANVAS_W = 512;
 const CANVAS_H = 640;
-export const STREAMS_PANEL_H_M = (STREAMS_PANEL_W_M * CANVAS_H) / CANVAS_W;
+export const STREAMS_PANEL_H_M = CONSOLE_HEIGHT_M;
+export const STREAMS_PANEL_W_M = consoleWidthM(CANVAS_W / CANVAS_H);
 
 /** Префикс id кнопок панели в PointerSystem. */
 export const STREAMS_TARGET_PREFIX = "str:";
 
 /**
- * Вкладка-ярлык «ПОТОКИ» под панелью: показать/скрыть панель лучом в VR
+ * Вкладка-ярлык «ПОТОКИ» над панелью: показать/скрыть панель лучом в VR
  * (на десктопе то же делает клавиша P). Живёт ВНЕ группы панели — видна и
  * кликается, когда панель скрыта. Не начинается с `str:`: это не кнопка
  * панели, parseStreamsTargetId её не разбирает.
  */
 export const STREAMS_TAB_TARGET_ID = "strtab:toggle";
-export const STREAMS_TAB_W_M = 0.5;
-export const STREAMS_TAB_H_M = 0.12;
-/** Зазор между низом панели и вкладкой, м. */
-const STREAMS_TAB_GAP_M = 0.06;
-/** Центр вкладки по высоте: под нижней кромкой панели. */
-export const STREAMS_TAB_Y_M = STREAMS_PANEL_Y_M - STREAMS_PANEL_H_M / 2 - STREAMS_TAB_GAP_M - STREAMS_TAB_H_M / 2;
+export const STREAMS_TAB_W_M = 0.36;
+export const STREAMS_TAB_H_M = 0.08;
+/** Зазор между верхней кромкой панели и вкладкой, м. */
+const STREAMS_TAB_GAP_M = 0.015;
+
+/**
+ * Центр вкладки: на плоскости пульта, сразу над его верхней кромкой — между
+ * пультом и видеопанелью глубины. Под пультом она оказалась бы у ног.
+ */
+export function streamsTabCenter(): Vec3 {
+  return consolePoint(
+    consolePose(STREAMS_PANEL_ANGLE_DEG),
+    0,
+    STREAMS_PANEL_H_M / 2 + STREAMS_TAB_GAP_M + STREAMS_TAB_H_M / 2
+  );
+}
 
 /** Подпись вкладки. Чистая функция: говорит, что сделает клик. */
 export function streamsTabLabel(panelVisible: boolean): string {
@@ -177,9 +198,9 @@ export function createStreamsPanel(): StreamsPanelHandle {
 
   const group = new THREE.Group();
   group.renderOrder = 15; // ниже stream_menu (20), как у панели режимов
-  const geom = panelGeometry(STREAMS_PANEL_ANGLE_DEG, STREAMS_PANEL_RADIUS_M, STREAMS_PANEL_Y_M);
-  group.position.set(geom.position.x, geom.position.y, geom.position.z);
-  group.rotation.y = Math.atan2(geom.facing.x, geom.facing.z);
+  const pose = consolePose(STREAMS_PANEL_ANGLE_DEG);
+  group.position.set(pose.position.x, pose.position.y, pose.position.z);
+  group.rotation.set(pose.pitchRad, pose.yawRad, 0, "YXZ");
 
   const mesh = new THREE.Mesh(
     new THREE.PlaneGeometry(STREAMS_PANEL_W_M, STREAMS_PANEL_H_M),
@@ -201,8 +222,9 @@ export function createStreamsPanel(): StreamsPanelHandle {
     new THREE.MeshBasicMaterial({ map: tabTexture, transparent: true, depthTest: false })
   );
   tab.renderOrder = 16;
-  tab.position.set(geom.position.x, STREAMS_TAB_Y_M, geom.position.z);
-  tab.rotation.y = group.rotation.y;
+  const tabCenter = streamsTabCenter();
+  tab.position.set(tabCenter.x, tabCenter.y, tabCenter.z);
+  tab.rotation.set(pose.pitchRad, pose.yawRad, 0, "YXZ");
 
   function drawTab(): void {
     if (!tabCtx) return;
