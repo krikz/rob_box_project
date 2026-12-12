@@ -537,6 +537,7 @@ jobs:
             tests/unit/scripts/test_issue_5170_hil_off_ready.py \
             tests/unit/scripts/test_issue_5151_scan_drop_lag.py \
             tests/unit/scripts/test_issue_5324_boot_unit_env.py \
+            tests/unit/scripts/test_issue_5551_controller_image_check.py \
             tests/unit/scripts/test_lite_kit_dns_patch.py \
             tests/unit/scripts/test_log_watch.py \
             tests/unit/scripts/test_log_watch_cases.py \
