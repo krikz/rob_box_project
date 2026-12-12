@@ -24,7 +24,11 @@ tts_voice_registry.py — единый реестр голосов TTS-пров�
   ``VOICE_ALIASES`` («джовиалмен»). Имя в id переводит код (``voice_id_by_name``, #4086), а не модель.
 
 Дефолтные голоса зеркалят ``src/rob_box_voice/config/tts_node.yaml``:
-yandex → anton, minimax → male-qn-qingse, silero → aidar.
+yandex → anton, minimax → male-qn-qingse, silero → aidar, chimera → male.
+
+Химера (#5492) — свой движок на роботе (физическая модель голоса, не нейросеть и не облако): три тембра его CLI —
+три голоса каталога. Её зовут тем же путём, что любой голос (слово Шифу 11.12): «говори химерой» — мужской,
+«говори химерой детским» — детский. В цепочку запасных она не входит: звучит только по просьбе.
 """
 
 from __future__ import annotations
@@ -42,6 +46,8 @@ from dataclasses import dataclass
 #   female-shaonv — legacy-id, всё ещё работают на speech-02-hd, но в
 #   актуальном списке отсутствуют.
 # * Silero v5 — speaker id (aidar/baya/kseniya/xenia/eugene).
+# * Химера — тела движка CHIMERA (``chimera render speech <out> "ipa" male|female|child``, #5492). id с именем
+#   движка (``chimera_male``): голое «male» - слово, а не голос, по нему каталог чужого провайдера искать нельзя.
 PROVIDER_VOICES: dict[str, list[str]] = {
     "yandex": [
         "anton", "alena", "filipp", "jane", "omazh", "zahar",
@@ -71,6 +77,9 @@ PROVIDER_VOICES: dict[str, list[str]] = {
     "silero": [
         "aidar", "baya", "kseniya", "xenia", "eugene",
     ],
+    "chimera": [
+        "chimera_male", "chimera_female", "chimera_child",
+    ],
 }
 
 # Дефолтный голос провайдера (Q6/Q8). Значения совпадают с
@@ -80,6 +89,7 @@ DEFAULT_VOICES: dict[str, str] = {
     "yandex": "anton",
     "minimax": "male-qn-qingse",
     "silero": "aidar",
+    "chimera": "chimera_male",  # «говори химерой» без уточнения — мужской (слово Шифу 11.12)
 }
 
 #: Голос робота «по умолчанию» (#3803): провайдер, на котором он говорит «обычным голосом». Одна запись; голос
@@ -139,6 +149,10 @@ VOICE_METADATA: dict[str, "VoiceInfo"] = {
     "silero:kseniya": {"display_name": "Ксения",              "language": "ru-RU", "gender": "female", "presets": ["standard", "friendly"]},
     "silero:xenia":   {"display_name": "Ксения (v5)",         "language": "ru-RU", "gender": "female", "presets": ["standard", "friendly"]},
     "silero:eugene":  {"display_name": "Евгений (v5)",        "language": "ru-RU", "gender": "male",   "presets": ["standard", "authoritative"]},
+    # Химера — тела движка (#5492). Детский тембр без пола: роли любого пола он подходит после голосов её пола.
+    "chimera:chimera_male":   {"display_name": "Химера",         "language": "ru-RU", "gender": "male",    "presets": ["standard"]},
+    "chimera:chimera_female": {"display_name": "Химера женская", "language": "ru-RU", "gender": "female",  "presets": ["standard"]},
+    "chimera:chimera_child":  {"display_name": "Химера детская", "language": "ru-RU", "gender": "neutral", "presets": ["standard"]},
 }
 
 #: Другие имена голосов, которыми их называют люди и STT: кириллическая запись латинского имени. Остальные имена код берёт
@@ -149,6 +163,11 @@ VOICE_ALIASES: dict[str, tuple[str, ...]] = {
     "minimax:Chinese (Mandarin)_Gentle_Senior": ("Джентл Сениор",),
     "minimax:English_Whispering_girl": ("Виспериг гёрл",),
     "minimax:Portuguese_StrictBoss": ("Стрикт Босс",),
+    # Химера: то же название в другом роде («говори химерой детским») — имя голоса целиком, а не слово «детский»
+    # само по себе: оно есть и в обычной речи («детский стишок»), и в названии «Красивый друг детства».
+    "chimera:chimera_male": ("Химера мужская", "Химера мужской"),
+    "chimera:chimera_female": ("Химера женский",),
+    "chimera:chimera_child": ("Химера детский",),
 }
 
 _NAME_NOISE = re.compile(r"[\W_]+")
@@ -164,6 +183,15 @@ def _names_of(provider: str, voice_id: str) -> set[str]:
     key = f"{provider}:{voice_id}"
     meta = VOICE_METADATA.get(key) or {}
     names = (voice_id, voice_id.split("_", 1)[-1], meta.get("display_name", ""), *VOICE_ALIASES.get(key, ()))
+    return {k for k in map(_name_key, names) if k}
+
+
+def _own_names_of(provider: str, voice_id: str) -> set[str]:
+    """Ключи имён, по которым голос узнают из ДРУГОГО провайдера (:func:`find_voice`): id целиком, ``display_name``,
+    ``VOICE_ALIASES``. Хвоста id нет: «male» у ``chimera_male`` - слово о поле, а не имя голоса."""
+    key = f"{provider}:{voice_id}"
+    meta = VOICE_METADATA.get(key) or {}
+    names = (voice_id, meta.get("display_name", ""), *VOICE_ALIASES.get(key, ()))
     return {k for k in map(_name_key, names) if k}
 
 
@@ -361,8 +389,45 @@ def named_voices_for(provider: str) -> list[tuple[str, ...]]:
             for vid in voices_for(provider)]
 
 
+#: Разделитель ссылки на голос ДРУГОГО провайдера ``провайдер:id`` в реестре имён Tier-1. Тот же знак держит
+#: ``rob_box_dialog.knowledge.VOICE_ELSEWHERE_SEP`` (диалог реестр не импортирует; сверку держит тест).
+VOICE_REF_SEP = ":"
+
+
+def named_voices_elsewhere(provider: str) -> list[tuple[str, ...]]:
+    """Голоса ОСТАЛЬНЫХ провайдеров для Tier-1 «включи голос <имя>» (#5492): записи как у :func:`named_voices_for`,
+    только id - ссылка ``провайдер:id`` (:data:`VOICE_REF_SEP`). Грамматика читает их вторым кругом, когда у звучащего
+    провайдера голоса с таким именем нет, и отдаёт ``set_voice{voice, provider}``: «говори голосом Алёны» с MiniMax -
+    Яндекс, «говори химерой детским» - Химера. Порядок - каталога; провайдер неизвестен - голоса всех."""
+    return [(f"{other}{VOICE_REF_SEP}{vid}", *names)
+            for other in PROVIDER_VOICES if other != provider
+            for vid, *names in named_voices_for(other)]
+
+
+def find_voice(name: object, prefer: str = "") -> tuple[str, str]:
+    """``(провайдер, id)`` голоса каталога по id или имени (#5492). Первым - ``prefer`` (звучащий провайдер: его голос с
+    таким именем решает, имена - все, что знает :func:`voice_id_by_name`); затем остальные провайдеры - по id,
+    названию и алиасам (:func:`_own_names_of`: хвост id вроде «male» - слово, а не имя голоса), когда такой голос есть
+    ровно у одного. Не нашёлся или нашёлся у двух - ``("", "")``: код не угадывает (#4086). Так владелец голоса
+    исполняет просьбу без провайдера («Химера детская» при звучащем MiniMax), а не отвечает «голос недоступен» про
+    голос, который есть."""
+    if prefer:
+        own = str(name) if name in voices_for(prefer) else voice_id_by_name(prefer, name)
+        if own:
+            return prefer, own
+    key = _name_key(name)
+    found = [(provider, voice_id) for provider, ids in PROVIDER_VOICES.items() if provider != prefer
+             for voice_id in ids if key and key in _own_names_of(provider, voice_id)]
+    return found[0] if len(found) == 1 else ("", "")
+
+
+#: Провайдеры, которые звучат только по просьбе о них и запасными не бывают (#5492): Химера - голос-персонаж, а не
+#: рубеж отказа. Отвалился Яндекс - робот не заговорит Химерой сам; выбрана Химера и отказала - цепочка идёт дальше.
+ON_REQUEST_PROVIDERS: frozenset = frozenset({"chimera"})
+
+
 def known_provider(name: object) -> str:
-    """Провайдер синтеза из каталога (``yandex``/``minimax``/``silero``); не провайдер - ``""``.
+    """Провайдер синтеза из каталога (``yandex``/``minimax``/``silero``/``chimera``); не провайдер - ``""``.
 
     Одно правило для всех, кто читает ``/voice/tts/provider_state``: метка вроде ``prefetch`` (звучание готового
     пред-синтеза) или мусор не становится «фактическим провайдером», и каталог голосов от неё не пустеет (#4024).
@@ -402,7 +467,7 @@ def default_voice_for(provider: str) -> str:
 
 
 #: Как провайдера называют вслух (одна запись; латиницу TTS читает криво).
-PROVIDER_LABELS: dict[str, str] = {"yandex": "Яндекс", "minimax": "MiniMax", "silero": "Silero"}
+PROVIDER_LABELS: dict[str, str] = {"yandex": "Яндекс", "minimax": "MiniMax", "silero": "Silero", "chimera": "Химера"}
 
 #: Сколько характерных голосов показывать у провайдера в обзоре (по одному на пол) и каких не показывать.
 OVERVIEW_GENDERS: tuple[str, ...] = ("male", "female")
@@ -608,6 +673,7 @@ _YANDEX_ROLES: dict[str, frozenset[str]] = {
 _VOCAL_GENDER_OVERRIDE: dict[str, str] = {
     "yandex:omazh": "f",
     "yandex:rush": "m",
+    "chimera:chimera_child": "f",  # детский тембр высокий (основной тон 250 Гц): ближе к женскому вокалу
 }
 
 #: Проверенное на слух (Шифу, 13.10): Russian_ReliableMan + angry + weight 0.8.

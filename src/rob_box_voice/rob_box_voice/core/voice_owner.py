@@ -15,9 +15,19 @@ import os
 import types
 from typing import Any, Callable, Dict
 
-from rob_box_dialog_host.tts_voice_registry import resolve_voice
+from rob_box_dialog_host.tts_voice_registry import PROVIDER_VOICES, find_voice, resolve_voice
 
-PROVIDERS = ("yandex", "minimax", "silero")
+#: Провайдеры, чей голос можно выбрать, — ключи каталога голосов (один источник; Химера с #5492).
+PROVIDERS = tuple(PROVIDER_VOICES)
+
+
+def engine_refusal(node: Any, provider: str) -> str:
+    """Почему движок провайдера звучать не может (Химера: нет бинаря, не тот SHA, нет словаря); может — пусто.
+
+    Спрашивает адаптер ноды (``_<провайдер>_tts.refusal()``); адаптера или такого метода нет — пусто: облачный
+    провайдер о себе узнаёт только на синтезе, там за него отвечает цепочка."""
+    refusal = getattr(getattr(node, f"_{provider}_tts", None), "refusal", None)
+    return str(refusal() or "") if callable(refusal) else ""
 
 
 def read_state(path: str) -> Dict[str, Any]:
@@ -70,7 +80,7 @@ class VoiceOwner:
         """Применить сохранённый выбор (после рестарта голос не сбрасывается на дефолт провайдера)."""
         saved = read_state(self._path)
         provider, applied = saved.get("provider"), saved.get("applied")
-        if provider in PROVIDERS and applied:
+        if provider in PROVIDERS and applied and not engine_refusal(self._node, str(provider)):
             self._apply(str(provider), str(applied), "restore")
             self.state = saved
             self._node.get_logger().info(f"🎙️ голос восстановлен из {self._path}: {provider}/{applied}")
@@ -82,9 +92,19 @@ class VoiceOwner:
         except (TypeError, ValueError):
             payload = {}
         rid, voice = str(payload.get("request_id") or ""), str(payload.get("voice") or "").strip()
-        provider = str(payload.get("provider") or "").strip().lower() or str(self._node._effective_provider() or "")
+        provider = str(payload.get("provider") or "").strip().lower()
+        if not provider:
+            # Провайдера не назвали: голос ищем у звучащего, а нет у него — у того единственного, у кого он есть
+            # (#5492: «Химера детская» при звучащем MiniMax — Химера, а не «голос недоступен»).
+            sounding = str(self._node._effective_provider() or "")
+            provider = find_voice(voice, sounding)[0] or sounding
         if provider not in PROVIDERS:
             self._emit(rid, voice, "", provider, "unknown_provider")
+            return
+        refusal = engine_refusal(self._node, provider)
+        if refusal:  # движка нет: голос не меняем и не обещаем — фразу отказа строит диалог по причине
+            self._node.get_logger().warning(f"🎙️ голос {provider}/{voice or '—'} не применён: движок не готов ({refusal})")
+            self._emit(rid, voice, "", provider, f"engine_unavailable:{refusal}")
             return
         applied, fell_back = resolve_voice(provider, voice)
         self._apply(provider, applied, "voice_request")
