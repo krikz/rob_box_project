@@ -1829,7 +1829,8 @@ def _salvaged_phrase(engine: "TurnEngine", turn: _Turn, invalid: Invalid, result
                 and invalid.reason != kn.VIOLATION_SPEECH_ASKED):
         return said or ""
     if invalid.reason == kn.VIOLATION_MUSIC_PROMISE:
-        return engine._pick(music_promise_key(turn.music_stopped, snap.music_playing))
+        unasked = start_unasked(invalid, turn.text)
+        return engine._pick(music_promise_key(turn.music_stopped, snap.music_playing, unasked))
     if invalid.reason == kn.VIOLATION_VOICE_PROMISE:
         return engine._pick(kn.VOICE_PROMISE_PHRASE)
     if invalid.reason == kn.VIOLATION_SEARCH_PROMISE:
@@ -1844,13 +1845,30 @@ def search_promise_phrase(engine: "TurnEngine", turn: _Turn) -> str:
     return query_fallback(searched) if searched else engine._pick(kn.SEARCH_PROMISE_PHRASE)
 
 
-def music_promise_key(stopped: bool, playing: bool) -> str:
+def music_promise_key(stopped: bool, playing: bool, unasked: bool = False) -> str:
     """Ключ фразы кода после обещания действия с музыкой без тула и после повтора (ADR-0148: об исходе говорит
     код по событию владельца, а не слова модели): ход сам выключил музыку (``_Turn.music_stopped``, исход ``done`` стоп-тула)
     - «Музыку я уже выключил.»; музыка не играет (снимок сессии) - «Сейчас музыка не играет.»; играет, а обещание не
-    исполнено - «Сделать с музыкой ничего не получилось…». Стоп хода сильнее снимка: снимок плеера приходит позже стопа."""
+    исполнено - «Сделать с музыкой ничего не получилось…». Стоп хода сильнее снимка: снимок плеера приходит позже стопа.
+    ``unasked`` (:func:`start_unasked`): модель сама пообещала включить музыку, человек о музыке не говорил, и она не
+    играет - состояние плеера тут ответ не на тот вопрос, звучит общая фраза ``INVALID_COMMAND_PHRASE``."""
     state = "stopped" if stopped else "playing" if playing else "silent"
+    if state == "silent" and unasked:
+        return kn.INVALID_COMMAND_PHRASE
     return kn.MUSIC_PROMISE_PHRASES[state]
+
+
+def start_unasked(invalid: Invalid, text: str) -> bool:
+    """Обещание только ВКЛЮЧИТЬ музыку, о которой человек в реплике не говорил (rob_box_project#5538, п.2). Живой ход
+    12.12.2026: на «расскажи, что ты умеешь» модель сказала «ещё я включаю музыку», повторы кончились, и код ответил
+    «Сейчас музыка не играет» - про музыку никто не спрашивал. Вид обещания - из нарушения, не из слов модели: тулы,
+    что его исполнили бы (``Violation.allowed``), все из вида ``start``; человек музыку не называл
+    (``tools_view.music_asked``). Обещания стопа и громкости сюда не входят: «сделаю потише» при молчащем плеере
+    по-прежнему получает правду о состоянии (n709), как и любое обещание на реплику о музыке."""
+    keeps = {tool for violation in invalid.all if violation.reason == kn.VIOLATION_MUSIC_PROMISE
+             for tool in violation.allowed}
+    only_start = bool(keeps) and keeps <= set(kn.MUSIC_PROMISES["start"].tools)
+    return only_start and not music_asked(text)
 
 
 def robot_owed(snapshot: SessionSnapshot, turn: "_Turn", cmd: Command) -> bool:
@@ -2780,6 +2798,6 @@ __all__ = ["ASK_MARK", "Answer", "ChainRun", "close_chain", "settle", "start_cha
            "BACKGROUND_SUMMARY", "SAD_FACE", "Shown", "TurnEngine", "answer_recognized", "command_face", "command_form", "done_expression",
            "asked_voice", "finish_stage", "hand_perform", "held_expression", "host_sections", "shown_face",
            "foreign_keys", "invalid_emotion", "outcome_phrase", "over_ordered_music", "owed_reason", "query_answer",
-           "music_promise_key", "query_fallback", "recent_results", "considered", "owed_now", "read_calls", "reread_reason", "unbacked_claims", "unclaimed_without_retry",
+           "music_promise_key", "start_unasked", "query_fallback", "recent_results", "considered", "owed_now", "read_calls", "reread_reason", "unbacked_claims", "unclaimed_without_retry",
            "unnamed_without_retry", "unreread", "robot_owed", "show_queue_phrase", "stop_performance", "tier1_actions", "tier1_face", "tier1_for",
            "tier1_phrase", "turn_kept", "turn_work", "answer_tool", "unrepeated", "voices_passed", "words_owed"]
