@@ -256,6 +256,9 @@ pis:
               extensions: [".ts", ".json", ".html"]
             - paths: [src/rob_box_core]
               extensions: [".py"]
+            # #5559: quest_node разбирает /avatar/state кодеком супервизора.
+            - paths: [src/rob_box_supervisor/rob_box_supervisor]
+              extensions: [".py"]
             # ADR-0150 PR-2 (#3687): quest_node читает SpeakerResult.
             - paths: [src/rob_box_dialog_msgs]
               extensions: [".msg", ".srv", "CMakeLists.txt", "package.xml"]

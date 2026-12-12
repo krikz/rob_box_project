@@ -72,6 +72,7 @@ from .core.teleop import TeleopController
 from .server.session import WATCHDOG_TIMEOUT_S as SESSION_WATCHDOG_TIMEOUT_S
 from .server.ws_server import NoOpBridge, WSSServer, build_app
 from .streams.alerts import Alert, AlertThresholds, evaluate_alerts
+from .avatar_state_codec import decode_avatar_state, report_missing_avatar_state_decoder
 from .streams.battery import parse_battery_json, voltage_to_pct
 from .streams.lidar import scan_to_payload
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
@@ -94,7 +95,6 @@ from .streams.wifi import read_wifi_rssi
 from .tars_stage_relay import TarsStageRelay  # noqa: E402
 
 log = logging.getLogger(__name__)
-
 
 # Throttle публикации cmd_vel_quest (meta-quest-api.md §9):
 # "не чаще 30 Гц, на повторный seq сервер отбрасывает".
@@ -1482,16 +1482,10 @@ class QuestBridge:
             raw_bytes = raw_text.encode("latin-1")
         except UnicodeEncodeError:
             return
-        # Валидация через единый decoder (запрет собственного парсера).
-        try:
-            from rob_box_supervisor.core.state import (
-                unpack as _state_unpack,
-            )  # noqa: WPS433
-
-            decoded_state = _state_unpack(raw_bytes)
-        except Exception as exc:  # noqa: BLE001
-            # Schema-version mismatch или мусор — не падаем, лог + пропуск.
-            self._node.get_logger().debug(f"avatar/state decode skipped: {exc}")
+        # Валидация через единый decoder (запрет собственного парсера). None — другая версия
+        # схемы, мусор или в окружении нет кодека (об этом ошибка в журнале, avatar_state_codec).
+        decoded_state = decode_avatar_state(raw_bytes)
+        if decoded_state is None:
             return
 
         with self._avatar_state_lock:
@@ -2063,6 +2057,9 @@ class QuestNode(Node):
             )
         except Exception:  # pragma: no cover
             self._avatar_state_sub = None
+        # Разборщик проверяем на старте, а не на первом сообщении: если пакета в образе нет,
+        # ошибка стоит в начале журнала узла (#5559).
+        report_missing_avatar_state_decoder(self.get_logger())
         # Подписки для стримов (Phase 1.4 v2: lidar + camera_rear-фолбэк через
         # ROS; остальные камеры — мимо ROS через CameraProvider).
         self._odom_sub = self.create_subscription(Odometry, "/odom", self._on_odom, _RE)
