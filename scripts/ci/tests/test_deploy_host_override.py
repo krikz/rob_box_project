@@ -268,15 +268,40 @@ def test_ssh_resolves_the_names_to_the_forwarded_address_and_port():
 
 
 def test_ssh_opts_are_byte_for_byte_the_old_ones_without_ports():
-    """Без проброса SSH_OPTS не меняется: приставка пуста, остальное — прежняя строка."""
+    """Без проброса SSH_OPTS не меняется: приставка пуста, остальное — прежняя строка.
+
+    Прежняя строка с 12.12.2026 кончается на ``-o IPQoS=none`` (#5535).
+    """
     line = _ssh_opts_line()
     assert line.startswith(
         'echo "SSH_OPTS=${ssh_target_opts}-o StrictHostKeyChecking=no '
     )
     assert line.replace("${ssh_target_opts}", "") == (
         'echo "SSH_OPTS=-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 '
-        '-o ServerAliveInterval=5 -o ServerAliveCountMax=3" >> $GITHUB_ENV'
+        '-o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o IPQoS=none" >> $GITHUB_ENV'
     )
+
+
+@pytest.mark.skipif(shutil.which("ssh") is None, reason="нужен клиент ssh")
+def test_deploy_ssh_does_not_mark_its_packets():
+    """Настоящий ssh с SSH_OPTS деплоя не метит пакеты классом обслуживания (#5535).
+
+    12.12.2026 точка доступа площадки не доставляла кадры одного приоритета.
+    Клиент ssh по умолчанию метит пакеты 0x10 и 0x08: оба значения попадали
+    в этот приоритет. С IPQoS=none метки нет ни в каком сеансе.
+    """
+    line = _ssh_opts_line().replace("${ssh_target_opts}", "")
+    ssh_opts = re.fullmatch(r'echo "SSH_OPTS=(.*)" >> \$GITHUB_ENV', line).group(1)
+    resolved = subprocess.run(
+        ["ssh", *ssh_opts.split(), "-G", "ros2@10.1.1.10"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    ).stdout.splitlines()
+    assert "ipqos none none" in resolved, [
+        row for row in resolved if row.startswith("ipqos")
+    ]
 
 
 @pytest.mark.parametrize("port", ["0", "65536", "22a", "-1", "2220 2221"])

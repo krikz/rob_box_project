@@ -374,6 +374,24 @@ class BuildContext(NamedTuple):
     apt_proxy: str  # http://host.docker.internal:3142
     docker_tag: str  # needs.prepare.outputs.docker_tag (dev|test|latest|local)
     msgs_image: str = ""  # msgs_image_ref(): общий образ ROS-сообщений
+    arch_suffix: str = ""  # arch_suffix(): "" для платформы робота, "-amd64" для linux/amd64
+
+
+def arch_suffix(manifest: dict[str, Any], platform: str | None) -> str:
+    """Хвост тегов для платформы сборки: "" — платформа робота, иначе `-<arch>`.
+
+    Платформа робота — `defaults.platform` манифеста (linux/arm64). Её образы лежат
+    в реестре под тегами без хвоста, и деплой робота читает именно их. Та же цель,
+    собранная под другую платформу (#5573: `quest` под linux/amd64 для площадки),
+    получает хвост у КАЖДОГО тега и у каждой ссылки на нашу базу: иначе сборка
+    положила бы образ под имя образа робота и перезаписала его.
+    """
+    default = (manifest.get("defaults") or {}).get("platform")
+    if not platform or platform == default:
+        return ""
+    if not re.fullmatch(r"linux/[a-z0-9]+", platform):
+        raise ManifestError(f"--platform {platform!r}: нужен вид linux/<arch>, например linux/amd64")
+    return "-" + platform.split("/", 1)[1]
 
 
 def build_context(
@@ -384,6 +402,7 @@ def build_context(
     local_prefix: str | None = None,
     ros_distro: str | None = None,
     repo_root: str | Path = REPO_ROOT,
+    platform: str | None = None,
 ) -> BuildContext:
     """Собирает BuildContext из defaults манифеста, с переопределением из CLI.
 
@@ -397,6 +416,7 @@ def build_context(
     registry = defaults.get("registry") or {}
     local = local_prefix or registry["local"]
     distro = ros_distro or defaults["ros_distro"]
+    suffix = arch_suffix(manifest, platform)
     return BuildContext(
         image_prefix=image_prefix or registry["ghcr"],
         local_prefix=local,
@@ -405,8 +425,9 @@ def build_context(
         apt_proxy=defaults["apt_proxy"],
         docker_tag=docker_tag,
         msgs_image=msgs_image_ref(
-            manifest, local_prefix=local, ros_distro=distro, repo_root=repo_root
+            manifest, local_prefix=local, ros_distro=distro, repo_root=repo_root, suffix=suffix
         ),
+        arch_suffix=suffix,
     )
 
 
@@ -419,10 +440,10 @@ def build_context(
 # прогонами без правок .msg — по нему сборка и решает, нужна ли она.
 
 
-def _msgs_base_image(manifest: dict[str, Any], ros_distro: str) -> str:
+def _msgs_base_image(manifest: dict[str, Any], ros_distro: str, suffix: str = "") -> str:
     defaults = manifest.get("defaults") or {}
     family = manifest["msgs_image"]["base"]["family"]
-    return f"{defaults['base_registry']}:{family}-{ros_distro}"
+    return f"{defaults['base_registry']}:{family}-{ros_distro}{suffix}"
 
 
 def msgs_image_ref(
@@ -431,8 +452,12 @@ def msgs_image_ref(
     local_prefix: str,
     ros_distro: str,
     repo_root: str | Path = REPO_ROOT,
+    suffix: str = "",
 ) -> str:
     """`<local_prefix>:msgs-<ros_distro>-<хэш12>`; "" — секции msgs_image нет.
+
+    `suffix` — хвост платформы (`arch_suffix`): он входит и в ссылку на базу, и в
+    сам тег. Для платформы робота хвост пуст, и тег тот же, что был до #5573.
 
     Хэш sha256 — по ссылке на базу, Dockerfile и всем файлам src/<пакет>:
     относительный путь + содержимое, CRLF → LF (чекаут на Windows и в CI
@@ -453,11 +478,11 @@ def msgs_image_ref(
             for f in pkg_dir.rglob("*")
             if f.is_file() and "__pycache__" not in f.parts
         ]
-    digest = hashlib.sha256(_msgs_base_image(manifest, ros_distro).encode() + b"\0")
+    digest = hashlib.sha256(_msgs_base_image(manifest, ros_distro, suffix).encode() + b"\0")
     for rel, f in sorted((f.relative_to(root).as_posix(), f) for f in files):
         digest.update(rel.encode() + b"\0")
         digest.update(f.read_bytes().replace(b"\r\n", b"\n") + b"\0")
-    return f"{local_prefix}:msgs-{ros_distro}-{digest.hexdigest()[:12]}"
+    return f"{local_prefix}:msgs-{ros_distro}-{digest.hexdigest()[:12]}{suffix}"
 
 
 def msgs_image_entry(manifest: dict[str, Any], ctx: BuildContext) -> dict[str, str]:
@@ -467,7 +492,7 @@ def msgs_image_entry(manifest: dict[str, Any], ctx: BuildContext) -> dict[str, s
     if not section:
         raise ManifestError("manifest has no msgs_image")
     build_args = [
-        f"BASE_IMAGE={_msgs_base_image(manifest, ctx.ros_distro)}",
+        f"BASE_IMAGE={_msgs_base_image(manifest, ctx.ros_distro, ctx.arch_suffix)}",
         f"APT_PROXY={ctx.apt_proxy}",
     ]
     return {
@@ -492,8 +517,8 @@ def tag_basename(name: str, svc: dict[str, Any], ctx: BuildContext) -> str:
     "tag naming is inconsistent" в коде workflow).
     """
     if (svc.get("tag") or {}).get("ros_distro", True):
-        return f"{name}-{ctx.ros_distro}-{ctx.docker_tag}"
-    return f"{name}-{ctx.docker_tag}"
+        return f"{name}-{ctx.ros_distro}-{ctx.docker_tag}{ctx.arch_suffix}"
+    return f"{name}-{ctx.docker_tag}{ctx.arch_suffix}"
 
 
 def _base_image(svc: dict[str, Any], services: dict[str, Any], ctx: BuildContext):
@@ -502,7 +527,7 @@ def _base_image(svc: dict[str, Any], services: dict[str, Any], ctx: BuildContext
     if not base:
         return None
     if base.get("family"):
-        return f"{ctx.base_registry}:{base['family']}-{ctx.ros_distro}"
+        return f"{ctx.base_registry}:{base['family']}-{ctx.ros_distro}{ctx.arch_suffix}"
     dep = base["service"]
     return f"{ctx.local_prefix}:{tag_basename(dep, services[dep], ctx)}"
 
@@ -594,7 +619,7 @@ def max_wave_count(manifest: dict[str, Any]) -> int:
 
 
 def base_image_entries(
-    manifest: dict[str, Any], *, ros_distro: str | None = None
+    manifest: dict[str, Any], *, ros_distro: str | None = None, platform: str | None = None
 ) -> dict[str, list[dict[str, str]]]:
     """Базовые образы (секция `base_images`) — {имя: [элемент]}.
 
@@ -608,6 +633,7 @@ def base_image_entries(
     if not images:
         raise ManifestError("manifest has no base_images.images")
     distro = ros_distro or defaults["ros_distro"]
+    suffix = arch_suffix(manifest, platform)
     ghcr = section["registry"]["ghcr"]
     local = defaults["base_registry"]
     apt_proxy = defaults["apt_proxy"]
@@ -621,7 +647,7 @@ def base_image_entries(
                 raise ManifestError(
                     f"base_images.images.{name}: depends_on references unknown image {dep!r}"
                 )
-        build_args = [f"BASE_IMAGE={local}:{dep}-{distro}-latest" for dep in depends_on]
+        build_args = [f"BASE_IMAGE={local}:{dep}-{distro}-latest{suffix}" for dep in depends_on]
         build_args.append(f"APT_PROXY={apt_proxy}")
         result[name] = [
             {
@@ -630,9 +656,9 @@ def base_image_entries(
                 "build_context": img.get("build_context", context),
                 "tags": "\n".join(
                     [
-                        f"{ghcr}:{name}-{distro}-latest",
-                        f"{local}:{name}-{distro}-latest",
-                        f"{local}:{name}-{distro}",
+                        f"{ghcr}:{name}-{distro}-latest{suffix}",
+                        f"{local}:{name}-{distro}-latest{suffix}",
+                        f"{local}:{name}-{distro}{suffix}",
                     ]
                 ),
                 "build_args": "\n".join(build_args),
@@ -751,6 +777,15 @@ def _build_cli() -> argparse.ArgumentParser:
         default=None,
         help="Сервис для --mode dependents",
     )
+    parser.add_argument(
+        "--platform",
+        default=None,
+        help=(
+            "Платформа сборки (linux/arm64, linux/amd64). Не равна defaults.platform "
+            "манифеста — теги и ссылки на наши базы получают хвост -<arch> (#5573). "
+            "Не задана или равна — теги робота, без хвоста."
+        ),
+    )
     return parser
 
 
@@ -762,7 +797,7 @@ def main(argv: list[str] | None = None) -> int:
         repo_root = Path(args.manifest).resolve().parents[1]
         if args.mode == "base":
             # Базовые образы не привязаны к Pi и не несут docker_tag.
-            bases = base_image_entries(manifest, ros_distro=args.ros_distro)
+            bases = base_image_entries(manifest, ros_distro=args.ros_distro, platform=args.platform)
             print(json.dumps(bases, ensure_ascii=False))
             return 0
         if args.mode == "msgs":
@@ -773,6 +808,7 @@ def main(argv: list[str] | None = None) -> int:
                 local_prefix=args.local_prefix,
                 ros_distro=args.ros_distro,
                 repo_root=repo_root,
+                platform=args.platform,
             )
             print(json.dumps(msgs_image_entry(manifest, ctx), ensure_ascii=False))
             return 0
@@ -808,6 +844,7 @@ def main(argv: list[str] | None = None) -> int:
                 local_prefix=args.local_prefix,
                 ros_distro=args.ros_distro,
                 repo_root=repo_root,
+                platform=args.platform,
             )
 
         if args.mode == "waves":

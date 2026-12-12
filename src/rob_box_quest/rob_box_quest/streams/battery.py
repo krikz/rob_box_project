@@ -1,13 +1,15 @@
 """Разбор батарейной телеметрии для robot_status (Wave 3.A / R8).
 
-Источника «процентов заряда» в проекте сегодня нет: подписка
-``/device/snapshot`` в ``context_aggregator_node`` закомментирована
-(ADR-0010 §4 — firmware сенсор-борда не готов), а ``perception_bridge``
-публикует сырой JSON от MCU на ``/sensors/data``. Единственное, что
-реально живо на роботе — напряжение с VESC
-(``/sensors/motor_state/<label>``, поле ``voltage_input``).
+Источник заряда на роботе — ``/battery_state`` (``sensor_msgs/BatteryState``): его публикует
+``battery_state_publisher`` (``rob_box_perception``), вольты и проценты 0..1. ``battery_state_fields`` переводит
+это сообщение в то, что показывает таблица статуса мостика (#5558).
 
-Поэтому:
+Два старых источника остались запасными и на роботе молчат (замер 12.12.2026): у ``/device/snapshot`` нет
+издателя (ADR-0010 §4 — firmware сенсор-борда не готов), а подписка на VESC
+(``/sensors/motor_state/<label>``, поле ``voltage_input``) в образе ``quest`` не создаётся — там нет
+``vesc_msgs``. Пока консоль слушала только их, заряда в шлеме не было.
+
+Для запасных источников:
 
 - ``parse_battery_json`` разбирает JSON-снапшот (std_msgs/String) и
   достаёт проценты и/или вольты по нескольким возможным именам полей —
@@ -21,6 +23,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping, Optional, Tuple
 
 # Имена полей, под которыми разные источники отдают заряд.
@@ -87,3 +90,19 @@ def voltage_to_pct(
         return None
     ratio = (volts - v_empty) / (v_full - v_empty)
     return int(round(max(0.0, min(1.0, ratio)) * 100))
+
+
+def battery_state_fields(percentage: Any, voltage: Any) -> Tuple[Optional[float], Optional[float]]:
+    """``(battery_pct, battery_v)`` из полей ``sensor_msgs/BatteryState``.
+
+    ``percentage`` по определению сообщения — доля 0..1; неизвестное значение издатель шлёт как NaN.
+    Долю вне 0..1 и напряжение не больше нуля считаем «нет данных» (``None``): выдуманный заряд в шлеме
+    хуже прочерка.
+    """
+    pct = _as_float(percentage)
+    if pct is not None and (math.isnan(pct) or pct < 0.0 or pct > 1.0):
+        pct = None
+    volts = _as_float(voltage)
+    if volts is not None and (math.isnan(volts) or volts <= 0.0):
+        volts = None
+    return (None if pct is None else pct * 100.0), volts

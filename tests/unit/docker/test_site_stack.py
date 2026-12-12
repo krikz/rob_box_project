@@ -1,12 +1,13 @@
-"""Стек площадки для пробы Э1 (ADR-0178 §4): роутер zenoh площадки и консоль Quest на katana.
+"""Стек площадки для пробы Э1 (ADR-0178 §4): роутер zenoh площадки, его ворота и консоль Quest на katana.
 
 Что держат тесты:
 
 * деплой и аудит архитектуры этот стек не подхватывают;
-* роутер площадки открыт в сеть одним портом ws — для шлюзов роботов; свои сервисы он принимает на 127.0.0.1;
-* порт и протокол роутера площадки те же, что ждёт шлюз робота;
+* роутер площадки в сеть не слушает: и свои сервисы, и шлюзы роботов он принимает на 127.0.0.1;
+* в сеть площадки открыт один порт — ворота; они пускают только адреса роботов, остальным отвечают 403;
+* порт и протокол ворот те же, что ждёт шлюз робота;
 * консоль на площадке запускается тем же образом и той же командой, что на роботе; отличия перечислены;
-* без адреса, PIN и ID робота стек не стартует: умолчаний нет.
+* без адреса, списка адресов роботов, PIN и ID робота стек не стартует: умолчаний нет.
 
 Проба пары «роутер площадки — шлюз робота» настоящими узлами ROS 2 на ПК — ADR-0178 §7. Docker тестам не нужен.
 """
@@ -26,7 +27,8 @@ REPO = Path(__file__).resolve().parents[3]
 SITE = REPO / "docker" / "site"
 COMPOSE = SITE / "compose.site.yaml"
 ROUTER_CONFIG = SITE / "config" / "zenoh_site_router.json5"
-START_SCRIPT = SITE / "scripts" / "start_zenoh_site_router.sh"
+GATE_CONFIG = SITE / "config" / "Caddyfile.gate"
+GATE_START = SITE / "scripts" / "start_site_gate.sh"
 SOUND_COMPOSE = REPO / "docker" / "sound" / "docker-compose.yaml"
 MAIN_COMPOSE = REPO / "docker" / "main" / "docker-compose.yaml"
 GATEWAY_COMPOSE = REPO / "docker" / "main" / "compose.site-gateway.yaml"
@@ -38,11 +40,12 @@ needs_sh = pytest.mark.skipif(SH is None, reason="нет sh в PATH")
 # Чем консоль на площадке отличается от консоли на роботе: переменная -> почему.
 QUEST_DIFFERENCES = {
     "ZENOH_LISTEN_IP": "роутер площадки принимает свои сервисы на 127.0.0.1",
-    "ZENOH_ROUTER_CHECK_ATTEMPTS": "порт 8000 на katana занят другим сервисом",
+    "ZENOH_ROUTER_REST_URL": "REST роутера площадки — на порту 8002; порт 8000 на katana занят другим сервисом",
     "QUEST_HOST": "имя в сертификате — имя площадки",
     "QUEST_IP": "в сертификате адрес katana, а не Sound Pi",
     "QUEST_PIN": "умолчания нет",
     "ROBOT_ID": "умолчания нет",
+    "WS_HOST": "WebSocket узла слушает только 127.0.0.1: вход шлема — Caddy, а контейнер работает в сети хоста",
 }
 
 
@@ -58,8 +61,8 @@ def _environment(service: dict) -> dict[str, str]:
     return result
 
 
-def _strip_comments(text: str) -> str:
-    return "\n".join(line for line in text.splitlines() if not line.strip().startswith("//"))
+def _strip_comments(text: str, marker: str = "//") -> str:
+    return "\n".join(line for line in text.splitlines() if not line.strip().startswith(marker))
 
 
 def test_deploy_and_audit_do_not_pick_the_site_stack_up() -> None:
@@ -68,10 +71,12 @@ def test_deploy_and_audit_do_not_pick_the_site_stack_up() -> None:
     assert not list(SITE.glob("docker-compose*.y*ml"))
 
 
-def test_site_router_opens_one_port_to_the_site_network() -> None:
+def test_site_router_listens_on_loopback_only() -> None:
+    """У роутера нет проверки подлинности: в сеть площадки смотрят ворота, а не он."""
     text = _strip_comments(ROUTER_CONFIG.read_text(encoding="utf-8"))
     endpoints = re.findall(r'"((?:tcp|ws|tls|quic|udp)/[^"]+)"', text)
-    assert endpoints == ["tcp/127.0.0.1:7447", "ws/${ZENOH_SITE_IP}:7448"], endpoints
+    assert endpoints == ["tcp/127.0.0.1:7447", "ws/127.0.0.1:7450"], endpoints
+    assert "${" not in text, "конфиг роутера без подстановок: его запускает штатная точка входа образа"
     assert re.search(
         r'rest: \{ http_port: "127\.0\.0\.1:8002" \}', text
     ), "REST роутера площадки — только 127.0.0.1:8002"
@@ -79,11 +84,43 @@ def test_site_router_opens_one_port_to_the_site_network() -> None:
     assert "connect" not in text, "роутер площадки сам никуда не подключается"
 
 
-def test_site_router_port_is_the_one_the_robot_gateway_dials() -> None:
-    """Шлюз робота принимает только ws/<адрес>:<порт>; порт в подсказках — порт роутера площадки."""
+def test_gate_port_is_the_one_the_robot_gateway_dials() -> None:
+    """Шлюз робота принимает только ws/<адрес>:<порт>; порт в подсказках — порт ворот."""
     assert "ws/?*:?*)" in GATEWAY_START.read_text(encoding="utf-8")
     assert "ws/<адрес роутера площадки>:7448" in GATEWAY_COMPOSE.read_text(encoding="utf-8")
-    assert '"ws/${ZENOH_SITE_IP}:7448"' in ROUTER_CONFIG.read_text(encoding="utf-8")
+    gate = _strip_comments(GATE_CONFIG.read_text(encoding="utf-8"), "#")
+    assert re.search(r"^:7448 \{$", gate, flags=re.MULTILINE), "ворота слушают порт 7448"
+    assert "reverse_proxy 127.0.0.1:7450" in gate
+    assert '"ws/127.0.0.1:7450"' in ROUTER_CONFIG.read_text(encoding="utf-8")
+
+
+def test_gate_lets_only_listed_addresses_through() -> None:
+    """Кто дошёл до роутера по ws, может публиковать в /cmd_vel_quest: доходить должны только роботы."""
+    gate = _strip_comments(GATE_CONFIG.read_text(encoding="utf-8"), "#")
+    assert "bind {$ZENOH_SITE_IP}" in gate, "ворота слушают один названный адрес"
+    assert "@robots remote_ip {$SITE_ROBOT_ADDRS}" in gate
+    proxied = re.search(r"handle @robots \{(.*?)\n    \}", gate, flags=re.DOTALL)
+    assert proxied and "reverse_proxy 127.0.0.1:7450" in proxied.group(1), "к роутеру идёт только @robots"
+    assert gate.count("reverse_proxy") == 1, "другого пути к роутеру в воротах нет"
+    rest = gate[proxied.end() :]
+    assert re.search(r"handle \{\s+respond \"[^\"]*\" 403\s+\}", rest), "остальным — 403"
+    assert "auto_https off" in gate and "admin off" in gate
+    assert "{$SITE_ROBOT_ADDRS:" not in gate and "{$ZENOH_SITE_IP:" not in gate, "умолчаний у адресов нет"
+
+
+def test_gate_service_guards_the_router() -> None:
+    services = _services()
+    gate = services["zenoh-site-gate"]
+    assert gate["image"].startswith("caddy:2"), gate["image"]
+    assert gate["network_mode"] == "host"
+    assert gate["restart"] == "unless-stopped"
+    assert gate["logging"]["options"] == {"max-size": "50m", "max-file": "4"}
+    assert gate["entrypoint"] == ["/bin/sh", "/scripts/" + GATE_START.name]
+    assert "./config:/site_config:ro" in gate["volumes"] and "./scripts:/scripts:ro" in gate["volumes"]
+    assert gate["depends_on"]["zenoh-site-router"]["condition"] == "service_healthy"
+    health = " ".join(gate["healthcheck"]["test"])
+    assert ":7448/" in health and "403" in health, "живые ворота отвечают своей машине 403"
+    assert "caddy run --config" in GATE_START.read_text(encoding="utf-8")
 
 
 def _zenoh_version(image: str) -> str:
@@ -106,8 +143,9 @@ def test_site_router_runs_the_same_zenoh_version_as_the_robot() -> None:
     assert router["init"] is True, "zenohd сам SIGTERM не ловит (#5340)"
     assert router["network_mode"] == "host"
     assert router["logging"]["options"] == {"max-size": "50m", "max-file": "4"}
-    assert router["entrypoint"] == ["/bin/sh", "/scripts/" + START_SCRIPT.name]
-    assert "./config:/site_config:ro" in router["volumes"] and "./scripts:/scripts:ro" in router["volumes"]
+    assert "entrypoint" not in router, "конфиг без подстановок: zenohd запускает штатная точка входа образа"
+    assert router["command"] == ["-c", "/site_config/" + ROUTER_CONFIG.name]
+    assert "./config:/site_config:ro" in router["volumes"]
     assert "http://127.0.0.1:8002/@/local/router" in " ".join(router["healthcheck"]["test"])
 
 
@@ -115,7 +153,8 @@ def test_site_console_is_the_robot_console_with_listed_differences() -> None:
     robot_quest = yaml.safe_load(SOUND_COMPOSE.read_text(encoding="utf-8"))["services"]["quest"]
     site_quest = _services()["quest"]
     assert site_quest["command"] == robot_quest["command"]
-    assert site_quest["platform"] == "linux/arm64", "в Э1 консоль — образ робота под эмуляцией"
+    # По умолчанию — образ робота под эмуляцией (проба линка); для сеанса платформу задаёт QUEST_PLATFORM.
+    assert site_quest["platform"] == "${QUEST_PLATFORM:-linux/arm64}"
     robot_environment, site_environment = _environment(robot_quest), _environment(site_quest)
     assert set(site_environment) == set(robot_environment), (
         "набор переменных консоли на площадке разошёлся с docker/sound/docker-compose.yaml: "
@@ -124,6 +163,23 @@ def test_site_console_is_the_robot_console_with_listed_differences() -> None:
     )
     different = sorted(name for name in site_environment if site_environment[name] != robot_environment[name])
     assert different == sorted(QUEST_DIFFERENCES), different
+
+
+def test_site_console_websocket_is_not_open_to_the_site_network() -> None:
+    """WebSocket узла на площадке слушает только петлевой адрес (#5408).
+
+    12.12.2026 на katana консоль из родного образа слушала `0.0.0.0:8766`: контейнер работает в сети хоста, и вход
+    без TLS был открыт всей сети площадки в обход Caddy. На плате тот же порт виден только во внутренней сети робота.
+    """
+    site_environment = _environment(_services()["quest"])
+    assert site_environment["WS_HOST"] == "127.0.0.1"
+    script = (REPO / "docker" / "sound" / "scripts" / "quest" / "start_quest.sh").read_text(encoding="utf-8")
+    assert '-p ws_host:="${WS_HOST:-0.0.0.0}"' in script, "start_quest.sh должен передать WS_HOST узлу"
+    # Caddy ходит к узлу по петлевому адресу — вход https от этой правки не зависит.
+    caddyfile = (REPO / "docker" / "sound" / "quest" / "Caddyfile").read_text(encoding="utf-8")
+    proxied = re.findall(r"reverse_proxy\s+(\S+):8766", caddyfile)
+    assert proxied and set(proxied) == {"127.0.0.1"}, proxied
+    assert _services()["quest"]["network_mode"] == "host"
 
 
 def test_site_console_mounts_what_the_robot_console_mounts() -> None:
@@ -138,20 +194,50 @@ def test_site_console_mounts_what_the_robot_console_mounts() -> None:
         assert mount in site_quest["volumes"], mount
         assert needed_file.is_file(), needed_file
     assert site_quest["depends_on"]["zenoh-site-router"]["condition"] == "service_healthy"
-    assert site_quest["restart"] == "no", "проба: упавшую консоль не перезапускаем"
+    assert site_quest["restart"] == "unless-stopped", "упавшая консоль поднимается сама (start_quest.sh выходит с кодом 1)"
+
+
+def test_site_console_waits_for_the_site_router_rest() -> None:
+    """start_quest.sh ждёт REST роутера по ZENOH_ROUTER_REST_URL; на площадке это REST роутера площадки."""
+    site_environment = _environment(_services()["quest"])
+    router_health = " ".join(_services()["zenoh-site-router"]["healthcheck"]["test"])
+    assert site_environment["ZENOH_ROUTER_REST_URL"] in router_health
+    script = (REPO / "docker" / "sound" / "scripts" / "quest" / "start_quest.sh").read_text(encoding="utf-8")
+    assert 'wget -qO- "${ZENOH_ROUTER_REST_URL}"' in script
+
+
+@pytest.mark.parametrize("compose_file,service", [(COMPOSE, "quest"), (SOUND_COMPOSE, "quest")])
+def test_console_healthcheck_goes_through_the_https_entry(compose_file: Path, service: str) -> None:
+    """Проверка здоровья консоли идёт путём шлема: https → Caddy → quest_node.
+
+    12.12.2026 на katana Caddy упал, а контейнер остался healthy: проверка была `pgrep -f 'caddy run' && …`
+    в форме CMD-SHELL, и pgrep находил оболочку самой проверки — в её командной строке есть оба шаблона.
+    """
+    quest = yaml.safe_load(compose_file.read_text(encoding="utf-8"))["services"][service]
+    kind, command = quest["healthcheck"]["test"]
+    assert kind == "CMD-SHELL"
+    assert "pgrep" not in command, "pgrep -f в CMD-SHELL находит оболочку самой проверки"
+    assert "curl -fsk" in command and "https://127.0.0.1:8443/healthz" in command, command
+    caddyfile = (REPO / "docker" / "sound" / "quest" / "Caddyfile").read_text(encoding="utf-8")
+    assert re.search(r"handle /healthz \{\s*reverse_proxy 127\.0\.0\.1:8766", caddyfile), (
+        "/healthz должен уходить в quest_node: иначе проверка видит только Caddy"
+    )
+    assert ":8443" in caddyfile
 
 
 @pytest.mark.parametrize(
     "service,variable",
     [
-        ("zenoh-site-router", "ZENOH_SITE_IP"),
+        ("zenoh-site-gate", "ZENOH_SITE_IP"),
+        ("zenoh-site-gate", "SITE_ROBOT_ADDRS"),
         ("quest", "ROBOT_ID"),
         ("quest", "QUEST_PIN"),
         ("quest", "QUEST_IP"),
     ],
 )
 def test_no_defaults_for_address_pin_and_robot(service: str, variable: str) -> None:
-    """Умолчание из стека робота (PIN, адрес Sound Pi) на площадке — чужое значение, с которым стек стартует молча."""
+    """Умолчание из стека робота (PIN, адрес Sound Pi) на площадке — чужое значение, с которым стек стартует молча.
+    Умолчание в списке адресов роботов — ворота, открытые не тому."""
     value = _environment(_services()[service])[variable]
     assert re.fullmatch(r"\$\{[A-Z_]+:\?[^}]+\}", value), f"{service}: {variable}={value}"
 
@@ -161,35 +247,59 @@ def test_image_of_the_site_console_has_no_default_registry_or_tag() -> None:
     assert image.startswith("${SERVICE_IMAGE_PREFIX:?") and "${QUEST_TAG:?" in image, image
 
 
-def _start(tmp_path: Path, **environment: str) -> tuple[subprocess.CompletedProcess, Path]:
-    rendered = tmp_path / "router.json5"
+def _start_gate(**environment: str) -> subprocess.CompletedProcess:
     variables = {
         "PATH": os.environ.get("PATH", ""),
-        "ZENOH_SITE_ROUTER_CONFIG": ROUTER_CONFIG.as_posix(),
-        "ZENOH_SITE_ROUTER_CONFIG_OUT": rendered.as_posix(),
-        "ZENOH_RENDER_ONLY": "1",
+        "SITE_GATE_CONFIG": GATE_CONFIG.as_posix(),
+        "SITE_GATE_CHECK_ONLY": "1",
         "ZENOH_SITE_IP": "192.0.2.7",
+        "SITE_ROBOT_ADDRS": "192.0.2.21",
         **environment,
     }
-    result = subprocess.run(
-        [SH, START_SCRIPT.as_posix()], env=variables, capture_output=True, text=True, encoding="utf-8", check=False
+    return subprocess.run(
+        [SH, GATE_START.as_posix()], env=variables, capture_output=True, text=True, encoding="utf-8", check=False
     )
-    return result, rendered
 
 
 @needs_sh
-def test_start_script_puts_the_site_address_into_the_config(tmp_path: Path) -> None:
-    result, rendered = _start(tmp_path)
+@pytest.mark.parametrize("addresses", ["192.0.2.21", "192.0.2.21 192.0.2.22", "10.0.0.255"])
+def test_gate_start_script_accepts_exact_robot_addresses(addresses: str) -> None:
+    result = _start_gate(SITE_ROBOT_ADDRS=addresses)
     assert result.returncode == 0, result.stderr
-    text = rendered.read_text(encoding="utf-8")
-    assert '"ws/192.0.2.7:7448"' in text and '"tcp/127.0.0.1:7447"' in text
-    assert "${" not in text
+    assert addresses in result.stdout and "192.0.2.7:7448" in result.stdout
 
 
 @needs_sh
-@pytest.mark.parametrize("address", ["", "katana.local", "0.0.0.0", "192.0.2.7:7448"])
-def test_start_script_refuses_a_bad_site_address(tmp_path: Path, address: str) -> None:
-    result, rendered = _start(tmp_path, ZENOH_SITE_IP=address)
+@pytest.mark.parametrize("address", ["", "katana.local", "0.0.0.0", "192.0.2.7:7448", "192.0.2.300"])
+def test_gate_start_script_refuses_a_bad_site_address(address: str) -> None:
+    result = _start_gate(ZENOH_SITE_IP=address)
     assert result.returncode != 0
     assert "ZENOH_SITE_IP" in result.stderr
-    assert not rendered.exists()
+
+
+@needs_sh
+@pytest.mark.parametrize(
+    "addresses,reason",
+    [
+        ("", "не задан"),
+        ("   ", "ни одного адреса"),
+        ("0.0.0.0", "все адреса"),
+        ("192.0.2.0/24", "без маски"),
+        ("192.0.2.21,192.0.2.22", "без маски"),
+        ("robot-router.lan", "без маски"),
+        ("192.0.2.21 192.0.2.999", "без маски"),
+        ("192.0.2.7", "самой машины"),
+    ],
+)
+def test_gate_start_script_refuses_an_open_or_wrong_list(addresses: str, reason: str) -> None:
+    """Пустой список, «все», сеть целиком или адрес самой машины — это открытые ворота или сломанная проверка."""
+    result = _start_gate(SITE_ROBOT_ADDRS=addresses)
+    assert result.returncode != 0, result.stdout
+    assert "SITE_ROBOT_ADDRS" in result.stderr and reason in result.stderr, result.stderr
+
+
+@needs_sh
+def test_gate_start_script_stops_on_missing_config(tmp_path: Path) -> None:
+    result = _start_gate(SITE_GATE_CONFIG=(tmp_path / "нет.Caddyfile").as_posix())
+    assert result.returncode != 0
+    assert "не найден" in result.stderr

@@ -576,3 +576,269 @@ def test_turn_there_and_back_is_judged_by_its_span():
         refused = checker.update(t, (0.0, 0.0, yaw), commanded=True)
     assert not refused
     assert 0.15 < PROGRESS_YAW_RAD < 0.30
+
+
+# --- запертый разворот на месте (#5551) --------------------------------------------------------------------
+
+#: Наименьший образец поворота DWB: 40 образцов от −0.6 до +0.6 рад/с (nav2_params.yaml), ближайшие к нулю ±0.6 / 39.
+DWB_SMALLEST_TURN = 0.6 / 39
+
+
+def _wall(points: list[tuple[float, float]], pose: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> list[int]:
+    """Клетки препятствия в точках ``points`` кадра корпуса, корпус в позе ``pose`` кадра карты."""
+    x, y, yaw = pose
+    cells = {}
+    for bx, by in points:
+        wx = x + bx * math.cos(yaw) - by * math.sin(yaw)
+        wy = y + bx * math.sin(yaw) + by * math.cos(yaw)
+        cells[_cell(wx, wy)] = LETHAL_COST
+    return _grid(cells)
+
+
+#: Стена перед носом в 0.10 м: три клетки подряд.
+WALL_AHEAD = [(BODY.x_max + 0.10, -0.10), (BODY.x_max + 0.10, 0.0), (BODY.x_max + 0.10, 0.10)]
+
+
+def _stand(
+    grid: list[int],
+    seconds: float,
+    *,
+    wz: float = DWB_SMALLEST_TURN,
+    turn_rad_s: float = 0.0,
+    drive_m_s: float = 0.0,
+    drive_command_at: int | None = None,
+    pose: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> list[bool]:
+    """Такты контроллера по 0.05 с: хода не командуют, корпус стоит или ползёт. Ответ признака на каждом такте."""
+    from rob_box_teleop.stuck_against import controller_stuck
+
+    state = StuckAgainst()
+    x, y, yaw = pose
+    answers = []
+    for tick in range(int(round(seconds / 0.05)) + 1):
+        t = tick * 0.05
+        vx = 0.1 if tick == drive_command_at else 0.0
+        at_x, at_yaw = x + drive_m_s * t, yaw + turn_rad_s * t
+        answers.append(
+            controller_stuck(t, at_x, y, vx, wz, ORIGIN, ORIGIN, RES, SIZE, SIZE, grid, state=state, yaw=at_yaw)
+        )
+    return answers
+
+
+def test_smallest_dwb_turn_sample_is_under_the_command_epsilon():
+    """Чем DWB «командует», когда разворот заперт: наименьший образец ниже порога команды, упор по курсу слеп."""
+    from pathlib import Path
+
+    import yaml
+
+    repo = Path(__file__).resolve().parents[3]
+    doc = yaml.safe_load((repo / "docker/main/config/nav2/nav2_params.yaml").read_text(encoding="utf-8"))
+    server = doc["controller_server"]["ros__parameters"]
+    for name in server["controller_plugins"]:
+        dwb = server[name]
+        step = 2.0 * dwb["max_vel_theta"] / (dwb["vtheta_samples"] - 1)
+        assert step / 2.0 == pytest.approx(DWB_SMALLEST_TURN)
+        assert step / 2.0 < CMD_EPS < 1.5 * step
+    assert not command_is_motion(0.0, DWB_SMALLEST_TURN)
+
+
+def test_locked_turn_in_place_is_refused_when_the_long_window_is_full():
+    """Хода не командуют, корпус стоит, перед носом стена: отказ ровно через длинное окно, не раньше."""
+    from rob_box_teleop.stuck_against import SPIN_WINDOW_S
+
+    answers = _stand(_wall(WALL_AHEAD), SPIN_WINDOW_S + 1.0)
+    full = int(round(SPIN_WINDOW_S / 0.05))
+    assert not any(answers[:full])
+    assert all(answers[full:])
+    # Команды нет вовсе (такты «No valid trajectories»: controller_server пишет ноль) — тот же отказ.
+    assert _stand(_wall(WALL_AHEAD), SPIN_WINDOW_S, wz=0.0)[-1]
+
+
+def test_standing_without_obstacle_cells_next_to_the_body_is_not_a_locked_turn():
+    """Корпус стоит, а препятствия у корпуса нет — это чужой замок руля или пауза, а не упор."""
+    from rob_box_teleop.stuck_against import SPIN_MIN_CELLS, SPIN_WINDOW_S
+
+    seconds = SPIN_WINDOW_S + 2.0
+    assert not any(_stand(_grid(), seconds))
+    # Стена дальше стопа защиты.
+    far = [(BODY.x_max + BLOCK_GAP_M + RES, y) for y in (-0.10, 0.0, 0.10)]
+    assert not any(_stand(_wall(far), seconds))
+    # Одна клетка — не стена: призрак лидара разворот не запирает.
+    assert SPIN_MIN_CELLS == 2
+    assert not any(_stand(_wall(WALL_AHEAD[:1]), seconds))
+    assert _stand(_wall(WALL_AHEAD[:2]), seconds)[-1]
+    # Вписанная инфляция у корпуса — не препятствие: у стены коридора она есть всегда.
+    inflated = _grid({_cell(BODY.x_max + 0.10, y): INSCRIBED_COST for y in (-0.10, 0.0, 0.10)})
+    assert not any(_stand(inflated, seconds))
+    # Клетки внутри корпуса не в счёт, как точки скана у защиты.
+    assert not any(_stand(_wall([(0.10, 0.0), (0.0, 0.10), (-0.10, -0.10)]), seconds))
+
+
+def test_wall_on_any_side_locks_the_turn_in_the_odom_frame():
+    """У разворота нет курса: мешает стена с любого борта. Карта живёт в odom, корпус в ней стоит под углом."""
+    from rob_box_teleop.stuck_against import SPIN_WINDOW_S, spin_blocked
+
+    pose = (1.20, -0.80, _yaw(62.0))
+    sides = {
+        "слева": [(x, BODY.y_max + 0.12) for x in (-0.10, 0.0, 0.10)],
+        "справа": [(x, BODY.y_min - 0.12) for x in (-0.10, 0.0, 0.10)],
+        "сзади": [(BODY.x_min - 0.12, y) for y in (-0.10, 0.0, 0.10)],
+        "у переднего левого угла": [(BODY.x_max + 0.08, BODY.y_max + 0.08), (BODY.x_max + 0.13, BODY.y_max + 0.03)],
+    }
+    for name, points in sides.items():
+        grid = _wall(points, pose)
+        assert spin_blocked(
+            BODY, ORIGIN, ORIGIN, RES, SIZE, SIZE, grid, robot_x=pose[0], robot_y=pose[1], robot_yaw=pose[2]
+        ), name
+        assert _stand(grid, SPIN_WINDOW_S, pose=pose)[-1], name
+        # Та же карта, прочитанная без позы корпуса, стену у корпуса не находит.
+        assert not spin_blocked(BODY, ORIGIN, ORIGIN, RES, SIZE, SIZE, grid), name
+
+
+def test_near_body_is_the_guard_corridor_stop_around_the_outline():
+    from rob_box_teleop.stuck_against import near_body
+
+    assert near_body(BODY, BODY.x_max + 0.10, 0.0)
+    assert near_body(BODY, 0.0, BODY.y_min - 0.19)
+    assert near_body(BODY, BODY.x_max + 0.14, BODY.y_max + 0.14)  # по диагонали от угла 0.198 м
+    assert not near_body(BODY, BODY.x_max + 0.15, BODY.y_max + 0.15)  # 0.212 м
+    assert not near_body(BODY, BODY.x_max + BLOCK_GAP_M + 0.01, 0.0)
+    assert not near_body(BODY, 0.1, 0.1)  # внутри корпуса
+    assert not near_body(BODY, BODY.x_max, 0.0)  # на контуре
+
+
+def test_rest_is_half_of_the_progress_thresholds():
+    from rob_box_teleop.stuck_against import REST_RADIUS_M, REST_YAW_RAD
+
+    assert REST_RADIUS_M == pytest.approx(PROGRESS_RADIUS_M / 2)
+    assert REST_YAW_RAD == pytest.approx(PROGRESS_YAW_RAD / 2)
+
+
+def test_body_that_creeps_is_not_a_locked_turn():
+    """Корпус ползёт: импульсы под порогом «в движении» защиты доворачивают его на 0.03 рад/с — это движение.
+
+    Стенд HIL 12.12.2026 (#5536, цель у стены): после ухода подъезда DWB довёл курс на 27° за 16 с такими
+    импульсами. Срыв FollowPath там только отнял бы время: recovery отъезжает от точки, а цель на краю допуска.
+    """
+    from rob_box_teleop.stuck_against import REST_RADIUS_M, REST_YAW_RAD, SPIN_WINDOW_S
+
+    seconds = SPIN_WINDOW_S + 3.0
+    grid = _wall(WALL_AHEAD)
+    assert 0.03 * SPIN_WINDOW_S > REST_YAW_RAD
+    assert not any(_stand(grid, seconds, turn_rad_s=0.03))
+    assert not any(_stand(grid, seconds, turn_rad_s=-0.03))
+    # Дрейф одометрии стоящего корпуса — покой: 0.01 рад/с даёт 0.05 рад за окно.
+    assert 0.01 * SPIN_WINDOW_S < REST_YAW_RAD
+    assert _stand(grid, seconds, turn_rad_s=0.01)[-1]
+    # Ход назад recovery BackUp (0.025 м/с) — тоже движение, хотя и ниже порога команды.
+    side = _wall([(x, BODY.y_max + 0.12) for x in (-0.30, -0.20, -0.10, 0.0, 0.10, 0.20, 0.30)])
+    assert 0.025 * SPIN_WINDOW_S > REST_RADIUS_M
+    assert not any(_stand(side, seconds, drive_m_s=-0.025))
+
+
+def test_drive_command_inside_the_long_window_belongs_to_the_course_check():
+    """Команда хода в длинном окне — случай первого признака: запертый разворот ждёт, пока она из окна выйдет."""
+    from rob_box_teleop.stuck_against import SPIN_WINDOW_S
+
+    drive_at = 40
+    answers = _stand(_wall(WALL_AHEAD), SPIN_WINDOW_S + 3.0, drive_command_at=drive_at)
+    first = answers.index(True)
+    assert first == drive_at + int(round(SPIN_WINDOW_S / 0.05)) + 1
+    assert all(answers[first:])
+
+
+def test_gap_in_observations_starts_the_long_window_again():
+    from rob_box_teleop.stuck_against import SPIN_WINDOW_S, controller_stuck
+
+    state = StuckAgainst()
+    grid = _wall(WALL_AHEAD)
+
+    def tick(now):
+        turn = DWB_SMALLEST_TURN
+        return controller_stuck(now, 0.0, 0.0, 0.0, turn, ORIGIN, ORIGIN, RES, SIZE, SIZE, grid, state=state)
+
+    for i in range(81):
+        assert not tick(i * 0.05)  # 4 с: окно ещё не полно
+    restart = 4.0 + CMD_HOLD_S + 0.2  # пауза дольше удержания команды — наблюдение прервано
+    full = int(round(SPIN_WINDOW_S / 0.05))
+    for i in range(full + 1):
+        assert tick(restart + i * 0.05) == (i == full), i
+
+
+def test_course_check_still_reads_only_its_own_short_window():
+    """Замеры хранятся на длинное окно, а упор по курсу судит по своим 2 с: что было раньше, ему не движение."""
+    from rob_box_teleop.stuck_against import controller_stuck
+
+    state = StuckAgainst()
+    stop_x = 0.30
+    nose = [(stop_x + BODY.x_max + 0.10, y) for y in (-0.10, 0.0, 0.10)]
+    grid = _wall(nose)
+    answers = []
+    for tick in range(121):
+        t = tick * 0.05
+        x = min(0.10 * t, stop_x)  # 3 с хода, дальше корпус стоит под той же командой
+        answers.append(controller_stuck(t, x, 0.0, 0.1, 0.0, ORIGIN, ORIGIN, RES, SIZE, SIZE, grid, state=state))
+    stopped = int(round(stop_x / 0.10 / 0.05))
+    window = int(round(STUCK_WINDOW_S / 0.05))
+    radius = int(round(PROGRESS_RADIUS_M / 0.10 / 0.05))  # столько тактов корпус шёл внутри радиуса от места остановки
+    # Отказ — как только начало короткого окна попало в радиус от места остановки. От начала длинного окна
+    # корпус в этот момент в 0.30 м: суди признак по нему, отказа не было бы ещё три секунды.
+    assert abs(answers.index(True) - (stopped + window - radius)) <= 1
+
+
+#: Стенд HIL 12.12.2026, проба g7 (#5551): команда курса DWB с такта, на котором корпус встал у стены, 6.8 с подряд,
+#: как (рад/с, число тактов). Хода DWB не командовал ни разу. Курс корпуса по колёсной одометрии: 101 такт без
+#: изменений, затем −0.006 рад.
+LOCK_ON_THE_STAND = (
+    (0.0462, 2), (0.0154, 10), (-0.6, 2), (0.0462, 2), (0.0154, 10), (-0.6, 4), (-0.0154, 1), (-0.0769, 2),
+    (-0.2, 1), (0.0462, 2), (0.0154, 7), (0.0462, 1), (0.0154, 2), (0.0769, 3), (-0.6, 2), (-0.0769, 1),
+    (-0.0154, 2), (-0.0462, 2), (-0.5385, 2), (-0.1077, 2), (-0.0154, 2), (-0.6, 2), (-0.0462, 2), (-0.5385, 3),
+    (-0.0462, 1), (0.0462, 4), (0.1077, 2), (0.0154, 4), (0.0, 2), (-0.0462, 2), (-0.6, 2), (0.0154, 12),
+    (-0.6, 4), (0.0154, 10), (0.0, 2), (-0.6, 2), (0.0, 2), (-0.2308, 2), (-0.0769, 2), (-0.5385, 2),
+    (-0.0462, 2), (-0.0769, 3), (0.0154, 7),
+)  # fmt: skip
+
+
+def test_lock_recorded_on_the_stand_is_refused_by_the_long_window_only():
+    """Запись стенда: корпус у стены, DWB перебирает образцы поворота. Первый признак молчит, второй срабатывает.
+
+    Удержанная команда в записи есть (такты по 0.6 рад/с), корпус стоит — но курса хода нет, и упор по курсу
+    не засчитывается, сколько ни жди: на стенде FollowPath простоял так 30.1 с до штатной проверки, а повтор —
+    ещё 27.6 с.
+    """
+    from rob_box_teleop.stuck_against import SPIN_WINDOW_S, controller_stuck
+
+    commands = [wz for wz, ticks in LOCK_ON_THE_STAND for _ in range(ticks)]
+    assert len(commands) == 136
+    state = StuckAgainst()
+    grid = _wall(WALL_AHEAD)
+    course_refused = []
+    answers = []
+    for tick, wz in enumerate(commands):
+        yaw = 0.0 if tick < 101 else -0.006
+        now = tick * 0.05
+        answers.append(
+            controller_stuck(now, 0.0, 0.0, 0.0, wz, ORIGIN, ORIGIN, RES, SIZE, SIZE, grid, state=state, yaw=yaw)
+        )
+        course_refused.append(state.note_blocked(True) and state.course(tick * 0.05) != 0.0)
+    assert not any(course_refused)
+    full = int(round(SPIN_WINDOW_S / 0.05))
+    assert answers.index(True) == full
+    assert all(answers[full:])
+
+
+def test_spin_window_outlasts_the_final_approach_verdict():
+    """Длинное окно дольше, чем подъезду нужно на вердикт «упор»: подъезд успевает записать, куда упёрся.
+
+    Подъезд толкает корпус под полом контроллера. Вердикт — ``STALL_AFTER_S`` подряд с командой и стоящими
+    колёсами, после тактов захвата пола; срыв FollowPath обнуляет его счёт. Окно короче — контроллер срывал бы
+    FollowPath раньше вердикта, подъезд после recovery начинал бы тот же ход в стену, и так до отказа цели.
+    """
+    from rob_box_teleop import yaw_at_goal as yag
+    from rob_box_teleop.stuck_against import SPIN_WINDOW_S
+
+    watchdog_rate_hz = 10.0  # check_rate_hz сторожа, умолчание followpath_watchdog_node
+    engage_s = yag.ENGAGE_AFTER_TICKS / watchdog_rate_hz
+    assert SPIN_WINDOW_S >= yag.STALL_AFTER_S + engage_s + 1.0
+    # И не дольше двух вердиктов: упёртый корпус не должен ждать срыва дольше, чем его толкал подъезд.
+    assert SPIN_WINDOW_S <= 2 * yag.STALL_AFTER_S

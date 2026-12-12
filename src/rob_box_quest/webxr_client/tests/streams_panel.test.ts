@@ -11,20 +11,16 @@ import {
   formatKbps,
   formatRate,
   parseStreamsTargetId,
-  streamsTabLabel,
   streamsTargetId,
+  STREAMS_FONT_PX,
   STREAMS_PANEL_ANGLE_DEG,
   STREAMS_PANEL_H_M,
-  STREAMS_PANEL_Y_M,
-  STREAMS_TAB_H_M,
-  STREAMS_TAB_TARGET_ID,
-  STREAMS_TAB_Y_M
+  STREAMS_PANEL_W_M
 } from "../src/scene/streams_panel";
-import {
-  SUPERVISOR_PANEL_ANGLE_DEG,
-  panelGeometry
-} from "../src/scene/supervisor_panel";
+import { SUPERVISOR_PANEL_ANGLE_DEG } from "../src/scene/supervisor_panel";
 import { VOICE_PIPELINE_ANGLE_DEG } from "../src/scene/voice_pipeline_panel";
+import { consoleFoldTargetId, consoleHideRectPx } from "../src/scene/console_fold";
+import { CONSOLE_DISTANCE_M, OPERATOR_EYE_HEIGHT_M, consolePose, dmm } from "../src/scene/console_layout";
 import type { SubscriptionsView } from "../src/state/subscription_manager";
 
 beforeAll(() => {
@@ -87,14 +83,106 @@ describe("layout", () => {
     expect(l.rows[0].toggle.y).toBeGreaterThan(l.profiles[0].rect.y + l.profiles[0].rect.h);
   });
 
-  it("sits on the right flank, mirrored to supervisor, away from the pipeline", () => {
-    expect(STREAMS_PANEL_ANGLE_DEG).toBe(-SUPERVISOR_PANEL_ANGLE_DEG);
-    // «ГОЛОС» — на другом фланге (слева), «ПОТОКИ» — справа.
+  it("is a console on the right, beyond the modes console, away from the pipeline", () => {
+    // «ГОЛОС» — слева, «РЕЖИМЫ» и «ПОТОКИ» — справа, «ПОТОКИ» дальше от центра.
     expect(Math.sign(STREAMS_PANEL_ANGLE_DEG)).not.toBe(Math.sign(VOICE_PIPELINE_ANGLE_DEG));
-    const g = panelGeometry(STREAMS_PANEL_ANGLE_DEG, 2.4, 1.45);
-    expect(g.position.x).toBeGreaterThan(0);
-    // facing — к оператору (в центр)
-    expect(g.facing.x * g.position.x + g.facing.z * g.position.z).toBeLessThan(0);
+    expect(STREAMS_PANEL_ANGLE_DEG).toBeGreaterThan(SUPERVISOR_PANEL_ANGLE_DEG);
+    const pose = consolePose(STREAMS_PANEL_ANGLE_DEG);
+    expect(pose.position.x).toBeGreaterThan(0);
+    // Пульт в 1,2 м от глаз — а не в 2,4 м за спиной, как раньше.
+    expect(Math.hypot(pose.position.x, pose.position.y - OPERATOR_EYE_HEIGHT_M, pose.position.z)).toBeCloseTo(
+      CONSOLE_DISTANCE_M,
+      6
+    );
+  });
+});
+
+describe("ergonomics on the console (issue #5550, этап 3)", () => {
+  const W = 512;
+  const H = 640;
+  // Столько потоков у мостика сегодня: три камеры и пять служебных (main.ts).
+  const TOPICS = [
+    "camera_rear",
+    "camera_ceiling",
+    "camera_oak_depth",
+    "lidar_2d",
+    "map_2d",
+    "robot_status",
+    "voice_state",
+    "nav_path"
+  ];
+  const dmmPerPx = dmm(STREAMS_PANEL_H_M / H, CONSOLE_DISTANCE_M);
+  const layout = computeStreamsLayout(TOPICS, W, H);
+  const targets = [
+    ...layout.profiles.map((p) => ({ name: `профиль ${p.profile}`, hit: p.hit, drawn: p.rect })),
+    ...layout.rows.flatMap((row) => [
+      { name: `вкл/выкл ${row.topic}`, hit: row.toggleHit, drawn: row.toggle },
+      { name: `частота ${row.topic}`, hit: row.rateHit, drawn: row.rate }
+    ])
+  ];
+
+  it("every target is at least 64 dmm in both directions with eight streams", () => {
+    expect(targets).toHaveLength(4 + 8 * 2);
+    for (const { name, hit } of targets) {
+      expect(hit.h * dmmPerPx, `${name}: высота`).toBeGreaterThanOrEqual(64);
+      expect(hit.w * dmmPerPx, `${name}: ширина`).toBeGreaterThanOrEqual(64);
+    }
+  });
+
+  it("a drawn button lies inside its target, and the target stays on the canvas", () => {
+    for (const { name, hit, drawn } of targets) {
+      expect(hit.x, name).toBeLessThanOrEqual(drawn.x);
+      expect(hit.y, name).toBeLessThanOrEqual(drawn.y);
+      expect(hit.x + hit.w, name).toBeGreaterThanOrEqual(drawn.x + drawn.w);
+      expect(hit.y + hit.h, name).toBeGreaterThanOrEqual(drawn.y + drawn.h);
+      expect(hit.x, name).toBeGreaterThanOrEqual(0);
+      expect(hit.y, name).toBeGreaterThanOrEqual(0);
+      expect(hit.x + hit.w, name).toBeLessThanOrEqual(W);
+      expect(hit.y + hit.h, name).toBeLessThanOrEqual(H);
+    }
+  });
+
+  it("targets do not overlap each other or the hide button", () => {
+    const hide = consoleHideRectPx(W, H, STREAMS_PANEL_W_M, STREAMS_PANEL_H_M);
+    const all = [...targets.map((t) => ({ name: t.name, rect: t.hit })), { name: "«СКРЫТЬ»", rect: hide }];
+    for (let i = 0; i < all.length; i += 1) {
+      for (let j = i + 1; j < all.length; j += 1) {
+        const a = all[i].rect;
+        const b = all[j].rect;
+        const apart =
+          a.x + a.w <= b.x + 1e-9 || b.x + b.w <= a.x + 1e-9 || a.y + a.h <= b.y + 1e-9 || b.y + b.h <= a.y + 1e-9;
+        expect(apart, `${all[i].name} ↔ ${all[j].name}`).toBe(true);
+      }
+    }
+  });
+
+  it("all text is at least 20 dmm", () => {
+    for (const [name, px] of Object.entries(STREAMS_FONT_PX)) {
+      expect(px * dmmPerPx, name).toBeGreaterThanOrEqual(20);
+    }
+  });
+
+  it("the longest stream name and the widest traffic figure fit their columns", () => {
+    // Моноширинный шрифт: знак — 0,6 кегля.
+    const charW = (px: number): number => px * 0.6;
+    const row = layout.rows[0];
+    const longestName = "● person_detections"; // самое длинное имя в каталоге потоков
+    expect(longestName.length * charW(STREAMS_FONT_PX.button)).toBeLessThanOrEqual(row.toggle.w - 16);
+    expect("15 Гц".length * charW(STREAMS_FONT_PX.button)).toBeLessThanOrEqual(row.rate.w - 16);
+    for (const figure of [formatKbps(999), formatKbps(12_300), "29.9 fps"]) {
+      expect(figure.length * charW(STREAMS_FONT_PX.stats), figure).toBeLessThanOrEqual(row.stats.w);
+    }
+  });
+
+  it("two lines of traffic figures fit the height of a row", () => {
+    const row = layout.rows[0];
+    expect(2 * STREAMS_FONT_PX.stats).toBeLessThanOrEqual(row.stats.h - 8);
+  });
+
+  it("with fewer streams the row grows to the full 64 px step", () => {
+    const five = computeStreamsLayout(TOPICS.slice(0, 5), W, H);
+    expect(five.rows[0].toggleHit.h).toBe(64);
+    expect(five.rows[0].toggle.h).toBe(60);
   });
 });
 
@@ -136,35 +224,18 @@ describe("createStreamsPanel", () => {
   });
 });
 
-describe("streams tab (VR toggle, #3150 хвост)", () => {
-  it("tab id is not parsed as a panel button", () => {
-    expect(parseStreamsTargetId(STREAMS_TAB_TARGET_ID)).toBeNull();
+describe("hide / show (в шлеме — console_fold.ts, #3150 хвост и #5550)", () => {
+  it("fold target ids are not parsed as panel buttons", () => {
+    expect(parseStreamsTargetId(consoleFoldTargetId("streams", "hide"))).toBeNull();
+    expect(parseStreamsTargetId(consoleFoldTargetId("streams", "show"))).toBeNull();
   });
 
-  it("hangs just below the panel, within ray reach", () => {
-    const panelBottom = STREAMS_PANEL_Y_M - STREAMS_PANEL_H_M / 2;
-    expect(STREAMS_TAB_Y_M + STREAMS_TAB_H_M / 2).toBeLessThan(panelBottom);
-    expect(STREAMS_TAB_Y_M).toBeGreaterThan(0.5);
-  });
-
-  it("label says what the click will do", () => {
-    expect(streamsTabLabel(true)).toMatch(/скрыть/i);
-    expect(streamsTabLabel(false)).toMatch(/показать/i);
-  });
-
-  it("setVisible hides the panel but the tab stays outside its group", () => {
+  it("setVisible hides the whole console group and shows it again", () => {
     const p = createStreamsPanel();
     expect(p.isVisible()).toBe(true);
     p.setVisible(false);
     expect(p.isVisible()).toBe(false);
     expect(p.object.visible).toBe(false);
-    // Вкладка — не потомок группы панели: скрытая панель её не прячет.
-    let inside = false;
-    p.object.traverse((o) => {
-      if (o === p.tab) inside = true;
-    });
-    expect(inside).toBe(false);
-    expect(p.tab.visible).toBe(true);
     p.setVisible(true);
     expect(p.object.visible).toBe(true);
     p.dispose();

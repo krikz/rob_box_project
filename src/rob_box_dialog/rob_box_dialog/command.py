@@ -206,6 +206,9 @@ class Form:
     расширяет. ``needs_speech`` — реплика просит говорить (``tools_view.speech_asked``, #5094): ход нельзя закрыть
     только тем, чего не слышно (``SILENT_DONE_TOOLS``, ``INAUDIBLE_TOOLS``, одно лицо). Нарушение своё
     (``VIOLATION_SPEECH_ASKED``). Поле не в ``FORM_FIELDS``: схему не закрывает, речь рядом с тихой анимацией законна.
+    ``abilities`` — человек спросил, что робот умеет (``tools_view.abilities_asked``, #5538): ответ — рассказ об
+    умениях, «включаю музыку» и «ищу в интернете» в нём — описание, а не обещание действия; гарды обещаний музыки,
+    голоса и поиска такой ход не судят. Тоже не в ``FORM_FIELDS``.
     По умолчанию всё открыто — так зовут валидатор вне хода (режим команд v1, тесты)."""
 
     passed: bool = True
@@ -219,6 +222,7 @@ class Form:
     text: str = field(default="", compare=False)
     library: bool = False
     needs_speech: bool = False
+    abilities: bool = False
 
     def closed(self) -> Tuple[str, ...]:
         """Поля команды, которых в этом ходе нет (порядок ``knowledge.FORM_FIELDS``)."""
@@ -278,7 +282,7 @@ def tool_schema(name: str, form: Optional[Form] = None) -> Mapping[str, Any]:
     """Схема тула, которую ход показывает модели и которой судит ответ.
 
     Каталог — как есть, кроме семьи ``chimera``: там действие — из реплики (``sing`` / ``speak`` / ``play``),
-    не ``call`` поставки, и поля чужих действий уходят (#5025, #5074, #5152). Одна функция и для схемы
+    не список поставки, и поля чужих действий уходят (#5025, #5074, #5152). Одна функция и для схемы
     модели, и для :func:`validate`.
     Показ модели сужает поля ещё и вне этой семьи (``knowledge.chimera_model_schema``): валидатор вне
     хода каталог не режет, иначе ``sing`` стал бы «лишним полем», а не «не из enum».
@@ -680,6 +684,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
     """Проверки :func:`validate` при уже выставленной форме хода."""
     cmd = _drop_closed_passed(_drop_cosmetic_voice(_fit_soft_args(_drop_nested_extras(cmd)), form, busy), form)
     cmd = _drop_replaced_stops(cmd)  # stop+start одного тула - смена, не два действия класса (#4347)
+    cmd = _drop_speech_beside_clip(cmd, form)  # битбокс клипом: слова рядом с клипом не звучат (#5492)
     # подложка: сначала вид без просьбы о музыке теряет её, потом путь пения подгоняет остальное;
     # число лиц по сегментам правит другое поле выступления и идёт последним, порядок с подложкой не важен
     cmd = _fit_sing_backing(_drop_default_backing(cmd, form), form)
@@ -698,9 +703,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
         lambda: _check_ask(cmd.ask),
         lambda: _check_actions(open_actions, available, agent),
         lambda: _check_speech_with_actions(cmd, agent),
-        lambda: _check_music_promise(cmd, agent),
-        lambda: _check_voice_promise(cmd, agent),
-        lambda: _check_search_promise(cmd, agent),
+        lambda: _check_promises(cmd, agent, form),
         lambda: _check_done_claim(cmd, agent),
         lambda: _check_chain_mixed(cmd),
         lambda: _check_args_without_action(cmd),
@@ -877,6 +880,22 @@ def _drop_closed_passed(cmd: Command, form: Form) -> Command:
     return replace(cmd, passed=None, dropped=cmd.dropped + ("passed",))
 
 
+def _drop_speech_beside_clip(cmd: Command, form: Form) -> Command:
+    """Слова рядом с клипом формы без выступления (``SingForm.perform_closed``: битбокс Химеры, #5492) — лишнее
+    поле, а не нарушение: клип занимает звук, речь команды рядом с ним не прозвучит, и ответ хода — сам клип. Тул формы в
+    команде есть — речь уходит в ``dropped``, команда исполняется. Живые ходы 12.12.2026, ядро 0.7.51: на «зачитай
+    битбокс» модель дважды из двух ответила «Сейчас будет битбокс, держись!» + ``chimera_perform`` — нарушение
+    ``speech_with_actions``, второй вызов модели, 3,2 и 4,1 с до звука против 1,3–1,6 с у ходов без слов. Тула формы в
+    команде нет (одни слова) — речь остаётся, путь пения возвращает команду модели (``_check_sing``). Правка идущего
+    выступления — не новая просьба, форма её не судит."""
+    sing = form.sing_form
+    if sing is None or not sing.perform_closed or not cmd.speech or cmd.edit_pending:
+        return cmd
+    if sing.needs_tool not in {a.tool for a in cmd.actions}:
+        return cmd
+    return replace(cmd, speech=None, dropped=cmd.dropped + ("speech",))
+
+
 def _voice_allowed(voice: str, busy: Busy) -> bool:
     """Явно названный голос принимается, если он есть в каталоге, который видит модель (``Busy.line_voices``).
     Каталог пуст — не сверяется: так перепроверяется уже решённая команда вне хода."""
@@ -949,20 +968,34 @@ def _voice_roles(cmd: Command, busy: Busy) -> Command:
 def _check_sing(cmd: Command, form: Form) -> None:
     """Путь пения, решённый кодом до модели (``knowledge.SING_FORMS``): закрытые тулы не зовутся, живое пение —
     ``perform`` вида пути, генерация — ``generate_music`` без выступления-песни. Правка идущего выступления
-    (``edit_pending``) — не новая просьба спеть: форма её не судит."""
+    (``edit_pending``) — не новая просьба спеть: форма её не судит. Форма без выступления
+    (``SingForm.perform_closed``: битбокс клипом) — ``perform`` в ней нарушение, допустим только её тул."""
     sing = form.sing_form
     if sing is None or cmd.edit_pending:
         return
     kinds = kn.sing_kinds(form.sing, form.text)
+    route = _sing_route_name(form)
     closed = [a.tool for a in cmd.actions if a.tool in sing.closed_tools]
     if closed:
-        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {form.sing}: {', '.join(closed)} закрыт", ("perform",))
+        allowed = _sing_allowed(sing, ("perform",))
+        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {route}: {', '.join(closed)} закрыт", allowed)
     if sing.needs_perform and cmd.perform is None:
-        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {form.sing}: нужен perform", kinds)
+        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {route}: нужен perform", kinds)
     if cmd.perform is not None and cmd.perform.kind not in kinds:
-        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {form.sing}: perform.kind={cmd.perform.kind}", kinds)
+        allowed = _sing_allowed(sing, kinds)
+        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {route}: perform.kind={cmd.perform.kind}", allowed)
     if sing.needs_tool and sing.needs_tool not in {a.tool for a in cmd.actions}:
-        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {form.sing}: нужен {sing.needs_tool}", (sing.needs_tool,))
+        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {route}: нужен {sing.needs_tool}", (sing.needs_tool,))
+
+
+def _sing_route_name(form: Form) -> str:
+    """Имя пути для строки нарушения: id пути хода, а у пустого пути — семья формы (``chimera``, ``beatbox``)."""
+    return form.sing or kn.sing_family(form.sing, form.sing_over, form.text)
+
+
+def _sing_allowed(sing: kn.SingForm, otherwise: Sequence[str]) -> Tuple[str, ...]:
+    """Что допустимо вместо нарушенного: у формы без выступления — только её тул, иначе ``otherwise``."""
+    return (sing.needs_tool,) if sing.perform_closed else tuple(otherwise)
 
 
 def _speechless(cmd: Command) -> bool:
@@ -1103,6 +1136,18 @@ def _speech_is_dropped(cmd: Command, agent: str) -> bool:
                 and not action_chain.runs_as_chain(cmd.actions))
 
 
+def _check_promises(cmd: Command, agent: str, form: Form) -> None:
+    """Обещания в речи без тула: музыка и громкость, голос и темп, поиск. Ответ на вопрос об умениях
+    (``Form.abilities``, #5538) не судится: «включаю музыку, ищу в интернете» в нём — рассказ о том, что робот умеет,
+    а не обещание сделать это сейчас. Живой ход 12.12.2026: три верных ответа модели на «что ты умеешь» отбиты как
+    ``music_promise`` и ``search_promise``, прозвучало «Сейчас музыка не играет»."""
+    if form.abilities:
+        return
+    _check_music_promise(cmd, agent)
+    _check_voice_promise(cmd, agent)
+    _check_search_promise(cmd, agent)
+
+
 def unkept_promises(cmd: Command) -> Tuple[str, ...]:
     """Виды обещаний действия с музыкой в ``speech`` (``words.music_promises``), которых команда не исполняет: нет тула
     ``knowledge.MUSIC_PROMISES[вид].tools`` среди ``actions`` и (для вида с ``perform``) выступления. Обещание с тулом
@@ -1124,7 +1169,10 @@ def _check_music_promise(cmd: Command, agent: str) -> None:
         return
     broken = unkept_promises(cmd)
     if broken:
-        raise _Bad(kn.VIOLATION_MUSIC_PROMISE, f"speech обещает {', '.join(broken)} без тула")
+        # ``allowed`` - тулы, что обещание исполняют: по ним мост открывает группу, если в срезе хода их не было
+        # (``command_bridge``: модель обещала то, чего не видела; rob_box_project#5485)
+        keeps = tuple(dict.fromkeys(tool for kind in broken for tool in kn.MUSIC_PROMISES[kind].tools))
+        raise _Bad(kn.VIOLATION_MUSIC_PROMISE, f"speech обещает {', '.join(broken)} без тула", keeps)
 
 
 def unkept_voice_promises(cmd: Command) -> Tuple[str, ...]:
@@ -1332,8 +1380,6 @@ def _split_verse_lines(perf: Performance) -> Tuple[Performance, List[str]]:
     return replace(perf, **fields), [note]
 
 
-
-
 def _fit_foreign_roles(cmd: Command) -> Command:
     """Реплика героя, которого нет в ``cast``, не валит выступление (колонка 07.11: анекдот с ``cast`` [Мужик, Попугай]
     и репликой «Продавец» - ``bad_cast``, на повторе то же, прозвучало «Не понял, как это сделать»). Код вписывает
@@ -1534,12 +1580,13 @@ HINTS: Mapping[str, str] = MappingProxyType({
     "edit_without_perform": "edit_pending — только вместе с perform",
     "edit_without_active_perform": "править нечего: выступление не идёт, убери edit_pending",
     "now_vs_uninterruptible": "when=now нельзя: занятое действие не прерывается, нужен after_current",
+    kn.VIOLATION_LIBRARY_REQUEST: kn.LIBRARY_REQUEST_HINT,
+    kn.VIOLATION_SPEECH_ASKED: kn.SPEECH_ASKED_HINT,
     kn.VIOLATION_SING_ROUTE: "путь пения уже решён кодом: live — спой сам в perform (вид из перечня, бит ставит код), "
                              "генерацию и трек не зови; generate — позови generate_music, песню выступлением не пой; "
                              "edit — музыка играет и её правят: позови edit_music, новый трек, сет и генерацию не "
-                             "заказывай",
-    kn.VIOLATION_LIBRARY_REQUEST: kn.LIBRARY_REQUEST_HINT,
-    kn.VIOLATION_SPEECH_ASKED: kn.SPEECH_ASKED_HINT,
+                             "заказывай; битбокс — готовый рисунок: позови chimera_perform (action=call, существо и "
+                             "вызов из перечня), выступлением perform его не читай и музыку не заказывай",
 })
 
 

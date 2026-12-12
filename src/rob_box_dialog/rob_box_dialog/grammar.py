@@ -431,19 +431,46 @@ def _voice(text: str, _snapshot: SessionSnapshot, voices: Voices) -> Optional[Ti
     «говори химерой детским» - как «говорит химеры детским». Слово из одной буквы («с», «я», «в») именем голоса не
     бывает и фразу не ломает; рядом с именем движка глагол просьбы читается по основе
     (``knowledge.VOICE_ENGINE_FILLER_STEMS``: «говорит», «включить»). «Не» - две буквы: «не говори химерой» не Tier-1.
-    «Выключи химеру», пока она звучит, - обычный голос (:func:`_engine_off`)."""
+    «Выключи химеру», пока она звучит, - обычный голос (:func:`_engine_off`). «Говори нормальным мужиком» - тоже
+    обычный голос, слова «голос» в ней нет (:func:`_plain_voice`)."""
     words = _words(text)
     engine = any(_starts(w, kn.VOICE_ENGINE_STEMS) for w in words)
-    if not (engine or any(w.startswith(kn.VOICE_NOUN_STEM) for w in words)):
+    plain = _plain_voice(words)
+    if not (engine or plain or any(w.startswith(kn.VOICE_NOUN_STEM) for w in words)):
         return None
-    names = [w for w in words if not (w.startswith(kn.VOICE_NOUN_STEM) or w in kn.VOICE_FILLER or len(w) == 1
-                                      or (engine and _starts(w, kn.VOICE_ENGINE_FILLER_STEMS)))]
+    names = _voice_names(words, engine, plain)
     if not names:
         return None
     if _is_default_voice(names) or _engine_off(names, voices):
         return Tier1Command("set_voice", MappingProxyType({"voice": kn.VOICE_DEFAULT_ARG}))
     named = _named_voice(names, voices)
     return _set_voice(named) if named else None
+
+
+def _voice_names(words: Sequence[str], engine: bool, plain: bool) -> List[str]:
+    """Слова фразы, которые могут называть голос: без «голос*», служебных (``VOICE_FILLER``) и однобуквенных; рядом с
+    именем движка - без глаголов просьбы по основе (``VOICE_ENGINE_FILLER_STEMS``); в просьбе «говори нормальным
+    мужиком» (:func:`_plain_voice`) - без речевого глагола и слова «кем»."""
+    def service(word: str) -> bool:
+        if word.startswith(kn.VOICE_NOUN_STEM) or word in kn.VOICE_FILLER or len(word) == 1:
+            return True
+        if engine and _starts(word, kn.VOICE_ENGINE_FILLER_STEMS):
+            return True
+        return plain and (word in kn.VOICE_PLAIN_FORMS or _starts(word, kn.VOICE_PLAIN_VERB_STEMS))
+
+    return [word for word in words if not service(word)]
+
+
+def _plain_voice(words: Sequence[str]) -> bool:
+    """«говори нормальным мужиком» — просьба об обычном голосе без слова «голос» (#5492, слово Шифу 12.12):
+    речевой глагол по основе (``VOICE_PLAIN_VERB_STEMS``), признак «обычного» (``VOICE_DEFAULT_STEMS``) и «кем»
+    говорить в творительном падеже (``VOICE_PLAIN_FORMS``). «Говори с нормальным мужиком» — разговор с человеком
+    (``VOICE_PLAIN_NOT_WITH``), «говори нормально» — темп и тон (``prosody_normal``): слова «кем» в них нет.
+    Остальное решает :func:`_voice` как обычно: кроме служебных слов во фразе только признак «обычного»."""
+    return (any(_starts(w, kn.VOICE_PLAIN_VERB_STEMS) for w in words)
+            and any(_starts(w, kn.VOICE_DEFAULT_STEMS) for w in words)
+            and any(w in kn.VOICE_PLAIN_FORMS for w in words)
+            and not set(words) & set(kn.VOICE_PLAIN_NOT_WITH))
 
 
 def _engine_off(names: Sequence[str], voices: Voices) -> bool:

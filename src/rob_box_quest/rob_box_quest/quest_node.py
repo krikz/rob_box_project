@@ -51,7 +51,7 @@ from rclpy.qos import (
     QoSProfile,
     ReliabilityPolicy,
 )
-from sensor_msgs.msg import CompressedImage, LaserScan
+from sensor_msgs.msg import BatteryState, CompressedImage, LaserScan
 from rob_box_dialog_msgs.msg import SpeakerResult, SpeechEvent, SpeechRequest
 from std_msgs.msg import String
 
@@ -70,8 +70,10 @@ from .core.tars_status import TarsStatusRelay  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
 from .server.session import WATCHDOG_TIMEOUT_S as SESSION_WATCHDOG_TIMEOUT_S
-from .server.ws_server import NoOpBridge, WSSServer, build_app
+from .server.ws_server import NoOpBridge, WSSServer, build_app, close_sessions_on_client_silence
 from .streams.alerts import Alert, AlertThresholds, evaluate_alerts
+from .avatar_state_codec import AvatarStateIntake, node_warning, report_missing_avatar_state_decoder
+from .log_setup import configure_package_logging
 from .streams.battery import parse_battery_json, voltage_to_pct
 from .streams.lidar import scan_to_payload
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
@@ -94,7 +96,6 @@ from .streams.wifi import read_wifi_rssi
 from .tars_stage_relay import TarsStageRelay  # noqa: E402
 
 log = logging.getLogger(__name__)
-
 
 # Throttle публикации cmd_vel_quest (meta-quest-api.md §9):
 # "не чаще 30 Гц, на повторный seq сервер отбрасывает".
@@ -383,6 +384,8 @@ class QuestBridge:
         # Локальный кеш последнего /avatar/state snapshot (msgpack bytes).
         # None до первого прихода callback-а; Bridge.supervisor_state() → None.
         self._avatar_state_cache: Optional[bytes] = None
+        # Разбор строки темы кодеком супервизора; отказ — редкое предупреждение (#5559).
+        self._avatar_state_intake = AvatarStateIntake(warn=node_warning(node))
         # Lock для cache update — не rclpy-thread-safe, ROS-callback-и
         # и WS-handler-ы (aiohttp loop) пишут/читают параллельно.
         self._avatar_state_lock = threading.Lock()
@@ -1460,11 +1463,11 @@ class QuestBridge:
     def on_avatar_state(self, msg) -> None:
         """ROS subscription /avatar/state (transient_local, depth 1).
 
-        Payload — ``std_msgs/String``, декодированный avatar_arbiter-ом как
-        latin-1-mapped msgpack bytes (см. arbiter_node._publish_avatar_state;
-        арбитраж floor вынесен из supervisor_node, issue #1987).
-        Декодируем **только** через ``rob_box_supervisor.core.state.unpack``
-        (AV-14), сохраняем bytes в cache и пушим в WS через ws_server.
+        Payload — ``std_msgs/String``: ``b64:`` + base64 от msgpack-кадра
+        (см. arbiter_node._publish_avatar_state; арбитраж floor вынесен из
+        supervisor_node, issue #1987). Строку читает **только** кодек
+        ``rob_box_supervisor.core.state`` (AV-14, #5559): сам узел байты из
+        строки не достаёт. Кадр сохраняем в cache и пушим в WS через ws_server.
 
         issue #2190 (voice-vr 05): дополнительно обновляем
         ``AvatarStateFloorCache`` через
@@ -1475,24 +1478,12 @@ class QuestBridge:
         Сам update и notify делаются в aiohttp-loop через
         ``_dispatch_state_update``.
         """
-        raw_text = getattr(msg, "data", None)
-        if not isinstance(raw_text, str):
+        # None — другая версия схемы, старый издатель, мусор или в окружении нет кодека;
+        # о каждом случае есть строка в журнале (avatar_state_codec).
+        accepted = self._avatar_state_intake.accept(getattr(msg, "data", None))
+        if accepted is None:
             return
-        try:
-            raw_bytes = raw_text.encode("latin-1")
-        except UnicodeEncodeError:
-            return
-        # Валидация через единый decoder (запрет собственного парсера).
-        try:
-            from rob_box_supervisor.core.state import (
-                unpack as _state_unpack,
-            )  # noqa: WPS433
-
-            decoded_state = _state_unpack(raw_bytes)
-        except Exception as exc:  # noqa: BLE001
-            # Schema-version mismatch или мусор — не падаем, лог + пропуск.
-            self._node.get_logger().debug(f"avatar/state decode skipped: {exc}")
-            return
+        raw_bytes, decoded_state = accepted
 
         with self._avatar_state_lock:
             self._avatar_state_cache = raw_bytes
@@ -2063,6 +2054,9 @@ class QuestNode(Node):
             )
         except Exception:  # pragma: no cover
             self._avatar_state_sub = None
+        # Разборщик проверяем на старте, а не на первом сообщении: если пакета в образе нет,
+        # ошибка стоит в начале журнала узла (#5559).
+        report_missing_avatar_state_decoder(self.get_logger())
         # Подписки для стримов (Phase 1.4 v2: lidar + camera_rear-фолбэк через
         # ROS; остальные камеры — мимо ROS через CameraProvider).
         self._odom_sub = self.create_subscription(Odometry, "/odom", self._on_odom, _RE)
@@ -2146,7 +2140,8 @@ class QuestNode(Node):
             "state": "idle",
             "detail": None,
         }
-        # Батарея (Wave 3.A): JSON-снапшот сенсор-борда + VESC-напряжение.
+        # Батарея, запасные источники (Wave 3.A): JSON-снапшот сенсор-борда + VESC-напряжение.
+        # На роботе оба молчат; основной источник — /battery_state, подписка ниже, у агрегатора статуса.
         # vesc_msgs есть не в каждом образе (пакет собирается на Main Pi),
         # поэтому подписка опциональная — без него остаётся JSON-путь.
         battery_topic = str(self.get_parameter("battery_json_topic").value)
@@ -2169,6 +2164,11 @@ class QuestNode(Node):
             )
         self._latest_odom: Optional[Odometry] = None
         self._status = StatusAggregator()
+        # Заряд робота — /battery_state (battery_state_publisher, #5558). Разбор живёт в агрегаторе
+        # статуса (streams/status.py); когда этот источник дал заряд, запасные его не перебивают.
+        self._battery_state_sub = self.create_subscription(
+            BatteryState, "/battery_state", self._status.on_battery_state, _RE
+        )
         # AV-26: state для evaluate_alerts() — список Alert'ов, активных
         # на прошлом тике. Храним тут, не в Bridge, потому что Bridge живёт
         # без ROS и не должен зависеть от WS-сессии.
@@ -2737,6 +2737,10 @@ class QuestNode(Node):
             )
             self.bridge.publish_emergency()
             self.bridge.emergency_stop()
+            # Блокировку руля снимает только новый HELLO, поэтому сеанс
+            # молчащего клиента закрываем тут же, не дожидаясь сторожа
+            # сеанса: тот проверяет реже и короткую тишину пропускает (#5579).
+            close_sessions_on_client_silence(self.ws_server)
 
     def _on_battery_json(self, msg: String) -> None:
         """JSON-снапшот сенсор-борда (std_msgs/String) → battery_pct / battery_v."""
@@ -2765,7 +2769,7 @@ class QuestNode(Node):
         """ROS subscription /avatar/state → Bridge.on_avatar_state.
 
         Делегируем в Bridge, который:
-        1) Валидирует msgpack-формат через rob_box_supervisor.core.state.unpack (AV-14).
+        1) Читает строку темы кодеком rob_box_supervisor.core.state (AV-14, #5559).
         2) Обновляет cache для ``Bridge.supervisor_state()``.
         3) Broadcast STATE_UPDATE в v2-сессии (через run_coroutine_threadsafe).
         """
@@ -3144,6 +3148,9 @@ class QuestNode(Node):
 def main(args: Optional[list[str]] = None) -> None:
     import rclpy
 
+    # Строки logging сервера консоли (вход, закрытие сеанса, подписки) — в
+    # журнал контейнера; без этого INFO пакета никуда не выводится (#5579).
+    configure_package_logging()
     rclpy.init(args=args)
     node = QuestNode()
     try:

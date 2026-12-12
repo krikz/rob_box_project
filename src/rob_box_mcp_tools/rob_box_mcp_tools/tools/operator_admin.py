@@ -10,10 +10,9 @@ operator_admin.py - Операторские инструменты суперв
 Инструменты:
 
 * :class:`Ros2NodeStatusTool` — состояние критичных ROS2-нод
-  (``active``/``missing``/``failed``). Обертка над
-  :class:`rob_box_perception.utils.node_monitor.NodeAvailabilityMonitor`,
-  плюс чтение графа ноды-владельца (``get_node_names_and_namespaces``):
-  без процесса ``ros2 node list`` и без демона ros2cli.
+  (``active``/``missing``) по графу ноды-владельца
+  (``get_node_names_and_namespaces``): без процесса ``ros2 node list`` и без
+  демона ros2cli. Граф не прочитан — отказ, а не «все ноды missing» (#5528).
 * :class:`ReadLogsTool` — логи конкретной ноды из ``/rosout`` (ROS-side)
   плюс HTTP-запрос к Loki ``/loki/api/v1/query_range`` для контейнеров.
   Через :func:`rob_box_voice.utils.redact.redact_upstream_body` —
@@ -139,8 +138,8 @@ def _probe_ros_node_names(node: Any) -> Optional[List[str]]:
     """Полные имена ROS2-нод из графа ноды-владельца, как их печатает ``ros2 node list``.
 
     Возвращает ``None``, если графа нет: нода не передана, у неё нет
-    ``get_node_names_and_namespaces`` или вызов упал. Тогда вызывающий код берёт
-    локальный кеш ``NodeAvailabilityMonitor`` либо честно отвечает «недоступно».
+    ``get_node_names_and_namespaces`` или вызов упал. Тогда тул отвечает отказом
+    «граф не прочитан»: о нодах сказать нечего.
 
     До #5528 здесь стоял вызов ``rclpy.get_node_names(node=node)``. Такой функции в
     ``rclpy`` нет (она в ``ros2node.api``): ``AttributeError`` гасился, и тул всегда
@@ -164,9 +163,10 @@ def _probe_ros_node_names(node: Any) -> Optional[List[str]]:
 class Ros2NodeStatusTool(MCPTool):
     """Статус ROS2-нод из operator-среза.
 
-    Возвращает три категории (``active``/``missing``/``failed``) для каждой
-    ожидаемой ноды. Список ожидаемых нод — параметр ``nodes`` (опционально),
-    иначе берётся дефолт из константы ``_DEFAULT_EXPECTED_NODES``.
+    Возвращает категории ``active``/``missing`` для каждой ожидаемой ноды
+    (``failed`` всегда пуст: один снимок графа падение от отсутствия не отличает).
+    Список ожидаемых нод — параметр ``nodes`` (опционально), иначе берётся дефолт
+    из константы ``_DEFAULT_EXPECTED_NODES``.
     """
 
     @property
@@ -227,22 +227,17 @@ class Ros2NodeStatusTool(MCPTool):
         self.log_info("Запрос статуса ROS2-нод")
         expected = list(nodes) if nodes else list(_DEFAULT_EXPECTED_NODES)
 
-        # 1. Прямой rclpy-probe — быстрее subprocess и не плодит процессов.
+        # Граф ноды-владельца: без subprocess и без демона ros2cli.
         live = _probe_ros_node_names(self.node)
         if live is None:
-            # 2. Fallback — NodeAvailabilityMonitor уже хранит результаты
-            # последнего цикла check_nodes(); используем их, чтобы не
-            # блокировать вызов на subprocess ros2 node list.
-            monitor_state = self._collect_from_monitor(expected)
+            # Граф не прочитан: о нодах сказать нечего. До #5528 здесь стоял ответ из кеша
+            # ``node._node_availability_monitor``. Этот атрибут никто не ставит, и тул отвечал
+            # success=True, «active=0, missing=N»: оператор слышал «все ноды пропали», когда
+            # их просто не удалось спросить.
             return MCPToolResult(
-                success=True,
-                data=monitor_state,
-                message=(
-                    f"Статус ROS2-нод из локального кеша monitor'а: "
-                    f"active={monitor_state['active']}/{monitor_state['total']}, "
-                    f"missing={monitor_state['missing']}, "
-                    f"failed={monitor_state['failed']}"
-                ),
+                success=False,
+                data={"graph_unavailable": True},
+                error="Граф ROS2 не прочитан: список нод недоступен, состояние нод неизвестно.",
             )
 
         # Построить статус по live-списку: всё что есть — active,
@@ -267,53 +262,6 @@ class Ros2NodeStatusTool(MCPTool):
                 f"missing={len(missing)}"
             ),
         )
-
-    # ------------------------------------------------------------------
-
-    def _collect_from_monitor(self, expected: List[str]) -> Dict[str, Any]:
-        """Собрать состояние из ``NodeAvailabilityMonitor`` (если он есть).
-
-        Если monitor не зарегистрирован в ноде (например, в юнит-тестах) —
-        все ноды считаем ``missing`` с пометкой ``source=monitor_unavailable``,
-        чтобы оператор видел причину, а не ложный "active".
-        """
-        # ``NodeAvailabilityMonitor`` хранит состояние в атрибуте ``node_status``
-        # родительской ноды (см. utils/node_monitor.py). Ищем его через
-        # известные пути: ``self.node._node_status_monitor`` (если воркер тула
-        # повесил его) или через registry.
-        monitor = None
-        node = self.node
-        if node is not None and hasattr(node, "_node_availability_monitor"):
-            monitor = getattr(node, "_node_availability_monitor", None)
-
-        if monitor is None:
-            return {
-                "total": len(expected),
-                "active": 0,
-                "missing": len(expected),
-                "failed": 0,
-                "active_list": [],
-                "missing_list": list(expected),
-                "failed_list": [],
-                "source": "monitor_unavailable",
-                "checked_at": time.time(),
-            }
-
-        status = monitor.node_status
-        active = [n for n in expected if status.get(n, {}).get("status") == "active"]
-        failed = [n for n in expected if status.get(n, {}).get("status") == "failed"]
-        missing = [n for n in expected if n not in status or status[n].get("status") == "missing"]
-        return {
-            "total": len(expected),
-            "active": len(active),
-            "missing": len(missing),
-            "failed": len(failed),
-            "active_list": active,
-            "missing_list": missing,
-            "failed_list": failed,
-            "source": "node_availability_monitor",
-            "checked_at": time.time(),
-        }
 
 
 # ----------------------------------------------------------------------------

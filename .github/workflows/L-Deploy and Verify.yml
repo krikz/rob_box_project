@@ -208,8 +208,12 @@ jobs:
           # ConnectTimeout=10      — fail fast if Pi unreachable
           # ServerAliveInterval=5  — send keepalive every 5s to detect broken connections
           # ServerAliveCountMax=3  — drop after 3 missed keepalives (15s)
+          # IPQoS=none             — ssh не метит свои пакеты классом обслуживания (#5535). Без этого клиент ставит
+          #                          метку 0x10 или 0x08, а точка доступа Wi-Fi, у которой завис один приоритет,
+          #                          такие пакеты плате не доставляет: шаг висит до ConnectTimeout или дольше.
+          #                          Ответы sshd плат от метки избавляет host/common/ssh/10-ipqos-none.conf.
           # ssh_target_opts пуст или `-F <файл настроек ssh> ` для плат за пробросом портов (см. выше).
-          echo "SSH_OPTS=${ssh_target_opts}-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3" >> $GITHUB_ENV
+          echo "SSH_OPTS=${ssh_target_opts}-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o IPQoS=none" >> $GITHUB_ENV
 
           # Установка sshpass для автоматической аутентификации
           sudo apt-get update -qq
@@ -1476,9 +1480,11 @@ jobs:
           # Проверяем топики OAK-D камеры
           # Команда ROS идёт через /ros_scripts/ros_tool.sh (#5242): режим client и без своих /parameter_events.
           # Запущенная как служба, она оставляет память в долгоживущих узлах платы. Так же — на Sound и Main.
+          # --no-daemon (#5516): без ключа команда запускает в контейнере демон ros2 и оставляет его до пересоздания
+          # контейнера. Демон, переживший сбой, отдаёт пустой список тем, и проба красится при живых узлах.
           echo "Checking oak-d container topics..."
           TOPICS=$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            "docker exec oak-d /ros_scripts/ros_tool.sh ros2 topic list 2>/dev/null" || echo "")
+            "docker exec oak-d /ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null" || echo "")
 
           if [ -z "$TOPICS" ]; then
             echo "❌ No topics found (ROS2 may not be initialized yet)"
@@ -1544,7 +1550,7 @@ jobs:
           # это finding, не провал деплоя.
           echo "Checking voice-assistant container topics..."
           TOPICS=$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-            "docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 topic list 2>/dev/null" || echo "")
+            "docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null" || echo "")
 
           if [ -z "$TOPICS" ]; then
             echo "❌ No topics found (ROS2 may not be initialized yet)"
@@ -1601,7 +1607,7 @@ jobs:
           # Проверяем топики в rtabmap контейнере
           echo "Checking rtabmap container topics..."
           TOPICS=$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
-            "docker exec rtabmap /ros_scripts/ros_tool.sh ros2 topic list 2>/dev/null" || echo "")
+            "docker exec rtabmap /ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null" || echo "")
 
           if [ -z "$TOPICS" ]; then
             echo "❌ No topics found (ROS2 may not be initialized yet)"

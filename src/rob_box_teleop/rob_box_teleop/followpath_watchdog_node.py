@@ -94,7 +94,7 @@ class FollowPathWatchdogNode(Node):
         self._cancel_client = self.create_client(CancelGoal, FOLLOW_PATH_CANCEL_SRV)
         self._halt_twist = HaltTwist(self, Twist)
         self.create_timer(1.0 / max(rate, 1.0), self._tick)
-        self._yaw = YawAtGoal(self, self._may_approach_goal, self._approach_cut_short)
+        self._yaw = YawAtGoal(self, self._may_approach_goal, self._approach_cut_short, self._trip_alive)
         sources = ", ".join(source for source, _ in PARENT_STATUS_TOPICS)
         self.get_logger().info(f"#4458 сторож сирот FollowPath: orphan_timeout_s={self._timeout} источники={sources}")
 
@@ -108,10 +108,13 @@ class FollowPathWatchdogNode(Node):
         self._follow = _goals(msg)
         self._follow_infos = {_uuid_hex(s.goal_info): s.goal_info for s in msg.status_list}
 
+    def _trip_alive(self) -> bool:
+        """Родительский action жив: поездка идёт, даже если FollowPath сейчас нет (recovery между попытками)."""
+        return any(status in fo.FOLLOW_ACTIVE for goals in self._parents.values() for _, _, status in goals)
+
     def _may_approach_goal(self) -> bool:
         # Для управления подходят ACCEPTED/EXECUTING. Сторож считает живым и CANCELING.
-        parent_active = any(status in fo.FOLLOW_ACTIVE for goals in self._parents.values() for _, _, status in goals)
-        return parent_active and any(status in fo.FOLLOW_ACTIVE for _, _, status in self._follow)
+        return self._trip_alive() and any(status in fo.FOLLOW_ACTIVE for _, _, status in self._follow)
 
     def _approach_cut_short(self) -> bool:
         """Подъезд больше не разрешён, потому что поездку оборвали, а не потому, что она доехала (#5482).

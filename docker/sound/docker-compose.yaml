@@ -450,7 +450,9 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f 'supervisor_node' || exit 1"]
+      # Шаблон со скобкой и с путём исполняемого файла узла (#5561): `pgrep -f supervisor_node` находил оболочку
+      # самой проверки (`sh -c "..."`) и обёртку `ros2 run`, проверка не могла отказать.
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_supervisor/supervisor_node' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
@@ -507,7 +509,7 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f 'avatar_arbiter' || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_supervisor/avatar_arbiter' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
@@ -554,6 +556,8 @@ services:
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
       - *zenoh_listen_ip  # адрес локального роутера для session config
       - ZENOH_ROUTER_CHECK_ATTEMPTS=10
+      # REST роутера, которого ждёт start_quest.sh: роутер этой платы.
+      - ZENOH_ROUTER_REST_URL=http://localhost:8000/@/local/router
       - PYTHONUNBUFFERED=1
       # Каталог пресетов стиля - профиль робота рядом с assistant.yaml (ADR-0167 Ш1а-2); без env белый список моста
       # пуст и ws_server отвечает voice_pipeline_nack на любой стиль.
@@ -566,6 +570,10 @@ services:
       # WS_PORT=8766: исторически 8765 занимал сайдкар action-сервера (EADDRINUSE →
       # Caddy 404 на /quest, Phase 1.6); сайдкар удалён (ADR-0150 PR-7c ч.4в), порт quest не меняем.
       - WS_PORT=${QUEST_WS_PORT:-8766}
+      # Адрес, на котором узел слушает WebSocket (start_quest.sh → ws_host). Шлем ходит в Caddy, тот проксирует
+      # на 127.0.0.1:WS_PORT. На плате — все адреса, как было: порт виден только во внутренней сети робота.
+      # На площадке стек задаёт 127.0.0.1 (docker/site/compose.site.yaml, #5408).
+      - WS_HOST=${QUEST_WS_HOST:-0.0.0.0}
       # Фиксированный PIN для dev-сессий. Если задан — используется вместо
       # случайного из generate_pin(). Чтобы перебить: export QUEST_PIN=XXXXXX
       # до docker compose up, либо через .env (QUEST_PIN=XXXXXX).
@@ -585,9 +593,14 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      # pgrep проверяет оба ключевых процесса — Caddy + quest_node.
-      # Если один упал, healthcheck fail → compose restart.
-      test: ["CMD-SHELL", "pgrep -f 'caddy run' >/dev/null && pgrep -f 'ros2 run rob_box_quest' >/dev/null || exit 1"]
+      # Проверка идёт тем же путём, что шлем: https → Caddy → quest_node
+      # (Caddyfile проксирует /healthz в узел). Упал любой из двух — отказ.
+      # Раньше здесь стояло `pgrep -f 'caddy run' && pgrep -f 'ros2 run …'`:
+      # в форме CMD-SHELL pgrep находил оболочку самой проверки (в её командной
+      # строке есть оба шаблона), и проверка не могла отказать (#5408).
+      # Поднимает упавший процесс не эта проверка, а start_quest.sh: он выходит,
+      # когда умер любой из двух, и срабатывает `restart: unless-stopped`.
+      test: ["CMD-SHELL", "curl -fsk --max-time 4 -o /dev/null https://127.0.0.1:8443/healthz || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 30s
@@ -649,7 +662,7 @@ services:
       - zenoh-router
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f telegram_node || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_telegram/telegram_node' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
@@ -749,6 +762,10 @@ services:
       - '--housekeeping_interval=30s'
       - '--docker_only=true'
       - '--store_container_labels=false'
+      # Без метрики disk. На хранилище образов containerd cAdvisor ради неё обходит корень каждого контейнера со
+      # всеми слоями образа: 9–13 % ядра и сотни МиБ кеша ядра на плате (#5595). Остальной список — значение
+      # по умолчанию cAdvisor v0.60.6: задать ключ значит заменить список целиком.
+      - '--disable_metrics=advtcp,cpu_topology,cpuset,disk,hugetlb,memory_numa,process,referenced_memory,resctrl,sched,tcp,udp'
     restart: unless-stopped
 
   # Агент здоровья узла (#5261): отдаёт сторожу на Sound Pi состояние контейнеров этой Pi

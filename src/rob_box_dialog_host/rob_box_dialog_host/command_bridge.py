@@ -362,8 +362,8 @@ class CommandModeLLM(LLMProvider):
         response = without_reasoning(await ask(msgs))
         result = self._judged(response, available)
         if widen and isinstance(result, Invalid):
-            names = widen_for([v.detail for v in result.all if v.reason == "tool_not_available"], self._agent,
-                              sorted(available), self._owners)
+            names = widen_for([v.detail for v in result.all if v.reason == "tool_not_available"]
+                              + unseen_promise_tools(result, available), self._agent, sorted(available), self._owners)
             if names:
                 raise _Widen(names)
         left = {False: kn.COMMAND_RETRIES_MAX, True: kn.SPEECH_COMPACT_TURNS}  # счёт повторов: общий и на длину
@@ -426,6 +426,16 @@ class CommandModeLLM(LLMProvider):
 
     async def aclose(self) -> None:
         await self._inner.aclose()
+
+
+def unseen_promise_tools(invalid: Invalid, available: Iterable[str]) -> List[str]:
+    """Тулы, которыми модель могла бы сдержать обещание музыки, когда НИ ОДНОГО из них в срезе хода не было
+    (rob_box_project#5485: «врубай токкату Баха» - группа музыки словами не открылась, модель сказала «врубаю»).
+    Обещала то, чего не видела, - то же, что позвала тул вне среза: запрос повторяется с его группой
+    (``widen_for``), а не с подсказкой «позови тул», которого у неё нет. Хоть один был в срезе - пусто: обычный повтор."""
+    seen = set(available)
+    keeps = [tool for v in invalid.all if v.reason == kn.VIOLATION_MUSIC_PROMISE for tool in v.allowed]
+    return [] if seen & set(keeps) else keeps[:1]
 
 
 def wrapper_for(log: Log = _no_log, busy: Callable[[], Busy] = Busy,

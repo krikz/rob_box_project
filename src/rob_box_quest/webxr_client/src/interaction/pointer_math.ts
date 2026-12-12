@@ -71,12 +71,17 @@ export function intersectRaySphere(
  * `center`, в которую светит луч. Если луч сферу не задел (оператор
  * смотрит совсем мимо) — берём направление луча и кладём панель на сферу
  * по этому направлению, чтобы панель не «залипала».
+ *
+ * `minY` — нижний предел высоты. У видеопанелей это PANEL_MIN_Y; пульт
+ * стоит ниже (а у сидящего оператора ещё ниже), и общий предел поднял бы
+ * его рывком при первом же перетаскивании.
  */
 export function dragTargetPosition(
   rayOrigin: Vec3,
   rayDirection: Vec3,
   center: Vec3,
-  radius: number
+  radius: number,
+  minY: number = PANEL_MIN_Y
 ): Vec3 {
   const hit = intersectRaySphere(rayOrigin, rayDirection, center, radius);
   const p =
@@ -89,11 +94,11 @@ export function dragTargetPosition(
         z: center.z + d.z * radius
       };
     })();
-  return { ...p, y: clampPanelY(p.y) };
+  return { ...p, y: clampPanelY(p.y, minY) };
 }
 
-export function clampPanelY(y: number): number {
-  return Math.max(PANEL_MIN_Y, Math.min(PANEL_MAX_Y, y));
+export function clampPanelY(y: number, minY: number = PANEL_MIN_Y): number {
+  return Math.max(minY, Math.min(PANEL_MAX_Y, y));
 }
 
 /**

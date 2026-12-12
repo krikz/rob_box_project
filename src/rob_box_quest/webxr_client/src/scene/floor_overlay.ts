@@ -38,9 +38,21 @@
 // Ориентация. Робот стоит в начале координат сцены и смотрит в −Z (туда же
 // смотрит фронтальная камера на экране-стене). Карта доворачивается под
 // курс робота — см. `mapPlaneTransform` в map_payload.ts.
+//
+// Шейдер. Материалы карты и эмблемы с первого кадра стоят в сцене с
+// прозрачной заглушкой 1×1 вместо картинки (issue #5579). three.js собирает
+// программу при первом показе материала с новым набором признаков — и ждёт
+// её прямо в кадре. Без заглушки это приходилось на первую карту с робота,
+// то есть на первые секунды сеанса: на ПК 0,2 с главного потока, в шлеме
+// больше, а пауза дольше 0,6 с — это остановка робота и разрыв соединения
+// (сторож сеанса). Теперь программа собирается вместе со всей сценой, до
+// входа в консоль, а с приходом картинки у материала меняется только
+// текстура. Оба материала рисуются в один проход (`forceSinglePass`):
+// плоскость сама себя не перекрывает, а два прохода — это две программы.
 
 import * as THREE from "three";
 import { parseMapFrame, mapPlaneTransform, type MapFrame } from "./map_payload";
+import { markTextureDirty, requestTextureUpload } from "./texture_uploads";
 
 /** Высота плоскости карты: выше верхней грани плит палубы (0.025). */
 export const MAP_Y = 0.05;
@@ -59,6 +71,18 @@ export const LOGO_CENTER_Z = 2.6;
 export const LOGO_OPACITY = 0.35;
 /** Растр SVG по ширине. 2048 px на 3.2 м ≈ 640 px/м — читаемо вблизи. */
 const LOGO_RASTER_PX = 2048;
+
+/**
+ * Прозрачная точка 1×1 в том же цветовом пространстве, что карта и эмблема.
+ * С ней материал сразу собран в варианте «с текстурой» (см. шапку модуля).
+ */
+export function transparentPixel(): THREE.DataTexture {
+  const texture = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  // Заливка — в начале ближайшего кадра, до отрисовки (#5539).
+  markTextureDirty(texture);
+  return texture;
+}
 
 export interface FloorOverlayHandle {
   /** Корень оверлея — добавляется в сцену. */
@@ -88,7 +112,10 @@ export function createFloorOverlay(): FloorOverlayHandle {
   // центра решётки относительно робота. Разделение не косметическое:
   // поворот и сдвиг заданы в разных кадрах (см. mapPlaneTransform).
   const mapGroup = new THREE.Group();
+  // До первой карты — прозрачная заглушка: аддитивно она не добавляет ничего.
+  let mapTexture: THREE.Texture = transparentPixel();
   const mapMaterial = new THREE.MeshBasicMaterial({
+    map: mapTexture,
     transparent: true,
     depthTest: false, // поверх геометрии комнаты — см. шапку модуля
     depthWrite: false,
@@ -97,7 +124,7 @@ export function createFloorOverlay(): FloorOverlayHandle {
     fog: false, // туман сцены 6→16 м, карта достаёт дальше
     toneMapped: false,
     side: THREE.DoubleSide,
-    visible: false
+    forceSinglePass: true
   });
   const mapMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mapMaterial);
   mapMesh.rotation.x = -Math.PI / 2;
@@ -106,7 +133,9 @@ export function createFloorOverlay(): FloorOverlayHandle {
   mapGroup.add(mapMesh);
   object.add(mapGroup);
 
-  let mapTexture: THREE.Texture | null = null;
+  /** Показана ли карта с робота (а не заглушка). */
+  let mapShown = false;
+  let disposed = false;
   let lastFrame: MapFrame | null = null;
   let pendingImageUrl: string | null = null;
   let mapGeomSize = { x: 0, z: 0 };
@@ -140,12 +169,22 @@ export function createFloorOverlay(): FloorOverlayHandle {
       tex.magFilter = THREE.NearestFilter;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.generateMipmaps = true;
-      tex.needsUpdate = true;
-      mapTexture?.dispose();
-      mapTexture = tex;
-      mapMaterial.map = tex;
-      mapMaterial.visible = true;
-      mapMaterial.needsUpdate = true;
+      // Карту у материала меняем в начале кадра, вместе с заливкой (#5539):
+      // иначе кадр до заливки рисовался бы с пустой текстурой.
+      requestTextureUpload(tex, img.width * img.height * 4, () => {
+        if (disposed) {
+          tex.dispose();
+          return false;
+        }
+        // Меняется только картинка: шейдер у материала тот же, что с
+        // заглушкой, пересобирать его не нужно (см. шапку модуля).
+        mapTexture.dispose();
+        mapTexture = tex;
+        mapMaterial.map = tex;
+        mapMaterial.visible = true;
+        mapShown = true;
+        return true;
+      });
       URL.revokeObjectURL(url);
       pendingImageUrl = null;
     };
@@ -163,6 +202,7 @@ export function createFloorOverlay(): FloorOverlayHandle {
     if (!applyTransform(frame)) {
       // Позы нет — карту показывать некуда.
       mapMaterial.visible = false;
+      mapShown = false;
       return false;
     }
     if (frame.png) applyPng(frame.png);
@@ -170,7 +210,10 @@ export function createFloorOverlay(): FloorOverlayHandle {
   }
 
   // ── Логотип ─────────────────────────────────────────────────────────
+  // До загрузки эмблемы — та же прозрачная заглушка, что у карты.
+  let logoTexture: THREE.Texture = transparentPixel();
   const logoMaterial = new THREE.MeshBasicMaterial({
+    map: logoTexture,
     transparent: true,
     opacity: LOGO_OPACITY,
     // С depth-тестом: подиум и голо-проекторы закрывают эмблему, она не
@@ -180,7 +223,7 @@ export function createFloorOverlay(): FloorOverlayHandle {
     fog: false,
     toneMapped: false,
     side: THREE.DoubleSide,
-    visible: false
+    forceSinglePass: true
   });
   const logoMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), logoMaterial);
   // Лицом вверх и «низом» к корме: читается, когда оператор развернулся назад.
@@ -190,8 +233,6 @@ export function createFloorOverlay(): FloorOverlayHandle {
   // так что эмблема ложится на палубу, а не под подсветку карты.
   logoMesh.renderOrder = 6;
   object.add(logoMesh);
-
-  let logoTexture: THREE.CanvasTexture | null = null;
 
   async function loadLogo(url = "logo.svg"): Promise<boolean> {
     try {
@@ -211,14 +252,14 @@ export function createFloorOverlay(): FloorOverlayHandle {
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.magFilter = THREE.LinearFilter;
-      tex.needsUpdate = true;
-      logoTexture?.dispose();
+      logoTexture.dispose();
       logoTexture = tex;
       logoMesh.geometry.dispose();
       logoMesh.geometry = new THREE.PlaneGeometry(LOGO_WIDTH_M, LOGO_WIDTH_M / aspect);
+      // Шейдер тот же, что с заглушкой: меняется только картинка.
       logoMaterial.map = tex;
-      logoMaterial.visible = true;
-      logoMaterial.needsUpdate = true;
+      // Заливка — в начале ближайшего кадра (#5539).
+      markTextureDirty(tex);
       return true;
     } catch {
       // Логотип — декорация: мостик обязан подняться и без него.
@@ -229,12 +270,13 @@ export function createFloorOverlay(): FloorOverlayHandle {
   }
 
   function dispose(): void {
+    disposed = true;
     mapMesh.geometry.dispose();
     mapMaterial.dispose();
-    mapTexture?.dispose();
+    mapTexture.dispose();
     logoMesh.geometry.dispose();
     logoMaterial.dispose();
-    logoTexture?.dispose();
+    logoTexture.dispose();
     if (pendingImageUrl) URL.revokeObjectURL(pendingImageUrl);
   }
 
@@ -242,7 +284,7 @@ export function createFloorOverlay(): FloorOverlayHandle {
     object,
     ingestMapPayload,
     lastMapFrame: () => lastFrame,
-    isMapVisible: () => mapMaterial.visible,
+    isMapVisible: () => mapShown && mapMaterial.visible,
     loadLogo,
     dispose
   };

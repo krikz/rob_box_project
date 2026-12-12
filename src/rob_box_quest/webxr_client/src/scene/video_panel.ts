@@ -22,17 +22,23 @@
 // однопоточный, колбэк WebSocket не может прервать `render()`. Поэтому
 // заливку надо было удешевить, а не отложить в XR-цикл.
 //
-// Canvas остался только там, где поверх видео рисуется подпись
-// (`showLabel: true` — панели PanelManager): туда декодированный битмап
-// блитуется, как раньше, зато декод всё равно ушёл с главного потока.
-// Главный экран и потолочная камера идут быстрым путём (`showLabel:
-// false`, см. `captain_bridge.ts`).
+// Подпись топика (`showLabel: true` — панели PanelManager) — отдельный
+// маленький меш поверх видео (issue #5539). Раньше ради неё кадр
+// блитовался в canvas 640×360 и canvas целиком заливался на GPU на каждый
+// кадр потока; теперь все панели идут одним путём — ImageBitmap прямо в
+// текстуру, а текстура подписи меняется только вместе с текстом.
 //
 // Drop-oldest сохранён: пока предыдущий кадр декодируется, новый
 // пропускается с инкрементом `droppedCount`.
+//
+// Заливка на GPU — в начале кадра, до отрисовки (issue #5539,
+// `texture_uploads.ts`): готовый кадр ждёт в `pendingFrame`, в текстуру его
+// подставляет планировщик. Пришёл следующий кадр раньше — прежний
+// отбрасывается, на экран идёт свежий.
 
 import * as THREE from "three";
 import type { PanelState } from "./panel_manager";
+import { markTextureDirty, requestTextureUpload } from "./texture_uploads";
 
 /** Что вернул декодер: быстрый путь — ImageBitmap, фолбэк — <img>. */
 type DecodedFrame = ImageBitmap | HTMLImageElement;
@@ -52,12 +58,21 @@ export interface VideoPanelOptions {
   /** Рисовать debug-подпись topic в углу панели (default true). */
   showLabel?: boolean;
   /**
-   * Разрешение внутреннего canvas (default 640×360). Работает только при
-   * `showLabel: true` — быстрый путь берёт разрешение прямо из JPEG.
+   * Разрешение canvas заглушки «поток выключен» (default 640×360). Видео
+   * берёт разрешение прямо из JPEG.
    */
   canvasWidth?: number;
   canvasHeight?: number;
 }
+
+/** Canvas подписи топика, px. */
+export const LABEL_CANVAS_W = 256;
+export const LABEL_CANVAS_H = 32;
+/** Подпись занимает такую долю ширины и высоты панели (как 200×24 на 640×360). */
+export const LABEL_WIDTH_FRACTION = 200 / 640;
+export const LABEL_HEIGHT_FRACTION = 24 / 360;
+/** Подпись лежит на волос перед видео, м. */
+const LABEL_Z = 0.002;
 
 /** Заглушка «поток выключен»: тёмный фон, первая строка крупно. */
 export function drawPlaceholder(
@@ -90,12 +105,19 @@ export function drawPlaceholder(
 
 export class VideoPanel {
   readonly mesh: THREE.Mesh;
-  /** Canvas-композит. null на быстром пути (без подписи). */
-  private canvas: HTMLCanvasElement | null = null;
-  private ctx: CanvasRenderingContext2D | null = null;
   private texture: THREE.Texture;
+  /** Подпись топика: свой canvas, своя текстура, свой меш. null без подписи. */
+  private labelCanvas: HTMLCanvasElement | null = null;
+  private labelCtx: CanvasRenderingContext2D | null = null;
+  private labelTexture: THREE.CanvasTexture | null = null;
+  private labelMesh: THREE.Mesh | null = null;
+  private labelText: string | null = null;
+  private readonly placeholderWidth: number;
+  private readonly placeholderHeight: number;
   /** Битмап, который сейчас лежит в текстуре (быстрый путь). */
   private currentBitmap: ImageBitmap | null = null;
+  /** Декодированный кадр, который ждёт заливки в начале кадра (быстрый путь). */
+  private pendingFrame: DecodedFrame | null = null;
   /** Кадр в процессе декодирования — основа drop-oldest. */
   private decoding = false;
   private disposed = false;
@@ -103,41 +125,25 @@ export class VideoPanel {
   private frameCount = 0;
   private droppedCount = 0;
   private readonly showLabel: boolean;
-  private readonly bitmapOptions: ImageBitmapOptions;
+  // three.js игнорирует `texture.flipY` для ImageBitmap (см. доку
+  // ImageBitmapLoader), поэтому переворот заказываем у декодера, а сам
+  // flipY для битмапа выключаем — так кадр не перевернётся дважды там,
+  // где UNPACK_FLIP_Y всё-таки применяется.
+  private readonly bitmapOptions: ImageBitmapOptions = { imageOrientation: "flipY" };
   /** Текст заглушки «поток выключен»; null — показываем видео. */
   private placeholderKey: string | null = null;
 
   constructor(state: PanelState, opts: VideoPanelOptions = {}) {
     this.state = state;
     this.showLabel = opts.showLabel ?? true;
-    const canvasWidth = opts.canvasWidth ?? 640;
-    const canvasHeight = opts.canvasHeight ?? 360;
-    // three.js игнорирует `texture.flipY` для ImageBitmap (см. доку
-    // ImageBitmapLoader), поэтому переворот заказываем у декодера, а
-    // сам flipY на быстром пути выключаем — так кадр не перевернётся
-    // дважды там, где UNPACK_FLIP_Y всё-таки применяется. Canvas-путь
-    // остаётся с обычным flipY = true, и битмап туда нужен неперевёрнутый.
-    this.bitmapOptions = { imageOrientation: this.showLabel ? "none" : "flipY" };
+    this.placeholderWidth = opts.canvasWidth ?? 640;
+    this.placeholderHeight = opts.canvasHeight ?? 360;
 
+    // Заглушка до первого кадра: чёрный 2×2. Держим именно canvas, а не
+    // пустую текстуру, — иначе three.js ругается «no image data».
     const initial = document.createElement("canvas");
-    if (this.showLabel) {
-      initial.width = canvasWidth;
-      initial.height = canvasHeight;
-      const ctx = initial.getContext("2d", { alpha: false });
-      if (!ctx) {
-        throw new Error("VideoPanel: failed to acquire 2D context");
-      }
-      this.canvas = initial;
-      this.ctx = ctx;
-      ctx.fillStyle = "#000";
-      ctx.fillRect(0, 0, initial.width, initial.height);
-    } else {
-      // Заглушка до первого кадра: чёрный 2×2 вместо canvas на 1280×720,
-      // который на быстром пути никто не рисует. Держим именно canvas,
-      // а не пустую текстуру, — иначе three.js ругается «no image data».
-      initial.width = 2;
-      initial.height = 2;
-    }
+    initial.width = 2;
+    initial.height = 2;
 
     this.texture = new THREE.CanvasTexture(initial);
     this.texture.minFilter = THREE.LinearFilter;
@@ -151,6 +157,30 @@ export class VideoPanel {
       toneMapped: false
     });
     this.mesh = new THREE.Mesh(geom, mat);
+
+    if (this.showLabel) {
+      const canvas = document.createElement("canvas");
+      canvas.width = LABEL_CANVAS_W;
+      canvas.height = LABEL_CANVAS_H;
+      const ctx = canvas.getContext("2d", { alpha: false });
+      if (!ctx) {
+        throw new Error("VideoPanel: failed to acquire 2D context");
+      }
+      this.labelCanvas = canvas;
+      this.labelCtx = ctx;
+      this.labelTexture = new THREE.CanvasTexture(canvas);
+      this.labelTexture.minFilter = THREE.LinearFilter;
+      this.labelTexture.magFilter = THREE.LinearFilter;
+      this.labelTexture.colorSpace = THREE.SRGBColorSpace;
+      this.labelMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshBasicMaterial({ map: this.labelTexture, toneMapped: false })
+      );
+      this.labelMesh.name = "video-panel-label";
+      // До первого setLabel подписи нет — пустую плашку не показываем.
+      this.labelMesh.visible = false;
+      this.mesh.add(this.labelMesh);
+    }
     this.applyTransform();
   }
 
@@ -170,6 +200,11 @@ export class VideoPanel {
     geom.dispose();
   }
 
+  /** Меш подписи топика (для тестов); null — панель без подписи. */
+  get label(): THREE.Mesh | null {
+    return this.labelMesh;
+  }
+
   /**
    * Подсветка при наведении луча (interaction/pointer). MeshBasicMaterial
    * умножает map на color, поэтому «подсветка» — это лёгкий голубой тон,
@@ -184,9 +219,19 @@ export class VideoPanel {
 
   /** Подпись с topic в углу панели (для UI/отладки). */
   setLabel(text: string): void {
-    if (!this.showLabel || !this.ctx) return;
-    this.drawLabel(text);
-    this.texture.needsUpdate = true;
+    if (!this.labelCtx || !this.labelCanvas || !this.labelTexture || !this.labelMesh) return;
+    // Текстура подписи меняется только вместе с текстом.
+    if (text === this.labelText) return;
+    this.labelText = text;
+    const ctx = this.labelCtx;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, this.labelCanvas.width, this.labelCanvas.height);
+    ctx.fillStyle = "#fff";
+    ctx.font = "16px monospace";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, 8, this.labelCanvas.height / 2 + 1);
+    this.labelMesh.visible = true;
+    markTextureDirty(this.labelTexture);
   }
 
   /** Подставить JPEG-байты. Возвращает false, если кадр дропнут (GPU занят). */
@@ -223,31 +268,25 @@ export class VideoPanel {
     if (key === this.placeholderKey) return;
     this.placeholderKey = key;
     if (!lines) return;
-    const w = this.canvas?.width ?? 640;
-    const h = this.canvas?.height ?? 360;
-    let canvas = this.canvas;
-    let ctx = this.ctx;
-    if (!canvas || !ctx) {
-      canvas = document.createElement("canvas");
-      canvas.width = w;
-      canvas.height = h;
-      ctx = canvas.getContext("2d");
-      if (!ctx) return;
-    }
+    const w = this.placeholderWidth;
+    const h = this.placeholderHeight;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
     drawPlaceholder(ctx, w, h, lines);
-    if (this.ctx) {
-      // Панель с подписью: рисовали прямо в её canvas.
-      this.drawLabel(this.state.topic);
-    } else {
-      // Быстрый путь: кадр-битмап заменяем canvas-заглушкой.
-      if (this.currentBitmap) {
-        this.currentBitmap.close();
-        this.currentBitmap = null;
-      }
-      this.texture.flipY = true;
-      this.texture.image = canvas;
+    // Кадр-битмап заменяем canvas-заглушкой. Кадр, который ждал заливки,
+    // уже не нужен: пока висит заглушка, кадры отбрасываются. Подпись
+    // топика остаётся поверх — это отдельный меш.
+    this.dropPendingFrame();
+    if (this.currentBitmap) {
+      this.currentBitmap.close();
+      this.currentBitmap = null;
     }
-    this.texture.needsUpdate = true;
+    this.texture.flipY = true;
+    this.texture.image = canvas;
+    markTextureDirty(this.texture);
   }
 
   /** Сейчас на панели заглушка (для тестов и HUD). */
@@ -264,6 +303,12 @@ export class VideoPanel {
     (this.mesh.geometry as THREE.BufferGeometry).dispose();
     (this.mesh.material as THREE.Material).dispose();
     this.texture.dispose();
+    if (this.labelMesh) {
+      (this.labelMesh.geometry as THREE.BufferGeometry).dispose();
+      (this.labelMesh.material as THREE.Material).dispose();
+    }
+    this.labelTexture?.dispose();
+    this.dropPendingFrame();
     if (this.currentBitmap) {
       this.currentBitmap.close();
       this.currentBitmap = null;
@@ -306,24 +351,37 @@ export class VideoPanel {
       asBitmap(frame)?.close();
       return;
     }
-    if (this.ctx && this.canvas) {
-      // Панель с подписью: метка ложится поверх видео в том же canvas.
-      this.ctx.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height);
-      this.drawLabel(this.state.topic);
-      this.texture.needsUpdate = true;
-      // Пиксели уже скопированы в canvas — битмап больше не нужен.
+    // Кадр станет источником текстуры в начале кадра отрисовки. Кадр,
+    // который ждал до него, устарел — на экран идёт свежий.
+    this.dropPendingFrame();
+    this.pendingFrame = frame;
+    requestTextureUpload(this.texture, frame.width * frame.height * 4, () => this.commitPendingFrame());
+  }
+
+  /** Подставить ждущий кадр в текстуру. `false` — подставлять нечего. */
+  private commitPendingFrame(): boolean {
+    const frame = this.pendingFrame;
+    this.pendingFrame = null;
+    if (frame === null) return false;
+    if (this.disposed || this.placeholderKey !== null) {
       asBitmap(frame)?.close();
-      return;
+      return false;
     }
-    // Быстрый путь: кадр становится источником текстуры как есть.
     const previous = this.currentBitmap;
     const bitmap = asBitmap(frame);
     this.currentBitmap = bitmap;
     this.texture.flipY = bitmap === null;
     this.texture.image = frame;
-    this.texture.needsUpdate = true;
     // Предыдущий кадр освобождаем ПОСЛЕ замены, иначе течёт GPU-память.
     if (previous && previous !== bitmap) previous.close();
+    return true;
+  }
+
+  /** Отбросить кадр, который ждал заливки (пришёл новый, заглушка, dispose). */
+  private dropPendingFrame(): void {
+    if (this.pendingFrame === null) return;
+    asBitmap(this.pendingFrame)?.close();
+    this.pendingFrame = null;
   }
 
   private applyTransform(): void {
@@ -331,13 +389,16 @@ export class VideoPanel {
     // Смотрит на пользователя: rotateY по углу между facing и +Z.
     const angle = Math.atan2(this.state.facing.x, this.state.facing.z);
     this.mesh.rotation.y = angle;
+    this.layoutLabel();
   }
 
-  private drawLabel(text: string): void {
-    this.ctx!.fillStyle = "#000";
-    this.ctx!.fillRect(0, 0, 200, 24);
-    this.ctx!.fillStyle = "#fff";
-    this.ctx!.font = "12px monospace";
-    this.ctx!.fillText(text, 6, 16);
+  /** Подпись — в левом верхнем углу панели, в тех же долях, что были в canvas. */
+  private layoutLabel(): void {
+    if (!this.labelMesh) return;
+    const { width, height } = this.state.size;
+    const labelW = width * LABEL_WIDTH_FRACTION;
+    const labelH = height * LABEL_HEIGHT_FRACTION;
+    this.labelMesh.scale.set(labelW, labelH, 1);
+    this.labelMesh.position.set(-width / 2 + labelW / 2, height / 2 - labelH / 2, LABEL_Z);
   }
 }

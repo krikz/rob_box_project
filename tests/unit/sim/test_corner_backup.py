@@ -4,8 +4,8 @@
 и ``coverage_plan.GUARD_STOP_M``. В дерево NavigateToPose формула не вшита:
 Humble Nav2 1.1.20 / BehaviorTree.CPP v3 не знает узел Script (прогон 18:47Z),
 зазоры в дерево не приходят. Отъезд — штатный BackUp в первом ребёнке
-RoundRobin: дети после первого недостижимы (SUCCESS → haltChild(1) →
-RoundRobin::halt сбрасывает индекс).
+RoundRobin. Исполняются дети по кругу, по одному на восстановление, и место
+в круге переживает цель (#5570, ``tests/unit/docker/test_recovery_round_robin.py``).
 """
 
 from __future__ import annotations
@@ -84,11 +84,13 @@ def test_navigate_recovery_backs_up_unconditionally_not_by_script():
 
     Прогон 18:47Z убрал Script: Humble BT.CPP v3 его не грузит. Раунд 3
     Gate 2 (21.11, дерево a898292): «Running backup» = 0 и
-    «Running spin 1.57» = 0 — BackUp стоял после всегда успешного первого
-    ребёнка и был недостижим. Теперь он внутри первого Sequence: сзади
-    lethal своя проверка столкновения роняет Sequence, и ход переходит к
-    Spin. Формула ``corner_escape`` по-прежнему в дерево не вшита —
-    зазоры в него не приходят.
+    «Running spin 1.57» = 0 — BackUp стоял после ребёнка с очисткой карт,
+    а внешний цикл за прогон сработал один раз, и до него дело не дошло.
+    Теперь он внутри первого Sequence: сзади lethal своя проверка
+    столкновения роняет Sequence, и ход переходит к Spin. Достаётся отъезд
+    одному восстановлению из трёх: дети исполняются по кругу (#5570).
+    Формула ``corner_escape`` по-прежнему в дерево не вшита — зазоры в
+    него не приходят.
     """
     recovery = ET.parse(TREE).getroot().find("BehaviorTree/RecoveryNode")
     assert recovery is not None

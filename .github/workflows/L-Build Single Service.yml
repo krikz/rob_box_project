@@ -581,15 +581,17 @@ jobs:
             # Vision Pi через docker/build-manifest.yaml source_hash.groups),
             # группы путей — те же, что у build-quest. Issue #2314:
             # rob_box_core обязан быть в хеше — иначе изменения
-            # avatar_command.py не инвалидируют COPY-слой.
+            # avatar_command.py не инвалидируют COPY-слой. Issue #5559:
+            # rob_box_supervisor — кодек /avatar/state, собирается в образ.
             if [ "$SERVICE_NAME" = "quest" ]; then
-              QUEST_SPEC="$(printf '%s\t%s\n%s\t%s\n%s\t%s\n' \
+              QUEST_SPEC="$(printf '%s\t%s\n%s\t%s\n%s\t%s\n%s\t%s\n' \
                 "src/rob_box_quest/rob_box_quest" "*.py" \
                 "src/rob_box_quest/webxr_client" "*.ts *.json *.html" \
-                "src/rob_box_core" "*.py")"
+                "src/rob_box_core" "*.py" \
+                "src/rob_box_supervisor/rob_box_supervisor" "*.py")"
               SOURCE_HASH="$(bash scripts/ci/source_hash.sh "$QUEST_SPEC")"
               echo "SOURCE_HASH=${SOURCE_HASH}"
-              echo "  SOURCE_HASH (quest, rob_box_quest+webxr_client+rob_box_core): ${SOURCE_HASH}" >&2
+              echo "  SOURCE_HASH (quest, rob_box_quest+webxr_client+rob_box_core+rob_box_supervisor): ${SOURCE_HASH}" >&2
             fi
 
             # supervisor (AV-9): hash Python-исходников rob_box_supervisor +

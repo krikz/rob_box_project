@@ -537,6 +537,7 @@ jobs:
             tests/unit/scripts/test_issue_5170_hil_off_ready.py \
             tests/unit/scripts/test_issue_5151_scan_drop_lag.py \
             tests/unit/scripts/test_issue_5324_boot_unit_env.py \
+            tests/unit/scripts/test_issue_5551_controller_image_check.py \
             tests/unit/scripts/test_lite_kit_dns_patch.py \
             tests/unit/scripts/test_log_watch.py \
             tests/unit/scripts/test_log_watch_cases.py \
@@ -584,6 +585,7 @@ jobs:
             tests/unit/scripts/test_telegram_studio_video_delivery.py \
             tests/unit/scripts/test_telegram_studio_video_own_run.py \
             tests/unit/scripts/test_telegram_studio_video_reuse.py \
+            tests/unit/scripts/test_wifi_link_check.py \
             tests/unit/scripts/test_write_image_versions.py \
             tests/unit/e2e_scripts/test_e2e_bare_wake_russian_voice.py \
             tests/unit/e2e_scripts/test_e2e_keyword_scope.py \
@@ -621,6 +623,7 @@ jobs:
             tests/unit/e2e_scripts/test_issue_4077_n802_min_count_end.py \
             tests/unit/e2e_scripts/test_issue_4077_presynth_scenario_too_long.py \
             tests/unit/e2e_scripts/test_issue_4077_requires_and_narrow.py \
+            tests/unit/e2e_scripts/test_issue_4077_resume_with_acts_filter.py \
             tests/unit/e2e_scripts/test_issue_4086_cast_in_catalog.py \
             tests/unit/e2e_scripts/test_issue_4157_five_facts_finale.py \
             tests/unit/e2e_scripts/test_issue_4196_false_greens.py \
@@ -645,6 +648,7 @@ jobs:
             tests/unit/e2e_scripts/test_issue_5094_acceptance_window.py \
             tests/unit/e2e_scripts/test_issue_5131_n1002_self_named.py \
             tests/unit/e2e_scripts/test_issue_5411_e2e_hosts.py \
+            tests/unit/e2e_scripts/test_issue_5548_voice_before_act.py \
             tests/unit/e2e_scripts/test_marathon_foundation_decision.py \
             tests/unit/e2e_scripts/test_scenarios_use_barge_in.py \
             tests/unit/e2e_scripts/test_tts_provider_selection.py \
@@ -1110,11 +1114,12 @@ jobs:
 
       # ADR-0178 (#5408): стартовый скрипт шлюза «робот — площадка» идёт на Main Pi в busybox sh. Ошибка в нём —
       # шлюз без адреса площадки или с линком мимо правил доступа: замечание shellcheck здесь блокирует.
-      # Поведение проверяет tests/unit/docker/test_site_gateway.py (job offline tests).
-      - name: Site gateway start script (ADR-0178)
+      # Скрипт ворот роутера площадки проверяет список адресов роботов: ошибка в нём — порт, открытый всей сети.
+      # Поведение проверяют tests/unit/docker/test_site_gateway.py и test_site_stack.py (job offline tests).
+      - name: Site gateway and site gate start scripts (ADR-0178)
         run: |
           shellcheck --shell=sh docker/common/scripts/zenoh-router/start_zenoh_site_gateway.sh
-          shellcheck --shell=sh docker/site/scripts/start_zenoh_site_router.sh
+          shellcheck --shell=sh docker/site/scripts/start_site_gate.sh
 
       # Issue #4375: платы за пробросом портов на роутере робота. board_ssh_targets.sh пишет файл
       # настроек ssh деплоя, check_board_role.sh останавливает деплой на чужой плате — замечание

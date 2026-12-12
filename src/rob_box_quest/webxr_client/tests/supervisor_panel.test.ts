@@ -15,19 +15,23 @@ import {
   type Floor,
   UNKNOWN_STATE,
   computeButtonLayout,
-  formatStateLine,
+  formatModeBadge,
+  DIALOGUE_HINT_MAX_CHARS,
+  PANEL_BUTTONS,
   formatDialogueToggle,
   hitTest,
   humanMode,
   isUnknownState,
-  panelGeometry,
   parseSupervisorState,
   shortHolderName,
   floorOccupantLabel,
+  SUPERVISOR_FONT_PX,
   SUPERVISOR_PANEL_ANGLE_DEG,
-  SUPERVISOR_PANEL_RADIUS_M
+  SUPERVISOR_PANEL_H_M,
+  SUPERVISOR_PANEL_W_M
 } from "../src/scene/supervisor_panel";
 import { VOICE_PIPELINE_ANGLE_DEG } from "../src/scene/voice_pipeline_panel";
+import { CONSOLE_HEIGHT_M, consolePose, sightAngles } from "../src/scene/console_layout";
 
 /**
  * Минимальный msgpack-encoder для тестов: строки, числа, null, bool, map.
@@ -193,42 +197,100 @@ describe("parseSupervisorState — well-formed msgpack", () => {
   });
 });
 
-// ───────────────────────────── panelGeometry ─────────────────────────────
+// ───────────────────────────── геометрия пульта ─────────────────────────────
 
-describe("panelGeometry", () => {
-  it("places the panel at the design-specified angle by default", () => {
-    const g = panelGeometry();
-    const a = (SUPERVISOR_PANEL_ANGLE_DEG * Math.PI) / 180;
-    expect(g.position.x).toBeCloseTo(SUPERVISOR_PANEL_RADIUS_M * Math.sin(a), 5);
-    expect(g.position.z).toBeCloseTo(-SUPERVISOR_PANEL_RADIUS_M * Math.cos(a), 5);
+describe("console geometry (issue #5550)", () => {
+  it("is the right-hand console in front: no need to turn around to change the mode", () => {
+    // Было −145°: за левым плечом, и в шлеме панель не открывалась вовсе.
+    expect(SUPERVISOR_PANEL_ANGLE_DEG).toBeGreaterThan(0);
+    expect(SUPERVISOR_PANEL_ANGLE_DEG).toBeLessThanOrEqual(45);
+    const pose = consolePose(SUPERVISOR_PANEL_ANGLE_DEG);
+    expect(pose.position.x).toBeGreaterThan(0);
+    expect(pose.position.z).toBeLessThan(0);
+    // Ниже линии глаз: экраны остаются перед глазами, пульт — под ними.
+    expect(sightAngles(pose.position).elevationDeg).toBeLessThan(-20);
   });
 
-  it("places the panel on the left flank (negative x)", () => {
-    const g = panelGeometry();
-    // −145°: левый фланг за спиной-слева (x < 0, z > 0 — позади оператора).
-    expect(g.position.x).toBeLessThan(-1);
-    expect(g.position.z).toBeGreaterThan(1);
+  it("mirrors the voice console on the left", () => {
+    expect(SUPERVISOR_PANEL_ANGLE_DEG).toBe(-VOICE_PIPELINE_ANGLE_DEG);
   });
 
-  it("stays behind the voice pipeline panel on the left flank (no overlap)", () => {
-    // Ребаланс 29.09: слева −100° «ГОЛОС», за ним −145° режимы. Панели
-    // 0.95 м на радиусе 2.4 м — ±11.2° каждая, между центрами ≥ 22.4°.
-    const g = panelGeometry();
-    const voice = panelGeometry(VOICE_PIPELINE_ANGLE_DEG, SUPERVISOR_PANEL_RADIUS_M, g.position.y);
-    expect(voice.position.x).toBeLessThan(0);
-    expect(Math.abs(SUPERVISOR_PANEL_ANGLE_DEG - VOICE_PIPELINE_ANGLE_DEG)).toBeGreaterThan(23);
-    // sanity: горизонтальный радиус одинаковый — формула одна
-    expect(Math.hypot(g.position.x, g.position.z)).toBeCloseTo(SUPERVISOR_PANEL_RADIUS_M, 5);
-  });
-
-  it("does not face into a wall (normal направлен к оператору)", () => {
-    const g = panelGeometry();
-    const dot = g.facing.x * g.position.x + g.facing.z * g.position.z;
-    expect(dot).toBeLessThan(-0.5);
+  it("fills the console band and keeps the canvas aspect (512×640): buttons are not stretched", () => {
+    expect(SUPERVISOR_PANEL_H_M).toBe(CONSOLE_HEIGHT_M);
+    expect(SUPERVISOR_PANEL_W_M / SUPERVISOR_PANEL_H_M).toBeCloseTo(512 / 640, 6);
   });
 });
 
 // ───────────────────────────── hitTest ─────────────────────────────
+
+describe("computeButtonLayout: every button is on the canvas and none overlap (issue #5550)", () => {
+  // Раньше mode-кнопки забирали всю высоту, floor-строка «руль» ложилась под
+  // тумблер диалога, а строка «голос» уходила за нижний край канваса.
+  function allRects(layout: ReturnType<typeof computeButtonLayout>) {
+    return [
+      { name: "header", rect: layout.header },
+      ...layout.modeButtons.map((b) => ({ name: b.buttonId, rect: b.rect })),
+      { name: "floor:teleop:acquire", rect: layout.floors.teleop.acquire.rect },
+      { name: "floor:teleop:release", rect: layout.floors.teleop.release.rect },
+      { name: "floor:voice:acquire", rect: layout.floors.voice.acquire.rect },
+      { name: "floor:voice:release", rect: layout.floors.voice.release.rect },
+      { name: "dialogue:toggle", rect: layout.dialogueToggle.rect }
+    ];
+  }
+
+  it.each([
+    [512, 640],
+    [512, 800],
+    [384, 480]
+  ])("canvas %i×%i", (W, H) => {
+    const rects = allRects(computeButtonLayout(W, H));
+    for (const { name, rect } of rects) {
+      expect(rect.x, name).toBeGreaterThanOrEqual(0);
+      expect(rect.y, name).toBeGreaterThanOrEqual(0);
+      expect(rect.x + rect.w, name).toBeLessThanOrEqual(W);
+      expect(rect.y + rect.h, name).toBeLessThanOrEqual(H);
+    }
+    for (let i = 0; i < rects.length; i += 1) {
+      for (let j = i + 1; j < rects.length; j += 1) {
+        const a = rects[i].rect;
+        const b = rects[j].rect;
+        const apart =
+          a.x + a.w <= b.x + 1e-9 || b.x + b.w <= a.x + 1e-9 || a.y + a.h <= b.y + 1e-9 || b.y + b.h <= a.y + 1e-9;
+        expect(apart, `${rects[i].name} ↔ ${rects[j].name}`).toBe(true);
+      }
+    }
+  });
+
+  it("three modes, four floor buttons and the dialogue toggle are all there", () => {
+    const layout = computeButtonLayout(512, 640);
+    expect(layout.modeButtons).toHaveLength(3);
+    expect(allRects(layout)).toHaveLength(1 + 3 + 4 + 1);
+  });
+
+  it("every button is a ray target of at least 64 dmm on the console (512×640 canvas)", () => {
+    const layout = computeButtonLayout(512, 640);
+    const metresPerPixel = SUPERVISOR_PANEL_H_M / 640;
+    const CONSOLE_DISTANCE_M = 1.2;
+    for (const { name, rect } of allRects(layout).slice(1)) {
+      const heightDmm = (rect.h * metresPerPixel * 1000) / CONSOLE_DISTANCE_M;
+      expect(heightDmm, name).toBeGreaterThanOrEqual(64);
+    }
+  });
+
+  it("all text on the console is at least 20 dmm — labels, hints and the refusal banner (issue #5550, этап 3)", () => {
+    const dmmPerPx = (SUPERVISOR_PANEL_H_M / 640) * 1000 / 1.2;
+    for (const [name, px] of Object.entries(SUPERVISOR_FONT_PX)) {
+      expect(px * dmmPerPx, name).toBeGreaterThanOrEqual(20);
+    }
+  });
+
+  it("a label and a hint both fit the height of the lowest button", () => {
+    const layout = computeButtonLayout(512, 640);
+    const lowest = Math.min(...allRects(layout).slice(1).map(({ rect }) => rect.h));
+    // Подпись с отступом 10 px сверху, подсказка с отступом 9 px снизу, между ними не меньше 4 px.
+    expect(10 + SUPERVISOR_FONT_PX.labelMax + 4 + SUPERVISOR_FONT_PX.hint + 9).toBeLessThanOrEqual(lowest);
+  });
+});
 
 describe("hitTest (pure hit-rect detector)", () => {
   const W = 512;
@@ -236,14 +298,21 @@ describe("hitTest (pure hit-rect detector)", () => {
   const layout = computeButtonLayout(W, H);
 
   it("hits every mode button at its centre", () => {
-    const modes = ["mode:avatar_present", "mode:teleop_only", "mode:voice_only", "mode:mixed", "mode:off"];
-    for (const m of modes) {
-      const buttonId = m.replace("mode:", "");
-      const idx = ["avatar_present", "teleop_only", "voice_only", "mixed", "off"].indexOf(buttonId);
+    const modes = ["mode:avatar_present", "mode:mixed", "mode:off"];
+    expect(layout.modeButtons.map((b) => b.buttonId)).toEqual(modes);
+    for (const [idx, m] of modes.entries()) {
       const r = layout.modeButtons[idx].rect;
       const cx = (r.x + r.w / 2) / W;
       const cy = (r.y + r.h / 2) / H;
       expect(hitTest(cx, cy, layout, W, H)).toBe(m);
+    }
+  });
+
+  it("offers only modes the supervisor accepts (WIRE_MODES in arbiter_node.py)", () => {
+    // `teleop_only` и `voice_only` в автомате нет: на эти кнопки он отвечал bad_request.
+    const wireModes = ["off", "telegram_active", "avatar_present", "mixed"];
+    for (const button of PANEL_BUTTONS.filter((b) => b.kind === "mode")) {
+      expect(wireModes, button.label).toContain(button.key);
     }
   });
 
@@ -292,21 +361,21 @@ describe("hitTest (pure hit-rect detector)", () => {
 
 // ───────────────────────────── format texts ─────────────────────────────
 
-describe("formatStateLine", () => {
-  it("shows `неизвестно` before the first STATE_UPDATE", () => {
-    expect(formatStateLine(UNKNOWN_STATE, "quest:abc")).toContain("неизвестно");
+describe("formatModeBadge (заголовок панели)", () => {
+  it("says there is no data before the first STATE_UPDATE", () => {
+    expect(formatModeBadge(UNKNOWN_STATE)).toEqual({ text: "нет данных", known: false });
   });
 
-  it("lists mode + teleop + voice occupancy after STATE_UPDATE", () => {
-    const s = buildState({
-      mode: "avatar_present",
-      teleop: { held_by: { client_id: "quest:abc", since_ms: 1 }, last_event: "ACQUIRED" },
-      voice: { held_by: { client_id: "tg:42", since_ms: 2 }, last_event: "ACQUIRED" }
-    });
-    const line = formatStateLine(s, "quest:abc");
-    expect(line).toContain("вы — оператор");
-    expect(line).toContain("у вас");
-    expect(line).toContain("tg:42");
+  it("names the mode after STATE_UPDATE", () => {
+    const badge = formatModeBadge(buildState({ mode: "avatar_present" }));
+    expect(badge).toEqual({ text: "вы — оператор", known: true });
+  });
+
+  it("fits the header next to the title (464 px, 20 px font ≈ 12 px a character)", () => {
+    for (const mode of ["off", "telegram_active", "avatar_present", "mixed"] as AvatarMode[]) {
+      // Заголовок «РЕЖИМЫ» 28 px занимает ~105 px; режиму (22 px ≈ 13,2 px на знак) остаётся ~340 px.
+      expect(formatModeBadge(buildState({ mode })).text.length * 13.2, mode).toBeLessThanOrEqual(340);
+    }
   });
 });
 
@@ -332,6 +401,22 @@ describe("formatDialogueToggle — honesty about voice_off semantics", () => {
     expect(t.label).toContain("ВЫКЛ");
     expect(t.hint).toMatch(/ReSpeaker|рядом/);
     expect(t.hint).toMatch(/очков|Quest|микрофон/);
+  });
+
+  it("every hint fits its button in one line", () => {
+    const states: Array<[SupervisorState, boolean]> = [
+      [UNKNOWN_STATE, false],
+      [buildState({ mode: "avatar_present" }), false],
+      [buildState({ mode: "avatar_present" }), true]
+    ];
+    for (const [state, voiceOff] of states) {
+      const toggle = formatDialogueToggle(state, voiceOff);
+      expect(toggle.hint.length, toggle.hint).toBeLessThanOrEqual(DIALOGUE_HINT_MAX_CHARS);
+    }
+    // Кнопки floor — в полширины: подсказке там вдвое меньше места.
+    for (const button of PANEL_BUTTONS) {
+      expect(button.hint.length, button.label).toBeLessThanOrEqual(Math.floor(DIALOGUE_HINT_MAX_CHARS / 2));
+    }
   });
 });
 

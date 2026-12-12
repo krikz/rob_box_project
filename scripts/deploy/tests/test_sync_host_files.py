@@ -1,8 +1,9 @@
 """scripts/deploy/sync_host_files.sh: юнит автозапуска, агент chuangong, настройка needrestart, срок старта
-containerd, таймер часов и починка журналов контейнеров на плате следуют чекауту (#4375, #5324, #5349, #5364, #5384).
+containerd, таймер часов, починка журналов контейнеров, файл sshd и настройки chrony на плате следуют чекауту
+(#4375, #5324, #5349, #5364, #5384, #5535).
 
-Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl`` подменён
-в PATH и пишет свои аргументы в журнал; повышения прав нет. Агента ставит настоящий
+Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl`` и ``sshd``
+подменены в PATH и пишут свои аргументы в журнал; повышения прав нет. Агента ставит настоящий
 ``host/chuangong/install.sh`` — в тот же подменённый корень, как в его собственных тестах.
 """
 
@@ -26,17 +27,100 @@ CLOCK_SRC = REPO / "host" / "common" / "clock"
 CLOCK_UNITS = ("robbox-clock-save.service", "robbox-clock-save.timer")
 DOCKER_LOG_SRC = REPO / "host" / "common" / "docker-logs"
 DOCKER_LOG_UNIT = "robbox-docker-log-repair.service"
+SSHD_IPQOS_SRC = REPO / "host" / "common" / "ssh" / "10-ipqos-none.conf"
+CHRONY_SETUP = REPO / "scripts" / "maintenance" / "setup_chrony.sh"
 pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 OLD_UNIT = "[Service]\nExecStart=/usr/bin/docker compose up -d --pull never\n"
 BOARD_ENV = "CHUANGONG_NODE=sound\nCHUANGONG_MODE=observe\nCHUANGONG_REGISTRY=http://registry.example:5000\n"
+# /etc/chrony/chrony.conf на платах 12.12.2026, до #5349: так его писал setup_chrony.sh. У клиента три шага.
+BOARD_CLIENT_CHRONY_CONF = """\
+# managed-by: scripts/maintenance/setup_chrony.sh (ADR-0137)
+# role: {role}
+# Не править руками: перезаписывается setup_chrony.sh. Обоснование — docs/adr/0137-*.md
+
+# Только Main Pi (проводной линк). Внешних пулов нет намеренно:
+# межпайное расхождение не должно зависеть от интернета (ADR-0137).
+server {server} iburst prefer minpoll 2 maxpoll 4
+
+driftfile /var/lib/chrony/chrony.drift
+makestep 1.0 3
+rtcsync
+logdir /var/log/chrony
+"""
+BOARD_MAIN_CHRONY_CONF = """\
+# managed-by: scripts/maintenance/setup_chrony.sh (ADR-0137)
+# role: main
+# Не править руками: перезаписывается setup_chrony.sh. Обоснование — docs/adr/0137-*.md
+
+# Внешнее время (абсолютное). Межпайное — от этого не зависит (Vision ходит только сюда).
+pool ru.pool.ntp.org iburst maxsources 2
+pool 0.ru.pool.ntp.org iburst maxsources 2
+pool 1.ru.pool.ntp.org iburst maxsources 2
+pool pool.ntp.org iburst maxsources 2
+
+# Раздаём время Vision Pi.
+allow {subnet}
+# Без интернета продолжаем раздавать своё время: общее для двух Pi важнее абсолютного.
+local stratum 10
+
+driftfile /var/lib/chrony/chrony.drift
+makestep 1.0 3
+rtcsync
+logdir /var/log/chrony
+"""
+# Служба работает, только если тест назвал её в FAKE_ACTIVE_UNITS. chrony не стартует с настройками,
+# в которых есть строка FAKE_CHRONY_REJECTS: настоящий chronyd на непонятной строке выходит с ошибкой.
 FAKE_SYSTEMCTL = r"""#!/usr/bin/env bash
 echo "systemctl $*" >> "$FAKE_LOG"
 if [ "$1" = is-active ]; then
+    case " ${FAKE_ACTIVE_UNITS:-} " in
+        *" $2 "*)
+            echo active
+            exit 0
+            ;;
+    esac
     echo inactive
     exit 3
 fi
+if [ "$1" = restart ] && [ "$2" = chrony ] && [ -n "${FAKE_CHRONY_REJECTS:-}" ] \
+    && grep -qF -- "$FAKE_CHRONY_REJECTS" "$FAKE_CHRONY_CONF" 2> /dev/null; then
+    echo "Job for chrony.service failed because the control process exited with error code." >&2
+    exit 1
+fi
 exit "${FAKE_SYSTEMCTL_RC:-0}"
+"""
+# sshd: ``-t`` отвечает кодом FAKE_SSHD_TEST_RC; ``-T`` печатает действующее значение IPQoS так, как его складывает
+# настоящий sshd с Include в начале sshd_config: последнее значение из файлов sshd_config.d по порядку имён и
+# самого sshd_config (замер 12.12.2026 на OpenSSH 8.9, 9.2, 9.6 и 10.2); без строки IPQoS — значение, которое
+# стояло на платах до #5535.
+FAKE_SSHD = r"""#!/usr/bin/env bash
+echo "sshd $*" >> "$FAKE_LOG"
+mode=""
+config=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -t) mode=test ;;
+        -T) mode=dump ;;
+        -f)
+            config="$2"
+            shift
+            ;;
+    esac
+    shift
+done
+if [ "$mode" = test ]; then
+    exit "${FAKE_SSHD_TEST_RC:-0}"
+fi
+value="$(cat "$(dirname "$config")"/sshd_config.d/*.conf "$config" 2> /dev/null \
+    | sed -n 's/^IPQoS[[:space:]]*//p' | tail -n 1)"
+case "$value" in
+    "") value="lowdelay throughput" ;;
+    *" "*) ;;
+    *) value="$value $value" ;;
+esac
+echo "port 22"
+echo "ipqos $value"
 """
 # Повышение прав, которое отказывает на команде с FAKE_SUDO_FAIL в аргументах.
 FAKE_SUDO = r"""#!/usr/bin/env bash
@@ -68,17 +152,21 @@ class Board:
         self.containerd_timeout = self.systemd / "containerd.service.d/10-robbox-start-timeout.conf"
         # Каталога chrony нет, пока тест не скажет, что chrony на плате установлен.
         self.chrony = self.root / "etc/chrony"
+        self.chrony_conf = self.chrony / "chrony.conf"
         self.clock_script = self.root / "usr/local/sbin/robbox-clock-save"
         # Юнита docker нет, пока тест не скажет, что docker на плате установлен.
         self.docker_unit = self.root / "usr/lib/systemd/system/docker.service"
         self.docker_log_script = self.root / "usr/local/sbin/robbox-docker-log-repair"
+        # Каталога sshd_config.d нет, пока тест не скажет, что sshd на плате его читает.
+        self.sshd_config = self.root / "etc/ssh/sshd_config"
+        self.sshd_ipqos = self.root / "etc/ssh/sshd_config.d/10-ipqos-none.conf"
         self.log = tmp_path / "calls.log"
         self.bin = tmp_path / "bin"
         self.systemd.mkdir(parents=True)
         self.agent.mkdir(parents=True)
         self.env.parent.mkdir(parents=True)
         self.bin.mkdir()
-        for name, text in (("systemctl", FAKE_SYSTEMCTL), ("fake-sudo", FAKE_SUDO)):
+        for name, text in (("systemctl", FAKE_SYSTEMCTL), ("fake-sudo", FAKE_SUDO), ("sshd", FAKE_SSHD)):
             (self.bin / name).write_text(text, encoding="utf-8")
             (self.bin / name).chmod(0o755)
         self.log.write_text("", encoding="utf-8")
@@ -126,6 +214,23 @@ class Board:
             for unit in CLOCK_UNITS:
                 shutil.copy(CLOCK_SRC / unit, self.systemd / unit)
 
+    def checkout_chrony_conf(self, *extra: str) -> str:
+        """Настройки chrony, какими их пишет ``setup_chrony.sh`` из чекаута для роли платы."""
+        result = subprocess.run(
+            ["bash", str(CHRONY_SETUP), "--print-config", "--role", self.role, *extra],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            check=True,
+        )
+        return result.stdout
+
+    def install_chrony_conf(self, text: str | None = None) -> None:
+        """chrony на плате настроен: файл с ``text``, без ``text`` — как пишет чекаут. Файлы часов на месте."""
+        self.install_chrony(clock_files=True)
+        self.chrony_conf.write_text(self.checkout_chrony_conf() if text is None else text, encoding="utf-8")
+
     def install_docker(self, log_repair_files: bool = False) -> None:
         """docker на плате стоит (есть его юнит); с ``log_repair_files`` — ещё и починка журналов из чекаута."""
         self.docker_unit.parent.mkdir(parents=True, exist_ok=True)
@@ -134,6 +239,14 @@ class Board:
             self.docker_log_script.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(DOCKER_LOG_SRC / "robbox-docker-log-repair.py", self.docker_log_script)
             shutil.copy(DOCKER_LOG_SRC / DOCKER_LOG_UNIT, self.systemd / DOCKER_LOG_UNIT)
+
+    def install_sshd(self, text: str | None = None, include: bool = True) -> None:
+        """sshd на плате читает ``sshd_config.d`` (каталог и строка Include); с ``text`` — ещё и наш файл."""
+        self.sshd_ipqos.parent.mkdir(parents=True, exist_ok=True)
+        head = "Include /etc/ssh/sshd_config.d/*.conf\n" if include else ""
+        self.sshd_config.write_text(head + "KbdInteractiveAuthentication no\nUsePAM yes\n", encoding="utf-8")
+        if text is not None:
+            self.sshd_ipqos.write_text(text, encoding="utf-8")
 
     def docker_log_repair_matches(self) -> bool:
         files = [
@@ -152,6 +265,7 @@ class Board:
             **os.environ,
             "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
             "FAKE_LOG": str(self.log),
+            "FAKE_CHRONY_CONF": str(self.chrony_conf),
             "SYNC_HOST_SUDO": "",
             "CHUANGONG_SKIP_APT": "1",
             "CHUANGONG_USER": getpass.getuser(),
@@ -330,7 +444,7 @@ def test_failed_unit_install_is_an_error_and_the_agent_is_still_synced(tmp_path)
     assert "установка не удалась" in result.stderr
     assert board.unit.read_text(encoding="utf-8") == OLD_UNIT
     assert board.agent_files() == checkout_agent(), "сбой одного файла не оставляет второй отставшим"
-    assert "не удалось привести к чекауту: 1 из 6" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
 
 
 def test_failed_daemon_reload_is_an_error(tmp_path):
@@ -494,7 +608,7 @@ def test_failed_needrestart_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "needrestart 50-robbox.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 6" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
     assert not board.needrestart.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -594,7 +708,7 @@ def test_failed_containerd_timeout_install_is_an_error_and_the_rest_is_still_syn
 
     assert result.returncode == 1
     assert "containerd 10-robbox-start-timeout.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 6" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
     assert not board.containerd_timeout.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -700,7 +814,7 @@ def test_failed_clock_timer_start_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "таймер не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 6" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
 
 
 def test_docker_log_repair_is_installed_and_enabled_on_a_board_that_has_docker(tmp_path):
@@ -791,7 +905,460 @@ def test_failed_docker_log_repair_enable_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "юнит не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 6" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+
+
+def test_sshd_file_stops_the_marking_and_sets_nothing_else() -> None:
+    """Единственная строка настроек файла — ``IPQoS none``; остальное — пояснение (#5535)."""
+    code = [
+        line.strip()
+        for line in SSHD_IPQOS_SRC.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert code == ["IPQoS none"]
+
+
+def test_sshd_file_is_installed_checked_and_the_running_sshd_rereads_its_settings(tmp_path):
+    """12.12.2026 ответы sshd плат с меткой 0x08 не доходили до сборочной машины: ssh без терминала висел."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sshd()
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="ssh")
+
+    assert result.returncode == 0, result.stderr
+    assert board.sshd_ipqos.read_bytes() == SSHD_IPQOS_SRC.read_bytes()
+    assert oct(board.sshd_ipqos.stat().st_mode & 0o777) == "0o644"
+    assert "приведено к чекауту: 1" in result.stdout
+    assert "действует ipqos none none, reload сделан" in result.stdout
+    # Порядок: сначала sshd проверяет настройки и называет действующее значение, потом служба их перечитывает.
+    # reload, не restart: открытые сеансы, и сеанс деплоя тоже, остаются.
+    assert board.calls() == [
+        f"sshd -t -f {board.sshd_config}",
+        f"sshd -T -f {board.sshd_config}",
+        "systemctl is-active ssh",
+        "systemctl reload ssh",
+    ]
+
+
+def test_sshd_that_does_not_run_is_not_reloaded(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sshd()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.sshd_ipqos.read_bytes() == SSHD_IPQOS_SRC.read_bytes()
+    assert "служба ssh не активна — файл подействует с её старта" in result.stdout
+    assert board.calls("systemctl") == ["systemctl is-active ssh"]
+
+
+def test_show_names_the_missing_sshd_file_and_writes_nothing(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sshd()
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "sshd 10-ipqos-none.conf: на плате нет" in result.stdout
+    assert "Расхождений: 1" in result.stdout and "--apply" in result.stdout
+    assert not board.sshd_ipqos.exists()
+    assert board.calls() == []
+
+
+def test_sshd_file_put_by_hand_returns_to_the_checkout(tmp_path):
+    """12.12.2026 файл на три платы положили руками, с другим пояснением: первый деплой заменяет его файлом чекаута."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sshd("# положен руками\nIPQoS none\n")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="ssh", TMPDIR=str(scratch))
+
+    assert result.returncode == 0, result.stderr
+    assert "sshd 10-ipqos-none.conf: отличается от чекаута" in result.stdout
+    assert "-# положен руками" in result.stdout, "разница показана: видно, что было на плате"
+    assert board.sshd_ipqos.read_bytes() == SSHD_IPQOS_SRC.read_bytes()
+    assert "systemctl reload ssh" in board.calls("systemctl")
+    assert list(scratch.iterdir()) == [], "копия прежнего файла для возврата убрана"
+
+
+def test_sshd_file_that_matches_is_left_alone(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sshd(SSHD_IPQOS_SRC.read_text(encoding="utf-8"))
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_ACTIVE_UNITS="ssh")
+
+    assert result.returncode == 0, result.stderr
+    assert "sshd 10-ipqos-none.conf: совпадает с чекаутом" in result.stdout
+    assert "расхождений нет" in result.stdout
+    assert board.calls() == [], "совпадающий файл: sshd не проверяют и не трогают"
+
+
+@pytest.mark.parametrize("missing", ["directory", "include-line"])
+def test_board_whose_sshd_does_not_read_the_directory_gets_no_file(tmp_path, missing):
+    """Файл в каталоге, который sshd не читает, ничего бы не менял; каталог скрипт не создаёт."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sshd(include=missing != "include-line")
+    if missing == "directory":
+        board.sshd_ipqos.parent.rmdir()
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="ssh")
+
+    assert result.returncode == 0, result.stderr
+    assert "sshd на плате не читает /etc/ssh/sshd_config.d" in result.stdout
+    assert not board.sshd_ipqos.exists()
+    assert board.sshd_ipqos.parent.exists() is (missing != "directory"), "каталог скрипт не создаёт и не убирает"
+    assert board.calls() == []
+
+
+def test_settings_that_sshd_rejects_do_not_stay_on_the_board(tmp_path):
+    """С настройками, которые sshd не принимает, он не поднимется после перезагрузки: на плату будет не зайти."""
+    board = Board(tmp_path)
+    board.install_unit(OLD_UNIT)
+    board.install_agent()
+    board.install_sshd()
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="ssh", FAKE_SSHD_TEST_RC="255")
+
+    assert result.returncode == 1
+    assert "sshd -t не принял настройки с новым файлом; на плате возвращено прежнее состояние" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert not board.sshd_ipqos.exists()
+    assert "systemctl reload ssh" not in board.calls("systemctl"), "работающий sshd непринятых настроек не читает"
+    assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
+
+
+def test_rejected_settings_bring_the_previous_file_back(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sshd("# положен руками\nIPQoS none\n")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    result = board.run(
+        "--apply",
+        SYNC_HOST_SUDO="fake-sudo",
+        FAKE_ACTIVE_UNITS="ssh",
+        FAKE_SSHD_TEST_RC="255",
+        TMPDIR=str(scratch),
+    )
+
+    assert result.returncode == 1
+    assert "на плате возвращено прежнее состояние" in result.stderr
+    assert board.sshd_ipqos.read_text(encoding="utf-8") == "# положен руками\nIPQoS none\n"
+    assert "systemctl reload ssh" not in board.calls("systemctl")
+    assert list(scratch.iterdir()) == [], "копия прежнего файла для возврата убрана"
+
+
+def test_file_that_a_later_sshd_file_overrides_is_an_error_and_does_not_stay(tmp_path):
+    """Для IPQoS sshd слушает последнее значение. Файл, который не действует, не должен выглядеть как «совпадает»."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sshd()
+    (board.sshd_ipqos.parent / "60-site.conf").write_text("IPQoS af21 cs1\n", encoding="utf-8")
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="ssh")
+
+    assert result.returncode == 1
+    assert "действующее значение IPQoS — «af21 cs1», а не «none none»" in result.stderr
+    assert "на плате возвращено прежнее состояние" in result.stderr
+    assert not board.sshd_ipqos.exists()
+    assert "systemctl reload ssh" not in board.calls("systemctl")
+
+    again = board.run("--apply", FAKE_ACTIVE_UNITS="ssh")
+
+    assert again.returncode == 1, "следующий деплой повторяет попытку и предупреждение"
+
+
+def test_earlier_sshd_file_with_its_own_ipqos_does_not_stop_the_install(tmp_path):
+    """Значение из файла с более ранним именем наш файл перебивает: sshd слушает последнее."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sshd()
+    (board.sshd_ipqos.parent / "05-site.conf").write_text("IPQoS af21 cs1\n", encoding="utf-8")
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="ssh")
+
+    assert result.returncode == 0, result.stderr
+    assert board.sshd_ipqos.read_bytes() == SSHD_IPQOS_SRC.read_bytes()
+    assert "действует ipqos none none" in result.stdout
+
+
+def test_failed_sshd_reload_is_an_error_and_the_file_does_not_stay(tmp_path):
+    """Работающий sshd остался на прежних настройках: файл убран, следующий деплой повторит попытку."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sshd()
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="ssh", FAKE_SYSTEMCTL_RC="1")
+
+    assert result.returncode == 1
+    assert board.calls("systemctl") == ["systemctl is-active ssh", "systemctl reload ssh"]
+    assert "systemctl reload ssh не удался" in result.stderr
+    assert "на плате возвращено прежнее состояние" in result.stderr
+    assert not board.sshd_ipqos.exists()
+
+
+def test_failed_sshd_file_install_is_an_error_and_the_rest_is_still_synced(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit(OLD_UNIT)
+    board.install_agent()
+    board.install_sshd()
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_SUDO_FAIL="10-ipqos-none.conf")
+
+    assert result.returncode == 1
+    assert "sshd 10-ipqos-none.conf: установка не удалась" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert not board.sshd_ipqos.exists()
+    assert board.calls("sshd") == [], "файл не встал: проверять и перечитывать нечего"
+    assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
+
+
+def test_rejected_settings_that_cannot_be_removed_are_named_as_a_danger(tmp_path):
+    """Вернуть прежнее не вышло: оператор должен узнать это до перезагрузки платы."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sshd()
+    (board.bin / "fake-sudo").write_text(
+        '#!/usr/bin/env bash\necho "sudo $*" >> "$FAKE_LOG"\nif [ "$1" = rm ]; then exit 1; fi\nexec "$@"\n',
+        encoding="utf-8",
+    )
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_SSHD_TEST_RC="255")
+
+    assert result.returncode == 1
+    assert "вернуть прежнее состояние не удалось" in result.stderr
+    assert "sudo sshd -t" in result.stderr and str(board.sshd_ipqos) in result.stderr
+    assert "возвращено прежнее состояние" not in result.stderr
+    assert board.sshd_ipqos.exists()
+
+
+def chrony_board(tmp_path: Path, role: str = "sound", conf: str | None = None) -> Board:
+    """Плата, на которой расходиться могут только настройки chrony: юнит, агент и файлы часов совпадают."""
+    board = Board(tmp_path, role)
+    if role != "vision":
+        board.install_unit()
+    board.install_agent()
+    board.install_chrony_conf(conf)
+    return board
+
+
+@pytest.mark.parametrize("role", ["sound", "vision"])
+def test_client_chrony_conf_gets_the_step_that_always_follows_main_pi_and_chrony_restarts(tmp_path, role):
+    """12.12.2026 Sound Pi истратил три шага на сохранённые часы Main Pi и отставал от него на 23 минуты (#5349)."""
+    board = chrony_board(tmp_path, role, BOARD_CLIENT_CHRONY_CONF.format(role=role, server="10.1.1.10"))
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="chrony", TMPDIR=str(scratch))
+
+    assert result.returncode == 0, result.stderr
+    assert "настройки chrony: отличается от чекаута" in result.stdout
+    assert "-makestep 1.0 3" in result.stdout and "+makestep 1.0 -1" in result.stdout, "разница показана"
+    assert board.chrony_conf.read_text(encoding="utf-8") == board.checkout_chrony_conf()
+    assert "makestep 1.0 -1" in board.chrony_conf.read_text(encoding="utf-8").splitlines()
+    assert oct(board.chrony_conf.stat().st_mode & 0o777) == "0o644"
+    assert "приведено к чекауту: 1" in result.stdout
+    assert "chrony перезапущен и сверяет часы заново" in result.stdout
+    # chronyd читает настройки только при старте; перезапуск начинает счёт шагов заново.
+    assert board.calls() == ["systemctl is-active chrony", "systemctl restart chrony"]
+    assert list(scratch.iterdir()) == [], "временные файлы убраны"
+
+
+def test_show_names_the_changed_chrony_line_and_writes_nothing(tmp_path):
+    old = BOARD_CLIENT_CHRONY_CONF.format(role="sound", server="10.1.1.10")
+    board = chrony_board(tmp_path, "sound", old)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    result = board.run(FAKE_ACTIVE_UNITS="chrony", TMPDIR=str(scratch))
+
+    assert result.returncode == 0, result.stderr
+    assert "настройки chrony: отличается от чекаута" in result.stdout
+    assert "+makestep 1.0 -1" in result.stdout
+    assert "Расхождений: 1" in result.stdout and "--apply" in result.stdout
+    assert board.chrony_conf.read_text(encoding="utf-8") == old
+    assert board.calls() == []
+    assert list(scratch.iterdir()) == [], "временные файлы убраны"
+
+
+def test_chrony_conf_that_matches_is_left_alone(tmp_path):
+    board = chrony_board(tmp_path, "sound")
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_ACTIVE_UNITS="chrony")
+
+    assert result.returncode == 0, result.stderr
+    assert "настройки chrony: совпадает с чекаутом" in result.stdout
+    assert "расхождений нет" in result.stdout
+    assert board.calls() == [], "совпадающий файл: chrony не перезапускают"
+
+
+@pytest.mark.parametrize("subnet", ["10.1.1.0/24", "192.168.50.0/24"], ids=["robot-network", "other-network"])
+def test_main_pi_chrony_conf_written_before_the_change_matches_and_the_time_server_is_not_restarted(tmp_path, subnet):
+    """Настройки Main Pi прежние: перезапуск сервера времени оставил бы обе клиентские платы без источника.
+
+    Сеть ``allow`` задают при установке (ROBBOX_ALLOW_SUBNET); деплой её не меняет.
+    """
+    board = chrony_board(tmp_path, "main", BOARD_MAIN_CHRONY_CONF.format(subnet=subnet))
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_ACTIVE_UNITS="chrony")
+
+    assert result.returncode == 0, result.stderr
+    assert "настройки chrony: совпадает с чекаутом" in result.stdout
+    assert board.chrony_conf.read_text(encoding="utf-8") == BOARD_MAIN_CHRONY_CONF.format(subnet=subnet)
+    assert board.calls() == []
+
+
+def test_time_server_address_given_at_install_is_kept(tmp_path):
+    """Адрес Main Pi задают при установке (``--server``, ROBBOX_MAIN_HOST); деплой его не меняет."""
+    board = chrony_board(tmp_path, "vision", BOARD_CLIENT_CHRONY_CONF.format(role="vision", server="10.1.1.20"))
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="chrony")
+
+    assert result.returncode == 0, result.stderr
+    installed = board.chrony_conf.read_text(encoding="utf-8")
+    assert installed == board.checkout_chrony_conf("--server", "10.1.1.20")
+    assert "server 10.1.1.20 iburst prefer minpoll 2 maxpoll 4" in installed.splitlines()
+    assert "makestep 1.0 -1" in installed.splitlines()
+
+
+def test_stopped_chrony_is_not_started_and_reads_the_file_when_it_starts(tmp_path):
+    board = chrony_board(tmp_path, "sound", BOARD_CLIENT_CHRONY_CONF.format(role="sound", server="10.1.1.10"))
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.chrony_conf.read_text(encoding="utf-8") == board.checkout_chrony_conf()
+    assert "служба chrony не активна — файл подействует с её старта" in result.stdout
+    assert board.calls() == ["systemctl is-active chrony"]
+
+
+def test_chrony_conf_that_setup_chrony_did_not_write_is_left_alone(tmp_path):
+    """Файл пакета или файл, написанный руками, деплой не трогает: первая установка — setup_node.sh."""
+    by_hand = "pool ntp.ubuntu.com iburst\nmakestep 1 3\n"
+    board = chrony_board(tmp_path, "sound", by_hand)
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="chrony")
+
+    assert result.returncode == 0, result.stderr
+    assert "настройки chrony: /etc/chrony/chrony.conf писал не setup_chrony.sh" in result.stdout
+    assert "расхождений нет" in result.stdout
+    assert board.chrony_conf.read_text(encoding="utf-8") == by_hand
+    assert board.calls() == []
+
+
+def test_board_with_chrony_but_without_its_conf_file_gets_none(tmp_path):
+    board = chrony_board(tmp_path, "sound")
+    board.chrony_conf.unlink()
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="chrony")
+
+    assert result.returncode == 0, result.stderr
+    assert "настройки chrony: на плате нет /etc/chrony/chrony.conf — пропуск" in result.stdout
+    assert not board.chrony_conf.exists()
+    assert board.calls() == []
+
+
+def test_chrony_conf_written_for_another_role_is_an_error_and_is_not_touched(tmp_path):
+    """Клиент с настройками сервера или сервер с настройками клиента: деплой не выбирает, какая роль верна."""
+    for_main = BOARD_MAIN_CHRONY_CONF.format(subnet="10.1.1.0/24")
+    board = chrony_board(tmp_path, "sound", for_main)
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="chrony")
+
+    assert result.returncode == 1
+    assert "настройки chrony: файл на плате написан для роли «main», а плата — sound; файл не тронут" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert board.chrony_conf.read_text(encoding="utf-8") == for_main
+    assert board.calls() == []
+
+
+def test_settings_that_chronyd_rejects_bring_the_previous_file_back_and_chrony_runs_on_it(tmp_path):
+    """С настройками, которые chronyd не принял, служба не стартует, и часы платы уходят от Main Pi."""
+    old = BOARD_CLIENT_CHRONY_CONF.format(role="sound", server="10.1.1.10")
+    board = chrony_board(tmp_path, "sound", old)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    result = board.run(
+        "--apply",
+        SYNC_HOST_SUDO="fake-sudo",
+        FAKE_ACTIVE_UNITS="chrony",
+        FAKE_CHRONY_REJECTS="makestep 1.0 -1",
+        TMPDIR=str(scratch),
+    )
+
+    assert result.returncode == 1
+    assert "chrony с новыми настройками не стартовал; прежний файл возвращён, chrony стартовал с ним" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert board.chrony_conf.read_text(encoding="utf-8") == old
+    # Второй запуск — `restart`, а не `try-restart`: после неудачного старта служба уже не работает.
+    assert board.calls("systemctl") == [
+        "systemctl is-active chrony",
+        "systemctl restart chrony",
+        "systemctl restart chrony",
+    ]
+    assert list(scratch.iterdir()) == [], "копия прежнего файла для возврата убрана"
+
+    again = board.run("--apply", FAKE_ACTIVE_UNITS="chrony", FAKE_CHRONY_REJECTS="makestep 1.0 -1")
+
+    assert again.returncode == 1, "следующий деплой повторяет попытку и предупреждение"
+
+
+def test_chrony_that_does_not_start_on_the_previous_file_either_is_named_as_a_danger(tmp_path):
+    """Вернуть прежнее не вышло: оператор должен узнать, что плата осталась без chrony."""
+    old = BOARD_CLIENT_CHRONY_CONF.format(role="sound", server="10.1.1.10")
+    board = chrony_board(tmp_path, "sound", old)
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="chrony", FAKE_CHRONY_REJECTS="driftfile")
+
+    assert result.returncode == 1
+    assert "вернуть прежний файл или запустить chrony не удалось" in result.stderr
+    assert "systemctl status chrony" in result.stderr and str(board.chrony_conf) in result.stderr
+    assert "прежний файл возвращён" not in result.stderr
+    assert board.chrony_conf.read_text(encoding="utf-8") == old
+
+
+def test_failed_chrony_conf_install_is_an_error_and_the_rest_is_still_synced(tmp_path):
+    old = BOARD_CLIENT_CHRONY_CONF.format(role="sound", server="10.1.1.10")
+    board = chrony_board(tmp_path, "sound", old)
+    board.install_unit(OLD_UNIT)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    result = board.run(
+        "--apply",
+        SYNC_HOST_SUDO="fake-sudo",
+        FAKE_SUDO_FAIL="chrony.conf",
+        FAKE_ACTIVE_UNITS="chrony",
+        TMPDIR=str(scratch),
+    )
+
+    assert result.returncode == 1
+    assert "настройки chrony: установка не удалась" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert board.chrony_conf.read_text(encoding="utf-8") == old
+    assert "systemctl restart chrony" not in board.calls("systemctl"), "файл не встал: перезапускать нечего"
+    assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
+    assert list(scratch.iterdir()) == [], "временные файлы убраны"
 
 
 @pytest.mark.parametrize("args", [(), ("--role", "katana"), ("--role", "sound", "--restart")])

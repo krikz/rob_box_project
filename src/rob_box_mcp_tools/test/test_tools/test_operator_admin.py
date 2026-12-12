@@ -2,8 +2,8 @@
 test_operator_admin.py - Unit тесты для operator.admin среза (ADR-0051 §6, issue #2001).
 
 Покрывает:
-- Ros2NodeStatusTool: локальный кеш monitor'а, fallback при отсутствии,
-  фильтр по ``nodes``, явные категории active/missing/failed.
+- Ros2NodeStatusTool: граф ноды-владельца, отказ при непрочитанном графе,
+  фильтр по ``nodes``, явные категории active/missing.
 - ReadLogsTool: чтение /rosout (через mock health_monitor), loki-путь
   с моком HTTP, санитизация Authorization через redact_upstream_body.
 - ContainerStatusTool: парсинг PromQL-ответов, частичный успех,
@@ -99,13 +99,6 @@ from rob_box_mcp_tools.tools.operator_admin import (  # noqa: E402
 # ----------------------------------------------------------------------------
 
 
-class FakeMonitor:
-    """Подделка NodeAvailabilityMonitor — хранит ``node_status`` как dict."""
-
-    def __init__(self, statuses: Dict[str, Dict[str, Any]]) -> None:
-        self.node_status = statuses
-
-
 class FakeHealthMonitor:
     """Подделка HealthMonitor — атрибуты errors/warnings как list."""
 
@@ -136,43 +129,45 @@ class TestRos2NodeStatusTool:
         names = [p.name for p in tool.parameters]
         assert names == ["nodes"]
 
-    def test_fallback_uses_monitor_when_graph_is_unavailable(self, mock_node):
-        """Графа нет — должны использовать monitor, иначе честный missing.
+    def test_unreadable_graph_is_a_refusal_not_all_missing(self, mock_node):
+        """Графа нет — отказ «граф не прочитан», а не «все ноды missing» (#5528).
 
-        У ``MockNode`` нет ``get_node_names_and_namespaces``: проба возвращает
-        ``None``, и тул идёт в запасную ветку. От модуля ``rclpy`` проба не
-        зависит (#5528), поэтому подменять ``sys.modules["rclpy"]`` не нужно.
+        У ``MockNode`` нет ``get_node_names_and_namespaces``: проба возвращает ``None``.
+        До правки тул отвечал ``success=True``, ``active=0``, ``missing=N``,
+        ``source=monitor_unavailable``: оператор слышал «все ноды пропали».
         """
-        monitor = FakeMonitor({
-            "/audio_node": {"status": "active", "last_seen": 0},
-            "/stt_node": {"status": "failed", "last_seen": 0},
-            "/tts_node": {"status": "missing", "last_seen": None},
-        })
-        mock_node._node_availability_monitor = monitor
+        result = Ros2NodeStatusTool(mock_node).execute(nodes=["/audio_node", "/stt_node"])
 
-        tool = Ros2NodeStatusTool(mock_node)
-        # Передаём только те 3 ноды, что зарегистрированы в мониторе
-        result = tool.execute(nodes=["/audio_node", "/stt_node", "/tts_node"])
+        assert result.success is False
+        assert "не прочитан" in result.error
+        assert result.data == {"graph_unavailable": True}
+        assert result.message is None
 
-        assert result.success is True
-        data = result.data
-        assert data["source"] == "node_availability_monitor"
-        assert data["active_list"] == ["/audio_node"]
-        assert data["failed_list"] == ["/stt_node"]
-        assert "/tts_node" in data["missing_list"]
-        assert data["total"] == 3
+    def test_failed_graph_call_is_the_same_refusal(self, mock_node):
+        """Вызов графа упал (контекст закрыт) — тот же отказ, списков нод в ответе нет."""
 
-    def test_fallback_monitor_unavailable_returns_empty_active(self, mock_node):
-        """Графа нет и monitor не зарегистрирован → все ноды missing + source=monitor_unavailable."""
-        tool = Ros2NodeStatusTool(mock_node)
-        result = tool.execute(nodes=["/audio_node"])
+        def broken():
+            raise RuntimeError("context is shut down")
 
-        assert result.success is True
-        data = result.data
-        assert data["source"] == "monitor_unavailable"
-        assert data["active"] == 0
-        assert data["missing_list"] == ["/audio_node"]
-        assert data["failed"] == 0
+        mock_node.get_node_names_and_namespaces = broken
+
+        result = Ros2NodeStatusTool(mock_node).execute()
+
+        assert result.success is False
+        assert result.data == {"graph_unavailable": True}
+
+    def test_node_cache_attribute_does_not_stand_in_for_the_graph(self, mock_node):
+        """Кеш ``_node_availability_monitor`` тул не читает: в продукте этот атрибут никто не ставит.
+
+        До правки запасная ветка брала из него статусы и отвечала ``success=True``. Чужой устаревший
+        кеш вместо графа — тот же неверный ответ, только с именами.
+        """
+        mock_node._node_availability_monitor = Mock(node_status={"/audio_node": {"status": "active"}})
+
+        result = Ros2NodeStatusTool(mock_node).execute(nodes=["/audio_node"])
+
+        assert result.success is False
+        assert "active_list" not in result.data
 
     def test_rclpy_path_marks_active_and_missing(self, mock_node):
         """Проба отдала live-список → по нему считаются active и missing."""
@@ -248,7 +243,7 @@ class TestRos2NodeStatusTool:
         assert result.success is True
         assert result.data["active"] == result.data["total"] == len(_DEFAULT_EXPECTED_NODES)
         assert result.data["missing_list"] == []
-        assert "source" not in result.data  # ответ из графа, а не из запасной ветки
+        assert "source" not in result.data and "graph_unavailable" not in result.data
 
     def test_tool_names_the_node_that_left_the_graph(self, mock_node):
         mock_node.get_node_names_and_namespaces = lambda: [pair for pair in self._GRAPH if pair[0] != "camera"]
@@ -259,7 +254,7 @@ class TestRos2NodeStatusTool:
         assert result.data["active"] == len(_DEFAULT_EXPECTED_NODES) - 1
 
     def test_probe_returns_none_without_a_graph(self, mock_node):
-        """Нет ноды, нет метода, метод упал - ``None``: вызывающий код идёт в запасную ветку."""
+        """Нет ноды, нет метода, метод упал - ``None``: тул отвечает отказом «граф не прочитан»."""
         assert _probe_ros_node_names(None) is None
         assert _probe_ros_node_names(mock_node) is None  # у MockNode метода нет
 

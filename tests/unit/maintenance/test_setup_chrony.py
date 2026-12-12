@@ -86,6 +86,25 @@ def test_print_config_sound_is_a_client_of_main_pi_like_vision():
     assert not any(ln.startswith(("pool ", "allow ")) for ln in sound.stdout.splitlines())
 
 
+def _settings(stdout: str) -> list[str]:
+    return [ln for ln in stdout.splitlines() if ln and not ln.startswith("#")]
+
+
+@pytest.mark.parametrize("role", ["vision", "sound"])
+def test_print_config_client_steps_after_main_pi_every_time(role):
+    """#5349, 12.12.2026: Sound Pi истратил три шага на сохранённые часы Main Pi и отставал на 23 минуты."""
+    res = _run(["--print-config", "--role", role])
+    assert res.returncode == 0, res.stderr
+    assert [ln for ln in _settings(res.stdout) if ln.startswith("makestep")] == ["makestep 1.0 -1"]
+
+
+def test_print_config_main_steps_only_at_the_first_contact_with_the_internet():
+    """Main Pi шагает сам один раз; клиенты шагают за ним. Строки настроек Main Pi прежние."""
+    res = _run(["--print-config", "--role", "main"])
+    assert res.returncode == 0, res.stderr
+    assert [ln for ln in _settings(res.stdout) if ln.startswith("makestep")] == ["makestep 1.0 3"]
+
+
 @pytest.mark.parametrize(
     "sources_csv, expected_rc, expected_verdict",
     [
@@ -111,12 +130,21 @@ def test_bad_role_rejected():
 
 # ── --check на поддельном chronyc ────────────────────────────────────────────
 
-def _fake_chronyc(tmp_path: Path, sources_csv: str) -> str:
+# Строка `chronyc -c tracking` с Sound Pi (12.12.2026), пятое поле — остаток поправки часов платы, с.
+TRACKING_CSV = (
+    "0A01010A,10.1.1.10,4,1797095473.957645724,{system_time_s},-0.000000104,0.000370359,"
+    "-1.122,-0.002,0.331,0.032967608,0.003848285,8.1,Normal"
+)
+
+
+def _fake_chronyc(tmp_path: Path, sources_csv: str, system_time_s: str = "0.000012345") -> str:
+    """``system_time_s`` — остаток поправки в ``chronyc -c tracking``; не число — «не прочитан»."""
     fake = tmp_path / "fake_chronyc"
     fake.write_text(
         "#!/bin/bash\n"
         'case "$*" in\n'
         f"  *-c\\ sources*) printf '%s\\n' '{sources_csv}' ;;\n"
+        f"  *-c\\ tracking*) printf '%s\\n' '{TRACKING_CSV.format(system_time_s=system_time_s)}' ;;\n"
         "  *tracking*) echo 'Reference ID    : 0A01010A (10.1.1.10)' ;;\n"
         "  *sources*) echo '^* 10.1.1.10 (fake)' ;;\n"
         "esac\n",
@@ -170,6 +198,75 @@ def test_check_chronyd_not_answering_is_exit_3(tmp_path):
     fake.chmod(0o755)
     res = _run(["--check", "--role", "vision"], {"CHRONYC": str(fake), "CHRONY_CONF": "/nonexistent"})
     assert res.returncode == 3
+
+
+# Замер на Sound Pi 12.12.2026 17:11Z: источник выбран, его смещение 1,6 мкс, а часы платы отстают на 1370 с.
+SOURCE_IN_STEP_WITH_MAIN_PI = "^,*,10.1.1.10,3,2,377,3,-0.000001599,-0.000001703,0.020717000"
+
+
+@pytest.mark.parametrize(
+    "role, system_time_s, expected_rc, expected_fields",
+    [
+        ("sound", "1370.210449219", 2, "offset_ms=0.002 error_ms=20.717 system_ms=1370210.449 max_ms=5 verdict=FAIL"),
+        ("vision", "-1370.210449219", 2, "system_ms=1370210.449 max_ms=5 verdict=FAIL"),
+        ("sound", "0.005100000", 2, "system_ms=5.100 max_ms=5 verdict=FAIL"),
+        ("sound", "-0.004900000", 0, "system_ms=4.900 max_ms=5 verdict=PASS"),
+        ("vision", "0.000002000", 0, "system_ms=0.002 max_ms=5 verdict=PASS"),
+    ],
+    ids=["sound-23min-slow", "vision-23min-fast", "5.1ms", "-4.9ms", "2us"],
+)
+def test_check_client_reads_the_clock_of_the_board_and_not_only_the_source(
+    tmp_path, role, system_time_s, expected_rc, expected_fields
+):
+    """Смещение источника chronyd считает от своего времени: пока шаг не сделан, оно около нуля (#5349)."""
+    env = {
+        "CHRONYC": _fake_chronyc(tmp_path, SOURCE_IN_STEP_WITH_MAIN_PI, system_time_s),
+        "CHRONY_CONF": _conf(tmp_path, role),
+    }
+    res = _run(["--check"], env)
+    assert res.returncode == expected_rc, res.stdout + res.stderr
+    assert expected_fields in res.stdout
+    assert ("шаг не сделан" in res.stdout + res.stderr) is (expected_rc == 2)
+
+
+def test_check_client_that_cannot_read_the_clock_remainder_does_not_pass(tmp_path):
+    """Проверка, которая не смогла измерить, не отвечает PASS."""
+    env = {
+        "CHRONYC": _fake_chronyc(tmp_path, SOURCE_IN_STEP_WITH_MAIN_PI, "506 Cannot talk to daemon"),
+        "CHRONY_CONF": _conf(tmp_path, "sound"),
+    }
+    res = _run(["--check"], env)
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "system_ms=nan" in res.stdout and "verdict=FAIL" in res.stdout
+    assert "не прочитан" in res.stdout + res.stderr
+
+
+@pytest.mark.parametrize(
+    "system_time_s, expected_rc, expected_fields",
+    [
+        ("1480.907696000", 2, "system_ms=1480907.696 max_ms=5 verdict=FAIL"),
+        ("0.020000000", 0, "system_ms=20.000 max_ms=5 verdict=PASS"),
+        ("0.999000000", 0, "system_ms=999.000 max_ms=5 verdict=PASS"),
+    ],
+    ids=["not-stepped", "20ms-jitter", "below-step-threshold"],
+)
+def test_check_main_fails_only_when_its_own_clock_was_not_stepped(
+    tmp_path, system_time_s, expected_rc, expected_fields
+):
+    """Клиентам Main Pi раздаёт время chrony, его узлы читают часы платы: без шага эти времена расходятся.
+
+    Миллисекунды остатка на Main Pi обычны (разброс внешних серверов) — отказ только выше порога шага, 1 с.
+    """
+    env = {
+        "CHRONYC": _fake_chronyc(
+            tmp_path, "^,*,91.209.94.10,2,6,377,10,0.000100000,0.000100000,0.010000000", system_time_s
+        ),
+        "CHRONY_CONF": _conf(tmp_path, "main"),
+    }
+    res = _run(["--check"], env)
+    assert res.returncode == expected_rc, res.stdout + res.stderr
+    assert "chrony_check role=main source=91.209.94.10" in res.stdout
+    assert expected_fields in res.stdout
 
 
 def test_apply_requires_root_when_not_root():

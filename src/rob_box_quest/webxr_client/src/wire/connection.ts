@@ -128,6 +128,12 @@ export class Connection {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private closedByUser = false;
+  /**
+   * Номер текущего сокета. Обработчики каждого сокета помнят свой номер и
+   * молчат, если он уже не текущий: закрытие и сообщения брошенного сокета
+   * не должны трогать тот, что открыт вместо него (issue #5579).
+   */
+  private socketGeneration = 0;
   // Последний измеренный round-trip (ping → pong), null пока pong не пришёл.
   private rttMs: number | null = null;
   // stream_id → topic, присылается в subscribe_ack.
@@ -222,14 +228,7 @@ export class Connection {
   close(): void {
     this.closedByUser = true;
     this.clearTimers();
-    if (this.ws) {
-      try {
-        this.ws.close(1000, "client_close");
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-    }
+    this.dropSocket(1000, "client_close");
     this.setState("closed");
   }
 
@@ -323,8 +322,29 @@ export class Connection {
     return this.ws;
   }
 
+  /**
+   * Бросить текущий сокет: с этого момента его события — чужие (номер
+   * поколения сменился), а сам он закрывается, если ещё открыт. Без этого
+   * брошенный сокет оставался жить: сервер держал под него сеанс, а его
+   * запоздалое `close` обнуляло уже новый сокет и назначало ещё одно
+   * переподключение.
+   */
+  private dropSocket(code: number, reason: string): void {
+    const ws = this.ws;
+    this.socketGeneration += 1;
+    this.ws = null;
+    if (!ws) return;
+    try {
+      ws.close(code, reason);
+    } catch {
+      // ignore
+    }
+  }
+
   private openSocket(): void {
     this.clearTimers();
+    // Сокет всегда один: прежний, если он ещё есть, бросаем до открытия нового.
+    this.dropSocket(1000, "reopen");
     // Сброс подписок на новый сокет: после reconnect сервер создаёт НОВУЮ
     // сессию с пустым `subscribed`, старые stream_id/topic недействительны.
     // Иначе subscribe() увидит topicToStreamId и не отправит SUBSCRIBE,
@@ -351,8 +371,19 @@ export class Connection {
     }
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    const generation = this.socketGeneration;
+    const stale = (): boolean => generation !== this.socketGeneration;
 
     ws.addEventListener("open", () => {
+      if (stale()) {
+        // Открылся уже брошенный сокет: сеанс под него серверу не нужен.
+        try {
+          ws.close(1000, "stale");
+        } catch {
+          // ignore
+        }
+        return;
+      }
       // Сервер выбирает subprotocol через Sec-WebSocket-Protocol; клиент
       // читает факт выбора из `ws.protocol` (MDN: «the name of the sub-
       // protocol the server selected»). Если сервер ответил v1, а мы
@@ -378,6 +409,7 @@ export class Connection {
     });
 
     ws.addEventListener("message", (ev) => {
+      if (stale()) return;
       this.feedRx();
       const buf = ev.data as ArrayBuffer;
       const bytes = new Uint8Array(buf);
@@ -392,6 +424,8 @@ export class Connection {
     });
 
     ws.addEventListener("close", (ev) => {
+      // Закрылся брошенный сокет — нового это не касается.
+      if (stale()) return;
       this.clearTimers();
       this.ws = null;
       if (this.state === "auth_failed") {
@@ -468,27 +502,34 @@ export class Connection {
   }
 
   private handleWelcome(frame: DecodedFrame): void {
+    let obj: {
+      session_id?: string;
+      server_time_ms?: number;
+      // AV-19: optional floor-claim, может отсутствовать у Phase 1
+      // серверов (которые ещё не знают про AV-19). Тогда мы остаёмся
+      // в оптимистичном default и ждём первого FLOOR_HELD/floor_lost.
+      teleop_floor_held_by?: string | null;
+    };
     try {
-      const obj = JSON.parse(new TextDecoder().decode(frame.payload)) as {
-        session_id?: string;
-        server_time_ms?: number;
-        // AV-19: optional floor-claim, может отсутствовать у Phase 1
-        // серверов (которые ещё не знают про AV-19). Тогда мы остаёмся
-        // в оптимистичном default и ждём первого FLOOR_HELD/floor_lost.
-        teleop_floor_held_by?: string | null;
-      };
-      console.log("[quest] WELCOME received", obj);
-      this.setState("connected");
-      this.reconnectAttempt = 0;
-      const heldBy =
-        typeof obj.teleop_floor_held_by === "string"
-          ? obj.teleop_floor_held_by
-          : null;
-      this.listeners.onWelcome?.(obj.session_id ?? "", obj.server_time_ms ?? 0, heldBy);
-      this.startPing();
+      obj = JSON.parse(new TextDecoder().decode(frame.payload));
     } catch (err) {
       console.log("[quest] WELCOME parse error", err);
       this.listeners.onError?.("BAD_PAYLOAD", `welcome parse: ${(err as Error).message}`);
+      return;
+    }
+    console.log("[quest] WELCOME received", obj);
+    this.setState("connected");
+    this.reconnectAttempt = 0;
+    const heldBy = typeof obj.teleop_floor_held_by === "string" ? obj.teleop_floor_held_by : null;
+    // Ping — до слушателя: сторож сеанса на сервере уже отсчитывает 0,6 с от
+    // HELLO, и сбой в коде слушателя не должен оставить сеанс без ping.
+    this.startPing();
+    try {
+      this.listeners.onWelcome?.(obj.session_id ?? "", obj.server_time_ms ?? 0, heldBy);
+    } catch (err) {
+      // Раньше сбой слушателя назывался «welcome parse» — разбор тут ни при чём.
+      console.log("[quest] WELCOME handler error", err);
+      this.listeners.onError?.("INTERNAL", `welcome handler: ${(err as Error).message}`);
     }
   }
 
@@ -634,8 +675,13 @@ export class Connection {
   private feedRx(): void {
     if (this.watchdogTimer) clearTimeout(this.watchdogTimer);
     this.watchdogTimer = setTimeout(() => {
-      // Сервер молчит > timeout → закрыть (сервер сам триггернёт, но
-      // подстрахуемся и закроем с нашей стороны).
+      // Сервер молчит дольше срока: бросаем сокет сами и переподключаемся.
+      // Раньше сокет оставался открытым: ping по нему шёл дальше, сервер
+      // закрывал его своим сторожем, и это запоздалое закрытие назначало
+      // второе переподключение — два сокета разом и пауза 2, 4, 8, 16 с
+      // вместо одной секунды (issue #5579, вход 12.12.2026 17:54Z).
+      this.clearTimers();
+      this.dropSocket(4000, "client_watchdog");
       this.scheduleReconnect("watchdog trip (no RX)");
     }, this.opts.watchdogTimeoutMs + this.opts.pingIntervalMs);
   }
@@ -676,6 +722,9 @@ export class Connection {
   private scheduleReconnect(reason: string): void {
     if (!this.opts.autoReconnect || this.closedByUser) return;
     if (this.state === "auth_failed" || this.state === "closed") return;
+    // Переподключение уже назначено: второй повод (закрытие того же сокета)
+    // не должен ни ставить второй таймер, ни удлинять паузу.
+    if (this.reconnectTimer !== null) return;
     const delay = Math.min(
       this.opts.reconnectMaxMs,
       this.opts.reconnectInitialMs * Math.pow(2, this.reconnectAttempt)
@@ -683,7 +732,10 @@ export class Connection {
     this.reconnectAttempt += 1;
     this.listeners.onError?.("RECONNECT", `${reason} (attempt ${this.reconnectAttempt}, next ${delay}ms)`);
     this.setState("reconnecting");
-    this.reconnectTimer = setTimeout(() => this.openSocket(), delay);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.openSocket();
+    }, delay);
   }
 
   private clearTimers(): void {
