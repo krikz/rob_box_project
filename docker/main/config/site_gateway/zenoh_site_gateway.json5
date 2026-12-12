@@ -84,6 +84,7 @@
           "robots/*/0/camera/camera/color/image_raw/compressed/*/*",
           "robots/*/0/camera/camera/depth/image_rect_raw/compressedDepth/*/*",
           "robots/*/0/ceiling_camera/image_raw/compressed/*/*",
+          "robots/*/0/battery_state/*/*",
           "robots/*/0/device/snapshot/*/*",
           "robots/*/0/sensors/motor_state/front_left/*/*",
           "robots/*/0/avatar/tts/audio/*/*",

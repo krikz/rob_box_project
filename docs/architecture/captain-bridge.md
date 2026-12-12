@@ -456,8 +456,8 @@ overlay вообще не появляется. Это снижает «flapping
 
 | Строка | Источник | Нет источника |
 |---|---|---|
-| `BAT` | `robot_status.battery_pct`, иначе `battery_v` (вольты) | `—` |
-| `WIFI` | `robot_status.wifi_rssi` (`/proc/net/wireless` на Vision Pi) | `—` |
+| `BAT` | `robot_status.battery_pct`, иначе `battery_v` (вольты). Узел консоли берёт заряд из `/battery_state` (`battery_state_publisher`, #5558) | `—` |
+| `WIFI` | `robot_status.wifi_rssi` (`/proc/net/wireless` на плате, где работает консоль) | `—` |
 | `SPD` | `robot_status.vel_linear` (из `/odom`) | `—` |
 | `RTT` | client ping → server pong (эхо `ts_ms`) | `—` до первого pong |
 | `MODE` | `emergency` / `teleop_active` / `idle` | `—` |

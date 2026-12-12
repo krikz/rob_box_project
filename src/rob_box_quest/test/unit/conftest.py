@@ -163,7 +163,8 @@ _STUB_ATTRS = {
     },
     # Path — issue #3151 (nav_path из /plan).
     "nav_msgs.msg": {"OccupancyGrid": _StubMsg, "Odometry": _StubMsg, "Path": _StubMsg},
-    "sensor_msgs.msg": {"CompressedImage": _StubMsg, "LaserScan": _StubMsg},
+    # #5558: quest_node читает заряд из /battery_state (BatteryState).
+    "sensor_msgs.msg": {"BatteryState": _StubMsg, "CompressedImage": _StubMsg, "LaserScan": _StubMsg},
     "std_msgs.msg": {"String": _StubString},
     # ADR-0150 PR-2: /voice/speaker/result типизирован (SpeakerResult).
     # #4252: реплика ТАРС в шлем — SpeechRequest(sink=headset), её конец — SpeechEvent.
