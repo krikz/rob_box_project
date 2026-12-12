@@ -42,7 +42,9 @@ set -euo pipefail
 SERVICE_NAME="${BUILD_SERVICE_NAME:-service}"
 DOCKERFILE="${BUILD_DOCKERFILE:?BUILD_DOCKERFILE is required}"
 CONTEXT="${BUILD_CONTEXT:-.}"
-PLATFORM="${BUILD_PLATFORM:-linux/arm64}"
+# Платформа робота — та же, что defaults.platform в docker/build-manifest.yaml (сверяет тест).
+ROBOT_PLATFORM="linux/arm64"
+PLATFORM="${BUILD_PLATFORM:-$ROBOT_PLATFORM}"
 TAGS="${BUILD_TAGS:-}"
 ARGS="${BUILD_ARGS:-}"
 SUBMODULE="${BUILD_SUBMODULE_SHA:-}"
@@ -155,6 +157,11 @@ elif [ -z "$CACHE_REF" ]; then
   # Дефолт выводим из первого тега локального registry:
   # localhost:5000/krikz/rob_box:oak-d-humble-test → localhost:5000/krikz/rob_box:oak-d-buildcache.
   # Отдельный тег — кеш-манифест не затирает образ (§6.4).
+  # Сборка под другую платформу (#5573, linux/amd64 для площадки) пишет кеш в свой тег:
+  # <service>-buildcache-amd64. Общий тег она затёрла бы целиком (mode=max), и следующая
+  # сборка робота под qemu шла бы без кеша.
+  CACHE_ARCH_SUFFIX=""
+  [ "$PLATFORM" = "$ROBOT_PLATFORM" ] || CACHE_ARCH_SUFFIX="-${PLATFORM##*/}"
   while IFS= read -r tag || [ -n "$tag" ]; do
     [ -z "$tag" ] && continue
     case "$tag" in
@@ -163,7 +170,7 @@ elif [ -z "$CACHE_REF" ]; then
         # это порт registry у тега без :tag-части — кеш не выводим).
         case "${tag##*:}" in
           */*) : ;;
-          *) CACHE_REF="${tag%:*}:${SERVICE_NAME}-buildcache" ;;
+          *) CACHE_REF="${tag%:*}:${SERVICE_NAME}-buildcache${CACHE_ARCH_SUFFIX}" ;;
         esac
         break
         ;;

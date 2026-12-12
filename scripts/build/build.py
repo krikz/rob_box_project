@@ -25,6 +25,8 @@ source_hash / submodule_sha / pre_build.
                                                     # если он нужен сервисам плана)
     scripts/build/build.py all                      # базы + все три Pi
     scripts/build/build.py service quest --dry-run  # показать BUILD_*, не собирать
+    scripts/build/build.py base ros2-zenoh --platform linux/amd64    # база под amd64:
+    scripts/build/build.py service quest --platform linux/amd64      # теги с хвостом -amd64
 
 Push: образы сервисов собираются FROM localhost:5000/... (базы), а
 docker-container билдер берёт FROM из registry, а не из локального daemon.
@@ -67,10 +69,16 @@ def _gen(*args: str) -> object:
     return json.loads(out.stdout)
 
 
-def base_entries(ros_distro: str | None) -> list[dict]:
-    """Базы в порядке сборки: зависимости (pcl ← ros2-zenoh) — после целей."""
+def _common(ros_distro: str | None, platform: str | None) -> list[str]:
+    """Общие аргументы генератора. Платформа не по умолчанию даёт тегам хвост
+    `-<arch>` (#5573): образ под linux/amd64 не ложится под имя образа робота."""
     extra = ["--ros-distro", ros_distro] if ros_distro else []
-    bases = _gen("--mode", "base", *extra)
+    return extra + (["--platform", platform] if platform else [])
+
+
+def base_entries(ros_distro: str | None, platform: str | None = None) -> list[dict]:
+    """Базы в порядке сборки: зависимости (pcl ← ros2-zenoh) — после целей."""
+    bases = _gen("--mode", "base", *_common(ros_distro, platform))
     ordered: list[dict] = []
     pending = {name: entries[0] for name, entries in bases.items()}
     while pending:
@@ -86,24 +94,27 @@ def base_entries(ros_distro: str | None) -> list[dict]:
     return ordered
 
 
-def pi_entries(pi: str, docker_tag: str, ros_distro: str | None) -> list[dict]:
+def pi_entries(
+    pi: str, docker_tag: str, ros_distro: str | None, platform: str | None = None
+) -> list[dict]:
     """Сервисы Pi по волнам — тот же порядок, что у wave-job'ов CI."""
-    extra = ["--ros-distro", ros_distro] if ros_distro else []
+    extra = _common(ros_distro, platform)
     waves = _gen("--pi", pi, "--docker-tag", docker_tag, *extra, "--mode", "waves")
     return [entry for wave in waves for entry in wave]
 
 
-def msgs_entry(ros_distro: str | None) -> dict:
+def msgs_entry(ros_distro: str | None, platform: str | None = None) -> dict:
     """Общий образ ROS-сообщений — собирать ДО сервисов с MSGS_IMAGE."""
-    extra = ["--ros-distro", ros_distro] if ros_distro else []
-    return _gen("--mode", "msgs", *extra)
+    return _gen("--mode", "msgs", *_common(ros_distro, platform))
 
 
-def with_msgs(plan: list[dict], ros_distro: str | None) -> list[dict]:
+def with_msgs(
+    plan: list[dict], ros_distro: str | None, platform: str | None = None
+) -> list[dict]:
     """Ставит общий образ сообщений первым, если он нужен хоть одному сервису
     плана (как job msgs перед волнами в CI)."""
     if any("MSGS_IMAGE=" in e["build_args"] for e in plan):
-        return [msgs_entry(ros_distro), *plan]
+        return [msgs_entry(ros_distro, platform), *plan]
     return plan
 
 
@@ -178,7 +189,11 @@ def main(argv: list[str] | None = None) -> int:
         help="dev|test|latest|local (как в CI), по умолчанию local",
     )
     p.add_argument("--ros-distro", default=None)
-    p.add_argument("--platform", default="linux/arm64")
+    p.add_argument(
+        "--platform",
+        default="linux/arm64",
+        help="linux/arm64 — образы робота; linux/amd64 — те же цели с хвостом -amd64 в тегах",
+    )
     p.add_argument("--registry", default="localhost:5000")
     push = p.add_mutually_exclusive_group()
     push.add_argument("--push", dest="push", action="store_true", default=None)
@@ -198,8 +213,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = p.parse_args(argv)
 
-    bases = base_entries(args.ros_distro)
-    by_pi = {pi: pi_entries(pi, args.docker_tag, args.ros_distro) for pi in PIS}
+    bases = base_entries(args.ros_distro, args.platform)
+    by_pi = {
+        pi: pi_entries(pi, args.docker_tag, args.ros_distro, args.platform)
+        for pi in PIS
+    }
 
     if args.what == "list":
         print("base:    " + " ".join(e["name"] for e in bases))
@@ -227,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
         unknown = set()
     if unknown:
         p.error(f"неизвестные имена: {' '.join(sorted(unknown))} (см. `build.py list`)")
-    plan = with_msgs(plan, args.ros_distro)
+    plan = with_msgs(plan, args.ros_distro, args.platform)
 
     do_push = args.push
     if do_push is None:

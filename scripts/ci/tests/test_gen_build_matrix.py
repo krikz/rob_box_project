@@ -995,3 +995,195 @@ def test_cli_empty_only_means_the_whole_pi(capsys):
     _rc, with_empty, _err = _cli(capsys, "--pi", "sound", "--mode", "waves", "--docker-tag", "dev", "--only", "")
     _rc, without, _err = _cli(capsys, "--pi", "sound", "--mode", "waves", "--docker-tag", "dev")
     assert with_empty == without
+
+
+# --- #5573: платформа сборки и хвост тегов ------------------------------------
+#
+# Образ `quest` нужен площадке под linux/amd64. Теги платформу не знали: та же
+# цель под amd64 легла бы в реестр под имя образа робота и перезаписала его.
+
+_AMD64 = "linux/amd64"
+_PIS = ("main", "sound", "vision")
+
+
+def _real_manifest():
+    return gen_build_matrix.load_manifest(REAL_MANIFEST)
+
+
+def _all_image_refs(manifest, platform):
+    """Все теги, которые сборка баз, образа сообщений и сервисов трёх Pi кладёт в реестры."""
+    ctx = gen_build_matrix.build_context(manifest, docker_tag="dev", platform=platform)
+    refs = [ctx.msgs_image]
+    for entries in gen_build_matrix.base_image_entries(manifest, platform=platform).values():
+        refs += entries[0]["tags"].splitlines()
+    for pi in _PIS:
+        services = gen_build_matrix.services_for_pi(manifest, pi)
+        for name in services:
+            refs += gen_build_matrix.matrix_entry(name, services, ctx)["tags"].splitlines()
+    return refs
+
+
+def test_robot_platform_leaves_every_tag_as_it_was():
+    """Платформа не задана или равна defaults.platform — параметры сборки те же, байт в байт."""
+    manifest = _real_manifest()
+    robot = manifest["defaults"]["platform"]
+    assert gen_build_matrix.arch_suffix(manifest, None) == ""
+    assert gen_build_matrix.arch_suffix(manifest, robot) == ""
+
+    plain = gen_build_matrix.build_context(manifest, docker_tag="dev")
+    named = gen_build_matrix.build_context(manifest, docker_tag="dev", platform=robot)
+    assert plain == named and plain.arch_suffix == ""
+    assert gen_build_matrix.base_image_entries(manifest) == gen_build_matrix.base_image_entries(
+        manifest, platform=robot
+    )
+    for pi in _PIS:
+        services = gen_build_matrix.services_for_pi(manifest, pi)
+        assert gen_build_matrix.wave_entries(services, plain) == gen_build_matrix.wave_entries(services, named)
+    assert not [ref for ref in _all_image_refs(manifest, None) if ref.endswith("-arm64")]
+
+
+def test_other_platform_marks_quest_its_base_and_the_msgs_image():
+    manifest = _real_manifest()
+    distro = manifest["defaults"]["ros_distro"]
+    base_registry = manifest["defaults"]["base_registry"]
+    ctx = gen_build_matrix.build_context(manifest, docker_tag="dev-abc1234", platform=_AMD64)
+    services = gen_build_matrix.services_for_pi(manifest, "sound")
+
+    entry = gen_build_matrix.matrix_entry("quest", services, ctx)
+    tags = entry["tags"].splitlines()
+    assert len(tags) == 2 and all(tag.endswith(f":quest-{distro}-dev-abc1234-amd64") for tag in tags)
+    build_args = dict(line.split("=", 1) for line in entry["build_args"].splitlines())
+    assert build_args["BASE_IMAGE"] == f"{base_registry}:ros2-zenoh-{distro}-amd64"
+    assert build_args["MSGS_IMAGE"] == ctx.msgs_image == entry["msgs_image"]
+    assert ctx.msgs_image.endswith("-amd64")
+
+    msgs = gen_build_matrix.msgs_image_entry(manifest, ctx)
+    assert msgs["tags"] == msgs["image"] == ctx.msgs_image
+    assert f"BASE_IMAGE={base_registry}:ros2-zenoh-{distro}-amd64" in msgs["build_args"].splitlines()
+
+    bases = gen_build_matrix.base_image_entries(manifest, platform=_AMD64)
+    assert f"{base_registry}:ros2-zenoh-{distro}-amd64" in bases["ros2-zenoh"][0]["tags"].splitlines()
+    assert bases["pcl"][0]["build_args"].splitlines()[0] == (
+        f"BASE_IMAGE={base_registry}:ros2-zenoh-{distro}-latest-amd64"
+    )
+
+
+def test_no_tag_of_another_platform_is_a_robot_tag():
+    """Ни один тег сборки под другую платформу не совпадает с тегом робота: образ робота не перезаписать."""
+    manifest = _real_manifest()
+    robot = _all_image_refs(manifest, None)
+    site = _all_image_refs(manifest, _AMD64)
+
+    assert len(robot) == len(site) > 20
+    assert not set(robot) & set(site)
+    assert all(ref.endswith("-amd64") for ref in site)
+
+
+def test_service_built_on_another_service_takes_its_platform_tag():
+    """`base.service`: supervisor под amd64 строится FROM voice-assistant под amd64, а не FROM образа робота."""
+    manifest = _real_manifest()
+    ctx = gen_build_matrix.build_context(manifest, docker_tag="dev", platform=_AMD64)
+    checked = 0
+    for pi in _PIS:
+        services = gen_build_matrix.services_for_pi(manifest, pi)
+        for name, svc in services.items():
+            parent = (svc.get("base") or {}).get("service")
+            if not parent:
+                continue
+            build_args = gen_build_matrix.matrix_entry(name, services, ctx)["build_args"].splitlines()
+            parent_tag = gen_build_matrix.matrix_entry(parent, services, ctx)["tags"].splitlines()[1]
+            assert f"BASE_IMAGE={parent_tag}" in build_args and parent_tag.endswith("-amd64")
+            checked += 1
+    assert checked >= 2
+
+
+def test_msgs_tag_differs_between_platforms_by_hash_and_by_suffix(tmp_path):
+    """Хэш образа сообщений считается по ссылке на базу своей платформы: совпасть теги не могут и без хвоста."""
+    manifest = _real_manifest()
+    robot = gen_build_matrix.build_context(manifest, docker_tag="dev").msgs_image
+    site = gen_build_matrix.build_context(manifest, docker_tag="dev", platform=_AMD64).msgs_image
+    assert site.endswith("-amd64") and not robot.endswith("-amd64")
+    assert site.removesuffix("-amd64") != robot
+
+
+@pytest.mark.parametrize("platform", ["amd64", "linux/", "windows/amd64", "linux/amd64/v3", "linux/AMD64"])
+def test_malformed_platform_is_refused(platform):
+    with pytest.raises(gen_build_matrix.ManifestError, match="--platform"):
+        gen_build_matrix.arch_suffix(_real_manifest(), platform)
+
+
+@pytest.mark.parametrize(
+    "mode_args",
+    [
+        ["--mode", "base"],
+        ["--mode", "msgs"],
+        ["--pi", "sound", "--mode", "waves", "--docker-tag", "dev", "--only", "quest"],
+    ],
+    ids=["base", "msgs", "waves"],
+)
+def test_cli_platform_reaches_every_build_mode(capsys, mode_args):
+    arguments = ["--manifest", str(REAL_MANIFEST), *mode_args]
+    assert gen_build_matrix.main([*arguments, "--platform", _AMD64]) == 0
+    site = capsys.readouterr().out
+    assert gen_build_matrix.main(arguments) == 0
+    robot = capsys.readouterr().out
+
+    def tags(output):
+        data = json.loads(output)
+        if isinstance(data, dict) and "tags" in data:  # msgs
+            entries = [data]
+        elif isinstance(data, dict):  # base: {имя: [элемент]}
+            entries = [items[0] for items in data.values()]
+        else:  # waves: [[элемент, ...], ...]
+            entries = [entry for wave in data for entry in wave]
+        return [tag for entry in entries for tag in entry["tags"].splitlines()]
+
+    assert tags(site) and all(tag.endswith("-amd64") for tag in tags(site))
+    assert not [tag for tag in tags(robot) if tag.endswith("-amd64")]
+
+
+def test_cli_tags_for_image_versions_follow_the_platform(capsys):
+    """`--mode tags --format shell` под amd64 даёт теги с хвостом: в .image-versions робота их писать нельзя."""
+    arguments = ["--manifest", str(REAL_MANIFEST), "--pi", "sound", "--mode", "tags", "--format", "shell"]
+    assert gen_build_matrix.main([*arguments, "--docker-tag", "dev-abc1234", "--platform", _AMD64]) == 0
+    rows = dict(line.split(" ", 1) for line in capsys.readouterr().out.splitlines())
+    assert rows["QUEST_TAG"].endswith("-dev-abc1234-amd64")
+
+
+def test_cli_malformed_platform_fails_with_a_message(capsys):
+    code = gen_build_matrix.main(["--manifest", str(REAL_MANIFEST), "--mode", "base", "--platform", "amd64"])
+    assert code == 1
+    assert "--platform" in capsys.readouterr().err
+
+
+# Локальная сборка (scripts/build/build.py) берёт теги у того же генератора.
+
+_BUILD_PY = REPO_ROOT / "scripts" / "build" / "build.py"
+_BUILD_SPEC = importlib.util.spec_from_file_location("build_py_under_test", _BUILD_PY)
+assert _BUILD_SPEC is not None and _BUILD_SPEC.loader is not None, f"{_BUILD_PY}: spec failed"
+build_py = importlib.util.module_from_spec(_BUILD_SPEC)
+_BUILD_SPEC.loader.exec_module(build_py)  # type: ignore[union-attr]
+
+
+def test_local_build_passes_the_platform_to_the_generator():
+    """`build.py --platform linux/amd64`: и база, и образ сообщений, и сервис получают хвост."""
+    bases = {entry["name"]: entry for entry in build_py.base_entries(None, _AMD64)}
+    assert all(tag.endswith("-amd64") for tag in bases["ros2-zenoh"]["tags"].splitlines())
+
+    sound = {entry["name"]: entry for entry in build_py.pi_entries("sound", "dev", None, _AMD64)}
+    plan = build_py.with_msgs([sound["quest"]], None, _AMD64)
+    assert [entry["name"] for entry in plan] == ["msgs", "quest"]
+    assert plan[0]["tags"].endswith("-amd64")
+    assert f"MSGS_IMAGE={plan[0]['tags']}" in plan[1]["build_args"].splitlines()
+
+    robot = {entry["name"]: entry for entry in build_py.pi_entries("sound", "dev", None, "linux/arm64")}
+    assert robot == {entry["name"]: entry for entry in build_py.pi_entries("sound", "dev", None)}
+    assert not robot["quest"]["tags"].endswith("-amd64")
+
+
+def test_local_build_dry_run_shows_the_platform_and_its_tags(capsys):
+    code = build_py.main(["base", "ros2-zenoh", "--platform", _AMD64, "--dry-run", "--no-push"])
+    shown = capsys.readouterr().out
+    assert code == 0
+    assert "BUILD_PLATFORM=linux/amd64" in shown
+    assert "ros2-zenoh-humble-amd64" in shown and "ros2-zenoh-humble-latest-amd64" in shown
