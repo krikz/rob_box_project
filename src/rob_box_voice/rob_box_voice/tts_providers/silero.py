@@ -127,7 +127,12 @@ class SileroTTSProvider(BaseTTSProvider):
 
         Расстановщик (``SileroStress``: словарь, омографы, ``ё``) лежит внутри пакета v5 и зовётся отдельно от
         ``apply_tts`` (проба 11.12.2026 на ``v5_ru.pt``). Им пользуется Химера (#5492): её движок ударений не ставит.
-        Модель ради этого не грузится: она держит около гигабайта памяти (#929), а ударения — не повод её поднимать.
+        Сам вызов модель не грузит: её просит прогреть Химера, когда выбран её голос (``chimera_accent_warm``; замер
+        12.12.2026 на Sound Pi — загрузка 4,8 с, RSS ``tts_node`` 272 → 729 МиБ).
+
+        Омографы «все/всё» расстановщик не трогает (``put_yo_homo=False``): он ставит «всё» и там, где в тексте верное
+        «все» — «все узлы на месте» читалось «всё узлы» (приветствие после старта, живой сеанс 12.12.2026). «ё» в
+        остальных словах («еще» → «ещё») и ударения омографов он ставит как раньше.
         """
         accentor = next(
             (part.accentor for part in getattr(self.model, "packages", ()) if callable(getattr(part, "accentor", None))),
@@ -136,7 +141,7 @@ class SileroTTSProvider(BaseTTSProvider):
         if accentor is None:
             return text
         try:
-            return str(accentor(text))
+            return str(accentor(text, put_yo_homo=False))
         except Exception as exc:  # noqa: BLE001 — ударения не роняют реплику: звучит без них
             self._logger.warn(f"⚠️ Silero: ударения не расставлены ({exc})")
             return text

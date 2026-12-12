@@ -324,19 +324,37 @@ def test_turn_voices_are_own_voices_then_references_to_the_rest():
 
 
 class _Accentor:
-    def __call__(self, text):
-        return text.replace("привет", "прив+ет")
+    """Расстановщик пакета v5 (``SileroStress.__call__``): текст и флаги; по умолчанию правит и омографы «ё»."""
+
+    def __init__(self):
+        self.flags = []
+
+    def __call__(self, text, put_stress=True, put_stress_homo=True, put_yo=True, put_yo_homo=True,
+                 stress_single_vowel=True):
+        self.flags.append({"put_stress_homo": put_stress_homo, "put_yo": put_yo, "put_yo_homo": put_yo_homo})
+        text = text.replace("привет", "прив+ет")
+        return text.replace("все", "вс+ё") if put_yo_homo else text.replace("все", "вс+е")
 
 
 def test_silero_accent_answers_only_while_the_model_is_loaded():
     silero = SileroTTSProvider(logger=MagicMock())
-    assert silero.accent("привет, робот") == "привет, робот"  # модель не загружена: ради ударений её не грузим
+    assert silero.accent("привет, робот") == "привет, робот"  # сам вызов модель не грузит
     silero.model = SimpleNamespace(packages=[SimpleNamespace(accentor=_Accentor())])
     assert silero.accent("привет, робот") == "прив+ет, робот"
 
 
+def test_silero_accent_does_not_turn_vse_into_vsyo():
+    """«все узлы на месте» расстановщик читал «всё узлы» (приветствие после старта, 12.12.2026): омографы «ё» он
+    не трогает, слово остаётся таким, каким его написали. Ударения омографов и «ё» в остальных словах — как были."""
+    accentor = _Accentor()
+    silero = SileroTTSProvider(logger=MagicMock())
+    silero.model = SimpleNamespace(packages=[SimpleNamespace(accentor=accentor)])
+    assert silero.accent("все узлы на месте") == "вс+е узлы на месте"
+    assert accentor.flags == [{"put_stress_homo": True, "put_yo": True, "put_yo_homo": False}]
+
+
 def test_silero_accent_failure_leaves_the_text():
-    def broken(_text):
+    def broken(_text, **_flags):
         raise RuntimeError("jit")
 
     silero = SileroTTSProvider(logger=MagicMock())
