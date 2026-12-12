@@ -41,6 +41,7 @@
 
 import * as THREE from "three";
 import { parseMapFrame, mapPlaneTransform, type MapFrame } from "./map_payload";
+import { markTextureDirty, requestTextureUpload } from "./texture_uploads";
 
 /** Высота плоскости карты: выше верхней грани плит палубы (0.025). */
 export const MAP_Y = 0.05;
@@ -107,6 +108,7 @@ export function createFloorOverlay(): FloorOverlayHandle {
   object.add(mapGroup);
 
   let mapTexture: THREE.Texture | null = null;
+  let disposed = false;
   let lastFrame: MapFrame | null = null;
   let pendingImageUrl: string | null = null;
   let mapGeomSize = { x: 0, z: 0 };
@@ -140,12 +142,23 @@ export function createFloorOverlay(): FloorOverlayHandle {
       tex.magFilter = THREE.NearestFilter;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.generateMipmaps = true;
-      tex.needsUpdate = true;
-      mapTexture?.dispose();
-      mapTexture = tex;
-      mapMaterial.map = tex;
-      mapMaterial.visible = true;
-      mapMaterial.needsUpdate = true;
+      // Карту у материала меняем в начале кадра, вместе с заливкой (#5539):
+      // иначе кадр до заливки рисовался бы с пустой текстурой.
+      requestTextureUpload(tex, img.width * img.height * 4, () => {
+        if (disposed) {
+          tex.dispose();
+          return false;
+        }
+        const first = mapTexture === null;
+        mapTexture?.dispose();
+        mapTexture = tex;
+        mapMaterial.map = tex;
+        mapMaterial.visible = true;
+        // Материал пересобираем только когда у него впервые появилась
+        // карта: дальше меняется лишь картинка, шейдер тот же.
+        if (first) mapMaterial.needsUpdate = true;
+        return true;
+      });
       URL.revokeObjectURL(url);
       pendingImageUrl = null;
     };
@@ -211,7 +224,6 @@ export function createFloorOverlay(): FloorOverlayHandle {
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.magFilter = THREE.LinearFilter;
-      tex.needsUpdate = true;
       logoTexture?.dispose();
       logoTexture = tex;
       logoMesh.geometry.dispose();
@@ -219,6 +231,8 @@ export function createFloorOverlay(): FloorOverlayHandle {
       logoMaterial.map = tex;
       logoMaterial.visible = true;
       logoMaterial.needsUpdate = true;
+      // Заливка — в начале ближайшего кадра (#5539).
+      markTextureDirty(tex);
       return true;
     } catch {
       // Логотип — декорация: мостик обязан подняться и без него.
@@ -229,6 +243,7 @@ export function createFloorOverlay(): FloorOverlayHandle {
   }
 
   function dispose(): void {
+    disposed = true;
     mapMesh.geometry.dispose();
     mapMaterial.dispose();
     mapTexture?.dispose();

@@ -30,9 +30,15 @@
 //
 // Drop-oldest сохранён: пока предыдущий кадр декодируется, новый
 // пропускается с инкрементом `droppedCount`.
+//
+// Заливка на GPU — в начале кадра, до отрисовки (issue #5539,
+// `texture_uploads.ts`): готовый кадр ждёт в `pendingFrame`, в текстуру его
+// подставляет планировщик. Пришёл следующий кадр раньше — прежний
+// отбрасывается, на экран идёт свежий.
 
 import * as THREE from "three";
 import type { PanelState } from "./panel_manager";
+import { markTextureDirty, requestTextureUpload } from "./texture_uploads";
 
 /** Что вернул декодер: быстрый путь — ImageBitmap, фолбэк — <img>. */
 type DecodedFrame = ImageBitmap | HTMLImageElement;
@@ -96,6 +102,8 @@ export class VideoPanel {
   private texture: THREE.Texture;
   /** Битмап, который сейчас лежит в текстуре (быстрый путь). */
   private currentBitmap: ImageBitmap | null = null;
+  /** Декодированный кадр, который ждёт заливки в начале кадра (быстрый путь). */
+  private pendingFrame: DecodedFrame | null = null;
   /** Кадр в процессе декодирования — основа drop-oldest. */
   private decoding = false;
   private disposed = false;
@@ -186,7 +194,7 @@ export class VideoPanel {
   setLabel(text: string): void {
     if (!this.showLabel || !this.ctx) return;
     this.drawLabel(text);
-    this.texture.needsUpdate = true;
+    markTextureDirty(this.texture);
   }
 
   /** Подставить JPEG-байты. Возвращает false, если кадр дропнут (GPU занят). */
@@ -239,7 +247,9 @@ export class VideoPanel {
       // Панель с подписью: рисовали прямо в её canvas.
       this.drawLabel(this.state.topic);
     } else {
-      // Быстрый путь: кадр-битмап заменяем canvas-заглушкой.
+      // Быстрый путь: кадр-битмап заменяем canvas-заглушкой. Кадр, который
+      // ждал заливки, уже не нужен: пока висит заглушка, кадры отбрасываются.
+      this.dropPendingFrame();
       if (this.currentBitmap) {
         this.currentBitmap.close();
         this.currentBitmap = null;
@@ -247,7 +257,7 @@ export class VideoPanel {
       this.texture.flipY = true;
       this.texture.image = canvas;
     }
-    this.texture.needsUpdate = true;
+    markTextureDirty(this.texture);
   }
 
   /** Сейчас на панели заглушка (для тестов и HUD). */
@@ -264,6 +274,7 @@ export class VideoPanel {
     (this.mesh.geometry as THREE.BufferGeometry).dispose();
     (this.mesh.material as THREE.Material).dispose();
     this.texture.dispose();
+    this.dropPendingFrame();
     if (this.currentBitmap) {
       this.currentBitmap.close();
       this.currentBitmap = null;
@@ -310,20 +321,42 @@ export class VideoPanel {
       // Панель с подписью: метка ложится поверх видео в том же canvas.
       this.ctx.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height);
       this.drawLabel(this.state.topic);
-      this.texture.needsUpdate = true;
+      markTextureDirty(this.texture);
       // Пиксели уже скопированы в canvas — битмап больше не нужен.
       asBitmap(frame)?.close();
       return;
     }
-    // Быстрый путь: кадр становится источником текстуры как есть.
+    // Быстрый путь: кадр станет источником текстуры в начале кадра
+    // отрисовки. Кадр, который ждал до него, устарел — на экран идёт свежий.
+    this.dropPendingFrame();
+    this.pendingFrame = frame;
+    requestTextureUpload(this.texture, frame.width * frame.height * 4, () => this.commitPendingFrame());
+  }
+
+  /** Подставить ждущий кадр в текстуру. `false` — подставлять нечего. */
+  private commitPendingFrame(): boolean {
+    const frame = this.pendingFrame;
+    this.pendingFrame = null;
+    if (frame === null) return false;
+    if (this.disposed || this.placeholderKey !== null) {
+      asBitmap(frame)?.close();
+      return false;
+    }
     const previous = this.currentBitmap;
     const bitmap = asBitmap(frame);
     this.currentBitmap = bitmap;
     this.texture.flipY = bitmap === null;
     this.texture.image = frame;
-    this.texture.needsUpdate = true;
     // Предыдущий кадр освобождаем ПОСЛЕ замены, иначе течёт GPU-память.
     if (previous && previous !== bitmap) previous.close();
+    return true;
+  }
+
+  /** Отбросить кадр, который ждал заливки (пришёл новый, заглушка, dispose). */
+  private dropPendingFrame(): void {
+    if (this.pendingFrame === null) return;
+    asBitmap(this.pendingFrame)?.close();
+    this.pendingFrame = null;
   }
 
   private applyTransform(): void {
