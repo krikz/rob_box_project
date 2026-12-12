@@ -205,17 +205,31 @@ map_tts_voice() {
 # зовёт из либы, обязаны быть определены после source).
 #
 # Контракт (scripts/testing/test_e2e_health_probe.sh): всегда печатает
-# валидный JSON с полями step/probe_rc/raw и ВСЕГДА возвращает 0 —
+# валидный JSON с полями step/probe_rc/hz/raw и ВСЕГДА возвращает 0 —
 # проба advisory и не имеет права влиять на PASS/FAIL прогона.
+#
+# Частоту /scan и /odom меряет команда В КОНТЕЙНЕРЕ voice-assistant: на хосте
+# платы команды ros2 нет (см. robot_ros в e2e_voice_test.sh, #2763). До
+# 12.12.2026 проба звала `timeout 8 ros2 topic hz` на хосте: rc=127 и ни одной
+# частоты за всё время (запуск 48901399348, health_snapshot.json: «timeout:
+# failed to run command 'ros2'»). Срок считает /ros_scripts/ros_tool.sh -t
+# (SIGINT, #5242): `timeout N ros2 topic hz` в контейнере узел CLI не
+# останавливает — он остаётся жить после выхода docker exec. Обе темы меряются
+# разом, строки помечены «hz <тема>:» — старт прогона ждёт один срок
+# (E2E_HEALTH_HZ_SEC, по умолчанию 8 с), а не два.
+# Поле hz — последняя «average rate» по теме. Темы без замера в нём нет
+# (ADR-0018: нет данных — нет ключа); смотреть тогда raw.
 observe_step() {
-    local step="${1:-functional}" output rc=0
+    local step="${1:-functional}" output rc=0 hz_sec="${E2E_HEALTH_HZ_SEC:-8}" hz_probe
+    # Скрипт для оболочки КОНТЕЙНЕРА. Одинарных кавычек в нём быть не должно: ими он обёрнут для оболочки платы.
+    hz_probe="for topic in /scan /odom; do PYTHONUNBUFFERED=1 /ros_scripts/ros_tool.sh -t ${hz_sec} ros2 topic hz \$topic --window 3 2>&1 | sed \"s|^|hz \$topic: |\" & done; wait"
     output="$(${ROBOT_SSH:-true} "docker ps --format '{{.Names}}|{{.Status}}'" 2>&1; \
-        ${ROBOT_SSH:-true} "timeout 8 ros2 topic hz /scan --window 3" 2>&1; \
-        ${ROBOT_SSH:-true} "timeout 8 ros2 topic hz /odom --window 3" 2>&1)" || rc=$?
+        ${ROBOT_SSH:-true} "docker exec voice-assistant bash -c '${hz_probe}'" 2>&1)" || rc=$?
     python3 - "$step" "$rc" "$output" <<'PY2'
-import json, sys
+import json, re, sys
 step, rc, raw = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-print(json.dumps({"step": step, "probe_rc": rc, "raw": raw[-12000:]}, ensure_ascii=False, indent=2))
+hz = {topic: float(rate) for topic, rate in re.findall(r"^hz (\S+): average rate: ([0-9.]+)", raw, flags=re.M)}
+print(json.dumps({"step": step, "probe_rc": rc, "hz": hz, "raw": raw[-12000:]}, ensure_ascii=False, indent=2))
 PY2
     return 0
 }
