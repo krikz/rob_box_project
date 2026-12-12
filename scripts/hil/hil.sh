@@ -164,10 +164,12 @@ rpi() {  # rpi <host> <подкоманда> <аргументы>...
 # не требует (в отличие от remote_pi.sh) — зовётся до push_helpers, чтобы отказ не
 # оставил следов на Pi (#4686).
 e2e_probe() {
+    # Команда ROS идёт через /ros_scripts/ros_tool.sh (#5242): режим client и без своих /parameter_events —
+    # узел пробы не оставляет памяти в узлах Sound Pi.
     # Одинарные кавычки в q('...') намеренны: этот скрипт раскрывается удалённым
     # bash -c на Sound Pi, локального раскрытия $( ) и $out здесь быть не должно.
     # shellcheck disable=SC2016
-    rsh "$HIL_SOUND_HOST" "docker exec $(q "${SOUND_SWITCH[0]}") bash -c $(q 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; out=$(ros2 param get /speaker_id_node e2e_mode --no-daemon 2>/dev/null | grep -aoE "Boolean value is: (True|False)" | tail -1); [ -n "$out" ] || exit 9; case "$out" in *True*) printf true ;; *) printf false ;; esac')"
+    rsh "$HIL_SOUND_HOST" "docker exec $(q "${SOUND_SWITCH[0]}") /ros_scripts/ros_tool.sh bash -c $(q 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; out=$(ros2 param get /speaker_id_node e2e_mode --no-daemon 2>/dev/null | grep -aoE "Boolean value is: (True|False)" | tail -1); [ -n "$out" ] || exit 9; case "$out" in *True*) printf true ;; *) printf false ;; esac')"
 }
 
 # e2e_guard: on/off пересоздают ${SOUND_SWITCH[@]} (docker compose up -d), а рекреация
@@ -406,7 +408,7 @@ sim_gate_evidence() {
     printf 'сырьё gazebo inspect: %s\n' "${line:-inspect не ответил}" >&2
     printf 'сырьё gazebo logs (tail 30):\n' >&2
     rsh "$HIL_SANDBOX_HOST" "docker logs --tail 30 $(q "$gz")" >&2 2>&1 || printf 'docker logs не ответил\n' >&2
-    topics=$(sim_exec_bounded "$gz" "/entrypoint.sh ros2 topic list 2>/dev/null" || true)
+    topics=$(sim_exec_bounded "$gz" "$SIM_TOOL ros2 topic list 2>/dev/null" || true)
     if [ -z "$topics" ]; then
         printf 'сырьё sim: ros2 topic list пуст или не ответил (/clock нет, %s нет, %s нет, топиков 0); /odom здесь не проверяем: его в симе нет\n' \
             "$SIM_TRUTH_ODOM" "$SIM_DRIVE_ODOM" >&2
@@ -459,12 +461,17 @@ sim_cm_timeout_cause() {  # sim_cm_timeout_cause <inspect-строка> <topic-l
 sim_exec_bounded() {  # sim_exec_bounded <контейнер> <команда внутри>
     rsh "$HIL_SANDBOX_HOST" "timeout $(q "$HIL_PROBE_TIMEOUT_S") docker exec $(q "$1") $2"
 }
+# Команда ROS в контейнере сима (#5242) идёт через ros_tool.sh. Узел пробы живёт секунды, а его сообщение в
+# /parameter_events остаётся в очереди у процессов робота со слушателем TF: 64 КиБ на сообщение, до 1000 сообщений
+# (ADR-0179 §4, опыт Э7). Ключ -m peer: режим сессии прежний. Прямых линков к узлам плат у контейнера песочницы
+# нет и так, а данные сима (/clock, правда Gazebo) продолжают идти пробе напрямую, не через роутер.
+SIM_TOOL="/ros_scripts/ros_tool.sh -m peer /entrypoint.sh"
 # Число /controller_manager в графе — глазами сторожа внутри gazebo.
 # «-» — gazebo не работает или ответ не число; «timeout» — проба не ответила за срок.
 sim_cm_count() {
     local out rc=0
     out=$(sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" \
-        "/entrypoint.sh python3 -m rob_box_sim.hil count --settle 3 2>/dev/null") || rc=$?
+        "$SIM_TOOL python3 -m rob_box_sim.hil count --settle 3 2>/dev/null") || rc=$?
     if [ "$rc" -eq 124 ]; then
         echo timeout
         return 0
@@ -477,7 +484,7 @@ CMD_VEL_UNSTAMPED="/diff_drive_controller/cmd_vel_unstamped"
 sim_cmd_vel_subs() {
     local out rc=0
     out=$(sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" \
-        "/entrypoint.sh ros2 topic info $(q "$CMD_VEL_UNSTAMPED") 2>/dev/null") || rc=$?
+        "$SIM_TOOL ros2 topic info $(q "$CMD_VEL_UNSTAMPED") 2>/dev/null") || rc=$?
     if [ "$rc" -eq 124 ]; then
         echo timeout
         return 0
@@ -495,7 +502,7 @@ SIM_CONTROLLERS=(joint_state_broadcaster diff_drive_controller)
 sim_controllers_state() {
     local out rc=0
     out=$(sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" \
-        "/entrypoint.sh ros2 control list_controllers 2>/dev/null") || rc=$?
+        "$SIM_TOOL ros2 control list_controllers 2>/dev/null") || rc=$?
     if [ "$rc" -eq 124 ]; then
         echo timeout
         return 0
@@ -508,7 +515,7 @@ sim_controllers_activate() {  # sim_controllers_activate <контроллер>.
     local list
     list=$(printf '%s, ' "$@")
     sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" \
-        "/entrypoint.sh ros2 service call /controller_manager/switch_controller controller_manager_msgs/srv/SwitchController $(q "{activate_controllers: [${list%, }], strictness: 1}")" \
+        "$SIM_TOOL ros2 service call /controller_manager/switch_controller controller_manager_msgs/srv/SwitchController $(q "{activate_controllers: [${list%, }], strictness: 1}")" \
         >/dev/null 2>&1 || true
 }
 # Оба контроллера active — иначе включить и проверить снова; не вышло — сим не годен, робот возвращается в бой.
@@ -684,6 +691,15 @@ preflight() {
     # когда замок уже взят. Отказ здесь, до замка и до робота, с командой сборки.
     rsh "$HIL_SANDBOX_HOST" "docker image inspect $(q "$HIL_ROUTER_IMAGE") >/dev/null" \
         || die "на песочнице нет образа роутера $HIL_ROUTER_IMAGE (docker build -t $HIL_ROUTER_IMAGE docker/common/zenoh-router; docs/runbooks/hil-turns.md §8.2)"
+    # ros_tool.sh (#5242): пробы стенда запускают команды ROS через него. Без файла они падали бы внутри
+    # контейнера с «No such file» — на гейте, когда моторы уже остановлены. Отказ здесь, до замка и до робота.
+    rsh "$HIL_SANDBOX_HOST" "test -x $(q "$HIL_SANDBOX_REPO/docker/common/scripts/ros_tool.sh")" \
+        || die "в чекауте песочницы $HIL_SANDBOX_REPO нет docker/common/scripts/ros_tool.sh — обнови его до develop"
+    local board_dir
+    for board_dir in "$HIL_MAIN_HOST:$HIL_MAIN_DIR" "$HIL_SOUND_HOST:$HIL_SOUND_DIR"; do
+        rsh "${board_dir%%:*}" "test -x $(q "${board_dir#*:}/../common/scripts/ros_tool.sh")" \
+            || die "на ${board_dir%%:*} нет ${board_dir#*:}/../common/scripts/ros_tool.sh — на плате нужен деплой develop"
+    done
     log "ROBOT_ID=$HIL_ROBOT_ID, песочница $HIL_SANDBOX_IP (iface=${HIL_SANDBOX_IFACE:-—}), роутеры робота: $HIL_ROBOT_ROUTERS, роутер песочницы: $HIL_ROUTER_IMAGE"
     check_sandbox_link
 }
@@ -746,7 +762,7 @@ link_probe() {
     fi
     log "роутер песочницы: образ $router_image"
     for try in $(seq 1 "$HIL_LINK_PROBE_TRIES"); do
-        out=$(rsh "$HIL_SANDBOX_HOST" "cd $(q "$HIL_SANDBOX_REPO") && $(sim_env) timeout $(q "$HIL_LINK_PROBE_TIMEOUT_S") docker compose -p $(q "$HIL_SIM_PROJECT") -f docker/sim/compose.yaml -f docker/sim/compose.hil.yaml run --rm --no-deps -T gazebo /ros_scripts/ros_with_namespace.sh python3 -m rob_box_sim.hil count --settle $(q "$HIL_LINK_PROBE_SETTLE_S") 2>/dev/null" || true)
+        out=$(rsh "$HIL_SANDBOX_HOST" "cd $(q "$HIL_SANDBOX_REPO") && $(sim_env) timeout $(q "$HIL_LINK_PROBE_TIMEOUT_S") docker compose -p $(q "$HIL_SIM_PROJECT") -f docker/sim/compose.yaml -f docker/sim/compose.hil.yaml run --rm --no-deps -T gazebo /ros_scripts/ros_tool.sh -m peer python3 -m rob_box_sim.hil count --settle $(q "$HIL_LINK_PROBE_SETTLE_S") 2>/dev/null" || true)
         if has_line "$out" "$ROBOT_LINK_NODE"; then
             nodes=$(printf '%s\n' "$out" | grep -c '^/')
             log "✅ линк есть: песочница видит $ROBOT_LINK_NODE робота (узлов в графе: $nodes, снимок $try)"
@@ -921,7 +937,7 @@ cmd_on() {
             fi
             # #5138: сырьё и причина — пока контейнер жив. sim_down после, иначе логи уже не снять.
             _cm_inspect=$(rsh "$HIL_SANDBOX_HOST" "docker inspect -f 'Status={{.State.Status}} RestartCount={{.RestartCount}} StartedAt={{.State.StartedAt}} ExitCode={{.State.ExitCode}}' $(q "$HIL_SIM_PREFIX-gazebo")" 2>/dev/null | grep . || true)
-            _cm_topics=$(sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" "/entrypoint.sh ros2 topic list 2>/dev/null" || true)
+            _cm_topics=$(sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" "$SIM_TOOL ros2 topic list 2>/dev/null" || true)
             sim_gate_evidence
             die "$(sim_cm_timeout_cause "${_cm_inspect:-}" "${_cm_topics:-}")"
         fi

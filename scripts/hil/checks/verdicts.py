@@ -1007,12 +1007,23 @@ def _zone_run(d: Path, px) -> ZoneRun:
 
 
 def _skews(d: Path) -> Dict[str, float]:
-    """``clock.txt``: строки ``<хост> <эпоха>``, первая — машина оператора."""
-    rows = [line.split() for line in _read(d, "clock.txt") if len(line.split()) == 2]
-    if not rows:
+    """Смещение часов плат по ``clock.txt``.
+
+    Строка — ``<хост> <время платы> <локальное до> <локальное после>``: время платы снято по ssh, локальные отметки —
+    вокруг вызова. Смещение — время платы минус середина между отметками; ошибка такого замера — половина оборота ssh.
+
+    Прежний вид файла (первая строка — машина оператора, дальше ``<хост> <эпоха>``) читается как раньше: в нём к
+    смещению каждой следующей платы прибавлено время предыдущих вызовов ssh. Он остаётся для сырья прежних сеансов.
+    """
+    rows = [line.split() for line in _read(d, "clock.txt")]
+    timed = [row for row in rows if len(row) == 4]
+    if timed:
+        return {host: float(remote) - (float(before) + float(after)) / 2 for host, remote, before, after in timed}
+    legacy = [row for row in rows if len(row) == 2]
+    if not legacy:
         return {}
-    base = float(rows[0][1])
-    return {host: float(t) - base for host, t in rows[1:]}
+    base = float(legacy[0][1])
+    return {host: float(t) - base for host, t in legacy[1:]}
 
 
 def evaluate(scenario: str, d: Path, args) -> Verdict:

@@ -13,6 +13,11 @@
 
 Замер 11.12.2026 на Sound Pi: 3,28 с звука за 2,2 с, WAV побайтно равен рендеру на ПК (движок детерминирован).
 
+В динамик реплика идёт по предложениям (:meth:`ChimeraTTSProvider.pieces`): каждое — свой рендер, первое звучит,
+пока движок читает следующие. Реплика одним рендером (:meth:`ChimeraTTSProvider.synthesize_np`) молчала всё время
+синтеза: 12.12.2026 первый звук шёл через 2–8 с. Одним рендером остаётся то, что играется целиком: пред-синтез
+выступления, шлем, «бурундук».
+
 Флаги сервиса (``capabilities``): цифры НЕ читает (фронт-энд отдаёт их английскому счёту — ``prepare`` пишет числа
 словами, ``tts_normalizer``); ударения сам НЕ ставит: слово без знака ударения движок читает по короткой таблице
 частых слов, иначе с ударением на первую гласную. Знак — комбинируемый акут после гласной (``молоко́``), ``ё`` ударна
@@ -34,7 +39,7 @@ import re
 import subprocess
 import tempfile
 import wave
-from typing import Any, AsyncIterator, Callable, List, Mapping, Optional, Sequence
+from typing import Any, AsyncIterator, Callable, Iterator, List, Mapping, Optional, Sequence
 
 import numpy as np
 
@@ -60,6 +65,14 @@ TARGET_PEAK = 0.9
 ENGINE_TIMEOUT_S = 60.0
 #: Сколько знаков текста уходит в строку лога «Химера читает».
 LOG_TEXT_CHARS = 200
+#: Пауза между предложениями (с) при синтезе по предложениям; её ставит тот, кто играет куски (``core.tts_pieces``).
+#: Столько же тишины движок кладёт сам между фразами одного рендера (``/``): замер 12.12.2026 - 0,28 с нулей.
+SENTENCE_PAUSE_S = 0.3
+#: Тишина по краям рендера (:func:`without_edge_silence`): окно (с) и порог RMS после выравнивания уровня. Каждый
+#: рендер движка начинается с ~0,05 с нулей и кончается ~0,45 с нулей (замер 12.12.2026) - между кусками одной
+#: реплики они сложились бы с паузой в секунду молчания.
+EDGE_WINDOW_S = 0.01
+EDGE_SILENCE_RMS = 0.002
 
 _SENTENCE_END = re.compile(r"[.!?…]+|\n+")
 #: Знаки, которые движок читает как границу фразы: остальное между словами — пробел.
@@ -192,11 +205,29 @@ def read_wav(path: str) -> np.ndarray:
     return samples * np.float32(TARGET_PEAK / peak)
 
 
+def without_edge_silence(samples: np.ndarray) -> np.ndarray:
+    """Звук рендера без тишины по краям: от первого до последнего окна не тише :data:`EDGE_SILENCE_RMS`.
+
+    Вдох перед первым звуком и затухание последнего остаются - срезаются только нули движка. Тихий целиком звук
+    возвращается как есть."""
+    window = max(1, int(EDGE_WINDOW_S * SAMPLE_RATE))
+    count = len(samples) // window
+    if not count:
+        return samples
+    rms = np.sqrt(np.mean(np.square(samples[: count * window].reshape(count, window)), axis=1))
+    heard = np.flatnonzero(rms >= EDGE_SILENCE_RMS)
+    if not heard.size:
+        return samples
+    return samples[int(heard[0]) * window:(int(heard[-1]) + 1) * window]
+
+
 class ChimeraTTSProvider(BaseTTSProvider):
-    """Химера: :meth:`refusal`, :meth:`prepare`, синхронный :meth:`synthesize_np` и async-контракт."""
+    """Химера: :meth:`refusal`, :meth:`prepare`, синхронные :meth:`synthesize_np` (одним рендером) и :meth:`pieces`
+    (по предложениям), async-контракт."""
 
     name = "chimera"
     sample_rate = SAMPLE_RATE
+    sentence_pause_s = SENTENCE_PAUSE_S
 
     def __init__(
         self,
@@ -286,21 +317,52 @@ class ChimeraTTSProvider(BaseTTSProvider):
 
     # ---- синтез ----
 
-    def synthesize_np(self, text: str, *, voice: Optional[str] = None) -> np.ndarray:
-        """Синтез → float32 mono 48 кГц. Текст без единого слога (одни знаки) — ``ChimeraError("nothing_to_say")``.
-
-        Текст, каким его получил движок, ложится в лог одной строкой: по ней видно, стояли ли ударения (расстановщик
+    def _announce(self, text: str) -> None:
+        """Текст, каким его получил движок, — в лог одной строкой: по ней видно, стояли ли ударения (расстановщик
         прогрет или ещё нет) и какое слово прочитано не так."""
         shown = " ".join(text.split())
         shown = shown if len(shown) <= LOG_TEXT_CHARS else shown[:LOG_TEXT_CHARS] + "…"
         self._logger.info(f"🦁 Химера читает (знаков ударения {text.count(ACUTE)}): «{shown}»")
+
+    def _render(self, ipa: str, body: str) -> np.ndarray:
+        """Один рендер движка: фразы IPA → float32 mono 48 кГц."""
+        with tempfile.TemporaryDirectory(prefix="chimera-tts-") as folder:
+            stem = os.path.join(folder, "speech")
+            self._engine("render", "speech", stem, ipa, body)
+            return read_wav(f"{stem}.wav")
+
+    def synthesize_np(self, text: str, *, voice: Optional[str] = None) -> np.ndarray:
+        """Синтез одним рендером → float32 mono 48 кГц. Текст без единого слога (одни знаки) —
+        ``ChimeraError("nothing_to_say")``. Текст движку ложится в лог (:meth:`_announce`)."""
+        self._announce(text)
         payload = self._build_request_payload(text, TTSSettings(voice=voice or self._default_voice), None)
         if not payload["ipa"]:
             raise ChimeraError("nothing_to_say")
-        with tempfile.TemporaryDirectory(prefix="chimera-tts-") as folder:
-            stem = os.path.join(folder, "speech")
-            self._engine("render", "speech", stem, payload["ipa"], payload["body"])
-            return read_wav(f"{stem}.wav")
+        return self._render(payload["ipa"], payload["body"])
+
+    def pieces(self, text: str, *, voice: Optional[str] = None) -> Iterator[np.ndarray]:
+        """Синтез по предложениям: каждое — свой рендер, звук отдаётся, как только готов (float32 mono 48 кГц).
+
+        Первая фраза звучит, пока движок читает следующие. Паузу между предложениями (:data:`SENTENCE_PAUSE_S`)
+        ставит тот, кто играет куски: в одном рендере её клал движок, а тишина по краям каждого куска срезана
+        (:func:`without_edge_silence`). Предложение без слогов пропускается; текст без единого слога —
+        ``ChimeraError("nothing_to_say")``, как у :meth:`synthesize_np`."""
+        self._announce(text)
+        body = body_of(voice or self._default_voice)
+        said = False
+        for sentence in sentences(text):
+            ipa = self._ipa(sentence)
+            if not ipa:
+                continue
+            said = True
+            yield without_edge_silence(self._render(ipa, body))
+        if not said:
+            raise ChimeraError("nothing_to_say")
+
+    @property
+    def piece_timeout_s(self) -> float:
+        """Сколько ждать первый кусок :meth:`pieces` (с): два запуска CLI (слоги и рендер) и запас."""
+        return 2.0 * self._timeout_s + 5.0
 
     # ---- async-контракт TTSProvider ----
 
@@ -322,6 +384,7 @@ __all__ = [
     "ChimeraError",
     "ChimeraTTSProvider",
     "SAMPLE_RATE",
+    "SENTENCE_PAUSE_S",
     "body_of",
     "OWN_STRESS",
     "ipa_of",
@@ -329,4 +392,5 @@ __all__ = [
     "read_wav",
     "sentences",
     "stressed",
+    "without_edge_silence",
 ]

@@ -47,6 +47,9 @@ fi
 : "${TURNS_SANDBOX_RES:=/home/ros2/hil_turns/res}"
 : "${TURNS_BENCH_TIMEOUT:=420}"
 G="$HIL_SIM_PREFIX-gazebo"
+# Команда ROS в контейнере сима идёт через ros_tool.sh (#5242): её узел не публикует в /parameter_events, и очередь
+# у процессов робота со слушателем TF не растёт (ADR-0179 §4, опыт Э7). Ключ -m peer: режим сессии прежний.
+SIM_TOOL="/ros_scripts/ros_tool.sh -m peer /entrypoint.sh"
 ROUTER="$HIL_SIM_PREFIX-zenoh-router"
 REMOTE_OVERLAY=/tmp/hil_turns/sim_spawn.compose.yaml
 MAINSVC="robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2"
@@ -153,7 +156,7 @@ fi
 # Сторож gazebo отказывает, пока не видит /robot_state_publisher робота (Main только что пересоздан), —
 # тогда gazebo выходит, и подъём повторяется.
 sim_active_count() {
-    sb "docker exec $G /entrypoint.sh bash -lc 'ros2 control list_controllers --controller-manager /controller_manager 2>/dev/null'" \
+    sb "docker exec $G $SIM_TOOL bash -lc 'ros2 control list_controllers --controller-manager /controller_manager 2>/dev/null'" \
         | awk '/active/ && !/inactive/ { n++ } END { print n + 0 }'
 }
 sim_controllers_ok() {
@@ -177,7 +180,7 @@ sim_up() {
             running*) ;;
             *) log "gazebo не работает ($gz)"; sb "docker logs --tail 5 $G" >>"$RES/run.log" 2>&1; return 1 ;;
         esac
-        cm=$(sb "timeout $HIL_PROBE_TIMEOUT_S docker exec $G /entrypoint.sh python3 -m rob_box_sim.hil count --settle 3 2>/dev/null | grep -E '^[0-9]+$' | tail -n 1")
+        cm=$(sb "timeout $HIL_PROBE_TIMEOUT_S docker exec $G $SIM_TOOL python3 -m rob_box_sim.hil count --settle 3 2>/dev/null | grep -E '^[0-9]+$' | tail -n 1")
         if [ "$cm" = 1 ]; then
             sim_controllers_ok
             return $?
@@ -212,10 +215,10 @@ if [ -n "${TURNS_WATCH:-}" ]; then
     # shellcheck disable=SC2029
     ssh "${SSHO[@]}" "$HIL_SANDBOX_HOST" "docker exec -i $G sh -c 'tr -d \"\\\\r\" > /tmp/turnwatch.py'" <"$TURNS_WATCH" \
         || { log "❌ слушатель $TURNS_WATCH не доставлен в $G"; exit 4; }
-    sb "docker exec -d -e TURNS_WATCH_OUT=/tmp/tb/$label $G bash -c 'mkdir -p /tmp/tb/$label && /entrypoint.sh timeout $TURNS_BENCH_TIMEOUT python3 -u /tmp/turnwatch.py $TURNS_BENCH_TIMEOUT ${TURNS_WATCH_ARGS:-} > /tmp/tb/$label/watch.log 2>&1'" >>"$RES/run.log" 2>&1
+    sb "docker exec -d -e TURNS_WATCH_OUT=/tmp/tb/$label $G bash -c 'mkdir -p /tmp/tb/$label && $SIM_TOOL timeout $TURNS_BENCH_TIMEOUT python3 -u /tmp/turnwatch.py $TURNS_BENCH_TIMEOUT ${TURNS_WATCH_ARGS:-} > /tmp/tb/$label/watch.log 2>&1'" >>"$RES/run.log" 2>&1
     log "слушатель запущен: $TURNS_WATCH → watch.log"
 fi
-sb "docker exec $G /entrypoint.sh timeout $TURNS_BENCH_TIMEOUT python3 -u /tmp/turnbench.py --world $world --spawn $SX $SY $SYAW --tasks '$tasks' --label $label --out /tmp/tb/$label" >"$RES/bench.out" 2>&1
+sb "docker exec $G $SIM_TOOL timeout $TURNS_BENCH_TIMEOUT python3 -u /tmp/turnbench.py --world $world --spawn $SX $SY $SYAW --tasks '$tasks' --label $label --out /tmp/tb/$label" >"$RES/bench.out" 2>&1
 log "bench rc=$?"
 if [ -n "${TURNS_WATCH:-}" ]; then
     # SIGTERM и ожидание выхода: слушатель дописывает разбор собранного (planwatch.py — такты событий DWB).

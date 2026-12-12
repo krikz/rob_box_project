@@ -6,6 +6,7 @@
 import importlib.util
 import os
 import py_compile
+import re
 import shutil
 import subprocess
 import sys
@@ -118,6 +119,37 @@ def test_preflight_missing_container_and_clock_skew():
     insp = vd.parse_inspect(["Error: No such object: followpath-watchdog"], T0)
     v = vd.v_preflight("a b", "a", STATUS_ON, insp, ["followpath-watchdog"], {"ros2@10.1.1.22": 9.0})
     assert v.status == vd.FAIL and "absent" in v.line() and "+9.0 с" in v.line()
+
+
+def test_clock_skew_is_the_board_time_against_the_middle_of_its_ssh_call(tmp_path):
+    """Стенд 12.12.2026: preflight отказал строкой «часы ros2@10.1.1.250: +5.8 с» при настоящем смещении 0.3 с.
+
+    Время плат снималось по очереди и сравнивалось с одной локальной отметкой до первого вызова: смещение каждой
+    следующей платы росло на время предыдущих ssh. Теперь отметки стоят вокруг каждого вызова.
+    """
+    lines, now = [], 1797040000.0
+    for host, turn in (("ros2@10.1.1.10", 0.8), ("ros2@10.1.1.12", 2.9), ("ros2@10.1.1.250", 1.4)):
+        lines.append(f"{host} {now + turn / 2 + 0.3:.6f} {now:.6f} {now + turn:.6f}")
+        now += turn
+    (tmp_path / "clock.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    skews = vd._skews(tmp_path)
+    assert list(skews) == ["ros2@10.1.1.10", "ros2@10.1.1.12", "ros2@10.1.1.250"]
+    assert all(abs(skew - 0.3) < 1e-3 for skew in skews.values()), skews
+    v = vd.v_preflight("hil-checks x", "hil-checks", STATUS_ON, _inspect(), NEED, skews)
+    assert v.status == vd.PASS, v.line()
+
+
+def test_clock_file_of_earlier_sessions_still_reads(tmp_path):
+    """Сырьё прежних сеансов: первая строка — машина оператора, дальше платы по очереди."""
+    rows = "local 1000.0\nros2@10.1.1.10 1001.5\nros2@10.1.1.12 1004.4\n"
+    (tmp_path / "clock.txt").write_text(rows, encoding="utf-8")
+    assert vd._skews(tmp_path) == {"ros2@10.1.1.10": 1.5, "ros2@10.1.1.12": pytest.approx(4.4)}
+
+
+def test_board_that_did_not_answer_fails_the_preflight(tmp_path):
+    (tmp_path / "clock.txt").write_text("ros2@10.1.1.10 nan 1000.0 1010.0\n", encoding="utf-8")
+    v = vd.v_preflight("hil-checks x", "hil-checks", STATUS_ON, _inspect(), NEED, vd._skews(tmp_path))
+    assert v.status == vd.FAIL and "часы ros2@10.1.1.10" in v.line()
 
 
 # ── остановка после провала цели (#4435, #4456, #4458) ───────────────────────────────────────
@@ -931,6 +963,68 @@ def _bash_works() -> bool:
 def test_runner_syntax():
     subprocess.run(["bash", "-n", "run_checks.sh"], check=True, cwd=CHECKS)
     subprocess.run(["bash", "-n", "run_cancel_matrix.sh"], check=True, cwd=CHECKS)
+
+
+def test_default_stop_phrases_are_human_speech():
+    """#5524: реплика с именем тула - не речь человека. Стоп-слова уходят в Tier-1 ``stop_all``, тул они не зовут."""
+    script = (CHECKS / "run_checks.sh").read_text(encoding="utf-8")
+    default = re.search(r'^: "\$\{STOP_PHRASES:=([^}]*)\}"$', script, re.M).group(1)
+    phrases = default.split("|")
+    assert len(phrases) == 3
+    for phrase in phrases:
+        assert phrase.startswith("Робот, ") and phrase.endswith("."), phrase
+        assert not re.search(r"[A-Za-z_]|\bтул", phrase), phrase
+        assert not re.search(r"\b(стой|стоп|останов)", phrase.lower()), phrase
+
+
+@pytest.mark.skipif(not _bash_works(), reason="нет рабочего bash")
+def test_clock_rows_take_local_marks_around_every_ssh_call(tmp_path):
+    """Функция из run_checks.sh с подменой ssh, которая отвечает через 0.4 с. Часы у «плат» те же, что у оператора."""
+    script = (CHECKS / "run_checks.sh").read_text(encoding="utf-8")
+    body = script[script.index("clock_rows() {") : script.index("\npreflight() {")]
+    harness = "set -uo pipefail\nrsh() { sleep 0.4; date +%s.%N; }\n" + body + "\nclock_rows main sound sandbox\n"
+    out = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=30, check=True).stdout
+    assert [len(line.split()) for line in out.splitlines()] == [4, 4, 4], out
+    (tmp_path / "clock.txt").write_text(out, encoding="utf-8")
+    skews = vd._skews(tmp_path)
+    assert list(skews) == ["main", "sound", "sandbox"]
+    # Прежний замер дал бы 0.4, 0.8 и 1.2 с по нарастающей; теперь у всех трёх — доля одного оборота.
+    assert all(abs(skew) < 0.35 for skew in skews.values()), skews
+
+
+def test_building_preflight_measures_the_clock_the_same_way():
+    script = (ROOT / "scripts" / "hil" / "building" / "run_building.sh").read_text(encoding="utf-8")
+    assert 'echo "$host $remote $before $(date +%s.%N)"' in script
+    assert 'echo "local $(date +%s.%N)"' not in script
+
+
+@pytest.mark.skipif(not _bash_works(), reason="нет рабочего bash")
+@pytest.mark.parametrize(
+    "scenario,robot_touched",
+    [("stop_active", False), ("stop_idle", False), ("nav_aborted", False), ("orphan", True)],
+)
+def test_missing_pyyaml_stops_the_run_before_the_robot_is_touched(scenario, robot_touched, tmp_path):
+    """Стенд 12.12.2026: verdicts.py упал на ``import yaml`` после прогона stop_active — робот сценарий уже проехал."""
+    script = (CHECKS / "run_checks.sh").read_text(encoding="utf-8")
+    body = script[script.index("\nmain() {") : script.index('\nmain "$@"')]
+    python_without_yaml = tmp_path / "python"
+    refuse_yaml = '#!/bin/sh\ncase "$*" in *"import yaml"*) exit 1 ;; esac\nexit 0\n'
+    python_without_yaml.write_text(refuse_yaml, encoding="utf-8")
+    python_without_yaml.chmod(0o755)
+    harness = (
+        "set -uo pipefail\n"
+        f"PY={python_without_yaml}\nOUT={tmp_path}/out\n"
+        "ALL=(orphan nav_aborted stop_idle stop_active)\n"
+        "log() { :; }\n"
+        'die() { printf "%s\\n" "$*" >&2; exit 3; }\n'
+        "preflight() { echo ROBOT_TOUCHED; exit 0; }\n" + body + f"\nmain {scenario}\n"
+    )
+    result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=30)
+    if robot_touched:
+        assert result.returncode == 0 and "ROBOT_TOUCHED" in result.stdout, result.stderr
+    else:
+        assert result.returncode == 3, result.stdout + result.stderr
+        assert "PyYAML" in result.stderr and "ROBOT_TOUCHED" not in result.stdout
 
 
 def test_cancel_matrix_order_and_not_triggered_is_not_pass():

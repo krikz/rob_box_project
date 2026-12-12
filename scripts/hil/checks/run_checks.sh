@@ -50,7 +50,8 @@ fi
 : "${ABORT_PHRASE:=Робот, поезжай на координаты икс сорок, игрек сорок.}"
 : "${ABORT_WAIT_S:=180}"
 # Фразы для stop_navigation через модель (стоп-слова «стой/стоп/останови» уходят в Tier-1 stop_all, тул не зовётся).
-: "${STOP_PHRASES:=Робот, отмени навигацию.|Робот, отмени текущую цель навигации.|Робот, вызови тул stop_navigation.}"
+# Фразы - речь человека. Реплика с именем тула («вызови тул stop_navigation») убрана 12.12.2026 (#5524).
+: "${STOP_PHRASES:=Робот, отмени навигацию.|Робот, отмени текущую цель навигации.|Робот, отмени поездку.}"
 : "${STOP_AHEAD_M:=3.0}"
 : "${ORPHAN_LEN_M:=1.5}"
 : "${ORPHAN_GOAL:=}"
@@ -71,6 +72,10 @@ fi
 OUT="$HIL_CHECKS_OUT"
 GZ="$HIL_SIM_PREFIX-gazebo"
 REMOTE_PROBE=/tmp/hil_checks/hil_probe.py
+# Команда ROS в контейнере сима идёт через ros_tool.sh (#5242): узел пробы не публикует в /parameter_events, и
+# очередь у процессов робота со слушателем TF не растёт (64 КиБ на сообщение, ADR-0179 §4, опыт Э7). Ключ -m peer:
+# режим сессии прежний — проба получает /clock и правду Gazebo напрямую, а не через роутер песочницы.
+SIM_TOOL="/ros_scripts/ros_tool.sh -m peer /entrypoint.sh"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 ALL=(orphan zone guard_off corner doorway nav_aborted stop_idle stop_active orphan_natural controller_abort client_kill host_cancel move_ahead)
 NAV_TOOLS_RX='navigate_to_coordinates|navigate_to_waypoint|move_direction'
@@ -94,7 +99,7 @@ verdict() {  # verdict <сценарий> <каталог> [аргументы v
 }
 probe() {  # probe <файл> <аргументы probe.py>: проба в контейнере gazebo песочницы, шум zenoh отрезан
     local f="$1"; shift
-    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ /entrypoint.sh python3 -u /hil_probe.py $*" 2>&1 \
+    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ $SIM_TOOL python3 -u /hil_probe.py $*" 2>&1 \
         | grep --line-buffered -v -i -E 'zenoh|^\s*$' >"$f" || true
 }
 probe_stop() { rsh "$HIL_SANDBOX_HOST" "docker exec $GZ touch /tmp/hil_probe.stop" || true; }
@@ -144,8 +149,22 @@ needs_for() {  # контейнеры, без которых выбранные 
     printf '%s\n' "${need[@]}" | awk '!seen[$0]++' | tr '\n' ' '
 }
 
+# Часы платы и локальные отметки до и после вызова ssh: строка «<хост> <время платы> <до> <после>».
+# Смещение считает verdicts.py: время платы минус середина между отметками. Раньше время плат снималось по
+# очереди и сравнивалось с одной локальной отметкой до первого вызова, и к «смещению» прибавлялось время всех
+# предыдущих ssh. Стенд 12.12.2026: Main +1.5, Sound +4.4, песочница +5.8 с при настоящих 0.25–0.38 с —
+# preflight отказал по порогу 5 с из-за скорости ssh, а не из-за часов.
+clock_rows() {
+    local host before remote
+    for host in "$@"; do
+        before=$(date +%s.%N)
+        remote=$(rsh "$host" 'date +%s.%N' || echo nan)
+        echo "$host $remote $before $(date +%s.%N)"
+    done
+}
+
 preflight() {
-    local d="$OUT/preflight" need fmt host
+    local d="$OUT/preflight" need fmt
     mkdir -p "$d"
     need=$(needs_for "$@")
     if [ -f "$STAND_LOCK" ]; then cat "$STAND_LOCK" >"$d/stand_lock.txt"; else : >"$d/stand_lock.txt"; fi
@@ -156,12 +175,7 @@ preflight() {
         rsh "$HIL_SOUND_HOST" "docker inspect -f '$fmt' voice-assistant 2>&1"
         rsh "$HIL_SANDBOX_HOST" "docker inspect -f '$fmt' $GZ 2>&1"
     } >"$d/inspect.txt" || true
-    {
-        echo "local $(date +%s.%N)"
-        for host in "$HIL_MAIN_HOST" "$HIL_SOUND_HOST" "$HIL_SANDBOX_HOST"; do
-            echo "$host $(rsh "$host" 'date +%s.%N' || echo nan)"
-        done
-    } >"$d/clock.txt"
+    clock_rows "$HIL_MAIN_HOST" "$HIL_SOUND_HOST" "$HIL_SANDBOX_HOST" >"$d/clock.txt"
     local line
     line=$(verdict preflight "$d" --owner "$HIL_CHECKS_OWNER" --need "$need")
     echo "$line"
@@ -178,7 +192,9 @@ guard_env() {
         | grep -E '^(HIL_GUARD_SOUND|USE_SIM_TIME)=' || true
 }
 expr_capture() {  # expr_capture <файл> <секунд>: запросы мигалки (ExpressionRequest) глазами Main Pi
-    rsh "$HIL_MAIN_HOST" "docker exec -e PYTHONUNBUFFERED=1 proximity-guard bash -c 'source /opt/ros/humble/setup.bash; source /workspace/install/setup.bash; timeout $2 ros2 topic echo /voice/expression/request' 2>&1" >"$1" || true
+    # Через ros_tool.sh (#5242): узел на плате робота — в режиме client и без своих /parameter_events. Время ограничивает
+    # ключ -t: он шлёт SIGINT, и узел выходит сам. `timeout N` шлёт SIGTERM, от него узел CLI остаётся в контейнере.
+    rsh "$HIL_MAIN_HOST" "docker exec -e PYTHONUNBUFFERED=1 proximity-guard /ros_scripts/ros_tool.sh -t $2 bash -c 'source /opt/ros/humble/setup.bash; source /workspace/install/setup.bash; exec ros2 topic echo /voice/expression/request' 2>&1" >"$1" || true
 }
 zone_run() {  # zone_run <каталог>: наезд + raw (общая часть zone и guard_off)
     local d="$1" t0 epid
@@ -270,7 +286,7 @@ sc_doorway() {
 }
 cm_count() {  # число /controller_manager глазами сторожа в gazebo; нет числа — «-», не ноль.
     local out rc=0
-    out=$(rsh "$HIL_SANDBOX_HOST" "timeout ${HIL_PROBE_TIMEOUT_S:-30} docker exec $GZ /entrypoint.sh python3 -m rob_box_sim.hil count --settle 3 2>/dev/null") || rc=$?
+    out=$(rsh "$HIL_SANDBOX_HOST" "timeout ${HIL_PROBE_TIMEOUT_S:-30} docker exec $GZ $SIM_TOOL python3 -m rob_box_sim.hil count --settle 3 2>/dev/null") || rc=$?
     if [ "$rc" -eq 124 ]; then echo timeout; return 0; fi
     printf '%s\n' "$out" | grep -E '^[0-9]+$' | tail -n 1 | grep . || echo -
 }
@@ -469,7 +485,7 @@ sc_host_cancel() {
     # В Humble у `ros2 action` команды cancel нет (info, list, send_goal). Отмена — сервисом действия: пустой запрос
     # (нулевой GoalInfo) отменяет все цели. Маркер кладётся ДО вызова: вердикт ищет конец родительской цели после
     # маркера, а сам вызов CLI идёт секунды. KILL по таймауту: узел CLI на SIGTERM висит на закрытии сессии zenoh.
-    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ /entrypoint.sh bash -lc \"source /opt/ros/humble/setup.bash; touch /tmp/hil_probe.host_cancel; timeout -s KILL 20 ros2 service call /navigate_to_pose/_action/cancel_goal action_msgs/srv/CancelGoal '{}'; echo cancel_rc=\\\$?\"" \
+    rsh "$HIL_SANDBOX_HOST" "docker exec $GZ $SIM_TOOL bash -lc \"source /opt/ros/humble/setup.bash; touch /tmp/hil_probe.host_cancel; timeout -s KILL 20 ros2 service call /navigate_to_pose/_action/cancel_goal action_msgs/srv/CancelGoal '{}'; echo cancel_rc=\\\$?\"" \
         >"$d/cancel.txt" 2>&1 || true
     grace_sleep 8
     probe_stop
@@ -506,6 +522,17 @@ main() {
     case "${sel[0]}" in -h | --help) sed -n '2,22p' "$0"; exit 0 ;; esac
     for sc in "${sel[@]}"; do
         grep -qx -- "$sc" <<<"$(printf '%s\n' "${ALL[@]}")" || die "нет сценария '$sc'; есть: ${ALL[*]}"
+    done
+    # Вердикты nav_aborted, stop_idle и stop_active читают фразы робота из yaml диалога. Без PyYAML verdicts.py
+    # падал уже после прогона, когда робот сценарий проехал (стенд 12.12.2026). Отказ — до обращения к роботу.
+    for sc in "${sel[@]}"; do
+        case "$sc" in
+            nav_aborted | stop_idle | stop_active)
+                "$PY" -c 'import yaml' 2>/dev/null \
+                    || die "сценарию $sc нужен PyYAML в Python оператора ($PY): $PY -m pip install pyyaml"
+                break
+                ;;
+        esac
     done
     mkdir -p "$OUT"
     log "raw: $OUT; сценарии: ${sel[*]}"
