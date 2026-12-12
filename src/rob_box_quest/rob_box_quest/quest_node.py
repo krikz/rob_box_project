@@ -51,7 +51,7 @@ from rclpy.qos import (
     QoSProfile,
     ReliabilityPolicy,
 )
-from sensor_msgs.msg import CompressedImage, LaserScan
+from sensor_msgs.msg import BatteryState, CompressedImage, LaserScan
 from rob_box_dialog_msgs.msg import SpeakerResult, SpeechEvent, SpeechRequest
 from std_msgs.msg import String
 
@@ -2143,7 +2143,8 @@ class QuestNode(Node):
             "state": "idle",
             "detail": None,
         }
-        # Батарея (Wave 3.A): JSON-снапшот сенсор-борда + VESC-напряжение.
+        # Батарея, запасные источники (Wave 3.A): JSON-снапшот сенсор-борда + VESC-напряжение.
+        # На роботе оба молчат; основной источник — /battery_state, подписка ниже, у агрегатора статуса.
         # vesc_msgs есть не в каждом образе (пакет собирается на Main Pi),
         # поэтому подписка опциональная — без него остаётся JSON-путь.
         battery_topic = str(self.get_parameter("battery_json_topic").value)
@@ -2166,6 +2167,11 @@ class QuestNode(Node):
             )
         self._latest_odom: Optional[Odometry] = None
         self._status = StatusAggregator()
+        # Заряд робота — /battery_state (battery_state_publisher, #5558). Разбор живёт в агрегаторе
+        # статуса (streams/status.py); когда этот источник дал заряд, запасные его не перебивают.
+        self._battery_state_sub = self.create_subscription(
+            BatteryState, "/battery_state", self._status.on_battery_state, _RE
+        )
         # AV-26: state для evaluate_alerts() — список Alert'ов, активных
         # на прошлом тике. Храним тут, не в Bridge, потому что Bridge живёт
         # без ROS и не должен зависеть от WS-сессии.

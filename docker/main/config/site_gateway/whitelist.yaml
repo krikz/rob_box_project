@@ -42,6 +42,7 @@ from_robot:
   - /camera/camera/color/image_raw/compressed
   - /camera/camera/depth/image_rect_raw/compressedDepth
   - /ceiling_camera/image_raw/compressed
+  - /battery_state
   - /device/snapshot
   - /sensors/motor_state/front_left
   - /avatar/tts/audio
