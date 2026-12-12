@@ -65,14 +65,17 @@ with open(os.path.join(os.environ["DUMMY_DIR"], name + ".stopped"), "w") as hand
     handle.write("stopped\n")
 """
 
-#: Подставной ``ros2``. ``topic list`` отвечает, что /odom есть. ``run`` — как обёртка Humble: поднимает узел
+#: Подставной ``ros2``. ``topic list`` отвечает, что /odom есть, и пишет свой вызов в graph_calls.log.
+#: ``run`` — как обёртка Humble: поднимает узел
 #: ребёнком и ждёт его, сигналов ему не передаёт (SIGTERM самой обёртке убивает её, узел остаётся сиротой).
 #: Узел запускается под своим именем (ссылка на интерпретатор): у настоящего узла первое слово командной
 #: строки — путь к исполняемому файлу, по нему скрипт и называет того, кто не вышел.
 FAKE_ROS2 = r"""#!/usr/bin/env python3
 import os, subprocess, sys
 if sys.argv[1:3] == ["topic", "list"]:
-    print("/odom")
+    with open(os.path.join(os.environ["DUMMY_DIR"], "graph_calls.log"), "a", encoding="utf-8") as log:
+        log.write(os.environ.get("VIA_ROS_TOOL", "мимо ros_tool.sh") + ": ros2 " + " ".join(sys.argv[1:]) + "\n")
+    print("/rosout" if os.environ.get("DUMMY_NO_ODOM") else "/odom")
     sys.exit(0)
 if sys.argv[1] == "run":
     link = os.path.join(os.environ["DUMMY_DIR"], "lib", sys.argv[3])
@@ -97,6 +100,9 @@ source() {
 python3() {
     echo "RUN: python3 $*"
 }
+# Команда-инструмент вне контейнера: сессия zenoh не нужна, команда идёт как есть. bash вне режима POSIX ищет
+# функцию и для имени с косой чертой.
+function /ros_scripts/ros_tool.sh { VIA_ROS_TOOL="через ros_tool.sh" "$@"; }
 export PATH="$DUMMY_DIR/bin:$PATH"
 . "$SCRIPT"
 """
@@ -121,7 +127,9 @@ def start_script(tmp_path: Path, stop_s: float, **extra: str) -> subprocess.Pope
         "NAV2_SPEED_MASK_YAML",
         "NAV2_SMOOTH_CMD_VEL",
         "NAV2_STOP_WAIT_S",
+        "NAV2_ODOM_WAIT_S",
         "DUMMY_DEAF",
+        "DUMMY_NO_ODOM",
     ):
         env.pop(switch, None)
     env.update(extra)
@@ -177,6 +185,41 @@ def test_docker_stop_lets_every_node_finish(tmp_path: Path) -> None:
         assert took >= stop_s, f"скрипт вышел за {took:.2f} с — не дождался остановки узлов ({stop_s} с)"
         assert "остановка: SIGTERM узлам Nav2" in output
         assert "узлы Nav2 вышли" in output
+    finally:
+        clean_up(tmp_path, script)
+
+
+@linux_only
+def test_odom_wait_reads_the_graph_once_through_the_tool_and_without_the_ros2_daemon(tmp_path: Path) -> None:
+    """Ожидание /odom не запускает демон ros2 в контейнере nav2 (#5516).
+
+    Простой ``ros2 topic list`` запускал демон: он жил до пересоздания контейнера. Команда идёт через ros_tool.sh
+    (режим client, без своих /parameter_events) и с ключом --no-daemon. Тема есть — вызов один.
+    """
+    script = start_script(tmp_path, 0.0)
+    try:
+        node_pids(tmp_path)
+        calls = (tmp_path / "graph_calls.log").read_text(encoding="utf-8").splitlines()
+        assert calls == ["через ros_tool.sh: ros2 topic list --no-daemon"], calls
+    finally:
+        clean_up(tmp_path, script)
+
+
+@linux_only
+def test_missing_odom_delays_the_start_by_the_deadline_and_no_longer(tmp_path: Path) -> None:
+    """Темы /odom нет: скрипт ждёт свой срок по часам, предупреждает и поднимает узлы."""
+    started = time.monotonic()
+    script = start_script(tmp_path, 0.0, DUMMY_NO_ODOM="1", NAV2_ODOM_WAIT_S="2")
+    try:
+        node_pids(tmp_path)
+        waited = time.monotonic() - started
+        calls = (tmp_path / "graph_calls.log").read_text(encoding="utf-8").splitlines()
+        clean_up(tmp_path, script)
+        output = script.stdout.read()
+        assert "WARNING: /odom topic not found after 2s — starting Nav2 anyway" in output, output
+        assert "✓ /odom topic found" not in output
+        assert 2.0 <= waited < 12.0, f"узлы поднялись через {waited:.1f} с при сроке 2 с"
+        assert len(calls) >= 2 and set(calls) == {"через ros_tool.sh: ros2 topic list --no-daemon"}, calls
     finally:
         clean_up(tmp_path, script)
 
