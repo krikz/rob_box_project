@@ -15,6 +15,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[3]
 TOOL = REPO / "tools" / "architecture_runtime_snapshot.py"
 FIXTURE = Path(__file__).parent / "fixtures" / "ros2_topic_info_verbose_scan.txt"
@@ -96,7 +98,7 @@ class FakeRunner:
             return {"returncode": self.batch_rc, "stdout": self.batch_stdout, "stderr": "boom" if self.batch_rc else ""}
         if args[:3] == ["ros2", "topic", "info"]:
             return {"returncode": 0, "stdout": self.single[args[3]], "stderr": ""}
-        lists = {"node": "/a\n", "topic": "/scan\n/x\n", "service": "", "action": ""}
+        lists = {"node": "/a\n", "topic": "/scan\n/x\n", "service": "", "action": "", "daemon": ""}
         return {"returncode": 0, "stdout": lists[args[1]], "stderr": ""}
 
 
@@ -225,7 +227,8 @@ class ClockRunner:
         if args[:3] == ["ros2", "topic", "info"]:
             self.now += 100
             return {"returncode": 0, "stdout": f"Type: t {args[3]}\n", "stderr": ""}
-        lists = {"node": "/a\n", "topic": "".join(t + "\n" for t in self.topics), "service": "", "action": ""}
+        topics = "".join(t + "\n" for t in self.topics)
+        lists = {"node": "/a\n", "topic": topics, "service": "", "action": "", "daemon": ""}
         return {"returncode": 0, "stdout": lists[args[1]], "stderr": ""}
 
 
@@ -271,3 +274,147 @@ def test_batch_timeout_is_capped_at_300s_and_default_budget_holds(monkeypatch, t
     assert inspected(runner) == ["/t0", "/t1"]  # clock 301 -> 401 -> 501 > 480
     assert sum(info.get("skipped") == "budget" for info in data["topic_info"].values()) == 220
     assert runner.now == 501
+
+
+# ── Команда на плате и ssh: 13.12.2026, аудит после переезда сборочной машины ────────────────────────────────────
+
+
+def test_command_in_a_container_goes_through_the_tool_script_with_a_time_limit():
+    """ros_tool.sh: режим client, срок по SIGINT. Срок на 5 с короче срока ssh: в контейнере ничего не остаётся."""
+    assert snapshot.remote_command(["ros2", "node", "list"], "nav2", 30) == (
+        "docker exec nav2 /ros_scripts/ros_tool.sh -t 25 ros2 node list"
+    )
+    batch = snapshot.remote_command(["bash", "-c", "for t in /a; do\n  ros2 topic info \"$t\" --verbose\ndone\n"], "nav2", 300)
+    assert batch.startswith("docker exec nav2 /ros_scripts/ros_tool.sh -t 295 bash -c 'for t in /a; do")
+    assert snapshot.remote_command(["ros2", "topic", "list"], "nav2", 3).split()[4:6] == ["-t", "1"], "срок не меньше секунды"
+    assert "source /opt/ros" not in batch, "окружение ROS подключает сам ros_tool.sh"
+
+
+def test_command_on_the_board_host_is_left_as_is():
+    assert snapshot.remote_command(["hostname"], "", 30) == "hostname"
+
+
+def test_ssh_calls_the_board_by_its_name_from_the_config_and_does_not_mark_packets(monkeypatch):
+    """После переезда плата видна через проброс порта: адрес и порт — в файле настроек ssh (#4375)."""
+    monkeypatch.delenv("SSHPASS", raising=False)
+
+    argv = snapshot.ssh_command("ros2@robbox-main", "hostname", "/tmp/robbox_audit_ssh_config")
+
+    assert argv[:3] == ["ssh", "-F", "/tmp/robbox_audit_ssh_config"]
+    assert argv[-2:] == ["ros2@robbox-main", "hostname"]
+    options = [argv[i + 1] for i, word in enumerate(argv) if word == "-o"]
+    assert "IPQoS=none" in options and "ConnectTimeout=10" in options
+    assert "-F" not in snapshot.ssh_command("ros2@10.1.1.10", "hostname"), "без файла настроек ключа -F нет"
+
+
+def test_password_goes_through_sshpass_from_the_environment(monkeypatch):
+    monkeypatch.setenv("SSHPASS", "secret")
+    monkeypatch.setattr(snapshot.shutil, "which", lambda name: "/usr/bin/sshpass")
+
+    argv = snapshot.ssh_command("ros2@robbox-main", "hostname")
+
+    assert argv[:3] == ["sshpass", "-e", "ssh"] and "secret" not in argv
+
+
+class RecordingRunner(FakeRunner):
+    """FakeRunner, который помнит и именованные параметры каждого вызова."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.kwargs = []
+
+    def __call__(self, args, timeout=30, **kwargs):
+        self.kwargs.append(kwargs)
+        return super().__call__(args, timeout=timeout, **kwargs)
+
+
+def test_ssh_config_reaches_every_remote_call(monkeypatch, tmp_path):
+    scan = FIXTURE.read_text(encoding="utf-8")
+    runner = RecordingRunner(fake_batch_output({"/scan": (scan, 0), "/x": (scan, 0)}))
+
+    run_main(monkeypatch, tmp_path, runner, "--ssh-config", "/tmp/robbox_audit_ssh_config")
+
+    assert runner.kwargs and all(kwargs.get("ssh_config") == "/tmp/robbox_audit_ssh_config" for kwargs in runner.kwargs)
+    assert all(kwargs["host"] == "pi" and kwargs["container"] == "nav2" for kwargs in runner.kwargs)
+
+
+def test_without_ssh_config_the_runner_is_called_as_before(monkeypatch, tmp_path):
+    scan = FIXTURE.read_text(encoding="utf-8")
+    runner = RecordingRunner(fake_batch_output({"/scan": (scan, 0), "/x": (scan, 0)}))
+
+    run_main(monkeypatch, tmp_path, runner)
+
+    assert all("ssh_config" not in kwargs for kwargs in runner.kwargs)
+
+
+def test_ros2_daemon_is_stopped_before_the_first_call_and_after_the_last_one(monkeypatch, tmp_path):
+    """Команды ros2 ходят через демон и запускают его: без остановки он остаётся в контейнере службы (#5516)."""
+    scan = FIXTURE.read_text(encoding="utf-8")
+    runner = FakeRunner(fake_batch_output({"/scan": (scan, 0), "/x": (scan, 0)}))
+
+    run_main(monkeypatch, tmp_path, runner)
+
+    stop = ["ros2", "daemon", "stop"]
+    assert runner.calls[0] == stop and runner.calls[-1] == stop
+    assert runner.calls.count(stop) == 2
+    assert runner.calls[1] == ["ros2", "node", "list"]
+
+
+class FailingRunner(FakeRunner):
+    """Список узлов не читается: ssh отвечает кодом 255."""
+
+    def __call__(self, args, timeout=30, **kwargs):
+        if args[:3] == ["ros2", "node", "list"]:
+            self.calls.append(args)
+            return {"returncode": 255, "stdout": "", "stderr": "ssh: connect to host robbox-main port 2220: timed out"}
+        return super().__call__(args, timeout=timeout, **kwargs)
+
+
+def test_daemon_is_stopped_even_when_the_capture_fails(monkeypatch, tmp_path):
+    runner = FailingRunner("")
+
+    with pytest.raises(RuntimeError, match="ros2 node list failed after 3 attempts"):
+        run_main(monkeypatch, tmp_path, runner)
+
+    assert runner.calls[-1] == ["ros2", "daemon", "stop"]
+    assert not (tmp_path / "runtime.json").exists()
+
+
+class EmptyGraphRunner(FakeRunner):
+    """Контейнер не видит граф: списки узлов и тем пусты, коды возврата нулевые."""
+
+    def __call__(self, args, timeout=30, **kwargs):
+        self.calls.append(args)
+        return {"returncode": 0, "stdout": "", "stderr": ""}
+
+
+def test_empty_graph_is_an_error_and_no_snapshot_is_written(monkeypatch, tmp_path):
+    """Сломанный демон ros2 отвечает пустым списком и кодом 0: пустой снимок выглядел бы как «робот без узлов»."""
+    runner = EmptyGraphRunner("")
+
+    with pytest.raises(RuntimeError, match="does not see the ROS graph"):
+        run_main(monkeypatch, tmp_path, runner)
+
+    assert not (tmp_path / "runtime.json").exists()
+    assert runner.calls[-1] == ["ros2", "daemon", "stop"]
+
+
+def test_capture_on_the_runner_itself_leaves_its_daemon_alone(monkeypatch, tmp_path):
+    """Без --remote-host команды идут на самой машине: её демон ros2 аудит не трогает."""
+    calls = []
+
+    def local(args, timeout=30):
+        calls.append(args)
+        lists = {"node": "/a\n", "topic": "/x\n", "service": "", "action": ""}
+        if args[:3] == ["ros2", "topic", "info"]:
+            return {"returncode": 0, "stdout": "Type: std_msgs/msg/String\n", "stderr": ""}
+        return {"returncode": 0, "stdout": lists[args[1]], "stderr": ""}
+
+    monkeypatch.setattr(snapshot, "local_run", local)
+    out = tmp_path / "runtime.json"
+    monkeypatch.setattr(sys, "argv", ["snapshot", "--output", str(out)])
+
+    snapshot.main()
+
+    assert ["ros2", "daemon", "stop"] not in calls
+    assert json.loads(out.read_text(encoding="utf-8"))["captured_from"] == "local"
