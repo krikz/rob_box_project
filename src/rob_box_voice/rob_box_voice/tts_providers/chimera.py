@@ -20,7 +20,8 @@
 модель Silero загружена). Когда голос Химеры выбран, адаптер просит ноду прогреть расстановщик (:meth:`chosen`):
 модель Silero грузится в фоне, первые реплики до конца загрузки звучат как прочёл движок. Для них своё имя
 адаптер подсказывает сам (:data:`OWN_STRESS`): «Говорю голосом Химера» — первое, что слышит человек.
-Знак, пришедший в тексте, не теряется.
+Знак, пришедший в тексте, не теряется. Текст, каким его получил движок, адаптер пишет в лог («Химера читает»):
+по строке видно, стояли ли ударения и какое слово прочитано не так.
 Пауз такта нет: рэп Химерой — без такта, строкой в логе (как у Silero и Yandex, :mod:`.beat`).
 """
 
@@ -57,6 +58,8 @@ LONG_CONSONANT_S = 0.1
 TARGET_PEAK = 0.9
 #: Сколько ждать один запуск CLI (с): рендер идёт быстрее звука, чанк реплики — секунды.
 ENGINE_TIMEOUT_S = 60.0
+#: Сколько знаков текста уходит в строку лога «Химера читает».
+LOG_TEXT_CHARS = 200
 
 _SENTENCE_END = re.compile(r"[.!?…]+|\n+")
 #: Знаки, которые движок читает как границу фразы: остальное между словами — пробел.
@@ -284,7 +287,13 @@ class ChimeraTTSProvider(BaseTTSProvider):
     # ---- синтез ----
 
     def synthesize_np(self, text: str, *, voice: Optional[str] = None) -> np.ndarray:
-        """Синтез → float32 mono 48 кГц. Текст без единого слога (одни знаки) — ``ChimeraError("nothing_to_say")``."""
+        """Синтез → float32 mono 48 кГц. Текст без единого слога (одни знаки) — ``ChimeraError("nothing_to_say")``.
+
+        Текст, каким его получил движок, ложится в лог одной строкой: по ней видно, стояли ли ударения (расстановщик
+        прогрет или ещё нет) и какое слово прочитано не так."""
+        shown = " ".join(text.split())
+        shown = shown if len(shown) <= LOG_TEXT_CHARS else shown[:LOG_TEXT_CHARS] + "…"
+        self._logger.info(f"🦁 Химера читает (знаков ударения {text.count(ACUTE)}): «{shown}»")
         payload = self._build_request_payload(text, TTSSettings(voice=voice or self._default_voice), None)
         if not payload["ipa"]:
             raise ChimeraError("nothing_to_say")

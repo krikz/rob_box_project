@@ -203,6 +203,35 @@ def test_synthesis_asks_syllables_per_sentence_and_renders_once_with_the_voice_b
     assert audio.dtype == np.float32 and audio.ndim == 1 and len(audio) == 4800
 
 
+def test_the_text_the_engine_got_is_in_the_log_with_its_stress_marks():
+    """По строке лога видно, прогрет ли расстановщик: текст движку и число знаков ударения в нём."""
+    marked = f"Приве{ACUTE}т, я ро{ACUTE}бот"
+    with_marks = _provider(_Engine({marked: PRIVET}))
+    with_marks.synthesize_np(marked)
+    assert with_marks._logger.lines == [f"🦁 Химера читает (знаков ударения 2): «{marked}»"]
+
+    plain = _provider(_Engine({"Привет": PRIVET[:2], "я робот": PRIVET[2:]}))
+    plain.synthesize_np("Привет\n  я робот")  # перевод строки — граница фраз движка, в логе — пробел
+    assert plain._logger.lines == ["🦁 Химера читает (знаков ударения 0): «Привет я робот»"]
+
+
+def test_a_long_text_is_cut_in_the_log_and_read_whole():
+    engine = _Engine({"Привет, я робот": PRIVET})
+    provider = _provider(engine)
+    text = "Привет, я робот. " * 20
+    provider.synthesize_np(text)
+    line = provider._logger.lines[0]
+    assert line.endswith("…»") and len(line) < len(text)
+    assert len([call for call in engine.calls if call[0] == "syllables"]) == 20
+
+
+def test_a_text_the_engine_cannot_read_is_in_the_log_too():
+    provider = _provider(_Engine())
+    with pytest.raises(ChimeraError):
+        provider.synthesize_np("?!")
+    assert provider._logger.lines == ["🦁 Химера читает (знаков ударения 0): «?!»"]
+
+
 def test_audio_is_brought_to_the_common_level():
     """Пик движка около 0,35: без выравнивания Химера заметно тише облачных голосов."""
     audio = _provider(_Engine({"Привет, я робот": PRIVET}, peak=0.35)).synthesize_np("Привет, я робот")
