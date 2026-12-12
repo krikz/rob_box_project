@@ -218,7 +218,9 @@ map_tts_voice() {
 # разом, строки помечены «hz <тема>:» — старт прогона ждёт один срок
 # (E2E_HEALTH_HZ_SEC, по умолчанию 8 с), а не два.
 # Поле hz — последняя «average rate» по теме. Темы без замера в нём нет
-# (ADR-0018: нет данных — нет ключа); смотреть тогда raw.
+# (ADR-0018: нет данных — нет ключа); смотреть тогда raw. Поле hz_from — откуда
+# мерили: контейнер платы харнесса видит /scan и /odom через роутеры zenoh двух
+# плат, и при занятом линке частота у него ниже, чем на Main Pi.
 observe_step() {
     local step="${1:-functional}" output rc=0 hz_sec="${E2E_HEALTH_HZ_SEC:-8}" hz_probe
     # Скрипт для оболочки КОНТЕЙНЕРА. Одинарных кавычек в нём быть не должно: ими он обёрнут для оболочки платы.
@@ -229,7 +231,8 @@ observe_step() {
 import json, re, sys
 step, rc, raw = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 hz = {topic: float(rate) for topic, rate in re.findall(r"^hz (\S+): average rate: ([0-9.]+)", raw, flags=re.M)}
-print(json.dumps({"step": step, "probe_rc": rc, "hz": hz, "raw": raw[-12000:]}, ensure_ascii=False, indent=2))
+snapshot = {"step": step, "probe_rc": rc, "hz": hz, "hz_from": "voice-assistant", "raw": raw[-12000:]}
+print(json.dumps(snapshot, ensure_ascii=False, indent=2))
 PY2
     return 0
 }
