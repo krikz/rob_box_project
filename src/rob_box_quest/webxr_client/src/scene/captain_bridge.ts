@@ -1043,9 +1043,13 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     // ожидается: это декорация, из-за неё мостик не должен ждать.
     void floorOverlay.loadLogo();
     try {
+      // Камера — чтобы шейдеры моделей компилировались в фоне, до показа:
+      // окружение догружается уже во время сеанса, и синхронная компиляция
+      // в кадре — это рывок и тишина в канале дольше порога сторожа (#5579).
+      // HDR не грузим: карта окружения на мостике не используется.
       environment = await loadBridgeAssets(scene, renderer, {
         baseUrl: environmentBaseUrl,
-        loadHdr: true,
+        camera,
       });
       placeHeroProps(environment);
       // Текстуры окружения — на GPU сразу, а не когда оператор впервые

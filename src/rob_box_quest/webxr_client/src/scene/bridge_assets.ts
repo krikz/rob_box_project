@@ -111,10 +111,72 @@ export interface BridgeAssetHandle {
 export interface LoadBridgeAssetsOptions {
   /** Base URL for the models directory, defaults to `/models/environment/`. */
   baseUrl?: string;
-  /** Whether to load HDR for IBL (default true; pass false in unit tests). */
+  /**
+   * Грузить ли HDR и строить из него карту окружения (PMREM). По умолчанию —
+   * нет: IBL на мостике выключен (яркий HDR засвечивал металлические стены), и
+   * карта никем не используется. Загрузка стоила 1,7 МБ трафика и около 0,3 с
+   * главного потока (разбор RGBE, шейдер PMREM) в непредсказуемый момент сеанса.
+   */
   loadHdr?: boolean;
   /** Custom fetch impl (used by tests to return fixtures from disk). */
   fetchImpl?: typeof fetch;
+  /**
+   * Камера сцены. С ней шейдеры загруженных моделей компилируются до показа,
+   * в фоне (`addPrecompiled`), а не синхронно в первом кадре с моделью.
+   */
+  camera?: THREE.Camera;
+}
+
+/** То, что нужно от рендерера для фоновой компиляции шейдеров (three.js r158+). */
+export interface ShaderPrecompiler {
+  compileAsync?(object: THREE.Object3D, camera: THREE.Camera, targetScene?: THREE.Scene | null): Promise<unknown>;
+}
+
+/** Сколько ждать фоновую компиляцию, прежде чем показать модель как есть, мс. */
+export const PRECOMPILE_TIMEOUT_MS = 4000;
+
+/**
+ * Добавить модель в сцену так, чтобы её шейдеры были готовы до первого показа.
+ *
+ * Материалы новой модели three.js компилирует в первом кадре, где она видна, и
+ * делает это синхронно: на ПК это 0,25–0,8 с главного потока на модель, в шлеме
+ * больше. Модели окружения догружаются уже после входа в консоль, и такая
+ * пауза — это и рывок картинки, и тишина в канале: ping клиента живёт в том же
+ * потоке, а сторож сеанса на сервере рвёт соединение после 0,6 с (issue #5579).
+ *
+ * `compileAsync` отдаёт программы драйверу и ждёт их готовности, не занимая
+ * кадр (KHR_parallel_shader_compile). Всё, что меняет вариант шейдера
+ * (`transparent`, карты материала), нужно выставить ДО вызова.
+ *
+ * Возвращает `"precompiled"`, если шейдеры готовы, и `"added"`, если модель
+ * добавлена как есть: нет камеры, рендерер не умеет, компиляция упала или не
+ * уложилась в `timeoutMs`. Загрузку окружения компиляция не держит никогда.
+ */
+export async function addPrecompiled(
+  scene: THREE.Scene,
+  object: THREE.Object3D,
+  renderer: ShaderPrecompiler,
+  camera: THREE.Camera | undefined,
+  timeoutMs: number = PRECOMPILE_TIMEOUT_MS,
+): Promise<"precompiled" | "added"> {
+  let outcome: "precompiled" | "added" = "added";
+  if (camera && typeof renderer.compileAsync === "function") {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const compiled = renderer.compileAsync(object, camera, scene).then(() => "precompiled" as const);
+      const timedOut = new Promise<"added">((resolve) => {
+        timer = setTimeout(() => resolve("added"), timeoutMs);
+      });
+      outcome = await Promise.race([compiled, timedOut]);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn("[bridge_assets] фоновая компиляция шейдеров не удалась — модель скомпилируется при показе:", err);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  scene.add(object);
+  return outcome;
 }
 
 const DEFAULT_BASE_URL = "/models/environment/";
@@ -349,7 +411,7 @@ export async function loadBridgeAssets(
   opts: LoadBridgeAssetsOptions = {},
 ): Promise<BridgeAssetHandle> {
   const baseUrl = opts.baseUrl ?? DEFAULT_BASE_URL;
-  const loadHdr = opts.loadHdr ?? true;
+  const loadHdr = opts.loadHdr ?? false;
 
   // GLTFLoader with Draco + Meshopt.
   const draco = new DRACOLoader();
@@ -379,6 +441,9 @@ export async function loadBridgeAssets(
     return gltf.scene;
   }
 
+  // Модель попадает в сцену с уже готовыми шейдерами (см. addPrecompiled).
+  const addToScene = (group: THREE.Object3D): Promise<unknown> => addPrecompiled(scene, group, renderer, opts.camera);
+
   // Floor + walls + props are visible environment meshes.
   for (const [file, slot] of [
     [GLB_NAMES[0], "floor"],
@@ -386,34 +451,37 @@ export async function loadBridgeAssets(
     [GLB_NAMES[2], "props"],
   ] as const) {
     const g = await loadGlb(file);
-    scene.add(g);
+    await addToScene(g);
     groups[slot as "floor" | "walls" | "props"] = g;
   }
 
   // Nav markers — visible in dev, hidden in production via opacity toggle.
+  // Прозрачность выставляем до добавления: `transparent` меняет вариант шейдера.
   const navGroup = await loadGlb(GLB_NAMES[3]);
   navGroup.visible = false; // default hidden; toggle via setNavMarkersVisible(true) in dev
-  scene.add(navGroup);
+  applyOpacity(navGroup, 0); // start hidden
+  await addToScene(navGroup);
 
   // Occluders — semi-transparent planes coincident with walls. In
   // production their material.colorWrite should be set to false so they
   // only write depth and don't tint the color buffer. We default to
   // visible-faint so dev can see them.
   const occludersGroup = await loadGlb(GLB_NAMES[4]);
-  scene.add(occludersGroup);
+  applyOpacity(occludersGroup, 0); // start fully transparent (depthWrite=true keeps wall culling)
+  await addToScene(occludersGroup);
   groups.occluders = occludersGroup;
 
   // Hero props (Tripo3D) — added to the scene, positioned later by
   // captain_bridge.ts (their baked scale/origin are unknown at load time).
   const heroPlatform = await loadGlb(HERO_GLB_NAMES[0]);
   const heroScreen = await loadGlb(HERO_GLB_NAMES[1]);
-  scene.add(heroPlatform);
-  scene.add(heroScreen);
+  await addToScene(heroPlatform);
+  await addToScene(heroScreen);
   groups.heroPlatform = heroPlatform;
   groups.heroScreen = heroScreen;
 
-  // HDR → PMREM environment map. Only if renderer supports PMREM and the
-  // caller asked for it (tests pass loadHdr=false to skip the fetch).
+  // HDR → PMREM environment map. Только по явной просьбе (`loadHdr: true`):
+  // карта на мостике не используется, см. LoadBridgeAssetsOptions.loadHdr.
   let envMap: THREE.Texture | undefined;
   if (loadHdr) {
     const rgbe = new RGBELoader();
@@ -458,9 +526,6 @@ export async function loadBridgeAssets(
       }
     });
   }
-  applyOpacity(navGroup, 0); // start hidden
-  applyOpacity(occludersGroup, 0); // start fully transparent (depthWrite=true keeps wall culling)
-
   return {
     groups,
     nav: navGroup,

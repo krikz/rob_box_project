@@ -137,7 +137,7 @@ THREE.Scene
 │   ├── bridge_props.optimized.glb
 │   ├── bridge_nav.optimized.glb         (navmesh / walkable regions)
 │   ├── bridge_occluders.optimized.glb   (occluder meshes)
-│   └── bridge_env_1k.hdr                (IBL)
+│   └── bridge_env_1k.hdr                (не грузится: IBL выключен, см. §4.2)
 ├── PanelManager.panels: 1× VideoPanel (SIDE_PANEL_ANGLES_DEG)
 │   └── angle +108° from "forward" → camera_oak_depth
 ├── mainScreen: VideoPanel (front wall, MAIN_SCREEN_TOPIC = camera_rear)
@@ -264,6 +264,31 @@ dmm — миллиметр на расстоянии 1 м: размер в ми�
 - Mike Alger, «Visual Design Methods for VR»: https://aperturesciencellc.com/vr/VisualDesignMethodsforVR_MikeAlger.pdf
 - Meta, spatial-layout: https://github.com/meta-quest/agentic-tools/blob/main/skills/hz-immersive-designer/references/spatial-layout.md
 - Meta, Hands UI best practices: https://developers.meta.com/vr/design/hands-ui-best-practices/
+
+### 4.2 Окружение грузится без остановки кадра (issue #5579)
+
+Модели окружения (`bridge_assets.ts`) догружаются уже после входа в консоль: на медленном канале — через секунды после
+подключения. Всё, что при этом занимает главный поток, — это рывок картинки и тишина в канале: ping клиента живёт в том
+же потоке, а сторож сеанса на сервере рвёт соединение после 0,6 с без ping.
+
+Замер в симуляторе на ПК (профиль CPU, первые 10 с), синхронная компиляция шейдеров three.js (`onFirstUse`):
+
+| Когда | Было | Стало |
+|---|---|---|
+| первый кадр сцены (до входа в консоль) | 795 мс | 746 мс — не менялось |
+| карта окружения из HDR (PMREM) | 249 мс | 0 — HDR не грузится |
+| первый кадр с моделями окружения | 353 + 48 мс | 115 + 42 мс |
+| самая длинная дыра в таймере после подключения | 966 мс | 504 мс |
+
+- **HDR не грузится.** `bridge_env_1k.hdr` (1,7 МБ — больше всех моделей вместе) скачивался, разбирался и превращался в карту
+  окружения, которую никто не использует: IBL выключен, потому что яркий HDR засвечивал металлические стены. Включить —
+  `loadHdr: true`.
+- **Шейдеры моделей компилируются до показа** (`addPrecompiled`): модель попадает в сцену после `renderer.compileAsync` —
+  драйвер компилирует в фоне (KHR_parallel_shader_compile), кадр не ждёт. Всё, что меняет вариант шейдера (`transparent`),
+  выставляется до компиляции. Если компиляция упала или не уложилась в 4 с, модель добавляется как есть.
+
+**В шлеме не измерено.** У Quest графический процессор слабее, и паузы там длиннее; насколько — покажет замер в шлеме.
+Первый кадр сцены по-прежнему компилирует шейдеры синхронно, но это до входа в консоль.
 
 ---
 
@@ -447,7 +472,7 @@ Phase 2.3 добавил три overlay-модуля + один client-side stat
 ### 7.1 Loading screen
 
 Показывается с момента bootstrap до завершения `bridge.loadEnvironment()`
-(CC0 GLB + HDR). Содержит spinner + текст. `minVisibleMs=250` чтобы не
+(CC0 GLB). Содержит spinner + текст. `minVisibleMs=250` чтобы не
 мигать на быстром кеше. При ошибке загрузки — текст становится красным,
 spinner останавливается.
 
