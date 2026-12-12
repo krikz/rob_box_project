@@ -425,17 +425,37 @@ def _voice(text: str, _snapshot: SessionSnapshot, voices: Voices) -> Optional[Ti
 
     Круги провайдеров: сначала голоса звучащего провайдера - нашёлся хоть один, решает он (как было); нет ни одного -
     голоса остальных (:func:`voice_ref`), исход ``set_voice{voice, provider}``: «говори голосом Алёны» при звучащем
-    MiniMax - Яндекс, а не выбор модели (марафон n403: «LLM путает алену-яндекс и minimax-голоса»)."""
+    MiniMax - Яндекс, а не выбор модели (марафон n403: «LLM путает алену-яндекс и minimax-голоса»).
+
+    Что STT делает с фразой (на слух 12.12.2026, запуск 48919978784): «говори химерой» пришло как «с говори химера»,
+    «говори химерой детским» - как «говорит химеры детским». Слово из одной буквы («с», «я», «в») именем голоса не
+    бывает и фразу не ломает; рядом с именем движка глагол просьбы читается по основе
+    (``knowledge.VOICE_ENGINE_FILLER_STEMS``: «говорит», «включить»). «Не» - две буквы: «не говори химерой» не Tier-1.
+    «Выключи химеру», пока она звучит, - обычный голос (:func:`_engine_off`)."""
     words = _words(text)
-    if not any(w.startswith(kn.VOICE_NOUN_STEM) or _starts(w, kn.VOICE_ENGINE_STEMS) for w in words):
+    engine = any(_starts(w, kn.VOICE_ENGINE_STEMS) for w in words)
+    if not (engine or any(w.startswith(kn.VOICE_NOUN_STEM) for w in words)):
         return None
-    names = [w for w in words if not (w.startswith(kn.VOICE_NOUN_STEM) or w in kn.VOICE_FILLER)]
+    names = [w for w in words if not (w.startswith(kn.VOICE_NOUN_STEM) or w in kn.VOICE_FILLER or len(w) == 1
+                                      or (engine and _starts(w, kn.VOICE_ENGINE_FILLER_STEMS)))]
     if not names:
         return None
-    if _is_default_voice(names):
+    if _is_default_voice(names) or _engine_off(names, voices):
         return Tier1Command("set_voice", MappingProxyType({"voice": kn.VOICE_DEFAULT_ARG}))
     named = _named_voice(names, voices)
     return _set_voice(named) if named else None
+
+
+def _engine_off(names: Sequence[str], voices: Voices) -> bool:
+    """«выключи химеру», «убери химеру»: во фразе только глагол выключения (``VOICE_ENGINE_OFF_STEMS``) и имя движка
+    (``VOICE_ENGINE_STEMS``), и этот движок сейчас звучит - его голоса в реестре свои (:func:`own_voices`). Не
+    звучит - выключать нечего: не Tier-1, отвечает модель."""
+    off = any(_starts(w, kn.VOICE_ENGINE_OFF_STEMS) for w in names)
+    engine = any(_starts(w, kn.VOICE_ENGINE_STEMS) for w in names)
+    if not (off and engine and all(_starts(w, kn.VOICE_ENGINE_OFF_STEMS + kn.VOICE_ENGINE_STEMS) for w in names)):
+        return False
+    sounding = (token for _vid, display, *_ in own_voices(voices) for token in _words(display))
+    return any(_starts(token, kn.VOICE_ENGINE_STEMS) for token in sounding)
 
 
 def _named_voice(names: Sequence[str], voices: Voices) -> str:
