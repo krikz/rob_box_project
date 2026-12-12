@@ -1163,6 +1163,9 @@ BEATBOX_ASK_VERBS: Tuple[str, ...] = (
     "исполни", "исполните", "исполнить", "включи", "включите", "включить", "вруби", "врубай", "запусти", "поставь",
     "спой", "спойте", "спеть", "сыграй", "сыграйте", "сыграть", "сбацай", "заряди", "качни", "жги",
     "хочу", "хотим", "хочется", "можешь", "сможешь", "умеешь",
+    # формы, которых правило окончаний (BEATBOX_IMPERATIVE_ENDINGS) не берёт: «-ли», «-ой» (как у прилагательного),
+    # безличные, «ещё»
+    "навали", "запили", "устрой", "устройте", "нужен", "нужно", "надо", "жду", "ждем", "еще",
 )
 #: Формы слова, в которых битбокс — то, что просят сделать: «зачитай битбокс», «зачитай битбоксом». Родительный и
 #: предложный («история битбокса», «о битбоксе») — разговор о нём: просьбой не считаются.
@@ -1179,6 +1182,31 @@ BEATBOX_REFUSALS: Tuple[str, ...] = (
     "убери")
 #: Короткая реплика из одного слова «битбокс» и обращения («Робот, битбокс!») — просьба без глагола: столько слов.
 BEATBOX_BARE_WORDS_MAX = 3
+#: Незнакомый глагол просьбы (rob_box_project#5572, живой ход 12.12 14:19Z: «робот забомби кайфовый битбокс про
+#: себя» — формы хода нет, тула Химеры в срезе нет, робот пообещал и ничего не сыграл). Список точных форм
+#: (:data:`BEATBOX_ASK_VERBS`) всегда отстаёт от живой речи («замути», «сваргань», «бахни»), поэтому слово вплотную
+#: к «битбокс» и его определениям с окончанием повелительной формы — тоже просьба (:func:`_beatbox_bidden`).
+BEATBOX_IMPERATIVE_ENDINGS: Tuple[str, ...] = ("и", "ите", "й", "йте", "ь", "ьте")
+#: С этими окончаниями слово — не повелительная форма: инфинитив («слушать»), прошедшее множественное («слушали»),
+#: творительный («руками»), «какой-нибудь».
+BEATBOX_NOT_IMPERATIVE_ENDINGS: Tuple[str, ...] = ("ть", "ли", "ми", "нибудь")
+#: Слова между глаголом и «битбокс», которые соседство не рвут: «замути мне битбокс», «организуй-ка нам битбокс».
+BEATBOX_BETWEEN_WORDS: Tuple[str, ...] = (
+    "мне", "нам", "нас", "ему", "ей", "им", "всем", "себе", "ка", "же", "уже", "тут", "сейчас", "пожалуйста")
+#: Слова с окончанием повелительной формы, которые глаголом не бывают: «мне очень битбокс нравится», «они битбокс
+#: слушают». «Или», «если», «есть», «опять» сюда не нужны: их снимают :data:`BEATBOX_NOT_IMPERATIVE_ENDINGS`.
+BEATBOX_NOT_VERBS: Tuple[str, ...] = (
+    "они", "мои", "твои", "свои", "эти", "почти", "очень", "ведь", "лишь", "здесь", "день", "ночь", "жизнь")
+#: Короче этого слово повелительной формой не считается («и», «ни», «ли»).
+BEATBOX_IMPERATIVE_MIN_CHARS = 3
+#: Частица при повелительной форме: «сообрази-ка», «сделай-ка» — окончание смотрится без неё.
+BEATBOX_IMPERATIVE_PARTICLE = "-ка"
+#: Требование обещанного (#5572, живой ход 12.12 14:18Z: «так что будет битбокс или нет» → «зажевало: сейчас ничего
+#: не играет»): слово стоит вплотную к «битбокс» — перед ним и его определениями («будет битбокс», «где мой
+#: битбокс») или сразу за ним («битбокс будет?»). В такой реплике вопросительное слово до «битбокс» — не разговор о нём.
+BEATBOX_DEMAND_WORDS: Tuple[str, ...] = ("будет", "где")
+#: «Нет» в требовании — хвост вопроса («будет или нет»), а не отказ; остальные отказы и стопы в силе («не будет»).
+BEATBOX_DEMAND_TAILS: Tuple[str, ...] = ("нет",)
 #: Основы группы ``sound``: «звук» плюс все названия звуков (порядок таблицы, без повторов).
 SOUND_STEMS: Tuple[str, ...] = tuple(dict.fromkeys(
 #: «химер» открывает разовое выступление Химерой (ADR-0175 §2.1) без новой регулярки в грамматике музыки.
@@ -4162,8 +4190,10 @@ def beatbox_asked(text: str) -> bool:
 
     Слово — :data:`BEATBOX_OBJECT_FORMS` («битбокс», «битбоксом»); «история битбокса» — разговор о нём. Просьба —
     глагол из :data:`BEATBOX_ASK_VERBS` («зачитай битбокс», «давай битбокс», «умеешь битбокс»), глагол от того же
-    слова (:data:`BEATBOX_VERB_FORMS`) или короткая реплика без глагола («Робот, битбокс!»,
-    :data:`BEATBOX_BARE_WORDS_MAX`). Не просьба: вопросительное слово до него («что такое битбокс», «как делать
+    слова (:data:`BEATBOX_VERB_FORMS`), короткая реплика без глагола («Робот, битбокс!»,
+    :data:`BEATBOX_BARE_WORDS_MAX`), незнакомый глагол в повелительной форме вплотную к слову («забомби кайфовый
+    битбокс», :func:`_imperative_like`) или требование обещанного («так что будет битбокс или нет», «где битбокс»,
+    :data:`BEATBOX_DEMAND_WORDS`; #5572). Не просьба: вопросительное слово до него («что такое битбокс», «как делать
     битбокс»), слово темы или подложки прямо перед ним (:data:`BEATBOX_NOT_ASKED_AFTER`), отказ и стоп
     (:data:`BEATBOX_REFUSALS`). Вейк здесь не снят (таблица вейков — у хоста), поэтому вопрос ищется по всей
     реплике до слова, а не первым словом. Слова — как у :func:`rob_box_dialog.words.name_tokens`; новой регулярки нет.
@@ -4173,17 +4203,58 @@ def beatbox_asked(text: str) -> bool:
     tokens = name_tokens(text or "")
     spots = [i for i, token in enumerate(tokens) if token in BEATBOX_OBJECT_FORMS]
     verbs = any(token in BEATBOX_VERB_FORMS for token in tokens)
-    if not (spots or verbs) or _beatbox_talk(tokens, spots):
+    if not (spots or verbs):
         return False
-    return verbs or len(tokens) <= BEATBOX_BARE_WORDS_MAX or bool(set(tokens) & set(BEATBOX_ASK_VERBS))
+    beside = _beatbox_neighbours(tokens, spots)
+    demanded = bool(set(beside) & set(BEATBOX_DEMAND_WORDS))
+    if _beatbox_talk(tokens, spots, demanded):
+        return False
+    if verbs or demanded or len(tokens) <= BEATBOX_BARE_WORDS_MAX or set(tokens) & set(BEATBOX_ASK_VERBS):
+        return True
+    return any(_imperative_like(token) for token in beside)
 
 
-def _beatbox_talk(tokens: Sequence[str], spots: Sequence[int]) -> bool:
-    """Реплика о битбоксе, а не просьба: отказ или стоп, вопросительное слово до него, слово темы прямо перед ним."""
+def _beatbox_talk(tokens: Sequence[str], spots: Sequence[int], demanded: bool = False) -> bool:
+    """Реплика о битбоксе, а не просьба: отказ или стоп, вопросительное слово до него, слово темы прямо перед ним.
+    Требование обещанного (``demanded``: «так что будет битбокс или нет», :data:`BEATBOX_DEMAND_WORDS`) вопросительное
+    слово и «нет» в хвосте разговором не делают (#5572)."""
     first = spots[0] if spots else len(tokens)
-    if set(tokens) & set(BEATBOX_REFUSALS) or set(tokens[:first]) & set(QUESTION_LEADS):
+    refusals = set(BEATBOX_REFUSALS) - set(BEATBOX_DEMAND_TAILS if demanded else ())
+    if set(tokens) & refusals or (not demanded and set(tokens[:first]) & set(QUESTION_LEADS)):
         return True
     return any(i and tokens[i - 1] in BEATBOX_NOT_ASKED_AFTER for i in spots)
+
+
+def _beatbox_neighbours(tokens: Sequence[str], spots: Sequence[int]) -> Tuple[str, ...]:
+    """Слова вплотную к «битбокс»: перед ним и его определениями («забомби кайфовый битбокс» → «забомби») и сразу
+    за ним и определениями после («битбокс кайфовый замути» → «замути»). Определение — слово с окончанием
+    прилагательного (:data:`INTRO_ADJECTIVE_ENDINGS`); слова из :data:`BEATBOX_BETWEEN_WORDS` соседство не рвут
+    («замути мне битбокс»)."""
+    found: List[str] = []
+    for spot in spots:
+        for step in (-1, 1):
+            at = spot + step
+            while 0 <= at < len(tokens) and _beatbox_passable(tokens[at]):
+                at += step
+            if 0 <= at < len(tokens):
+                found.append(tokens[at])
+    return tuple(found)
+
+
+def _beatbox_passable(token: str) -> bool:
+    """Слово между глаголом и «битбокс», которое соседство не рвёт: определение или слово из
+    :data:`BEATBOX_BETWEEN_WORDS`."""
+    return token.endswith(INTRO_ADJECTIVE_ENDINGS) or token in BEATBOX_BETWEEN_WORDS
+
+
+def _imperative_like(token: str) -> bool:
+    """Слово похоже на повелительную форму глагола («забомби», «замути», «сваргань», «качай»): окончание из
+    :data:`BEATBOX_IMPERATIVE_ENDINGS`, и это не инфинитив, не прошедшее и не служебное слово. Прилагательных среди
+    соседей нет: их пропускает :func:`_beatbox_neighbours` (поэтому «устрой» — в точных формах)."""
+    word = token[:-len(BEATBOX_IMPERATIVE_PARTICLE)] if token.endswith(BEATBOX_IMPERATIVE_PARTICLE) else token
+    if len(word) < BEATBOX_IMPERATIVE_MIN_CHARS or word in BEATBOX_NOT_VERBS:
+        return False
+    return word.endswith(BEATBOX_IMPERATIVE_ENDINGS) and not word.endswith(BEATBOX_NOT_IMPERATIVE_ENDINGS)
 
 
 def sing_family(route: str, over_music: bool = False, text: str = "") -> str:
