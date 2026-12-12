@@ -23,6 +23,7 @@
 
 import * as THREE from "three";
 import { CONSOLE_AZIMUTH_DEG, CONSOLE_HEIGHT_M, consolePose, consoleWidthM } from "./console_layout";
+import { consoleHideRectPx } from "./console_fold";
 import { markTextureDirty } from "./texture_uploads";
 import { decodeMsgpackMap } from "../wire/msgpack";
 
@@ -234,6 +235,8 @@ const LAYOUT = {
   padY: 18,
   header: 46,
   headerGap: 8,
+  /** Зазор между текстом заголовка и кнопкой «СКРЫТЬ» (console_fold.ts). */
+  headerFoldGap: 8,
   modeRow: 84,
   modeGap: 8,
   sectionGap: 14,
@@ -248,8 +251,8 @@ const LAYOUT = {
  *
  * Раскладка:
  *   ┌───────────────────────────────┐
- *   │  РЕЖИМЫ            вы оператор│  ← заголовок: имя пульта и режим
- *   ├───────────────────────────────┤
+ *   │  РЕЖИМЫ   вы оператор [СКРЫТЬ]│  ← заголовок: имя пульта и режим;
+ *   ├───────────────────────────────┤     кнопка «СКРЫТЬ» — console_fold.ts
  *   │  [Я оператор]                 │  ← mode-кнопки (PANEL_BUTTONS)
  *   │  [Смешанный]                  │
  *   │  [Выключить]                  │
@@ -277,7 +280,10 @@ export function computeButtonLayout(canvasW: number, canvasH: number): {
   const usableW = canvasW - 2 * padX;
 
   let y = LAYOUT.padY * k;
-  const header = { x: padX, y, w: usableW, h: LAYOUT.header * k };
+  // Правый конец строки заголовка занят кнопкой «СКРЫТЬ»: заголовок кончается
+  // левее неё, а первый ряд кнопок начинается ниже.
+  const hideRect = consoleHideRectPx(canvasW, canvasH, SUPERVISOR_PANEL_W_M, SUPERVISOR_PANEL_H_M);
+  const header = { x: padX, y, w: hideRect.x - LAYOUT.headerFoldGap - padX, h: LAYOUT.header * k };
   y += header.h + LAYOUT.headerGap * k;
 
   const modeButtons: ButtonRect[] = [];
@@ -691,11 +697,14 @@ export function createSupervisorPanel(
     const dt = formatDialogueToggle(state, voiceOff);
     drawButton(ctx, layout.dialogueToggle.rect, dt.label, dt.hint, voiceOff ? "warn" : "idle");
 
-    // Toast (красный/жёлтый баннер сверху)
+    // Toast (красный/жёлтый баннер сверху). Кончается у кнопки «СКРЫТЬ»:
+    // под ней конец сообщения не был бы виден.
     if (toast) {
+      const toastW = layout.header.x + layout.header.w;
       ctx.fillStyle = toast.level === "bad" ? COLORS.bad : COLORS.warn;
-      ctx.fillRect(0, 0, canvasW, 24);
-      drawText(ctx, toast.message, 8, 12, "#0a0d11", 16, "left");
+      ctx.fillRect(0, 0, toastW, 24);
+      // Baseline у drawText — «top»: строка 16 px занимает 4…20 px баннера.
+      drawText(ctx, toast.message, 8, 4, "#0a0d11", 16, "left", toastW - 16);
     }
 
     markTextureDirty(texture);
@@ -835,12 +844,13 @@ function drawText(
   y: number,
   color: string,
   sizePx: number,
-  align: "left" | "center" | "right"
+  align: "left" | "center" | "right",
+  maxWidth?: number
 ): void {
   ctx.fillStyle = color;
   ctx.font = `bold ${sizePx}px monospace`;
   ctx.textAlign = align;
   ctx.textBaseline = "top";
-  ctx.fillText(text, x, y);
+  ctx.fillText(text, x, y, maxWidth);
   ctx.textAlign = "left";
 }

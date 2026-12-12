@@ -14,19 +14,14 @@
 // за сеанс, поэтому спереди стоят «ГОЛОС» и «РЕЖИМЫ», а этот пульт — сбоку.
 // Правила и числа — в console_layout.ts.
 //
-// Скрыть/показать: клавиша P на десктопе и ярлык-вкладка над панелью в VR
-// (STREAMS_TAB_TARGET_ID) — вкладка видна всегда, даже когда панель скрыта.
+// Скрыть/показать: клавиша P на десктопе, в шлеме — кнопка «СКРЫТЬ» в углу
+// пульта и вкладка «ПОКАЗАТЬ ПОТОКИ» на её месте (console_fold.ts, общие для
+// всех пультов).
 
 import * as THREE from "three";
 import { markTextureDirty } from "./texture_uploads";
-import {
-  CONSOLE_AZIMUTH_DEG,
-  CONSOLE_HEIGHT_M,
-  consolePoint,
-  consolePose,
-  consoleWidthM,
-  type Vec3
-} from "./console_layout";
+import { CONSOLE_AZIMUTH_DEG, CONSOLE_HEIGHT_M, consolePose, consoleWidthM } from "./console_layout";
+import { consoleHideRectPx } from "./console_fold";
 import {
   PROFILE_IDS,
   PROFILE_LABELS,
@@ -47,35 +42,6 @@ export const STREAMS_PANEL_W_M = consoleWidthM(CANVAS_W / CANVAS_H);
 
 /** Префикс id кнопок панели в PointerSystem. */
 export const STREAMS_TARGET_PREFIX = "str:";
-
-/**
- * Вкладка-ярлык «ПОТОКИ» над панелью: показать/скрыть панель лучом в VR
- * (на десктопе то же делает клавиша P). Живёт ВНЕ группы панели — видна и
- * кликается, когда панель скрыта. Не начинается с `str:`: это не кнопка
- * панели, parseStreamsTargetId её не разбирает.
- */
-export const STREAMS_TAB_TARGET_ID = "strtab:toggle";
-export const STREAMS_TAB_W_M = 0.36;
-export const STREAMS_TAB_H_M = 0.08;
-/** Зазор между верхней кромкой панели и вкладкой, м. */
-const STREAMS_TAB_GAP_M = 0.015;
-
-/**
- * Центр вкладки: на плоскости пульта, сразу над его верхней кромкой — между
- * пультом и видеопанелью глубины. Под пультом она оказалась бы у ног.
- */
-export function streamsTabCenter(): Vec3 {
-  return consolePoint(
-    consolePose(STREAMS_PANEL_ANGLE_DEG),
-    0,
-    STREAMS_PANEL_H_M / 2 + STREAMS_TAB_GAP_M + STREAMS_TAB_H_M / 2
-  );
-}
-
-/** Подпись вкладки. Чистая функция: говорит, что сделает клик. */
-export function streamsTabLabel(panelVisible: boolean): string {
-  return panelVisible ? "СКРЫТЬ ПОТОКИ" : "ПОКАЗАТЬ ПОТОКИ";
-}
 
 export type StreamsAction =
   | { kind: "profile"; profile: ProfileId }
@@ -120,7 +86,9 @@ export interface StreamsLayout {
 /** Раскладка в пикселях канваса. Чистая функция — тестируется без Three.js. */
 export function computeStreamsLayout(topics: readonly string[], w = CANVAS_W, h = CANVAS_H): StreamsLayout {
   const pad = 8;
-  const header = { x: pad, y: pad, w: w - 2 * pad, h: 56 };
+  // Правый конец строки заголовка занят кнопкой «СКРЫТЬ» (console_fold.ts).
+  const hideRect = consoleHideRectPx(w, h, STREAMS_PANEL_W_M, STREAMS_PANEL_H_M);
+  const header = { x: pad, y: pad, w: hideRect.x - 2 * pad, h: 56 };
   const profY = header.y + header.h + pad;
   const profH = 56;
   const profW = (w - pad * (PROFILE_IDS.length + 1)) / PROFILE_IDS.length;
@@ -163,8 +131,6 @@ export interface StreamsPanelTarget {
 
 export interface StreamsPanelHandle {
   object: THREE.Group;
-  /** Вкладка-ярлык (добавляется в сцену отдельно, цель STREAMS_TAB_TARGET_ID). */
-  tab: THREE.Mesh;
   setVisible(visible: boolean): void;
   isVisible(): boolean;
   targets(): StreamsPanelTarget[];
@@ -175,6 +141,9 @@ export interface StreamsPanelHandle {
   render(view: SubscriptionsView): boolean;
   dispose(): void;
 }
+
+/** Сумма трафика в заголовке: смещение от левого края заголовка, px. */
+const SUM_X = 180;
 
 const COLORS = {
   panel: "rgba(10, 13, 17, 0.92)",
@@ -208,50 +177,6 @@ export function createStreamsPanel(): StreamsPanelHandle {
   );
   mesh.renderOrder = 15;
   group.add(mesh);
-
-  // ── Вкладка-ярлык ──
-  const tabCanvas = document.createElement("canvas");
-  tabCanvas.width = 512;
-  tabCanvas.height = Math.round((512 * STREAMS_TAB_H_M) / STREAMS_TAB_W_M);
-  const tabCtx = tabCanvas.getContext("2d");
-  const tabTexture = new THREE.CanvasTexture(tabCanvas);
-  tabTexture.minFilter = THREE.LinearFilter;
-  tabTexture.magFilter = THREE.LinearFilter;
-  const tab = new THREE.Mesh(
-    new THREE.PlaneGeometry(STREAMS_TAB_W_M, STREAMS_TAB_H_M),
-    new THREE.MeshBasicMaterial({ map: tabTexture, transparent: true, depthTest: false })
-  );
-  tab.renderOrder = 16;
-  const tabCenter = streamsTabCenter();
-  tab.position.set(tabCenter.x, tabCenter.y, tabCenter.z);
-  tab.rotation.set(pose.pitchRad, pose.yawRad, 0, "YXZ");
-
-  function drawTab(): void {
-    if (!tabCtx) return;
-    const w = tabCanvas.width;
-    const h = tabCanvas.height;
-    const open = group.visible;
-    tabCtx.clearRect(0, 0, w, h);
-    tabCtx.fillStyle = open ? COLORS.panel : "rgba(10, 40, 30, 0.92)";
-    tabCtx.fillRect(0, 0, w, h);
-    tabCtx.strokeStyle = COLORS.accent;
-    tabCtx.lineWidth = 4;
-    tabCtx.strokeRect(2, 2, w - 4, h - 4);
-    tabCtx.fillStyle = open ? COLORS.text : COLORS.accent;
-    const label = streamsTabLabel(open);
-    let px = Math.floor(h * 0.5);
-    tabCtx.font = `bold ${px}px monospace`;
-    const tw = tabCtx.measureText(label).width;
-    if (tw > w - 32 && tw > 0) {
-      px = Math.max(14, Math.floor((px * (w - 32)) / tw));
-      tabCtx.font = `bold ${px}px monospace`;
-    }
-    tabCtx.textAlign = "center";
-    tabCtx.textBaseline = "middle";
-    tabCtx.fillText(label, w / 2, h / 2 + 2);
-    markTextureDirty(tabTexture);
-  }
-  drawTab();
 
   const hitMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthTest: false });
   const hitMeshes = new Map<string, THREE.Mesh>();
@@ -299,7 +224,13 @@ export function createStreamsPanel(): StreamsPanelHandle {
     ctx.fillText("ПОТОКИ", layout.header.x + 4, layout.header.y + layout.header.h / 2);
     ctx.fillStyle = COLORS.text;
     ctx.font = "bold 22px monospace";
-    ctx.fillText(`Σ ${formatKbps(view.totalKbps)}`, layout.header.x + 180, layout.header.y + layout.header.h / 2);
+    // Сумма кончается у кнопки «СКРЫТЬ»: длинная строка ужимается, а не уходит под неё.
+    ctx.fillText(
+      `Σ ${formatKbps(view.totalKbps)}`,
+      layout.header.x + SUM_X,
+      layout.header.y + layout.header.h / 2,
+      layout.header.w - SUM_X
+    );
     for (const p of layout.profiles) drawButton(p.rect, PROFILE_LABELS[p.profile], view.profile === p.profile);
     for (const row of layout.rows) {
       const s = view.streams.find((x) => x.topic === row.topic);
@@ -347,10 +278,8 @@ export function createStreamsPanel(): StreamsPanelHandle {
 
   return {
     object: group,
-    tab,
     setVisible(visible: boolean): void {
       group.visible = visible;
-      drawTab();
       // Панель открыли — показываем свежие цифры, а не те, что были при закрытии.
       if (visible && lastView) {
         drawIfChanged(lastView, computeStreamsLayout(lastView.streams.map((s) => s.topic)));
@@ -365,9 +294,6 @@ export function createStreamsPanel(): StreamsPanelHandle {
       for (const m of hitMeshes.values()) m.geometry.dispose();
       hitMat.dispose();
       texture.dispose();
-      tabTexture.dispose();
-      tab.geometry.dispose();
-      (tab.material as THREE.Material).dispose();
       (mesh.material as THREE.Material).dispose();
       mesh.geometry.dispose();
     }
