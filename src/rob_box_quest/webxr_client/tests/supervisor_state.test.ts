@@ -14,7 +14,12 @@ import {
   questServerClientId,
   sameFloorClient,
   teleopFloorClaim,
-  armStickDecision
+  armStickDecision,
+  armHudState,
+  armConfirmExpired,
+  armBlockNote,
+  floorRefusalNote,
+  ARM_CONFIRM_TIMEOUT_MS
 } from "../src/state/supervisor_state";
 
 const flat = (over: Record<string, unknown> = {}) => ({
@@ -238,5 +243,71 @@ describe("supervisorEffect — реакция UI на потерю teleop-floor"
     // И повторный «my → other» — да, опять дисарм (правильно, руль только что забрали).
     const takenAgain = supervisorEffect("my", otherClientTakes(), "quest-1");
     expect(takenAgain.disarm).toBe(true);
+  });
+});
+
+// #5594: плитка TELEOP — единственное, что говорит оператору в шлеме о руле (тосты клиента — DOM).
+describe("armHudState: взвод стика и руль — разные вещи", () => {
+  it("стик не взведён → DISARM, даже если руль записан за нами", () => {
+    expect(armHudState(false, true)).toBe("disarmed");
+    expect(armHudState(false, false)).toBe("disarmed");
+  });
+
+  it("стик взведён, руль арбитр ещё не подтвердил → «ЖДУ РУЛЬ», а не ARM", () => {
+    expect(armHudState(true, false)).toBe("waiting");
+  });
+
+  it("стик взведён и руль наш → ARM", () => {
+    expect(armHudState(true, true)).toBe("armed");
+  });
+});
+
+describe("armConfirmExpired: заявка на руль без ответа", () => {
+  it("заявки нет → не истекла", () => {
+    expect(armConfirmExpired(null, 1_000_000)).toBe(false);
+  });
+
+  it("в пределах срока ждём, после срока — взвод снимается", () => {
+    expect(armConfirmExpired(1000, 1000 + ARM_CONFIRM_TIMEOUT_MS)).toBe(false);
+    expect(armConfirmExpired(1000, 1001 + ARM_CONFIRM_TIMEOUT_MS)).toBe(true);
+  });
+
+  it("срок длиннее ожидания узла консоли (0,8 с): отказ сервера приходит раньше истечения", () => {
+    expect(ARM_CONFIRM_TIMEOUT_MS).toBeGreaterThan(800);
+  });
+});
+
+describe("floorRefusalNote: причина отказа — та, что назвал сервер", () => {
+  it("«у другого оператора» — только когда руль действительно держит другой", () => {
+    expect(floorRefusalNote("held_by_other; held_by=telegram:7")).toBe("руль у другого оператора");
+    expect(floorRefusalNote("teleop_floor held by 'quest:abc'")).toBe("руль у другого оператора");
+  });
+
+  it("арбитр не ответил — так и пишем, а не «у другого оператора»", () => {
+    expect(floorRefusalNote("supervisor_service_timeout:acquire_floor")).toBe("робот не ответил на заявку");
+    expect(floorRefusalNote("arbiter_timeout; held_by=")).toBe("робот не ответил на заявку");
+  });
+
+  it("сервис недоступен или упал", () => {
+    expect(floorRefusalNote("arbiter_unavailable")).toBe("арбитр руля недоступен");
+    expect(floorRefusalNote("supervisor_service_failed:acquire_floor:RuntimeError: x")).toBe(
+      "арбитр руля недоступен"
+    );
+    expect(floorRefusalNote("supervisor_service_unavailable:acquire_floor")).toBe("арбитр руля недоступен");
+  });
+
+  it("незнакомая причина → нейтральная строка без выдуманного держателя", () => {
+    expect(floorRefusalNote("monitor_mode")).toBe("руль не выдан");
+    expect(floorRefusalNote("")).toBe("руль не выдан");
+  });
+});
+
+describe("armBlockNote: клик стика отклонён на клиенте", () => {
+  it("руль у другого клиента", () => {
+    expect(armBlockNote("other")).toBe("руль у другого оператора");
+  });
+
+  it("состояние руля неизвестно — не говорим, что он чей-то", () => {
+    expect(armBlockNote("unknown")).toBe("нет данных о руле");
   });
 });

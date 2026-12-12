@@ -70,10 +70,17 @@ from .core.tars_status import TarsStatusRelay  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
 from .server.session import WATCHDOG_TIMEOUT_S as SESSION_WATCHDOG_TIMEOUT_S
-from .server.ws_server import NoOpBridge, WSSServer, build_app, close_sessions_on_client_silence
+from .server.ws_server import (
+    NoOpBridge,
+    WSSServer,
+    apply_arbiter_state,
+    build_app,
+    close_sessions_on_client_silence,
+)
 from .streams.alerts import Alert, AlertThresholds, evaluate_alerts
 from .avatar_state_codec import AvatarStateIntake, node_warning, report_missing_avatar_state_decoder
 from .log_setup import configure_package_logging
+from .supervisor_call import call_supervisor
 from .streams.battery import parse_battery_json, voltage_to_pct
 from .streams.lidar import scan_to_payload
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
@@ -164,7 +171,13 @@ class _AlwaysActiveWSServer:
     def get_active_sessions(self) -> int:
         return 1
 
-    # AV-16: broadcast_state_update — no-op в заглушке (Bridge без ws_server).
+    # AV-16: снимок /avatar/state в заглушке никому не рассылается (Bridge без ws_server):
+    # разница пустая, рассылка ничего не делает — этого хватает ws_server.apply_arbiter_state.
+    def update_floor_cache(self, snapshot: Any) -> Any:
+        from rob_box_quest.core.floor import FloorViewUpdate
+
+        return FloorViewUpdate.from_diff(prev=snapshot, next_snapshot=snapshot)
+
     def broadcast_state_update(self, payload: bytes) -> int:  # noqa: ARG002
         return 0
 
@@ -1304,9 +1317,8 @@ class QuestBridge:
         возвращаем ``applied=False/reason=service_unavailable``.
 
         Контракт см. ws_server.Bridge.supervisor_acquire_floor (Protocol).
-        Реализация: ``asyncio.run_coroutine_threadsafe(call_service, loop)``
-        на ROS-executor — критично, потому что ``client.call_async(req)``
-        блокирует aiohttp event-loop.
+        Вызов ждёт ответ супервизора (``_run_supervisor_execute``), поэтому
+        сервер WebSocket зовёт его из рабочего потока, а не из своего цикла.
 
         Арбитраж floor вынесен из супервизора в отдельную ноду
         ``avatar_arbiter`` (ADR-0051 §2.2, issue #1987). arbiter
@@ -1380,33 +1392,14 @@ class QuestBridge:
         client_id: Optional[str] = None,
         floor: Optional[str] = None,
         avatar_event: Optional[str] = None,
-        # Таймаут sync-вызова из WS-handler-а (acceptance: < 100 мс при
-        # «зависшем» сервисе). 50 мс — запас над обычным ROS round-trip;
-        # если supervisor отвечает дольше — degradation на INTERNAL, не
-        # блокировать event-loop aiohttp.
-        timeout_s: float = 0.05,
     ) -> dict:
-        """Sync-вызов /supervisor/execute (ExecuteCommand.srv) для QuestBridge.
+        """Собрать ``ExecuteCommand.Request`` и дождаться ответа ``/supervisor/execute``.
 
-        Phase 2 (issue #2002): формирует ``Command(kind=..., client_id=...,
-        floor=...)`` и шлёт ``ExecuteCommand.Request(command=cmd)`` через
-        ``asyncio.run_coroutine_threadsafe(call_async, ros_loop)``,
-        pattern идентичен Phase 1 (только payload-формат изменился).
-
-        Парсит ``ExecuteCommand.Response.response.{accepted, applied,
-        reason, held_by, actual_mode}`` обратно в dict, совместимый
-        со старым форматом (``applied``,/ applied``,``reason``,``held_by``).
+        Ожидание и разбор ответа — ``supervisor_call.call_supervisor``; там же описано, почему прежний вызов
+        не получал ответа никогда (#5594). Метод блокирует вызвавший поток до ответа или срока, поэтому сервер
+        WebSocket зовёт его из рабочего потока (``ws_server._call_bridge``).
         """
-        ros_loop = getattr(self._node, "_ros_loop", None)
-        if ros_loop is None:
-            try:
-                ros_loop = asyncio.get_event_loop()  # noqa: F841 — defensive
-            except RuntimeError:
-                return self._supervisor_unavailable(service_name)
-
-        # Формируем request через ``client.srv_type.Request()`` — ExecuteCommand.
-        request_cls = self._srv_execute.srv_type.Request
-        request_obj = request_cls()
+        request_obj = self._srv_execute.srv_type.Request()
         command_obj = request_obj.command  # nested Command.msg
         command_obj.kind = kind
         if client_id is not None:
@@ -1415,33 +1408,12 @@ class QuestBridge:
             command_obj.floor = floor
         if avatar_event is not None:
             command_obj.avatar_event = avatar_event
-
-        async def _call() -> dict:
-            fut = self._srv_execute.call_async(request_obj)
-            result = await fut
-            return _execute_response_to_dict(result)
-
-        try:
-            future = asyncio.run_coroutine_threadsafe(_call(), ros_loop)
-            return future.result(timeout=timeout_s)
-        except (asyncio.TimeoutError, TimeoutError):
-            self._node.get_logger().warning(
-                f"supervisor_execute:{service_name} timeout after {timeout_s * 1000:.0f} мс"
-            )
-            return {
-                "applied": False,
-                "granted": False,
-                "reason": f"supervisor_service_timeout:{service_name}",
-            }
-        except Exception as exc:  # noqa: BLE001
-            self._node.get_logger().warning(
-                f"supervisor_execute:{service_name} failed: {exc}"
-            )
-            return {
-                "applied": False,
-                "granted": False,
-                "reason": f"supervisor_service_failed:{service_name}:{exc}",
-            }
+        return call_supervisor(
+            self._srv_execute,
+            request_obj,
+            service_name,
+            warn=self._node.get_logger().warning,
+        )
 
     def supervisor_state(self) -> Optional[bytes]:
         """Текущий ``/avatar/state`` снапшот (msgpack bytes) или None."""
@@ -1529,37 +1501,14 @@ class QuestBridge:
         raw_bytes: bytes,
         snapshot: "AvatarFloorSnapshot",
     ) -> None:
-        """Async coroutine для ``broadcast_state_update`` + diff-handling.
+        """Передать снимок ``/avatar/state`` серверу WebSocket (выполняется в его цикле; rclpy внутри нет).
 
-        Выполняется в aiohttp-loop thread; никакого rclpy внутри.
-        Делает:
-          1) ``ws_server.update_floor_cache(snapshot)`` → FloorViewUpdate.
-          2) ``ws_server.broadcast_state_update(raw_bytes)`` — STATE_UPDATE
-             всем v2-клиентам (msgpack).
-          3) Если diff показал «prev_holder был наш server_client_id» —
-             ``JSON_EVENT{floor_lost}`` в сокет этого клиента (через
-             ``ws_server.notify_floor_lost(prev_holder)``).
+        Что сервер делает со снимком и в каком порядке шлёт кадры — ``ws_server.apply_arbiter_state``.
         """
         try:
-            diff = self._ws_server.update_floor_cache(snapshot)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("update_floor_cache failed: %s", exc)
-            diff = None
-        try:
-            self._ws_server.broadcast_state_update(raw_bytes)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("dispatch_state_update failed: %s", exc)
-        if diff is None:
-            return
-        # issue #2190: если diff показывает, что prev_holder был «наш»
-        # server_client_id (т.е. одна из наших Quest-сессий), шлём
-        # JSON_EVENT{floor_lost} в её сокет. avatar_supervisor перехватил
-        # floor (или отпустил) — клиент должен DISARM-нуть.
-        if diff.teleop_lost and diff.prev_teleop_holder:
-            self._ws_server.notify_floor_lost_external(
-                diff.prev_teleop_holder,
-                reason="avatar_supervisor_released_or_replaced",
-            )
+            apply_arbiter_state(self._ws_server, raw_bytes, snapshot)
+        except Exception as exc:  # noqa: BLE001 — состояние придёт следующим тиком арбитра
+            self._node.get_logger().warning(f"/avatar/state не разослан клиентам: {type(exc).__name__}: {exc}")
 
 
 def _trigger_response_to_dict(response: Any) -> dict:
@@ -1588,55 +1537,6 @@ def _trigger_response_to_dict(response: Any) -> dict:
             for key, value in parsed.items():
                 out[key] = value
     return out
-
-
-def _execute_response_to_dict(response: Any) -> dict:
-    """Phase 2 (issue #2002): ExecuteCommand.Response → dict для ws_server.
-
-    Контракт ExecuteCommand.srv (см. rob_box_supervisor_msgs/srv/ExecuteCommand.srv):
-    ``response.response`` — nested Response.msg с полями
-    ``accepted/applied/reason/held_by/actual_mode/contacted_service``.
-
-    Возвращает dict, совместимый со старым Trigger-форматом (ws_server
-    ожидает ключи ``applied``/``granted``/``reason``/``held_by``):
-
-    * ``applied``  ← Response.applied
-    * ``granted``  ← Response.applied (для acquire; для release это
-                       означает «release принят»)
-    * ``reason``   ← Response.reason
-    * ``held_by``  ← Response.held_by (для acquire/release)
-    * ``mode``     ← Response.actual_mode (для set_avatar_mode)
-    * ``contacted_service`` ← Response.contacted_service
-    * ``success``  ← True если applied=True
-    """
-    outer = getattr(response, "response", response)
-    applied = bool(getattr(outer, "applied", False))
-    granted = applied  # arbiter: applied AND granted = applied (одно и то же)
-    reason_raw = getattr(outer, "reason", "")
-    reason = str(reason_raw) if isinstance(reason_raw, str) else ""
-    held_by_raw = getattr(outer, "held_by", "")
-    held_by = (
-        str(held_by_raw)
-        if isinstance(held_by_raw, str) and held_by_raw
-        else ""
-    )
-    mode_raw = getattr(outer, "actual_mode", "")
-    mode = str(mode_raw) if isinstance(mode_raw, str) and mode_raw else ""
-    contacted_raw = getattr(outer, "contacted_service", "")
-    contacted_service = (
-        str(contacted_raw)
-        if isinstance(contacted_raw, str) and contacted_raw
-        else ""
-    )
-    return {
-        "success": applied,
-        "applied": applied,
-        "granted": granted,
-        "reason": reason,
-        "held_by": held_by,
-        "mode": mode,
-        "contacted_service": contacted_service,
-    }
 
 
 class QuestNode(Node):

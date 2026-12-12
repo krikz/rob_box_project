@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "created": "2026-12-12",
-  "base_sha": "d1f24021533d6c0023f671907f128aa66d162350",
+  "created": "2026-12-13",
+  "base_sha": "c869c8ad3a2729acec57169edc7413cf9cf9aead",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -36,7 +36,7 @@
       "methods": 34
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestBridge": {
-      "wmc": 173,
+      "wmc": 165,
       "methods": 59
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestNode": {
@@ -49,11 +49,11 @@
     },
     "src/rob_box_supervisor/rob_box_supervisor/arbiter_node.py:AvatarArbiter": {
       "wmc": 92,
-      "methods": 33
+      "methods": 30
     },
     "src/rob_box_supervisor/rob_box_supervisor/supervisor_node.py:AvatarSupervisor": {
-      "wmc": 278,
-      "methods": 57
+      "wmc": 265,
+      "methods": 55
     },
     "src/rob_box_telegram/rob_box_telegram/supervisor_client.py:SupervisorClient": {
       "wmc": 133,

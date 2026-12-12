@@ -20,9 +20,17 @@
 
 from __future__ import annotations
 
+import sys
+import threading
+import time
+import types
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+
+import rob_box_supervisor.supervisor_node as supervisor_node_module
+from rob_box_supervisor import arbiter_proxy
 
 from rob_box_supervisor.supervisor_node import (
     EXEC_REASON_BAD_REQUEST,
@@ -503,6 +511,177 @@ class TestOnExecuteCommandCallback(unittest.TestCase):
         self.assertTrue(response.response.accepted)
         self.assertTrue(response.response.applied)
         self.assertEqual(response.response.actual_mode, "respeaker")
+
+
+# ── #5594: фасад и настоящий арбитр ─────────────────────────────────────────
+
+
+def _srv_response_fields(srv_name: str) -> dict:
+    """Поля ответа из настоящего ``rob_box_supervisor_msgs/srv/<srv_name>.srv``: имя → тип."""
+    for parent in Path(__file__).resolve().parents:
+        srv_dir = parent / "rob_box_supervisor_msgs" / "srv"
+        if srv_dir.is_dir():
+            break
+    else:
+        raise FileNotFoundError("rob_box_supervisor_msgs/srv не найден рядом с пакетом rob_box_supervisor")
+    response_part = (srv_dir / f"{srv_name}.srv").read_text(encoding="utf-8").split("\n---", 1)[1]
+    fields = {}
+    for raw_line in response_part.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if line:
+            type_name, field_name = line.split()[:2]
+            fields[field_name] = type_name
+    return fields
+
+
+def _arbiter_reply(srv_name: str, **values: object) -> object:
+    """Ответ арбитра с полями ровно как в ``.srv``: поля, которого там нет, у объекта нет вовсе."""
+    fields = _srv_response_fields(srv_name)
+
+    class Reply:
+        __slots__ = tuple(fields)
+
+    reply = Reply()
+    for name, type_name in fields.items():
+        setattr(reply, name, False if type_name == "bool" else "")
+    for name, value in values.items():
+        setattr(reply, name, value)
+    return reply
+
+
+class _RclpyLikeFuture:
+    """Запрос сервиса, каким его отдаёт ``rclpy`` в Humble.
+
+    ``result()`` не ждёт и не принимает ``timeout``: пока ответа нет, он возвращает ``None``.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._done = False
+        self._result: object = None
+        self._callbacks: list = []
+
+    def done(self) -> bool:
+        return self._done
+
+    def result(self) -> object:
+        return self._result
+
+    def add_done_callback(self, callback: object) -> None:
+        with self._lock:
+            if not self._done:
+                self._callbacks.append(callback)
+                return
+        callback(self)
+
+    def set_result(self, value: object) -> None:
+        with self._lock:
+            self._result = value
+            self._done = True
+            callbacks, self._callbacks = self._callbacks, []
+        for callback in callbacks:
+            callback(self)
+
+
+class TestFacadeWaitsForArbiter(unittest.TestCase):
+    """#5594: ``/supervisor/execute`` отдаёт клиенту настоящий ответ арбитра."""
+
+    def setUp(self) -> None:
+        self.node = AvatarSupervisor()
+        self.node._mode = "active"
+        self.futures: list = []
+
+    def tearDown(self) -> None:
+        self.node.destroy_node()
+
+    def _install_arbiter(self, reply: object, delay_s: float = 0.03) -> MagicMock:
+        """Клиенты арбитра, отвечающие ``reply`` через ``delay_s`` из другого потока; ``None`` — молчат."""
+
+        def call_async(_request: object) -> _RclpyLikeFuture:
+            future = _RclpyLikeFuture()
+            self.futures.append(future)
+            if reply is not None:
+                threading.Timer(delay_s, future.set_result, args=(reply,)).start()
+            return future
+
+        client = MagicMock()
+        client.srv_type.Request.return_value = SimpleNamespace()
+        client.call_async.side_effect = call_async
+        for attr in ("_arbiter_acquire_client", "_arbiter_release_client", "_arbiter_set_mode_client"):
+            setattr(self.node, attr, client)
+        return client
+
+    def test_granted_acquire_reaches_the_client(self) -> None:
+        self._install_arbiter(
+            _arbiter_reply("AcquireFloor", granted=True, held_by="quest:abc", reason="granted", applied=True)
+        )
+        response = self.node.execute(_make_command(kind=KIND_ACQUIRE_FLOOR, client_id="quest:abc", floor="teleop"))
+        self.assertEqual(
+            (response.accepted, response.applied, response.reason, response.held_by),
+            (True, True, "granted", "quest:abc"),
+        )
+
+    def test_refused_acquire_names_the_other_holder(self) -> None:
+        self._install_arbiter(
+            _arbiter_reply("AcquireFloor", granted=False, held_by="telegram:7", reason="held_by_other", applied=True)
+        )
+        response = self.node.execute(_make_command(kind=KIND_ACQUIRE_FLOOR, client_id="quest:abc", floor="teleop"))
+        self.assertEqual(
+            (response.accepted, response.reason, response.held_by),
+            (False, "held_by_other", "telegram:7"),
+        )
+
+    def test_release_reply_has_no_granted_field_and_is_accepted(self) -> None:
+        self._install_arbiter(_arbiter_reply("ReleaseFloor", success=True, reason="released", applied=True))
+        response = self.node.execute(_make_command(kind=KIND_RELEASE_FLOOR, client_id="quest:abc", floor="teleop"))
+        self.assertEqual((response.accepted, response.applied, response.reason), (True, True, "released"))
+
+    def test_silent_arbiter_gives_timeout_and_request_is_forgotten(self) -> None:
+        client = self._install_arbiter(None)
+        started = time.monotonic()
+        with patch.object(arbiter_proxy, "ARBITER_REPLY_TIMEOUT_S", 0.05):
+            response = self.node.execute(
+                _make_command(kind=KIND_ACQUIRE_FLOOR, client_id="quest:abc", floor="teleop")
+            )
+        waited = time.monotonic() - started
+        self.assertFalse(response.applied)
+        self.assertEqual(response.reason, supervisor_node_module.EXEC_REASON_ARBITER_TIMEOUT)
+        # Ждал, а не вернулся сразу; порог ниже срока — на грубые часы Windows (шаг около 16 мс).
+        self.assertGreater(waited, 0.02)
+        client.remove_pending_request.assert_called_once_with(self.futures[0])
+
+    def test_arbiter_clients_live_in_reentrant_group(self) -> None:
+        """Иначе ответ арбитра не разбирается, пока обработчик ``/supervisor/execute`` его ждёт."""
+
+        class ReentrantCallbackGroup:
+            pass
+
+        fake_module = types.ModuleType("rclpy.callback_groups")
+        fake_module.ReentrantCallbackGroup = ReentrantCallbackGroup
+        self.node.create_client = MagicMock(side_effect=lambda srv_type, name, **kwargs: MagicMock())
+        with patch.dict(sys.modules, {"rclpy.callback_groups": fake_module}):
+            self.assertTrue(self.node._ensure_arbiter_clients())
+        groups = [call.kwargs.get("callback_group") for call in self.node.create_client.call_args_list]
+        self.assertEqual(len(groups), 3)
+        for group in groups:
+            self.assertIsInstance(group, ReentrantCallbackGroup)
+
+    def test_active_node_creates_arbiter_clients_at_start(self) -> None:
+        """Первая заявка на руль не должна ждать, пока только что созданный клиент найдёт сервис."""
+        original_declare = AvatarSupervisor.declare_parameter
+
+        def declare_active(node: object, name: str, default: object = None) -> object:
+            return original_declare(node, name, "active" if name == "mode" else default)
+
+        with patch.object(AvatarSupervisor, "declare_parameter", declare_active):
+            node = AvatarSupervisor()
+        try:
+            self.assertEqual(node._mode, "active")
+            self.assertIsNotNone(node._arbiter_acquire_client)
+            self.assertIsNotNone(node._arbiter_release_client)
+            self.assertIsNotNone(node._arbiter_set_mode_client)
+        finally:
+            node.destroy_node()
 
 
 if __name__ == "__main__":
