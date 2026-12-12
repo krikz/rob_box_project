@@ -253,6 +253,41 @@ class FloorViewUpdate:
         )
 
 
+class ArbiterFloorView:
+    """Руль, каким его называет арбитр: последний снимок ``/avatar/state`` и разница с предыдущим.
+
+    Общий :class:`AvatarStateFloorCache` для этого не годится: в него пишет ещё и местная заглушка
+    ``LocalAvatarArbiterClient`` — при ``HELLO`` она записывает руль на новый сеанс. Арбитр про эту запись
+    не знает, и первый же его снимок («руль свободен») давал по общему кэшу разницу «был у сеанса — стал
+    ничей»: клиент при каждом входе получал ``floor_lost`` за руль, которого у арбитра не брал (#5594).
+    Здесь сравниваются только снимки арбитра.
+    """
+
+    __slots__ = ("_snapshot",)
+
+    def __init__(self) -> None:
+        self._snapshot: Optional[AvatarFloorSnapshot] = None
+
+    def update(self, snapshot: AvatarFloorSnapshot) -> "FloorViewUpdate":
+        """Принять снимок арбитра и вернуть разницу с его прежним снимком.
+
+        Первый снимок сравнивать не с чем: потери руля в нём нет, кого бы он ни называл держателем.
+        """
+        previous = self._snapshot if self._snapshot is not None else snapshot
+        self._snapshot = snapshot
+        return FloorViewUpdate.from_diff(prev=previous, next_snapshot=snapshot)
+
+    def holder_hint(self, local_holder: Optional[str]) -> Optional[str]:
+        """Кто держит руль — для ``WELCOME.teleop_floor_held_by``.
+
+        Есть снимок арбитра — отвечает он: клиент по этому полю решает, слать ли заявку на руль. Снимков ещё
+        не было (узел без арбитра, стенд) — держатель по местной заглушке ``local_holder``, как до #5594.
+        """
+        if self._snapshot is None:
+            return local_holder
+        return self._snapshot.teleop_holder
+
+
 # === Voice floor (read-only cache) =============================================
 # Раньше жил в ``server/voice_floor.py`` вместе с mutex-логикой. После
 # ADR-0051 §2.2 muteх ушёл в avatar_arbiter, и ``VoiceFloorCache``
@@ -377,6 +412,7 @@ class VoiceFloorCache:
 
 
 __all__ = [
+    "ArbiterFloorView",
     "AvatarStateFloorCache",
     "AvatarFloorSnapshot",
     "QUEST_DEFAULT_CLIENT_ID",

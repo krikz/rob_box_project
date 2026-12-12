@@ -79,6 +79,12 @@ from rob_box_core.bridge_protocol import (  # noqa: E402,F401
 )
 # issue #3253 (Ш2) — стадии ТАРС-в-шлем (thinking/idle) в /avatar/tars/stage.
 from rob_box_supervisor import headset_speech  # noqa: E402
+from rob_box_supervisor.arbiter_proxy import (  # noqa: E402
+    ARBITER_TIMEOUT_REASON,
+    arbiter_reply_fields,
+    reentrant_client_group,
+    wait_for_arbiter_reply,
+)
 from rob_box_supervisor.spoken_text import to_spoken  # noqa: E402
 from rob_box_supervisor.tars_stage import TarsStagePublisher  # noqa: E402
 # ADR-0150 PR-13 (#3708) — ТАРС на общем движке rob_box_dialog (путь v1 AgentCore удалён, #4354 A3).
@@ -262,7 +268,7 @@ EXEC_REASON_ARBITER_UNAVAILABLE: str = "arbiter_unavailable"
 # Phase 2 (issue #2002): arbiter-клиент создан, но вызов упал по timeout /
 # exception (rclpy ServiceNotAvailable, future.result() timeout). Клиент
 # видит ``applied=False`` + reason — обычно retry-safe.
-EXEC_REASON_ARBITER_TIMEOUT: str = "arbiter_timeout"
+EXEC_REASON_ARBITER_TIMEOUT: str = ARBITER_TIMEOUT_REASON
 
 # Имена arbiter-сервисов (фaсадируются через execute). Импорт ленивый:
 # arbiter_node не импортируется в supervisor_node (разные ноды, разные
@@ -763,6 +769,9 @@ class AvatarSupervisor(Node):
         self._arbiter_release_client: Any = None
         self._arbiter_set_mode_client: Any = None
         self._arbiter_srv_types: dict[str, Any] = {}
+        # В active клиенты создаются сразу: первой заявке на руль не приходится ждать, пока новый клиент найдёт
+        # сервис арбитра (#5594). В monitor вызов ничего не делает; ленивый путь в execute() остаётся.
+        self._ensure_arbiter_clients()
 
         self._log_startup_diagnostics()
 
@@ -823,15 +832,18 @@ class AvatarSupervisor(Node):
         for key, srv_type in types_map.items():
             if not (hasattr(srv_type, "Request") and hasattr(srv_type, "Response")):
                 return False
+        # Клиенты — в своей реентерабельной группе: иначе ответ арбитра не разбирается, пока обработчик
+        # ``/supervisor/execute`` его ждёт (arbiter_proxy.reentrant_client_group, #5594).
+        group = reentrant_client_group()
         try:
             self._arbiter_acquire_client = self.create_client(
-                types_map["acquire"], ARBITER_ACQUIRE_FLOOR
+                types_map["acquire"], ARBITER_ACQUIRE_FLOOR, **group
             )
             self._arbiter_release_client = self.create_client(
-                types_map["release"], ARBITER_RELEASE_FLOOR
+                types_map["release"], ARBITER_RELEASE_FLOOR, **group
             )
             self._arbiter_set_mode_client = self.create_client(
-                types_map["set_mode"], ARBITER_SET_AVATAR_MODE
+                types_map["set_mode"], ARBITER_SET_AVATAR_MODE, **group
             )
         except Exception:  # noqa: BLE001 — rclpy недоступен
             self._arbiter_acquire_client = None
@@ -853,23 +865,18 @@ class AvatarSupervisor(Node):
         Стратегия вызова:
 
         * ``client.call_async(req)`` → ``Future``.
-        * Ждём ответ через ``rclpy.Future`` (НЕ блокирующий wait — мы в
-          callback-контексте сервиса ``/supervisor/execute``, и крутить
-          executor вложенно нельзя: deadlock).
-        * Реальный паттерн для ROS 2: rclpy spin-once в отдельном
-          ``SingleThreadedExecutor`` — но это лишний boilerplate. Вместо
-          этого supervisor делает sync future.wait() через
-          ``_arbiter_wait_for_future`` helper, который спит polling-цикл
-          и периодически вызывает ``rclpy.spin_once(node, timeout_sec=0)``,
-          чтобы callbacks пришли. На mock-rclpy (CI) ``spin_once`` — no-op,
-          а Future резолвится внешним кодом (тесты).
-        * Если arbiter-сервиса нет (CI/dev) — client.service_is_ready()
-          вернёт ``False``, и мы отдаём ``reason="arbiter_unavailable"``.
+        * Ответ ждёт ``arbiter_proxy.wait_for_arbiter_reply``: событие, которое
+          ставит обратный вызов готовности запроса, не дольше
+          ``ARBITER_REPLY_TIMEOUT_S``. Мы в обработчике сервиса
+          ``/supervisor/execute``; ответ арбитра в это время разбирает другой
+          поток ``MultiThreadedExecutor`` (ADR-0113) — клиенты арбитра для этого
+          созданы в реентерабельной группе (``_ensure_arbiter_clients``).
+        * Нет ответа за срок — ``reason="arbiter_timeout"``.
 
-        Маппинг ответа (issue #2002 ADR):
+        Маппинг ответа — ``arbiter_proxy.arbiter_reply_fields``:
 
         * ACQUIRE_FLOOR: arbiter.AcquireFloorResponse
-          ``{success, granted, held_by, reason, applied}`` →
+          ``{granted, held_by, reason, applied}`` →
           ``Response{accepted=applied AND granted, applied, reason,
           held_by, actual_mode="", contacted_service=ARBITER_ACQUIRE_FLOOR}``
         * RELEASE_FLOOR: ``{success, reason, applied}`` →
@@ -878,9 +885,6 @@ class AvatarSupervisor(Node):
         * SET_AVATAR_MODE: ``{success, mode, reason, applied}`` →
           ``Response{accepted=applied, applied, reason, actual_mode=mode,
           contacted_service=ARBITER_SET_AVATAR_MODE}``
-
-        В Phase 2 (issue #2002) это сделано для 3 команд × 3 путей =
-        9 unit-тестов в :file:`test_execute_command.py::TestExecuteArbiterProxy`.
         """
         client_id = str(getattr(command, "client_id", "") or "")
         if kind == KIND_ACQUIRE_FLOOR:
@@ -888,14 +892,14 @@ class AvatarSupervisor(Node):
             srv_name = ARBITER_ACQUIRE_FLOOR
             floor = str(getattr(command, "floor", "") or "")
             return self._call_arbiter_floor(
-                client, srv_name, command, client_id=client_id, floor=floor
+                client, srv_name, command, client_id=client_id, floor=floor, kind_hint="acquire"
             )
         if kind == KIND_RELEASE_FLOOR:
             client = self._arbiter_release_client
             srv_name = ARBITER_RELEASE_FLOOR
             floor = str(getattr(command, "floor", "") or "")
             return self._call_arbiter_floor(
-                client, srv_name, command, client_id=client_id, floor=floor
+                client, srv_name, command, client_id=client_id, floor=floor, kind_hint="release"
             )
         if kind == KIND_SET_AVATAR_MODE:
             client = self._arbiter_set_mode_client
@@ -919,8 +923,12 @@ class AvatarSupervisor(Node):
         *,
         client_id: str,
         floor: str,
+        kind_hint: str,
     ) -> Any:
         """Проксировать ACQUIRE/RELEASE_FLOOR в avatar_arbiter.
+
+        ``kind_hint`` — ``"acquire"`` или ``"release"``: ответы этих сервисов разные (у отпускания нет поля
+        ``granted``), и разбирает их :py:meth:`_arbiter_response_to_response`.
 
         ``floor`` валидируется против wire-контракта (только ``"teleop"``
         и ``"voice"``; пустая строка → ``bad_request``). arbiter уже
@@ -960,7 +968,7 @@ class AvatarSupervisor(Node):
             client,
             srv_name,
             request_obj,
-            kind_hint="floor",
+            kind_hint=kind_hint,
             client_id=client_id,
         )
 
@@ -1036,7 +1044,7 @@ class AvatarSupervisor(Node):
                 contacted_service=srv_name,
             )
         try:
-            response = self._arbiter_wait_for_future(future, srv_name)
+            response = wait_for_arbiter_reply(client, future, srv_name)
         except Exception as exc:  # noqa: BLE001
             self._log.warning(
                 f"_dispatch_arbiter_call[{srv_name}]: wait failed: {exc}"
@@ -1048,90 +1056,8 @@ class AvatarSupervisor(Node):
                 held_by=client_id,
                 contacted_service=srv_name,
             )
-        return self._arbiter_response_to_response(
-            response, srv_name, kind_hint=kind_hint, client_id=client_id
-        )
-
-    @staticmethod
-    def _arbiter_wait_for_future(future: Any, srv_name: str) -> Any:
-        """Дождаться ``future.result()`` с таймаутом 50 мс.
-
-        50 мс — запас над обычным ROS round-trip (avatar_arbiter
-        отвечает синхронно, без I/O, ~1 мс на mock-стенде). Если arbiter
-        отвечает дольше — клиент supervisor'а сам переподнимет (call_async
-        → future.result() — sync wait не блокирует executor, мы
-        находимся в callback-контексте).
-        """
-        timeout_s = 0.05
-        try:
-            # rclpy.Future имеет .result(timeout=...) в новых версиях; на
-            # mock-rclpy (CI) это MagicMock с .return_value. Используем
-            # .result(timeout=...) если доступно, иначе fallback на
-            # ``return_value``.
-            result_method = getattr(future, "result", None)
-            if result_method is None:
-                raise RuntimeError(f"future {future!r} has no .result()")
-            try:
-                return result_method(timeout=timeout_s)
-            except TypeError:
-                # Future.result() без аргументов (mock-стенд).
-                return result_method()
-        except Exception:  # noqa: BLE001
-            raise
-
-    @staticmethod
-    def _arbiter_response_to_response(
-        response: Any,
-        srv_name: str,
-        *,
-        kind_hint: str,
-        client_id: str,
-    ) -> Any:
-        """Маппинг arbiter-ответа в :class:`Response` фасада.
-
-        kind_hint:
-
-        * ``"floor"`` — ACQUIRE/RELEASE_FLOOR (поля granted/held_by)
-        * ``"set_mode"`` — SET_AVATAR_MODE (поле mode → actual_mode)
-        * ``"heartbeat"`` — зарезервировано на Phase 3, пока не используется
-        """
-        if response is None:
-            return _make_execute_response(
-                accepted=False,
-                applied=False,
-                reason=EXEC_REASON_ARBITER_TIMEOUT,
-                held_by=client_id,
-                contacted_service=srv_name,
-            )
-        # response может быть mock-rclpy с .granted/.held_by/.applied/.reason
-        # или типизированным IDL — getattr нормально работает в обоих.
-        granted = bool(getattr(response, "granted", False))
-        held_by_raw = getattr(response, "held_by", "")
-        # str()-оборачиваем только реальные строки; MagicMock truthy
-        # на mock-стенде и приведёт к str(MagicMock) вместо "".
-        held_by = str(held_by_raw) if isinstance(held_by_raw, str) else ""
-        mode_raw = getattr(response, "mode", "")
-        mode = str(mode_raw) if isinstance(mode_raw, str) else ""
-        applied = bool(getattr(response, "applied", False))
-        reason_raw = getattr(response, "reason", "")
-        reason = str(reason_raw) if isinstance(reason_raw, str) else ""
-        if kind_hint == "set_mode":
-            accepted = applied
-            return _make_execute_response(
-                accepted=accepted,
-                applied=applied,
-                reason=reason,
-                actual_mode=mode,
-                contacted_service=srv_name,
-            )
-        # floor (acquire/release)
-        accepted = applied and (granted or kind_hint == "release")
         return _make_execute_response(
-            accepted=accepted,
-            applied=applied,
-            reason=reason,
-            held_by=held_by or client_id,
-            contacted_service=srv_name,
+            **arbiter_reply_fields(response, srv_name, kind_hint=kind_hint, client_id=client_id)
         )
 
     def _on_execute_command(

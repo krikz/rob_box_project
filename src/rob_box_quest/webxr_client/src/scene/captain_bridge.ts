@@ -50,6 +50,7 @@ import {
   type StreamsPanelHandle
 } from "./streams_panel";
 import type { SubscriptionsView } from "../state/subscription_manager";
+import type { ArmHudState } from "../state/supervisor_state";
 import {
   createVoicePipelinePanel,
   parsePipelineTargetId,
@@ -390,7 +391,8 @@ export interface CaptainBridgeHandle {
   /** Visual feedback: подсветить grip контроллеров (deadman зажат). */
   setControllerActive(active: boolean): void;
   /** Arm-state HUD на стене (справа вверху): true=ARM, false=DISARM. */
-  setArmState(armed: boolean): void;
+  /** Плитка TELEOP: состояние взвода и руля и строка-пояснение (почему руль не выдан или снят). */
+  setArmState(state: ArmHudState, note?: string): void;
   /** Status HUD на стене (слева вверху): battery / Wi-Fi / speed / RTT. */
   statusHud: StatusHud;
   /**
@@ -922,10 +924,19 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   armSprite.renderOrder = 14; // поверх карты/лидара, как статус
   scene.add(armSprite);
 
-  function drawArmHud(armed: boolean): void {
+  // Три состояния плитки (#5594): взвод стика и руль — разные вещи. «ЖДУ РУЛЬ» — стик взведён, арбитр руль
+  // ещё не подтвердил, twist не идёт. Строка note под состоянием — почему руль не выдан или снят: в шлеме
+  // другой подсказки нет (тосты клиента — DOM, в immersive-vr не видны).
+  const ARM_HUD_LOOK: Record<ArmHudState, { text: string; color: string }> = {
+    disarmed: { text: "DISARM", color: "#8b98a5" },
+    waiting: { text: "ЖДУ РУЛЬ", color: "#f5c211" },
+    armed: { text: "ARM", color: "#2ec27e" }
+  };
+
+  function drawArmHud(state: ArmHudState, note: string): void {
     const ctx = armCtx!;
     ctx.clearRect(0, 0, armCanvas.width, armCanvas.height);
-    const color = armed ? "#2ec27e" : "#8b98a5";
+    const look = ARM_HUD_LOOK[state];
     // Тёмная подложка + holo-кант — единый стиль HUD-полосы.
     ctx.fillStyle = "rgba(10, 13, 17, 0.82)";
     ctx.fillRect(0, 0, armCanvas.width, armCanvas.height);
@@ -933,22 +944,34 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     ctx.lineWidth = 4;
     ctx.strokeRect(2, 2, armCanvas.width - 4, armCanvas.height - 4);
     // Цветной индикатор слева.
-    ctx.fillStyle = color;
+    ctx.fillStyle = look.color;
     ctx.fillRect(0, 0, 16, armCanvas.height);
-    // Подпись слота мелко сверху, состояние — крупно.
+    // Подпись слота мелко сверху, состояние — крупно, пояснение — снизу.
     ctx.fillStyle = "#8b98a5";
     ctx.font = "bold 30px monospace";
     ctx.textBaseline = "middle";
-    ctx.fillText("TELEOP", 44, 48);
-    ctx.fillStyle = color;
+    ctx.fillText("TELEOP", 44, 44);
+    ctx.fillStyle = look.color;
     ctx.font = "bold 72px monospace";
-    ctx.fillText(armed ? "ARM" : "DISARM", 44, armCanvas.height / 2 + 30);
+    ctx.fillText(look.text, 44, note ? 116 : armCanvas.height / 2 + 30);
+    if (note) {
+      ctx.fillStyle = "#f5c211";
+      ctx.font = "bold 30px monospace";
+      ctx.fillText(note, 44, 196, armCanvas.width - 60);
+    }
     markTextureDirty(armTexture);
   }
-  drawArmHud(false);
+  drawArmHud("disarmed", "");
 
-  function setArmState(armed: boolean): void {
-    drawArmHud(armed);
+  let shownArmState: ArmHudState = "disarmed";
+  let shownArmNote = "";
+
+  function setArmState(state: ArmHudState, note = ""): void {
+    // Плитку зовут на каждом тике teleop: канвас перерисовывается только при перемене.
+    if (state === shownArmState && note === shownArmNote) return;
+    shownArmState = state;
+    shownArmNote = note;
+    drawArmHud(state, note);
   }
 
   // Status HUD (Wave 3.A / R8): battery, Wi-Fi, скорость, RTT, режим.

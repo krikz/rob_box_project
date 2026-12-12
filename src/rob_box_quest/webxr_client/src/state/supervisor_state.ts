@@ -207,6 +207,55 @@ export function armStickDecision(claim: FloorLabel, hasFloor: boolean): ArmStick
 }
 
 /**
+ * Что показывает плитка TELEOP в шлеме (#5594).
+ *
+ * Тосты и оверлеи клиента — DOM, в immersive-vr их не видно: о руле оператору говорит только эта плитка.
+ * Раньше она знала два состояния и после клика стика писала ARM сразу, до ответа арбитра.
+ *
+ *  - ``disarmed`` — стик не взведён;
+ *  - ``waiting``  — стик взведён, заявка на руль ушла, арбитр его ещё не подтвердил: twist не шлётся;
+ *  - ``armed``    — руль наш, twist и heartbeat идут.
+ */
+export type ArmHudState = "disarmed" | "waiting" | "armed";
+
+export function armHudState(armed: boolean, hasFloor: boolean): ArmHudState {
+  if (!armed) return "disarmed";
+  return hasFloor ? "armed" : "waiting";
+}
+
+/**
+ * Сколько клиент ждёт подтверждения руля после заявки. Ответ арбитра приходит за десятки миллисекунд
+ * (стенд 12.12.2026: 43–211 мс); узел консоли сам ждёт супервизор не дольше 0,8 с.
+ */
+export const ARM_CONFIRM_TIMEOUT_MS = 1500;
+
+/** Заявка на руль ушла, а подтверждения нет дольше срока: взвод снимается, чтобы плитка не висела в ожидании. */
+export function armConfirmExpired(requestedAtMs: number | null, nowMs: number): boolean {
+  return requestedAtMs !== null && nowMs - requestedAtMs > ARM_CONFIRM_TIMEOUT_MS;
+}
+
+/**
+ * Короткая строка для плитки TELEOP: почему руль не выдан.
+ *
+ * ``message`` — текст ``ERROR{FLOOR_HELD}`` сервера: причина арбитра или узла консоли, после ``;`` может идти
+ * ``held_by=<client_id>``. Причину показываем как есть только тогда, когда знаем, что она значит: «у другого
+ * оператора» — лишь при ``held_by_other`` (ADR-0018: факт не выдумывается).
+ */
+export function floorRefusalNote(message: string): string {
+  const reason = message.split(";", 1)[0].trim();
+  // ``teleop_floor held by …`` — отказ шлюза twist на сервере: руль записан за другим сеансом.
+  if (reason === "held_by_other" || reason.startsWith("teleop_floor held by")) return "руль у другого оператора";
+  if (reason.includes("timeout")) return "робот не ответил на заявку";
+  if (reason.includes("unavailable") || reason.includes("failed")) return "арбитр руля недоступен";
+  return "руль не выдан";
+}
+
+/** Строка для плитки, когда клик стика отклонён ещё на клиенте (заявка не посылалась). */
+export function armBlockNote(claim: FloorLabel): string {
+  return claim === "other" ? "руль у другого оператора" : "нет данных о руле";
+}
+
+/**
  * Что должен сделать UI при очередном `STATE_UPDATE` (или при сбросе в
  * `null` на reconnect). Чистая функция — вся связка «потеря teleop-floor
  * → снять ARM + показать тост» тестируется без DOM/three.js

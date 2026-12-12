@@ -87,8 +87,10 @@ def test_navigate_recovery_backs_up_unconditionally_not_by_script():
     «Running spin 1.57» = 0 — BackUp стоял после ребёнка с очисткой карт,
     а внешний цикл за прогон сработал один раз, и до него дело не дошло.
     Теперь он внутри первого Sequence: сзади lethal своя проверка
-    столкновения роняет Sequence, и ход переходит к Spin. Достаётся отъезд
-    одному восстановлению из трёх: дети исполняются по кругу (#5570).
+    столкновения роняет BackUp, и тем же восстановлением идёт ход вперёд
+    (BackUpElseForward, #5570, стенд 12.12.2026); заперто с обеих сторон —
+    падает Sequence, и ход переходит к Spin. Достаётся отъезд одному
+    восстановлению из трёх: дети исполняются по кругу (#5570).
     Формула ``corner_escape`` по-прежнему в дерево не вшита — зазоры в
     него не приходят.
     """
@@ -99,15 +101,17 @@ def test_navigate_recovery_backs_up_unconditionally_not_by_script():
     names = [child.tag for child in list(actions)]
     assert names == ["Sequence", "Spin", "Wait"]
     first = list(actions)[0]
-    assert first.get("name") == "ClearThenBackUp"
-    backup = first.find("BackUp")
+    assert first.get("name") == "ClearThenEscape"
+    backup = first.find("Fallback/BackUp")
     assert backup is not None and backup.get("if") is None
     assert list(backup) == []
     spin = actions.find("Spin")
     assert spin is not None and spin.get("spin_dist") == "1.57"
     assert spin.get("if") is None
     assert list(spin) == []
+    # Fallback есть только внутри отъезда: выбор «назад или вперёд» по отказу, не между восстановлениями.
     assert actions.find("Fallback") is None
+    assert [child.tag for child in first.find("Fallback")] == ["BackUp", "DriveOnHeading"]
     assert actions.find("Script") is None
 
 

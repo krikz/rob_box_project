@@ -2,7 +2,7 @@
 
 Humble SimpleProgressChecker абортит FollowPath только после 30 с без
 смещения 0.08 м. У стены DWB смещается вдоль стены, и NavigateRecovery
-(ClearThenBackUp, #5000) не тикается. Патч решает в самом controller_server:
+(ClearThenEscape, #5000) не тикается. Патч решает в самом controller_server:
 команда держится, центр стоит, по курсу клетка препятствия —
 ``Failed to make progress: stuck against obstacle``.
 

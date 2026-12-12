@@ -20,6 +20,10 @@
 
 Навигационная ветка (план, разворот, FollowPath со своим повтором) здесь подставная: тест про то, что следует
 за её отказом. Ветка восстановления строится из файла дерева — поменяют её устройство, поменяется и прогон.
+
+С 12.12.2026 (вечерний стенд HIL, #5570) отъезд в первом ребёнке — от препятствия: BackUp, а если его проверка
+столкновения отказала — DriveOnHeading вперёд. Прежняя ветка (только BackUp) лежит здесь строкой ``BRANCH_BEFORE``:
+на ней воспроизводится запись того стенда, где корпус восемь минут стоял задним углом у стены.
 """
 
 from __future__ import annotations
@@ -229,19 +233,39 @@ class NoNewGoal(Node):
 
 
 CONTROLS = {"Sequence": Sequence, "Fallback": Fallback, "ReactiveFallback": ReactiveFallback, "RoundRobin": RoundRobin}
-ACTIONS = {"ClearEntireCostmap", "BackUp", "Spin", "Wait"}
+ACTIONS = {"ClearEntireCostmap", "BackUp", "DriveOnHeading", "Spin", "Wait"}
+#: Действия, которые двигают корпус или ждут вместо езды: то, что видно в журнале behavior_server как восстановление.
+RECOVERIES = {"BackUp", "DriveOnHeading", "Spin", "Wait"}
+
+#: Ветка восстановления до 12.12.2026, вечер: отъезд только назад.
+BRANCH_BEFORE = """
+<ReactiveFallback name="RecoveryFallback">
+  <GoalUpdated/>
+  <RoundRobin name="RecoveryActions">
+    <Sequence name="ClearThenBackUp">
+      <ClearEntireCostmap name="ClearLocalCostmap-Subtree"/>
+      <ClearEntireCostmap name="ClearGlobalCostmap-Subtree"/>
+      <BackUp backup_dist="0.15" backup_speed="0.025"/>
+    </Sequence>
+    <Spin spin_dist="1.57"/>
+    <Wait wait_duration="5"/>
+  </RoundRobin>
+</ReactiveFallback>
+"""
 
 
 class Robot:
     """Дерево цели с подставной навигацией и настоящей (по файлу) веткой восстановления."""
 
-    def __init__(self) -> None:
+    def __init__(self, recovery_branch: str | None = None) -> None:
         self.started: list[str] = []
         self.results: dict[str, list[str]] = {}
         outer = ET.parse(TREE).getroot().find("BehaviorTree/RecoveryNode")
         assert outer is not None and outer.get("name") == "NavigateRecovery"
         navigation, recovery = list(outer)
         assert navigation.tag == "PipelineSequence"
+        if recovery_branch is not None:
+            recovery = ET.fromstring(recovery_branch)
         self.root = RecoveryNode(
             "NavigateRecovery",
             [Action("Navigate", self.started, self.results), self._build(recovery)],
@@ -256,7 +280,8 @@ class Robot:
             return NoNewGoal("GoalUpdated")
         assert element.tag in ACTIONS, f"узел {element.tag} в ветке восстановления тесту незнаком"
         assert not children
-        return Action(element.tag, self.started, self.results)
+        # Имя из файла отличает паузу перед отъездом (CostmapRefills) от восстановления Wait.
+        return Action(element.get("name", element.tag), self.started, self.results)
 
     def goal(self, navigation: list[str], cancel_after_ticks: int | None = None) -> str:
         """Одна цель NavigateToPose. ``navigation`` — исходы навигационной ветки по порядку попыток."""
@@ -281,8 +306,12 @@ class Robot:
             stack.extend(node.children)
 
     def recoveries(self) -> list[str]:
-        """Что запускалось из восстановлений, без очистки карт и самой навигации."""
-        return [name for name in self.started if name not in {"Navigate", "ClearEntireCostmap"}]
+        """Что запускалось из восстановлений, без очистки карт, паузы перед отъездом и самой навигации."""
+        return [name for name in self.started if name in RECOVERIES]
+
+    def clears(self) -> int:
+        """Сколько раз звали очистку карт."""
+        return sum(1 for name in self.started if name.startswith("Clear"))
 
 
 def test_recovery_branch_is_the_round_robin_this_model_knows():
@@ -290,7 +319,12 @@ def test_recovery_branch_is_the_round_robin_this_model_knows():
     actions = ET.parse(TREE).getroot().find("BehaviorTree/RecoveryNode/ReactiveFallback/RoundRobin")
     assert actions is not None
     assert [child.tag for child in actions] == ["Sequence", "Spin", "Wait"]
-    assert [child.tag for child in actions.find("Sequence")] == ["ClearEntireCostmap", "ClearEntireCostmap", "BackUp"]
+    first = actions.find("Sequence")
+    assert [child.tag for child in first] == ["ClearEntireCostmap", "ClearEntireCostmap", "Wait", "Fallback"]
+    assert [child.tag for child in first.find("Fallback")] == ["BackUp", "DriveOnHeading"]
+    # Пауза перед отъездом названа: по имени её отличают от восстановления Wait и модель, и журнал теста.
+    assert first.find("Wait").get("name") == "CostmapRefills"
+    assert actions.find("Wait").get("name") is None
 
 
 def test_backup_is_every_third_recovery_not_every_one():
@@ -300,7 +334,7 @@ def test_backup_is_every_third_recovery_not_every_one():
         assert robot.goal([FAILURE, SUCCESS]) == SUCCESS
     assert robot.recoveries() == ["BackUp", "Spin", "Wait"] * 3
     # Очистка карт стоит в том же ребёнке, что и отъезд: она тоже идёт раз в три восстановления.
-    assert robot.started.count("ClearEntireCostmap") == 2 * 3
+    assert robot.clears() == 2 * 3
 
 
 #: Стенд HIL 12.12.2026, сеанс 11:16–12:09Z (nav2-humble-dev-4e57ca7, контейнер nav2 не перезапускался): пробы
@@ -364,15 +398,70 @@ def test_goal_cancelled_in_the_middle_of_a_recovery_restarts_the_cycle():
     assert robot.recoveries() == ["BackUp", "Spin", "BackUp"]
 
 
-def test_failed_action_passes_the_turn_on_within_the_same_recovery():
-    """Действие отказало — ``RoundRobin`` тем же заходом берёт следующее; откажут все три — отказ цели."""
+def test_backup_refused_drives_forward_within_the_same_recovery():
+    """Отъезд назад отказал (сзади препятствие) — тем же восстановлением ход вперёд; круг идёт дальше к Spin."""
     robot = Robot()
     robot.results["BackUp"] = [FAILURE]
     assert robot.goal([FAILURE, SUCCESS]) == SUCCESS
-    assert robot.recoveries() == ["BackUp", "Spin"]
-    robot.results.update({"Wait": [FAILURE], "BackUp": [FAILURE], "Spin": [FAILURE]})
+    assert robot.recoveries() == ["BackUp", "DriveOnHeading"]
+    # Отъезд удался со второй попытки — следующим в круге идёт Spin, как после удачного BackUp.
+    assert robot.goal([FAILURE, SUCCESS]) == SUCCESS
+    assert robot.recoveries() == ["BackUp", "DriveOnHeading", "Spin"]
+
+
+def test_failed_action_passes_the_turn_on_within_the_same_recovery():
+    """Заперто с обеих сторон — ``RoundRobin`` тем же заходом берёт Spin; откажут все три ребёнка — отказ цели."""
+    robot = Robot()
+    robot.results.update({"BackUp": [FAILURE], "DriveOnHeading": [FAILURE]})
+    assert robot.goal([FAILURE, SUCCESS]) == SUCCESS
+    assert robot.recoveries() == ["BackUp", "DriveOnHeading", "Spin"]
+    # Карты чистятся и тогда, когда отъезд не удался: очистка стоит до него.
+    assert robot.clears() == 2
+    robot.results.update({"Wait": [FAILURE], "BackUp": [FAILURE], "DriveOnHeading": [FAILURE], "Spin": [FAILURE]})
     assert robot.goal([FAILURE, SUCCESS]) == FAILURE
-    assert robot.recoveries() == ["BackUp", "Spin", "Wait", "BackUp", "Spin"]
+    assert robot.recoveries() == ["BackUp", "DriveOnHeading", "Spin", "Wait", "BackUp", "DriveOnHeading", "Spin"]
+
+
+#: Стенд HIL 12.12.2026, вечер, образ ветки #5568, пробы wD2, tD2, wD3, tD3 (8 минут): корпус стоит задним углом у
+#: стены, FollowPath срывается каждые 5 с. Журнал behavior_server: «Running backup» 17 раз и 17 «backup failed»
+#: («Collision Ahead - Exiting DriveOnHeading» через 0.6 с), Spin 16 раз вышел по сроку и раз по «Collision Ahead»,
+#: «Running wait» — после каждого. Корпус не освободился; ход вперёд на 0.4 м руками освободил его за 8 с.
+WEDGED_RECOVERIES = 17
+
+
+def test_wedge_recorded_on_the_stand_never_drove_away_with_the_branch_before():
+    """Прежняя ветка на записи стенда: каждое восстановление — отказ BackUp, отказ Spin и ожидание. Отъезда нет."""
+    robot = Robot(BRANCH_BEFORE)
+    for _ in range(WEDGED_RECOVERIES):
+        robot.results.update({"BackUp": [FAILURE], "Spin": [FAILURE]})
+        assert robot.goal([FAILURE, SUCCESS]) == SUCCESS
+    assert robot.recoveries() == ["BackUp", "Spin", "Wait"] * WEDGED_RECOVERIES
+    assert "DriveOnHeading" not in robot.started
+
+
+def test_same_wedge_drives_forward_on_the_first_recovery_with_the_branch_in_the_file():
+    """Та же поза и те же отказы на ветке из файла: первое же восстановление едет вперёд."""
+    robot = Robot()
+    robot.results.update({"BackUp": [FAILURE], "Spin": [FAILURE]})
+    assert robot.goal([FAILURE, SUCCESS]) == SUCCESS
+    assert robot.recoveries() == ["BackUp", "DriveOnHeading"]
+    # Пауза перед отъездом стоит между очисткой карт и BackUp: проверка столкновения видит уже заполненную карту.
+    first_recovery = robot.started[robot.started.index("Navigate") + 1 :]
+    assert first_recovery[:4] == [
+        "ClearLocalCostmap-Subtree",
+        "ClearGlobalCostmap-Subtree",
+        "CostmapRefills",
+        "BackUp",
+    ]
+
+
+def test_wait_before_the_escape_is_not_counted_as_a_recovery():
+    """Пауза CostmapRefills — часть отъезда: в круге по-прежнему три восстановления, и Wait из них — третье."""
+    robot = Robot()
+    for _ in range(3):
+        assert robot.goal([FAILURE, SUCCESS]) == SUCCESS
+    assert robot.recoveries() == ["BackUp", "Spin", "Wait"]
+    assert robot.started.count("CostmapRefills") == 1
 
 
 @pytest.mark.parametrize("failures", [6, 7])

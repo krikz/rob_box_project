@@ -585,6 +585,7 @@ jobs:
             tests/unit/scripts/test_telegram_studio_video_delivery.py \
             tests/unit/scripts/test_telegram_studio_video_own_run.py \
             tests/unit/scripts/test_telegram_studio_video_reuse.py \
+            tests/unit/scripts/test_wifi_keepawake.py \
             tests/unit/scripts/test_wifi_link_check.py \
             tests/unit/scripts/test_write_image_versions.py \
             tests/unit/e2e_scripts/test_e2e_bare_wake_russian_voice.py \
