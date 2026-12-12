@@ -621,6 +621,7 @@ jobs:
             tests/unit/e2e_scripts/test_issue_4077_n802_min_count_end.py \
             tests/unit/e2e_scripts/test_issue_4077_presynth_scenario_too_long.py \
             tests/unit/e2e_scripts/test_issue_4077_requires_and_narrow.py \
+            tests/unit/e2e_scripts/test_issue_4077_resume_with_acts_filter.py \
             tests/unit/e2e_scripts/test_issue_4086_cast_in_catalog.py \
             tests/unit/e2e_scripts/test_issue_4157_five_facts_finale.py \
             tests/unit/e2e_scripts/test_issue_4196_false_greens.py \
