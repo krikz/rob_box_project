@@ -53,6 +53,13 @@
 #      действующего значения (`sshd -T`), `systemctl reload ssh`, если служба работает. reload
 #      открытые сеансы не рвёт. Любой отказ после установки возвращает прежний файл: настройки,
 #      которые sshd не принял, на плате не остаются.
+#   8. Настройки chrony. /etc/chrony/chrony.conf, который писал scripts/maintenance/setup_chrony.sh
+#      (первая строка — его маркер), сверяется с тем, что этот скрипт пишет для роли платы сейчас
+#      (`setup_chrony.sh --print-config`). Адрес сервера времени и сеть `allow` берутся из файла на
+#      плате: их задают при установке. После установки работающий chrony перезапускается: настройки
+#      он читает только при старте. Перезапуск начинает счёт шагов заново — часы, которые chrony
+#      подтягивал плавно, сразу шагают (#5349). Если chrony с новым файлом не стартовал, прежний файл
+#      возвращается и chrony стартует с ним.
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
@@ -61,7 +68,9 @@
 # containerd (признак — файл юнита containerd.service в каталогах systemd), таймер
 # часов (признак — каталог /etc/chrony: скрипт часов спрашивает chrony), починка
 # журналов (признак — файл юнита docker.service) и файл sshd (признак — каталог
-# /etc/ssh/sshd_config.d и строка Include с ним в /etc/ssh/sshd_config).
+# /etc/ssh/sshd_config.d и строка Include с ним в /etc/ssh/sshd_config). Настройки
+# chrony скрипт меняет, только если файл на плате писал setup_chrony.sh для этой же
+# роли: файл, написанный руками или пакетом, остаётся как есть.
 #
 # Параметры:
 #   --role <роль>    main | vision | sound
@@ -134,6 +143,9 @@ DOCKER_LOG_UNIT="robbox-docker-log-repair.service"
 SSHD_CONFIG="$root/etc/ssh/sshd_config"
 SSHD_DROPIN_DIR="$root/etc/ssh/sshd_config.d"
 SSHD_IPQOS_SRC="$REPO/host/common/ssh/10-ipqos-none.conf"
+CHRONY_CONF_DST="$root/etc/chrony/chrony.conf"
+CHRONY_SETUP="$REPO/scripts/maintenance/setup_chrony.sh"
+CHRONY_MARKER="# managed-by: scripts/maintenance/setup_chrony.sh (ADR-0137)"
 
 pending=0
 synced=0
@@ -589,6 +601,105 @@ sync_sshd_ipqos() {
     fi
 }
 
+# Настройки chrony, какими setup_chrony.sh пишет их для роли платы. Адрес сервера времени (клиент)
+# и сеть `allow` (Main Pi) берутся из файла на плате: их задают при установке, деплой их не меняет.
+chrony_expected_conf() {
+    local server subnet
+    server="$(awk '$1 == "server" { print $2; exit }' "$CHRONY_CONF_DST" 2> /dev/null)"
+    subnet="$(awk '$1 == "allow" { print $2; exit }' "$CHRONY_CONF_DST" 2> /dev/null)"
+    if [ -n "$subnet" ]; then
+        export ROBBOX_ALLOW_SUBNET="$subnet"
+    fi
+    if [ -n "$server" ]; then
+        bash "$CHRONY_SETUP" --print-config --role "$role" --server "$server"
+    else
+        bash "$CHRONY_SETUP" --print-config --role "$role"
+    fi
+}
+
+# Отказ после установки настроек chrony: прежний файл возвращается, chrony стартует с ним.
+# Здесь `restart`, а не `try-restart`: после неудачного старта служба уже не работает.
+chrony_conf_undo() {
+    local name="$1" previous="$2" reason="$3" restored=0
+    if as_root install -m 0644 "$previous" "$CHRONY_CONF_DST" && as_root systemctl restart chrony; then
+        restored=1
+    fi
+    rm -f "$previous"
+    if [ "$restored" -eq 1 ]; then
+        echo "✗ $name: $reason; прежний файл возвращён, chrony стартовал с ним" >&2
+    else
+        echo "✗ $name: $reason; вернуть прежний файл или запустить chrony не удалось — проверьте $CHRONY_CONF_DST и \`systemctl status chrony\`: без chrony часы платы расходятся с Main Pi" >&2
+    fi
+    return 1
+}
+
+sync_chrony_conf() {
+    local name="настройки chrony" file_role expected="" previous="" restarted=0
+    if [ ! -f "$CHRONY_SETUP" ]; then
+        echo "= $name: в чекауте нет scripts/maintenance/setup_chrony.sh — пропуск"
+        return 0
+    fi
+    if [ ! -f "$CHRONY_CONF_DST" ]; then
+        echo "— $name: на плате нет /etc/chrony/chrony.conf — пропуск"
+        return 0
+    fi
+    if ! grep -qxF -- "$CHRONY_MARKER" "$CHRONY_CONF_DST"; then
+        echo "— $name: /etc/chrony/chrony.conf писал не setup_chrony.sh (нет его маркера) — пропуск"
+        return 0
+    fi
+    file_role="$(sed -n 's/^# role: //p' "$CHRONY_CONF_DST" | head -n 1)"
+    if [ "$file_role" != "$role" ]; then
+        echo "✗ $name: файл на плате написан для роли «${file_role:-не указана}», а плата — $role; файл не тронут" >&2
+        return 1
+    fi
+    if ! expected="$(mktemp)" || ! (chrony_expected_conf) > "$expected" || [ ! -s "$expected" ]; then
+        echo "✗ $name: setup_chrony.sh --print-config не дал настроек для роли $role" >&2
+        rm -f "$expected"
+        return 1
+    fi
+    if cmp -s "$expected" "$CHRONY_CONF_DST"; then
+        echo "= $name: совпадает с чекаутом"
+        rm -f "$expected"
+        return 0
+    fi
+    echo "~ $name: отличается от чекаута"
+    diff -u "$CHRONY_CONF_DST" "$expected" | sed -e '1,2d' -e 's/^/    /'
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        rm -f "$expected"
+        return 0
+    fi
+    # Прежний файл сохраняется для возврата: с настройками, которые chronyd не принял, служба не
+    # стартует, и часы платы уходят от Main Pi.
+    if ! previous="$(mktemp)" || ! cat "$CHRONY_CONF_DST" > "$previous"; then
+        echo "✗ $name: не удалось сохранить прежний файл для возврата — установка не начата" >&2
+        rm -f "$expected" "$previous"
+        return 1
+    fi
+    if ! as_root install -m 0644 "$expected" "$CHRONY_CONF_DST"; then
+        echo "✗ $name: установка не удалась" >&2
+        rm -f "$expected" "$previous"
+        return 1
+    fi
+    rm -f "$expected"
+    # chronyd читает настройки только при старте. Работающая служба перезапускается; остановленная
+    # остаётся остановленной и прочитает файл при своём старте.
+    if [ "$(systemctl is-active chrony 2> /dev/null)" = active ]; then
+        if ! as_root systemctl restart chrony; then
+            chrony_conf_undo "$name" "$previous" "chrony с новыми настройками не стартовал"
+            return 1
+        fi
+        restarted=1
+    fi
+    rm -f "$previous"
+    synced=$((synced + 1))
+    if [ "$restarted" -eq 1 ]; then
+        echo "  установлен $CHRONY_CONF_DST; chrony перезапущен и сверяет часы заново"
+    else
+        echo "  установлен $CHRONY_CONF_DST; служба chrony не активна — файл подействует с её старта"
+    fi
+}
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
@@ -596,9 +707,10 @@ sync_containerd_timeout || failed=$((failed + 1))
 sync_clock_save || failed=$((failed + 1))
 sync_docker_log_repair || failed=$((failed + 1))
 sync_sshd_ipqos || failed=$((failed + 1))
+sync_chrony_conf || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 7. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 8. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then
