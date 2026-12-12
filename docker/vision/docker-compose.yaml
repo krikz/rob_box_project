@@ -286,6 +286,10 @@ services:
       - '--housekeeping_interval=30s'
       - '--docker_only=true'
       - '--store_container_labels=false'
+      # Без метрики disk. На хранилище образов containerd cAdvisor ради неё обходит корень каждого контейнера со
+      # всеми слоями образа: 9–13 % ядра и сотни МиБ кеша ядра на плате (#5595). Остальной список — значение
+      # по умолчанию cAdvisor v0.60.6: задать ключ значит заменить список целиком.
+      - '--disable_metrics=advtcp,cpu_topology,cpuset,disk,hugetlb,memory_numa,process,referenced_memory,resctrl,sched,tcp,udp'
     restart: unless-stopped
 
   # Агент здоровья узла (#5261): отдаёт сторожу на Sound Pi состояние контейнеров этой Pi
