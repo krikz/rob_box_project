@@ -141,3 +141,18 @@ def test_waits_for_the_router_rest_given_by_the_environment(stage: dict[str, str
     )
     assert "http://127.0.0.1:8002/@/local/router" in seen.read_text(encoding="utf-8")
     assert "Zenoh router доступен" in result.stdout
+
+
+def test_quest_node_listens_on_all_addresses_by_default(stage: dict[str, str]) -> None:
+    """Без WS_HOST — как на плате было всегда: WebSocket узла слушает все адреса."""
+    _run({**stage, "FAKE_ROS2_LIFE_S": "0.3"})
+    started = (Path(stage["MARKS"]) / "ros2.started").read_text(encoding="utf-8")
+    assert "-p ws_host:=0.0.0.0" in started, started
+    assert "-p ws_port:=8766" in started, started
+
+
+def test_quest_node_listens_where_the_stack_says(stage: dict[str, str]) -> None:
+    """Площадка задаёт WS_HOST=127.0.0.1: вход без TLS не должен быть открыт сети площадки (#5408)."""
+    _run({**stage, "WS_HOST": "127.0.0.1", "FAKE_ROS2_LIFE_S": "0.3"})
+    started = (Path(stage["MARKS"]) / "ros2.started").read_text(encoding="utf-8")
+    assert "-p ws_host:=127.0.0.1" in started, started
