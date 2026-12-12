@@ -40,7 +40,7 @@ needs_sh = pytest.mark.skipif(SH is None, reason="нет sh в PATH")
 # Чем консоль на площадке отличается от консоли на роботе: переменная -> почему.
 QUEST_DIFFERENCES = {
     "ZENOH_LISTEN_IP": "роутер площадки принимает свои сервисы на 127.0.0.1",
-    "ZENOH_ROUTER_CHECK_ATTEMPTS": "порт 8000 на katana занят другим сервисом",
+    "ZENOH_ROUTER_REST_URL": "REST роутера площадки — на порту 8002; порт 8000 на katana занят другим сервисом",
     "QUEST_HOST": "имя в сертификате — имя площадки",
     "QUEST_IP": "в сертификате адрес katana, а не Sound Pi",
     "QUEST_PIN": "умолчания нет",
@@ -152,7 +152,8 @@ def test_site_console_is_the_robot_console_with_listed_differences() -> None:
     robot_quest = yaml.safe_load(SOUND_COMPOSE.read_text(encoding="utf-8"))["services"]["quest"]
     site_quest = _services()["quest"]
     assert site_quest["command"] == robot_quest["command"]
-    assert site_quest["platform"] == "linux/arm64", "в Э1 консоль — образ робота под эмуляцией"
+    # По умолчанию — образ робота под эмуляцией (проба линка); для сеанса платформу задаёт QUEST_PLATFORM.
+    assert site_quest["platform"] == "${QUEST_PLATFORM:-linux/arm64}"
     robot_environment, site_environment = _environment(robot_quest), _environment(site_quest)
     assert set(site_environment) == set(robot_environment), (
         "набор переменных консоли на площадке разошёлся с docker/sound/docker-compose.yaml: "
@@ -175,7 +176,35 @@ def test_site_console_mounts_what_the_robot_console_mounts() -> None:
         assert mount in site_quest["volumes"], mount
         assert needed_file.is_file(), needed_file
     assert site_quest["depends_on"]["zenoh-site-router"]["condition"] == "service_healthy"
-    assert site_quest["restart"] == "no", "проба: упавшую консоль не перезапускаем"
+    assert site_quest["restart"] == "unless-stopped", "упавшая консоль поднимается сама (start_quest.sh выходит с кодом 1)"
+
+
+def test_site_console_waits_for_the_site_router_rest() -> None:
+    """start_quest.sh ждёт REST роутера по ZENOH_ROUTER_REST_URL; на площадке это REST роутера площадки."""
+    site_environment = _environment(_services()["quest"])
+    router_health = " ".join(_services()["zenoh-site-router"]["healthcheck"]["test"])
+    assert site_environment["ZENOH_ROUTER_REST_URL"] in router_health
+    script = (REPO / "docker" / "sound" / "scripts" / "quest" / "start_quest.sh").read_text(encoding="utf-8")
+    assert 'wget -qO- "${ZENOH_ROUTER_REST_URL}"' in script
+
+
+@pytest.mark.parametrize("compose_file,service", [(COMPOSE, "quest"), (SOUND_COMPOSE, "quest")])
+def test_console_healthcheck_goes_through_the_https_entry(compose_file: Path, service: str) -> None:
+    """Проверка здоровья консоли идёт путём шлема: https → Caddy → quest_node.
+
+    12.12.2026 на katana Caddy упал, а контейнер остался healthy: проверка была `pgrep -f 'caddy run' && …`
+    в форме CMD-SHELL, и pgrep находил оболочку самой проверки — в её командной строке есть оба шаблона.
+    """
+    quest = yaml.safe_load(compose_file.read_text(encoding="utf-8"))["services"][service]
+    kind, command = quest["healthcheck"]["test"]
+    assert kind == "CMD-SHELL"
+    assert "pgrep" not in command, "pgrep -f в CMD-SHELL находит оболочку самой проверки"
+    assert "curl -fsk" in command and "https://127.0.0.1:8443/healthz" in command, command
+    caddyfile = (REPO / "docker" / "sound" / "quest" / "Caddyfile").read_text(encoding="utf-8")
+    assert re.search(r"handle /healthz \{\s*reverse_proxy 127\.0\.0\.1:8766", caddyfile), (
+        "/healthz должен уходить в quest_node: иначе проверка видит только Caddy"
+    )
+    assert ":8443" in caddyfile
 
 
 @pytest.mark.parametrize(
