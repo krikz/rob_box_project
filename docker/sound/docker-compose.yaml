@@ -570,6 +570,10 @@ services:
       # WS_PORT=8766: исторически 8765 занимал сайдкар action-сервера (EADDRINUSE →
       # Caddy 404 на /quest, Phase 1.6); сайдкар удалён (ADR-0150 PR-7c ч.4в), порт quest не меняем.
       - WS_PORT=${QUEST_WS_PORT:-8766}
+      # Адрес, на котором узел слушает WebSocket (start_quest.sh → ws_host). Шлем ходит в Caddy, тот проксирует
+      # на 127.0.0.1:WS_PORT. На плате — все адреса, как было: порт виден только во внутренней сети робота.
+      # На площадке стек задаёт 127.0.0.1 (docker/site/compose.site.yaml, #5408).
+      - WS_HOST=${QUEST_WS_HOST:-0.0.0.0}
       # Фиксированный PIN для dev-сессий. Если задан — используется вместо
       # случайного из generate_pin(). Чтобы перебить: export QUEST_PIN=XXXXXX
       # до docker compose up, либо через .env (QUEST_PIN=XXXXXX).

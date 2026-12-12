@@ -45,6 +45,7 @@ QUEST_DIFFERENCES = {
     "QUEST_IP": "в сертификате адрес katana, а не Sound Pi",
     "QUEST_PIN": "умолчания нет",
     "ROBOT_ID": "умолчания нет",
+    "WS_HOST": "WebSocket узла слушает только 127.0.0.1: вход шлема — Caddy, а контейнер работает в сети хоста",
 }
 
 
@@ -162,6 +163,23 @@ def test_site_console_is_the_robot_console_with_listed_differences() -> None:
     )
     different = sorted(name for name in site_environment if site_environment[name] != robot_environment[name])
     assert different == sorted(QUEST_DIFFERENCES), different
+
+
+def test_site_console_websocket_is_not_open_to_the_site_network() -> None:
+    """WebSocket узла на площадке слушает только петлевой адрес (#5408).
+
+    12.12.2026 на katana консоль из родного образа слушала `0.0.0.0:8766`: контейнер работает в сети хоста, и вход
+    без TLS был открыт всей сети площадки в обход Caddy. На плате тот же порт виден только во внутренней сети робота.
+    """
+    site_environment = _environment(_services()["quest"])
+    assert site_environment["WS_HOST"] == "127.0.0.1"
+    script = (REPO / "docker" / "sound" / "scripts" / "quest" / "start_quest.sh").read_text(encoding="utf-8")
+    assert '-p ws_host:="${WS_HOST:-0.0.0.0}"' in script, "start_quest.sh должен передать WS_HOST узлу"
+    # Caddy ходит к узлу по петлевому адресу — вход https от этой правки не зависит.
+    caddyfile = (REPO / "docker" / "sound" / "quest" / "Caddyfile").read_text(encoding="utf-8")
+    proxied = re.findall(r"reverse_proxy\s+(\S+):8766", caddyfile)
+    assert proxied and set(proxied) == {"127.0.0.1"}, proxied
+    assert _services()["quest"]["network_mode"] == "host"
 
 
 def test_site_console_mounts_what_the_robot_console_mounts() -> None:
