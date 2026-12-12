@@ -164,6 +164,44 @@ def test_owner_voice_survives_the_whole_harness_run(tmp_path, monkeypatch):
 
 
 @needs_bash
+def test_inheriting_act_runs_in_robot_default_voice_then_owner_voice_returns(tmp_path):
+    """Акт с ``inherits_previous_act=true`` сессию не сбрасывает -- голос по умолчанию к нему сам не возвращается, а
+    прошлый акт серии вернул голос владельца. Харнесс ставит голос робота по умолчанию на время акта и возвращает
+    голос владельца после него: акты марафона идут на одном голосе, владелец после каждого слышит свой."""
+    rc, out, err, state = run_harness(tmp_path, "\n".join([
+        "remember_robot_tts_voice",
+        "use_robot_default_voice_for_act",
+        'echo "В_АКТЕ $(cat "$FAKE_ROBOT_STATE/tts_voice_state.json")"',
+        "restore_robot_tts_default",
+    ]))
+    assert rc == 0, (out, err)
+    assert 'В_АКТЕ {"provider": "minimax", "requested": "male-qn-qingse", "applied": "male-qn-qingse"}' in out, out
+    assert [c["parameters"] for c in tool_calls(state)] == [
+        {"voice": "default"}, {"voice": "Russian_ReliableMan", "provider": "minimax"}]
+    assert "на время акта голос робота по умолчанию: provider=minimax voice=male-qn-qingse" in out, out
+    assert voice_now(state) == ("minimax", "Russian_ReliableMan")
+
+
+@needs_bash
+def test_inheriting_act_without_chosen_voice_calls_nothing(tmp_path):
+    """Голос не выбирали: робот и так на голосе по умолчанию -- лишнего вызова на старте наследующего акта нет."""
+    rc, out, err, state = run_harness(tmp_path, "remember_robot_tts_voice\nuse_robot_default_voice_for_act",
+                                      voice_before=None)
+    assert rc == 0, (out, err)
+    assert tool_calls(state) == []
+
+
+def test_inheriting_branch_of_act_isolation_sets_default_voice():
+    """Вызов стоит в ветке наследующего акта: там, где сброс сессии пропущен намеренно, а не рядом со сбросом."""
+    script = E2E_SCRIPT.read_text(encoding="utf-8")
+    isolate = script[script.index("isolate_act_start() {"):script.index("# --- issue #2809")]
+    skipped_at = isolate.index("сброс сессии пропущен намеренно")
+    call_at = isolate.index("use_robot_default_voice_for_act")
+    reset_at = isolate.index("reset_dialog_v2_session_for_act")
+    assert skipped_at < call_at < reset_at
+
+
+@needs_bash
 def test_chimera_before_act_comes_back_too(tmp_path):
     """Списка провайдеров в харнессе нет: стояла Химера -- вернётся Химера (до #5548 её не было в белом списке)."""
     chimera = {"provider": "chimera", "requested": "химера детская", "applied": "chimera_child"}

@@ -718,8 +718,9 @@ MCPPY
 }
 
 # argv[1] = провайдер, argv[2] = голос в base64 (id бывает с пробелами и скобками:
-# «Chinese (Mandarin)_Gentle_Senior») либо «-» — дефолт провайдера. Ответ /mcp/result
-# на set_voice либо {"error": ...}.
+# «Chinese (Mandarin)_Gentle_Senior») либо «-» — дефолт провайдера. Провайдер «default» —
+# голос робота по умолчанию: провайдера и голос подставит сам тул (как на «верни обычный
+# голос»). Ответ /mcp/result на set_voice либо {"error": ...}.
 _e2e_tts_restore_py() {
     _e2e_mcp_client_py
     cat <<'TTSPY'
@@ -727,19 +728,70 @@ import base64
 provider = sys.argv[1]
 voice_b64 = sys.argv[2] if len(sys.argv) > 2 else "-"
 from rob_box_dialog_host.tts_voice_registry import default_voice_for
-voice = default_voice_for(provider) if voice_b64 == "-" else base64.b64decode(voice_b64).decode("utf-8")
-if not voice:
-    print(json.dumps({"error": "no default voice for provider %r" % provider}))
-    sys.exit(3)
+if provider == "default":
+    parameters = {"voice": "default"}
+else:
+    voice = default_voice_for(provider) if voice_b64 == "-" else base64.b64decode(voice_b64).decode("utf-8")
+    if not voice:
+        print(json.dumps({"error": "no default voice for provider %r" % provider}))
+        sys.exit(3)
+    parameters = {"voice": voice, "provider": provider}
 mcp = McpClient("e2e_tts_restore", "e2e-tts-restore-")
 if not mcp.can_sign:
     print(json.dumps({"error": "no /mcp/execute secret to sign with"}))
     sys.exit(3)
-payload = mcp.call("set_voice", {"voice": voice, "provider": provider}, 20.0)
+payload = mcp.call("set_voice", parameters, 20.0)
 mcp.close()
 print(json.dumps(payload if payload is not None else {"error": "timeout: no /mcp/result for set_voice"}, ensure_ascii=False))
 sys.exit(0 if payload is not None else 2)
 TTSPY
+}
+
+# _robot_set_voice() — подписанный set_voice в обход LLM. $1 = провайдер (слово из строчных
+# букв, цифр и «_»; «default» — голос робота по умолчанию), $2 = голос в base64 либо «-».
+# Печатает «OK<TAB>провайдер<TAB>применённый голос» либо «FAIL<TAB>причина».
+_robot_set_voice() {
+    local code_b64 out result_line
+    code_b64="$(_e2e_tts_restore_py | base64 | tr -d '\n\r')"
+    # robot_ros принимает ОДНУ строку команды (её разбирает eval на роботе,
+    # как у «ros2 param get '…'» выше) — кавычки ставим сами. В строке только
+    # base64-алфавит («-» вместо голоса — дефолт провайдера) и проверенное имя провайдера.
+    out="$(robot_ros "python3 -c \"import base64;exec(base64.b64decode('${code_b64}').decode())\" '$1' '$2'" 2>/dev/null)"
+    result_line="$(printf '%s\n' "$out" | grep -a '^{' | tail -1 | sed 's/^[^{]*//; s/}[^}]*$/}/')"
+    # Ответ set_voice: data.voice_applied (VoiceOutcome, ADR-0150 PR-4 ч.3); voice_set — формат до него.
+    printf '%s' "$result_line" | python3 -c 'import json, sys
+try:
+    p = json.load(sys.stdin)
+except Exception:
+    print("FAIL\tнет JSON-ответа"); sys.exit(0)
+r = p.get("result") if isinstance(p.get("result"), dict) else {}
+d = r.get("data") if isinstance(r.get("data"), dict) else {}
+if r.get("success") is True:
+    print("OK\t%s\t%s" % (d.get("provider", ""), d.get("voice_applied") or d.get("voice_set") or ""))
+else:
+    print("FAIL\t%s" % (p.get("error") or r.get("error") or d.get("reason") or r.get("message") or "success!=true"))
+' 2>/dev/null
+}
+
+# use_robot_default_voice_for_act() — issue #5548, акт с inherits_previous_act=true. Сессию он не
+# сбрасывает, значит и голос по умолчанию к нему сам не возвращается (ADR-0150 A10), а прошлый акт
+# серии только что вернул роботу голос владельца. Акты судятся на голосе робота по умолчанию
+# (n402 «каким голосом ты говоришь», длительности реплик под перебивание): ставим его тем же
+# подписанным set_voice; после акта restore_robot_tts_default вернёт голос владельца. Голос не
+# выбирали (снимка нет) — робот и так на своём голосе, вызова нет. Провал — громко, не фатал.
+use_robot_default_voice_for_act() {
+    [ -n "${E2E_TTS_VOICE_BEFORE:-}" ] || return 0
+    local verdict before="${E2E_TTS_VOICE_BEFORE%%$'\x1f'*}/${E2E_TTS_VOICE_BEFORE#*$'\x1f'}"
+    verdict="$(_robot_set_voice default -)"
+    case "$verdict" in
+        OK*)
+            log "🎙️ TTS: акт наследует сессию — на время акта голос робота по умолчанию: provider=$(printf '%s' "$verdict" | cut -f2) voice=$(printf '%s' "$verdict" | cut -f3); после акта вернётся ${before}"
+            ;;
+        *)
+            log "⚠️ TTS: акт наследует сессию, а голос робота по умолчанию НЕ поставлен ($(printf '%s' "$verdict" | cut -f2-)) — акт идёт голосом ${before}"
+            ;;
+    esac
+    return 0
 }
 
 # --- issue #3871 — музыка не должна переживать прогон ---------------------------
@@ -1640,7 +1692,7 @@ restore_robot_tts_default() {
     # #4027: скорость и тон возвращает restore_node_params (идёт в trap EXIT следом), здесь -- только голос.
     # #5548: голос возвращается тот, что стоял до акта (E2E_TTS_VOICE_BEFORE); не прочитан -- дефолт провайдера.
     [ -n "${E2E_RUN_BEFORE:-}" ] || return 0
-    local logs provider voice="" voice_b64="-" what why now="" marked=0 code_b64 out result_line verdict
+    local logs provider voice="" voice_b64="-" what why now="" marked=0 verdict
     # Строки, доказывающие, что за прогон голос/провайдер МЕНЯЛИ (а не что
     # тул есть в каталоге tools(N) — тот лежит в логе на каждом ходе).
     local markers_re="\[set_voice\] voice=|\[issue 1765\] set_provider: '"
@@ -1681,25 +1733,7 @@ restore_robot_tts_default() {
             return 0
             ;;
     esac
-    code_b64="$(_e2e_tts_restore_py | base64 | tr -d '\n\r')"
-    # robot_ros принимает ОДНУ строку команды (её разбирает eval на роботе,
-    # как у «ros2 param get '…'» выше) — кавычки ставим сами. В строке только
-    # base64-алфавит («-» вместо голоса — дефолт провайдера) и проверенное выше имя провайдера.
-    out="$(robot_ros "python3 -c \"import base64;exec(base64.b64decode('${code_b64}').decode())\" '${provider}' '${voice_b64}'" 2>/dev/null)"
-    result_line="$(printf '%s\n' "$out" | grep -a '^{' | tail -1 | sed 's/^[^{]*//; s/}[^}]*$/}/')"
-    # Ответ set_voice: data.voice_applied (VoiceOutcome, ADR-0150 PR-4 ч.3); voice_set — формат до него.
-    verdict="$(printf '%s' "$result_line" | python3 -c 'import json, sys
-try:
-    p = json.load(sys.stdin)
-except Exception:
-    print("FAIL\tнет JSON-ответа"); sys.exit(0)
-r = p.get("result") if isinstance(p.get("result"), dict) else {}
-d = r.get("data") if isinstance(r.get("data"), dict) else {}
-if r.get("success") is True:
-    print("OK\t%s\t%s" % (d.get("provider", ""), d.get("voice_applied") or d.get("voice_set") or ""))
-else:
-    print("FAIL\t%s" % (p.get("error") or r.get("error") or d.get("reason") or r.get("message") or "success!=true"))
-' 2>/dev/null)"
+    verdict="$(_robot_set_voice "$provider" "$voice_b64")"
     case "$verdict" in
         OK*)
             if [ -n "$voice" ]; then

@@ -30,7 +30,9 @@
 #      уходит set_voice с голосом и провайдером до акта, а при «-» — дефолт провайдера;
 #  13. голос сменился БЕЗ строки тула в журнале (сброс сессии в начале акта возвращает
 #      голос по умолчанию, ADR-0150 A10; run 48974601581) -> возврат всё равно идёт:
-#      после акта сверяется сам файл выбора.
+#      после акта сверяется сам файл выбора;
+#  14. наследующий акт (сессию не сбрасывает): use_robot_default_voice_for_act ставит голос
+#      робота по умолчанию на время акта, если до акта стоял выбранный голос.
 #
 # Офлайн: source e2e_voice_lib.sh + свои robot_ros()/log()/ROBOT_SSH.
 # Запуск: bash scripts/testing/test_e2e_tts_restore.sh
@@ -46,6 +48,7 @@ LIB="$REPO_ROOT/scripts/ci/e2e/e2e_voice_lib.sh"
 source "$LIB" 2>/dev/null
 type restore_robot_tts_default >/dev/null 2>&1 || { echo "FATAL: restore_robot_tts_default не определена"; exit 2; }
 type remember_robot_tts_voice >/dev/null 2>&1 || { echo "FATAL: remember_robot_tts_voice не определена"; exit 2; }
+type use_robot_default_voice_for_act >/dev/null 2>&1 || { echo "FATAL: use_robot_default_voice_for_act не определена"; exit 2; }
 
 PASS=0
 FAIL=0
@@ -327,7 +330,7 @@ class _Publisher:
         self.node.on_result(_Message(json.dumps({
             "tool_name": request["tool_name"], "request_id": request["request_id"],
             "result": {"success": True, "data": {"status": "applied", "voice_applied": params["voice"],
-                                                  "provider": params["provider"]}},
+                                                  "provider": params.get("provider", "")}},
         }, ensure_ascii=False)))
 
 
@@ -382,7 +385,7 @@ run_container_code() {
     python3 -c 'import json, sys
 for line in open(sys.argv[1], encoding="utf-8"):
     r = json.loads(line)
-    print("\t".join([r["tool_name"], r["parameters"]["voice"], r["parameters"]["provider"], r.get("sender", "")]))
+    print("\t".join([r["tool_name"], r["parameters"]["voice"], r["parameters"].get("provider", "<нет>"), r.get("sender", "")]))
 ' "$WORKDIR/stub_calls.txt" 2>/dev/null
 }
 
@@ -403,6 +406,34 @@ sent="$(run_container_code)"
 [ "$sent" = "set_voice"$'\t'"anton"$'\t'"yandex"$'\t'"harness" ] \
     && ok "12: голос до акта не прочитан («-») — код берёт дефолт провайдера из каталога (yandex/anton)" \
     || bad "12: при «-» в /mcp/execute ушло '$sent' ($(tail -1 "$WORKDIR/container_err.txt" 2>/dev/null))"
+
+# 14. Наследующий акт: голос робота по умолчанию ставит харнесс (сброса сессии, который вернул бы его сам, нет).
+reset_case "$CATALOG_DUMP" "yandex" "$(ok_json minimax male-qn-qingse)" "$OWNER_STATE"
+use_robot_default_voice_for_act
+if [ "$(sed -n '4p' "$WORKDIR/py_args.txt" 2>/dev/null)" = "default" ] && [ "$(sed -n '5p' "$WORKDIR/py_args.txt")" = "-" ]; then
+    ok "14: до акта стоял выбранный голос — уходит set_voice «default»"
+else
+    bad "14: вызова нет или не те аргументы: $(sed -n '4,5p' "$WORKDIR/py_args.txt" 2>/dev/null | tr '\n' ' ')"
+fi
+grep -q "акт наследует сессию — на время акта голос робота по умолчанию: provider=minimax voice=male-qn-qingse; после акта вернётся minimax/Russian_ReliableMan" "$WORKDIR/log.txt" \
+    && ok "14: в логе — какой голос на время акта и какой вернётся" \
+    || bad "14: нет строки о голосе на время акта: $(cat "$WORKDIR/log.txt")"
+sent="$(run_container_code)"
+[ "$sent" = "set_voice"$'\t'"default"$'\t'"<нет>"$'\t'"harness" ] \
+    && ok "14: код в контейнере шлёт set_voice(voice=default) без провайдера — его подставит тул" \
+    || bad "14: в /mcp/execute ушло '$sent' ($(tail -1 "$WORKDIR/container_err.txt" 2>/dev/null))"
+
+reset_case "$CATALOG_DUMP" "yandex" "$FAIL_JSON" "$OWNER_STATE"
+use_robot_default_voice_for_act
+grep -q "голос робота по умолчанию НЕ поставлен (voice_unavailable) — акт идёт голосом minimax/Russian_ReliableMan" "$WORKDIR/log.txt" \
+    && ok "14: отказ set_voice — громко, акт не валится" \
+    || bad "14: отказ не залогирован: $(cat "$WORKDIR/log.txt")"
+
+reset_case "$CATALOG_DUMP" "yandex" "$OK_JSON"
+use_robot_default_voice_for_act
+[ ! -f "$WORKDIR/py_args.txt" ] \
+    && ok "14: голос не выбирали (снимка нет) — вызова нет, робот и так на своём голосе" \
+    || bad "14: лишний вызов set_voice при пустом снимке"
 
 # 13. Сброс сессии в начале акта вернул голос по умолчанию: в журнале ни одной строки тула, но выбор уже другой.
 DEFAULT_STATE='{"provider": "minimax", "requested": "male-qn-qingse", "applied": "male-qn-qingse"}'

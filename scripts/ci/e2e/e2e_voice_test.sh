@@ -995,6 +995,8 @@ isolate_act_start() {  # $1 = файл сценария
     fi
     if [ "$inherits" = "0" ]; then
         log "🔗 акт наследует окно диалога прошлого акта (inherits_previous_act=true) — сброс сессии пропущен намеренно"
+        # #5548: без сброса нет и возврата голоса по умолчанию (ADR-0150 A10), а прошлый акт вернул голос владельца
+        use_robot_default_voice_for_act
     else
         reset_dialog_v2_session_for_act
     fi

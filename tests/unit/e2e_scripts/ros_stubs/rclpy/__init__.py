@@ -79,6 +79,8 @@ def _reaction_to_injection():
 def _set_voice(params):
     """Тул ``set_voice``: исход как у ``rob_box_mcp_tools.voice_request.outcome_data``, выбор -- в файл tts_node."""
     voice, provider = str(params.get("voice") or ""), str(params.get("provider") or "")
+    if voice == "default":  # «обычный голос»: провайдера и голос подставляет тул (robot_default_voice)
+        provider, voice = "minimax", "male-qn-qingse"
     if os.environ.get("FAKE_VOICE_REJECT") == "1":
         return {"success": False, "message": "Голос %s недоступен." % voice,
                 "data": {"status": "fallback", "voice_requested": voice, "voice_applied": "", "provider": provider,
