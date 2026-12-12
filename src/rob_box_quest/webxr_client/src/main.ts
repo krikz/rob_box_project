@@ -14,7 +14,7 @@
 
 import type * as THREE from "three";
 import { Connection, type ConnectionOptions } from "./wire/connection";
-import { createCaptainBridge, MAIN_SCREEN_TOPIC } from "./scene/captain_bridge";
+import { createCaptainBridge, MAIN_SCREEN_TOPIC, type BridgeUploadStats } from "./scene/captain_bridge";
 import {
   SubscriptionManager,
   videoPlaceholderLines,
@@ -161,6 +161,8 @@ export function bootstrap(opts: BootstrapOptions): {
   getWalkPose(): WalkPose;
   /** Сцена мостика — для отладочного хука симулятора (window.__robBoxSim). */
   readonly scene: THREE.Scene;
+  /** Счётчики заливок текстур (issue #5539): сколько залито и сколько — посреди кадра. */
+  uploadStats(): BridgeUploadStats;
   dispose(): void;
 } {
   const url = opts.url ?? deriveWsUrl();
@@ -2147,6 +2149,7 @@ export function bootstrap(opts: BootstrapOptions): {
     setWalkPose: (pose) => desktopWalk.setPose(pose),
     getWalkPose: () => desktopWalk.getPose(),
     scene: bridge.scene,
+    uploadStats: () => bridge.uploadStats(),
     dispose(): void {
       document.removeEventListener("keydown", onHotKey);
       stopRender();

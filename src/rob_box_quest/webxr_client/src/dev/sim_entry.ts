@@ -39,16 +39,19 @@ export interface SimDebugApi {
   teleport(x: number, z: number): void;
   /** Сцена мостика (осмотр объектов из консоли). */
   scene: ReturnType<typeof bootstrap>["scene"];
+  /** Счётчики заливок текстур (issue #5539). */
+  uploadStats(): ReturnType<ReturnType<typeof bootstrap>["uploadStats"]>;
 }
 
 export function createSimDebugApi(
   robot: MockRobot,
-  handle: Pick<ReturnType<typeof bootstrap>, "setWalkPose" | "scene">
+  handle: Pick<ReturnType<typeof bootstrap>, "setWalkPose" | "scene" | "uploadStats">
 ): SimDebugApi {
   const rad = (deg: number): number => (deg * Math.PI) / 180;
   return {
     robot,
     scene: handle.scene,
+    uploadStats: () => handle.uploadStats(),
     lookAt(yawDeg: number, pitchDeg = 0): void {
       handle.setWalkPose({ yaw: rad(yawDeg), pitch: rad(pitchDeg) });
     },

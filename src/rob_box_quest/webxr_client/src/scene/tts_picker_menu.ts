@@ -20,6 +20,7 @@
 // здесь только отрисовка и геометрия — как status_hud поверх formatStatusLines.
 
 import * as THREE from "three";
+import { markTextureDirty } from "./texture_uploads";
 import {
   APPLY_TARGET_ID,
   CLOSE_TARGET_ID,
@@ -349,7 +350,7 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
     drawButton(stopBtn, "STOP", stopEnabled, stopEnabled);
     drawButton(closeBtn, "CLOSE", true);
     drawFooter(state);
-    for (const t of allTiles) t.texture.needsUpdate = true;
+    for (const t of allTiles) markTextureDirty(t.texture);
   }
 
   function targets(): Array<{ id: string; object: THREE.Object3D }> {

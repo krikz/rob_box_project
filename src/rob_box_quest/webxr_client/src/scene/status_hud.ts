@@ -12,6 +12,7 @@
 // canvas + CanvasTexture.
 
 import * as THREE from "three";
+import { markTextureDirty } from "./texture_uploads";
 import { decodeMsgpackMap } from "../wire/msgpack";
 import { floorLabel, type FloorLabel, type SupervisorState } from "../state/supervisor_state";
 
@@ -456,7 +457,7 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
       ctx.fillStyle = LEVEL_COLORS[line.level];
       ctx.fillText(line.value, valueX, cy);
     });
-    texture.needsUpdate = true;
+    markTextureDirty(texture);
   }
 
   draw();

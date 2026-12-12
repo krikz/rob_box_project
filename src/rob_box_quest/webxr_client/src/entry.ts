@@ -34,5 +34,10 @@ window.addEventListener("DOMContentLoaded", () => {
     return;
   }
 
-  bootstrap({ ...common, pin: "" });
+  const handle = bootstrap({ ...common, pin: "" });
+  // Отладка со шлема через удалённые DevTools: `__robBoxBridge.uploadStats()`
+  // — сколько текстур залито и сколько из них посреди кадра (issue #5539).
+  (window as unknown as { __robBoxBridge?: { uploadStats(): unknown } }).__robBoxBridge = {
+    uploadStats: () => handle.uploadStats()
+  };
 });

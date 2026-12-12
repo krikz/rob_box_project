@@ -17,6 +17,7 @@
 // (STREAMS_TAB_TARGET_ID) — вкладка видна всегда, даже когда панель скрыта.
 
 import * as THREE from "three";
+import { markTextureDirty } from "./texture_uploads";
 import { panelGeometry } from "./supervisor_panel";
 import {
   PROFILE_IDS,
@@ -226,7 +227,7 @@ export function createStreamsPanel(): StreamsPanelHandle {
     tabCtx.textAlign = "center";
     tabCtx.textBaseline = "middle";
     tabCtx.fillText(label, w / 2, h / 2 + 2);
-    tabTexture.needsUpdate = true;
+    markTextureDirty(tabTexture);
   }
   drawTab();
 
@@ -288,7 +289,7 @@ export function createStreamsPanel(): StreamsPanelHandle {
       ctx.fillText(formatKbps(s.kbps), row.stats.x, row.stats.y + row.stats.h * 0.3);
       ctx.fillText(`${s.fps.toFixed(1)} fps`, row.stats.x, row.stats.y + row.stats.h * 0.72);
     }
-    texture.needsUpdate = true;
+    markTextureDirty(texture);
   }
 
   function render(view: SubscriptionsView): boolean {

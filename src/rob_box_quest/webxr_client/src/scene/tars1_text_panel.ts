@@ -23,6 +23,7 @@
 // canvas-рендер и базовые стили.
 
 import * as THREE from "three";
+import { markTextureDirty } from "./texture_uploads";
 import { tarsActivityView, type TarsActivity } from "../state/tars_activity";
 import { TARS_SEGMENTS, tarsFigurePose } from "../state/tars_figure";
 import {
@@ -317,7 +318,7 @@ export function createTars1TextPanel(
     c.fillStyle = "rgba(0,0,0,0.22)";
     for (let y = 1; y < canvasHeight; y += 4) c.fillRect(0, y, canvasWidth, 1);
 
-    texture.needsUpdate = true;
+    markTextureDirty(texture);
   }
 
   function tick(nowMs: number): void {
