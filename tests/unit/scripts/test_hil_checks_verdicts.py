@@ -6,6 +6,7 @@
 import importlib.util
 import os
 import py_compile
+import re
 import shutil
 import subprocess
 import sys
@@ -962,6 +963,18 @@ def _bash_works() -> bool:
 def test_runner_syntax():
     subprocess.run(["bash", "-n", "run_checks.sh"], check=True, cwd=CHECKS)
     subprocess.run(["bash", "-n", "run_cancel_matrix.sh"], check=True, cwd=CHECKS)
+
+
+def test_default_stop_phrases_are_human_speech():
+    """#5524: реплика с именем тула - не речь человека. Стоп-слова уходят в Tier-1 ``stop_all``, тул они не зовут."""
+    script = (CHECKS / "run_checks.sh").read_text(encoding="utf-8")
+    default = re.search(r'^: "\$\{STOP_PHRASES:=([^}]*)\}"$', script, re.M).group(1)
+    phrases = default.split("|")
+    assert len(phrases) == 3
+    for phrase in phrases:
+        assert phrase.startswith("Робот, ") and phrase.endswith("."), phrase
+        assert not re.search(r"[A-Za-z_]|\bтул", phrase), phrase
+        assert not re.search(r"\b(стой|стоп|останов)", phrase.lower()), phrase
 
 
 @pytest.mark.skipif(not _bash_works(), reason="нет рабочего bash")
