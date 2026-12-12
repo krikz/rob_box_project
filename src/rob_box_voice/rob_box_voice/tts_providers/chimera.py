@@ -17,7 +17,10 @@
 словами, ``tts_normalizer``); ударения сам НЕ ставит: слово без знака ударения движок читает по короткой таблице
 частых слов, иначе с ударением на первую гласную. Знак — комбинируемый акут после гласной (``молоко́``), ``ё`` ударна
 всегда. Ставит его ``prepare`` расстановщиком ``accent`` (нода даёт ``SileroTTSProvider.accent``: он отвечает, пока
-модель Silero загружена); расстановщика нет — слова звучат как прочёл движок. Знак, пришедший в тексте, не теряется.
+модель Silero загружена). Когда голос Химеры выбран, адаптер просит ноду прогреть расстановщик (:meth:`chosen`):
+модель Silero грузится в фоне, первые реплики до конца загрузки звучат как прочёл движок. Для них своё имя
+адаптер подсказывает сам (:data:`OWN_STRESS`): «Говорю голосом Химера» — первое, что слышит человек.
+Знак, пришедший в тексте, не теряется.
 Пауз такта нет: рэп Химерой — без такта, строкой в логе (как у Silero и Yandex, :mod:`.beat`).
 """
 
@@ -67,6 +70,9 @@ _PLUS_VOWEL = re.compile(rf"\+([{_VOWELS}])", re.IGNORECASE)
 Run = Callable[..., Any]
 #: Расстановщик ударений: текст → текст, где ударная гласная отмечена ``+`` перед ней («прив+ет», как у Silero).
 Accent = Callable[[str], str]
+#: Слова, которые адаптер ударяет сам, пока расстановщика нет: основа слова → сколько букв до ударной гласной
+#: включительно. Только своё имя: частые слова движок знает сам, а «химера» читает с ударением на «и».
+OWN_STRESS = {"химер": 4}
 
 
 class ChimeraError(RuntimeError):
@@ -120,6 +126,19 @@ def stressed(text: str, accent: Optional[Accent]) -> str:
         return _PLUS_VOWEL.sub(lambda hit: hit.group(1) + ACUTE, token).replace("+", "")
 
     return _WORD.sub(word, marked)
+
+
+def own_stressed(text: str) -> str:
+    """Текст, где своё имя (:data:`OWN_STRESS`) получило знак ударения; текст с ударениями не трогается."""
+    if not text or ACUTE in text:
+        return text
+
+    def word(match: "re.Match[str]") -> str:
+        token = match.group(0)
+        lead = next((cut for stem, cut in OWN_STRESS.items() if token.lower().startswith(stem)), 0)
+        return token[:lead] + ACUTE + token[lead:] if lead else token
+
+    return _WORD.sub(word, text)
 
 
 def _consonants(segments: Sequence[Mapping[str, Any]]) -> str:
@@ -185,6 +204,8 @@ class ChimeraTTSProvider(BaseTTSProvider):
         timeout_s: float = ENGINE_TIMEOUT_S,
         run: Run = subprocess.run,
         accent: Optional[Accent] = None,
+        warm_accent: Optional[Callable[[], None]] = None,
+        warm: bool = True,
     ) -> None:
         self._logger = logger
         self._default_voice = default_voice
@@ -192,6 +213,7 @@ class ChimeraTTSProvider(BaseTTSProvider):
         self._timeout_s = float(timeout_s)
         self._run = run
         self._accent = accent
+        self._warm_accent = warm_accent if warm else None
 
     # ---- доступность ----
 
@@ -203,6 +225,14 @@ class ChimeraTTSProvider(BaseTTSProvider):
         """Состояние движка одной строкой для лога старта: «готов» или причина отказа."""
         return self.refusal() or "готов"
 
+    def chosen(self) -> None:
+        """Голос Химеры выбран (зовёт владелец голоса): прошу прогреть расстановщик ударений.
+
+        Нода грузит модель Silero в фоне (``warm_accent``), повторная просьба ничего не делает. До конца загрузки
+        реплики звучат с ударениями движка. Параметр ``chimera_accent_warm: false`` прогрев выключает."""
+        if self._warm_accent is not None:
+            self._warm_accent()
+
     # ---- флаги и подготовка текста ----
 
     def capabilities(self) -> TTSCapabilities:
@@ -210,10 +240,11 @@ class ChimeraTTSProvider(BaseTTSProvider):
         return TTSCapabilities(audio_format_pcm=True, custom_endpoint=True)
 
     def prepare(self, text: str, beat_s: float = 0.0) -> str:
-        """Числа и знаки — словами (русских цифр движок не читает), затем ударения расстановщиком (:func:`stressed`);
-        такт рэпа не размечается (строка лога). Знак ударения, пришедший в тексте, остаётся как есть."""
+        """Числа и знаки — словами (русских цифр движок не читает), затем ударения расстановщиком (:func:`stressed`),
+        а пока его нет — своё имя (:func:`own_stressed`); такт рэпа не размечается (строка лога). Знак ударения,
+        пришедший в тексте, остаётся как есть."""
         text = without_beat(self.name, text, beat_s, self._logger.info)
-        return stressed(text if self.capabilities().reads_digits else spell_out(text), self._accent)
+        return own_stressed(stressed(text if self.capabilities().reads_digits else spell_out(text), self._accent))
 
     def _build_request_payload(
         self, text: str, settings: TTSSettings, voice_meta: Optional[TTSVoice]
@@ -283,7 +314,9 @@ __all__ = [
     "ChimeraTTSProvider",
     "SAMPLE_RATE",
     "body_of",
+    "OWN_STRESS",
     "ipa_of",
+    "own_stressed",
     "read_wav",
     "sentences",
     "stressed",

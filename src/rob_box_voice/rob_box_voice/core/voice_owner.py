@@ -30,6 +30,14 @@ def engine_refusal(node: Any, provider: str) -> str:
     return str(refusal() or "") if callable(refusal) else ""
 
 
+def engine_chosen(node: Any, provider: str) -> None:
+    """Сказать адаптеру провайдера, что его голос выбран (``_<провайдер>_tts.chosen()``): Химера по этому слову
+    просит прогреть расстановщик ударений (#5492). Адаптера или такого метода нет — ничего."""
+    chosen = getattr(getattr(node, f"_{provider}_tts", None), "chosen", None)
+    if callable(chosen):
+        chosen()
+
+
 def read_state(path: str) -> Dict[str, Any]:
     """Сохранённый выбор; нет файла или он битый - пусто (старт с дефолтов провайдера)."""
     try:
@@ -120,4 +128,5 @@ class VoiceOwner:
                 {"provider": provider, "voice": voice, "source": source})))
         param_name, display = self._node._param_for_set_voice_provider(provider)
         self._node._apply_set_voice(param_name, display, provider, voice, source)
+        engine_chosen(self._node, provider)
         self._node._publish_provider_state("voice_changed", provider=provider, voice=voice)

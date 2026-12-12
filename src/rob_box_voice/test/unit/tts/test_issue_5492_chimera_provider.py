@@ -18,7 +18,7 @@ from rob_box_dialog_host import tts_voice_registry as registry
 from rob_box_mcp_tools.chimera_host.invoke import TIMBRES
 from rob_box_voice.tts_providers import ChimeraTTSProvider
 from rob_box_voice.tts_providers.chimera import (ACUTE, SAMPLE_RATE, TARGET_PEAK, ChimeraError, body_of, ipa_of,
-                                                 sentences, stressed)
+                                                 own_stressed, sentences, stressed)
 
 
 def _syllable(text, onset, nucleus, stress=0, coda=(), word_end=False, phrase_end=False):
@@ -118,6 +118,18 @@ def test_no_accent_or_a_failing_accent_leaves_the_text_alone():
 
     assert stressed("Привет, робот", None) == "Привет, робот"
     assert stressed("Привет, робот", broken) == "Привет, робот"
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Говорю голосом Химера.", f"Говорю голосом Химе{ACUTE}ра."),
+    ("говори химерой детским", f"говори химе{ACUTE}рой детским"),
+    ("у химеры три тембра", f"у химе{ACUTE}ры три тембра"),
+    ("Привет, я робот", "Привет, я робот"),  # частые слова движок знает сам
+    (f"химе{ACUTE}ра и робот", f"химе{ACUTE}ра и робот"),  # ударения уже стоят: текст не трогается
+])
+def test_own_name_gets_its_stress_while_there_is_no_accent(text, expected):
+    """Пока расстановщик не прогрет, движок читает «хИмера»: своё имя адаптер подсказывает сам."""
+    assert own_stressed(text) == expected
 
 
 # ── запуск движка ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -244,6 +256,25 @@ def test_engine_failure_and_timeout_are_reasons_not_silence():
 def test_prepare_spells_numbers_and_puts_stress():
     provider = _provider(_Engine(), accent=lambda text: text.replace("процентов", "проц+ентов"))
     assert provider.prepare("Батарея 87%") == f"Батарея восемьдесят семь проце{ACUTE}нтов"
+
+
+def test_prepare_without_accent_stresses_only_the_own_name():
+    assert _provider(_Engine()).prepare("Говорю голосом Химера.") == f"Говорю голосом Химе{ACUTE}ра."
+
+
+def test_prepare_with_accent_leaves_the_own_name_to_it():
+    """Расстановщик ответил: своё имя ударяет он, вторым знаком адаптер слово не портит."""
+    provider = _provider(_Engine(), accent=lambda text: text.replace("Химера", "Хим+ера").replace("голосом", "г+олосом"))
+    assert provider.prepare("Говорю голосом Химера.") == f"Говорю го{ACUTE}лосом Химе{ACUTE}ра."
+
+
+def test_chosen_voice_asks_to_warm_the_accent_and_the_parameter_turns_it_off():
+    asked = []
+    _provider(_Engine(), warm_accent=lambda: asked.append("warm")).chosen()
+    assert asked == ["warm"]
+    _provider(_Engine(), warm_accent=lambda: asked.append("off"), warm=False).chosen()
+    _provider(_Engine()).chosen()  # прогревать нечем: просьба ничего не делает
+    assert asked == ["warm"]
 
 
 def test_prepare_says_rap_without_beat_in_the_log():

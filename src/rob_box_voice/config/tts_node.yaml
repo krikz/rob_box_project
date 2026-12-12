@@ -27,6 +27,9 @@ tts_node:
     # Химера (#5492) — свой движок на роботе (/opt/chimera). Звучит только по просьбе о голосе («говори химерой»),
     # запасной в цепочке не бывает. Тембр: chimera_male | chimera_female | chimera_child.
     chimera_voice: chimera_male
+    # Ударения: движок Химеры их не ставит. Когда её голос выбран, узел в фоне грузит модель Silero ради её
+    # расстановщика ударений (около 0,5 ГиБ к памяти узла). false — не грузить.
+    chimera_accent_warm: true
     synthesis_max_workers: 2
     synthesis_max_queue: 16
     # minimax_api_key / minimax_group_id — пусто → fallback на ENV

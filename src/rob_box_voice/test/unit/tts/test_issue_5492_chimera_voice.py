@@ -81,7 +81,8 @@ class _ChainNode:
         self._provider_dead_until = {}
         self.published = []
         self.voices = {}
-        self._chimera_tts = SimpleNamespace(refusal=lambda: refusal)
+        self.warmed = []
+        self._chimera_tts = SimpleNamespace(refusal=lambda: refusal, chosen=lambda: self.warmed.append("chimera"))
 
     def get_logger(self):
         return SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None)
@@ -188,6 +189,25 @@ def test_restore_does_not_bring_back_an_engine_that_is_gone(tmp_path):
     broken = _ChainNode(DEFAULT, refusal="missing_binary")
     _owner(tmp_path, broken)[0].restore()
     assert broken.provider_chain == DEFAULT and broken.voices == {}
+
+
+def test_choosing_chimera_tells_its_adapter_and_other_voices_do_not(tmp_path):
+    """Выбран голос Химеры - адаптер узнаёт об этом (и просит прогреть расстановщик ударений); выбран другой - нет."""
+    node = _ChainNode(DEFAULT)
+    owner, _ = _owner(tmp_path, node)
+    _request(owner, request_id="r8", voice="Russian_ReliableMan", provider="minimax")
+    assert node.warmed == []
+    _request(owner, request_id="r9", voice="chimera_child", provider="chimera")
+    assert node.warmed == ["chimera"]
+
+    restored = _ChainNode(DEFAULT)  # рестарт при звучащей Химере: прогрев просят снова
+    _owner(tmp_path, restored)[0].restore()
+    assert restored.warmed == ["chimera"]
+
+    refused = _ChainNode(DEFAULT, refusal="missing_binary")  # движка нет: голос не выбран, греть нечего
+    refused_owner, _ = _owner(tmp_path / "refused", refused)
+    _request(refused_owner, request_id="r10", voice="chimera_male", provider="chimera")
+    assert refused.warmed == []
 
 
 def test_engine_refusal_asks_only_adapters_that_can_refuse():
