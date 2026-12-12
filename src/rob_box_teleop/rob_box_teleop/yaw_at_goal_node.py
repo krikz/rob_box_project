@@ -75,6 +75,13 @@ TF слушаем только у цели (#5301). Слушатель в Python
 сглаживателя Nav2 из того же файла, старт — со скорости хода шасси. Раньше подъезд брал пол командой
 0.10 м/с сразу: стенд HIL 11.12.2026 — 32 и 37 скачков хода ≥ 0.05 м/с за проход Depot, все отсюда.
 
+Упор (#5536, ``yaw_at_goal.StallWatch``). Команда подъезда идёт, а колёса стоят дольше ``STALL_AFTER_S``:
+защита корпуса держит стоп, пока команда толкает в препятствие, и раньше подъезд толкал до потолка в 25 с
+(стенд HIL 12.12.2026: точка цели в зоне стопа у стены, цель кончилась таймаутом). Упёрлись на ходу — ближе
+не подъехать: курс цели с места, и цель принимает checker (xy в допуске с момента захвата). Упёрлись и на
+довороте — цель для подъезда закрыта: один ноль, дальше решают контроллер и дерево. Упор помнится за хвостом
+плана, пока жива поездка: после recovery тот же хвост подъезд берёт сразу без хода или не берёт вовсе.
+
 Пол нода берёт не с первого такта (#5455): решение «ехать» должно продержаться ``ENGAGE_AFTER_TICKS``
 тактов подряд. Конец FollowPath она узнаёт из темы статуса — бывает, тактом позже, чем контроллер принял
 цель. На стенде со сглаживателем Nav2 в цепочке нода из-за этого брала пол на один такт у двух целей из
@@ -174,9 +181,13 @@ class YawAtGoal:
         node,
         may_approach_goal: Callable[[], bool],
         cut_short: Callable[[], bool] = lambda: False,
+        trip_alive: Callable[[], bool] = lambda: False,
     ) -> None:
         self._node = node
         self._may_approach_goal = may_approach_goal
+        # Поездка ещё идёт (родительский action жив), хотя FollowPath сейчас нет: recovery между попытками.
+        # Пока она жива, упор помнится за хвостом плана (#5536).
+        self._trip_alive = trip_alive
         # Подъезд запрещён потому, что поездку оборвали (отмена, срыв FollowPath), а не потому, что она доехала:
         # тогда пол отдаётся одним нулём, без спуска и ожидания (#5482).
         self._cut_short = cut_short
@@ -221,6 +232,9 @@ class YawAtGoal:
         self._wanted = 0  # сколько тактов подряд решение — ехать, а пол ещё не наш (#5455)
         self._reason = ""
         self._stage = yag.ApproachStage()
+        self._stall = yag.StallWatch()
+        self._blocked = None  # хвост, к которому ход закрыт упором: повторный захват — сразу курс с места (#5536)
+        self._dead = None  # хвост, на котором упёрся и доворот: до конца поездки подъезд его не берёт
         rate = max(float(node.get_parameter("check_rate_hz").value), 1.0)
         self._odom_every = max(1, int(round(rate * yag.ODOM_SAMPLE_PERIOD_S)))
         self._ramp = yag.TurnRamp(self._turn_accel, 1.0 / rate)
@@ -278,6 +292,10 @@ class YawAtGoal:
         """Скорость хода шасси (со знаком) по свежей колёсной одометрии, иначе ``None``."""
         return None if self._fresh_odom(now) is None else self._odom_vx
 
+    def _wheels(self, now: float) -> Optional[tuple]:
+        """``(ход, курс)`` шасси по свежей колёсной одометрии, иначе ``None``: по ним судим об упоре (#5536)."""
+        return None if self._fresh_odom(now) is None else (self._odom_vx, self._odom_wz)
+
     def _now(self) -> float:
         return self._node.get_clock().now().nanoseconds * 1e-9
 
@@ -326,9 +344,18 @@ class YawAtGoal:
             self._block_until = now + yag.REENGAGE_COOLDOWN_S
         self._release()
 
+    def _same_tail(self, remembered, tail) -> bool:
+        return remembered is not None and not yag.goal_differs(
+            remembered, tail, yag.GOAL_CHANGE_EPS_M, yag.GOAL_CHANGE_EPS_RAD
+        )
+
     def _take(self, tail: tuple, now: float) -> None:
         self._hold = tail
         self._engaged_at = now
+        self._stall.reset()
+        if self._same_tail(self._blocked, tail):
+            # К этому хвосту уже упирались (#5536): ход не пробуем, сразу курс цели с места.
+            self._stage.give_up_driving(tail)
 
     def _capture(self, tail, pose, now: float) -> None:
         """Нет удержания — взять хвост, только если окно, кулдаун прошёл и хвост есть."""
@@ -336,6 +363,8 @@ class YawAtGoal:
             return
         if now < self._block_until or not yag.xy_inside(pose, tail, self._xy):
             return
+        if self._same_tail(self._dead, tail):
+            return  # на этом хвосте упёрся и доворот: до конца поездки подъезд молчит (#5536)
         self._take(tail, now)
 
     def _retarget(self, tail, now: float) -> None:
@@ -386,6 +415,8 @@ class YawAtGoal:
             self._stage.forget()
             self._release(hard=self._cut_short(), nav_live=False)
             self._listen(False)
+            if not self._trip_alive():
+                self._blocked = self._dead = None  # поездка кончилась: к следующей препятствие могло уйти
             return
         now = self._now()
         if self._hold is None and self._far_from_tail(now):
@@ -423,9 +454,31 @@ class YawAtGoal:
             self._ramp.start(self._turn_rate(now))
             self._drive.start(self._drive_rate(now))
         self._handover.reset()  # отдача пола, если шла, отменена: подъезд снова едет
-        self._publish(self._drive.step(step.vx), self._ramp.step(step.omega))
+        command = (self._drive.step(step.vx), self._ramp.step(step.omega))
+        self._publish(*command)
         self._log_reason(step, pose, goal)
         self._floor = True
+        now = self._now()
+        if self._stall.stalled(now, command, self._wheels(now)):
+            self._on_stall(step, goal, now)
+
+    def _on_stall(self, step, goal, now: float) -> None:
+        """Команда идёт, колёса стоят ``STALL_AFTER_S`` (#5536). На ходу — курс с места; на довороте — отказ."""
+        self._stall.reset()
+        if step.vx != 0.0:
+            self._node.get_logger().warning(
+                f"#5536 упор на ходу ({step.reason}): {yag.STALL_AFTER_S:.0f} с команда идёт, колёса стоят — "
+                "ближе не подъехать, беру курс цели с места"
+            )
+            self._blocked = goal
+            self._stage.give_up_driving(goal)
+            return
+        self._node.get_logger().warning(
+            f"#5536 упор на довороте ({step.reason}): {yag.STALL_AFTER_S:.0f} с команда идёт, колёса стоят — "
+            "цель для подъезда закрыта до конца поездки"
+        )
+        self._dead = goal
+        self._forget(now, block=False)
 
     def _log_reason(self, step, pose, goal) -> None:
         if step.reason == self._reason:
@@ -446,6 +499,7 @@ class YawAtGoal:
         ровно один ноль этим же тактом.
         """
         self._wanted = 0
+        self._stall.reset()
         if not self._floor:
             return
         if hard:
