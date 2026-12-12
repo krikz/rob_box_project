@@ -202,19 +202,49 @@ def _clause_items(clause: str, end: int) -> List[Item]:
     return out
 
 
+#: Часть фразы без чисел сразу за «число,»: номер элемента, её слова и конец в тексте.
+_Loose = Tuple[int, Tuple[str, ...], int]
+
+
 def series(text: str) -> Series:
     """Счёт реплики по элементам (:class:`Item`): «Считаю. Один шаг, два шага. Пришли.» - lead «Считаю.», (1, шаг),
-    (2, шага), trailer «Пришли.». Слова части фразы перед её первым числом в форму не идут."""
+    (2, шага), trailer «Пришли.». Слова части фразы перед её первым числом в форму не идут.
+
+    Форма через запятую - тоже форма, если повторяется: «Восемь, шаг. Девять, шаг.» - (8, шаг), (9, шаг). Так модель
+    ответила на правку «после каждого числа добавляй слово шаг» 12.12.2026 (запуск 48921012113): «шаг» после запятой
+    уходил в концовку, и робот досчитал голыми числами, сказав «шаг.» отдельной репликой в конце. Слова после запятой,
+    что встретились один раз («Один, два, три, вот и всё.»), формой не становятся - это концовка, как раньше."""
     items: List[Item] = []
+    loose: List[_Loose] = []
     first = last = 0
     for start, end in _clauses(text):
         found = _clause_items(text[start:end], end)
+        if not found and items and _after_number_comma(text, start, last, items[-1]):
+            loose.append((len(items) - 1, tuple(words(text[start:end])), end))
         first = first if items or not found else start
         last = end if found else last
         items += found
     if not items:
         return Series(text.strip(), (), "")
+    last = _attach_repeated(items, loose, last)
     return Series(text[:first].strip(), tuple(items), text[last:].lstrip(_CLAUSE_ENDS + " ").strip())
+
+
+def _after_number_comma(text: str, start: int, last: int, item: Item) -> bool:
+    """Часть фразы с ``start`` стоит сразу за «число,»: перед ней запятая (конец части с числом - ``last``), а слов
+    формы у числа ещё нет."""
+    return not item.form and last == start - 1 and text[last] == ","
+
+
+def _attach_repeated(items: List[Item], loose: Sequence[_Loose], last: int) -> int:
+    """Слова после запятой, что стоят так у двух и более чисел, - форма этих чисел (правит ``items``); возвращает
+    конец счёта в тексте: дальше него - концовка."""
+    repeated = {form for form, seen in Counter(tokens for _, tokens, _ in loose).items() if form and seen > 1}
+    for index, tokens, end in loose:
+        if tokens in repeated:
+            items[index] = items[index]._replace(form=tokens, end=end)
+            last = max(last, end)
+    return last
 
 
 def _counts(items: Sequence[Item]) -> bool:
