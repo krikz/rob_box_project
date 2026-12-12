@@ -74,6 +74,26 @@ async def every_update_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         node.request_chat_stop(chat_id)
 
 
+# ─── Правка уже отправленного сообщения → строка [tg-in] с edited=true (#5603) ──
+
+
+async def edited_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Человек поправил уже отправленное сообщение: новый текст (или подпись) идёт в канал координатора строкой
+    ``[tg-in]`` с ``edited=true``.
+
+    Роботу правка не передаётся и команду не исполняет: первый вариант он уже получил, второй раз та же реплика
+    повторила бы действие. Чужому чату — молча ничего: отказ в ответ на правку был бы вторым отказом на одно сообщение.
+    """
+    message = getattr(update, "edited_message", None)
+    chat = getattr(update, "effective_chat", None)
+    if message is None or chat is None or not is_authorized(chat.id):
+        return
+    body = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
+    if not body:
+        return
+    log_incoming(_node(context), chat.id, body, reply_to=quote_of(message), edited=True)
+
+
 # ─── Photos / documents → строка [tg-in] с файлом для координатора ─────────────
 
 

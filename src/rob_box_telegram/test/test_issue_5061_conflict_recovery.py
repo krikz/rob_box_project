@@ -43,7 +43,8 @@ _error_mod.Conflict = Conflict
 
 
 # The bridge stub's filters know VOICE/TEXT/COMMAND only; the node also
-# registers PHOTO and Document.ALL. Fill them in rather than forking the stub.
+# registers PHOTO and Document.ALL, and tells new messages from edits by
+# UpdateType (#5603). Fill them in rather than forking the stub.
 class _Filter:
     """Stand-in for the operators the node combines filters with (``|``, ``~``)."""
 
@@ -62,6 +63,7 @@ _filters.PHOTO = _Filter()
 _filters.Document = types.SimpleNamespace(ALL=_Filter())
 _filters.COMMAND = _Filter()
 _filters.TEXT = _Filter()
+_filters.UpdateType = types.SimpleNamespace(MESSAGE=_Filter(), EDITED_MESSAGE=_Filter())
 
 import rob_box_telegram.telegram_node as node_mod  # noqa: E402
 from rob_box_telegram import polling_guard  # noqa: E402
