@@ -14,6 +14,9 @@ tts_node:
     silero_warm_load: false
     silero_speaker: aidar
     silero_sample_rate: 48000
+    # Химера (#5492) — свой движок на роботе (/opt/chimera). Звучит только по просьбе о голосе («говори химерой»),
+    # запасной в цепочке не бывает. Тембр: chimera_male | chimera_female | chimera_child.
+    chimera_voice: chimera_male
     synthesis_max_workers: 2
     synthesis_max_queue: 16
     minimax_api_key: ''

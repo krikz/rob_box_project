@@ -86,7 +86,8 @@ from typing import Any, Dict, List, Optional
 
 from .audio_playback_manager import AudioPlaybackManager
 # ADR-0160 §2.5 (#4240) — синтез Yandex и Silero живёт в адаптерах на BaseTTSProvider, нода их только зовёт.
-from .tts_providers import SileroTTSProvider, YandexTTSProvider
+# Химера (#5492) — такой же адаптер: свой движок на роботе, три тела — три голоса каталога.
+from .tts_providers import ChimeraTTSProvider, SileroTTSProvider, YandexTTSProvider
 from .tts_providers.beat import minimax_text
 from .utils.stderr_silence import silence_alsa_errors
 
@@ -107,7 +108,13 @@ from .core.voice_owner import attach_voice_owner
 from .core import tts_cut, tts_stream
 from .core.speech_owner import SpeechOwner, owner_of
 from .core.speech_timing import PREFETCH_PROVIDER
-from rob_box_dialog_host.tts_voice_registry import known_provider, unsupported_language_notice
+from rob_box_dialog_host.tts_voice_registry import (
+    ON_REQUEST_PROVIDERS,
+    PROVIDER_VOICES,
+    known_provider,
+    resolve_voice,
+    unsupported_language_notice,
+)
 
 # ADR-0145 §4 TTSNode step 1 — moved verbatim to ``utils/resample.py``
 # (no behaviour change). NOT ``utils/audio_utils.py``: that module does
@@ -650,7 +657,75 @@ _LIVE_VOICE_PARAMS = {
     "yandex_voice": ("Yandex", "yandex"),
     "minimax_voice": ("MiniMax", "minimax"),
     "silero_speaker": ("Silero", "silero"),
+    "chimera_voice": ("Химера", "chimera"),
 }
+
+#: Провайдеры синтеза, которых знает нода, — ключи каталога голосов (один источник, ``tts_voice_registry``).
+_KNOWN_PROVIDERS = frozenset(PROVIDER_VOICES)
+
+
+def _without_fallback_guests(chain: list[str]) -> list[str]:
+    """Цепочка без провайдеров «только по просьбе» (``ON_REQUEST_PROVIDERS``: Химера) на запасных местах (#5492).
+
+    Химера — голос-персонаж, а не рубеж отказа: первой в цепочке она стоит, когда её выбрали; дальше первого места
+    её нет. Отвалился Яндекс — робот не заговорит Химерой сам; выбрали другой голос — Химера из цепочки уходит.
+    """
+    return [name for index, name in enumerate(chain) if index == 0 or name not in ON_REQUEST_PROVIDERS]
+
+
+def _synthesize_chimera(node, voice, language, text: str, ctx: Dict[str, Any]) -> None:
+    """Синтез Химерой (#5492): голос по каталогу, текст готовит адаптер (``prepare``: числа словами).
+
+    Успех заполняет ``ctx``. Отказ движка (нет бинаря, таймаут) помечает провайдера «мёртвым» — цепочка идёт дальше,
+    робот не молчит, а ``provider_state`` говорит, кто звучит на самом деле. Реплика без единого слога (одни знаки) —
+    не отказ движка: её читает следующий в цепочке, Химера остаётся живой.
+    Функция модуля, а не метод: ``TTSNode`` не растёт (class_budget, ADR-0145).
+    """
+    chimera = getattr(node, "_chimera_tts", None)
+    if chimera is None:
+        node.get_logger().warn("⚠️  Химера не подключена — пропускаю")
+        return
+    started = time.monotonic()
+    succeeded = False
+    requested = voice or getattr(node, "chimera_voice", None)
+    used_voice, fell_back = resolve_voice("chimera", requested)
+    if fell_back and requested:
+        node.get_logger().warn(
+            f"⚠️ [issue 1219] Голос '{requested}' недоступен у Химеры — использую дефолтный '{used_voice}'"
+        )
+    spoken = _text_or_language_notice(node.get_logger(), "chimera", text, language)
+    try:
+        node.get_logger().info(f"🔊 Синтез Химерой ({used_voice})...")
+        ctx["audio_np"] = chimera.synthesize_np(chimera.prepare(spoken, ctx.get("beat_s", 0.0)), voice=used_voice)
+        ctx["sample_rate"] = chimera.sample_rate
+        ctx["used_provider"] = "chimera"
+        ctx["used_voice"] = used_voice
+        succeeded = True
+        node._sap_reset_provider_fail_streak("chimera")
+        node.get_logger().info(
+            f"✅ Химера OK: {len(ctx['audio_np'])} samples @ {ctx['sample_rate']} Hz "
+            f"(voice={used_voice}, синтез {time.monotonic() - started:.2f} с)"
+        )
+    except Exception as exc:  # noqa: BLE001 — отказ одного провайдера не роняет реплику: цепочка идёт дальше
+        mark_dead = getattr(node, "_mark_provider_dead", None)
+        if mark_dead is not None and getattr(exc, "reason", "") != "nothing_to_say":
+            mark_dead("chimera", exc)
+        node.get_logger().warn(f"⚠️  Химера не прочла реплику ({exc}) — читает следующий в цепочке")
+        ctx["audio_np"] = None
+    finally:
+        if is_metrics_enabled():
+            record_tts_synthesize("chimera", success=succeeded, duration_s=time.monotonic() - started)
+
+
+def _synthesize_by_adapter(node, provider_name: str, voice, language, text: str, ctx: Dict[str, Any]) -> None:
+    """Провайдеры цепочки, что синтезируют реплику целиком одним вызовом адаптера: Яндекс и Химера.
+
+    Отдельная развилка, а не ветки ``_sap_run_provider_chain``: новый провайдер не растит класс (ADR-0145).
+    """
+    if provider_name == "yandex":
+        node._sap_synthesize_yandex(voice, language, text, ctx)
+    elif provider_name == "chimera":
+        _synthesize_chimera(node, voice, language, text, ctx)
 
 
 def _silero_role(node) -> str:
@@ -691,6 +766,8 @@ def chain_for_requested(provider: str, current_chain: list[str]) -> list[str]:
       ``voice_changed`` говорило ``provider=silero``.
     * облачный → он первым, затем остальные из текущей цепочки, затем недостающие из дефолтной (после офлайн-режима
       ``["silero"]`` облачные запасные возвращаются), Silero последний.
+    * ``chimera`` (#5492) → она первой, за ней обычные запасные: движок отказал — робот не молчит. Выбран другой
+      провайдер — Химера из цепочки уходит (``_without_fallback_guests``): запасной она не бывает.
 
     Функция модуля, а не метод: ``TTSNode`` не растёт (class_budget, ADR-0145).
     """
@@ -804,6 +881,11 @@ class TTSNode(Node):
         self.declare_parameter(
             "silero_sample_rate", 48000
         )  # v5: можно повысить до 48000 для лучшего качества
+
+        # Химера (#5492): свой движок на роботе, звучит только по просьбе («говори химерой»).
+        self.declare_parameter(
+            "chimera_voice", "chimera_male"
+        )  # chimera_male | chimera_female | chimera_child — тела движка
 
         # Silero v5: новые флаги для расстановки ударений
         self.declare_parameter("silero_put_accent", True)  # Ударения в обычных словах
@@ -1047,6 +1129,9 @@ class TTSNode(Node):
         self.silero_speaker = self.get_parameter("silero_speaker").value
         self.silero_sample_rate = self.get_parameter("silero_sample_rate").value
 
+        # Химера
+        self.chimera_voice = self.get_parameter("chimera_voice").value
+
         # Issue #929: warm-load Silero при старте отключаем через параметр.
         # True (default) — прежнее поведение (G-933-B); False — Silero
         # грузится лениво при первом реальном fallback (экономия ~1 GB RSS,
@@ -1181,6 +1266,13 @@ class TTSNode(Node):
             chunk_max_chars=self.chunk_max_chars_silero,
             chunk_max_retries=self.chunk_max_retries,
             chunk_min_chars=self.chunk_min_chars,
+        )
+
+        # Химера (#5492) — адаптер закреплённого CLI в образе. Ничего не грузит: движок запускается на реплику;
+        # нет бинаря или не тот SHA — ``refusal()`` скажет об этом при просьбе о голосе и в логе старта.
+        # Ударения Химере ставит расстановщик Silero — пока модель Silero загружена (ради ударений её не грузим).
+        self._chimera_tts = ChimeraTTSProvider(
+            logger=self.get_logger(), default_voice=self.chimera_voice, accent=self._silero_tts.accent
         )
 
         # Warm-load coordination (gap G-933-B): when Yandex is the primary
@@ -1554,6 +1646,10 @@ class TTSNode(Node):
             f"  Silero v5: speaker={self.silero_speaker}, rate={self.silero_sample_rate} Hz, "
             f"homograph_stress={self.silero_put_stress_homo}"
         )
+        self.get_logger().info(
+            f"  Химера: voice={self.chimera_voice}, движок: {self._chimera_tts.readiness()} "
+            "(звучит только по просьбе о голосе)"
+        )
         if self.provider == "minimax":
             if not MINIMAX_AVAILABLE:
                 self.get_logger().warn(
@@ -1767,7 +1863,7 @@ class TTSNode(Node):
             return
 
         new_provider = str(payload.get("provider") or "").strip().lower()
-        if new_provider not in {"yandex", "minimax", "silero"}:
+        if new_provider not in _KNOWN_PROVIDERS:
             self.get_logger().warning(
                 f"⚠️ [issue 1765] set_provider: unknown provider "
                 f"{new_provider!r}; ignoring"
@@ -1845,7 +1941,7 @@ class TTSNode(Node):
     ) -> str | None:
         """Провайдер голоса ПО КАТАЛОГУ (#4086): явный hint или первый провайдер, у которого голос есть.
 
-        Возвращает ``"yandex"`` / ``"minimax"`` / ``"silero"`` или ``None`` — голоса нет в каталоге. Hint
+        Возвращает ``"yandex"`` / ``"minimax"`` / ``"silero"`` / ``"chimera"`` или ``None`` — голоса нет в каталоге. Hint
         голос не оправдывает: id вне каталога провайдера топик не принимает. Раньше при явном ``provider``
         в ``minimax_voice`` уходило что угодно, а синтез потом без шума (одна строка WARN) брал дефолт.
         Эксперимент с голосом вне каталога — ``ros2 param set`` (``parameters_callback``). Реестра нет —
@@ -1857,7 +1953,7 @@ class TTSNode(Node):
             from rob_box_dialog_host.tts_voice_registry import voices_for as _voices_for  # noqa: PLC0415
         except Exception:  # noqa: BLE001 — registry недоступен
             return None
-        candidates = (str(hint).strip().lower(),) if explicit else ("yandex", "minimax", "silero")
+        candidates = (str(hint).strip().lower(),) if explicit else ("yandex", "minimax", "silero", "chimera")
         return next((p for p in candidates if voice_id in _voices_for(p)), None)
 
     @staticmethod
@@ -2891,11 +2987,12 @@ class TTSNode(Node):
         Edge cases (issue #1083):
         * цепочка без Silero → Silero добавляется в конец;
         * Silero в середине → переносится в конец;
-        * пустая/битая цепочка → дефолтная minimax → yandex → silero.
+        * пустая/битая цепочка → дефолтная minimax → yandex → silero;
+        * Химера не на первом месте → убирается: запасной она не бывает (#5492, ``_without_fallback_guests``).
         """
-        known = {"minimax", "yandex", "silero"}
+        known = _KNOWN_PROVIDERS
         deduped: list[str] = []
-        for p in chain:
+        for p in _without_fallback_guests(list(chain)):
             if p in known and p not in deduped:
                 deduped.append(p)
         # ``chain`` без единого известного провайдера — битая цепочка.
@@ -3702,13 +3799,14 @@ class TTSNode(Node):
                     ctx,
                     budget_deadline=cloud_deadline,
                 )
-            elif provider_name == "yandex":
-                # Текст под сервис (такт рэпа — без пауз, строка лога, #4241) готовит адаптер: ``prepare``.
-                self._sap_synthesize_yandex(voice, language, text, ctx)
             elif provider_name == "silero":
                 # Silero — последний рубеж: обработка ниже
                 # (warm-load, lazy-load, синтез) в :meth:`_sap_silero_fallback`.
                 break
+            else:
+                # Яндекс и Химера: текст под сервис (такт рэпа — без пауз, строка лога, #4241) готовит адаптер
+                # (``prepare``), синтез — одним его вызовом. Развилка — в модуле: класс не растёт (ADR-0145).
+                _synthesize_by_adapter(self, provider_name, voice, language, text, ctx)
             # Успешный синтез — выходим из цепочки.
             if ctx["audio_np"] is not None:
                 break

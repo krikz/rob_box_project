@@ -112,7 +112,7 @@ from rob_box_dialog.context import build_context
 from rob_box_dialog.deadline import TIMEOUT_PHRASE, DeadlineExpired, ProviderFailed, TurnDeadline, latency_line
 from rob_box_dialog.execute import deadline_s
 from rob_box_dialog.expression import face_label, show_seconds, shown_scene, shows
-from rob_box_dialog.grammar import Tier1Command, Voices, match
+from rob_box_dialog.grammar import Tier1Command, Voices, match, own_voices
 from rob_box_dialog.heard import (HEARD_MARK, STOP_REASK_REASON, should_reask_stop,
                                   stop_reask_phrase)
 from rob_box_dialog.interrupt import Interrupt, interrupt_for, stop_music_calls, stops_music
@@ -380,7 +380,9 @@ def tier1_actions(command: Tier1Command, snapshot: SessionSnapshot) -> Tuple[Too
     if command.kind == "set_voice":
         voice = command.args["voice"]
         resets = kn.VOICE_DEFAULT_RESETS if voice == kn.VOICE_DEFAULT_ARG else ()
-        return (ToolCall("set_voice", {"voice": voice}),) + _resets(resets)
+        # голос другого провайдера (второй круг грамматики, #5492) несёт провайдера: тул сменит и его
+        args = {"voice": voice, **({"provider": command.args["provider"]} if command.args.get("provider") else {})}
+        return (ToolCall("set_voice", args),) + _resets(resets)
     if command.kind == kn.PROSODY_NORMAL_KIND:
         return _resets(kn.PROSODY_RESET_TOOLS)
     if command.kind == kn.VOICE_STEP_KIND:
@@ -449,8 +451,10 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
     подложка сказки, анекдота и стиха — только когда человек в этой реплике назвал музыку
     (``tools_view.music_asked``); песня и рэп ставят её по смыслу (``knowledge.PERFORM_BACKING_BY_KIND``).
     ``library`` — реплика просит найти в библиотеке (``tools_view.library_asked``): ``memory_save`` в этом ходе
-    закрыт. ``needs_speech`` — реплика просит говорить (``tools_view.speech_asked``): одну мигалку ход не принимает."""
-    names = tuple(name for entry in voices for name in entry if name)
+    закрыт. ``needs_speech`` — реплика просит говорить (``tools_view.speech_asked``): одну мигалку ход не принимает.
+    Имена — только голосов звучащего провайдера (``grammar.own_voices``): голос реплики модель берёт из его каталога, а
+    имя голоса другого провайдера («Антон» — и голос Яндекса, и человек) форму не открывает."""
+    names = tuple(name for entry in own_voices(voices) for name in entry if name)
     return Form(
         passed=turn.pickup,
         voice=voice_asked(snapshot, turn.text, names),
@@ -492,7 +496,7 @@ async def sing_route(engine: "TurnEngine", turn: "_Turn", snap: SessionSnapshot)
     if engine._sing is None or turn.pickup:
         return ""
     recent = tuple(str(e.content) for e in engine.log.window(exclude=turn.turn_id) if e.role == USER)
-    names = tuple(name for entry in engine._voices() for name in entry if name)
+    names = tuple(name for entry in own_voices(engine._voices()) for name in entry if name)
     route = functools.partial(engine._sing, turn.text, recent, snap.music_playing)
     if _accepts(engine._sing, "voiced"):  # голос реестра назван — путь только живой
         route = functools.partial(route, voiced=voice_named(turn.text, names))

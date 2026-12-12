@@ -1,0 +1,259 @@
+"""Адаптер Химеры на ``BaseTTSProvider`` (#5492): текст → фразы IPA → закреплённый CLI → звук.
+
+Движка в тестах нет: запуск CLI подменён функцией, которая отвечает слогами фронт-энда и пишет WAV туда, куда
+просил адаптер. Слоги в подмене — настоящий вывод ``chimera syllables`` закреплённого SHA (снят 11.12.2026).
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import wave
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from rob_box_dialog_host import tts_voice_registry as registry
+from rob_box_mcp_tools.chimera_host.invoke import TIMBRES
+from rob_box_voice.tts_providers import ChimeraTTSProvider
+from rob_box_voice.tts_providers.chimera import (ACUTE, SAMPLE_RATE, TARGET_PEAK, ChimeraError, body_of, ipa_of,
+                                                 sentences, stressed)
+
+
+def _syllable(text, onset, nucleus, stress=0, coda=(), word_end=False, phrase_end=False):
+    def segments(items):
+        return [{"ipa": item} if isinstance(item, str) else {"ipa": item[0], "dur": item[1]} for item in items]
+
+    return {"text": text, "onset": segments(onset), "nucleus": {"ipa": nucleus, "stress": stress},
+            "coda": segments(coda), "wordEnd": word_end, "phraseEnd": phrase_end}
+
+
+SOFT = ("j", 0.025)  # мягкость согласного: короткий «j» после него
+
+#: ``chimera syllables "Приве́т, я ро́бот"``
+PRIVET = [
+    _syllable("При", ["p", "ɾ", SOFT], "i"),
+    _syllable("ве́т", ["v", SOFT], "e", stress=1, coda=["t"], word_end=True, phrase_end=True),
+    _syllable("я", ["j"], "a", stress=1, word_end=True),
+    _syllable("ро́", ["ɾ"], "o", stress=1),
+    _syllable("бот", ["b"], "o", coda=["t"], word_end=True, phrase_end=True),
+]
+#: ``chimera syllables "Батаре́я во́семьдесят семь проце́нтов"``
+BATTERY = [
+    _syllable("Ба", ["b"], "a"), _syllable("та", ["t"], "a"), _syllable("ре́", ["ɾ", SOFT], "e", stress=1),
+    _syllable("я", ["j"], "a", word_end=True),
+    _syllable("во́", ["v"], "o", stress=1), _syllable("семь", ["s", SOFT], "e", coda=["m", SOFT]),
+    _syllable("де", ["d", SOFT], "e"), _syllable("сят", ["s", SOFT], "a", coda=["t"], word_end=True),
+    _syllable("семь", ["s", SOFT], "e", stress=1, coda=["m", SOFT], word_end=True),
+    _syllable("про", ["p", "ɾ"], "o"), _syllable("це́н", ["ts"], "e", stress=1, coda=["n"]),
+    _syllable("тов", ["t"], "o", coda=["f"], word_end=True, phrase_end=True),
+]
+#: ``chimera syllables "ва́нна"`` и ``"щё"``: долгие согласные фронт-энд отдаёт длительностью
+LONG = [_syllable("ва́н", ["v"], "a", stress=1), _syllable("на", [("n", 0.105)], "a", word_end=True)]
+
+
+# ── текст и IPA ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_ipa_keeps_stress_softness_words_and_phrase_pauses():
+    assert ipa_of(PRIVET) == "pɾʲivʲˈet, jˈa ɾˈobot"
+    assert ipa_of(BATTERY) == "bataɾʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ pɾotsˈentof"
+
+
+def test_long_consonant_is_marked_long_and_a_real_yot_stays_a_yot():
+    assert ipa_of(LONG) == "vˈanːa"
+    assert ipa_of([_syllable("я", ["j"], "a", stress=1, word_end=True)]) == "jˈa"
+
+
+def test_ipa_of_nothing_is_empty():
+    assert ipa_of([]) == ""
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Привет! Я робот. Чем помочь?", ["Привет", "Я робот", "Чем помочь"]),
+    ("Сегодня холодно — оденься теплее.", ["Сегодня холодно, оденься теплее"]),
+    ("Раз, два; три: четыре", ["Раз, два, три, четыре"]),
+    ("Он сказал «привет» (тихо)", ["Он сказал, привет, тихо"]),
+    ("первая строка\nвторая строка", ["первая строка", "вторая строка"]),
+    ("...", []),
+    ("", []),
+])
+def test_sentences_become_phrases_of_the_engine(text, expected):
+    assert sentences(text) == expected
+
+
+def test_every_catalog_voice_is_a_body_of_the_engine():
+    assert [body_of(voice) for voice in registry.voices_for("chimera")] == list(TIMBRES)
+    assert body_of(registry.default_voice_for("chimera")) == "male"
+    assert body_of("child") == "child"
+    with pytest.raises(ChimeraError) as failure:
+        body_of("Russian_ReliableMan")
+    assert failure.value.reason == "unsupported_voice"
+
+
+# ── ударения ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def _silero_like(text):
+    """Расстановщик как у Silero: ``+`` перед ударной гласной, в том числе в словах из одной гласной."""
+    table = {"Привет": "Прив+ет", "я": "+я", "робот": "р+обот", "говорю": "говор+ю", "голосом": "г+олосом",
+             "химеры": "хим+еры", "на": "н+а", "ещё": "ещ+ё"}
+    return " ".join(table.get(word.strip(",."), word) + word[len(word.rstrip(",.")):] for word in text.split())
+
+
+def test_accent_marks_become_the_engine_stress_mark_after_the_vowel():
+    text = stressed("Привет, я робот, говорю голосом химеры на ещё", _silero_like)
+    assert text == f"Приве{ACUTE}т, я ро{ACUTE}бот, говорю{ACUTE} го{ACUTE}лосом химе{ACUTE}ры на ещё{ACUTE}"
+
+
+def test_a_stress_mark_in_the_text_wins_over_the_accent():
+    marked = f"молоко{ACUTE} и хлеб"
+    assert stressed(marked, lambda text: pytest.fail("расстановщик не должен читать текст с ударениями")) == marked
+
+
+def test_no_accent_or_a_failing_accent_leaves_the_text_alone():
+    def broken(_text):
+        raise RuntimeError("модель не загружена")
+
+    assert stressed("Привет, робот", None) == "Привет, робот"
+    assert stressed("Привет, робот", broken) == "Привет, робот"
+
+
+# ── запуск движка ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+class _Engine:
+    """Подмена CLI: слоги по тексту предложения, на рендер — WAV с синусом заданного пика."""
+
+    def __init__(self, syllables=None, peak=0.35, fail=None):
+        self.syllables = syllables or {}
+        self.peak = peak
+        self.fail = fail  # (команда, код) или исключение
+        self.calls = []
+
+    def __call__(self, command, capture_output, timeout):
+        self.calls.append(list(command[1:]))
+        kind = command[1]
+        if isinstance(self.fail, BaseException):
+            raise self.fail
+        if self.fail and self.fail[0] == kind:
+            return SimpleNamespace(returncode=self.fail[1], stdout=b"", stderr=b"boom")
+        if kind == "syllables":
+            return SimpleNamespace(returncode=0, stderr=b"",
+                                   stdout=json.dumps(self.syllables.get(command[2], []), ensure_ascii=False).encode())
+        stem = command[3]
+        samples = (np.sin(np.linspace(0, 40 * np.pi, 4800)) * self.peak * 32767).astype("<i2")
+        with wave.open(f"{stem}.wav", "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(SAMPLE_RATE)
+            handle.writeframes(samples.tobytes())
+        return SimpleNamespace(returncode=0, stdout=b"wrote", stderr=b"")
+
+
+class _Host:
+    def __init__(self, refusal=""):
+        self._refusal = refusal
+
+    def refusal(self):
+        return self._refusal
+
+    def binary_path(self):
+        return "/opt/chimera/chimera"
+
+
+class _Log:
+    def __init__(self):
+        self.lines = []
+
+    def info(self, line):
+        self.lines.append(line)
+
+    warn = info
+
+
+def _provider(engine, host=None, accent=None, **kw):
+    return ChimeraTTSProvider(logger=_Log(), host=host or _Host(), run=engine, accent=accent, **kw)
+
+
+def test_synthesis_asks_syllables_per_sentence_and_renders_once_with_the_voice_body():
+    engine = _Engine({"Привет, я робот": PRIVET, "Батарея восемьдесят семь процентов": BATTERY})
+    audio = _provider(engine).synthesize_np("Привет, я робот. Батарея восемьдесят семь процентов!",
+                                            voice="chimera_child")
+
+    assert engine.calls[0] == ["syllables", "Привет, я робот"]
+    assert engine.calls[1] == ["syllables", "Батарея восемьдесят семь процентов"]
+    render = engine.calls[2]
+    assert render[:2] == ["render", "speech"] and len(engine.calls) == 3
+    assert render[3] == "pɾʲivʲˈet, jˈa ɾˈobot / bataɾʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ pɾotsˈentof"
+    assert render[4] == "child"
+    assert audio.dtype == np.float32 and audio.ndim == 1 and len(audio) == 4800
+
+
+def test_audio_is_brought_to_the_common_level():
+    """Пик движка около 0,35: без выравнивания Химера заметно тише облачных голосов."""
+    audio = _provider(_Engine({"Привет, я робот": PRIVET}, peak=0.35)).synthesize_np("Привет, я робот")
+    assert float(np.max(np.abs(audio))) == pytest.approx(TARGET_PEAK, abs=1e-3)
+
+
+def test_default_voice_is_used_without_a_voice():
+    engine = _Engine({"Привет, я робот": PRIVET})
+    _provider(engine, default_voice="chimera_female").synthesize_np("Привет, я робот")
+    assert engine.calls[-1][4] == "female"
+
+
+def test_text_without_a_single_syllable_is_nothing_to_say():
+    engine = _Engine()
+    with pytest.raises(ChimeraError) as failure:
+        _provider(engine).synthesize_np("?!")
+    assert failure.value.reason == "nothing_to_say"
+    assert not [call for call in engine.calls if call[0] == "render"]
+
+
+@pytest.mark.parametrize("refusal", ["missing_binary", "sha_mismatch", "missing_data"])
+def test_refusal_of_the_host_is_the_reason_and_nothing_is_launched(refusal):
+    engine = _Engine({"Привет, я робот": PRIVET})
+    provider = _provider(engine, host=_Host(refusal))
+    assert provider.refusal() == refusal
+    with pytest.raises(ChimeraError) as failure:
+        provider.synthesize_np("Привет, я робот")
+    assert failure.value.reason == refusal and engine.calls == []
+
+
+def test_engine_failure_and_timeout_are_reasons_not_silence():
+    failing = _provider(_Engine({"Привет, я робот": PRIVET}, fail=("render", 1)))
+    with pytest.raises(ChimeraError) as failure:
+        failing.synthesize_np("Привет, я робот")
+    assert failure.value.reason == "engine_failed"
+
+    slow = _provider(_Engine(fail=subprocess.TimeoutExpired("chimera", 60)))
+    with pytest.raises(ChimeraError) as failure:
+        slow.synthesize_np("Привет, я робот")
+    assert failure.value.reason == "timeout"
+
+    absent = _provider(_Engine(fail=FileNotFoundError("chimera")))
+    with pytest.raises(ChimeraError) as failure:
+        absent.synthesize_np("Привет, я робот")
+    assert failure.value.reason == "launch_failed"
+
+
+# ── подготовка текста ──────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_prepare_spells_numbers_and_puts_stress():
+    provider = _provider(_Engine(), accent=lambda text: text.replace("процентов", "проц+ентов"))
+    assert provider.prepare("Батарея 87%") == f"Батарея восемьдесят семь проце{ACUTE}нтов"
+
+
+def test_prepare_says_rap_without_beat_in_the_log():
+    provider = _provider(_Engine())
+    assert provider.prepare("раз два", beat_s=0.5) == "раз два"
+    assert any("без такта" in line for line in provider._logger.lines)
+
+
+def test_capabilities_are_honest():
+    capabilities = _provider(_Engine()).capabilities()
+    assert capabilities.audio_format_pcm and capabilities.custom_endpoint
+    assert not (capabilities.reads_digits or capabilities.sets_stress or capabilities.pause_markup
+                or capabilities.streaming or capabilities.ssml)
