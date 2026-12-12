@@ -684,6 +684,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
     """Проверки :func:`validate` при уже выставленной форме хода."""
     cmd = _drop_closed_passed(_drop_cosmetic_voice(_fit_soft_args(_drop_nested_extras(cmd)), form, busy), form)
     cmd = _drop_replaced_stops(cmd)  # stop+start одного тула - смена, не два действия класса (#4347)
+    cmd = _drop_speech_beside_clip(cmd, form)  # битбокс клипом: слова рядом с клипом не звучат (#5492)
     # подложка: сначала вид без просьбы о музыке теряет её, потом путь пения подгоняет остальное;
     # число лиц по сегментам правит другое поле выступления и идёт последним, порядок с подложкой не важен
     cmd = _fit_sing_backing(_drop_default_backing(cmd, form), form)
@@ -877,6 +878,22 @@ def _drop_closed_passed(cmd: Command, form: Form) -> Command:
     if cmd.passed is None or form.passed or not content:
         return cmd
     return replace(cmd, passed=None, dropped=cmd.dropped + ("passed",))
+
+
+def _drop_speech_beside_clip(cmd: Command, form: Form) -> Command:
+    """Слова рядом с клипом формы без выступления (``SingForm.perform_closed``: битбокс Химеры, #5492) — лишнее
+    поле, а не нарушение: клип занимает звук, речь команды рядом с ним не прозвучит, и ответ хода — сам клип. Тул формы в
+    команде есть — речь уходит в ``dropped``, команда исполняется. Живые ходы 12.12.2026, ядро 0.7.51: на «зачитай
+    битбокс» модель дважды из двух ответила «Сейчас будет битбокс, держись!» + ``chimera_perform`` — нарушение
+    ``speech_with_actions``, второй вызов модели, 3,2 и 4,1 с до звука против 1,3–1,6 с у ходов без слов. Тула формы в
+    команде нет (одни слова) — речь остаётся, путь пения возвращает команду модели (``_check_sing``). Правка идущего
+    выступления — не новая просьба, форма её не судит."""
+    sing = form.sing_form
+    if sing is None or not sing.perform_closed or not cmd.speech or cmd.edit_pending:
+        return cmd
+    if sing.needs_tool not in {a.tool for a in cmd.actions}:
+        return cmd
+    return replace(cmd, speech=None, dropped=cmd.dropped + ("speech",))
 
 
 def _voice_allowed(voice: str, busy: Busy) -> bool:
