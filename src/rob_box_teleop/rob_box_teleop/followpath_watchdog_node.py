@@ -35,6 +35,8 @@ PARENT_STATUS_TOPICS = (
     ("navigate_through_poses", "/navigate_through_poses/_action/status"),
 )
 FOLLOW_STATUS_TOPIC = "/follow_path/_action/status"
+#: Поездку оборвали: отмена («стоп», новая цель) или срыв контроллера. Не «доехала» (SUCCEEDED).
+CUT_SHORT = frozenset({fo.STATUS_CANCELING, fo.STATUS_CANCELED, fo.STATUS_ABORTED})
 
 _DEFAULTS = {
     "orphan_timeout_s": 1.5,
@@ -55,6 +57,11 @@ def _stamp_s(goal_info) -> float:
 
 def _goals(msg) -> list:
     return [(_uuid_hex(s.goal_info), _stamp_s(s.goal_info), int(s.status)) for s in msg.status_list]
+
+
+def latest_status(goals) -> int | None:
+    """Статус цели, принятой позже всех (``(goal_id, время приёма, статус)``); целей нет — ``None``."""
+    return max(goals, key=lambda goal: goal[1])[2] if goals else None
 
 
 class FollowPathWatchdogNode(Node):
@@ -87,7 +94,7 @@ class FollowPathWatchdogNode(Node):
         self._cancel_client = self.create_client(CancelGoal, FOLLOW_PATH_CANCEL_SRV)
         self._halt_twist = HaltTwist(self, Twist)
         self.create_timer(1.0 / max(rate, 1.0), self._tick)
-        self._yaw = YawAtGoal(self, self._may_approach_goal)
+        self._yaw = YawAtGoal(self, self._may_approach_goal, self._approach_cut_short)
         sources = ", ".join(source for source, _ in PARENT_STATUS_TOPICS)
         self.get_logger().info(f"#4458 сторож сирот FollowPath: orphan_timeout_s={self._timeout} источники={sources}")
 
@@ -105,6 +112,16 @@ class FollowPathWatchdogNode(Node):
         # Для управления подходят ACCEPTED/EXECUTING. Сторож считает живым и CANCELING.
         parent_active = any(status in fo.FOLLOW_ACTIVE for goals in self._parents.values() for _, _, status in goals)
         return parent_active and any(status in fo.FOLLOW_ACTIVE for _, _, status in self._follow)
+
+    def _approach_cut_short(self) -> bool:
+        """Подъезд больше не разрешён, потому что поездку оборвали, а не потому, что она доехала (#5482).
+
+        Оборвали — последний по времени приёма FollowPath или родитель в CANCELING, CANCELED либо ABORTED:
+        «стоп», новая цель или срыв контроллера, за которым дерево начнёт recovery. Тогда подъезд отдаёт пол
+        одним нулём сразу; доехавшую поездку (SUCCEEDED) он снимает спуском.
+        """
+        parents = [goal for goals in self._parents.values() for goal in goals]
+        return latest_status(parents) in CUT_SHORT or latest_status(self._follow) in CUT_SHORT
 
     def _tick(self) -> None:
         now = self._now()
