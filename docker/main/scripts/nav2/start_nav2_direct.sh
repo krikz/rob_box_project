@@ -93,8 +93,15 @@ esac
 # демон ros2, и тот жил до пересоздания контейнера: на роботе 12.12.2026 — 68 МиБ через 5 минут после старта.
 # Команда идёт через ros_tool.sh: режим client и без своих сообщений в /parameter_events (#5242).
 # stderr закрыт: пока роутер платы не поднялся, инструмент пишет ошибку zenoh, а проверка журналов деплоя
-# считает такие строки отказом.
-odom_topic_listed() { /ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null | grep -q "^/odom$"; }
+# считает такие строки отказом. Чтобы «список не прочитан» не выглядел как «темы нет», функция различает их
+# кодом: 0 — /odom в списке; 1 — список прочитан, темы нет; 2 — список прочитать не удалось.
+odom_topic_listed() {
+    local topics
+    if ! topics="$(/ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null)" || [ -z "$topics" ]; then
+        return 2
+    fi
+    grep -q "^/odom$" <<<"$topics"
+}
 echo "Waiting for /odom topic (odometry readiness)..."
 # Срок считается по часам, а не по числу попыток: одна попытка без демона идёт на роботе 1,7–1,9 с (замер
 # 12.12.2026, 217 тем; через демон 1,1 с), а при недоступном роутере платы — до трёх.
@@ -102,12 +109,17 @@ echo "Waiting for /odom topic (odometry readiness)..."
 TIMEOUT="${NAV2_ODOM_WAIT_S:-30}"
 ODOM_DEADLINE=$((SECONDS + TIMEOUT))
 while true; do
-    if odom_topic_listed; then
+    ODOM_CHECK=0
+    odom_topic_listed || ODOM_CHECK=$?
+    if [ "$ODOM_CHECK" -eq 0 ]; then
         echo "✓ /odom topic found"
         break
     fi
     if [ "$SECONDS" -ge "$ODOM_DEADLINE" ]; then
         echo "WARNING: /odom topic not found after ${TIMEOUT}s — starting Nav2 anyway"
+        if [ "$ODOM_CHECK" -eq 2 ]; then
+            echo "WARNING: список тем не прочитан: ros_tool.sh вернул отказ или пустой вывод — проверь роутер zenoh платы"
+        fi
         break
     fi
     sleep 1

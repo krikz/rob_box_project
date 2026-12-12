@@ -75,6 +75,9 @@ import os, subprocess, sys
 if sys.argv[1:3] == ["topic", "list"]:
     with open(os.path.join(os.environ["DUMMY_DIR"], "graph_calls.log"), "a", encoding="utf-8") as log:
         log.write(os.environ.get("VIA_ROS_TOOL", "мимо ros_tool.sh") + ": ros2 " + " ".join(sys.argv[1:]) + "\n")
+    if os.environ.get("DUMMY_GRAPH_FAIL"):
+        print("Error opening session: Unable to connect", file=sys.stderr)
+        sys.exit(1)
     print("/rosout" if os.environ.get("DUMMY_NO_ODOM") else "/odom")
     sys.exit(0)
 if sys.argv[1] == "run":
@@ -130,6 +133,7 @@ def start_script(tmp_path: Path, stop_s: float, **extra: str) -> subprocess.Pope
         "NAV2_ODOM_WAIT_S",
         "DUMMY_DEAF",
         "DUMMY_NO_ODOM",
+        "DUMMY_GRAPH_FAIL",
     ):
         env.pop(switch, None)
     env.update(extra)
@@ -218,8 +222,28 @@ def test_missing_odom_delays_the_start_by_the_deadline_and_no_longer(tmp_path: P
         output = script.stdout.read()
         assert "WARNING: /odom topic not found after 2s — starting Nav2 anyway" in output, output
         assert "✓ /odom topic found" not in output
+        assert "список тем не прочитан" not in output, "список прочитан, темы в нём нет — это другой случай"
         assert 2.0 <= waited < 12.0, f"узлы поднялись через {waited:.1f} с при сроке 2 с"
         assert len(calls) >= 2 and set(calls) == {"через ros_tool.sh: ros2 topic list --no-daemon"}, calls
+    finally:
+        clean_up(tmp_path, script)
+
+
+@linux_only
+def test_graph_that_cannot_be_read_is_named_apart_from_a_missing_topic(tmp_path: Path) -> None:
+    """Инструмент не прочитал граф (роутер платы недоступен): журнал говорит это, а не только «темы нет».
+
+    stderr пробы закрыт, чтобы строка ошибки zenoh не попала в журнал службы: проверка журналов деплоя считает её
+    критической. Поэтому отказ инструмента скрипт называет сам.
+    """
+    script = start_script(tmp_path, 0.0, DUMMY_GRAPH_FAIL="1", NAV2_ODOM_WAIT_S="2")
+    try:
+        node_pids(tmp_path)
+        clean_up(tmp_path, script)
+        output = script.stdout.read()
+        assert "WARNING: /odom topic not found after 2s — starting Nav2 anyway" in output, output
+        assert "WARNING: список тем не прочитан" in output, output
+        assert "Unable to connect" not in output, "ошибка zenoh из пробы в журнал службы не идёт"
     finally:
         clean_up(tmp_path, script)
 
