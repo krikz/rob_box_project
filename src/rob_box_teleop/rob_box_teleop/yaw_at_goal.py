@@ -72,6 +72,8 @@ import math
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
+from rob_box_teleop.proximity import Thresholds
+
 # Как SimpleGoalChecker (Humble): stateful, цель принята только если |dyaw| ≤ допуск.
 CHECKER_PLUGIN = "nav2_controller::SimpleGoalChecker"
 # DWB: скорости боевого FollowPath. Не выдумываем — читаем из того же файла.
@@ -109,6 +111,21 @@ ESCAPE_RADIUS_M = 0.60
 ENGAGE_TIME_CAP_S = 25.0
 # После потолка столько тишины, прежде чем снова взять тот же хвост.
 REENGAGE_COOLDOWN_S = 5.0
+# Упор на подъезде (#5536): команда подъезда идёт, а шасси её не исполняет — стоп защиты корпуса (она держит
+# его, пока команда толкает в препятствие ближе stop_m), замок руля, аварийный стоп. Стенд HIL 12.12.2026:
+# точка цели в зоне стопа у стены, 24 с команды 0.10 м/с при стоящих колёсах, по истине корпус сместился на
+# 0.005 м; дальше потолок, 5 с тишины и новый захват — до срока цели.
+# Срок упора: защита держит стоп не меньше stop_hold_s и отпускает через release_s после ухода угрозы
+# (вместе 2 с) — стоп от прошедшего мимо человека упором не считается; ещё секунда — разгон подъезда и запас.
+_GUARD = Thresholds()
+STALL_AFTER_S = _GUARD.stop_hold_s + _GUARD.release_s + 1.0
+# Шасси «стоит»: колёсная одометрия не выше порогов «в движении» защиты корпуса — её признак, не свой.
+STALL_REST_V_M_S = _GUARD.moving_v
+STALL_REST_W_RAD_S = _GUARD.moving_w
+# Команда «идёт»: вдвое выше тех же порогов. Команду у самого порога шасси исполнять не обязано
+# (мёртвая зона, последние градусы доворота), и о ней упор ничего не говорит.
+STALL_CMD_V_M_S = 2.0 * STALL_REST_V_M_S
+STALL_CMD_W_RAD_S = 2.0 * STALL_REST_W_RAD_S
 # Сколько тактов подряд решение «ехать» должно держаться, прежде чем нода возьмёт пол (#5455).
 # Что FollowPath закончен, нода узнаёт из темы статуса: контроллер цель уже принял и шлёт ноль, а нода
 # ещё такт видит «идёт» и позу в окне. Стенд HIL 11.12.2026, маршрут 12 кабинетов, сглаживатель Nav2 в
@@ -524,6 +541,37 @@ class FloorHandover:
         return None, True, "спуск до нуля" if held <= 0.0 else f"спуск до нуля, ноль держал {held:.1f} с"
 
 
+class StallWatch:
+    """Упор на подъезде (#5536): команда идёт, а колёса стоят дольше ``STALL_AFTER_S``. Чистая логика.
+
+    Каждый такт с полом — ``stalled(now, command, wheels)``: ``command`` — что нода опубликовала ``(ход, курс)``,
+    ``wheels`` — что показала колёсная одометрия ``(ход, курс)`` или ``None``, если свежего замера нет.
+    Одометрия шасси считается от команды после ``twist_mux`` и ограничителя, поэтому «колёса стоят при нашей
+    команде» значит одно: команду перебил вход выше (стоп защиты, замок). Нет замера — не упор: отсчёт заново.
+    """
+
+    def __init__(self) -> None:
+        self._since: Optional[float] = None
+
+    def reset(self) -> None:
+        """Пол отдан, цель другая или упор уже объявлен: отсчёт начнётся заново."""
+        self._since = None
+
+    def stalled(self, now: float, command: tuple, wheels: Optional[tuple]) -> bool:
+        pushing = abs(command[0]) >= STALL_CMD_V_M_S or abs(command[1]) >= STALL_CMD_W_RAD_S
+        standing = (
+            wheels is not None
+            and abs(wheels[0]) <= STALL_REST_V_M_S
+            and abs(wheels[1]) <= STALL_REST_W_RAD_S
+        )
+        if not (pushing and standing):
+            self._since = None
+            return False
+        if self._since is None:
+            self._since = now
+        return now - self._since >= STALL_AFTER_S
+
+
 @dataclass(frozen=True)
 class Approach:
     """Один такт подъезда. ``vx``/``omega`` — в ``Twist``; 0 и ``done`` — стоп, пол у Nav2."""
@@ -581,7 +629,7 @@ def cross_from_goal_line(pose: Pose, goal: Pose) -> float:
 
 
 def _finish_yaw(
-    pose: Pose, goal: Pose, xy_tol: float, yaw_tol: float, max_v: float, max_w: float
+    pose: Pose, goal: Pose, xy_tol: float, yaw_tol: float, max_v: float, max_w: float, drive: bool = True
 ) -> Approach:
     """Заключительный этап: курс цели, затем возврат в окно. К курсу-на-точку не возвращаемся.
 
@@ -589,10 +637,13 @@ def _finish_yaw(
     через любой порог меньше ``ROTATION_SWEEP_M`` (модель: порог 0.088 м, знак wz скачет
     35 раз за 8 с). Порядок жёсткий: сначала курс, потом ход. Ход идёт вдоль носа, который
     уже смотрит по курсу цели, и курса не портит; разворот после хода снова снёс бы позу.
+    ``drive=False`` — ход к этой цели закрыт упором (#5536): курс цели с места, возврата нет.
     """
     dyaw = shortest_yaw(float(pose[2]), float(goal[2]))
     if abs(dyaw) > yaw_tol - FINISH_YAW_MARGIN_RAD:
         return _align(dyaw, max_w, "доворот к курсу цели")
+    if not drive:
+        return Approach(0.0, 0.0, True, "курс цели взят с места")
     back = _return_into_window(pose, goal, xy_tol, max_v, dyaw)
     if back is not None:
         return back
@@ -657,14 +708,31 @@ class ApproachStage:
 
     def __init__(self) -> None:
         self._goal: Optional[Pose] = None
+        self._no_drive = False
 
     @property
     def finishing(self) -> bool:
         return self._goal is not None
 
+    @property
+    def no_drive(self) -> bool:
+        """Ход к удержанной цели закрыт упором: остался курс цели с места (#5536)."""
+        return self._no_drive
+
     def forget(self) -> None:
         """Потолок, done, Nav погас, нет позы-удержания — этап снят."""
         self._goal = None
+        self._no_drive = False
+
+    def give_up_driving(self, goal: Pose) -> None:
+        """Упор на ходу (#5536): ближе к точке не подъехать. Этап защёлкивается с места — курс цели и всё.
+
+        Допуск checker'а по xy к этому времени выполнен (захват бывает только внутри окна), цели не хватает
+        курса. Ход к точке и возврат в окно для этой цели больше не командуются; снимает запрет ``forget``,
+        другая цель или побег.
+        """
+        self._goal = goal
+        self._no_drive = True
 
     def step(
         self,
@@ -681,16 +749,16 @@ class ApproachStage:
         if self._goal is None or goal_differs(
             self._goal, goal, GOAL_CHANGE_EPS_M, GOAL_CHANGE_EPS_RAD
         ):
-            self._goal = None
+            self.forget()
         elif pose_distance(pose, self._goal) > ESCAPE_RADIUS_M:
-            self._goal = None
+            self.forget()
         if self._goal is None and (
             pose_distance(pose, goal) <= APPROACH_TARGET_M
             or _course_first(pose, goal, xy_tol)
         ):
             self._goal = goal
         if self._goal is not None:
-            step = _finish_yaw(pose, goal, xy_tol, yaw_tol, max_v, max_w)
+            step = _finish_yaw(pose, goal, xy_tol, yaw_tol, max_v, max_w, drive=not self._no_drive)
             if step.done:
                 self.forget()
             return step
