@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324, #5349, #5364, #5384).
+# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324, #5349, #5364, #5384, #5535).
 #
 # Зачем. Юнит автозапуска `robbox-<роль>.service`, агент доставки chuangong,
 # настройка needrestart и срок старта containerd лежат вне чекаута (/etc/systemd/system,
@@ -46,14 +46,22 @@
 #      `docker logs --since` молча показывают журнал только до выключения (#5384). При первой
 #      установке юнит включается (без запуска: при работающем docker он ничего не делает);
 #      позже скрипт его не включает и не выключает. docker НЕ перезапускается.
+#   7. Метка класса обслуживания у sshd. host/common/ssh/10-ipqos-none.conf →
+#      /etc/ssh/sshd_config.d/. С файлом sshd не метит свои пакеты (`IPQoS none`). Без него ответы
+#      sshd идут с меткой 0x10 или 0x08, а точка доступа Wi-Fi, которая перестала доставлять кадры
+#      этого класса, оставляет ssh на плату висеть (#5535). После установки: `sshd -t`, сверка
+#      действующего значения (`sshd -T`), `systemctl reload ssh`, если служба работает. reload
+#      открытые сеансы не рвёт. Любой отказ после установки возвращает прежний файл: настройки,
+#      которые sshd не принял, на плате не остаются.
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
 # на плате ещё нет: это настройка уже установленной программы. Признак «программа
 # установлена» — каталог /etc/needrestart/conf.d. Так же ставится срок старта
 # containerd (признак — файл юнита containerd.service в каталогах systemd), таймер
-# часов (признак — каталог /etc/chrony: скрипт часов спрашивает chrony) и починка
-# журналов (признак — файл юнита docker.service).
+# часов (признак — каталог /etc/chrony: скрипт часов спрашивает chrony), починка
+# журналов (признак — файл юнита docker.service) и файл sshd (признак — каталог
+# /etc/ssh/sshd_config.d и строка Include с ним в /etc/ssh/sshd_config).
 #
 # Параметры:
 #   --role <роль>    main | vision | sound
@@ -123,6 +131,9 @@ CLOCK_SCRIPT_DST="$root/usr/local/sbin/robbox-clock-save"
 DOCKER_LOG_SRC="$REPO/host/common/docker-logs"
 DOCKER_LOG_SCRIPT_DST="$root/usr/local/sbin/robbox-docker-log-repair"
 DOCKER_LOG_UNIT="robbox-docker-log-repair.service"
+SSHD_CONFIG="$root/etc/ssh/sshd_config"
+SSHD_DROPIN_DIR="$root/etc/ssh/sshd_config.d"
+SSHD_IPQOS_SRC="$REPO/host/common/ssh/10-ipqos-none.conf"
 
 pending=0
 synced=0
@@ -476,15 +487,118 @@ sync_docker_log_repair() {
     fi
 }
 
+# sshd читает каталог sshd_config.d: каталог есть, и sshd_config подключает его строкой Include.
+sshd_reads_dropins() {
+    [ -d "$SSHD_DROPIN_DIR" ] \
+        && grep -Eq '^[[:space:]]*[Ii]nclude[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG" 2> /dev/null
+}
+
+# Действующее значение IPQoS: что sshd берёт из всех своих файлов. Для IPQoS sshd слушает последнее
+# значение (замер 12.12.2026 на OpenSSH 8.9, 9.2, 9.6 и 10.2; для большинства настроек — первое).
+# Файл с более поздним именем или строка в sshd_config после Include перебивает наш файл: файл на
+# месте ещё не значит, что действует он.
+sshd_effective_ipqos() { as_root sshd -T -f "$SSHD_CONFIG" 2> /dev/null | sed -n 's/^ipqos //p' | head -n 1; }
+
+# Отказ после установки файла: каталог sshd_config.d возвращается к состоянию до установки (прежний
+# файл или его отсутствие). Файл из чекаута лежит на плате, только если sshd его принял, значение
+# действует и работающая служба перечитала настройки. Иначе следующий деплой повторит попытку и
+# предупреждение, а не покажет «совпадает».
+sshd_ipqos_undo() {
+    local name="$1" dst="$2" previous="$3" reason="$4" restored=0
+    if [ -n "$previous" ]; then
+        as_root install -m 0644 "$previous" "$dst" && restored=1
+        rm -f "$previous"
+    else
+        as_root rm -f "$dst" && restored=1
+    fi
+    if [ "$restored" -eq 1 ]; then
+        echo "✗ $name: $reason; на плате возвращено прежнее состояние" >&2
+    else
+        echo "✗ $name: $reason; вернуть прежнее состояние не удалось — до перезагрузки платы проверьте $dst и \`sudo sshd -t\`" >&2
+    fi
+    return 1
+}
+
+sync_sshd_ipqos() {
+    local name="sshd 10-ipqos-none.conf" dst="$SSHD_DROPIN_DIR/10-ipqos-none.conf"
+    local previous="" effective reloaded=0
+    if [ ! -f "$SSHD_IPQOS_SRC" ]; then
+        echo "= $name: в чекауте нет host/common/ssh/10-ipqos-none.conf — пропуск"
+        return 0
+    fi
+    if ! sshd_reads_dropins; then
+        echo "— $name: sshd на плате не читает /etc/ssh/sshd_config.d (нет каталога или строки Include) — пропуск"
+        return 0
+    fi
+    if cmp -s "$SSHD_IPQOS_SRC" "$dst"; then
+        echo "= $name: совпадает с чекаутом"
+        return 0
+    fi
+    if [ -f "$dst" ]; then
+        echo "~ $name: отличается от чекаута"
+        diff -u "$dst" "$SSHD_IPQOS_SRC" | sed -e '1,2d' -e 's/^/    /'
+    else
+        echo "~ $name: на плате нет — sshd метит ответы классом обслуживания; если точка доступа Wi-Fi такие кадры не доставляет, ssh на плату висит"
+    fi
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    # Прежний файл сохраняется для возврата. Настройки, которые sshd не принимает, оставлять нельзя:
+    # с ними sshd не поднимется после перезагрузки, и на плату будет не зайти.
+    if [ -f "$dst" ]; then
+        if ! previous="$(mktemp)" || ! cat "$dst" > "$previous"; then
+            echo "✗ $name: не удалось сохранить прежний файл для возврата — установка не начата" >&2
+            return 1
+        fi
+    fi
+    if ! as_root install -m 0644 "$SSHD_IPQOS_SRC" "$dst"; then
+        echo "✗ $name: установка не удалась" >&2
+        if [ -n "$previous" ]; then
+            rm -f "$previous"
+        fi
+        return 1
+    fi
+    if ! as_root sshd -t -f "$SSHD_CONFIG"; then
+        sshd_ipqos_undo "$name" "$dst" "$previous" "sshd -t не принял настройки с новым файлом"
+        return 1
+    fi
+    effective="$(sshd_effective_ipqos)"
+    if [ "$effective" != "none none" ]; then
+        sshd_ipqos_undo "$name" "$dst" "$previous" \
+            "действующее значение IPQoS — «${effective:-не прочитано}», а не «none none»: его задаёт более поздняя строка настроек sshd"
+        return 1
+    fi
+    # Работающий sshd берёт файл после reload; открытые сеансы, и сеанс деплоя тоже, reload не рвёт.
+    # Неактивная служба прочитает файл при старте.
+    if [ "$(systemctl is-active ssh 2> /dev/null)" = active ]; then
+        if ! as_root systemctl reload ssh; then
+            sshd_ipqos_undo "$name" "$dst" "$previous" "systemctl reload ssh не удался: работающий sshd читает прежние настройки"
+            return 1
+        fi
+        reloaded=1
+    fi
+    if [ -n "$previous" ]; then
+        rm -f "$previous"
+    fi
+    synced=$((synced + 1))
+    if [ "$reloaded" -eq 1 ]; then
+        echo "  установлен $dst; sshd -t принял настройки, действует ipqos none none, reload сделан; открытые сеансы не рвались"
+    else
+        echo "  установлен $dst; sshd -t принял настройки, действует ipqos none none; служба ssh не активна — файл подействует с её старта"
+    fi
+}
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
 sync_containerd_timeout || failed=$((failed + 1))
 sync_clock_save || failed=$((failed + 1))
 sync_docker_log_repair || failed=$((failed + 1))
+sync_sshd_ipqos || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 6. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 7. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then
