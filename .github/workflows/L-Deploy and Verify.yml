@@ -208,8 +208,12 @@ jobs:
           # ConnectTimeout=10      — fail fast if Pi unreachable
           # ServerAliveInterval=5  — send keepalive every 5s to detect broken connections
           # ServerAliveCountMax=3  — drop after 3 missed keepalives (15s)
+          # IPQoS=none             — ssh не метит свои пакеты классом обслуживания (#5535). Без этого клиент ставит
+          #                          метку 0x10 или 0x08, а точка доступа Wi-Fi, у которой завис один приоритет,
+          #                          такие пакеты плате не доставляет: шаг висит до ConnectTimeout или дольше.
+          #                          Ответы sshd плат от метки избавляет host/common/ssh/10-ipqos-none.conf.
           # ssh_target_opts пуст или `-F <файл настроек ssh> ` для плат за пробросом портов (см. выше).
-          echo "SSH_OPTS=${ssh_target_opts}-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3" >> $GITHUB_ENV
+          echo "SSH_OPTS=${ssh_target_opts}-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o IPQoS=none" >> $GITHUB_ENV
 
           # Установка sshpass для автоматической аутентификации
           sudo apt-get update -qq
