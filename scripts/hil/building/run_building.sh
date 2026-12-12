@@ -129,7 +129,7 @@ fetch() {
 # ── предусловия ─────────────────────────────────────────────────────────────────────────────
 
 preflight() {  # preflight <ждём режим rtabmap: mapping|localization|any>
-    local d="$OUT/preflight" fmt line world mode
+    local d="$OUT/preflight" fmt line world mode host before remote
     need_loc_metrics
     mkdir -p "$d"
     if [ -f "$STAND_LOCK" ]; then cat "$STAND_LOCK" >"$d/stand_lock.txt"; else : >"$d/stand_lock.txt"; fi
@@ -140,12 +140,13 @@ preflight() {  # preflight <ждём режим rtabmap: mapping|localization|an
         rsh "$HIL_SOUND_HOST" "docker inspect -f '$fmt' voice-assistant 2>&1"
         rsh "$HIL_SANDBOX_HOST" "docker inspect -f '$fmt' $GZ 2>&1"
     } >"$d/inspect.txt" || true
-    {
-        echo "local $(date +%s.%N)"
-        for host in "$HIL_MAIN_HOST" "$HIL_SOUND_HOST" "$HIL_SANDBOX_HOST"; do
-            echo "$host $(rsh "$host" 'date +%s.%N' || echo nan)"
-        done
-    } >"$d/clock.txt"
+    # Смещение часов — время платы минус середина между локальными отметками до и после вызова ssh
+    # (verdicts.py). С одной отметкой до первого вызова к смещению прибавлялось время всех предыдущих ssh.
+    for host in "$HIL_MAIN_HOST" "$HIL_SOUND_HOST" "$HIL_SANDBOX_HOST"; do
+        before=$(date +%s.%N)
+        remote=$(rsh "$host" 'date +%s.%N' || echo nan)
+        echo "$host $remote $before $(date +%s.%N)"
+    done >"$d/clock.txt"
     line=$("$PY" -X utf8 "$(pypath "$REPO_ROOT/scripts/hil/checks/verdicts.py")" preflight "$(pypath "$d")" \
         --owner "$BUILDING_OWNER" --need "nav2 twist-mux proximity-guard rtabmap voice-assistant $GZ" || true)
     echo "$line" | tee -a "$OUT/run.log"
