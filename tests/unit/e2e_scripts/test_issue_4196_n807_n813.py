@@ -140,8 +140,7 @@ def test_count_continuation_mechanism_4207():
 
 def test_step_word_once_at_the_end_is_not_the_edit_4342():
     """Ложно зелёный n807 12.12.2026 (запуск 48921012113): правка «после каждого числа добавляй слово шаг» пришла, а
-    робот досчитал голыми числами и сказал «шаг.» отдельной репликой в конце. Слово обязано идти с числами: в
-    последней реплике счёта слов «шаг» не меньше, чем чисел."""
+    робот досчитал голыми числами и сказал «шаг.» отдельной репликой в конце. Слово обязано идти с числами."""
     wrong = log(
         ev("started", "a"), tts("a", "Двадцать шесть. Двадцать семь. Двадцать восемь. Двадцать девять. Тридцать."),
         ev("started", "b"), tts("b", "Тридцать один. Тридцать два. Тридцать три. Тридцать четыре. Тридцать пять."),
@@ -149,7 +148,7 @@ def test_step_word_once_at_the_end_is_not_the_edit_4342():
         ev("started", "d"), tts("d", "шаг."),
     )
     failures = etm.count_continuation_failures(wrong)
-    assert failures == ["word 'шаг' does not follow the numbers: the last count line has 5 numbers and 0 'шаг'"]
+    assert failures == ["word 'шаг' is spoken apart from the numbers: no number is followed by it"]
     assert not etm.step_verdict(N807_CONTINUES, wrong)["pass"]
 
 
@@ -164,3 +163,20 @@ def test_step_word_with_every_number_passes_in_both_live_forms_4342():
         )
         assert etm.count_continuation_failures(right) == [], word
         assert etm.step_verdict(N807_CONTINUES, right)["pass"], word
+
+
+def test_step_word_must_stay_with_the_numbers_to_the_end_4342():
+    """Слово появилось и пропало - правка не удержалась: числа после первого «шаг» без него красят шаг. Числа ДО
+    первого «шаг» не судятся, в том числе в одной реплике с ним («Семь. Восемь шаг, девять шаг.»), и форма модели
+    «Восемь, шаг. Девять, шаг.» - тоже число со словом."""
+    lost = log(
+        ev("started", "a"), tts("a", "Шестнадцать шаг. Семнадцать шаг."),
+        ev("started", "b"), tts("b", "Восемнадцать. Девятнадцать. Двадцать."),
+    )
+    assert etm.count_continuation_failures(lost) == [
+        "word 'шаг' does not stay with the numbers: 3 of 5 numbers after the first 'шаг' are bare"]
+    joined_line = log(ev("started", "a"), tts("a", "Семь. Восемь шаг, девять шаг, десять шаг."))
+    assert etm.count_continuation_failures(joined_line) == []
+    by_comma = log(ev("started", "a"), tts("a", "Восемь, шаг. Девять, шаг. Десять, шаг."))
+    assert etm.count_continuation_failures(by_comma) == []
+    assert etm._numbers_with_step("семь. восемь шаг, девять.\nшаг.") == [False, True, False]

@@ -856,12 +856,13 @@ def count_continuation_failures(logs: str) -> list:
 
     Смотрит звучавшую речь окна (:func:`_sounded_speech`), числа целиком, включая составные выше 20 (:func:`_spoken_numbers`):
     счёт был слышен; идёт не с единицы; числа следуют подряд (+1, без возврата и пропусков); после первого числа окна
-    прозвучало слово «шаг», и оно идёт С ЧИСЛАМИ: в последней реплике счёта слов «шаг» не меньше, чем чисел.
-    Возвращает список причин (пусто -- продолжение верное).
+    прозвучало слово «шаг», и оно идёт С ЧИСЛАМИ (:func:`_numbers_with_step`): хотя бы одно число сказано со своим
+    «шаг», и после первого такого каждое следующее -- тоже, до конца счёта. Возвращает список причин (пусто --
+    продолжение верное).
 
-    Последняя реплика -- потому что первые после правки могут прозвучать в прежнем виде (пред-синтез успел раньше,
-    О7), а конец счёта правка обязана застать. Без этого правила шаг был ложно зелёным: 12.12.2026 (запуск
-    48921012113) робот досчитал до сорока голыми числами и сказал «шаг.» отдельной репликой в конце."""
+    Числа до первого «шаг» не судятся: реплика, синтезированная до правки, звучит в прежнем виде (О7). Без правила о
+    числах шаг был ложно зелёным: 12.12.2026 (запуск 48921012113) робот досчитал до сорока голыми числами и сказал
+    «шаг.» отдельной репликой в конце."""
     speech = _sounded_speech(logs).lower()
     numbers = _spoken_numbers(speech)
     if not numbers:
@@ -875,11 +876,25 @@ def count_continuation_failures(logs: str) -> list:
     if not _STEP_RE.search(speech):
         failures.append("word 'шаг' not spoken after the edit")
         return failures
-    last = next(line for line in reversed(speech.split("\n")) if _spoken_numbers(line))
-    said, steps = len(_spoken_numbers(last)), len(_STEP_RE.findall(last))
-    if steps < said:
-        failures.append(f"word 'шаг' does not follow the numbers: the last count line has {said} numbers and {steps} 'шаг'")
+    stepped = _numbers_with_step(speech)
+    if True not in stepped:
+        failures.append("word 'шаг' is spoken apart from the numbers: no number is followed by it")
+        return failures
+    after = stepped[stepped.index(True) :]
+    if not all(after):
+        failures.append(f"word 'шаг' does not stay with the numbers: {after.count(False)} of {len(after)} numbers after the first 'шаг' are bare")
     return failures
+
+
+def _numbers_with_step(speech: str) -> list:
+    """По числу звучавшей речи -- сказано ли оно со словом «шаг»: слово стоит в той же реплике после числа и до
+    следующего числа («восемь шаг, девять шаг», «восемь, шаг.»). «Шаг.» отдельной репликой к числу не относится."""
+    out: list = []
+    for line in speech.lower().replace("ё", "е").split("\n"):
+        found = list(_COMPOUND_RE.finditer(line))
+        ends = [match.start() for match in found[1:]] + [len(line)]
+        out.extend(bool(_STEP_RE.search(line[match.end() : end])) for match, end in zip(found, ends))
+    return out
 
 
 # ── #4077 / М9: n802 ложный PASS по SpeechEvent started при урезанном счёте ─────────

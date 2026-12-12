@@ -65,8 +65,7 @@ def test_compound_numerals_are_one_number():
     """«двадцать один» -- 21, не 20 и 1: десять «двадцать» больше не дают 20->20 и повтор «один»."""
     speech = "Двадцать один, двадцать два, двадцать три."
     assert etm._spoken_numbers(speech) == [21, 22, 23]
-    # реплика до правки звучит в прежнем виде, следующая - уже со словом: так робот и говорит (сегмент целиком)
-    text = joined(OWN_PHRASE, ev("started", "a"), tts("a", speech), ev("started", "b"), tts("b", "Двадцать четыре шага."))
+    text = joined(OWN_PHRASE, ev("started", "a"), tts("a", speech + " Двадцать четыре шага."))
     assert etm.repeated_numerals(text) == []
     assert etm.count_continuation_failures(text) == []
 
