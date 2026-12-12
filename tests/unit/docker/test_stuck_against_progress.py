@@ -130,7 +130,9 @@ def test_turn_in_place_is_motion_in_the_patch_and_in_its_python_twin():
     added = _added(PATCH.read_text(encoding="utf-8"))
     assert f"kProgressYawRad = {PROGRESS_YAW_RAD}" in added
     assert "double yaw{0.0};" in added
-    assert "std::remainder(sample.yaw - start.yaw, 6.283185307179586)) > kProgressYawRad" in added
+    assert "const double turn = std::remainder(sample.yaw - start.yaw, 6.283185307179586);" in added
+    # Мера — размах курса в окне, а не отклонение от его начала: корпус, который повернул и вернулся, двигался.
+    assert "if (turn_high - turn_low > kProgressYawRad) {" in added
     # Курс пишется в оба окна: по одометрии ICP и по позе контроллера.
     assert "tf2::getYaw(msg->pose.pose.orientation), false}" in added
     assert "tf2::getYaw(pose.pose.orientation), held}" in added

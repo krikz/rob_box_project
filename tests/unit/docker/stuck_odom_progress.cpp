@@ -86,9 +86,10 @@ int main() {
     }
   }
   // #5512: the centre stands still and the body turns in place. A turn is motion: 0.6 rad/s
-  // (the final approach, DWB RotateToGoal) is never stuck; a swing of +-0.1 rad still is.
+  // (the final approach, DWB RotateToGoal) is never stuck; a swing of +-0.08 rad still is, and
+  // a turn there and back (+-0.15 rad, the heading returns to where it was) is a turn.
   for (double turn_rad_s : {.6, -.6, .17, 0.}) {
-    for (double swing_rad : {0., .1}) {
+    for (double swing_rad : {0., .08, .15}) {
       if (turn_rad_s != 0. && swing_rad != 0.) {
         continue;
       }
@@ -99,7 +100,7 @@ int main() {
         const int millis = 300000 + tick * 50;
         const double seconds = tick * .05;
         controller.time = millis / 1000.;
-        const double yaw = turn_rad_s * seconds + swing_rad * std::sin(6.283185307179586 * seconds);
+        const double yaw = turn_rad_s * seconds + swing_rad * std::sin(3.141592653589793 * seconds);
         if (tick % 2 == 0) {
           auto odom = std::make_shared<nav_msgs::msg::Odometry>();
           odom->header = {"icp_odom", {millis / 1000, unsigned(millis % 1000) * 1000000}};
@@ -112,7 +113,7 @@ int main() {
         geometry_msgs::msg::PoseStamped wheel;
         ever_stuck = controller.stuckAgainstObstacle(wheel) || ever_stuck;
       }
-      assert(ever_stuck == (turn_rad_s == 0.));
+      assert(ever_stuck == (turn_rad_s == 0. && swing_rad < .1));
     }
   }
 }
