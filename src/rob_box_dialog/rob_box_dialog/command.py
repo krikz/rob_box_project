@@ -949,20 +949,34 @@ def _voice_roles(cmd: Command, busy: Busy) -> Command:
 def _check_sing(cmd: Command, form: Form) -> None:
     """Путь пения, решённый кодом до модели (``knowledge.SING_FORMS``): закрытые тулы не зовутся, живое пение —
     ``perform`` вида пути, генерация — ``generate_music`` без выступления-песни. Правка идущего выступления
-    (``edit_pending``) — не новая просьба спеть: форма её не судит."""
+    (``edit_pending``) — не новая просьба спеть: форма её не судит. Форма без выступления
+    (``SingForm.perform_closed``: битбокс клипом) — ``perform`` в ней нарушение, допустим только её тул."""
     sing = form.sing_form
     if sing is None or cmd.edit_pending:
         return
     kinds = kn.sing_kinds(form.sing, form.text)
+    route = _sing_route_name(form)
     closed = [a.tool for a in cmd.actions if a.tool in sing.closed_tools]
     if closed:
-        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {form.sing}: {', '.join(closed)} закрыт", ("perform",))
+        allowed = _sing_allowed(sing, ("perform",))
+        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {route}: {', '.join(closed)} закрыт", allowed)
     if sing.needs_perform and cmd.perform is None:
-        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {form.sing}: нужен perform", kinds)
+        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {route}: нужен perform", kinds)
     if cmd.perform is not None and cmd.perform.kind not in kinds:
-        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {form.sing}: perform.kind={cmd.perform.kind}", kinds)
+        allowed = _sing_allowed(sing, kinds)
+        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {route}: perform.kind={cmd.perform.kind}", allowed)
     if sing.needs_tool and sing.needs_tool not in {a.tool for a in cmd.actions}:
-        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {form.sing}: нужен {sing.needs_tool}", (sing.needs_tool,))
+        raise _Bad(kn.VIOLATION_SING_ROUTE, f"путь {route}: нужен {sing.needs_tool}", (sing.needs_tool,))
+
+
+def _sing_route_name(form: Form) -> str:
+    """Имя пути для строки нарушения: id пути хода, а у пустого пути — семья формы (``chimera``, ``beatbox``)."""
+    return form.sing or kn.sing_family(form.sing, form.sing_over, form.text)
+
+
+def _sing_allowed(sing: kn.SingForm, otherwise: Sequence[str]) -> Tuple[str, ...]:
+    """Что допустимо вместо нарушенного: у формы без выступления — только её тул, иначе ``otherwise``."""
+    return (sing.needs_tool,) if sing.perform_closed else tuple(otherwise)
 
 
 def _speechless(cmd: Command) -> bool:
@@ -1537,7 +1551,8 @@ HINTS: Mapping[str, str] = MappingProxyType({
     kn.VIOLATION_SING_ROUTE: "путь пения уже решён кодом: live — спой сам в perform (вид из перечня, бит ставит код), "
                              "генерацию и трек не зови; generate — позови generate_music, песню выступлением не пой; "
                              "edit — музыка играет и её правят: позови edit_music, новый трек, сет и генерацию не "
-                             "заказывай",
+                             "заказывай; битбокс — готовый рисунок: позови chimera_perform (action=call, существо и "
+                             "вызов из перечня), выступлением perform его не читай и музыку не заказывай",
     kn.VIOLATION_LIBRARY_REQUEST: kn.LIBRARY_REQUEST_HINT,
     kn.VIOLATION_SPEECH_ASKED: kn.SPEECH_ASKED_HINT,
 })
