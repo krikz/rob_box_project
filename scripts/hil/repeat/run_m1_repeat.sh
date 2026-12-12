@@ -42,6 +42,11 @@ MAIN="${HIL_MAIN_HOST:-ros2@10.1.1.10}"
 SANDBOX="${HIL_SANDBOX_HOST:-ros2@10.1.1.250}"
 SANDBOX_REPO="${HIL_SANDBOX_REPO:-/home/ros2/rob_box_hilvideo}"
 G="${HIL_SIM_PREFIX:-rob-box-hil}-gazebo"
+# Команда ROS в контейнере сима идёт через ros_tool.sh (#5242): её узел не публикует в /parameter_events, и очередь
+# у процессов робота со слушателем TF не растёт (ADR-0179 §4, опыт Э7). Ключ -m peer: режим сессии прежний.
+SIM_TOOL="/ros_scripts/ros_tool.sh -m peer /entrypoint.sh"
+# То же со сроком: `$SIM_TOOL_T <секунды> /entrypoint.sh <команда>` (ключ -t идёт до команды).
+SIM_TOOL_T="/ros_scripts/ros_tool.sh -m peer -t"
 NAV2_CONTAINER="${M1_NAV2_CONTAINER:-nav2}"
 RUN_ID="${M1_REPEAT_RUN_ID:-m1repeat_$(date -u +%Y%m%dT%H%M%SZ)}"
 MAPS_DIR="${HIL_MAPS_DIR:-/home/ros2/rob_box_hil/maps_${RUN_ID}}"
@@ -78,10 +83,13 @@ log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$SUMMARY"; }
 # 37 — CLI не вернулся за отведённые секунды. Не ждём NAV_READY_TIMEOUT по кругу.
 ROS2_CLI_TIMEOUT="${M1_ROS2_CLI_TIMEOUT:-15}"
 
+# Срок команды в контейнере считает ros_tool.sh -t (SIGINT, код 124), а не `timeout` (#5242, опыт Э8). Команда ros2
+# на Python под rmw_zenoh от SIGTERM не выходит: `timeout N ros2 param get` ждал её без срока, и CLI оставался
+# в контейнере. Внешний timeout отпускает этот скрипт, если не отвечает ssh.
 ros2_in_nav2() {
     local inner="$1"
     timeout "$ROS2_CLI_TIMEOUT" ssh "${SSHO[@]}" "$MAIN" \
-        "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_with_namespace.sh bash -c 'source /opt/ros/humble/setup.bash; timeout $ROS2_CLI_TIMEOUT $inner'" \
+        "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t $ROS2_CLI_TIMEOUT bash -c 'source /opt/ros/humble/setup.bash; $inner'" \
         </dev/null
 }
 
@@ -164,7 +172,7 @@ pull_before_off() {
     local rc=0 nav_log_rc=0
     sandbox "docker exec $(printf '%q' "$G") bash -c 'if test -f $(printf '%q' "$CONTAINER_OUT")/recorder.pid; then kill -INT \$(cat $(printf '%q' "$CONTAINER_OUT")/recorder.pid) 2>/dev/null || true; fi'" \
         >>"$ART/bag_stop.log" 2>&1 || true
-    sandbox "for i in \$(seq 1 $BAG_CLOSE_WAIT); do test -f '$REMOTE_OUT/bag/metadata.yaml' && break; sleep 1; done; docker exec $(printf '%q' "$G") /entrypoint.sh ros2 bag info '$CONTAINER_OUT/bag'" \
+    sandbox "for i in \$(seq 1 $BAG_CLOSE_WAIT); do test -f '$REMOTE_OUT/bag/metadata.yaml' && break; sleep 1; done; docker exec $(printf '%q' "$G") $SIM_TOOL ros2 bag info '$CONTAINER_OUT/bag'" \
         >"$ART/bag_info.txt" 2>&1 || rc=1
     # Только route этого run_id. Общий out/route.log — прошлый прогон
     # (yaw_std утащил GOAL 07:28 от clean_003). Нет своего файла — не копируем чужой.
@@ -405,9 +413,9 @@ capture_before_goal() {
     printf 'pending\n' >"$ART/params.txt"
 
     # Старт map←base_footprint и GT. Нет кадра — none, ноль не подставляем (m1_topics).
-    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_with_namespace.sh bash -c 'source /opt/ros/humble/setup.bash; timeout 15 ros2 run tf2_ros tf2_echo map base_footprint'" \
+    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 15 bash -c 'source /opt/ros/humble/setup.bash; ros2 run tf2_ros tf2_echo map base_footprint'" \
         >"$ART/start_map_raw.txt" 2>&1 || true
-    sandbox "docker exec $(printf '%q' "$G") /entrypoint.sh bash -c 'source /opt/ros/humble/setup.bash; timeout 15 ros2 topic echo /sim/ground_truth/odom --once'" \
+    sandbox "docker exec $(printf '%q' "$G") $SIM_TOOL_T 15 /entrypoint.sh ros2 topic echo /sim/ground_truth/odom --once" \
         >"$ART/start_gt_raw.txt" 2>&1 || true
     python3 -X utf8 -c 'import pathlib, sys; sys.path.insert(0, sys.argv[1]); from m1_topics import write_start_map_gt; art = pathlib.Path(sys.argv[2]); write_start_map_gt(art, (art / "start_map_raw.txt").read_text(encoding="utf-8", errors="replace"), (art / "start_gt_raw.txt").read_text(encoding="utf-8", errors="replace"))' \
         "$HERE" "$ART"
@@ -589,7 +597,7 @@ sandbox "mkdir -p '$REMOTE_OUT'" || { log "REMOTE_OUT_FAIL"; exit 31; }
 python3 -X utf8 -c 'import sys; sys.path.insert(0, sys.argv[1]); from m1_topics import bag_qos_overrides_yaml; open(sys.argv[2], "w", encoding="utf-8").write(bag_qos_overrides_yaml())' \
     "$HERE" "$ART/bag_qos.yaml"
 scp -q -o BatchMode=yes "$ART/bag_qos.yaml" "$SANDBOX:$REMOTE_OUT/bag_qos.yaml" || { log "BAG_QOS_SCP_FAIL"; exit 31; }
-sandbox "docker exec -d $(printf '%q' "$G") /entrypoint.sh bash -c 'echo \$\$ >$(printf '%q' "$CONTAINER_OUT")/recorder.pid; exec ros2 bag record --qos-profile-overrides-path $(printf '%q' "$CONTAINER_OUT")/bag_qos.yaml -o $(printf '%q' "$CONTAINER_OUT")/bag $TOPICS >$(printf '%q' "$CONTAINER_OUT")/bag.log 2>&1'" \
+sandbox "docker exec -d $(printf '%q' "$G") $SIM_TOOL bash -c 'echo \$\$ >$(printf '%q' "$CONTAINER_OUT")/recorder.pid; exec ros2 bag record --qos-profile-overrides-path $(printf '%q' "$CONTAINER_OUT")/bag_qos.yaml -o $(printf '%q' "$CONTAINER_OUT")/bag $TOPICS >$(printf '%q' "$CONTAINER_OUT")/bag.log 2>&1'" \
     || { log "BAG_RECORD_FAIL"; exit 31; }
 sleep 5
 sandbox "test -d '$REMOTE_OUT/bag' && echo BAG_RECORDING_DIRECTORY_PRESENT" >"$ART/bag_start.log" 2>&1 \
@@ -649,7 +657,7 @@ if [ "$cs_ready" != 1 ]; then
 fi
 # Граф до цели. detach: twist_mux не в подписчиках /cmd_vel_yaw. Иначе — есть.
 if [ "${YAW_MODE:-off}" = detach ]; then
-    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_with_namespace.sh bash -c 'source /opt/ros/humble/setup.bash; timeout 20 ros2 topic info /cmd_vel_yaw --verbose --no-daemon'" \
+    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 20 bash -c 'source /opt/ros/humble/setup.bash; ros2 topic info /cmd_vel_yaw --verbose --no-daemon'" \
         >"$ART/cmd_vel_yaw_info.txt" 2>&1 || { log "YAW_GRAPH_UNREADABLE M1_NOT_SENT"; exit 36; }
     if grep -qx 'Node name: twist_mux' "$ART/cmd_vel_yaw_info.txt"; then
         log "YAW_MUX_STILL_SUBSCRIBED M1_NOT_SENT"
@@ -660,7 +668,7 @@ if [ "${YAW_MODE:-off}" = detach ]; then
          publisher && /^Node name: followpath_watchdog$/ {yaw=1}
          END {exit !(yaw && subscriptions)}' "$ART/cmd_vel_yaw_info.txt" \
         || { log "YAW_PUBLISHER_MISSING M1_NOT_SENT"; exit 36; }
-    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_with_namespace.sh bash -c 'source /opt/ros/humble/setup.bash; timeout 20 ros2 node list --no-daemon'" \
+    main "docker exec $(printf '%q' "$NAV2_CONTAINER") /ros_scripts/ros_tool.sh -t 20 bash -c 'source /opt/ros/humble/setup.bash; ros2 node list --no-daemon'" \
         >"$ART/mux_nodes.txt" 2>&1 || { log "YAW_GRAPH_UNREADABLE M1_NOT_SENT"; exit 36; }
     grep -Eq '(^|/)twist_mux$' "$ART/mux_nodes.txt" || { log "YAW_MUX_MISSING M1_NOT_SENT"; exit 36; }
     log "YAW_MUX_DETACHED publisher=followpath_watchdog"

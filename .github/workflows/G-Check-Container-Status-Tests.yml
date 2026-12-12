@@ -88,6 +88,9 @@ jobs:
           set -euo pipefail
           bash scripts/ci/tests/test_check_set_voice_traffic.sh
 
+      # Список явный: шаблон test_deployment_issue_dedup*.py в paths выше только запускает workflow.
+      # card_noise, zenoh_router_container, zenoh_startup и zenoh_startup_real лежали в каталоге и не шли
+      # (класс ADR-0057); за новыми файлами следит scripts/lint/script_test_wiring.py.
       - name: Run container logs + deployment issue dedup tests
         run: |
           set -euo pipefail
@@ -95,8 +98,12 @@ jobs:
           python3 -m pytest \
             scripts/ci/tests/test_check_container_logs.py \
             scripts/ci/tests/test_deployment_issue_dedup.py \
+            scripts/ci/tests/test_deployment_issue_dedup_card_noise.py \
             scripts/ci/tests/test_deployment_issue_dedup_monitoring_noise.py \
             scripts/ci/tests/test_deployment_issue_dedup_telegram.py \
             scripts/ci/tests/test_deployment_issue_dedup_vesc_segfault.py \
+            scripts/ci/tests/test_deployment_issue_dedup_zenoh_router_container.py \
+            scripts/ci/tests/test_deployment_issue_dedup_zenoh_startup.py \
+            scripts/ci/tests/test_deployment_issue_dedup_zenoh_startup_real.py \
             scripts/ci/tests/test_deploy_hil_lock_no_issue.py \
             -v -o addopts="" -p no:cacheprovider

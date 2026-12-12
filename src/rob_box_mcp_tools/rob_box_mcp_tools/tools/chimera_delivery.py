@@ -61,6 +61,22 @@ def verified_clip(directory: str, filename: str) -> bool:
     return package.verified_clip(directory, filename)
 
 
+def call_description(profile: decide.ChimeraProfile) -> str:
+    """Описание поля ``call``: пары «существо — вызовы», которые профиль реально отдаёт, в порядке поставки.
+
+    Заглушка вызовов не объявляет — пар в описании нет. Текст строит ``chimera_package.call_description``:
+    генератор каталога зовёт её же по тому же каталогу, второй копии строки нет (ADR-0148).
+    """
+    advertised = {(creature, name) for creature, name, _file in advertised_calls(profile)}
+    ordered = tuple(
+        (creature, name, "")
+        for creature, names in profile.creatures.items()
+        for name in names
+        if (creature, name) in advertised
+    )
+    return package.call_description(ordered)
+
+
 def _body(root: str) -> dict:
     path = os.path.join(root, PROFILE_NAME)
     try:
@@ -102,5 +118,6 @@ __all__ = [
     "delivery_enums",
     "verified_clip",
     "advertised_calls",
+    "call_description",
     "call_names",
 ]

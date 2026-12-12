@@ -41,6 +41,7 @@ class _Executor:
         health_after=None,
         previous_release=None,
         releases_root=None,
+        require_ready=False,
     ):
         self.calls.append(
             {
@@ -50,6 +51,7 @@ class _Executor:
                 "project_dir": str(project_dir),
                 "state_dir": str(state_dir),
                 "releases_root": None if releases_root is None else str(releases_root),
+                "require_ready": require_ready,
             }
         )
         return {"state": "role_switched", "execute": True, "role": role, "release": release["release"]}
@@ -102,6 +104,16 @@ class _Docker:
     def __init__(self):
         self.compose_calls = []
 
+    def image_present(self, ref):
+        return True
+
+    def image_id(self, ref):
+        return "sha256:the-only-image"
+
+    def running_compose_image_ids(self):
+        # _release даёт каждой роли один сервис <роль>-svc на одном и том же образе.
+        return {f"{role}-svc": ["sha256:the-only-image"] for role in ("vision", "sound", "main")}
+
     def hotpatched_containers(self):
         return []
 
@@ -122,6 +134,20 @@ class _Docker:
 
     def check_ros2_topics(self, expected, container=None):
         return None
+
+
+def _stage_bundles(cfg, *names):
+    """Бандлы релизов «распакованы»: маркер stage с sha256 из _release и compose каждой роли."""
+    from chuangong import release_format as rf
+    from chuangong.stage import MARKER
+
+    for name in names:
+        for role in rf.ROLES:
+            bundle = cfg.releases_root / name / role
+            compose_dir = bundle / "docker" / role
+            compose_dir.mkdir(parents=True)
+            (compose_dir / "docker-compose.yaml").write_text("services: {}\n", encoding="utf-8")
+            (bundle / MARKER).write_text("cd" * 32 + "\n", encoding="utf-8")
 
 
 def _machine(cfg, executor):
@@ -325,8 +351,11 @@ def test_cli_execute_reaches_compose_once_the_adapter_is_verified(tmp_path, monk
     (cfg.state_dir / "state.json").write_text(
         json.dumps({"current": "2026.11.08-1", "previous": None}), encoding="utf-8"
     )
+    _stage_bundles(cfg, "2026.11.08-1", "2026.11.09-1")
     monkeypatch.setenv("CHUANGONG_COMPOSE_ADAPTER_VERIFIED", "1")
-    monkeypatch.setattr("chuangong.activation.fetch_release", lambda *args, **kwargs: _release("2026.11.09-1"))
+    monkeypatch.setattr(
+        "chuangong.activation.fetch_release", lambda *args, **kwargs: _release(kwargs.get("ref") or args[2])
+    )
     monkeypatch.setattr(
         "chuangong.activation.ActivationMachine._preflight",
         lambda self, record, release: (object(), {}),
@@ -417,3 +446,98 @@ def test_activation_blocks_unless_executor_returns_role_switched(tmp_path, monke
     assert rec["executed"] == [rec["detail"]]
     assert seen["roles"] == ["vision"], "после не-role_switched цепочка не должна идти дальше"
     assert seen["releases_root"] == cfg.releases_root
+
+
+def test_compose_failure_under_the_real_executor_is_a_record_not_a_traceback(tmp_path, monkeypatch):
+    """compose_up упал под настоящим исполнителем: activate возвращает запись, а не исключение.
+
+    До правки StageError уходил из execute_role через activate наверх. cmd_c1 ловит только
+    ValueError — пульт получал трассировку, а роль оставалась остановленной (#4917).
+    """
+    from chuangong.role_switch import execute_role
+    from chuangong.stage import StageError
+
+    class _FirstUpFails(_Docker):
+        def compose_up(self, project_dir, images=None, image_tag=None):
+            super().compose_up(project_dir, images=images, image_tag=image_tag)
+            if self.compose_calls.count("compose_up") == 1:
+                raise StageError("compose_up_failed", "нет образа (фейк)", dir=str(project_dir))
+
+    cfg = _cfg(tmp_path)
+    cfg.state_dir.mkdir()
+    (cfg.state_dir / "state.json").write_text(
+        json.dumps({"current": "2026.11.08-1", "previous": None}), encoding="utf-8"
+    )
+    monkeypatch.setattr("chuangong.activation.fetch_release", lambda *a, **k: _release(k.get("ref") or a[2]))
+    monkeypatch.setattr(
+        "chuangong.activation.ActivationMachine._preflight", lambda self, record, release: (object(), {})
+    )
+    _stage_bundles(cfg, "2026.11.08-1", "2026.11.09-1")
+    docker = _FirstUpFails()
+    machine = ActivationMachine(
+        cfg, Deps(registry=None, docker=docker, zenoh=None), health=_Health(), executor=execute_role
+    )
+
+    rec = machine.activate("2026.11.09-1", execute=True)
+
+    assert rec["state"] == "blocked"
+    assert rec["reason"] == "role_switch_failed"
+    role = rec["detail"]
+    assert role["role"] == "vision"
+    assert role["state"] == "role_rolled_back", role
+    assert role["reason"] == "step_failed"
+    assert role["detail"]["action"] == "compose_up"
+    # Vision остановлен, не поднялся, остановлен снова и поднят из прежнего бандла.
+    assert docker.compose_calls == ["compose_down", "compose_up", "compose_down", "compose_up"]
+    assert [r["role"] for r in rec["executed"]] == ["vision"]
+
+
+def test_activation_asks_the_executor_to_check_readiness_before_stopping(tmp_path, monkeypatch):
+    """Цепочка активации требует от исполнителя сверку бандлов и образов до compose_down."""
+    cfg = _cfg(tmp_path)
+    executor = _Executor()
+    monkeypatch.setattr("chuangong.activation.fetch_release", lambda *a, **k: _release(k.get("ref") or a[2]))
+    monkeypatch.setattr(
+        "chuangong.activation.ActivationMachine._preflight", lambda self, record, release: (object(), {})
+    )
+    cfg.state_dir.mkdir()
+    (cfg.state_dir / "state.json").write_text(
+        json.dumps({"current": "2026.11.08-1", "previous": None}), encoding="utf-8"
+    )
+
+    _machine(cfg, executor).activate("2026.11.09-1", execute=True)
+
+    assert [call["require_ready"] for call in executor.calls] == [True, True, True]
+
+
+def test_real_executor_does_not_stop_the_stack_when_a_bundle_is_missing(tmp_path, monkeypatch):
+    """Бандла прежнего релиза на плате нет — compose не вызывается вовсе.
+
+    Без сверки нехватка всплыла бы после compose_down: новый релиз не прошёл бы проверки,
+    а вернуть прежний было бы не из чего.
+    """
+    from chuangong.role_switch import execute_role
+
+    cfg = _cfg(tmp_path)
+    cfg.state_dir.mkdir()
+    (cfg.state_dir / "state.json").write_text(
+        json.dumps({"current": "2026.11.08-1", "previous": None}), encoding="utf-8"
+    )
+    monkeypatch.setattr("chuangong.activation.fetch_release", lambda *a, **k: _release(k.get("ref") or a[2]))
+    monkeypatch.setattr(
+        "chuangong.activation.ActivationMachine._preflight", lambda self, record, release: (object(), {})
+    )
+    _stage_bundles(cfg, "2026.11.09-1")  # прежний релиз 2026.11.08-1 не распакован
+    docker = _Docker()
+    machine = ActivationMachine(
+        cfg, Deps(registry=None, docker=docker, zenoh=None), health=_Health(), executor=execute_role
+    )
+
+    rec = machine.activate("2026.11.09-1", execute=True)
+
+    assert docker.compose_calls == []
+    assert rec["state"] == "blocked" and rec["reason"] == "role_switch_failed"
+    role = rec["detail"]
+    assert role["state"] == "blocked" and role["reason"] == "not_ready"
+    assert role["execute"] is False
+    assert [p["what"] for p in role["detail"]["problems"]] == ["previous_bundle_missing", "previous_compose_missing"]

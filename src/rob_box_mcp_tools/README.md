@@ -127,7 +127,7 @@ MCP Server автоматически:
 3. Слушает запросы на выполнение в `/mcp/execute`
 4. Публикует результаты в `/mcp/result`
 
-### Интеграция с dialogue_node
+### Интеграция с dialog_node
 
 Схемы инструментов LLM берёт **не из топика**, а из общего каталога
 `rob_box_core.tool_catalog`. Каталог генерируется из самих классов
@@ -140,7 +140,7 @@ from rob_box_core.tool_catalog import llm_visible_tools
 tools = [entry.to_openai_tool() for entry in llm_visible_tools()]
 ```
 
-`dialogue_node` делает это через
+`dialog_node` делает это через
 `rob_box_harness.core.tool_registry.ToolRegistry`, а вызовы отправляет в
 `/mcp/execute` через `LLMToolCallAdapter`:
 
@@ -283,7 +283,7 @@ ros2 topic echo /mcp/result --once
 
 ## 🔗 Связанные компоненты
 
-- `rob_box_voice` - Голосовой ассистент (dialogue_node, command_node)
+- `rob_box_voice` - Голосовой ассистент (dialog_node, command_node)
 - `rob_box_perception` - Система восприятия (context_aggregator, reflection_node)
 - `nav2` - Навигационный стек
 - `rtabmap` - SLAM и картографирование

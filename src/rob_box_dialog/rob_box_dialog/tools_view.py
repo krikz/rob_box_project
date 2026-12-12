@@ -130,7 +130,8 @@ def needs_words(text: str, cmd: "Command", wake_words: Optional[Sequence[str]] =
 def silent_asked(text: str) -> bool:
     """Просил ли человек ответить без слов: форма из ``knowledge.SILENT_ASK_FORMS`` («молча», «без слов», «не
     говори») или «тихо» рядом с «покажи» (``SILENT_SHOW_FORMS`` + ``FACE_SHOW_STEMS``: «тихо покажи радость»). Целыми
-    словами: «не молчи» и «помолчи» без слов не просят («помолчи» решает Tier-1, «тишина» — :func:`silence_asked`). Таблица одна - ``knowledge``."""
+    словами: «не молчи» и «помолчи» без слов не просят («помолчи» решает Tier-1, «тишина» — :func:`silence_asked`).
+    Таблица одна - ``knowledge``."""
     if has_form(text or "", kn.SILENT_ASK_FORMS):
         return True
     return has_form(text or "", kn.SILENT_SHOW_FORMS) and has_word(text or "", kn.FACE_SHOW_STEMS)
@@ -206,6 +207,24 @@ def speech_asked(text: str) -> bool:
     negation = set(kn.SPEECH_ASK_NEGATION)
     return any(token in kn.SPEECH_ASK_VERBS and (i == 0 or tokens[i - 1] not in negation)
                for i, token in enumerate(tokens))
+
+
+def abilities_asked(text: str) -> bool:
+    """Спросил ли человек в ЭТОЙ реплике, что робот умеет (#5538): вопросительное слово
+    (``knowledge.ABILITY_ASK_LEADS``) не дальше ``ABILITY_ASK_WINDOW`` слов до глагола умения («что ты умеешь», «чем ты
+    можешь помочь», «на что ты способен»), либо слово об умениях (``ABILITY_ASK_NOUN_STEMS``) рядом со словом о роботе
+    и просьбой рассказать или вопросом («расскажи о своих возможностях», «какие у тебя функции»). «Ты можешь включить
+    музыку?» и «покажи свои возможности» — просьбы сделать. Решает по тексту ЧЕЛОВЕКА, не по ответу модели. Читает
+    ``command_form``: в таком ходе рассказ «включаю музыку» — описание умения, гарды обещаний его не судят
+    (``Form.abilities``)."""
+    tokens = name_tokens(text)
+    leads, window = set(kn.ABILITY_ASK_LEADS), kn.ABILITY_ASK_WINDOW
+    verbs = (i for i, token in enumerate(tokens) if token in kn.ABILITY_ASK_VERBS)
+    if any(leads & set(tokens[max(0, i - window):i]) for i in verbs):
+        return True
+    if not (has_word(" ".join(tokens), kn.ABILITY_ASK_NOUN_STEMS) and set(tokens) & set(kn.ABILITY_ASK_OWNERS)):
+        return False
+    return speech_asked(text) or bool(set(tokens) & set(kn.ABILITY_ASK_NOUN_LEADS))
 
 
 def library_asked(text: str) -> bool:
@@ -322,25 +341,7 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     return tuple(get_tool(name) for name in names)
 
 
-__all__ = [
-    "asked_groups",
-    "available_tools",
-    "catalogs_asked",
-    "command_groups",
-    "face_asked",
-    "groups_for",
-    "library_asked",
-    "speech_asked",
-    "motion_named",
-    "motion_refusal",
-    "music_asked",
-    "needs_words",
-    "requested_groups",
-    "robot_asked",
-    "show_asked",
-    "silence_asked",
-    "silent_asked",
-    "voice_asked",
-    "voice_named",
-    "widen_for",
-]
+__all__ = ["asked_groups", "available_tools", "catalogs_asked", "command_groups", "face_asked", "groups_for",
+           "library_asked", "motion_named", "motion_refusal", "music_asked", "needs_words", "requested_groups",
+           "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "voice_asked",
+           "voice_named", "widen_for"]

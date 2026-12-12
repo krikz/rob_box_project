@@ -47,7 +47,7 @@ from ..core.action_outcome import (
     nav_outcome,
     start_distance,
 )
-from rob_box_core.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, NAV_CMD_VEL_TOPIC, ZERO_TWIST_REPEATS
+from rob_box_core.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
 from rob_box_dialog import knowledge as kn
 from ..localization_watch import LocalizationWatch
 from ..map_pose import LEGACY_WAYPOINT_FRAME, MapPose, MapPoseSource, OnDemandTf
@@ -59,10 +59,10 @@ _CANCEL_ALL_TIMEOUT_SEC = 5.0
 # (``default_server_timeout``) сбрасывает future и возвращает FAILURE без goal handle, а его
 # ``halt()`` отменяет только цель с handle. Запрос цели уже ушёл: controller_server принимает
 # её позже и ведёт робота, хотя NavigateToPose давно ABORTED. Поэтому при любом исходе ≠ успех
-# наш слой сам гасит контроллер: отмена всех целей ``follow_path`` + нулевой ``cmd_vel``.
+# наш слой сам гасит контроллер: отмена всех целей ``follow_path`` + нулевая скорость от имени Nav2
+# (``HaltTwist``: на вход сглаживателя скорости, когда он в цепочке команды, иначе прямо в ``/cmd_vel`` — #5455).
 _FOLLOW_PATH_CANCEL_SRV = FOLLOW_PATH_CANCEL_SRV
 _FOLLOW_PATH_CANCEL_LABEL = "controller_server follow_path cancel_goal"
-_NAV_CMD_VEL_TOPIC = NAV_CMD_VEL_TOPIC  # выход controller_server → twist_mux (вход navigation, priority 10)
 _HALT_CANCEL_TIMEOUT_SEC = 2.0
 # Второй раунд ловит позднее подтверждение: запрос FollowPath мог дойти до сервера уже после
 # нашей первой отмены (отмена «всех» гасит только цели, принятые к моменту отмены).
@@ -169,15 +169,20 @@ def _cancel_all_goals(client, label: str, timeout_sec: float):
 class ControllerHalt:
     """Гарантированная остановка controller_server после NavigateToPose (#4435).
 
-    ``halt(reason, rounds)`` отменяет все цели ``follow_path`` и публикует нулевой ``cmd_vel``.
+    ``halt(reason, rounds)`` отменяет все цели ``follow_path`` и публикует нулевую скорость.
     Возвращает вид исхода отмены (``action_outcome``): ``CANCEL_CONFIRMED`` — «сирота» была
     и погашена, ``CANCEL_NO_ACTIVE_GOAL`` — контроллер и так стоял, иначе — сбой вызова.
+
+    Ноль идёт туда же, куда пишет Nav2 (``rob_box_core.follow_path_halt.HaltTwist``, #5455, #5481): со
+    сглаживателем скорости в цепочке — на его вход ``/cmd_vel_nav``, без него — прямо в ``/cmd_vel``.
+    Ноль, опубликованный в ``/cmd_vel`` рядом с потоком сглаживателя, жил бы до его следующего сообщения
+    (≤ 50 мс): на входе ``twist_mux`` получалось «ноль — снова ход — ноль».
     """
 
     def __init__(self, node):
         self._node = node
         self._cancel_client = node.create_client(CancelGoal, _FOLLOW_PATH_CANCEL_SRV)
-        self._cmd_vel = node.create_publisher(Twist, _NAV_CMD_VEL_TOPIC, 10)
+        self._halt_twist = HaltTwist(node, Twist)
 
     def __call__(self, reason: str, rounds: int = _HALT_ROUNDS_ON_FAILURE) -> str:
         kinds = []
@@ -185,10 +190,10 @@ class ControllerHalt:
             if i:
                 time.sleep(_HALT_ROUND_GAP_SEC)
             kinds.append(self._cancel_round())
-            self._publish_zero()
+            zero_topic = self._halt_twist.publish()
         kind = CANCEL_CONFIRMED if CANCEL_CONFIRMED in kinds else kinds[-1]
         log = self._node.get_logger()
-        line = f"#4435 halt контроллера ({reason}): отмена follow_path {kinds} -> {kind}, cmd_vel=0"
+        line = f"#4435 halt контроллера ({reason}): отмена follow_path {kinds} -> {kind}, ноль в {zero_topic}"
         (log.warning if kind == CANCEL_CONFIRMED else log.info)(line)
         return kind
 
@@ -197,10 +202,6 @@ class ControllerHalt:
         if not call.success:
             return call.kind
         return classify_cancel_response(response).kind
-
-    def _publish_zero(self) -> None:
-        for _ in range(_ZERO_TWIST_REPEATS):
-            self._cmd_vel.publish(Twist())
 
 
 def _halt_after(result: MCPToolResult, halt: Optional[Callable[..., str]], reason: str) -> MCPToolResult:

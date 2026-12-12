@@ -455,6 +455,16 @@ def dwb_publish_overlay_yaml(
         # Только внутреннее окно DWB (RotateToGoal.in_window_). general_goal_checker
         # и GT-приёмка route.py остаются 0.25.
         lines.append(f"      xy_goal_tolerance: {xy_goal_tolerance}")
+    # Боевой файл global_costmap не публикует (5.76 МБ в секунду запирали planner_server, #5298),
+    # а bag повтора её пишет (GLOBAL_COSTMAP_TOPICS): на время повтора публикация включается.
+    lines.extend(
+        [
+            "global_costmap:",
+            "  global_costmap:",
+            "    ros__parameters:",
+            "      publish_frequency: 1.0",
+        ]
+    )
     return "\n".join(lines) + "\n"
 
 

@@ -67,6 +67,10 @@ log/
 # docker/{main,sound,vision}/.env — конфиг деплоя (ROS_DISTRO, IMAGE_TAG, REGISTRY, ROBOT_ID),
 # секретов в них нет; compose читает их на роботе. Секреты — в .env.secrets (ADR-0166 §8).
 !docker/*/.env
+# docker/<роль>/.deployed.env — окружение compose, с которым деплой поднял стек (#5324).
+# Пишет scripts/deploy/deployed_env.sh на плате; в репозиторий не идёт, `git status` на роботе чист.
+docker/*/.deployed.env
+docker/*/.deployed.env.*
 docker-compose.override.yml
 
 # Secrets (API keys, credentials)

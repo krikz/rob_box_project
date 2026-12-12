@@ -256,13 +256,36 @@ rate(container_network_receive_bytes_total[5m]) / 1024 / 1024
 
 1. В Grafana перейдите в `Explore`
 2. Выберите источник данных `Tempo`
-3. Выберите `Search` → сервис `dialogue_node` / `tts_node` / `stt_node`
-4. Откройте трейс — внутри будут spans `dialogue.llm_call`, `tts.synthesize`,
-   `stt.recognize` с атрибутами `provider`/`model`/`voice`/`fallback`/`duration_s`,
-   плюс child-spans от httpx (внешние HTTP-вызовы LLM/TTS).
+3. Выберите `Search` → сервис `tts_node` или `stt_node`
+4. Откройте трейс — внутри будут spans `tts.synthesize` и `stt.recognize` с атрибутами
+   `provider`/`model`/`voice`/`fallback`/`duration_s`, плюс child-spans от httpx
+   (внешние HTTP-вызовы провайдеров речи).
+
+Трассы пишут два узла: `stt_node` и `tts_node`. Узел диалога трассы не пишет: span
+`dialogue.llm_call` был у узла диалога v1 и ушёл вместе с ним; время хода и вызовов модели
+смотрите в журнале (`📊 [turn] … latency_ms=… llm_calls=…`). Трассы разных узлов между собой
+не связаны (#1160).
 
 Voice-ноды шлют трейсы на OTLP-эндпоинт из env `OTEL_EXPORTER_OTLP_ENDPOINT`
-(по умолчанию `http://10.1.1.249:4317` — otel-collector на этой машине).
+(по умолчанию `http://192.168.2.122:4317` — otel-collector на этой машине). Пакеты SDK и
+экспортёра ставит `docker/sound/voice_assistant/Dockerfile`; их набор сверяет с
+`src/rob_box_voice/requirements.txt` тест `tests/unit/docker/test_voice_image_otel_packages.py`
+(#5413: до 11.12.2026 пакетов в образе не было, и Tempo был пуст).
+
+Включены ли трассы, каждый из двух узлов пишет при старте одной строкой в свой журнал:
+
+```
+[tts_node]: OpenTelemetry: трассы включены, service=tts_node, otlp=http://192.168.2.122:4317
+[stt_node]: OpenTelemetry: трасс нет, service=stt_node: пакеты opentelemetry не импортируются: ModuleNotFoundError(...)
+```
+
+Первая — INFO, вторая — WARNING с причиной (пакеты не импортируются или провайдер не поднялся).
+«Включены» значит: провайдер поднят и экспортёр создан. Соединение с коллектором экспортёр открывает при первой
+отправке, поэтому дошли ли трассы — смотрите в Tempo. Проверка с робота:
+
+```bash
+docker logs voice-assistant 2>&1 | grep 'OpenTelemetry:'
+```
 
 ## Управление
 
@@ -354,6 +377,14 @@ http://<monitoring-machine-ip>:9090/targets
 ```
 
 Все targets должны быть в состоянии UP.
+
+3. Проверьте, каким путём Prometheus ходит на платы. Адреса плат лежат не в `config/prometheus.yml`, а в файле
+   целей: `config/targets/direct/robot.yml` (машина мониторинга в сети робота, по умолчанию) или
+   `config/targets/port-forward/robot.yml` (машина за роутером робота, пробросы портов). Набор выбирает
+   переменная `ROBOT_SCRAPE_PATH` в `.env`, адрес роутера — `ROBOT_ROUTER_ADDRESS`. Порядок переключения,
+   таблица пробросов и разбор ошибок — `docs/runbooks/katana-address-move.md`, раздел 10.
+   Новую цель добавляйте в оба файла с одинаковыми метками: это проверяет
+   `scripts/testing/test_monitoring_config.py`.
 
 ## Устранение неполадок при развёртывании
 
@@ -472,8 +503,8 @@ sudo netstat -tulpn | grep -E ':(3000|3100|9090)'
 **Симптомы:**
 ```
 level=warn caller=client.go:419 msg="error sending batch, will retry"
-error="Post http://10.1.1.249:3100/loki/api/v1/push: context deadline exceeded"
-error="dial tcp 10.1.1.249:3100: connect: no route to host"
+error="Post http://192.168.2.122:3100/loki/api/v1/push: context deadline exceeded"
+error="dial tcp 192.168.2.122:3100: connect: no route to host"
 ```
 
 **Причина:** Promtail не может подключиться к серверу Loki на машине мониторинга.

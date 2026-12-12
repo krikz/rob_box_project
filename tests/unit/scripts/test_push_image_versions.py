@@ -395,9 +395,8 @@ def test_script_is_executable_and_targets_bash() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 8. Re-uses the well-known ``scripts/ci/commit-image-versions.sh`` branch
-#    convention:  callers can keep their existing per-service branch
-#    argument (e.g. ``ci/image-visions-main``).
+# 8. Any branch name works as the target: the script does not assume
+#    ``develop`` (a per-service branch name is used below as the example).
 # --------------------------------------------------------------------------- #
 
 

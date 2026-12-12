@@ -10,10 +10,9 @@ operator_admin.py - Операторские инструменты суперв
 Инструменты:
 
 * :class:`Ros2NodeStatusTool` — состояние критичных ROS2-нод
-  (``active``/``missing``/``failed``). Обертка над
-  :class:`rob_box_perception.utils.node_monitor.NodeAvailabilityMonitor`,
-  плюс прямой вызов ``rclpy.get_node_names()`` (быстрее и дешевле
-  ``subprocess ros2 node list`` на Raspberry Pi).
+  (``active``/``missing``) по графу ноды-владельца
+  (``get_node_names_and_namespaces``): без процесса ``ros2 node list`` и без
+  демона ros2cli. Граф не прочитан — отказ, а не «все ноды missing» (#5528).
 * :class:`ReadLogsTool` — логи конкретной ноды из ``/rosout`` (ROS-side)
   плюс HTTP-запрос к Loki ``/loki/api/v1/query_range`` для контейнеров.
   Через :func:`rob_box_voice.utils.redact.redact_upstream_body` —
@@ -69,7 +68,7 @@ _LOG = logging.getLogger(__name__)
 # ----------------------------------------------------------------------------
 
 # Стек мониторинга (docker/monitoring/docker-compose.yaml) живёт НЕ рядом с
-# нодами: Prometheus/Loki/Grafana подняты на build-машине katana (10.1.1.249)
+# нодами: Prometheus/Loki/Grafana подняты на build-машине katana (192.168.2.122)
 # в host-сети, а voice-assistant / avatar-supervisor крутятся на Vision Pi
 # тоже в host-сети. Docker-DNS между ними нет — старые дефолты
 # ``http://prometheus:9090`` / ``http://loki:3100`` с робота не резолвились
@@ -77,8 +76,8 @@ _LOG = logging.getLogger(__name__)
 # задан ни одной строкой compose), из-за чего молча не работали ещё
 # ``container_status`` и ``read_logs(source=loki)``. Прямой адрес katana
 # отвечает из контейнера avatar-supervisor: /-/healthy → 200.
-_DEFAULT_LOKI_URL = os.environ.get("LOKI_URL", "http://10.1.1.249:3100")
-_DEFAULT_PROM_URL = os.environ.get("PROMETHEUS_URL", "http://10.1.1.249:9090")
+_DEFAULT_LOKI_URL = os.environ.get("LOKI_URL", "http://192.168.2.122:3100")
+_DEFAULT_PROM_URL = os.environ.get("PROMETHEUS_URL", "http://192.168.2.122:9090")
 # Таймаут HTTP-запросов — на Pi4 локальные сервисы отвечают <200ms,
 # ставим 2s (запас на cold-cache PromQL и медленный Loki).
 _HTTP_TIMEOUT_SEC = float(os.environ.get("OPERATOR_ADMIN_HTTP_TIMEOUT", "2.0"))
@@ -101,7 +100,7 @@ _DEFAULT_EXPECTED_NODES: List[str] = [
     "/tts_node",
     "/dialog_node",
     "/context_aggregator",
-    "/camera",
+    "/camera/camera",
     "/lslidar_driver_node",
     "/rtabmap/rtabmap",
 ]
@@ -136,21 +135,23 @@ def _http_get_json(url: str, params: Optional[Dict[str, str]] = None) -> Optiona
 
 
 def _probe_ros_node_names(node: Any) -> Optional[List[str]]:
-    """Получить список имён ROS2-нод через rclpy-API.
+    """Полные имена ROS2-нод из графа ноды-владельца, как их печатает ``ros2 node list``.
 
-    Возвращает ``None`` если rclpy недоступен / init не выполнен — вызывающий
-    код должен fallback'нуть на локальный кеш ``NodeAvailabilityMonitor``.
+    Возвращает ``None``, если графа нет: нода не передана, у неё нет
+    ``get_node_names_and_namespaces`` или вызов упал. Тогда тул отвечает отказом
+    «граф не прочитан»: о нодах сказать нечего.
+
+    До #5528 здесь стоял вызов ``rclpy.get_node_names(node=node)``. Такой функции в
+    ``rclpy`` нет (она в ``ros2node.api``): ``AttributeError`` гасился, и тул всегда
+    уходил в запасную ветку. Формула полного имени — та же, что в ``ros2node.api``.
     """
-    try:
-        import rclpy  # noqa: WPS433 — локальный импорт для unit-тестов без ROS
-    except ImportError:
+    if node is None:
         return None
     try:
-        if not rclpy.ok():
-            return None
-        return list(rclpy.get_node_names(node=node) if node is not None else rclpy.get_node_names())
+        pairs = node.get_node_names_and_namespaces()
+        return [namespace + ("" if namespace.endswith("/") else "/") + name for name, namespace in pairs]
     except Exception as exc:  # noqa: BLE001 — rclpy бросает разное
-        _LOG.debug("rclpy.get_node_names failed: %s", exc)
+        _LOG.debug("get_node_names_and_namespaces failed: %s", exc)
         return None
 
 
@@ -162,9 +163,10 @@ def _probe_ros_node_names(node: Any) -> Optional[List[str]]:
 class Ros2NodeStatusTool(MCPTool):
     """Статус ROS2-нод из operator-среза.
 
-    Возвращает три категории (``active``/``missing``/``failed``) для каждой
-    ожидаемой ноды. Список ожидаемых нод — параметр ``nodes`` (опционально),
-    иначе берётся дефолт из константы ``_DEFAULT_EXPECTED_NODES``.
+    Возвращает категории ``active``/``missing`` для каждой ожидаемой ноды
+    (``failed`` всегда пуст: один снимок графа падение от отсутствия не отличает).
+    Список ожидаемых нод — параметр ``nodes`` (опционально), иначе берётся дефолт
+    из константы ``_DEFAULT_EXPECTED_NODES``.
     """
 
     @property
@@ -225,22 +227,17 @@ class Ros2NodeStatusTool(MCPTool):
         self.log_info("Запрос статуса ROS2-нод")
         expected = list(nodes) if nodes else list(_DEFAULT_EXPECTED_NODES)
 
-        # 1. Прямой rclpy-probe — быстрее subprocess и не плодит процессов.
+        # Граф ноды-владельца: без subprocess и без демона ros2cli.
         live = _probe_ros_node_names(self.node)
         if live is None:
-            # 2. Fallback — NodeAvailabilityMonitor уже хранит результаты
-            # последнего цикла check_nodes(); используем их, чтобы не
-            # блокировать вызов на subprocess ros2 node list.
-            monitor_state = self._collect_from_monitor(expected)
+            # Граф не прочитан: о нодах сказать нечего. До #5528 здесь стоял ответ из кеша
+            # ``node._node_availability_monitor``. Этот атрибут никто не ставит, и тул отвечал
+            # success=True, «active=0, missing=N»: оператор слышал «все ноды пропали», когда
+            # их просто не удалось спросить.
             return MCPToolResult(
-                success=True,
-                data=monitor_state,
-                message=(
-                    f"Статус ROS2-нод из локального кеша monitor'а: "
-                    f"active={monitor_state['active']}/{monitor_state['total']}, "
-                    f"missing={monitor_state['missing']}, "
-                    f"failed={monitor_state['failed']}"
-                ),
+                success=False,
+                data={"graph_unavailable": True},
+                error="Граф ROS2 не прочитан: список нод недоступен, состояние нод неизвестно.",
             )
 
         # Построить статус по live-списку: всё что есть — active,
@@ -265,53 +262,6 @@ class Ros2NodeStatusTool(MCPTool):
                 f"missing={len(missing)}"
             ),
         )
-
-    # ------------------------------------------------------------------
-
-    def _collect_from_monitor(self, expected: List[str]) -> Dict[str, Any]:
-        """Собрать состояние из ``NodeAvailabilityMonitor`` (если он есть).
-
-        Если monitor не зарегистрирован в ноде (например, в юнит-тестах) —
-        все ноды считаем ``missing`` с пометкой ``source=monitor_unavailable``,
-        чтобы оператор видел причину, а не ложный "active".
-        """
-        # ``NodeAvailabilityMonitor`` хранит состояние в атрибуте ``node_status``
-        # родительской ноды (см. utils/node_monitor.py). Ищем его через
-        # известные пути: ``self.node._node_status_monitor`` (если воркер тула
-        # повесил его) или через registry.
-        monitor = None
-        node = self.node
-        if node is not None and hasattr(node, "_node_availability_monitor"):
-            monitor = getattr(node, "_node_availability_monitor", None)
-
-        if monitor is None:
-            return {
-                "total": len(expected),
-                "active": 0,
-                "missing": len(expected),
-                "failed": 0,
-                "active_list": [],
-                "missing_list": list(expected),
-                "failed_list": [],
-                "source": "monitor_unavailable",
-                "checked_at": time.time(),
-            }
-
-        status = monitor.node_status
-        active = [n for n in expected if status.get(n, {}).get("status") == "active"]
-        failed = [n for n in expected if status.get(n, {}).get("status") == "failed"]
-        missing = [n for n in expected if n not in status or status[n].get("status") == "missing"]
-        return {
-            "total": len(expected),
-            "active": len(active),
-            "missing": len(missing),
-            "failed": len(failed),
-            "active_list": active,
-            "missing_list": missing,
-            "failed_list": failed,
-            "source": "node_availability_monitor",
-            "checked_at": time.time(),
-        }
 
 
 # ----------------------------------------------------------------------------

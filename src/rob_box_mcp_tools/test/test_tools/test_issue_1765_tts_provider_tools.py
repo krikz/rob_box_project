@@ -73,7 +73,9 @@ class TestProviderValidationHelpers:
 
     def test_supported_providers_is_tuple(self) -> None:
         assert isinstance(SUPPORTED_TTS_PROVIDERS, tuple)
-        assert set(SUPPORTED_TTS_PROVIDERS) == {"yandex", "minimax", "silero"}
+        # один источник - каталог голосов: провайдер каталога (Химера, #5492) без записи здесь тулам не виден
+        assert set(SUPPORTED_TTS_PROVIDERS) == set(PROVIDER_VOICES)
+        assert set(SUPPORTED_TTS_PROVIDERS) == {"yandex", "minimax", "silero", "chimera"}
 
     def test_normalise_strips_and_lowercases(self) -> None:
         assert _normalise_provider_name("  Yandex ") == "yandex"
@@ -84,7 +86,7 @@ class TestProviderValidationHelpers:
         assert _normalise_provider_name("Яндекс") == "яндекс"
 
     def test_validate_provider_ok(self) -> None:
-        for p in ("yandex", "minimax", "silero", "  Yandex  ", "MINIMAX"):
+        for p in ("yandex", "minimax", "silero", "chimera", "  Yandex  ", "MINIMAX"):
             name, err = _validate_provider(p)
             assert err is None, f"{p!r} should be valid, got err={err!r}"
             assert name in SUPPORTED_TTS_PROVIDERS

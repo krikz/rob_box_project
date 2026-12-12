@@ -46,6 +46,7 @@ from std_msgs.msg import String
 
 from rob_box_core import expression_client, speech_client
 from rob_box_core.speech_client import SYSTEM_AGENT
+from rob_box_core.tf_lookup import stop_listening
 from rob_box_core.utterance import Utterance
 
 from rob_box_teleop import proximity as px
@@ -183,7 +184,20 @@ class ProximityGuardNode(Node):
         self._mount = px.Mount(t.x, t.y, px.yaw_from_quaternion(q.x, q.y, q.z, q.w))
         self.get_logger().info(f"лидар {frame} в {self.base_frame}: x={t.x:.3f} y={t.y:.3f} "
                                f"yaw={math.degrees(self._mount.yaw):.1f}°")
+        self._stop_tf()
         return self._mount
+
+    def _stop_tf(self) -> None:
+        """Поза лидара взята — TF узлу больше не нужен, подписки слушателя снимаются (#5301).
+
+        Раньше слушатель жил всё время и разбирал каждое сообщение ``/tf`` (109 в секунду на
+        роботе), хотя преобразование статическое и берётся один раз.
+        """
+        listener, self._tf_listener = self._tf_listener, None
+        if listener is None:
+            return
+        dropped = stop_listening(self, listener)
+        self.get_logger().info(f"слушатель TF снят (подписок: {dropped}): поза лидара получена")
 
     # -- решение и выходы ---------------------------------------------------------------------------
     def _on_tick(self) -> None:

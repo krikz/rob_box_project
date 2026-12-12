@@ -8,11 +8,12 @@ Issues #2610, #4533 — после ребута Vision Pi systemd-юнит
 2. Не делать pre-pull: образы обновляет деплой, автозапуск не ждёт registry.
 3. Не падать на ``docker compose ps`` post-action — там нужен
    ``-`` префикс, чтобы диагностический вывод не валил unit.
-4. Рестартовать при сбое (``Restart=on-failure`` + ``RestartSec``
-   + ``StartLimitIntervalSec`` + ``StartLimitBurst``), но не
-   зацикливаться.
+4. Повторять запуск при сбое (``Restart=on-failure`` + ``RestartSec``)
+   без предела числа повторов (``StartLimitIntervalSec=0``, issue #5324).
 5. Корректно завершаться (``ExecStop=docker compose down``) при
    ``systemctl stop`` или reboot.
+6. Не отменяться, когда docker не поднялся с первого раза
+   (``Wants=docker.service``, не ``Requires=``; issue #5324).
 
 Эти тесты жёстко привязаны к heredoc-блоку ``<< SERVICEEOF`` внутри
 ``scripts/setup/setup_vision_pi.sh``. Если кто-то уберёт один из
@@ -228,12 +229,12 @@ def test_restart_policy_present() -> None:
 
 
 def test_start_limit_keys_in_unit_section_not_service() -> None:
-    """``StartLimitIntervalSec`` / ``StartLimitBurst`` — в ``[Unit]``, не в ``[Service]``.
+    """``StartLimitIntervalSec`` — в ``[Unit]``, не в ``[Service]``.
 
-    Справочная проверка против известной регрессии: если их положить
+    Справочная проверка против известной регрессии: если ключ положить
     в ``[Service]``, systemd молча игнорирует ("Unknown key name … in
-    section Service, ignoring"), и rate-limit не работает → infinite
-    restart loop при хронически сломанном registry.
+    section Service, ignoring"), и действует предел по умолчанию
+    (5 стартов за 10 с).
     """
     body = _extract_unit_template()
     unit_section = re.search(r"\[Unit\](.*?)(?=\n\[)", body, re.DOTALL)
@@ -248,9 +249,6 @@ def test_start_limit_keys_in_unit_section_not_service() -> None:
         "StartLimitIntervalSec= должен быть в [Unit] (не в [Service], "
         "иначе systemd молча игнорирует)"
     )
-    assert re.search(r"^StartLimitBurst=\d+", unit_text, re.MULTILINE), (
-        "StartLimitBurst= должен быть в [Unit] (не в [Service])"
-    )
     # Анти-регрессия: убедимся, что их нет в [Service].
     assert "StartLimitIntervalSec" not in service_text, (
         "StartLimitIntervalSec найден в [Service] — это регрессия! "
@@ -262,31 +260,43 @@ def test_start_limit_keys_in_unit_section_not_service() -> None:
     )
 
 
-def test_start_limit_values_are_sane() -> None:
-    """``StartLimitIntervalSec`` / ``StartLimitBurst`` — в разумных пределах.
+def test_retries_have_no_start_limit() -> None:
+    """Повторы без предела: ``StartLimitIntervalSec=0`` (issue #5324).
 
-    Burst > 10 за минуту — это слишком агрессивно (compose каждый раз
-    пытается pull'нуть 17 образов, что даже при online registry
-    занимает ~минуту). Burst < 2 — systemd не даст восстановиться
-    при транзиентном сбое.
+    Раньше стоял предел 5 стартов за 600 с — защита от шторма повторов,
+    когда юнит на каждом старте тянул 17 образов. Pull из юнита убран
+    (#4533), неудачный ``compose up`` теперь кончается за секунды. Юнит,
+    упёршийся в предел, оставлял Vision Pi без стека до ручного запуска:
+    на медленной загрузке docker поднимается позже пяти попыток.
+    Так же сделано в robbox-main.service и robbox-sound.service.
     """
     body = _extract_unit_template()
     interval = re.search(r"^StartLimitIntervalSec=(\d+)", body, re.MULTILINE)
-    burst = re.search(r"^StartLimitBurst=(\d+)", body, re.MULTILINE)
     assert interval is not None, "StartLimitIntervalSec= не задан"
-    assert burst is not None, "StartLimitBurst= не задан"
-
-    interval_val = int(interval.group(1))
-    burst_val = int(burst.group(1))
-
-    assert 60 <= interval_val <= 3600, (
-        f"StartLimitIntervalSec={interval_val} вне диапазона "
-        f"[60, 3600]. Меньше минуты — слишком агрессивно для compose."
+    assert interval.group(1) == "0", (
+        f"StartLimitIntervalSec={interval.group(1)}: предел повторов оставит плату без стека"
     )
-    assert 2 <= burst_val <= 10, (
-        f"StartLimitBurst={burst_val} вне диапазона [2, 10]. "
-        f"Меньше 2 — нет места на recovery; больше 10 — retry storm."
+    assert not re.search(r"^StartLimitBurst=", body, re.MULTILINE), (
+        "StartLimitBurst= при StartLimitIntervalSec=0 ничего не значит и вводит в заблуждение"
     )
+
+
+def test_failed_docker_start_does_not_cancel_the_unit() -> None:
+    """``Wants=docker.service``, не ``Requires=`` (issue #5324).
+
+    Vision Pi 10.12.2026: containerd не уложился в 90 с, docker упал и
+    через 9 с поднялся сам. С ``Requires=`` systemd отменил задание
+    юнита («Dependency failed») и больше не пробовал: ``Restart=`` действует
+    только на сбой самого юнита. Проверено в контейнере с systemd 255:
+    с ``Wants=`` первая попытка падает, вторая поднимает стек.
+    """
+    body = _extract_unit_template()
+    assert re.search(r"^After=(.* )?docker\.service( |$)", body, re.MULTILINE), "нет After=docker.service"
+    assert re.search(r"^Wants=(.* )?docker\.service( |$)", body, re.MULTILINE), "нет Wants=docker.service"
+    for hard in ("Requires", "BindsTo", "Requisite"):
+        assert not re.search(rf"^{hard}=(.* )?docker\.service( |$)", body, re.MULTILINE), (
+            f"{hard}=docker.service отменяет юнит при сбое docker"
+        )
 
 
 # --------------------------------------------------------------------------- #

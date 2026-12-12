@@ -426,7 +426,7 @@ Sound Pi (10.1.1.12)
 | `/map` | nav_msgs/OccupancyGrid | rtabmap | nav2, rviz | 1 Hz | 2D карта |
 | `/apriltag/detections` | apriltag_msgs/AprilTagDetectionArray | apriltag_node | nav2 | 5 Hz | Детекции маркеров |
 | `/sensors/data` | std_msgs/String (JSON) | perception_bridge (Sound Pi) | — (потребитель решается при подключении хаба, ADR-0159 §2.4) | 1 Hz | Сенсоры ESP32; хаб пока не подключён |
-| `/avatar/state` | std_msgs/String (msgpack) | avatar_supervisor | rob_box_quest, rob_box_telegram, admin UI | 1 Hz (latched, transient_local) | FSM режимов аватара: `mode`, `teleop_floor`, `voice_floor`, `last_event`, `since_ms` (см. [ADR-0028 §4.3](adr/0028-avatar-supervisor.md#43-ros-2-api-супервизора)) |
+| `/avatar/state` | std_msgs/String (`b64:` + base64 от msgpack) | avatar_supervisor | rob_box_quest, rob_box_telegram, admin UI | 1 Hz (latched, transient_local) | FSM режимов аватара: `mode`, `teleop_floor`, `voice_floor`, `last_event`, `since_ms` (см. [ADR-0028 §4.3](adr/0028-avatar-supervisor.md#43-ros-2-api-супервизора)) |
 | `/voice/dialogue/state` | std_msgs/String | dialogue_node | rob_box_quest, avatar_supervisor | event | FSM голосового пайплайна (idle/listening/speaking) |
 
 ---
@@ -484,7 +484,7 @@ Sound Pi (до ADR-0159 PR-7 — Vision Pi) обслуживает **внешн�
 
 **ROS-контракт** (полный — [ADR-0028 §4.3](adr/0028-avatar-supervisor.md#43-ros-2-api-супервизора)):
 
-- Публикует: `/avatar/state` (latched, transient_local, msgpack в `std_msgs/String`)
+- Публикует: `/avatar/state` (latched, transient_local, msgpack в `std_msgs/String` — как `b64:` + base64, ADR-0028 §4.7)
 - Подписывается на heartbeat-топики клиентов, `/odom`, `/device/snapshot`
 - Сервисы: `AcquireFloor` / `ReleaseFloor` / `SetAvatarMode` / `SetVoiceMode`
 

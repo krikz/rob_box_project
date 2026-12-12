@@ -8,8 +8,13 @@ Broadcaster-а батареи в ros2_controllers (Humble) нет: напряж�
 (``GetRobotStatusTool``, ``face_node``) на низкой частоте, не заставляя их
 слушать 50 Гц поток ros2_control.
 
+Сам узел этот поток тоже не разбирает целиком (#5301): подписка стоит за воротами
+(``rob_box_core.message_gate``), и исполнитель берёт из неё одно самое свежее сообщение
+на каждую публикацию. Обычная подписка будила узел 50 раз в секунду - 7.5 % ядра Main Pi
+ради числа, которое нужно раз в полсекунды; с воротами - 1.5 % (замер 09.12.2026).
+
 Подписывается на:
-- /dynamic_joint_states (control_msgs/DynamicJointState)
+- /dynamic_joint_states (control_msgs/DynamicJointState), одно сообщение на публикацию
 
 Публикует:
 - /battery_state (sensor_msgs/BatteryState): voltage, percentage 0..1
@@ -24,8 +29,10 @@ import time
 from control_msgs.msg import DynamicJointState
 
 import rclpy
+from rclpy.callback_groups import CallbackGroup
 from rclpy.node import Node
 
+from rob_box_core.message_gate import gated_callback_group
 from rob_box_perception.battery_state import (
     battery_fields,
     DEFAULT_SMOOTHING_TAU_S,
@@ -55,8 +62,14 @@ class BatteryStateNode(Node):
         self._voltage_at = None  # time.monotonic() последнего валидного замера
 
         # Топики литералами: AST-гард seam_without_consumer не видит параметры.
+        # Ворота и глубина очереди 1 (#5301): исполнитель берёт самое свежее сообщение,
+        # когда ворота открыты, остальные узел не будят. Открыты со старта, чтобы первая
+        # публикация не ушла пустой; дальше их открывает каждая публикация.
+        self._joint_states_gate = gated_callback_group(CallbackGroup)
+        self._joint_states_gate.open()
         self.create_subscription(
-            DynamicJointState, '/dynamic_joint_states', self.on_joint_states, 10)
+            DynamicJointState, '/dynamic_joint_states', self.on_joint_states, 1,
+            callback_group=self._joint_states_gate)
         self._pub = self.create_publisher(BatteryState, '/battery_state', 10)
         rate = float(self.get_parameter('publish_rate').value)
         self.create_timer(1.0 / rate, self.publish_state)
@@ -95,6 +108,9 @@ class BatteryStateNode(Node):
         msg.power_supply_technology = BatteryState.POWER_SUPPLY_TECHNOLOGY_LION
         msg.location = '10S4P Li-ion (2x smartONE 10S2P)'
         self._pub.publish(msg)
+        # Следующий замер - к следующей публикации: stale_timeout (5 с) с запасом
+        # покрывает его возраст (период публикации, 0.5 с).
+        self._joint_states_gate.open()
 
 
 def main(args=None):

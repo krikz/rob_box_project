@@ -21,7 +21,8 @@ stand_owner() {
 hil_is_on() {
     local status
     status=$(bash "$REPO_ROOT/scripts/hil/hil.sh" status 2>&1 || true)
-    printf "%s\n" "$status" | grep -q "HIL on"
+    case "$status" in *"HIL on"*) return 0 ;; esac  # без конвейера с grep -q под pipefail (#5387)
+    return 1
 }
 preflight_matrix() {
     local owner

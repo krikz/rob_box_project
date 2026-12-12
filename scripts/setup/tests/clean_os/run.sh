@@ -57,8 +57,10 @@ echo "setup_node.sh $ROLE (1-й прогон): rc=$?" | tee "$OUT/result.txt"
 run_setup >"$OUT/setup_2.log" 2>&1
 echo "setup_node.sh $ROLE (2-й прогон): rc=$?" | tee -a "$OUT/result.txt"
 
+# --expect-enabled: setup_node.sh ставит агента с включённым таймером (решение Шифу, setup_chuangong).
+# Без параметра проверка ждёт выключенный таймер и давала rc=1 на исправной установке (#5369).
 docker exec -u ros2 -e HOME=/home/ros2 "$NAME" bash /home/ros2/rob_box_project/host/chuangong/check_install.sh \
-    >"$OUT/check_install.log" 2>&1
+    --expect-enabled >"$OUT/check_install.log" 2>&1
 echo "check_install.sh: rc=$?" | tee -a "$OUT/result.txt"
 docker exec "$NAME" sh -c 'systemctl list-unit-files --no-pager | grep -E "chuangong|robbox|chrony|zram"; \
     echo ---; cat /etc/docker/daemon.json 2>&1; echo ---; systemctl --failed --no-pager' >"$OUT/units.txt" 2>&1

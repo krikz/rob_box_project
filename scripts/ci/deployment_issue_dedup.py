@@ -76,6 +76,14 @@ PROXIMITY_BLIND_DEMOTION = r"\[proximity_guard\]: .*нет свежих скан
 # PROXIMITY_BLIND_RE это не матчит. Класс отдельный: эхо — дубль собственной строки
 # ноды, если она в дампе есть, и самостоятельный critical, если её нет. Само эхо
 # никогда не двигает окно возврата (возврат виден только из полной строки ноды).
+#
+# Собственная строка ищется и в дампах соседних контейнеров того же Pi
+# (``sibling_logs``): защита с 04.11 живёт в контейнере ``proximity-guard``, а
+# health_monitor — в ``perception``, и в один дамп они не попадают никогда. Без
+# соседей правило выше работало только в тестах: деплой 08.12 (run 48077579766)
+# покраснел на одном эхе, хотя в ``proximity-guard`` рядом стояли и строка
+# слепоты, и возврат через 4 с. Судьбу самой слепоты эхо не решает — её решает
+# дамп ``proximity-guard``: не оправилась — critical там, одним пунктом.
 HEALTH_MONITOR_PROXIMITY_ECHO_RE = re.compile(
     r"\[(?:ERROR|FATAL|WARN)\] proximity_guard \(\d+s ago\): .*нет свежих скана или одометрии",
     re.IGNORECASE,
@@ -1222,9 +1230,10 @@ def _classify_with_dump_windows(
 ) -> str | None:
     """Классификация с окнами дампа: эхо proximity_guard, fail-fast и старт роутера.
 
-    Эхо — не самостоятельный пункт, только когда в дампе уже есть собственная
-    строка слепоты ноды (её и так классифицирует окно возврата). Без собственной
-    строки эхо остаётся critical: понижать его нечем, возврата из обрезки не видно.
+    Эхо — не самостоятельный пункт, только когда собственная строка слепоты ноды
+    есть в этом дампе или в дампе соседнего контейнера того же Pi (её и так
+    классифицирует окно возврата — там, где она лежит). Без собственной строки
+    эхо остаётся critical: понижать его нечем, возврата из обрезки не видно.
 
     Fail-fast снимается, только если тот же дамп показывает «жив после»: процесс
     умер и после этого стартовал без новой смерти. Знакомая строка без этого
@@ -1245,7 +1254,16 @@ def _classify_with_dump_windows(
     return severity
 
 
-def extract_relevant_log_line(log_text: str, *, scope: str, severity: str, container: str = "") -> str | None:
+def extract_relevant_log_line(
+    log_text: str, *, scope: str, severity: str, container: str = "", sibling_logs: str = ""
+) -> str | None:
+    """Первая строка дампа с серьёзностью ``severity`` или None.
+
+    ``sibling_logs`` — дампы остальных контейнеров того же Pi за то же окно. Нужны
+    одному правилу: эхо health_monitor о слепоте proximity_guard — дубль, если
+    собственная строка ноды есть у соседа. Ни одна строка соседей в ответ не
+    попадает, и окно возврата ими не двигается: оно считается по ``log_text``.
+    """
     if severity not in {"critical", "warning"}:
         raise ValueError(f"Unsupported severity: {severity}")
 
@@ -1254,7 +1272,7 @@ def extract_relevant_log_line(log_text: str, *, scope: str, severity: str, conta
     demoted = list(CRITICAL_DEMOTED_TO_WARNING)
     if _proximity_guard_recovered(log_text):
         demoted.append(PROXIMITY_BLIND_DEMOTION)
-    own_blind = _proximity_own_blind_present(log_text)
+    own_blind = _proximity_own_blind_present(log_text) or _proximity_own_blind_present(sibling_logs)
     if severity == "critical":
         for line in lines:
             if (

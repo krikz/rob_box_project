@@ -19,7 +19,9 @@
 // входит (W6-2: «Не в скоупе: живая телеметрия ступеней»).
 
 import * as THREE from "three";
-import { panelGeometry } from "./supervisor_panel";
+import { markTextureDirty } from "./texture_uploads";
+import { CONSOLE_AZIMUTH_DEG, CONSOLE_HEIGHT_M, consolePose, consoleWidthM, faceEye } from "./console_layout";
+import { consoleHideReservePx } from "./console_fold";
 import {
   PROGRESS_STEPS,
   type ProgressStep,
@@ -137,13 +139,12 @@ export const LANG_LABELS: Readonly<Record<VoiceLanguage, string>> = {
 export const CANVAS_W = 512;
 
 /**
- * Геометрия панели: левый фланг (−100°), сразу за крылом TARS1 (речь TARS —
- * рядом с голосовым пайплайном). На +60° панель закрывала крыло TARS2.
+ * Геометрия панели — левый пульт (issue #5550): спереди-внизу, под крылом
+ * TARS1 (речь TARS — рядом с голосовым пайплайном), наклонён к глазам
+ * (console_layout.ts). Раньше панель стояла на −100°, за пределом поворота
+ * головы.
  */
-export const VOICE_PIPELINE_ANGLE_DEG = -100;
-export const VOICE_PIPELINE_RADIUS_M = 2.4;
-export const VOICE_PIPELINE_Y_M = 1.4;
-export const VOICE_PIPELINE_W_M = 0.95;
+export const VOICE_PIPELINE_ANGLE_DEG = CONSOLE_AZIMUTH_DEG.voice;
 
 export interface Rect {
   x: number;
@@ -168,33 +169,55 @@ export interface PipelineLayout {
   llm: Rect;
   tts: Rect;
   sectionLabel: Rect;
-  /** Кнопка «Без стиля» — отдельной строкой над чипами пресетов. */
+  /** Кнопка «Без стиля» — первая ячейка сетки стилей, рисуется иначе, чем стили. */
   noStyle: ButtonRect;
   presetChips: ButtonRect[];
   langButtons: ButtonRect[];
+  /** Место строки «Загрузка пресетов…» — правая часть строки заголовка секции. */
   loading: Rect;
 }
 
 // ───────────────────────── раскладка (детерминированная) ─────────────────────────
+//
+// Панель — пульт (console_layout.ts): её высота задана полосой взгляда, и
+// видимый размер текста и кнопок зависит только от высоты канваса. При высоте
+// 640 px один пиксель — 1,08 dmm: ряд 60 px — цель для луча в 64 dmm (норма),
+// подпись 20 px — 21 dmm (норма текста 20–24). Поэтому раскладка собрана под
+// 640 px: тумблеры STT и LLM стоят в один ряд, «Без стиля» — в сетке стилей,
+// языки — одним рядом. Раньше канвас был 744 px с рядами по 40–44 px: подписи
+// 15 dmm, подсказки 11 dmm, цели 37–41 dmm (issue #5550).
 
-const PAD_X = 24;
-const PAD_Y = 20;
-const HEADER_H = 56;
+/** Высота канваса, под которую собрана раскладка, px. */
+export const PIPELINE_DESIGN_CANVAS_H = 640;
+
+const PAD_X = 16;
+const PAD_Y = 12;
+/**
+ * Строка заголовка. В её правом конце стоит кнопка «СКРЫТЬ» (console_fold.ts,
+ * 62 px с отступом 5 px): заголовок кончается левее кнопки, прогресс-строка
+ * начинается ниже неё.
+ */
+const HEADER_H = 52;
+const HEADER_GAP = 6;
+/** Зазор между текстом заголовка и кнопкой «СКРЫТЬ». */
+const HEADER_FOLD_GAP = 8;
 /**
  * Прогресс-строка — самый крупный элемент панели. Она отвечает на вопрос
  * «я сказал, и что дальше?», ради которого оператор вообще смотрит на
  * панель во время разговора, поэтому места ей отдано больше, чем любой
  * настройке: крупный статус + подсказка + 4 ступени.
  */
-const PROGRESS_H = 124;
-const TOGGLE_H = 44;
-const TOGGLE_GAP = 8;
-const SECTION_LABEL_H = 28;
-const CHIP_H = 40;
-const CHIP_GAP = 8;
-const LANG_H = 40;
-const LOADING_H = 28;
-/** Сколько чипов пресетов в строке (6 пресетов → 2 строки по 3). */
+const PROGRESS_H = 96;
+/** Ряд тумблеров STT | LLM и ряд выбора голоса. */
+const TOGGLE_H = 74;
+const ROW_GAP = 8;
+const SECTION_LABEL_H = 22;
+const SECTION_LABEL_GAP = 4;
+/** Ячейка сетки стилей: 60 px — 64 dmm, наименьшая цель панели. */
+const CHIP_H = 60;
+const CHIP_GAP = 6;
+const LANG_H = 64;
+/** Сколько ячеек в строке сетки стилей («Без стиля» и 7 пресетов → 3 строки). */
 const PRESETS_PER_ROW = 3;
 
 export const PRESET_ORDER: ReadonlyArray<VoicePresetId> = [
@@ -224,76 +247,56 @@ export const FALLBACK_PRESETS: ReadonlyArray<VoicePresetInfo> = [
   { id: "lenin", name: "Ленин" }
 ];
 
-/** Сколько кнопок языка в строке (6 языков → 2 строки по 3). */
-const LANGS_PER_ROW = 3;
-
 export function computePipelineLayout(canvasW: number): PipelineLayout {
   const usableW = canvasW - 2 * PAD_X;
   let y = PAD_Y;
 
-  const header: Rect = { x: PAD_X, y, w: usableW, h: HEADER_H };
-  y += HEADER_H + TOGGLE_GAP;
+  // Правый конец строки заголовка занят кнопкой «СКРЫТЬ».
+  const foldReserve = consoleHideReservePx(PIPELINE_DESIGN_CANVAS_H, CONSOLE_HEIGHT_M);
+  const header: Rect = { x: PAD_X, y, w: canvasW - foldReserve.w - HEADER_FOLD_GAP - PAD_X, h: HEADER_H };
+  y += HEADER_H + HEADER_GAP;
 
   const progress: Rect = { x: PAD_X, y, w: usableW, h: PROGRESS_H };
-  y += PROGRESS_H + TOGGLE_GAP;
+  y += PROGRESS_H + ROW_GAP;
 
-  const stt: Rect = { x: PAD_X, y, w: usableW, h: TOGGLE_H };
-  y += TOGGLE_H + TOGGLE_GAP;
-  const llm: Rect = { x: PAD_X, y, w: usableW, h: TOGGLE_H };
-  y += TOGGLE_H + TOGGLE_GAP;
+  // Тумблеры ступеней — в один ряд, в порядке пути реплики: STT, затем LLM.
+  const halfW = (usableW - ROW_GAP) / 2;
+  const stt: Rect = { x: PAD_X, y, w: halfW, h: TOGGLE_H };
+  const llm: Rect = { x: PAD_X + halfW + ROW_GAP, y, w: halfW, h: TOGGLE_H };
+  y += TOGGLE_H + ROW_GAP;
   const tts: Rect = { x: PAD_X, y, w: usableW, h: TOGGLE_H };
-  y += TOGGLE_H + TOGGLE_GAP;
+  y += TOGGLE_H + ROW_GAP;
 
-  const sectionLabel: Rect = { x: PAD_X, y, w: usableW, h: SECTION_LABEL_H };
-  y += SECTION_LABEL_H + TOGGLE_GAP;
+  const sectionLabel: Rect = { x: PAD_X, y, w: usableW / 2, h: SECTION_LABEL_H };
+  const loading: Rect = { x: PAD_X + usableW / 2, y, w: usableW / 2, h: SECTION_LABEL_H };
+  y += SECTION_LABEL_H + SECTION_LABEL_GAP;
 
-  // «Без стиля» — во всю ширину над чипами: это не один из стилей, а
-  // выход из режима переписывания, и визуально он не должен читаться
-  // как седьмой равноправный чип.
-  const noStyle: ButtonRect = {
-    id: STYLE_OFF_TARGET_ID,
-    buttonId: "style_off",
-    rect: { x: PAD_X, y, w: usableW, h: CHIP_H }
-  };
-  y += CHIP_H + CHIP_GAP;
-
-  // Чипы стилей — сеткой по 3 в ряд, в порядке PRESET_ORDER.
+  // Сетка стилей по 3 в ряд. Первая ячейка — «Без стиля»: это не один из
+  // стилей, а выход из режима переписывания, поэтому рисуется она иначе
+  // (рамкой), но стоит там же, где оператор выбирает стиль.
   const chipW = (usableW - (PRESETS_PER_ROW - 1) * CHIP_GAP) / PRESETS_PER_ROW;
-  const presetChips: ButtonRect[] = [];
-  PRESET_ORDER.forEach((preset, i) => {
-    const row = Math.floor(i / PRESETS_PER_ROW);
-    const col = i % PRESETS_PER_ROW;
-    const rect: Rect = {
-      x: PAD_X + col * (chipW + CHIP_GAP),
-      y: y + row * (CHIP_H + CHIP_GAP),
-      w: chipW,
-      h: CHIP_H
-    };
-    presetChips.push({ id: presetTargetId(preset), buttonId: `preset:${preset}`, rect });
+  const cell = (index: number): Rect => ({
+    x: PAD_X + (index % PRESETS_PER_ROW) * (chipW + CHIP_GAP),
+    y: y + Math.floor(index / PRESETS_PER_ROW) * (CHIP_H + CHIP_GAP),
+    w: chipW,
+    h: CHIP_H
   });
-  const presetRows = Math.ceil(PRESET_ORDER.length / PRESETS_PER_ROW);
-  y += presetRows * CHIP_H + (presetRows - 1) * CHIP_GAP + TOGGLE_GAP;
+  const noStyle: ButtonRect = { id: STYLE_OFF_TARGET_ID, buttonId: "style_off", rect: cell(0) };
+  const presetChips: ButtonRect[] = PRESET_ORDER.map((preset, i) => ({
+    id: presetTargetId(preset),
+    buttonId: `preset:${preset}`,
+    rect: cell(i + 1)
+  }));
+  const gridRows = Math.ceil((PRESET_ORDER.length + 1) / PRESETS_PER_ROW);
+  y += gridRows * CHIP_H + (gridRows - 1) * CHIP_GAP + ROW_GAP;
 
-  // Язык вывода — та же сетка по 3 в ряд, в порядке LANG_ORDER.
-  const langW = (usableW - (LANGS_PER_ROW - 1) * CHIP_GAP) / LANGS_PER_ROW;
-  const langButtons: ButtonRect[] = LANG_ORDER.map((lang, i) => {
-    const row = Math.floor(i / LANGS_PER_ROW);
-    const col = i % LANGS_PER_ROW;
-    return {
-      id: langTargetId(lang),
-      buttonId: `lang:${lang}`,
-      rect: {
-        x: PAD_X + col * (langW + CHIP_GAP),
-        y: y + row * (LANG_H + CHIP_GAP),
-        w: langW,
-        h: LANG_H
-      }
-    };
-  });
-  const langRows = Math.ceil(LANG_ORDER.length / LANGS_PER_ROW);
-  y += langRows * LANG_H + (langRows - 1) * CHIP_GAP + TOGGLE_GAP;
-
-  const loading: Rect = { x: PAD_X, y, w: usableW, h: LOADING_H };
+  // Язык вывода — один ряд в порядке LANG_ORDER.
+  const langW = (usableW - (LANG_ORDER.length - 1) * CHIP_GAP) / LANG_ORDER.length;
+  const langButtons: ButtonRect[] = LANG_ORDER.map((lang, i) => ({
+    id: langTargetId(lang),
+    buttonId: `lang:${lang}`,
+    rect: { x: PAD_X + i * (langW + CHIP_GAP), y, w: langW, h: LANG_H }
+  }));
 
   return {
     header,
@@ -350,17 +353,19 @@ export function hitTest(
  * ними и hit-test, который живёт в тех же координатах).
  */
 export function pipelineCanvasHeight(layout: PipelineLayout): number {
-  return Math.ceil(layout.loading.y + layout.loading.h + PAD_Y);
+  const bottom = Math.max(...layout.langButtons.map((b) => b.rect.y + b.rect.h));
+  return Math.ceil(bottom + PAD_Y);
 }
 
 export const CANVAS_H = pipelineCanvasHeight(computePipelineLayout(CANVAS_W));
 
 /**
- * Высота панели держится в аспекте канваса — иначе текст и кнопки
- * растягиваются, а hit-test (нормированные UV → пиксели канваса) начинает
- * промахиваться мимо того, что оператор видит.
+ * Высота панели — высота пульта; ширина держится в аспекте канваса — иначе
+ * текст и кнопки растягиваются, а hit-test (нормированные UV → пиксели
+ * канваса) начинает промахиваться мимо того, что оператор видит.
  */
-export const VOICE_PIPELINE_H_M = (VOICE_PIPELINE_W_M * CANVAS_H) / CANVAS_W;
+export const VOICE_PIPELINE_H_M = CONSOLE_HEIGHT_M;
+export const VOICE_PIPELINE_W_M = consoleWidthM(CANVAS_W / CANVAS_H);
 
 // ───────────────────────── состояние для отрисовки ─────────────────────────
 
@@ -437,6 +442,18 @@ const COLORS = {
   stepIdle: "#242b33"
 };
 
+/**
+ * Кегли, px канваса. На пульте 1 px ≈ 1,08 dmm (канвас 640 px): подписи
+ * кнопок 22 px — 24 dmm, ячейки стилей 20 px — 21,5 dmm, подсказки 19 px —
+ * 20,4 dmm. Норма текста — 20–24 dmm; мельче 19 px на пульте не пишем.
+ */
+export const PIPELINE_FONT_PX = { title: 26, status: 28, label: 22, chip: 20, hint: 19 } as const;
+const FONT = PIPELINE_FONT_PX;
+/** Поле кнопки слева и справа от текста, px. */
+const BUTTON_PAD_X = 12;
+/** Место под имя пульта в заголовке, px: HUD справа от него в это место не заходит. */
+const HEADER_TITLE_W = 100;
+
 /** Подписи колонок прогресс-строки. */
 const STEP_LABELS: Readonly<Record<ProgressStep, string>> = {
   voice: "ГОЛОС",
@@ -478,9 +495,9 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
 
   const group = new THREE.Group();
   group.renderOrder = 15; // как supervisor-панель
-  const geom = panelGeometry(VOICE_PIPELINE_ANGLE_DEG, VOICE_PIPELINE_RADIUS_M, VOICE_PIPELINE_Y_M);
-  group.position.set(geom.position.x, geom.position.y, geom.position.z);
-  group.rotation.y = Math.atan2(geom.facing.x, geom.facing.z);
+  const pose = consolePose(VOICE_PIPELINE_ANGLE_DEG);
+  group.position.set(pose.position.x, pose.position.y, pose.position.z);
+  group.rotation.set(pose.pitchRad, pose.yawRad, 0, "YXZ");
 
   const mesh = new THREE.Mesh(
     new THREE.PlaneGeometry(VOICE_PIPELINE_W_M, VOICE_PIPELINE_H_M),
@@ -546,7 +563,19 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
     ctx.fillText(text, x, y, maxWidth);
   }
 
-  function drawButtonRect(r: Rect, label: string, hint: string, visual: "active" | "warn" | "idle" | "blocked"): void {
+  /**
+   * Кнопка: подпись и, если есть, подсказка под ней. `labelPx` — кегль
+   * подписи; длинная подпись ужимается по ширине кнопки (maxWidth), а не
+   * вылезает за её край. `outlined` — рамка вместо заливки («Без стиля»).
+   */
+  function drawButtonRect(
+    r: Rect,
+    label: string,
+    hint: string,
+    visual: "active" | "warn" | "idle" | "blocked",
+    labelPx: number = FONT.label,
+    outlined = false
+  ): void {
     const fill =
       visual === "active"
         ? COLORS.accent
@@ -557,10 +586,19 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
             : COLORS.panelBtn;
     ctx.fillStyle = fill;
     ctx.fillRect(r.x, r.y, r.w, r.h);
-    const labelColor = visual === "active" ? "#0a0d11" : visual === "blocked" ? COLORS.mute : COLORS.text;
-    drawText(label, r.x + 12, r.y + r.h / 2 - 8, labelColor, 16);
+    if (outlined && visual !== "active") {
+      ctx.strokeStyle = COLORS.mute;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+    }
+    const dark = visual === "active" || visual === "warn";
+    const labelColor = dark ? "#0a0d11" : visual === "blocked" ? COLORS.mute : COLORS.text;
+    const inner = r.w - 2 * BUTTON_PAD_X;
     if (hint) {
-      drawText(hint, r.x + 12, r.y + r.h / 2 + 12, visual === "active" ? "rgba(10,13,17,0.7)" : COLORS.mute, 12);
+      drawText(label, r.x + BUTTON_PAD_X, r.y + r.h / 2 - 14, labelColor, labelPx, "left", inner);
+      drawText(hint, r.x + BUTTON_PAD_X, r.y + r.h / 2 + 18, dark ? "rgba(10,13,17,0.75)" : COLORS.mute, FONT.hint, "left", inner);
+    } else {
+      drawText(label, r.x + r.w / 2, r.y + r.h / 2 + 1, labelColor, labelPx, "center", inner);
     }
   }
 
@@ -584,16 +622,16 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
 
     const label = p?.label ?? "ГОТОВ";
     const hint = p?.hint ?? "зажми грипп и говори";
-    drawText(label, rect.x + 18, rect.y + 26, color, 26);
+    drawText(label, rect.x + 18, rect.y + 20, color, FONT.status, "left", rect.w - 110);
     if (p?.elapsedS !== null && p?.elapsedS !== undefined) {
-      drawText(`${p.elapsedS}s`, rect.x + rect.w - 12, rect.y + 26, color, 22, "right");
+      drawText(`${p.elapsedS}s`, rect.x + rect.w - 12, rect.y + 20, color, FONT.label, "right");
     }
-    drawText(hint, rect.x + 18, rect.y + 52, COLORS.mute, 14, "left", rect.w - 30);
+    drawText(hint, rect.x + 18, rect.y + 46, COLORS.mute, FONT.hint, "left", rect.w - 30);
 
     // Ступени: 4 равных сегмента со стрелками между ними.
     const steps = p?.steps;
-    const barY = rect.y + 72;
-    const barH = 34;
+    const barY = rect.y + 61;
+    const barH = 30;
     const gap = 6;
     const segW = (rect.w - 12 - gap * (PROGRESS_STEPS.length - 1)) / PROGRESS_STEPS.length;
     PROGRESS_STEPS.forEach((step, i) => {
@@ -606,7 +644,7 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
         x + segW / 2,
         barY + barH / 2,
         status === "active" || status === "bad" ? "#0a0d11" : COLORS.text,
-        14,
+        FONT.hint,
         "center",
         segW - 6
       );
@@ -618,10 +656,11 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
     ctx.fillStyle = COLORS.bg;
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
-    // Header: ГОЛОС + HUD ST:...
-    drawText("ГОЛОС", layout.header.x + 8, layout.header.y + 20, COLORS.accent, 22);
+    // Заголовок: имя пульта и HUD ST:… Правее — кнопка «СКРЫТЬ» (свой меш).
+    const headerMidY = layout.header.y + layout.header.h / 2;
+    drawText("ГОЛОС", layout.header.x + 4, headerMidY, COLORS.accent, FONT.title);
     const hud = renderHud(view.currentPreset, view.currentLanguage);
-    drawText(hud, layout.header.x + layout.header.w - 8, layout.header.y + 20, COLORS.text, 18, "right");
+    drawText(hud, layout.header.x + layout.header.w, headerMidY, COLORS.mute, FONT.hint, "right", layout.header.w - HEADER_TITLE_W);
 
     // «Где моя реплика» — раньше настроек: во время разговора оператор
     // смотрит именно сюда.
@@ -631,24 +670,24 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
     drawButtonRect(
       layout.stt,
       `STT: ${toggleStateLabel(view.sttOn)}`,
-      view.sttOn === false ? "выкл = рация (сырой голос)" : "распознавание речи",
+      view.sttOn === false ? "рация: сырой голос" : "распознавание речи",
       view.sttOn === null ? "blocked" : view.sttOn ? "active" : "warn"
     );
     drawButtonRect(
       layout.llm,
       `LLM: ${toggleStateLabel(view.llmOn)}`,
-      view.llmOn === false ? "выкл = STT→TTS дословно" : "стиль + язык (ниже)",
+      view.llmOn === false ? "STT→TTS дословно" : "стиль и язык",
       view.llmOn === null ? "blocked" : view.llmOn ? "active" : "warn"
     );
     drawButtonRect(
       layout.tts,
       `ГОЛОС: ${view.currentVoice ?? "—"}`,
-      "выбрать голос (TTS picker)",
+      "сменить голос",
       view.currentVoice ? "active" : "idle"
     );
 
-    // Секция стиля речи.
-    drawText("СТИЛЬ РЕЧИ", layout.sectionLabel.x + 8, layout.sectionLabel.y + layout.sectionLabel.h / 2, COLORS.mute, 14);
+    // Секция стиля речи; справа в той же строке — «Загрузка пресетов…».
+    drawText("СТИЛЬ РЕЧИ", layout.sectionLabel.x + 4, layout.sectionLabel.y + layout.sectionLabel.h / 2, COLORS.mute, FONT.hint);
 
     // «Без стиля» — активна, когда LLM-ступень выключена: тогда робот
     // произносит сказанное дословно и ни один стиль не применяется.
@@ -656,8 +695,10 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
     drawButtonRect(
       layout.noStyle.rect,
       "Без стиля",
-      styleOff ? "робот говорит дословно" : "выключить переписывание",
-      view.loading ? "blocked" : styleOff ? "active" : "idle"
+      "",
+      view.loading ? "blocked" : styleOff ? "active" : "idle",
+      FONT.chip,
+      true
     );
 
     // Чипы пресетов. При выключенном LLM ни один стиль не применяется —
@@ -671,7 +712,8 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
         chip.rect,
         label,
         "",
-        view.loading || styleOff ? "blocked" : active ? "active" : "idle"
+        view.loading || styleOff ? "blocked" : active ? "active" : "idle",
+        FONT.chip
       );
     }
 
@@ -684,10 +726,17 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
 
     // Loading.
     if (view.loading) {
-      drawText("Загрузка пресетов…", layout.loading.x + 8, layout.loading.y + layout.loading.h / 2, COLORS.mute, 14);
+      drawText(
+        "Загрузка пресетов…",
+        layout.loading.x + layout.loading.w - 4,
+        layout.loading.y + layout.loading.h / 2,
+        COLORS.mute,
+        FONT.hint,
+        "right"
+      );
     }
 
-    texture.needsUpdate = true;
+    markTextureDirty(texture);
   }
 
   function commit(): void {
@@ -755,9 +804,10 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
     },
     setPosition(x: number, y: number, z: number): void {
       group.position.set(x, y, z);
-      // Нормаль к центру (оператор в 0,0): direction = normalize(-x, -z).
-      const len = Math.hypot(x, z) || 1;
-      group.rotation.y = Math.atan2(-x / len, -z / len);
+      // Панель всегда смотрит оператору в глаза: и повернута к нему, и
+      // наклонена — на какой бы высоте её ни оставили.
+      const facing = faceEye({ x, y, z });
+      group.rotation.set(facing.pitchRad, facing.yawRad, 0, "YXZ");
     },
     getPosition(): { x: number; y: number; z: number } {
       return { x: group.position.x, y: group.position.y, z: group.position.z };

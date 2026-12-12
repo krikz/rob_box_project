@@ -77,6 +77,7 @@ import json
 import logging
 import random
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field, fields, replace
 from types import MappingProxyType
@@ -103,7 +104,7 @@ from rob_box_dialog import phrases
 from rob_box_dialog import tool_ask
 from rob_box_dialog import track_ref
 from rob_box_dialog import action_chain
-from rob_box_dialog.address import GREETING_WAKE, WORDLESS, Addressed
+from rob_box_dialog.address import GREETING_WAKE, VOICE, WORDLESS, Addressed
 from rob_box_dialog.agents import agent_spec, allows_tier1, tools_for
 from rob_box_dialog.command import (Command, Expression, Form, Invalid, Performance, Result, ToolCall, current_form,
                                     explain, fit_speech, loud_actions, turn_form)
@@ -111,7 +112,7 @@ from rob_box_dialog.context import build_context
 from rob_box_dialog.deadline import TIMEOUT_PHRASE, DeadlineExpired, ProviderFailed, TurnDeadline, latency_line
 from rob_box_dialog.execute import deadline_s
 from rob_box_dialog.expression import face_label, show_seconds, shown_scene, shows
-from rob_box_dialog.grammar import Tier1Command, Voices, match
+from rob_box_dialog.grammar import Tier1Command, Voices, match, own_voices
 from rob_box_dialog.heard import (HEARD_MARK, STOP_REASK_REASON, should_reask_stop,
                                   stop_reask_phrase)
 from rob_box_dialog.interrupt import Interrupt, interrupt_for, stop_music_calls, stops_music
@@ -123,8 +124,8 @@ from rob_box_dialog.speaker_adapter import asks_recognized, known_voice_register
 from rob_box_dialog.window_reset import WindowGuard, reset_if_idle, reset_window
 from rob_box_dialog.words import (asks_own_memory_condition, asks_question, asks_to_listen, has_form,
                                   music_stop_claimed, same_stop_rest)
-from rob_box_dialog.tools_view import (available_tools, catalogs_asked, library_asked, music_asked, needs_words,
-                                       robot_asked, show_asked, speech_asked, voice_asked, voice_named)
+from rob_box_dialog.tools_view import (abilities_asked, available_tools, catalogs_asked, library_asked, music_asked,
+                                       needs_words, robot_asked, show_asked, speech_asked, voice_asked, voice_named)
 from rob_box_dialog.turn_log import (PERFORM_STARTED, TOOL, USER, TurnAggregate, TurnLog, phrase_label, results_of,
                                      speaker_label)
 
@@ -203,8 +204,8 @@ class Ports(Protocol):
 
     def say(self, turn_id: str, epoch: int, text: str, voice: Optional[str] = None,
             emotion: Optional[str] = None, boundary: str = "none") -> str:
-        """Реплика владельцу речи; ``boundary="sentence"`` - отмена режет её на конце предложения (счёт, #4207).
-        Порт без ``boundary`` зовётся прежним вызовом (:func:`send_speech`)."""
+        """Реплика владельцу речи; ``boundary="sentence"`` - отмена («хватит») режет её на конце предложения (счёт,
+        #4207). Порт без ``boundary`` зовётся прежним вызовом (:func:`send_speech`)."""
         ...
 
     def stage(self, turn_id: str, epoch: int, stage: str, status: str, reason: str = "",
@@ -216,8 +217,8 @@ class Ports(Protocol):
         ...
 
     def cancel_speech(self, epoch: int, reason: str, boundary: str = "as_requested", speech_id: str = "") -> None:
-        """Отмена речи эпохи хода; ``speech_id`` - ровно этой реплики (правка счёта, :func:`count_edit`). Порт без
-        ``speech_id`` правку звучащего счёта не поддерживает."""
+        """Отмена речи эпохи хода; ``speech_id`` - ровно этой реплики (ход его не называет: счёт правится сегментами
+        плана, :func:`count_edit`; параметр остаётся у порта для хостов)."""
         ...
 
     def stop_perform(self, how: str, keep_backing: bool = False) -> bool:
@@ -266,6 +267,7 @@ class _Turn:
     pushed: int = 0  # повторы за словами на последней итерации (``SPEECH_PUSHES_MAX``)
     expression: Optional[Expression] = None  # экспрессия исполненной команды — красит рефлекс ``done``
     command: str = ""  # запасной разбор Tier-1 (:func:`tier1_of`): слова после вейка (``Addressed.command``, n811)
+    forward_meter: bool = False  # точная команда из исходного текста (Addressed.forward_meter)
     acted: Tuple[ToolCall, ...] = ()  # исполненные в ходе вызовы (не ``query``): повтор не исполняется
     sad: bool = False  # прозвучала грустная фраза (провал, отказ): лицо итога без лица команды - грусть
     utterance_id: str = ""  # фраза STT хода (``Addressed.utterance_id``): по ней - её SpeakerResult
@@ -379,11 +381,15 @@ def tier1_actions(command: Tier1Command, snapshot: SessionSnapshot) -> Tuple[Too
     if command.kind == "set_voice":
         voice = command.args["voice"]
         resets = kn.VOICE_DEFAULT_RESETS if voice == kn.VOICE_DEFAULT_ARG else ()
-        return (ToolCall("set_voice", {"voice": voice}),) + _resets(resets)
+        # голос другого провайдера (второй круг грамматики, #5492) несёт провайдера: тул сменит и его
+        args = {"voice": voice, **({"provider": command.args["provider"]} if command.args.get("provider") else {})}
+        return (ToolCall("set_voice", args),) + _resets(resets)
     if command.kind == kn.PROSODY_NORMAL_KIND:
         return _resets(kn.PROSODY_RESET_TOOLS)
     if command.kind == kn.VOICE_STEP_KIND:
         return tuple(ToolCall(tool, {"action": action}) for tool, action in command.args["steps"])
+    if command.kind == kn.MOVE_DIRECTION_TOOL:
+        return (ToolCall(command.kind, command.args),)
     if command.kind == kn.SHOW_QUEUE_KIND:  # сцены по порядку реплики, время - по умолчанию показа
         return tuple(ToolCall(kn.SHOW_TOOL, {"animation": name}) for name in command.args["scenes"])
     return stop_music_calls(snapshot) if stops_music(command) else ()
@@ -448,8 +454,12 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
     подложка сказки, анекдота и стиха — только когда человек в этой реплике назвал музыку
     (``tools_view.music_asked``); песня и рэп ставят её по смыслу (``knowledge.PERFORM_BACKING_BY_KIND``).
     ``library`` — реплика просит найти в библиотеке (``tools_view.library_asked``): ``memory_save`` в этом ходе
-    закрыт. ``needs_speech`` — реплика просит говорить (``tools_view.speech_asked``): одну мигалку ход не принимает."""
-    names = tuple(name for entry in voices for name in entry if name)
+    закрыт. ``needs_speech`` — реплика просит говорить (``tools_view.speech_asked``): одну мигалку ход не принимает.
+    ``abilities`` — реплика спрашивает, что робот умеет (``tools_view.abilities_asked``, #5538): рассказ об умениях
+    гарды обещаний не судят.
+    Имена — только голосов звучащего провайдера (``grammar.own_voices``): голос реплики модель берёт из его каталога, а
+    имя голоса другого провайдера («Антон» — и голос Яндекса, и человек) форму не открывает."""
+    names = tuple(name for entry in own_voices(voices) for name in entry if name)
     return Form(
         passed=turn.pickup,
         voice=voice_asked(snapshot, turn.text, names),
@@ -458,6 +468,7 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
         backing=music_asked(turn.text),
         library=library_asked(turn.text),
         needs_speech=speech_asked(turn.text),
+        abilities=abilities_asked(turn.text),
         text=turn.text,
     )
 
@@ -491,7 +502,7 @@ async def sing_route(engine: "TurnEngine", turn: "_Turn", snap: SessionSnapshot)
     if engine._sing is None or turn.pickup:
         return ""
     recent = tuple(str(e.content) for e in engine.log.window(exclude=turn.turn_id) if e.role == USER)
-    names = tuple(name for entry in engine._voices() for name in entry if name)
+    names = tuple(name for entry in own_voices(engine._voices()) for name in entry if name)
     route = functools.partial(engine._sing, turn.text, recent, snap.music_playing)
     if _accepts(engine._sing, "voiced"):  # голос реестра назван — путь только живой
         route = functools.partial(route, voiced=voice_named(turn.text, names))
@@ -835,7 +846,7 @@ def tier1_phrase(command: Tier1Command, results: Sequence[ActionResult],
         return show_queue_phrase(results)
     if stops_music(command):  # «выключи музыку», «хватит» под музыкой, стоп без вейка (решение Шифу 05.11)
         return music_stop_phrase(command, results, pick)
-    if command.kind == kn.VOICE_STEP_KIND:
+    if command.kind in (kn.VOICE_STEP_KIND, kn.MOVE_DIRECTION_TOOL):
         return outcome_phrase(results)
     if command.kind == "set_voice":
         return voice_phrase(results)
@@ -906,6 +917,15 @@ def wordless(engine: "TurnEngine", turn: "_Turn") -> bool:
     return turn.source in WORDLESS or not turn.text
 
 
+def sing_label(form: Form) -> str:
+    """Путь пения для строки лога формы: id пути хода; у пустого пути с формой — её семья («семья:beatbox»,
+    «семья:chimera»: по строке видно, что ход сужен, хотя хост пути не дал, rob_box_project#5492); иначе «-»."""
+    if form.sing:
+        return form.sing
+    family = kn.sing_family(form.sing, form.sing_over, form.text)
+    return f"семья:{family}" if family else "-"
+
+
 async def understand(engine: "TurnEngine", turn: "_Turn", snap: SessionSnapshot) -> None:
     """Ход к LLM (``TurnEngine._understand``), если его не проглотила тишина (:func:`hold_silence`) и на него не ответил
     код (:func:`answer_listen_only`, :func:`answer_recognized`), — в форме команды хода (:func:`command_form`):
@@ -917,9 +937,10 @@ async def understand(engine: "TurnEngine", turn: "_Turn", snap: SessionSnapshot)
     kinds = "" if form.backing else " подложка=песня,рэп"  # сказка, анекдот, стих - без бита, музыку не просили
     tools = list(form.closed_tools()) or "-"
     speech = " речь=нужна" if form.needs_speech else ""
+    abilities = " умения=вопрос" if form.abilities else ""  # рассказ об умениях гарды обещаний не судят (#5538)
     engine._log.info(
-        f"{LOG_MARK} форма команды: закрыты={list(form.closed()) or '-'} пение={form.sing or '-'}{over}"
-        f"{kinds} тулы={tools}{speech} turn={turn.turn_id}"
+        f"{LOG_MARK} форма команды: закрыты={list(form.closed()) or '-'} пение={sing_label(form)}{over}"
+        f"{kinds} тулы={tools}{speech}{abilities} turn={turn.turn_id}"
     )
     with turn_form(form):
         await engine._understand(turn, snap)
@@ -1110,64 +1131,88 @@ def reread_reason(turn: "_Turn", cmd: Command, fresh: Command, last: bool) -> st
     return kn.VIOLATION_QUERY_REPEAT
 
 
-def counted_in_full(log: Any, turn: "_Turn", cmd: Command) -> Command:
-    """Счёт, урезанный моделью, - числами кода (``counting.full_count``, #4314 n802: «до сорока» → «Один… Десять.»)."""
-    full = counting.full_count(cmd, turn.text)
+def counted_in_full(log: Any, turn: "_Turn", cmd: Command, agent: str = kn.AGENTS[0]) -> Command:
+    """Счёт, о котором просил человек: вслух - выступлением по сегментам (``counting.staged``: их планировщик правит
+    на границе, ADR-0150 §5.6.4), у агента с текстовым каналом - текстом (``counting.full_count``). Урезанный моделью
+    (#4314 n802: «до сорока» → «Один… Десять.») - числами кода. Не счёт - команда как есть."""
+    asked = counting.asked_range(turn.text)
+    owed = asked is not None and not cmd.edit_pending and counting.owed(cmd, asked)
+    build = counting.full_count if agent == kn.TEXT_CHANNEL_AGENT else counting.staged
+    full = build(cmd, turn.text)
     if full is None:
-        return counting.sentenced(cmd, turn.text) or cmd  # счёт речью - по числу в предложении (#4207)
-    reached = counting.reached(cmd)
-    upto = f"до {max(reached)}" if reached else "обещан без чисел"
-    log.warning(f"{LOG_MARK} счёт урезан моделью ({upto}): числа строит код {counting.asked_range(turn.text)} "
-                f"turn={turn.turn_id}")
+        return cmd
+    if owed:
+        reached = counting.reached(cmd)
+        upto = f"до {max(reached)}" if reached else "обещан без чисел"
+        log.warning(f"{LOG_MARK} счёт урезан моделью ({upto}): числа строит код {asked} turn={turn.turn_id}")
     return full
 
 
 def send_speech(ports: Any, turn_id: str, epoch: int, text: str, voice: Optional[str],
                 emotion: Optional[str]) -> str:
-    """Реплика владельцу речи. Счёт («Один. Два. …», ``counting.is_count``) - с ``boundary=sentence``: отмена (правка
-    счёта, «хватит») дочитывает звучащее число, а не режет его посередине (#4207)."""
+    """Реплика владельцу речи. Счёт («Один. Два. …», ``counting.is_count``) - с ``boundary=sentence``: отмена
+    («хватит») дочитывает звучащее число, а не режет его посередине (#4207)."""
     if counting.is_count(text) and _accepts(ports.say, "boundary"):
         return ports.say(turn_id, epoch, text, voice, emotion, boundary="sentence")
     return ports.say(turn_id, epoch, text, voice, emotion)
 
 
-def _sounding_count(engine: "TurnEngine", turn: "_Turn") -> Optional[str]:
-    """``speech_id`` последнего звучащего счёта прошлого хода (``TurnLog.sounding``); нет - ``None``."""
-    counts = [sid for sid, owner, text in engine.log.sounding() if owner != turn.turn_id and counting.is_count(text)]
-    return counts[-1] if counts else None
+def note_perform_count(engine: "TurnEngine", turn_id: str, cmd: Command, taken: bool) -> None:
+    """Владелец взял новое выступление (``taken``), и оно - счёт (``counting.counts_aloud``): его сегменты
+    запоминаются за ходом, чей старт открыл выступление (#4342). Сегменты звучат у владельца мимо реплик хода,
+    ``TurnLog.sounding`` их не видит - без этой записи правка счёта (:func:`count_edit`) идущее выступление счётом не
+    считала. Новое выступление - не счёт - прежнюю запись снимает; правка идущего (``edit_pending``) её не трогает:
+    новую форму счёта пишет сама правка (:func:`_merge_count_edit`)."""
+    if not taken or cmd.perform is None or cmd.edit_pending:
+        return
+    engine._perform_counts.clear()
+    if counting.counts_aloud(cmd.perform.segments):  # сказка с «раз, два, три» - не счёт
+        engine._perform_counts[turn_id] = tuple(cmd.perform.segments)
+
+
+def _performing_count(engine: "TurnEngine", turn: "_Turn") -> Optional[str]:
+    """Ход, чей счёт звучит выступлением сейчас (:func:`note_perform_count`, ``TurnLog.performing``); нет - ``None``."""
+    if not engine.log.performing():
+        return None
+    owners = [owner for owner in engine._perform_counts if owner != turn.turn_id]
+    return owners[-1] if owners else None
 
 
 def count_edit(engine: "TurnEngine", turn: "_Turn", cmd: Command) -> Command:
-    """Правка звучащего счёта (#4207, n807: «и после каждого числа добавляй слово шаг»). Модель на неё присылает счёт
-    с начала («Один шаг, два шага…»), и он звучал повтором после старого. Решает код (ADR-0148): старый счёт режется
-    на границе звучащего числа (``cancel_speech`` по его ``speech_id``, реплика счёта отдана с
-    ``boundary=sentence``), а продолжение строится, когда владелец речи скажет, сколько прозвучало
-    (:func:`continue_count`, ``counting.continued``): числа - старого ряда после сказанного, форма - из правки.
+    """Правка идущего счёта (#4207, #4342; n807: «и после каждого числа добавляй слово шаг»). Модель на неё присылает
+    счёт с начала («Один шаг, два шага…», «Первый шаг, второй шаг…») - речью или выступлением, целиком или урезанно, -
+    и он звучал повтором после старого. Решает код (ADR-0148): числа - идущего ряда, от модели - только форма.
+
+    Счёт вслух идёт выступлением (``counting.staged``), и правка ложится на план сегментов (:func:`_merge_count_edit`;
+    ADR-0150 §5.6.4, О7): звучащий сегмент дочитывается, не отданные на звучание заменяются, речь не рвётся. Реплику
+    никто не режет: правило «резать счёт-реплику на границе числа» (04.11) снято решением Шифу 11.12.
     Новая просьба о счёте («посчитай до тридцати») - не правка; речь при громких действиях не звучит (§4.1) - и не
-    правит. Не правка - команда как есть."""
-    sid = _sounding_count(engine, turn)
-    if (sid is None or not cmd.speech or loud_actions(cmd) or not counting.is_count(cmd.speech)
-            or counting.asked_range(turn.text) is not None or not _accepts(engine._ports.cancel_speech, "speech_id")):
+    правит. Счёт-выступление не идёт или это не правка - команда как есть."""
+    told = counting.told_count(cmd)
+    if not told or loud_actions(cmd) or counting.asked_range(turn.text) is not None:
         return cmd
-    engine._count_edits[sid] = (turn, cmd.speech, cmd.voice, cmd.expression.emotion)
-    engine._ports.cancel_speech(turn.epoch, "count_edit", "as_requested", speech_id=sid)
-    engine._log.info(f"{LOG_MARK} правка счёта: звучащий {sid[:8]} режу на границе числа, продолжение - по "
-                     f"spoken_chars, форма из правки turn={turn.turn_id}")
-    return replace(cmd, speech=None)
+    owner = _performing_count(engine, turn)
+    return cmd if owner is None else _merge_count_edit(engine, turn, cmd, owner, told)
 
 
-def continue_count(engine: "TurnEngine", speech_id: str, said: Optional[Tuple[str, str]], spoken_chars: int) -> None:
-    """Счёт, который правили (:func:`count_edit`), отзвучал (``cancelled`` на границе числа или ``finished``):
-    продолжение - числа, что не прозвучали по ``spoken_chars``, в новой форме. Всё прозвучало - молчим: счёт не
-    повторяется."""
-    edit = engine._count_edits.pop(speech_id, None)
-    if edit is None or said is None:
-        return
-    turn, told, voice, emotion = edit
-    text = counting.continued(said[1], spoken_chars, told)
-    engine._log.info(f"{LOG_MARK} правка счёта: прозвучало {spoken_chars} из {len(said[1])} знаков, продолжение "
-                     f"{text[:80]!r} turn={turn.turn_id}")
-    engine._say(turn, text, voice, emotion)
+def _merge_count_edit(engine: "TurnEngine", turn: "_Turn", cmd: Command, owner: str, told: str) -> Command:
+    """Правка счёта, что звучит выступлением хода ``owner``, - сегментами плана: его сегменты в форме правки
+    (``counting.reformed``) уходят владельцу выступления правкой (``edit_pending``). Отданное на звучание он снимает
+    сам, звучащий сегмент дочитывает; правка, что опоздала (всё уже отдано), - его отказ «дочитаю как было», а не
+    счёт с единицы. Форма та же, что уже идёт: речь модели со словами формы не звучит (счёт уже такой), голые числа
+    («Шесть, семь, восемь.» - ответ на другой вопрос) и выступление - команда как есть."""
+    segments = counting.reformed(engine._perform_counts[owner], told)
+    if not segments:
+        if cmd.perform is not None or not counting.formed(told):
+            return cmd
+        engine._log.info(f"{LOG_MARK} правка счёта: счёт хода {owner} уже идёт в этой форме - слова модели не звучат "
+                         f"turn={turn.turn_id}")
+        return replace(cmd, speech=None)
+    engine._perform_counts[owner] = segments
+    engine._log.info(f"{LOG_MARK} правка счёта: счёт идёт выступлением хода {owner} - {len(segments)} сегм. в форме "
+                     f"правки владельцу (MERGE), числа ряда - кода, сказанное снимет владелец turn={turn.turn_id}")
+    return replace(cmd, speech=None, edit_pending=True,
+                   perform=Performance(kind="poem", segments=segments, backing="none"))
 
 
 def considered(engine: "TurnEngine", turn: "_Turn", cmd: Command, last: bool) -> Tuple[Command, FrozenSet[str]]:
@@ -1180,7 +1225,7 @@ def considered(engine: "TurnEngine", turn: "_Turn", cmd: Command, last: bool) ->
     log, snapshot = engine._log, pickup_parties.own_snapshot(engine.session.snapshot, turn.speaker)
     cmd = unconfirmed_by_model(log, turn, cmd)
     cmd = unasked_aloud(log, turn, snapshot.agent, cmd)
-    fresh = counted_in_full(log, turn, unreread(log, turn, unrepeated(log, turn, cmd)))
+    fresh = counted_in_full(log, turn, unreread(log, turn, unrepeated(log, turn, cmd)), snapshot.agent)
     fresh = switched_theme(log, snapshot, turn, fresh)  # просьба сменить тему сета - действием кода (#4347)
     fresh = their_photos(engine, log, turn, fresh)  # «пришли их» без id (#4505)
     fresh = corrected_ambulance(log, turn, fresh)  # сирена/мигалка: ambulance → police_lights (#4694)
@@ -1220,7 +1265,12 @@ def aloud_asked(text: str, wake_words: Optional[Sequence[str]] = None) -> bool:
 def unasked_aloud(log: Any, turn: "_Turn", agent: str, cmd: Command) -> Command:
     """Чат Telegram: ``say_aloud`` исполняется только при явной просьбе озвучить (:func:`aloud_asked`, #4505): ответ
     в чат - текстом, динамики робота молчат. Иначе код отбрасывает действие и пишет причину в лог. Подхват бэклога и
-    другие агенты не затрагиваются."""
+    другие агенты не затрагиваются.
+
+    Отброшенный вызов не уносит с собой ответ (rob_box_project#5268): модель кладёт в ``say_aloud`` ту же реплику,
+    что пишет в чат (так сказано в описании тула), и бывает, что кладёт её только туда. Если после отбрасывания
+    команде нечего ни сказать, ни сделать, текст вызова становится ответом в чат (:func:`aloud_as_answer`): человек
+    спросил, модель ответила, ошиблась она только каналом."""
     if agent != kn.TEXT_CHANNEL_AGENT or turn.pickup or aloud_asked(turn.text, turn.wake_words):
         return cmd
     dropped = tuple(a for a in cmd.actions if a.tool == kn.ALOUD_TOOL)
@@ -1228,7 +1278,24 @@ def unasked_aloud(log: Any, turn: "_Turn", agent: str, cmd: Command) -> Command:
         return cmd
     log.info(f"{LOG_MARK} {kn.ALOUD_TOOL} отброшен: человек не просил озвучить (ответ - текстом в чат) "
              f"turn={turn.turn_id}")
-    return replace(cmd, actions=tuple(a for a in cmd.actions if a not in dropped))
+    kept = replace(cmd, actions=tuple(a for a in cmd.actions if a not in dropped))
+    answer = aloud_as_answer(kept, dropped)
+    if answer is None:
+        return kept
+    log.info(f"{LOG_MARK} текст {kn.ALOUD_TOOL} ушёл ответом в чат: других слов у команды нет "
+             f"({len(answer)} зн.) turn={turn.turn_id}")
+    return fit_speech(replace(kept, speech=answer))
+
+
+def aloud_as_answer(kept: Command, dropped: Sequence[ToolCall]) -> Optional[str]:
+    """Текст отброшенных ``say_aloud`` как ответ в чат или ``None``. Только когда без него команда пуста: нет речи,
+    вопроса, выступления, ``passed`` и других действий (об исходе действий говорит код, слова рядом с ними -
+    ``VIOLATION_SPEECH_WITH_ACTIONS``). Управляющие символы, кроме перевода строки, речи не положены - убираются."""
+    if kept.speech or kept.ask is not None or kept.perform is not None or kept.passed or kept.actions:
+        return None
+    texts = (str(call.args.get("text") or "") for call in dropped)
+    clean = ("".join(c for c in text if c == "\n" or unicodedata.category(c) != "Cc").strip() for text in texts)
+    return "\n".join(text for text in clean if text) or None
 
 
 def carried_groups(called: Sequence[str]) -> Tuple[str, ...]:
@@ -1789,7 +1856,8 @@ def _salvaged_phrase(engine: "TurnEngine", turn: _Turn, invalid: Invalid, result
                 and invalid.reason != kn.VIOLATION_SPEECH_ASKED):
         return said or ""
     if invalid.reason == kn.VIOLATION_MUSIC_PROMISE:
-        return engine._pick(music_promise_key(turn.music_stopped, snap.music_playing))
+        unasked = start_unasked(invalid, turn.text)
+        return engine._pick(music_promise_key(turn.music_stopped, snap.music_playing, unasked))
     if invalid.reason == kn.VIOLATION_VOICE_PROMISE:
         return engine._pick(kn.VOICE_PROMISE_PHRASE)
     if invalid.reason == kn.VIOLATION_SEARCH_PROMISE:
@@ -1804,13 +1872,30 @@ def search_promise_phrase(engine: "TurnEngine", turn: _Turn) -> str:
     return query_fallback(searched) if searched else engine._pick(kn.SEARCH_PROMISE_PHRASE)
 
 
-def music_promise_key(stopped: bool, playing: bool) -> str:
+def music_promise_key(stopped: bool, playing: bool, unasked: bool = False) -> str:
     """Ключ фразы кода после обещания действия с музыкой без тула и после повтора (ADR-0148: об исходе говорит
     код по событию владельца, а не слова модели): ход сам выключил музыку (``_Turn.music_stopped``, исход ``done`` стоп-тула)
     - «Музыку я уже выключил.»; музыка не играет (снимок сессии) - «Сейчас музыка не играет.»; играет, а обещание не
-    исполнено - «Сделать с музыкой ничего не получилось…». Стоп хода сильнее снимка: снимок плеера приходит позже стопа."""
+    исполнено - «Сделать с музыкой ничего не получилось…». Стоп хода сильнее снимка: снимок плеера приходит позже стопа.
+    ``unasked`` (:func:`start_unasked`): модель сама пообещала включить музыку, человек о музыке не говорил, и она не
+    играет - состояние плеера тут ответ не на тот вопрос, звучит общая фраза ``INVALID_COMMAND_PHRASE``."""
     state = "stopped" if stopped else "playing" if playing else "silent"
+    if state == "silent" and unasked:
+        return kn.INVALID_COMMAND_PHRASE
     return kn.MUSIC_PROMISE_PHRASES[state]
+
+
+def start_unasked(invalid: Invalid, text: str) -> bool:
+    """Обещание только ВКЛЮЧИТЬ музыку, о которой человек в реплике не говорил (rob_box_project#5538, п.2). Живой ход
+    12.12.2026: на «расскажи, что ты умеешь» модель сказала «ещё я включаю музыку», повторы кончились, и код ответил
+    «Сейчас музыка не играет» - про музыку никто не спрашивал. Вид обещания - из нарушения, не из слов модели: тулы,
+    что его исполнили бы (``Violation.allowed``), все из вида ``start``; человек музыку не называл
+    (``tools_view.music_asked``). Обещания стопа и громкости сюда не входят: «сделаю потише» при молчащем плеере
+    по-прежнему получает правду о состоянии (n709), как и любое обещание на реплику о музыке."""
+    keeps = {tool for violation in invalid.all if violation.reason == kn.VIOLATION_MUSIC_PROMISE
+             for tool in violation.allowed}
+    only_start = bool(keeps) and keeps <= set(kn.MUSIC_PROMISES["start"].tools)
+    return only_start and not music_asked(text)
 
 
 def robot_owed(snapshot: SessionSnapshot, turn: "_Turn", cmd: Command) -> bool:
@@ -2247,6 +2332,17 @@ def _close_same_stop(engine: "TurnEngine", turn: _Turn, rest: str) -> None:
         turn.unvoiced = ()
 
 
+def _forward_meter(turn: _Turn, snap: SessionSnapshot) -> Optional[Tier1Command]:
+    """Создать один вызов владельцу по прямой голосовой команде, распознанной на этапе адресации."""
+    if not turn.forward_meter or turn.source != VOICE or turn.pickup:
+        return None
+    if snap.top("Silence") is not None or snap.top("OperatorHold") is not None:
+        return None
+    if kn.MOVE_DIRECTION_TOOL not in tools_for(agent_spec(snap.agent), snap.owners):
+        return None
+    return Tier1Command(kn.MOVE_DIRECTION_TOOL, {"direction": "вперёд", "distance": 1.0})
+
+
 def turn_work(engine: "TurnEngine", turn: _Turn, snap: SessionSnapshot) -> Awaitable[None]:
     """Чем ответить на адресованную реплику: ответ на открытый вопрос тула (``tool_ask.reply``) и Tier-1 -
     кодом, без LLM; иначе - ход к LLM. На вопрос тула отвечает только реплика из ``tool_ask.ANSWER_SOURCES`` (вейк,
@@ -2258,6 +2354,9 @@ def turn_work(engine: "TurnEngine", turn: _Turn, snap: SessionSnapshot) -> Await
     reply = tool_ask.reply(engine.session, turn.text, turn.source)
     if reply is not None:
         return answer_tool(engine, turn, reply, snap)
+    motion = _forward_meter(turn, snap)
+    if motion is not None:
+        return engine._tier1(turn, motion, snap, turn.text)
     tier1, parsed = tier1_of(turn.text, turn.command, snap, engine._voices())
     if tier1 is not None and not tier1.disputed:
         if should_reask_stop(tier1.kind, parsed, turn.hypotheses_alternatives, turn.wake_words):
@@ -2430,8 +2529,9 @@ class TurnEngine:
         self._log = log or _LOG
         self._window = WindowGuard()
         self._generated = track_ref.GeneratedTopic(clock)  # тема последнего заказа генерации: «песня про енота» (n707)
-        #: Правки звучащего счёта (:func:`count_edit`): ``speech_id`` старого счёта → (ход, правка, голос, эмоция).
-        self._count_edits: Dict[str, Tuple[Any, str, Optional[str], Optional[str]]] = {}
+        #: Счёт, что звучит выступлением (:func:`note_perform_count`): ход, чей старт открыл выступление, → сегменты
+        #: счёта в форме, в которой он идёт сейчас (после правки - в новой, :func:`_merge_count_edit`).
+        self._perform_counts: Dict[str, Tuple[str, ...]] = {}
         #: Источник прошлого хода и группы, что переносятся на следующий ход того же источника (:func:`carried_groups`).
         self._carry: Tuple[str, Tuple[str, ...]] = ("", ())
         #: Группа лиц этого источника для «их» без id (#4505).
@@ -2458,7 +2558,7 @@ class TurnEngine:
                      heard=picked_heard(addressed), recent=recent_section(addressed),
                      background=background_section(addressed), background_summary=addressed.background_summary,
                      command=addressed.command, speaker=speaker, pickup_view=view, wake_words=snap.wake_words,
-                     utterance_id=addressed.utterance_id,
+                     utterance_id=addressed.utterance_id, forward_meter=addressed.forward_meter,
                      hypotheses_alternatives=addressed.hypotheses.alternatives)
         self.log.begin(turn.turn_id, turn.epoch, turn.text, speaker_label(snap.speaker), turn.heard)
         log_pickup(self._log, addressed, turn)
@@ -2489,7 +2589,6 @@ class TurnEngine:
         part = self.log.spoken(speech_id, spoken_chars)
         if said is not None and part:
             self._event_raw("speech_spoken", said[0], text=part, data={"spoken_chars": int(spoken_chars)})
-        continue_count(self, speech_id, said, spoken_chars)  # правленый счёт - дальше в новой форме (#4207)
 
     async def _tier1(self, turn: _Turn, command: Tier1Command, snap: SessionSnapshot, parsed: str) -> None:
         """Tier-1 кодом: сессия — здесь, действия — владельцам, речь и движение — через порты. 0 вызовов LLM.
@@ -2618,6 +2717,7 @@ class TurnEngine:
         asked = over_ordered_music(asked_voice(cmd), results)  # голос и подложка, о которых просил человек
         owned, refusal = hand_perform(self._ports, turn.turn_id, turn.epoch, asked, self._log)
         note_perform_start(self.log, turn.turn_id, cmd, owned and not refusal)
+        note_perform_count(self, turn.turn_id, cmd, owned and not refusal)  # счёт сегментами правится как счёт (#4342)
         self._say(turn, refusal, None, "sad")  # отказ владельца выступления — фраза кода, а не тишина ("" — нет)
         lines = _content_lines(
             cmd, self.session.snapshot.agent, segments=not owned, text=turn.text, results=results)
@@ -2740,6 +2840,6 @@ __all__ = ["ASK_MARK", "Answer", "ChainRun", "close_chain", "settle", "start_cha
            "BACKGROUND_SUMMARY", "SAD_FACE", "Shown", "TurnEngine", "answer_recognized", "command_face", "command_form", "done_expression",
            "asked_voice", "finish_stage", "hand_perform", "held_expression", "host_sections", "shown_face",
            "foreign_keys", "invalid_emotion", "outcome_phrase", "over_ordered_music", "owed_reason", "query_answer",
-           "music_promise_key", "query_fallback", "recent_results", "considered", "owed_now", "read_calls", "reread_reason", "unbacked_claims", "unclaimed_without_retry",
+           "music_promise_key", "start_unasked", "query_fallback", "recent_results", "considered", "owed_now", "read_calls", "reread_reason", "unbacked_claims", "unclaimed_without_retry",
            "unnamed_without_retry", "unreread", "robot_owed", "show_queue_phrase", "stop_performance", "tier1_actions", "tier1_face", "tier1_for",
            "tier1_phrase", "turn_kept", "turn_work", "answer_tool", "unrepeated", "voices_passed", "words_owed"]

@@ -16,7 +16,7 @@ rbalias            # Показать список всех доступных �
 ```bash
 rbstatus    # Статус контейнеров
 rbhealth    # Полная проверка системы (статус + падающие + ресурсы)
-rbupdate    # Обновить всё (stop → git pull → docker pull → start)
+rbupdate    # Подсказка: робот обновляется деплоем (L: Deploy and Verify), а не с платы
 rbdebug     # Показать логи проблемных контейнеров
 rbalias     # Список всех команд
 ```
@@ -60,11 +60,11 @@ fi
 ```bash
 # Управление Docker контейнерами
 alias rbstop='docker compose down'              # Остановить все контейнеры
-alias rbstart='docker compose up -d'            # Запустить все контейнеры
+alias rbstart='_rb_as_deployed docker compose up -d --pull never'   # Запустить стек как он выкачен
 alias rbrestart='docker compose restart'        # Перезапустить все контейнеры
 alias rbstatus='docker compose ps'              # Статус контейнеров
 alias rblogs='docker compose logs -f'           # Все логи (follow)
-alias rbpull='docker compose pull'              # Обновить образы
+alias rbpull='_rb_as_deployed docker compose pull'                  # Скачать образы, которые выкатил деплой
 
 # Для конкретного узла
 alias rbvision='cd ~/rob_box_project/docker/vision'   # Перейти к Vision Pi
@@ -90,16 +90,25 @@ alias rblog-supervisor='docker compose logs -f supervisor'
 alias rblog-zenoh='docker compose logs -f zenoh-router'
 ```
 
-### Полный workflow обновления
+`rbstart` и `rbpull` идут через `_rb_as_deployed`: команда compose получает окружение, с которым стек поднял
+деплой (`scripts/deploy/deployed_env.sh exec`, запись `docker/<роль>/.deployed.env`). Голый `docker compose up -d`
+на плате читает один `.env` и собирает имена образов с тегом канала (`…-humble-dev`). Таких образов на плате нет,
+а из реестра пришёл бы другой набор, чем выкачен (#5324). Запускать из каталога своей роли.
+
+### Обновление — только деплоем
+
+С платы робот не обновляется. Обновление — GitHub → Actions → «L: Deploy and Verify», ветка `develop`
+(`docs/deployment/DEPLOYMENT_WORKFLOW.md`). Деплой выкатывает закреплённые образы и записывает, с чем поднял стек.
 
 ```bash
-# Полное обновление системы (одна команда)
-alias rbupdate='rbstop && git pull origin develop && rbpull && rbstart'
-
-# Поэтапное обновление
-alias rbstop-all='cd ~/rob_box_project/docker/vision && docker compose down; cd ~/rob_box_project/docker/sound && docker compose down; cd ~/rob_box_project/docker/main && docker compose down'
-alias rbstart-all='cd ~/rob_box_project/docker/vision && docker compose up -d; cd ~/rob_box_project/docker/sound && docker compose up -d; cd ~/rob_box_project/docker/main && docker compose up -d'
+rbupdate      # печатает эту подсказку и ничего не меняет
+rbsync        # то же
+rbstart-all   # подсказка: на плате живёт одна роль — rbstart в каталоге своей роли
+rbstop-all    # docker compose down в каталогах трёх ролей (на плате есть только своя)
 ```
+
+До #5324 `rbupdate` и `rbsync` делали `git pull` и `docker compose pull --policy always` и поднимали стек на образах
+с тегом канала, а `rbstart-all` поднимал на одной плате стеки всех трёх ролей.
 
 ## 🔍 Мониторинг и диагностика
 
@@ -149,14 +158,13 @@ alias rbdocs='cd ~/rob_box_project/docs'
 
 # Git операции
 alias rbgit='cd ~/rob_box_project && git status'
-alias rbpull='cd ~/rob_box_project && git pull origin develop'
+alias rbpullgit='cd ~/rob_box_project && git pull origin develop'
 alias rbpush='cd ~/rob_box_project && git push origin'
 alias rbdiff='cd ~/rob_box_project && git diff'
 alias rblog='cd ~/rob_box_project && git log --oneline -10'
-
-# Быстрое обновление
-alias rbsync='rbstop && rbpull && rbpull && rbstart && rbstatus'
 ```
+
+`rbsync` робота не обновляет: он печатает ту же подсказку, что `rbupdate`.
 
 ## 🛠️ Colcon Build (для разработки)
 
@@ -195,16 +203,13 @@ alias rbkill='pkill -9 -f ros2'
 
 ## 🎨 Workflow примеры
 
-### Обновление Vision Pi
+### Перезапуск стека роли
 
 ```bash
-rbvision              # Переходим в директорию
+rbvision              # Переходим в каталог своей роли (rbmain, rbsound)
 rbstatus              # Проверяем статус
 rbstop                # Останавливаем контейнеры
-rbgit                 # Проверяем изменения
-rbpull                # Обновляем код
-rbpull                # Обновляем образы (второй rbpull = docker compose pull)
-rbstart               # Запускаем контейнеры
+rbstart               # Поднимаем стек на тех же образах, что выкатил деплой
 rbstatus              # Проверяем что всё OK
 ```
 
@@ -217,28 +222,11 @@ rbdebug               # Показать логи проблемных конт�
 rblog-voice           # Смотрим конкретный сервис
 ```
 
-### Полное обновление системы
+### Обновление робота
 
-```bash
-# Main Pi
-rbmain
-rbstop
-git pull origin develop
-docker compose pull
-rbstart
-rbstatus
-
-# Vision Pi
-rbvision
-rbstop
-git pull origin develop
-docker compose pull
-rbstart
-rbstatus
-
-# Или одной командой (если находитесь в нужной директории)
-rbupdate
-```
+С платы — никак: GitHub → Actions → «L: Deploy and Verify», ветка `develop`. `git pull` и `docker compose pull`
+на плате дали бы другой набор образов, чем выкатил деплой, и после перезагрузки юнит поднял бы не то, что работало
+(#5324). `rbupdate` печатает эту подсказку.
 
 ## 🔥 Emergency команды
 

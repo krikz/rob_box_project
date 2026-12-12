@@ -10,9 +10,13 @@
 #   2. hil.sh не трогает боевые пути: HIL_MAPS_DIR = ./maps Main Pi, /maps, /data,
 #      относительный путь — отказ ДО первого ssh; в командах `on` нет /data и
 #      боевого ./maps, карта rtabmap — HIL_MAPS_DIR;
-#   3. on: замок → stop ros2-control/lslidar → stop oak-d/ceiling-camera →
-#      пересоздание шести сервисов с compose.hil.yaml и --no-deps → сим; ID робота
-#      из .env Main Pi; Zenoh-endpoint'ы с #iface;
+#   3. on: замок → stop ros2-control/lslidar → stop oak-d/ceiling-camera и узлов зрения
+#      vision-hailo/vision-face (#5412) → пересоздание шести сервисов с compose.hil.yaml и
+#      --no-deps → сим; ID робота из .env Main Pi; Zenoh-endpoint'ы с #iface;
+#   3b. линк песочница ↔ робот (#5270): пустой HIL_SANDBOX_IFACE остаётся пустым (endpoint'ы без
+#      #iface); интерфейс без несущей, без адреса или отсутствующий — отказ ДО замка; сим-образ не
+#      видит /robot_state_publisher робота — отказ после замка и ДО остановки моторов: замок снят,
+#      пробный роутер погашен, на Pi ничего не менялось;
 #   4. on при существующем замке — отказ, моторы не трогаются;
 #   5. on, если в графе два /controller_manager — сим гасится, выход 1;
 #   5b. on, если у /diff_drive_controller/cmd_vel_unstamped два подписчика (§5.1) —
@@ -23,7 +27,18 @@
 #      Голого /odom в симе нет — фейк его не кормит, иначе тест проверяет фикстуру, не граф.
 #   5d. проба не ответила / контейнер не стартовал / compose завис на Creating —
 #      у каждой своя строка; после отказа гейта робот возвращён в бой, на успехе off не звался;
-#   6. off: сим гаснет ДО возврата ros2-control; замок снимается последним;
+#   5e. текст длиннее буфера конвейера (#5387): список из 6002 тем даёт гейту ту же причину,
+#      wait_log находит первую строку журнала в 360 КБ, в hil.sh и hil/checks нет «printf | grep -q»;
+#   5f. контроллеры сима (#5295): гейт не объявляет «HIL включён», пока joint_state_broadcaster и
+#      diff_drive_controller не active; выключенный включается сам; не включился или проба молчит —
+#      отказ, робот возвращён в бой;
+#   6b. образы возврата (#5325): pin пишет ссылку, с которой контейнер создан (тег или digest), и пометку
+#      замка; off берёт закрепление своего on и не закрепляет заново по HIL-контейнерам; чужая пометка —
+#      закрепление по тому, что стоит;
+#   6. off: сим гаснет ДО возврата ros2-control; замок снимается последним из шагов возврата;
+#   6c. роутеры zenoh после off (#5242): скрипт перезапуска доставлен на плату и зовётся на трёх платах ПОСЛЕ
+#      снятия замка; роутер выше порога перезапускается, ниже — нет; порог из HIL_ROUTER_RESTART_MIB,
+#      0 — не трогать; роутер не найден — строка ⚠️, а выход off и «робот в боевом режиме» те же;
 #   7. scripts/deploy/check_hil_lock.sh: свободно / замок / нет ответа;
 #   8. реестр карт и точек (#4392): on снимает снапшот боевого maps и пересоздаёт
 #      voice-assistant на Sound Pi с WAYPOINT_DB_PATH=/data/hil/…; off возвращает боевой
@@ -135,9 +150,16 @@ case "$1" in
                             [ -f "$S/$name.wpdb" ] && echo "WAYPOINT_DB_PATH=$(cat "$S/$name.wpdb")"; echo PATH=/x ;;
             *"join .Args"*) [ -f "$S/$name.args" ] && cat "$S/$name.args" || true ;;
             *".Mounts"*) [ -f "$S/$name.mounts" ] && cat "$S/$name.mounts" || true ;;
+            # pin (#5325): ссылка, с которой контейнер создан. Файл $S/<имя>.cimage — образ, подменённый
+            # в сеансе (compose с image: по digest); нет файла — образ из ветки develop.
+            *".Config.Image"*) [ -f "$S/$name.cimage" ] && cat "$S/$name.cimage" || echo "ghcr.io/krikz/rob_box:$name-humble-dev-abc" ;;
             *".Image"*) [ -f "$S/$name.image" ] && cat "$S/$name.image" || echo sha256:fake ;;
         esac ;;
-    image) exit 0 ;;
+    # FAKE_NO_IMAGE=<имя> — такого образа на машине нет (docker image inspect <имя> отвечает 1).
+    image) [ -n "${FAKE_NO_IMAGE:-}" ] && [ "$(last "$@")" = "$FAKE_NO_IMAGE" ] && exit 1; exit 0 ;;
+    # Память роутера, как её печатает docker stats (#5242). FAKE_ROUTER_USAGE перебивает.
+    stats) echo "${FAKE_ROUTER_USAGE:-30MiB / 128MiB}" ;;
+    restart) : ;;
     logs) printf '%s\n' "${FAKE_GZ_LOGS:-fake gazebo log line}" ;;
     exec)
         case "$*" in
@@ -161,6 +183,10 @@ case "$1" in
                     # контроллер /diff_drive_controller/odom. Голого /odom в симе нет.
                     __DEFAULT__) printf '%s\n' /clock /sim/ground_truth/odom /diff_drive_controller/odom ;;
                     __NONE__) ;;
+                    # #5387: список длиннее буфера конвейера (64 КиБ), темы мира стоят первыми.
+                    __BIG__)
+                        printf '%s\n' /clock /sim/ground_truth/odom
+                        seq -f '/filler/topic_%05g/with/a/reasonably/long/name' 1 6000 ;;
                     *) printf '%s\n' "$FAKE_TOPICS" ;;
                 esac ;;
             *"topic info"*)  # §5.1: Subscription count cmd_vel_unstamped (FAKE_CMD_VEL_SUBS, умолч. 1)
@@ -168,6 +194,22 @@ case "$1" in
                 echo "Type: geometry_msgs/msg/Twist"
                 echo "Publisher count: 1"
                 echo "Subscription count: ${FAKE_CMD_VEL_SUBS:-1}" ;;
+            *"control list_controllers"*)  # #5295: состояние контроллеров сима
+                # FAKE_CONTROLLERS — «имя состояние» через «;» (по умолчанию оба active); контроллер, которого
+                # в списке нет, не печатается. Включённые через switch_controller — в $S/controllers.activated.
+                # FAKE_CONTROLLERS_HANG — проба не отвечает.
+                [ -n "${FAKE_CONTROLLERS_HANG:-}" ] && sleep "$FAKE_CONTROLLERS_HANG"
+                printf '%s\n' "${FAKE_CONTROLLERS:-joint_state_broadcaster active;diff_drive_controller active}" | tr ';' '\n' \
+                    | while read -r cname cstate; do
+                        [ -n "$cname" ] || continue
+                        grep -qx "$cname" "$S/controllers.activated" 2>/dev/null && cstate=active
+                        # Вывод Humble: «имя[тип] состояние», с цветом.
+                        printf '\033[92m%s[%s/Type] %s\033[0m\n' "$cname" "$cname" "$cstate"
+                    done ;;
+            *"switch_controller"*)  # #5295: включить контроллеры из activate_controllers: [a, b]
+                # FAKE_CONTROLLERS_STUCK — сервис отвечает, состояние не меняется.
+                [ -n "${FAKE_CONTROLLERS_STUCK:-}" ] && exit 0
+                printf '%s\n' "$*" | sed -n 's/.*activate_controllers: \[\([^]]*\)\].*/\1/p' | tr ',' '\n' | tr -d ' ' >> "$S/controllers.activated" ;;
             *)  # счёт /controller_manager. FAKE_CM_HANG — проба не отвечает (зависший exec, #5138).
                 [ -n "${FAKE_CM_HANG:-}" ] && sleep "$FAKE_CM_HANG"
                 [ -n "${FAKE_ZENOH_LOG:-}" ] && echo "INFO zenoh::net::runtime: Using ZID: 1a2b3c"
@@ -175,8 +217,12 @@ case "$1" in
         esac ;;
     ps)
         case "$*" in
-            *working_dir=*) for s in ros2-control lslidar robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera voice-assistant; do
-                                echo "$s ghcr.io/krikz/rob_box:$s-humble-dev-abc"; done ;;
+            # Имена работающих контейнеров платы: по ним restart_bloated_router.sh находит роутер (#5242).
+            # FAKE_NO_ROUTER — роутера на плате нет.
+            "ps --format {{.Names}}") [ -n "${FAKE_NO_ROUTER:-}" ] || echo zenoh-router ;;
+            # «сервис идентификатор»: образ pin берёт отдельно, из Config.Image (#5325).
+            *working_dir=*) for s in ros2-control lslidar robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera vision-hailo vision-face voice-assistant; do
+                                echo "$s $s"; done ;;
         esac ;;
     compose)
         shift
@@ -186,21 +232,33 @@ case "$1" in
                 -f) case "$2" in *main.hil.yaml) hil=1 ;; *sound.hil.yaml) snd=1 ;; *compose.hil.yaml) sim=1 ;; esac; shift 2 ;;
                 -p) shift 2 ;;
                 --pull) shift 2 ;;
-                up | down) verb="$1"; shift ;;
+                up | down | run) verb="$1"; shift ;;
                 -*) shift ;;
                 *) svcs+=("$1"); shift ;;
             esac
         done
         if [ "$sim" = 1 ]; then
-            if [ "$verb" = up ]; then
+            if [ "$verb" = run ]; then
+                # Проба линка (#5270): снимок графа сим-образом, робот ещё в бою (его контроллер жив).
+                # FAKE_NO_LINK — робота в графе нет: линк Zenoh не встал.
+                echo 1; echo /controller_manager
+                [ -n "${FAKE_NO_LINK:-}" ] || echo /robot_state_publisher
+            elif [ "$verb" = up ] && [ "${svcs[*]}" = zenoh-router ]; then
+                # Один роутер (проба линка): gazebo при этом не создаётся.
+                echo running > "$S/${SIM_PREFIX}-zenoh-router"
+                # Образ роутера песочницы (#5242) — из HIL_ROUTER_IMAGE, как его читает compose.hil.yaml.
+                # FAKE_SANDBOX_ROUTER_IMAGE — чекаут песочницы со старым compose.hil.yaml: настройку не читает.
+                printf '%s\n' "${FAKE_SANDBOX_ROUTER_IMAGE:-${HIL_ROUTER_IMAGE:-образ-не-передан}}" > "$S/${SIM_PREFIX}-zenoh-router.cimage"
+            elif [ "$verb" = up ]; then
                 # FAKE_COMPOSE_CREATED: compose завис на Creating — контейнер создан, не запущен, up падает.
                 if [ -n "${FAKE_COMPOSE_CREATED:-}" ]; then echo created > "$S/${SIM_PREFIX}-gazebo"; exit 1; fi
                 # FAKE_COMPOSE_STAYS_CREATED: up «прошёл», но контейнер так и остался Created.
                 if [ -n "${FAKE_COMPOSE_STAYS_CREATED:-}" ]; then echo created > "$S/${SIM_PREFIX}-gazebo"; exit 0; fi
                 echo running > "$S/${SIM_PREFIX}-gazebo"
             elif [ "$(cat "$S/${SIM_PREFIX}-gazebo" 2>/dev/null)" = created ]; then
+                rm -f "$S/${SIM_PREFIX}-zenoh-router"
                 : # down не снимает Created: контейнер, не дошедший до старта, остаётся (#5138)
-            else rm -f "$S/${SIM_PREFIX}-gazebo"; fi
+            else rm -f "$S/${SIM_PREFIX}-gazebo" "$S/${SIM_PREFIX}-zenoh-router" "$S/${SIM_PREFIX}-zenoh-router.cimage"; fi
         elif [ "$verb" = up ]; then
             for s in "${svcs[@]}"; do
                 if [ -f "$S/$s.broken" ]; then echo restarting > "$S/$s"; else echo running > "$S/$s"; fi
@@ -212,11 +270,46 @@ case "$1" in
 esac
 exit 0
 EOF
-chmod +x "$WORK/bin/ssh" "$WORK/bin/docker"
+cat > "$WORK/bin/ip" <<'EOF'
+#!/usr/bin/env bash
+# Фейковый ip «песочницы» (#5270): `ip -o link show dev <iface>`, `ip -o -4 addr show [dev <iface>]`, `ip -br addr`.
+# На машине один интерфейс FAKE_IFACE (enp2s0) с флагами FAKE_IFACE_FLAGS (без LOWER_UP — нет несущей)
+# и адресом FAKE_IFACE_ADDR (10.1.1.30/32; пусто — адреса нет). Чужое имя после dev — «нет интерфейса».
+iface="${FAKE_IFACE:-enp2s0}"
+flags="${FAKE_IFACE_FLAGS:-BROADCAST,MULTICAST,UP,LOWER_UP}"
+addr="${FAKE_IFACE_ADDR-10.1.1.30/32}"
+want=""
+prev=""
+for a in "$@"; do
+    [ "$prev" = dev ] && want="$a"
+    prev="$a"
+done
+if [ -n "$want" ] && [ "$want" != "$iface" ]; then
+    echo "Device \"$want\" does not exist." >&2
+    exit 1
+fi
+case " $* " in
+    *" link "*) echo "2: $iface: <$flags> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000" ;;
+    *" addr "*) [ -z "$addr" ] || echo "2: $iface    inet $addr scope global $iface" ;;
+esac
+exit 0
+EOF
+chmod +x "$WORK/bin/ssh" "$WORK/bin/docker" "$WORK/bin/ip"
 
 mkdir -p "$WORK/main" "$WORK/vision" "$WORK/sound" "$WORK/sbx/docker/sim"
 echo "ROBOT_ID=RBXTEST01" > "$WORK/main/.env"
 touch "$WORK/sbx/docker/sim/compose.hil.yaml"
+# ros_tool.sh (#5242): предпроверка `hil.sh on` ищет его в чекауте песочницы и рядом с каталогами compose плат
+# ($WORK/main/.. и $WORK/sound/.. — один каталог $WORK).
+TOOL_SBX="$WORK/sbx/docker/common/scripts/ros_tool.sh"
+TOOL_PI="$WORK/common/scripts/ros_tool.sh"
+put_tools() {
+    mkdir -p "$(dirname "$TOOL_SBX")" "$(dirname "$TOOL_PI")"
+    printf '#!/bin/sh\n' > "$TOOL_SBX"
+    printf '#!/bin/sh\n' > "$TOOL_PI"
+    chmod +x "$TOOL_SBX" "$TOOL_PI"
+}
+put_tools
 
 PROD_MAPS='1|aaaa-1111|мастерская|1793000000.0|1
 2|bbbb-2222|хил-офис|1793100000.0|0'
@@ -237,7 +330,7 @@ run_hil() {  # run_hil "<cmd> [аргументы]" [VAR=val ...]
         HIL_MAIN_DIR="$WORK/main" HIL_VISION_DIR="$WORK/vision" HIL_SOUND_DIR="$WORK/sound" HIL_SANDBOX_REPO="$WORK/sbx" \
         HIL_MAPS_SNAPSHOT="$WORK/sndstate/prod_maps.before.txt" \
         HIL_LOCK="$WORK/tmp/hil.lock" HIL_REMOTE_DIR="$WORK/remote" HIL_MAPS_DIR="$WORK/hilmaps" \
-        HIL_SIM_PREFIX=t-hil HIL_WAIT_CM_S=5 HIL_PROBE_TIMEOUT_S=1 \
+        HIL_SIM_PREFIX=t-hil HIL_WAIT_CM_S=5 HIL_PROBE_TIMEOUT_S=1 HIL_CONTROLLERS_SETTLE_S=0 \
         "$@" bash "$HIL" "${cmd[@]}" > "$WORK/out.log" 2>&1
 }
 line_of() { grep -n -m1 -- "$1" "$2" | cut -d: -f1; }
@@ -255,11 +348,41 @@ reset_state
 run_hil on; rc=$?
 check "on: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]' || cat "$WORK/out.log"
 check "on: замок взят" '[ -f "$WORK/tmp/hil.lock" ] && grep -q "HIL on since" "$WORK/tmp/hil.lock"'
+# Роутер песочницы — образ с исправлением zenoh (#5242, ADR-0179).
+ROUTER_IMAGE="rob_box_zenoh_router:1.10.2-pr2835"
+L_ROUTER_IMG=$(line_of "sbx|docker image inspect '$ROUTER_IMAGE'" "$WORK/ssh.log")
+L_LOCK_TAKE=$(line_of "lock-take" "$WORK/ssh.log")
+check "on: образ роутера песочницы проверен на песочнице до замка (#5242)" \
+    '[ -n "$L_ROUTER_IMG" ] && [ -n "$L_LOCK_TAKE" ] && [ "$L_ROUTER_IMG" -lt "$L_LOCK_TAKE" ]'
+N_SIM_COMPOSE=$(grep -c "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log")
+N_SIM_COMPOSE_IMG=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c "HIL_ROUTER_IMAGE='$ROUTER_IMAGE' ")
+check "on: compose песочницы получает HIL_ROUTER_IMAGE при каждом вызове ($N_SIM_COMPOSE_IMG из $N_SIM_COMPOSE, #5242)" \
+    '[ "$N_SIM_COMPOSE" -gt 0 ] && [ "$N_SIM_COMPOSE" -eq "$N_SIM_COMPOSE_IMG" ]'
+check "on: в журнале назван образ, из которого поднят роутер песочницы (#5242)" \
+    'grep -q "роутер песочницы: образ $ROUTER_IMAGE" "$WORK/out.log"'
+# Команды ROS стенда идут через ros_tool.sh (#5242): узел пробы не публикует в /parameter_events робота.
+L_TOOL_SBX=$(line_of "sbx|test -x '$TOOL_SBX'" "$WORK/ssh.log")
+L_TOOL_MAIN=$(line_of "main|test -x '$WORK/main/../common/scripts/ros_tool.sh'" "$WORK/ssh.log")
+L_TOOL_SOUND=$(line_of "sound|test -x '$WORK/sound/../common/scripts/ros_tool.sh'" "$WORK/ssh.log")
+check "on: ros_tool.sh проверен в чекауте песочницы и на Main и Sound до замка (#5242)" \
+    '[ -n "$L_TOOL_SBX" ] && [ -n "$L_TOOL_MAIN" ] && [ -n "$L_TOOL_SOUND" ] && [ "$L_TOOL_SBX" -lt "$L_LOCK_TAKE" ] && [ "$L_TOOL_MAIN" -lt "$L_LOCK_TAKE" ] && [ "$L_TOOL_SOUND" -lt "$L_LOCK_TAKE" ]'
+N_SIM_ROS=$(grep -c -E "docker exec .?t-hil-gazebo.? .*(ros2 |rob_box_sim\.hil )" "$WORK/ssh.log")
+N_SIM_ROS_TOOL=$(grep -E "docker exec .?t-hil-gazebo.? .*(ros2 |rob_box_sim\.hil )" "$WORK/ssh.log" | grep -c -F "/ros_scripts/ros_tool.sh -m peer /entrypoint.sh ")
+check "on: каждая команда ROS в контейнере сима идёт через ros_tool.sh -m peer ($N_SIM_ROS_TOOL из $N_SIM_ROS, #5242)" \
+    '[ "$N_SIM_ROS" -gt 0 ] && [ "$N_SIM_ROS" -eq "$N_SIM_ROS_TOOL" ]'
+check "on: проба линка в новом контейнере идёт через ros_tool.sh -m peer, обёртка службы в ней не зовётся (#5242)" \
+    'grep -q "run --rm --no-deps -T gazebo /ros_scripts/ros_tool.sh -m peer python3 -m rob_box_sim.hil count --settle" "$WORK/ssh.log" && ! grep -q "gazebo /ros_scripts/ros_with_namespace.sh python3" "$WORK/ssh.log"'
+check "on: проба e2e_mode на Sound Pi идёт через ros_tool.sh (#5242)" \
+    'grep -q "^sound|docker exec .* /ros_scripts/ros_tool.sh bash -c .*ros2 param get /speaker_id_node e2e_mode" "$WORK/ssh.log"'
 L_LOCK=$(line_of "lock-take" "$WORK/ssh.log")
 L_STOPSSH=$(line_of "remote_pi.sh 'stop'" "$WORK/ssh.log")
 L_STOPM=$(line_of "docker stop --time 20 ros2-control" "$WORK/docker.log")
 check "on: ros2-control и lslidar остановлены" 'grep -q "stop --time 20 ros2-control" "$WORK/docker.log" && grep -q "stop --time 20 lslidar" "$WORK/docker.log"'
 check "on: oak-d и ceiling-camera остановлены" 'grep -q "stop --time 20 oak-d" "$WORK/docker.log" && grep -q "stop --time 20 ceiling-camera" "$WORK/docker.log"'
+check "on: узлы зрения vision-hailo и vision-face остановлены (#5412)" \
+    'grep -q "stop --time 20 vision-hailo" "$WORK/docker.log" && grep -q "stop --time 20 vision-face" "$WORK/docker.log"'
+check "on: контроллеры сима проверены до «HIL включён» (#5295)" \
+    '[ "$(line_of "контроллеры сима active: joint_state_broadcaster diff_drive_controller" "$WORK/out.log")" -lt "$(line_of "HIL включён" "$WORK/out.log")" ] && ! grep -q "switch_controller" "$WORK/docker.log"'
 L_SIMTIME=$(line_of "main.hil.yaml up -d --no-deps --pull never robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2" "$WORK/docker.log")
 L_SIMUP=$(line_of "compose.hil.yaml up -d --no-build zenoh-router gazebo" "$WORK/docker.log")
 check "on: шесть сервисов пересозданы с compose.hil.yaml и --no-deps" '[ -n "$L_SIMTIME" ]'
@@ -281,6 +404,87 @@ check "compose.hil.yaml Main: /maps только из HIL_MAPS_DIR" \
     '! grep -E "^\s*- \./maps|/data" "$REPO_ROOT/docker/main/compose.hil.yaml" && [ "$(grep -c "HIL_MAPS_DIR:?" "$REPO_ROOT/docker/main/compose.hil.yaml")" -eq 2 ]'
 check "compose.hil.yaml Main: nav2 сохраняет том free_spin (#4475)" \
     'grep -q "/home/ros2/rob_box_project/src/rob_box_teleop/rob_box_teleop:/opt/rob_box/teleop/rob_box_teleop:ro" "$REPO_ROOT/docker/main/compose.hil.yaml"'
+
+# ── 3b. линк песочница ↔ робот — до остановки моторов (#5270) ─────────────
+# Пустой HIL_SANDBOX_IFACE остаётся пустым: запас по Wi-Fi из документации — endpoint'ы без #iface.
+reset_state
+run_hil on HIL_SANDBOX_IP=10.1.1.250 HIL_SANDBOX_IFACE= FAKE_IFACE=wlo1 FAKE_IFACE_ADDR=10.1.1.250/24; rc=$?
+EXPECT_WIFI_ENV="HIL_SANDBOX_IP='10.1.1.250' HIL_ZENOH_CONNECT='tcp/10.1.1.10:7447,tcp/10.1.1.11:7447,tcp/10.1.1.12:7447'"
+check "on: пустой HIL_SANDBOX_IFACE — линк без привязки к интерфейсу (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -qF "$EXPECT_WIFI_ENV" "$WORK/ssh.log" && ! grep -q "iface=" "$WORK/ssh.log"'
+# Провод без несущей: отказ до замка, на роботе ничего не тронуто.
+reset_state
+run_hil on FAKE_IFACE_FLAGS=NO-CARRIER,BROADCAST,MULTICAST,UP; rc=$?
+check "on: у интерфейса песочницы нет несущей — отказ до замка, робот не тронут (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "у enp2s0 нет несущей" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "lock-take" "$WORK/ssh.log" && ! grep -q "docker stop" "$WORK/docker.log" && ! grep -q "compose" "$WORK/docker.log"'
+reset_state
+run_hil on HIL_SANDBOX_IFACE=eth9; rc=$?
+check "on: интерфейса песочницы нет — отказ до замка (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "интерфейса eth9 нет" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "lock-take" "$WORK/ssh.log"'
+reset_state
+run_hil on FAKE_IFACE_ADDR=; rc=$?
+check "on: на интерфейсе нет адреса HIL_SANDBOX_IP — отказ до замка (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "на enp2s0 нет адреса 10.1.1.30" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "lock-take" "$WORK/ssh.log"'
+reset_state
+run_hil on HIL_SANDBOX_IP=10.1.1.250 HIL_SANDBOX_IFACE=; rc=$?
+check "on: без привязки, адреса HIL_SANDBOX_IP нет ни на одном интерфейсе — отказ до замка (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "адреса 10.1.1.250 нет ни на одном интерфейсе" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ]'
+# Сим-образ не видит RSP робота: замок снят, моторы и контур не тронуты, пробный роутер погашен.
+reset_state
+run_hil on FAKE_NO_LINK=1; rc=$?
+check "on: песочница не видит RSP робота — отказ, робот не тронут (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "песочница не видит /robot_state_publisher робота" "$WORK/out.log" && grep -q "Робот не тронут, замок снят" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "docker stop" "$WORK/docker.log" && ! grep -q "main.hil.yaml" "$WORK/docker.log" && ! grep -q "sound.hil.yaml" "$WORK/docker.log"'
+check "on: отказ пробы линка — пробный роутер погашен, сырьё песочницы в выводе, штатный off не звался" \
+    'grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-zenoh-router" ] && grep -q "сырьё линка: HIL_SANDBOX_IP=10.1.1.30 HIL_SANDBOX_IFACE=enp2s0" "$WORK/out.log" && ! grep -q "возвращаю робота в бой" "$WORK/out.log" && ! grep -q "HIL выключен" "$WORK/out.log"'
+check "on: отказ пробы линка — снимков графа сделано HIL_LINK_PROBE_TRIES (3)" \
+    '[ "$(grep -c "rob_box_sim.hil count --settle" "$WORK/ssh.log")" -eq 3 ]'
+# Образа роутера на песочнице нет (#5242): отказ до замка, с командой сборки.
+reset_state
+run_hil on FAKE_NO_IMAGE="$ROUTER_IMAGE"; rc=$?
+check "on: нет образа роутера песочницы — отказ до замка, названа команда сборки (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "на песочнице нет образа роутера $ROUTER_IMAGE" "$WORK/out.log" && grep -q "docker build -t $ROUTER_IMAGE docker/common/zenoh-router" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "lock-take" "$WORK/ssh.log" && ! grep -q "docker stop" "$WORK/docker.log"'
+# Чекаут песочницы со старым compose.hil.yaml настройку не читает: роутер поднялся бы штатный.
+reset_state
+run_hil on FAKE_SANDBOX_ROUTER_IMAGE=eclipse/zenoh:1.10.2; rc=$?
+check "on: роутер песочницы поднят не из HIL_ROUTER_IMAGE — отказ, робот не тронут (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "роутер песочницы запущен из образа .eclipse/zenoh:1.10.2., а настроен $ROUTER_IMAGE" "$WORK/out.log" && grep -q "роутер песочницы не из образа $ROUTER_IMAGE" "$WORK/out.log" && grep -q "Робот не тронут, замок снят" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "docker stop" "$WORK/docker.log"'
+check "on: чужой образ роутера песочницы — пробный роутер погашен, граф не снимался, причина названа верно" \
+    'grep -q "compose.hil.yaml down" "$WORK/docker.log" && [ ! -f "$WORK/state/t-hil-zenoh-router" ] && ! grep -q "rob_box_sim.hil count --settle" "$WORK/ssh.log" && ! grep -q "песочница не видит" "$WORK/out.log"'
+# Чекаут песочницы или плата без ros_tool.sh (#5242): отказ до замка, робот не тронут.
+reset_state
+rm -f "$TOOL_SBX"
+run_hil on; rc=$?
+put_tools
+check "on: в чекауте песочницы нет ros_tool.sh — отказ до замка, ни одна служба робота не остановлена (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "в чекауте песочницы .* нет docker/common/scripts/ros_tool.sh — обнови его до develop" "$WORK/out.log" && ! grep -q "lock-take" "$WORK/ssh.log" && [ ! -f "$WORK/tmp/hil.lock" ] && ! grep -q "stop" "$WORK/docker.log"'
+reset_state
+rm -f "$TOOL_PI"
+run_hil on; rc=$?
+put_tools
+check "on: на плате нет ros_tool.sh — отказ до замка с подсказкой про деплой (rc=$rc)" \
+    '[ "$rc" -ne 0 ] && grep -q "на main нет .*common/scripts/ros_tool.sh — на плате нужен деплой develop" "$WORK/out.log" && ! grep -q "lock-take" "$WORK/ssh.log" && [ ! -f "$WORK/tmp/hil.lock" ]'
+# Образ роутера задаётся настройкой: штатный — для сравнения.
+reset_state
+run_hil on HIL_ROUTER_IMAGE=eclipse/zenoh:1.10.2; rc=$?
+check "on: HIL_ROUTER_IMAGE=eclipse/zenoh:1.10.2 — стенд поднят со штатным роутером песочницы (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "sbx|docker image inspect .eclipse/zenoh:1.10.2." "$WORK/ssh.log" && grep -q "роутер песочницы: образ eclipse/zenoh:1.10.2" "$WORK/out.log" && ! grep -q "$ROUTER_IMAGE" "$WORK/ssh.log"'
+run_hil off; rc=$?
+check "off после on со штатным роутером песочницы: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]'
+# Имя образа уходит в команду на песочнице: чужие символы — отказ до ssh.
+for bad in "bad image" "x;reboot" '$(id)' "-rf"; do
+    reset_state
+    run_hil on HIL_ROUTER_IMAGE="$bad"; rc=$?
+    check "on отказывает при HIL_ROUTER_IMAGE='$bad' (rc=$rc), ssh не вызывался" \
+        '[ "$rc" -ne 0 ] && grep -q "HIL_ROUTER_IMAGE=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+done
+# Успех: проба идёт после замка и до остановки моторов.
+reset_state
+run_hil on; rc=$?
+L_LOCK=$(line_of "lock-take" "$WORK/ssh.log")
+L_PROBE=$(line_of "rob_box_sim.hil count --settle '8'" "$WORK/ssh.log")
+L_STOPSSH=$(line_of "remote_pi.sh 'stop'" "$WORK/ssh.log")
+check "on: проба линка после замка и до остановки моторов (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && [ -n "$L_LOCK" ] && [ -n "$L_PROBE" ] && [ -n "$L_STOPSSH" ] && [ "$L_LOCK" -lt "$L_PROBE" ] && [ "$L_PROBE" -lt "$L_STOPSSH" ] && grep -q "линк есть: песочница видит /robot_state_publisher робота" "$WORK/out.log"'
 
 # ── 4. замок уже есть ─────────────────────────────────────────────────────
 reset_state
@@ -369,6 +573,44 @@ check "гейт (г): сырья нет — прежнее сообщение, r
     '[ "$rc" -eq 1 ] && grep -q "за 5 с контроллер Gazebo не появился" "$WORK/out.log" && ! grep -q "модель/плагин" "$WORK/out.log" && [ ! -f "$WORK/state/t-hil-gazebo" ]'
 check "гейт (г): сырьё говорит, что inspect и topic list не ответили, и /odom не проверяем" \
     'grep -q "сырьё gazebo inspect: inspect не ответил" "$WORK/out.log" && grep -q "ros2 topic list пуст или не ответил (/clock нет, /sim/ground_truth/odom нет, /diff_drive_controller/odom нет, топиков 0); /odom здесь не проверяем: его в симе нет" "$WORK/out.log"'
+# ── 5e. текст длиннее буфера конвейера (#5387) ────────────────────────────
+# Проверка «строка есть» конвейером printf → grep -q под pipefail отвечает «нет» про строку, которая
+# есть: grep выходит на первом совпадении, printf не успевает дописать текст длиннее 64 КиБ и получает
+# SIGPIPE, конвейер возвращает 141.
+# (д) 6002 темы, /clock и ground_truth стоят первыми. Причина должна быть та же, что в (в). Прежний
+# код здесь называл причину (б) «модель/плагин не поднялись» про мир, который идёт.
+reset_state
+run_hil on FAKE_CM=0 FAKE_GZ_STATUS=running FAKE_GZ_EXIT=0 FAKE_GZ_RESTART=0 FAKE_TOPICS=__BIG__; rc=$?
+check "гейт (д): 6002 темы — причина про ros2_control, как в (в), rc=$rc" \
+    '[ "$rc" -eq 1 ] && grep -q "мир идёт, ros2_control не поднял контроллеры (нет /diff_drive_controller/odom)" "$WORK/out.log" && ! grep -q "модель/плагин не поднялись" "$WORK/out.log"'
+check "гейт (д): сырьё видит /clock и ground_truth в списке из 6002 тем" \
+    'grep -q "сырьё sim: /clock есть, /sim/ground_truth/odom есть, /diff_drive_controller/odom нет, топиков 6002; /odom здесь не проверяем: его в симе нет" "$WORK/out.log"'
+# wait_log из run_checks.sh: журнал в 360 КБ, искомая строка — первая. Функция берётся из скрипта
+# как есть, rsh и sleep подменены. Прежний код отвечал «строки нет» и ждал до таймаута.
+{
+    echo "[proximity-guard] зона под контролем"
+    seq -f '[nav2] %05g строка журнала после искомой, чтобы текст не уместился в буфер конвейера' 1 2500
+} > "$WORK/big.log"
+WAIT_LOG_SRC=$(sed -n '/^wait_log() {/,/^}/p' "$REPO_ROOT/scripts/hil/checks/run_checks.sh")
+check "wait_log найдена в run_checks.sh" '[ -n "$WAIT_LOG_SRC" ]'
+cat > "$WORK/wait_log_driver.sh" <<'EOF'
+#!/usr/bin/env bash
+# Гоняет wait_log из run_checks.sh под теми же set, что у скрипта. $1 — регекс.
+set -euo pipefail
+rsh() { cat "$BIG_LOG"; }
+sleep() { :; }
+eval "$WAIT_LOG_SRC"
+wait_log main proximity-guard 2026-01-01T00:00:00Z "$1" 1
+EOF
+WAIT_LOG_SRC="$WAIT_LOG_SRC" BIG_LOG="$WORK/big.log" bash "$WORK/wait_log_driver.sh" 'зона под контролем'; wl_rc=$?
+check "wait_log: первая строка журнала в $(wc -c < "$WORK/big.log") байт найдена (rc=$wl_rc)" '[ "$wl_rc" -eq 0 ]'
+WAIT_LOG_SRC="$WAIT_LOG_SRC" BIG_LOG="$WORK/big.log" bash "$WORK/wait_log_driver.sh" 'такой строки в журнале нет'; wl_rc=$?
+check "wait_log: строки в журнале нет — честное «нет» (rc=$wl_rc)" '[ "$wl_rc" -eq 1 ]'
+# Ни в одном из трёх скриптов «есть ли строка» не решает конвейер printf → grep -q (комментарии не в счёт).
+for f in scripts/hil/hil.sh scripts/hil/checks/run_checks.sh scripts/hil/checks/run_cancel_matrix.sh; do
+    check "$f: нет конвейера printf → grep -q" \
+        '! grep -nE "printf .*\| *grep +(-[A-Za-z]* +)*-[A-Za-z]*q" "$REPO_ROOT/$f" | grep -v "^[0-9]*:[[:space:]]*#"'
+done
 # Успешный путь не задет: контроллер есть — причины таймаута в выводе нет,
 # и штатный off не звался (моторы остановлены, sim time стоит, замок держится).
 reset_state
@@ -411,6 +653,39 @@ check "гейт: Creating — своя строка, не общее «compose u
 check "гейт: Creating — контейнер снят, робот возвращён (sim time снят, моторы подняты, замок снят)" \
     '[ ! -f "$WORK/state/t-hil-gazebo" ] && [ ! -f "$WORK/state/nav2.simt" ] && [ "$(cat "$WORK/state/ros2-control")" = running ] && [ ! -e "$WORK/tmp/hil.lock" ]'
 
+# ── 5f. контроллеры сима: «HIL включён» только с active (#5295) ───────────
+# Гейт §5.1 проходит и с выключенными контроллерами: /controller_manager один, подписку на cmd_vel_unstamped
+# diff_drive_controller создаёт на configure. Depot 09.12.2026: «HIL включён», а TF odom нет.
+# Один контроллер выключен — включается сам, и только он.
+reset_state
+run_hil on FAKE_CONTROLLERS='joint_state_broadcaster inactive;diff_drive_controller active'; rc=$?
+check "контроллеры: выключенный joint_state_broadcaster включён, on прошёл (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "контроллеры сима не active (проба 1 из 4): joint_state_broadcaster;" "$WORK/out.log" && grep -q "контроллеры сима active: joint_state_broadcaster diff_drive_controller" "$WORK/out.log" && grep -q "HIL включён" "$WORK/out.log"'
+check "контроллеры: включался только выключенный" \
+    'grep -q "switch_controller.*activate_controllers: \[joint_state_broadcaster\]" "$WORK/docker.log" && ! grep -q "activate_controllers: \[.*diff_drive_controller" "$WORK/docker.log"'
+# Оба выключены (spawner не дождался) — включаются одним вызовом.
+reset_state
+run_hil on FAKE_CONTROLLERS='joint_state_broadcaster inactive;diff_drive_controller inactive'; rc=$?
+check "контроллеры: оба выключены — включены одним вызовом, on прошёл (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "activate_controllers: \[joint_state_broadcaster, diff_drive_controller\]" "$WORK/docker.log" && [ "$(grep -c "switch_controller" "$WORK/docker.log")" -eq 1 ]'
+# Контроллера нет в списке вовсе (не загружен) — это тоже «не active».
+reset_state
+run_hil on FAKE_CONTROLLERS='joint_state_broadcaster active' FAKE_CONTROLLERS_STUCK=1; rc=$?
+check "контроллеры: diff_drive_controller не загружен — отказ с именем, rc=$rc" \
+    '[ "$rc" -eq 1 ] && grep -q "контроллеры сима не включились за 4 проб: diff_drive_controller — одометрии и TF odom в симе нет" "$WORK/out.log" && ! grep -q "HIL включён" "$WORK/out.log"'
+# Не включаются — отказ после HIL_CONTROLLERS_TRIES проб, робот возвращён в бой.
+reset_state
+run_hil on FAKE_CONTROLLERS='joint_state_broadcaster inactive;diff_drive_controller unconfigured' FAKE_CONTROLLERS_STUCK=1; rc=$?
+check "контроллеры: не включились — отказ, три попытки включения на четыре пробы (rc=$rc)" \
+    '[ "$rc" -eq 1 ] && grep -q "контроллеры сима не включились за 4 проб: joint_state_broadcaster diff_drive_controller" "$WORK/out.log" && [ "$(grep -c "switch_controller" "$WORK/docker.log")" -eq 3 ] && ! grep -q "HIL включён" "$WORK/out.log"'
+check "контроллеры: не включились — сим погашен, робот возвращён (sim time снят, моторы подняты, замок снят)" \
+    '[ ! -f "$WORK/state/t-hil-gazebo" ] && [ ! -f "$WORK/state/nav2.simt" ] && [ "$(cat "$WORK/state/ros2-control")" = running ] && [ ! -e "$WORK/tmp/hil.lock" ] && grep -q "HIL выключен, робот в боевом режиме" "$WORK/out.log"'
+# Проба контроллеров не ответила — своя строка, не «не включились».
+reset_state
+run_hil on FAKE_CONTROLLERS_HANG=30; rc=$?
+check "контроллеры: проба не ответила — своя строка, rc=$rc, робот возвращён" \
+    '[ "$rc" -eq 1 ] && grep -q "контейнер gazebo жив, проба контроллеров не ответила за 1 с" "$WORK/out.log" && ! grep -q "не включились" "$WORK/out.log" && [ "$(cat "$WORK/state/ros2-control")" = running ] && [ ! -e "$WORK/tmp/hil.lock" ]'
+
 # ── 6. off ────────────────────────────────────────────────────────────────
 reset_state
 run_hil on >/dev/null
@@ -423,7 +698,54 @@ check "off: сим гаснет до возврата ros2-control" '[ -n "$L_DO
 check "off: возврат без compose.hil.yaml, sim time снят" \
     '! grep -E "main.hil.yaml up" "$WORK/docker.log" && [ ! -f "$WORK/state/nav2.simt" ] && [ "$(cat "$WORK/state/ros2-control")" = running ]'
 check "off: oak-d и ceiling-camera подняты" '[ "$(cat "$WORK/state/oak-d")" = running ] && [ "$(cat "$WORK/state/ceiling-camera")" = running ]'
-check "off: замок снят последним" '[ ! -e "$WORK/tmp/hil.lock" ] && [ "$(tail -n 1 "$WORK/ssh.log" | grep -c lock-release)" -eq 1 ]'
+check "off: замок снят последним из шагов возврата" \
+    '[ ! -e "$WORK/tmp/hil.lock" ] && [ "$(grep -v restart_bloated_router "$WORK/ssh.log" | tail -n 1 | grep -c lock-release)" -eq 1 ]'
+
+# ── 6c. роутеры zenoh после off (#5242) ───────────────────────────────────
+L_UNLOCK=$(line_of "lock-release" "$WORK/ssh.log")
+L_ROUTER=$(line_of "restart_bloated_router.sh' --threshold-mib '80'" "$WORK/ssh.log")
+check "off: скрипт перезапуска роутера доставлен на плату без правок" \
+    'cmp -s "$REPO_ROOT/scripts/maintenance/restart_bloated_router.sh" "$WORK/remote/restart_bloated_router.sh"'
+check "off: роутеры спрошены на трёх платах, после снятия замка, порог 80" \
+    '[ -n "$L_UNLOCK" ] && [ -n "$L_ROUTER" ] && [ "$L_UNLOCK" -lt "$L_ROUTER" ] && [ "$(grep -c "restart_bloated_router.sh. --threshold-mib .80." "$WORK/ssh.log")" -eq 3 ] && grep -q "^main|.*restart_bloated_router" "$WORK/ssh.log" && grep -q "^vision|.*restart_bloated_router" "$WORK/ssh.log" && grep -q "^sound|.*restart_bloated_router" "$WORK/ssh.log"'
+check "off: роутер ниже порога не перезапущен" \
+    '! grep -q "^docker restart" "$WORK/docker.log" && [ "$(grep -c "занято 30 МиБ, порог 80 МиБ; перезапуск не нужен" "$WORK/out.log")" -eq 3 ]'
+
+reset_state
+run_hil on >/dev/null
+: > "$WORK/docker.log"; : > "$WORK/ssh.log"
+run_hil off FAKE_ROUTER_USAGE="96MiB / 128MiB"; rc=$?
+check "off: роутер выше порога перезапущен на каждой плате, off — выход 0 (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && [ "$(grep -c "^docker restart -t 10 zenoh-router$" "$WORK/docker.log")" -eq 3 ] && [ "$(grep -c "роутер zenoh-router: running через" "$WORK/out.log")" -eq 3 ] && grep -q "HIL выключен, робот в боевом режиме" "$WORK/out.log"' || cat "$WORK/out.log"
+
+reset_state
+run_hil on >/dev/null
+: > "$WORK/docker.log"; : > "$WORK/ssh.log"
+run_hil off FAKE_ROUTER_USAGE="96MiB / 128MiB" HIL_ROUTER_RESTART_MIB=0; rc=$?
+check "off: HIL_ROUTER_RESTART_MIB=0 — роутеры не трогаются и не спрашиваются (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && ! grep -q "restart_bloated_router.sh. --threshold" "$WORK/ssh.log" && ! grep -q "^docker restart" "$WORK/docker.log" && grep -q "роутеры zenoh не трогаю (HIL_ROUTER_RESTART_MIB=0)" "$WORK/out.log"'
+
+reset_state
+run_hil on >/dev/null
+: > "$WORK/docker.log"; : > "$WORK/ssh.log"
+run_hil off FAKE_ROUTER_USAGE="60MiB / 128MiB" HIL_ROUTER_RESTART_MIB=50; rc=$?
+check "off: порог берётся из HIL_ROUTER_RESTART_MIB (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && [ "$(grep -c "restart_bloated_router.sh. --threshold-mib .50." "$WORK/ssh.log")" -eq 3 ] && [ "$(grep -c "^docker restart -t 10 zenoh-router$" "$WORK/docker.log")" -eq 3 ]'
+
+reset_state
+run_hil on >/dev/null
+: > "$WORK/docker.log"; : > "$WORK/ssh.log"
+run_hil off HIL_ROUTER_RESTART_MIB=много; rc=$?
+check "off: порог не число — ⚠️, роутеры не трогаются, возврат робота тот же (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "⚠️  HIL_ROUTER_RESTART_MIB=.много. — не целое число МиБ" "$WORK/out.log" && ! grep -q "restart_bloated_router.sh. --threshold" "$WORK/ssh.log" && grep -q "HIL выключен, робот в боевом режиме" "$WORK/out.log"'
+
+# Роутера на плате нет (или он не поднялся): это не отказ возврата робота.
+reset_state
+run_hil on >/dev/null
+: > "$WORK/docker.log"; : > "$WORK/ssh.log"
+run_hil off FAKE_NO_ROUTER=1; rc=$?
+check "off: роутер не найден — три строки ⚠️, выход off 0 и «робот в боевом режиме» (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && [ "$(grep -c "⚠️  .*: роутер zenoh не перезапущен или не поднялся — проверь руками" "$WORK/out.log")" -eq 3 ] && grep -q "работающего контейнера zenoh-router\* нет" "$WORK/out.log" && grep -q "✅ HIL выключен, робот в боевом режиме" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ]' || cat "$WORK/out.log"
 
 # ── 6b. status: лог zenoh в stdout перед числом; docker inspect без контейнера ──
 reset_state
@@ -483,7 +805,8 @@ check "on: снапшот боевого maps снят и равен SELECT * FR
 L_SNAP=$(line_of "maps-dump" "$WORK/ssh.log")
 L_SWITCH=$(line_of "sound.hil.yaml' up -d" "$WORK/ssh.log")
 L_LOCK=$(line_of "lock-take" "$WORK/ssh.log")
-L_SIMUP=$(line_of "compose.hil.yaml up -d --no-build" "$WORK/docker.log")
+# Сим — это подъём gazebo: роутер песочницы один раз поднимается раньше, пробой линка (#5270).
+L_SIMUP=$(line_of "compose.hil.yaml up -d --no-build zenoh-router gazebo" "$WORK/docker.log")
 L_SNDUP=$(line_of "sound.hil.yaml up" "$WORK/docker.log")
 check "on: порядок замок → снапшот → переключение реестра → сим" \
     '[ -n "$L_SNAP" ] && [ -n "$L_SWITCH" ] && [ "$L_LOCK" -lt "$L_SNAP" ] && [ "$L_SNAP" -lt "$L_SWITCH" ] && [ "$L_SNDUP" -lt "$L_SIMUP" ]'
@@ -502,7 +825,7 @@ check "off: voice-assistant без sound.hil.yaml, WAYPOINT_DB_PATH снят" \
 check "off: в логе сверка «реестр не изменился» и строки до/после" \
     'grep -q "боевой реестр карт (SELECT \* FROM maps) за HIL не изменился" "$WORK/out.log" && grep -q "до    1|aaaa-1111|мастерская" "$WORK/out.log" && grep -q "после 2|bbbb-2222|хил-офис" "$WORK/out.log"'
 check "off: снапшот после успешной сверки убран, замок снят последним" \
-    '[ ! -e "$WORK/sndstate/prod_maps.before.txt" ] && [ ! -e "$WORK/tmp/hil.lock" ] && [ "$(tail -n 1 "$WORK/ssh.log" | grep -c lock-release)" -eq 1 ]'
+    '[ ! -e "$WORK/sndstate/prod_maps.before.txt" ] && [ ! -e "$WORK/tmp/hil.lock" ] && [ "$(grep -v restart_bloated_router "$WORK/ssh.log" | tail -n 1 | grep -c lock-release)" -eq 1 ]'
 
 # Боевой maps изменился за HIL (кто-то переключил is_active) — off возвращает робота, но выход 3 и diff.
 reset_state
@@ -641,9 +964,9 @@ reset_state
 run_hil on >/dev/null
 : > "$WORK/docker.log"; : > "$WORK/ssh.log"
 run_hil "restart rtabmap" HIL_RTABMAP_MODE=localization HIL_MAPS_DIR="$WORK/other_maps"; rc=$?
-L_RSTOP=$(line_of "stop --time 60 rtabmap" "$WORK/docker.log")
+L_RSTOP=$(line_of "stop --time 150 rtabmap" "$WORK/docker.log")
 L_RUP=$(line_of "main.hil.yaml up -d --no-deps --pull never --force-recreate rtabmap" "$WORK/docker.log")
-check "restart rtabmap: выход 0 (rc=$rc), сначала docker stop --time 60, потом up --force-recreate только rtabmap" \
+check "restart rtabmap: выход 0 (rc=$rc), сначала docker stop --time 150, потом up --force-recreate только rtabmap" \
     '[ "$rc" -eq 0 ] && [ -n "$L_RSTOP" ] && [ -n "$L_RUP" ] && [ "$L_RSTOP" -lt "$L_RUP" ] && ! grep -q "force-recreate rtabmap ." "$WORK/docker.log"' \
     || cat "$WORK/out.log"
 check "restart: карта из замка (HIL_MAPS_DIR окружения не берётся), режим localization" \
@@ -822,12 +1145,20 @@ PINWORK="$(mktemp -d)"
 mkdir -p "$PINWORK/bin" "$PINWORK/compose"
 cat > "$PINWORK/bin/docker" <<'EOF'
 #!/usr/bin/env bash
-# Фикстура docker ps: nav2 дважды (склейка/осиротевший recreate), образ разный.
+# Фикстура docker ps: nav2 дважды (склейка/осиротевший recreate), образ разный. ps отдаёт «сервис
+# идентификатор», образ — docker inspect {{.Config.Image}} (#5325). PIN_NAV2_IMAGE — образ первого nav2.
 case "$1" in
     ps)
-        echo "nav2 ghcr.io/krikz/rob_box:nav2-first"
-        echo "imu-filter ghcr.io/krikz/rob_box:imu-v1"
-        echo "nav2 ghcr.io/krikz/rob_box:nav2-dup"
+        echo "nav2 c1"
+        echo "imu-filter c2"
+        echo "nav2 c3"
+        ;;
+    inspect)
+        case "${@: -1}" in
+            c1) echo "${PIN_NAV2_IMAGE:-ghcr.io/krikz/rob_box:nav2-first}" ;;
+            c2) echo "ghcr.io/krikz/rob_box:imu-v1" ;;
+            c3) echo "ghcr.io/krikz/rob_box:nav2-dup" ;;
+        esac
         ;;
 esac
 exit 0
@@ -853,7 +1184,56 @@ PATH="$PIN_PATH" bash "$REPO_ROOT/scripts/hil/remote_pi.sh" pin "$PINWORK/compos
     >"$PINWORK/pin2.log" 2>&1
 check "повторный pin: nav2 по-прежнему один ключ" \
     '[ "$(grep -c "^  nav2:" "$PIN_OUT")" -eq 1 ] && [ "$(grep -c "image:" "$PIN_OUT")" -eq 2 ]'
+check "pin без пометки: первой строкой сразу services" '[ "$(head -1 "$PIN_OUT")" = "services:" ]'
+# #5325: контейнер создан по digest. Колонка .Image из docker ps печатала для него имя без тега и без
+# digest, compose читал его как :latest, и hil.sh off падал на «No such image» (HIL 09.12.2026).
+PIN_DIGEST='10.1.1.249:5000/krikz/rob_box@sha256:994fcc0000000000000000000000000000000000000000000000000000000000'
+PATH="$PIN_PATH" PIN_NAV2_IMAGE="$PIN_DIGEST" bash "$REPO_ROOT/scripts/hil/remote_pi.sh" pin "$PINWORK/compose" "$PIN_OUT" \
+    "HIL on since 2026-12-09T18:20:00Z by vector@pc sandbox=10.1.1.30 maps=/home/ros2/rob_box_hil/maps" >"$PINWORK/pin3.log" 2>&1
+check "pin: образ по digest записан целиком, с digest" \
+    'grep -A1 "^  nav2:" "$PIN_OUT" | grep -qF "image: \"$PIN_DIGEST\""'
+check "pin с пометкой: строка замка — первой строкой файла, дальше services" \
+    '[ "$(head -1 "$PIN_OUT")" = "# hil-lock: HIL on since 2026-12-09T18:20:00Z by vector@pc sandbox=10.1.1.30 maps=/home/ros2/rob_box_hil/maps" ] && [ "$(sed -n 2p "$PIN_OUT")" = "services:" ]'
+check "pin с пометкой: файл остаётся YAML с двумя сервисами" \
+    'python3 -c "import sys, yaml; d = yaml.safe_load(open(sys.argv[1], encoding=\"utf-8\")); assert sorted(d[\"services\"]) == [\"imu-filter\", \"nav2\"], d" "$PIN_OUT"'
 rm -rf "$PINWORK"
+
+# ── 6b. образы возврата: off берёт закрепление своего on (#5325) ─────────
+# Сеанс подменил образ nav2 (четвёртый файл compose с image: по digest): HIL-контейнер nav2 создан из
+# другого образа. off обязан вернуть образ, который стоял до on, а не тот, что стоит сейчас.
+reset_state
+run_hil on >/dev/null
+PIN_MAIN="$WORK/remote/main.images.yaml"
+check "on: закрепление Main помечено строкой замка" \
+    '[ "$(head -1 "$PIN_MAIN")" = "# hil-lock: $(cat "$WORK/tmp/hil.lock")" ]'
+check "on: закрепление Sound помечено той же строкой замка" \
+    '[ "$(head -1 "$WORK/remote/sound.images.yaml")" = "# hil-lock: $(cat "$WORK/tmp/hil.lock")" ]'
+printf '%s\n' '10.1.1.249:5000/krikz/rob_box@sha256:994fcc' > "$WORK/state/nav2.cimage"
+: > "$WORK/docker.log"; : > "$WORK/ssh.log"
+run_hil off; rc=$?
+check "off после подмены образа: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]' || cat "$WORK/out.log"
+check "off: Main и Sound не закрепляются заново — образы из закрепления on" \
+    '! grep -q "working_dir=$WORK/main" "$WORK/docker.log" && ! grep -q "working_dir=$WORK/sound" "$WORK/docker.log" && [ "$(grep -c "образы — из закрепления on" "$WORK/out.log")" -eq 2 ]'
+check "off: в закреплении nav2 — образ до on, подменённого нет" \
+    'grep -A1 "^  nav2:" "$PIN_MAIN" | grep -q "nav2-humble-dev-abc" && ! grep -q "994fcc" "$PIN_MAIN"'
+check "off: Vision закрепляется по своим контейнерам (их HIL не пересоздаёт)" \
+    'grep -q "working_dir=$WORK/vision" "$WORK/docker.log"'
+# Файл закрепления от другого сеанса (пометка — чужой замок): ему не верим, закрепляем по тому, что стоит.
+reset_state
+run_hil on >/dev/null
+sed -i '1s/.*/# hil-lock: HIL on since 2026-11-01T00:00:00Z by other@host sandbox=10.1.1.30 maps=\/old/' "$PIN_MAIN"
+: > "$WORK/docker.log"
+run_hil off; rc=$?
+check "off с чужой пометкой в закреплении: Main закрепляется заново (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "working_dir=$WORK/main" "$WORK/docker.log" && [ "$(grep -c "образы — из закрепления on" "$WORK/out.log")" -eq 1 ]'
+# Файла закрепления нет вовсе (перезагрузка платы стёрла /tmp) — как раньше.
+reset_state
+run_hil on >/dev/null
+rm -f "$PIN_MAIN" "$WORK/remote/sound.images.yaml"
+: > "$WORK/docker.log"
+run_hil off; rc=$?
+check "off без файлов закрепления: закрепление по тому, что стоит, выход 0 (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && grep -q "working_dir=$WORK/main" "$WORK/docker.log" && grep -q "working_dir=$WORK/sound" "$WORK/docker.log"'
 
 # ── 12. штатный Depot сам выставляет HIL_EXPECT_WORLD; Polygon без env молчит (#4694) ──
 # run_depot.sh on без заранее выставленного env: копия Compose — обычный Polygon →

@@ -640,7 +640,11 @@
         /// Batch size in bytes is expressed as a 16bit unsigned integer.
         /// Therefore, the maximum batch size is 2^16-1 (i.e. 65535).
         /// The default batch size value is the maximum batch size: 65535.
-        batch_size: 65535,
+        /// ${ZENOH_TX_BATCH_SIZE} подставляет ros_with_namespace.sh: умолчание 65535. Размер батча — это и размер
+        /// буфера приёма линка; стороны линка берут меньший батч из двух. Сообщение в непрочитанной очереди
+        /// подписки держит такой буфер целиком (#5242, ADR-0179 §4, опыты Э7 и Э9). Поэтому контейнерам с узлами
+        /// tf2_ros::TransformListener compose узла задаёт батч меньше.
+        batch_size: ${ZENOH_TX_BATCH_SIZE},
         /// Each zenoh link has a transmission queue that can be configured
         queue: {
           /// The size of each priority queue indicates the number of batches a given queue can contain.
@@ -706,13 +710,12 @@
         /// For very high throughput scenarios, the rx_buffer_size can be increased to accommodate
         /// more in-flight data. This is particularly relevant when dealing with large messages.
         /// E.g. for 16MiB rx_buffer_size set the value to: 16777216.
-        /// Увеличен до 16MB чтобы соответствовать TCP so_rcvbuf=16MB и принимать
-        /// большие сообщения (rtabmap cloud_map после loop closure до 200MB фрагментами).
-        /// ${ZENOH_RX_BUFFER_SIZE} подставляет ros_with_namespace.sh: дефолт 16777216,
-        /// сервис с мелким трафиком задаёт 65535 в compose (#4307). Это не потолок
-        /// сообщения (тот — max_message_size), а пул буферов приёма НА КАЖДЫЙ линк:
-        /// zenoh держит до buffer_size/batch_size буферов по 64 КБ и не отдаёт их,
-        /// а линков у ноды-пира столько, сколько соседей на хосте (8 и больше).
+        /// ${ZENOH_RX_BUFFER_SIZE} подставляет ros_with_namespace.sh: умолчание 65535 (#5242), как у zenoh
+        /// и rmw_zenoh. Это не потолок сообщения (тот — max_message_size), а пул буферов приёма
+        /// НА КАЖДЫЙ линк: buffer_size/batch_size буферов по 64 КБ. Линков у узла-пира столько, сколько
+        /// соседей на плате. С 06.03 по 11.12.2026 здесь стояло 16 МБ «под большие сообщения rtabmap».
+        /// На стенде приём сообщений до 200 МБ от пула не зависел, а каждый короткоживущий сосед оставлял
+        /// в узле 340–510 КиБ памяти.
         buffer_size: ${ZENOH_RX_BUFFER_SIZE},
         /// Maximum size of the defragmentation buffer at receiver end.
         /// Fragmented messages that are larger than the configured size will be dropped.

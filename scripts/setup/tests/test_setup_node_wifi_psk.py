@@ -1,7 +1,11 @@
 """Пароль Wi-Fi в setup_node.sh (решение Шифу 09.11): не в репо, ввод без эха или переменная на один запуск.
 
+Шаг сети (setup_board_network) общий для Sound Pi и Main Pi (#5369): на чистой карте Main Pi netplan раньше
+писали руками. Схема одна, разница — ждёт ли загрузка кабель (поле optional у eth0).
+
 setup_node.sh подключается с ROBBOX_SETUP_SOURCE_ONLY=1 (только функции), sudo и netplan подменены функциями,
-netplan пишется во временный файл (ROBBOX_NETPLAN_FILE). Без сети, без root.
+netplan пишется во временный файл (ROBBOX_NETPLAN_FILE). Роль платы — переменная ROLE (по умолчанию sound).
+Без сети, без root.
 """
 
 from __future__ import annotations
@@ -23,7 +27,9 @@ set -e
 ROBBOX_SETUP_SOURCE_ONLY=1 source "$SETUP"
 sudo() { "$@"; }
 netplan() { echo "netplan $*" >> "$NETPLAN_LOG"; }
-setup_sound_network
+NODE_TYPE="${ROLE:-sound}"
+configure_node_params > /dev/null
+setup_board_network
 """
 
 
@@ -115,3 +121,51 @@ def test_existing_netplan_is_kept_without_asking(tmp_path):
     res = _run(tmp_path, {})
     assert res.returncode == 0, res.stdout + res.stderr
     assert "пропускаю" in res.stdout
+
+
+def _network(tmp_path: Path, role: str) -> dict:
+    yaml = pytest.importorskip("yaml")
+    res = _run(tmp_path, {"ROBBOX_WIFI_PSK": "psk-5369", "ROLE": role})
+    assert res.returncode == 0, res.stdout + res.stderr
+    return yaml.safe_load((tmp_path / "01-netcfg.yaml").read_text(encoding="utf-8"))["network"]
+
+
+def test_main_pi_waits_for_the_cable_like_the_working_board(tmp_path):
+    """Main Pi, замер 10.12.2026: eth0 без optional — network-online.target ждёт адрес на кабеле (#4531)."""
+    network = _network(tmp_path, "main")
+
+    eth0, wlan0 = network["ethernets"]["eth0"], network["wifis"]["wlan0"]
+    assert eth0["optional"] is False
+    assert wlan0["optional"] is True
+    assert eth0["dhcp4-overrides"]["route-metric"] == 100
+    assert wlan0["dhcp4-overrides"]["route-metric"] == 600
+    assert eth0["dhcp-identifier"] == "mac" and wlan0["dhcp-identifier"] == "mac"
+    assert list(wlan0["access-points"]) == ["ROS2"]
+    assert "# ROBBOX Main Pi" in (tmp_path / "01-netcfg.yaml").read_text(encoding="utf-8")
+
+
+def test_sound_pi_boots_without_the_cable_as_before(tmp_path):
+    """Sound Pi (ADR-0159): оба интерфейса optional — содержание файла то же, что до общего шага."""
+    network = _network(tmp_path, "sound")
+
+    assert network["ethernets"]["eth0"]["optional"] is True
+    assert network["wifis"]["wlan0"]["optional"] is True
+    assert network["ethernets"]["eth0"]["dhcp4-overrides"]["route-metric"] == 100
+    assert "# ROBBOX Sound Pi" in (tmp_path / "01-netcfg.yaml").read_text(encoding="utf-8")
+
+
+def test_error_without_password_names_the_role_of_the_board(tmp_path):
+    res = _run(tmp_path, {"ROLE": "main"})
+
+    assert res.returncode != 0
+    assert "setup_node.sh main" in res.stdout + res.stderr
+
+
+def test_main_pi_setup_calls_the_network_step():
+    """Шаг сети стоит в setup_main_node и пропускается там, где нет железа (прогон в чистой ОС)."""
+    text = SETUP.read_text(encoding="utf-8")
+    body = re.search(r"(?ms)^setup_main_node\(\) \{\n(.*?)^\}", text).group(1)
+
+    assert re.search(r"(?m)^\s+setup_board_network$", body)
+    assert "ROBBOX_SETUP_SKIP_HW" in body
+    assert "setup_sound_network" not in text, "старое имя шага осталось в скрипте"

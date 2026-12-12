@@ -37,7 +37,7 @@ sys.path.insert(0, str(REPO / "scripts" / "dialog"))
 import log_cases as lc  # noqa: E402
 import turn_failures as tf  # noqa: E402
 
-LOKI_URL = os.environ.get("LOKI_URL", "http://10.1.1.249:3100")
+LOKI_URL = os.environ.get("LOKI_URL", "http://192.168.2.122:3100")
 CONTAINER = "voice-assistant"
 #: Фильтр строк под события детекторов. Без эмодзи в начале: Loki с ним отдаёт 0 строк (ресёрч #4512, README).
 LINE_FILTER = (

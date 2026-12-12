@@ -14,6 +14,10 @@ pytest монорепо кладёт ``src/<пакет>`` в ``sys.path`` ран
 Тот же прогон сверяет жёсткие чтения ``REASON_WORDS["ключ"]`` в ``src/`` с картой
 установленного ``rob_box_music.source`` (#5210). Ключа в пине нет — падение с именем
 ключа и тегом, а не skip: образ собрал бы ``KeyError`` на живом отказе.
+
+И имена, которые хосты (``COPY src/<пакет>`` в Dockerfile образов с пином) импортируют из ядра,
+с модулями установленного тега (#4245): имени в пине нет — падение с модулем, именем, тегом и
+местом в хосте. На роботе это был бы ``ImportError`` на первом вызове пути.
 """
 
 from __future__ import annotations
@@ -151,6 +155,35 @@ def _missing_key_control(python: str, pin: str) -> int:
     return 0
 
 
+def _missing_import_control(python: str, pin: str) -> int:
+    """Синтетические имя и модуль, которых в пине нет, обязаны покраснеть. Успех контроля — rc 0."""
+    from host_imports import SYNTHETIC_REFS, host_imports_missing
+
+    _refs, missing = host_imports_missing(python, pin, extra=SYNTHETIC_REFS)
+    wanted = [f"{ref.module}.{ref.name}" if ref.name else f"модуль {ref.module}" for ref in SYNTHETIC_REFS]
+    caught = [line for line in missing if any(what in line for what in wanted) and f"пине {pin}" in line]
+    if len(caught) != len(wanted):
+        print("отрицательный контроль не поймал отсутствующее в пине имя или модуль", file=sys.stderr)
+        return 1
+    for line in caught:
+        print(line)
+    print(f"MISSING_IMPORT detected {len(caught)}")
+    return 0
+
+
+def _host_imports_status(python: str, pin: str) -> int:
+    """Импорты хостов из ядра против модулей установленного пина. 0 — пин отдаёт всё."""
+    from host_imports import host_imports_missing
+
+    refs, missing = host_imports_missing(python, pin)
+    for line in missing:
+        print(line, file=sys.stderr)
+    if missing:
+        return 1
+    print(f"HOST_IMPORTS_OK {pin} refs={len(refs)}")
+    return 0
+
+
 def _reason_words_status(python: str, pin: str) -> int:
     """Жёсткие чтения монорепо против карты установленного пина. 0 — все ключи есть."""
     from reason_words import reason_words_missing
@@ -165,11 +198,13 @@ def _reason_words_status(python: str, pin: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``--substitution`` — отрицательный контроль; иначе проверка установленного пина."""
+    """``--substitution``, ``--missing-key``, ``--missing-import`` — отрицательные контроли; иначе проверка пина."""
     args = list(sys.argv[1:] if argv is None else argv)
     pin = pin_from_dockerfile()
     if "--missing-key" in args:
         return _missing_key_control(str(require_prefix()), pin)
+    if "--missing-import" in args:
+        return _missing_import_control(str(require_prefix()), pin)
     if "--substitution" in args:
         got = probe(sys.executable, "local-src", planted=src_dirs())
         sys.stdout.write(got.stdout)
@@ -189,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         print("пин не доказан: нет site-packages или есть подмена", file=sys.stderr)
         return 1
     print(f"PIN_OK {pin}")
-    return _reason_words_status(python, pin)
+    return _reason_words_status(python, pin) or _host_imports_status(python, pin)
 
 
 if __name__ == "__main__":

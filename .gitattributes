@@ -9,3 +9,6 @@ host/**/*.service text eol=lf
 host/**/*.timer text eol=lf
 host/**/*.conf text eol=lf
 host/**/*.example text eol=lf
+# Свод решений Шифу — LF на любой платформе: --write-toc на Windows записал весь файл с CRLF (294fa90d3,
+# 2360 строк в диффе, конфликт в каждом открытом PR со сводом). Проверка свода падает на CR.
+docs/shifu-decisions.md text eol=lf

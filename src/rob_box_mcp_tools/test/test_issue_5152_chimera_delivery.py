@@ -27,6 +27,9 @@ BIRD = "bird_chirps_16k_notail.wav"
 BIRD_SHA = "bc3dddb760272139646f0fb65153d1f06049b85dc1e0ea80d0a43e2f43e6bd0c"
 SEAL = "seal_zap_16k_notail.wav"
 SEAL_SHA = "fac1baf26afa3134d2abc8eaddc2cb794c3218c110bac96ed78b918b7ae0c2c2"
+BEATBOX = "битбокс"  # «существо» поставки: готовые рисунки битбокса движка Химеры (#5492)
+BEATBOX_CALLS = ("бутсы и кошки", "качающий", "быстрый")
+BEATBOX_TAIL_S = 0.5  # хвост, который движок дописывает после последнего такта рисунка
 
 
 def _repo_clips() -> Path:
@@ -85,12 +88,16 @@ class _Host:
         return "req-1", self.stage
 
 
-def test_delivery_advertises_only_the_five_verified_calls(tmp_path):
+def test_delivery_advertises_only_the_verified_calls(tmp_path):
+    """Пять вызовов животных (#5152) и три рисунка битбокса (#5492): других имён в схеме нет."""
     profile = _profile(tmp_path)
     calls = delivery.advertised_calls(profile)
     assert profile.stub is False and profile.actions == ("call",)
     assert calls == (
         ("аллигатор", "рык", "alligator_growl_16k_notail.wav"),
+        ("битбокс", "бутсы и кошки", "beatbox_boots_and_cats_16k.wav"),
+        ("битбокс", "быстрый", "beatbox_fast_16k.wav"),
+        ("битбокс", "качающий", "beatbox_groove_16k.wav"),
         ("птица", "жужжание", "bird_buzz_16k_notail.wav"),
         ("птица", "щебет", BIRD),
         ("слон", "писк", "elephant_squeak_16k_notail.wav"),
@@ -99,8 +106,8 @@ def test_delivery_advertises_only_the_five_verified_calls(tmp_path):
     schema = {p.name: p for p in _tool(_Host(None), profile).parameters}
     assert schema["action"].enum == ["call"]  # речь, пение и игра пакет не обещает
     assert "speak" not in schema["action"].enum
-    assert set(schema["call"].enum) == {"щебет", "писк", "рык", "жужжание"}
-    assert set(schema["creature"].enum) == {"птица", "тюлень", "слон", "аллигатор"}
+    assert set(schema["call"].enum) == {"щебет", "писк", "рык", "жужжание", *BEATBOX_CALLS}
+    assert set(schema["creature"].enum) == {"птица", "тюлень", "слон", "аллигатор", BEATBOX}
 
 
 def test_unknown_call_is_a_clear_refusal_and_never_asks_the_host(tmp_path):
@@ -120,7 +127,7 @@ def test_missing_file_is_not_advertised_and_refuses(tmp_path):
     (root / BIRD).unlink()
     profile = delivery.load_delivery(str(root))
     names = {item[2] for item in delivery.advertised_calls(profile)}
-    assert BIRD not in names and len(names) == 4
+    assert BIRD not in names and len(names) == 7
     result = _tool(_Host({"stage": "finished"}), profile).execute(action="call", creature="птица", call="щебет")
     assert result.data["reason"] == "unsupported_pairing" and result.data["sang"] is False
     assert result.message == phrases.text("chimera.rejected.unsupported_pairing")
@@ -191,7 +198,7 @@ def test_stop_without_a_silencer_does_not_claim_success(tmp_path):
 def test_package_pins_the_source_sha_and_the_measured_hashes():
     body = json.loads((REPO_CLIPS / delivery.PROFILE_NAME).read_text(encoding="utf-8"))
     assert body["source_sha"] == "caf270abf893bdc63f6342059d4468f754edf5c6"
-    assert body["source_issue"] == 5026 and body["version"] == "0.1.0"
+    assert body["source_issue"] == 5026 and body["version"] == "0.2.0"
     rows = {row["file"]: row["sha256"] for row in body["calls"]}
     assert rows[BIRD] == BIRD_SHA and rows[SEAL] == SEAL_SHA
     for filename, expect in rows.items():
@@ -203,12 +210,73 @@ def test_package_pins_the_source_sha_and_the_measured_hashes():
             assert handle.getnchannels() == 1 and handle.getframerate() == 16000 and handle.getsampwidth() == 2
 
 
+def test_beatbox_rows_say_how_the_clip_was_rendered_and_the_file_agrees():
+    """Строка битбокса несёт рисунок, тело, темп и число тактов — по ним клип пересобирается тем же движком.
+
+    Длина файла сверяется с этими числами: такт — шестнадцать шагов, четыре доли; после рисунка движок
+    дописывает полсекунды хвоста. Разошлись темп и файл — строка профиля врёт о том, что звучит.
+    """
+    body = json.loads((REPO_CLIPS / delivery.PROFILE_NAME).read_text(encoding="utf-8"))
+    rows = [row for row in body["calls"] if row["creature"] == BEATBOX]
+    assert tuple(row["call"] for row in rows) == BEATBOX_CALLS
+    for row in rows:
+        assert row["body"] in decide.TIMBRES and row["issue"] == 5492 and row["pattern"].strip()
+        with wave.open(str(REPO_CLIPS / row["file"])) as handle:
+            measured = handle.getnframes() / handle.getframerate()
+            assert handle.getnframes() == row["frames"]
+        expected = row["bars"] * 4 * 60.0 / row["bpm"] + BEATBOX_TAIL_S
+        assert abs(measured - row["duration_s"]) < 0.001, row["file"]
+        assert abs(measured - expected) < 0.01, (row["file"], measured, expected)
+
+
+def test_beatbox_call_plays_its_own_clip_and_a_foreign_call_is_refused(tmp_path):
+    """«битбокс» + «качающий» — свой клип; «битбокс» + «рык» — чужая пара, до хоста не доходит."""
+    profile = _profile(tmp_path)
+    host = _Host({"stage": "started"})
+    tool = _tool(host, profile)
+    started = tool.execute(action="call", creature=BEATBOX, call="качающий")
+    assert [plan.clip for plan in host.plans] == ["beatbox_groove_16k.wav"]
+    assert started.data["status"] == "pending" and started.message is None  # играет — фразы ещё нет
+    refused = tool.execute(action="call", creature=BEATBOX, call="рык")
+    assert len(host.plans) == 1
+    assert refused.data["reason"] == "unsupported_pairing" and refused.success is False
+
+
+def test_call_description_names_which_call_belongs_to_which_creature(tmp_path):
+    """Схема даёт модели два плоских списка; пары называет описание поля ``call``, в порядке поставки.
+
+    Каталог тулов, который видит модель, несёт ту же строку: генератор зовёт ту же функцию по тому же каталогу.
+    """
+    profile = _profile(tmp_path)
+    schema = {p.name: p for p in _tool(_Host(None), profile).parameters}
+    assert schema["call"].description == (
+        "Вызов существа для action=call. Пары существо — вызовы: птица — щебет, жужжание; тюлень — писк; "
+        "слон — писк; аллигатор — рык; битбокс — бутсы и кошки, качающий, быстрый"
+    )
+    from rob_box_core._tool_catalog_data import TOOL_CATALOG_DATA
+
+    entry = next(item for item in TOOL_CATALOG_DATA if item["name"] == "chimera_perform")
+    assert entry["parameters"]["properties"]["call"]["description"] == schema["call"].description
+
+
+def test_call_description_drops_the_pair_whose_file_failed_the_check(tmp_path):
+    """Мутация: щебет птицы не прошёл сверку — в описании у птицы остаётся только жужжание, а не обещание щебета."""
+    root = tmp_path / "chimera"
+    shutil.copytree(REPO_CLIPS, root)
+    (root / BIRD).unlink()
+    profile = delivery.load_delivery(str(root))
+    description = delivery.call_description(profile)
+    assert "птица — жужжание;" in description and "щебет" not in description
+    assert package.pairs_text(()) == "" and package.call_description(()) == package.CALL_HINT
+
+
 def test_missing_package_falls_back_to_the_stub(tmp_path):
     profile = delivery.load_delivery(str(tmp_path / "нет-такого"))
     assert profile.stub is True and delivery.advertised_calls(profile) == ()
     schema = {p.name: p for p in ChimeraPerformTool(_Node(), host=_Host(None), profile=profile).parameters}
     assert schema["action"].enum == list(decide.stub_profile().actions)
     assert schema["call"].enum is None  # заглушка не объявляет вызовов: файла нет
+    assert schema["call"].description == package.CALL_HINT  # и пар не называет: выдумывать их нечем
 
 
 def test_delivery_enums_come_from_the_same_package_reader(tmp_path):

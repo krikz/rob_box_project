@@ -229,3 +229,40 @@ def test_zenoh_down_keeps_state_file(tmp_path, world):
     rec = tick(cfg, _deps(world, zenoh=DownZenoh()))
     assert rec["state"] == "available"
     assert "connection refused" in json.loads(cfg.state_file.read_text(encoding="utf-8"))["report_error"]
+
+
+def test_stage_leaves_the_image_list_for_the_deploy_cleanup(tmp_path, world):
+    """Образ, скачанный заранее, не занят контейнером: уборка деплоя находит его по списку в каталоге релиза."""
+    from chuangong.stage import IMAGES_LIST
+
+    cfg = _cfg(tmp_path, world, mode=Mode.STAGE)
+    docker = FakeDocker()
+    tick(cfg, _deps(world, docker))
+
+    listed = cfg.releases_root / "2026.11.09-1" / "vision" / IMAGES_LIST
+    assert listed.read_text(encoding="utf-8").splitlines() == sorted(world.images["vision"].values())
+    assert all("@sha256:" in ref for ref in listed.read_text(encoding="utf-8").split())
+
+    written = listed.stat().st_mtime_ns
+    tick(cfg, _deps(world, docker))
+    assert listed.stat().st_mtime_ns == written, "тот же список второй раз на диск не пишется"
+
+
+def test_stage_writes_the_image_list_before_a_failed_pull(tmp_path, world):
+    """Часть образов скачалась, pull остальных упал: скачанное уже под защитой, следующий тик докачает."""
+    from chuangong.stage import IMAGES_LIST
+
+    cfg = _cfg(tmp_path, world, mode=Mode.STAGE)
+    refs = sorted(world.images["vision"].values())
+    docker = FakeDocker(fail=[refs[-1]])
+    rec = tick(cfg, _deps(world, docker))
+
+    assert rec["state"] == "stage_error", rec
+    listed = cfg.releases_root / "2026.11.09-1" / "vision" / IMAGES_LIST
+    assert listed.read_text(encoding="utf-8").splitlines() == refs
+
+
+def test_observe_writes_no_image_list(tmp_path, world):
+    cfg = _cfg(tmp_path, world)
+    tick(cfg, _deps(world, FakeDocker()))
+    assert _files_under(tmp_path / "opt") == []

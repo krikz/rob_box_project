@@ -195,7 +195,7 @@ def _fake_tree(tmp: Path) -> dict[str, str]:
     )
     services = (
         "ros2-control lslidar robot-state-publisher twist-mux proximity-guard "
-        "followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera voice-assistant"
+        "followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera vision-hailo vision-face voice-assistant"
     )
     for name in services.split():
         (state / name).write_text("running\n")
@@ -240,14 +240,17 @@ def _fake_tree(tmp: Path) -> dict[str, str]:
                   exit 0
                 fi
                 case "$*" in
+                  *Config.Image*) echo "ghcr.io/krikz/rob_box:$name-humble-dev-abc" ;;
                   *Config.Env*) echo PATH=/x ;;
                   *State.Status*) cat "$S/$name" 2>/dev/null || echo absent ;;
                   *State.Running*) echo true ;;
                 esac ;;
               ps)
+                # pin спрашивает «сервис идентификатор», образ берёт отдельно из Config.Image (#5325).
                 for s in ros2-control lslidar robot-state-publisher twist-mux proximity-guard \\
-                         followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera voice-assistant; do
-                  echo "$s ghcr.io/krikz/rob_box:$s-humble-dev-abc"
+                         followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera \\
+                         vision-hailo vision-face voice-assistant; do
+                  echo "$s $s"
                 done ;;
               compose)
                 shift; verb=""; svcs=()
@@ -408,7 +411,7 @@ def test_hil_off_fresh_healthy_prints_combat_and_exits_0(tmp_path: Path) -> None
     pre = proc_env_dir / "remote" / "pre_on_state.txt"
     names = (
         "ros2-control lslidar robot-state-publisher twist-mux proximity-guard "
-        "followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera voice-assistant"
+        "followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera vision-hailo vision-face voice-assistant"
     ).split()
     pre.write_text(
         "".join(f"{n} running:{'healthy' if n == 'nav2' else 'none'}\n" for n in names)
@@ -442,7 +445,7 @@ def test_hil_off_unhealthy_keeps_lock_and_hides_combat(tmp_path: Path) -> None:
     pre = tmp_path / "remote" / "pre_on_state.txt"
     names = (
         "ros2-control lslidar robot-state-publisher twist-mux proximity-guard "
-        "followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera voice-assistant"
+        "followpath-watchdog rtabmap imu-filter nav2 oak-d ceiling-camera vision-hailo vision-face voice-assistant"
     ).split()
     pre.write_text(
         "".join(f"{n} running:{'healthy' if n == 'nav2' else 'none'}\n" for n in names)

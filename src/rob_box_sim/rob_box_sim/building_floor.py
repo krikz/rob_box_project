@@ -322,6 +322,11 @@ def _items(room: Room) -> list[Box]:
     ]
 
 
+def room_items(room: Room) -> list[Box]:
+    """Мебель комнаты коробками в координатах мира."""
+    return _items(room)
+
+
 def floor_boxes() -> list[Box]:
     boxes = _shell() + _corridor_walls() + _partitions() + list(HALL_ITEMS)
     for room in ROOMS:

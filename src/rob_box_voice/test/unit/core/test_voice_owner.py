@@ -58,9 +58,20 @@ def test_known_voice_is_applied_and_event_says_so(tmp_path):
     assert node.published[-1] == ("voice_changed", "minimax", "female-shaonv")
 
 
-def test_unknown_voice_keeps_provider_default_and_event_reports_fallback(tmp_path):
+def test_voice_of_another_provider_asked_without_provider_is_found_in_the_catalog(tmp_path):
+    """#5492: «alena» при звучащем MiniMax - голос Яндекса, и он в каталоге один: владелец переключает провайдера, а не
+    отвечает «голос недоступен» про голос, который есть (раньше провайдера обязана была назвать модель)."""
     owner, node, events = _owner(tmp_path)
-    _request(owner, request_id="r2", voice="alena")  # голос Yandex у minimax
+    _request(owner, request_id="r2", voice="alena")
+    assert node.provider_switches and node.provider_switches[0]["provider"] == "yandex"
+    assert node.voices == {"yandex": "alena"}
+    assert events == [("r2", "alena", "alena", "yandex", "")]
+
+
+def test_explicit_provider_is_not_overruled_by_the_catalog(tmp_path):
+    """Провайдер назван - голос ищется только у него: «alena» у MiniMax нет, остаётся голос MiniMax по умолчанию."""
+    owner, node, events = _owner(tmp_path)
+    _request(owner, request_id="r2", voice="alena", provider="minimax")
     assert node.voices == {"minimax": "male-qn-qingse"}
     assert events == [("r2", "alena", "male-qn-qingse", "minimax", "voice_unavailable")]
 

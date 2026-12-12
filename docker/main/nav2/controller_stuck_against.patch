@@ -1,25 +1,31 @@
 --- a/nav2_controller/include/nav2_controller/controller_server.hpp
 +++ b/nav2_controller/include/nav2_controller/controller_server.hpp
-@@ -178,6 +178,26 @@
+@@ -178,6 +178,32 @@
    bool getRobotPose(geometry_msgs::msg::PoseStamped & pose);
- 
+
    /**
 +   * @brief #5003: progress fails when a non-zero command was held in the
-+   * window, the base did not move required_movement_radius, and the local
++   * window, the base neither moved required_movement_radius nor turned
++   * kProgressYawRad (#5512), and the local
 +   * costmap is blocked on the last non-zero command course. The decision is
 +   * this function (ADR-0148). It does not embed CPython: #5021.
 +   * The wall is read in the body frame: the local costmap lives in odom.
++   * #5551: progress also fails when no drive command was given for
++   * kSpinWindowS, the base stayed at rest for all of it and obstacle cells
++   * lie next to the body on any side: a turn in place that cannot happen.
 +   */
 +  bool stuckAgainstObstacle(const geometry_msgs::msg::PoseStamped & pose);
 +  void stuckAgainstReset();
 +  bool stuckAgainstCourseBlocked(
 +    double course_vx, double robot_x, double robot_y, double robot_yaw) const;
++  bool stuckAgainstSpinBlocked(double robot_x, double robot_y, double robot_yaw) const;
 +
 +  struct StuckSample
 +  {
 +    double t{0.0};
 +    double x{0.0};
 +    double y{0.0};
++    double yaw{0.0};
 +    bool held{false};
 +  };
 +
@@ -27,10 +33,10 @@
     * @brief get the thresholded velocity
     * @param velocity The current velocity from odometry
     * @param threshold The minimum velocity to return non-zero
-@@ -230,6 +250,27 @@
+@@ -230,6 +256,53 @@
    std::string progress_checker_id_;
    std::string progress_checker_type_;
- 
+
 +  // #5003: twist published on the previous control tick, and the window the
 +  // stuck check accumulates. Same numbers as the teleop stuck-against module.
 +  geometry_msgs::msg::Twist last_cmd_vel_;
@@ -43,10 +49,36 @@
 +  static constexpr double kWindowS = 2.0;
 +  static constexpr double kCmdHoldS = 0.3;
 +  static constexpr double kProgressRadiusM = 0.08;
++  // #5512: a heading span above this inside the window is motion too. The
++  // angle DWB itself calls a move (Oscillation oscillation_reset_angle default).
++  static constexpr double kProgressYawRad = 0.2;
++  // #5551: a turn in place that cannot happen. The window outlasts the verdict
++  // of the final approach (a twist_mux input above Nav2: 3 s of a held command
++  // with standing wheels, plus the ticks it takes to engage), so the approach
++  // records where it stalled before FollowPath is aborted. Rest is half the
++  // progress thresholds: HIL 12.12, 47 runs, a stalled body 0.000 m and up to
++  // 0.02 rad in 5 s, a slow turn by the approach or DWB 0.08 rad in 2 s and
++  // more; the /odom noise of the standing robot is 0.007 m and 0.016 rad.
++  static constexpr double kSpinWindowS = 5.0;
++  static constexpr double kRestRadiusM = kProgressRadiusM / 2;
++  static constexpr double kRestYawRad = kProgressYawRad / 2;
++  // One obstacle cell is not a wall: the guard's min_points.
++  static constexpr int kSpinMinCells = 2;
++  // The guard corridor stop (proximity stop_m), and the body: the footprint of
++  // the local costmap (nav2_params.yaml), base_footprint, x forward.
++  static constexpr double kBlockGapM = 0.20;
++  static constexpr double kXMax = 0.3064;
++  static constexpr double kXMin = -0.3036;
++  static constexpr double kYMax = 0.3025;
++  static constexpr double kYMin = -0.3025;
++  // Which of the two checks failed on this tick: the exception text names it.
++  bool stuck_spin_{false};
 +  static void appendStuckSample(std::vector<StuckSample> & samples, const StuckSample & sample);
-+  static bool stuckMotionStationary(const std::vector<StuckSample> & samples);
++  static bool stuckMotionStationary(
++    const std::vector<StuckSample> & samples, double window_s, double radius_m, double yaw_rad);
++  static bool stuckNearBody(double local_x, double local_y);
 +  void stuckAgainstOdom(nav_msgs::msg::Odometry::ConstSharedPtr msg);
-+  bool stuckOdomStationary(double now_s);
++  bool stuckOdomStationary(double now_s, double window_s, double radius_m, double yaw_rad);
 +  std::string stuck_progress_frame_;
 +  std::mutex stuck_odom_mutex_;
 +  std::vector<StuckSample> stuck_odom_samples_;
@@ -98,15 +130,15 @@
    costmap_thread_.reset();
    vel_publisher_.reset();
 @@ -381,6 +392,8 @@
- 
+
      setPlannerPath(action_server_->get_current_goal()->path);
      progress_checker_->reset();
 +    have_last_cmd_ = false;
 +    stuckAgainstReset();
- 
+
      last_valid_cmd_time_ = now();
      rclcpp::WallRate loop_rate(controller_frequency_);
-@@ -533,9 +546,225 @@
+@@ -533,11 +546,355 @@
    feedback->distance_to_goal =
      nav2_util::geometry_utils::calculate_path_length(current_path_, find_closest_pose_idx());
    action_server_->publish_feedback(feedback);
@@ -120,13 +152,18 @@
 +  // window, not a command on this tick. The wall is read in the body frame:
 +  // the local costmap lives in odom, so body metres are not map-cell indices.
 +  if (stuckAgainstObstacle(pose)) {
++    if (stuck_spin_) {
++      // #5551: the same failure for the tree, a text of its own for the log.
++      throw nav2_core::PlannerException(
++              "Failed to make progress: stuck against obstacle, turn in place");
++    }
 +    throw nav2_core::PlannerException("Failed to make progress: stuck against obstacle");
 +  }
- 
+
    RCLCPP_DEBUG(get_logger(), "Publishing velocity at time %.2f", now().seconds());
    publishVelocity(cmd_vel_2d);
-+}
-+
+ }
+
 +void ControllerServer::stuckAgainstReset()
 +{
 +  std::lock_guard<std::mutex> lock(stuck_odom_mutex_);
@@ -135,12 +172,15 @@
 +  stuck_cmd_since_ = -1.0;
 +  stuck_last_course_ = 0.0;
 +  stuck_last_course_time_ = -1.0;
++  stuck_spin_ = false;
 +}
 +
 +void ControllerServer::appendStuckSample(std::vector<StuckSample> & samples, const StuckSample & sample)
 +{
 +  samples.push_back(sample);
-+  const double cutoff = sample.t - kWindowS;
++  // The longer of the two windows is kept: the course check reads the last
++  // kWindowS of it, the turn-in-place check (#5551) all kSpinWindowS.
++  const double cutoff = sample.t - kSpinWindowS;
 +  size_t anchor = 0;
 +  while (anchor + 1 < samples.size() && samples[anchor + 1].t <= cutoff) {
 +    ++anchor;
@@ -148,15 +188,46 @@
 +  samples.erase(samples.begin(), samples.begin() + anchor);
 +}
 +
-+bool ControllerServer::stuckMotionStationary(const std::vector<StuckSample> & samples)
++bool ControllerServer::stuckMotionStationary(
++  const std::vector<StuckSample> & samples, double window_s, double radius_m, double yaw_rad)
 +{
-+  if (samples.empty() || samples.front().t > samples.back().t - kWindowS) {
++  if (samples.empty() || samples.front().t > samples.back().t - window_s) {
 +    return false;
 +  }
-+  const auto & start = samples.front();
-+  return std::none_of(samples.begin(), samples.end(), [&](const StuckSample & sample) {
-+    return std::hypot(sample.x - start.x, sample.y - start.y) > kProgressRadiusM;
-+  });
++  // The window starts at the last sample at or before its boundary.
++  const double cutoff = samples.back().t - window_s;
++  size_t anchor = 0;
++  while (anchor + 1 < samples.size() && samples[anchor + 1].t <= cutoff) {
++    ++anchor;
++  }
++  // #5512: a body that turns in place is not stuck. HIL 12.12: the final
++  // approach (a twist_mux input above Nav2) turned the body in place 0.3 m
++  // from a corridor wall while this controller kept computing commands under
++  // its floor; the centre stood still, the strip ahead of the nose was
++  // inscribed, and FollowPath was aborted twice in 30 short goals. DWB's own
++  // RotateToGoal at the goal is the same case. A body pressed into a wall
++  // does not turn: the guard holds its stop for rotation as well.
++  // The turn is judged by its span inside the window, not by the heading at
++  // the window start: in the first HIL case the controller led the nose one
++  // way for 0.6 s, the approach reversed it, and at the abort the body was
++  // turning at 0.6 rad/s with the heading 0.23 rad off the start and a span
++  // of 0.46 rad.
++  const auto & start = samples[anchor];
++  double turn_low = 0.0;
++  double turn_high = 0.0;
++  for (size_t index = anchor; index < samples.size(); ++index) {
++    const StuckSample & sample = samples[index];
++    if (std::hypot(sample.x - start.x, sample.y - start.y) > radius_m) {
++      return false;
++    }
++    const double turn = std::remainder(sample.yaw - start.yaw, 6.283185307179586);
++    turn_low = std::min(turn_low, turn);
++    turn_high = std::max(turn_high, turn);
++    if (turn_high - turn_low > yaw_rad) {
++      return false;
++    }
++  }
++  return true;
 +}
 +
 +void ControllerServer::stuckAgainstOdom(nav_msgs::msg::Odometry::ConstSharedPtr msg)
@@ -186,17 +257,31 @@
 +    }
 +  }
 +  const auto & p = msg->pose.pose.position;
-+  appendStuckSample(stuck_odom_samples_, {stamp, p.x, p.y, false});
++  appendStuckSample(
++    stuck_odom_samples_, {stamp, p.x, p.y, tf2::getYaw(msg->pose.pose.orientation), false});
 +}
 +
-+bool ControllerServer::stuckOdomStationary(double now_s)
++bool ControllerServer::stuckOdomStationary(
++  double now_s, double window_s, double radius_m, double yaw_rad)
 +{
 +  std::lock_guard<std::mutex> lock(stuck_odom_mutex_);
 +  if (stuck_odom_samples_.empty()) {
 +    return false;
 +  }
 +  const double age = now_s - stuck_odom_samples_.back().t;
-+  return age >= 0.0 && age <= kCmdHoldS && stuckMotionStationary(stuck_odom_samples_);
++  return age >= 0.0 && age <= kCmdHoldS &&
++         stuckMotionStationary(stuck_odom_samples_, window_s, radius_m, yaw_rad);
++}
++
++bool ControllerServer::stuckNearBody(double local_x, double local_y)
++{
++  // A point in base_footprint outside the body and within kBlockGapM of its
++  // outline. Points inside the body do not count, as scan points inside it do
++  // not for the guard.
++  const double nearest_x = local_x < kXMin ? kXMin : (local_x > kXMax ? kXMax : local_x);
++  const double nearest_y = local_y < kYMin ? kYMin : (local_y > kYMax ? kYMax : local_y);
++  const double gap = std::hypot(local_x - nearest_x, local_y - nearest_y);
++  return gap > 0.0 && gap <= kBlockGapM;
 +}
 +
 +bool ControllerServer::stuckAgainstCourseBlocked(
@@ -216,11 +301,6 @@
 +  // Course is the sign of the last non-zero vx. A zero course has no
 +  // direction, so the map cannot call this a block.
 +  constexpr double kCmdEps = 0.03;
-+  constexpr double kBlockGapM = 0.20;
-+  constexpr double kXMax = 0.3064;
-+  constexpr double kXMin = -0.3036;
-+  constexpr double kYMax = 0.3025;
-+  constexpr double kYMin = -0.3025;
 +  if (std::abs(course_vx) <= kCmdEps) {
 +    return false;
 +  }
@@ -273,12 +353,70 @@
 +  return false;
 +}
 +
++bool ControllerServer::stuckAgainstSpinBlocked(
++  double robot_x, double robot_y, double robot_yaw) const
++{
++  // #5551: a turn in place has no course. The body corners sweep a circle, so
++  // an obstacle on any side is in the way. Counted are obstacle cells whose
++  // centre is outside the body and within the guard corridor stop (0.20 m) of
++  // its outline. That distance covers the guard's turn-in-place stop
++  // (spin_stop_m 0.10 m, its release margin 0.05 m and half a cell) and the
++  // distance at which DWB's ObstacleFootprint rejects the turn: the padded
++  // circumscribed radius 0.459 m against the inscribed 0.3025 m, a wall within
++  // 0.157 m of the side. Only LETHAL counts, a cell the lidar beam hit:
++  // inscribed inflation surrounds every obstacle by 0.32 m and next to a
++  // corridor wall is always there.
++  auto * costmap = costmap_ros_->getCostmap();
++  std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t> lock(*(costmap->getMutex()));
++  const double resolution = costmap->getResolution();
++  if (resolution <= 0.0) {
++    return false;
++  }
++  const double origin_x = costmap->getOriginX();
++  const double origin_y = costmap->getOriginY();
++  const int size_x = static_cast<int>(costmap->getSizeInCellsX());
++  const int size_y = static_cast<int>(costmap->getSizeInCellsY());
++  const double half_length = -kXMin > kXMax ? -kXMin : kXMax;
++  const double half_width = -kYMin > kYMax ? -kYMin : kYMax;
++  const double reach = std::hypot(half_length, half_width) + kBlockGapM;
++  const int mx_low = std::max(
++    0, static_cast<int>(std::floor((robot_x - reach - origin_x) / resolution)));
++  const int mx_high = std::min(
++    size_x - 1, static_cast<int>(std::floor((robot_x + reach - origin_x) / resolution)));
++  const int my_low = std::max(
++    0, static_cast<int>(std::floor((robot_y - reach - origin_y) / resolution)));
++  const int my_high = std::min(
++    size_y - 1, static_cast<int>(std::floor((robot_y + reach - origin_y) / resolution)));
++  const double cos_yaw = std::cos(robot_yaw);
++  const double sin_yaw = std::sin(robot_yaw);
++  int cells = 0;
++  for (int my = my_low; my <= my_high; ++my) {
++    for (int mx = mx_low; mx <= mx_high; ++mx) {
++      const unsigned char cost = costmap->getCost(
++        static_cast<unsigned int>(mx), static_cast<unsigned int>(my));
++      if (cost != nav2_costmap_2d::LETHAL_OBSTACLE) {
++        continue;
++      }
++      const double dx = origin_x + (mx + 0.5) * resolution - robot_x;
++      const double dy = origin_y + (my + 0.5) * resolution - robot_y;
++      if (!stuckNearBody(dx * cos_yaw + dy * sin_yaw, -dx * sin_yaw + dy * cos_yaw)) {
++        continue;
++      }
++      if (++cells >= kSpinMinCells) {
++        return true;
++      }
++    }
++  }
++  return false;
++}
++
 +bool ControllerServer::stuckAgainstObstacle(const geometry_msgs::msg::PoseStamped & pose)
 +{
 +  // Window of 2 s (shorter than the 30 s radius allowance, else a wall slide
 +  // accumulates the radius), command held 0.3 s above the guard epsilon,
 +  // displacement under required_movement_radius.
 +  constexpr double kCmdEps = 0.03;
++  stuck_spin_ = false;
 +  if (!have_last_cmd_) {
 +    return false;
 +  }
@@ -305,30 +443,54 @@
 +  }
 +  const bool held =
 +    commanded && stuck_cmd_since_ >= 0.0 && now_s - stuck_cmd_since_ >= kCmdHoldS;
-+  appendStuckSample(stuck_samples_, {now_s, pose.pose.position.x, pose.pose.position.y, held});
++  appendStuckSample(
++    stuck_samples_,
++    {now_s, pose.pose.position.x, pose.pose.position.y, tf2::getYaw(pose.pose.orientation), held});
 +  const double cutoff = now_s - kWindowS;
 +  if (std::abs(vx) > kCmdEps) {
 +    stuck_last_course_ = vx;
 +    stuck_last_course_time_ = now_s;
 +  }
-+  if (stuck_samples_.front().t > cutoff || stuck_last_course_time_ < cutoff) {
-+    return false;
-+  }
-+  const bool any_held = std::any_of(
-+    stuck_samples_.begin(), stuck_samples_.end(), [cutoff](const StuckSample & sample) {
-+      return sample.held && sample.t >= cutoff;
-+    });
-+  if (!any_held) {
-+    return false;
-+  }
-+  const bool stationary = stuck_progress_frame_.empty() ?
-+    stuckMotionStationary(stuck_samples_) : stuckOdomStationary(now_s);
-+  if (!stationary) {
-+    return false;
-+  }
 +  const double yaw = tf2::getYaw(pose.pose.orientation);
-+  return stuckAgainstCourseBlocked(
-+    stuck_last_course_, pose.pose.position.x, pose.pose.position.y, yaw);
- }
-
++  if (stuck_samples_.front().t <= cutoff && stuck_last_course_time_ >= cutoff) {
++    const bool any_held = std::any_of(
++      stuck_samples_.begin(), stuck_samples_.end(), [cutoff](const StuckSample & sample) {
++        return sample.held && sample.t >= cutoff;
++      });
++    const bool stationary = any_held && (stuck_progress_frame_.empty() ?
++      stuckMotionStationary(stuck_samples_, kWindowS, kProgressRadiusM, kProgressYawRad) :
++      stuckOdomStationary(now_s, kWindowS, kProgressRadiusM, kProgressYawRad));
++    if (stationary &&
++      stuckAgainstCourseBlocked(
++        stuck_last_course_, pose.pose.position.x, pose.pose.position.y, yaw))
++    {
++      return true;
++    }
++  }
++  // #5551: a turn in place that cannot happen. Inside the goal window DWB gives
++  // no drive command (RotateToGoal rejects every trajectory that translates),
++  // and next to a wall ObstacleFootprint rejects the turn. What is left is the
++  // smallest turn sample, 0.015 rad/s, or no trajectory at all: under the
++  // command epsilon, so the check above stays silent and FollowPath stands
++  // until the 30 s allowance (HIL 12.12: 66.9 s for a goal 0.23 m away). This
++  // check asks for no command: FollowPath has no parking mode, and five
++  // seconds at rest next to an obstacle is a failure to progress.
++  const double spin_cutoff = now_s - kSpinWindowS;
++  if (stuck_samples_.front().t > spin_cutoff || stuck_last_course_time_ >= spin_cutoff) {
++    return false;
++  }
++  const bool at_rest = stuck_progress_frame_.empty() ?
++    stuckMotionStationary(stuck_samples_, kSpinWindowS, kRestRadiusM, kRestYawRad) :
++    stuckOdomStationary(now_s, kSpinWindowS, kRestRadiusM, kRestYawRad);
++  if (!at_rest ||
++    !stuckAgainstSpinBlocked(pose.pose.position.x, pose.pose.position.y, yaw))
++  {
++    return false;
++  }
++  stuck_spin_ = true;
++  return true;
++}
++
  void ControllerServer::updateGlobalPath()
+ {
+   if (action_server_->is_preempt_requested()) {

@@ -14,6 +14,9 @@
 set -uo pipefail
 D="${BUILDING_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 G="${G:-rob-box-hil-gazebo}"
+# Команда ROS в контейнере сима идёт через ros_tool.sh (#5242): её узел не публикует в /parameter_events, и очередь
+# у процессов робота со слушателем TF не растёт (ADR-0179 §4, опыт Э7). Ключ -m peer: режим сессии прежний.
+SIM_TOOL=(/ros_scripts/ros_tool.sh -m peer /entrypoint.sh)
 GOALS="${ROUTE_GOALS_FILE:-/sim_worlds/building.goals.yaml}"
 STEPS="$D/out/building/steps"
 
@@ -31,7 +34,7 @@ case "${1:-}" in
         shift 2
         mkdir -p "$STEPS"
         # shellcheck disable=SC2016
-        docker exec -e ROUTE_GOALS_FILE="$GOALS" "$G" /entrypoint.sh bash -c \
+        docker exec -e ROUTE_GOALS_FILE="$GOALS" "$G" "${SIM_TOOL[@]}" bash -c \
             'PYTHONPATH=/cov:$PYTHONPATH exec python3 -u /building_step.py "$@"' _ "$@" 2>&1 \
             | grep --line-buffered -v -i -E "zenoh|^\s*$" > "$STEPS/$label.log"
         echo "${PIPESTATUS[0]}" > "$STEPS/$label.rc"
@@ -51,7 +54,7 @@ case "${1:-}" in
         topic=/rtabmap/map
         [ "${3:-1}" = 1 ] || topic=/building/no_map  # только позы: снимки карты здания за часы — сотни МБ
         # shellcheck disable=SC2016
-        docker exec -d "$G" /entrypoint.sh bash -c \
+        docker exec -d "$G" "${SIM_TOOL[@]}" bash -c \
             'PYTHONPATH=/cov:$PYTHONPATH exec python3 -m rob_box_sim.map_recorder --out "$1" --rate 10 --map-topic "$2"' \
             _ "$dir" "$topic"
         ;;

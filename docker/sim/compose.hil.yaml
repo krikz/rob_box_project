@@ -30,7 +30,8 @@
 #   HIL_ROBOT_ID        ID робота (ROBOT_ID из .env Main Pi)
 #   HIL_SANDBOX_IP      IPv4 песочницы, по которому её видят Pi (Wi-Fi или провод, §3.1)
 #   HIL_ZENOH_CONNECT   роутеры робота через запятую; провод — с #iface=<eth> (hil.sh)
-# Необязательные: HIL_GUARD_INTERVAL (5 с), HIL_GUARD_NO_LINK (0; 1 — песочница без робота),
+# Необязательные: HIL_ROUTER_IMAGE (образ роутера песочницы, rob_box_zenoh_router:1.10.2-pr2835),
+#   HIL_GUARD_INTERVAL (5 с), HIL_GUARD_NO_LINK (0; 1 — песочница без робота),
 #   и всё из compose.yaml (SIM_IMAGE, SIM_PREFIX, SIM_WORLD, SIM_DRI_*).
 
 x-hil-ids: &hil_ids
@@ -39,6 +40,12 @@ x-hil-ids: &hil_ids
 
 services:
   zenoh-router:
+    # Роутер песочницы — zenoh с исправлением возврата ExprId, как на платах робота (ADR-0179), собранный под
+    # архитектуру песочницы. Сценарии стенда запускают узлы на песочнице; со штатным роутером здесь каждый такой узел
+    # оставляет память в роутерах и узлах робота (ADR-0179 §4, опыт Э6). Образ собирается на песочнице из рецепта:
+    #   docker build -t rob_box_zenoh_router:1.10.2-pr2835 docker/common/zenoh-router
+    # Сим без этого оверлея остаётся на штатном образе: там один роутер, и роста нет.
+    image: ${HIL_ROUTER_IMAGE:-rob_box_zenoh_router:1.10.2-pr2835}
     network_mode: host
     environment:
       <<: *hil_ids

@@ -105,12 +105,108 @@ def test_compiled_stuck_check_uses_icp_motion_and_forgets_tracking_loss(tmp_path
     methods = between(
         cpp, "void ControllerServer::stuckAgainstReset()", "bool ControllerServer::stuckAgainstCourseBlocked("
     )
-    methods += between(cpp, "bool ControllerServer::stuckAgainstObstacle(", "void ControllerServer::updateGlobalPath()")
+    # #5551: и чтение клеток у корпуса (stuckAgainstSpinBlocked) — оно стоит перед stuckAgainstObstacle.
+    methods += between(
+        cpp, "bool ControllerServer::stuckAgainstSpinBlocked(", "void ControllerServer::updateGlobalPath()"
+    )
     (tmp_path / "motion_declarations.inc").write_text(declarations, encoding="utf-8")
     (tmp_path / "motion_methods.inc").write_text(methods, encoding="utf-8")
     shutil.copyfile(Path(__file__).with_name("stuck_odom_progress.cpp"), tmp_path / "case.cpp")
     subprocess.run([*prefix, "c++", "-std=c++17", "case.cpp", "-o", "regression"], cwd=tmp_path, check=True)
     subprocess.run([*prefix, "./regression"], cwd=tmp_path, check=True)
+
+
+def test_turn_in_place_is_motion_in_the_patch_and_in_its_python_twin():
+    """#5512: поворот на месте — прогресс. Порог один у патча C++ и у близнеца на Python.
+
+    Стенд HIL 12.12.2026: подъезд доворачивал корпус на месте у стены, контроллер под его полом считал команды,
+    и признак рвал FollowPath (2 раза на 30 коротких целей). Поведение держит прогон ``stuck_odom_progress.cpp``
+    выше; здесь — что обе копии правила смотрят на курс и одним числом.
+    """
+    import sys
+
+    sys.path.insert(0, str(REPO / "src" / "rob_box_teleop"))
+    try:
+        from rob_box_teleop.stuck_against import PROGRESS_YAW_RAD
+    finally:
+        sys.path.pop(0)
+    added = _added(PATCH.read_text(encoding="utf-8"))
+    assert f"kProgressYawRad = {PROGRESS_YAW_RAD}" in added
+    assert "double yaw{0.0};" in added
+    assert "const double turn = std::remainder(sample.yaw - start.yaw, 6.283185307179586);" in added
+    # Мера — размах курса в окне, а не отклонение от его начала: корпус, который повернул и вернулся, двигался.
+    assert "if (turn_high - turn_low > yaw_rad) {" in added
+    # Порог поворота и радиус проверка упора по курсу подаёт сама; у запертого разворота они свои (#5551).
+    assert "stuckMotionStationary(stuck_samples_, kWindowS, kProgressRadiusM, kProgressYawRad)" in added
+    assert "stuckOdomStationary(now_s, kWindowS, kProgressRadiusM, kProgressYawRad)" in added
+    # Курс пишется в оба окна: по одометрии ICP и по позе контроллера.
+    assert "tf2::getYaw(msg->pose.pose.orientation), false}" in added
+    assert "tf2::getYaw(pose.pose.orientation), held}" in added
+    # Радиус прогресса и окно правка не трогает.
+    assert "kProgressRadiusM = 0.08" in added
+    assert "kWindowS = 2.0" in added
+
+
+def test_locked_turn_in_place_is_in_the_patch_with_the_numbers_of_its_python_twin():
+    """#5551: запертый разворот на месте — второй признак упора. Числа одни у патча C++ и у близнеца на Python.
+
+    Стенд HIL 12.12.2026: робот носом в 0.08 м от стены, до курса цели 102° — DWB хода не командует
+    (`RotateToGoal`), разворот не проходит по габариту (`ObstacleFootprint`), первый признак молчит: 66.9 с на
+    цель в 0.23 м. Поведение держит прогон ``stuck_odom_progress.cpp``; здесь — что обе копии правила считают
+    одними числами, а габарит в патче — тот же, что у local_costmap.
+    """
+    import json
+    import sys
+
+    sys.path.insert(0, str(REPO / "src" / "rob_box_teleop"))
+    try:
+        from rob_box_teleop.stuck_against import (
+            BLOCK_GAP_M,
+            PROGRESS_RADIUS_M,
+            PROGRESS_YAW_RAD,
+            REST_RADIUS_M,
+            REST_YAW_RAD,
+            SPIN_MIN_CELLS,
+            SPIN_WINDOW_S,
+        )
+    finally:
+        sys.path.pop(0)
+    added = _added(PATCH.read_text(encoding="utf-8"))
+    assert f"kSpinWindowS = {SPIN_WINDOW_S}" in added
+    assert f"kSpinMinCells = {SPIN_MIN_CELLS}" in added
+    assert f"kBlockGapM = {BLOCK_GAP_M:.2f}" in added
+    # Покой — половина порогов «сдвинулся», в обеих копиях.
+    assert "kRestRadiusM = kProgressRadiusM / 2" in added
+    assert "kRestYawRad = kProgressYawRad / 2" in added
+    assert REST_RADIUS_M == pytest.approx(PROGRESS_RADIUS_M / 2)
+    assert REST_YAW_RAD == pytest.approx(PROGRESS_YAW_RAD / 2)
+    assert "stuckMotionStationary(stuck_samples_, kSpinWindowS, kRestRadiusM, kRestYawRad)" in added
+    assert "stuckOdomStationary(now_s, kSpinWindowS, kRestRadiusM, kRestYawRad)" in added
+    # Оба окна лежат в одном списке замеров: хранится длинное.
+    assert "const double cutoff = sample.t - kSpinWindowS;" in added
+
+    # Габарит в патче — footprint local_costmap, как у защиты корпуса и у близнеца.
+    config = yaml.safe_load((NAV2_DIR.parent / "config/nav2/nav2_params.yaml").read_text(encoding="utf-8"))
+    footprint = json.loads(config["local_costmap"]["local_costmap"]["ros__parameters"]["footprint"])
+    xs = [point[0] for point in footprint]
+    ys = [point[1] for point in footprint]
+    for name, value in (("kXMax", max(xs)), ("kXMin", min(xs)), ("kYMax", max(ys)), ("kYMin", min(ys))):
+        assert f"static constexpr double {name} = {value};" in added
+
+    # У корпуса считаются клетки препятствия, а не вписанная инфляция: та у стены коридора есть всегда.
+    scan = added[
+        added.index("bool ControllerServer::stuckAgainstSpinBlocked(") : added.index(
+            "bool ControllerServer::stuckAgainstObstacle("
+        )
+    ]
+    assert "nav2_costmap_2d::LETHAL_OBSTACLE" in scan
+    assert "INSCRIBED_INFLATED_OBSTACLE" not in scan
+    assert "stuckNearBody(" in scan
+    assert "++cells >= kSpinMinCells" in scan
+    # Дереву — тот же отказ прогресса, журналу — свой текст: по нему разбор отличает один признак от другого.
+    assert 'throw nav2_core::PlannerException(' in added
+    assert '"Failed to make progress: stuck against obstacle, turn in place");' in added
+    assert added.index("if (stuck_spin_) {") < added.index(THROW)
 
 
 def test_stuck_patch_embeds_no_cpython_and_does_not_link_libpython():

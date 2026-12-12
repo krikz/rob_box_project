@@ -4,6 +4,10 @@
 подписанному release.yaml → распаковка во временный каталог → rename в `<releases_root>/<релиз>/<роль>` с
 маркером `.chuangong-staged`. Образы: `docker pull <repo>@sha256:…` только тех, которых ещё нет.
 Повторный запуск идемпотентен: готовый бандл и уже скачанные образы не трогаются.
+
+Рядом с маркером лежит `.chuangong-images` — образы роли этого релиза, по строке. Скачанный заранее образ не
+занят ни одним контейнером, и уборка деплоя (`scripts/deploy/docker_prune_safe.sh`) его бы удалила: следующий тик
+качал бы его заново. Уборка читает эти списки и не трогает образы релизов, каталоги которых лежат на плате.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ import shutil
 import subprocess
 import tarfile
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterable, Protocol
 
 import yaml
 
@@ -22,12 +26,16 @@ from . import release_format as rf
 from .registry import Registry, RegistryError
 
 MARKER = ".chuangong-staged"
+# Образы роли релиза, по строке: договор с scripts/deploy/docker_prune_safe.sh (он читает файл как текст).
+IMAGES_LIST = ".chuangong-images"
 MAX_BUNDLE_UNPACKED = 512 * 1024 * 1024
 # Сжатые слои в реестре → распакованный образ в /var/lib/docker: на наших образах 2–4× (docker images vs registry).
 IMAGE_UNPACK_FACTOR = 3
 # digest в ref образа (как release_format / image_versions_text): только sha256:64hex.
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _BUILD_MANIFEST_NAME = "build-manifest.yaml"
+# Срок чтения списка тем в контейнере роли, с. Его держит ros_tool.sh (-t); срок docker exec вдвое больше.
+TOPIC_LIST_TIMEOUT_S = 30
 
 
 class StageError(RuntimeError):
@@ -341,24 +349,37 @@ class DockerCli:
         return None
 
     def check_ros2_topics(self, expected_topics, container: str | None = None) -> str | None:
-        """Сверка expected_topics с ros2 topic list внутри контейнера роли.
+        """Сверка expected_topics со списком тем, который видит контейнер роли.
 
-        None = все на месте. Нет контейнера, нет ros2 или темы не нашлось — деталь,
-        не исключение: execute_role отличает сбой проверки от падения адаптера.
+        None = все на месте. Нет контейнера, нет ros2, граф не прочитан или темы не нашлось —
+        деталь, не исключение: execute_role отличает сбой проверки от падения адаптера.
         """
         expected = list(expected_topics)
         if not container:
             return "check_ros2_topics: не задан контейнер роли"
-        # ros2 в контейнере роли появляется в PATH только после setup.bash.
-        # Прямой exec ros2 падает "executable file not found", хотя ros2 есть.
+        # Список тем читает команда-инструмент без демона ros2 (#5516). `ros2 topic list` без ключа
+        # запускает в контейнере роли демон ros2: он остаётся жить (66 МиБ в ros2-control на Main Pi,
+        # 12.12.2026), а демон со сломанным узлом отвечает пустым списком и кодом 0 — «тем нет» при
+        # работающей роли. ros_tool.sh сам подключает окружение ROS (в PATH контейнера роли ros2
+        # появляется только после setup.bash), держит срок ключом -t (CLI под rmw_zenoh от SIGTERM не
+        # выходит и остаётся в контейнере после docker exec) и при недоступном роутере платы выходит
+        # с кодом 1, а не с пустым списком.
         res = self._run(
-            "exec", container, "bash", "-lc",
-            "source /opt/ros/humble/setup.bash && ros2 topic list",
-            timeout=60.0,
+            "exec", container,
+            "/ros_scripts/ros_tool.sh", "-t", str(TOPIC_LIST_TIMEOUT_S), "ros2", "topic", "list", "--no-daemon",
+            timeout=2.0 * TOPIC_LIST_TIMEOUT_S,
         )
+        if res.returncode in (124, 137):  # ros_tool.sh: остановил команду по сроку / пришлось убить
+            return (
+                f"ros2 topic list --no-daemon не ответил за {TOPIC_LIST_TIMEOUT_S} с "
+                f"(ros_tool.sh, код {res.returncode})"
+            )
         if res.returncode != 0:
             return res.stderr.strip() or res.stdout.strip() or f"ros2 topic list exited {res.returncode}"
-        present = {line.strip() for line in res.stdout.splitlines() if line.strip()}
+        present = {line.strip() for line in res.stdout.splitlines() if line.strip().startswith("/")}
+        if not present:
+            # У работающей платы список тем не бывает пустым: проверка, которая не прочитала граф, не проходит.
+            return "ros2 topic list --no-daemon вернул пустой список: граф ROS в контейнере роли не прочитан"
         missing = [topic for topic in expected if topic not in present]
         if missing:
             return f"missing topics: {missing}"
@@ -412,6 +433,20 @@ def extract_bundle(archive: Path, dest: Path) -> int:
 def bundle_staged(dest: Path, sha256: str) -> bool:
     marker = dest / MARKER
     return marker.is_file() and marker.read_text(encoding="utf-8").strip() == sha256
+
+
+def write_images_list(dest: Path, refs: Iterable[str]) -> None:
+    """Список образов роли в каталоге staged-релиза; тот же список второй раз на диск не пишется."""
+    text = "".join(f"{ref}\n" for ref in sorted(set(refs)))
+    target = dest / IMAGES_LIST
+    try:
+        if target.read_text(encoding="utf-8") == text:
+            return
+    except OSError:
+        pass
+    tmp = target.with_name(f"{IMAGES_LIST}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, target)
 
 
 def _images_need(registry: Registry, refs: list[str]) -> int:
@@ -499,6 +534,8 @@ class RoleStager:
         disk = self.check_space(release, role, plan)
         if not plan["bundle_done"]:
             self.stage_bundle(release, role)
+        # До pull: образ под защитой уборки с той минуты, как он появился на плате.
+        write_images_list(Path(plan["dest"]), release["roles"][role]["images"].values())
         failed = self.pull_images(plan["images_missing"])
         progress = {
             "bundle": "done",

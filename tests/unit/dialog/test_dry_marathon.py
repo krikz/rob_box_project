@@ -477,7 +477,7 @@ def test_3883_tool_gives_the_stand_a_brief_overview(make_env):
     env = make_env(rule)
     report = env.run(VOICES_Q)
     assert report.verdict == dm.PASS, report.fail
-    assert {p["provider"] for p in seen[0]["providers"]} == {"yandex", "minimax", "silero"} and "voices" not in seen[0]
+    assert {p["provider"] for p in seen[0]["providers"]} == set(PROVIDER_VOICES) and "voices" not in seen[0]
 
 
 def test_3883_long_speech_after_query_gets_honest_hint_and_turn_speaks(make_env):
@@ -509,7 +509,7 @@ def test_3883_no_words_after_retry_code_says_summary_not_silence(make_env):
     assert report.said, "робот промолчал"
     spoken = " ".join(report.said)
     # числа - из реестра (один источник, #4086: каст каталога растёт), не вписаны руками: новый голос не ломает тест
-    for provider in ("yandex", "minimax", "silero"):
+    for provider in PROVIDER_VOICES:  # и Химера (#5492): робот называет её в сводке наравне с остальными
         assert f"{PROVIDER_LABELS[provider]} — {len(PROVIDER_VOICES[provider])}" in spoken, (provider, spoken)
     assert "Назвать какие-нибудь?" in spoken
     assert not any("invalid_command" in str(s) for s in env.stand.ports.stages)

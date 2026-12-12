@@ -17,6 +17,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from ..auth import is_authorized
+from ..chat_sender import STOP_CALLBACK
 from ..keyboard_layouts import MAIN_MENU_KEYBOARD, MOVE_VELOCITIES, MOVEMENT_KEYBOARD
 
 logger = logging.getLogger(__name__)
@@ -38,7 +39,11 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
 
     data = query.data
-    if data.startswith("move:"):
+    if data == STOP_CALLBACK:
+        # #4243: «стоп» под индикатором хода (группа или отвергнутый черновик). Индикатор снимает отправщик,
+        # ход останавливает хост диалога; фразу «остановил» присылает он же.
+        _node(context).request_chat_stop(chat_id)
+    elif data.startswith("move:"):
         await _handle_move(query, context, data.split(":", 1)[1])
     elif data.startswith("quick:"):
         await _handle_quick(query, context, data.split(":", 1)[1])

@@ -88,15 +88,30 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                             'enum': [   'птица',
                                                                         'тюлень',
                                                                         'слон',
-                                                                        'аллигатор']},
+                                                                        'аллигатор',
+                                                                        'битбокс']},
                                             'call': {   'type': 'string',
                                                         'description': 'Вызов существа '
                                                                        'для '
-                                                                       'action=call',
+                                                                       'action=call. '
+                                                                       'Пары существо '
+                                                                       '— вызовы: '
+                                                                       'птица — щебет, '
+                                                                       'жужжание; '
+                                                                       'тюлень — писк; '
+                                                                       'слон — писк; '
+                                                                       'аллигатор — '
+                                                                       'рык; битбокс — '
+                                                                       'бутсы и кошки, '
+                                                                       'качающий, '
+                                                                       'быстрый',
                                                         'enum': [   'щебет',
                                                                     'писк',
                                                                     'рык',
-                                                                    'жужжание']},
+                                                                    'жужжание',
+                                                                    'бутсы и кошки',
+                                                                    'качающий',
+                                                                    'быстрый']},
                                             'phrase_id': {   'type': 'string',
                                                              'description': 'Id '
                                                                             'подготовленной '
@@ -202,8 +217,8 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'event_source': 'inproc:waypoint_store',
         'name': 'delete_map',
         'description': 'Забыть (удалить) карту по имени: «удали карту офис», «забудь '
-                       'карту». Карту, что сейчас в базе, удалить нельзя — её можно '
-                       'только перезаписать новым картографированием.',
+                       'карту». Карту, что загружена сейчас, удалить нельзя — сначала '
+                       'загрузи или запиши другую.',
         'parameters': {   'type': 'object',
                           'properties': {   'map_name': {   'type': 'string',
                                                             'description': 'Название '
@@ -732,8 +747,9 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'event_source': 'inproc:waypoint_store',
         'name': 'list_maps',
         'description': 'Какие карты помещений робот хранит: «какие карты знаешь», «на '
-                       'какой ты карте». Отвечай по данным тула: база карт одна, '
-                       'остальные имена — старые карты без геометрии.',
+                       'какой ты карте». Отвечай по данным тула: какая карта загружена '
+                       'сейчас, какие ещё можно загрузить, какие названия остались без '
+                       'карты.',
         'parameters': {   'type': 'object',
                           'properties': {},
                           'required': [],
@@ -762,15 +778,17 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                            '(«yandex» '
                                                                            '| '
                                                                            '«minimax» '
+                                                                           '| «silero» '
                                                                            '| '
-                                                                           '«silero»). '
+                                                                           '«chimera»). '
                                                                            'Без '
                                                                            'аргумента '
                                                                            '— активный '
                                                                            'провайдер.',
                                                             'enum': [   'yandex',
                                                                         'minimax',
-                                                                        'silero']}},
+                                                                        'silero',
+                                                                        'chimera']}},
                           'required': [],
                           'additionalProperties': False},
         'signature': {'params': ['provider'], 'required': [], 'accepts_kwargs': False},
@@ -836,10 +854,10 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'execution_type': 'long',
         'event_source': 'srv:/rtabmap/rtabmap/load_database',
         'name': 'load_map',
-        'description': 'Перезагрузить карту из базы и перейти в режим локализации '
-                       '(навигации). База карт у робота одна: загрузить можно только '
-                       'карту, что в ней сейчас; про карту с другим именем тул честно '
-                       'ответит, что её нет.',
+        'description': 'Загрузить сохранённую карту по имени и перейти в режим '
+                       'локализации (навигации); без имени — перезагрузить текущую. У '
+                       'каждой карты свой файл. Если карты с таким именем нет или она '
+                       'не сохранилась, тул честно ответит отказом.',
         'parameters': {   'type': 'object',
                           'properties': {   'map_name': {   'type': 'string',
                                                             'description': 'Название '
@@ -2424,22 +2442,24 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'event_source': '/voice/speech/event',
         'name': 'set_tts_provider',
         'description': 'Переключить активного TTS-провайдера (yandex ↔ minimax ↔ '
-                       'silero). Используй когда юзер просит СМЕНИТЬ ПРОВАЙДЕРА '
-                       'целиком: «давай говорить Яндексом», «переключись на MiniMax», '
-                       '«через Silero — без интернета». Голос будет дефолтным для '
-                       'нового провайдера. Для смены голоса внутри текущего провайдера '
-                       '— используй set_voice(voice=...).',
+                       'silero ↔ chimera). Используй когда юзер просит СМЕНИТЬ '
+                       'ПРОВАЙДЕРА целиком: «давай говорить Яндексом», «переключись на '
+                       'MiniMax», «через Silero — без интернета», «говори Химерой». '
+                       'Голос будет дефолтным для нового провайдера. Для смены голоса '
+                       'внутри текущего провайдера — используй set_voice(voice=...).',
         'parameters': {   'type': 'object',
                           'properties': {   'provider': {   'type': 'string',
                                                             'description': 'Имя '
                                                                            'TTS-провайдера: '
                                                                            '«yandex» | '
                                                                            '«minimax» '
+                                                                           '| «silero» '
                                                                            '| '
-                                                                           '«silero».',
+                                                                           '«chimera».',
                                                             'enum': [   'yandex',
                                                                         'minimax',
-                                                                        'silero']}},
+                                                                        'silero',
+                                                                        'chimera']}},
                           'required': ['provider'],
                           'additionalProperties': False},
         'signature': {   'params': ['provider'],
@@ -2460,11 +2480,13 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                        'голосом X» — передай voice=X; (2) «верни обычный голос» — '
                        'передай voice=default (провайдера и голос подставит код); (3) '
                        'юзер просит голос с КОНКРЕТНОГО провайдера («Яндекс Артём», '
-                       "«Yandex anton») — передай voice=... И provider='yandex'. "
-                       'Доступные голоса перечислены в контексте: [TTS] voices=... '
-                       'Голоса персонажей сказки — параметр voice у speak_text (только '
-                       'эта реплика), не set_voice. Фразу о смене голоса робот говорит '
-                       'сам.',
+                       "«Yandex anton») — передай voice=... И provider='yandex'; (4) "
+                       '«говори химерой» — Химера, свой голосовой движок робота: '
+                       'voice=chimera_male (или chimera_female, chimera_child) И '
+                       "provider='chimera'. Доступные голоса перечислены в контексте: "
+                       '[TTS] voices=... Голоса персонажей сказки — параметр voice у '
+                       'speak_text (только эта реплика), не set_voice. Фразу о смене '
+                       'голоса робот говорит сам.',
         'parameters': {   'type': 'object',
                           'properties': {   'voice': {   'type': 'string',
                                                          'description': 'Имя голоса '
@@ -2480,15 +2502,20 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                         'Russian_BrightHeroine '
                                                                         '(MiniMax); '
                                                                         'aidar, baya '
-                                                                        '(Silero).'},
+                                                                        '(Silero); '
+                                                                        'chimera_male, '
+                                                                        'chimera_female, '
+                                                                        'chimera_child '
+                                                                        '(Химера).'},
                                             'provider': {   'type': 'string',
                                                             'description': 'Опциональный '
                                                                            'TTS-провайдер '
                                                                            '(«yandex» '
                                                                            '| '
                                                                            '«minimax» '
+                                                                           '| «silero» '
                                                                            '| '
-                                                                           '«silero»). '
+                                                                           '«chimera»). '
                                                                            'Если задан '
                                                                            '— бот '
                                                                            'СНАЧАЛА '
@@ -2521,7 +2548,8 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                            'провайдер.',
                                                             'enum': [   'yandex',
                                                                         'minimax',
-                                                                        'silero']}},
+                                                                        'silero',
+                                                                        'chimera']}},
                           'required': ['voice'],
                           'additionalProperties': False},
         'signature': {   'params': ['voice', 'provider'],
@@ -2773,8 +2801,10 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                        'играет в ролевую игру, просит провести экскурсию, упоминает '
                        'место в разговоре, просит рассказать о чём-то, даёт тебе роль '
                        'или персонажа. Если передан map_name — new_location '
-                       'автоматически True (новая карта с нуля). Если говорит '
-                       "'продолжить картирование' — передай new_location=false.",
+                       'автоматически True (новая карта с нуля). У каждой карты свой '
+                       'файл: новая карта не стирает остальные, карта с тем же именем '
+                       "записывается заново. Если говорит 'продолжить картирование' — "
+                       'передай new_location=false.',
         'parameters': {   'type': 'object',
                           'properties': {   'map_name': {   'type': 'string',
                                                             'description': 'Название '
@@ -2790,15 +2820,25 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                            'new_location=True.'},
                                             'new_location': {   'type': 'boolean',
                                                                 'description': 'True — '
-                                                                               'стереть '
-                                                                               'базу и '
-                                                                               'начать '
-                                                                               'с '
-                                                                               'нуля. '
+                                                                               'новая '
+                                                                               'карта '
+                                                                               'с нуля '
+                                                                               'в '
+                                                                               'своём '
+                                                                               'файле '
+                                                                               '(карта '
+                                                                               'с тем '
+                                                                               'же '
+                                                                               'именем '
+                                                                               'записывается '
+                                                                               'заново, '
+                                                                               'остальные '
+                                                                               'не '
+                                                                               'трогаются). '
                                                                                'False '
                                                                                '— '
                                                                                'продолжить '
-                                                                               'текущую '
+                                                                               'загруженную '
                                                                                'карту. '
                                                                                'Если '
                                                                                'не '

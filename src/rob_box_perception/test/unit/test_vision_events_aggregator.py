@@ -122,7 +122,7 @@ _qos_mod.ReliabilityPolicy = types.SimpleNamespace(RELIABLE='RELIABLE')
 _qos_mod.QoSProfile = lambda *a, **kw: MagicMock()
 sys.modules['rclpy.qos'] = _qos_mod
 
-# ---- std_msgs / geometry_msgs / nav_msgs / control_msgs / rcl_interfaces stubs ----
+# ---- std_msgs / geometry_msgs / nav_msgs / sensor_msgs / rcl_interfaces stubs ----
 _std_msgs = types.ModuleType('std_msgs')
 _std_msgs_msg = types.ModuleType('std_msgs.msg')
 
@@ -240,20 +240,21 @@ _nav_msg.Odometry = _Odometry
 sys.modules['nav_msgs'] = _nav
 sys.modules['nav_msgs.msg'] = _nav_msg
 
-_ctrl = types.ModuleType('control_msgs')
-_ctrl_msg = types.ModuleType('control_msgs.msg')
+# Батарею агрегатор берёт из /battery_state (#5301), не из control_msgs/DynamicJointState.
+_sensor = types.ModuleType('sensor_msgs')
+_sensor_msg = types.ModuleType('sensor_msgs.msg')
 
 
-class _DynamicJointState:
+class _BatteryState:
 
     def __init__(self):
-        self.joint_names = []
-        self.interface_values = []
+        self.present = False
+        self.voltage = float('nan')
 
 
-_ctrl_msg.DynamicJointState = _DynamicJointState
-sys.modules['control_msgs'] = _ctrl
-sys.modules['control_msgs.msg'] = _ctrl_msg
+_sensor_msg.BatteryState = _BatteryState
+sys.modules['sensor_msgs'] = _sensor
+sys.modules['sensor_msgs.msg'] = _sensor_msg
 
 _rcl_iface = types.ModuleType('rcl_interfaces')
 _rcl_iface_msg = types.ModuleType('rcl_interfaces.msg')

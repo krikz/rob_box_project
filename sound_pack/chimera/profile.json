@@ -1,6 +1,6 @@
 {
   "package": "chimera-calls",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "source_sha": "caf270abf893bdc63f6342059d4468f754edf5c6",
   "source_issue": 5026,
   "rate_hz": 16000,
@@ -46,6 +46,45 @@
       "sha256": "64ad61f392f959d1ccbf12d0919c44d32ca7493fc74bdbd2170ff41436e71589",
       "frames": 9680,
       "duration_s": 0.605
+    },
+    {
+      "creature": "битбокс",
+      "call": "бутсы и кошки",
+      "file": "beatbox_boots_and_cats_16k.wav",
+      "sha256": "741d3122fc363e9f0a3cc1adfd60ee0d81688f5ae1903faea03c4c10d66f90ad",
+      "frames": 104000,
+      "duration_s": 6.5,
+      "pattern": "Boots and cats",
+      "body": "male",
+      "bpm": 120,
+      "bars": 3,
+      "issue": 5492
+    },
+    {
+      "creature": "битбокс",
+      "call": "качающий",
+      "file": "beatbox_groove_16k.wav",
+      "sha256": "3e8dc015c812e2e0a17150adcc743fe6766ab605da1050ee54b5b29ad1860fde",
+      "frames": 123200,
+      "duration_s": 7.7,
+      "pattern": "B . t . Pf . t . B B t . Pf . t tss",
+      "body": "male",
+      "bpm": 100,
+      "bars": 3,
+      "issue": 5492
+    },
+    {
+      "creature": "битбокс",
+      "call": "быстрый",
+      "file": "beatbox_fast_16k.wav",
+      "sha256": "90e0eefc73ac9c9a4eae83d8b47d90831d558f91715dd622483751dc5e37ad1a",
+      "frames": 90286,
+      "duration_s": 5.643,
+      "pattern": "B . t t Pf . t . B t B . Pf . t tss",
+      "body": "male",
+      "bpm": 140,
+      "bars": 3,
+      "issue": 5492
     }
   ]
 }

@@ -10,11 +10,39 @@
 # Дефолт = адрес eth0 этого Pi; переопределение — в .env.
 x-zenoh-listen-ip: &zenoh_listen_ip "ZENOH_LISTEN_IP=${ZENOH_LISTEN_IP:-10.1.1.10}"
 
+# Журнал контейнера ограничен (#4375): драйвер json-file без max-size пишет в один файл, пока контейнер
+# не пересоздадут. До этой настройки журналы обнулял только деплой; у робота вне сети и у сборочной
+# машины деплоев нет неделями. Потолок на контейнер — max-size x max-file = 200 МБ.
+# Promtail читает журналы через API docker (docker_sd_configs), ротация ему не мешает.
+x-container-logs: &container-logs
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "4"
+
+# Остановка контейнера (#5340). `docker stop` и `compose down` шлют сигнал только PID 1 контейнера, а PID 1
+# получает лишь те сигналы, на которые сам поставил обработчик. `ros2 launch`, `ros2 run`, python-скрипты и
+# zenohd обработчика SIGTERM не ставят: контейнер стоял до таймаута и получал SIGKILL (замер 09.12.2026,
+# деплой 48428607848: 23 контейнера из 29, шаг остановки 42-63 с на плату). Узел rclpy на rmw_zenoh по
+# SIGTERM к тому же не выходит, по SIGINT выходит штатно. Поэтому сервис получает одно из трёх:
+#   init: true                        PID 1 - docker-init, сигнал доходит до процесса (zenohd, python-скрипт);
+#   stop_signal: SIGINT               `ros2 launch`: гасит свои узлы сам и ждёт их;
+#   init + SIGINT + группа процессов  `ros2 run`: обёртка сигнал узлу не передаёт, поэтому SIGINT получают
+#                                     обёртка и узел вместе, как по Ctrl-C в терминале.
+# Сервис, у которого SIGTERM ловит стартовый скрипт или сам узел, этих строк не получает.
+# Сторож: tests/unit/docker/test_container_stop.py.
+x-stop-process-group: &stop-process-group "TINI_KILL_PROCESS_GROUP=1"
+
 services:
   # Zenoh Router - центральный роутер для связи между Pi и облаком
   zenoh-router:
-    image: eclipse/zenoh:1.10.2
+    # Свой образ: штатный eclipse/zenoh 1.10.2 с исправлением возврата ExprId (ADR-0179, #5242). Его собирает
+    # workflow "L: Build Zenoh Router" из docker/common/zenoh-router. Тег постоянный: пина в .image-versions нет.
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:zenoh-router-1.10.2-pr2835
     container_name: zenoh-router
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
+    init: true
     network_mode: host
     environment:
       - RUST_LOG=zenoh=info
@@ -41,6 +69,10 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:twist-mux-${ROS_DISTRO:-humble}-${TWIST_MUX_TAG:-${IMAGE_TAG}}
     container_name: twist-mux
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    init: true
+    stop_signal: SIGINT
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -51,6 +83,7 @@ services:
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
       - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -62,7 +95,10 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f twist_mux || exit 1"]
+      # Шаблон со скобкой и с путём исполняемого файла узла (#5561). Проверку запускает `sh -c "..."`, и
+      # `pgrep -f twist_mux` находил саму эту оболочку: проверка не могла отказать. Слово без пути подходит ещё
+      # и PID 1 (в его командной строке start_twist_mux.sh), и обёртке `ros2 run`. Так же — у остальных служб.
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/twist_mux/twist_mux' || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 15s
@@ -75,6 +111,10 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:robot-state-publisher-${ROS_DISTRO:-humble}-${ROBOT_STATE_PUBLISHER_TAG:-${IMAGE_TAG}}
     container_name: robot-state-publisher
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    init: true
+    stop_signal: SIGINT
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -85,6 +125,7 @@ services:
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
       - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -103,6 +144,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:rtabmap-${ROS_DISTRO:-humble}-${RTABMAP_TAG:-${IMAGE_TAG}}
     container_name: rtabmap
+    logging: *container-logs
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -115,6 +157,10 @@ services:
       - ROBOT_ID=${ROBOT_ID}  # Для генерации namespace
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
+      # Батч zenoh 8192 вместо 65535 (#5242, ADR-0179 §4, опыт Э9). У rtabmap и icp_odometry есть скрытый узел
+      # слушателя TF с непрочитанной очередью /parameter_events до 1000 сообщений. Сообщение в ней держит буфер
+      # приёма размером с батч: потолок очереди 62 МиБ на процесс при 65535 и около 9 МиБ при 8192.
+      - ZENOH_TX_BATCH_SIZE=8192
       # КРИТИЧНО: Путь к библиотекам Zenoh (vendor устанавливает в нестандартный путь)
       - LD_LIBRARY_PATH=/opt/ros/${ROS_DISTRO:-humble}/opt/zenoh_cpp_vendor/lib:/opt/ros/${ROS_DISTRO:-humble}/lib/aarch64-linux-gnu:/opt/ros/${ROS_DISTRO:-humble}/lib
       # IMU в оценке движения (решение Шифу 04.11: «заливаем, но пока не включаем»).
@@ -123,6 +169,18 @@ services:
       # Включить: RTABMAP_IMU_TOPIC=/imu/data в .env (выход imu_filter_madgwick,
       # сервис imu-filter) и пересоздать rtabmap + imu-filter.
       - &rtabmap_imu_topic RTABMAP_IMU_TOPIC=${RTABMAP_IMU_TOPIC:-}
+      # Уровень журнала узла одометрии (#5361): start_rtabmap.sh передаёт его launch как odom_log_level.
+      # warn — без строки «Odom: ratio=… delay=…» на каждый скан: на INFO это 104 из 116 КБ журнала контейнера
+      # в минуту, 150 МБ в сутки на карту памяти и в Loki (замер на роботе 10.12.2026). Потерю одометрии узел
+      # пишет WARN. info нужен, когда задержки одометрии разбирают по журналу (#5317): RTABMAP_ODOM_LOG_LEVEL=info
+      # в .env и пересоздать сервис, на стенде — в окружении сервиса rtabmap добавочным файлом compose.
+      # Узел rtabmap остаётся на INFO: его строки «rtabmap (N): Rate=…» читаем из Loki.
+      - RTABMAP_ODOM_LOG_LEVEL=${RTABMAP_ODOM_LOG_LEVEL:-warn}
+      # Заслонка меток (#5404): в режиме съёмки узел с меткой rtabmap оставляет в карте всегда, и робот,
+      # стоящий в виду метки, добавлял узел каждую секунду (10.12.2026: 223 узла за 243 с из одной точки).
+      # on — обнаружения идут в узел через заслонку в узле сторожа позы (scripts/rtabmap/tag_gate.py): в съёмке
+      # окнами, по окну на порог сдвига, в localization все. off — узел слушает детектор сам, как раньше.
+      - RTABMAP_TAG_GATE=${RTABMAP_TAG_GATE:-on}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -200,6 +258,20 @@ services:
       zenoh-router:
         condition: service_healthy
     restart: unless-stopped
+    # #5312: на остановке узел rtabmap пишет в базу хвост карты и последнюю позу — по ней он после старта
+    # решает, где стоит робот. Умолчание Docker (10 с) оборвало бы запись большой карты. Срок больше сроков
+    # launch из start_rtabmap.sh (RTABMAP_STOP_SAVE_S + RTABMAP_STOP_KILL_S и страж): гард —
+    # tests/unit/docker/test_rtabmap_process_guard.py. Обычная остановка занимает секунды: срок — потолок.
+    stop_grace_period: 150s
+    # #5255: оба процесса обязаны жить. 28.11 icp_odometry умер, а контейнер девять суток был Up
+    # без проверки. Проба — по именам процессов, без ROS-узла (#5242). Перезапуск делает сторож в
+    # start_rtabmap.sh (docker/common/scripts/process_guard.py); эта проба — чтобы отказ был виден снаружи.
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -x icp_odometry >/dev/null && pgrep -x rtabmap >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
     labels:
       logging: "promtail"
 
@@ -213,6 +285,10 @@ services:
   imu-filter:
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:rtabmap-${ROS_DISTRO:-humble}-${RTABMAP_TAG:-${IMAGE_TAG}}
     container_name: imu-filter
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    init: true
+    stop_signal: SIGINT
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -225,6 +301,7 @@ services:
       - LD_LIBRARY_PATH=/opt/ros/${ROS_DISTRO:-humble}/opt/zenoh_cpp_vendor/lib:/opt/ros/${ROS_DISTRO:-humble}/lib/aarch64-linux-gnu:/opt/ros/${ROS_DISTRO:-humble}/lib
       - *rtabmap_imu_topic  # выход фильтра = вход rtabmap; пусто → фильтр выключен
       - IMU_FILTER_INPUT=${IMU_FILTER_INPUT:-/camera/camera/imu}  # сырой IMU OAK-D (Vision Pi)
+      - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -244,6 +321,10 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:ros2-control-${ROS_DISTRO:-humble}-${ROS2_CONTROL_TAG:-${IMAGE_TAG}}
     container_name: ros2-control
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 run`.
+    init: true
+    stop_signal: SIGINT
     network_mode: host
     privileged: true  # Для доступа к CAN интерфейсу
     environment:
@@ -262,6 +343,7 @@ services:
       # false — по eRPM холлов VESC. Ставить в .env Main Pi только после
       # проверки рулеткой (план в PR feat/wheel-odom-closed-loop-erpm).
       - DIFF_DRIVE_OPEN_LOOP=${DIFF_DRIVE_OPEN_LOOP:-}
+      - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -278,7 +360,7 @@ services:
         condition: service_started
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f ros2_control_node || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/controller_manager/ros2_control_node' || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 30s
@@ -291,6 +373,9 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:lslidar-${ROS_DISTRO:-humble}-${LSLIDAR_TAG:-${IMAGE_TAG}}
     container_name: lslidar
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
+    stop_signal: SIGINT
     network_mode: host
     privileged: true  # Для доступа к USB/Serial устройству
     devices:
@@ -323,6 +408,9 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:perception-${ROS_DISTRO:-humble}-${PERCEPTION_TAG:-${IMAGE_TAG}}
     container_name: perception
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
+    stop_signal: SIGINT
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -333,6 +421,13 @@ services:
       - ROBOT_ID=${ROBOT_ID}  # Для генерации namespace
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
+      # Одна арена glibc (#5242, ADR-0179 §4, опыт Э10). Узлы этого контейнера живут долго, а рядом узлы появляются
+      # и исчезают: стенд HIL, перезапуски служб, команды CLI. Стенд ПК: память после соседей свободна, но лежит
+      # в аренах потоков и ядру не возвращается; 12 залпов по 17 узлов дают узлу rclpy +106…+121 МиБ, с одной
+      # ареной +32…+37 МиБ после первого залпа и дальше ровно; доставка и загрузка процессора те же.
+      # Main Pi, 12.12.2026: за сеанс стенда контейнер 210 -> 414 МиБ; после сеанса у каждого узла 34–45 МиБ
+      # в 11–22 аренах потоков. С переменной на роботе не измерено.
+      - MALLOC_ARENA_MAX=1
       # Reflection parameters (v2.0 Event-Driven)
       - DIALOGUE_TIMEOUT=10.0  # секунды - тайм-аут диалога
       - URGENT_RESPONSE_TIMEOUT=2.0  # секунды - тайм-аут срочного ответа
@@ -367,8 +462,10 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      # W11 (Phase 6 v2): reflection_node removed in W10; check the sensor bridge instead
-      test: ["CMD-SHELL", "bash -c 'source /ws/install/setup.bash && ros2 node list | grep -q perception_bridge'"]
+      # Процесс perception_bridge (reflection_node убран в W10), как у sensor-bridge на Sound Pi.
+      # Команду ros2 проверка не зовёт (#5516, #2703 п.1): `ros2 node list` раз в 15 с запускал интерпретатор
+      # Python, держал на Main Pi демона ros2cli и краснел, когда ломался демон, а не узел.
+      test: ["CMD-SHELL", "pgrep -f '[p]erception_bridge' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
@@ -381,6 +478,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:nav2-${ROS_DISTRO:-humble}-${NAV2_TAG:-${IMAGE_TAG}}
     container_name: nav2
+    logging: *container-logs
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -392,10 +490,17 @@ services:
       - ROBOT_ID=${ROBOT_ID}  # Для генерации namespace
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
+      # Батч zenoh 8192 вместо 65535 (#5242, ADR-0179 §4, опыт Э9): у пяти серверов nav2 та же непрочитанная
+      # очередь /parameter_events слушателя TF, что у rtabmap (пояснение — у сервиса rtabmap).
+      - ZENOH_TX_BATCH_SIZE=8192
       - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
       # Зоны скорости (решение Шифу 10.11): путь к yaml маски SpeedFilter внутри контейнера.
       # Пусто — зоны выключены (как раньше); задан — nav2 требует маску на месте (start_nav2_direct.sh).
       - NAV2_SPEED_MASK_YAML=${NAV2_SPEED_MASK_YAML:-}
+      # Сглаживатель Nav2 в цепочке команды (#5455, решение владельца 11.12.2026): controller_server и
+      # behavior_server → cmd_vel_nav → velocity_smoother → cmd_vel. Команда меняется не быстрее пределов
+      # velocity_smoother из nav2_params.yaml. false в .env — как до 11.12: контроллер пишет в twist_mux сам.
+      - NAV2_SMOOTH_CMD_VEL=${NAV2_SMOOTH_CMD_VEL:-true}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -448,6 +553,7 @@ services:
   cadvisor:
     image: gcr.io/cadvisor/cadvisor:v0.52.1
     container_name: cadvisor
+    logging: *container-logs
     profiles: ["monitoring"]
     network_mode: host
     privileged: true
@@ -473,6 +579,9 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
     container_name: teleop
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
+    init: true
     network_mode: host
     privileged: true  # Нужен для доступа к serial портам
     environment:
@@ -484,6 +593,9 @@ services:
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
       - *zenoh_listen_ip  # адрес локального роутера для session config
       - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      # Одна арена glibc - пояснение у perception (#5242). Сеанс стенда 12.12.2026: контейнер 60 -> 93 МиБ,
+      # после сеанса у узла 37 МиБ в 14 аренах потоков.
+      - MALLOC_ARENA_MAX=1
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -500,7 +612,7 @@ services:
         condition: service_started
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f joystick_control_node || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_teleop/joystick_control_node' || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 20s
@@ -521,6 +633,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
     container_name: proximity-guard
+    logging: *container-logs
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -546,7 +659,7 @@ services:
         condition: service_started
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f proximity_guard_node || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[r]ob_box_teleop.proximity_guard_node' || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 20s
@@ -562,6 +675,7 @@ services:
     # Tag tracked in docker/main/.image-versions.{env} — updated by CI after each build
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
     container_name: followpath-watchdog
+    logging: *container-logs
     network_mode: host
     environment:
       - ROS_DOMAIN_ID=0
@@ -585,10 +699,42 @@ services:
         condition: service_started
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f followpath_watchdog_node || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[r]ob_box_teleop.followpath_watchdog_node' || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 20s
+      retries: 3
+    labels:
+      logging: "promtail"
+
+  # Агент здоровья узла (#5261): отдаёт сторожу на Sound Pi состояние контейнеров этой Pi
+  # (GET http://<узел>:9108/containers). Читает docker.sock, только GET.
+  # non-ROS service: ROS и Zenoh не использует, depends_on: zenoh-router не требуется —
+  # агент обязан отвечать и тогда, когда роутер красный.
+  health-agent:
+    # Образ teleop — ради python3: он уже стоит на Main Pi, своего образа агенту не нужно.
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}
+    container_name: health-agent
+    logging: *container-logs
+    # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
+    init: true
+    network_mode: host
+    environment:
+      - HEALTH_AGENT_HOST=main
+      - HEALTH_AGENT_PROJECT=main  # имя compose-проекта этой Pi: чужие контейнеры в снимок не попадают
+      # Замок HIL (scripts/hil/hil.sh): пока он стоит, сторож молчит про весь робот.
+      - HEALTH_AGENT_HIL_LOCK=/host_tmp/hil.lock
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /tmp:/host_tmp:ro  # только чтобы увидеть /tmp/hil.lock
+    entrypoint: ["python3", "/ros_scripts/health/container_agent.py"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9108/health', timeout=3)\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
       retries: 3
     labels:
       logging: "promtail"
@@ -598,14 +744,23 @@ services:
   promtail:
     image: grafana/promtail:3.6.11  # #3659: клиент Docker API согласуется с демоном (2.9.2 жёстко 1.42 < min 1.44 на Docker 29)
     container_name: promtail
+    logging: *container-logs
     profiles: ["monitoring"]
     network_mode: host
     environment:
-      - LOKI_HOST=${LOKI_HOST:-10.1.1.249}
+      - LOKI_HOST=${LOKI_HOST:-192.168.2.122}
     volumes:
       - ./config/monitoring/promtail-config.yaml:/etc/promtail/config.yml:ro
       - /var/log:/var/log:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Позиции чтения — на томе: пересоздание контейнера не начинает чтение журналов заново (#5409).
+      - promtail-positions:/var/lib/promtail
     command: -config.file=/etc/promtail/config.yml -config.expand-env=true
     restart: unless-stopped
+
+# Named volumes
+volumes:
+  # Позиции чтения promtail (#5409). Раньше они лежали в /tmp контейнера и пропадали при каждом деплое:
+  # promtail перечитывал /var/log с начала и слал в Loki сотни тысяч старых строк с временем деплоя.
+  promtail-positions:

@@ -256,6 +256,9 @@ pis:
               extensions: [".ts", ".json", ".html"]
             - paths: [src/rob_box_core]
               extensions: [".py"]
+            # #5559: quest_node разбирает /avatar/state кодеком супервизора.
+            - paths: [src/rob_box_supervisor/rob_box_supervisor]
+              extensions: [".py"]
             # ADR-0150 PR-2 (#3687): quest_node читает SpeakerResult.
             - paths: [src/rob_box_dialog_msgs]
               extensions: [".msg", ".srv", "CMakeLists.txt", "package.xml"]
@@ -370,6 +373,14 @@ pis:
         tag:
           ros_distro: true
         image_versions: NAV2_TAG
+        # #5286: параметры и дерево поведения nav2 монтируются из чекаута платы
+        # (docker/main/config), а узлы дерева и заплатки Nav2 зашиты в образ.
+        # Дерево с узлом, которого в образе нет, bt_navigator не загрузит.
+        # Поэтому деплой до первого ssh сверяет: эти пути в коммите образа
+        # (NAV2_TAG=<тег>-<коммит>) и в выкатываемом чекауте — одно и то же
+        # содержимое (scripts/ci/check_image_sources.py). Правка здесь без
+        # пересборки образа останавливает деплой.
+        sources: [docker/main/nav2]
 
       lslidar:
         dockerfile: docker/main/lslidar/Dockerfile
@@ -393,7 +404,8 @@ pis:
 # Итого: 18 сервисов (4 Vision + 6 Sound + 8 Main). "L-Build Single Service.yml"
 # и base-образы (ros2-zenoh/depthai/pcl/rtabmap как базовые образы,
 # zenoh-router) сознательно вне области манифеста (план §11, открытый
-# вопрос №2).
+# вопрос №2). Одно исключение (#5264): имя поля .image-versions одиночная
+# сборка берёт отсюда (`--mode tags`), а не из своей таблицы — та отставала.
 #
 # Почему в манифесте НЕТ сервиса vesc-nexus, хотя есть субмодуль
 # src/vesc_nexus: образ docker/main/vesc_nexus/Dockerfile удалён 21.09.2026

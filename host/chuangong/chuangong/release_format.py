@@ -15,7 +15,7 @@ release.yaml (подписан minisign, подпись — соседний ф�
     roles:
       vision:
         bundle: {file: bundle-vision-<release>.tar.gz, sha256: <hex>, size: <байт>}
-        images: {oak-d: <registry>/krikz/rob_box@sha256:<hex>, ...}
+        images: {oak-d: <registry>/krikz/rob_box@sha256:<hex>, ...}   # имя — SERVICE_IMAGE_PREFIX из .env роли
         external_images: [eclipse/zenoh:1.6.2@sha256:<hex>, ...]  # сторонние образы compose, только digest
         resource_pack: {manifest: docker/vision/scripts/resource_pack/manifest.yaml, sha256: <hex>}
         migrations: [scripts/setup/ensure_hailo_driver.sh]
@@ -56,6 +56,10 @@ _CHANNEL_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _PINNED_REF = re.compile(r"^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$")
 _SERVICE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_IMAGE_REPO = re.compile(r"^[a-z0-9][a-z0-9._:-]*(/[a-z0-9][a-z0-9._-]*)+$")
+# Переменная compose с именем репозитория образов: docker/<роль>/.env и шаблоны image: в compose.
+IMAGE_PREFIX_VAR = "SERVICE_IMAGE_PREFIX"
 
 
 class ReleaseError(ValueError):
@@ -200,6 +204,52 @@ def check_bundle(release: dict[str, Any], role: str, data: bytes) -> None:
         raise ReleaseError(
             f"бандл {role}: не совпал с release.yaml (размер/sha256) — подмена или порча"
         )
+
+
+# --- имя образов: релиз и compose роли обязаны называть их одинаково ---------------------------------------------
+
+
+def env_file_values(text: str) -> dict[str, str]:
+    """`ИМЯ=значение` env-файла compose; `${ИМЯ}` подставляется из строк выше, как это делает compose."""
+    values: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        value = value.strip().strip('"').strip("'")
+        values[key.strip()] = _ENV_REF.sub(lambda m: values.get(m.group(1), ""), value)
+    return values
+
+
+def compose_image_prefix(env_text: str) -> str:
+    """Имя репозитория образов, каким его соберёт compose роли: SERVICE_IMAGE_PREFIX из docker/<роль>/.env."""
+    prefix = env_file_values(env_text).get(IMAGE_PREFIX_VAR, "")
+    if not _IMAGE_REPO.match(prefix):
+        raise ReleaseError(
+            f"в .env роли {IMAGE_PREFIX_VAR}={prefix!r}: не имя репозитория образов "
+            "(переменной нет или ${…} в ней не раскрылась)"
+        )
+    return prefix
+
+
+def check_images_match_compose(
+    release: dict[str, Any], role: str, env_text: str
+) -> None:
+    """Образы роли названы в релизе так же, как их назовёт compose роли, — иначе ReleaseError.
+
+    Stage качает образ по имени из релиза, а `compose up --pull never` ищет его по
+    SERVICE_IMAGE_PREFIX из `.env` бандла. Имена разошлись — docker ответит «No such image»
+    уже после `compose down`, когда стек роли снят.
+    """
+    want = compose_image_prefix(env_text)
+    for service, ref in release["roles"][role]["images"].items():
+        got = str(ref).split("@", 1)[0]
+        if got != want:
+            raise ReleaseError(
+                f"roles.{role}.images.{service}: образ назван {got!r}, "
+                f"а compose роли ждёт {want!r} (docker/{role}/.env)"
+            )
 
 
 # --- OCI-артефакт ---------------------------------------------------------------------------------------------

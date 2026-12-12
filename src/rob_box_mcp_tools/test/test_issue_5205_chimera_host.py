@@ -49,7 +49,7 @@ def test_pinned_host_builds_command(tmp_path):
         "out/song",
         "male",
     )
-    assert host.data_mount() == (str(data), "/src/public/data")
+    assert host.data_mount() == (str(data), "/opt/chimera/src/public/data")
 
 
 def test_unknown_timbre_refuses(tmp_path):

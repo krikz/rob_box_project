@@ -227,19 +227,23 @@ parse_manifest() {
 
 MANIFEST_KV="$(parse_manifest "$MANIFEST")"
 
-if printf '%s\n' "$MANIFEST_KV" | grep -q "__PARSE_ERROR__"; then
-    err "манифест не разобран: $(printf '%s\n' "$MANIFEST_KV" | awk -F'\t' '$2 == "__PARSE_ERROR__" { print $3 }')"
+# Разобранный манифест читаем только через here-string, не через `printf … |` (#5453). Читатель, который выходит
+# на первом совпадении (`grep -q`, awk с `exit`), закрывает канал раньше, чем printf допишет текст; printf получает
+# SIGPIPE, и под pipefail конвейер возвращает 141. Так field() ронял скрипт без сообщения, а проверки `if … | grep -q`
+# отвечали «нет» про строку, которая есть. У here-string процесса-писателя нет.
+if grep -q "__PARSE_ERROR__" <<< "$MANIFEST_KV"; then
+    err "манифест не разобран: $(awk -F'\t' '$2 == "__PARSE_ERROR__" { print $3 }' <<< "$MANIFEST_KV")"
     exit 2
 fi
 
-COUNT="$(printf '%s\n' "$MANIFEST_KV" | awk -F'\t' '$2 == "__COUNT__" { print $3 }')"
+COUNT="$(awk -F'\t' '$2 == "__COUNT__" { print $3 }' <<< "$MANIFEST_KV")"
 if [ -z "$COUNT" ] || [ "$COUNT" -eq 0 ]; then
     err "в манифесте ${MANIFEST} нет ни одной записи под ключом resources:"
     exit 2
 fi
 
 field() {  # $1 = индекс записи, $2 = имя поля
-    printf '%s\n' "$MANIFEST_KV" | awk -F'\t' -v i="$1" -v k="$2" '$1 == i && $2 == k { print $3; exit }'
+    awk -F'\t' -v i="$1" -v k="$2" '$1 == i && $2 == k { print $3; exit }' <<< "$MANIFEST_KV"
 }
 
 # ---------------------------------------------------------------------------
@@ -309,7 +313,7 @@ unpack_zip() {  # $1 = архив, $2 = каталог назначения
 
 selected() {  # $1 = name; пусто в --only → берём всё
     [ -z "$ONLY" ] && return 0
-    printf '%s' ",${ONLY}," | grep -q ",$1,"
+    grep -q ",$1," <<< ",${ONLY},"
 }
 
 # ---------------------------------------------------------------------------
@@ -773,13 +777,13 @@ fi
 # --only с несуществующим именем — ошибка, а не тихий no-op: опечатка в
 # workflow не должна выглядеть как успешный прогон.
 if [ -n "$ONLY" ]; then
-    ALL_NAMES="$(printf '%s\n' "$MANIFEST_KV" | awk -F'\t' '$2 == "name" { print $3 }')"
+    ALL_NAMES="$(awk -F'\t' '$2 == "name" { print $3 }' <<< "$MANIFEST_KV")"
     IFS=',' read -r -a REQUESTED <<< "$ONLY"
     for want in "${REQUESTED[@]}"; do
         [ -n "$want" ] || continue
-        if ! printf '%s\n' "$ALL_NAMES" | grep -qx "$want"; then
+        if ! grep -qx "$want" <<< "$ALL_NAMES"; then
             err "--only ${want}: такой записи в манифесте нет. Доступны:"
-            printf '%s\n' "$ALL_NAMES" | sed "s/^/${TAG}   /" >&2
+            sed "s/^/${TAG}   /" <<< "$ALL_NAMES" >&2
             exit 2
         fi
     done

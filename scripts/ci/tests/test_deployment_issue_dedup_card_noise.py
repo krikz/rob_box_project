@@ -109,6 +109,54 @@ def test_health_monitor_echo_alone_stays_critical() -> None:
     assert critical(echo, "main") == echo
 
 
+# --- эхо и строка ноды в разных контейнерах (run 48077579766, 08.12) --------------------
+#
+# Защита живёт в контейнере proximity-guard, health_monitor — в perception, шаг проверки
+# логов разбирает каждый контейнер отдельно. Правило «эхо — дубль» поэтому смотрит и в
+# дампы соседей (sibling_logs): без них оно работало только на склеенных дампах тестов.
+
+
+def critical_with_siblings(log_text: str, sibling_logs: str) -> str | None:
+    return MODULE.extract_relevant_log_line(log_text, scope="main", severity="critical", sibling_logs=sibling_logs)
+
+
+def test_echo_is_a_duplicate_when_the_own_blind_line_sits_in_a_sibling_container() -> None:
+    echo = _guard_echo(74)
+    guard_dump = "\n".join([GUARD_ZONE, GUARD_BLIND, GUARD_LIDAR, GUARD_OK])
+
+    assert critical_with_siblings(echo, guard_dump) is None
+    # Стартовая слепота не прячется: она warning там, где лежит строка ноды.
+    assert critical(guard_dump, "main") is None
+    assert warning(guard_dump, "main") == GUARD_BLIND
+
+
+def test_echo_stays_critical_when_no_sibling_has_the_own_blind_line() -> None:
+    # У соседей есть возврат и чужие строки, но строки слепоты самой ноды нет: сверять эхо не с чем.
+    echo = _guard_echo(74)
+    siblings = "\n".join([GUARD_ZONE, GUARD_LIDAR, GUARD_OK, "[INFO] [nav2]: Managed nodes are active"])
+
+    assert critical_with_siblings(echo, siblings) == echo
+
+
+def test_unrecovered_blindness_is_one_critical_in_the_guard_container_not_two() -> None:
+    # Возврата нет: деплой красит дамп защиты, эхо в perception — тот же отказ, не второй пункт.
+    echo = _guard_echo(74)
+    guard_dump = "\n".join([GUARD_ZONE, GUARD_BLIND, GUARD_LIDAR])
+
+    assert critical(guard_dump, "main") == GUARD_BLIND
+    assert critical_with_siblings(echo, guard_dump) is None
+
+
+def test_sibling_logs_never_become_the_answer_and_never_move_the_recovery_window() -> None:
+    sibling_error = "[ERROR] [1793883560.1] [nav2]: controller server crashed"
+    siblings = "\n".join([sibling_error, GUARD_OK])
+
+    # Чужая ошибка — пункт соседа: в ответ по этому дампу она не попадает.
+    assert critical_with_siblings("[INFO] [perception_bridge]: ready", siblings) is None
+    # Чужой «возврат» свою строку слепоты не понижает: окно считается по своему дампу.
+    assert critical_with_siblings(GUARD_BLIND, siblings) == GUARD_BLIND
+
+
 def test_other_error_next_to_recovered_guard_still_surfaces() -> None:
     real = "[ERROR] [1793883560.1] [nav2]: controller server crashed"
     logs = "\n".join([GUARD_BLIND, GUARD_OK, real])

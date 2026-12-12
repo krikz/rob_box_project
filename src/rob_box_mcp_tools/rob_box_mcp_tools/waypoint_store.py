@@ -15,12 +15,17 @@ Migration ``003_waypoints.sql`` is applied idempotently on first init.
 неизвестен (их писали из ``/odom``); данные не переписываются, трактовку
 выбирает потребитель (``navigation.NavigateToWaypointTool``).
 
-Путь базы места (#4346): колонка ``maps.db_path``. В DDL 003 её тоже нет —
+Путь базы карты (#4346): колонка ``maps.db_path``. В DDL 003 её тоже нет —
 миграция уже на боевых БД, файл не правится. На существующей БД колонку
 добавляет :meth:`WaypointStore._ensure_db_path_column` тем же
-``ALTER TABLE``. Строки до колонки читаются с ``db_path is None``: путь
-не выдумывается задним числом и файл не трогается. Новая карта пишет путь
-(переданный или посчитанный из имени через ``map_places.place_db_path``).
+``ALTER TABLE``. Путь в строке значит одно: узел rtabmap открывал этот файл
+под эту карту. Поэтому владелец путь из имени не считает — его передаёт
+тот, кто загрузил базу (``tools.mapping``): :meth:`WaypointStore.create_map`
+и :meth:`WaypointStore.set_map_db_path`. Один файл — одна строка: новая
+запись пути снимает его с остальных строк (их геометрию в этом файле уже
+заменила новая карта). ``NULL`` — файла у карты нет или он неизвестен;
+значение не из ``map_places.is_map_db_path`` (старая раскладка
+``/maps/<место>/rtabmap.db``, которую узел не открывал) читается как ``NULL``.
 
 NOT on ``/data/harness_voice.db`` (issue #2000 / ADR-0055): the dialogue
 node's ``SQLiteVoiceMemory`` already creates its own ``waypoints`` table
@@ -54,11 +59,7 @@ from typing import Dict, List, Optional
 
 from rob_box_core import migrations as core_migrations
 from rob_box_core.tools_db import waypoint_db_path
-from rob_box_mcp_tools.map_places import (
-    PlacePathError,
-    is_place_db_path,
-    place_db_path,
-)
+from rob_box_mcp_tools.map_places import is_map_db_path
 
 #: Схема карт и точек - шаг потока миграций ядра (данные пакета ``rob_box_core.migrations``, ADR-0167 Ш1а).
 #: Раньше файл искался в корне чекаута (``parents[4]``), а на роботе его там не было - шла копия DDL в коде.
@@ -70,46 +71,18 @@ def map_name_key(name: Optional[str]) -> str:
     return (name or "").strip().casefold()
 
 
-def _occupied_db_paths(conn: sqlite3.Connection) -> set:
-    """Уже записанные пути баз. ``NULL`` не занимает слот: это «пути нет»."""
-    rows = conn.execute(
-        "SELECT db_path FROM maps WHERE db_path IS NOT NULL"
-    ).fetchall()
-    return {row["db_path"] for row in rows}
-
-
-def _map_db_path(
-    name: Optional[str],
-    db_path: Optional[str],
-    occupied: Optional[set] = None,
-) -> Optional[str]:
-    """Путь в ``maps.db_path``: проверенный явный, из имени, или ``None``.
-
-    Явный путь принимается только если :func:`is_place_db_path`. Иначе, и при
-    коллизии с уже записанным путём, — ``None`` (``NULL``): безопасного
-    уникального пути нет. Файл не двигается и не удаляется.
-    """
-    if db_path is not None:
-        candidate = db_path if is_place_db_path(db_path) else None
-    elif not name or not str(name).strip():
-        candidate = None
-    else:
-        try:
-            candidate = place_db_path(name)
-        except PlacePathError:
-            candidate = None
-    if candidate is not None and occupied and candidate in occupied:
-        return None
-    return candidate
+def _checked_db_path(db_path: object) -> Optional[str]:
+    """Путь для ``maps.db_path``: база места или наследие, иначе ``None`` (``NULL``)."""
+    return db_path if is_map_db_path(db_path) else None
 
 
 def _map_row(row: sqlite3.Row) -> Dict:
-    """Строка ``maps`` наружу. ``db_path`` может быть ``NULL`` — это не ошибка."""
+    """Строка ``maps`` наружу. ``db_path`` — проверенный путь базы или ``None``."""
     return {
         "map_id": row["map_id"],
         "name": row["name"],
         "created_at": row["created_at"],
-        "db_path": row["db_path"],
+        "db_path": _checked_db_path(row["db_path"]),
     }
 
 
@@ -178,29 +151,69 @@ class WaypointStore:
     ) -> str:
         """Create a new map entry and make it the active map.
 
-        ``db_path`` — путь базы места (#4346). Не передан — считается из имени
-        через :func:`rob_box_mcp_tools.map_places.place_db_path`. Имени нет,
-        slug небезопасен, явный путь не ``/maps/<slug>/rtabmap.db`` или такой
-        путь уже записан у другой карты — в колонку пишется ``NULL``. Файл при
-        коллизии не двигается и не удаляется. Исключение наружу не лезет:
-        тулы этот путь ещё не читают.
+        ``db_path`` — файл, который узел rtabmap открыл под эту карту (#4346):
+        путь места или наследие. Не передан или не проходит
+        :func:`rob_box_mcp_tools.map_places.is_map_db_path` — в колонку пишется
+        ``NULL``; из имени путь не считается. Файл теперь принадлежит новой
+        карте: у остальных строк этот путь снимается.
 
         Returns the generated ``map_id`` (UUID4 string).
         """
         map_id = str(uuid.uuid4())
         now = time.time()
+        stored_path = _checked_db_path(db_path)
 
         with self._lock:
-            stored_path = _map_db_path(name, db_path, _occupied_db_paths(self._conn))
             cur = self._conn.cursor()
             # Deactivate all previous maps
             cur.execute("UPDATE maps SET is_active = 0 WHERE is_active = 1")
+            if stored_path is not None:
+                cur.execute("UPDATE maps SET db_path = NULL WHERE db_path = ?", (stored_path,))
             cur.execute(
                 "INSERT INTO maps (map_id, name, created_at, is_active, db_path) VALUES (?, ?, ?, 1, ?)",
                 (map_id, name, now, stored_path),
             )
             self._conn.commit()
         return map_id
+
+    def set_active_map(self, map_id: str) -> bool:
+        """Сделать карту ``map_id`` активной. ``False`` — такой строки нет, активная карта прежняя.
+
+        Зовёт только тот, кто загрузил базу этой карты в узел rtabmap и убедился,
+        что она загружена (``tools.mapping.LoadMapTool``, #4346): активная строка —
+        место правды о том, какая карта в узле (#4392).
+        """
+        with self._lock:
+            cur = self._conn.cursor()
+            found = cur.execute("SELECT 1 FROM maps WHERE map_id = ?", (map_id,)).fetchone()
+            if found is None:
+                return False
+            cur.execute("UPDATE maps SET is_active = 0 WHERE is_active = 1")
+            cur.execute("UPDATE maps SET is_active = 1 WHERE map_id = ?", (map_id,))
+            self._conn.commit()
+        return True
+
+    def set_map_db_path(self, map_id: str, db_path: str) -> bool:
+        """Записать карте ``map_id`` её файл базы; у остальных строк этот путь снимается.
+
+        ``False`` — путь не база места и не наследие, или строки ``map_id`` нет:
+        ничего не изменено.
+        """
+        stored_path = _checked_db_path(db_path)
+        if stored_path is None:
+            return False
+        with self._lock:
+            cur = self._conn.cursor()
+            found = cur.execute("SELECT 1 FROM maps WHERE map_id = ?", (map_id,)).fetchone()
+            if found is None:
+                return False
+            cur.execute(
+                "UPDATE maps SET db_path = NULL WHERE db_path = ? AND map_id != ?",
+                (stored_path, map_id),
+            )
+            cur.execute("UPDATE maps SET db_path = ? WHERE map_id = ?", (stored_path, map_id))
+            self._conn.commit()
+        return True
 
     def get_active_map_id(self) -> Optional[str]:
         """Return the ``map_id`` of the current active map, or *None*."""
@@ -213,9 +226,9 @@ class WaypointStore:
     def get_active_map(self) -> Optional[Dict]:
         """Return full row for the active map, or *None*.
 
-        ``db_path`` — путь базы места или ``None`` у строк до колонки #4346
-        и у карт без безопасного имени. Ключ есть всегда: чтение старой строки
-        не падает и путь за неё не выдумывает.
+        ``db_path`` — файл базы этой карты или ``None``: у строк до колонки
+        #4346 и у карт, чью базу тулы не открывали. Ключ есть всегда: чтение
+        старой строки не падает и путь за неё не выдумывает.
         """
         with self._lock:
             row = self._conn.execute(
@@ -226,7 +239,7 @@ class WaypointStore:
         return _map_row(row)
 
     def rename_map(self, map_id: str, name: str) -> bool:
-        """Переименовать карту. ``db_path`` не двигает — это шаг 2 (#4346)."""
+        """Переименовать карту. ``db_path`` не меняется: файл базы остаётся за этой строкой (#4346)."""
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE maps SET name = ? WHERE map_id = ?", (name, map_id)
@@ -244,8 +257,9 @@ class WaypointStore:
     def delete_inactive_maps_by_name(self, name: str) -> int:
         """Удалить строки карт с именем ``name`` (без учёта регистра), кроме активной; их точки - каскадом.
 
-        Активную карту так не удалить (#4392): её геометрия - единственная база rtabmap, строку-описание без
-        базы оставить нельзя. Возвращает число удалённых строк (``0`` - таких неактивных карт нет).
+        Активную карту так не удалить (#4392): она загружена в узел rtabmap, и без её строки неизвестно, что
+        в узле. Файлы баз удалённых карт остаются на томе карт (#4346): он на другой Pi. Возвращает число
+        удалённых строк (``0`` - таких неактивных карт нет).
         """
         wanted = map_name_key(name)
         if not wanted:

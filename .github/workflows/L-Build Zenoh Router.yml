@@ -1,0 +1,123 @@
+name: "L: Build Zenoh Router"
+
+# Образ роутера zenoh с исправлением возврата ExprId (ADR-0179, карточка #5242).
+# Рецепт — docker/common/zenoh-router/. Имя образа называет версию zenoh и исправление, плавающего тега нет:
+# готовый образ не пересобирается, другая версия или другой патч — другое имя.
+#
+# Сборка идёт без эмуляции (см. Dockerfile): компилятор работает на раннере и собирает под linux/arm64.
+
+on:
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: 'Пересобрать, даже если образ с таким именем уже лежит в реестре'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-zenoh-router
+  cancel-in-progress: false
+
+env:
+  LOCAL_REGISTRY: localhost:5000
+  ROUTER_IMAGE: localhost:5000/krikz/rob_box:zenoh-router-1.10.2-pr2835
+
+jobs:
+  build-zenoh-router:
+    runs-on: [self-hosted, rob-box]
+    timeout-minutes: 120
+    steps:
+      - name: Clean stale submodules
+        run: |
+          rm -rf src/ros2leds src/vesc_nexus 2>/dev/null || true
+          git sparse-checkout disable 2>/dev/null || true
+          git checkout --force HEAD 2>/dev/null || true
+
+      - name: Checkout repository
+        # Субмодули не нужны: в образ идёт только docker/common/zenoh-router.
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+          clean: true
+
+      - name: Check registry
+        id: plan
+        env:
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          echo "Образ: ${ROUTER_IMAGE}"
+          in_registry=false
+          if bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${ROUTER_IMAGE##*:}" >/dev/null 2>&1; then
+            in_registry=true
+          fi
+          if [ "$REBUILD" != "true" ] && [ "$in_registry" = "true" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "✅ уже в реестре — сборка не нужна"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "🔨 собираем"
+          fi
+
+      - name: Build zenoh router image
+        if: steps.plan.outputs.exists != 'true'
+        uses: ./.github/actions/l-build-service
+        with:
+          service-name: zenoh-router
+          dockerfile-path: docker/common/zenoh-router/Dockerfile
+          build-context: docker/common/zenoh-router
+          tags: ${{ env.ROUTER_IMAGE }}
+
+      - name: Verify image is in registry
+        run: bash scripts/ci/verify-image-in-registry.sh "$LOCAL_REGISTRY" "${ROUTER_IMAGE##*:}"
+
+      # Образ собран без эмуляции, а работать ему на arm64. Проверяем сам результат: zenohd запускается, плагин REST
+      # (его собирает тот же кросс-компилятор, грузит dlopen) отвечает на адресе, по которому healthcheck и деплой
+      # судят о роутере. Раннер — контейнер с docker.sock хоста, поэтому файлы проекта кладём docker cp, не томом.
+      - name: Smoke — zenohd под arm64 называет версию
+        run: |
+          docker pull "$ROUTER_IMAGE" >/dev/null
+          docker run --rm --platform linux/arm64 --entrypoint /zenohd "$ROUTER_IMAGE" --version \
+            > /tmp/zenohd-version.txt 2>&1 || { cat /tmp/zenohd-version.txt; exit 1; }
+          cat /tmp/zenohd-version.txt
+          grep -q "zenohd v1\.10\.2-modified" /tmp/zenohd-version.txt
+
+      - name: Smoke — роутер стартует скриптом проекта, REST отвечает
+        run: |
+          docker rm -f zenoh-router-smoke >/dev/null 2>&1 || true
+          docker create --name zenoh-router-smoke --platform linux/arm64 \
+            -e ZENOH_LISTEN_IP=0.0.0.0 -e ZENOH_CONNECT_ENDPOINTS=tcp/127.0.0.1:1 -e RUST_LOG=zenoh=info \
+            --entrypoint /bin/sh "$ROUTER_IMAGE" /scripts/start_zenoh_router.sh >/dev/null
+          docker cp docker/common/config zenoh-router-smoke:/common_config
+          docker cp docker/common/scripts/zenoh-router zenoh-router-smoke:/scripts
+          docker start zenoh-router-smoke >/dev/null
+          answer=""
+          for attempt in $(seq 1 30); do
+            answer="$(docker exec zenoh-router-smoke wget -qO- http://localhost:8000/@/local/router 2>/dev/null \
+              || true)"
+            [ -n "$answer" ] && break
+            sleep 2
+          done
+          docker logs zenoh-router-smoke > /tmp/zenoh-router-smoke.log 2>&1 || true
+          tail -n 15 /tmp/zenoh-router-smoke.log
+          [ -n "$answer" ] || { echo "❌ REST роутера не ответил за 60 с"; exit 1; }
+          echo "REST: ${answer:0:160}"
+          grep -q "Successfully started plugin rest" /tmp/zenoh-router-smoke.log \
+            || { echo "❌ в журнале нет строки о запуске плагина rest"; exit 1; }
+
+      - name: Remove smoke container
+        if: always()
+        run: docker rm -f zenoh-router-smoke >/dev/null 2>&1 || true
+
+      - name: Summary
+        run: |
+          {
+            echo "## Образ роутера zenoh"
+            echo ""
+            echo "\`${ROUTER_IMAGE}\`"
+            echo ""
+            echo "Проверка работы — по docker/common/zenoh-router/README.md."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -9,6 +9,20 @@ HIL 06.11 / 09.11 (`docs/research/2026-11-05-nav2-hil-tuning.md` §8, §10): п�
 (`proximity.gap` и её порог, вызывающий передаёт его сам): нового числа модуль не вводит.
 Вызывающий шлёт `Spin` на возвращённый угол и только потом `FollowPath`. Угол `None` —
 Spin не слать.
+
+Что из этого работает на роботе (08.12.2026). Узел дерева зовёт `turn_before_follow`, и в ней
+один случай: цель позади и смотрит назад — разворот лицом к пути (`turn_to_path_behind`), проверен
+в HIL. Ветка «нос в стене» (`free_spin`) узлом не вызывается. До 08.12 она не работала ни разу:
+узел дерева не получал скан, а штатный `Spin` Humble читал угол до его появления на доске. Её
+проверка дуги ничего не отсекает (`ARC_CLEARANCE_M = 0`, зазор отрицательным не бывает), а при
+зазоре носа меньше 0.09 м угол корпуса вокруг задней оси выходит вперёд за линию носа на 0.092 м.
+Включать её можно после прогона в HIL со сценой «нос в перегородке»; функция и её тесты оставлены.
+
+Кто ведёт ход назад (#5444). Когда путь уходит назад, а разворота не будет («сдай назад», тупик), DWB едет по
+нему задом. Его критик `PreferForward` штрафует любой ход назад — он решает ничью оценок у дверей (#4475) и не
+знает, куда ведёт путь: стенд разворотов 11.12.2026, 0.8 м назад — 8.6–15.5 с и 7–17 смен знака скорости вместо
+6.5–7.0 с без единой. Узел дерева поэтому спрашивает ещё и `path_behind` и такой путь отдаёт второму
+экземпляру DWB, без этого критика.
 """
 
 from __future__ import annotations
@@ -36,6 +50,10 @@ ARC_CLEARANCE_M = 0.0
 REAR_AXLE_X_M = -0.144
 #: Первая точка пути дальше этого — уже «куда ехать», а не сама поза робота.
 PATH_STEP_M = 0.05
+#: Задним ходом — только короткий путь («сдай назад»). Длиннее — разворот лицом к пути, куда бы ни смотрела
+#: цель. Граница — где два разворота на 180° окупаются ходом вперёд: 2·π / 0.6 рад/с ≈ 10.5 с против разницы
+#: хода назад 0.10 м/с и вперёд 0.15 м/с, 3.3 с на метр, — около 3 м (скорости DWB из nav2_params.yaml).
+BACK_UP_MAX_M = 3.0
 
 
 def wrap_angle(angle: float) -> float:
@@ -127,6 +145,168 @@ def _arc_holds(
         if body_gap(body, _swept_pose(pose, spin * i / n, pivot_x), points) < clearance_m:
             return False
     return True
+
+
+def _outside_body(body: Body, pose: Pose, points: Sequence[Point]) -> Tuple[Point, ...]:
+    """Точки вне корпуса в позе ``pose``.
+
+    Колёса, сам корпус и отражения внутри контура отбрасываются — так же, как у защиты
+    (`proximity.nearest_threat`, ``gap > 0``): иначе любой разворот «задевал» бы их.
+    """
+    return tuple((x, y) for x, y in points if body.gap(*_world_to_body(pose, x, y)) > 0.0)
+
+
+def _arc_clear(
+    body: Body,
+    pose: Pose,
+    points: Sequence[Point],
+    spin: float,
+    clearance_m: float,
+    step_rad: float,
+    pivot_x: float,
+    min_points: int,
+) -> bool:
+    """На каждом шаге поворота до ``spin`` ближе ``clearance_m`` меньше ``min_points`` точек.
+
+    Счёт точек — как у защиты: одиночный луч-призрак её не останавливает (`min_points`),
+    значит и разворот не запрещает.
+    """
+    n = max(1, int(math.ceil(abs(spin) / step_rad)))
+    for i in range(1, n + 1):
+        turned = _swept_pose(pose, spin * i / n, pivot_x)
+        close = 0
+        for x, y in points:
+            if body.gap(*_world_to_body(turned, x, y)) < clearance_m:
+                close += 1
+                if close >= min_points:
+                    return False
+    return True
+
+
+def _path_heading_point(body: Body, pose: Pose, path: Sequence[Point]) -> Optional[Point]:
+    """Точка, по которой судят, куда уходит путь: первая дальше длины корпуса от базы.
+
+    Путь NavFn идёт по клеткам costmap и у старта гуляет на клетку вбок (0.05 м). На полдлины
+    корпуса это 9° ошибки азимута — HIL 08.12: разворот на 170° вместо 177°, нос в 0.17 м от
+    проёма смотрит мимо оси, защита стопит по косяку. На длину корпуса — вдвое меньше. Мера
+    взята из того же footprint, нового числа нет. Путь короче корпуса — ``None``: цель рядом,
+    разворот до хода ничего не даёт.
+    """
+    px, py, _yaw = pose
+    reach = body.x_max - body.x_min
+    for x, y in path:
+        if math.hypot(float(x) - px, float(y) - py) > reach:
+            return float(x), float(y)
+    return None
+
+
+def turn_to_path_behind(
+    body: Body,
+    pose: Pose,
+    points: Sequence[Point],
+    path: Sequence[Point],
+    clearance_m: float,
+    *,
+    min_points: int = WALL_MIN_POINTS,
+    step_rad: float = HEADING_STEP_RAD,
+    pivot_x: float = REAR_AXLE_X_M,
+) -> Optional[float]:
+    """Разворот на месте лицом к пути, который уходит назад. ``None`` — не крутить.
+
+    HIL 08.12 (#4475, `docs/research/2026-11-05-nav2-hil-tuning.md` §14): цель позади —
+    DWB при `min_vel_x: -0.1` едет к ней задним ходом, 0.1 м/с, корпус уводит к стене,
+    защита стопит. У проёма 0.90 м так прошли 16 прогонов из 20, без стопов и восстановлений — два.
+
+    Путь позади — первая его точка дальше длины корпуса лежит дальше ±90° от курса:
+    идти по нему можно только задом. Тогда угол — азимут этой точки, в короткую сторону;
+    если та дуга занята, в длинную. Зазор на всей дуге не меньше ``clearance_m`` — это
+    порог защиты для разворота на месте (`spin_stop_m`): на меньшем она остановит корпус
+    посреди поворота. В тупике 1.1 м такой дуги нет — ``None``, и DWB пятится как раньше.
+
+    Дуга проверяется дважды: вокруг ``pivot_x`` (задняя ось, так вращается сим-шасси) и
+    вокруг базы. Центр вращения живого робота не мерен (§10.4), а углы корпуса в этих двух
+    случаях заметают разное: передние шире вокруг задней оси, задние — вокруг базы.
+    """
+    if step_rad <= 0.0:
+        raise ValueError(f"step_rad > 0, получено {step_rad}")
+    if clearance_m <= 0.0 or min_points < 1:
+        raise ValueError(f"нужно clearance_m > 0 и min_points ≥ 1, получено {clearance_m}, {min_points}")
+    target = _path_heading_point(body, pose, path)
+    if target is None:
+        return None
+    toward = _bearing(pose, target)
+    if abs(toward) <= math.pi / 2:
+        return None
+    pts = _outside_body(body, pose, tuple((float(x), float(y)) for x, y in points))
+    pivots = tuple(dict.fromkeys((pivot_x, 0.0)))
+    sign = 1.0 if toward >= 0.0 else -1.0
+    for spin in (toward, toward - sign * 2.0 * math.pi):
+        if all(_arc_clear(body, pose, pts, spin, clearance_m, step_rad, pivot, min_points) for pivot in pivots):
+            return spin
+    return None
+
+
+def path_behind(body: Body, pose: Pose, path: Sequence[Point]) -> bool:
+    """Путь уходит назад: идти по нему от позы ``pose`` можно только задом (#5444).
+
+    Та же мера, что у разворота (`turn_to_path_behind`): первая точка пути дальше длины корпуса лежит дальше
+    ±90° от курса. Путь короче корпуса судят по его концу, если тот дальше ``PATH_STEP_M``: цель в полуметре
+    позади — тоже ход назад, а разворот перед таким ходом не нужен и там, и там.
+
+    Сама по себе функция не решает, ехать ли задом: путь позади узел дерева сначала предлагает развернуть
+    (`turn_before_follow`). Задом едут, когда разворота нет, — тогда FollowPath получает контроллер без штрафа
+    за ход назад.
+    """
+    target = _path_heading_point(body, pose, path)
+    if target is None and path:
+        x, y = path[-1]
+        if math.hypot(float(x) - pose[0], float(y) - pose[1]) > PATH_STEP_M:
+            target = (float(x), float(y))
+    return target is not None and abs(_bearing(pose, target)) > math.pi / 2
+
+
+def path_length(path: Sequence[Point]) -> float:
+    """Длина пути по его точкам, м."""
+    points = [(float(x), float(y)) for x, y in path]
+    return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:]))
+
+
+def turn_before_follow(
+    body: Body,
+    pose: Pose,
+    points: Sequence[Point],
+    path: Sequence[Point],
+    clearance_m: float,
+    goal_yaw: Optional[float],
+    *,
+    min_points: int = WALL_MIN_POINTS,
+    step_rad: float = HEADING_STEP_RAD,
+    pivot_x: float = REAR_AXLE_X_M,
+) -> Optional[float]:
+    """Угол разворота, который дерево шлёт перед FollowPath. ``None`` — не крутить.
+
+    ``goal_yaw`` — курс цели в системе ``pose``; ``None`` — неизвестен.
+    Путь уходит назад и дуга свободна — разворот лицом к пути (`turn_to_path_behind`), если верно
+    хотя бы одно:
+
+    * цель смотрит от текущего курса дальше ±90°: корпусу всё равно разворачиваться, и лучше
+      сделать это до хода, чем ехать метры задом и доворачивать у цели;
+    * путь длиннее ``BACK_UP_MAX_M``: это не «сдай назад», а дорога. HIL 08.12 на этаже: из
+      комнаты в комнату с тем же курсом (обе по одну сторону коридора) робот выезжал задом через
+      дверь и дальше по коридору — 8–31 восстановление на выезд, до отказа цели; из комнаты в
+      комнату напротив (курс цели обратный, разворот был) — 39 с без единого восстановления.
+
+    Короткий путь назад к цели, которая смотрит туда же, куда нос («сдай назад»), или с неизвестным
+    курсом — разворота нет, DWB пятится как раньше.
+
+    `free_spin` («нос в стене») сюда не входит — см. заголовок модуля.
+    """
+    same_way = goal_yaw is None or abs(wrap_angle(float(goal_yaw) - pose[2])) <= math.pi / 2
+    if same_way and path_length(path) <= BACK_UP_MAX_M:
+        return None
+    return turn_to_path_behind(
+        body, pose, points, path, clearance_m, min_points=min_points, step_rad=step_rad, pivot_x=pivot_x
+    )
 
 
 def free_spin(

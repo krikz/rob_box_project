@@ -110,11 +110,40 @@ def test_yandex_voice_by_name_follows_the_sounding_provider(node):
     assert node.test_llm.calls == 0
 
 
-def test_voice_of_another_provider_is_not_guessed(node):
-    """«Весельчак» - голос MiniMax: на Yandex такого имени в реестре нет - решает модель, а не угадывание кодом."""
+def test_voice_of_another_provider_is_found_in_the_catalog_and_carries_the_provider(node):
+    """«Весельчак» - голос MiniMax: при звучащем Yandex его находит второй круг реестра (голоса остальных провайдеров,
+    #5492) и ``set_voice`` получает и провайдера. Раньше решала модель - и путала провайдеров (марафон n403)."""
     node._actual_tts_provider = "yandex"
     _say(node, "Робот, говори голосом Весельчак")
-    assert node.test_tools.calls == [] and node.test_llm.calls == 1
+    assert node.test_tools.calls == [("set_voice", {"voice": "English_Jovialman", "provider": "minimax"})]
+    assert node.test_llm.calls == 0
+
+
+@pytest.mark.parametrize("phrase, voice", [
+    ("Робот, говори химерой", "chimera_male"),
+    ("Робот, говори химерой детским", "chimera_child"),
+    ("Робот, включи женскую химеру", "chimera_female"),
+    ("Робот, говори голосом химеры", "chimera_male"),
+])
+def test_chimera_is_called_by_its_name_like_any_voice(node, phrase, voice):
+    """Слово Шифу 11.12 (#5492): «говори химерой детским … или химера - тогда включится химера мужской». Движок зовут
+    его именем, слово «голос» не обязательно; ход без модели."""
+    _say(node, phrase)
+    assert node.test_tools.calls == [("set_voice", {"voice": voice, "provider": "chimera"})]
+    assert node.test_llm.calls == 0
+
+
+def test_while_chimera_sounds_another_voice_is_called_by_name_too(node):
+    node._actual_tts_provider = "chimera"
+    _say(node, "Робот, говори голосом надёжного мужика")
+    assert node.test_tools.calls == [("set_voice", {"voice": "Russian_ReliableMan", "provider": "minimax"})]
+    assert node.test_llm.calls == 0
+
+
+def test_a_phrase_said_by_chimera_once_is_not_a_voice_change(node):
+    """«Скажи химерой привет» - разовая фраза Химерой (семья ``chimera``), а не смена голоса: решает модель."""
+    _say(node, "Робот, скажи химерой привет")
+    assert not [call for call in node.test_tools.calls if call[0] == "set_voice"]
 
 
 @pytest.mark.parametrize("phrase", [
@@ -221,10 +250,24 @@ def test_every_alias_of_the_registry_is_a_name_the_tier1_grammar_resolves():
             assert command is not None and command.kind == "set_voice" and command.args["voice"] == voice, (key, alias)
 
 
+def _own(voices):
+    """Голоса звучащего провайдера в реестре хода: записи до ссылок ``провайдер:id`` на голоса остальных (#5492)."""
+    from rob_box_dialog.grammar import own_voices
+
+    return own_voices(voices)
+
+
 def test_tts_voices_follow_the_sounding_provider_then_the_parameter_then_the_robot_default():
     facts = types.SimpleNamespace(_actual_tts_provider="yandex")
-    assert tts_voices(facts) == named_voices_for("yandex")
+    assert _own(tts_voices(facts)) == named_voices_for("yandex")
     label = types.SimpleNamespace(_actual_tts_provider="prefetch")  # метка не из каталога факт не заменяет (#4024)
-    assert tts_voices(label) == named_voices_for("minimax"), "нет параметра - провайдер робота по умолчанию"
+    assert _own(tts_voices(label)) == named_voices_for("minimax"), "нет параметра - провайдер робота по умолчанию"
     param = types.SimpleNamespace(_actual_tts_provider=None, get_parameter=lambda _n: types.SimpleNamespace(value="silero"))
-    assert tts_voices(param) == named_voices_for("silero")
+    assert _own(tts_voices(param)) == named_voices_for("silero")
+
+
+def test_tts_voices_carry_the_voices_of_other_providers_as_references():
+    voices = tts_voices(types.SimpleNamespace(_actual_tts_provider="minimax"))
+    refs = [entry[0] for entry in voices if entry not in _own(voices)]
+    assert len(refs) == sum(len(ids) for provider, ids in PROVIDER_VOICES.items() if provider != "minimax")
+    assert "chimera:chimera_male" in refs and "yandex:alena" in refs and "silero:aidar" in refs

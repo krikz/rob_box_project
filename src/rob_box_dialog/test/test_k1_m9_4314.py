@@ -166,10 +166,11 @@ def test_asked_range_from_the_person_words(text, asked):
 
 
 def test_n802_short_count_is_built_by_code_to_forty():
-    """00:04:35 М9: модель досчитала до десяти - числа до сорока строит код, выступлением по десятку."""
+    """00:04:35 М9: модель досчитала до десяти - числа до сорока строит код, выступлением по сегментам счёта."""
     full = counting.full_count(Command(speech=N802_SPEECH), N802_TEXT)
     assert full is not None and full.speech is None and full.perform is not None
-    assert full.perform.kind == "poem" and len(full.perform.segments) == 4
+    assert full.perform.kind == "poem" and len(full.perform.segments) == 40 // kn.COUNT_PER_SEGMENT
+    assert counting.staged(Command(speech=N802_SPEECH), N802_TEXT).perform.segments == full.perform.segments
     said = [n for segment in full.perform.segments for n in counting.said_numbers(segment)]
     assert said == list(range(1, 41))
     assert all(len(s) <= kn.SEGMENT_MAX_CHARS for s in full.perform.segments)

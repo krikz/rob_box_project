@@ -1,0 +1,40 @@
+{
+  // Роутер-шлюз «робот — площадка» (ADR-0178 §2.2). Отдельный контейнер zenohd на Main Pi.
+  //
+  // Зачем отдельный. Правила доступа и потери при заторе живут только здесь. Роутер платы
+  // (docker/common/config/zenoh_router_config.json5) не меняется и не перезапускается; ошибка в правилах
+  // отрезает площадку, а не ломает робота.
+  //
+  // Этот файл — шаблон. Блок access_control в него вставляет scripts/quest/render_site_gateway.py из
+  // whitelist.yaml; адреса при старте подставляет docker/common/scripts/zenoh-router/start_zenoh_site_gateway.sh:
+  //   ZENOH_LISTEN_IP      адрес роутера этой платы
+  //   ZENOH_SITE_ENDPOINT  адрес роутера площадки, протокол не tcp (ws/<адрес>:7448)
+  mode: "router",
+
+  // Оба соединения исходящие. Шлюз повторяет подключение без предела: площадка недоступна — робот работает.
+  connect: {
+    timeout_ms: { router: -1, peer: -1, client: 0 },
+    endpoints: ["tcp/${ZENOH_LISTEN_IP}:7447", "${ZENOH_SITE_ENDPOINT}"],
+    exit_on_failure: { router: false, peer: false, client: true },
+    retry: { period_init_ms: 1000, period_max_ms: 4000, period_increase_factor: 2 },
+  },
+
+  // Шлюз никого не принимает: слушает только петлевой адрес.
+  listen: { endpoints: ["tcp/127.0.0.1:7449"] },
+  scouting: { multicast: { enabled: false } },
+
+  // Потери при заторе (ADR-0178 §2.4). Всё, что публикуется в линк к площадке, при заторе теряется, а не ждёт:
+  // иначе издатель RELIABLE + KEEP_ALL на роботе стоит в publish(), пока линк не освободится.
+  qos: {
+    network: [
+      { id: "site-lossy", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
+        key_exprs: ["**"], overwrite: { congestion_control: "drop" } },
+    ],
+  },
+
+  // @@ACCESS_CONTROL@@
+
+  // Состояние шлюза читает healthcheck: http://127.0.0.1:8001/@/local/router
+  adminspace: { enabled: true, permissions: { read: true, write: false } },
+  plugins: { rest: { http_port: "127.0.0.1:8001" } },
+}

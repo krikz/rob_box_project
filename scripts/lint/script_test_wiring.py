@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""Гард «тест написан, но не в CI» для двух каталогов (issue #5176, ADR-0057).
+"""Гард «тест написан, но не в CI» для трёх каталогов (issue #5176, ADR-0057).
 
 ``tests/unit/scripts/`` и ``tests/unit/e2e_scripts/`` ни один workflow не гоняет
 целиком: там есть файлы, которым нужен робот или сеть (``G-Lint Code.yml``,
 комментарий у шага issue #2846). Новые ``test_*.py`` подключаются поштучно.
 Без гарда откат фикса проходит CI незамеченным — так прошли #5170 и #5077.
+
+``scripts/ci/tests/`` добавлен 10.12.2026: каталог тоже подключается поштучно,
+и семь ``test_*.py`` в нём не называл ни один workflow. Среди них
+``test_verify_prod_local_tags.py`` — тесты предпроверки деплоя #5110, пролежавшие
+так с 23.11 (подключён в #5429). Четыре ``test_deployment_issue_dedup_*`` стояли
+только в ``paths:`` шаблоном со звёздочкой: правка их запускала workflow, а сами
+они не шли.
 
 Правило для ``test_*.py`` этих каталогов:
 
@@ -37,7 +44,7 @@ from typing import Optional, Sequence
 
 REPO = Path(__file__).resolve().parents[2]
 ALLOW = Path(__file__).resolve().with_name("script_test_wiring_allow.json")
-DIRS = ("tests/unit/scripts", "tests/unit/e2e_scripts")
+DIRS = ("tests/unit/scripts", "tests/unit/e2e_scripts", "scripts/ci/tests")
 WF_DIR = REPO / ".github" / "workflows"
 
 
@@ -147,9 +154,13 @@ def grandfathered(develop_ref: str) -> set[str]:
     """
     ref_text = workflow_text_at(develop_ref)
     exempt = {name for name in names_at(develop_ref) if name not in ref_text}
-    if _ref_exists("HEAD") and "script_test_wiring.py" in workflow_text_at("HEAD"):
-        wired_now = {name for name in names_at("HEAD") if name in workflow_text_at("HEAD")}
-        exempt -= wired_now
+    if _ref_exists("HEAD"):
+        # Текст workflow на HEAD читается один раз: это по вызову git на каждый файл
+        # workflow, а раньше он перечитывался для каждого имени теста.
+        head_text = workflow_text_at("HEAD")
+        if "script_test_wiring.py" in head_text:
+            wired_now = {name for name in names_at("HEAD") if name in head_text}
+            exempt -= wired_now
     return exempt
 
 
@@ -167,7 +178,7 @@ def check(ref: str, root: Path = REPO, allow_path: Path = ALLOW) -> tuple[int, s
     if missing:
         listed = "\n".join(f"  - {name}" for name in missing)
         return 1, (
-            "FAIL: новый test_*.py в tests/unit/scripts или tests/unit/e2e_scripts "
+            f"FAIL: новый test_*.py в {', '.join(DIRS)} "
             "не подключён ни к одному .github/workflows/*.yml и не назван в "
             f"scripts/lint/script_test_wiring_allow.json с причиной (issue #5176):\n{listed}\n"
             "Каталоги целиком не гоняются: там есть тесты робота и сети. "

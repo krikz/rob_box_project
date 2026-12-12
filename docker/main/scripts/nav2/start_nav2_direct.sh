@@ -7,7 +7,7 @@ echo "Starting Nav2 nodes directly..."
 
 # Source ROS2
 source /opt/ros/humble/setup.bash
-# #4475: WouldSpinOnStall зовёт rob_box_teleop.turn_in_place.free_spin — тот файл,
+# #4475: WouldSpinOnStall зовёт rob_box_teleop.turn_in_place.turn_before_follow — тот файл,
 # что проверяет pytest. Том compose кладёт пакет в /opt/rob_box/teleop.
 if [ -d /opt/rob_box/teleop/rob_box_teleop ]; then
     export PYTHONPATH="/opt/rob_box/teleop${PYTHONPATH:+:}${PYTHONPATH}"
@@ -19,14 +19,25 @@ source /ros_scripts/use_sim_time.sh
 
 PARAMS="/config/nav2/nav2_params.yaml"
 
-# Только профиль docker/sim (шаг 6 плана Gazebo). На роботе обе переменные пусты,
-# и команды узлов те же (tests/unit/docker/test_main_scripts_use_sim_time.py).
-#   NAV2_PARAMS_OVERLAYS — yaml через пробел, кладутся --params-file ПОСЛЕ
-#     nav2_params.yaml: одноимённые параметры оверлея сильнее. Копии
-#     nav2_params.yaml под сим нет — оверлей меняет только то, что сравнивают.
-#   NAV2_SMOOTH_CMD_VEL=true — цепочка как в nav2_bringup navigation_launch.py:
-#     controller_server → cmd_vel_nav → velocity_smoother → cmd_vel (twist_mux).
-#     Без неё smoother слушает тот же cmd_vel и пишет в никуда.
+#   NAV2_PARAMS_OVERLAYS — только профиль docker/sim (шаг 6 плана Gazebo), на роботе пусто.
+#     yaml через пробел, кладутся --params-file ПОСЛЕ nav2_params.yaml: одноимённые
+#     параметры оверлея сильнее. Копии nav2_params.yaml под сим нет — оверлей меняет
+#     только то, что сравнивают.
+#   NAV2_SMOOTH_CMD_VEL=true — сглаживатель в цепочке команды, как в nav2_bringup
+#     navigation_launch.py: controller_server и behavior_server → cmd_vel_nav →
+#     velocity_smoother → cmd_vel (twist_mux). На роботе её ставит compose (#5455, решение
+#     владельца 11.12.2026): DWB меняет команду скачками, колёсная одометрия open_loop
+#     интегрирует команду до ограничителя шасси и уходит от корпуса — на стенде до 7.6° за
+#     0.3 с. Spin и BackUp идут тем же путём: штатный Spin стартует ступенькой с нуля до
+#     max_rotational_vel. Без переменной (или false) smoother слушает тот же cmd_vel и
+#     пишет в никуда, а контроллер и поведения пишут в mux сами.
+#   NAV2_BT_PLUGIN_CHECK — только профиль docker/sim (#5484), на роботе пусто. Дерево поведения приходит из
+#     чекаута, плагин дерева в чистом симе — из образа сима. Образ старше дерева — bt_navigator не загружает
+#     дерево с незнакомым узлом и не активируется, без строки о причине. Скрипт по этому пути сверяет отметку
+#     образа с исходниками чекаута (docker/sim/nav2_plugin_fresh.sh): не сошлось — узлы не стартуют.
+if [ -n "${NAV2_BT_PLUGIN_CHECK:-}" ]; then
+    bash "$NAV2_BT_PLUGIN_CHECK"
+fi
 PARAMS_ARGS=(--params-file "$PARAMS")
 read -r -a OVERLAYS <<< "${NAV2_PARAMS_OVERLAYS:-}"
 for overlay in "${OVERLAYS[@]}"; do
@@ -56,13 +67,15 @@ case "${NAV2_SPEED_MASK_YAML:-}" in
         ;;
 esac
 CONTROLLER_REMAP=()
+BEHAVIOR_REMAP=()
 SMOOTHER_REMAP=()
 case "${NAV2_SMOOTH_CMD_VEL:-false}" in
     false) ;;
     true)
         CONTROLLER_REMAP=(-r cmd_vel:=cmd_vel_nav)
+        BEHAVIOR_REMAP=(-r cmd_vel:=cmd_vel_nav)
         SMOOTHER_REMAP=(-r cmd_vel:=cmd_vel_nav -r cmd_vel_smoothed:=cmd_vel)
-        echo "velocity_smoother в цепочке: cmd_vel_nav → cmd_vel"
+        echo "velocity_smoother в цепочке: controller_server и behavior_server → cmd_vel_nav → cmd_vel"
         ;;
     *)
         echo "❌ ОШИБКА: NAV2_SMOOTH_CMD_VEL='$NAV2_SMOOTH_CMD_VEL' — только true или false" >&2
@@ -76,20 +89,92 @@ esac
 # известный startup race, который деплой-воркфлоу ловит как critical_log.
 # На таймауте продолжаем с warning (Nav2 всё равно стартует), чтобы не
 # уходить в restart-loop: отсутствие odometry останется видимым в логах.
+# Список тем читает команда-инструмент без демона ros2 (#5516). Простой `ros2 topic list` запускал в контейнере
+# демон ros2, и тот жил до пересоздания контейнера: на роботе 12.12.2026 — 68 МиБ через 5 минут после старта.
+# Команда идёт через ros_tool.sh: режим client и без своих сообщений в /parameter_events (#5242).
+# stderr закрыт: пока роутер платы не поднялся, инструмент пишет ошибку zenoh, а проверка журналов деплоя
+# считает такие строки отказом. Чтобы «список не прочитан» не выглядел как «темы нет», функция различает их
+# кодом: 0 — /odom в списке; 1 — список прочитан, темы нет; 2 — список прочитать не удалось.
+odom_topic_listed() {
+    local topics
+    if ! topics="$(/ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null)" || [ -z "$topics" ]; then
+        return 2
+    fi
+    grep -q "^/odom$" <<<"$topics"
+}
 echo "Waiting for /odom topic (odometry readiness)..."
-TIMEOUT=30
-ELAPSED=0
-while ! ros2 topic list | grep -q "^/odom$"; do
-    if [ $ELAPSED -ge $TIMEOUT ]; then
+# Срок считается по часам, а не по числу попыток: одна попытка без демона идёт на роботе 1,7–1,9 с (замер
+# 12.12.2026, 217 тем; через демон 1,1 с), а при недоступном роутере платы — до трёх.
+# NAV2_ODOM_WAIT_S меняет срок (для тестов); на роботе не задаётся.
+TIMEOUT="${NAV2_ODOM_WAIT_S:-30}"
+ODOM_DEADLINE=$((SECONDS + TIMEOUT))
+while true; do
+    ODOM_CHECK=0
+    odom_topic_listed || ODOM_CHECK=$?
+    if [ "$ODOM_CHECK" -eq 0 ]; then
+        echo "✓ /odom topic found"
+        break
+    fi
+    if [ "$SECONDS" -ge "$ODOM_DEADLINE" ]; then
         echo "WARNING: /odom topic not found after ${TIMEOUT}s — starting Nav2 anyway"
+        if [ "$ODOM_CHECK" -eq 2 ]; then
+            echo "WARNING: список тем не прочитан: ros_tool.sh вернул отказ или пустой вывод — проверь роутер zenoh платы"
+        fi
         break
     fi
     sleep 1
-    ELAPSED=$((ELAPSED + 1))
 done
-if ros2 topic list | grep -q "^/odom$"; then
-    echo "✓ /odom topic found"
-fi
+
+# Штатная остановка (#5321). docker stop шлёт SIGTERM этому скрипту: он PID 1 контейнера, а PID 1 без
+# обработчика сигнал не получает вовсе. Узлы работали до SIGKILL по сроку docker (на роботе 10 с, в HIL —
+# все 150 с) и не проходили deactivate/cleanup.
+# Сигнал уходит самим узлам: каждый — ребёнок обёртки `ros2 run`, а обёртка Humble ребёнку его не передаёт.
+# rclcpp ловит SIGTERM и завершает узел штатно; обёртка выходит следом, её и ждёт wait. Обёртку не трогаем:
+# убитая раньше узла, она осиротила бы его, wait вернулся бы сразу, и контейнер вышел бы посреди остановки.
+# Обёртка без детей (узел запущен без неё) получает сигнал сама.
+# Ждём узлы свой срок, а не срок docker (#5360). Обычно они выходят за 0.7–1.3 с (Loki, 17 остановок
+# 09–10.12.2026). Узел, не закрывший сессию zenoh, сам не выходит никогда: controller_server в двух деплоях из
+# девятнадцати остановок — его убивал docker через 10–20 с, и в журнале не оставалось, кто это был. По сроку
+# оставшимся уходит SIGKILL, а их имена — в журнал. Срок меньше 10 с, которые docker stop даёт контейнеру.
+NAV2_STOP_WAIT_S="${NAV2_STOP_WAIT_S:-6}"
+
+# Имена узлов под обёрткой `ros2 run`: имя исполняемого файла из командной строки ребёнка.
+node_names() {
+    local child
+    for child in $(pgrep -P "$1" 2>/dev/null || true); do
+        basename "$(tr '\0' '\n' <"/proc/$child/cmdline" 2>/dev/null | head -n 1)" 2>/dev/null || true
+    done
+}
+
+stop_nodes() {
+    trap '' TERM INT
+    echo "[start_nav2_direct.sh] остановка: SIGTERM узлам Nav2, жду их выхода" >&2
+    local wrapper
+    for wrapper in $(jobs -p); do
+        if ! pkill -TERM -P "$wrapper" 2>/dev/null; then
+            kill -TERM "$wrapper" 2>/dev/null || true
+        fi
+    done
+    local deadline=$((SECONDS + NAV2_STOP_WAIT_S)) left="" names=""
+    while [ -n "$(jobs -pr)" ] && [ "$SECONDS" -lt "$deadline" ]; do
+        sleep 0.2
+    done
+    left=$(jobs -pr)
+    if [ -z "$left" ]; then
+        wait
+        echo "[start_nav2_direct.sh] узлы Nav2 вышли" >&2
+        exit 143
+    fi
+    names=$(for wrapper in $left; do node_names "$wrapper"; done | sort | tr '\n' ' ')
+    echo "[start_nav2_direct.sh] не вышли за $NAV2_STOP_WAIT_S с после SIGTERM: ${names% } — SIGKILL" >&2
+    for wrapper in $left; do
+        pkill -KILL -P "$wrapper" 2>/dev/null || true
+        kill -KILL "$wrapper" 2>/dev/null || true
+    done
+    wait
+    exit 143
+}
+trap stop_nodes TERM INT
 
 # Запуск lifecycle manager в фоне
 ros2 run nav2_lifecycle_manager lifecycle_manager \
@@ -129,6 +214,7 @@ ros2 run nav2_behaviors behavior_server \
     --ros-args \
     "${PARAMS_ARGS[@]}" \
     "${SIM_TIME_ROS_ARGS[@]}" \
+    "${BEHAVIOR_REMAP[@]}" \
     -r __node:=behavior_server \
     -r /tf:=tf \
     -r /tf_static:=tf_static &
@@ -186,6 +272,15 @@ if [ "$SPEED_ZONES_ON" = true ]; then
         -p autostart:=true \
         -p node_names:=[speed_mask_server,costmap_filter_info_server] &
 fi
+
+# Сторож lifecycle для healthcheck (#5242): один узел на всю жизнь контейнера
+# вместо нового узла на каждую проверку. Итог читает /scripts/healthcheck.sh.
+# disown — чтобы wait ниже ждал только узлы Nav2: обвязка сторожа вечная, и с
+# ней контейнер не завершился бы, даже когда все узлы умерли. `|| true`: голый
+# disown под set -e роняет скрипт, если сторож уже завершился («no such job»),
+# а сторож, который не запустился, должен покрасить healthcheck, а не убить Nav2.
+python3 /scripts/lifecycle_probe.py --supervise &
+disown "$!" 2>/dev/null || true
 
 # Держим скрипт живым
 wait

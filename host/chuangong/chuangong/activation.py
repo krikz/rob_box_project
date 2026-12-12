@@ -343,7 +343,11 @@ class ActivationMachine:
         origin: str | None,
         previous_release: dict[str, Any] | None,
     ) -> dict[str, Any]:
-        """Один вызов исполнителя. releases_root — корень бандлов, не чекаут (#5202)."""
+        """Один вызов исполнителя. releases_root — корень бандлов, не чекаут (#5202).
+
+        ``require_ready=True``: до остановки стека исполнитель сверяет, что бандлы и образы
+        нового и прежнего релиза лежат на плате (#4917).
+        """
         return self.executor(
             release,
             node,
@@ -353,6 +357,7 @@ class ActivationMachine:
             previous=origin,
             previous_release=previous_release,
             releases_root=self.cfg.releases_root,
+            require_ready=True,
         )
 
     def _executed(self, record: dict[str, Any], release: dict[str, Any], state: st.State) -> dict[str, Any]:

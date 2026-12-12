@@ -312,7 +312,7 @@ def test_activation_dry_run_has_fleet_order_health_and_would_transition(tmp_path
     ]
     assert all(step["execute"] is False for step in rec["plan"])
     assert all(
-        step["actions"] == ["compose_down", "switch_current", "host_migrations", "compose_up"] for step in rec["plan"]
+        step["actions"] == ["compose_down", "host_migrations", "compose_up", "switch_current"] for step in rec["plan"]
     )
     assert all("@sha256:" in ref for step in rec["plan"] for ref in step["images"].values())
     assert health.calls == [("vision", world.release["release"], True)]

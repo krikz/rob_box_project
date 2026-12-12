@@ -319,6 +319,15 @@ topics:
     # /voice/dialogue/response, его удалит PR-15
     writers_allowed: [dialog_node]
     readers: [telegram_node]
+  /dialog/chat/stop:
+    owner: telegram_node
+    type: std_msgs/String
+    status: live
+    introduced_by: "#4243"
+    # кнопка «стоп» в чате: просьба отменить ход чата (data = channel_ref telegram:<chat_id>); отменять ли
+    # и что ответить, решает диалог (DialogOutput kind=stopped)
+    writers_allowed: [telegram_node]
+    readers: [dialog_node]
   /telegram/session:
     # сессии чатов живут в dialog_node (rob_box_dialog.chats, PR-12a); снимок наружу пока не публикуется
     owner: dialog_node

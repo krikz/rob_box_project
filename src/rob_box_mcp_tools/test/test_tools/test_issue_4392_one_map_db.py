@@ -1,11 +1,14 @@
-"""#4392: база rtabmap одна - «Загрузил карту X» звучит, только если в базе и есть X (ADR-0148).
+"""#4392: «Загрузил карту X» звучит, только если X и загружена в узел rtabmap (ADR-0148).
 
 HIL 04.11 23:00-23:41: ``load_map("мастерская")`` перезагружал единственный ``/maps/rtabmap.db`` при любом имени и
 переключал «активную» карту в таблице ``maps`` - «Загрузил карту «мастерская».», хотя базу уже переписал
-``start_mapping("хил-офис")``. Теперь активная строка ``maps`` - единственное место правды о карте в базе: её
-переключает только новое картографирование, ``load_map`` с чужим именем честно отказывает, ``list_maps`` и FSM
-читают её же, ``delete_map`` забывает старые имена, а карту в базе не трогает. Цепочка фразы - как в #4363: тул →
-``MCPToolResult`` → ``ToolResult`` → ``owner_event`` → ``phrase_from_result``.
+``start_mapping("хил-офис")``. Активная строка ``maps`` - единственное место правды о карте в узле: ``list_maps`` и
+FSM читают её же, ``delete_map`` забывает остальные имена, а загруженную карту не трогает.
+
+Карты этого файла - те, что записаны до баз мест (#4346): своего файла у них нет, активная лежит в старой общей
+базе, геометрию остальных она стёрла. Про такие ``load_map`` по-прежнему честно отказывает. Карты со своим файлом -
+в ``test_issue_4346_place_tools.py``. Цепочка фразы - как в #4363: тул → ``MCPToolResult`` → ``ToolResult`` →
+``owner_event`` → ``phrase_from_result``.
 """
 
 import pytest
@@ -28,12 +31,13 @@ def _module(monkeypatch):
 
 
 @pytest.mark.unit
-def test_load_overwritten_map_says_only_one_map_is_stored(monkeypatch):
+def test_load_overwritten_map_says_it_is_gone_and_names_the_loaded_one(monkeypatch):
     tool, node = tm._load_tool(monkeypatch, state=tm._FakeMappingState())
     tool.waypoint_store = _hil_store()
     res = tool.execute(map_name="мастерская")
     assert _spoken("load_map", {"map_name": "мастерская"}, res) == (
-        "Карту «мастерская» не храню: база карт у меня одна — «хил-офис». Ничего не загружал.")
+        "Карты «мастерская» у меня не осталось: поверх неё записана другая. Сейчас загружена «хил-офис», "
+        "ничего не менял.")
     assert node.clients["/rtabmap/rtabmap/load_database"].call_count == 0
 
 
@@ -44,7 +48,7 @@ def test_load_overwritten_map_when_map_in_db_is_unnamed(monkeypatch):
     tool.waypoint_store = store
     res = tool.execute(map_name="мастерская")
     assert _spoken("load_map", {"map_name": "мастерская"}, res) == (
-        "Карту «мастерская» не храню: база карт у меня одна, и это не она. Ничего не загружал.")
+        "Карты «мастерская» у меня не осталось: поверх неё записана другая. Ничего не загружал.")
 
 
 @pytest.mark.unit
@@ -56,7 +60,7 @@ def test_load_map_phrase_names_map_in_db_not_the_argument(monkeypatch):
 
 
 @pytest.mark.unit
-def test_load_map_never_switches_active_map(monkeypatch):
+def test_load_map_without_a_stored_file_never_switches_active_map(monkeypatch):
     store = _hil_store()
     tool, _ = tm._load_tool(monkeypatch)
     tool.waypoint_store = store
@@ -108,7 +112,9 @@ def test_start_mapping_continuation_speaks_map_in_db_not_argument(monkeypatch):
 
 
 @pytest.mark.unit
-def test_start_new_map_becomes_the_only_loadable_map(monkeypatch):
+def test_start_new_map_does_not_erase_the_one_that_was_loaded(monkeypatch):
+    """До #4346 новая карта стирала единственную базу, и прежняя («хил-офис») больше не загружалась. Теперь у новой
+    свой файл: загружаются обе, а стёртая ещё раньше «мастерская» - по-прежнему нет."""
     store = _hil_store()
     tool, _, _, _ = tm._start(monkeypatch)
     tool.waypoint_store = store
@@ -116,7 +122,9 @@ def test_start_new_map_becomes_the_only_loadable_map(monkeypatch):
     load, _ = tm._load_tool(monkeypatch)
     load.waypoint_store = store
     assert load.execute(map_name="кухня").success is True
-    assert load.execute(map_name="хил-офис").data["reason"] == kn.MAP_NOT_STORED_REASON
+    assert load.execute(map_name="хил-офис").success is True
+    assert store.get_active_map()["name"] == "хил-офис"
+    assert load.execute(map_name="мастерская").data["reason"] == kn.MAP_NOT_STORED_REASON
 
 
 @pytest.mark.unit
@@ -130,22 +138,23 @@ def test_finish_mapping_renames_map_in_db_and_says_that_name(monkeypatch):
 
 
 @pytest.mark.unit
-def test_list_maps_reports_single_map_and_stale_names(monkeypatch):
+def test_list_maps_reports_loaded_map_and_stale_names(monkeypatch):
     store = tm._real_store("квартира", "квартира", "двор", None, "мастерская", "хил-офис")
     tool = _module(monkeypatch).ListMapsTool(tm._FakeNode(), store)
     res = tool.execute()
     assert res.success is True
-    assert res.data == {"map_name": "хил-офис", "has_map": True, "stale_names": ["мастерская", "двор", "квартира"]}
+    assert res.data == {"map_name": "хил-офис", "has_map": True, "stored_names": [],
+                        "stale_names": ["мастерская", "двор", "квартира"]}
     assert res.message == (
-        "Храню одну карту — «хил-офис»: база карт у меня одна. Старые названия без карты: мастерская, двор, квартира.")
+        "Сейчас загружена карта «хил-офис». Старые названия без карты: мастерская, двор, квартира.")
 
 
 @pytest.mark.unit
 def test_list_maps_without_any_map(monkeypatch):
     tool = _module(monkeypatch).ListMapsTool(tm._FakeNode(), tm._real_store())
     res = tool.execute()
-    assert res.data == {"map_name": None, "has_map": False, "stale_names": []}
-    assert res.message == "Готовой карты у меня нет."
+    assert res.data == {"map_name": None, "has_map": False, "stored_names": [], "stale_names": []}
+    assert res.message == "Загруженной карты у меня нет."
 
 
 @pytest.mark.unit
@@ -177,7 +186,7 @@ def test_delete_map_in_db_refuses_and_keeps_it(monkeypatch):
     res = tool.execute(map_name="ХИЛ-ОФИС")
     assert res.success is False and res.data["reason"] == kn.MAP_DELETE_ACTIVE_REASON
     assert _spoken("delete_map", {"map_name": "ХИЛ-ОФИС"}, res) == (
-        "Карту «ХИЛ-ОФИС» удалить не могу: она у меня в базе одна, её можно только перезаписать новой картой.")
+        "Карту «ХИЛ-ОФИС» удалить не могу: она сейчас загружена. Сначала загрузи или запиши другую.")
     assert store.get_active_map()["name"] == "хил-офис" and len(store.list_maps()) == 3
 
 

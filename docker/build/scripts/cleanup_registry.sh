@@ -22,6 +22,17 @@
 # digest, что и старый sha-тег. Поэтому манифест, чей digest держит любой
 # тег, не попавший в кандидаты на удаление, НЕ удаляется
 # (лог "skip: digest держит тег X").
+#
+# Защита релиза канала (#4375): подписанный release.yaml называет образы по
+# digest, а не по тегу. Указатель канала (тег dev/test/stable в репозитории
+# krikz/rob_box/release) двигает только полная сборка L: Build All Services,
+# а sha-теги сервиса плодит и L: Build Single Service. После N сборок одного
+# сервиса образ из релиза канала стал бы N+1-м и был бы удалён: указатель и
+# подпись на месте, а скачать релиз нельзя. Поэтому манифест, чей digest
+# назван в release.yaml под указателем канала, НЕ удаляется
+# (лог "skip: ... образ релиза канала dev → <релиз>"). Указатель не читается
+# (реестр ответил ошибкой) — в этом запуске не удаляется ничего.
+# RELEASE_REPO и RELEASE_CHANNELS переопределяют репозиторий и список каналов.
 
 set -euo pipefail
 
@@ -207,6 +218,54 @@ def created_for_digest(digest):
         return ""
     return b.get("created") or ""
 
+RELEASE_REPO = os.environ.get("RELEASE_REPO", "krikz/rob_box/release")
+RELEASE_CHANNELS = os.environ.get("RELEASE_CHANNELS", "dev test stable").split()
+MT_RELEASE = "application/vnd.robbox.release.manifest.v1+yaml"
+PINNED_RE = re.compile(r"@(sha256:[0-9a-f]{64})")
+
+def fetch_bytes(path):
+    """Тело ответа; "MISSING" при 404; None, если реестр не ответил по делу."""
+    req = urllib.request.Request(
+        base + path, headers={"Accept": "application/vnd.oci.image.manifest.v1+json"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.read()
+    except HTTPError as e:
+        return "MISSING" if e.code == 404 else None
+    except Exception:
+        return None
+
+def channel_release_digests():
+    """digest образа -> "канал → релиз" для релизов под указателями каналов (#4375).
+
+    None — указатель есть, но прочитать релиз не удалось: что защищать, неизвестно.
+    """
+    held = {}
+    for channel in RELEASE_CHANNELS:
+        raw = fetch_bytes(f"/v2/{RELEASE_REPO}/manifests/{channel}")
+        if raw == "MISSING":
+            continue  # такого канала в реестре ещё нет
+        if raw is None:
+            return None
+        try:
+            layers = json.loads(raw).get("layers") or []
+        except ValueError:
+            return None
+        layer = next((l for l in layers if l.get("mediaType") == MT_RELEASE), None)
+        if layer is None:
+            return None  # под именем канала лежит не релиз — не гадаем
+        blob = layer.get("digest") or ""
+        body = fetch_bytes(f"/v2/{RELEASE_REPO}/blobs/{blob}")
+        if not isinstance(body, bytes):
+            return None
+        text = body.decode("utf-8", "replace")
+        name = re.search(r"(?m)^release:\s*[\x22\x27]?([^\x22\x27\s]+)", text)
+        label = f"{channel} → {name.group(1) if name else chr(63)}"
+        for digest in PINNED_RE.findall(text):
+            held.setdefault(digest, label)
+    return held
+
 if delete_all:
     for t in sorted(tags):
         print(t)
@@ -254,15 +313,31 @@ for t in tags:
     for d in ds:
         protected.setdefault(d, t)
 
+# Защита релиза канала (#4375): релиз читается, только когда есть что удалять.
+release_held = channel_release_digests() if out else {}
+if release_held is None:
+    print(
+        f"WARN: {repo}: релиз под указателем канала не прочитан — в этом запуске ничего не удаляю",
+        file=sys.stderr,
+    )
+    sys.exit(0)
+
 final = []
 for t in sorted(out):
     holder = None
+    release = None
     for d in digests_for(t):
         if d in protected:
             holder = protected[d]
             break
+        if d in release_held:
+            release = release_held[d]
+            break
     if holder:
         print(f"   skip: digest {t} держит тег {holder} (не удаляю)", file=sys.stderr)
+        continue
+    if release:
+        print(f"   skip: {t} — образ релиза канала {release} (не удаляю)", file=sys.stderr)
         continue
     final.append(t)
 

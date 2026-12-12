@@ -495,6 +495,38 @@ def test_cache_ref_defaults_to_local_registry_buildcache_tag(monkeypatch, tmp_pa
     ], build
 
 
+def test_cache_ref_of_another_platform_is_its_own_tag(monkeypatch, tmp_path):
+    """Сборка под linux/amd64 пишет кеш в `<service>-buildcache-amd64`, а не в тег кеша робота (#5573).
+
+    Тег кеша выводится из имени сервиса. Общий на две платформы тег сборка под amd64
+    затёрла бы целиком (mode=max): следующая сборка робота под qemu шла бы без кеша.
+    """
+    log = _fake_docker(monkeypatch, tmp_path)
+    bash_body = _extract_build_step_bash(_load_action_yaml())
+    cp = _run_build_step(bash_body, service_name="quest", tags=TAGS_TWO, platform="linux/amd64")
+    assert cp.returncode == 0, f"build script failed:\n{cp.stderr}\n{cp.stdout}"
+    build = _build_argv(log)
+    expected_ref = "localhost:5000/krikz/rob_box:quest-buildcache-amd64"
+    assert _flag_values(build, "--platform") == ["linux/amd64"], build
+    assert _flag_values(build, "--cache-from") == [f"type=registry,ref={expected_ref}"], build
+    assert _flag_values(build, "--cache-to") == [
+        f"type=registry,ref={expected_ref},mode=max,ignore-error=true"
+    ], build
+
+
+def test_robot_platform_of_the_build_script_is_the_manifest_default():
+    """`ROBOT_PLATFORM` в buildx_build.sh и `defaults.platform` манифеста — одно значение.
+
+    По нему скрипт решает, чей кеш писать, а генератор — нужен ли тегам хвост платформы.
+    """
+    import yaml
+
+    script = (REPO_ROOT / "scripts" / "build" / "buildx_build.sh").read_text(encoding="utf-8")
+    manifest = yaml.safe_load((REPO_ROOT / "docker" / "build-manifest.yaml").read_text(encoding="utf-8"))
+    declared = re.findall(r'^ROBOT_PLATFORM="([^"]+)"$', script, flags=re.MULTILINE)
+    assert declared == [manifest["defaults"]["platform"]]
+
+
 def test_cache_to_uses_mode_max(monkeypatch, tmp_path):
     """mode=max is mandatory (§6.3).
 

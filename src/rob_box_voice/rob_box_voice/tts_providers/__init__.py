@@ -6,9 +6,12 @@
 
 MiniMax — адаптер ``rob_box_llm.providers.minimax_tts.MiniMaxTTSProvider``; паузы такта рэпа для него размечает
 :func:`.beat.minimax_text` (пакеты робота, которых ``rob_box_llm`` не видит), остальным — :func:`.beat.without_beat`.
+
+Химера (#5492) — свой движок на роботе: адаптер запускает закреплённый CLI (``/opt/chimera``) на каждую реплику.
 """
 
+from .chimera import ChimeraTTSProvider
 from .silero import SileroTTSProvider
 from .yandex import YandexTTSProvider
 
-__all__ = ["SileroTTSProvider", "YandexTTSProvider"]
+__all__ = ["ChimeraTTSProvider", "SileroTTSProvider", "YandexTTSProvider"]

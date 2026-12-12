@@ -1,0 +1,157 @@
+# Стек площадки для пробы Э1 (ADR-0178 §4): роутер zenoh площадки, его ворота и консоль Quest. Стоит на katana.
+#
+# Порядок пробы целиком — docs/runbooks/quest-site-probe.md. Коротко, на katana:
+#
+#   cd <каталог стека>/docker/site
+#   export ZENOH_SITE_IP=<адрес katana в сети площадки> SITE_ROBOT_ADDRS=<адрес роутера робота в сети площадки>
+#   export ROBOT_ID=<ID робота> QUEST_PIN=<PIN>
+#   export SERVICE_IMAGE_PREFIX=<реестр>/krikz/rob_box QUEST_TAG=<тег образа quest, как на роботе>
+#   docker compose -p site -f compose.site.yaml up -d zenoh-site-gate        # роутер и ворота
+#   docker compose -p site -f compose.site.yaml up -d quest                  # затем консоль
+#   docker compose -p site -f compose.site.yaml down
+#
+# Файл назван compose.site.yaml, а не docker-compose.yaml: деплой и аудит архитектуры читают
+# docker/*/docker-compose*.y*ml, а этот стек они запускать и проверять не должны.
+#
+# Обязательные переменные (умолчаний нет: без них compose падает, а не стартует с чужим значением):
+#   ZENOH_SITE_IP         адрес этой машины в сети площадки; на нём ворота принимают шлюзы роботов
+#   SITE_ROBOT_ADDRS      адреса, с которых приходят шлюзы роботов, через пробел. Остальным ворота отвечают 403
+#   ROBOT_ID              ID робота: пространство имён zenoh, в котором работает консоль
+#   QUEST_PIN             PIN входа в консоль. Умолчания из стека робота здесь нет намеренно
+#   SERVICE_IMAGE_PREFIX  откуда брать образ quest
+#   QUEST_TAG             тег образа quest; тот же, что на роботе (docker/sound/.image-versions.*)
+#
+# Необязательные:
+#   QUEST_PLATFORM        платформа образа quest. По умолчанию linux/arm64 — образ робота под эмуляцией (только проба
+#                         линка). Для сеанса в шлеме — linux/amd64 и тег родного образа в QUEST_TAG
+
+services:
+  # Роутер zenoh площадки. В сеть не слушает: tcp/127.0.0.1:7447 — сервисам этой машины,
+  # ws/127.0.0.1:7450 — шлюзам роботов от ворот (zenoh-site-gate).
+  zenoh-site-router:
+    image: eclipse/zenoh:1.10.2
+    container_name: zenoh-site-router
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "4"
+    # PID 1 сам SIGTERM не ловит (#5340): сигнал до zenohd доводит docker-init.
+    init: true
+    network_mode: host
+    mem_limit: 256m
+    memswap_limit: 256m
+    environment:
+      - RUST_LOG=zenoh=info
+    volumes:
+      - ./config:/site_config:ro
+    # Конфиг без подстановок: штатная точка входа образа запускает zenohd с этими аргументами.
+    command: ["-c", "/site_config/zenoh_site_router.json5"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8002/@/local/router || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  # Ворота роутера площадки: единственный порт стека для шлюзов роботов, <ZENOH_SITE_IP>:7448.
+  # Пускают только адреса из SITE_ROBOT_ADDRS, остальным — 403 (ADR-0178 §2.5, config/Caddyfile.gate).
+  zenoh-site-gate:
+    image: caddy:2-alpine
+    container_name: zenoh-site-gate
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "4"
+    network_mode: host
+    mem_limit: 128m
+    memswap_limit: 128m
+    environment:
+      - ZENOH_SITE_IP=${ZENOH_SITE_IP:?задай адрес этой машины в сети площадки}
+      - SITE_ROBOT_ADDRS=${SITE_ROBOT_ADDRS:?задай адреса, с которых приходят шлюзы роботов}
+    volumes:
+      - ./config:/site_config:ro
+      - ./scripts:/scripts:ro
+    entrypoint: ["/bin/sh", "/scripts/start_site_gate.sh"]
+    depends_on:
+      zenoh-site-router:
+        condition: service_healthy
+    restart: unless-stopped
+    # Проверка с самой машины: её адреса в списке роботов нет, поэтому живые ворота отвечают ей 403.
+    # Другой ответ значит, что ворота не работают или открыты всем.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qS -O /dev/null http://$$ZENOH_SITE_IP:7448/ 2>&1 | grep -q 'HTTP/1.1 403'"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  # Консоль Quest. В Э1 это образ робота (linux/arm64) под эмуляцией: задержка завышена, это проба, а не сервис.
+  # Окружение и команда повторяют сервис quest из docker/sound/docker-compose.yaml; отличия подписаны.
+  quest:
+    image: ${SERVICE_IMAGE_PREFIX:?задай реестр образов}:quest-humble-${QUEST_TAG:?задай тег образа quest}
+    # По умолчанию — образ робота под эмуляцией: годится для пробы линка, но не для сеанса в шлеме
+    # (12.12.2026 на katana Caddy под qemu упал за 8 минут, сторож сеанса сработал ложно, #5408).
+    # Для сеанса — родной образ: QUEST_PLATFORM=linux/amd64 и его тег в QUEST_TAG.
+    platform: ${QUEST_PLATFORM:-linux/arm64}
+    container_name: rob-box-quest-site
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "4"
+    pull_policy: if_not_present
+    network_mode: host
+    mem_limit: 1g
+    memswap_limit: 1g
+    environment:
+      - ROS_DOMAIN_ID=0
+      - ROS_DISTRO=humble
+      - RMW_IMPLEMENTATION=rmw_zenoh_cpp
+      - ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+      - ROBOT_ID=${ROBOT_ID:?задай ID робота}
+      - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
+      # Отличие: роутер площадки принимает свои сервисы на петлевом адресе.
+      - ZENOH_LISTEN_IP=127.0.0.1
+      - ZENOH_ROUTER_CHECK_ATTEMPTS=10
+      # Отличие: REST роутера площадки — на порту 8002 (на плате — 8000; на katana этот порт занят другим сервисом).
+      - ZENOH_ROUTER_REST_URL=http://127.0.0.1:8002/@/local/router
+      - PYTHONUNBUFFERED=1
+      - ROB_BOX_VOICE_PRESETS_YAML=/config/voice_presets.yaml
+      - QUEST_HOST=${QUEST_HOST:-quest.site.local}
+      # Отличие: в сертификат попадает адрес этой машины в сети площадки.
+      - QUEST_IP=${ZENOH_SITE_IP:?задай адрес этой машины в сети площадки}
+      - CERT_DAYS=${QUEST_CERT_DAYS:-365}
+      - WS_PORT=${QUEST_WS_PORT:-8766}
+      # Отличие: WebSocket узла слушает только петлевой адрес. Вход шлема — Caddy (:443, :8443), он проксирует
+      # на 127.0.0.1. На плате порт виден лишь во внутренней сети робота; здесь, в сети хоста, без этой строки
+      # вход без TLS был бы открыт всей сети площадки (#5408).
+      - WS_HOST=127.0.0.1
+      # Отличие: умолчания нет.
+      - QUEST_PIN=${QUEST_PIN:?задай PIN входа в консоль}
+    volumes:
+      - quest-site-certs:/certs
+      - ../sound/config:/config:ro
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ../sound/scripts/quest:/scripts:ro
+    command: ["/ros_scripts/ros_with_namespace.sh", "/bin/bash", "/scripts/start_quest.sh"]
+    depends_on:
+      zenoh-site-router:
+        condition: service_healthy
+    # Упал Caddy или узел — start_quest.sh выходит с кодом 1, и консоль поднимается заново.
+    # Причина остаётся в журнале контейнера: docker logs rob-box-quest-site.
+    restart: unless-stopped
+    healthcheck:
+      # Тем же путём, что шлем: https → Caddy → quest_node. Про прежнюю проверку через pgrep — в
+      # docker/sound/docker-compose.yaml, сервис quest.
+      test: ["CMD-SHELL", "curl -fsk --max-time 8 -o /dev/null https://127.0.0.1:8443/healthz || exit 1"]
+      interval: 15s
+      timeout: 10s
+      start_period: 120s
+      retries: 3
+
+volumes:
+  quest-site-certs:

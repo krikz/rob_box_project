@@ -21,7 +21,6 @@ from rob_box_dialog.session import Session
 from rob_box_dialog.turn_log import ASSISTANT, TOOL, USER, TurnLog
 
 N806 = "посчитай вслух от одного до двадцати спокойно"
-N807 = "и после каждого числа добавляй слово шаг"
 #: Ответ модели на n806 в М9 (LLM RESPONSE 00:06:46), целиком.
 COUNT = ("Один. Два. Три. Четыре. Пять. Шесть. Семь. Восемь. Девять. Десять. Одиннадцать. Двенадцать. Тринадцать. "
          "Четырнадцать. Пятнадцать. Шестнадцать. Семнадцать. Восемнадцать. Девятнадцать. Двадцать.")
@@ -125,16 +124,18 @@ class Ports:
         return None
 
 
-def test_n807_model_sees_the_count_that_is_still_sounding():
-    """М9 n806 → n807: второй ход спрашивает модель, пока счёт первого звучит. В истории - счёт, а не лицо."""
-    ports = Ports([Answer(Command(speech=COUNT, expression=Expression(emotion="happy")), "deepseek"),
-                   Answer(Command(speech="Восемнадцать шаг."), "deepseek")])
+def test_model_sees_the_reply_that_is_still_sounding():
+    """Второй ход спрашивает модель, пока реплика первого звучит: в истории - её слова, а не лицо. В М9 такой репликой
+    был счёт n806; с 11.12 счёт вслух идёт выступлением (#4342), и его видит раздел выступления, а не окно реплик."""
+    story = "Сегодня я ездил по коридору, считал двери и слушал, как гудит вентиляция. Дверей больше, чем людей."
+    ports = Ports([Answer(Command(speech=story, expression=Expression(emotion="happy")), "deepseek"),
+                   Answer(Command(speech="Двенадцать."), "deepseek")])
     ids = iter(f"t{n}" for n in range(1, 100))
     engine = TurnEngine(Session("personality"), ports, system_prompt="Ты робот.", new_id=lambda: next(ids))
-    asyncio.run(engine.run(Addressed(N806, VOICE)))
-    assert ports.said == [COUNT]
-    asyncio.run(engine.run(Addressed(N807, VOICE)))
+    asyncio.run(engine.run(Addressed("расскажи, как прошёл день", VOICE)))
+    assert ports.said == [story]
+    asyncio.run(engine.run(Addressed("а сколько было дверей", VOICE)))
     history = ports.asked[1]
     assert [m["role"] for m in history] == ["system", "user", "assistant", "user"]
-    assert history[2]["content"] == SOUNDING
+    assert history[2]["content"] == kn.WINDOW_SOUNDING_REPLY.format(text=story)
     assert "ответ лицом" not in history[2]["content"]

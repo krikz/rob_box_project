@@ -210,6 +210,7 @@ RUN mkdir -p \
       src/rob_box_supervisor_msgs \
       src/rob_box_dialog_msgs \
       src/rob_box_core \
+      src/rob_box_supervisor \
       src/rob_box_quest
 
 # Issue #2081 (регрессия quest: ModuleNotFoundError rob_box_core.avatar_command):
@@ -257,6 +258,18 @@ COPY src/rob_box_core/setup.py   /ws/src/rob_box_core/
 # новое config/* сломает билд тем же путём (issue #2250, ретро #2211).
 COPY src/rob_box_core/config /ws/src/rob_box_core/config
 
+# Issue #5559: quest_node читает /avatar/state кодеком супервизора
+#   from rob_box_supervisor.core.state import payload_from_ros_string, unpack
+# (единственный кодек, AV-14). Пакета в образе не было: импорт стоял внутри
+# try/except с журналом уровня DEBUG, состояние молча отбрасывалось, и шлем не
+# получал ни режима, ни владельцев руля и голоса — панель режимов была
+# заблокирована. Пакет — чистый Python (кодек тянет только msgpack, он в базе).
+# Паттерн COPY — как в docker/sound/telegram_bot/Dockerfile (#5053).
+COPY src/rob_box_supervisor/package.xml /ws/src/rob_box_supervisor/
+COPY src/rob_box_supervisor/setup.py   /ws/src/rob_box_supervisor/
+COPY src/rob_box_supervisor/setup.cfg  /ws/src/rob_box_supervisor/
+COPY src/rob_box_supervisor/resource   /ws/src/rob_box_supervisor/resource
+
 # Шаг 2: ament_index marker. setup.py ищет ФАЙЛ 'resource/<package_name>'
 # (data_files copy), не директорию (raw-evidence #32900725289 step:25:
 # error: can't copy 'resource/rob_box_quest': doesn't exist or not a regular file).
@@ -268,8 +281,10 @@ COPY src/rob_box_core/resource/rob_box_core   /ws/src/rob_box_core/resource/rob_
 COPY src/rob_box_quest/rob_box_quest /ws/src/rob_box_quest/rob_box_quest
 # Issue #2081: rob_box_core — иначе avatar_command.py не попадёт в образ.
 COPY src/rob_box_core/rob_box_core /ws/src/rob_box_core/rob_box_core
+# Issue #5559: кодек /avatar/state.
+COPY src/rob_box_supervisor/rob_box_supervisor /ws/src/rob_box_supervisor/rob_box_supervisor
 
-# Шаг 4: сборка rob_box_core + rob_box_quest. IDL-пакеты лежат в
+# Шаг 4: сборка rob_box_core + rob_box_supervisor + rob_box_quest. IDL-пакеты лежат в
 # /ws/install (Шаг 0), но не в src — окружение для них даёт source.
 # ARCH-quest (#2278): лёгкая сборка поверх ros2-zenoh (~250 MB base), без
 # тяжёлого pytorch/renardo/vosk-слоя — только pure-Python, ~30-60 сек.
@@ -277,7 +292,7 @@ COPY src/rob_box_core/rob_box_core /ws/src/rob_box_core/rob_box_core
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh \
  && . /ws/install/setup.sh \
  && colcon build \
-        --packages-select rob_box_core rob_box_quest \
+        --packages-select rob_box_core rob_box_supervisor rob_box_quest \
         --cmake-args -DCMAKE_BUILD_TYPE=Release
 
 # Caddyfile + entry-script

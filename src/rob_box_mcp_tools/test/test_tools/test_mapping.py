@@ -17,15 +17,30 @@ class _ImmediateFuture:
         return self._result
 
 
+#: Очередной вызов клиента не отвечает: ``call_async`` отдаёт будущее, которое не завершится (#4346).
+NO_REPLY = object()
+
+
+class _NeverDoneFuture:
+    def add_done_callback(self, callback):
+        pass
+
+    def result(self):
+        return None
+
+
 class _FakeClient:
-    def __init__(self, srv_type, srv_name, ready=True, result=object()):
+    def __init__(self, srv_type, srv_name, ready=True, result=object(), journal=None):
         self.srv_type = srv_type
         self.srv_name = srv_name
         self.ready = ready
         self.result_value = result
+        #: Ответы по порядку вызовов (#4346); кончились - отвечает ``result_value``. :data:`NO_REPLY` - молчание.
+        self.result_queue = []
         self.call_count = 0
         self.requests = []
         self.kwargs = {}
+        self._journal = journal if journal is not None else []
 
     def service_is_ready(self):
         return self.ready
@@ -33,7 +48,11 @@ class _FakeClient:
     def call_async(self, request):
         self.call_count += 1
         self.requests.append(request)
-        return _ImmediateFuture(self.result_value)
+        self._journal.append((self.srv_name.rsplit("/", 1)[-1], request))
+        result = self.result_queue.pop(0) if self.result_queue else self.result_value
+        if result is NO_REPLY:
+            return _NeverDoneFuture()
+        return _ImmediateFuture(result)
 
 
 class _FakeLogger:
@@ -56,15 +75,23 @@ class _FakeNode:
     def __init__(self):
         self._logger = _FakeLogger()
         self.clients = {}
+        #: Все вызовы сервисов узла по порядку: ``(имя сервиса без пути, запрос)`` (#4346).
+        self.calls = []
 
     def get_logger(self):
         return self._logger
 
     def create_client(self, srv_type, srv_name, **kwargs):
-        client = _FakeClient(srv_type, srv_name)
+        client = _FakeClient(srv_type, srv_name, journal=self.calls)
         client.kwargs = kwargs
         self.clients[srv_name] = client
         return client
+
+
+def _graph(nodes):
+    """Ответ ``get_map_data`` с графом из ``nodes`` узлов (#4346)."""
+    graph = types.SimpleNamespace(poses_id=list(range(1, nodes + 1)))
+    return types.SimpleNamespace(data=types.SimpleNamespace(graph=graph))
 
 
 def _install_fake_service_modules(monkeypatch):
@@ -101,6 +128,13 @@ def _install_fake_service_modules(monkeypatch):
                 self.database_path = ""
                 self.clear = False
 
+    class GetMap:
+        class Request:
+            def __init__(self):
+                self.global_map = False
+                self.optimized = False
+                self.graph_only = False
+
     class ReentrantCallbackGroup:
         pass
 
@@ -110,6 +144,7 @@ def _install_fake_service_modules(monkeypatch):
     rtabmap_msgs_srv.CleanupLocalGrids = CleanupLocalGrids
     rtabmap_msgs_srv.PublishMap = PublishMap
     rtabmap_msgs_srv.LoadDatabase = LoadDatabase
+    rtabmap_msgs_srv.GetMap = GetMap
     rclpy_callback_groups.ReentrantCallbackGroup = ReentrantCallbackGroup
     rclpy.callback_groups = rclpy_callback_groups
 
@@ -127,12 +162,20 @@ def _install_fake_service_modules(monkeypatch):
 
 
 class _FakeWaypointStore:
+    """Пустой реестр карт: активной карты нет, новая запоминается с именем и файлом базы."""
+
     def __init__(self):
         self.created_maps = []
 
-    def create_map(self, name=None):
+    def get_active_map(self):
+        return None
+
+    def list_maps(self):
+        return []
+
+    def create_map(self, name=None, db_path=None):
         map_id = f"map-{len(self.created_maps) + 1}"
-        self.created_maps.append({"map_id": map_id, "name": name})
+        self.created_maps.append({"map_id": map_id, "name": name, "db_path": db_path})
         return map_id
 
 
@@ -297,14 +340,6 @@ def test_optimize_map_full_failure_reports_worst_reason(monkeypatch):
     }
 
 
-class _NeverDoneFuture:
-    def add_done_callback(self, callback):
-        pass
-
-    def result(self):
-        return None
-
-
 class _FakeMappingState:
     def __init__(self):
         self.localization_calls = []
@@ -385,7 +420,8 @@ def test_finish_mapping_reports_failed_map_publication_but_stays_success(monkeyp
     assert "опубликовать не удалось" in result.message
 
 
-def _load_tool(monkeypatch, *, db_ready=True, db=object(), mode=object(), state=None, no_client=False):
+def _load_tool(monkeypatch, *, db_ready=True, db=object(), mode=object(), state=None, no_client=False, graph=3):
+    """``graph`` - сколько узлов в графе загруженной базы ответит ``get_map_data`` (#4346)."""
     _install_fake_service_modules(monkeypatch)
     module = _load_mapping_module(monkeypatch)
     node = _FakeNode()
@@ -396,6 +432,7 @@ def _load_tool(monkeypatch, *, db_ready=True, db=object(), mode=object(), state=
         node.clients["/rtabmap/rtabmap/load_database"].ready = db_ready
         node.clients["/rtabmap/rtabmap/load_database"].result_value = db
     node.clients["/rtabmap/rtabmap/set_mode_localization"].result_value = mode
+    node.clients["/rtabmap/rtabmap/get_map_data"].result_value = _graph(graph)
     return tool, node
 
 
@@ -564,7 +601,10 @@ def test_start_mapping_without_service_reply_creates_nothing(monkeypatch, kwargs
 
 
 def _real_store(*names):
-    """Настоящий ``WaypointStore`` в памяти: карты создаются по порядку, активна (в базе rtabmap) последняя."""
+    """Настоящий ``WaypointStore`` в памяти: карты создаются по порядку, активна (в узле rtabmap) последняя.
+
+    Файла базы у этих карт нет - как у карт, записанных до баз мест (#4346): активная лежит в наследии, остальные
+    стёрты."""
     from rob_box_mcp_tools.waypoint_store import WaypointStore
 
     store = WaypointStore(db_path=":memory:")
@@ -609,7 +649,9 @@ def test_load_map_name_of_overwritten_map_refuses_and_keeps_active(monkeypatch):
     result = tool.execute(map_name="мастерская")
     assert result.success is False
     assert result.data["reason"] == "map_not_stored" and result.data["active_map"] == "хил-офис"
-    assert result.message == "Карту «мастерская» не храню: база карт у меня одна — «хил-офис». Ничего не загружал"
+    assert result.message == (
+        "Карты «мастерская» у меня не осталось: поверх неё записана другая. Сейчас загружена «хил-офис». "
+        "Ничего не загружал")
     assert node.clients["/rtabmap/rtabmap/load_database"].call_count == 0
     assert state.localization_calls == []
     assert store.get_active_map()["name"] == "хил-офис"

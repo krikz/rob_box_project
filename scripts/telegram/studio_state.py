@@ -58,6 +58,29 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def draft_seen_at(record: dict) -> Optional[datetime]:
+    """Когда черновик последний раз показали Шифу или трогали по его слову. Нет ни одной метки — None.
+
+    Берётся самая поздняя из меток записи:
+      * ``created_at`` / ``proposed_at`` — ISO, появление черновика (``register_post``);
+      * ``active_at`` — эпоха, с: её ставят отправка черновика и каждая правка (кнопка, просьба словами).
+
+    От этого момента считается TTL. «Молчание 48 ч» — это 48 ч без единого касания: черновик, который Шифу
+    правил час назад, не должен протухать с ответом «не ответил за 48 ч». Старые записи без ``created_at``
+    (разбор 27.11, #5251: боевой путь ``draft_job`` метку не писал, и TTL молча не работал) оцениваются
+    по ``active_at`` — оценка осторожная: черновик не протухнет раньше, чем по настоящему возрасту.
+    """
+    marks = [parse_iso(record.get(key) or "") for key in ("created_at", "proposed_at")]
+    active = record.get("active_at")
+    if isinstance(active, (int, float)) and not isinstance(active, bool) and active > 0:
+        try:
+            marks.append(datetime.fromtimestamp(float(active), tz=timezone.utc))
+        except (OverflowError, OSError, ValueError):
+            pass  # мусор в отметке — не повод ронять проход TTL, вместе с ним встала бы вся сессия
+    known = [mark for mark in marks if mark is not None]
+    return max(known) if known else None
+
+
 def default_state() -> dict:
     """Состояние по умолчанию: смещение getUpdates, список идей, словарь постов."""
     return {"offset": 0, "ideas": [], "posts": {}, "messages": []}
@@ -208,16 +231,23 @@ def save_pending(state: dict, facts: list, post_id: str = "") -> None:
     state["pending"] = list(pending.values())
 
 
-def expire_stale_drafts(state: dict, ttl_hours: int = DRAFT_TTL_HOURS, when: Optional[str] = None) -> list:
+def expire_stale_drafts(
+    state: dict, ttl_hours: int = DRAFT_TTL_HOURS, when: Optional[str] = None, undated: Optional[list] = None
+) -> list:
     """Протухшие черновики → expired, их факты — обратно в pending.
 
     Товарищ Шифу проигнорировал черновик — это не отказ. Отказ он нажимает
     кнопкой. Поэтому молчание только снимает черновик с обсуждения, а событие
     возвращается в очередь на материал: следующая сессия соберёт по нему новый.
 
+    Возраст считается от последнего касания черновика (``draft_seen_at``). Черновик без единой метки
+    времени вечным не остаётся: отсчёт начинается с этого прохода (``created_at`` = сейчас), а его id
+    попадает в список ``undated`` — вызывающий пишет в журнал, что достоверной даты у записи не было.
+
     Возвращает список протухших id — вызывающий пишет их в состояние.
     """
     moment = when or now_iso()
+    current = parse_iso(moment)
     posts = state.get("posts") or {}
     expired = []
     for post_id, record in posts.items():
@@ -228,13 +258,13 @@ def expire_stale_drafts(state: dict, ttl_hours: int = DRAFT_TTL_HOURS, when: Opt
         # В очереди пост уже не обсуждается: он ждёт своего слота.
         if record.get("queue_file"):
             continue
-        created = record.get("created_at") or record.get("proposed_at")
-        if not created:
+        seen = draft_seen_at(record)
+        if seen is None:
+            record["created_at"] = moment
+            if undated is not None:
+                undated.append(post_id)
             continue
-        age = parse_iso(created)
-        if age is None:
-            continue
-        hours = (parse_iso(moment) - age).total_seconds() / 3600.0
+        hours = (current - seen).total_seconds() / 3600.0
         if hours < ttl_hours:
             continue
         record["status"] = "expired"

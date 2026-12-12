@@ -1,10 +1,19 @@
-// Мост к rob_box_teleop.turn_in_place.free_spin. Решение о курсе живёт в Python
-// и проверяется pytest; здесь только вызов. false — модуля нет или функция
-// отказала: Spin не слать, дерево идёт в FollowPath.
+// Мост к rob_box_teleop.turn_in_place.turn_before_follow. Решение о развороте живёт
+// в Python и проверяется pytest; здесь только вызов. false — модуля нет или функция
+// отказала: разворот не слать, дерево идёт в FollowPath.
 //
 // points и path уже в base_footprint — поза (0,0,0), не map-yaw. Импорт
 // пробуется снова, пока пакет не появился на PYTHONPATH (том образа nav2).
 // После первого успеха модуль не перечитывается.
+//
+// goal_yaw — курс цели в base_footprint, то есть относительно носа; has_goal_yaw
+// false — курса нет, в Python уходит None, и разворота нет.
+//
+// backward (#5444) — разворота нет, а путь уходит назад (turn_in_place.path_behind):
+// ехать по нему задом. Узел дерева отдаёт такой FollowPath контроллеру без штрафа за
+// ход назад. Пакет на томе старше образа (path_behind в нём нет) — false, как при пути
+// вперёд, со строкой в stderr узла; разворот при этом считается как раньше. Отказ самой
+// функции тоже печатается в stderr, а не глотается.
 
 #pragma once
 
@@ -20,8 +29,9 @@ namespace rob_box
 inline bool free_heading_spin_rad(
   const std::vector<std::pair<double, double>> & points,
   const std::vector<std::pair<double, double>> & path,
-  double clearance_m, double & spin_rad)
+  double clearance_m, bool has_goal_yaw, double goal_yaw, double & spin_rad, bool & backward)
 {
+  backward = false;
   static bool ready = false;
   if (!ready) {
     if (Py_IsInitialized() == 0) {
@@ -38,12 +48,21 @@ inline bool free_heading_spin_rad(
 
   const char * code =
     "from rob_box_teleop.proximity import Body, body_from_nav2_params\n"
-    "from rob_box_teleop.turn_in_place import free_spin\n"
+    "from rob_box_teleop.turn_in_place import turn_before_follow\n"
     "import yaml\n"
     "with open('/config/nav2/nav2_params.yaml', encoding='utf-8') as fh:\n"
     "    body = body_from_nav2_params(yaml.safe_load(fh))\n"
-    "choice = free_spin(body, (0.0, 0.0, 0.0), points, path, float(clearance_m))\n"
-    "spin = None if choice is None else float(choice)\n";
+    "choice = turn_before_follow(body, (0.0, 0.0, 0.0), points, path, float(clearance_m), goal_yaw)\n"
+    "spin = None if choice is None else float(choice)\n"
+    "try:\n"
+    "    from rob_box_teleop.turn_in_place import path_behind\n"
+    "except ImportError:\n"
+    "    import sys\n"
+    "    print('turn_in_place on the volume has no path_behind: FollowPath never goes to the back-up controller',\n"
+    "          file=sys.stderr, flush=True)\n"
+    "    backward = False\n"
+    "else:\n"
+    "    backward = spin is None and bool(path_behind(body, (0.0, 0.0, 0.0), path))\n";
 
   auto as_list = [](const std::vector<std::pair<double, double>> & src) {
       PyObject * rows = PyList_New(static_cast<Py_ssize_t>(src.size()));
@@ -61,7 +80,16 @@ inline bool free_heading_spin_rad(
   PyObject * path_list = as_list(path);
   PyDict_SetItemString(globals, "points", point_list);
   PyDict_SetItemString(globals, "path", path_list);
-  PyDict_SetItemString(globals, "clearance_m", PyFloat_FromDouble(clearance_m));
+  PyObject * clearance_value = PyFloat_FromDouble(clearance_m);
+  PyDict_SetItemString(globals, "clearance_m", clearance_value);
+  Py_DECREF(clearance_value);
+  if (has_goal_yaw && std::isfinite(goal_yaw)) {
+    PyObject * yaw_value = PyFloat_FromDouble(goal_yaw);
+    PyDict_SetItemString(globals, "goal_yaw", yaw_value);
+    Py_DECREF(yaw_value);
+  } else {
+    PyDict_SetItemString(globals, "goal_yaw", Py_None);
+  }
   Py_DECREF(point_list);
   Py_DECREF(path_list);
 
@@ -74,9 +102,12 @@ inline bool free_heading_spin_rad(
       spin_rad = PyFloat_AsDouble(value);
       ok = std::isfinite(spin_rad) && spin_rad != 0.0;
     }
+    PyObject * reverse = PyDict_GetItemString(locals, "backward");
+    backward = !ok && reverse != nullptr && PyObject_IsTrue(reverse) == 1;
     Py_DECREF(ran);
   } else {
-    PyErr_Clear();
+    // Раньше ошибку глотали: отказ функции выглядел как «разворот не нужен».
+    PyErr_Print();
   }
   Py_DECREF(locals);
   Py_DECREF(globals);

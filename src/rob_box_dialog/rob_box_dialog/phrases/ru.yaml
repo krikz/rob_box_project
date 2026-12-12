@@ -326,11 +326,14 @@ mapping.failed.timeout: ["С картой не получилось: серви�
 mapping.failed.no_response: ["С картой не получилось: сервис карт не ответил."]
 mapping.failed.map_not_found: ["Карты «{map_name}» нет, ничего не загружал."]
 mapping.failed.map_lookup_failed: ["Не смог проверить карту «{map_name}», ничего не загружал."]
-# #4392: база карт одна - карту с другим именем загрузить нельзя, {active_map} - карта, что в базе.
-mapping.failed.map_not_stored: ["Карту «{map_name}» не храню: база карт у меня одна — «{active_map}». Ничего не загружал."]
-mapping.failed.map_not_stored_unnamed: ["Карту «{map_name}» не храню: база карт у меня одна, и это не она. Ничего не загружал."]
+# #4346, #4392: у карты с таким именем нет своего файла - её геометрию заменила другая; {active_map} - карта, что загружена.
+mapping.failed.map_not_stored: ["Карты «{map_name}» у меня не осталось: поверх неё записана другая. Сейчас загружена «{active_map}», ничего не менял."]
+mapping.failed.map_not_stored_unnamed: ["Карты «{map_name}» у меня не осталось: поверх неё записана другая. Ничего не загружал."]
+# #4346: в файле карты пусто (не записана или файла уже нет) - прежняя карта возвращена, {active_map} - её имя.
+mapping.failed.map_empty: ["Карта «{map_name}» пустая, загружать нечего. Вернул карту «{active_map}»."]
+mapping.failed.map_empty_unnamed: ["Карта «{map_name}» пустая, загружать нечего. Вернул прежнюю карту."]
 mapping.deleted: ["Забыл карту «{map_name}»."]
-mapping.delete.in_db: ["Карту «{map_name}» удалить не могу: она у меня в базе одна, её можно только перезаписать новой картой."]
+mapping.delete.in_db: ["Карту «{map_name}» удалить не могу: она сейчас загружена. Сначала загрузи или запиши другую."]
 mapping.delete.not_found: ["Карты «{map_name}» у меня нет, удалять нечего."]
 mapping.delete.failed: ["Не смог удалить карту «{map_name}»."]
 

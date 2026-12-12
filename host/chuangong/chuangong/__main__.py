@@ -23,7 +23,7 @@ def _runtime_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--robot-id", default=_env("ROBOT_ID", ""))
     p.add_argument("--node", default=_env("NODE", ""), choices=st.NODES)
     p.add_argument("--channel", default=_env("CHANNEL", "dev"))
-    p.add_argument("--registry", default=_env("REGISTRY", "http://10.1.1.249:5000"))
+    p.add_argument("--registry", default=_env("REGISTRY", "http://192.168.2.122:5000"))
     p.add_argument("--pubkey", default=_env("PUBKEY", "/etc/chuangong/release.pub"))
     p.add_argument("--state-dir", default=_env("STATE_DIR", "/var/lib/chuangong"))
     p.add_argument("--releases-root", default=_env("RELEASES_ROOT", "/opt/rob_box/releases"))
@@ -74,6 +74,16 @@ def _status_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--release", default="", help="ожидаемый релиз (пусто — не сверять)")
     p.add_argument("--wait-s", type=float, default=360.0)
     p.add_argument("--summary", default="", help="файл для markdown-итога (GITHUB_STEP_SUMMARY)")
+    p.add_argument(
+        "--registry",
+        default="",
+        help="реестр площадки, например http://192.168.2.122:5000: сверить указатель канала с отчётами узлов "
+        "(пусто — реестр не читать)",
+    )
+    p.add_argument("--channel", default=_env("CHANNEL", "dev"), help="канал, чей указатель читать в реестре")
+    p.add_argument(
+        "--pubkey", default="", help="открытый ключ подписи релиза (пусто — ключ из репо или /etc/chuangong)"
+    )
 
 
 def _validate_inputs_parser(sub: argparse._SubParsersAction) -> None:
@@ -194,17 +204,56 @@ def cmd_cancel(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    from .status import collect, render, verdict
+    from . import AGENT_VERSION
+    from .status import collect, registry_release, release_images, render, verdict
     from .zenoh_rest import ZenohRest
 
     found, notes = collect(ZenohRest(args.zenoh), args.robot_id, args.wait_s)
-    ok, problems = verdict(found, args.release or None)
-    text = render(args.robot_id, found, ok, problems, notes)
+    pointer, pointer_error, registry_line = None, None, ""
+    missing_images, images_error = None, None
+    if args.registry:
+        from .registry import Registry
+
+        registry = Registry(args.registry)
+        release, pointer_error = registry_release(registry, args.channel, _status_pubkey(args.pubkey))
+        if release:
+            pointer = release["release"]
+            checked, missing_images, images_error = release_images(registry, release)
+            if images_error:
+                images_line = "образы релиза не проверены"
+            elif missing_images:
+                images_line = f"образов релиза в реестре нет: {len(missing_images)} из {checked}"
+            else:
+                images_line = f"образы релиза в реестре: {checked} из {checked}"
+            registry_line = f"канал `{args.channel}` → `{pointer}`, подпись верна, {images_line} ({args.registry})"
+            notes.append(f"реестр {args.registry}, канал {args.channel}: {pointer}; {images_line}")
+        else:
+            registry_line = f"указатель канала `{args.channel}` не прочитан ({args.registry})"
+            notes.append(f"реестр {args.registry}, канал {args.channel}: {pointer_error}")
+    ok, problems = verdict(
+        found,
+        args.release or None,
+        pointer=pointer,
+        pointer_error=pointer_error,
+        expected_agent=AGENT_VERSION,
+        missing_images=missing_images,
+        images_error=images_error,
+        notes=notes,
+    )
+    text = render(args.robot_id, found, ok, problems, notes, registry_line)
     print(text)
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as fh:
             fh.write(text)
     return 0 if ok else 1
+
+
+def _status_pubkey(explicit: str) -> Path:
+    """Ключ проверки подписи для пульта: заданный явно, иначе ключ из репо (рядом с пакетом), иначе ключ платы."""
+    if explicit:
+        return Path(explicit)
+    in_repo = Path(__file__).resolve().parents[1] / "keys" / "release.pub"
+    return in_repo if in_repo.is_file() else Path(_env("PUBKEY", "/etc/chuangong/release.pub"))
 
 
 def cmd_validate_inputs(args: argparse.Namespace) -> int:

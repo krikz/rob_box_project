@@ -9,6 +9,7 @@ import builtins
 import json
 import math
 import py_compile
+import re
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,12 @@ from rob_box_sim import building_floor as bf
 from rob_box_sim import building_run as br
 
 REPO = Path(__file__).resolve().parents[3]
+
+
+def route_accept_xy() -> float:
+    """Планка приёмки Depot из scripts/hil/video/route.py. Модуль тянет rclpy — число читается из текста."""
+    text = (REPO / "scripts/hil/video/route.py").read_text(encoding="utf-8")
+    return float(re.search(r"^ACCEPT_XY_TOLERANCE = ([0-9.]+)$", text, flags=re.MULTILINE).group(1))
 
 
 # ── план ─────────────────────────────────────────────────────────────────────────────────────
@@ -122,6 +129,18 @@ def test_plan_estimate_adds_up():
     assert br.plan_estimate(10)["loc"] > br.plan_estimate(5)["loc"]
 
 
+def test_goal_timeout_grows_with_path_and_keeps_depot_floor():
+    """Короткое плечо — те же 200 с, что у Depot; длинное — по длине пути: 46 м из холла за 200 с не проехать."""
+    pts = br.points_by_name()
+    dean = pts["dean"]
+    assert br.goal_timeout_s(dean.x, dean.y + 1.0, "library") == br.GOAL_TIMEOUT_MIN_S
+    far = br.goal_timeout_s(0.0, 0.0, "room_205")
+    path = br.corridor_cost(pts["hall"], pts["room_205"])
+    assert far == pytest.approx(path / br.Pace().speed_mps + br.Pace().per_goal_s) and far > 400.0
+    home = br.goal_timeout_s(pts["room_212"].x, pts["room_212"].y, "hall")
+    assert home > far  # возврат в холл из торца — самое длинное плечо объезда
+
+
 def test_floor_grid_marks_walls_and_leaves_corridor_free():
     g = br.floor_grid(res=0.1)
 
@@ -167,7 +186,26 @@ def test_arrival_kinds():
     )
     assert br.arrival(ok) == br.ARRIVED
     assert br.arrival(far) == br.FALSE_SUCCESS  # Nav2 «дошёл», а истина в 2.4 м
+    # Планка — приёмка Depot, 0.32 м (допуск Nav2 0.25 м + ошибка оценки): 0.32 ещё «доехал», 0.33 — уже нет.
+    assert br.Criteria().arrive_m == route_accept_xy() == 0.32
+    on_bar, over_bar = br.parse_goal_ends([goal_end("a", err=0.32), goal_end("b", err=0.33)])
+    assert br.arrival(on_bar) == br.ARRIVED
+    assert br.arrival(over_bar) == br.FALSE_SUCCESS
     assert br.arrival(failed) == br.FAILED
+
+
+def test_arrival_counts_outside_tolerance_as_nav2_success():
+    """OUTSIDE_TOLERANCE ставит route.py, когда Nav2 вернул SUCCEEDED, а истина вне допуска его чекера
+    (0.25 м / 0.22 рад). Для «доехал» это успех Nav2: судит arrive_m 0.32 м. Этаж 09.12: девять точек
+    с ошибкой 0.25–0.27 м считались отказом — вердикт «доехал 15/24» при 24 закрытых целях."""
+    near, far = br.parse_goal_ends(
+        [goal_end("room_204", res="OUTSIDE_TOLERANCE", err=0.269), goal_end("lost", res="OUTSIDE_TOLERANCE", err=0.8)]
+    )
+    assert near.outcome.result == "OUTSIDE_TOLERANCE"
+    assert br.arrival(near) == br.ARRIVED
+    assert br.arrival(far) == br.FALSE_SUCCESS
+    for status in ("STATUS_ABORTED", "STATUS_CANCELED", "TIMEOUT", "REJECTED", "INTERRUPTED"):
+        assert br.arrival(br.parse_goal_ends([goal_end("x", res=status, err=0.1)])[0]) == br.FAILED, status
 
 
 def test_segments_attach_goals_and_events_by_sim_time():
@@ -198,6 +236,24 @@ def test_route_verdict_pass_fail_and_facts():
     assert bad.status == br.FAIL
     assert "FALSE_SUCCESS: c(SUCCEEDED,3.00м)" in bad.line() and "FAILED: d(TIMEOUT" in bad.line()
     assert br.route_verdict("route", []).status == br.NOT_TRIGGERED
+
+
+def test_route_verdict_names_points_outside_the_checker_tolerance():
+    """Точка вне допуска чекера — не отказ маршрута, но в строке вердикта она названа: сколько, какие, до скольки."""
+    goals = br.parse_goal_ends(
+        [
+            goal_end("dean", err=0.233),
+            goal_end("dept_103", res="OUTSIDE_TOLERANCE", err=0.262),
+            goal_end("room_204", res="OUTSIDE_TOLERANCE", err=0.269),
+        ]
+    )
+    verdict = br.route_verdict("route", goals)
+    assert verdict.status == br.PASS
+    assert "доехал 3/3 (100 %)" in verdict.line()
+    assert "вне допуска чекера Nav2 по истине: 2 (ошибка до 0.27 м): dept_103 room_204" in verdict.line()
+    assert "FAILED" not in verdict.line()
+    clean = br.route_verdict("route", goals[:1])
+    assert "вне допуска" not in clean.line()
 
 
 TOOLS_LOG = """2026-11-10T09:00:00Z TOOL start_mapping {"map_name": "здание"}
@@ -243,7 +299,8 @@ def test_loc_part_refuses_without_loc_metrics(monkeypatch):
 def test_cli_plan_prints_tour_starts_estimate(capsys):
     assert br.main(["plan", "--starts", "4", "--seed", "3"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == "TOUR " + " ".join(br.explore_tour())
+    assert out[0] == br.survey_summary()  # съёмка — первой: карту снимают до заезда по точкам
+    assert out[1] == "TOUR " + " ".join(br.explore_tour())
     assert sum(line.startswith("START ") for line in out) == 4
     est = json.loads(next(line for line in out if line.startswith("ESTIMATE "))[len("ESTIMATE ") :])  # noqa: E203
     assert est["goals"] == len(br.explore_tour())
@@ -268,5 +325,11 @@ def test_step_and_report_scripts_compile():
 def test_step_script_uses_module_not_own_rules():
     """Шаг только исполняет: пороги, цели телепорта и запрос set_pose — из building_run (ADR-0148)."""
     text = (REPO / "scripts/hil/video/building_step.py").read_text(encoding="utf-8")
-    for needle in ("br.set_pose_request", "br.similar_target", "br.KIDNAPS", "br.Criteria().arrive_m", "br.event_line"):
+    for needle in (
+        "br.set_pose_request", "br.similar_target", "br.KIDNAPS", "br.Criteria().arrive_m", "br.event_line",
+        "br.goal_timeout_s(", "br.LOC_READY_TOPIC", "br.LOC_READY_TIMEOUT_S",
+    ):  # fmt: skip
+        assert needle in text
+    # съёмка: маршрут и руление — из building_survey, шаг своих правил не держит
+    for needle in ("bs.survey_route()", "bs.steer(", "bs.turn_to(", "bs.Drive()", "bs.StallPolicy()"):
         assert needle in text

@@ -40,15 +40,12 @@ def run(
     out=print,
 ) -> int:
     posts = lib.load_queue(queue_dir)
-    post = lib.pick_next(posts, now)
-    if post is None:
-        last = lib.last_posted_at(posts)
-        out(
-            "Публиковать нечего: нет approved-поста с наступившим not_before"
-            + (f"; последняя публикация {last.isoformat()}, нужно ≥ 48 ч между постами" if last else "")
-        )
+    choice = lib.next_post(posts, now)
+    if choice.post is None:
+        # Пропуск — не ошибка: код 0. Причину называем настоящую (нет одобренных / рано по сроку / пауза 48 ч).
+        out(lib.skip_text(choice, now))
         return 0
-    return 0 if publish_post(post, repo_root, now, transport, dry_run, out) else 1
+    return 0 if publish_post(choice.post, repo_root, now, transport, dry_run, out) else 1
 
 
 def publish_post(post: lib.Post, repo_root: Path, now: datetime, transport, dry_run: bool, out=print) -> bool:

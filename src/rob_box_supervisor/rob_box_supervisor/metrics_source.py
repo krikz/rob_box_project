@@ -48,14 +48,15 @@ _LOG = logging.getLogger(__name__)
 # ─────────────────────────── адреса стенда ───────────────────────────
 #
 # Мониторинг (Prometheus/Loki/Grafana, docker/monitoring/docker-compose.yaml)
-# крутится на build-машине katana = 10.1.1.249, все три сервиса в host-сети.
+# крутится на build-машине katana = 192.168.2.122 (сеть площадки; до 10.12.2026 —
+# 10.1.1.249 в сети робота), все три сервиса в host-сети.
 # Проверено из контейнера avatar-supervisor на Vision Pi: /-/healthy → 200,
 # /api/health → 200. Переопределяется env'ом (docker-compose vision) или
 # ROS-параметром ноды.
 
-DEFAULT_PROMETHEUS_URL = os.getenv("PROMETHEUS_URL", "http://10.1.1.249:9090")
-DEFAULT_LOKI_URL = os.getenv("LOKI_URL", "http://10.1.1.249:3100")
-DEFAULT_GRAFANA_URL = os.getenv("GRAFANA_URL", "http://10.1.1.249:3000")
+DEFAULT_PROMETHEUS_URL = os.getenv("PROMETHEUS_URL", "http://192.168.2.122:9090")
+DEFAULT_LOKI_URL = os.getenv("LOKI_URL", "http://192.168.2.122:3100")
+DEFAULT_GRAFANA_URL = os.getenv("GRAFANA_URL", "http://192.168.2.122:3000")
 
 # Окно по умолчанию для query_range: 15 минут — достаточно, чтобы увидеть
 # «дрейф», и достаточно мало, чтобы 60 точек хватило на панель 1280 px.

@@ -4,7 +4,10 @@ name: "G: Dialog Core Pin Guard"
 # локального src/ (#4932, #4891). Штатный Unit Tests (ROS2 Humble) такого venv
 # не имеет: pytest.skip там был бы вечным зелёным пропуском. Этот джоб ставит
 # тег в изолированный venv и гоняет пробу. Без префикса скрипт падает.
-# Тот же прогон сверяет жёсткие чтения REASON_WORDS монорепо с картой пина (#5210).
+# Тот же прогон сверяет жёсткие чтения REASON_WORDS монорепо с картой пина (#5210)
+# и имена, которые хосты импортируют из ядра, с модулями пина (#4245). Поэтому джоб
+# идёт и на правках хостов: имя, которого нет в теге, приносит PR хоста, а не PR пина.
+# Список хостов в paths сверяет с Dockerfile тест гарда.
 #
 # Каталог tests/ci/dialog_core_pin/ не собирают ни G-Run Tests (src/*/test),
 # ни Offline Unit Tests (tests/unit). Молчаливого skip нет.
@@ -17,6 +20,11 @@ on:
     paths:
       - "tests/ci/dialog_core_pin/**"
       - "docker/sound/voice_assistant/Dockerfile"
+      - "docker/sound/telegram_bot/Dockerfile"
+      - "src/rob_box_mcp_tools/**"
+      - "src/rob_box_supervisor/**"
+      - "src/rob_box_telegram/**"
+      - "src/rob_box_voice/**"
       - ".github/workflows/G-Dialog-Core-Pin-Guard.yml"
   pull_request:
     # Как у остальных G-: PR-триггер только на develop (#3922).
@@ -25,6 +33,11 @@ on:
     paths:
       - "tests/ci/dialog_core_pin/**"
       - "docker/sound/voice_assistant/Dockerfile"
+      - "docker/sound/telegram_bot/Dockerfile"
+      - "src/rob_box_mcp_tools/**"
+      - "src/rob_box_supervisor/**"
+      - "src/rob_box_telegram/**"
+      - "src/rob_box_voice/**"
       - ".github/workflows/G-Dialog-Core-Pin-Guard.yml"
   workflow_dispatch:
 

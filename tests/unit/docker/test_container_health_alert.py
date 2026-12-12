@@ -1,0 +1,1048 @@
+"""#5261: сторож контейнеров — сообщение владельцу, когда контейнер красный дольше пяти минут, без спама.
+
+Логика порогов и склейки — чистый модуль ``alert_rules``; сеть, часы и диск здесь подменены.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parents[3]
+HEALTH_DIR = REPO / "docker" / "common" / "scripts" / "health"
+
+sys.path.insert(0, str(HEALTH_DIR))
+import alert_rules as rules  # noqa: E402
+import container_agent as agent  # noqa: E402
+import container_alert as alert  # noqa: E402
+
+T0 = 1_800_000_000.0
+TICK = 30.0
+
+
+def box(
+    name,
+    state="running",
+    health="healthy",
+    reason="",
+    exit_code=0,
+    started_at="2026-12-07T15:35:39Z",
+    restart_count=0,
+    restart_policy="unless-stopped",
+    container_id=None,
+):
+    """Запись снимка агента. Без ``container_id`` — как от агента до #5392: поля ``id`` в записи нет."""
+    record = {
+        "name": name,
+        "state": state,
+        "health": health,
+        "reason": reason,
+        "exit_code": exit_code,
+        "started_at": started_at,
+        "restart_count": restart_count,
+        "restart_policy": restart_policy,
+    }
+    if container_id is not None:
+        record["id"] = container_id
+    return record
+
+
+def snap(host, *containers, hil=False, boot_id=None):
+    """Снимок агента. Без ``boot_id`` — как от агента до #5392."""
+    snapshot = {"host": host, "project": host, "time": 0.0, "hil_locked": hil, "containers": list(containers)}
+    if boot_id is not None:
+        snapshot["boot_id"] = boot_id
+    return snapshot
+
+
+class Robot:
+    """Подменный робот: снимки трёх узлов меняются по ходу теста, сообщения копятся в ``sent``."""
+
+    def __init__(self):
+        self.state = rules.new_state()
+        self.now = T0
+        self.sent: list[str] = []
+        self.snapshots = {
+            "main": snap("main", box("nav2"), box("rtabmap")),
+            "vision": snap("vision", box("oak-d")),
+            "sound": snap("sound", box("telegram-bot")),
+        }
+        self.telegram_up = True
+        self.agents = {host: f"http://{host}" for host in self.snapshots}
+
+    def _fetch(self, url):
+        return self.snapshots[url.removeprefix("http://")]
+
+    def _send(self, text):
+        if self.telegram_up:
+            self.sent.append(text)
+        return self.telegram_up
+
+    def run(self, seconds):
+        """Прожить ``seconds`` тактами по 30 с."""
+        for _ in range(int(seconds / TICK)):
+            self.now += TICK
+            alert.tick(self.state, self.agents, self.now, self._fetch, self._send)
+
+    def set(self, host, *containers, hil=False, boot_id=None):
+        self.snapshots[host] = snap(host, *containers, hil=hil, boot_id=boot_id)
+
+
+UNHEALTHY_NAV2 = box("nav2", health="unhealthy", reason="nav2 healthcheck: /planner_server is 'inactive', want active")
+
+
+# --- порог и одно сообщение на случай -----------------------------------------------------------------------
+
+
+def test_healthy_robot_is_silent_for_a_day():
+    robot = Robot()
+    robot.run(24 * 3600)
+    assert robot.sent == []
+
+
+def test_red_shorter_than_five_minutes_is_silent():
+    robot = Robot()
+    robot.run(60)
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.run(4 * 60)
+    robot.set("main", box("nav2"), box("rtabmap"))
+    robot.run(3600)
+    assert robot.sent == []
+
+
+def test_red_for_five_minutes_gives_one_message_with_reason():
+    # Случай 6–7 декабря: nav2 unhealthy сутки. Одно сообщение через пять минут, и больше ни одного за сутки.
+    robot = Robot()
+    robot.run(60)
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.run(4 * 60 + 30)
+    assert robot.sent == []
+    robot.run(60)
+    assert len(robot.sent) == 1
+    assert robot.sent[0].startswith("🔴 Сторож: на роботе красное")
+    assert (
+        "Main / nav2 — красный 5 мин: unhealthy: nav2 healthcheck: /planner_server is 'inactive', want active"
+        in robot.sent[0]
+    )
+    robot.run(24 * 3600)
+    assert len(robot.sent) == 1, robot.sent
+
+
+def test_recovery_gives_one_message_with_duration():
+    robot = Robot()
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.run(14 * 60)
+    assert len(robot.sent) == 1
+    robot.set("main", box("nav2"), box("rtabmap"))
+    robot.run(90)
+    assert len(robot.sent) == 1, "зелёный меньше двух минут — ещё не возврат"
+    robot.run(60)
+    assert len(robot.sent) == 2
+    assert robot.sent[1].startswith("🟢 Сторож: вернулось")
+    assert "Main / nav2 — был красным 14 мин" in robot.sent[1]
+    robot.run(24 * 3600)
+    assert len(robot.sent) == 2
+
+
+def test_short_green_gap_does_not_split_the_incident():
+    # Красный 4 мин, зелёный 30 с, снова красный: это один случай, сообщение — через пять минут от первого красного.
+    robot = Robot()
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.run(4 * 60)
+    robot.set("main", box("nav2"), box("rtabmap"))
+    robot.run(30)
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.run(60)
+    assert len(robot.sent) == 1
+    # И обратно: после сообщения короткий зелёный не даёт «вернулось» и второго красного.
+    robot.set("main", box("nav2"), box("rtabmap"))
+    robot.run(60)
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.run(3600)
+    assert len(robot.sent) == 1, robot.sent
+
+
+def test_starting_is_neither_red_nor_green():
+    robot = Robot()
+    robot.set("main", box("nav2", health="starting"), box("rtabmap"))
+    robot.run(3600)
+    assert robot.sent == []
+    # Красный контейнер перезапустили: starting не обрывает красную полосу и не считается возвратом.
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1
+    robot.set("main", box("nav2", health="starting", started_at="2026-12-07T18:00:00Z"), box("rtabmap"))
+    robot.run(10 * 60)
+    assert len(robot.sent) == 1
+    robot.set("main", box("nav2", started_at="2026-12-07T18:00:00Z"), box("rtabmap"))
+    robot.run(150)
+    assert len(robot.sent) == 2 and robot.sent[1].startswith("🟢")
+
+
+# --- что считается красным -----------------------------------------------------------------------------------
+
+
+def test_stopped_container_that_used_to_run_is_red():
+    robot = Robot()
+    robot.run(60)
+    robot.set("main", box("nav2"), box("rtabmap", state="exited", health="none", exit_code=137))
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1
+    assert "Main / rtabmap — красный 5 мин: не работает: exited, код выхода 137" in robot.sent[0]
+
+
+def test_vanished_container_is_red_once_and_then_forgotten():
+    robot = Robot()
+    robot.run(60)
+    robot.set("main", box("nav2"))  # rtabmap пропал из docker
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1
+    assert "Main / rtabmap — красный 5 мин: контейнер пропал" in robot.sent[0]
+    robot.run(3 * 24 * 3600)
+    assert len(robot.sent) == 1
+    assert "main/rtabmap" not in robot.state["containers"], "через сутки пропавший контейнер забыт"
+
+
+def test_finished_one_shot_container_is_not_red():
+    robot = Robot()
+    robot.set("main", box("nav2"), box("migrate", health="none", restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"), box("migrate", state="exited", health="none", exit_code=0, restart_policy="no"))
+    robot.run(3600)
+    assert robot.sent == []
+    # А упавший одноразовый — красный.
+    robot.set("main", box("nav2"), box("migrate", state="exited", health="none", exit_code=2, restart_policy="no"))
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1 and "код выхода 2" in robot.sent[0]
+
+
+def test_finished_one_shot_container_removed_later_is_forgotten_silently():
+    # Приёмка 07.12: пустышку, отработавшую с кодом 0, убрали — сторож не должен писать «контейнер пропал».
+    robot = Robot()
+    robot.set("main", box("nav2"), box("migrate", health="none", restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"), box("migrate", state="exited", health="none", exit_code=0, restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"))  # docker rm
+    robot.run(3600)
+    assert robot.sent == []
+    assert "main/migrate" not in robot.state["containers"]
+
+
+def test_failed_one_shot_container_removed_later_is_still_reported():
+    robot = Robot()
+    robot.set("main", box("nav2"), box("migrate", health="none", restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"), box("migrate", state="exited", health="none", exit_code=2, restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"))
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1 and "Main / migrate" in robot.sent[0]
+
+
+def test_one_shot_container_started_again_and_then_lost_is_reported():
+    # «Отработал» — свойство последнего снимка, а не клеймо: запустили снова и он пропал на ходу — это пропажа.
+    robot = Robot()
+    robot.set("main", box("nav2"), box("migrate", health="none", restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"), box("migrate", state="exited", health="none", exit_code=0, restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"), box("migrate", health="none", restart_policy="no"))
+    robot.run(60)
+    robot.set("main", box("nav2"))
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1 and "Main / migrate — красный 5 мин: контейнер пропал" in robot.sent[0]
+
+
+def test_state_saved_before_the_finished_flag_still_loads():
+    # Состояние сторожа лежит на диске: запись, сохранённая прежней версией, поля finished не имеет.
+    robot = Robot()
+    robot.run(60)
+    for record in robot.state["containers"].values():
+        record.pop("finished", None)
+    robot.set("main", box("nav2"))  # rtabmap пропал
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1 and "Main / rtabmap — красный 5 мин: контейнер пропал" in robot.sent[0]
+
+
+def test_container_that_never_ran_is_ignored():
+    robot = Robot()
+    robot.set("main", box("nav2"), box("ollama", state="created", health="none"))
+    robot.run(3600)
+    assert robot.sent == []
+
+
+def test_container_without_healthcheck_is_green_while_running():
+    assert rules.classify(box("promtail", health="none"), was_running=True) == (rules.GREEN, "")
+    assert rules.classify(box("nav2", health="unhealthy"), was_running=True) == (rules.RED, "unhealthy")
+
+
+# --- склейка и паузы между сообщениями ------------------------------------------------------------------------
+
+
+def test_containers_gone_red_together_share_one_message():
+    robot = Robot()
+    robot.run(60)
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap", health="unhealthy", reason="icp_odometry is not running"))
+    robot.set("vision", box("oak-d", state="exited", health="none", exit_code=1))
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1
+    for line in ("Main / nav2", "Main / rtabmap", "Vision / oak-d"):
+        assert line in robot.sent[0]
+
+
+def test_red_messages_are_at_least_five_minutes_apart():
+    # nav2 покраснел, через минуту rtabmap: первое сообщение про nav2, второе — не раньше чем через пять минут.
+    robot = Robot()
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.run(60)
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap", health="unhealthy", reason="icp_odometry is not running"))
+    robot.run(4 * 60 + 30)
+    assert len(robot.sent) == 1 and "rtabmap" not in robot.sent[0]
+    first_at = robot.now
+    robot.run(4 * 60)
+    assert len(robot.sent) == 1, "rtabmap красный уже пять минут, но пауза между красными сообщениями не вышла"
+    robot.run(90)
+    assert len(robot.sent) == 2 and "Main / rtabmap" in robot.sent[1]
+    assert robot.now - first_at >= rules.RED_MESSAGE_EVERY_S
+
+
+def test_many_lines_are_capped():
+    robot = Robot()
+    robot.set("main", *[box(f"svc{i}", health="unhealthy", reason="x") for i in range(20)])
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1
+    lines = robot.sent[0].splitlines()
+    assert len(lines) == 1 + rules.MAX_LINES + 1
+    assert lines[-1] == f"и ещё {20 - rules.MAX_LINES}"
+
+
+# --- мигание --------------------------------------------------------------------------------------------------
+
+
+def _incident(robot, red_minutes=6, green_minutes=3):
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.run(red_minutes * 60)
+    robot.set("main", box("nav2"), box("rtabmap"))
+    robot.run(green_minutes * 60)
+
+
+def test_flapping_container_goes_quiet_after_third_incident():
+    robot = Robot()
+    _incident(robot)
+    _incident(robot)
+    assert [message[0] for message in robot.sent] == ["🔴", "🟢", "🔴", "🟢"]
+    _incident(robot)
+    assert len(robot.sent) == 5
+    assert "мигает, красный 3-й раз за час" in robot.sent[4]
+    assert "Молчу про него, пока не простоит зелёным 30 мин" in robot.sent[4]
+    # Дальше мигает ещё два часа — тишина.
+    for _ in range(12):
+        _incident(robot)
+    assert len(robot.sent) == 5, robot.sent[5:]
+    # Простоял зелёным полчаса — одно сообщение, и слежение как обычно.
+    robot.run(31 * 60)
+    assert len(robot.sent) == 6
+    assert "Main / nav2 — зелёный 30 мин подряд, снова слежу как обычно" in robot.sent[5]
+    _incident(robot)
+    assert len(robot.sent) == 8 and robot.sent[6].startswith("🔴") and "мигает" not in robot.sent[6]
+
+
+def test_incidents_an_hour_apart_are_not_flapping():
+    robot = Robot()
+    for _ in range(4):
+        _incident(robot, red_minutes=6, green_minutes=40)
+    assert [message[0] for message in robot.sent] == ["🔴", "🟢"] * 4
+    assert not any("мигает" in message for message in robot.sent)
+
+
+# --- перезапуск по кругу --------------------------------------------------------------------------------------
+
+
+def test_restart_loop_is_reported_once():
+    robot = Robot()
+    robot.run(60)
+    for attempt in range(1, 6):
+        robot.set(
+            "vision", box("oak-d", health="starting", started_at=f"2026-12-07T16:0{attempt}:00Z", restart_count=attempt)
+        )
+        robot.run(60)
+    loops = [message for message in robot.sent if "перезапускается по кругу" in message]
+    assert len(loops) == 1, robot.sent
+    assert "Vision / oak-d — перезапускается по кругу: стартов 3 за 10 мин" in loops[0]
+    robot.set("vision", box("oak-d", started_at="2026-12-07T16:05:00Z", restart_count=5))
+    robot.run(11 * 60)
+    assert robot.sent[-1].startswith("🟢") and "Vision / oak-d — перестал перезапускаться" in robot.sent[-1]
+    count = len(robot.sent)
+    robot.run(3600)
+    assert len(robot.sent) == count
+
+
+def test_single_restart_is_not_a_loop():
+    # Деплой перезапускает каждый контейнер один раз; роутер zenoh, убитый по памяти, — тоже один старт.
+    robot = Robot()
+    robot.run(60)
+    robot.set("vision", box("oak-d", started_at="2026-12-07T17:00:00Z", restart_count=1))
+    robot.run(3600)
+    assert robot.sent == []
+
+
+BOOT_1, BOOT_2 = "ee323176-1feb-4981-a073-cc81f5798244", "0b6f3c1e-7a52-4a1d-9d0e-5f1c2b3a4d5e"
+
+
+def test_reboot_and_deploy_in_a_row_are_not_a_restart_loop():
+    # #5392, 10.12.2026 08:34–08:48Z: мягкая перезагрузка платы и деплой подряд — сторож написал «по кругу»
+    # про 15 исправных контейнеров. Перезагрузка и пересоздание деплоем — действия оператора, не круг.
+    robot = Robot()
+    robot.set("sound", box("voice-assistant", container_id="aaa", started_at="2026-12-10T08:00:00Z"), boot_id=BOOT_1)
+    robot.run(60)
+    robot.snapshots["sound"] = None  # плата перезагружается: агент молчит
+    robot.run(90)
+    robot.set("sound", box("voice-assistant", container_id="aaa", started_at="2026-12-10T08:35:10Z"), boot_id=BOOT_2)
+    robot.run(30)
+    assert robot.state["containers"]["sound/voice-assistant"]["starts"] == [], "первый старт после перезагрузки"
+    robot.run(5 * 60)
+    # Деплой: compose down и up -d создают контейнер заново. Три деплоя за десять минут — три новых контейнера.
+    for container_id, started_at in (("bbb", "08:42:00"), ("ccc", "08:44:00"), ("ddd", "08:46:00")):
+        robot.set(
+            "sound",
+            box("voice-assistant", container_id=container_id, started_at=f"2026-12-10T{started_at}Z"),
+            boot_id=BOOT_2,
+        )
+        robot.run(120)
+    assert robot.state["containers"]["sound/voice-assistant"]["starts"] == [], "пересоздание деплоем"
+    robot.run(3600)
+    assert robot.sent == []
+
+
+def test_first_start_after_reboot_is_not_counted_even_when_the_agent_answers_first():
+    # После перезагрузки агент отвечает раньше, чем docker запустил остальные контейнеры: первый снимок новой
+    # загрузки показывает контейнер ещё остановленным, второй — запущенным. Это первый старт загрузки, не перезапуск.
+    robot = Robot()
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T07:00:00Z"), boot_id=BOOT_1)
+    robot.run(60)
+    robot.set(
+        "vision",
+        box("oak-d", container_id="aaa", started_at="2026-12-10T07:00:00Z", state="exited", exit_code=255),
+        boot_id=BOOT_2,
+    )
+    robot.run(30)
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T08:12:00Z"), boot_id=BOOT_2)
+    robot.run(30)
+    assert robot.state["containers"]["vision/oak-d"]["starts"] == []
+    # 08:15Z: oak-d дал кадр со второго запуска. Два перезапуска того же контейнера в эту загрузку — ещё не круг.
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T08:13:00Z"), boot_id=BOOT_2)
+    robot.run(60)
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T08:14:00Z"), boot_id=BOOT_2)
+    robot.run(60)
+    assert robot.sent == []
+    # Третий перезапуск за десять минут — круг: тот же контейнер, та же загрузка.
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T08:15:00Z"), boot_id=BOOT_2)
+    robot.run(60)
+    assert len(robot.sent) == 1 and "Vision / oak-d — перезапускается по кругу: стартов 3 за 10 мин" in robot.sent[0]
+
+
+def test_same_container_restarting_in_one_boot_is_still_a_loop():
+    # Настоящий круг: docker перезапускает один и тот же контейнер (политика перезапуска), плата не перезагружалась.
+    robot = Robot()
+    for attempt in range(5):
+        robot.set(
+            "vision",
+            box(
+                "oak-d",
+                container_id="aaa",
+                health="starting",
+                started_at=f"2026-12-07T16:0{attempt}:00Z",
+                restart_count=attempt,
+            ),
+            boot_id=BOOT_1,
+        )
+        robot.run(60)
+    loops = [message for message in robot.sent if "перезапускается по кругу" in message]
+    assert len(loops) == 1, robot.sent
+    assert "Vision / oak-d — перезапускается по кругу: стартов 3 за 10 мин" in loops[0]
+
+
+def test_state_saved_before_ids_does_not_count_the_upgrade_deploy_as_a_start():
+    # Состояние записал сторож до #5392: в записи контейнера нет container_id и boot_id. Деплой этой правки
+    # создаёт контейнер заново — что было до него, неизвестно, старт не считается. Дальше счёт обычный.
+    robot = Robot()
+    robot.run(60)
+    record = robot.state["containers"]["vision/oak-d"]
+    del record["container_id"], record["boot_id"]
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T10:17:00Z"), boot_id=BOOT_1)
+    robot.run(60)
+    assert record["starts"] == [] and record["container_id"] == "aaa" and record["boot_id"] == BOOT_1
+    robot.set("vision", box("oak-d", container_id="aaa", started_at="2026-12-10T10:19:00Z"), boot_id=BOOT_1)
+    robot.run(30)
+    assert len(record["starts"]) == 1
+
+
+# --- узел молчит, HIL -----------------------------------------------------------------------------------------
+
+
+def test_silent_pi_is_reported_once_and_containers_are_not_judged():
+    robot = Robot()
+    robot.run(60)
+    robot.snapshots["vision"] = None
+    robot.run(4 * 60 + 30)
+    assert robot.sent == []
+    robot.run(60)
+    assert len(robot.sent) == 1
+    assert "Vision Pi не отвечает 5 мин: агент здоровья недоступен" in robot.sent[0]
+    assert "oak-d" not in robot.sent[0]
+    robot.run(6 * 3600)
+    assert len(robot.sent) == 1
+    robot.set("vision", box("oak-d"))
+    robot.run(60)
+    assert len(robot.sent) == 2 and "Vision Pi снова отвечает" in robot.sent[1]
+
+
+def test_short_agent_outage_is_silent():
+    robot = Robot()
+    robot.snapshots["main"] = None
+    robot.run(4 * 60)
+    robot.set("main", box("nav2"), box("rtabmap"))
+    robot.run(3600)
+    assert robot.sent == []
+
+
+def test_hil_lock_on_main_silences_the_whole_robot():
+    # HIL гасит ros2-control и lslidar на Main и oak-d на Vision намеренно; замок стоит только на Main.
+    robot = Robot()
+    robot.run(60)
+    robot.set("main", box("nav2"), box("rtabmap", state="exited", exit_code=0), hil=True)
+    robot.set("vision", box("oak-d", state="exited", exit_code=0))
+    robot.run(3 * 3600)
+    assert robot.sent == []
+    # HIL снят, контейнеры вернулись — тишина; не вернулся — обычные пять минут с этого момента.
+    robot.set("main", box("nav2"), box("rtabmap"))
+    robot.run(4 * 60)
+    assert robot.sent == []
+    robot.run(2 * 60)
+    assert len(robot.sent) == 1 and "Vision / oak-d" in robot.sent[0]
+
+
+# --- отправка не удалась, перезапуск сторожа ------------------------------------------------------------------
+
+
+def test_unsent_message_is_retried_not_lost_and_not_doubled():
+    robot = Robot()
+    robot.telegram_up = False
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.run(20 * 60)
+    assert robot.sent == []
+    robot.telegram_up = True
+    robot.run(30)
+    assert len(robot.sent) == 1 and "Main / nav2 — красный 20 мин" in robot.sent[0]
+    robot.run(3600)
+    assert len(robot.sent) == 1
+
+
+def test_restart_in_the_middle_of_incident_does_not_repeat_the_message(tmp_path):
+    state_path = tmp_path / "state" / "alert_state.json"
+    robot = Robot()
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1
+    alert.save_state(str(state_path), robot.state)
+    assert sorted(path.name for path in state_path.parent.iterdir()) == ["alert_state.json"]
+
+    reborn = Robot()
+    reborn.state = alert.load_state(str(state_path))
+    reborn.now = robot.now
+    reborn.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    reborn.run(3600)
+    assert reborn.sent == [], "о красном nav2 уже сказано до перезапуска"
+    reborn.set("main", box("nav2"), box("rtabmap"))
+    reborn.run(150)
+    assert len(reborn.sent) == 1 and "Main / nav2 — был красным" in reborn.sent[0]
+
+
+@pytest.mark.parametrize("content", ["", "not json", "[]", '{"version": 2}'])
+def test_broken_state_file_starts_clean(tmp_path, content):
+    path = tmp_path / "alert_state.json"
+    path.write_text(content, encoding="utf-8")
+    assert alert.load_state(str(path)) == rules.new_state()
+    assert alert.load_state(str(tmp_path / "missing.json")) == rules.new_state()
+
+
+def test_run_loop_survives_a_broken_snapshot_and_saves_state(tmp_path, capsys):
+    state_path = tmp_path / "alert_state.json"
+    calls = {"n": 0}
+
+    def fetch(_url):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"containers": [{"name": None}, "мусор"]}  # кривой снимок: такт падает, цикл живёт
+        return snap("main", UNHEALTHY_NAV2)
+
+    clock = {"t": T0}
+
+    def now():
+        clock["t"] += 200.0
+        return clock["t"]
+
+    sent: list[str] = []
+    code = alert.run(
+        {"main": "http://main"},
+        str(state_path),
+        lambda text: sent.append(text) or True,
+        fetch=fetch,
+        clock=now,
+        sleep=lambda _s: None,
+        ticks=4,
+        monotonic=lambda: clock["t"],  # монотонные часы идут вместе с часами платы: шагов нет
+    )
+    assert code == 0
+    assert len(sent) == 1 and "Main / nav2" in sent[0]
+    assert json.loads(state_path.read_text(encoding="utf-8"))["containers"]["main/nav2"]["alerted"] is True
+    assert "такт упал" in capsys.readouterr().out
+
+
+# --- часы платы шагают (платы без RTC) -------------------------------------------------------------------------
+
+
+class World:
+    """Подменные часы платы, монотонные часы и снимки для ``alert.run``: такт — 30 с, как в сторожe."""
+
+    def __init__(self, wall=T0):
+        self.wall = wall
+        self.steady = 500.0
+        self.tick = 0
+        self.sent: list[str] = []
+        self.checkpoints: dict[int, list[str]] = {}
+        self.snapshots = {
+            "main": snap("main", box("nav2", container_id="n1"), box("rtabmap", container_id="r1"), boot_id=BOOT_1),
+            "vision": snap("vision", box("oak-d", container_id="o1"), boot_id=BOOT_1),
+            "sound": snap("sound", box("telegram-bot", container_id="t1"), boot_id=BOOT_1),
+        }
+
+    def pass_time(self, seconds=TICK):
+        self.wall += seconds
+        self.steady += seconds
+        self.tick += 1
+
+
+def drive(world, state_path, ticks, before_tick=lambda world: None):
+    """Один запуск сторожа на ``ticks`` тактов. ``before_tick`` меняет мир перед тактом ``world.tick``."""
+
+    def clock():
+        before_tick(world)
+        world.checkpoints[world.tick] = list(world.sent)
+        return world.wall
+
+    agents = {host: f"http://{host}" for host in world.snapshots}
+    code = alert.run(
+        agents,
+        str(state_path),
+        lambda text: world.sent.append(text) or True,
+        fetch=lambda url: world.snapshots[url.removeprefix("http://")],
+        clock=clock,
+        sleep=world.pass_time,
+        ticks=ticks,
+        monotonic=lambda: world.steady,
+    )
+    assert code == 0
+    world.pass_time()  # сторож остановлен; до следующего запуска проходит такт
+
+
+def test_clock_step_after_power_on_does_not_report_a_booting_pi(tmp_path, capsys):
+    # #5392, 10.12.2026 08:10Z: после включения Sound Pi стартовал с часами из прошлого, Vision Pi ещё
+    # загружался. chrony перевёл часы на 1416,5 часа вперёд — сторож написал «Vision Pi не отвечает 1416 ч 34 мин».
+    behind = 1416.5 * 3600
+    world = World(wall=T0 - behind)
+    world.snapshots["vision"] = None
+
+    def before_tick(world):
+        if world.tick == 3:
+            world.wall += behind  # chrony сверил часы платы
+        if world.tick == 6:
+            world.snapshots["vision"] = snap("vision", box("oak-d", container_id="o1"), boot_id=BOOT_2)
+
+    drive(world, tmp_path / "alert_state.json", ticks=40, before_tick=before_tick)
+    assert world.sent == []
+    assert "часы платы шагнули на +5099400 с" in capsys.readouterr().out
+
+
+def test_silent_pi_is_reported_after_five_real_minutes_across_a_clock_step(tmp_path):
+    # Шаг часов вперёд не приближает сообщение, шаг назад его не отменяет: считаются настоящие минуты.
+    for step in (90.0, -3600.0):
+        world = World()
+        world.snapshots["vision"] = None
+
+        def before_tick(world, step=step):
+            if world.tick == 4:
+                world.wall += step
+
+        state_path = tmp_path / f"alert_state_{int(step)}.json"
+        drive(world, state_path, ticks=13, before_tick=before_tick)
+        assert world.checkpoints[10] == [], f"шаг {step}: сообщение ушло раньше пяти минут"
+        assert len(world.sent) == 1, world.sent
+        assert "Vision Pi не отвечает 5 мин: агент здоровья недоступен" in world.sent[0]
+
+
+def test_small_clock_correction_is_not_a_step(tmp_path, capsys):
+    # chrony правит малую разницу плавно: секунды за такт — не шаг, отметки не трогаются.
+    world = World()
+    world.snapshots["vision"] = None
+
+    def before_tick(world):
+        if world.tick in (2, 5):
+            world.wall += 4.0
+
+    drive(world, tmp_path / "alert_state.json", ticks=8, before_tick=before_tick)
+    assert "часы платы шагнули" not in capsys.readouterr().out
+
+
+def test_restart_with_the_board_clock_behind_the_saved_state_keeps_the_watchdog_working(tmp_path):
+    # Плата без RTC и без сохранённого времени включается с часами из прошлого. Состояние на диске записано
+    # по верным часам: его отметки «в будущем». Без перевода отметок пауза между красными сообщениями
+    # (last_red_message) держала бы сторожа немым, пока часы не догонят, а после шага chrony — ещё дольше.
+    state_path = tmp_path / "alert_state.json"
+    world = World()
+    world.snapshots["main"] = snap("main", UNHEALTHY_NAV2, box("rtabmap", container_id="r1"), boot_id=BOOT_1)
+    drive(world, state_path, ticks=13)
+    assert len(world.sent) == 1 and "Main / nav2 — красный 5 мин" in world.sent[0]
+
+    behind = 59 * 86400.0
+    world.wall -= behind  # питание выключили и включили: часы платы из прошлого
+    world.snapshots["main"] = snap("main", UNHEALTHY_NAV2, box("rtabmap", container_id="r1"), boot_id=BOOT_2)
+
+    def before_tick(world):
+        if world.tick == 16:
+            world.wall += behind  # chrony сверил часы
+        if world.tick == 18:  # новая неисправность уже по верным часам
+            world.snapshots["main"] = snap(
+                "main",
+                UNHEALTHY_NAV2,
+                box("rtabmap", container_id="r1", health="unhealthy", reason="rtabmap: нет одометрии"),
+                boot_id=BOOT_2,
+            )
+
+    drive(world, state_path, ticks=20, before_tick=before_tick)
+    assert len(world.sent) == 2, world.sent
+    assert "Main / nav2" not in world.sent[1], "о красном nav2 сказано до выключения"
+    assert "Main / rtabmap — красный 5 мин: unhealthy: rtabmap: нет одометрии" in world.sent[1]
+
+
+def test_restart_does_not_join_two_brief_reds_into_five_minutes(tmp_path):
+    # #5392, 10.12.2026 11:00–11:06Z. Деплой: контейнеры Sound Pi секунду стоят created, сторож запущен этим же
+    # деплоем и записал состояние на первом такте. Через пять минут мягкая перезагрузка Sound Pi: на первом
+    # такте после загрузки контейнеры снова created. Сторож написал «красный 5 мин: не работает: created».
+    state_path = tmp_path / "alert_state.json"
+    world = World()
+    drive(world, state_path, ticks=3)
+    world.snapshots["sound"] = snap("sound", box("telegram-bot", container_id="t2", state="created"), boot_id=BOOT_1)
+    drive(world, state_path, ticks=1)
+    assert world.sent == []
+    world.pass_time(270)  # контейнер давно работает, но сторожа остановили раньше, чем он записал это на диск
+    world.snapshots["sound"] = snap("sound", box("telegram-bot", container_id="t3", state="created"), boot_id=BOOT_2)
+    start = world.tick
+
+    def before_tick(world):
+        if world.tick == start + 1:
+            world.snapshots["sound"] = snap("sound", box("telegram-bot", container_id="t3"), boot_id=BOOT_2)
+
+    drive(world, state_path, ticks=12, before_tick=before_tick)
+    assert world.sent == []
+
+
+def test_unreported_red_is_counted_from_the_restart(tmp_path):
+    # Сторожа перезапустили, когда nav2 был красным три минуты и о нём ещё не сказано. Время без сторожа красным
+    # не считается: сообщение приходит через пять минут наблюдения после запуска — не раньше и не позже.
+    state_path = tmp_path / "alert_state.json"
+    world = World()
+    world.snapshots["main"] = snap("main", UNHEALTHY_NAV2, box("rtabmap", container_id="r1"), boot_id=BOOT_1)
+    drive(world, state_path, ticks=6)
+    assert world.sent == []
+    start = world.tick
+    drive(world, state_path, ticks=13)
+    assert world.checkpoints[start + 10] == [], "сообщение раньше пяти минут наблюдения"
+    assert len(world.sent) == 1 and "Main / nav2 — красный 5 мин" in world.sent[0]
+
+
+def test_unreported_pi_silence_does_not_survive_a_restart(tmp_path):
+    # То же для узла: агент молчал на первом такте (его пересоздавал деплой), через пять минут сторож запущен
+    # снова, и на первом такте узел опять молчит (плата загружается). Два мгновения — не «не отвечает 5 мин».
+    state_path = tmp_path / "alert_state.json"
+    world = World()
+    drive(world, state_path, ticks=2)
+    vision = world.snapshots["vision"]
+    world.snapshots["vision"] = None
+    drive(world, state_path, ticks=1)
+    world.snapshots["vision"] = vision
+    world.pass_time(270)
+    world.snapshots["vision"] = None
+    start = world.tick
+
+    def before_tick(world):
+        if world.tick == start + 1:
+            world.snapshots["vision"] = vision
+
+    drive(world, state_path, ticks=12, before_tick=before_tick)
+    assert world.sent == []
+
+
+def test_resume_keeps_what_was_already_said():
+    robot = Robot()
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.snapshots["vision"] = None
+    robot.run(6 * 60)
+    assert len(robot.sent) == 1 and "Main / nav2" in robot.sent[0] and "Vision Pi не отвечает" in robot.sent[0]
+    robot.set("sound", box("telegram-bot", health="unhealthy", reason="нет связи с Bot API"))
+    robot.snapshots["main"] = None
+    robot.run(60)
+    before = json.loads(json.dumps(robot.state))
+    rules.resume(robot.state)
+
+    assert robot.state["containers"]["main/nav2"] == before["containers"]["main/nav2"], "о nav2 уже сказано"
+    assert robot.state["hosts"]["vision"] == before["hosts"]["vision"], "о Vision Pi уже сказано"
+    bot = robot.state["containers"]["sound/telegram-bot"]
+    assert before["containers"]["sound/telegram-bot"]["red_since"] is not None
+    assert bot["red_since"] is None and bot["reason"] == "" and bot["alerted"] is False
+    assert before["hosts"]["main"]["down_since"] is not None
+    assert robot.state["hosts"]["main"]["down_since"] is None and robot.state["hosts"]["main"]["down_alerted"] is False
+
+
+def test_shift_clock_moves_every_timestamp_and_keeps_the_flags():
+    robot = Robot()
+    robot.set("main", UNHEALTHY_NAV2, box("rtabmap"))
+    robot.snapshots["vision"] = None
+    robot.run(6 * 60)
+    robot.set("sound", box("telegram-bot", started_at="2026-12-07T16:00:00Z", restart_count=1))
+    robot.run(30)
+    robot.state["saved_at"] = robot.now
+    before = json.loads(json.dumps(robot.state))
+    rules.shift_clock(robot.state, 1000.0)
+
+    nav2, old_nav2 = robot.state["containers"]["main/nav2"], before["containers"]["main/nav2"]
+    for field in ("first_seen", "last_seen", "red_since", "alerted_red_since"):
+        assert nav2[field] == old_nav2[field] + 1000.0, field
+    assert nav2["incidents"] == [moment + 1000.0 for moment in old_nav2["incidents"]] and nav2["incidents"]
+    assert nav2["green_since"] is None and nav2["alerted"] is True and nav2["reason"] == old_nav2["reason"]
+    bot, old_bot = robot.state["containers"]["sound/telegram-bot"], before["containers"]["sound/telegram-bot"]
+    assert bot["starts"] == [moment + 1000.0 for moment in old_bot["starts"]] and len(bot["starts"]) == 1
+    assert bot["green_since"] == old_bot["green_since"] + 1000.0
+    assert robot.state["hosts"]["vision"]["down_since"] == before["hosts"]["vision"]["down_since"] + 1000.0
+    assert robot.state["hosts"]["vision"]["down_alerted"] is True
+    assert robot.state["hosts"]["main"]["down_since"] is None
+    assert robot.state["last_red_message"] == before["last_red_message"] + 1000.0
+    assert robot.state["last_green_message"] is None
+    assert robot.state["saved_at"] == before["saved_at"] + 1000.0
+    # Отсчёты не изменились: то, что было пора сказать до шага, пора и после него — и ничего сверх того.
+    assert rules.due(robot.state, robot.now + 1000.0) == rules.due(before, robot.now)
+
+
+# --- сторож: окружение и healthcheck --------------------------------------------------------------------------
+
+
+def test_agents_are_parsed_from_environment_string():
+    assert alert.parse_agents(alert.DEFAULT_AGENTS) == {
+        "main": "http://10.1.1.10:9108",
+        "vision": "http://10.1.1.21:9108",
+        "sound": "http://10.1.1.22:9108",
+    }
+    assert alert.parse_agents(" main = http://a:1/ , , кривое, x=ftp://b ") == {"main": "http://a:1"}
+
+
+def test_check_is_red_without_token_or_stale_loop(tmp_path, monkeypatch):
+    heartbeat = tmp_path / "heartbeat"
+    monkeypatch.delenv("HEALTH_ALERT_DRY_RUN", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setenv("HEALTH_ALERT_CHAT_ID", "1")
+    code, reason = alert.check(str(heartbeat), now=100.0)
+    assert code == 1 and "TELEGRAM_BOT_TOKEN" in reason
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "x")
+    code, reason = alert.check(str(heartbeat), now=100.0)
+    assert code == 1 and "нет отметки цикла" in reason
+
+    heartbeat.write_text("100.0", encoding="utf-8")
+    assert alert.check(str(heartbeat), now=100.0 + alert.HEARTBEAT_STALE_S) == (0, "")
+    code, reason = alert.check(str(heartbeat), now=101.0 + alert.HEARTBEAT_STALE_S)
+    assert code == 1 and "цикл молчит" in reason
+
+
+def test_token_never_reaches_the_log(monkeypatch, capsys):
+    secret = "123456:SECRET-TOKEN"
+
+    def boom(request, timeout=0.0):
+        raise OSError(f"cannot reach {request.full_url}")
+
+    monkeypatch.setattr(alert.urllib.request, "urlopen", boom)
+    assert alert.send_telegram(secret, "42", "текст") is False
+    out = capsys.readouterr()
+    assert secret not in out.out and secret not in out.err
+    assert "Telegram недоступен: OSError" in out.out
+
+
+def test_dry_run_prints_instead_of_sending(monkeypatch, capsys):
+    monkeypatch.setenv("HEALTH_ALERT_DRY_RUN", "1")
+    send = alert.make_sender()
+    assert send("🔴 Сторож: проверка") is True
+    assert "🔴 Сторож: проверка" in capsys.readouterr().out
+
+
+# --- агент: снимок из docker ----------------------------------------------------------------------------------
+
+
+def _inspect(name, status="running", health="healthy", output="", exit_code=0, probe_exit=1, policy="unless-stopped"):
+    state = {"Status": status, "ExitCode": exit_code, "StartedAt": "2026-12-07T15:35:39.2Z"}
+    if health != "none":
+        state["Health"] = {"Status": health, "Log": [{"ExitCode": probe_exit, "Output": output}]}
+    return {
+        "Id": "3f5accc2d19bc9ff2a819d0dc78eae1d6f3735ef2cf41fb7a16090872b8f5c41",
+        "Name": f"/{name}",
+        "State": state,
+        "RestartCount": 2,
+        "HostConfig": {"RestartPolicy": {"Name": policy}},
+    }
+
+
+def test_agent_reports_only_its_compose_project():
+    listing = [
+        {"Id": "a", "Labels": {"com.docker.compose.project": "main"}},
+        {"Id": "b", "Labels": {"com.docker.compose.project": "hil"}},
+        {"Id": "c", "Labels": {}},
+    ]
+    inspects = {
+        "a": _inspect("nav2", health="unhealthy", output="nav2 healthcheck: /bt_navigator no answer within 3s\n")
+    }
+
+    def get(path):
+        return listing if path.startswith("/containers/json") else inspects[path.split("/")[2]]
+
+    result = agent.snapshot("main", "main", get=get, now=lambda: 5.0, boot_id=lambda: "boot-1")
+    assert result["host"] == "main" and result["hil_locked"] is False and result["time"] == 5.0
+    assert result["boot_id"] == "boot-1"
+    assert result["containers"] == [
+        {
+            "name": "nav2",
+            "id": "3f5accc2d19b",
+            "state": "running",
+            "health": "unhealthy",
+            "exit_code": 0,
+            "started_at": "2026-12-07T15:35:39.2Z",
+            "restart_count": 2,
+            "restart_policy": "unless-stopped",
+            "reason": "nav2 healthcheck: /bt_navigator no answer within 3s",
+        }
+    ]
+
+
+def test_agent_reason_drops_ansi_and_zenoh_noise():
+    output = (
+        "\x1b[2m2026-12-07T13:00:34.775662Z\x1b[0m \x1b[33m WARN\x1b[0m ThreadId(01) \x1b[2mzenoh_config\x1b[0m: "
+        "`routing.router.peers_failover_brokering` is deprecated\n"
+        "nav2 healthcheck: /planner_server is 'inactive', want active\n"
+        "nav2 healthcheck: /bt_navigator is 'inactive', want active\n"
+    )
+    assert agent.clean_reason(output) == (
+        "nav2 healthcheck: /planner_server is 'inactive', want active; "
+        "nav2 healthcheck: /bt_navigator is 'inactive', want active"
+    )
+    assert len(agent.clean_reason("x" * 1000)) == agent.REASON_MAX
+
+
+def test_agent_names_probe_timeout_and_keeps_healthy_quiet():
+    timed_out = agent.describe(_inspect("nav2", health="unhealthy", output="", probe_exit=-1))
+    assert timed_out["reason"] == "проверка не уложилась в timeout"
+    assert agent.describe(_inspect("nav2", output="шум"))["reason"] == ""
+    no_healthcheck = agent.describe(_inspect("promtail", health="none"))
+    assert no_healthcheck["health"] == "none" and no_healthcheck["restart_count"] == 2
+
+
+def test_agent_sees_hil_lock(tmp_path):
+    lock = tmp_path / "hil.lock"
+    get = lambda path: []  # noqa: E731
+    assert agent.snapshot("main", "main", str(lock), get=get)["hil_locked"] is False
+    lock.write_text("", encoding="utf-8")
+    assert agent.snapshot("main", "main", str(lock), get=get)["hil_locked"] is True
+    assert agent.snapshot("vision", "vision", "", get=get)["hil_locked"] is False
+
+
+def test_agent_reads_the_boot_id_of_the_board(tmp_path):
+    boot_file = tmp_path / "boot_id"
+    boot_file.write_text("ee323176-1feb-4981-a073-cc81f5798244\n", encoding="ascii")
+    assert agent.read_boot_id(str(boot_file)) == "ee323176-1feb-4981-a073-cc81f5798244"
+    # Файла нет — пустая строка: сторож считает старты по-старому, агент не падает.
+    assert agent.read_boot_id(str(tmp_path / "missing")) == ""
+    assert agent.BOOT_ID_PATH == "/proc/sys/kernel/random/boot_id"
+    assert agent.describe({"Name": "/nav2"})["id"] == ""
+
+
+# --- compose: агент на каждой Pi, сторож на Sound -------------------------------------------------------------
+
+
+def _services(pi):
+    return yaml.safe_load((REPO / "docker" / pi / "docker-compose.yaml").read_text(encoding="utf-8"))["services"]
+
+
+@pytest.mark.parametrize("pi", ["main", "vision", "sound"])
+def test_every_pi_runs_an_agent_for_its_own_project(pi):
+    service = _services(pi)["health-agent"]
+    environment = dict(item.split("=", 1) for item in service["environment"])
+    assert environment["HEALTH_AGENT_HOST"] == pi
+    # Имя compose-проекта = имя каталога docker/<pi>: по нему агент отбирает контейнеры.
+    assert environment["HEALTH_AGENT_PROJECT"] == pi
+    assert "/var/run/docker.sock:/var/run/docker.sock:ro" in service["volumes"]
+    assert "../common/scripts:/ros_scripts:ro" in service["volumes"]
+    assert service["entrypoint"] == ["python3", "/ros_scripts/health/container_agent.py"]
+    assert service["network_mode"] == "host"
+    assert service["restart"] == "unless-stopped"
+    assert "profiles" not in service, "сигнал о красном — не часть необязательного мониторинга"
+    assert "depends_on" not in service, "агент обязан отвечать и при красном роутере"
+    assert f":{agent.DEFAULT_PORT}/health" in service["healthcheck"]["test"][1]
+
+
+def test_hil_lock_is_visible_to_main_agent():
+    service = _services("main")["health-agent"]
+    environment = dict(item.split("=", 1) for item in service["environment"])
+    assert environment["HEALTH_AGENT_HIL_LOCK"] == "/host_tmp/hil.lock"
+    assert any(volume.startswith("/tmp:/host_tmp:ro") for volume in service["volumes"])
+    # Тот же путь замка, что в scripts/hil: /tmp/hil.lock на Main Pi.
+    assert "/tmp/hil.lock" in (REPO / "scripts" / "hil" / "hil.sh").read_text(encoding="utf-8")
+
+
+def test_alert_runs_on_sound_with_token_and_persistent_state():
+    compose = yaml.safe_load((REPO / "docker" / "sound" / "docker-compose.yaml").read_text(encoding="utf-8"))
+    service = compose["services"]["health-alert"]
+    assert service["entrypoint"] == ["python3", "/ros_scripts/health/container_alert.py"]
+    assert ".env.secrets" in service["env_file"]
+    assert "health-alert-state:/state" in service["volumes"]
+    assert "health-alert-state" in compose["volumes"]
+    environment = dict(item.split("=", 1) for item in service["environment"])
+    assert environment["HEALTH_ALERT_STATE"] == alert.STATE_PATH
+    # Адреса агентов по умолчанию в compose и в коде — одни и те же три узла.
+    assert alert.DEFAULT_AGENTS in environment["HEALTH_AGENTS"]
+    assert service["healthcheck"]["test"][1].endswith("container_alert.py --check")
+    assert "profiles" not in service and "depends_on" not in service
+    for pi in ("main", "vision"):
+        assert "health-alert" not in _services(pi), "сторож один: второй дал бы двойные сообщения"
+
+
+def test_health_scripts_use_only_the_standard_library():
+    # Скрипты монтируются томом в образ, собранный для другого: стороннего пакета там может не быть.
+    allowed = {
+        "__future__",
+        "alert_rules",
+        "http",
+        "json",
+        "os",
+        "re",
+        "socket",
+        "sys",
+        "time",
+        "typing",
+        "urllib",
+    }
+    for name in ("alert_rules.py", "container_agent.py", "container_alert.py"):
+        for line in (HEALTH_DIR / name).read_text(encoding="utf-8").splitlines():
+            if line.startswith(("import ", "from ")):
+                module = line.split()[1].split(".")[0]
+                assert module in allowed, f"{name}: {line}"

@@ -35,6 +35,7 @@
 // рисование — Three.js + canvas. Тесты формата/парсера не требуют canvas.
 
 import * as THREE from "three";
+import { markTextureDirty } from "../scene/texture_uploads";
 import { decodeMsgpackMap, type MsgpackValue } from "../wire/msgpack";
 
 /**
@@ -309,7 +310,7 @@ export function createVoiceStateIndicator(
     ctx.fillStyle = presentation.color;
     ctx.font = "bold 64px monospace";
     ctx.fillText(presentation.label, 44, canvas.height / 2 + 30);
-    texture.needsUpdate = true;
+    markTextureDirty(texture);
     // aria-live: текст для скринридера. Меняем текст ТОЛЬКО при смене,
     // чтобы не спамить.
     const nextAria = presentation.ariaText;

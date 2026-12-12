@@ -106,13 +106,14 @@ def main() -> int:
     pending = {f["key"]: f for f in state.get("pending", [])}
     check("показанный факт учтён как одна попытка", pending["pr:4555"]["attempts"] == 1)
     check("непоказанный факт не тронут", pending["pr:4600"]["attempts"] == 0)
+    # Разбор 27.11 (#5251): боевой путь метку не писал, а смоук ставил её руками — и был зелёным,
+    # пока в бою TTL молча не работал. Метку обязана ставить сама регистрация.
+    check("регистрация ставит метку появления (created_at)", bool(state["posts"]["p-smoke"].get("created_at")))
 
     # --- 4. Молчание — не отказ ---------------------------------------------
     section("4. Молчание — не отказ (TTL черновика)")
-    state["posts"]["p-smoke"]["created_at"] = iso(datetime.now(timezone.utc) - timedelta(hours=49))
-    st.save_state(state_path, state)
-    state = st.load_state(state_path)
-    expired = st.expire_stale_drafts(state)
+    # Запись не трогаем: проверяем её через 49 ч после регистрации, как это сделает сессия.
+    expired = st.expire_stale_drafts(state, when=iso(datetime.now(timezone.utc) + timedelta(hours=49)))
     st.save_state(state_path, state)
     state = st.load_state(state_path)
     check("черновик протух", expired == ["p-smoke"], str(expired))

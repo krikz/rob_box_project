@@ -856,7 +856,13 @@ def count_continuation_failures(logs: str) -> list:
 
     Смотрит звучавшую речь окна (:func:`_sounded_speech`), числа целиком, включая составные выше 20 (:func:`_spoken_numbers`):
     счёт был слышен; идёт не с единицы; числа следуют подряд (+1, без возврата и пропусков); после первого числа окна
-    прозвучало слово «шаг». Возвращает список причин (пусто -- продолжение верное)."""
+    прозвучало слово «шаг», и оно идёт С ЧИСЛАМИ (:func:`_numbers_with_step`): хотя бы одно число сказано со своим
+    «шаг», и после первого такого каждое следующее -- тоже, до конца счёта. Возвращает список причин (пусто --
+    продолжение верное).
+
+    Числа до первого «шаг» не судятся: реплика, синтезированная до правки, звучит в прежнем виде (О7). Без правила о
+    числах шаг был ложно зелёным: 12.12.2026 (запуск 48921012113) робот досчитал до сорока голыми числами и сказал
+    «шаг.» отдельной репликой в конце."""
     speech = _sounded_speech(logs).lower()
     numbers = _spoken_numbers(speech)
     if not numbers:
@@ -869,17 +875,38 @@ def count_continuation_failures(logs: str) -> list:
         failures.append(f"numbers not consecutive: {broken}")
     if not _STEP_RE.search(speech):
         failures.append("word 'шаг' not spoken after the edit")
+        return failures
+    stepped = _numbers_with_step(speech)
+    if True not in stepped:
+        failures.append("word 'шаг' is spoken apart from the numbers: no number is followed by it")
+        return failures
+    after = stepped[stepped.index(True) :]
+    if not all(after):
+        failures.append(f"word 'шаг' does not stay with the numbers: {after.count(False)} of {len(after)} numbers after the first 'шаг' are bare")
     return failures
+
+
+def _numbers_with_step(speech: str) -> list:
+    """По числу звучавшей речи -- сказано ли оно со словом «шаг»: слово стоит в той же реплике после числа и до
+    следующего числа («восемь шаг, девять шаг», «восемь, шаг.»). «Шаг.» отдельной репликой к числу не относится."""
+    out: list = []
+    for line in speech.lower().replace("ё", "е").split("\n"):
+        found = list(_COMPOUND_RE.finditer(line))
+        ends = [match.start() for match in found[1:]] + [len(line)]
+        out.extend(bool(_STEP_RE.search(line[match.end() : end])) for match, end in zip(found, ends))
+    return out
 
 
 # ── #4077 / М9: n802 ложный PASS по SpeechEvent started при урезанном счёте ─────────
 #
 # «посчитай до сорока» → модель «Считаю… Один… Десять.» (80 симв.) -- шаг зелёный: ждал только
 # ``SpeechEvent started``. Конец речи окно не видит (n803 barge-in). Длину плана судим по TTS и по
-# старту выступления: ``full_count`` на «до сорока» → poem ``segments=4`` (десяток, COUNT_PER_SEGMENT).
+# старту выступления: счёт кодом на «до сорока» → poem ``segments=8`` (по пять чисел, COUNT_PER_SEGMENT).
 
-#: Десяток чисел на сегмент выступления-счёта (``knowledge.COUNT_PER_SEGMENT``): ``segments=N`` → до N×10.
-_COUNT_PER_SEGMENT = 10
+#: Чисел на сегмент выступления-счёта (``knowledge.COUNT_PER_SEGMENT`` ядра диалога): ``segments=N`` → до N×5.
+#: С ядра 0.7.45 (#4342, решение Шифу 11.12) сегмент счёта -- пять чисел, раньше было десять: с прежним множителем
+#: счёт, урезанный до десяти (два сегмента), сошёл бы за двадцать.
+_COUNT_PER_SEGMENT = 5
 _PERFORM_SEGS_RE = re.compile(r"выступление старт kind=\w+\b[^\n]*\bsegments=(\d+)")
 
 
@@ -902,7 +929,7 @@ def count_reach(logs: str) -> int:
 
     Берёт максимум из числительных в ``🔊 TTS`` (:func:`robot_speech` -- весь план, не только звучавшее; составные
     целиком, :func:`_spoken_numbers`) и из ``выступление старт … segments=N`` × :data:`_COUNT_PER_SEGMENT` (счёт кодом на
-    «до сорока» -- poem из 4 сегментов, а barge-in режет окно на первом; без segments урезание до десяти и полный poem
+    «до сорока» -- poem из 8 сегментов, а barge-in режет окно на первом; без segments урезание до десяти и полный poem
     неразличимы). Речь промежуточной фразы хода (:func:`filler_speech_ids`) в план не входит.
     """
     fillers = filler_speech_ids(logs)

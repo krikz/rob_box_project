@@ -9,11 +9,16 @@
 #
 # on:
 #   1. проверки: ssh до четырёх машин, настройки, пути карт и реестра (не боевые), образ сима;
+#      линк песочницы — интерфейс HIL_SANDBOX_IFACE есть и с несущей, адрес HIL_SANDBOX_IP на нём (#5270);
 #      read-only проба e2e_mode робота (e2e_probe) до любых записей на Pi — продолжает ТОЛЬКО
 #      по достоверному false: рекреация voice-assistant сбросила бы e2e_mode марафона (#4686);
 #   2. замок HIL_LOCK (/tmp/hil.lock) на Main Pi — деплой его видит и не идёт;
+#   2b. проба линка (#5270): роутер песочницы поднят, сим-образ видит /robot_state_publisher робота.
+#      Не видит — пробный роутер гасится, замок снимается, робот не тронут (моторы и контур работают);
 #   3. Main: docker stop ros2-control lslidar — моторы (CAN → VESC) получают команды
-#      только от ros2-control; Vision: docker stop oak-d ceiling-camera;
+#      только от ros2-control; Vision: docker stop oak-d ceiling-camera vision-hailo vision-face —
+#      узлам зрения без камер делать нечего, а под sim time они пишут TF_OLD_DATA по 215
+#      предупреждений в секунду, 64 МБ журналов за 10 минут (#5412);
 #   3b. Sound: снапшот боевого `SELECT * FROM maps` (только чтение) в HIL_MAPS_SNAPSHOT;
 #      voice-assistant пересоздаётся с docker/sound/compose.hil.yaml — реестр карт и точек
 #      (maps/waypoints) в отдельном файле HIL_WAYPOINT_DB, остальная память боевая (#4392);
@@ -24,11 +29,15 @@
 #      робота Gazebo не стартует, второй контроллер позже — Gazebo гасится;
 #   6. ждём: в графе ровно один /controller_manager, контейнер ros2-control не работает —
 #      значит, единственный контроллер — Gazebo; у /diff_drive_controller/cmd_vel_unstamped
-#      ровно один подписчик (§5.1). Иначе сим гасится, робот остаётся без моторов.
+#      ровно один подписчик (§5.1). Иначе сим гасится, робот остаётся без моторов;
+#   7. контроллеры сима joint_state_broadcaster и diff_drive_controller — active (#5295): выключенные
+#      включаются; не включились за HIL_CONTROLLERS_TRIES проб — отказ, робот возвращается в бой.
 # off: сим гасится первым, затем на Main — Created-контейнеры MAIN_SIM_TIME (в т.ч. с
 #   hash-префиксом вроде abe6c83d1f0a_imu-filter) docker rm, иначе следующий recreate
 #   Conflict; дальше Vision и Sound `docker compose up -d --no-deps` тех же сервисов с
-#   теми же образами (закреплены по работающим контейнерам), замок снимается;
+#   теми же образами; образы Main и Sound закрепляет on, по боевым контейнерам, — off берёт
+#   этот файл, а не образы HIL-контейнеров (#5325); замок снимается; после замка роутер zenoh
+#   платы, занявший HIL_ROUTER_RESTART_MIB и больше, перезапускается (#5242) — отказ тут off не роняет;
 #   восстановление пересоздаёт voice-assistant — активный e2e_mode сбросится: громкое
 #   предупреждение в логе, сам off не блокируем (restore возвращает моторы, #4686);
 #   последним — сверка боевого `SELECT * FROM maps` со снапшотом on: изменился — выход 3.
@@ -66,8 +75,25 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o Serv
 # но 5 с ловит healthy раньше, если проба уже легла в Health.Log.
 : "${HIL_OFF_READY_POLL_S:=5}"
 
+# Локальный python для вердиктов кода (checks/world_check.py, checks/off_ready.py). Имя на веру не
+# берём: под Windows «python3» в PATH — заглушка магазина, она ничего не исполняет, и off тогда не
+# дождался бы готовности ни одного сервиса и оставил бы замок (#5270). Берём первого, кто исполняет код.
+hil_pick_python() {
+    local candidate
+    for candidate in "${HIL_PY:-}" python3 python; do
+        [ -n "$candidate" ] || continue
+        if "$candidate" -c 'import sys; sys.exit(0)' >/dev/null 2>&1; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+# Путь для локального python: в Git Bash с MSYS_NO_PATHCONV=1 «/d/...» и «/tmp/...» Windows-python не откроет.
+pypath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+
 MAIN_STOP=(ros2-control lslidar)
-VISION_STOP=(oak-d ceiling-camera)
+VISION_STOP=(oak-d ceiling-camera vision-hailo vision-face)
 MAIN_SIM_TIME=(robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2)
 SIM_SERVICES=(zenoh-router gazebo)
 # Сервис и контейнер Sound Pi с mcp_server — владельцем реестра карт и точек (WaypointStore).
@@ -110,8 +136,21 @@ q() {
     local s="$1" sq="'\\''"
     printf "'%s'" "${s//"'"/$sq}"
 }
+# Есть ли в тексте строка или подстрока — подстановкой bash, без конвейера (#5387). Конвейер
+# «printf текста в grep -q» под pipefail отвечает «нет» про строку, которая есть: grep выходит на
+# первом совпадении, printf не успевает дописать текст длиннее буфера конвейера (64 КиБ), получает
+# SIGPIPE, и конвейер возвращает 141.
+has_line() {  # has_line <текст> <строка целиком>
+    case $'\n'"$1"$'\n' in *$'\n'"$2"$'\n'*) return 0 ;; esac
+    return 1
+}
+has_text() {  # has_text <текст> <подстрока>
+    case "$1" in *"$2"*) return 0 ;; esac
+    return 1
+}
 
 REMOTE_PI="$HIL_REMOTE_DIR/remote_pi.sh"
+ROUTER_RESTART="$HIL_REMOTE_DIR/restart_bloated_router.sh"
 rpi() {  # rpi <host> <подкоманда> <аргументы>...
     local host="$1"; shift
     local args=() a
@@ -125,10 +164,12 @@ rpi() {  # rpi <host> <подкоманда> <аргументы>...
 # не требует (в отличие от remote_pi.sh) — зовётся до push_helpers, чтобы отказ не
 # оставил следов на Pi (#4686).
 e2e_probe() {
+    # Команда ROS идёт через /ros_scripts/ros_tool.sh (#5242): режим client и без своих /parameter_events —
+    # узел пробы не оставляет памяти в узлах Sound Pi.
     # Одинарные кавычки в q('...') намеренны: этот скрипт раскрывается удалённым
     # bash -c на Sound Pi, локального раскрытия $( ) и $out здесь быть не должно.
     # shellcheck disable=SC2016
-    rsh "$HIL_SOUND_HOST" "docker exec $(q "${SOUND_SWITCH[0]}") bash -c $(q 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; out=$(ros2 param get /speaker_id_node e2e_mode --no-daemon 2>/dev/null | grep -aoE "Boolean value is: (True|False)" | tail -1); [ -n "$out" ] || exit 9; case "$out" in *True*) printf true ;; *) printf false ;; esac')"
+    rsh "$HIL_SOUND_HOST" "docker exec $(q "${SOUND_SWITCH[0]}") /ros_scripts/ros_tool.sh bash -c $(q 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; out=$(ros2 param get /speaker_id_node e2e_mode --no-daemon 2>/dev/null | grep -aoE "Boolean value is: (True|False)" | tail -1); [ -n "$out" ] || exit 9; case "$out" in *True*) printf true ;; *) printf false ;; esac')"
 }
 
 # e2e_guard: on/off пересоздают ${SOUND_SWITCH[@]} (docker compose up -d), а рекреация
@@ -241,6 +282,9 @@ check_hil_paths() {
         on | off) ;;
         *) die "HIL_GUARD_SOUND='$HIL_GUARD_SOUND' — on или off" ;;
     esac
+    # Имя образа уходит в команду compose на песочнице: только символы имени образа и тега.
+    [[ "$HIL_ROUTER_IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]*$ ]] \
+        || die "HIL_ROUTER_IMAGE='$HIL_ROUTER_IMAGE' — нужно имя образа роутера песочницы (имя:тег)"
     check_hil_registry
 }
 
@@ -299,6 +343,7 @@ push_helpers() {
     local host
     for host in "$HIL_MAIN_HOST" "$HIL_VISION_HOST" "$HIL_SOUND_HOST"; do
         rput "$host" "$HERE/remote_pi.sh" "$REMOTE_PI"
+        rput "$host" "$REPO_ROOT/scripts/maintenance/restart_bloated_router.sh" "$ROUTER_RESTART"
     done
     rput "$HIL_MAIN_HOST" "$REPO_ROOT/docker/main/compose.hil.yaml" "$HIL_REMOTE_DIR/main.hil.yaml"
     rput "$HIL_SOUND_HOST" "$REPO_ROOT/docker/sound/compose.hil.yaml" "$HIL_REMOTE_DIR/sound.hil.yaml"
@@ -339,8 +384,8 @@ sound_verify_maps() {
 # ── Песочница ─────────────────────────────────────────────────────────────
 
 sim_env() {
-    printf 'HIL_ROBOT_ID=%s HIL_SANDBOX_IP=%s HIL_ZENOH_CONNECT=%s SIM_IMAGE=%s SIM_PREFIX=%s SIM_WORLD=%s SIM_DRI_CARD=%s SIM_DRI_RENDER=%s' \
-        "$(q "$HIL_ROBOT_ID")" "$(q "$HIL_SANDBOX_IP")" "$(q "$(zenoh_connect)")" "$(q "$HIL_SIM_IMAGE")" \
+    printf 'HIL_ROBOT_ID=%s HIL_SANDBOX_IP=%s HIL_ZENOH_CONNECT=%s HIL_ROUTER_IMAGE=%s SIM_IMAGE=%s SIM_PREFIX=%s SIM_WORLD=%s SIM_DRI_CARD=%s SIM_DRI_RENDER=%s' \
+        "$(q "$HIL_ROBOT_ID")" "$(q "$HIL_SANDBOX_IP")" "$(q "$(zenoh_connect)")" "$(q "$HIL_ROUTER_IMAGE")" "$(q "$HIL_SIM_IMAGE")" \
         "$(q "$HIL_SIM_PREFIX")" "$(q "$HIL_SIM_WORLD")" "$(q "$HIL_SIM_DRI_CARD")" "$(q "$HIL_SIM_DRI_RENDER")"
 }
 sim_compose() {  # sim_compose <args compose>...
@@ -363,7 +408,7 @@ sim_gate_evidence() {
     printf 'сырьё gazebo inspect: %s\n' "${line:-inspect не ответил}" >&2
     printf 'сырьё gazebo logs (tail 30):\n' >&2
     rsh "$HIL_SANDBOX_HOST" "docker logs --tail 30 $(q "$gz")" >&2 2>&1 || printf 'docker logs не ответил\n' >&2
-    topics=$(sim_exec_bounded "$gz" "/entrypoint.sh ros2 topic list 2>/dev/null" || true)
+    topics=$(sim_exec_bounded "$gz" "$SIM_TOOL ros2 topic list 2>/dev/null" || true)
     if [ -z "$topics" ]; then
         printf 'сырьё sim: ros2 topic list пуст или не ответил (/clock нет, %s нет, %s нет, топиков 0); /odom здесь не проверяем: его в симе нет\n' \
             "$SIM_TRUTH_ODOM" "$SIM_DRIVE_ODOM" >&2
@@ -371,9 +416,9 @@ sim_gate_evidence() {
     fi
     local n clock=нет truth=нет drive=нет
     n=$(printf '%s\n' "$topics" | grep -c .)
-    if printf '%s\n' "$topics" | grep -qx '/clock'; then clock=есть; fi
-    if printf '%s\n' "$topics" | grep -qx "$SIM_TRUTH_ODOM"; then truth=есть; fi
-    if printf '%s\n' "$topics" | grep -qx "$SIM_DRIVE_ODOM"; then drive=есть; fi
+    if has_line "$topics" /clock; then clock=есть; fi
+    if has_line "$topics" "$SIM_TRUTH_ODOM"; then truth=есть; fi
+    if has_line "$topics" "$SIM_DRIVE_ODOM"; then drive=есть; fi
     printf 'сырьё sim: /clock %s, %s %s, %s %s, топиков %s; /odom здесь не проверяем: его в симе нет\n' \
         "$clock" "$SIM_TRUTH_ODOM" "$truth" "$SIM_DRIVE_ODOM" "$drive" "$n" >&2
 }
@@ -396,9 +441,9 @@ sim_cm_timeout_cause() {  # sim_cm_timeout_cause <inspect-строка> <topic-l
         return 0
     fi
     local clock=0 truth=0 drive=0
-    if printf '%s\n' "$topics" | grep -qx '/clock'; then clock=1; fi
-    if printf '%s\n' "$topics" | grep -qx "$SIM_TRUTH_ODOM"; then truth=1; fi
-    if printf '%s\n' "$topics" | grep -qx "$SIM_DRIVE_ODOM"; then drive=1; fi
+    if has_line "$topics" /clock; then clock=1; fi
+    if has_line "$topics" "$SIM_TRUTH_ODOM"; then truth=1; fi
+    if has_line "$topics" "$SIM_DRIVE_ODOM"; then drive=1; fi
     if [ "$status" = running ] && [ "$truth" = 0 ] && [ "$clock" = 0 ]; then
         printf 'Gazebo жив, но кадр odom не публикуется: модель/плагин не поднялись (нет %s и /clock); hil.sh off' \
             "$SIM_TRUTH_ODOM"
@@ -416,12 +461,17 @@ sim_cm_timeout_cause() {  # sim_cm_timeout_cause <inspect-строка> <topic-l
 sim_exec_bounded() {  # sim_exec_bounded <контейнер> <команда внутри>
     rsh "$HIL_SANDBOX_HOST" "timeout $(q "$HIL_PROBE_TIMEOUT_S") docker exec $(q "$1") $2"
 }
+# Команда ROS в контейнере сима (#5242) идёт через ros_tool.sh. Узел пробы живёт секунды, а его сообщение в
+# /parameter_events остаётся в очереди у процессов робота со слушателем TF: 64 КиБ на сообщение, до 1000 сообщений
+# (ADR-0179 §4, опыт Э7). Ключ -m peer: режим сессии прежний. Прямых линков к узлам плат у контейнера песочницы
+# нет и так, а данные сима (/clock, правда Gazebo) продолжают идти пробе напрямую, не через роутер.
+SIM_TOOL="/ros_scripts/ros_tool.sh -m peer /entrypoint.sh"
 # Число /controller_manager в графе — глазами сторожа внутри gazebo.
 # «-» — gazebo не работает или ответ не число; «timeout» — проба не ответила за срок.
 sim_cm_count() {
     local out rc=0
     out=$(sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" \
-        "/entrypoint.sh python3 -m rob_box_sim.hil count --settle 3 2>/dev/null") || rc=$?
+        "$SIM_TOOL python3 -m rob_box_sim.hil count --settle 3 2>/dev/null") || rc=$?
     if [ "$rc" -eq 124 ]; then
         echo timeout
         return 0
@@ -434,12 +484,64 @@ CMD_VEL_UNSTAMPED="/diff_drive_controller/cmd_vel_unstamped"
 sim_cmd_vel_subs() {
     local out rc=0
     out=$(sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" \
-        "/entrypoint.sh ros2 topic info $(q "$CMD_VEL_UNSTAMPED") 2>/dev/null") || rc=$?
+        "$SIM_TOOL ros2 topic info $(q "$CMD_VEL_UNSTAMPED") 2>/dev/null") || rc=$?
     if [ "$rc" -eq 124 ]; then
         echo timeout
         return 0
     fi
     printf '%s\n' "$out" | sed -n 's/^Subscription count: *//p' | tail -n 1 | grep -E '^[0-9]+$' || echo -
+}
+# Контроллеры сима (#5295). Гейт выше проходит и с выключенными контроллерами: /controller_manager в графе
+# один, а подписку на cmd_vel_unstamped diff_drive_controller создаёт ещё на configure. Без active у него нет
+# одометрии и TF odom, без joint_state_broadcaster — joint_states: «HIL включён», а робот в симе не едет
+# (Depot 09.12.2026, дважды за ночь: песочница занята, spawner не дождался). Строки «имя состояние»;
+# «timeout» — проба не ответила за срок.
+SIM_CONTROLLERS=(joint_state_broadcaster diff_drive_controller)
+: "${HIL_CONTROLLERS_TRIES:=4}"
+: "${HIL_CONTROLLERS_SETTLE_S:=5}"
+sim_controllers_state() {
+    local out rc=0
+    out=$(sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" \
+        "$SIM_TOOL ros2 control list_controllers 2>/dev/null") || rc=$?
+    if [ "$rc" -eq 124 ]; then
+        echo timeout
+        return 0
+    fi
+    # «имя[тип] состояние» (Humble) или «имя тип состояние»; цвет вывода снимается.
+    printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g' \
+        | awk 'NF >= 2 && $NF ~ /^(active|inactive|unconfigured|finalized)$/ { name = $1; sub(/\[.*/, "", name); print name, $NF }'
+}
+sim_controllers_activate() {  # sim_controllers_activate <контроллер>...
+    local list
+    list=$(printf '%s, ' "$@")
+    sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" \
+        "$SIM_TOOL ros2 service call /controller_manager/switch_controller controller_manager_msgs/srv/SwitchController $(q "{activate_controllers: [${list%, }], strictness: 1}")" \
+        >/dev/null 2>&1 || true
+}
+# Оба контроллера active — иначе включить и проверить снова; не вышло — сим не годен, робот возвращается в бой.
+sim_controllers_gate() {
+    local attempt state name missing=()
+    for attempt in $(seq 1 "$HIL_CONTROLLERS_TRIES"); do
+        state=$(sim_controllers_state)
+        if [ "$state" = timeout ]; then
+            sim_gate_evidence
+            die "контейнер gazebo жив, проба контроллеров не ответила за ${HIL_PROBE_TIMEOUT_S} с"
+        fi
+        missing=()
+        for name in "${SIM_CONTROLLERS[@]}"; do
+            has_line "$state" "$name active" || missing+=("$name")
+        done
+        if [ "${#missing[@]}" -eq 0 ]; then
+            log "✅ контроллеры сима active: ${SIM_CONTROLLERS[*]}"
+            return 0
+        fi
+        log "⚠️  контроллеры сима не active (проба $attempt из $HIL_CONTROLLERS_TRIES): ${missing[*]}; сейчас: $(printf '%s' "$state" | tr '\n' ';')"
+        [ "$attempt" -lt "$HIL_CONTROLLERS_TRIES" ] || break
+        sim_controllers_activate "${missing[@]}"
+        sleep "$HIL_CONTROLLERS_SETTLE_S"
+    done
+    sim_gate_evidence
+    die "контроллеры сима не включились за $HIL_CONTROLLERS_TRIES проб: ${missing[*]} — одометрии и TF odom в симе нет"
 }
 sim_down() {
     log "песочница: гашу zenoh-router и gazebo ($HIL_SIM_PROJECT)"
@@ -451,14 +553,14 @@ sim_down() {
 # world.sdf.old гейт не включает.
 sim_world_gate_required() {  # sim_world_gate_required <expect> <args>
     local ans
-    ans=$(python3 -X utf8 "$HERE/checks/world_check.py" --gate-required "$1" --args "$2" 2>/dev/null || true)
+    ans=$("$HIL_PY" -X utf8 "$(pypath "$HERE/checks/world_check.py")" --gate-required "$1" --args "$2" 2>/dev/null || true)
     [ "$ans" = required ]
 }
 # Копия Compose на песочнице — штатный Depot? (полный маршрут, M1, R7).
 # Код печатает required|skip. Пустой ответ — не «skip»: файл не прочитан.
 sim_on_must_check_depot() {  # sim_on_must_check_depot <expect> <локальный файл compose>
     local ans
-    ans=$(python3 -X utf8 "$HERE/checks/world_check.py" --on-must-check "$1" --compose-file "$2" 2>/dev/null || true)
+    ans=$("$HIL_PY" -X utf8 "$(pypath "$HERE/checks/world_check.py")" --on-must-check "$1" --compose-file "$(pypath "$2")" 2>/dev/null || true)
     [ "$ans" = required ]
 }
 sim_check_expect_world() {
@@ -491,8 +593,8 @@ sim_check_expect_world() {
     tmp=$(mktemp -d)
     printf '%s\n' "$mounts" >"$tmp/mounts"
     printf '%s' "$sdf" >"$tmp/sdf"
-    line=$(python3 -X utf8 "$HERE/checks/world_check.py" "$expect" \
-        --args "$args" --mounts-file "$tmp/mounts" --sdf-file "$tmp/sdf") || rc=$?
+    line=$("$HIL_PY" -X utf8 "$(pypath "$HERE/checks/world_check.py")" "$expect" \
+        --args "$args" --mounts-file "$(pypath "$tmp/mounts")" --sdf-file "$(pypath "$tmp/sdf")") || rc=$?
     rm -rf "$tmp"
     if [ -n "${HIL_WORLD_CHECK_DIR:-}" ]; then
         printf '%s\n' "$line" >"$HIL_WORLD_CHECK_DIR/verdict.txt"
@@ -585,7 +687,90 @@ preflight() {
         || die "на песочнице нет $HIL_SANDBOX_REPO с docker/sim/compose.hil.yaml (см. план §8)"
     rsh "$HIL_SANDBOX_HOST" "docker image inspect $(q "$HIL_SIM_IMAGE") >/dev/null" \
         || die "на песочнице нет образа $HIL_SIM_IMAGE (docker build -f docker/sim/Dockerfile -t $HIL_SIM_IMAGE .)"
-    log "ROBOT_ID=$HIL_ROBOT_ID, песочница $HIL_SANDBOX_IP (iface=${HIL_SANDBOX_IFACE:-—}), роутеры робота: $HIL_ROBOT_ROUTERS"
+    # Образ роутера песочницы (#5242): без него compose пошёл бы за ним в сеть и встал бы на пробе линка,
+    # когда замок уже взят. Отказ здесь, до замка и до робота, с командой сборки.
+    rsh "$HIL_SANDBOX_HOST" "docker image inspect $(q "$HIL_ROUTER_IMAGE") >/dev/null" \
+        || die "на песочнице нет образа роутера $HIL_ROUTER_IMAGE (docker build -t $HIL_ROUTER_IMAGE docker/common/zenoh-router; docs/runbooks/hil-turns.md §8.2)"
+    # ros_tool.sh (#5242): пробы стенда запускают команды ROS через него. Без файла они падали бы внутри
+    # контейнера с «No such file» — на гейте, когда моторы уже остановлены. Отказ здесь, до замка и до робота.
+    rsh "$HIL_SANDBOX_HOST" "test -x $(q "$HIL_SANDBOX_REPO/docker/common/scripts/ros_tool.sh")" \
+        || die "в чекауте песочницы $HIL_SANDBOX_REPO нет docker/common/scripts/ros_tool.sh — обнови его до develop"
+    local board_dir
+    for board_dir in "$HIL_MAIN_HOST:$HIL_MAIN_DIR" "$HIL_SOUND_HOST:$HIL_SOUND_DIR"; do
+        rsh "${board_dir%%:*}" "test -x $(q "${board_dir#*:}/../common/scripts/ros_tool.sh")" \
+            || die "на ${board_dir%%:*} нет ${board_dir#*:}/../common/scripts/ros_tool.sh — на плате нужен деплой develop"
+    done
+    log "ROBOT_ID=$HIL_ROBOT_ID, песочница $HIL_SANDBOX_IP (iface=${HIL_SANDBOX_IFACE:-—}), роутеры робота: $HIL_ROBOT_ROUTERS, роутер песочницы: $HIL_ROUTER_IMAGE"
+    check_sandbox_link
+}
+
+# Линк песочницы до любых действий на роботе (#5270): интерфейс есть и с несущей, адрес
+# HIL_SANDBOX_IP на машине (при заданном интерфейсе — именно на нём). Только чтение `ip`
+# на песочнице. Провод без несущей — отказ здесь, а не через пять минут на гейте.
+check_sandbox_link() {
+    local link addrs
+    if [ -n "$HIL_SANDBOX_IFACE" ]; then
+        link=$(rsh "$HIL_SANDBOX_HOST" "ip -o link show dev $(q "$HIL_SANDBOX_IFACE") 2>/dev/null" || true)
+        [ -n "$link" ] \
+            || die "песочница: интерфейса $HIL_SANDBOX_IFACE нет (HIL_SANDBOX_IFACE) — линк к роботу привязать не к чему"
+        case "$link" in
+            *LOWER_UP*) ;;
+            *) die "песочница: у $HIL_SANDBOX_IFACE нет несущей (кабель не подключён?) — линк к роботу не поднимется. Запас по Wi-Fi: HIL_SANDBOX_IP=<адрес Wi-Fi песочницы> HIL_SANDBOX_IFACE=<её Wi-Fi-интерфейс или пусто>" ;;
+        esac
+        addrs=$(rsh "$HIL_SANDBOX_HOST" "ip -o -4 addr show dev $(q "$HIL_SANDBOX_IFACE") 2>/dev/null" || true)
+        has_text "$addrs" " $HIL_SANDBOX_IP/" \
+            || die "песочница: на $HIL_SANDBOX_IFACE нет адреса $HIL_SANDBOX_IP (HIL_SANDBOX_IP) — роутеру песочницы нечего слушать"
+    else
+        addrs=$(rsh "$HIL_SANDBOX_HOST" "ip -o -4 addr show 2>/dev/null" || true)
+        has_text "$addrs" " $HIL_SANDBOX_IP/" \
+            || die "песочница: адреса $HIL_SANDBOX_IP нет ни на одном интерфейсе (HIL_SANDBOX_IP)"
+    fi
+}
+
+# Узел, по которому судим линк песочница ↔ робот: RSP Main Pi (тот же, что у сторожа rob_box_sim.hil).
+ROBOT_LINK_NODE="/robot_state_publisher"
+# Сырьё отказа пробы линка: что песочница знает о своих адресах и что пишет её роутер.
+link_probe_evidence() {
+    {
+        printf 'сырьё линка: HIL_SANDBOX_IP=%s HIL_SANDBOX_IFACE=%s connect=%s\n' \
+            "$HIL_SANDBOX_IP" "${HIL_SANDBOX_IFACE:-—}" "$(zenoh_connect)"
+        printf 'сырьё линка, ip -br addr песочницы:\n'
+        rsh "$HIL_SANDBOX_HOST" "ip -br addr 2>&1" || printf 'ip не ответил\n'
+        printf 'сырьё линка, журнал роутера песочницы (tail 15):\n'
+        rsh "$HIL_SANDBOX_HOST" "docker logs --tail 15 $(q "$HIL_SIM_PREFIX-zenoh-router") 2>&1 | cut -c1-240" \
+            || printf 'docker logs не ответил\n'
+    } >&2
+}
+# Проба линка песочница ↔ робот (#5270): замок уже взят, на роботе ещё ничего не тронуто.
+# Поднимает роутер песочницы теми же настройками, что пойдут в HIL, и смотрит граф глазами
+# сим-образа: виден RSP робота — линк есть и ROBOT_ID совпал. Робот ещё в бою, его ros2-control
+# жив, поэтому число /controller_manager здесь не судим — это дело гейта после остановки моторов.
+# Код 2 — роутер песочницы поднялся не из образа HIL_ROUTER_IMAGE (#5242): чекаут песочницы со старым
+# compose.hil.yaml эту настройку не читает и молча поднял бы штатный роутер. С ним сеанс стенда снова растил
+# бы память роутеров и узлов робота, а узнать об этом можно было бы только по `docker stats` после сеанса.
+link_probe() {
+    local try out nodes router_image
+    log "проба линка: роутер песочницы и снимок графа сим-образом (моторы ещё не тронуты)"
+    if ! sim_compose up -d --no-build zenoh-router >/dev/null 2>&1; then
+        log "❌ роутер песочницы не поднялся (compose up zenoh-router)"
+        return 1
+    fi
+    router_image=$(rsh "$HIL_SANDBOX_HOST" "docker inspect -f '{{.Config.Image}}' $(q "$HIL_SIM_PREFIX-zenoh-router")" 2>/dev/null || true)
+    if [ "$router_image" != "$HIL_ROUTER_IMAGE" ]; then
+        log "❌ роутер песочницы запущен из образа '${router_image:-не прочитан}', а настроен $HIL_ROUTER_IMAGE"
+        return 2
+    fi
+    log "роутер песочницы: образ $router_image"
+    for try in $(seq 1 "$HIL_LINK_PROBE_TRIES"); do
+        out=$(rsh "$HIL_SANDBOX_HOST" "cd $(q "$HIL_SANDBOX_REPO") && $(sim_env) timeout $(q "$HIL_LINK_PROBE_TIMEOUT_S") docker compose -p $(q "$HIL_SIM_PROJECT") -f docker/sim/compose.yaml -f docker/sim/compose.hil.yaml run --rm --no-deps -T gazebo /ros_scripts/ros_tool.sh -m peer python3 -m rob_box_sim.hil count --settle $(q "$HIL_LINK_PROBE_SETTLE_S") 2>/dev/null" || true)
+        if has_line "$out" "$ROBOT_LINK_NODE"; then
+            nodes=$(printf '%s\n' "$out" | grep -c '^/')
+            log "✅ линк есть: песочница видит $ROBOT_LINK_NODE робота (узлов в графе: $nodes, снимок $try)"
+            return 0
+        fi
+    done
+    link_probe_evidence
+    return 1
 }
 
 validate_hil_run_token() {
@@ -615,6 +800,19 @@ cmd_on() {
     fi
     who+=" maps=$HIL_MAPS_DIR"
     rpi "$HIL_MAIN_HOST" lock-take "$HIL_LOCK" "$who" || die "HIL уже включён или замок остался: scripts/hil/hil.sh status / off"
+    # Линк проверяется после замка (второй on не тронет роутер работающего HIL) и до остановки
+    # моторов (#5270): робот ещё цел, отказ стоит секунды, а не простоя контура и голоса. Штатный
+    # off здесь не нужен — на Pi ничего не менялось; гасим пробный роутер и снимаем замок сами.
+    local probe_rc=0
+    link_probe || probe_rc=$?
+    if [ "$probe_rc" -ne 0 ]; then
+        sim_down
+        rpi "$HIL_MAIN_HOST" lock-release "$HIL_LOCK" >/dev/null || log "⚠️  замок $HIL_LOCK не снят — scripts/hil/hil.sh off"
+        if [ "$probe_rc" -eq 2 ]; then
+            die "роутер песочницы не из образа $HIL_ROUTER_IMAGE: чекаут $HIL_SANDBOX_REPO на песочнице не читает HIL_ROUTER_IMAGE в docker/sim/compose.hil.yaml — обнови его до develop. Робот не тронут, замок снят"
+        fi
+        die "песочница не видит $ROBOT_LINK_NODE робота: линка Zenoh нет или ROBOT_ID не совпадает. Робот не тронут, замок снят; сырьё выше"
+    fi
     # Замок взят: дальше любой die возвращает робота штатным off, а не подсказкой (#5138).
     HIL_LOCK_HELD=1
 
@@ -634,7 +832,7 @@ cmd_on() {
     log "Sound: снапшот боевого реестра карт ($HIL_PROD_TOOLS_DB, только чтение) → $HIL_MAPS_SNAPSHOT"
     sound_snapshot_maps || die "Sound: снапшот боевого maps не снят — реестр не переключаю; hil.sh off"
     log "Sound: ${SOUND_SWITCH[*]} → реестр карт и точек $HIL_WAYPOINT_DB (остальная память боевая)"
-    rpi "$HIL_SOUND_HOST" pin "$HIL_SOUND_DIR" "$HIL_REMOTE_DIR/sound.images.yaml" \
+    rpi "$HIL_SOUND_HOST" pin "$HIL_SOUND_DIR" "$HIL_REMOTE_DIR/sound.images.yaml" "$who" \
         || die "Sound: образы не закреплены; hil.sh off"
     rsh "$HIL_SOUND_HOST" "cd $(q "$HIL_SOUND_DIR") && HIL_WAYPOINT_DB=$(q "$HIL_WAYPOINT_DB") docker compose -f docker-compose.yaml -f $(q "$HIL_REMOTE_DIR/sound.images.yaml") -f $(q "$HIL_REMOTE_DIR/sound.hil.yaml") up -d --no-deps --pull never ${SOUND_SWITCH[*]}" \
         || die "Sound: пересоздание ${SOUND_SWITCH[*]} с HIL-реестром не прошло; hil.sh off"
@@ -649,7 +847,7 @@ cmd_on() {
 
     log "Main: ${MAIN_SIM_TIME[*]} → USE_SIM_TIME=true, карта $HIL_MAPS_DIR ($HIL_RTABMAP_MODE)"
     rsh "$HIL_MAIN_HOST" "mkdir -p $(q "$HIL_MAPS_DIR")"
-    rpi "$HIL_MAIN_HOST" pin "$HIL_MAIN_DIR" "$HIL_REMOTE_DIR/main.images.yaml"
+    rpi "$HIL_MAIN_HOST" pin "$HIL_MAIN_DIR" "$HIL_REMOTE_DIR/main.images.yaml" "$who"
     main_sim_up "${MAIN_SIM_TIME[@]}" || die "Main: пересоздание с sim time не прошло; hil.sh off"
 
     # Перед стартом Gazebo: контроллер робота точно не работает.
@@ -739,12 +937,13 @@ cmd_on() {
             fi
             # #5138: сырьё и причина — пока контейнер жив. sim_down после, иначе логи уже не снять.
             _cm_inspect=$(rsh "$HIL_SANDBOX_HOST" "docker inspect -f 'Status={{.State.Status}} RestartCount={{.RestartCount}} StartedAt={{.State.StartedAt}} ExitCode={{.State.ExitCode}}' $(q "$HIL_SIM_PREFIX-gazebo")" 2>/dev/null | grep . || true)
-            _cm_topics=$(sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" "/entrypoint.sh ros2 topic list 2>/dev/null" || true)
+            _cm_topics=$(sim_exec_bounded "$HIL_SIM_PREFIX-gazebo" "$SIM_TOOL ros2 topic list 2>/dev/null" || true)
             sim_gate_evidence
             die "$(sim_cm_timeout_cause "${_cm_inspect:-}" "${_cm_topics:-}")"
         fi
         sleep 5
     done
+    sim_controllers_gate
     # Гейт до «HIL включён» / первой цели. Обязательность решает код, не case в shell:
     # HIL_EXPECT_WORLD=depot (штатный сценарий сам его выставляет) или точный
     # world:=/sim_video/world.sdf. Обычный polygon без переменной и world.sdf.old — молчит (#4694).
@@ -797,7 +996,7 @@ cmd_restart() {
 svc_ready_word() {  # svc_ready_word <host> <контейнер>
     local raw word
     raw=$(rpi "$1" health "$2" 2>/dev/null) || raw=""
-    word=$(printf '%s\n' "$raw" | python3 -X utf8 "$HERE/checks/off_ready.py" --readiness --inspect - 2>/dev/null) || word=""
+    word=$(printf '%s\n' "$raw" | "$HIL_PY" -X utf8 "$(pypath "$HERE/checks/off_ready.py")" --readiness --inspect - 2>/dev/null) || word=""
     case "$word" in
         healthy|unhealthy|starting|none|absent) printf '%s' "$word" ;;
         *) printf '%s' starting ;;
@@ -878,9 +1077,49 @@ off_ready_one() {  # off_ready_one <host> <контейнер> <returned-at> <no
     local host="$1" name="$2" returned="$3" now="$4" raw before
     raw=$(rpi "$host" health "$name" 2>/dev/null) || raw=""
     before=$(pre_field_of "$name")
-    printf '%s\n' "$raw" | python3 -X utf8 "$HERE/checks/off_ready.py" \
+    printf '%s\n' "$raw" | "$HIL_PY" -X utf8 "$(pypath "$HERE/checks/off_ready.py")" \
         --inspect - --before "$before" --returned-at "$returned" --now "$now" \
         | awk 'NR==1 { w=$0; next } { printf "%s\t%s\n", w, $0; found=1 } END { if (!found) print w }'
+}
+
+# Образы для возврата из HIL (#5325). Их закрепляет on — по боевым контейнерам, до пересоздания под HIL, и
+# первой строкой файла пишет строку замка. Здесь файл берётся как есть, если пометка — нынешний замок.
+# Закреплять заново по тому, что стоит сейчас, нельзя: стоят HIL-контейнеры, и сеанс с подменой образа
+# (HIL_NAV2TUNE_COMPOSE с image:) «вернул» бы подменённый образ вместо боевого (HIL 09.12.2026: off упал на
+# «No such image», робот остался наполовину в HIL). Пометки нет или она от другого сеанса (off без on,
+# перезагрузка платы стёрла файл) — закрепление по тому, что стоит, как раньше.
+off_pin() {  # off_pin <host> <каталог compose> <файл>
+    local lock note
+    lock=$(rsh "$HIL_MAIN_HOST" "cat $(q "$HIL_LOCK") 2>/dev/null" || true)
+    note=$(rsh "$1" "sed -n '1s/^# hil-lock: //p' $(q "$3") 2>/dev/null" || true)
+    if [ -n "$lock" ] && [ "$note" = "$lock" ]; then
+        log "    образы — из закрепления on ($3)"
+        return 0
+    fi
+    rpi "$1" pin "$2" "$3"
+}
+
+# Раздутые роутеры zenoh — после возврата робота и снятия замка (#5242). Каждый узел, который появился и
+# исчез за сеанс, оставил в каждом роутере 200–300 КиБ; у лимита 128 МиБ ядро убивает роутер посреди следующего
+# сеанса. Здесь робот стоит, и перезапуск обходится несколькими секундами связи между платами.
+# Возврат робота важнее: плата не ответила или роутер не поднялся — строка ⚠️, код возврата off не меняется.
+off_restart_routers() {
+    case "$HIL_ROUTER_RESTART_MIB" in
+        0) log "роутеры zenoh не трогаю (HIL_ROUTER_RESTART_MIB=0)"; return 0 ;;
+        "" | *[!0-9]*)
+            log "⚠️  HIL_ROUTER_RESTART_MIB='$HIL_ROUTER_RESTART_MIB' — не целое число МиБ, роутеры zenoh не трогаю"
+            return 0
+            ;;
+    esac
+    local host out
+    for host in "$HIL_MAIN_HOST" "$HIL_VISION_HOST" "$HIL_SOUND_HOST"; do
+        if out=$(rsh "$host" "bash $(q "$ROUTER_RESTART") --threshold-mib $(q "$HIL_ROUTER_RESTART_MIB")" 2>&1); then
+            log "$host: ${out//$'\n'/; }"
+        else
+            log "⚠️  $host: роутер zenoh не перезапущен или не поднялся — проверь руками (${out//$'\n'/; })"
+        fi
+    done
+    return 0
 }
 
 cmd_off() {
@@ -904,7 +1143,7 @@ cmd_off() {
     esac
 
     log "Main: возвращаю ${MAIN_SIM_TIME[*]} ${MAIN_STOP[*]} (боевое окружение, те же образы)"
-    rpi "$HIL_MAIN_HOST" pin "$HIL_MAIN_DIR" "$HIL_REMOTE_DIR/main.images.yaml"
+    off_pin "$HIL_MAIN_HOST" "$HIL_MAIN_DIR" "$HIL_REMOTE_DIR/main.images.yaml"
     main_rm_created_sim
     rpi "$HIL_MAIN_HOST" compose "$HIL_MAIN_DIR" -f docker-compose.yaml -f "$HIL_REMOTE_DIR/main.images.yaml" \
         up -d --no-deps --pull never "${MAIN_SIM_TIME[@]}" "${MAIN_STOP[@]}"
@@ -913,7 +1152,7 @@ cmd_off() {
     rpi "$HIL_VISION_HOST" compose "$HIL_VISION_DIR" -f docker-compose.yaml -f "$HIL_REMOTE_DIR/vision.images.yaml" \
         up -d --no-deps --pull never "${VISION_STOP[@]}"
     log "Sound: возвращаю ${SOUND_SWITCH[*]} на боевой реестр карт и точек"
-    rpi "$HIL_SOUND_HOST" pin "$HIL_SOUND_DIR" "$HIL_REMOTE_DIR/sound.images.yaml"
+    off_pin "$HIL_SOUND_HOST" "$HIL_SOUND_DIR" "$HIL_REMOTE_DIR/sound.images.yaml"
     rpi "$HIL_SOUND_HOST" compose "$HIL_SOUND_DIR" -f docker-compose.yaml -f "$HIL_REMOTE_DIR/sound.images.yaml" \
         up -d --no-deps --pull never "${SOUND_SWITCH[@]}"
 
@@ -992,6 +1231,7 @@ cmd_off() {
     check_hil_off_owner
     rsh "$HIL_MAIN_HOST" "rm -f -- $(q "$HIL_PRE_STATE")" || true
     rpi "$HIL_MAIN_HOST" lock-release "$HIL_LOCK"
+    off_restart_routers
     local tail_note=""
     [ "$warn" = 0 ] || tail_note="; ⚠️  сервисов нерабочих и до on: $warn (см. ⚠️ выше, чинить отдельно)"
     case "$reg" in
@@ -1023,7 +1263,7 @@ cmd_status() {
     echo "── Main Pi"
     status_pi "$HIL_MAIN_HOST" "${MAIN_STOP[@]}" "${MAIN_SIM_TIME[@]}"
     echo "── Vision Pi"
-    status_pi "$HIL_VISION_HOST" "${VISION_STOP[@]}" vision-face
+    status_pi "$HIL_VISION_HOST" "${VISION_STOP[@]}"
     echo "── Sound Pi (реестр карт и точек: WAYPOINT_DB_PATH, unset = боевой)"
     status_pi "$HIL_SOUND_HOST" "${SOUND_SWITCH[@]}"
     if rsh "$HIL_SOUND_HOST" "test -f $(q "$REMOTE_PI")" 2>/dev/null; then
@@ -1041,6 +1281,12 @@ cmd_status() {
     esac
 }
 
+# Вердикты кода нужны только on (мир Depot) и off (готовность сервисов): status и restart python не зовут.
+case "${1:-}" in
+    on | off)
+        HIL_PY=$(hil_pick_python) \
+            || die "нет рабочего локального python (пробовал: ${HIL_PY:-} python3 python) — вердикты кода checks/*.py не выполнить; задай HIL_PY=<интерпретатор>" ;;
+esac
 case "${1:-}" in
     on) cmd_on ;;
     off) cmd_off ;;

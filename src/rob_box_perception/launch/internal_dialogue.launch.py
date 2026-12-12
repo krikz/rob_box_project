@@ -10,6 +10,8 @@ Launches:
 1. perception_bridge - UART sensor bridge -> /sensors/data + /perception/health
 2. context_aggregator - aggregates topics into /perception/context_update
 3. health_monitor - watches /rosout, publishes on /voice/sound/trigger
+4. battery_state_publisher - /dynamic_joint_states (battery/voltage) -> /battery_state
+   (context_aggregator reads the battery from /battery_state, #5301)
 
 Data flow (current — Phase 6 v2):
   [Sensor board (UART)] -> perception_bridge -> /sensors/data
@@ -17,7 +19,7 @@ Data flow (current — Phase 6 v2):
                           perception_bridge -> /perception/health
                           (orphan publisher)
   [9 ROS2 topics] ---> context_aggregator -> /perception/context_update
-                          (vision, pose, odom, joint_states, rosout,
+                          (vision, pose, odom, battery_state, rosout,
                            voice/stt/utterance, voice/speech/request,
                            voice/command/intent, voice/command/feedback)
                                      |
@@ -80,6 +82,20 @@ def generate_launch_description():
             name='context_aggregator',
             output='screen',
             parameters=context_aggregator_params,
+        ),
+
+        # Battery state - /battery_state from ros2_control voltage (#4002);
+        # context_aggregator takes the battery from it (#5301).
+        Node(
+            package='rob_box_perception',
+            executable='battery_state_publisher',
+            name='battery_state_publisher',
+            output='screen',
+            parameters=[{
+                'publish_rate': 2.0,
+                'stale_timeout': 5.0,
+                'smoothing_tau': 45.0,
+            }],
         ),
 
         # Health Monitor - watches /rosout, publishes status sounds

@@ -11,7 +11,7 @@
     (sha256 и размер архива, число партитур, лицензии, источники).
 
 ``publish``
-    Архив → локальный docker registry katana (``10.1.1.249:5000``) как OCI-артефакт: блоб архива + конфиг
+    Архив → локальный docker registry katana (``192.168.2.122:5000``) как OCI-артефакт: блоб архива + конфиг
     (``LIBRARY.json``) + манифест с тегом ``score-library-<версия>``. Тег держит блоб от GC реестра. Блоб
     адресуется своим sha256 — робот берёт ``GET /v2/<repo>/blobs/sha256:<sha>`` (хук
     ``docker/vision/scripts/resource_pack/fetch_score_library.py``) и сверяет ту же сумму. Шаг печатает и пишет
@@ -55,7 +55,7 @@ LIBRARY_FILE = "LIBRARY.json"
 VERSION_RE = re.compile(r"\d{4}\.\d{2}\.\d{2}\.\d+")
 CLEANUP_SHA_RE = re.compile(r"^(.*)-([0-9a-f]{7,40})$")  # копия sha_re из cleanup_registry.sh — для теста
 REPOSITORY = "krikz/rob_box_resources"
-ROBOT_REGISTRY = "http://10.1.1.249:5000"
+ROBOT_REGISTRY = "http://192.168.2.122:5000"
 PUSH_REGISTRY = "http://localhost:5000"
 MEDIA_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 MEDIA_CONFIG = "application/vnd.oci.image.config.v1+json"

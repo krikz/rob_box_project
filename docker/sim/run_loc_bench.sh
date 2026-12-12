@@ -115,7 +115,7 @@ cmd_map() {  # <метка> <мир>
         --label "$label" > "$run/bench.log" 2>&1 || echo "⚠️  $label: nav_bench rc≠0 ($run/bench.log)"
     grep -E '^\[bench\] (\{|MAP [0-9])' "$run/bench.log" || true
     # rtabmap пишет базу (и последнюю позу) при остановке
-    docker stop -t 60 "$SIM_PREFIX-rtabmap" > /dev/null
+    docker stop -t 150 "$SIM_PREFIX-rtabmap" > /dev/null
     dc logs --no-color --tail 600 "${log_services[@]}" > "$run/stack.log" 2>&1 || true
     dc_down
     [ -s "$run/maps/rtabmap.db" ] || die "$label: rtabmap.db не записана"

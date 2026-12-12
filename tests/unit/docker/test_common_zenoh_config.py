@@ -26,6 +26,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -299,11 +301,63 @@ def _rx_buffer_size(text: str) -> int:
 
 
 @needs_bash
-def test_session_rx_buffer_defaults_to_16mb(tmp_path: Path) -> None:
-    """#4307: без переменной поведение прежнее — 16 МБ (rtabmap и прочие тяжёлые ноды)."""
+def test_session_rx_buffer_defaults_to_one_batch(tmp_path: Path) -> None:
+    """#5242: без переменной пул приёма — один буфер на линк, 65535 (умолчание zenoh и rmw_zenoh).
+
+    Замер на стенде ПК 11.12.2026 (rmw_zenoh 0.1.11, роутер 1.10.2), 100 короткоживущих узлов рядом с долгоживущим:
+    при 16 МБ долгоживущий узел держит 342-514 КиБ на каждый появившийся и исчезнувший узел, при 65535 - 23,5 КиБ.
+    Два подписчика одной темы, 65535 и 16 МБ: сообщения 5,76-200 МБ при RELIABLE KEEP_ALL дошли все у обоих,
+    поток 0,3 МБ 30 Гц BEST_EFFORT через два роутера - 599 и 600 из 600.
+    На роботе при сериях HIL долгоживущие узлы rclpy на Main доходили до 2 ГиБ (#5242, 08.12.2026).
+    """
     res, out = _render_session(tmp_path)
     assert res.returncode == 0, res.stdout + res.stderr
-    assert _rx_buffer_size(out.read_text(encoding="utf-8")) == 16777216
+    assert _rx_buffer_size(out.read_text(encoding="utf-8")) == 65535
+
+
+def _service_env_value(service: dict, key: str) -> str | None:
+    """Значение переменной сервиса compose: окружение бывает списком строк и словарём."""
+    environment = service.get("environment") or []
+    if isinstance(environment, dict):
+        value = environment.get(key)
+        return None if value is None else _interpolate_defaults(str(value))
+    for item in environment:
+        name, _, value = str(item).partition("=")
+        if name == key:
+            return _interpolate_defaults(value)
+    return None
+
+
+class _ComposeLoader(yaml.SafeLoader):
+    """Файлы-наложения compose несут теги ``!override`` и ``!reset``: для чтения окружения они не важны."""
+
+
+def _construct_tagged(loader: yaml.SafeLoader, _suffix: str, node: yaml.Node):
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node, deep=True)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    return loader.construct_scalar(node)
+
+
+_ComposeLoader.add_multi_constructor("!", _construct_tagged)
+
+
+def test_no_service_raises_the_rx_buffer_back() -> None:
+    """Большой пул — плата памятью за каждого соседа. Сервис, которому он нужен, обязан назвать причину здесь."""
+    allowed: dict[str, str] = {}
+    raised = {}
+    compose_files = sorted((REPO_ROOT / "docker").glob("*/docker-compose*.yaml"))
+    compose_files += sorted((REPO_ROOT / "docker").glob("*/compose*.yaml"))
+    assert len(compose_files) >= 3, compose_files
+    for path in compose_files:
+        with path.open(encoding="utf-8") as fh:
+            services = (yaml.load(fh, Loader=_ComposeLoader) or {}).get("services") or {}  # noqa: S506 — свой SafeLoader
+        for name, service in services.items():
+            size = _service_env_value(service, "ZENOH_RX_BUFFER_SIZE")
+            if size is not None and int(size) > 65535:
+                raised[f"{path.parent.name}/{path.name}:{name}"] = size
+    assert raised == allowed, f"пул приёма zenoh больше 65535 без записи в allowed: {raised}"
 
 
 @needs_bash
@@ -331,3 +385,169 @@ def test_session_wrapper_rejects_bad_rx_buffer(bad: str, tmp_path: Path) -> None
     assert res.returncode != 0
     assert "NODE-STARTED" not in res.stdout
     assert "ZENOH_RX_BUFFER_SIZE" in res.stdout
+
+
+# ── Размер батча zenoh у контейнеров со слушателем TF (#5242, опыт Э9) ────────
+
+
+def _tx_batch_size(text: str) -> int:
+    m = re.search(r"\n      tx: \{.*?\n        batch_size: (\d+),", _strip_comments(text), re.S)
+    assert m, "не нашёл transport.link.tx.batch_size"
+    return int(m.group(1))
+
+
+# Сервис -> причина малого батча. Новый сервис сюда попадает только с замером.
+SMALL_BATCH = {
+    "main/docker-compose.yaml:rtabmap": "rtabmap и icp_odometry: скрытый узел слушателя TF, очередь /parameter_events",
+    "main/docker-compose.yaml:nav2": "пять серверов nav2: та же очередь",
+}
+
+
+@needs_bash
+def test_session_tx_batch_defaults_to_the_zenoh_default(tmp_path: Path) -> None:
+    """Без переменной батч прежний, 65535: узлы без непрочитанной очереди ничего не выигрывают от малого батча.
+
+    Стенд ПК 12.12.2026 (опыт Э9б): у узла rclpy остаток от короткоживущего соседа одинаков при 65535 и 8192.
+    """
+    res, out = _render_session(tmp_path)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert _tx_batch_size(out.read_text(encoding="utf-8")) == 65535
+
+
+@needs_bash
+@pytest.mark.parametrize("name", ["rtabmap", "nav2"])
+def test_tf_listener_containers_get_a_small_batch_from_compose(name: str, tmp_path: Path) -> None:
+    """Очередь /parameter_events скрытого узла слушателя TF держит по буферу приёма на сообщение, до 1000 сообщений.
+
+    Буфер приёма имеет размер батча, стороны линка берут меньший батч. Стенд ПК 12.12.2026 (опыт Э9), tf2_echo,
+    6000 сообщений: очередь 52,4 МиБ при 65535, 17,8 при 16384, 9,0 при 8192. Сообщения 2,7 МБ 5 Гц и 5,76 МБ 1 Гц
+    при 8192 доходят так же, как при 65535.
+    """
+    size = _env(_compose("main")["services"][name]).get("ZENOH_TX_BATCH_SIZE")
+    assert size == "8192", f"{name}: ZENOH_TX_BATCH_SIZE={size!r}"
+    res, out = _render_session(tmp_path, ZENOH_TX_BATCH_SIZE=size)
+    assert res.returncode == 0, res.stdout + res.stderr
+    text = out.read_text(encoding="utf-8")
+    assert _tx_batch_size(text) == 8192
+    assert _rx_buffer_size(text) == 65535, "пул приёма не трогаем: при батче 8192 это семь буферов на линк"
+    assert "${" not in text
+
+
+def test_only_listed_services_change_the_batch() -> None:
+    """Малый батч — это больше фрагментов на больших сообщениях. Сервис получает его только с причиной здесь."""
+    changed = {}
+    compose_files = sorted((REPO_ROOT / "docker").glob("*/docker-compose*.yaml"))
+    compose_files += sorted((REPO_ROOT / "docker").glob("*/compose*.yaml"))
+    assert len(compose_files) >= 3, compose_files
+    for path in compose_files:
+        with path.open(encoding="utf-8") as fh:
+            document = yaml.load(fh, Loader=_ComposeLoader) or {}  # noqa: S506 — свой SafeLoader
+        for name, service in (document.get("services") or {}).items():
+            size = _service_env_value(service, "ZENOH_TX_BATCH_SIZE")
+            if size is not None:
+                changed[f"{path.parent.name}/{path.name}:{name}"] = size
+    assert set(changed) == set(SMALL_BATCH), f"батч zenoh задан не там, где записано в SMALL_BATCH: {changed}"
+    assert set(changed.values()) == {"8192"}, changed
+
+
+@needs_bash
+@pytest.mark.parametrize("bad", ["8K", "-1", "8192;", "08192", "4096", "8191", "65536", "99999999999999999999"])
+def test_session_wrapper_rejects_bad_tx_batch(bad: str, tmp_path: Path) -> None:
+    """Ниже 8192 нельзя: на стенде при 4096 из 60 сообщений по 2,7 МБ дошло 57. Выше 65535 батча в zenoh нет."""
+    res, _ = _render_session(tmp_path, ZENOH_TX_BATCH_SIZE=bad)
+    assert res.returncode != 0
+    assert "NODE-STARTED" not in res.stdout
+    assert "ZENOH_TX_BATCH_SIZE" in res.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("good", ["8192", "16384", "65535"])
+def test_session_wrapper_accepts_the_batch_range(good: str, tmp_path: Path) -> None:
+    res, out = _render_session(tmp_path, ZENOH_TX_BATCH_SIZE=good)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert _tx_batch_size(out.read_text(encoding="utf-8")) == int(good)
+
+
+# ── Конфиг сессии на месте всегда целый (#5354) ───────────────────────────────
+
+
+@needs_bash
+@pytest.mark.skipif(sys.platform != "linux", reason="гонка процессов — на Linux, как в контейнере")
+def test_concurrent_wrappers_never_expose_an_empty_or_partial_session_config(tmp_path: Path) -> None:
+    """Робот, 10.12.2026: ``docker exec rtabmap /ros_scripts/ros_with_namespace.sh …`` во время старта контейнера.
+
+    Обёртка собирала ``/tmp/zenoh_session_config.json5`` на месте: ``cp`` шаблона поверх файла и три ``sed -i``.
+    Два запуска пересеклись, файл остался пустым, rtabmap и icp_odometry прочли его и упали
+    (``Invalid configuration file``, ``RCLBadAlloc``). Читатель обязан видеть только целый конфиг.
+    """
+    res, out = _render_session(tmp_path)
+    assert res.returncode == 0, res.stdout + res.stderr
+    expected = out.read_bytes()
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "ROBOT_ID": "RBXU100001",
+        "ZENOH_LISTEN_IP": "10.1.1.11",
+        "ZENOH_SESSION_TEMPLATE": SESSION_TEMPLATE.as_posix(),
+        "ZENOH_SESSION_CONFIG_OUT": out.as_posix(),
+    }
+    stop = threading.Event()
+    seen_broken: list[str] = []
+    reads = [0]
+
+    def read_like_a_starting_node() -> None:
+        while not stop.is_set() and not seen_broken:
+            try:
+                data = out.read_bytes()
+            except FileNotFoundError:
+                seen_broken.append("файла нет")
+                return
+            reads[0] += 1
+            if data != expected:
+                seen_broken.append(f"{len(data)} байт вместо {len(expected)}")
+
+    reader = threading.Thread(target=read_like_a_starting_node)
+    reader.start()
+    codes = []
+    try:
+        for _ in range(30):
+            wrappers = [
+                subprocess.Popen(
+                    [BASH, NS_SCRIPT.as_posix(), "true"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+                for _ in range(4)
+            ]
+            codes += [wrapper.wait(timeout=30) for wrapper in wrappers]
+            if seen_broken:
+                break
+    finally:
+        stop.set()
+        reader.join()
+    assert not seen_broken, f"читатель увидел неполный конфиг: {seen_broken[0]} (прочитал {reads[0]} раз)"
+    assert set(codes) == {0}, f"обёртка отказала в гонке: коды {sorted(set(codes))}"
+    assert reads[0] > 100
+    assert out.read_bytes() == expected
+    # Временных файлов сборки рядом не осталось.
+    assert [path.name for path in tmp_path.iterdir()] == [out.name]
+
+
+@needs_bash
+def test_failed_render_keeps_the_previous_config_and_leaves_no_temporary_file(tmp_path: Path) -> None:
+    res, out = _render_session(tmp_path)
+    assert res.returncode == 0, res.stdout + res.stderr
+    good = out.read_bytes()
+    broken = tmp_path / "template.json5"
+    broken.write_text(SESSION_TEMPLATE.read_text(encoding="utf-8") + "\n// ${NOT_A_PLACEHOLDER}\n", encoding="utf-8")
+    res, _ = _render_session(tmp_path, ZENOH_SESSION_TEMPLATE=broken.as_posix())
+    assert res.returncode != 0
+    assert "NODE-STARTED" not in res.stdout
+    # Узлы, которые уже работают с прежним конфигом или стартуют рядом, читают его же — целый.
+    assert out.read_bytes() == good
+    assert sorted(path.name for path in tmp_path.iterdir()) == [out.name, broken.name]
+
+
+@needs_bash
+def test_session_config_is_readable_by_every_user_of_the_container(tmp_path: Path) -> None:
+    res, out = _render_session(tmp_path)
+    assert res.returncode == 0, res.stdout + res.stderr
+    if sys.platform == "linux":
+        assert out.stat().st_mode & 0o777 == 0o644

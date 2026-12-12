@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -31,6 +32,9 @@ def _repo_clips() -> Path:
 
 
 REPO_CLIPS = _repo_clips()
+#: Файлы, которые объявляет профиль поставки. Число клипов берётся отсюда, а не цифрой в тесте:
+#: поставка растёт (битбокс, #5492), а правило одно — грузится всё сверенное и ничего сверх.
+DECLARED = [row["file"] for row in json.loads((REPO_CLIPS / "profile.json").read_text(encoding="utf-8"))["calls"]]
 
 
 class _ClipNode:
@@ -61,7 +65,9 @@ def test_sound_node_loads_only_verified_clips_from_package_dir(tmp_path, monkeyp
     loaded = load_chimera_clips(node, package_dir())
 
     assert package_dir() == str(root)
-    assert loaded == 4
+    assert SEAL in DECLARED and len(DECLARED) == len(set(DECLARED))
+    assert loaded == len(DECLARED) - 1  # всё объявленное, кроме клипа с испорченным байтом
+    assert set(node.sounds) == set(DECLARED) - {SEAL}
     assert BIRD in node.sounds and SEAL not in node.sounds and "чужой.wav" not in node.sounds
     assert verified_clip(str(root), BIRD) is True
     assert verified_clip(str(root), SEAL) is False

@@ -20,6 +20,12 @@ def test_image_installs_rebuilt_nav2_servers_and_plugins(tmp_path: Path):
         ],
         "nav2_costmap_2d": ["libnav2_costmap_2d_core.so", "libnav2_costmap_2d_client.so"],
         "nav2_navfn_planner": ["libnav2_navfn_planner.so"],
+        # #5301: второй прогон colcon — пульс bond в nav2_util и в менеджере жизненного цикла.
+        "nav2_util": ["libnav2_util_core.so"],
+        "nav2_lifecycle_manager": [
+            "nav2_lifecycle_manager/lifecycle_manager",
+            "libnav2_lifecycle_manager_core.so",
+        ],
     }
     for package, paths in artifacts.items():
         for path in paths:

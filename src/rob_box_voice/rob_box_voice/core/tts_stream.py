@@ -151,6 +151,15 @@ class PcmStream:
     def duration_s(self) -> float:
         return self._frames / self.sample_rate if self.sample_rate else 0.0
 
+    @property
+    def pending_s(self) -> float:
+        """Сколько положенного плеер ещё не забрал (с): по нему продюсер видит, что буфер кончается."""
+        with self._cond:
+            taken = self._frames
+            if self._read_piece < len(self._pieces):
+                taken = self._offsets[self._read_piece] + self._read_pos
+            return (self._frames - taken) / self.sample_rate if self.sample_rate else 0.0
+
     def __len__(self) -> int:
         return self._frames
 
