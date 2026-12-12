@@ -24,7 +24,8 @@
 #   REF        (default develop)  — ветка, с которой берётся workflow+сценарии
 #   ACTS       (default all)      — список актов через запятую
 #   START_FROM_ACT (default пусто) — пропустить акты до N (как в манифесте: 5, 2b ...). Метки шагов пропущенных
-#              актов берутся из их сценариев и идут в prior_steps как RESUMED (PRIOR_STEPS_ASSUMED, default RESUMED, #4478):
+#              актов (всех актов манифеста до N, и с ACTS: «ACTS=8,9 START_FROM_ACT=8» - серия с акта 8)
+#              берутся из их сценариев и идут в prior_steps как RESUMED (PRIOR_STEPS_ASSUMED, default RESUMED, #4478):
 #              шаг с requires на метку пропущенного акта получает SKIP resume:<метка> (факты акта недоступны, e2e-БД
 #              стёрта), а не ложный FAIL; PRIOR_STEPS_ASSUMED=OK вернёт старое «считать пройденными»; первый запускаемый акт получает фазу first (включает режим e2e, стирает e2e-БД).
 #   Диспатч workflow - scripts/dev/gh-workflow-dispatch.sh (REST, повтор при 5xx; #4476), ошибка идёт в лог марафона.
@@ -141,19 +142,24 @@ try:
 except Exception:
     pass
 manifest, flt, root, start, assumed = sys.argv[1:6]
-acts = json.load(open(manifest, encoding="utf-8"))["acts"]
+all_acts = json.load(open(manifest, encoding="utf-8"))["acts"]
+acts = all_acts
 if flt.strip():
     want = {x for x in flt.replace(" ", "").split(",") if x}
-    acts = [a for a in acts if str(a["act"]) in want]
+    acts = [a for a in all_acts if str(a["act"]) in want]
 # START_FROM_ACT (#4476): акты до N пропускаем, метки их шагов отдаём строкой #PRIOR для prior_steps (поле requires).
+# Пропущены ВСЕ акты манифеста до N, а не только те, что оставил ACTS: «ACTS=8,9 START_FROM_ACT=8» - серия с акта 8,
+# фактов актов 1-7 в стёртой e2e-БД нет. 12.12.2026 (run 48978124010) n908 «рецепт борща с учётом памяти» сыгран без
+# факта акта 2 и покраснел: фильтр ACTS применялся раньше, пропущенных выходило ноль, prior_steps - пуст.
 skipped = []
 if start.strip():
     ids = [str(a["act"]) for a in acts]
     if start.strip() not in ids:
         print("#ERR\tSTART_FROM_ACT=%s нет среди актов плана %s" % (start.strip(), ",".join(ids)))
         sys.exit(0)
-    cut = ids.index(start.strip())
-    skipped, acts = acts[:cut], acts[cut:]
+    acts = acts[ids.index(start.strip()):]
+    all_ids = [str(a["act"]) for a in all_acts]
+    skipped = all_acts[:all_ids.index(start.strip())]
 prior = []
 for a in skipped:
     with open(os.path.join(root, a["scenario_file"]), encoding="utf-8") as fh:

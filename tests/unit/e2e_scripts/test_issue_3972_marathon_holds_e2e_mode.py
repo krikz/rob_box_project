@@ -215,7 +215,8 @@ exit 0
 '''
 
 
-def _run_runner(tmp_path: Path, acts: str = "", *, fail_dispatch_at: int = 0, release_cmd: str = ""):
+def _run_runner(tmp_path: Path, acts: str = "", *, fail_dispatch_at: int = 0, release_cmd: str = "",
+                extra_env: dict | None = None):
     fake_dir = tmp_path / "bin"
     fake_dir.mkdir(exist_ok=True)
     gh = fake_dir / "gh"
@@ -233,6 +234,7 @@ def _run_runner(tmp_path: Path, acts: str = "", *, fail_dispatch_at: int = 0, re
         "FAKE_GH_LOG": _bash_path(log), "FAKE_GH_FAIL_DISPATCH_AT": str(fail_dispatch_at),
         "E2E_RELEASE_CMD": release_cmd, "HOME": os.environ.get("HOME", str(tmp_path)),
         "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+        **(extra_env or {}),
     }
     proc = subprocess.run([BASH, _bash_path(RUNNER)], capture_output=True, text=True, encoding="utf-8",
                           timeout=120, env=env)
