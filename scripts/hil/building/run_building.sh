@@ -102,7 +102,7 @@ tool() {
     b64=$(printf '%s' "$2" | base64 | tr -d '\n')
     {
         printf '%s TOOL %s %s\n' "$(date -u +%FT%TZ)" "$1" "$2"
-        ssh "${SSH_OPTS[@]}" "$HIL_SOUND_HOST" "docker exec -i voice-assistant bash -lc 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; python3 - $1 $b64 90'" \
+        ssh "${SSH_OPTS[@]}" "$HIL_SOUND_HOST" "docker exec -i voice-assistant /ros_scripts/ros_tool.sh bash -lc 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; python3 - $1 $b64 90'" \
             <"$REPO_ROOT/scripts/music/live_check_mcp_call.py" 2>&1 || echo "TOOL_FAILED $1 rc=$?"
     } >>"$OUT/tools.log"
 }

@@ -288,11 +288,17 @@ ssh ros2@<плата> 'bash ~/rob_box_project/scripts/maintenance/restart_bloate
 (`docs/development/DOCKER_STANDARDS.md` §12). Поток 50 узлов на Main Pi: +44 МиБ в процессах ROS платы как служба,
 от 1,7 до 4,9 МиБ через `ros_tool.sh`. Перезапуск раздутого роутера из §8.1 остаётся страховкой.
 
-Команды ROS стенда: `hil.sh` (гейт, проба линка, проба `e2e_mode`) и `checks/run_checks.sh` запускают их через
-`ros_tool.sh`. В контейнере сима — с ключом `-m peer`: режим сессии прежний, запрещены только свои сообщения
+Команды ROS стенда запускаются через `ros_tool.sh`: `hil.sh` (гейт, проба линка, проба `e2e_mode`),
+`checks/run_checks.sh` и сценарии `turns`, `speed`, `video`, `building`, `repeat`, `diagnostics`,
+`goal_behind_wall`. В контейнере сима — с ключом `-m peer`: режим сессии прежний, запрещены только свои сообщения
 в `/parameter_events`. `hil.sh on` до замка проверяет, что `docker/common/scripts/ros_tool.sh` есть в чекауте
-песочницы и на Main Pi и Sound Pi. Остальные сценарии (`repeat`, `diagnostics`, `speed`, `turns`, `building`,
-`video`) запускают команды ROS как прежде.
+песочницы и на Main Pi и Sound Pi. Как служба запускаются только публикаторы маски скорости
+(`speed/run_scene.sh`): они живут до пересоздания контейнера nav2.
+
+Срок команды в контейнере считает ключ `-t` скрипта, а не `timeout N`: команда `ros2` на Python от SIGTERM не
+выходит, а демон ros2 после него отвечает `Fault 1: !rclpy.ok()` (`docs/development/DOCKER_STANDARDS.md` §12,
+правило 1; стенд ПК, на роботе не проверено). После сценария проверьте, что команд не осталось:
+`docker top nav2 | grep 'ros2 '`.
 
 Первый сеанс с исправленным роутером песочницы (11.12.2026, 19:44–20:05Z, мир building, пробы ещё в режиме службы):
 роутеры Main / Sound / Vision за сеанс +3,4 / +2,0 / −0,3 МиБ. Сеанс того же дня со штатными роутерами:
