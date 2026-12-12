@@ -134,7 +134,7 @@ def test_stage_without_drive_takes_the_goal_course_where_it_stands():
     pose, commands, reason = _finish_without_drive((-0.24, 0.0, 0.0), goal)
     assert commands and all(vx == 0.0 for vx, _omega in commands)
     assert abs(yag.shortest_yaw(pose[2], goal[2])) <= _YAW - yag.FINISH_YAW_MARGIN_RAD
-    assert reason == "курс цели взят с места"
+    assert reason == yag.COURSE_TAKEN_IN_PLACE
 
 
 def test_stage_without_drive_does_not_return_into_the_window_either():
@@ -284,7 +284,8 @@ def test_push_into_a_held_stop_ends_in_seconds_not_at_the_ceiling(watchdog):
     assert [message for message in _warnings(watchdog) if "#5536 упор на ходу" in message]
     assert not [message for message in _warnings(watchdog) if "потолок" in message]
     assert watchdog._yaw._floor is False
-    # Тот же хвост после упора берётся без хода: за следующие 10 с — ни одной команды.
+    # Курс цели уже взят: хвост для подъезда закрыт, за следующие 10 с — ни одной команды.
+    assert watchdog._yaw._dead is not None
     before = len(commands)
     _tick(watchdog, 100)
     assert len(_commands(watchdog)) == before
@@ -305,6 +306,21 @@ def test_after_the_stall_on_the_drive_the_goal_course_is_taken_in_place(watchdog
     assert max(wz for _vx, wz in after) > yag.STALL_CMD_W_RAD_S
     assert abs(yag.shortest_yaw(watchdog.pose[2], across[2])) <= _YAW
     assert watchdog._yaw._floor is False and after[-1] == (0.0, 0.0)
+
+
+def test_after_the_course_is_taken_in_place_the_approach_does_not_come_back(watchdog):
+    """Стенд HIL 12.12.2026, курс цели вдоль стены: checker цель не принял, DWB увёл нос обратно к точке —
+    и подъезд снова брал курс, шесть кругов за 80 с. Один заход после упора, дальше решают контроллер и дерево."""
+    across = (NODE_GOAL[0], NODE_GOAL[1], math.radians(90.0))
+    watchdog._yaw._on_plan(_plan((NODE_GOAL[0] - 0.3, NODE_GOAL[1]), tail=across))
+    _tick(watchdog, _SILENT_TICKS + _STALL_TICKS + 6)
+    _tick(watchdog, 80, wheels="follow")
+    assert watchdog._yaw._floor is False and watchdog._yaw._dead is not None
+    # Контроллер увёл нос обратно, поза в окне, курс цели снова далеко.
+    _stand(watchdog, (NODE_GOAL[0] - 0.20, NODE_GOAL[1], 0.0))
+    before = len(_commands(watchdog))
+    _tick(watchdog, 150, wheels="follow")
+    assert len(_commands(watchdog)) == before
 
 
 def test_stop_shorter_than_the_window_is_not_a_stall(watchdog):

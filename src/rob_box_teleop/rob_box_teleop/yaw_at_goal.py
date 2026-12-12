@@ -126,6 +126,9 @@ STALL_REST_W_RAD_S = _GUARD.moving_w
 # (мёртвая зона, последние градусы доворота), и о ней упор ничего не говорит.
 STALL_CMD_V_M_S = 2.0 * STALL_REST_V_M_S
 STALL_CMD_W_RAD_S = 2.0 * STALL_REST_W_RAD_S
+# Чем кончается этап после упора на ходу: курс цели взят там, где корпус встал. По этой причине нода закрывает
+# хвост для подъезда до конца поездки — больше ему делать нечего.
+COURSE_TAKEN_IN_PLACE = "курс цели взят с места"
 # Сколько тактов подряд решение «ехать» должно держаться, прежде чем нода возьмёт пол (#5455).
 # Что FollowPath закончен, нода узнаёт из темы статуса: контроллер цель уже принял и шлёт ноль, а нода
 # ещё такт видит «идёт» и позу в окне. Стенд HIL 11.12.2026, маршрут 12 кабинетов, сглаживатель Nav2 в
@@ -643,7 +646,7 @@ def _finish_yaw(
     if abs(dyaw) > yaw_tol - FINISH_YAW_MARGIN_RAD:
         return _align(dyaw, max_w, "доворот к курсу цели")
     if not drive:
-        return Approach(0.0, 0.0, True, "курс цели взят с места")
+        return Approach(0.0, 0.0, True, COURSE_TAKEN_IN_PLACE)
     back = _return_into_window(pose, goal, xy_tol, max_v, dyaw)
     if back is not None:
         return back
