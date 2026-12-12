@@ -30,12 +30,16 @@ def _phrase(seconds: float, level: float = 0.5) -> np.ndarray:
 
 
 class _Node:
-    """От ноды буферу нужны частота вывода, пересчёт куска в неё и публикация в топик речи."""
+    """От ноды буферу нужны частота вывода, пересчёт куска в неё, публикация в топик речи и лог."""
 
     audio_output_sample_rate = SR
 
     def __init__(self):
         self.published = []
+        self.log = []
+
+    def get_logger(self):
+        return types.SimpleNamespace(info=self.log.append)
 
     def _prepare_audio_for_topic(self, audio, sample_rate):
         assert sample_rate == ENGINE_RATE
@@ -112,6 +116,9 @@ def test_sentences_ready_ahead_of_the_speaker_get_the_engine_pause_between_them(
     assert whole[first + PAUSE:first + PAUSE + second].all()
     assert not whole[first + PAUSE + second:first + 2 * PAUSE + second].any() and whole[-third:].all()
     assert node.published == [first, second, third]  # тишина паузы в топик речи не идёт
+    assert node.log == ["🧩 [tts_pieces] кусок 1: 0.40 с звука",
+                        "🧩 [tts_pieces] кусок 2: 0.20 с звука, пауза перед ним 0.35 с",
+                        "🧩 [tts_pieces] кусок 3: 0.10 с звука, пауза перед ним 0.35 с"]
 
 
 def test_a_late_sentence_is_awaited_with_silence_in_the_buffer_so_the_player_never_starves():
@@ -123,7 +130,8 @@ def test_a_late_sentence_is_awaited_with_silence_in_the_buffer_so_the_player_nev
         second_may_end.wait(5.0)
         yield _phrase(0.2)
 
-    stream = _open(_Node(), pieces())
+    node = _Node()
+    stream = _open(node, pieces())
     first = len(stream)
     played = [stream.read(first).size]
 
@@ -140,6 +148,8 @@ def test_a_late_sentence_is_awaited_with_silence_in_the_buffer_so_the_player_nev
     gap = whole[first:-int(0.2 * SR)]
     assert not gap.any() and whole[-int(0.2 * SR):].all()
     assert len(gap) >= 2 * PAUSE and len(gap) % STEP == 0  # только шаги тишины ожидания: добавки ``pause_s`` нет
+    assert node.log[1] == (f"🧩 [tts_pieces] кусок 2: 0.20 с звука, пауза перед ним {len(gap) / SR:.2f} с"
+                           " - синтез отстал от динамика")
 
 
 def test_a_sentence_that_is_a_bit_late_gets_the_pause_topped_up():

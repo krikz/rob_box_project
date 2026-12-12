@@ -64,19 +64,21 @@ def _produce(node: Any, pieces: Iterator[np.ndarray], sample_rate: int, stream: 
     """Куски адаптера -> топик речи и буфер реплики; между кусками - пауза (:func:`_await_piece`)."""
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tts-piece")
     source = iter(pieces)
-    sounded = False
+    count = 0
     try:
         while True:
-            piece, silent_s = _await_piece(pool.submit(next, source, None), stream, sounded)
+            piece, silent_s = _await_piece(pool.submit(next, source, None), stream, sounded=count > 0)
             if piece is None:
                 break
-            if sounded and silent_s < pause_s:
+            if count and silent_s < pause_s:
                 stream.put(_silence(stream, pause_s - silent_s))
             audio = node._prepare_audio_for_topic(piece, sample_rate)
             node._publish_audio(audio)
             if not stream.put(audio):
                 return
-            sounded = True
+            count += 1
+            _log_piece(node, count, len(audio) / stream.sample_rate, max(silent_s, pause_s) if count > 1 else 0.0,
+                       late=silent_s > pause_s)
         if not stream.cancelled:
             stream.finish()
     except Exception as exc:  # noqa: BLE001 - до первого куска это отказ движка, после - обрыв реплики
@@ -105,3 +107,13 @@ def _await_piece(pending: "Future[Optional[np.ndarray]]", stream: PcmStream, sou
 
 def _silence(stream: PcmStream, seconds: float) -> np.ndarray:
     return np.zeros(int(round(seconds * stream.sample_rate)), dtype=np.float32)
+
+
+def _log_piece(node: Any, number: int, audio_s: float, pause_s: float, *, late: bool) -> None:
+    """Строка лога на кусок: сколько в нём звука и какая пауза была перед ним. Пауза длиннее заданной значит, что
+    синтез отстал от динамика, - это видно по строке, а не только на слух."""
+    logger = getattr(node, "get_logger", None)
+    if logger is None:
+        return
+    before = f", пауза перед ним {pause_s:.2f} с" + (" - синтез отстал от динамика" if late else "") if number > 1 else ""
+    logger().info(f"🧩 [tts_pieces] кусок {number}: {audio_s:.2f} с звука{before}")
