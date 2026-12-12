@@ -76,6 +76,7 @@ tool_log = sorted(open(sys.argv[3], encoding="utf-8").read().splitlines())
 assert snapshot["probe_rc"] == 0, snapshot
 # Последняя «average rate» по теме: первая строка /scan (10.211) перекрыта второй.
 assert snapshot["hz"] == {"/scan": 9.98, "/odom": 49.7}, snapshot
+assert snapshot["hz_from"] == "voice-assistant", snapshot  # откуда мерили: не с Main Pi, а через роутеры плат
 assert "voice-assistant|Up 2 hours" in snapshot["raw"], snapshot
 assert "hz /scan: average rate: 9.98" in snapshot["raw"], snapshot
 # Команда ROS идёт в контейнер, а не на хост платы.
