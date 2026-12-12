@@ -29,6 +29,7 @@ import inspect
 import json
 import types
 import unittest
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -72,8 +73,8 @@ def _make_odometry_msg(x: float, y: float) -> Any:
 #
 # Нода вызывает _on_acquire_floor(request, response) где:
 #   request.client_id / request.floor — typed-поля из rob_box_supervisor_msgs
-#   response.success / response.granted / response.held_by /
-#   response.reason / response.applied — typed-поля ответа.
+#   response.granted / response.held_by / response.reason / response.applied —
+#   typed-поля ответа AcquireFloor (поля success в нём нет, #5594).
 #
 # Для unit-тестов мы создаём «живой» typed Request (через conftest-овый
 # FakeNode и FakeService.srv_type) и реальный typed Response object —
@@ -109,49 +110,55 @@ def _make_typed_set_mode_request(client_id: str = "", mode: str = "") -> MagicMo
     return req
 
 
-def _make_typed_response(srv_type: type) -> Any:
-    """Создать response-объект с реально сохраняемыми bool/string-полями.
+def _srv_dir() -> Path:
+    """Каталог ``rob_box_supervisor_msgs/srv`` рядом с этим пакетом: ищем вверх от файла теста."""
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "rob_box_supervisor_msgs" / "srv"
+        if candidate.is_dir():
+            return candidate
+    raise FileNotFoundError("rob_box_supervisor_msgs/srv не найден рядом с пакетом rob_box_supervisor")
 
-    ``srv_type`` — полный srv-класс (``AcquireFloor`` / ``ReleaseFloor`` /
-    ``SetAvatarMode``), откуда берём вложенные ``Response``-классы для
-    определения набора полей. Не используем ``MagicMock(spec=srv_type)`` —
-    он ИГНОРИРУЕТ ``setattr`` и не сохраняет состояние, отчего все
-    атрибуты читаются как новые MagicMock-объекты. Вместо этого делаем
-    обычный fake-класс, чьи поля сохраняются между записями.
+
+def _srv_response_fields(srv_name: str) -> dict[str, str]:
+    """Поля ответа из настоящего ``<srv_name>.srv``: имя поля → тип.
+
+    Источник истины — файл интерфейса, из которого rosidl собирает класс ответа. Тест читает его сам, а не
+    список из ``conftest``: иначе подмена и узел могут согласно ошибаться (#5594).
     """
+    text = (_srv_dir() / f"{srv_name}.srv").read_text(encoding="utf-8")
+    response_part = text.split("\n---", 1)[1]
+    fields: dict[str, str] = {}
+    for raw_line in response_part.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        type_name, field_name = line.split()[:2]
+        fields[field_name] = type_name
+    return fields
 
-    class _AcquireResponse:
+
+def _make_typed_response(srv_type: type) -> Any:
+    """Создать ответ с теми же полями, что у класса rosidl.
+
+    Класс rosidl объявляет поля через ``__slots__``: запись в поле, которого нет в ``.srv``, даёт
+    ``AttributeError`` и завершает узел. Прежняя подмена принимала любое поле, поэтому ``response.success``
+    в ответе ``AcquireFloor`` (такого поля в ``.srv`` нет) проходила тесты и роняла арбитр на роботе (#5594).
+    """
+    fields = _srv_response_fields(srv_type.__name__)
+
+    class StrictResponse:
+        __slots__ = tuple(fields)
+
         def __init__(self) -> None:
-            self.success = False
-            self.granted = False
-            self.held_by = ""
-            self.reason = ""
-            self.applied = False
+            for name, type_name in fields.items():
+                setattr(self, name, False if type_name == "bool" else "")
 
-    class _ReleaseResponse:
-        def __init__(self) -> None:
-            self.success = False
-            self.reason = ""
-            self.applied = False
-
-    class _SetModeResponse:
-        def __init__(self) -> None:
-            self.success = False
-            self.mode = ""
-            self.reason = ""
-            self.applied = False
-
-    fields = srv_type.Response._FIELDS
-    if "granted" in fields:
-        return _AcquireResponse()
-    if "mode" in fields:
-        return _SetModeResponse()
-    return _ReleaseResponse()
+    StrictResponse.__name__ = f"{srv_type.__name__}_Response"
+    return StrictResponse()
 
 
 def _acquire_response_to_dict(resp: MagicMock) -> dict:
     return {
-        "success": resp.success,
         "granted": resp.granted,
         "held_by": resp.held_by,
         "reason": resp.reason,
@@ -401,7 +408,6 @@ class TestAvatarArbiterMonitorServices(unittest.TestCase):
         resp = _make_typed_response(_get_typed_srv_full_type())
         svc.callback(req, resp)
         body = _acquire_response_to_dict(resp)
-        self.assertTrue(body["success"])
         self.assertFalse(body["granted"])
         self.assertFalse(body["applied"])
         self.assertEqual(body["reason"], MONITOR_MODE_REASON)
@@ -1279,6 +1285,46 @@ class TestAvatarArbiterTeleopHeartbeat(unittest.TestCase):
             "watcher должен опубликовать /avatar/state внеочередно при trip",
         )
 
+    # ── #5594: истёкший руль снимает только сторож, какой бы таймер ни пришёл первым ──
+    def _hold_then_go_silent(self) -> Any:
+        """Руль у клиента, один heartbeat, затем тишина дольше срока. Возвращает издателя /avatar/state."""
+        self.node._mode = "active"
+        from rob_box_supervisor.core import Floor as LockFloor
+
+        self.node._lock_manager.acquire("quest", LockFloor.TELEOP, now_ms=0)
+        self._clock["t"] = 100
+        self.node._on_teleop_heartbeat(types.SimpleNamespace(client_id="quest", ts_ms=100, seq=1))
+        self._clock["t"] = 700
+        return self.node._publishers["/avatar/state"]
+
+    def test_lock_timer_first_still_counts_trip_and_publishes_state(self) -> None:
+        """Таймер замка (20 Гц) читает holder() раньше сторожа (10 Гц): срабатывание не должно пропасть.
+
+        На стенде 12.12.2026 в четырёх случаях из шести руль снимался молча: ни строки ``dead_man_trip``,
+        ни внеочередного ``/avatar/state`` — клиент узнавал о потере только на тике 1 Гц.
+        """
+        from rob_box_supervisor.core.state import decode_from_ros_string
+
+        state_pub = self._hold_then_go_silent()
+        before = len(state_pub.published)
+
+        self.node._publish_teleop_locks()
+        self.node._check_floor_expiry()
+
+        self.assertEqual(self.node._aggregator.dead_man_count("quest"), 1)
+        self.assertEqual(len(state_pub.published), before + 1)
+        self.assertIsNone(decode_from_ros_string(state_pub.published[-1].data).teleop_floor)
+        self.assertFalse(self.node._publishers["/teleop_lock"].published[-1].data)
+
+    def test_state_tick_first_still_counts_trip(self) -> None:
+        """Тик 1 Гц тоже читает holder(): срабатывание считается и в этом порядке."""
+        self._hold_then_go_silent()
+
+        self.node._publish_avatar_state()
+        self.node._check_floor_expiry()
+
+        self.assertEqual(self.node._aggregator.dead_man_count("quest"), 1)
+
     # ── acceptance 5b: точный порог 500 мс (boundary) ─────────────────
     def test_dead_man_trips_exactly_at_501ms_not_at_500ms(self) -> None:
         """Граница dead-man (>timeout, не >=): ровно 500 мс — alive, 501 мс — trip."""
@@ -1584,6 +1630,124 @@ class TestTeleopLockPublishers(unittest.TestCase):
                 self.node._publish_teleop_locks()
             except RuntimeError:
                 self.fail("publish must not propagate exceptions out of timer")
+
+
+class TestServiceAnswersFollowSrvFiles(unittest.TestCase):
+    """#5594: ответы сервисов арбитра собираются по полям настоящих ``.srv`` и не роняют узел.
+
+    12.12.2026 на роботе каждая заявка ``AcquireFloor`` завершала ``avatar_arbiter``:
+    ``AttributeError: 'AcquireFloor_Response' object has no attribute 'success'``.
+    """
+
+    def setUp(self) -> None:
+        self.node = AvatarArbiter()
+        self.node._mode = "active"
+
+    def tearDown(self) -> None:
+        self.node.destroy_node()
+
+    def _service(self, name: str) -> Any:
+        return next(s for s in self.node._services if s.name == f"/avatar_arbiter/{name}")
+
+    def _acquire(self, client_id: str, floor: str = "teleop") -> Any:
+        response = _make_typed_response(_get_typed_srv_full_type())
+        request = _make_typed_acquire_request(client_id=client_id, floor=floor)
+        return self._service("acquire_floor").callback(request, response)
+
+    def _release(self, client_id: str, floor: str = "teleop") -> Any:
+        response = _make_typed_response(_get_typed_release_full_type())
+        request = _make_typed_release_request(client_id=client_id, floor=floor)
+        return self._service("release_floor").callback(request, response)
+
+    def _published_teleop_holders(self) -> list:
+        from rob_box_supervisor.core.state import decode_from_ros_string
+
+        holders = []
+        for message in self.node._publishers["/avatar/state"].published:
+            state = decode_from_ros_string(message.data)
+            holders.append(state.teleop_floor.client_id if state.teleop_floor is not None else None)
+        return holders
+
+    def test_conftest_srv_fields_equal_srv_files(self) -> None:
+        """Подмена IDL в conftest не расходится с файлами ``.srv`` (иначе тесты проверяют выдумку)."""
+        for srv_type in (
+            _get_typed_srv_full_type(),
+            _get_typed_release_full_type(),
+            _get_typed_set_mode_full_type(),
+        ):
+            with self.subTest(srv=srv_type.__name__):
+                self.assertEqual(
+                    tuple(srv_type.Response._FIELDS),
+                    tuple(_srv_response_fields(srv_type.__name__)),
+                )
+
+    def test_strict_response_rejects_unknown_field(self) -> None:
+        """Сама подмена ответа ведёт себя как класс rosidl: чужое поле — ``AttributeError``."""
+        response = _make_typed_response(_get_typed_srv_full_type())
+        with self.assertRaises(AttributeError):
+            response.success = True
+
+    def test_granted_acquire_fills_every_srv_field(self) -> None:
+        response = self._acquire("quest:abc")
+        self.assertEqual(
+            {name: getattr(response, name) for name in _srv_response_fields("AcquireFloor")},
+            {"granted": True, "held_by": "quest:abc", "reason": REASON_GRANTED, "applied": True},
+        )
+
+    def test_refused_acquire_names_the_holder(self) -> None:
+        self._acquire("quest:first")
+        response = self._acquire("quest:second")
+        self.assertEqual(
+            {name: getattr(response, name) for name in _srv_response_fields("AcquireFloor")},
+            {"granted": False, "held_by": "quest:first", "reason": REASON_HELD_BY_OTHER, "applied": True},
+        )
+
+    def test_release_and_set_mode_answers_fit_their_srv(self) -> None:
+        self._acquire("quest:abc")
+        release = self._release("quest:abc")
+        self.assertEqual((release.success, release.applied, release.reason), (True, True, REASON_RELEASED))
+
+        response = _make_typed_response(_get_typed_set_mode_full_type())
+        request = _make_typed_set_mode_request(client_id="quest:abc", mode="off")
+        answer = self._service("set_avatar_mode").callback(request, response)
+        self.assertEqual((answer.success, answer.applied, answer.mode), (True, True, "off"))
+
+    def test_granted_acquire_publishes_state_at_once(self) -> None:
+        """Клиент шлёт heartbeat только после ``/avatar/state`` «руль наш»; ждать тика 1 Гц дольше срока руля."""
+        self.assertEqual(self._published_teleop_holders(), [])
+        self._acquire("quest:abc")
+        self.assertEqual(self._published_teleop_holders(), ["quest:abc"])
+
+    def test_refused_acquire_publishes_nothing(self) -> None:
+        self._acquire("quest:first")
+        before = len(self.node._publishers["/avatar/state"].published)
+        self._acquire("quest:second")
+        self.assertEqual(len(self.node._publishers["/avatar/state"].published), before)
+
+    def test_release_publishes_free_floor_at_once(self) -> None:
+        self._acquire("quest:abc")
+        self._release("quest:abc")
+        self.assertEqual(self._published_teleop_holders(), ["quest:abc", None])
+
+    def test_monitor_mode_publishes_nothing_out_of_turn(self) -> None:
+        self.node._mode = "monitor"
+        self._acquire("quest:abc")
+        self.assertEqual(self.node._publishers["/avatar/state"].published, [])
+
+    def test_handler_error_is_logged_and_node_survives(self) -> None:
+        """Ошибка в обработчике не выходит из обратного вызова: иначе ``rclpy.spin`` завершает узел."""
+        self.node._log = MagicMock()
+
+        def broken_logic(client_id: Any, floor: Any) -> dict:
+            raise RuntimeError("сломанный обработчик")
+
+        self.node._acquire_floor_logic = broken_logic
+        response = self._acquire("quest:abc")
+
+        self.assertEqual((response.granted, response.applied, response.held_by), (False, False, ""))
+        logged = self.node._log.error.call_args.args[0]
+        self.assertIn("AcquireFloor", logged)
+        self.assertIn("сломанный обработчик", logged)
 
 
 if __name__ == "__main__":
