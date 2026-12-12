@@ -812,3 +812,185 @@ def test_cli_msgs_mode_prints_build_entry(capsys):
     assert "BASE_IMAGE=localhost:5000/krikz/rob_box_base:ros2-zenoh-humble" in (
         entry["build_args"].splitlines()
     )
+
+
+# --- #5511: зависимые сервисы и сборка части Pi ---------------------------------
+#
+# Одиночная сборка базы без зависимых оставляла их на старой базе: 11–12.12.2026
+# `voice-assistant` собирали десять раз подряд, а `supervisor` (FROM
+# voice-assistant) оставался прежним.
+
+_CHAIN_YAML = """\
+      voice-base:
+        dockerfile: docker/sound/voice_base/Dockerfile
+        build_context: docker/sound/voice_base
+        base:
+          family: rtabmap
+        image_versions: false
+
+      voice-assistant:
+        dockerfile: docker/sound/voice_assistant/Dockerfile
+        build_context: "."
+        base:
+          service: voice-base
+        depends_on: [voice-base]
+        image_versions: VOICE_ASSISTANT_TAG
+
+      supervisor:
+        dockerfile: docker/sound/supervisor/Dockerfile
+        build_context: "."
+        base:
+          service: voice-assistant
+        depends_on: [voice-assistant]
+        image_versions: SUPERVISOR_TAG
+
+      supercollider:
+        dockerfile: docker/sound/supercollider/Dockerfile
+        build_context: docker/sound/supercollider
+        base: null
+        image_versions: false
+"""
+
+
+def _chain_services(tmp_path: Path) -> dict:
+    manifest = gen_build_matrix.load_manifest(_write_manifest(tmp_path, _CHAIN_YAML))
+    return gen_build_matrix.services_for_pi(manifest, "test")
+
+
+def test_dependents_follow_the_chain_in_build_order(tmp_path):
+    services = _chain_services(tmp_path)
+
+    assert gen_build_matrix.dependents_of(services, "voice-base") == ["voice-assistant", "supervisor"]
+    assert gen_build_matrix.dependents_of(services, "voice-assistant") == ["supervisor"]
+    assert gen_build_matrix.dependents_of(services, "supervisor") == []
+    assert gen_build_matrix.dependents_of(services, "supercollider") == []
+
+
+def test_dependents_of_unknown_service_is_an_error(tmp_path):
+    with pytest.raises(gen_build_matrix.ManifestError, match="unknown service 'nope'"):
+        gen_build_matrix.dependents_of(_chain_services(tmp_path), "nope")
+
+
+def test_subset_keeps_the_order_and_drops_empty_waves(tmp_path):
+    """В полной сборке `voice-assistant` - волна 1, `supervisor` - волна 2. В частичной волн две, с нулевой."""
+    services = _chain_services(tmp_path)
+
+    assert gen_build_matrix.subset_layers(services, ["supervisor", "voice-assistant"]) == [
+        ["voice-assistant"],
+        ["supervisor"],
+    ]
+    assert gen_build_matrix.subset_layers(services, ["supervisor", "supercollider"]) == [
+        ["supercollider", "supervisor"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("only", "left_behind"),
+    [
+        (["voice-assistant"], "supervisor"),
+        (["voice-base"], "voice-assistant"),
+        (["voice-base", "supervisor"], "voice-assistant"),
+    ],
+)
+def test_subset_without_a_dependent_is_refused(tmp_path, only, left_behind):
+    """Собрать базу и не собрать того, кто строится поверх неё, нельзя: это и есть #5511."""
+    with pytest.raises(gen_build_matrix.ManifestError, match=left_behind):
+        gen_build_matrix.subset_layers(_chain_services(tmp_path), only)
+
+
+def test_subset_with_an_unknown_name_is_refused(tmp_path):
+    with pytest.raises(gen_build_matrix.ManifestError, match="unknown services"):
+        gen_build_matrix.subset_layers(_chain_services(tmp_path), ["supervisor", "nope"])
+
+
+def test_partial_build_gives_a_service_the_same_parameters_as_the_full_one():
+    """`supervisor` в частичной сборке берёт базу по `base.service`, хотя `voice-base` в список не входит."""
+    manifest = gen_build_matrix.load_manifest(REAL_MANIFEST)
+    services = gen_build_matrix.services_for_pi(manifest, "sound")
+    ctx = gen_build_matrix.build_context(manifest, docker_tag="dev")
+
+    full = {entry["name"]: entry for wave in gen_build_matrix.wave_entries(services, ctx) for entry in wave}
+    partial = gen_build_matrix.wave_entries(services, ctx, ["voice-assistant", "supervisor"])
+
+    assert [[entry["name"] for entry in wave] for wave in partial] == [["voice-assistant"], ["supervisor"]]
+    assert partial[0][0] == full["voice-assistant"]
+    assert partial[1][0] == full["supervisor"]
+    assert "BASE_IMAGE=localhost:5000/krikz/rob_box:voice-assistant-humble-dev" in partial[1][0]["build_args"]
+
+
+def test_real_manifest_dependents():
+    """Сегодня зависимые есть только на Sound Pi. Новое ребро `depends_on` попадёт под правило само."""
+    manifest = gen_build_matrix.load_manifest(REAL_MANIFEST)
+    sound = gen_build_matrix.services_for_pi(manifest, "sound")
+
+    assert gen_build_matrix.dependents_of(sound, "voice-assistant") == ["supervisor"]
+    assert gen_build_matrix.dependents_of(sound, "voice-base") == ["voice-assistant", "supervisor"]
+    for pi in ("main", "vision"):
+        services = gen_build_matrix.services_for_pi(manifest, pi)
+        assert all(gen_build_matrix.dependents_of(services, name) == [] for name in services)
+
+
+def _cli(capsys, *arguments: str) -> tuple[int, str, str]:
+    rc = gen_build_matrix.main(["--manifest", str(REAL_MANIFEST), *arguments])
+    captured = capsys.readouterr()
+    return rc, captured.out.strip(), captured.err
+
+
+def test_cli_dependents(capsys):
+    shell = ("--pi", "sound", "--mode", "dependents", "--service", "voice-assistant", "--format", "shell")
+    assert _cli(capsys, *shell) == (0, "supervisor", "")
+    assert _cli(capsys, "--pi", "sound", "--mode", "dependents", "--service", "voice-base") == (
+        0,
+        '["voice-assistant", "supervisor"]',
+        "",
+    )
+    # Сервис без зависимых: пустая строка, код 0 - workflow идёт прежним путём.
+    assert _cli(capsys, "--pi", "main", "--mode", "dependents", "--service", "nav2", "--format", "shell") == (0, "", "")
+
+
+def test_cli_dependents_needs_a_known_service(capsys):
+    rc, _out, err = _cli(capsys, "--pi", "sound", "--mode", "dependents")
+    assert rc == 1 and "--service" in err
+    rc, _out, err = _cli(capsys, "--pi", "sound", "--mode", "dependents", "--service", "nav2")
+    assert rc == 1 and "unknown service 'nav2'" in err
+
+
+@pytest.mark.parametrize(
+    "only", ["voice-assistant supervisor", "supervisor,voice-assistant", " supervisor , voice-assistant "]
+)
+def test_cli_only_limits_waves_tags_and_services(capsys, only):
+    rc, out, _err = _cli(capsys, "--pi", "sound", "--mode", "waves", "--docker-tag", "dev", "--only", only)
+    assert rc == 0
+    assert [[entry["name"] for entry in wave] for wave in json.loads(out)] == [["voice-assistant"], ["supervisor"]]
+
+    rc, out, _err = _cli(
+        capsys, "--pi", "sound", "--mode", "tags", "--format", "shell", "--docker-tag", "dev", "--only", only
+    )
+    assert rc == 0
+    assert out.splitlines() == [
+        "SUPERVISOR_TAG supervisor-humble-dev",
+        "VOICE_ASSISTANT_TAG voice-assistant-humble-dev",
+    ]
+
+    rc, out, _err = _cli(capsys, "--pi", "sound", "--mode", "services", "--format", "shell", "--only", only)
+    assert (rc, out) == (0, "supervisor voice-assistant")
+
+    rc, out, _err = _cli(capsys, "--pi", "sound", "--mode", "tags", "--only", only)
+    assert json.loads(out) == {"SUPERVISOR_TAG": "supervisor", "VOICE_ASSISTANT_TAG": "voice-assistant"}
+
+
+@pytest.mark.parametrize("mode", ["waves", "tags", "services"])
+def test_cli_only_without_a_dependent_fails_in_every_mode(capsys, mode):
+    """Список без зависимого отклоняют все три режима: теги не запишутся для сборки, которую волны отклонили."""
+    arguments = ["--pi", "sound", "--mode", mode, "--docker-tag", "dev", "--only", "voice-assistant"]
+    if mode != "waves":
+        arguments += ["--format", "shell"]
+    rc, out, err = _cli(capsys, *arguments)
+    assert rc == 1 and out == ""
+    assert "supervisor" in err and "старой базе" in err
+
+
+def test_cli_empty_only_means_the_whole_pi(capsys):
+    _rc, with_empty, _err = _cli(capsys, "--pi", "sound", "--mode", "waves", "--docker-tag", "dev", "--only", "")
+    _rc, without, _err = _cli(capsys, "--pi", "sound", "--mode", "waves", "--docker-tag", "dev")
+    assert with_empty == without

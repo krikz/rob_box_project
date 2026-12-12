@@ -1,6 +1,7 @@
 name: "L: Build Pi Services"
-# run-name виден только у прямого запуска (workflow_dispatch): «L: Build Pi Services (<pi>)».
-run-name: "L: Build Pi Services (${{ inputs.pi }})"
+# run-name виден только у прямого запуска (workflow_dispatch): «L: Build Pi Services (<pi>)»,
+# у частичной сборки — «L: Build Pi Services (<pi>: <сервисы>)».
+run-name: "L: Build Pi Services (${{ inputs.pi }}${{ inputs.only && format(': {0}', inputs.only) || '' }})"
 
 # Локальная сборка сервисов ОДНОГО Pi на self-hosted runner (ADR-0159 PR-3,
 # решение В4 «унифицируем»). Был по workflow на Pi — "L-Build Vision Pi
@@ -15,6 +16,13 @@ run-name: "L: Build Pi Services (${{ inputs.pi }})"
 # Порядок между Pi не нужен: depends_on допустим только внутри своего Pi
 # (gen_build_matrix.load_manifest это проверяет), поэтому "L: Build All
 # Services" зовёт этот workflow для трёх Pi параллельно.
+#
+# Вход `only` (#5511) — собрать часть сервисов Pi. Список обязан включать всех,
+# кто строится поверх названных сервисов (gen_build_matrix.subset_layers; иначе
+# prepare падает): образ `FROM <сервис>` нельзя оставить на старой базе. Теги
+# всех собранных сервисов пишутся в .image-versions.* одним коммитом; если хоть
+# одна сборка упала — не пишется ни один. Так "L: Build Single Service" собирает
+# сервис, у которого есть зависимые (voice-assistant → supervisor).
 on:
   workflow_dispatch:  # Ручной запуск
     inputs:
@@ -31,7 +39,12 @@ on:
         required: false
         default: true
         type: boolean
-  workflow_call:  # Вызов из "L: Build All Services"
+      only:
+        description: 'Только эти сервисы (через пробел), вместе со всеми, кто строится поверх них. Пусто — весь Pi'
+        required: false
+        default: ''
+        type: string
+  workflow_call:  # Вызов из "L: Build All Services" и "L: Build Single Service"
     inputs:
       pi:
         description: 'Какой Pi собрать: main | sound | vision'
@@ -49,6 +62,13 @@ on:
         required: false
         default: true
         type: boolean
+      only:
+        description: >-
+          Только эти сервисы (через пробел), вместе со всеми, кто строится
+          поверх них. Пусто — весь Pi.
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write  # Required for git push of .image-versions files
@@ -59,6 +79,7 @@ env:
   LOCAL_PREFIX: localhost:5000/krikz/rob_box
   ROS_DISTRO: humble
   PI: ${{ inputs.pi }}
+  ONLY: ${{ inputs.only }}
 
 jobs:
   # Определение тега
@@ -163,7 +184,8 @@ jobs:
             --docker-tag "$DOCKER_TAG"
             --ros-distro "$ROS_DISTRO"
             --image-prefix "$IMAGE_PREFIX"
-            --local-prefix "$LOCAL_PREFIX")
+            --local-prefix "$LOCAL_PREFIX"
+            --only "$ONLY")
           WAVES="$("${GEN[@]}" --mode waves)"
           WAVE_COUNT="$(python3 -c 'import json, sys; print(len(json.load(sys.stdin)))' <<< "$WAVES")"
           SERVICES="$("${GEN[@]}" --mode services --format shell)"
@@ -177,6 +199,7 @@ jobs:
             echo "services=${SERVICES}"
           } >> "$GITHUB_OUTPUT"
           echo "Pi:                ${PI}"
+          echo "Only:              ${ONLY:-(весь Pi)}"
           echo "Docker Tag:        ${DOCKER_TAG}"
           echo "Manifest services: ${SERVICES}"
           echo "Waves (${WAVE_COUNT}):     ${WAVES}"
@@ -448,6 +471,9 @@ jobs:
         # сместиться после `git pull --rebase` внутри scripts/ci/push-image-versions.sh
         # → .image-versions.test указывал на несуществующий image (`docker compose pull`
         # failed → fallback на stale-83d4064f), робот не обновлялся (round-163).
+        env:
+          # Собранные сервисы, по алфавиту через пробел (prepare, с учётом `only`).
+          BUILT_SERVICES: ${{ needs.prepare.outputs.services }}
         run: |
           DOCKER_TAG="${{ needs.prepare.outputs.docker_tag }}"
           SHORT_SHA="${GITHUB_SHA::7}"
@@ -463,8 +489,13 @@ jobs:
             --pi "$PI" \
             --mode tags --format shell \
             --docker-tag "$DOCKER_TAG" \
-            --ros-distro "$ROS_DISTRO")"
+            --ros-distro "$ROS_DISTRO" \
+            --only "$ONLY")"
           if [ -z "$TAG_MAP" ]; then
+            if [ -n "$ONLY" ]; then
+              echo "ℹ️  ${BUILT_SERVICES}: у этих сервисов нет полей .image-versions.* — записывать нечего"
+              exit 0
+            fi
             echo "::error::gen_build_matrix вернул пустой список тегов — нечего тегировать" >&2
             exit 1
           fi
@@ -556,6 +587,11 @@ jobs:
               echo "⏭️  Issue #1826: skip SHA-tag push for round branch ${CURRENT_BRANCH}"
               echo "   (prevents infinite build loop — agent-flow would re-trigger on each SHA commit)"
               echo "   SHA-tag ${NEW_TAG} already pushed to local registry; deploy on round uses IMAGE_TAG directly"
+            elif [ -n "$ONLY" ]; then
+              # Частичная сборка (#5511): в имени коммита — собранные сервисы, а не Pi.
+              # Все их теги — в этом одном коммите.
+              git commit -m "ci: ${BUILT_SERVICES// /, } SHA tags → ${NEW_TAG} [skip ci]"
+              bash scripts/ci/push-image-versions.sh "$CURRENT_BRANCH" "$PI" "${VERSION_VARS[@]}"
             else
               git commit -m "ci: ${PI} SHA tags → ${NEW_TAG} [skip ci]"
               # VAR-список нужен пушу: при конфликте rebase в общем

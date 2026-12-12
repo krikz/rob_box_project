@@ -11,6 +11,7 @@
 // status HUD и ARM-индикатора.
 
 import * as THREE from "three";
+import { markTextureDirty } from "./texture_uploads";
 
 /** Префикс id целей указателя, чтобы отличать строки меню от панелей. */
 export const MENU_TARGET_PREFIX = "menu:";
@@ -83,7 +84,7 @@ export function createStreamMenu(rows: StreamMenuRow[]): StreamMenuHandle {
       ctx.font = "bold 30px monospace";
       ctx.textBaseline = "middle";
       ctx.fillText(e.row.topic, 24, TEX_H / 2);
-      e.texture.needsUpdate = true;
+      markTextureDirty(e.texture);
     }
   }
 

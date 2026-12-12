@@ -12,6 +12,7 @@
 // canvas + CanvasTexture.
 
 import * as THREE from "three";
+import { markTextureDirty } from "./texture_uploads";
 import { decodeMsgpackMap } from "../wire/msgpack";
 import { floorLabel, type FloorLabel, type SupervisorState } from "../state/supervisor_state";
 
@@ -306,6 +307,15 @@ const LEVEL_COLORS: Record<StatusLine["level"], string> = {
   unknown: "#8b98a5"
 };
 
+/**
+ * Плавные показатели (заряд, RTT, FPS, трафик) перерисовывают таблицу не
+ * чаще раза в секунду: каждая перерисовка — заливка 1,5 МБ на GPU, а таких
+ * вызовов было 8 в секунду (issue #5539). То, что оператор сделал или
+ * должен увидеть сразу, — руль, режим, тревога, навигация, аварийный
+ * стоп — рисуется немедленно.
+ */
+export const STATUS_HUD_MIN_REDRAW_MS = 1000;
+
 export interface StatusHud {
   readonly sprite: THREE.Sprite;
   /** Новый robot_status с сервера (или `null` — данных ещё нет). */
@@ -332,6 +342,8 @@ export interface StatusHud {
    * `null` — навигации нет, строку не рисуем.
    */
   setNav(line: StatusLine | null): void;
+  /** Сколько раз таблица перерисована (для тестов и замеров). */
+  redrawCount(): number;
   dispose(): void;
 }
 
@@ -393,12 +405,63 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
   // #3151: строка NAV — последней, под статусом робота.
   let navLine: StatusLine | null = null;
 
-  function draw(): void {
+  /** Строки таблицы в том порядке, в каком они рисуются. */
+  function currentLines(): StatusLine[] {
     // AV-25 (FPS): передаём fps в formatStatusLines.
+    const lines = formatStatusLines(status, rttMs, fps, netKbps);
+    // AV-17: supervisor-строки идут ПЕРЕД robot_status — оператор хочет
+    // видеть «кто сейчас рулит» первым (самый важный индикатор).
+    if (supervisorDegraded) {
+      lines.unshift({ label: "SUP", value: SUPERVISOR_DEGRADED_NOTE, level: "warn" });
+    } else {
+      const sup = formatSupervisorLines(supervisor, supervisorMyClientId, teleopLabel, voiceLabel);
+      for (let i = sup.length - 1; i >= 0; i -= 1) lines.unshift(sup[i]);
+    }
+    if (navLine !== null) lines.push(navLine);
+    return lines;
+  }
+
+  let drawnKey: string | null = null;
+  let lastDrawMs = Number.NEGATIVE_INFINITY;
+  let redraws = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
+
+  /**
+   * Перерисовать, если картинка изменилась. `urgent` — сейчас; иначе не
+   * чаще `STATUS_HUD_MIN_REDRAW_MS` (последнее значение дорисует таймер).
+   */
+  function invalidate(urgent: boolean): void {
+    if (disposed) return;
+    const now = performance.now();
+    const wait = STATUS_HUD_MIN_REDRAW_MS - (now - lastDrawMs);
+    if (urgent || wait <= 0) {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      draw(now);
+      return;
+    }
+    if (timer === null) {
+      timer = setTimeout(() => {
+        timer = null;
+        if (!disposed) draw(performance.now());
+      }, wait);
+    }
+  }
+
+  function draw(now: number): void {
     // AV-26: если есть активный алёрт — сверху полосы плашка во всю ширину,
     // таблица сжимается под неё (строки не гаснут: оператор всё ещё видит
     // заряд/связь/RTT/FPS).
-    const lines = formatStatusLines(status, rttMs, fps, netKbps);
+    const lines = currentLines();
+    // Та же картинка — ни перерисовки, ни заливки.
+    const key = JSON.stringify([lines, alert]);
+    if (key === drawnKey) return;
+    drawnKey = key;
+    lastDrawMs = now;
+    redraws += 1;
     const W = canvas.width;
     const H = canvas.height;
     ctx.clearRect(0, 0, W, H);
@@ -418,16 +481,6 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
       ctx.font = ALERT_FONT;
       ctx.fillText(alert.text, ALERT_PADDING_X, alertH / 2);
     }
-
-    // AV-17: supervisor-строки идут ПЕРЕД robot_status — оператор хочет
-    // видеть «кто сейчас рулит» первым (самый важный индикатор).
-    if (supervisorDegraded) {
-      lines.unshift({ label: "SUP", value: SUPERVISOR_DEGRADED_NOTE, level: "warn" });
-    } else {
-      const sup = formatSupervisorLines(supervisor, supervisorMyClientId, teleopLabel, voiceLabel);
-      for (let i = sup.length - 1; i >= 0; i -= 1) lines.unshift(sup[i]);
-    }
-    if (navLine !== null) lines.push(navLine);
 
     const cells = statusGridLayout(lines.length, W, H, alert !== null ? alertH : 0);
     lines.forEach((line, i) => {
@@ -456,28 +509,30 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
       ctx.fillStyle = LEVEL_COLORS[line.level];
       ctx.fillText(line.value, valueX, cy);
     });
-    texture.needsUpdate = true;
+    markTextureDirty(texture);
   }
 
-  draw();
+  draw(performance.now());
 
   return {
     sprite,
     setStatus(next: RobotStatus | null): void {
+      // Смена режима (аварийный стоп, телеоп) — сразу; цифры — по темпу.
+      const modeChanged = (next?.mode ?? null) !== (status?.mode ?? null);
       status = next;
-      draw();
+      invalidate(modeChanged);
     },
     setRtt(next: number | null): void {
       rttMs = next;
-      draw();
+      invalidate(false);
     },
     setFps(next: number | null): void {
       fps = next;
-      draw();
+      invalidate(false);
     },
     setBandwidth(next: number | null): void {
       netKbps = next;
-      draw();
+      invalidate(false);
     },
     setSupervisor(
       next: SupervisorState | null,
@@ -488,17 +543,23 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
       supervisorMyClientId = myClientId;
       supervisorDegraded = options?.degraded ?? false;
       recomputeFloorLabels();
-      draw();
+      invalidate(true);
     },
     setNav(next: StatusLine | null): void {
+      // Строка появилась, пропала или сменила уровень (цель принята,
+      // достигнута, сорвана) — сразу; остаток пути в метрах — по темпу.
+      const urgent = (next === null) !== (navLine === null) || next?.level !== navLine?.level;
       navLine = next;
-      draw();
+      invalidate(urgent);
     },
     setAlert(next: { text: string; level: "warn" | "error" } | null): void {
       alert = next;
-      draw();
+      invalidate(true);
     },
+    redrawCount: () => redraws,
     dispose(): void {
+      disposed = true;
+      if (timer !== null) clearTimeout(timer);
       texture.dispose();
       (sprite.material as THREE.SpriteMaterial).dispose();
     }

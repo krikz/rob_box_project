@@ -12,6 +12,7 @@
 // #2113, vitest-job fail был именно на этом).
 
 import { describe, it, expect, beforeAll, beforeEach } from "vitest";
+import * as THREE from "three";
 import {
   createTars1TextPanel,
   type Tars1TextPanelHandle
@@ -147,32 +148,61 @@ describe("tars1_text_panel — typewriter и статус", () => {
     }
   });
 
-  it("перерисовка только при смене кадра: 2 Гц в покое", () => {
-    let fills = 0;
-    const orig = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function () {
-      return {
-        fillRect: () => {
-          fills += 1;
-        },
-        fillText: () => {},
-        measureText: (t: string) => ({ width: t.length * 7 })
-      } as unknown as CanvasRenderingContext2D;
-    } as unknown as typeof HTMLCanvasElement.prototype.getContext;
+  it("в покое canvas не перерисовывается вовсе; курсор мигает видимостью меша (#5539)", () => {
+    const fills = countFills();
     try {
       const p = createTars1TextPanel({ canvasWidth: 256, canvasHeight: 96 });
+      const cursor = p.mesh.getObjectByName("tars1-cursor");
+      if (!cursor) throw new Error("нет меша курсора");
       p.tick(10_000);
-      const after = fills;
-      p.tick(10_010); // тот же 530-мс слот — без перерисовки
-      p.tick(10_020);
-      expect(fills).toBe(after);
-      p.tick(10_600); // новый слот — перерисовка
-      expect(fills).toBeGreaterThan(after);
+      const after = fills.count();
+      const seen = new Set<boolean>();
+      // 5 секунд покоя, кадр каждые 8 мс. Раньше панель 1280×720
+      // перерисовывалась и заливалась целиком 4 раза в секунду.
+      for (let t = 10_008; t < 15_000; t += 8) {
+        p.tick(t);
+        seen.add(cursor.visible);
+      }
+      expect(fills.count()).toBe(after);
+      expect(seen).toEqual(new Set([true, false]));
     } finally {
-      HTMLCanvasElement.prototype.getContext = orig;
+      fills.restore();
     }
   });
 });
+
+/** Подменяет 2D-контекст счётчиком fillRect: «была ли перерисовка canvas». */
+function countFills(): { count(): number; restore(): void } {
+  let fills = 0;
+  const orig = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function () {
+    return {
+      fillRect: () => {
+        fills += 1;
+      },
+      fillText: () => {},
+      measureText: (t: string) => ({ width: t.length * 7 })
+    } as unknown as CanvasRenderingContext2D;
+  } as unknown as typeof HTMLCanvasElement.prototype.getContext;
+  return {
+    count: () => fills,
+    restore: () => {
+      HTMLCanvasElement.prototype.getContext = orig;
+    }
+  };
+}
+
+/** Сколько кадров из секунды (кадр каждые 8 мс) перерисовывали canvas. */
+function redrawFrames(panel: Tars1TextPanelHandle, fills: { count(): number }): number {
+  let frames = 0;
+  let prev = fills.count();
+  for (let t = 10_000; t < 11_000; t += 8) {
+    panel.tick(t);
+    if (fills.count() !== prev) frames += 1;
+    prev = fills.count();
+  }
+  return frames;
+}
 
 describe("tars1_text_panel — рамка, персонаж, setInfo (#3253 Ш1)", () => {
   it("setInfo не бросает, в т.ч. с прочерками и повтором; tick рисует", () => {
@@ -185,36 +215,97 @@ describe("tars1_text_panel — рамка, персонаж, setInfo (#3253 Ш1)
     }).not.toThrow();
   });
 
-  it("в покое ≤ 4 Гц, при активности ≤ 12 Гц", () => {
-    const count = (act: "idle" | "speaking"): number => {
-      let fills = 0;
-      const orig = HTMLCanvasElement.prototype.getContext;
-      HTMLCanvasElement.prototype.getContext = function () {
-        return {
-          fillRect: () => {
-            fills += 1;
-          },
-          fillText: () => {},
-          measureText: (t: string) => ({ width: t.length * 7 })
-        } as unknown as CanvasRenderingContext2D;
-      } as unknown as typeof HTMLCanvasElement.prototype.getContext;
+  it("персонаж двигается геометрией: в покое и в речи canvas не трогается (#5539)", () => {
+    for (const activity of ["idle", "speaking", "listening"] as const) {
+      const fills = countFills();
       try {
         const p = createTars1TextPanel({ canvasWidth: 256, canvasHeight: 96 });
-        p.setActivity(act);
-        let frames = 0;
-        let prev = fills;
-        for (let t = 10_000; t < 11_000; t += 8) {
-          p.tick(t);
-          if (fills !== prev) frames += 1;
-          prev = fills;
-        }
-        return frames;
+        p.setActivity(activity); // подпись состояния рисуется здесь, один раз
+        p.tick(9_990);
+        expect(redrawFrames(p, fills), activity).toBe(0);
       } finally {
-        HTMLCanvasElement.prototype.getContext = orig;
+        fills.restore();
       }
-    };
-    expect(count("idle")).toBeLessThanOrEqual(4);
-    expect(count("speaking")).toBeLessThanOrEqual(12);
-    expect(count("speaking")).toBeGreaterThan(count("idle"));
+    }
+  });
+
+  it("сегменты персонажа меняют позу между кадрами без перерисовки", () => {
+    const p = createTars1TextPanel({ canvasWidth: 1280, canvasHeight: 720 });
+    p.setActivity("speaking");
+    const segment = p.mesh.getObjectByName("tars1-segment-0");
+    if (!segment) throw new Error("нет сегмента персонажа");
+    p.tick(10_000);
+    const heightBefore = segment.scale.y;
+    p.tick(10_200);
+    expect(segment.scale.y).not.toBeCloseTo(heightBefore, 6);
+  });
+
+  it("THINKING: перерисовывается только подпись со спиннером, не чаще 9 раз в секунду", () => {
+    const fills = countFills();
+    try {
+      const p = createTars1TextPanel({ canvasWidth: 256, canvasHeight: 96 });
+      p.setActivity("thinking");
+      p.tick(9_990);
+      const frames = redrawFrames(p, fills);
+      expect(frames).toBeGreaterThan(0); // спиннер крутится
+      expect(frames).toBeLessThanOrEqual(9); // кадр спиннера — 120 мс
+    } finally {
+      fills.restore();
+    }
+  });
+
+  it("печать реплики перерисовывает строки консоли не чаще 25 раз в секунду", () => {
+    const fills = countFills();
+    try {
+      const p = createTars1TextPanel({ canvasWidth: 256, canvasHeight: 96, typewriterCps: 90 });
+      p.tick(9_990);
+      p.append("а".repeat(400));
+      const frames = redrawFrames(p, fills);
+      // Раньше весь canvas перерисовывался в каждом кадре печати (125 из 125).
+      expect(frames).toBeGreaterThan(0);
+      expect(frames).toBeLessThanOrEqual(25);
+      expect(p.getStats().pending).toBeLessThan(400);
+    } finally {
+      fills.restore();
+    }
+  });
+
+  it("печать одной строки заливает одну узкую текстуру, а не панель", () => {
+    const p = createTars1TextPanel({ canvasWidth: 1280, canvasHeight: 720 });
+    const base = (p.mesh.material as THREE.MeshBasicMaterial).map;
+    if (!base) throw new Error("у основы нет текстуры");
+    const rows = p.mesh.children.filter((child) => child.name.startsWith("tars1-row-")) as THREE.Mesh[];
+    expect(rows.length).toBeGreaterThan(4);
+    const rowVersions = (): number[] => rows.map((row) => (row.material as THREE.MeshBasicMaterial).map?.version ?? -1);
+    const baseVersion = base.version;
+    const before = rowVersions();
+
+    p.append("привет");
+
+    const after = rowVersions();
+    const changed = after.filter((version, i) => version !== before[i]).length;
+    expect(changed).toBe(1);
+    expect(base.version).toBe(baseVersion);
+    // Строка консоли — узкая полоса во всю ширину панели.
+    const rowImage = (rows[0].material as THREE.MeshBasicMaterial).map?.image as HTMLCanvasElement;
+    expect(rowImage.width).toBe(1280);
+    expect(rowImage.height).toBeLessThanOrEqual(32);
+  });
+
+  it("setInfo перерисовывает основу в ближайшем кадре и только при изменении", () => {
+    const p = createTars1TextPanel({ canvasWidth: 1280, canvasHeight: 720 });
+    const base = (p.mesh.material as THREE.MeshBasicMaterial).map;
+    if (!base) throw new Error("у основы нет текстуры");
+    p.tick(1_000);
+    const version = base.version;
+
+    p.setInfo({ link: "CONNECTED" });
+    p.tick(1_016);
+    expect(base.version).toBe(version + 1);
+
+    p.setInfo({ link: "CONNECTED" });
+    p.tick(1_032);
+    p.tick(2_000);
+    expect(base.version).toBe(version + 1);
   });
 });

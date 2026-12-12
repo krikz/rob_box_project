@@ -261,28 +261,77 @@ describe("VideoPanel.ingestJpeg — панель с подписью (showLabel:
     panel.dispose();
   });
 
-  it("битмап блитуется в canvas, закрывается, текстура остаётся canvas-овой", async () => {
+  it("кадр идёт тем же путём, что без подписи: битмап в текстуру, без блита в canvas (#5539)", async () => {
     const texture = textureOf(panel);
-    // Битмап под метку декодируется без переворота — иначе canvas-путь
-    // (flipY = true) показал бы кадр вверх ногами.
     panel.ingestJpeg(JPEG);
-    expect(lastOptions).toEqual({ imageOrientation: "none" });
+    expect(lastOptions).toEqual({ imageOrientation: "flipY" });
 
     const bitmap = makeBitmap();
     pending[0].resolve(bitmap);
     await flush();
 
-    expect(drawImage).toHaveBeenCalledWith(bitmap, 0, 0, 640, 360);
-    expect(bitmap.closed).toBe(true);
-    expect(texture.image).toBeInstanceOf(HTMLCanvasElement);
-    expect((texture.image as HTMLCanvasElement).width).toBe(640);
+    // Раньше кадр блитовался в canvas 640×360 и canvas целиком заливался
+    // на GPU на каждый кадр потока.
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(texture.image).toBe(bitmap);
+    expect(bitmap.closed).toBe(false);
   });
 
-  it("setLabel по-прежнему рисует подпись", () => {
-    const texture = textureOf(panel);
-    const versionBefore = texture.version;
+  it("подпись — отдельный меш: setLabel не трогает текстуру видео", () => {
+    const video = textureOf(panel);
+    const label = panel.label;
+    if (!label) throw new Error("panel with showLabel has no label mesh");
+    const labelTexture = (label.material as THREE.MeshBasicMaterial).map;
+    if (!labelTexture) throw new Error("label mesh has no texture");
+    const videoVersion = video.version;
+    const labelVersion = labelTexture.version;
+    // До первой подписи пустую плашку не показываем.
+    expect(label.visible).toBe(false);
+
     panel.setLabel("/ceiling/image_raw/compressed");
-    expect(texture.version).toBeGreaterThan(versionBefore);
+
+    expect(label.visible).toBe(true);
+    expect(fillText.mock.calls.map((c) => c[0])).toContain("/ceiling/image_raw/compressed");
+    expect(labelTexture.version).toBeGreaterThan(labelVersion);
+    expect(video.version).toBe(videoVersion);
+  });
+
+  it("тот же текст подписи — без перерисовки и заливки", () => {
+    const label = panel.label;
+    if (!label) throw new Error("panel with showLabel has no label mesh");
+    const labelTexture = (label.material as THREE.MeshBasicMaterial).map;
+    if (!labelTexture) throw new Error("label mesh has no texture");
+    panel.setLabel("camera_oak_depth");
+    const version = labelTexture.version;
+    fillText.mockClear();
+
+    panel.setLabel("camera_oak_depth");
+
+    expect(fillText).not.toHaveBeenCalled();
+    expect(labelTexture.version).toBe(version);
+  });
+
+  it("подпись стоит в левом верхнем углу и следует за размером панели", () => {
+    const label = panel.label;
+    if (!label) throw new Error("panel with showLabel has no label mesh");
+    const corner = (): { left: number; top: number } => ({
+      left: label.position.x - label.scale.x / 2,
+      top: label.position.y + label.scale.y / 2
+    });
+    expect(corner().left).toBeCloseTo(-STATE.size.width / 2, 6);
+    expect(corner().top).toBeCloseTo(STATE.size.height / 2, 6);
+
+    panel.setState({ ...STATE, size: { width: 2.4, height: 1.35 } });
+
+    expect(corner().left).toBeCloseTo(-1.2, 6);
+    expect(corner().top).toBeCloseTo(0.675, 6);
+    expect(label.scale.x).toBeCloseTo(2.4 * (200 / 640), 6);
+  });
+
+  it("панель без подписи меша подписи не создаёт", () => {
+    const plain = new VideoPanel(STATE, { showLabel: false });
+    expect(plain.label).toBeNull();
+    plain.dispose();
   });
 });
 
@@ -356,13 +405,15 @@ describe("VideoPanel.setPlaceholder — поток выключен (#3150)", ()
     panel.dispose();
   });
 
-  it("панель с подписью: заглушка рисуется в её canvas, подпись топика поверх", () => {
+  it("панель с подписью: заглушка ложится в текстуру видео, подпись топика остаётся поверх", () => {
     const panel = new VideoPanel(STATE, { showLabel: true });
+    panel.setLabel(STATE.topic);
     fillText.mockClear();
     panel.setPlaceholder(["ПОТОК ВЫКЛЮЧЕН"]);
-    const texts = fillText.mock.calls.map((c) => c[0]);
-    expect(texts).toContain("ПОТОК ВЫКЛЮЧЕН");
-    expect(texts[texts.length - 1]).toBe(STATE.topic);
+    expect(fillText.mock.calls.map((c) => c[0])).toEqual(["ПОТОК ВЫКЛЮЧЕН"]);
+    expect(textureOf(panel).image).toBeInstanceOf(HTMLCanvasElement);
+    // Подпись — отдельный меш: заглушка её не стирает и не перерисовывает.
+    expect(panel.label?.visible).toBe(true);
     panel.dispose();
   });
 });

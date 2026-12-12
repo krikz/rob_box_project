@@ -61,6 +61,15 @@ import {
   createTars2MetricsPanel,
   type Tars2MetricsPanelHandle
 } from "./tars2_metrics_panel";
+import {
+  TextureUploadScheduler,
+  activateTextureUploads,
+  activeTextureUploads,
+  markTextureDirty,
+  warmSceneTextures,
+  watchLateUploads,
+  type TextureUploadStats
+} from "./texture_uploads";
 
 // Фронтальная камера робота — выводится на большой экран-стену перед
 // оператором. Это OAK-D color (0x1001), которая в protocol/topics.py
@@ -313,6 +322,18 @@ export interface CaptainBridgeOptions {
   layoutSaveDebounceMs?: number;
 }
 
+/** Счётчики заливок текстур (issue #5539), `CaptainBridgeHandle.uploadStats()`. */
+export interface BridgeUploadStats extends TextureUploadStats {
+  /**
+   * Заливок, пришедшихся на отрисовку кадра (внутри `renderer.render()`).
+   * Должно быть 0: всё заливается до отрисовки. Ненулевое число — какая-то
+   * текстура идёт мимо планировщика (`texture_uploads.ts`).
+   */
+  lateUploads: number;
+  /** Всего заливок через контекст рендерера. */
+  totalUploads: number;
+}
+
 export interface CaptainBridgeHandle {
   scene: THREE.Scene;
   renderer: THREE.WebGLRenderer;
@@ -451,6 +472,8 @@ export interface CaptainBridgeHandle {
   openTtsPickerNearPipeline(): void;
   closeTtsPicker(): void;
   isTtsPickerOpen(): boolean;
+  /** Счётчики заливок текстур: сколько залито и сколько — посреди кадра (#5539). */
+  uploadStats(): BridgeUploadStats;
   start(): () => void;
   resize(): void;
   dispose(): void;
@@ -466,6 +489,12 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setClearColor(0x0a0d11, 1);
+
+  // Заливки текстур — в начале кадра, до отрисовки (issue #5539). Планировщик
+  // ставим до создания панелей: все их `markTextureDirty` идут через него.
+  const uploads = new TextureUploadScheduler();
+  activateTextureUploads(uploads);
+  const lateUploads = watchLateUploads(renderer.getContext());
 
   const scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0x0a0d11, 6, 16);
@@ -840,7 +869,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     ctx.fillStyle = color;
     ctx.font = "bold 72px monospace";
     ctx.fillText(armed ? "ARM" : "DISARM", 44, armCanvas.height / 2 + 30);
-    armTexture.needsUpdate = true;
+    markTextureDirty(armTexture);
   }
   drawArmHud(false);
 
@@ -945,6 +974,9 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
         loadHdr: true,
       });
       placeHeroProps(environment);
+      // Текстуры окружения — на GPU сразу, а не когда оператор впервые
+      // повернёт к ним голову (#5539).
+      warmSceneTextures(renderer, scene);
     } catch (err) {
       // Fail soft: keep the procedural fallback floor + grid so the scene
       // remains usable in environments where the GLB cannot be served
@@ -1406,11 +1438,36 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     fpsMeter.markUpdated(now);
   }
 
+  /** Период прогрева текстур, кадров: около секунды на 90 Гц. */
+  const WARM_PERIOD_FRAMES = 90;
+  let frameIndex = 0;
+
+  /**
+   * Один кадр — общий для десктопного цикла и цикла XR. Порядок важен
+   * (issue #5539): сначала анимация панелей (она помечает текстуры),
+   * затем все заливки, и только потом отрисовка — внутри `render()`
+   * текстуры уже не заливаются.
+   */
+  function renderFrame(): void {
+    tickFps(performance.now());
+    // Прогрев раз в WARM_PERIOD_FRAMES кадров и в самом первом кадре: меню
+    // и панели, созданные на ходу, попадают на GPU до того, как их покажут.
+    // Уже залитое three.js пропускает сам.
+    if (frameIndex % WARM_PERIOD_FRAMES === 0) warmSceneTextures(renderer, scene);
+    frameIndex += 1;
+    uploads.flush(renderer);
+    lateUploads.beginRender();
+    try {
+      renderer.render(scene, camera);
+    } finally {
+      lateUploads.endRender();
+    }
+  }
+
   function loop(): void {
     if (!running) return;
     raf = requestAnimationFrame(loop);
-    tickFps(performance.now());
-    renderer.render(scene, camera);
+    renderFrame();
   }
 
   function startDesktopLoop(): void {
@@ -1484,20 +1541,17 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
 
     // Десктопный цикл ОБЯЗАН остановиться: с этого момента кадры рисует
     // XR-цикл рендерера, и второй render() в тот же canvas — это лишний
-    // проход по уже привязанному XR-фреймбуферу. Три.js в xr.enabled
-    // рисует через ArrayCamera и оставляет viewport последнего глаза, так
-    // что чужой кадр попадает в ОДИН глаз — оператор видит периодическую
-    // рябь слева (или справа). window.requestAnimationFrame в immersive-vr
-    // браузер обычно тормозит, но «обычно» — не гарантия: на Quest он
-    // просыпается (смена фокуса, системный оверлей, выход в 2D), и рябь
-    // приходит ровно этими всплесками.
+    // проход по уже привязанному XR-фреймбуферу. Причиной ряби в левом
+    // глазу это не оказалось (#2144: бисект показал на заливку кадров
+    // камер; #5539: заливки текстур посреди отрисовки) — но второй
+    // render() в буфер XR всё равно не нужен.
     stopDesktopLoop();
-    renderer.setAnimationLoop(() => {
-      // FPS считаем и в VR: HUD должен показывать частоту XR-кадров, а не
-      // замороженную цифру от последнего десктопного кадра.
-      tickFps(performance.now());
-      renderer.render(scene, camera);
-    });
+    // Прогрев перед первым кадром сессии: всё, что ещё не на GPU, заливаем
+    // сейчас, а не посреди прохода левого глаза при первом взгляде (#5539).
+    warmSceneTextures(renderer, scene);
+    // FPS считаем и в VR (renderFrame → tickFps): HUD должен показывать
+    // частоту XR-кадров, а не замороженную цифру от последнего десктопного.
+    renderer.setAnimationLoop(renderFrame);
 
     // Вышли из VR — десктопный цикл поднимаем обратно, иначе на странице
     // остаётся мёртвая картинка.
@@ -1508,10 +1562,21 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     });
   }
 
+  function uploadStats(): BridgeUploadStats {
+    return {
+      ...uploads.stats(),
+      lateUploads: lateUploads.lateCount(),
+      totalUploads: lateUploads.totalCount()
+    };
+  }
+
   function dispose(): void {
     window.removeEventListener("resize", resize);
     stopDesktopLoop();
     renderer.setAnimationLoop(null);
+    // Планировщик снимаем, только если действует наш (в тестах сцен может
+    // быть несколько).
+    if (activeTextureUploads() === uploads) activateTextureUploads(null);
     layoutSaver?.cancel();
     mainScreen.dispose();
     ceilingScreen.dispose();
@@ -1578,6 +1643,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     ingestMapFrame,
     setRobotStatus,
     setVoiceState,
+    uploadStats,
     start,
     resize,
     dispose
