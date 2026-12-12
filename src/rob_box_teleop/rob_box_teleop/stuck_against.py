@@ -17,7 +17,8 @@ Humble ``SimpleProgressChecker`` считает прогрессом любое 
   а ``controller_server`` в ``catch`` пишет нулевой twist на время
   ``failure_tolerance`` (0.3 с) и потом сам абортит. Если требовать
   команду на этом тике, лобовой упор не засчитается;
-* центр сместился меньше радиуса прогресса;
+* центр сместился меньше радиуса прогресса и курс изменился меньше порога поворота (#5512): корпус,
+  который крутится на месте, не упёрт;
 * по курсу последней ненулевой команды в локальной costmap препятствие
   (lethal/inscribed) ближе порога стопа защиты в коридоре хода
   (``stop_m``). Касание борта (``side_stop_m``, 0.08 м) тут молчит:
@@ -26,6 +27,14 @@ Humble ``SimpleProgressChecker`` считает прогрессом любое 
 
 Движение вдоль стены (Δy ≈ +0.85 м за то же окно) радиус превышает — отказ
 не засчитывается, даже если сбоку стена.
+
+Поворот на месте — тоже движение (#5512). Стенд HIL 12.12.2026: финальный подъезд
+(`yaw_at_goal`, вход twist_mux выше Nav2) доворачивал корпус на месте в 0.25–0.45 м от
+стены коридора, контроллер под его полом продолжал считать команды, и признак сходился:
+команда «держится», центр на месте, полоса перед носом в inscribed-клетках у стены.
+Два срыва FollowPath на 30 коротких целей; после пересчёта пути обе цели достигнуты,
+но подъезд каждый раз снимался одним нулём. Так же устроен штатный доворот DWB у цели
+(`RotateToGoal`). Упёртый корпус не крутится: защита держит стоп и на повороте.
 """
 
 from __future__ import annotations
@@ -56,6 +65,11 @@ CMD_EPS = Thresholds().moving_v
 # Смещение центра меньше required_movement_radius (nav2_params.yaml) — не
 # прогресс. Тот же радиус, не новый.
 PROGRESS_RADIUS_M = 0.08
+# Курс изменился за окно больше этого — корпус поворачивается, а не упёрт (#5512). То же число,
+# после которого DWB считает, что корпус сдвинулся, и снимает запрет Oscillation
+# (oscillation_reset_angle, умолчание dwb_critics 0.2 рад; в nav2_params.yaml не переопределено).
+# На развороте 0.6 рад/с это треть секунды; качание упёртого корпуса на ±0.1 рад порог не берёт.
+PROGRESS_YAW_RAD = 0.2
 # Клетка по курсу ближе этого — упор. Тот же stop_m защиты (коридор хода,
 # proximity.py), не новый порог. side_stop_m (0.08) тут молчит: защита
 # держит стоп, пока команда толкает в препятствие ближе 0.20 м, и полоса
@@ -75,11 +89,13 @@ class StuckAgainst:
         cmd_eps: float = CMD_EPS,
         progress_radius_m: float = PROGRESS_RADIUS_M,
         block_gap_m: float = BLOCK_GAP_M,
+        progress_yaw_rad: float = PROGRESS_YAW_RAD,
     ) -> None:
         self.window_s = window_s
         self.cmd_hold_s = cmd_hold_s
         self.cmd_eps = cmd_eps
         self.progress_radius_m = progress_radius_m
+        self.progress_yaw_rad = progress_yaw_rad
         self.block_gap_m = block_gap_m
         self._samples: list[tuple[float, Pose, bool]] = []
         self._cmd_since: Optional[float] = None
@@ -150,9 +166,12 @@ class StuckAgainst:
         return self._cmd_since is not None and now_s - self._cmd_since >= self.cmd_hold_s
 
     def _moved_enough(self, start: Pose) -> bool:
-        sx, sy, _ = start
-        for _, (x, y, _), _ in self._samples:
+        """Смещение центра больше радиуса или поворот больше порога курса — прогресс."""
+        sx, sy, syaw = start
+        for _, (x, y, yaw), _ in self._samples:
             if math.hypot(x - sx, y - sy) > self.progress_radius_m:
+                return True
+            if abs(math.remainder(yaw - syaw, 2.0 * math.pi)) > self.progress_yaw_rad:
                 return True
         return False
 

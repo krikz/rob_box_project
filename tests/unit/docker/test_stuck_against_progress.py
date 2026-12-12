@@ -113,6 +113,32 @@ def test_compiled_stuck_check_uses_icp_motion_and_forgets_tracking_loss(tmp_path
     subprocess.run([*prefix, "./regression"], cwd=tmp_path, check=True)
 
 
+def test_turn_in_place_is_motion_in_the_patch_and_in_its_python_twin():
+    """#5512: поворот на месте — прогресс. Порог один у патча C++ и у близнеца на Python.
+
+    Стенд HIL 12.12.2026: подъезд доворачивал корпус на месте у стены, контроллер под его полом считал команды,
+    и признак рвал FollowPath (2 раза на 30 коротких целей). Поведение держит прогон ``stuck_odom_progress.cpp``
+    выше; здесь — что обе копии правила смотрят на курс и одним числом.
+    """
+    import sys
+
+    sys.path.insert(0, str(REPO / "src" / "rob_box_teleop"))
+    try:
+        from rob_box_teleop.stuck_against import PROGRESS_YAW_RAD
+    finally:
+        sys.path.pop(0)
+    added = _added(PATCH.read_text(encoding="utf-8"))
+    assert f"kProgressYawRad = {PROGRESS_YAW_RAD}" in added
+    assert "double yaw{0.0};" in added
+    assert "std::remainder(sample.yaw - start.yaw, 6.283185307179586)) > kProgressYawRad" in added
+    # Курс пишется в оба окна: по одометрии ICP и по позе контроллера.
+    assert "tf2::getYaw(msg->pose.pose.orientation), false}" in added
+    assert "tf2::getYaw(pose.pose.orientation), held}" in added
+    # Радиус прогресса и окно правка не трогает.
+    assert "kProgressRadiusM = 0.08" in added
+    assert "kWindowS = 2.0" in added
+
+
 def test_stuck_patch_embeds_no_cpython_and_does_not_link_libpython():
     """#5021: патч и Dockerfile контроллера не зовут CPython и не линкуют libpython."""
     patch_text = PATCH.read_text(encoding="utf-8")

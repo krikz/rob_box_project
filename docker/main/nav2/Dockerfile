@@ -74,7 +74,9 @@ RUN apt-get update && apt-get install -y \
 # - progress also fails when the base is stuck against an obstacle (#5003):
 #   a held command, no motion of required_movement_radius, blocking cell on
 #   the command course. The decision is C++ in controller_server (ADR-0148).
-#   The process does not embed CPython (#5021).
+#   The process does not embed CPython (#5021). A turn in place counts as
+#   motion (#5512): the final approach and DWB RotateToGoal turn the body
+#   next to a wall without moving its centre.
 # - recovery BackUp skips a collision tick when the costmap_raw copy is older
 #   than costmap_freshness_tolerance (#5003): the copy is published at 2 Hz,
 #   so a tick within tens of milliseconds of a clear still shows the wall.
