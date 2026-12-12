@@ -585,14 +585,58 @@ restore_node_params() {
 # Поэтому в trap EXIT: если за прогон РЕАЛЬНО звали set_voice / переключали
 # провайдера (строки mcp_server «[set_voice] voice=» / tts_node
 # «[issue 1765] set_provider: '»), харнесс сам, в обход LLM, вызывает тул
-# set_voice(voice=<дефолт провайдера>, provider=<tts_node.provider из
-# конфига>) — тем же путём, что LLM (/mcp/execute, подпись sender=harness,
-# как scripts/music/live_check_mcp_call.py). Цель — КОНФИГУРАЦИОННЫЙ дефолт
-# (param /tts_node provider + default_voice_for), а не «что было до акта»:
-# голос, выбранный set_voice, живёт только в памяти mcp_server и снаружи не
-# читается. Провал — не фатал (акт уже закончился), но громко (ADR-0018).
+# set_voice(voice=<голос до акта>, provider=<его провайдер>) — тем же путём,
+# что LLM (/mcp/execute, подпись sender=harness, как
+# scripts/music/live_check_mcp_call.py). Провал — не фатал (акт уже
+# закончился), но громко (ADR-0018).
+#
+# Issue #5548 — цель возврата: голос, стоявший ДО акта. До #5548 возвращался
+# конфигурационный дефолт провайдера: выбранный голос жил в памяти mcp_server
+# и снаружи не читался. С ADR-0150 PR-4 ч.3 выбор хранит tts_node (VoiceOwner) в файле
+# voice_state_file и из него же поднимает голос на старте — файл читается.
+# 12.12.2026 владелец дважды за час остался без своего голоса
+# (Russian_ReliableMan → male-qn-qingse после run 48959991751 и марафона).
+# remember_robot_tts_voice читает файл до первого шага акта,
+# restore_robot_tts_default возвращает прочитанное тем же set_voice. Файла нет
+# (голос не выбирали) или он не прочитан — прежний путь: дефолт провайдера
+# (param /tts_node provider + default_voice_for).
+# В серии актов каждый акт возвращает голос, стоявший перед НИМ; прошлый акт
+# свой уже вернул, поэтому после серии звучит голос, стоявший до первого акта.
+# Прогон, оборванный до trap EXIT, голос не возвращает (как и до #5548).
 #
 # Требует в окружении: robot_ros(), log(), ROBOT_SSH, E2E_RUN_BEFORE.
+
+# Файл выбора голоса tts_node: параметр voice_state_file
+# (docker/sound/config/voice_assistant/tts_node.yaml), пишет VoiceOwner на
+# каждый set_voice: {"provider", "requested", "applied"}.
+E2E_TTS_VOICE_STATE_FILE="${E2E_TTS_VOICE_STATE_FILE:-/data/tts_voice_state.json}"
+E2E_TTS_VOICE_BEFORE=""   # «провайдер<US>голос» до акта; пусто — выбора не было или файл не прочитан
+
+# remember_robot_tts_voice() — один ssh до первого шага акта. Не прочитан —
+# не фатал: restore_robot_tts_default вернёт дефолт провайдера и скажет почему.
+remember_robot_tts_voice() {
+    local raw
+    E2E_TTS_VOICE_BEFORE=""
+    raw="$(${ROBOT_SSH} "docker exec voice-assistant cat '${E2E_TTS_VOICE_STATE_FILE}'" 2>/dev/null || true)"
+    E2E_TTS_VOICE_BEFORE="$(printf '%s' "$raw" | python3 -c 'import json, sys
+try:
+    state = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if not isinstance(state, dict):
+    sys.exit(0)
+provider = str(state.get("provider") or "").strip()
+voice = str(state.get("applied") or "").strip()
+if provider and voice and not any(c in provider + voice for c in "\x1f\r\n"):
+    print(provider + "\x1f" + voice)
+' 2>/dev/null)"
+    if [ -n "$E2E_TTS_VOICE_BEFORE" ]; then
+        log "🧪 голос до акта: ${E2E_TTS_VOICE_BEFORE%%$'\x1f'*}/${E2E_TTS_VOICE_BEFORE#*$'\x1f'} (${E2E_TTS_VOICE_STATE_FILE}) — вернёт restore_robot_tts_default"
+    else
+        log "🧪 голос до акта: ${E2E_TTS_VOICE_STATE_FILE} пуст или не прочитан — если акт сменит голос, вернётся дефолт провайдера (#5548)"
+    fi
+    return 0
+}
 
 # Код, исполняемый ВНУТРИ контейнера voice-assistant. Передаётся base64-строкой
 # (python3 -c "exec(b64decode(...))"), чтобы в командной строке ssh не было
@@ -661,13 +705,17 @@ class McpClient:
 MCPPY
 }
 
-# argv[1] = провайдер. Ответ /mcp/result на set_voice либо {"error": ...}.
+# argv[1] = провайдер, argv[2] = голос в base64 (id бывает с пробелами и скобками:
+# «Chinese (Mandarin)_Gentle_Senior») либо «-» — дефолт провайдера. Ответ /mcp/result
+# на set_voice либо {"error": ...}.
 _e2e_tts_restore_py() {
     _e2e_mcp_client_py
     cat <<'TTSPY'
+import base64
 provider = sys.argv[1]
+voice_b64 = sys.argv[2] if len(sys.argv) > 2 else "-"
 from rob_box_dialog_host.tts_voice_registry import default_voice_for
-voice = default_voice_for(provider)
+voice = default_voice_for(provider) if voice_b64 == "-" else base64.b64decode(voice_b64).decode("utf-8")
 if not voice:
     print(json.dumps({"error": "no default voice for provider %r" % provider}))
     sys.exit(3)
@@ -1578,8 +1626,9 @@ collect_e2e_dialog_db() {  # $1 = каталог артефактов акта; 
 
 restore_robot_tts_default() {
     # #4027: скорость и тон возвращает restore_node_params (идёт в trap EXIT следом), здесь -- только голос.
+    # #5548: голос возвращается тот, что стоял до акта (E2E_TTS_VOICE_BEFORE); не прочитан -- дефолт провайдера.
     [ -n "${E2E_RUN_BEFORE:-}" ] || return 0
-    local logs provider code_b64 out result_line verdict
+    local logs provider voice="" voice_b64="-" what code_b64 out result_line verdict
     # Строки, доказывающие, что за прогон голос/провайдер МЕНЯЛИ (а не что
     # тул есть в каталоге tools(N) — тот лежит в логе на каждом ходе).
     local markers_re="\[set_voice\] voice=|\[issue 1765\] set_provider: '"
@@ -1588,20 +1637,31 @@ restore_robot_tts_default() {
         log "🎙️ TTS: за прогон голос/провайдер не меняли — робот не трогаем"
         return 0
     fi
-    provider="$(_ros2_param_value "$(_ros2_param_get_raw /tts_node provider)")"
+    if [ -n "${E2E_TTS_VOICE_BEFORE:-}" ]; then
+        # #5548: голос, прочитанный до акта (remember_robot_tts_voice), — id уходит base64-строкой.
+        provider="${E2E_TTS_VOICE_BEFORE%%$'\x1f'*}"
+        voice="${E2E_TTS_VOICE_BEFORE#*$'\x1f'}"
+        voice_b64="$(printf '%s' "$voice" | base64 | tr -d '\n\r')"
+        what="голос до акта"
+    else
+        provider="$(_ros2_param_value "$(_ros2_param_get_raw /tts_node provider)")"
+        what="дефолт"
+    fi
+    # Имя провайдера уходит в командную строку как есть — только слово из строчных букв, цифр и «_».
+    # Есть ли такой провайдер, решает каталог голосов на роботе (set_voice ответит provider_unknown).
     case "$provider" in
-        yandex|minimax|silero) ;;
-        *)
-            log "❌ ВНИМАНИЕ: TTS — акт менял голос, но /tts_node provider не прочитан ('${provider:-<пусто>}') — голос НЕ возвращён, робот говорит голосом из акта!"
+        "" | *[!a-z0-9_]*)
+            log "❌ ВНИМАНИЕ: TTS — акт менял голос, но провайдер для возврата не прочитан ('${provider:-<пусто>}', ${what}) — голос НЕ возвращён, робот говорит голосом из акта!"
             return 0
             ;;
     esac
     code_b64="$(_e2e_tts_restore_py | base64 | tr -d '\n\r')"
     # robot_ros принимает ОДНУ строку команды (её разбирает eval на роботе,
     # как у «ros2 param get '…'» выше) — кавычки ставим сами. В строке только
-    # base64-алфавит и имя провайдера из белого списка выше.
-    out="$(robot_ros "python3 -c \"import base64;exec(base64.b64decode('${code_b64}').decode())\" '${provider}'" 2>/dev/null)"
+    # base64-алфавит («-» вместо голоса — дефолт провайдера) и проверенное выше имя провайдера.
+    out="$(robot_ros "python3 -c \"import base64;exec(base64.b64decode('${code_b64}').decode())\" '${provider}' '${voice_b64}'" 2>/dev/null)"
     result_line="$(printf '%s\n' "$out" | grep -a '^{' | tail -1 | sed 's/^[^{]*//; s/}[^}]*$/}/')"
+    # Ответ set_voice: data.voice_applied (VoiceOutcome, ADR-0150 PR-4 ч.3); voice_set — формат до него.
     verdict="$(printf '%s' "$result_line" | python3 -c 'import json, sys
 try:
     p = json.load(sys.stdin)
@@ -1610,17 +1670,21 @@ except Exception:
 r = p.get("result") if isinstance(p.get("result"), dict) else {}
 d = r.get("data") if isinstance(r.get("data"), dict) else {}
 if r.get("success") is True:
-    print("OK\t%s\t%s" % (d.get("provider", ""), d.get("voice_set", "")))
+    print("OK\t%s\t%s" % (d.get("provider", ""), d.get("voice_applied") or d.get("voice_set") or ""))
 else:
-    print("FAIL\t%s" % (p.get("error") or r.get("error") or r.get("message") or "success!=true"))
+    print("FAIL\t%s" % (p.get("error") or r.get("error") or d.get("reason") or r.get("message") or "success!=true"))
 ' 2>/dev/null)"
     case "$verdict" in
         OK*)
-            log "🎙️ TTS: акт менял голос — возвращён дефолт set_voice в обход LLM: provider=$(printf '%s' "$verdict" | cut -f2) voice=$(printf '%s' "$verdict" | cut -f3)"
+            if [ -n "$voice" ]; then
+                log "🎙️ TTS: акт менял голос — возвращён голос до акта (set_voice в обход LLM): provider=$(printf '%s' "$verdict" | cut -f2) voice=$(printf '%s' "$verdict" | cut -f3)"
+            else
+                log "🎙️ TTS: акт менял голос — возвращён дефолт set_voice в обход LLM: provider=$(printf '%s' "$verdict" | cut -f2) voice=$(printf '%s' "$verdict" | cut -f3) (голос до акта не прочитан: ${E2E_TTS_VOICE_STATE_FILE})"
+            fi
             ;;
         *)
-            log "❌ ВНИМАНИЕ: TTS — дефолтный голос НЕ возвращён ($(printf '%s' "$verdict" | cut -f2-)), робот говорит голосом из акта!"
-            log "   почини вручную: фразой «Робот, переключись на ${provider} и говори голосом по умолчанию» или set_voice через scripts/music/live_check_mcp_call.py"
+            log "❌ ВНИМАНИЕ: TTS — ${what} (${provider}/${voice:-по умолчанию}) НЕ возвращён ($(printf '%s' "$verdict" | cut -f2-)), робот говорит голосом из акта!"
+            log "   почини вручную: set_voice(voice=${voice:-default}, provider=${provider}) через scripts/music/live_check_mcp_call.py или фразой «Робот, говори голосом …»"
             ;;
     esac
 }

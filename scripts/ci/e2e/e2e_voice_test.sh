@@ -3874,8 +3874,10 @@ observe_step "${SCENARIO_FILE:+scenario}${SCENARIO_FILE:-single}" > "$OUT_DIR/he
 # (или памяти) после уже включённой e2e-БД дикторов обязан вернуть узел
 # на боевую, а не оставить мастерскую на e2e-базе.
 # Issue #3248 — restore_robot_tts_default (e2e_voice_lib.sh): акт, менявший
-# голос/провайдера (mv01 → Yandex alena), возвращает дефолт set_voice в обход
-# LLM; иначе следующий акт и живые люди слышат голос из этого акта.
+# голос/провайдера (mv01 → Yandex alena), возвращает голос в обход LLM; иначе
+# следующий акт и живые люди слышат голос из этого акта.
+# Issue #5548 — возвращается голос, стоявший ДО акта (выбор владельца), а не
+# дефолт провайдера: remember_robot_tts_voice читает его до первого шага.
 # Issue #4027 — скорость и тон (minimax_speed, yandex_speed, pitch_shift) запоминаются ДО акта тем же механизмом,
 # что node_params (remember_node_params → E2E_NODE_PARAM_ORIGINALS_FILE), и возвращаются restore_node_params.
 # Issue #3710 п.2 — collect_e2e_speaker_db: копия e2e-БД дикторов акта (только чтение, один ssh, timeout) в
@@ -3884,6 +3886,7 @@ if [ -n "$SCENARIO_FILE" ] && [ "$E2E_PRESYNTH_FAILED" != "1" ]; then
     # shellcheck disable=SC2086  # список параметров -- слова
     remember_node_params /tts_node $E2E_TTS_PROSODY_PARAMS
 fi
+remember_robot_tts_voice
 trap 'restore_robot_tts_default; restore_node_params; leave_e2e_mode; deactivate_e2e_dialog_db; collect_e2e_dialog_db "$OUT_DIR"; collect_e2e_speaker_db "$OUT_DIR" "${SCENARIO_FILE:-}"; stop_recording' EXIT
 
 # Issue #2890 — изоляция акта ДО первого шага: e2e-БД дикторов (#2750),

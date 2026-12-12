@@ -12,6 +12,9 @@
 ничего не публиковала); реплика в /voice/stt/utterance пишется строкой в ``utterances``, «говори» снимает кадры
 ``Silence`` (как Tier-1 unsilence у dialog_node); FAKE_UNSILENCE_STUCK=1 -- тишина не снимается.
 
+Голос (issue #5548): тул ``set_voice`` пишет ``tts_voice_state.json`` (``{"provider", "requested", "applied"}``, как
+``VoiceOwner`` в tts_node) и отвечает данными исхода (``voice_applied``); FAKE_VOICE_REJECT=1 -- отказ, файл не тронут.
+
 Инъекция харнесса (#4951, решение Шифу 19.11): реплика с ``provider="e2e_harness"`` -- не микрофон, а харнесс;
 робот на неё отвечает как на обычную команду. Шаблон ``inject_reaction`` (строки лога с метками ``{NOW-x}``)
 дописывается в ``reaction_log``, fake_robot_ssh.sh отдаёт его в ``docker logs`` ПОСЛЕ строки приёма -- так
@@ -29,6 +32,7 @@ _SESSION_FILE = os.path.join(_STATE, "session_state.json")
 _UTTERANCES_FILE = os.path.join(_STATE, "utterances")
 _REACTION_FILE = os.path.join(_STATE, "inject_reaction")
 _REACTION_LOG = os.path.join(_STATE, "reaction_log")
+_VOICE_FILE = os.path.join(_STATE, "tts_voice_state.json")
 
 _pending_stops = []  # (due, tool)
 _queued_results = []  # (due, json_text)
@@ -72,6 +76,19 @@ def _reaction_to_injection():
         fh.write(text if text.endswith("\n") else text + "\n")
 
 
+def _set_voice(params):
+    """Тул ``set_voice``: исход как у ``rob_box_mcp_tools.voice_request.outcome_data``, выбор -- в файл tts_node."""
+    voice, provider = str(params.get("voice") or ""), str(params.get("provider") or "")
+    if os.environ.get("FAKE_VOICE_REJECT") == "1":
+        return {"success": False, "message": "Голос %s недоступен." % voice,
+                "data": {"status": "fallback", "voice_requested": voice, "voice_applied": "", "provider": provider,
+                         "reason": "voice_unavailable"}}
+    with open(_VOICE_FILE, "w", encoding="utf-8") as fh:
+        json.dump({"provider": provider, "requested": voice, "applied": voice}, fh, ensure_ascii=False)
+    return {"success": True, "data": {"status": "applied", "voice_requested": voice, "voice_applied": voice,
+                                      "provider": provider}}
+
+
 def _write_idle():
     with open(_STATE_FILE, "w", encoding="utf-8") as fh:
         json.dump({"state": "idle", "track_id": None, "form_ends_at": None, "stops_at": None,
@@ -100,6 +117,8 @@ class _Publisher:
         else:
             result = {"success": True, "data": {}}
             tool, params = request.get("tool_name"), request.get("parameters") or {}
+            if tool == "set_voice":
+                result = _set_voice(params)
             if tool == "stop_music" or (tool == "dj_set" and params.get("action") == "stop"):
                 if os.environ.get("FAKE_MUSIC_STUCK") != "1":
                     _pending_stops.append((now + float(os.environ.get("FAKE_MUSIC_STOP_DELAY", "0")), tool))

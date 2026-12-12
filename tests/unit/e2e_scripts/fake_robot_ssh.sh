@@ -53,6 +53,10 @@
 # Сессия (issue #3989): $FAKE_ROBOT_STATE/session_state.json — latched /dialog/session, utterances — журнал
 # /voice/stt/utterance; FAKE_UNSILENCE_STUCK=1 — «говори» тишину не снимает. Параметры /tts_node yandex_speed,
 # minimax_speed, pitch_shift (#4027) — файлы, как у остальных параметров.
+# Голос (issue #5548): $FAKE_ROBOT_STATE/tts_voice_state.json — файл выбора голоса tts_node
+# (/data/tts_voice_state.json в контейнере; нет файла — голос не выбирали). ``docker exec voice-assistant cat`` его
+# читает, тул set_voice (ros_stubs/rclpy) пишет, как VoiceOwner. ``/tts_node provider`` — файл параметра, по умолчанию
+# minimax.   FAKE_VOICE_REJECT=1 — set_voice отвечает отказом (голос недоступен) и файл не трогает.
 set -u
 : "${FAKE_ROBOT_STATE:?fake_robot_ssh.sh: FAKE_ROBOT_STATE не задан}"
 mkdir -p "$FAKE_ROBOT_STATE"
@@ -143,6 +147,10 @@ ros2() {  # ros2 param set|get <node> <name> [value] [--no-daemon] | ros2 servic
         get:e2e_db_path)
             echo "String value is: $(cat "$f" 2>/dev/null)"
             ;;
+        get:provider)
+            # #5548: провайдер TTS из конфига /tts_node (дефолт робота -- minimax)
+            echo "String value is: $(cat "$f" 2>/dev/null || echo minimax)"
+            ;;
         set:e2e_db_path | set:e2e_release_after_s)
             echo "$value" > "$f"
             echo "Set parameter successful"
@@ -190,6 +198,12 @@ docker() {
             return 0
             ;;
         exec:voice-assistant)
+            # #5548: docker exec voice-assistant cat /data/tts_voice_state.json -- файл выбора голоса tts_node;
+            # нет файла -- rc 1, как у cat в контейнере.
+            if [ "$#" -eq 4 ] && [ "${3:-}" = "cat" ] && [ "${4:-}" = "/data/tts_voice_state.json" ]; then
+                cat "$FAKE_ROBOT_STATE/tts_voice_state.json" 2>/dev/null
+                return
+            fi
             # docker exec voice-assistant bash -lc|-c <cmd> | sh -c <cmd> (#3710: копия e2e-БД дикторов tar'ом)
             case "${3:-}" in bash | sh) ;; *) _unsupported "docker $*"; return ;; esac
             local cmd="${5:-}"
