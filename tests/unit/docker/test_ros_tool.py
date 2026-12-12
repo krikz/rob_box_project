@@ -455,9 +455,26 @@ def _script_in_repo(role: str, word: str, mounts: dict[str, str]) -> Path | None
     return None
 
 
+#: Путь скрипта в тексте другого скрипта: `/scripts/spawn_controllers.sh`.
+SCRIPT_WORD = re.compile(r"(?<![\w.])(/[\w./-]+\.sh)\b")
+#: Команды ros2, которые ходят через демон и ключа --no-daemon не имеют (ros2controlcli: все глаголы `ros2 control`).
+DAEMON_ONLY_VERBS = re.compile(r"\bros2 control \w+")
+
+
+def _with_called_scripts(role: str, script: Path, mounts: dict[str, str], found: set[Path]) -> None:
+    """Скрипт и скрипты из томов службы, которые он зовёт, на любую глубину."""
+    if script in found:
+        return
+    found.add(script)
+    for word in SCRIPT_WORD.findall(script.read_text(encoding="utf-8")):
+        called = _script_in_repo(role, word, mounts)
+        if called:
+            _with_called_scripts(role, called, mounts, found)
+
+
 def _service_start_scripts() -> list[Path]:
-    """Скрипты, которыми compose трёх плат запускает службы."""
-    found = set()
+    """Скрипты, которыми compose трёх плат запускает службы, и скрипты, которые они зовут."""
+    found: set[Path] = set()
     for role in ROLES:
         compose = yaml.safe_load((REPO_ROOT / "docker" / role / "docker-compose.yaml").read_text(encoding="utf-8"))
         for service in (compose.get("services") or {}).values():
@@ -465,8 +482,20 @@ def _service_start_scripts() -> list[Path]:
             words = command.split() if isinstance(command, str) else [str(word) for word in command]
             volumes = [volume for volume in service.get("volumes") or [] if isinstance(volume, str) and ":" in volume]
             mounts = {volume.split(":")[1].rstrip("/"): volume.split(":")[0] for volume in volumes}
-            found.update(script for script in (_script_in_repo(role, word, mounts) for word in words) if script)
+            for script in (_script_in_repo(role, word, mounts) for word in words):
+                if script:
+                    _with_called_scripts(role, script, mounts, found)
     return sorted(found)
+
+
+def _code_lines(script: Path) -> list[tuple[str, str]]:
+    """Строки кода скрипта без комментариев и без `echo`: (место, код)."""
+    lines = []
+    for number, line in enumerate(script.read_text(encoding="utf-8").splitlines(), start=1):
+        code = line.split("#", 1)[0]
+        if code.strip() and not code.lstrip().startswith("echo "):
+            lines.append((f"{script.relative_to(REPO_ROOT).as_posix()}:{number}", code))
+    return lines
 
 
 def test_service_start_scripts_do_not_start_the_ros2_daemon() -> None:
@@ -474,14 +503,39 @@ def test_service_start_scripts_do_not_start_the_ros2_daemon() -> None:
 
     `ros2 topic list` в start_nav2_direct.sh запускал демон ros2 в контейнере nav2 при каждом старте: процесс жил
     до пересоздания контейнера. Команда-инструмент идёт через ros_tool.sh: режим client, без своих /parameter_events.
+    Скрипты, которые зовёт скрипт запуска, проверяются так же: демон в ros2-control запускал spawn_controllers.sh.
     """
     scripts = _service_start_scripts()
-    assert any(script.name == "start_nav2_direct.sh" for script in scripts), [script.name for script in scripts]
+    names = [script.name for script in scripts]
+    assert "start_nav2_direct.sh" in names and "spawn_controllers.sh" in names, names
     for script in scripts:
-        for number, line in enumerate(script.read_text(encoding="utf-8").splitlines(), start=1):
-            code = line.split("#", 1)[0]
-            if not DAEMON_VERBS.search(code) or code.lstrip().startswith("echo "):
+        for place, code in _code_lines(script):
+            assert not DAEMON_ONLY_VERBS.search(code), (
+                f"{place}: у `ros2 control` нет ключа --no-daemon, команда запускает демон ros2 в контейнере службы. "
+                f"Читай сервис controller_manager: /ros_scripts/ros_tool.sh -t <с> ros2 service call: {code.strip()}"
+            )
+            if not DAEMON_VERBS.search(code):
                 continue
-            place = f"{script.relative_to(REPO_ROOT).as_posix()}:{number}"
             assert "--no-daemon" in code, f"{place}: команда запускает демон ros2 в контейнере службы: {code.strip()}"
             assert "/ros_scripts/ros_tool.sh" in code, f"{place}: команда ROS идёт мимо ros_tool.sh: {code.strip()}"
+
+
+def test_controller_status_is_read_without_the_ros2_daemon() -> None:
+    """spawn_controllers.sh читает состояние контроллеров сервисом controller_manager, срок ограничен, сбой не роняет.
+
+    Робот, 12.12.2026: после `ros2 control list_controllers` в контейнере ros2-control оставался демон ros2, 66 МиБ.
+    Стенд ПК, опыт Э12: `ros2 service call` через ros_tool.sh получает ответ и демон не запускает; без сервиса
+    команда снята по сроку с кодом 124.
+    """
+    script = REPO_ROOT / "docker" / "main" / "scripts" / "ros2_control" / "spawn_controllers.sh"
+    text = " ".join(code.strip().rstrip("\\").strip() for _place, code in _code_lines(script))
+    status = re.search(
+        r"/ros_scripts/ros_tool\.sh -t (\d+) ros2 service call /controller_manager/list_controllers "
+        r"controller_manager_msgs/srv/ListControllers\s*\|\|",
+        text,
+    )
+    assert status, f"состояние контроллеров читается не сервисом через ros_tool.sh или сбой роняет скрипт: {text}"
+    assert 5 <= int(status.group(1)) <= 30, "срок чтения состояния: секунды, а не минуты"
+    main_compose = yaml.safe_load((REPO_ROOT / "docker" / "main" / "docker-compose.yaml").read_text(encoding="utf-8"))
+    volumes = main_compose["services"]["ros2-control"]["volumes"]
+    assert any(str(volume).endswith(":/ros_scripts:ro") for volume in volumes), volumes
