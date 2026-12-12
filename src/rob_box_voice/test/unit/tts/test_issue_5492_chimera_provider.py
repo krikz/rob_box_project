@@ -18,7 +18,8 @@ from rob_box_dialog_host import tts_voice_registry as registry
 from rob_box_mcp_tools.chimera_host.invoke import TIMBRES
 from rob_box_voice.tts_providers import ChimeraTTSProvider
 from rob_box_voice.tts_providers.chimera import (ACUTE, SAMPLE_RATE, SENTENCE_PAUSE_S, TARGET_PEAK, ChimeraError,
-                                                 body_of, ipa_of, own_stressed, sentences, stressed)
+                                                 body_of, ipa_of, own_stressed, sentences, stressed,
+                                                 without_edge_silence)
 
 
 def _syllable(text, onset, nucleus, stress=0, coda=(), word_end=False, phrase_end=False):
@@ -138,10 +139,11 @@ def test_own_name_gets_its_stress_while_there_is_no_accent(text, expected):
 class _Engine:
     """Подмена CLI: слоги по тексту предложения, на рендер — WAV с синусом заданного пика."""
 
-    def __init__(self, syllables=None, peak=0.35, fail=None):
+    def __init__(self, syllables=None, peak=0.35, fail=None, lead_s=0.0, tail_s=0.0):
         self.syllables = syllables or {}
         self.peak = peak
         self.fail = fail  # (команда, код) или исключение
+        self.lead_s, self.tail_s = lead_s, tail_s  # нули по краям рендера, как у настоящего движка
         self.calls = []
 
     def __call__(self, command, capture_output, timeout):
@@ -156,6 +158,8 @@ class _Engine:
                                    stdout=json.dumps(self.syllables.get(command[2], []), ensure_ascii=False).encode())
         stem = command[3]
         samples = (np.sin(np.linspace(0, 40 * np.pi, 4800)) * self.peak * 32767).astype("<i2")
+        samples = np.concatenate([np.zeros(int(self.lead_s * SAMPLE_RATE), dtype="<i2"), samples,
+                                  np.zeros(int(self.tail_s * SAMPLE_RATE), dtype="<i2")])
         with wave.open(f"{stem}.wav", "wb") as handle:
             handle.setnchannels(1)
             handle.setsampwidth(2)
@@ -328,10 +332,29 @@ def test_pieces_report_engine_failure_and_a_foreign_voice_as_reasons():
     assert failure.value.reason == "unsupported_voice"
 
 
+def test_pieces_come_without_the_silence_the_engine_puts_around_every_render():
+    """Рендер движка: 0,05 с нулей, звук, 0,45 с нулей (замер 12.12.2026). Между кусками одной реплики эти нули
+    сложились бы с паузой: её ставит тот, кто играет куски, а куски приходят без краёв."""
+    engine = _Engine(TWO, lead_s=0.05, tail_s=0.45)
+    whole = _provider(engine).synthesize_np("Привет, я робот")
+    assert len(whole) == 4800 + int(0.5 * SAMPLE_RATE)  # одним рендером - как отдал движок
+    for piece in _provider(engine).pieces("Привет, я робот. Батарея восемьдесят семь процентов"):
+        assert len(piece) == 4800 and abs(float(piece[10])) > 0.0
+
+
+def test_edge_silence_is_only_what_the_engine_added_not_a_quiet_sound():
+    loud = np.full(4800, 0.5, dtype=np.float32)
+    faint = np.full(480, 0.01, dtype=np.float32)  # вдох перед звуком и затухание после - звук, а не край
+    padded = np.concatenate([np.zeros(2400, np.float32), faint, loud, faint, np.zeros(9600, np.float32)])
+    assert len(without_edge_silence(padded)) == 480 + 4800 + 480
+    silent = np.zeros(4800, dtype=np.float32)
+    assert without_edge_silence(silent) is silent and len(without_edge_silence(silent[:100])) == 100
+
+
 def test_the_first_piece_is_awaited_for_two_engine_launches():
     provider = _provider(_Engine(), timeout_s=7.0)
     assert provider.piece_timeout_s == pytest.approx(19.0)
-    assert provider.sentence_pause_s == SENTENCE_PAUSE_S == 0.35
+    assert provider.sentence_pause_s == SENTENCE_PAUSE_S == 0.3
 
 
 # ── подготовка текста ──────────────────────────────────────────────────────────────────────────────────────────────
