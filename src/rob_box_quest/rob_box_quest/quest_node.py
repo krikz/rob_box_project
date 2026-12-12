@@ -70,7 +70,7 @@ from .core.tars_status import TarsStatusRelay  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
 from .server.session import WATCHDOG_TIMEOUT_S as SESSION_WATCHDOG_TIMEOUT_S
-from .server.ws_server import NoOpBridge, WSSServer, build_app
+from .server.ws_server import NoOpBridge, WSSServer, build_app, close_sessions_on_client_silence
 from .streams.alerts import Alert, AlertThresholds, evaluate_alerts
 from .avatar_state_codec import AvatarStateIntake, node_warning, report_missing_avatar_state_decoder
 from .log_setup import configure_package_logging
@@ -2737,6 +2737,10 @@ class QuestNode(Node):
             )
             self.bridge.publish_emergency()
             self.bridge.emergency_stop()
+            # Блокировку руля снимает только новый HELLO, поэтому сеанс
+            # молчащего клиента закрываем тут же, не дожидаясь сторожа
+            # сеанса: тот проверяет реже и короткую тишину пропускает (#5579).
+            close_sessions_on_client_silence(self.ws_server)
 
     def _on_battery_json(self, msg: String) -> None:
         """JSON-снапшот сенсор-борда (std_msgs/String) → battery_pct / battery_v."""
