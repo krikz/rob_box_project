@@ -136,6 +136,7 @@
 
 - Узлы (eth0 / wlan0): Main Pi `10.1.1.10` / `10.1.1.20`, Vision Pi `10.1.1.11` / `10.1.1.21`, Sound Pi `10.1.1.12` / `10.1.1.22` — голосовой стек (ADR-0159, `docker/sound/docker-compose.yaml`). Подробно — `docs/architecture/`.
 - Изменения на робот попадают только из репо: PR → `L: Build All Services` → `L: Deploy and Verify`, либо горячая заливка `scripts/robot_dev/hotpatch.sh` (в репо — тоже через PR). Файлы на роботе руками не правь; `git status` на роботе должен быть чистым.
+- Команду ROS в контейнере робота (проба, `ros2 topic …`, сценарий) запускай через `/ros_scripts/ros_tool.sh`, время ограничивай его ключом `-t`. Запущенная как служба, она оставляет память в узлах платы, а `timeout N` оставляет узел CLI висеть (`docs/development/DOCKER_STANDARDS.md` §12, #5242).
 
 ## Где это уже записано (полная формализация)
 

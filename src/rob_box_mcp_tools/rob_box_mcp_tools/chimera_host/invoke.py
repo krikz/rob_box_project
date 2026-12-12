@@ -17,9 +17,11 @@ BINARY_NAME = "chimera"
 DATA_DIR = "data"  # public/data закреплённого SHA: cmudict и лексикон, без них CLI не стартует
 HOST_DIR = "/opt/chimera"  # дефолт образа; тест перекрывает переменной
 
-#: Куда CLI ищет словарь. Путь зашит при сборке от CARGO_MANIFEST_DIR, поэтому данные
-#: монтируются ровно туда, а не «куда удобно».
-DATA_MOUNT = "/src/public/data"
+#: Куда CLI ищет словарь. Путь зашит при сборке от CARGO_MANIFEST_DIR
+#: (``<исходники>/crates/chimera-cli/../../public/data``), поэтому данные лежат ровно там, а не «куда удобно».
+#: Стадия ``chimera`` образа voice-assistant держит исходники в ``/opt/chimera/src``: в образе по этому пути
+#: стоит ссылка на ``data``, а пустой каталог ``src/crates/chimera-cli`` нужен, чтобы «..» разрешались (#5492).
+DATA_MOUNT = "/opt/chimera/src/public/data"
 
 
 def host_dir() -> str:

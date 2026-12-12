@@ -487,9 +487,22 @@ def test_deploy_does_not_pick_the_gateway_file_up() -> None:
     assert "zenoh-site-gateway" not in main_services
 
 
-def test_gateway_runs_the_same_zenoh_as_the_board_router() -> None:
+def _zenoh_version(image: str) -> str:
+    """Версия zenoh из имени образа роутера: штатного `eclipse/zenoh:<версия>` или своего
+    `…:zenoh-router-<версия>-pr<номер>` (ADR-0179)."""
+    match = re.fullmatch(r"eclipse/zenoh:(\d+\.\d+\.\d+)", image) or re.search(
+        r":zenoh-router-(\d+\.\d+\.\d+)-pr\d+$", image
+    )
+    assert match, f"имя образа роутера не называет версию zenoh: {image}"
+    return match.group(1)
+
+
+def test_gateway_runs_the_same_zenoh_version_as_the_board_router() -> None:
+    """Роутер платы — свой образ с исправлением (ADR-0179). Шлюз до результата на роботе штатный, той же версии."""
     main_router = yaml.safe_load(MAIN_COMPOSE.read_text(encoding="utf-8"))["services"]["zenoh-router"]
-    assert _service()["image"] == main_router["image"]
+    image = _service()["image"]
+    assert image.startswith("eclipse/zenoh:"), image
+    assert _zenoh_version(image) == _zenoh_version(main_router["image"])
 
 
 def test_gateway_service_is_bounded_and_stoppable() -> None:

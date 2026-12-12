@@ -1,11 +1,12 @@
 --- a/nav2_controller/include/nav2_controller/controller_server.hpp
 +++ b/nav2_controller/include/nav2_controller/controller_server.hpp
-@@ -178,6 +178,26 @@
+@@ -178,6 +178,28 @@
    bool getRobotPose(geometry_msgs::msg::PoseStamped & pose);
  
    /**
 +   * @brief #5003: progress fails when a non-zero command was held in the
-+   * window, the base did not move required_movement_radius, and the local
++   * window, the base neither moved required_movement_radius nor turned
++   * kProgressYawRad (#5512), and the local
 +   * costmap is blocked on the last non-zero command course. The decision is
 +   * this function (ADR-0148). It does not embed CPython: #5021.
 +   * The wall is read in the body frame: the local costmap lives in odom.
@@ -20,6 +21,7 @@
 +    double t{0.0};
 +    double x{0.0};
 +    double y{0.0};
++    double yaw{0.0};
 +    bool held{false};
 +  };
 +
@@ -27,7 +29,7 @@
     * @brief get the thresholded velocity
     * @param velocity The current velocity from odometry
     * @param threshold The minimum velocity to return non-zero
-@@ -230,6 +250,27 @@
+@@ -230,6 +252,30 @@
    std::string progress_checker_id_;
    std::string progress_checker_type_;
  
@@ -43,6 +45,9 @@
 +  static constexpr double kWindowS = 2.0;
 +  static constexpr double kCmdHoldS = 0.3;
 +  static constexpr double kProgressRadiusM = 0.08;
++  // #5512: a heading span above this inside the window is motion too. The
++  // angle DWB itself calls a move (Oscillation oscillation_reset_angle default).
++  static constexpr double kProgressYawRad = 0.2;
 +  static void appendStuckSample(std::vector<StuckSample> & samples, const StuckSample & sample);
 +  static bool stuckMotionStationary(const std::vector<StuckSample> & samples);
 +  void stuckAgainstOdom(nav_msgs::msg::Odometry::ConstSharedPtr msg);
@@ -106,7 +111,7 @@
  
      last_valid_cmd_time_ = now();
      rclcpp::WallRate loop_rate(controller_frequency_);
-@@ -533,9 +546,225 @@
+@@ -533,9 +546,251 @@
    feedback->distance_to_goal =
      nav2_util::geometry_utils::calculate_path_length(current_path_, find_closest_pose_idx());
    action_server_->publish_feedback(feedback);
@@ -153,10 +158,33 @@
 +  if (samples.empty() || samples.front().t > samples.back().t - kWindowS) {
 +    return false;
 +  }
++  // #5512: a body that turns in place is not stuck. HIL 12.12: the final
++  // approach (a twist_mux input above Nav2) turned the body in place 0.3 m
++  // from a corridor wall while this controller kept computing commands under
++  // its floor; the centre stood still, the strip ahead of the nose was
++  // inscribed, and FollowPath was aborted twice in 30 short goals. DWB's own
++  // RotateToGoal at the goal is the same case. A body pressed into a wall
++  // does not turn: the guard holds its stop for rotation as well.
++  // The turn is judged by its span inside the window, not by the heading at
++  // the window start: in the first HIL case the controller led the nose one
++  // way for 0.6 s, the approach reversed it, and at the abort the body was
++  // turning at 0.6 rad/s with the heading 0.23 rad off the start and a span
++  // of 0.46 rad.
 +  const auto & start = samples.front();
-+  return std::none_of(samples.begin(), samples.end(), [&](const StuckSample & sample) {
-+    return std::hypot(sample.x - start.x, sample.y - start.y) > kProgressRadiusM;
-+  });
++  double turn_low = 0.0;
++  double turn_high = 0.0;
++  for (const StuckSample & sample : samples) {
++    if (std::hypot(sample.x - start.x, sample.y - start.y) > kProgressRadiusM) {
++      return false;
++    }
++    const double turn = std::remainder(sample.yaw - start.yaw, 6.283185307179586);
++    turn_low = std::min(turn_low, turn);
++    turn_high = std::max(turn_high, turn);
++    if (turn_high - turn_low > kProgressYawRad) {
++      return false;
++    }
++  }
++  return true;
 +}
 +
 +void ControllerServer::stuckAgainstOdom(nav_msgs::msg::Odometry::ConstSharedPtr msg)
@@ -186,7 +214,8 @@
 +    }
 +  }
 +  const auto & p = msg->pose.pose.position;
-+  appendStuckSample(stuck_odom_samples_, {stamp, p.x, p.y, false});
++  appendStuckSample(
++    stuck_odom_samples_, {stamp, p.x, p.y, tf2::getYaw(msg->pose.pose.orientation), false});
 +}
 +
 +bool ControllerServer::stuckOdomStationary(double now_s)
@@ -305,7 +334,9 @@
 +  }
 +  const bool held =
 +    commanded && stuck_cmd_since_ >= 0.0 && now_s - stuck_cmd_since_ >= kCmdHoldS;
-+  appendStuckSample(stuck_samples_, {now_s, pose.pose.position.x, pose.pose.position.y, held});
++  appendStuckSample(
++    stuck_samples_,
++    {now_s, pose.pose.position.x, pose.pose.position.y, tf2::getYaw(pose.pose.orientation), held});
 +  const double cutoff = now_s - kWindowS;
 +  if (std::abs(vx) > kCmdEps) {
 +    stuck_last_course_ = vx;

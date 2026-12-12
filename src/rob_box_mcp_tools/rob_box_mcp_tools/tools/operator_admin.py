@@ -12,8 +12,8 @@ operator_admin.py - Операторские инструменты суперв
 * :class:`Ros2NodeStatusTool` — состояние критичных ROS2-нод
   (``active``/``missing``/``failed``). Обертка над
   :class:`rob_box_perception.utils.node_monitor.NodeAvailabilityMonitor`,
-  плюс прямой вызов ``rclpy.get_node_names()`` (быстрее и дешевле
-  ``subprocess ros2 node list`` на Raspberry Pi).
+  плюс чтение графа ноды-владельца (``get_node_names_and_namespaces``):
+  без процесса ``ros2 node list`` и без демона ros2cli.
 * :class:`ReadLogsTool` — логи конкретной ноды из ``/rosout`` (ROS-side)
   плюс HTTP-запрос к Loki ``/loki/api/v1/query_range`` для контейнеров.
   Через :func:`rob_box_voice.utils.redact.redact_upstream_body` —
@@ -101,7 +101,7 @@ _DEFAULT_EXPECTED_NODES: List[str] = [
     "/tts_node",
     "/dialog_node",
     "/context_aggregator",
-    "/camera",
+    "/camera/camera",
     "/lslidar_driver_node",
     "/rtabmap/rtabmap",
 ]
@@ -136,21 +136,23 @@ def _http_get_json(url: str, params: Optional[Dict[str, str]] = None) -> Optiona
 
 
 def _probe_ros_node_names(node: Any) -> Optional[List[str]]:
-    """Получить список имён ROS2-нод через rclpy-API.
+    """Полные имена ROS2-нод из графа ноды-владельца, как их печатает ``ros2 node list``.
 
-    Возвращает ``None`` если rclpy недоступен / init не выполнен — вызывающий
-    код должен fallback'нуть на локальный кеш ``NodeAvailabilityMonitor``.
+    Возвращает ``None``, если графа нет: нода не передана, у неё нет
+    ``get_node_names_and_namespaces`` или вызов упал. Тогда вызывающий код берёт
+    локальный кеш ``NodeAvailabilityMonitor`` либо честно отвечает «недоступно».
+
+    До #5528 здесь стоял вызов ``rclpy.get_node_names(node=node)``. Такой функции в
+    ``rclpy`` нет (она в ``ros2node.api``): ``AttributeError`` гасился, и тул всегда
+    уходил в запасную ветку. Формула полного имени — та же, что в ``ros2node.api``.
     """
-    try:
-        import rclpy  # noqa: WPS433 — локальный импорт для unit-тестов без ROS
-    except ImportError:
+    if node is None:
         return None
     try:
-        if not rclpy.ok():
-            return None
-        return list(rclpy.get_node_names(node=node) if node is not None else rclpy.get_node_names())
+        pairs = node.get_node_names_and_namespaces()
+        return [namespace + ("" if namespace.endswith("/") else "/") + name for name, namespace in pairs]
     except Exception as exc:  # noqa: BLE001 — rclpy бросает разное
-        _LOG.debug("rclpy.get_node_names failed: %s", exc)
+        _LOG.debug("get_node_names_and_namespaces failed: %s", exc)
         return None
 
 

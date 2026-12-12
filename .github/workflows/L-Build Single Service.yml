@@ -26,6 +26,16 @@ name: "L: Build Single Service"
 # манифеста, план §11 вопрос №2), поэтому case-конфигурация
 # ниже остаётся ручной; композиту передаются уже готовые параметры job'а
 # `prepare`, а не элемент matrix.
+#
+# Сервис, поверх которого строятся другие (#5511). Если в манифесте у сервиса
+# есть зависимые (`depends_on`: voice-base → voice-assistant → supervisor),
+# одиночная сборка собирает и их: job `build-with-dependents` зовёт
+# "L: Build Pi Services" с входом `only` = сервис + все зависимые. Там сборка
+# идёт волнами, а теги всех образов пишутся в .image-versions.* одним коммитом;
+# упала любая сборка — не пишется ни один. До 12.12.2026 одиночная сборка
+# voice-assistant оставляла supervisor (FROM voice-assistant) на старой базе:
+# на робота он ехал с ядром диалога на пять версий старше, чем у голосового стека.
+# Такая сборка идёт из коммита запуска: запускайте с --ref <ветка> и branch=<ветка>.
 on:
   workflow_dispatch:  # Ручной запуск
     inputs:
@@ -73,8 +83,10 @@ on:
           - ceiling-camera
           - apriltag
           - vision-hailo
-          # zenoh-router здесь нет: compose берёт готовый образ eclipse/zenoh,
-          # а docker/{main,vision}/zenoh-router/Dockerfile (rmw_zenohd, ни разу
+          # zenoh-router здесь нет: его образ (eclipse/zenoh с исправлением,
+          # ADR-0179) собирает отдельный workflow "L: Build Zenoh Router" из
+          # docker/common/zenoh-router. Тег постоянный, от коммита не зависит.
+          # docker/{main,vision}/zenoh-router/Dockerfile (rmw_zenohd, ни разу
           # не использованный compose) удалены в ADR-0159 PR-2a.
           # Base images
           - ros2-zenoh
@@ -124,6 +136,9 @@ jobs:
       base_image: ${{ steps.set-config.outputs.base_image }}
       image_tag: ${{ steps.set-config.outputs.image_tag }}
       local_tag: ${{ steps.set-config.outputs.local_tag }}
+      # #5511: "<сервис> <зависимые...>" — если поверх сервиса строятся другие,
+      # иначе пусто. Не пусто → собирает build-with-dependents, build-service пропущен.
+      only: ${{ steps.dependents.outputs.only }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -419,15 +434,80 @@ jobs:
           echo "  GHCR Tag: $GHCR_TAG"
           echo "  Local Tag: $LOCAL_TAG"
 
+      - name: Ensure PyYAML (зависимость scripts/ci/gen_build_matrix.py)
+        if: inputs.pi_type != 'base'
+        run: |
+          python3 -c "import yaml" 2>/dev/null && exit 0
+          python3 -m pip install --quiet --no-cache-dir --user pyyaml \
+            || python3 -m pip install --quiet --no-cache-dir --user --break-system-packages pyyaml \
+            || true
+          python3 -c "import yaml; print('PyYAML', yaml.__version__)"
+
+      - name: Find services built on top of this one
+        # #5511: кто строится FROM этого образа — из docker/build-manifest.yaml
+        # (depends_on), а не списком здесь. Новый образ `FROM <сервис>` попадёт
+        # под правило сам, как только ребро появится в манифесте.
+        id: dependents
+        if: inputs.pi_type != 'base'
+        env:
+          IMAGE_NAME: ${{ steps.set-config.outputs.image_name }}
+          BUILD_BRANCH: ${{ inputs.branch }}
+          PI_TYPE: ${{ inputs.pi_type }}
+        run: |
+          GEN=(python3 scripts/ci/gen_build_matrix.py
+            --manifest docker/build-manifest.yaml
+            --pi "$PI_TYPE")
+          # Сервиса вне манифеста (apriltag) правило не касается: зависимых у него нет.
+          MANIFEST_SERVICES=" $("${GEN[@]}" --mode services --format shell) "
+          case "$MANIFEST_SERVICES" in
+            *" ${IMAGE_NAME} "*) ;;
+            *)
+              echo "ℹ️  ${IMAGE_NAME}: в манифесте pis.${PI_TYPE} сервиса нет — зависимых нет"
+              echo "only=" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
+          DEPENDENTS="$("${GEN[@]}" --mode dependents --service "$IMAGE_NAME" --format shell)"
+          if [ -z "$DEPENDENTS" ]; then
+            echo "ℹ️  ${IMAGE_NAME}: поверх этого образа никто не строится"
+            echo "only=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Зависимых собирает "L: Build Pi Services": он берёт коммит запуска
+          # (GITHUB_SHA), а не ветку из входа branch.
+          if [ "$BUILD_BRANCH" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Поверх ${IMAGE_NAME} строятся: ${DEPENDENTS}. Такая сборка идёт из коммита запуска, а запуск с ветки ${GITHUB_REF_NAME} при branch=${BUILD_BRANCH}. Запустите с --ref ${BUILD_BRANCH}." >&2
+            exit 1
+          fi
+          echo "only=${IMAGE_NAME} ${DEPENDENTS}" >> "$GITHUB_OUTPUT"
+          echo "🔗 Поверх ${IMAGE_NAME} строятся: ${DEPENDENTS} — собираются вместе, теги одним коммитом"
+
   # Общий образ ROS-сообщений (src/rob_box_*_msgs, docker/msgs/Dockerfile):
   # сервисы с COPY --from=${MSGS_IMAGE} без него не соберутся. Тег — хэш
   # пакетов; уже лежит в registry → job пропускает сборку за секунды.
   msgs:
     uses: ./.github/workflows/L-Build Msgs Image.yml
 
-  # Сборка выбранного сервиса
+  # Сервис с зависимыми (#5511): сам сервис и все, кто строится поверх него, —
+  # волнами "L: Build Pi Services", теги одним коммитом. Образ сообщений уже
+  # собран job'ом msgs (build_msgs_image: false).
+  # push_to_registry=false здесь отключает только SHA-теги и запись
+  # .image-versions.*: подвижный тег <сервис>-<distro>-<docker_tag> в локальный
+  # реестр уходит всегда — следующая волна строится FROM него.
+  build-with-dependents:
+    needs: [prepare, msgs]
+    if: needs.prepare.outputs.only != ''
+    uses: ./.github/workflows/L-Build Pi Services.yml
+    with:
+      pi: ${{ inputs.pi_type }}
+      push_to_registry: ${{ inputs.push_to_registry }}
+      build_msgs_image: false
+      only: ${{ needs.prepare.outputs.only }}
+
+  # Сборка выбранного сервиса (поверх которого никто не строится)
   build-service:
     needs: [prepare, msgs]
+    if: needs.prepare.outputs.only == ''
     runs-on: [self-hosted, rob-box]
     steps:
       - name: Checkout repository
@@ -686,11 +766,13 @@ jobs:
 
   # Итоговая сводка
   summary:
-    needs: [prepare, build-service]
+    needs: [prepare, build-service, build-with-dependents]
     runs-on: [self-hosted, rob-box]
     if: always()
     steps:
       - name: Build Summary
+        env:
+          ONLY: ${{ needs.prepare.outputs.only }}
         run: |
           echo "🎉 Single Service Build Complete!"
           echo ""
@@ -698,6 +780,8 @@ jobs:
           echo "  Branch: ${{ inputs.branch }}"
           echo "  Pi Type: ${{ inputs.pi_type }}"
           echo "  Service: ${{ needs.prepare.outputs.service_name }}"
+          echo "  Built together (#5511): ${ONLY:-(только этот сервис)}"
+          echo "  Result: build-service=${{ needs.build-service.result }}, build-with-dependents=${{ needs.build-with-dependents.result }}"
           echo "  Docker Tag: ${{ needs.prepare.outputs.docker_tag }}"
           echo "  Push to Registry: ${{ inputs.push_to_registry }}"
           echo ""
@@ -738,7 +822,7 @@ jobs:
 
   # Создание issue при ошибке сборки
   create-issue-on-failure:
-    needs: [prepare, build-service]
+    needs: [prepare, build-service, build-with-dependents]
     runs-on: [self-hosted, rob-box]
     if: always() && failure() && inputs.create_issue_on_failure
     permissions:
@@ -756,6 +840,7 @@ jobs:
           ISSUE_BODY="## Build Failure Report
 
           **Service:** \`${{ needs.prepare.outputs.service_name }}\`
+          **Built together (#5511):** \`${{ needs.prepare.outputs.only || 'только этот сервис' }}\`
           **Branch:** \`${{ inputs.branch }}\`
           **Pi Type:** \`${{ inputs.pi_type }}\`
           **Timestamp:** $(date -u +"%Y-%m-%d %H:%M:%S UTC")

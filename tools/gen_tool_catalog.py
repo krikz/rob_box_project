@@ -423,6 +423,22 @@ def _chimera_call_values() -> list[str]:
     return list(_chimera_package().enum_values(_chimera_delivery_dir())[2])
 
 
+def _chimera_call_param() -> dict[str, Any]:
+    """``chimera_perform.call`` целиком: enum и описание с парами «существо — вызовы» (#5492).
+
+    Тул строит описание из своего профиля той же ``chimera_package.call_description``; здесь — из того же
+    каталога поставки. Плоские списки существ и вызовов без пар дают модели «птица + писк» и отказ тула.
+    """
+    package = _chimera_package()
+    return {
+        "name": "call",
+        "type": "string",
+        "description": package.call_description(package.read_calls(_chimera_delivery_dir())),
+        "required": False,
+        "enum": _chimera_call_values(),
+    }
+
+
 def _dialog_knowledge() -> Any:
     """``rob_box_dialog.knowledge`` из дерева репо (одна таблица знания диалога), без установки пакета."""
     import importlib.util
@@ -486,6 +502,7 @@ def _face_param() -> dict[str, Any]:
 DYNAMIC_PARAMS = {
     ("play_animation", "face"): _face_param,
     ("play_animation", "duration"): _duration_param,
+    ("chimera_perform", "call"): _chimera_call_param,  # enum и пары «существо — вызовы» из поставки
 }
 
 
@@ -512,7 +529,6 @@ DYNAMIC_ENUMS = {
     ("dj_set", "styles[]"): _set_styles_values,  # ``items`` массива: ключ — имя параметра + «[]»
     ("chimera_perform", "action"): _chimera_action_values,  # поставка #5152, не литерал speak/sing/play
     ("chimera_perform", "creature"): _chimera_creature_values,
-    ("chimera_perform", "call"): _chimera_call_values,
 }
 
 

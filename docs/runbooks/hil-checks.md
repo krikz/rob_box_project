@@ -8,7 +8,7 @@
 | #4435, #4456 | после провала или отмены NavigateToPose FollowPath погашен и выход twist_mux = 0 | `nav_aborted`, `stop_active` (вердикт `tool_halt`), `orphan_natural` |
 | #4458 | сторож сирот гасит FollowPath, если родительскую цель (NavigateToPose или NavigateThroughPoses) прислал не наш тул | `orphan` |
 | #4770 | abort контроллера: FollowPath уже принят, progress checker абортит (`terminate_all`), mux = 0, нет ложного «приехал» | `controller_abort` |
-| #4435 | kill клиента без `cancel_goal`; `ros2 action cancel` с хоста. Робот стоит, нет ложного «приехал» | `client_kill`, `host_cancel` |
+| #4435 | kill клиента без `cancel_goal`; отмена всех целей с хоста сервисом `cancel_goal`. Робот стоит, нет ложного «приехал» | `client_kill`, `host_cancel` |
 | #4365 | в движении у препятствия: стоп, писк, «Осторожно!», маячок вместе | `zone` |
 | #4470 | умолчание `HIL_GUARD_SOUND=off`: только строка в журнале, стоп и маячок; явно `on`: писк на настоящего робота | `zone` (on), `guard_off` (off) |
 | #5160 | «Робот, вперёд на метр»: цель создаёт `move_direction` в `map`, проба только мерит сдвиг | `move_ahead` |
@@ -31,6 +31,9 @@
 3. Деплой должен включать фикс сторожа (#4567). До него контейнер `followpath-watchdog` стоит в `Restarting (126)`,
    и скрипт откажет на предусловиях: так и задумано, сторожа без него не проверить.
 4. Ключи в `authorized_keys` Main Pi, Sound Pi и песочницы. Пароли нельзя.
+5. Сценариям `nav_aborted`, `stop_idle` и `stop_active` нужен PyYAML в Python оператора (`$PY`, по умолчанию
+   `python`): вердикт читает фразы робота из `phrases/ru.yaml`. Без него скрипт откажет до обращения к роботу и
+   назовёт команду установки.
 
 ## 1. Запуск
 
@@ -55,7 +58,7 @@ HIL_CHECKS_OWNER=hil-checks scripts/hil/checks/run_cancel_matrix.sh        # м�
 | `HIL_CHECKS_OUT` | куда писать raw; по умолчанию `$TMPDIR/hil_checks/<UTC>` |
 | `STAND_LOCK` | путь к замку стенда координатора |
 | `ABORT_PHRASE` | реплика для ABORTED: точка вне карты, план не строится (по умолчанию x=40, y=40) |
-| `STOP_PHRASES` | фразы через `\|`: пробуются по очереди, пока модель не позовёт `stop_navigation` |
+| `STOP_PHRASES` | фразы через `\|`: пробуются по очереди, пока модель не позовёт `stop_navigation`. Фраза — речь человека: без имени тула и без стоп-слов (#5524) |
 | `ORPHAN_GOAL` | `x,y,yaw°` в `map` для сценария 3b. Мир `polygon`: подход наискось к проёму 1.2 м с востока на запад, например `0.5,0.0,180` |
 | `ORPHAN_LOAD_S` | нагрузить Main Pi на столько секунд (4 пустых цикла под `timeout`), как в 3b при load 10–18 |
 | `ORPHAN_GRACE_S` | за сколько секунд sim после провала цели FollowPath должен погаснуть (2.0 = `orphan_timeout_s` 1.5 + такт) |
@@ -70,7 +73,9 @@ HIL_CHECKS_OWNER=hil-checks scripts/hil/checks/run_cancel_matrix.sh        # м�
 
 - **Предусловия.** Скрипт сохраняет `hil.sh status`, `docker inspect` нужных контейнеров и часы четырёх машин.
   Отказ с кодом 3 будет, если: замок чужой; HIL выключен; `/controller_manager` в графе не ровно один; контейнер не
-  `running`, нездоров или поднялся меньше 15 с назад; часы расходятся больше 5 с.
+  `running`, нездоров или поднялся меньше 15 с назад; часы расходятся больше 5 с. Смещение часов машины — её время
+  минус середина между локальными отметками до и после вызова ssh; от скорости ssh оно не зависит (в `clock.txt`
+  строка `<хост> <время машины> <до> <после>`).
 - **`orphan`** (#4458). Проба шлёт цель NavigateToPose в свободную сторону, через 2 с отменяет её и сразу шлёт
   свою цель FollowPath по прямой. По правилу сторожа это «сирота»: последняя NavigateToPose терминальна, а FollowPath
   активен. PASS, если цель кончилась CANCELED не позже `ORPHAN_GRACE_S` с sim, в журнале `followpath-watchdog` есть
@@ -86,13 +91,25 @@ HIL_CHECKS_OWNER=hil-checks scripts/hil/checks/run_cancel_matrix.sh        # м�
   allowance + grace; через `ORPHAN_GRACE_S` нет активного FollowPath и mux = 0; SUCCEEDED нет. Счётчик — только
   цели FollowPath, которые в этой пробе были ACTIVE. FollowPath не принят или мало места — `NOT_TRIGGERED`, не PASS.
   Второй `Aborting handle` (pending снова дал 30 с) — FAIL: `terminate_all` не сработал.
-- **`client_kill`** (#4435). Проба `leave` шлёт цель и выходит без `cancel_goal`, записав `CLIENT_PID`.
+- **`client_kill`** (#4435). Проба `leave` шлёт цель и выходит без `cancel_goal`, записав `CLIENT_PID` в свой журнал
+  `leave.log` (оркестр берёт pid оттуда; до #5483 проба шла через `docker exec -d`, вывода не было, и сценарий
+  всегда давал `NOT_TRIGGERED`).
   Оркестр убивает этот pid (`SIGTERM`) и кладёт маркер, слушатель пишет `CLIENT_KILLED` со своим sim.
-  PASS: родительская цель после маркера терминальна, принятый FollowPath погашен, через grace mux = 0,
-  SUCCEEDED нет. Нет pid или FollowPath не был ACTIVE — `NOT_TRIGGERED`, не PASS. Если родитель остался
-  EXECUTING (сервер не узнал о смерти клиента) — тоже `NOT_TRIGGERED`: сторож по коду такого не гасит.
-- **`host_cancel`** (#4435). Та же цель, затем `ros2 action cancel /navigate_to_pose` из контейнера gazebo
-  (все цели, нулевой GoalInfo — не наш тул). PASS по тем же правилам. FollowPath не принят — `NOT_TRIGGERED`.
+  PASS: родительская цель после маркера ABORTED или CANCELED, принятый FollowPath погашен, через grace mux = 0,
+  SUCCEEDED нет. Нет pid или FollowPath не был ACTIVE — `NOT_TRIGGERED`, не PASS.
+  Стенд 11.12.2026 (мир building): сервер действия о смерти клиента не узнаёт, и цель доезжает — вердикт
+  `NOT_TRIGGERED` с фактом «робот ехал ещё N с и доехал до цели» (в двух прогонах 7.7 и 8.3 с). Сторож сирот такую
+  цель не гасит: у FollowPath живой родитель NavigateToPose, сиротой он не стал. Это известное поведение, а не
+  срабатывание защиты и не её отказ. Решение владельца 11.12.2026: такую поездку не останавливать, пусть доезжает
+  (`docs/shifu-decisions.md`, «Поездка, заказчик которой пропал, доезжает до цели»).
+- **`host_cancel`** (#4435). Та же цель, затем из контейнера gazebo
+  `ros2 service call /navigate_to_pose/_action/cancel_goal action_msgs/srv/CancelGoal '{}'` (все цели, нулевой
+  GoalInfo — не наш тул; команды `ros2 action cancel` в Humble нет, #5483). Маркер `HOST_CANCEL` кладётся до вызова.
+  Ответ сервиса и код возврата — в `cancel.txt`. PASS по тем же правилам. FollowPath не принят — `NOT_TRIGGERED`.
+  Цель после отмены дошла до SUCCEEDED — FAIL: отмена с хоста обязана останавливать.
+  В обоих сценариях SUCCEEDED считается только у целей FollowPath, которые в этой пробе были ACTIVE: тема статуса
+  действия хранит все цели с запуска сервера, слушатель на старте печатает их разом, и «приехал» прошлой цели в
+  зачёт не идёт (до #5483 он делал FAIL из честной отмены).
 - **`zone`** (#4365, #4470 on). Сначала `proximity-guard` пересоздаётся с явным `HIL_GUARD_SOUND=on` (умолчание HIL —
   off). Проба поворачивается по правде Gazebo к ближайшему препятствию (до 3.5 м) и едет на него телеопом
   `/cmd_vel_web` 0.1 м/с. После `EM_ON` она толкает ещё 4 с. PASS для #4365: защита вошла в `stop`, робот за

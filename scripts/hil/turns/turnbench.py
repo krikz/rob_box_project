@@ -4,7 +4,7 @@
 Написан в окне HIL 09.11.2026 (docs/research/2026-11-05-nav2-hil-tuning.md §10) и до 08.12.2026 жил только
 на песочнице. Запускает его scripts/hil/turns/run_turn.sh в контейнере gazebo песочницы (окружение zenoh
 робота там уже есть):
-  docker exec rob-box-hil-gazebo /entrypoint.sh python3 /tmp/turnbench.py \
+  docker exec rob-box-hil-gazebo /ros_scripts/ros_tool.sh -m peer /entrypoint.sh python3 /tmp/turnbench.py \
       --world dead_end --spawn 0 0 0 --tasks 's:3.1416@60' --out /tmp/tb/run1
 
 Система map rtabmap = поза спавна (rtabmap mapping стартует с пустой базой в спавне),

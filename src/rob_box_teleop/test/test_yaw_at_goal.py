@@ -1,4 +1,4 @@
-"""Финальный подъезд к цели (#4694): держим цель, доворачиваем, едем, один ноль.
+"""Финальный подъезд к цели (#4694): держим цель, доворачиваем, едем, отдаём пол нулём.
 
 Допуск yaw не выдумываем — читаем goal checker. Старый ``turn_at_goal`` заменён на
 ``approach_at_goal``: «разворот на месте» по истине идёт по окружности 0.088 м и сам
@@ -212,15 +212,24 @@ def _node(node_params):
     return FollowPathWatchdogNode()
 
 
+def _take_floor(node):
+    """Такты до взятия пола (#5455): решение «ехать» держится ``ENGAGE_AFTER_TICKS`` тактов, команда — на последнем."""
+    for _ in range(yag.ENGAGE_AFTER_TICKS):
+        node._yaw._tick()
+
+
 def test_node_drives_m2_on_its_own_topic_and_does_not_touch_controller_cmd_vel(node_params):
     """M2: нос на точку уже смотрит — публикуем ход, не разворот. /cmd_vel контроллера не трогаем."""
     node = _node(node_params)
     _arm(node, M2_POSE, M2_GOAL)
-    node._yaw._tick()
+    _take_floor(node)
     published = {topic: pub.messages for topic, pub in node.publishers}
     assert published[NAV_CMD_VEL_TOPIC] == []
     twists = published[YAW_AT_GOAL_CMD_VEL_TOPIC]
-    assert len(twists) == 1 and twists[0].linear.x == pytest.approx(0.10) and twists[0].angular.z != 0.0
+    # Ход — с места и через ограничитель (#5482): первый такт — шаг разгона, а не сразу 0.10 м/с.
+    first_step = yag.drive_accel_from_nav2(_params())[0] / node._params["check_rate_hz"]
+    assert len(twists) == 1 and twists[0].linear.x == pytest.approx(first_step) and twists[0].angular.z != 0.0
+    assert 0.0 < first_step < yag.APPROACH_MAX_VX_M_S
 
 
 def test_tf_lookup_passes_time_objects_not_floats(node_params):
@@ -235,7 +244,7 @@ def test_tf_lookup_passes_time_objects_not_floats(node_params):
 
     _arm(node, M2_POSE, M2_GOAL)
     yaw._lookup._buffer.lookup_transform = capture  # после _arm: он ставит свою lambda
-    yaw._tick()
+    _take_floor(node)
     assert calls, "latest() должен звать lookup_transform"
     time_arg, timeout_arg = calls[0]
     assert not isinstance(time_arg, float)
@@ -247,7 +256,7 @@ def test_node_holds_goal_when_plan_is_older_than_two_seconds(node_params):
     """M1: xy внутри 0.25 м, /plan старше 2 с — захват есть, подъезд идёт (нос не на точку)."""
     node = _node(node_params)
     _arm(node, M1_POSE, M1_GOAL, now_s=M1_NOW_S, stamp_s=M1_PLAN_STAMP_S)
-    node._yaw._tick()
+    _take_floor(node)
     published = {topic: pub.messages for topic, pub in node.publishers}
     assert published[NAV_CMD_VEL_TOPIC] == []
     twists = published[YAW_AT_GOAL_CMD_VEL_TOPIC]
@@ -298,7 +307,8 @@ def test_active_approach_keeps_publishing(node_params):
     """Пока подъезд идёт, команда каждый тик: свой топик, оба поля, не нули."""
     node = _node(node_params)
     _arm(node, M2_POSE, M2_GOAL)
-    for _ in range(_STALL_TICKS):
+    _take_floor(node)
+    for _ in range(_STALL_TICKS - 1):
         node._yaw._tick()
     twists = _yaw_twists(node)
     assert len(twists) == _STALL_TICKS
@@ -310,7 +320,7 @@ def test_finished_approach_publishes_one_zero_then_silence(node_params):
     """Доехали и довернули: один нулевой Twist, дальше ни одного — timeout 0.2 отдаёт пол Nav2."""
     node = _node(node_params)
     _arm(node, M2_POSE, M2_GOAL)
-    node._yaw._tick()
+    _take_floor(node)
     assert len(_yaw_twists(node)) == 1 and _yaw_twists(node)[0].linear.x != 0.0
 
     inside = (M2_GOAL[0] + 0.05, M2_GOAL[1], math.radians(2.0))
@@ -329,7 +339,7 @@ def test_nav_succeeded_publishes_one_zero_then_silence(node_params):
     """Nav больше не жив (SUCCEEDED=4): один ноль и тишина, цель забыта."""
     node = _node(node_params)
     _arm(node, M2_POSE, M2_GOAL)
-    node._yaw._tick()
+    _take_floor(node)
     _action_status(node, _TO_POSE, (1, fo.STATUS_SUCCEEDED))
     for _ in range(_STALL_TICKS):
         node._yaw._tick()
@@ -347,7 +357,7 @@ def test_recovery_gets_control_until_a_new_follow_path_starts(node_params, statu
     yaw = node._yaw
     pose = (M2_GOAL[0] + 0.05, M2_GOAL[1], math.radians(45.0))
     _arm(node, pose, M2_GOAL)
-    yaw._tick()
+    _take_floor(node)
     twists = _yaw_twists(node)
     assert len(twists) == 1 and twists[0].angular.z < 0.0
     assert yaw._stage.finishing
@@ -361,7 +371,11 @@ def test_recovery_gets_control_until_a_new_follow_path_starts(node_params, statu
     assert yaw._hold is None
     assert not yaw._stage.finishing
 
+    # Новый FollowPath: пол снова берётся не с первого такта, а когда решение продержалось.
     _action_status(node, FOLLOW_STATUS_TOPIC, (1, status), (2, fo.STATUS_EXECUTING))
+    for _ in range(yag.ENGAGE_AFTER_TICKS - 1):
+        yaw._tick()
+    assert len(twists) == 2
     yaw._tick()
     assert len(twists) == 3 and twists[-1].angular.z < 0.0
 
@@ -380,7 +394,7 @@ def test_old_parent_status_does_not_suppress_other_live_parent(node_params, stat
     yaw = node._yaw
     _arm(node, M2_POSE, M2_GOAL)
     _action_status(node, _THROUGH_POSES, (2, fo.STATUS_EXECUTING))
-    yaw._tick()
+    _take_floor(node)
     twists = _yaw_twists(node)
     assert len(twists) == 1 and twists[-1].linear.x > 0.0
 
@@ -405,12 +419,13 @@ def test_m3_keeps_publishing_after_rotation_throws_it_out_of_the_window(node_par
     """M3: захват на 0.24 м, разворот вынес на 0.396 м, план заморожен — не молчим, доезжаем.
 
     Старая нода здесь отпускала пол: goal_from_plan за окном 2 с возвращал None.
-    Удержанная цель этого не позволяет. У точки и на курсе — ровно один ноль.
+    Удержанная цель этого не позволяет. У точки и на курсе — спуск команды до нуля (#5482):
+    ноль ровно один, он последний.
     """
     node = _node(node_params)
     yaw = node._yaw
     _arm(node, M3_CAPTURE, M3_GOAL, now_s=180.0, stamp_s=180.0)
-    yaw._tick()
+    _take_floor(node)
     assert yaw._hold == pytest.approx(M3_GOAL)
     assert _yaw_twists(node)[-1].linear.x == 0.0  # нос на −79°, сначала доворот
 
@@ -429,8 +444,12 @@ def test_m3_keeps_publishing_after_rotation_throws_it_out_of_the_window(node_par
         yaw._tick()
     after = _yaw_twists(node)[before:]
     zeros = [t for t in after if t.linear.x == 0.0 and t.angular.z == 0.0]
-    assert zeros == [after[0]]
-    assert len(after) == 1
+    assert zeros == [after[-1]]
+    # Спуск: каждая команда слабее прошлой, и курс, и ход.
+    turns = [abs(t.angular.z) for t in _yaw_twists(node)[before - 1 :]]
+    drives = [abs(t.linear.x) for t in _yaw_twists(node)[before - 1 :]]
+    assert turns == sorted(turns, reverse=True) and drives == sorted(drives, reverse=True)
+    assert len(after) <= 6  # 0.6 рад/с при 1.0 рад/с² — не дольше шести тактов
     assert yaw._floor is False
 
 
@@ -445,7 +464,7 @@ def test_r5_drives_back_into_the_window_after_the_turn_throws_it_out(node_params
     node = _node(node_params)
     yaw = node._yaw
     _arm(node, at_point, goal)
-    yaw._tick()
+    _take_floor(node)
     assert yaw._stage.finishing
     assert _yaw_twists(node)[-1].linear.x == 0.0 and _yaw_twists(node)[-1].angular.z > 0.0
 
@@ -453,7 +472,8 @@ def test_r5_drives_back_into_the_window_after_the_turn_throws_it_out(node_params
     for _ in range(5):
         yaw._tick()
     returning = _yaw_twists(node)[-5:]
-    assert all(t.linear.x == pytest.approx(-yag.APPROACH_MAX_VX_M_S) for t in returning)
+    # Назад — тоже через ограничитель (#5482): пять тактов разгона до потолка подъезда.
+    assert [t.linear.x for t in returning] == pytest.approx([-0.02, -0.04, -0.06, -0.08, -yag.APPROACH_MAX_VX_M_S])
     assert yaw._hold == pytest.approx(goal) and yaw._floor is True
 
     inside = (goal[0] + 0.19, goal[1] + 0.02, math.radians(1.0))
@@ -462,7 +482,9 @@ def test_r5_drives_back_into_the_window_after_the_turn_throws_it_out(node_params
     for _ in range(_STALL_TICKS):
         yaw._tick()
     after = _yaw_twists(node)[before:]
-    assert len(after) == 1 and (after[0].linear.x, after[0].angular.z) == (0.0, 0.0)
+    # Вернулись в окно: ход сходит торможением −0.10 → −0.05 → 0, ноль один и последний.
+    assert [t.linear.x for t in after] == pytest.approx([-0.05, 0.0])
+    assert (after[-1].linear.x, after[-1].angular.z) == (0.0, 0.0)
     assert yaw._hold is None and yaw._floor is False
 
 
@@ -470,7 +492,7 @@ def test_escape_beyond_radius_publishes_one_zero_then_silence(node_params):
     node = _node(node_params)
     yaw = node._yaw
     _arm(node, M2_POSE, M2_GOAL)
-    yaw._tick()
+    _take_floor(node)
     escaped = (M2_GOAL[0] + 0.70, M2_GOAL[1], 0.0)
     assert yag.pose_distance(escaped, M2_GOAL) > yag.ESCAPE_RADIUS_M
     yaw._lookup._buffer.lookup_transform = lambda *args: _tf(escaped)
@@ -502,13 +524,19 @@ def test_time_cap_publishes_one_zero_then_blocks_reengage(node_params):
     node = _node(node_params)
     yaw = node._yaw
     _arm(node, M2_POSE, M2_GOAL, now_s=100.0)
-    yaw._tick()
+    _take_floor(node)
     yaw._now = lambda: 100.0 + yag.ENGAGE_TIME_CAP_S + 0.1
     yaw._tick()
-    assert yaw._hold is None and yaw._floor is False
+    assert yaw._hold is None
+    # Ноль сказан; пол считается нашим, пока mux держит наш вход (#5482), — без новых сообщений.
+    for _ in range(yag.HANDOVER_MUX_TICKS):
+        yaw._tick()
+    assert yaw._floor is False
     cap_at = 100.0 + yag.ENGAGE_TIME_CAP_S + 0.1
     assert yaw._block_until == pytest.approx(cap_at + yag.REENGAGE_COOLDOWN_S)
     twists_at_cap = len(_yaw_twists(node))
+    assert twists_at_cap == 2  # команда подъезда и один ноль
+    assert (_yaw_twists(node)[-1].linear.x, _yaw_twists(node)[-1].angular.z) == (0.0, 0.0)
     yaw._now = lambda: yaw._block_until - 0.5
     for _ in range(5):
         yaw._tick()
@@ -541,3 +569,71 @@ def test_outside_window_without_capture_publishes_nothing(node_params):
         node._yaw._tick()
     assert _yaw_twists(node) == []
     assert node._yaw._floor is False and node._yaw._hold is None
+
+
+# -- #5455: пол берётся, когда решение «ехать» продержалось несколько тактов -----------------------
+# Стенд HIL 11.12.2026, маршрут 12 кабинетов со сглаживателем Nav2 в цепочке. Контроллер цель уже принял,
+# а статус FollowPath дошёл до ноды на такт позже: у 8 целей из 12 она брала пол на один такт (0.10 м/с)
+# и следующим снимала его нулём. Журнал сторожа: «возврат в окно прямым ходом: dist=0.245 dyaw=0.103»,
+# через 0.095 с — «финальный подъезд снят».
+_JUST_ENTERED = (M2_GOAL[0] - 0.245, M2_GOAL[1], math.radians(5.9))
+
+
+def test_floor_is_taken_on_the_third_tick_in_a_row(node_params):
+    node = _node(node_params)
+    yaw = node._yaw
+    _arm(node, M2_POSE, M2_GOAL)
+    for _ in range(yag.ENGAGE_AFTER_TICKS - 1):
+        yaw._tick()
+        assert _yaw_twists(node) == [] and yaw._floor is False
+    assert yaw._hold == pytest.approx(M2_GOAL)  # цель удержана с первого такта: потолок времени считается от него
+    yaw._tick()
+    assert len(_yaw_twists(node)) == 1 and yaw._floor is True
+
+
+def test_late_follow_path_status_costs_neither_a_command_nor_a_zero(node_params):
+    """Поза только вошла в окно, курс в допуске, FollowPath закончился тактом позже: нода молчит."""
+    node = _node(node_params)
+    _arm(node, _JUST_ENTERED, M2_GOAL)
+    node._yaw._tick()
+    _action_status(node, FOLLOW_STATUS_TOPIC, (1, fo.STATUS_SUCCEEDED))
+    for _ in range(_STALL_TICKS):
+        node._yaw._tick()
+    assert _yaw_twists(node) == []
+    assert node._yaw._floor is False and node._yaw._hold is None
+
+
+def test_engage_delay_outlasts_the_status_lag_seen_on_the_stand():
+    """Статус опаздывал на один такт у всех восьми целей; порог — на такт больше, и не дольше 0.3 с ожидания."""
+    rate_hz = 10.0  # check_rate_hz сторожа, умолчание followpath_watchdog_node
+    assert yag.ENGAGE_AFTER_TICKS >= 3
+    assert (yag.ENGAGE_AFTER_TICKS - 1) / rate_hz <= 0.3
+
+
+def test_interrupted_decision_starts_the_count_over(node_params):
+    """Два такта «ехать», такт без живого FollowPath, снова «ехать»: счёт с начала."""
+    node = _node(node_params)
+    yaw = node._yaw
+    _arm(node, M2_POSE, M2_GOAL)
+    for _ in range(yag.ENGAGE_AFTER_TICKS - 1):
+        yaw._tick()
+    _action_status(node, FOLLOW_STATUS_TOPIC, (1, fo.STATUS_SUCCEEDED))
+    yaw._tick()
+    _action_status(node, FOLLOW_STATUS_TOPIC, (1, fo.STATUS_SUCCEEDED), (2, fo.STATUS_EXECUTING))
+    for _ in range(yag.ENGAGE_AFTER_TICKS - 1):
+        yaw._tick()
+    assert _yaw_twists(node) == []
+    yaw._tick()
+    assert len(_yaw_twists(node)) == 1
+
+
+def test_latched_controller_is_still_rescued_after_the_delay(node_params):
+    """M1: DWB защёлкнут, цель не принята — задержка в два такта подъезд не отменяет, только откладывает."""
+    node = _node(node_params)
+    _arm(node, M1_POSE, M1_GOAL, now_s=M1_NOW_S, stamp_s=M1_PLAN_STAMP_S)
+    _take_floor(node)
+    for _ in range(_STALL_TICKS):
+        node._yaw._tick()
+    twists = _yaw_twists(node)
+    assert len(twists) == _STALL_TICKS + 1
+    assert all(t.angular.z != 0.0 for t in twists)

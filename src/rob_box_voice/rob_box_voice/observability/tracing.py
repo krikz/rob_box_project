@@ -3,11 +3,12 @@
 
 Назначение модуля
 -----------------
-Дать трейсы для трёх ключевых этапов голосового ассистента:
+Дать трейсы для ключевых этапов голосового ассистента:
 
-* ``dialogue.llm_call`` — dialog_node (обёртка ``process_input`` → LLM)
 * ``tts.synthesize`` — tts_node (обёртка цепочки синтеза)
 * ``stt.recognize`` — stt_node (обёртка распознавания)
+
+Узел диалога трассы не пишет: span ``dialogue.llm_call`` был у узла диалога v1 и ушёл вместе с ним.
 
 Ограничение из #1160: **БЕЗ rclpy propagation** (ros2_tracing #15 не решён
 с 2022) — трейсы живут в рамках процесса, не связываются между ROS-нодами.
@@ -28,6 +29,8 @@
   (``opentelemetry-instrumentation-httpx``). Endpoint читается из
   ``OTEL_EXPORTER_OTLP_ENDPOINT`` (default ``http://192.168.2.122:4317`` —
   otel-collector на мониторинг-машине).
+* ``init_tracing_logged(service_name, logger)`` — то же и строка о результате логгером узла ROS: узлы зовут
+  её, иначе по журналу контейнера не видно, включены ли трассы (#5413).
 * ``start_span(name, attributes)`` — контекст-менеджер. Всегда можно
   использовать в прод-коде; без OTel отдаёт no-op span с теми же методами
   (``set_attribute`` и т.п.), чтобы код не ветвился.
@@ -53,6 +56,8 @@ _log = logging.getLogger(__name__)
 # экспортёра падает с AttributeError — это НЕ должно ронять сбор тестов.
 # OTel обязан оставаться опциональным: если он не импортируется по любой
 # причине — работаем без трейсов.
+#: ``repr`` исключения, с которым не импортировались пакеты; пусто — импорт прошёл.
+_IMPORT_ERROR: str = ""
 try:
     from opentelemetry import trace as _trace_api
     from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
@@ -62,8 +67,10 @@ try:
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
     _OTEL_AVAILABLE = True
-except Exception:  # noqa: BLE001 — exercised via unit tests
+except Exception as _import_exc:  # noqa: BLE001 — exercised via unit tests
     _OTEL_AVAILABLE = False
+    # Причина нужна журналу узла: «трасс нет» без неё не отличить «пакетов нет в образе» от сломанной версии.
+    _IMPORT_ERROR = repr(_import_exc)
     _trace_api = None  # type: ignore[assignment]
     OTLPSpanExporter = None  # type: ignore[assignment,misc]
     HTTPXClientInstrumentor = None  # type: ignore[assignment,misc]
@@ -82,6 +89,8 @@ _TRACER_NAME: str = "rob_box_voice"
 
 _TRACING_INITIALIZED: bool = False
 _TRACING_LOCK = threading.Lock()
+#: ``repr`` исключения последнего неудачного ``init_tracing``; пусто — отказа не было.
+_INIT_ERROR: str = ""
 
 
 # ── No-op span / tracer (без OTel) ─────────────────────────────────────────
@@ -175,7 +184,7 @@ def init_tracing(service_name: str) -> bool:
     :return: ``True`` если трассировка включена, ``False`` если OTel
         недоступен или инициализация упала (не фатально).
     """
-    global _TRACING_INITIALIZED
+    global _TRACING_INITIALIZED, _INIT_ERROR
 
     if not _OTEL_AVAILABLE:
         return False
@@ -195,6 +204,7 @@ def init_tracing(service_name: str) -> bool:
             HTTPXClientInstrumentor().instrument()
 
             _TRACING_INITIALIZED = True
+            _INIT_ERROR = ""
             _log.info(
                 "OpenTelemetry tracing initialized (service=%s, otlp=%s)",
                 service_name, get_otlp_endpoint(),
@@ -204,11 +214,43 @@ def init_tracing(service_name: str) -> bool:
             # OTel не должен ронять ноду: если OTLP-экспортёр не поднялся
             # (нет сети до collector, битая версия пакета) — логируем и
             # работаем без трейсов.
+            _INIT_ERROR = repr(exc)
             _log.warning(
                 "OpenTelemetry init failed (service=%s): %r",
                 service_name, exc,
             )
             return False
+
+
+def tracing_refusal() -> str:
+    """Почему трасс нет: пакеты не импортируются или провайдер не поднялся. Пусто — отказа не было."""
+    if not _OTEL_AVAILABLE:
+        return f"пакеты opentelemetry не импортируются: {_IMPORT_ERROR}"
+    if _INIT_ERROR:
+        return f"провайдер не поднялся: {_INIT_ERROR}"
+    return ""
+
+
+def init_tracing_logged(service_name: str, logger: Any) -> bool:
+    """``init_tracing`` и строка о результате логгером узла ROS.
+
+    Модуль пишет через ``logging``, а у процесса узла обработчиков ``logging`` нет: строка INFO
+    «tracing initialized» до журнала контейнера не доходит, WARNING падает в stderr без имени узла. Поэтому по
+    журналу робота было не понять, включены ли трассы: пакетов opentelemetry в образе не было две недели, и об
+    этом не сказала ни одна строка (#5413).
+
+    «Включены» значит: провайдер поднят и экспортёр создан. Соединение с коллектором экспортёр открывает при
+    первой отправке — дошли ли трассы, видно в Tempo, а не здесь.
+
+    :param logger: логгер узла (``node.get_logger()``): нужны ``info`` и ``warning``.
+    :return: то же, что ``init_tracing``.
+    """
+    started = init_tracing(service_name)
+    if started:
+        logger.info(f"OpenTelemetry: трассы включены, service={service_name}, otlp={get_otlp_endpoint()}")
+    else:
+        logger.warning(f"OpenTelemetry: трасс нет, service={service_name}: {tracing_refusal()}")
+    return started
 
 
 def get_tracer(name: str = _TRACER_NAME) -> Any:
@@ -303,7 +345,9 @@ __all__ = [
     "get_otlp_endpoint",
     "get_tracer",
     "init_tracing",
+    "init_tracing_logged",
     "is_tracing_enabled",
     "start_span",
     "start_span_handle",
+    "tracing_refusal",
 ]

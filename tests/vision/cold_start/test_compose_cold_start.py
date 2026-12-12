@@ -326,8 +326,10 @@ def test_inhouse_images_are_overridable_via_service_image_prefix() -> None:
     (например ``ghcr.io/krikz/rob_box:voice-base-...``), override не
     сработает и compose пойдёт в оригинальный registry.
 
-    Upstream-образы (zenoh, cadvisor, promtail, ollama) не считаются —
+    Upstream-образы (cadvisor, promtail, ollama) не считаются —
     они берутся из публичных registry и не зависят от katana SPOF.
+    Роутер zenoh — свой образ с исправлением (ADR-0179): он идёт через
+    тот же префикс, как образы сервисов.
     """
     # Паттерн "наш" образ: krikz/rob_box ИЛИ rob_box_*
     # (ghcr.io/krikz/rob_box, localhost:5000/krikz/rob_box, etc.)

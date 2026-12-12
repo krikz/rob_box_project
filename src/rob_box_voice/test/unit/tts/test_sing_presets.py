@@ -28,7 +28,8 @@ ALL_VOICES = [(p, v) for p, vs in PROVIDER_VOICES.items() for v in vs]
 
 
 def test_catalog_size_is_what_adr_says() -> None:
-    assert {p: len(v) for p, v in PROVIDER_VOICES.items()} == {"yandex": 13, "minimax": 15, "silero": 5}
+    assert {p: len(v) for p, v in PROVIDER_VOICES.items()} == {"yandex": 13, "minimax": 15, "silero": 5,
+                                                              "chimera": 3}  # Химера - три тела движка (#5492)
 
 
 def test_table_covers_exactly_the_catalog() -> None:
@@ -47,7 +48,7 @@ def test_every_voice_has_valid_preset(provider: str, voice: str) -> None:
         assert p.emotion in MINIMAX_EMOTIONS
     elif provider == "yandex":
         assert p.emotion is None or p.emotion in _YANDEX_ROLES[voice]
-    else:  # silero не умеет подачу
+    else:  # silero и химера не умеют подачу
         assert (p.emotion, p.speed, p.pitch, p.volume) == (None, 1.0, 0, 1.0)
 
 

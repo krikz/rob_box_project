@@ -40,9 +40,10 @@ FILLER = joined(
     tts("ce9f33bd", "Секунду, думаю."),
     ev("started", "ce9f33bd"),
 )
+# Счёт до сорока сегментами кода: по пять чисел, восемь сегментов (ядро диалога 0.7.45, #4342).
 PLAN = joined(
-    f"{D}🧭 [turn-v2] выступление старт kind=poem backing=none segments=5 → {{'status': 'pending'}}",
-    tts("be102897", "Один, два, три, четыре, пять, шесть, семь, восемь, девять, десять."),
+    f"{D}🧭 [turn-v2] выступление старт kind=poem backing=none segments=8 → {{'status': 'pending'}}",
+    tts("be102897", "Один. Два. Три. Четыре. Пять."),
     ev("started", "be102897"),
 )
 
@@ -73,7 +74,7 @@ def test_real_cut_after_the_plan_stays_red():
 
 def test_plan_past_twenty_is_green_even_with_a_filler():
     text = joined(FILLER, PLAN)
-    assert etm.count_reach(text) == 50  # segments=5 × 10, филлер в план не входит
+    assert etm.count_reach(text) == 40  # segments=8 × 5, филлер в план не входит
     assert etm.step_verdict(N806, text)["pass"]
 
 

@@ -9,6 +9,8 @@ LEDNode - управление 12× RGB LED на ReSpeaker Mic Array v2.0
 rob_box_dialog.knowledge.REFLEXES, исполняет core/ring_reflex.py (ADR-0150 §5.5, PR-3b #3690).
 """
 
+import time
+
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
@@ -20,7 +22,7 @@ import usb.core
 import usb.util
 from typing import Optional
 
-from .core.ring_reflex import RingReflex
+from .core.ring_reflex import REST, SILENCE_STEP_S, SILENCE_STEPS, RingReflex
 
 
 class PixelRingLite:
@@ -190,6 +192,7 @@ class LEDNode(Node):
 
         # Состояние
         self.current_direction = 0
+        self._silence_since: Optional[float] = None
 
         # Инициализация
         self.get_logger().info('LEDNode инициализирован')
@@ -243,7 +246,33 @@ class LEDNode(Node):
             return
         changed = self._voice.on_session(msg)
         if changed is not None:
-            self.reflex.on_state('silenced' if changed.detail == voice_state.SILENCED_DETAIL else 'idle')
+            silenced = changed.detail == voice_state.SILENCED_DETAIL
+            mode = self.reflex.on_state('silenced' if silenced else 'idle')
+            if mode is not None:
+                self._log_silence(silenced, mode)
+
+    def _log_silence(self, silenced: bool, mode: str) -> None:
+        """Вход в тишину и выход из неё - строкой лога (#3984).
+
+        Кадры анимации идут на кольцо по USB мимо топиков: без этих строк по логу не видно, дышит кольцо или нет.
+        На входе - ушёл ли первый кадр; на выходе - сколько кадров кольцо приняло и сколько их полагалось по таймеру.
+        """
+        if not silenced:
+            lasted = time.monotonic() - self._silence_since if self._silence_since is not None else 0.0
+            due = int(lasted / SILENCE_STEP_S) + 1 if self._silence_since is not None else 0
+            self._silence_since = None
+            self.get_logger().info(
+                f'кольцо: тишина снята -> {mode}; за {lasted:.1f} с кольцо приняло кадров '
+                f'{self.reflex.silence_frames} из {due} по таймеру'
+            )
+        elif mode == REST:
+            self.get_logger().warning('кольцо: тишина -> кадр на кольцо не ушёл, анимации нет')
+        else:
+            self._silence_since = time.monotonic()
+            period_s = SILENCE_STEPS * SILENCE_STEP_S
+            self.get_logger().info(
+                f'кольцо: тишина -> {mode}, первый кадр ушёл на кольцо (дыхание, период {period_s:.0f} с)'
+            )
 
     def direction_callback(self, msg: Int32):
         """Обработка изменения направления на источник звука."""

@@ -309,7 +309,7 @@ For quick visual identification on 4-monitor setup:
 2. **Container Names:** Logs are filtered by container name, not individual node names (ROS topic filtering would require custom log parsing)
 3. **Historical Data:** Limited to Loki retention period (default 7 days)
 4. **No Metrics from ROS Topics:** Dashboards show logs and cAdvisor metrics, not ROS topic data (would require custom exporters)
-5. **Traces — per-process only (issue #1234):** OpenTelemetry spans живут в рамках процесса (dialogue_node / tts_node / stt_node), БЕЗ rclpy propagation — между ROS-нодами трейсы не связываются (ограничение из #1160, ros2_tracing #15). В Tempo видны корневые spans каждой ноды: `dialogue.llm_call`, `tts.synthesize`, `stt.recognize` + child-spans httpx.
+5. **Traces — per-process only (issue #1234):** OpenTelemetry spans живут в рамках процесса (tts_node / stt_node; узел диалога трассы не пишет), БЕЗ rclpy propagation — между ROS-нодами трейсы не связываются (ограничение из #1160, ros2_tracing #15). В Tempo видны корневые spans двух нод: `tts.synthesize`, `stt.recognize` + child-spans httpx.
 
 ---
 
@@ -346,10 +346,13 @@ curl http://192.168.2.122:3200/ready
 
 # 4. Voice-нода шлёт трейсы? Endpoint должен быть виден из контейнера робота:
 #    OTEL_EXPORTER_OTLP_ENDPOINT (default http://192.168.2.122:4317)
-#    В логах ноды ищите "OpenTelemetry tracing initialized"
-#    Если лога нет — opentelemetry-пакеты не установлены (no-op) или collector недоступен.
+#    В журнале узла (docker logs voice-assistant 2>&1 | grep 'OpenTelemetry:') при старте одна строка:
+#      "OpenTelemetry: трассы включены, service=tts_node, otlp=..."  — провайдер поднят, экспортёр создан;
+#      "OpenTelemetry: трасс нет, service=...: <причина>"            — пакеты не импортируются либо провайдер
+#                                                                     не поднялся; причина в строке.
+#    «Включены» не значит «дошли»: недоступный collector виден только по пустому Tempo (шаги 1–3).
 
-# 5. В Grafana: Explore → Tempo → Search → сервис dialogue_node / tts_node / stt_node
+# 5. В Grafana: Explore → Tempo → Search → сервис tts_node / stt_node (узел диалога трассы не пишет)
 ```
 
 ---

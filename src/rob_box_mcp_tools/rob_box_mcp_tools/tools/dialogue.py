@@ -1116,11 +1116,12 @@ def register_phrase(status: str, reason, name: str):
 
 
 # Список поддерживаемых TTS-провайдеров для переключения (issue #1765).
-# Совпадает с ключами tts_voice_registry.PROVIDER_VOICES и
-# tts_node._default_provider_chain. Используется как enum в ToolSpec и
+# Совпадает с ключами tts_voice_registry.PROVIDER_VOICES (сверку держит тест).
+# Используется как enum в ToolSpec и
 # при валидации пользовательского ввода (отсекаем опечатки типа
 # «yandeх» / «minimax-tts» / «Яндекс» — LLM получит provider_unknown).
-SUPPORTED_TTS_PROVIDERS: tuple[str, ...] = ("yandex", "minimax", "silero")
+# «chimera» (#5492) — Химера, свой голосовой движок робота: звучит только по просьбе, запасной не бывает.
+SUPPORTED_TTS_PROVIDERS: tuple[str, ...] = ("yandex", "minimax", "silero", "chimera")
 
 
 def _normalise_provider_name(raw: str | None) -> str:
@@ -1195,7 +1196,9 @@ class SetVoiceTool(MCPTool):
             "просит сменить голос: (1) «говори голосом X» — передай voice=X; (2) «верни обычный голос» "
             "— передай voice=default (провайдера и голос подставит код); (3) юзер "
             "просит голос с КОНКРЕТНОГО провайдера («Яндекс Артём», «Yandex "
-            "anton») — передай voice=... И provider='yandex'. "
+            "anton») — передай voice=... И provider='yandex'; (4) «говори химерой» — Химера, "
+            "свой голосовой движок робота: voice=chimera_male (или chimera_female, chimera_child) "
+            "И provider='chimera'. "
             "Доступные голоса перечислены в контексте: [TTS] voices=... "
             "Голоса персонажей сказки — параметр voice у speak_text (только эта реплика), не set_voice. "
             "Фразу о смене голоса робот говорит сам."
@@ -1210,7 +1213,8 @@ class SetVoiceTool(MCPTool):
                 description=(
                     "Имя голоса для установки (из списка [TTS] voices=...). "
                     "Например: alena, zahar, jane (Yandex); Russian_ReliableMan, "
-                    "Russian_BrightHeroine (MiniMax); aidar, baya (Silero)."
+                    "Russian_BrightHeroine (MiniMax); aidar, baya (Silero); "
+                    "chimera_male, chimera_female, chimera_child (Химера)."
                 ),
                 required=True,
             ),
@@ -1219,7 +1223,7 @@ class SetVoiceTool(MCPTool):
                 type="string",
                 description=(
                     "Опциональный TTS-провайдер («yandex» | «minimax» | "
-                    "«silero»). Если задан — бот СНАЧАЛА переключает "
+                    "«silero» | «chimera»). Если задан — бот СНАЧАЛА переключает "
                     "провайдера, потом валидирует voice против голосов "
                     "НОВОГО провайдера. Используй когда юзер просит голос "
                     "по имени, привязанному к конкретному провайдеру "
@@ -1371,9 +1375,9 @@ class SetTtsProviderTool(MCPTool):
     def description(self) -> str:
         return (
             "Переключить активного TTS-провайдера (yandex ↔ minimax ↔ "
-            "silero). Используй когда юзер просит СМЕНИТЬ ПРОВАЙДЕРА "
+            "silero ↔ chimera). Используй когда юзер просит СМЕНИТЬ ПРОВАЙДЕРА "
             "целиком: «давай говорить Яндексом», «переключись на "
-            "MiniMax», «через Silero — без интернета». Голос будет "
+            "MiniMax», «через Silero — без интернета», «говори Химерой». Голос будет "
             "дефолтным для нового провайдера. Для смены голоса внутри "
             "текущего провайдера — используй set_voice(voice=...)."
         )
@@ -1385,7 +1389,7 @@ class SetTtsProviderTool(MCPTool):
                 name="provider",
                 type="string",
                 description=(
-                    "Имя TTS-провайдера: «yandex» | «minimax» | «silero»."
+                    "Имя TTS-провайдера: «yandex» | «minimax» | «silero» | «chimera»."
                 ),
                 required=True,
                 enum=list(SUPPORTED_TTS_PROVIDERS),
@@ -1522,7 +1526,7 @@ class ListTtsVoicesTool(MCPTool):
                 type="string",
                 description=(
                     "Опциональный TTS-провайдер («yandex» | «minimax» | "
-                    "«silero»). Без аргумента — активный провайдер."
+                    "«silero» | «chimera»). Без аргумента — активный провайдер."
                 ),
                 required=False,
                 enum=list(SUPPORTED_TTS_PROVIDERS),

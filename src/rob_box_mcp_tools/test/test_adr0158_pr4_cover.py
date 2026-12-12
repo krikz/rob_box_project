@@ -94,6 +94,24 @@ def test_maker_caches_both_variants_under_the_cover_key_and_the_repeat_routes_to
     assert route.kind == "cache" and route.track.kind == "cover"
 
 
+def test_cover_older_than_the_newest_two_hundred_tracks_still_routes_to_cache(tmp_path):
+    """Живой сеанс 11.12: в кэше 267 треков, два кавера «Валькирий» на ситаре от 13.10 лежат на диске, а путь их не
+    видел - контекст читал двести последних по дате создания. Робот заказал тот же кавер заново: 12 кредитов.
+    Кэш виден целиком: сколько в нём треков, решает квота диска, а не окно выборки."""
+    lib = GeneratedMusicLibrary(str(tmp_path / "lib"))
+    maker = CoverMaker(Kie(), lambda: lib, clock=iter(range(100)).__next__, workdir=str(tmp_path))
+    assert maker.make(_track(), SITAR, source_ask("сыграй валькирии на ситаре")).track_id
+    for n in range(205):  # столько заказов сделано после кавера
+        lib.save_track(b"ID3later%d" % n, prompt="club", title=f"Later {n}", kind="instrumental", style_key="club",
+                       is_instrumental=True, task_id=f"later{n}", variant=0,
+                       created_at=f"2030-01-01T00:{n // 60:02d}:{n % 60:02d}+00:00")
+    covers = [t for t in cache_tracks(lib) if t.kind == "cover"]
+    assert len(cache_tracks(lib)) == 207 and len(covers) == 2
+    router = SourceRouter(DeterministicChooser(), lambda: lib, cover=maker)
+    route = router.route(source_ask("сыграй валькирии на ситаре"), piece=True, work=SITAR)
+    assert route.kind == "cache" and route.track.kind == "cover"
+
+
 def test_maker_failure_is_a_reason_not_silence(tmp_path):
     lib = GeneratedMusicLibrary(str(tmp_path / "lib"))
     maker = CoverMaker(Kie(fail=GenUnavailable("no_credits", "402")), lambda: lib, workdir=str(tmp_path))

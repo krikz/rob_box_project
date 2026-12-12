@@ -346,7 +346,7 @@ def rig():
     relay = tag_gate.Relay(
         node,
         "/detections",
-        "/rtabmap/tag_detections",
+        "/rtabmap/apriltag/detections",
         "/odom",
         "/rtabmap/rtabmap",
         lines.append,
@@ -384,7 +384,7 @@ def test_relay_in_localization_forwards_the_detector_message_untouched_and_does_
     for _ in range(20):
         rig.node.subscriptions["/detections"](message)
 
-    assert rig.node.published == [("/rtabmap/tag_detections", message)] * 20
+    assert rig.node.published == [("/rtabmap/apriltag/detections", message)] * 20
     assert "/odom" not in rig.node.subscriptions
     assert any("localization" in line for line in rig.lines)
 
@@ -571,7 +571,7 @@ def test_keeper_node_gets_the_gate_only_with_both_topics(monkeypatch) -> None:
                 "--tags-in",
                 "/detections",
                 "--tags-out",
-                "/rtabmap/tag_detections",
+                "/rtabmap/apriltag/detections",
                 "--tags-odom",
                 "/odom",
             ]
@@ -582,7 +582,7 @@ def test_keeper_node_gets_the_gate_only_with_both_topics(monkeypatch) -> None:
     assert (seen[0].tags_in, seen[0].tags_out) == ("", "")
     assert (seen[1].tags_in, seen[1].tags_out, seen[1].tags_odom, seen[1].tags_node) == (
         "/detections",
-        "/rtabmap/tag_detections",
+        "/rtabmap/apriltag/detections",
         "/odom",
         "/rtabmap/rtabmap",
     )
@@ -601,7 +601,7 @@ def test_supervise_hands_the_gate_topics_to_the_node(monkeypatch) -> None:
             "--tags-in",
             "/detections",
             "--tags-out",
-            "/rtabmap/tag_detections",
+            "/rtabmap/apriltag/detections",
             "--ros-args",
             "-p",
             "use_sim_time:=true",
@@ -611,7 +611,7 @@ def test_supervise_hands_the_gate_topics_to_the_node(monkeypatch) -> None:
     (command,) = commands
     assert command[2] == "run"
     assert command[command.index("--tags-in") + 1] == "/detections"
-    assert command[command.index("--tags-out") + 1] == "/rtabmap/tag_detections"
+    assert command[command.index("--tags-out") + 1] == "/rtabmap/apriltag/detections"
     assert command[-3:] == ["--ros-args", "-p", "use_sim_time:=true"]
 
 

@@ -256,13 +256,36 @@ rate(container_network_receive_bytes_total[5m]) / 1024 / 1024
 
 1. В Grafana перейдите в `Explore`
 2. Выберите источник данных `Tempo`
-3. Выберите `Search` → сервис `dialogue_node` / `tts_node` / `stt_node`
-4. Откройте трейс — внутри будут spans `dialogue.llm_call`, `tts.synthesize`,
-   `stt.recognize` с атрибутами `provider`/`model`/`voice`/`fallback`/`duration_s`,
-   плюс child-spans от httpx (внешние HTTP-вызовы LLM/TTS).
+3. Выберите `Search` → сервис `tts_node` или `stt_node`
+4. Откройте трейс — внутри будут spans `tts.synthesize` и `stt.recognize` с атрибутами
+   `provider`/`model`/`voice`/`fallback`/`duration_s`, плюс child-spans от httpx
+   (внешние HTTP-вызовы провайдеров речи).
+
+Трассы пишут два узла: `stt_node` и `tts_node`. Узел диалога трассы не пишет: span
+`dialogue.llm_call` был у узла диалога v1 и ушёл вместе с ним; время хода и вызовов модели
+смотрите в журнале (`📊 [turn] … latency_ms=… llm_calls=…`). Трассы разных узлов между собой
+не связаны (#1160).
 
 Voice-ноды шлют трейсы на OTLP-эндпоинт из env `OTEL_EXPORTER_OTLP_ENDPOINT`
-(по умолчанию `http://192.168.2.122:4317` — otel-collector на этой машине).
+(по умолчанию `http://192.168.2.122:4317` — otel-collector на этой машине). Пакеты SDK и
+экспортёра ставит `docker/sound/voice_assistant/Dockerfile`; их набор сверяет с
+`src/rob_box_voice/requirements.txt` тест `tests/unit/docker/test_voice_image_otel_packages.py`
+(#5413: до 11.12.2026 пакетов в образе не было, и Tempo был пуст).
+
+Включены ли трассы, каждый из двух узлов пишет при старте одной строкой в свой журнал:
+
+```
+[tts_node]: OpenTelemetry: трассы включены, service=tts_node, otlp=http://192.168.2.122:4317
+[stt_node]: OpenTelemetry: трасс нет, service=stt_node: пакеты opentelemetry не импортируются: ModuleNotFoundError(...)
+```
+
+Первая — INFO, вторая — WARNING с причиной (пакеты не импортируются или провайдер не поднялся).
+«Включены» значит: провайдер поднят и экспортёр создан. Соединение с коллектором экспортёр открывает при первой
+отправке, поэтому дошли ли трассы — смотрите в Tempo. Проверка с робота:
+
+```bash
+docker logs voice-assistant 2>&1 | grep 'OpenTelemetry:'
+```
 
 ## Управление
 

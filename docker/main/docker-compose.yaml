@@ -36,7 +36,9 @@ x-stop-process-group: &stop-process-group "TINI_KILL_PROCESS_GROUP=1"
 services:
   # Zenoh Router - центральный роутер для связи между Pi и облаком
   zenoh-router:
-    image: eclipse/zenoh:1.10.2
+    # Свой образ: штатный eclipse/zenoh 1.10.2 с исправлением возврата ExprId (ADR-0179, #5242). Его собирает
+    # workflow "L: Build Zenoh Router" из docker/common/zenoh-router. Тег постоянный: пина в .image-versions нет.
+    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:zenoh-router-1.10.2-pr2835
     container_name: zenoh-router
     logging: *container-logs
     # Остановка (#5340, пояснение в начале файла): PID 1 сам SIGTERM не ловит.
@@ -412,6 +414,13 @@ services:
       - ROBOT_ID=${ROBOT_ID}  # Для генерации namespace
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5  # Сгенерированный конфиг
       - *zenoh_listen_ip  # адрес локального роутера для session config
+      # Одна арена glibc (#5242, ADR-0179 §4, опыт Э10). Узлы этого контейнера живут долго, а рядом узлы появляются
+      # и исчезают: стенд HIL, перезапуски служб, команды CLI. Стенд ПК: память после соседей свободна, но лежит
+      # в аренах потоков и ядру не возвращается; 12 залпов по 17 узлов дают узлу rclpy +106…+121 МиБ, с одной
+      # ареной +32…+37 МиБ после первого залпа и дальше ровно; доставка и загрузка процессора те же.
+      # Main Pi, 12.12.2026: за сеанс стенда контейнер 210 -> 414 МиБ; после сеанса у каждого узла 34–45 МиБ
+      # в 11–22 аренах потоков. С переменной на роботе не измерено.
+      - MALLOC_ARENA_MAX=1
       # Reflection parameters (v2.0 Event-Driven)
       - DIALOGUE_TIMEOUT=10.0  # секунды - тайм-аут диалога
       - URGENT_RESPONSE_TIMEOUT=2.0  # секунды - тайм-аут срочного ответа
@@ -446,8 +455,10 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      # W11 (Phase 6 v2): reflection_node removed in W10; check the sensor bridge instead
-      test: ["CMD-SHELL", "bash -c 'source /ws/install/setup.bash && ros2 node list | grep -q perception_bridge'"]
+      # Процесс perception_bridge (reflection_node убран в W10), как у sensor-bridge на Sound Pi.
+      # Команду ros2 проверка не зовёт (#5516, #2703 п.1): `ros2 node list` раз в 15 с запускал интерпретатор
+      # Python, держал на Main Pi демона ros2cli и краснел, когда ломался демон, а не узел.
+      test: ["CMD-SHELL", "pgrep -f '[p]erception_bridge' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
@@ -476,6 +487,10 @@ services:
       # Зоны скорости (решение Шифу 10.11): путь к yaml маски SpeedFilter внутри контейнера.
       # Пусто — зоны выключены (как раньше); задан — nav2 требует маску на месте (start_nav2_direct.sh).
       - NAV2_SPEED_MASK_YAML=${NAV2_SPEED_MASK_YAML:-}
+      # Сглаживатель Nav2 в цепочке команды (#5455, решение владельца 11.12.2026): controller_server и
+      # behavior_server → cmd_vel_nav → velocity_smoother → cmd_vel. Команда меняется не быстрее пределов
+      # velocity_smoother из nav2_params.yaml. false в .env — как до 11.12: контроллер пишет в twist_mux сам.
+      - NAV2_SMOOTH_CMD_VEL=${NAV2_SMOOTH_CMD_VEL:-true}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -568,6 +583,9 @@ services:
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
       - *zenoh_listen_ip  # адрес локального роутера для session config
       - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      # Одна арена glibc - пояснение у perception (#5242). Сеанс стенда 12.12.2026: контейнер 60 -> 93 МиБ,
+      # после сеанса у узла 37 МиБ в 14 аренах потоков.
+      - MALLOC_ARENA_MAX=1
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro

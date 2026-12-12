@@ -68,6 +68,48 @@ def test_silence_scene_puts_the_ring_into_the_silence_animation_and_back():
     node.pixel_ring.trace.assert_called()
 
 
+def _silence(node, on):
+    scenes = [types.SimpleNamespace(kind="Silence")] if on else []
+    node.session_callback(types.SimpleNamespace(agent="personality", scenes=scenes))
+
+
+def _logged(node, level="info"):
+    return [call.args[0] for call in getattr(node.get_logger(), level).call_args_list]
+
+
+def test_silence_is_logged_on_entry_and_exit_with_the_frames_the_ring_took(monkeypatch):
+    """#3984: кадры тишины идут на кольцо мимо топиков, поэтому вход и выход пишутся в лог с числом кадров."""
+    node = _make_node()
+    node.auto_mode = True
+    clock = iter([100.0, 101.3])
+    monkeypatch.setattr(led_node.time, "monotonic", lambda: next(clock))
+
+    _silence(node, True)
+    assert _logged(node)[-1] == "кольцо: тишина -> silence, первый кадр ушёл на кольцо (дыхание, период 6 с)"
+    for _ in range(4):                                       # четыре тика таймера анимации
+        node._timers[-1].callback()
+    _silence(node, False)
+    assert _logged(node)[-1] == "кольцо: тишина снята -> trace; за 1.3 с кольцо приняло кадров 5 из 6 по таймеру"
+
+
+def test_silence_without_the_ring_is_logged_as_a_warning_not_as_a_breath():
+    node = _make_node()
+    node.auto_mode = True
+    node.pixel_ring.mono.return_value = False                # кольцо кадр не приняло
+    _silence(node, True)
+    assert _logged(node, "warning") == ["кольцо: тишина -> кадр на кольцо не ушёл, анимации нет"]
+    assert not [line for line in _logged(node) if "тишина" in line]
+    _silence(node, False)
+    assert _logged(node)[-1] == "кольцо: тишина снята -> trace; за 0.0 с кольцо приняло кадров 0 из 0 по таймеру"
+
+
+def test_session_changes_that_do_not_touch_silence_log_nothing():
+    node = _make_node()
+    node.auto_mode = True
+    _silence(node, False)
+    assert not [line for line in _logged(node) if "тишина" in line]
+
+
 def test_addressed_turn_event_lights_the_ring_and_answers_with_an_event():
     node = _make_node()
     node.pixel_ring.listen.return_value = True

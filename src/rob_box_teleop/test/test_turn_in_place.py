@@ -18,6 +18,7 @@ from rob_box_teleop.turn_in_place import (
     body_gap,
     facing_wall,
     free_spin,
+    path_behind,
     path_length,
     turn_before_follow,
     turn_to_path_behind,
@@ -404,3 +405,80 @@ def test_one_ghost_return_does_not_block_the_turn():
     assert turn_to_path_behind(BODY, pose, ghost, path, CLEARANCE_M) is not None
     pair = ghost + ((REAR_AXLE_X_M + 0.01, 0.60), (REAR_AXLE_X_M + 0.01, -0.60))
     assert turn_to_path_behind(BODY, pose, pair, path, CLEARANCE_M) is None
+
+
+# --- кто ведёт ход назад (#5444): путь позади без разворота — контроллеру без PreferForward ---------------
+
+
+def _backs_up(pose, scan, path, goal_yaw):
+    """Что узел дерева считает ходом назад: разворота нет, а путь позади (мост turn_in_place_py.hpp)."""
+    return turn_before_follow(BODY, pose, scan, path, CLEARANCE_M, goal_yaw) is None and path_behind(BODY, pose, path)
+
+
+def test_back_up_scene_of_the_turn_bench_is_a_path_behind_without_a_turn():
+    """Сцена back_up стенда разворотов: цель в 0.8 м позади, курс тот же — разворота нет, ход назад.
+
+    Стенд HIL 11.12.2026: с критиком PreferForward (вес 2) такой ход шёл 8.6–15.5 с и 7–17 смен знака скорости,
+    без критика — 6.5–7.0 с и ни одной. Это тот случай, который дерево отдаёт второму контроллеру.
+    """
+    pose = (0.0, 0.0, 0.0)
+    path = _straight_back(0.8)
+    assert turn_before_follow(BODY, pose, (), path, CLEARANCE_M, 0.0) is None
+    assert path_behind(BODY, pose, path)
+    assert _backs_up(pose, (), path, 0.0)
+
+
+def test_path_ahead_or_to_the_side_is_not_behind():
+    """Путь вперёд и вбок (азимут до ±90°) ведёт прежний контроллер: штраф за ход назад там и нужен."""
+    pose = (0.0, 0.0, 0.0)
+    ahead = [(0.125 * i, 0.0) for i in range(9)]
+    side = [(0.0, 0.0), (0.05, 0.4), (0.1, 1.2)]
+    assert not path_behind(BODY, pose, ahead)
+    assert not path_behind(BODY, pose, side)
+    assert not _backs_up(pose, (), ahead, 0.0)
+    # Тот же путь «вперёд» для корпуса, который смотрит в другую сторону, — позади.
+    assert path_behind(BODY, (0.0, 0.0, math.pi), ahead)
+    assert not path_behind(BODY, (0.0, 0.0, math.pi), _straight_back(0.8))
+
+
+def test_path_behind_that_gets_a_turn_is_not_a_back_up():
+    """Цель позади смотрит назад или путь длиннее «сдай назад» — разворот; после него путь впереди, штраф остаётся."""
+    pose = (0.0, 0.0, 0.0)
+    facing_back = _straight_back(1.0)
+    assert path_behind(BODY, pose, facing_back)
+    assert turn_before_follow(BODY, pose, (), facing_back, CLEARANCE_M, math.pi) is not None
+    assert not _backs_up(pose, (), facing_back, math.pi)
+    long_way = _straight_back(BACK_UP_MAX_M + 0.1)
+    assert not _backs_up(pose, (), long_way, 0.0)
+    assert _backs_up(pose, (), _straight_back(BACK_UP_MAX_M - 0.1), 0.0)
+
+
+def test_dead_end_where_the_turn_does_not_fit_backs_up():
+    """Тупик 1.1 м: разворот не влезает, DWB пятится по пути позади — тоже без штрафа, каким бы длинным путь ни был."""
+    pose = (0.0, 0.0, 0.0)
+    scan = _dead_end_scan()
+    assert _backs_up(pose, scan, _straight_back(2.5), math.pi)
+    assert _backs_up(pose, scan, _straight_back(5.0), 0.0)
+
+
+def test_path_shorter_than_the_body_is_judged_by_its_end():
+    """Цель в полуметре позади: точки дальше длины корпуса (0.61 м) в пути нет — судим по его концу."""
+    pose = (0.0, 0.0, 0.0)
+    assert BODY.x_max - BODY.x_min > 0.5
+    assert turn_to_path_behind(BODY, pose, (), _straight_back(0.5), CLEARANCE_M) is None
+    assert path_behind(BODY, pose, _straight_back(0.5))
+    assert path_behind(BODY, pose, _straight_back(0.25))
+    assert not path_behind(BODY, pose, [(0.125 * i, 0.0) for i in range(5)])
+    # Конец пути под самой базой (ближе шага пути) или пути нет — судить не по чему: не «позади».
+    assert not path_behind(BODY, pose, [(0.0, 0.0), (-0.03, 0.0)])
+    assert not path_behind(BODY, pose, [(0.0, 0.0)])
+    assert not path_behind(BODY, pose, [])
+
+
+def test_path_that_starts_back_and_bends_forward_is_judged_by_the_body_length():
+    """Мера — как у разворота: первая точка дальше длины корпуса. Зубец пути у старта назад её не сбивает."""
+    pose = (0.0, 0.0, 0.0)
+    wiggle = [(0.0, 0.0), (-0.05, 0.0), (0.2, 0.05), (0.7, 0.1), (1.5, 0.1)]
+    assert not path_behind(BODY, pose, wiggle)
+    hook = [(-0.125 * i, 0.0) for i in range(7)] + [(-0.75, 0.125 * i) for i in range(1, 9)]
+    assert path_behind(BODY, pose, hook)

@@ -269,8 +269,8 @@ Solutions:
    └─> docker compose down --remove-orphans
 
 📥 Update Code
-   └─> git checkout <branch>
-   └─> git pull origin <branch>
+   └─> git checkout -f <branch>
+   └─> git reset --hard <коммит запуска>   (scripts/deploy/pin_checkout.sh, #5459)
 
 📦 Pull Docker Images
    └─> docker compose pull
@@ -286,8 +286,8 @@ Solutions:
    └─> docker compose down --remove-orphans
 
 📥 Update Code
-   └─> git checkout <branch>
-   └─> git pull origin <branch>
+   └─> git checkout -f <branch>
+   └─> git reset --hard <коммит запуска>   (scripts/deploy/pin_checkout.sh, #5459)
 
 📦 Pull Docker Images
    └─> docker compose pull
@@ -295,6 +295,30 @@ Solutions:
 🚀 Start Containers
    └─> docker compose up -d
 ```
+
+#### Деплой закреплён на коммит запуска (#5459)
+
+Раннер и три платы берут один коммит: тот, на котором создан запуск (`github.sha`). Голову ветки на момент своего
+шага не берёт никто.
+
+1. Шаг `[All Pi] Fetch the run commit` идёт до первого изменения на роботе. Он проверяет, что коммит запуска есть
+   в репозитории каждой платы. Плата без коммита останавливает деплой: ни один контейнер ещё не тронут.
+2. Шаг `[<плата>] Update Code` ставит чекаут платы на коммит запуска и сверяет `HEAD`. Не сошлось — шаг падает до
+   остановки контейнеров этой платы.
+3. Сводка деплоя называет коммит: строка `Commit:`.
+
+Оба шага исполняет `scripts/deploy/pin_checkout.sh`.
+
+Следствия:
+
+- PR, влитый после запуска деплоя, этим деплоем на робота не попадает. Чтобы выкатить его, запустите новый деплой.
+- Пин образа, который сборка закоммитила после запуска деплоя, этим деплоем не используется. Перед запуском
+  проверьте, что коммит пина уже в ветке: `git log origin/develop -3`.
+- Повтор запуска кнопкой Re-run выкатывает тот же коммит.
+
+Что было раньше: шаг платы делал `git reset --hard origin/<ветка>`, и каждая плата брала голову ветки в момент
+своего шага. Деплой 48776641119 (11.12.2026): Vision Pi получила `f21ec34be`, Sound Pi и Main Pi — `091f3b0b4`,
+а запуск был создан на `d42dc4f6d`. Три неудачные попытки шага заканчивались кодом 0, и деплой шёл на прежнем чекауте.
 
 #### Порядок старта: ноды ждут готовности zenoh-router (#5039)
 

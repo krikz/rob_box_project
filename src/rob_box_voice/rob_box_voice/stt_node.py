@@ -231,10 +231,10 @@ def _maybe_emit_tars_sample(
 # Issue #1160 — Prometheus metrics (этап 1 observability).
 # ``prometheus_client`` — optional dep; если её нет, всё превращается в
 # no-op и старт сервера тихо возвращает ``False``.
-# Issue #1234 — OpenTelemetry traces (этап 2): init_tracing в __init__,
+# Issue #1234 — OpenTelemetry traces (этап 2): init_tracing_logged в __init__,
 # ``start_span`` — span ``stt.recognize`` вокруг распознавания.
 from rob_box_voice.observability import (
-    init_tracing,
+    init_tracing_logged,
     is_metrics_enabled,
     record_stt_recognize,
     start_metrics_server,
@@ -422,8 +422,8 @@ class STTNode(Node):
         # Issue #1234 — OpenTelemetry traces (этап 2). STT-нода не создаёт
         # httpx-клиентов (Yandex gRPC + Vosk offline), но нам нужен
         # корневой span ``stt.recognize``. Если opentelemetry-пакетов нет —
-        # no-op (см. observability.tracing).
-        init_tracing("stt_node")
+        # no-op (см. observability.tracing). Итог — строкой в журнал узла (#5413).
+        init_tracing_logged("stt_node", self.get_logger())
 
         # Параметры Vosk (fallback)
         self.declare_parameter("model_path", "/models/vosk-model-small-ru-0.22")

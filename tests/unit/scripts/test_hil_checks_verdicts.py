@@ -6,6 +6,7 @@
 import importlib.util
 import os
 import py_compile
+import re
 import shutil
 import subprocess
 import sys
@@ -118,6 +119,37 @@ def test_preflight_missing_container_and_clock_skew():
     insp = vd.parse_inspect(["Error: No such object: followpath-watchdog"], T0)
     v = vd.v_preflight("a b", "a", STATUS_ON, insp, ["followpath-watchdog"], {"ros2@10.1.1.22": 9.0})
     assert v.status == vd.FAIL and "absent" in v.line() and "+9.0 с" in v.line()
+
+
+def test_clock_skew_is_the_board_time_against_the_middle_of_its_ssh_call(tmp_path):
+    """Стенд 12.12.2026: preflight отказал строкой «часы ros2@10.1.1.250: +5.8 с» при настоящем смещении 0.3 с.
+
+    Время плат снималось по очереди и сравнивалось с одной локальной отметкой до первого вызова: смещение каждой
+    следующей платы росло на время предыдущих ssh. Теперь отметки стоят вокруг каждого вызова.
+    """
+    lines, now = [], 1797040000.0
+    for host, turn in (("ros2@10.1.1.10", 0.8), ("ros2@10.1.1.12", 2.9), ("ros2@10.1.1.250", 1.4)):
+        lines.append(f"{host} {now + turn / 2 + 0.3:.6f} {now:.6f} {now + turn:.6f}")
+        now += turn
+    (tmp_path / "clock.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    skews = vd._skews(tmp_path)
+    assert list(skews) == ["ros2@10.1.1.10", "ros2@10.1.1.12", "ros2@10.1.1.250"]
+    assert all(abs(skew - 0.3) < 1e-3 for skew in skews.values()), skews
+    v = vd.v_preflight("hil-checks x", "hil-checks", STATUS_ON, _inspect(), NEED, skews)
+    assert v.status == vd.PASS, v.line()
+
+
+def test_clock_file_of_earlier_sessions_still_reads(tmp_path):
+    """Сырьё прежних сеансов: первая строка — машина оператора, дальше платы по очереди."""
+    rows = "local 1000.0\nros2@10.1.1.10 1001.5\nros2@10.1.1.12 1004.4\n"
+    (tmp_path / "clock.txt").write_text(rows, encoding="utf-8")
+    assert vd._skews(tmp_path) == {"ros2@10.1.1.10": 1.5, "ros2@10.1.1.12": pytest.approx(4.4)}
+
+
+def test_board_that_did_not_answer_fails_the_preflight(tmp_path):
+    (tmp_path / "clock.txt").write_text("ros2@10.1.1.10 nan 1000.0 1010.0\n", encoding="utf-8")
+    v = vd.v_preflight("hil-checks x", "hil-checks", STATUS_ON, _inspect(), NEED, vd._skews(tmp_path))
+    assert v.status == vd.FAIL and "часы ros2@10.1.1.10" in v.line()
 
 
 # ── остановка после провала цели (#4435, #4456, #4458) ───────────────────────────────────────
@@ -310,6 +342,28 @@ def test_orphan_synthetic_fail(probe, wd):
     assert vd.v_orphan_synthetic(probe, vd.parse_docker(wd), 2.0).status == vd.FAIL
 
 
+def test_orphan_synthetic_allows_the_smoother_to_brake_after_the_cancel():
+    """#5455: после отмены сглаживатель Nav2 тормозит до 0.6 с — это не «сирота едет дальше»."""
+    cancelled_at = 1.0 + 1.7
+    braking = [pr(cancelled_at + 0.3, "MUX", v="+0.050", w="+0.0"), pr(cancelled_at + 0.6, "MUX", v="+0.0", w="+0.05")]
+    assert vd.v_orphan_synthetic(_orphan_probe(extra=braking), vd.parse_docker(WD), 2.0).status == vd.PASS
+    still_driving = [pr(cancelled_at + vd.STOP_TAIL_S + 0.1, "MUX", v="+0.050", w="+0.0")]
+    assert vd.v_orphan_synthetic(_orphan_probe(extra=still_driving), vd.parse_docker(WD), 2.0).status == vd.FAIL
+
+
+def test_stop_tail_covers_the_longest_braking_of_the_robot_smoother():
+    """Запас проверки — не число с потолка: худшее торможение сглаживателя по боевому yaml плюс два его такта."""
+    import yaml
+
+    nav2 = yaml.safe_load((vd.ROOT / "docker/main/config/nav2/nav2_params.yaml").read_text(encoding="utf-8"))
+    smoother = nav2["velocity_smoother"]["ros__parameters"]
+    planner = nav2["controller_server"]["ros__parameters"]["FollowPath"]
+    spin_rad_s = nav2["behavior_server"]["ros__parameters"]["max_rotational_vel"]
+    linear_s = planner["max_vel_x"] / abs(smoother["max_decel"][0])
+    angular_s = max(planner["max_vel_theta"], spin_rad_s) / abs(smoother["max_decel"][2])
+    assert max(linear_s, angular_s) + 2.0 / smoother["smoothing_frequency"] <= vd.STOP_TAIL_S
+
+
 def test_orphan_synthetic_not_triggered_without_room():
     probe = vd.parse_probe([pr(0, "ORPHAN_SKIP", why="мало_места", free="0.30")])
     assert vd.v_orphan_synthetic(probe, [], 2.0).status == vd.NOT_TRIGGERED
@@ -484,6 +538,53 @@ def test_host_cancel_pass_and_not_triggered_without_cancel():
     v = vd.v_host_cancel(vd.parse_probe(_drop_rows(killed=False)), 2.0)
     assert v.status == vd.PASS, v.line()
     assert vd.v_host_cancel(vd.parse_probe(_drop_rows(killed=False, canceled=False)), 2.0).status == vd.NOT_TRIGGERED
+
+
+def _latched_history():
+    """Что слушатель печатает на старте: тема статуса хранит все цели с запуска сервера действия."""
+    return [
+        pr(0.1, "NAV_STATUS", goal="old_nav", status="SUCCEEDED"),
+        pr(0.1, "FP_STATUS", goal="old_fp", status="SUCCEEDED"),
+        pr(0.1, "FP_STATUS", goal="older_fp", status="CANCELED"),
+    ]
+
+
+def test_host_cancel_ignores_succeeded_goals_of_the_past():
+    """Стенд 11.12.2026 (#5483): честная отмена давала FAIL «ложный приехал» из-за SUCCEEDED прошлой цели."""
+    v = vd.v_host_cancel(vd.parse_probe(_latched_history() + _drop_rows(killed=False)), 2.0)
+    assert v.status == vd.PASS, v.line()
+    # Своя цель, принятая в этой пробе и дошедшая до SUCCEEDED, по-прежнему красная.
+    own = _latched_history() + _drop_rows(killed=False, fp_end="SUCCEEDED")
+    assert vd.v_host_cancel(vd.parse_probe(own), 2.0).status == vd.FAIL
+
+
+def _arrived_after_mark(mark):
+    return [
+        pr(1.0, "NAV_STATUS", goal="n1", status="EXECUTING"),
+        pr(1.2, "FP_STATUS", goal="f1", status="EXECUTING"),
+        pr(2.0, "MUX", v="+0.080", w="+0.000"),
+        mark,
+        pr(10.6, "FP_STATUS", goal="f1", status="SUCCEEDED"),
+        pr(10.7, "NAV_STATUS", goal="n1", status="SUCCEEDED"),
+        pr(11.0, "MUX", v="+0.000", w="+0.000"),
+    ]
+
+
+def test_client_kill_says_that_the_robot_drove_on_to_the_goal():
+    """Сервер действия о смерти клиента не знает: цель доезжает. Это не срабатывание защиты и не её отказ."""
+    rows = _arrived_after_mark(pr(3.0, "CLIENT_KILLED", pid="4242", signal="TERM"))
+    v = vd.v_client_kill(vd.parse_probe(rows), 2.0)
+    assert v.status == vd.NOT_TRIGGERED
+    line = v.line()
+    assert "после маркера родитель SUCCEEDED sim=10.70" in line and "ехал ещё 7.7 с" in line
+    assert "сервер действия о смерти клиента не узнал" in line
+
+
+def test_host_cancel_fails_when_the_goal_arrives_after_the_cancel():
+    rows = _arrived_after_mark(pr(3.0, "HOST_CANCEL", action="navigate_to_pose"))
+    v = vd.v_host_cancel(vd.parse_probe(rows), 2.0)
+    assert v.status == vd.FAIL
+    assert "отмена с хоста робота не остановила" in v.line()
 
 
 def test_host_cancel_counts_only_observed_follow():
@@ -862,6 +963,68 @@ def _bash_works() -> bool:
 def test_runner_syntax():
     subprocess.run(["bash", "-n", "run_checks.sh"], check=True, cwd=CHECKS)
     subprocess.run(["bash", "-n", "run_cancel_matrix.sh"], check=True, cwd=CHECKS)
+
+
+def test_default_stop_phrases_are_human_speech():
+    """#5524: реплика с именем тула - не речь человека. Стоп-слова уходят в Tier-1 ``stop_all``, тул они не зовут."""
+    script = (CHECKS / "run_checks.sh").read_text(encoding="utf-8")
+    default = re.search(r'^: "\$\{STOP_PHRASES:=([^}]*)\}"$', script, re.M).group(1)
+    phrases = default.split("|")
+    assert len(phrases) == 3
+    for phrase in phrases:
+        assert phrase.startswith("Робот, ") and phrase.endswith("."), phrase
+        assert not re.search(r"[A-Za-z_]|\bтул", phrase), phrase
+        assert not re.search(r"\b(стой|стоп|останов)", phrase.lower()), phrase
+
+
+@pytest.mark.skipif(not _bash_works(), reason="нет рабочего bash")
+def test_clock_rows_take_local_marks_around_every_ssh_call(tmp_path):
+    """Функция из run_checks.sh с подменой ssh, которая отвечает через 0.4 с. Часы у «плат» те же, что у оператора."""
+    script = (CHECKS / "run_checks.sh").read_text(encoding="utf-8")
+    body = script[script.index("clock_rows() {") : script.index("\npreflight() {")]
+    harness = "set -uo pipefail\nrsh() { sleep 0.4; date +%s.%N; }\n" + body + "\nclock_rows main sound sandbox\n"
+    out = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=30, check=True).stdout
+    assert [len(line.split()) for line in out.splitlines()] == [4, 4, 4], out
+    (tmp_path / "clock.txt").write_text(out, encoding="utf-8")
+    skews = vd._skews(tmp_path)
+    assert list(skews) == ["main", "sound", "sandbox"]
+    # Прежний замер дал бы 0.4, 0.8 и 1.2 с по нарастающей; теперь у всех трёх — доля одного оборота.
+    assert all(abs(skew) < 0.35 for skew in skews.values()), skews
+
+
+def test_building_preflight_measures_the_clock_the_same_way():
+    script = (ROOT / "scripts" / "hil" / "building" / "run_building.sh").read_text(encoding="utf-8")
+    assert 'echo "$host $remote $before $(date +%s.%N)"' in script
+    assert 'echo "local $(date +%s.%N)"' not in script
+
+
+@pytest.mark.skipif(not _bash_works(), reason="нет рабочего bash")
+@pytest.mark.parametrize(
+    "scenario,robot_touched",
+    [("stop_active", False), ("stop_idle", False), ("nav_aborted", False), ("orphan", True)],
+)
+def test_missing_pyyaml_stops_the_run_before_the_robot_is_touched(scenario, robot_touched, tmp_path):
+    """Стенд 12.12.2026: verdicts.py упал на ``import yaml`` после прогона stop_active — робот сценарий уже проехал."""
+    script = (CHECKS / "run_checks.sh").read_text(encoding="utf-8")
+    body = script[script.index("\nmain() {") : script.index('\nmain "$@"')]
+    python_without_yaml = tmp_path / "python"
+    refuse_yaml = '#!/bin/sh\ncase "$*" in *"import yaml"*) exit 1 ;; esac\nexit 0\n'
+    python_without_yaml.write_text(refuse_yaml, encoding="utf-8")
+    python_without_yaml.chmod(0o755)
+    harness = (
+        "set -uo pipefail\n"
+        f"PY={python_without_yaml}\nOUT={tmp_path}/out\n"
+        "ALL=(orphan nav_aborted stop_idle stop_active)\n"
+        "log() { :; }\n"
+        'die() { printf "%s\\n" "$*" >&2; exit 3; }\n'
+        "preflight() { echo ROBOT_TOUCHED; exit 0; }\n" + body + f"\nmain {scenario}\n"
+    )
+    result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=30)
+    if robot_touched:
+        assert result.returncode == 0 and "ROBOT_TOUCHED" in result.stdout, result.stderr
+    else:
+        assert result.returncode == 3, result.stdout + result.stderr
+        assert "PyYAML" in result.stderr and "ROBOT_TOUCHED" not in result.stdout
 
 
 def test_cancel_matrix_order_and_not_triggered_is_not_pass():

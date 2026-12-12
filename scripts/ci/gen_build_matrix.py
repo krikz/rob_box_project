@@ -17,6 +17,9 @@ docker/build-manifest.yaml.
     services_for_pi(manifest, pi)   -> {имя_сервиса: описание}
     topo_layers(services)           -> [[уровень0], [уровень1], ...] — алгоритм
                                         Кана; уровни = волны сборки
+    dependents_of(services, name)   -> [имя, ...] — кто строится поверх сервиса
+                                        (прямо и по цепочке), в порядке сборки
+    subset_layers(services, only)   -> волны сборки части сервисов Pi (#5511)
     wave_entries(services, ctx)     -> [[элемент matrix, ...], ...] по волнам
     max_wave_count(manifest)        -> сколько wave-job'ов нужно workflow
     image_versions_map(services)    -> {ИМЯ_ПЕРЕМЕННОЙ: имя_сервиса}
@@ -35,6 +38,8 @@ CLI:
     gen_build_matrix.py --pi sound --mode waves --docker-tag dev
     gen_build_matrix.py --pi vision --mode tags [--format shell --docker-tag dev]
     gen_build_matrix.py --pi vision --mode services [--format shell]
+    gen_build_matrix.py --pi sound --mode dependents --service voice-assistant [--format shell]
+    gen_build_matrix.py --pi sound --mode waves --docker-tag dev --only "voice-assistant supervisor"
     gen_build_matrix.py --mode base
     gen_build_matrix.py --mode msgs
 
@@ -263,6 +268,59 @@ def topo_layers(services: dict[str, Any]) -> list[list[str]]:
         resolved.update(layer)
 
     return layers
+
+
+def dependents_of(services: dict[str, Any], name: str) -> list[str]:
+    """Сервисы, которые строятся поверх `name`: прямо и по цепочке depends_on.
+
+    Порядок — порядок сборки (волны `topo_layers`). Пример Sound Pi:
+    `voice-base` → [`voice-assistant`, `supervisor`], `supervisor` → [].
+
+    Потребитель — "L: Build Single Service" (#5511). Одиночная сборка базы
+    без зависимых оставляла их на старой базе: десять сборок `voice-assistant`
+    подряд 11–12.12.2026, а `supervisor` (FROM voice-assistant) ехал на робота
+    с ядром диалога на пять версий старше.
+    """
+    if name not in services:
+        raise ManifestError(f"unknown service {name!r} (known: {sorted(services)})")
+    found: set[str] = set()
+    frontier = {name}
+    while frontier:
+        frontier = {
+            other
+            for other, svc in services.items()
+            if other not in found and frontier & set(svc.get("depends_on") or [])
+        }
+        found |= frontier
+    return [n for layer in topo_layers(services) for n in layer if n in found]
+
+
+def subset_layers(services: dict[str, Any], only: list[str]) -> list[list[str]]:
+    """Волны сборки части сервисов Pi (`--only`).
+
+    Список обязан быть замкнут по зависимым: вместе с сервисом собираются все,
+    кто строится поверх него. Иначе зависимый образ останется на старой базе —
+    это и есть дефект #5511, поэтому такой список — ManifestError, а не сборка.
+    Зависимости ВНЕ списка считаются собранными: их образы уже лежат в реестре.
+    Пустые волны не выдаются (пустую matrix GitHub не принимает).
+    """
+    unknown = sorted(n for n in only if n not in services)
+    if unknown:
+        raise ManifestError(f"--only: unknown services {unknown} (known: {sorted(services)})")
+    wanted = set(only)
+    for name in sorted(wanted):
+        left_behind = [dep for dep in dependents_of(services, name) if dep not in wanted]
+        if left_behind:
+            raise ManifestError(
+                f"--only: {name} собирается без зависимых {left_behind} — они останутся "
+                f"на старой базе; добавьте их в список"
+            )
+    reduced = {
+        name: {"depends_on": [d for d in (services[name].get("depends_on") or []) if d in wanted]}
+        for name in services
+        if name in wanted
+    }
+    return topo_layers(reduced)
 
 
 def image_versions_map(services: dict[str, Any]) -> dict[str, str]:
@@ -505,7 +563,9 @@ def matrix_entry(name: str, services: dict[str, Any], ctx: BuildContext) -> dict
     }
 
 
-def wave_entries(services: dict[str, Any], ctx: BuildContext) -> list[list[dict[str, str]]]:
+def wave_entries(
+    services: dict[str, Any], ctx: BuildContext, only: list[str] | None = None
+) -> list[list[dict[str, str]]]:
     """Волны сборки одного Pi: `topo_layers` → элементы matrix (ADR-0159 PR-3).
 
     Волна k — сервисы, все зависимости которых собраны в волнах < k. Единый
@@ -516,11 +576,13 @@ def wave_entries(services: dict[str, Any], ctx: BuildContext) -> list[list[dict[
     Цена против прежних именованных job'ов (план §3.3, вариант A): волна ждёт
     ВСЮ предыдущую волну, а не только свою зависимость — `voice-assistant`
     ждёт и `supercollider`, хотя наследует только `voice-base`.
+
+    `only` — собрать часть сервисов (`subset_layers`); параметры каждого
+    элемента те же, что в полной сборке: базу по `base.service` он берёт
+    из полного описания Pi.
     """
-    return [
-        [matrix_entry(name, services, ctx) for name in layer]
-        for layer in topo_layers(services)
-    ]
+    layers = subset_layers(services, only) if only else topo_layers(services)
+    return [[matrix_entry(name, services, ctx) for name in layer] for layer in layers]
 
 
 def max_wave_count(manifest: dict[str, Any]) -> int:
@@ -585,16 +647,19 @@ def base_image_entries(
 
 
 def image_versions_tags(
-    services: dict[str, Any], ctx: BuildContext
+    services: dict[str, Any], ctx: BuildContext, only: list[str] | None = None
 ) -> list[tuple[str, str]]:
     """[(ИМЯ_ПЕРЕМЕННОЙ, `<service>-<ros_distro>-<docker_tag>`), ...].
 
     Потребитель — update-image-versions (Phase 3): tag_and_push,
     verify_in_registry и sed по .image-versions.* перестают перечислять
-    сервисы руками и идут по этому списку.
+    сервисы руками и идут по этому списку. `only` — теги только собранных
+    сервисов: остальные поля .image-versions.* частичная сборка не трогает.
     """
     out = []
     for var, name in sorted(image_versions_map(services).items()):
+        if only and name not in only:
+            continue
         out.append((var, tag_basename(name, services[name], ctx)))
     return out
 
@@ -624,13 +689,14 @@ def _build_cli() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mode",
         required=True,
-        choices=["waves", "tags", "services", "base", "msgs"],
+        choices=["waves", "tags", "services", "dependents", "base", "msgs"],
         help=(
             "waves — [[элемент, ...], ...] по волнам сборки Pi: волна k — "
             "strategy.matrix.include wave-job'а k; "
             "tags — {ИМЯ_ПЕРЕМЕННОЙ: имя_сервиса} для .image-versions.* "
             "(с --format shell — строки `ПЕРЕМЕННАЯ <tag>`); "
             "services — все сервисы Pi (для сводки в summary-job'е); "
+            "dependents — кто строится поверх --service (#5511); "
             "base — {имя: [элемент]} базовых образов (секция base_images, "
             "--pi не нужен); "
             "msgs — элемент сборки общего образа ROS-сообщений (секция "
@@ -668,8 +734,22 @@ def _build_cli() -> argparse.ArgumentParser:
         help=(
             "json (по умолчанию) — JSON в одну строку для fromJSON(); "
             "shell — построчный текст для `while read` в bash-шагах "
-            "(режимы tags и services)"
+            "(режимы tags, services и dependents)"
         ),
+    )
+    parser.add_argument(
+        "--only",
+        default="",
+        help=(
+            "Собрать часть сервисов Pi: имена через пробел или запятую (режимы "
+            "waves, tags, services). Список обязан включать всех, кто строится "
+            "поверх названных сервисов. Пусто — все сервисы Pi."
+        ),
+    )
+    parser.add_argument(
+        "--service",
+        default=None,
+        help="Сервис для --mode dependents",
     )
     return parser
 
@@ -699,6 +779,20 @@ def main(argv: list[str] | None = None) -> int:
         if not args.pi:
             raise ManifestError(f"--mode {args.mode} requires --pi")
         services = services_for_pi(manifest, args.pi)
+        only = [name for name in re.split(r"[\s,]+", args.only) if name]
+
+        if args.mode == "dependents":
+            if not args.service:
+                raise ManifestError("--mode dependents requires --service")
+            if only:
+                raise ManifestError("--mode dependents не принимает --only")
+            names = dependents_of(services, args.service)
+            print(" ".join(names) if args.format == "shell" else json.dumps(names))
+            return 0
+        if only:
+            # Проверка списка одна на все режимы: tags и services не должны
+            # принять список, который waves отклонит.
+            subset_layers(services, only)
 
         needs_tag = args.mode == "waves" or (
             args.mode == "tags" and args.format == "shell"
@@ -717,14 +811,18 @@ def main(argv: list[str] | None = None) -> int:
             )
 
         if args.mode == "waves":
-            result: Any = wave_entries(services, ctx)
+            result: Any = wave_entries(services, ctx, only)
         elif args.mode == "services":
-            result = sorted(services)
+            result = sorted(only) if only else sorted(services)
         else:  # tags
             result = (
-                image_versions_tags(services, ctx)
+                image_versions_tags(services, ctx, only)
                 if args.format == "shell"
-                else image_versions_map(services)
+                else {
+                    var: name
+                    for var, name in image_versions_map(services).items()
+                    if not only or name in only
+                }
             )
     except (ManifestError, KeyError) as exc:
         print(f"::error::gen_build_matrix: {exc}", file=sys.stderr)

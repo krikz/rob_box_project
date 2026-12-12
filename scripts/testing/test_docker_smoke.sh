@@ -117,8 +117,9 @@ test_zenoh_router() {
     echo "📡 Testing Zenoh Router"
     echo "----------------------"
     
-    # Свой образ роутера не собирается (ADR-0159 PR-2a): compose берёт eclipse/zenoh.
-    local image="eclipse/zenoh:1.10.2"
+    # Свой образ: штатный eclipse/zenoh 1.10.2 с исправлением возврата ExprId (ADR-0179).
+    # Собирает workflow "L: Build Zenoh Router"; имя то же, что в compose плат.
+    local image="${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:zenoh-router-1.10.2-pr2835"
     local container="test-zenoh-router"
     
     test_image_exists "$image"

@@ -44,7 +44,11 @@ ADR-0057 §2.1 (паттерн "guard рядом с уже существующ�
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -512,3 +516,190 @@ def test_single_service_can_build_every_manifest_service(pi: str):
         assert (
             f'DOCKERFILE="{spec["dockerfile"]}"' in body
         ), f"{pi}/{name}: Dockerfile одиночной сборки расходится с манифестом"
+
+
+# --- 11. сервис, поверх которого строятся другие (#5511) ----------------------
+#
+# Одиночная сборка `voice-assistant` не трогала `supervisor` (FROM voice-assistant):
+# 11–12.12.2026 базу собрали десять раз, а супервизор ехал на робота с прежней.
+# Теперь "L: Build Single Service" спрашивает манифест, кто строится поверх сервиса,
+# и отдаёт сборку "L: Build Pi Services" с входом `only`: волны и один коммит тегов.
+
+
+def _single_dependents_step() -> dict:
+    steps = _load_yaml(SINGLE_WF)["jobs"]["prepare"]["steps"]
+    found = [step for step in steps if step.get("id") == "dependents"]
+    assert len(found) == 1, "prepare: нужен ровно один шаг с id `dependents`"
+    return found[0]
+
+
+def test_pi_services_takes_only_from_both_triggers():
+    on = _on(_wf())
+    for trigger in ("workflow_dispatch", "workflow_call"):
+        spec = on[trigger]["inputs"]["only"]
+        assert spec["type"] == "string" and spec["default"] == "" and spec["required"] is False, (trigger, spec)
+    assert _wf()["env"]["ONLY"] == "${{ inputs.only }}"
+
+
+def test_pi_services_passes_only_to_every_generator_call():
+    """Волны, список сервисов и теги считаются по одному и тому же списку. Забытый `--only` у тегов записал бы
+    в .image-versions.* теги образов, которые эта сборка не собирала."""
+    data = _wf()
+    prepare = _prepare_gen_step(data)["run"]
+    assert '--only "$ONLY")' in prepare, "prepare: массив GEN обязан нести --only"
+    assert prepare.count("gen_build_matrix.py") == 1, "prepare: генератор зовётся только через массив GEN"
+
+    tags = "\n".join(step.get("run") or "" for step in data["jobs"]["update-image-versions"]["steps"])
+    assert tags.count("gen_build_matrix.py") == 1
+    call = tags[tags.index("gen_build_matrix.py") :].split(')"', 1)[0]
+    assert '--only "$ONLY"' in call, call
+
+
+def test_partial_build_commit_names_the_built_services():
+    run = "\n".join(step.get("run") or "" for step in _wf()["jobs"]["update-image-versions"]["steps"])
+    assert 'git commit -m "ci: ${BUILT_SERVICES// /, } SHA tags' in run
+    env = [step.get("env") or {} for step in _wf()["jobs"]["update-image-versions"]["steps"]]
+    assert any(e.get("BUILT_SERVICES") == "${{ needs.prepare.outputs.services }}" for e in env)
+
+
+def test_single_service_hands_a_service_with_dependents_to_pi_services():
+    data = _load_yaml(SINGLE_WF)
+    jobs = data["jobs"]
+    assert "steps.dependents.outputs.only" in jobs["prepare"]["outputs"]["only"]
+
+    together = jobs["build-with-dependents"]
+    assert together["uses"] == "./.github/workflows/L-Build Pi Services.yml"
+    assert together["if"] == "needs.prepare.outputs.only != ''"
+    assert together["with"] == {
+        "pi": "${{ inputs.pi_type }}",
+        "push_to_registry": "${{ inputs.push_to_registry }}",
+        "build_msgs_image": False,
+        "only": "${{ needs.prepare.outputs.only }}",
+    }
+    assert set(together["needs"]) == {"prepare", "msgs"}
+
+    # Прежний путь - только когда поверх сервиса никто не строится: иначе тег базы
+    # записался бы отдельно от тегов зависимых.
+    assert jobs["build-service"]["if"] == "needs.prepare.outputs.only == ''"
+    for consumer in ("summary", "create-issue-on-failure"):
+        assert {"build-service", "build-with-dependents"} <= set(jobs[consumer]["needs"]), consumer
+
+
+def test_dependents_come_from_the_manifest_not_from_a_list():
+    run = _single_dependents_step()["run"]
+    assert MANIFEST_REL in run and "--mode dependents" in run
+    code = "\n".join(line for line in run.splitlines() if not line.strip().startswith("#"))
+    for pi in _pis():
+        for name in _services(pi):
+            assert name not in code, f"{name}: имя сервиса в шаге dependents - список обязан приходить из манифеста"
+
+
+needs_linux_shell = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None or shutil.which("python3") is None,
+    reason="шаг исполняется в bash на Linux-раннере",
+)
+
+
+def _run_dependents_step(
+    tmp_path: Path, pi_type: str, image_name: str, branch: str = "develop", ref: str = "develop", path_prefix: str = ""
+):
+    """Исполняет тело шага `dependents` в корне репозитория; возвращает (код, значение only, вывод)."""
+    output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
+    environment = {
+        "PATH": path_prefix + os.environ.get("PATH", ""),
+        "IMAGE_NAME": image_name,
+        "BUILD_BRANCH": branch,
+        "PI_TYPE": pi_type,
+        "GITHUB_REF_NAME": ref,
+        "GITHUB_OUTPUT": str(output),
+    }
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", _single_dependents_step()["run"]],
+        cwd=REPO_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    lines = output.read_text(encoding="utf-8").splitlines()
+    only = lines[-1].partition("=")[2] if lines else None
+    return result.returncode, only, result.stdout + result.stderr
+
+
+@needs_linux_shell
+@pytest.mark.parametrize(
+    ("pi_type", "image_name", "expected"),
+    [
+        ("sound", "voice-assistant", "voice-assistant supervisor"),
+        ("sound", "voice-base", "voice-base voice-assistant supervisor"),
+        ("sound", "supervisor", ""),
+        ("sound", "telegram-bot", ""),
+        ("main", "nav2", ""),
+        ("vision", "apriltag", ""),  # в выборе одиночной сборки есть, в манифесте нет
+    ],
+)
+def test_dependents_step_names_everything_built_on_top(tmp_path, pi_type, image_name, expected):
+    code, only, output = _run_dependents_step(tmp_path, pi_type, image_name)
+    assert code == 0, output
+    assert only == expected, output
+
+
+@needs_linux_shell
+def test_dependents_step_refuses_a_branch_other_than_the_launch_ref(tmp_path):
+    """Зависимых собирает "L: Build Pi Services" из коммита запуска: вход branch обязан с ним совпадать."""
+    code, only, output = _run_dependents_step(tmp_path, "sound", "voice-assistant", branch="develop", ref="main")
+    assert code == 1 and only is None, output
+    assert "--ref develop" in output and "supervisor" in output
+
+    # Сервису без зависимых это не мешает: он собирается прежним путём, из ветки входа.
+    code, only, output = _run_dependents_step(tmp_path, "main", "nav2", branch="develop", ref="main")
+    assert (code, only) == (0, ""), output
+
+
+@needs_linux_shell
+def test_dependents_step_fails_on_a_broken_manifest_instead_of_building_alone(tmp_path, monkeypatch):
+    """Сбой генератора - отказ шага. Молчаливое «зависимых нет» вернуло бы дефект #5511."""
+    script = _single_dependents_step()["run"].replace(MANIFEST_REL, "docker/no-such-manifest.yaml")
+    output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", script],
+        cwd=REPO_ROOT,
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "IMAGE_NAME": "voice-assistant",
+            "BUILD_BRANCH": "develop",
+            "PI_TYPE": "sound",
+            "GITHUB_REF_NAME": "develop",
+            "GITHUB_OUTPUT": str(output),
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert result.returncode != 0
+    assert output.read_text(encoding="utf-8") == ""
+
+
+@needs_linux_shell
+def test_dependents_step_fails_when_only_the_dependents_query_fails(tmp_path):
+    """Список сервисов получен, а запрос зависимых упал: шаг падает, а не собирает сервис в одиночку."""
+    fake = tmp_path / "bin" / "python3"
+    fake.parent.mkdir()
+    fake.write_text(
+        "#!/bin/bash\n"
+        'case " $* " in *" --mode dependents "*) echo "запрос зависимых упал" >&2; exit 1 ;; esac\n'
+        f'exec {shutil.which("python3")} "$@"\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+
+    prefix = f"{fake.parent}{os.pathsep}"
+    code, only, output = _run_dependents_step(tmp_path, "sound", "voice-assistant", path_prefix=prefix)
+
+    assert code != 0, output
+    assert only is None, output
+    assert "запрос зависимых упал" in output

@@ -17,6 +17,7 @@ from rob_box_teleop.stuck_against import (
     INSCRIBED_COST,
     LETHAL_COST,
     PROGRESS_RADIUS_M,
+    PROGRESS_YAW_RAD,
     STUCK_WINDOW_S,
     StuckAgainst,
     command_is_motion,
@@ -466,3 +467,112 @@ def test_guard_corridor_wall_is_a_failure_side_touch_strip_is_not():
         refused.append(controller_stuck(i * 0.05, 0.0, 0.0, vx, 0.0, ORIGIN, ORIGIN, RES, SIZE, SIZE, grid))
     assert refused[-1] is True
     assert not any(refused[: commanded_until + 1])
+
+
+# --- поворот на месте — тоже прогресс (#5512) ----------------------------------------------------------------
+
+
+def _turn_in_place(checker: StuckAgainst, rate_rad_s: float, seconds: float = STUCK_WINDOW_S, swing_rad: float = 0.0):
+    """Корпус на месте 2 с под командой: крутится со скоростью ``rate_rad_s`` или качается на ``±swing_rad``."""
+    refused = []
+    steps = int(round(seconds / 0.05))
+    for i in range(steps + 1):
+        t = i * 0.05
+        yaw = rate_rad_s * t if swing_rad == 0.0 else swing_rad * math.sin(2.0 * math.pi * t)
+        refused.append(checker.update(t, (0.0, 0.0, yaw), commanded=True, vx=0.1 if i == 0 else 0.0))
+    return refused
+
+
+def test_turn_in_place_is_progress_not_a_failure():
+    """Стенд HIL 12.12.2026 (#5512): подъезд доворачивает корпус на месте у стены, центр стоит, команда держится.
+
+    До правки признак сходился на первом же полном окне, и FollowPath срывался. Разворот 0.6 рад/с — скорость
+    доворота подъезда и предел DWB (`max_vel_theta`).
+    """
+    assert not any(_turn_in_place(StuckAgainst(), rate_rad_s=0.6))
+    assert not any(_turn_in_place(StuckAgainst(), rate_rad_s=-0.6))
+    # Конец доворота подъезда: скорость падает до допуска курса 0.17 рад/с — всё ещё поворот.
+    assert not any(_turn_in_place(StuckAgainst(), rate_rad_s=0.17))
+
+
+def test_body_that_does_not_turn_is_still_refused():
+    """Корпус стоит и не крутится — признак сходится, как раньше; через π курс не «разворачивается» сам."""
+    assert _turn_in_place(StuckAgainst(), rate_rad_s=0.0)[-1]
+    checker = StuckAgainst()
+    refused = False
+    for i in range(int(round(STUCK_WINDOW_S / 0.05)) + 1):
+        # Один и тот же курс, записанный то как +π, то как −π: это не поворот.
+        refused = checker.update(i * 0.05, (0.0, 0.0, math.pi if i % 2 else -math.pi), commanded=True)
+    assert refused
+
+
+def test_wiggle_below_the_turn_threshold_is_not_progress():
+    """Упёртый корпус качается на ±0.08 рад (колёса буксуют, DWB перебирает повороты) — размах 0.16, не поворот."""
+    assert 2 * 0.08 < PROGRESS_YAW_RAD
+    assert _turn_in_place(StuckAgainst(), rate_rad_s=0.0, swing_rad=0.08)[-1]
+    # Размах больше порога — уже поворот.
+    assert not _turn_in_place(StuckAgainst(), rate_rad_s=0.0, swing_rad=PROGRESS_YAW_RAD / 2 + 0.05)[-1]
+
+
+def test_turn_threshold_is_the_angle_dwb_calls_a_move():
+    """Порог поворота — `oscillation_reset_angle` DWB (умолчание 0.2 рад): после него корпус «сдвинулся».
+
+    В nav2_params.yaml ключ не задан ни у одного из контроллеров; появится — число должно совпасть.
+    """
+    from pathlib import Path
+
+    import yaml
+
+    repo = Path(__file__).resolve().parents[3]
+    doc = yaml.safe_load((repo / "docker/main/config/nav2/nav2_params.yaml").read_text(encoding="utf-8"))
+    server = doc["controller_server"]["ros__parameters"]
+    assert PROGRESS_YAW_RAD == pytest.approx(0.2)
+    for name in server["controller_plugins"]:
+        assert server[name].get("Oscillation.oscillation_reset_angle", 0.2) == pytest.approx(PROGRESS_YAW_RAD)
+
+
+def test_stuck_turn_is_progress_only_while_the_turn_is_inside_the_window():
+    """Довернул и встал: через окно без поворота и без хода признак снова сходится."""
+    checker = StuckAgainst()
+    refused = False
+    for i in range(121):
+        t = i * 0.05
+        yaw = min(0.6 * t, 0.9)  # 1.5 с поворота, дальше корпус стоит
+        refused = checker.update(t, (0.0, 0.0, yaw), commanded=True)
+        if t <= 1.5 + STUCK_WINDOW_S - 0.4:
+            assert not refused, t
+    assert refused
+
+
+#: Стенд HIL 12.12.2026, случай 1 (#5512): курс корпуса по истине Gazebo за 2 с до срыва FollowPath, рад от начала
+#: окна, шаг 0.05 с. Контроллер 0.6 с вёл нос в плюс, подъезд развернул его в минус; центр сместился на 0.033 м.
+REVERSAL_ON_THE_STAND = (
+    0.000, 0.000, 0.003, 0.008, 0.016, 0.026, 0.039, 0.054, 0.071, 0.091, 0.114, 0.138, 0.158, 0.176,
+    0.191, 0.204, 0.214, 0.222, 0.227, 0.230, 0.230, 0.227, 0.223, 0.215, 0.206, 0.193, 0.179, 0.161,
+    0.142, 0.119, 0.095, 0.067, 0.038, 0.008, -0.022, -0.052, -0.082, -0.112, -0.142, -0.172, -0.202,
+)  # fmt: skip
+
+
+def test_reversal_recorded_on_the_stand_is_a_turn_not_a_stuck_body():
+    """Корпус повернул в одну сторону и пошёл обратно: курс почти прежний, а движение было.
+
+    К срыву корпус шёл на 0.6 рад/с. От начала окна курс отличался самое большее на 0.23 рад — на 0.03 выше
+    порога, случайно; размах за окно — 0.43 рад. Поэтому мера — размах, а не отклонение от начала окна.
+    """
+    assert max(abs(turn) for turn in REVERSAL_ON_THE_STAND) < PROGRESS_YAW_RAD + 0.05
+    assert max(REVERSAL_ON_THE_STAND) - min(REVERSAL_ON_THE_STAND) > 2 * PROGRESS_YAW_RAD
+    checker = StuckAgainst()
+    for i, turn in enumerate(REVERSAL_ON_THE_STAND):
+        assert not checker.update(i * 0.05, (0.0, 0.0, 1.117 + turn), commanded=True), i
+
+
+def test_turn_there_and_back_is_judged_by_its_span():
+    """Туда 0.15 рад и обратно на столько же: от начала окна не дальше 0.15, размах 0.30 — это поворот."""
+    checker = StuckAgainst()
+    refused = False
+    for i in range(41):
+        t = i * 0.05
+        yaw = 0.15 * math.sin(math.pi * t)  # +0.15 к 0.5 с, −0.15 к 1.5 с
+        refused = checker.update(t, (0.0, 0.0, yaw), commanded=True)
+    assert not refused
+    assert 0.15 < PROGRESS_YAW_RAD < 0.30

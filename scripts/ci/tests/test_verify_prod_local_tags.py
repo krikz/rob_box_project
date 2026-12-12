@@ -12,6 +12,7 @@ ROBBOX_REGISTRY_HOST. Живой реестр — только источник 
 """
 
 import http.server
+import importlib.util
 import os
 import re
 import shutil
@@ -121,6 +122,44 @@ def _repo_copy(tmp_path: Path, pins: dict, tag: str) -> Path:
     return root
 
 
+ROLES = ("main", "vision", "sound")
+STATIC_NOTE = "(постоянный тег из compose)"
+
+
+def _with_real_compose(root: Path) -> Path:
+    """Кладёт в копию репо compose трёх ролей из репозитория: из них скрипт берёт постоянные теги."""
+    for role in ROLES:
+        target = root / "docker" / role
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / "docker" / role / "docker-compose.yaml", target)
+    return root
+
+
+def _release_builder():
+    """scripts/build/release.py как модуль: второй читатель постоянных тегов (сборщик релиза)."""
+    spec = importlib.util.spec_from_file_location(
+        "release_for_static_tags", ROOT / "scripts" / "build" / "release.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _static_tags_by_release_builder() -> set:
+    release_py = _release_builder()
+    tags = set()
+    for role in ROLES:
+        compose = yaml.safe_load(
+            (ROOT / "docker" / role / "docker-compose.yaml").read_text(encoding="utf-8")
+        )
+        tags |= set(release_py.compose_static_images(compose).values())
+    return tags
+
+
+def _static_lines(stdout: str) -> list:
+    return [line.strip() for line in stdout.splitlines() if STATIC_NOTE in line]
+
+
 def _run(root: Path, tag: str, registry_addr: str):
     env = dict(os.environ)
     env["ROBBOX_REGISTRY_HOST"] = registry_addr
@@ -195,6 +234,69 @@ def test_missing_pin_file_for_tag_is_an_error(tmp_path, registry):
 
     assert proc.returncode == 2, proc.stdout + proc.stderr
     assert ".image-versions.latest" in proc.stdout
+
+
+def test_static_compose_images_are_checked_with_the_pins(tmp_path, registry):
+    """ADR-0179: образ роутера zenoh назван в compose целиком, пина у него нет. Предпроверка
+    берёт его тег из compose и ищет в registry вместе с пинами. Теги — те же, что закрепляет
+    сборщик релиза: два читателя одного compose не расходятся."""
+    static_tags = _static_tags_by_release_builder()
+    assert static_tags, "в compose ролей нет ни одного своего образа с постоянным тегом"
+    root = _with_real_compose(_repo_copy(tmp_path, STAGING_PINS, "dev"))
+    addr = registry(_all_images(STAGING_PINS, "dev-04556b7") | static_tags)
+
+    proc = _run(root, "dev", addr)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _static_lines(proc.stdout) == [f"✅ {tag} {STATIC_NOTE}" for tag in sorted(static_tags)]
+    assert "все 16 пинов" in proc.stdout
+    assert "::error" not in proc.stdout
+
+
+def test_missing_static_compose_image_fails_closed_before_any_ssh(tmp_path, registry):
+    """Образа роутера нет в registry: плата получила бы новый compose без образа. Деплой
+    останавливается здесь, сообщение называет тег и workflow, который образ собирает."""
+    static_tags = _static_tags_by_release_builder()
+    root = _with_real_compose(_repo_copy(tmp_path, STAGING_PINS, "dev"))
+    addr = registry(_all_images(STAGING_PINS, "dev-04556b7"))
+
+    proc = _run(root, "dev", addr)
+
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert _static_lines(proc.stdout) == [f"❌ {tag} {STATIC_NOTE}" for tag in sorted(static_tags)]
+    errors = [line for line in proc.stdout.splitlines() if line.startswith("::error")]
+    # Три роли называют один тег: сообщение одно на тег, а не по одному на роль.
+    assert len(errors) == len(static_tags), proc.stdout
+    for tag in static_tags:
+        assert any(tag in line and "L: Build Zenoh Router" in line for line in errors), proc.stdout
+    assert f"образов с постоянным тегом нет: {len(static_tags)}" in proc.stdout
+    # Пины при этом на месте: отказ назван своим именем, а не «пина нет».
+    assert "отсутствующих в registry 0" in proc.stdout
+
+
+def test_only_a_tag_without_variables_counts_as_static(tmp_path, registry):
+    """Образ сборки (переменные в теге) и сторонний образ постоянным тегом не считаются;
+    пояснение после тега не мешает. Сборщик релиза читает тот же compose так же."""
+    compose_text = (
+        "services:\n"
+        "  built:\n"
+        "    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:teleop-${ROS_DISTRO:-humble}-${TELEOP_TAG:-${IMAGE_TAG}}\n"
+        "  channel:\n"
+        "    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:supercollider-${IMAGE_TAG:-local}\n"
+        "  fixed:\n"
+        "    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:tool-1.2.3-fix  # пояснение после тега\n"
+        "  foreign:\n"
+        "    image: grafana/promtail:3.6.11\n"
+    )
+    root = _repo_copy(tmp_path, STAGING_PINS, "dev")
+    (root / "docker" / "main" / "docker-compose.yaml").write_text(compose_text, encoding="utf-8")
+    addr = registry(_all_images(STAGING_PINS, "dev-04556b7"))
+
+    proc = _run(root, "dev", addr)
+
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert _static_lines(proc.stdout) == [f"❌ tool-1.2.3-fix {STATIC_NOTE}"]
+    assert _release_builder().compose_static_images(yaml.safe_load(compose_text)) == {"fixed": "tool-1.2.3-fix"}
 
 
 def test_image_name_rule_matches_compose():

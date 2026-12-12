@@ -121,6 +121,24 @@ def test_silence_starts_its_own_ring_animation_and_stages_answer_skipped_until_i
     assert ring.calls[-1] == ("trace",) and timers.pending[-1].cancelled and reflex.mode == rr.REST
 
 
+def test_silence_change_returns_the_mode_and_counts_the_frames_the_ring_took():
+    """#3984: смена тишины отдаёт режим кольца, а счётчик кадров показывает, что анимация шла, а не встала."""
+    reflex, _ring, timers, _a = _make()
+    assert reflex.on_state("silenced") == "silence" and reflex.silence_frames == 1
+    assert reflex.on_state("silenced") is None               # тишина не менялась - сообщать нечего
+    timers.fire_last()
+    timers.fire_last()
+    assert reflex.silence_frames == 3
+    assert reflex.on_state("idle") == rr.REST and reflex.silence_frames == 3   # итог тишины читается после выхода
+    assert reflex.on_state("idle") is None
+    assert reflex.on_state("silenced") == "silence" and reflex.silence_frames == 1   # новая тишина - новый счёт
+
+
+def test_silence_without_the_ring_returns_rest_and_counts_no_frames():
+    reflex, _ring, _timers, _a = _make(alive=False)
+    assert reflex.on_state("silenced") == rr.REST and reflex.silence_frames == 0
+
+
 def test_silence_animation_is_a_slow_even_breath_not_a_flash():
     frames = rr.SILENCE_FRAMES
     assert len(frames) == rr.SILENCE_STEPS and rr.SILENCE_STEP_S * rr.SILENCE_STEPS >= 4.0

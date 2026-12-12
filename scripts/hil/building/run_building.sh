@@ -102,7 +102,7 @@ tool() {
     b64=$(printf '%s' "$2" | base64 | tr -d '\n')
     {
         printf '%s TOOL %s %s\n' "$(date -u +%FT%TZ)" "$1" "$2"
-        ssh "${SSH_OPTS[@]}" "$HIL_SOUND_HOST" "docker exec -i voice-assistant bash -lc 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; python3 - $1 $b64 90'" \
+        ssh "${SSH_OPTS[@]}" "$HIL_SOUND_HOST" "docker exec -i voice-assistant /ros_scripts/ros_tool.sh bash -lc 'source /opt/ros/humble/setup.bash; source /ws/install/setup.bash; python3 - $1 $b64 90'" \
             <"$REPO_ROOT/scripts/music/live_check_mcp_call.py" 2>&1 || echo "TOOL_FAILED $1 rc=$?"
     } >>"$OUT/tools.log"
 }
@@ -129,7 +129,7 @@ fetch() {
 # ── предусловия ─────────────────────────────────────────────────────────────────────────────
 
 preflight() {  # preflight <ждём режим rtabmap: mapping|localization|any>
-    local d="$OUT/preflight" fmt line world mode
+    local d="$OUT/preflight" fmt line world mode host before remote
     need_loc_metrics
     mkdir -p "$d"
     if [ -f "$STAND_LOCK" ]; then cat "$STAND_LOCK" >"$d/stand_lock.txt"; else : >"$d/stand_lock.txt"; fi
@@ -140,12 +140,13 @@ preflight() {  # preflight <ждём режим rtabmap: mapping|localization|an
         rsh "$HIL_SOUND_HOST" "docker inspect -f '$fmt' voice-assistant 2>&1"
         rsh "$HIL_SANDBOX_HOST" "docker inspect -f '$fmt' $GZ 2>&1"
     } >"$d/inspect.txt" || true
-    {
-        echo "local $(date +%s.%N)"
-        for host in "$HIL_MAIN_HOST" "$HIL_SOUND_HOST" "$HIL_SANDBOX_HOST"; do
-            echo "$host $(rsh "$host" 'date +%s.%N' || echo nan)"
-        done
-    } >"$d/clock.txt"
+    # Смещение часов — время платы минус середина между локальными отметками до и после вызова ssh
+    # (verdicts.py). С одной отметкой до первого вызова к смещению прибавлялось время всех предыдущих ssh.
+    for host in "$HIL_MAIN_HOST" "$HIL_SOUND_HOST" "$HIL_SANDBOX_HOST"; do
+        before=$(date +%s.%N)
+        remote=$(rsh "$host" 'date +%s.%N' || echo nan)
+        echo "$host $remote $before $(date +%s.%N)"
+    done >"$d/clock.txt"
     line=$("$PY" -X utf8 "$(pypath "$REPO_ROOT/scripts/hil/checks/verdicts.py")" preflight "$(pypath "$d")" \
         --owner "$BUILDING_OWNER" --need "nav2 twist-mux proximity-guard rtabmap voice-assistant $GZ" || true)
     echo "$line" | tee -a "$OUT/run.log"
