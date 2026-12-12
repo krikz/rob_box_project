@@ -124,8 +124,8 @@ from rob_box_dialog.speaker_adapter import asks_recognized, known_voice_register
 from rob_box_dialog.window_reset import WindowGuard, reset_if_idle, reset_window
 from rob_box_dialog.words import (asks_own_memory_condition, asks_question, asks_to_listen, has_form,
                                   music_stop_claimed, same_stop_rest)
-from rob_box_dialog.tools_view import (available_tools, catalogs_asked, library_asked, music_asked, needs_words,
-                                       robot_asked, show_asked, speech_asked, voice_asked, voice_named)
+from rob_box_dialog.tools_view import (abilities_asked, available_tools, catalogs_asked, library_asked, music_asked,
+                                       needs_words, robot_asked, show_asked, speech_asked, voice_asked, voice_named)
 from rob_box_dialog.turn_log import (PERFORM_STARTED, TOOL, USER, TurnAggregate, TurnLog, phrase_label, results_of,
                                      speaker_label)
 
@@ -452,6 +452,8 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
     (``tools_view.music_asked``); песня и рэп ставят её по смыслу (``knowledge.PERFORM_BACKING_BY_KIND``).
     ``library`` — реплика просит найти в библиотеке (``tools_view.library_asked``): ``memory_save`` в этом ходе
     закрыт. ``needs_speech`` — реплика просит говорить (``tools_view.speech_asked``): одну мигалку ход не принимает.
+    ``abilities`` — реплика спрашивает, что робот умеет (``tools_view.abilities_asked``, #5538): рассказ об умениях
+    гарды обещаний не судят.
     Имена — только голосов звучащего провайдера (``grammar.own_voices``): голос реплики модель берёт из его каталога, а
     имя голоса другого провайдера («Антон» — и голос Яндекса, и человек) форму не открывает."""
     names = tuple(name for entry in own_voices(voices) for name in entry if name)
@@ -463,6 +465,7 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
         backing=music_asked(turn.text),
         library=library_asked(turn.text),
         needs_speech=speech_asked(turn.text),
+        abilities=abilities_asked(turn.text),
         text=turn.text,
     )
 
@@ -911,6 +914,15 @@ def wordless(engine: "TurnEngine", turn: "_Turn") -> bool:
     return turn.source in WORDLESS or not turn.text
 
 
+def sing_label(form: Form) -> str:
+    """Путь пения для строки лога формы: id пути хода; у пустого пути с формой — её семья («семья:beatbox»,
+    «семья:chimera»: по строке видно, что ход сужен, хотя хост пути не дал, rob_box_project#5492); иначе «-»."""
+    if form.sing:
+        return form.sing
+    family = kn.sing_family(form.sing, form.sing_over, form.text)
+    return f"семья:{family}" if family else "-"
+
+
 async def understand(engine: "TurnEngine", turn: "_Turn", snap: SessionSnapshot) -> None:
     """Ход к LLM (``TurnEngine._understand``), если его не проглотила тишина (:func:`hold_silence`) и на него не ответил
     код (:func:`answer_listen_only`, :func:`answer_recognized`), — в форме команды хода (:func:`command_form`):
@@ -922,9 +934,10 @@ async def understand(engine: "TurnEngine", turn: "_Turn", snap: SessionSnapshot)
     kinds = "" if form.backing else " подложка=песня,рэп"  # сказка, анекдот, стих - без бита, музыку не просили
     tools = list(form.closed_tools()) or "-"
     speech = " речь=нужна" if form.needs_speech else ""
+    abilities = " умения=вопрос" if form.abilities else ""  # рассказ об умениях гарды обещаний не судят (#5538)
     engine._log.info(
-        f"{LOG_MARK} форма команды: закрыты={list(form.closed()) or '-'} пение={form.sing or '-'}{over}"
-        f"{kinds} тулы={tools}{speech} turn={turn.turn_id}"
+        f"{LOG_MARK} форма команды: закрыты={list(form.closed()) or '-'} пение={sing_label(form)}{over}"
+        f"{kinds} тулы={tools}{speech}{abilities} turn={turn.turn_id}"
     )
     with turn_form(form):
         await engine._understand(turn, snap)
