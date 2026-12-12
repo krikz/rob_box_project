@@ -1,11 +1,12 @@
-# Стек площадки для пробы Э1 (ADR-0178 §4): роутер zenoh площадки и консоль Quest. Стоит на katana.
+# Стек площадки для пробы Э1 (ADR-0178 §4): роутер zenoh площадки, его ворота и консоль Quest. Стоит на katana.
 #
 # Порядок пробы целиком — docs/runbooks/quest-site-probe.md. Коротко, на katana:
 #
-#   cd ~/rob_box_project/docker/site
-#   export ZENOH_SITE_IP=<адрес katana в сети площадки> ROBOT_ID=<ID робота> QUEST_PIN=<PIN>
+#   cd <каталог стека>/docker/site
+#   export ZENOH_SITE_IP=<адрес katana в сети площадки> SITE_ROBOT_ADDRS=<адрес роутера робота в сети площадки>
+#   export ROBOT_ID=<ID робота> QUEST_PIN=<PIN>
 #   export SERVICE_IMAGE_PREFIX=<реестр>/krikz/rob_box QUEST_TAG=<тег образа quest, как на роботе>
-#   docker compose -p site -f compose.site.yaml up -d zenoh-site-router      # сначала роутер
+#   docker compose -p site -f compose.site.yaml up -d zenoh-site-gate        # роутер и ворота
 #   docker compose -p site -f compose.site.yaml up -d quest                  # затем консоль
 #   docker compose -p site -f compose.site.yaml down
 #
@@ -13,14 +14,16 @@
 # docker/*/docker-compose*.y*ml, а этот стек они запускать и проверять не должны.
 #
 # Обязательные переменные (умолчаний нет: без них compose падает, а не стартует с чужим значением):
-#   ZENOH_SITE_IP         адрес этой машины в сети площадки; на нём роутер принимает шлюзы роботов
+#   ZENOH_SITE_IP         адрес этой машины в сети площадки; на нём ворота принимают шлюзы роботов
+#   SITE_ROBOT_ADDRS      адреса, с которых приходят шлюзы роботов, через пробел. Остальным ворота отвечают 403
 #   ROBOT_ID              ID робота: пространство имён zenoh, в котором работает консоль
 #   QUEST_PIN             PIN входа в консоль. Умолчания из стека робота здесь нет намеренно
 #   SERVICE_IMAGE_PREFIX  откуда брать образ quest
 #   QUEST_TAG             тег образа quest; тот же, что на роботе (docker/sound/.image-versions.*)
 
 services:
-  # Роутер zenoh площадки: ws/<ZENOH_SITE_IP>:7448 — шлюзам роботов, tcp/127.0.0.1:7447 — сервисам этой машины.
+  # Роутер zenoh площадки. В сеть не слушает: tcp/127.0.0.1:7447 — сервисам этой машины,
+  # ws/127.0.0.1:7450 — шлюзам роботов от ворот (zenoh-site-gate).
   zenoh-site-router:
     image: eclipse/zenoh:1.10.2
     container_name: zenoh-site-router
@@ -36,14 +39,46 @@ services:
     memswap_limit: 256m
     environment:
       - RUST_LOG=zenoh=info
-      - ZENOH_SITE_IP=${ZENOH_SITE_IP:?задай адрес этой машины в сети площадки}
     volumes:
       - ./config:/site_config:ro
-      - ./scripts:/scripts:ro
-    entrypoint: ["/bin/sh", "/scripts/start_zenoh_site_router.sh"]
+    # Конфиг без подстановок: штатная точка входа образа запускает zenohd с этими аргументами.
+    command: ["-c", "/site_config/zenoh_site_router.json5"]
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8002/@/local/router || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  # Ворота роутера площадки: единственный порт стека для шлюзов роботов, <ZENOH_SITE_IP>:7448.
+  # Пускают только адреса из SITE_ROBOT_ADDRS, остальным — 403 (ADR-0178 §2.5, config/Caddyfile.gate).
+  zenoh-site-gate:
+    image: caddy:2-alpine
+    container_name: zenoh-site-gate
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "4"
+    network_mode: host
+    mem_limit: 128m
+    memswap_limit: 128m
+    environment:
+      - ZENOH_SITE_IP=${ZENOH_SITE_IP:?задай адрес этой машины в сети площадки}
+      - SITE_ROBOT_ADDRS=${SITE_ROBOT_ADDRS:?задай адреса, с которых приходят шлюзы роботов}
+    volumes:
+      - ./config:/site_config:ro
+      - ./scripts:/scripts:ro
+    entrypoint: ["/bin/sh", "/scripts/start_site_gate.sh"]
+    depends_on:
+      zenoh-site-router:
+        condition: service_healthy
+    restart: unless-stopped
+    # Проверка с самой машины: её адреса в списке роботов нет, поэтому живые ворота отвечают ей 403.
+    # Другой ответ значит, что ворота не работают или открыты всем.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qS -O /dev/null http://$$ZENOH_SITE_IP:7448/ 2>&1 | grep -q 'HTTP/1.1 403'"]
       interval: 10s
       timeout: 5s
       retries: 6

@@ -1,8 +1,9 @@
 # Проба Э1: консоль Quest с площадки — подъём, замеры и снятие (ADR-0178)
 
-> **Состояние.** Порядок составлен 11.12.2026 по пробе на ПК (ADR-0178 §7). На роботе и на katana он
-> **не исполнялся**. Первое исполнение делают вместе: тот, кто ведёт сервис обновления, и тот, кто ведёт
-> навигацию и стенд HIL. После первого исполнения этот абзац заменяют записью о нём.
+> **Состояние.** Порядок составлен 11.12.2026 по пробе на ПК (ADR-0178 §7). Сторона площадки (разделы 3.1,
+> 3.2, 3.5 и вход с ПК из 3.6) исполнена на katana 12.12.2026 без робота: запись — #5408, комментарий от
+> 12.12.2026. Шаги с роботом (3.3, 3.4, замеры раздела 4) **не исполнялись**. Первое исполнение делают вместе:
+> тот, кто ведёт консоль, и тот, кто ведёт навигацию и стенд HIL. После него этот абзац заменяют записью о нём.
 >
 > **Замеры** — раздел 4. Он составлен вместе с тем, кто ведёт навигацию (11.12.2026), и тоже не исполнялся.
 > Инструменты записи и разбора — `scripts/quest/probe_record.sh` и `scripts/quest/probe_stop_times.py`. Они проверены
@@ -13,12 +14,16 @@
 
 ```
 шлем, ПК ──https, wss──▶ katana: консоль (quest) ──tcp 127.0.0.1──▶ katana: роутер площадки
+                                                                            ▲ ws 127.0.0.1:7450
+                                                             katana: ворота (только адреса роботов)
                                                                             ▲ ws/7448
 робот: узлы ──▶ роутер Main Pi ◀──tcp── шлюз на Main Pi ────────────────────┘
 ```
 
 - Роутер Main Pi не меняется и не перезапускается.
 - Через шлюз проходит только белый список `docker/main/config/site_gateway/whitelist.yaml`.
+- Роутер площадки слушает только `127.0.0.1`. В сеть площадки открыты ворота: они пускают к роутеру только
+  адреса роботов, остальным отвечают 403 (ADR-0178 §2.5).
 - Консоль на площадке в Э1 — образ робота (`linux/arm64`) под эмуляцией. Задержка завышена.
 
 ## 2. Условия начала
@@ -26,54 +31,60 @@
 1. Main Pi обновлён (#5369) и принят.
 2. Стенд HIL свободен. Тот, кто ведёт навигацию, участвует в пробе.
 3. Владелец у робота. Робот стоит на подставке: колёса не касаются пола.
-4. На katana и на трёх платах чекаут `develop` не старше PR со стеком площадки.
+4. На трёх платах чекаут `develop` не старше PR со стеком площадки. На katana стек стоит в своём каталоге —
+   отдельном клоне `develop` (`~/rob_box_site/repo`): общий `~/rob_box_project` там обновлять нельзя, им
+   пользуются раннеры сборки. Клону хватает каталогов `docker/site`, `docker/common`, `docker/sound/config`,
+   `docker/sound/scripts/quest`.
 5. Известны значения:
 
 | Имя | Что это | Где взять |
 |---|---|---|
 | `ZENOH_SITE_IP` | адрес katana в сети площадки | `ip -4 -br addr` на katana |
-| адрес роутера робота в сети площадки | с него приходит соединение шлюза | `docs/runbooks/katana-address-move.md` |
+| `SITE_ROBOT_ADDRS` | адрес роутера робота в сети площадки: с него приходит соединение шлюза. Несколько роботов — через пробел | `docs/runbooks/katana-address-move.md` |
 | `ROBOT_ID` | ID робота | `docker/sound/.env` на Sound Pi |
 | `QUEST_TAG` | тег образа `quest` на роботе | `docker inspect rob-box-quest --format '{{.Config.Image}}'` на Sound Pi |
-| `SERVICE_IMAGE_PREFIX` | реестр образов | та же строка, часть до `:quest-` |
+| `SERVICE_IMAGE_PREFIX` | реестр образов. На katana — `localhost:5000/krikz/rob_box`: реестр работает на ней же, а по адресу `192.168.2.122:5000` её Docker образ не берёт («server gave HTTP response to HTTPS client») | — |
 | `QUEST_PIN` | PIN входа в консоль | назначает владелец; в репозиторий не записывать |
+
+Значения удобно держать в файле вне репозитория с правами 600 (`~/rob_box_site/site.env`) и подставлять
+перед командами: `set -a; . ~/rob_box_site/site.env; set +a`.
 
 ## 3. Подъём
 
 Каждый шаг заканчивается проверкой. Проверка не прошла — перейдите к разделу 5.
 
-### 3.1. katana: закрыть порт роутера площадки от всех, кроме робота
+### 3.1. katana: кого пускают ворота
 
-В Э1 у роутера площадки нет проверки подлинности. Любой узел сети площадки, который дошёл до `ws/7448`, может
-публиковать в 12 тем белого списка, в том числе в `/cmd_vel_quest`. Поэтому порт открывают только роутеру робота.
+У роутера площадки нет проверки подлинности. Любой узел, который дошёл до его порта `ws`, может публиковать
+в 12 тем белого списка, в том числе в `/cmd_vel_quest`. Поэтому роутер слушает только `127.0.0.1`, а в сеть
+площадки смотрят ворота: они передают роутеру соединения только с адресов из `SITE_ROBOT_ADDRS`.
 
-```bash
-sudo iptables -I INPUT 1 -p tcp --dport 7448 ! -s <адрес роутера робота> -j DROP
-sudo iptables -S INPUT | grep 7448
-```
+Проверка до запуска: в `SITE_ROBOT_ADDRS` стоит адрес роутера робота в сети площадки, и больше ничего. Адреса
+ПК, шлема и самой katana в списке быть не должно. Пустой список, `0.0.0.0`, маска сети или адрес самой katana —
+ворота не стартуют и называют причину.
 
-Проверка: вторая команда печатает правило. Правило живёт до перезагрузки katana.
-
-### 3.2. katana: роутер площадки
+### 3.2. katana: роутер площадки и ворота
 
 ```bash
-cd ~/rob_box_project/docker/site
-export ZENOH_SITE_IP=<адрес katana> ROBOT_ID=<ID робота> QUEST_PIN=<PIN>
-export SERVICE_IMAGE_PREFIX=<реестр>/krikz/rob_box QUEST_TAG=<тег>
-docker compose -p site -f compose.site.yaml up -d zenoh-site-router
-docker inspect zenoh-site-router --format '{{.State.Health.Status}}'
-ss -ltn | grep -E ':(7447|7448)\s'
+cd ~/rob_box_site/repo/docker/site
+set -a; . ~/rob_box_site/site.env; set +a
+docker compose -p site -f compose.site.yaml up -d zenoh-site-gate
+docker inspect zenoh-site-router zenoh-site-gate --format '{{.Name}} {{.State.Health.Status}}'
+ss -ltn | grep -E ':(7447|7448|7450|8002)\s'
+curl -s -o /dev/null -w '%{http_code}\n' http://$ZENOH_SITE_IP:7448/
 ```
 
-Проверка: состояние `healthy`; порт 7447 слушает `127.0.0.1`, порт 7448 — адрес katana.
+Проверка: оба контейнера `healthy`; порты 7447, 7450 и 8002 слушают `127.0.0.1`, порт 7448 — адрес katana;
+последняя команда печатает `403`: katana в списке роботов нет, и ворота её не пускают.
 
-С машины оператора порт 7448 закрыт (PowerShell):
+С машины оператора (PowerShell):
 
 ```powershell
-Test-NetConnection <адрес katana> -Port 7448
+curl.exe -s -o NUL -w "%{http_code}`n" http://<адрес katana>:7448/
+Test-NetConnection <адрес katana> -Port 7450
 ```
 
-Проверка: `TcpTestSucceeded : False`.
+Проверка: первая команда печатает `403`; у второй `TcpTestSucceeded : False`.
 
 ### 3.3. Sound Pi: остановить консоль робота
 
@@ -106,13 +117,16 @@ docker ps --format '{{.Names}} {{.Status}}' | sed 's/ (.*//; s/Up .*/Up/' | sort
 ### 3.5. katana: консоль
 
 ```bash
-cd ~/rob_box_project/docker/site
+cd ~/rob_box_site/repo/docker/site
+set -a; . ~/rob_box_site/site.env; set +a
 docker compose -p site -f compose.site.yaml up -d quest
 docker logs --tail 30 rob-box-quest-site
 docker inspect rob-box-quest-site --format '{{.State.Health.Status}}'
 ```
 
-Образ под эмуляцией стартует медленно: ждите `healthy` до пяти минут.
+Образ под эмуляцией стартует медленнее родного: 12.12.2026 на katana сервер WebSocket поднялся через 18 с
+после запуска контейнера. Состояние `healthy` значит только, что процессы живы; готовность — строка
+`Quest WSS server listening` в журнале.
 
 Проверка: состояние `healthy`; в журнале есть строка `Запуск ros2 run rob_box_quest quest_node` и нет
 строки `quest_node завершился`.
@@ -291,9 +305,9 @@ sudo iptables -D OUTPUT -p tcp -d <адрес katana> --dport 7448 -j DROP
 
 ```bash
 # katana
-cd ~/rob_box_project/docker/site
+cd ~/rob_box_site/repo/docker/site
+set -a; . ~/rob_box_site/site.env; set +a
 docker compose -p site -f compose.site.yaml down
-sudo iptables -D INPUT -p tcp --dport 7448 ! -s <адрес роутера робота> -j DROP
 
 # Main Pi
 cd ~/rob_box_project/docker/main
@@ -304,7 +318,8 @@ docker start rob-box-quest
 docker inspect rob-box-quest --format '{{.State.Health.Status}}'
 ```
 
-Проверка: на Main Pi нет контейнера `zenoh-site-gateway`; на katana нет `zenoh-site-router` и `rob-box-quest-site`;
+Проверка: на Main Pi нет контейнера `zenoh-site-gateway`; на katana нет `zenoh-site-router`, `zenoh-site-gate`
+и `rob-box-quest-site`;
 на Sound Pi `rob-box-quest` в состоянии `healthy`; консоль робота открывается из Wi-Fi робота, как до пробы.
 
 Для `compose down` на katana нужны те же переменные окружения, что для подъёма (раздел 3.2).
@@ -314,7 +329,7 @@ docker inspect rob-box-quest --format '{{.State.Health.Status}}'
 | Что видно | Что посмотреть |
 |---|---|
 | шлюз не `healthy` | `docker logs zenoh-site-gateway`: стартовый скрипт называет неверную переменную |
-| у шлюза один сосед-роутер | адрес и порт в `ZENOH_SITE_ENDPOINT`; правило `iptables` на katana (раздел 3.1); не осталось ли правило замера 4.2 |
+| у шлюза один сосед-роутер | адрес и порт в `ZENOH_SITE_ENDPOINT`; журнал ворот на katana (`docker logs zenoh-site-gate`): строка с адресом робота и `"status": 403` значит, что этого адреса нет в `SITE_ROBOT_ADDRS` (раздел 3.1); не осталось ли правило замера 4.2 |
 | консоль открылась, данных робота нет | `docker logs rob-box-quest-site`; имя темы в `docker/main/config/site_gateway/whitelist.yaml` |
 | карты в консоли нет | ожидаемо: истории у `/rtabmap/map` через шлюз нет, большое сообщение в линк не проходит (ADR-0178 §2.4) |
 | после обрыва связи действие в консоли не завершается | ожидаемо: вызов, сделанный во время обрыва, остаётся без ответа (ADR-0178 §5) |
