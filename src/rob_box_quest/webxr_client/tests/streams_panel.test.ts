@@ -11,24 +11,13 @@ import {
   formatKbps,
   formatRate,
   parseStreamsTargetId,
-  streamsTabLabel,
   streamsTargetId,
-  streamsTabCenter,
-  STREAMS_PANEL_ANGLE_DEG,
-  STREAMS_PANEL_H_M,
-  STREAMS_TAB_H_M,
-  STREAMS_TAB_TARGET_ID
+  STREAMS_PANEL_ANGLE_DEG
 } from "../src/scene/streams_panel";
 import { SUPERVISOR_PANEL_ANGLE_DEG } from "../src/scene/supervisor_panel";
 import { VOICE_PIPELINE_ANGLE_DEG } from "../src/scene/voice_pipeline_panel";
-import {
-  CONSOLE_DISTANCE_M,
-  CONSOLE_TOP_ELEVATION_DEG,
-  OPERATOR_EYE_HEIGHT_M,
-  consolePoint,
-  consolePose,
-  sightAngles
-} from "../src/scene/console_layout";
+import { consoleFoldTargetId } from "../src/scene/console_fold";
+import { CONSOLE_DISTANCE_M, OPERATOR_EYE_HEIGHT_M, consolePose } from "../src/scene/console_layout";
 import type { SubscriptionsView } from "../src/state/subscription_manager";
 
 beforeAll(() => {
@@ -143,55 +132,18 @@ describe("createStreamsPanel", () => {
   });
 });
 
-describe("streams tab (VR toggle, #3150 хвост)", () => {
-  it("tab id is not parsed as a panel button", () => {
-    expect(parseStreamsTargetId(STREAMS_TAB_TARGET_ID)).toBeNull();
+describe("hide / show (в шлеме — console_fold.ts, #3150 хвост и #5550)", () => {
+  it("fold target ids are not parsed as panel buttons", () => {
+    expect(parseStreamsTargetId(consoleFoldTargetId("streams", "hide"))).toBeNull();
+    expect(parseStreamsTargetId(consoleFoldTargetId("streams", "show"))).toBeNull();
   });
 
-  it("sits just above the console's top edge, on its plane and azimuth", () => {
-    const pose = consolePose(STREAMS_PANEL_ANGLE_DEG);
-    const tab = streamsTabCenter();
-    const tabSight = sightAngles(tab);
-    // Над верхней кромкой пульта (а не у ног под нижней)…
-    expect(tabSight.elevationDeg).toBeGreaterThan(CONSOLE_TOP_ELEVATION_DEG);
-    expect(tabSight.elevationDeg).toBeLessThan(CONSOLE_TOP_ELEVATION_DEG + 5);
-    expect(tabSight.azimuthDeg).toBeCloseTo(STREAMS_PANEL_ANGLE_DEG, 6);
-    // …вплотную: зазор между кромкой пульта и вкладкой меньше её высоты.
-    const topEdge = consolePoint(pose, 0, STREAMS_PANEL_H_M / 2);
-    const gap = Math.hypot(tab.x - topEdge.x, tab.y - topEdge.y, tab.z - topEdge.z) - STREAMS_TAB_H_M / 2;
-    expect(gap).toBeGreaterThan(0);
-    expect(gap).toBeLessThan(STREAMS_TAB_H_M);
-  });
-
-  it("the tab mesh stands where streamsTabCenter says, tilted like the console", () => {
-    const p = createStreamsPanel();
-    const tab = streamsTabCenter();
-    expect(p.tab.position.x).toBeCloseTo(tab.x, 6);
-    expect(p.tab.position.y).toBeCloseTo(tab.y, 6);
-    expect(p.tab.position.z).toBeCloseTo(tab.z, 6);
-    expect(p.tab.rotation.x).toBeCloseTo(p.object.rotation.x, 6);
-    expect(p.tab.rotation.y).toBeCloseTo(p.object.rotation.y, 6);
-    p.dispose();
-  });
-
-  it("label says what the click will do", () => {
-    expect(streamsTabLabel(true)).toMatch(/скрыть/i);
-    expect(streamsTabLabel(false)).toMatch(/показать/i);
-  });
-
-  it("setVisible hides the panel but the tab stays outside its group", () => {
+  it("setVisible hides the whole console group and shows it again", () => {
     const p = createStreamsPanel();
     expect(p.isVisible()).toBe(true);
     p.setVisible(false);
     expect(p.isVisible()).toBe(false);
     expect(p.object.visible).toBe(false);
-    // Вкладка — не потомок группы панели: скрытая панель её не прячет.
-    let inside = false;
-    p.object.traverse((o) => {
-      if (o === p.tab) inside = true;
-    });
-    expect(inside).toBe(false);
-    expect(p.tab.visible).toBe(true);
     p.setVisible(true);
     expect(p.object.visible).toBe(true);
     p.dispose();

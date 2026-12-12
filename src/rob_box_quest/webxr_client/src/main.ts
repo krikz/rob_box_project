@@ -1915,7 +1915,7 @@ export function bootstrap(opts: BootstrapOptions): {
         break;
       // #3150: панель «ПОТОКИ».
       case "streams_panel":
-        bridge.toggleStreamsPanel();
+        bridge.toggleConsole("streams");
         break;
     }
   });
@@ -2053,7 +2053,8 @@ export function bootstrap(opts: BootstrapOptions): {
 
     if (ev.key === "m" || ev.key === "M" || ev.key === "ь" || ev.key === "Ь") {
       ev.preventDefault();
-      bridge.supervisorPanel.toggleVisible();
+      // Через мостик, а не напрямую: за пультом идёт его вкладка «ПОКАЗАТЬ …».
+      bridge.toggleConsole("modes");
     }
   }
   document.addEventListener("keydown", onHotKey);

@@ -128,8 +128,17 @@ describe("console ergonomics", () => {
     const before = dmm((1.1875 * 14) / 640, 2.4);
     expect(before).toBeCloseTo(10.8, 1);
     expect(now).toBeGreaterThan(before * 1.3);
-    // До нормы 20 dmm текущая вёрстка не дотягивает — это этап 2 (#5550).
+    // Одного переезда мало: строка 14 px и на пульте мельче нормы в 20 dmm.
     expect(now).toBeLessThan(20);
+  });
+
+  it("the norms in canvas pixels: text from 19 px, ray targets from 60 px", () => {
+    // Канвас пульта 640 px в высоту — около 1,08 dmm на пиксель.
+    const dmmPerPx = dmm(CONSOLE_HEIGHT_M / 640, CONSOLE_DISTANCE_M);
+    expect(19 * dmmPerPx).toBeGreaterThanOrEqual(20);
+    expect(18 * dmmPerPx).toBeLessThan(20);
+    expect(60 * dmmPerPx).toBeGreaterThanOrEqual(64);
+    expect(59 * dmmPerPx).toBeLessThan(64);
   });
 
   it("a 512×640 console spans about ±15° of azimuth", () => {

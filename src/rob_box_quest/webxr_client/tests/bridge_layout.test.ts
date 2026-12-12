@@ -21,16 +21,10 @@ import {
   tarsWingSectorDeg
 } from "../src/scene/captain_bridge";
 import { SUPERVISOR_PANEL_ANGLE_DEG, SUPERVISOR_PANEL_H_M, SUPERVISOR_PANEL_W_M } from "../src/scene/supervisor_panel";
-import {
-  STREAMS_PANEL_ANGLE_DEG,
-  STREAMS_PANEL_H_M,
-  STREAMS_PANEL_W_M,
-  STREAMS_TAB_H_M,
-  STREAMS_TAB_W_M,
-  streamsTabCenter
-} from "../src/scene/streams_panel";
+import { STREAMS_PANEL_ANGLE_DEG, STREAMS_PANEL_H_M, STREAMS_PANEL_W_M } from "../src/scene/streams_panel";
 import { VOICE_PIPELINE_ANGLE_DEG, VOICE_PIPELINE_H_M, VOICE_PIPELINE_W_M } from "../src/scene/voice_pipeline_panel";
-import { OPERATOR_EYE_HEIGHT_M, consolePose, sightAngles } from "../src/scene/console_layout";
+import { CONSOLE_FOLD_H_M, CONSOLE_SHOW_W_M, consoleFoldOffset } from "../src/scene/console_fold";
+import { OPERATOR_EYE_HEIGHT_M, consolePoint, consolePose, sightAngles } from "../src/scene/console_layout";
 import { bridgeShellBoxes, SHELL_HALF_D, SHELL_HALF_W, SHELL_HEIGHT } from "../src/scene/bridge_shell";
 
 // PanelManager по умолчанию: радиус 2.0 м, панель 1.2 × 0.7 м на высоте глаз (panel_manager.ts).
@@ -70,15 +64,26 @@ function consoles(): THREE.Mesh[] {
   ];
 }
 
-/** Вкладка «ПОТОКИ»: на плоскости своего пульта, над его верхней кромкой. */
-function streamsTab(): THREE.Mesh {
-  const pose = consolePose(STREAMS_PANEL_ANGLE_DEG);
-  const centre = streamsTabCenter();
-  const mesh = rect("streams-tab", STREAMS_TAB_W_M, STREAMS_TAB_H_M);
-  mesh.position.set(centre.x, centre.y, centre.z);
-  mesh.rotation.set(pose.pitchRad, pose.yawRad, 0, "YXZ");
-  mesh.updateMatrixWorld(true);
-  return mesh;
+/**
+ * Вкладки «ПОКАЗАТЬ …» (console_fold.ts): то, что остаётся от скрытого пульта —
+ * на его плоскости, в правом верхнем углу.
+ */
+function foldTabs(): THREE.Mesh[] {
+  return consoles().map((panel) => {
+    const { width, height } = (panel.geometry as THREE.PlaneGeometry).parameters;
+    const pose = {
+      position: { x: panel.position.x, y: panel.position.y, z: panel.position.z },
+      yawRad: panel.rotation.y,
+      pitchRad: panel.rotation.x
+    };
+    const offset = consoleFoldOffset("show", width, height);
+    const centre = consolePoint(pose, offset.right, offset.up);
+    const mesh = rect(`${panel.name}-tab`, CONSOLE_SHOW_W_M, CONSOLE_FOLD_H_M);
+    mesh.position.set(centre.x, centre.y, centre.z);
+    mesh.rotation.set(pose.pitchRad, pose.yawRad, 0, "YXZ");
+    mesh.updateMatrixWorld(true);
+    return mesh;
+  });
 }
 
 /** Боковые видеопанели в позе PanelManager по умолчанию. */
@@ -238,8 +243,8 @@ describe("consoles (issue #5550)", () => {
     expect(screenLowerEdgeDeg(100)).toBeNull();
   });
 
-  it("stay below the wall screen and the TARS wings, corners included", () => {
-    for (const mesh of [...consoles(), streamsTab()]) {
+  it("stay below the wall screen and the TARS wings, corners included — folded to a tab as well", () => {
+    for (const mesh of [...consoles(), ...foldTabs()]) {
       for (const point of samplePoints(mesh)) {
         const sight = sightAngles(point);
         const screenEdge = screenLowerEdgeDeg(sight.azimuthDeg);
@@ -252,11 +257,27 @@ describe("consoles (issue #5550)", () => {
     }
   });
 
-  it("do not overlap each other, the streams tab or the side video panel in the operator's view", () => {
-    const meshes = [...consoles(), streamsTab(), ...sideVideoPanels()];
+  it("do not overlap each other or the side video panel in the operator's view", () => {
+    const meshes = [...consoles(), ...sideVideoPanels()];
     for (let i = 0; i < meshes.length; i += 1) {
       for (let j = i + 1; j < meshes.length; j += 1) {
         expect(overlapInView(meshes[i], meshes[j]), `${meshes[i].name} ↔ ${meshes[j].name}`).toBe(false);
+      }
+    }
+  });
+
+  it("a folded console frees the floor: its tab covers a small part of what the console covered", () => {
+    // Вкладка стоит внутри прямоугольника пульта (console_fold.test.ts), поэтому
+    // соседей и экраны не закрывает; от пульта остаётся меньше одной десятой.
+    const tabArea = CONSOLE_SHOW_W_M * CONSOLE_FOLD_H_M;
+    for (const panel of consoles()) {
+      const { width, height } = (panel.geometry as THREE.PlaneGeometry).parameters;
+      expect(tabArea / (width * height), panel.name).toBeLessThan(0.1);
+    }
+    const tabs = foldTabs();
+    for (let i = 0; i < tabs.length; i += 1) {
+      for (let j = i + 1; j < tabs.length; j += 1) {
+        expect(overlapInView(tabs[i], tabs[j]), `${tabs[i].name} ↔ ${tabs[j].name}`).toBe(false);
       }
     }
   });
