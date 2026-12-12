@@ -11,6 +11,15 @@
 выбор хранит tts_node (``VoiceOwner``) в файле ``voice_state_file``. Харнесс читает его до первого шага акта
 (``remember_robot_tts_voice``) и возвращает прочитанное тем же подписанным ``set_voice`` (``restore_robot_tts_default``).
 
+Вторая причина нашлась на живом прогоне 48974601581 (12.12, 12:33Z): акт голос не менял вовсе, но изоляция акта
+сбрасывает сессию диалога, а сброс по ADR-0150 A10 возвращает роботу голос по умолчанию -- просьбой ``dialog_node``
+владельцу голоса, без тула и без его строки в журнале:
+
+    [dialog_node]: 🎭 [scene] голос возвращается: minimax:male-qn-qingse
+    >>> 🎙️ TTS: за прогон голос/провайдер не меняли — робот не трогаем
+
+Поэтому после акта сверяется сам файл выбора, а не только строки журнала.
+
 Здесь настоящие функции харнесса идут против фейк-робота ``fake_robot_ssh.sh``: файл выбора голоса -- файл в
 ``$FAKE_ROBOT_STATE``, тул ``set_voice`` -- фейковый rclpy из ``ros_stubs`` (пишет файл, как владелец голоса),
 ``robot_ros`` -- настоящий (два уровня разбора оболочкой), код для контейнера исполняется настоящим python3.
@@ -28,6 +37,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.e2e_scripts.test_e2e_voice_test_gate1 import robot_events, use_fake_robot
 from tests.unit.e2e_scripts.test_issue_3857_run_step import extract_function
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -73,6 +83,7 @@ def run_harness(tmp_path: Path, body: str, *, voice_before: dict | None = OWNER,
         'log() { echo ">>> $*"; }',
         LIB.read_text(encoding="utf-8").replace("\r\n", "\n"),
         extract_function("robot_ros"),
+        extract_function("reset_dialog_v2_session_for_act"),
         'E2E_RUN_BEFORE="2026-12-12T09:50:00Z"',
         body,
     ])
@@ -109,6 +120,47 @@ def test_owner_voice_comes_back_after_act_that_changed_it(tmp_path):
     assert voice_now(state) == ("minimax", "Russian_ReliableMan")
     assert "возвращён голос до акта (set_voice в обход LLM): provider=minimax voice=Russian_ReliableMan" in out, out
     assert "возвращён дефолт" not in out
+
+
+@needs_bash
+def test_session_reset_at_act_start_is_undone_after_act(tmp_path):
+    """Run 48974601581: акт голос не менял, строк тула в журнале нет -- а голос владельца сбросила изоляция акта.
+    Настоящая функция сброса сессии харнесса; фейк-робот на сброс ставит голос по умолчанию, как SceneDirector."""
+    rc, out, err, state = run_harness(tmp_path, "\n".join([
+        "remember_robot_tts_voice",
+        "reset_dialog_v2_session_for_act",
+        'echo "ПОСЛЕ_СБРОСА $(cat "$FAKE_ROBOT_STATE/tts_voice_state.json")"',
+        "restore_robot_tts_default",
+    ]))
+    assert rc == 0, (out, err)
+    assert 'ПОСЛЕ_СБРОСА {"provider": "minimax", "requested": "male-qn-qingse", "applied": "male-qn-qingse"}' in out, out
+    assert tool_calls(state) == [{"tool": "set_voice", "signed": True,
+                                  "parameters": {"voice": "Russian_ReliableMan", "provider": "minimax"}}]
+    assert voice_now(state) == ("minimax", "Russian_ReliableMan")
+    assert "после акта голос minimax/male-qn-qingse — возвращён голос до акта (set_voice в обход LLM)" in out, out
+    assert "не меняли" not in out
+
+
+@needs_bash
+def test_owner_voice_survives_the_whole_harness_run(tmp_path, monkeypatch):
+    """Харнесс целиком на фейк-роботе: изоляция акта сбрасывает сессию (голос -> по умолчанию), шаг падает на синтезе
+    с подставным ключом, trap EXIT возвращает голос владельца."""
+    monkeypatch.setenv("YANDEX_API_KEY", "fake-key-for-test")
+    monkeypatch.setenv("E2E_PRESYNTH", "0")
+    state = use_fake_robot(monkeypatch, tmp_path)
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "tts_voice_state.json").write_text(json.dumps(OWNER, ensure_ascii=False), encoding="utf-8")
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text(json.dumps({"steps": [{"label": "s1", "text": "test", "voice": "anton"}]}), encoding="utf-8")
+    result = subprocess.run([str(E2E_SCRIPT), "--scenario", str(scenario), "--acceptance-skip"],
+                            capture_output=True, text=True, timeout=90)
+    events = robot_events(state)
+    assert "RESET /dialog_node" in events, (events, result.stdout[-2000:], result.stderr[-2000:])
+    assert not [event for event in events if event.startswith("UNSUPPORTED")], events
+    assert "голос до акта: minimax/Russian_ReliableMan" in result.stdout, result.stdout[-3000:]
+    assert "возвращён голос до акта (set_voice в обход LLM): provider=minimax voice=Russian_ReliableMan" in result.stdout, (
+        result.stdout[-3000:])
+    assert voice_now(state) == ("minimax", "Russian_ReliableMan")
 
 
 @needs_bash
@@ -223,3 +275,6 @@ def test_voice_is_read_before_the_exit_trap_in_every_mode():
     assert read_at < trap_at
     run_before_at = next(i for i, line in enumerate(lines) if line.startswith("E2E_RUN_BEFORE="))
     assert run_before_at < read_at  # журнал «за прогон» начинается раньше снимка
+    # ...и до изоляции акта: её сброс сессии сам возвращает роботу голос по умолчанию (ADR-0150 A10)
+    isolate_at = next(i for i, line in enumerate(lines) if line.strip() == 'isolate_act_start "$SCENARIO_FILE"')
+    assert read_at < isolate_at

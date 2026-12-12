@@ -27,7 +27,10 @@
 #      строку не попадает;
 #  11. путь файла выбора в харнессе тот же, что в конфиге tts_node;
 #  12. код для контейнера ИСПОЛНЯЕТСЯ (rclpy и подпись подменены): в /mcp/execute
-#      уходит set_voice с голосом и провайдером до акта, а при «-» — дефолт провайдера.
+#      уходит set_voice с голосом и провайдером до акта, а при «-» — дефолт провайдера;
+#  13. голос сменился БЕЗ строки тула в журнале (сброс сессии в начале акта возвращает
+#      голос по умолчанию, ADR-0150 A10; run 48974601581) -> возврат всё равно идёт:
+#      после акта сверяется сам файл выбора.
 #
 # Офлайн: source e2e_voice_lib.sh + свои robot_ros()/log()/ROBOT_SSH.
 # Запуск: bash scripts/testing/test_e2e_tts_restore.sh
@@ -97,6 +100,11 @@ reset_case() {
     remember_robot_tts_voice
 }
 voice_arg() { sed -n '5p' "$WORKDIR/py_args.txt" | base64 -d 2>/dev/null; }   # голос, ушедший в контейнер
+# Что лежит в файле выбора ПОСЛЕ акта («-» — файла нет): зовётся после reset_case, до restore_robot_tts_default.
+voice_after_act() {
+    rm -f "$WORKDIR/voice_state.json"
+    [ "$1" = "-" ] || printf '%s' "$1" > "$WORKDIR/voice_state.json"
+}
 
 CATALOG_DUMP="[dialogue_node-4]   tools(61): add_music_material, set_voice, set_tts_provider, speak_text"
 SET_VOICE_LINE="[mcp_server-10] [INFO] [1790801748.271554909] [mcp_server]: [set_voice] [set_voice] voice='alena' provider=yandex default=anton switched=True"
@@ -395,6 +403,43 @@ sent="$(run_container_code)"
 [ "$sent" = "set_voice"$'\t'"anton"$'\t'"yandex"$'\t'"harness" ] \
     && ok "12: голос до акта не прочитан («-») — код берёт дефолт провайдера из каталога (yandex/anton)" \
     || bad "12: при «-» в /mcp/execute ушло '$sent' ($(tail -1 "$WORKDIR/container_err.txt" 2>/dev/null))"
+
+# 13. Сброс сессии в начале акта вернул голос по умолчанию: в журнале ни одной строки тула, но выбор уже другой.
+DEFAULT_STATE='{"provider": "minimax", "requested": "male-qn-qingse", "applied": "male-qn-qingse"}'
+reset_case "$CATALOG_DUMP" "yandex" "$(ok_json minimax Russian_ReliableMan)" "$OWNER_STATE"
+voice_after_act "$DEFAULT_STATE"
+restore_robot_tts_default
+if [ "$(sed -n '4p' "$WORKDIR/py_args.txt" 2>/dev/null)" = "minimax" ] && [ "$(voice_arg)" = "Russian_ReliableMan" ]; then
+    ok "13: строк тула в журнале нет, а голос после акта другой — возврат идёт (minimax/Russian_ReliableMan)"
+else
+    bad "13: голос, сброшенный вместе с сессией, не возвращён: $(cat "$WORKDIR/log.txt")"
+fi
+grep -q "после акта голос minimax/male-qn-qingse — возвращён голос до акта.*voice=Russian_ReliableMan" "$WORKDIR/log.txt" \
+    && ok "13: в логе названо, какой голос стоял после акта и какой возвращён" \
+    || bad "13: нет строки о возврате: $(cat "$WORKDIR/log.txt")"
+grep -q "не меняли" "$WORKDIR/log.txt" \
+    && bad "13: харнесс сказал «не меняли», хотя выбор голоса другой" \
+    || ok "13: «не меняли» в логе нет"
+
+# 13b. Файл выбора после акта не читается — не «не меняли»: возвращаем то, что знаем.
+reset_case "$CATALOG_DUMP" "yandex" "$(ok_json minimax Russian_ReliableMan)" "$OWNER_STATE"
+voice_after_act "-"
+restore_robot_tts_default
+if [ "$(voice_arg)" = "Russian_ReliableMan" ] && grep -q "после акта голос не прочитан — возвращён голос до акта" "$WORKDIR/log.txt"; then
+    ok "13b: выбор после акта не прочитан — голос до акта всё равно возвращён"
+else
+    bad "13b: при непрочитанном выборе возврата нет: $(cat "$WORKDIR/log.txt")"
+fi
+
+# 13c. Выбор тот же и строк тула нет -> ни одного вызова (сверка не делает возврат безусловным).
+reset_case "$CATALOG_DUMP" "yandex" "$OK_JSON" "$OWNER_STATE"
+voice_after_act "$OWNER_STATE"
+restore_robot_tts_default
+if [ ! -f "$WORKDIR/py_args.txt" ] && grep -q "не меняли" "$WORKDIR/log.txt"; then
+    ok "13c: выбор после акта тот же — робот не тронут"
+else
+    bad "13c: возврат при неизменном выборе: $(cat "$WORKDIR/log.txt")"
+fi
 
 [ ! -f "$WORKDIR/unexpected_ssh.txt" ] \
     && ok "ssh: харнесс звал только журнал контейнера и файл выбора голоса" \

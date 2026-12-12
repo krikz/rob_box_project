@@ -57,6 +57,8 @@
 # (/data/tts_voice_state.json в контейнере; нет файла — голос не выбирали). ``docker exec voice-assistant cat`` его
 # читает, тул set_voice (ros_stubs/rclpy) пишет, как VoiceOwner. ``/tts_node provider`` — файл параметра, по умолчанию
 # minimax.   FAKE_VOICE_REJECT=1 — set_voice отвечает отказом (голос недоступен) и файл не трогает.
+# Сброс сессии (``/dialog/control`` action 2) переписывает выбранный голос на голос робота по умолчанию
+# minimax/male-qn-qingse — как SceneDirector (ADR-0150 A10), без строки тула в журнале.
 set -u
 : "${FAKE_ROBOT_STATE:?fake_robot_ssh.sh: FAKE_ROBOT_STATE не задан}"
 mkdir -p "$FAKE_ROBOT_STATE"
@@ -114,6 +116,12 @@ ros2() {  # ros2 param set|get <node> <name> [value] [--no-daemon] | ros2 servic
                     echo "rob_box_dialog_msgs.srv.DialogControl_Response(ok=False, epoch=0, scenes=[])"
                 else
                     echo "RESET /dialog_node" >> "$FAKE_ROBOT_STATE/events"
+                    # #5548: сброс сессии возвращает голос робота по умолчанию (SceneDirector, ADR-0150 A10) --
+                    # просьбой владельцу голоса, без тула set_voice. Голос не выбирали (файла нет) -- просить нечего.
+                    if [ -f "$FAKE_ROBOT_STATE/tts_voice_state.json" ]; then
+                        printf '%s' '{"provider": "minimax", "requested": "male-qn-qingse", "applied": "male-qn-qingse"}' \
+                            > "$FAKE_ROBOT_STATE/tts_voice_state.json"
+                    fi
                     echo "rob_box_dialog_msgs.srv.DialogControl_Response(ok=True, epoch=1, scenes=[])"
                 fi
                 return 0 ;;

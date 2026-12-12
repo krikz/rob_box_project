@@ -600,6 +600,13 @@ restore_node_params() {
 # restore_robot_tts_default возвращает прочитанное тем же set_voice. Файла нет
 # (голос не выбирали) или он не прочитан — прежний путь: дефолт провайдера
 # (param /tts_node provider + default_voice_for).
+# Голос меняет не только акт. Изоляция акта сбрасывает сессию диалога, а сброс
+# по ADR-0150 A10 возвращает роботу голос по умолчанию — просьбой dialog_node
+# владельцу голоса, без тула set_voice и без его строки в журнале (run
+# 48974601581, 12.12: «🎭 [scene] голос возвращается: minimax:male-qn-qingse»,
+# а в конце акта «голос/провайдер не меняли — робот не трогаем»). Поэтому после
+# акта сверяется сам выбор: не тот, что до акта, — возвращаем; строки журнала
+# остаются для смены провайдера, которая файл выбора не трогает.
 # В серии актов каждый акт возвращает голос, стоявший перед НИМ; прошлый акт
 # свой уже вернул, поэтому после серии звучит голос, стоявший до первого акта.
 # Прогон, оборванный до trap EXIT, голос не возвращает (как и до #5548).
@@ -612,13 +619,12 @@ restore_node_params() {
 E2E_TTS_VOICE_STATE_FILE="${E2E_TTS_VOICE_STATE_FILE:-/data/tts_voice_state.json}"
 E2E_TTS_VOICE_BEFORE=""   # «провайдер<US>голос» до акта; пусто — выбора не было или файл не прочитан
 
-# remember_robot_tts_voice() — один ssh до первого шага акта. Не прочитан —
-# не фатал: restore_robot_tts_default вернёт дефолт провайдера и скажет почему.
-remember_robot_tts_voice() {
+# _robot_tts_voice_state() — выбор голоса tts_node сейчас, один ssh: «провайдер<US>голос»;
+# файла нет, он пуст или не разобран — пустая строка.
+_robot_tts_voice_state() {
     local raw
-    E2E_TTS_VOICE_BEFORE=""
     raw="$(${ROBOT_SSH} "docker exec voice-assistant cat '${E2E_TTS_VOICE_STATE_FILE}'" 2>/dev/null || true)"
-    E2E_TTS_VOICE_BEFORE="$(printf '%s' "$raw" | python3 -c 'import json, sys
+    printf '%s' "$raw" | python3 -c 'import json, sys
 try:
     state = json.load(sys.stdin)
 except Exception:
@@ -629,7 +635,13 @@ provider = str(state.get("provider") or "").strip()
 voice = str(state.get("applied") or "").strip()
 if provider and voice and not any(c in provider + voice for c in "\x1f\r\n"):
     print(provider + "\x1f" + voice)
-' 2>/dev/null)"
+' 2>/dev/null
+}
+
+# remember_robot_tts_voice() — снимок до изоляции акта (сброс сессии сам меняет голос, см. выше).
+# Не прочитан — не фатал: restore_robot_tts_default вернёт дефолт провайдера и скажет почему.
+remember_robot_tts_voice() {
+    E2E_TTS_VOICE_BEFORE="$(_robot_tts_voice_state)"
     if [ -n "$E2E_TTS_VOICE_BEFORE" ]; then
         log "🧪 голос до акта: ${E2E_TTS_VOICE_BEFORE%%$'\x1f'*}/${E2E_TTS_VOICE_BEFORE#*$'\x1f'} (${E2E_TTS_VOICE_STATE_FILE}) — вернёт restore_robot_tts_default"
     else
@@ -1628,17 +1640,31 @@ restore_robot_tts_default() {
     # #4027: скорость и тон возвращает restore_node_params (идёт в trap EXIT следом), здесь -- только голос.
     # #5548: голос возвращается тот, что стоял до акта (E2E_TTS_VOICE_BEFORE); не прочитан -- дефолт провайдера.
     [ -n "${E2E_RUN_BEFORE:-}" ] || return 0
-    local logs provider voice="" voice_b64="-" what code_b64 out result_line verdict
+    local logs provider voice="" voice_b64="-" what why now="" marked=0 code_b64 out result_line verdict
     # Строки, доказывающие, что за прогон голос/провайдер МЕНЯЛИ (а не что
     # тул есть в каталоге tools(N) — тот лежит в логе на каждом ходе).
     local markers_re="\[set_voice\] voice=|\[issue 1765\] set_provider: '"
     logs="$(${ROBOT_SSH} "docker logs voice-assistant --since '${E2E_RUN_BEFORE}' 2>&1" 2>/dev/null || echo '')"
-    if ! printf '%s' "$logs" | grep -qE "$markers_re"; then
+    printf '%s' "$logs" | grep -qE "$markers_re" && marked=1
+    why="акт менял голос"
+    if [ -n "${E2E_TTS_VOICE_BEFORE:-}" ]; then
+        # #5548: голос до акта известен — сверяем сам выбор (сброс сессии меняет его без строки тула в журнале).
+        now="$(_robot_tts_voice_state)"
+        if [ "$now" != "$E2E_TTS_VOICE_BEFORE" ]; then
+            marked=1
+            if [ -n "$now" ]; then
+                why="после акта голос ${now%%$'\x1f'*}/${now#*$'\x1f'}"
+            else
+                why="после акта голос не прочитан"
+            fi
+        fi
+    fi
+    if [ "$marked" = 0 ]; then
         log "🎙️ TTS: за прогон голос/провайдер не меняли — робот не трогаем"
         return 0
     fi
     if [ -n "${E2E_TTS_VOICE_BEFORE:-}" ]; then
-        # #5548: голос, прочитанный до акта (remember_robot_tts_voice), — id уходит base64-строкой.
+        # Голос, прочитанный до акта (remember_robot_tts_voice), — id уходит base64-строкой.
         provider="${E2E_TTS_VOICE_BEFORE%%$'\x1f'*}"
         voice="${E2E_TTS_VOICE_BEFORE#*$'\x1f'}"
         voice_b64="$(printf '%s' "$voice" | base64 | tr -d '\n\r')"
@@ -1651,7 +1677,7 @@ restore_robot_tts_default() {
     # Есть ли такой провайдер, решает каталог голосов на роботе (set_voice ответит provider_unknown).
     case "$provider" in
         "" | *[!a-z0-9_]*)
-            log "❌ ВНИМАНИЕ: TTS — акт менял голос, но провайдер для возврата не прочитан ('${provider:-<пусто>}', ${what}) — голос НЕ возвращён, робот говорит голосом из акта!"
+            log "❌ ВНИМАНИЕ: TTS — ${why}, но провайдер для возврата не прочитан ('${provider:-<пусто>}', ${what}) — голос НЕ возвращён, робот говорит голосом из акта!"
             return 0
             ;;
     esac
@@ -1677,9 +1703,9 @@ else:
     case "$verdict" in
         OK*)
             if [ -n "$voice" ]; then
-                log "🎙️ TTS: акт менял голос — возвращён голос до акта (set_voice в обход LLM): provider=$(printf '%s' "$verdict" | cut -f2) voice=$(printf '%s' "$verdict" | cut -f3)"
+                log "🎙️ TTS: ${why} — возвращён голос до акта (set_voice в обход LLM): provider=$(printf '%s' "$verdict" | cut -f2) voice=$(printf '%s' "$verdict" | cut -f3)"
             else
-                log "🎙️ TTS: акт менял голос — возвращён дефолт set_voice в обход LLM: provider=$(printf '%s' "$verdict" | cut -f2) voice=$(printf '%s' "$verdict" | cut -f3) (голос до акта не прочитан: ${E2E_TTS_VOICE_STATE_FILE})"
+                log "🎙️ TTS: ${why} — возвращён дефолт set_voice в обход LLM: provider=$(printf '%s' "$verdict" | cut -f2) voice=$(printf '%s' "$verdict" | cut -f3) (голос до акта не прочитан: ${E2E_TTS_VOICE_STATE_FILE})"
             fi
             ;;
         *)
