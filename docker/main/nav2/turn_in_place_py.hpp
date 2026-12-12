@@ -8,6 +8,12 @@
 //
 // goal_yaw — курс цели в base_footprint, то есть относительно носа; has_goal_yaw
 // false — курса нет, в Python уходит None, и разворота нет.
+//
+// backward (#5444) — разворота нет, а путь уходит назад (turn_in_place.path_behind):
+// ехать по нему задом. Узел дерева отдаёт такой FollowPath контроллеру без штрафа за
+// ход назад. Пакет на томе старше образа (path_behind в нём нет) — false, как при пути
+// вперёд, со строкой в stderr узла; разворот при этом считается как раньше. Отказ самой
+// функции тоже печатается в stderr, а не глотается.
 
 #pragma once
 
@@ -23,8 +29,9 @@ namespace rob_box
 inline bool free_heading_spin_rad(
   const std::vector<std::pair<double, double>> & points,
   const std::vector<std::pair<double, double>> & path,
-  double clearance_m, bool has_goal_yaw, double goal_yaw, double & spin_rad)
+  double clearance_m, bool has_goal_yaw, double goal_yaw, double & spin_rad, bool & backward)
 {
+  backward = false;
   static bool ready = false;
   if (!ready) {
     if (Py_IsInitialized() == 0) {
@@ -46,7 +53,16 @@ inline bool free_heading_spin_rad(
     "with open('/config/nav2/nav2_params.yaml', encoding='utf-8') as fh:\n"
     "    body = body_from_nav2_params(yaml.safe_load(fh))\n"
     "choice = turn_before_follow(body, (0.0, 0.0, 0.0), points, path, float(clearance_m), goal_yaw)\n"
-    "spin = None if choice is None else float(choice)\n";
+    "spin = None if choice is None else float(choice)\n"
+    "try:\n"
+    "    from rob_box_teleop.turn_in_place import path_behind\n"
+    "except ImportError:\n"
+    "    import sys\n"
+    "    print('turn_in_place on the volume has no path_behind: FollowPath never goes to the back-up controller',\n"
+    "          file=sys.stderr, flush=True)\n"
+    "    backward = False\n"
+    "else:\n"
+    "    backward = spin is None and bool(path_behind(body, (0.0, 0.0, 0.0), path))\n";
 
   auto as_list = [](const std::vector<std::pair<double, double>> & src) {
       PyObject * rows = PyList_New(static_cast<Py_ssize_t>(src.size()));
@@ -86,9 +102,12 @@ inline bool free_heading_spin_rad(
       spin_rad = PyFloat_AsDouble(value);
       ok = std::isfinite(spin_rad) && spin_rad != 0.0;
     }
+    PyObject * reverse = PyDict_GetItemString(locals, "backward");
+    backward = !ok && reverse != nullptr && PyObject_IsTrue(reverse) == 1;
     Py_DECREF(ran);
   } else {
-    PyErr_Clear();
+    // Раньше ошибку глотали: отказ функции выглядел как «разворот не нужен».
+    PyErr_Print();
   }
   Py_DECREF(locals);
   Py_DECREF(globals);

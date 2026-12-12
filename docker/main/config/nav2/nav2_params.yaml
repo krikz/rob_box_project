@@ -85,7 +85,8 @@ controller_server:
     stuck_progress_frame: icp_odom
     progress_checker_plugin: "progress_checker"
     goal_checker_plugins: ["general_goal_checker"]
-    controller_plugins: ["FollowPath"]
+    # FollowPathBackUp — тот же DWB без штрафа за ход назад, для пути позади без разворота (#5444, блок ниже).
+    controller_plugins: ["FollowPath", "FollowPathBackUp"]
     progress_checker:
       plugin: "nav2_controller::SimpleProgressChecker"
       required_movement_radius: 0.08  # Increased from 0.05 - more relaxed progress check
@@ -215,14 +216,66 @@ controller_server:
       #   вес 2.0 — 13.6, 15.5, 8.6 и 14.3 с, без восстановлений (7–17 смен знака vx за прогон);
       #   вес 3.0 — 25.9 и 35.7 с и восстановление в каждом (33 и 23 смены знака vx: робот топчется).
       # Цена веса 2.0 на «сдай назад» — эпизоды «такт вперёд, затем Oscillation полсекунды держит запрет на ход
-      # назад, робот крутится на месте». Вернуть 6.7 с можно, только если ход назад будет вести контроллер без
-      # этого критика (дерево знает, что разворота не будет) — #5444.
+      # назад, робот крутится на месте». Поэтому путь позади, перед которым дерево не разворачивает, ведёт второй
+      # экземпляр DWB без этого критика — FollowPathBackUp ниже (#5444).
       # Ход назад не запрещён (min_vel_x −0.1): он дороже, а не невозможен.
       PreferForward.scale: 2.0
       PreferForward.penalty: 1.0
       PreferForward.strafe_x: 0.1
       PreferForward.strafe_theta: 0.2
       PreferForward.theta_scale: 0.0
+    # Второй экземпляр DWB — для хода назад (#5444). Те же параметры, что у FollowPath выше, без критика
+    # PreferForward: тот штрафует любой ход назад и не знает, куда ведёт путь. Когда путь уходит назад, а
+    # разворота не будет («сдай назад», тупик), узел дерева WouldSpinOnStall отдаёт FollowPath этому контроллеру
+    # (turn_in_place.path_behind; имя — в navigate_to_pose_w_replanning.xml). Стенд разворотов, 0.8 м назад:
+    # с критиком 8.6–16.9 с и 6–17 смен знака скорости (11–12.12.2026), этим контроллером — 6.7–6.9 с и ни одной
+    # в четырёх прогонах из четырёх (12.12.2026); turn90, door_turn и маршрут 12 кабинетов — без изменений.
+    # Разбор — docs/research/2026-11-05-nav2-hil-tuning.md §16.8.
+    # Блок не настраивают отдельно: меняешь FollowPath — меняй и здесь. Равенство всех ключей, кроме критика,
+    # держит tests/unit/docker/test_nav2_backup_controller.py; пояснения к числам — у FollowPath.
+    # Якорей YAML здесь нет: разборщик параметров ROS 2 (rcl_yaml_param_parser) их не понимает.
+    FollowPathBackUp:
+      plugin: "dwb_core::DWBLocalPlanner"
+      debug_trajectory_details: true
+      min_vel_x: -0.1
+      min_vel_y: 0.0
+      max_vel_x: 0.15
+      max_vel_y: 0.0
+      max_vel_theta: 0.6
+      min_speed_xy: 0.05
+      max_speed_xy: 0.15
+      min_speed_theta: 0.0
+      acc_lim_x: 0.15
+      acc_lim_y: 0.0
+      acc_lim_theta: 1.0
+      decel_lim_x: -0.15
+      decel_lim_y: 0.0
+      decel_lim_theta: -1.0
+      vx_samples: 20
+      vy_samples: 0
+      vtheta_samples: 40
+      sim_time: 1.5
+      linear_granularity: 0.05
+      angular_granularity: 0.025
+      transform_tolerance: 0.5
+      prune_distance: 0.5
+      forward_prune_distance: 1.25
+      xy_goal_tolerance: 0.25
+      trans_stopped_velocity: 0.03
+      short_circuit_trajectory_evaluation: true
+      stateful: true
+      critics: ["RotateToGoal", "Oscillation", "ObstacleFootprint", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
+      ObstacleFootprint.scale: 0.04
+      RotateToGoal.scale: 8.0
+      RotateToGoal.slowing_factor: 5.0
+      RotateToGoal.lookahead_time: 1.0
+      Oscillation.scale: 0.5
+      Oscillation.oscillation_reset_time: 0.5
+      PathAlign.scale: 48.0
+      PathAlign.forward_point_distance: 0.20
+      GoalAlign.scale: 12.0
+      GoalDist.scale: 20.0
+      PathDist.scale: 32.0
 
 local_costmap:
   local_costmap:

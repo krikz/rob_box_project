@@ -120,7 +120,7 @@ def test_plugin_is_loaded_and_calls_turn_before_follow():
     assert "tf2_geometry_msgs/tf2_geometry_msgs.hpp" in text
     assert "-lorocos-kdl" in dockerfile
     # Скан и путь уже в base_footprint: map-yaw прячет стену за спину.
-    assert "free_heading_spin_rad(points, way, clearance, has_goal_yaw, goal_yaw, spin)" in text
+    assert "free_heading_spin_rad(points, way, clearance, has_goal_yaw, goal_yaw, spin, backward)" in text
     assert "yaw_of(pose.pose.orientation)" not in text
     assert "turn_before_follow(body, (0.0, 0.0, 0.0), points, path, float(clearance_m), goal_yaw)" in bridge
     # Ветка «нос в стене» на роботе выключена: узел её не зовёт (заголовок turn_in_place).
@@ -186,7 +186,7 @@ def test_plugin_passes_goal_yaw_only_when_the_planner_gave_one():
     assert "if (i + 1 == path.poses.size() && oriented)" in code
     assert "goal_yaw = yaw_of(in.pose.orientation);" in code
     bridge = _code(BRIDGE.read_text(encoding="utf-8"))
-    assert "bool has_goal_yaw, double goal_yaw, double & spin_rad" in bridge
+    assert "bool has_goal_yaw, double goal_yaw, double & spin_rad, bool & backward" in bridge
     assert 'PyDict_SetItemString(globals, "goal_yaw", Py_None);' in bridge
     assert "if (has_goal_yaw && std::isfinite(goal_yaw))" in bridge
 
@@ -247,3 +247,70 @@ def test_plugin_says_why_there_is_no_turn():
     assert "constexpr double kPoseTfUsualWaitS = 0.1;" in code
     assert "if (waited_s > kPoseTfUsualWaitS)" in current_pose
     assert "RCLCPP_INFO(" in current_pose[current_pose.index("if (waited_s > kPoseTfUsualWaitS)"):]
+
+
+# --- #5444: кто ведёт FollowPath — путь позади без разворота уходит контроллеру без PreferForward ----------
+
+
+def test_tree_hands_follow_path_to_the_controller_the_node_chose():
+    """Имя контроллера пишет WouldSpinOnStall, FollowPath читает его с доски; оба имени сервер знает."""
+    sequence = _root().find("BehaviorTree/RecoveryNode/PipelineSequence/RecoveryNode[@name='FollowPath']/Sequence")
+    stall = sequence.find("Fallback/WouldSpinOnStall")
+    follow = sequence.find("FollowPath")
+    key = stall.get("controller_id")
+    assert key and key.startswith("{") and key.endswith("}")
+    assert follow.get("controller_id") == key
+    forward, back_up = stall.get("forward_controller"), stall.get("back_up_controller")
+    assert forward == "FollowPath"  # его параметры читают подъезд, защита и проверки стенда
+    assert back_up and back_up != forward
+    params = yaml.safe_load(PARAMS.read_text(encoding="utf-8"))
+    controller = params["controller_server"]["ros__parameters"]
+    assert controller["controller_plugins"] == [forward, back_up]
+    assert controller[back_up]["plugin"] == controller[forward]["plugin"]
+    # Узел, который пишет имя, стоит в дереве раньше FollowPath и раньше разворота.
+    order = [child.tag for child in sequence]
+    assert order.index("Fallback") < order.index("TurnSpin") < order.index("FollowPath")
+
+
+def test_plugin_names_the_controller_before_it_can_fail():
+    """Имя контроллера лежит на доске до любого выхода из tick(): пустое имя при двух контроллерах сервер отклоняет.
+
+    Контроллер хода назад узел ставит только после расчёта и только когда разворота нет. Что он действительно
+    выбран на пути позади, показывает строка журнала на стенде, а не этот тест.
+    """
+    code = _code(PLUGIN.read_text(encoding="utf-8"))
+    ports = code[code.index("static BT::PortsList providedPorts()"):code.index("BT::NodeStatus tick() override")]
+    assert 'BT::InputPort<std::string>(\n        "forward_controller", "FollowPath"' in ports
+    assert 'BT::InputPort<std::string>(\n        "back_up_controller", ""' in ports
+    assert 'BT::OutputPort<std::string>("controller_id"' in ports
+    tick = code[code.index("BT::NodeStatus tick() override"):code.index("private:")]
+    default = 'setOutput("controller_id", getInput<std::string>("forward_controller").value_or("FollowPath"));'
+    assert tick.count(default) == 1
+    assert tick.index(default) < tick.index("return BT::NodeStatus::")
+    # Ход назад — после расчёта, в ветке «разворота нет».
+    refused = tick[tick.index("if (!free_heading_spin_rad("):]
+    refused = refused[: refused.index('setOutput("turn_spin_dist", spin);')]
+    assert "if (backward) {\n        back_up();" in refused
+    assert tick.count("back_up();") == 1
+    chosen = code[code.index("void back_up()"):code.index("bool current_pose(")]
+    assert 'getInput<std::string>("back_up_controller").value_or("")' in chosen
+    assert "if (controller.empty()) {\n      return;" in chosen
+    assert 'setOutput("controller_id", controller);' in chosen
+    assert "RCLCPP_INFO(" in chosen
+
+
+def test_bridge_asks_for_the_path_behind_only_when_there_is_no_turn():
+    """Ход назад — когда разворота нет, а путь позади. Старый пакет на томе разворот не ломает; отказ функции виден."""
+    bridge = _code(BRIDGE.read_text(encoding="utf-8"))
+    assert "from rob_box_teleop.turn_in_place import path_behind" in bridge
+    assert "backward = spin is None and bool(path_behind(body, (0.0, 0.0, 0.0), path))" in bridge
+    # Импорт path_behind — отдельно от расчёта угла: пакет без неё оставляет разворот как был.
+    snippet = bridge[bridge.index("const char * code ="):bridge.index("auto as_list")]
+    assert snippet.index("turn_before_follow(body") < snippet.index("import path_behind")
+    assert "except ImportError" in snippet
+    assert "backward = false;" in bridge
+    assert 'backward = !ok && reverse != nullptr && PyObject_IsTrue(reverse) == 1;' in bridge
+    assert "PyErr_Print();" in bridge
+    # Ошибку выполнения больше не глотают молча.
+    run = bridge[bridge.index("PyRun_String("):]
+    assert "PyErr_Clear();" not in run

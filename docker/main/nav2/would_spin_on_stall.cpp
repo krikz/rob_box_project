@@ -30,6 +30,16 @@
 // относительно носа. По нему функция отличает «цель позади и смотрит назад —
 // сначала развернись к пути» (HIL 08.12: DWB ехал к такой цели задом) от
 // «сдай назад», где разворот не нужен. Кватернион нулевой — курса нет.
+//
+// #5444: узел ещё и выбирает, кому дерево отдаст FollowPath. Путь уходит назад, а
+// разворота нет («сдай назад», тупик) — DWB поедет задом, и его критик PreferForward
+// штрафует этот ход так же, как ничью у двери: стенд разворотов 11.12.2026, 0.8 м назад —
+// 8.6–15.5 с и 7–17 смен знака скорости вместо 6.5–7.0 с без единой. Такой путь уходит
+// второму экземпляру DWB, без этого критика (back_up_controller); любой другой и любой
+// отказ узла — прежнему (forward_controller). Имя лежит в {controller_id} до любого
+// выхода из tick(): FollowPath с пустым именем при двух контроллерах сервер отклоняет.
+// Решение — раз на попытку FollowPath, как и угол: цель, пришедшая поверх едущей,
+// узел не тикает, она идёт с контроллером прежней и без предповорота.
 
 #include <chrono>
 #include <cmath>
@@ -113,7 +123,12 @@ public:
     return {
       BT::InputPort<nav_msgs::msg::Path>("path"),
       BT::InputPort<double>("clearance_m", 0.10, "зазор «нос в стене», м — spin_stop_m защиты"),
+      BT::InputPort<std::string>(
+        "forward_controller", "FollowPath", "контроллер FollowPath для любого пути, кроме хода назад"),
+      BT::InputPort<std::string>(
+        "back_up_controller", "", "контроллер для пути позади без разворота; пусто — тот же, что вперёд"),
       BT::OutputPort<double>("turn_spin_dist", "угол Spin, рад; тот же ключ доски, что spin_dist"),
+      BT::OutputPort<std::string>("controller_id", "кому дерево отдаёт FollowPath этой попытки"),
     };
   }
 
@@ -130,6 +145,8 @@ public:
     // Очередь пуста — ждём не дольше двух периодов лидара 10 Гц; не пришёл — угол не
     // считается. Возраст скана узел не проверяет: у замолчавшего лидара в очереди
     // остаются старые сканы (стоящего робота в этом случае держит защита).
+    // #5444: до решения — контроллер хода вперёд; он же остаётся при любом отказе ниже.
+    setOutput("controller_id", getInput<std::string>("forward_controller").value_or("FollowPath"));
     callback_group_executor_.spin_some();
     scan_.reset();
     for (int i = 0; i < kScanWaitSlices && !scan_; ++i) {
@@ -181,7 +198,11 @@ public:
     }
     const double clearance = getInput<double>("clearance_m").value_or(0.10);
     double spin = 0.0;
-    if (!free_heading_spin_rad(points, way, clearance, has_goal_yaw, goal_yaw, spin)) {
+    bool backward = false;
+    if (!free_heading_spin_rad(points, way, clearance, has_goal_yaw, goal_yaw, spin, backward)) {
+      if (backward) {
+        back_up();
+      }
       return BT::NodeStatus::FAILURE;
     }
     setOutput("turn_spin_dist", spin);
@@ -194,6 +215,20 @@ private:
   void no_turn(const char * why) const
   {
     RCLCPP_WARN(node_->get_logger(), "WouldSpinOnStall: %s, no turn before FollowPath", why);
+  }
+
+  // Путь позади, разворота нет: FollowPath этой попытки — контроллеру без штрафа за ход назад.
+  // Строка в лог — по ней на стенде считают, сколько раз дерево так решило.
+  void back_up()
+  {
+    const std::string controller = getInput<std::string>("back_up_controller").value_or("");
+    if (controller.empty()) {
+      return;
+    }
+    setOutput("controller_id", controller);
+    RCLCPP_INFO(
+      node_->get_logger(),
+      "WouldSpinOnStall: the path is behind and no turn is due, FollowPath goes to %s", controller.c_str());
   }
 
   bool current_pose(geometry_msgs::msg::PoseStamped & pose) const
