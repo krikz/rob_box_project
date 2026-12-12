@@ -886,6 +886,9 @@ class TTSNode(Node):
         self.declare_parameter(
             "chimera_voice", "chimera_male"
         )  # chimera_male | chimera_female | chimera_child — тела движка
+        # Ударения Химере ставит расстановщик Silero: когда её голос выбран, модель Silero грузится в фоне
+        # (около 0,5 ГиБ памяти узла, #929). false — не грузить: слова звучат с ударениями движка.
+        self.declare_parameter("chimera_accent_warm", True)
 
         # Silero v5: новые флаги для расстановки ударений
         self.declare_parameter("silero_put_accent", True)  # Ударения в обычных словах
@@ -1131,6 +1134,7 @@ class TTSNode(Node):
 
         # Химера
         self.chimera_voice = self.get_parameter("chimera_voice").value
+        self.chimera_accent_warm = bool(self.get_parameter("chimera_accent_warm").value)
 
         # Issue #929: warm-load Silero при старте отключаем через параметр.
         # True (default) — прежнее поведение (G-933-B); False — Silero
@@ -1270,9 +1274,14 @@ class TTSNode(Node):
 
         # Химера (#5492) — адаптер закреплённого CLI в образе. Ничего не грузит: движок запускается на реплику;
         # нет бинаря или не тот SHA — ``refusal()`` скажет об этом при просьбе о голосе и в логе старта.
-        # Ударения Химере ставит расстановщик Silero — пока модель Silero загружена (ради ударений её не грузим).
+        # Ударения Химере ставит расстановщик Silero, пока модель Silero загружена. Выбрали голос Химеры — адаптер
+        # просит прогреть её в фоне тем же путём, что прогрев запасного голоса (``chimera_accent_warm``).
         self._chimera_tts = ChimeraTTSProvider(
-            logger=self.get_logger(), default_voice=self.chimera_voice, accent=self._silero_tts.accent
+            logger=self.get_logger(),
+            default_voice=self.chimera_voice,
+            accent=self._silero_tts.accent,
+            warm_accent=self._start_silero_warm_load,
+            warm=self.chimera_accent_warm,
         )
 
         # Warm-load coordination (gap G-933-B): when Yandex is the primary
