@@ -105,7 +105,10 @@ def test_compiled_stuck_check_uses_icp_motion_and_forgets_tracking_loss(tmp_path
     methods = between(
         cpp, "void ControllerServer::stuckAgainstReset()", "bool ControllerServer::stuckAgainstCourseBlocked("
     )
-    methods += between(cpp, "bool ControllerServer::stuckAgainstObstacle(", "void ControllerServer::updateGlobalPath()")
+    # #5551: и чтение клеток у корпуса (stuckAgainstSpinBlocked) — оно стоит перед stuckAgainstObstacle.
+    methods += between(
+        cpp, "bool ControllerServer::stuckAgainstSpinBlocked(", "void ControllerServer::updateGlobalPath()"
+    )
     (tmp_path / "motion_declarations.inc").write_text(declarations, encoding="utf-8")
     (tmp_path / "motion_methods.inc").write_text(methods, encoding="utf-8")
     shutil.copyfile(Path(__file__).with_name("stuck_odom_progress.cpp"), tmp_path / "case.cpp")

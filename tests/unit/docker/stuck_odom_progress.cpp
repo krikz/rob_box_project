@@ -35,10 +35,35 @@ namespace nav2_util {
 bool validateMsg(const Header &) { return true; }
 bool validateMsg(const CovariantPose &) { return true; }
 }
+namespace nav2_costmap_2d {
+// The local costmap as the turn-in-place scan reads it: 6 m, 0.05 m cells, origin at -3 m.
+const unsigned char LETHAL_OBSTACLE = 254;
+const unsigned char INSCRIBED_INFLATED_OBSTACLE = 253;
+struct Costmap2D {
+  using mutex_t = std::recursive_mutex;
+  mutex_t mutex;
+  unsigned size{120};
+  std::vector<unsigned char> cells = std::vector<unsigned char>(120 * 120, 0);
+  mutex_t * getMutex() { return &mutex; }
+  double getResolution() const { return .05; }
+  double getOriginX() const { return -3.; }
+  double getOriginY() const { return -3.; }
+  unsigned getSizeInCellsX() const { return size; }
+  unsigned getSizeInCellsY() const { return size; }
+  unsigned char getCost(unsigned mx, unsigned my) const { return cells[my * size + mx]; }
+  void mark(double x, double y, unsigned char cost) {
+    cells[unsigned(std::floor((y + 3.) / .05)) * size + unsigned(std::floor((x + 3.) / .05))] = cost;
+  }
+};
+}
 struct ControllerServer {
   struct StuckSample { double t, x, y, yaw; bool held; };
   struct Clock { double t; double seconds() const { return t; } };
-  struct Costmap { std::string getBaseFrameID() const { return "base_footprint"; } };
+  struct Costmap {
+    nav2_costmap_2d::Costmap2D grid;
+    std::string getBaseFrameID() const { return "base_footprint"; }
+    nav2_costmap_2d::Costmap2D * getCostmap() { return &grid; }
+  };
   struct Twist { Point linear, angular; };
   Costmap map;
   Costmap *costmap_ros_{&map};
@@ -53,12 +78,10 @@ struct ControllerServer {
     // Wall in wheel odom. The ICP frame has a different origin.
     return vx > 0.03 && x < 1. && y == 0.;
   }
-  // #5551: obstacle cells next to the body. The costmap scan itself is not built here;
-  // its distance rule, stuckNearBody, is the patched one and is checked below.
-  bool spin_wall{false};
-  bool stuckAgainstSpinBlocked(double, double, double) const { return spin_wall; }
   #include "motion_declarations.inc"
   void stuckAgainstReset();
+  // #5551: the scan of obstacle cells next to the body is the patched one, over the costmap above.
+  bool stuckAgainstSpinBlocked(double robot_x, double robot_y, double robot_yaw) const;
   bool stuckAgainstObstacle(const geometry_msgs::msg::PoseStamped &);
 };
 #include "motion_methods.inc"
@@ -126,6 +149,7 @@ int main() {
   // (0.15 rad in the window) is turning; one that drifts 0.05 rad in the window is at rest.
   // No obstacle next to the body: no failure. A drive command inside the window hands the case
   // to the course check; a tracking loss starts the window again.
+  const unsigned char lethal = nav2_costmap_2d::LETHAL_OBSTACLE;
   struct SpinCase { double creep_rad_s; bool wall; int drive_tick; int lost_tick; int first_stuck; };
   for (const SpinCase & spin : {
       SpinCase{0., true, -1, -1, 100}, SpinCase{.01, true, -1, -1, 100},
@@ -133,7 +157,12 @@ int main() {
       SpinCase{0., true, 40, -1, 141}, SpinCase{0., true, -1, 30, 132}})
   {
     ControllerServer controller;
-    controller.spin_wall = spin.wall;
+    if (spin.wall) {
+      // Three cells of a wall 0.10 m ahead of the nose; the body stands at (0, 2) of the costmap frame.
+      for (double y : {1.9, 2., 2.1}) {
+        controller.map.grid.mark(.3064 + .10, y, lethal);
+      }
+    }
     int first_stuck = -1;
     for (int tick = 0; tick <= 180; ++tick) {
       const int millis = 300000 + tick * 50;
@@ -155,7 +184,7 @@ int main() {
       }
       geometry_msgs::msg::PoseStamped wheel;
       // Away from the wall of the course mock: only the turn-in-place check can fail here.
-      wheel.pose.position.y = 5.;
+      wheel.pose.position.y = 2.;
       const bool stuck = controller.stuckAgainstObstacle(wheel);
       assert(stuck == controller.stuck_spin_);
       if (stuck && first_stuck < 0) {
@@ -163,6 +192,43 @@ int main() {
       }
     }
     assert(first_stuck == spin.first_stuck);
+  }
+  // The costmap scan. The local costmap lives in odom: the body stands there at an angle, and a
+  // wall on any side counts. One cell is not a wall, inscribed inflation is not an obstacle, cells
+  // inside the body and beyond the guard corridor stop do not count, and off the map nothing is read.
+  {
+    const double x = 1.2, y = -.8, yaw = 62. * 3.141592653589793 / 180.;
+    const auto at = [&](ControllerServer & controller, double bx, double by, unsigned char cost) {
+        controller.map.grid.mark(
+          x + bx * std::cos(yaw) - by * std::sin(yaw), y + bx * std::sin(yaw) + by * std::cos(yaw), cost);
+      };
+    ControllerServer nose_and_side;
+    assert(!nose_and_side.stuckAgainstSpinBlocked(x, y, yaw));
+    at(nose_and_side, .3064 + .10, 0., lethal);
+    assert(!nose_and_side.stuckAgainstSpinBlocked(x, y, yaw));
+    at(nose_and_side, -.10, .3025 + .12, lethal);
+    assert(nose_and_side.stuckAgainstSpinBlocked(x, y, yaw));
+    assert(!nose_and_side.stuckAgainstSpinBlocked(0., 0., 0.));
+    assert(!nose_and_side.stuckAgainstSpinBlocked(10., 10., 0.));
+    ControllerServer behind;
+    at(behind, -.3036 - .12, -.10, lethal);
+    at(behind, -.3036 - .12, .10, lethal);
+    assert(behind.stuckAgainstSpinBlocked(x, y, yaw));
+    ControllerServer inflated;
+    for (double by : {-.10, 0., .10}) {
+      at(inflated, .3064 + .10, by, nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE);
+    }
+    assert(!inflated.stuckAgainstSpinBlocked(x, y, yaw));
+    ControllerServer inside_and_far;
+    at(inside_and_far, .05, .05, lethal);
+    at(inside_and_far, -.10, -.10, lethal);
+    at(inside_and_far, .3064 + .30, 0., lethal);
+    at(inside_and_far, 0., .3025 + .30, lethal);
+    assert(!inside_and_far.stuckAgainstSpinBlocked(x, y, yaw));
+    ControllerServer at_the_edge;
+    at_the_edge.map.grid.mark(2.95, .10, lethal);
+    at_the_edge.map.grid.mark(2.95, -.10, lethal);
+    assert(at_the_edge.stuckAgainstSpinBlocked(2.95 - .3064 - .10, 0., 0.));
   }
   // The distance rule of the costmap scan: outside the body, within the guard corridor stop.
   assert(ControllerServer::stuckNearBody(.3064 + .10, 0.));
