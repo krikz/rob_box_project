@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -25,6 +26,7 @@ import pytest  # noqa: E402
 
 from rob_box_dialog_host import tts_voice_registry as registry  # noqa: E402
 from rob_box_voice.core import turn_context  # noqa: E402
+from rob_box_voice.core.tts_stream import PcmStream  # noqa: E402
 from rob_box_voice.core.voice_owner import PROVIDERS, VoiceOwner, engine_refusal, read_state  # noqa: E402
 from rob_box_voice.tts_node import (TTSNode, _LIVE_VOICE_PARAMS, _synthesize_chimera,  # noqa: E402
                                     _without_fallback_guests, chain_for_requested)
@@ -222,10 +224,14 @@ def test_engine_refusal_asks_only_adapters_that_can_refuse():
 
 class _Chimera:
     sample_rate = 48000
+    sentence_pause_s = 0.35
+    piece_timeout_s = 3.0
 
-    def __init__(self, error=None):
+    def __init__(self, error=None, sentences=(0.3, 0.15)):
         self.error = error
+        self.sentences = sentences  # длительности фраз (с), которые отдаёт синтез по предложениям
         self.asked = []
+        self.streamed = []
 
     def prepare(self, text, beat_s=0.0):
         return f"<{text}>"
@@ -235,6 +241,13 @@ class _Chimera:
         if self.error is not None:
             raise self.error
         return np.zeros(480, dtype=np.float32)
+
+    def pieces(self, text, *, voice=None):
+        self.streamed.append((text, voice))
+        if self.error is not None:
+            raise self.error
+        for seconds in self.sentences:
+            yield np.full(int(seconds * self.sample_rate), 0.5, dtype=np.float32)
 
 
 def _synth_node(chain, chimera):
@@ -256,11 +269,27 @@ def _synth_node(chain, chimera):
         return {"audio_np": np.ones(160, dtype=np.float32), "sample_rate": 16000}
 
     node._synthesize_minimax = minimax_http
+    node.audio_output_sample_rate = 16000
+    node.published = []
+    node._prepare_audio_for_topic = lambda audio, sample_rate: audio[:: sample_rate // 16000]
+    node._publish_audio = lambda audio: node.published.append(len(audio))
     return node
 
 
 def _ctx():
     return {"audio_np": None, "sample_rate": 16000, "used_provider": None, "used_voice": None, "result": {}}
+
+
+def _speaker_ctx():
+    """Реплика в динамик без «бурундука»: её можно играть по мере синтеза (``tts_stream.allowed``)."""
+    return {**_ctx(), "stream_ok": True}
+
+
+def _wait_done(stream, timeout_s=3.0):
+    deadline = time.monotonic() + timeout_s
+    while not stream.done:
+        assert time.monotonic() < deadline, "синтез по предложениям не закончился"
+        time.sleep(0.005)
 
 
 def test_chain_with_chimera_in_front_synthesizes_by_chimera_and_does_not_call_the_cloud():
@@ -272,6 +301,48 @@ def test_chain_with_chimera_in_front_synthesizes_by_chimera_and_does_not_call_th
     assert chimera.asked == [("<Привет, я робот.>", "chimera_male")]  # текст готовит адаптер (``prepare``)
     assert node.minimax_calls == []
     node._mark_provider_dead.assert_not_called()
+
+
+def test_to_the_speaker_chimera_sounds_sentence_by_sentence_and_the_topic_gets_each_once():
+    """12.12.2026: реплика целиком начинала звучать через 2-8 с. В динамик она идёт потоком по предложениям."""
+    chimera = _Chimera()
+    node = _synth_node(WITH_CHIMERA, chimera)
+    ctx = _speaker_ctx()
+    node._sap_run_provider_chain(None, None, "Привет. Я робот.", "speaker", ctx)
+
+    stream = ctx["audio_np"]
+    assert isinstance(stream, PcmStream) and ctx["result"]["already_published"]
+    assert (ctx["used_provider"], ctx["used_voice"], ctx["sample_rate"]) == ("chimera", "chimera_male", 16000)
+    assert chimera.streamed == [("<Привет. Я робот.>", "chimera_male")] and chimera.asked == []
+    assert node.minimax_calls == []
+    node._mark_provider_dead.assert_not_called()
+
+    _wait_done(stream)
+    first, pause, second = int(0.3 * 16000), int(0.35 * 16000), int(0.15 * 16000)
+    assert stream.error is None and len(stream) == first + pause + second
+    assert node.published == [first, second]
+    node._sap_publish_for_sink(stream, 16000, "speaker", "chimera", ctx["result"], None, "chimera_male")
+    assert node.published == [first, second]  # целый буфер вторым разом в топик не идёт
+
+
+def test_what_is_played_whole_is_still_one_render():
+    """Пред-синтез выступления, шлем и «бурундук» потоком не играются: им нужна реплика целиком."""
+    chimera = _Chimera()
+    node = _synth_node(WITH_CHIMERA, chimera)
+    ctx = {**_ctx(), "stream_ok": False}
+    node._sap_run_provider_chain(None, None, "Привет. Я робот.", "headset", ctx)
+    assert isinstance(ctx["audio_np"], np.ndarray) and ctx["sample_rate"] == 48000 and ctx["result"] == {}
+    assert chimera.asked == [("<Привет. Я робот.>", "chimera_male")] and chimera.streamed == []
+
+
+@pytest.mark.parametrize("reason, dead", [("engine_failed", True), ("nothing_to_say", False)])
+def test_refusal_before_the_first_sentence_of_a_stream_goes_down_the_chain_as_before(reason, dead):
+    node = _synth_node(WITH_CHIMERA, _Chimera(ChimeraError(reason)))
+    ctx = _speaker_ctx()
+    node._sap_run_provider_chain(None, None, "Привет, я робот.", "speaker", ctx)
+    assert ctx["used_provider"] == "minimax" and node.minimax_calls == ["Привет, я робот."]
+    assert ctx["result"].get("already_published") is None
+    assert node._mark_provider_dead.called is dead
 
 
 def test_a_line_voice_of_the_catalog_reaches_the_engine_and_a_foreign_one_falls_to_the_chosen():
