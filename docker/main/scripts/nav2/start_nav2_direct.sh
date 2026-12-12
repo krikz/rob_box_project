@@ -89,20 +89,41 @@ esac
 # известный startup race, который деплой-воркфлоу ловит как critical_log.
 # На таймауте продолжаем с warning (Nav2 всё равно стартует), чтобы не
 # уходить в restart-loop: отсутствие odometry останется видимым в логах.
+# Список тем читает команда-инструмент без демона ros2 (#5516). Простой `ros2 topic list` запускал в контейнере
+# демон ros2, и тот жил до пересоздания контейнера: на роботе 12.12.2026 — 68 МиБ через 5 минут после старта.
+# Команда идёт через ros_tool.sh: режим client и без своих сообщений в /parameter_events (#5242).
+# stderr закрыт: пока роутер платы не поднялся, инструмент пишет ошибку zenoh, а проверка журналов деплоя
+# считает такие строки отказом. Чтобы «список не прочитан» не выглядел как «темы нет», функция различает их
+# кодом: 0 — /odom в списке; 1 — список прочитан, темы нет; 2 — список прочитать не удалось.
+odom_topic_listed() {
+    local topics
+    if ! topics="$(/ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null)" || [ -z "$topics" ]; then
+        return 2
+    fi
+    grep -q "^/odom$" <<<"$topics"
+}
 echo "Waiting for /odom topic (odometry readiness)..."
-TIMEOUT=30
-ELAPSED=0
-while ! ros2 topic list | grep -q "^/odom$"; do
-    if [ $ELAPSED -ge $TIMEOUT ]; then
+# Срок считается по часам, а не по числу попыток: одна попытка без демона идёт на роботе 1,7–1,9 с (замер
+# 12.12.2026, 217 тем; через демон 1,1 с), а при недоступном роутере платы — до трёх.
+# NAV2_ODOM_WAIT_S меняет срок (для тестов); на роботе не задаётся.
+TIMEOUT="${NAV2_ODOM_WAIT_S:-30}"
+ODOM_DEADLINE=$((SECONDS + TIMEOUT))
+while true; do
+    ODOM_CHECK=0
+    odom_topic_listed || ODOM_CHECK=$?
+    if [ "$ODOM_CHECK" -eq 0 ]; then
+        echo "✓ /odom topic found"
+        break
+    fi
+    if [ "$SECONDS" -ge "$ODOM_DEADLINE" ]; then
         echo "WARNING: /odom topic not found after ${TIMEOUT}s — starting Nav2 anyway"
+        if [ "$ODOM_CHECK" -eq 2 ]; then
+            echo "WARNING: список тем не прочитан: ros_tool.sh вернул отказ или пустой вывод — проверь роутер zenoh платы"
+        fi
         break
     fi
     sleep 1
-    ELAPSED=$((ELAPSED + 1))
 done
-if ros2 topic list | grep -q "^/odom$"; then
-    echo "✓ /odom topic found"
-fi
 
 # Штатная остановка (#5321). docker stop шлёт SIGTERM этому скрипту: он PID 1 контейнера, а PID 1 без
 # обработчика сигнал не получает вовсе. Узлы работали до SIGKILL по сроку docker (на роботе 10 с, в HIL —

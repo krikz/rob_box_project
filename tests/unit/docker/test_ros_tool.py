@@ -425,3 +425,63 @@ def test_deploy_probes_target_containers_that_mount_the_script() -> None:
     for line in _deploy_probe_lines():
         container = re.search(r"docker exec ([\w-]+) ", line).group(1)
         assert container in mounted, f"в контейнере {container} нет /ros_scripts: проба упадёт с «No such file»"
+
+
+# Команды ros2, которые без ключа --no-daemon ходят через демон ros2 и запускают его, если он не работает.
+DAEMON_VERBS = re.compile(
+    r"\bros2 (?:topic (?:list|info|type|find)|node (?:list|info)|service (?:list|type|find)|action (?:list|info)"
+    r"|param (?:list|get|set|dump|describe|delete|load)|lifecycle (?:nodes|list|get|set))\b"
+)
+
+
+def test_deploy_probes_do_not_start_the_ros2_daemon() -> None:
+    """Проба без --no-daemon оставляет в контейнере демон ros2 до пересоздания контейнера (#5516).
+
+    Демон, переживший сбой, отвечает пустым списком тем: проба красится при живых узлах. Стенд ПК, 12.12.2026:
+    после SIGTERM демон остался и отдал 0 тем, та же команда с --no-daemon — полный список.
+    """
+    probes = [line for line in _deploy_probe_lines() if DAEMON_VERBS.search(line)]
+    assert len(probes) >= 3, f"пробы тем трёх плат не найдены: {probes}"
+    for line in probes:
+        assert "--no-daemon" in line, f"проба деплоя запускает демон ros2 в контейнере службы: {line}"
+
+
+def _script_in_repo(role: str, word: str, mounts: dict[str, str]) -> Path | None:
+    """Файл репозитория за словом команды `<каталог тома>/<файл>.sh`; None — слово не про скрипт из тома."""
+    for container_dir, host_dir in mounts.items():
+        if word.endswith(".sh") and word.startswith(container_dir + "/"):
+            script = (REPO_ROOT / "docker" / role / host_dir / word.removeprefix(container_dir + "/")).resolve()
+            return script if script.is_file() else None
+    return None
+
+
+def _service_start_scripts() -> list[Path]:
+    """Скрипты, которыми compose трёх плат запускает службы."""
+    found = set()
+    for role in ROLES:
+        compose = yaml.safe_load((REPO_ROOT / "docker" / role / "docker-compose.yaml").read_text(encoding="utf-8"))
+        for service in (compose.get("services") or {}).values():
+            command = service.get("command") or []
+            words = command.split() if isinstance(command, str) else [str(word) for word in command]
+            volumes = [volume for volume in service.get("volumes") or [] if isinstance(volume, str) and ":" in volume]
+            mounts = {volume.split(":")[1].rstrip("/"): volume.split(":")[0] for volume in volumes}
+            found.update(script for script in (_script_in_repo(role, word, mounts) for word in words) if script)
+    return sorted(found)
+
+
+def test_service_start_scripts_do_not_start_the_ros2_daemon() -> None:
+    """Скрипт запуска службы читает граф ROS командой-инструментом без демона (#5516).
+
+    `ros2 topic list` в start_nav2_direct.sh запускал демон ros2 в контейнере nav2 при каждом старте: процесс жил
+    до пересоздания контейнера. Команда-инструмент идёт через ros_tool.sh: режим client, без своих /parameter_events.
+    """
+    scripts = _service_start_scripts()
+    assert any(script.name == "start_nav2_direct.sh" for script in scripts), [script.name for script in scripts]
+    for script in scripts:
+        for number, line in enumerate(script.read_text(encoding="utf-8").splitlines(), start=1):
+            code = line.split("#", 1)[0]
+            if not DAEMON_VERBS.search(code) or code.lstrip().startswith("echo "):
+                continue
+            place = f"{script.relative_to(REPO_ROOT).as_posix()}:{number}"
+            assert "--no-daemon" in code, f"{place}: команда запускает демон ros2 в контейнере службы: {code.strip()}"
+            assert "/ros_scripts/ros_tool.sh" in code, f"{place}: команда ROS идёт мимо ros_tool.sh: {code.strip()}"
