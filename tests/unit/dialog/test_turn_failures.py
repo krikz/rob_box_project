@@ -179,6 +179,41 @@ def test_sound_or_face_on_request_is_an_answer():
     assert tf.detect(events) == []
 
 
+@pytest.mark.parametrize("status", tf.SOUNDED_STATUSES)
+def test_chimera_clip_is_the_answer(status):
+    """#5492, прогон 48974601581: «зачитай битбокс» — клип Химеры играет нода звука, событий речи у хода нет.
+    Пять таких ходов дали ``turn_failures=no_speech:5`` в отчёте зелёного акта."""
+    events = turn(0.0, extra=[E(0.5, tf.EXECUTED, "t1", tf.kn.CHIMERA_TOOL, status)])
+    assert tf.detect(events) == []
+
+
+@pytest.mark.parametrize("status", ["rejected", "timeout", "cancelled"])
+def test_chimera_that_did_not_sound_and_no_words_is_no_speech(status):
+    """Химера отказала (движка нет, существо неизвестно) и ход ничего не сказал — это по-прежнему сбой хода."""
+    events = turn(0.0, extra=[E(0.5, tf.EXECUTED, "t1", tf.kn.CHIMERA_TOOL, status)])
+    assert kinds(tf.detect(events)) == [(tf.NO_SPEECH, "actions_only")]
+
+
+def test_sounded_statuses_are_action_statuses():
+    """Исходы «зазвучал» — из словаря исходов действия; переименуют там — тест красный, а не тихий ноль срабатываний."""
+    assert set(tf.SOUNDED_STATUSES) <= set(tf.kn.ACTION_STATUSES)
+    assert set(tf.SOUNDING_TOOLS) <= set(tf.kn.TOOL_CLASSES)
+
+
+def test_beatbox_turn_from_the_robot_log_is_not_a_failure():
+    """Строки журнала робота 12.12.2026 (шаг b01 прогона 48974601581), без текста реплик."""
+    head = "[dialog_node-3] [INFO] [%s] [dialog_node]: "
+    lines = [
+        head % "1797078833.232383644" + "🧭 [turn-v2] форма команды: закрыты=['passed', 'voice'] пение=семья:beatbox "
+        "тулы=['generate_music', 'request_music', 'dj_set'] речь=нужна turn=be388e1d59cf",
+        head % "1797078836.440000000" + "📨 [execute] событие chimera_perform be388e1d59cf/0 pending started "
+        "ход_ждёт=True запрос=True",
+        head % "1797078836.449836351" + "📊 [turn] turn_id=be388e1d59cf epoch=2 agent=personality stage=done "
+        "status=finished latency_ms=3230 llm_calls=2 llm_provider=deepseek tokens=7583 reason=-",
+    ]
+    assert tf.detect(tf.events_from_log(lines)) == []
+
+
 def test_sound_after_reading_data_owes_words():
     """М11 n109: прочитал список звуков и только пискнул (``turn.sound_owed``)."""
     events = turn(
