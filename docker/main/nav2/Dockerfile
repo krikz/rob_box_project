@@ -76,7 +76,11 @@ RUN apt-get update && apt-get install -y \
 #   the command course. The decision is C++ in controller_server (ADR-0148).
 #   The process does not embed CPython (#5021). A turn in place counts as
 #   motion (#5512): the final approach and DWB RotateToGoal turn the body
-#   next to a wall without moving its centre.
+#   next to a wall without moving its centre. A turn in place that cannot
+#   happen is the same failure (#5551): no drive command for 5 s, the base at
+#   rest for all of it, obstacle cells within 0.20 m of the body on any side.
+#   Inside the goal window DWB can only turn, next to a wall it cannot, and
+#   FollowPath stood there until the 30 s allowance.
 # - recovery BackUp skips a collision tick when the costmap_raw copy is older
 #   than costmap_freshness_tolerance (#5003): the copy is published at 2 Hz,
 #   so a tick within tens of milliseconds of a clear still shows the wall.
