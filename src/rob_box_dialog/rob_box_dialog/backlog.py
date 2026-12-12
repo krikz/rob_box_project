@@ -72,10 +72,8 @@ class Heard:
 
 
 def same_direction(a: Optional[float], b: Optional[float]) -> bool:
-    """Оба направления известны и лежат в одном секторе ±``PICKUP_DOA_SECTOR_DEG``.
-
-    ``None`` — направления нет: не измеряли или угол недостоверен (``DoaReading.usable_deg``).
-    """
+    """Оба направления в одном секторе ``PICKUP_DOA_SECTOR_DEG``.
+    None — направления нет: не измеряли или угол недостоверен."""
     return a is not None and b is not None and angle_diff_deg(a, b) <= PICKUP_DOA_SECTOR_DEG
 
 
