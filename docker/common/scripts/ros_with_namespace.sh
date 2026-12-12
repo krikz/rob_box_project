@@ -98,6 +98,28 @@ esac
 echo "📥 Zenoh rx buffer_size: $ZENOH_RX_BUFFER_SIZE"
 sed -i "s|\${ZENOH_RX_BUFFER_SIZE}|$ZENOH_RX_BUFFER_SIZE|g" "$RENDERED_CONFIG"
 
+# Размер батча zenoh (#5242, ADR-0179 §4, опыт Э9). Буфер приёма линка имеет размер батча, а стороны линка берут
+# меньший батч из двух. Сообщение в непрочитанной очереди подписки держит свой буфер приёма целиком. Такая очередь
+# есть у скрытого узла tf2_ros::TransformListener: подписка на /parameter_events глубиной 1000, которую никто
+# не крутит. Стенд ПК, 6000 сообщений: очередь заняла 52 МиБ при батче 65535 и 9 МиБ при 8192. Сообщения 2,7 и
+# 5,76 МБ при 8192 доходят так же, как при 65535; при 4096 в одном запуске потеряно 3 из 60 — ниже 8192 нельзя.
+# Умолчание — 65535, как у zenoh. Меньший батч задаёт compose узла тем контейнерам, где есть такие узлы.
+ZENOH_TX_BATCH_SIZE="${ZENOH_TX_BATCH_SIZE:-65535}"
+case "$ZENOH_TX_BATCH_SIZE" in
+    # Ведущий ноль запрещён: такое число JSON5 не принимает, и узел не прочёл бы конфиг.
+    "" | *[!0-9]* | 0*)
+        echo "❌ ОШИБКА: ZENOH_TX_BATCH_SIZE='$ZENOH_TX_BATCH_SIZE' — нужно целое число байт"
+        exit 1
+        ;;
+esac
+# Длина проверяется до сравнения: число длиннее пяти цифр в [ ] дало бы ошибку оболочки, а не понятный отказ.
+if [ "${#ZENOH_TX_BATCH_SIZE}" -gt 5 ] || [ "$ZENOH_TX_BATCH_SIZE" -lt 8192 ] || [ "$ZENOH_TX_BATCH_SIZE" -gt 65535 ]; then
+    echo "❌ ОШИБКА: ZENOH_TX_BATCH_SIZE='$ZENOH_TX_BATCH_SIZE' — нужно от 8192 до 65535"
+    exit 1
+fi
+echo "📤 Zenoh tx batch_size: $ZENOH_TX_BATCH_SIZE"
+sed -i "s|\${ZENOH_TX_BATCH_SIZE}|$ZENOH_TX_BATCH_SIZE|g" "$RENDERED_CONFIG"
+
 if grep -q '\${' "$RENDERED_CONFIG"; then
     echo "❌ ОШИБКА: в $GENERATED_CONFIG остался неподставленный плейсхолдер:"
     grep -n '\${' "$RENDERED_CONFIG"
