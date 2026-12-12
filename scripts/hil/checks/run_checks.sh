@@ -50,7 +50,8 @@ fi
 : "${ABORT_PHRASE:=Робот, поезжай на координаты икс сорок, игрек сорок.}"
 : "${ABORT_WAIT_S:=180}"
 # Фразы для stop_navigation через модель (стоп-слова «стой/стоп/останови» уходят в Tier-1 stop_all, тул не зовётся).
-: "${STOP_PHRASES:=Робот, отмени навигацию.|Робот, отмени текущую цель навигации.|Робот, вызови тул stop_navigation.}"
+# Фразы - речь человека. Реплика с именем тула («вызови тул stop_navigation») убрана 12.12.2026 (#5524).
+: "${STOP_PHRASES:=Робот, отмени навигацию.|Робот, отмени текущую цель навигации.|Робот, отмени поездку.}"
 : "${STOP_AHEAD_M:=3.0}"
 : "${ORPHAN_LEN_M:=1.5}"
 : "${ORPHAN_GOAL:=}"
@@ -148,8 +149,22 @@ needs_for() {  # контейнеры, без которых выбранные 
     printf '%s\n' "${need[@]}" | awk '!seen[$0]++' | tr '\n' ' '
 }
 
+# Часы платы и локальные отметки до и после вызова ssh: строка «<хост> <время платы> <до> <после>».
+# Смещение считает verdicts.py: время платы минус середина между отметками. Раньше время плат снималось по
+# очереди и сравнивалось с одной локальной отметкой до первого вызова, и к «смещению» прибавлялось время всех
+# предыдущих ssh. Стенд 12.12.2026: Main +1.5, Sound +4.4, песочница +5.8 с при настоящих 0.25–0.38 с —
+# preflight отказал по порогу 5 с из-за скорости ssh, а не из-за часов.
+clock_rows() {
+    local host before remote
+    for host in "$@"; do
+        before=$(date +%s.%N)
+        remote=$(rsh "$host" 'date +%s.%N' || echo nan)
+        echo "$host $remote $before $(date +%s.%N)"
+    done
+}
+
 preflight() {
-    local d="$OUT/preflight" need fmt host
+    local d="$OUT/preflight" need fmt
     mkdir -p "$d"
     need=$(needs_for "$@")
     if [ -f "$STAND_LOCK" ]; then cat "$STAND_LOCK" >"$d/stand_lock.txt"; else : >"$d/stand_lock.txt"; fi
@@ -160,12 +175,7 @@ preflight() {
         rsh "$HIL_SOUND_HOST" "docker inspect -f '$fmt' voice-assistant 2>&1"
         rsh "$HIL_SANDBOX_HOST" "docker inspect -f '$fmt' $GZ 2>&1"
     } >"$d/inspect.txt" || true
-    {
-        echo "local $(date +%s.%N)"
-        for host in "$HIL_MAIN_HOST" "$HIL_SOUND_HOST" "$HIL_SANDBOX_HOST"; do
-            echo "$host $(rsh "$host" 'date +%s.%N' || echo nan)"
-        done
-    } >"$d/clock.txt"
+    clock_rows "$HIL_MAIN_HOST" "$HIL_SOUND_HOST" "$HIL_SANDBOX_HOST" >"$d/clock.txt"
     local line
     line=$(verdict preflight "$d" --owner "$HIL_CHECKS_OWNER" --need "$need")
     echo "$line"
@@ -512,6 +522,17 @@ main() {
     case "${sel[0]}" in -h | --help) sed -n '2,22p' "$0"; exit 0 ;; esac
     for sc in "${sel[@]}"; do
         grep -qx -- "$sc" <<<"$(printf '%s\n' "${ALL[@]}")" || die "нет сценария '$sc'; есть: ${ALL[*]}"
+    done
+    # Вердикты nav_aborted, stop_idle и stop_active читают фразы робота из yaml диалога. Без PyYAML verdicts.py
+    # падал уже после прогона, когда робот сценарий проехал (стенд 12.12.2026). Отказ — до обращения к роботу.
+    for sc in "${sel[@]}"; do
+        case "$sc" in
+            nav_aborted | stop_idle | stop_active)
+                "$PY" -c 'import yaml' 2>/dev/null \
+                    || die "сценарию $sc нужен PyYAML в Python оператора ($PY): $PY -m pip install pyyaml"
+                break
+                ;;
+        esac
     done
     mkdir -p "$OUT"
     log "raw: $OUT; сценарии: ${sel[*]}"

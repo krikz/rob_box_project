@@ -47,15 +47,25 @@
              TurnSpin читает порт на каждом старте и счётчик восстановлений не
              трогает: разворот до курса — не recovery; счётчик и Spin/Wait
              RoundRobin — только после провала progress (FollowPath) или
-             невалидного пути (ComputePath), как у NavigateRecovery. -->
+             невалидного пути (ComputePath), как у NavigateRecovery.
+             #5444: тот же узел выбирает контроллер FollowPath и пишет его имя в
+             {follow_controller}. Путь уходит назад, а разворота нет («сдай назад»,
+             тупик) — FollowPathBackUp: тот же DWB без критика PreferForward. Критик
+             решает ничью оценок у дверей не в пользу хода назад и не знает, куда
+             ведёт путь: стенд разворотов 11.12.2026, 0.8 м назад — 8.6–15.5 с и
+             7–17 смен знака скорости вместо 6.5–7.0 с без единой. Любой другой путь
+             и любой отказ узла — FollowPath. Имя узел пишет на каждом тике: пустое
+             controller_id при двух контроллерах сервер отклоняет. -->
         <RecoveryNode number_of_retries="1" name="FollowPath">
           <Sequence name="TurnThenFollow">
             <Fallback name="PublishTurnAngle">
-              <WouldSpinOnStall path="{path}" turn_spin_dist="{turn_spin_dist}"/>
+              <WouldSpinOnStall path="{path}" turn_spin_dist="{turn_spin_dist}"
+                                forward_controller="FollowPath" back_up_controller="FollowPathBackUp"
+                                controller_id="{follow_controller}"/>
               <SetBlackboard output_key="turn_spin_dist" value="0.0"/>
             </Fallback>
             <TurnSpin spin_dist="{turn_spin_dist}"/>
-            <FollowPath path="{path}" controller_id="FollowPath"/>
+            <FollowPath path="{path}" controller_id="{follow_controller}"/>
           </Sequence>
           <!-- #5292: перед повтором FollowPath путь считается заново, от текущей позы.
                Годный путь дерево не пересчитывает (#4682), и после срыва на доске лежит

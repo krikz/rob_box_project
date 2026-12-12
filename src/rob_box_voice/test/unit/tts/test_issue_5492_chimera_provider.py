@@ -17,8 +17,8 @@ import pytest
 from rob_box_dialog_host import tts_voice_registry as registry
 from rob_box_mcp_tools.chimera_host.invoke import TIMBRES
 from rob_box_voice.tts_providers import ChimeraTTSProvider
-from rob_box_voice.tts_providers.chimera import (ACUTE, SAMPLE_RATE, TARGET_PEAK, ChimeraError, body_of, ipa_of,
-                                                 own_stressed, sentences, stressed)
+from rob_box_voice.tts_providers.chimera import (ACUTE, SAMPLE_RATE, SENTENCE_PAUSE_S, TARGET_PEAK, ChimeraError,
+                                                 body_of, ipa_of, own_stressed, sentences, stressed)
 
 
 def _syllable(text, onset, nucleus, stress=0, coda=(), word_end=False, phrase_end=False):
@@ -277,6 +277,61 @@ def test_engine_failure_and_timeout_are_reasons_not_silence():
     with pytest.raises(ChimeraError) as failure:
         absent.synthesize_np("Привет, я робот")
     assert failure.value.reason == "launch_failed"
+
+
+# ── синтез по предложениям ─────────────────────────────────────────────────────────────────────────────────────────
+
+
+TWO = {"Привет, я робот": PRIVET, "Батарея восемьдесят семь процентов": BATTERY}
+
+
+def test_pieces_render_each_sentence_on_its_own_and_only_when_asked():
+    """Первая фраза готова после двух запусков CLI: вторую движок читает, когда первую уже забрали играть."""
+    engine = _Engine(TWO)
+    pieces = _provider(engine).pieces("Привет, я робот. Батарея восемьдесят семь процентов!", voice="chimera_child")
+    assert engine.calls == []  # генератор: до первого запроса движок не запущен
+
+    first = next(pieces)
+    assert [call[0] for call in engine.calls] == ["syllables", "render"]
+    assert engine.calls[1][3:] == ["pɾʲivʲˈet, jˈa ɾˈobot", "child"]
+    assert first.dtype == np.float32 and len(first) == 4800
+
+    second = next(pieces)
+    assert engine.calls[2] == ["syllables", "Батарея восемьдесят семь процентов"]
+    assert engine.calls[3][3:] == ["bataɾʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ pɾotsˈentof", "child"]
+    assert len(second) == 4800 and next(pieces, None) is None and len(engine.calls) == 4
+
+
+def test_pieces_bring_every_sentence_to_the_common_level_and_log_the_text_once():
+    provider = _provider(_Engine(TWO, peak=0.35))
+    text = "Привет, я робот. Батарея восемьдесят семь процентов"
+    for piece in provider.pieces(text):
+        assert float(np.max(np.abs(piece))) == pytest.approx(TARGET_PEAK, abs=1e-3)
+    assert provider._logger.lines == [f"🦁 Химера читает (знаков ударения 0): «{text}»"]
+
+
+def test_pieces_skip_a_sentence_without_syllables_and_refuse_a_text_without_any():
+    engine = _Engine({"Привет, я робот": PRIVET})
+    assert len(list(_provider(engine).pieces("Привет, я робот. 🙂. Привет, я робот."))) == 2
+
+    with pytest.raises(ChimeraError) as failure:
+        next(_provider(_Engine()).pieces("?!"))
+    assert failure.value.reason == "nothing_to_say"
+
+
+def test_pieces_report_engine_failure_and_a_foreign_voice_as_reasons():
+    with pytest.raises(ChimeraError) as failure:
+        next(_provider(_Engine({"Привет, я робот": PRIVET}, fail=("render", 1))).pieces("Привет, я робот"))
+    assert failure.value.reason == "engine_failed"
+    with pytest.raises(ChimeraError) as failure:
+        next(_provider(_Engine(TWO)).pieces("Привет, я робот", voice="Russian_ReliableMan"))
+    assert failure.value.reason == "unsupported_voice"
+
+
+def test_the_first_piece_is_awaited_for_two_engine_launches():
+    provider = _provider(_Engine(), timeout_s=7.0)
+    assert provider.piece_timeout_s == pytest.approx(19.0)
+    assert provider.sentence_pause_s == SENTENCE_PAUSE_S == 0.35
 
 
 # ── подготовка текста ──────────────────────────────────────────────────────────────────────────────────────────────

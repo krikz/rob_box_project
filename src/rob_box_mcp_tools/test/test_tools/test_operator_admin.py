@@ -136,23 +136,13 @@ class TestRos2NodeStatusTool:
         names = [p.name for p in tool.parameters]
         assert names == ["nodes"]
 
-    def test_fallback_uses_monitor_when_rclpy_missing(self, mock_node, monkeypatch):
-        """Нет rclpy — должны использовать monitor, иначе честный missing.
+    def test_fallback_uses_monitor_when_graph_is_unavailable(self, mock_node):
+        """Графа нет — должны использовать monitor, иначе честный missing.
 
-        ``sys.modules["rclpy"] = None`` forces ``import rclpy`` to raise
-        ``ImportError`` for the duration of this test regardless of what
-        another test file left behind. Without this, a MagicMock stub
-        leaked into ``sys.modules`` by an unrelated file (e.g.
-        test_arranger.py's module-level
-        ``sys.modules.setdefault("rclpy", MagicMock())``, never cleaned
-        up) makes ``_probe_ros_node_names`` return ``[]`` instead of
-        ``None`` — ``Ros2NodeStatusTool.execute`` then takes the
-        "real rclpy" branch, whose summary dict has no ``source`` key,
-        and the assertion below fails with ``KeyError: 'source'``.
-        ``monkeypatch`` restores the previous ``sys.modules`` entry (or
-        removes it) automatically at teardown.
+        У ``MockNode`` нет ``get_node_names_and_namespaces``: проба возвращает
+        ``None``, и тул идёт в запасную ветку. От модуля ``rclpy`` проба не
+        зависит (#5528), поэтому подменять ``sys.modules["rclpy"]`` не нужно.
         """
-        monkeypatch.setitem(sys.modules, "rclpy", None)
         monitor = FakeMonitor({
             "/audio_node": {"status": "active", "last_seen": 0},
             "/stt_node": {"status": "failed", "last_seen": 0},
@@ -172,15 +162,8 @@ class TestRos2NodeStatusTool:
         assert "/tts_node" in data["missing_list"]
         assert data["total"] == 3
 
-    def test_fallback_monitor_unavailable_returns_empty_active(self, mock_node, monkeypatch):
-        """Monitor не зарегистрирован → все ноды missing + source=monitor_unavailable.
-
-        Same forced-ImportError guard as
-        ``test_fallback_uses_monitor_when_rclpy_missing`` above — see its
-        docstring for why a leaked ``rclpy`` stub from another test file
-        would otherwise route this through the "real rclpy" branch.
-        """
-        monkeypatch.setitem(sys.modules, "rclpy", None)
+    def test_fallback_monitor_unavailable_returns_empty_active(self, mock_node):
+        """Графа нет и monitor не зарегистрирован → все ноды missing + source=monitor_unavailable."""
         tool = Ros2NodeStatusTool(mock_node)
         result = tool.execute(nodes=["/audio_node"])
 
@@ -192,7 +175,7 @@ class TestRos2NodeStatusTool:
         assert data["failed"] == 0
 
     def test_rclpy_path_marks_active_and_missing(self, mock_node):
-        """rclpy доступен → rclpy.get_node_names() определяет live-список."""
+        """Проба отдала live-список → по нему считаются active и missing."""
         with patch(
             "rob_box_mcp_tools.tools.operator_admin._probe_ros_node_names",
             return_value=["/audio_node", "/stt_node"],
@@ -233,6 +216,72 @@ class TestRos2NodeStatusTool:
             result = Ros2NodeStatusTool(mock_node).execute(nodes=["/custom_node"])
 
         assert result.data["missing_list"] == ["/custom_node"]
+
+    # --- #5528: проба исполняется, подменяется только граф ноды -----------------
+
+    #: Граф, каким его отдаёт ``Node.get_node_names_and_namespaces()``: (имя, пространство имён).
+    _GRAPH = [
+        ("audio_node", "/"),
+        ("stt_node", "/"),
+        ("tts_node", "/"),
+        ("dialog_node", "/"),
+        ("context_aggregator", "/"),
+        ("camera", "/camera"),
+        ("lslidar_driver_node", "/"),
+        ("rtabmap", "/rtabmap"),
+        ("icp_odometry", "/rtabmap"),
+    ]
+
+    def test_probe_reads_full_names_from_the_node_graph(self, mock_node):
+        """Полное имя - как в ``ros2 node list``: пространство имён входит в имя."""
+        pairs = [("camera", "/camera"), ("dialog_node", "/"), ("deep", "/a/b/")]
+        mock_node.get_node_names_and_namespaces = lambda: pairs
+
+        assert _probe_ros_node_names(mock_node) == ["/camera/camera", "/dialog_node", "/a/b/deep"]
+
+    def test_tool_reports_live_nodes_without_patching_the_probe(self, mock_node):
+        """До #5528 проба звала ``rclpy.get_node_names`` (такой функции нет) и тул всегда отвечал «все missing»."""
+        mock_node.get_node_names_and_namespaces = lambda: list(self._GRAPH)
+
+        result = Ros2NodeStatusTool(mock_node).execute()
+
+        assert result.success is True
+        assert result.data["active"] == result.data["total"] == len(_DEFAULT_EXPECTED_NODES)
+        assert result.data["missing_list"] == []
+        assert "source" not in result.data  # ответ из графа, а не из запасной ветки
+
+    def test_tool_names_the_node_that_left_the_graph(self, mock_node):
+        mock_node.get_node_names_and_namespaces = lambda: [pair for pair in self._GRAPH if pair[0] != "camera"]
+
+        result = Ros2NodeStatusTool(mock_node).execute()
+
+        assert result.data["missing_list"] == ["/camera/camera"]
+        assert result.data["active"] == len(_DEFAULT_EXPECTED_NODES) - 1
+
+    def test_probe_returns_none_without_a_graph(self, mock_node):
+        """Нет ноды, нет метода, метод упал - ``None``: вызывающий код идёт в запасную ветку."""
+        assert _probe_ros_node_names(None) is None
+        assert _probe_ros_node_names(mock_node) is None  # у MockNode метода нет
+
+        def broken():
+            raise RuntimeError("context is shut down")
+
+        mock_node.get_node_names_and_namespaces = broken
+        assert _probe_ros_node_names(mock_node) is None
+
+    def test_default_expected_nodes_match_the_node_monitor(self):
+        """Список по умолчанию - тот же, что у ``NodeAvailabilityMonitor`` (до #5528 здесь стояло ``/camera``)."""
+        monitor_path = (
+            Path(__file__).resolve().parents[3]
+            / "rob_box_perception" / "rob_box_perception" / "utils" / "node_monitor.py"
+        )
+        if not monitor_path.is_file():
+            pytest.skip("нет исходника rob_box_perception рядом с пакетом")
+        spec = importlib.util.spec_from_file_location("_node_monitor_for_5528", monitor_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        assert module.NodeAvailabilityMonitor(Mock()).expected_nodes == _DEFAULT_EXPECTED_NODES
 
 
 # ----------------------------------------------------------------------------
@@ -589,15 +638,12 @@ class TestSanitizationHelpers:
 class TestHttpHelpers:
     """Helpers _http_get_json + _probe_ros_node_names."""
 
-    def test_probe_ros_node_names_returns_none_when_rclpy_missing(self, mock_node):
-        # Удаляем rclpy из sys.modules на время теста, чтобы import внутри
-        # _probe_ros_node_names упал с ImportError → wrapper вернул None.
-        saved_rclpy = sys.modules.pop("rclpy", None)
-        try:
-            assert _probe_ros_node_names(mock_node) is None
-        finally:
-            if saved_rclpy is not None:
-                sys.modules["rclpy"] = saved_rclpy
+    def test_probe_ros_node_names_does_not_need_the_rclpy_module(self, mock_node, monkeypatch):
+        """Проба читает граф у ноды: без модуля ``rclpy`` она отвечает так же (#5528)."""
+        monkeypatch.setitem(sys.modules, "rclpy", None)
+        mock_node.get_node_names_and_namespaces = lambda: [("dialog_node", "/")]
+
+        assert _probe_ros_node_names(mock_node) == ["/dialog_node"]
 
     def test_http_get_json_returns_none_on_network_error(self):
         """URL error → None (а не raise)."""
