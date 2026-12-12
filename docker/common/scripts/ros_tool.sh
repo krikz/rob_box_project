@@ -23,6 +23,10 @@
 # Ограничения. Команда, которая сама публикует в /parameter_events, через этот скрипт данные не отправит.
 # Роутер платы недоступен — команда завершается с кодом 1 за 3 с; как служба она показала бы пустой граф с кодом 0.
 #
+# -m peer       режим сессии не менять: только запрет своих сообщений в /parameter_events. Для команды на другом
+#               хосте, чем платы робота, — пробы стенда в контейнере сима на песочнице. Прямых линков к узлам плат
+#               у неё нет и в режиме peer, а путь данных от сима (/clock, правда Gazebo) остаётся прямым.
+#               По умолчанию -m client.
 # -t <секунды>  остановить команду по времени: SIGINT всей группе процессов команды, через 5 с — SIGKILL. Код
 #               возврата 124 — остановлена по времени, 137 — пришлось убить. Причина ключа: `timeout N ros2 topic hz`
 #               шлёт SIGTERM, узел CLI от него не завершается и остаётся в контейнере после выхода docker exec.
@@ -42,14 +46,24 @@ set -e
 
 usage() {
     echo "ros_tool.sh: $1" >&2
-    echo "  ros_tool.sh [-t <секунды>] <команда> [аргументы]" >&2
+    echo "  ros_tool.sh [-m peer|client] [-t <секунды>] <команда> [аргументы]" >&2
     echo "  пример: ros_tool.sh -t 9 ros2 topic hz /scan" >&2
     exit 2
 }
 
 TOOL_TIMEOUT=""
+TOOL_MODE="client"
 while [ $# -gt 0 ]; do
     case "$1" in
+        -m)
+            [ $# -ge 2 ] || usage "ключу -m нужен режим: peer или client"
+            TOOL_MODE="$2"
+            case "$TOOL_MODE" in
+                peer | client) ;;
+                *) usage "-m '$TOOL_MODE' — нужен режим peer или client" ;;
+            esac
+            shift 2
+            ;;
         -t)
             [ $# -ge 2 ] || usage "ключу -t нужно число секунд"
             TOOL_TIMEOUT="$2"
@@ -74,7 +88,10 @@ TOOL_ACCESS_CONTROL='access_control={enabled:true,default_permission:"allow",'
 TOOL_ACCESS_CONTROL+='rules:[{id:"no_parameter_events",messages:["put"],flows:["egress"],permission:"deny",'
 TOOL_ACCESS_CONTROL+='key_exprs:["**/parameter_events/**"]}],'
 TOOL_ACCESS_CONTROL+='subjects:[{id:"any"}],policies:[{rules:["no_parameter_events"],subjects:["any"]}]}'
-TOOL_OVERRIDE="mode=\"client\";$TOOL_ACCESS_CONTROL"
+TOOL_OVERRIDE="$TOOL_ACCESS_CONTROL"
+if [ "$TOOL_MODE" = client ]; then
+    TOOL_OVERRIDE="mode=\"client\";$TOOL_OVERRIDE"
+fi
 # Переменная вызывающего сохраняется. Пары скрипта идут последними: при совпадении ключа действует последняя.
 export ZENOH_CONFIG_OVERRIDE="${ZENOH_CONFIG_OVERRIDE:+$ZENOH_CONFIG_OVERRIDE;}$TOOL_OVERRIDE"
 export RUST_LOG="${ROS_TOOL_RUST_LOG:-zenoh=error}"

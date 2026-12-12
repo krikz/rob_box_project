@@ -509,8 +509,14 @@ docker exec <контейнер> /ros_scripts/ros_tool.sh python3 /tmp/probe.py
 3. Роутер платы недоступен — команда завершается с кодом 1 за 3 с. Команда, запущенная как служба, в этом случае
    показывает пустой граф с кодом 0.
 4. Команда, которая сама публикует в `/parameter_events`, через `ros_tool.sh` данные не отправит.
+5. Команда в контейнере сима на песочнице стенда HIL — с ключом `-m peer`:
+   `docker exec <контейнер сима> /ros_scripts/ros_tool.sh -m peer /entrypoint.sh <команда>`. Режим сессии остаётся
+   `peer`: прямых линков к узлам плат у песочницы нет и так, а `/clock` и правда Gazebo идут пробе напрямую, не через
+   роутер. Запрет своих сообщений в `/parameter_events` действует и в этом режиме.
 
 Сторож `tests/unit/docker/test_ros_tool.py` исполняет скрипт и проверяет, что пробы деплоя идут через него.
+Скрипты стенда `scripts/hil/hil.sh` и `scripts/hil/checks/run_checks.sh` сторожит
+`tests/unit/scripts/test_hil_ros_tool.py`.
 
 ## Workflow для добавления нового сервиса
 
