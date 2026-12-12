@@ -49,7 +49,7 @@ def test_logs_of_running_container_are_readable(running_container):
 
 
 def test_ros2_topics_reports_missing_when_container_has_no_ros(running_container):
-    """В busybox нет ros2: проверка не должна падать исключением, а вернуть деталь."""
+    """В busybox нет ни ros2, ни /ros_scripts: проверка не должна падать исключением, а вернуть деталь."""
     err = DockerCli().check_ros2_topics(["/odom"], container=running_container)
     assert isinstance(err, str) and err
-    assert any(word in err for word in ("/odom", "ros2", "bash"))
+    assert "ros_tool.sh" in err, "деталь называет, чего в контейнере нет"
