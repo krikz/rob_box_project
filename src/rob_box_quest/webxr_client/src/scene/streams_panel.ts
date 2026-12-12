@@ -292,6 +292,23 @@ export function createStreamsPanel(): StreamsPanelHandle {
     markTextureDirty(texture);
   }
 
+  // Счётчики трафика приходят раз в секунду. Скрытую панель не
+  // перерисовываем вовсе, видимую — только когда картинка изменилась:
+  // каждая перерисовка — заливка 1,3 МБ на GPU (issue #5539).
+  let lastView: SubscriptionsView | null = null;
+  let drawnKey: string | null = null;
+
+  function drawIfChanged(view: SubscriptionsView, layout: StreamsLayout): void {
+    const key = JSON.stringify([
+      view.profile,
+      formatKbps(view.totalKbps),
+      view.streams.map((s) => [s.topic, s.enabled, formatRate(s.maxHz), formatKbps(s.kbps), s.fps.toFixed(1)])
+    ]);
+    if (key === drawnKey) return;
+    drawnKey = key;
+    draw(view, layout);
+  }
+
   function render(view: SubscriptionsView): boolean {
     const topics = view.streams.map((s) => s.topic);
     const layout = computeStreamsLayout(topics);
@@ -301,7 +318,8 @@ export function createStreamsPanel(): StreamsPanelHandle {
       topicsKey = key;
       rebuildHits(layout);
     }
-    draw(view, layout);
+    lastView = view;
+    if (group.visible) drawIfChanged(view, layout);
     return changed;
   }
 
@@ -311,6 +329,10 @@ export function createStreamsPanel(): StreamsPanelHandle {
     setVisible(visible: boolean): void {
       group.visible = visible;
       drawTab();
+      // Панель открыли — показываем свежие цифры, а не те, что были при закрытии.
+      if (visible && lastView) {
+        drawIfChanged(lastView, computeStreamsLayout(lastView.streams.map((s) => s.topic)));
+      }
     },
     isVisible: () => group.visible,
     targets() {
