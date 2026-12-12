@@ -53,6 +53,10 @@ struct ControllerServer {
     // Wall in wheel odom. The ICP frame has a different origin.
     return vx > 0.03 && x < 1. && y == 0.;
   }
+  // #5551: obstacle cells next to the body. The costmap scan itself is not built here;
+  // its distance rule, stuckNearBody, is the patched one and is checked below.
+  bool spin_wall{false};
+  bool stuckAgainstSpinBlocked(double, double, double) const { return spin_wall; }
   #include "motion_declarations.inc"
   void stuckAgainstReset();
   bool stuckAgainstObstacle(const geometry_msgs::msg::PoseStamped &);
@@ -116,4 +120,57 @@ int main() {
       assert(ever_stuck == (turn_rad_s == 0. && swing_rad < .1));
     }
   }
+  // #5551: a turn in place that cannot happen. DWB gives its smallest turn sample (0.015 rad/s,
+  // under the command epsilon) and no drive command; the body stands next to a wall. The failure
+  // comes when the long window is full, 5 s, and names itself. A body that creeps at 0.03 rad/s
+  // (0.15 rad in the window) is turning; one that drifts 0.05 rad in the window is at rest.
+  // No obstacle next to the body: no failure. A drive command inside the window hands the case
+  // to the course check; a tracking loss starts the window again.
+  struct SpinCase { double creep_rad_s; bool wall; int drive_tick; int lost_tick; int first_stuck; };
+  for (const SpinCase & spin : {
+      SpinCase{0., true, -1, -1, 100}, SpinCase{.01, true, -1, -1, 100},
+      SpinCase{.03, true, -1, -1, -1}, SpinCase{0., false, -1, -1, -1},
+      SpinCase{0., true, 40, -1, 141}, SpinCase{0., true, -1, 30, 132}})
+  {
+    ControllerServer controller;
+    controller.spin_wall = spin.wall;
+    int first_stuck = -1;
+    for (int tick = 0; tick <= 180; ++tick) {
+      const int millis = 300000 + tick * 50;
+      controller.time = millis / 1000.;
+      controller.last_cmd_vel_.linear.x = tick == spin.drive_tick ? .123 : 0.;
+      controller.last_cmd_vel_.angular.z = .015;
+      if (tick % 2 == 0) {
+        const double yaw = spin.creep_rad_s * tick * .05;
+        auto odom = std::make_shared<nav_msgs::msg::Odometry>();
+        odom->header = {"icp_odom", {millis / 1000, unsigned(millis % 1000) * 1000000}};
+        odom->child_frame_id = "base_footprint";
+        odom->pose.pose.position.x = 9.;
+        odom->pose.pose.orientation.z = std::sin(yaw / 2.);
+        odom->pose.pose.orientation.w = std::cos(yaw / 2.);
+        if (tick == spin.lost_tick) {
+          odom->pose.covariance[0] = 9999.;
+        }
+        controller.stuckAgainstOdom(odom);
+      }
+      geometry_msgs::msg::PoseStamped wheel;
+      // Away from the wall of the course mock: only the turn-in-place check can fail here.
+      wheel.pose.position.y = 5.;
+      const bool stuck = controller.stuckAgainstObstacle(wheel);
+      assert(stuck == controller.stuck_spin_);
+      if (stuck && first_stuck < 0) {
+        first_stuck = tick;
+      }
+    }
+    assert(first_stuck == spin.first_stuck);
+  }
+  // The distance rule of the costmap scan: outside the body, within the guard corridor stop.
+  assert(ControllerServer::stuckNearBody(.3064 + .10, 0.));
+  assert(ControllerServer::stuckNearBody(0., -.3025 - .19));
+  assert(ControllerServer::stuckNearBody(-.3036 - .05, .2));
+  assert(ControllerServer::stuckNearBody(.3064 + .14, .3025 + .14));
+  assert(!ControllerServer::stuckNearBody(.3064 + .15, .3025 + .15));
+  assert(!ControllerServer::stuckNearBody(.3064 + .21, 0.));
+  assert(!ControllerServer::stuckNearBody(.1, .1));
+  assert(!ControllerServer::stuckNearBody(.3064, 0.));
 }
