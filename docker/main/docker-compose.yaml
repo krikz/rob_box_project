@@ -95,7 +95,10 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f twist_mux || exit 1"]
+      # Шаблон со скобкой и с путём исполняемого файла узла (#5561). Проверку запускает `sh -c "..."`, и
+      # `pgrep -f twist_mux` находил саму эту оболочку: проверка не могла отказать. Слово без пути подходит ещё
+      # и PID 1 (в его командной строке start_twist_mux.sh), и обёртке `ros2 run`. Так же — у остальных служб.
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/twist_mux/twist_mux' || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 15s
@@ -357,7 +360,7 @@ services:
         condition: service_started
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f ros2_control_node || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/controller_manager/ros2_control_node' || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 30s
@@ -609,7 +612,7 @@ services:
         condition: service_started
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f joystick_control_node || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_teleop/joystick_control_node' || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 20s
@@ -656,7 +659,7 @@ services:
         condition: service_started
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f proximity_guard_node || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[r]ob_box_teleop.proximity_guard_node' || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 20s
@@ -696,7 +699,7 @@ services:
         condition: service_started
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f followpath_watchdog_node || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[r]ob_box_teleop.followpath_watchdog_node' || exit 1"]
       interval: 10s
       timeout: 5s
       start_period: 20s

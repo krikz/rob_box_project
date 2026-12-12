@@ -8,12 +8,20 @@
 Скрипты ``healthcheck*.sh`` держит ``src/rob_box_perception/test/unit/test_healthcheck_shell_lint.py``;
 здесь - команды, записанные прямо в compose.
 
+Вторая половина файла (#5561): проверка ``pgrep -f <слово>`` не должна находить собственную оболочку. Docker
+запускает проверку как ``sh -c "pgrep -f twist_mux || exit 1"``; слово есть в командной строке этой оболочки,
+и ``pgrep -f`` находит её. Робот, 12.12.2026: в восьми контейнерах такая проверка «находила» и процесс,
+которого нет.
+
 Docker не нужен.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -85,3 +93,104 @@ def test_perception_checks_the_bridge_process() -> None:
     sound = _healthchecks(REPO_ROOT / "docker" / "sound" / "docker-compose.yaml")
     assert main["perception"] == "CMD-SHELL pgrep -f '[p]erception_bridge' || exit 1"
     assert main["perception"] == sound["sensor-bridge"]
+
+
+# --- pgrep -f в CMD-SHELL (#5561) -----------------------------------------------------------------------------------
+
+#: Шаблон поиска у ``pgrep`` с ключом -f: слово после ключей, в кавычках или без.
+PGREP_F_PATTERN = re.compile(
+    r"pgrep\s+(?:-[a-zA-Z]+\s+)*?-[a-zA-Z]*f[a-zA-Z]*\s+(?:-[a-zA-Z]+\s+)*(?:'([^']*)'|\"([^\"]*)\"|(\S+))"
+)
+#: Скобка с одним знаком: ``[t]wist_mux`` подходит процессу ``twist_mux`` и не подходит тексту ``[t]wist_mux``.
+BRACKET = re.compile(r"\[[^\]]\]")
+POSIX_WITH_PGREP = os.name == "posix" and shutil.which("pgrep") is not None and shutil.which("sh") is not None
+
+
+def _pgrep_f_patterns(command: str) -> list[str]:
+    return [single or double or bare for single, double, bare in PGREP_F_PATTERN.findall(command)]
+
+
+def _is_process_only(shell: str) -> bool:
+    """Проверка состоит только из вызовов pgrep, склеенных ``&&`` и ``||``, и ``exit N``."""
+    parts = [part.strip() for part in re.split(r"&&|\|\|", shell)]
+    known = all(re.fullmatch(r"pgrep\s[^;|&`$()]*|exit \d+", part) for part in parts)
+    return known and any(part.startswith("pgrep") for part in parts)
+
+
+def test_pgrep_pattern_reader_sees_quoted_bare_and_combined_keys() -> None:
+    assert _pgrep_f_patterns("pgrep -f twist_mux || exit 1") == ["twist_mux"]
+    assert _pgrep_f_patterns("pgrep -f 'caddy run' >/dev/null && pgrep -af \"ros2 run x\" || exit 1") == [
+        "caddy run",
+        "ros2 run x",
+    ]
+    assert _pgrep_f_patterns("pgrep -x icp_odometry >/dev/null && pgrep scsynth") == [], "без -f ищется имя процесса"
+    assert _is_process_only("pgrep -f '[l]ib/twist_mux/twist_mux' || exit 1")
+    assert _is_process_only("pgrep -x icp_odometry >/dev/null && pgrep -x rtabmap >/dev/null")
+    assert not _is_process_only("pgrep -f '[d]river' && python3 /scripts/oak_frame_watchdog.py")
+    assert not _is_process_only("curl -fsk https://127.0.0.1:8443/healthz")
+
+
+@pytest.mark.parametrize("path", COMPOSE_FILES, ids=lambda path: path.relative_to(REPO_ROOT).as_posix())
+def test_pgrep_f_in_a_healthcheck_cannot_match_its_own_shell(path: Path) -> None:
+    """У каждого шаблона ``pgrep -f`` есть скобка: командная строка оболочки проверки ему не подходит."""
+    offenders = {}
+    for name, command in _healthchecks(path).items():
+        plain = [pattern for pattern in _pgrep_f_patterns(command) if not BRACKET.search(pattern)]
+        if plain:
+            offenders[name] = plain
+    assert not offenders, (
+        f"pgrep -f со словом без скобки находит оболочку самой проверки, проверка не может отказать: {offenders}. "
+        "Пиши шаблон со скобкой и с путём исполняемого файла узла: pgrep -f '[l]ib/<пакет>/<узел>'"
+    )
+
+
+@pytest.mark.skipif(not POSIX_WITH_PGREP, reason="нужны sh и pgrep")
+@pytest.mark.parametrize("path", COMPOSE_FILES, ids=lambda path: path.relative_to(REPO_ROOT).as_posix())
+def test_process_only_healthcheck_fails_where_the_process_does_not_run(path: Path) -> None:
+    """Строка проверки, запущенная как в Docker (``sh -c``) там, где узла нет, возвращает не ноль."""
+    for name, command in _healthchecks(path).items():
+        shell = command.removeprefix("CMD-SHELL ")
+        if shell == command or not _is_process_only(shell):
+            continue
+        done = subprocess.run(["sh", "-c", shell], capture_output=True, timeout=20, check=False)
+        found = done.stdout.decode(errors="replace").split()
+        assert done.returncode != 0, (
+            f"{name}: проверка зелёная там, где узла нет: {shell}. pgrep нашёл PID {found}: это оболочка самой "
+            "проверки либо посторонний процесс, в командной строке которого стоит текст шаблона"
+        )
+
+
+@pytest.mark.skipif(not POSIX_WITH_PGREP, reason="нужны sh и pgrep")
+def test_shell_of_the_check_is_what_a_plain_word_finds() -> None:
+    """Сам изъян, чтобы тест выше не оказался зелёным по другой причине: слово без скобки находит свою оболочку."""
+    plain_check = "pgrep -f v2_no_such_process_marker_5561 || exit 1"
+    bracket_check = "pgrep -f '[v]2_no_such_process_marker_5561' || exit 1"
+    plain = subprocess.run(["sh", "-c", plain_check], capture_output=True, timeout=20, check=False)
+    bracket = subprocess.run(["sh", "-c", bracket_check], capture_output=True, timeout=20, check=False)
+    assert plain.returncode == 0, "sh -c с || держит оболочку живой, и pgrep -f находит её по слову"
+    assert bracket.returncode == 1
+
+
+def test_node_checks_name_the_node_executable() -> None:
+    """Шаблон называет исполняемый файл узла: слово вроде ``twist_mux`` подходит ещё PID 1 и обёртке ``ros2 run``.
+
+    Робот, 12.12.2026 13:25Z: каждый из этих шаблонов находит в своём контейнере ровно один процесс — узел.
+    """
+    main = _healthchecks(REPO_ROOT / "docker" / "main" / "docker-compose.yaml")
+    sound = _healthchecks(REPO_ROOT / "docker" / "sound" / "docker-compose.yaml")
+    expected = {
+        "twist-mux": "[l]ib/twist_mux/twist_mux",
+        "ros2-control": "[l]ib/controller_manager/ros2_control_node",
+        "teleop": "[l]ib/rob_box_teleop/joystick_control_node",
+        "proximity-guard": "[r]ob_box_teleop.proximity_guard_node",
+        "followpath-watchdog": "[r]ob_box_teleop.followpath_watchdog_node",
+    }
+    for service, pattern in expected.items():
+        assert main[service] == f"CMD-SHELL pgrep -f '{pattern}' || exit 1", service
+    expected_sound = {
+        "supervisor": "[l]ib/rob_box_supervisor/supervisor_node",
+        "avatar-arbiter": "[l]ib/rob_box_supervisor/avatar_arbiter",
+        "telegram-bot": "[l]ib/rob_box_telegram/telegram_node",
+    }
+    for service, pattern in expected_sound.items():
+        assert sound[service] == f"CMD-SHELL pgrep -f '{pattern}' || exit 1", service
