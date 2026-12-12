@@ -1,0 +1,15 @@
+{
+  "name": "5492_chimera_voice_acceptance_v1",
+  "schema_version": 1,
+  "issue": 5492,
+  "gate": "ADR-0022 GATE-1",
+  "_comment": [
+    "Сценарий «Химера на слух» (#5492): минимум окна — голос меняет код тулом set_voice.",
+    "Кто звучит (движок Химеры или MiniMax) и стояли ли ударения, шаги судят по своим паттернам:",
+    "`SpeechEvent synthesized … provider=…`, «Химера читает (знаков ударения N)»."
+  ],
+  "expected_tool_calls": [
+    "set_voice"
+  ],
+  "must_not_call": []
+}
