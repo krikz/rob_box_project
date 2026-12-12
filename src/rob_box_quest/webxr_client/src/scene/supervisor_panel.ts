@@ -22,6 +22,7 @@
 //   радиус 2.4 м, высота 1.45 (чуть ниже глаз), facing в центр.
 
 import * as THREE from "three";
+import { markTextureDirty } from "./texture_uploads";
 import { decodeMsgpackMap } from "../wire/msgpack";
 
 // ───────────────────────── источник правды ─────────────────────────
@@ -665,7 +666,7 @@ export function createSupervisorPanel(
       toast = null;
     }
 
-    texture.needsUpdate = true;
+    markTextureDirty(texture);
   }
 
   function showToast(message: string, level: "warn" | "bad" = "warn"): void {

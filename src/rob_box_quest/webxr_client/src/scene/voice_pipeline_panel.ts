@@ -19,6 +19,7 @@
 // входит (W6-2: «Не в скоупе: живая телеметрия ступеней»).
 
 import * as THREE from "three";
+import { markTextureDirty } from "./texture_uploads";
 import { panelGeometry } from "./supervisor_panel";
 import {
   PROGRESS_STEPS,
@@ -687,7 +688,7 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
       drawText("Загрузка пресетов…", layout.loading.x + 8, layout.loading.y + layout.loading.h / 2, COLORS.mute, 14);
     }
 
-    texture.needsUpdate = true;
+    markTextureDirty(texture);
   }
 
   function commit(): void {

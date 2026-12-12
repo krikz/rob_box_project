@@ -42,6 +42,7 @@ src/
 │   ├── captain_bridge.ts       Scene graph (lights, camera, panels, main screen)
 │   ├── panel_manager.ts        Pure-data panel state (positions, sizes, topics)
 │   ├── video_panel.ts          VideoPanel (Three.js mesh + JPEG ingestion)
+│   ├── texture_uploads.ts      Заливки текстур в начале кадра (планировщик, §6.1)
 │   ├── lidar_overlay.ts        LiDAR points on the floor
 │   ├── lidar_payload.ts        LiDAR wire-format decoder
 │   ├── status_hud.ts           robot_status HUD (BAT/WIFI/SPD/RTT/MODE)
@@ -273,10 +274,53 @@ xrTeleopHandle.destroy()
 Invariants:
 - В immersive-vr `window.requestAnimationFrame` НЕ работает. Используется
   только `session.requestAnimationFrame`.
+- Текстуры заливаются в начале кадра, до `renderer.render()` (§6.1).
 - `inputsourceschange` событие обязательно для refresh контроллеров —
   иначе после добавления/удаления controller он «застревает».
 - `xr.endSession()` ВСЕГДА в try/finally, иначе контроллер-стейк не
   очистится и grip останется «зажатым».
+
+### 6.1 Кадр: заливки текстур — до отрисовки (issue #5539)
+
+Один кадр — функция `renderFrame()` в `scene/captain_bridge.ts`, общая для
+десктопного цикла и цикла XR:
+
+```
+tickFps()            анимация панелей; панели помечают текстуры
+uploads.flush()      все заливки текстур на GPU — пока в кадре ничего не отрисовано
+renderer.render()    отрисовка; текстуры внутри неё не заливаются
+```
+
+Почему порядок такой. three.js заливает изменившуюся текстуру лениво — в
+момент привязки материала, то есть между draw-вызовами. В VR глаза
+рисуются по очереди, сначала левый, и все ленивые заливки кадра
+приходятся на его проход. Буфер кадра XR на Quest — с MSAA; заливка
+вперемешку с draw-вызовами на мобильном GPU даёт мерцание (three.js
+#33458, #29294). У оператора это рябь в левом глазу (#2144, #5539).
+
+Правила для кода сцены (`scene/texture_uploads.ts`):
+
+- Панель не пишет `texture.needsUpdate = true`. Она зовёт
+  `markTextureDirty(texture)`; кадр камеры и карта идут через
+  `requestTextureUpload(texture, bytes, prepare)` — источник в текстуру
+  подставляется в момент заливки. Тест-сторож
+  (`tests/texture_uploads.test.ts`) падает на `needsUpdate` мимо планировщика.
+- Бюджет заливки — 2 МБ на кадр, но не меньше одной текстуры. Очередь идёт
+  по времени первой заявки.
+- Прогрев `warmSceneTextures()`: всё, что ещё не на GPU, заливается сразу, а
+  не при первом повороте головы к панели. Зовётся в первом кадре, затем раз
+  в 90 кадров (меню и панели, созданные на ходу), перед первым кадром
+  сессии VR и после загрузки окружения.
+- Счётчик `uploadStats().lateUploads` считает заливки, пришедшиеся на
+  `renderer.render()`. Должен быть 0. В браузере (и на шлеме через
+  удалённые DevTools): `__robBoxBridge.uploadStats()`, в симуляторе —
+  `__robBoxSim.uploadStats()`.
+
+Замер симулятора 12.12.2026 (ПК, не шлем; простаивающий мостик, 20 с):
+заливок после начала отрисовки кадра было 28,1 в секунду, стало 0.
+
+Не покрыто: буферы геометрии (точки лидара, путь Nav2) обновляются внутри
+`render()`, как раньше. На шлеме порядок не измерен.
 
 ---
 

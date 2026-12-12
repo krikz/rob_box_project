@@ -27,6 +27,7 @@
 // `tars_panel_url`), но теперь это деградированный режим, а не основной.
 
 import * as THREE from "three";
+import { markTextureDirty } from "./texture_uploads";
 
 export interface Tars2MetricsPanelOptions {
   /** Ширина canvas в пикселях (default 1280 — 16:9 как у основного экрана). */
@@ -372,7 +373,7 @@ export function createTars2MetricsPanel(
     drawScanlines();
     // CanvasTexture сам помечает себя только при создании — без этого
     // setPanelData/setState после первого кадра не доезжали до GPU.
-    texture.needsUpdate = true;
+    markTextureDirty(texture);
   }
 
   function renderBody(): void {
