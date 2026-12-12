@@ -4,10 +4,12 @@
 (``docker logs -f telegram-bot | grep 'tg-in'``, ``docs/process/claude-coordinator-robot-flow.md`` §5): формат строки —
 контракт, его сверяет тест. «Клод …» решает та же таблица, что адресацию (``rob_box_dialog.address``).
 
-Строка: ``chat_id=<id> coordinator=<bool> [file=<путь>] [reply_to=<цитата>] text=<текст>``. ``text`` - последним (в нём
-бывают пробелы), необязательные поля - перед ним и только когда они есть. ``reply_to`` - текст сообщения, на которое
-человек ответил реплаем (до 200 знаков). ``file`` - вложение (фото, документ, голосовое) владельца, сохранённое в
-контейнере: координатор забирает его ``docker cp telegram-bot:<путь> .`` (токена бота в пути и в логе нет).
+Строка: ``chat_id=<id> coordinator=<bool> [edited=true] [file=<путь>] [reply_to=<цитата>] text=<текст>``. ``text`` -
+последним (в нём бывают пробелы), необязательные поля - перед ним и только когда они есть. ``edited=true`` - человек
+поправил уже отправленное сообщение: ``text`` - новый текст целиком, он заменяет прежнюю строку этого сообщения (#5603).
+``reply_to`` - текст сообщения, на которое человек ответил реплаем (до 200 знаков). ``file`` - вложение (фото, документ,
+голосовое) владельца, сохранённое в контейнере: координатор забирает его ``docker cp telegram-bot:<путь> .`` (токена
+бота в пути и в логе нет).
 """
 
 from __future__ import annotations
@@ -48,12 +50,14 @@ def quote_of(message: Any) -> str:
     return raw if isinstance(raw, str) else ""
 
 
-def tg_in_line(chat_id: int, text: str, reply_to: str = "", file: str = "") -> str:
-    """``📨 [tg-in] chat_id=<id> coordinator=<true|false> [file=<путь>] [reply_to=<цитата>] text=<текст>``;
+def tg_in_line(chat_id: int, text: str, reply_to: str = "", file: str = "", edited: bool = False) -> str:
+    """``📨 [tg-in] chat_id=<id> coordinator=<true|false> [edited=true] [file=<путь>] [reply_to=<цитата>] text=<текст>``;
     переводы строк - `` ⏎ `` (одна строка). Флаг ``coordinator`` смотрит только на текст самого сообщения."""
     body = _one_line(text)
     flag = "true" if is_coordinator_call(body) else "false"
     fields = f"chat_id={int(chat_id)} coordinator={flag}"
+    if edited:
+        fields += " edited=true"
     if file:
         fields += f" file={file}"
     quote = _one_line(reply_to)[:QUOTE_MAX].replace("text=", "text:")  # `text=` внутри цитаты сломал бы разбор строки
@@ -62,9 +66,9 @@ def tg_in_line(chat_id: int, text: str, reply_to: str = "", file: str = "") -> s
     return f"{TG_IN_MARK} {fields} text={body}"
 
 
-def log_incoming(node: Any, chat_id: int, text: str, reply_to: str = "", file: str = "") -> None:
+def log_incoming(node: Any, chat_id: int, text: str, reply_to: str = "", file: str = "", edited: bool = False) -> None:
     """Строка в лог ноды (ROS-логгер, его видит ``docker logs``); без ноды - в логгер модуля."""
-    line = tg_in_line(chat_id, text, reply_to, file)
+    line = tg_in_line(chat_id, text, reply_to, file, edited)
     get_logger = getattr(node, "get_logger", None)
     if callable(get_logger):
         get_logger().info(line)
