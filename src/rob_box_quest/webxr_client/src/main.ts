@@ -68,8 +68,12 @@ import { formatClock } from "./state/tars1_layout";
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import {
+  armBlockNote,
+  armConfirmExpired,
+  armHudState,
   armStickDecision,
   floorLabel,
+  floorRefusalNote,
   questServerClientId,
   supervisorEffect,
   teleopFloorClaim,
@@ -687,9 +691,11 @@ export function bootstrap(opts: BootstrapOptions): {
   }
 
   /**
-   * AV-19: показать/скрыть тост «возьми руль», когда ARM заблокирован.
-   * Создаём отдельный ErrorOverlay как info-toast (не конфликтует с
-   * disconnect-overlay); общий parent — body.
+   * AV-19: показать/скрыть оверлей «руль у другого оператора».
+   * Отдельный ErrorOverlay как info-toast (не конфликтует с disconnect-overlay); общий parent — body.
+   * Показывается только когда руль действительно держит другой клиент (#5594): раньше тот же текст висел
+   * и при свободном руле — после ``floor_lost`` и при неизвестном состоянии. В шлеме оверлей не виден
+   * (DOM): там то же самое говорит строка на плитке TELEOP, см. ``explainArm``.
    */
   function setFloorBlocked(blocked: boolean): void {
     if (blocked) {
@@ -697,7 +703,7 @@ export function bootstrap(opts: BootstrapOptions): {
         const toast = createErrorOverlay(opts.body, { level: "info" });
         floorBlockToast = {
           show() {
-            toast.show("Возьми руль", "Управление у другого оператора");
+            toast.show("Руль занят", "Управление у другого оператора");
           },
           hide() {
             toast.dismiss();
@@ -1306,9 +1312,13 @@ export function bootstrap(opts: BootstrapOptions): {
     teleopFloorKnown = known;
     teleopFloorHeldBy = known ? heldBy : null;
     if (!known) return;
-    const weHold = teleopFloorClaim(heldBy, mySessionId, true) === "my";
+    const claim = teleopFloorClaim(heldBy, mySessionId, true);
+    const weHold = claim === "my";
     fsm.setHasFloor(weHold);
-    if (weHold) setFloorBlocked(false);
+    // Оверлей «руль у другого оператора» остаётся только пока это правда.
+    if (claim !== "other") setFloorBlocked(false);
+    if (weHold) armRequestedAtMs = null; // заявка подтверждена
+    syncArmHud();
   }
 
   function applySupervisorState(next: SupervisorState | null): void {
@@ -1320,18 +1330,19 @@ export function bootstrap(opts: BootstrapOptions): {
     const eff = supervisorEffect(prevTeleopLabel, next, supervisorMyClientId);
 
     if (eff.disarm) {
-      armed = false;
+      // Руль был наш и перестал. Если оператор сам снял взвод (DISARM отпускает руль), сообщать нечего;
+      // если взвод стоял — руль сняли без него (сторож арбитра, другой клиент): говорим об этом на плитке.
+      const takenWhileArmed = armed;
       xrArmWasPressed = false;
-      fsm.setDeadman(false);
       fsm.reset();
-      bridge.setArmState(false);
-      bridge.setControllerActive(false);
-      modeManager.setTeleopState("disarmed");
-      if (eff.toast) toast.show(eff.toast, { level: "warn", autoHideMs: 5000 });
-      // eslint-disable-next-line no-console
-      console.warn("[quest] supervisor: teleop-floor revoked → DISARM", {
-        newHolder: next?.teleopFloor.clientId ?? null
-      });
+      // fsm.reset() оптимистично считает руль своим; состояние только что сказало обратное.
+      fsm.setHasFloor(false);
+      const newHolder = next?.teleopFloor.clientId ?? null;
+      disarmLocally(takenWhileArmed ? (newHolder ? "руль забрал другой оператор" : "руль снят арбитром") : null);
+      if (takenWhileArmed) {
+        // eslint-disable-next-line no-console
+        console.warn("[quest] supervisor: teleop-floor revoked → DISARM", { newHolder });
+      }
     }
     prevTeleopLabel = eff.teleopLabel;
 
@@ -1426,13 +1437,15 @@ export function bootstrap(opts: BootstrapOptions): {
             bridge.nav.onDisconnected();
             // Старый RTT после разрыва — враньё: обнуляем до первого pong.
             bridge.statusHud.setRtt(null);
-            // AV-19: на reconnect FSM предполагает «оптимистично» hasFloor=true;
-            // настоящее состояние придёт из WELCOME.teleop_floor_held_by
-            // и/или первого FLOOR_HELD/floor_lost.
+            // AV-19: руль принадлежал сеансу, которого больше нет. Взвод снимается, руль считается не нашим
+            // до WELCOME.teleop_floor_held_by / STATE_UPDATE нового сеанса; после входа стик взводят заново.
+            // Раньше FSM «оптимистично» считал руль своим и после переподключения слал twist без заявки (#5594).
             mySessionId = null;
             noteTeleopFloor(null, false);
-            fsm.setHasFloor(true);
+            fsm.setHasFloor(false);
             setFloorBlocked(false);
+            if (armed) disarmLocally("связь прервалась");
+            else syncArmHud();
             // Аналогично supervisor-state: после разрыва мы не знаем, кто
             // держит floor-ы → «неизвестно», не «свободно» (ADR-0018).
             supervisorMyClientId = null;
@@ -1460,11 +1473,13 @@ export function bootstrap(opts: BootstrapOptions): {
             bridge.nav.onDisconnected(); // #3151
             bridge.statusHud.setRtt(null);
             disconnected = true;
-            // AV-19: сброс FSM-state и тостов.
+            // AV-19: сброс FSM-state и тостов; взвод снимается вместе с сеансом.
             mySessionId = null;
             noteTeleopFloor(null, false);
-            fsm.setHasFloor(true);
+            fsm.setHasFloor(false);
             setFloorBlocked(false);
+            if (armed) disarmLocally("соединение закрыто");
+            else syncArmHud();
             // "closed" — окончательно (не reconnect). Прямо сейчас
             // показываем overlay без 5-секундного порога.
             errorOverlay.show("Disconnected", "Connection closed by server");
@@ -1561,15 +1576,17 @@ export function bootstrap(opts: BootstrapOptions): {
         onSupervisorState: (state) => {
           applySupervisorState(state);
         },
-        onSupervisorError: (code, message, meta) => {
-          const holder = typeof meta?.held_by === "string" ? meta.held_by : null;
-          const text =
-            code === "FLOOR_HELD"
-              ? holder
-                ? `Занято другим оператором (${holder.slice(0, 8)}…)`
-                : "Руль/голос сейчас у другого оператора"
-              : `Режим не разрешён сейчас: ${message}`;
-          toast.show(text, { level: "warn", autoHideMs: 5000 });
+        onSupervisorError: (code, message) => {
+          if (code !== "FLOOR_HELD") {
+            toast.show(`Режим не разрешён сейчас: ${message}`, { level: "warn", autoHideMs: 5000 });
+            return;
+          }
+          // Причину называет сервер. «У другого оператора» пишем только когда это она и есть: раньше так
+          // подписывался любой отказ, в том числе «арбитр не ответил» (#5594).
+          const note = floorRefusalNote(message);
+          // Стик взведён, а руль не подтверждён — отказ пришёл на нашу заявку: взвод снимается.
+          if (armed && !fsm.hasFloor()) disarmLocally(note);
+          else explainArm(note);
         },
         onJsonEvent: (event) => {
           // AV-27: voice_list / voice_set_ack / voice_set_nack /
@@ -1735,12 +1752,12 @@ export function bootstrap(opts: BootstrapOptions): {
           if ((event as { type?: string }).type === "floor_lost") {
             // Событие не говорит, свободен руль или его забрали.
             // «lost» — не free: следующий клик не шлёт acquire вслепую.
+            // Оверлей «руль у другого оператора» здесь не показываем: чей руль теперь, скажет STATE_UPDATE,
+            // который сервер шлёт следом; он же снимет взвод (applySupervisorState).
             noteTeleopFloor("lost", true);
-            fsm.setHasFloor(false);
-            setFloorBlocked(true);
             // eslint-disable-next-line no-console
             console.warn(
-              "[quest] floor_lost (reason=%s) — DISARM, toast shown. my_session_id=%s",
+              "[quest] floor_lost (reason=%s). my_session_id=%s",
               (event as { reason?: string }).reason ?? "n/a",
               mySessionId ?? "unknown"
             );
@@ -1930,6 +1947,52 @@ export function bootstrap(opts: BootstrapOptions): {
   // телеопа. DISARM по умолчанию.
   let armed = false;
   let xrArmWasPressed = false;
+  // Когда ушла заявка на руль, которую арбитр ещё не подтвердил; null — заявки нет.
+  let armRequestedAtMs: number | null = null;
+  // Пояснение на плитке TELEOP (почему руль не выдан или снят); гаснет само через ARM_NOTE_MS.
+  let armNote = "";
+  let armNoteUntilMs = 0;
+  const ARM_NOTE_MS = 5000;
+
+  /** Плитка TELEOP показывает взвод и руль как есть: DISARM / ЖДУ РУЛЬ / ARM. */
+  function syncArmHud(): void {
+    if (armNote && Date.now() >= armNoteUntilMs) armNote = "";
+    bridge.setArmState(armHudState(armed, fsm.hasFloor()), armNote);
+  }
+
+  /** Сказать оператору, почему руль не выдан или снят: строкой на плитке (шлем) и тостом (экран). */
+  function explainArm(note: string): void {
+    armNote = note;
+    armNoteUntilMs = Date.now() + ARM_NOTE_MS;
+    toast.show(note, { level: "warn", autoHideMs: ARM_NOTE_MS });
+    syncArmHud();
+  }
+
+  /** Снять взвод на клиенте. Последний twist с нулями уходит сразу, не дожидаясь следующего тика. */
+  function disarmLocally(note: string | null): void {
+    armed = false;
+    armRequestedAtMs = null;
+    fsm.setDeadman(false);
+    const stop = fsm.tick(Date.now(), true);
+    if (stop && conn && !disconnected) conn.send(stop.cmd);
+    bridge.setControllerActive(false);
+    modeManager.setTeleopState("disarmed");
+    if (note !== null) explainArm(note);
+    else syncArmHud();
+  }
+
+  /**
+   * DISARM оператора: снять взвод и отпустить руль у арбитра.
+   * Без явного отпускания руль висел бы за сеансом, пока его не снимет сторож арбитра (0,5 с без heartbeat):
+   * в его журнале каждый обычный DISARM выглядел срабатыванием сторожа, а замок /teleop_lock держался лишнее.
+   */
+  function releaseFloorAndDisarm(): void {
+    const floorIsOursOrRequested = fsm.hasFloor() || armRequestedAtMs !== null;
+    disarmLocally(null);
+    if (floorIsOursOrRequested && conn && !disconnected) {
+      conn.send({ cmd: "avatar_release_floor", ts_ms: Date.now(), kind: "teleop" });
+    }
+  }
 
   function pollXrControllers(): void {
     if (!xr.isActive() || xrInputSources.length === 0) {
@@ -1964,27 +2027,27 @@ export function bootstrap(opts: BootstrapOptions): {
     if (armPress && !xrArmWasPressed) {
       const claim = teleopFloorClaim(teleopFloorHeldBy, mySessionId, teleopFloorKnown);
       const decision = armStickDecision(claim, fsm.hasFloor());
-      if (decision.action === "block") {
-        // Чужой или ещё неизвестный floor — тост, armed не ставим.
-        setFloorBlocked(true);
-      } else if (decision.action === "acquire_then_arm") {
-        // Сначала заявка на свободный руль. armed — только после неё.
-        // hasFloor не поднимаем: twist ждёт подтверждения супервизора
-        // (STATE_UPDATE / WELCOME). require_teleop_floor не трогаем.
-        if (conn && !disconnected) {
-          conn.send({ cmd: "avatar_acquire_floor", ts_ms: Date.now(), kind: "teleop" });
+      if (armed) {
+        // Взвод стоит (руль наш или заявка ещё ждёт ответа) — клик его снимает.
+        releaseFloorAndDisarm();
+      } else if (decision.action === "block") {
+        // Чужой или ещё неизвестный руль — взвод не ставим, причина на плитке.
+        if (claim === "other") setFloorBlocked(true);
+        explainArm(armBlockNote(claim));
+      } else {
+        if (decision.action === "acquire_then_arm") {
+          // Заявка на свободный руль. hasFloor не поднимаем: twist ждёт подтверждения арбитра
+          // (STATE_UPDATE), плитка до него показывает «ЖДУ РУЛЬ». require_teleop_floor не трогаем.
+          if (conn && !disconnected) {
+            conn.send({ cmd: "avatar_acquire_floor", ts_ms: Date.now(), kind: "teleop" });
+          }
+          armRequestedAtMs = Date.now();
         }
         armed = true;
-        bridge.setArmState(true);
+        armNote = "";
         modeManager.setTeleopState("armed");
         setFloorBlocked(false);
-      } else if (fsm.hasFloor()) {
-        armed = !armed;
-        bridge.setArmState(armed);
-        modeManager.setTeleopState(armed ? "armed" : "disarmed");
-        setFloorBlocked(false);
-      } else {
-        setFloorBlocked(true);
+        syncArmHud();
       }
     }
     xrArmWasPressed = armPress;
@@ -1996,9 +2059,10 @@ export function bootstrap(opts: BootstrapOptions): {
       conn.send(fsm.triggerEmergency("controller_b"));
       // B/Y — жёсткий стоп: локально дизармимся, HUD отражает реальность.
       armed = false;
-      bridge.setArmState(false);
+      armRequestedAtMs = null;
       modeManager.setTeleopState("disarmed");
       setFloorBlocked(false);
+      syncArmHud();
     }
     xrEmergencyWasPressed = emergency;
     applyVoicePtt(ptt, robotPtt);
@@ -2024,6 +2088,13 @@ export function bootstrap(opts: BootstrapOptions): {
       if (hb) conn.send(hb);
     }
     pollXrControllers();
+    // Стик взведён, а руля нет: либо заявка ждёт ответа, либо руль пропал без объяснения. Ждём подтверждения
+    // ограниченное время и снимаем взвод — плитка не должна висеть в «ЖДУ РУЛЬ».
+    if (armed && !fsm.hasFloor()) {
+      if (armRequestedAtMs === null) armRequestedAtMs = Date.now();
+      else if (armConfirmExpired(armRequestedAtMs, Date.now())) disarmLocally("робот не ответил на заявку");
+    }
+    syncArmHud();
   }
 
   function teleopLoop(): void {
@@ -2110,11 +2181,9 @@ export function bootstrap(opts: BootstrapOptions): {
       xrRafId = 0;
       xrEmergencyWasPressed = false;
       xrPointer.reset();
-      armed = false;
       xrArmWasPressed = false;
-      bridge.setArmState(false);
-      // Phase 2.3: синхронизируем UI-state.
-      modeManager.setTeleopState("disarmed");
+      // Выход из VR снимает взвод и отпускает руль: без контроллеров им управлять нечем.
+      releaseFloorAndDisarm();
       applyVoicePtt(false, false);
       xrTeleopHandle?.destroy();
       xrTeleopHandle = null;

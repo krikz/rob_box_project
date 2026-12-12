@@ -66,7 +66,7 @@
 | `type` | Имя | Направление | Payload schema |
 |---|---|---|---|
 | `0x01` | `HELLO` | client → server | `{client_version: "0.1.0", capabilities: ["webxr","hand_tracking"], session_pin: "123456"}` |
-| `0x02` | `WELCOME` | server → client | `{server_version: "0.1.0", session_id: "<uuid4>", server_time_ms: 1234567890, robot_status: {...}, teleop_floor_held_by: "<client_id>"\|null}` |
+| `0x02` | `WELCOME` | server → client | `{server_version: "0.1.0", session_id: "<uuid4>", server_time_ms: 1234567890, robot_status: {...}, teleop_floor_held_by: "<client_id>"\|null}`; `teleop_floor_held_by` — держатель руля по арбитру, см. §5.2 |
 | `0x03` | `SUBSCRIBE` | client → server | `{topic: "camera_rear"\|"camera_front"\|"lidar_2d"\|"lidar_3d"\|"voice_state"\|"robot_status"\|"person_detections", quality: "low"\|"med"\|"high", max_hz?: number}` — `max_hz` см. §4.1 |
 | `0x04` | `UNSUBSCRIBE` | client → server | `{topic: "..."}` |
 | `0x10` | `BINARY_FRAME` | server → client | binary blob (raw bytes; topic определяется по `stream_id` из `subscribe_ack`, см. §4) |
@@ -263,9 +263,9 @@ Throttle 30 Гц — ответственность клиента; сервер
 
 > **AV-19 — `teleop_twist` и `teleop_floor`.** При
 > `require_teleop_floor=true` (ROS-параметр ноды
-> `quest_node`, default `false`) и если эта сессия **не** держит
-> `teleop_floor` (т.е. `WELCOME.teleop_floor_held_by != session_id`
-> и/или клиент получил `ERROR{FLOOR_HELD}` хотя бы раз), сервер:
+> `quest_node`, default `true`) и если руль в узле записан за другой
+> сессией (первая вошедшая сессия записывается при `HELLO`, запись
+> снимается с её концом — `core/avatar_arbiter.py`), сервер:
 >
 > 1. **Не** публикует `cmd_vel_quest` (robot не двигается).
 > 2. Шлёт `ERROR{FLOOR_HELD}` **rate-limited** (≤ 1 Гц на сессию),
@@ -489,6 +489,28 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 Успех — клиент видит свой `client_id` в `state.floors.<floor>`
 очередного `STATE_UPDATE` / `JSON_EVENT{type: "supervisor_state"}`.
 
+### 5.2. Как клиент берёт и отдаёт руль (#5594)
+
+Руль (`teleop_floor`) выдаёт только арбитр. Узел консоли ничего не решает: он передаёт заявку и рассылает
+состояние.
+
+| Шаг | Кто | Что происходит |
+|---|---|---|
+| вход | сервер | `WELCOME.teleop_floor_held_by` — держатель по последнему `/avatar/state` арбитра; `null` — руль свободен. Пока снимков арбитра не было (узел без арбитра), поле называет сессию, за которой руль записан в узле |
+| клик стика | клиент | руль свободен → `JSON_CMD{cmd:"avatar_acquire_floor", kind:"teleop"}`; плитка TELEOP — `ЖДУ РУЛЬ`; twist и heartbeat не идут |
+| заявка | сервер | `/supervisor/execute` → арбитр. Супервизор ждёт арбитр до 0,3 с, узел консоли ждёт супервизор до 0,8 с. Команда выполняется вне цикла приёма кадров сеанса: ping в это время обрабатывается |
+| выдан | арбитр | публикует `/avatar/state` сразу, не на тике 1 Гц; сервер рассылает `STATE_UPDATE`; запросившему — `JSON_EVENT{type:"supervisor_state", state}` |
+| руль наш | клиент | увидел себя в `STATE_UPDATE` → `ARM`, twist 30 Гц и heartbeat 10 Гц. Руль без heartbeat живёт 0,5 с |
+| отказ | сервер | `ERROR{FLOOR_HELD}`, `message` — причина: `held_by_other; held_by=<client_id>`, `arbiter_timeout`, `supervisor_service_timeout:acquire_floor` и т. п. Клиент снимает взвод и пишет причину на плитке; «у другого оператора» — только при `held_by_other` |
+| нет ответа | клиент | 1,5 с без подтверждения → взвод снимается, на плитке «робот не ответил на заявку» |
+| DISARM | клиент | клик по взведённому стику: нулевой twist, затем `JSON_CMD{cmd:"avatar_release_floor", kind:"teleop"}` |
+| руль снят | сервер | прежнему держателю `JSON_EVENT{floor_lost}`, затем всем `STATE_UPDATE`. Клиент снимает взвод; после разрыва связи взвод тоже снят, руль берут заново |
+
+Замер на стенде 12.12.2026 (арбитр и узел консоли — родной образ на katana, супервизор — образ робота под
+эмуляцией; шесть заявок с разной фазой внутри секунды арбитра): ответ на заявку через 66–211 мс, «руль наш»
+у клиента через 43–211 мс, руль держится под heartbeat, после прекращения heartbeat снимается через 0,58–0,69 с.
+На роботе и в шлеме не измерено.
+
 ## 6. `JSON_EVENT` — server → client (control/notification)
 
 ```json
@@ -530,11 +552,12 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 { "type": "preview_voice_done",  "request_id": "...", "ts_ms": 1234567890 }
 { "type": "preview_voice_error", "request_id": "...", "reason": "tts_timeout", "ts_ms": 1234567890 }
 
-// AV-19: сервер сообщает, что наша сессия больше не держит
-// teleop_floor (dead-man 500 мс, FSM-переход супервизора, или
-// ручной release). Клиент обязан мгновенно DISARM-нуться
-// (teleop_fsm.setHasFloor(false)) и показать тост «возьми руль».
-{ "type": "floor_lost",     "floor": "teleop"|"voice", "reason": "external_supervisor_or_lost", "ts_ms": 1234567890 }
+// AV-19: арбитр называл держателем teleop_floor нашу сессию и перестал
+// (dead-man 500 мс, FSM-переход, отпускание, руль отдан другому).
+// Клиент обязан мгновенно перестать слать twist (teleop_fsm.setHasFloor(false)).
+// Событие приходит ДО STATE_UPDATE с новым состоянием: чей руль теперь, говорит он (§5.2).
+// При входе событие не шлётся: запись руля в узле при HELLO потерей не считается (#5594).
+{ "type": "floor_lost",     "floor": "teleop"|"voice", "reason": "avatar_supervisor_released_or_replaced", "ts_ms": 1234567890 }
 
 // issue #3151: nav-цель. ack/nack/cancel_ack — только запросившей сессии;
 // nav_status — broadcast всем (все операторы видят пин и статус).
