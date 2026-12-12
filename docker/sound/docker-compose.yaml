@@ -450,7 +450,9 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f 'supervisor_node' || exit 1"]
+      # Шаблон со скобкой и с путём исполняемого файла узла (#5561): `pgrep -f supervisor_node` находил оболочку
+      # самой проверки (`sh -c "..."`) и обёртку `ros2 run`, проверка не могла отказать.
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_supervisor/supervisor_node' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
@@ -507,7 +509,7 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f 'avatar_arbiter' || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_supervisor/avatar_arbiter' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
@@ -656,7 +658,7 @@ services:
       - zenoh-router
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f telegram_node || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_telegram/telegram_node' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s
