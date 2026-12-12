@@ -77,11 +77,28 @@ export interface Rect {
   h: number;
 }
 
+/**
+ * Раскладка пульта. `rect` / `toggle` / `rate` — нарисованные кнопки; `hit`,
+ * `toggleHit`, `rateHit` — цели для луча. Цель больше кнопки: она забирает
+ * зазор до соседа, чтобы при восьми потоках строка 57 px (61 dmm) давала
+ * цель 61 px (66 dmm) — норма от 64 dmm (issue #5550).
+ */
 export interface StreamsLayout {
   header: Rect;
-  profiles: Array<{ profile: ProfileId; rect: Rect }>;
-  rows: Array<{ topic: string; toggle: Rect; rate: Rect; stats: Rect }>;
+  profiles: Array<{ profile: ProfileId; rect: Rect; hit: Rect }>;
+  rows: Array<{ topic: string; toggle: Rect; rate: Rect; stats: Rect; toggleHit: Rect; rateHit: Rect }>;
 }
+
+/**
+ * Шрифты пульта, px канваса. Один пиксель канваса 512×640 — 1,08 dmm; норма
+ * текста — от 20 dmm, это 19 px.
+ */
+export const STREAMS_FONT_PX = {
+  title: 26,
+  total: 22,
+  button: 20,
+  stats: 19
+} as const;
 
 /** Раскладка в пикселях канваса. Чистая функция — тестируется без Three.js. */
 export function computeStreamsLayout(topics: readonly string[], w = CANVAS_W, h = CANVAS_H): StreamsLayout {
@@ -92,22 +109,35 @@ export function computeStreamsLayout(topics: readonly string[], w = CANVAS_W, h 
   const profY = header.y + header.h + pad;
   const profH = 56;
   const profW = (w - pad * (PROFILE_IDS.length + 1)) / PROFILE_IDS.length;
-  const profiles = PROFILE_IDS.map((profile, i) => ({
-    profile,
-    rect: { x: pad + i * (profW + pad), y: profY, w: profW, h: profH }
-  }));
-  const rowsTop = profY + profH + pad * 2;
+  // Зазор между профилями и строками потоков: половину забирает цель профиля.
+  const rowsGap = pad * 2;
+  const profiles = PROFILE_IDS.map((profile, i) => {
+    const rect = { x: pad + i * (profW + pad), y: profY, w: profW, h: profH };
+    // Вверх цель не растёт: над профилями стоит кнопка «СКРЫТЬ».
+    return { profile, rect, hit: { ...rect, h: profH + rowsGap / 2 } };
+  });
+  const rowsTop = profY + profH + rowsGap;
+  // Шаг строки. До семи потоков — 64 px; при восьми — 61 px, и нарисованная
+  // кнопка (шаг минус зазор) уже ниже нормы цели, поэтому цель — весь шаг.
   const rowH = topics.length > 0 ? Math.min(64, (h - rowsTop - pad) / topics.length) : 0;
-  const toggleW = Math.round(w * 0.52);
-  const rateW = Math.round(w * 0.18);
+  const rowGap = pad / 2;
+  // Ширины: имя потока (самое длинное — 19 знаков жирным 20 px), частота
+  // («15 Гц»), остальное — цифрам трафика: «12.3 Мбит/с» шрифтом 19 px.
+  const toggleW = Math.round(w * 0.5);
+  const rateW = Math.round(w * 0.17);
   const rows = topics.map((topic, i) => {
     const y = rowsTop + i * rowH;
-    const inner = rowH - pad / 2;
+    const inner = rowH - rowGap;
+    const toggle = { x: pad, y, w: toggleW, h: inner };
+    const rate = { x: pad * 2 + toggleW, y, w: rateW, h: inner };
     return {
       topic,
-      toggle: { x: pad, y, w: toggleW, h: inner },
-      rate: { x: pad * 2 + toggleW, y, w: rateW, h: inner },
-      stats: { x: pad * 3 + toggleW + rateW, y, w: w - (pad * 4 + toggleW + rateW), h: inner }
+      toggle,
+      rate,
+      stats: { x: pad * 3 + toggleW + rateW, y, w: w - (pad * 4 + toggleW + rateW), h: inner },
+      // Цели соседних строк стыкуются без зазора и не пересекаются.
+      toggleHit: { ...toggle, y: y - rowGap / 2, h: rowH },
+      rateHit: { ...rate, y: y - rowGap / 2, h: rowH }
     };
   });
   return { header, profiles, rows };
@@ -198,10 +228,10 @@ export function createStreamsPanel(): StreamsPanelHandle {
       m.geometry.dispose();
     }
     hitMeshes.clear();
-    for (const p of layout.profiles) addHit(streamsTargetId({ kind: "profile", profile: p.profile }), p.rect);
+    for (const p of layout.profiles) addHit(streamsTargetId({ kind: "profile", profile: p.profile }), p.hit);
     for (const row of layout.rows) {
-      addHit(streamsTargetId({ kind: "toggle", topic: row.topic }), row.toggle);
-      addHit(streamsTargetId({ kind: "rate", topic: row.topic }), row.rate);
+      addHit(streamsTargetId({ kind: "toggle", topic: row.topic }), row.toggleHit);
+      addHit(streamsTargetId({ kind: "rate", topic: row.topic }), row.rateHit);
     }
   }
 
@@ -209,9 +239,10 @@ export function createStreamsPanel(): StreamsPanelHandle {
     ctx.fillStyle = active ? COLORS.accent : dim ? COLORS.off : COLORS.idle;
     ctx.fillRect(r.x, r.y, r.w, r.h);
     ctx.fillStyle = active ? "#0a0d11" : dim ? COLORS.mute : COLORS.text;
-    ctx.font = `bold ${Math.max(12, Math.min(20, Math.floor(r.h * 0.4)))}px monospace`;
+    ctx.font = `bold ${STREAMS_FONT_PX.button}px monospace`;
     ctx.textBaseline = "middle";
-    ctx.fillText(label, r.x + 8, r.y + r.h / 2);
+    // Длинная подпись ужимается по ширине кнопки, а не уходит под соседнюю.
+    ctx.fillText(label, r.x + 8, r.y + r.h / 2, r.w - 16);
   }
 
   function draw(view: SubscriptionsView, layout: StreamsLayout): void {
@@ -220,10 +251,10 @@ export function createStreamsPanel(): StreamsPanelHandle {
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
     ctx.textBaseline = "middle";
     ctx.fillStyle = COLORS.accent;
-    ctx.font = "bold 26px monospace";
+    ctx.font = `bold ${STREAMS_FONT_PX.title}px monospace`;
     ctx.fillText("ПОТОКИ", layout.header.x + 4, layout.header.y + layout.header.h / 2);
     ctx.fillStyle = COLORS.text;
-    ctx.font = "bold 22px monospace";
+    ctx.font = `bold ${STREAMS_FONT_PX.total}px monospace`;
     // Сумма кончается у кнопки «СКРЫТЬ»: длинная строка ужимается, а не уходит под неё.
     ctx.fillText(
       `Σ ${formatKbps(view.totalKbps)}`,
@@ -238,9 +269,10 @@ export function createStreamsPanel(): StreamsPanelHandle {
       drawButton(row.toggle, `${s.enabled ? "●" : "○"} ${s.topic}`, false, !s.enabled);
       drawButton(row.rate, formatRate(s.maxHz), false, !s.enabled);
       ctx.fillStyle = s.enabled ? COLORS.text : COLORS.mute;
-      ctx.font = "14px monospace";
-      ctx.fillText(formatKbps(s.kbps), row.stats.x, row.stats.y + row.stats.h * 0.3);
-      ctx.fillText(`${s.fps.toFixed(1)} fps`, row.stats.x, row.stats.y + row.stats.h * 0.72);
+      // Две строки по 19 px в кнопке 57 px: трафик и частота кадров потока.
+      ctx.font = `${STREAMS_FONT_PX.stats}px monospace`;
+      ctx.fillText(formatKbps(s.kbps), row.stats.x, row.stats.y + row.stats.h * 0.28, row.stats.w);
+      ctx.fillText(`${s.fps.toFixed(1)} fps`, row.stats.x, row.stats.y + row.stats.h * 0.74, row.stats.w);
     }
     markTextureDirty(texture);
   }

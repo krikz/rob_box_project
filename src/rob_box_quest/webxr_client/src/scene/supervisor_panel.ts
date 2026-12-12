@@ -511,9 +511,22 @@ const CANVAS_W = 512;
 const CANVAS_H = 640;
 /** Сколько висит баннер отказа, мс. */
 const TOAST_MS = 2500;
-/** Кегль подписи кнопки (потолок) и подсказки под ней, px канваса. */
-const LABEL_MAX_PX = 26;
-const HINT_PX = 17;
+/**
+ * Кегли пульта, px канваса: подпись кнопки (потолок), подсказка под ней,
+ * текст баннера отказа. На пульте 1 px ≈ 1,08 dmm; норма текста — от 20 dmm,
+ * это 19 px (issue #5550).
+ */
+export const SUPERVISOR_FONT_PX = {
+  title: 28,
+  badge: 22,
+  labelMax: 26,
+  hint: 19,
+  toast: 20
+} as const;
+const LABEL_MAX_PX = SUPERVISOR_FONT_PX.labelMax;
+const HINT_PX = SUPERVISOR_FONT_PX.hint;
+/** Высота баннера отказа, px канваса: строка 20 px и поля по 5 px. */
+const TOAST_H_PX = 30;
 const COLORS = {
   bg: "#0a0d11",
   accent: "#2ec27e",
@@ -639,14 +652,14 @@ export function createSupervisorPanel(
 
     // Заголовок: имя пульта слева, режим справа.
     const badge = formatModeBadge(state);
-    drawText(ctx, "РЕЖИМЫ", layout.header.x, layout.header.y + 8, COLORS.accent, 28, "left");
+    drawText(ctx, "РЕЖИМЫ", layout.header.x, layout.header.y + 8, COLORS.accent, SUPERVISOR_FONT_PX.title, "left");
     drawText(
       ctx,
       badge.text,
       layout.header.x + layout.header.w,
       layout.header.y + 12,
       badge.known ? "#d6dde5" : COLORS.warn,
-      22,
+      SUPERVISOR_FONT_PX.badge,
       "right"
     );
 
@@ -702,9 +715,9 @@ export function createSupervisorPanel(
     if (toast) {
       const toastW = layout.header.x + layout.header.w;
       ctx.fillStyle = toast.level === "bad" ? COLORS.bad : COLORS.warn;
-      ctx.fillRect(0, 0, toastW, 24);
-      // Baseline у drawText — «top»: строка 16 px занимает 4…20 px баннера.
-      drawText(ctx, toast.message, 8, 4, "#0a0d11", 16, "left", toastW - 16);
+      ctx.fillRect(0, 0, toastW, TOAST_H_PX);
+      // Baseline у drawText — «top»: строка 20 px занимает 5…25 px баннера.
+      drawText(ctx, toast.message, 8, 5, "#0a0d11", SUPERVISOR_FONT_PX.toast, "left", toastW - 16);
     }
 
     markTextureDirty(texture);
@@ -826,15 +839,16 @@ function drawButton(ctx: CanvasRenderingContext2D, r: ButtonVisualProps["rect"],
 
   ctx.fillStyle =
     visual === "active" ? "#0a0d11" : visual === "blocked" ? COLORS.mute : "#d6dde5";
-  // На пульте 1 px ≈ 1,08 dmm: подпись 26 px — 28 dmm, подсказка 17 px — 18 dmm
-  // (норма текста 20–24 dmm; подсказка вторична и чуть мельче).
+  // На пульте 1 px ≈ 1,08 dmm: подпись 26 px — 28 dmm, подсказка 19 px — 20 dmm
+  // (норма текста 20–24 dmm).
   ctx.font = `bold ${Math.max(14, Math.min(LABEL_MAX_PX, Math.floor(r.h * 0.42)))}px monospace`;
   ctx.textBaseline = "top";
-  ctx.fillText(label, r.x + 12, r.y + 10);
+  ctx.fillText(label, r.x + 12, r.y + 10, r.w - 24);
 
   ctx.font = `${HINT_PX}px monospace`;
   ctx.fillStyle = visual === "active" ? "rgba(10,13,17,0.75)" : COLORS.mute;
-  ctx.fillText(hint, r.x + 12, r.y + r.h - HINT_PX - 10);
+  // Самая длинная подсказка (43 знака) на 19 px шире кнопки на 4 %: ужимается.
+  ctx.fillText(hint, r.x + 12, r.y + r.h - HINT_PX - 9, r.w - 24);
 }
 
 function drawText(

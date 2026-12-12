@@ -12,12 +12,15 @@ import {
   formatRate,
   parseStreamsTargetId,
   streamsTargetId,
-  STREAMS_PANEL_ANGLE_DEG
+  STREAMS_FONT_PX,
+  STREAMS_PANEL_ANGLE_DEG,
+  STREAMS_PANEL_H_M,
+  STREAMS_PANEL_W_M
 } from "../src/scene/streams_panel";
 import { SUPERVISOR_PANEL_ANGLE_DEG } from "../src/scene/supervisor_panel";
 import { VOICE_PIPELINE_ANGLE_DEG } from "../src/scene/voice_pipeline_panel";
-import { consoleFoldTargetId } from "../src/scene/console_fold";
-import { CONSOLE_DISTANCE_M, OPERATOR_EYE_HEIGHT_M, consolePose } from "../src/scene/console_layout";
+import { consoleFoldTargetId, consoleHideRectPx } from "../src/scene/console_fold";
+import { CONSOLE_DISTANCE_M, OPERATOR_EYE_HEIGHT_M, consolePose, dmm } from "../src/scene/console_layout";
 import type { SubscriptionsView } from "../src/state/subscription_manager";
 
 beforeAll(() => {
@@ -91,6 +94,95 @@ describe("layout", () => {
       CONSOLE_DISTANCE_M,
       6
     );
+  });
+});
+
+describe("ergonomics on the console (issue #5550, этап 3)", () => {
+  const W = 512;
+  const H = 640;
+  // Столько потоков у мостика сегодня: три камеры и пять служебных (main.ts).
+  const TOPICS = [
+    "camera_rear",
+    "camera_ceiling",
+    "camera_oak_depth",
+    "lidar_2d",
+    "map_2d",
+    "robot_status",
+    "voice_state",
+    "nav_path"
+  ];
+  const dmmPerPx = dmm(STREAMS_PANEL_H_M / H, CONSOLE_DISTANCE_M);
+  const layout = computeStreamsLayout(TOPICS, W, H);
+  const targets = [
+    ...layout.profiles.map((p) => ({ name: `профиль ${p.profile}`, hit: p.hit, drawn: p.rect })),
+    ...layout.rows.flatMap((row) => [
+      { name: `вкл/выкл ${row.topic}`, hit: row.toggleHit, drawn: row.toggle },
+      { name: `частота ${row.topic}`, hit: row.rateHit, drawn: row.rate }
+    ])
+  ];
+
+  it("every target is at least 64 dmm in both directions with eight streams", () => {
+    expect(targets).toHaveLength(4 + 8 * 2);
+    for (const { name, hit } of targets) {
+      expect(hit.h * dmmPerPx, `${name}: высота`).toBeGreaterThanOrEqual(64);
+      expect(hit.w * dmmPerPx, `${name}: ширина`).toBeGreaterThanOrEqual(64);
+    }
+  });
+
+  it("a drawn button lies inside its target, and the target stays on the canvas", () => {
+    for (const { name, hit, drawn } of targets) {
+      expect(hit.x, name).toBeLessThanOrEqual(drawn.x);
+      expect(hit.y, name).toBeLessThanOrEqual(drawn.y);
+      expect(hit.x + hit.w, name).toBeGreaterThanOrEqual(drawn.x + drawn.w);
+      expect(hit.y + hit.h, name).toBeGreaterThanOrEqual(drawn.y + drawn.h);
+      expect(hit.x, name).toBeGreaterThanOrEqual(0);
+      expect(hit.y, name).toBeGreaterThanOrEqual(0);
+      expect(hit.x + hit.w, name).toBeLessThanOrEqual(W);
+      expect(hit.y + hit.h, name).toBeLessThanOrEqual(H);
+    }
+  });
+
+  it("targets do not overlap each other or the hide button", () => {
+    const hide = consoleHideRectPx(W, H, STREAMS_PANEL_W_M, STREAMS_PANEL_H_M);
+    const all = [...targets.map((t) => ({ name: t.name, rect: t.hit })), { name: "«СКРЫТЬ»", rect: hide }];
+    for (let i = 0; i < all.length; i += 1) {
+      for (let j = i + 1; j < all.length; j += 1) {
+        const a = all[i].rect;
+        const b = all[j].rect;
+        const apart =
+          a.x + a.w <= b.x + 1e-9 || b.x + b.w <= a.x + 1e-9 || a.y + a.h <= b.y + 1e-9 || b.y + b.h <= a.y + 1e-9;
+        expect(apart, `${all[i].name} ↔ ${all[j].name}`).toBe(true);
+      }
+    }
+  });
+
+  it("all text is at least 20 dmm", () => {
+    for (const [name, px] of Object.entries(STREAMS_FONT_PX)) {
+      expect(px * dmmPerPx, name).toBeGreaterThanOrEqual(20);
+    }
+  });
+
+  it("the longest stream name and the widest traffic figure fit their columns", () => {
+    // Моноширинный шрифт: знак — 0,6 кегля.
+    const charW = (px: number): number => px * 0.6;
+    const row = layout.rows[0];
+    const longestName = "● person_detections"; // самое длинное имя в каталоге потоков
+    expect(longestName.length * charW(STREAMS_FONT_PX.button)).toBeLessThanOrEqual(row.toggle.w - 16);
+    expect("15 Гц".length * charW(STREAMS_FONT_PX.button)).toBeLessThanOrEqual(row.rate.w - 16);
+    for (const figure of [formatKbps(999), formatKbps(12_300), "29.9 fps"]) {
+      expect(figure.length * charW(STREAMS_FONT_PX.stats), figure).toBeLessThanOrEqual(row.stats.w);
+    }
+  });
+
+  it("two lines of traffic figures fit the height of a row", () => {
+    const row = layout.rows[0];
+    expect(2 * STREAMS_FONT_PX.stats).toBeLessThanOrEqual(row.stats.h - 8);
+  });
+
+  it("with fewer streams the row grows to the full 64 px step", () => {
+    const five = computeStreamsLayout(TOPICS.slice(0, 5), W, H);
+    expect(five.rows[0].toggleHit.h).toBe(64);
+    expect(five.rows[0].toggle.h).toBe(60);
   });
 });
 

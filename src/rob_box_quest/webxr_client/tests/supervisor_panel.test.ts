@@ -25,6 +25,7 @@ import {
   parseSupervisorState,
   shortHolderName,
   floorOccupantLabel,
+  SUPERVISOR_FONT_PX,
   SUPERVISOR_PANEL_ANGLE_DEG,
   SUPERVISOR_PANEL_H_M,
   SUPERVISOR_PANEL_W_M
@@ -274,6 +275,20 @@ describe("computeButtonLayout: every button is on the canvas and none overlap (i
       const heightDmm = (rect.h * metresPerPixel * 1000) / CONSOLE_DISTANCE_M;
       expect(heightDmm, name).toBeGreaterThanOrEqual(64);
     }
+  });
+
+  it("all text on the console is at least 20 dmm — labels, hints and the refusal banner (issue #5550, этап 3)", () => {
+    const dmmPerPx = (SUPERVISOR_PANEL_H_M / 640) * 1000 / 1.2;
+    for (const [name, px] of Object.entries(SUPERVISOR_FONT_PX)) {
+      expect(px * dmmPerPx, name).toBeGreaterThanOrEqual(20);
+    }
+  });
+
+  it("a label and a hint both fit the height of the lowest button", () => {
+    const layout = computeButtonLayout(512, 640);
+    const lowest = Math.min(...allRects(layout).slice(1).map(({ rect }) => rect.h));
+    // Подпись с отступом 10 px сверху, подсказка с отступом 9 px снизу, между ними не меньше 4 px.
+    expect(10 + SUPERVISOR_FONT_PX.labelMax + 4 + SUPERVISOR_FONT_PX.hint + 9).toBeLessThanOrEqual(lowest);
   });
 });
 
