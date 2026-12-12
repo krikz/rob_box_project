@@ -73,6 +73,7 @@ from .server.session import WATCHDOG_TIMEOUT_S as SESSION_WATCHDOG_TIMEOUT_S
 from .server.ws_server import NoOpBridge, WSSServer, build_app
 from .streams.alerts import Alert, AlertThresholds, evaluate_alerts
 from .avatar_state_codec import AvatarStateIntake, node_warning, report_missing_avatar_state_decoder
+from .log_setup import configure_package_logging
 from .streams.battery import parse_battery_json, voltage_to_pct
 from .streams.lidar import scan_to_payload
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
@@ -3143,6 +3144,9 @@ class QuestNode(Node):
 def main(args: Optional[list[str]] = None) -> None:
     import rclpy
 
+    # Строки logging сервера консоли (вход, закрытие сеанса, подписки) — в
+    # журнал контейнера; без этого INFO пакета никуда не выводится (#5579).
+    configure_package_logging()
     rclpy.init(args=args)
     node = QuestNode()
     try:

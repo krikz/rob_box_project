@@ -188,12 +188,14 @@ async def _dispatch_hello(self, ws, session, payload) -> bool:
         return True
     if not await self._on_hello(ws, session, payload_obj):
         # AUTH_FAIL → закрыть сокет после отправки ERROR.
+        session.mark_closing("auth_fail")
         await ws.close(code=4001, message=b"auth_fail")
         return False
     return True
 
 
-async def _dispatch_goodbye(self, ws) -> bool:
+async def _dispatch_goodbye(ws, session) -> bool:
+    session.mark_closing("goodbye")
     await ws.close(code=1000, message=b"goodbye")
     return False
 
@@ -220,7 +222,7 @@ FRAME_HANDLERS: dict = {
     FrameType.JSON_EVENT: _dispatch_json_event,
     FrameType.JSON_CMD: _dispatch_json_cmd,
     FrameType.HELLO: _dispatch_hello,
-    FrameType.GOODBYE: lambda self, ws, session, payload: _dispatch_goodbye(ws),
+    FrameType.GOODBYE: lambda self, ws, session, payload: _dispatch_goodbye(ws, session),
     FrameType.STATE_UPDATE: lambda self, ws, session, payload: _dispatch_state_update(
         ws
     ),
@@ -2034,6 +2036,7 @@ class WSSServer:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
+            session.mark_closing("error")
             log.exception("quest: ws_handler crashed: %s", e)
             try:
                 await self._send_error(ws, 0, ErrorCode.INTERNAL, str(e))
@@ -2049,6 +2052,8 @@ class WSSServer:
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
             self._unregister_session(session)
+            # Журнал сеанса (issue #5579): чем кончился и как жил.
+            log.info("quest: %s", session.journal_line(ws.close_code))
         return ws
 
     async def _handle_frame(
@@ -2143,13 +2148,26 @@ class WSSServer:
 
     async def _watchdog_loop(self, ws, session: ClientSession) -> None:
         """Проверяет last_ping_monotonic; > WATCHDOG_TIMEOUT_S → close."""
+        period_s = WATCHDOG_TIMEOUT_S / 2.0
         try:
             while session.is_open():
-                await asyncio.sleep(WATCHDOG_TIMEOUT_S / 2.0)
+                asleep_at = time.monotonic()
+                await asyncio.sleep(period_s)
+                # Проснулись позже срока — цикл событий был занят и сокет не
+                # читал: в журнале сеанса это отличает тишину клиента от
+                # занятости самого сервера (issue #5579).
+                session.note_loop_lag(time.monotonic() - asleep_at - period_s)
                 if session.watchdog_tripped():
+                    session.mark_closing("watchdog")
                     log.warning(
-                        "quest: watchdog trip session=%s",
+                        "quest: watchdog trip session=%s silent=%.2fs limit=%.1fs "
+                        "pings=%d max_ping_gap=%.2fs loop_lag_max=%.2fs",
                         session.session_id,
+                        session.silent_for(),
+                        WATCHDOG_TIMEOUT_S,
+                        session.ping_count,
+                        session.max_ping_gap_s,
+                        session.max_loop_lag_s,
                     )
                     try:
                         await ws.close(code=4002, message=b"watchdog_timeout")
