@@ -647,8 +647,11 @@ def test_door_start_recorded_on_the_stand_spent_two_recoveries_between_the_escap
 
 
 def test_door_start_reaches_the_second_escape_one_recovery_sooner_with_the_tree_in_the_file():
-    """Дерево из файла: между двумя отъездами — только Spin. Что после второго отъезда путь строится — запись
-    стенда на круге, а не свойство модели."""
+    """Дерево из файла: если путь не строится и после первого отъезда, между двумя отъездами — только Spin.
+
+    На стенде 13.12.2026 (``nM2``, та же поза) до второго отъезда не дошло: путь построился после первого
+    (``LADDER_SESSION``). Сколько отъездов нужно планировщику — запись стенда, а не свойство модели.
+    """
     robot = Robot()
     assert robot.goal([FAILURE] * 3 + [SUCCESS]) == SUCCESS
     assert robot.recoveries() == ["BackUp", "Spin", "BackUp"]
@@ -721,10 +724,13 @@ def test_fallback_recorded_on_the_stand_only_ever_escaped():
     assert set(robot.recoveries()) == {"BackUp", "DriveOnHeading"}
 
 
-#: Стенд HIL 13.12.2026, 01:33–01:43Z, серия L (тот же образ, дерево из файла — лестница): те же три цели, срок
-#: пробы 90 с. Журнал behavior_server по пробам; ``tL2`` кончилась по сроку посреди Spin, ``vL2`` — отказом цели
-#: на 78-й секунде: BackUp отказал и корпус ушёл вперёд, Spin вышел по сроку 10 с, Wait, BackUp прошёл, Spin
-#: отказал по «Collision Ahead». Взяты ``wL1`` (32 с), ``wL2`` (28 с) и ``vL1`` (85 с).
+#: Стенд HIL 13.12.2026, дерево из файла — лестница, тот же образ; срок пробы у стены 90 с. Журнал behavior_server.
+#: Серия L, 01:33–01:43Z: ``tL2`` кончилась по сроку посреди Spin, ``vL2`` — отказом цели на 78-й секунде: BackUp
+#: отказал и корпус ушёл вперёд, Spin вышел по сроку 10 с, Wait, BackUp прошёл, Spin отказал по «Collision Ahead».
+#: Серия M, 02:33–02:57Z (после перезапуска nav2): ``nM2`` — цель в 45 м из позы у двери кабинета, та же поза, что
+#: в ``nJ2``: планировщик отказал три раза, после первого же отъезда путь построен (9 с от первого отказа);
+#: ``vM1`` — отказ цели на 83-й секунде: BackUp отказал и корпус ушёл вперёд, Spin вышел по сроку, Wait, отъезд не
+#: прошёл ни назад, ни вперёд, Spin отказал. Взяты ``wL1`` (32 с), ``wL2`` (28 с), ``vL1`` (85 с), ``wM1`` (8 с).
 LADDER_SESSION = (
     ("wL1", 2, {}, "reached"),
     ("tL1", 3, {}, "canceled"),
@@ -732,6 +738,15 @@ LADDER_SESSION = (
     ("wL2", 1, {}, "reached"),
     ("tL2", 2, {}, ("Spin", 1)),
     ("vL2", 4, {"BackUp": [FAILURE], "Spin": [FAILURE, FAILURE]}, "refused"),
+    ("nM2", 1, {}, "reached"),
+    ("wM1", 0, {}, "reached"),
+    ("tM1", 1, {}, "canceled"),
+    (
+        "vM1",
+        3,
+        {"BackUp": [FAILURE, FAILURE], "DriveOnHeading": [SUCCESS, FAILURE], "Spin": [FAILURE, FAILURE]},
+        "refused",
+    ),
 )
 LADDER_RECOVERIES = {
     "wL1": ["BackUp", "Spin"],
@@ -740,16 +755,20 @@ LADDER_RECOVERIES = {
     "wL2": ["BackUp"],
     "tL2": ["BackUp", "Spin"],
     "vL2": ["BackUp", "DriveOnHeading", "Spin", "Wait", "BackUp", "Spin"],
+    "nM2": ["BackUp"],
+    "wM1": [],
+    "tM1": ["BackUp"],
+    "vM1": ["BackUp", "DriveOnHeading", "Spin", "Wait", "BackUp", "DriveOnHeading", "Spin"],
 }
 
 
 def test_ladder_recorded_on_the_stand_is_what_the_tree_in_the_file_does():
-    """Запись серии L воспроизводится на дереве из файла: каждая проба начинает с отъезда, чем бы ни кончилась
-    прошлая — взятой целью, сроком посреди езды, сроком посреди Spin."""
+    """Записи серий L и M воспроизводятся на дереве из файла: каждая проба с восстановлениями начинает с отъезда,
+    чем бы ни кончилась прошлая — взятой целью, сроком посреди езды, сроком посреди Spin, отказом цели."""
     robot = Robot()
     executed = _run_session(robot, LADDER_SESSION)
     assert executed == LADDER_RECOVERIES
-    assert all(actions[0] == "BackUp" for actions in executed.values())
+    assert all(actions[0] == "BackUp" for actions in executed.values() if actions)
 
 
 def test_wait_before_the_escape_is_not_counted_as_a_recovery():
