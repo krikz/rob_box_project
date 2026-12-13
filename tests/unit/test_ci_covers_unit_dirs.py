@@ -79,9 +79,15 @@ def test_directory_job_is_part_of_the_lint_summary_and_keeps_its_name():
 
 
 def test_directory_job_installs_what_the_tests_import():
+    """Пакеты - те, что стояли в окружении шага каталога внутри unit-offline-tests.
+
+    Без пакета тест с importorskip пропускается молча: без openai - девять файлов tests/unit/dialog.
+    """
     install = "\n".join(run for run in _runs(_tree_job()) if "pip install" in run)
-    for package in ("pillow", "numpy", "pyyaml", "pytest-asyncio"):
+    for package in ("pillow", "numpy", "pyyaml", "pytest-asyncio", "openai", "httpx", "respx", "cryptography"):
         assert re.search(rf"pip install [^\n]*\b{re.escape(package)}\b", install), f"в задании каталога нет {package}"
+    assert re.search(r"apt-get install [^\n]*\bminisign\b", install), "в задании каталога нет minisign"
+    assert "-rs \\" in _shard_step()["run"], "причины пропусков названы в журнале доли"
     checkout = next(step for step in _tree_job()["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
     assert checkout["with"]["submodules"] == "recursive", "tests/unit/docker импортирует модули из сабмодуля ros2leds"
 
