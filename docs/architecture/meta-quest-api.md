@@ -228,6 +228,7 @@ payload. Он не является частью текущего wire-прот�
 | `preview_voice` | implemented | Phase 2 / AV-27 | preview audio events + `BINARY_FRAME` |
 | `nav_goal` | implemented | Captain Bridge волна 2 / #3151 | `nav_goal_ack` или `nav_goal_nack`; дальше `nav_status` (Nav2 `navigate_to_pose`) |
 | `nav_cancel` | implemented | Captain Bridge волна 2 / #3151 | `nav_cancel_ack`; итог — `nav_status{state:"canceled"}` |
+| `client_report` | implemented | #5539 / #5579 | строка `quest: client_report …` в журнале узла; ответа нет (§7) |
 | `ui_button` | planned | Phase 2 / R14 | не реализовано; Q11 |
 | `admin_logs` / `admin_logs_stop` | planned | Phase 2 / R14 | не реализовано; Q11 |
 | `set_panel_topic` | planned | Phase 2 / R10 | заменено реализованным `stream_select` |
@@ -707,6 +708,32 @@ QuestNode alert timer 1 Гц):**
   занят цикл событий сервера, и ping лежал в буфере. Срабатывание сторожа —
   строка WARNING `quest: watchdog trip …` с теми же числами. Строки
   `logging` пакета выводит в журнал контейнера `rob_box_quest/log_setup.py`.
+- **Сводка клиента (issues #5539, #5579).** Раз в 10 с клиент шлёт
+  `JSON_CMD{cmd: "client_report"}` — то, что видно только из шлема: кадры,
+  заливки текстур, паузу таймера ping. Сервер пишет одну строку в журнал
+  узла и ничего не отвечает; роботу отчёт не уходит, сторожей не кормит.
+  Принимается не чаще раза в 5 с на сеанс (`server/client_report.py`),
+  лишние отбрасываются молча; отчёт с полями не по каталогу — строка WARNING
+  `quest: client_report rejected …`. Окно без кадров (шлем снят, вкладка
+  скрыта) клиент не отправляет. Строка:
+  `quest: client_report session_id=… xr=1 window=10.0s frames=720 fps=72.0
+  frame_ms=13.9/14.1/27.8 long=3 stray=0 render_ms=3.1/4.6/9.9 uploads=233
+  late=0 upload_mb=12.4 worst_mb=3.7 ping_timer_gap=212ms
+  server_ping_gap=680ms rtt_ms=4/11 xr_rate=72 foveation=1.00 fb=3616x1920
+  visibility=visible heap_mb=143`.
+  `frame_ms` и `render_ms` — медиана/95-й процентиль/худшее за окно:
+  промежуток между кадрами и время `renderer.render()` (только процессор;
+  работу GPU и компоновщика шлема браузер не отдаёт). `long` — кадров,
+  пришедших позже полутора периодов дисплея. `stray` — вызовов отрисовки в
+  сеансе XR вне кадра XR: должно быть 0, ненулевое — сцену рисует ещё и
+  оконный цикл, в буфер шлема и не вовремя. `late` — заливок текстур
+  посреди отрисовки: должно быть 0, ненулевое — причина ряби (#5539).
+  `ping_timer_gap` — самая долгая пауза таймера ping по часам клиента,
+  `server_ping_gap` — самая долгая тишина между ping по часам сервера за то
+  же окно: близки — молчал главный поток клиента, у сервера заметно больше —
+  ping задержала сеть (#5579). Хвост строки (`rtt_ms`, `xr_rate`,
+  `foveation`, `fb`, `visibility`, `heap_mb`) есть, только если клиент эти
+  значения знает: вне VR и в браузере без `performance.memory` их нет.
 - **Reconnect strategy:** клиент при разрыве пытается переподключиться
   exponential backoff (1 с → 30 с). При успехе — `HELLO` с тем же PIN
   (PIN ротируется только при перезапуске контейнера, не при разрыве).
@@ -906,5 +933,6 @@ architect, issue #2196):
 | 2026-09-28 | issue #3151 (Captain Bridge волна 2) | Добавлены стрим `nav_path` (0x1104, `/plan`), команды `nav_goal` / `nav_cancel` (→ Nav2 `navigate_to_pose`), события `nav_goal_ack` / `nav_goal_nack` / `nav_status` / `nav_cancel_ack`. |
 | 2026-12-12 | issue #5579 | §7 приведён к коду: ping клиента — `JSON_CMD{cmd: "ping"}` раз в 200 мс (было «раз в 5 с»), описаны сторож сеанса (0,6 с, код 4002) и журнал сеанса (`quest: session closed … reason=…`). Поведение протокола не менялось. |
 | 2026-12-12 | issue #5579 | §7: срабатывание сторожа моста закрывает сеансы молчащих клиентов кодом 4002 — раньше тишину 0,6–0,9 с сторож сеанса мог пропустить, и сеанс оставался с заблокированным рулём. Пороги не менялись. |
+| 2026-12-13 | issues #5539, #5579 | Команда `client_report`: сводка клиента об отрисовке и связи за 10 с (кадры, заливки текстур, пауза таймера ping, RTT, параметры сеанса XR) — строкой в журнал узла (§5, §7). Ответа нет; на руль, сторожей и робота не влияет. |
 | 2026-12-13 | issue #5621 | Консоль площадки и молчащий арбитр: `WELCOME.arbiter_silent`, событие `arbiter_silent`, причина `arbiter_silent` в `floor_lost` и `ERROR{FLOOR_HELD}`, новый §5.3. У консоли на роботе поведение не менялось (срок свежести 0). |
 | 2026-12-13 | issue #5634 | §5: описано, что узел публикует в `cmd_vel_quest`: после срока dead-man — 0,3 с нулей и тишина. Раньше нули шли всё время, пока открыт сеанс, и вход `quest` в `twist_mux` глушил Nav2. Протокол не менялся. |

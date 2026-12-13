@@ -14,6 +14,7 @@ import {
   type LayoutStorage
 } from "./panel_layout_store";
 import { FpsMeter } from "./fps_meter";
+import { readXrSnapshot, type XrSnapshot } from "../diag/xr_snapshot";
 import { handRenderLoopToXr, isStrayRender, takeRenderLoopFromXr } from "./xr_render_loop";
 import { createBridgeShell, type HudBezelRect } from "./bridge_shell";
 import { createStatusHud, type RobotStatus, type StatusHud } from "./status_hud";
@@ -385,6 +386,13 @@ export interface CaptainBridgeOptions {
    * AV-25: дебаунс записи layout (мс). Дефолт 500. `0` — синхронно.
    */
   layoutSaveDebounceMs?: number;
+  /**
+   * Кадр нарисован (и на десктопе, и в XR): момент начала кадра по
+   * `performance.now()` и сколько заняла отрисовка, мс. `stray` — отрисовку
+   * в сеансе XR позвали вне кадра XR: так быть не должно, рисует только
+   * цикл XR. Для сводки `client_report` (issues #5539, #5579).
+   */
+  onFrame?: (nowMs: number, renderMs: number, stray: boolean) => void;
 }
 
 /** Счётчики заливок текстур (issue #5539), `CaptainBridgeHandle.uploadStats()`. */
@@ -541,6 +549,8 @@ export interface CaptainBridgeHandle {
   isTtsPickerOpen(): boolean;
   /** Счётчики заливок текстур: сколько залито и сколько — посреди кадра (#5539). */
   uploadStats(): BridgeUploadStats;
+  /** Сеанс XR сейчас: частота дисплея, фовеация, буфер кадра. Вне VR — `{ active: false }`. */
+  xrSnapshot(): XrSnapshot;
   start(): () => void;
   resize(): void;
   dispose(): void;
@@ -1569,11 +1579,15 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
    * текстуры уже не заливаются.
    */
   function renderFrame(_time?: number, xrFrame?: unknown): void {
+    const now = performance.now();
     // В сеансе XR кадр рисует только цикл XR — он зовёт с кадром XR, и только
     // в его вызове буфер шлема действителен. Вызов без кадра (оконный цикл)
-    // не рисует ничего. FPS в HUD поэтому считается по кадрам XR.
-    if (isStrayRender(renderer.xr.isPresenting, xrFrame)) return;
-    const now = performance.now();
+    // не рисует ничего; сводка client_report такие вызовы считает — их быть
+    // не должно. FPS в HUD поэтому считается по кадрам XR.
+    if (isStrayRender(renderer.xr.isPresenting, xrFrame)) {
+      opts.onFrame?.(now, 0, true);
+      return;
+    }
     tickFps(now);
     // Пульты идут за высотой глаз. В шлеме `camera.position` — поза головы
     // из прошлого кадра XR (three.js обновляет её в render()), на десктопе —
@@ -1590,11 +1604,13 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     frameIndex += 1;
     uploads.flush(renderer);
     lateUploads.beginRender();
+    const renderStart = performance.now();
     try {
       renderer.render(scene, camera);
     } finally {
       lateUploads.endRender();
     }
+    opts.onFrame?.(now, performance.now() - renderStart, false);
   }
 
   function loop(): void {
@@ -1700,6 +1716,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     };
   }
 
+  function xrSnapshot(): XrSnapshot {
+    return readXrSnapshot(renderer.xr.isPresenting ? renderer.xr.getSession() : null, renderer.xr.getBaseLayer());
+  }
+
   function dispose(): void {
     window.removeEventListener("resize", resize);
     stopDesktopLoop();
@@ -1774,6 +1794,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     setRobotStatus,
     setVoiceState,
     uploadStats,
+    xrSnapshot,
     start,
     resize,
     dispose
