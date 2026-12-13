@@ -21,6 +21,8 @@ export interface LoopGuardOptions {
   now?: () => number;
   /** Куда писать сбой. По умолчанию `console.error`. */
   log?: (line: string, err: unknown) => void;
+  /** Зовётся на каждый сбой, а не только на записанный: счётчик ошибок страницы. */
+  onFault?: () => void;
   logEveryMs?: number;
 }
 
@@ -47,14 +49,19 @@ export function createLoopGuard(name: string, opts: LoopGuardOptions = {}): Loop
       } catch (err) {
         faults += 1;
         lastFault = err instanceof Error ? err.message : String(err);
-        const at = now();
-        if (lastLogMs === null || at - lastLogMs >= logEveryMs) {
-          const silent = unlogged > 0 ? `, без записи ещё ${unlogged}` : "";
-          log(`[quest] сбой в шаге «${name}»: ${lastFault} (всего ${faults}${silent})`, err);
-          lastLogMs = at;
-          unlogged = 0;
-        } else {
-          unlogged += 1;
+        try {
+          opts.onFault?.();
+          const at = now();
+          if (lastLogMs === null || at - lastLogMs >= logEveryMs) {
+            const silent = unlogged > 0 ? `, без записи ещё ${unlogged}` : "";
+            lastLogMs = at;
+            unlogged = 0;
+            log(`[quest] сбой в шаге «${name}»: ${lastFault} (всего ${faults}${silent})`, err);
+          } else {
+            unlogged += 1;
+          }
+        } catch {
+          // Сбой в самом учёте наружу тоже не выходит: страж обязан вернуть управление циклу.
         }
         return false;
       }

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created": "2026-12-13",
-  "base_sha": "e34fe3c948dc6e94d5a02df54ad48cf102b53600",
+  "base_sha": "ce8d42237b2497075f13c5a28a1e5d3948a50730",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -52,8 +52,8 @@
       "methods": 30
     },
     "src/rob_box_supervisor/rob_box_supervisor/supervisor_node.py:AvatarSupervisor": {
-      "wmc": 265,
-      "methods": 55
+      "wmc": 264,
+      "methods": 54
     },
     "src/rob_box_telegram/rob_box_telegram/supervisor_client.py:SupervisorClient": {
       "wmc": 133,

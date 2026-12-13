@@ -45,6 +45,8 @@ EXPECTED_JSON_COMMANDS = {
     "nav_cancel",
     # issues #5539, #5579 — сводка клиента об отрисовке и связи.
     "client_report",
+    # issue #5672 — журнал страницы клиента.
+    "client_journal",
 }
 
 

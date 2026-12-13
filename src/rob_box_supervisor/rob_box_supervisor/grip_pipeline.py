@@ -18,6 +18,9 @@
 ``tool_calls`` от модели в любом случае игнорируются: этот путь не имеет
 доступа к инструментам, поэтому даже «случайно поехали» невозможен.
 
+Вызов LLM идёт в одном живом цикле asyncio (:class:`GripLoop`, :func:`complete_once`): клиент
+провайдера держит соединения между репликами, и цикл обязан их пережить.
+
 Модуль намеренно не зависит от rclpy и от ноды — он читает каталог пресетов стиля
 продукта ``voice_presets.yaml`` (пресеты, языки, дефолты; у робота — в профиле
 ``docker/sound/config`` рядом с ``assistant.yaml``, ADR-0167 Ш1а-2) и собирает пару
@@ -29,7 +32,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import os
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -46,6 +52,64 @@ _OFF_PRESETS: frozenset[str] = frozenset({"none", "off"})
 MODE_DIRECT = "direct"
 MODE_TRANSLATE = "translate"
 MODE_STYLE = "style"
+
+#: Срок одного вызова LLM грипа, с: таймаут сети, чтобы колбэк ROS не ждал вечно.
+GRIP_LLM_TIMEOUT_S = 30.0
+#: Запас сверх срока вызова, с: столько вызывающий поток ещё ждёт, пока цикл вернёт итог или отмену.
+GRIP_LLM_RESULT_SLACK_S = 5.0
+
+
+class GripLoop:
+    """Один живой цикл asyncio для вызовов LLM грипа, в своём потоке-демоне.
+
+    Клиент провайдера держит соединения между вызовами, и они привязаны к циклу, в котором открыты.
+    ``asyncio.run`` на каждую реплику закрывал цикл вместе с ними: следующий вызов брал соединение
+    закрытого цикла и падал с ``Event loop is closed``, клиент выбрасывал соединение, вызов после
+    него проходил. У владельца в шлеме 13.12.2026 так уходила дословно каждая вторая реплика со
+    стилем (12:34:59Z и 12:35:29Z, «По понятиям» на китайском и на хинди).
+    """
+
+    def __init__(self) -> None:
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, name="grip_llm_loop", daemon=True)
+        self._thread.start()
+
+    def run(self, coroutine: Any, timeout_s: float) -> Any:
+        """Довести корутину до конца в живом цикле; дольше ``timeout_s`` не ждать - отменить и бросить."""
+        future = asyncio.run_coroutine_threadsafe(coroutine, self._loop)
+        try:
+            return future.result(timeout_s)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            raise
+
+    def close(self) -> None:
+        """Остановить цикл и дождаться потока (тесты; у узла поток-демон живёт до конца процесса)."""
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(timeout=5.0)
+
+
+_GRIP_LOOP: Optional[GripLoop] = None
+_GRIP_LOOP_LOCK = threading.Lock()
+
+
+def grip_loop() -> GripLoop:
+    """Цикл LLM грипа: один на процесс, заводится при первом вызове."""
+    global _GRIP_LOOP
+    with _GRIP_LOOP_LOCK:
+        if _GRIP_LOOP is None:
+            _GRIP_LOOP = GripLoop()
+        return _GRIP_LOOP
+
+
+def complete_once(llm: Any, messages: list[Any], timeout_s: float = GRIP_LLM_TIMEOUT_S) -> Any:
+    """Один вызов LLM грипа: ``tools=()`` (у пути нет ToolProvider) и срок сверху.
+
+    Вызов идёт в живом цикле (:class:`GripLoop`), а не в новом на каждую реплику. Исключения
+    провайдера и истёкший срок уходят вызывающему - он говорит фразу дословно.
+    """
+    call = asyncio.wait_for(llm.complete(messages, tools=()), timeout=timeout_s)
+    return grip_loop().run(call, timeout_s + GRIP_LLM_RESULT_SLACK_S)
 
 
 def resolve_voice_presets_path() -> Optional[str]:
@@ -242,11 +306,15 @@ def build_messages(
 
 
 __all__ = [
+    "GRIP_LLM_TIMEOUT_S",
+    "GripLoop",
     "MODE_DIRECT",
     "MODE_STYLE",
     "MODE_TRANSLATE",
     "build_messages",
     "classify_preset",
+    "complete_once",
+    "grip_loop",
     "language_label",
     "language_prompt_section",
     "load_voice_presets",

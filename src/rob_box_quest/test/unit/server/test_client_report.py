@@ -326,3 +326,38 @@ async def test_dispatcher_routes_client_report_to_the_handler(caplog) -> None:
 
     assert any("client_report session_id=session-dispatch" in record.getMessage() for record in caplog.records)
     server._send_error.assert_not_awaited()
+
+
+# --- ошибки страницы и входы заново (issue #5672) ---------------------------
+
+
+def test_errors_and_reconnects_are_optional_integers() -> None:
+    report = parse_client_report(_payload(errors=3.0, reconnects=2))
+
+    assert report is not None
+    assert report.errors == 3 and isinstance(report.errors, int)
+    assert report.reconnects == 2
+
+
+def test_report_of_an_older_client_has_neither_field() -> None:
+    report = parse_client_report(_payload())
+
+    assert report is not None
+    assert report.errors is None
+    assert report.reconnects is None
+    assert "errors=" not in report_line("s-5", report, server_ping_gap_s=0.2)
+
+
+@pytest.mark.parametrize("name, value", [("errors", -1), ("errors", "3"), ("reconnects", True), ("reconnects", float("nan"))])
+def test_bad_error_counters_are_dropped_and_the_report_is_kept(name: str, value) -> None:
+    report = parse_client_report(_payload(**{name: value}))
+
+    assert report is not None
+    assert getattr(report, name) is None
+
+
+def test_report_line_ends_with_page_errors_and_reconnects() -> None:
+    report = parse_client_report(_payload(errors=0, reconnects=4))
+    assert report is not None
+
+    assert report_line("s-6", report, server_ping_gap_s=0.2).endswith(" heap_mb=143 errors=0 reconnects=4")

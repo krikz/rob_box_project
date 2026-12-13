@@ -53,6 +53,9 @@ _OPTIONAL: Mapping[str, float] = {
     "fb_width": 100_000.0,
     "fb_height": 100_000.0,
     "heap_mb": 1_000_000.0,
+    # Ошибки страницы за окно и входы заново с её загрузки (issue #5672). Старый клиент их не шлёт.
+    "errors": 1_000_000.0,
+    "reconnects": 1_000_000.0,
 }
 _INTEGERS = frozenset(
     {
@@ -66,6 +69,8 @@ _INTEGERS = frozenset(
         "worst_upload_bytes",
         "fb_width",
         "fb_height",
+        "errors",
+        "reconnects",
     }
 )
 # ``XRSession.visibilityState``: шлем показывает сцену, показывает её под системным меню или не показывает.
@@ -100,6 +105,8 @@ class ClientReport:
     fb_height: Optional[int] = None
     heap_mb: Optional[float] = None
     visibility: Optional[str] = None
+    errors: Optional[int] = None
+    reconnects: Optional[int] = None
 
 
 def _bounded(value: Any, upper: float) -> Optional[float]:
@@ -149,6 +156,10 @@ def _optional_parts(report: ClientReport) -> list[str]:
         parts.append(f"visibility={report.visibility}")
     if report.heap_mb is not None:
         parts.append(f"heap_mb={report.heap_mb:.0f}")
+    if report.errors is not None:
+        parts.append(f"errors={report.errors}")
+    if report.reconnects is not None:
+        parts.append(f"reconnects={report.reconnects}")
     return parts
 
 
@@ -160,6 +171,8 @@ def report_line(session_id: str, report: ClientReport, server_ping_gap_s: float)
     сеансе XR вне кадра XR (должно быть 0: второй цикл рисует в буфер шлема не вовремя). ``late`` — заливок текстур
     посреди отрисовки (должно быть 0, #5539). ``ping_timer_gap`` — самая долгая пауза таймера ping по часам
     клиента, ``server_ping_gap`` — самая долгая тишина между ping по часам сервера за то же время (#5579).
+    ``errors`` — ошибок страницы за окно (должно быть 0; сами ошибки — в строках ``client_journal``),
+    ``reconnects`` — входов заново с загрузки страницы (#5672).
     """
     window_s = report.window_ms / 1000.0
     fps = report.frames / window_s if window_s > 0.0 else 0.0

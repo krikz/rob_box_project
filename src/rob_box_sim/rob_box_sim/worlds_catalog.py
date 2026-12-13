@@ -17,9 +17,10 @@ import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Mapping
 
 from rob_box_sim.geometry2d import ROBOT_FOOTPRINT, Box, Pose2D, clearance
-from rob_box_sim.world_sdf import render_world
+from rob_box_sim.world_sdf import FLOOR_COLOR, render_world
 
 from rob_box_sim import building_floor
 
@@ -59,9 +60,22 @@ class World:
     boxes: tuple[Box, ...]
     single_link: bool = False  # большой мир: все коробки одним звеном (world_sdf._single_link)
     goals: str | None = None  # текст файла ``<имя>.goals.yaml`` рядом с миром (точки-цели)
+    colors: Mapping[str, str] | None = None  # палитра: имя коробки → цвет визуала; без неё — серые стены
+    floor_color: str = FLOOR_COLOR
+    ambient: str | None = None  # рассеянный свет сцены (для камер); None — как у Gazebo по умолчанию
+    background: str | None = None  # фон сцены
 
     def sdf(self) -> str:
-        return render_world(self.name, self.boxes, self.description, single_link=self.single_link)
+        return render_world(
+            self.name,
+            self.boxes,
+            self.description,
+            single_link=self.single_link,
+            colors=self.colors,
+            floor_color=self.floor_color,
+            ambient=self.ambient,
+            background=self.background,
+        )
 
 
 # Проходы полигона: (x перегородки, ширина проёма). Проём подбирался под круг
@@ -262,6 +276,10 @@ def building() -> World:
         tuple(bf.floor_boxes()),
         single_link=True,
         goals=bf.goals_yaml("building", bf.named_points()),
+        colors=bf.box_colors(),
+        floor_color=bf.FLOOR_COLOR,
+        ambient=bf.SCENE_AMBIENT,
+        background=bf.SCENE_BACKGROUND,
     )
 
 

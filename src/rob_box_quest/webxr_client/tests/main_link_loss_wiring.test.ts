@@ -133,3 +133,65 @@ describe("main.ts: the operator in the headset sees that the link is lost", () =
     expect(bracedBlock(source, /dispose\(\)\s*:\s*void\s*\{/)).toContain("clearInterval(linkTicker);");
   });
 });
+
+describe("main.ts: the page journal reaches the server (issue #5672, part 2)", () => {
+  it("every connection state goes into the journal, with what the connection said about it", () => {
+    const listener = codeLines(bracedBlock(source, /onStateChange: \(state, info\) => \{/));
+
+    expect(listener[0]).toBe("journal.note(info ? `связь: ${state} — ${info}` : `связь: ${state}`);");
+  });
+
+  it("WELCOME names the session in the journal and sends the backlog at once", () => {
+    const welcome = codeLines(bracedBlock(source, /onWelcome: \([^)]*\) => \{/));
+
+    expect(welcome.slice(0, 3)).toEqual([
+      "welcomesTotal += 1;",
+      "journal.note(`сеанс: ${sessionId.slice(0, 8)}`);",
+      "flushJournal();"
+    ]);
+  });
+
+  it("the backlog is also sent with every ten-second report", () => {
+    const ticker = bracedBlock(source, /const reportTicker = setInterval\(\(\) => \{/);
+
+    expect(ticker).toContain("flushJournal();");
+    expect(ticker).toContain("errorsTotal: () => clientErrorsTotal");
+    expect(ticker).toContain("reconnects: () => Math.max(0, welcomesTotal - 1)");
+  });
+
+  it("a batch is confirmed only when it went into the socket", () => {
+    const flush = codeLines(bracedBlock(source, /function flushJournal\(\): void \{/)).join(" ");
+
+    expect(flush).toMatch(
+      /if \(!sendCmd\(\{ cmd: "client_journal", ts_ms: Date\.now\(\), entries: batch\.lines \}\)\) return; journal\.confirm\(batch\.through\);/
+    );
+  });
+
+  it("uncaught page errors, rejected promises and page hide are journaled", () => {
+    expect(source).toContain('window.addEventListener("error", onWindowError);');
+    expect(source).toContain('window.addEventListener("unhandledrejection", onUnhandledRejection);');
+    expect(source).toContain('window.addEventListener("pagehide", onPageHide);');
+    const pageHide = bracedBlock(source, /const onPageHide = \(\): void => \{/);
+    expect(pageHide).toContain("journal.flush();");
+  });
+
+  it("input-loop faults are counted and journaled, the XR session reports its start, end and visibility", () => {
+    const options = bracedBlock(source, /const guardOptions = \{/);
+    expect(options).toContain("clientErrorsTotal += 1;");
+    expect(options).toContain('journal.note(line.replace("[quest] ", ""));');
+    for (const name of ["teleop", "navAim", "pointer"]) {
+      expect(source).toMatch(new RegExp(`${name}: createLoopGuard\\("[^"]+", guardOptions\\)`));
+    }
+    expect(source).toContain('journal.note("XR: сеанс начат");');
+    expect(source).toContain('session.addEventListener("end", () => journal.note("XR: сеанс закончен"));');
+    expect(source).toContain("journal.note(`XR: видимость ${session.visibilityState}`)");
+  });
+
+  it("a server that does not know client_journal is not asked again", () => {
+    const onError = bracedBlock(source, /onError: \(code, message\) => \{/);
+    const unknown = bracedBlock(onError, /if \(code === "UNKNOWN_COMMAND" && message\.includes\("client_journal"\)\) \{/);
+
+    expect(unknown).toContain("journalAccepted = false;");
+    expect(bracedBlock(source, /function flushJournal\(\): void \{/)).toContain("if (!journalAccepted) return;");
+  });
+});

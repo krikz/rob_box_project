@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -35,6 +37,7 @@ GOOD_SMOKE = "\n".join(
         "arch x86_64",
         "caddy v2.11.9",
         *(f"import {module} OK" for module in site.SMOKE_MODULES),
+        site.SMOKE_NODE_OK,
     ]
 )
 
@@ -138,7 +141,19 @@ def test_smoke_output_is_judged_line_by_line() -> None:
         "import rob_box_quest.quest_node FAIL ModuleNotFoundError",
     )
     assert site.smoke_failures(broken) == ["не импортируется rob_box_quest.quest_node"]
-    assert len(site.smoke_failures("")) == 2 + len(site.SMOKE_MODULES)
+    assert len(site.smoke_failures("")) == 3 + len(site.SMOKE_MODULES)
+
+
+def test_image_whose_node_does_not_construct_is_named_with_the_reason() -> None:
+    # Сбой 13.12.2026 (#5665): модуль импортируется, конструктор падает. Импорты в выводе все на месте.
+    reported = "node QuestNode FAIL exit=1 AttributeError: 'QuestNode' object has no attribute 'bridge'"
+    assert site.smoke_failures(GOOD_SMOKE.replace(site.SMOKE_NODE_OK, reported)) == [
+        f"узел QuestNode не создаётся: {reported}"
+    ]
+    silent = "\n".join(
+        line for line in GOOD_SMOKE.splitlines() if line != site.SMOKE_NODE_OK
+    )
+    assert site.smoke_failures(silent) == ["узел QuestNode не создаётся"]
 
 
 def test_command_is_logged_on_one_line() -> None:
@@ -152,6 +167,144 @@ def test_command_is_logged_on_one_line() -> None:
 def test_smoke_script_imports_every_module_it_judges() -> None:
     assert "for module in " + " ".join(site.SMOKE_MODULES) + "; do" in site.SMOKE_SCRIPT
     assert "MODULES" not in site.SMOKE_SCRIPT
+
+
+def test_smoke_script_constructs_the_node_under_a_time_limit() -> None:
+    assert (
+        "QuestNode()" in site.SMOKE_NODE_SNIPPET
+        and "rclpy.init()" in site.SMOKE_NODE_SNIPPET
+    )
+    assert (
+        f'timeout {site.SMOKE_NODE_TIMEOUT_S} python3 -c "{site.SMOKE_NODE_SNIPPET}"'
+        in site.SMOKE_SCRIPT
+    )
+    assert f'echo "{site.SMOKE_NODE_OK}"' in site.SMOKE_SCRIPT
+    for placeholder in ("NODE_SNIPPET", "NODE_TIMEOUT", "NODE_OK"):
+        assert placeholder not in site.SMOKE_SCRIPT
+    # Сценарий идёт в bash -c в двойных кавычках: в самой вставке их быть не должно.
+    assert '"' not in site.SMOKE_NODE_SNIPPET and "$" not in site.SMOKE_NODE_SNIPPET
+
+
+def test_smoke_container_has_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    commands: list[list[str]] = []
+
+    def fake_run(command, cwd=None, capture=False):
+        commands.append(command)
+        return GOOD_SMOKE
+
+    monkeypatch.setattr(site, "run", fake_run)
+    assert (
+        site.smoke("registry:5000/krikz/rob_box:quest-humble-dev-b8462e5-amd64")
+        == GOOD_SMOKE
+    )
+    docker_run = next(
+        command for command in commands if command[:2] == ["docker", "run"]
+    )
+    network = docker_run.index("--network")
+    assert docker_run[network + 1] == "none"
+    assert network < docker_run.index(
+        "registry:5000/krikz/rob_box:quest-humble-dev-b8462e5-amd64"
+    )
+
+
+NODE_STDERR_OF_THE_INCIDENT = """[WARN] [1797161014.1] [rmw_zenoh_cpp]: Unable to connect to a Zenoh router.
+[WARN] [1797161015.2] [quest_node]: Quest PIN: 000000 (show this to operator)
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/ws/install/rob_box_quest/lib/python3.10/site-packages/rob_box_quest/quest_node.py", line 2051, in __init__
+AttributeError: 'QuestNode' object has no attribute 'bridge'
+2026-12-13T10:20:50.660713Z  INFO ThreadId(01) zenoh::api::session: close session zid=f85f
+"""
+NODE_STDERR_WITHOUT_A_PYTHON_ERROR = """[WARN] [1797161015.2] [quest_node]: Quest PIN: 000000 (show this to operator)
+[INFO] [1797161016.3] [quest_node]: последняя строка журнала узла
+"""
+
+
+def _run_smoke_script(tmp_path: Path, node_exit: int, node_stderr: str) -> list[str]:
+    """Сценарий проверки под настоящим bash; подставные — только `python3` и `caddy` образа."""
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    (tmp_path / "node_stderr.txt").write_text(node_stderr, encoding="utf-8")
+    python_stub = stubs / "python3"
+    python_stub.write_text(
+        "#!/bin/bash\n"
+        'case "$2" in\n'
+        f'  *QuestNode*) cat "{tmp_path / "node_stderr.txt"}" >&2; exit {node_exit} ;;\n'
+        "  *) exit 0 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    caddy_stub = stubs / "caddy"
+    caddy_stub.write_text("#!/bin/bash\necho 'v2.11.9 h1:stub'\n", encoding="utf-8")
+    for stub in (python_stub, caddy_stub):
+        stub.chmod(0o755)
+    environment = dict(os.environ, PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}")
+    result = subprocess.run(
+        ["bash", "-c", site.SMOKE_SCRIPT],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=60,
+        check=False,
+    )
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+needs_bash = pytest.mark.skipif(
+    os.name == "nt" or shutil.which("bash") is None,
+    reason="сценарий проверки образа — bash, как в образе",
+)
+
+
+@needs_bash
+def test_smoke_script_reports_a_node_that_constructs(tmp_path: Path) -> None:
+    lines = _run_smoke_script(
+        tmp_path, node_exit=0, node_stderr=NODE_STDERR_WITHOUT_A_PYTHON_ERROR
+    )
+    assert site.SMOKE_NODE_OK in lines
+    assert [line for line in lines if line.startswith("import ")] == [
+        f"import {module} OK" for module in site.SMOKE_MODULES
+    ]
+    assert "caddy v2.11.9" in lines
+
+
+@needs_bash
+def test_smoke_script_names_the_python_error_and_never_prints_the_pin(
+    tmp_path: Path,
+) -> None:
+    lines = _run_smoke_script(
+        tmp_path, node_exit=1, node_stderr=NODE_STDERR_OF_THE_INCIDENT
+    )
+    assert (
+        "node QuestNode FAIL exit=1 AttributeError: 'QuestNode' object has no attribute 'bridge'"
+        in lines
+    )
+    assert site.SMOKE_NODE_OK not in lines
+    assert not any("PIN" in line for line in lines)
+    machine = subprocess.run(
+        ["uname", "-m"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    platform = {"x86_64": "linux/amd64", "aarch64": "linux/arm64"}.get(
+        machine, site.PLATFORM
+    )
+    assert site.smoke_failures("\n".join(lines), platform) == [
+        "узел QuestNode не создаётся: node QuestNode FAIL exit=1 "
+        "AttributeError: 'QuestNode' object has no attribute 'bridge'"
+    ]
+
+
+@needs_bash
+def test_smoke_script_falls_back_to_the_last_line_when_there_is_no_python_error(
+    tmp_path: Path,
+) -> None:
+    lines = _run_smoke_script(
+        tmp_path, node_exit=124, node_stderr=NODE_STDERR_WITHOUT_A_PYTHON_ERROR
+    )
+    assert (
+        "node QuestNode FAIL exit=124 [INFO] [1797161016.3] [quest_node]: последняя строка журнала узла"
+        in lines
+    )
+    assert not any("PIN" in line for line in lines)
 
 
 # ── согласие с манифестом и файлом пинов ──────────────────────────────────────────────────────
