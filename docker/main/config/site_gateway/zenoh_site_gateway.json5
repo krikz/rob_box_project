@@ -80,6 +80,8 @@
           "robots/*/0/odom/*/*",
           "robots/*/0/scan/*/*",
           "robots/*/0/plan/*/*",
+          "robots/*/0/local_plan/*/*",
+          "robots/*/0/local_costmap/costmap/*/*",
           "robots/*/0/rtabmap/localization_pose/*/*",
           "robots/*/0/camera/camera/color/image_raw/compressed/*/*",
           "robots/*/0/camera/camera/depth/image_rect_raw/compressedDepth/*/*",

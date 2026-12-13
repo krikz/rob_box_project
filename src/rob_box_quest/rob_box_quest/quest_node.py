@@ -92,6 +92,7 @@ from .streams.nav_path import (  # noqa: E402
     path_msg_points,
 )
 from .streams.depth import depth_compressed_to_jpeg
+from .streams.local_nav import LocalNavStreams
 from .streams.occupancy import encode_map_2d, grid_to_png
 from .streams.provider import CameraFrame, CameraProvider
 from .streams.registry import STREAM_CATALOG
@@ -2043,11 +2044,22 @@ class QuestNode(Node):
         def _nav_path_sub():
             return self.create_subscription(Path, "/plan", self._on_nav_plan, _RE)
 
+        # Слои местной навигации (issue #5660): локальный костмап и траектория
+        # контроллера. Кадры собирает LocalNavStreams; подписки — тем же
+        # demand-механизмом: слой никто не смотрит — тему робота не слушаем,
+        # и через шлюз площадки она не идёт.
+        self._local_nav = LocalNavStreams(self.bridge.publish_frame, lambda: self._latest_odom)
         self._camera_factories = {
             "camera_rear": _camera_rear_sub,
             "camera_ceiling": _camera_ceiling_sub,
             "camera_oak_depth": _camera_oak_depth_sub,
             "nav_path": _nav_path_sub,
+            "costmap_local": lambda: self.create_subscription(
+                OccupancyGrid, "/local_costmap/costmap", self._local_nav.on_costmap, _RE
+            ),
+            "nav_local_path": lambda: self.create_subscription(
+                Path, "/local_plan", self._local_nav.on_local_plan, _RE
+            ),
         }
         # map_2d (0x1103): SLAM-карта rtabmap. Публикуется TRANSIENT_LOCAL
         # (latched) — подписка обязана совпадать, иначе уже опубликованная

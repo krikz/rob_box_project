@@ -2,7 +2,14 @@
 // кнопка отмены в слое указателя.
 
 import { describe, it, expect, beforeAll } from "vitest";
-import { createNavLayer } from "../src/nav/nav_layer";
+import {
+  LOCAL_COSTMAP_MAX_AGE_MS,
+  LOCAL_PATH_MAX_AGE_MS,
+  PATH_MAX_AGE_MS,
+  createNavLayer
+} from "../src/nav/nav_layer";
+import { encodeCostmapLocal, encodeLocalPath, encodeNavPath } from "../src/dev/sim_encoders";
+import type { Pose2D, SceneXz } from "../src/nav/nav_frames";
 
 // jsdom без npm-пакета canvas: getContext не реализован и шумит в stderr.
 // nav_overlay без 2D-контекста рисует кнопку отмены однотонной — этого
@@ -143,3 +150,206 @@ describe("nav cancel button placement", () => {
     expect(Math.hypot(NAV_CANCEL_POS.x, NAV_CANCEL_POS.z)).toBeGreaterThan(1.0);
   });
 });
+
+// ── issue #5660: путь любой цели и слои местной навигации ────────────────
+
+const mapPath = (points: Array<{ x: number; y: number }>) => encodeNavPath({ frame: "map", points, tsMs: 1 });
+const NORTH_PATH = [
+  { x: 10, y: 5 },
+  { x: 10, y: 8 }
+];
+
+describe("nav_layer: чей путь на полу (issue #5660)", () => {
+  it("путь чужой цели виден без своей цели и живёт, пока идут пересчёты", () => {
+    const { nav, advance } = setup();
+    expect(nav.ingestPathPayload(mapPath(NORTH_PATH))).toBe(true);
+    expect(nav.overlay.isPathVisible()).toBe(true);
+    // Планировщик пересчитывает путь раз в секунду — линия не гаснет.
+    for (let i = 0; i < 5; i += 1) {
+      advance(1000);
+      nav.ingestPathPayload(mapPath(NORTH_PATH));
+      nav.updatePointer(null, false);
+      expect(nav.overlay.isPathVisible()).toBe(true);
+    }
+  });
+
+  it("чужой путь гаснет сам, когда кадры кончились", () => {
+    const { nav, advance } = setup();
+    nav.ingestPathPayload(mapPath(NORTH_PATH));
+    advance(PATH_MAX_AGE_MS - 100);
+    nav.updatePointer(null, false);
+    expect(nav.overlay.isPathVisible()).toBe(true);
+    advance(200);
+    nav.updatePointer(null, false);
+    expect(nav.overlay.isPathVisible()).toBe(false);
+  });
+
+  it("путь своей цели живёт, пока жива цель, и гаснет с её концом", () => {
+    const { nav, sent, advance } = setup();
+    nav.toggleAim();
+    nav.updatePointer(aimAt(0, -2, true), false);
+    nav.updatePointer(aimAt(0, -2, false), false);
+    const seq = sent[0].seq as number;
+    nav.handleEvent({ type: "nav_goal_ack", seq, ts_ms: 1 });
+    nav.handleEvent({ type: "nav_status", state: "active", seq, x: 10, y: 7, yaw: 1.57, ts_ms: 2 });
+    nav.ingestPathPayload(mapPath(NORTH_PATH));
+    advance(PATH_MAX_AGE_MS * 4);
+    nav.setPose({ x: 10, y: 5, yaw: Math.PI / 2 });
+    nav.updatePointer(null, false);
+    expect(nav.overlay.isPathVisible()).toBe(true);
+    nav.handleEvent({ type: "nav_status", state: "succeeded", seq, x: 10, y: 7, yaw: 1.57, ts_ms: 3 });
+    expect(nav.overlay.isPathVisible()).toBe(false);
+  });
+
+  it("пустой кадр гасит путь сразу", () => {
+    const { nav } = setup();
+    nav.ingestPathPayload(mapPath(NORTH_PATH));
+    nav.ingestPathPayload(mapPath([]));
+    expect(nav.overlay.isPathVisible()).toBe(false);
+  });
+
+  it("без позы на карте путь класть некуда", () => {
+    const { nav } = setup();
+    nav.setPose(null);
+    nav.ingestPathPayload(mapPath(NORTH_PATH));
+    expect(nav.overlay.isPathVisible()).toBe(false);
+  });
+});
+
+describe("nav_layer: слои местной навигации (issue #5660)", () => {
+  // Кадр odom не совпадает с map: робот на карте в (10, 5) носом на север,
+  // а в odom — в (2, 1) носом на восток.
+  const ODOM_POSE: Pose2D = { x: 2, y: 1, yaw: 0 };
+  const localPath = (robot: Pose2D | null, frame = "odom") =>
+    encodeLocalPath({
+      frame,
+      points: [
+        { x: 2, y: 1 },
+        { x: 3, y: 1 }
+      ],
+      robot,
+      tsMs: 1
+    });
+  const costmap = (robot: Pose2D | null, frame = "odom") =>
+    encodeCostmapLocal({
+      frame,
+      resolution: 0.05,
+      width: 2,
+      height: 2,
+      originX: 1,
+      originY: 0,
+      cells: new Uint8Array([0, 100, 99, 40]),
+      robot,
+      tsMs: 1
+    });
+
+  function spies(nav: ReturnType<typeof setup>["nav"]) {
+    const paths: SceneXz[][] = [];
+    const places: Array<Pose2D | null> = [];
+    const setLocalPath = nav.overlay.setLocalPath;
+    nav.overlay.setLocalPath = (pts) => {
+      paths.push([...pts]);
+      setLocalPath(pts);
+    };
+    const place = nav.overlay.costmap.place;
+    nav.overlay.costmap.place = (robot) => {
+      places.push(robot);
+      place(robot);
+    };
+    return { paths, places };
+  }
+
+  it("траектория кладётся по позе в своём кадре, а не по позе на карте", () => {
+    const { nav } = setup();
+    const { paths } = spies(nav);
+    expect(nav.ingestLocalPath(localPath(ODOM_POSE))).toBe(true);
+    expect(nav.overlay.isLocalPathVisible()).toBe(true);
+    const drawn = paths.at(-1)!;
+    // Метр по +x odom при курсе 0 — метр прямо перед роботом: −Z сцены.
+    expect(drawn).toHaveLength(2);
+    expect(drawn[0].x).toBeCloseTo(0, 6);
+    expect(drawn[0].z).toBeCloseTo(0, 6);
+    expect(drawn[1].x).toBeCloseTo(0, 6);
+    expect(drawn[1].z).toBeCloseTo(-1, 6);
+  });
+
+  it("траектория гаснет через секунду без кадров", () => {
+    const { nav, advance } = setup();
+    nav.ingestLocalPath(localPath(ODOM_POSE));
+    advance(LOCAL_PATH_MAX_AGE_MS - 100);
+    nav.updatePointer(null, false);
+    expect(nav.overlay.isLocalPathVisible()).toBe(true);
+    advance(200);
+    nav.updatePointer(null, false);
+    expect(nav.overlay.isLocalPathVisible()).toBe(false);
+  });
+
+  it("костмап виден, пока идут кадры, и гаснет после трёх пропусков", () => {
+    const { nav, advance } = setup();
+    expect(nav.ingestLocalCostmap(costmap(ODOM_POSE))).toBe(true);
+    expect(nav.overlay.costmap.isVisible()).toBe(true);
+    advance(LOCAL_COSTMAP_MAX_AGE_MS - 100);
+    nav.updatePointer(null, false);
+    expect(nav.overlay.costmap.isVisible()).toBe(true);
+    advance(200);
+    nav.updatePointer(null, false);
+    expect(nav.overlay.costmap.isVisible()).toBe(false);
+  });
+
+  it("между своими кадрами костмап едет по позе из кадров траектории", () => {
+    const { nav, advance } = setup();
+    const { places } = spies(nav);
+    nav.ingestLocalCostmap(costmap(ODOM_POSE));
+    expect(places.at(-1)).toEqual(ODOM_POSE);
+    advance(200);
+    const moved = { x: 2.06, y: 1, yaw: 0.05 };
+    nav.ingestLocalPath(localPath(moved));
+    expect(places.at(-1)).toEqual(moved);
+    expect(nav.overlay.costmap.isVisible()).toBe(true);
+  });
+
+  it("кадр без позы рисовать некуда", () => {
+    const { nav } = setup();
+    expect(nav.ingestLocalCostmap(costmap(null))).toBe(true);
+    expect(nav.ingestLocalPath(localPath(null))).toBe(true);
+    expect(nav.overlay.costmap.isVisible()).toBe(false);
+    expect(nav.overlay.isLocalPathVisible()).toBe(false);
+  });
+
+  it("поза из другого кадра слою не годится", () => {
+    const { nav } = setup();
+    nav.ingestLocalPath(localPath(ODOM_POSE, "odom"));
+    nav.ingestLocalCostmap(costmap(null, "odom_combined"));
+    expect(nav.overlay.costmap.isVisible()).toBe(false);
+    expect(nav.overlay.isLocalPathVisible()).toBe(true);
+  });
+
+  it("местные слои не зависят от позы на карте", () => {
+    const { nav } = setup();
+    nav.setPose(null);
+    nav.ingestLocalCostmap(costmap(ODOM_POSE));
+    nav.ingestLocalPath(localPath(ODOM_POSE));
+    expect(nav.overlay.costmap.isVisible()).toBe(true);
+    expect(nav.overlay.isLocalPathVisible()).toBe(true);
+  });
+
+  it("битый кадр не роняет слой и не гасит прежний", () => {
+    const { nav } = setup();
+    nav.ingestLocalCostmap(costmap(ODOM_POSE));
+    expect(nav.ingestLocalCostmap(new Uint8Array([1, 2, 3]))).toBe(false);
+    expect(nav.ingestLocalPath(new Uint8Array([1, 2, 3]))).toBe(false);
+    expect(nav.overlay.costmap.isVisible()).toBe(true);
+  });
+
+  it("обрыв связи гасит местные слои и путь чужой цели сразу", () => {
+    const { nav } = setup();
+    nav.ingestPathPayload(mapPath(NORTH_PATH));
+    nav.ingestLocalCostmap(costmap(ODOM_POSE));
+    nav.ingestLocalPath(localPath(ODOM_POSE));
+    nav.onDisconnected();
+    expect(nav.overlay.isPathVisible()).toBe(false);
+    expect(nav.overlay.costmap.isVisible()).toBe(false);
+    expect(nav.overlay.isLocalPathVisible()).toBe(false);
+  });
+});
+
