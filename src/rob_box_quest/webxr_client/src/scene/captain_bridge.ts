@@ -14,6 +14,8 @@ import {
   type LayoutStorage
 } from "./panel_layout_store";
 import { FpsMeter } from "./fps_meter";
+import { readXrSnapshot, type XrSnapshot } from "../diag/xr_snapshot";
+import { handRenderLoopToXr, isStrayRender, takeRenderLoopFromXr } from "./xr_render_loop";
 import { createBridgeShell, type HudBezelRect } from "./bridge_shell";
 import { createStatusHud, type RobotStatus, type StatusHud } from "./status_hud";
 import { PointerSystem, type PointerRay } from "../interaction/pointer";
@@ -50,7 +52,7 @@ import {
   type StreamsPanelHandle
 } from "./streams_panel";
 import type { SubscriptionsView } from "../state/subscription_manager";
-import type { ArmHudState } from "../state/supervisor_state";
+import { armNoteLines, type ArmHudState } from "../state/supervisor_state";
 import {
   createVoicePipelinePanel,
   parsePipelineTargetId,
@@ -262,6 +264,46 @@ export const HUD_STRIP_SLOTS = {
   arm: { x: 1.95, width: 0.8, height: 0.375 }
 } as const;
 
+// ── Плитка TELEOP: канвас и кегли ──────────────────────────────────────
+/** Канвас плитки TELEOP, px; спрайт — HUD_STRIP_SLOTS.arm. Пропорции те же, что у индикатора голоса. */
+export const ARM_HUD_CANVAS_W = 512;
+export const ARM_HUD_CANVAS_H = 240;
+/** Кегль состояния (DISARM / ЖДУ РУЛЬ / ARM), px канваса — 24 dmm с места оператора. */
+export const ARM_HUD_STATE_PX = 72;
+/** Кегль пояснения, px канваса — 21 dmm; норма текста — от 20 (console_layout.dmm). */
+export const ARM_HUD_NOTE_PX = 64;
+/** Поля текста: слева (за цветной меткой) и справа, px. */
+export const ARM_HUD_TEXT_X = 44;
+export const ARM_HUD_TEXT_RIGHT_PAD = 16;
+
+export interface ArmHudLayout {
+  /** Центр подписи слота «TELEOP» по Y; null — подпись убрана, место занято пояснением. */
+  labelY: number | null;
+  /** Центр строки состояния по Y. */
+  stateY: number;
+  /** Центры строк пояснения по Y. */
+  noteYs: number[];
+}
+
+/**
+ * Где на плитке TELEOP стоят строки (центры по Y, px канваса).
+ *
+ * Без пояснения — подпись слота и состояние, как у индикатора голоса. С пояснением подпись уступает место:
+ * состояние и строки причины идут кеглем, который в шлеме читается (#5550). Пояснение бывает только при DISARM
+ * и держится пять секунд — плитку в это время узнают по месту.
+ */
+export function armHudLayout(noteLines: number): ArmHudLayout {
+  if (noteLines <= 0) return { labelY: 44, stateY: ARM_HUD_CANVAS_H / 2 + 30, noteYs: [] };
+  const gap = 6;
+  const stateY = 10 + ARM_HUD_STATE_PX / 2;
+  const firstNoteY = stateY + ARM_HUD_STATE_PX / 2 + gap + ARM_HUD_NOTE_PX / 2;
+  return {
+    labelY: null,
+    stateY,
+    noteYs: Array.from({ length: noteLines }, (_, index) => firstNoteY + index * (ARM_HUD_NOTE_PX + gap))
+  };
+}
+
 /** Прямоугольник, который занимает HUD-полоса (под подложку в оболочке). */
 export function hudStripBezel(): HudBezelRect {
   const slots = Object.values(HUD_STRIP_SLOTS);
@@ -344,6 +386,13 @@ export interface CaptainBridgeOptions {
    * AV-25: дебаунс записи layout (мс). Дефолт 500. `0` — синхронно.
    */
   layoutSaveDebounceMs?: number;
+  /**
+   * Кадр нарисован (и на десктопе, и в XR): момент начала кадра по
+   * `performance.now()` и сколько заняла отрисовка, мс. `stray` — отрисовку
+   * в сеансе XR позвали вне кадра XR: так быть не должно, рисует только
+   * цикл XR. Для сводки `client_report` (issues #5539, #5579).
+   */
+  onFrame?: (nowMs: number, renderMs: number, stray: boolean) => void;
 }
 
 /** Счётчики заливок текстур (issue #5539), `CaptainBridgeHandle.uploadStats()`. */
@@ -500,6 +549,8 @@ export interface CaptainBridgeHandle {
   isTtsPickerOpen(): boolean;
   /** Счётчики заливок текстур: сколько залито и сколько — посреди кадра (#5539). */
   uploadStats(): BridgeUploadStats;
+  /** Сеанс XR сейчас: частота дисплея, фовеация, буфер кадра. Вне VR — `{ active: false }`. */
+  xrSnapshot(): XrSnapshot;
   start(): () => void;
   resize(): void;
   dispose(): void;
@@ -907,8 +958,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   // Sprite всегда повёрнут к камере — читается из любой позы оператора.
   // Канвас 512×240 — те же пропорции и стиль, что у индикатора голоса.
   const armCanvas = document.createElement("canvas");
-  armCanvas.width = 512;
-  armCanvas.height = 240;
+  armCanvas.width = ARM_HUD_CANVAS_W;
+  armCanvas.height = ARM_HUD_CANVAS_H;
   const armCtx = armCanvas.getContext("2d");
   if (!armCtx) {
     throw new Error("captain_bridge: failed to acquire arm HUD 2D context");
@@ -925,8 +976,9 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   scene.add(armSprite);
 
   // Три состояния плитки (#5594): взвод стика и руль — разные вещи. «ЖДУ РУЛЬ» — стик взведён, арбитр руль
-  // ещё не подтвердил, twist не идёт. Строка note под состоянием — почему руль не выдан или снят: в шлеме
-  // другой подсказки нет (тосты клиента — DOM, в immersive-vr не видны).
+  // ещё не подтвердил, twist не идёт. Пояснение note под состоянием — почему руль не выдан или снят: в шлеме
+  // другой подсказки нет (тосты клиента — DOM, в immersive-vr не видны). Оно идёт в две строки крупным кеглем
+  // (armHudLayout): одной строкой в 30 px его было не прочесть — 10 dmm при норме от 20 (#5550).
   const ARM_HUD_LOOK: Record<ArmHudState, { text: string; color: string }> = {
     disarmed: { text: "DISARM", color: "#8b98a5" },
     waiting: { text: "ЖДУ РУЛЬ", color: "#f5c211" },
@@ -946,19 +998,22 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     // Цветной индикатор слева.
     ctx.fillStyle = look.color;
     ctx.fillRect(0, 0, 16, armCanvas.height);
-    // Подпись слота мелко сверху, состояние — крупно, пояснение — снизу.
-    ctx.fillStyle = "#8b98a5";
-    ctx.font = "bold 30px monospace";
+    // Подпись слота мелко сверху и состояние крупно; с пояснением — состояние и строки причины.
+    const noteLines = armNoteLines(note);
+    const layout = armHudLayout(noteLines.length);
     ctx.textBaseline = "middle";
-    ctx.fillText("TELEOP", 44, 44);
-    ctx.fillStyle = look.color;
-    ctx.font = "bold 72px monospace";
-    ctx.fillText(look.text, 44, note ? 116 : armCanvas.height / 2 + 30);
-    if (note) {
-      ctx.fillStyle = "#f5c211";
+    if (layout.labelY !== null) {
+      ctx.fillStyle = "#8b98a5";
       ctx.font = "bold 30px monospace";
-      ctx.fillText(note, 44, 196, armCanvas.width - 60);
+      ctx.fillText("TELEOP", ARM_HUD_TEXT_X, layout.labelY);
     }
+    ctx.fillStyle = look.color;
+    ctx.font = `bold ${ARM_HUD_STATE_PX}px monospace`;
+    ctx.fillText(look.text, ARM_HUD_TEXT_X, layout.stateY);
+    ctx.fillStyle = "#f5c211";
+    ctx.font = `bold ${ARM_HUD_NOTE_PX}px monospace`;
+    const noteRoom = ARM_HUD_CANVAS_W - ARM_HUD_TEXT_X - ARM_HUD_TEXT_RIGHT_PAD;
+    noteLines.forEach((line, index) => ctx.fillText(line, ARM_HUD_TEXT_X, layout.noteYs[index], noteRoom));
     markTextureDirty(armTexture);
   }
   drawArmHud("disarmed", "");
@@ -1523,8 +1578,16 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
    * затем все заливки, и только потом отрисовка — внутри `render()`
    * текстуры уже не заливаются.
    */
-  function renderFrame(): void {
+  function renderFrame(_time?: number, xrFrame?: unknown): void {
     const now = performance.now();
+    // В сеансе XR кадр рисует только цикл XR — он зовёт с кадром XR, и только
+    // в его вызове буфер шлема действителен. Вызов без кадра (оконный цикл)
+    // не рисует ничего; сводка client_report такие вызовы считает — их быть
+    // не должно. FPS в HUD поэтому считается по кадрам XR.
+    if (isStrayRender(renderer.xr.isPresenting, xrFrame)) {
+      opts.onFrame?.(now, 0, true);
+      return;
+    }
     tickFps(now);
     // Пульты идут за высотой глаз. В шлеме `camera.position` — поза головы
     // из прошлого кадра XR (three.js обновляет её в render()), на десктопе —
@@ -1541,11 +1604,13 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     frameIndex += 1;
     uploads.flush(renderer);
     lateUploads.beginRender();
+    const renderStart = performance.now();
     try {
       renderer.render(scene, camera);
     } finally {
       lateUploads.endRender();
     }
+    opts.onFrame?.(now, performance.now() - renderStart, false);
   }
 
   function loop(): void {
@@ -1565,6 +1630,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     running = false;
     cancelAnimationFrame(raf);
   }
+
+  const desktopLoop = { start: startDesktopLoop, stop: stopDesktopLoop };
 
   function start(): () => void {
     if (running) return () => undefined;
@@ -1597,11 +1664,13 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
 
   async function attachXrSession(session: XRSession): Promise<void> {
     if (opts.enableXr === false) return;
-    // Включаем XR-режим рендерера ДО setSession: без этого three.js
-    // не подменяет камеру на XR-камеру (голова не отслеживается, взор
-    // зафиксирован) и не биндит XR framebuffer.
-    renderer.xr.enabled = true;
-    await renderer.xr.setSession(session);
+    // Отрисовку отдаём циклу XR ДО начала сеанса (xr_render_loop.ts): цикл
+    // рендерера назначается перед setSession, и начало сеанса само
+    // останавливает оконный цикл three.js. Раньше цикл назначался после —
+    // оконный запускался заново и весь сеанс рисовал в буфер шлема второй
+    // раз, вне кадра XR (issue #5539). Свой десктопный цикл останавливается
+    // там же: второй render() в буфер XR не нужен ни от кого (#2144).
+    await handRenderLoopToXr(renderer, session, renderFrame, desktopLoop);
 
     // Контроллеры: добавляем по одному разу (повторный вход в VR не дублирует).
     for (let i = 0; i < 2; i++) {
@@ -1623,30 +1692,19 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       controllerGrips[i] = grip;
     }
 
-    // Десктопный цикл ОБЯЗАН остановиться: с этого момента кадры рисует
-    // XR-цикл рендерера, и второй render() в тот же canvas — это лишний
-    // проход по уже привязанному XR-фреймбуферу. Причиной ряби в левом
-    // глазу это не оказалось (#2144: бисект показал на заливку кадров
-    // камер; #5539: заливки текстур посреди отрисовки) — но второй
-    // render() в буфер XR всё равно не нужен.
-    stopDesktopLoop();
     // Рост оператора и «сидит или стоит» узнаём из первых секунд сессии:
     // пульты подгоняются под высоту глаз точно, а не в пределах мёртвой зоны.
     recalibrateEyeAnchor(eyeAnchor);
     // Прогрев перед первым кадром сессии: всё, что ещё не на GPU, заливаем
     // сейчас, а не посреди прохода левого глаза при первом взгляде (#5539).
+    // Первый кадр XR придёт позже: этот код идёт сразу за началом сеанса.
     warmSceneTextures(renderer, scene);
-    // FPS считаем и в VR (renderFrame → tickFps): HUD должен показывать
-    // частоту XR-кадров, а не замороженную цифру от последнего десктопного.
-    renderer.setAnimationLoop(renderFrame);
 
     // Вышли из VR — десктопный цикл поднимаем обратно, иначе на странице
     // остаётся мёртвая картинка.
     session.addEventListener("end", () => {
-      renderer.setAnimationLoop(null);
-      renderer.xr.enabled = false;
+      takeRenderLoopFromXr(renderer, desktopLoop);
       recalibrateEyeAnchor(eyeAnchor);
-      startDesktopLoop();
     });
   }
 
@@ -1656,6 +1714,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       lateUploads: lateUploads.lateCount(),
       totalUploads: lateUploads.totalCount()
     };
+  }
+
+  function xrSnapshot(): XrSnapshot {
+    return readXrSnapshot(renderer.xr.isPresenting ? renderer.xr.getSession() : null, renderer.xr.getBaseLayer());
   }
 
   function dispose(): void {
@@ -1732,6 +1794,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     setRobotStatus,
     setVoiceState,
     uploadStats,
+    xrSnapshot,
     start,
     resize,
     dispose

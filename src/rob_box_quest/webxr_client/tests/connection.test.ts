@@ -7,6 +7,7 @@
 
 import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import {
+  encodeFrame,
   encodeJsonFrame,
   FrameType,
   decodeFrame
@@ -170,6 +171,94 @@ describe("Connection handshake (loopback)", () => {
         })
       )
     );
+  });
+
+  it("passes WELCOME.arbiter_silent to the listener; a missing field means the arbiter is heard (#5621)", async () => {
+    async function welcomeSeenBy(welcome: Record<string, unknown>): Promise<unknown[]> {
+      const server = FakeWebSocket.makeServer();
+      const client = FakeWebSocket.reserveClient();
+      FakeWebSocket.link(client, server);
+      let seen: unknown[] = [];
+      const conn = new Connection(
+        {
+          url: "ws://test",
+          clientVersion: "0.1.0",
+          pin: "123456",
+          autoReconnect: false,
+          pingIntervalMs: 100_000,
+          WebSocketCtor: FakeWebSocket as unknown as new (url: string, protocols?: string | string[]) => WebSocket
+        },
+        { onWelcome: (...args) => (seen = args) }
+      );
+      conn.connect();
+      client.dispatchOpen();
+      server.dispatchOpen();
+      server.send(
+        encodeJsonFrame(FrameType.WELCOME, 0, {
+          server_version: "0.1.0",
+          session_id: "s",
+          server_time_ms: 7,
+          ...welcome
+        }) as unknown as ArrayBuffer
+      );
+      await new Promise<void>((r) => setTimeout(r, 0));
+      conn.close();
+      return seen;
+    }
+
+    // Консоль площадки без связи с роботом: держателя нет, но это не «руль свободен».
+    expect(await welcomeSeenBy({ teleop_floor_held_by: null, arbiter_silent: true })).toEqual(["s", 7, null, true]);
+    expect(await welcomeSeenBy({ teleop_floor_held_by: "quest:s", arbiter_silent: false })).toEqual([
+      "s",
+      7,
+      "quest:s",
+      false
+    ]);
+    // Сервер до #5621 поля не шлёт.
+    expect(await welcomeSeenBy({ teleop_floor_held_by: null })).toEqual(["s", 7, null, false]);
+  });
+
+  it("does not write a console line per received frame (issue #5579)", async () => {
+    const server = FakeWebSocket.makeServer();
+    const client = FakeWebSocket.reserveClient();
+    FakeWebSocket.link(client, server);
+    let binaryFrames = 0;
+    const conn = new Connection(
+      {
+        url: "ws://test",
+        clientVersion: "0.1.0",
+        pin: "123456",
+        autoReconnect: false,
+        pingIntervalMs: 100_000,
+        WebSocketCtor: FakeWebSocket as unknown as new (url: string, protocols?: string | string[]) => WebSocket
+      },
+      { onBinaryFrame: () => (binaryFrames += 1) }
+    );
+    conn.connect();
+    client.dispatchOpen();
+    server.dispatchOpen();
+    server.send(
+      encodeJsonFrame(FrameType.WELCOME, 0, {
+        server_version: "0.1.0",
+        session_id: "test-session",
+        server_time_ms: 1
+      }) as unknown as ArrayBuffer
+    );
+    await new Promise<void>((r) => setTimeout(r, 0));
+
+    const logged = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      // Сотня кадров потока, как от камеры за три секунды.
+      for (let i = 0; i < 100; i += 1) {
+        server.send(encodeFrame(FrameType.BINARY_FRAME, 0x1001, new Uint8Array([1, 2, 3])) as unknown as ArrayBuffer);
+      }
+      await new Promise<void>((r) => setTimeout(r, 0));
+      expect(binaryFrames).toBe(100);
+      expect(logged).not.toHaveBeenCalled();
+    } finally {
+      logged.mockRestore();
+      conn.close();
+    }
   });
 
   it("on AUTH_FAIL → state auth_failed and no reconnect", () => {
@@ -408,6 +497,21 @@ describe("Connection session keepalive (#4763)", () => {
     const before = client.sentFrames.length;
     await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_MS - 1);
     expect(pingFrames(client.sentFrames.slice(before)).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("measures the longest pause of the ping timer and starts over on read (#5579)", async () => {
+    const { conn } = await welcome();
+    // Первый ping ушёл на WELCOME: паузы ещё нет.
+    expect(conn.takePingGapMaxMs()).toBe(0);
+    await vi.advanceTimersByTimeAsync(400);
+    // Таймер шёл ровно: пауза равна периоду ping.
+    expect(conn.takePingGapMaxMs()).toBe(200);
+    // Главный поток встал: часы ушли на 300 мс вперёд, а таймеры не шли.
+    vi.setSystemTime(Date.now() + 300);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(conn.takePingGapMaxMs()).toBe(500);
+    // Прочитали — отсчёт пошёл заново.
+    expect(conn.takePingGapMaxMs()).toBe(0);
   });
 });
 

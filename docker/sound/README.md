@@ -11,7 +11,7 @@ LED-кольцо) и TTL-USB конвертер сенсорного хаба.
 | `avatar-arbiter` | — | волна 2 (PR-7, В9, решение Шифу 20.10): образ `supervisor`, скрипт `docker/sound/scripts/supervisor/start_arbiter.sh` рядом со `start_supervisor.sh` |
 | `quest` (`rob-box-quest`) | — | волна 2: WebXR-консоль Meta Quest, Caddy на `:443`/`:8443`, WS `:8766`; именованный том `quest-certs` (на Sound — новый, пустой) |
 | `telegram-bot` | — | волна 2: операторский Telegram-интерфейс, метрики `:9101`; список лиц — у владельца `/perception/people` на Vision Pi (#3655), диск не монтируется |
-| `sensor-bridge` | `sensors` | образ `perception`, нода `perception_bridge`, `/dev/sensor_hub` |
+| `sensor-bridge` | `sensors` | образ `perception`, нода `perception_bridge`; на роботе деплой поднимает его всегда, плату (`/dev/sensor_hub`) мост ждёт сам и переживает её перетыкание |
 | `cadvisor`, `promtail` | `monitoring` | как на Vision, лейбл `host: sound-pi` |
 
 - Адреса узла — `ZENOH_LISTEN_IP`, `ZENOH_CONNECT_ENDPOINTS`, `OLLAMA_HOST_URL` (дефолты в compose, переопределение в `.env`).

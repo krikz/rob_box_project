@@ -105,10 +105,18 @@ _expand_now() {
           print }' "$1"
 }
 
-# ``timeout N ros2 service call ...`` -- ros2 здесь функция, внешний timeout её не видит; остальное -- настоящий timeout.
-timeout() { local n="$1"; shift; case "$*" in "ros2 service "*) "$@" ;; *) command timeout "$n" "$@" ;; esac; }
+# ``/ros_scripts/ros_tool.sh -t N ros2 service call ...`` (#5516): на роботе срок команды считает ros_tool.sh в
+# контейнере. Здесь ros2 -- функция: ключи скрипта снимаются, команда зовётся напрямую. Команду со сроком через
+# ``timeout N ros2 ...`` фейк не понимает намеренно: такой срок CLI под rmw_zenoh не останавливает.
+# shellcheck disable=SC2329  # зовётся из строки робота через eval
+/ros_scripts/ros_tool.sh() {
+    while [ $# -gt 0 ]; do
+        case "$1" in -t | -m) shift 2 ;; *) break ;; esac
+    done
+    "$@"
+}
 
-ros2() {  # ros2 param set|get <node> <name> [value] [--no-daemon] | ros2 service call /dialog/control ...
+ros2() {  # ros2 param set|get <node> <name> [value] [--no-daemon] | ros2 service call /dialog/control ... | ros2 topic hz
     if [ "${1:-}" = "service" ]; then
         case "$*" in
             *"call /dialog/control "*"action: 2"*"set_by: tars"*)
@@ -126,6 +134,12 @@ ros2() {  # ros2 param set|get <node> <name> [value] [--no-daemon] | ros2 servic
                 fi
                 return 0 ;;
         esac
+    fi
+    if [ "${1:-}" = "topic" ] && [ "${2:-}" = "hz" ]; then
+        # Проба здоровья (observe_step): /scan и /odom на фейк-роботе никто не публикует. Настоящая команда печатает
+        # предупреждение и работает до срока ros_tool.sh -t (код 124); здесь то же, без ожидания.
+        echo "WARNING: topic [${3:-}] does not appear to be published yet"
+        return 124
     fi
     [ "${1:-}" = "param" ] || { _unsupported "ros2 $*"; return; }
     local verb="${2:-}" node="${3:-}" name="${4:-}" value="${5:-}" f was

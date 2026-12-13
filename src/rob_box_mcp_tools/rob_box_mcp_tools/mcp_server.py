@@ -40,6 +40,7 @@ import asyncio
 import json
 import os
 import threading
+import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
 # Issue #2442 — единый шов «Встреча» вместо самостоятельного
@@ -308,7 +309,8 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
     latency = float(node.get_parameter("music_clock_latency").value)
     event_qos = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=10)
     node.music_event_pub = node.create_publisher(String, MUSIC_EVENT_TOPIC, event_qos)
-    adapter = RenardoAdapter(runtime.context, runtime.known_synth_names, runtime.send_osc, latency_s=latency)
+    adapter = RenardoAdapter(runtime.context, runtime.known_synth_names, runtime.send_osc, latency_s=latency,
+                             booting=lambda: bool(getattr(runtime, "booting", False)))  # #5636: подъём в фоне
     events = MusicEventLog()
     owner = PlayerOwner(adapter, _string_publisher(node.music_state_pub),
                         _teed_events(_string_publisher(node.music_event_pub), events), logger=node.get_logger())
@@ -975,14 +977,19 @@ class MCPServer(Node):
         self.get_logger().info(f"🎵 Music master_gain: {music_master_gain:.2f}")
         # Renardo и scsynth для движка v2 (#3614): контекст, палитра, raw OSC, /fail, мастер-фейдер.
         # Не поднялся — нода живёт, get_music_state честно скажет «движок недоступен».
+        # Подъём идёт в фоне (#5636): он долгий (до 35 с), а каталог тулов и подписка на /mcp/execute
+        # появляются после регистрации — раньше всё это время сервер не отвечал ни одному тулу, и тем, которым
+        # музыка не нужна (время, навигация, стоп). Заказ музыки до конца подъёма получает отказ renardo_booting.
         runtime: Optional[RenardoRuntime]
         try:
-            runtime = RenardoRuntime(master_gain=music_master_gain)
+            runtime = RenardoRuntime(master_gain=music_master_gain, boot=False)
         except Exception as exc:  # noqa: BLE001
             self.get_logger().error(f"❌ Music subsystem disabled: RenardoRuntime init failed: {exc}")
             runtime = None
         if runtime is not None:
             runtime.attach_logger(self.get_logger())
+            runtime.boot_in_background()
+            self.get_logger().info("🎵 Renardo поднимается в фоне: тулы отвечают, музыка будет готова позже")
         self._renardo_runtime = runtime
 
         # RTTTL-библиотека (архив data/rtttl_melodies.jsonl.gz) — независима от
@@ -1466,7 +1473,6 @@ def _make_executor(node: "MCPServer"):
     if os.environ.get("MCP_SPIN_DIAG", "0").lower() not in ("1", "true", "yes"):
         return MultiThreadedExecutor(num_threads=_recommended_executor_threads())
 
-    import time
     from collections import Counter
 
     class _SpinDiagExecutor(MultiThreadedExecutor):
@@ -1520,7 +1526,60 @@ def _make_executor(node: "MCPServer"):
     return _SpinDiagExecutor(num_threads=_recommended_executor_threads())
 
 
+#: Сколько сущностей, снятых на ходу, исполнитель переживает за ``_DESTROYED_ENTITY_WINDOW_S`` секунд. Больше — это уже
+#: не гонка одного тула, а петля: пусть процесс упадёт и ``launch`` поднимет его заново, как до #5631.
+_DESTROYED_ENTITY_BURST = 10
+_DESTROYED_ENTITY_WINDOW_S = 2.0
+
+
+def _spin_through_destroyed_entities(
+    executor,
+    logger,
+    still_running: Callable[[], bool],
+    invalid_handle: type,
+    clock: Callable[[], float],
+) -> int:
+    """Крутить исполнитель до остановки; сущность, снятая на ходу, сервер не роняет (#5631).
+
+    Тулы заводят подписки на время одного вызова и снимают их из своего потока: слушатель ``/tf`` в
+    ``map_pose.OnDemandTf`` (поза для ``save_waypoint`` и ``get_current_pose``), сторож локализации в
+    ``localization_watch`` (каждая поездка). Исполнитель в другом потоке к этому моменту уже мог завести обработчик
+    под сообщение такой подписки; к ``take`` она помечена на уничтожение, и rclpy Humble бросает ``InvalidHandle``
+    из ``Executor._take_subscription`` — там это исключение не ловят. ``MultiThreadedExecutor`` поднимает его в
+    ``spin()`` на следующем обороте (``future.result()``), и ``main()`` завершался: стенд HIL 13.12.2026 — сервер
+    упал через 70 мс после удачного ``save_waypoint``, один раз на 25 вызовов, и 39 с не отвечал ни один тул.
+
+    Сообщение снятой подписки никому не нужно: исключение — строка в журнал и следующий оборот. Упавший обработчик
+    исполнитель к этому моменту уже убрал из своего списка, второй раз он не поднимется. ``spin()`` вернулся сам —
+    контекст остановлен, выходим. Больше ``_DESTROYED_ENTITY_BURST`` случаев за ``_DESTROYED_ENTITY_WINDOW_S``
+    секунд — исключение уходит наверх: это не гонка, а петля.
+
+    Возвращает число пережитых случаев.
+    """
+    survived = 0
+    recent: list = []
+    while still_running():
+        try:
+            executor.spin()
+            break
+        except invalid_handle as exc:
+            now = clock()
+            recent = [stamp for stamp in recent if now - stamp < _DESTROYED_ENTITY_WINDOW_S] + [now]
+            if len(recent) > _DESTROYED_ENTITY_BURST:
+                logger.error(
+                    f"#5631 исполнитель: {len(recent)} снятых сущностей за {_DESTROYED_ENTITY_WINDOW_S:.0f} с — "
+                    f"это не гонка, останавливаюсь ({exc})"
+                )
+                raise
+            survived += 1
+            logger.warning(f"#5631 исполнитель: сущность снята на ходу ({exc}); кручу дальше, случай {survived}")
+    return survived
+
+
 def main(args=None):
+    # В тестах rclpy подставной, модуля исключений в нём нет: импорт — здесь, а не в шапке.
+    from rclpy.exceptions import InvalidHandle  # noqa: PLC0415
+
     rclpy.init(args=args)
     node = MCPServer()
 
@@ -1530,7 +1589,7 @@ def main(args=None):
     executor.add_node(node)
 
     try:
-        executor.spin()
+        _spin_through_destroyed_entities(executor, node.get_logger(), rclpy.ok, InvalidHandle, time.monotonic)
     except KeyboardInterrupt:
         pass
     finally:

@@ -170,7 +170,7 @@ def test_report_line_carries_the_numbers_and_names_who_asks_for_scans():
     last = rendered.splitlines()[-1]
     assert last.startswith("wifi_link_check device=wlp59s0 target=192.168.2.1 answers=960 lost=0 median_ms=2.")
     counts = f"slow={report.slow} slow_in_scans={report.slow} scans=3 scan_period_s={report.scan_period_s:.1f}"
-    assert f"{counts} powersave=on verdict=FAIL" in last
+    assert f"{counts} stalls=0 stall_step_s=nan powersave=on verdict=FAIL" in last
     assert "сканирование просят процессы: 454358 gnome-control-center wifi" in rendered
     assert "закройте их и повторите замер" in rendered
     assert rendered.count("конец сканирования эфира") == 3
@@ -184,7 +184,7 @@ def test_quiet_report_does_not_blame_an_open_settings_window():
     rendered = check.render(report, facts)
 
     assert rendered.splitlines() == [rendered.splitlines()[-1]], "у чистого замера одна строка — итог"
-    assert "scans=0 scan_period_s=nan powersave=off verdict=PASS" in rendered
+    assert "scans=0 scan_period_s=nan stalls=0 stall_step_s=nan powersave=off verdict=PASS" in rendered
 
 
 def test_many_single_slow_answers_do_not_flood_the_report():
@@ -253,6 +253,15 @@ def test_machine_without_connected_wifi_is_exit_3(monkeypatch, capsys):
     monkeypatch.setattr(check, "run", fake_run({"nmcli": "eth0:ethernet:connected:Wired:/org/x/1\n"}))
 
     assert check.main([]) == 3
+    err = capsys.readouterr().err
+    assert "подключённого Wi-Fi под NetworkManager нет" in err
+    assert "--target <шлюз площадки>" in err, "плате робота подсказан ключ"
+
+
+def test_named_wifi_device_that_is_absent_is_exit_3_even_with_a_target(monkeypatch, capsys):
+    monkeypatch.setattr(check, "run", fake_run({"nmcli": "eth0:ethernet:connected:Wired:/org/x/1\n"}))
+
+    assert check.main(["--device", "wlan9", "--target", "192.168.2.1"]) == 3
     assert "подключённого Wi-Fi под NetworkManager нет" in capsys.readouterr().err
 
 
@@ -281,3 +290,217 @@ def test_silent_gateway_is_exit_3_and_shows_what_ping_said(monkeypatch, capsys):
     assert check.main([]) == 3
     err = capsys.readouterr().err
     assert "не ответил ни разу" in err and "minimal interval allowed" in err
+
+
+# ── Заминки: выход робота в сеть площадки, 13.12.2026 ────────────────────────────────────────────────────────────
+#
+# Точка доступа площадки мерила эфир в фоне и уходила с рабочего канала каждые 10,5 или 13,8 с. У роутера робота связь
+# молчала 0,52–0,56 с: пакеты, отправленные в заминку, приходили пачкой после неё (ответ до 0,5 с), один терялся.
+# Замер с Sound Pi на шлюз площадки, 370 с: 32 заминки, шаги только 10,5 и 13,8 с.
+
+#: Начала заминок из замера, секунды: четыре шага по 10,5 с, затем шаги по 13,8 с.
+UPLINK_STALLS = (5.3, 15.8, 26.4, 36.9, 47.5, 61.3, 75.1, 88.9)
+
+
+def uplink_output(seconds: float, stalls: tuple[float, ...]) -> str:
+    """Вывод ``ping -D -i 0.05`` на пути с заминками: 1,5 мс вне заминки; в заминке первый пакет теряется, следующие
+    восемь приходят пачкой — ответ 480 мс у первого и на 50 мс меньше у каждого следующего."""
+    lines = ["PING 192.168.2.1 (192.168.2.1) 56(84) bytes of data."]
+    count = int(seconds / 0.05)
+    received = 0
+    for seq in range(1, count + 1):
+        moment = (seq - 1) * 0.05
+        place = next((round((moment - first) / 0.05) for first in stalls if 0 <= moment - first < 0.449), None)
+        if place == 0:
+            continue
+        delay = 1.5 if place is None else 530.0 - 50.0 * place
+        received += 1
+        stamp = START + moment + delay / 1000
+        lines.append(f"[{stamp:.6f}] 64 bytes from 192.168.2.1: icmp_seq={seq} ttl=63 time={delay:.2f} ms")
+    lines += ["", "--- 192.168.2.1 ping statistics ---"]
+    lines.append(f"{count} packets transmitted, {received} received, 0% packet loss, time {int(seconds * 1000)}ms")
+    return "\n".join(lines) + "\n"
+
+
+def test_robot_uplink_with_access_point_off_channel_visits_fails_on_stalls():
+    report = check.analyze(uplink_output(45.0, UPLINK_STALLS), [])
+
+    assert [round(first, 1) for first, _peak in report.stalls] == [5.8, 16.3, 26.9, 37.4]
+    assert all(peak == pytest.approx(480.0) for _first, peak in report.stalls)
+    assert report.stall_step_s == pytest.approx(10.5, abs=0.1) and report.stall_steps_alike == 3
+    assert report.verdict == "FAIL"
+    assert "заминки (ответ дольше 300 мс): 4 за 45 с" in report.reasons
+    assert report.scans == [], "машина эфир не сканировала"
+
+
+def test_stalls_with_an_even_step_are_named_as_an_access_point_schedule():
+    report = check.analyze(uplink_output(45.0, UPLINK_STALLS), [])
+    facts = {"device": "-", "target": "192.168.2.1", "powersave": "-", "scan_requesters": ""}
+
+    rendered = check.render(report, facts)
+
+    assert rendered.count("  заминка: ") == 4
+    assert "заминки идут с ровным шагом 10.5 с (ровных шагов 3 из 3), эфир эта машина не сканировала" in rendered
+    assert "так уходит с рабочего канала точка доступа" in rendered
+    assert "docs/runbooks/quest-site-probe.md" in rendered
+    last = rendered.splitlines()[-1]
+    assert last.startswith("wifi_link_check device=- target=192.168.2.1 answers=896 lost=4 ")
+    assert " stalls=4 stall_step_s=10.5 powersave=- verdict=FAIL" in last
+
+
+def test_step_is_found_across_the_change_from_one_schedule_to_the_other():
+    """Замер попал на смену обхода: шаги 10,5 с сменились шагами 13,8 с. Обычный шаг — тот, которых больше."""
+    report = check.analyze(uplink_output(95.0, UPLINK_STALLS), [])
+
+    assert len(report.stalls) == 8
+    assert report.stall_step_s == pytest.approx(10.6, abs=0.1)
+    assert report.stall_steps_alike == 4, "четыре шага по 10,5 с; три шага по 13,8 с в счёт не идут"
+
+
+def test_stalls_without_a_rhythm_fail_but_are_not_blamed_on_the_access_point():
+    report = check.analyze(uplink_output(45.0, (3.0, 9.0, 31.0, 34.0)), [])
+    facts = {"device": "wlp59s0", "target": "192.168.2.1", "powersave": "off", "scan_requesters": ""}
+
+    rendered = check.render(report, facts)
+
+    assert len(report.stalls) == 4 and report.stall_steps_alike < check.REGULAR_STEPS
+    assert report.verdict == "FAIL"
+    assert "ровным шагом" not in rendered and "точка доступа" not in rendered
+
+
+def test_two_stalls_are_not_yet_a_schedule():
+    report = check.analyze(uplink_output(30.0, (5.0, 15.5)), [])
+    facts = {"device": "-", "target": "192.168.2.1", "powersave": "-", "scan_requesters": ""}
+
+    assert len(report.stalls) == 2 and report.stall_steps_alike == 1
+    rendered = check.render(report, facts)
+    assert "ровным шагом" not in rendered
+    assert "заминок мало, чтобы судить о шаге: 2" in rendered
+
+
+def test_one_stall_fails_unless_it_is_allowed():
+    """Сборочная машина на радио 5 ГГц той же точки: одна долгая заминка за обход, раз в 180 с."""
+    text = uplink_output(45.0, (13.9,))
+
+    assert check.analyze(text, []).reasons == ["заминки (ответ дольше 300 мс): 1 за 45 с"]
+    assert check.analyze(text, [], allowed_stalls=1).verdict == "PASS"
+
+
+def test_too_few_stalls_to_show_a_step_ask_for_a_measurement_longer_than_the_access_point_cycle():
+    """Радио 5 ГГц, замер 200 с: заминка одна. Шага по ней не видно - скрипт говорит, сколько мерить, чтобы увидеть."""
+    report = check.analyze(uplink_output(200.0, (88.5,)), [])
+    facts = {"device": "wlp59s0", "target": "192.168.2.1", "powersave": "off", "scan_requesters": ""}
+
+    rendered = check.render(report, facts)
+
+    assert report.reasons == ["заминки (ответ дольше 300 мс): 1 за 200 с"]
+    assert "заминок мало, чтобы судить о шаге: 1" in rendered
+    assert "на радио 5 ГГц заминка обычно одна за 180 с" in rendered
+    assert "--seconds 560" in rendered and "ровным шагом" not in rendered
+
+
+def test_three_stalls_one_access_point_cycle_apart_show_the_step():
+    """Тот же путь, замер 490 с (13.12.2026, 08:31Z): три заминки через 179,2 с - расписание; подсказки нет."""
+    report = check.analyze(uplink_output(490.0, (88.5, 267.7, 446.9)), [])
+    facts = {"device": "wlp59s0", "target": "192.168.2.1", "powersave": "off", "scan_requesters": ""}
+
+    rendered = check.render(report, facts)
+
+    assert "заминки идут с ровным шагом 179.2 с (ровных шагов 2 из 2), эфир эта машина не сканировала" in rendered
+    assert "заминок мало" not in rendered
+
+
+def test_three_stalls_without_a_rhythm_are_enough_to_see_that_there_is_no_step():
+    report = check.analyze(uplink_output(45.0, (3.0, 9.0, 31.0)), [])
+    facts = {"device": "wlp59s0", "target": "192.168.2.1", "powersave": "off", "scan_requesters": ""}
+
+    rendered = check.render(report, facts)
+
+    assert len(report.stalls) == 3 and report.stall_steps_alike == 0
+    assert "заминок мало" not in rendered and "ровным шагом" not in rendered
+
+
+def test_access_point_cycle_is_not_named_without_stalls_or_when_the_machine_scanned():
+    facts = {"device": "wlp59s0", "target": "192.168.2.1", "powersave": "off", "scan_requesters": ""}
+    quiet = check.analyze(uplink_output(45.0, ()), [])
+    scanned = check.analyze(uplink_output(45.0, (13.9,)), [START + 20.0])
+
+    assert quiet.stalls == [] and "заминок мало" not in check.render(quiet, facts)
+    assert len(scanned.stalls) == 1 and len(scanned.scans) == 1
+    assert "заминок мало" not in check.render(scanned, facts), "заминка могла прийтись на сканирование самой машины"
+
+
+def test_slow_answers_of_a_scan_are_not_stalls():
+    """Сканирование эфира самой машиной: ответы 45–120 мс. Это медленные ответы, а не заминки."""
+    text, scan_ends = measured_case()
+    report = check.analyze(text, scan_ends)
+
+    assert report.slow > 0 and report.stalls == []
+
+
+def test_even_stalls_on_a_machine_that_scans_are_not_blamed_on_the_access_point():
+    """Заминки с ровным шагом при сканированиях самой машины: сначала убирают сканирование, потом смотрят на точку."""
+    report = check.analyze(uplink_output(45.0, UPLINK_STALLS), [START + 9.0, START + 24.0, START + 39.0])
+    facts = {"device": "wlp59s0", "target": "192.168.2.1", "powersave": "off", "scan_requesters": "1 nm-applet"}
+
+    rendered = check.render(report, facts)
+
+    assert len(report.stalls) == 4 and len(report.scans) == 3
+    assert "точка доступа" not in rendered
+    assert "закройте их и повторите замер" in rendered
+
+
+def test_board_on_a_wire_is_measured_against_the_named_target(monkeypatch, capsys):
+    """Плата робота: Wi-Fi нет, цель названа ключом. Сканирования не читаются, вердикт — по ответам цели."""
+    asked = []
+
+    def measure(path, target, seconds):
+        asked.append((path, target, seconds))
+        return uplink_output(45.0, UPLINK_STALLS), []
+
+    monkeypatch.setattr(check, "run", fake_run({"nmcli": "eth0:ethernet:connected:Wired:/org/x/1\n"}))
+    monkeypatch.setattr(check, "measure", measure)
+    monkeypatch.setattr(check.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    assert check.main(["--target", "192.168.2.1"]) == 2
+    assert asked == [(None, "192.168.2.1", 45)]
+    last = capsys.readouterr().out.rstrip().splitlines()[-1]
+    assert last.startswith("wifi_link_check device=- target=192.168.2.1 ")
+    assert last.endswith("stalls=4 stall_step_s=10.5 powersave=- verdict=FAIL")
+
+
+def test_quiet_wired_path_passes_and_allowed_stalls_is_an_option(monkeypatch, capsys):
+    texts = [ping_output(), uplink_output(45.0, (13.9,))]
+    monkeypatch.setattr(check, "run", fake_run({"nmcli": ""}))
+    monkeypatch.setattr(check, "measure", lambda path, target, seconds: (texts.pop(0), []))
+    monkeypatch.setattr(check.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    assert check.main(["--target", "10.1.1.1"]) == 0
+    assert check.main(["--target", "192.168.2.1", "--allow-stalls", "1"]) == 0
+    assert capsys.readouterr().out.count("verdict=PASS") == 2
+
+
+def test_measurement_without_wifi_never_asks_networkmanager(monkeypatch):
+    class Ping:
+        def __init__(self, command, **_kwargs):
+            self.command, self.polls = command, 0
+
+        def poll(self):
+            self.polls += 1
+            return None if self.polls < 2 else 0
+
+    started = []
+
+    def popen(command, **kwargs):
+        started.append(command)
+        return Ping(command, **kwargs)
+
+    def forbidden(_path):
+        raise AssertionError("у машины без Wi-Fi свойство LastScan не читается")
+
+    monkeypatch.setattr(check.subprocess, "Popen", popen)
+    monkeypatch.setattr(check, "last_scan", forbidden)
+    monkeypatch.setattr(check.time, "sleep", lambda _seconds: None)
+
+    assert check.measure(None, "192.168.2.1", 45) == ("", [])
+    assert started == [["ping", "-D", "-i", "0.05", "-w", "45", "192.168.2.1"]]

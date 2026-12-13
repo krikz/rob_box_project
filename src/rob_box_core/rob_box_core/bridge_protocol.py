@@ -680,6 +680,48 @@ COMMANDS: tuple[CommandSpec, ...] = (
             "Ответ: nav_cancel_ack."
         ),
     ),
+    # --- Сводка клиента об отрисовке и связи (issues #5539, #5579) ----------
+    # То, что видно только из шлема: длительность кадров, заливки текстур
+    # посреди отрисовки, пауза таймера ping в главном потоке. Раз в десять
+    # секунд; сервер пишет строку в журнал узла и ничего не отвечает.
+    CommandSpec(
+        name="client_report",
+        payload=_p({
+            "cmd": "client_report",
+            "ts_ms": "int",
+            "window_ms": "int",
+            "xr": "bool",
+            "frames": "int",
+            "frame_p50_ms": "float",
+            "frame_p95_ms": "float",
+            "frame_max_ms": "float",
+            "long_frames": "int",
+            "stray_frames": "int",
+            "render_p50_ms": "float",
+            "render_p95_ms": "float",
+            "render_max_ms": "float",
+            "uploads": "int",
+            "late_uploads": "int",
+            "upload_bytes": "int",
+            "worst_upload_bytes": "int",
+            "ping_gap_max_ms": "float",
+            "rtt_p50_ms": "float?",
+            "rtt_max_ms": "float?",
+            "xr_rate_hz": "float?",
+            "foveation": "float?",
+            "fb_width": "int?",
+            "fb_height": "int?",
+            "heap_mb": "float?",
+            "visibility": {"type": "literal", "values": ["visible", "visible-blurred", "hidden"], "optional": True},
+        }),
+        subprotocol="any",
+        description=(
+            "Сводка клиента за окно: кадры (промежуток и время отрисовки, "
+            "вызовы отрисовки вне кадра XR), заливки текстур, пауза таймера "
+            "ping, RTT, параметры сеанса XR (#5539, #5579). Сервер пишет её "
+            "строкой в журнал узла; ответа нет, сторожей команда не кормит."
+        ),
+    ),
 )
 
 
@@ -910,6 +952,15 @@ EVENTS: tuple[EventSpec, ...] = (
         description="Tэта сессия больше не держит teleop_floor/voice_floor (§6, AV-19).",
     ),
     EventSpec(
+        name="arbiter_silent",
+        payload=_p({"type": "arbiter_silent",
+            "silent_ms": "int",
+            "ts_ms": "int",}),
+        subprotocol="any",
+        server_emitted=True,
+        description="Арбитр молчит дольше срока свежести: руль неизвестен до следующего STATE_UPDATE (§6, #5621).",
+    ),
+    EventSpec(
         name="admin_logs_chunk",
         payload=_p({"type": "admin_logs_chunk",
             "service": {"type": "literal", "values": ["dialog_node", "rob_box_quest", "all"]},
@@ -1110,6 +1161,30 @@ STREAMS: tuple[StreamSpec, ...] = (
         default_quality="low",
         description=(
             "Глобальный путь Nav2 (nav_msgs/Path, кадр map, ≤ 200 точек, ≤ 2 Гц)."
+        ),
+    ),
+    # Слои местной навигации на полу мостика (issue #5660). Обе темы Nav2 уже
+    # публикует; на мостик они идут, только пока слой смотрит хоть один клиент.
+    StreamSpec(
+        ui_name="costmap_local",
+        topic_id=0x1105,
+        kind=StreamKind.ROS_TOPIC,
+        source="/local_costmap/costmap",
+        default_quality="low",
+        description=(
+            "Локальный костмап Nav2 (окно 5×5 м, цена клетки 0…100, кадр odom "
+            "+ поза робота в нём, ≤ 1 Гц)."
+        ),
+    ),
+    StreamSpec(
+        ui_name="nav_local_path",
+        topic_id=0x1106,
+        kind=StreamKind.ROS_TOPIC,
+        source="/local_plan",
+        default_quality="low",
+        description=(
+            "Траектория контроллера Nav2 (nav_msgs/Path, кадр odom + поза робота "
+            "в нём, ≤ 60 точек, ≤ 5 Гц)."
         ),
     ),
 )

@@ -1,13 +1,14 @@
-"""Отъезд стоит первым ребёнком внешнего восстановления NavigateToPose, вместе с очисткой карт.
+"""Отъезд — первая ступень внешних восстановлений NavigateToPose, вместе с очисткой карт.
 
 С 12.12.2026 отъезд — от препятствия: BackUp, а если его проверка столкновения отказала — DriveOnHeading вперёд
 на те же 0.15 м; перед отъездом секунда, за которую local_costmap заполняется после очистки (#5570, вечерний стенд
 HIL: 17 отказов BackUp из 17 у стены за спиной, каждый с ходом назад 1–1.6 см до первой проверки столкновения).
 
-Здесь проверяется устройство ветки в файле дерева, а не то, что исполняется. Исполняется круг: BackUp, Spin,
-Wait, снова BackUp — место в круге переживает цель, и отъезд достаётся одному восстановлению из трёх (#5570;
-копия правил узлов и запись стенда HIL 12.12.2026 — ``test_recovery_round_robin.py``). До 12.12.2026 в этом
-заголовке было записано, что исполняется только первый ребёнок: так прочитали прогон Gate 2 21.11 (дерево
+Здесь проверяется устройство ступеней в файле дерева, а не то, что исполняется. С 13.12.2026 восстановления —
+лестница из трёх ``RecoveryNode``: на каждой цели отъезд, Spin, отъезд, Wait, отъезд, Spin, отъезд (#5570; копия
+правил узлов и записи стендов HIL 12–13.12.2026 — ``test_recovery_order.py``). До этого стоял ``RoundRobin``: круг
+BackUp, Spin, Wait переживал цель, и отъезд доставался одному восстановлению из трёх. Ещё раньше, до 12.12.2026,
+в этом заголовке было записано, что исполняется только первый ребёнок: так прочитали прогон Gate 2 21.11 (дерево
 a898292, стенд Depot, 2×10 целей), где внешний цикл сработал один раз.
 
 BackUp — штатный узел BehaviorTree.CPP v3 (плагин ``backup`` уже в ``behavior_server``), без Script и без
@@ -41,27 +42,36 @@ BACKUP_SPEED_M_S = 0.025
 COSTMAP_REFILL_S = 1
 
 
-def _recovery_actions() -> ET.Element:
+def _ladder() -> tuple[ET.Element, ET.Element, ET.Element]:
+    """Ступени лестницы в порядке исполнения: отъезд, Spin, Wait (в файле они вложены наоборот)."""
     root = ET.parse(TREE).getroot()
-    actions = root.find("BehaviorTree/RecoveryNode/ReactiveFallback/RoundRobin")
-    assert actions is not None and actions.get("name") == "RecoveryActions"
-    return actions
+    # Круга больше нет: порядок восстановлений не должен зависеть от прошлой цели (#5570).
+    assert root.find(".//RoundRobin") is None
+    wait_step = root.find("BehaviorTree/RecoveryNode")
+    assert wait_step is not None and wait_step.get("name") == "NavigateRecovery"
+    spin_step = wait_step[0]
+    assert spin_step.tag == "RecoveryNode" and spin_step.get("name") == "NavigateElseSpin"
+    escape_step = spin_step[0]
+    assert escape_step.tag == "RecoveryNode" and escape_step.get("name") == "NavigateElseEscape"
+    # Первая ступень оборачивает саму навигацию: отъезд — первое, что следует за её срывом.
+    assert escape_step[0].tag == "PipelineSequence" and escape_step[0].get("name") == "NavigateWithReplanning"
+    for step in (escape_step, spin_step, wait_step):
+        assert step.get("number_of_retries") == "1"
+        assert len(step) == 2 and step[1].tag == "ReactiveFallback"
+        # Новая цель прерывает восстановление на любой ступени.
+        assert len(step[1]) == 2 and step[1][0].tag == "GoalUpdated"
+    return escape_step, spin_step, wait_step
 
 
-def test_recovery_round_robin_backs_up_before_spin():
-    """Отъезд — в первом ребёнке RoundRobin, до Spin, без Script и if.
+def test_recovery_escapes_before_spin():
+    """Отъезд — на первой ступени лестницы, до Spin, без Script и if.
 
-    Порядок детей — это порядок круга, а не «что исполнится»: каждое восстановление берёт следующего
-    (``test_recovery_round_robin.py``).
+    В файле ступени вложены снаружи внутрь — Wait, Spin, отъезд; исполняются изнутри наружу, и после каждой
+    внешней ступени внутренние идут заново (``test_recovery_order.py``).
     """
-    actions = _recovery_actions()
-    assert [child.tag for child in actions] == [
-        "Sequence",
-        "Spin",
-        "Wait",
-    ]
-    first = actions.find("Sequence")
-    assert first.get("name") == "ClearThenEscape"
+    escape_step, spin_step, wait_step = _ladder()
+    first = escape_step[1][1]
+    assert first.tag == "Sequence" and first.get("name") == "ClearThenEscape"
     assert [child.tag for child in first] == [
         "ClearEntireCostmap",
         "ClearEntireCostmap",
@@ -92,16 +102,16 @@ def test_recovery_round_robin_backs_up_before_spin():
     # Условие выбора — атрибут if или узел Script; Humble v3 Script не грузит.
     # Выбор стороны — не условием, а отказом: сзади lethal — своя проверка столкновения
     # роняет BackUp, и Fallback едет вперёд; заперто с обеих сторон — падает Sequence,
-    # RoundRobin идёт к Spin.
+    # первая ступень отказывает, и ход переходит к Spin.
     assert backup.get("if") is None
     assert forward.get("if") is None
-    assert actions.find(".//Script") is None
+    assert ET.parse(TREE).getroot().find(".//Script") is None
 
-    spin = actions.find("Spin")
-    assert spin.get("spin_dist") == "1.57"
+    spin = spin_step[1][1]
+    assert spin.tag == "Spin" and spin.get("spin_dist") == "1.57"
     assert spin.get("is_recovery") in (None, "true")
-    wait = actions.find("Wait")
-    assert wait.get("wait_duration") == "5"
+    wait = wait_step[1][1]
+    assert wait.tag == "Wait" and wait.get("wait_duration") == "5"
 
 
 def test_backup_plugin_is_loaded_and_checks_collision():

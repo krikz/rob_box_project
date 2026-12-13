@@ -60,6 +60,9 @@ def _tts(text: str) -> str:
 
 
 def _steps() -> Dict[str, Dict[str, Any]]:
+    # Поле requires в шаги дописывает генератор (#4077 П4). Без этой строки сверка с JSON на диске проходила,
+    # только если раньше шёл тест соседнего файла с gen.build(); сам по себе файл падал.
+    gen._apply_requires()
     return {s["label"]: s for act in gen.ACTS for s in act["steps"]}
 
 

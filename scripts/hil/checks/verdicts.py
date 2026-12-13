@@ -238,11 +238,17 @@ def v_preflight(
     status_text: str,
     inspect: Mapping[str, Mapping[str, object]],
     need: Sequence[str],
-    skew_s: Mapping[str, float],
+    skew_s: Mapping[str, object],
     max_skew_s: float = 5.0,
     min_age_s: float = 15.0,
 ) -> Verdict:
-    """Стенд мой, HIL включён, нужные контейнеры живут (не restarting, здоровы, не только что поднялись)."""
+    """Стенд мой, HIL включён, нужные контейнеры живут (не restarting, здоровы, не только что поднялись).
+
+    ``skew_s`` — смещение часов машины: число или отрезок ``(от, до)``, внутри которого оно лежит (``_skews``).
+    Отказ — когда весь отрезок за порогом: смещение больше порога наверняка. Отрезок, который порог задевает,
+    проходит: при обороте ssh ``T`` смещение до ``порог + T`` может пройти. Проверка ловит разошедшиеся часы
+    (минуты после включения без сети), а не доли секунды.
+    """
     bad, facts = [], []
     holder = lock_text.split()[0] if lock_text.split() else "нет"
     (facts if holder == owner else bad).append(f"stand.lock: {lock_text.strip() or 'нет файла'}")
@@ -262,7 +268,12 @@ def v_preflight(
         text = f"{name}: {info['state']} {info['health']} restarts={info['restarts']} up={info['age_s']:.0f}s"
         (facts if ok else bad).append(text)
     for host, skew in skew_s.items():
-        (facts if abs(skew) <= max_skew_s else bad).append(f"часы {host}: {skew:+.1f} с")
+        low, high = skew if isinstance(skew, tuple) else (skew, skew)
+        if math.isnan(low) or math.isnan(high):
+            bad.append(f"часы {host}: машина время не назвала")
+            continue
+        text = f"часы {host}: {low:+.1f} с" if low == high else f"часы {host}: от {low:+.1f} до {high:+.1f} с"
+        (facts if low <= max_skew_s and high >= -max_skew_s else bad).append(text)
     if bad:
         return Verdict("-", "preflight", FAIL, tuple(bad + facts))
     return Verdict("-", "preflight", PASS, tuple(facts))
@@ -1006,19 +1017,29 @@ def _zone_run(d: Path, px) -> ZoneRun:
     )
 
 
-def _skews(d: Path) -> Dict[str, float]:
-    """Смещение часов плат по ``clock.txt``.
+def _skews(d: Path) -> Dict[str, object]:
+    """Смещение часов плат по ``clock.txt``: отрезок ``(от, до)``, внутри которого оно лежит.
 
     Строка — ``<хост> <время платы> <локальное до> <локальное после>``: время платы снято по ssh, локальные отметки —
-    вокруг вызова. Смещение — время платы минус середина между отметками; ошибка такого замера — половина оборота ssh.
+    вокруг вызова. Плата назвала время где-то между отметками, поэтому смещение лежит между «время платы минус
+    отметка после» и «время платы минус отметка до». Длина отрезка — оборот ssh.
 
-    Прежний вид файла (первая строка — машина оператора, дальше ``<хост> <эпоха>``) читается как раньше: в нём к
-    смещению каждой следующей платы прибавлено время предыдущих вызовов ssh. Он остаётся для сырья прежних сеансов.
+    Середина отрезка смещением не служит. Стенд 13.12.2026, обороты ssh 2,0, 1,9 и 1,6 с: середина дала +0,9, +0,9 и
+    +0,7 с при часах, сошедшихся в пределах 0,1 с, — половину оборота: ``date`` на плате исполняется в самом конце
+    вызова, почти всё время уходит на установку соединения. При обороте дольше 10 с середина сама вышла бы за
+    порог 5 с, и проверка опять отказала бы из-за скорости ssh, а не из-за часов (#5519).
+
+    Прежний вид файла (первая строка — машина оператора, дальше ``<хост> <эпоха>``) читается как раньше, числом: в
+    нём к смещению каждой следующей платы прибавлено время предыдущих вызовов ssh. Он остаётся для сырья прежних
+    сеансов.
     """
     rows = [line.split() for line in _read(d, "clock.txt")]
     timed = [row for row in rows if len(row) == 4]
     if timed:
-        return {host: float(remote) - (float(before) + float(after)) / 2 for host, remote, before, after in timed}
+        return {
+            host: (float(remote) - float(after), float(remote) - float(before))
+            for host, remote, before, after in timed
+        }
     legacy = [row for row in rows if len(row) == 2]
     if not legacy:
         return {}

@@ -4,7 +4,7 @@ This directory contains the harness-side `MiniMaxProvider` —
 :class:`rob_box_harness.providers.minimax.MiniMaxProvider`. It is the
 LLM-port adapter for the [MiniMax](https://www.minimax.io) hosted
 chat-completions API, wired into the
-[Harness Framework](../README.md) (ADR-0001).
+[Harness Framework](../../README.md) (ADR-0001).
 
 The module is a thin wrapper around the upstream
 `rob_box_llm.providers.minimax.MiniMaxProvider`, which already

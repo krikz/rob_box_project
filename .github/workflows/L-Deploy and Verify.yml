@@ -715,7 +715,7 @@ jobs:
       # Третий узел: voice-assistant, supercollider,
       # avatar-supervisor, zenoh-router-sound и (волна 2, PR-7, В9) avatar-arbiter,
       # rob-box-quest, telegram-bot (+ cadvisor/promtail, profile
-      # monitoring; sensor-bridge, profile sensors, по умолчанию выключен).
+      # monitoring; sensor-bridge, profile sensors — деплой поднимает его всегда, плату мост ждёт сам).
       # Порядок узлов — ADR-0159 §3.4: Vision → Sound → Main. Шаги — по образцу
       # Vision Pi; намеренно НЕ скопированы «Ensure systemd unit» (ADR-0159 §2.5:
       # robbox-sound.service не нужен CI) и Hailo (PCIe-карта стоит на Vision).
@@ -954,6 +954,8 @@ jobs:
              docker compose up -d --force-recreate --pull never --remove-orphans; rc=\$?; \
              echo '📈 #3300: агенты мониторинга (profile monitoring) — best-effort, образы cadvisor/promtail тянутся из сети'; \
              docker compose --profile monitoring up -d cadvisor promtail || echo '::warning::monitoring agents не поднялись (нет сети/образов?)'; \
+             echo '🌡 #5611: мост платы датчиков (profile sensors) — best-effort; плату мост ждёт сам'; \
+             docker compose --profile sensors up -d sensor-bridge || echo '::warning title=sensor-bridge (#5611)::мост платы датчиков не поднялся'; \
              exit \$rc"
 
           # Issue #4102 (деплой 27.10, run 40563273615): шаг упал ДО `compose up` на самом SSH —

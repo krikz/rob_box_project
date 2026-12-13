@@ -574,6 +574,10 @@ services:
       # на 127.0.0.1:WS_PORT. На плате — все адреса, как было: порт виден только во внутренней сети робота.
       # На площадке стек задаёт 127.0.0.1 (docker/site/compose.site.yaml, #5408).
       - WS_HOST=${QUEST_WS_HOST:-0.0.0.0}
+      # Срок свежести снимка арбитра, с (start_quest.sh → arbiter_state_max_age_s). 0 — срока нет: арбитр
+      # работает на этой же плате, и узел слышит его всегда. На площадке срок включён: там без свежего
+      # /avatar/state руль неизвестен (docker/site/compose.site.yaml, #5621).
+      - QUEST_ARBITER_STATE_MAX_AGE_S=0
       # Фиксированный PIN для dev-сессий. Если задан — используется вместо
       # случайного из generate_pin(). Чтобы перебить: export QUEST_PIN=XXXXXX
       # до docker compose up, либо через .env (QUEST_PIN=XXXXXX).
@@ -671,13 +675,14 @@ services:
       logging: "promtail"
 
   # ============ Sensor hub (ADR-0159 §2.4, решения Шифу В6/В7) ============
-  # perception_bridge из образа perception (его же собирает Main Pi) читает
-  # serial ESP32-сенсорхаба через TTL-USB конвертер и публикует /sensors/data.
-  # Новой ноды нет, моста-агента нет (обычная ROS-нода + serial). Под profile `sensors` — по умолчанию НЕ
-  # стартует: хаб пока не подключён. Включить: `docker compose --profile
-  # sensors up -d sensor-bridge` (когда подключат ESP32 — отдельная задача:
-  # снять perception_bridge с Main Pi, решить, кто слушает /sensors/data).
-  # /dev/sensor_hub создаёт udev-правило из scripts/setup/setup_node.sh (роль sound).
+  # perception_bridge из образа perception (его же собирает Main Pi) читает поток платы
+  # датчиков (модуль YD-RP2040, krikz/robot_sensor_hub) с её USB и публикует /sensors/data.
+  # Новой ноды нет, моста-агента нет (обычная ROS-нода + serial). Под profile `sensors` — на
+  # машине разработчика сам не стартует. На роботе его поднимает деплой (#5611); руками —
+  # `docker compose --profile sensors up -d sensor-bridge`. Плата может быть не воткнута: мост
+  # ждёт имя /dev/sensor_hub и начинает обмен, когда оно появилось; перетыкание переживает.
+  # /dev/sensor_hub создаёт udev-правило host/sound/udev/99-robbox-sensor-hub.rules: первый раз
+  # его ставит scripts/setup/setup_node.sh (роль sound), дальше держит scripts/deploy/sync_host_files.sh.
   sensor-bridge:
     # Tag tracked in docker/sound/.image-versions.{env} — PERCEPTION_TAG пишет та же сборка, что и для Main Pi
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:perception-${ROS_DISTRO:-humble}-${PERCEPTION_TAG:-${IMAGE_TAG}}
@@ -691,8 +696,14 @@ services:
     network_mode: host
     mem_limit: 128m
     memswap_limit: 128m
-    devices:
-      - /dev/sensor_hub:/dev/sensor_hub
+    # Живой /dev платы вместо `devices:` (#5611). `devices:` запоминает номер устройства при создании
+    # контейнера: без платы контейнер не создать, а после перетыкания (плата стала ttyACM1) старый
+    # контейнер её не видит. Здесь каталог /dev виден целиком и только на чтение, а открыть в нём
+    # можно лишь последовательные устройства USB — это задают правила ниже (остальным устройствам
+    # контейнер по-прежнему чужой: он не привилегированный).
+    device_cgroup_rules:
+      - 'c 166:* rmw'  # ttyACM*: модуль YD-RP2040, конвертер CH343
+      - 'c 188:* rmw'  # ttyUSB*: конвертеры CP210x, CH340, FT232, PL2303
     environment:
       - ROS_DOMAIN_ID=0
       - ROS_DISTRO=humble
@@ -708,6 +719,7 @@ services:
       - SENSOR_UART_BAUD=115200
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
+      - /dev:/dev:ro
       - ../common/scripts:/ros_scripts:ro
       - ../common/config:/common_config:ro
     # Образ perception сам workspace не source'ит (это делает start_perception.sh),

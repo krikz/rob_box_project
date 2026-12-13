@@ -7,15 +7,16 @@ no reflection node, no vision stub, no startup greeting. The dialogue shell
 (src/rob_box_voice) owns all reasoning.
 
 Launches:
-1. perception_bridge - UART sensor bridge -> /sensors/data + /perception/health
-2. context_aggregator - aggregates topics into /perception/context_update
-3. health_monitor - watches /rosout, publishes on /voice/sound/trigger
-4. battery_state_publisher - /dynamic_joint_states (battery/voltage) -> /battery_state
+1. context_aggregator - aggregates topics into /perception/context_update
+2. health_monitor - watches /rosout, publishes on /voice/sound/trigger
+3. battery_state_publisher - /dynamic_joint_states (battery/voltage) -> /battery_state
 
-UART port and baud come from SENSOR_UART_PORT / SENSOR_UART_BAUD env vars
-(falling back to /dev/ttyAMA0 @ 115200). Context aggregator params are
-loaded from /config/perception/context_aggregator.yaml (mounted via docker)
-with optional overrides from CONTEXT_PUBLISH_RATE / MEMORY_WINDOW / TIMEZONE.
+Мост платы датчиков (perception_bridge -> /sensors/data, /perception/health) здесь не запускается:
+плата подключена к Sound Pi, и мост живёт там отдельным сервисом sensor-bridge (ADR-0159 §2.4:
+одна реализация, не две; #3869, #5611). На Main Pi он был заглушкой без порта.
+
+Context aggregator params are loaded from /config/perception/context_aggregator.yaml
+(mounted via docker) with optional overrides from CONTEXT_PUBLISH_RATE / MEMORY_WINDOW / TIMEZONE.
 """
 
 import os
@@ -41,18 +42,6 @@ def generate_launch_description():
         env_overrides['timezone'] = os.environ['TIMEZONE']
 
     return LaunchDescription([
-        # Perception Bridge - UART sensor reader -> /sensors/data
-        Node(
-            package='rob_box_perception',
-            executable='perception_bridge',
-            name='perception_bridge',
-            output='screen',
-            parameters=[{
-                'sensor_read_period': 0.1,
-                'health_period': 1.0,
-            }],
-        ),
-
         # Context Aggregator - publishes aggregated /perception/context_update
         Node(
             package='rob_box_perception',

@@ -3,7 +3,7 @@
 > **Спецификация** (не ADR) контракта аудиопотока от MiniMax TTS API
 > до физического динамика ROS 2-узла. Зафиксированные параметры
 > контракта (PCM-формат, топики, QoS) задокументированы в
-> [ADR-0007b](../adr/0007b-minimax-tts-ros2-audio-contract-fragment.md);
+> ADR-0007b (фрагмент влит в [ADR-0007](../adr/0007-minimax-tts-integration-final.md) 27.07.2026);
 > этот документ дополняет их и сводит в один reference-документ
 > всё, что нужно реализатору и интегратору.
 
@@ -14,7 +14,7 @@
 | Автор | ros2-engineer (Hermes Agent) |
 | Контекст | Kanban task `t_9bb85faf` |
 | Родитель | [ADR-0007](../adr/0007-minimax-tts-integration-final.md) §2.5 |
-| Смежные | [ADR-0007b](../adr/0007b-minimax-tts-ros2-audio-contract-fragment.md) (frozen contract v1), [ADR-0007a](../adr/0007a-minimax-tts-reliability-fragment.md) (retry/CB), [architecture/minimax-tts-architecture.md](./minimax-tts-architecture.md) |
+| Смежные | ADR-0007b (frozen contract v1) и ADR-0007a (retry/CB) — оба фрагмента влиты в [ADR-0007](../adr/0007-minimax-tts-integration-final.md), [architecture/minimax-tts-architecture.md](./minimax-tts-architecture.md) |
 | Связанный код | `src/rob_box_llm/rob_box_llm/tts.py`, `src/rob_box_llm/rob_box_llm/providers/minimax_tts.py`, `src/rob_box_voice/rob_box_voice/tts_node.py`, `src/rob_box_voice/rob_box_voice/audio_playback_manager.py`, `src/rob_box_voice/rob_box_voice/utils/audio_transcode.py` |
 | Диаграмма | [`../diagrams/minimax-tts-ros2-dataflow.mmd`](../diagrams/minimax-tts-ros2-dataflow.mmd) |
 
@@ -416,8 +416,8 @@ self.finished_pub.publish(finished_msg)
 | Документ | Что даёт | Связь |
 |---|---|---|
 | [ADR-0007](../adr/0007-minimax-tts-integration-final.md) | финальный архитектурный контракт интеграции | parent §2.5 |
-| [ADR-0007b](../adr/0007b-minimax-tts-ros2-audio-contract-fragment.md) | frozen PCM-контракт v1, QoS, opt-in streaming | основной документ для §1.1 и §3 |
-| [ADR-0007a](../adr/0007a-minimax-tts-reliability-fragment.md) | retry/CB, error mapping | ссылка на §4.3 сценарии ошибок |
+| ADR-0007b (влит в [ADR-0007](../adr/0007-minimax-tts-integration-final.md)) | frozen PCM-контракт v1, QoS, opt-in streaming | основной документ для §1.1 и §3 |
+| ADR-0007a (влит в [ADR-0007](../adr/0007-minimax-tts-integration-final.md)) | retry/CB, error mapping | ссылка на §4.3 сценарии ошибок |
 | [ADR-0004](../adr/0004-minimax-tts-integration-design.md) | порт, registry, retry | базовая архитектура |
 | [ADR-0012](../adr/0012-respeaker-6ch-channel-map-and-mixer.md) | **ReSpeaker 6-канальный режим — карта каналов и `mix_channels` канонический дефолт** | cross-reference: контракт **выходного** потока STT → откуда берётся (`audio_node` capture) |
 | [architecture/minimax-tts-architecture.md](./minimax-tts-architecture.md) | реализационная детализация TTS | детальный маппинг полей TTSSettings → T2A body |

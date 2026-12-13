@@ -60,9 +60,12 @@ def _faces_for(agent: str, text: str, named: set, carry: Sequence[str] = (),
         named = named | {kn.FACES_GROUP}
     if not named and kn.FACES_GROUP in carry:
         named = {kn.FACES_GROUP}
-    # группы пульта (``AGENT_SCOPED_GROUPS``: лица, граф ROS, VESC - #4469, #4516) без тулов у агента не открываются
+    # Группа, из которой агенту не виден ни один тул, ему не открывается: названная, но пустая, она не добавляла бы
+    # в срез ничего и при этом снимала бы группу по умолчанию. Так было у голоса с лицами, графом ROS и VESC (#4469,
+    # #4516, ``AGENT_SCOPED_GROUPS``) и с узлами, журналами, метриками (rob_box_project#5567, живой ход 12.12.2026:
+    # на «какие ноды сейчас живы?» срез остался без тулов статуса, и модель пошла в веб-поиск про криптовалюту).
     own = set(tools_for(agent_spec(agent), owners))
-    return {g for g in named if g not in kn.AGENT_SCOPED_GROUPS or set(kn.TOOL_GROUPS[g].tools) & own}
+    return {g for g in named if set(kn.TOOL_GROUPS[g].tools) & own}
 
 
 def asked_groups(tools: Sequence[str]) -> Tuple[str, ...]:

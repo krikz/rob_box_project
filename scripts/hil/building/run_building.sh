@@ -140,7 +140,7 @@ preflight() {  # preflight <ждём режим rtabmap: mapping|localization|an
         rsh "$HIL_SOUND_HOST" "docker inspect -f '$fmt' voice-assistant 2>&1"
         rsh "$HIL_SANDBOX_HOST" "docker inspect -f '$fmt' $GZ 2>&1"
     } >"$d/inspect.txt" || true
-    # Смещение часов — время платы минус середина между локальными отметками до и после вызова ssh
+    # Смещение часов лежит между «время платы минус отметка после» и «время платы минус отметка до» вызова ssh
     # (verdicts.py). С одной отметкой до первого вызова к смещению прибавлялось время всех предыдущих ssh.
     for host in "$HIL_MAIN_HOST" "$HIL_SOUND_HOST" "$HIL_SANDBOX_HOST"; do
         before=$(date +%s.%N)

@@ -121,22 +121,101 @@ def test_preflight_missing_container_and_clock_skew():
     assert v.status == vd.FAIL and "absent" in v.line() and "+9.0 с" in v.line()
 
 
-def test_clock_skew_is_the_board_time_against_the_middle_of_its_ssh_call(tmp_path):
+def test_clock_skew_is_a_span_between_the_marks_around_the_ssh_call(tmp_path):
     """Стенд 12.12.2026: preflight отказал строкой «часы ros2@10.1.1.250: +5.8 с» при настоящем смещении 0.3 с.
 
     Время плат снималось по очереди и сравнивалось с одной локальной отметкой до первого вызова: смещение каждой
-    следующей платы росло на время предыдущих ssh. Теперь отметки стоят вокруг каждого вызова.
+    следующей платы росло на время предыдущих ssh. Теперь отметки стоят вокруг каждого вызова, а смещение — отрезок
+    между «время платы минус отметка после» и «время платы минус отметка до».
     """
     lines, now = [], 1797040000.0
-    for host, turn in (("ros2@10.1.1.10", 0.8), ("ros2@10.1.1.12", 2.9), ("ros2@10.1.1.250", 1.4)):
+    turns = (("ros2@10.1.1.10", 0.8), ("ros2@10.1.1.12", 2.9), ("ros2@10.1.1.250", 1.4))
+    for host, turn in turns:
         lines.append(f"{host} {now + turn / 2 + 0.3:.6f} {now:.6f} {now + turn:.6f}")
         now += turn
     (tmp_path / "clock.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     skews = vd._skews(tmp_path)
     assert list(skews) == ["ros2@10.1.1.10", "ros2@10.1.1.12", "ros2@10.1.1.250"]
-    assert all(abs(skew - 0.3) < 1e-3 for skew in skews.values()), skews
+    for host, turn in turns:
+        low, high = skews[host]
+        assert low < 0.3 < high, "настоящее смещение — внутри отрезка"
+        assert high - low == pytest.approx(turn, abs=1e-3), "длина отрезка — оборот ssh"
     v = vd.v_preflight("hil-checks x", "hil-checks", STATUS_ON, _inspect(), NEED, skews)
     assert v.status == vd.PASS, v.line()
+
+
+#: ``clock.txt`` сеанса стенда 13.12.2026 01:06Z (Main Pi, Sound Pi, песочница). Обороты ssh 2,0, 1,9 и 1,6 с; ``date``
+#: на плате исполняется в самом конце вызова. Относительно отметки «после» часы сходятся в пределах 0,1 с.
+STAND_CLOCK_20261213 = """\
+ros2@10.1.1.10 1797124018.360333959 1797124016.437021100 1797124018.442453300
+ros2@10.1.1.22 1797124020.361192817 1797124018.491567400 1797124020.431912500
+ros2@10.1.1.250 1797124021.987241838 1797124020.471617000 1797124022.051653400
+"""
+
+
+def test_stand_clock_of_13_december_reads_as_spans_that_hold_zero(tmp_path):
+    (tmp_path / "clock.txt").write_text(STAND_CLOCK_20261213, encoding="utf-8")
+    skews = vd._skews(tmp_path)
+    assert skews["ros2@10.1.1.10"] == (pytest.approx(-0.082, abs=1e-3), pytest.approx(1.923, abs=1e-3))
+    assert skews["ros2@10.1.1.250"] == (pytest.approx(-0.064, abs=1e-3), pytest.approx(1.516, abs=1e-3))
+    assert all(low < 0 < high for low, high in skews.values())
+    v = vd.v_preflight("hil-checks x", "hil-checks", STATUS_ON, _inspect(), NEED, skews)
+    assert v.status == vd.PASS, v.line()
+    assert "часы ros2@10.1.1.10: от -0.1 до +1.9 с" in v.line()
+
+
+def _clock_row(turn_s: float, offset_s: float, answered_at: float = 1.0) -> str:
+    """Строка ``clock.txt``: оборот ssh ``turn_s``, часы платы спешат на ``offset_s``, плата назвала время на доле
+    ``answered_at`` оборота (1.0 — в самом конце вызова, как у ssh на стенде)."""
+    before = 1797124000.0
+    return f"board {before + turn_s * answered_at + offset_s:.6f} {before:.6f} {before + turn_s:.6f}\n"
+
+
+def test_slow_ssh_alone_does_not_fail_the_preflight(tmp_path):
+    """Часы сходятся, оборот ssh 12 с. Середина между отметками дала бы +6 с и отказ по порогу 5 с."""
+    (tmp_path / "clock.txt").write_text(_clock_row(12.0, 0.0), encoding="utf-8")
+    low, high = vd._skews(tmp_path)["board"]
+    assert (low + high) / 2 == pytest.approx(6.0), "середина отрезка за порогом, хотя часы сходятся"
+    v = vd.v_preflight("hil-checks x", "hil-checks", STATUS_ON, _inspect(), NEED, {"board": (low, high)})
+    assert v.status == vd.PASS, v.line()
+
+
+@pytest.mark.parametrize(
+    "offset_s,answered_at",
+    [(6.0, 1.0), (7.5, 0.0), (-7.5, 1.0), (-664.7, 1.0), (664.7, 0.5)],
+    ids=["спешат-6с", "спешат-7.5с-ответ-в-начале", "отстают-7.5с", "отстают-11мин", "спешат-11мин"],
+)
+def test_clock_that_is_off_for_certain_fails_the_preflight(tmp_path, offset_s, answered_at):
+    """Весь отрезок за порогом 5 с. −664,7 с — часы Sound Pi после включения 12.12.2026 (#5349)."""
+    (tmp_path / "clock.txt").write_text(_clock_row(2.0, offset_s, answered_at), encoding="utf-8")
+    skews = vd._skews(tmp_path)
+    v = vd.v_preflight("hil-checks x", "hil-checks", STATUS_ON, _inspect(), NEED, skews)
+    assert v.status == vd.FAIL, v.line()
+    assert "часы board: от " in v.line()
+
+
+def test_offset_within_one_ssh_turn_past_the_limit_can_pass(tmp_path):
+    """Цена отрезка: смещение до «порог + оборот ssh» может пройти. Часы спешат на 6 с, оборот 2 с, плата ответила
+    в начале вызова — отрезок от +4 до +6 с порог 5 с задевает, отказа нет. Тот же ответ в конце вызова — отказ."""
+    (tmp_path / "clock.txt").write_text(_clock_row(2.0, 6.0, answered_at=0.0), encoding="utf-8")
+    skews = vd._skews(tmp_path)
+    assert skews["board"] == (pytest.approx(4.0), pytest.approx(6.0))
+    assert vd.v_preflight("hil-checks x", "hil-checks", STATUS_ON, _inspect(), NEED, skews).status == vd.PASS
+    (tmp_path / "clock.txt").write_text(_clock_row(2.0, 6.0, answered_at=1.0), encoding="utf-8")
+    skews = vd._skews(tmp_path)
+    assert vd.v_preflight("hil-checks x", "hil-checks", STATUS_ON, _inspect(), NEED, skews).status == vd.FAIL
+
+
+def test_span_that_touches_the_limit_passes_and_one_just_past_it_fails():
+    def status(span):
+        return vd.v_preflight("hil-checks x", "hil-checks", STATUS_ON, _inspect(), NEED, {"board": span}).status
+
+    assert status((5.0, 7.0)) == vd.PASS
+    assert status((5.01, 7.0)) == vd.FAIL
+    assert status((-7.0, -5.0)) == vd.PASS
+    assert status((-7.0, -5.01)) == vd.FAIL
+    assert status((-9.0, 9.0)) == vd.PASS, "оборот ssh 18 с сам по себе не отказ"
+    assert status(4.9) == vd.PASS and status(5.1) == vd.FAIL, "число из файла прежнего вида судится как раньше"
 
 
 def test_clock_file_of_earlier_sessions_still_reads(tmp_path):
@@ -149,7 +228,7 @@ def test_clock_file_of_earlier_sessions_still_reads(tmp_path):
 def test_board_that_did_not_answer_fails_the_preflight(tmp_path):
     (tmp_path / "clock.txt").write_text("ros2@10.1.1.10 nan 1000.0 1010.0\n", encoding="utf-8")
     v = vd.v_preflight("hil-checks x", "hil-checks", STATUS_ON, _inspect(), NEED, vd._skews(tmp_path))
-    assert v.status == vd.FAIL and "часы ros2@10.1.1.10" in v.line()
+    assert v.status == vd.FAIL and "часы ros2@10.1.1.10: машина время не назвала" in v.line()
 
 
 # ── остановка после провала цели (#4435, #4456, #4458) ───────────────────────────────────────
@@ -988,8 +1067,9 @@ def test_clock_rows_take_local_marks_around_every_ssh_call(tmp_path):
     (tmp_path / "clock.txt").write_text(out, encoding="utf-8")
     skews = vd._skews(tmp_path)
     assert list(skews) == ["main", "sound", "sandbox"]
-    # Прежний замер дал бы 0.4, 0.8 и 1.2 с по нарастающей; теперь у всех трёх — доля одного оборота.
-    assert all(abs(skew) < 0.35 for skew in skews.values()), skews
+    # Прежний замер дал бы 0.4, 0.8 и 1.2 с по нарастающей; теперь у всех трёх отрезок длиной в один оборот
+    # (0.4 с и запуск команд), и ноль — настоящее смещение — внутри каждого.
+    assert all(low <= 0 <= high and 0.4 <= high - low < 0.75 for low, high in skews.values()), skews
 
 
 def test_building_preflight_measures_the_clock_the_same_way():

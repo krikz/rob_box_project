@@ -379,8 +379,12 @@ def test_extract_relevant_log_line_ignores_rtabmap_ini_autocreate_warning() -> N
     assert line is None
 
 
-def test_extract_relevant_log_line_ignores_perception_uart_warning() -> None:
-    """Optional UART IMU not attached — expected in the lab rig (round-117)."""
+def test_perception_uart_warning_on_main_is_reported_again() -> None:
+    """#3869: моста платы датчиков на Main Pi больше нет (#5637) — правило-исключение снято.
+
+    Раньше мост крутился там заглушкой без порта и на каждом запуске писал эту строку, поэтому проверка её
+    пропускала (round-117). Появится снова — значит, мост вернули на Main Pi, и это надо увидеть.
+    """
     log_text = (
         "[perception_bridge-1] [WARN] [1786776266.903651194] "
         "[perception_bridge]: Sensor UART /dev/ttyAMA0 not available; "
@@ -389,7 +393,7 @@ def test_extract_relevant_log_line_ignores_perception_uart_warning() -> None:
 
     line = MODULE.extract_relevant_log_line(log_text, scope="main", severity="warning")
 
-    assert line is None
+    assert line is not None and "Sensor UART" in line
 
 
 def test_extract_relevant_log_line_ignores_nav2_scouted_peer_warning() -> None:

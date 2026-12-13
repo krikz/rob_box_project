@@ -177,6 +177,34 @@
     cmd: "nav_cancel";
     ts_ms: number;
   }
+  export interface ClientReportCmd {
+    cmd: "client_report";
+    ts_ms: number;
+    window_ms: number;
+    xr: boolean;
+    frames: number;
+    frame_p50_ms: number;
+    frame_p95_ms: number;
+    frame_max_ms: number;
+    long_frames: number;
+    stray_frames: number;
+    render_p50_ms: number;
+    render_p95_ms: number;
+    render_max_ms: number;
+    uploads: number;
+    late_uploads: number;
+    upload_bytes: number;
+    worst_upload_bytes: number;
+    ping_gap_max_ms: number;
+    rtt_p50_ms?: number;
+    rtt_max_ms?: number;
+    xr_rate_hz?: number;
+    foveation?: number;
+    fb_width?: number;
+    fb_height?: number;
+    heap_mb?: number;
+    visibility?: "visible" | "visible-blurred" | "hidden";
+  }
 
 // JSON_EVENT — server → client (meta-quest-api.md §6)
   export interface SubscribeAckEvent {
@@ -311,6 +339,11 @@
     reason?: string;
     ts_ms: number;
   }
+  export interface ArbiterSilentEvent {
+    type: "arbiter_silent";
+    silent_ms: number;
+    ts_ms: number;
+  }
   export interface AdminLogsChunkEvent {
     type: "admin_logs_chunk";
     service: "dialog_node" | "rob_box_quest" | "all";
@@ -351,16 +384,16 @@
   }
 
 /** Discriminated union — every JSON_CMD the server accepts. */
-export type JsonCmdGenerated = PingCmd | StreamListCmd | StreamSelectCmd | TeleopTwistCmd | TeleopHeartbeatCmd | StopEmergencyCmd | VoicePttStartCmd | VoicePttStopCmd | VoiceModeCmd | VoiceListenStartCmd | VoiceListenStopCmd | SupervisorSetModeCmd | SupervisorAcquireFloorCmd | SupervisorReleaseFloorCmd | SupervisorGetStateCmd | ListVoicesCmd | SetVoiceCmd | VoicePipelineCmd | PreviewVoiceCmd | AvatarSetModeCmd | AvatarAcquireFloorCmd | AvatarReleaseFloorCmd | SetPanelTopicCmd | UiButtonCmd | AdminLogsCmd | AdminLogsStopCmd | NavGoalCmd | NavCancelCmd;
+export type JsonCmdGenerated = PingCmd | StreamListCmd | StreamSelectCmd | TeleopTwistCmd | TeleopHeartbeatCmd | StopEmergencyCmd | VoicePttStartCmd | VoicePttStopCmd | VoiceModeCmd | VoiceListenStartCmd | VoiceListenStopCmd | SupervisorSetModeCmd | SupervisorAcquireFloorCmd | SupervisorReleaseFloorCmd | SupervisorGetStateCmd | ListVoicesCmd | SetVoiceCmd | VoicePipelineCmd | PreviewVoiceCmd | AvatarSetModeCmd | AvatarAcquireFloorCmd | AvatarReleaseFloorCmd | SetPanelTopicCmd | UiButtonCmd | AdminLogsCmd | AdminLogsStopCmd | NavGoalCmd | NavCancelCmd | ClientReportCmd;
 
 /** Discriminated union — every JSON_EVENT the server emits. */
-export type JsonEventGenerated = SubscribeAckEvent | SubscribeNackEvent | HeartbeatEvent | PingEvent | PongEvent | StreamListEvent | StreamSelectAckEvent | VoiceStateEvent | VoiceModeAckEvent | VoiceListenAckEvent | VoiceListEvent | VoiceSetAckEvent | VoiceSetNackEvent | VoicePipelineAckEvent | VoicePipelineNackEvent | PreviewVoiceAudioEvent | PreviewVoiceDoneEvent | PreviewVoiceErrorEvent | SupervisorStateEvent | SafetyStopEvent | RobotAlertEvent | FloorLostEvent | AdminLogsChunkEvent | AdminLogsEndEvent | NavGoalAckEvent | NavGoalNackEvent | NavStatusEvent | NavCancelAckEvent;
+export type JsonEventGenerated = SubscribeAckEvent | SubscribeNackEvent | HeartbeatEvent | PingEvent | PongEvent | StreamListEvent | StreamSelectAckEvent | VoiceStateEvent | VoiceModeAckEvent | VoiceListenAckEvent | VoiceListEvent | VoiceSetAckEvent | VoiceSetNackEvent | VoicePipelineAckEvent | VoicePipelineNackEvent | PreviewVoiceAudioEvent | PreviewVoiceDoneEvent | PreviewVoiceErrorEvent | SupervisorStateEvent | SafetyStopEvent | RobotAlertEvent | FloorLostEvent | ArbiterSilentEvent | AdminLogsChunkEvent | AdminLogsEndEvent | NavGoalAckEvent | NavGoalNackEvent | NavStatusEvent | NavCancelAckEvent;
 
 /** All ``cmd`` discriminant values the server knows. */
-export type CommandName = "ping" | "stream_list" | "stream_select" | "teleop_twist" | "teleop_heartbeat" | "stop_emergency" | "voice_ptt_start" | "voice_ptt_stop" | "voice_mode" | "voice_listen_start" | "voice_listen_stop" | "supervisor_set_mode" | "supervisor_acquire_floor" | "supervisor_release_floor" | "supervisor_get_state" | "list_voices" | "set_voice" | "voice_pipeline" | "preview_voice" | "avatar_set_mode" | "avatar_acquire_floor" | "avatar_release_floor" | "set_panel_topic" | "ui_button" | "admin_logs" | "admin_logs_stop" | "nav_goal" | "nav_cancel";
+export type CommandName = "ping" | "stream_list" | "stream_select" | "teleop_twist" | "teleop_heartbeat" | "stop_emergency" | "voice_ptt_start" | "voice_ptt_stop" | "voice_mode" | "voice_listen_start" | "voice_listen_stop" | "supervisor_set_mode" | "supervisor_acquire_floor" | "supervisor_release_floor" | "supervisor_get_state" | "list_voices" | "set_voice" | "voice_pipeline" | "preview_voice" | "avatar_set_mode" | "avatar_acquire_floor" | "avatar_release_floor" | "set_panel_topic" | "ui_button" | "admin_logs" | "admin_logs_stop" | "nav_goal" | "nav_cancel" | "client_report";
 
 /** All ``type`` discriminant values the server emits. */
-export type EventName = "subscribe_ack" | "subscribe_nack" | "heartbeat" | "ping" | "pong" | "stream_list" | "stream_select_ack" | "voice_state" | "voice_mode_ack" | "voice_listen_ack" | "voice_list" | "voice_set_ack" | "voice_set_nack" | "voice_pipeline_ack" | "voice_pipeline_nack" | "preview_voice_audio" | "preview_voice_done" | "preview_voice_error" | "supervisor_state" | "safety_stop" | "robot_alert" | "floor_lost" | "admin_logs_chunk" | "admin_logs_end" | "nav_goal_ack" | "nav_goal_nack" | "nav_status" | "nav_cancel_ack";
+export type EventName = "subscribe_ack" | "subscribe_nack" | "heartbeat" | "ping" | "pong" | "stream_list" | "stream_select_ack" | "voice_state" | "voice_mode_ack" | "voice_listen_ack" | "voice_list" | "voice_set_ack" | "voice_set_nack" | "voice_pipeline_ack" | "voice_pipeline_nack" | "preview_voice_audio" | "preview_voice_done" | "preview_voice_error" | "supervisor_state" | "safety_stop" | "robot_alert" | "floor_lost" | "arbiter_silent" | "admin_logs_chunk" | "admin_logs_end" | "nav_goal_ack" | "nav_goal_nack" | "nav_status" | "nav_cancel_ack";
 
 // Catalog tuples — single source of truth for whitelists.
   export const MODES = ["off", "telegram_active", "avatar_present", "mixed", "teleop_only", "voice_only"] as const;

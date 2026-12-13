@@ -14,7 +14,8 @@
 //   UNSUBSCRIBE; JSON_CMD по таблице `commands` (unknown → ERROR{UNKNOWN_COMMAND});
 //   SET_MODE / ACQUIRE_FLOOR / RELEASE_FLOOR → STATE_UPDATE;
 //   SUBSCRIBE.max_hz (#3150) — прореживание стрима + эхо в subscribe_ack;
-//   nav_goal / nav_cancel + стрим nav_path (#3151) — sim_nav.ts.
+//   nav_goal / nav_cancel + стрим nav_path (#3151) — sim_nav.ts;
+//   стримы costmap_local и nav_local_path (#5660) — sim_local_nav.ts.
 //
 // Расширение (Nav2, max_hz — отдельными карточками):
 //   * новая команда — `robot.registerCommand("nav_goal", handler)`;
@@ -53,7 +54,8 @@ import {
 } from "./sim_world";
 import { cameraKindForTopic, type CameraRenderer } from "./sim_camera";
 import { SimNavigator } from "./sim_nav";
-import { encodeNavPath } from "./sim_encoders";
+import { encodeCostmapLocal, encodeLocalPath, encodeNavPath } from "./sim_encoders";
+import { mapPoseToOdom, simLocalCostmap, simLocalPlan } from "./sim_local_nav";
 
 // ────────────────────────── типы расширения ──────────────────────────
 
@@ -830,6 +832,41 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
       // Свежая подписка без цели — молчим, как сервер без /plan.
       if (first && pts.length === 0) return null;
       return encodeNavPath({ frame: "map", points: pts, tsMs: robot.now() });
+    }
+  },
+  costmap_local: {
+    topicId: 0x1105,
+    kind: "ros_topic",
+    source: "/local_costmap/costmap",
+    description: "SIM: локальный костмап Nav2 (окно 5×5 м, ≤ 1 Гц)",
+    defaultQuality: "low",
+    // COSTMAP_MIN_PERIOD_S = 1.0 (streams/local_nav.py).
+    rateHz: 1,
+    produce(robot) {
+      const odom = mapPoseToOdom(robot.state);
+      return encodeCostmapLocal({
+        frame: "odom",
+        ...simLocalCostmap(odom, robot.lastScan),
+        robot: odom,
+        tsMs: robot.now()
+      });
+    }
+  },
+  nav_local_path: {
+    topicId: 0x1106,
+    kind: "ros_topic",
+    source: "/local_plan",
+    description: "SIM: траектория контроллера Nav2 (≤ 5 Гц)",
+    defaultQuality: "low",
+    // LOCAL_PATH_MIN_PERIOD_S = 0.2. Контроллер публикует траекторию, только
+    // пока ведёт робота к цели: без цели и под телеопом кадров нет.
+    rateHz: 5,
+    produce(robot) {
+      if (!robot.nav.activeGoal() || robot.teleopOverridesNav()) return null;
+      const odom = mapPoseToOdom(robot.state);
+      const points = simLocalPlan(odom, robot.state.v, robot.state.w);
+      if (points.length < 2) return null;
+      return encodeLocalPath({ frame: "odom", points, robot: odom, tsMs: robot.now() });
     }
   },
   voice_state: {

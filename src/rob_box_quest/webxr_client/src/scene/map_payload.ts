@@ -74,6 +74,13 @@ export function parseMapFrame(payload: Uint8Array): MapFrame | null {
 }
 
 /**
+ * Что нужно знать о решётке, чтобы положить её на пол: размер, угол и поза
+ * робота — всё в одном кадре. Так кладётся и карта (`map`), и локальный
+ * костмап (`odom`, scene/costmap_overlay.ts).
+ */
+export type GridPlacement = Pick<MapFrame, "resolution" | "width" | "height" | "originX" | "originY" | "robot">;
+
+/**
  * Трансформ плоскости карты в координатах сцены.
  *
  * Системы координат (те же соглашения, что у лидара — см.
@@ -95,7 +102,7 @@ export function parseMapFrame(payload: Uint8Array): MapFrame | null {
  * Возвращает то, что нужно положить в сцену: поворот группы вокруг Y и
  * позицию плоскости внутри группы.
  */
-export function mapPlaneTransform(frame: MapFrame): {
+export function mapPlaneTransform(frame: GridPlacement): {
   groupYaw: number;
   planeX: number;
   planeZ: number;

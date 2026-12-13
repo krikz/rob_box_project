@@ -75,10 +75,13 @@ jobs:
 
       # ADR-0166: протухшие пути в живых документах. Пути scripts/ docker/ src/ .github/ в docs/**/*.md и README*.md
       # обязаны существовать; docs/adr, docs/research, датированные планы и файлы с меткой stale-paths: ignore-file
-      # не проверяются. Hard gate.
+      # не проверяются. С 13.12.2026 тот же гард сверяет относительные ссылки markdown: путь считается от каталога
+      # документа и обязан существовать (#5606: 82 ссылки вели в никуда). Hard gate.
+      # Самопроверка гарда до этой правки не шла ни в одном workflow (класс ADR-0057).
       - name: Doc paths guard
         run: |
           python -X utf8 scripts/lint/doc_paths_check.py
+          python -X utf8 -m unittest scripts.lint.test_doc_paths_check -v
 
       # issue #2232: сторож против повторения дыры «пакет с тестами есть,
       # в CI не запускается». Сверяет, что каждый src/rob_box_*/test/
@@ -279,6 +282,8 @@ jobs:
       # test_sync_host_files.py — юнит автозапуска, агент chuangong и настройка needrestart на плате следуют
       # чекауту (скрипт идёт через bash в подменённом корне); test_deploy_host_files_step.py — шаги деплоя,
       # которые его зовут; test_setup_needrestart.py — тот же файл needrestart на новой плате (#5364).
+      # test_setup_sound_udev.py — правило udev платы датчиков на новом Sound Pi ставится из чекаута (#5611).
+      # test_deploy_sensor_bridge_step.py — деплой поднимает мост платы датчиков всегда, плату мост ждёт сам (#5611).
       # test_build_checkout_lag.py — отставание чекаута сборочной машины видно в деплое (#5381): cron-скрипт
       # машины и шаг деплоя идут через bash на настоящих репозиториях git во временном каталоге.
       # test_setup_memory_cgroup.py — новая плата получает cgroup_enable=memory, если загрузчик запретил
@@ -291,6 +296,8 @@ jobs:
       # скрипт идёт через bash, платы и реестр — серверы на 127.0.0.1.
       # Закрепление деплоя на коммит запуска (#5459): scripts/deploy/pin_checkout.sh идёт через bash на настоящих
       # репозиториях git во временном каталоге; «команда до платы» — фейк. Там же — шаги деплоя, которые его зовут.
+      # test_build_site_image.py — образ консоли под машину площадки, linux/amd64 (#5573): реестр — сервер на
+      # 127.0.0.1, git — настоящий, во временном каталоге; сборка и проверка образа через docker подставные.
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -300,18 +307,22 @@ jobs:
             scripts/setup/tests/test_setup_node_wifi_psk.py \
             scripts/setup/tests/test_set_katana_address.py \
             scripts/setup/tests/test_setup_needrestart.py \
+            scripts/setup/tests/test_setup_sound_udev.py \
             scripts/setup/tests/test_setup_memory_cgroup.py \
             scripts/setup/tests/test_main_can_overlays.py \
             scripts/setup/tests/test_main_piboot_layout.py \
             scripts/deploy/tests/test_sync_host_files.py \
             scripts/deploy/tests/test_pin_checkout.py \
             scripts/ci/tests/test_deploy_host_files_step.py \
+            scripts/ci/tests/test_deploy_sensor_bridge_step.py \
             scripts/ci/tests/test_build_all_release_step.py \
             scripts/ci/tests/test_f_update_robot_workflow.py \
             scripts/ci/tests/test_registry_name_one_source.py \
+            scripts/ci/tests/test_architecture_audit_board_targets.py \
             scripts/ci/tests/test_deploy_host_override.py \
             scripts/ci/tests/test_build_checkout_lag.py \
             scripts/ci/tests/test_diagnose_runner_network.py \
+            scripts/ci/tests/test_build_site_image.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
@@ -438,15 +449,14 @@ jobs:
             -p no:cacheprovider
 
       # Issue #2846: вердикт шага E2E-харнесса по исходу register_speaker.
-      # Тот же класс дефекта (ADR-0057 "тест написан, но не в CI"):
-      # tests/unit/e2e_scripts/ не гоняется ни одним workflow, а этот тест
+      # Тот же класс дефекта (ADR-0057 "тест написан, но не в CI"): тогда
+      # tests/unit/e2e_scripts/ не гонял ни один workflow. Тест
       # исполняет НАСТОЯЩИЕ check_acceptance и scenario-цикл из
       # e2e_voice_test.sh на фикстурах лога робота (прогон 35875477264 —
       # шаг OK при отклонённой регистрации). Нужны только bash + python3,
-      # ни ssh, ни робота. Каталог целиком сюда НЕ подключён: в контейнере
-      # python:3.11-slim в нём 29 тестов красные уже на develop f9b826d
-      # (test_e2e_voice_test_gate1, test_wake_gate_preflight) — подключать
-      # каталог надо отдельной задачей, разобрав их.
+      # ни ssh, ни робота. Каталог tests/unit/e2e_scripts целиком идёт в
+      # задании unit-tree-tests (на ubuntu-latest все его тесты зелёные);
+      # этот шаг запускает один файл каталога второй раз.
       - name: E2E harness registration verdict (issue #2846)
         run: |
           python -m pytest tests/unit/e2e_scripts/test_issue_2846_registration_verdict.py \
@@ -493,170 +503,10 @@ jobs:
             -o addopts="" \
             -p no:cacheprovider
 
-      # Issue #5176: регрессии #5170 (hil.sh off судит по healthcheck) и
-      # #5077 (маркер серии решает, удалять ли e2e-БД) лежали в каталогах,
-      # которые целиком не гоняет ни один workflow, и CI был зелёным
-      # вхолостую. Каталоги tests/unit/scripts и tests/unit/e2e_scripts сюда
-      # НЕ подключаются целиком (комментарий у шага #2846).
-      # Issue #5179: исторический хвост 123 файла разобран поштучно.
-      # Файлы ниже — юниты скриптов на фикстурах (bash + python3, ssh и робот
-      # подменены), локальный прогон каждого < 30 с. В шаг не вошли (allowlist,
-      # причина на каждый): test_reinstall_vision_pi_systemd.py (shellcheck без
-      # skip, в этой job бинаря нет), test_issue_3989_recover.py и
-      # test_issue_4951_stt_inject_fallback.py (subprocess timeout 120-170 с,
-      # в пофайловом прогоне не уложились в 90 с), test_e2e_voice_test_gate1.py
-      # и test_harness_batch_11_wake_replay.py (зелёные, но ~71 с каждый —
-      # раздувают и без того самую долгую job), test_issue_4176_harness_marathon2.py
-      # (1 failed на этом SHA: json сценария не сходится с генератором).
-      - name: "G: Scripts Tests (issue #5176, tail #5179)"
-        run: |
-          python -m pytest \
-            tests/unit/scripts/test_archive_e2e_artifacts.py \
-            tests/unit/scripts/test_cleanup_registry_floating_tags.py \
-            tests/unit/scripts/test_clock_epoch_save.py \
-            tests/unit/scripts/test_docker_log_repair.py \
-            tests/unit/scripts/test_eval_stall_verdict.py \
-            tests/unit/scripts/test_gh_config_dir.py \
-            tests/unit/scripts/test_hailo_device_smoke.py \
-            tests/unit/scripts/test_hailo_shm_reap.py \
-            tests/unit/scripts/test_hil_checks_drop_scenarios.py \
-            tests/unit/scripts/test_hil_checks_verdicts.py \
-            tests/unit/scripts/test_hil_ros_tool.py \
-            tests/unit/scripts/test_issue_5160_hil_isolation.py \
-            tests/unit/scripts/test_hil_goal_check.py \
-            tests/unit/scripts/test_hil_loc_metrics.py \
-            tests/unit/scripts/test_hil_m1_repeat.py \
-            tests/unit/scripts/test_hil_mux_gate.py \
-            tests/unit/scripts/test_hil_runvideo_exit.py \
-            tests/unit/scripts/test_hil_speed_run_scene.py \
-            tests/unit/scripts/test_hil_speed_verdict.py \
-            tests/unit/scripts/test_hil_turn_summary.py \
-            tests/unit/scripts/test_hil_video_pip_placement.py \
-            tests/unit/scripts/test_hil_video_scripts.py \
-            tests/unit/scripts/test_hil_world_check.py \
-            tests/unit/scripts/test_issue_5170_hil_off_ready.py \
-            tests/unit/scripts/test_issue_5151_scan_drop_lag.py \
-            tests/unit/scripts/test_issue_5324_boot_unit_env.py \
-            tests/unit/scripts/test_issue_5551_controller_image_check.py \
-            tests/unit/scripts/test_lite_kit_dns_patch.py \
-            tests/unit/scripts/test_log_watch.py \
-            tests/unit/scripts/test_log_watch_cases.py \
-            tests/unit/scripts/test_nav2_loop_skips.py \
-            tests/unit/scripts/test_nav2_sigill_locate.py \
-            tests/unit/scripts/test_no_dialogue_node_in_runtime.py \
-            tests/unit/scripts/test_oak_frame_watchdog.py \
-            tests/unit/scripts/test_oscillation_eval_verdict.py \
-            tests/unit/scripts/test_push_image_versions.py \
-            tests/unit/scripts/test_quest_probe_stop_times.py \
-            tests/unit/scripts/test_remove_dead_mapping_state.py \
-            tests/unit/scripts/test_restart_bloated_router.py \
-            tests/unit/scripts/test_robbox_aliases_targets.py \
-            tests/unit/scripts/test_scsynth_block_bench.py \
-            tests/unit/scripts/test_setup_vision_pi_swap.py \
-            tests/unit/scripts/test_setup_vision_pi_systemd_unit.py \
-            tests/unit/scripts/test_shifu_decisions_tags.py \
-            tests/unit/scripts/test_single_service_tag_step.py \
-            tests/unit/scripts/test_start_ros2_control_urdf_path.py \
-            tests/unit/scripts/test_start_vision_hailo_yaml_loader.py \
-            tests/unit/scripts/test_tars_stats.py \
-            tests/unit/scripts/test_telegram_backfill_tags.py \
-            tests/unit/scripts/test_telegram_bg.py \
-            tests/unit/scripts/test_telegram_channel.py \
-            tests/unit/scripts/test_telegram_channel_internal.py \
-            tests/unit/scripts/test_telegram_infographic.py \
-            tests/unit/scripts/test_telegram_layout.py \
-            tests/unit/scripts/test_telegram_limits.py \
-            tests/unit/scripts/test_telegram_queue_number.py \
-            tests/unit/scripts/test_telegram_story.py \
-            tests/unit/scripts/test_telegram_studio.py \
-            tests/unit/scripts/test_telegram_studio_buttons.py \
-            tests/unit/scripts/test_telegram_studio_callbacks.py \
-            tests/unit/scripts/test_telegram_studio_daily_material.py \
-            tests/unit/scripts/test_telegram_studio_idempotency.py \
-            tests/unit/scripts/test_telegram_studio_motion.py \
-            tests/unit/scripts/test_telegram_studio_music.py \
-            tests/unit/scripts/test_telegram_studio_one_topic.py \
-            tests/unit/scripts/test_telegram_studio_request_memory.py \
-            tests/unit/scripts/test_telegram_studio_review2.py \
-            tests/unit/scripts/test_telegram_studio_review3.py \
-            tests/unit/scripts/test_telegram_studio_sync.py \
-            tests/unit/scripts/test_telegram_studio_text.py \
-            tests/unit/scripts/test_telegram_studio_topic_choice.py \
-            tests/unit/scripts/test_telegram_studio_video_delivery.py \
-            tests/unit/scripts/test_telegram_studio_video_own_run.py \
-            tests/unit/scripts/test_telegram_studio_video_reuse.py \
-            tests/unit/scripts/test_wifi_keepawake.py \
-            tests/unit/scripts/test_wifi_link_check.py \
-            tests/unit/scripts/test_write_image_versions.py \
-            tests/unit/e2e_scripts/test_e2e_bare_wake_russian_voice.py \
-            tests/unit/e2e_scripts/test_e2e_keyword_scope.py \
-            tests/unit/e2e_scripts/test_e2e_quality_summary.py \
-            tests/unit/e2e_scripts/test_e2e_silence_not_feature.py \
-            tests/unit/e2e_scripts/test_e2e_tool_match.py \
-            tests/unit/e2e_scripts/test_e2e_voice_test_must_not_identify_as.py \
-            tests/unit/e2e_scripts/test_issue_1396_e2e_artifacts.py \
-            tests/unit/e2e_scripts/test_issue_1429_no_recording_wav_dupe.py \
-            tests/unit/e2e_scripts/test_issue_2406_discovery_step_enforcement.py \
-            tests/unit/e2e_scripts/test_issue_2763_speaker_db_isolation_anchor.py \
-            tests/unit/e2e_scripts/test_issue_2779_must_not_say.py \
-            tests/unit/e2e_scripts/test_issue_2781_voice_memory_isolation_anchor.py \
-            tests/unit/e2e_scripts/test_issue_2846_registration_verdict.py \
-            tests/unit/e2e_scripts/test_issue_2865_memory_search_after_reset.py \
-            tests/unit/e2e_scripts/test_issue_2890_act_isolation.py \
-            tests/unit/e2e_scripts/test_issue_2902_speech_and_retry.py \
-            tests/unit/e2e_scripts/test_issue_2933_false_no_accept.py \
-            tests/unit/e2e_scripts/test_issue_3248_step_patterns.py \
-            tests/unit/e2e_scripts/test_issue_3710_track_ref.py \
-            tests/unit/e2e_scripts/test_issue_3857_event_waits.py \
-            tests/unit/e2e_scripts/test_issue_3857_run_step.py \
-            tests/unit/e2e_scripts/test_issue_3871_music_precondition.py \
-            tests/unit/e2e_scripts/test_issue_3875_synth_retry_cache.py \
-            tests/unit/e2e_scripts/test_issue_3880_marathon_v2_expectations.py \
-            tests/unit/e2e_scripts/test_issue_3904_single_e2e_owner.py \
-            tests/unit/e2e_scripts/test_issue_3931_role_prosody.py \
-            tests/unit/e2e_scripts/test_issue_3954_single_judge.py \
-            tests/unit/e2e_scripts/test_issue_3971_harness_followups.py \
-            tests/unit/e2e_scripts/test_issue_3971_result_kind.py \
-            tests/unit/e2e_scripts/test_issue_3972_marathon_holds_e2e_mode.py \
-            tests/unit/e2e_scripts/test_issue_3992_acts_2b_2c_memory.py \
-            tests/unit/e2e_scripts/test_issue_3993_act2b_recognized_by_code.py \
-            tests/unit/e2e_scripts/test_issue_4077_marathon_scenario_queue1.py \
-            tests/unit/e2e_scripts/test_issue_4077_n802_min_count_end.py \
-            tests/unit/e2e_scripts/test_issue_4077_presynth_scenario_too_long.py \
-            tests/unit/e2e_scripts/test_issue_4077_requires_and_narrow.py \
-            tests/unit/e2e_scripts/test_issue_4077_resume_with_acts_filter.py \
-            tests/unit/e2e_scripts/test_issue_4086_cast_in_catalog.py \
-            tests/unit/e2e_scripts/test_issue_4157_five_facts_finale.py \
-            tests/unit/e2e_scripts/test_issue_4196_false_greens.py \
-            tests/unit/e2e_scripts/test_issue_4196_inject_after_stt_replay.py \
-            tests/unit/e2e_scripts/test_issue_4196_n807_n813.py \
-            tests/unit/e2e_scripts/test_issue_4236_m11_harness_keys.py \
-            tests/unit/e2e_scripts/test_issue_4478_4481_resume_and_acceptance.py \
-            tests/unit/e2e_scripts/test_issue_4512_marathon_turn_failures.py \
-            tests/unit/e2e_scripts/test_issue_4512_turn_db_artifact.py \
-            tests/unit/e2e_scripts/test_issue_4608_stand_play_failed.py \
-            tests/unit/e2e_scripts/test_issue_4693_whisper_eq_gain.py \
-            tests/unit/e2e_scripts/test_issue_4694_marathon_reds_matrix.py \
-            tests/unit/e2e_scripts/test_issue_4694_stt_garbage_retry.py \
-            tests/unit/e2e_scripts/test_issue_4741_stt_miss_retry.py \
-            tests/unit/e2e_scripts/test_issue_4955_replay_guard.py \
-            tests/unit/e2e_scripts/test_issue_4981_tts_echo_not_step_answer.py \
-            tests/unit/e2e_scripts/test_issue_4985_4986_count_window.py \
-            tests/unit/e2e_scripts/test_issue_4985_count_filler.py \
-            tests/unit/e2e_scripts/test_issue_5002_acceptance_step_window.py \
-            tests/unit/e2e_scripts/test_issue_5031_first_mode_mid_series.py \
-            tests/unit/e2e_scripts/test_issue_5077_series_marker.py \
-            tests/unit/e2e_scripts/test_issue_5094_acceptance_window.py \
-            tests/unit/e2e_scripts/test_issue_5131_n1002_self_named.py \
-            tests/unit/e2e_scripts/test_issue_5411_e2e_hosts.py \
-            tests/unit/e2e_scripts/test_issue_5548_voice_before_act.py \
-            tests/unit/e2e_scripts/test_marathon_foundation_decision.py \
-            tests/unit/e2e_scripts/test_scenarios_use_barge_in.py \
-            tests/unit/e2e_scripts/test_tts_provider_selection.py \
-            tests/unit/e2e_scripts/test_wake_gate_preflight.py \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
+      # Каталоги tests/unit/scripts и tests/unit/e2e_scripts идут целиком в задании unit-tree-tests
+      # (каталог tests/unit долями, ниже): новый test_*.py в них подключается сам, называть его в workflow не
+      # нужно. До 13.12.2026 здесь стоял шаг «G: Scripts Tests» со списком из 144 файлов этих каталогов
+      # (#5176, #5179): он запускал 2556 тестов второй раз, 203 с на каждый PR (#5628).
 
       # scripts/ci/tests подключается поштучно, и эти два файла не называл ни один workflow (класс ADR-0057):
       # деплой обновляет сабмодули после каждого reset --hard (#4579); сводка G: Run Tests не выдаёт skipped
@@ -671,10 +521,10 @@ jobs:
             -o addopts="" \
             -p no:cacheprovider
 
-      # Issue #5176: новый test_*.py в tests/unit/scripts, tests/unit/e2e_scripts и
-      # scripts/ci/tests обязан быть назван в каком-нибудь workflow или в allowlist
-      # с непустой причиной. Хвост, лежавший на origin/develop (123 файла), разобран
-      # в #5179: 117 названы шагом выше, 6 — в allowlist с причиной. Hard gate.
+      # Issue #5176: новый test_*.py в scripts/ci/tests обязан быть назван в каком-нибудь workflow или в
+      # allowlist с непустой причиной: этот каталог целиком не идёт нигде. Hard gate.
+      # tests/unit/scripts и tests/unit/e2e_scripts сторож больше не судит (#5628): каталог tests/unit идёт
+      # целиком, это сверяет tests/unit/test_ci_covers_unit_dirs.py.
       - name: Script-test wiring guard (issue #5176)
         run: |
           python scripts/lint/script_test_wiring.py --ref origin/develop
@@ -687,25 +537,13 @@ jobs:
       # покраснели test_post_merge_build.py (#1625), test_image_versions_sha_contract.py
       # (#2726), test_e2e_process_worktree_cleanup.py (#2329) — исправлены
       # в этом же PR. Гоняем КАТАЛОГ: новый test_*.py подключается сам;
-      # исключения — только явно, с причиной. Файлы, уже подключённые
-      # поштучными шагами выше, здесь прогоняются повторно (секунды) —
-      # поштучные шаги можно убрать отдельным PR.
+      # исключения — только явно, с причиной. Файлы tests/unit, названные
+      # шагами этого задания, идут второй раз (вместе около 13 с) —
+      # эти шаги можно убрать отдельным PR.
       # tests/unit/core/test_tool_provider.py: async-тесты + импорт
       # rob_box_core → pytest-asyncio и PYTHONPATH (только на этот шаг).
-      - name: tests/unit offline tests (ADR-0057 class)
-        run: |
-          pip install pytest-asyncio
-          EXCLUDE=(
-            # Исключения — только явно, с причиной (--deselect=<nodeid>).
-            # gate1-тесты харнесса герметичны на фейк-роботе
-            # tests/unit/e2e_scripts/fake_robot_ssh.sh (PR #3214).
-          )
-          PYTHONPATH="src/rob_box_core" \
-          python -m pytest tests/unit \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider \
-            ${EXCLUDE[@]+"${EXCLUDE[@]}"}  # пустой массив безопасен и под set -u
+      # Сам прогон каталога - в задании unit-tree-tests ниже: четыре доли идут разом (13.12.2026 этот шаг
+      # занимал 712 с из 1126 с задания, и задание шло дольше всех остальных проверок PR).
 
       # ADR-0144: набор размеченных сцен — разбор scene.yaml, атрибуция и
       # метрики «2.0 лучше 1.1». Каталог tests/unit/maintenance/ не гонялся
@@ -822,6 +660,74 @@ jobs:
   # ADR-namespace guard сам делает `git fetch origin develop` внутри шага
   # (он последний в job'е), отдельный fetch не нужен.
   # ============================================================================
+  # ============================================================================
+  # tests/unit целиком, четырьмя долями разом (ADR-0057: каталог, а не список файлов).
+  #
+  # До 13.12.2026 каталог проходил один процесс pytest в задании «Offline Unit Tests»: 712 с из 1126 с задания,
+  # каждый PR ждал 19 минут. Теперь каждая доля - своё задание. Делит ключ --shard K/N из tests/unit/conftest.py:
+  # pytest собирает весь каталог (новый test_*.py подключается сам, файл с ошибкой импорта - отказ каждой доли)
+  # и оставляет тесты файлов своей доли; доля файла считается от его пути. Тесты одного файла идут вместе.
+  # Число долей стоит в двух местах: в matrix.shard и в ключе --shard "${SHARD}/4"; их равенство сверяет
+  # tests/unit/test_ci_covers_unit_dirs.py - иначе часть файлов не запустила бы ни одна доля.
+  #
+  # Ключ -rs: причины пропусков названы в конце журнала доли (пропуск файла целиком виден в каждой доле).
+  # Исключения - только явно, с причиной (--deselect=<nodeid>). Сейчас их нет: gate1-тесты харнесса
+  # герметичны на фейк-роботе tests/unit/e2e_scripts/fake_robot_ssh.sh (PR #3214).
+  # tests/unit/core/test_tool_provider.py: async-тесты + импорт rob_box_core → pytest-asyncio и PYTHONPATH.
+  # В имени задания есть «Unit Tests» - см. замечание про DRIFT-regex в начале файла.
+  # ============================================================================
+  unit-tree-tests:
+    name: Offline Unit Tests — tests/unit ${{ matrix.shard }}/4
+    runs-on: ubuntu-latest
+    # Задания долей идут 211, 223, 248 и 257 с (13.12.2026, PR #5655). До выравнивания долей по времени
+    # (SHARD_SALT в tests/unit/conftest.py) они шли 347, 254, 238 и 80 с. Срок - чтобы замедление каталога
+    # стало красным заданием, а не тихими минутами: с 12.12.2026 восемь тестов по 30 с добавляли прогону
+    # 4 минуты и оставались зелёными (#5624). Доли снова разошлись - scripts/ci/unit_shard_balance.py.
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'  # ROS Humble uses Python 3.10
+          cache: 'pip'
+
+      # Окружение - то же, в каком каталог шёл внутри unit-offline-tests: к его шагу там уже стояли пакеты
+      # шагов «Install linting tools», «Dialog adapter contract tests» и «Release delivery self-tests».
+      # Без пакета тест с importorskip пропускается молча, красного задания не будет:
+      # openai - девять файлов tests/unit/dialog (сухой стенд зовёт настоящий мост команд);
+      # numpy - tests/unit/docker/test_animation_assets.py рендерит сцены лица (PR-3a #3689);
+      # pillow - tests/unit/sim/test_sim_coverage_anim.py и tests/unit/scripts/test_telegram_*.py.
+      # Набор сверяет tests/unit/test_ci_covers_unit_dirs.py.
+      - name: Install test tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install black==24.4.2 flake8==7.0.0 isort==5.13.2 pyyaml pytest numpy pillow
+          pip install httpx openai respx pytest-asyncio
+          pip install cryptography
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
+            || echo "::warning::minisign не поставился"
+
+      - name: tests/unit offline tests (ADR-0057 class), доля ${{ matrix.shard }} из 4
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          PYTHONPATH="src/rob_box_core" \
+          python -m pytest tests/unit --shard "${SHARD}/4" \
+            -v \
+            -rs \
+            --durations=20 \
+            -o addopts="" \
+            -p no:cacheprovider
+
   repo-guards:
     name: Repo Guards (lint)
     runs-on: ubuntu-latest
@@ -1180,7 +1086,7 @@ jobs:
   lint-summary:
     name: Lint Summary
     runs-on: ubuntu-latest
-    needs: [python-lint, unit-offline-tests, repo-guards, yaml-lint, dockerfile-lint, shellcheck-lint]
+    needs: [python-lint, unit-offline-tests, unit-tree-tests, repo-guards, yaml-lint, dockerfile-lint, shellcheck-lint]
     if: always()
     steps:
       - name: Report Status
@@ -1191,6 +1097,7 @@ jobs:
           echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
           echo "| Python Linting | ${{ needs.python-lint.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Offline Unit Tests | ${{ needs.unit-offline-tests.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Offline Unit Tests, tests/unit | ${{ needs.unit-tree-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Repo Guards | ${{ needs.repo-guards.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| YAML Linting | ${{ needs.yaml-lint.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Dockerfile Linting | ${{ needs.dockerfile-lint.result }} |" >> $GITHUB_STEP_SUMMARY

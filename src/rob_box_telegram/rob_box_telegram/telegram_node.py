@@ -13,15 +13,7 @@ from rob_box_dialog.chats import PHOTO_KIND, PROGRESS_KIND, chat_of
 from rob_box_dialog_msgs.msg import DialogOutput, SpeechEvent
 from rob_box_dialog_msgs.msg import Utterance as UtteranceMsg
 from std_msgs.msg import String
-from telegram import Update
-from telegram.ext import (
-    Application,
-    CallbackQueryHandler,
-    CommandHandler,
-    MessageHandler,
-    TypeHandler,
-    filters,
-)
+from telegram.ext import Application
 # AV-23 (issue #1915): ``audio_common_msgs`` — отдельный ROS-пакет, он есть
 # на роботе, но его нет в окружениях, где ``rob_box_telegram`` импортируют
 # без полного workspace (юнит-тесты, lint). Жёсткий top-level импорт ронял
@@ -52,10 +44,12 @@ from .handlers import commands as _cmds
 from .handlers.callbacks import callback_handler
 from .handlers.messages import (
     attachment_message_handler,
+    edited_message_handler,
     every_update_handler,
     text_message_handler,
     voice_message_handler,
 )
+from .update_routing import register_handlers
 
 # AV-23 (issue #1915, P8): per-chat /radio mode — голосовые из Telegram
 # как рация → /avatar/voice_in. См. radio.py + voice_transcode.py.
@@ -707,16 +701,15 @@ class TelegramNode(Node):
         self._telegram_loop = asyncio.get_running_loop()
         self._response_queue = asyncio.Queue()
         self._echo_task = asyncio.create_task(self._chat_echo_worker())
-        for name in dir(_cmds):
-            if name.endswith("_handler"):
-                app.add_handler(CommandHandler(name[:-8], getattr(_cmds, name)))
-        # #4243: до остальных обработчиков (группа -1) - номер входящего сообщения и нажатие «стоп» на черновике.
-        app.add_handler(TypeHandler(Update, every_update_handler), group=-1)
-        app.add_handler(CallbackQueryHandler(callback_handler))
-        app.add_handler(MessageHandler(filters.VOICE, voice_message_handler))
-        app.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL, attachment_message_handler))
-        app.add_handler(
-            MessageHandler(filters.TEXT & ~filters.COMMAND, text_message_handler)
+        register_handlers(
+            app,
+            commands={name[:-8]: getattr(_cmds, name) for name in dir(_cmds) if name.endswith("_handler")},
+            every_update=every_update_handler,
+            callback=callback_handler,
+            edited=edited_message_handler,
+            voice=voice_message_handler,
+            attachment=attachment_message_handler,
+            text=text_message_handler,
         )
         await app.initialize()
         await publish_menu(app.bot, self.get_logger())  # меню команд в клиенте - из той же таблицы, что обработчики

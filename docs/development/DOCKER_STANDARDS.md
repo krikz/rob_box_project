@@ -515,6 +515,11 @@ docker exec <контейнер> /ros_scripts/ros_tool.sh python3 /tmp/probe.py
      `127.0.0.1:11511`: при `network_mode: host` он один на все контейнеры платы. Лечение: `ros2 daemon stop`
      в любом контейнере платы. Это ros2/ros2cli#885; исправление (ros2/ros2cli#887) есть в `jazzy` и `rolling`,
      в ветке `humble` его нет. Отказ демона получен на стенде ПК; на роботе 12.12.2026 демон Main Pi здоров.
+   - `timeout N docker exec <контейнер> … ros2 …` на хосте платы срока тоже не даёт: по сроку останавливается
+     только `docker exec`, команда `ros2` остаётся в контейнере при любом сигнале. Робот, 13.12.2026: после
+     `timeout 5 docker exec oak-d … ros2 topic hz` и `timeout 5 docker exec voice-assistant … ros2 topic pub --once`
+     в контейнере оставалось по одной команде; после `ros_tool.sh -t 5` — ни одной.
+   - Команда `ros2` на машине без контейнера (рабочая машина) — `timeout -s KILL N ros2 …`.
 2. После сеанса проверьте, что команд не осталось: `docker top <контейнер> | grep 'ros2 topic'`.
 3. Роутер платы недоступен — команда завершается с кодом 1 за 3 с. Команда, запущенная как служба, в этом случае
    показывает пустой граф с кодом 0.
@@ -527,6 +532,9 @@ docker exec <контейнер> /ros_scripts/ros_tool.sh python3 /tmp/probe.py
 Сторож `tests/unit/docker/test_ros_tool.py` исполняет скрипт и проверяет, что пробы деплоя идут через него.
 Скрипты стенда — `scripts/hil/hil.sh`, `scripts/hil/checks/run_checks.sh` и сценарии в `scripts/hil/` — сторожит
 `tests/unit/scripts/test_hil_ros_tool.py`: команда ROS идёт через `ros_tool.sh`, `timeout N ros2 …` в них нет.
+Срок команды `ros2` во всех сценариях оболочки, workflow, compose и Dockerfile репозитория сторожит
+`tests/unit/scripts/test_ros_cli_time_limit.py` (#5516): ни `timeout N ros2 …`, ни `timeout N docker exec … ros2 …`
+без ключа `-t` у `ros_tool.sh`.
 
 ## Workflow для добавления нового сервиса
 

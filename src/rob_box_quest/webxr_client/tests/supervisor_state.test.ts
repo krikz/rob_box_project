@@ -18,8 +18,15 @@ import {
   armHudState,
   armConfirmExpired,
   armBlockNote,
+  armNoteLines,
+  armNoteStillTrue,
+  floorLossNote,
   floorRefusalNote,
-  ARM_CONFIRM_TIMEOUT_MS
+  ARBITER_SILENT_ALERT,
+  ARM_CONFIRM_TIMEOUT_MS,
+  ARM_NOTES,
+  ARM_NOTE_LINE_CHARS,
+  ARM_NOTE_MAX_LINES
 } from "../src/state/supervisor_state";
 
 const flat = (over: Record<string, unknown> = {}) => ({
@@ -278,36 +285,179 @@ describe("armConfirmExpired: заявка на руль без ответа", ()
 });
 
 describe("floorRefusalNote: причина отказа — та, что назвал сервер", () => {
-  it("«у другого оператора» — только когда руль действительно держит другой", () => {
-    expect(floorRefusalNote("held_by_other; held_by=telegram:7")).toBe("руль у другого оператора");
-    expect(floorRefusalNote("teleop_floor held by 'quest:abc'")).toBe("руль у другого оператора");
+  it("«у другого» — только когда руль действительно держит другой", () => {
+    expect(floorRefusalNote("held_by_other; held_by=telegram:7")).toBe("руль у другого");
+    expect(floorRefusalNote("teleop_floor held by 'quest:abc'")).toBe("руль у другого");
   });
 
-  it("арбитр не ответил — так и пишем, а не «у другого оператора»", () => {
-    expect(floorRefusalNote("supervisor_service_timeout:acquire_floor")).toBe("робот не ответил на заявку");
-    expect(floorRefusalNote("arbiter_timeout; held_by=")).toBe("робот не ответил на заявку");
+  it("арбитр не ответил — так и пишем, а не «у другого»", () => {
+    expect(floorRefusalNote("supervisor_service_timeout:acquire_floor")).toBe("робот не ответил");
+    expect(floorRefusalNote("arbiter_timeout; held_by=")).toBe("робот не ответил");
   });
 
   it("сервис недоступен или упал", () => {
-    expect(floorRefusalNote("arbiter_unavailable")).toBe("арбитр руля недоступен");
-    expect(floorRefusalNote("supervisor_service_failed:acquire_floor:RuntimeError: x")).toBe(
-      "арбитр руля недоступен"
-    );
-    expect(floorRefusalNote("supervisor_service_unavailable:acquire_floor")).toBe("арбитр руля недоступен");
+    expect(floorRefusalNote("arbiter_unavailable")).toBe("руль недоступен");
+    expect(floorRefusalNote("supervisor_service_failed:acquire_floor:RuntimeError: x")).toBe("руль недоступен");
+    expect(floorRefusalNote("supervisor_service_unavailable:acquire_floor")).toBe("руль недоступен");
   });
 
   it("незнакомая причина → нейтральная строка без выдуманного держателя", () => {
     expect(floorRefusalNote("monitor_mode")).toBe("руль не выдан");
     expect(floorRefusalNote("")).toBe("руль не выдан");
   });
+
+  it("консоль не слышит арбитр робота (#5621) — «робот не отвечает», а не «руль не выдан»", () => {
+    expect(floorRefusalNote("arbiter_silent")).toBe("робот не отвечает");
+  });
 });
 
 describe("armBlockNote: клик стика отклонён на клиенте", () => {
   it("руль у другого клиента", () => {
-    expect(armBlockNote("other")).toBe("руль у другого оператора");
+    expect(armBlockNote("other")).toBe("руль у другого");
   });
 
   it("состояние руля неизвестно — не говорим, что он чей-то", () => {
     expect(armBlockNote("unknown")).toBe("нет данных о руле");
+  });
+
+  it("руль неизвестен, потому что арбитр молчит (#5621), — называем причину", () => {
+    expect(armBlockNote("unknown", true)).toBe("робот не отвечает");
+    // Пока арбитр молчит, прежнее «руль у другого» уже не знание.
+    expect(armBlockNote("other", true)).toBe("робот не отвечает");
+    expect(armBlockNote("unknown", false)).toBe("нет данных о руле");
+  });
+});
+
+describe("armNoteLines: пояснение плитки TELEOP ложится в строки, которые читаются в шлеме (#5550)", () => {
+  it("переносит по словам и не режет слова", () => {
+    expect(armNoteLines("руль снят роботом")).toEqual(["руль снят", "роботом"]);
+    expect(armNoteLines("руль забрал другой")).toEqual(["руль забрал", "другой"]);
+    expect(armNoteLines("нет данных о руле")).toEqual(["нет данных", "о руле"]);
+    expect(armNoteLines("  связь   прервалась ")).toEqual(["связь", "прервалась"]);
+  });
+
+  it("без пояснения строк нет", () => {
+    expect(armNoteLines("")).toEqual([]);
+    expect(armNoteLines("   ")).toEqual([]);
+  });
+
+  it("каждое пояснение клиента укладывается в строки плитки, не длиннее отведённого", () => {
+    for (const [name, note] of Object.entries(ARM_NOTES)) {
+      const lines = armNoteLines(note);
+      expect(lines.length, name).toBeGreaterThan(0);
+      expect(lines.length, name).toBeLessThanOrEqual(ARM_NOTE_MAX_LINES);
+      for (const line of lines) expect(line.length, `${name}: «${line}»`).toBeLessThanOrEqual(ARM_NOTE_LINE_CHARS);
+      // Текст не теряется: строки складываются обратно в то же пояснение.
+      expect(lines.join(" "), name).toBe(note);
+    }
+  });
+
+  it("слишком длинный текст не теряется: хвост дописывается в последнюю строку", () => {
+    const lines = armNoteLines("очень длинное пояснение которое не поместится никак");
+    expect(lines.length).toBe(ARM_NOTE_MAX_LINES);
+    expect(lines.join(" ")).toBe("очень длинное пояснение которое не поместится никак");
+  });
+
+  it("причину, которой клиент не знает, он не называет: руль снят роботом, без «арбитра» и «связи»", () => {
+    expect(ARM_NOTES.takenByRobot).toBe("руль снят роботом");
+  });
+
+  it("«нет связи» ложится в две строки", () => {
+    expect(armNoteLines(ARM_NOTES.silence)).toEqual(["руль снят:", "нет связи"]);
+  });
+
+  it("«робот не отвечает» (#5621) ложится в две строки и не называет причину, которой клиент не знает", () => {
+    expect(armNoteLines(ARM_NOTES.robotSilent)).toEqual(["робот не", "отвечает"]);
+    // Молчит линк до робота или сам арбитр — консоль не различает: ни «связи», ни «арбитра» в текстах нет.
+    expect(`${ARM_NOTES.robotSilent} ${ARBITER_SILENT_ALERT}`).not.toMatch(/связ|арбитр/i);
+  });
+
+  it("строка тревоги о молчании арбитра помещается в полосу таблицы статуса", () => {
+    // Полоса 1536 px, поля по 20 px, жирный моноширинный 36 px — около 21,6 px на знак (status_hud.ts).
+    expect(ARBITER_SILENT_ALERT.length).toBeLessThanOrEqual(Math.floor((1536 - 40) / 21.6));
+  });
+});
+
+describe("last_event: срабатывание сторожа арбитра доходит до клиента", () => {
+  const trip = (clientId: string, count: number) => ({
+    timestamp_ms: 1797115143336,
+    client_id: clientId,
+    kind: "dead_man_trip",
+    args: { trip_count: count }
+  });
+
+  it("разбирает событие, как его пакует сервер (core/state.py: timestamp_ms, client_id, kind, args)", () => {
+    const st = parseSupervisorState(flat({ teleop_floor: null, last_event: trip("quest:abc", 2) }));
+    expect(st!.lastEvent).toEqual({ kind: "dead_man_trip", clientId: "quest:abc", tripCount: 2 });
+  });
+
+  it("нет события или оно битое — null, состояние при этом разбирается", () => {
+    expect(parseSupervisorState(flat())!.lastEvent).toBeNull();
+    expect(parseSupervisorState(flat({ last_event: "oops" }))!.lastEvent).toBeNull();
+    expect(parseSupervisorState(flat({ last_event: { kind: 7 } }))!.lastEvent).toBeNull();
+    const noCount = parseSupervisorState(flat({ last_event: { kind: "dead_man_trip", client_id: "quest:abc" } }));
+    expect(noCount!.lastEvent).toEqual({ kind: "dead_man_trip", clientId: "quest:abc", tripCount: null });
+  });
+});
+
+describe("floorLossNote: почему руль снят — только то, что сказал арбитр (#5550)", () => {
+  const mine = "abc";
+  const held = (over: Record<string, unknown> = {}) =>
+    parseSupervisorState(flat({ teleop_floor: { client_id: "quest:abc", since_ms: 1, last_heartbeat_ms: 2 }, ...over }));
+  const free = (over: Record<string, unknown> = {}) => parseSupervisorState(flat({ teleop_floor: null, ...over }));
+  const trip = (clientId: string, count: number) => ({
+    timestamp_ms: 5,
+    client_id: clientId,
+    kind: "dead_man_trip",
+    args: { trip_count: count }
+  });
+
+  it("сторож арбитра снял руль у нас — «нет связи»", () => {
+    expect(floorLossNote(held(), free({ last_event: trip("quest:abc", 1) }), mine)).toBe("руль снят: нет связи");
+    // session_id клиента и ``quest:<uuid>`` сервера — один клиент.
+    expect(floorLossNote(held(), free({ last_event: trip("quest:abc", 1) }), "quest:abc")).toBe(
+      "руль снят: нет связи"
+    );
+  });
+
+  it("второе срабатывание за сеанс — счётчик вырос, это снова тишина", () => {
+    const before = held({ last_event: trip("quest:abc", 1) });
+    expect(floorLossNote(before, free({ last_event: trip("quest:abc", 2) }), mine)).toBe("руль снят: нет связи");
+  });
+
+  it("старое событие в состоянии — не причина нынешнего снятия: причину не выдумываем", () => {
+    const before = held({ last_event: trip("quest:abc", 1) });
+    expect(floorLossNote(before, free({ last_event: trip("quest:abc", 1) }), mine)).toBe("руль снят роботом");
+  });
+
+  it("сторож сработал у другого клиента или события нет — «снят роботом»", () => {
+    expect(floorLossNote(held(), free({ last_event: trip("quest:other", 1) }), mine)).toBe("руль снят роботом");
+    expect(floorLossNote(held(), free(), mine)).toBe("руль снят роботом");
+    expect(floorLossNote(held(), null, mine)).toBe("руль снят роботом");
+  });
+
+  it("руль теперь у другого — так и говорим, даже если в состоянии есть наше событие", () => {
+    const taken = parseSupervisorState(
+      flat({ teleop_floor: { client_id: "telegram:7", since_ms: 1, last_heartbeat_ms: 2 }, last_event: trip("quest:abc", 1) })
+    );
+    expect(floorLossNote(held(), taken, mine)).toBe("руль забрал другой");
+  });
+});
+
+describe("armNoteStillTrue: «руль у другого» гаснет, как только руль перестал быть чужим", () => {
+  it("пока руль у другого — пояснение остаётся", () => {
+    expect(armNoteStillTrue(ARM_NOTES.heldByOther, "other")).toBe(true);
+  });
+
+  it("руль освободился, стал нашим или состояние потеряно — пояснение неправда", () => {
+    expect(armNoteStillTrue(ARM_NOTES.heldByOther, "free")).toBe(false);
+    expect(armNoteStillTrue(ARM_NOTES.heldByOther, "my")).toBe(false);
+    expect(armNoteStillTrue(ARM_NOTES.heldByOther, "unknown")).toBe(false);
+  });
+
+  it("остальные пояснения от держателя руля не зависят и доживают свой срок", () => {
+    for (const note of [ARM_NOTES.takenByRobot, ARM_NOTES.linkLost, ARM_NOTES.noAnswer, ARM_NOTES.takenByOther, ""]) {
+      expect(armNoteStillTrue(note, "free"), note).toBe(true);
+    }
   });
 });

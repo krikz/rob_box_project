@@ -122,7 +122,8 @@ sleep 2
 
 # Check if topic is available
 echo -e "${YELLOW}🔍 Checking for OAK-D camera topic...${NC}"
-if timeout 5 ros2 topic list 2>/dev/null | grep -q "/oakd/rgb/image_raw/compressed"; then
+# Срок — SIGKILL: от SIGTERM команда ros2 под rmw_zenoh не выходит (#5516).
+if timeout -s KILL 5 ros2 topic list 2>/dev/null | grep -q "/oakd/rgb/image_raw/compressed"; then
     echo -e "${GREEN}✓${NC} Camera topic found!"
 else
     echo -e "${YELLOW}⚠️  Camera topic not found yet (might still be starting)${NC}"

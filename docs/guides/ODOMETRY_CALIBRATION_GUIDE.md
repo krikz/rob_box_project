@@ -216,9 +216,9 @@ python3 tools/odometry_diagnostic.py --erpm 1500 --actual-distance 0.05
 
 ## 📚 Связанные документы
 
-- [Технический анализ](../reports/VESC_ODOMETRY_ANALYSIS.md) - как работает одометрия
+- Технический анализ (`VESC_ODOMETRY_ANALYSIS.md`) - как работает одометрия; файла в репозитории нет
 - [Итоговое резюме](../reports/ODOMETRY_INVESTIGATION_SUMMARY.md) - краткие выводы
-- [Диагностический инструмент](../../tools/odometry_diagnostic.py) - проверка формул
+- [Диагностический инструмент](../../tools/diagnostics/odometry_diagnostic.py) - проверка формул
 
 ---
 

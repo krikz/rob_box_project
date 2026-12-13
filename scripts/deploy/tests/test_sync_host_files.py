@@ -1,8 +1,8 @@
 """scripts/deploy/sync_host_files.sh: юнит автозапуска, агент chuangong, настройка needrestart, срок старта
-containerd, таймер часов, починка журналов контейнеров, файл sshd и настройки chrony на плате следуют чекауту
-(#4375, #5324, #5349, #5364, #5384, #5535).
+containerd, таймер часов, починка журналов контейнеров, файл sshd, настройки chrony и правило udev платы датчиков
+на плате следуют чекауту (#4375, #5324, #5349, #5364, #5384, #5535, #5611).
 
-Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl`` и ``sshd``
+Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl``, ``sshd`` и ``udevadm``
 подменены в PATH и пишут свои аргументы в журнал; повышения прав нет. Агента ставит настоящий
 ``host/chuangong/install.sh`` — в тот же подменённый корень, как в его собственных тестах.
 """
@@ -29,6 +29,7 @@ DOCKER_LOG_SRC = REPO / "host" / "common" / "docker-logs"
 DOCKER_LOG_UNIT = "robbox-docker-log-repair.service"
 SSHD_IPQOS_SRC = REPO / "host" / "common" / "ssh" / "10-ipqos-none.conf"
 CHRONY_SETUP = REPO / "scripts" / "maintenance" / "setup_chrony.sh"
+SENSOR_HUB_UDEV_SRC = REPO / "host" / "sound" / "udev" / "99-robbox-sensor-hub.rules"
 pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 OLD_UNIT = "[Service]\nExecStart=/usr/bin/docker compose up -d --pull never\n"
@@ -122,6 +123,26 @@ esac
 echo "port 22"
 echo "ipqos $value"
 """
+# udevadm отказывает на подкоманде из FAKE_UDEVADM_FAIL (control или trigger).
+FAKE_UDEVADM = r"""#!/usr/bin/env bash
+echo "udevadm $*" >> "$FAKE_LOG"
+if [ -n "${FAKE_UDEVADM_FAIL:-}" ] && [ "$1" = "$FAKE_UDEVADM_FAIL" ]; then
+    echo "udevadm: отказ" >&2
+    exit 1
+fi
+exit 0
+"""
+# Правило на Sound Pi 12.12.2026 (чтение с платы): его писал setup_node.sh, когда плата датчиков была на ESP32
+# и подключалась через TTL-USB конвертер. USB-номера модуля YD-RP2040 в нём нет.
+BOARD_SENSOR_HUB_RULE = """\
+# ROBBOX Sound Pi (ADR-0159): сенсорный хаб ESP32 через TTL-USB конвертер.
+# Compose монтирует /dev/sensor_hub, а не /dev/ttyUSBN — номер плавает.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", SYMLINK+="sensor_hub", MODE="0666"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", SYMLINK+="sensor_hub", MODE="0666"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", SYMLINK+="sensor_hub", MODE="0666"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", SYMLINK+="sensor_hub", MODE="0666"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="067b", ATTRS{idProduct}=="2303", SYMLINK+="sensor_hub", MODE="0666"
+"""
 # Повышение прав, которое отказывает на команде с FAKE_SUDO_FAIL в аргументах.
 FAKE_SUDO = r"""#!/usr/bin/env bash
 echo "sudo $*" >> "$FAKE_LOG"
@@ -160,13 +181,21 @@ class Board:
         # Каталога sshd_config.d нет, пока тест не скажет, что sshd на плате его читает.
         self.sshd_config = self.root / "etc/ssh/sshd_config"
         self.sshd_ipqos = self.root / "etc/ssh/sshd_config.d/10-ipqos-none.conf"
+        # Правила udev платы датчиков нет, пока тест не скажет, что setup_node.sh его ставил.
+        self.sensor_hub_udev = self.root / "etc/udev/rules.d/99-robbox-sensor-hub.rules"
         self.log = tmp_path / "calls.log"
         self.bin = tmp_path / "bin"
         self.systemd.mkdir(parents=True)
         self.agent.mkdir(parents=True)
         self.env.parent.mkdir(parents=True)
         self.bin.mkdir()
-        for name, text in (("systemctl", FAKE_SYSTEMCTL), ("fake-sudo", FAKE_SUDO), ("sshd", FAKE_SSHD)):
+        fakes = (
+            ("systemctl", FAKE_SYSTEMCTL),
+            ("fake-sudo", FAKE_SUDO),
+            ("sshd", FAKE_SSHD),
+            ("udevadm", FAKE_UDEVADM),
+        )
+        for name, text in fakes:
             (self.bin / name).write_text(text, encoding="utf-8")
             (self.bin / name).chmod(0o755)
         self.log.write_text("", encoding="utf-8")
@@ -196,6 +225,11 @@ class Board:
         self.needrestart.parent.mkdir(parents=True, exist_ok=True)
         if text is not None:
             self.needrestart.write_text(text, encoding="utf-8")
+
+    def install_sensor_hub_udev(self, text: str = BOARD_SENSOR_HUB_RULE) -> None:
+        """Правило udev платы датчиков на плате стоит: по умолчанию то, что setup_node.sh писал до модуля YD-RP2040."""
+        self.sensor_hub_udev.parent.mkdir(parents=True, exist_ok=True)
+        self.sensor_hub_udev.write_text(text, encoding="utf-8")
 
     def install_containerd(self, text: str | None = None) -> None:
         """containerd на плате стоит (есть его юнит); с ``text`` — ещё и наш файл срока с таким содержимым."""
@@ -444,7 +478,7 @@ def test_failed_unit_install_is_an_error_and_the_agent_is_still_synced(tmp_path)
     assert "установка не удалась" in result.stderr
     assert board.unit.read_text(encoding="utf-8") == OLD_UNIT
     assert board.agent_files() == checkout_agent(), "сбой одного файла не оставляет второй отставшим"
-    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
 
 
 def test_failed_daemon_reload_is_an_error(tmp_path):
@@ -608,7 +642,7 @@ def test_failed_needrestart_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "needrestart 50-robbox.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
     assert not board.needrestart.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -708,7 +742,7 @@ def test_failed_containerd_timeout_install_is_an_error_and_the_rest_is_still_syn
 
     assert result.returncode == 1
     assert "containerd 10-robbox-start-timeout.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
     assert not board.containerd_timeout.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -814,7 +848,7 @@ def test_failed_clock_timer_start_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "таймер не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
 
 
 def test_docker_log_repair_is_installed_and_enabled_on_a_board_that_has_docker(tmp_path):
@@ -905,7 +939,7 @@ def test_failed_docker_log_repair_enable_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "юнит не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
 
 
 def test_sshd_file_stops_the_marking_and_sets_nothing_else() -> None:
@@ -1034,7 +1068,7 @@ def test_settings_that_sshd_rejects_do_not_stay_on_the_board(tmp_path):
 
     assert result.returncode == 1
     assert "sshd -t не принял настройки с новым файлом; на плате возвращено прежнее состояние" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert "systemctl reload ssh" not in board.calls("systemctl"), "работающий sshd непринятых настроек не читает"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1125,7 +1159,7 @@ def test_failed_sshd_file_install_is_an_error_and_the_rest_is_still_synced(tmp_p
 
     assert result.returncode == 1
     assert "sshd 10-ipqos-none.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert board.calls("sshd") == [], "файл не встал: проверять и перечитывать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1286,7 +1320,7 @@ def test_chrony_conf_written_for_another_role_is_an_error_and_is_not_touched(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: файл на плате написан для роли «main», а плата — sound; файл не тронут" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == for_main
     assert board.calls() == []
 
@@ -1308,7 +1342,7 @@ def test_settings_that_chronyd_rejects_bring_the_previous_file_back_and_chrony_r
 
     assert result.returncode == 1
     assert "chrony с новыми настройками не стартовал; прежний файл возвращён, chrony стартовал с ним" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     # Второй запуск — `restart`, а не `try-restart`: после неудачного старта служба уже не работает.
     assert board.calls("systemctl") == [
@@ -1354,11 +1388,144 @@ def test_failed_chrony_conf_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 8" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     assert "systemctl restart chrony" not in board.calls("systemctl"), "файл не встал: перезапускать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
     assert list(scratch.iterdir()) == [], "временные файлы убраны"
+
+
+def test_sensor_hub_rule_names_the_module_and_gives_every_device_the_same_name() -> None:
+    """Каждая строка правила - последовательное устройство по USB-номерам и одно имя /dev/sensor_hub (#5611)."""
+    code = [
+        line.strip()
+        for line in SENSOR_HUB_UDEV_SRC.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    ids = []
+    for line in code:
+        match = re.fullmatch(
+            r'SUBSYSTEM=="tty", ATTRS\{idVendor\}=="([0-9a-f]{4})", ATTRS\{idProduct\}=="([0-9a-f]{4})", '
+            r'SYMLINK\+="sensor_hub", MODE="0666"',
+            line,
+        )
+        assert match, f"строка правила не того вида: {line}"
+        ids.append(match.groups())
+    assert ("2e8a", "800a") in ids, "нет модуля YD-RP2040 с прошивкой robot_sensor_hub"
+    assert {("10c4", "ea60"), ("1a86", "7523"), ("1a86", "55d3"), ("0403", "6001"), ("067b", "2303")} <= set(ids)
+    assert len(ids) == len(set(ids))
+
+
+def test_sensor_hub_rule_from_before_the_module_gets_its_usb_id_and_udev_rereads_the_rules(tmp_path):
+    """12.12.2026 правило на Sound Pi знало только TTL-USB конвертеры: модуль YD-RP2040 остался бы без имени."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sensor_hub_udev()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.sensor_hub_udev.read_bytes() == SENSOR_HUB_UDEV_SRC.read_bytes()
+    assert "udev 99-robbox-sensor-hub.rules: отличается от чекаута" in result.stdout
+    assert '+SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="800a"' in result.stdout
+    assert "приведено к чекауту: 1" in result.stdout
+    # Сначала правила перечитываются, потом повторный проход: уже подключённая плата получает имя без перетыкания.
+    assert board.calls("udevadm") == ["udevadm control --reload-rules", "udevadm trigger --subsystem-match=tty"]
+    assert board.calls("systemctl") == [], "ни одна служба не тронута"
+
+
+def test_show_names_the_changed_sensor_hub_rule_and_writes_nothing(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sensor_hub_udev()
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "udev 99-robbox-sensor-hub.rules: отличается от чекаута" in result.stdout
+    assert "Расхождений: 1" in result.stdout and "--apply" in result.stdout
+    assert board.sensor_hub_udev.read_text(encoding="utf-8") == BOARD_SENSOR_HUB_RULE
+    assert board.calls() == []
+
+
+def test_sensor_hub_rule_that_matches_is_left_alone(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sensor_hub_udev(SENSOR_HUB_UDEV_SRC.read_text(encoding="utf-8"))
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo")
+
+    assert result.returncode == 0, result.stderr
+    assert "udev 99-robbox-sensor-hub.rules: совпадает с чекаутом" in result.stdout
+    assert "расхождений нет" in result.stdout
+    assert board.calls() == []
+
+
+def test_board_where_setup_did_not_put_the_sensor_hub_rule_gets_none(tmp_path):
+    """Первая установка - дело setup_node.sh: деплой правило не ставит, только держит равным чекауту."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "udev 99-robbox-sensor-hub.rules: на плате не установлено" in result.stdout
+    assert not board.sensor_hub_udev.exists()
+    assert board.calls("udevadm") == []
+
+
+@pytest.mark.parametrize("role", ["main", "vision"])
+def test_sensor_hub_rule_is_a_sound_pi_matter(tmp_path, role):
+    """Плата датчиков подключена к Sound Pi; файл с тем же именем на другой плате скрипт не трогает."""
+    board = Board(tmp_path, role=role)
+    if role == "main":
+        board.install_unit()
+    board.install_agent()
+    board.install_sensor_hub_udev()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "99-robbox-sensor-hub.rules" not in result.stdout
+    assert board.sensor_hub_udev.read_text(encoding="utf-8") == BOARD_SENSOR_HUB_RULE
+    assert board.calls("udevadm") == []
+
+
+def test_failed_sensor_hub_rule_install_is_an_error_and_the_rest_is_still_synced(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit(OLD_UNIT)
+    board.install_agent()
+    board.install_sensor_hub_udev()
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_SUDO_FAIL="99-robbox-sensor-hub.rules")
+
+    assert result.returncode == 1
+    assert "udev 99-robbox-sensor-hub.rules: установка не удалась" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
+    assert board.sensor_hub_udev.read_text(encoding="utf-8") == BOARD_SENSOR_HUB_RULE
+    assert board.calls("udevadm") == [], "правила не перечитываются, если файл не установлен"
+    assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("failing", "consequence"),
+    [("control", "после перезагрузки"), ("trigger", "после перетыкания")],
+)
+def test_failed_udev_step_is_an_error_that_says_when_the_rule_takes_effect(tmp_path, failing, consequence):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sensor_hub_udev()
+
+    result = board.run("--apply", FAKE_UDEVADM_FAIL=failing)
+
+    assert result.returncode == 1
+    assert consequence in result.stderr
+    assert board.sensor_hub_udev.read_bytes() == SENSOR_HUB_UDEV_SRC.read_bytes(), "файл уже установлен"
 
 
 @pytest.mark.parametrize("args", [(), ("--role", "katana"), ("--role", "sound", "--restart")])

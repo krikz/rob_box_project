@@ -1,33 +1,31 @@
 #!/usr/bin/env python3
-"""Гард «тест написан, но не в CI» для трёх каталогов (issue #5176, ADR-0057).
+"""Гард «тест написан, но не в CI» для каталога scripts/ci/tests (issue #5176, ADR-0057).
 
-``tests/unit/scripts/`` и ``tests/unit/e2e_scripts/`` ни один workflow не гоняет
-целиком: там есть файлы, которым нужен робот или сеть (``G-Lint Code.yml``,
-комментарий у шага issue #2846). Новые ``test_*.py`` подключаются поштучно.
-Без гарда откат фикса проходит CI незамеченным — так прошли #5170 и #5077.
+``scripts/ci/tests/`` ни один workflow не гоняет целиком: новые ``test_*.py`` подключаются
+поштучно. Без гарда тест лежит в каталоге и не идёт нигде: семь ``test_*.py`` до 10.12.2026
+не называл ни один workflow. Среди них ``test_verify_prod_local_tags.py`` - тесты предпроверки
+деплоя #5110, пролежавшие так с 23.11 (подключён в #5429). Четыре
+``test_deployment_issue_dedup_*`` стояли только в ``paths:`` шаблоном со звёздочкой: правка
+их запускала workflow, а сами они не шли.
 
-``scripts/ci/tests/`` добавлен 10.12.2026: каталог тоже подключается поштучно,
-и семь ``test_*.py`` в нём не называл ни один workflow. Среди них
-``test_verify_prod_local_tags.py`` — тесты предпроверки деплоя #5110, пролежавшие
-так с 23.11 (подключён в #5429). Четыре ``test_deployment_issue_dedup_*`` стояли
-только в ``paths:`` шаблоном со звёздочкой: правка их запускала workflow, а сами
-они не шли.
+``tests/unit/scripts/`` и ``tests/unit/e2e_scripts/`` гард судил до 13.12.2026 (#5176, #5179),
+пока их файлы подключались поштучно. Теперь каталог ``tests/unit`` идёт в CI целиком
+(``pytest tests/unit --shard K/N``, задание ``unit-tree-tests``): новый файл подключается сам,
+а что прогон каталога не заменён списком, сверяет ``tests/unit/test_ci_covers_unit_dirs.py``.
+Список из 144 имён в workflow запускал те же тесты второй раз (#5628).
 
-Правило для ``test_*.py`` этих каталогов:
+Правило для ``test_*.py`` каталога:
 
-* имя файла встречается в каком-нибудь ``.github/workflows/*.yml`` — ок;
+* имя файла встречается в каком-нибудь ``.github/workflows/*.yml`` - ок;
 * либо в ``scripts/lint/script_test_wiring_allow.json`` есть запись с непустой
-  причиной — ок (файл гоняется вручную или на роботе, и это сказано явно);
+  причиной - ок (файл гоняется вручную или на роботе, и это сказано явно);
 * либо файл уже лежал на ``origin/develop`` и там ни один workflow его
-  не называл — ок. Хвост из 123 файлов разобран в #5179: 117 названы
-  шагом ``G: Scripts Tests``, 6 — в allowlist с причиной. Дедушкина
-  оговорка остаётся для файла, который на develop всё ещё не назван.
-  Файл, который на develop уже подключён, при удалении строки из
+  не называл - ок. Файл, который на develop уже подключён, при удалении строки из
   workflow краснеет;
 * иначе exit 1.
 
 Сравнение с develop идёт через ``git ls-tree``: гард читает только имена,
-дерево не копирует. Пустая причина в allowlist — ошибка загрузки
+дерево не копирует. Пустая причина в allowlist - ошибка загрузки
 (ADR-0018), а не пропуск.
 
     python scripts/lint/script_test_wiring.py [--ref origin/develop]
@@ -44,7 +42,9 @@ from typing import Optional, Sequence
 
 REPO = Path(__file__).resolve().parents[2]
 ALLOW = Path(__file__).resolve().with_name("script_test_wiring_allow.json")
-DIRS = ("tests/unit/scripts", "tests/unit/e2e_scripts", "scripts/ci/tests")
+#: Каталоги, которые CI целиком не гоняет. Каталог, который идёт целиком, сюда не вписывать: его файлы
+#: подключаются сами (tests/unit - см. docstring).
+DIRS = ("scripts/ci/tests",)
 WF_DIR = REPO / ".github" / "workflows"
 
 
@@ -90,7 +90,7 @@ def _ref_exists(ref: str) -> bool:
 
 
 def names_at(ref: str) -> set[str]:
-    """Имена ``test_*.py`` этих двух каталогов на ``ref`` (коммит, не дерево)."""
+    """Имена ``test_*.py`` каталогов гарда на ``ref`` (коммит, не дерево)."""
     found: set[str] = set()
     for directory in DIRS:
         listing = _git(["ls-tree", "-r", "--name-only", ref, "--", directory])
@@ -149,8 +149,7 @@ def load_allow(path: Path = ALLOW) -> dict[str, str]:
 def grandfathered(develop_ref: str) -> set[str]:
     """Файлы, которые на develop ни один workflow не называл.
 
-    На момент #5176 таких было 123; разбор — #5179. После мёржа этого гарда
-    из хвоста вычитается всё, что HEAD уже подключил: откат строки краснеет.
+    Из хвоста вычитается всё, что HEAD уже подключил: откат строки краснеет.
     """
     ref_text = workflow_text_at(develop_ref)
     exempt = {name for name in names_at(develop_ref) if name not in ref_text}
@@ -181,7 +180,7 @@ def check(ref: str, root: Path = REPO, allow_path: Path = ALLOW) -> tuple[int, s
             f"FAIL: новый test_*.py в {', '.join(DIRS)} "
             "не подключён ни к одному .github/workflows/*.yml и не назван в "
             f"scripts/lint/script_test_wiring_allow.json с причиной (issue #5176):\n{listed}\n"
-            "Каталоги целиком не гоняются: там есть тесты робота и сети. "
+            "Каталог целиком в CI не идёт. "
             "Подключи файл явным шагом pytest (флаг --no-cov не ставь: в CI нет "
             "pytest-cov, шаг падает на разборе аргументов) или запиши причину, "
             "почему он гоняется вручную."

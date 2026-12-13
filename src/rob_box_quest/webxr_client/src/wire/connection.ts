@@ -56,11 +56,15 @@ export interface ConnectionListeners {
    * server_client_id держателя teleop_floor (``quest:<uuid>``, #2190;
    * ``null`` если никто). Сверка с session_id — sameFloorClient,
    * не равенство строк (см. teleop_fsm.setHasFloor).
+   *
+   * ``arbiterSilent`` (#5621) — консоль не слышит арбитр робота: держателя назвать некому, руль неизвестен,
+   * а ``teleopFloorHeldBy=null`` в этом случае «свободен» не означает.
    */
   onWelcome?: (
     sessionId: string,
     serverTimeMs: number,
-    teleopFloorHeldBy: string | null
+    teleopFloorHeldBy: string | null,
+    arbiterSilent: boolean
   ) => void;
   /**
    * Сервер прислал `STATE_UPDATE` (frame 0x33). Если сервер на v1 —
@@ -136,6 +140,11 @@ export class Connection {
   private socketGeneration = 0;
   // Последний измеренный round-trip (ping → pong), null пока pong не пришёл.
   private rttMs: number | null = null;
+  // Пауза между тиками таймера ping (issue #5579). Таймер живёт в главном
+  // потоке: по самой долгой паузе видно, молчал ли клиент сам, когда сервер
+  // увидел тишину, или ping задержала сеть. Уходит на сервер в client_report.
+  private lastPingTickMs: number | null = null;
+  private pingGapMaxMs = 0;
   // stream_id → topic, присылается в subscribe_ack.
   private streamIdToTopic = new Map<number, string>();
   // topic → stream_id (для дедупа повторных SUBSCRIBE).
@@ -192,6 +201,17 @@ export class Connection {
   /** Последний RTT в мс (ping → pong), `null` пока pong не приходил. */
   getRttMs(): number | null {
     return this.rttMs;
+  }
+
+  /**
+   * Самая долгая пауза между тиками таймера ping с прошлого вызова, мс;
+   * отсчёт начинается заново. Пауза между сеансами (переподключение) в
+   * счёт не идёт.
+   */
+  takePingGapMaxMs(): number {
+    const gap = this.pingGapMaxMs;
+    this.pingGapMaxMs = 0;
+    return gap;
   }
 
   /**
@@ -448,7 +468,8 @@ export class Connection {
   }
 
   private dispatchFrame(frame: DecodedFrame): void {
-    console.log("[quest] RX frame type=0x" + frame.type.toString(16) + " streamId=" + frame.streamId);
+    // Здесь нет строки в консоль на каждый кадр: видео, лидар и keepalive дают десятки кадров в секунду, и при
+    // отладке со шлема через удалённые DevTools такая строка хоронила под собой всё остальное (#5579).
     if (frame.type === FrameType.WELCOME) {
       this.handleWelcome(frame);
       return;
@@ -509,6 +530,8 @@ export class Connection {
       // серверов (которые ещё не знают про AV-19). Тогда мы остаёмся
       // в оптимистичном default и ждём первого FLOOR_HELD/floor_lost.
       teleop_floor_held_by?: string | null;
+      // #5621: консоль площадки не слышит арбитр робота. У консоли на роботе поле всегда false.
+      arbiter_silent?: boolean;
     };
     try {
       obj = JSON.parse(new TextDecoder().decode(frame.payload));
@@ -525,7 +548,12 @@ export class Connection {
     // HELLO, и сбой в коде слушателя не должен оставить сеанс без ping.
     this.startPing();
     try {
-      this.listeners.onWelcome?.(obj.session_id ?? "", obj.server_time_ms ?? 0, heldBy);
+      this.listeners.onWelcome?.(
+        obj.session_id ?? "",
+        obj.server_time_ms ?? 0,
+        heldBy,
+        obj.arbiter_silent === true
+      );
     } catch (err) {
       // Раньше сбой слушателя назывался «welcome parse» — разбор тут ни при чём.
       console.log("[quest] WELCOME handler error", err);
@@ -692,11 +720,19 @@ export class Connection {
     // Сразу, не ждя первый тик setInterval: сервер уже завёл
     // last_ping_monotonic на HELLO и закроет сессию через 600 мс.
     // sendPing молчит, пока readyState не OPEN — на WELCOME он уже OPEN.
+    this.lastPingTickMs = null;
     this.sendPing();
     this.pingTimer = setInterval(() => this.sendPing(), this.opts.pingIntervalMs);
   }
 
   private sendPing(): void {
+    // Date.now(), как у RTT: шкала одна, а скачок часов на секунды за десять
+    // секунд окна — не тот случай, который здесь ищут.
+    const tickMs = Date.now();
+    if (this.lastPingTickMs !== null) {
+      this.pingGapMaxMs = Math.max(this.pingGapMaxMs, tickMs - this.lastPingTickMs);
+    }
+    this.lastPingTickMs = tickMs;
     if (!this.ws || this.ws.readyState !== 1) return;
     // JSON_CMD{cmd:"ping"}: _json_cmd_ping кормит session.feed_ping и
     // bridge-watchdog и отвечает pong с эхом ts_ms.

@@ -69,7 +69,7 @@ def test_follow_path_retry_gets_a_fresh_path_from_the_robot():
     первых ``prune_distance`` метрах пути и не дальше порога от робота
     (``test_dwb_plan_window.window``). Робот уехал дальше — отрезок пуст, повтор обречён.
     """
-    follow = _root().find("BehaviorTree/RecoveryNode/PipelineSequence/RecoveryNode[@name='FollowPath']")
+    follow = _root().find(".//PipelineSequence[@name='NavigateWithReplanning']/RecoveryNode[@name='FollowPath']")
     assert follow is not None and follow.get("number_of_retries") == "1"
     assert [child.tag for child in follow] == ["Sequence", "Sequence"]
     attempt, recover = list(follow)
@@ -110,18 +110,18 @@ def test_old_path_far_behind_gives_dwb_an_empty_window():
 
 def test_stuck_recovery_stays():
     recovery = _root().find("BehaviorTree/RecoveryNode")
-    assert recovery is not None and recovery.get("number_of_retries") == "6"
+    # С 13.12.2026 внешние восстановления — лестница из трёх RecoveryNode по одному повтору (#5570): на цель
+    # отъезд, Spin, отъезд, Wait, отъезд, Spin, отъезд (tests/unit/docker/test_recovery_order.py).
+    assert recovery is not None and recovery.get("number_of_retries") == "1"
     assert recovery.find(".//FollowPath") is not None
-    assert recovery.find(".//Spin") is not None
     # Прогон 18:47Z: Script (BT.CPP v4) Humble не грузит. Отъезд — штатный
     # узел BackUp v3, без Script и без if (Gate 2 21.11, R1 проход B).
     assert recovery.find(".//Script") is None
-    assert recovery.find(".//BackUp") is not None
-    actions = recovery.find("./ReactiveFallback/RoundRobin")
-    assert actions is not None
-    assert actions.find("Spin") is not None
-    assert actions.find("Fallback") is None
-    assert recovery.find(".//Wait") is not None
+    assert recovery.find(".//RecoveryNode[@name='NavigateElseEscape']/ReactiveFallback//BackUp") is not None
+    assert recovery.find("./RecoveryNode[@name='NavigateElseSpin']/ReactiveFallback/Spin") is not None
+    assert recovery.find("./ReactiveFallback/Wait") is not None
+    # Круга нет: порядок восстановлений не зависит от прошлой цели.
+    assert recovery.find(".//RoundRobin") is None
 
 
 def test_turn_spin_is_not_recovery_while_path_valid():
@@ -129,15 +129,15 @@ def test_turn_spin_is_not_recovery_while_path_valid():
 
     Humble Spin default is_recovery=true → on_tick increment_recovery_count.
     TurnThenFollow крутится на старте Sequence и после retry FollowPath, пока
-    PLAN tail ещё в цели. Счётчик recovery — только context clear / RoundRobin
-    после провала progress или ComputePath.
+    PLAN tail ещё в цели. Счётчик recovery — только context clear / внешние
+    восстановления после провала progress или ComputePath.
 
     С 08.12 разворот до курса шлёт узел TurnSpin (#4475): штатный Spin в Humble
     читает spin_dist один раз, в конструкторе, и угол с доски до него не доходил.
     TurnSpin счётчик восстановлений не трогает вовсе — порта is_recovery у него нет.
     """
     recovery = _root().find("BehaviorTree/RecoveryNode")
-    follow = recovery.find("PipelineSequence/RecoveryNode[@name='FollowPath']")
+    follow = recovery.find(".//PipelineSequence/RecoveryNode[@name='FollowPath']")
     assert follow.find("Sequence[@name='TurnThenFollow']/Spin") is None
     turn_spin = follow.find("Sequence[@name='TurnThenFollow']/TurnSpin")
     assert turn_spin is not None
@@ -145,6 +145,6 @@ def test_turn_spin_is_not_recovery_while_path_valid():
     plugin = (REPO / "docker" / "main" / "nav2" / "would_spin_on_stall.cpp").read_text(encoding="utf-8")
     turn_spin_class = plugin[plugin.index("class TurnSpin"):plugin.index("}  // namespace rob_box")]
     assert "increment_recovery_count" not in turn_spin_class
-    stuck_spin = recovery.find("./ReactiveFallback/RoundRobin/Spin")
+    stuck_spin = recovery.find(".//ReactiveFallback[@name='SpinFallback']/Spin")
     assert stuck_spin is not None and stuck_spin.get("spin_dist") == "1.57"
     assert stuck_spin.get("is_recovery") in (None, "true")

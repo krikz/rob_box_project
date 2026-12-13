@@ -69,6 +69,7 @@ from .core.safety import Watchdog
 from .core.tars_status import TarsStatusRelay  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
+from .server.client_silence import console_was_driving
 from .server.session import WATCHDOG_TIMEOUT_S as SESSION_WATCHDOG_TIMEOUT_S
 from .server.ws_server import (
     NoOpBridge,
@@ -92,6 +93,7 @@ from .streams.nav_path import (  # noqa: E402
     path_msg_points,
 )
 from .streams.depth import depth_compressed_to_jpeg
+from .streams.local_nav import LocalNavStreams
 from .streams.occupancy import encode_map_2d, grid_to_png
 from .streams.provider import CameraFrame, CameraProvider
 from .streams.registry import STREAM_CATALOG
@@ -249,6 +251,29 @@ def _read_alert_thresholds(node) -> AlertThresholds:
         stuck_cmd_eps=float(node.get_parameter("alert_stuck_cmd_eps").value),
         hold_ms=int(node.get_parameter("alert_hold_ms").value),
     )
+
+
+def _declare_arbiter_state_max_age_s(node) -> float:
+    """Объявить и прочитать параметр ``arbiter_state_max_age_s`` — срок свежести снимка арбитра, секунды (#5621).
+
+    0 — срока нет: консоль на роботе, арбитр на той же плате. Стек площадки (``docker/site``) задаёт срок через
+    ``QUEST_ARBITER_STATE_MAX_AGE_S``: там арбитр слышен только через линк до робота, и без свежего
+    ``/avatar/state`` руль неизвестен — узел его не выдаёт и не держит (``server/arbiter_watch.py``).
+
+    Тип параметра не закреплён: «3» из окружения вместо «3.0» не должно ронять узел на старте. Отрицательное
+    значение читается как 0.
+    """
+    # Импорт здесь, а не в шапке: модуль читают и тесты без ROS, со своим списком заглушек.
+    from rcl_interfaces.msg import ParameterDescriptor
+
+    node.declare_parameter("arbiter_state_max_age_s", 0.0, ParameterDescriptor(dynamic_typing=True))
+    max_age_s = max(0.0, float(node.get_parameter("arbiter_state_max_age_s").value))
+    if max_age_s > 0.0:
+        node.get_logger().info(
+            f"Срок свежести снимка арбитра {max_age_s:.1f} с: без свежего /avatar/state руль неизвестен, "
+            "узел его не выдаёт (консоль площадки, #5621)"
+        )
+    return max_age_s
 
 
 class OdomMotionTracker:
@@ -1175,11 +1200,16 @@ class QuestBridge:
     def tick_publish(self, now_monotonic: float) -> None:
         """Периодическая публикация последнего Twist (30 Гц).
 
-        Если клиент молчит — tick() вернёт None и мы публикуем нули.
+        Пока команда оператора свежа (dead-man 0,5 с) — повторяем её. Команды кончились — ``STOP_TAIL_S`` секунд
+        нулей, чтобы робот встал сразу, а не по сроку контроллера, и дальше тишина: вход ``quest`` в ``twist_mux``
+        гаснет, управление возвращается Nav2 и остальным источникам ниже приоритетом.
+
+        До этой правки нули шли на каждом тике, пока открыт хоть один сеанс консоли: вход ``quest`` (приоритет 90)
+        не гас, и сеанс без руля — открытая вкладка — глушил навигацию. Блокировать источники ниже, пока оператор
+        держит руль, — дело замка ``/teleop_lock`` арбитра (ADR-0081) и нулевых twist самого клиента во взводе.
         """
-        twist = self._teleop.tick(now_monotonic)
+        twist = self._teleop.tick_with_stop_tail(now_monotonic)
         if twist is None:
-            self._publish_zero()
             return
         msg = Twist()
         msg.linear.x = float(twist.linear_x)
@@ -1291,11 +1321,11 @@ class QuestBridge:
     # --- internal --------------------------------------------------------
 
     def _publish_zero(self) -> None:
-        """Шлёт Twist(0,0) в cmd_vel_quest ТОЛЬКО пока есть активная WS-сессия.
+        """Один Twist(0,0) в cmd_vel_quest — разовый стоп: аварийный, при потере руля, на команду под блокировкой.
 
-        Если клиента нет — не публикуем ничего, чтобы:
-        1) не блокировать twist_mux для других источников (joystick/nav2/teleop).
-        2) не лить мусор в cmd_vel_quest когда Quest оффлайн.
+        Только пока есть активный сеанс: без клиента в cmd_vel_quest не пишется ничего. Таймер тика этот метод
+        больше не зовёт (#5634): ноль на каждом тике держал вход quest в twist_mux живым и глушил Nav2 всё время,
+        пока открыт сеанс. Хвост нулей после команд оператора — в tick_publish.
         """
         if self._ws_server.get_active_sessions() == 0:
             return
@@ -1539,6 +1569,33 @@ def _trigger_response_to_dict(response: Any) -> dict:
     return out
 
 
+def _on_client_silence(node: "QuestNode", now: float) -> None:
+    """Клиенты консоли молчат дольше порога сторожа (ADR-0027 §3.3).
+
+    Аварийный стоп — только если консоль роботом управляла (``client_silence.console_was_driving``, #5642). Сеанс,
+    который только смотрел, робота не останавливает: иначе заминка связи у зрителя ставит автономную поездку.
+    Молчащие сеансы закрываются в обоих случаях.
+    """
+    bridge = node.bridge
+    driving = console_was_driving(
+        command_age_s=bridge._teleop.command_age_s(now),
+        arbiter_holder=node.ws_server._arbiter_floor.holder(),
+        nav_goal_active=bridge._nav2 is not None and bridge._nav2.has_active_goal(),
+    )
+    if driving:
+        node.get_logger().warning("🛑 Watchdog tripped — emergency stop (Quest client silent)")
+        bridge.publish_emergency()
+        bridge.emergency_stop()
+    else:
+        node.get_logger().info(
+            "Quest client silent — консоль роботом не управляла (команд, руля и своей цели нет): робота не трогаю"
+        )
+    # Блокировку руля снимает только новый HELLO, поэтому сеанс молчащего
+    # клиента закрываем тут же, не дожидаясь сторожа сеанса: тот проверяет
+    # реже и короткую тишину пропускает (#5579).
+    close_sessions_on_client_silence(node.ws_server)
+
+
 class QuestNode(Node):
     """Главная ROS2-нода rob_box_quest.
 
@@ -1611,9 +1668,12 @@ class QuestNode(Node):
                 "любой Quest-клиент может публиковать cmd_vel_quest без floor-а. "
                 "Рекомендуемый default=True (issue #2190). Проверьте launch-файл."
             )
+        self._arbiter_state_max_age_s = _declare_arbiter_state_max_age_s(self)
         self._alert_thresholds = _read_alert_thresholds(self)
 
-        # Publishers (см. twist_mux.yaml: priority 40 quest, 255 emergency).
+        # Publishers (docker/main/config/twist_mux/twist_mux.yaml: quest — приоритет 90, срок 0,5 с; emergency — 255).
+        # Пока в cmd_vel_quest идут сообщения, twist_mux не слышит Nav2: узел пишет туда только команды оператора
+        # и короткий хвост нулей после них (tick_publish, #5634).
         _RE = QoSProfile(
             reliability=ReliabilityPolicy.RELIABLE,
             history=HistoryPolicy.KEEP_LAST,
@@ -2012,11 +2072,28 @@ class QuestNode(Node):
         def _nav_path_sub():
             return self.create_subscription(Path, "/plan", self._on_nav_plan, _RE)
 
+        # Слои местной навигации (issue #5660): локальный костмап и траектория
+        # контроллера. Кадры собирает LocalNavStreams; подписки — тем же
+        # demand-механизмом: слой никто не смотрит — тему робота не слушаем,
+        # и через шлюз площадки она не идёт. Мост создаётся ниже, поэтому
+        # отправка связана поздно — лямбдой: с ``self.bridge.publish_frame``
+        # напрямую узел падал на старте (выкатка 13.12.2026; порядок в
+        # ``__init__`` сторожит test_quest_node_init_order.py).
+        self._local_nav = LocalNavStreams(
+            lambda ui_name, payload: self.bridge.publish_frame(ui_name, payload),
+            lambda: self._latest_odom,
+        )
         self._camera_factories = {
             "camera_rear": _camera_rear_sub,
             "camera_ceiling": _camera_ceiling_sub,
             "camera_oak_depth": _camera_oak_depth_sub,
             "nav_path": _nav_path_sub,
+            "costmap_local": lambda: self.create_subscription(
+                OccupancyGrid, "/local_costmap/costmap", self._local_nav.on_costmap, _RE
+            ),
+            "nav_local_path": lambda: self.create_subscription(
+                Path, "/local_plan", self._local_nav.on_local_plan, _RE
+            ),
         }
         # map_2d (0x1103): SLAM-карта rtabmap. Публикуется TRANSIENT_LOCAL
         # (latched) — подписка обязана совпадать, иначе уже опубликованная
@@ -2082,6 +2159,7 @@ class QuestNode(Node):
             bridge=NoOpBridge(),
             pin=ACTIVE_PIN,
             require_teleop_floor=self._require_teleop_floor,
+            arbiter_state_max_age_s=self._arbiter_state_max_age_s,
         )
         self.bridge = QuestBridge(
             node=self,
@@ -2629,18 +2707,11 @@ class QuestNode(Node):
         self.bridge.tick_voice_audio(now)
 
     def _on_watchdog_timer(self) -> None:
-        # Edge-triggered: один раз на trip → один WARNING + один emergency.
-        # Повторные тики до feed()/reset() — no-op (анти-спам).
-        if self.bridge.watchdog_consume_trip(time.monotonic()):
-            self.get_logger().warning(
-                "🛑 Watchdog tripped — emergency stop (Quest client silent)"
-            )
-            self.bridge.publish_emergency()
-            self.bridge.emergency_stop()
-            # Блокировку руля снимает только новый HELLO, поэтому сеанс
-            # молчащего клиента закрываем тут же, не дожидаясь сторожа
-            # сеанса: тот проверяет реже и короткую тишину пропускает (#5579).
-            close_sessions_on_client_silence(self.ws_server)
+        # Edge-triggered: один раз на trip. Повторные тики до feed()/reset() —
+        # no-op (анти-спам). Что делать с тишиной — в _on_client_silence.
+        now = time.monotonic()
+        if self.bridge.watchdog_consume_trip(now):
+            _on_client_silence(self, now)
 
     def _on_battery_json(self, msg: String) -> None:
         """JSON-снапшот сенсор-борда (std_msgs/String) → battery_pct / battery_v."""
