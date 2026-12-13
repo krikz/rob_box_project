@@ -25,8 +25,14 @@ WSS protocol contract: [`docs/architecture/meta-quest-api.md`](../../../docs/arc
   main wall-screen for the front camera (TARS wings hinged to its sides),
   ceiling screen for `camera_ceiling`, side video panel at +108°
   (`camera_oak_depth`, behind the TARS2 wing), LiDAR overlay, HUD strip
-  (status table · voice · ARM) above the wall-screen, procedural bridge shell
-  (side/back walls, ceiling — `scene/bridge_shell.ts`).
+  (status table · voice · ARM) above the wall-screen.
+- **Surroundings** (issue #5663): the bridge stands in open space — dark deck
+  to the horizon, sky dome with a horizon glow, stars
+  (`scene/bridge_backdrop.ts`). No walls: on a large floor the map, the path
+  and the costmap run tens of metres past where the walls used to stand.
+  `?env=void|stars|blackhole` picks the look, `?env=room` brings back the old room
+  with walls and ceiling (`scene/bridge_shell.ts`, `bridge_walls.optimized.glb`)
+  for comparison.
 - **Voice pipeline panel**: always-visible 3D panel on the left (−100°),
   showing `voice → STT → LLM → TTS → speaker` with per-stage toggles, six
   style presets + output language, and a TTS voice button opening the TTS

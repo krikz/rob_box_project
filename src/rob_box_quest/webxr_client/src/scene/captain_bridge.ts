@@ -17,6 +17,14 @@ import { FpsMeter } from "./fps_meter";
 import { readXrSnapshot, type XrSnapshot } from "../diag/xr_snapshot";
 import { handRenderLoopToXr, isStrayRender, takeRenderLoopFromXr } from "./xr_render_loop";
 import { createBridgeShell, type HudBezelRect } from "./bridge_shell";
+import {
+  DEFAULT_SURROUNDINGS,
+  OPEN_CAMERA_FAR_M,
+  OPEN_FOG,
+  createBridgeBackdrop,
+  type BridgeBackdropHandle,
+  type BridgeSurroundings
+} from "./bridge_backdrop";
 import { createStatusHud, type RobotStatus, type StatusHud } from "./status_hud";
 import { PointerSystem, type PointerRay } from "../interaction/pointer";
 import { createPointerBeam, type PointerBeamHandle } from "../interaction/pointer_beam";
@@ -377,6 +385,12 @@ export interface CaptainBridgeOptions {
    */
   environmentBaseUrl?: string | null;
   /**
+   * Вид окружения (issue #5663): открытое пространство («void», «stars»,
+   * «blackhole») или прежняя комната со стенами («room»). По умолчанию —
+   * `DEFAULT_SURROUNDINGS`.
+   */
+  surroundings?: BridgeSurroundings;
+  /**
    * AV-25: layout-store. Если не передавать — используется window.localStorage.
    * Для unit-тестов инжектится in-memory store. `null` отключает persist
    * (например, для тестов, которые не должны трогать реальный storage).
@@ -565,7 +579,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setClearColor(0x0a0d11, 1);
+  // Открытое пространство или комната со стенами (issue #5663).
+  const surroundings = opts.surroundings ?? DEFAULT_SURROUNDINGS;
+  const backdrop: BridgeBackdropHandle | null = surroundings === "room" ? null : createBridgeBackdrop(surroundings);
+  const backgroundColor = backdrop ? backdrop.fogColor : 0x0a0d11;
+  renderer.setClearColor(backgroundColor, 1);
 
   // Заливки текстур — в начале кадра, до отрисовки (issue #5539). Планировщик
   // ставим до создания панелей: все их `markTextureDirty` идут через него.
@@ -574,13 +592,17 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   const lateUploads = watchLateUploads(renderer.getContext());
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0x0a0d11, 6, 16);
+  // В комнате дымка прячет край пола за стенами (6 → 16 м). В открытом
+  // пространстве она уводит палубу в цвет горизонта, а камера видит до купола.
+  scene.fog = backdrop
+    ? new THREE.Fog(backgroundColor, OPEN_FOG.near, OPEN_FOG.far)
+    : new THREE.Fog(backgroundColor, 6, 16);
 
   const camera = new THREE.PerspectiveCamera(
     70,
     window.innerWidth / window.innerHeight,
     0.05,
-    50
+    backdrop ? OPEN_CAMERA_FAR_M : 50
   );
   camera.position.set(0, EYE_HEIGHT_M, 0);
 
@@ -592,23 +614,29 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   dir.position.set(2, 4, 1);
   scene.add(dir);
 
-  // Пол: grid + solid plane.
-  const grid = new THREE.GridHelper(20, 20, 0x444a52, 0x2a2f36);
-  grid.position.y = 0;
-  scene.add(grid);
-  const floorGeom = new THREE.PlaneGeometry(20, 20);
-  const floorMat = new THREE.MeshStandardMaterial({
-    color: 0x14181f,
-    roughness: 0.95,
-    metalness: 0.0
-  });
-  const floor = new THREE.Mesh(floorGeom, floorMat);
-  floor.rotation.x = -Math.PI / 2;
-  scene.add(floor);
+  if (backdrop) {
+    // Открытое пространство: небо, палуба до горизонта и её сетка у ног.
+    scene.add(backdrop.object);
+  } else {
+    // Комната: пол 20 × 20 м с сеткой, край прячут стены.
+    const grid = new THREE.GridHelper(20, 20, 0x444a52, 0x2a2f36);
+    grid.position.y = 0;
+    scene.add(grid);
+    const floorGeom = new THREE.PlaneGeometry(20, 20);
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: 0x14181f,
+      roughness: 0.95,
+      metalness: 0.0
+    });
+    const floor = new THREE.Mesh(floorGeom, floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    scene.add(floor);
+  }
 
-  // Оболочка мостика: стены по бокам и сзади, потолок, шапка под
-  // HUD-полосой (bridge_shell.ts). Процедурная — стоит и без GLB-окружения.
-  const shell = createBridgeShell({ hudBezel: hudStripBezel() });
+  // Оболочка мостика (bridge_shell.ts). Процедурная — стоит и без
+  // GLB-окружения. В комнате это стены по бокам и сзади, потолок и шапка под
+  // HUD-полосой; в открытом пространстве — одна подложка HUD-полосы.
+  const shell = createBridgeShell({ hudBezel: hudStripBezel(), enclosure: backdrop === null });
   scene.add(shell.object);
 
   // Маркер позиции пользователя.
@@ -1128,6 +1156,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       environment = await loadBridgeAssets(scene, renderer, {
         baseUrl: environmentBaseUrl,
         camera,
+        // В открытом пространстве стен нет (issue #5663).
+        walls: backdrop === null,
       });
       placeHeroProps(environment);
       // Текстуры окружения — на GPU сразу, а не когда оператор впервые
@@ -1741,6 +1771,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     environment?.dispose();
     armTexture.dispose();
     shell.dispose();
+    backdrop?.dispose();
     statusHud.dispose();
     consoleFolds.dispose();
     supervisorPanel.dispose();

@@ -15,6 +15,7 @@
 import type * as THREE from "three";
 import { Connection, type ConnectionOptions } from "./wire/connection";
 import { createCaptainBridge, MAIN_SCREEN_TOPIC, type BridgeUploadStats } from "./scene/captain_bridge";
+import { surroundingsFromSearch } from "./scene/bridge_backdrop";
 import { buildClientReport, RenderReportCollector, REPORT_INTERVAL_MS } from "./diag/render_report";
 import {
   SubscriptionManager,
@@ -524,6 +525,8 @@ export function bootstrap(opts: BootstrapOptions): {
   const bridge = createCaptainBridge({
     canvas: opts.canvas,
     enableXr: true,
+    // issue #5663: вид окружения — из адреса (`?env=room` — прежняя комната).
+    surroundings: surroundingsFromSearch(typeof window !== "undefined" ? window.location.search : ""),
     onFrame: (nowMs, renderMs, stray) => renderReport.noteFrame(nowMs, renderMs, stray),
     // Панель сменила стрим через меню (R10, closes #2236):
     //   1) Шлём `stream_select` — мета-команду UI: сервер проверяет, что
