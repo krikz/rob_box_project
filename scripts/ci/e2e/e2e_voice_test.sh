@@ -925,7 +925,7 @@ _read_dialog_param() {  # $1 = имя параметра /dialog_node → True|F
 }
 reset_dialog_v2_session_for_act() {
     local out
-    out="$(robot_ros "timeout 30 ros2 service call /dialog/control rob_box_dialog_msgs/srv/DialogControl '{action: 2, set_by: tars}'" 2>&1)"
+    out="$(robot_ros "/ros_scripts/ros_tool.sh -t 30 ros2 service call /dialog/control rob_box_dialog_msgs/srv/DialogControl '{action: 2, set_by: tars}'" 2>&1)"
     if printf '%s' "$out" | grep -q 'ok=True'; then
         log "🧹 dialog_node (v2): новая сессия перед актом (/dialog/control reset, $(printf '%s' "$out" | grep -oE 'epoch=[0-9]+' | tail -1)) — ходы прошлых актов LLM не увидит"
         return 0
