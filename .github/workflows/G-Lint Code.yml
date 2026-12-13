@@ -75,10 +75,13 @@ jobs:
 
       # ADR-0166: протухшие пути в живых документах. Пути scripts/ docker/ src/ .github/ в docs/**/*.md и README*.md
       # обязаны существовать; docs/adr, docs/research, датированные планы и файлы с меткой stale-paths: ignore-file
-      # не проверяются. Hard gate.
+      # не проверяются. С 13.12.2026 тот же гард сверяет относительные ссылки markdown: путь считается от каталога
+      # документа и обязан существовать (#5606: 82 ссылки вели в никуда). Hard gate.
+      # Самопроверка гарда до этой правки не шла ни в одном workflow (класс ADR-0057).
       - name: Doc paths guard
         run: |
           python -X utf8 scripts/lint/doc_paths_check.py
+          python -X utf8 -m unittest scripts.lint.test_doc_paths_check -v
 
       # issue #2232: сторож против повторения дыры «пакет с тестами есть,
       # в CI не запускается». Сверяет, что каждый src/rob_box_*/test/

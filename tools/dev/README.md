@@ -324,10 +324,10 @@ ros2 run tf2_tools view_frames
 
 ## 🔗 Связанные документы
 
-- [Zenoh Configuration](../docs/architecture/ZENOH_SETUP.md)
-- [AprilTag Setup](../docs/guides/APRILTAG_SETUP.md)
-- [Camera Configuration](../docs/guides/OAK_D_SETUP.md)
-- [RViz2 Visualization](../docs/guides/RVIZ_SETUP.md)
+- [Zenoh на машине разработчика](../../.agents/skills/zenoh-dev-setup/SKILL.md)
+- [AprilTag](../../docs/guides/APRILTAG_INTEGRATION_QUICKREF.md)
+- [Vision Pi и камера OAK-D](../../docs/guides/VISION_PI_SETUP.md)
+- [RViz2 Visualization](../../docs/guides/VISUALIZATION.md)
 
 ---
 

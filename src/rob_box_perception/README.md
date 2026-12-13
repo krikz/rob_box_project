@@ -125,8 +125,8 @@ Capability-honest (ADR-0018): `hailo_enabled=true` без `/dev/hailo0` / HEF /
 numpy / cv2 / hailo_platform → WARN-лог, нода деградирует в stub-режим.
 Pre-flight check через OpaqueFunction запускается ДО ноды и логирует причину.
 
-Подробности: [`docs/adr/0089-ai-hat-plus-deployment.md`](../../../adr/0089-ai-hat-plus-deployment.md),
-[`docs/adr/0110-vision-hailo-launch-file-decoupling.md`](../../../adr/0110-vision-hailo-launch-file-decoupling.md).
+Подробности: [`docs/adr/0089-ai-hat-plus-deployment.md`](../../docs/adr/0089-ai-hat-plus-deployment.md),
+[`docs/adr/0110-vision-hailo-launch-file-decoupling.md`](../../docs/adr/0110-vision-hailo-launch-file-decoupling.md).
 
 ### reflection_node
 **Статус:** ✅ Работает (с DeepSeek API)

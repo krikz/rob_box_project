@@ -186,6 +186,6 @@ ping 10.1.1.21
 
 ## 📚 См. также
 
-- [Voice Assistant Documentation](../docs/packages/rob_box_voice/)
-- [SSML Guide](../docs/packages/rob_box_voice/SSML_GUIDE.md)
-- [Animations](../docs/packages/rob_box_animations/)
+- [Voice Assistant Documentation](../../src/rob_box_voice/README.md)
+- [SSML Guide](../../src/rob_box_voice/docs/SILERO_SSML_CONFIGURATION.md)
+- [Animations](../../src/rob_box_animations/README.md)

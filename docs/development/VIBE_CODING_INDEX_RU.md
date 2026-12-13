@@ -25,10 +25,10 @@
 ### Для начала работы
 
 **Быстрый старт** (5 минут):
-1. 📄 [VIBE_CODING_SUMMARY.md](./VIBE_CODING_SUMMARY.md) - Общий обзор
+1. 📄 [VIBE_CODING_SUMMARY.md](archive/VIBE_CODING_SUMMARY.md) - Общий обзор
 
 **Для разработчиков** (30 минут):
-1. 📘 [VIBE_CODING_ARCHITECTURE.md](./VIBE_CODING_ARCHITECTURE.md) - Принципы и паттерны
+1. 📘 [VIBE_CODING_ARCHITECTURE.md](archive/VIBE_CODING_ARCHITECTURE.md) - Принципы и паттерны
 2. 📄 [VIBE_CODING_QUICK_REF.md](./VIBE_CODING_QUICK_REF.md) - Быстрый справочник
 
 **Для AI агентов** (10 минут):
@@ -38,24 +38,24 @@
 ### Детальные планы по пакетам
 
 **Voice Assistant** (rob_box_voice):
-- 📋 [REFACTORING_PLAN_VOICE.md](./REFACTORING_PLAN_VOICE.md)
+- 📋 [REFACTORING_PLAN_VOICE.md](archive/REFACTORING_PLAN_VOICE.md)
 - 🎯 Цель: 2313 LOC → 15 модулей по ~200 LOC
 - ⏱️ Время: 4 недели
 
 **Perception** (rob_box_perception):
-- 📋 [REFACTORING_PLAN_PERCEPTION.md](./REFACTORING_PLAN_PERCEPTION.md)
+- 📋 [REFACTORING_PLAN_PERCEPTION.md](archive/REFACTORING_PLAN_PERCEPTION.md)
 - 🎯 Цель: 877 LOC → 12 модулей по ~180 LOC
 - ⏱️ Время: 4 недели
 
 **MCP Tools** (rob_box_mcp_tools):
-- 📋 [REFACTORING_PLAN_MCP_TOOLS.md](./REFACTORING_PLAN_MCP_TOOLS.md)
+- 📋 [REFACTORING_PLAN_MCP_TOOLS.md](archive/REFACTORING_PLAN_MCP_TOOLS.md)
 - 🎯 Цель: 595 LOC → 10 модулей по ~190 LOC
 - ⏱️ Время: 4 недели
 
 ### Управление проектом
 
 **Общий план**:
-- 🗓️ [REFACTORING_ROADMAP.md](./REFACTORING_ROADMAP.md)
+- 🗓️ [REFACTORING_ROADMAP.md](archive/REFACTORING_ROADMAP.md)
 - 📊 График на 12 недель
 - ✅ Метрики и отслеживание прогресса
 
@@ -167,25 +167,25 @@
 
 ### Вариант 1: Ознакомительный (1 час)
 
-1. Прочитать [VIBE_CODING_SUMMARY.md](./VIBE_CODING_SUMMARY.md) - 15 мин
+1. Прочитать [VIBE_CODING_SUMMARY.md](archive/VIBE_CODING_SUMMARY.md) - 15 мин
 2. Прочитать [VIBE_CODING_QUICK_REF.md](./VIBE_CODING_QUICK_REF.md) - 10 мин
-3. Посмотреть [REFACTORING_ROADMAP.md](./REFACTORING_ROADMAP.md) - 20 мин
+3. Посмотреть [REFACTORING_ROADMAP.md](archive/REFACTORING_ROADMAP.md) - 20 мин
 4. Выбрать пакет и просмотреть его план - 15 мин
 
 **Результат**: Понимание проблемы и подхода
 
 ### Вариант 2: Полное погружение (3 часа)
 
-1. Прочитать [VIBE_CODING_ARCHITECTURE.md](./VIBE_CODING_ARCHITECTURE.md) - 30 мин
+1. Прочитать [VIBE_CODING_ARCHITECTURE.md](archive/VIBE_CODING_ARCHITECTURE.md) - 30 мин
 2. Прочитать [VIBE_CODING_QUICK_REF.md](./VIBE_CODING_QUICK_REF.md) - 10 мин
 3. Прочитать все 3 REFACTORING_PLAN_*.md - 2 часа
-4. Прочитать [REFACTORING_ROADMAP.md](./REFACTORING_ROADMAP.md) - 20 мин
+4. Прочитать [REFACTORING_ROADMAP.md](archive/REFACTORING_ROADMAP.md) - 20 мин
 
 **Результат**: Полное понимание архитектуры и плана
 
 ### Вариант 3: Для старта работы (2 часа)
 
-1. Прочитать [VIBE_CODING_ARCHITECTURE.md](./VIBE_CODING_ARCHITECTURE.md) - 30 мин
+1. Прочитать [VIBE_CODING_ARCHITECTURE.md](archive/VIBE_CODING_ARCHITECTURE.md) - 30 мин
 2. Прочитать [VIBE_CODING_QUICK_REF.md](./VIBE_CODING_QUICK_REF.md) - 10 мин
 3. Детально изучить план для ОДНОГО пакета - 1 час
 4. Попробовать извлечь первый модуль - 20 мин

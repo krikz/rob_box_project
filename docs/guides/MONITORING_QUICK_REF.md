@@ -65,7 +65,7 @@ http://<monitoring-ip>:3000/d/rob_box_demo_3?kiosk
 http://<monitoring-ip>:3000/d/rob_box_demo_4?kiosk
 ```
 
-📖 **Документация:** [DEMO_DASHBOARDS.md](../docker/monitoring/DEMO_DASHBOARDS.md)
+📖 **Документация:** [DEMO_DASHBOARDS.md](../../docker/monitoring/DEMO_DASHBOARDS.md)
 
 ## 🔗 Доступ к сервисам
 
@@ -122,4 +122,4 @@ docker exec promtail-vision wget -qO- http://10.1.1.10:3100/ready
 
 ## 📖 Полная документация
 
-См. [MONITORING_SYSTEM.md](guides/MONITORING_SYSTEM.md)
+См. [MONITORING_SYSTEM.md](MONITORING_SYSTEM.md)

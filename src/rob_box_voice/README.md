@@ -490,7 +490,7 @@ ssml = '<speak><prosody rate="slow">Очень медленно.</prosody></spea
 ssml = '<speak><prosody pitch="high">Высокий голос</prosody></speak>'
 ```
 
-См. [ROBBOX_ORIGINAL_VOICE_IMPLEMENTATION.md](../../docs/development/ROBBOX_ORIGINAL_VOICE_IMPLEMENTATION.md) для деталей.
+См. [ROBBOX_ORIGINAL_VOICE_IMPLEMENTATION.md](../../docs/development/archive/ROBBOX_ORIGINAL_VOICE_IMPLEMENTATION.md) для деталей.
 
 ## Топики
 
@@ -530,8 +530,8 @@ ssml = '<speak><prosody pitch="high">Высокий голос</prosody></speak>
 **Решение**: Разбиение на модули <300 LOC с четким разделением ответственности
 
 **Документация**:
-- [Архитектура Vibe Coding](../../docs/development/VIBE_CODING_ARCHITECTURE.md) - Принципы и паттерны
-- [План рефакторинга Voice](../../docs/development/REFACTORING_PLAN_VOICE.md) - Детальный план
+- [Архитектура Vibe Coding](../../docs/development/archive/VIBE_CODING_ARCHITECTURE.md) - Принципы и паттерны
+- [План рефакторинга Voice](../../docs/development/archive/REFACTORING_PLAN_VOICE.md) - Детальный план
 - [Quick Reference для AI](../../docs/development/VIBE_CODING_QUICK_REF.md) - Быстрый справочник
 
 **Целевая структура**:
