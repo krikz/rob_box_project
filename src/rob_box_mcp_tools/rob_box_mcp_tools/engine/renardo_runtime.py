@@ -13,10 +13,11 @@
 3. ``/g_new 1`` — группа, в которую Renardo шлёт ноты (без неё «Group 1 not found» на каждый ``/s_new``);
 4. ``sdef.add()`` всех SynthDef с паузой 0.1 с на каждые 5 (live 12.08: залп рвал UDP-буфер sclang),
    эффекты ``effect_manager.reload()`` (live 05.08: без них ``reverb``/``volume`` not found — тишина),
-   5 с на компиляцию, проба критичных синтов ``/s_new`` с досылкой пропавших (до 3 раундов);
+   5 с на компиляцию, проба критичных синтов ``/s_new`` пачками (:mod:`.synth_probe`) с досылкой пропавших
+   (до 3 раундов);
 5. подтверждённая палитра — строки прелоада ``SynthDef in scsynth: X`` из лога sclang (#2838).
 
-Шаги 1–4 занимают на роботе около 30 с, поэтому сервер тулов поднимает Renardo в фоне
+Шаги 1–4 на роботе долгие (с пробой по одному синту — 35 с), поэтому сервер тулов поднимает Renardo в фоне
 (:meth:`RenardoRuntime.boot_in_background`, #5636): тулы отвечают сразу, а заказ музыки до конца подъёма получает
 отказ ``renardo_booting`` — без ожидания и без отложенного запуска.
 """
@@ -38,6 +39,7 @@ from rob_box_voice.core.sc_only_custom_synthdefs import (
 
 from . import master_gain as gain_confirm
 from . import renardo_adapter
+from . import synth_probe
 
 #: Синты, которые проверяются ``/s_new`` после прелоада и досылаются, если пропали (live 12.08, 30.08: синт
 #: из палитры не доехал до scsynth — трек без темы). Палитра движка v2 (ADR-0152 PR-6) — в конце.
@@ -247,10 +249,10 @@ class RenardoRuntime:
     def boot_in_background(self) -> threading.Thread:
         """Поднять Renardo в своём потоке и сразу вернуться (#5636).
 
-        Подъём занимает около 30 с: отправка SynthDef-ов с паузами, 5 с на компиляцию, проба критичных синтов
-        (до 0,4 с на каждый). Сервер тулов, который ждал его в конструкторе, всё это время не отвечал ни одному
-        тулу. Пока подъём идёт, :attr:`booting` истинно, :meth:`context` пуст и никого не держит: заказ музыки
-        получает отказ ``renardo_booting``, остальные тулы работают.
+        Подъём долгий: отправка SynthDef-ов с паузами, 5 с на компиляцию, проба критичных синтов. Сервер тулов,
+        который ждал его в конструкторе, всё это время (до 35 с) не отвечал ни одному тулу. Пока подъём идёт,
+        :attr:`booting` истинно, :meth:`context` пуст и никого не держит: заказ музыки получает отказ
+        ``renardo_booting``, остальные тулы работают.
         """
         self._booting = True  # до старта потока: заказ, пришедший раньше него, не начнёт второй подъём сам
         thread = threading.Thread(target=self.boot, name="renardo-boot", daemon=True)
@@ -274,31 +276,12 @@ class RenardoRuntime:
         self._resend_missing(rt)
 
     def _probe_missing(self, names: Any) -> list:
-        """Синты из ``names``, которых нет в scsynth: пробный ``/s_new`` с ``amp 0`` и сразу ``/n_free``.
+        """Синты из ``names``, которых нет в scsynth: пробные ноды пачками, ответ — по имени синта.
 
-        Пропавшим считается только настоящий «SynthDef X not found» (не «Command not found»: адрес ``/s_new``
-        обязан быть выровнен, live 13.08). Тег ``,siiisf``: имя контрола ``amp`` — строка (#1444, свист).
+        Проба по одному синту платила таймаут 0,4 с за каждый живой синт — около 22 с на 56 критичных (#5636);
+        как устроена пачка и почему ответ привязан к имени — :mod:`.synth_probe`.
         """
-        missing: list = []
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.settimeout(0.4)
-            for i, name in enumerate(names):
-                node_id = 9000 + i
-                try:
-                    sock.sendto(osc_message("/s_new", name, node_id, 0, 1, "amp", 0.0), (self.SC_HOST, self.SC_PORT))
-                    data, _ = sock.recvfrom(512)
-                    if b"SynthDef" in data and b"not found" in data:
-                        missing.append(name)
-                        continue
-                except socket.timeout:
-                    pass  # нет ответа — нода создана
-                except OSError:
-                    continue
-                try:
-                    sock.sendto(osc_message("/n_free", node_id), (self.SC_HOST, self.SC_PORT))
-                except OSError:
-                    pass
-        return missing
+        return synth_probe.probe_missing(names, (self.SC_HOST, self.SC_PORT), osc_message)
 
     def _resend_missing(self, rt: Any, max_rounds: int = 3) -> None:
         """До ``max_rounds`` раундов: проба критичных синтов и досылка пропавших (live 12.08: UDP drops)."""
