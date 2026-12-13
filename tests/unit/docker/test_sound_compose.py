@@ -168,7 +168,6 @@ def test_sensor_bridge_is_opt_in_and_runs_only_the_bridge_node() -> None:
     svc = _compose(SOUND)["services"]["sensor-bridge"]
     assert svc["profiles"] == ["sensors"], "sensor-bridge не должен стартовать по умолчанию"
     assert svc["mem_limit"] == "128m"
-    assert "/dev/sensor_hub:/dev/sensor_hub" in svc["devices"]
     env = _env(svc)
     assert env["SENSOR_UART_PORT"] == "/dev/sensor_hub"
     assert env["SENSOR_UART_BAUD"] == "115200"
@@ -178,6 +177,21 @@ def test_sensor_bridge_is_opt_in_and_runs_only_the_bridge_node() -> None:
     assert "ros2 run rob_box_perception perception_bridge" in cmd[-1]
     # не весь internal_dialogue_docker.launch.py: context_aggregator остаётся на Main Pi
     assert "launch" not in cmd[-1]
+
+
+def test_sensor_bridge_sees_the_live_dev_and_may_open_only_usb_serial_devices() -> None:
+    """Плата может быть не воткнута и может быть перевоткнута (#5611): контейнер не привязан к номеру устройства.
+
+    ``devices:`` запоминает номер устройства при создании контейнера. Без платы контейнер тогда не создаётся, а
+    после перетыкания (плата стала ttyACM1) старый контейнер её не видит. Поэтому каталог ``/dev`` смонтирован
+    целиком и только на чтение, а право открывать дано двум классам устройств: ttyACM (166) и ttyUSB (188).
+    """
+    svc = _compose(SOUND)["services"]["sensor-bridge"]
+    assert "devices" not in svc, "номер устройства не закрепляется при создании контейнера"
+    assert "/dev:/dev:ro" in svc["volumes"]
+    assert sorted(svc["device_cgroup_rules"]) == ["c 166:* rmw", "c 188:* rmw"]
+    assert not svc.get("privileged"), "мосту хватает двух классов устройств, привилегии не нужны"
+    assert svc["restart"] == "unless-stopped", "после перезагрузки платы контейнер возвращает docker"
 
 
 def test_perception_image_has_pyserial() -> None:

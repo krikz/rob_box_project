@@ -8,8 +8,11 @@ perception_bridge.py - мост платы датчиков робота в ROS 
 * ``/sensors/data`` - снимок показаний платы, JSON, на каждое сообщение Status (раз в секунду);
 * ``/perception/health`` - здоровье самого моста, JSON.
 
-Порт задают переменные ``SENSOR_UART_PORT`` и ``SENSOR_UART_BAUD``. Если порта нет (узел
-запущен там, где платы нет), мост работает заглушкой: ничего не читает и таймеров не заводит.
+Порт задают переменные ``SENSOR_UART_PORT`` и ``SENSOR_UART_BAUD``. Порт назван, а платы нет -
+мост ждёт её: раз в секунду пробует открыть порт и начинает обмен, когда плата появилась. Так же
+он переживает перетыкание: пропавший порт закрывает и ждёт снова. Порт не назван и порта по
+умолчанию нет (узел запущен там, где платы не бывает) - мост работает заглушкой: ничего не читает
+и таймеров не заводит.
 
 Параметр ``simulation`` (``keep`` | ``on`` | ``off``; начальное значение - из переменной
 ``SENSOR_HUB_SIMULATE``) просит плату включить или выключить имитацию датчиков. Его можно
@@ -35,8 +38,9 @@ SENSOR_READ_PERIOD = 0.1   # 10 Hz
 HEALTH_PERIOD = 1.0        # 1 Hz
 DATA_TIMEOUT = 3.0         # столько секунд без кадров - данные устарели
 READ_CHUNK = 4096
-#: Столько сбоев порта подряд - и узел завершается: после переподключения USB у платы может
-#: смениться номер устройства, и вернуть его в контейнер способен только перезапуск.
+#: Столько сбоев порта подряд - и мост считает, что плата пропала: закрывает порт и ждёт её снова.
+#: Порт открывается заново по имени (``/dev/sensor_hub``), так что новый номер устройства после
+#: перетыкания не мешает.
 MAX_PORT_FAILURES = 20
 STATUS_HEALTHY = 'HEALTHY'
 STATUS_DEGRADED = 'DEGRADED'
@@ -89,14 +93,24 @@ class PerceptionBridge(Node):
         self._health_period = float(self.get_parameter('health_period').value)
 
         # ---- UART ---------------------------------------------------------
-        port = os.getenv('SENSOR_UART_PORT', DEFAULT_UART_PORT)
+        named_port = os.getenv('SENSOR_UART_PORT')
+        port = named_port or DEFAULT_UART_PORT
         baud = int(os.getenv('SENSOR_UART_BAUD', str(DEFAULT_UART_BAUD)))
+        self._port = port
+        self._baud = baud
         self._uart = _open_uart(port, baud)
-        self._stub_mode = self._uart is None
+        # Порт назван явно - плату ждут: мост работает и без неё и подхватит её, когда появится.
+        self._wait_for_device = self._uart is not None or bool(named_port)
+        self._stub_mode = not self._wait_for_device
+        self._device_lost = False
         if self._stub_mode:
             self.get_logger().warn(
                 f'Sensor UART {port} not available; reads will no-op until '
                 f'hardware is attached.'
+            )
+        elif self._uart is None:
+            self.get_logger().warn(
+                f'Sensor UART {port} is not there yet; waiting for the sensor hub'
             )
 
         # ---- Обмен с платой -----------------------------------------------
@@ -188,10 +202,39 @@ class PerceptionBridge(Node):
                 f'UART {action} failed ({self._port_failures} in a row): {exc}'
             )
         if self._port_failures >= MAX_PORT_FAILURES:
-            self.get_logger().error(
-                'Sensor UART is gone; exiting so the service restarts with a fresh device'
-            )
-            raise SystemExit(1)
+            self._drop_port()
+
+    def _drop_port(self) -> None:
+        """Плата пропала: закрыть порт и ждать, когда она появится снова."""
+        self.get_logger().error(
+            f'Sensor UART {self._port} is gone; waiting for the sensor hub to come back'
+        )
+        try:
+            if self._uart is not None:
+                self._uart.close()
+        except Exception:
+            pass
+        self._uart = None
+        self._port_failures = 0
+        self._device_lost = True
+        self._wait_for_device = True
+
+    def _ensure_port(self) -> None:
+        """Пока платы нет - раз в такт здоровья пробовать открыть порт заново."""
+        if self._uart is not None or not self._wait_for_device:
+            return
+        uart = _open_uart(self._port, self._baud)
+        if uart is None:
+            return
+        self._uart = uart
+        # Плата могла перезагрузиться или смениться: обмен начинается с чистого листа.
+        self._session = HubSession()
+        self._port_failures = 0
+        self._device_lost = False
+        self._reported_errors = ()
+        self._reported_simulation = None
+        self._apply_simulation_parameter()
+        self.get_logger().info(f'Sensor UART {self._port} opened; talking to the sensor hub')
 
     # -----------------------------------------------------------------------
     # Что плата рассказала о себе
@@ -260,6 +303,8 @@ class PerceptionBridge(Node):
 
     def _health_status(self, age: Optional[float]) -> str:
         session = self._session
+        if self._device_lost:
+            return STATUS_DEGRADED   # плата была и пропала
         bad = session.crc_errors + session.undecodable
         if session.frames == 0 and bad == 0:
             return STATUS_UNKNOWN
@@ -269,6 +314,7 @@ class PerceptionBridge(Node):
         return STATUS_DEGRADED if any(reasons) else STATUS_HEALTHY
 
     def _publish_health(self) -> None:
+        self._ensure_port()
         self._apply_simulation_parameter()
         session = self._session
         now = time.monotonic()
@@ -285,6 +331,7 @@ class PerceptionBridge(Node):
             'frames_lost': session.lost,
             'published': self._published,
             'stub_mode': self._stub_mode,
+            'port_open': self._uart is not None,
             'data_age_s': age,
             'fw': None if session.info is None else session.info.version_text,
             'protocol_ok': session.compatible,

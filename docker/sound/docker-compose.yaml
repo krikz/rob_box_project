@@ -673,9 +673,10 @@ services:
   # ============ Sensor hub (ADR-0159 §2.4, решения Шифу В6/В7) ============
   # perception_bridge из образа perception (его же собирает Main Pi) читает поток платы
   # датчиков (модуль YD-RP2040, krikz/robot_sensor_hub) с её USB и публикует /sensors/data.
-  # Новой ноды нет, моста-агента нет (обычная ROS-нода + serial). Под profile `sensors` — по
-  # умолчанию НЕ стартует. Деплой поднимает сервис сам, если плата подключена (на Sound Pi
-  # есть /dev/sensor_hub, #5611); руками — `docker compose --profile sensors up -d sensor-bridge`.
+  # Новой ноды нет, моста-агента нет (обычная ROS-нода + serial). Под profile `sensors` — на
+  # машине разработчика сам не стартует. На роботе его поднимает деплой (#5611); руками —
+  # `docker compose --profile sensors up -d sensor-bridge`. Плата может быть не воткнута: мост
+  # ждёт имя /dev/sensor_hub и начинает обмен, когда оно появилось; перетыкание переживает.
   # /dev/sensor_hub создаёт udev-правило host/sound/udev/99-robbox-sensor-hub.rules: первый раз
   # его ставит scripts/setup/setup_node.sh (роль sound), дальше держит scripts/deploy/sync_host_files.sh.
   sensor-bridge:
@@ -691,8 +692,14 @@ services:
     network_mode: host
     mem_limit: 128m
     memswap_limit: 128m
-    devices:
-      - /dev/sensor_hub:/dev/sensor_hub
+    # Живой /dev платы вместо `devices:` (#5611). `devices:` запоминает номер устройства при создании
+    # контейнера: без платы контейнер не создать, а после перетыкания (плата стала ttyACM1) старый
+    # контейнер её не видит. Здесь каталог /dev виден целиком и только на чтение, а открыть в нём
+    # можно лишь последовательные устройства USB — это задают правила ниже (остальным устройствам
+    # контейнер по-прежнему чужой: он не привилегированный).
+    device_cgroup_rules:
+      - 'c 166:* rmw'  # ttyACM*: модуль YD-RP2040, конвертер CH343
+      - 'c 188:* rmw'  # ttyUSB*: конвертеры CP210x, CH340, FT232, PL2303
     environment:
       - ROS_DOMAIN_ID=0
       - ROS_DISTRO=humble
@@ -708,6 +715,7 @@ services:
       - SENSOR_UART_BAUD=115200
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
+      - /dev:/dev:ro
       - ../common/scripts:/ros_scripts:ro
       - ../common/config:/common_config:ro
     # Образ perception сам workspace не source'ит (это делает start_perception.sh),
