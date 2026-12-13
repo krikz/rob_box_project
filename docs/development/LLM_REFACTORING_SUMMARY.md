@@ -488,10 +488,10 @@ def handle_navigate(self, command: Command):
 
 ## 📚 Ссылки на документацию
 
-- [MCP Tools README](../src/rob_box_mcp_tools/README.md)
+- [MCP Tools README](../../src/rob_box_mcp_tools/README.md)
 - [OpenAI Tool Calls format (совместимо с DeepSeek, Qwen, и др.) API](https://api-docs.deepseek.com/guides/tool_calls)
-- [Пример интеграции с dialogue_node](../src/rob_box_mcp_tools/examples/dialogue_node_mcp_integration.py)
-- [Rob Box Architecture](../docs/architecture/SYSTEM_OVERVIEW.md)
+- Пример интеграции с dialogue_node: `examples/dialogue_node_mcp_integration.py` в пакете `rob_box_mcp_tools` — удалён 29.08.2026 (`e96b912d0`)
+- [Rob Box Architecture](../architecture/SYSTEM_OVERVIEW.md)
 
 ## 🎯 Заключение
 

@@ -4,7 +4,7 @@
 
 ## Документация
 
-- **[Deployment Workflow Guide](DEPLOYMENT_WORKFLOW.md)** - Подробное руководство по automated deployment
+- **[Deployment Workflow Guide](deployment/DEPLOYMENT_WORKFLOW.md)** - Подробное руководство по automated deployment
 - Этот документ - Overview CI/CD системы
 
 ## Архитектура Pipeline
@@ -306,7 +306,7 @@ Base images:
 - Критические ошибки → @krikz (label: `bug`, `critical`, `deployment`)
 - Предупреждения → @krikz (label: `bug`, `deployment`)
 
-**Подробная документация:** См. [DEPLOYMENT_WORKFLOW.md](DEPLOYMENT_WORKFLOW.md)
+**Подробная документация:** См. [DEPLOYMENT_WORKFLOW.md](deployment/DEPLOYMENT_WORKFLOW.md)
 
 ## Docker Image Tags
 

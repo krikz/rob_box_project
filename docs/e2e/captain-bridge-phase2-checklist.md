@@ -215,7 +215,7 @@ PR блокируется, если:
 
 - [captain-bridge.md](../architecture/captain-bridge.md) — architecture overview
 - [meta-quest-api.md](../architecture/meta-quest-api.md) — WSS protocol контракт
-- [ADR-0027](../adr/0027-meta-quest-webxr-ar-control.md) — Meta Quest AR control
+- [ADR-0027](../adr/0027-meta-quest-ar-control.md) — Meta Quest AR control
 - [ADR-0028](../adr/0028-avatar-supervisor.md) — Avatar Supervisor FSM
 - [ADR-0032](../adr/0032-meta-quest-webxr-stack-and-assets.md) — Stack + assets
 - [WebXR best practices research](../research/2026-08-26-meta-quest-webxr-best-practices.md)

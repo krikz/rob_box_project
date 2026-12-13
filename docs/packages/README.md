@@ -36,7 +36,7 @@ AI голосовой ассистент с DeepSeek, Vosk STT, Silero TTS.
 ### Основные документы:
 - [**README.md**](../../src/rob_box_animations/README.md) - Обзор пакета
 - [**ANIMATIONS.md**](../../src/rob_box_animations/docs/ANIMATIONS.md) - Полная документация системы
-- [**AUDIO_REACTIVE.md**](../../src/rob_box_animations/AUDIO_REACTIVE.md) - Аудио-реактивные анимации
+- **AUDIO_REACTIVE.md** - Аудио-реактивные анимации; файл удалён 20.10.2026 (#3714)
 
 ## 🚀 Системные пакеты
 
@@ -70,7 +70,7 @@ ROS 2 сообщения для ESP32 сенсорного хаба.
 ### led_matrix_driver
 Драйвер LED матриц для отображения анимаций.
 
-**Документация:** [`src/ros2leds/`](../../src/led_matrix_driver/)
+**Документация:** [`src/ros2leds/`](../../src/ros2leds/)
 
 ## 📝 Правила документации пакетов
 
