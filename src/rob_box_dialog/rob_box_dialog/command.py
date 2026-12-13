@@ -234,9 +234,12 @@ class Form:
 
         Семья ``chimera`` берёт действие из реплики (:func:`knowledge.chimera_form_actions`): «спой» —
         ``sing``, «скажи» — ``speak``, «сыграй» — ``play``. Строка :data:`knowledge.SING_FORMS` остаётся
-        действием пения; подмена на ходе не пишет в неё.
+        действием пения; подмена на ходе не пишет в неё. Семья ``creature`` берёт из реплики существо:
+        в перечнях тула остаются оно и его вызовы (:func:`knowledge.creature_form`, rob_box_project#5542).
         """
         family = kn.sing_family(self.sing, self.sing_over, self.text)
+        if family == "creature":
+            return kn.creature_form(kn.creature_asked(self.text))
         form = kn.SING_FORMS.get(family)
         if form is None or family != "chimera":
             return form
@@ -1586,7 +1589,9 @@ HINTS: Mapping[str, str] = MappingProxyType({
                              "генерацию и трек не зови; generate — позови generate_music, песню выступлением не пой; "
                              "edit — музыка играет и её правят: позови edit_music, новый трек, сет и генерацию не "
                              "заказывай; битбокс — готовый рисунок: позови chimera_perform (action=call, существо и "
-                             "вызов из перечня), выступлением perform его не читай и музыку не заказывай",
+                             "вызов из перечня), выступлением perform его не читай и музыку не заказывай; голос "
+                             "существа (аллигатор, птица, слон, тюлень) — его клип: тот же chimera_perform "
+                             "(action=call), стихов и рэпа за существо не сочиняй",
 })
 
 
