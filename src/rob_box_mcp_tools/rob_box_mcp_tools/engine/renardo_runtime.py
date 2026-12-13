@@ -342,7 +342,13 @@ class RenardoRuntime:
         return wrapped if confirmed is None else wrapped & confirmed
 
     def _log_synth_truth(self) -> None:
-        """#2838: расхождение «отправлено renardo» и «подтверждено в scsynth» — в лог, один раз при старте."""
+        """#2838: расхождение «отправлено renardo» и «подтверждено в scsynth» — в лог, один раз при старте.
+
+        Сводка — уровень INFO: прелоад робота подтверждает 64 синта из 188 отправленных, это обычное состояние,
+        а не предупреждение на каждом запуске. До #5636 логгер подключался после подъёма, и строка шла в stderr
+        без уровня; с подъёмом в фоне она стала ``[WARN]`` и попала в счёт предупреждений выкатки. Предупреждение —
+        только когда подтверждения прелоада нет вовсе.
+        """
         confirmed = self._server_confirmed
         if confirmed is None:
             self._log("warning", "[music #2838] нет подтверждения прелоада SynthDef-ов в sclang-логе — палитра "
@@ -351,9 +357,9 @@ class RenardoRuntime:
         sent = set(self._synthdefs_added)
         unconfirmed = sorted(sent - confirmed)
         no_wrapper = sorted(confirmed - sent - set(CUSTOM_SC_ONLY_SYNTH_NAMES))
-        self._log("warning", f"[music #2838] SynthDef truth: подтверждено в scsynth {len(confirmed)}, отправлено "
-                             f"renardo {len(sent)}, в палитре {len(self.known_synth_names() or ())}; без "
-                             f"подтверждения ({len(unconfirmed)}): {unconfirmed}; без Python-обёртки: {no_wrapper}")
+        self._log("info", f"[music #2838] SynthDef truth: подтверждено в scsynth {len(confirmed)}, отправлено "
+                          f"renardo {len(sent)}, в палитре {len(self.known_synth_names() or ())}; без "
+                          f"подтверждения ({len(unconfirmed)}): {unconfirmed}; без Python-обёртки: {no_wrapper}")
 
     # ------------------------------------------------------------------ OSC
 
