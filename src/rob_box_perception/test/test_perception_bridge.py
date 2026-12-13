@@ -417,6 +417,22 @@ class TestPerceptionBridge(unittest.TestCase):
         self._tick(self.hub.status(uptime_ms=7000, errors=0))
         self.assertEqual(self._health()['status'], STATUS_HEALTHY)
 
+    def test_adc_without_reference_is_reported_with_what_to_do(self) -> None:
+        # Модуль YD-RP2040 без перемычки VREF (прошивка 3.1): напряжений нет, плата говорит почему.
+        self._tick(self.hub.info(version=(3, 1, 0)), self.hub.status(errors=m.ERR_ADC_REFERENCE))
+        health = self._health()
+        self.assertEqual(health['status'], STATUS_DEGRADED)
+        self.assertEqual(health['device_errors'], ['adc_reference'])
+        self.assertEqual(self._published()[-1]['errors'], ['adc_reference'])
+        warnings = [call.args[0] for call in self.node.get_logger().warn.call_args_list]
+        self.assertTrue(any('adc_reference' in text and 'VREF jumper' in text for text in warnings))
+
+    def test_error_bit_newer_than_this_bridge_is_not_lost(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(errors=1 << 12))
+        health = self._health()
+        self.assertEqual(health['status'], STATUS_DEGRADED)
+        self.assertEqual(health['device_errors'], ['bit12'])
+
     def test_link_noise_alone_keeps_health_green(self) -> None:
         self._tick(self.hub.info(), self.hub.status(errors=m.ERR_RX_ERRORS | m.ERR_TX_DROPPED))
         self.assertEqual(self._health()['status'], STATUS_HEALTHY)
