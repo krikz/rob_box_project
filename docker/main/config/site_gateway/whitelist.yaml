@@ -73,6 +73,7 @@ from_robot_latched:
   - /voice/llm_status
   - /voice/wake_words
   - /voice/tts/voices
+  - /navigation/waypoints
 
 # «Защёлкнутые» темы с большими сообщениями: история площадке запрещена, приходят только новые публикации.
 from_robot_latched_no_history:

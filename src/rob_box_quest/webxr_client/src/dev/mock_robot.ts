@@ -387,6 +387,12 @@ export class MockRobot {
     return this.sessions.size;
   }
 
+  /** Событие nav_waypoints: сохранённые точки помещения, в `map` (issue #5698). */
+  waypointsEvent(now: number): Record<string, unknown> {
+    const points = (this.world.waypoints ?? []).map((w) => ({ name: w.name, x: w.x, y: w.y, yaw: w.yaw }));
+    return { type: "nav_waypoints", map: points.length > 0 ? "мастерская" : "", points, ts_ms: now };
+  }
+
   /** JSON_EVENT всем подключённым сессиям (nav_status у сервера — так же). */
   broadcastEvent(event: Record<string, unknown>): void {
     for (const s of this.sessions) if (s.authenticated) s.sendEvent(event);
@@ -541,6 +547,8 @@ export class MockRobot {
     if (now - session.lastStateUpdateMs >= 5000) {
       session.lastStateUpdateMs = now;
       this.sendSupervisorState(session);
+      // Точки навигации — тем же шагом, что у сервера (core/waypoints.py, issue #5698).
+      session.sendEvent(this.waypointsEvent(now));
     }
   }
 }

@@ -1,6 +1,7 @@
 // Навигационный слой на полу мостика (issue #3151): путь Nav2, след
 // робота, голо-пин цели, прицел и кнопка отмены. С issue #5660 — ещё
-// локальный костмап (costmap_overlay.ts) и траектория контроллера. Только
+// локальный костмап (costmap_overlay.ts) и траектория контроллера, с
+// issue #5698 — метки сохранённых точек (waypoint_marks.ts). Только
 // рисование — координаты уже в сцене (= base_link), пересчёт map → сцена
 // делает nav/nav_layer.ts через nav/nav_frames.ts.
 //
@@ -22,6 +23,7 @@ import * as THREE from "three";
 import type { SceneXz } from "../nav/nav_frames";
 import { buildRibbon } from "../nav/ribbon";
 import { createCostmapOverlay, type CostmapOverlayHandle } from "./costmap_overlay";
+import { createWaypointMarks, type WaypointMarksHandle } from "./waypoint_marks";
 
 export const TRAIL_Y = 0.075;
 export const PATH_Y = 0.08;
@@ -64,6 +66,8 @@ export interface NavOverlayHandle {
   cancelButton: THREE.Mesh;
   /** Локальный костмап Nav2 (issue #5660) — кладётся отдельно, по позе в своём кадре. */
   costmap: CostmapOverlayHandle;
+  /** Сохранённые точки навигации (issue #5698): стойки и таблички с именами. */
+  waypoints: WaypointMarksHandle;
   setPath(pts: readonly SceneXz[]): void;
   isPathVisible(): boolean;
   /** Траектория контроллера (issue #5660); пустой массив — погасить. */
@@ -210,7 +214,8 @@ export function createNavOverlay(): NavOverlayHandle {
   // лайм выходит белым, и траектория теряет свой цвет.
   const localPath = ribbonMesh(overlayMaterial(LOCAL_PATH_COLOR, 0.95, false), 8.5);
   const costmap = createCostmapOverlay();
-  object.add(costmap.object, trail, pathGlow, pathCore, localPath);
+  const waypoints = createWaypointMarks();
+  object.add(costmap.object, trail, pathGlow, pathCore, localPath, waypoints.object);
 
   const goalPin = createPin(PATH_COLOR, 0.9);
   const previewPin = createPin(PREVIEW_COLOR, 0.6);
@@ -252,12 +257,14 @@ export function createNavOverlay(): NavOverlayHandle {
     });
     cancel.texture?.dispose();
     costmap.dispose();
+    waypoints.dispose();
   }
 
   return {
     object,
     cancelButton: cancel.mesh,
     costmap,
+    waypoints,
     setPath(pts) {
       applyRibbon(pathCore, pts, 0.025, PATH_Y);
       applyRibbon(pathGlow, pts, 0.1, PATH_Y - 0.001);

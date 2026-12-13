@@ -353,3 +353,55 @@ describe("nav_layer: слои местной навигации (issue #5660)", 
   });
 });
 
+describe("nav_layer: сохранённые точки на карте (issue #5698)", () => {
+  const waypointsEvent = (points: unknown) => ({ type: "nav_waypoints", map: "этаж", points, ts_ms: 1 });
+  const twoPoints = [
+    { name: "холл", x: 10, y: 9, yaw: 0 },
+    { name: "вход", x: 13, y: 5, yaw: 0 }
+  ];
+
+  it("точки из map ложатся в сцену по позе робота и едут вместе с ней", () => {
+    const { nav } = setup(); // робот в (10, 5), смотрит на север
+    expect(nav.handleEvent(waypointsEvent(twoPoints))).toBe(true);
+    const placed = nav.overlay.waypoints.placements();
+    expect(placed).toHaveLength(2);
+    // «холл» в 4 м к северу — это 4 м впереди робота (−Z); «вход» в 3 м к востоку — справа (+X).
+    expect(placed[0].x).toBeCloseTo(0, 6);
+    expect(placed[0].z).toBeCloseTo(-4, 6);
+    expect(placed[1].x).toBeCloseTo(3, 6);
+    expect(placed[1].z).toBeCloseTo(0, 6);
+    expect(nav.overlay.waypoints.visibleCount()).toBe(2);
+
+    // Робот проехал 2 м на север: «холл» стал ближе, «вход» ушёл назад.
+    nav.setPose({ x: 10, y: 7, yaw: Math.PI / 2 });
+    const moved = nav.overlay.waypoints.placements();
+    expect(moved[0].z).toBeCloseTo(-2, 6);
+    expect(moved[1].z).toBeCloseTo(2, 6);
+  });
+
+  it("пустой список убирает метки; битое событие прежних не стирает", () => {
+    const { nav } = setup();
+    nav.handleEvent(waypointsEvent(twoPoints));
+    expect(nav.handleEvent(waypointsEvent("не список"))).toBe(true);
+    expect(nav.overlay.waypoints.visibleCount()).toBe(2);
+    nav.handleEvent(waypointsEvent([]));
+    expect(nav.overlay.waypoints.visibleCount()).toBe(0);
+  });
+
+  it("без позы робота меток нет: класть их некуда; поза пришла — метки встают", () => {
+    const nav = createNavLayer({ send: () => true });
+    nav.handleEvent(waypointsEvent(twoPoints));
+    expect(nav.overlay.waypoints.visibleCount()).toBe(0);
+    nav.setPose({ x: 10, y: 5, yaw: Math.PI / 2 });
+    expect(nav.overlay.waypoints.visibleCount()).toBe(2);
+    nav.setPose(null);
+    expect(nav.overlay.waypoints.visibleCount()).toBe(0);
+  });
+
+  it("связь потеряна — метки остаются: это места, а не состояние робота", () => {
+    const { nav } = setup();
+    nav.handleEvent(waypointsEvent(twoPoints));
+    nav.onDisconnected();
+    expect(nav.overlay.waypoints.visibleCount()).toBe(2);
+  });
+});

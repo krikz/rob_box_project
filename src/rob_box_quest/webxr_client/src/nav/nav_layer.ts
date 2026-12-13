@@ -12,6 +12,11 @@
 // в каждом их кадре. Они кладутся по ней, а не по позе из map_2d: так слой
 // не зависит от того, как давно rtabmap уточнял положение на карте.
 //
+// Сохранённые точки (issue #5698) — места реестра навигации с именами:
+// «холл», «аудитория 101». Приходят событием `nav_waypoints` в `map` и
+// лежат на карте, пока сервер не пришлёт другой список; связь потеряна —
+// точки остаются: это места, а не состояние робота.
+//
 // Чей путь. Сервер шлёт каждый план Nav2, чьей бы ни была цель: оператора,
 // голосовой команды, маршрута. Путь своей цели живёт, пока жива цель.
 // Чужой — пока свежий: планировщик пересчитывает путь раз в секунду, а
@@ -48,6 +53,7 @@ import {
   type NavState
 } from "./nav_state";
 import { OdomTrail } from "./odom_trail";
+import { MAX_WAYPOINT_MARKS, parseWaypointsEvent, type Waypoint } from "./waypoints";
 
 /** Поза старше — цель из неё не считаем (робот мог уехать). */
 export const POSE_MAX_AGE_MS = 1500;
@@ -108,6 +114,8 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
   let pose: Pose2D | null = null;
   let poseAtMs = 0;
   let pathMap: Xy[] = [];
+  /** Сохранённые точки реестра навигации, в `map` (issue #5698). */
+  let waypoints: Waypoint[] = [];
   /** Когда пришёл последний непустой путь. */
   let pathAtMs = -Infinity;
   /** Последняя поза робота в кадре местных слоёв — из любого их кадра. */
@@ -192,8 +200,10 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       overlay.setPath([]);
       overlay.setTrail([]);
       overlay.setGoal(null);
+      overlay.waypoints.set([]);
     } else {
       const p = pose;
+      overlay.waypoints.set(waypoints.map((w) => ({ name: w.name, point: mapToScene(p, w) })));
       overlay.setPath(showPath ? pathMap.map((q) => mapToScene(p, q)) : []);
       overlay.setTrail(
         trail.samples(t).map((s) => ({ ...mapToScene(p, s), freshness: s.freshness }))
@@ -257,6 +267,13 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       });
     } else if (type === "nav_cancel_ack") {
       if (ev.had_goal === false) opts.notify?.("Отменять нечего: активной цели нет", "info");
+    } else if (type === "nav_waypoints") {
+      // Битое событие прежних точек не стирает; пустой список — стирает (источника нет).
+      const frame = parseWaypointsEvent(ev);
+      if (frame) {
+        waypoints = frame.points.slice(0, MAX_WAYPOINT_MARKS);
+        refresh();
+      }
     } else {
       return false;
     }
