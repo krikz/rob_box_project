@@ -5,6 +5,8 @@
 //   robot_status → rob_box_quest/protocol/topics.py: encode_robot_status
 //   voice_state  → rob_box_quest/protocol/topics.py: encode_voice_state
 //   nav_path     → rob_box_quest/streams/nav_path.py: encode_nav_path
+//   costmap_local, nav_local_path
+//                → rob_box_quest/streams/local_nav.py: encode_costmap_local, encode_local_path
 //   STATE_UPDATE → rob_box_supervisor/core/state.py: pack (плоская форма)
 //
 // Каждый энкодер покрыт тестом, который гоняет байты через НАСТОЯЩИЙ
@@ -269,4 +271,62 @@ export function encodeNavPath(f: NavPathInput): Uint8Array {
     view.setFloat32(i * 8 + 4, p.y, true);
   });
   return encodeMsgpackMap({ frame: f.frame, n: f.points.length, xy, ts_ms: Math.round(f.tsMs) });
+}
+
+// ────────────────────────── costmap_local / nav_local_path ──────────────────────────
+
+/** Поза робота в кадре слоя; `null` — сервер её не знает. */
+export type LayerPoseInput = { x: number; y: number; yaw: number } | null;
+
+function layerPoseFields(robot: LayerPoseInput): { [k: string]: MsgpackInput } {
+  return { rx: robot ? robot.x : null, ry: robot ? robot.y : null, ryaw: robot ? robot.yaw : null };
+}
+
+export interface CostmapLocalInput {
+  frame: string;
+  resolution: number;
+  width: number;
+  height: number;
+  originX: number;
+  originY: number;
+  /** `width·height` байт построчно от (originX, originY): 0…100, 255 — неизвестно. */
+  cells: Uint8Array;
+  robot: LayerPoseInput;
+  tsMs: number;
+}
+
+/** msgpack-map `{frame, res, w, h, ox, oy, cells: bin, rx, ry, ryaw, ts_ms}` (encode_costmap_local). */
+export function encodeCostmapLocal(f: CostmapLocalInput): Uint8Array {
+  return encodeMsgpackMap({
+    frame: f.frame,
+    res: f.resolution,
+    w: f.width,
+    h: f.height,
+    ox: f.originX,
+    oy: f.originY,
+    cells: f.cells,
+    ...layerPoseFields(f.robot),
+    ts_ms: Math.round(f.tsMs)
+  });
+}
+
+export interface LocalPathInput extends NavPathInput {
+  robot: LayerPoseInput;
+}
+
+/** msgpack-map `{frame, n, xy: bin, rx, ry, ryaw, ts_ms}` (encode_local_path). */
+export function encodeLocalPath(f: LocalPathInput): Uint8Array {
+  const xy = new Uint8Array(f.points.length * 8);
+  const view = new DataView(xy.buffer);
+  f.points.forEach((p, i) => {
+    view.setFloat32(i * 8, p.x, true);
+    view.setFloat32(i * 8 + 4, p.y, true);
+  });
+  return encodeMsgpackMap({
+    frame: f.frame,
+    n: f.points.length,
+    xy,
+    ...layerPoseFields(f.robot),
+    ts_ms: Math.round(f.tsMs)
+  });
 }

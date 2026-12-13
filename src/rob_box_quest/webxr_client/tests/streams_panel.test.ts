@@ -100,16 +100,18 @@ describe("layout", () => {
 describe("ergonomics on the console (issue #5550, этап 3)", () => {
   const W = 512;
   const H = 640;
-  // Столько потоков у мостика сегодня: три камеры и пять служебных (main.ts).
+  // Столько строк у пульта сегодня: три камеры и пять слоёв пола (main.ts).
+  // Служебные потоки robot_status и voice_state подписаны всегда и строк не
+  // занимают (issue #5660): с десятью строками цель была бы 53 dmm.
   const TOPICS = [
     "camera_rear",
     "camera_ceiling",
     "camera_oak_depth",
     "lidar_2d",
     "map_2d",
-    "robot_status",
-    "voice_state",
-    "nav_path"
+    "nav_path",
+    "nav_local_path",
+    "costmap_local"
   ];
   const dmmPerPx = dmm(STREAMS_PANEL_H_M / H, CONSOLE_DISTANCE_M);
   const layout = computeStreamsLayout(TOPICS, W, H);

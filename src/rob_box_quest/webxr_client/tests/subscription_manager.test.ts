@@ -287,3 +287,112 @@ describe("nextRate", () => {
     expect(nextRate(7)).toBe(null);
   });
 });
+
+// ── issue #5660: служебные потоки и слои местной навигации ───────────────
+
+describe("service streams (issue #5660)", () => {
+  const BRIDGE_TOPICS = [...TOPICS, "nav_path", "nav_local_path", "costmap_local"];
+  const SERVICE = ["robot_status", "voice_state"];
+
+  function makeBridge(storage: SubscriptionStorage | null = null): SubscriptionManager {
+    return new SubscriptionManager({
+      topics: BRIDGE_TOPICS,
+      mainVideoTopic: "camera_rear",
+      serviceTopics: SERVICE,
+      storage
+    });
+  }
+
+  it("have no row on the console: eight rows with three cameras and five layers", () => {
+    const rows = makeBridge()
+      .view()
+      .streams.map((s) => s.topic);
+    expect(rows).toEqual([
+      "camera_rear",
+      "camera_ceiling",
+      "camera_oak_depth",
+      "lidar_2d",
+      "map_2d",
+      "nav_path",
+      "nav_local_path",
+      "costmap_local"
+    ]);
+  });
+
+  it("are subscribed in every profile, without a rate limit", () => {
+    for (const profile of ["lan", "internet", "minimum"] as const) {
+      const m = makeBridge();
+      m.applyProfile(profile);
+      const t = new FakeTransport();
+      m.attach(t);
+      expect(t.calls, profile).toContain("sub robot_status -");
+      expect(t.calls, profile).toContain("sub voice_state -");
+    }
+  });
+
+  it("cannot be switched off or slowed down by hand", () => {
+    const m = makeBridge();
+    const t = new FakeTransport();
+    m.attach(t);
+    t.calls = [];
+    m.toggle("robot_status");
+    m.cycleRate("voice_state");
+    m.setEnabled("voice_state", false);
+    expect(t.calls).toEqual([]);
+    expect(m.profile()).toBe("lan");
+    expect(m.config("robot_status")).toEqual({ enabled: true, maxHz: null });
+    expect(m.config("voice_state")).toEqual({ enabled: true, maxHz: null });
+  });
+
+  it("a setting saved while they still had buttons does not keep them off", () => {
+    const storage = new MemStorage();
+    storage.setItem(
+      SUBSCRIPTIONS_STORAGE_KEY,
+      JSON.stringify({
+        profile: "custom",
+        custom: {
+          robot_status: { enabled: false, maxHz: null },
+          voice_state: { enabled: true, maxHz: 1 },
+          lidar_2d: { enabled: false, maxHz: null }
+        }
+      })
+    );
+    const m = makeBridge(storage);
+    expect(m.config("robot_status")).toEqual({ enabled: true, maxHz: null });
+    expect(m.config("voice_state")).toEqual({ enabled: true, maxHz: null });
+    // Остальное из сохранённого — как было.
+    expect(m.config("lidar_2d")?.enabled).toBe(false);
+  });
+
+  it("their traffic is still in the total", () => {
+    const m = makeBridge();
+    m.tick(0);
+    m.recordFrame("robot_status", 1000);
+    m.recordFrame("lidar_2d", 3000);
+    m.tick(1000);
+    const view = m.view();
+    const rowsKbps = view.streams.reduce((sum, s) => sum + s.kbps, 0);
+    expect(view.streams.find((s) => s.topic === "robot_status")).toBeUndefined();
+    expect(view.totalKbps).toBeGreaterThan(rowsKbps);
+    expect(m.totalKbps()).toBeCloseTo(view.totalKbps, 9);
+  });
+});
+
+describe("local navigation layers in profiles (issue #5660)", () => {
+  it("LAN: both on at the server's own rate", () => {
+    expect(profileConfig("lan", "nav_local_path", "camera_rear")).toEqual({ enabled: true, maxHz: null });
+    expect(profileConfig("lan", "costmap_local", "camera_rear")).toEqual({ enabled: true, maxHz: null });
+  });
+
+  it("Интернет: both on, the trajectory at 2 Hz", () => {
+    expect(profileConfig("internet", "nav_local_path", "camera_rear")).toEqual({ enabled: true, maxHz: 2 });
+    expect(profileConfig("internet", "costmap_local", "camera_rear")).toEqual({ enabled: true, maxHz: null });
+  });
+
+  it("Минимум: both off, the global path stays", () => {
+    expect(profileConfig("minimum", "nav_local_path", "camera_rear").enabled).toBe(false);
+    expect(profileConfig("minimum", "costmap_local", "camera_rear").enabled).toBe(false);
+    expect(profileConfig("minimum", "nav_path", "camera_rear").enabled).toBe(true);
+  });
+});
+

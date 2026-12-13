@@ -1,29 +1,35 @@
 // Навигационный слой на полу мостика (issue #3151): путь Nav2, след
-// робота, голо-пин цели, прицел и кнопка отмены. Только рисование —
-// координаты уже в сцене (= base_link), пересчёт map → сцена делает
-// nav/nav_layer.ts через nav/nav_frames.ts.
+// робота, голо-пин цели, прицел и кнопка отмены. С issue #5660 — ещё
+// локальный костмап (costmap_overlay.ts) и траектория контроллера. Только
+// рисование — координаты уже в сцене (= base_link), пересчёт map → сцена
+// делает nav/nav_layer.ts через nav/nav_frames.ts.
 //
 // Высоты (снизу вверх, см. шапку floor_overlay.ts):
-//   0.05  карта, 0.07 логотип,
-//   0.075 след робота, 0.08 путь Nav2, 0.085 кольцо/стрелка цели,
-//   0.4765 луч лидара.
+//   0.05  карта, 0.06 локальный костмап, 0.07 логотип,
+//   0.075 след робота, 0.08 путь Nav2, 0.082 траектория контроллера,
+//   0.085 кольцо/стрелка цели, 0.4765 луч лидара.
 // Как карта и лидар — `depthTest: false` + renderOrder: путь длиннее
 // комнаты мостика, стены не должны его обрезать.
 //
 // Палитра. Карта — голубой holo (0x44ddff), лидар — красный→зелёный.
 // Путь и цель — пурпурный (0xff4fd8): третий цвет, не спорящий ни с
 // картой, ни со сканом. След — бледно-сиреневый и гаснет к хвосту: он
-// вторичен, путь «куда едем» важнее, чем «где были».
+// вторичен, путь «куда едем» важнее, чем «где были». Траектория
+// контроллера — лайм (0xb8ff3a): короткая (полторы секунды хода), лежит у
+// самых ног поверх пути и показывает, куда робот поворачивает прямо сейчас.
 
 import * as THREE from "three";
 import type { SceneXz } from "../nav/nav_frames";
 import { buildRibbon } from "../nav/ribbon";
+import { createCostmapOverlay, type CostmapOverlayHandle } from "./costmap_overlay";
 
 export const TRAIL_Y = 0.075;
 export const PATH_Y = 0.08;
+export const LOCAL_PATH_Y = 0.082;
 export const GOAL_Y = 0.085;
 
 const PATH_COLOR = 0xff4fd8;
+const LOCAL_PATH_COLOR = 0xb8ff3a;
 const TRAIL_COLOR = new THREE.Color(0xc6b8ff);
 const PREVIEW_COLOR = 0xffffff;
 
@@ -56,7 +62,13 @@ export interface NavOverlayHandle {
   object: THREE.Group;
   /** Кнопка «ОТМЕНА НАВ» — регистрируется в PointerSystem, пока видна. */
   cancelButton: THREE.Mesh;
+  /** Локальный костмап Nav2 (issue #5660) — кладётся отдельно, по позе в своём кадре. */
+  costmap: CostmapOverlayHandle;
   setPath(pts: readonly SceneXz[]): void;
+  isPathVisible(): boolean;
+  /** Траектория контроллера (issue #5660); пустой массив — погасить. */
+  setLocalPath(pts: readonly SceneXz[]): void;
+  isLocalPathVisible(): boolean;
   setTrail(pts: readonly TrailVertex[]): void;
   setGoal(pin: NavPin | null): void;
   setPreview(pin: NavPin | null): void;
@@ -194,7 +206,11 @@ export function createNavOverlay(): NavOverlayHandle {
     side: THREE.DoubleSide
   });
   const trail = ribbonMesh(trailMaterial, 6);
-  object.add(trail, pathGlow, pathCore);
+  // Обычное смешивание, не аддитивное: поверх пурпурного пути аддитивный
+  // лайм выходит белым, и траектория теряет свой цвет.
+  const localPath = ribbonMesh(overlayMaterial(LOCAL_PATH_COLOR, 0.95, false), 8.5);
+  const costmap = createCostmapOverlay();
+  object.add(costmap.object, trail, pathGlow, pathCore, localPath);
 
   const goalPin = createPin(PATH_COLOR, 0.9);
   const previewPin = createPin(PREVIEW_COLOR, 0.6);
@@ -235,15 +251,22 @@ export function createNavOverlay(): NavOverlayHandle {
       (mesh.material as THREE.Material).dispose();
     });
     cancel.texture?.dispose();
+    costmap.dispose();
   }
 
   return {
     object,
     cancelButton: cancel.mesh,
+    costmap,
     setPath(pts) {
       applyRibbon(pathCore, pts, 0.025, PATH_Y);
       applyRibbon(pathGlow, pts, 0.1, PATH_Y - 0.001);
     },
+    isPathVisible: () => pathCore.visible,
+    setLocalPath(pts) {
+      applyRibbon(localPath, pts, 0.035, LOCAL_PATH_Y);
+    },
+    isLocalPathVisible: () => localPath.visible,
     setTrail,
     setGoal: (pin) => placePin(goalPin, pin),
     setPreview: (pin) => placePin(previewPin, pin),

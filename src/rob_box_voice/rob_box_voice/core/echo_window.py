@@ -58,17 +58,28 @@
 3. **Слова** — последним: кандидат, чьи слова повторяют речь робота (:func:`echo_of`, ``strict``), — эхо.
 
 Длина окна — одна константа знания ``knowledge.IDENTITY_MIC_GRACE_S`` (дефолт параметра ``stt_node.tts_grace_s``).
+
+Слова робота перед вейком (#5522): человек перебивает робота, микрофон слышит обоих, и STT отдаёт одну фразу — «восемь
+девять робот и после каждого числа добавляй слово шаг» (акт 8 марафона, 11–12.12: шесть перебиваний счёта из шести).
+Фраза с вейком, которого робот не говорил, — человек, целиком эхом она не считается; но слова до вейка — счёт самого
+робота, и модель принимала их за сказанное человеком («Восемь, шаг. Девять, шаг.»). Теперь у фразы, чей голос звучал
+во время речи робота, слова перед вейком сверяются с репликами журнала (:func:`echo_before_wake`): идут в реплике
+подряд — это речь робота, в диалог фраза уходит с вейка. Слова человека перед вейком («Подожди, робот, …») и команда
+Tier-1 («Тише, робот, пожалуйста») остаются: первые не совпадут с речью робота, вторую узнаёт грамматика диалога.
 """
 
 from __future__ import annotations
 
+import functools
 import threading
 import time
 from dataclasses import dataclass, replace
 from typing import AbstractSet, Any, Callable, Dict, FrozenSet, Optional, Sequence, Set, Tuple
 
 from rob_box_core import speech_client
+from rob_box_dialog import grammar
 from rob_box_dialog import knowledge as kn
+from rob_box_dialog.session import Session
 from rob_box_dialog.words import STOP_CLEAR, has_wake_word, name_tokens, stop_verdict, words_in_order
 
 #: Где звучал голос: во время речи робота, в эхо-окне после её конца (робот молчит), в тишине.
@@ -231,6 +242,76 @@ def echo_of(
     return None
 
 
+@dataclass(frozen=True)
+class WakeCut:
+    """Фраза для диалога (#5522): ``text`` — что уходит дальше; ``cut`` — срезанные слова робота перед вейком
+    (``""`` — срезать нечего, ``text`` — фраза как распознана); ``speech_id`` — чью речь они повторяют."""
+
+    text: str
+    cut: str = ""
+    speech_id: str = ""
+
+
+def _squeezed(words: Sequence[str]) -> Tuple[str, ...]:
+    """Слова без повторов подряд: эхо STT удваивает («девять десять десять» — счёт «Девять. Десять.»)."""
+    return tuple(word for i, word in enumerate(words) if i == 0 or word != words[i - 1])
+
+
+def _run_in(needle: Sequence[str], hay: Sequence[str]) -> bool:
+    """Слова ``needle`` идут в ``hay`` подряд."""
+    size = len(needle)
+    return any(tuple(hay[i : i + size]) == tuple(needle) for i in range(len(hay) - size + 1))
+
+
+@functools.lru_cache(maxsize=4)
+def _blank_snapshot(wake_words: Tuple[str, ...]) -> Any:
+    """Снимок пустой сессии Личности с вейками робота: грамматике Tier-1 нужен снимок, а хода у ``stt_node`` нет."""
+    # owners=() явно (ADR-0167 Ш1в): эта сессия тулы не режет и не зовёт, ей нужен только снимок для грамматики
+    return Session("personality", wake_words=wake_words, owners=()).snapshot
+
+
+def tier1_command(text: str, wake_words: Sequence[str]) -> bool:
+    """Узнаёт ли в ``text`` команду грамматика Tier-1 диалога (``grammar.match``: стоп, громкость, голос, …).
+
+    Сессия пустая: правила, которым нужно состояние хода (ответ «да»/«нет» в окне вопроса), здесь молчат — во время
+    речи робота таких окон нет."""
+    return grammar.match(text, _blank_snapshot(tuple(wake_words))) is not None
+
+
+def echo_before_wake(
+    text: str,
+    spoken: Sequence[Spoken],
+    wake_words: Sequence[str],
+    is_command: Optional[Callable[[str], bool]] = None,
+) -> WakeCut:
+    """Фраза без слов робота перед вейком (#5522).
+
+    Слова до первого вейка срезаются, только если всё сразу:
+
+    * вейк — отдельное слово не в начале и не в конце фразы: после него есть слова человека («хватит, робот» —
+      команда перед вейком, её не трогаем);
+    * слова до вейка (повторы подряд — одним словом) идут подряд в реплике робота из ``spoken`` или в склейке
+      соседних реплик (:func:`_lines`): слово человека, которого робот не говорил, оставляет фразу целой;
+    * ни слова до вейка, ни фраза целиком — не команда Tier-1 (``is_command``, по умолчанию
+      :func:`tier1_command`): «Тише, робот, пожалуйста» остаётся командой, даже если робот в эту секунду сказал
+      «тише». Спорный стоп из-за эха («четыре недели робот хватит читать») — тоже команда: его разбирает диалог по
+      словам после вейка (``Addressed.command``), как раньше.
+    """
+    tokens = (text or "").split()
+    at = next((i for i, token in enumerate(tokens) if wake_words and has_wake_word(token, wake_words)), None)
+    if at is None or at == 0 or at == len(tokens) - 1:
+        return WakeCut(text)
+    before = " ".join(tokens[:at])
+    said = _squeezed(name_tokens(before))
+    line = next((s for s in _lines(spoken) if said and _run_in(said, _squeezed(name_tokens(s.text)))), None)
+    if line is None:
+        return WakeCut(text)
+    command = is_command if is_command is not None else functools.partial(tier1_command, wake_words=wake_words)
+    if command(before) or command(text):
+        return WakeCut(text)
+    return WakeCut(" ".join(tokens[at:]), before, line.speech_id)
+
+
 def _remember(table: Dict[str, Any], key: str, value: Any, size: int) -> None:
     """Записать ``key`` последним; старейшие записи сверх ``size`` забыть."""
     table.pop(key, None)
@@ -295,12 +376,15 @@ class Admission:
     """Решение по доставленной фразе ReSpeaker: ``verdict`` и строка лога ``note`` (``""`` — молча); ``spoken`` —
     реплики робота, звучавшие рядом с фразой: с ними после распознавания сверяются её слова (#4145).
     ``heard`` — где звучал голос (``SPEECH`` / ``GRACE`` / ``FREE``); пусто — места неизвестны (шлем, ``OPEN``).
+    ``over`` — реплики робота, поверх которых звучал голос фразы (``SPEECH`` в ``heard``), дошёл он потом до тишины
+    или нет: с ними сверяются только слова перед вейком (#5522, :meth:`for_dialog`).
     """
 
     verdict: str
     note: str = ""
     spoken: Tuple[Spoken, ...] = ()
     heard: FrozenSet[str] = frozenset()
+    over: Tuple[Spoken, ...] = ()
 
     @property
     def dropped(self) -> bool:
@@ -354,6 +438,16 @@ class Admission:
         if self.verdict == REPLY and human_voice:
             return None
         return echo_of(text, self.spoken, wake_words, strict=self.verdict == REPLY)
+
+    def for_dialog(
+        self,
+        text: Optional[str],
+        wake_words: Sequence[str],
+        is_command: Optional[Callable[[str], bool]] = None,
+    ) -> WakeCut:
+        """Фраза человека, как она уходит в диалог (#5522): слова робота перед вейком срезаны
+        (:func:`echo_before_wake`). Голос не звучал поверх речи робота (``over`` пуст) — фраза как распознана."""
+        return echo_before_wake(text or "", self.over, wake_words, is_command)
 
 
 def _no_echo_sink(utterance_id: str, text: str) -> None:
@@ -471,6 +565,8 @@ class EchoWindow:
             reply_open=self.reply_open(),
             began_s=began,
         )
+        if SPEECH in heard:  # голос поверх речи робота: слова перед вейком могут быть её эхом (#5522)
+            admission = replace(admission, over=self.journal.sounded(duration_s))
         if FREE not in heard:
             return replace(admission, spoken=self.journal.sounded(duration_s))
         return admission

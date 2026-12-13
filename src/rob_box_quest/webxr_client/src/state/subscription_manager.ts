@@ -10,11 +10,17 @@
 //
 // Профили:
 //   «LAN»      — всё, полная частота;
-//   «Интернет» — главная камера ~5 Гц, лидар 5 Гц, карта, статус, голос;
-//                остальные камеры выключены;
-//   «Минимум»  — без видео: статус, лидар 2 Гц, карта, голос;
+//   «Интернет» — главная камера ~5 Гц, лидар 5 Гц, карта, статус, голос,
+//                местные слои навигации (траектория 2 Гц); остальные камеры
+//                выключены;
+//   «Минимум»  — без видео: статус, лидар 2 Гц, карта, голос; локальный
+//                костмап и траектория контроллера выключены;
 //   «Свой»     — то, что оператор накрутил руками (любая ручная правка
 //                переводит сюда).
+//
+// Служебные потоки (`serviceTopics`) — состояние робота и голоса: без них
+// не живут HUD и индикатор голоса. Они подписаны всегда и без лимита, в
+// любом профиле; строки на пульте у них нет, а трафик входит в сумму.
 
 export type ProfileId = "lan" | "internet" | "minimum" | "custom";
 
@@ -62,7 +68,9 @@ export interface StreamView {
 
 export interface SubscriptionsView {
   profile: ProfileId;
+  /** Строки пульта: всё, кроме служебных потоков. */
   streams: StreamView[];
+  /** Сумма по всем потокам, служебные тоже. */
   totalKbps: number;
 }
 
@@ -71,6 +79,8 @@ export interface SubscriptionManagerOptions {
   topics: readonly string[];
   /** Главная камера (для профиля «Интернет»). */
   mainVideoTopic: string;
+  /** Служебные потоки: подписаны всегда, на пульте не показываются (см. шапку модуля). */
+  serviceTopics?: readonly string[];
   /** `null` — без персиста (тесты). */
   storage?: SubscriptionStorage | null;
   /** Вес нового замера в EMA (0..1]. */
@@ -93,8 +103,15 @@ export function profileConfig(
     return { enabled: on, maxHz: on ? 5 : null };
   }
   if (topic === "lidar_2d") return { enabled: true, maxHz: profile === "internet" ? 5 : 2 };
+  // Местные слои навигации (issue #5660): в «Минимуме» их нет, в «Интернете»
+  // траектория идёт реже (костмап сервер и так шлёт раз в секунду).
+  if (topic === "nav_local_path") return { enabled: profile === "internet", maxHz: profile === "internet" ? 2 : null };
+  if (topic === "costmap_local") return { enabled: profile === "internet", maxHz: null };
   return { enabled: true, maxHz: null };
 }
+
+/** Служебный поток: включён всегда, без лимита. */
+const SERVICE_CONFIG: Readonly<StreamConfig> = Object.freeze({ enabled: true, maxHz: null });
 
 /**
  * Текст заглушки на экране выключенного видеопотока; `null` — поток
@@ -168,6 +185,7 @@ export class SubscriptionManager {
   private readonly applied = new Map<string, number | null>();
   private readonly listeners = new Set<() => void>();
   private readonly mainVideoTopic: string;
+  private readonly service: ReadonlySet<string>;
   private readonly storage: SubscriptionStorage | null;
   private readonly alpha: number;
   private transport: SubscriptionTransport | null = null;
@@ -176,6 +194,7 @@ export class SubscriptionManager {
 
   constructor(opts: SubscriptionManagerOptions) {
     this.mainVideoTopic = opts.mainVideoTopic;
+    this.service = new Set(opts.serviceTopics ?? []);
     this.storage = opts.storage ?? null;
     this.alpha = opts.emaAlpha ?? 0.5;
     for (const t of opts.topics) this.addTopic(t);
@@ -198,12 +217,15 @@ export class SubscriptionManager {
   }
 
   view(): SubscriptionsView {
-    const streams: StreamView[] = this.order.map((topic) => {
-      const c = this.configs.get(topic)!;
-      const m = this.meters.get(topic)!;
-      return { topic, video: isVideoTopic(topic), enabled: c.enabled, maxHz: c.maxHz, kbps: m.kbps, fps: m.fps };
-    });
-    const totalKbps = streams.reduce((acc, s) => acc + s.kbps, 0);
+    const streams: StreamView[] = this.order
+      .filter((topic) => !this.service.has(topic))
+      .map((topic) => {
+        const c = this.configs.get(topic)!;
+        const m = this.meters.get(topic)!;
+        return { topic, video: isVideoTopic(topic), enabled: c.enabled, maxHz: c.maxHz, kbps: m.kbps, fps: m.fps };
+      });
+    let totalKbps = 0;
+    for (const m of this.meters.values()) totalKbps += m.kbps;
     return { profile: this.currentProfile, streams, totalKbps };
   }
 
@@ -221,7 +243,7 @@ export class SubscriptionManager {
   applyProfile(profile: ProfileId): void {
     this.currentProfile = profile;
     if (profile !== "custom") {
-      for (const t of this.order) this.configs.set(t, profileConfig(profile, t, this.mainVideoTopic));
+      for (const t of this.order) this.configs.set(t, this.configFor(profile, t));
     }
     this.commit();
   }
@@ -332,8 +354,14 @@ export class SubscriptionManager {
     if (idx >= 0) this.order.splice(idx + 1, 0, topic);
     else this.order.push(topic);
     const base = this.currentProfile === "custom" ? "lan" : this.currentProfile;
-    this.configs.set(topic, profileConfig(base, topic, this.mainVideoTopic));
+    this.configs.set(topic, this.configFor(base, topic));
     this.meters.set(topic, { bytes: 0, frames: 0, kbps: 0, fps: 0 });
+  }
+
+  /** Конфиг потока в профиле; служебный поток от профиля не зависит. */
+  private configFor(profile: Exclude<ProfileId, "custom">, topic: string): StreamConfig {
+    if (this.service.has(topic)) return { ...SERVICE_CONFIG };
+    return profileConfig(profile, topic, this.mainVideoTopic);
   }
 
   private addVideoTopicAfter(topic: string, after: string | undefined): void {
@@ -356,7 +384,8 @@ export class SubscriptionManager {
 
   private editCustom(topic: string, fn: (c: StreamConfig) => StreamConfig): void {
     const c = this.configs.get(topic);
-    if (!c) return;
+    // Служебный поток руками не настраивается: кнопок у него нет.
+    if (!c || this.service.has(topic)) return;
     this.configs.set(topic, fn(c));
     this.currentProfile = "custom";
     this.commit();
@@ -420,12 +449,14 @@ export class SubscriptionManager {
     if (!saved) return;
     if (saved.profile !== "custom") {
       this.currentProfile = saved.profile;
-      for (const t of this.order) this.configs.set(t, profileConfig(saved.profile, t, this.mainVideoTopic));
+      for (const t of this.order) this.configs.set(t, this.configFor(saved.profile, t));
       return;
     }
     this.currentProfile = "custom";
     for (const t of this.order) {
-      const c = saved.custom[t];
+      // Сохранённую настройку служебного потока не берём: раньше у него были
+      // кнопки, и выключенный тогда статус остался бы выключенным навсегда.
+      const c = this.service.has(t) ? undefined : saved.custom[t];
       if (c) this.configs.set(t, c);
     }
   }
