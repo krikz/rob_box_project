@@ -192,6 +192,11 @@ class ClientSession:
     # молчал клиент, у сервера больше — ping задержала сеть.
     last_report_monotonic: Optional[float] = None
     report_ping_gap_s: float = 0.0
+    # Журнал страницы клиента (``client_journal``, issue #5672): начало минутного окна, сколько строк в нём записано
+    # и сколько отброшено сверх нормы (``server/client_journal.py``).
+    journal_window_started_monotonic: Optional[float] = None
+    journal_lines_in_window: int = 0
+    journal_dropped_in_window: int = 0
 
     def is_open(self) -> bool:
         return self.state != SessionState.CLOSED

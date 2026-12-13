@@ -40,6 +40,10 @@ export interface ReportInputs {
   xr: XrSnapshot;
   /** Занято кучей JS, МБ — если браузер отдаёт. */
   heapMb?: number;
+  /** Ошибок страницы с её загрузки, нарастающим итогом (issue #5672); в сводку идёт прирост. */
+  errorsTotal?: number;
+  /** Входов заново с загрузки страницы (issue #5672). */
+  reconnects?: number;
 }
 
 /**
@@ -86,6 +90,8 @@ export class RenderReportCollector {
   private lastFrameMs: number | null = null;
   private windowStartMs: number | null = null;
   private uploadsBefore: UploadCounters = { total: 0, late: 0, bytes: 0, worstFrameBytes: 0 };
+  /** Сколько ошибок страницы уже ушло в сводках. Окно без кадров сводки не даёт — его ошибки ждут следующей. */
+  private errorsReported = 0;
 
   /**
    * Кадр нарисован: момент начала кадра и сколько заняла отрисовка.
@@ -168,6 +174,13 @@ export class RenderReportCollector {
     }
     if (inputs.xr.visibility !== undefined) report.visibility = inputs.xr.visibility;
     if (inputs.heapMb !== undefined && Number.isFinite(inputs.heapMb)) report.heap_mb = round1(inputs.heapMb);
+    if (inputs.errorsTotal !== undefined && Number.isFinite(inputs.errorsTotal)) {
+      report.errors = Math.max(0, Math.round(inputs.errorsTotal - this.errorsReported));
+      this.errorsReported = inputs.errorsTotal;
+    }
+    if (inputs.reconnects !== undefined && Number.isFinite(inputs.reconnects)) {
+      report.reconnects = Math.max(0, Math.round(inputs.reconnects));
+    }
     return report;
   }
 }
@@ -182,6 +195,10 @@ export interface ReportSources {
   xrSnapshot(): XrSnapshot;
   /** Самая долгая пауза таймера ping с прошлого вызова, мс (`Connection.takePingGapMaxMs()`). */
   takePingGapMaxMs(): number;
+  /** Ошибок страницы с её загрузки, нарастающим итогом (issue #5672). */
+  errorsTotal?(): number;
+  /** Входов заново с загрузки страницы (issue #5672). */
+  reconnects?(): number;
 }
 
 /** Занято кучей JS, МБ. Отдаёт только Chromium (`performance.memory`); иначе `undefined`. */
@@ -204,6 +221,8 @@ export function buildClientReport(collector: RenderReportCollector, sources: Rep
     },
     pingGapMaxMs: sources.takePingGapMaxMs(),
     xr: sources.xrSnapshot(),
-    heapMb: usedHeapMb()
+    heapMb: usedHeapMb(),
+    errorsTotal: sources.errorsTotal?.(),
+    reconnects: sources.reconnects?.()
   });
 }

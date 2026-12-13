@@ -97,6 +97,7 @@ import {
 import { createTarsActivityTracker } from "./state/tars_activity";
 import { createLinkStatus } from "./state/link_status";
 import { createLoopGuard } from "./diag/loop_guard";
+import { createClientJournal } from "./diag/client_journal";
 import {
   parseTarsStateEvent,
   type TarsStage,
@@ -187,6 +188,36 @@ export function bootstrap(opts: BootstrapOptions): {
   dispose(): void;
 } {
   const url = opts.url ?? deriveWsUrl();
+  // «Чёрный ящик» страницы (issue #5672): события клиента лежат в localStorage и уходят серверу при входе и раз в
+  // десять секунд (flushJournal) — в том числе записи прошлой загрузки страницы и времени без связи. Консоль
+  // браузера в шлеме без кабеля не прочитать; по этим строкам в журнале сервера видно, что делала страница.
+  const journal = createClientJournal({ storage: browserStorage() });
+  journal.note(`страница открыта: клиент ${CLIENT_VERSION}, ${navigator.userAgent}`);
+  // Сервер прежней сборки команды `client_journal` не знает и отвечает на неё ошибкой — тогда журнал не шлём.
+  let journalAccepted = true;
+  // В сводку клиента (`client_report`): ошибок страницы с её загрузки и сколько раз сервер сказал WELCOME.
+  let clientErrorsTotal = 0;
+  let welcomesTotal = 0;
+  function noteClientError(text: string): void {
+    clientErrorsTotal += 1;
+    journal.note(text);
+  }
+  const onWindowError = (ev: ErrorEvent): void => {
+    const file = (ev.filename ?? "").split("/").pop() ?? "";
+    noteClientError(`ошибка страницы: ${ev.message} (${file}:${ev.lineno ?? 0})`);
+  };
+  const onUnhandledRejection = (ev: PromiseRejectionEvent): void => {
+    noteClientError(`ошибка страницы (promise): ${String(ev.reason)}`);
+  };
+  const onPageHide = (): void => {
+    journal.note("страница закрывается");
+    journal.flush();
+  };
+  const onDocumentVisibility = (): void => journal.note(`страница: ${document.visibilityState}`);
+  window.addEventListener("error", onWindowError);
+  window.addEventListener("unhandledrejection", onUnhandledRejection);
+  window.addEventListener("pagehide", onPageHide);
+  document.addEventListener("visibilitychange", onDocumentVisibility);
   // Состояние ПАНЕЛИ режимов (R14) — проекция того же STATE_UPDATE,
   // который разбирает AV-17. Отдельная переменная нужна лишь потому, что
   // у панели своя форма (teleop_floor/voice_floor c last_event), а не
@@ -788,12 +819,29 @@ export function bootstrap(opts: BootstrapOptions): {
     const report = buildClientReport(renderReport, {
       uploadStats: () => bridge.uploadStats(),
       xrSnapshot: () => bridge.xrSnapshot(),
-      takePingGapMaxMs: () => conn?.takePingGapMaxMs() ?? 0
+      takePingGapMaxMs: () => conn?.takePingGapMaxMs() ?? 0,
+      errorsTotal: () => clientErrorsTotal,
+      reconnects: () => Math.max(0, welcomesTotal - 1)
     });
     // Окно закрывается каждые десять секунд и без связи: иначе первый отчёт
     // после переподключения описывал бы всё время разрыва.
     if (report) sendCmd(report);
+    flushJournal();
   }, REPORT_INTERVAL_MS);
+
+  /**
+   * Отдать серверу неотправленные записи журнала страницы, пачками. Пачка считается отданной, когда ушла в сокет;
+   * без связи записи ждут следующего входа.
+   */
+  function flushJournal(): void {
+    if (!journalAccepted) return;
+    for (let batches = 0; batches < 4; batches += 1) {
+      const batch = journal.takeBatch();
+      if (batch === null) return;
+      if (!sendCmd({ cmd: "client_journal", ts_ms: Date.now(), entries: batch.lines })) return;
+      journal.confirm(batch.through);
+    }
+  }
 
   const utteranceTicker = setInterval(() => {
     dispatchUtterance({ kind: "tick", atMs: Date.now() });
@@ -1017,6 +1065,7 @@ export function bootstrap(opts: BootstrapOptions): {
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn("[quest] send failed:", (err as Error).message, cmd);
+      noteClientError(`команда ${cmd.cmd} не ушла: ${(err as Error).message}`);
       return false;
     }
   }
@@ -1486,7 +1535,8 @@ export function bootstrap(opts: BootstrapOptions): {
         WebSocketCtor: opts.WebSocketCtor
       },
       {
-        onStateChange: (state) => {
+        onStateChange: (state, info) => {
+          journal.note(info ? `связь: ${state} — ${info}` : `связь: ${state}`);
           if (state === "connected") {
             disconnected = false;
             linkStatus.noteRestored(Date.now());
@@ -1599,6 +1649,10 @@ export function bootstrap(opts: BootstrapOptions): {
           }
         },
         onWelcome: (sessionId, _serverTimeMs, welcomeHeldBy, welcomeArbiterSilent) => {
+          // Журнал страницы: сеанс назван, и всё, что накопилось без связи и на прошлой загрузке, уходит серверу.
+          welcomesTotal += 1;
+          journal.note(`сеанс: ${sessionId.slice(0, 8)}`);
+          flushJournal();
           // AV-19: session_id — uuid; держатель floor — ``quest:<uuid>``.
           mySessionId = sessionId;
           supervisorMyClientId = questServerClientId(sessionId);
@@ -1997,8 +2051,18 @@ export function bootstrap(opts: BootstrapOptions): {
           syncHudAlert();
         },
         onError: (code, message) => {
-          if (code === "AUTH_FAIL") return;
+          if (code === "AUTH_FAIL") {
+            journal.note("PIN отвергнут сервером");
+            return;
+          }
+          if (code === "UNKNOWN_COMMAND" && message.includes("client_journal")) {
+            journalAccepted = false;
+            return;
+          }
+          if (code === "INTERNAL") noteClientError(`ошибка клиента: ${message}`);
+          else if (code !== "RECONNECT") journal.note(`ошибка сервера ${code}: ${message}`);
           if (code === "RECONNECT") {
+            journal.note(`вход заново: ${message}`);
             // eslint-disable-next-line no-console
             console.warn("[quest] reconnect:", message);
             // Назначена очередная попытка входа: её номер — на полосе статуса.
@@ -2249,10 +2313,20 @@ export function bootstrap(opts: BootstrapOptions): {
   // строкой и выполняют шаги через стражей: исключение в одном шаге не останавливает ни цикл, ни соседние шаги.
   // Раньше следующий кадр назначался последней строкой, и одно исключение в опросе контроллеров оставляло оператора
   // в шлеме с замершими лучами до перезагрузки страницы.
+  const guardOptions = {
+    onFault: (): void => {
+      clientErrorsTotal += 1;
+    },
+    log: (line: string, err: unknown): void => {
+      // eslint-disable-next-line no-console
+      console.error(line, err);
+      journal.note(line.replace("[quest] ", ""));
+    }
+  };
   const inputGuards = {
-    teleop: createLoopGuard("руль и кнопки"),
-    navAim: createLoopGuard("прицел цели"),
-    pointer: createLoopGuard("луч указателя")
+    teleop: createLoopGuard("руль и кнопки", guardOptions),
+    navAim: createLoopGuard("прицел цели", guardOptions),
+    pointer: createLoopGuard("луч указателя", guardOptions)
   };
 
   function teleopLoop(): void {
@@ -2291,6 +2365,9 @@ export function bootstrap(opts: BootstrapOptions): {
   async function enterVr(): Promise<void> {
     try {
       const session = await xr.requestSession("immersive-vr");
+      journal.note("XR: сеанс начат");
+      session.addEventListener("end", () => journal.note("XR: сеанс закончен"));
+      session.addEventListener("visibilitychange", () => journal.note(`XR: видимость ${session.visibilityState}`));
       xr.bindSession(session);
       // refetch input sources каждый раз при добавлении/удалении контроллеров.
       session.addEventListener("inputsourceschange", () => {
@@ -2320,6 +2397,7 @@ export function bootstrap(opts: BootstrapOptions): {
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn("[quest] requestSession failed:", err);
+      journal.note(`XR: вход не удался — ${String(err)}`);
     }
   }
 
@@ -2397,6 +2475,11 @@ export function bootstrap(opts: BootstrapOptions): {
       clearInterval(reportTicker);
       clearInterval(subsTicker);
       clearInterval(linkTicker);
+      window.removeEventListener("error", onWindowError);
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onDocumentVisibility);
+      journal.flush();
       clearInterval(tarsActivityTicker);
       clearApplyTimeout();
       previewSink.dispose();
