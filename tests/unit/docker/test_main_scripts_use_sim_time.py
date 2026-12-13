@@ -89,6 +89,13 @@ env() {
 # start_rtabmap.sh (#5323) запускает сторожа позы через общий wrapper сессии zenoh. Файла /ros_scripts на стенде
 # нет: подставная функция с тем же именем просто зовёт команду (bash ищет функцию и для имени с косой чертой).
 /ros_scripts/ros_with_namespace.sh() { "$@"; }
+# start_nav2_direct.sh (#5516) читает список тем через /ros_scripts/ros_tool.sh. Подставная функция снимает ключи
+# инструмента и зовёт команду - ту же подставную ros2. Без неё чтение списка отказывает, скрипт ждёт /odom весь
+# срок по часам, а подменённый sleep превращает ожидание в 30 с пустого цикла на каждый запуск nav2.
+/ros_scripts/ros_tool.sh() {
+    while [[ "$1" == -t || "$1" == -m ]]; do shift 2; done
+    "$@"
+}
 sleep() { :; }
 wait() { :; }
 # start_rtabmap.sh (#5255) после wait гасит фоновые launch и сторожа. Здесь wait подменён и возвращается
@@ -103,6 +110,10 @@ SIM_SWITCHES = (
     "RTABMAP_ODOM_LOG_LEVEL",
     "RTABMAP_TAG_GATE",
 )
+
+#: Срок одного запуска скрипта на стенде. Ждать стенду нечего: sleep, wait и команды ROS подменены, запуск идёт
+#: доли секунды. Ожидание по часам, которое стенд не подменил, обязано дать отказ, а не тихую минуту в CI.
+STAND_TIMEOUT_S = 10
 
 RTABMAP_ARGS = ["ros2", "launch", "rtabmap_launch", "rtabmap.launch.py", "use_sim_time:=false"]
 # #5255: launch идёт в фоне под сторожем процессов, а не через exec. Аргументы launch прежние.
@@ -141,7 +152,7 @@ def run_script(rel: str, env_extra: dict[str, str] | None = None, args: list[str
         stderr=subprocess.STDOUT,
         encoding="utf-8",
         text=True,
-        timeout=60,
+        timeout=STAND_TIMEOUT_S,
     )
 
 
@@ -238,6 +249,19 @@ def test_nav2_without_flag_is_unchanged():
     r = run_script("nav2/start_nav2_direct.sh")
     assert r.returncode == 0, r.stdout
     assert commands(r.stdout) == nav2_expected("")
+
+
+def test_nav2_stand_answers_the_odom_wait_at_once():
+    """Стенд отвечает на ожидание /odom сразу, тем же путём, каким список тем читает скрипт.
+
+    С 12.12.2026 (#5516) скрипт читает список через /ros_scripts/ros_tool.sh. Стенд этот путь не подменял: чтение
+    отказывало, каждый запуск nav2 шёл 30 с, восемь тестов добавили прогону каталога в CI четыре минуты, и все
+    остались зелёными.
+    """
+    r = run_script("nav2/start_nav2_direct.sh")
+    assert r.returncode == 0, r.stdout
+    assert "✓ /odom topic found" in r.stdout
+    assert "not found after" not in r.stdout and "список тем не прочитан" not in r.stdout
 
 
 def test_twist_mux_without_flag_is_unchanged():
