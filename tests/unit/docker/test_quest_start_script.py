@@ -162,11 +162,11 @@ def test_arbiter_snapshot_age_is_unlimited_by_default(stage: dict[str, str]) -> 
     """Без QUEST_ARBITER_STATE_MAX_AGE_S — как на роботе: срока свежести снимка арбитра нет (#5621)."""
     _run({**stage, "FAKE_ROS2_LIFE_S": "0.3"})
     started = (Path(stage["MARKS"]) / "ros2.started").read_text(encoding="utf-8")
-    assert "-p arbiter_state_max_age_s:=0 " in started + " ", started
+    assert "arbiter_state_max_age_s:=0" in started.split(), started
 
 
 def test_arbiter_snapshot_age_limit_reaches_the_node(stage: dict[str, str]) -> None:
     """Площадка задаёт срок: узел без свежего снимка арбитра руль не выдаёт (#5621)."""
     _run({**stage, "QUEST_ARBITER_STATE_MAX_AGE_S": "3.5", "FAKE_ROS2_LIFE_S": "0.3"})
     started = (Path(stage["MARKS"]) / "ros2.started").read_text(encoding="utf-8")
-    assert "-p arbiter_state_max_age_s:=3.5" in started, started
+    assert "arbiter_state_max_age_s:=3.5" in started.split(), started
