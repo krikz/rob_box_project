@@ -1183,10 +1183,8 @@ class QuestBridge:
         не гас, и сеанс без руля — открытая вкладка — глушил навигацию. Блокировать источники ниже, пока оператор
         держит руль, — дело замка ``/teleop_lock`` арбитра (ADR-0081) и нулевых twist самого клиента во взводе.
         """
-        twist = self._teleop.tick(now_monotonic)
+        twist = self._teleop.tick_with_stop_tail(now_monotonic)
         if twist is None:
-            if self._teleop.stop_tail_active(now_monotonic):
-                self._publish_zero()
             return
         msg = Twist()
         msg.linear.x = float(twist.linear_x)

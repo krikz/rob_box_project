@@ -159,3 +159,18 @@ def test_no_stop_tail_under_emergency_lock():
     c.consume(linear=0.5, angular=0.0, deadman=True, now_monotonic=100.0)
     c.emergency_stop()
     assert c.stop_tail_active(100.0 + DEADMAN_TIMEOUT_S + 0.05) is False
+
+
+def test_tick_with_stop_tail_gives_command_then_zeros_then_nothing():
+    """Один вопрос на тик: что публиковать роботу. Команда, пока свежа; ноль в хвосте; потом ничего."""
+    c = TeleopController()
+    assert c.tick_with_stop_tail(100.0) is None, "команд не было — публиковать нечего"
+
+    c.consume(linear=0.5, angular=0.1, deadman=True, now_monotonic=100.0)
+    fresh = c.tick_with_stop_tail(100.0 + DEADMAN_TIMEOUT_S - 0.05)
+    assert (fresh.linear_x, fresh.angular_z) == (0.5, 0.1)
+
+    tail = c.tick_with_stop_tail(100.0 + DEADMAN_TIMEOUT_S + STOP_TAIL_S / 2)
+    assert (tail.linear_x, tail.angular_z) == (0.0, 0.0)
+
+    assert c.tick_with_stop_tail(100.0 + DEADMAN_TIMEOUT_S + STOP_TAIL_S + 0.05) is None

@@ -131,6 +131,13 @@ class TeleopController:
         age = now_monotonic - self._last_input_monotonic
         return DEADMAN_TIMEOUT_S < age <= DEADMAN_TIMEOUT_S + STOP_TAIL_S
 
+    def tick_with_stop_tail(self, now_monotonic: float) -> Optional[_TwistLike]:
+        """Что публиковать роботу на этом тике: свежую команду, ноль хвоста остановки или ничего (``None``)."""
+        twist = self.tick(now_monotonic)
+        if twist is not None:
+            return twist
+        return _TwistLike() if self.stop_tail_active(now_monotonic) else None
+
     def emergency_stop(self) -> None:
         """Зафиксировать emergency-стоп. consume/tick → None до reset()."""
         self._emergency = True
