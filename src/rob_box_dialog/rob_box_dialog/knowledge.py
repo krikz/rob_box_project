@@ -1550,13 +1550,15 @@ WINDOW_FACE_SCENE = "сцена лица"
 WINDOW_ACTION_ARG: Mapping[str, str] = MappingProxyType({
     "play_animation": "animation", "play_sound": "sound", LIBRARY_TOOL: "action", "request_music": "intent",
     "dj_set": "action", "edit_music": "changes", "navigate_to_waypoint": "waypoint", "move_direction": "direction", "perform": "kind",
-    "generate_music": "kind",
+    "generate_music": "kind", CHIMERA_TOOL: "action",
 })
 #: Что именно заказано - поля данных результата после ключевого аргумента: у ``request_music`` ключевой
 #: ``intent`` (track/melody) не говорит, что играло, - «request_music track (text: ровный ритм; mood: спокойная)».
 #: Поля нет в данных - его нет и в реплике.
 WINDOW_ACTION_DETAILS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "request_music": ("text", "genre", "mood"), "generate_music": ("style", "theme"), "dj_set": ("theme",),
+    # какой клип Химеры звучал: «chimera_perform call (creature: битбокс; call: качающий)» (rob_box_project#5572)
+    CHIMERA_TOOL: ("creature", "call"),
 })
 #: Исход по ДАННЫМ результата словами этой реплики: ключ фразы исхода (``respond.phrase_key`` - та же
 #: таблица :data:`TOOL_PHRASES` по данным, что строит фразу кода) -> слова после статуса. ``stop_music`` при
@@ -3141,6 +3143,15 @@ PROGRESS_AFTER_S = 6.0
 #: ``PROGRESS_LLM_PHRASE``.
 PROGRESS_LLM_PHRASE = "understand.progress"
 PROGRESS_PHRASES: Mapping[str, str] = MappingProxyType({"llm": PROGRESS_LLM_PHRASE, "action.media": "media.progress"})
+#: Тулы, чей звук идёт мимо очереди речи и без приглушения (клип Химеры играет нода звука): промежуточная фраза рядом
+#: с ним ложится поверх звука (rob_box_project#5572, живой ход 12.12 14:15Z: ответ модели пришёл через 0,9 с после
+#: фразы, она ещё синтезировалась и прозвучала уже поверх клипа битбокса). Перед таким действием ход снимает
+#: незазвучавшую фразу и ждёт конца звучащей (``turn.settle_fillers``).
+CLIP_TOOLS: Tuple[str, ...] = (CHIMERA_TOOL,)
+#: Сколько секунд клип ждёт конца уже звучащей промежуточной фразы («Секунду, думаю.» звучит около полутора) и шаг
+#: проверки. Фраза не кончилась за срок (событие владельца речи потеряно) — клип идёт.
+FILLER_WAIT_S = 3.0
+FILLER_POLL_S = 0.05
 #: Смена музыки под играющую (#4313, М9 n604 «уводи в сторону рока»: сбор нового сета ~23 с при окне хода 10 с, а
 #: старый сет всё это время играл; робот говорил «музыка запускается», потом «Музыка пока не заиграла»). Ход заказывает
 #: музыку (:data:`MUSIC_STARTING_TOOLS`), пока музыка играет (``SessionSnapshot.music_playing``, один источник «играет»)
