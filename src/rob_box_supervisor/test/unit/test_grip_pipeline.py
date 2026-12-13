@@ -23,6 +23,7 @@ Issue #2137 (регресс против §7.5) — грип говорит го
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import unittest
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ from unittest import mock
 from unittest.mock import MagicMock
 
 from rob_box_core.speech_client import SPEECH_REQUEST_TOPIC
+from rob_box_supervisor import grip_pipeline
 from rob_box_supervisor.supervisor_node import (
     GRIP_OFF_PRESETS,
     GRIP_PTT_RESULT_TOPIC,
@@ -351,6 +353,101 @@ class TestGripStyleSingleCall(unittest.TestCase):
         self.assertEqual(pub[0]["text"], "исходная фраза")
         self.assertEqual(pub[0]["priority"], "operator")
         self.assertNotIn("language", pub[0])
+
+
+class _LoopBoundLLM:
+    """Клиент как у настоящего провайдера: соединение открыто в цикле первого вызова и живёт между вызовами.
+
+    Вызов из другого цикла падает, как httpx на соединении закрытого цикла. Соединение при этом выбрасывается,
+    и следующий вызов открывает новое - отсюда «каждая вторая реплика» в журнале сеанса 13.12.2026.
+    """
+
+    def __init__(self) -> None:
+        self.loops: list = []
+        self.failures: int = 0
+        self._bound: Any = None
+
+    async def complete(self, messages, *, tools=(), settings=None):  # noqa: ANN001
+        loop = asyncio.get_running_loop()
+        self.loops.append(loop)
+        if self._bound is None:
+            self._bound = loop
+        elif self._bound is not loop:
+            self._bound = None
+            self.failures += 1
+            raise RuntimeError("Event loop is closed")
+        return _FakeResponse(content=f"переписано {len(self.loops)}")
+
+
+class _SlowLLM:
+    """Провайдер, который не отвечает: вызов обязан кончиться по сроку, а не висеть."""
+
+    def __init__(self) -> None:
+        self.cancelled: bool = False
+
+    async def complete(self, messages, *, tools=(), settings=None):  # noqa: ANN001
+        try:
+            await asyncio.sleep(30.0)
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        return _FakeResponse(content="поздно")
+
+
+class TestGripLlmLoopOutlivesThePhrase(unittest.TestCase):
+    """Сеанс владельца 13.12.2026 (12:34:59Z, 12:35:29Z): «По понятиям» на китайском и на хинди ушло дословно.
+
+    Каждый второй вызов LLM грипа падал с ``ProviderError: Event loop is closed``: ``asyncio.run`` на реплику
+    закрывал цикл, а клиент провайдера держал его соединения. Вызовы обязаны идти в одном живом цикле.
+    """
+
+    def setUp(self) -> None:
+        self.node = AvatarSupervisor()
+
+    def tearDown(self) -> None:
+        self.node.destroy_node()
+
+    def test_every_styled_phrase_is_rewritten_not_every_other_one(self) -> None:
+        llm = _LoopBoundLLM()
+        self.node._grip_llm = llm
+        self.node._on_grip_voice_pipeline(_pipeline_config_msg(True, "street", "hi"))
+
+        for phrase in ("Друзья, здравствуйте!", "Не поймите меня неправильно.", "Я пришёл с миром."):
+            self.node._on_grip_ptt_result(_make_string_msg(phrase))
+
+        published = _published_voice_tts(self.node)
+        self.assertEqual([p["text"] for p in published], ["переписано 1", "переписано 2", "переписано 3"])
+        self.assertEqual([p.get("language") for p in published], ["hi", "hi", "hi"])
+        self.assertEqual(llm.failures, 0)
+        self.assertEqual(len({id(loop) for loop in llm.loops}), 1, "вызовы LLM грипа шли в разных циклах")
+
+    def test_the_loop_is_alive_between_calls(self) -> None:
+        llm = _LoopBoundLLM()
+        grip_pipeline.complete_once(llm, [])
+        self.assertTrue(llm.loops[0].is_running(), "цикл закрыт после вызова - соединения клиента осиротели")
+        self.assertFalse(llm.loops[0].is_closed())
+
+    def test_a_silent_provider_ends_by_the_deadline_and_the_next_call_works(self) -> None:
+        slow = _SlowLLM()
+        with self.assertRaises(asyncio.TimeoutError):
+            grip_pipeline.complete_once(slow, [], timeout_s=0.05)
+        self.assertTrue(slow.cancelled, "вызов молчащего провайдера не отменён")
+
+        llm = _LoopBoundLLM()
+        self.assertEqual(grip_pipeline.complete_once(llm, []).content, "переписано 1")
+
+    def test_one_loop_per_process(self) -> None:
+        self.assertIs(grip_pipeline.grip_loop(), grip_pipeline.grip_loop())
+
+    def test_own_loop_can_be_closed(self) -> None:
+        loop = grip_pipeline.GripLoop()
+
+        async def answer() -> str:
+            return "готово"
+
+        self.assertEqual(loop.run(answer(), 1.0), "готово")
+        loop.close()
+        self.assertFalse(loop._thread.is_alive())
 
 
 class TestGripConfigHandling(unittest.TestCase):
