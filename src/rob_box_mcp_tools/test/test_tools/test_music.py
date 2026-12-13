@@ -281,6 +281,15 @@ class TestGetMusicStateTool:
         result = self._tool(music_node, available=False).execute()
         assert "Звуковой движок недоступен: ConnectionError: scsynth" in result.message
 
+    def test_5636_booting_engine_is_not_called_broken(self, music_node):
+        """Первые полминуты после запуска сервера тулов Renardo поднимается в фоне: это не отказ движка."""
+        runtime = SimpleNamespace(available=False, booting=True, last_error=None)
+        result = GetMusicStateTool(music_node, runtime).execute()
+        assert result.success is True
+        assert result.message == ("Сейчас ничего не играет. Музыка ещё поднимается после запуска. "
+                                  "Попроси через полминуты.")
+        assert result.data["engine_booting"] is True and "engine_error" not in result.data
+
 
 class TestLookupMelodyTool:
     """Тул поиска известной мелодии — возвращает ноты, НЕ играет."""

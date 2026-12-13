@@ -67,6 +67,7 @@ from .dj_lines import TransitionLines, Titles, latin_fold, library_titles
 from .piece import COMPOSER_MISSING, PieceChain, RecordLookup
 from .piece_cover import PieceCover, cover_work, theme_covers
 from .reasoner import SetPlanBox, SetReasoner
+from .renardo_adapter import ENGINE_BOOTING, ENGINE_BOOTING_TEXT
 from .request_slots import Catalog, RequestSlotParser, doubt_text
 from .score_library import ScoreLibrary, seed_plan, track_materials
 from .search import ThemeHits, part_query, ThemeQuery, terms, theme_search
@@ -454,6 +455,9 @@ def tool_result(data: Dict[str, Any], what: str) -> MCPToolResult:
     if data.get("reason") == NO_MORE and data.get("message"):  # «больше нет» (#3599): фраза кода, её скажет голос
         from rob_box_dialog_host.media_phrases import no_more_error
         return MCPToolResult(success=False, data=data, error=no_more_error(data["message"]))
+    if data.get("reason") == ENGINE_BOOTING:  # движок поднимается после запуска (#5636): фраза кода с подсказкой
+        return MCPToolResult(success=False, data={**data, "message": ENGINE_BOOTING_TEXT},
+                             error=f"{what}: {ENGINE_BOOTING}: {ENGINE_BOOTING_TEXT}")
     return MCPToolResult(success=False, data=data, error=f"{what}: {data.get('reason')}")
 
 
