@@ -220,6 +220,47 @@ def _plugins_block(text: str) -> str:
     raise AssertionError("plugins: не закрыт")
 
 
+def _top_level_block(text: str, name: str) -> str:
+    """Тело ``<name>: { ... }`` верхнего уровня (без комментариев), по счёту скобок."""
+    body = _strip_comments(text)
+    m = re.search(rf"\n  {name}: \{{", body)
+    assert m, f"не нашёл верхнеуровневый {name}"
+    depth, start = 1, m.end()
+    for i in range(start, len(body)):
+        if body[i] == "{":
+            depth += 1
+        elif body[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return body[start:i]
+    raise AssertionError(f"{name}: не закрыт")
+
+
+@pytest.mark.parametrize("template", [ROUTER_TEMPLATE, SESSION_TEMPLATE], ids=lambda path: path.name)
+def test_templates_carry_no_keys_that_zenoh_calls_deprecated(template: Path) -> None:
+    """issue #5699: zenoh 1.10.2 на каждый такой ключ пишет WARN при старте КАЖДОГО контейнера.
+
+    ``routing.router.peers_failover_brokering`` и блок ``routing.peer`` (``mode``, ``linkstate``) пришли из
+    образца старой версии: zenoh их читает, предупреждает («deprecated and has no effect») и не использует.
+    Два предупреждения на контейнер трёх плат забивали отчёт выкатки (#5665). Ключи убраны; тест не даёт
+    им вернуться с новой копией образца. Блок ``routing.router.linkstate`` zenoh устаревшим не называет.
+    """
+    routing = _top_level_block(template.read_text(encoding="utf-8"), "routing")
+    assert "peers_failover_brokering" not in routing, (
+        f"{template.name}: вернулся routing.router.peers_failover_brokering"
+    )
+    # Ключи первого уровня блока routing: имя перед «: {» на глубине 0.
+    depth, keys = 0, []
+    for line in routing.splitlines():
+        stripped = line.strip()
+        opened = re.match(r"([a-z_]+): \{", stripped)
+        if depth == 0 and opened:
+            keys.append(opened.group(1))
+        depth += stripped.count("{") - stripped.count("}")
+    assert "router" in keys and "interests" in keys, f"{template.name}: блок routing разобран неверно: {keys}"
+    assert "peer" not in keys, f"{template.name}: вернулся блок routing.peer (mode, linkstate)"
+
+
 def test_router_template_has_no_storage_manager() -> None:
     """issue #3669: хранилище ``robots/**`` на роутере = подписка роутера на весь трафик.
 
