@@ -126,8 +126,8 @@ from rob_box_dialog.words import (asks_own_memory_condition, asks_question, asks
                                   music_stop_claimed, same_stop_rest)
 from rob_box_dialog.tools_view import (abilities_asked, available_tools, catalogs_asked, library_asked, music_asked,
                                        needs_words, robot_asked, show_asked, speech_asked, voice_asked, voice_named)
-from rob_box_dialog.turn_log import (PERFORM_STARTED, TOOL, USER, TurnAggregate, TurnLog, phrase_label, results_of,
-                                     speaker_label)
+from rob_box_dialog.turn_log import (PERFORM_STARTED, TOOL, USER, TurnAggregate, TurnLog, note_started,
+                                     pending_fillers, phrase_label, results_of, speaker_label)
 
 _LOG = logging.getLogger(__name__)
 #: Строка лога хода v2 (вход, решение, итог).
@@ -2453,6 +2453,41 @@ async def _progress(engine: "TurnEngine", turn: _Turn) -> None:
         engine._say(turn, text, filler=True)  # заглушка: в окне есть, «повтори» её не повторяет (n808)
 
 
+def cancel_filler(ports: Any, epoch: int, speech_id: str) -> bool:
+    """Снять одну реплику-заглушку у владельца речи. Порт, чей ``cancel_speech`` не умеет назвать реплику (чат,
+    оператор, старые хосты), не зовётся вовсе: гасить всю речь эпохи ради заглушки нельзя."""
+    cancel = getattr(ports, "cancel_speech")
+    if not _accepts(cancel, "speech_id"):
+        return False
+    cancel(epoch, "filler before clip", "as_requested", speech_id=speech_id)
+    return True
+
+
+async def settle_fillers(engine: "TurnEngine", turn: _Turn, actions: Sequence[ToolCall]) -> None:
+    """Промежуточная фраза и клип вместе не звучат (rob_box_project#5572). Живой ход 12.12 14:15Z: на шестой
+    секунде код отдал «Секунду, думаю.», через 0,9 с пришёл ответ модели — клип битбокса; фраза ещё синтезировалась
+    и прозвучала уже поверх клипа (клип играет нода звука мимо очереди речи и приглушения). Перед действием из
+    ``knowledge.CLIP_TOOLS`` незазвучавшая фраза хода снимается (она устарела: ответ готов), а уже звучащую клип
+    ждёт до ``knowledge.FILLER_WAIT_S``. Остальные действия идут как раньше: речь и музыку разводят очередь речи и
+    приглушение."""
+    import asyncio  # noqa: PLC0415
+
+    if not any(action.tool in kn.CLIP_TOOLS for action in actions):
+        return
+    for speech_id, sounding in pending_fillers(engine.log, turn.turn_id):
+        if not sounding:
+            taken = cancel_filler(engine._ports, turn.epoch, speech_id)
+            engine._log.info(f"{LOG_MARK} промежуточная фраза {speech_id[:8]} перед клипом: "
+                             f"{'снята' if taken else 'порт не умеет снять одну реплику'} turn={turn.turn_id}")
+            continue
+        waited = 0.0
+        while engine.log.speech(speech_id) is not None and waited < kn.FILLER_WAIT_S:
+            await asyncio.sleep(kn.FILLER_POLL_S)
+            waited += kn.FILLER_POLL_S
+        engine._log.info(f"{LOG_MARK} клип ждал конца промежуточной фразы {speech_id[:8]}: {waited:.2f} с "
+                         f"turn={turn.turn_id}")
+
+
 def ceiling_phrase(turn: _Turn, provider: str, replacing: bool = False) -> str:
     """Фраза потолка (В31): ждали действие — фраза его класса о таймауте, а не «не понял»; музыка, чей владелец ещё
     может сказать исход (#5006), — «ещё собираю», не «не заиграла»; ждали LLM — с именем провайдера; провайдер
@@ -2580,6 +2615,7 @@ class TurnEngine:
     def speech_started(self, speech_id: str) -> None:
         """Владелец речи начал реплику хода (``SpeechEvent started``) — e2e-событие с её текстом."""
         said = self.log.speech(speech_id)
+        note_started(self.log, speech_id)  # звучащую заглушку клип ждёт, незазвучавшую снимает (#5572)
         if said is not None:
             self._event_raw("speech_started", said[0], text=said[1])
 
@@ -2734,6 +2770,7 @@ class TurnEngine:
         """Действия владельцам разом; ``ref`` - свой ``turn_id`` запросов (шаг вереницы: ``<ход>/c<k>``), иначе ход."""
         if not actions:
             return []
+        await settle_fillers(self, turn, actions)  # «Секунду, думаю.» поверх клипа не звучит (#5572)
         # «эта песня» / «песня про <тему заказа>» - сочинённая только что (#4216, М11 n707): ссылку ставит код
         actions = track_ref.bind_last_generated(actions, turn.text, self._generated.stems(), wake_words=turn.wake_words)
         cls = kn.call_class(actions[0].tool, actions[0].args)

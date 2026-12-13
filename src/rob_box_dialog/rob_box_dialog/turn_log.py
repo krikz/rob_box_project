@@ -230,8 +230,10 @@ def _action_reply(lead: Sequence[WindowEntry], entries: Sequence[WindowEntry], f
     при каждой выдаче окна, поэтому поздний итог (:meth:`TurnLog.late`) и конец выступления видны в ней сразу. Действий
     нет, но ход ответил лицом (``face``, :meth:`TurnLog.faced`) - реплика о показанном лице (ответ одним лицом
     тоже ответ, иначе модель «догоняет» его - победа → грусть). Ход без реплики человека, без действий и лица или с
-    прозвучавшим ответом - без неё."""
-    if not lead or any(e.role == ASSISTANT for e in entries):
+    прозвучавшим ответом - без неё. Заглушка ожидания (``WindowEntry.filler``) - не ответ: ход «Секунду, думаю.» +
+    клип Химеры без неё выглядел в окне ходом без действия, и на «так что будет битбокс или нет» модель ответила
+    «зажевало» (rob_box_project#5572, живые ходы 12.12 14:15Z и 14:18Z)."""
+    if not lead or any(e.role == ASSISTANT and not e.filler for e in entries):
         return []
     labels = [_action_label(e.content) for e in entries if e.role == TOOL]
     if labels:
@@ -321,6 +323,7 @@ class TurnLog:
         self._turns: "OrderedDict[str, _Turn]" = OrderedDict()
         self._speech: Dict[str, Tuple[str, str]] = {}  # speech_id → (turn_id, текст)
         self._fillers: Set[str] = set()  # speech_id реплик, отданных как заглушка ожидания (:meth:`said`, ``filler``)
+        self._started: Set[str] = set()  # speech_id реплик, которые владелец речи уже начал (:meth:`started`)
         self._performs: Dict[str, str] = {}  # turn_id → kind выступления, запись которого в окне ещё можно обновить
         #: ``ActionResult.turn_id`` действия (``<ход>/<n>``) → (ход, его запись в окне, исход) — для :meth:`late`.
         self._actions: Dict[str, Tuple[str, WindowEntry, Any]] = {}
@@ -352,6 +355,7 @@ class TurnLog:
         turn_id, text = self._speech.pop(speech_id, (None, ""))
         filler = speech_id in self._fillers
         self._fillers.discard(speech_id)
+        self._started.discard(speech_id)
         part = text[:max(0, int(spoken_chars or 0))].strip()
         if turn_id is None or not part:
             return None
@@ -484,6 +488,7 @@ class TurnLog:
         self._turns.clear()
         self._speech.clear()
         self._fillers.clear()
+        self._started.clear()
         self._performs.clear()
         self._actions.clear()
 
@@ -513,6 +518,7 @@ class TurnLog:
             gone, _ = self._turns.popitem(last=False)
             self._speech = {sid: v for sid, v in self._speech.items() if v[0] != gone}
             self._fillers &= set(self._speech)
+            self._started &= set(self._speech)
             self._actions = {ref: v for ref, v in self._actions.items() if v[0] != gone}
             self._performs.pop(gone, None)
 
@@ -524,6 +530,20 @@ def results_of(log: TurnLog, turn_id: str) -> Tuple[WindowEntry, ...]:
     функция модуля журнала, а не метод: класс журнала на пороге бюджета (``class_budget``)."""
     turn = log._turns.get(turn_id)
     return tuple(e for e in turn.entries if e.role == TOOL) if turn is not None else ()
+
+
+def note_started(log: TurnLog, speech_id: str) -> None:
+    """Владелец речи начал реплику (``SpeechEvent started``): она звучит. Чужая или уже отзвучавшая — мимо.
+    Свободная функция, как :func:`results_of`: класс журнала на пороге бюджета."""
+    if speech_id in log._speech:
+        log._started.add(speech_id)
+
+
+def pending_fillers(log: TurnLog, turn_id: str) -> Tuple[Tuple[str, bool], ...]:
+    """Заглушки ожидания хода, которые ещё не отзвучали: ``(speech_id, уже звучит)`` по порядку отдачи. Нужны
+    ходу перед клипом (``turn.settle_fillers``, rob_box_project#5572): незазвучавшую он снимает, звучащую — ждёт."""
+    return tuple((speech_id, speech_id in log._started) for speech_id, (owner, _) in list(log._speech.items())
+                 if owner == turn_id and speech_id in log._fillers)
 
 
 def note_proactive(log: TurnLog, turn_id: str, epoch: int, speech_id: str, text: str) -> bool:
@@ -569,5 +589,5 @@ def note_heard(log: TurnLog, turn_id: str, speech_id: str, text: str, spoken_cha
 
 __all__ = ["AGGREGATE_MARK", "ASSISTANT", "OnOutcome", "PERFORM_CLASS", "PERFORM_DONE", "PERFORM_INTERRUPTED",
            "PERFORM_STARTED", "PERFORM_STOPPED", "PERFORM_TOOL", "TOOL", "TurnAggregate", "TurnLog", "USER",
-           "WindowEntry", "drop_proactive", "note_heard", "note_proactive", "perform_status",
-           "phrase_label", "results_of", "speaker_label"]
+           "WindowEntry", "drop_proactive", "note_heard", "note_proactive", "note_started", "pending_fillers",
+           "perform_status", "phrase_label", "results_of", "speaker_label"]
