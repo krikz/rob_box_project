@@ -158,6 +158,7 @@ from .mcp_auth import RequestAuthenticator
 from .slice_authority import ToolSliceAuthority, load_default_authority
 from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
+from . import waypoints_topic
 from .mapping_state import MappingState
 from .map_pose import MapPoseSource, OnDemandTf
 from rob_box_core.provider_publisher import ProviderStatePublisher
@@ -585,6 +586,8 @@ class MCPServer(Node):
         self.music_state_pub = self.create_publisher(String, MUSIC_STATE_TOPIC, tools_qos)
         self._player_owner = _attach_player_owner(self, getattr(self, "_renardo_runtime", None))
         self._speech_duck = _attach_speech_duck(self, getattr(self, "_renardo_runtime", None))
+        # Точки активной карты темой /navigation/waypoints: их рисует карта мостика (#5694).
+        self._waypoints_topic = waypoints_topic.attach(self, self.waypoint_store)
 
         # Subscriber для запросов на выполнение
         # ReentrantCallbackGroup — критически важно!
