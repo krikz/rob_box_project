@@ -340,10 +340,42 @@ def test_command_not_found_is_not_a_missing_synthdef(monkeypatch):
     assert frees and all(len(d) % 4 == 0 for d in frees)  # пробные ноды освобождаются (#1444)
 
 
+class _Scsynth(_Sock):
+    """scsynth без синтов из ``absent``: на их ``/s_new`` отвечает «SynthDef X not found», на остальные молчит.
+
+    ``early_out`` — синты, чья нота отыграла раньше ``/n_free``: на него сервер отвечает «Node N not found».
+    """
+
+    def __init__(self, absent=(), early_out=()):
+        super().__init__()
+        self.absent, self.early_out = set(absent), set(early_out)
+        self.nodes: dict = {}
+        self.silences = 0
+
+    def sendto(self, data, addr):
+        super().sendto(data, addr)
+        if data.startswith(b"/s_new"):
+            name = data[16:].split(b"\x00", 1)[0].decode()  # адрес 8 байт, теги ",siiisf" 8 байт, дальше имя
+            self.nodes[struct.unpack(">i", data[16 + len(_osc_string(name)):][:4])[0]] = name
+            if name in self.absent:
+                self.replies.append(_fail("/s_new", f"SynthDef {name} not found"))
+        elif data.startswith(b"/n_free"):
+            node_id = struct.unpack(">i", data[-4:])[0]
+            if self.nodes.get(node_id) in self.early_out:
+                self.replies.append(_fail("/n_free", f"Node {node_id} not found"))
+
+    def recvfrom(self, n):
+        if not self.replies:
+            self.silences += 1
+        return super().recvfrom(n)
+
+    def freed(self):
+        return {self.nodes[struct.unpack(">i", d[-4:])[0]] for d, _ in self.sent if d.startswith(b"/n_free")}
+
+
 def test_really_missing_synth_is_resent_and_already_added_goes_through_load(monkeypatch):
     monkeypatch.setattr(rr.time, "sleep", lambda _s: None)
-    missing = b"/fail\x00\x00\x00,ss\x00/s_new\x00\x00SynthDef pads not found\x00"
-    monkeypatch.setattr(rr.socket, "socket", lambda *a, **k: _Sock([missing] * 200))
+    monkeypatch.setattr(rr.socket, "socket", lambda *a, **k: _Scsynth(absent={"pads", "dub"}))
     runtime, warnings = _runtime()
     runtime._synthdefs_added.add("pads")
     rt = SimpleNamespace(SynthDefs={"pads": SimpleNamespace(add=Mock(), load=Mock()),
@@ -351,7 +383,55 @@ def test_really_missing_synth_is_resent_and_already_added_goes_through_load(monk
     runtime._resend_missing(rt)
     assert rt.SynthDefs["pads"].load.call_count >= 1 and rt.SynthDefs["pads"].add.call_count == 0
     assert rt.SynthDefs["dub"].add.call_count == 1  # не добавлялся — add() один раз, дальше load()
-    assert "still missing" in warnings[-1]
+    assert "still missing" in warnings[-1] and "['dub', 'pads']" in warnings[-1]  # названы только пропавшие
+
+
+# --------------------------------------------------------------------------- проба пачками (#5636)
+
+
+def test_probe_waits_once_per_batch_not_once_per_synth(monkeypatch):
+    """Живой синт на пробу не отвечает: ждать тишину за каждый — 56 × 0,4 с (≈22 с подъёма), за пачку — 7 × 0,4 с."""
+    from rob_box_mcp_tools.engine import synth_probe
+
+    server = _Scsynth()
+    monkeypatch.setattr(rr.socket, "socket", lambda *a, **k: server)
+    runtime, _ = _runtime()
+    assert runtime._probe_missing(CRITICAL_SYNTHS) == []
+    batches = -(-len(CRITICAL_SYNTHS) // synth_probe.PROBE_BATCH)
+    assert server.silences == batches == 7
+    assert set(server.timeouts) == {synth_probe.PROBE_QUIET_SECONDS}
+    assert server.freed() == set(CRITICAL_SYNTHS)  # каждая пробная нода освобождена
+    news = [d for d, _ in server.sent if d.startswith(b"/s_new")]
+    assert len(news) == len(CRITICAL_SYNTHS) and all(len(d) % 4 == 0 for d in news)
+    assert b",siiisf" in news[0]  # имя контрола amp - строкой (#1444)
+
+
+def test_probe_names_the_missing_synth_by_the_reply_text_not_by_order(monkeypatch):
+    """Журнал supercollider 13.12: «/n_free Node 9002 not found» на каждом запуске - нота ``pianovel`` отыграла до
+    ``/n_free``. При привязке ответа по порядку этот отказ сдвигал окно, и настоящий отказ достался бы соседу."""
+    server = _Scsynth(absent={"epiano", "jbass"}, early_out={"pianovel"})
+    monkeypatch.setattr(rr.socket, "socket", lambda *a, **k: server)
+    runtime, _ = _runtime()
+    assert runtime._probe_missing(CRITICAL_SYNTHS) == ["epiano", "jbass"]  # порядок - как в списке
+    assert server.freed() == set(CRITICAL_SYNTHS) - {"epiano", "jbass"}  # у пропавшего ноды нет - освобождать нечего
+
+
+def test_probe_with_dead_scsynth_reports_nothing_and_does_not_wait(monkeypatch):
+    """scsynth не слушает порт: ``recvfrom`` сразу отказывает - пропавшим синт не считается, как и раньше."""
+    server = _Scsynth()
+    server.recvfrom = Mock(side_effect=ConnectionRefusedError())
+    monkeypatch.setattr(rr.socket, "socket", lambda *a, **k: server)
+    runtime, _ = _runtime()
+    assert runtime._probe_missing(CRITICAL_SYNTHS) == []
+    assert server.recvfrom.call_count == 7  # по одному отказу на пачку
+
+
+def test_missing_synth_name_reads_only_synthdef_failures():
+    from rob_box_mcp_tools.engine.synth_probe import missing_synth_name
+
+    assert missing_synth_name(_fail("/s_new", "SynthDef pads not found")) == "pads"
+    assert missing_synth_name(_fail("/s_new", "Command not found")) == ""
+    assert missing_synth_name(_fail("/n_free", "Node 9002 not found")) == ""
 
 
 # --------------------------------------------------------------------------- палитра (#2838, #2841)
