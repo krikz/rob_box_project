@@ -132,6 +132,13 @@ const NON_VIDEO_TOPICS = ["lidar_2d", "map_2d", "robot_status", "voice_state"];
 // #3151: путь Nav2 на полу (0x1104). Отдельной константой — чтобы правка
 // списка выше соседними карточками не конфликтовала с этой.
 NON_VIDEO_TOPICS.push("nav_path");
+// #5660: слои местной навигации — траектория контроллера (0x1106) и
+// локальный костмап (0x1105).
+NON_VIDEO_TOPICS.push("nav_local_path", "costmap_local");
+// Служебные потоки: без них не живут HUD и индикатор голоса, выключать их
+// незачем. Подписаны всегда; строки на пульте «ПОТОКИ» у них нет — на пульте
+// восемь строк, больше при норме цели 64 dmm не входит (#5550, #5660).
+const SERVICE_TOPICS = ["robot_status", "voice_state"];
 
 /** localStorage, если доступен (приватный режим / тесты — null). */
 function browserStorage(): SubscriptionStorage | null {
@@ -757,6 +764,7 @@ export function bootstrap(opts: BootstrapOptions): {
   const subs = new SubscriptionManager({
     topics: [...bridge.videoTopics(), ...NON_VIDEO_TOPICS],
     mainVideoTopic: MAIN_SCREEN_TOPIC,
+    serviceTopics: SERVICE_TOPICS,
     storage: browserStorage()
   });
   const renderSubs = (): void => {
@@ -1609,6 +1617,16 @@ export function bootstrap(opts: BootstrapOptions): {
           if (topic === "nav_path") {
             // #3151: глобальный путь Nav2 — светящаяся линия на полу.
             bridge.nav.ingestPathPayload(payload);
+            return;
+          }
+          if (topic === "nav_local_path") {
+            // #5660: траектория контроллера — куда робот поворачивает сейчас.
+            bridge.nav.ingestLocalPath(payload);
+            return;
+          }
+          if (topic === "costmap_local") {
+            // #5660: локальный костмап — чего робот сейчас избегает.
+            bridge.nav.ingestLocalCostmap(payload);
             return;
           }
           if (topic === "map_2d") {

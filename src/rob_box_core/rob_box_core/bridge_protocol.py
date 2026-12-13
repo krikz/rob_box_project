@@ -1163,6 +1163,30 @@ STREAMS: tuple[StreamSpec, ...] = (
             "Глобальный путь Nav2 (nav_msgs/Path, кадр map, ≤ 200 точек, ≤ 2 Гц)."
         ),
     ),
+    # Слои местной навигации на полу мостика (issue #5660). Обе темы Nav2 уже
+    # публикует; на мостик они идут, только пока слой смотрит хоть один клиент.
+    StreamSpec(
+        ui_name="costmap_local",
+        topic_id=0x1105,
+        kind=StreamKind.ROS_TOPIC,
+        source="/local_costmap/costmap",
+        default_quality="low",
+        description=(
+            "Локальный костмап Nav2 (окно 5×5 м, цена клетки 0…100, кадр odom "
+            "+ поза робота в нём, ≤ 1 Гц)."
+        ),
+    ),
+    StreamSpec(
+        ui_name="nav_local_path",
+        topic_id=0x1106,
+        kind=StreamKind.ROS_TOPIC,
+        source="/local_plan",
+        default_quality="low",
+        description=(
+            "Траектория контроллера Nav2 (nav_msgs/Path, кадр odom + поза робота "
+            "в нём, ≤ 60 точек, ≤ 5 Гц)."
+        ),
+    ),
 )
 
 

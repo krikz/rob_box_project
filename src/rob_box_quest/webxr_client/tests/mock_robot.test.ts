@@ -7,6 +7,8 @@ import { Connection } from "../src/wire/connection";
 import { createMockWebSocketCtor, MockRobot, SIM_EMERGENCY_HOLD_MS } from "../src/dev/mock_robot";
 import { parseLidar2d } from "../src/scene/lidar_payload";
 import { parseMapFrame } from "../src/scene/map_payload";
+import { parseLocalCostmap, parseLocalPath } from "../src/nav/local_nav_payload";
+import { mapPoseToOdom } from "../src/dev/sim_local_nav";
 import { parseRobotStatus } from "../src/scene/status_hud";
 import { parseVoiceState } from "../src/ui/voice_state_indicator";
 import { createDefaultWorld, isFree, ROBOT_RADIUS_M, stepRobot, createRobotState } from "../src/dev/sim_world";
@@ -188,6 +190,48 @@ describe("MockRobot over the real Connection", () => {
     await sleep(100);
     expect(robot!.state.v).toBe(0);
     expect(SIM_EMERGENCY_HOLD_MS).toBeGreaterThan(1000);
+  });
+
+  it("costmap_local: окно вокруг робота в кадре odom с позой в нём (issue #5660)", async () => {
+    const h = connect();
+    await until(() => conn!.getState() === "connected");
+    conn!.subscribe("costmap_local");
+    await until(() => h.frames.some((f) => f.topic === "costmap_local"), 3000);
+    const frame = parseLocalCostmap(h.frames.find((f) => f.topic === "costmap_local")!.payload)!;
+    expect(frame.frame).toBe("odom");
+    expect([frame.width, frame.height]).toEqual([100, 100]);
+    const odom = mapPoseToOdom(robot!.state);
+    expect(frame.robot!.x).toBeCloseTo(odom.x, 3);
+    expect(frame.robot!.y).toBeCloseTo(odom.y, 3);
+    // Робот стоит в комнате: стены в пределах 2,5 м дают препятствия и раздутие.
+    expect(frame.cells.some((c) => c === 100)).toBe(true);
+    expect(frame.cells.some((c) => c === 99)).toBe(true);
+    expect(h.errors).toEqual([]);
+  });
+
+  it("nav_local_path: молчит без цели, идёт, пока робот едет к цели (issue #5660)", async () => {
+    const h = connect();
+    await until(() => conn!.getState() === "connected");
+    conn!.subscribe("nav_local_path");
+    await sleep(450);
+    expect(h.frames.some((f) => f.topic === "nav_local_path")).toBe(false);
+    const { x, y, yaw } = robot!.state;
+    conn!.send({
+      cmd: "nav_goal",
+      ts_ms: Date.now(),
+      seq: 1,
+      frame: "map",
+      x: x + 1.2 * Math.cos(yaw),
+      y: y + 1.2 * Math.sin(yaw),
+      yaw
+    });
+    await until(() => h.frames.some((f) => f.topic === "nav_local_path"), 4000);
+    const frame = parseLocalPath(h.frames.find((f) => f.topic === "nav_local_path")!.payload)!;
+    expect(frame.frame).toBe("odom");
+    expect(frame.robot).not.toBeNull();
+    expect(frame.points.length).toBeGreaterThanOrEqual(2);
+    // Траектория начинается в роботе.
+    expect(Math.hypot(frame.points[0].x - frame.robot!.x, frame.points[0].y - frame.robot!.y)).toBeLessThan(0.05);
   });
 
   it("close() detaches the session from the robot", async () => {
