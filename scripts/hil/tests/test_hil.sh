@@ -408,6 +408,10 @@ check "on: compose песочницы получает HIL_ROUTER_IMAGE при �
     '[ "$N_SIM_COMPOSE" -gt 0 ] && [ "$N_SIM_COMPOSE" -eq "$N_SIM_COMPOSE_IMG" ]'
 check "on: в журнале назван образ, из которого поднят роутер песочницы (#5242)" \
     'grep -q "роутер песочницы: образ $ROUTER_IMAGE" "$WORK/out.log"'
+# Камера сима (шаг 2b плана HIL): без настройки выключена, и compose песочницы знает об этом при каждом вызове.
+N_SIM_COMPOSE_CAM=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c " SIM_CAMERA='false' SIM_CAMERA_HZ='5' SIM_CAMERA_WIDTH='640' SIM_CAMERA_HEIGHT='360' SIM_CAMERA_STREAM_HZ='5' SIM_CAMERA_STREAM_QUALITY='70' ")
+check "on: камера сима по умолчанию выключена — compose песочницы получает SIM_CAMERA=false ($N_SIM_COMPOSE_CAM из $N_SIM_COMPOSE)" \
+    '[ "$N_SIM_COMPOSE" -gt 0 ] && [ "$N_SIM_COMPOSE" -eq "$N_SIM_COMPOSE_CAM" ] && ! grep -q "камера сима включена" "$WORK/out.log"'
 # Команды ROS стенда идут через ros_tool.sh (#5242): узел пробы не публикует в /parameter_events робота.
 L_TOOL_SBX=$(line_of "sbx|test -x '$TOOL_SBX'" "$WORK/ssh.log")
 L_TOOL_MAIN=$(line_of "main|test -x '$WORK/main/../common/scripts/ros_tool.sh'" "$WORK/ssh.log")
@@ -524,6 +528,25 @@ for bad in "bad image" "x;reboot" '$(id)' "-rf"; do
     run_hil on HIL_ROUTER_IMAGE="$bad"; rc=$?
     check "on отказывает при HIL_ROUTER_IMAGE='$bad' (rc=$rc), ssh не вызывался" \
         '[ "$rc" -ne 0 ] && grep -q "HIL_ROUTER_IMAGE=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+done
+# Камера сима включается настройкой: размер, частота и качество доходят до compose песочницы и названы в журнале.
+reset_state
+run_hil on HIL_SIM_CAMERA=true HIL_SIM_CAMERA_HZ=8 HIL_SIM_CAMERA_WIDTH=320 HIL_SIM_CAMERA_HEIGHT=180 HIL_SIM_CAMERA_QUALITY=60; rc=$?
+N_SIM_COMPOSE=$(grep -c "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log")
+N_SIM_COMPOSE_CAM=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c " SIM_CAMERA='true' SIM_CAMERA_HZ='8' SIM_CAMERA_WIDTH='320' SIM_CAMERA_HEIGHT='180' SIM_CAMERA_STREAM_HZ='8' SIM_CAMERA_STREAM_QUALITY='60' ")
+check "on: HIL_SIM_CAMERA=true — compose песочницы получает камеру при каждом вызове ($N_SIM_COMPOSE_CAM из $N_SIM_COMPOSE, rc=$rc)" \
+    '[ "$rc" -eq 0 ] && [ "$N_SIM_COMPOSE" -gt 0 ] && [ "$N_SIM_COMPOSE" -eq "$N_SIM_COMPOSE_CAM" ]'
+check "on: HIL_SIM_CAMERA=true — в журнале размер, частота, качество и тема потока" \
+    'grep -q "камера сима включена: 320x180, 8 кадров в секунду, JPEG 60 → /camera/camera/color/image_raw/compressed" "$WORK/out.log"'
+run_hil off; rc=$?
+check "off после on с камерой сима: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]'
+# Значения камеры уходят в команду на песочнице и в URDF: не true/false и не целое в пределах — отказ до ssh.
+for bad in "HIL_SIM_CAMERA=yes" "HIL_SIM_CAMERA=true;reboot" "HIL_SIM_CAMERA_HZ=0" "HIL_SIM_CAMERA_HZ=31" "HIL_SIM_CAMERA_HZ=5.5" \
+           "HIL_SIM_CAMERA_WIDTH=1281" 'HIL_SIM_CAMERA_WIDTH=$(id)' "HIL_SIM_CAMERA_HEIGHT=89" "HIL_SIM_CAMERA_QUALITY=101" "HIL_SIM_CAMERA_QUALITY=-1"; do
+    reset_state
+    run_hil on "$bad"; rc=$?
+    check "on отказывает при $bad (rc=$rc), ssh не вызывался" \
+        '[ "$rc" -ne 0 ] && grep -q "${bad%%=*}=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
 done
 # Успех: проба идёт после замка и до остановки моторов.
 reset_state

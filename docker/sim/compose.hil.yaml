@@ -63,6 +63,11 @@ services:
       - /ros_scripts/ros_with_namespace.sh
       - /hil_run.sh
       - world:=/sim_worlds/${SIM_WORLD:-polygon}.sdf
+      # Камера сима для мостика шлема (шаг 2b плана HIL): сенсор в URDF включает то же SIM_CAMERA=true
+      # (окружение из compose.yaml), launch поднимает мост сырого кадра в частную тему и JPEG-поток наружу.
+      - camera:=${SIM_CAMERA:-false}
+      - camera_stream_hz:=${SIM_CAMERA_STREAM_HZ:-5}
+      - camera_stream_quality:=${SIM_CAMERA_STREAM_QUALITY:-70}
     depends_on: !override
       - zenoh-router
 
