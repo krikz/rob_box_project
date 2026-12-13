@@ -690,6 +690,8 @@ Job со `strategy.matrix` раннер исполняет по разу на к
 
 Каталог `tests/unit` в CI идёт четырьмя долями (`pytest tests/unit --shard K/4`, ключ даёт
 `tests/unit/conftest.py`). Целиком, без долей: `python -m pytest tests/unit -o addopts=""`.
+Доля файла считается от его пути; по времени доли выравнивает добавка `SHARD_SALT` в том же файле.
+Подобрать её заново по журналам заданий долей: `python scripts/ci/unit_shard_balance.py <id заданий>`.
 
 `act` по-прежнему можно запускать для проверки логики workflow (общий `.actrc`
 удалён по ADR-0166: он ссылался на несуществующий workflow), но для повседневной
