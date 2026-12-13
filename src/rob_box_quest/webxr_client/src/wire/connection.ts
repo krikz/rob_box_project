@@ -448,7 +448,8 @@ export class Connection {
   }
 
   private dispatchFrame(frame: DecodedFrame): void {
-    console.log("[quest] RX frame type=0x" + frame.type.toString(16) + " streamId=" + frame.streamId);
+    // Здесь нет строки в консоль на каждый кадр: видео, лидар и keepalive дают десятки кадров в секунду, и при
+    // отладке со шлема через удалённые DevTools такая строка хоронила под собой всё остальное (#5579).
     if (frame.type === FrameType.WELCOME) {
       this.handleWelcome(frame);
       return;
