@@ -14,8 +14,17 @@
 только пока слой смотрит хоть один клиент (``streams/ros_demand.py``): слой выключен — через шлюз площадки он не идёт.
 
 Кадр. Обе темы — в кадре локального костмапа (``odom``). Мостик эгоцентричный: клиент кладёт всё относительно
-робота, поэтому в каждом кадре едет поза робота в том же кадре — из последней одометрии. Кадры не совпали
-(``frame_id`` одометрии другой) — позы в кадре нет, и клиент слой не рисует: положить его некуда.
+робота, поэтому в каждом кадре едет поза робота в том же кадре.
+
+Откуда поза. Из контура корпуса ``/local_costmap/published_footprint`` (``geometry_msgs/PolygonStamped``): его
+публикует тот же узел костмапа, в том же кадре, 5 раз в секунду — четыре угла корпуса, уже повёрнутые по курсу.
+Одометрия для этого не годится: на роботе ``/odom`` издаёт ``icp_odometry`` в кадре ``icp_odom``, а костмап лежит
+в ``odom`` (замер 13.12.2026: робот в (0,52; 0,10) по одометрии и в (0,00; 0,00) в кадре костмапа). Первая версия
+брала позу из ``/odom`` — в симуляторе кадры совпадали, на роботе слой не рисовался вовсе. Одометрия осталась
+запасным источником: если контура нет, а её кадр совпал с кадром слоя. Нет ни того, ни другого — позы в кадре нет,
+и клиент слой не рисует: положить его некуда.
+
+Подписка на контур — служебная (``LOCAL_POSE_DEMAND``): держится, пока смотрят хоть один из двух слоёв.
 
 Формат (MessagePack map):
 
@@ -53,8 +62,49 @@ COSTMAP_MAX_SIDE: int = 256
 LOCAL_PATH_MAX_POINTS: int = 60
 #: Неизвестная клетка в ``cells`` (в OccupancyGrid это −1).
 COST_UNKNOWN: int = 255
+#: Потоки, которым нужна поза робота в кадре костмапа.
+LOCAL_LAYER_STREAMS: tuple[str, ...] = ("costmap_local", "nav_local_path")
+#: Ключ служебной подписки на контур корпуса. Не поток каталога: клиенты на него не подписываются.
+LOCAL_POSE_DEMAND: str = "local_nav_pose"
+#: Поза из контура старше — не годится: контур идёт 5 раз в секунду, две секунды тишины — костмап стоит.
+FOOTPRINT_MAX_AGE_S: float = 2.0
 
 Pose = tuple[float, float, float]
+
+
+def footprint_pose(msg: Any) -> Optional[tuple[str, Pose]]:
+    """Контур корпуса (``PolygonStamped``) → (кадр, (x, y, yaw)). ``None`` — контур не прямоугольник из 4 углов.
+
+    Порядок углов — как в параметре ``footprint`` Nav2 (``nav2_params.yaml``): два передних, затем два задних.
+    Положение — центр прямоугольника (у нашего робота он смещён от ``base_footprint`` на 1,4 мм вперёд), курс —
+    от середины задней кромки к середине передней. Порядок углов в конфиге сторожит тест.
+    """
+    try:
+        frame = str(msg.header.frame_id or "")
+        corners = [(float(point.x), float(point.y)) for point in msg.polygon.points]
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if len(corners) != 4 or not all(math.isfinite(value) for corner in corners for value in corner):
+        return None
+    front_x = (corners[0][0] + corners[1][0]) / 2.0
+    front_y = (corners[0][1] + corners[1][1]) / 2.0
+    rear_x = (corners[2][0] + corners[3][0]) / 2.0
+    rear_y = (corners[2][1] + corners[3][1]) / 2.0
+    if math.hypot(front_x - rear_x, front_y - rear_y) < 1e-6:
+        return None
+    yaw = math.atan2(front_y - rear_y, front_x - rear_x)
+    return frame, ((front_x + rear_x) / 2.0, (front_y + rear_y) / 2.0, yaw)
+
+
+def local_layers_demand(has_subscribers: Callable[[str], bool]) -> Callable[[str], bool]:
+    """Спрос для ``DemandDrivenSubscriptions``: контур корпуса нужен, пока смотрят хоть один местный слой."""
+
+    def has_demand(ui_name: str) -> bool:
+        if ui_name == LOCAL_POSE_DEMAND:
+            return any(has_subscribers(name) for name in LOCAL_LAYER_STREAMS)
+        return has_subscribers(ui_name)
+
+    return has_demand
 
 
 def odometry_pose(msg: Any) -> Optional[tuple[str, Pose]]:
@@ -161,8 +211,9 @@ def encode_local_path(*, frame: str, points: Sequence[Point], robot: Optional[Po
 class LocalNavStreams:
     """Два слоя местной навигации: темы Nav2 → кадры ``costmap_local`` и ``nav_local_path``.
 
-    ``publish_frame(ui_name, payload)`` — отправка клиентам, подписанным на поток. ``latest_odometry()`` — последнее
-    сообщение ``/odom`` (или ``None``): из него берётся поза робота в кадре слоя.
+    ``publish_frame(ui_name, payload)`` — отправка клиентам, подписанным на поток. Поза робота в кадре слоя — из
+    контура корпуса (``on_footprint``); ``latest_odometry()`` — последнее сообщение ``/odom`` (или ``None``), запасной
+    источник, если его кадр совпал с кадром слоя.
     """
 
     def __init__(
@@ -176,6 +227,23 @@ class LocalNavStreams:
         self._clock = clock
         self._costmap_throttle = NavPathThrottle(COSTMAP_MIN_PERIOD_S)
         self._path_throttle = NavPathThrottle(LOCAL_PATH_MIN_PERIOD_S)
+        #: Последняя поза из контура корпуса: ((кадр, поза), когда пришла).
+        self._footprint: Optional[tuple[tuple[str, Pose], float]] = None
+
+    def on_footprint(self, msg: Any) -> None:
+        """ROS ``/local_costmap/published_footprint`` → поза робота в кадре костмапа."""
+        pose = footprint_pose(msg)
+        if pose is not None:
+            self._footprint = (pose, self._clock())
+
+    def robot_pose(self, frame: str) -> Optional[Pose]:
+        """Поза робота в кадре ``frame``: свежий контур корпуса, иначе одометрия в том же кадре, иначе ``None``."""
+        footprint = self._footprint
+        if footprint is not None and self._clock() - footprint[1] <= FOOTPRINT_MAX_AGE_S:
+            pose = pose_in_frame(footprint[0], frame)
+            if pose is not None:
+                return pose
+        return pose_in_frame(odometry_pose(self._latest_odometry()), frame)
 
     def on_costmap(self, msg: Any) -> None:
         """ROS ``/local_costmap/costmap`` → ``costmap_local``, не чаще раза в секунду."""
@@ -201,7 +269,7 @@ class LocalNavStreams:
                 origin_x=float(info.origin.position.x),
                 origin_y=float(info.origin.position.y),
                 cells=cells,
-                robot=pose_in_frame(odometry_pose(self._latest_odometry()), frame),
+                robot=self.robot_pose(frame),
                 ts_ms=int(time.time() * 1000),
             ),
         )
@@ -218,7 +286,7 @@ class LocalNavStreams:
             encode_local_path(
                 frame=frame,
                 points=decimate_path(points, LOCAL_PATH_MAX_POINTS),
-                robot=pose_in_frame(odometry_pose(self._latest_odometry()), frame),
+                robot=self.robot_pose(frame),
                 ts_ms=int(time.time() * 1000),
             ),
         )
