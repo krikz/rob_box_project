@@ -452,6 +452,34 @@ class TestStreamingHook:
         stream.future.result(timeout=5)
         assert stream.done and stream.error == tts_stream.BROKEN and len(stream) == 16000
 
+    def test_headset_stream_goes_to_the_headset_topic_and_not_to_the_speaker(self, monkeypatch):
+        """#5710: поток поставщика в шлем - куски в /avatar/tts/audio, топик динамика молчит."""
+        from rob_box_voice.core import headset_audio
+
+        monkeypatch.setattr(headset_audio, "_sleep", lambda seconds: None)
+        loud = _make_pcm_bytes([8000, -8000] * 8000)  # 1 с громкого PCM @ 16 кГц
+        node = self._stream_node(
+            [TTSChunk(samples=loud, sample_rate=16000, format=TTSFormat.PCM) for _ in range(4)]
+            + [TTSChunk(samples=b"", sample_rate=16000, format=TTSFormat.PCM, finish_reason="stop")]
+        )
+        sent = []
+        node._publish_headset_audio = lambda audio, rate=None, request_id=None: sent.append((len(audio), rate, request_id))
+        result = tts_stream.open_for_headset(node, "привет", object(), None, "sid-1")
+        assert result["already_published"] and result["sample_rate"] == 16000
+        assert isinstance(result["audio_np"], np.ndarray) and len(result["audio_np"]) == 64000
+        whole = headset_audio.split_at_pauses(result["audio_np"], 16000)
+        assert [length for length, _, _ in sent] == [len(piece) for piece in whole]  # тот же рез, что у целой реплики
+        assert len(sent) > 1 and sum(length for length, _, _ in sent) == 64000
+        assert all(rate == 16000 and request_id == "sid-1" for _, rate, request_id in sent)
+        assert node.audio_pub.publish.call_count == 0
+
+    def test_headset_stream_error_before_audio_raises_for_fallback(self):
+        node = self._stream_node([TTSRateLimitError("quota", provider="minimax")])
+        node._publish_headset_audio = MagicMock()
+        with pytest.raises(Exception, match="нет звука.*quota"):
+            tts_stream.open_for_headset(node, "привет", object(), None, "sid-1")
+        node._publish_headset_audio.assert_not_called()
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # _parse_format

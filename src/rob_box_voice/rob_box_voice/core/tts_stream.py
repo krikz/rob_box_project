@@ -21,6 +21,9 @@
 Обрыв потока ПОСЛЕ начала звука честно закрывает реплику ошибкой ``minimax_stream_broken`` (не ``finished``):
 хвост фразы не прозвучал, и молча делать вид, что прозвучал, нельзя (capability-honest, tts-extension-points).
 Одну фразу оператору из этого факта говорит ``tts_cut`` (ADR-0148), не текст LLM.
+
+В шлем (#5710) идёт тот же поток: :func:`open_for_headset` ждёт первый звук, затем ``headset_audio.publish_stream``
+отдаёт куски оператору, пока синтез ещё идёт. В топик динамика этот звук не попадает.
 """
 
 from __future__ import annotations
@@ -121,6 +124,17 @@ class PcmStream:
                     return
                 self._cond.wait(left)
 
+    def wait_more(self, seen: int, timeout_s: float) -> bool:
+        """Ждать куски после первых ``seen``, конец потока или отмену; ``False`` - за ``timeout_s`` ничего не пришло."""
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        with self._cond:
+            while not (len(self._pieces) > seen or self.done or self.cancelled):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                self._cond.wait(left)
+            return True
+
     def read(self, frames: int) -> np.ndarray:
         """До ``frames`` следующих кадров (меньше - больше пока нет), не блокирует."""
         out: List[np.ndarray] = []
@@ -171,22 +185,49 @@ def open_for_playback(node: Any, text: str, settings: Any, deadline: Optional[fl
     сроку (``deadline`` облачного бюджета, иначе ``minimax_timeout``) или отказ до первого звука -
     исключение: цепочка провайдеров идёт дальше, как при отказе HTTP.
     """
+    stream = _start(node, text, settings, deadline, node._publish_audio)
+    return {"audio_np": stream, "sample_rate": stream.sample_rate, "already_published": True, "stream": stream}
+
+
+def open_for_headset(node: Any, text: str, settings: Any, deadline: Optional[float], speech_id: Optional[str]) -> dict:
+    """Поток MiniMax в шлем (#5710): первый звук к сроку (иначе исключение, как у динамика), затем куски
+    оператору по мере синтеза. Возвращает реплику целиком и уже отданной: дальше она идёт как синтезированная."""
+    from . import headset_audio  # noqa: PLC0415 - владелец речи внутри тянет сообщения диалога
+
+    started = time.monotonic()
+    stream = _start(node, text, settings, deadline, None)
+    audio = headset_audio.publish_stream(node, stream, speech_id, started=started)
+    return {"audio_np": audio, "sample_rate": stream.sample_rate, "already_published": True}
+
+
+def open_for_sink(node: Any, sink: str, text: str, settings: Any, deadline: Optional[float],
+                  speech_id: Optional[str] = None) -> dict:
+    """Поток MiniMax туда, куда идёт реплика: в шлем - куски оператору, иначе - в динамик."""
+    if sink == "headset":
+        return open_for_headset(node, text, settings, deadline, speech_id)
+    return open_for_playback(node, text, settings, deadline)
+
+
+def _start(node: Any, text: str, settings: Any, deadline: Optional[float],
+           publish: Optional[Callable[[np.ndarray], None]]) -> PcmStream:
+    """Запустить поток на вечном TTS-loop и дождаться предбуфера; ни одного кадра к сроку - исключение."""
     from rob_box_voice.tts_node import _ensure_tts_loop  # noqa: PLC0415 - tts_node импортирует этот модуль
 
     stream = PcmStream(node.audio_output_sample_rate)
     provider = node._ensure_minimax_provider()
-    stream.future = asyncio.run_coroutine_threadsafe(_produce(node, provider, text, settings, stream),
+    stream.future = asyncio.run_coroutine_threadsafe(_produce(node, provider, text, settings, stream, publish),
                                                      _ensure_tts_loop())
     timeout_s = (deadline - time.monotonic()) if deadline is not None else float(node.minimax_timeout)
     stream.wait_ready(timeout_s)
     if not len(stream):
         stream.cancel()
         raise Exception(f"MiniMax stream: нет звука ({stream.error or f'не уложился в {timeout_s:.1f} с'})")
-    return {"audio_np": stream, "sample_rate": stream.sample_rate, "already_published": True, "stream": stream}
+    return stream
 
 
-async def _produce(node: Any, provider: Any, text: str, settings: Any, stream: PcmStream) -> None:
-    """Куски провайдера -> топик ``/voice/audio/speech`` (как раньше) и буфер реплики."""
+async def _produce(node: Any, provider: Any, text: str, settings: Any, stream: PcmStream,
+                   publish: Optional[Callable[[np.ndarray], None]]) -> None:
+    """Куски провайдера -> буфер реплики и, для динамика, топик ``/voice/audio/speech`` (``publish``)."""
     chunks = provider.stream(text, settings=settings)
     try:
         async for chunk in chunks:
@@ -196,7 +237,8 @@ async def _produce(node: Any, provider: Any, text: str, settings: Any, stream: P
             if chunk.samples:
                 audio, rate = node._decode_minimax_audio(chunk.samples, chunk.format, chunk.sample_rate)
                 audio = node._prepare_audio_for_topic(audio, rate)  # уже 16 кГц - без ресэмпла
-                node._publish_audio(audio)
+                if publish is not None:
+                    publish(audio)
                 if not stream.put(audio):
                     return
         stream.finish()
@@ -248,6 +290,12 @@ def play_local(node: Any, stream: PcmStream, speech_id: Optional[str], gain: flo
 def allowed(node: Any, sink: str) -> bool:
     """Можно ли реплику играть потоком: только в динамик и без бурундука (он ресэмплит реплику целиком)."""
     return sink == "speaker" and not getattr(node, "chipmunk_mode", False)
+
+
+def wanted(node: Any, ctx: dict, sink: str) -> bool:
+    """Синтезировать ли MiniMax потоком: в динамик - когда реплику можно играть по мере синтеза (``stream_ok``),
+    в шлем - всегда (#5710): куски уходят оператору, пока синтез ещё идёт."""
+    return bool(getattr(node, "minimax_streaming", False)) and bool(ctx.get("stream_ok") or sink == "headset")
 
 
 def drop(audio: Any) -> None:

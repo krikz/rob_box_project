@@ -499,9 +499,58 @@ def test_stream_failure_before_sound_falls_back_to_yandex(monkeypatch) -> None:
     node.playback_manager.play_audio.assert_called_once()
 
 
-def test_headset_sink_never_streams(monkeypatch) -> None:
-    node, opened = _stream_node(monkeypatch)
+def test_headset_sink_streams_to_the_operator_not_through_the_speaker(monkeypatch) -> None:
+    """#5710: реплика в шлем синтезируется потоком; куски отдаёт сам поток, поток динамика не открывается."""
+    from rob_box_voice.core import tts_stream
+
+    node, speaker_stream = _stream_node(monkeypatch)
+    audio = np.full(8000, 0.3, dtype=np.float32)
+    headset_stream = MagicMock(return_value={"audio_np": audio, "sample_rate": 16000, "already_published": True})
+    monkeypatch.setattr(tts_stream, "open_for_headset", headset_stream)
     node._publish_headset_audio = MagicMock()
-    TTSNode._synthesize_and_play(node, "hello", None, None, sink="headset")
-    opened.assert_not_called()
+    TTSNode._synthesize_and_play(node, "hello", None, "sid-h", sink="headset")
+    headset_stream.assert_called_once()
+    assert headset_stream.call_args.args[1] == "hello"
+    assert headset_stream.call_args.args[-1] == "sid-h", "ключ кусков и признак отмены - speech_id реплики"
+    speaker_stream.assert_not_called()
+    node._synthesize_minimax.assert_not_called()  # HTTP целиком не ждём
+    node._publish_headset_audio.assert_not_called()  # куски уже ушли из потока: второй раз реплика не отдаётся
+    node._publish_audio.assert_not_called()  # динамик робота молчит
+    node.playback_manager.play_stream.assert_not_called()
+    node.playback_manager.play_audio.assert_not_called()
+    kwargs = node._publish_tts_finished.call_args.kwargs
+    assert kwargs["success"] is True and kwargs["duration_sec"] == 0.5
+
+
+def test_headset_sink_without_streaming_goes_whole_and_in_pieces(monkeypatch) -> None:
+    """Поток выключен параметром: реплика в шлем синтезируется целиком и режется, как до #5710."""
+    from rob_box_voice.core import tts_stream
+
+    node, speaker_stream = _stream_node(monkeypatch)
+    node.minimax_streaming = False
+    headset_stream = MagicMock()
+    monkeypatch.setattr(tts_stream, "open_for_headset", headset_stream)
+    node._publish_headset_audio = MagicMock()
+    TTSNode._synthesize_and_play(node, "hello", None, "sid-h", sink="headset")
+    headset_stream.assert_not_called()
+    speaker_stream.assert_not_called()
     node._synthesize_minimax.assert_called_once()
+    node._publish_headset_audio.assert_called_once()
+
+
+def test_headset_stream_failure_before_sound_falls_back_to_yandex(monkeypatch) -> None:
+    """Ни одного звука к сроку - отказ поставщика: реплика в шлем уходит голосом Yandex, целиком и кусками."""
+    from rob_box_voice.core import tts_stream
+
+    node = _playback_node()
+    node.minimax_streaming = True
+    node._yandex_tts = YandexTTSProvider("fake-key", object(), logger=MagicMock())
+    node._yandex_tts.synthesize_np = MagicMock(return_value=np.zeros(2205, dtype=np.float32))
+    node._publish_tts_finished = MagicMock()
+    node._release_play_seq = MagicMock()
+    node._publish_headset_audio = MagicMock()
+    monkeypatch.setattr(tts_stream, "open_for_headset", MagicMock(side_effect=RuntimeError("нет звука")))
+    TTSNode._synthesize_and_play(node, "hello", None, "sid-h", sink="headset")
+    node._yandex_tts.synthesize_np.assert_called_once()
+    node._publish_headset_audio.assert_called_once()
+    assert node._publish_tts_finished.call_args.kwargs["success"] is True
