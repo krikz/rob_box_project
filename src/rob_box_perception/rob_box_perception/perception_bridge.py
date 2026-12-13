@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
 """
-perception_bridge.py - UART sensor bridge for Rob Box perception.
+perception_bridge.py - мост платы датчиков робота в ROS 2.
 
-Phase 6 v2 / W11. Reads sensor MCU frames over UART and republishes them
-as JSON on /sensors/data, with periodic health snapshots on
-/perception/health. Out of scope: MCU firmware.
+Читает с последовательного порта поток двоичных кадров платы датчиков (протокол версии 1,
+пакет ``sensor_hub``; прошивка - https://github.com/krikz/robot_sensor_hub) и публикует:
+
+* ``/sensors/data`` - снимок показаний платы, JSON, на каждое сообщение Status (раз в секунду);
+* ``/perception/health`` - здоровье самого моста, JSON.
+
+Порт задают переменные ``SENSOR_UART_PORT`` и ``SENSOR_UART_BAUD``. Если порта нет (узел
+запущен там, где платы нет), мост работает заглушкой: ничего не читает и таймеров не заводит.
+
+Параметр ``simulation`` (``keep`` | ``on`` | ``off``; начальное значение - из переменной
+``SENSOR_HUB_SIMULATE``) просит плату включить или выключить имитацию датчиков. Его можно
+менять на ходу: ``ros2 param set /perception_bridge simulation on``.
 """
 
 import json
@@ -14,6 +23,9 @@ from typing import Any, Dict, Optional
 
 import rclpy
 from rclpy.node import Node
+from rob_box_perception.sensor_hub import messages as hub
+from rob_box_perception.sensor_hub.session import HubSession
+from rob_box_perception.sensor_hub.snapshot import build_snapshot
 from std_msgs.msg import String
 
 
@@ -21,9 +33,18 @@ DEFAULT_UART_PORT = '/dev/ttyAMA0'
 DEFAULT_UART_BAUD = 115200
 SENSOR_READ_PERIOD = 0.1   # 10 Hz
 HEALTH_PERIOD = 1.0        # 1 Hz
+DATA_TIMEOUT = 3.0         # столько секунд без кадров - данные устарели
+READ_CHUNK = 4096
+#: Столько сбоев порта подряд - и узел завершается: после переподключения USB у платы может
+#: смениться номер устройства, и вернуть его в контейнер способен только перезапуск.
+MAX_PORT_FAILURES = 20
 STATUS_HEALTHY = 'HEALTHY'
 STATUS_DEGRADED = 'DEGRADED'
 STATUS_UNKNOWN = 'UNKNOWN'
+SIMULATION_MODES = {'keep': None, 'on': True, 'off': False}
+#: Ошибки платы, которые не делают данные негодными: потери на линии и память о прошлом сбое.
+SOFT_DEVICE_ERRORS = frozenset({'tx_dropped', 'rx_errors', 'watchdog_reset'})
+LOG_LEVEL_WARNING = 2
 
 
 def _open_uart(port: str, baud: int) -> Optional[Any]:
@@ -35,13 +56,24 @@ def _open_uart(port: str, baud: int) -> Optional[Any]:
     if not os.path.exists(port):
         return None
     try:
-        return serial.Serial(port, baud, timeout=0.05)
+        # timeout=0: чтение отдаёт то, что уже пришло, и не ждёт.
+        return serial.Serial(port, baud, timeout=0, write_timeout=0.2)
     except Exception:
         return None
 
 
+def _simulation_mode_from_env() -> str:
+    """Перевести ``SENSOR_HUB_SIMULATE`` в режим: ``on``, ``off`` или ``keep`` (не трогать)."""
+    value = os.getenv('SENSOR_HUB_SIMULATE', '').strip().lower()
+    if value in ('1', 'true', 'on', 'yes'):
+        return 'on'
+    if value in ('0', 'false', 'off', 'no'):
+        return 'off'
+    return 'keep'
+
+
 class PerceptionBridge(Node):
-    """Reads UART sensor stream, republishes as JSON on /sensors/data."""
+    """Читает поток платы датчиков и публикует его снимком в ``/sensors/data``."""
 
     def __init__(self) -> None:
         """Инициализировать perception bridge."""
@@ -50,6 +82,7 @@ class PerceptionBridge(Node):
         # ---- Parameters (overridable from launch) -------------------------
         self.declare_parameter('sensor_read_period', SENSOR_READ_PERIOD)
         self.declare_parameter('health_period', HEALTH_PERIOD)
+        self.declare_parameter('simulation', _simulation_mode_from_env())
         self._sensor_period = float(
             self.get_parameter('sensor_read_period').value
         )
@@ -66,6 +99,16 @@ class PerceptionBridge(Node):
                 f'hardware is attached.'
             )
 
+        # ---- Обмен с платой -----------------------------------------------
+        self._session = HubSession()
+        self._published = 0
+        self._port_failures = 0
+        self._status = STATUS_UNKNOWN
+        self._reported_errors: tuple = ()
+        self._reported_simulation: Optional[bool] = None
+        self._reported_bad_mode: Optional[str] = None
+        self._apply_simulation_parameter()
+
         # ---- Publishers ---------------------------------------------------
         self._sensor_pub = self.create_publisher(
             String, '/sensors/data', 10
@@ -73,14 +116,6 @@ class PerceptionBridge(Node):
         self._health_pub = self.create_publisher(
             String, '/perception/health', 10
         )
-
-        # ---- Counters -----------------------------------------------------
-        self._ok_reads = 0
-        self._bad_reads = 0
-        self._published = 0
-        self._last_seq: Optional[int] = None
-        self._last_data_ts: Optional[float] = None
-        self._status = STATUS_UNKNOWN
 
         # ---- Timers -------------------------------------------------------
         # A missing UART is an intentional development stub.  Avoid creating
@@ -110,74 +145,153 @@ class PerceptionBridge(Node):
     def _read_sensors(self) -> None:
         if self._uart is None:
             return
-
+        now = time.monotonic()
         try:
-            raw = self._uart.readline()
+            data = self._uart.read(READ_CHUNK)
         except Exception as exc:
-            self._bad_reads += 1
-            self.get_logger().warn(f'UART read failed: {exc}')
+            self._port_failed('read', exc)
             return
 
-        if not raw:
-            return
+        for message in self._session.feed(data or b'', now):
+            self._handle(message, now)
+        self._forward_device_notes()
 
         try:
-            line = raw.decode('utf-8', errors='replace').strip()
-            data = json.loads(line)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            self._bad_reads += 1
-            self.get_logger().warn(f'Bad sensor frame: {exc}')
+            outgoing = self._session.output(now)
+            if outgoing:
+                self._uart.write(outgoing)
+        except Exception as exc:
+            self._port_failed('write', exc)
             return
+        self._port_failures = 0
 
-        if not isinstance(data, dict):
-            self._bad_reads += 1
-            self.get_logger().warn('Sensor frame is not a JSON object')
-            return
+    def _handle(self, message: Any, now: float) -> None:
+        if isinstance(message, hub.Info):
+            self._report_info(message)
+        elif isinstance(message, hub.Status):
+            self._report_status(message)
+            self._publish_snapshot(now)
 
-        seq = data.get('seq')
-        if isinstance(seq, int):
-            if self._last_seq is not None and seq <= self._last_seq:
-                self.get_logger().warn(
-                    f'Non-monotonic sensor seq: {seq} after {self._last_seq}'
-                )
-            self._last_seq = seq
-
+    def _publish_snapshot(self, now: float) -> None:
+        if self._session.compatible is False:
+            return   # чужая версия протокола: раскладка полей неизвестна, данные не выдаём
+        snapshot = build_snapshot(self._session, self._published + 1, time.time(), now)
         msg = String()
-        msg.data = json.dumps(data, separators=(',', ':'))
+        msg.data = json.dumps(snapshot, separators=(',', ':'))
         self._sensor_pub.publish(msg)
-        self._ok_reads += 1
         self._published += 1
-        self._last_data_ts = time.time()
+
+    def _port_failed(self, action: str, exc: Exception) -> None:
+        self._port_failures += 1
+        if self._port_failures == 1 or self._port_failures % 10 == 0:
+            self.get_logger().warn(
+                f'UART {action} failed ({self._port_failures} in a row): {exc}'
+            )
+        if self._port_failures >= MAX_PORT_FAILURES:
+            self.get_logger().error(
+                'Sensor UART is gone; exiting so the service restarts with a fresh device'
+            )
+            raise SystemExit(1)
+
+    # -----------------------------------------------------------------------
+    # Что плата рассказала о себе
+    # -----------------------------------------------------------------------
+
+    def _report_info(self, info: Any) -> None:
+        self.get_logger().info(
+            f'sensor hub: firmware {info.version_text}, protocol {info.protocol}, '
+            f'board {info.board}, reset reason {info.reset_reason}, uid {info.uid}'
+        )
+        if info.protocol != hub.PROTOCOL_VERSION:
+            self.get_logger().error(
+                f'sensor hub speaks protocol {info.protocol}, this bridge understands '
+                f'{hub.PROTOCOL_VERSION}: data is not published'
+            )
+
+    def _report_status(self, status: Any) -> None:
+        errors = tuple(hub.error_names(status.errors))
+        if errors != self._reported_errors:
+            self._reported_errors = errors
+            if errors:
+                names = ', '.join(errors)
+                self.get_logger().warn(f'sensor hub errors: {names}')
+            else:
+                self.get_logger().info('sensor hub errors cleared')
+        if status.simulation != self._reported_simulation:
+            self._reported_simulation = status.simulation
+            if status.simulation:
+                self.get_logger().warn(
+                    'sensor hub is in SIMULATION mode: /sensors/data carries synthetic values'
+                )
+            else:
+                self.get_logger().info('sensor hub reports real sensors')
+
+    def _forward_device_notes(self) -> None:
+        """Передать в журнал узла то, что плата сказала словами, и отказы на команды."""
+        session = self._session
+        for log in session.pending_logs:
+            if log.level >= LOG_LEVEL_WARNING:
+                self.get_logger().warn(f'sensor hub: {log.text}')
+            else:
+                self.get_logger().info(f'sensor hub: {log.text}')
+        for text in session.pending_texts:
+            self.get_logger().info(f'sensor hub says: {text}')
+        for ack in session.rejected:
+            self.get_logger().warn(
+                f'sensor hub rejected command 0x{ack.command:02X} (status {ack.status})'
+            )
+        session.pending_logs.clear()
+        session.pending_texts.clear()
+        session.rejected.clear()
+
+    def _apply_simulation_parameter(self) -> None:
+        mode = str(self.get_parameter('simulation').value)
+        if mode in SIMULATION_MODES:
+            self._session.desired_simulation = SIMULATION_MODES[mode]
+        elif mode != self._reported_bad_mode:
+            self._reported_bad_mode = mode
+            self.get_logger().warn(
+                f'simulation parameter must be keep, on or off; got {mode!r}'
+            )
 
     # -----------------------------------------------------------------------
     # Health loop
     # -----------------------------------------------------------------------
 
+    def _health_status(self, age: Optional[float]) -> str:
+        session = self._session
+        bad = session.crc_errors + session.undecodable
+        if session.frames == 0 and bad == 0:
+            return STATUS_UNKNOWN
+        hard_errors = set(self._reported_errors) - SOFT_DEVICE_ERRORS
+        stale = age is None or age > DATA_TIMEOUT
+        reasons = [session.compatible is False, bad > session.frames, stale, bool(hard_errors)]
+        return STATUS_DEGRADED if any(reasons) else STATUS_HEALTHY
+
     def _publish_health(self) -> None:
-        now = time.time()
-        if self._last_data_ts is None:
+        self._apply_simulation_parameter()
+        session = self._session
+        now = time.monotonic()
+        if session.last_frame_time is None:
             age = None
         else:
-            age = now - self._last_data_ts
+            age = now - session.last_frame_time
 
-        if self._ok_reads == 0 and self._bad_reads == 0:
-            status = STATUS_UNKNOWN
-        elif self._bad_reads > self._ok_reads:
-            status = STATUS_DEGRADED
-        elif age is not None and age > (self._sensor_period * 5):
-            status = STATUS_DEGRADED
-        else:
-            status = STATUS_HEALTHY
-
-        self._status = status
+        self._status = self._health_status(age)
         snapshot: Dict[str, Any] = {
-            'status': status,
-            'ok_reads': self._ok_reads,
-            'bad_reads': self._bad_reads,
+            'status': self._status,
+            'ok_reads': session.frames,
+            'bad_reads': session.crc_errors + session.undecodable,
+            'frames_lost': session.lost,
             'published': self._published,
             'stub_mode': self._stub_mode,
             'data_age_s': age,
-            'ts': now,
+            'fw': None if session.info is None else session.info.version_text,
+            'protocol_ok': session.compatible,
+            'simulated': self._reported_simulation,
+            'device_errors': list(self._reported_errors),
+            'device_restarts': session.restarts,
+            'ts': time.time(),
         }
         msg = String()
         msg.data = json.dumps(snapshot, separators=(',', ':'))
