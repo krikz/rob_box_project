@@ -398,8 +398,13 @@ def test_palette_is_what_sclang_confirmed_in_scsynth(tmp_path):
     assert not ({"sine", "siren"} & known) and known <= set(preload)
     assert "masterfilter" not in known and "masterlimiter" not in known
     assert {"epiano", "sinepad", "supersawlead"} <= known
+    infos: list = []
+    runtime.attach_logger(SimpleNamespace(warning=warnings.append, info=infos.append, error=warnings.append))
     runtime._log_synth_truth()
-    assert "#2838" in warnings[0] and "'sine'" in warnings[0]
+    assert "#2838" in infos[0] and "'sine'" in infos[0]
+    # #5636: сводка палитры - обычное состояние, а не [WARN] в журнале и в счёте предупреждений каждой выкатки
+    assert warnings == []
+    assert not re.search(r"\b(warn|warning)\b", infos[0], re.IGNORECASE)  # слово-признак проверки журналов выкатки
 
 
 def test_unverified_fallback_when_sclang_log_is_missing(tmp_path):
