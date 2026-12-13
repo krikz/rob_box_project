@@ -266,7 +266,8 @@ def _run_in(needle: Sequence[str], hay: Sequence[str]) -> bool:
 @functools.lru_cache(maxsize=4)
 def _blank_snapshot(wake_words: Tuple[str, ...]) -> Any:
     """Снимок пустой сессии Личности с вейками робота: грамматике Tier-1 нужен снимок, а хода у ``stt_node`` нет."""
-    return Session("personality", wake_words=wake_words).snapshot
+    # owners=() явно (ADR-0167 Ш1в): эта сессия тулы не режет и не зовёт, ей нужен только снимок для грамматики
+    return Session("personality", wake_words=wake_words, owners=()).snapshot
 
 
 def tier1_command(text: str, wake_words: Sequence[str]) -> bool:
