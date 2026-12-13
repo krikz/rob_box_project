@@ -46,10 +46,28 @@ def test_files_spread_over_the_shards() -> None:
 
 
 def test_shard_of_a_file_is_pinned() -> None:
-    """Доля - от пути файла. Смена счёта перекладывает все файлы разом; делать её можно только намеренно."""
+    """Доля - от пути файла. Смена счёта или добавки перекладывает все файлы разом; делать её можно только намеренно."""
     assert shards.shard_number("tests/unit/test_ci_covers_unit_dirs.py", 4) == 3
     assert shards.shard_number("tests/unit/e2e_scripts/test_e2e_voice_test_gate1.py", 4) == 3
-    assert shards.shard_number("tests/unit/e2e_scripts/test_harness_batch_11_wake_replay.py", 4) == 2
+    assert shards.shard_number("tests/unit/e2e_scripts/test_harness_batch_11_wake_replay.py", 4) == 4
+
+
+def test_four_longest_files_go_to_four_different_shards() -> None:
+    """Добавка SHARD_SALT подобрана по времени в CI: четыре файла харнесса e2e по 58-95 с не идут вдвоём в одной доле.
+
+    До добавки два из них делили долю 1, и она шла 279 с при 35 с у доли 4.
+    """
+    longest = (
+        "tests/unit/e2e_scripts/test_issue_4951_stt_inject_fallback.py",
+        "tests/unit/e2e_scripts/test_issue_3989_recover.py",
+        "tests/unit/e2e_scripts/test_harness_batch_11_wake_replay.py",
+        "tests/unit/e2e_scripts/test_e2e_voice_test_gate1.py",
+    )
+    for name in longest:
+        assert (CONFTEST.parents[2] / name).is_file(), f"{name}: файла нет - добавку пора подбирать заново"
+    assert sorted(shards.shard_number(name, 4) for name in longest) == [1, 2, 3, 4]
+    without_salt = [shards.shard_number(name, 4, salt="") for name in longest]
+    assert len(set(without_salt)) < 4, "без добавки долгие файлы делят доли - иначе добавка не нужна"
 
 
 def test_shard_key_is_parsed() -> None:
