@@ -37,6 +37,14 @@ from ..core.nav_goal import (
 )
 from ..protocol.frame import FrameType, decode_frame, encode_frame
 from ..streams.registry import STREAM_CATALOG, get_stream
+from .arbiter_watch import (
+    accept_arbiter_snapshot,
+    arbiter_grants_floor,
+    floor_refusal_reason,
+    log_arbiter_gaps,
+    note_arbiter_silence,
+    refuse_floor_while_arbiter_silent,
+)
 from .command_runner import SessionCommandRunner
 from .session import (
     ErrorCode,
@@ -264,6 +272,47 @@ def _run_supervisor_command(server: "WSSServer", ws, session: ClientSession, han
     task = server._supervisor_commands.spawn(session.session_id, handling, report_crash)
     # Сокет мог закрыться, пока шёл отчёт об ошибке: такое исключение задачи никому не нужно.
     task.add_done_callback(_consume_future_exception)
+
+
+def _floor_holder_at_hello(server: "WSSServer", session: ClientSession) -> Optional[str]:
+    """Запись руля в узле при входе сеанса: за кем она теперь. ``None`` — записи нет.
+
+    Консоль на роботе записывает руль за первым вошедшим сеансом (``LocalAvatarArbiterClient``); если он уже
+    записан за другим — вход не отклоняется, но команды движения этого сеанса шлюз не пропустит.
+
+    Консоль площадки (#5621, срок свежести снимка арбитра включён) записи не ведёт вовсе: руль выдаёт только
+    арбитр робота, а до него может не быть связи. Запись за вошедшим сеансом показывала оператору «руль наш»
+    при лежащем линке.
+    """
+    if server._arbiter_floor.requires_arbiter:
+        return None
+    acquire = server._avatar_arbiter.try_acquire_floor(session.session_id)
+    if not acquire.granted:
+        log.info(
+            "quest: HELLO session_id=%s teleop_floor held_by=%s — режим %s",
+            session.session_id,
+            acquire.held_by,
+            "read_only" if server._require_teleop_floor else "silent_gate",
+        )
+    return acquire.held_by
+
+
+def _supervisor_state_payload(server: "WSSServer") -> Optional[bytes]:
+    """Последний снимок арбитра как тело кадра ``STATE_UPDATE``; ``None`` — рассылать нечего.
+
+    Снимок берётся у моста: кадром msgpack (настоящий мост) или словарём (``NoOpBridge``). Нечего рассылать, пока
+    мост не получил ни одного ``/avatar/state`` — и пока арбитр молчит (#5621): снимок в кэше устарел, а для
+    клиента ``STATE_UPDATE`` и есть знак, что арбитр слышен. До #5621 последний снимок («руль наш») уходил
+    клиенту раз в секунду, сколько бы ему ни было.
+    """
+    if note_arbiter_silence(server):
+        return None
+    snapshot = server.bridge.supervisor_state()
+    if isinstance(snapshot, (bytes, bytearray)):
+        return bytes(snapshot)
+    if isinstance(snapshot, dict):
+        return _pack_msgpack({"state": snapshot})
+    return None
 
 
 def apply_arbiter_state(
@@ -893,6 +942,7 @@ class WSSServer:
         avatar_arbiter: Optional[LocalAvatarArbiterClient] = None,
         floor_cache: Optional[AvatarStateFloorCache] = None,
         voice_cache: Optional[VoiceFloorCache] = None,
+        arbiter_state_max_age_s: float = 0.0,
     ) -> None:
         self.bridge = bridge
         self.pin = pin or ACTIVE_PIN
@@ -966,7 +1016,9 @@ class WSSServer:
         # Команды супервизора (руль, режим) ждут его ответ: они выполняются вне цикла приёма кадров сеанса.
         self._supervisor_commands = SessionCommandRunner()
         # Руль по снимкам арбитра (/avatar/state) — отдельно от _floor_cache, куда пишет и местная заглушка.
-        self._arbiter_floor = ArbiterFloorView()
+        # arbiter_state_max_age_s > 0 — консоль площадки (#5621): арбитр слышен только через линк до робота,
+        # снимок старше срока знанием не считается, и местная заглушка руль не выдаёт. 0 — консоль на роботе.
+        self._arbiter_floor = ArbiterFloorView(max_age_s=arbiter_state_max_age_s)
         # issue #1992 observability: счётчики приёма VOICE_AUDIO по
         # stream_id (1=ptt/radio, 2=wake). См. _note_voice_audio_rx().
         self._voice_audio_rx_count: dict[int, int] = {}
@@ -1468,7 +1520,7 @@ class WSSServer:
         в кэш пишет ещё и местная заглушка, и по нему каждый вход выглядел потерей руля (#5594).
         """
         self._floor_cache.update(snapshot)
-        return self._arbiter_floor.update(snapshot)
+        return accept_arbiter_snapshot(self._arbiter_floor, snapshot)
 
     def notify_floor_lost_external(self, client_id: str, reason: str) -> None:
         """Шлёт ``JSON_EVENT{floor_lost}`` в сокет указанного client_id.
@@ -1891,14 +1943,8 @@ class WSSServer:
         # перехватить), но помечаем сессию «не держит» — teleop_twist
         # гейт не пройдёт и шлёт ERROR{FLOOR_HELD} rate-limited
         # (см. _on_json_cmd).
-        acquire = self._avatar_arbiter.try_acquire_floor(session.session_id)
-        if not acquire.granted:
-            log.info(
-                "quest: HELLO session_id=%s teleop_floor held_by=%s — режим %s",
-                session.session_id,
-                acquire.held_by,
-                "read_only" if self._require_teleop_floor else "silent_gate",
-            )
+        local_holder = _floor_holder_at_hello(self, session)
+        arbiter_silent = note_arbiter_silence(self)
 
         await self._send(
             ws,
@@ -1912,7 +1958,10 @@ class WSSServer:
                 # чтобы сразу отрисовать «возьми руль» без ожидания
                 # первого FLOOR_HELD). Отвечает арбитр, если его снимок
                 # уже есть (ArbiterFloorView.holder_hint).
-                "teleop_floor_held_by": self._arbiter_floor.holder_hint(acquire.held_by),
+                "teleop_floor_held_by": self._arbiter_floor.holder_hint(local_holder),
+                # #5621: арбитр молчит — держателя назвать некому, руль неизвестен (а не «свободен»).
+                # На роботе всегда false: срока свежести там нет.
+                "arbiter_silent": arbiter_silent,
             },
         )
         log.info(
@@ -2136,6 +2185,8 @@ class WSSServer:
             self._unregister_session(session)
             # Журнал сеанса (issue #5579): чем кончился и как жил.
             log.info("quest: %s", session.journal_line(ws.close_code))
+            # #5621: у консоли площадки — ещё и насколько ровно шли снимки арбитра.
+            log_arbiter_gaps(self)
         return ws
 
     async def _handle_frame(
@@ -2216,6 +2267,8 @@ class WSSServer:
                 await asyncio.sleep(HEARTBEAT_INTERVAL_S)
                 if not session.is_open():
                     return
+                # #5621: тот же тик следит за сроком свежести снимка арбитра (на роботе — ничего не делает).
+                note_arbiter_silence(self)
                 await self._send(
                     ws,
                     FrameType.JSON_EVENT,
@@ -2279,18 +2332,9 @@ class WSSServer:
                 if session.protocol_version != 2:
                     # v1 — намеренно молчим: STATE_UPDATE в v1 не поддержан.
                     continue
-                snapshot = self.bridge.supervisor_state()
-                if snapshot is None:
-                    # Мост ещё не подключился к /avatar/state — снапшота нет.
-                    continue
-                # snapshot может быть dict (decoded) или bytes (raw msgpack).
-                # Bytes-форма предпочтительна (минуем re-pack overhead), но
-                # для совместимости с NoOpBridge (даёт dict) пакуем сами.
-                if isinstance(snapshot, (bytes, bytearray)):
-                    payload = bytes(snapshot)
-                elif isinstance(snapshot, dict):
-                    payload = _pack_msgpack({"state": snapshot})
-                else:
+                # Снимка нет (мост ещё не слышал /avatar/state) или он устарел (#5621) — слать нечего.
+                payload = _supervisor_state_payload(self)
+                if payload is None:
                     continue
                 frame = encode_frame(FrameType.STATE_UPDATE, 0, payload)
                 try:
@@ -2422,15 +2466,9 @@ class WSSServer:
         шлём, клиент дождётся следующего STATE_UPDATE (1 Hz keep-alive или
         следующая успешная supervisor-команда).
         """
-        snapshot = self.bridge.supervisor_state()
-        if snapshot is None:
-            # мост ещё не подключился — клиент пусть ждёт keep-alive.
-            return
-        if isinstance(snapshot, (bytes, bytearray)):
-            payload_bytes = bytes(snapshot)
-        elif isinstance(snapshot, dict):
-            payload_bytes = _pack_msgpack({"state": snapshot})
-        else:
+        payload_bytes = _supervisor_state_payload(self)
+        if payload_bytes is None:
+            # мост ещё не подключился или арбитр молчит (#5621) — клиент пусть ждёт keep-alive.
             return
         await ws.send_bytes(encode_frame(FrameType.STATE_UPDATE, 0, payload_bytes))
 
@@ -2509,6 +2547,8 @@ async def _handle_acquire_floor(
     Контракт: granted/applied=False → FLOOR_HELD (с held_by если есть);
     иначе → успех → STATE_UPDATE со свежим снапшотом.
     """
+    if await refuse_floor_while_arbiter_silent(server, ws):
+        return
     await _handle_floor_op(
         server,
         ws,
@@ -2681,13 +2721,9 @@ async def _json_cmd_teleop_twist(server, ws, session, payload):
     # (gate/heartbeat/release/STATE_UPDATE). Это «внешнее имя» сессии,
     # которое видит avatar_supervisor.
     if not _session_holds_teleop_floor(server, session):
-        if server._should_send_floor_held_error(session.session_id):
-            await server._send_error(
-                ws,
-                0,
-                ErrorCode.FLOOR_HELD,
-                f"teleop_floor held by {server._avatar_arbiter.floor_holder!r}",
-            )
+        reason = floor_refusal_reason(server, session)
+        if reason is not None and server._should_send_floor_held_error(session.session_id):
+            await server._send_error(ws, 0, ErrorCode.FLOOR_HELD, reason)
         server.bridge.feed_client_alive()
         return
     server.bridge.publish_quest(linear, angular)
@@ -2920,6 +2956,8 @@ async def _json_cmd_supervisor_floor_op(server, ws, client_id, payload) -> bool:
         await server._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, f"floor must be one of {list(VALID_FLOORS_V2)}; got {floor!r}")
         return False
     cmd = payload.get("cmd")
+    if cmd == "supervisor_acquire_floor" and await refuse_floor_while_arbiter_silent(server, ws):
+        return False
     try:
         method = server.bridge.supervisor_acquire_floor if cmd == "supervisor_acquire_floor" else server.bridge.supervisor_release_floor
         body = await _call_bridge(method, client_id, floor)
@@ -3057,9 +3095,14 @@ def _session_holds_teleop_floor(server, session) -> bool:
     получает сеанс, пришедший с командой. Раньше свободную запись не получал никто: сеанс, вошедший при живом
     держателе, не мог вести робота и после его ухода — сервер молча отбрасывал его twist и heartbeat, арбитр
     не видел heartbeat и через 0,5 с снимал только что выданный руль (#5594).
+
+    Консоль площадки (#5621, срок свежести снимка арбитра включён): записи в узле нет, шлюз пропускает того, кого
+    называет держателем свежий снимок арбитра (``arbiter_watch.arbiter_grants_floor``).
     """
     if not server._require_teleop_floor:
         return True
+    if server._arbiter_floor.requires_arbiter:
+        return arbiter_grants_floor(server, session)
     if server._avatar_arbiter.floor_holder is None:
         server._avatar_arbiter.try_acquire_floor(session.session_id)
     return server._avatar_arbiter.floor_holder == session.server_client_id
