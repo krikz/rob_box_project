@@ -133,6 +133,7 @@
           "robots/*/0/voice/llm_status/*/*",
           "robots/*/0/voice/wake_words/*/*",
           "robots/*/0/voice/tts/voices/*/*",
+          "robots/*/0/navigation/waypoints/*/*",
           "robots/*/0/rtabmap/map/*/*",
           "robots/*/0/navigate_to_pose/_action/**",
         ] },
@@ -154,6 +155,7 @@
           "robots/*/0/voice/llm_status/*/*",
           "robots/*/0/voice/wake_words/*/*",
           "robots/*/0/voice/tts/voices/*/*",
+          "robots/*/0/navigation/waypoints/*/*",
         ] },
       // История «защёлкнутых» тем: площадка ищет кэш издателя и спрашивает последнее значение.
       { id: "site-history-asks", messages: ["declare_subscriber", "declare_liveliness_subscriber", "liveliness_query", "liveliness_token", "query"],
@@ -164,6 +166,7 @@
           "robots/*/0/voice/llm_status/*/*/@adv/**",
           "robots/*/0/voice/wake_words/*/*/@adv/**",
           "robots/*/0/voice/tts/voices/*/*/@adv/**",
+          "robots/*/0/navigation/waypoints/*/*/@adv/**",
         ] },
       // История «защёлкнутых» тем: робот объявляет кэш издателя и отвечает.
       { id: "site-history-answers", messages: ["declare_queryable", "liveliness_token", "put", "reply"],
@@ -174,6 +177,7 @@
           "robots/*/0/voice/llm_status/*/*/@adv/**",
           "robots/*/0/voice/wake_words/*/*/@adv/**",
           "robots/*/0/voice/tts/voices/*/*/@adv/**",
+          "robots/*/0/navigation/waypoints/*/*/@adv/**",
         ] },
     ],
     // Субъект — протокол линка: tcp — роутер платы, ws — площадка.

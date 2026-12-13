@@ -33,6 +33,16 @@ export interface SimWorld {
   start: { x: number; y: number; yaw: number };
   /** Высота потолка, м (для потолочной камеры). */
   ceilingHeight: number;
+  /** Сохранённые точки навигации этого помещения, в `map` (issue #5698). */
+  waypoints?: ReadonlyArray<SimWaypoint>;
+}
+
+/** Место с именем, как в реестре навигации робота. */
+export interface SimWaypoint {
+  name: string;
+  x: number;
+  y: number;
+  yaw: number;
 }
 
 const WALL_COLOR = 0x5d6b7a;
@@ -98,7 +108,19 @@ export function createDefaultWorld(): SimWorld {
     segments,
     bounds: { minX: -1, minY: -2, maxX: 20, maxY: 8 },
     start: { x: 1.4, y: 1.4, yaw: Math.PI / 6 },
-    ceilingHeight: WALL_H
+    ceilingHeight: WALL_H,
+    // Места мастерской: в комнате A, в коридоре и в комнате B — на свободном полу.
+    waypoints: [
+      { name: "зарядка", x: 0.8, y: 0.8, yaw: 0 },
+      { name: "верстак", x: 2.8, y: 3.0, yaw: Math.PI / 2 },
+      { name: "шкаф", x: 1.0, y: 4.7, yaw: Math.PI / 2 },
+      { name: "мастерская", x: 5.0, y: 3.2, yaw: 0 },
+      { name: "дверь в коридор", x: 7.4, y: 3.0, yaw: 0 },
+      { name: "коридор", x: 11.0, y: 2.8, yaw: 0 },
+      { name: "склад", x: 16.5, y: 3.2, yaw: 0 },
+      { name: "стеллаж", x: 17.2, y: 4.3, yaw: Math.PI / 2 },
+      { name: "выход", x: 18.2, y: -0.3, yaw: -Math.PI / 2 }
+    ]
   };
 }
 

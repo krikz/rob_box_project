@@ -233,6 +233,14 @@ export type JsonEvent =
       error: string;
       ts_ms: number;
     }
+  // issue #5698 — сохранённые точки навигации активной карты реестра, в `map`
+  // (core/waypoints.py): при изменении и раз в 5 с. Пустой список — меток нет.
+  | {
+      type: "nav_waypoints";
+      map: string;
+      points: { name: string; x: number; y: number; yaw: number }[];
+      ts_ms: number;
+    }
   | { type: string; ts_ms?: number; [k: string]: unknown };
 
 // ──────────────────── Error frame + stream metadata ────────────────────

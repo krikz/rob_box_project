@@ -67,6 +67,7 @@ from rob_box_core.speech_segmentation import (
 from .core.nav_goal import NACK_EMERGENCY, NACK_NAV2_UNAVAILABLE, NavGoalRequest  # noqa: E402
 from .core.safety import Watchdog
 from .core.tars_status import TarsStatusRelay  # noqa: E402
+from .core.waypoints import WaypointsRelay  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
 from .server.client_silence import console_was_driving
@@ -1902,6 +1903,16 @@ class QuestNode(Node):
             String, "/voice/wake_words", self._tars_status.on_wake_words, _tars_latched
         )
         self._tars_status_timer = self.create_timer(1.0, self._tars_status.on_timer)
+        # issue #5698 — сохранённые точки навигации на карте мостика: реестр активной карты приходит
+        # «защёлкнутой» темой (издатель повторяет её раз в 5 с) и уходит клиентам событием nav_waypoints.
+        self._waypoints = WaypointsRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._waypoints_sub = self.create_subscription(
+            String, "/navigation/waypoints", self._waypoints.on_message, _tars_latched
+        )
+        self._waypoints_timer = self.create_timer(1.0, self._waypoints.on_timer)
         self._tars_panel_url_sub = self.create_subscription(
             String,
             "/avatar/tars/panel_url",
