@@ -2047,8 +2047,14 @@ class QuestNode(Node):
         # Слои местной навигации (issue #5660): локальный костмап и траектория
         # контроллера. Кадры собирает LocalNavStreams; подписки — тем же
         # demand-механизмом: слой никто не смотрит — тему робота не слушаем,
-        # и через шлюз площадки она не идёт.
-        self._local_nav = LocalNavStreams(self.bridge.publish_frame, lambda: self._latest_odom)
+        # и через шлюз площадки она не идёт. Мост создаётся ниже, поэтому
+        # отправка связана поздно — лямбдой: с ``self.bridge.publish_frame``
+        # напрямую узел падал на старте (выкатка 13.12.2026; порядок в
+        # ``__init__`` сторожит test_quest_node_init_order.py).
+        self._local_nav = LocalNavStreams(
+            lambda ui_name, payload: self.bridge.publish_frame(ui_name, payload),
+            lambda: self._latest_odom,
+        )
         self._camera_factories = {
             "camera_rear": _camera_rear_sub,
             "camera_ceiling": _camera_ceiling_sub,
