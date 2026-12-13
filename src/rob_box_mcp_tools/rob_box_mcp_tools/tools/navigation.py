@@ -141,6 +141,22 @@ def _with_target(result: MCPToolResult, target: str, **extra: Any) -> MCPToolRes
     return result
 
 
+def _lock_refusal(tool, what: str) -> Optional[MCPToolResult]:
+    """Отказ до цели, пока замок ``twist_mux`` глушит ``cmd_vel`` (#4694, #5643); ``None`` — ехать можно.
+
+    Проверку делает каждый тул, который шлёт цель в Nav2: при занятом руле Nav2 цель принимает и командует
+    впустую до срока тула (стенд 13.12, #5634: 20 с команд, на выходе ``twist_mux`` ни одной ненулевой).
+    Замки читает ``tool.twist_locks`` (ставит ``__init__``); нет атрибута — тул собран в обход конструктора,
+    проверки нет. ``what`` — начало строки журнала: что не начато.
+    """
+    locks = getattr(tool, "twist_locks", None)
+    blocked = locks.block() if locks is not None else None
+    if blocked is None:
+        return None
+    tool.log_warning(f"{what}: {blocked}")
+    return _nav_failure(blocked)
+
+
 def _distance_feedback(distances: List[float]):
     """Обратная связь Nav2 → ``distance_remaining`` в ``distances`` (путь до цели в начале поездки, #4344)."""
 
@@ -458,11 +474,9 @@ class NavigateToWaypointTool(MCPTool):
         )
 
         # До цели: залипший замок глушит cmd_vel, «еду» было бы ложью (#4694).
-        locks = getattr(self, "twist_locks", None)
-        blocked = locks.block() if locks is not None else None
-        if blocked is not None:
-            self.log_warning(f"Навигация к {waypoint} не начата: {blocked}")
-            return _with_target(_nav_failure(blocked), waypoint, waypoint=waypoint)
+        refusal = _lock_refusal(self, f"Навигация к {waypoint} не начата")
+        if refusal is not None:
+            return _with_target(refusal, waypoint, waypoint=waypoint)
 
         result = _send_nav_goal(
             self.nav_client,
@@ -495,12 +509,14 @@ class NavigateToCoordinatesTool(MCPTool):
     event_source = "action:/navigate_to_pose"
     #: #4495: сторож локализации; ставит ``__init__`` (без него — тул собран в обход конструктора, проверки нет).
     localization_watch: Optional[LocalizationWatch] = None
+    #: #5643: замки twist_mux, как у точки (#4694); ставит ``__init__``.
 
     def __init__(self, node):
         super().__init__(node)
         self.nav_client = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self.controller_halt = ControllerHalt(node)
         self.localization_watch = LocalizationWatch(node)
+        self.twist_locks = TwistMuxLocks(node)
 
     @property
     def name(self) -> str:
@@ -538,6 +554,11 @@ class NavigateToCoordinatesTool(MCPTool):
 
     def execute(self, x: float, y: float, theta: float = 0.0) -> MCPToolResult:
         self.log_info(f"Навигация к координатам: x={x:.2f}, y={y:.2f}, θ={theta:.2f}")
+        target = f"({x:.1f}, {y:.1f})"
+
+        refusal = _lock_refusal(self, f"Навигация к ({x:.2f}, {y:.2f}) не начата")
+        if refusal is not None:
+            return _with_target(refusal, target, x=x, y=y, theta=theta)
 
         result = _send_nav_goal(
             self.nav_client,
@@ -549,7 +570,7 @@ class NavigateToCoordinatesTool(MCPTool):
             halt=self.controller_halt,
             localization=self.localization_watch,
         )
-        _with_target(result, f"({x:.1f}, {y:.1f})", x=x, y=y, theta=theta)
+        _with_target(result, target, x=x, y=y, theta=theta)
         if result.success:
             result.message = _arrived_message(result, f"точке ({x:.1f}, {y:.1f})")
             self.log_info(f"✅ Навигация к ({x:.2f}, {y:.2f}) завершена")
@@ -580,6 +601,8 @@ class MoveDirectionTool(MCPTool):
         super().__init__(node)
         self.nav_client = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self.controller_halt = ControllerHalt(node)
+        # #5643: замки twist_mux, как у точки (#4694).
+        self.twist_locks = TwistMuxLocks(node)
         # #5160: тот же сеанс TF, что у «где ты» (mcp_server.map_pose_source).
         # Без него — свой на один запрос: постоянный слушатель /tf в этой ноде
         # жёг ~45 % CPU (map_pose.py).
@@ -633,6 +656,11 @@ class MoveDirectionTool(MCPTool):
         coords = self.DIRECTIONS[direction].copy()
         if direction in ["вперёд", "назад"]:
             coords["x"] *= distance
+
+        # До цели и до запроса позы: при занятом руле робот не поедет, считать точку незачем (#5643).
+        refusal = _lock_refusal(self, f"Движение {direction} не начато")
+        if refusal is not None:
+            return refusal
 
         # #5160: один раз base_footprint → map в момент отправки. Дальше цель не
         # пересчитывается ни при одном перепланировании: штамп цели Nav2
