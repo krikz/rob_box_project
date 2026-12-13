@@ -384,7 +384,7 @@ sudo apt-get update
 | 2 | `cd ~/rob_box_project/docker/main && bash ../../scripts/deploy/deployed_env.sh show` | `окружение: запись деплоя .deployed.env (…) — все образы на плате` |
 | 3 | проверка CAN из §7, шаг 3 | тот же результат; контейнер `ros2-control` в состоянии `healthy` |
 | 4 | `docker logs rtabmap 2>&1 \| grep -m1 'Starting in'` и `docker logs --tail 1 rtabmap` | `Starting in localization mode`; `WM=N` с числом `N` из §2 |
-| 5 | `ls /dev/ttyACM0 /dev/ttyACM1` | оба файла есть (лидар и второй порт) |
+| 5 | `python3 ~/rob_box_project/docker/common/scripts/usb_serial_port.py list` | есть строки `1a86:55d4` (адаптер лидара) и `1a86:55d3` (приёмник пульта); номера `ttyACM` у них могут быть любыми — контейнеры ищут порт по USB-номеру (#5677) |
 | 6 | на Main Pi `chronyc tracking`; на Vision Pi и Sound Pi `chronyc sources` | `Leap status : Normal`; у двух плат строка со знаком `^*` называет Main Pi |
 | 7 | `docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'` | память контейнеров не равна нулю (#5352) |
 | 8 | workflow `F: Update Robot`, `action=status` | плата `main` в состоянии `available`, релиз совпадает с указателем канала |
