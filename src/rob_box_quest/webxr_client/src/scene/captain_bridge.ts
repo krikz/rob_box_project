@@ -14,6 +14,7 @@ import {
   type LayoutStorage
 } from "./panel_layout_store";
 import { FpsMeter } from "./fps_meter";
+import { handRenderLoopToXr, isStrayRender, takeRenderLoopFromXr } from "./xr_render_loop";
 import { createBridgeShell, type HudBezelRect } from "./bridge_shell";
 import { createStatusHud, type RobotStatus, type StatusHud } from "./status_hud";
 import { PointerSystem, type PointerRay } from "../interaction/pointer";
@@ -1567,7 +1568,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
    * затем все заливки, и только потом отрисовка — внутри `render()`
    * текстуры уже не заливаются.
    */
-  function renderFrame(): void {
+  function renderFrame(_time?: number, xrFrame?: unknown): void {
+    // В сеансе XR кадр рисует только цикл XR — он зовёт с кадром XR, и только
+    // в его вызове буфер шлема действителен. Вызов без кадра (оконный цикл)
+    // не рисует ничего. FPS в HUD поэтому считается по кадрам XR.
+    if (isStrayRender(renderer.xr.isPresenting, xrFrame)) return;
     const now = performance.now();
     tickFps(now);
     // Пульты идут за высотой глаз. В шлеме `camera.position` — поза головы
@@ -1610,6 +1615,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     cancelAnimationFrame(raf);
   }
 
+  const desktopLoop = { start: startDesktopLoop, stop: stopDesktopLoop };
+
   function start(): () => void {
     if (running) return () => undefined;
     startDesktopLoop();
@@ -1641,11 +1648,13 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
 
   async function attachXrSession(session: XRSession): Promise<void> {
     if (opts.enableXr === false) return;
-    // Включаем XR-режим рендерера ДО setSession: без этого three.js
-    // не подменяет камеру на XR-камеру (голова не отслеживается, взор
-    // зафиксирован) и не биндит XR framebuffer.
-    renderer.xr.enabled = true;
-    await renderer.xr.setSession(session);
+    // Отрисовку отдаём циклу XR ДО начала сеанса (xr_render_loop.ts): цикл
+    // рендерера назначается перед setSession, и начало сеанса само
+    // останавливает оконный цикл three.js. Раньше цикл назначался после —
+    // оконный запускался заново и весь сеанс рисовал в буфер шлема второй
+    // раз, вне кадра XR (issue #5539). Свой десктопный цикл останавливается
+    // там же: второй render() в буфер XR не нужен ни от кого (#2144).
+    await handRenderLoopToXr(renderer, session, renderFrame, desktopLoop);
 
     // Контроллеры: добавляем по одному разу (повторный вход в VR не дублирует).
     for (let i = 0; i < 2; i++) {
@@ -1667,30 +1676,19 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       controllerGrips[i] = grip;
     }
 
-    // Десктопный цикл ОБЯЗАН остановиться: с этого момента кадры рисует
-    // XR-цикл рендерера, и второй render() в тот же canvas — это лишний
-    // проход по уже привязанному XR-фреймбуферу. Причиной ряби в левом
-    // глазу это не оказалось (#2144: бисект показал на заливку кадров
-    // камер; #5539: заливки текстур посреди отрисовки) — но второй
-    // render() в буфер XR всё равно не нужен.
-    stopDesktopLoop();
     // Рост оператора и «сидит или стоит» узнаём из первых секунд сессии:
     // пульты подгоняются под высоту глаз точно, а не в пределах мёртвой зоны.
     recalibrateEyeAnchor(eyeAnchor);
     // Прогрев перед первым кадром сессии: всё, что ещё не на GPU, заливаем
     // сейчас, а не посреди прохода левого глаза при первом взгляде (#5539).
+    // Первый кадр XR придёт позже: этот код идёт сразу за началом сеанса.
     warmSceneTextures(renderer, scene);
-    // FPS считаем и в VR (renderFrame → tickFps): HUD должен показывать
-    // частоту XR-кадров, а не замороженную цифру от последнего десктопного.
-    renderer.setAnimationLoop(renderFrame);
 
     // Вышли из VR — десктопный цикл поднимаем обратно, иначе на странице
     // остаётся мёртвая картинка.
     session.addEventListener("end", () => {
-      renderer.setAnimationLoop(null);
-      renderer.xr.enabled = false;
+      takeRenderLoopFromXr(renderer, desktopLoop);
       recalibrateEyeAnchor(eyeAnchor);
-      startDesktopLoop();
     });
   }
 
