@@ -49,6 +49,7 @@ from ..core.action_outcome import (
 )
 from rob_box_core.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
 from rob_box_dialog import knowledge as kn
+from .. import waypoint_names
 from ..localization_watch import LocalizationWatch
 from ..map_pose import LEGACY_WAYPOINT_FRAME, MapPose, MapPoseSource, OnDemandTf
 
@@ -448,19 +449,35 @@ class NavigateToWaypointTool(MCPTool):
     def execution_type(self) -> ToolExecutionType:
         return ToolExecutionType.LONG
 
+    def _find(self, said: str):
+        """Точка реестра по сказанному: точное имя, иначе то же слово в другом падеже (#5705).
+
+        Возвращает ``(имя, координаты, пояснение)``; координат нет - точка не найдена или подходят несколько.
+        """
+        coords = self.waypoint_store.get_waypoint(said)
+        if coords is not None:
+            return said, coords, ""
+        names = [point["name"] for point in self.waypoint_store.list_waypoints()]
+        match = waypoint_names.resolve(said, names)
+        if match.name is not None:
+            self.log_info(f"🧭 Точка '{said}' - это '{match.name}' из реестра")
+            return match.name, self.waypoint_store.get_waypoint(match.name), ""
+        if match.candidates:
+            return said, None, "Подходят несколько точек: " + ", ".join(match.candidates)
+        return said, None, "Доступные точки: " + (", ".join(names) if names else "нет сохранённых точек")
+
     def execute(self, waypoint: str) -> MCPToolResult:
         """Выполнить навигацию к точке из БД."""
         self.log_info(f"Навигация к точке: {waypoint}")
 
-        coords = self.waypoint_store.get_waypoint(waypoint)
+        said = waypoint
+        waypoint, coords, hint = self._find(said)
         if coords is None:
-            available = self.waypoint_store.list_waypoints()
-            names = ", ".join(w["name"] for w in available) if available else "нет сохранённых точек"
             return MCPToolResult(
                 success=False,
-                error=f"Неизвестная точка '{waypoint}'",
-                message=f"Доступные точки: {names}",
-                data={**nav_data(kn.NAV_UNKNOWN_TARGET), kn.NAV_TARGET_FIELD: waypoint},
+                error=f"Неизвестная точка '{said}'",
+                message=hint,
+                data={**nav_data(kn.NAV_UNKNOWN_TARGET), kn.NAV_TARGET_FIELD: said},
             )
 
         # Цель — в кадре точки (#4390). Точка до #4390 без frame_id — как и раньше в ``map``,
