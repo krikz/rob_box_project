@@ -15,6 +15,10 @@ host/
 │
 ├── vision/            # Скрипты для Vision Pi
 │
+├── sound/             # Файлы для Sound Pi
+│   ├── robbox-sound.service  # Автозапуск стека Sound Pi
+│   └── udev/          # 99-robbox-sensor-hub.rules: плата датчиков под именем /dev/sensor_hub (#5611)
+│
 ├── common/            # Файлы для всех трёх плат
 │   ├── docker-logs/   # robbox-docker-log-repair: перед стартом docker обрезает хвост json-журналов контейнеров,
 │   │                  #   повреждённый обрывом питания, — иначе `docker logs` молча показывает старое (#5384)

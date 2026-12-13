@@ -957,10 +957,10 @@ setup_main_node() {
 }
 
 setup_sensor_hub() {
-    log_info "Настройка Sensor Hub (ESP32)..."
-    log_info "Прошивка ESP32 живёт в отдельном репозитории:"
-    log_info "  https://github.com/krikz/robot_sensor_hub (ветка humble)"
-    log_info "Хост-сторона — perception_bridge на Sound Pi (serial через TTL-USB,"
+    log_info "Настройка платы датчиков (модуль YD-RP2040)..."
+    log_info "Прошивка живёт в отдельном репозитории:"
+    log_info "  https://github.com/krikz/robot_sensor_hub"
+    log_info "Хост-сторона — perception_bridge на Sound Pi (USB модуля,"
     log_info "profile sensors, сервис sensor-bridge в docker/sound/docker-compose.yaml):"
     log_info "  bash setup_node.sh sound"
     log_success "Инструкции добавлены"
@@ -1127,33 +1127,27 @@ setup_sound_boot_config() {
 }
 
 setup_sound_udev() {
-    log_step "udev: стабильное имя /dev/sensor_hub для TTL-USB конвертера"
-    local rule="/etc/udev/rules.d/99-robbox-sensor-hub.rules"
-    local tmp
-    tmp="$(mktemp)"
-    # Ходовые TTL-USB мосты: CP210x (10c4:ea60), CH340 (1a86:7523),
-    # CH343/CH9102 «USB Single Serial» (1a86:55d3 — реальный конвертер на
-    # SoundPi, ядро отдаёт /dev/ttyACM0, не ttyUSB), FTDI FT232 (0403:6001),
-    # PL2303 (067b:2303). Если конвертер другой — дописать строку по `lsusb`
-    # и `udevadm info -a -n /dev/ttyACM0` (или ttyUSB0).
-    cat > "$tmp" << 'UDEVEOF'
-# ROBBOX Sound Pi (ADR-0159): сенсорный хаб ESP32 через TTL-USB конвертер.
-# Compose монтирует /dev/sensor_hub, а не /dev/ttyUSBN — номер плавает.
-SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", SYMLINK+="sensor_hub", MODE="0666"
-SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", SYMLINK+="sensor_hub", MODE="0666"
-SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", SYMLINK+="sensor_hub", MODE="0666"
-SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", SYMLINK+="sensor_hub", MODE="0666"
-SUBSYSTEM=="tty", ATTRS{idVendor}=="067b", ATTRS{idProduct}=="2303", SYMLINK+="sensor_hub", MODE="0666"
-UDEVEOF
-    # Сравниваем содержимое, а не наличие файла: правило из PR-1 знало только
-    # CH340 и на SoundPi уже стоит — «файл есть, пропускаю» не доставило бы 1a86:55d3.
-    if [ -f "$rule" ] && cmp -s "$tmp" "$rule"; then
-        log_info "$rule уже актуально — пропускаю"
-        rm -f "$tmp"
+    log_step "udev: постоянное имя /dev/sensor_hub для платы датчиков"
+    # Правило лежит в чекауте: модуль YD-RP2040 по своему USB (2e8a:800a) и ходовые TTL-USB
+    # конвертеры к разъёму UART платы. На работающей плате тот же файл держит равным чекауту
+    # шаг деплоя scripts/deploy/sync_host_files.sh.
+    local src="$HOME/rob_box_project/host/sound/udev/99-robbox-sensor-hub.rules"
+    local dir="${ROBBOX_UDEV_RULES_DIR:-/etc/udev/rules.d}"
+    local rule="$dir/99-robbox-sensor-hub.rules"
+    if [ ! -f "$src" ]; then
+        log_warning "$src не найден — правило /dev/sensor_hub не установлено"
         return 0
     fi
-    sudo install -m 0644 "$tmp" "$rule"
-    rm -f "$tmp"
+    # Сравниваем содержимое, а не наличие файла: правило из PR-1 знало только
+    # CH340 и на SoundPi уже стоит — «файл есть, пропускаю» не доставило бы новые строки.
+    if [ -f "$rule" ] && cmp -s "$src" "$rule"; then
+        log_info "$rule уже актуально — пропускаю"
+        return 0
+    fi
+    if ! sudo install -m 0644 "$src" "$rule"; then
+        log_warning "udev: $rule не установлен — у платы датчиков не будет имени /dev/sensor_hub"
+        return 0
+    fi
     sudo udevadm control --reload-rules && sudo udevadm trigger
     log_success "udev-правило установлено/обновлено: $rule"
 }
@@ -1239,11 +1233,11 @@ setup_sound_node() {
     else
         log_warning "! ReSpeaker не найден — переткните его с Vision Pi (голосовой стек без него не стартует)"
     fi
-    # CH340/CP210x/FTDI дают /dev/ttyUSBN, CH343 (1a86:55d3) — /dev/ttyACMN
+    # Плата датчиков (модуль YD-RP2040 по своему USB) и CH343 дают /dev/ttyACMN, CH340/CP210x/FTDI — /dev/ttyUSBN
     if ls /dev/ttyUSB* /dev/ttyACM* >/dev/null 2>&1; then
-        log_success "✓ TTL-USB конвертер: $(ls /dev/ttyUSB* /dev/ttyACM* 2>/dev/null | tr '\n' ' ')"
+        log_success "✓ Плата датчиков или TTL-USB конвертер: $(ls /dev/ttyUSB* /dev/ttyACM* 2>/dev/null | tr '\n' ' ')"
     else
-        log_warning "! /dev/ttyUSB*, /dev/ttyACM* нет — сенсорный хаб ESP32 подключите позже"
+        log_warning "! /dev/ttyUSB*, /dev/ttyACM* нет — плату датчиков подключите позже"
     fi
 
     log_info "Установка alsa-utils (aplay/arecord для диагностики на хосте)..."

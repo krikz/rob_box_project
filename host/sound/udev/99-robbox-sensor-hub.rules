@@ -1,0 +1,15 @@
+# ROBBOX Sound Pi (ADR-0159): плата датчиков робота под постоянным именем /dev/sensor_hub.
+# Compose монтирует /dev/sensor_hub, а не /dev/ttyACMN или /dev/ttyUSBN: номер зависит от порядка подключения.
+# Первый раз файл ставит scripts/setup/setup_node.sh (роль sound), дальше его держит равным чекауту
+# шаг деплоя scripts/deploy/sync_host_files.sh.
+#
+# Модуль YD-RP2040 с прошивкой krikz/robot_sensor_hub, свой USB (ядро arduino-pico).
+SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="800a", SYMLINK+="sensor_hub", MODE="0666"
+# TTL-USB конвертеры к разъёму UART платы: CP210x, CH340, CH343/CH9102 «USB Single Serial» (ядро отдаёт
+# /dev/ttyACM0, не ttyUSB), FTDI FT232, PL2303. Конвертер другой - дописать строку по `lsusb`
+# и `udevadm info -a -n /dev/ttyACM0`.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", SYMLINK+="sensor_hub", MODE="0666"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", SYMLINK+="sensor_hub", MODE="0666"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", SYMLINK+="sensor_hub", MODE="0666"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", SYMLINK+="sensor_hub", MODE="0666"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="067b", ATTRS{idProduct}=="2303", SYMLINK+="sensor_hub", MODE="0666"
