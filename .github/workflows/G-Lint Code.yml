@@ -701,20 +701,8 @@ jobs:
       # поштучные шаги можно убрать отдельным PR.
       # tests/unit/core/test_tool_provider.py: async-тесты + импорт
       # rob_box_core → pytest-asyncio и PYTHONPATH (только на этот шаг).
-      - name: tests/unit offline tests (ADR-0057 class)
-        run: |
-          pip install pytest-asyncio
-          EXCLUDE=(
-            # Исключения — только явно, с причиной (--deselect=<nodeid>).
-            # gate1-тесты харнесса герметичны на фейк-роботе
-            # tests/unit/e2e_scripts/fake_robot_ssh.sh (PR #3214).
-          )
-          PYTHONPATH="src/rob_box_core" \
-          python -m pytest tests/unit \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider \
-            ${EXCLUDE[@]+"${EXCLUDE[@]}"}  # пустой массив безопасен и под set -u
+      # Сам прогон каталога - в задании unit-tree-tests ниже: четыре доли идут разом (13.12.2026 этот шаг
+      # занимал 712 с из 1126 с задания, и задание шло дольше всех остальных проверок PR).
 
       # ADR-0144: набор размеченных сцен — разбор scene.yaml, атрибуция и
       # метрики «2.0 лучше 1.1». Каталог tests/unit/maintenance/ не гонялся
@@ -831,6 +819,73 @@ jobs:
   # ADR-namespace guard сам делает `git fetch origin develop` внутри шага
   # (он последний в job'е), отдельный fetch не нужен.
   # ============================================================================
+  # ============================================================================
+  # tests/unit целиком, четырьмя долями разом (ADR-0057: каталог, а не список файлов).
+  #
+  # До 13.12.2026 каталог проходил один процесс pytest в задании «Offline Unit Tests»: 712 с из 1126 с задания,
+  # каждый PR ждал 19 минут. Теперь каждая доля - своё задание. Делит ключ --shard K/N из tests/unit/conftest.py:
+  # pytest собирает весь каталог (новый test_*.py подключается сам, файл с ошибкой импорта - отказ каждой доли)
+  # и оставляет тесты файлов своей доли; доля файла считается от его пути. Тесты одного файла идут вместе.
+  # Число долей стоит в двух местах: в matrix.shard и в ключе --shard "${SHARD}/4"; их равенство сверяет
+  # tests/unit/test_ci_covers_unit_dirs.py - иначе часть файлов не запустила бы ни одна доля.
+  #
+  # Ключ -rs: причины пропусков названы в конце журнала доли (пропуск файла целиком виден в каждой доле).
+  # Исключения - только явно, с причиной (--deselect=<nodeid>). Сейчас их нет: gate1-тесты харнесса
+  # герметичны на фейк-роботе tests/unit/e2e_scripts/fake_robot_ssh.sh (PR #3214).
+  # tests/unit/core/test_tool_provider.py: async-тесты + импорт rob_box_core → pytest-asyncio и PYTHONPATH.
+  # В имени задания есть «Unit Tests» - см. замечание про DRIFT-regex в начале файла.
+  # ============================================================================
+  unit-tree-tests:
+    name: Offline Unit Tests — tests/unit ${{ matrix.shard }}/4
+    runs-on: ubuntu-latest
+    # Задания долей идут 330, 213, 234 и 68 с (13.12.2026). Срок - чтобы замедление каталога стало красным
+    # заданием, а не тихими минутами: с 12.12.2026 восемь тестов по 30 с добавляли прогону 4 минуты и
+    # оставались зелёными (#5624).
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'  # ROS Humble uses Python 3.10
+          cache: 'pip'
+
+      # Окружение - то же, в каком каталог шёл внутри unit-offline-tests: к его шагу там уже стояли пакеты
+      # шагов «Install linting tools», «Dialog adapter contract tests» и «Release delivery self-tests».
+      # Без пакета тест с importorskip пропускается молча, красного задания не будет:
+      # openai - девять файлов tests/unit/dialog (сухой стенд зовёт настоящий мост команд);
+      # numpy - tests/unit/docker/test_animation_assets.py рендерит сцены лица (PR-3a #3689);
+      # pillow - tests/unit/sim/test_sim_coverage_anim.py и tests/unit/scripts/test_telegram_*.py.
+      # Набор сверяет tests/unit/test_ci_covers_unit_dirs.py.
+      - name: Install test tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install black==24.4.2 flake8==7.0.0 isort==5.13.2 pyyaml pytest numpy pillow
+          pip install httpx openai respx pytest-asyncio
+          pip install cryptography
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
+            || echo "::warning::minisign не поставился"
+
+      - name: tests/unit offline tests (ADR-0057 class), доля ${{ matrix.shard }} из 4
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          PYTHONPATH="src/rob_box_core" \
+          python -m pytest tests/unit --shard "${SHARD}/4" \
+            -v \
+            -rs \
+            --durations=20 \
+            -o addopts="" \
+            -p no:cacheprovider
+
   repo-guards:
     name: Repo Guards (lint)
     runs-on: ubuntu-latest
@@ -1189,7 +1244,7 @@ jobs:
   lint-summary:
     name: Lint Summary
     runs-on: ubuntu-latest
-    needs: [python-lint, unit-offline-tests, repo-guards, yaml-lint, dockerfile-lint, shellcheck-lint]
+    needs: [python-lint, unit-offline-tests, unit-tree-tests, repo-guards, yaml-lint, dockerfile-lint, shellcheck-lint]
     if: always()
     steps:
       - name: Report Status
@@ -1200,6 +1255,7 @@ jobs:
           echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
           echo "| Python Linting | ${{ needs.python-lint.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Offline Unit Tests | ${{ needs.unit-offline-tests.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Offline Unit Tests, tests/unit | ${{ needs.unit-tree-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Repo Guards | ${{ needs.repo-guards.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| YAML Linting | ${{ needs.yaml-lint.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Dockerfile Linting | ${{ needs.dockerfile-lint.result }} |" >> $GITHUB_STEP_SUMMARY
