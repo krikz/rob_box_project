@@ -33,6 +33,8 @@ import { createDesktopTeleop } from "./input/desktop_teleop";
 import { createDesktopWalk, type WalkPose } from "./input/desktop_walk";
 import { bridgeHotkey } from "./input/bridge_hotkeys";
 import { createXrTeleop, pollXrInput } from "./input/xr_teleop";
+import { armedCue, playHaptic, refusalCue, type HapticCue } from "./input/xr_haptics";
+import { DEFAULT_BINDINGS } from "./input/teleop_config";
 import { createVoiceCapture } from "./input/voice_capture";
 import { createXrBootstrap, type XrBootstrap } from "./xr_bootstrap";
 import { createDesktopPointer } from "./interaction/desktop_pointer";
@@ -81,6 +83,7 @@ import {
   questServerClientId,
   supervisorEffect,
   teleopFloorClaim,
+  type ArmHudState,
   type FloorLabel,
   type SupervisorState
 } from "./state/supervisor_state";
@@ -2013,22 +2016,42 @@ export function bootstrap(opts: BootstrapOptions): {
   let armNoteUntilMs = 0;
   const ARM_NOTE_MS = 5000;
 
+  // Что плитка TELEOP показывала в прошлый раз: по переходу в ARM рука получает отклик (input/xr_haptics.ts).
+  let shownArmHudState: ArmHudState = "disarmed";
+
+  /**
+   * Толчок контроллера той руки, что щёлкает стиком (#5550): о руле оператор узнаёт, не отрывая глаз от видео.
+   * Вне шлема и без привода в контроллере ничего не происходит.
+   */
+  function hapticCue(cue: HapticCue): void {
+    playHaptic(xrInputSources, cue, DEFAULT_BINDINGS.armHandedness);
+  }
+
   /** Плитка TELEOP показывает взвод и руль как есть: DISARM / ЖДУ РУЛЬ / ARM. */
   function syncArmHud(): void {
     if (armNote && Date.now() >= armNoteUntilMs) armNote = "";
-    bridge.setArmState(armHudState(armed, fsm.hasFloor()), armNote);
+    const state = armHudState(armed, fsm.hasFloor());
+    const cue = armedCue(shownArmHudState, state);
+    shownArmHudState = state;
+    if (cue !== null) hapticCue(cue);
+    bridge.setArmState(state, armNote);
   }
 
-  /** Сказать оператору, почему руль не выдан или снят: строкой на плитке (шлем) и тостом (экран). */
-  function explainArm(note: string): void {
+  /**
+   * Сказать оператору, почему руль не выдан или снят: строкой на плитке (шлем), тостом (экран) и толчком
+   * контроллера. ``cue`` — «отказано на клик» по умолчанию; «взвод сняли без оператора» называет disarmLocally.
+   */
+  function explainArm(note: string, cue: HapticCue = "blocked"): void {
     armNote = note;
     armNoteUntilMs = Date.now() + ARM_NOTE_MS;
     toast.show(note, { level: "warn", autoHideMs: ARM_NOTE_MS });
+    hapticCue(cue);
     syncArmHud();
   }
 
   /** Снять взвод на клиенте. Последний twist с нулями уходит сразу, не дожидаясь следующего тика. */
   function disarmLocally(note: string | null): void {
+    const wasArmed = armed;
     armed = false;
     armRequestedAtMs = null;
     fsm.setDeadman(false);
@@ -2036,7 +2059,8 @@ export function bootstrap(opts: BootstrapOptions): {
     if (stop && conn && !disconnected) conn.send(stop.cmd);
     bridge.setControllerActive(false);
     modeManager.setTeleopState("disarmed");
-    if (note !== null) explainArm(note);
+    // Пояснение есть — взвод снят не кликом оператора; свой клик откликом не сопровождается.
+    if (note !== null) explainArm(note, refusalCue(wasArmed));
     else syncArmHud();
   }
 
