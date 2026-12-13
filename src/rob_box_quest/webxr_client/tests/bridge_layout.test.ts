@@ -5,9 +5,16 @@
 import { describe, it, expect } from "vitest";
 import * as THREE from "three";
 import {
+  ARM_HUD_CANVAS_H,
+  ARM_HUD_CANVAS_W,
+  ARM_HUD_NOTE_PX,
+  ARM_HUD_STATE_PX,
+  ARM_HUD_TEXT_RIGHT_PAD,
+  ARM_HUD_TEXT_X,
   CEILING_SCREEN_POS,
   HUD_STRIP_SLOTS,
   HUD_STRIP_Y,
+  HUD_STRIP_Z,
   MAIN_SCREEN_CENTER,
   MAIN_SCREEN_SIZE,
   SIDE_PANEL_ANGLES_DEG,
@@ -16,15 +23,17 @@ import {
   TARS_WING_GAP_M,
   TARS_WING_X,
   TARS_WING_Z,
+  armHudLayout,
   hudStripBezel,
   panelHalfSpanDeg,
   tarsWingSectorDeg
 } from "../src/scene/captain_bridge";
+import { ARM_NOTE_LINE_CHARS, ARM_NOTE_MAX_LINES } from "../src/state/supervisor_state";
 import { SUPERVISOR_PANEL_ANGLE_DEG, SUPERVISOR_PANEL_H_M, SUPERVISOR_PANEL_W_M } from "../src/scene/supervisor_panel";
 import { STREAMS_PANEL_ANGLE_DEG, STREAMS_PANEL_H_M, STREAMS_PANEL_W_M } from "../src/scene/streams_panel";
 import { VOICE_PIPELINE_ANGLE_DEG, VOICE_PIPELINE_H_M, VOICE_PIPELINE_W_M } from "../src/scene/voice_pipeline_panel";
 import { CONSOLE_FOLD_H_M, CONSOLE_SHOW_W_M, consoleFoldOffset } from "../src/scene/console_fold";
-import { OPERATOR_EYE_HEIGHT_M, consolePoint, consolePose, sightAngles } from "../src/scene/console_layout";
+import { OPERATOR_EYE_HEIGHT_M, consolePoint, consolePose, dmm, sightAngles } from "../src/scene/console_layout";
 import { bridgeShellBoxes, SHELL_HALF_D, SHELL_HALF_W, SHELL_HEIGHT } from "../src/scene/bridge_shell";
 
 // PanelManager по умолчанию: радиус 2.0 м, панель 1.2 × 0.7 м на высоте глаз (panel_manager.ts).
@@ -311,6 +320,55 @@ describe("consoles (issue #5550)", () => {
     const wing = tarsWingSectorDeg();
     expect(Math.abs(VOICE_PIPELINE_ANGLE_DEG)).toBeGreaterThan(wing.min);
     expect(Math.abs(VOICE_PIPELINE_ANGLE_DEG)).toBeLessThan(wing.max);
+  });
+});
+
+describe("TELEOP tile: the state and the reason are readable from the operator's place (issue #5550)", () => {
+  const slot = HUD_STRIP_SLOTS.arm;
+  // Оператор стоит в начале координат, глаза на OPERATOR_EYE_HEIGHT_M; плитка — в шапке над экраном-стеной.
+  const distance = Math.hypot(slot.x, HUD_STRIP_Y - OPERATOR_EYE_HEIGHT_M, HUD_STRIP_Z);
+  const metresPerPx = slot.width / ARM_HUD_CANVAS_W;
+  const textDmm = (px: number) => dmm(px * metresPerPx, distance);
+
+  it("the canvas keeps the proportions of the sprite", () => {
+    expect(ARM_HUD_CANVAS_W / ARM_HUD_CANVAS_H).toBeCloseTo(slot.width / slot.height, 2);
+  });
+
+  it("the state word is at least 20 dmm", () => {
+    expect(textDmm(ARM_HUD_STATE_PX)).toBeGreaterThanOrEqual(20);
+  });
+
+  it("the reason line is at least 20 dmm — it was 10 dmm as a single 30 px line", () => {
+    expect(textDmm(ARM_HUD_NOTE_PX)).toBeGreaterThanOrEqual(20);
+    expect(textDmm(30)).toBeLessThan(11);
+  });
+
+  it("a full reason line fits the tile at that size (monospace advance 0.6 em)", () => {
+    const room = ARM_HUD_CANVAS_W - ARM_HUD_TEXT_X - ARM_HUD_TEXT_RIGHT_PAD;
+    expect(ARM_NOTE_LINE_CHARS * 0.6 * ARM_HUD_NOTE_PX).toBeLessThanOrEqual(room);
+  });
+
+  it("without a reason the tile shows the slot label and the state, as before", () => {
+    const layout = armHudLayout(0);
+    expect(layout.labelY).not.toBeNull();
+    expect(layout.noteYs).toEqual([]);
+    expect(layout.stateY + ARM_HUD_STATE_PX / 2).toBeLessThanOrEqual(ARM_HUD_CANVAS_H);
+    expect(layout.stateY - ARM_HUD_STATE_PX / 2).toBeGreaterThan(layout.labelY! + 15);
+  });
+
+  it("with a reason the state and every reason line stay inside the tile and do not overlap", () => {
+    for (let lines = 1; lines <= ARM_NOTE_MAX_LINES; lines += 1) {
+      const layout = armHudLayout(lines);
+      expect(layout.labelY).toBeNull();
+      expect(layout.noteYs).toHaveLength(lines);
+      expect(layout.stateY - ARM_HUD_STATE_PX / 2).toBeGreaterThanOrEqual(0);
+      let bottom = layout.stateY + ARM_HUD_STATE_PX / 2;
+      for (const y of layout.noteYs) {
+        expect(y - ARM_HUD_NOTE_PX / 2).toBeGreaterThanOrEqual(bottom);
+        bottom = y + ARM_HUD_NOTE_PX / 2;
+      }
+      expect(bottom).toBeLessThanOrEqual(ARM_HUD_CANVAS_H);
+    }
   });
 });
 

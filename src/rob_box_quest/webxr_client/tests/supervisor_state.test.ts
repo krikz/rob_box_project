@@ -18,8 +18,13 @@ import {
   armHudState,
   armConfirmExpired,
   armBlockNote,
+  armNoteLines,
+  armNoteStillTrue,
   floorRefusalNote,
-  ARM_CONFIRM_TIMEOUT_MS
+  ARM_CONFIRM_TIMEOUT_MS,
+  ARM_NOTES,
+  ARM_NOTE_LINE_CHARS,
+  ARM_NOTE_MAX_LINES
 } from "../src/state/supervisor_state";
 
 const flat = (over: Record<string, unknown> = {}) => ({
@@ -278,22 +283,20 @@ describe("armConfirmExpired: заявка на руль без ответа", ()
 });
 
 describe("floorRefusalNote: причина отказа — та, что назвал сервер", () => {
-  it("«у другого оператора» — только когда руль действительно держит другой", () => {
-    expect(floorRefusalNote("held_by_other; held_by=telegram:7")).toBe("руль у другого оператора");
-    expect(floorRefusalNote("teleop_floor held by 'quest:abc'")).toBe("руль у другого оператора");
+  it("«у другого» — только когда руль действительно держит другой", () => {
+    expect(floorRefusalNote("held_by_other; held_by=telegram:7")).toBe("руль у другого");
+    expect(floorRefusalNote("teleop_floor held by 'quest:abc'")).toBe("руль у другого");
   });
 
-  it("арбитр не ответил — так и пишем, а не «у другого оператора»", () => {
-    expect(floorRefusalNote("supervisor_service_timeout:acquire_floor")).toBe("робот не ответил на заявку");
-    expect(floorRefusalNote("arbiter_timeout; held_by=")).toBe("робот не ответил на заявку");
+  it("арбитр не ответил — так и пишем, а не «у другого»", () => {
+    expect(floorRefusalNote("supervisor_service_timeout:acquire_floor")).toBe("робот не ответил");
+    expect(floorRefusalNote("arbiter_timeout; held_by=")).toBe("робот не ответил");
   });
 
   it("сервис недоступен или упал", () => {
-    expect(floorRefusalNote("arbiter_unavailable")).toBe("арбитр руля недоступен");
-    expect(floorRefusalNote("supervisor_service_failed:acquire_floor:RuntimeError: x")).toBe(
-      "арбитр руля недоступен"
-    );
-    expect(floorRefusalNote("supervisor_service_unavailable:acquire_floor")).toBe("арбитр руля недоступен");
+    expect(floorRefusalNote("arbiter_unavailable")).toBe("руль недоступен");
+    expect(floorRefusalNote("supervisor_service_failed:acquire_floor:RuntimeError: x")).toBe("руль недоступен");
+    expect(floorRefusalNote("supervisor_service_unavailable:acquire_floor")).toBe("руль недоступен");
   });
 
   it("незнакомая причина → нейтральная строка без выдуманного держателя", () => {
@@ -304,10 +307,63 @@ describe("floorRefusalNote: причина отказа — та, что наз�
 
 describe("armBlockNote: клик стика отклонён на клиенте", () => {
   it("руль у другого клиента", () => {
-    expect(armBlockNote("other")).toBe("руль у другого оператора");
+    expect(armBlockNote("other")).toBe("руль у другого");
   });
 
   it("состояние руля неизвестно — не говорим, что он чей-то", () => {
     expect(armBlockNote("unknown")).toBe("нет данных о руле");
+  });
+});
+
+describe("armNoteLines: пояснение плитки TELEOP ложится в строки, которые читаются в шлеме (#5550)", () => {
+  it("переносит по словам и не режет слова", () => {
+    expect(armNoteLines("руль снят роботом")).toEqual(["руль снят", "роботом"]);
+    expect(armNoteLines("руль забрал другой")).toEqual(["руль забрал", "другой"]);
+    expect(armNoteLines("нет данных о руле")).toEqual(["нет данных", "о руле"]);
+    expect(armNoteLines("  связь   прервалась ")).toEqual(["связь", "прервалась"]);
+  });
+
+  it("без пояснения строк нет", () => {
+    expect(armNoteLines("")).toEqual([]);
+    expect(armNoteLines("   ")).toEqual([]);
+  });
+
+  it("каждое пояснение клиента укладывается в строки плитки, не длиннее отведённого", () => {
+    for (const [name, note] of Object.entries(ARM_NOTES)) {
+      const lines = armNoteLines(note);
+      expect(lines.length, name).toBeGreaterThan(0);
+      expect(lines.length, name).toBeLessThanOrEqual(ARM_NOTE_MAX_LINES);
+      for (const line of lines) expect(line.length, `${name}: «${line}»`).toBeLessThanOrEqual(ARM_NOTE_LINE_CHARS);
+      // Текст не теряется: строки складываются обратно в то же пояснение.
+      expect(lines.join(" "), name).toBe(note);
+    }
+  });
+
+  it("слишком длинный текст не теряется: хвост дописывается в последнюю строку", () => {
+    const lines = armNoteLines("очень длинное пояснение которое не поместится никак");
+    expect(lines.length).toBe(ARM_NOTE_MAX_LINES);
+    expect(lines.join(" ")).toBe("очень длинное пояснение которое не поместится никак");
+  });
+
+  it("причину, которой клиент не знает, он не называет: руль снят роботом, без «арбитра» и «связи»", () => {
+    expect(ARM_NOTES.takenByRobot).toBe("руль снят роботом");
+  });
+});
+
+describe("armNoteStillTrue: «руль у другого» гаснет, как только руль перестал быть чужим", () => {
+  it("пока руль у другого — пояснение остаётся", () => {
+    expect(armNoteStillTrue(ARM_NOTES.heldByOther, "other")).toBe(true);
+  });
+
+  it("руль освободился, стал нашим или состояние потеряно — пояснение неправда", () => {
+    expect(armNoteStillTrue(ARM_NOTES.heldByOther, "free")).toBe(false);
+    expect(armNoteStillTrue(ARM_NOTES.heldByOther, "my")).toBe(false);
+    expect(armNoteStillTrue(ARM_NOTES.heldByOther, "unknown")).toBe(false);
+  });
+
+  it("остальные пояснения от держателя руля не зависят и доживают свой срок", () => {
+    for (const note of [ARM_NOTES.takenByRobot, ARM_NOTES.linkLost, ARM_NOTES.noAnswer, ARM_NOTES.takenByOther, ""]) {
+      expect(armNoteStillTrue(note, "free"), note).toBe(true);
+    }
   });
 });

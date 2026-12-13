@@ -50,7 +50,7 @@ import {
   type StreamsPanelHandle
 } from "./streams_panel";
 import type { SubscriptionsView } from "../state/subscription_manager";
-import type { ArmHudState } from "../state/supervisor_state";
+import { armNoteLines, type ArmHudState } from "../state/supervisor_state";
 import {
   createVoicePipelinePanel,
   parsePipelineTargetId,
@@ -261,6 +261,46 @@ export const HUD_STRIP_SLOTS = {
   voice: { x: 1.05, width: 0.8, height: 0.375 },
   arm: { x: 1.95, width: 0.8, height: 0.375 }
 } as const;
+
+// ── Плитка TELEOP: канвас и кегли ──────────────────────────────────────
+/** Канвас плитки TELEOP, px; спрайт — HUD_STRIP_SLOTS.arm. Пропорции те же, что у индикатора голоса. */
+export const ARM_HUD_CANVAS_W = 512;
+export const ARM_HUD_CANVAS_H = 240;
+/** Кегль состояния (DISARM / ЖДУ РУЛЬ / ARM), px канваса — 24 dmm с места оператора. */
+export const ARM_HUD_STATE_PX = 72;
+/** Кегль пояснения, px канваса — 21 dmm; норма текста — от 20 (console_layout.dmm). */
+export const ARM_HUD_NOTE_PX = 64;
+/** Поля текста: слева (за цветной меткой) и справа, px. */
+export const ARM_HUD_TEXT_X = 44;
+export const ARM_HUD_TEXT_RIGHT_PAD = 16;
+
+export interface ArmHudLayout {
+  /** Центр подписи слота «TELEOP» по Y; null — подпись убрана, место занято пояснением. */
+  labelY: number | null;
+  /** Центр строки состояния по Y. */
+  stateY: number;
+  /** Центры строк пояснения по Y. */
+  noteYs: number[];
+}
+
+/**
+ * Где на плитке TELEOP стоят строки (центры по Y, px канваса).
+ *
+ * Без пояснения — подпись слота и состояние, как у индикатора голоса. С пояснением подпись уступает место:
+ * состояние и строки причины идут кеглем, который в шлеме читается (#5550). Пояснение бывает только при DISARM
+ * и держится пять секунд — плитку в это время узнают по месту.
+ */
+export function armHudLayout(noteLines: number): ArmHudLayout {
+  if (noteLines <= 0) return { labelY: 44, stateY: ARM_HUD_CANVAS_H / 2 + 30, noteYs: [] };
+  const gap = 6;
+  const stateY = 10 + ARM_HUD_STATE_PX / 2;
+  const firstNoteY = stateY + ARM_HUD_STATE_PX / 2 + gap + ARM_HUD_NOTE_PX / 2;
+  return {
+    labelY: null,
+    stateY,
+    noteYs: Array.from({ length: noteLines }, (_, index) => firstNoteY + index * (ARM_HUD_NOTE_PX + gap))
+  };
+}
 
 /** Прямоугольник, который занимает HUD-полоса (под подложку в оболочке). */
 export function hudStripBezel(): HudBezelRect {
@@ -907,8 +947,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   // Sprite всегда повёрнут к камере — читается из любой позы оператора.
   // Канвас 512×240 — те же пропорции и стиль, что у индикатора голоса.
   const armCanvas = document.createElement("canvas");
-  armCanvas.width = 512;
-  armCanvas.height = 240;
+  armCanvas.width = ARM_HUD_CANVAS_W;
+  armCanvas.height = ARM_HUD_CANVAS_H;
   const armCtx = armCanvas.getContext("2d");
   if (!armCtx) {
     throw new Error("captain_bridge: failed to acquire arm HUD 2D context");
@@ -925,8 +965,9 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   scene.add(armSprite);
 
   // Три состояния плитки (#5594): взвод стика и руль — разные вещи. «ЖДУ РУЛЬ» — стик взведён, арбитр руль
-  // ещё не подтвердил, twist не идёт. Строка note под состоянием — почему руль не выдан или снят: в шлеме
-  // другой подсказки нет (тосты клиента — DOM, в immersive-vr не видны).
+  // ещё не подтвердил, twist не идёт. Пояснение note под состоянием — почему руль не выдан или снят: в шлеме
+  // другой подсказки нет (тосты клиента — DOM, в immersive-vr не видны). Оно идёт в две строки крупным кеглем
+  // (armHudLayout): одной строкой в 30 px его было не прочесть — 10 dmm при норме от 20 (#5550).
   const ARM_HUD_LOOK: Record<ArmHudState, { text: string; color: string }> = {
     disarmed: { text: "DISARM", color: "#8b98a5" },
     waiting: { text: "ЖДУ РУЛЬ", color: "#f5c211" },
@@ -946,19 +987,22 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     // Цветной индикатор слева.
     ctx.fillStyle = look.color;
     ctx.fillRect(0, 0, 16, armCanvas.height);
-    // Подпись слота мелко сверху, состояние — крупно, пояснение — снизу.
-    ctx.fillStyle = "#8b98a5";
-    ctx.font = "bold 30px monospace";
+    // Подпись слота мелко сверху и состояние крупно; с пояснением — состояние и строки причины.
+    const noteLines = armNoteLines(note);
+    const layout = armHudLayout(noteLines.length);
     ctx.textBaseline = "middle";
-    ctx.fillText("TELEOP", 44, 44);
-    ctx.fillStyle = look.color;
-    ctx.font = "bold 72px monospace";
-    ctx.fillText(look.text, 44, note ? 116 : armCanvas.height / 2 + 30);
-    if (note) {
-      ctx.fillStyle = "#f5c211";
+    if (layout.labelY !== null) {
+      ctx.fillStyle = "#8b98a5";
       ctx.font = "bold 30px monospace";
-      ctx.fillText(note, 44, 196, armCanvas.width - 60);
+      ctx.fillText("TELEOP", ARM_HUD_TEXT_X, layout.labelY);
     }
+    ctx.fillStyle = look.color;
+    ctx.font = `bold ${ARM_HUD_STATE_PX}px monospace`;
+    ctx.fillText(look.text, ARM_HUD_TEXT_X, layout.stateY);
+    ctx.fillStyle = "#f5c211";
+    ctx.font = `bold ${ARM_HUD_NOTE_PX}px monospace`;
+    const noteRoom = ARM_HUD_CANVAS_W - ARM_HUD_TEXT_X - ARM_HUD_TEXT_RIGHT_PAD;
+    noteLines.forEach((line, index) => ctx.fillText(line, ARM_HUD_TEXT_X, layout.noteYs[index], noteRoom));
     markTextureDirty(armTexture);
   }
   drawArmHud("disarmed", "");
