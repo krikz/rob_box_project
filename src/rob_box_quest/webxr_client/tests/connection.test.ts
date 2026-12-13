@@ -7,6 +7,7 @@
 
 import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import {
+  encodeFrame,
   encodeJsonFrame,
   FrameType,
   decodeFrame
@@ -170,6 +171,49 @@ describe("Connection handshake (loopback)", () => {
         })
       )
     );
+  });
+
+  it("does not write a console line per received frame (issue #5579)", async () => {
+    const server = FakeWebSocket.makeServer();
+    const client = FakeWebSocket.reserveClient();
+    FakeWebSocket.link(client, server);
+    let binaryFrames = 0;
+    const conn = new Connection(
+      {
+        url: "ws://test",
+        clientVersion: "0.1.0",
+        pin: "123456",
+        autoReconnect: false,
+        pingIntervalMs: 100_000,
+        WebSocketCtor: FakeWebSocket as unknown as new (url: string, protocols?: string | string[]) => WebSocket
+      },
+      { onBinaryFrame: () => (binaryFrames += 1) }
+    );
+    conn.connect();
+    client.dispatchOpen();
+    server.dispatchOpen();
+    server.send(
+      encodeJsonFrame(FrameType.WELCOME, 0, {
+        server_version: "0.1.0",
+        session_id: "test-session",
+        server_time_ms: 1
+      }) as unknown as ArrayBuffer
+    );
+    await new Promise<void>((r) => setTimeout(r, 0));
+
+    const logged = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      // Сотня кадров потока, как от камеры за три секунды.
+      for (let i = 0; i < 100; i += 1) {
+        server.send(encodeFrame(FrameType.BINARY_FRAME, 0x1001, new Uint8Array([1, 2, 3])) as unknown as ArrayBuffer);
+      }
+      await new Promise<void>((r) => setTimeout(r, 0));
+      expect(binaryFrames).toBe(100);
+      expect(logged).not.toHaveBeenCalled();
+    } finally {
+      logged.mockRestore();
+      conn.close();
+    }
   });
 
   it("on AUTH_FAIL → state auth_failed and no reconnect", () => {
