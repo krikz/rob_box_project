@@ -256,10 +256,21 @@ def face_asked(text: str) -> bool:
 
 def motion_named(text: str) -> bool:
     """Назвал ли человек движение базы глаголом («поезжай», «двигайся», «повернись»). Восприятие («посмотри налево»)
-    и голые направления движение не открывают; «повернись глазами» — взгляд, а не поворот базы."""
-    if has_word(text or "", kn.MOTION_VERB_STEMS):
+    и голые направления движение не открывают; «повернись глазами» — взгляд, а не поворот базы. «Едет в точку зал»
+    первым словом реплики - тоже команда: так распознаватель отдаёт «едь» (:func:`motion_led`)."""
+    if has_word(text or "", kn.MOTION_VERB_STEMS) or motion_led(text):
         return True
     return has_word(text or "", kn.MOTION_TURN_STEMS) and not has_word(text or "", kn.MOTION_EYES_STEMS)
+
+
+def motion_led(text: str) -> bool:
+    """Начинается ли обращённая реплика формой глагола езды, которой распознаватель подменяет повелительное
+    (``knowledge.MOTION_LEAD_FORMS``: «едь в точку зал» → «едет в точку зал», rob_box_project#5691). Только первым
+    словом и не перед частицей вопроса: «автобус едет в парк» и «едет ли автобус» - не команда."""
+    tokens = name_tokens(text or "")
+    if not tokens or tokens[0] not in kn.MOTION_LEAD_FORMS:
+        return False
+    return len(tokens) < 2 or tokens[1] not in kn.MOTION_LEAD_QUESTION
 
 
 def motion_refusal(tool: str, text: str) -> Optional[str]:
@@ -309,6 +320,8 @@ def _named(text: str, field: str) -> set:
         names.add(kn.FACE_ASK_GROUP)
     if field == "stems" and has_speech_manner(text):  # «хватит тянуть резину» - про темп речи
         names.add(kn.VOICE_STEP_GROUP)
+    if field == "stems" and motion_led(text):  # «едет в зал»: основой глагола это не поймать (#5691)
+        names.add(kn.MOTION_GROUP)
     return names
 
 
@@ -345,6 +358,6 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
 
 
 __all__ = ["asked_groups", "available_tools", "catalogs_asked", "command_groups", "face_asked", "groups_for",
-           "library_asked", "motion_named", "motion_refusal", "music_asked", "needs_words", "requested_groups",
+           "library_asked", "motion_led", "motion_named", "motion_refusal", "music_asked", "needs_words", "requested_groups",
            "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "voice_asked",
            "voice_named", "widen_for"]

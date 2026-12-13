@@ -38,7 +38,7 @@ from rob_box_dialog import phrases
 from rob_box_dialog.cast import Role
 from rob_box_dialog.expression import shows
 from rob_box_dialog.face_scene import FIELDS as FACE_FIELDS, FaceScene, problem as face_problem
-from rob_box_dialog.words import done_claims, music_promises, search_promises, voice_promises
+from rob_box_dialog.words import done_claims, going_claims, music_promises, search_promises, voice_promises
 
 #: Поля команды и экспрессии — из той же схемы, что видит LLM (:func:`knowledge.command_schema`).
 _COMMAND_FIELDS: Tuple[str, ...] = tuple(kn.command_schema("json")["properties"])
@@ -1210,9 +1210,19 @@ def _check_search_promise(cmd: Command, agent: str) -> None:
 
 def unkept_done_claims(cmd: Command) -> Tuple[str, ...]:
     """Виды утверждений о действии в ``speech`` (``words.done_claims``), которых команда не делает: нет тула
-    ``knowledge.DONE_CLAIMS[вид].tools`` среди ``actions``."""
+    ``knowledge.DONE_CLAIMS[вид].tools`` среди ``actions``. Сюда же - настоящее время езды («Еду в зал.») без тула
+    движения (:func:`unkept_going_claims`)."""
     called = {a.tool for a in cmd.actions}
-    return tuple(kind for kind in done_claims(cmd.speech or "") if not called & set(kn.DONE_CLAIMS[kind].tools))
+    done = tuple(kind for kind in done_claims(cmd.speech or "") if not called & set(kn.DONE_CLAIMS[kind].tools))
+    return done + tuple(kind for kind in unkept_going_claims(cmd) if kind not in done)
+
+
+def unkept_going_claims(cmd: Command) -> Tuple[str, ...]:
+    """Настоящее время езды в ``speech`` (``words.going_claims``: «Еду в зал.», «Иду к тебе.») в команде, где тула
+    движения нет вовсе (rob_box_project#5691: ``actions=[]``, робот сказал и остался на месте). С тулом движения те же
+    слова - план до шагов и законны (#4403)."""
+    called = {a.tool for a in cmd.actions}
+    return tuple(kind for kind in going_claims(cmd.speech or "") if not called & set(kn.GOING_CLAIMS[kind].tools))
 
 
 def _check_done_claim(cmd: Command, agent: str) -> None:
@@ -1225,7 +1235,8 @@ def _check_done_claim(cmd: Command, agent: str) -> None:
         return
     # план вереницы звучит до шагов: «удалил» в нём - неправда, даже если тул в команде есть (ADR-0165 §3, §9.1)
     chain = action_chain.runs_as_chain(cmd.actions)
-    broken = action_chain.plan_claims(cmd.speech) if chain else unkept_done_claims(cmd)
+    # «еду» планом вереницы с поездкой законно; в веренице без единого тула движения - те же слова без действия
+    broken = (action_chain.plan_claims(cmd.speech) or unkept_going_claims(cmd)) if chain else unkept_done_claims(cmd)
     if broken:
         tools = tuple(dict.fromkeys(t for kind in broken for t in kn.DONE_CLAIMS[kind].tools))
         where = "в плане до шагов" if chain else "без тула"
