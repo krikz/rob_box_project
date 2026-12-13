@@ -10,7 +10,7 @@
 // Здесь сокет — сценарный: события ему шлёт тест, время — подставное.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Connection } from "../src/wire/connection";
+import { CONNECT_TIMEOUT_MS, Connection } from "../src/wire/connection";
 import { FrameType, decodeFrame, encodeJsonFrame } from "../src/wire/protocol";
 
 class ScriptedSocket {
@@ -79,7 +79,13 @@ interface Harness {
   welcomes: string[];
 }
 
-function connect(listeners: { onWelcome?: (sessionId: string) => void } = {}): Harness {
+function connect(
+  listeners: {
+    onWelcome?: (sessionId: string) => void;
+    onStateChange?: (state: string, info?: string) => void;
+    onError?: (code: string, message: string) => void;
+  } = {}
+): Harness {
   const states: string[] = [];
   const errors: Array<{ code: string; message: string }> = [];
   const welcomes: string[] = [];
@@ -91,8 +97,14 @@ function connect(listeners: { onWelcome?: (sessionId: string) => void } = {}): H
       WebSocketCtor: ScriptedSocket as unknown as new (url: string, protocols?: string | string[]) => WebSocket
     },
     {
-      onStateChange: (state) => states.push(state),
-      onError: (code, message) => errors.push({ code, message }),
+      onStateChange: (state, info) => {
+        states.push(state);
+        listeners.onStateChange?.(state, info);
+      },
+      onError: (code, message) => {
+        errors.push({ code, message });
+        listeners.onError?.(code, message);
+      },
       onWelcome: (sessionId) => {
         welcomes.push(sessionId);
         listeners.onWelcome?.(sessionId);
@@ -252,9 +264,9 @@ describe("a dropped socket does not touch the live one", () => {
   it("if it opens late, it is closed without HELLO", async () => {
     connect();
     const first = ScriptedSocket.created[0];
-    // Сокет не открылся за срок сторожа — брошен; новый назначен.
-    await vi.advanceTimersByTimeAsync(CLIENT_WATCHDOG_MS + 1);
-    expect(first.closeCalls).toEqual([{ code: 4000, reason: "client_watchdog" }]);
+    // Сокет не открылся за срок входа — брошен; новый назначен.
+    await vi.advanceTimersByTimeAsync(CONNECT_TIMEOUT_MS + 1);
+    expect(first.closeCalls).toEqual([{ code: 4000, reason: "client_connect_timeout" }]);
     await vi.advanceTimersByTimeAsync(1000);
     expect(ScriptedSocket.created).toHaveLength(2);
 
@@ -262,6 +274,179 @@ describe("a dropped socket does not touch the live one", () => {
 
     expect(first.frameTypes()).toEqual([]);
     expect(first.closeCalls[1]).toEqual({ code: 1000, reason: "stale" });
+  });
+});
+
+// issue #5672. 13.12.2026 сеанс в шлеме закрыл сторож сервера (заминка точки Wi-Fi, 0,66 с тишины), и шлем не
+// вернулся: за 15 минут ни одного HELLO, хотя с точки он не уходил. Ниже — три дефекта клиента, каждый из которых
+// оставлял оператора без связи после одного разрыва.
+
+describe("connecting has its own deadline, not the silence watchdog", () => {
+  it("a socket that opens slower than the silence watchdog still gets its HELLO", async () => {
+    // Имя консоли `*.local` резолвер Android ищет по mDNS до двух секунд на адрес рассылки и только потом идёт в
+    // DNS: открытие сокета дольше 0,8 с — обычное дело, а не повод бросать сокет.
+    const { conn, errors } = connect();
+    const first = ScriptedSocket.created[0];
+
+    await vi.advanceTimersByTimeAsync(4100);
+
+    expect(first.closeCalls).toEqual([]);
+    expect(ScriptedSocket.created).toHaveLength(1);
+    expect(errors).toEqual([]);
+
+    first.open();
+    first.welcome();
+
+    expect(first.frameTypes()[0]).toBe(FrameType.HELLO);
+    expect(conn.getState()).toBe("connected");
+  });
+
+  it("after the socket opens, a silent server is dropped by the silence watchdog as before", async () => {
+    const { conn } = connect();
+    const first = ScriptedSocket.created[0];
+    await vi.advanceTimersByTimeAsync(4100);
+    first.open(); // HELLO ушёл, WELCOME не приходит
+
+    await vi.advanceTimersByTimeAsync(CLIENT_WATCHDOG_MS + 1);
+
+    expect(first.closeCalls).toEqual([{ code: 4000, reason: "client_watchdog" }]);
+    expect(conn.getState()).toBe("reconnecting");
+  });
+
+  it("a socket that never opens is dropped at the connect deadline and retried", async () => {
+    const { conn, errors } = connect();
+    const first = ScriptedSocket.created[0];
+
+    await vi.advanceTimersByTimeAsync(CONNECT_TIMEOUT_MS - 1);
+    expect(first.closeCalls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2);
+
+    expect(first.closeCalls).toEqual([{ code: 4000, reason: "client_connect_timeout" }]);
+    expect(conn.getState()).toBe("reconnecting");
+    expect(errors.map((error) => error.code)).toEqual(["RECONNECT"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ScriptedSocket.created).toHaveLength(2);
+  });
+
+  it("tells the state listener how long the socket took to open", async () => {
+    const infos: Array<string | undefined> = [];
+    connect({
+      onStateChange: (state, info) => {
+        if (state === "authenticating") infos.push(info);
+      }
+    });
+    await vi.advanceTimersByTimeAsync(2300);
+
+    ScriptedSocket.created[0].open();
+
+    expect(infos).toEqual(["socket opened in 2300 ms"]);
+  });
+});
+
+describe("a failing listener does not change what the connection does", () => {
+  it("`reconnecting` listener throws — the reconnect is still scheduled and happens", async () => {
+    // Слушатель состояния — весь мостик. Раньше таймер попытки ставился после него: исключение в слушателе
+    // (снятие взвода стика слало twist в закрытый сокет) — и попытки не было вовсе.
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { conn, errors } = connect({
+      onStateChange: (state) => {
+        if (state === "reconnecting") throw new Error("bridge fell over");
+      }
+    });
+    const first = ScriptedSocket.created[0];
+    first.open();
+    first.welcome();
+
+    expect(() => first.closed(1000, "watchdog")).not.toThrow();
+    expect(conn.getState()).toBe("reconnecting");
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(ScriptedSocket.created).toHaveLength(2);
+    expect(errors).toContainEqual({ code: "INTERNAL", message: "listener state reconnecting: bridge fell over" });
+  });
+
+  it("the error listener throws on RECONNECT — the reconnect is still scheduled and happens", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { conn } = connect({
+      onError: (code) => {
+        if (code === "RECONNECT") throw new Error("hud fell over");
+      }
+    });
+    const first = ScriptedSocket.created[0];
+    first.open();
+    first.welcome();
+
+    expect(() => first.closed(1000, "watchdog")).not.toThrow();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(ScriptedSocket.created).toHaveLength(2);
+    expect(conn.getState()).toBe("reconnecting");
+  });
+
+  it("`connected` listener throws — the session still gets its ping", () => {
+    // Без ping сторож сервера закрывает сеанс через 0,6 с: слушатель, падающий на каждом входе, давал бы
+    // бесконечную череду сеансов по полсекунды.
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { conn, errors } = connect({
+      onStateChange: (state) => {
+        if (state === "connected") throw new Error("panel fell over");
+      }
+    });
+    const first = ScriptedSocket.created[0];
+    first.open();
+
+    first.welcome();
+
+    expect(conn.getState()).toBe("connected");
+    const commands = first.sent
+      .map((bytes) => decodeFrame(bytes))
+      .filter((frame) => frame.type === FrameType.JSON_CMD)
+      .map((frame) => JSON.parse(new TextDecoder().decode(frame.payload)) as { cmd?: string });
+    expect(commands.filter((cmd) => cmd.cmd === "ping")).toHaveLength(1);
+    expect(errors).toContainEqual({ code: "INTERNAL", message: "listener state connected: panel fell over" });
+  });
+
+  it("`authenticating` listener throws — HELLO still goes out", () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    connect({
+      onStateChange: (state) => {
+        if (state === "authenticating") throw new Error("status fell over");
+      }
+    });
+    const first = ScriptedSocket.created[0];
+
+    first.open();
+
+    expect(first.frameTypes()).toEqual([FrameType.HELLO]);
+  });
+});
+
+describe("send() without an open socket", () => {
+  const ping = { cmd: "ping", ts_ms: 1 } as const;
+
+  it("returns false instead of throwing: before open, while closing, after close, while reconnecting", async () => {
+    // Исключение отсюда летело в цикл ввода XR (отпустили грипп, пока сокет закрывается) и останавливало его
+    // до перезагрузки страницы: «лучи зависли».
+    const { conn } = connect();
+    const first = ScriptedSocket.created[0];
+    expect(conn.send(ping)).toBe(false); // CONNECTING
+
+    first.open();
+    first.welcome();
+    const sentBefore = first.sent.length;
+    expect(conn.send(ping)).toBe(true);
+    expect(first.sent).toHaveLength(sentBefore + 1);
+
+    first.readyState = 2; // CLOSING: сервер закрывает сеанс, события close ещё нет
+    expect(conn.send(ping)).toBe(false);
+
+    first.closed(1000, "watchdog");
+    expect(conn.getState()).toBe("reconnecting");
+    expect(conn.send(ping)).toBe(false);
+    expect(first.sent).toHaveLength(sentBefore + 1);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(conn.send(ping)).toBe(false); // новый сокет ещё не открыт
   });
 });
 
