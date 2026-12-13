@@ -27,12 +27,35 @@
 
   // Потери при заторе (ADR-0178 §2.4). Всё, что публикуется в линк к площадке, при заторе теряется, а не ждёт:
   // иначе издатель RELIABLE + KEEP_ALL на роботе стоит в publish(), пока линк не освободится.
+  //
+  // Голос для шлема (#5692). У каждого класса приоритета zenoh своя очередь пакетов, и линк шлёт их по старшинству.
+  // В общем классе data голос делил два пакета с камерами и лидаром и на занятом линке терялся: сообщению в режиме
+  // drop zenoh ждёт свободный пакет 1 мс, всем его кускам — не больше 50 мс. Поэтому у голоса свои классы, все старше
+  // общего потока, в том порядке, в каком сообщения нужны консоли: запрос и описание звука, затем звук, затем
+  // событие «договорил». Режим прежний, drop: шлюз никого не ждёт.
+  //
+  // Правила применяются все, по порядку, и поле пишет последнее подходящее (zenoh 1.10.2, проверено на стенде).
+  // Голосовые правила называют режим сами: от порядка правил он не зависит.
   qos: {
     network: [
       { id: "site-lossy", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
         key_exprs: ["**"], overwrite: { congestion_control: "drop" } },
+      { id: "site-voice-head", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
+        key_exprs: ["robots/*/0/voice/speech/request/*/*", "robots/*/0/avatar/tts/audio_meta/*/*"],
+        overwrite: { priority: "interactive_high", congestion_control: "drop" } },
+      { id: "site-voice-audio", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
+        key_exprs: ["robots/*/0/avatar/tts/audio/*/*", "robots/*/0/avatar/preview_voice/audio/*/*"],
+        overwrite: { priority: "interactive_low", congestion_control: "drop" } },
+      { id: "site-voice-tail", link_protocols: ["ws"], messages: ["put", "delete"], flows: ["egress"],
+        key_exprs: ["robots/*/0/voice/speech/event/*/*"],
+        overwrite: { priority: "data_high", congestion_control: "drop" } },
     ],
   },
+
+  // Очередь класса звука: 16 пакетов по 64 кБ, около 1 МБ — полминуты речи одним сообщением или 16 кусков нарезки
+  // (#5688), пока линк занят. 16 — предел: с большим числом zenohd 1.10.2 не стартует. В остальных классах очередь
+  // по умолчанию, 2 пакета.
+  transport: { link: { tx: { queue: { size: { interactive_low: 16 } } } } },
 
   // Правила доступа (ADR-0178 §2.5). Блок собран из whitelist.yaml. Запрет по умолчанию: в zenoh явный
   // запрет сильнее явного разрешения, поэтому белый список строится только так.

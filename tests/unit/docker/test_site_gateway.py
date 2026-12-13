@@ -377,9 +377,82 @@ def test_congestion_rule_makes_the_site_link_lossy() -> None:
         'link_protocols: ["ws"]',
         'messages: ["put", "delete"]',
         'flows: ["egress"]',
+        'key_exprs: ["**"]',
         'congestion_control: "drop"',
     ):
         assert fragment in rule.group(0), fragment
+
+
+# Классы приоритета zenoh от старшего к младшему: линк шлёт очереди в этом порядке.
+ZENOH_PRIORITIES = ("real_time", "interactive_high", "interactive_low", "data_high", "data", "data_low", "background")
+# Класс сообщения, которому правило приоритет не назначило (rmw_zenoh публикует всё в data).
+COMMON_PRIORITY = "data"
+# Голос для шлема в порядке, в каком сообщения нужны консоли: quest_node сначала связывает запрос с сеансом шлема,
+# описание звука даёт частоту, звук без запроса отбрасывается, «договорил» закрывает реплику (#4252, ADR-0078 §4).
+VOICE_CLASSES = {
+    "site-voice-head": ["/voice/speech/request", "/avatar/tts/audio_meta"],
+    "site-voice-audio": ["/avatar/tts/audio", "/avatar/preview_voice/audio"],
+    "site-voice-tail": ["/voice/speech/event"],
+}
+# Больше 16 пакетов в очереди zenohd 1.10.2 не принимает: шлюз не стартует (стенд #5692).
+ZENOH_QUEUE_LIMIT = 16
+
+
+def _qos_rules() -> dict[str, dict]:
+    """Правила qos.network шаблона: id -> текст, ключи и то, что правило переписывает."""
+    text = TEMPLATE.read_text(encoding="utf-8")
+    block = re.search(r"  qos: \{\n    network: \[\n(.*?)\n    \],\n  \},", text, re.S)
+    assert block, "нет блока qos.network"
+    rules: dict[str, dict] = {}
+    for match in re.finditer(r'\{ id: "([^"]+)",.*?overwrite: \{([^}]*)\} \},', block.group(1), re.S):
+        keys = re.search(r"key_exprs: \[(.*?)\]", match.group(0), re.S)
+        assert keys, f"у правила {match.group(1)} нет key_exprs"
+        rules[match.group(1)] = {
+            "text": match.group(0),
+            "keys": re.findall(r'"([^"]+)"', keys.group(1)),
+            "overwrite": dict(re.findall(r'(\w+): "(\w+)"', match.group(2))),
+        }
+    return rules
+
+
+def test_no_rule_makes_the_site_link_wait() -> None:
+    """Ни одно правило линка к площадке не ставит block: шлюз читает роутер платы одним линком, и пока он ждёт
+    место для одного сообщения, с робота не уходит ничего, а издатели в режиме block стоят (ADR-0178 §2.4)."""
+    rules = _qos_rules()
+    assert set(rules) == {"site-lossy", *VOICE_CLASSES}, f"неожиданный набор правил qos.network: {sorted(rules)}"
+    for rule_id, rule in rules.items():
+        for fragment in ('link_protocols: ["ws"]', 'messages: ["put", "delete"]', 'flows: ["egress"]'):
+            assert fragment in rule["text"], f"{rule_id}: {fragment}"
+        # Правила применяются все по порядку, и поле пишет последнее подходящее: режим называет каждое.
+        assert rule["overwrite"].get("congestion_control") == "drop", f"{rule_id}: режим должен быть drop"
+
+
+def test_voice_for_the_headset_has_its_own_delivery_classes() -> None:
+    """В общем классе голос делил два пакета очереди с камерами и на занятом линке терялся (#5692)."""
+    rules = _qos_rules()
+    whitelist = gateway.load_whitelist()
+    domain = whitelist["domain_id"]
+    for rule_id, topics in VOICE_CLASSES.items():
+        for topic in topics:
+            assert topic in whitelist["from_robot"], f"{topic} нет в from_robot белого списка: правило {rule_id} пустое"
+        assert rules[rule_id]["keys"] == [gateway.topic_key(domain, topic) for topic in topics], rule_id
+    rank = {rule_id: ZENOH_PRIORITIES.index(rules[rule_id]["overwrite"]["priority"]) for rule_id in VOICE_CLASSES}
+    # Меньше номер — старше класс. Запрос и описание раньше звука, событие «договорил» — позже, всё раньше общего потока.
+    assert rank["site-voice-head"] < rank["site-voice-audio"] < rank["site-voice-tail"] < ZENOH_PRIORITIES.index(
+        COMMON_PRIORITY
+    ), rank
+    assert "priority" not in rules["site-lossy"]["overwrite"], "общее правило приоритет не трогает"
+
+
+def test_audio_class_queue_holds_a_whole_reply() -> None:
+    """Очередь класса по умолчанию — 2 пакета: реплика из трёх и больше кусков zenoh зависела от скорости линка."""
+    text = TEMPLATE.read_text(encoding="utf-8")
+    sizes = re.search(r"transport: \{ link: \{ tx: \{ queue: \{ size: \{([^}]*)\} \} \} \} \},", text)
+    assert sizes, "нет transport.link.tx.queue.size"
+    queue = {name: int(value) for name, value in re.findall(r"(\w+): (\d+)", sizes.group(1))}
+    audio_priority = _qos_rules()["site-voice-audio"]["overwrite"]["priority"]
+    assert set(queue) == {audio_priority}, f"большая очередь нужна только классу звука ({audio_priority}): {queue}"
+    assert queue[audio_priority] == ZENOH_QUEUE_LIMIT, queue
 
 
 @pytest.mark.parametrize(
