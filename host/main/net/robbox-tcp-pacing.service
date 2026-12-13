@@ -1,0 +1,29 @@
+# Ровная отправка TCP с Main Pi (issue #5711).
+#
+# С дисциплиной очереди по умолчанию (fq_codel) ядро отдаёт окно TCP пачкой: порт платы — 1 Гбит/с, а дальше
+# стоит роутер робота, который выпускает в Wi-Fi несколько тысяч пакетов в секунду и держит короткую очередь.
+# Хвост пачки он роняет, TCP сжимает окно. Замер 13.12.2026 на потоке шлюза площадки (Main Pi -> сборочная
+# машина): с fq_codel повторялось 0,51 % сегментов и вместе с пробой проходило 36 Мбит/с; с fq — 0,09-0,16 %
+# и 56 Мбит/с. Радио и роутер при этом не менялись.
+#
+# fq расставляет пакеты TCP во времени по скорости соединения. На обмен плат робота между собой это не
+# влияет: их соединения быстрые, шаг между пакетами там доли микросекунды.
+#
+# Юнит ставит fq на eth0 при старте платы и держит это, пока активен. Остановка возвращает fq_codel:
+#   sudo systemctl disable --now robbox-tcp-pacing.service
+# Что стоит сейчас: tc qdisc show dev eth0
+# На остальные интерфейсы (can0, can1, wlan0, мосты docker) юнит не действует.
+[Unit]
+Description=ROBBOX: even TCP pacing on eth0 (fq qdisc, issue 5711)
+ConditionPathExists=/sys/class/net/eth0
+Wants=sys-subsystem-net-devices-eth0.device
+After=sys-subsystem-net-devices-eth0.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/tc qdisc replace dev eth0 root fq
+ExecStop=/usr/sbin/tc qdisc replace dev eth0 root fq_codel
+
+[Install]
+WantedBy=multi-user.target

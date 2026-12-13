@@ -1,6 +1,6 @@
 """scripts/deploy/sync_host_files.sh: юнит автозапуска, агент chuangong, настройка needrestart, срок старта
-containerd, таймер часов, починка журналов контейнеров, файл sshd, настройки chrony и правило udev платы датчиков
-на плате следуют чекауту (#4375, #5324, #5349, #5364, #5384, #5535, #5611).
+containerd, таймер часов, починка журналов контейнеров, файл sshd, настройки chrony, правило udev платы датчиков
+и юнит ровной отправки TCP на плате следуют чекауту (#4375, #5324, #5349, #5364, #5384, #5535, #5611, #5711).
 
 Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl``, ``sshd`` и ``udevadm``
 подменены в PATH и пишут свои аргументы в журнал; повышения прав нет. Агента ставит настоящий
@@ -30,6 +30,8 @@ DOCKER_LOG_UNIT = "robbox-docker-log-repair.service"
 SSHD_IPQOS_SRC = REPO / "host" / "common" / "ssh" / "10-ipqos-none.conf"
 CHRONY_SETUP = REPO / "scripts" / "maintenance" / "setup_chrony.sh"
 SENSOR_HUB_UDEV_SRC = REPO / "host" / "sound" / "udev" / "99-robbox-sensor-hub.rules"
+TCP_PACING_UNIT = "robbox-tcp-pacing.service"
+TCP_PACING_SRC = REPO / "host" / "main" / "net" / TCP_PACING_UNIT
 pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 OLD_UNIT = "[Service]\nExecStart=/usr/bin/docker compose up -d --pull never\n"
@@ -183,6 +185,9 @@ class Board:
         self.sshd_ipqos = self.root / "etc/ssh/sshd_config.d/10-ipqos-none.conf"
         # Правила udev платы датчиков нет, пока тест не скажет, что setup_node.sh его ставил.
         self.sensor_hub_udev = self.root / "etc/udev/rules.d/99-robbox-sensor-hub.rules"
+        # Программы tc нет, пока тест не скажет, что iproute2 на плате установлен.
+        self.tc = self.root / "usr/sbin/tc"
+        self.tcp_pacing = self.systemd / TCP_PACING_UNIT
         self.log = tmp_path / "calls.log"
         self.bin = tmp_path / "bin"
         self.systemd.mkdir(parents=True)
@@ -230,6 +235,14 @@ class Board:
         """Правило udev платы датчиков на плате стоит: по умолчанию то, что setup_node.sh писал до модуля YD-RP2040."""
         self.sensor_hub_udev.parent.mkdir(parents=True, exist_ok=True)
         self.sensor_hub_udev.write_text(text, encoding="utf-8")
+
+    def install_tc(self, unit_text: str | None = None) -> None:
+        """iproute2 на плате стоит (есть ``/usr/sbin/tc``); с ``unit_text`` — ещё и юнит ровной отправки с ним."""
+        self.tc.parent.mkdir(parents=True, exist_ok=True)
+        self.tc.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.tc.chmod(0o755)
+        if unit_text is not None:
+            self.tcp_pacing.write_text(unit_text, encoding="utf-8")
 
     def install_containerd(self, text: str | None = None) -> None:
         """containerd на плате стоит (есть его юнит); с ``text`` — ещё и наш файл срока с таким содержимым."""
@@ -478,7 +491,7 @@ def test_failed_unit_install_is_an_error_and_the_agent_is_still_synced(tmp_path)
     assert "установка не удалась" in result.stderr
     assert board.unit.read_text(encoding="utf-8") == OLD_UNIT
     assert board.agent_files() == checkout_agent(), "сбой одного файла не оставляет второй отставшим"
-    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
 
 
 def test_failed_daemon_reload_is_an_error(tmp_path):
@@ -642,7 +655,7 @@ def test_failed_needrestart_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "needrestart 50-robbox.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
     assert not board.needrestart.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -742,7 +755,7 @@ def test_failed_containerd_timeout_install_is_an_error_and_the_rest_is_still_syn
 
     assert result.returncode == 1
     assert "containerd 10-robbox-start-timeout.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
     assert not board.containerd_timeout.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -848,7 +861,7 @@ def test_failed_clock_timer_start_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "таймер не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
 
 
 def test_docker_log_repair_is_installed_and_enabled_on_a_board_that_has_docker(tmp_path):
@@ -939,7 +952,7 @@ def test_failed_docker_log_repair_enable_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "юнит не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
 
 
 def test_sshd_file_stops_the_marking_and_sets_nothing_else() -> None:
@@ -1068,7 +1081,7 @@ def test_settings_that_sshd_rejects_do_not_stay_on_the_board(tmp_path):
 
     assert result.returncode == 1
     assert "sshd -t не принял настройки с новым файлом; на плате возвращено прежнее состояние" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert "systemctl reload ssh" not in board.calls("systemctl"), "работающий sshd непринятых настроек не читает"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1159,7 +1172,7 @@ def test_failed_sshd_file_install_is_an_error_and_the_rest_is_still_synced(tmp_p
 
     assert result.returncode == 1
     assert "sshd 10-ipqos-none.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert board.calls("sshd") == [], "файл не встал: проверять и перечитывать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1320,7 +1333,7 @@ def test_chrony_conf_written_for_another_role_is_an_error_and_is_not_touched(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: файл на плате написан для роли «main», а плата — sound; файл не тронут" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == for_main
     assert board.calls() == []
 
@@ -1342,7 +1355,7 @@ def test_settings_that_chronyd_rejects_bring_the_previous_file_back_and_chrony_r
 
     assert result.returncode == 1
     assert "chrony с новыми настройками не стартовал; прежний файл возвращён, chrony стартовал с ним" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     # Второй запуск — `restart`, а не `try-restart`: после неудачного старта служба уже не работает.
     assert board.calls("systemctl") == [
@@ -1388,7 +1401,7 @@ def test_failed_chrony_conf_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     assert "systemctl restart chrony" not in board.calls("systemctl"), "файл не встал: перезапускать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1505,7 +1518,7 @@ def test_failed_sensor_hub_rule_install_is_an_error_and_the_rest_is_still_synced
 
     assert result.returncode == 1
     assert "udev 99-robbox-sensor-hub.rules: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 9" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
     assert board.sensor_hub_udev.read_text(encoding="utf-8") == BOARD_SENSOR_HUB_RULE
     assert board.calls("udevadm") == [], "правила не перечитываются, если файл не установлен"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1526,6 +1539,163 @@ def test_failed_udev_step_is_an_error_that_says_when_the_rule_takes_effect(tmp_p
     assert result.returncode == 1
     assert consequence in result.stderr
     assert board.sensor_hub_udev.read_bytes() == SENSOR_HUB_UDEV_SRC.read_bytes(), "файл уже установлен"
+
+
+def unit_settings(path: Path) -> list[str]:
+    """Строки юнита без комментариев и пустых строк."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
+
+
+def test_pacing_unit_puts_fq_on_eth0_only_and_takes_it_back_on_stop() -> None:
+    """Юнит трогает одну дисциплину очереди на одном интерфейсе: can0, can1 и мосты docker остаются как были."""
+    settings = unit_settings(TCP_PACING_SRC)
+
+    assert "ExecStart=/usr/sbin/tc qdisc replace dev eth0 root fq" in settings
+    assert "ExecStop=/usr/sbin/tc qdisc replace dev eth0 root fq_codel" in settings
+    assert [line for line in settings if line.startswith("Exec")] == [
+        "ExecStart=/usr/sbin/tc qdisc replace dev eth0 root fq",
+        "ExecStop=/usr/sbin/tc qdisc replace dev eth0 root fq_codel",
+    ]
+    # Без RemainAfterExit oneshot считается остановленным сразу после запуска: ExecStop вернул бы fq_codel тут же.
+    assert "Type=oneshot" in settings and "RemainAfterExit=yes" in settings
+    assert "ConditionPathExists=/sys/class/net/eth0" in settings
+    assert "WantedBy=multi-user.target" in settings
+
+
+def test_main_pi_without_the_pacing_unit_gets_it_enabled_and_started(tmp_path):
+    """13.12.2026 на Main Pi стоял fq_codel: окно TCP уходило пачкой, шлюз площадки повторял 0,51 % сегментов."""
+    board = Board(tmp_path, role="main")
+    board.install_unit()
+    board.install_agent()
+    board.install_tc()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.tcp_pacing.read_bytes() == TCP_PACING_SRC.read_bytes()
+    assert f"ровная отправка {TCP_PACING_UNIT}: на плате нет" in result.stdout
+    assert "приведено к чекауту: 1" in result.stdout
+    # Запуск сразу: fq встаёт на eth0 этой же выкаткой, а не после перезагрузки платы.
+    assert board.calls("systemctl") == ["systemctl daemon-reload", f"systemctl enable --now {TCP_PACING_UNIT}"]
+
+
+def test_show_names_the_missing_pacing_unit_and_writes_nothing(tmp_path):
+    board = Board(tmp_path, role="main")
+    board.install_unit()
+    board.install_agent()
+    board.install_tc()
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert f"ровная отправка {TCP_PACING_UNIT}: на плате нет" in result.stdout
+    assert "Расхождений: 1" in result.stdout and "--apply" in result.stdout
+    assert not board.tcp_pacing.exists()
+    assert board.calls() == []
+
+
+def test_pacing_unit_edited_on_the_board_returns_to_the_checkout_without_being_enabled(tmp_path):
+    """Юнит, выключенный на плате руками, выкатка обратно не включает: только файл и перезапуск работающего."""
+    board = Board(tmp_path, role="main")
+    board.install_unit()
+    board.install_agent()
+    board.install_tc("[Service]\nType=oneshot\nExecStart=/usr/sbin/tc qdisc replace dev eth0 root pfifo_fast\n")
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.tcp_pacing.read_bytes() == TCP_PACING_SRC.read_bytes()
+    assert f"ровная отправка {TCP_PACING_UNIT}: отличается от чекаута" in result.stdout
+    assert "+ExecStart=/usr/sbin/tc qdisc replace dev eth0 root fq" in result.stdout
+    assert board.calls("systemctl") == ["systemctl daemon-reload", f"systemctl try-restart {TCP_PACING_UNIT}"]
+
+
+def test_pacing_unit_that_matches_is_left_alone(tmp_path):
+    board = Board(tmp_path, role="main")
+    board.install_unit()
+    board.install_agent()
+    board.install_tc(TCP_PACING_SRC.read_text(encoding="utf-8"))
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo")
+
+    assert result.returncode == 0, result.stderr
+    assert f"ровная отправка {TCP_PACING_UNIT}: совпадает с чекаутом" in result.stdout
+    assert "расхождений нет" in result.stdout
+    assert board.calls() == []
+
+
+@pytest.mark.parametrize("role", ["sound", "vision"])
+def test_pacing_unit_is_a_main_pi_matter(tmp_path, role):
+    """Замер сделан на Main Pi, с неё идёт поток шлюза площадки. На другие платы юнит не ставится."""
+    board = Board(tmp_path, role=role)
+    if role == "sound":
+        board.install_unit()
+    board.install_agent()
+    board.install_tc()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert TCP_PACING_UNIT not in result.stdout
+    assert not board.tcp_pacing.exists()
+    assert board.calls("systemctl") == []
+
+
+def test_main_pi_without_tc_gets_no_pacing_unit(tmp_path):
+    """Юнит зовёт /usr/sbin/tc. Без программы он упал бы при каждом старте платы."""
+    board = Board(tmp_path, role="main")
+    board.install_unit()
+    board.install_agent()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert f"ровная отправка {TCP_PACING_UNIT}: на плате нет /usr/sbin/tc" in result.stdout
+    assert not board.tcp_pacing.exists()
+    assert board.calls("systemctl") == []
+
+
+def test_failed_pacing_unit_install_is_an_error_and_the_rest_is_still_synced(tmp_path):
+    board = Board(tmp_path, role="main")
+    board.install_unit(OLD_UNIT)
+    board.install_agent()
+    board.install_tc()
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_SUDO_FAIL=TCP_PACING_UNIT)
+
+    assert result.returncode == 1
+    assert f"ровная отправка {TCP_PACING_UNIT}: установка не удалась" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
+    assert not board.tcp_pacing.exists()
+    assert f"systemctl enable --now {TCP_PACING_UNIT}" not in board.calls("systemctl"), "нет файла — нечего включать"
+    assert board.unit.read_bytes() == (REPO / "host/main/robbox-main.service").read_bytes()
+
+
+def test_pacing_unit_that_does_not_start_is_an_error_that_says_what_is_missing(tmp_path):
+    board = Board(tmp_path, role="main")
+    board.install_unit()
+    board.install_agent()
+    board.install_tc()
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_SUDO_FAIL="--now")
+
+    assert result.returncode == 1
+    assert "юнит установлен, но не включился — ровной отправки нет" in result.stderr
+    assert board.tcp_pacing.read_bytes() == TCP_PACING_SRC.read_bytes(), "файл уже установлен"
+
+
+def test_failed_restart_of_a_changed_pacing_unit_is_an_error(tmp_path):
+    board = Board(tmp_path, role="main")
+    board.install_unit()
+    board.install_agent()
+    board.install_tc("[Service]\nType=oneshot\nExecStart=/usr/sbin/tc qdisc replace dev eth0 root pfifo_fast\n")
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_SUDO_FAIL="try-restart")
+
+    assert result.returncode == 1
+    assert "юнит обновлён, но systemctl try-restart не удался" in result.stderr
+    assert board.tcp_pacing.read_bytes() == TCP_PACING_SRC.read_bytes(), "файл уже установлен"
 
 
 @pytest.mark.parametrize("args", [(), ("--role", "katana"), ("--role", "sound", "--restart")])

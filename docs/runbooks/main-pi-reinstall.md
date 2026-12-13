@@ -28,7 +28,7 @@ Main Pi на месте до Ubuntu 26.04 (#5369). Этот порядок ну�
 | зеркало Docker Hub и прокси apt на katana | репозиторий | `docker/build/scripts/configure_raspberry_pi.sh` | §6 |
 | оверлеи CAN в `config.txt`; сервис `can-setup` | репозиторий | `host/main/install_host_scripts.sh`, затем перезагрузка | §7 |
 | карты rtabmap `docker/main/maps`; `docker/main/.env.secrets` | копия со старой карты | человек | §8 |
-| образы контейнеров; `.deployed.env`; срок старта containerd; таймер часов | реестр katana и репозиторий | деплой `L: Deploy and Verify` | §8 |
+| образы контейнеров; `.deployed.env`; срок старта containerd; таймер часов; ровная отправка TCP на `eth0` (`robbox-tcp-pacing.service`, #5711) | реестр katana и репозиторий | деплой `L: Deploy and Verify` | §8 |
 
 ### 0.1 Что этот порядок не переносит
 

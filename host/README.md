@@ -11,6 +11,8 @@ host/
 │   ├── can-setup.service         # Systemd service для автозапуска CAN
 │   ├── ensure_can_overlays.sh    # Оверлеи CAN-шилда в config.txt (#5369); зовёт установщик
 │   ├── install_host_scripts.sh   # Установщик скриптов на Pi
+│   ├── net/                      # robbox-tcp-pacing.service: дисциплина очереди fq на eth0 — TCP уходит с платы
+│   │                             #   ровно, а не пачкой; ставит деплой (sync_host_files.sh), #5711
 │   └── robbox-main.service       # Автозапуск стека Main Pi (ставит scripts/setup/setup_node.sh)
 │
 ├── vision/            # Скрипты для Vision Pi
