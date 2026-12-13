@@ -291,6 +291,8 @@ jobs:
       # скрипт идёт через bash, платы и реестр — серверы на 127.0.0.1.
       # Закрепление деплоя на коммит запуска (#5459): scripts/deploy/pin_checkout.sh идёт через bash на настоящих
       # репозиториях git во временном каталоге; «команда до платы» — фейк. Там же — шаги деплоя, которые его зовут.
+      # test_build_site_image.py — образ консоли под машину площадки, linux/amd64 (#5573): реестр — сервер на
+      # 127.0.0.1, git — настоящий, во временном каталоге; сборка и проверка образа через docker подставные.
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -313,6 +315,7 @@ jobs:
             scripts/ci/tests/test_deploy_host_override.py \
             scripts/ci/tests/test_build_checkout_lag.py \
             scripts/ci/tests/test_diagnose_runner_network.py \
+            scripts/ci/tests/test_build_site_image.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider

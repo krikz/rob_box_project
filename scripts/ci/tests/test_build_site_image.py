@@ -1,0 +1,598 @@
+"""Образ консоли `quest` под машину площадки: scripts/ci/build_site_image.py (#5573).
+
+Реестр — настоящий http.server на 127.0.0.1 (как в test_verify_image_in_registry.py): скрипт ходит в него сам.
+Git — настоящий, во временном каталоге: рабочее дерево на коммите образа робота создаёт и убирает сам скрипт.
+Подставные — только сборка (`scripts/build/build.py` временного репозитория пишет свои аргументы в файл) и
+проверка образа через docker.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = REPO_ROOT / "scripts" / "ci" / "build_site_image.py"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "L-Build Site Image.yml"
+MANIFEST = REPO_ROOT / "docker" / "build-manifest.yaml"
+
+spec = importlib.util.spec_from_file_location("build_site_image", SCRIPT)
+site = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(site)
+
+ROBOT_TAG = "dev-b8462e5"
+SITE_TAG = "quest-humble-dev-b8462e5-amd64"
+COMMIT = "b8462e5835de2b5c445d6bbcf2655559a7bc0863"
+GOOD_SMOKE = "\n".join(
+    [
+        "arch x86_64",
+        "caddy v2.11.9",
+        *(f"import {module} OK" for module in site.SMOKE_MODULES),
+    ]
+)
+
+
+# ── чистые функции ────────────────────────────────────────────────────────────────────────────
+
+
+def test_pinned_tag_is_the_last_line_with_the_key() -> None:
+    text = "# комментарий\nVOICE_ASSISTANT_TAG=dev-1111111\nQUEST_TAG=dev-2222222\nQUEST_TAG=dev-3333333\n"
+    assert site.pinned_tag(text) == "dev-3333333"
+    assert site.pinned_tag(text, "VOICE_ASSISTANT_TAG") == "dev-1111111"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "QUEST_TAG=\n", "SUPERVISOR_TAG=dev-1111111\n", "# QUEST_TAG=dev-1111111\n"],
+)
+def test_pin_file_without_the_tag_is_refused(text: str) -> None:
+    with pytest.raises(site.SiteImageError, match="QUEST_TAG"):
+        site.pinned_tag(text)
+
+
+def test_commit_comes_from_the_robot_tag() -> None:
+    assert site.commit_of("dev-b8462e5") == "b8462e5"
+    assert site.commit_of("test-" + COMMIT) == COMMIT
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "dev-b8462e5-amd64",
+        "latest",
+        "dev-",
+        "dev-xyz1234",
+        "b8462e5",
+        "dev-b846",
+        "DEV-b8462e5",
+    ],
+)
+def test_tag_that_names_no_commit_is_refused(tag: str) -> None:
+    with pytest.raises(site.SiteImageError, match="не вида"):
+        site.commit_of(tag)
+
+
+def test_site_tags_carry_the_platform_suffix() -> None:
+    assert site.service_tag(ROBOT_TAG, "humble") == SITE_TAG
+    assert site.base_tag("humble") == "ros2-zenoh-humble-amd64"
+    assert (
+        site.service_tag(ROBOT_TAG, "humble", "linux/arm64")
+        == "quest-humble-dev-b8462e5-arm64"
+    )
+
+
+def test_guarded_tags_are_robot_tags_of_the_chain_only() -> None:
+    tags = [
+        "quest-humble-dev-b8462e5",
+        "quest-humble-dev-b8462e5-amd64",
+        "quest-buildcache",
+        "quest-buildcache-amd64",
+        "msgs-humble-c02fab08de47",
+        "msgs-humble-8ad398c04732-amd64",
+        "nav2-humble-dev-364371a",
+        "zenoh-router-1.10.2-pr2835",
+    ]
+    assert site.guarded_tags(site.REPOSITORY, tags) == [
+        "msgs-humble-c02fab08de47",
+        "quest-buildcache",
+        "quest-humble-dev-b8462e5",
+    ]
+    base = [
+        "ros2-zenoh-humble",
+        "ros2-zenoh-humble-amd64",
+        "ros2-zenoh-buildcache",
+        "pcl-humble-latest",
+    ]
+    assert site.guarded_tags(site.BASE_REPOSITORY, base) == [
+        "ros2-zenoh-buildcache",
+        "ros2-zenoh-humble",
+    ]
+    assert site.guarded_tags("krikz/other", tags) == []
+
+
+def test_changed_tags_names_a_moved_and_a_vanished_tag() -> None:
+    before = {"r:a": "sha256:1", "r:b": "sha256:2", "r:c": "sha256:3"}
+    after = {"r:a": "sha256:1", "r:b": "sha256:9", "r:d": "sha256:4"}
+    assert site.changed_tags(before, after) == [
+        "r:b: было sha256:2, стало sha256:9",
+        "r:c: было sha256:3, стало нет",
+    ]
+    assert site.changed_tags(before, dict(before, extra="sha256:5")) == []
+
+
+def test_smoke_output_is_judged_line_by_line() -> None:
+    assert site.smoke_failures(GOOD_SMOKE) == []
+    assert site.smoke_failures(GOOD_SMOKE.replace("arch x86_64", "arch aarch64")) != []
+    assert site.smoke_failures(GOOD_SMOKE.replace("caddy v2.11.9", "caddy ")) == [
+        "Caddy не назвал версию"
+    ]
+    broken = GOOD_SMOKE.replace(
+        "import rob_box_quest.quest_node OK",
+        "import rob_box_quest.quest_node FAIL ModuleNotFoundError",
+    )
+    assert site.smoke_failures(broken) == ["не импортируется rob_box_quest.quest_node"]
+    assert len(site.smoke_failures("")) == 2 + len(site.SMOKE_MODULES)
+
+
+def test_command_is_logged_on_one_line() -> None:
+    command = ["docker", "run", "--rm", "image", "-c", site.SMOKE_SCRIPT]
+    line = site.shown(command)
+    assert "\n" not in line
+    assert line.startswith("docker run --rm image -c <сценарий, строк: ")
+    assert site.shown(["git", "worktree", "list"]) == "git worktree list"
+
+
+def test_smoke_script_imports_every_module_it_judges() -> None:
+    assert "for module in " + " ".join(site.SMOKE_MODULES) + "; do" in site.SMOKE_SCRIPT
+    assert "MODULES" not in site.SMOKE_SCRIPT
+
+
+# ── согласие с манифестом и файлом пинов ──────────────────────────────────────────────────────
+
+
+def test_constants_match_the_build_manifest() -> None:
+    manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+    quest = manifest["pis"]["sound"]["services"][site.SERVICE]
+    assert quest["base"]["family"] == site.BASE_FAMILY
+    assert quest["image_versions"] == site.PIN_KEY
+    assert (
+        quest["msgs_image"] is True
+    ), "образ сообщений входит в цепочку: его теги тоже под охраной"
+    assert (
+        manifest["defaults"]["platform"] != site.PLATFORM
+    ), "платформа площадки — не платформа робота"
+    assert site.BASE_FAMILY in manifest["base_images"]["images"]
+
+
+def test_pin_file_names_a_tag_the_script_accepts() -> None:
+    tag = site.pinned_tag((REPO_ROOT / site.PIN_FILE).read_text(encoding="utf-8"))
+    assert site.commit_of(tag)
+
+
+# ── реестр на 127.0.0.1 ───────────────────────────────────────────────────────────────────────
+
+
+class Registry:
+    """Реестр с состоянием: {репозиторий: {тег: дайджест}}."""
+
+    def __init__(self) -> None:
+        self.tags: dict[str, dict[str, str]] = {
+            site.REPOSITORY: {},
+            site.BASE_REPOSITORY: {},
+        }
+        registry = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _manifest(self) -> str | None:
+                for repository, tags in registry.tags.items():
+                    prefix = f"/v2/{repository}/manifests/"
+                    if self.path.startswith(prefix):
+                        return tags.get(self.path[len(prefix) :])
+                return None
+
+            def do_HEAD(self) -> None:  # noqa: N802 (имя задано BaseHTTPRequestHandler)
+                digest = self._manifest()
+                if digest is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Docker-Content-Digest", digest)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_GET(self) -> None:  # noqa: N802
+                for repository, tags in registry.tags.items():
+                    if self.path == f"/v2/{repository}/tags/list":
+                        body = json.dumps(
+                            {"name": repository, "tags": sorted(tags) or None}
+                        ).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                self.send_error(404, "name unknown")
+
+            def log_message(self, *_args) -> None:  # тишина в выводе pytest
+                return
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.address = f"127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture()
+def registry():
+    instance = Registry()
+    instance.tags[site.REPOSITORY].update(
+        {
+            "quest-humble-dev-b8462e5": "sha256:robot-quest",
+            "quest-buildcache": "sha256:robot-cache",
+            "msgs-humble-c02fab08de47": "sha256:robot-msgs",
+            "nav2-humble-dev-364371a": "sha256:nav2",
+        }
+    )
+    instance.tags[site.BASE_REPOSITORY].update(
+        {
+            "ros2-zenoh-humble": "sha256:robot-base",
+            "ros2-zenoh-humble-amd64": "sha256:site-base",
+        }
+    )
+    yield instance
+    instance.close()
+
+
+def test_registry_reads(registry: Registry) -> None:
+    assert (
+        site.registry_digest(registry.address, site.REPOSITORY, "quest-buildcache")
+        == "sha256:robot-cache"
+    )
+    assert site.registry_digest(registry.address, site.REPOSITORY, SITE_TAG) is None
+    assert site.registry_tags(registry.address, "krikz/unknown") == []
+    assert site.robot_digests(registry.address) == {
+        "krikz/rob_box:msgs-humble-c02fab08de47": "sha256:robot-msgs",
+        "krikz/rob_box:quest-buildcache": "sha256:robot-cache",
+        "krikz/rob_box:quest-humble-dev-b8462e5": "sha256:robot-quest",
+        "krikz/rob_box_base:ros2-zenoh-humble": "sha256:robot-base",
+    }
+
+
+def test_registry_that_does_not_answer_is_an_error_not_an_empty_list() -> None:
+    with pytest.raises(site.SiteImageError, match="не отвечает"):
+        site.registry_tags("127.0.0.1:1", site.REPOSITORY)
+    with pytest.raises(site.SiteImageError, match="не отвечает"):
+        site.registry_digest("127.0.0.1:1", site.REPOSITORY, SITE_TAG)
+
+
+# ── порядок работы: сборка и проверка образа подставные ───────────────────────────────────────
+
+
+@pytest.fixture()
+def flow(registry: Registry, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """main() на реестре-сервере. Сборка кладёт тег площадки в реестр; что ещё она делает, задаёт тест."""
+    calls: dict[str, list] = {"build": [], "smoke": []}
+    behaviour = {"push": True, "also": lambda: None, "smoke": GOOD_SMOKE}
+
+    def fake_build(repo_root, commit, tag, registry_address, ros_distro, need_base):
+        calls["build"].append(
+            {
+                "commit": commit,
+                "tag": tag,
+                "need_base": need_base,
+                "ros_distro": ros_distro,
+            }
+        )
+        if behaviour["push"]:
+            registry.tags[site.REPOSITORY][
+                site.service_tag(tag, ros_distro)
+            ] = "sha256:site-quest"
+        behaviour["also"]()
+
+    def fake_smoke(image):
+        calls["smoke"].append(image)
+        return behaviour["smoke"]
+
+    monkeypatch.setattr(site, "build", fake_build)
+    monkeypatch.setattr(site, "smoke", fake_smoke)
+    # Коммит по тегу ищет настоящий git — это проверяют тесты ниже; здесь любой тег ведёт к COMMIT.
+    monkeypatch.setattr(site, "resolve_commit", lambda _root, _short: COMMIT)
+    summary = tmp_path / "summary.md"
+
+    def run(*arguments: str) -> int:
+        return site.main(
+            ["--registry", registry.address, "--summary", str(summary), *arguments]
+        )
+
+    return run, calls, behaviour, summary
+
+
+def test_missing_site_tag_is_built_checked_and_reported(
+    flow, registry: Registry, capsys
+) -> None:
+    run, calls, _behaviour, summary = flow
+    assert run("--tag", ROBOT_TAG) == 0
+    assert calls["build"] == [
+        {"commit": COMMIT, "tag": ROBOT_TAG, "need_base": False, "ros_distro": "humble"}
+    ]
+    assert calls["smoke"] == [f"{registry.address}/krikz/rob_box:{SITE_TAG}"]
+    text = summary.read_text(encoding="utf-8")
+    assert f"`krikz/rob_box:{SITE_TAG}`" in text
+    assert "`sha256:site-quest`" in text
+    assert "Собран этим запуском" in text
+    assert "QUEST_TAG=dev-b8462e5-amd64\nQUEST_PLATFORM=linux/amd64" in text
+    assert "Теги робота до и после: 4, изменений нет" in text
+    assert "::error::" not in capsys.readouterr().out
+
+
+def test_base_is_built_when_its_site_tag_is_not_in_the_registry(
+    flow, registry: Registry
+) -> None:
+    run, calls, _behaviour, _summary = flow
+    del registry.tags[site.BASE_REPOSITORY]["ros2-zenoh-humble-amd64"]
+    assert run("--tag", ROBOT_TAG) == 0
+    assert calls["build"][0]["need_base"] is True
+
+
+def test_tag_already_in_the_registry_is_not_rebuilt_but_is_checked(
+    flow, registry: Registry
+) -> None:
+    run, calls, _behaviour, summary = flow
+    registry.tags[site.REPOSITORY][SITE_TAG] = "sha256:earlier"
+    assert run("--tag", ROBOT_TAG) == 0
+    assert calls["build"] == []
+    assert len(calls["smoke"]) == 1
+    text = summary.read_text(encoding="utf-8")
+    assert "`sha256:earlier`" in text
+    assert "Уже лежал в реестре, сборки не было" in text
+
+
+def test_rebuild_flag_builds_over_an_existing_tag(flow, registry: Registry) -> None:
+    run, calls, _behaviour, summary = flow
+    registry.tags[site.REPOSITORY][SITE_TAG] = "sha256:earlier"
+    assert run("--tag", ROBOT_TAG, "--rebuild") == 0
+    assert len(calls["build"]) == 1
+    assert "`sha256:site-quest`" in summary.read_text(encoding="utf-8")
+
+
+def test_without_a_tag_the_robot_pin_is_built(flow) -> None:
+    run, calls, _behaviour, _summary = flow
+    pinned = site.pinned_tag((REPO_ROOT / site.PIN_FILE).read_text(encoding="utf-8"))
+    assert run() == 0
+    assert [call["tag"] for call in calls["build"]] == [pinned]
+
+
+@pytest.mark.parametrize(
+    ("robot_tag", "new_digest"),
+    [
+        ("quest-humble-dev-b8462e5", "sha256:overwritten"),
+        ("quest-buildcache", "sha256:cache-moved"),
+    ],
+)
+def test_build_that_moves_a_robot_tag_is_refused(
+    flow, registry: Registry, capsys, robot_tag: str, new_digest: str
+) -> None:
+    run, calls, behaviour, summary = flow
+    behaviour["also"] = lambda: registry.tags[site.REPOSITORY].__setitem__(
+        robot_tag, new_digest
+    )
+    assert run("--tag", ROBOT_TAG) == 1
+    output = capsys.readouterr().out
+    assert "::error::теги робота изменились" in output
+    assert f"krikz/rob_box:{robot_tag}: было" in output and new_digest in output
+    assert (
+        calls["smoke"] == []
+    ), "образ не проверяется и не объявляется, раз сборка задела робота"
+    assert not summary.exists()
+
+
+def test_build_that_moves_the_robot_base_is_refused(
+    flow, registry: Registry, capsys
+) -> None:
+    run, _calls, behaviour, _summary = flow
+    base_tags = registry.tags[site.BASE_REPOSITORY]
+    behaviour["also"] = lambda: base_tags.__setitem__(
+        "ros2-zenoh-humble", "sha256:amd64-over-arm64"
+    )
+    assert run("--tag", ROBOT_TAG) == 1
+    assert (
+        "krikz/rob_box_base:ros2-zenoh-humble: было sha256:robot-base"
+        in capsys.readouterr().out
+    )
+
+
+def test_new_robot_tag_from_a_parallel_robot_build_is_not_an_error(
+    flow, registry: Registry
+) -> None:
+    run, _calls, behaviour, _summary = flow
+    robot_tags = registry.tags[site.REPOSITORY]
+    behaviour["also"] = lambda: robot_tags.__setitem__(
+        "quest-humble-dev-f999041", "sha256:new-robot"
+    )
+    assert run("--tag", ROBOT_TAG) == 0
+
+
+def test_build_that_leaves_no_site_tag_is_refused(flow, capsys) -> None:
+    run, _calls, behaviour, summary = flow
+    behaviour["push"] = False
+    assert run("--tag", ROBOT_TAG) == 1
+    assert (
+        f"после сборки тега krikz/rob_box:{SITE_TAG} в реестре нет"
+        in capsys.readouterr().out
+    )
+    assert not summary.exists()
+
+
+def test_image_that_fails_the_check_is_refused(flow, capsys) -> None:
+    run, _calls, behaviour, summary = flow
+    behaviour["smoke"] = GOOD_SMOKE.replace("arch x86_64", "arch aarch64")
+    assert run("--tag", ROBOT_TAG) == 1
+    assert "::error::образ не прошёл проверку" in capsys.readouterr().out
+    assert not summary.exists()
+
+
+@pytest.mark.parametrize("tag", ["dev-b8462e5-amd64", "latest"])
+def test_wrong_tag_is_refused_before_the_registry_is_touched(
+    flow, capsys, tag: str
+) -> None:
+    run, calls, _behaviour, _summary = flow
+    assert run("--tag", tag) == 1
+    assert calls == {"build": [], "smoke": []}
+    assert "::error::тег" in capsys.readouterr().out
+
+
+def test_registry_down_is_refused_before_the_build(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    built = []
+    monkeypatch.setattr(site, "build", lambda *arguments: built.append(arguments))
+    monkeypatch.setattr(site, "resolve_commit", lambda _root, _short: COMMIT)
+    assert site.main(["--registry", "127.0.0.1:1", "--tag", ROBOT_TAG]) == 1
+    assert built == []
+    assert "не отвечает" in capsys.readouterr().out
+
+
+# ── настоящий git: рабочее дерево на коммите образа робота ────────────────────────────────────
+
+
+def _git(repo: Path, *arguments: str) -> str:
+    result = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+@pytest.fixture()
+def repo(tmp_path: Path) -> tuple[Path, str, Path]:
+    """Репозиторий с двумя коммитами. build.py первого пишет в журнал аргументы, каталог и свою метку."""
+    root = tmp_path / "repo"
+    log = tmp_path / "build.log"
+    (root / "scripts" / "build").mkdir(parents=True)
+    stub = (
+        "import json, os, pathlib, sys\n"
+        "MARK = 'первый коммит'\n"
+        f"with open({str(log)!r}, 'a', encoding='utf-8') as handle:\n"
+        "    entry = {'argv': sys.argv[1:], 'cwd': os.getcwd(), 'mark': MARK}\n"
+        "    handle.write(json.dumps(entry, ensure_ascii=False) + '\\n')\n"
+        "sys.exit(int(os.environ.get('STUB_BUILD_RC', '0')))\n"
+    )
+    (root / "scripts" / "build" / "build.py").write_text(stub, encoding="utf-8")
+    _git(root, "init", "--quiet", "--initial-branch=develop")
+    _git(root, "add", "-A")
+    _git(root, "commit", "--quiet", "-m", "first")
+    first = _git(root, "rev-parse", "HEAD")
+    second_stub = stub.replace("первый коммит", "второй коммит")
+    (root / "scripts" / "build" / "build.py").write_text(second_stub, encoding="utf-8")
+    _git(root, "commit", "--quiet", "-am", "second")
+    return root, first, log
+
+
+def _entries(log: Path) -> list[dict]:
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def test_commit_is_found_by_its_short_name_and_a_missing_one_is_refused(repo) -> None:
+    root, first, _log = repo
+    assert site.resolve_commit(root, first[:7]) == first
+    with pytest.raises(site.SiteImageError, match="нет в этом клоне"):
+        site.resolve_commit(root, "0123abc")
+
+
+def test_build_runs_the_builder_of_the_robot_commit_in_a_temporary_tree(repo) -> None:
+    root, first, log = repo
+    site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "humble", need_base=True)
+    base, service = _entries(log)
+    common = [
+        "--platform",
+        "linux/amd64",
+        "--registry",
+        "127.0.0.1:5000",
+        "--ros-distro",
+        "humble",
+        "--push",
+    ]
+    assert base["argv"] == ["base", "ros2-zenoh", *common]
+    assert service["argv"] == ["service", "quest", "--docker-tag", ROBOT_TAG, *common]
+    # Исходники — коммит образа робота, а не рабочий каталог (в нём build.py уже от второго коммита).
+    assert base["mark"] == service["mark"] == "первый коммит"
+    assert Path(base["cwd"]).resolve() != root.resolve()
+    assert (
+        _git(root, "worktree", "list").count("\n") == 0
+    ), "временное рабочее дерево убрано"
+    assert not Path(base["cwd"]).exists()
+    assert (
+        _git(root, "rev-parse", "--abbrev-ref", "HEAD") == "develop"
+    ), "рабочий каталог не переключён"
+
+
+def test_base_is_skipped_when_it_is_in_the_registry(repo) -> None:
+    root, first, log = repo
+    site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "humble", need_base=False)
+    assert [entry["argv"][0] for entry in _entries(log)] == ["service"]
+
+
+def test_failed_build_is_an_error_and_the_tree_is_still_removed(
+    repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, first, log = repo
+    monkeypatch.setenv("STUB_BUILD_RC", "3")
+    with pytest.raises(site.SiteImageError, match="кодом 3"):
+        site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "humble", need_base=True)
+    assert len(_entries(log)) == 1, "после отказа базы служба не собирается"
+    assert _git(root, "worktree", "list").count("\n") == 0
+
+
+# ── workflow ──────────────────────────────────────────────────────────────────────────────────
+
+
+def _run_blocks(node) -> list[str]:
+    """Все строки под ключом `run` в произвольно вложенном YAML."""
+    blocks: list[str] = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "run" and isinstance(value, str):
+                blocks.append(value)
+            else:
+                blocks.extend(_run_blocks(value))
+    elif isinstance(node, list):
+        for item in node:
+            blocks.extend(_run_blocks(item))
+    return blocks
+
+
+def test_workflow_runs_the_script_on_a_full_clone_and_writes_no_pins() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    workflow = yaml.safe_load(text)
+    job = workflow["jobs"]["build-site-image"]
+    assert job["runs-on"] == ["self-hosted", "rob-box"]
+    checkout = next(
+        step
+        for step in job["steps"]
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    )
+    assert checkout["with"]["fetch-depth"] == 0, "коммит образа робота ищется в истории"
+    blocks = _run_blocks(workflow)
+    call = 'python3 scripts/ci/build_site_image.py "${arguments[@]}" --summary "$GITHUB_STEP_SUMMARY"'
+    assert any(call in block for block in blocks)
+    # Входы идут в шаг через env, а не подстановкой в текст оболочки.
+    assert not [block for block in blocks if "${{" in block]
+    assert "image-versions.sh" not in text, "пины образов робота этот workflow не пишет"
+    assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["concurrency"]["cancel-in-progress"] is False
