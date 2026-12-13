@@ -4,6 +4,7 @@ from rob_box_quest.core.teleop import (
     DEADMAN_TIMEOUT_S,
     MAX_ANGULAR_RAD_S,
     MAX_LINEAR_M_S,
+    STOP_TAIL_S,
     TeleopController,
 )
 
@@ -104,3 +105,57 @@ def test_constants_are_safe():
     assert 0.1 <= DEADMAN_TIMEOUT_S <= 1.0
     assert 0.5 <= MAX_LINEAR_M_S <= 3.0
     assert 1.0 <= MAX_ANGULAR_RAD_S <= 5.0
+    # Хвост нулей короче срока входа quest в twist_mux (0,5 с): иначе хвост сам держал бы вход живым дольше,
+    # чем сама остановка. И не короче трёх тиков 30 Гц: один потерянный ноль не должен оставить робота без стопа.
+    assert 0.1 <= STOP_TAIL_S <= 0.5
+
+
+# ── хвост остановки: нули после срока dead-man, потом тишина ────────────────────────────────────
+
+
+def test_no_stop_tail_while_the_command_is_fresh():
+    c = TeleopController()
+    c.consume(linear=0.5, angular=0.0, deadman=True, now_monotonic=100.0)
+    assert c.stop_tail_active(100.0 + DEADMAN_TIMEOUT_S - 0.01) is False
+
+
+def test_stop_tail_right_after_the_deadman_timeout():
+    """Команды кончились: роботу идут нули, чтобы он встал сразу, а не по сроку контроллера."""
+    c = TeleopController()
+    c.consume(linear=0.5, angular=0.0, deadman=True, now_monotonic=100.0)
+    assert c.tick(100.0 + DEADMAN_TIMEOUT_S + 0.01) is None
+    assert c.stop_tail_active(100.0 + DEADMAN_TIMEOUT_S + 0.01) is True
+    assert c.stop_tail_active(100.0 + DEADMAN_TIMEOUT_S + STOP_TAIL_S) is True
+
+
+def test_stop_tail_ends_and_the_node_goes_silent():
+    """Хвост прошёл — публиковать нечего: вход quest в twist_mux гаснет, Nav2 снова может вести робота."""
+    c = TeleopController()
+    c.consume(linear=0.5, angular=0.0, deadman=True, now_monotonic=100.0)
+    assert c.stop_tail_active(100.0 + DEADMAN_TIMEOUT_S + STOP_TAIL_S + 0.01) is False
+    assert c.stop_tail_active(100.0 + 3600.0) is False
+
+
+def test_no_stop_tail_when_the_operator_never_sent_a_command():
+    """Сеанс просто открыт (вкладка консоли, шлем без взвода): узел в cmd_vel_quest не пишет ничего."""
+    c = TeleopController()
+    assert c.tick(100.0) is None
+    assert c.stop_tail_active(100.0) is False
+    assert c.stop_tail_active(100.0 + 60.0) is False
+
+
+def test_new_command_after_the_tail_starts_a_new_cycle():
+    c = TeleopController()
+    c.consume(linear=0.5, angular=0.0, deadman=True, now_monotonic=100.0)
+    assert c.stop_tail_active(102.0) is False
+    c.consume(linear=0.0, angular=0.0, deadman=True, now_monotonic=110.0)
+    assert c.tick(110.1) is not None, "взвод со стиком в нуле: нули клиента идут как команда"
+    assert c.stop_tail_active(110.0 + DEADMAN_TIMEOUT_S + 0.05) is True
+
+
+def test_no_stop_tail_under_emergency_lock():
+    """Аварийный стоп шлёт свой ноль и cmd_vel_emergency сам; хвоста после него нет."""
+    c = TeleopController()
+    c.consume(linear=0.5, angular=0.0, deadman=True, now_monotonic=100.0)
+    c.emergency_stop()
+    assert c.stop_tail_active(100.0 + DEADMAN_TIMEOUT_S + 0.05) is False

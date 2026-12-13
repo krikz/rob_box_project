@@ -1175,11 +1175,18 @@ class QuestBridge:
     def tick_publish(self, now_monotonic: float) -> None:
         """Периодическая публикация последнего Twist (30 Гц).
 
-        Если клиент молчит — tick() вернёт None и мы публикуем нули.
+        Пока команда оператора свежа (dead-man 0,5 с) — повторяем её. Команды кончились — ``STOP_TAIL_S`` секунд
+        нулей, чтобы робот встал сразу, а не по сроку контроллера, и дальше тишина: вход ``quest`` в ``twist_mux``
+        гаснет, управление возвращается Nav2 и остальным источникам ниже приоритетом.
+
+        До этой правки нули шли на каждом тике, пока открыт хоть один сеанс консоли: вход ``quest`` (приоритет 90)
+        не гас, и сеанс без руля — открытая вкладка — глушил навигацию. Блокировать источники ниже, пока оператор
+        держит руль, — дело замка ``/teleop_lock`` арбитра (ADR-0081) и нулевых twist самого клиента во взводе.
         """
         twist = self._teleop.tick(now_monotonic)
         if twist is None:
-            self._publish_zero()
+            if self._teleop.stop_tail_active(now_monotonic):
+                self._publish_zero()
             return
         msg = Twist()
         msg.linear.x = float(twist.linear_x)
