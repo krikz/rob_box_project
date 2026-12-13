@@ -69,6 +69,7 @@ from .core.safety import Watchdog
 from .core.tars_status import TarsStatusRelay  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
+from .server.client_silence import console_was_driving
 from .server.session import WATCHDOG_TIMEOUT_S as SESSION_WATCHDOG_TIMEOUT_S
 from .server.ws_server import (
     NoOpBridge,
@@ -1568,6 +1569,33 @@ def _trigger_response_to_dict(response: Any) -> dict:
     return out
 
 
+def _on_client_silence(node: "QuestNode", now: float) -> None:
+    """Клиенты консоли молчат дольше порога сторожа (ADR-0027 §3.3).
+
+    Аварийный стоп — только если консоль роботом управляла (``client_silence.console_was_driving``, #5642). Сеанс,
+    который только смотрел, робота не останавливает: иначе заминка связи у зрителя ставит автономную поездку.
+    Молчащие сеансы закрываются в обоих случаях.
+    """
+    bridge = node.bridge
+    driving = console_was_driving(
+        command_age_s=bridge._teleop.command_age_s(now),
+        arbiter_holder=node.ws_server._arbiter_floor.holder(),
+        nav_goal_active=bridge._nav2 is not None and bridge._nav2.has_active_goal(),
+    )
+    if driving:
+        node.get_logger().warning("🛑 Watchdog tripped — emergency stop (Quest client silent)")
+        bridge.publish_emergency()
+        bridge.emergency_stop()
+    else:
+        node.get_logger().info(
+            "Quest client silent — консоль роботом не управляла (команд, руля и своей цели нет): робота не трогаю"
+        )
+    # Блокировку руля снимает только новый HELLO, поэтому сеанс молчащего
+    # клиента закрываем тут же, не дожидаясь сторожа сеанса: тот проверяет
+    # реже и короткую тишину пропускает (#5579).
+    close_sessions_on_client_silence(node.ws_server)
+
+
 class QuestNode(Node):
     """Главная ROS2-нода rob_box_quest.
 
@@ -2679,18 +2707,11 @@ class QuestNode(Node):
         self.bridge.tick_voice_audio(now)
 
     def _on_watchdog_timer(self) -> None:
-        # Edge-triggered: один раз на trip → один WARNING + один emergency.
-        # Повторные тики до feed()/reset() — no-op (анти-спам).
-        if self.bridge.watchdog_consume_trip(time.monotonic()):
-            self.get_logger().warning(
-                "🛑 Watchdog tripped — emergency stop (Quest client silent)"
-            )
-            self.bridge.publish_emergency()
-            self.bridge.emergency_stop()
-            # Блокировку руля снимает только новый HELLO, поэтому сеанс
-            # молчащего клиента закрываем тут же, не дожидаясь сторожа
-            # сеанса: тот проверяет реже и короткую тишину пропускает (#5579).
-            close_sessions_on_client_silence(self.ws_server)
+        # Edge-triggered: один раз на trip. Повторные тики до feed()/reset() —
+        # no-op (анти-спам). Что делать с тишиной — в _on_client_silence.
+        now = time.monotonic()
+        if self.bridge.watchdog_consume_trip(now):
+            _on_client_silence(self, now)
 
     def _on_battery_json(self, msg: String) -> None:
         """JSON-снапшот сенсор-борда (std_msgs/String) → battery_pct / battery_v."""
