@@ -147,6 +147,10 @@ export class Connection {
   // увидел тишину, или ping задержала сеть. Уходит на сервер в client_report.
   private lastPingTickMs: number | null = null;
   private pingGapMaxMs = 0;
+  /** Когда пришёл последний кадр сервера — для строки о входе заново (#5708). */
+  private lastRxMs: number | null = null;
+  /** Последние тики таймера ping, мс: по ним видно, стоял ли поток страницы (#5708). */
+  private recentPingTicks: number[] = [];
   // stream_id → topic, присылается в subscribe_ack.
   private streamIdToTopic = new Map<number, string>();
   // topic → stream_id (для дедупа повторных SUBSCRIBE).
@@ -714,6 +718,7 @@ export class Connection {
   // ----------------------------------------------------------------
 
   private feedRx(): void {
+    this.lastRxMs = Date.now();
     if (this.watchdogTimer) clearTimeout(this.watchdogTimer);
     this.watchdogTimer = setTimeout(() => {
       // Сервер молчит дольше срока: бросаем сокет сами и переподключаемся.
@@ -734,6 +739,7 @@ export class Connection {
     // last_ping_monotonic на HELLO и закроет сессию через 600 мс.
     // sendPing молчит, пока readyState не OPEN — на WELCOME он уже OPEN.
     this.lastPingTickMs = null;
+    this.recentPingTicks = [];
     this.sendPing();
     this.pingTimer = setInterval(() => this.sendPing(), this.opts.pingIntervalMs);
   }
@@ -746,6 +752,8 @@ export class Connection {
       this.pingGapMaxMs = Math.max(this.pingGapMaxMs, tickMs - this.lastPingTickMs);
     }
     this.lastPingTickMs = tickMs;
+    this.recentPingTicks.push(tickMs);
+    if (this.recentPingTicks.length > PING_TICKS_KEPT) this.recentPingTicks.shift();
     if (!this.ws || this.ws.readyState !== 1) return;
     // JSON_CMD{cmd:"ping"}: _json_cmd_ping кормит session.feed_ping и
     // bridge-watchdog и отвечает pong с эхом ts_ms.
@@ -798,8 +806,33 @@ export class Connection {
       this.reconnectTimer = null;
       this.openSocket();
     }, delay);
-    this.notifyError("RECONNECT", `${reason} (attempt ${this.reconnectAttempt}, next ${delay}ms)`);
+    this.notifyError(
+      "RECONNECT",
+      `${reason} (attempt ${this.reconnectAttempt}, next ${delay}ms${this.takeLinkAges(Date.now())})`
+    );
     this.setState("reconnecting");
+  }
+
+  /**
+   * Что было со связью перед входом заново — для журнала страницы (#5708): давно ли был приём, давно ли тикал
+   * таймер ping и каким был наибольший шаг между его тиками за последние секунды. Таймер тикал ровно, а приёма
+   * не было — пауза в сети. Таймер стоял столько же, сколько не было приёма, — стоял поток страницы.
+   *
+   * Числа отдаются один раз: следующие попытки того же обрыва их не повторяют.
+   */
+  private takeLinkAges(nowMs: number): string {
+    const parts: string[] = [];
+    if (this.lastRxMs !== null) parts.push(`приём ${nowMs - this.lastRxMs} мс назад`);
+    const ticks = this.recentPingTicks;
+    if (ticks.length > 0) parts.push(`ping тикал ${nowMs - ticks[ticks.length - 1]} мс назад`);
+    if (ticks.length > 1) {
+      let step = 0;
+      for (let i = 1; i < ticks.length; i += 1) step = Math.max(step, ticks[i] - ticks[i - 1]);
+      parts.push(`шаг ping до ${step} мс`);
+    }
+    this.lastRxMs = null;
+    this.recentPingTicks = [];
+    return parts.length > 0 ? `; ${parts.join(", ")}` : "";
   }
 
   private clearTimers(): void {
@@ -864,6 +897,8 @@ export const SESSION_WATCHDOG_MS = 600;
 // Срок на открытие сокета: хватает на два ожидания mDNS по 2 с и вход после них (см. startConnectTimer).
 export const CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_PING_INTERVAL_MS = 200;
+/** Сколько последних тиков ping помнить для строки о входе заново: 16 тиков — около трёх секунд. */
+const PING_TICKS_KEPT = 16;
 
 export function clampPingInterval(requested?: number): number {
   const interval = requested ?? DEFAULT_PING_INTERVAL_MS;
