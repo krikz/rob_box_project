@@ -56,6 +56,8 @@ def test_pending_song_order_is_not_reported_done():
     # уровень — из результата, не из текста строки: провал идёт WARNING, как раньше
     assert song_order.tool_outcome("generate_music", False, None, "нет ключа")[0] == "warning"
     assert song_order.tool_outcome("generate_music", True, {"pending": "song"}, None)[0] == "info"
+    # #5542: отказ с данными без статуса «идёт» остаётся отказом, даже если в данных есть слово pending
+    assert song_order.tool_outcome("generate_music", False, {"pending": "song"}, "нет ключа")[0] == "warning"
 
 
 def test_rejected_llm_lyrics_are_logged_before_the_raise(caplog):

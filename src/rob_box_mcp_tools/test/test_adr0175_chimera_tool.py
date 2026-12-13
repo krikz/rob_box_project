@@ -246,6 +246,28 @@ def test_tool_plays_on_fake_host_and_does_not_say_sang_before_finish(tmp_path):
     assert finished.data["request_id"] == "req-1"
 
 
+def test_playing_clip_is_not_logged_as_a_failed_tool(tmp_path):
+    """#5542, сеанс владельца 12.12: рык прозвучал, а в журнале ``mcp_server`` — «❌ Инструмент chimera_perform
+    завершился с ошибкой: None». Действие идёт, исход придёт событием конца: строка об этом и уровень INFO."""
+    from rob_box_mcp_tools.tool_outcome import tool_outcome
+
+    lib = library(tmp_path, [_material("local:hall", "В пещере горного короля", "Григ")])
+    playing = tool(FakeHost({"stage": "started"}), lib, _live_profile()).execute(action="play", title="пещере короля")
+    assert playing.success is False and playing.error is None
+    level, line = tool_outcome("chimera_perform", playing.success, playing.data, playing.error)
+    assert level == "info"
+    assert line == "⏳ Инструмент chimera_perform принят, исход придёт событием: started"
+
+    finished = tool(FakeHost({"stage": "finished"}), lib, _live_profile()).execute(action="play", title="пещере короля")
+    assert tool_outcome("chimera_perform", finished.success, finished.data, finished.error) == (
+        "info", "✅ Инструмент chimera_perform выполнен успешно")
+
+    silent = tool(FakeHost(None)).execute(action="call", creature="сова", call="уханье")  # хост не ответил
+    level, line = tool_outcome("chimera_perform", silent.success, silent.data, silent.error)
+    assert silent.data["status"] == "timeout" and level == "warning"  # настоящий провал остаётся провалом
+    assert line.startswith("❌ Инструмент chimera_perform завершился с ошибкой: ")
+
+
 def test_stop_stops_the_fake_player_and_blocks_a_late_start():
     host = FakeHost({"stage": "started"})
     tool(host, profile=_live_profile()).execute(action="call", creature="тюлень", call="писк")
