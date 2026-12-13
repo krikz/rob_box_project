@@ -75,15 +75,15 @@ describe("parsePipelineTargetId", () => {
 });
 
 describe("FALLBACK_PRESETS", () => {
-  it("7 пресетов с русскими именами", () => {
-    expect(FALLBACK_PRESETS).toHaveLength(7);
+  it("6 стилей с русскими именами", () => {
+    expect(FALLBACK_PRESETS).toHaveLength(6);
     expect(FALLBACK_PRESETS.map((p) => p.id)).toEqual([...PRESET_ORDER]);
     expect(FALLBACK_PRESETS.find((p) => p.id === "lenin")?.name).toBe("Ленин");
   });
 
-  it("«Перевод» идёт первым: чаще всего нужен именно он", () => {
-    expect(PRESET_ORDER[0]).toBe("translate");
-    expect(FALLBACK_PRESETS[0]).toEqual({ id: "translate", name: "Перевод" });
+  it("перевода среди стилей нет: это выбор языка (issue #5680)", () => {
+    expect(PRESET_ORDER).not.toContain("translate");
+    expect(FALLBACK_PRESETS.map((p) => p.name)).not.toContain("Перевод");
   });
 });
 
@@ -101,8 +101,8 @@ describe("языки вывода", () => {
 describe("computePipelineLayout", () => {
   const layout = computePipelineLayout(CANVAS_W);
 
-  it("7 чипов пресетов + 6 языков", () => {
-    expect(layout.presetChips).toHaveLength(7);
+  it("6 чипов стилей + 6 языков", () => {
+    expect(layout.presetChips).toHaveLength(6);
     expect(layout.langButtons).toHaveLength(6);
   });
 
@@ -217,7 +217,7 @@ describe("нормы пульта: размер текста и целей (issu
     expect(layout.noStyle.rect.x).toBeLessThan(first.x);
     expect(layout.noStyle.rect.w).toBeCloseTo(first.w, 6);
     expect(layout.noStyle.rect.h).toBe(first.h);
-    // «Без стиля» и 7 стилей — три строки по три ячейки, последняя ячейка свободна.
+    // «Без стиля» и 6 стилей — три строки по три ячейки, в последней строке одна ячейка.
     const rows = new Set([layout.noStyle.rect.y, ...layout.presetChips.map((c) => c.rect.y)]);
     expect(rows.size).toBe(3);
   });
