@@ -291,6 +291,7 @@ def test_halt_without_cancel_service_still_publishes_zero(nav):
 def test_tool_built_by_constructor_halts_on_abort(nav, tool_name):
     """Проводка в ``__init__``: настоящий ControllerHalt тула гасит контроллер при ABORTED."""
     tool = getattr(nav, tool_name)(MagicMock())
+    tool.twist_locks = types.SimpleNamespace(block=lambda: None)  # #5643: замков у подставного узла нет, свободны
     tool.nav_client = _status_client(ao.GOAL_STATUS_ABORTED)
     if tool_name == "MoveDirectionTool":
         # #5160: цель уходит только с позой на карте; иначе тул отказывает до Nav2.
