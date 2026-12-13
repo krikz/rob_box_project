@@ -19,7 +19,9 @@ from rob_box_dialog.knowledge import (
     CHAT_ROBOT_ACT_VERBS,
     CHAT_ROBOT_ASK_FORMS,
     CHAT_TOPIC_MARKERS,
+    CLAIM_HEAD_LEADS,
     DONE_CLAIMS,
+    GOING_CLAIMS,
     INTRO_ADJECTIVE_ENDINGS,
     INTRO_GREETING_WORDS,
     INTRO_NOT_A_NAME,
@@ -394,9 +396,25 @@ def _claim_kinds(text: str, table: Mapping) -> Tuple[str, ...]:
             verbs = set(claim.alone) | set(claim.with_near)
             kept = tuple(
                 "" if t in verbs and _fact_excluded(text, tokens, i, claim) else t for i, t in enumerate(kept))
-        if _promises(kept, replace(claim, unless_before=())):
+        if _promises(kept, replace(claim, unless_before=())) or _heads_a_part(text, claim.heads):
             found.append(kind)
     return tuple(found)
+
+
+def _heads_a_part(text: str, heads: Sequence[str]) -> bool:
+    """Начинает ли какую-то часть предложения слово из ``heads`` (``MusicPromise.heads``): «Еду в зал.», «Хорошо,
+    иду к тебе.», «Ну я еду». Перед головой - только служебные ``CLAIM_HEAD_LEADS``; «вкусную еду» и «уже еду» с
+    головы не начинаются. Предложение-вопрос («Еду?») ничего не утверждает."""
+    if not heads:
+        return False
+    for sentence in _CLAIM_SENTENCE.findall(text or ""):
+        if sentence.rstrip().endswith("?"):
+            continue
+        for part in _CLAIM_PART.split(sentence):
+            head = next((t for t in name_tokens(part) if t not in CLAIM_HEAD_LEADS), "")
+            if head in heads:
+                return True
+    return False
 
 
 def done_claims(text: str) -> Tuple[str, ...]:
@@ -409,6 +427,17 @@ def done_claims(text: str) -> Tuple[str, ...]:
     что утверждение делает правдой, судит валидатор команды (``command._check_done_claim``). Настоящее время записи
     («Запоминаю: …») сюда не входит: фраза плана кода звучит до шагов и ничего не утверждает (#4403)."""
     return _claim_kinds(text, DONE_CLAIMS)
+
+
+def going_claims(text: str) -> Tuple[str, ...]:
+    """Настоящее время езды в речи модели (ключи ``knowledge.GOING_CLAIMS``, rob_box_project#5691): «Еду в зал.»,
+    «Хорошо, иду к тебе.», «Направляюсь на кухню.».
+
+    Та же сверка, что у :func:`done_claims`, но отдельная таблица: планом до шагов вереницы эти слова законны
+    («Еду: зал, кухня.», #4403), ложь они - только в команде без тула движения. Судит ``command.unkept_going_claims``.
+    «Вкусную еду», «уже еду», «не еду» и вопрос - не утверждение.
+    """
+    return _claim_kinds(text, GOING_CLAIMS)
 
 
 def recording_claims(text: str) -> Tuple[str, ...]:
