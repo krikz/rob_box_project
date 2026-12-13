@@ -858,10 +858,6 @@ WARNING_EXCLUDE_BY_SCOPE = {
         r"no real-time kernel",
         r"old-style arguments are deprecated; see --help for new-style arguments",
         r"total warnings:",
-        # perception_bridge: "Sensor UART /dev/ttyAMA0 not available; reads
-        # will no-op until hardware is attached" — the UART IMU is optional
-        # lab hardware, absence is expected in the test rig (round-117).
-        r"sensor uart /dev/ttyama0 not available",
         # zenoh peer discovery: "Unable to connect to any locator of scouted
         # peer" during startup handshake is transient network noise, not an
         # outage (round-117, nav2).
