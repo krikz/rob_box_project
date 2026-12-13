@@ -489,3 +489,84 @@ describe("WELCOME", () => {
     expect(pings).toHaveLength(1);
   });
 });
+
+describe("the reconnect line says what the link looked like before it (#5708)", () => {
+  const AGES = /приём (\d+) мс назад, ping тикал (\d+) мс назад, шаг ping до (\d+) мс/;
+  const reconnectMessages = (errors: Harness["errors"]): string[] =>
+    errors.filter((error) => error.code === "RECONNECT").map((error) => error.message);
+
+  it("network pause: the ping timer kept ticking every 200 ms, only the receive is old", async () => {
+    const { errors } = connect();
+    const first = ScriptedSocket.created[0];
+    first.open();
+    first.welcome();
+
+    await vi.advanceTimersByTimeAsync(CLIENT_WATCHDOG_MS + 1);
+
+    const [message] = reconnectMessages(errors);
+    expect(message).toContain("watchdog trip (no RX) (attempt 1, next 1000ms; ");
+    const ages = message.match(AGES);
+    expect(ages).not.toBeNull();
+    expect(Number(ages![1])).toBe(CLIENT_WATCHDOG_MS);
+    expect(Number(ages![2])).toBeLessThanOrEqual(200);
+    expect(Number(ages![3])).toBe(200);
+  });
+
+  it("page pause: the timer stood as long as the receive did — the longest step shows it", async () => {
+    const { errors } = connect();
+    const first = ScriptedSocket.created[0];
+    first.open();
+    first.welcome();
+    await vi.advanceTimersByTimeAsync(400);
+
+    // Поток страницы стоит полторы секунды: часы идут, таймеры не срабатывают.
+    vi.setSystemTime(Date.now() + 1500);
+    await vi.advanceTimersByTimeAsync(CLIENT_WATCHDOG_MS - 400 + 1);
+
+    const ages = reconnectMessages(errors)[0].match(AGES);
+    expect(ages).not.toBeNull();
+    expect(Number(ages![1])).toBe(CLIENT_WATCHDOG_MS + 1500);
+    expect(Number(ages![3])).toBe(1700);
+  });
+
+  it("server closes first: the line still carries the numbers", async () => {
+    const { errors } = connect();
+    const first = ScriptedSocket.created[0];
+    first.open();
+    first.welcome();
+    await vi.advanceTimersByTimeAsync(650);
+
+    first.closed(1000, "watchdog_timeout");
+
+    const [message] = reconnectMessages(errors);
+    expect(message).toContain("socket closed: ");
+    const ages = message.match(AGES);
+    expect(ages).not.toBeNull();
+    expect(Number(ages![1])).toBe(650);
+    expect(Number(ages![2])).toBe(50);
+  });
+
+  it("the numbers are given once: the next attempt of the same outage does not repeat them", async () => {
+    const { errors } = connect();
+    const first = ScriptedSocket.created[0];
+    first.open();
+    first.welcome();
+    await vi.advanceTimersByTimeAsync(CLIENT_WATCHDOG_MS + 1);
+    // Вторая попытка: сокет так и не открылся за срок входа.
+    await vi.advanceTimersByTimeAsync(1000 + 10_000 + 1);
+
+    const messages = reconnectMessages(errors);
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toMatch(AGES);
+    expect(messages[1]).toContain("attempt 2, next 2000ms)");
+    expect(messages[1]).not.toContain("приём");
+  });
+
+  it("before the first session there is nothing to tell", async () => {
+    const { errors } = connect();
+    await vi.advanceTimersByTimeAsync(10_000 + 1);
+
+    const [message] = reconnectMessages(errors);
+    expect(message).toContain("(attempt 1, next 1000ms)");
+  });
+});
