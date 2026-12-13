@@ -52,6 +52,14 @@ RETUNE_LEAD_BEATS = 0.125
 #: Проблема с ресурсом до exec: ``(reason, detail)``.
 Problem = Tuple[str, str]
 
+#: Причина отказа заказа, пока Renardo поднимается в фоне после запуска сервера тулов (#5636): движок не сломан,
+#: через полминуты тот же заказ пройдёт. По этому коду ``engine_tools.tool_result`` ставит фразу кода.
+ENGINE_BOOTING = "renardo_booting"
+#: Что услышит человек при этом отказе: поле ``message`` результата ``request_music`` / ``generate_music`` (диалог
+#: говорит его как есть, ``music.edit_said``) и хвост ``get_music_state``. Фраза живёт в хосте, как ``BUSY_TEXT``
+#: генерации: таблица фраз ядра приезжает в образ пином, а не из ``src/``.
+ENGINE_BOOTING_TEXT = "Музыка ещё поднимается после запуска. Попроси через полминуты."
+
 
 def split_osc_address(data: bytes) -> Tuple[Optional[str], bytes]:
     """Извлечь OSC-адрес из пакета; вернуть (адрес, остаток-с-выравниванием)."""
@@ -209,15 +217,18 @@ class RenardoAdapter:
         send_osc: отправка raw OSC в scsynth (``RenardoRuntime.send_osc``).
         latency_s: ``Clock.latency`` на время v2.
         lead_beats: за сколько долей до границы формы ставится клок (плееры встают на такт).
+        booting: функция → Renardo поднимается прямо сейчас (``RenardoRuntime.booting``, #5636); без неё
+            пустой контекст — всегда «недоступен».
     """
 
     def __init__(self, namespace: Callable[[], Mapping[str, Any]],
                  known_synths: Callable[[], Optional[frozenset]],
                  send_osc: Callable[..., None], *, latency_s: float = V2_CLOCK_LATENCY_S,
-                 lead_beats: float = ALIGN_LEAD_BEATS) -> None:
+                 lead_beats: float = ALIGN_LEAD_BEATS, booting: Optional[Callable[[], bool]] = None) -> None:
         self._namespace = namespace
         self._known_synths = known_synths
         self._send_osc = send_osc
+        self._booting = booting
         self.latency_s = float(latency_s)
         self._lead_beats = float(lead_beats)
         self._live_slots: Tuple[str, ...] = ()
@@ -234,8 +245,11 @@ class RenardoAdapter:
 
     def check(self, program: Any) -> Optional[Problem]:
         """Синты и буферы программы есть на сервере? ``None`` — да; иначе ``(reason, detail)``."""
+        booting = self._booting is not None and bool(self._booting())  # до контекста: подъём может кончиться между
         ns = self._namespace() or {}
         if ns.get("Clock") is None or ns.get("Samples") is None:
+            if booting:
+                return ENGINE_BOOTING, "звуковой движок ещё поднимается после запуска"
             return "renardo_unavailable", "нет Clock/Samples в контексте Renardo"
         known = self._known_synths()
         if known is None:
@@ -483,6 +497,7 @@ class RenardoAdapter:
 
 
 __all__ = [
+    "ENGINE_BOOTING", "ENGINE_BOOTING_TEXT",
     "HANDOFF_STOP_BEATS", "MASTER_NODE", "RAMP_DOWN_RELEASE_SECONDS", "RETUNE_LEAD_BEATS", "RenardoAdapter",
     "V2_CLOCK_LATENCY_S",
     "audio_files", "decode_osc_args", "free_buffers", "load_sample_buffers", "osc_fail_detail", "ramp_down_group", "set_master_controls",
