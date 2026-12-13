@@ -395,12 +395,12 @@ def test_too_few_stalls_to_show_a_step_ask_for_a_measurement_longer_than_the_acc
 
     assert report.reasons == ["заминки (ответ дольше 300 мс): 1 за 200 с"]
     assert "заминок мало, чтобы судить о шаге: 1" in rendered
-    assert "на радио 5 ГГц заминка одна за 180 с" in rendered
+    assert "на радио 5 ГГц заминка обычно одна за 180 с" in rendered
     assert "--seconds 560" in rendered and "ровным шагом" not in rendered
 
 
 def test_three_stalls_one_access_point_cycle_apart_show_the_step():
-    """Тот же путь, замер 490 с (13.12.2026, 08:31Z): три заминки через 179,2 с - расписание; мерить дольше не просят."""
+    """Тот же путь, замер 490 с (13.12.2026, 08:31Z): три заминки через 179,2 с - расписание; подсказки нет."""
     report = check.analyze(uplink_output(490.0, (88.5, 267.7, 446.9)), [])
     facts = {"device": "wlp59s0", "target": "192.168.2.1", "powersave": "off", "scan_requesters": ""}
 
