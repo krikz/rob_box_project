@@ -16,6 +16,9 @@
 сервис robot-state-publisher, а /cmd_vel → /diff_drive_controller/cmd_vel_unstamped
 ведёт боевой twist_mux. Временный relay шага 1 удалён.
 
+Камера в HIL (``hil:=true camera:=true``, шаг 2b плана HIL): сырой кадр Gazebo мост пишет в частную тему
+песочницы, а наружу rob_box_sim.camera_stream отдаёт только JPEG в тему настоящей OAK-D — её ждёт консоль шлема.
+
 HIL (``hil:=true``, docker/sim/compose.hil.yaml, эпик #4371): Gazebo кормит стек
 настоящего робота. Тогда launch сам поднимает RSP с сим-URDF под именем
 ``/sim/robot_state_publisher`` (``/tf`` и ``/tf_static`` → ``/sim/...``), а плагин
@@ -126,8 +129,9 @@ def generate_launch_description():
         condition=UnlessCondition(hil),
     )
 
-    # Камера OAK-D (#4346): мост картинки и camera_info только при camera:=true и не в HIL
-    # (в HIL картинка шла бы на робота по Wi-Fi — это отдельный шаг 2b плана HIL).
+    # Камера OAK-D (#4346): мост сырой картинки и camera_info под боевыми именами — только при camera:=true
+    # и не в HIL. В HIL сырой кадр под боевым именем пошёл бы на робота по сети; там камера идёт своим путём
+    # (bridge_camera_hil и camera_stream ниже).
     bridge_camera = Node(
         package="ros_gz_bridge",
         executable="parameter_bridge",
@@ -137,6 +141,33 @@ def generate_launch_description():
         condition=IfCondition(PythonExpression([
             "'", LaunchConfiguration("camera"), "' == 'true' and '", hil, "' != 'true'",
         ])),
+    )
+
+    # Камера в HIL (шаг 2b плана HIL): сырой кадр — в частную тему песочницы, наружу — только JPEG в тему
+    # настоящей OAK-D, не чаще camera_stream_hz кадров в секунду sim-времени и только при зрителе.
+    hil_camera = IfCondition(PythonExpression([
+        "'", LaunchConfiguration("camera"), "' == 'true' and '", hil, "' == 'true'",
+    ]))
+    bridge_camera_hil = Node(
+        package="ros_gz_bridge",
+        executable="parameter_bridge",
+        name="camera_bridge",
+        namespace=SIM_NAMESPACE,
+        output="screen",
+        parameters=[{
+            "config_file": os.path.join(sim_share, "config", "bridge_camera_hil.yaml"),
+            "use_sim_time": False,
+        }],
+        condition=hil_camera,
+    )
+    camera_stream = ExecuteProcess(
+        cmd=[
+            "python3", "-m", "rob_box_sim.camera_stream",
+            "--hz", LaunchConfiguration("camera_stream_hz"),
+            "--quality", LaunchConfiguration("camera_stream_quality"),
+        ],
+        output="screen",
+        condition=hil_camera,
     )
 
     # HIL: сырой /clock Gazebo (1 кГц) уходит в /sim/clock_raw, а в /clock — только
@@ -228,6 +259,16 @@ def generate_launch_description():
             default_value="false",
             description="true — мост камеры OAK-D (сенсор в URDF включает SIM_CAMERA=true у RSP)",
         ),
+        DeclareLaunchArgument(
+            "camera_stream_hz",
+            default_value="5",
+            description="HIL: наибольшая частота JPEG-кадров камеры наружу по sim-времени, Гц",
+        ),
+        DeclareLaunchArgument(
+            "camera_stream_quality",
+            default_value="70",
+            description="HIL: качество JPEG кадров камеры, 1–100",
+        ),
         DeclareLaunchArgument("x", default_value="0.0"),
         DeclareLaunchArgument("y", default_value="0.0"),
         DeclareLaunchArgument("yaw", default_value="0.0"),
@@ -237,6 +278,8 @@ def generate_launch_description():
         gz_plain,
         bridge,
         bridge_camera,
+        bridge_camera_hil,
+        camera_stream,
         bridge_hil,
         clock_relay,
         sim_rsp,

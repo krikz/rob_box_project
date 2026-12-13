@@ -1,0 +1,11 @@
+# ros_gz_bridge камеры сима в HIL (шаг 2b плана HIL): sim.launch.py hil:=true camera:=true.
+# Сырой кадр идёт в ЧАСТНУЮ тему песочницы: на роботе у неё подписчиков нет, по сети робота она не ходит
+# (640×360 RGB — 0.69 МБ на кадр). Наружу отдаёт rob_box_sim.camera_stream: только JPEG, в тему настоящей
+# OAK-D /camera/camera/color/image_raw/compressed, с ограничением частоты.
+# camera_info в HIL не мостится: консоль шлема её не читает, а apriltag в HIL не поднимается.
+---
+- ros_topic_name: /sim/camera/color/image_raw
+  gz_topic_name: /camera/color/image_raw
+  ros_type_name: sensor_msgs/msg/Image
+  gz_type_name: ignition.msgs.Image
+  direction: GZ_TO_ROS
