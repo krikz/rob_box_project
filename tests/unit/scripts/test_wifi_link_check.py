@@ -295,7 +295,7 @@ def test_silent_gateway_is_exit_3_and_shows_what_ping_said(monkeypatch, capsys):
 # ── Заминки: выход робота в сеть площадки, 13.12.2026 ────────────────────────────────────────────────────────────
 #
 # Точка доступа площадки мерила эфир в фоне и уходила с рабочего канала каждые 10,5 или 13,8 с. У роутера робота связь
-# пропадала на 0,36–0,41 с: пакеты, отправленные в заминку, приходили пачкой после неё (ответ до 0,5 с), один терялся.
+# молчала 0,52–0,56 с: пакеты, отправленные в заминку, приходили пачкой после неё (ответ до 0,5 с), один терялся.
 # Замер с Sound Pi на шлюз площадки, 370 с: 32 заминки, шаги только 10,5 и 13,8 с.
 
 #: Начала заминок из замера, секунды: четыре шага по 10,5 с, затем шаги по 13,8 с.
@@ -373,7 +373,9 @@ def test_two_stalls_are_not_yet_a_schedule():
     facts = {"device": "-", "target": "192.168.2.1", "powersave": "-", "scan_requesters": ""}
 
     assert len(report.stalls) == 2 and report.stall_steps_alike == 1
-    assert "ровным шагом" not in check.render(report, facts)
+    rendered = check.render(report, facts)
+    assert "ровным шагом" not in rendered
+    assert "заминок мало, чтобы судить о шаге: 2" in rendered
 
 
 def test_one_stall_fails_unless_it_is_allowed():
@@ -382,6 +384,50 @@ def test_one_stall_fails_unless_it_is_allowed():
 
     assert check.analyze(text, []).reasons == ["заминки (ответ дольше 300 мс): 1 за 45 с"]
     assert check.analyze(text, [], allowed_stalls=1).verdict == "PASS"
+
+
+def test_too_few_stalls_to_show_a_step_ask_for_a_measurement_longer_than_the_access_point_cycle():
+    """Радио 5 ГГц, замер 200 с: заминка одна. Шага по ней не видно - скрипт говорит, сколько мерить, чтобы увидеть."""
+    report = check.analyze(uplink_output(200.0, (88.5,)), [])
+    facts = {"device": "wlp59s0", "target": "192.168.2.1", "powersave": "off", "scan_requesters": ""}
+
+    rendered = check.render(report, facts)
+
+    assert report.reasons == ["заминки (ответ дольше 300 мс): 1 за 200 с"]
+    assert "заминок мало, чтобы судить о шаге: 1" in rendered
+    assert "на радио 5 ГГц заминка одна за 180 с" in rendered
+    assert "--seconds 560" in rendered and "ровным шагом" not in rendered
+
+
+def test_three_stalls_one_access_point_cycle_apart_show_the_step():
+    """Тот же путь, замер 490 с (13.12.2026, 08:31Z): три заминки через 179,2 с - расписание; мерить дольше не просят."""
+    report = check.analyze(uplink_output(490.0, (88.5, 267.7, 446.9)), [])
+    facts = {"device": "wlp59s0", "target": "192.168.2.1", "powersave": "off", "scan_requesters": ""}
+
+    rendered = check.render(report, facts)
+
+    assert "заминки идут с ровным шагом 179.2 с (ровных шагов 2 из 2), эфир эта машина не сканировала" in rendered
+    assert "заминок мало" not in rendered
+
+
+def test_three_stalls_without_a_rhythm_are_enough_to_see_that_there_is_no_step():
+    report = check.analyze(uplink_output(45.0, (3.0, 9.0, 31.0)), [])
+    facts = {"device": "wlp59s0", "target": "192.168.2.1", "powersave": "off", "scan_requesters": ""}
+
+    rendered = check.render(report, facts)
+
+    assert len(report.stalls) == 3 and report.stall_steps_alike == 0
+    assert "заминок мало" not in rendered and "ровным шагом" not in rendered
+
+
+def test_access_point_cycle_is_not_named_without_stalls_or_when_the_machine_scanned():
+    facts = {"device": "wlp59s0", "target": "192.168.2.1", "powersave": "off", "scan_requesters": ""}
+    quiet = check.analyze(uplink_output(45.0, ()), [])
+    scanned = check.analyze(uplink_output(45.0, (13.9,)), [START + 20.0])
+
+    assert quiet.stalls == [] and "заминок мало" not in check.render(quiet, facts)
+    assert len(scanned.stalls) == 1 and len(scanned.scans) == 1
+    assert "заминок мало" not in check.render(scanned, facts), "заминка могла прийтись на сканирование самой машины"
 
 
 def test_slow_answers_of_a_scan_are_not_stalls():
