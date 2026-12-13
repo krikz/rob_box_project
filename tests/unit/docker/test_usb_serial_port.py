@@ -9,7 +9,7 @@
 
 * помощник ``docker/common/scripts/usb_serial_port.py`` на подставном sysfs: три устройства в любом порядке,
   конвертер ``ttyUSB``, порт не на USB, нет устройства, два одинаковых, узла нет в ``/dev``;
-* правило ``pick`` для узла, который обязан стартовать: чужой порт не называется никогда;
+* правило ``pick`` для узла, который стартует и без устройства: чужой порт не называется никогда;
 * куски стартовых скриптов ``lslidar`` и ``teleop``, которые выбирают порт, — запуском в bash с тем же помощником;
 * обвязка: compose задаёт USB-номера, лидар не привязан к ``/dev/ttyACM0``, порт драйверу даёт launch-файл.
 """
@@ -438,7 +438,7 @@ def test_teleop_script_waits_on_the_configured_port_when_it_is_free(tmp_path: Pa
     ],
 )
 def test_teleop_script_always_starts_the_node(tmp_path: Path, env: dict, expected: str) -> None:
-    """Узел пульта публикует /joystick_lock: скрипт не имеет права выйти из-за порта."""
+    """Скрипт из-за порта не выходит: узел сам пробует открыть порт раз в 5 с (до тех пор /joystick_lock молчит)."""
     add_tty(tmp_path, "ttyACM0", LIDAR)
 
     run = teleop_block(tmp_path, **env)
