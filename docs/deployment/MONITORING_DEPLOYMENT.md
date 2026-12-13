@@ -292,7 +292,7 @@ docker volume rm main_prometheus-data main_loki-data main_grafana-data
 ## 📚 Дополнительная документация
 
 - **Полное руководство:** [docs/guides/MONITORING_SYSTEM.md](../guides/MONITORING_SYSTEM.md)
-- **Быстрая справка:** [docs/MONITORING_QUICK_REF.md](../MONITORING_QUICK_REF.md)
+- **Быстрая справка:** [docs/MONITORING_QUICK_REF.md](../guides/MONITORING_QUICK_REF.md)
 - **Конфигурация:** [docker/main/config/monitoring/README.md](../../docker/main/config/monitoring/README.md)
 
 ## 🆘 Поддержка

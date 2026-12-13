@@ -91,5 +91,5 @@ pipeline_stages:
 
 ## See Also
 
-- [Monitoring System Guide](../../../docs/guides/MONITORING_SYSTEM.md) - Complete user guide
-- [Docker Standards](../../../docs/development/DOCKER_STANDARDS.md) - Project Docker conventions
+- [Monitoring System Guide](../../../../docs/guides/MONITORING_SYSTEM.md) - Complete user guide
+- [Docker Standards](../../../../docs/development/DOCKER_STANDARDS.md) - Project Docker conventions

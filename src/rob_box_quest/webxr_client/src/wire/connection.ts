@@ -56,11 +56,15 @@ export interface ConnectionListeners {
    * server_client_id держателя teleop_floor (``quest:<uuid>``, #2190;
    * ``null`` если никто). Сверка с session_id — sameFloorClient,
    * не равенство строк (см. teleop_fsm.setHasFloor).
+   *
+   * ``arbiterSilent`` (#5621) — консоль не слышит арбитр робота: держателя назвать некому, руль неизвестен,
+   * а ``teleopFloorHeldBy=null`` в этом случае «свободен» не означает.
    */
   onWelcome?: (
     sessionId: string,
     serverTimeMs: number,
-    teleopFloorHeldBy: string | null
+    teleopFloorHeldBy: string | null,
+    arbiterSilent: boolean
   ) => void;
   /**
    * Сервер прислал `STATE_UPDATE` (frame 0x33). Если сервер на v1 —
@@ -510,6 +514,8 @@ export class Connection {
       // серверов (которые ещё не знают про AV-19). Тогда мы остаёмся
       // в оптимистичном default и ждём первого FLOOR_HELD/floor_lost.
       teleop_floor_held_by?: string | null;
+      // #5621: консоль площадки не слышит арбитр робота. У консоли на роботе поле всегда false.
+      arbiter_silent?: boolean;
     };
     try {
       obj = JSON.parse(new TextDecoder().decode(frame.payload));
@@ -526,7 +532,12 @@ export class Connection {
     // HELLO, и сбой в коде слушателя не должен оставить сеанс без ping.
     this.startPing();
     try {
-      this.listeners.onWelcome?.(obj.session_id ?? "", obj.server_time_ms ?? 0, heldBy);
+      this.listeners.onWelcome?.(
+        obj.session_id ?? "",
+        obj.server_time_ms ?? 0,
+        heldBy,
+        obj.arbiter_silent === true
+      );
     } catch (err) {
       // Раньше сбой слушателя назывался «welcome parse» — разбор тут ни при чём.
       console.log("[quest] WELCOME handler error", err);

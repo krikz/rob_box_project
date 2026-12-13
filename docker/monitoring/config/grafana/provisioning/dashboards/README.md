@@ -17,10 +17,10 @@ This directory contains 4 specialized Grafana dashboards for the Rob Box demo st
 
 | Document | Description |
 |----------|-------------|
-| [DEMO_DASHBOARDS.md](../DEMO_DASHBOARDS.md) | 📘 **START HERE** - Complete setup guide & troubleshooting |
-| [NODE_MAPPING.md](../NODE_MAPPING.md) | 🗺️ Visual node distribution across dashboards |
-| [DASHBOARD_PREVIEW.md](../DASHBOARD_PREVIEW.md) | 👁️ Visual mockups & demo scenarios |
-| [VERIFICATION_SUMMARY.md](../VERIFICATION_SUMMARY.md) | ✅ Implementation summary & testing checklist |
+| [DEMO_DASHBOARDS.md](../../../../DEMO_DASHBOARDS.md) | 📘 **START HERE** - Complete setup guide & troubleshooting |
+| [NODE_MAPPING.md](../../../../NODE_MAPPING.md) | 🗺️ Visual node distribution across dashboards |
+| [DASHBOARD_PREVIEW.md](../../../../DASHBOARD_PREVIEW.md) | 👁️ Visual mockups & demo scenarios |
+| [VERIFICATION_SUMMARY.md](../../../../VERIFICATION_SUMMARY.md) | ✅ Implementation summary & testing checklist |
 
 ## 🚀 Quick Start
 
@@ -121,7 +121,7 @@ curl http://10.1.1.10:3100/ready
 docker logs promtail-vision | tail -20
 ```
 
-**For detailed troubleshooting:** See [DEMO_DASHBOARDS.md](../DEMO_DASHBOARDS.md#устранение-неполадок)
+**For detailed troubleshooting:** See [DEMO_DASHBOARDS.md](../../../../DEMO_DASHBOARDS.md#устранение-неполадок)
 
 ## 📈 Statistics
 
@@ -156,9 +156,9 @@ Use all 4 dashboards on separate monitors to show:
 
 ## 🔗 Related Documentation
 
-- [Main Monitoring Guide](../../docs/guides/MONITORING_SYSTEM.md)
-- [Quick Reference](../../docs/MONITORING_QUICK_REF.md)
-- [Agent Guide](../../docs/development/AGENT_GUIDE.md)
+- [Main Monitoring Guide](../../../../../../docs/guides/MONITORING_SYSTEM.md)
+- [Quick Reference](../../../../../../docs/guides/MONITORING_QUICK_REF.md)
+- [Agent Guide](../../../../../../docs/development/AGENT_GUIDE.md)
 
 ## 📝 Version Info
 
@@ -170,4 +170,4 @@ Use all 4 dashboards on separate monitors to show:
 
 ---
 
-**For complete documentation, start with [DEMO_DASHBOARDS.md](../DEMO_DASHBOARDS.md)** 📘
+**For complete documentation, start with [DEMO_DASHBOARDS.md](../../../../DEMO_DASHBOARDS.md)** 📘
