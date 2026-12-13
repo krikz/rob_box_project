@@ -60,7 +60,7 @@ def test_slow_directory_is_visible():
     """Замедление каталога видно: самые долгие тесты названы в журнале доли, а доля со сроком становится красной."""
     job = _tree_job()
     assert re.search(r"--durations=\d+ \\", _shard_step()["run"])
-    assert 10 <= job["timeout-minutes"] <= 20, "доля идёт 4-6 минут; срок в 2-3 раза больше, но не часы"
+    assert 10 <= job["timeout-minutes"] <= 20, "самая долгая доля идёт 5-6 минут; срок в 2-3 раза больше, но не часы"
 
 
 def test_shard_key_comes_from_the_directory_conftest():
@@ -75,7 +75,7 @@ def test_directory_job_is_part_of_the_lint_summary_and_keeps_its_name():
     # В имени - «Unit Tests»: по нему упавший чек относят к расхождению контракта, а не к кандидатам на rebase.
     assert "Unit Tests" in _tree_job()["name"]
     old = [run for run in _runs(jobs["unit-offline-tests"]) if re.search(r"pytest tests/unit(\s|\\|$)", run)]
-    assert old == [], "каталог tests/unit целиком идёт только долями: второй прогон в старом задании вернул бы 16 минут"
+    assert old == [], "каталог tests/unit целиком идёт только долями: второй прогон в старом задании вернул бы 12 минут"
 
 
 def test_directory_job_installs_what_the_tests_import():

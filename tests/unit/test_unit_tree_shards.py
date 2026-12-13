@@ -39,7 +39,7 @@ def test_every_file_has_one_shard_between_one_and_total(total: int) -> None:
 
 
 def test_files_spread_over_the_shards() -> None:
-    """Счёт, который сложил бы все файлы в одну долю, тесты не потерял бы, но вернул бы прежние 16 минут."""
+    """Счёт, который сложил бы все файлы в одну долю, тесты не потерял бы, но вернул бы прежние 12 минут."""
     files = [f"tests/unit/d{index % 7}/test_{index:03d}.py" for index in range(400)]
     counts = [sum(shards.shard_number(name, 4) == number for name in files) for number in (1, 2, 3, 4)]
     assert sum(counts) == 400 and min(counts) >= 70 and max(counts) <= 130, counts
