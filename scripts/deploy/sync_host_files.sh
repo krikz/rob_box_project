@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324, #5349, #5364, #5384, #5535).
+# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324, #5349, #5364, #5384, #5535, #5611).
 #
 # Зачем. Юнит автозапуска `robbox-<роль>.service`, агент доставки chuangong,
 # настройка needrestart и срок старта containerd лежат вне чекаута (/etc/systemd/system,
@@ -60,6 +60,11 @@
 #      он читает только при старте. Перезапуск начинает счёт шагов заново — часы, которые chrony
 #      подтягивал плавно, сразу шагают (#5349). Если chrony с новым файлом не стартовал, прежний файл
 #      возвращается и chrony стартует с ним.
+#   9. Имя платы датчиков (только Sound Pi). host/sound/udev/99-robbox-sensor-hub.rules →
+#      /etc/udev/rules.d/. Правило даёт плате датчиков постоянное имя /dev/sensor_hub, которое
+#      монтирует сервис sensor-bridge; в нём перечислены USB-номера модуля и конвертеров (#5611).
+#      После установки udev перечитывает правила и заново проходит по последовательным устройствам:
+#      уже подключённая плата получает имя без перетыкания. Контейнеры не трогаются.
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
@@ -70,7 +75,8 @@
 # журналов (признак — файл юнита docker.service) и файл sshd (признак — каталог
 # /etc/ssh/sshd_config.d и строка Include с ним в /etc/ssh/sshd_config). Настройки
 # chrony скрипт меняет, только если файл на плате писал setup_chrony.sh для этой же
-# роли: файл, написанный руками или пакетом, остаётся как есть.
+# роли: файл, написанный руками или пакетом, остаётся как есть. Правило udev платы датчиков
+# обновляется, только если оно на плате уже стоит: первый раз его ставит setup_node.sh.
 #
 # Параметры:
 #   --role <роль>    main | vision | sound
@@ -146,6 +152,8 @@ SSHD_IPQOS_SRC="$REPO/host/common/ssh/10-ipqos-none.conf"
 CHRONY_CONF_DST="$root/etc/chrony/chrony.conf"
 CHRONY_SETUP="$REPO/scripts/maintenance/setup_chrony.sh"
 CHRONY_MARKER="# managed-by: scripts/maintenance/setup_chrony.sh (ADR-0137)"
+SENSOR_HUB_UDEV_SRC="$REPO/host/sound/udev/99-robbox-sensor-hub.rules"
+SENSOR_HUB_UDEV_DST="$root/etc/udev/rules.d/99-robbox-sensor-hub.rules"
 
 pending=0
 synced=0
@@ -700,6 +708,50 @@ sync_chrony_conf() {
     fi
 }
 
+sync_sensor_hub_udev() {
+    local name="udev 99-robbox-sensor-hub.rules"
+    if [ "$role" != sound ]; then
+        return 0   # плата датчиков подключается к Sound Pi; на других платах правила нет и быть не должно
+    fi
+    if [ ! -f "$SENSOR_HUB_UDEV_SRC" ]; then
+        echo "= $name: в чекауте нет host/sound/udev/99-robbox-sensor-hub.rules — пропуск"
+        return 0
+    fi
+    if [ ! -f "$SENSOR_HUB_UDEV_DST" ]; then
+        echo "— $name: на плате не установлено — пропуск (первая установка: scripts/setup/setup_node.sh)"
+        return 0
+    fi
+    if cmp -s "$SENSOR_HUB_UDEV_SRC" "$SENSOR_HUB_UDEV_DST"; then
+        echo "= $name: совпадает с чекаутом"
+        return 0
+    fi
+    echo "~ $name: отличается от чекаута"
+    diff -u "$SENSOR_HUB_UDEV_DST" "$SENSOR_HUB_UDEV_SRC" | sed -e '1,2d' -e 's/^/    /'
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    if ! as_root install -m 0644 "$SENSOR_HUB_UDEV_SRC" "$SENSOR_HUB_UDEV_DST"; then
+        echo "✗ $name: установка не удалась" >&2
+        return 1
+    fi
+    if ! cmp -s "$SENSOR_HUB_UDEV_SRC" "$SENSOR_HUB_UDEV_DST"; then
+        echo "✗ $name: после установки файл на плате не равен файлу из чекаута" >&2
+        return 1
+    fi
+    if ! as_root udevadm control --reload-rules; then
+        echo "✗ $name: файл установлен, но udevadm control --reload-rules не удался — правило подействует после перезагрузки" >&2
+        return 1
+    fi
+    # Уже подключённой плате имя даёт повторный проход по устройствам; без него — только перетыкание.
+    if ! as_root udevadm trigger --subsystem-match=tty; then
+        echo "✗ $name: правила перечитаны, но udevadm trigger не удался — подключённая плата получит имя после перетыкания" >&2
+        return 1
+    fi
+    synced=$((synced + 1))
+    echo "  установлен $SENSOR_HUB_UDEV_DST; udev перечитал правила, последовательные устройства пройдены заново"
+}
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
@@ -708,9 +760,10 @@ sync_clock_save || failed=$((failed + 1))
 sync_docker_log_repair || failed=$((failed + 1))
 sync_sshd_ipqos || failed=$((failed + 1))
 sync_chrony_conf || failed=$((failed + 1))
+sync_sensor_hub_udev || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 8. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 9. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then

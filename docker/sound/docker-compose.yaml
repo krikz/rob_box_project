@@ -671,13 +671,13 @@ services:
       logging: "promtail"
 
   # ============ Sensor hub (ADR-0159 §2.4, решения Шифу В6/В7) ============
-  # perception_bridge из образа perception (его же собирает Main Pi) читает
-  # serial ESP32-сенсорхаба через TTL-USB конвертер и публикует /sensors/data.
-  # Новой ноды нет, моста-агента нет (обычная ROS-нода + serial). Под profile `sensors` — по умолчанию НЕ
-  # стартует: хаб пока не подключён. Включить: `docker compose --profile
-  # sensors up -d sensor-bridge` (когда подключат ESP32 — отдельная задача:
-  # снять perception_bridge с Main Pi, решить, кто слушает /sensors/data).
-  # /dev/sensor_hub создаёт udev-правило из scripts/setup/setup_node.sh (роль sound).
+  # perception_bridge из образа perception (его же собирает Main Pi) читает поток платы
+  # датчиков (модуль YD-RP2040, krikz/robot_sensor_hub) с её USB и публикует /sensors/data.
+  # Новой ноды нет, моста-агента нет (обычная ROS-нода + serial). Под profile `sensors` — по
+  # умолчанию НЕ стартует. Деплой поднимает сервис сам, если плата подключена (на Sound Pi
+  # есть /dev/sensor_hub, #5611); руками — `docker compose --profile sensors up -d sensor-bridge`.
+  # /dev/sensor_hub создаёт udev-правило host/sound/udev/99-robbox-sensor-hub.rules: первый раз
+  # его ставит scripts/setup/setup_node.sh (роль sound), дальше держит scripts/deploy/sync_host_files.sh.
   sensor-bridge:
     # Tag tracked in docker/sound/.image-versions.{env} — PERCEPTION_TAG пишет та же сборка, что и для Main Pi
     image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:perception-${ROS_DISTRO:-humble}-${PERCEPTION_TAG:-${IMAGE_TAG}}
