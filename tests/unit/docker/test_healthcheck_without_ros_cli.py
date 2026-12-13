@@ -87,12 +87,29 @@ def test_pattern_sees_a_cli_call_and_skips_pgrep_pattern() -> None:
     assert not ROS_CLI_CALL.search("pgrep -f 'ros2 run rob_box_quest' >/dev/null || exit 1")
 
 
-def test_perception_checks_the_bridge_process() -> None:
-    """Проба ``perception`` - процесс узла, как у ``sensor-bridge`` на Sound Pi (тот же образ, тот же узел)."""
+PERCEPTION_NODES = ("context_aggregator", "battery_state_publisher", "health_monitor")
+
+
+def test_perception_checks_each_of_its_nodes_and_the_bridge_lives_on_sound_pi() -> None:
+    """Проба ``perception`` на Main Pi называет три своих узла; мост платы датчиков проверяет ``sensor-bridge``.
+
+    Узлы одного образа: на Main Pi launch поднимает три узла (#3869: моста там больше нет), на Sound Pi сервис
+    ``sensor-bridge`` запускает один мост. Робот, 13.12.2026 05:00Z: каждый шаблон находит в контейнере
+    ``perception`` ровно один процесс.
+    """
     main = _healthchecks(REPO_ROOT / "docker" / "main" / "docker-compose.yaml")
     sound = _healthchecks(REPO_ROOT / "docker" / "sound" / "docker-compose.yaml")
-    assert main["perception"] == "CMD-SHELL pgrep -f '[p]erception_bridge' || exit 1"
-    assert main["perception"] == sound["sensor-bridge"]
+    wanted = " && ".join(f"pgrep -f '[l]ib/rob_box_perception/{node}'" for node in PERCEPTION_NODES)
+    assert main["perception"] == f"CMD-SHELL {wanted} || exit 1"
+    assert "perception_bridge" not in main["perception"]
+    assert sound["sensor-bridge"] == "CMD-SHELL pgrep -f '[p]erception_bridge' || exit 1"
+
+
+def test_main_pi_launch_starts_the_three_nodes_and_not_the_bridge() -> None:
+    """Проверка здоровья и launch называют одни и те же узлы: узел, которого launch не поднимает, красил бы пробу."""
+    launch = REPO_ROOT / "src" / "rob_box_perception" / "launch" / "internal_dialogue_docker.launch.py"
+    executables = re.findall(r"executable='([a-z_]+)'", launch.read_text(encoding="utf-8"))
+    assert sorted(executables) == sorted(PERCEPTION_NODES)
 
 
 # --- pgrep -f в CMD-SHELL (#5561) -----------------------------------------------------------------------------------

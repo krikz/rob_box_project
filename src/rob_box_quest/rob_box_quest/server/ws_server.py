@@ -45,6 +45,7 @@ from .arbiter_watch import (
     note_arbiter_silence,
     refuse_floor_while_arbiter_silent,
 )
+from .client_report import json_cmd_client_report
 from .command_runner import SessionCommandRunner
 from .session import (
     ErrorCode,
@@ -3175,6 +3176,8 @@ JSON_CMD_HANDLERS.update(
     {
         "nav_goal": _json_cmd_nav_goal,
         "nav_cancel": _json_cmd_nav_cancel,
+        # Сводка клиента об отрисовке и связи — строкой в журнал (issues #5539, #5579).
+        "client_report": json_cmd_client_report,
     }
 )
 

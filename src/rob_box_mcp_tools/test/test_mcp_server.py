@@ -307,6 +307,117 @@ def test_recommended_executor_threads_uses_affinity_when_available(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Issue #5631 — подписка, снятая на ходу, не роняет сервер тулов
+# ---------------------------------------------------------------------------
+
+
+class _InvalidHandle(RuntimeError):
+    """Как ``rclpy.exceptions.InvalidHandle`` в Humble: наследник ``RuntimeError`` из pybind-модуля."""
+
+
+class _SpinningExecutor:
+    """``spin()`` бросает заготовленное по очереди, потом возвращается — как при остановке контекста."""
+
+    def __init__(self, raised):
+        self.raised = list(raised)
+        self.spins = 0
+
+    def spin(self):
+        self.spins += 1
+        if self.raised:
+            raise self.raised.pop(0)
+
+
+def _ticking_clock(step_s):
+    """Часы, которые уходят вперёд на ``step_s`` с каждым вызовом."""
+    state = {"now": 0.0}
+
+    def clock():
+        state["now"] += step_s
+        return state["now"]
+
+    return clock
+
+
+@pytest.mark.unit
+def test_spin_survives_a_subscription_destroyed_under_the_executor(monkeypatch):
+    """Стенд HIL 13.12.2026: ``InvalidHandle`` из ``_take_subscription`` после ``save_waypoint`` — сервер крутится дальше."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    message = "cannot use Destroyable because destruction was requested"
+    executor = _SpinningExecutor([_InvalidHandle(message), _InvalidHandle(message)])
+
+    survived = module._spin_through_destroyed_entities(
+        executor, logger, lambda: True, _InvalidHandle, _ticking_clock(60.0)
+    )
+
+    assert survived == 2
+    assert executor.spins == 3  # два оборота с исключением и третий, который вернулся сам
+    assert len(logger.warning_messages) == 2 and all("#5631" in text for text in logger.warning_messages)
+    assert message in logger.warning_messages[0]
+    assert logger.error_messages == []
+
+
+@pytest.mark.unit
+def test_spin_does_not_swallow_other_errors(monkeypatch):
+    """Ловится только снятая сущность: любая другая ошибка исполнителя роняет сервер, как раньше."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    executor = _SpinningExecutor([RuntimeError("другая беда")])
+
+    with pytest.raises(RuntimeError, match="другая беда"):
+        module._spin_through_destroyed_entities(executor, logger, lambda: True, _InvalidHandle, _ticking_clock(1.0))
+
+    assert executor.spins == 1 and logger.warning_messages == []
+
+
+@pytest.mark.unit
+def test_spin_stops_when_the_context_is_down(monkeypatch):
+    """Контекст остановлен, пока исполнитель бросал исключение, — новый оборот не начинается."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    executor = _SpinningExecutor([_InvalidHandle("снята")])
+    alive = iter([True, False])
+
+    survived = module._spin_through_destroyed_entities(
+        executor, logger, lambda: next(alive), _InvalidHandle, _ticking_clock(1.0)
+    )
+
+    assert survived == 1 and executor.spins == 1
+
+
+@pytest.mark.unit
+def test_spin_gives_up_on_a_burst_of_destroyed_entities(monkeypatch):
+    """Одиннадцать случаев за две секунды — не гонка одного тула, а петля: исключение уходит наверх."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    burst = module._DESTROYED_ENTITY_BURST
+    executor = _SpinningExecutor([_InvalidHandle("снята")] * (burst + 5))
+
+    with pytest.raises(_InvalidHandle):
+        module._spin_through_destroyed_entities(executor, logger, lambda: True, _InvalidHandle, _ticking_clock(0.01))
+
+    assert executor.spins == burst + 1
+    assert len(logger.warning_messages) == burst
+    assert len(logger.error_messages) == 1 and "не гонка" in logger.error_messages[0]
+
+
+@pytest.mark.unit
+def test_spin_counts_the_burst_inside_the_window_only(monkeypatch):
+    """Те же случаи, но реже окна: каждый — отдельная гонка, сервер переживает все."""
+    module = _load_mcp_server_module(monkeypatch)
+    logger = _FakeLogger()
+    burst = module._DESTROYED_ENTITY_BURST
+    executor = _SpinningExecutor([_InvalidHandle("снята")] * (burst + 5))
+
+    survived = module._spin_through_destroyed_entities(
+        executor, logger, lambda: True, _InvalidHandle, _ticking_clock(module._DESTROYED_ENTITY_WINDOW_S + 0.1)
+    )
+
+    assert survived == burst + 5 and logger.error_messages == []
+
+
+# ---------------------------------------------------------------------------
 # Issue #1229 — /voice/tts/provider_state (фактический провайдер TTS)
 # ---------------------------------------------------------------------------
 

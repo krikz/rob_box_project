@@ -462,10 +462,12 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      # Процесс perception_bridge (reflection_node убран в W10), как у sensor-bridge на Sound Pi.
+      # Три узла контейнера, каждый по своему исполняемому файлу: launch упавший узел не поднимает, и контейнер
+      # без любого из них нездоров. Моста платы датчиков здесь больше нет: он живёт на Sound Pi (sensor-bridge,
+      # #3869, #5611), а на Main Pi был заглушкой без порта.
       # Команду ros2 проверка не зовёт (#5516, #2703 п.1): `ros2 node list` раз в 15 с запускал интерпретатор
       # Python, держал на Main Pi демона ros2cli и краснел, когда ломался демон, а не узел.
-      test: ["CMD-SHELL", "pgrep -f '[p]erception_bridge' || exit 1"]
+      test: ["CMD-SHELL", "pgrep -f '[l]ib/rob_box_perception/context_aggregator' && pgrep -f '[l]ib/rob_box_perception/battery_state_publisher' && pgrep -f '[l]ib/rob_box_perception/health_monitor' || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 20s

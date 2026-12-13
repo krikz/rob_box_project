@@ -15,8 +15,8 @@ MCP-подобная система инструментов для интегр
 **Решение**: Разбиение на модули <300 LOC с четким разделением ответственности
 
 **Документация**:
-- [Архитектура Vibe Coding](../../docs/development/VIBE_CODING_ARCHITECTURE.md) - Принципы и паттерны
-- [План рефакторинга MCP Tools](../../docs/development/REFACTORING_PLAN_MCP_TOOLS.md) - Детальный план
+- [Архитектура Vibe Coding](../../docs/development/archive/VIBE_CODING_ARCHITECTURE.md) - Принципы и паттерны
+- [План рефакторинга MCP Tools](../../docs/development/archive/REFACTORING_PLAN_MCP_TOOLS.md) - Детальный план
 - [Quick Reference для AI](../../docs/development/VIBE_CODING_QUICK_REF.md) - Быстрый справочник
 
 **Целевая структура**:

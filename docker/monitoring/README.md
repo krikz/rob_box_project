@@ -622,7 +622,7 @@ sudo ufw allow from 10.1.1.11 to any port 3100
 ## См. также
 
 - [Полное руководство по мониторингу](../../docs/guides/MONITORING_SYSTEM.md)
-- [Быстрая справка](../../docs/MONITORING_QUICK_REF.md)
+- [Быстрая справка](../../docs/guides/MONITORING_QUICK_REF.md)
 - [Гайд по развёртыванию](../../docs/deployment/MONITORING_DEPLOYMENT.md)
 
 ## Поддержка

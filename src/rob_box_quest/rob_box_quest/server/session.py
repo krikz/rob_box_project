@@ -187,6 +187,11 @@ class ClientSession:
     # Причина закрытия, названная сервером (``mark_closing``); None — сокет
     # закрыл клиент или оборвалась сеть.
     close_reason: Optional[str] = None
+    # Отчёты клиента (``client_report``, issues #5539 и #5579): когда принят последний и самая долгая тишина между
+    # ping с того момента. Строка отчёта ставит её рядом с паузой таймера ping, которую измерил сам клиент: совпали —
+    # молчал клиент, у сервера больше — ping задержала сеть.
+    last_report_monotonic: Optional[float] = None
+    report_ping_gap_s: float = 0.0
 
     def is_open(self) -> bool:
         return self.state != SessionState.CLOSED
@@ -218,9 +223,17 @@ class ClientSession:
         """Клиент прислал ping (JSON_CMD или JSON_EVENT) → сбрасываем watchdog."""
         now = now_monotonic if now_monotonic is not None else time.monotonic()
         if self.last_ping_monotonic is not None:
-            self.max_ping_gap_s = max(self.max_ping_gap_s, now - self.last_ping_monotonic)
+            gap = now - self.last_ping_monotonic
+            self.max_ping_gap_s = max(self.max_ping_gap_s, gap)
+            self.report_ping_gap_s = max(self.report_ping_gap_s, gap)
         self.ping_count += 1
         self.last_ping_monotonic = now
+
+    def take_report_ping_gap(self) -> float:
+        """Самая долгая тишина между ping с прошлого отчёта клиента, с. Отсчёт начинается заново."""
+        gap = self.report_ping_gap_s
+        self.report_ping_gap_s = 0.0
+        return gap
 
     def feed_heartbeat(self, now_monotonic: Optional[float] = None) -> None:
         """Сервер отправил heartbeat клиенту → фиксируем момент."""
