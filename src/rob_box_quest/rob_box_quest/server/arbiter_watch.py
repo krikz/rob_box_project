@@ -96,22 +96,19 @@ def arbiter_grants_floor(server: "WSSServer", session: "ClientSession") -> bool:
 
 
 def floor_refusal_reason(server: "WSSServer", session: "ClientSession") -> Optional[str]:
-    """Почему шлюз руля не пропустил команду сеанса: текст для ``ERROR{FLOOR_HELD}`` или ``None`` — молчать.
+    """Почему шлюз руля не пропустил команду движения: текст для ``ERROR{FLOOR_HELD}`` или ``None`` — молчать.
 
-    На роботе руль записан в узле за другим сеансом — «teleop_floor held by …». На площадке причину называет
-    арбитр: молчит — ``arbiter_silent``; руль у другого клиента — его имя; руль свободен — ошибки нет. Это команды,
-    которые были в пути, когда арбитр снял руль: о потере клиент уже извещён событием ``floor_lost`` и состоянием,
-    а ошибка «held by None» дописала бы на плитку ложное «руль у другого».
+    На роботе руль записан в узле за другим сеансом — «teleop_floor held by …», как было.
+
+    Консоль площадки на отброшенную команду движения ошибкой не отвечает. Чей руль, её клиент узнаёт от арбитра:
+    ``floor_lost`` и ``STATE_UPDATE`` при каждом изменении, ``arbiter_silent`` при молчании. Отброшенные команды —
+    те, что были в пути, когда руль ушёл; ошибка на них приходила бы уже после этих событий и дописывала на плитку
+    второе, менее точное пояснение («руль у другого» поверх «руль снят: нет связи»), а при молчании арбитра
+    обгоняла бы само событие (замер на стенде 13.12.2026: ``ERROR`` на 28 мс раньше ``floor_lost``).
     """
-    view = server._arbiter_floor
-    if not view.requires_arbiter:
-        return f"teleop_floor held by {server._avatar_arbiter.floor_holder!r}"
-    if view.is_silent():
-        return ARBITER_SILENT
-    holder = view.holder()
-    if holder is None or holder == session.server_client_id:
+    if server._arbiter_floor.requires_arbiter:
         return None
-    return f"teleop_floor held by {holder!r}"
+    return f"teleop_floor held by {server._avatar_arbiter.floor_holder!r}"
 
 
 async def refuse_floor_while_arbiter_silent(server: "WSSServer", ws: Any) -> bool:

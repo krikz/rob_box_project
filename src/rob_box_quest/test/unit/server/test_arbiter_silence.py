@@ -201,18 +201,21 @@ async def test_robot_console_is_unchanged(fixed_pin):
 # ── шлюз руля ────────────────────────────────────────────────────────────────
 
 
-async def test_twist_without_arbiter_is_dropped_with_the_reason(fixed_pin):
+async def test_twist_without_arbiter_is_dropped(fixed_pin):
+    """Арбитра не слышно: команда движения роботу не публикуется. Ошибкой узел не отвечает — о молчании клиент
+    знает из ``WELCOME`` (и из события, если арбитр замолчал посреди сеанса)."""
     bridge = _SpyBridge()
     server = _site_server(fixed_pin, bridge, _Clock())
     async with TestClient(TestServer(build_app(server))) as client:
-        ws, _welcome = await _enter(client, fixed_pin)
+        ws, welcome = await _enter(client, fixed_pin)
+        assert welcome["arbiter_silent"] is True
 
         await _send_twist(ws)
         frames = await _frames_for(ws, 0.3)
 
         assert bridge.twists == [], "команда движения без арбитра роботу не публикуется"
         assert bridge.heartbeats == []
-        assert _errors(frames) == [{"code": ErrorCode.FLOOR_HELD, "message": ARBITER_SILENT}]
+        assert _errors(frames) == []
         await ws.close()
 
 
@@ -235,11 +238,12 @@ async def test_twist_passes_for_the_holder_named_by_a_fresh_snapshot(fixed_pin):
         await ws.close()
 
 
-async def test_twist_in_flight_after_the_floor_was_freed_is_dropped_silently(fixed_pin):
-    """Арбитр снял руль, а команды клиента ещё в пути: их не публикуют и ошибкой не отвечают.
+@pytest.mark.parametrize("new_holder", [None, "telegram:7"])
+async def test_twist_in_flight_after_the_floor_was_lost_is_dropped_silently(fixed_pin, new_holder):
+    """Арбитр снял руль или отдал другому, а команды клиента ещё в пути: их не публикуют и ошибкой не отвечают.
 
-    О потере клиент уже извещён (``floor_lost`` и состояние). Ошибка «held by None» дописала бы на плитку
-    ложное «руль у другого».
+    О потере клиент уже извещён (``floor_lost`` и состояние). Ошибка пришла бы после них и дописала на плитку
+    второе пояснение — «руль у другого» поверх настоящей причины.
     """
     bridge = _SpyBridge()
     clock = _Clock()
@@ -248,29 +252,15 @@ async def test_twist_in_flight_after_the_floor_was_freed_is_dropped_silently(fix
         ws, welcome = await _enter(client, fixed_pin)
         me = make_server_client_id(welcome["session_id"])
         apply_arbiter_state(server, STATE_PAYLOAD, AvatarFloorSnapshot(teleop_holder=me))
-        apply_arbiter_state(server, STATE_PAYLOAD, AvatarFloorSnapshot(teleop_holder=None))
-        await _frames_for(ws, 0.2)
+        apply_arbiter_state(server, STATE_PAYLOAD, AvatarFloorSnapshot(teleop_holder=new_holder))
+        lost_frames = await _frames_for(ws, 0.2)
+        assert len(_events(lost_frames, "floor_lost")) == 1
 
         await _send_twist(ws)
         frames = await _frames_for(ws, 0.3)
 
         assert bridge.twists == []
         assert _errors(frames) == []
-        await ws.close()
-
-
-async def test_twist_while_another_client_holds_the_floor_names_that_client(fixed_pin):
-    bridge = _SpyBridge()
-    server = _site_server(fixed_pin, bridge, _Clock())
-    async with TestClient(TestServer(build_app(server))) as client:
-        ws, _welcome = await _enter(client, fixed_pin)
-        apply_arbiter_state(server, STATE_PAYLOAD, AvatarFloorSnapshot(teleop_holder="telegram:7"))
-
-        await _send_twist(ws)
-        frames = await _frames_for(ws, 0.3)
-
-        assert bridge.twists == []
-        assert _errors(frames) == [{"code": ErrorCode.FLOOR_HELD, "message": "teleop_floor held by 'telegram:7'"}]
         await ws.close()
 
 
@@ -306,10 +296,37 @@ async def test_arbiter_going_silent_tells_the_holder_then_everyone(fixed_pin):
         assert bridge.twists == [(0.0, 0.0)]
 
         await _send_twist(holder_ws)
-        await _frames_for(holder_ws, 0.2)
+        late_frames = await _frames_for(holder_ws, 0.2)
         assert bridge.twists == [(0.0, 0.0)], "после молчания команды прежнего держателя роботу не идут"
+        assert _errors(holder_frames + late_frames) == [], "о молчании говорит событие, а не ошибка на twist"
         await holder_ws.close()
         await other_ws.close()
+
+
+async def test_silence_noticed_by_a_twist_still_reads_loss_first_and_no_error(fixed_pin):
+    """Срок истёк между тиками сеанса, и первым его заметил шлюз руля на очередном twist держателя.
+
+    Клиент и тут получает ``floor_lost``, затем ``arbiter_silent`` — и никакого ``ERROR`` на сам twist. На стенде
+    13.12.2026 ошибка на twist обгоняла событие на 28 мс: она уходила сразу, а события — через очередь отправки.
+    """
+    bridge = _SpyBridge()
+    clock = _Clock()
+    server = _site_server(fixed_pin, bridge, clock)
+    async with TestClient(TestServer(build_app(server))) as client:
+        ws, welcome = await _enter(client, fixed_pin)
+        me = make_server_client_id(welcome["session_id"])
+        apply_arbiter_state(server, STATE_PAYLOAD, AvatarFloorSnapshot(teleop_holder=me))
+        await _frames_for(ws, 0.15)
+        bridge.twists.clear()
+
+        clock.advance(MAX_AGE_S + 0.1)
+        await _send_twist(ws)
+        frames = await _frames_for(ws, 0.5)
+
+        assert [body["type"] for ftype, body in frames if ftype == FrameType.JSON_EVENT] == ["floor_lost", ARBITER_SILENT]
+        assert _errors(frames) == []
+        assert bridge.twists == [(0.0, 0.0)], "вместо команды стика роботу ушёл один нулевой twist"
+        await ws.close()
 
 
 async def test_silence_with_a_foreign_holder_sends_no_zero_twist(fixed_pin):
