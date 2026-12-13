@@ -552,6 +552,7 @@ jobs:
             tests/unit/scripts/test_remove_dead_mapping_state.py \
             tests/unit/scripts/test_restart_bloated_router.py \
             tests/unit/scripts/test_robbox_aliases_targets.py \
+            tests/unit/scripts/test_ros_cli_time_limit.py \
             tests/unit/scripts/test_scsynth_block_bench.py \
             tests/unit/scripts/test_setup_vision_pi_swap.py \
             tests/unit/scripts/test_setup_vision_pi_systemd_unit.py \

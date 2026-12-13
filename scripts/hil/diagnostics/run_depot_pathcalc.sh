@@ -59,7 +59,7 @@ capture_pathcalc_snapshot() {
 capture_pathcalc() {
     main "docker logs nav2 2>&1" >"$ART/nav2_error.log" 2>&1
     grep -E 'calcPath|best_pose|potarr|stc|reason|Failed to create a plan from potential' "$ART/nav2_error.log" >"$ART/calcPath_error.log" || true
-    main "timeout 60 docker exec nav2 /ros_scripts/ros_tool.sh bash -c \"source /opt/ros/humble/setup.bash; echo REQUEST_UTC=\\\$(date -u +%FT%TZ); echo REQUEST_ROS; ros2 topic echo /clock --once; ros2 service call /global_costmap/get_costmap nav2_msgs/srv/GetCostmap '{}'; rc=\\\$?; echo RESPONSE_UTC=\\\$(date -u +%FT%TZ); echo RESPONSE_ROS; ros2 topic echo /clock --once; exit \\\$rc\"" >"$ART/get_costmap_error.log" 2>&1
+    main "docker exec nav2 /ros_scripts/ros_tool.sh -t 60 bash -c \"source /opt/ros/humble/setup.bash; echo REQUEST_UTC=\\\$(date -u +%FT%TZ); echo REQUEST_ROS; ros2 topic echo /clock --once; ros2 service call /global_costmap/get_costmap nav2_msgs/srv/GetCostmap '{}'; rc=\\\$?; echo RESPONSE_UTC=\\\$(date -u +%FT%TZ); echo RESPONSE_ROS; ros2 topic echo /clock --once; exit \\\$rc\"" >"$ART/get_costmap_error.log" 2>&1
     local costmap_rc=$?
     echo "GET_COSTMAP_RC=$costmap_rc $(date -u +%FT%TZ)" >>"$ART/monitor_verdict.log"
     [ "$costmap_rc" -eq 0 ] || return 1
