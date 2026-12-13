@@ -38,12 +38,25 @@ export interface FloorHolder {
   sinceMs: number;
 }
 
+/**
+ * Последнее событие арбитра (``last_event`` состояния). Сейчас арбитр пишет туда одно событие —
+ * ``dead_man_trip``: его сторож снял руль у ``clientId``, потому что 0,5 с не получал от него heartbeat.
+ */
+export interface SupervisorEvent {
+  kind: string;
+  clientId: string;
+  /** ``args.trip_count``: который раз сторож снял руль у этого клиента; null — счётчика в событии нет. */
+  tripCount: number | null;
+}
+
 export interface SupervisorState {
   mode: AvatarMode;
   teleopFloor: FloorHolder;
   voiceFloor: FloorHolder;
   /** Когда сервер прислал это состояние (мс с epoch). */
   updatedMs: number;
+  /** Последнее событие арбитра; null или нет поля — событий не было. */
+  lastEvent?: SupervisorEvent | null;
 }
 
 /** Каркас для случая «STATE_UPDATE ещё не пришёл» — отличается от «свободен». */
@@ -63,6 +76,22 @@ function asFloorHolder(raw: unknown): FloorHolder | null {
   return {
     clientId: typeof cid === "string" ? cid : cid === null ? null : null,
     sinceMs: typeof since === "number" && Number.isFinite(since) ? since : 0
+  };
+}
+
+function asSupervisorEvent(raw: unknown): SupervisorEvent | null {
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const m = raw as Record<string, MsgpackValue>;
+  if (typeof m.kind !== "string" || typeof m.client_id !== "string") return null;
+  const args = m.args;
+  const trip =
+    args !== null && args !== undefined && typeof args === "object" && !Array.isArray(args)
+      ? (args as Record<string, MsgpackValue>).trip_count
+      : undefined;
+  return {
+    kind: m.kind,
+    clientId: m.client_id,
+    tripCount: typeof trip === "number" && Number.isFinite(trip) ? trip : null
   };
 }
 
@@ -104,7 +133,8 @@ export function parseSupervisorState(map: unknown): SupervisorState | null {
     mode,
     teleopFloor: teleop ?? { clientId: null, sinceMs: 0 },
     voiceFloor: voice ?? { clientId: null, sinceMs: 0 },
-    updatedMs
+    updatedMs,
+    lastEvent: asSupervisorEvent(m.last_event)
   };
 }
 
@@ -250,6 +280,7 @@ export const ARM_NOTES = {
   unknownFloor: "нет данных о руле",
   takenByOther: "руль забрал другой",
   takenByRobot: "руль снят роботом",
+  silence: "руль снят: нет связи",
   linkLost: "связь прервалась",
   connectionClosed: "соединение закрыто"
 } as const;
@@ -276,6 +307,37 @@ export function armNoteLines(note: string): string[] {
     }
   }
   return lines;
+}
+
+/**
+ * Руль был наш и перестал — что написать на плитке.
+ *
+ * Арбитр пишет в состояние последнее срабатывание своего сторожа (``last_event``: ``dead_man_trip`` с
+ * ``client_id`` и счётчиком). Если в состоянии, где руля у нас уже нет, это событие про нас и в прежнем состоянии
+ * его не было — руль снят из-за тишины: 0,5 с робот не получал от консоли heartbeat. Иначе причина клиенту
+ * неизвестна (смена режима, перезапуск арбитра), и плитка её не выдумывает: «руль снят роботом».
+ *
+ * @param prev         состояние до этого обновления (в нём руль был наш)
+ * @param next         состояние, в котором руля у нас нет; null — состояние потеряно
+ * @param mySessionId  наш ``session_id`` или ``quest:<uuid>``
+ */
+export function floorLossNote(
+  prev: SupervisorState | null,
+  next: SupervisorState | null,
+  mySessionId: string | null
+): string {
+  if ((next?.teleopFloor.clientId ?? null) !== null) return ARM_NOTES.takenByOther;
+  const event = next?.lastEvent ?? null;
+  if (event !== null && event.kind === "dead_man_trip" && sameFloorClient(event.clientId, mySessionId)) {
+    const before = prev?.lastEvent ?? null;
+    const alreadySeen =
+      before !== null &&
+      before.kind === event.kind &&
+      before.clientId === event.clientId &&
+      before.tripCount === event.tripCount;
+    if (!alreadySeen) return ARM_NOTES.silence;
+  }
+  return ARM_NOTES.takenByRobot;
 }
 
 /**

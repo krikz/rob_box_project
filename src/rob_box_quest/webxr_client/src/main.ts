@@ -75,6 +75,7 @@ import {
   armNoteStillTrue,
   armStickDecision,
   floorLabel,
+  floorLossNote,
   floorRefusalNote,
   questServerClientId,
   supervisorEffect,
@@ -1325,6 +1326,7 @@ export function bootstrap(opts: BootstrapOptions): {
   }
 
   function applySupervisorState(next: SupervisorState | null): void {
+    const before = supervisorState;
     supervisorState = next;
     if (next !== null) noteTeleopFloor(next.teleopFloor.clientId, true);
     syncTarsInfo();
@@ -1343,7 +1345,7 @@ export function bootstrap(opts: BootstrapOptions): {
       // fsm.reset() оптимистично считает руль своим; состояние только что сказало обратное.
       fsm.setHasFloor(false);
       const newHolder = next?.teleopFloor.clientId ?? null;
-      disarmLocally(takenWhileArmed ? (newHolder ? ARM_NOTES.takenByOther : ARM_NOTES.takenByRobot) : null);
+      disarmLocally(takenWhileArmed ? floorLossNote(before, next, supervisorMyClientId) : null);
       if (takenWhileArmed) {
         // eslint-disable-next-line no-console
         console.warn("[quest] supervisor: teleop-floor revoked → DISARM", { newHolder });
