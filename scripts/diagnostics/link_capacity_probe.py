@@ -13,6 +13,14 @@
     отдающий:    python3 scripts/diagnostics/link_capacity_probe.py source 55002 --seconds 8
     забирающий:  python3 scripts/diagnostics/link_capacity_probe.py fetch <адрес отдающего> 55002
 
+Ровная подача: `--pace-mbit N` у `send` и `source` — сокет шлёт не быстрее N Мбит/с (`SO_MAX_PACING_RATE`, root не
+нужен). Так отличают потери от всплесков (пачка пакетов приходит в узкое место разом) от потерь самого пути:
+13.12.2026 поток, ограниченный 18 Мбит/с, повторял 0,56 % сегментов, а поток без ограничения на той же скорости —
+2,35 %. Скорость при ровной подаче читайте у приёмника: отправитель считает отданное в сокет, а часть этого ещё
+стоит в буфере.
+
+    python3 scripts/diagnostics/link_capacity_probe.py send <адрес приёмника> 55001 --seconds 10 --pace-mbit 18
+
 На плате робота файл не нужен, скрипт идёт из stdin:
 
     ssh <плата> 'python3 - send <адрес katana> 55001 --seconds 12' < scripts/diagnostics/link_capacity_probe.py
@@ -25,9 +33,11 @@
 (N повторённых сегментов), `data_segs_out`, `rtt`. Доля повторов N / data_segs_out в процентах показывает, теряет ли
 путь пакеты под нагрузкой.
 
-Замер 13.12.2026, Main Pi -> katana через роутер робота (Cudy WR1200E, Wi-Fi 2,4 ГГц, 20 МГц): с робота 36 Мбит/с
-вместе с потоком шлюза (проба 20,0 + шлюз 16,4), повторов 1,5-2,4 %; обратно тем же радио 66 Мбит/с, повторов
-0,15 %. Сигнал и скорость эфира были высшие: узким местом оказалась передача роутера робота.
+Замеры 13.12.2026, Main Pi -> katana через роутер робота (Cudy WR1200E, Wi-Fi 2,4 ГГц, 20 МГц). С робота
+36 Мбит/с вместе с потоком шлюза (проба 20,0 + шлюз 16,4), повторов 1,5-2,4 %; обратно тем же радио 66 Мбит/с,
+повторов 0,15 %. Сигнал и скорость эфира были высшие. Узким местом оказались всплески: Main Pi отдавала окно TCP
+пачкой, роутер ронял её хвост. С ровной отправкой на плате (`tc qdisc replace dev eth0 root fq`) тот же линк дал
+56 Мбит/с (проба 39 + шлюз 17), повторов 0,2-0,4 %.
 """
 
 from __future__ import annotations
@@ -42,6 +52,8 @@ from dataclasses import dataclass, field
 BLOCK = b"\x5a" * 65536
 #: Приёмник закрывает соединение, если данных нет столько секунд: отправитель пропал, ждать нечего.
 RECEIVE_IDLE_SECONDS = 15.0
+#: Номер опции сокета в Linux (asm-generic/socket.h). В модуле socket она есть не во всех сборках Python.
+SO_MAX_PACING_RATE = getattr(socket, "SO_MAX_PACING_RATE", 47)
 
 
 def megabits(byte_count: int, seconds: float) -> float:
@@ -156,9 +168,16 @@ def socket_state(socket_filter: str) -> str:
     return " | ".join(lines[1:]) if len(lines) > 1 else "ss: сокет не найден"
 
 
-def send_for(connection: socket.socket, seconds: float, socket_filter: str) -> Sent:
+def pace(connection: socket.socket, megabits_per_second: float) -> None:
+    """Ограничить скорость отправки сокета: ядро само расставляет пакеты во времени. Ноль — без ограничения."""
+    if megabits_per_second > 0:
+        connection.setsockopt(socket.SOL_SOCKET, SO_MAX_PACING_RATE, int(megabits_per_second * 1e6 / 8))
+
+
+def send_for(connection: socket.socket, seconds: float, socket_filter: str, pace_mbit: float = 0.0) -> Sent:
     """Слать блоки заданное число секунд. Состояние сокета снимается один раз, на 80 % срока."""
     connection.settimeout(20.0)
+    pace(connection, pace_mbit)
     started_at = time.time()
     started = time.monotonic()
     deadline = started + seconds
@@ -194,19 +213,23 @@ def run_sink(port: int, wait_seconds: float) -> int:
     return 0
 
 
-def run_send(address: str, port: int, seconds: float) -> int:
+def run_send(address: str, port: int, seconds: float, pace_mbit: float = 0.0) -> int:
     connection = socket.create_connection((address, port), timeout=10.0)
-    emit(send_for(connection, seconds, f"dport = :{port}").lines("send"))
+    if pace_mbit > 0:
+        print(f"send: ровная подача, не быстрее {pace_mbit:g} Мбит/с", flush=True)
+    emit(send_for(connection, seconds, f"dport = :{port}", pace_mbit).lines("send"))
     return 0
 
 
-def run_source(port: int, wait_seconds: float, seconds: float) -> int:
+def run_source(port: int, wait_seconds: float, seconds: float, pace_mbit: float = 0.0) -> int:
     print(f"source: жду соединение на порту {port} до {wait_seconds:g} с", flush=True)
     accepted = accept_one(listen(port), wait_seconds)
     if accepted is None:
         print("source: соединения не было", flush=True)
         return 1
-    emit(send_for(accepted[0], seconds, f"sport = :{port}").lines("source"))
+    if pace_mbit > 0:
+        print(f"source: ровная подача, не быстрее {pace_mbit:g} Мбит/с", flush=True)
+    emit(send_for(accepted[0], seconds, f"sport = :{port}", pace_mbit).lines("source"))
     return 0
 
 
@@ -226,10 +249,12 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     send.add_argument("address")
     send.add_argument("port", type=int)
     send.add_argument("--seconds", type=float, default=10.0)
+    send.add_argument("--pace-mbit", type=float, default=0.0, help="слать не быстрее, Мбит/с; 0 — без ограничения")
     source = modes.add_parser("source", help="принять одно соединение и слать в него")
     source.add_argument("port", type=int)
     source.add_argument("--wait", type=float, default=60.0, help="сколько секунд ждать соединение")
     source.add_argument("--seconds", type=float, default=10.0)
+    source.add_argument("--pace-mbit", type=float, default=0.0, help="слать не быстрее, Мбит/с; 0 — без ограничения")
     fetch = modes.add_parser("fetch", help="открыть соединение и посчитать принятое")
     fetch.add_argument("address")
     fetch.add_argument("port", type=int)
@@ -241,9 +266,9 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.mode == "sink":
         return run_sink(arguments.port, arguments.wait)
     if arguments.mode == "send":
-        return run_send(arguments.address, arguments.port, arguments.seconds)
+        return run_send(arguments.address, arguments.port, arguments.seconds, arguments.pace_mbit)
     if arguments.mode == "source":
-        return run_source(arguments.port, arguments.wait, arguments.seconds)
+        return run_source(arguments.port, arguments.wait, arguments.seconds, arguments.pace_mbit)
     return run_fetch(arguments.address, arguments.port)
 
 

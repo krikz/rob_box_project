@@ -105,6 +105,85 @@ def test_socket_state_is_read_once_and_reported(socket_filters):
     assert sent.lines("send")[1] == "send: сокет на 0-й секунде: cwnd:20 retrans:0/470 data_segs_out:19938"
 
 
+needs_linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="SO_MAX_PACING_RATE есть только в Linux")
+
+
+class RecordingSocket:
+    """Вместо сокета: помнит, какие опции ему поставили."""
+
+    def __init__(self):
+        self.options = []
+
+    def setsockopt(self, level, name, value):
+        self.options.append((level, name, value))
+
+
+def test_pace_sets_the_rate_in_bytes_per_second():
+    connection = RecordingSocket()
+    probe.pace(connection, 18.0)
+    assert connection.options == [(socket.SOL_SOCKET, probe.SO_MAX_PACING_RATE, 2_250_000)]
+
+
+def test_pace_of_zero_leaves_the_socket_alone():
+    connection = RecordingSocket()
+    probe.pace(connection, 0.0)
+    assert connection.options == []
+
+
+@needs_linux
+def test_paced_sender_is_held_at_the_limit(socket_filters):
+    """Ровная подача на петле: без неё здесь гигабиты, с ней приёмник видит заданные 40 Мбит/с."""
+    server = probe.listen(0)
+    port = server.getsockname()[1]
+    box = {}
+    thread = threading.Thread(
+        target=lambda: box.update(received=probe.receive(*probe.accept_one(server, 5.0))), daemon=True
+    )
+    thread.start()
+    connection = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+    probe.send_for(connection, 0.5, f"dport = :{port}", pace_mbit=40.0)
+    thread.join(20.0)
+
+    assert 20.0 <= box["received"].average() <= 52.0
+
+
+def test_command_line_passes_the_pace_to_the_sender(socket_filters, monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(probe, "pace", lambda _connection, megabits_per_second: asked.append(megabits_per_second))
+    port = free_port()
+    codes = {}
+    sink = threading.Thread(
+        target=lambda: codes.update(sink=probe.main(["sink", str(port), "--wait", "5"])), daemon=True
+    )
+    sink.start()
+    codes["send"] = send_when_listening(["send", "127.0.0.1", str(port), "--seconds", "0.2", "--pace-mbit", "18"])
+    sink.join(10.0)
+
+    assert codes == {"sink": 0, "send": 0}
+    assert asked == [18.0]
+    assert "send: ровная подача, не быстрее 18 Мбит/с" in capsys.readouterr().out
+
+
+def test_command_line_passes_the_pace_to_the_source(socket_filters, monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(probe, "pace", lambda _connection, megabits_per_second: asked.append(megabits_per_second))
+    port = free_port()
+    codes = {}
+    source = threading.Thread(
+        target=lambda: codes.update(
+            source=probe.main(["source", str(port), "--wait", "5", "--seconds", "0.2", "--pace-mbit", "12"])
+        ),
+        daemon=True,
+    )
+    source.start()
+    codes["fetch"] = send_when_listening(["fetch", "127.0.0.1", str(port)])
+    source.join(10.0)
+
+    assert codes == {"source": 0, "fetch": 0}
+    assert asked == [12.0]
+    assert "source: ровная подача, не быстрее 12 Мбит/с" in capsys.readouterr().out
+
+
 def test_accept_one_gives_up_and_closes_the_listener():
     server = probe.listen(0)
     assert probe.accept_one(server, 0.2) is None
