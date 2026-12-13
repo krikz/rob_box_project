@@ -9,6 +9,7 @@ import re
 import socket
 import struct
 import sys
+import threading
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -237,6 +238,93 @@ def test_failed_boot_is_reported_and_retried_on_next_use(monkeypatch, tmp_path):
     assert runtime.context()["SynthDefs"] is rt.SynthDefs  # следующий заказ музыки поднимает снова
 
 
+# --------------------------------------------------------------------------- подъём в фоне (#5636)
+
+
+def _held_boot(monkeypatch, runtime):
+    """Подъём стоит на отправке SynthDef-ов, пока тест не отпустит: ``(вошёл, отпустить)``."""
+    inside, release = threading.Event(), threading.Event()
+    real_load = runtime._load_synthdefs
+
+    def held_load(rt):
+        runtime._synthdefs_added.add("first-of-many")  # часть синтов уже отправлена
+        inside.set()
+        assert release.wait(5)
+        real_load(rt)
+
+    monkeypatch.setattr(runtime, "_load_synthdefs", held_load)
+    return inside, release
+
+
+def test_background_boot_returns_at_once_and_holds_nobody_until_ready(monkeypatch, tmp_path):
+    """#5636: подъём (на роботе 31 с) идёт в своём потоке; пока он идёт, контекст пуст и никого не ждёт."""
+    rt = _fake_renardo(monkeypatch, tmp_path, {"pluck": SimpleNamespace(add=Mock())})
+    runtime, _ = _runtime(sclang_log_path=str(tmp_path / "absent.log"))
+    inside, release = _held_boot(monkeypatch, runtime)
+    thread = runtime.boot_in_background()
+    assert inside.wait(5)
+    assert runtime.booting and not runtime.available
+    assert runtime.context() == {}  # заказ и стоп не висят до конца подъёма и не поднимают второй раз
+    assert runtime.known_synth_names() is None  # отправлена часть синтов: это ещё не «всё, что есть»
+    release.set()
+    thread.join(5)
+    assert not thread.is_alive() and runtime.available and not runtime.booting
+    assert runtime.context()["SynthDefs"] is rt.SynthDefs
+    assert "pluck" in runtime.known_synth_names()
+    assert rt.SynthDefs["pluck"].add.call_count == 1
+
+
+def test_background_boot_flag_is_up_before_the_thread_runs(monkeypatch):
+    """Заказ, пришедший раньше, чем поток взял замок, не начинает второй подъём в своём потоке."""
+    runtime, _ = _runtime()
+    started = []
+    monkeypatch.setattr(rr, "threading",  # только в модуле рантайма: настоящий threading тесту ещё нужен
+                        SimpleNamespace(Thread=lambda **kw: SimpleNamespace(start=lambda: started.append(kw))))
+    runtime.boot_in_background()
+    assert runtime.booting and runtime.context() == {}
+    assert started[0]["target"] == runtime.boot and started[0]["daemon"] is True
+
+
+def test_own_boot_call_waits_for_the_background_boot_and_does_not_boot_twice(monkeypatch, tmp_path):
+    sent = {f"s{i}": SimpleNamespace(add=Mock()) for i in range(3)}
+    _fake_renardo(monkeypatch, tmp_path, dict(sent))  # копия: подъём дописывает в словарь SC-only синты
+    runtime, _ = _runtime(sclang_log_path=str(tmp_path / "absent.log"))
+    inside, release = _held_boot(monkeypatch, runtime)
+    thread = runtime.boot_in_background()
+    assert inside.wait(5)
+    results: list = []
+    second = threading.Thread(target=lambda: results.append(runtime.boot()))
+    second.start()
+    second.join(0.2)
+    assert second.is_alive()  # ждёт на замке
+    release.set()
+    thread.join(5)
+    second.join(5)
+    assert results == [True] and not runtime.booting
+    assert [sdef.add.call_count for sdef in sent.values()] == [1, 1, 1]
+
+
+def test_failed_background_boot_drops_the_flag_and_the_next_order_retries(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "renardo_lib", None)  # импорт падает
+    monkeypatch.setitem(sys.modules, "renardo_lib.runtime", None)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    runtime, warnings = _runtime()
+    runtime.boot_in_background().join(5)
+    assert not runtime.booting and not runtime.available  # «не поднялся», а не вечное «поднимается»
+    assert "Renardo не поднялся" in warnings[-1] and runtime.last_error
+    rt = _fake_renardo(monkeypatch, tmp_path, {"pluck": SimpleNamespace(add=Mock())})
+    assert runtime.context()["SynthDefs"] is rt.SynthDefs
+
+
+def test_background_boot_of_a_ready_runtime_leaves_no_flag(monkeypatch, tmp_path):
+    _fake_renardo(monkeypatch, tmp_path, {"pluck": SimpleNamespace(add=Mock())})
+    runtime, _ = _runtime(sclang_log_path=str(tmp_path / "absent.log"))
+    assert runtime.boot() is True
+    runtime.boot_in_background().join(5)
+    assert runtime.available and not runtime.booting
+
+
 # --------------------------------------------------------------------------- проба синтов (13.08, 19.08)
 
 
@@ -310,8 +398,13 @@ def test_palette_is_what_sclang_confirmed_in_scsynth(tmp_path):
     assert not ({"sine", "siren"} & known) and known <= set(preload)
     assert "masterfilter" not in known and "masterlimiter" not in known
     assert {"epiano", "sinepad", "supersawlead"} <= known
+    infos: list = []
+    runtime.attach_logger(SimpleNamespace(warning=warnings.append, info=infos.append, error=warnings.append))
     runtime._log_synth_truth()
-    assert "#2838" in warnings[0] and "'sine'" in warnings[0]
+    assert "#2838" in infos[0] and "'sine'" in infos[0]
+    # #5636: сводка палитры - обычное состояние, а не [WARN] в журнале и в счёте предупреждений каждой выкатки
+    assert warnings == []
+    assert not re.search(r"\b(warn|warning)\b", infos[0], re.IGNORECASE)  # слово-признак проверки журналов выкатки
 
 
 def test_unverified_fallback_when_sclang_log_is_missing(tmp_path):
@@ -347,3 +440,22 @@ def test_runtime_feeds_the_v2_adapter(monkeypatch):
     assert sent and sent[0][:2] == ("/n_set", 999)  # сброс мастер-шины при старте адаптера
     assert adapter.check(SimpleNamespace(synths=frozenset(), samples=frozenset(), sample_files=frozenset())) == (
         "renardo_unavailable", "нет Clock/Samples в контексте Renardo")
+
+
+def test_adapter_refuses_with_booting_while_the_runtime_boots(monkeypatch):
+    """#5636: пока идёт подъём, заказ получает ``renardo_booting`` (не «недоступен»), а стоп деки не ждёт."""
+    from rob_box_mcp_tools.engine.renardo_adapter import ENGINE_BOOTING, RenardoAdapter
+
+    runtime, _ = _runtime()
+    monkeypatch.setattr(runtime, "send_osc", lambda *a: None)
+    monkeypatch.setattr(runtime, "boot", lambda: pytest.fail("во время подъёма второй подъём не начинается"))
+    program = SimpleNamespace(synths=frozenset(), samples=frozenset(), sample_files=frozenset())
+    adapter = RenardoAdapter(runtime.context, runtime.known_synth_names, runtime.send_osc,
+                             booting=lambda: runtime.booting)
+    runtime._booting = True
+    reason, detail = adapter.check(program)
+    assert reason == ENGINE_BOOTING == "renardo_booting" and "поднимается" in detail
+    adapter.stop()
+    runtime._booting = False
+    monkeypatch.setattr(runtime, "boot", lambda: False)
+    assert adapter.check(program)[0] == "renardo_unavailable"

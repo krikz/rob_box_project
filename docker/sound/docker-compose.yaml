@@ -574,6 +574,10 @@ services:
       # на 127.0.0.1:WS_PORT. На плате — все адреса, как было: порт виден только во внутренней сети робота.
       # На площадке стек задаёт 127.0.0.1 (docker/site/compose.site.yaml, #5408).
       - WS_HOST=${QUEST_WS_HOST:-0.0.0.0}
+      # Срок свежести снимка арбитра, с (start_quest.sh → arbiter_state_max_age_s). 0 — срока нет: арбитр
+      # работает на этой же плате, и узел слышит его всегда. На площадке срок включён: там без свежего
+      # /avatar/state руль неизвестен (docker/site/compose.site.yaml, #5621).
+      - QUEST_ARBITER_STATE_MAX_AGE_S=0
       # Фиксированный PIN для dev-сессий. Если задан — используется вместо
       # случайного из generate_pin(). Чтобы перебить: export QUEST_PIN=XXXXXX
       # до docker compose up, либо через .env (QUEST_PIN=XXXXXX).

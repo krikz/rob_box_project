@@ -674,12 +674,22 @@ make audit                             # G-Architecture Audit (статичес�
 make ci WF="G-Run Tests" JOB=unit-tests
 make lint CI_FLAGS="-j python-lint --step 'CC-budget'"
 make lint CI_FLAGS="--with-install"    # выполнить и шаги Install … (по умолчанию SKIP)
+make lint CI_FLAGS="-j unit-tree-tests"                        # каталог tests/unit: четыре доли подряд
+make lint CI_FLAGS="-j unit-tree-tests --step 'доля 2 из 4'"   # одна доля каталога
 ```
 
 Раннер печатает по каждому шагу PASS / FAIL / WARN (continue-on-error) / SKIP.
 SKIP — это не «прошло»: `uses:`-шаги, шаги с `${{ }}` и `Install …` не
 выполняются и так и помечаются. Self-hosted job'ы (сборка, деплой, робот)
 раннер не трогает — для сборки есть `build.py`.
+
+Job со `strategy.matrix` раннер исполняет по разу на каждое сочетание значений, по очереди:
+`${{ matrix.<ключ> }}` в имени, `env:` и теле шага заменяется значением, сочетание названо в итоге
+(`unit-tree-tests[shard=2]`). В CI такие job'ы идут разом, локально — подряд. Матрицу с `include`,
+`exclude` или из выражения раннер не разворачивает: её шаги остаются SKIP.
+
+Каталог `tests/unit` в CI идёт четырьмя долями (`pytest tests/unit --shard K/4`, ключ даёт
+`tests/unit/conftest.py`). Целиком, без долей: `python -m pytest tests/unit -o addopts=""`.
 
 `act` по-прежнему можно запускать для проверки логики workflow (общий `.actrc`
 удалён по ADR-0166: он ссылался на несуществующий workflow), но для повседневной

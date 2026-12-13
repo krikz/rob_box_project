@@ -173,6 +173,51 @@ describe("Connection handshake (loopback)", () => {
     );
   });
 
+  it("passes WELCOME.arbiter_silent to the listener; a missing field means the arbiter is heard (#5621)", async () => {
+    async function welcomeSeenBy(welcome: Record<string, unknown>): Promise<unknown[]> {
+      const server = FakeWebSocket.makeServer();
+      const client = FakeWebSocket.reserveClient();
+      FakeWebSocket.link(client, server);
+      let seen: unknown[] = [];
+      const conn = new Connection(
+        {
+          url: "ws://test",
+          clientVersion: "0.1.0",
+          pin: "123456",
+          autoReconnect: false,
+          pingIntervalMs: 100_000,
+          WebSocketCtor: FakeWebSocket as unknown as new (url: string, protocols?: string | string[]) => WebSocket
+        },
+        { onWelcome: (...args) => (seen = args) }
+      );
+      conn.connect();
+      client.dispatchOpen();
+      server.dispatchOpen();
+      server.send(
+        encodeJsonFrame(FrameType.WELCOME, 0, {
+          server_version: "0.1.0",
+          session_id: "s",
+          server_time_ms: 7,
+          ...welcome
+        }) as unknown as ArrayBuffer
+      );
+      await new Promise<void>((r) => setTimeout(r, 0));
+      conn.close();
+      return seen;
+    }
+
+    // Консоль площадки без связи с роботом: держателя нет, но это не «руль свободен».
+    expect(await welcomeSeenBy({ teleop_floor_held_by: null, arbiter_silent: true })).toEqual(["s", 7, null, true]);
+    expect(await welcomeSeenBy({ teleop_floor_held_by: "quest:s", arbiter_silent: false })).toEqual([
+      "s",
+      7,
+      "quest:s",
+      false
+    ]);
+    // Сервер до #5621 поля не шлёт.
+    expect(await welcomeSeenBy({ teleop_floor_held_by: null })).toEqual(["s", 7, null, false]);
+  });
+
   it("does not write a console line per received frame (issue #5579)", async () => {
     const server = FakeWebSocket.makeServer();
     const client = FakeWebSocket.reserveClient();

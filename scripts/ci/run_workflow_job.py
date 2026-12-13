@@ -15,6 +15,11 @@
     чекаут — это ваш рабочий каталог, python — ваш;
   * шаги с `${{ ... }}` в теле пропускает (контекстов GitHub локально нет) —
     они печатаются как SKIP, а не выдаются за пройденные;
+  * job со `strategy.matrix` из простых списков исполняет по разу на каждое
+    сочетание значений, по очереди; `${{ matrix.<ключ> }}` в имени, `env:` и
+    теле шага заменяется значением. Так `unit-tree-tests` из G-Lint Code
+    прогоняет каталог tests/unit четырьмя долями подряд. Матрицу с `include`,
+    `exclude` или из выражения не разворачивает: её шаги остаются SKIP;
   * шаги `Install …` по умолчанию пропускает (не ставим пакеты в вашу
     систему без спроса) — `--with-install`, чтобы выполнить;
   * `continue-on-error: true` → WARN (как в CI: job не валится);
@@ -32,6 +37,7 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import os
 import re
 import subprocess
@@ -46,6 +52,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 EXPR = re.compile(r"\$\{\{.*?\}\}", re.S)
 INSTALL = re.compile(r"^\s*install\b", re.I)
+MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}")
 
 
 def resolve_workflow(name: str) -> Path:
@@ -75,6 +82,45 @@ def runs_on_hosted(job: dict) -> bool:
     ro = job.get("runs-on", "")
     labels = ro if isinstance(ro, list) else [ro]
     return any(str(label).startswith("ubuntu-") for label in labels)
+
+
+def matrix_combinations(job: dict) -> list[dict[str, str]]:
+    """Сочетания значений `strategy.matrix`; `[{}]` - матрицы нет или она не из простых списков.
+
+    `include`/`exclude` и матрица из выражения (`${{ fromJson(...) }}`) не разворачиваются: набор сочетаний
+    там зависит от правил GitHub, а раннер не должен исполнять не тот набор, что CI.
+    """
+    matrix = (job.get("strategy") or {}).get("matrix")
+    if not isinstance(matrix, dict) or not matrix:
+        return [{}]
+    if not all(isinstance(values, list) and values for values in matrix.values()):
+        return [{}]
+    # include и exclude - списки словарей: матрица с ними отсекается здесь же.
+    if any(
+        isinstance(value, (dict, list))
+        for values in matrix.values()
+        for value in values
+    ):
+        return [{}]
+    keys = list(matrix)
+    return [
+        {
+            key: str(value).lower() if isinstance(value, bool) else str(value)
+            for key, value in zip(keys, combo)
+        }
+        for combo in itertools.product(*(matrix[key] for key in keys))
+    ]
+
+
+def with_matrix(value, combo: dict[str, str]):
+    """Подставить `${{ matrix.<ключ> }}` в строку или в значения словаря; неизвестный ключ остаётся выражением."""
+    if isinstance(value, dict):
+        return {key: with_matrix(item, combo) for key, item in value.items()}
+    if not isinstance(value, str):
+        return value
+    return MATRIX_REF.sub(
+        lambda found: combo.get(found.group(1), found.group(0)), value
+    )
 
 
 def plain_env(mapping: dict | None) -> tuple[dict[str, str], list[str]]:
@@ -167,10 +213,32 @@ def main(argv: list[str] | None = None) -> int:
         defaults = ((job.get("defaults") or {}).get("run") or {}) or (
             (wf.get("defaults") or {}).get("run") or {}
         )
+        combos = matrix_combinations(job)
+        plan = [
+            (combo, idx, step)
+            for combo in combos
+            for idx, step in enumerate(job.get("steps") or [], 1)
+        ]
         print(f"\n════ job {job_id} ({job.get('name', job_id)}) ════")
-        for idx, step in enumerate(job.get("steps") or [], 1):
+        if len(combos) > 1:
+            print(f"  matrix: {len(combos)} сочетаний, по очереди")
+        shown_variant = None
+        for combo, idx, step in plan:
+            variant = ",".join(f"{key}={value}" for key, value in combo.items())
+            job_label = f"{job_id}[{variant}]" if variant else job_id
+            if variant and variant != shown_variant:
+                shown_variant = variant
+                print(f"  ── {variant} ──")
+            step = {
+                **step,
+                **{
+                    key: with_matrix(step[key], combo)
+                    for key in ("name", "run", "env")
+                    if key in step
+                },
+            }
             name = step.get("name") or step.get("uses") or f"step {idx}"
-            label = f"{job_id} › {name}"
+            label = f"{job_label} › {name}"
 
             def record(status: str, note: str = "", secs: float = 0.0) -> None:
                 results.append((status, label, note, secs))
@@ -208,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
                 record("PLAN")
                 continue
 
-            script = tmp / f"{job_id}-{idx}.sh"
+            script = tmp / f"{job_id}-{len(results)}-{idx}.sh"
             script.write_text(body, encoding="utf-8")
             for f in (
                 "GITHUB_OUTPUT",
