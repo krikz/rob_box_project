@@ -3535,8 +3535,9 @@ class TTSNode(Node):
             "prefetch": False,  # True - аудио взято из готового пред-синтеза (commit=true после commit=false)
             "used_voice": None,  # issue #1229 — фактический голос
             "result": {},  # последний result от MiniMax (already_published etc.)
-            # #3930 — в динамик можно потоком (пред-синтез, шлем, бурундук — целиком).
+            # #3930 — в динамик можно потоком (пред-синтез и бурундук — целиком). Шлем: ``tts_stream.wanted`` (#5710).
             "stream_ok": tts_stream.allowed(self, sink),
+            "speech_id": speech_id,  # #5710 — поток в шлем: ключ кусков и признак отмены
             "beat_s": beat_s,  # #4241 — такт рэпа: ``prepare`` адаптера ставит паузы (MiniMax) или пишет «без такта»
         }
         try:
@@ -3899,17 +3900,20 @@ class TTSNode(Node):
         try:
             # #4241 — паузы такта рэпа MiniMax ``<#x#>`` ставит адаптер по ``beat_s`` реплики (ADR-0160 §2.5).
             text = minimax_text(text, ctx.get("beat_s", 0.0), self.get_logger().info)
-            if ctx.get("stream_ok") and self.minimax_streaming:
-                # #3930 — звук с первых кусков; в ctx["audio_np"] — PcmStream.
+            if tts_stream.wanted(self, ctx, sink):
+                # #3930 — звук с первых кусков; в ctx["audio_np"] — PcmStream. #5710 — в шлем: куски
+                # уходят оператору по мере синтеза, в ctx["audio_np"] — реплика целиком.
                 self.get_logger().info("🔊 Синтез через MiniMax T2A v2 (поток)...")
-                result = tts_stream.open_for_playback(
+                result = tts_stream.open_for_sink(
                     self,
+                    sink,
                     text,
                     TTSNode._minimax_settings(
                         self, _mm_voice, language,
                         sample_rate=self.audio_output_sample_rate,
                     ),
                     budget_deadline,
+                    ctx.get("speech_id"),
                 )
             else:
                 self.get_logger().info("🔊 Синтез через MiniMax T2A v2 (HTTP)...")
