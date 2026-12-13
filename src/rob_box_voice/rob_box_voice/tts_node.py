@@ -105,7 +105,7 @@ from .core.voice_owner import attach_voice_owner
 
 # ADR-0150 PR-3 (#3688) — tts_node владелец речи: SpeechRequest/Cancel/Event,
 # огибающая. Старых JSON-входов речи нет (PR-15 часть 15-core, #3711).
-from .core import tts_cut, tts_pieces, tts_stream
+from .core import headset_audio, tts_cut, tts_pieces, tts_stream
 from .core.speech_owner import SpeechOwner, owner_of
 from .core.speech_timing import PREFETCH_PROVIDER
 from rob_box_dialog_host.tts_voice_registry import (
@@ -3586,6 +3586,7 @@ class TTSNode(Node):
                 ctx["result"],
                 voice,
                 ctx["used_voice"],
+                speech_id,
             )
 
             raw_duration_sec: float = (
@@ -4180,11 +4181,14 @@ class TTSNode(Node):
         result: dict,
         voice: Optional[str],
         used_voice: Optional[str],
+        speech_id: Optional[str] = None,
     ) -> None:
         """Публикация аудио в ROS-топик + provider_state.
 
         ADR-0055 / issue #1993 — sink="headset" → ``/avatar/tts/audio`` (ТАРС
-        в шлем), без публикации в ``/voice/audio/speech``.  Иначе — старый
+        в шлем), без публикации в ``/voice/audio/speech``: реплика уходит кусками
+        по паузам речи и с темпом (``core/headset_audio``, #5688), ``speech_id`` —
+        ключ кусков и признак отмены.  Иначе — старый
         путь в динамики робота через ``/voice/audio/speech``.  В streaming-
         режиме MiniMax каждый чанк уже опубликован до чтения следующего,
         поэтому полный буфер повторно не отправляем.
@@ -4198,7 +4202,7 @@ class TTSNode(Node):
             # (_prepare_audio_for_topic), а не исходный rate провайдера:
             # иначе PCM 16 кГц подписывается 32 кГц и ТАРС звучит ×2 («хомяк»).
             topic_audio = self._prepare_audio_for_topic(audio_np, sample_rate)
-            self._publish_headset_audio(topic_audio, self.audio_output_sample_rate)
+            headset_audio.publish_reply(self, topic_audio, self.audio_output_sample_rate, speech_id)
         else:
             self._publish_audio(self._prepare_audio_for_topic(audio_np, sample_rate))
         # Issue #1229 — после успешного синтеза публикуем фактического
@@ -4959,8 +4963,9 @@ class TTSNode(Node):
         *,
         request_id: Optional[str] = None,
     ):
-        """ADR-0055 / issue #1993 — публикация синтезированной реплики ТАРС
+        """ADR-0055 / issue #1993 — публикация одного куска реплики ТАРС
         в ``/avatar/tts/audio`` (int16 LE PCM, тот же SR, что ``/voice/audio/speech``).
+        Реплику на куски режет ``core/headset_audio.publish_reply`` (#5688).
 
         Подписчик (quest_node) заберёт чанк и через
         ``ws_server.deliver_audio(stream="operator_tts", ...)`` доставит
