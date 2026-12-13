@@ -82,4 +82,34 @@ describe("loop guard", () => {
 
     expect(guard.lastFault).toBe("plain string");
   });
+
+  it("tells the fault counter about every fault, logged or not", () => {
+    let counted = 0;
+    const guard = createLoopGuard("луч указателя", { now: () => 1000, log: () => undefined, onFault: () => (counted += 1) });
+    const failing = (): void => {
+      throw new Error("boom");
+    };
+
+    for (let frame = 0; frame < 30; frame += 1) guard.run(failing);
+
+    expect(counted).toBe(30);
+  });
+
+  it("a failure in the accounting itself does not escape either", () => {
+    const guard = createLoopGuard("прицел цели", {
+      log: () => {
+        throw new Error("journal is full");
+      },
+      onFault: () => {
+        throw new Error("counter fell over");
+      }
+    });
+
+    expect(() =>
+      guard.run(() => {
+        throw new Error("boom");
+      })
+    ).not.toThrow();
+    expect(guard.faults).toBe(1);
+  });
 });

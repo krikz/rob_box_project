@@ -666,7 +666,10 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
   nav_cancel: ({ robot, session }) => {
     const hadGoal = robot.nav.cancel(robot.now());
     session.sendEvent({ type: "nav_cancel_ack", had_goal: hadGoal });
-  }
+  },
+  // Сводка и журнал клиента: настоящий сервер пишет их в свой журнал и не отвечает; симулятору писать некуда.
+  client_report: () => undefined,
+  client_journal: () => undefined
 });
 
 /** Причины nav_goal_nack (core/nav_goal.py NACK_*). */
