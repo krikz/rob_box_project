@@ -156,3 +156,17 @@ def test_quest_node_listens_where_the_stack_says(stage: dict[str, str]) -> None:
     _run({**stage, "WS_HOST": "127.0.0.1", "FAKE_ROS2_LIFE_S": "0.3"})
     started = (Path(stage["MARKS"]) / "ros2.started").read_text(encoding="utf-8")
     assert "-p ws_host:=127.0.0.1" in started, started
+
+
+def test_arbiter_snapshot_age_is_unlimited_by_default(stage: dict[str, str]) -> None:
+    """Без QUEST_ARBITER_STATE_MAX_AGE_S — как на роботе: срока свежести снимка арбитра нет (#5621)."""
+    _run({**stage, "FAKE_ROS2_LIFE_S": "0.3"})
+    started = (Path(stage["MARKS"]) / "ros2.started").read_text(encoding="utf-8")
+    assert "-p arbiter_state_max_age_s:=0 " in started + " ", started
+
+
+def test_arbiter_snapshot_age_limit_reaches_the_node(stage: dict[str, str]) -> None:
+    """Площадка задаёт срок: узел без свежего снимка арбитра руль не выдаёт (#5621)."""
+    _run({**stage, "QUEST_ARBITER_STATE_MAX_AGE_S": "3.5", "FAKE_ROS2_LIFE_S": "0.3"})
+    started = (Path(stage["MARKS"]) / "ros2.started").read_text(encoding="utf-8")
+    assert "-p arbiter_state_max_age_s:=3.5" in started, started

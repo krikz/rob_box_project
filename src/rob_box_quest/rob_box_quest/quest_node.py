@@ -251,6 +251,29 @@ def _read_alert_thresholds(node) -> AlertThresholds:
     )
 
 
+def _declare_arbiter_state_max_age_s(node) -> float:
+    """Объявить и прочитать параметр ``arbiter_state_max_age_s`` — срок свежести снимка арбитра, секунды (#5621).
+
+    0 — срока нет: консоль на роботе, арбитр на той же плате. Стек площадки (``docker/site``) задаёт срок через
+    ``QUEST_ARBITER_STATE_MAX_AGE_S``: там арбитр слышен только через линк до робота, и без свежего
+    ``/avatar/state`` руль неизвестен — узел его не выдаёт и не держит (``server/arbiter_watch.py``).
+
+    Тип параметра не закреплён: «3» из окружения вместо «3.0» не должно ронять узел на старте. Отрицательное
+    значение читается как 0.
+    """
+    # Импорт здесь, а не в шапке: модуль читают и тесты без ROS, со своим списком заглушек.
+    from rcl_interfaces.msg import ParameterDescriptor
+
+    node.declare_parameter("arbiter_state_max_age_s", 0.0, ParameterDescriptor(dynamic_typing=True))
+    max_age_s = max(0.0, float(node.get_parameter("arbiter_state_max_age_s").value))
+    if max_age_s > 0.0:
+        node.get_logger().info(
+            f"Срок свежести снимка арбитра {max_age_s:.1f} с: без свежего /avatar/state руль неизвестен, "
+            "узел его не выдаёт (консоль площадки, #5621)"
+        )
+    return max_age_s
+
+
 class OdomMotionTracker:
     """Следит за движением робота по ``/odom`` для ROBOT_STUCK детектора.
 
@@ -1611,6 +1634,7 @@ class QuestNode(Node):
                 "любой Quest-клиент может публиковать cmd_vel_quest без floor-а. "
                 "Рекомендуемый default=True (issue #2190). Проверьте launch-файл."
             )
+        self._arbiter_state_max_age_s = _declare_arbiter_state_max_age_s(self)
         self._alert_thresholds = _read_alert_thresholds(self)
 
         # Publishers (см. twist_mux.yaml: priority 40 quest, 255 emergency).
@@ -2082,6 +2106,7 @@ class QuestNode(Node):
             bridge=NoOpBridge(),
             pin=ACTIVE_PIN,
             require_teleop_floor=self._require_teleop_floor,
+            arbiter_state_max_age_s=self._arbiter_state_max_age_s,
         )
         self.bridge = QuestBridge(
             node=self,

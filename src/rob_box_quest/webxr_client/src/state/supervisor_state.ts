@@ -282,8 +282,18 @@ export const ARM_NOTES = {
   takenByRobot: "руль снят роботом",
   silence: "руль снят: нет связи",
   linkLost: "связь прервалась",
-  connectionClosed: "соединение закрыто"
+  connectionClosed: "соединение закрыто",
+  robotSilent: "робот не отвечает"
 } as const;
+
+/**
+ * Строка тревоги в таблице статуса, пока консоль не слышит арбитр робота (#5621).
+ *
+ * Консоль площадки узнаёт о руле только от арбитра на роботе. Его снимков нет дольше срока свежести — сервер шлёт
+ * ``JSON_EVENT{arbiter_silent}`` (или ``WELCOME.arbiter_silent``), и до следующего ``STATE_UPDATE`` руль неизвестен:
+ * взвод снят, заявка на руль не уходит. Причину клиент не знает (линк до робота или сам арбитр) и не называет.
+ */
+export const ARBITER_SILENT_ALERT = "Робот не отвечает — руль недоступен";
 
 /** Знаков в строке пояснения: столько помещается на плитке кеглем ``ARM_HUD_NOTE_PX`` (captain_bridge.ts). */
 export const ARM_NOTE_LINE_CHARS = 11;
@@ -358,6 +368,8 @@ export function armNoteStillTrue(note: string, claim: FloorLabel): boolean {
  */
 export function floorRefusalNote(message: string): string {
   const reason = message.split(";", 1)[0].trim();
+  // Консоль не слышит арбитр робота (#5621): заявку передать некому.
+  if (reason === "arbiter_silent") return ARM_NOTES.robotSilent;
   // ``teleop_floor held by …`` — отказ шлюза twist на сервере: руль записан за другим сеансом.
   if (reason === "held_by_other" || reason.startsWith("teleop_floor held by")) return ARM_NOTES.heldByOther;
   if (reason.includes("timeout")) return ARM_NOTES.noAnswer;
@@ -365,8 +377,13 @@ export function floorRefusalNote(message: string): string {
   return ARM_NOTES.notGranted;
 }
 
-/** Пояснение для плитки, когда клик стика отклонён ещё на клиенте (заявка не посылалась). */
-export function armBlockNote(claim: FloorLabel): string {
+/**
+ * Пояснение для плитки, когда клик стика отклонён ещё на клиенте (заявка не посылалась).
+ *
+ * ``arbiterSilent`` — консоль не слышит арбитр робота (#5621): причина известна, и она точнее, чем «нет данных».
+ */
+export function armBlockNote(claim: FloorLabel, arbiterSilent = false): string {
+  if (arbiterSilent) return ARM_NOTES.robotSilent;
   return claim === "other" ? ARM_NOTES.heldByOther : ARM_NOTES.unknownFloor;
 }
 
