@@ -41,7 +41,7 @@ _KIND_RELEASE_FLOOR: int = 2
 _KIND_SET_AVATAR_MODE: int = 3
 
 from audio_common_msgs.msg import AudioData
-from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
+from geometry_msgs.msg import PolygonStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -93,7 +93,7 @@ from .streams.nav_path import (  # noqa: E402
     path_msg_points,
 )
 from .streams.depth import depth_compressed_to_jpeg
-from .streams.local_nav import LocalNavStreams
+from .streams.local_nav import LOCAL_POSE_DEMAND, LocalNavStreams, local_layers_demand
 from .streams.occupancy import encode_map_2d, grid_to_png
 from .streams.provider import CameraFrame, CameraProvider
 from .streams.registry import STREAM_CATALOG
@@ -2094,6 +2094,15 @@ class QuestNode(Node):
             "nav_local_path": lambda: self.create_subscription(
                 Path, "/local_plan", self._local_nav.on_local_plan, _RE
             ),
+            # Служебная: поза робота в кадре костмапа — из контура корпуса,
+            # который костмап публикует сам. Держится, пока смотрят хоть один
+            # из двух слоёв выше (local_layers_demand).
+            LOCAL_POSE_DEMAND: lambda: self.create_subscription(
+                PolygonStamped,
+                "/local_costmap/published_footprint",
+                self._local_nav.on_footprint,
+                _RE,
+            ),
         }
         # map_2d (0x1103): SLAM-карта rtabmap. Публикуется TRANSIENT_LOCAL
         # (latched) — подписка обязана совпадать, иначе уже опубликованная
@@ -2200,7 +2209,7 @@ class QuestNode(Node):
             )
         )
         self._camera_subs = DemandDrivenSubscriptions(
-            self, self._camera_factories, self.ws_server.has_subscribers
+            self, self._camera_factories, local_layers_demand(self.ws_server.has_subscribers)
         )
         self._camera_demand_timer = self.create_timer(1.0, self._camera_subs.tick)
         if log_pin:
