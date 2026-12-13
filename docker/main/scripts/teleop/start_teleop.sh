@@ -20,44 +20,41 @@ if [ -f "$PARAMS_FILE" ]; then
         echo "📡 SBUS Serial mode enabled - configured port: $SERIAL_PORT"
         echo "   No joy_node needed"
         
-        # Auto-detect serial port if configured one not found
-        # Look for any ttyACM device (CH340G USB-UART adapter)
-        if [ ! -e "$SERIAL_PORT" ]; then
-            echo "⚠️  Configured port $SERIAL_PORT not found, auto-detecting..."
-            # Try all ttyACM devices
-            FOUND_PORT=""
-            for port in /dev/ttyACM*; do
-                if [ -e "$port" ]; then
-                    echo "   Found serial port: $port"
-                    FOUND_PORT="$port"
-                fi
-            done
-            
-            if [ -n "$FOUND_PORT" ]; then
-                echo "✅ Using auto-detected port: $FOUND_PORT"
-                SERIAL_PORT="$FOUND_PORT"
-                # Override in params via command line (will be passed to node)
-                SERIAL_PORT_OVERRIDE="$FOUND_PORT"
+        # >>> порт приёмника (#5677)
+        # Порт ищется по USB-номеру адаптера приёмника, а не по номеру ttyACM: номер ядро выдаёт по порядку, в
+        # котором нашло устройства. Раньше скрипт при отсутствии порта из конфига брал последний найденный
+        # ttyACM* - чей бы он ни был: на Main Pi это порт лидара или платы датчиков.
+        #   SBUS_SERIAL_PORT - порт задан явно, поиска нет;
+        #   SBUS_USB_ID      - VID:PID адаптера приёмника (задаёт compose);
+        #   SBUS_USB_SERIAL  - серийный номер адаптера, если с таким VID:PID на плате их два;
+        #   SBUS_USB_WAIT    - сколько секунд ждать адаптер (30).
+        # Узел стартует в любом случае: он публикует /joystick_lock, без которого тулы навигации не едут. Но чужой
+        # порт он не получает: адаптера нет, а порт из конфига занят другим устройством - узлу отдаётся путь,
+        # которого нет (SBUS_ABSENT_PORT), он ждёт его и ничего не читает. Почему выбран порт, пишет сам помощник.
+        USB_SERIAL_PORT_TOOL="${USB_SERIAL_PORT_TOOL:-/ros_scripts/usb_serial_port.py}"
+        SBUS_ABSENT_PORT="${SBUS_ABSENT_PORT:-/dev/rc_receiver_absent}"
+        if [ -n "${SBUS_SERIAL_PORT:-}" ]; then
+            SERIAL_PORT="$SBUS_SERIAL_PORT"
+            echo "   SBUS port: $SERIAL_PORT (задан SBUS_SERIAL_PORT)"
+        elif [ -n "${SBUS_USB_ID:-}" ]; then
+            if PICKED_PORT="$(python3 "$USB_SERIAL_PORT_TOOL" pick "$SBUS_USB_ID" --serial "${SBUS_USB_SERIAL:-}" \
+                --fallback "$SERIAL_PORT" --absent "$SBUS_ABSENT_PORT" --wait "${SBUS_USB_WAIT:-30}")" \
+                && [ -n "$PICKED_PORT" ]; then
+                SERIAL_PORT="$PICKED_PORT"
+                echo "   SBUS port: $SERIAL_PORT (поиск по адаптеру USB $SBUS_USB_ID)"
             else
-                echo "❌ No ttyACM devices found! Waiting 30s..."
-                TIMEOUT=30
-                ELAPSED=0
-                while [ $ELAPSED -lt $TIMEOUT ]; do
-                    for port in /dev/ttyACM*; do
-                        if [ -e "$port" ]; then
-                            SERIAL_PORT="$port"
-                            SERIAL_PORT_OVERRIDE="$port"
-                            echo "✅ Found port after ${ELAPSED}s: $port"
-                            break 2
-                        fi
-                    done
-                    sleep 1
-                    ELAPSED=$((ELAPSED + 1))
-                done
+                echo "⚠️  usb_serial_port.py не отработал - порт из конфига $SERIAL_PORT, как до #5677"
             fi
         else
-            echo "✅ Serial port found: $SERIAL_PORT"
+            echo "⚠️  SBUS_USB_ID не задан - порт из конфига $SERIAL_PORT, номер зависит от порядка устройств"
         fi
+        if [ -e "$SERIAL_PORT" ]; then
+            echo "✅ Serial port found: $SERIAL_PORT"
+        else
+            echo "❌ Порта $SERIAL_PORT нет: узел стартует и ждёт его, пульт до тех пор не работает"
+        fi
+        SERIAL_PORT_OVERRIDE="$SERIAL_PORT"
+        # <<< порт приёмника
     else
         echo "🎮 HID mode - will use joy_linux_node with /dev/input/event* devices"
     fi
