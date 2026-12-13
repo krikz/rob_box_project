@@ -35,7 +35,6 @@ rmw_zenoh_cpp автоматически — нам читать её вручн
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import os
@@ -2374,10 +2373,11 @@ class AvatarSupervisor(Node):
         ошибка, пустой или байт-в-байт идентичный ответ) — вызывающий код
         тогда уходит в дословный TTS. ``tool_calls`` ответа игнорируются: у
         этого пути нет ToolProvider (инвариант 6c), и ``complete`` вызывается
-        с ``tools=()``.
+        с ``tools=()`` и сроком сверху (``grip_pipeline.complete_once``).
         """
         from rob_box_supervisor.grip_pipeline import (  # noqa: PLC0415
             build_messages,
+            complete_once,
             language_label,
             language_prompt_section,
             load_voice_presets,
@@ -2411,7 +2411,8 @@ class AvatarSupervisor(Node):
         mode = "translate" if preset_key == "translate" else "style"
         self._record_grip_llm_call(mode)
         try:
-            response = asyncio.run(self._grip_complete_once(llm, messages))
+            # Живой цикл грипа, а не новый на каждую реплику: клиент провайдера держит соединения между вызовами.
+            response = complete_once(llm, messages)
         except Exception as exc:  # noqa: BLE001 — LLM не должен валить ноду
             self._log.warning(f"GripPipeline: LLM call failed ({exc!r}) — direct TTS")
             return None
@@ -2420,17 +2421,6 @@ class AvatarSupervisor(Node):
             self._log.info("GripPipeline: empty/identical LLM result — direct TTS")
             return None
         return rewritten
-
-    async def _grip_complete_once(self, llm: Any, messages: list[Any]) -> Any:
-        """Один вызов LLM грипа: ``tools=()`` (нет ToolProvider) + таймаут.
-
-        Отдельная async-обёртка, чтобы ``_grip_transform_once`` был простым и
-        таймаут висел сверху над сетью, не блокируя ROS-callback навсегда.
-        """
-        timeout_s = 30.0
-        return await asyncio.wait_for(
-            llm.complete(messages, tools=()), timeout=timeout_s
-        )
 
     def _publish_grip_tts(
         self, text: str, language: Optional[str] = None
