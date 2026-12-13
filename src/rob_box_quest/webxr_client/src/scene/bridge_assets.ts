@@ -118,6 +118,12 @@ export interface LoadBridgeAssetsOptions {
    * главного потока (разбор RGBE, шейдер PMREM) в непредсказуемый момент сеанса.
    */
   loadHdr?: boolean;
+  /**
+   * Грузить ли стены и заслонки (`bridge_walls`, `bridge_occluders`). По
+   * умолчанию — да. В открытом пространстве (issue #5663) стен нет: модели не
+   * грузятся вовсе, их шейдеры не компилируются.
+   */
+  walls?: boolean;
   /** Custom fetch impl (used by tests to return fixtures from disk). */
   fetchImpl?: typeof fetch;
   /**
@@ -412,6 +418,7 @@ export async function loadBridgeAssets(
 ): Promise<BridgeAssetHandle> {
   const baseUrl = opts.baseUrl ?? DEFAULT_BASE_URL;
   const loadHdr = opts.loadHdr ?? false;
+  const withWalls = opts.walls ?? true;
 
   // GLTFLoader with Draco + Meshopt.
   const draco = new DRACOLoader();
@@ -450,6 +457,7 @@ export async function loadBridgeAssets(
     [GLB_NAMES[1], "walls"],
     [GLB_NAMES[2], "props"],
   ] as const) {
+    if (slot === "walls" && !withWalls) continue;
     const g = await loadGlb(file);
     await addToScene(g);
     groups[slot as "floor" | "walls" | "props"] = g;
@@ -466,10 +474,14 @@ export async function loadBridgeAssets(
   // production their material.colorWrite should be set to false so they
   // only write depth and don't tint the color buffer. We default to
   // visible-faint so dev can see them.
-  const occludersGroup = await loadGlb(GLB_NAMES[4]);
-  applyOpacity(occludersGroup, 0); // start fully transparent (depthWrite=true keeps wall culling)
-  await addToScene(occludersGroup);
-  groups.occluders = occludersGroup;
+  // Без стен заслонкам нечего заслонять — не грузим и их.
+  let occludersGroup: THREE.Group | undefined;
+  if (withWalls) {
+    occludersGroup = await loadGlb(GLB_NAMES[4]);
+    applyOpacity(occludersGroup, 0); // start fully transparent (depthWrite=true keeps wall culling)
+    await addToScene(occludersGroup);
+    groups.occluders = occludersGroup;
+  }
 
   // Hero props (Tripo3D) — added to the scene, positioned later by
   // captain_bridge.ts (their baked scale/origin are unknown at load time).

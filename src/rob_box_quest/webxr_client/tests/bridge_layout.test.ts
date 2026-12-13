@@ -431,3 +431,33 @@ describe("bridge shell", () => {
     expect(new Set(boxes.map((b) => b.layer))).toEqual(new Set(["solid", "glow"]));
   });
 });
+
+describe("bridge shell in the open space (issue #5663)", () => {
+  const bezel = hudStripBezel();
+  const open = bridgeShellBoxes({ hudBezel: bezel, enclosure: false });
+
+  it("has no walls and no ceiling: nothing tall, nothing at the room border, nothing overhead", () => {
+    for (const b of open) {
+      expect(b.size.y, JSON.stringify(b.center)).toBeLessThan(1);
+      expect(Math.abs(b.center.x)).toBeLessThan(SHELL_HALF_W - 0.5);
+      expect(b.center.z).toBeLessThan(0);
+      expect(b.center.y).toBeLessThan(SHELL_HEIGHT);
+    }
+  });
+
+  it("keeps only the plate behind the HUD strip", () => {
+    expect(open.length).toBe(3);
+    for (const b of open) {
+      expect(Math.abs(b.center.y - bezel.center.y)).toBeLessThanOrEqual(bezel.height / 2 + 0.06);
+      expect(b.center.z).toBeLessThan(bezel.center.z);
+    }
+  });
+
+  it("without the HUD strip the open shell is empty", () => {
+    expect(bridgeShellBoxes({ enclosure: false })).toEqual([]);
+  });
+
+  it("the room is still the default of the shell builder (вид «room»)", () => {
+    expect(bridgeShellBoxes({ hudBezel: bezel }).length).toBeGreaterThan(open.length + 50);
+  });
+});
