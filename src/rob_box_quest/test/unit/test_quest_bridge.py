@@ -218,6 +218,39 @@ def test_tick_publishes_zero_after_deadman_timeout():
     assert msg.angular.z == 0.0
 
 
+def test_tick_goes_silent_after_the_stop_tail():
+    """Нули после срока dead-man идут STOP_TAIL_S секунд, потом узел в cmd_vel_quest не пишет.
+
+    Раньше нули шли на каждом тике, пока открыт сеанс консоли: вход quest в twist_mux (приоритет 90) не гас,
+    и открытая вкладка консоли без руля глушила Nav2.
+    """
+    import time as _t
+
+    from rob_box_quest.core.teleop import STOP_TAIL_S
+
+    bridge, pub_quest, _, _ = _make_bridge()
+    t0 = _t.monotonic()
+    bridge.publish_quest(0.5, 0.1)
+    bridge.tick_publish(t0 + DEADMAN_TIMEOUT_S + STOP_TAIL_S / 2)
+    in_tail = len(pub_quest.published)
+    assert pub_quest.published[-1].linear.x == 0.0, "в хвосте — нули"
+
+    for extra in (0.2, 1.0, 30.0):
+        bridge.tick_publish(t0 + DEADMAN_TIMEOUT_S + STOP_TAIL_S + extra)
+    assert len(pub_quest.published) == in_tail, "после хвоста узел молчит"
+
+
+def test_tick_publishes_nothing_for_a_session_that_never_drove():
+    """Сеанс открыт, команд движения не было: тики ничего не публикуют."""
+    import time as _t
+
+    bridge, pub_quest, _, _ = _make_bridge()
+    t0 = _t.monotonic()
+    for step in range(60):
+        bridge.tick_publish(t0 + step / 30.0)
+    assert pub_quest.published == []
+
+
 def test_reset_clears_emergency_and_watchdog():
     import time as _t
 
