@@ -288,6 +288,10 @@ motion.rejected.aborted: ["Не доехал: навигация прервал�
 motion.rejected.canceled: ["Не доехал: движение отменили."]
 motion.rejected.timeout: ["Не доехал — время вышло."]
 motion.rejected.unknown_status: ["Не уверен, что доехал: навигация не подтвердила прибытие."]
+# move_direction при занятом руле (rob_box_project#5643): twist_mux глушит cmd_vel, пока /joystick_lock или /teleop_lock
+# = True, - тул отказывает до цели. Те же причины, что у поездки к точке (motion.not_reached.lock_*), но точки нет.
+motion.rejected.lock_held: ["Руль занят, не поеду."]
+motion.rejected.lock_unknown: ["Не вижу замок, не поеду."]
 # Итог поездки к точке (#4344, knowledge.NAV_TOOL_PHRASES): по данным исхода тула, {target} - точка словами.
 motion.already_there: ["Я уже на точке {target}."]
 motion.arrived: ["Приехал на точку {target}."]
