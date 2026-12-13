@@ -230,6 +230,44 @@ class TestRespeakerRoute:
         node.avatar_ptt_result_pub.publish.assert_not_called()
 
 
+class TestEchoBeforeWake:
+    """#5522: человек перебил счёт робота — в диалог фраза уходит без слов робота перед вейком."""
+
+    COUNT = "Шесть. Семь. Восемь. Девять. Десять."
+
+    def _counting_node(self):
+        """Робот говорит сегмент счёта, голос фразы звучит поверх него (hardware-AEC пропускает такую фразу)."""
+        from rob_box_core import speech_client
+        from rob_box_voice.core.echo_window import EchoWindow
+
+        node = _make_node(aec_mode="hardware")
+        echo = EchoWindow(node.tts_grace_s, "hardware")
+        echo.journal.on_request(SimpleNamespace(speech_id="seg2", text=self.COUNT, commit=True))
+        started = SimpleNamespace(kind=speech_client.KIND_STARTED, speech_id="seg2", agent="personality")
+        echo.on_speech(echo.journal.on_event(started))
+        echo.on_vad(True)
+        echo.on_vad(False)
+        node._echo = echo
+        return node
+
+    def test_robot_count_before_the_wake_does_not_reach_the_dialog(self):
+        node = self._counting_node()
+        _run_route(node, "respeaker", "девять десять десять робот и после каждого числа добавляй слово шаг")
+        node.publish_result.assert_called_once()
+        assert node.publish_result.call_args.args[0] == "робот и после каждого числа добавляй слово шаг"
+
+    def test_human_words_before_the_wake_reach_the_dialog(self):
+        node = self._counting_node()
+        _run_route(node, "respeaker", "подожди робот расскажи про марс")
+        assert node.publish_result.call_args.args[0] == "подожди робот расскажи про марс"
+
+    def test_stop_over_the_count_reaches_the_dialog_whole(self):
+        node = self._counting_node()
+        heard = "семь восемь восемь робот стоп лучше скажи сколько будет семью восемь"
+        _run_route(node, "respeaker", heard)
+        assert node.publish_result.call_args.args[0] == heard
+
+
 class TestPttRoute:
     def test_ptt_publishes_plain_text_to_avatar_ptt_result(self):
         node = _make_node()

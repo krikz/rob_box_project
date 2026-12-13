@@ -403,6 +403,22 @@ def _handle_nonempty_rejected(node, admission: echo_window.Admission, text: str)
         node.get_logger().info("🔇 [issue 4695] Непустой rejected — не доказана адресованная речь, молчу")
 
 
+def _dialog_text(node, text: str, admission: echo_window.Admission) -> str:
+    """Текст фразы ReSpeaker, каким он уходит в диалог: без слов робота перед вейком (#5522).
+
+    Человек перебил речь робота — микрофон склеил её хвост с его фразой («восемь девять робот и после каждого числа
+    добавляй слово шаг»), и модель принимала счёт робота за слова человека. Что срезать, решает эхо-окно по журналу
+    речи (``Admission.for_dialog``); строка ``✅ ПРИНЯТО`` выше остаётся с полным текстом STT.
+    """
+    cut = admission.for_dialog(text, node.wake_words)
+    if cut.cut:
+        node.get_logger().info(
+            f"✂️ [echo #5522] перед вейком — слова робота {cut.cut!r} (speech_id={cut.speech_id}); "
+            f"в диалог: {cut.text!r}"
+        )
+    return cut.text
+
+
 class STTNode(Node):
     """Нода для распознавания речи: Yandex STT gRPC v3 (primary) + Vosk (fallback)."""
 
@@ -1033,7 +1049,7 @@ class STTNode(Node):
                 # ADR-0150 PR-2: id едет в том же Utterance, что и текст, гонки
                 # двух топиков (#2862) больше нет.
                 self.publish_result(
-                    text,
+                    _dialog_text(self, text, admission),
                     utterance_id=self._active_utterance_id,
                     duration_s=duration,
                     provider=final_provider(attempts),
