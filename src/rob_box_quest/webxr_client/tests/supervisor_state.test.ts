@@ -22,6 +22,7 @@ import {
   armNoteStillTrue,
   floorLossNote,
   floorRefusalNote,
+  ARBITER_SILENT_ALERT,
   ARM_CONFIRM_TIMEOUT_MS,
   ARM_NOTES,
   ARM_NOTE_LINE_CHARS,
@@ -304,6 +305,10 @@ describe("floorRefusalNote: причина отказа — та, что наз�
     expect(floorRefusalNote("monitor_mode")).toBe("руль не выдан");
     expect(floorRefusalNote("")).toBe("руль не выдан");
   });
+
+  it("консоль не слышит арбитр робота (#5621) — «робот не отвечает», а не «руль не выдан»", () => {
+    expect(floorRefusalNote("arbiter_silent")).toBe("робот не отвечает");
+  });
 });
 
 describe("armBlockNote: клик стика отклонён на клиенте", () => {
@@ -313,6 +318,13 @@ describe("armBlockNote: клик стика отклонён на клиенте
 
   it("состояние руля неизвестно — не говорим, что он чей-то", () => {
     expect(armBlockNote("unknown")).toBe("нет данных о руле");
+  });
+
+  it("руль неизвестен, потому что арбитр молчит (#5621), — называем причину", () => {
+    expect(armBlockNote("unknown", true)).toBe("робот не отвечает");
+    // Пока арбитр молчит, прежнее «руль у другого» уже не знание.
+    expect(armBlockNote("other", true)).toBe("робот не отвечает");
+    expect(armBlockNote("unknown", false)).toBe("нет данных о руле");
   });
 });
 
@@ -352,6 +364,17 @@ describe("armNoteLines: пояснение плитки TELEOP ложится в
 
   it("«нет связи» ложится в две строки", () => {
     expect(armNoteLines(ARM_NOTES.silence)).toEqual(["руль снят:", "нет связи"]);
+  });
+
+  it("«робот не отвечает» (#5621) ложится в две строки и не называет причину, которой клиент не знает", () => {
+    expect(armNoteLines(ARM_NOTES.robotSilent)).toEqual(["робот не", "отвечает"]);
+    // Молчит линк до робота или сам арбитр — консоль не различает: ни «связи», ни «арбитра» в текстах нет.
+    expect(`${ARM_NOTES.robotSilent} ${ARBITER_SILENT_ALERT}`).not.toMatch(/связ|арбитр/i);
+  });
+
+  it("строка тревоги о молчании арбитра помещается в полосу таблицы статуса", () => {
+    // Полоса 1536 px, поля по 20 px, жирный моноширинный 36 px — около 21,6 px на знак (status_hud.ts).
+    expect(ARBITER_SILENT_ALERT.length).toBeLessThanOrEqual(Math.floor((1536 - 40) / 21.6));
   });
 });
 

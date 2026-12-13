@@ -46,6 +46,7 @@ QUEST_DIFFERENCES = {
     "QUEST_PIN": "умолчания нет",
     "ROBOT_ID": "умолчания нет",
     "WS_HOST": "WebSocket узла слушает только 127.0.0.1: вход шлема — Caddy, а контейнер работает в сети хоста",
+    "QUEST_ARBITER_STATE_MAX_AGE_S": "арбитр робота слышен только через линк: без свежего снимка руль неизвестен",
 }
 
 
@@ -180,6 +181,28 @@ def test_site_console_websocket_is_not_open_to_the_site_network() -> None:
     proxied = re.findall(r"reverse_proxy\s+(\S+):8766", caddyfile)
     assert proxied and set(proxied) == {"127.0.0.1"}, proxied
     assert _services()["quest"]["network_mode"] == "host"
+
+
+def test_only_the_site_console_limits_the_age_of_arbiter_snapshots() -> None:
+    """Срок свежести снимка арбитра включён на площадке и выключен на роботе (#5621).
+
+    На роботе арбитр работает на той же плате, что и узел консоли: срок там дал бы только ложные снятия руля.
+    На площадке арбитр слышен через линк Wi-Fi, и без срока консоль держала `ARM` при потерянном роботе.
+    Срок не короче трёх секунд: снимок идёт раз в секунду, а шлюз при заторе теряет публикации в сторону
+    площадки — одиночная потеря молчанием считаться не должна.
+    """
+    robot_quest = yaml.safe_load(SOUND_COMPOSE.read_text(encoding="utf-8"))["services"]["quest"]
+    assert _environment(robot_quest)["QUEST_ARBITER_STATE_MAX_AGE_S"] == "0"
+    site_value = _environment(_services()["quest"])["QUEST_ARBITER_STATE_MAX_AGE_S"]
+    default = re.fullmatch(r"\$\{QUEST_ARBITER_STATE_MAX_AGE_S:-([0-9.]+)\}", site_value)
+    assert default, site_value
+    assert 3.0 <= float(default.group(1)) <= 10.0, site_value
+    script = (REPO / "docker" / "sound" / "scripts" / "quest" / "start_quest.sh").read_text(encoding="utf-8")
+    assert '-p arbiter_state_max_age_s:="${QUEST_ARBITER_STATE_MAX_AGE_S:-0}"' in script, (
+        "start_quest.sh должен передать срок узлу; без переменной — 0, как на роботе"
+    )
+    node = (REPO / "src" / "rob_box_quest" / "rob_box_quest" / "quest_node.py").read_text(encoding="utf-8")
+    assert 'declare_parameter("arbiter_state_max_age_s", 0.0, ' in node, "умолчание узла — срока нет"
 
 
 def test_site_console_mounts_what_the_robot_console_mounts() -> None:

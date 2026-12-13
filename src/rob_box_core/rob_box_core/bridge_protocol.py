@@ -910,6 +910,15 @@ EVENTS: tuple[EventSpec, ...] = (
         description="Tэта сессия больше не держит teleop_floor/voice_floor (§6, AV-19).",
     ),
     EventSpec(
+        name="arbiter_silent",
+        payload=_p({"type": "arbiter_silent",
+            "silent_ms": "int",
+            "ts_ms": "int",}),
+        subprotocol="any",
+        server_emitted=True,
+        description="Арбитр молчит дольше срока свежести: руль неизвестен до следующего STATE_UPDATE (§6, #5621).",
+    ),
+    EventSpec(
         name="admin_logs_chunk",
         payload=_p({"type": "admin_logs_chunk",
             "service": {"type": "literal", "values": ["dialog_node", "rob_box_quest", "all"]},
