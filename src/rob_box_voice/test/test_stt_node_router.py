@@ -267,6 +267,20 @@ class TestEchoBeforeWake:
         _run_route(node, "respeaker", heard)
         assert node.publish_result.call_args.args[0] == heard
 
+    def test_broken_cut_never_loses_the_phrase(self, monkeypatch):
+        """Срез необязателен: упал — фраза человека уходит в диалог целиком."""
+        from rob_box_voice.core import echo_window
+
+        def broken(*_args, **_kwargs):
+            raise RuntimeError("grammar is down")
+
+        monkeypatch.setattr(echo_window, "echo_before_wake", broken)
+        node = self._counting_node()
+        heard = "девять десять робот и после каждого числа добавляй слово шаг"
+        _run_route(node, "respeaker", heard)
+        node.publish_result.assert_called_once()
+        assert node.publish_result.call_args.args[0] == heard
+
 
 class TestPttRoute:
     def test_ptt_publishes_plain_text_to_avatar_ptt_result(self):

@@ -410,7 +410,13 @@ def _dialog_text(node, text: str, admission: echo_window.Admission) -> str:
     добавляй слово шаг»), и модель принимала счёт робота за слова человека. Что срезать, решает эхо-окно по журналу
     речи (``Admission.for_dialog``); строка ``✅ ПРИНЯТО`` выше остаётся с полным текстом STT.
     """
-    cut = admission.for_dialog(text, node.wake_words)
+    try:
+        cut = admission.for_dialog(text, node.wake_words)
+    except Exception as exc:  # noqa: BLE001 — срез необязателен: фраза человека важнее, она идёт целиком
+        node.get_logger().warning(
+            f"⚠️ [echo #5522] срез слов перед вейком не сработал ({type(exc).__name__}: {exc}) — фраза идёт целиком"
+        )
+        return text
     if cut.cut:
         node.get_logger().info(
             f"✂️ [echo #5522] перед вейком — слова робота {cut.cut!r} (speech_id={cut.speech_id}); "
