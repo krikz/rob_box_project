@@ -43,6 +43,8 @@ EXPECTED_JSON_COMMANDS = {
     # issue #3151 — Captain Bridge волна 2: nav-цель из VR.
     "nav_goal",
     "nav_cancel",
+    # issues #5539, #5579 — сводка клиента об отрисовке и связи.
+    "client_report",
 }
 
 

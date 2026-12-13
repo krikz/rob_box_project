@@ -15,6 +15,7 @@
 import type * as THREE from "three";
 import { Connection, type ConnectionOptions } from "./wire/connection";
 import { createCaptainBridge, MAIN_SCREEN_TOPIC, type BridgeUploadStats } from "./scene/captain_bridge";
+import { buildClientReport, RenderReportCollector, REPORT_INTERVAL_MS } from "./diag/render_report";
 import {
   SubscriptionManager,
   videoPlaceholderLines,
@@ -443,9 +444,14 @@ export function bootstrap(opts: BootstrapOptions): {
     // здесь только проверяем, что стор жив и listener работает.
   });
 
+  // Сводка об отрисовке и связи — раз в десять секунд строкой в журнал
+  // консоли (issues #5539, #5579): кадры, заливки текстур, пауза таймера ping.
+  const renderReport = new RenderReportCollector();
+
   const bridge = createCaptainBridge({
     canvas: opts.canvas,
     enableXr: true,
+    onFrame: (nowMs, renderMs) => renderReport.noteFrame(nowMs, renderMs),
     // Панель сменила стрим через меню (R10, closes #2236):
     //   1) Шлём `stream_select` — мета-команду UI: сервер проверяет, что
     //      топик есть в registry, и возвращает `stream_select_ack` с
@@ -756,6 +762,17 @@ export function bootstrap(opts: BootstrapOptions): {
   subs.onChange(renderSubs);
   renderSubs();
   const subsTicker = setInterval(() => subs.tick(Date.now()), 1000);
+
+  const reportTicker = setInterval(() => {
+    const report = buildClientReport(renderReport, {
+      uploadStats: () => bridge.uploadStats(),
+      xrSnapshot: () => bridge.xrSnapshot(),
+      takePingGapMaxMs: () => conn?.takePingGapMaxMs() ?? 0
+    });
+    // Окно закрывается каждые десять секунд и без связи: иначе первый отчёт
+    // после переподключения описывал бы всё время разрыва.
+    if (report) sendCmd(report);
+  }, REPORT_INTERVAL_MS);
 
   const utteranceTicker = setInterval(() => {
     dispatchUtterance({ kind: "tick", atMs: Date.now() });
@@ -1574,6 +1591,7 @@ export function bootstrap(opts: BootstrapOptions): {
         },
         onRtt: (rttMs) => {
           bridge.statusHud.setRtt(rttMs);
+          renderReport.noteRtt(rttMs);
         },
         onStreamList: (items) => {
           bridge.setAvailableStreams(
@@ -2242,6 +2260,7 @@ export function bootstrap(opts: BootstrapOptions): {
       // PCM в мост после dispose.
       voiceCapture.setWakeGate({ enabled: false, suppressed: true });
       clearInterval(utteranceTicker);
+      clearInterval(reportTicker);
       clearInterval(subsTicker);
       clearInterval(tarsActivityTicker);
       clearApplyTimeout();

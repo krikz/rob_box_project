@@ -680,6 +680,47 @@ COMMANDS: tuple[CommandSpec, ...] = (
             "Ответ: nav_cancel_ack."
         ),
     ),
+    # --- Сводка клиента об отрисовке и связи (issues #5539, #5579) ----------
+    # То, что видно только из шлема: длительность кадров, заливки текстур
+    # посреди отрисовки, пауза таймера ping в главном потоке. Раз в десять
+    # секунд; сервер пишет строку в журнал узла и ничего не отвечает.
+    CommandSpec(
+        name="client_report",
+        payload=_p({
+            "cmd": "client_report",
+            "ts_ms": "int",
+            "window_ms": "int",
+            "xr": "bool",
+            "frames": "int",
+            "frame_p50_ms": "float",
+            "frame_p95_ms": "float",
+            "frame_max_ms": "float",
+            "long_frames": "int",
+            "render_p50_ms": "float",
+            "render_p95_ms": "float",
+            "render_max_ms": "float",
+            "uploads": "int",
+            "late_uploads": "int",
+            "upload_bytes": "int",
+            "worst_upload_bytes": "int",
+            "ping_gap_max_ms": "float",
+            "rtt_p50_ms": "float?",
+            "rtt_max_ms": "float?",
+            "xr_rate_hz": "float?",
+            "foveation": "float?",
+            "fb_width": "int?",
+            "fb_height": "int?",
+            "heap_mb": "float?",
+            "visibility": {"type": "literal", "values": ["visible", "visible-blurred", "hidden"], "optional": True},
+        }),
+        subprotocol="any",
+        description=(
+            "Сводка клиента за окно: кадры (промежуток и время отрисовки), "
+            "заливки текстур, пауза таймера ping, RTT, параметры сеанса XR "
+            "(#5539, #5579). Сервер пишет её строкой в журнал узла; ответа "
+            "нет, сторожей команда не кормит."
+        ),
+    ),
 )
 
 

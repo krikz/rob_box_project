@@ -14,6 +14,7 @@ import {
   type LayoutStorage
 } from "./panel_layout_store";
 import { FpsMeter } from "./fps_meter";
+import { readXrSnapshot, type XrSnapshot } from "../diag/xr_snapshot";
 import { createBridgeShell, type HudBezelRect } from "./bridge_shell";
 import { createStatusHud, type RobotStatus, type StatusHud } from "./status_hud";
 import { PointerSystem, type PointerRay } from "../interaction/pointer";
@@ -384,6 +385,12 @@ export interface CaptainBridgeOptions {
    * AV-25: дебаунс записи layout (мс). Дефолт 500. `0` — синхронно.
    */
   layoutSaveDebounceMs?: number;
+  /**
+   * Кадр нарисован (и на десктопе, и в XR): момент начала кадра по
+   * `performance.now()` и сколько заняла отрисовка, мс. Для сводки
+   * `client_report` (issues #5539, #5579).
+   */
+  onFrame?: (nowMs: number, renderMs: number) => void;
 }
 
 /** Счётчики заливок текстур (issue #5539), `CaptainBridgeHandle.uploadStats()`. */
@@ -540,6 +547,8 @@ export interface CaptainBridgeHandle {
   isTtsPickerOpen(): boolean;
   /** Счётчики заливок текстур: сколько залито и сколько — посреди кадра (#5539). */
   uploadStats(): BridgeUploadStats;
+  /** Сеанс XR сейчас: частота дисплея, фовеация, буфер кадра. Вне VR — `{ active: false }`. */
+  xrSnapshot(): XrSnapshot;
   start(): () => void;
   resize(): void;
   dispose(): void;
@@ -1585,11 +1594,13 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     frameIndex += 1;
     uploads.flush(renderer);
     lateUploads.beginRender();
+    const renderStart = performance.now();
     try {
       renderer.render(scene, camera);
     } finally {
       lateUploads.endRender();
     }
+    opts.onFrame?.(now, performance.now() - renderStart);
   }
 
   function loop(): void {
@@ -1702,6 +1713,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     };
   }
 
+  function xrSnapshot(): XrSnapshot {
+    return readXrSnapshot(renderer.xr.isPresenting ? renderer.xr.getSession() : null, renderer.xr.getBaseLayer());
+  }
+
   function dispose(): void {
     window.removeEventListener("resize", resize);
     stopDesktopLoop();
@@ -1776,6 +1791,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     setRobotStatus,
     setVoiceState,
     uploadStats,
+    xrSnapshot,
     start,
     resize,
     dispose

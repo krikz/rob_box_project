@@ -453,6 +453,21 @@ describe("Connection session keepalive (#4763)", () => {
     await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_MS - 1);
     expect(pingFrames(client.sentFrames.slice(before)).length).toBeGreaterThanOrEqual(2);
   });
+
+  it("measures the longest pause of the ping timer and starts over on read (#5579)", async () => {
+    const { conn } = await welcome();
+    // Первый ping ушёл на WELCOME: паузы ещё нет.
+    expect(conn.takePingGapMaxMs()).toBe(0);
+    await vi.advanceTimersByTimeAsync(400);
+    // Таймер шёл ровно: пауза равна периоду ping.
+    expect(conn.takePingGapMaxMs()).toBe(200);
+    // Главный поток встал: часы ушли на 300 мс вперёд, а таймеры не шли.
+    vi.setSystemTime(Date.now() + 300);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(conn.takePingGapMaxMs()).toBe(500);
+    // Прочитали — отсчёт пошёл заново.
+    expect(conn.takePingGapMaxMs()).toBe(0);
+  });
 });
 
 // ─── ADR-0071 step 5a: sendVoiceAudio streamId (1|2) ─────────────────────

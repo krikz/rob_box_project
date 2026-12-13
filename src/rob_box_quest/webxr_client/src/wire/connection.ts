@@ -136,6 +136,11 @@ export class Connection {
   private socketGeneration = 0;
   // Последний измеренный round-trip (ping → pong), null пока pong не пришёл.
   private rttMs: number | null = null;
+  // Пауза между тиками таймера ping (issue #5579). Таймер живёт в главном
+  // потоке: по самой долгой паузе видно, молчал ли клиент сам, когда сервер
+  // увидел тишину, или ping задержала сеть. Уходит на сервер в client_report.
+  private lastPingTickMs: number | null = null;
+  private pingGapMaxMs = 0;
   // stream_id → topic, присылается в subscribe_ack.
   private streamIdToTopic = new Map<number, string>();
   // topic → stream_id (для дедупа повторных SUBSCRIBE).
@@ -192,6 +197,17 @@ export class Connection {
   /** Последний RTT в мс (ping → pong), `null` пока pong не приходил. */
   getRttMs(): number | null {
     return this.rttMs;
+  }
+
+  /**
+   * Самая долгая пауза между тиками таймера ping с прошлого вызова, мс;
+   * отсчёт начинается заново. Пауза между сеансами (переподключение) в
+   * счёт не идёт.
+   */
+  takePingGapMaxMs(): number {
+    const gap = this.pingGapMaxMs;
+    this.pingGapMaxMs = 0;
+    return gap;
   }
 
   /**
@@ -693,11 +709,19 @@ export class Connection {
     // Сразу, не ждя первый тик setInterval: сервер уже завёл
     // last_ping_monotonic на HELLO и закроет сессию через 600 мс.
     // sendPing молчит, пока readyState не OPEN — на WELCOME он уже OPEN.
+    this.lastPingTickMs = null;
     this.sendPing();
     this.pingTimer = setInterval(() => this.sendPing(), this.opts.pingIntervalMs);
   }
 
   private sendPing(): void {
+    // Date.now(), как у RTT: шкала одна, а скачок часов на секунды за десять
+    // секунд окна — не тот случай, который здесь ищут.
+    const tickMs = Date.now();
+    if (this.lastPingTickMs !== null) {
+      this.pingGapMaxMs = Math.max(this.pingGapMaxMs, tickMs - this.lastPingTickMs);
+    }
+    this.lastPingTickMs = tickMs;
     if (!this.ws || this.ws.readyState !== 1) return;
     // JSON_CMD{cmd:"ping"}: _json_cmd_ping кормит session.feed_ping и
     // bridge-watchdog и отвечает pong с эхом ts_ms.

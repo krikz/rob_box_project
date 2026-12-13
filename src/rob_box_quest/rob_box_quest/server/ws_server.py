@@ -37,6 +37,7 @@ from ..core.nav_goal import (
 )
 from ..protocol.frame import FrameType, decode_frame, encode_frame
 from ..streams.registry import STREAM_CATALOG, get_stream
+from .client_report import json_cmd_client_report
 from .command_runner import SessionCommandRunner
 from .session import (
     ErrorCode,
@@ -3132,6 +3133,8 @@ JSON_CMD_HANDLERS.update(
     {
         "nav_goal": _json_cmd_nav_goal,
         "nav_cancel": _json_cmd_nav_cancel,
+        # Сводка клиента об отрисовке и связи — строкой в журнал (issues #5539, #5579).
+        "client_report": json_cmd_client_report,
     }
 )
 
