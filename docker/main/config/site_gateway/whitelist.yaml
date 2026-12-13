@@ -40,6 +40,7 @@ from_robot:
   - /plan
   - /local_plan
   - /local_costmap/costmap
+  - /local_costmap/published_footprint
   - /rtabmap/localization_pose
   - /camera/camera/color/image_raw/compressed
   - /camera/camera/depth/image_rect_raw/compressedDepth

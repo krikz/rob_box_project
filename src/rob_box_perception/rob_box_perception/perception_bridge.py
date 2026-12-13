@@ -48,6 +48,13 @@ STATUS_UNKNOWN = 'UNKNOWN'
 SIMULATION_MODES = {'keep': None, 'on': True, 'off': False}
 #: Ошибки платы, которые не делают данные негодными: потери на линии и память о прошлом сбое.
 SOFT_DEVICE_ERRORS = frozenset({'tx_dropped', 'rx_errors', 'watchdog_reset'})
+#: Что делать с ошибкой платы, когда по одному имени этого не понять.
+DEVICE_ERROR_HINTS = {
+    'adc_reference': (
+        'the ADC has no reference voltage, voltages and chip temperature are not measured: '
+        'solder the VREF jumper on the YD-RP2040 module'
+    ),
+}
 LOG_LEVEL_WARNING = 2
 
 
@@ -257,7 +264,10 @@ class PerceptionBridge(Node):
             self._reported_errors = errors
             if errors:
                 names = ', '.join(errors)
-                self.get_logger().warn(f'sensor hub errors: {names}')
+                hints = ''.join(
+                    f' ({DEVICE_ERROR_HINTS[name]})' for name in errors if name in DEVICE_ERROR_HINTS
+                )
+                self.get_logger().warn(f'sensor hub errors: {names}{hints}')
             else:
                 self.get_logger().info('sensor hub errors cleared')
         if status.simulation != self._reported_simulation:

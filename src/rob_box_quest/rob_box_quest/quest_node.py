@@ -41,7 +41,7 @@ _KIND_RELEASE_FLOOR: int = 2
 _KIND_SET_AVATAR_MODE: int = 3
 
 from audio_common_msgs.msg import AudioData
-from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
+from geometry_msgs.msg import PolygonStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -69,6 +69,7 @@ from .core.safety import Watchdog
 from .core.tars_status import TarsStatusRelay  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
+from .server.client_silence import console_was_driving
 from .server.session import WATCHDOG_TIMEOUT_S as SESSION_WATCHDOG_TIMEOUT_S
 from .server.ws_server import (
     NoOpBridge,
@@ -92,7 +93,7 @@ from .streams.nav_path import (  # noqa: E402
     path_msg_points,
 )
 from .streams.depth import depth_compressed_to_jpeg
-from .streams.local_nav import LocalNavStreams
+from .streams.local_nav import LOCAL_POSE_DEMAND, LocalNavStreams, local_layers_demand
 from .streams.occupancy import encode_map_2d, grid_to_png
 from .streams.provider import CameraFrame, CameraProvider
 from .streams.registry import STREAM_CATALOG
@@ -1568,6 +1569,33 @@ def _trigger_response_to_dict(response: Any) -> dict:
     return out
 
 
+def _on_client_silence(node: "QuestNode", now: float) -> None:
+    """Клиенты консоли молчат дольше порога сторожа (ADR-0027 §3.3).
+
+    Аварийный стоп — только если консоль роботом управляла (``client_silence.console_was_driving``, #5642). Сеанс,
+    который только смотрел, робота не останавливает: иначе заминка связи у зрителя ставит автономную поездку.
+    Молчащие сеансы закрываются в обоих случаях.
+    """
+    bridge = node.bridge
+    driving = console_was_driving(
+        command_age_s=bridge._teleop.command_age_s(now),
+        arbiter_holder=node.ws_server._arbiter_floor.holder(),
+        nav_goal_active=bridge._nav2 is not None and bridge._nav2.has_active_goal(),
+    )
+    if driving:
+        node.get_logger().warning("🛑 Watchdog tripped — emergency stop (Quest client silent)")
+        bridge.publish_emergency()
+        bridge.emergency_stop()
+    else:
+        node.get_logger().info(
+            "Quest client silent — консоль роботом не управляла (команд, руля и своей цели нет): робота не трогаю"
+        )
+    # Блокировку руля снимает только новый HELLO, поэтому сеанс молчащего
+    # клиента закрываем тут же, не дожидаясь сторожа сеанса: тот проверяет
+    # реже и короткую тишину пропускает (#5579).
+    close_sessions_on_client_silence(node.ws_server)
+
+
 class QuestNode(Node):
     """Главная ROS2-нода rob_box_quest.
 
@@ -2047,8 +2075,14 @@ class QuestNode(Node):
         # Слои местной навигации (issue #5660): локальный костмап и траектория
         # контроллера. Кадры собирает LocalNavStreams; подписки — тем же
         # demand-механизмом: слой никто не смотрит — тему робота не слушаем,
-        # и через шлюз площадки она не идёт.
-        self._local_nav = LocalNavStreams(self.bridge.publish_frame, lambda: self._latest_odom)
+        # и через шлюз площадки она не идёт. Мост создаётся ниже, поэтому
+        # отправка связана поздно — лямбдой: с ``self.bridge.publish_frame``
+        # напрямую узел падал на старте (выкатка 13.12.2026; порядок в
+        # ``__init__`` сторожит test_quest_node_init_order.py).
+        self._local_nav = LocalNavStreams(
+            lambda ui_name, payload: self.bridge.publish_frame(ui_name, payload),
+            lambda: self._latest_odom,
+        )
         self._camera_factories = {
             "camera_rear": _camera_rear_sub,
             "camera_ceiling": _camera_ceiling_sub,
@@ -2059,6 +2093,15 @@ class QuestNode(Node):
             ),
             "nav_local_path": lambda: self.create_subscription(
                 Path, "/local_plan", self._local_nav.on_local_plan, _RE
+            ),
+            # Служебная: поза робота в кадре костмапа — из контура корпуса,
+            # который костмап публикует сам. Держится, пока смотрят хоть один
+            # из двух слоёв выше (local_layers_demand).
+            LOCAL_POSE_DEMAND: lambda: self.create_subscription(
+                PolygonStamped,
+                "/local_costmap/published_footprint",
+                self._local_nav.on_footprint,
+                _RE,
             ),
         }
         # map_2d (0x1103): SLAM-карта rtabmap. Публикуется TRANSIENT_LOCAL
@@ -2166,7 +2209,7 @@ class QuestNode(Node):
             )
         )
         self._camera_subs = DemandDrivenSubscriptions(
-            self, self._camera_factories, self.ws_server.has_subscribers
+            self, self._camera_factories, local_layers_demand(self.ws_server.has_subscribers)
         )
         self._camera_demand_timer = self.create_timer(1.0, self._camera_subs.tick)
         if log_pin:
@@ -2673,18 +2716,11 @@ class QuestNode(Node):
         self.bridge.tick_voice_audio(now)
 
     def _on_watchdog_timer(self) -> None:
-        # Edge-triggered: один раз на trip → один WARNING + один emergency.
-        # Повторные тики до feed()/reset() — no-op (анти-спам).
-        if self.bridge.watchdog_consume_trip(time.monotonic()):
-            self.get_logger().warning(
-                "🛑 Watchdog tripped — emergency stop (Quest client silent)"
-            )
-            self.bridge.publish_emergency()
-            self.bridge.emergency_stop()
-            # Блокировку руля снимает только новый HELLO, поэтому сеанс
-            # молчащего клиента закрываем тут же, не дожидаясь сторожа
-            # сеанса: тот проверяет реже и короткую тишину пропускает (#5579).
-            close_sessions_on_client_silence(self.ws_server)
+        # Edge-triggered: один раз на trip. Повторные тики до feed()/reset() —
+        # no-op (анти-спам). Что делать с тишиной — в _on_client_silence.
+        now = time.monotonic()
+        if self.bridge.watchdog_consume_trip(now):
+            _on_client_silence(self, now)
 
     def _on_battery_json(self, msg: String) -> None:
         """JSON-снапшот сенсор-борда (std_msgs/String) → battery_pct / battery_v."""

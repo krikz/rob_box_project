@@ -98,6 +98,8 @@ export interface ConnectionOptions {
   pin: string;
   // Watchdog: если нет ничего на сокете > timeoutMs → закрыть + reconnect.
   watchdogTimeoutMs?: number; // дефолт 600
+  // Срок на открытие сокета (DNS + TCP + TLS + апгрейд), дефолт CONNECT_TIMEOUT_MS. Отдельный от сторожа тишины.
+  connectTimeoutMs?: number;
   // Клиентский keepalive. Сервер закрывает сессию, если нет
   // JSON_CMD{cmd:ping} дольше WATCHDOG_TIMEOUT_S (session.py, 600 мс).
   // Интервал обязан быть строго меньше порога. setInterval первый кадр
@@ -185,6 +187,7 @@ export class Connection {
       capabilities: opts.capabilities ?? ["webxr"],
       pin: opts.pin,
       watchdogTimeoutMs: opts.watchdogTimeoutMs ?? 600,
+      connectTimeoutMs: opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS,
       pingIntervalMs: clampPingInterval(opts.pingIntervalMs),
       reconnectInitialMs: opts.reconnectInitialMs ?? 1000,
       reconnectMaxMs: opts.reconnectMaxMs ?? 30_000,
@@ -252,13 +255,20 @@ export class Connection {
     this.setState("closed");
   }
 
-  send(cmd: JsonCmd): void {
-    if (!this.ws || this.ws.readyState !== 1) {
-      throw new Error("connection not open");
-    }
+  /**
+   * JSON_CMD. `false` — сокет не открыт, команда не ушла.
+   *
+   * Раньше здесь было исключение `connection not open`. Сокет не открыт не только после разрыва: пока сервер
+   * закрывает сеанс, сокет уже в CLOSING, а событие `close` ещё не пришло. Исключение в эти мгновения летело из
+   * опроса контроллеров в цикл ввода XR и останавливало его до перезагрузки страницы, а из слушателя состояния —
+   * в `scheduleReconnect`, и переподключение не назначалось вовсе (issue #5672).
+   */
+  send(cmd: JsonCmd): boolean {
+    if (!this.ws || this.ws.readyState !== 1) return false;
     // JSON_CMD использует stream_id 0 (control), см. ws_server.py.
     const bytes = encodeJsonFrame(FrameType.JSON_CMD, 0, cmd);
     this.ws.send(bytes as unknown as ArrayBuffer);
+    return true;
   }
 
   /**
@@ -393,6 +403,7 @@ export class Connection {
     this.ws = ws;
     const generation = this.socketGeneration;
     const stale = (): boolean => generation !== this.socketGeneration;
+    const createdAtMs = Date.now();
 
     ws.addEventListener("open", () => {
       if (stale()) {
@@ -413,11 +424,13 @@ export class Connection {
       const negotiated: NegotiatedSubprotocol =
         negotiatedRaw === "robbox-quest-v1" ? "v1" : negotiatedRaw === "robbox-quest-v2" ? "v2" : this.negotiatedVersion ?? "v1";
       this.negotiatedVersion = negotiated;
+      const openedInMs = Date.now() - createdAtMs;
       console.log("[quest] WS open: negotiated subprotocol =", negotiated, {
         url: this.opts.url,
-        requested: this.opts.subprotocol
+        requested: this.opts.subprotocol,
+        openedInMs
       });
-      this.setState("authenticating");
+      this.setState("authenticating", `socket opened in ${openedInMs} ms`);
       const hello: HelloMsg = {
         client_version: this.opts.clientVersion,
         capabilities: this.opts.capabilities,
@@ -464,7 +477,7 @@ export class Connection {
       // close сам придёт следом.
     });
 
-    this.startWatchdog();
+    this.startConnectTimer();
   }
 
   private dispatchFrame(frame: DecodedFrame): void {
@@ -747,8 +760,22 @@ export class Connection {
     }
   }
 
-  private startWatchdog(): void {
-    this.feedRx();
+  /**
+   * Срок на открытие сокета. Сторож тишины (`feedRx`) заводится только после `open`: до него сторожить нечего.
+   *
+   * Раньше сторож тишины заводился сразу с `new WebSocket()`, и на весь вход — DNS, TCP, TLS, апгрейд, WELCOME —
+   * было 0,8 с. В шлеме имя консоли `*.local` системный резолвер Android сначала ищет по mDNS и ждёт ответа до двух
+   * секунд на каждый адрес рассылки (AOSP DnsResolver, `res_send.cpp`), и только потом идёт в DNS. Если на mDNS никто
+   * не отвечает, а кэш имён браузера (60 с) истёк, вход дольше 0,8 с: каждая попытка снималась собственным сторожем,
+   * пауза росла до 30 с — «шлем не вернулся» при живой сети (issue #5672; в шлеме гипотеза не проверена).
+   */
+  private startConnectTimer(): void {
+    if (this.watchdogTimer) clearTimeout(this.watchdogTimer);
+    this.watchdogTimer = setTimeout(() => {
+      this.clearTimers();
+      this.dropSocket(4000, "client_connect_timeout");
+      this.scheduleReconnect(`socket not open in ${this.opts.connectTimeoutMs} ms`);
+    }, this.opts.connectTimeoutMs);
   }
 
   // ----------------------------------------------------------------
@@ -766,12 +793,13 @@ export class Connection {
       this.opts.reconnectInitialMs * Math.pow(2, this.reconnectAttempt)
     );
     this.reconnectAttempt += 1;
-    this.listeners.onError?.("RECONNECT", `${reason} (attempt ${this.reconnectAttempt}, next ${delay}ms)`);
-    this.setState("reconnecting");
+    // Таймер — раньше слушателей: что бы ни случилось в их коде, попытка войти заново уже назначена (#5672).
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.openSocket();
     }, delay);
+    this.notifyError("RECONNECT", `${reason} (attempt ${this.reconnectAttempt}, next ${delay}ms)`);
+    this.setState("reconnecting");
   }
 
   private clearTimers(): void {
@@ -793,7 +821,29 @@ export class Connection {
     if (this.state === s) return;
     console.log("[quest] state:", this.state, "->", s, info ? `(${info})` : "");
     this.state = s;
-    this.listeners.onStateChange?.(s, info);
+    // Слушатель состояния — чужой код (весь мостик). Его сбой не должен менять ход соединения: после
+    // `reconnecting` назначается попытка входа, после `authenticating` уходит HELLO, после `connected`
+    // запускается ping, без которого сторож сервера закрывает сеанс через 0,6 с (#5672).
+    try {
+      this.listeners.onStateChange?.(s, info);
+    } catch (err) {
+      this.reportListenerFailure(`state ${s}`, err);
+    }
+  }
+
+  /** Сообщить слушателю об ошибке; сбой самого слушателя наружу не выходит. */
+  private notifyError(code: string, message: string): void {
+    try {
+      this.listeners.onError?.(code, message);
+    } catch (err) {
+      console.error("[quest] onError listener failed", code, err);
+    }
+  }
+
+  private reportListenerFailure(where: string, err: unknown): void {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[quest] listener failed (${where})`, err);
+    this.notifyError("INTERNAL", `listener ${where}: ${message}`);
   }
 
   private allocateClientStreamId(): number {
@@ -811,6 +861,8 @@ export class Connection {
 // Сервер: session.py WATCHDOG_TIMEOUT_S = 0.6. Интервал ping обязан быть
 // строго меньше, иначе сессия закроется между кадрами.
 export const SESSION_WATCHDOG_MS = 600;
+// Срок на открытие сокета: хватает на два ожидания mDNS по 2 с и вход после них (см. startConnectTimer).
+export const CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_PING_INTERVAL_MS = 200;
 
 export function clampPingInterval(requested?: number): number {

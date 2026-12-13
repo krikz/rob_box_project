@@ -138,6 +138,16 @@ class TeleopController:
             return twist
         return _TwistLike() if self.stop_tail_active(now_monotonic) else None
 
+    def command_age_s(self, now_monotonic: float) -> Optional[float]:
+        """Сколько секунд назад пришла последняя команда с зажатым dead-man.
+
+        ``None`` — команд не было, оператор отпустил стик (``deadman=False``) или стоит аварийная блокировка.
+        По этому числу сторож моста решает, управляла ли консоль роботом, когда клиент замолчал (#5642).
+        """
+        if self._last_input_monotonic is None:
+            return None
+        return max(0.0, now_monotonic - self._last_input_monotonic)
+
     def emergency_stop(self) -> None:
         """Зафиксировать emergency-стоп. consume/tick → None до reset()."""
         self._emergency = True

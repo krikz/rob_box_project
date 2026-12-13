@@ -1390,11 +1390,12 @@ class MCPServer(Node):
             self.result_pub.publish(msg_out)
             self.get_logger().info(f"✅ Результат опубликован на /mcp/result")
 
-            from .tool_outcome import tool_outcome_line
+            from .tool_outcome import tool_outcome
 
-            line = tool_outcome_line(tool_name, result.success, result.data, result.error)
-            # Уровень — из результата, не из текста строки (#5092): отказ остаётся WARNING.
-            if result.success:
+            level, line = tool_outcome(tool_name, result.success, result.data, result.error)
+            # Уровень — из результата, не из текста строки (#5092): отказ остаётся WARNING; действие, исход
+            # которого придёт событием (клип Химеры зазвучал, #5542), — INFO.
+            if level == "info":
                 self.get_logger().info(line)
             else:
                 self.get_logger().warning(line)

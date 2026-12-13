@@ -95,6 +95,8 @@ import {
   type AcceptTonePlayer
 } from "./ui/accept_tone";
 import { createTarsActivityTracker } from "./state/tars_activity";
+import { createLinkStatus } from "./state/link_status";
+import { createLoopGuard } from "./diag/loop_guard";
 import {
   parseTarsStateEvent,
   type TarsStage,
@@ -370,8 +372,7 @@ export function bootstrap(opts: BootstrapOptions): {
    * оператора.
    */
   function sendVoicePipeline(): void {
-    const c = conn;
-    if (!c || disconnected) return;
+    if (!conn || disconnected) return;
     // Снимок состояния панели для buildVoicePipelineCmd:
     //   * llm_enabled = pipelineLlmOn (true=стилизуем, false=дословно);
     //   * preset = modeManager.snapshot().currentPreset, причём если
@@ -390,7 +391,7 @@ export function bootstrap(opts: BootstrapOptions): {
       preset: preset as VoicePresetId | "",
       language: language as VoiceLanguage
     });
-    c.send(cmd);
+    sendCmd(cmd);
   }
 
   /**
@@ -431,15 +432,12 @@ export function bootstrap(opts: BootstrapOptions): {
    * ни на что не влияют при `voice_input_mode=quest_ttts`).
    */
   function ensureLlmFormalize(): void {
-    const c = conn;
     const wasLlmOn = pipelineLlmOn === true;
     pipelineLlmOn = true;
     pipelineSttOn = true;
     bridge.voicePipeline.setLlmOn(true);
     bridge.voicePipeline.setSttOn(true);
-    if (c && !disconnected && !wasLlmOn) {
-      c.send({ cmd: "voice_mode", ts_ms: Date.now(), mode: "llm_formalize" });
-    }
+    if (!wasLlmOn) sendCmd({ cmd: "voice_mode", ts_ms: Date.now(), mode: "llm_formalize" });
   }
 
   // HUD: подключаем help-toggle кнопку (если есть) к help overlay.
@@ -506,7 +504,7 @@ export function bootstrap(opts: BootstrapOptions): {
       if (!conn || disconnected) return;
       const cmd = supervisorActionToCmd(action, bridge.supervisorPanel);
       if (cmd === null) return;
-      conn.send(cmd);
+      sendCmd(cmd);
     },
     // Клик по панели голосового пайплайна (W6-2 / спека §3.6).
     onPipelineAction: (action) => {
@@ -525,7 +523,7 @@ export function bootstrap(opts: BootstrapOptions): {
         case "stt": {
           pipelineSttOn = !pipelineSttOn;
           bridge.voicePipeline.setSttOn(pipelineSttOn);
-          conn.send({ cmd: "voice_mode", ts_ms: Date.now(), mode: voiceModeForToggles() });
+          sendCmd({ cmd: "voice_mode", ts_ms: Date.now(), mode: voiceModeForToggles() });
           // Шаг 4б (t_80e7aa1e): грип-пайплайн тоже должен знать про
           // STT-тумблер. llm_enabled идёт от pipelineLlmOn, не от sttOn —
           // см. сужение «стиль/язык грипа не зависят от STT» в buildVoicePipelineCmd.
@@ -535,7 +533,7 @@ export function bootstrap(opts: BootstrapOptions): {
         case "llm": {
           pipelineLlmOn = !pipelineLlmOn;
           bridge.voicePipeline.setLlmOn(pipelineLlmOn);
-          conn.send({ cmd: "voice_mode", ts_ms: Date.now(), mode: voiceModeForToggles() });
+          sendCmd({ cmd: "voice_mode", ts_ms: Date.now(), mode: voiceModeForToggles() });
           sendVoicePipeline();
           return;
         }
@@ -558,7 +556,7 @@ export function bootstrap(opts: BootstrapOptions): {
           if (pipelineLlmOn === false) return;
           pipelineLlmOn = false;
           bridge.voicePipeline.setLlmOn(false);
-          conn.send({ cmd: "voice_mode", ts_ms: Date.now(), mode: voiceModeForToggles() });
+          sendCmd({ cmd: "voice_mode", ts_ms: Date.now(), mode: voiceModeForToggles() });
           // Шаг 4б: уведомить супервизор, что пайплайн переведён в «Без стиля».
           sendVoicePipeline();
           return;
@@ -619,6 +617,8 @@ export function bootstrap(opts: BootstrapOptions): {
 
   let conn: Connection | null = null;
   let disconnected = true;
+  // Разрыв связи глазами оператора в шлеме: строка на полосе статуса (issue #5672).
+  const linkStatus = createLinkStatus();
   // AV-19 (issue #1911, ADR-0028 §4.4): session_id нашей сессии.
   // WELCOME.teleop_floor_held_by — server_client_id ``quest:<uuid>``
   // (issue #2190), не голый session_id. Сверка — sameFloorClient.
@@ -705,12 +705,10 @@ export function bootstrap(opts: BootstrapOptions): {
     if (on === wakeListenEnabled) return;
     wakeListenEnabled = on;
     voiceCapture.setWakeGate({ enabled: on, suppressed: !on ? true : false });
-    if (conn !== null && !disconnected) {
-      // Сервер должен знать: иначе мост продолжит публиковать «лишний»
-      // /avatar/wake_stream{state:active}, и наблюдатели (e2e-тесты,
-      // dashboard) зафиксируют активный wake там, где клиент его выключил.
-      conn.send({ cmd: on ? "voice_listen_start" : "voice_listen_stop", ts_ms: Date.now() });
-    }
+    // Сервер должен знать: иначе мост продолжит публиковать «лишний»
+    // /avatar/wake_stream{state:active}, и наблюдатели (e2e-тесты,
+    // dashboard) зафиксируют активный wake там, где клиент его выключил.
+    sendCmd({ cmd: on ? "voice_listen_start" : "voice_listen_stop", ts_ms: Date.now() });
   }
 
   /**
@@ -777,6 +775,14 @@ export function bootstrap(opts: BootstrapOptions): {
   subs.onChange(renderSubs);
   renderSubs();
   const subsTicker = setInterval(() => subs.tick(Date.now()), 1000);
+  // Строка о связи на полосе статуса меняется со временем (секунды разрыва, срок «связь вернулась»):
+  // перерисовываем её по таймеру, пока она есть, и ещё раз, когда её не стало. В сеансе XR таймеры страницы идут.
+  let linkAlertShown = false;
+  const linkTicker = setInterval(() => {
+    const showing = linkStatus.alert(Date.now()) !== null;
+    if (showing || linkAlertShown) syncHudAlert();
+    linkAlertShown = showing;
+  }, 500);
 
   const reportTicker = setInterval(() => {
     const report = buildClientReport(renderReport, {
@@ -801,12 +807,11 @@ export function bootstrap(opts: BootstrapOptions): {
     const next: "none" | "radio" | "robot_voice" = robot ? "robot_voice" : radio ? "radio" : "none";
     if (next === voicePttMode) return;
     const prevMode = voicePttMode;
-    const c = conn;
-    const send = c !== null && !disconnected;
 
-    // Закрыть предыдущий PTT-режим.
-    if (voicePttMode !== "none" && send) {
-      c!.send({ cmd: "voice_ptt_stop", mode: voicePttMode, ts_ms: Date.now() });
+    // Закрыть предыдущий PTT-режим. Без связи команда не уходит (sendCmd): сеанс на сервере закрыт вместе с его
+    // рацией, а отпускание гриппа в эти секунды не должно ронять опрос контроллеров (issue #5672).
+    if (voicePttMode !== "none") {
+      sendCmd({ cmd: "voice_ptt_stop", mode: voicePttMode, ts_ms: Date.now() });
     }
     // Отпустили грипп робот-голоса — реплика ушла, дальше её ведёт робот
     // (стадия «отправлено» → «обрабатываю»). Рацию не трекаем: там нет ни
@@ -851,13 +856,9 @@ export function bootstrap(opts: BootstrapOptions): {
       // Стадия «запись»: панель показывает её сразу, не дожидаясь моста —
       // это единственный момент пути, о котором клиент знает точно.
       dispatchUtterance({ kind: "ptt_start", atMs: Date.now() });
-      if (send) {
-        c!.send({ cmd: "voice_mode", mode: voiceModeForToggles(), ts_ms: Date.now() });
-      }
+      sendCmd({ cmd: "voice_mode", mode: voiceModeForToggles(), ts_ms: Date.now() });
     }
-    if (send) {
-      c!.send({ cmd: "voice_ptt_start", mode: next, ts_ms: Date.now() });
-    }
+    sendCmd({ cmd: "voice_ptt_start", mode: next, ts_ms: Date.now() });
     // ADR-0055 / issue #1993 — локальный barge-in: обрываем проигрывание
     // ТАРС в шлем ДО отправки команды на сервер. Оператор должен услышать
     // тишину раньше, чем сервер обработает STOP и перестанет слать чанки
@@ -1003,12 +1004,16 @@ export function bootstrap(opts: BootstrapOptions): {
     }, APPLY_TIMEOUT_MS);
   }
 
-  /** Отправить команду, если сокет жив. `false` — не отправили. */
+  /**
+   * Отправить команду, если сокет жив. `false` — не отправили.
+   *
+   * Единственное место, где мостик зовёт `Connection.send`: команда без связи молча не уходит, а не роняет того,
+   * кто её послал, — цикл ввода, слушателя состояния или обработчик клика (issue #5672).
+   */
   function sendCmd(cmd: Parameters<Connection["send"]>[0]): boolean {
     if (!conn || disconnected) return false;
     try {
-      conn.send(cmd);
-      return true;
+      return conn.send(cmd);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn("[quest] send failed:", (err as Error).message, cmd);
@@ -1358,18 +1363,30 @@ export function bootstrap(opts: BootstrapOptions): {
   }
 
   /**
-   * Строка тревоги в таблице статуса. Молчание арбитра старше алёртов робота: они о роботе, которого консоль
-   * сейчас не слышит.
+   * Строка тревоги в таблице статуса — она одна, старшинство такое. Нет связи с консолью: без неё всё остальное на
+   * мостике устарело (issue #5672). Молчание арбитра старше алёртов робота: они о роботе, которого консоль сейчас
+   * не слышит. «Связь вернулась» держится несколько секунд и уступает любой ошибке.
    */
   function syncHudAlert(): void {
+    const link = linkStatus.alert(Date.now());
+    if (link !== null && link.level === "error") {
+      bridge.statusHud.setAlert(link);
+      return;
+    }
     if (arbiterSilent) {
       bridge.statusHud.setAlert({ text: ARBITER_SILENT_ALERT, level: "error" });
       return;
     }
     const worst = alertToast.worstActive;
-    bridge.statusHud.setAlert(
-      worst ? { text: alertText(worst), level: worst.level === "error" ? "error" : "warn" } : null
-    );
+    if (worst !== null && worst.level === "error") {
+      bridge.statusHud.setAlert({ text: alertText(worst), level: "error" });
+      return;
+    }
+    if (link !== null) {
+      bridge.statusHud.setAlert(link);
+      return;
+    }
+    bridge.statusHud.setAlert(worst ? { text: alertText(worst), level: "warn" } : null);
   }
 
   /**
@@ -1472,6 +1489,8 @@ export function bootstrap(opts: BootstrapOptions): {
         onStateChange: (state) => {
           if (state === "connected") {
             disconnected = false;
+            linkStatus.noteRestored(Date.now());
+            syncHudAlert();
             setStatus("CONNECTED", "connected");
             // Phase 2.3: ошибка прячется при восстановлении коннекта.
             watchdog.markConnected();
@@ -1491,7 +1510,7 @@ export function bootstrap(opts: BootstrapOptions): {
             // AV-28 §P7: запросить список голосов для панели пресетов.
             // Сервер ответит JSON_EVENT{type:"voice_list"} (voice_id+display_name)
             // и/или {type:"voice_presets"} (список пресетов+языков+дефолты).
-            conn!.send({ cmd: "list_voices", ts_ms: Date.now() });
+            sendCmd({ cmd: "list_voices", ts_ms: Date.now() });
             // Шаг 4б (t_80e7aa1e): первичная синхронизация конфига
             // пайплайна грипа с супервизором. До этой правки канал
             // /avatar/voice_pipeline не имел автора, и супервизор сидел
@@ -1501,12 +1520,22 @@ export function bootstrap(opts: BootstrapOptions): {
             sendVoicePipeline();
             opts.pinOverlay.classList.add("pin-overlay--hidden");
           } else if (state === "auth_failed") {
+            linkStatus.reset();
+            syncHudAlert();
             setStatus("WRONG PIN", "lost");
             opts.pinOverlay.classList.remove("pin-overlay--hidden");
             opts.pinError.hidden = false;
             // Если уже вошли в VR с неверным PIN — выходим обратно к форме.
             void exitVr();
           } else if (state === "reconnecting") {
+            // Связи нет с этой строки и до WELCOME: команды не уходят (sendCmd). Раньше флаг поднимался только в
+            // `closed`, и всё время переподключения мостик считал сокет живым (issue #5672).
+            disconnected = true;
+            // Первым делом — строка на полосе статуса и толчок в руку: в шлеме больше ничто о разрыве не скажет.
+            // Взведённому стику толчок даст снятие взвода ниже.
+            linkStatus.noteLost(Date.now());
+            syncHudAlert();
+            if (!armed) hapticCue("lost");
             setStatus("RECONNECTING…", "connecting");
             subs.detach();
             // #3151: статус nav-цели после разрыва — не факт (ADR-0018).
@@ -1565,6 +1594,7 @@ export function bootstrap(opts: BootstrapOptions): {
             // устаревшие «Батарея 12%».
             alertToast.clear();
             arbiterSilent = false;
+            linkStatus.reset();
             syncHudAlert();
           }
         },
@@ -1971,6 +2001,9 @@ export function bootstrap(opts: BootstrapOptions): {
           if (code === "RECONNECT") {
             // eslint-disable-next-line no-console
             console.warn("[quest] reconnect:", message);
+            // Назначена очередная попытка входа: её номер — на полосе статуса.
+            linkStatus.noteAttempt(Date.now());
+            syncHudAlert();
             return;
           }
           // eslint-disable-next-line no-console
@@ -2092,7 +2125,7 @@ export function bootstrap(opts: BootstrapOptions): {
     armRequestedAtMs = null;
     fsm.setDeadman(false);
     const stop = fsm.tick(Date.now(), true);
-    if (stop && conn && !disconnected) conn.send(stop.cmd);
+    if (stop) sendCmd(stop.cmd);
     bridge.setControllerActive(false);
     modeManager.setTeleopState("disarmed");
     // Пояснение есть — взвод снят не кликом оператора; свой клик откликом не сопровождается.
@@ -2108,9 +2141,7 @@ export function bootstrap(opts: BootstrapOptions): {
   function releaseFloorAndDisarm(): void {
     const floorIsOursOrRequested = fsm.hasFloor() || armRequestedAtMs !== null;
     disarmLocally(null);
-    if (floorIsOursOrRequested && conn && !disconnected) {
-      conn.send({ cmd: "avatar_release_floor", ts_ms: Date.now(), kind: "teleop" });
-    }
+    if (floorIsOursOrRequested) sendCmd({ cmd: "avatar_release_floor", ts_ms: Date.now(), kind: "teleop" });
   }
 
   function pollXrControllers(): void {
@@ -2157,9 +2188,7 @@ export function bootstrap(opts: BootstrapOptions): {
         if (decision.action === "acquire_then_arm") {
           // Заявка на свободный руль. hasFloor не поднимаем: twist ждёт подтверждения арбитра
           // (STATE_UPDATE), плитка до него показывает «ЖДУ РУЛЬ». require_teleop_floor не трогаем.
-          if (conn && !disconnected) {
-            conn.send({ cmd: "avatar_acquire_floor", ts_ms: Date.now(), kind: "teleop" });
-          }
+          sendCmd({ cmd: "avatar_acquire_floor", ts_ms: Date.now(), kind: "teleop" });
           armRequestedAtMs = Date.now();
         }
         armed = true;
@@ -2175,7 +2204,7 @@ export function bootstrap(opts: BootstrapOptions): {
     fsm.setAngular(angular);
     bridge.setControllerActive(armed);
     if (emergency && !xrEmergencyWasPressed && conn && !disconnected) {
-      conn.send(fsm.triggerEmergency("controller_b"));
+      sendCmd(fsm.triggerEmergency("controller_b"));
       // B/Y — жёсткий стоп: локально дизармимся, HUD отражает реальность.
       armed = false;
       armRequestedAtMs = null;
@@ -2195,16 +2224,16 @@ export function bootstrap(opts: BootstrapOptions): {
         window as unknown as { __questDesktopTeleop?: { consumeEmergency(): boolean } }
       ).__questDesktopTeleop;
       if (teleopHandle?.consumeEmergency()) {
-        conn.send(fsm.triggerEmergency("ui_button"));
+        sendCmd(fsm.triggerEmergency("ui_button"));
       }
       const out = fsm.tick(Date.now());
-      if (out) conn.send(out.cmd);
+      if (out) sendCmd(out.cmd);
       // AV-19: relay teleop_heartbeat 10 Гц пока FSM в armed (== ARM+floor).
       // Источник живости — клиент; сервер не генерирует heartbeat-ы сам
       // (иначе dead-man теряет смысл). Шлём через общий tick, чтобы
       // пользоваться одним event-loop и не плодить setInterval.
       const hb = fsm.heartbeatCmd(Date.now());
-      if (hb) conn.send(hb);
+      if (hb) sendCmd(hb);
     }
     pollXrControllers();
     // Стик взведён, а руля нет: либо заявка ждёт ответа, либо руль пропал без объяснения. Ждём подтверждения
@@ -2216,16 +2245,26 @@ export function bootstrap(opts: BootstrapOptions): {
     syncArmHud();
   }
 
+  // Стражи шагов цикла ввода (issue #5672). Оба цикла — на экране и в шлеме — назначают следующий кадр первой
+  // строкой и выполняют шаги через стражей: исключение в одном шаге не останавливает ни цикл, ни соседние шаги.
+  // Раньше следующий кадр назначался последней строкой, и одно исключение в опросе контроллеров оставляло оператора
+  // в шлеме с замершими лучами до перезагрузки страницы.
+  const inputGuards = {
+    teleop: createLoopGuard("руль и кнопки"),
+    navAim: createLoopGuard("прицел цели"),
+    pointer: createLoopGuard("луч указателя")
+  };
+
   function teleopLoop(): void {
+    requestAnimationFrame(teleopLoop);
     const now = performance.now();
     if (now - lastTickTs >= 33) {
       lastTickTs = now;
-      tickTeleop();
+      inputGuards.teleop.run(tickTeleop);
     }
     // В immersive-vr этот цикл заморожен, указатель там тикает из
     // XR-кадра (ниже) — здесь только desktop-мышь.
-    if (!xr.isActive()) bridge.updatePointer(desktopPointer.poll());
-    requestAnimationFrame(teleopLoop);
+    if (!xr.isActive()) inputGuards.pointer.run(() => bridge.updatePointer(desktopPointer.poll()));
   }
   requestAnimationFrame(teleopLoop);
 
@@ -2268,13 +2307,14 @@ export function bootstrap(opts: BootstrapOptions): {
       );
       const xrFrame = (_time: DOMHighResTimeStamp, frame: XRFrame): void => {
         if (!xr.isActive()) return;
-        tickTeleop();
-        pollXrNavAim();
-        // Луч указателя — из targetRaySpace активного контроллера.
-        bridge.updatePointer(
-          refSpace ? xrPointer.ray(frame, refSpace, xrInputSources) : null
-        );
+        // Следующий кадр — до шагов (см. inputGuards).
         xrRafId = session.requestAnimationFrame(xrFrame);
+        inputGuards.teleop.run(tickTeleop);
+        inputGuards.navAim.run(pollXrNavAim);
+        // Луч указателя — из targetRaySpace активного контроллера.
+        inputGuards.pointer.run(() =>
+          bridge.updatePointer(refSpace ? xrPointer.ray(frame, refSpace, xrInputSources) : null)
+        );
       };
       xrRafId = session.requestAnimationFrame(xrFrame);
     } catch (err) {
@@ -2356,6 +2396,7 @@ export function bootstrap(opts: BootstrapOptions): {
       clearInterval(utteranceTicker);
       clearInterval(reportTicker);
       clearInterval(subsTicker);
+      clearInterval(linkTicker);
       clearInterval(tarsActivityTicker);
       clearApplyTimeout();
       previewSink.dispose();
