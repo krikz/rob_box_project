@@ -41,7 +41,7 @@ def _root() -> ET.Element:
 
 def test_follow_path_is_preceded_by_a_computed_spin():
     recovery = _root().find("BehaviorTree/RecoveryNode")
-    follow = recovery.find("PipelineSequence/RecoveryNode[@name='FollowPath']")
+    follow = recovery.find(".//PipelineSequence/RecoveryNode[@name='FollowPath']")
     sequence = follow.find("Sequence[@name='TurnThenFollow']")
     assert [child.tag for child in sequence] == ["Fallback", "TurnSpin", "FollowPath"]
     stall = sequence.find("Fallback/WouldSpinOnStall")
@@ -85,11 +85,11 @@ def test_recovery_spin_stays_a_fixed_recovery():
     """Отказ FollowPath по-прежнему крутит recovery 1.57, это не разворот до курса.
 
     #4797 убрал Script и условие corner_escape: Humble BT.CPP v3 узел Script
-    не знает. Spin снова прямой ребёнок RoundRobin, без атрибута if.
+    не знает. Spin — действие второй ступени лестницы восстановлений
+    (#5570, с 13.12.2026), без атрибута if.
     """
     recovery = _root().find("BehaviorTree/RecoveryNode")
-    actions = recovery.find("ReactiveFallback/RoundRobin")
-    spin = actions.find("Spin")
+    spin = recovery.find("./RecoveryNode[@name='NavigateElseSpin']/ReactiveFallback[@name='SpinFallback']/Spin")
     assert spin is not None
     assert spin.get("spin_dist") == "1.57"
     # Recovery Spin остаётся recovery (default true); false только у разворота.
@@ -254,7 +254,7 @@ def test_plugin_says_why_there_is_no_turn():
 
 def test_tree_hands_follow_path_to_the_controller_the_node_chose():
     """Имя контроллера пишет WouldSpinOnStall, FollowPath читает его с доски; оба имени сервер знает."""
-    sequence = _root().find("BehaviorTree/RecoveryNode/PipelineSequence/RecoveryNode[@name='FollowPath']/Sequence")
+    sequence = _root().find(".//PipelineSequence[@name='NavigateWithReplanning']/RecoveryNode[@name='FollowPath']/Sequence")
     stall = sequence.find("Fallback/WouldSpinOnStall")
     follow = sequence.find("FollowPath")
     key = stall.get("controller_id")

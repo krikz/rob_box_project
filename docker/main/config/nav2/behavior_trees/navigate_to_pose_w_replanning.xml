@@ -4,153 +4,183 @@
 -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
-    <RecoveryNode number_of_retries="6" name="NavigateRecovery">
-      <PipelineSequence name="NavigateWithReplanning">
-        <!-- #4682: не пересчитывать годный путь каждый герц. У стены Depot
-             план раз в секунду менял обход, робот метался и не доезжал.
-             Дерево Humble navigate_w_recovery_and_replanning_only_if_path_becomes_invalid:
-             новый план только если цель обновилась или IsPathValid отказал. -->
-        <RateController hz="1.0">
-          <RecoveryNode number_of_retries="1" name="ComputePathToPose">
-            <Fallback>
-              <ReactiveSequence>
-                <Inverter>
-                  <GlobalUpdatedGoal/>
-                </Inverter>
-                <IsPathValid path="{path}"/>
-              </ReactiveSequence>
-              <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
-            </Fallback>
-            <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
-          </RecoveryNode>
-        </RateController>
-        <!-- #4475: разворот на месте до FollowPath. WouldSpinOnStall считает угол
-             (turn_in_place.turn_before_follow) и пишет его в {turn_spin_dist};
-             следом TurnSpin, потом FollowPath. Путь уходит назад, сдвига с начала
-             цели нет и дуга свободна — корпус разворачивается лицом к пути, если
-             цель смотрит от текущего курса дальше ±90° (HIL 08.12: к такой цели
-             DWB ехал задом, 0.1 м/с, до стопов защиты) или путь длиннее
-             BACK_UP_MAX_M, куда бы цель ни смотрела (HIL 08.12, этаж: из комнаты
-             робот выезжал задом, крутился в проёме и вставал поперёк двери —
-             до 34 восстановлений и отказа цели; с разворотом 5 выездов из 5 без
-             срыва FollowPath). Короткий путь назад к цели с тем же курсом —
-             «сдай назад», разворота нет.
-             Случай «нос упёрт в перегородку или торец» (free_spin) узел не
-             зовёт: он не работал ни разу и в HIL не проверен (заголовок
-             rob_box_teleop/turn_in_place.py).
-             Угла нет — узел FAILURE, доска получает 0: Spin behavior_server на
-             0 рад сразу SUCCEEDED (spin.cpp, remaining_yaw < 1e-6) и колёс не
-             трогает.
-             TurnSpin, а не штатный Spin: тот в Humble читает spin_dist один раз,
-             в конструкторе, когда ключа на доске ещё нет, и остаётся с углом 0
-             (HIL 08.12: узел записал угол, behavior_server получил «Turning 0.00»).
-             TurnSpin читает порт на каждом старте и счётчик восстановлений не
-             трогает: разворот до курса — не recovery; счётчик и Spin/Wait
-             RoundRobin — только после провала progress (FollowPath) или
-             невалидного пути (ComputePath), как у NavigateRecovery.
-             #5444: тот же узел выбирает контроллер FollowPath и пишет его имя в
-             {follow_controller}. Путь уходит назад, а разворота нет («сдай назад»,
-             тупик) — FollowPathBackUp: тот же DWB без критика PreferForward. Критик
-             решает ничью оценок у дверей не в пользу хода назад и не знает, куда
-             ведёт путь: стенд разворотов 11.12.2026, 0.8 м назад — 8.6–15.5 с и
-             7–17 смен знака скорости вместо 6.5–7.0 с без единой. Любой другой путь
-             и любой отказ узла — FollowPath. Имя узел пишет на каждом тике: пустое
-             controller_id при двух контроллерах сервер отклоняет. -->
-        <RecoveryNode number_of_retries="1" name="FollowPath">
-          <Sequence name="TurnThenFollow">
-            <Fallback name="PublishTurnAngle">
-              <WouldSpinOnStall path="{path}" turn_spin_dist="{turn_spin_dist}"
-                                forward_controller="FollowPath" back_up_controller="FollowPathBackUp"
-                                controller_id="{follow_controller}"/>
-              <SetBlackboard output_key="turn_spin_dist" value="0.0"/>
-            </Fallback>
-            <TurnSpin spin_dist="{turn_spin_dist}"/>
-            <FollowPath path="{path}" controller_id="{follow_controller}"/>
-          </Sequence>
-          <!-- #5292: перед повтором FollowPath путь считается заново, от текущей позы.
-               Годный путь дерево не пересчитывает (#4682), и после срыва на доске лежит
-               прежний — целиком, от точки старта. DWB 1.1.20 (transformGlobalPlan) ищет
-               начало отрезка только в первых prune_distance метрах пути и за такт
-               стирает столько же: старый путь он догоняет сам метра на три
-               (tests/unit/docker/test_dwb_plan_window.py), дальше — «Resulting plan
-               has 0 poses», «Controller patience exceeded», и так на каждом повторе
-               до отказа цели.
-               HIL 08.12, этаж: путь 26 м, заминка у двери на 25-м метре — 106 строк
-               «0 poses» и ABORT; путь 13 м, робот в 0.33 м от цели — 87 строк и ABORT.
-               Свежий путь начинается у робота. Повтор один: второй срыв уходит во
-               внешнее восстановление, и после него дерево снова подаёт путь с доски.
-               Посчитан давно — первый же FollowPath падает с «0 poses», и эта ветка
-               считает путь заново (HIL 08.12, цель hall: 7 строк «0 poses», через
-               1.5 с цель взята). Планировщик отказал — ветка падает, и дальше внешнее
-               восстановление, как раньше. -->
-          <Sequence name="ClearThenReplan">
-            <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
-            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
-          </Sequence>
+    <!-- Внешние восстановления — лестница из трёх RecoveryNode (#5570). На каждой цели порядок
+         один и тот же: отъезд, Spin, отъезд, Wait, отъезд, Spin, отъезд; восьмой срыв навигации —
+         отказ цели.
+           NavigateElseEscape — навигация; сорвалась — отъезд (ClearThenEscape) и вторая попытка.
+           NavigateElseSpin   — всё предыдущее; сорвалось — Spin на 90° и всё предыдущее ещё раз.
+           NavigateRecovery   — всё предыдущее; сорвалось — Wait 5 с и всё предыдущее ещё раз.
+         RecoveryNode (nav2_behavior_tree, Humble) обнуляет свой счётчик сам, и на успехе первого
+         ребёнка, и на отказе: каждая цель начинает лестницу с первой ступени, чем бы ни кончилась
+         прошлая. Отказ действия — отказ его ступени: не прошёл отъезд в обе стороны — сразу Spin;
+         не прошёл Spin — сразу Wait и вторая половина лестницы; не прошёл и второй Spin — отказ
+         цели (стенд, проба vL2: отъезд, Spin отказал, Wait, отъезд, Spin отказал — ABORTED на
+         78-й секунде).
+         Между двумя отъездами всегда стоит другое действие: отъезд, который прошёл и не помог,
+         подряд не повторяется. Удачный Spin меняет курс, и следующий отъезд идёт вдоль другой оси.
+
+         До 13.12.2026 здесь был один RecoveryNode на шесть повторов, а вторым ребёнком —
+         RoundRobin: отъезд, Spin, Wait. RoundRobin на успехе ребёнка сдвигал номер на следующего,
+         а обнулял его только свой halt(). RecoveryNode после удачного восстановления зовёт
+         haltChild(1), тот в BehaviorTree.CPP 3.8.7 останавливает ребёнка, только если он RUNNING, —
+         ветка к этому моменту уже SUCCESS; дерево в bt_navigator одно на все цели. Круг поэтому
+         шёл из цели в цель: цель могла начаться с Wait (стенд HIL 12.12.2026, утро: корпус 42 с
+         стоял у стены, восстановлением оказалось ожидание) или со Spin, и отъезд доставался одному
+         восстановлению из трёх. Ещё раньше, до 12.12.2026, здесь было записано, что исполняется
+         только первый ребёнок, — вывод из прогона Gate 2 21.11, где внешний цикл сработал один раз.
+
+         Fallback на месте RoundRobin — отъезд на каждом восстановлении, Spin и Wait только после
+         его отказа — проверен на стенде HIL 13.12.2026 и не взят. У стены отъезд проходит, DWB
+         возвращает корпус в ту же точку, снова срыв. Девять проб: 37 отъездов, Spin и Wait — ни
+         разу; цель у стены взята 1 раз из 3, и та без восстановлений, остальные восемь проб
+         кончились сроком 90 с или отказом цели.
+
+         Лестница на том же стенде, шесть проб той же сцены (образ nav2-humble-dev-364371a): цель
+         у стены взята 2 раза из 2 (отъезд и Spin — 32 с; один отъезд — 28 с), повтор цели из
+         тупика — 1 из 2 (отъезд, Spin, отъезд, Wait — 85 с; на круге и на Fallback 0 из 6). Каждая
+         проба начинала с отъезда, чем бы ни кончилась прошлая. Цель с разворотом на 180° в той же
+         точке не взята ни в одной из трёх серий (0 из 7 в срок 90 с): корпус разворачивается
+         рывками и уезжает из окна допуска (#5605), порядок восстановлений исхода не менял.
+
+         Правила узлов, записи стендов и прогон на дереве из файла —
+         tests/unit/docker/test_recovery_order.py.
+         «Running spin … Turning 0.00» в журнале — предповорот TurnThenFollow (угла нет — 0 рад),
+         не восстановление. -->
+    <RecoveryNode number_of_retries="1" name="NavigateRecovery">
+      <RecoveryNode number_of_retries="1" name="NavigateElseSpin">
+        <RecoveryNode number_of_retries="1" name="NavigateElseEscape">
+          <PipelineSequence name="NavigateWithReplanning">
+            <!-- #4682: не пересчитывать годный путь каждый герц. У стены Depot
+                 план раз в секунду менял обход, робот метался и не доезжал.
+                 Дерево Humble navigate_w_recovery_and_replanning_only_if_path_becomes_invalid:
+                 новый план только если цель обновилась или IsPathValid отказал. -->
+            <RateController hz="1.0">
+              <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+                <Fallback>
+                  <ReactiveSequence>
+                    <Inverter>
+                      <GlobalUpdatedGoal/>
+                    </Inverter>
+                    <IsPathValid path="{path}"/>
+                  </ReactiveSequence>
+                  <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+                </Fallback>
+                <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
+              </RecoveryNode>
+            </RateController>
+            <!-- #4475: разворот на месте до FollowPath. WouldSpinOnStall считает угол
+                 (turn_in_place.turn_before_follow) и пишет его в {turn_spin_dist};
+                 следом TurnSpin, потом FollowPath. Путь уходит назад, сдвига с начала
+                 цели нет и дуга свободна — корпус разворачивается лицом к пути, если
+                 цель смотрит от текущего курса дальше ±90° (HIL 08.12: к такой цели
+                 DWB ехал задом, 0.1 м/с, до стопов защиты) или путь длиннее
+                 BACK_UP_MAX_M, куда бы цель ни смотрела (HIL 08.12, этаж: из комнаты
+                 робот выезжал задом, крутился в проёме и вставал поперёк двери —
+                 до 34 восстановлений и отказа цели; с разворотом 5 выездов из 5 без
+                 срыва FollowPath). Короткий путь назад к цели с тем же курсом —
+                 «сдай назад», разворота нет.
+                 Случай «нос упёрт в перегородку или торец» (free_spin) узел не
+                 зовёт: он не работал ни разу и в HIL не проверен (заголовок
+                 rob_box_teleop/turn_in_place.py).
+                 Угла нет — узел FAILURE, доска получает 0: Spin behavior_server на
+                 0 рад сразу SUCCEEDED (spin.cpp, remaining_yaw < 1e-6) и колёс не
+                 трогает.
+                 TurnSpin, а не штатный Spin: тот в Humble читает spin_dist один раз,
+                 в конструкторе, когда ключа на доске ещё нет, и остаётся с углом 0
+                 (HIL 08.12: узел записал угол, behavior_server получил «Turning 0.00»).
+                 TurnSpin читает порт на каждом старте и счётчик восстановлений не
+                 трогает: разворот до курса — не recovery; счётчик и внешние
+                 восстановления — только после провала progress (FollowPath) или
+                 невалидного пути (ComputePath), как у NavigateRecovery.
+                 #5444: тот же узел выбирает контроллер FollowPath и пишет его имя в
+                 {follow_controller}. Путь уходит назад, а разворота нет («сдай назад»,
+                 тупик) — FollowPathBackUp: тот же DWB без критика PreferForward. Критик
+                 решает ничью оценок у дверей не в пользу хода назад и не знает, куда
+                 ведёт путь: стенд разворотов 11.12.2026, 0.8 м назад — 8.6–15.5 с и
+                 7–17 смен знака скорости вместо 6.5–7.0 с без единой. Любой другой путь
+                 и любой отказ узла — FollowPath. Имя узел пишет на каждом тике: пустое
+                 controller_id при двух контроллерах сервер отклоняет. -->
+            <RecoveryNode number_of_retries="1" name="FollowPath">
+              <Sequence name="TurnThenFollow">
+                <Fallback name="PublishTurnAngle">
+                  <WouldSpinOnStall path="{path}" turn_spin_dist="{turn_spin_dist}"
+                                    forward_controller="FollowPath" back_up_controller="FollowPathBackUp"
+                                    controller_id="{follow_controller}"/>
+                  <SetBlackboard output_key="turn_spin_dist" value="0.0"/>
+                </Fallback>
+                <TurnSpin spin_dist="{turn_spin_dist}"/>
+                <FollowPath path="{path}" controller_id="{follow_controller}"/>
+              </Sequence>
+              <!-- #5292: перед повтором FollowPath путь считается заново, от текущей позы.
+                   Годный путь дерево не пересчитывает (#4682), и после срыва на доске лежит
+                   прежний — целиком, от точки старта. DWB 1.1.20 (transformGlobalPlan) ищет
+                   начало отрезка только в первых prune_distance метрах пути и за такт
+                   стирает столько же: старый путь он догоняет сам метра на три
+                   (tests/unit/docker/test_dwb_plan_window.py), дальше — «Resulting plan
+                   has 0 poses», «Controller patience exceeded», и так на каждом повторе
+                   до отказа цели.
+                   HIL 08.12, этаж: путь 26 м, заминка у двери на 25-м метре — 106 строк
+                   «0 poses» и ABORT; путь 13 м, робот в 0.33 м от цели — 87 строк и ABORT.
+                   Свежий путь начинается у робота. Повтор один: второй срыв уходит во
+                   внешнее восстановление, и после него дерево снова подаёт путь с доски.
+                   Посчитан давно — первый же FollowPath падает с «0 poses», и эта ветка
+                   считает путь заново (HIL 08.12, цель hall: 7 строк «0 poses», через
+                   1.5 с цель взята). Планировщик отказал — ветка падает, и дальше внешнее
+                   восстановление, как раньше. -->
+              <Sequence name="ClearThenReplan">
+                <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+                <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+              </Sequence>
+            </RecoveryNode>
+          </PipelineSequence>
+          <ReactiveFallback name="EscapeFallback">
+            <GoalUpdated/>
+            <!-- Отъезд — от препятствия, а не всегда назад (#5570, стенд HIL 12.12.2026,
+                 вечер). Корпус стоял задним углом у стены, разворот заперт: BackUp
+                 17 раз из 17 кончился отказом «Collision Ahead», Spin 16 раз вышел по
+                 сроку, Wait 18 раз отждал — 8 минут на месте. Ход вперёд на 0.4 м
+                 освободил корпус за 8 с. Поэтому BackUpElseForward: назад, а если своя
+                 проверка столкновения отъезда назад не дала — вперёд на те же 0.15 м
+                 (DriveOnHeading, та же проверка, смотрит вперёд). Заперто с обеих
+                 сторон — оба отказывают, Sequence падает, ступень NavigateElseEscape
+                 отказывает, и ход переходит к Spin.
+                 Очистка обеих карт стоит здесь же, перед отъездом: она идёт на каждой
+                 ступени отъезда, а не раз в три восстановления, как было на круге.
+                 Перед отъездом секунда ожидания (CostmapRefills). Очистка карт отдаёт
+                 behavior_server пустую карту (costmap_publish_on_clear.patch), а
+                 следующая приходит через полсекунды: на том стенде BackUp успевал
+                 проехать назад 0.6 с и 1–1.6 см, прежде чем проверка видела стену
+                 («Costmap copy stale - skipping collision tick», затем отказ), и за
+                 17 попыток вдавил корпус в стену на 0.10 м. За секунду local_costmap
+                 (5 Гц, публикация 2 Гц) заполняется снова, и отказ приходит до хода.
+                 Script и if нет: BT.CPP v3 узел Script не знает
+                 (прогон 18:47Z, #4797). Выбор угла по зазорам остаётся в Python
+                 (rob_box_sim.corner_backup) и в это дерево не вшит.
+                 BackUp и DriveOnHeading — штатные узлы v3 (плагины backup и
+                 drive_on_heading уже в behavior_server). Дистанция 0.15 м — порт по
+                 умолчанию, меньше stop_m guard (0.20). Скорость 0.025 м/с не выше
+                 moving_v guard (0.03): порог тогда spin_stop_m 0.10, а не stop_m;
+                 угроза считается по скорости сближения, а не по расстоянию, а команда
+                 «назад» стоп отпускает (proximity.py, решение Шифу 05.11). -->
+            <Sequence name="ClearThenEscape">
+              <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
+              <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
+              <Wait name="CostmapRefills" wait_duration="1"/>
+              <Fallback name="BackUpElseForward">
+                <BackUp backup_dist="0.15" backup_speed="0.025"/>
+                <DriveOnHeading dist_to_travel="0.15" speed="0.025" time_allowance="10"/>
+              </Fallback>
+            </Sequence>
+          </ReactiveFallback>
         </RecoveryNode>
-      </PipelineSequence>
-      <ReactiveFallback name="RecoveryFallback">
-        <GoalUpdated/>
-        <!-- Восстановления идут по кругу (#5570): очистка карт и отъезд, Spin на 90°,
-             Wait 5 с, снова отъезд. RoundRobin (nav2_behavior_tree, Humble) на
-             успехе ребёнка сам сдвигает номер на следующего и возвращает SUCCESS;
-             обнуляет номер только его halt(). RecoveryNode после удачного
-             восстановления зовёт haltChild(1), а тот в BehaviorTree.CPP 3.8.7
-             останавливает ребёнка, только если он RUNNING, — ветка к этому
-             моменту уже SUCCESS. Дерево в bt_navigator одно на все цели, поэтому
-             место в круге переживает цель: начнёт ли восстановление с отъезда,
-             зависит от того, чем кончилась прошлая поездка.
-             Стенд HIL 12.12.2026, один сеанс, 18 восстановлений в девяти пробах:
-             B S W шесть раз подряд, из пробы в пробу. В пробе, где корпус 42 с
-             стоял у стены, восстановлением оказалось ожидание; Spin у стены выходил
-             по сроку 10 с («Exceeded time allowance») или по «Collision Ahead», и
-             RoundRobin тем же заходом шёл к Wait. Копия этих правил и запись стенда —
-             tests/unit/docker/test_recovery_round_robin.py.
-             До 12.12.2026 здесь было записано обратное: «первый ребёнок —
-             единственный, кто при успехе выполняется, каждый внешний цикл физически
-             отъезжает» — вывод из прогона Gate 2 21.11, где внешний цикл сработал
-             один раз. Отъезд стоит первым ребёнком и вместе с очисткой карт, но
-             исполняется в одном восстановлении из трёх; очистка карт — тоже. Нужен
-             ли отъезд на каждом цикле, не решено (#5570).
-             «Running spin … Turning 0.00» в журнале — предповорот TurnThenFollow
-             (угла нет — 0 рад), не восстановление.
-             Отъезд — от препятствия, а не всегда назад (#5570, стенд HIL 12.12.2026,
-             вечер). Корпус стоял задним углом у стены, разворот заперт: BackUp
-             17 раз из 17 кончился отказом «Collision Ahead», Spin 16 раз вышел по
-             сроку, Wait 18 раз отждал — 8 минут на месте. Ход вперёд на 0.4 м
-             освободил корпус за 8 с. Поэтому BackUpElseForward: назад, а если своя
-             проверка столкновения отъезда назад не дала — вперёд на те же 0.15 м
-             (DriveOnHeading, та же проверка, смотрит вперёд). Заперто с обеих
-             сторон — оба отказывают, Sequence падает, RoundRobin идёт к Spin.
-             Перед отъездом секунда ожидания (CostmapRefills). Очистка карт отдаёт
-             behavior_server пустую карту (costmap_publish_on_clear.patch), а
-             следующая приходит через полсекунды: на том стенде BackUp успевал
-             проехать назад 0.6 с и 1–1.6 см, прежде чем проверка видела стену
-             («Costmap copy stale - skipping collision tick», затем отказ), и за
-             17 попыток вдавил корпус в стену на 0.10 м. За секунду local_costmap
-             (5 Гц, публикация 2 Гц) заполняется снова, и отказ приходит до хода.
-             Script и if нет: BT.CPP v3 узел Script не знает
-             (прогон 18:47Z, #4797). Выбор угла по зазорам остаётся в Python
-             (rob_box_sim.corner_backup) и в это дерево не вшит.
-             BackUp и DriveOnHeading — штатные узлы v3 (плагины backup и
-             drive_on_heading уже в behavior_server). Дистанция 0.15 м — порт по
-             умолчанию, меньше stop_m guard (0.20). Скорость 0.025 м/с не выше
-             moving_v guard (0.03): порог тогда spin_stop_m 0.10, а не stop_m;
-             угроза считается по скорости сближения, а не по расстоянию, а команда
-             «назад» стоп отпускает (proximity.py, решение Шифу 05.11). -->
-        <RoundRobin name="RecoveryActions">
-          <Sequence name="ClearThenEscape">
-            <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
-            <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
-            <Wait name="CostmapRefills" wait_duration="1"/>
-            <Fallback name="BackUpElseForward">
-              <BackUp backup_dist="0.15" backup_speed="0.025"/>
-              <DriveOnHeading dist_to_travel="0.15" speed="0.025" time_allowance="10"/>
-            </Fallback>
-          </Sequence>
+        <ReactiveFallback name="SpinFallback">
+          <GoalUpdated/>
           <Spin spin_dist="1.57"/>
-          <Wait wait_duration="5"/>
-        </RoundRobin>
+        </ReactiveFallback>
+      </RecoveryNode>
+      <ReactiveFallback name="WaitFallback">
+        <GoalUpdated/>
+        <Wait wait_duration="5"/>
       </ReactiveFallback>
     </RecoveryNode>
   </BehaviorTree>
