@@ -387,10 +387,11 @@ export interface CaptainBridgeOptions {
   layoutSaveDebounceMs?: number;
   /**
    * Кадр нарисован (и на десктопе, и в XR): момент начала кадра по
-   * `performance.now()` и сколько заняла отрисовка, мс. Для сводки
-   * `client_report` (issues #5539, #5579).
+   * `performance.now()` и сколько заняла отрисовка, мс. `stray` — отрисовку
+   * в сеансе XR позвали вне кадра XR: так быть не должно, рисует только
+   * цикл XR. Для сводки `client_report` (issues #5539, #5579).
    */
-  onFrame?: (nowMs: number, renderMs: number) => void;
+  onFrame?: (nowMs: number, renderMs: number, stray: boolean) => void;
 }
 
 /** Счётчики заливок текстур (issue #5539), `CaptainBridgeHandle.uploadStats()`. */
@@ -1576,8 +1577,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
    * затем все заливки, и только потом отрисовка — внутри `render()`
    * текстуры уже не заливаются.
    */
-  function renderFrame(): void {
+  function renderFrame(_time?: number, xrFrame?: unknown): void {
     const now = performance.now();
+    // Цикл XR зовёт с кадром XR, оконный цикл — без него. В сеансе XR вызов
+    // без кадра — отрисовка в буфер шлема не вовремя; сводка их считает.
+    const stray = renderer.xr.isPresenting && xrFrame === undefined;
     tickFps(now);
     // Пульты идут за высотой глаз. В шлеме `camera.position` — поза головы
     // из прошлого кадра XR (three.js обновляет её в render()), на десктопе —
@@ -1600,7 +1604,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     } finally {
       lateUploads.endRender();
     }
-    opts.onFrame?.(now, performance.now() - renderStart);
+    opts.onFrame?.(now, performance.now() - renderStart, stray);
   }
 
   function loop(): void {

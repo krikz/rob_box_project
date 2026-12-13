@@ -82,14 +82,23 @@ export class RenderReportCollector {
   private renderTimes: number[] = [];
   private rtts: number[] = [];
   private frames = 0;
+  private strayFrames = 0;
   private lastFrameMs: number | null = null;
   private windowStartMs: number | null = null;
   private uploadsBefore: UploadCounters = { total: 0, late: 0, bytes: 0, worstFrameBytes: 0 };
 
-  /** Кадр нарисован: момент начала кадра и сколько заняла отрисовка. */
-  noteFrame(nowMs: number, renderMs: number): void {
+  /**
+   * Кадр нарисован: момент начала кадра и сколько заняла отрисовка.
+   * `stray` — отрисовку в сеансе XR позвали вне кадра XR (второй цикл): такой
+   * вызов считается отдельно и в кадры и промежутки не идёт.
+   */
+  noteFrame(nowMs: number, renderMs: number, stray = false): void {
     if (!Number.isFinite(nowMs)) return;
     if (this.windowStartMs === null) this.windowStartMs = nowMs;
+    if (stray) {
+      this.strayFrames += 1;
+      return;
+    }
     if (this.lastFrameMs !== null && nowMs > this.lastFrameMs) {
       pushBounded(this.frameIntervals, nowMs - this.lastFrameMs);
     }
@@ -104,11 +113,12 @@ export class RenderReportCollector {
   }
 
   /**
-   * Закрыть окно и начать следующее. `null` — кадров за окно не было
-   * (вкладка скрыта, шлем снят): отчитываться не о чем.
+   * Закрыть окно и начать следующее. `null` — отрисовку за окно не звали ни
+   * разу (вкладка скрыта, шлем снят): отчитываться не о чем.
    */
   take(inputs: ReportInputs): ClientReportCmd | null {
     const frames = this.frames;
+    const strayFrames = this.strayFrames;
     const windowStartMs = this.windowStartMs;
     const intervals = sorted(this.frameIntervals);
     const renders = sorted(this.renderTimes);
@@ -118,9 +128,10 @@ export class RenderReportCollector {
     this.renderTimes = [];
     this.rtts = [];
     this.frames = 0;
+    this.strayFrames = 0;
     this.windowStartMs = inputs.nowMs;
     this.uploadsBefore = { ...inputs.uploads };
-    if (frames === 0 || windowStartMs === null) return null;
+    if ((frames === 0 && strayFrames === 0) || windowStartMs === null) return null;
 
     const nominalMs =
       inputs.xr.frameRateHz && inputs.xr.frameRateHz > 0 ? 1000 / inputs.xr.frameRateHz : percentile(intervals, 0.5);
@@ -135,6 +146,7 @@ export class RenderReportCollector {
       frame_p95_ms: round1(percentile(intervals, 0.95)),
       frame_max_ms: round1(percentile(intervals, 1)),
       long_frames: longLimitMs > 0 ? intervals.filter((interval) => interval > longLimitMs).length : 0,
+      stray_frames: strayFrames,
       render_p50_ms: round1(percentile(renders, 0.5)),
       render_p95_ms: round1(percentile(renders, 0.95)),
       render_max_ms: round1(percentile(renders, 1)),

@@ -42,6 +42,7 @@ def _payload(**overrides):
         "frame_p95_ms": 14.1,
         "frame_max_ms": 27.8,
         "long_frames": 3,
+        "stray_frames": 0,
         "render_p50_ms": 3.1,
         "render_p95_ms": 4.6,
         "render_max_ms": 9.9,
@@ -100,7 +101,7 @@ def test_parse_report_without_optional_fields() -> None:
 
 @pytest.mark.parametrize(
     "missing",
-    ["xr", "window_ms", "frames", "frame_p50_ms", "render_max_ms", "uploads", "late_uploads", "ping_gap_max_ms"],
+    ["xr", "window_ms", "frames", "frame_p50_ms", "stray_frames", "render_max_ms", "uploads", "late_uploads", "ping_gap_max_ms"],
 )
 def test_parse_rejects_report_without_required_field(missing: str) -> None:
     payload = _payload()
@@ -158,7 +159,7 @@ def test_report_line_puts_render_and_link_numbers_side_by_side() -> None:
 
     assert line == (
         "client_report session_id=s-1 xr=1 window=10.0s frames=720 fps=72.0"
-        " frame_ms=13.9/14.1/27.8 long=3 render_ms=3.1/4.6/9.9"
+        " frame_ms=13.9/14.1/27.8 long=3 stray=0 render_ms=3.1/4.6/9.9"
         " uploads=233 late=0 upload_mb=12.4 worst_mb=3.7"
         " ping_timer_gap=212ms server_ping_gap=680ms"
         " rtt_ms=4/11 xr_rate=72 foveation=1.00 fb=3616x1920 visibility=visible heap_mb=143"
@@ -176,6 +177,15 @@ def test_report_line_without_optional_fields_ends_at_ping_gaps() -> None:
 
     assert line.startswith("client_report session_id=s-2 xr=0 ")
     assert line.endswith("ping_timer_gap=212ms server_ping_gap=200ms")
+
+
+def test_report_line_shows_render_calls_outside_xr_frames() -> None:
+    """Второй цикл отрисовки в сеансе XR виден в строке числом вызовов (#5539)."""
+    report = parse_client_report(_payload(frames=570, stray_frames=566))
+    assert report is not None
+
+    assert " frames=570 fps=57.0 " in report_line("s-4", report, server_ping_gap_s=0.2)
+    assert " long=3 stray=566 render_ms=" in report_line("s-4", report, server_ping_gap_s=0.2)
 
 
 def test_report_line_survives_zero_window() -> None:

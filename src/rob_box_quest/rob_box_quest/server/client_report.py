@@ -34,6 +34,7 @@ _REQUIRED: Mapping[str, float] = {
     "frame_p95_ms": 600_000.0,
     "frame_max_ms": 600_000.0,
     "long_frames": 1_000_000.0,
+    "stray_frames": 1_000_000.0,
     "render_p50_ms": 600_000.0,
     "render_p95_ms": 600_000.0,
     "render_max_ms": 600_000.0,
@@ -54,7 +55,18 @@ _OPTIONAL: Mapping[str, float] = {
     "heap_mb": 1_000_000.0,
 }
 _INTEGERS = frozenset(
-    {"window_ms", "frames", "long_frames", "uploads", "late_uploads", "upload_bytes", "worst_upload_bytes", "fb_width", "fb_height"}
+    {
+        "window_ms",
+        "frames",
+        "long_frames",
+        "stray_frames",
+        "uploads",
+        "late_uploads",
+        "upload_bytes",
+        "worst_upload_bytes",
+        "fb_width",
+        "fb_height",
+    }
 )
 # ``XRSession.visibilityState``: шлем показывает сцену, показывает её под системным меню или не показывает.
 _VISIBILITY = ("visible", "visible-blurred", "hidden")
@@ -71,6 +83,7 @@ class ClientReport:
     frame_p95_ms: float
     frame_max_ms: float
     long_frames: int
+    stray_frames: int
     render_p50_ms: float
     render_p95_ms: float
     render_max_ms: float
@@ -143,7 +156,8 @@ def report_line(session_id: str, report: ClientReport, server_ping_gap_s: float)
     """Отчёт одной строкой журнала.
 
     ``frame_ms`` и ``render_ms`` — медиана/95-й процентиль/худшее за окно: промежуток между кадрами и время
-    ``renderer.render()``. ``long`` — кадров, пришедших позже полутора периодов. ``late`` — заливок текстур
+    ``renderer.render()``. ``long`` — кадров, пришедших позже полутора периодов. ``stray`` — вызовов отрисовки в
+    сеансе XR вне кадра XR (должно быть 0: второй цикл рисует в буфер шлема не вовремя). ``late`` — заливок текстур
     посреди отрисовки (должно быть 0, #5539). ``ping_timer_gap`` — самая долгая пауза таймера ping по часам
     клиента, ``server_ping_gap`` — самая долгая тишина между ping по часам сервера за то же время (#5579).
     """
@@ -157,6 +171,7 @@ def report_line(session_id: str, report: ClientReport, server_ping_gap_s: float)
         f"fps={fps:.1f}",
         f"frame_ms={report.frame_p50_ms:.1f}/{report.frame_p95_ms:.1f}/{report.frame_max_ms:.1f}",
         f"long={report.long_frames}",
+        f"stray={report.stray_frames}",
         f"render_ms={report.render_p50_ms:.1f}/{report.render_p95_ms:.1f}/{report.render_max_ms:.1f}",
         f"uploads={report.uploads}",
         f"late={report.late_uploads}",

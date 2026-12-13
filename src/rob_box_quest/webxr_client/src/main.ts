@@ -451,7 +451,7 @@ export function bootstrap(opts: BootstrapOptions): {
   const bridge = createCaptainBridge({
     canvas: opts.canvas,
     enableXr: true,
-    onFrame: (nowMs, renderMs) => renderReport.noteFrame(nowMs, renderMs),
+    onFrame: (nowMs, renderMs, stray) => renderReport.noteFrame(nowMs, renderMs, stray),
     // Панель сменила стрим через меню (R10, closes #2236):
     //   1) Шлём `stream_select` — мета-команду UI: сервер проверяет, что
     //      топик есть в registry, и возвращает `stream_select_ack` с

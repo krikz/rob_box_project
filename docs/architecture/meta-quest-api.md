@@ -664,14 +664,16 @@ QuestNode alert timer 1 Гц):**
   `quest: client_report rejected …`. Окно без кадров (шлем снят, вкладка
   скрыта) клиент не отправляет. Строка:
   `quest: client_report session_id=… xr=1 window=10.0s frames=720 fps=72.0
-  frame_ms=13.9/14.1/27.8 long=3 render_ms=3.1/4.6/9.9 uploads=233 late=0
-  upload_mb=12.4 worst_mb=3.7 ping_timer_gap=212ms server_ping_gap=680ms
-  rtt_ms=4/11 xr_rate=72 foveation=1.00 fb=3616x1920 visibility=visible
-  heap_mb=143`.
+  frame_ms=13.9/14.1/27.8 long=3 stray=0 render_ms=3.1/4.6/9.9 uploads=233
+  late=0 upload_mb=12.4 worst_mb=3.7 ping_timer_gap=212ms
+  server_ping_gap=680ms rtt_ms=4/11 xr_rate=72 foveation=1.00 fb=3616x1920
+  visibility=visible heap_mb=143`.
   `frame_ms` и `render_ms` — медиана/95-й процентиль/худшее за окно:
   промежуток между кадрами и время `renderer.render()` (только процессор;
   работу GPU и компоновщика шлема браузер не отдаёт). `long` — кадров,
-  пришедших позже полутора периодов дисплея. `late` — заливок текстур
+  пришедших позже полутора периодов дисплея. `stray` — вызовов отрисовки в
+  сеансе XR вне кадра XR: должно быть 0, ненулевое — сцену рисует ещё и
+  оконный цикл, в буфер шлема и не вовремя. `late` — заливок текстур
   посреди отрисовки: должно быть 0, ненулевое — причина ряби (#5539).
   `ping_timer_gap` — самая долгая пауза таймера ping по часам клиента,
   `server_ping_gap` — самая долгая тишина между ping по часам сервера за то

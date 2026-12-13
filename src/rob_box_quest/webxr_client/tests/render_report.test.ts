@@ -69,8 +69,37 @@ describe("RenderReportCollector", () => {
     expect(report?.frame_p50_ms).toBe(13.9);
     expect(report?.frame_max_ms).toBe(13.9);
     expect(report?.long_frames).toBe(0);
+    expect(report?.stray_frames).toBe(0);
     expect(report?.render_p50_ms).toBe(4.3);
     expect(report?.xr_rate_hz).toBe(72);
+  });
+
+  it("counts render calls outside an XR frame apart from the frames", () => {
+    const collector = new RenderReportCollector();
+    let now = 0;
+    for (let index = 0; index < 50; index += 1) {
+      collector.noteFrame(now, 4);
+      // Второй цикл (оконный) зовёт отрисовку между кадрами XR.
+      collector.noteFrame(now + 3.5, 40, true);
+      now += PERIOD_72_HZ_MS;
+    }
+    const report = collector.take(inputs({ nowMs: now, xr: { active: true, frameRateHz: 72 } }));
+    expect(report?.frames).toBe(50);
+    expect(report?.stray_frames).toBe(50);
+    // Промежутки и время отрисовки считаются только по кадрам XR.
+    expect(report?.frame_p50_ms).toBe(13.9);
+    expect(report?.long_frames).toBe(0);
+    expect(report?.render_max_ms).toBe(4);
+  });
+
+  it("still reports a window in which only stray calls happened", () => {
+    const collector = new RenderReportCollector();
+    for (const at of [100, 117, 134]) collector.noteFrame(at, 2, true);
+    const report = collector.take(inputs({ nowMs: 1_100, xr: { active: true } }));
+    expect(report?.frames).toBe(0);
+    expect(report?.stray_frames).toBe(3);
+    expect(report?.frame_p50_ms).toBe(0);
+    expect(collector.take(inputs({ nowMs: 2_000 }))).toBeNull();
   });
 
   it("counts frames later than one and a half display periods as long", () => {

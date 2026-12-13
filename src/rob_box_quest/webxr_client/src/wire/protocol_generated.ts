@@ -187,6 +187,7 @@
     frame_p95_ms: number;
     frame_max_ms: number;
     long_frames: number;
+    stray_frames: number;
     render_p50_ms: number;
     render_p95_ms: number;
     render_max_ms: number;
