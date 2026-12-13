@@ -179,26 +179,35 @@ def test_without_a_server_loop_nothing_is_scheduled(fixed_pin):
     assert close_sessions_on_client_silence(server) == 0
 
 
-def test_node_watchdog_timer_closes_sessions_after_the_emergency_stop():
-    """``QuestNode._on_watchdog_timer``: стоп, блокировка руля и следом — закрытие сеансов.
+def test_node_closes_sessions_after_the_emergency_stop():
+    """Тишина клиента в узле (``quest_node._on_client_silence``): стоп, блокировка руля и следом — закрытие сеансов.
 
-    Разбираем исходник, а не импортируем узел: ему нужен ROS.
+    Разбираем исходник, а не импортируем узел: ему нужен ROS. Кого останавливать, а кого только закрыть, решает
+    ``client_silence.console_was_driving`` (#5642) — проверено в ``test_client_silence.py``.
     """
     source = (Path(rob_box_quest.__file__).parent / "quest_node.py").read_text(encoding="utf-8")
-    node_class = next(
-        node for node in ast.parse(source).body if isinstance(node, ast.ClassDef) and node.name == "QuestNode"
+    reaction = next(
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.FunctionDef) and node.name == "_on_client_silence"
     )
-    timer = next(
-        node for node in node_class.body if isinstance(node, ast.FunctionDef) and node.name == "_on_watchdog_timer"
-    )
-    calls = [ast.unparse(node.func) for node in ast.walk(timer) if isinstance(node, ast.Call)]
+    calls = [ast.unparse(node.func) for node in ast.walk(reaction) if isinstance(node, ast.Call)]
 
-    assert "self.bridge.emergency_stop" in calls
+    assert "bridge.emergency_stop" in calls
     assert "close_sessions_on_client_silence" in calls
-    order = [call for call in calls if call in ("self.bridge.emergency_stop", "close_sessions_on_client_silence")]
     lines = {
         ast.unparse(node.func): node.lineno
-        for node in ast.walk(timer)
-        if isinstance(node, ast.Call) and ast.unparse(node.func) in order
+        for node in ast.walk(reaction)
+        if isinstance(node, ast.Call)
+        and ast.unparse(node.func) in ("bridge.emergency_stop", "close_sessions_on_client_silence")
     }
-    assert lines["self.bridge.emergency_stop"] < lines["close_sessions_on_client_silence"]
+    assert lines["bridge.emergency_stop"] < lines["close_sessions_on_client_silence"]
+    # Закрытие сеансов — вне ветки «консоль управляла»: молчащий зритель тоже закрывается.
+    closing = next(
+        node
+        for node in reaction.body
+        if isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Call)
+        and ast.unparse(node.value.func) == "close_sessions_on_client_silence"
+    )
+    assert closing in reaction.body
