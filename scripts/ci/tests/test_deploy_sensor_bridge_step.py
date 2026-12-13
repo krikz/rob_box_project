@@ -1,8 +1,10 @@
 """Шаг «[Sound Pi] Start Containers» в L: Deploy and Verify поднимает мост платы датчиков (#5611).
 
-Сервис ``sensor-bridge`` стоит под профилем ``sensors`` и сам не стартует. Деплой поднимает его, только когда
-плата датчиков подключена к Sound Pi: тогда udev даёт ей имя ``/dev/sensor_hub``, которое монтирует сервис.
-Без платы docker не смог бы создать контейнер, и деплой краснел бы на роботе, где платы нет.
+Сервис ``sensor-bridge`` стоит под профилем ``sensors``: основной ``compose up`` его не трогает, деплой
+поднимает его отдельной командой. Плата датчиков при этом может быть не воткнута: контейнер видит живой
+``/dev`` платы, а мост сам ждёт имя ``/dev/sensor_hub`` и начинает обмен, когда оно появилось. Поэтому
+условия «плата подключена» в шаге нет: с ним мост после деплоя без платы не поднимался бы вовсе, и
+воткнутая позже плата ждала бы следующего деплоя.
 
 Тест читает workflow как текст, а саму строку запускает через bash с подставным docker.
 """
@@ -20,7 +22,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "L-Deploy and Verify.yml"
 START = "docker compose --profile sensors up -d sensor-bridge"
-DEVICE = "/dev/sensor_hub"
 needs_bash = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
@@ -45,10 +46,10 @@ def _sensor_line() -> str:
     return lines[0].rstrip("\\").strip()
 
 
-def test_bridge_starts_only_when_the_board_is_plugged_in() -> None:
+def test_bridge_starts_whether_or_not_the_board_is_plugged_in() -> None:
     line = _sensor_line()
-    assert line.startswith(f"if [ -e {DEVICE} ]; then {START}"), line
-    assert "else echo" in line and line.endswith("fi;"), "без платы шаг говорит об этом и идёт дальше"
+    assert line.startswith(START), line
+    assert "/dev/sensor_hub" not in _sound_start(), "шаг не смотрит, воткнута ли плата: мост ждёт её сам"
 
 
 def test_bridge_is_best_effort_and_keeps_the_exit_code_of_the_main_compose_up() -> None:
@@ -66,19 +67,15 @@ def test_only_sound_pi_starts_the_bridge() -> None:
     assert owners == ["[Sound Pi] Start Containers"]
 
 
-def _run(tmp_path: Path, plugged: bool, docker_rc: int = 0) -> tuple[subprocess.CompletedProcess, list[str]]:
-    device = tmp_path / "sensor_hub"
-    if plugged:
-        device.write_text("", encoding="utf-8")
+def _run(tmp_path: Path, docker_rc: int = 0) -> tuple[subprocess.CompletedProcess, list[str]]:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     (fake_bin / "docker").write_text(FAKE_DOCKER, encoding="utf-8")
     (fake_bin / "docker").chmod(0o755)
     log = tmp_path / "docker.log"
     log.write_text("", encoding="utf-8")
-    script = _sensor_line().replace(DEVICE, str(device))
     result = subprocess.run(
-        ["bash", "-c", script],
+        ["bash", "-c", _sensor_line()],
         env={
             "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
             "FAKE_LOG": str(log),
@@ -93,25 +90,17 @@ def _run(tmp_path: Path, plugged: bool, docker_rc: int = 0) -> tuple[subprocess.
 
 
 @needs_bash
-def test_plugged_board_gets_its_bridge(tmp_path):
-    result, calls = _run(tmp_path, plugged=True)
+def test_bridge_is_started_by_one_compose_call(tmp_path):
+    result, calls = _run(tmp_path)
 
     assert result.returncode == 0, result.stderr
     assert calls == ["docker compose --profile sensors up -d sensor-bridge"]
-
-
-@needs_bash
-def test_robot_without_the_board_starts_nothing_and_says_so(tmp_path):
-    result, calls = _run(tmp_path, plugged=False)
-
-    assert result.returncode == 0, result.stderr
-    assert calls == []
-    assert "платы датчиков нет" in result.stdout
+    assert "::warning" not in result.stdout
 
 
 @needs_bash
 def test_failed_bridge_start_is_a_warning_not_a_failed_deploy(tmp_path):
-    result, calls = _run(tmp_path, plugged=True, docker_rc=1)
+    result, calls = _run(tmp_path, docker_rc=1)
 
     assert result.returncode == 0, "сбой моста не должен ронять деплой остального стека"
     assert calls == ["docker compose --profile sensors up -d sensor-bridge"]

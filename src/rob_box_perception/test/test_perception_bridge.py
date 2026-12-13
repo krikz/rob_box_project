@@ -11,7 +11,7 @@ test_perception_bridge.py — Integration tests for PerceptionBridge.
 1. снимок показаний в ``/sensors/data`` на каждое сообщение Status платы;
 2. здоровье моста в ``/perception/health``;
 3. что мост сам отправляет плате: «представься», «я жив», просьбу об имитации;
-4. битые данные, чужая версия протокола, пропавший порт;
+4. битые данные, чужая версия протокола, пропавший и вернувшийся порт, ожидание платы;
 5. заглушка без порта, таймеры, темы, завершение.
 
 The file installs its own minimal ``rclpy`` / ``std_msgs`` shim when the
@@ -213,6 +213,9 @@ class _FakePort:
 class _BrokenPort:
     """Порт, который пропал: любое чтение падает."""
 
+    def __init__(self) -> None:
+        self.closed = False
+
     def read(self, size: int) -> bytes:
         raise OSError('device reports readiness to read but returned no data')
 
@@ -220,7 +223,7 @@ class _BrokenPort:
         raise OSError('write failed')
 
     def close(self) -> None:
-        pass
+        self.closed = True
 
 
 class _Clock:
@@ -425,6 +428,7 @@ class TestPerceptionBridge(unittest.TestCase):
         self.assertEqual(health['status'], STATUS_HEALTHY)
         self.assertEqual(health['published'], 1)
         self.assertIs(health['stub_mode'], True)   # узел создан без порта, порт подложен
+        self.assertIs(health['port_open'], True)
         self.assertLess(health['data_age_s'], 1.0)
 
         self.clock.now += DATA_TIMEOUT + 0.5
@@ -447,12 +451,85 @@ class TestPerceptionBridge(unittest.TestCase):
         self.assertTrue(any('robot_sensor_hub 3.0.0' in text for text in infos))
         self.assertEqual(self.node._session.pending_logs, [])
 
-    def test_lost_port_ends_the_node_after_repeated_failures(self) -> None:
-        self.node._uart = _BrokenPort()
+    def test_lost_port_is_closed_and_the_bridge_waits_for_the_board(self) -> None:
+        self._tick(self.hub.info(), self.hub.status())
+        broken = _BrokenPort()
+        self.node._uart = broken
         for _ in range(MAX_PORT_FAILURES - 1):
             self.node._read_sensors()
-        with self.assertRaises(SystemExit):
+        self.assertIs(self.node._uart, broken, 'до порога порт ещё держим: сбой мог быть разовым')
+        self.node._read_sensors()   # порог: узел не завершается, а закрывает порт и ждёт плату
+        self.assertIsNone(self.node._uart)
+        self.assertTrue(broken.closed)
+        errors = [call.args[0] for call in self.node.get_logger().error.call_args_list]
+        self.assertEqual(len([text for text in errors if 'is gone' in text]), 1)
+
+        with patch.object(bridge_module, '_open_uart', return_value=None):   # платы всё ещё нет
+            health = self._health()
+        self.assertEqual(health['status'], STATUS_DEGRADED)
+        self.assertIs(health['port_open'], False)
+        self.node._read_sensors()   # без порта такт чтения ничего не делает
+        self.assertEqual(len(self._published()), 1)
+
+    def test_board_that_comes_back_is_picked_up_with_a_fresh_exchange(self) -> None:
+        self._tick(self.hub.info(), self.hub.status())
+        self.node._uart = _BrokenPort()
+        for _ in range(MAX_PORT_FAILURES):
             self.node._read_sensors()
+
+        returned = _FakePort()
+        with patch.object(bridge_module, '_open_uart', return_value=returned) as opener:
+            health = self._health()   # порт открывается заново на такте здоровья
+        opener.assert_called_once_with('/dev/ttyAMA0', 115200)
+        self.assertIs(self.node._uart, returned)
+        self.assertIs(health['port_open'], True)
+        self.assertEqual(health['status'], STATUS_UNKNOWN, 'новая плата ещё ничего не прислала')
+        self.assertIsNone(health['fw'])
+
+        self.port = returned
+        self._tick()
+        self.assertEqual(
+            command_types(returned.take_written()), [m.Cmd.GET_INFO],
+            'обмен начат заново: мост снова просит плату представиться',
+        )
+        board = FakeHub()
+        self._tick(board.info(), board.status())
+        self.assertEqual([snapshot['seq'] for snapshot in self._published()], [1, 2])
+        self.assertEqual(self._health()['status'], STATUS_HEALTHY)
+
+    def test_named_port_without_a_board_makes_the_bridge_wait_not_stub(self) -> None:
+        with patch.dict(os.environ, {'SENSOR_UART_PORT': '/dev/sensor_hub'}), \
+                patch.object(bridge_module, '_open_uart', return_value=None):
+            node = PerceptionBridge()
+        try:
+            self.assertFalse(node._stub_mode)
+            self.assertIsNone(node._uart)
+            self.assertEqual(
+                sorted(timer.period for timer in node._timers),
+                sorted([SENSOR_READ_PERIOD, HEALTH_PERIOD]),
+            )
+            with patch.object(bridge_module, '_open_uart', return_value=None) as opener:
+                node._publish_health()
+                node._publish_health()
+            self.assertEqual(opener.call_count, 2, 'порт пробуют открыть на каждом такте здоровья')
+            waiting = json.loads(node._health_pub.published[-1].data)
+            self.assertEqual(waiting['status'], STATUS_UNKNOWN)
+            self.assertIs(waiting['stub_mode'], False)
+            self.assertIs(waiting['port_open'], False)
+
+            port = _FakePort()
+            with patch.object(bridge_module, '_open_uart', return_value=port):
+                node._publish_health()
+            self.assertIs(node._uart, port)
+            board = FakeHub()
+            port.push(board.info() + board.status())
+            node._read_sensors()
+            self.assertEqual(len(node._sensor_pub.published), 1)
+            infos = [call.args[0] for call in node.get_logger().info.call_args_list]
+            self.assertTrue(any('/dev/sensor_hub opened' in text for text in infos))
+        finally:
+            node.destroy_node()
+        self.assertTrue(port.closed)
 
     def test_single_port_failure_is_forgiven(self) -> None:
         self.node._uart = _BrokenPort()
@@ -481,6 +558,10 @@ class TestPerceptionBridge(unittest.TestCase):
             health = json.loads(node._health_pub.published[0].data)
             self.assertEqual(health['status'], STATUS_UNKNOWN)
             self.assertIs(health['stub_mode'], True)
+            self.assertIs(health['port_open'], False)
+            with patch.object(bridge_module, '_open_uart') as opener:
+                node._publish_health()
+            opener.assert_not_called()   # порт не назван: заглушка плату не ищет
         finally:
             node.destroy_node()
 

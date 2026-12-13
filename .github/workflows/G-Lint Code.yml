@@ -280,7 +280,7 @@ jobs:
       # чекауту (скрипт идёт через bash в подменённом корне); test_deploy_host_files_step.py — шаги деплоя,
       # которые его зовут; test_setup_needrestart.py — тот же файл needrestart на новой плате (#5364).
       # test_setup_sound_udev.py — правило udev платы датчиков на новом Sound Pi ставится из чекаута (#5611).
-      # test_deploy_sensor_bridge_step.py — деплой поднимает мост платы датчиков, только когда она подключена (#5611).
+      # test_deploy_sensor_bridge_step.py — деплой поднимает мост платы датчиков всегда, плату мост ждёт сам (#5611).
       # test_build_checkout_lag.py — отставание чекаута сборочной машины видно в деплое (#5381): cron-скрипт
       # машины и шаг деплоя идут через bash на настоящих репозиториях git во временном каталоге.
       # test_setup_memory_cgroup.py — новая плата получает cgroup_enable=memory, если загрузчик запретил
