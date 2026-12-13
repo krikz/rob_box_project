@@ -235,24 +235,77 @@ export function armConfirmExpired(requestedAtMs: number | null, nowMs: number): 
 }
 
 /**
- * Короткая строка для плитки TELEOP: почему руль не выдан.
+ * Все пояснения плитки TELEOP: почему руль не выдан или снят.
+ *
+ * Собраны в одном месте, потому что каждое обязано уложиться в ``ARM_NOTE_MAX_LINES`` строк по
+ * ``ARM_NOTE_LINE_CHARS`` знаков (сверяет тест): только тогда на плитке хватает места для кегля, который в шлеме
+ * читается (#5550). До этого пояснение шло одной строкой в 30 px — 10 dmm при норме текста от 20.
+ * Причина называется только та, что известна: кто именно снял руль у робота, клиент не знает — «снят роботом».
+ */
+export const ARM_NOTES = {
+  heldByOther: "руль у другого",
+  noAnswer: "робот не ответил",
+  unavailable: "руль недоступен",
+  notGranted: "руль не выдан",
+  unknownFloor: "нет данных о руле",
+  takenByOther: "руль забрал другой",
+  takenByRobot: "руль снят роботом",
+  linkLost: "связь прервалась",
+  connectionClosed: "соединение закрыто"
+} as const;
+
+/** Знаков в строке пояснения: столько помещается на плитке кеглем ``ARM_HUD_NOTE_PX`` (captain_bridge.ts). */
+export const ARM_NOTE_LINE_CHARS = 11;
+/** Строк пояснения под состоянием. */
+export const ARM_NOTE_MAX_LINES = 2;
+
+/**
+ * Разложить пояснение по строкам плитки: перенос по словам, не длиннее ``ARM_NOTE_LINE_CHARS``.
+ * Что не поместилось в ``ARM_NOTE_MAX_LINES`` строк, дописывается в последнюю (канвас её ужмёт) — текст не теряется.
+ */
+export function armNoteLines(note: string): string[] {
+  const lines: string[] = [];
+  for (const word of note.trim().split(/\s+/).filter(Boolean)) {
+    const last = lines.length - 1;
+    if (last >= 0 && lines[last].length + 1 + word.length <= ARM_NOTE_LINE_CHARS) {
+      lines[last] += ` ${word}`;
+    } else if (lines.length < ARM_NOTE_MAX_LINES) {
+      lines.push(word);
+    } else {
+      lines[last] += ` ${word}`;
+    }
+  }
+  return lines;
+}
+
+/**
+ * Пояснение на плитке держится несколько секунд; «руль у другого» за это время может перестать быть правдой
+ * (другой оператор отпустил руль). Такое пояснение гасится сразу, как и оверлей на экране: оператор, прочитав
+ * его, не стал бы брать руль, который уже свободен.
+ */
+export function armNoteStillTrue(note: string, claim: FloorLabel): boolean {
+  return !(note === ARM_NOTES.heldByOther && claim !== "other");
+}
+
+/**
+ * Пояснение для плитки TELEOP: почему руль не выдан.
  *
  * ``message`` — текст ``ERROR{FLOOR_HELD}`` сервера: причина арбитра или узла консоли, после ``;`` может идти
- * ``held_by=<client_id>``. Причину показываем как есть только тогда, когда знаем, что она значит: «у другого
- * оператора» — лишь при ``held_by_other`` (ADR-0018: факт не выдумывается).
+ * ``held_by=<client_id>``. Причину показываем как есть только тогда, когда знаем, что она значит: «у другого» —
+ * лишь при ``held_by_other`` (ADR-0018: факт не выдумывается).
  */
 export function floorRefusalNote(message: string): string {
   const reason = message.split(";", 1)[0].trim();
   // ``teleop_floor held by …`` — отказ шлюза twist на сервере: руль записан за другим сеансом.
-  if (reason === "held_by_other" || reason.startsWith("teleop_floor held by")) return "руль у другого оператора";
-  if (reason.includes("timeout")) return "робот не ответил на заявку";
-  if (reason.includes("unavailable") || reason.includes("failed")) return "арбитр руля недоступен";
-  return "руль не выдан";
+  if (reason === "held_by_other" || reason.startsWith("teleop_floor held by")) return ARM_NOTES.heldByOther;
+  if (reason.includes("timeout")) return ARM_NOTES.noAnswer;
+  if (reason.includes("unavailable") || reason.includes("failed")) return ARM_NOTES.unavailable;
+  return ARM_NOTES.notGranted;
 }
 
-/** Строка для плитки, когда клик стика отклонён ещё на клиенте (заявка не посылалась). */
+/** Пояснение для плитки, когда клик стика отклонён ещё на клиенте (заявка не посылалась). */
 export function armBlockNote(claim: FloorLabel): string {
-  return claim === "other" ? "руль у другого оператора" : "нет данных о руле";
+  return claim === "other" ? ARM_NOTES.heldByOther : ARM_NOTES.unknownFloor;
 }
 
 /**

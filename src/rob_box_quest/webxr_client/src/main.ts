@@ -68,9 +68,11 @@ import { formatClock } from "./state/tars1_layout";
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import {
+  ARM_NOTES,
   armBlockNote,
   armConfirmExpired,
   armHudState,
+  armNoteStillTrue,
   armStickDecision,
   floorLabel,
   floorRefusalNote,
@@ -1315,8 +1317,9 @@ export function bootstrap(opts: BootstrapOptions): {
     const claim = teleopFloorClaim(heldBy, mySessionId, true);
     const weHold = claim === "my";
     fsm.setHasFloor(weHold);
-    // Оверлей «руль у другого оператора» остаётся только пока это правда.
+    // Оверлей «руль у другого оператора» и такое же пояснение на плитке остаются только пока это правда.
     if (claim !== "other") setFloorBlocked(false);
+    if (!armNoteStillTrue(armNote, claim)) armNote = "";
     if (weHold) armRequestedAtMs = null; // заявка подтверждена
     syncArmHud();
   }
@@ -1340,7 +1343,7 @@ export function bootstrap(opts: BootstrapOptions): {
       // fsm.reset() оптимистично считает руль своим; состояние только что сказало обратное.
       fsm.setHasFloor(false);
       const newHolder = next?.teleopFloor.clientId ?? null;
-      disarmLocally(takenWhileArmed ? (newHolder ? "руль забрал другой оператор" : "руль снят арбитром") : null);
+      disarmLocally(takenWhileArmed ? (newHolder ? ARM_NOTES.takenByOther : ARM_NOTES.takenByRobot) : null);
       if (takenWhileArmed) {
         // eslint-disable-next-line no-console
         console.warn("[quest] supervisor: teleop-floor revoked → DISARM", { newHolder });
@@ -1446,7 +1449,7 @@ export function bootstrap(opts: BootstrapOptions): {
             noteTeleopFloor(null, false);
             fsm.setHasFloor(false);
             setFloorBlocked(false);
-            if (armed) disarmLocally("связь прервалась");
+            if (armed) disarmLocally(ARM_NOTES.linkLost);
             else syncArmHud();
             // Аналогично supervisor-state: после разрыва мы не знаем, кто
             // держит floor-ы → «неизвестно», не «свободно» (ADR-0018).
@@ -1480,7 +1483,7 @@ export function bootstrap(opts: BootstrapOptions): {
             noteTeleopFloor(null, false);
             fsm.setHasFloor(false);
             setFloorBlocked(false);
-            if (armed) disarmLocally("соединение закрыто");
+            if (armed) disarmLocally(ARM_NOTES.connectionClosed);
             else syncArmHud();
             // "closed" — окончательно (не reconnect). Прямо сейчас
             // показываем overlay без 5-секундного порога.
@@ -2094,7 +2097,7 @@ export function bootstrap(opts: BootstrapOptions): {
     // ограниченное время и снимаем взвод — плитка не должна висеть в «ЖДУ РУЛЬ».
     if (armed && !fsm.hasFloor()) {
       if (armRequestedAtMs === null) armRequestedAtMs = Date.now();
-      else if (armConfirmExpired(armRequestedAtMs, Date.now())) disarmLocally("робот не ответил на заявку");
+      else if (armConfirmExpired(armRequestedAtMs, Date.now())) disarmLocally(ARM_NOTES.noAnswer);
     }
     syncArmHud();
   }
