@@ -309,7 +309,8 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
     latency = float(node.get_parameter("music_clock_latency").value)
     event_qos = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=10)
     node.music_event_pub = node.create_publisher(String, MUSIC_EVENT_TOPIC, event_qos)
-    adapter = RenardoAdapter(runtime.context, runtime.known_synth_names, runtime.send_osc, latency_s=latency)
+    adapter = RenardoAdapter(runtime.context, runtime.known_synth_names, runtime.send_osc, latency_s=latency,
+                             booting=lambda: bool(getattr(runtime, "booting", False)))  # #5636: подъём в фоне
     events = MusicEventLog()
     owner = PlayerOwner(adapter, _string_publisher(node.music_state_pub),
                         _teed_events(_string_publisher(node.music_event_pub), events), logger=node.get_logger())
@@ -976,14 +977,19 @@ class MCPServer(Node):
         self.get_logger().info(f"🎵 Music master_gain: {music_master_gain:.2f}")
         # Renardo и scsynth для движка v2 (#3614): контекст, палитра, raw OSC, /fail, мастер-фейдер.
         # Не поднялся — нода живёт, get_music_state честно скажет «движок недоступен».
+        # Подъём идёт в фоне (#5636): он занимает около 30 с, а каталог тулов и подписка на /mcp/execute
+        # появляются после регистрации — раньше всё это время сервер не отвечал ни одному тулу, и тем, которым
+        # музыка не нужна (время, навигация, стоп). Заказ музыки до конца подъёма получает отказ renardo_booting.
         runtime: Optional[RenardoRuntime]
         try:
-            runtime = RenardoRuntime(master_gain=music_master_gain)
+            runtime = RenardoRuntime(master_gain=music_master_gain, boot=False)
         except Exception as exc:  # noqa: BLE001
             self.get_logger().error(f"❌ Music subsystem disabled: RenardoRuntime init failed: {exc}")
             runtime = None
         if runtime is not None:
             runtime.attach_logger(self.get_logger())
+            runtime.boot_in_background()
+            self.get_logger().info("🎵 Renardo поднимается в фоне: тулы отвечают, музыка будет готова позже")
         self._renardo_runtime = runtime
 
         # RTTTL-библиотека (архив data/rtttl_melodies.jsonl.gz) — независима от

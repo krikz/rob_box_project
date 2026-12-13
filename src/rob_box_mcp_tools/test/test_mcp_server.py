@@ -252,15 +252,22 @@ def _load_mcp_server_module(monkeypatch):
 
 
 class _FakeRuntime:
-    """``RenardoRuntime`` без Renardo: запоминает стартовый уровень и логгер."""
+    """``RenardoRuntime`` без Renardo: запоминает стартовый уровень, логгер и то, как его поднимали."""
 
-    def __init__(self, master_gain=None, **_kw):
+    def __init__(self, master_gain=None, boot=True, **_kw):
         self.gain = master_gain
         self.master_gain = master_gain
         self.logger = None
+        self.boot_in_constructor = boot
+        self.background_boots = 0
+        self.logger_at_boot = None
 
     def attach_logger(self, logger):
         self.logger = logger
+
+    def boot_in_background(self):
+        self.background_boots += 1
+        self.logger_at_boot = self.logger
 
 
 @pytest.mark.unit
@@ -283,6 +290,11 @@ def test_register_tools_registers_music_tools_without_track_library(monkeypatch)
     assert {"stop_music", "get_music_state", "set_music_volume"} <= set(server.registry.tools)
     assert "execute_music_code" not in server.registry.tools  # #3614: старый путь удалён
     assert server._renardo_runtime.gain == 0.7 and server._renardo_runtime.logger is server.get_logger()
+    # #5636: Renardo поднимается в фоне (31 с на роботе), регистрация тулов и каталог его не ждут; логгер подключён
+    # до подъёма - строки подъёма идут в журнал ноды
+    runtime = server._renardo_runtime
+    assert runtime.boot_in_constructor is False and runtime.background_boots == 1
+    assert runtime.logger_at_boot is server.get_logger()
     assert not hasattr(module, "TrackLibrary")  # #3614: SQLite-медиатека треков с готовым Renardo-кодом удалена
     assert "lookup_melody" in server.registry.tools  # ноты — только из RTTTL-архива
     assert server.gen_library_registered  # раньше падение TrackLibrary обрывало регистрацию до gen_*

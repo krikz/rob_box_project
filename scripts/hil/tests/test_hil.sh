@@ -52,6 +52,17 @@
 #      off только предупреждает — restore возвращает моторы, его не блокируем.
 #
 # Запуск: bash scripts/hil/tests/test_hil.sh
+#
+# Файл идёт четырьмя долями разом: каждая доля — свой процесс bash со своим каталогом $WORK и своими фейками,
+# доли друг друга не видят. Почти всё время файла — запуск процессов (один `hil.sh on` — это 80 вызовов фейкового ssh
+# и 145 фейкового docker), а запусков `hil.sh` в файле больше сотни: подряд на CI это 280 с из 337 с задания
+# «Shell Scripts». Вывод долей печатается по порядку, строки PASS/FAIL и строка «итог» — те же, что раньше.
+#   TEST_HIL_PART=all  — все доли подряд в одном процессе, как было до долей (отладка);
+#   TEST_HIL_PART=2    — одна доля.
+# Новый раздел дописывается в конец последней доли либо в ту долю, где лежат его соседи. Доля стартует с чистого
+# $WORK, порядок разделов внутри доли прежний. Границу доли ставить только перед разделом, который начинается с
+# reset_state и не читает ни переменные, ни файлы прежнего раздела (6c, например, читает ssh.log раздела 6 —
+# между ними границы быть не может).
 
 # check «имя» '<выражение>' вычисляет выражение через eval в момент проверки:
 # одинарные кавычки и «неиспользуемые» L_*/W_* здесь намеренные.
@@ -63,6 +74,40 @@ HIL="$REPO_ROOT/scripts/hil/hil.sh"
 LOCKCHK="$REPO_ROOT/scripts/deploy/check_hil_lock.sh"
 WORKFLOW="$REPO_ROOT/.github/workflows/L-Deploy and Verify.yml"
 
+# ── доли ──────────────────────────────────────────────────────────────────
+TEST_HIL_PARTS=4
+TEST_HIL_PART="${TEST_HIL_PART:-}"
+if [ -z "$TEST_HIL_PART" ]; then
+    PARTS_LOG="$(mktemp -d)"
+    trap 'rm -rf "$PARTS_LOG"' EXIT
+    part_pids=()
+    for part in $(seq 1 "$TEST_HIL_PARTS"); do
+        TEST_HIL_PART="$part" bash "${BASH_SOURCE[0]}" > "$PARTS_LOG/$part.log" 2>&1 &
+        part_pids+=("$!")
+    done
+    broken=0
+    for part in $(seq 1 "$TEST_HIL_PARTS"); do
+        wait "${part_pids[part - 1]}"
+        part_rc=$?
+        cat "$PARTS_LOG/$part.log"
+        # Доля без своей строки итога оборвалась (ошибка bash, kill): молчание — не PASS.
+        if ! grep -q "^итог доли $part: " "$PARTS_LOG/$part.log"; then
+            echo "FAIL: доля $part оборвалась без строки итога (rc=$part_rc)"
+            broken=$((broken + 1))
+        fi
+    done
+    pass=$(cat "$PARTS_LOG"/*.log | grep -c '^PASS: ')
+    failures=$(( $(cat "$PARTS_LOG"/*.log | grep -c '^FAIL: ') + broken ))
+    echo
+    echo "итог: $pass PASS, $failures FAIL"
+    [ "$failures" -eq 0 ]
+    exit
+fi
+case "$TEST_HIL_PART" in
+    all | 1 | 2 | 3 | 4) ;;
+    *) echo "TEST_HIL_PART=$TEST_HIL_PART: жду all или номер доли 1–$TEST_HIL_PARTS" >&2; exit 2 ;;
+esac
+
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -72,7 +117,8 @@ ok() { echo "PASS: $1"; pass=$((pass + 1)); }
 ko() { echo "FAIL: $1"; failures=$((failures + 1)); }
 check() { if eval "$2"; then ok "$1"; else ko "$1"; fi; }
 
-# ── 1. синтаксис ──────────────────────────────────────────────────────────
+# ── 1. синтаксис (в первой доле) ──────────────────────────────────────────
+if [ "$TEST_HIL_PART" = all ] || [ "$TEST_HIL_PART" = 1 ]; then
 for f in scripts/hil/hil.sh scripts/hil/remote_pi.sh scripts/hil/hil.conf \
          scripts/hil/video/fix_crlf.sh scripts/hil/video/runvideo.sh scripts/hil/video/runcoverage.sh \
          scripts/hil/video/sandbox_prep.sh scripts/hil/video/run_depot.sh \
@@ -80,6 +126,7 @@ for f in scripts/hil/hil.sh scripts/hil/remote_pi.sh scripts/hil/hil.conf \
          scripts/deploy/check_hil_lock.sh docker/sim/hil_run.sh docker/main/update_and_restart.sh; do
     if bash -n "$REPO_ROOT/$f"; then ok "bash -n $f"; else ko "bash -n $f"; fi
 done
+fi
 
 # ── фейки ─────────────────────────────────────────────────────────────────
 mkdir -p "$WORK/bin" "$WORK/state"
@@ -335,6 +382,7 @@ run_hil() {  # run_hil "<cmd> [аргументы]" [VAR=val ...]
 }
 line_of() { grep -n -m1 -- "$1" "$2" | cut -d: -f1; }
 
+part_1() {
 # ── 2. боевые пути — отказ до ssh ─────────────────────────────────────────
 for bad in "$WORK/main/maps" "$WORK/main/maps/sub" /maps /data/hil relative/maps "$WORK/x/../main/maps"; do
     reset_state
@@ -573,6 +621,9 @@ check "гейт (г): сырья нет — прежнее сообщение, r
     '[ "$rc" -eq 1 ] && grep -q "за 5 с контроллер Gazebo не появился" "$WORK/out.log" && ! grep -q "модель/плагин" "$WORK/out.log" && [ ! -f "$WORK/state/t-hil-gazebo" ]'
 check "гейт (г): сырьё говорит, что inspect и topic list не ответили, и /odom не проверяем" \
     'grep -q "сырьё gazebo inspect: inspect не ответил" "$WORK/out.log" && grep -q "ros2 topic list пуст или не ответил (/clock нет, /sim/ground_truth/odom нет, /diff_drive_controller/odom нет, топиков 0); /odom здесь не проверяем: его в симе нет" "$WORK/out.log"'
+}
+
+part_2() {
 # ── 5e. текст длиннее буфера конвейера (#5387) ────────────────────────────
 # Проверка «строка есть» конвейером printf → grep -q под pipefail отвечает «нет» про строку, которая
 # есть: grep выходит на первом совпадении, printf не успевает дописать текст длиннее 64 КиБ и получает
@@ -747,6 +798,9 @@ run_hil off FAKE_NO_ROUTER=1; rc=$?
 check "off: роутер не найден — три строки ⚠️, выход off 0 и «робот в боевом режиме» (rc=$rc)" \
     '[ "$rc" -eq 0 ] && [ "$(grep -c "⚠️  .*: роутер zenoh не перезапущен или не поднялся — проверь руками" "$WORK/out.log")" -eq 3 ] && grep -q "работающего контейнера zenoh-router\* нет" "$WORK/out.log" && grep -q "✅ HIL выключен, робот в боевом режиме" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ]' || cat "$WORK/out.log"
 
+}
+
+part_3() {
 # ── 6b. status: лог zenoh в stdout перед числом; docker inspect без контейнера ──
 reset_state
 run_hil on >/dev/null
@@ -955,6 +1009,9 @@ check "off: healthy прошлой жизни не считается — вых
     '[ "$rc" -ne 0 ] && [ -e "$WORK/tmp/hil.lock" ] && ! grep -q "робот в боевом режиме" "$WORK/out.log" && grep -q "healthy прошлой жизни" "$WORK/out.log"'
 
 
+}
+
+part_4() {
 # ── 9b. restart: рестарт стека в работающем HIL (#4468) ──────────────────
 reset_state
 run_hil "restart rtabmap" HIL_RTABMAP_MODE=localization; rc=$?
@@ -1354,7 +1411,20 @@ check "голый hil.sh on, Depot-копия: артефакты compose/args/i
 # вернуть обычную копию, чтобы хвост файла не зависел от Depot
 cp "$REPO_ROOT/docker/sim/compose.hil.yaml" "$WORK/sbx/docker/sim/compose.hil.yaml"
 rm -f "$WORK/state/t-hil-gazebo.args" "$WORK/state/t-hil-gazebo.mounts"
+}
+
+case "$TEST_HIL_PART" in
+    all) part_1; part_2; part_3; part_4 ;;
+    1) part_1 ;;
+    2) part_2 ;;
+    3) part_3 ;;
+    4) part_4 ;;
+esac
 
 echo
-echo "итог: $pass PASS, $failures FAIL"
+if [ "$TEST_HIL_PART" = all ]; then
+    echo "итог: $pass PASS, $failures FAIL"
+else
+    echo "итог доли $TEST_HIL_PART: $pass PASS, $failures FAIL"
+fi
 [ "$failures" -eq 0 ]

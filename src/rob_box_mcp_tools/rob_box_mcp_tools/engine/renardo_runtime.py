@@ -15,6 +15,10 @@
    эффекты ``effect_manager.reload()`` (live 05.08: без них ``reverb``/``volume`` not found — тишина),
    5 с на компиляцию, проба критичных синтов ``/s_new`` с досылкой пропавших (до 3 раундов);
 5. подтверждённая палитра — строки прелоада ``SynthDef in scsynth: X`` из лога sclang (#2838).
+
+Шаги 1–4 занимают на роботе около 30 с, поэтому сервер тулов поднимает Renardo в фоне
+(:meth:`RenardoRuntime.boot_in_background`, #5636): тулы отвечают сразу, а заказ музыки до конца подъёма получает
+отказ ``renardo_booting`` — без ожидания и без отложенного запуска.
 """
 
 from __future__ import annotations
@@ -90,6 +94,36 @@ def osc_message(address: str, *args: Any) -> bytes:
     return bytes(msg)
 
 
+def _import_renardo() -> Any:
+    """Каталоги сэмплов до импорта ``renardo_lib.runtime`` (он их листит при импорте) и сам импорт.
+
+    Функция модуля, а не метод: состояния рантайма она не трогает (вынесена из класса в #5636, ADR-0145).
+    """
+    import pathlib
+    import shutil
+
+    samples = pathlib.Path.home() / ".config" / "renardo" / "samples"
+    base = samples / "0_foxdot_default"
+    for subdir in ["_", "_loop_"] + list("abcdefghijklmnopqrstuvwxyz"):
+        (base / subdir).mkdir(parents=True, exist_ok=True)
+    # Renardo ищет сэмплы только в 0_foxdot_default; буквы 'c' (вокал) там нет — берём из pitchglitch.
+    pitchglitch = samples / "1_pitchglitch_samples"
+    if pitchglitch.exists():
+        for letter in "abcdefghijklmnopqrstuvwxyz":
+            for case_dir in ("lower", "upper"):
+                src, dst = pitchglitch / letter / case_dir, base / letter / case_dir
+                if not src.exists():
+                    continue
+                dst.mkdir(parents=True, exist_ok=True)
+                have = {f.name for f in dst.glob("*.wav")}
+                for wav in src.glob("*.wav"):
+                    if wav.name not in have:
+                        shutil.copy2(wav, dst / wav.name)
+    import renardo_lib.runtime as rt
+
+    return rt
+
+
 class RenardoRuntime:
     """Renardo и scsynth для владельца плеера v2: контекст, палитра, raw OSC, ``/fail``, мастер-фейдер.
 
@@ -120,6 +154,8 @@ class RenardoRuntime:
         self._server_confirmed: Optional[frozenset] = None
         self._reply_sock: Optional[socket.socket] = None
         self._boot_lock = threading.Lock()
+        #: Подъём идёт прямо сейчас (#5636): палитра ещё неполная, движок «поднимается», а не «недоступен».
+        self._booting = False
         self._logger: Any = None
         #: Слушатель ``/fail`` scsynth — владелец плеера v2 (``PlayerOwner.on_server_fail``).
         self.osc_fail_listener: Optional[Callable[[str], None]] = None
@@ -138,13 +174,23 @@ class RenardoRuntime:
         """Почему Renardo не поднялся (для лога и честного ответа о состоянии)."""
         return self._last_error
 
+    @property
+    def booting(self) -> bool:
+        """Подъём Renardo идёт прямо сейчас: движка ещё нет, но это не отказ (#5636)."""
+        return self._booting
+
     def context(self) -> Dict[str, Any]:
         """Пространство имён Renardo (``Clock``, ``Samples``, плееры).
 
         Первый подъём упал (гонка старта контейнера: scsynth/sclang ещё не готовы) — пробуем снова здесь, на
         следующем заказе музыки, а не остаёмся без звука до рестарта.
+
+        Подъём идёт прямо сейчас в другом потоке (#5636) — его не ждём: контекст пуст, заказ получает отказ
+        ``renardo_booting`` сразу, а стоп музыки не висит до конца подъёма.
         """
         if not self._available:
+            if self._booting:
+                return {}
             self.boot()
         return self._context
 
@@ -166,55 +212,50 @@ class RenardoRuntime:
     # ------------------------------------------------------------------ подъём
 
     def boot(self) -> bool:
-        """Поднять Renardo (см. модульный докстринг); ``True`` — поднят. Повторный вызов после успеха — no-op."""
+        """Поднять Renardo (см. модульный докстринг); ``True`` — поднят. Повторный вызов после успеха — no-op.
+
+        Вызов во время чужого подъёма (фоновый поток, #5636) ждёт его конца на замке и второй раз не поднимает:
+        так ждёт только тот, кто зовёт ``boot()`` сам; :meth:`context` во время подъёма не ждёт.
+        """
         with self._boot_lock:
-            if self._available:
-                return True
-            self._server_confirmed = load_confirmed_synths(self._sclang_log_path)
             try:
-                rt = self._import_runtime()
-                if not rt.Server.booted:
-                    rt.Server.init_connection()
-                self._attach_reply_listener(rt)
-                self.send_osc("/g_new", 1, 0, 0)
-                self._load_synthdefs(rt)
-                self._context = vars(rt).copy()
-                register_sc_only_custom_synthdefs(rt, self._context)
-            except Exception as exc:  # noqa: BLE001 — без звука, но нода живёт; причина — в лог и в состояние
-                self._available, self._context, self._last_error = False, {}, f"{type(exc).__name__}: {exc}"
-                self._log("error", f"❌ [music] Renardo не поднялся: {self._last_error}")
-                return False
-            self._available, self._last_error = True, None
+                if self._available:
+                    return True
+                self._booting = True
+                self._server_confirmed = load_confirmed_synths(self._sclang_log_path)
+                try:
+                    rt = _import_renardo()
+                    if not rt.Server.booted:
+                        rt.Server.init_connection()
+                    self._attach_reply_listener(rt)
+                    self.send_osc("/g_new", 1, 0, 0)
+                    self._load_synthdefs(rt)
+                    self._context = vars(rt).copy()
+                    register_sc_only_custom_synthdefs(rt, self._context)
+                except Exception as exc:  # noqa: BLE001 — без звука, но нода живёт; причина — в лог и в состояние
+                    self._available, self._context, self._last_error = False, {}, f"{type(exc).__name__}: {exc}"
+                    self._log("error", f"❌ [music] Renardo не поднялся: {self._last_error}")
+                    return False
+                self._booting = False  # до available: заказ между ними ждёт замок, а не видит «палитра неизвестна»
+                self._available, self._last_error = True, None
+            finally:
+                self._booting = False  # и на раннем выходе: флаг мог поставить boot_in_background
         self._log_synth_truth()
         self.set_master_gain(self._master_gain)
         return True
 
-    @staticmethod
-    def _import_runtime() -> Any:
-        """Каталоги сэмплов до импорта ``renardo_lib.runtime`` (он их листит при импорте)."""
-        import pathlib
-        import shutil
+    def boot_in_background(self) -> threading.Thread:
+        """Поднять Renardo в своём потоке и сразу вернуться (#5636).
 
-        samples = pathlib.Path.home() / ".config" / "renardo" / "samples"
-        base = samples / "0_foxdot_default"
-        for subdir in ["_", "_loop_"] + list("abcdefghijklmnopqrstuvwxyz"):
-            (base / subdir).mkdir(parents=True, exist_ok=True)
-        # Renardo ищет сэмплы только в 0_foxdot_default; буквы 'c' (вокал) там нет — берём из pitchglitch.
-        pitchglitch = samples / "1_pitchglitch_samples"
-        if pitchglitch.exists():
-            for letter in "abcdefghijklmnopqrstuvwxyz":
-                for case_dir in ("lower", "upper"):
-                    src, dst = pitchglitch / letter / case_dir, base / letter / case_dir
-                    if not src.exists():
-                        continue
-                    dst.mkdir(parents=True, exist_ok=True)
-                    have = {f.name for f in dst.glob("*.wav")}
-                    for wav in src.glob("*.wav"):
-                        if wav.name not in have:
-                            shutil.copy2(wav, dst / wav.name)
-        import renardo_lib.runtime as rt
-
-        return rt
+        Подъём занимает около 30 с: отправка SynthDef-ов с паузами, 5 с на компиляцию, проба критичных синтов
+        (до 0,4 с на каждый). Сервер тулов, который ждал его в конструкторе, всё это время не отвечал ни одному
+        тулу. Пока подъём идёт, :attr:`booting` истинно, :meth:`context` пуст и никого не держит: заказ музыки
+        получает отказ ``renardo_booting``, остальные тулы работают.
+        """
+        self._booting = True  # до старта потока: заказ, пришедший раньше него, не начнёт второй подъём сам
+        thread = threading.Thread(target=self.boot, name="renardo-boot", daemon=True)
+        thread.start()
+        return thread
 
     def _load_synthdefs(self, rt: Any) -> None:
         """``sdef.add()`` с пейсингом, эффекты, 5 с на компиляцию, проба и досылка критичных синтов."""
@@ -292,16 +333,22 @@ class RenardoRuntime:
 
         Источник истины — подтверждение sclang (``SynthDef in scsynth: X``) ∩ (отправленные ``sdef.add()`` ∪
         SC-only синты). Подтверждения нет — отправленные без проверки сервером (лог при старте). ``None`` —
-        Renardo ещё не поднят: «палитра неизвестна», а не «ничего нельзя».
+        Renardo ещё не поднят или поднимается прямо сейчас: «палитра неизвестна», а не «ничего нельзя».
         """
-        if not self._synthdefs_added:
-            return None
+        if self._booting or not self._synthdefs_added:
+            return None  # посреди подъёма отправлена только часть синтов: такая палитра - не «всё, что есть»
         wrapped = frozenset(self._synthdefs_added) | frozenset(CUSTOM_SC_ONLY_SYNTH_NAMES)
         confirmed = self._server_confirmed
         return wrapped if confirmed is None else wrapped & confirmed
 
     def _log_synth_truth(self) -> None:
-        """#2838: расхождение «отправлено renardo» и «подтверждено в scsynth» — в лог, один раз при старте."""
+        """#2838: расхождение «отправлено renardo» и «подтверждено в scsynth» — в лог, один раз при старте.
+
+        Сводка — уровень INFO: прелоад робота подтверждает 64 синта из 188 отправленных, это обычное состояние,
+        а не предупреждение на каждом запуске. До #5636 логгер подключался после подъёма, и строка шла в stderr
+        без уровня; с подъёмом в фоне она стала ``[WARN]`` и попала в счёт предупреждений выкатки. Предупреждение —
+        только когда подтверждения прелоада нет вовсе.
+        """
         confirmed = self._server_confirmed
         if confirmed is None:
             self._log("warning", "[music #2838] нет подтверждения прелоада SynthDef-ов в sclang-логе — палитра "
@@ -310,9 +357,9 @@ class RenardoRuntime:
         sent = set(self._synthdefs_added)
         unconfirmed = sorted(sent - confirmed)
         no_wrapper = sorted(confirmed - sent - set(CUSTOM_SC_ONLY_SYNTH_NAMES))
-        self._log("warning", f"[music #2838] SynthDef truth: подтверждено в scsynth {len(confirmed)}, отправлено "
-                             f"renardo {len(sent)}, в палитре {len(self.known_synth_names() or ())}; без "
-                             f"подтверждения ({len(unconfirmed)}): {unconfirmed}; без Python-обёртки: {no_wrapper}")
+        self._log("info", f"[music #2838] SynthDef truth: подтверждено в scsynth {len(confirmed)}, отправлено "
+                          f"renardo {len(sent)}, в палитре {len(self.known_synth_names() or ())}; без "
+                          f"подтверждения ({len(unconfirmed)}): {unconfirmed}; без Python-обёртки: {no_wrapper}")
 
     # ------------------------------------------------------------------ OSC
 

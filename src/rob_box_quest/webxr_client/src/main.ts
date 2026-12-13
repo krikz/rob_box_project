@@ -34,6 +34,8 @@ import { createDesktopTeleop } from "./input/desktop_teleop";
 import { createDesktopWalk, type WalkPose } from "./input/desktop_walk";
 import { bridgeHotkey } from "./input/bridge_hotkeys";
 import { createXrTeleop, pollXrInput } from "./input/xr_teleop";
+import { armedCue, playHaptic, refusalCue, type HapticCue } from "./input/xr_haptics";
+import { DEFAULT_BINDINGS } from "./input/teleop_config";
 import { createVoiceCapture } from "./input/voice_capture";
 import { createXrBootstrap, type XrBootstrap } from "./xr_bootstrap";
 import { createDesktopPointer } from "./interaction/desktop_pointer";
@@ -69,6 +71,7 @@ import { formatClock } from "./state/tars1_layout";
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import {
+  ARBITER_SILENT_ALERT,
   ARM_NOTES,
   armBlockNote,
   armConfirmExpired,
@@ -81,6 +84,7 @@ import {
   questServerClientId,
   supervisorEffect,
   teleopFloorClaim,
+  type ArmHudState,
   type FloorLabel,
   type SupervisorState
 } from "./state/supervisor_state";
@@ -617,6 +621,9 @@ export function bootstrap(opts: BootstrapOptions): {
   // выдумывать нельзя (ADR-0018): клик ARM не берёт чужой руль вслепую.
   let teleopFloorKnown = false;
   let teleopFloorHeldBy: string | null = null;
+  // #5621: консоль не слышит арбитр робота (WELCOME.arbiter_silent или JSON_EVENT{arbiter_silent}); снимает
+  // первый же STATE_UPDATE. Пока true, руль неизвестен: взвода нет и заявка на руль не уходит.
+  let arbiterSilent = false;
   // AV-19: текст тоста «возьми руль», показывается когда ARM заблокирован
   // из-за чужого floor. Снимается когда floor снова наш.
   let floorBlockToast: { show(): void; hide(): void } | null = null;
@@ -1342,6 +1349,43 @@ export function bootstrap(opts: BootstrapOptions): {
     syncArmHud();
   }
 
+  /**
+   * Строка тревоги в таблице статуса. Молчание арбитра старше алёртов робота: они о роботе, которого консоль
+   * сейчас не слышит.
+   */
+  function syncHudAlert(): void {
+    if (arbiterSilent) {
+      bridge.statusHud.setAlert({ text: ARBITER_SILENT_ALERT, level: "error" });
+      return;
+    }
+    const worst = alertToast.worstActive;
+    bridge.statusHud.setAlert(
+      worst ? { text: alertText(worst), level: worst.level === "error" ? "error" : "warn" } : null
+    );
+  }
+
+  /**
+   * #5621: консоль перестала слышать арбитр робота или услышала снова.
+   *
+   * Пока арбитр молчит, о руле никто ничего не знает: взвод снимается с пояснением на плитке, twist и heartbeat
+   * не идут, таблица статуса и пульт «РЕЖИМЫ» показывают «неизвестно», а не последнее услышанное. Робот в это
+   * время останавливается сам (сторож арбитра, срок входа в twist_mux). Возвращает всё первый же STATE_UPDATE.
+   */
+  function setArbiterSilent(silent: boolean): void {
+    if (silent === arbiterSilent) return;
+    arbiterSilent = silent;
+    syncHudAlert();
+    if (!silent) return;
+    noteTeleopFloor(null, false);
+    fsm.setHasFloor(false);
+    setFloorBlocked(false);
+    if (armed) disarmLocally(ARM_NOTES.robotSilent);
+    else syncArmHud();
+    // Метка «руль наш» сброшена здесь же: общий путь потери руля дописал бы на плитку «руль снят роботом».
+    prevTeleopLabel = "unknown";
+    applySupervisorState(null);
+  }
+
   function applySupervisorState(next: SupervisorState | null): void {
     const before = supervisorState;
     supervisorState = next;
@@ -1465,6 +1509,8 @@ export function bootstrap(opts: BootstrapOptions): {
             // до WELCOME.teleop_floor_held_by / STATE_UPDATE нового сеанса; после входа стик взводят заново.
             // Раньше FSM «оптимистично» считал руль своим и после переподключения слал twist без заявки (#5594).
             mySessionId = null;
+            // #5621: слышит ли консоль арбитр, скажет WELCOME нового сеанса.
+            setArbiterSilent(false);
             noteTeleopFloor(null, false);
             fsm.setHasFloor(false);
             setFloorBlocked(false);
@@ -1510,16 +1556,21 @@ export function bootstrap(opts: BootstrapOptions): {
             // Очищаем alert'ы — соединения нет, оператору не показываем
             // устаревшие «Батарея 12%».
             alertToast.clear();
-            bridge.statusHud.setAlert(null);
+            arbiterSilent = false;
+            syncHudAlert();
           }
         },
-        onWelcome: (sessionId, _serverTimeMs, welcomeHeldBy) => {
+        onWelcome: (sessionId, _serverTimeMs, welcomeHeldBy, welcomeArbiterSilent) => {
           // AV-19: session_id — uuid; держатель floor — ``quest:<uuid>``.
           mySessionId = sessionId;
           supervisorMyClientId = questServerClientId(sessionId);
-          // Поле отсутствует (Phase 1) — оптимистичный default, пока не
-          // придёт STATE_UPDATE / floor_lost. Явный null — руль свободен.
-          if (welcomeHeldBy !== null || !teleopFloorKnown) {
+          if (welcomeArbiterSilent) {
+            // #5621: консоль не слышит арбитр робота. Пустое поле держателя тут не «руль свободен»:
+            // руль неизвестен, и заявка на него не уходит, пока не придёт STATE_UPDATE.
+            setArbiterSilent(true);
+          } else if (welcomeHeldBy !== null || !teleopFloorKnown) {
+            // Поле отсутствует (Phase 1) — оптимистичный default, пока не
+            // придёт STATE_UPDATE / floor_lost. Явный null — руль свободен.
             noteTeleopFloor(welcomeHeldBy, true);
             if (teleopFloorClaim(welcomeHeldBy, sessionId, true) === "other") {
               setFloorBlocked(true);
@@ -1599,6 +1650,8 @@ export function bootstrap(opts: BootstrapOptions): {
           );
         },
         onSupervisorState: (state) => {
+          // #5621: STATE_UPDATE и есть знак, что консоль слышит арбитр.
+          setArbiterSilent(false);
           applySupervisorState(state);
         },
         onSupervisorError: (code, message) => {
@@ -1788,6 +1841,16 @@ export function bootstrap(opts: BootstrapOptions): {
             );
             return;
           }
+          // #5621: консоль не слышит арбитр робота дольше срока свежести — руль неизвестен до STATE_UPDATE.
+          if ((event as { type?: string }).type === "arbiter_silent") {
+            // eslint-disable-next-line no-console
+            console.warn(
+              "[quest] arbiter_silent (silent_ms=%s)",
+              (event as { silent_ms?: number }).silent_ms ?? "n/a"
+            );
+            setArbiterSilent(true);
+            return;
+          }
           // issue #2113 (quest #2112, Captain Bridge) — TARS 1 text echo.
           // Формат: {type:"tars1_text", request_id, text, streaming, done,
           // ts_ms} (см. quest_node._on_tars1_text, зеркало
@@ -1882,16 +1945,8 @@ export function bootstrap(opts: BootstrapOptions): {
               ts_ms: typeof ev.ts_ms === "number" ? ev.ts_ms : Date.now()
             });
           }
-          // HUD-метка: worst активного алёрта.
-          const worst = alertToast.worstActive;
-          if (worst) {
-            bridge.statusHud.setAlert({
-              text: alertText(worst),
-              level: worst.level === "error" ? "error" : "warn"
-            });
-          } else {
-            bridge.statusHud.setAlert(null);
-          }
+          // HUD-метка: worst активного алёрта (или молчание арбитра, оно старше).
+          syncHudAlert();
         },
         onError: (code, message) => {
           if (code === "AUTH_FAIL") return;
@@ -1979,22 +2034,42 @@ export function bootstrap(opts: BootstrapOptions): {
   let armNoteUntilMs = 0;
   const ARM_NOTE_MS = 5000;
 
+  // Что плитка TELEOP показывала в прошлый раз: по переходу в ARM рука получает отклик (input/xr_haptics.ts).
+  let shownArmHudState: ArmHudState = "disarmed";
+
+  /**
+   * Толчок контроллера той руки, что щёлкает стиком (#5550): о руле оператор узнаёт, не отрывая глаз от видео.
+   * Вне шлема и без привода в контроллере ничего не происходит.
+   */
+  function hapticCue(cue: HapticCue): void {
+    playHaptic(xrInputSources, cue, DEFAULT_BINDINGS.armHandedness);
+  }
+
   /** Плитка TELEOP показывает взвод и руль как есть: DISARM / ЖДУ РУЛЬ / ARM. */
   function syncArmHud(): void {
     if (armNote && Date.now() >= armNoteUntilMs) armNote = "";
-    bridge.setArmState(armHudState(armed, fsm.hasFloor()), armNote);
+    const state = armHudState(armed, fsm.hasFloor());
+    const cue = armedCue(shownArmHudState, state);
+    shownArmHudState = state;
+    if (cue !== null) hapticCue(cue);
+    bridge.setArmState(state, armNote);
   }
 
-  /** Сказать оператору, почему руль не выдан или снят: строкой на плитке (шлем) и тостом (экран). */
-  function explainArm(note: string): void {
+  /**
+   * Сказать оператору, почему руль не выдан или снят: строкой на плитке (шлем), тостом (экран) и толчком
+   * контроллера. ``cue`` — «отказано на клик» по умолчанию; «взвод сняли без оператора» называет disarmLocally.
+   */
+  function explainArm(note: string, cue: HapticCue = "blocked"): void {
     armNote = note;
     armNoteUntilMs = Date.now() + ARM_NOTE_MS;
     toast.show(note, { level: "warn", autoHideMs: ARM_NOTE_MS });
+    hapticCue(cue);
     syncArmHud();
   }
 
   /** Снять взвод на клиенте. Последний twist с нулями уходит сразу, не дожидаясь следующего тика. */
   function disarmLocally(note: string | null): void {
+    const wasArmed = armed;
     armed = false;
     armRequestedAtMs = null;
     fsm.setDeadman(false);
@@ -2002,7 +2077,8 @@ export function bootstrap(opts: BootstrapOptions): {
     if (stop && conn && !disconnected) conn.send(stop.cmd);
     bridge.setControllerActive(false);
     modeManager.setTeleopState("disarmed");
-    if (note !== null) explainArm(note);
+    // Пояснение есть — взвод снят не кликом оператора; свой клик откликом не сопровождается.
+    if (note !== null) explainArm(note, refusalCue(wasArmed));
     else syncArmHud();
   }
 
@@ -2058,7 +2134,7 @@ export function bootstrap(opts: BootstrapOptions): {
       } else if (decision.action === "block") {
         // Чужой или ещё неизвестный руль — взвод не ставим, причина на плитке.
         if (claim === "other") setFloorBlocked(true);
-        explainArm(armBlockNote(claim));
+        explainArm(armBlockNote(claim, arbiterSilent));
       } else {
         if (decision.action === "acquire_then_arm") {
           // Заявка на свободный руль. hasFloor не поднимаем: twist ждёт подтверждения арбитра
