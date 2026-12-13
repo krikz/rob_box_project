@@ -1,0 +1,80 @@
+name: "L: Build Site Image"
+
+# Образ консоли робота `quest` под машину площадки, linux/amd64 (#5573).
+#
+# Робот работает на linux/arm64, сборочная машина площадки — на amd64. Образ робота идёт на ней под эмуляцией
+# и годится только для пробы линка: 12.12.2026 Caddy под qemu упал через 8 минут
+# (docs/runbooks/quest-site-probe.md). Для сеанса в шлеме нужен родной образ.
+#
+# Всю работу делает scripts/ci/build_site_image.py (его же запускают руками):
+#   - исходники — коммит тега образа робота, во временном рабочем дереве git;
+#   - теги результата — с хвостом -amd64 (#5576), образы и кеш сборок робота не меняются: скрипт сверяет
+#     дайджесты тегов робота до и после и отказывает при любом изменении;
+#   - файлы .image-versions.* не меняются: тег площадки оператор ставит в site.env сам
+#     (docs/runbooks/quest-site-probe.md).
+#
+# Отдельный workflow, а не вход `platform` у «L: Build Single Service»: там запись .image-versions и волны
+# зависимых сервисов, которые под другую платформу пришлось бы выключать условиями.
+
+on:
+  workflow_dispatch:
+    inputs:
+      docker_tag:
+        description: 'Тег образа робота, например dev-b8462e5. Пусто — QUEST_TAG из docker/sound/.image-versions.dev'
+        required: false
+        type: string
+        default: ''
+      rebuild:
+        description: 'Пересобрать, даже если тег площадки уже лежит в реестре'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-site-image
+  cancel-in-progress: false
+
+jobs:
+  build-site-image:
+    runs-on: [self-hosted, rob-box]
+    timeout-minutes: 90
+    steps:
+      - name: Clean stale submodules
+        run: |
+          rm -rf src/ros2leds src/vesc_nexus 2>/dev/null || true
+          git sparse-checkout disable 2>/dev/null || true
+          git checkout --force HEAD 2>/dev/null || true
+
+      - name: Checkout repository
+        # Полная история: скрипт находит коммит по тегу образа робота и берёт исходники из него.
+        # Субмодули не нужны: в образ quest идут только каталоги src/rob_box_*.
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+          clean: true
+          fetch-depth: 0
+
+      - name: Ensure PyYAML (зависимость scripts/ci/gen_build_matrix.py)
+        run: |
+          python3 -c "import yaml" 2>/dev/null && exit 0
+          python3 -m pip install --quiet --no-cache-dir --user pyyaml \
+            || python3 -m pip install --quiet --no-cache-dir --user --break-system-packages pyyaml \
+            || true
+          python3 -c "import yaml; print('PyYAML', yaml.__version__)"
+
+      - name: Build and check the site image
+        env:
+          DOCKER_TAG: ${{ inputs.docker_tag }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          arguments=()
+          if [ -n "$DOCKER_TAG" ]; then
+            arguments+=(--tag "$DOCKER_TAG")
+          fi
+          if [ "$REBUILD" = "true" ]; then
+            arguments+=(--rebuild)
+          fi
+          python3 scripts/ci/build_site_image.py "${arguments[@]}" --summary "$GITHUB_STEP_SUMMARY"

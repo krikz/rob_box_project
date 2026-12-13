@@ -73,10 +73,26 @@
 | `QUEST_TAG` | тег образа `quest` на роботе | `docker inspect rob-box-quest --format '{{.Config.Image}}'` на Sound Pi |
 | `SERVICE_IMAGE_PREFIX` | реестр образов. На katana — `localhost:5000/krikz/rob_box`: реестр работает на ней же, а по адресу `192.168.2.122:5000` её Docker образ не берёт («server gave HTTP response to HTTPS client») | — |
 | `QUEST_PIN` | PIN входа в консоль | назначает владелец; в репозиторий не записывать |
-| `QUEST_PLATFORM` | платформа образа `quest`; необязательна. Без неё — `linux/arm64` под эмуляцией (только проба линка). Для сеанса — `linux/amd64` и тег родного образа в `QUEST_TAG` | — |
+| `QUEST_PLATFORM` | платформа образа `quest`; необязательна. Без неё — `linux/arm64` под эмуляцией (только проба линка). Для сеанса — `linux/amd64` и тег родного образа в `QUEST_TAG` | итог запуска «L: Build Site Image», см. ниже |
 
 Значения удобно держать в файле вне репозитория с правами 600 (`~/rob_box_site/site.env`) и подставлять
 перед командами: `set -a; . ~/rob_box_site/site.env; set +a`.
+
+### Родной образ `quest` под `linux/amd64`
+
+1. Откройте в GitHub: Actions → «L: Build Site Image» → Run workflow, ветка `develop`.
+2. Оставьте поле `docker_tag` пустым. Сборка возьмёт тег образа робота из `docker/sound/.image-versions.dev`.
+   Нужен образ под другой тег робота — впишите этот тег без хвоста платформы, например `dev-b8462e5`.
+3. Дождитесь зелёного запуска. Сборка с кешем идёт 2–3 минуты, первая сборка — около 15 минут.
+4. Откройте итог запуска (Summary). В нём две строки для `site.env`: `QUEST_TAG=…-amd64` и
+   `QUEST_PLATFORM=linux/amd64`.
+5. Впишите эти две строки в `~/rob_box_site/site.env`.
+
+То же руками на katana, из чекаута `develop`: `python3 scripts/ci/build_site_image.py`.
+
+Сборка не меняет образы робота и файлы `.image-versions.*`: теги площадки идут с хвостом `-amd64`, а скрипт сверяет
+дайджесты тегов робота до и после и отказывает при любом изменении. Он же проверяет образ без запуска службы:
+архитектура, Caddy, импорт `rob_box_quest.quest_node`.
 
 ## 3. Подъём
 
