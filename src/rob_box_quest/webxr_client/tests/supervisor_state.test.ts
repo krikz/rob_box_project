@@ -20,6 +20,7 @@ import {
   armBlockNote,
   armNoteLines,
   armNoteStillTrue,
+  floorLossNote,
   floorRefusalNote,
   ARM_CONFIRM_TIMEOUT_MS,
   ARM_NOTES,
@@ -347,6 +348,76 @@ describe("armNoteLines: пояснение плитки TELEOP ложится в
 
   it("причину, которой клиент не знает, он не называет: руль снят роботом, без «арбитра» и «связи»", () => {
     expect(ARM_NOTES.takenByRobot).toBe("руль снят роботом");
+  });
+
+  it("«нет связи» ложится в две строки", () => {
+    expect(armNoteLines(ARM_NOTES.silence)).toEqual(["руль снят:", "нет связи"]);
+  });
+});
+
+describe("last_event: срабатывание сторожа арбитра доходит до клиента", () => {
+  const trip = (clientId: string, count: number) => ({
+    timestamp_ms: 1797115143336,
+    client_id: clientId,
+    kind: "dead_man_trip",
+    args: { trip_count: count }
+  });
+
+  it("разбирает событие, как его пакует сервер (core/state.py: timestamp_ms, client_id, kind, args)", () => {
+    const st = parseSupervisorState(flat({ teleop_floor: null, last_event: trip("quest:abc", 2) }));
+    expect(st!.lastEvent).toEqual({ kind: "dead_man_trip", clientId: "quest:abc", tripCount: 2 });
+  });
+
+  it("нет события или оно битое — null, состояние при этом разбирается", () => {
+    expect(parseSupervisorState(flat())!.lastEvent).toBeNull();
+    expect(parseSupervisorState(flat({ last_event: "oops" }))!.lastEvent).toBeNull();
+    expect(parseSupervisorState(flat({ last_event: { kind: 7 } }))!.lastEvent).toBeNull();
+    const noCount = parseSupervisorState(flat({ last_event: { kind: "dead_man_trip", client_id: "quest:abc" } }));
+    expect(noCount!.lastEvent).toEqual({ kind: "dead_man_trip", clientId: "quest:abc", tripCount: null });
+  });
+});
+
+describe("floorLossNote: почему руль снят — только то, что сказал арбитр (#5550)", () => {
+  const mine = "abc";
+  const held = (over: Record<string, unknown> = {}) =>
+    parseSupervisorState(flat({ teleop_floor: { client_id: "quest:abc", since_ms: 1, last_heartbeat_ms: 2 }, ...over }));
+  const free = (over: Record<string, unknown> = {}) => parseSupervisorState(flat({ teleop_floor: null, ...over }));
+  const trip = (clientId: string, count: number) => ({
+    timestamp_ms: 5,
+    client_id: clientId,
+    kind: "dead_man_trip",
+    args: { trip_count: count }
+  });
+
+  it("сторож арбитра снял руль у нас — «нет связи»", () => {
+    expect(floorLossNote(held(), free({ last_event: trip("quest:abc", 1) }), mine)).toBe("руль снят: нет связи");
+    // session_id клиента и ``quest:<uuid>`` сервера — один клиент.
+    expect(floorLossNote(held(), free({ last_event: trip("quest:abc", 1) }), "quest:abc")).toBe(
+      "руль снят: нет связи"
+    );
+  });
+
+  it("второе срабатывание за сеанс — счётчик вырос, это снова тишина", () => {
+    const before = held({ last_event: trip("quest:abc", 1) });
+    expect(floorLossNote(before, free({ last_event: trip("quest:abc", 2) }), mine)).toBe("руль снят: нет связи");
+  });
+
+  it("старое событие в состоянии — не причина нынешнего снятия: причину не выдумываем", () => {
+    const before = held({ last_event: trip("quest:abc", 1) });
+    expect(floorLossNote(before, free({ last_event: trip("quest:abc", 1) }), mine)).toBe("руль снят роботом");
+  });
+
+  it("сторож сработал у другого клиента или события нет — «снят роботом»", () => {
+    expect(floorLossNote(held(), free({ last_event: trip("quest:other", 1) }), mine)).toBe("руль снят роботом");
+    expect(floorLossNote(held(), free(), mine)).toBe("руль снят роботом");
+    expect(floorLossNote(held(), null, mine)).toBe("руль снят роботом");
+  });
+
+  it("руль теперь у другого — так и говорим, даже если в состоянии есть наше событие", () => {
+    const taken = parseSupervisorState(
+      flat({ teleop_floor: { client_id: "telegram:7", since_ms: 1, last_heartbeat_ms: 2 }, last_event: trip("quest:abc", 1) })
+    );
+    expect(floorLossNote(held(), taken, mine)).toBe("руль забрал другой");
   });
 });
 

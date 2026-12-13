@@ -175,7 +175,9 @@ describe("sim encoders ↔ real client decoders", () => {
       mode: "avatar_present",
       teleopFloor: { clientId: "sim-abc", sinceMs: 1000 },
       voiceFloor: { clientId: null, sinceMs: 0 },
-      updatedMs: 1000
+      updatedMs: 1000,
+      // Симулятор пишет в last_event строку-метку; событие арбитра — map (core/state.py), строка им не считается.
+      lastEvent: null
     });
   });
 
