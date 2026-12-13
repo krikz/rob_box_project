@@ -1296,11 +1296,11 @@ class QuestBridge:
     # --- internal --------------------------------------------------------
 
     def _publish_zero(self) -> None:
-        """Шлёт Twist(0,0) в cmd_vel_quest ТОЛЬКО пока есть активная WS-сессия.
+        """Один Twist(0,0) в cmd_vel_quest — разовый стоп: аварийный, при потере руля, на команду под блокировкой.
 
-        Если клиента нет — не публикуем ничего, чтобы:
-        1) не блокировать twist_mux для других источников (joystick/nav2/teleop).
-        2) не лить мусор в cmd_vel_quest когда Quest оффлайн.
+        Только пока есть активный сеанс: без клиента в cmd_vel_quest не пишется ничего. Таймер тика этот метод
+        больше не зовёт (#5634): ноль на каждом тике держал вход quest в twist_mux живым и глушил Nav2 всё время,
+        пока открыт сеанс. Хвост нулей после команд оператора — в tick_publish.
         """
         if self._ws_server.get_active_sessions() == 0:
             return
@@ -1618,7 +1618,9 @@ class QuestNode(Node):
             )
         self._alert_thresholds = _read_alert_thresholds(self)
 
-        # Publishers (см. twist_mux.yaml: priority 40 quest, 255 emergency).
+        # Publishers (docker/main/config/twist_mux/twist_mux.yaml: quest — приоритет 90, срок 0,5 с; emergency — 255).
+        # Пока в cmd_vel_quest идут сообщения, twist_mux не слышит Nav2: узел пишет туда только команды оператора
+        # и короткий хвост нулей после них (tick_publish, #5634).
         _RE = QoSProfile(
             reliability=ReliabilityPolicy.RELIABLE,
             history=HistoryPolicy.KEEP_LAST,
