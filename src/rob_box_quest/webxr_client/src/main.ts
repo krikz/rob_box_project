@@ -53,7 +53,7 @@ import {
   type ClientModeManager,
   type ClientModeDefaults
 } from "./ui/mode_manager";
-import { PRESET_ORDER } from "./scene/voice_pipeline_panel";
+import { LANG_LABELS, LANG_ORDER, PRESET_ORDER } from "./scene/voice_pipeline_panel";
 import {
   INITIAL_UTTERANCE_PROGRESS,
   utteranceProgressReducer,
@@ -96,6 +96,16 @@ import {
 } from "./ui/accept_tone";
 import { createTarsActivityTracker } from "./state/tars_activity";
 import { createLinkStatus } from "./state/link_status";
+import {
+  initialVoiceStyle,
+  llmStageHint,
+  voicePipelineFields,
+  voiceStyleFromAck,
+  voiceStyleReducer,
+  type VoiceStyleAction,
+  type VoiceStyleDefaults,
+  type VoiceStyleState
+} from "./state/voice_style";
 import { createLoopGuard } from "./diag/loop_guard";
 import { createClientJournal } from "./diag/client_journal";
 import {
@@ -367,10 +377,19 @@ export function bootstrap(opts: BootstrapOptions): {
   // входе в робот-голос; voice_mode_ack синхронизирует состояние.
   let pipelineSttOn: boolean | null = true;
   let pipelineLlmOn: boolean | null = false;
-  // Последние стиль/язык, ПОДТВЕРЖДЁННЫЕ сервером (voice_set_ack). Клик по
-  // чипу подсвечивает выбор оптимистично, до ответа робота; на nack панель
-  // обязана вернуться сюда, иначе оператор смотрит на ST:STREET@FR, которого
-  // на роботе нет (ADR-0018 — не показывать желаемое за действительное).
+  // Стиль и язык речи — две независимые оси (issue #5680, state/voice_style.ts): язык сам включает перевод, стиль
+  // накладывается поверх, а что делает LLM-ступень, из них следует. Здесь — выбор оператора; `pipelineLlmOn` выше
+  // повторяет `voiceStyle.llmOn` и бывает `null`, только когда сервер назвал режим, которого пульт не знает.
+  const voiceStyleDefaults: VoiceStyleDefaults = { language: DEFAULT_VOICE_LANGUAGE, style: DEFAULT_VOICE_PRESET };
+  let voiceStyle: VoiceStyleState = initialVoiceStyle(voiceStyleDefaults);
+  // Последний выбор, который подтвердил супервизор (voice_pipeline_ack): на отказ пульт возвращается к нему,
+  // иначе оператор смотрит на стиль и язык, которых на роботе нет (ADR-0018).
+  let ackedVoiceStyle: VoiceStyleState = voiceStyle;
+  // Сколько команд voice_pipeline ждут ответа. Ответ применяется, когда он на последнюю из них: два клика
+  // подряд — и подтверждение первого на мгновение вернуло бы на пульт прежний язык.
+  let voicePipelineAwaiting = 0;
+  // Последние стиль/язык, ПОДТВЕРЖДЁННЫЕ сервером (voice_set_ack). После ADR-0087 такие ответы не приходят;
+  // ветки ниже по файлу оставлены как были.
   let ackedPreset: VoicePreset | null = null;
   let ackedLanguage: VoiceLanguage | null = null;
 
@@ -380,49 +399,70 @@ export function bootstrap(opts: BootstrapOptions): {
     return pipelineLlmOn ? "llm_formalize" : "ttts_proxy";
   }
 
+  /** Показать на пульте выбор оператора и то, что из него следует для LLM-ступени. */
+  function showVoiceStyle(): void {
+    pipelineLlmOn = voiceStyle.llmOn;
+    bridge.voicePipeline.setCurrentPreset(voiceStyle.style);
+    bridge.voicePipeline.setCurrentLanguage(voiceStyle.language);
+    bridge.voicePipeline.setLlmOn(voiceStyle.llmOn);
+    bridge.voicePipeline.setLlmStage({
+      hint: llmStageHint(voiceStyle, voiceStyleDefaults, LANG_LABELS[voiceStyle.language]),
+      styleApplied: voiceStyle.llmOn || voiceStyle.style === null,
+      languageApplied: voiceStyle.llmOn || voiceStyle.language === voiceStyleDefaults.language
+    });
+    modeManager.setCurrentPreset(voiceStyle.style);
+    modeManager.setCurrentLanguage(voiceStyle.language);
+  }
+
+  /**
+   * Клик по стилю, языку, «Без стиля» или тумблеру LLM: новый выбор — на пульт и роботу.
+   *
+   * Роботу уходят две команды: `voice_mode` — если LLM-ступень включилась или выключилась (диалоговая нода слушает
+   * стиль и язык только в режиме `llm_formalize`), и `voice_pipeline` — что именно делать с репликой грипа.
+   */
+  function applyVoiceStyle(action: VoiceStyleAction): void {
+    const modeBefore = voiceModeForToggles();
+    voiceStyle = voiceStyleReducer(voiceStyle, action, voiceStyleDefaults);
+    // LLM работает по распознанному тексту: включённая ступень включает и STT.
+    if (voiceStyle.llmOn && pipelineSttOn !== true) {
+      pipelineSttOn = true;
+      bridge.voicePipeline.setSttOn(true);
+    }
+    showVoiceStyle();
+    const modeNow = voiceModeForToggles();
+    if (modeNow !== modeBefore) sendCmd({ cmd: "voice_mode", ts_ms: Date.now(), mode: modeNow });
+    sendVoicePipeline();
+  }
+
   /**
    * Шаг 4б (t_80e7aa1e, issue #1989): синхронизировать конфиг пайплайна
    * грипа на супервизоре. Это ЕДИНСТВЕННЫЙ канал смены стиля/языка
    * речи с панели пайплайна (ADR-0087, 2026-09-09): legacy AV-28
    * `set_voice` cmd с payload {preset, language} удалён из ws_server
    * вместе с подписками `/avatar/set_voice_preset|language` на
-   * супервизоре — канал был «честный no-op» после PR #2255, без
-   * владельца на `/dialogue/control`, и на каждый клик чипа
-   * отправлялся впустую.
+   * супервизоре.
    *
    * Что отправляется (см. buildVoicePipelineCmd): {llm_enabled, preset,
    * language} — точно та полезная нагрузка, что парсит
    * supervisor._on_grip_voice_pipeline. Сервер валидирует whitelist и
-   * публикует в /avatar/voice_pipeline.
+   * публикует в /avatar/voice_pipeline. Поля следуют из выбора оператора
+   * (voicePipelineFields): без стиля и на языке оператора — дословно, без
+   * стиля на другом языке — пресет перевода, со стилем — стиль на выбранном
+   * языке (issue #5680).
    *
-   * Зовётся из всех веток onPipelineAction, где меняется любое из
-   * (stt, llm, preset, language) — чтобы супервизор всегда имел
-   * актуальный snapshot панели. До этой правки (t_80e7aa1e) канал
-   * /avatar/voice_pipeline не имел автора и супервизор сидел на default
-   * «Без стиля», поэтому грип повторял дословно при любом выборе
-   * оператора.
+   * Зовётся при любой смене (stt, llm, стиль, язык) и при входе — чтобы
+   * супервизор всегда имел актуальный снимок пульта.
    */
   function sendVoicePipeline(): void {
     if (!conn || disconnected) return;
-    // Снимок состояния панели для buildVoicePipelineCmd:
-    //   * llm_enabled = pipelineLlmOn (true=стилизуем, false=дословно);
-    //   * preset = modeManager.snapshot().currentPreset, причём если
-    //     llm=false — preset="" (грип не стилизует, см. supervisor_node.py:359);
-    //   * language = modeManager.snapshot().currentLanguage;
-    //   * sttOn идёт только в voice_pipeline cmd как «не трогает» —
-    //     этот канал про грип, STT-ступень управляется через voice_mode.
-    const snap = modeManager.snapshot();
-    const preset = pipelineLlmOn === false
-      ? ""
-      : (snap.currentPreset ?? DEFAULT_VOICE_PRESET);
-    const language = snap.currentLanguage ?? DEFAULT_VOICE_LANGUAGE;
+    const fields = voicePipelineFields(voiceStyle, voiceStyleDefaults);
     const cmd = buildVoicePipelineCmd({
       sttOn: pipelineSttOn === true,
-      llmOn: pipelineLlmOn === true,
-      preset: preset as VoicePresetId | "",
-      language: language as VoiceLanguage
+      llmOn: fields.llmOn,
+      preset: fields.preset,
+      language: fields.language
     });
-    sendCmd(cmd);
+    if (sendCmd(cmd)) voicePipelineAwaiting += 1;
   }
 
   /**
@@ -433,42 +473,35 @@ export function bootstrap(opts: BootstrapOptions): {
    *   off / прочее → неизвестно (показываем «…»).
    */
   function applyVoiceModeToPipeline(mode: string | undefined): void {
+    let llmOn: boolean | null;
     switch (mode) {
       case "passthrough":
         pipelineSttOn = false;
-        pipelineLlmOn = false;
+        llmOn = false;
         break;
       case "ttts_proxy":
         pipelineSttOn = true;
-        pipelineLlmOn = false;
+        llmOn = false;
         break;
       case "stt_llm":
       case "llm_formalize":
         pipelineSttOn = true;
-        pipelineLlmOn = true;
+        llmOn = true;
         break;
       default:
         pipelineSttOn = null;
-        pipelineLlmOn = null;
+        llmOn = null;
         break;
     }
     bridge.voicePipeline.setSttOn(pipelineSttOn);
-    bridge.voicePipeline.setLlmOn(pipelineLlmOn);
-  }
-
-  /**
-   * Выбор стиля/языка — настройка LLM-ступени. Чтобы робот реально
-   * перефразировал (а не повторял дословно), включить STT+LLM и перевести
-   * диалоговую ноду в `quest_llm_formalize` (иначе `voice_preset`/`language`
-   * ни на что не влияют при `voice_input_mode=quest_ttts`).
-   */
-  function ensureLlmFormalize(): void {
-    const wasLlmOn = pipelineLlmOn === true;
-    pipelineLlmOn = true;
-    pipelineSttOn = true;
-    bridge.voicePipeline.setLlmOn(true);
-    bridge.voicePipeline.setSttOn(true);
-    if (!wasLlmOn) sendCmd({ cmd: "voice_mode", ts_ms: Date.now(), mode: "llm_formalize" });
+    if (llmOn === null) {
+      // Режим, которого пульт не знает: тумблер показывает «…», выбор оператора не трогаем.
+      pipelineLlmOn = null;
+      bridge.voicePipeline.setLlmOn(null);
+      return;
+    }
+    voiceStyle = voiceStyleReducer(voiceStyle, { kind: "llm_ack", on: llmOn }, voiceStyleDefaults);
+    showVoiceStyle();
   }
 
   // HUD: подключаем help-toggle кнопку (если есть) к help overlay.
@@ -540,14 +573,8 @@ export function bootstrap(opts: BootstrapOptions): {
     // Клик по панели голосового пайплайна (W6-2 / спека §3.6).
     onPipelineAction: (action) => {
       if (!conn || disconnected) {
-        // Нет соединения: оптимистичную подсветку откатываем к стора.
-        if (action.kind === "style_off") {
-          bridge.voicePipeline.setLlmOn(pipelineLlmOn);
-        } else if (action.kind === "preset") {
-          bridge.voicePipeline.setCurrentPreset(modeManager.snapshot().currentPreset);
-        } else if (action.kind === "lang") {
-          bridge.voicePipeline.setCurrentLanguage(modeManager.snapshot().currentLanguage);
-        }
+        // Нет связи: выбор не меняем — роботу его всё равно не передать; пульт показывает прежнее.
+        showVoiceStyle();
         return;
       }
       switch (action.kind) {
@@ -556,15 +583,8 @@ export function bootstrap(opts: BootstrapOptions): {
           bridge.voicePipeline.setSttOn(pipelineSttOn);
           sendCmd({ cmd: "voice_mode", ts_ms: Date.now(), mode: voiceModeForToggles() });
           // Шаг 4б (t_80e7aa1e): грип-пайплайн тоже должен знать про
-          // STT-тумблер. llm_enabled идёт от pipelineLlmOn, не от sttOn —
+          // STT-тумблер. llm_enabled идёт от выбора стиля и языка, не от sttOn —
           // см. сужение «стиль/язык грипа не зависят от STT» в buildVoicePipelineCmd.
-          sendVoicePipeline();
-          return;
-        }
-        case "llm": {
-          pipelineLlmOn = !pipelineLlmOn;
-          bridge.voicePipeline.setLlmOn(pipelineLlmOn);
-          sendCmd({ cmd: "voice_mode", ts_ms: Date.now(), mode: voiceModeForToggles() });
           sendVoicePipeline();
           return;
         }
@@ -580,42 +600,26 @@ export function bootstrap(opts: BootstrapOptions): {
           }
           return;
         }
-        case "style_off": {
-          // «Без стиля» = выключить LLM-ступень: реплика уходит дословно,
-          // как сказал оператор. Это выход из режима переписывания, а не
-          // ещё один стиль — поэтому set_voice здесь не шлём вовсе.
-          if (pipelineLlmOn === false) return;
-          pipelineLlmOn = false;
-          bridge.voicePipeline.setLlmOn(false);
-          sendCmd({ cmd: "voice_mode", ts_ms: Date.now(), mode: voiceModeForToggles() });
-          // Шаг 4б: уведомить супервизор, что пайплайн переведён в «Без стиля».
-          sendVoicePipeline();
+        // Стиль, язык, «Без стиля» и тумблер LLM — один выбор оператора (issue #5680): язык сам включает
+        // перевод, стиль накладывается поверх, тумблер выключает ступень, не стирая выбора.
+        case "llm":
+          applyVoiceStyle({ kind: "llm_toggle" });
           return;
-        }
-        case "preset": {
-          bridge.voicePipeline.setCurrentPreset(action.preset);
-          modeManager.setCurrentPreset(action.preset);
-          ensureLlmFormalize();
-          // Шаг 4б: новый пресет → новый llm_enabled=true + preset=<X>.
-          // ADR-0087: legacy `sendStyleChange` удалён — `voice_pipeline`
-          // единственный канал смены стиля/языка с панели.
-          sendVoicePipeline();
+        case "style_off":
+          applyVoiceStyle({ kind: "style_off" });
           return;
-        }
-        case "lang": {
-          bridge.voicePipeline.setCurrentLanguage(action.language);
-          modeManager.setCurrentLanguage(action.language);
-          ensureLlmFormalize();
-          // Шаг 4б: новый язык → новый language=<Y>, llm_enabled/preset
-          // не трогаем. ADR-0087: legacy `sendStyleChange` удалён —
-          // `voice_pipeline` единственный канал смены стиля/языка.
-          sendVoicePipeline();
+        case "preset":
+          applyVoiceStyle({ kind: "style", preset: action.preset });
           return;
-        }
+        case "lang":
+          applyVoiceStyle({ kind: "lang", language: action.language });
+          return;
       }
     }
   });
   bridge.initLayout();
+  // Пульт «ГОЛОС» с первого кадра показывает выбор оператора: без стиля, язык оператора, дословно.
+  showVoiceStyle();
   const stopRender = bridge.start();
   // Phase 2.1: load Captain Bridge CC0 environment (5 GLB + HDR).
   // Fail-soft — see captain_bridge.ts → loadEnvironment(). The procedural
@@ -1586,6 +1590,8 @@ export function bootstrap(opts: BootstrapOptions): {
             linkStatus.noteLost(Date.now());
             syncHudAlert();
             if (!armed) hapticCue("lost");
+            // Ответы прежнего сеанса на voice_pipeline уже не придут.
+            voicePipelineAwaiting = 0;
             setStatus("RECONNECTING…", "connecting");
             subs.detach();
             // #3151: статус nav-цели после разрыва — не факт (ADR-0018).
@@ -1816,19 +1822,15 @@ export function bootstrap(opts: BootstrapOptions): {
             if (Array.isArray(p.languages) && p.languages.length > 0) {
               bridge.voicePipeline.setLanguages(p.languages);
             }
-            // Дефолт сервера имеет приоритет над локальным fallback.
-            const srvPreset =
-              p.default_preset ?? modeManager.snapshot().currentPreset;
-            const srvLang =
-              p.default_language ?? modeManager.snapshot().currentLanguage;
-            if (srvPreset) {
-              bridge.voicePipeline.setCurrentPreset(srvPreset);
-              modeManager.setCurrentPreset(srvPreset);
+            // Дефолты сервера — это язык оператора и стиль, который включает тумблер LLM, когда оператор ещё
+            // ничего не выбирал. Самого выбора они не меняют: стиль и язык выбирает оператор (issue #5680).
+            if (p.default_preset && (PRESET_ORDER as readonly string[]).includes(p.default_preset)) {
+              voiceStyleDefaults.style = p.default_preset;
             }
-            if (srvLang) {
-              bridge.voicePipeline.setCurrentLanguage(srvLang);
-              modeManager.setCurrentLanguage(srvLang);
+            if (p.default_language && (LANG_ORDER as readonly string[]).includes(p.default_language)) {
+              voiceStyleDefaults.language = p.default_language;
             }
+            showVoiceStyle();
             bridge.voicePipeline.setLoading(false);
             return;
           }
@@ -1878,39 +1880,24 @@ export function bootstrap(opts: BootstrapOptions): {
           // ack → синхронизируем modeManager/UI с тем, что супервизор
           // реально применил (полезно, если сервер дропнул/изменил поля).
           if (type === "voice_pipeline_ack") {
-            const ack = event as {
-              llm_enabled?: boolean;
-              preset?: string;
-              language?: string;
-            };
-            // llm_enabled false → панель должна показать «Без стиля».
-            // Меняем только LLM-тумблер; preset/language обрабатываются
-            // симметрично voice_set_ack выше.
-            if (typeof ack.llm_enabled === "boolean") {
-              pipelineLlmOn = ack.llm_enabled;
-              bridge.voicePipeline.setLlmOn(ack.llm_enabled);
-            }
-            // preset: только если пришёл whitelist-валидный (пустая строка
-            // для «Без стиля» — допустима).
-            if (typeof ack.preset === "string") {
-              const stylePreset =
-                ack.preset === "" || (PRESET_ORDER as readonly string[]).includes(ack.preset)
-                  ? (ack.preset as "" | VoicePresetId)
-                  : null;
-              if (stylePreset !== null) {
-                modeManager.setCurrentPreset(stylePreset as VoicePreset);
-                bridge.voicePipeline.setCurrentPreset(stylePreset as VoicePreset);
-              }
-            }
-            if (typeof ack.language === "string") {
-              modeManager.setCurrentLanguage(ack.language as VoiceLanguage);
-              bridge.voicePipeline.setCurrentLanguage(ack.language as VoiceLanguage);
-            }
+            voicePipelineAwaiting = Math.max(0, voicePipelineAwaiting - 1);
+            // Ответ на команду, после которой оператор успел кликнуть ещё: ждём ответа на последнюю.
+            if (voicePipelineAwaiting > 0) return;
+            // Пульт показывает то, что супервизор применил: пресет перевода — это «без стиля» с языком,
+            // выключенная ступень выбора оператора не стирает (voiceStyleFromAck).
+            voiceStyle = voiceStyleFromAck(
+              voiceStyle,
+              event as { llm_enabled?: unknown; preset?: unknown; language?: unknown },
+              voiceStyleDefaults,
+              PRESET_ORDER,
+              LANG_ORDER
+            );
+            ackedVoiceStyle = voiceStyle;
+            showVoiceStyle();
             return;
           }
-          // Шаг 4б: сервер отказал в конфиге пайплайна → откатываем
-          // оптимистичный апдейт UI к последнему snapshot'у modeManager.
-          // Это симметрично voice_set_nack (см. блок выше).
+          // Шаг 4б: сервер отказал в конфиге пайплайна → пульт возвращается к
+          // последнему выбору, который супервизор подтвердил (ackedVoiceStyle).
           if (type === "voice_pipeline_nack") {
             const nack = event as { reason?: string };
             // eslint-disable-next-line no-console
@@ -1918,10 +1905,10 @@ export function bootstrap(opts: BootstrapOptions): {
               "[quest] voice_pipeline_nack:",
               nack.reason ?? "(no reason)"
             );
-            const snap = modeManager.snapshot();
-            bridge.voicePipeline.setCurrentPreset(snap.currentPreset);
-            bridge.voicePipeline.setCurrentLanguage(snap.currentLanguage);
-            bridge.voicePipeline.setLlmOn(pipelineLlmOn);
+            // Пульт возвращается к последнему выбору, который супервизор подтвердил.
+            voicePipelineAwaiting = Math.max(0, voicePipelineAwaiting - 1);
+            voiceStyle = ackedVoiceStyle;
+            showVoiceStyle();
             errorOverlay.show(
               "Не удалось обновить пайплайн",
               nack.reason ?? "Сервер отклонил запрос"

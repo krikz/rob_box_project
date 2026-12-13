@@ -644,7 +644,14 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
       reason: "sim: нет синтеза речи в симуляторе"
     }),
   voice_mode: ({ session, cmd }) => session.sendEvent({ type: "voice_mode_ack", mode: String(cmd.mode ?? "off") }),
-  voice_pipeline: ({ session }) => session.sendEvent({ type: "voice_pipeline_ack" }),
+  // Как настоящий сервер: в подтверждении — то, что применено (ws_server._json_cmd_voice_pipeline).
+  voice_pipeline: ({ session, cmd }) =>
+    session.sendEvent({
+      type: "voice_pipeline_ack",
+      llm_enabled: cmd.llm_enabled === true,
+      preset: typeof cmd.preset === "string" ? cmd.preset : "",
+      language: typeof cmd.language === "string" ? cmd.language : "ru"
+    }),
   voice_listen_start: ({ session }) => session.sendEvent({ type: "voice_listen_ack", active: true }),
   voice_listen_stop: ({ session }) => session.sendEvent({ type: "voice_listen_ack", active: false }),
   voice_ptt_start: ({ robot, session }) => {

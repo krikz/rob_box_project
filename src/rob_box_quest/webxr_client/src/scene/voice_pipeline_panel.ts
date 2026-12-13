@@ -7,7 +7,9 @@
 //
 // Быстрые настройки ступеней:
 //   - STT  вкл/выкл  (выкл = рация, сырой голос);
-//   - LLM  вкл/выкл  (выкл = STT→TTS дословно); настройки: стиль + язык;
+//   - LLM  вкл/выкл  (выкл = STT→TTS дословно); настройки: стиль и язык — две
+//     независимые оси (issue #5680, `state/voice_style.ts`): язык сам включает
+//     перевод, стиль накладывается поверх;
 //   - TTS  голос     (открывает 3D-меню TTS picker, AV-27).
 //
 // Это НЕ DOM: в immersive-vr DOM не виден. Панель — canvas-текстура на
@@ -44,7 +46,8 @@ export const STT_TARGET_ID = `${PIPELINE_TARGET_PREFIX}stt`;
 export const LLM_TARGET_ID = `${PIPELINE_TARGET_PREFIX}llm`;
 export const TTS_TARGET_ID = `${PIPELINE_TARGET_PREFIX}tts`;
 /**
- * «Без стиля»: реплика уходит дословно, LLM-ступень выключается. Это не
+ * «Без стиля»: стиль не выбран. При языке оператора реплика уходит дословно и
+ * LLM-ступень выключается, при другом языке — переводится (issue #5680). Это не
  * седьмой пресет (в voice_presets.yaml его нет и быть не должно), а выход
  * из режима переписывания — поэтому отдельный id, а не `preset:none`.
  */
@@ -217,13 +220,15 @@ const SECTION_LABEL_GAP = 4;
 const CHIP_H = 60;
 const CHIP_GAP = 6;
 const LANG_H = 64;
-/** Сколько ячеек в строке сетки стилей («Без стиля» и 7 пресетов → 3 строки). */
+/** Сколько ячеек в строке сетки стилей («Без стиля» и 6 стилей → 3 строки). */
 const PRESETS_PER_ROW = 3;
 
+/**
+ * Стили сетки «СТИЛЬ РЕЧИ». Пресета перевода (`translate`) среди них нет: перевод
+ * — это выбор языка, а не стиль (issue #5680). На проводе пресет остался: его
+ * клиент шлёт сам, когда выбран язык без стиля (`state/voice_style.ts`).
+ */
 export const PRESET_ORDER: ReadonlyArray<VoicePresetId> = [
-  // «Перевод» первым: это самый частый выбор оператора, которому нужен не
-  // характер, а просто другой язык. Стилизующие пресеты — дальше.
-  "translate",
   "technical",
   "street",
   "caveman",
@@ -238,7 +243,6 @@ export const PRESET_ORDER: ReadonlyArray<VoicePresetId> = [
  * когда-нибудь пришлёт свой — `setPresets` его заменит.
  */
 export const FALLBACK_PRESETS: ReadonlyArray<VoicePresetInfo> = [
-  { id: "translate", name: "Перевод" },
   { id: "technical", name: "Технический" },
   { id: "street", name: "По понятиям" },
   { id: "caveman", name: "Пещерный" },
@@ -379,6 +383,14 @@ export interface VoicePipelineView {
   sttOn: boolean | null;
   /** LLM-ступень вкл/выкл; null — сервер ещё не подтвердил. */
   llmOn: boolean | null;
+  /** Что LLM-ступень делает сейчас («перевод: HI», «стиль»…); null — подпись по умолчанию. */
+  llmHint: string | null;
+  /**
+   * Выбранный стиль и выбранный язык применяются. `false` — оператор выключил LLM-ступень тумблером: выбор
+   * остаётся на пульте, но показан жёлтым, а не акцентом, — робот повторяет дословно.
+   */
+  styleApplied: boolean;
+  languageApplied: boolean;
   /** Активный голос TTS (voice_id из voice_list / voice_set_ack). */
   currentVoice: string | null;
   /**
@@ -391,11 +403,14 @@ export interface VoicePipelineView {
 export const DEFAULT_VIEW: VoicePipelineView = {
   presets: [...FALLBACK_PRESETS],
   languages: [...LANG_ORDER],
-  currentPreset: "technical",
+  currentPreset: null,
   currentLanguage: "ru",
   loading: false,
   sttOn: null,
   llmOn: null,
+  llmHint: null,
+  styleApplied: true,
+  languageApplied: true,
   currentVoice: null,
   progress: null
 };
@@ -411,6 +426,8 @@ export interface VoicePipelinePanelHandle {
   setLoading(loading: boolean): void;
   setSttOn(on: boolean | null): void;
   setLlmOn(on: boolean | null): void;
+  /** Подпись тумблера LLM и применяется ли выбор стиля и языка (issue #5680). */
+  setLlmStage(stage: { hint: string | null; styleApplied: boolean; languageApplied: boolean }): void;
   setCurrentVoice(voiceId: string | null): void;
   /** Обновить прогресс реплики (вызывается на каждое изменение стадии). */
   setProgress(progress: UtteranceProgressView | null): void;
@@ -676,7 +693,7 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
     drawButtonRect(
       layout.llm,
       `LLM: ${toggleStateLabel(view.llmOn)}`,
-      view.llmOn === false ? "STT→TTS дословно" : "стиль и язык",
+      view.llmHint ?? (view.llmOn === false ? "STT→TTS дословно" : "стиль и язык"),
       view.llmOn === null ? "blocked" : view.llmOn ? "active" : "warn"
     );
     drawButtonRect(
@@ -689,9 +706,9 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
     // Секция стиля речи; справа в той же строке — «Загрузка пресетов…».
     drawText("СТИЛЬ РЕЧИ", layout.sectionLabel.x + 4, layout.sectionLabel.y + layout.sectionLabel.h / 2, COLORS.mute, FONT.hint);
 
-    // «Без стиля» — активна, когда LLM-ступень выключена: тогда робот
-    // произносит сказанное дословно и ни один стиль не применяется.
-    const styleOff = view.llmOn === false;
+    // «Без стиля» — активна, когда стиль не выбран, каким бы ни был язык:
+    // стиль и язык — независимые оси (issue #5680).
+    const styleOff = view.currentPreset === null;
     drawButtonRect(
       layout.noStyle.rect,
       "Без стиля",
@@ -701,27 +718,32 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
       true
     );
 
-    // Чипы пресетов. При выключенном LLM ни один стиль не применяется —
-    // показываем их приглушёнными, чтобы подсветка не врала.
+    // Чипы стилей. Выбранный стиль при выключенной тумблером LLM-ступени не
+    // применяется — он жёлтый, а не акцентный, чтобы подсветка не врала.
     for (const chip of layout.presetChips) {
       const preset = chip.buttonId.slice("preset:".length) as VoicePresetId;
       const info = view.presets.find((p) => p.id === preset);
       const label = info?.name ?? preset;
-      const active = !styleOff && view.currentPreset === preset;
+      const chosen = view.currentPreset === preset;
       drawButtonRect(
         chip.rect,
         label,
         "",
-        view.loading || styleOff ? "blocked" : active ? "active" : "idle",
+        view.loading ? "blocked" : chosen ? (view.styleApplied ? "active" : "warn") : "idle",
         FONT.chip
       );
     }
 
-    // Язык.
+    // Язык: выбранный — акцентом; жёлтым, если перевод на него сейчас не идёт.
     for (const b of layout.langButtons) {
       const lang = b.buttonId.slice("lang:".length) as VoiceLanguage;
-      const active = view.currentLanguage === lang;
-      drawButtonRect(b.rect, LANG_LABELS[lang] ?? lang.toUpperCase(), "", view.loading ? "blocked" : active ? "active" : "idle");
+      const chosen = view.currentLanguage === lang;
+      drawButtonRect(
+        b.rect,
+        LANG_LABELS[lang] ?? lang.toUpperCase(),
+        "",
+        view.loading ? "blocked" : chosen ? (view.languageApplied ? "active" : "warn") : "idle"
+      );
     }
 
     // Loading.
@@ -785,6 +807,17 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
     setLlmOn(on: boolean | null): void {
       if (view.llmOn === on) return;
       view = { ...view, llmOn: on };
+      commit();
+    },
+    setLlmStage(stage: { hint: string | null; styleApplied: boolean; languageApplied: boolean }): void {
+      if (
+        view.llmHint === stage.hint &&
+        view.styleApplied === stage.styleApplied &&
+        view.languageApplied === stage.languageApplied
+      ) {
+        return;
+      }
+      view = { ...view, llmHint: stage.hint, styleApplied: stage.styleApplied, languageApplied: stage.languageApplied };
       commit();
     },
     setCurrentVoice(voiceId: string | null): void {
