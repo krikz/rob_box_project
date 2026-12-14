@@ -28,6 +28,7 @@ from rob_box_dialog.doa import phrase_direction
 from rob_box_dialog.heard import repair
 from rob_box_dialog.reply_grammar import NO, YES, classify_reply
 from rob_box_dialog.session import SceneFrame
+from rob_box_dialog import stop_talk
 from rob_box_dialog.speaker_adapter import (
     answer_to_greeting,
     answer_to_question,
@@ -38,6 +39,8 @@ from rob_box_dialog.speaker_adapter import (
 from rob_box_dialog.knowledge import (
     ADDRESS_FILLER_WORDS,
     COORDINATOR_NAMES,
+    STOP_REPLY_SOURCE,
+    STOP_TALK_SCENE,
 )
 from rob_box_dialog.words import (
     forward_meter_asked,
@@ -62,6 +65,9 @@ WORDLESS: Tuple[str, ...] = (BARE_WAKE, GREETING_WAKE)
 PERFORM_ANSWER = "perform_answer"
 #: Стоп музыки без вейка, пока музыка играет (М11 n511, #4030: вейк под музыкой теряется): ход - только этот стоп.
 MUSIC_STOP_UNWOKEN = "music_stop_unwoken"
+#: Фраза без вейка в окне ответа на остановке маршрута (rob_box_project#5756 шаг 2б): робот там что-то сказал, и
+#: человек отвечает ему, а не зовёт по имени.
+STOP_REPLY = STOP_REPLY_SOURCE
 #: ``NotAddressed.reason``.
 NO_WAKE, COORDINATOR, EMPTY = "no_wake", "coordinator", "empty"
 #: Оператор держит личность (``OperatorHold``, ТАРС работает): голос не слушаем и в бэклог не копим (§6.3).
@@ -148,10 +154,12 @@ def _yes_no_in_window(frame: Optional[SceneFrame], text: str, t: float, wake_wor
 
 def _wakeless_reply(text: str, heard: Heard, question: Optional[SceneFrame],
                     greeting: Optional[SceneFrame], ask: Optional[SceneFrame] = None,
-                    music_playing: bool = False, wake_words: Sequence[str] = ()) -> Decision:
+                    music_playing: bool = False, wake_words: Sequence[str] = (),
+                    talk: Optional[SceneFrame] = None) -> Decision:
     """Фраза без вейка: ответ на вопрос об имени (В17(б)), ответ на приветствие, «да»/«нет» на вопрос
     выступления (О9′), стоп музыки, пока она играет (М11 n511: «врубай все глуши музыку» - вейк потерян под
-    музыкой; ход - только команда стопа, собранная кодом, ``words.music_stop_unwoken``), или не адресована."""
+    музыкой; ход - только команда стопа, собранная кодом, ``words.music_stop_unwoken``), ответ на слова робота на
+    остановке маршрута (``talk`` - кадр ``StopTalk``, ``stop_talk.answers``), или не адресована."""
     if text and answer_to_question(question, heard, wake_words=wake_words) is not None:
         return Addressed(text, IDENTITY_ANSWER)
     if text and answer_to_greeting(greeting, heard, wake_words=wake_words):
@@ -161,6 +169,8 @@ def _wakeless_reply(text: str, heard: Heard, question: Optional[SceneFrame],
     stop = music_stop_unwoken(text) if music_playing else None
     if stop:
         return Addressed(stop, MUSIC_STOP_UNWOKEN)
+    if text and stop_talk.answers(talk, heard.t):
+        return Addressed(text, STOP_REPLY)
     return NotAddressed(NO_WAKE)
 
 
@@ -172,15 +182,16 @@ def _held(heard: Heard, hold: Optional[SceneFrame]) -> bool:
 def decide(heard: Heard, backlog: Optional[Backlog], wake_words: Sequence[str],
            question: Optional[SceneFrame] = None, greeting: Optional[SceneFrame] = None,
            ask: Optional[SceneFrame] = None, hold: Optional[SceneFrame] = None, *,
-           music_playing: bool = False) -> Decision:
+           music_playing: bool = False, talk: Optional[SceneFrame] = None) -> Decision:
     """Адресована ли реплика роботу и какой у хода текст (§4.2, В12). ``question`` — живой кадр ``Identity``
     (робот спросил имя), `greeting` — окно после приветствия, ``ask`` — окно вопроса выступления
     ``PerformAsk`` (О9′): фраза без вейка, похожая на ответ, — ход. ``hold`` — кадр ``OperatorHold``: пока он
     есть, голос с микрофона не адресован никому (Telegram и оператор — другие агенты, их кадр не касается).
     ``music_playing`` — играет ли музыка: под ней искажённый вейк пропускает и правку музыки («роботы ускорь темп»,
-    ворота ``under_music`` в ``knowledge.WAKE_SLIP_GATES``). Ход из самой фразы помнит её id
-    (``Addressed.utterance_id``, :func:`_of_phrase`)."""
-    decision = _decide(heard, backlog, wake_words, question, greeting, ask, hold, music_playing)
+    ворота ``under_music`` в ``knowledge.WAKE_SLIP_GATES``). ``talk`` — кадр ``StopTalk``: робот на остановке
+    маршрута сказал слова и ждёт ответа — фраза без вейка в его окне — ход (:data:`STOP_REPLY`). Ход из самой фразы
+    помнит её id (``Addressed.utterance_id``, :func:`_of_phrase`)."""
+    decision = _decide(heard, backlog, wake_words, question, greeting, ask, hold, music_playing, talk)
     _note_answered(decision, heard, backlog)
     return _of_phrase(decision, heard, wake_words)
 
@@ -215,7 +226,7 @@ def _of_phrase(decision: Decision, heard: Heard, wake_words: Sequence[str]) -> D
 
 def _decide(heard: Heard, backlog: Optional[Backlog], wake_words: Sequence[str], question: Optional[SceneFrame],
             greeting: Optional[SceneFrame], ask: Optional[SceneFrame], hold: Optional[SceneFrame],
-            music_playing: bool) -> Decision:
+            music_playing: bool, talk: Optional[SceneFrame] = None) -> Decision:
     """Тело :func:`decide`: адресована ли реплика и какой у хода текст."""
     text = (heard.text or "").strip()
     if _held(heard, hold):
@@ -229,7 +240,7 @@ def _decide(heard: Heard, backlog: Optional[Backlog], wake_words: Sequence[str],
     rest = (strip_wake_word(text, wake_words) if woken
             else slipped_wake_rest(text, wake_words, music_playing=music_playing))
     if rest is None:
-        return _wakeless_reply(text, heard, question, greeting, ask, music_playing, wake_words)
+        return _wakeless_reply(text, heard, question, greeting, ask, music_playing, wake_words, talk)
     if woken:
         rest = _collapse_repeated_wake(rest, wake_words)
     # «Робот, да» — ответ на вопрос, не голый вейк
@@ -254,13 +265,14 @@ def _command(text: str, rest: str, wake_words: Sequence[str]) -> str:
 
 def decide_in_session(heard: Heard, backlog: Optional[Backlog], wake_words: Sequence[str], snap: Any,
                       greeting: Optional[SceneFrame] = None) -> Decision:
-    """:func:`decide` для сессии Личности: окна ответа (``Identity``, ``PerformAsk``) и удержание оператором
-    (``OperatorHold``) и «музыка играет» (ворота правки музыки искажённого вейка) — из снимка; ``greeting`` —
-    окно после приветствия (живёт у хоста, не в снимке).
+    """:func:`decide` для сессии Личности: окна ответа (``Identity``, ``PerformAsk``, ``StopTalk`` — разговор на
+    остановке маршрута) и удержание оператором (``OperatorHold``) и «музыка играет» (ворота правки музыки искажённого
+    вейка) — из снимка; ``greeting`` — окно после приветствия (живёт у хоста, не в снимке).
     Единственная точка, где ROS-хост ``dialog_node`` и сухой стенд (``scripts/dialog/dry_marathon.py``)
     решают «адресована ли реплика» одинаково."""
     return decide(heard, backlog, wake_words, question=snap.top("Identity"), greeting=greeting,
-                  ask=snap.top("PerformAsk"), hold=snap.top("OperatorHold"), music_playing=snap.music_playing)
+                  ask=snap.top("PerformAsk"), hold=snap.top("OperatorHold"), music_playing=snap.music_playing,
+                  talk=snap.top(STOP_TALK_SCENE))
 
 
 def _woken(rest: str, heard: Heard, backlog: Optional[Backlog], command: str = "") -> Addressed:

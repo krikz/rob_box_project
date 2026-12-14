@@ -3039,7 +3039,7 @@ CALENDAR: Tuple[CalendarTheme, ...] = (
 
 #: Кадры стека сцен сессии.
 SCENE_KINDS: Tuple[str, ...] = ("Silence", "Persona", "DJ", "OperatorHold", "Identity", "GreetingReply", "PerformAsk",
-                                "ToolAsk")
+                                "ToolAsk", "StopTalk")
 #: Кадры вопроса робота: их истечение снимает и ``pending_ask`` сессии (имя; «выключить и зачитать?», О9′).
 ASK_SCENES: Tuple[str, ...] = ("Identity", "PerformAsk")
 #: Кто кладёт кадр ``Silence``/``OperatorHold``: пользовательскую тишину снимает не оператор, и наоборот.
@@ -4188,6 +4188,57 @@ STOP_SPEECH_POLL_S = 0.1
 VIOLATION_STOP_SPEECH = "stop_speech_alone"
 STOP_SPEECH_HINT = ("слова по приезде (speak_text после поездки) звучат только в команде из поездок и действий: запрос "
                     "данных (list_waypoints и другие query), знакомство и выступление — отдельной командой ДО неё")
+#: Поручение на остановке (rob_box_project#5756, шаг 2; слово владельца 14.12.2026 18:19Z: «едь до кафедры, глянь,
+#: Фёдор Иванович там? если там - передай, чтобы он шёл сюда»): поле ``then`` у поездки к цели в ``actions`` - что
+#: сделать по приезде, словами модели. Слова остановки (тул речи следом за поездкой) написаны ДО поездки и не знают,
+#: кого робот там увидит; поручение исполняет ход модели ПО ПРИЕЗДЕ (``turn.brief_at_stop``): в нём есть тулы зрения
+#: (:data:`STOP_TURN_TOOLS`), а следующая поездка ждёт, пока его слова отзвучат. Поездка не удалась - хода нет.
+STOP_BRIEF_FIELD = "then"
+#: Поручение - короткая заметка себе, а не речь.
+STOP_BRIEF_MAX_CHARS = 300
+#: Источник хода остановки (``_Turn.source``): его реплика - пометка кода :data:`STOP_NOTE`, а не слова человека.
+#: Tier-1 и ответ на вопрос тула по ней не разбираются; промолчать в таком ходе можно (в кабинете никого).
+STOP_SOURCE = "stop"
+#: Пометка кода вместо реплики человека в ходе остановки: куда приехал и что себе поручил.
+STOP_NOTE = "[приехал: {place}. Поручение себе по приезде: {brief}]"
+#: Чем назвать место в :data:`STOP_NOTE`, когда у поездки нет имени точки (поездка по координатам).
+STOP_PLACE_UNNAMED = "точка маршрута"
+#: Виды слов о сделанном (:data:`DONE_CLAIMS`), что в ходе остановки правда и без тула в команде: робот только что
+#: приехал («Приехал на кафедру, Фёдора Ивановича нет.») - его привезла вереница, а не этот ход.
+STOP_TRUE_CLAIMS: Tuple[str, ...] = ("motion",)
+#: Тулы зрения, что ход остановки видит всегда: кто в кадре (лица с именем, если узнаны). По словам поручения срез
+#: их не открывает, а «глянь, там ли …» без них не исполнить.
+STOP_TURN_TOOLS: Tuple[str, ...] = ("get_perception_context",)
+#: Нарушение: поручение по приезде стоит не у поездки к цели, длиннее :data:`STOP_BRIEF_MAX_CHARS` или в команде, что
+#: вереницей не идёт (рядом запрос данных, вопрос тула): исполнить его некому - оно пропало бы молча.
+VIOLATION_STOP_BRIEF = "stop_brief_alone"
+STOP_BRIEF_HINT = (f"поручение по приезде (поле {STOP_BRIEF_FIELD}) — короткая заметка до {STOP_BRIEF_MAX_CHARS}"
+                   " знаков и только у поездки к точке; в команде — поездки и действия, запрос данных (list_waypoints и"
+                   " другие query) — отдельной командой ДО неё")
+#: Разговор на остановке (rob_box_project#5756, шаг 2б; слова владельца 14.12.2026: «объехать кабинеты и продать»,
+#: «ездить по кабинетам, общаться»): ход остановки сказал слова - вереница не едет дальше сразу, а ждёт ответа. Кадр
+#: сессии с окном ответа кладёт вереница (``turn.reply_at_stop``), когда слова робота отзвучали: фраза БЕЗ вейка,
+#: что кончилась в окне, - ход (``address.STOP_REPLY``), а не бэклог: человек в кабинете отвечает роботу, а не зовёт
+#: его по имени. Робот ответил - окно открывается заново; никто не ответил - маршрут едет дальше.
+STOP_TALK_SCENE = "StopTalk"
+#: Источник хода-ответа на остановке (``_Turn.source``): реплика - слова человека (Tier-1 их разбирает: «стоп» без
+#: вейка маршрут гасит), а ход - как ход остановки: зрение в срезе, движения нет, промолчать можно (слова не роботу).
+STOP_REPLY_SOURCE = "stop_reply"
+#: Ходы на остановке маршрута: ход по приезде и ответы людей там.
+STOP_SOURCES: Tuple[str, ...] = (STOP_SOURCE, STOP_REPLY_SOURCE)
+#: Пометка кода перед словами человека в запросе хода-ответа: модель видит, что это ответ на остановке, а не команда
+#: с обращением. В окно истории идут сами слова.
+STOP_REPLY_NOTE = "[на остановке тебе ответили] {text}"
+#: Окно ответа после слов робота с вопросом («?» в реплике): то же, что у вопроса об имени и приветствия.
+STOP_REPLY_WINDOW_S = float(REPLY_WINDOW_S)
+#: Окно ответа после слов без вопроса («Фёдор Иванович, вас ждут в мастерской.» - «Хорошо, иду.») и после реплики,
+#: на которую робот промолчал: короче - ответа может и не быть, а робот стоит.
+STOP_REPLY_WINDOW_AFTER_WORDS_S = 6.0
+#: Запас на распознавание: фраза кончилась в окне, а её текст приходит позже. Вереница ждёт окно и этот запас.
+STOP_REPLY_STT_LAG_S = 3.0
+#: Сколько реплик людей робот выслушает на одной остановке: дальше маршрут едет (и от эха собственной речи, если оно
+#: дошло до распознавания, разговор сам с собой не бесконечен).
+STOP_TALK_REPLIES_MAX = 6
 PERFORM_KINDS: Tuple[str, ...] = ("rap", "song", "tale", "poem")
 PERFORM_BACKINGS: Tuple[str, ...] = ("beat", "calm", "none")
 #: Подложка выступления по виду (решение Шифу 28.10: «на сказку необязательно музыку включать», «на анекдот
@@ -4857,7 +4908,9 @@ def command_schema(mode: str = "json") -> Dict[str, Any]:
         "ask": _object({"expects": _enum(ASK_EXPECTS), "text": {"type": "string", "maxLength": SPEECH_MAX_CHARS}},
                        required=("expects", "text")),
         "actions": {"type": "array", "maxItems": ACTIONS_ACCEPT_MAX,
-                    "items": _object({"tool": {"type": "string"}, "args": {"type": "object"}}, required=("tool",))},
+                    "items": _object({"tool": {"type": "string"}, "args": {"type": "object"},
+                                      STOP_BRIEF_FIELD: {"type": "string", "maxLength": STOP_BRIEF_MAX_CHARS}},
+                                     required=("tool",))},
         "perform": _object({
             "kind": _enum(PERFORM_KINDS),
             "segments": {"type": "array", "minItems": SEGMENTS_MIN, "maxItems": SEGMENTS_MAX,
@@ -4982,6 +5035,20 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " greeting), each stop its own; they are not a performance. Point names — only those you know from"
                " `list_waypoints` or the request; you do not know them → `list_waypoints` alone first, the route in"
                " the next command."),
+    PromptRule("stop", (AGENTS[0],),
+               "What to say at a stop depends on who or what you find there («глянь, там ли Фёдор Иванович, и передай"
+               " …», «посмотри, кто в кабинете, и доложи») → give that trip a `then` note instead of ready words; to"
+               " come back and report, end the route with a trip back that has its own `then`. A turn that starts with"
+               " «[приехал: …» is not a person speaking: you have arrived, and the note is your own task. Look first"
+               " (`get_perception_context`), then say what the task asks to the people there, as the robot; nobody you"
+               " need is there → `passed`. Call a person by a name only when the camera data gives that name. Asked"
+               " in the note to report — tell what you saw and said at the earlier stops (they are in the conversation"
+               " above); that is a report, not a false claim. Do not start trips in that turn: the route goes on by"
+               " itself. After your words at a stop the robot waits a little for an answer (longer after a question)."
+               f" A turn that starts with «{STOP_REPLY_NOTE.split('{')[0].strip()}» is what a person there said"
+               " without calling you: answer briefly, as in a talk, and keep to your task; the words are not for you"
+               " → `passed`. To end the talk say goodbye without a question — nobody answers, and the route goes"
+               " on."),
     PromptRule("register", (AGENTS[0],),
                "A person introduces themselves («давай знакомиться», «меня зовут Саша», «я Борис», «запомни меня как"
                " …») → `register_speaker(name=\"<имя из реплики>\")` FIRST, then greet. Take the name from the"
@@ -5064,10 +5131,10 @@ def prompt_fragment(schema: Optional[Mapping[str, Any]] = None) -> str:
         ("speech", f"- speech: реплика человеку, ≤ {SPEECH_MAX_CHARS} символов. С actions speech не пиши (команда"
                    " невалидна): о результате действий скажет код по событию исполнителя; ответ по сути (шутка, стих) —"
                    f" в perform. Исключения: тихие действия {', '.join(QUIET_WITH_SPEECH_TOOLS)} — speech с ними"
-                   f" звучит; больше {CHAIN_SHORT_STEPS_MAX} других действий, поездка рядом с другим действием или"
-                   " со словами по приезде — speech звучит ДО них как короткий план («Сейчас уберу четыре точки.»,"
-                   " «Объеду три кабинета.»), без слов о сделанном («удалил», «готово», «приехал») — о сделанном"
-                   " скажет код."),
+                   f" звучит; поездка к точке (одна, рядом с другим действием или со словами по приезде) и больше"
+                   f" {CHAIN_SHORT_STEPS_MAX} других действий — speech звучит ДО них как короткий план («Еду в"
+                   " деканат.», «Сейчас уберу четыре точки.», «Объеду три кабинета.»), без слов о сделанном («удалил»,"
+                   " «готово», «приехал») — о сделанном скажет код."),
         ("voice", "- voice: голос этой реплики (имя голоса); голос робота не меняет."),
         ("ask", f"- ask: вопрос с ожиданием ответа, expects ∈ {_set(ASK_EXPECTS)}."),
         ("actions", f"- actions: вызовы тулов {{tool, args}} - все, о чём просил человек, не урезай (до"
@@ -5075,7 +5142,12 @@ def prompt_fragment(schema: Optional[Mapping[str, Any]] = None) -> str:
                     f" одного на класс {' и '.join(SINGLE_ACTION_CLASSES)}, кроме поездок к точкам: их может быть"
                     f" несколько подряд — маршрут (до {CHAIN_ROUTE_ACTIONS_MAX} действий), код везёт по порядку."
                     f" Слова по приезде — действие {{\"tool\": \"{SPEECH_CHANNEL_TOOLS[0]}\", \"args\": {{\"text\":"
-                    " \"…\"}} сразу ПОСЛЕ этой поездки: код скажет их, когда доедет, и не скажет, если не доехал."),
+                    " \"…\"}} сразу ПОСЛЕ этой поездки: код скажет их, когда доедет, и не скажет, если не доехал."
+                    f" Что сказать, зависит от того, кого или что ты там увидишь, — поле {STOP_BRIEF_FIELD} у этой"
+                    f" поездки, поручение себе своими словами (до {STOP_BRIEF_MAX_CHARS} знаков): {{\"tool\":"
+                    f" \"{LATE_SPOKEN_TOOLS[0]}\", \"args\": {{…}}, \"{STOP_BRIEF_FIELD}\": \"глянь, там ли Фёдор"
+                    " Иванович; если там — скажи ему зайти в деканат\"}. По приезде код даст тебе ход с этим"
+                    " поручением: в нём ты смотришь камерой и говоришь."),
         ("perform", f"- perform: выступление kind ∈ {_set(kinds)}, {SEGMENTS_MIN}–{SEGMENTS_MAX} сегментов"
                     f" по ≤ {SEGMENT_MAX_CHARS} символов (куплет или абзац на сегмент), backing ∈ {_set(backings)};"
                     " вместо speech (speech при нём не пиши, даже с actions). Звучит и при actions: ответ по сути (сказка, стих, анекдот), не"

@@ -65,6 +65,7 @@ from rob_box_core.tools_db import TOOLS_E2E_DB_DEFAULT, tools_db_path
 from rob_box_dialog import face_group
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog import phrases
+from rob_box_dialog import stop_talk
 from rob_box_dialog.address import (
     BARE_WAKE,
     HELD,
@@ -635,6 +636,9 @@ class DialogNode(Node):
         self._voice_pub = self.create_publisher(String, VOICE_REQUEST_TOPIC, 10)
         reply_pub = self.create_publisher(Float32, echo_window.REPLY_WINDOW_TOPIC, 10)  # окно ответа → stt_node (#4509)
         self.announce_reply_window = functools.partial(publish_seconds, reply_pub)
+        # Окно ответа на остановке маршрута (#5756): без события stt_node отсеет короткий ответ сразу за словами
+        # робота как их эхо. Кадр StopTalk кладёт и снимает вереница ядра.
+        stop_talk.watch(self._session, self.announce_reply_window)
         self._scenes = SceneDirector(self._session, self._restore_voice, robot_default_voice())
         self._backlog = Backlog()
         self._speakers = UtteranceSpeakerRegistry()
