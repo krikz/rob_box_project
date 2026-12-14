@@ -15,11 +15,11 @@ from pathlib import Path
 
 import pytest
 import yaml
+from rob_box_sim.geometry2d import ROBOT_FOOTPRINT, Box, Pose2D, clearance
+from rob_box_sim.world_sdf import boxes_from_sdf
 
 from rob_box_sim import building_floor as bf
 from rob_box_sim import stage_people as sp
-from rob_box_sim.geometry2d import ROBOT_FOOTPRINT, Box, Pose2D, clearance
-from rob_box_sim.world_sdf import boxes_from_sdf
 
 REPO = Path(__file__).resolve().parents[3]
 BUILDING = REPO / "src" / "rob_box_sim" / "worlds" / "building.sdf"
@@ -66,10 +66,10 @@ def test_figures_stand_in_every_room_and_in_the_hall(figures):
 
 
 def test_people_differ_in_look_and_height(figures):
-    assert len({figure.look.name for figure in figures}) == len(sp.LOOKS)
+    assert len({figure.look for figure in figures}) == len(sp.stage_mesh.OUTFIT_NAMES)
     assert len({figure.height for figure in figures}) == len(sp.HEIGHTS)
     in_room = [figure for figure in figures if figure.room == "aud_101"]
-    assert len({(figure.look.name, figure.height) for figure in in_room}) == len(in_room)
+    assert len({(figure.look, figure.height) for figure in in_room}) == len(in_room)
 
 
 def test_figure_faces_the_visitor_at_the_room_point(figures):
@@ -96,7 +96,9 @@ def test_east_rooms_are_not_all_alike(figures):
     for room in bf.ROOMS:
         if room.id.startswith("room_"):
             inside = [figure for figure in figures if figure.room == room.id]
-            layouts.add(tuple((round(figure.x - room.x0, 2), round(abs(figure.y), 2), figure.sits) for figure in inside))
+            layouts.add(
+                tuple((round(figure.x - room.x0, 2), round(abs(figure.y), 2), figure.sits) for figure in inside)
+            )
     assert len(layouts) == 12
 
 
@@ -121,8 +123,10 @@ def test_second_door_of_a_room_is_kept_free_too(figures):
     """В аудитории 101 две двери: манекен в полосе между стеной коридора и партами закрыл бы путь от второй."""
     second_door = bf.room_doors(_room("aud_101"))[1]
     teacher = _figure(figures, "person_aud_101_1")
-    blocked = [replace(teacher, x=second_door.center, y=bf.CORRIDOR_AXIS + 1.0) if figure is teacher else figure
-               for figure in figures]
+    blocked = [
+        replace(teacher, x=second_door.center, y=bf.CORRIDOR_AXIS + 1.0) if figure is teacher else figure
+        for figure in figures
+    ]
     assert any("aud_101_door2" in problem for problem in sp.check_figures(blocked))
 
 
@@ -159,18 +163,22 @@ def test_unknown_room_in_the_table_is_an_error(monkeypatch):
 
 def test_camera_numbers_are_those_of_the_robot_urdf():
     xacro = XACRO.read_text(encoding="utf-8")
-    origin = re.search(r'<xacro:oak_d_camera name="camera" parent_link="base_link" origin_xyz="([-\d.]+) [-\d.]+ ([-\d.]+)"', xacro)
+    origin = re.search(
+        r'<xacro:oak_d_camera name="camera" parent_link="base_link" origin_xyz="([-\d.]+) [-\d.]+ ([-\d.]+)"', xacro
+    )
     wheel = re.search(r'<xacro:property name="wheel_radius" value="([\d.]+)"', xacro)
     assert float(origin.group(1)) == sp.CAMERA_X
     assert float(wheel.group(1)) + float(origin.group(2)) == pytest.approx(sp.CAMERA_Z)
-    sensor = xacro[xacro.index('<sensor name="oak_rgb_sensor"'):]
+    sensor = xacro[xacro.index('<sensor name="oak_rgb_sensor"') :]
     assert float(re.search(r"<horizontal_fov>([\d.]+)</horizontal_fov>", sensor).group(1)) == sp.CAMERA_HFOV
     width, height = re.search(r"SIM_CAMERA_WIDTH (\d+)\).*?SIM_CAMERA_HEIGHT (\d+)\)", sensor, re.S).groups()
     assert int(width) / int(height) == pytest.approx(sp.CAMERA_ASPECT)
 
 
 def test_stop_tolerances_are_those_of_nav2():
-    checker = yaml.safe_load(NAV2_PARAMS.read_text(encoding="utf-8"))["controller_server"]["ros__parameters"]["general_goal_checker"]
+    checker = yaml.safe_load(NAV2_PARAMS.read_text(encoding="utf-8"))["controller_server"]["ros__parameters"][
+        "general_goal_checker"
+    ]
     assert checker["xy_goal_tolerance"] == sp.STOP_SHORT_M
     assert checker["yaw_goal_tolerance"] == sp.STOP_YAW_RAD
 
@@ -180,13 +188,16 @@ def test_robot_may_stop_short_of_the_point_and_turned_within_tolerance():
     poses = sp.stop_poses(point)
     assert len(poses) == 9
     assert {round(math.hypot(pose.x - point.x, pose.y - point.y), 3) for pose in poses} == {
-        0.0, sp.STOP_SHORT_M, 2 * sp.STOP_SHORT_M}
+        0.0,
+        sp.STOP_SHORT_M,
+        2 * sp.STOP_SHORT_M,
+    }
     assert {round(pose.yaw - point.yaw, 3) for pose in poses} == {-sp.STOP_YAW_RAD, 0.0, sp.STOP_YAW_RAD}
     assert all(pose.y <= point.y + 1e-9 for pose in poses)  # недоезд - со стороны двери, не вглубь комнаты
 
 
 def _standing(x, y, height=1.72, sits=False):
-    return sp.Figure("person_probe", "probe", "проба", x, y, math.pi, height, sp.LOOKS[0], sits)
+    return sp.Figure("person_probe", "probe", "проба", x, y, math.pi, height, 0, sits)
 
 
 def test_camera_sees_a_standing_person_only_from_a_distance():
@@ -259,10 +270,14 @@ def test_talker_moved_out_of_the_frame_is_reported(figures):
     talker = _figure(figures, "person_room_201_1")
     point = bf.room_point(_room("room_201"))
     close = [replace(talker, y=point.y + 1.6) if figure is talker else figure for figure in figures]
-    assert any("person_room_201_1" in problem and "не видит собеседника - макушка" in problem
-               for problem in sp.view_problems(close))
+    assert any(
+        "person_room_201_1" in problem and "не видит собеседника - макушка" in problem
+        for problem in sp.view_problems(close)
+    )
     aside = [replace(talker, x=talker.x + 2.6, y=point.y + 2.0) if figure is talker else figure for figure in figures]
-    assert any("person_room_201_1" in problem and "не видит собеседника" in problem for problem in sp.view_problems(aside))
+    assert any(
+        "person_room_201_1" in problem and "не видит собеседника" in problem for problem in sp.view_problems(aside)
+    )
     hidden = [replace(talker, x=30.5, y=6.0) if figure is talker else figure for figure in figures]  # за столом
     assert any("person_room_201_1" in problem for problem in sp.view_problems(hidden))
 
@@ -272,8 +287,10 @@ def test_room_without_people_and_boss_out_of_sight_are_reported(figures):
     assert "library: в кабинете нет манекена - камере робота не на кого смотреть" in sp.view_problems(empty)
     boss = _figure(figures, "person_hall_boss")
     behind = [replace(boss, x=-3.0, y=2.0) if figure is boss else figure for figure in figures]
-    assert any("person_hall_boss: камера робота со старта стенда не видит его" in problem
-               for problem in sp.view_problems(behind))
+    assert any(
+        "person_hall_boss: камера робота со старта стенда не видит его" in problem
+        for problem in sp.view_problems(behind)
+    )
 
 
 def test_place_out_of_the_camera_frame_stops_the_staging(world_text, figures):
@@ -303,7 +320,7 @@ def test_staged_world_keeps_the_building_and_adds_one_box_per_figure(world_text,
     before = boxes_from_sdf(world_text)
     after = boxes_from_sdf(staged)
     assert after[: len(before)] == before
-    added = after[len(before):]
+    added = after[len(before) :]
     assert len(added) == len(figures)
     for figure, box in zip(figures, added):
         expected = figure.box
@@ -315,9 +332,14 @@ def test_staged_world_keeps_the_building_and_adds_one_box_per_figure(world_text,
 
 
 def test_standing_and_sitting_boxes():
-    standing = sp.Figure("a", "r", "", 2.0, 3.0, 0.0, sp.REFERENCE_HEIGHT, sp.LOOKS[0])
+    standing = sp.Figure("a", "r", "", 2.0, 3.0, 0.0, sp.REFERENCE_HEIGHT, 0)
     assert (standing.box.cx, standing.box.cy, standing.box.sx, standing.box.sy, standing.box.height) == (
-        2.0, 3.0, sp.BODY_DEPTH, sp.BODY_WIDTH, sp.REFERENCE_HEIGHT)
+        2.0,
+        3.0,
+        sp.BODY_DEPTH,
+        sp.BODY_WIDTH,
+        sp.REFERENCE_HEIGHT,
+    )
     sitting = replace(standing, sits=True, yaw=math.pi / 2)
     box = sitting.box
     # коробка от спинки стула (0,22 м позади) до носков (0,52 м впереди), по взгляду - вдоль +Y
@@ -337,74 +359,141 @@ def test_staged_world_is_the_source_plus_models(world_text, staged):
     assert all(len(model.findall("link")) == 1 for model in people)
 
 
-def _visuals(staged, name):
-    root = ET.fromstring(staged)
-    model = root.find(f"world/model[@name='{name}']")
-    out = {}
-    for visual in model.findall("link/visual"):
-        pose = [float(value) for value in visual.findtext("pose").split()]
-        out[visual.get("name")] = (pose, visual.find("geometry")[0], visual.findtext("material/diffuse"))
-    return out
+@pytest.fixture(scope="module")
+def bundle(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("stage")
+    for mode, flags in (("normal", []), ("close", ["--close-up"])):
+        out = folder / f"{mode}.sdf"
+        assert sp.main(["--world", str(BUILDING), "--out", str(out), *flags]) == 0
+    return folder
 
 
-def test_lidar_plane_crosses_every_figure(staged, figures):
-    """gpu_lidar рендерит визуалы: на высоте луча у стоящего ноги, у сидящего спинка стула - иначе робот его не увидит."""
-    for figure in figures:
-        visuals = _visuals(staged, figure.name)
+def _vertices(path):
+    return [tuple(map(float, line.split()[1:])) for line in path.read_text().splitlines() if line.startswith("v ")]
+
+
+def _model(root, figure):
+    return root.find(f"world/model[@name='{figure.name}']/link")
+
+
+def test_portable_mesh_bundle_with_textures(bundle):
+    """SDF, OBJ и MTL разрешаются относительно файла, который на них ссылается. Никаких путей машины сборки."""
+    meshes = set()
+    for scene in ("normal", "close"):
+        root = ET.parse(bundle / f"{scene}.sdf")
+        for model in root.findall("world/model"):
+            if not model.get("name").startswith("person_"):
+                continue
+            refs = model.findall("link/visual/geometry/mesh/uri")
+            assert len(refs) == 2
+            meshes.update(node.text for node in refs)
+    for name in ("faces.png", "clothes.png"):
+        assert (bundle / "people" / name).read_bytes() == (BUILDING.parent / "people" / name).read_bytes()
+    for uri in meshes:
+        assert Path(uri).parent == Path("people")
+        obj = bundle / uri
+        lines = obj.read_text().splitlines()
+        library = obj.parent / lines[0].split()[1]
+        mtl = library.read_text().splitlines()
+        assert lines[1].split()[1] == mtl[0].split()[1]
+        png = library.parent / next(line.split()[1] for line in mtl if line.startswith("map_Kd "))
+        assert png.is_file()
+        assert png.name in ("faces.png", "clothes.png")
+        uv = [tuple(map(float, line.split()[1:])) for line in lines if line.startswith("vt ")]
+        normals = [tuple(map(float, line.split()[1:])) for line in lines if line.startswith("vn ")]
+        assert len(_vertices(obj)) == len(uv) == len(normals)
+        assert all(abs(math.hypot(*n) - 1) < 0.00002 for n in normals)
+        assert all(0 < u < 1 and 0 < v < 1 for u, v in uv)
+        faces = [line.split()[1:] for line in lines if line.startswith("f ")]
+        assert faces and all(len(tri) == 3 for tri in faces)
+        # В Fortress Ogre2 падает в _arrangeEfficient при импорте OBJ с UV без нормалей.
+        assert all(len(pair.split("/")) == 3 for tri in faces for pair in tri)
+        assert all(1 <= int(i) <= len(uv) for tri in faces for pair in tri for i in pair.split("/"))
+
+
+@pytest.mark.parametrize("close", [False, True])
+def test_actual_mesh_fits_collision_and_crosses_lidar(bundle, close):
+    scene = "close" if close else "normal"
+    root = ET.parse(bundle / f"{scene}.sdf")
+    for figure in sp.default_figures(close):
+        model = _model(root, figure)
+        vertices = []
+        for visual in model.findall("visual"):
+            mesh = visual.find("geometry/mesh")
+            if mesh is None:
+                continue
+            k, sy, sz = map(float, mesh.findtext("scale").split())
+            assert (k, sy, sz) == pytest.approx((figure.scale,) * 3, abs=1e-4)
+            offset = float(visual.findtext("pose").split()[2])
+            vertices.extend((k * x, k * y, k * z + offset) for x, y, z in _vertices(bundle / mesh.findtext("uri")))
+        assert min(z for x, y, z in vertices) == 0
+        assert max(z for x, y, z in vertices) == pytest.approx(figure.top, abs=0.002)
+        assert max(abs(y) for x, y, z in vertices) <= figure.box.sy / 2 + 0.001
+        left, right = (-sp.SIT_BACK * k, sp.SIT_FRONT * k) if figure.sits else (-sp.BODY_DEPTH / 2, sp.BODY_DEPTH / 2)
+        assert min(x for x, y, z in vertices) >= left - 0.001
+        assert max(x for x, y, z in vertices) <= right + 0.001
         if figure.sits:
-            pose, geometry, _ = visuals["chair_back"]
-            half = float(geometry.findtext("size").split()[2]) / 2
-            assert pose[2] - half < LIDAR_Z < pose[2] + half, (figure.name, pose[2], half)
+            back = model.find("visual[@name='chair_back']")
+            height = float(back.findtext("pose").split()[2])
+            half = float(back.findtext("geometry/box/size").split()[2]) / 2
+            assert height - half < LIDAR_Z < height + half
+            assert min(x for x, y, z in vertices if z < 0.1) > 0.2 * k
+        else:
+            assert model.find("visual[@name='chair_back']") is None
+            uri = model.findtext("visual[@name='clothes']/geometry/mesh/uri")
+            assert _lidar_hits(bundle / uri, LIDAR_Z / k) == {-1, 1}
+
+
+def _lidar_hits(obj, height):
+    """Есть ли по обе стороны от оси треугольники, которые пересекает горизонтальная плоскость лидара."""
+    points = _vertices(obj)
+    hits = set()
+    for line in obj.read_text().splitlines():
+        if line.startswith("f "):
+            triangle = [points[int(pair.split("/")[0]) - 1] for pair in line.split()[1:]]
+            zs = [z for x, y, z in triangle]
+            if min(zs) < height < max(zs):
+                hits.add(math.copysign(1, sum(y for x, y, z in triangle)))
+    return hits
+
+
+def test_different_portraits_on_curved_heads_looking_along_positive_x(bundle, figures):
+    root = ET.parse(bundle / "normal.sdf")
+    assert len({f.portrait for f in figures}) == len(figures)
+    portraits = set()
+    for f in figures:
+        uri = _model(root, f).findtext("visual[@name='head']/geometry/mesh/uri")
+        obj = bundle / uri
+        # Нос на передней стороне; центр лица выше подбородка и ниже лба.
+        vertices = _vertices(obj)
+        nose = max(vertices)
+        assert nose[0] > 0.097 and abs(nose[1]) < 0.002
+        assert -0.07 < nose[2] < -0.04
+        uv = [tuple(map(float, line.split()[1:])) for line in obj.read_text().splitlines() if line.startswith("vt ")]
+        u, v = uv[vertices.index(nose)]
+        portraits.add((int(u * 7), int((1 - v) * 1161 / 198)))
+    assert len(portraits) == len(figures)
+
+
+def test_close_up_keeps_cast_and_paths_but_brings_faces_into_view(figures, bundle):
+    close = sp.default_figures(close_up=True)
+    assert [(f.name, f.portrait, f.look) for f in close] == [(f.name, f.portrait, f.look) for f in figures]
+    assert sp.check_figures(close) == []
+    profile = yaml.safe_load((REPO / "docker/vision/config/hailo_models.yaml").read_text(encoding="utf-8"))
+    threshold = profile["vision_face_node"]["min_face_px"]
+    root = ET.parse(bundle / "close.sdf")
+    focal = 640 / math.tan(sp.CAMERA_HFOV / 2)
+    for room in bf.ROOMS:
+        if room.id in sp.ROOMS_WITHOUT_VIEW:
             continue
-        for side in ("left", "right"):
-            pose, geometry, _ = visuals[f"leg_{side}"]
-            assert geometry.tag == "cylinder"
-            half = float(geometry.findtext("length")) / 2
-            assert pose[2] - half < LIDAR_Z < pose[2] + half, (figure.name, pose[2], half)
-
-
-def test_top_of_the_head_is_the_top_of_the_figure(staged, figures):
-    sitting = next(figure for figure in figures if figure.sits)
-    for figure in (figures[0], _figure(figures, "person_aud_101_1"), sitting):
-        pose, geometry, _ = _visuals(staged, figure.name)["head"]
-        radii = [float(value) for value in geometry.findtext("radii").split()]
-        assert pose[2] + radii[2] == pytest.approx(figure.top, abs=2e-3)
-    assert sitting.top == pytest.approx(sp.SIT_TOP * sitting.height / sp.REFERENCE_HEIGHT, abs=1e-4)
-
-
-def test_sitting_figure_sits_on_a_chair_with_knees_forward(staged, figures):
-    sitting = next(figure for figure in figures if figure.sits)
-    visuals = _visuals(staged, sitting.name)
-    assert {"chair_seat", "chair_back", "thigh_left", "thigh_right"} <= set(visuals)
-    thigh, shin, torso = visuals["thigh_left"][0], visuals["leg_left"][0], visuals["torso"][0]
-    assert thigh[4] == pytest.approx(math.pi / 2, abs=1e-3)  # бедро лежит вдоль взгляда
-    assert shin[0] > thigh[0] > torso[0] == 0.0  # голень впереди бедра, бедро впереди торса
-    assert visuals["chair_back"][0][0] < 0  # спинка стула за спиной
-    standing = next(figure for figure in figures if not figure.sits)
-    assert not {"chair_seat", "chair_back", "thigh_left"} & set(_visuals(staged, standing.name))
-
-
-def test_coat_is_worn_only_by_standing_looks_with_a_coat(staged, figures):
-    with_coat = {figure.name for figure in figures if "coat" in _visuals(staged, figure.name)}
-    assert with_coat == {figure.name for figure in figures if figure.look.coat and not figure.sits}
-    assert with_coat and len(with_coat) < len(figures)
-
-
-def test_clothes_take_the_colours_of_the_look(staged, figures):
-    figure = figures[0]
-    visuals = _visuals(staged, figure.name)
-    assert visuals["torso"][2] == visuals["arm_left"][2] == figure.look.top
-    assert visuals["leg_left"][2] == figure.look.bottom
-    assert visuals["head"][2] == visuals["hand_right"][2] == figure.look.skin
-    assert visuals["hair"][2] == figure.look.hair
-
-
-def test_face_looks_along_the_model_x_axis(staged, figures):
-    """Глаза - спереди головы (+X модели): по ним и по yaw модели видно, куда манекен смотрит."""
-    visuals = _visuals(staged, figures[0].name)
-    assert visuals["eye_left"][0][0] > 0 and visuals["eye_right"][0][0] > 0
-    assert visuals["eye_left"][0][1] == pytest.approx(-visuals["eye_right"][0][1])
-    assert visuals["hair"][0][0] < 0
+        talker = next(f for f in close if f.room == room.id)
+        assert talker.sits
+        uri = _model(root, talker).findtext("visual[@name='head']/geometry/mesh/uri")
+        # Поперечник сетки у глаз (без затылка и ушей). Это проекция, детектор проверяется отдельно.
+        width = 2 * max(y for x, y, z in _vertices(bundle / uri) if x > 0.02 and abs(z) < 0.03)
+        for pose in sp.stop_poses(bf.room_point(room)):
+            distance = math.hypot(talker.x - pose.x, talker.y - pose.y) + abs(sp.CAMERA_X)
+            assert focal * width * talker.scale / distance > threshold
 
 
 def test_overlay_refuses_a_bad_place_and_a_second_pass(world_text, staged, figures):
@@ -415,12 +504,6 @@ def test_overlay_refuses_a_bad_place_and_a_second_pass(world_text, staged, figur
         sp.overlay(staged, figures)
     with pytest.raises(ValueError, match="</world>"):
         sp.overlay("<sdf/>", figures)
-
-
-def test_bad_colour_of_a_look_is_an_error(figures):
-    odd = replace(figures[0], look=replace(figures[0].look, top="red"))
-    with pytest.raises(ValueError, match="цвет"):
-        sp.figure_model(odd)
 
 
 # ── команда ──────────────────────────────────────────────────────────────────
@@ -436,8 +519,16 @@ def test_command_writes_the_world_and_the_list(tmp_path, world_text, figures):
     rows = json.loads(listing.read_text(encoding="utf-8"))
     assert [row["name"] for row in rows] == [figure.name for figure in figures]
     assert rows[0] == {
-        "name": "person_hall_boss", "room": "hall", "role": "начальник", "x": 3.4, "y": 1.3,
-        "yaw": figures[0].yaw, "height": figures[0].height, "sits": False, "look": figures[0].look.name,
+        "name": "person_hall_boss",
+        "room": "hall",
+        "role": "начальник",
+        "x": 3.4,
+        "y": 1.3,
+        "yaw": figures[0].yaw,
+        "height": figures[0].height,
+        "sits": False,
+        "look": "suit",
+        "portrait": 0,
     }
     assert sum(row["sits"] for row in rows) == 13
 
