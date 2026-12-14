@@ -3,8 +3,8 @@
 // таблица статуса — 1,5 МБ, панели «ПОТОКИ» и «РЕЖИМЫ» — по 1,3 МБ.
 //
 // Замер симулятора 12.12.2026: таблица статуса заливалась 8 раз в секунду
-// на простаивающем мостике (каждый setFps / setRtt / setBandwidth /
-// setStatus рисовал её заново, даже без изменений на экране).
+// на простаивающем мостике (каждый setFps / setRtt / setStatus и тогдашний
+// счётчик трафика рисовали её заново, даже без изменений на экране).
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import * as THREE from "three";
@@ -61,7 +61,6 @@ describe("status HUD: перерисовка по изменению и по т�
     vi.advanceTimersByTime(STATUS_HUD_MIN_REDRAW_MS);
     hud.setFps(72);
     hud.setRtt(null);
-    hud.setBandwidth(null);
 
     expect(hud.redrawCount()).toBe(after);
     hud.dispose();
@@ -73,12 +72,12 @@ describe("status HUD: перерисовка по изменению и по т�
     vi.advanceTimersByTime(STATUS_HUD_MIN_REDRAW_MS);
     const start = hud.redrawCount();
 
-    // Секунда мостика: FPS дважды, RTT, трафик, robot_status — всё разное.
+    // Секунда мостика: кадры дважды, задержка дважды, robot_status — всё разное.
     hud.setFps(71);
     vi.advanceTimersByTime(200);
     hud.setRtt(12);
     vi.advanceTimersByTime(200);
-    hud.setBandwidth(3100);
+    hud.setRtt(14);
     vi.advanceTimersByTime(200);
     hud.setStatus(status({ battery_pct: 79 }));
     vi.advanceTimersByTime(200);
@@ -115,11 +114,12 @@ describe("status HUD: перерисовка по изменению и по т�
     hud.setFps(72); // только что перерисовали — следующая плавная ждала бы секунду
     let count = hud.redrawCount();
 
-    hud.setAlert({ text: "BATTERY LOW", level: "error" });
+    hud.setNav({ label: "NAV", value: "active 2.4 m", level: "ok" });
     expect(hud.redrawCount()).toBe(count + 1);
     count = hud.redrawCount();
 
-    hud.setNav({ label: "NAV", value: "active 2.4 m", level: "ok" });
+    // Тревога встаёт плашкой на место второго ряда — поэтому после навигации, а не до неё.
+    hud.setAlert({ text: "BATTERY LOW", level: "error" });
     expect(hud.redrawCount()).toBe(count + 1);
     count = hud.redrawCount();
 
@@ -136,7 +136,7 @@ describe("status HUD: перерисовка по изменению и по т�
     const hud = createStatusHud();
     hud.setNav({ label: "NAV", value: "active 3.0 m", level: "ok" });
     vi.advanceTimersByTime(STATUS_HUD_MIN_REDRAW_MS);
-    hud.setFps(72);
+    hud.setRtt(15); // шестую ячейку занимает цель, кадры не видны — «только что перерисовали» делает задержка
     const count = hud.redrawCount();
 
     hud.setNav({ label: "NAV", value: "active 2.6 m", level: "ok" });
