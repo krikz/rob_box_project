@@ -613,6 +613,8 @@ def _await_goal(nav_client, node, goal, mark: int, timeout: float, halt, ceiling
         result = _refuted_arrival(node, status, remaining, age)
         result.data = {**result.data, "elapsed_s": round(now - started, 3), **_trip_fields(deadline, distances)}
         return result
+    # Строка журнала на каждый приезд: по ней видно, с каким запасом работает правило #5741 на живых поездках.
+    node.get_logger().info(f"[navigate_to_pose] SUCCEEDED за {now - started:.1f} с, {_feedback_note(remaining, age)}")
     data = nav_data(NAV_SUCCEEDED, now - started, start_distance(distances))
     return MCPToolResult(success=True, data={**data, "deadline_s": round(deadline, 1)})
 
@@ -623,6 +625,13 @@ def _last_feedback(latest: List[float], now: float):
     if len(seen) != 2:
         return None, None
     return seen[0], max(0.0, now - seen[1])
+
+
+def _feedback_note(remaining: Optional[float], age: Optional[float]) -> str:
+    """Последняя обратная связь Nav2 словами — для журнала узла."""
+    if remaining is None or age is None:
+        return "обратной связи не было"
+    return f"последняя обратная связь: до цели {remaining:.2f} м пути, за {age:.2f} с до результата"
 
 
 def _refuted_arrival(node, status, remaining: float, age: float):

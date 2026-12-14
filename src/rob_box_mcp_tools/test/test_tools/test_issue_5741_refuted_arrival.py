@@ -166,6 +166,11 @@ def _warnings(node):
     return [call.args[0] for call in node.get_logger.return_value.warning.call_args_list]
 
 
+def _arrival_lines(node):
+    lines = [call.args[0] for call in node.get_logger.return_value.info.call_args_list]
+    return [line for line in lines if "SUCCEEDED" in line]
+
+
 # ---------------------------------------------------------------- слой поездки
 
 
@@ -186,6 +191,7 @@ def test_instant_success_with_the_whole_path_left_is_not_an_arrival(nav, monkeyp
     # Гасить нечего: робота уже остановил тот, кто отменил follow_path; повторная отмена сняла бы следующую цель.
     assert halt.calls == [] and "controller_halt" not in result.data
     assert len(_warnings(node)) == 1 and _warnings(node)[0].startswith("#5741 Nav2 ответил SUCCEEDED")
+    assert _arrival_lines(node) == []  # строка приезда - только у настоящего приезда
 
 
 @pytest.mark.unit
@@ -220,9 +226,10 @@ def test_stale_feedback_does_not_refute_success(nav, monkeypatch):
 @pytest.mark.unit
 def test_quick_success_without_feedback_still_means_the_robot_was_there(nav, monkeypatch):
     """#4344: робот стоит на точке, Nav2 отвечает успехом за 30 мс, обратной связи нет - это «уже стою»."""
-    result, halt, _ = _go(nav, monkeypatch, 0.03, [])
+    result, halt, node = _go(nav, monkeypatch, 0.03, [])
     assert result.success is True and result.data[kn.NAV_ARRIVAL_FIELD] == kn.NAV_ALREADY_THERE
     assert "refuted_success" not in result.data and halt.calls == []
+    assert _arrival_lines(node) == ["[navigate_to_pose] SUCCEEDED за 0.0 с, обратной связи не было"]
 
 
 @pytest.mark.unit
@@ -240,6 +247,10 @@ def test_trip_that_ends_at_the_goal_is_an_arrival(nav, monkeypatch):
     assert result.success is True and result.data[kn.NAV_ARRIVAL_FIELD] == kn.NAV_ARRIVED
     assert result.data["start_distance_m"] == 36.422 and "refuted_success" not in result.data
     assert _warnings(node) == []
+    assert _arrival_lines(node) == [
+        "[navigate_to_pose] SUCCEEDED за 140.6 с, "
+        "последняя обратная связь: до цели 0.30 м пути, за 0.10 с до результата"
+    ]
 
 
 @pytest.mark.unit
