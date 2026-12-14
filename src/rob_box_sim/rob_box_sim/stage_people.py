@@ -18,6 +18,12 @@
 ``building_floor.Item``: ``u`` - вдоль коридора от оси западной стены комнаты, ``v`` - вглубь от оси стены коридора.
 Что место годится, проверяет :func:`check_figures`: манекен не стоит в мебели и стене, не занимает точку кабинета и
 не перекрывает путь от двери к точке. ROS не нужен.
+
+Кадр камеры робота. Ролик снимается с мостика, а на его экране - передняя камера робота: она стоит на высоте 0,57 м
+и смотрит горизонтально, парты и столы этажа выше неё (0,8 м). Вплотную от человека в кадре одни ноги, голова
+стоящего видна с 3,3 м и дальше (замер кадром сима 14.12.2026). Поэтому первый манекен кабинета - «собеседник»: он
+стоит прямо по курсу точки кабинета в 3,5-4 м, и камера видит его целиком (:func:`camera_blind_to`); студенты за
+партами сидят - над партой видны голова и плечи.
 """
 
 from __future__ import annotations
@@ -31,7 +37,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from rob_box_sim import building_floor as bf
-from rob_box_sim.geometry2d import Box, signed_distance
+from rob_box_sim.geometry2d import Box, Pose2D, signed_distance
 from rob_box_sim.world_sdf import check_color
 
 Point = tuple[float, float]
@@ -48,13 +54,35 @@ BODY_WIDTH = 0.56
 POINT_CLEARANCE = 1.2
 #: Манекен не ближе этого к пути «дверь -> точка кабинета» и к проходам холла (центр манекена - ось пути), м.
 PATH_CLEARANCE = 0.9
-#: Зазор коллизии манекена до стен и мебели, м.
-BOX_CLEARANCE = 0.12
+#: Зазор коллизии манекена до стен и мебели, м. Сидящий сидит у самой парты: больше в проход между рядами не влезает.
+BOX_CLEARANCE = 0.08
 #: Зазор между коллизиями двух манекенов, м.
 PAIR_CLEARANCE = 0.15
 
+#: Сидящий манекен в размерах эталонного роста: макушка и коллизия (от спинки стула до носков, по взгляду).
+SIT_TOP = 1.36
+SIT_BACK = 0.22
+SIT_FRONT = 0.52
+SIT_WIDTH = 0.5
+
+#: Передняя камера робота (rob_box.xacro: макрос oak_d_camera на base_link и сенсор oak_rgb_sensor): место
+#: относительно центра робота, высота над полом и поле зрения. Тест сверяет числа с xacro.
+CAMERA_X = -0.115772
+CAMERA_Z = 0.1143 + 0.4595
+CAMERA_HFOV = 1.133
+CAMERA_ASPECT = 16 / 9
+#: Запас кадра: манекен «виден», если до края кадра остаётся эта доля половины поля зрения.
+VIEW_MARGIN = 0.05
+#: Где робот может встать вместо точки кабинета: допуск цели Nav2 по месту и по курсу (nav2_params.yaml:
+#: xy_goal_tolerance 0.25, yaw_goal_tolerance 0.22). Собеседник должен быть в кадре при любой такой остановке.
+STOP_SHORT_M = 0.25
+STOP_YAW_RAD = 0.22
+#: Кабинеты без собеседника в кадре: прямо за точкой лестничный марш и кабинки, поставить человека в 3,5 м негде.
+ROOMS_WITHOUT_VIEW = ("stairs", "wc")
+
 SHOE_COLOR = "0.12 0.1 0.1 1"
 EYE_COLOR = "0.08 0.08 0.1 1"
+CHAIR_COLOR = "0.25 0.25 0.28 1"
 
 
 @dataclass(frozen=True)
@@ -94,6 +122,7 @@ class Spot:
     v: float
     role: str
     faces: Optional[Point] = None
+    sits: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,62 +148,93 @@ class Figure:
     yaw: float
     height: float
     look: Look
+    sits: bool = False
+
+    @property
+    def scale(self) -> float:
+        return self.height / REFERENCE_HEIGHT
+
+    @property
+    def top(self) -> float:
+        """Макушка над полом, м: рост стоящего, у сидящего ниже."""
+        return round(SIT_TOP * self.scale, 4) if self.sits else self.height
 
     @property
     def box(self) -> Box:
-        return Box(self.name, self.x, self.y, BODY_DEPTH, BODY_WIDTH, self.height, self.yaw)
+        """Коллизия в плане. У стоящего центр - под головой; у сидящего коробка от спинки стула до носков."""
+        if not self.sits:
+            return Box(self.name, self.x, self.y, BODY_DEPTH, BODY_WIDTH, self.top, self.yaw)
+        k = self.scale
+        shift = (SIT_FRONT - SIT_BACK) / 2 * k
+        return Box(
+            self.name,
+            self.x + shift * math.cos(self.yaw),
+            self.y + shift * math.sin(self.yaw),
+            (SIT_FRONT + SIT_BACK) * k,
+            SIT_WIDTH * k,
+            self.top,
+            self.yaw,
+        )
 
 
 def _east_spots(index: int) -> tuple[Spot, ...]:
-    """Двенадцать одинаковых кабинетов восточного крыла: три расстановки по кругу, чтобы комнаты различались."""
-    host = Spot(2.5, 3.9, "хозяин кабинета")
+    """Двенадцать одинаковых кабинетов восточного крыла: три расстановки по кругу, чтобы комнаты различались.
+
+    Первый во всех - собеседник у шкафа, прямо по курсу точки кабинета.
+    """
+    talker = Spot(1.0 + 0.1 * (index % 4), 5.2, "хозяин кабинета")
     if index % 3 == 0:
-        return (host,)
+        return (talker,)
     if index % 3 == 1:
-        return (host, Spot(3.2, 1.7, "посетитель", faces=(2.5, 3.9)))
-    return (Spot(2.0, 5.15, "сотрудник у шкафа", faces=(2.0, 6.3)), Spot(1.0, 3.9, "сотрудник"))
+        return (talker, Spot(2.5, 4.0, "сотрудник за столом", faces=(2.5, 0.0), sits=True))
+    return (talker, Spot(3.2, 1.7, "посетитель", faces=(2.5, 3.0)))
 
 
+#: Первый манекен кабинета - собеседник: стоит прямо по курсу точки кабинета, камера робота видит его целиком.
 ROOM_SPOTS: dict[str, tuple[Spot, ...]] = {
     # Две двери: полоса между стеной коридора и партами - проход от двери к двери, манекенов в ней нет.
+    # Преподаватель стоит в проходе западнее парт: с точки кабинета он виден мимо торца первого ряда.
     "aud_101": (
-        Spot(0.75, 2.9, "преподаватель"),
-        Spot(2.5, 3.6, "студент", faces=(2.5, 0.0)),
-        Spot(4.0, 3.6, "студент", faces=(4.0, 0.0)),
-        Spot(5.5, 3.6, "студент", faces=(5.5, 0.0)),
+        Spot(0.7, 5.3, "преподаватель"),
+        Spot(2.4, 3.75, "студент", faces=(2.4, 0.0), sits=True),
+        Spot(3.6, 3.75, "студент", faces=(3.6, 0.0), sits=True),
+        Spot(4.8, 3.75, "студент", faces=(4.8, 0.0), sits=True),
     ),
     "aud_102": (
-        Spot(4.2, 1.5, "преподаватель"),
-        Spot(2.6, 3.8, "студент", faces=(4.2, 1.5)),
-        Spot(4.4, 3.8, "студент", faces=(4.2, 1.5)),
+        Spot(0.7, 5.4, "преподаватель"),
+        Spot(2.4, 3.95, "студент", faces=(2.4, 0.0), sits=True),
+        Spot(3.8, 3.95, "студент", faces=(3.8, 0.0), sits=True),
     ),
     "dept_103": (
-        Spot(3.8, 3.9, "заведующий кафедрой"),
-        Spot(2.4, 5.15, "лаборант у шкафа", faces=(2.4, 6.3)),
+        Spot(1.0, 5.2, "заведующий кафедрой"),
+        Spot(3.8, 4.0, "лаборант за столом", faces=(3.8, 0.0), sits=True),
     ),
     "stairs": (Spot(3.3, 1.2, "человек у лестницы"),),
     "canteen": (
-        Spot(1.1, 5.6, "повар"),
-        Spot(4.0, 3.9, "посетитель столовой", faces=(3.0, 3.0)),
-        Spot(6.0, 3.9, "посетитель столовой", faces=(7.0, 4.8)),
+        Spot(1.9, 5.2, "повар"),
+        Spot(5.0, 4.04, "посетитель столовой", faces=(5.0, 3.0), sits=True),
+        Spot(7.0, 3.8, "посетитель столовой", faces=(7.0, 4.8), sits=True),
     ),
     "dean": (
-        Spot(3.2, 4.6, "декан"),
-        Spot(1.1, 4.3, "секретарь"),
+        Spot(1.1, 5.2, "секретарь"),
+        Spot(3.2, 4.6, "декан", faces=(3.2, 0.0), sits=True),
     ),
     "library": (
-        Spot(1.2, 3.6, "библиотекарь"),
+        Spot(1.15, 5.2, "библиотекарь"),
         Spot(3.3, 3.2, "читатель", faces=(4.0, 3.2)),
     ),
     "wc": (Spot(3.4, 1.25, "человек у раковины", faces=(3.4, 2.0)),),
     **{room.id: _east_spots(index) for index, room in enumerate(r for r in bf.ROOMS if r.id.startswith("room_"))},
 }
 
+#: Начальник стоит в кадре камеры робота со старта стенда (0; 0), лицом к роботу.
 HALL_SPOTS: tuple[HallSpot, ...] = (
-    HallSpot("boss", 1.7, 1.5, "начальник", faces=(0.0, 0.0)),
+    HallSpot("boss", 3.4, 1.3, "начальник", faces=(0.0, 0.0)),
     HallSpot("guard", -2.0, -6.6, "вахтёр", faces=(-2.0, 0.0)),
     HallSpot("reader", 2.0, 5.45, "человек у стенда", faces=(2.0, 6.2)),
 )
+#: Старт стенда: поза спавна робота, из неё камера должна видеть начальника.
+HALL_START = (0.0, 0.0, 0.0)
 
 #: Проходы холла (оси, координаты мира): вход - холл - коридор и холл - вахта.
 HALL_PATHS: tuple[tuple[Point, ...], ...] = (
@@ -202,7 +262,7 @@ def default_figures() -> list[Figure]:
         raise ValueError(f"манекены в комнатах, которых нет на этаже: {', '.join(unknown)}")
     figures: list[Figure] = []
 
-    def add(name: str, room: str, role: str, at: Point, faces: Point) -> None:
+    def add(name: str, room: str, role: str, at: Point, faces: Point, sits: bool = False) -> None:
         index = len(figures)
         figures.append(
             Figure(
@@ -214,6 +274,7 @@ def default_figures() -> list[Figure]:
                 round(_yaw_towards(at, faces), 4),
                 HEIGHTS[index % len(HEIGHTS)],
                 LOOKS[index % len(LOOKS)],
+                sits,
             )
         )
 
@@ -224,8 +285,66 @@ def default_figures() -> list[Figure]:
         for number, spot in enumerate(ROOM_SPOTS.get(room.id, ()), start=1):
             at = _room_xy(room, spot.u, spot.v)
             faces = (point.x, point.y) if spot.faces is None else _room_xy(room, *spot.faces)
-            add(f"person_{room.id}_{number}", room.id, spot.role, at, faces)
+            add(f"person_{room.id}_{number}", room.id, spot.role, at, faces, spot.sits)
     return figures
+
+
+def _inside(box: Box, x: float, y: float) -> bool:
+    dx, dy = x - box.cx, y - box.cy
+    c, s = math.cos(box.yaw), math.sin(box.yaw)
+    return abs(c * dx + s * dy) <= box.sx / 2 and abs(-s * dx + c * dy) <= box.sy / 2
+
+
+def camera_blind_to(figure: Figure, robot: Pose2D, obstacles: Sequence[Box]) -> Optional[str]:
+    """Почему передняя камера робота в позе ``robot`` не видит манекен целиком; ``None`` - видит.
+
+    «Целиком» для ролика - это голова и грудь: макушка и плечи в кадре (с запасом :data:`VIEW_MARGIN`), и луч от
+    камеры к голове и к груди не упирается в мебель, стену или другого манекена. Ноги может закрывать парта.
+    ``obstacles`` - стены, мебель и коллизии остальных манекенов.
+    """
+    camera_x = robot.x + CAMERA_X * math.cos(robot.yaw)
+    camera_y = robot.y + CAMERA_X * math.sin(robot.yaw)
+    dx, dy = figure.x - camera_x, figure.y - camera_y
+    forward = dx * math.cos(robot.yaw) + dy * math.sin(robot.yaw)
+    left = -dx * math.sin(robot.yaw) + dy * math.cos(robot.yaw)
+    if forward < 0.5:
+        return "манекен сбоку или позади камеры"
+    half_width = math.tan(CAMERA_HFOV / 2) * (1 - VIEW_MARGIN)
+    half_height = math.tan(CAMERA_HFOV / 2) / CAMERA_ASPECT * (1 - VIEW_MARGIN)
+    if (abs(left) + BODY_WIDTH / 2) / forward > half_width:
+        return f"не помещается в кадр по ширине: {math.degrees(math.atan2(left, forward)):.0f}° от оси камеры"
+    if (figure.top - CAMERA_Z) / forward > half_height:
+        return f"макушка ({figure.top:.2f} м) выше кадра с {forward:.2f} м"
+    k = figure.scale
+    targets = (("голова", (1.245 if figure.sits else 1.63) * k), ("грудь", (0.9 if figure.sits else 1.25) * k))
+    near = [
+        box
+        for box in obstacles
+        if box.name != figure.name
+        and min(camera_x, figure.x) - 1.0 <= box.cx + max(box.sx, box.sy) / 2
+        and box.cx - max(box.sx, box.sy) / 2 <= max(camera_x, figure.x) + 1.0
+        and min(camera_y, figure.y) - 1.0 <= box.cy + max(box.sx, box.sy) / 2
+        and box.cy - max(box.sx, box.sy) / 2 <= max(camera_y, figure.y) + 1.0
+    ]
+    steps = max(2, int(math.hypot(dx, dy) / 0.02))
+    for part, target_z in targets:
+        for step in range(1, steps):
+            t = step / steps
+            x, y, z = camera_x + dx * t, camera_y + dy * t, CAMERA_Z + (target_z - CAMERA_Z) * t
+            for box in near:
+                if box.height > z and _inside(box, x, y):
+                    return f"{part} закрыта: {box.name}"
+    return None
+
+
+def stop_poses(point: bf.NamedPoint) -> list[Pose2D]:
+    """Где робот может встать у точки кабинета: сама точка, недоезд на допуск Nav2 и курс в пределах допуска."""
+    poses = []
+    for short in (0.0, STOP_SHORT_M):
+        x, y = point.x - short * math.cos(point.yaw), point.y - short * math.sin(point.yaw)
+        for turn in (-STOP_YAW_RAD, 0.0, STOP_YAW_RAD):
+            poses.append(Pose2D(x, y, point.yaw + turn))
+    return poses
 
 
 def _to_polyline(point: Point, line: Sequence[Point]) -> float:
@@ -288,6 +407,42 @@ def check_figures(figures: Sequence[Figure], boxes: Optional[Sequence[Box]] = No
             gap = signed_distance(first.box.corners(), second.box.corners())
             if gap < PAIR_CLEARANCE:
                 problems.append(f"{first.name} и {second.name}: между ними {gap:.2f} м, нужно {PAIR_CLEARANCE}")
+    problems += view_problems(figures, boxes)
+    return problems
+
+
+def view_problems(figures: Sequence[Figure], boxes: Optional[Sequence[Box]] = None) -> list[str]:
+    """Кого камера робота не видит там, где должна: собеседника с точки кабинета и начальника со старта стенда.
+
+    Собеседник - первый манекен кабинета. Он должен быть в кадре при любой остановке робота в допуске цели
+    (:func:`stop_poses`). Кабинеты из :data:`ROOMS_WITHOUT_VIEW` не проверяются.
+    """
+    boxes = bf.floor_boxes() if boxes is None else boxes
+    obstacles = [*boxes, *(figure.box for figure in figures)]
+    problems: list[str] = []
+    by_room: dict[str, list[Figure]] = {}
+    for figure in figures:
+        by_room.setdefault(figure.room, []).append(figure)
+    for room in bf.ROOMS:
+        if room.id in ROOMS_WITHOUT_VIEW:
+            continue
+        if room.id not in by_room:
+            problems.append(f"{room.id}: в кабинете нет манекена - камере робота не на кого смотреть")
+            continue
+        talker = by_room[room.id][0]
+        for pose in stop_poses(bf.room_point(room)):
+            reason = camera_blind_to(talker, pose, obstacles)
+            if reason is not None:
+                problems.append(
+                    f"{talker.name}: камера робота у точки кабинета ({pose.x:.2f}; {pose.y:.2f}; "
+                    f"{math.degrees(pose.yaw):.0f}°) не видит собеседника - {reason}"
+                )
+                break
+    hall = by_room.get("hall", [])
+    if hall:
+        reason = camera_blind_to(hall[0], Pose2D(*HALL_START), obstacles)
+        if reason is not None:
+            problems.append(f"{hall[0].name}: камера робота со старта стенда не видит его - {reason}")
     return problems
 
 
@@ -308,12 +463,15 @@ def _visual(name: str, pose: str, geometry: str, color: str) -> str:
 
 
 def figure_model(figure: Figure) -> str:
-    """SDF-модель манекена: статическая, одно звено, коллизия-коробка и фигура из примитивов (лицом по +X модели)."""
-    k = figure.height / REFERENCE_HEIGHT
+    """SDF-модель манекена: статическая, одно звено, коллизия-коробка и фигура из примитивов (лицом по +X модели).
+
+    Сидящий сидит на стуле: бёдра вперёд, голени вниз, спинка стула за спиной. Начало модели у обоих - под головой.
+    """
+    k = figure.scale
     look = figure.look
 
-    def pose(x: float, y: float, z: float, roll: float = 0.0) -> str:
-        return f"{_n(x * k)} {_n(y * k)} {_n(z * k)} {_n(roll)} 0 0"
+    def pose(x: float, y: float, z: float, roll: float = 0.0, pitch: float = 0.0) -> str:
+        return f"{_n(x * k)} {_n(y * k)} {_n(z * k)} {_n(roll)} {_n(pitch)} 0"
 
     def box(sx: float, sy: float, sz: float) -> str:
         return f"<box><size>{_n(sx * k)} {_n(sy * k)} {_n(sz * k)}</size></box>"
@@ -330,29 +488,46 @@ def figure_model(figure: Figure) -> str:
     def ellipsoid(rx: float, ry: float, rz: float) -> str:
         return f"<ellipsoid><radii>{_n(rx * k)} {_n(ry * k)} {_n(rz * k)}</radii></ellipsoid>"
 
+    # Высоты частей тела: у сидящего торс, руки и голова ниже на одну и ту же величину.
+    drop = (REFERENCE_HEIGHT - SIT_TOP) if figure.sits else 0.0
     parts = []
     for side, sign in (("left", 1.0), ("right", -1.0)):
-        parts.append(_visual(f"shoe_{side}", pose(0.035, sign * 0.095, 0.035), box(0.25, 0.1, 0.07), SHOE_COLOR))
-        parts.append(_visual(f"leg_{side}", pose(0.0, sign * 0.095, 0.46), cylinder(0.062, 0.78), look.bottom))
+        if figure.sits:
+            parts.append(_visual(f"shoe_{side}", pose(0.39, sign * 0.095, 0.035), box(0.25, 0.1, 0.07), SHOE_COLOR))
+            parts.append(_visual(f"leg_{side}", pose(0.36, sign * 0.095, 0.29), cylinder(0.058, 0.44), look.bottom))
+            parts.append(
+                _visual(f"thigh_{side}", pose(0.17, sign * 0.095, 0.5, pitch=math.pi / 2), capsule(0.07, 0.3), look.bottom)
+            )
+        else:
+            parts.append(_visual(f"shoe_{side}", pose(0.035, sign * 0.095, 0.035), box(0.25, 0.1, 0.07), SHOE_COLOR))
+            parts.append(_visual(f"leg_{side}", pose(0.0, sign * 0.095, 0.46), cylinder(0.062, 0.78), look.bottom))
         parts.append(
-            _visual(f"arm_{side}", pose(0.0, sign * 0.235, 1.13, -sign * 0.12), capsule(0.045, 0.46), look.top)
+            _visual(f"arm_{side}", pose(0.0, sign * 0.235, 1.13 - drop, -sign * 0.12), capsule(0.045, 0.46), look.top)
         )
-        parts.append(_visual(f"hand_{side}", pose(0.0, sign * 0.27, 0.83), sphere(0.048), look.skin))
-        parts.append(_visual(f"eye_{side}", pose(0.09, sign * 0.033, 1.645), sphere(0.013), EYE_COLOR))
-    if look.coat:
+        parts.append(_visual(f"hand_{side}", pose(0.0, sign * 0.27, 0.83 - drop), sphere(0.048), look.skin))
+        parts.append(_visual(f"eye_{side}", pose(0.09, sign * 0.033, 1.645 - drop), sphere(0.013), EYE_COLOR))
+    if figure.sits:
+        parts.append(_visual("chair_seat", pose(-0.02, 0.0, 0.215), box(0.4, 0.42, 0.43), CHAIR_COLOR))
+        parts.append(_visual("chair_back", pose(-0.2, 0.0, 0.72), box(0.04, 0.42, 0.5), CHAIR_COLOR))
+    elif look.coat:
         parts.append(_visual("coat", pose(0.0, 0.0, 0.72), cylinder(0.19, 0.6), look.top))
-    parts.append(_visual("torso", pose(0.0, 0.0, 1.16), ellipsoid(0.125, 0.2, 0.31), look.top))
-    parts.append(_visual("neck", pose(0.0, 0.0, 1.5), cylinder(0.048, 0.09), look.skin))
-    parts.append(_visual("head", pose(0.0, 0.0, 1.63), ellipsoid(0.098, 0.088, 0.115), look.skin))
-    parts.append(_visual("hair", pose(-0.018, 0.0, 1.665), ellipsoid(0.103, 0.093, 0.1), look.hair))
-    size = f"{_n(BODY_DEPTH)} {_n(BODY_WIDTH)} {_n(figure.height)}"
+    parts.append(_visual("torso", pose(0.0, 0.0, 1.16 - drop), ellipsoid(0.125, 0.2, 0.31), look.top))
+    parts.append(_visual("neck", pose(0.0, 0.0, 1.5 - drop), cylinder(0.048, 0.09), look.skin))
+    parts.append(_visual("head", pose(0.0, 0.0, 1.63 - drop), ellipsoid(0.098, 0.088, 0.115), look.skin))
+    parts.append(_visual("hair", pose(-0.018, 0.0, 1.665 - drop), ellipsoid(0.103, 0.093, 0.1), look.hair))
+    if figure.sits:
+        depth, width = (SIT_FRONT + SIT_BACK) * k, SIT_WIDTH * k
+        centre = (SIT_FRONT - SIT_BACK) / 2 * k
+    else:
+        depth, width, centre = BODY_DEPTH, BODY_WIDTH, 0.0
+    size = f"{_n(depth)} {_n(width)} {_n(figure.top)}"
     return (
         f'    <model name="{figure.name}">\n'
         f"      <static>true</static>\n"
         f"      <pose>{_n(figure.x)} {_n(figure.y)} 0 0 0 {_n(figure.yaw)}</pose>\n"
         f'      <link name="body">\n'
         f'        <collision name="collision">\n'
-        f"          <pose>0 0 {_n(figure.height / 2)} 0 0 0</pose>\n"
+        f"          <pose>{_n(centre)} 0 {_n(figure.top / 2)} 0 0 0</pose>\n"
         f"          <geometry><box><size>{size}</size></box></geometry>\n"
         f"        </collision>\n" + "".join(parts) + "      </link>\n"
         "    </model>\n"
@@ -384,6 +559,7 @@ def figures_json(figures: Sequence[Figure]) -> str:
             "y": figure.y,
             "yaw": figure.yaw,
             "height": figure.height,
+            "sits": figure.sits,
             "look": figure.look.name,
         }
         for figure in figures
