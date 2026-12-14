@@ -193,18 +193,23 @@ def check_file(md: Path) -> list[tuple[int, str]]:
 
 
 def gitignored(paths: list[str]) -> set[str]:
-    """Пути, которые .gitignore исключает (секреты, .env, рантайм-каталоги): их в репо быть не должно."""
+    """Пути, которые .gitignore исключает (секреты, .env, рантайм-каталоги): их в репо быть не должно.
+
+    Пути идут в git байтами и через NUL (``-z``). Текстовый stdin на Windows превращал перевод строки в CR LF:
+    git получал путь с хвостом CR, правило .gitignore к нему не подходило, и исключённым оставался только
+    последний путь списка. На Linux (CI) сторож был зелёный, на Windows - красный без причины, как только
+    исключённых путей в документах стало два (14.12.2026).
+    """
     if not paths:
         return set()
     out = subprocess.run(
-        ["git", "check-ignore", "--stdin"],
+        ["git", "check-ignore", "--stdin", "-z"],
         cwd=ROOT,
-        input="\n".join(paths),
+        input="\0".join(paths).encode("utf-8"),
         capture_output=True,
-        text=True,
-        encoding="utf-8",
+        check=False,
     ).stdout
-    return {p.strip() for p in out.split("\n") if p.strip()}
+    return {path for path in out.decode("utf-8", errors="replace").split("\0") if path}
 
 
 def main() -> int:
