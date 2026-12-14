@@ -90,8 +90,12 @@ def step_label(call: "ToolCall") -> str:
 
 
 def expected_s(cls: str, call: "ToolCall") -> float:
-    """Ожидаемая длительность шага: замер ``CHAIN_EXPECTED_S``, до замера - срок класса (верхняя граница). У класса без
+    """Ожидаемая длительность шага: замер ``CHAIN_EXPECTED_S``, до замера - срок класса (верхняя граница). Поездка
+    (``LATE_SPOKEN_TOOLS``) - весь срок, что шаг её ждёт (``TRIP_WAIT_S``, rob_box_project#5632): со сроком класса
+    вереница с дорогой дольше двух минут закрывалась «Не успел за отведённое время.» и бросала остаток. У класса без
     срока (озвучка: срок задаёт длина речи) - текст вызова на скорость речи ``SPEECH_CHARS_PER_S_GUESS``."""
+    if call.tool in kn.LATE_SPOKEN_TOOLS:
+        return float(kn.TRIP_WAIT_S)
     if cls in kn.CHAIN_EXPECTED_S:
         return kn.CHAIN_EXPECTED_S[cls]
     timeout = kn.ACTION_CLASSES[cls].timeout_s

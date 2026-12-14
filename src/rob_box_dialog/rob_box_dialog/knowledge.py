@@ -713,11 +713,32 @@ MUSIC_ACTION_DEADLINE_S = MUSIC_START_WAIT_S + MUSIC_PREPARE_S
 #: класса, дедлайн хода (``TurnDeadline.grant``) — страховка позже, чтобы честный ``timeout`` не проиграл ему гонку.
 ACTION_GRACE_S = 1.0
 #: Классы, итог которых после закрытия хода (поздний ``done``/``rejected`` после ``timeout``) говорит код: музыка
-#: заиграла позже дедлайна — «Включаю музыку.», а не тишина после «пока не заиграла». Движение, выступление и прочее
-#: свои поздние итоги ведут иначе (обещание ``pending``, PlanEvent). Движение итог говорит в ходе: ход ждёт его весь
-#: срок класса (``turn.action_term``), транспорт - не меньше (``execute.transport_timeouts``, #4344); итог позже срока -
-#: это свой таймаут тула (цель Nav2 ждёт те же 120 с и отменяется), и поздняя фраза повторила бы «время вышло».
+#: заиграла позже дедлайна — «Включаю музыку.», а не тишина после «пока не заиграла». Выступление и прочее свои поздние
+#: итоги ведут иначе (обещание ``pending``, PlanEvent). У движения поздний итог - по тулу, а не по классу
+#: (:data:`LATE_SPOKEN_TOOLS`): в классе ``action.motion`` рядом с поездкой стоят стоп навигации, шаг на метр и карта -
+#: их итог ход ждёт весь срок класса (``turn.action_term``), транспорт - не меньше (``execute.transport_timeouts``,
+#: #4344).
 LATE_SPOKEN_CLASSES: Tuple[str, ...] = ("action.media",)
+#: Поездка к цели (rob_box_project#5632): тул едет минуты (стенд этажа 13.12: 49 м за 366 с), а срок класса - 120 с:
+#: тул отменял цель на ходу, и робот вставал посреди коридора. Ход такой тул ждёт только окно старта
+#: (:data:`TRIP_START_WINDOW_S`): за него приходят немедленные исходы («Не знаю точку», «Руль занят», «Я уже на
+#: точке», короткий доезд) и звучат, как раньше. Окно вышло - исполнитель закрывает ожидание обещанием ``pending``
+#: (``execute.Executor``: «Еду к точке …», :data:`NAV_STARTED`), ход закрыт, робот слушает дальше - «стой» в том числе.
+#: Итог тула приходит поздним исходом (``Executor.on_late``) и звучит теми же фразами кода («Приехал на точку …», «Не
+#: доехал до точки …»). Шаг вереницы обещанием не закрывается - следующий шаг начался бы в пути: он ждёт настоящий итог
+#: (:data:`TRIP_WAIT_S`). ``move_direction`` здесь нет: метр вперёд - секунды, итог в ходе.
+LATE_SPOKEN_TOOLS: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates")
+#: Окно старта поездки, с: дольше немедленных отказов тула (замок руля на холодном старте - до 2 с, сервер Nav2 - 1 с),
+#: короче промежуточной фразы хода (``PROGRESS_AFTER_S``): «Секунду, думаю.» перед «Еду к точке …» не звучит.
+TRIP_START_WINDOW_S = 3.0
+#: Потолок срока поездки у тула, с - контракт с тулом (``rob_box_mcp_tools.tools.navigation`` берёт число отсюда): срок
+#: тул считает по длине пути, но не дольше потолка. 15 минут - этаж 58 м с запасом больше двух раз.
+TRIP_TOOL_CEILING_S = 900.0
+#: Сколько тул тратит сверх срока поездки: замок руля, сервер и ответ на цель, гашение контроллера после неуспеха
+#: (#4435). Исполнитель и транспорт ждут итог поездки потолок + запас (:data:`TRIP_WAIT_S`): исход решает тул, а не
+#: обрыв ожидания.
+TRIP_WAIT_SLACK_S = 30.0
+TRIP_WAIT_S = TRIP_TOOL_CEILING_S + TRIP_WAIT_SLACK_S
 
 ACTION_CLASSES: Mapping[str, ActionClass] = MappingProxyType({
     # данные → обратно LLM (≤ LLM_QUERY_ITERATIONS_MAX итераций), фраза — речь LLM; поиск 15 с, прерываемо
@@ -726,7 +747,8 @@ ACTION_CLASSES: Mapping[str, ActionClass] = MappingProxyType({
     "action.local": ActionClass(3.0, False, "owner_event", _keys("local", "done", "rejected", "timeout")),
     # request_music, dj_set, play_sound: /voice/music/event started|rejected ≤ MUSIC_ACTION_DEADLINE_S; старт не прерывается
     "action.media": ActionClass(MUSIC_ACTION_DEADLINE_S, False, "/voice/music/event", _keys("media", "done", "rejected", "timeout")),
-    # Nav2 до 120 с, непрерываемо (кроме Tier-1 «стой»); «Еду к…» — обещание по pending
+    # Nav2 и карта до 120 с, непрерываемо (кроме Tier-1 «стой»); поездка к цели дольше - по тулу (LATE_SPOKEN_TOOLS):
+    # «Еду к точке…» - обещание ``pending`` по окну старта, итог - поздним исходом
     "action.motion": ActionClass(
         120.0, False, "nav2_result",
         _keys("motion", "done", "rejected", "timeout", "cancelled", pending="started"),
@@ -1660,10 +1682,15 @@ NAME_FACT_WORDS: Mapping[str, FrozenSet[str]] = MappingProxyType({
                           "меня", "мое", "мой", "как", "теперь", "у"}),
 })
 NAME_IN_PROFILE_REASON = "name_in_profile"
-#: Исход без своей фразы при любом статусе: о нём говорит другой результат той же команды. Факт-имя
-#: (:data:`NAME_IN_PROFILE_REASON`) разделяет судьбу ``register_speaker``, и его фраза («Мы знакомы…», «Запомнил тебя,
-#: …», «Не смог запомнить голос.») - об имени тоже; вторая фраза об одном и том же не нужна.
-VOICED_BY_OTHER_REASONS: Tuple[str, ...] = (NAME_IN_PROFILE_REASON,)
+#: Поездку вытеснила новая цель (rob_box_project#5632): человек сам послал робота в другое место, пока тот ехал. Вид
+#: исхода и причина отказа в данных тула (``outcome``, ``reason``) - контракт с тулом поездки. Своей фразы у исхода
+#: нет: о том, куда робот едет, говорит новая поездка, а «Не доехал до точки А» поверх «Еду к точке Б» - шум.
+NAV_PREEMPTED = "preempted"
+#: Исход без своей фразы при любом статусе: о нём говорит другой результат. Факт-имя (:data:`NAME_IN_PROFILE_REASON`)
+#: разделяет судьбу ``register_speaker`` той же команды, и его фраза («Мы знакомы…», «Запомнил тебя, …», «Не смог
+#: запомнить голос.») - об имени тоже; вторая фраза об одном и том же не нужна. Вытесненная поездка
+#: (:data:`NAV_PREEMPTED`) - о ней говорит поездка, что её вытеснила.
+VOICED_BY_OTHER_REASONS: Tuple[str, ...] = (NAME_IN_PROFILE_REASON, NAV_PREEMPTED)
 
 
 @dataclass(frozen=True)
@@ -1829,7 +1856,16 @@ NAV_DONE = ByData((NAV_ARRIVAL_FIELD,), {
     (NAV_ALREADY_THERE,): "motion.already_there", (NAV_ARRIVED,): "motion.arrived",
 })
 NAV_FAILED = ByData((NAV_OUTCOME_FIELD,), {(kind,): f"motion.not_reached.{kind}" for kind in NAV_FAILURE_OUTCOMES})
-NAV_TOOL_PHRASES: Mapping[str, Any] = MappingProxyType({"done": NAV_DONE, "rejected": NAV_FAILED})
+#: Обещание поездки (:data:`LATE_SPOKEN_TOOLS`, rob_box_project#5632): окно старта вышло, а тул едет. Данных тула ещё
+#: нет, и точку фраза называет словом вызова - аргументом :data:`NAV_WAYPOINT_ARG`, как его дала модель (имя из реестра
+#: точек, слот ``{target}``, тул отдаёт только с итогом). Вызов без имени (поездка по координатам) - «Еду.». Обещание
+#: самого тула с точкой в данных (``target``) - фраза класса «Еду к {target}.».
+NAV_WAYPOINT_ARG = "waypoint"
+NAV_STARTED = ByData((NAV_TARGET_FIELD, NAV_WAYPOINT_ARG), {
+    (False, True): "motion.trip_started", (False, False): "motion.trip_started_unnamed",
+}, present=(NAV_TARGET_FIELD, NAV_WAYPOINT_ARG))
+NAV_TOOL_PHRASES: Mapping[str, Any] = MappingProxyType({"done": NAV_DONE, "rejected": NAV_FAILED,
+                                                        "pending": NAV_STARTED})
 #: Стоп навигации (``stop_navigation``, #3789): тул в классе ``action.motion``, но «Приехал.»/«Не могу поехать.»/«Не
 #: доехал — время вышло.» класса о стопе - ложь (HIL 04.11 21:51:18: активной цели нет, тул ответил ``no_active_goal``,
 #: робот сказал «Приехал.»). Фразу строит код по виду исхода отмены в поле :data:`NAV_OUTCOME_FIELD` (кладёт тул:
