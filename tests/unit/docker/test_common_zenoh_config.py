@@ -11,7 +11,7 @@
 
 * Main Pi:   listen ``tcp/10.1.1.10:7447``, connect ``tcp/zenoh.robbox.online:7447``
 * Vision Pi: listen ``tcp/10.1.1.11:7447``, connect ``tcp/10.1.1.10:7447#iface=eth0``
-* сессии нод: ``tcp/<IP узла>:7447#so_sndbuf=16777216;so_rcvbuf=16777216``
+* сессии нод: ``tcp/<IP узла>:7447`` (до #5417 - с хвостом ``#so_sndbuf=16777216;so_rcvbuf=16777216``)
 
 Плюс гард issue #3669: у роутеров нет ``storage_manager`` на ключ ``robots/**`` —
 иначе каждый роутер подписан на весь трафик робота, и соседи шлют ему сырые
@@ -184,10 +184,26 @@ def test_session_config_points_at_local_router(pi: str, tmp_path: Path) -> None:
     assert res.returncode == 0, res.stdout + res.stderr
     text = out.read_text(encoding="utf-8")
     assert "${" not in text
-    assert _endpoints(text, "connect") == [
-        f"tcp/{EXPECTED[pi]['ip']}:7447#so_sndbuf=16777216;so_rcvbuf=16777216",
-    ]
+    assert _endpoints(text, "connect") == [f"tcp/{EXPECTED[pi]['ip']}:7447"]
     assert re.search(r'^\s*namespace: "robots/RBXU100001",', text, re.M)
+
+
+@pytest.mark.parametrize("template", [ROUTER_TEMPLATE, SESSION_TEMPLATE], ids=lambda path: path.name)
+def test_templates_do_not_pin_socket_buffer_sizes(template: Path) -> None:
+    """issue #5417: размер буфера сокета шаблон не задаёт - ни хвостом endpoint'а, ни ключом ``link.tcp``.
+
+    ``#so_sndbuf=16777216;so_rcvbuf=16777216`` стоял в шаблоне сессии с 05.03.2026 как «защита» больших
+    сообщений rtabmap. Ядро обрезает заданный размер до ``net.core.wmem_max`` / ``rmem_max`` (на платах 212992)
+    и выключает для сокета автоподбор. Узел получал 425984 байта вместо 16 МБ; без параметра ядро даёт на
+    передачу 2,6 МБ сразу и 4 МБ под нагрузкой, на приём - до 6 МБ. «Защита» делала буфер меньше, чем он был бы
+    без неё (замер на трёх платах 14.12.2026, #5417). Нужен буфер больше - сначала лимиты хоста, потом параметр.
+    """
+    body = _strip_comments(template.read_text(encoding="utf-8"))
+    found = sorted(set(re.findall(r"so_(?:snd|rcv)buf", body)))
+    assert not found, (
+        f"{template.name}: вернулся размер буфера сокета ({', '.join(found)}). Без поднятых net.core.wmem_max / "
+        "rmem_max на платах ядро обрежет его до 425984 байт и выключит автоподбор (#5417)"
+    )
 
 
 @needs_bash
