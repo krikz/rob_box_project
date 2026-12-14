@@ -93,10 +93,10 @@ export interface MapPanelOptions {
   /** С какого расстояния на неё смотрят, м: от него считаются кнопки и текст. */
   distanceM: number;
   /**
-   * Полоса у верхнего края области карты, занятая чужим (вставка камеры), м: карта, которая умещается под
-   * ней, под неё и встаёт (nav/map_panel_view.ts, `PanelSize.clearTop`).
+   * Правый верхний угол области карты, занятый чужим (вставка камеры), м: карта встаёт под ним или слева от него
+   * (nav/map_panel_view.ts, `PanelSize.clear`).
    */
-  clearTopM?: number;
+  clearCorner?: { width: number; height: number };
 }
 
 export interface MapPanelHandle {
@@ -212,7 +212,7 @@ function arrowGeometry(length: number): THREE.BufferGeometry {
 
 export function createMapPanel(opts: MapPanelOptions): MapPanelHandle {
   const layout = layoutMapPanel(opts.size, opts.distanceM);
-  const area: PanelSize = { width: layout.map.width, height: layout.map.height, clearTop: opts.clearTopM ?? 0 };
+  const area: PanelSize = { width: layout.map.width, height: layout.map.height, clear: opts.clearCorner };
   const unit = opts.distanceM / 1000; // 1 dmm в метрах панели
   const controller = new MapPanelController({
     size: area,
