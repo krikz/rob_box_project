@@ -1,23 +1,16 @@
-// Тесты status HUD (Wave 3.A / R8): разбор robot_status и формат строк.
-// Только чистая логика — без Three.js и canvas.
+// Таблица статуса мостика: разбор robot_status и то, что таблица рисует (issue #5762).
+// Состав ячеек, раскладка и кегли — чистая логика, её тесты в status_cells.test.ts.
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import {
-  parseRobotStatus,
-  formatStatusLines,
-  formatSupervisorLines,
-  SUPERVISOR_DEGRADED_NOTE,
-  BATTERY_LOW_PCT,
-  WIFI_WEAK_DBM,
-  RTT_WARN_MS,
-  RTT_BAD_MS,
   STATUS_HUD_CANVAS_H,
   STATUS_HUD_CANVAS_W,
-  STATUS_HUD_COLUMNS,
-  STATUS_HUD_SIZE_M,
-  statusGridLayout,
-  type RobotStatus
-} from "../src/scene/status_hud";
+  STATUS_LABEL_PX,
+  STATUS_VALUE_MIN_PX,
+  STATUS_VALUE_PX,
+  WARN_PLAQUE_MS
+} from "../src/scene/status_cells";
+import { createStatusHud, parseRobotStatus, STATUS_HUD_SIZE_M, type RobotStatus } from "../src/scene/status_hud";
 import { parseSupervisorState } from "../src/state/supervisor_state";
 
 const hex = (s: string) => new Uint8Array(s.match(/../g)!.map((b) => parseInt(b, 16)));
@@ -43,9 +36,6 @@ const status = (over: Partial<RobotStatus> = {}): RobotStatus => ({
   ...over
 });
 
-const valueOf = (lines: ReturnType<typeof formatStatusLines>, label: string) =>
-  lines.find((l) => l.label === label)!;
-
 describe("parseRobotStatus", () => {
   it("decodes a real server payload", () => {
     const s = parseRobotStatus(STATUS_PAYLOAD)!;
@@ -70,223 +60,231 @@ describe("parseRobotStatus", () => {
   });
 });
 
-describe("formatStatusLines — battery", () => {
-  it("shows percent when the source reports it", () => {
-    const line = valueOf(formatStatusLines(status({ battery_pct: 76 }), null), "BAT");
-    expect(line.value).toBe("76%");
-    expect(line.level).toBe("ok");
-  });
-
-  it("marks a low battery bad", () => {
-    const line = valueOf(formatStatusLines(status({ battery_pct: BATTERY_LOW_PCT }), null), "BAT");
-    expect(line.level).toBe("bad");
-  });
-
-  it("falls back to volts when percent is unavailable", () => {
-    const line = valueOf(formatStatusLines(status({ battery_pct: -1, battery_v: 24.14 }), null), "BAT");
-    expect(line.value).toBe("24.1 V");
-  });
-
-  it("shows a dash when no battery source exists", () => {
-    const line = valueOf(formatStatusLines(status({ battery_pct: -1, battery_v: null }), null), "BAT");
-    expect(line.value).toBe("—");
-    expect(line.level).toBe("unknown");
-  });
-});
-
-describe("formatStatusLines — wifi", () => {
-  it("shows dBm", () => {
-    expect(valueOf(formatStatusLines(status({ wifi_rssi: -48 }), null), "WIFI").value).toBe("-48 dBm");
-  });
-
-  it("warns on a weak link", () => {
-    expect(valueOf(formatStatusLines(status({ wifi_rssi: WIFI_WEAK_DBM }), null), "WIFI").level).toBe("warn");
-  });
-
-  it("treats sentinel 0 as no source", () => {
-    const line = valueOf(formatStatusLines(status({ wifi_rssi: 0 }), null), "WIFI");
-    expect(line.value).toBe("—");
-    expect(line.level).toBe("unknown");
-  });
-});
-
-describe("formatStatusLines — rtt", () => {
-  it("shows a dash before the first pong", () => {
-    expect(valueOf(formatStatusLines(status(), null), "RTT").value).toBe("—");
-  });
-
-  it("is ok below the comfort budget", () => {
-    expect(valueOf(formatStatusLines(status(), 40), "RTT").level).toBe("ok");
-  });
-
-  it("warns at the ADR-0027 comfort limit", () => {
-    expect(valueOf(formatStatusLines(status(), RTT_WARN_MS), "RTT").level).toBe("warn");
-  });
-
-  it("is bad past the tolerable limit", () => {
-    expect(valueOf(formatStatusLines(status(), RTT_BAD_MS), "RTT").level).toBe("bad");
-  });
-});
-
-describe("formatStatusLines — mode and speed", () => {
-  it("renders speed with two decimals", () => {
-    expect(valueOf(formatStatusLines(status({ vel_linear: 0.4242 }), null), "SPD").value).toBe("0.42 m/s");
-  });
-
-  it("marks emergency mode bad (строка переименована в TELEOP, AV-17)", () => {
-    expect(valueOf(formatStatusLines(status({ mode: "emergency" }), null), "TELEOP").level).toBe("bad");
-  });
-
-  it("renders every row as unknown before the first status frame", () => {
-    const lines = formatStatusLines(null, null);
-    // BAT, WIFI, SPD, RTT, FPS, MODE = 6 строк.
-    expect(lines).toHaveLength(6);
-    expect(lines.every((l) => l.level === "unknown" && l.value === "—")).toBe(true);
-  });
-});
-
-describe("formatStatusLines — fps (AV-25)", () => {
-  it("renders dash and unknown before the first frame sample", () => {
-    const line = valueOf(formatStatusLines(status(), null, null), "FPS");
-    expect(line.value).toBe("—");
-    expect(line.level).toBe("unknown");
-  });
-
-  it("treats 0 / negative fps as 'no data' (unknown)", () => {
-    expect(valueOf(formatStatusLines(status(), null, 0), "FPS").level).toBe("unknown");
-    expect(valueOf(formatStatusLines(status(), null, -1), "FPS").level).toBe("unknown");
-  });
-
-  it("treats non-finite fps as 'no data'", () => {
-    expect(valueOf(formatStatusLines(status(), null, NaN), "FPS").level).toBe("unknown");
-    expect(valueOf(formatStatusLines(status(), null, Infinity), "FPS").level).toBe("unknown");
-  });
-
-  it("rounds fps to integer for display", () => {
-    expect(valueOf(formatStatusLines(status(), null, 89.6), "FPS").value).toBe("90");
-    expect(valueOf(formatStatusLines(status(), null, 60.4), "FPS").value).toBe("60");
-  });
-
-  it("marks fps below 15 as bad (red)", () => {
-    expect(valueOf(formatStatusLines(status(), null, 14), "FPS").level).toBe("bad");
-  });
-
-  it("marks fps 15..29 as warn (yellow)", () => {
-    expect(valueOf(formatStatusLines(status(), null, 15), "FPS").level).toBe("warn");
-    expect(valueOf(formatStatusLines(status(), null, 29), "FPS").level).toBe("warn");
-  });
-
-  it("marks fps >= 30 as ok (green)", () => {
-    expect(valueOf(formatStatusLines(status(), null, 30), "FPS").level).toBe("ok");
-    expect(valueOf(formatStatusLines(status(), null, 90), "FPS").level).toBe("ok");
-  });
-
-  it("FPS row appears after RTT and before TELEOP (AV-17: MODE → TELEOP)", () => {
-    const labels = formatStatusLines(status(), 50, 72).map((l) => l.label);
-    const rtt = labels.indexOf("RTT");
-    const fps = labels.indexOf("FPS");
-    const teleop = labels.indexOf("TELEOP");
-    expect(fps).toBe(rtt + 1);
-    expect(teleop).toBe(fps + 1);
-    expect(labels).not.toContain("MODE");
-  });
-});
-// ---------------------------------------------------------------------------
-// AV-17: supervisor-строки HUD (MODE аватара + FLOOR T / FLOOR V).
-// ---------------------------------------------------------------------------
-
-describe("formatSupervisorLines (AV-17)", () => {
-  const st = (over: Record<string, unknown> = {}) =>
-    parseSupervisorState({
-      mode: "avatar_present",
-      teleop_floor: { client_id: "quest-1", since_ms: 1 },
-      voice_floor: null,
-      since_ms: 5,
-      ...over
-    })!;
-
-  it("до первого STATE_UPDATE все три строки = «?» / unknown", () => {
-    const lines = formatSupervisorLines(null, null, "unknown", "unknown");
-    expect(lines.map((l) => l.label)).toEqual(["MODE", "FLOOR T", "FLOOR V"]);
-    expect(lines.every((l) => l.value === "?" && l.level === "unknown")).toBe(true);
-  });
-
-  it("MODE берётся из supervisor-режима, а не из robot_status", () => {
-    const lines = formatSupervisorLines(st({ mode: "mixed" }), "quest-1", "my", "free");
-    expect(valueOf(lines, "MODE").value).toBe("mixed");
-  });
-
-  it("свой teleop-floor → my/ok, чужой voice-floor → other/warn", () => {
-    const lines = formatSupervisorLines(st(), "quest-1", "my", "other");
-    expect(valueOf(lines, "FLOOR T")).toMatchObject({ value: "my", level: "ok" });
-    expect(valueOf(lines, "FLOOR V")).toMatchObject({ value: "other", level: "warn" });
-  });
-
-  it("свободный floor → free/ok (это знание, не догадка)", () => {
-    const lines = formatSupervisorLines(st(), "quest-1", "free", "free");
-    expect(valueOf(lines, "FLOOR T")).toMatchObject({ value: "free", level: "ok" });
-  });
-
-  it("floor занят, но myClientId неизвестен → «?»/unknown, не free", () => {
-    const lines = formatSupervisorLines(st(), null, "unknown", "unknown");
-    expect(valueOf(lines, "FLOOR T")).toMatchObject({ value: "?", level: "unknown" });
-  });
-
-  it("mode=off помечается warn (аватар выключен)", () => {
-    const lines = formatSupervisorLines(st({ mode: "off" }), "quest-1", "free", "free");
-    expect(valueOf(lines, "MODE").level).toBe("warn");
-  });
-
-  it("degraded-плашка про v1 явно называет отсутствие координации", () => {
-    expect(SUPERVISOR_DEGRADED_NOTE).toMatch(/v1/);
-    expect(SUPERVISOR_DEGRADED_NOTE.toLowerCase()).toContain("no coordination");
-  });
-});
-
-describe("NET line (issue #3150)", () => {
-  it("absent until the meter is wired (null)", () => {
-    expect(formatStatusLines(null, null, null).find((l) => l.label === "NET")).toBeUndefined();
-  });
-  it("shows kbit/s and Mbit/s", () => {
-    expect(valueOf(formatStatusLines(null, null, null, 412.6), "NET").value).toBe("413 kbit/s");
-    expect(valueOf(formatStatusLines(null, null, null, 2400), "NET").value).toBe("2.4 Mbit/s");
-  });
-});
-
-describe("statusGridLayout (HUD-полоса над экраном-стеной)", () => {
-  it("canvas keeps the sprite's aspect (text is not stretched)", () => {
+describe("таблица статуса: канвас", () => {
+  it("пропорции канваса равны пропорциям спрайта — текст не растянут", () => {
     expect(STATUS_HUD_CANVAS_W / STATUS_HUD_CANVAS_H).toBeCloseTo(STATUS_HUD_SIZE_M.x / STATUS_HUD_SIZE_M.y, 5);
   });
+});
 
-  it("all 11 lines (MODE…NAV) fit in 3 rows, cells inside the canvas and not overlapping", () => {
-    const cells = statusGridLayout(11);
-    expect(cells).toHaveLength(11);
-    const rows = new Set(cells.map((c) => c.y));
-    expect(rows.size).toBe(Math.ceil(11 / STATUS_HUD_COLUMNS));
-    for (const c of cells) {
-      expect(c.x).toBeGreaterThanOrEqual(0);
-      expect(c.y).toBeGreaterThanOrEqual(0);
-      expect(c.x + c.w).toBeLessThanOrEqual(STATUS_HUD_CANVAS_W);
-      expect(c.y + c.h).toBeLessThanOrEqual(STATUS_HUD_CANVAS_H);
-    }
-    for (let i = 0; i < cells.length; i += 1) {
-      for (let j = i + 1; j < cells.length; j += 1) {
-        const a = cells[i];
-        const b = cells[j];
-        const overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-        expect(overlap).toBe(false);
+interface DrawnText {
+  text: string;
+  px: number;
+  align: string;
+  fill: string;
+  x: number;
+  y: number;
+  maxWidth: number | undefined;
+}
+
+describe("таблица статуса: что нарисовано", () => {
+  const drawn: DrawnText[] = [];
+  const frames: Array<{ stroke: string; lineWidth: number }> = [];
+  const texts = (): string[] => drawn.map((item) => item.text);
+
+  beforeAll(() => {
+    const stubContext = {
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      font: "",
+      textAlign: "left",
+      textBaseline: "",
+      fillRect: () => {},
+      fillText(this: { font: string; textAlign: string; fillStyle: string }, text: string, x: number, y: number, maxWidth?: number) {
+        drawn.push({ text, px: Number(/(\d+)px/.exec(this.font)?.[1]), align: this.textAlign, fill: this.fillStyle, x, y, maxWidth });
+      },
+      clearRect: () => {
+        drawn.length = 0;
+        frames.length = 0;
+      },
+      strokeRect(this: { strokeStyle: string; lineWidth: number }) {
+        frames.push({ stroke: this.strokeStyle, lineWidth: this.lineWidth });
+      },
+      // Шрифт шлема: знак 0,6 кегля, как в расчёте раскладки.
+      measureText(this: { font: string }, text: string) {
+        return { width: [...text].length * Number(/(\d+)px/.exec(this.font)?.[1]) * 0.6 };
       }
-    }
+    } as unknown as CanvasRenderingContext2D;
+    HTMLCanvasElement.prototype.getContext = function () {
+      return stubContext;
+    } as unknown as typeof HTMLCanvasElement.prototype.getContext;
   });
 
-  it("alert banner pushes the grid down instead of covering it", () => {
-    const top = 68;
-    const cells = statusGridLayout(11, STATUS_HUD_CANVAS_W, STATUS_HUD_CANVAS_H, top);
-    for (const c of cells) expect(c.y).toBeGreaterThanOrEqual(top);
-    expect(Math.max(...cells.map((c) => c.y + c.h))).toBeLessThanOrEqual(STATUS_HUD_CANVAS_H);
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   });
 
-  it("empty → no cells", () => {
-    expect(statusGridLayout(0)).toEqual([]);
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const supervisor = parseSupervisorState({
+    mode: "avatar_present",
+    teleop_floor: { client_id: "quest:me", since_ms: 1 },
+    voice_floor: null,
+    since_ms: 1
+  })!;
+
+  it("без данных: шесть подписей, шесть прочерков, подпись слева, значение у правого края", () => {
+    const hud = createStatusHud();
+    expect(texts()).toEqual(["РУЛЬ", "?", "СВЯЗЬ", "—", "ЗАРЯД", "—", "ХОД", "—", "WI-FI", "—", "КАДРЫ", "—"]);
+    drawn.forEach((item, index) => {
+      const isLabel = index % 2 === 0;
+      expect(item.px, item.text).toBe(isLabel ? STATUS_LABEL_PX : STATUS_VALUE_PX);
+      expect(item.align, item.text).toBe(isLabel ? "left" : "right");
+    });
+    // Два ряда: первые три ячейки на одной высоте, остальные три — на другой.
+    const rows = drawn.map((item) => item.y);
+    expect(new Set(rows.slice(0, 6)).size).toBe(1);
+    expect(new Set(rows.slice(6)).size).toBe(1);
+    expect(rows[6]).toBeGreaterThan(rows[0]);
+    hud.dispose();
+  });
+
+  it("с данными: значения по-русски и в цвете своего уровня", () => {
+    const hud = createStatusHud();
+    hud.setSupervisor(supervisor, "quest:me");
+    hud.setStatus(status({ battery_pct: 18, vel_linear: 0.15, wifi_rssi: -80 }));
+    vi.advanceTimersByTime(1000);
+    hud.setRtt(35);
+    vi.advanceTimersByTime(1000);
+    hud.setFps(72);
+    vi.advanceTimersByTime(1000);
+
+    expect(texts()).toEqual(["РУЛЬ", "МОЙ", "СВЯЗЬ", "35 мс", "ЗАРЯД", "18%", "ХОД", "0.15 м/с", "WI-FI", "-80 дБм", "КАДРЫ", "72"]);
+    const fillOf = (text: string): string => drawn.find((item) => item.text === text)!.fill;
+    expect(fillOf("МОЙ")).toBe("#2ec27e");
+    expect(fillOf("18%")).toBe("#e01b24");
+    expect(fillOf("-80 дБм")).toBe("#f5c211");
+    hud.dispose();
+  });
+
+  it("значение не вылезает из ячейки: ширина ограничена, кегль не ниже наименьшего", () => {
+    const hud = createStatusHud();
+    hud.setSupervisor(null, null, { degraded: true });
+    const wheel = drawn.find((item) => item.text === "БЕЗ АРБИТРА")!;
+    expect(wheel.px).toBeLessThan(STATUS_VALUE_PX);
+    expect(wheel.px).toBeGreaterThanOrEqual(STATUS_VALUE_MIN_PX);
+    expect([...wheel.text].length * wheel.px * 0.6).toBeLessThanOrEqual(wheel.maxWidth!);
+    for (const item of drawn.filter((_, index) => index % 2 === 1)) expect(item.maxWidth, item.text).toBeGreaterThan(0);
+    hud.dispose();
+  });
+
+  it("тревога: плашка на месте второго ряда, первый ряд остаётся полным кеглем", () => {
+    const hud = createStatusHud();
+    hud.setStatus(status());
+    const rowY = drawn.find((item) => item.text === "ХОД")!.y;
+    hud.setAlert({ text: "Робот не отвечает — руль недоступен", level: "error" });
+
+    expect(texts()).toEqual(["РУЛЬ", "?", "СВЯЗЬ", "—", "ЗАРЯД", "80%", "Робот не отвечает — руль недоступен"]);
+    const plaque = drawn[drawn.length - 1];
+    expect(plaque.y).toBeCloseTo(rowY, 6);
+    expect(plaque.px).toBe(STATUS_VALUE_PX);
+    expect(drawn.slice(0, 6).map((item) => item.px)).toEqual([
+      STATUS_LABEL_PX, STATUS_VALUE_PX, STATUS_LABEL_PX, STATUS_VALUE_PX, STATUS_LABEL_PX, STATUS_VALUE_PX
+    ]);
+
+    // Тревога стоит, пока активна.
+    vi.advanceTimersByTime(WARN_PLAQUE_MS * 3);
+    hud.setRtt(20);
+    vi.advanceTimersByTime(1000);
+    expect(texts()).toContain("Робот не отвечает — руль недоступен");
+    expect(texts()).not.toContain("ХОД");
+
+    hud.setAlert(null);
+    expect(texts()).toEqual(["РУЛЬ", "?", "СВЯЗЬ", "20 мс", "ЗАРЯД", "80%", "ХОД", "0.00 м/с", "WI-FI", "-50 дБм", "КАДРЫ", "—"]);
+    hud.dispose();
+  });
+
+  it("предупреждение: плашка на несколько секунд, потом второй ряд возвращается, а кант остаётся жёлтым", () => {
+    const hud = createStatusHud();
+    hud.setStatus(status());
+    const calm = frames[frames.length - 1];
+    hud.setAlert({ text: "Слабый Wi-Fi — связь с роботом нестабильна", level: "warn" });
+    expect(texts()).toContain("Слабый Wi-Fi — связь с роботом нестабильна");
+    expect(texts()).not.toContain("WI-FI");
+    expect(frames[frames.length - 1]).toEqual(calm);
+
+    vi.advanceTimersByTime(WARN_PLAQUE_MS - 1);
+    expect(texts()).not.toContain("WI-FI");
+
+    const before = hud.redrawCount();
+    vi.advanceTimersByTime(1);
+    expect(hud.redrawCount()).toBe(before + 1);
+    expect(texts()).not.toContain("Слабый Wi-Fi — связь с роботом нестабильна");
+    expect(texts()).toContain("WI-FI");
+    const reminder = frames[frames.length - 1];
+    expect(reminder.stroke).toBe("#f5c211");
+    expect(reminder.lineWidth).toBeGreaterThan(calm.lineWidth);
+
+    // Предупреждение снято — кант прежний.
+    hud.setAlert(null);
+    expect(frames[frames.length - 1]).toEqual(calm);
+    hud.dispose();
+  });
+
+  it("то же предупреждение, присланное ещё раз, отсчёт не начинает заново; другое — начинает", () => {
+    const hud = createStatusHud();
+    hud.setAlert({ text: "Батарея 19% — пора на зарядку", level: "warn" });
+    vi.advanceTimersByTime(WARN_PLAQUE_MS - 1000);
+    hud.setAlert({ text: "Батарея 19% — пора на зарядку", level: "warn" });
+    vi.advanceTimersByTime(1000);
+    expect(texts()).not.toContain("Батарея 19% — пора на зарядку");
+    expect(texts()).toContain("ХОД");
+
+    hud.setAlert({ text: "Батарея 18% — пора на зарядку", level: "warn" });
+    expect(texts()).toContain("Батарея 18% — пора на зарядку");
+    expect(texts()).not.toContain("ХОД");
+    vi.advanceTimersByTime(WARN_PLAQUE_MS);
+    expect(texts()).toContain("ХОД");
+    hud.dispose();
+  });
+
+  it("таймер плашки один: тревога поверх предупреждения его снимает — ей он не нужен", () => {
+    const hud = createStatusHud();
+    hud.setAlert({ text: "Слабый Wi-Fi", level: "warn" });
+    expect(vi.getTimerCount()).toBe(1);
+    hud.setAlert({ text: "Батарея 18% — пора на зарядку", level: "warn" });
+    expect(vi.getTimerCount()).toBe(1);
+    hud.setAlert({ text: "Робот не отвечает — руль недоступен", level: "error" });
+    expect(vi.getTimerCount()).toBe(0);
+    hud.dispose();
+  });
+
+  it("длинная тревога: текст не мельче наименьшего кегля и не шире плашки", () => {
+    const hud = createStatusHud();
+    hud.setAlert({ text: "Робот не едет (команда 0.15 м/с, 0.00 рад/с) — возможно застрял", level: "error" });
+    const plaque = drawn[drawn.length - 1];
+    expect(plaque.px).toBe(STATUS_VALUE_MIN_PX);
+    expect(plaque.text.startsWith("Робот не едет")).toBe(true);
+    expect([...plaque.text].length * plaque.px * 0.6).toBeLessThanOrEqual(plaque.maxWidth!);
+    expect(plaque.maxWidth!).toBeLessThan(STATUS_HUD_CANVAS_W);
+    hud.dispose();
+  });
+
+  it("цель навигации занимает шестую ячейку; длинная — две колонки вместо Wi-Fi", () => {
+    const hud = createStatusHud();
+    hud.setStatus(status());
+    hud.setNav({ label: "NAV", value: "ЕДЕТ 2.8 м", level: "ok" });
+    expect(texts().slice(-4)).toEqual(["WI-FI", "-50 дБм", "ЦЕЛЬ", "ЕДЕТ 2.8 м"]);
+
+    hud.setNav({ label: "NAV", value: "НЕ ДОЕХАЛ: 5.4 м", level: "bad" });
+    expect(texts().slice(-4)).toEqual(["ХОД", "0.00 м/с", "ЦЕЛЬ", "НЕ ДОЕХАЛ: 5.4 м"]);
+    expect(texts()).not.toContain("WI-FI");
+    expect(drawn[drawn.length - 1].px).toBe(STATUS_VALUE_PX);
+
+    hud.setNav(null);
+    expect(texts().slice(-4)).toEqual(["WI-FI", "-50 дБм", "КАДРЫ", "—"]);
+    hud.dispose();
+  });
+
+  it("после dispose таймер плашки таблицу не трогает", () => {
+    const hud = createStatusHud();
+    hud.setAlert({ text: "Слабый Wi-Fi", level: "warn" });
+    const count = hud.redrawCount();
+    hud.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(WARN_PLAQUE_MS * 2);
+    expect(hud.redrawCount()).toBe(count);
   });
 });

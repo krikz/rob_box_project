@@ -210,7 +210,7 @@ describe("bandwidth meter", () => {
     m.recordFrame("nope", 100);
     m.tick(1000);
     m.tick(1000);
-    expect(m.totalKbps()).toBe(0);
+    expect(m.view().totalKbps).toBe(0);
   });
 
   it("notifies listeners on tick and on edits", () => {
@@ -364,7 +364,6 @@ describe("service streams (issue #5660)", () => {
     const rowsKbps = view.streams.reduce((sum, s) => sum + s.kbps, 0);
     expect(view.streams.find((s) => s.topic === "robot_status")).toBeUndefined();
     expect(view.totalKbps).toBeGreaterThan(rowsKbps);
-    expect(m.totalKbps()).toBeCloseTo(view.totalKbps, 9);
   });
 });
 

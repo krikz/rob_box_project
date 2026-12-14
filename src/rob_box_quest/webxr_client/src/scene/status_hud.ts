@@ -1,20 +1,43 @@
-// Status HUD (Wave 3.A / ADR-0027 R8): battery, Wi-Fi, скорость, режим, RTT.
-// + AV-17: MODE (avatar_supervisor), FLOOR T / FLOOR V.
+// Таблица статуса мостика: шесть крупных значений над экраном-стеной (issue #5762, часть #5550).
 //
-// Живёт в «шапке» над экраном-стеной: широкая полоса-таблица (4 колонки ×
-// N строк) над рамкой видео, левая часть HUD-полосы мостика (справа от неё
-// — голос и ARM, см. HUD_STRIP в captain_bridge.ts). Раньше это был узкий
-// столбец 1.1 × 0.69 м, который наезжал на верх видео и торчал выше потолка.
-// Sprite всегда повёрнут к оператору, поэтому читается из любой позы.
+// РУЛЬ, СВЯЗЬ, ЗАРЯД в первом ряду; ХОД, WI-FI и шестая ячейка (ЦЕЛЬ → СБОРКА → КАДРЫ, по важности) — во втором.
+// Живёт в «шапке» над экраном-стеной: левый слот HUD-полосы мостика (справа от неё — голос и взвод, см. HUD_STRIP
+// в captain_bridge.ts). Sprite всегда повёрнут к оператору.
 //
-// Разделение как в остальном клиенте: формат строк — чистая логика
-// (`formatStatusLines`, тестируется без Three.js/DOM), рисование —
-// canvas + CanvasTexture.
+// Разделение как в остальном клиенте: что показывать и где — чистая логика (status_cells.ts, тестируется без
+// Three.js и DOM), здесь — разбор robot_status и рисование: canvas + CanvasTexture.
 
 import * as THREE from "three";
 import { markTextureDirty } from "./texture_uploads";
 import { decodeMsgpackMap } from "../wire/msgpack";
 import { floorLabel, type FloorLabel, type SupervisorState } from "../state/supervisor_state";
+import {
+  STATUS_CELL_TEXT_GAP,
+  STATUS_CELL_TEXT_RIGHT,
+  STATUS_CELL_TEXT_X,
+  STATUS_HUD_CANVAS_H,
+  STATUS_HUD_CANVAS_W,
+  STATUS_LABEL_PX,
+  STATUS_VALUE_MIN_PX,
+  STATUS_VALUE_PX,
+  WARN_PLAQUE_MS,
+  fitText,
+  formatStatusCells,
+  layoutStatusCells,
+  plaqueCoversRow,
+  type StatusLine
+} from "./status_cells";
+
+export {
+  BATTERY_LOW_PCT,
+  PAGE_STALE_LINE,
+  RTT_BAD_MS,
+  RTT_WARN_MS,
+  STATUS_HUD_CANVAS_H,
+  STATUS_HUD_CANVAS_W,
+  WIFI_WEAK_DBM,
+  type StatusLine
+} from "./status_cells";
 
 /** robot_status (0x1201), meta-quest-api.md §4 + поле battery_v (Wave 3.A). */
 export interface RobotStatus {
@@ -27,89 +50,16 @@ export interface RobotStatus {
   ts_ms: number;
 }
 
-export interface StatusLine {
-  label: string;
-  value: string;
-  /** "ok" | "warn" | "bad" | "unknown" — цвет значения в HUD. */
-  level: "ok" | "warn" | "bad" | "unknown";
-}
-
-/** Порог «низкий заряд» (robot_alert BATTERY_LOW, meta-quest-api.md §6). */
-export const BATTERY_LOW_PCT = 20;
-/** Порог «слабый Wi-Fi» (robot_alert WIFI_WEAK). */
-export const WIFI_WEAK_DBM = -75;
-/** Round-trip выше — телеоп уже некомфортный (ADR-0027 §2 latency budget). */
-export const RTT_WARN_MS = 200;
-export const RTT_BAD_MS = 400;
-
-// AV-26 / R7: robot_alert метка в HUD. Когда алёрт активен, в нижней
-// части спрайта появляется красная строка с текстом. Показывается до тех
-// пор, пока сервер не пришлёт active:false (с явным code).
-// Текст приходит с сервера уже локализованный (alertText() в alert_toast.ts
-// использует ту же таблицу), но в HUD рисуем именно то, что сказал сервер
-// (server-side i18n согласован с клиентским).
-
+// Плашка тревоги: robot_alert, «нет связи с консолью», «робот не отвечает». Встаёт на место второго ряда во всю
+// ширину и держится, пока тревога активна; предупреждение (жёлтое) через WARN_PLAQUE_MS уступает ряду место и
+// остаётся жёлтым кантом таблицы. Текст — тот, что дала страница (main.ts: syncHudAlert).
 const ALERT_BG = "rgba(225, 27, 36, 0.92)";
 const ALERT_BG_WARN = "rgba(245, 194, 17, 0.92)";
 const ALERT_TEXT_COLOR = "#0a0d11";
-
-/** Размеры алёрт-строки (в px канваса STATUS_HUD_CANVAS_*). */
-const ALERT_LINE_HEIGHT = 56;
 const ALERT_PADDING_X = 20;
-const ALERT_PADDING_Y = 6;
-const ALERT_FONT = "bold 36px monospace";
 
-/** Канвас полосы: 6:1, как спрайт 3.0 × 0.5 м (STATUS_HUD_SIZE_M). */
-export const STATUS_HUD_CANVAS_W = 1536;
-export const STATUS_HUD_CANVAS_H = 256;
 /** Размер спрайта по умолчанию, м. Пропорции = пропорции канваса. */
 export const STATUS_HUD_SIZE_M = { x: 3.0, y: 0.5 } as const;
-/** Колонок в таблице статуса: до 12 строк (MODE…NAV, СБОРКА) → 3 ряда. */
-export const STATUS_HUD_COLUMNS = 4;
-
-/**
- * Ячейка «страница устарела» (#5721): консоль отдаёт другую сборку клиента, чем открыта на странице, — новые
- * правки появятся после перезагрузки страницы. Подпись не длиннее 7 знаков: столько места под неё в ячейке.
- */
-export const PAGE_STALE_LINE: StatusLine = { label: "СБОРКА", value: "старая", level: "warn" };
-
-export interface GridCell {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-/**
- * Раскладка ячеек таблицы статуса в px канваса. Чистая функция.
- * Строки идут по рядам слева направо (порядок = важность: MODE первым).
- * `topOffset` — место под алёрт-плашку сверху.
- */
-export function statusGridLayout(
-  count: number,
-  width = STATUS_HUD_CANVAS_W,
-  height = STATUS_HUD_CANVAS_H,
-  topOffset = 0,
-  columns = STATUS_HUD_COLUMNS
-): GridCell[] {
-  if (count <= 0) return [];
-  const rows = Math.ceil(count / columns);
-  const pad = 8;
-  const cellW = (width - pad * (columns + 1)) / columns;
-  const cellH = (height - topOffset - pad * (rows + 1)) / rows;
-  const cells: GridCell[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const c = i % columns;
-    const r = Math.floor(i / columns);
-    cells.push({
-      x: pad + c * (cellW + pad),
-      y: topOffset + pad + r * (cellH + pad),
-      w: cellW,
-      h: cellH
-    });
-  }
-  return cells;
-}
 
 /**
  * Разобрать msgpack-payload robot_status. `null` — кадр битый или не map;
@@ -132,192 +82,19 @@ export function parseRobotStatus(payload: Uint8Array): RobotStatus | null {
   };
 }
 
-/**
- * Строки HUD. Отсутствующий источник показывается прочерком, а не нулём —
- * «0%» и «нет данных о заряде» для оператора это разные вещи.
- *
- * `fps` — текущее значение FPS (или `null`, если данных ещё нет). По
- * дизайну (AV-25 / B4) строка FPS идёт сразу после RTT: оператор
- * читает «как идут кадры» рядом с «как идёт сеть».
- */
-export function formatStatusLines(
-  status: RobotStatus | null,
-  rttMs: number | null,
-  fps: number | null = null,
-  netKbps: number | null = null
-): StatusLine[] {
-  const lines: StatusLine[] = [];
-
-  // BAT: проценты, если источник есть; иначе вольты; иначе прочерк.
-  if (status && status.battery_pct >= 0) {
-    lines.push({
-      label: "BAT",
-      value: `${Math.round(status.battery_pct)}%`,
-      level: status.battery_pct <= BATTERY_LOW_PCT ? "bad" : "ok"
-    });
-  } else if (status && status.battery_v !== null) {
-    lines.push({ label: "BAT", value: `${status.battery_v.toFixed(1)} V`, level: "ok" });
-  } else {
-    lines.push({ label: "BAT", value: "—", level: "unknown" });
-  }
-
-  // WIFI: sentinel 0 = источника нет (на Vision Pi не читается /proc/net/wireless).
-  if (status && status.wifi_rssi !== 0) {
-    lines.push({
-      label: "WIFI",
-      value: `${status.wifi_rssi} dBm`,
-      level: status.wifi_rssi <= WIFI_WEAK_DBM ? "warn" : "ok"
-    });
-  } else {
-    lines.push({ label: "WIFI", value: "—", level: "unknown" });
-  }
-
-  lines.push({
-    label: "SPD",
-    value: status ? `${status.vel_linear.toFixed(2)} m/s` : "—",
-    level: status ? "ok" : "unknown"
-  });
-
-  if (rttMs === null) {
-    lines.push({ label: "RTT", value: "—", level: "unknown" });
-  } else {
-    lines.push({
-      label: "RTT",
-      value: `${Math.round(rttMs)} ms`,
-      level: rttMs >= RTT_BAD_MS ? "bad" : rttMs >= RTT_WARN_MS ? "warn" : "ok"
-    });
-  }
-
-  // FPS (AV-25): рядом с RTT, обновляется реже (раз в 500мс), но строка
-  // живёт в том же формате. < 30 fps = жёлтый, < 15 = красный, иначе ok.
-  if (fps === null || !Number.isFinite(fps) || fps <= 0) {
-    lines.push({ label: "FPS", value: "—", level: "unknown" });
-  } else {
-    lines.push({
-      label: "FPS",
-      value: `${Math.round(fps)}`,
-      level: fps < 15 ? "bad" : fps < 30 ? "warn" : "ok"
-    });
-  }
-
-  // NET (issue #3150): суммарный входящий трафик подписок. Строки нет,
-  // пока счётчик не подключён (null) — не рисуем «0» вместо «не меряли».
-  if (netKbps !== null && Number.isFinite(netKbps)) {
-    lines.push({
-      label: "NET",
-      value: netKbps < 1000 ? `${Math.round(netKbps)} kbit/s` : `${(netKbps / 1000).toFixed(1)} Mbit/s`,
-      level: "ok"
-    });
-  }
-
-  // MODE/Teleop (robot_status.mode — старая семантика, см. ADR-0027 R8):
-  // отражает teleop-состояние ЭТОГО клиента (idle/teleop_active/emergency),
-  // а не FSM аватара. До AV-17 HUD показывал именно его как «MODE»; после
-  // AV-17 эта строка переименована в «TELEOP», чтобы не путать с
-  // avatar_supervisor.mode (formatSupervisorLines ниже).
-  lines.push({
-    label: "TELEOP",
-    value: status ? status.mode : "—",
-    level: status && status.mode === "emergency" ? "bad" : status ? "ok" : "unknown"
-  });
-
-  return lines;
-}
-
-/**
- * Строки HUD по avatar_supervisor (AV-17): MODE (режим аватара), FLOOR T
- * (teleop-floor), FLOOR V (voice-floor). Если `state === null` — STATE_UPDATE
- * ещё не пришёл: показываем `?` (ADR-0018 «неизвестно ≠ свободно»).
- *
- * `floorLabel` — результат `floorLabel()`: `"my"` / `"other"` / `"free"` /
- * `"unknown"`. В цвете: «my» = ok, «free» = ok, «other» = warn, «unknown»
- * = unknown. Дополнительно: если `state` показывает `"avatar_present"` и
- * другой клиент держит teleop-floor — это тоже «bad» для нас.
- */
-export function formatSupervisorLines(
-  state: SupervisorState | null,
-  _myClientId: string | null,
-  teleopLabel: FloorLabel,
-  voiceLabel: FloorLabel
-): StatusLine[] {
-  const lines: StatusLine[] = [];
-  // MODE (avatar_supervisor)
-  if (state === null) {
-    lines.push({ label: "MODE", value: "?", level: "unknown" });
-  } else {
-    const level: StatusLine["level"] =
-      state.mode === "off" ? "warn" : state.mode === "avatar_present" ? "ok" : "ok";
-    lines.push({ label: "MODE", value: state.mode, level });
-  }
-
-  // FLOOR T (teleop)
-  lines.push({
-    label: "FLOOR T",
-    value: state === null ? "?" : floorLabelText(teleopLabel),
-    level:
-      state === null
-        ? "unknown"
-        : teleopLabel === "my"
-        ? "ok"
-        : teleopLabel === "free"
-        ? "ok"
-        : teleopLabel === "other"
-        ? "warn"
-        : "unknown"
-  });
-
-  // FLOOR V (voice)
-  lines.push({
-    label: "FLOOR V",
-    value: state === null ? "?" : floorLabelText(voiceLabel),
-    level:
-      state === null
-        ? "unknown"
-        : voiceLabel === "my"
-        ? "ok"
-        : voiceLabel === "free"
-        ? "ok"
-        : voiceLabel === "other"
-        ? "warn"
-        : "unknown"
-  });
-
-  return lines;
-}
-
-function floorLabelText(label: FloorLabel): string {
-  switch (label) {
-    case "my":
-      return "my";
-    case "other":
-      return "other";
-    case "free":
-      return "free";
-    case "unknown":
-    default:
-      return "?";
-  }
-}
-
-/**
- * Деградация: сервер на v1 subprotocol, supervisor-API недоступно.
- * Одна строка-плашка: «SUPERVISOR: v1 (no coordination)». UI должен
- * показывать её явно, чтобы оператор знал, что floor-ов сейчас нет.
- */
-export const SUPERVISOR_DEGRADED_NOTE = "SUPERVISOR: v1 (no coordination)";
-
 const LEVEL_COLORS: Record<StatusLine["level"], string> = {
   ok: "#2ec27e",
   warn: "#f5c211",
   bad: "#e01b24",
   unknown: "#8b98a5"
 };
+const FRAME_COLOR = "rgba(68, 221, 255, 0.55)";
 
 /**
- * Плавные показатели (заряд, RTT, FPS, трафик) перерисовывают таблицу не
+ * Плавные показатели (заряд, задержка, кадры, ход) перерисовывают таблицу не
  * чаще раза в секунду: каждая перерисовка — заливка 1,5 МБ на GPU, а таких
  * вызовов было 8 в секунду (issue #5539). То, что оператор сделал или
- * должен увидеть сразу, — руль, режим, тревога, навигация, аварийный
+ * должен увидеть сразу, — руль, тревога, навигация, аварийный
  * стоп — рисуется немедленно.
  */
 export const STATUS_HUD_MIN_REDRAW_MS = 1000;
@@ -326,14 +103,12 @@ export interface StatusHud {
   readonly sprite: THREE.Sprite;
   /** Новый robot_status с сервера (или `null` — данных ещё нет). */
   setStatus(status: RobotStatus | null): void;
-  /** RTT из ping/pong (`null` — pong ещё не приходил). */
+  /** Задержка до консоли из ping/pong (`null` — pong ещё не приходил). */
   setRtt(rttMs: number | null): void;
-  /** FPS из scene loop (`null` — данных ещё нет). AV-25. */
+  /** Кадров в секунду из цикла сцены (`null` — данных ещё нет). */
   setFps(fps: number | null): void;
-  /** Суммарный входящий трафик подписок, кбит/с (issue #3150). */
-  setBandwidth(kbps: number | null): void;
   /**
-   * Supervisor-state (AV-17). `null` = STATE_UPDATE ещё не пришёл
+   * Снимок арбитра. `null` = снимок ещё не пришёл
    * (или сервер на v1 — тогда `degraded=true`).
    */
   setSupervisor(
@@ -341,17 +116,14 @@ export interface StatusHud {
     myClientId: string | null,
     options?: { degraded?: boolean }
   ): void;
-  /** AV-26: вывести плашку с активным robot_alert. `null` — скрыть. */
+  /** Плашка тревоги на месте второго ряда. `null` — убрать. */
   setAlert(alert: { text: string; level: "warn" | "error" } | null): void;
   /**
-   * #3151: строка NAV (статус nav-цели, см. nav/nav_state.ts:navStatusLine).
-   * `null` — навигации нет, строку не рисуем.
+   * #3151: строка навигации (nav/nav_state.ts: navStatusLine) — она занимает шестую ячейку под подписью «ЦЕЛЬ».
+   * `null` — цели нет.
    */
   setNav(line: StatusLine | null): void;
-  /**
-   * #5721: страница устарела — консоль отдаёт другую сборку клиента. `true` — последней ячейкой таблицы
-   * `PAGE_STALE_LINE`; `false` — ячейки нет.
-   */
+  /** #5721: страница устарела — шестая ячейка «СБОРКА старая», если её не занимает цель. */
   setPageStale(stale: boolean): void;
   /** Сколько раз таблица перерисована (для тестов и замеров). */
   redrawCount(): number;
@@ -393,46 +165,30 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
   let status: RobotStatus | null = null;
   let rttMs: number | null = null;
   let fps: number | null = null;
-  let netKbps: number | null = null;
-  // AV-17: supervisor-state. `null` = неизвестно (STATE_UPDATE ещё не пришёл).
+  // Снимок арбитра. `null` = неизвестно (снимок ещё не пришёл).
   let supervisor: SupervisorState | null = null;
-  let supervisorMyClientId: string | null = null;
   let supervisorDegraded = false;
-  // Кэш последних floorLabel'ов (зависят от myClientId). Пересчитываем
-  // только при изменении state или myClientId, не на каждый draw().
+  // Чей руль — зависит от myClientId; пересчитываем при смене снимка, не на каждый draw().
   let teleopLabel: FloorLabel = "unknown";
-  let voiceLabel: FloorLabel = "unknown";
-
-  function recomputeFloorLabels(): void {
-    if (supervisor === null) {
-      teleopLabel = "unknown";
-      voiceLabel = "unknown";
-      return;
-    }
-    teleopLabel = floorLabel(supervisor, "teleop", supervisorMyClientId);
-    voiceLabel = floorLabel(supervisor, "voice", supervisorMyClientId);
-  }
   let alert: { text: string; level: "warn" | "error" } | null = null;
-  // #3151: строка NAV — последней, под статусом робота.
+  // Когда нынешняя плашка появилась: предупреждение закрывает второй ряд только первые WARN_PLAQUE_MS.
+  let alertSinceMs = 0;
+  let plaqueTimer: ReturnType<typeof setTimeout> | null = null;
   let navLine: StatusLine | null = null;
-  // #5721: страница устарела — ячейка после NAV. Оператору она не мешает работать, поэтому последняя.
   let pageStale = false;
 
-  /** Строки таблицы в том порядке, в каком они рисуются. */
+  /** Шесть ячеек таблицы в том порядке, в каком они рисуются. */
   function currentLines(): StatusLine[] {
-    // AV-25 (FPS): передаём fps в formatStatusLines.
-    const lines = formatStatusLines(status, rttMs, fps, netKbps);
-    // AV-17: supervisor-строки идут ПЕРЕД robot_status — оператор хочет
-    // видеть «кто сейчас рулит» первым (самый важный индикатор).
-    if (supervisorDegraded) {
-      lines.unshift({ label: "SUP", value: SUPERVISOR_DEGRADED_NOTE, level: "warn" });
-    } else {
-      const sup = formatSupervisorLines(supervisor, supervisorMyClientId, teleopLabel, voiceLabel);
-      for (let i = sup.length - 1; i >= 0; i -= 1) lines.unshift(sup[i]);
-    }
-    if (navLine !== null) lines.push(navLine);
-    if (pageStale) lines.push(PAGE_STALE_LINE);
-    return lines;
+    return formatStatusCells({
+      status,
+      rttMs,
+      fps,
+      supervisorKnown: supervisor !== null,
+      supervisorDegraded,
+      teleopLabel,
+      navLine,
+      pageStale
+    });
   }
 
   let drawnKey: string | null = null;
@@ -465,13 +221,18 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
     }
   }
 
+  /** Текст в прямоугольник шириной room: кегль по расчёту, а если шрифт шлема шире расчётного — сжать по ширине. */
+  function fillFitted(text: string, x: number, y: number, room: number, fullPx: number, minPx: number): void {
+    const fitted = fitText(text, room, fullPx, minPx);
+    ctx.font = `bold ${fitted.px}px monospace`;
+    ctx.fillText(fitted.text, x, y, room);
+  }
+
   function draw(now: number): void {
-    // AV-26: если есть активный алёрт — сверху полосы плашка во всю ширину,
-    // таблица сжимается под неё (строки не гаснут: оператор всё ещё видит
-    // заряд/связь/RTT/FPS).
     const lines = currentLines();
+    const plaque = plaqueCoversRow(alert, now - alertSinceMs);
     // Та же картинка — ни перерисовки, ни заливки.
-    const key = JSON.stringify([lines, alert]);
+    const key = JSON.stringify([lines, alert, plaque]);
     if (key === drawnKey) return;
     drawnKey = key;
     lastDrawMs = now;
@@ -481,48 +242,50 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
     ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = "rgba(10, 13, 17, 0.82)";
     ctx.fillRect(0, 0, W, H);
-    // Кант полосы — тот же holo, что у рамок мостика.
-    ctx.strokeStyle = "rgba(68, 221, 255, 0.55)";
-    ctx.lineWidth = 3;
+    // Кант полосы — тот же holo, что у рамок мостика. Предупреждение, чья плашка уже уступила место второму
+    // ряду, остаётся жёлтым кантом: оно всё ещё активно.
+    const reminder = alert !== null && !plaque;
+    ctx.strokeStyle = reminder ? LEVEL_COLORS.warn : FRAME_COLOR;
+    ctx.lineWidth = reminder ? 6 : 3;
     ctx.strokeRect(1.5, 1.5, W - 3, H - 3);
     ctx.textBaseline = "middle";
 
-    const alertH = ALERT_LINE_HEIGHT + ALERT_PADDING_Y * 2;
-    if (alert !== null) {
-      ctx.fillStyle = alert.level === "error" ? ALERT_BG : ALERT_BG_WARN;
-      ctx.fillRect(0, 0, W, alertH);
-      ctx.fillStyle = ALERT_TEXT_COLOR;
-      ctx.font = ALERT_FONT;
-      ctx.fillText(alert.text, ALERT_PADDING_X, alertH / 2);
-    }
-
-    const cells = statusGridLayout(lines.length, W, H, alert !== null ? alertH : 0);
-    lines.forEach((line, i) => {
-      const c = cells[i];
-      const cy = c.y + c.h / 2;
+    const layout = layoutStatusCells(lines, plaque, W, H);
+    layout.cells.forEach((cell) => {
+      const { line } = cell;
+      const cy = cell.y + cell.h / 2;
       ctx.fillStyle = "rgba(28, 33, 39, 0.9)";
-      ctx.fillRect(c.x, c.y, c.w, c.h);
+      ctx.fillRect(cell.x, cell.y, cell.w, cell.h);
       // Цветная метка уровня слева — видно и без чтения значения.
       ctx.fillStyle = LEVEL_COLORS[line.level];
-      ctx.fillRect(c.x, c.y, 6, c.h);
-      const labelPx = Math.max(16, Math.min(26, Math.floor(c.h * 0.36)));
+      ctx.fillRect(cell.x, cell.y, 6, cell.h);
       ctx.fillStyle = "#8b98a5";
-      ctx.font = `bold ${labelPx}px monospace`;
-      ctx.fillText(line.label, c.x + 16, cy);
-      const valueX = c.x + 16 + labelPx * 0.62 * 7 + 8;
-      const room = c.x + c.w - 10 - valueX;
-      // Значение — крупно, но длинный текст (SUPERVISOR: v1 …, NAV)
-      // ужимаем, чтобы он не вылезал в соседнюю ячейку.
-      let valuePx = Math.max(16, Math.min(38, Math.floor(c.h * 0.5)));
-      ctx.font = `bold ${valuePx}px monospace`;
-      const wText = ctx.measureText(line.value).width;
-      if (wText > room && wText > 0) {
-        valuePx = Math.max(14, Math.floor((valuePx * room) / wText));
-        ctx.font = `bold ${valuePx}px monospace`;
-      }
+      ctx.font = `bold ${STATUS_LABEL_PX}px monospace`;
+      ctx.textAlign = "left";
+      ctx.fillText(line.label, cell.x + STATUS_CELL_TEXT_X, cy);
+      const labelWidth = ctx.measureText(line.label).width;
+      // Значение — у правого края ячейки, крупно; длинное ужимается не ниже STATUS_VALUE_MIN_PX.
+      const room = cell.w - STATUS_CELL_TEXT_X - labelWidth - STATUS_CELL_TEXT_GAP - STATUS_CELL_TEXT_RIGHT;
       ctx.fillStyle = LEVEL_COLORS[line.level];
-      ctx.fillText(line.value, valueX, cy);
+      ctx.textAlign = "right";
+      fillFitted(line.value, cell.x + cell.w - STATUS_CELL_TEXT_RIGHT, cy, room, STATUS_VALUE_PX, STATUS_VALUE_MIN_PX);
     });
+    if (layout.plaque !== null && alert !== null) {
+      const box = layout.plaque;
+      ctx.fillStyle = alert.level === "error" ? ALERT_BG : ALERT_BG_WARN;
+      ctx.fillRect(box.x, box.y, box.w, box.h);
+      ctx.fillStyle = ALERT_TEXT_COLOR;
+      ctx.textAlign = "left";
+      fillFitted(
+        alert.text,
+        box.x + ALERT_PADDING_X,
+        box.y + box.h / 2,
+        box.w - ALERT_PADDING_X * 2,
+        STATUS_VALUE_PX,
+        STATUS_VALUE_MIN_PX
+      );
+    }
+    ctx.textAlign = "left";
     markTextureDirty(texture);
   }
 
@@ -531,7 +294,7 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
   return {
     sprite,
     setStatus(next: RobotStatus | null): void {
-      // Смена режима (аварийный стоп, телеоп) — сразу; цифры — по темпу.
+      // Смена режима (аварийный стоп) — сразу; цифры — по темпу.
       const modeChanged = (next?.mode ?? null) !== (status?.mode ?? null);
       status = next;
       invalidate(modeChanged);
@@ -544,19 +307,14 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
       fps = next;
       invalidate(false);
     },
-    setBandwidth(next: number | null): void {
-      netKbps = next;
-      invalidate(false);
-    },
     setSupervisor(
       next: SupervisorState | null,
       myClientId: string | null,
       options?: { degraded?: boolean }
     ): void {
       supervisor = next;
-      supervisorMyClientId = myClientId;
       supervisorDegraded = options?.degraded ?? false;
-      recomputeFloorLabels();
+      teleopLabel = next === null ? "unknown" : floorLabel(next, "teleop", myClientId);
       invalidate(true);
     },
     setNav(next: StatusLine | null): void {
@@ -571,13 +329,29 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
       invalidate(true);
     },
     setAlert(next: { text: string; level: "warn" | "error" } | null): void {
+      // Та же тревога, присланная ещё раз, отсчёт плашки не начинает заново.
+      const same = next !== null && alert !== null && next.text === alert.text && next.level === alert.level;
       alert = next;
+      if (same) return;
+      if (plaqueTimer !== null) {
+        clearTimeout(plaqueTimer);
+        plaqueTimer = null;
+      }
+      alertSinceMs = performance.now();
+      if (next !== null && next.level === "warn") {
+        // Предупреждение отстояло своё — вернуть второй ряд.
+        plaqueTimer = setTimeout(() => {
+          plaqueTimer = null;
+          invalidate(true);
+        }, WARN_PLAQUE_MS);
+      }
       invalidate(true);
     },
     redrawCount: () => redraws,
     dispose(): void {
       disposed = true;
       if (timer !== null) clearTimeout(timer);
+      if (plaqueTimer !== null) clearTimeout(plaqueTimer);
       texture.dispose();
       (sprite.material as THREE.SpriteMaterial).dispose();
     }

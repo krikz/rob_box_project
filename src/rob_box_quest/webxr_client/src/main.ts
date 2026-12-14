@@ -815,7 +815,6 @@ export function bootstrap(opts: BootstrapOptions): {
   const renderSubs = (): void => {
     const view = subs.view();
     bridge.renderStreams(view);
-    bridge.statusHud.setBandwidth(subs.totalKbps());
     // Выключенный видеопоток — заглушка на его экранах, а не замёрзший кадр.
     for (const t of bridge.videoTopics()) bridge.setVideoPlaceholder(t, videoPlaceholderLines(view, t));
   };

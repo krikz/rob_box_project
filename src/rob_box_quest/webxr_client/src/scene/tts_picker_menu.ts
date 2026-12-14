@@ -17,7 +17,7 @@
 //   [footer]                 — прогресс preview / ошибка / подсказка
 //
 // Всё состояние живёт в `state/tts_picker_state.ts` (чистый редьюсер);
-// здесь только отрисовка и геометрия — как status_hud поверх formatStatusLines.
+// здесь только отрисовка и геометрия — как status_hud поверх status_cells.
 
 import * as THREE from "three";
 import { markTextureDirty } from "./texture_uploads";

@@ -22,6 +22,14 @@ import * as fingerprint from "../scripts/build_fingerprint";
 import { createMockWebSocketCtor, MockRobot } from "../src/dev/mock_robot";
 import { isSimStaleRequested } from "../src/dev/sim_flag";
 import { SIM_NEWER_BUILD, SIM_PAGE_BUILD } from "../src/dev/sim_entry";
+import {
+  STATUS_VALUE_PX,
+  fitText,
+  formatStatusCells,
+  layoutStatusCells,
+  valueRoomPx,
+  type StatusCellsInput
+} from "../src/scene/status_cells";
 import { createStatusHud, PAGE_STALE_LINE } from "../src/scene/status_hud";
 import { Connection } from "../src/wire/connection";
 import { decodeFrame, encodeJsonFrame, FrameType } from "../src/wire/protocol";
@@ -358,6 +366,16 @@ describe("симулятор: мок-консоль называет сборк�
 
 describe("таблица статуса: ячейка «СБОРКА старая»", () => {
   const drawn: string[] = [];
+  const IDLE_CELLS_INPUT: StatusCellsInput = {
+    status: null,
+    rttMs: null,
+    fps: null,
+    supervisorKnown: false,
+    supervisorDegraded: false,
+    teleopLabel: "unknown",
+    navLine: null,
+    pageStale: true
+  };
 
   beforeAll(() => {
     const stubContext = {
@@ -382,9 +400,11 @@ describe("таблица статуса: ячейка «СБОРКА стара�
     } as unknown as typeof HTMLCanvasElement.prototype.getContext;
   });
 
-  it("подпись влезает в ячейку: под неё место на 7 знаков", () => {
-    expect(PAGE_STALE_LINE.label.length).toBeLessThanOrEqual(7);
+  it("ячейка — предупреждение, а подпись с значением влезают в одну колонку полным кеглем", () => {
     expect(PAGE_STALE_LINE.level).toBe("warn");
+    const columnWidth = layoutStatusCells(formatStatusCells(IDLE_CELLS_INPUT), false).cells[0].w;
+    const room = valueRoomPx(columnWidth, PAGE_STALE_LINE.label);
+    expect(fitText(PAGE_STALE_LINE.value, room)).toEqual({ text: PAGE_STALE_LINE.value, px: STATUS_VALUE_PX });
   });
 
   it("устарела — ячейка рисуется сразу и последней; не устарела — её нет", () => {
@@ -405,12 +425,16 @@ describe("таблица статуса: ячейка «СБОРКА стара�
     hud.dispose();
   });
 
-  it("ячейка стоит после строки навигации", () => {
+  it("цель навигации важнее: пока она в шестой ячейке, «СБОРКА» ждёт и возвращается после неё", () => {
     const hud = createStatusHud();
     hud.setNav({ label: "NAV", value: "ПРИНЯТО", level: "ok" });
     hud.setPageStale(true);
 
-    expect(drawn.slice(-4)).toEqual(["NAV", "ПРИНЯТО", PAGE_STALE_LINE.label, PAGE_STALE_LINE.value]);
+    expect(drawn.slice(-2)).toEqual(["ЦЕЛЬ", "ПРИНЯТО"]);
+    expect(drawn).not.toContain(PAGE_STALE_LINE.label);
+
+    hud.setNav(null);
+    expect(drawn.slice(-2)).toEqual([PAGE_STALE_LINE.label, PAGE_STALE_LINE.value]);
     hud.dispose();
   });
 });

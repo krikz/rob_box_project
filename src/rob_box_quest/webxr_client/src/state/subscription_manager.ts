@@ -236,10 +236,6 @@ export class SubscriptionManager {
     return { profile: this.currentProfile, streams, totalKbps };
   }
 
-  totalKbps(): number {
-    return this.view().totalKbps;
-  }
-
   /** Страница в ожидании: потоки для глаз отписаны, пока оператор не смотрит. */
   isStandby(): boolean {
     return this.standby;
