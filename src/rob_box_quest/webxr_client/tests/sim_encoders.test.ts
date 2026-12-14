@@ -121,7 +121,11 @@ describe("sim encoders ↔ real client decoders", () => {
     expect(f!.width).toBe(grid.width);
     expect(f!.originX).toBe(-1);
     expect(f!.robot).toEqual({ x: 1.5, y: 2.25, yaw: 0.5 });
-    expect(f!.png).toEqual(png);
+    // Байты карты сверяем побайтно через Buffer: глубокое сравнение vitest на этих 336 КБ шло около четырёх
+    // секунд и на загруженной машине не укладывалось в срок теста (issue #5739).
+    expect(f!.png).not.toBeNull();
+    expect(f!.png!.length).toBe(png.length);
+    expect(Buffer.compare(Buffer.from(f!.png!), Buffer.from(png))).toBe(0);
     expect(mapPlaneTransform(f!)!.groupYaw).toBeCloseTo(Math.PI / 2 - 0.5);
   });
 
