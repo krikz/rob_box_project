@@ -387,6 +387,8 @@ def test_congestion_rule_makes_the_site_link_lossy() -> None:
 ZENOH_PRIORITIES = ("real_time", "interactive_high", "interactive_low", "data_high", "data", "data_low", "background")
 # Класс сообщения, которому правило приоритет не назначило (rmw_zenoh публикует всё в data).
 COMMON_PRIORITY = "data"
+# Класс, в котором zenoh шлёт объявления (службы, подписки, токены графа) и состояние связей роутеров.
+DECLARATION_PRIORITY = "control"
 # Голос для шлема в порядке, в каком сообщения нужны консоли: quest_node сначала связывает запрос с сеансом шлема,
 # описание звука даёт частоту, звук без запроса отбрасывается, «договорил» закрывает реплику (#4252, ADR-0078 §4).
 VOICE_CLASSES = {
@@ -444,15 +446,38 @@ def test_voice_for_the_headset_has_its_own_delivery_classes() -> None:
     assert "priority" not in rules["site-lossy"]["overwrite"], "общее правило приоритет не трогает"
 
 
-def test_audio_class_queue_holds_a_whole_reply() -> None:
-    """Очередь класса по умолчанию — 2 пакета: реплика из трёх и больше кусков zenoh зависела от скорости линка."""
+def _queue_sizes() -> dict[str, int]:
+    """Очереди линка из шаблона: класс приоритета -> число пакетов."""
     text = TEMPLATE.read_text(encoding="utf-8")
     sizes = re.search(r"transport: \{ link: \{ tx: \{ queue: \{ size: \{([^}]*)\} \} \} \} \},", text)
     assert sizes, "нет transport.link.tx.queue.size"
-    queue = {name: int(value) for name, value in re.findall(r"(\w+): (\d+)", sizes.group(1))}
+    return {name: int(value) for name, value in re.findall(r"(\w+): (\d+)", sizes.group(1))}
+
+
+def test_audio_class_queue_holds_a_whole_reply() -> None:
+    """Очередь класса по умолчанию — 2 пакета: реплика из трёх и больше кусков zenoh зависела от скорости линка."""
+    queue = _queue_sizes()
     audio_priority = _qos_rules()["site-voice-audio"]["overwrite"]["priority"]
-    assert set(queue) == {audio_priority}, f"большая очередь нужна только классу звука ({audio_priority}): {queue}"
-    assert queue[audio_priority] == ZENOH_QUEUE_LIMIT, queue
+    assert queue.get(audio_priority) == ZENOH_QUEUE_LIMIT, queue
+
+
+def test_declaration_class_queue_holds_the_robot_graph() -> None:
+    """Объявления графа робота уходят площадке одной пачкой в классе control — очередь должна её вместить (#5772).
+
+    В очередь по умолчанию (2 пакета) пачка не помещалась: шлюз ждал места 5 с, сам закрывал связь с площадкой, и
+    после переподключения у площадки не оставалось служб робота — руль и цель с мостика не работали.
+    """
+    queue = _queue_sizes()
+    assert queue.get(DECLARATION_PRIORITY) == ZENOH_QUEUE_LIMIT, queue
+    # Данные в класс объявлений не переводит ни одно правило: большая очередь держала бы там устаревшие кадры.
+    for rule_id, rule in _qos_rules().items():
+        assert rule["overwrite"].get("priority") != DECLARATION_PRIORITY, rule_id
+
+
+def test_only_declarations_and_audio_have_a_long_queue() -> None:
+    """Длинная очередь — память и задержка: она есть только у классов, которым нужна, остальные на 2 пакетах."""
+    audio_priority = _qos_rules()["site-voice-audio"]["overwrite"]["priority"]
+    assert set(_queue_sizes()) == {DECLARATION_PRIORITY, audio_priority}, _queue_sizes()
 
 
 # --------------------------------------------------------------------------------------------------------------
