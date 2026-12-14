@@ -44,10 +44,14 @@
     /// Это гарантирует что весь трафик идёт через Gigabit Ethernet интерфейс
     /// Общий шаблон всех Pi (ADR-0159 В4): ZENOH_LISTEN_IP — IP eth0 этого Pi
     /// (Main 10.1.1.10, Vision 10.1.1.11), подставляет ros_with_namespace.sh.
-    // so_sndbuf/so_rcvbuf=16MB: защита от Zenoh transport closure при публикации
-    // (Main Pi) и получении (Vision Pi) больших сообщений
-    // (rtabmap cloud_map после loop closure ~50-200MB без вокселизации).
-    endpoints: ["tcp/${ZENOH_LISTEN_IP}:7447#so_sndbuf=16777216;so_rcvbuf=16777216"],
+    // Размер буферов сокета (#so_sndbuf=...;so_rcvbuf=...) здесь НЕ задаётся намеренно (#5417).
+    // Заданный размер ядро обрезает до net.core.wmem_max / rmem_max (на платах 212992, в учёте ядра
+    // 425984 байта) и выключает для сокета автоподбор. С 05.03.2026 здесь стояло 16 МБ «под большие
+    // сообщения rtabmap»: на передачу узел получал 416 КиБ вместо 16 МБ, на приём столько же на Vision Pi
+    // и Sound Pi. Без параметра ядро даёт на передачу 2,6 МБ сразу и 4 МБ под нагрузкой, на приём - до
+    // 6 МБ; три платы одинаковы (замер 14.12.2026 в #5417). Нужен буфер больше - сначала лимиты хоста
+    // (sysctl в host/), потом параметр: без лимитов параметр буфер уменьшает.
+    endpoints: ["tcp/${ZENOH_LISTEN_IP}:7447"],
 
     /// Global connect configuration,
     /// Accepts a single value or different values for router, peer and client.
