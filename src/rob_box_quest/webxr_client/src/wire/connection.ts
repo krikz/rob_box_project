@@ -166,6 +166,8 @@ export class Connection {
   // topic → последний отправленный max_hz (null = без лимита), issue #3150.
   // Нужен, чтобы повторный subscribe() с другой частотой дошёл до сервера.
   private topicToMaxHz = new Map<string, number | null>();
+  // topic → последняя отправленная max_width (null = кадр как есть), issue #5788.
+  private topicToMaxWidth = new Map<string, number | null>();
   // SUBSCRIBE ушёл, subscribe_ack ещё нет (stream_id неизвестен).
   private pendingSubscribe = new Set<string>();
   // unsubscribe() пришёл раньше subscribe_ack: UNSUBSCRIBE шлём, как только
@@ -394,6 +396,7 @@ export class Connection {
     this.topicToStreamId.clear();
     this.topicToQuality.clear();
     this.topicToMaxHz.clear();
+    this.topicToMaxWidth.clear();
     this.pendingSubscribe.clear();
     this.unsubscribeAfterAck.clear();
     this.staleAcks.clear();
@@ -672,14 +675,25 @@ export class Connection {
   /**
    * SUBSCRIBE. `opts.maxHz` (issue #3150): `undefined` — частота не важна
    * (повторный вызов на подписанный topic ничего не шлёт); `null` — без
-   * лимита; число — лимит кадров/с. Если частота изменилась, SUBSCRIBE
-   * уходит повторно — сервер обновит лимит, stream_id останется тем же.
+   * лимита; число — лимит кадров/с. `opts.maxWidth` (issue #5788) — так же:
+   * `null` — кадр как есть, число — не шире стольких точек. Если частота или
+   * ширина изменились, SUBSCRIBE уходит повторно — сервер обновит их,
+   * stream_id останется тем же.
+   *
+   * Сервер читает каждый SUBSCRIBE целиком: поля нет — ограничение снято.
+   * Поэтому повторный SUBSCRIBE несёт и то, что не менялось.
    */
-  subscribe(topic: string, quality?: "low" | "med" | "high", opts?: { maxHz?: number | null }): void {
+  subscribe(
+    topic: string,
+    quality?: "low" | "med" | "high",
+    opts?: { maxHz?: number | null; maxWidth?: number | null }
+  ): void {
     if (!this.ws || this.ws.readyState !== 1) return;
-    const maxHz = opts?.maxHz;
-    const rateUnchanged = maxHz === undefined || (this.topicToMaxHz.get(topic) ?? null) === maxHz;
-    if (this.topicToStreamId.has(topic) && rateUnchanged) {
+    const sentHz = this.topicToMaxHz.get(topic) ?? null;
+    const sentWidth = this.topicToMaxWidth.get(topic) ?? null;
+    const maxHz = opts?.maxHz === undefined ? sentHz : opts.maxHz;
+    const maxWidth = opts?.maxWidth === undefined ? sentWidth : opts.maxWidth;
+    if (this.topicToStreamId.has(topic) && maxHz === sentHz && maxWidth === sentWidth) {
       // уже подписаны — идемпотентно (см. ws_server._on_subscribe).
       return;
     }
@@ -688,10 +702,10 @@ export class Connection {
     this.pendingSubscribe.add(topic);
     const sid = this.allocateClientStreamId();
     const msg: SubscribeMsg = quality ? { topic, quality } : { topic };
-    if (maxHz !== undefined) {
-      this.topicToMaxHz.set(topic, maxHz);
-      if (maxHz !== null) msg.max_hz = maxHz;
-    }
+    this.topicToMaxHz.set(topic, maxHz);
+    if (maxHz !== null) msg.max_hz = maxHz;
+    this.topicToMaxWidth.set(topic, maxWidth);
+    if (maxWidth !== null) msg.max_width = maxWidth;
     const bytes = encodeJsonFrame(FrameType.SUBSCRIBE, sid, msg);
     this.ws.send(bytes as unknown as ArrayBuffer);
   }
@@ -710,6 +724,7 @@ export class Connection {
     this.topicToStreamId.delete(topic);
     this.topicToQuality.delete(topic);
     this.topicToMaxHz.delete(topic);
+    this.topicToMaxWidth.delete(topic);
     this.streamIdToTopic.delete(sid);
     // Повторный SUBSCRIBE (смена max_hz) ещё без ack — его ack устарел.
     if (this.pendingSubscribe.delete(topic)) this.staleAcks.add(topic);

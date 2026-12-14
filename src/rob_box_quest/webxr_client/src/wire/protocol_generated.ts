@@ -221,6 +221,7 @@
     quality: string;
     kind?: string;
     max_hz?: number;
+    max_width?: number;
   }
   export interface SubscribeNackEvent {
     type: "subscribe_nack";

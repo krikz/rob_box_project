@@ -417,3 +417,153 @@ describe("VideoPanel.setPlaceholder — поток выключен (#3150)", ()
     panel.dispose();
   });
 });
+
+describe("VideoPanel — смена размера кадра (issue #5788)", () => {
+  let panel: VideoPanel;
+
+  beforeEach(() => {
+    panel = new VideoPanel(STATE, { showLabel: false, canvasWidth: 640, canvasHeight: 360 });
+  });
+
+  afterEach(() => {
+    panel.dispose();
+  });
+
+  /** Довести кадр заданного размера до текстуры. */
+  async function show(width: number, height: number): Promise<FakeBitmap> {
+    const bmp = makeBitmap(width, height);
+    expect(panel.ingestJpeg(JPEG)).toBe(true);
+    pending.shift()!.resolve(bmp);
+    await flush();
+    return bmp;
+  }
+
+  /** Сколько раз текстуру панели освободили (three.js по этому событию удаляет её с GPU). */
+  function watchDispose(): ReturnType<typeof vi.fn> {
+    const disposed = vi.fn();
+    textureOf(panel).addEventListener("dispose", disposed);
+    return disposed;
+  }
+
+  it("первый кадр освобождает заглушку 2×2: память выделится под размер кадра", async () => {
+    const disposed = watchDispose();
+    expect(panel.sourceSize()).toEqual({ width: 2, height: 2 });
+
+    await show(1280, 720);
+
+    expect(disposed).toHaveBeenCalledTimes(1);
+    expect(panel.sourceSize()).toEqual({ width: 1280, height: 720 });
+  });
+
+  it("кадры одного размера текстуру не трогают", async () => {
+    await show(800, 450);
+    const disposed = watchDispose();
+
+    await show(800, 450);
+    await show(800, 450);
+
+    expect(disposed).not.toHaveBeenCalled();
+  });
+
+  it("кадр другого размера освобождает текстуру — и меньший, и больший", async () => {
+    await show(1280, 720);
+    const disposed = watchDispose();
+
+    // Оператор отошёл: сервер прислал кадр под размер экрана в кадре.
+    const small = await show(800, 450);
+    expect(disposed).toHaveBeenCalledTimes(1);
+    expect(panel.sourceSize()).toEqual({ width: 800, height: 450 });
+    expect(textureOf(panel).image).toBe(small);
+
+    // Подошёл обратно: кадр снова полный.
+    await show(1280, 720);
+    expect(disposed).toHaveBeenCalledTimes(2);
+    expect(panel.sourceSize()).toEqual({ width: 1280, height: 720 });
+  });
+
+  it("та же ширина при другой высоте — тоже другой размер", async () => {
+    await show(640, 360);
+    const disposed = watchDispose();
+
+    await show(640, 480);
+
+    expect(disposed).toHaveBeenCalledTimes(1);
+  });
+
+  it("объект текстуры и материал остаются теми же", async () => {
+    const before = textureOf(panel);
+
+    await show(1280, 720);
+    await show(640, 360);
+
+    expect(textureOf(panel)).toBe(before);
+  });
+
+  it("предыдущий кадр закрывается и при смене размера", async () => {
+    const first = await show(1280, 720);
+    const second = await show(800, 450);
+
+    expect(first.closed).toBe(true);
+    expect(second.closed).toBe(false);
+  });
+
+  it("заглушка того же размера, что кадр, текстуру не освобождает; другого — освобождает", async () => {
+    await show(640, 360);
+    const disposed = watchDispose();
+
+    // Заглушка панели — canvas 640×360: размер тот же.
+    panel.setPlaceholder(["ПОТОК ВЫКЛЮЧЕН"]);
+    expect(disposed).not.toHaveBeenCalled();
+    expect(panel.sourceSize()).toEqual({ width: 640, height: 360 });
+
+    panel.setPlaceholder(null);
+    await show(1280, 720);
+    expect(disposed).toHaveBeenCalledTimes(1);
+
+    // Теперь заглушка меньше лежащего кадра.
+    panel.setPlaceholder(["ПОТОК ВЫКЛЮЧЕН", "ещё строка"]);
+    expect(disposed).toHaveBeenCalledTimes(2);
+    expect(panel.sourceSize()).toEqual({ width: 640, height: 360 });
+  });
+});
+
+describe("VideoPanel.distanceFrom — расстояние до панели для выбора ширины потока (issue #5788)", () => {
+  let panel: VideoPanel;
+
+  beforeEach(() => {
+    panel = new VideoPanel(STATE, { showLabel: false });
+  });
+
+  afterEach(() => {
+    panel.dispose();
+  });
+
+  it("с места оператора до экрана-стены 3,9 м", () => {
+    expect(panel.widthM).toBe(4.8);
+    expect(panel.distanceFrom(new THREE.Vector3(0, 1.6, 0))).toBeCloseTo(3.9, 6);
+  });
+
+  it("оператор подошёл на 1,2 м и сместился вбок — расстояние до плоскости экрана", () => {
+    expect(panel.distanceFrom(new THREE.Vector3(1.5, 1.2, -1.2))).toBeCloseTo(2.7, 6);
+  });
+
+  it("сбоку от экрана — расстояние до ближайшего края", () => {
+    // 3 м правее правого края (x = 2,4), в плоскости экрана.
+    expect(panel.distanceFrom(new THREE.Vector3(5.4, 1.5, -3.9))).toBeCloseTo(3.0, 6);
+  });
+
+  it("повёрнутая панель считает от своей плоскости", () => {
+    const side = new VideoPanel(
+      { ...STATE, id: "side", position: { x: -3, y: 1.5, z: 0 }, facing: { x: 1, z: 0 }, size: { width: 1.6, height: 0.9 } },
+      { showLabel: false }
+    );
+    try {
+      expect(side.distanceFrom(new THREE.Vector3(0, 1.5, 0))).toBeCloseTo(3.0, 6);
+      // Панель переставили — расстояние считается от нового места.
+      side.setState({ ...STATE, id: "side", position: { x: -1, y: 1.5, z: 0 }, facing: { x: 1, z: 0 }, size: { width: 1.6, height: 0.9 } });
+      expect(side.distanceFrom(new THREE.Vector3(0, 1.5, 0))).toBeCloseTo(1.0, 6);
+    } finally {
+      side.dispose();
+    }
+  });
+});

@@ -35,10 +35,18 @@
 // `texture_uploads.ts`): готовый кадр ждёт в `pendingFrame`, в текстуру его
 // подставляет планировщик. Пришёл следующий кадр раньше — прежний
 // отбрасывается, на экран идёт свежий.
+//
+// Размер кадра может смениться посреди сеанса (issue #5788): сервер
+// уменьшает кадр под размер панели в кадре (`video_lod.ts`), камера
+// робота может прийти в другом разрешении. Память текстуры three.js
+// выделяет один раз (`texStorage2D`), и кадр другого размера в неё не
+// зальётся — поэтому при смене размера источника текстура освобождается
+// и следующая заливка создаёт её заново (`applySource`).
 
 import * as THREE from "three";
 import type { PanelState } from "./panel_manager";
 import { markTextureDirty, requestTextureUpload } from "./texture_uploads";
+import { distanceToPanel } from "./video_lod";
 
 /** Что вернул декодер: быстрый путь — ImageBitmap, фолбэк — <img>. */
 type DecodedFrame = ImageBitmap | HTMLImageElement;
@@ -132,6 +140,10 @@ export class VideoPanel {
   private readonly bitmapOptions: ImageBitmapOptions = { imageOrientation: "flipY" };
   /** Текст заглушки «поток выключен»; null — показываем видео. */
   private placeholderKey: string | null = null;
+  /** Размер источника, под который выделена память текстуры (до первого кадра — заглушка 2×2). */
+  private textureWidth = 2;
+  private textureHeight = 2;
+  private readonly localPoint = new THREE.Vector3();
 
   constructor(state: PanelState, opts: VideoPanelOptions = {}) {
     this.state = state;
@@ -284,9 +296,29 @@ export class VideoPanel {
       this.currentBitmap.close();
       this.currentBitmap = null;
     }
-    this.texture.flipY = true;
-    this.texture.image = canvas;
-    markTextureDirty(this.texture);
+    // Источник меняется в начале кадра, прямо перед заливкой: если размер другой, текстура освобождается, и между
+    // освобождением и новой заливкой кадр рисоваться не должен.
+    requestTextureUpload(this.texture, w * h * 4, () => {
+      this.applySource(canvas, true);
+      return true;
+    });
+  }
+
+  /** Ширина панели, м. */
+  get widthM(): number {
+    return this.state.size.width;
+  }
+
+  /** Размер кадра, который сейчас лежит в текстуре, точек (для тестов и расчёта размера потока). */
+  sourceSize(): { width: number; height: number } {
+    return { width: this.textureWidth, height: this.textureHeight };
+  }
+
+  /** Расстояние от точки мира до ближайшей точки панели, м: по нему сцена выбирает ширину потока (#5788). */
+  distanceFrom(worldPoint: THREE.Vector3): number {
+    this.mesh.updateWorldMatrix(true, false);
+    const local = this.mesh.worldToLocal(this.localPoint.copy(worldPoint));
+    return distanceToPanel(local, this.state.size.width, this.state.size.height);
   }
 
   /** Сейчас на панели заглушка (для тестов и HUD). */
@@ -370,11 +402,26 @@ export class VideoPanel {
     const previous = this.currentBitmap;
     const bitmap = asBitmap(frame);
     this.currentBitmap = bitmap;
-    this.texture.flipY = bitmap === null;
-    this.texture.image = frame;
+    this.applySource(frame, bitmap === null);
     // Предыдущий кадр освобождаем ПОСЛЕ замены, иначе течёт GPU-память.
     if (previous && previous !== bitmap) previous.close();
     return true;
+  }
+
+  /**
+   * Подставить источник в текстуру. Источник другого размера — текстура освобождается: память под неё выделена
+   * один раз, и three.js зальёт новый кадр в старый размер (issue #5788). Следующая заливка создаст её заново.
+   */
+  private applySource(source: DecodedFrame | HTMLCanvasElement, flipY: boolean): void {
+    const width = source.width;
+    const height = source.height;
+    if (width !== this.textureWidth || height !== this.textureHeight) {
+      this.texture.dispose();
+      this.textureWidth = width;
+      this.textureHeight = height;
+    }
+    this.texture.flipY = flipY;
+    this.texture.image = source;
   }
 
   /** Отбросить кадр, который ждал заливки (пришёл новый, заглушка, dispose). */

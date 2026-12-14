@@ -67,6 +67,8 @@ export interface MockSubscription {
   request: Record<string, unknown>;
   /** SUBSCRIBE.max_hz после нормализации (parseMaxHz); null — без лимита. */
   maxHz: number | null;
+  /** SUBSCRIBE.max_width после нормализации (parseMaxWidth); null — кадр как есть (issue #5788). */
+  maxWidth: number | null;
   nextDueMs: number;
   /** Кадр ещё кодируется (async-камера) — следующий не начинаем. */
   busy: boolean;
@@ -255,6 +257,8 @@ export class MockSession {
     // Как ws_server: повторный SUBSCRIBE идемпотентен по stream_id, но
     // обновляет лимит частоты (отсутствие max_hz = снять лимит).
     const maxHz = parseMaxHz(msg.max_hz);
+    // Как ws_server: ширина кадра есть только у потоков камер (issue #5788).
+    const maxWidth = topic.startsWith("camera_") ? parseMaxWidth(msg.max_width) : null;
     let sub = this.subscriptions.get(topic);
     if (!sub) {
       sub = {
@@ -263,6 +267,7 @@ export class MockSession {
         quality,
         request: msg,
         maxHz,
+        maxWidth,
         nextDueMs: 0,
         busy: false,
         memo: {}
@@ -271,6 +276,7 @@ export class MockSession {
     } else {
       sub.request = msg;
       sub.maxHz = maxHz;
+      sub.maxWidth = maxWidth;
       sub.quality = quality;
     }
     const ack: Record<string, unknown> = {
@@ -281,6 +287,7 @@ export class MockSession {
       kind: source.kind
     };
     if (maxHz !== null) ack.max_hz = maxHz;
+    if (maxWidth !== null) ack.max_width = maxWidth;
     this.sendEvent(ack);
     source.onSubscribe?.(this.robot, this, sub);
   }
@@ -588,6 +595,21 @@ export function parseMaxHz(raw: unknown): number | null {
   return raw;
 }
 
+/** Границы max_width (stream_size.py MIN_MAX_WIDTH / MAX_MAX_WIDTH). */
+export const MIN_MAX_WIDTH = 160;
+export const MAX_MAX_WIDTH = 4096;
+
+/**
+ * SUBSCRIBE.max_width → точки или null (кадр как есть) — зеркало stream_size.py
+ * parse_max_width: null для отсутствия, bool, не-числа, NaN/inf и значения вне границ.
+ */
+export function parseMaxWidth(raw: unknown): number | null {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+  const width = Math.trunc(raw);
+  if (width < MIN_MAX_WIDTH || width > MAX_MAX_WIDTH) return null;
+  return width;
+}
+
 /** twist_mux: quest timeout 0.5 с — столько телеоп держит приоритет над nav. */
 export const TELEOP_MUX_TIMEOUT_MS = 500;
 
@@ -756,7 +778,8 @@ function cameraStream(topicId: number, source: string, description: string): Moc
         topic: sub.topic,
         kind,
         nowMs: robot.now(),
-        mode: robot.mode()
+        mode: robot.mode(),
+        maxWidth: sub.maxWidth
       });
     }
   };

@@ -21,6 +21,8 @@ export interface CameraFrameContext {
   nowMs: number;
   /** Строка режима для HUD (idle / teleop / emergency_stop). */
   mode: string;
+  /** SUBSCRIBE.max_width (issue #5788): кадр шире уменьшается; `null` или нет поля — как есть. */
+  maxWidth?: number | null;
 }
 
 /** Рендерит кадр и отдаёт JPEG-байты (`null` — не вышло). */
@@ -273,6 +275,8 @@ export function createCanvasCameraRenderer(): CameraRenderer | null {
     if (!made) return null;
     canvases.set(kind, made);
   }
+  // Уменьшенные кадры (SUBSCRIBE.max_width) — свой canvas на каждый размер.
+  const scaled = new Map<string, { canvas: AnyCanvas; ctx: Ctx2D }>();
   return async (f) => {
     const entry = canvases.get(f.kind);
     if (!entry) return null;
@@ -281,6 +285,29 @@ export function createCanvasCameraRenderer(): CameraRenderer | null {
     if (f.kind === "ceiling") drawCeiling(ctx, w, h, f);
     else drawForward(ctx, w, h, f);
     drawHud(ctx, w, h, f);
-    return toJpeg(canvas, 0.72);
+    const fitted = fittedSize(w, h, f.maxWidth ?? null);
+    if (fitted === null) return toJpeg(canvas, 0.72);
+    const key = `${fitted[0]}x${fitted[1]}`;
+    let small = scaled.get(key);
+    if (!small) {
+      const made = makeCanvas(fitted[0], fitted[1]);
+      if (!made) return toJpeg(canvas, 0.72);
+      small = made;
+      scaled.set(key, small);
+    }
+    small.ctx.drawImage(canvas as CanvasImageSource, 0, 0, fitted[0], fitted[1]);
+    return toJpeg(small.canvas, 0.72);
   };
+}
+
+/**
+ * Размер кадра, вписанного в `maxWidth` с сохранением пропорций (чётные числа) — зеркало stream_size.py
+ * fitted_size. `null` — кадр и так не шире: уменьшать нечего.
+ */
+export function fittedSize(width: number, height: number, maxWidth: number | null): [number, number] | null {
+  if (maxWidth === null || !(width > 0) || !(height > 0) || width <= maxWidth) return null;
+  const targetWidth = Math.max(2, maxWidth - (maxWidth % 2));
+  let targetHeight = Math.max(2, Math.round((height * targetWidth) / width));
+  targetHeight -= targetHeight % 2;
+  return [targetWidth, Math.max(2, targetHeight)];
 }
