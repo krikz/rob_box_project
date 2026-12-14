@@ -12,8 +12,20 @@ Provides direct joystick control with voice feedback:
   which blocks lower-priority velocity sources (web/voice/nav2) so the robot
   can never be taken over by autonomous inputs while the operator holds the
   transmitter (issue #1344 — "поворот приходит сам").
+- While the receiver port is not open (receiver unplugged, or not found yet)
+  neither /joy nor /joystick_lock is published: the lock goes silent instead of
+  saying "free" for a receiver that is not there. A navigation tool that has not
+  seen the lock yet answers "lock unknown" and refuses to drive; a consumer that
+  has seen it keeps the last value (twist_mux, TwistMuxLocks in
+  rob_box_mcp_tools). Before every attempt to open the port the receiver adapter is
+  looked up again by its USB id, so a receiver plugged in after the start, or
+  re-plugged under another ttyACM number, is picked up without restarting the
+  container (issue #5720).
 """
 
+import os
+import subprocess
+import sys
 import threading
 import time
 from typing import Optional
@@ -52,6 +64,17 @@ try:
     SERIAL_AVAILABLE = True
 except ImportError:
     SERIAL_AVAILABLE = False
+
+#: Pause between attempts to open the receiver port.
+SBUS_RETRY_S = 5.0
+#: Helper that finds a serial port by the USB id of its adapter (#5677); start_teleop.sh
+#: calls the same file. /ros_scripts is mounted into the container from the checkout.
+DEFAULT_USB_SERIAL_PORT_TOOL = "/ros_scripts/usb_serial_port.py"
+#: A path that does not exist: the node gets it instead of a foreign port
+#: (same default as SBUS_ABSENT_PORT in start_teleop.sh).
+DEFAULT_SBUS_ABSENT_PORT = "/dev/rc_receiver_absent"
+#: The helper only reads sysfs; it answers in a fraction of a second.
+PORT_SEARCH_TIMEOUT_S = 10.0
 
 
 class JoystickControlNode(Node):
@@ -114,6 +137,11 @@ class JoystickControlNode(Node):
         self.sbus_packet_count = 0
         self.last_valid_packet_time = 0.0  # monotonic time of last valid (non-failsafe) frame
         self.sbus_link_ok = True
+        # The 20 Hz timer (executor thread) and the SBUS reader thread meet on this lock:
+        # a tick never publishes the lock or a velocity for a receiver that was dropped
+        # a moment ago (issue #5720).
+        self._sbus_lock = threading.Lock()
+        self._port_search_note = ""  # last logged result of the port search (logged on change only)
 
         # Diagnostics: last published cmd_vel (for heartbeat logging)
         self._last_linear_x = 0.0
@@ -162,41 +190,142 @@ class JoystickControlNode(Node):
     def _run_sbus_reader(self):
         """Run SBUS reader in separate thread with auto-reconnect."""
         while True:
-            try:
-                self.get_logger().info(f"🔌 Opening SBUS serial port: {self.serial_port}")
-                # SBUS: 100000 baud, 8E2 (8 data bits, Even parity, 2 stop bits)
-                self.serial_conn = serial.Serial(
-                    port=self.serial_port,
-                    baudrate=self.serial_baudrate,
-                    bytesize=serial.EIGHTBITS,
-                    parity=serial.PARITY_EVEN,
-                    stopbits=serial.STOPBITS_TWO,
-                    timeout=1.0
+            self._sbus_session()
+            time.sleep(SBUS_RETRY_S)
+
+    def _sbus_session(self) -> None:
+        """One attempt: find the receiver port, open it, read until it is lost.
+
+        Returns when the port could not be opened or was lost; the caller
+        waits and tries again. A read error is a lost port, not a bad frame
+        (issue #5720): before that fix the error was swallowed in
+        :meth:`_read_sbus_packet`, the loop kept spinning on a dead port and
+        the 20 Hz timer kept publishing ``/joystick_lock`` = False ("free")
+        for a receiver that was no longer there.
+        """
+        port = self._resolve_sbus_port()
+        try:
+            self.get_logger().info(f"🔌 Opening SBUS serial port: {port}")
+            # SBUS: 100000 baud, 8E2 (8 data bits, Even parity, 2 stop bits)
+            self.serial_conn = serial.Serial(
+                port=port,
+                baudrate=self.serial_baudrate,
+                bytesize=serial.EIGHTBITS,
+                parity=serial.PARITY_EVEN,
+                stopbits=serial.STOPBITS_TWO,
+                timeout=1.0
+            )
+            self.device_connected = True
+            self.get_logger().info(f"✅ SBUS connected on {port}")
+            if self.enable_voice:
+                self.speak("Джойстик подключен по СБАС")
+
+            # Read SBUS packets continuously
+            while self.serial_conn and self.serial_conn.is_open:
+                packet = self._read_sbus_packet()
+                if packet:
+                    self._parse_sbus_packet(packet)
+            # The port was closed without a read error (node shutdown): same as lost.
+            self._drop_sbus_connection()
+
+        except OSError as e:  # serial.SerialException is an OSError
+            if self._drop_sbus_connection():
+                self.get_logger().warn(
+                    f"⚠️  SBUS port {port} lost: {e}. "
+                    "/joystick_lock is not published until the receiver is back"
                 )
-                self.device_connected = True
-                self.get_logger().info(f"✅ SBUS connected on {self.serial_port}")
-                if self.enable_voice:
-                    self.speak("Джойстик подключен по СБАС")
-
-                # Read SBUS packets continuously
-                while self.serial_conn and self.serial_conn.is_open:
-                    packet = self._read_sbus_packet()
-                    if packet:
-                        self._parse_sbus_packet(packet)
-
-            except serial.SerialException as e:
+            else:
                 self.get_logger().warn(f"⚠️  Serial connection failed: {e}")
-                self.device_connected = False
-                if self.serial_conn:
-                    try:
-                        self.serial_conn.close()
-                    except:
-                        pass
-                self.get_logger().info("🔄 Retrying in 5 seconds...")
-                time.sleep(5)
-            except Exception as e:
-                self.get_logger().error(f"❌ SBUS reader error: {e}")
-                time.sleep(5)
+            self.get_logger().info(f"🔄 Retrying in {SBUS_RETRY_S:.0f} seconds...")
+        except Exception as e:
+            self._drop_sbus_connection()
+            self.get_logger().error(f"❌ SBUS reader error: {e}")
+
+    def _drop_sbus_connection(self) -> bool:
+        """Forget the receiver port: close it and stop speaking for the receiver.
+
+        While the port is not open the node publishes neither ``/joy`` nor
+        ``/joystick_lock`` (:meth:`publish_joy_from_sbus` returns early): the
+        lock goes silent instead of saying "free". What a consumer makes of a
+        silent lock is its own rule - twist_mux and the navigation tools keep
+        the last value they saw. If the operator was armed, one stop message
+        goes out at once instead of waiting for the twist_mux timeout. Returns
+        True if a working connection was dropped.
+        """
+        with self._sbus_lock:
+            was_connected = self.device_connected
+            self.device_connected = False
+            conn, self.serial_conn = self.serial_conn, None
+            self.sbus_channels = [SBUS_CHANNEL_CENTER] * 16
+            self.last_valid_packet_time = 0.0
+            if self.was_enabled:
+                self.was_enabled = False
+                self.get_logger().warn("🛑 Receiver port lost while ARMED - stop sent")
+                self.publish_stop()
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        return was_connected
+
+    def _resolve_sbus_port(self) -> str:
+        """Port to open on this attempt (issue #5720).
+
+        On the robot the receiver adapter is found by its USB id - the same
+        environment (``SBUS_USB_ID``, ``SBUS_USB_SERIAL``) and the same helper
+        ``start_teleop.sh`` uses at container start (#5677), asked again before
+        every attempt. The helper never names a foreign port (lidar, sensor
+        board): without the adapter it answers with a path that does not exist.
+        The ``serial_port`` parameter is the fallback it is given. Without
+        ``SBUS_USB_ID``, or with an explicit ``SBUS_SERIAL_PORT``, the parameter
+        is used as is; so it is when the helper cannot be run.
+        """
+        usb_id = os.environ.get("SBUS_USB_ID", "").strip()
+        if not usb_id or os.environ.get("SBUS_SERIAL_PORT", "").strip():
+            return self.serial_port
+
+        tool = os.environ.get("USB_SERIAL_PORT_TOOL", "").strip() or DEFAULT_USB_SERIAL_PORT_TOOL
+        absent = os.environ.get("SBUS_ABSENT_PORT", "").strip() or DEFAULT_SBUS_ABSENT_PORT
+        command = [
+            sys.executable or "python3", tool, "pick", usb_id,
+            "--serial", os.environ.get("SBUS_USB_SERIAL", "").strip(),
+            "--fallback", self.serial_port,
+            "--absent", absent,
+        ]
+        try:
+            done = subprocess.run(
+                command, capture_output=True, encoding="utf-8", errors="replace", timeout=PORT_SEARCH_TIMEOUT_S
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            self._note_port_search(
+                f"⚠️  Port search by USB adapter {usb_id} did not run ({error!r}): "
+                f"using the serial_port parameter {self.serial_port}",
+                warn=True,
+            )
+            return self.serial_port
+
+        port = done.stdout.strip()
+        said = (done.stderr.strip().splitlines() or [""])[-1]
+        if done.returncode != 0 or not port:
+            self._note_port_search(
+                f"⚠️  Port search by USB adapter {usb_id} failed (exit {done.returncode}: {said}): "
+                f"using the serial_port parameter {self.serial_port}",
+                warn=True,
+            )
+            return self.serial_port
+        self._note_port_search(f"🔎 SBUS port by USB adapter {usb_id}: {port} ({said})")
+        return port
+
+    def _note_port_search(self, note: str, warn: bool = False) -> None:
+        """Log the result of the port search when it changes, not on every attempt."""
+        if note == self._port_search_note:
+            return
+        self._port_search_note = note
+        if warn:
+            self.get_logger().warn(note)
+        else:
+            self.get_logger().info(note)
 
     def _read_sbus_packet(self) -> Optional[bytes]:
         """Read and validate one SBUS packet (25 bytes).
@@ -211,6 +340,10 @@ class JoystickControlNode(Node):
 
         try:
             return read_frame(self.serial_conn.read)
+        except OSError:
+            # The port is gone (serial.SerialException is an OSError): this is not a bad
+            # frame. The reader loop closes the port and looks for the receiver again (#5720).
+            raise
         except Exception as e:
             self.get_logger().debug(f"SBUS read error: {e}")
             return None
@@ -258,6 +391,12 @@ class JoystickControlNode(Node):
 
     def publish_joy_from_sbus(self):
         """Publish Joy message from SBUS data and process it."""
+        with self._sbus_lock:
+            self._publish_joy_from_sbus()
+
+    def _publish_joy_from_sbus(self):
+        """Body of :meth:`publish_joy_from_sbus`; runs under ``_sbus_lock``."""
+        # No open receiver port - no /joy and no /joystick_lock (issue #5720).
         if not self.device_connected:
             return
 

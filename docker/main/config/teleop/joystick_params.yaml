@@ -1,6 +1,9 @@
 # Joystick Control Configuration for Rob Box - SBUS Mode
 # ExpressLRS SBUS receiver via USB-UART adapter. Порт на роботе находит start_teleop.sh по USB-номеру адаптера
 # (SBUS_USB_ID в compose, #5677); serial_port ниже - запасное значение, когда SBUS_USB_ID не задан.
+# Узел ищет порт тем же способом заново перед каждой попыткой его открыть (#5720): приёмник можно вставить после
+# старта. Пока порт не открыт, /joystick_lock не публикуется: тул поездки, который замка ещё не видел, отвечает
+# «не вижу замок» и не едет; видевший замок помнит его последнее значение.
 
 joystick_control_node:
   ros__parameters:
