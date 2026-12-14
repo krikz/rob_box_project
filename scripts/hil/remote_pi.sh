@@ -17,9 +17,14 @@
 #   remote_pi.sh maps-dump <контейнер> <БД>  SELECT * FROM maps ORDER BY id (строки a|b|c)
 #                                            из SQLite внутри контейнера, ТОЛЬКО чтение
 #                                            (mode=ro); нет таблицы/файла — код 7
+#   remote_pi.sh tree-print <каталог>        отпечаток каталога одной строкой: «файлов N sha256 H»,
+#                                            H — хеш списка «размер время путь»; нет каталога —
+#                                            «нет каталога»; ТОЛЬКО чтение
 #
-# Боевые данные (/data, ./maps) скрипт не пишет. Читает одно: maps-dump — боевой реестр
-# карт Sound Pi для сверки «до on / после off» (#4392), открывается только на чтение.
+# Боевые данные (/data, ./maps) скрипт не пишет. Читает два: maps-dump — боевой реестр
+# карт Sound Pi для сверки «до on / после off» (#4392), открывается только на чтение;
+# tree-print — боевая галерея лиц Vision Pi для такой же сверки (#5801): имена, размеры и
+# время файлов, содержимое не читается.
 set -euo pipefail
 
 cmd="${1:-}"
@@ -138,8 +143,19 @@ for row in conn.execute("SELECT * FROM maps ORDER BY id"):
             exit 7
         fi
         ;;
+    tree-print)
+        dir="$1"
+        if [ ! -d "$dir" ]; then
+            echo "нет каталога"
+            exit 0
+        fi
+        # Список «размер время путь» от корня каталога, порядок строк от локали не зависит.
+        list=$(cd "$dir" && find . -type f -printf '%s %T@ %p\n' | LC_ALL=C sort)
+        n=$(printf '%s' "$list" | grep -c . || true)
+        echo "файлов $n sha256 $(printf '%s\n' "$list" | sha256sum | cut -c1-64)"
+        ;;
     *)
-        sed -n '2,20p' "$0" >&2
+        sed -n '2,23p' "$0" >&2
         exit 2
         ;;
 esac

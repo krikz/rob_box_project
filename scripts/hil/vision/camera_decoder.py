@@ -34,6 +34,9 @@ DEFAULT_HZ = 5.0
 DEFAULT_HFOV = 1.133
 #: Доля периода, которую кадру прощают: штампы сенсора Gazebo дрожат на наносекунды.
 PERIOD_SLACK = 0.1
+#: Строка журнала о первом отданном кадре. По ней hil.sh on понимает, что узлам зрения есть что читать
+#: (первого кадра они ждут 10 с и без него выходят). Тест сверяет строку с hil.sh.
+FIRST_FRAME_MARK = "первый кадр"
 
 
 def period_ns(hz: float) -> int:
@@ -157,7 +160,10 @@ def main(argv: Optional[list] = None) -> int:
         info_publisher.publish(info)
         state["last"] = stamp
         state["out"] += 1
-        state["frame"] = f"{image.width}x{image.height} {message.header.frame_id}"
+        frame = f"{image.width}x{image.height} {message.header.frame_id}"
+        if state["frame"] is None:
+            node.get_logger().info(f"{FIRST_FRAME_MARK}: {frame}, не чаще {arguments.hz:g} Гц")
+        state["frame"] = frame
 
     node.create_subscription(
         CompressedImage,
