@@ -337,11 +337,14 @@ def _ordered(names: set) -> Tuple[str, ...]:
 
 def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent: str = "personality",
                     text: str = "", carry: Sequence[str] = (),
-                    asked: Sequence[str] = ()) -> Tuple[ToolCatalogEntry, ...]:
+                    asked: Sequence[str] = (), moving: bool = False) -> Tuple[ToolCatalogEntry, ...]:
     """Тулы хода (≤ ``TOOLS_VISIBLE_MAX``) из среза агента: всегда-видимые, затем группы по приоритету.
 
     ``caps`` — возможности провайдера (``tools=False`` — тулов нет вовсе); ``None`` — не известны, тулы есть.
     ``carry`` — группы прошлого хода, ``asked`` — тулы открытого вопроса (см. :func:`groups_for`).
+    ``moving`` — робот в пути (тул поездки ещё не ответил, ``Executor.trips``): стоп поездки ``knowledge.STOP_TOOL``
+    виден при любых словах реплики и стоит сразу за всегда-видимыми - группы его не вытеснят. По словам срез его давал
+    только на «остановись» и «отмени поездку»; «подожди», «тормози», «отбой» до него не доходили (rob_box_project#5524).
     """
     if snapshot.top("Silence") is not None or (caps is not None and not getattr(caps, "tools", True)):
         return ()
@@ -349,7 +352,8 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     names: List[str] = []
     drive = motion_named(text)
     grouped = tuple(t for g in groups_for(snapshot, text, carry, asked, agent) for t in kn.TOOL_GROUPS[g].tools)
-    for name in kn.TOOLS_ALWAYS + kn.ALOUD_TOOLS + grouped:
+    on_the_way = (kn.STOP_TOOL,) if moving else ()
+    for name in kn.TOOLS_ALWAYS + on_the_way + kn.ALOUD_TOOLS + grouped:
         if name in kn.MOTION_TOOLS and not drive:
             continue
         if name in allowed and name not in names and len(names) < kn.TOOLS_VISIBLE_MAX:
