@@ -319,3 +319,94 @@ class ResizeJournal:
                 % (topic, self._failed[topic], window_s)
             )
         return lines
+
+
+class StreamSizer:
+    """Размеры кадров всех сессий сервера: кто какую ширину просил и уменьшение под неё.
+
+    Сервер зовёт: ``open_session`` / ``close_session`` на вход и выход сессии,
+    ``subscribe`` / ``unsubscribe`` на SUBSCRIBE / UNSUBSCRIBE и ``frame`` на
+    каждый кадр потока — из него сессия берёт свой вариант кадра.
+    """
+
+    def __init__(
+        self,
+        quality: int = DEFAULT_RESIZE_JPEG_QUALITY,
+        emit: Callable[[str], None] = lambda line: None,
+    ) -> None:
+        self._sessions: dict[str, StreamSizeLimits] = {}
+        self.resizer = JpegResizer(quality=quality)
+        self.journal = ResizeJournal()
+        self._emit = emit
+
+    def open_session(self, session_id: str) -> None:
+        self._sessions[session_id] = StreamSizeLimits()
+
+    def close_session(self, session_id: str) -> None:
+        self._sessions.pop(session_id, None)
+
+    def session_count(self) -> int:
+        return len(self._sessions)
+
+    def limit(self, session_id: str, topic: str) -> Optional[int]:
+        """Действующая ширина сессии на потоке; ``None`` — кадр как есть."""
+        limits = self._sessions.get(session_id)
+        return None if limits is None else limits.limit(topic)
+
+    def subscribe(self, session_id: str, topic: str, raw_max_width: Any) -> dict[str, int]:
+        """SUBSCRIBE: запомнить ширину (повторный SUBSCRIBE без поля её снимает).
+
+        Ширина действует только на потоках камер и только когда сервер умеет
+        уменьшать (cv2); иначе кадры идут как есть, и клиент видит это по ack.
+
+        Returns: поля для ``subscribe_ack`` — ``{"max_width": N}`` либо пусто.
+        """
+        max_width = parse_max_width(raw_max_width)
+        if max_width is not None and not (is_image_stream(topic) and self.resizer.available()):
+            max_width = None
+        limits = self._sessions.get(session_id)
+        if limits is None:
+            # Сессии нет — запомнить некуда, значит и обещать в ack нечего.
+            return {}
+        limits.set_limit(topic, max_width)
+        return {} if max_width is None else {"max_width": max_width}
+
+    def unsubscribe(self, session_id: str, topic: str) -> None:
+        limits = self._sessions.get(session_id)
+        if limits is not None:
+            limits.remove(topic)
+
+    def frame(self, topic: str, payload: bytes) -> "SizedFrame":
+        """Кадр потока для рассылки: каждая сессия возьмёт из него свой размер."""
+        return SizedFrame(self, topic, payload)
+
+    def note(self, topic: str, outcome: ResizeOutcome, bytes_in: int) -> None:
+        for line in self.journal.note(topic, outcome, bytes_in, time.monotonic()):
+            self._emit(line)
+
+
+class SizedFrame:
+    """Один кадр потока на время рассылки: уменьшенные варианты по ширине.
+
+    Одинаковая ширина у нескольких сессий — одно перекодирование; сессия без
+    ``max_width`` получает исходные байты. Не уменьшается (не JPEG, не шире,
+    нет cv2, сбой) — тоже исходные байты.
+    """
+
+    def __init__(self, sizer: StreamSizer, topic: str, payload: bytes) -> None:
+        self._sizer = sizer
+        self._topic = topic
+        self._payload = payload
+        self._resized: dict[int, bytes] = {}
+
+    def for_session(self, session_id: str) -> bytes:
+        max_width = self._sizer.limit(session_id, self._topic)
+        if max_width is None:
+            return self._payload
+        cached = self._resized.get(max_width)
+        if cached is not None:
+            return cached
+        outcome = self._sizer.resizer.resize(self._payload, max_width)
+        self._resized[max_width] = outcome.payload
+        self._sizer.note(self._topic, outcome, len(self._payload))
+        return outcome.payload

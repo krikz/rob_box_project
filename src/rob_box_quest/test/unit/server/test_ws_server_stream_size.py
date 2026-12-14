@@ -95,13 +95,13 @@ async def _collect_binary(ws, stream_id, duration):
 def _count_transcodes(server):
     """Счётчик настоящих перекодирований: сколько раз сервер звал уменьшение."""
     calls = []
-    original = server._resizer.resize
+    original = server._stream_sizer.resizer.resize
 
     def spy(payload, max_width):
         calls.append(max_width)
         return original(payload, max_width)
 
-    server._resizer.resize = spy
+    server._stream_sizer.resizer.resize = spy
     return calls
 
 
@@ -241,13 +241,13 @@ async def test_unsubscribe_forgets_the_width(client, fixed_pin):
     ws = await _connect(http_client, fixed_pin)
     try:
         await _subscribe(ws, "camera_rear", max_width=640)
-        (limits,) = server._size_limits.values()
-        assert limits.limit("camera_rear") == 640
+        (session_id,) = server._sessions
+        assert server._stream_sizer.limit(session_id, "camera_rear") == 640
         payload = json.dumps({"topic": "camera_rear"}).encode()
         await ws.send_bytes(encode_frame(FrameType.UNSUBSCRIBE, 0, payload))
         # UNSUBSCRIBE обрабатывается раньше, чем придёт ответ на следующий кадр: спрашиваем то, на что сервер отвечает.
         await _subscribe(ws, "lidar_2d")
-        assert limits.limit("camera_rear") is None
+        assert server._stream_sizer.limit(session_id, "camera_rear") is None
         ack = await _subscribe(ws, "camera_rear")
         frame = _camera_jpeg()
 
@@ -261,7 +261,7 @@ async def test_unsubscribe_forgets_the_width(client, fixed_pin):
 
 async def test_without_cv2_ack_has_no_width_and_frames_go_as_is(client, fixed_pin):
     http_client, server = client
-    server._resizer._available = False
+    server._stream_sizer.resizer._available = False
     ws = await _connect(http_client, fixed_pin)
     try:
         ack = await _subscribe(ws, "camera_rear", max_width=640)
@@ -309,11 +309,11 @@ async def test_closed_session_leaves_no_width_behind(client, fixed_pin):
     http_client, server = client
     ws = await _connect(http_client, fixed_pin)
     await _subscribe(ws, "camera_rear", max_width=640)
-    assert len(server._size_limits) == 1
+    assert server._stream_sizer.session_count() == 1
 
     await ws.close()
     deadline = time.monotonic() + 1.0
-    while server._size_limits and time.monotonic() < deadline:
+    while server._stream_sizer.session_count() and time.monotonic() < deadline:
         await asyncio.sleep(0.02)
 
-    assert server._size_limits == {}
+    assert server._stream_sizer.session_count() == 0

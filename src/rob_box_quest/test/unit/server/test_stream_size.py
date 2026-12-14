@@ -11,6 +11,7 @@ from rob_box_quest.server.stream_size import (
     ResizeJournal,
     ResizeOutcome,
     StreamSizeLimits,
+    StreamSizer,
     _reduced_decode_factor,
     fitted_size,
     is_image_stream,
@@ -288,3 +289,127 @@ def test_journal_reports_failures_and_ignores_frames_sent_as_is():
     lines = journal.note("camera_rear", as_is, 10, now=10.0)
 
     assert lines == ["quest: stream_resize topic=camera_rear failed=1 window=10s — кадры ушли как есть"]
+
+
+# ── StreamSizer: размеры всех сессий сервера ─────────────────────────────
+
+
+def _count_resizes(sizer: StreamSizer) -> list[int]:
+    calls: list[int] = []
+    original = sizer.resizer.resize
+
+    def spy(payload, max_width):
+        calls.append(max_width)
+        return original(payload, max_width)
+
+    sizer.resizer.resize = spy
+    return calls
+
+
+def test_sizer_subscribe_returns_the_ack_field_only_for_a_camera_stream():
+    pytest.importorskip("cv2")
+    sizer = StreamSizer()
+    sizer.open_session("s1")
+
+    assert sizer.subscribe("s1", "camera_rear", 800) == {"max_width": 800}
+    assert sizer.limit("s1", "camera_rear") == 800
+    assert sizer.subscribe("s1", "lidar_2d", 800) == {}
+    assert sizer.limit("s1", "lidar_2d") is None
+
+
+def test_sizer_repeated_subscribe_without_the_field_lifts_the_width():
+    pytest.importorskip("cv2")
+    sizer = StreamSizer()
+    sizer.open_session("s1")
+    sizer.subscribe("s1", "camera_rear", 800)
+
+    assert sizer.subscribe("s1", "camera_rear", None) == {}
+    assert sizer.limit("s1", "camera_rear") is None
+    sizer.subscribe("s1", "camera_rear", 640)
+    assert sizer.subscribe("s1", "camera_rear", "wide") == {}
+    assert sizer.limit("s1", "camera_rear") is None
+
+
+def test_sizer_without_cv2_accepts_no_width():
+    sizer = StreamSizer()
+    sizer.resizer._available = False
+    sizer.open_session("s1")
+
+    assert sizer.subscribe("s1", "camera_rear", 800) == {}
+    assert sizer.limit("s1", "camera_rear") is None
+
+
+def test_sizer_forgets_a_topic_and_a_session():
+    pytest.importorskip("cv2")
+    sizer = StreamSizer()
+    sizer.open_session("s1")
+    sizer.open_session("s2")
+    sizer.subscribe("s1", "camera_rear", 800)
+    sizer.subscribe("s2", "camera_rear", 640)
+
+    sizer.unsubscribe("s1", "camera_rear")
+    assert sizer.limit("s1", "camera_rear") is None
+    assert sizer.limit("s2", "camera_rear") == 640
+
+    sizer.close_session("s2")
+    assert sizer.session_count() == 1
+    assert sizer.limit("s2", "camera_rear") is None
+    # Сессии уже нет: запоздавшие SUBSCRIBE / UNSUBSCRIBE ничего не ломают и ничего не обещают в ack.
+    sizer.unsubscribe("s2", "camera_rear")
+    assert sizer.subscribe("s2", "camera_rear", 640) == {}
+    assert sizer.limit("s2", "camera_rear") is None
+
+
+def test_sized_frame_gives_each_session_its_own_size(camera_jpeg):
+    sizer = StreamSizer()
+    for session_id in ("wide", "narrow", "plain"):
+        sizer.open_session(session_id)
+    sizer.subscribe("wide", "camera_rear", 800)
+    sizer.subscribe("narrow", "camera_rear", 320)
+
+    frame = sizer.frame("camera_rear", camera_jpeg)
+
+    assert jpeg_size(frame.for_session("wide")) == (800, 450)
+    assert jpeg_size(frame.for_session("narrow")) == (320, 180)
+    assert frame.for_session("plain") is camera_jpeg
+    assert frame.for_session("nobody") is camera_jpeg
+
+
+def test_sized_frame_transcodes_once_per_width(camera_jpeg):
+    sizer = StreamSizer()
+    for session_id in ("a", "b", "c"):
+        sizer.open_session(session_id)
+        sizer.subscribe(session_id, "camera_rear", 800)
+    calls = _count_resizes(sizer)
+
+    frame = sizer.frame("camera_rear", camera_jpeg)
+    payloads = [frame.for_session(session_id) for session_id in ("a", "b", "c")]
+
+    assert calls == [800]
+    assert payloads[0] is payloads[1] is payloads[2]
+    # Следующий кадр — новое перекодирование.
+    sizer.frame("camera_rear", camera_jpeg).for_session("a")
+    assert calls == [800, 800]
+
+
+def test_sized_frame_of_another_topic_ignores_the_camera_width(camera_jpeg):
+    sizer = StreamSizer()
+    sizer.open_session("s1")
+    sizer.subscribe("s1", "camera_rear", 320)
+    calls = _count_resizes(sizer)
+
+    assert sizer.frame("camera_ceiling", camera_jpeg).for_session("s1") is camera_jpeg
+    assert calls == []
+
+
+def test_sizer_emits_the_journal_lines(camera_jpeg):
+    lines: list[str] = []
+    sizer = StreamSizer(emit=lines.append)
+    sizer.journal = ResizeJournal(period_s=0.0)
+    sizer.open_session("s1")
+    sizer.subscribe("s1", "camera_rear", 640)
+
+    sizer.frame("camera_rear", camera_jpeg).for_session("s1")
+
+    assert len(lines) == 1
+    assert lines[0].startswith("quest: stream_resize topic=camera_rear 1280x720->640x360 frames=1 ")
