@@ -13,9 +13,11 @@ Provides direct joystick control with voice feedback:
   can never be taken over by autonomous inputs while the operator holds the
   transmitter (issue #1344 — "поворот приходит сам").
 - While the receiver port is not open (receiver unplugged, or not found yet)
-  neither /joy nor /joystick_lock is published: navigation tools answer "lock
-  unknown" and refuse to drive, instead of reading "free" from a receiver that
-  is not there. Before every attempt to open the port the receiver adapter is
+  neither /joy nor /joystick_lock is published: the lock goes silent instead of
+  saying "free" for a receiver that is not there. A navigation tool that has not
+  seen the lock yet answers "lock unknown" and refuses to drive; a consumer that
+  has seen it keeps the last value (twist_mux, TwistMuxLocks in
+  rob_box_mcp_tools). Before every attempt to open the port the receiver adapter is
   looked up again by its USB id, so a receiver plugged in after the start, or
   re-plugged under another ttyACM number, is picked up without restarting the
   container (issue #5720).
@@ -243,10 +245,12 @@ class JoystickControlNode(Node):
         """Forget the receiver port: close it and stop speaking for the receiver.
 
         While the port is not open the node publishes neither ``/joy`` nor
-        ``/joystick_lock`` (:meth:`publish_joy_from_sbus` returns early), so a
-        navigation tool sees no lock and refuses to drive. If the operator was
-        armed, one stop message goes out at once instead of waiting for the
-        twist_mux timeout. Returns True if a working connection was dropped.
+        ``/joystick_lock`` (:meth:`publish_joy_from_sbus` returns early): the
+        lock goes silent instead of saying "free". What a consumer makes of a
+        silent lock is its own rule - twist_mux and the navigation tools keep
+        the last value they saw. If the operator was armed, one stop message
+        goes out at once instead of waiting for the twist_mux timeout. Returns
+        True if a working connection was dropped.
         """
         with self._sbus_lock:
             was_connected = self.device_connected
