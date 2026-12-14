@@ -13,7 +13,8 @@
 
     python3 route_notes.py list
     python3 route_notes.py seed route_notes_stand_floor.yaml
-    python3 route_notes.py clear
+    python3 route_notes.py clear          # убрать посев
+    python3 route_notes.py clear --all    # убрать всю книжку: и посев, и записанное роботом (после пробы на стенде)
 
 База по умолчанию - ``rob_box_core.tools_db.tools_db_path()`` (``/data/voice_memory.db``); ``--db`` - другой файл.
 """
@@ -71,9 +72,10 @@ def seed(memory: VoiceMemory, notes: Sequence[str]) -> List[str]:
     return added
 
 
-def clear(memory: VoiceMemory) -> int:
-    """Убрать посеянные записи; записанное самим роботом остаётся. Вернуть, сколько убрано."""
-    rows = notes_of(memory, seeded_only=True)
+def clear(memory: VoiceMemory, everything: bool = False) -> int:
+    """Убрать посеянные записи; записанное самим роботом остаётся, если не ``everything`` (после пробы на стенде
+    записи робота - тоже о выдуманных местах). Факты людей не трогаются никогда. Вернуть, сколько убрано."""
+    rows = notes_of(memory, seeded_only=not everything)
     for row in rows:
         memory.delete_fact(row["id"])
     return len(rows)
@@ -89,7 +91,8 @@ def main(argv: Sequence[str] = ()) -> int:
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("list", help="показать записи книжки")
     actions.add_parser("seed", help="положить записи из файла").add_argument("notes", type=Path)
-    actions.add_parser("clear", help="убрать посеянные записи")
+    clearing = actions.add_parser("clear", help="убрать посеянные записи")
+    clearing.add_argument("--all", action="store_true", help="убрать всю книжку, и записанное самим роботом")
     args = parser.parse_args(list(argv) or None)
     memory = open_memory(args.db)
     try:
@@ -97,7 +100,7 @@ def main(argv: Sequence[str] = ()) -> int:
             added = seed(memory, load_notes(args.notes))
             print(f"положено записей: {len(added)}")
         elif args.action == "clear":
-            print(f"убрано посеянных записей: {clear(memory)}")
+            print(f"убрано {'записей' if args.all else 'посеянных записей'}: {clear(memory, everything=args.all)}")
         rows = notes_of(memory)
         print(f"в записной книжке {kn.ROUTE_NOTES_PERSON}: {len(rows)} ({args.db})")
         for row in rows:

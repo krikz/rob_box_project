@@ -80,6 +80,18 @@ def test_clear_removes_the_seed_and_keeps_what_the_robot_wrote_and_what_people_s
     assert [row["fact"] for row in memory.get_facts(speaker_id="p-sasha")] == ["Саша любит зелёный чай"]
 
 
+def test_clear_all_removes_the_notes_of_the_robot_too_but_never_the_facts_of_people(memory, db, capsys):
+    route_notes.seed(memory, route_notes.load_notes(SEED))
+    memory.save_fact(
+        "холл: Фёдор Иванович взял ещё один календарь", category="general", speaker_id=kn.ROUTE_NOTES_PERSON
+    )
+    memory.save_fact("Саша любит зелёный чай", category="preference", speaker_id="p-sasha")
+    assert route_notes.main(["--db", db, "clear", "--all"]) == 0
+    assert f"убрано записей: {len(route_notes.load_notes(SEED)) + 1}" in capsys.readouterr().out
+    assert route_notes.notes_of(memory) == []
+    assert [row["fact"] for row in memory.get_facts(speaker_id="p-sasha")] == ["Саша любит зелёный чай"]
+
+
 def test_facts_of_people_and_ownerless_legacy_rows_are_not_notes(memory):
     memory.save_fact("Саша преподаёт в аудитории 101", category="general", speaker_id="p-sasha")
     memory.save_fact("общий факт старой базы", category="general", speaker_id=None)
