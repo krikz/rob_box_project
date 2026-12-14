@@ -64,12 +64,15 @@ class StepOutcome:
     """Исход шага для итога: статус исполнителя или ``CHAIN_STEP_SKIPPED`` (шаг не начинался); ``note`` - фраза
     владельца о причине провала (``respond``), её итог говорит после «не сделал». ``cut`` - шаг шёл, когда стоп погасил
     вереницу (ADR-0165 §6): его статус - исход владельца (``step_status``), а причины нет - исполнитель подменил исход
-    на ``cancelled{stale_epoch}``, и фраза владельца о нём («Остановился.») - о подмене, а не о шаге."""
+    на ``cancelled{stale_epoch}``, и фраза владельца о нём («Остановился.») - о подмене, а не о шаге. ``said`` - шаг
+    сделан и сказал свою реплику остановки (``ToolCall.say``, rob_box_project#5756): человек слышал, что робот приехал
+    и что он там сказал, - итог такой шаг сделанным не перечисляет."""
 
     step: Step
     status: str
     note: str = ""
     cut: bool = False
+    said: bool = False
 
 
 def _trips(steps: Sequence[Step]) -> int:
@@ -184,17 +187,35 @@ def _crowded(steps: Sequence[Step]) -> bool:
     return any(n > 1 and kn.CHAIN_CLASSES[cls].single for cls, n in counts.items())
 
 
+def speaks_at_stops(chain: Chain) -> bool:
+    """У шага вереницы есть реплика остановки (``ToolCall.say``, rob_box_project#5756): сказать её может только шаг
+    вереницы - после своего исхода. Такая команда идёт вереницей и из одного шага: «едь на базу и когда приедешь,
+    скажи бугагашеньки» - поездка и слова по приезде, а не поездка с обещанием «Еду к точке …» и потерянными словами."""
+    return any(step.call.say for step in chain.steps)
+
+
+def _worth_steps(chain: Chain) -> bool:
+    """Шаги стоит вести по одному с фразой плана: их не меньше ``CHAIN_MIN_STEPS`` и оценка дольше
+    ``CHAIN_PLAN_AFTER_S`` - или у шага есть реплика остановки (:func:`speaks_at_stops`)."""
+    return (len(chain.steps) >= kn.CHAIN_MIN_STEPS and chain.long) or speaks_at_stops(chain)
+
+
 def runs_as_chain(actions: Sequence["ToolCall"]) -> bool:
     """Команда идёт вереницей (ADR-0165 §4): шагов без тихих (``QUIET_WITH_SPEECH_TOOLS``: «Привет, Саша!» +
     ``memory_save`` - ответ, а не план) не меньше ``CHAIN_MIN_STEPS``, оценка дольше ``CHAIN_PLAN_AFTER_S``, и среди них
     поездка или их больше ``CHAIN_SHORT_STEPS_MAX``. Иначе - короткая команда, как раньше: один шаг (решение
-    координатора 09.11) и до трёх быстрых действий без поездки (таблица §4) исполняются разом, итог - фраза исхода."""
+    координатора 09.11) и до трёх быстрых действий без поездки (таблица §4) исполняются разом, итог - фраза исхода.
+    Реплика остановки у шага (:func:`speaks_at_stops`) делает вереницей и один шаг: сказать её больше некому."""
     known = _known(actions)
     if _stays_short(known):
         return False
     chain = chain_of(known)
+    if _crowded(chain.steps):
+        return False
+    if speaks_at_stops(chain):
+        return True
     loud = [step for step in chain.steps if step.call.tool not in kn.QUIET_WITH_SPEECH_TOOLS]
-    if len(loud) < kn.CHAIN_MIN_STEPS or _crowded(chain.steps) or not chain.long:
+    if len(loud) < kn.CHAIN_MIN_STEPS or not chain.long:
         return False
     return chain.trips > 0 or len(loud) > kn.CHAIN_SHORT_STEPS_MAX
 
@@ -216,8 +237,7 @@ def mixed(cmd: "Command") -> Tuple[str, ...]:
     if cmd.perform is not None:
         classes.append("action.perform")
     banned = tuple(dict.fromkeys(cls for cls in classes if not kn.CHAIN_CLASSES[cls].alongside))
-    chain = chain_of(cmd.actions)
-    if not banned or len(chain.steps) < kn.CHAIN_MIN_STEPS or not chain.long:
+    if not banned or not _worth_steps(chain_of(cmd.actions)):
         return ()
     return banned
 
@@ -287,21 +307,31 @@ def _reason(outcome: StepOutcome) -> str:
     return note
 
 
-def summary(outcomes: Sequence[StepOutcome], stopped: bool = False, timed_out: bool = False) -> str:
-    """Итог вереницы кодом по исходам шагов (ADR-0165 §7, ADR-0148): начало по исходу, сделанные шаги, не сделанные и
-    причины их владельцев (кроме шага, что шёл при стопе: ``StepOutcome.cut``), не начатые. Одна реплика."""
-    head = _head(outcomes, stopped, timed_out)
-    done = [o.step for o in outcomes if o.status == _DONE]
+def _told(outcomes: Sequence[StepOutcome], stopped: bool) -> List[str]:
+    """Что итог говорит о шагах: сделанные (кроме сказавших свою реплику остановки, ``StepOutcome.said``), не
+    сделанные и причины их владельцев (кроме шага, что шёл при стопе: ``StepOutcome.cut``), не начатые."""
+    done = [o.step for o in outcomes if o.status == _DONE and not o.said]
     skipped = [o.step for o in outcomes if o.status == kn.CHAIN_STEP_SKIPPED]
     missed = [o for o in outcomes if o.status not in (_DONE, _PENDING, kn.CHAIN_STEP_SKIPPED)]
-    parts = [phrases.text(head)] if head else []
-    parts += _grouped(done, "did")
-    parts += _grouped([o.step for o in missed], "missed")
-    parts += list(dict.fromkeys(_reason(o) for o in missed if o.note and not o.cut))
+    told = _grouped(done, "did")
+    told += _grouped([o.step for o in missed], "missed")
+    told += list(dict.fromkeys(_reason(o) for o in missed if o.note and not o.cut))
     if skipped:
         items = ", ".join(dict.fromkeys(map(_item, skipped)))
-        parts.append(phrases.text(_skipped_phrase(outcomes, stopped), items=items))
-    return " ".join(parts)
+        told.append(phrases.text(_skipped_phrase(outcomes, stopped), items=items))
+    return told
+
+
+def summary(outcomes: Sequence[StepOutcome], stopped: bool = False, timed_out: bool = False) -> str:
+    """Итог вереницы кодом по исходам шагов (ADR-0165 §7, ADR-0148): начало по исходу и слова о шагах
+    (:func:`_told`). Одна реплика. Всё сделано, и каждый сделанный шаг сказал свою реплику остановки - перечислять
+    нечего, итога нет (``""``): «Готово. Доехал: …» после слов робота на последней точке - шум
+    (rob_box_project#5756)."""
+    head = _head(outcomes, stopped, timed_out)
+    told = _told(outcomes, stopped)
+    if not told and head == kn.CHAIN_DONE_PHRASE and any(o.said for o in outcomes):
+        return ""
+    return " ".join(([phrases.text(head)] if head else []) + told)
 
 
 __all__ = [
@@ -317,6 +347,7 @@ __all__ = [
     "plan",
     "plan_claims",
     "runs_as_chain",
+    "speaks_at_stops",
     "step_label",
     "step_status",
     "stop_cuts",

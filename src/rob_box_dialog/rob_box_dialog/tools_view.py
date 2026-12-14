@@ -255,10 +255,12 @@ def face_asked(text: str) -> bool:
 
 
 def motion_named(text: str) -> bool:
-    """Назвал ли человек движение базы глаголом («поезжай», «двигайся», «повернись»). Восприятие («посмотри налево»)
+    """Назвал ли человек движение базы глаголом («поезжай», «двигайся», «повернись»): основой
+    ``knowledge.MOTION_VERB_STEMS`` или точной формой ``MOTION_VERB_FORMS`` («съезди», «сходи», «объехать» - у них
+    основа цепляет чужое слово, rob_box_project#5755). Восприятие («посмотри налево»)
     и голые направления движение не открывают; «повернись глазами» — взгляд, а не поворот базы. «Едет в точку зал»
     первым словом реплики - тоже команда: так распознаватель отдаёт «едь» (:func:`motion_led`)."""
-    if has_word(text or "", kn.MOTION_VERB_STEMS) or motion_led(text):
+    if has_word(text or "", kn.MOTION_VERB_STEMS) or has_form(text or "", kn.MOTION_VERB_FORMS) or motion_led(text):
         return True
     return has_word(text or "", kn.MOTION_TURN_STEMS) and not has_word(text or "", kn.MOTION_EYES_STEMS)
 
@@ -335,6 +337,12 @@ def _ordered(names: set) -> Tuple[str, ...]:
     return tuple(name for name in kn.TOOL_GROUPS if name in names)
 
 
+def _driven(drive: bool) -> Tuple[str, ...]:
+    """Тулы движения группы навигации в её порядке, когда человек назвал движение глаголом (:func:`motion_named`);
+    иначе ``()``. Их место в срезе - перед группами (:func:`available_tools`)."""
+    return tuple(t for t in kn.TOOL_GROUPS[kn.MOTION_GROUP].tools if t in kn.MOTION_TOOLS) if drive else ()
+
+
 def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent: str = "personality",
                     text: str = "", carry: Sequence[str] = (),
                     asked: Sequence[str] = (), moving: bool = False) -> Tuple[ToolCatalogEntry, ...]:
@@ -345,6 +353,9 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     ``moving`` — робот в пути (тул поездки ещё не ответил, ``Executor.trips``): стоп поездки ``knowledge.STOP_TOOL``
     виден при любых словах реплики и стоит сразу за всегда-видимыми - группы его не вытеснят. По словам срез его давал
     только на «остановись» и «отмени поездку»; «подожди», «тормози», «отбой» до него не доходили (rob_box_project#5524).
+    Глагол движения в реплике (:func:`motion_named`) ставит тулы движения своей группы туда же, перед группами: на
+    «поезжай к лестнице, потом включи музыку» группа музыки (6 схем) занимала срез целиком, поездки в нём не было, и
+    музыка заиграла на месте (стенд этажа 14.12.2026, 12:34:56Z, rob_box_project#5756).
     """
     if snapshot.top("Silence") is not None or (caps is not None and not getattr(caps, "tools", True)):
         return ()
@@ -353,7 +364,7 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     drive = motion_named(text)
     grouped = tuple(t for g in groups_for(snapshot, text, carry, asked, agent) for t in kn.TOOL_GROUPS[g].tools)
     on_the_way = (kn.STOP_TOOL,) if moving else ()
-    for name in kn.TOOLS_ALWAYS + on_the_way + kn.ALOUD_TOOLS + grouped:
+    for name in kn.TOOLS_ALWAYS + on_the_way + _driven(drive) + kn.ALOUD_TOOLS + grouped:
         if name in kn.MOTION_TOOLS and not drive:
             continue
         if name in allowed and name not in names and len(names) < kn.TOOLS_VISIBLE_MAX:
