@@ -107,6 +107,7 @@ kill() { :; }
 SIM_SWITCHES = (
     "USE_SIM_TIME", "URDF_SIM", "NAV2_PARAMS_OVERLAYS", "NAV2_SMOOTH_CMD_VEL", "RTABMAP_START_MODE",
     "RTABMAP_SIM_TAG_LINEAR_VARIANCE",
+    "RTABMAP_TAG_ANGULAR_VARIANCE",
     "RTABMAP_ODOM_LOG_LEVEL",
     "RTABMAP_TAG_GATE",
 )
@@ -837,4 +838,54 @@ def test_rtabmap_sim_tag_variance_must_be_a_number(value):
         RTABMAP_ARGS,
     )
     assert r.returncode != 0
+    assert not any(line.startswith(("EXEC: ", "RUN: ros2 launch")) for line in r.stdout.splitlines())
+
+
+# ── Вес ориентации метки (#5729): робот и сим, пусто — команда прежняя ─────
+
+
+def test_rtabmap_tag_angular_variance_becomes_launch_arg_on_the_robot():
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_ANGULAR_VARIANCE": "0.03"}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert commands(r.stdout) == sorted(
+        [
+            "RUN: python3 /scripts/patch_rtabmap_launch.py",
+            RTABMAP_GUARD,
+            RTABMAP_RECORDER,
+            RTABMAP_POSE_KEEPER,
+            "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
+            "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
+            "localization:=true tag_angular_variance:=0.03" + RTABMAP_STOP + RTABMAP_ODOM_LOG,
+        ]
+    )
+    assert "tag_linear_variance" not in r.stdout
+
+
+def test_rtabmap_empty_tag_angular_variance_is_the_robot_command():
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_ANGULAR_VARIANCE": ""}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert commands(r.stdout) == RTABMAP_EXPECTED
+
+
+def test_rtabmap_tag_angular_variance_goes_after_the_linear_one_in_sim():
+    r = run_script(
+        "rtabmap/start_rtabmap.sh",
+        {"USE_SIM_TIME": "true", "RTABMAP_SIM_TAG_LINEAR_VARIANCE": "0.01", "RTABMAP_TAG_ANGULAR_VARIANCE": "3e-2"},
+        RTABMAP_ARGS,
+    )
+    assert r.returncode == 0, r.stdout
+    assert (
+        "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
+        "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
+        "localization:=true tag_linear_variance:=0.01 tag_angular_variance:=3e-2 use_sim_time:=true"
+        + RTABMAP_STOP
+        + RTABMAP_ODOM_LOG
+    ) in commands(r.stdout)
+
+
+@pytest.mark.parametrize("value", ["abc", "0.03 x:=1", "-1", "0", "0.0", "0e3", ".5"])
+def test_rtabmap_tag_angular_variance_must_be_a_number_above_zero(value):
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_ANGULAR_VARIANCE": value}, RTABMAP_ARGS)
+    assert r.returncode != 0
+    assert "RTABMAP_TAG_ANGULAR_VARIANCE" in r.stdout
     assert not any(line.startswith(("EXEC: ", "RUN: ros2 launch")) for line in r.stdout.splitlines())

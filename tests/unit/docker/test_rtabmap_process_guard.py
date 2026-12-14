@@ -316,7 +316,13 @@ def start_live_script(tmp_path: Path, save_s: float = 0.0, pose_keeper: bool = F
         "DUMMY_SAVE_S": str(save_s),
         "ROS_DISTRO": "humble",
     }
-    for switch in ("USE_SIM_TIME", "RTABMAP_START_MODE", "RTABMAP_SIM_TAG_LINEAR_VARIANCE", "RTABMAP_IMU_TOPIC"):
+    for switch in (
+        "USE_SIM_TIME",
+        "RTABMAP_START_MODE",
+        "RTABMAP_SIM_TAG_LINEAR_VARIANCE",
+        "RTABMAP_TAG_ANGULAR_VARIANCE",
+        "RTABMAP_IMU_TOPIC",
+    ):
         env.pop(switch, None)
     if pose_keeper:
         no_ros = tmp_path / "no_ros"
