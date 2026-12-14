@@ -5,6 +5,10 @@
 до остановки контейнеров. Каталог данных там принадлежит root, поэтому путей записи три: работающий контейнер,
 прямая запись, sudo. Отказ записи деплой не останавливает, но в отчёте виден.
 
+Приветствие при старте - требование владельца (14.12.2026): по фразе видно и слышно, что робот загрузился. Отметку
+ставят только по его слову о тишине, поэтому ``check`` не пропускает запрос отметки, если причина запуска владельца
+не называет. 14.12.2026 тихую выкатку едва не запустили ради проверки ключа.
+
 Тесты исполняют настоящий скрипт через bash. ``docker`` и ``sudo`` - подставные, в PATH; время и boot_id заданы
 окружением. Плата и сеть не нужны.
 """
@@ -27,6 +31,7 @@ pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is No
 NOW = 1_797_250_200  # 2026-12-14T12:10:00Z
 BOOT = "b2cecf69-0000-4000-8000-000000000001"
 MARKER = "quiet_start.json"
+OWNER_WORD = "владелец 14.12 10:50 МСК: с 12:00 до моего слова робот молчит"
 
 # Подставной docker: «работают» контейнеры из FAKE_RUNNING; exec исполняет команду, подменив /data на каталог теста.
 FAKE_DOCKER = r"""#!/usr/bin/env bash
@@ -332,14 +337,61 @@ def test_unknown_mode_and_extra_argument_are_usage_errors(board: Board) -> None:
 
 
 @pytest.mark.parametrize("minutes, code", [("", 0), ("0", 0), ("1", 0), ("240", 0), ("241", 2), ("x", 2), ("05", 2)])
-def test_check_only_validates_the_key(board: Board, minutes: str, code: int) -> None:
+def test_check_validates_the_key(board: Board, minutes: str, code: int) -> None:
     """Деплой зовёт ``check`` до первого шага на роботе: неверный ключ останавливает его, пока стек цел."""
-    done = board.run("check", QUIET_START_MINUTES=minutes, FAKE_RUNNING="voice-assistant")
+    done = board.run(
+        "check", QUIET_START_MINUTES=minutes, QUIET_START_REASON=OWNER_WORD, FAKE_RUNNING="voice-assistant"
+    )
 
     assert done.returncode == code, done.stdout + done.stderr
     assert ("QUIET_START_CHECK=ok" in done.stdout) is (code == 0)
     assert board.calls() == []
     assert not board.marker.exists()
+
+
+@pytest.mark.parametrize("reason", [None, "", "   ", "живая проверка #5725", "ночь, рядом с роботом никого нет"])
+def test_check_refuses_a_quiet_start_the_owner_did_not_ask_for(board: Board, reason: str | None) -> None:
+    """Робот при старте здоровается по требованию владельца: без его слова о тишине отметку не запросить."""
+    env = {} if reason is None else {"QUIET_START_REASON": reason}
+
+    done = board.run("check", QUIET_START_MINUTES="30", FAKE_RUNNING="voice-assistant", **env)
+
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "QUIET_START_CHECK=ok" not in done.stdout
+    assert "только по слову владельца о тишине" in done.stderr
+    assert "без quiet_start_minutes" in done.stderr, "отказ говорит, что делать, если тишины не просили"
+    assert board.calls() == []
+    assert not board.marker.exists()
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [OWNER_WORD, "Владелец просил тишины до 15:00 МСК", "слово Шифу 12:00: созвон, тихо", "ВЛАДЕЛЕЦ НА СОЗВОНЕ"],
+)
+def test_check_passes_a_quiet_start_with_the_owner_word(board: Board, reason: str) -> None:
+    done = board.run("check", QUIET_START_MINUTES="30", QUIET_START_REASON=reason)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "QUIET_START_CHECK=ok minutes=30" in done.stdout
+    assert done.stderr == ""
+
+
+@pytest.mark.parametrize("minutes", ["", "0"])
+@pytest.mark.parametrize("reason", ["", "плановая выкатка develop"])
+def test_check_asks_for_no_owner_word_when_quiet_start_is_off(board: Board, minutes: str, reason: str) -> None:
+    """Обычный деплой причину может не называть: робот здоровается, как раньше (#1003)."""
+    done = board.run("check", QUIET_START_MINUTES=minutes, QUIET_START_REASON=reason)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "QUIET_START_CHECK=ok" in done.stdout
+
+
+def test_bad_minutes_are_reported_before_the_missing_owner_word(board: Board) -> None:
+    done = board.run("check", QUIET_START_MINUTES="241")
+
+    assert done.returncode == 2
+    assert "предел 240 минут" in done.stderr
+    assert "слову владельца" not in done.stderr
 
 
 SHOW_CASES = {
