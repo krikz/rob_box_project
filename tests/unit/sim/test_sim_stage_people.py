@@ -178,8 +178,9 @@ def test_stop_tolerances_are_those_of_nav2():
 def test_robot_may_stop_short_of_the_point_and_turned_within_tolerance():
     point = bf.room_point(_room("room_201"))
     poses = sp.stop_poses(point)
-    assert len(poses) == 6
-    assert {round(math.hypot(pose.x - point.x, pose.y - point.y), 3) for pose in poses} == {0.0, sp.STOP_SHORT_M}
+    assert len(poses) == 9
+    assert {round(math.hypot(pose.x - point.x, pose.y - point.y), 3) for pose in poses} == {
+        0.0, sp.STOP_SHORT_M, 2 * sp.STOP_SHORT_M}
     assert {round(pose.yaw - point.yaw, 3) for pose in poses} == {-sp.STOP_YAW_RAD, 0.0, sp.STOP_YAW_RAD}
     assert all(pose.y <= point.y + 1e-9 for pose in poses)  # недоезд - со стороны двери, не вглубь комнаты
 
@@ -235,7 +236,15 @@ def test_talker_of_every_room_is_in_the_frame_wherever_the_robot_stops(figures):
         for pose in sp.stop_poses(bf.room_point(room)):
             assert sp.camera_blind_to(talker, pose, obstacles) is None, (talker.name, pose)
             checked += 1
-    assert checked == (len(bf.ROOMS) - len(sp.ROOMS_WITHOUT_VIEW)) * 6
+    assert checked == (len(bf.ROOMS) - len(sp.ROOMS_WITHOUT_VIEW)) * 9
+
+
+def test_talker_is_in_the_frame_where_the_robot_really_stopped_on_the_stand(figures):
+    """Стенд 14.12.2026, поездка тулом к «аудитория 101» в мире с манекенами: робот встал в (5,600; 2,138), курс
+    87,67° - на 0,46 м ближе к двери, чем точка этажа (точка реестра сама записана с недоездом)."""
+    obstacles = [*bf.floor_boxes(), *(figure.box for figure in figures)]
+    teacher = _figure(figures, "person_aud_101_1")
+    assert sp.camera_blind_to(teacher, Pose2D(5.600, 2.138, math.radians(87.67)), obstacles) is None
 
 
 def test_boss_is_in_the_frame_from_the_start_of_the_stand(figures):

@@ -75,6 +75,9 @@ CAMERA_ASPECT = 16 / 9
 VIEW_MARGIN = 0.05
 #: Где робот может встать вместо точки кабинета: допуск цели Nav2 по месту и по курсу (nav2_params.yaml:
 #: xy_goal_tolerance 0.25, yaw_goal_tolerance 0.22). Собеседник должен быть в кадре при любой такой остановке.
+#: Недоезд бывает двойным: точки реестра стенда записаны там, где робот встал при записи, - на 0,24 м ближе к двери
+#: (аудитория 101: y 2,36 вместо 2,60), и до такой точки он снова не доезжает на допуск (стенд 14.12.2026: встал в
+#: y 2,14).
 STOP_SHORT_M = 0.25
 STOP_YAW_RAD = 0.22
 #: Кабинеты без собеседника в кадре: прямо за точкой лестничный марш и кабинки, поставить человека в 3,5 м негде.
@@ -338,9 +341,9 @@ def camera_blind_to(figure: Figure, robot: Pose2D, obstacles: Sequence[Box]) -> 
 
 
 def stop_poses(point: bf.NamedPoint) -> list[Pose2D]:
-    """Где робот может встать у точки кабинета: сама точка, недоезд на допуск Nav2 и курс в пределах допуска."""
+    """Где робот может встать у точки кабинета: сама точка, недоезд на один и на два допуска Nav2, курс в допуске."""
     poses = []
-    for short in (0.0, STOP_SHORT_M):
+    for short in (0.0, STOP_SHORT_M, 2 * STOP_SHORT_M):
         x, y = point.x - short * math.cos(point.yaw), point.y - short * math.sin(point.yaw)
         for turn in (-STOP_YAW_RAD, 0.0, STOP_YAW_RAD):
             poses.append(Pose2D(x, y, point.yaw + turn))

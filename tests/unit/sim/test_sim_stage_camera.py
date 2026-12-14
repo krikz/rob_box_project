@@ -94,6 +94,24 @@ def test_sensor_publishes_to_the_topic_the_launch_subscribes_to():
     assert "chase_actions = [chase_subscriber] if chase_camera_enabled(os.environ) else []" in launch
 
 
+def test_killed_subscriber_comes_back_by_itself():
+    """Стенд 14.12.2026: подписчика убил чужой pkill, камера молчала 134 с, а после возврата sim-время стояло 48 с."""
+    launch = LAUNCH.read_text(encoding="utf-8")
+    block = launch[launch.index("chase_subscriber = ExecuteProcess("):launch.index("chase_actions = ")]
+    assert "respawn=True" in block and "respawn_delay=1.0" in block
+
+
+def test_stand_step_that_kills_old_camera_subscribers_spares_the_stage_one():
+    """``building_remote.sh push`` гасит подписчиков камер прогона Depot; подписчик камеры съёмки под шаблон не попадает."""
+    script = (REPO / "scripts" / "hil" / "building" / "building_remote.sh").read_text(encoding="utf-8")
+    patterns = re.findall(r"pkill -f '([^']*ign-transport-topic[^']*)'", script)
+    assert len(patterns) == 1 and "pkill -f ign-transport-topic" not in script
+    process = "/usr/libexec/gz/transport11/ign-transport-topic -e -t {}"
+    assert re.search(patterns[0], process.format("/sim/video/video_top"))
+    assert re.search(patterns[0], process.format("/sim/video/video_chase"))
+    assert not re.search(patterns[0], process.format(sc.CHASE_CAMERA_TOPIC))
+
+
 def test_camera_is_off_unless_the_overlay_turns_it_on():
     xacro = XACRO.read_text(encoding="utf-8")
     assert '<xacro:arg name="sim_chase_camera" default="$(optenv SIM_CHASE_CAMERA false)"/>' in xacro
