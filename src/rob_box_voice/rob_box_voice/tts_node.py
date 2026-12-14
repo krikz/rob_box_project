@@ -874,6 +874,11 @@ class TTSNode(Node):
         # (#4694, см. _cloud_tts_budget_for_text): фиксированный потолок
         # обрекает их по построению и провоцирует ложный transient dead-mark.
         self.declare_parameter("cloud_tts_budget_s", 8.0)
+        # #5749 — сколько ждать ПЕРВЫЙ звук потока MiniMax. Раньше поток ждал весь облачный срок, запасному
+        # Yandex времени не оставалось, и реплика звучала через 15 с голосом Silero. Замер робота за 07-14.12.2026
+        # (683 реплики): медиана 1,1 с, 95 % - до 3,1 с. Остаток срока - запасному облачному провайдеру.
+        # 0 - ждать весь срок, как было. Читает ``core.tts_stream.first_audio_wait``.
+        self.declare_parameter("minimax_first_audio_s", 4.0)
         # Issue #1229 — файл персистентного состояния фактического
         # провайдера TTS (переживает рестарт контейнера; пустая строка =
         # отключено). tts_node пишет {provider, dead_until_ts, ...} при
@@ -3091,6 +3096,7 @@ class TTSNode(Node):
         self.cloud_tts_budget_s = max(
             0.5, float(self.get_parameter("cloud_tts_budget_s").value or 8.0)
         )
+        self.minimax_first_audio_s = float(self.get_parameter("minimax_first_audio_s").value)
         # Streak транзиентных (не quota/auth) отказов подряд, по провайдеру —
         # питает эскалацию TTL 30 → 120 → 300с (issue #2702 п.3).
         self._provider_transient_streak: Dict[str, int] = {}

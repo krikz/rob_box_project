@@ -14,7 +14,8 @@
 * :class:`PcmStream` - буфер реплики: продюсер (вечный TTS-loop) кладёт куски mono float32 в частоте вывода,
   плеер (``AudioPlaybackManager.play_stream``) забирает кадры; без ROS и звука - тестируется сам.
 * :func:`open_for_playback` - запуск потока из ``TTSNode._sap_synthesize_minimax``: ждёт предбуфер или
-  отказ ДО первого звука (тогда исключение - цепочка уходит на Yandex/Silero, как у HTTP).
+  отказ ДО первого звука (тогда исключение - цепочка уходит на Yandex/Silero, как у HTTP). Первый звук ждёт
+  свой короткий срок, а не весь облачный (:func:`first_audio_wait`, #5749).
 * :func:`play_local` - воспроизведение из ``TTSNode._sap_local_playback``: ``started`` перед первым
   кадром, огибающая рта по каждому куску, длительность реплики - когда поток кончился.
 
@@ -35,6 +36,8 @@ from typing import Any, Callable, List, Optional, Tuple
 
 import numpy as np
 
+from rob_box_llm.errors import TTSTimeoutError
+
 #: Сколько речи (после срезки начальной тишины) накопить до старта: второй кусок приходит через 0.1-0.6 с
 #: после первого, а первый - 0.35 с (почти вся - тишина). С 0.5 с запас до опустошения буфера по спайку
 #: >= 0.36 с (9 потоков), без него (старт на первом куске) - провалы до 0.29 с посреди слова.
@@ -48,6 +51,22 @@ LEAD_WINDOW_S = 0.02
 LEAD_SILENCE_RMS = 0.01
 #: Ошибка реплики, когда поток оборвался после начала звука.
 BROKEN = "minimax_stream_broken"
+#: Сколько ждать первый звук потока, пока узел не задал своё ``minimax_first_audio_s`` (#5749). Робот, 07-14.12.2026,
+#: 683 реплики потоком: первый звук - медиана 1,13 с, 95 % до 3,1 с; у 4,4 % он пришёл через 4-10 с, у 3 % не пришёл
+#: за весь облачный срок (8,4-10 с). Медленные идут полосами: после такой реплики следующая в пределах двух минут
+#: медленная в половине случаев. Ждать весь срок незачем: остаток достаётся запасному облачному провайдеру.
+FIRST_AUDIO_WAIT_S = 4.0
+
+
+class NoFirstAudio(TTSTimeoutError):
+    """Поток не дал звука к сроку, и сам провайдер об отказе не сообщил: класс отказа - ``timeout``, а не ``down``."""
+
+
+def first_audio_wait(node: Any, left_s: float) -> float:
+    """Сколько ждать первый звук: остаток срока ``left_s``, но не дольше ``minimax_first_audio_s`` узла
+    (ноль и меньше - ждать весь остаток, как до #5749)."""
+    limit = float(getattr(node, "minimax_first_audio_s", FIRST_AUDIO_WAIT_S))
+    return min(left_s, limit) if limit > 0 else left_s
 
 
 class PcmStream:
@@ -182,8 +201,8 @@ def open_for_playback(node: Any, text: str, settings: Any, deadline: Optional[fl
     """Запустить поток MiniMax на вечном TTS-loop и дождаться предбуфера.
 
     Возвращает результат синтеза для ``ctx`` (``audio_np`` - сам :class:`PcmStream`). Ни одного кадра к
-    сроку (``deadline`` облачного бюджета, иначе ``minimax_timeout``) или отказ до первого звука -
-    исключение: цепочка провайдеров идёт дальше, как при отказе HTTP.
+    сроку первого звука (:func:`first_audio_wait`: не дольше остатка ``deadline`` облачного бюджета, без него -
+    ``minimax_timeout``) или отказ до первого звука - исключение: цепочка провайдеров идёт дальше, как при отказе HTTP.
     """
     stream = _start(node, text, settings, deadline, node._publish_audio)
     return {"audio_np": stream, "sample_rate": stream.sample_rate, "already_published": True, "stream": stream}
@@ -210,19 +229,26 @@ def open_for_sink(node: Any, sink: str, text: str, settings: Any, deadline: Opti
 
 def _start(node: Any, text: str, settings: Any, deadline: Optional[float],
            publish: Optional[Callable[[np.ndarray], None]]) -> PcmStream:
-    """Запустить поток на вечном TTS-loop и дождаться предбуфера; ни одного кадра к сроку - исключение."""
+    """Запустить поток на вечном TTS-loop и дождаться предбуфера; ни одного кадра к сроку - исключение.
+
+    Срок первого звука короче облачного (:func:`first_audio_wait`, #5749): зависший поток не съедает время запасного
+    провайдера. Молчание к сроку - :class:`NoFirstAudio`; отказ, о котором сказал сам провайдер, и поток, кончившийся
+    без звука, - обычное исключение, как раньше."""
     from rob_box_voice.tts_node import _ensure_tts_loop  # noqa: PLC0415 - tts_node импортирует этот модуль
 
     stream = PcmStream(node.audio_output_sample_rate)
     provider = node._ensure_minimax_provider()
     stream.future = asyncio.run_coroutine_threadsafe(_produce(node, provider, text, settings, stream, publish),
                                                      _ensure_tts_loop())
-    timeout_s = (deadline - time.monotonic()) if deadline is not None else float(node.minimax_timeout)
+    left_s = (deadline - time.monotonic()) if deadline is not None else float(node.minimax_timeout)
+    timeout_s = first_audio_wait(node, left_s)
     stream.wait_ready(timeout_s)
-    if not len(stream):
-        stream.cancel()
-        raise Exception(f"MiniMax stream: нет звука ({stream.error or f'не уложился в {timeout_s:.1f} с'})")
-    return stream
+    if len(stream):
+        return stream
+    stream.cancel()
+    if stream.error or stream.done:
+        raise Exception(f"MiniMax stream: нет звука ({stream.error or 'поток кончился без звука'})")
+    raise NoFirstAudio(f"MiniMax stream: нет звука (не уложился в {timeout_s:.1f} с)", provider="minimax")
 
 
 async def _produce(node: Any, provider: Any, text: str, settings: Any, stream: PcmStream,

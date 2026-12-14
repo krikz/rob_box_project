@@ -49,9 +49,29 @@ def tts_failure_class(error: BaseException, permanent: bool) -> str:
     return "down"
 
 
+#: Временные отказы: срок вышел, сети нет. Первый такой отказ подряд человеку не объявляется (#5749).
+_BRIEF_CLASSES: tuple[str, ...] = ("timeout", "network")
+
+
 def record_tts_death(node: Any, name: str, error: BaseException, permanent: bool) -> None:
-    """Запомнить класс и время отказа (читает :func:`tts_provider_states`)."""
-    node.__dict__.setdefault("_provider_dead_class", {})[name] = (tts_failure_class(error, permanent), time.time())
+    """Запомнить класс и время отказа (читает :func:`tts_provider_states`).
+
+    Первый подряд временный отказ записывается как ``degraded``: провайдер отдыхает короткий срок, реплику говорит
+    запасной, вслух об этом ничего не звучит (``rob_box_dialog.degrade.phrase_on_change`` молчит о ``degraded``).
+    Повторился подряд - класс настоящий, и робот объявляет смену. Робот, 07-14.12.2026: 21 таймаут первого звука
+    MiniMax за неделю, после каждого провайдер возвращался сам; объявление «У minimax (озвучка) ошибка.
+    Переключаюсь на yandex.» звучало после одиночного сбоя и сообщало то, с чем человеку нечего делать (#5749).
+    """
+    health = tts_failure_class(error, permanent)
+    if health in _BRIEF_CLASSES and _first_in_a_row(node, name):
+        health = "degraded"
+    node.__dict__.setdefault("_provider_dead_class", {})[name] = (health, time.time())
+
+
+def _first_in_a_row(node: Any, name: str) -> bool:
+    """Отказ - первый подряд: счётчик лестницы сроков отдыха узла (``_provider_transient_streak``, 30 → 120 → 300 с)
+    после него равен единице. Успешный синтез счётчик сбрасывает."""
+    return int((getattr(node, "_provider_transient_streak", None) or {}).get(name, 0)) <= 1
 
 
 def tts_provider_states(node: Any) -> List[ProviderState]:
