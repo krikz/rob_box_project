@@ -267,9 +267,12 @@ def motion_named(text: str) -> bool:
 
 def motion_led(text: str) -> bool:
     """Начинается ли обращённая реплика формой глагола езды, которой распознаватель подменяет повелительное
-    (``knowledge.MOTION_LEAD_FORMS``: «едь в точку зал» → «едет в точку зал», rob_box_project#5691). Только первым
-    словом и не перед частицей вопроса: «автобус едет в парк» и «едет ли автобус» - не команда."""
-    tokens = name_tokens(text or "")
+    (``knowledge.MOTION_LEAD_FORMS``: «едь в точку зал» → «едет в точку зал», rob_box_project#5691). Только головой
+    реплики - первым словом после служебных ``MOTION_LEAD_FILLER`` («теперь поедет в аудиторию 207», «а теперь едет на
+    кафедру») - и не перед частицей вопроса: «автобус едет в парк» и «едет ли автобус» - не команда."""
+    words = name_tokens(text or "")
+    head = next((index for index, word in enumerate(words) if word not in kn.MOTION_LEAD_FILLER), len(words))
+    tokens = words[head:]
     if not tokens or tokens[0] not in kn.MOTION_LEAD_FORMS:
         return False
     return len(tokens) < 2 or tokens[1] not in kn.MOTION_LEAD_QUESTION

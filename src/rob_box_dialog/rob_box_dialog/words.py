@@ -22,6 +22,9 @@ from rob_box_dialog.knowledge import (
     CLAIM_HEAD_LEADS,
     DONE_CLAIMS,
     GOING_CLAIMS,
+    GOING_PROMISE_AFTER,
+    GOING_PROMISE_HEADS,
+    GOING_PROMISE_UNLESS,
     INTRO_ADJECTIVE_ENDINGS,
     INTRO_GREETING_WORDS,
     INTRO_NOT_A_NAME,
@@ -435,9 +438,29 @@ def going_claims(text: str) -> Tuple[str, ...]:
 
     Та же сверка, что у :func:`done_claims`, но отдельная таблица: планом до шагов вереницы эти слова законны
     («Еду: зал, кухня.», #4403), ложь они - только в команде без тула движения. Судит ``command.unkept_going_claims``.
-    «Вкусную еду», «уже еду», «не еду» и вопрос - не утверждение.
+    «Вкусную еду», «уже еду», «не еду» и вопрос - не утверждение. Будущее время («Поеду в зал.», :func:`going_promised`)
+    - тот же вид ``motion``: обещание поездки без тула движения - те же слова без действия.
     """
-    return _claim_kinds(text, GOING_CLAIMS)
+    kinds = _claim_kinds(text, GOING_CLAIMS)
+    return kinds if kinds or not going_promised(text) else ("motion",)
+
+
+def going_promised(text: str) -> bool:
+    """Обещает ли речь поездку будущим временем (``knowledge.GOING_PROMISE_HEADS``): глагол - голова части
+    предложения (после служебных ``CLAIM_HEAD_LEADS``), за ним конец части либо слово из ``GOING_PROMISE_AFTER``:
+    «Поеду в аудиторию двести семь и поздравлю всех.», «Хорошо, съезжу.». Вопрос и предложение со словами
+    ``GOING_PROMISE_UNLESS`` («скажи - и поеду», «если хочешь, поеду») не обещают; «поеду кататься», «никуда не
+    поеду» - тоже."""
+    for sentence in _CLAIM_SENTENCE.findall(text or ""):
+        if sentence.rstrip().endswith("?") or set(name_tokens(sentence)) & set(GOING_PROMISE_UNLESS):
+            continue
+        for part in _CLAIM_PART.split(sentence):
+            tokens = name_tokens(part)
+            head = next((index for index, token in enumerate(tokens) if token not in CLAIM_HEAD_LEADS), len(tokens))
+            if tokens[head:head + 1] and tokens[head] in GOING_PROMISE_HEADS and (
+                    len(tokens) == head + 1 or tokens[head + 1] in GOING_PROMISE_AFTER):
+                return True
+    return False
 
 
 def recording_claims(text: str) -> Tuple[str, ...]:

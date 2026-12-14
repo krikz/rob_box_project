@@ -126,8 +126,9 @@ from rob_box_dialog.words import (asks_own_memory_condition, asks_question, asks
                                   music_stop_claimed, same_stop_rest)
 from rob_box_dialog.tools_view import (abilities_asked, available_tools, catalogs_asked, library_asked, music_asked,
                                        needs_words, robot_asked, show_asked, speech_asked, voice_asked, voice_named)
-from rob_box_dialog.turn_log import (PERFORM_STARTED, TOOL, USER, TurnAggregate, TurnLog, note_started,
-                                     pending_fillers, phrase_label, results_of, speaker_label)
+from rob_box_dialog.turn_log import (PERFORM_STARTED, SPEECH_OVER, SPEECH_SOUNDING, TOOL, USER, TurnAggregate,
+                                     TurnLog, note_started, pending_fillers, phrase_label, results_of, speaker_label,
+                                     speech_state)
 
 _LOG = logging.getLogger(__name__)
 #: Строка лога хода v2 (вход, решение, итог).
@@ -2287,11 +2288,13 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
 
 async def say_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action_chain.Step") -> bool:
     """Реплика остановки (rob_box_project#5756): слова модели, что стояли в команде сразу за шагом
-    (``ToolCall.say``), звучат, когда шаг сделан - робот приехал. Следующий шаг ждёт конца реплики по журналу реплик
-    (``TurnLog.speech``: реплика в нём, пока не отзвучала), не дольше её длительности по тексту с запасом
-    ``STOP_SPEECH_SLACK_S`` - событие конца потеряно, а маршрут не встаёт; вереницу погасили (стоп Tier-1 рвёт и
-    реплику) - не ждёт вовсе. В тишине (В4: объезд идёт молча) реплика не звучит. Канал, где реплика доставлена сразу
-    (чат), журнал звучащей не держит - ждать нечего. ``True`` - реплика отдана владельцу речи."""
+    (``ToolCall.say``), звучат, когда шаг сделан - робот приехал. Следующий шаг ждёт сначала начала реплики, потом её
+    конца (:func:`stop_speech_over`): синтез и очередь могут занять больше самой реплики (стенд этажа 14.12.2026:
+    MiniMax не дал звук за 8,4 с, «Бугагашеньки!» сказал запасной синтез через 15 с после приезда - срок по одной
+    длине текста к тому времени вышел, и робот поехал бы дальше раньше своих слов). Событие потеряно - маршрут не
+    встаёт; вереницу погасили (стоп Tier-1 рвёт и реплику) - не ждёт вовсе. В тишине (В4: объезд идёт молча) реплика не
+    звучит. Канал, где реплика доставлена сразу (чат), журнал звучащей не держит - ждать нечего. ``True`` - реплика
+    отдана владельцу речи."""
     import asyncio  # noqa: PLC0415 — asyncio тянет socket: импорт пакета чистый (test_purity)
 
     turn, text = chain_run.turn, step.call.say
@@ -2300,13 +2303,28 @@ async def say_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action_c
     speech_id = engine._say(turn, text)
     if speech_id is None:
         return False
-    limit, waited = len(text) / kn.SPEECH_CHARS_PER_S_GUESS + kn.STOP_SPEECH_SLACK_S, 0.0
-    while engine.log.speech(speech_id) is not None and waited < limit and not _halted(engine, chain_run):
+    waited = sounded = 0.0
+    while not _halted(engine, chain_run):
+        state = speech_state(engine.log, speech_id)
+        if stop_speech_over(state, waited, sounded, len(text)):
+            break
         await asyncio.sleep(kn.STOP_SPEECH_POLL_S)
         waited += kn.STOP_SPEECH_POLL_S
-    engine._log.info(f"{LOG_MARK} вереница: реплика остановки {step.call.tool} {len(text)} зн., ждал её конца "
-                     f"{waited:.1f} с (срок {limit:.0f} с) turn={turn.turn_id}")
+        sounded += kn.STOP_SPEECH_POLL_S if state == SPEECH_SOUNDING else 0.0
+    engine._log.info(f"{LOG_MARK} вереница: реплика остановки {step.call.tool} {len(text)} зн., ждал её {waited:.1f} с, "
+                     f"из них звучала {sounded:.1f} с turn={turn.turn_id}")
     return True
+
+
+def stop_speech_over(state: str, waited_s: float, sounded_s: float, chars: int) -> bool:
+    """Ждать реплику остановки больше нечего: она отзвучала (``SPEECH_OVER``), либо так и не зазвучала за
+    ``STOP_SPEECH_START_WAIT_S`` (событие начала потеряно или владелец речи молчит), либо звучит дольше своей
+    длительности по тексту (``SPEECH_CHARS_PER_S_GUESS``) с запасом ``STOP_SPEECH_SLACK_S`` (потеряно событие конца)."""
+    if state == SPEECH_OVER:
+        return True
+    if state == SPEECH_SOUNDING:
+        return sounded_s >= chars / kn.SPEECH_CHARS_PER_S_GUESS + kn.STOP_SPEECH_SLACK_S
+    return waited_s >= kn.STOP_SPEECH_START_WAIT_S
 
 
 def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[action_chain.StepOutcome],

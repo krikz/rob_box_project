@@ -61,6 +61,7 @@ def test_live_reply_with_a_greeting_after_the_trip_is_a_valid_route_command():
     assert action_chain.runs_as_chain(command.actions)
     (line,) = [row for row in log if command_bridge.COMMAND_LOG_MARK in row and "verdict=" in row]
     assert "verdict=command" in line and "actions=['navigate_to_waypoint'] stop_speech=1" in line
+    assert "speech_dropped=0" in line, "план вереницы звучит до шагов: это не отброшенная речь"
 
 
 def test_live_retry_without_speech_keeps_the_greeting_for_the_arrival_too():
