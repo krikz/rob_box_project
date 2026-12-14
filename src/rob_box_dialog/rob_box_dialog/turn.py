@@ -2393,6 +2393,30 @@ def stop_tools(turn: _Turn, offered: Sequence[Any], snap: SessionSnapshot) -> Se
     return stop_slice(offered, snap, snap.agent) if turn.source in kn.STOP_SOURCES else offered
 
 
+#: Владелец памяти ходов на остановке маршрута - записная книжка робота (``knowledge.ROUTE_NOTES_PERSON``).
+ROUTE_NOTES_OWNER = SpeakerRef(person_ref=kn.ROUTE_NOTES_PERSON)
+
+
+def notes_side(turn: _Turn, snap: SessionSnapshot) -> SessionSnapshot:
+    """Снимок, по которому тулам памяти хода ставится владелец (``memory.bind_person``, ``memory.memory_owner``): у
+    ходов на остановке маршрута (``knowledge.STOP_SOURCES``) - записная книжка маршрута
+    (``knowledge.ROUTE_NOTES_PERSON``), у остальных - собеседник снимка, как было. Раздел ``speaker`` запроса строит
+    хост по настоящему снимку: записная книжка - владелец памяти, а не собеседник."""
+    return replace(snap, speaker=ROUTE_NOTES_OWNER) if turn.source in kn.STOP_SOURCES else snap
+
+
+async def recall_place(engine: "TurnEngine", turn: _Turn, step: "action_chain.Step", snap: SessionSnapshot) -> None:
+    """Что робот записал об этом месте раньше (rob_box_project#5756 шаг 2в) - до первого вызова модели в ходе
+    остановки: код читает записную книжку маршрута по имени точки (``knowledge.ROUTE_NOTES_READ_TOOL``), исход идёт
+    модели разделом ``recent_actions`` этого хода. У поездки без имени точки (по координатам) искать нечем, у
+    продукта без тула памяти читать нечем - чтения нет. Память отказала - ход идёт без записей: исход тула модель
+    видит как есть."""
+    place = action_chain.step_label(step.call)
+    if place and kn.ROUTE_NOTES_READ_TOOL in tools_for(agent_spec(snap.agent), snap.owners):
+        asked = MappingProxyType({"query": place, "limit": kn.ROUTE_NOTES_READ_LIMIT})
+        await engine._execute(turn, (ToolCall(kn.ROUTE_NOTES_READ_TOOL, asked),), snap)
+
+
 def stop_note(step: "action_chain.Step") -> str:
     """Реплика хода остановки - пометка кода (``knowledge.STOP_NOTE``): куда приехал (имя точки из вызова) и что
     модель себе поручила. Слов человека в таком ходе нет."""
@@ -2429,11 +2453,19 @@ async def brief_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action
     engine._event("user", turn, text=turn.text, data={"source": turn.source})
     engine._ports.stage(turn.turn_id, turn.epoch, "addressed", "started", source=turn.source)
     try:
-        await _paced(engine, turn, understand(engine, turn, replace(engine.session.snapshot, epoch=turn.epoch)))
+        await _paced(engine, turn, stop_turn(engine, turn, step))
     finally:
         engine._finish(turn)
     await words_out(engine, chain_run, turn.said)
     return tuple(turn.said)
+
+
+async def stop_turn(engine: "TurnEngine", turn: _Turn, step: "action_chain.Step") -> None:
+    """Работа хода остановки под его сроком: сначала записи робота об этом месте (:func:`recall_place`), потом
+    модель (:func:`understand`)."""
+    snap = replace(engine.session.snapshot, epoch=turn.epoch)
+    await recall_place(engine, turn, step, snap)
+    await understand(engine, turn, snap)
 
 
 async def talk_at_stop(engine: "TurnEngine", chain_run: ChainRun, words: Sequence[str]) -> int:
@@ -3061,6 +3093,7 @@ class TurnEngine:
         # свой срок класса целиком (исполнитель закроет честным timeout), а не остаток хода после LLM и его повтора
         turn.deadline.grant(action_term(actions))
         now = pickup_parties.own_snapshot(self.session.snapshot, turn.speaker)  # подхват: собеседник - автор фразы
+        snap, now = notes_side(turn, snap), notes_side(turn, now)  # на остановке память - записная книжка маршрута
         run = execute_for_speaker(self._ports, actions, snap, now, request_ref(turn, ref), self._log)
         results = pickup_parties.intro_reasons(await turn.deadline.wait(run, "actions"), turn.pickup_view)
         turn.promising = False
@@ -3098,7 +3131,7 @@ class TurnEngine:
         sections = dict(self._sections(snap, turn.text))
         if turn.music_stopped:  # стоп этого хода: снимок плеера придёт позже, а модель не должна читать «играет»
             sections["music_state"] = after_stop(sections.get("music_state"))
-        recent = recent_results(past, results_of(self.log, turn.turn_id), memory.memory_owner(snap))
+        recent = recent_results(past, results_of(self.log, turn.turn_id), memory.memory_owner(notes_side(turn, snap)))
         turn.seen = tuple(recent[-kn.TURN_WINDOW_MAX_TURNS:])  # опора слов о состоянии (``state_claim``)
         context = build_context({**sections, TRIP: trip_view(trips_in_flight(self._ports)),
                                  RECENT_UNADDRESSED: list(turn.recent),

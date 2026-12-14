@@ -4239,6 +4239,19 @@ STOP_REPLY_STT_LAG_S = 3.0
 #: Сколько реплик людей робот выслушает на одной остановке: дальше маршрут едет (и от эха собственной речи, если оно
 #: дошло до распознавания, разговор сам с собой не бесконечен).
 STOP_TALK_REPLIES_MAX = 6
+#: Записная книжка маршрута (rob_box_project#5756, шаг 2в; слово владельца 14.12.2026 21:29Z: «положить память об
+#: успешных продажах, кто что говорил и кто хамил; ты как коммивояжёр должен идти и обрабатывать клиентов»). Память
+#: о людях привязана к собеседнику по голосу (``memory.bind_person``), а на остановке маршрута такого собеседника
+#: нет: людей в кабинете робот знает по камере, а поручение дал тот, кто остался в мастерской. Поэтому в ходах на
+#: остановке (:data:`STOP_SOURCES`) тулы памяти пишут и читают записи самого робота о местах и людях маршрута - под
+#: этим владельцем памяти, а не под собеседником сессии (``turn.notes_side``). Записи людям в их ходах не видны:
+#: владелец другой (``memory.foreign_result``).
+ROUTE_NOTES_PERSON = "route_notes"
+#: Чем код читает записную книжку в начале хода остановки (``turn.recall_place``): поиск по имени точки. Исход
+#: идёт модели разделом ``recent_actions`` этого хода, как любой исход тула, исполненного кодом до её вызова.
+ROUTE_NOTES_READ_TOOL = "memory_search"
+#: Сколько записей о месте код просит у памяти: записи копятся с каждым приездом, тул по умолчанию отдаёт пять.
+ROUTE_NOTES_READ_LIMIT = 10
 PERFORM_KINDS: Tuple[str, ...] = ("rap", "song", "tale", "poem")
 PERFORM_BACKINGS: Tuple[str, ...] = ("beat", "calm", "none")
 #: Подложка выступления по виду (решение Шифу 28.10: «на сказку необязательно музыку включать», «на анекдот
@@ -5048,7 +5061,11 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                f" A turn that starts with «{STOP_REPLY_NOTE.split('{')[0].strip()}» is what a person there said"
                " without calling you: answer briefly, as in a talk, and keep to your task; the words are not for you"
                " → `passed`. To end the talk say goodbye without a question — nobody answers, and the route goes"
-               " on."),
+               " on. In the turns at a stop `memory_save` and `memory_search` are your own route notebook, not the"
+               " memory of a speaker: `recent_actions` of the arrival turn already holds what you wrote about this"
+               " place before (`memory_search`) — use it in your words; what is worth knowing at the next visit (who"
+               " bought, who refused and why, who was rude) → `memory_save` with the place and the person in the"
+               " fact. The notes are experience, not a ban: the task still stands for everyone there."),
     PromptRule("register", (AGENTS[0],),
                "A person introduces themselves («давай знакомиться», «меня зовут Саша», «я Борис», «запомни меня как"
                " …») → `register_speaker(name=\"<имя из реплики>\")` FIRST, then greet. Take the name from the"

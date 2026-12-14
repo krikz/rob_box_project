@@ -8,6 +8,7 @@ import asyncio
 from types import SimpleNamespace
 
 from rob_box_dialog import knowledge as kn
+from rob_box_dialog import memory
 from rob_box_dialog.command import Command, parse, validate
 from rob_box_dialog.respond import ActionResult
 from rob_box_dialog.session import Session
@@ -29,13 +30,15 @@ def trip(name, then=None):
 class Ports:
     """Модель - заготовки по порядку вызовов. Поездка отвечает ``done``, кроме ``outcome`` (точка → (статус,
     причина)); запрос зрения отдаёт ``seen``. Реплика по умолчанию отзвучала сразу; ``speech="held"`` - звучит, пока
-    тест не скажет ``finish``."""
+    тест не скажет ``finish``. Тулы памяти отвечают записной книжкой ``notes`` (запрос → записи) её владельцу и
+    копят вызовы в ``memory``: ``(тул, аргументы, владелец памяти снимка)`` - в ``log`` их нет."""
 
-    def __init__(self, answers, outcome=None, speech="at_once", seen=None):
+    def __init__(self, answers, outcome=None, speech="at_once", seen=None, notes=None):
         self.answers, self.outcome, self.speech = list(answers), dict(outcome or {}), speech
         self.seen = dict(SEEN if seen is None else seen)
+        self.notes = dict(notes or {})
         self.engine = None
-        self.log, self.asked, self.sounding, self.stages = [], [], [], []
+        self.log, self.asked, self.sounding, self.stages, self.memory = [], [], [], [], []
 
     async def ask(self, messages, tools, timeout_s):
         self.asked.append((list(messages), [getattr(t, "name", None) or t["function"]["name"] for t in tools]))
@@ -46,6 +49,9 @@ class Ports:
         out = []
         for n, call in enumerate(actions):
             cls = kn.TOOL_CLASSES[call.tool]
+            if call.tool in kn.PERSON_SCOPED_TOOLS:
+                out.append(self.remember(call, snapshot, f"{turn_id}/{n}", cls))
+                continue
             if cls == "query":
                 self.log.append(("look", call.tool))
                 out.append(ActionResult(f"{turn_id}/{n}", snapshot.epoch, snapshot.agent, call.tool, cls, "done",
@@ -57,6 +63,18 @@ class Ports:
             out.append(ActionResult(f"{turn_id}/{n}", snapshot.epoch, snapshot.agent, call.tool, cls, status, reason,
                                     dict(call.args)))
         return out
+
+    def remember(self, call, snapshot, ref, cls):
+        """Тул памяти: чтение - записи книжки по запросу (чужому владельцу - пусто), запись - ``saved`` с id."""
+        owner = memory.memory_owner(snapshot)
+        self.memory.append((call.tool, dict(call.args), owner))
+        if cls == "query":
+            found = self.notes.get(call.args.get("query"), []) if owner == kn.ROUTE_NOTES_PERSON else []
+            data = {"results": [{"kind": "fact", "content": text} for text in found], "total": len(found),
+                    "query": call.args.get("query")}
+        else:
+            data = {"event": "saved", "fact_id": len(self.memory), "fact": call.args.get("fact")}
+        return ActionResult(ref, snapshot.epoch, snapshot.agent, call.tool, cls, "done", None, data)
 
     def say(self, turn_id, epoch, text, voice=None, emotion=None):
         speech_id = f"sp{len([row for row in self.log if row[0] == 'say']) + 1}"

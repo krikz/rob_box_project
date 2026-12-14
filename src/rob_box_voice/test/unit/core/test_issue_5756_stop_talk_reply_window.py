@@ -62,7 +62,10 @@ def session(clock: Clock, window: ew.EchoWindow) -> Session:
 def _pitch(window: ew.EchoWindow, clock: Clock) -> None:
     """Слова робота на остановке звучат 0-3 с."""
     window.journal.on_request(M.SpeechRequest(speech_id=PITCH_ID, text=PITCH, commit=True, agent="personality"))
-    for offset, kind in ((0.0, M.SpeechEvent.KIND_STARTED), (3.0, M.SpeechEvent.KIND_FINISHED)):
+    for offset, kind in (
+        (0.0, M.SpeechEvent.KIND_STARTED),
+        (3.0, M.SpeechEvent.KIND_FINISHED),
+    ):
         clock.at(offset)
         speaking = window.journal.on_event(M.SpeechEvent(kind=kind, speech_id=PITCH_ID, agent="personality"))
         if speaking is not None:
