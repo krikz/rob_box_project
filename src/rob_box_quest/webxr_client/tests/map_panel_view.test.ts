@@ -152,49 +152,113 @@ describe("clampView", () => {
   });
 });
 
-describe("полоса вставки камеры (clearTop)", () => {
-  // Область карты 1,4 × 0,7 м; вставка камеры занимает сверху 0,25 м.
-  const WITH_INSET: PanelSize = { ...PANEL, clearTop: 0.25 };
+describe("занятый угол панели (вставка камеры)", () => {
+  // Область карты 1,4 × 0,7 м; вставка камеры занимает её правый верхний угол: 0,45 × 0,25 м.
+  const CORNER = { width: 0.45, height: 0.25 };
+  const WITH_INSET: PanelSize = { ...PANEL, clear: CORNER };
+  // Комната боевого робота: 6,4 × 4,1 м.
+  const ROOM: MapRect = { minX: 0, minY: 0, maxX: 6.4, maxY: 4.1 };
 
-  it("a floor that fits below the strip stands below it, centred in what is left", () => {
+  it("a long floor stands below the corner at the same scale, centred in what is left", () => {
     const view = fitView(FLOOR, WITH_INSET);
-    // Масштаб тот же, что без полосы: длинный этаж ограничен шириной панели.
+    // Масштаб тот же, что без вставки: длинный этаж ограничен шириной панели.
     expect(view.span).toBeCloseTo(fitView(FLOOR, PANEL).span, 9);
     const top = mapToPanel(view, WITH_INSET, { x: 0, y: FLOOR.maxY }).v;
     const bottom = mapToPanel(view, WITH_INSET, { x: 0, y: FLOOR.minY }).v;
-    // Верх карты ниже нижнего края полосы.
-    expect(top).toBeLessThanOrEqual(PANEL.height / 2 - 0.25 + 1e-9);
-    // Зазоры над картой (до полосы) и под ней (до края панели) равны.
-    expect(PANEL.height / 2 - 0.25 - top).toBeCloseTo(bottom + PANEL.height / 2, 9);
-    // По ширине карта стоит как без полосы.
+    // Верх карты ниже нижнего края вставки.
+    expect(top).toBeLessThanOrEqual(PANEL.height / 2 - CORNER.height + 1e-9);
+    // Зазоры над картой (до вставки) и под ней (до края панели) равны.
+    expect(PANEL.height / 2 - CORNER.height - top).toBeCloseTo(bottom + PANEL.height / 2, 9);
+    // По ширине карта стоит как без вставки.
     expect(view.centerX).toBeCloseTo(fitView(FLOOR, PANEL).centerX, 9);
   });
 
-  it("a floor too tall for the space below the strip stands as without it", () => {
-    // Квадратный этаж 16 × 16 м занимает панель по высоте: под полосу в том же масштабе не встанет.
-    const square: MapRect = { minX: 0, minY: 0, maxX: 16, maxY: 16 };
-    expectView(fitView(square, WITH_INSET), fitView(square, PANEL));
+  it("a room close to a square stands to the left of the corner, a little smaller", () => {
+    const view = fitView(ROOM, WITH_INSET);
+    // Свободная ширина слева от вставки — 0,95 м из 1,4: по ней и считается масштаб.
+    expect(view.span).toBeCloseTo(((6.4 * 1.4) / 0.95) * (1 + 2 * FIT_MARGIN), 9);
+    const left = mapToPanel(view, WITH_INSET, { x: ROOM.minX, y: 0 }).u;
+    const right = mapToPanel(view, WITH_INSET, { x: ROOM.maxX, y: 0 }).u;
+    // Правый край карты левее левого края вставки; зазоры слева и справа от карты равны.
+    expect(right).toBeLessThanOrEqual(PANEL.width / 2 - CORNER.width + 1e-9);
+    expect(left + PANEL.width / 2).toBeCloseTo(PANEL.width / 2 - CORNER.width - right, 9);
+    // По высоте карта стоит по центру всей панели.
+    expect(view.centerY).toBeCloseTo(2.05, 9);
+    // Мельче, чем без вставки, но ненамного: комната теряет 15 % размера, а не угол.
+    const plain = fitView(ROOM, PANEL);
+    expect(view.span / plain.span).toBeGreaterThan(1.05);
+    expect(view.span / plain.span).toBeLessThan(1.2);
   });
 
-  it("the boundary: a map exactly as tall as the space below the strip still goes below", () => {
-    // Вид 14 м по ширине → 7 м по высоте панели, полоса 0,25 м — это 2,5 м карты; под ней остаётся 4,5 м.
+  it("a square map keeps its scale and moves to the left of the corner", () => {
+    // Квадрат 16 × 16 м ограничен высотой панели: слева от вставки ему хватает места в том же масштабе.
+    const square: MapRect = { minX: 0, minY: 0, maxX: 16, maxY: 16 };
+    const view = fitView(square, WITH_INSET);
+    const plain = fitView(square, PANEL);
+    expect(view.span).toBeCloseTo(plain.span, 9);
+    expect(mapToPanel(view, WITH_INSET, { x: 16, y: 0 }).u).toBeLessThanOrEqual(PANEL.width / 2 - CORNER.width + 1e-9);
+    expect(view.centerY).toBeCloseTo(plain.centerY, 9);
+  });
+
+  it("a map that fits both below and beside goes below — and is not pushed to the left as well", () => {
+    // 2,215 × 1 м: под вставкой карта ограничена высотой (0,45 м), и при том же масштабе ей хватило бы места и
+    // слева от вставки (2,215 м карты — это 0,907 м панели из свободных 0,95 м).
+    const both: MapRect = { minX: 0, minY: 0, maxX: 2.215, maxY: 1 };
+    const view = fitView(both, WITH_INSET);
+    expect(view.span).toBeCloseTo(((1 * 1.4) / 0.45) * (1 + 2 * FIT_MARGIN), 9);
+    const widthOnPanel = mapToPanel(view, WITH_INSET, { x: 2.215, y: 0 }).u - mapToPanel(view, WITH_INSET, { x: 0, y: 0 }).u;
+    expect(widthOnPanel).toBeLessThanOrEqual(PANEL.width - CORNER.width);
+    // Встала под вставку: по ширине — по центру панели, верх — ниже вставки.
+    expect(view.centerX).toBeCloseTo(2.215 / 2, 9);
+    expect(mapToPanel(view, WITH_INSET, { x: 0, y: 1 }).v).toBeLessThanOrEqual(PANEL.height / 2 - CORNER.height + 1e-9);
+  });
+
+  it("the boundary below: a map exactly as tall as the space under the corner goes below; taller does not", () => {
+    // Вид 14 м по ширине → 7 м по высоте панели; угол 0,25 м — это 2,5 м карты; под ним остаётся 4,5 м.
     const exact: MapRect = { minX: 0, minY: 0, maxX: 40, maxY: 4.5 };
     const moved = clampView({ centerX: 20, centerY: 0, span: 14 }, exact, WITH_INSET);
     expect(moved.centerY).toBeCloseTo(2.25 + 1.25, 9);
+    expect(moved.centerX).toBeCloseTo(20, 9);
     const taller: MapRect = { ...exact, maxY: 4.6 };
     const kept = clampView({ centerX: 20, centerY: 0, span: 14 }, taller, WITH_INSET);
     expect(kept.centerY).toBeCloseTo(2.3, 9);
   });
 
-  it("zoomed in, when the map is taller than the panel, the strip changes nothing", () => {
-    const view: MapView = { centerX: 10, centerY: 2, span: MIN_SPAN_M };
-    expectView(clampView(view, FLOOR, WITH_INSET), clampView(view, FLOOR, PANEL));
+  it("the boundary beside: a map exactly as wide as the space left of the corner goes beside; wider does not", () => {
+    // Вид 14 м по ширине; угол 0,45 м — это 4,5 м карты; слева от него остаётся 9,5 м. Карта выше панели.
+    const exact: MapRect = { minX: 0, minY: 0, maxX: 9.5, maxY: 30 };
+    const moved = clampView({ centerX: 0, centerY: 15, span: 14 }, exact, WITH_INSET);
+    expect(moved.centerX).toBeCloseTo(4.75 + 2.25, 9);
+    // По высоте вид остаётся где был: карта выше панели, её двигают протяжкой.
+    expect(moved.centerY).toBeCloseTo(15, 9);
+    const wider: MapRect = { ...exact, maxX: 9.6 };
+    const kept = clampView({ centerX: 0, centerY: 15, span: 14 }, wider, WITH_INSET);
+    expect(kept.centerX).toBeCloseTo(4.8, 9);
   });
 
-  it("no strip, a zero strip and a negative strip are the same", () => {
+  it("zoomed in, when the map fits neither below nor beside, the corner changes nothing", () => {
+    const onFloor: MapView = { centerX: 10, centerY: 2, span: MIN_SPAN_M };
+    expectView(clampView(onFloor, FLOOR, WITH_INSET), clampView(onFloor, FLOOR, PANEL));
+    const inRoom: MapView = { centerX: 3, centerY: 2, span: 5 };
+    expectView(clampView(inRoom, ROOM, WITH_INSET), clampView(inRoom, ROOM, PANEL));
+  });
+
+  it("no corner, an empty corner and a negative corner are the same", () => {
     const view: MapView = { centerX: 10, centerY: 2, span: 40 };
-    expectView(clampView(view, FLOOR, { ...PANEL, clearTop: 0 }), clampView(view, FLOOR, PANEL));
-    expectView(clampView(view, FLOOR, { ...PANEL, clearTop: -0.3 }), clampView(view, FLOOR, PANEL));
+    const square: MapRect = { minX: 0, minY: 0, maxX: 16, maxY: 16 };
+    // Угол без ширины или без высоты ничего не занимает: ни длинный этаж, ни квадрат от него не отодвигаются.
+    for (const clear of [{ width: 0, height: 0 }, { width: 0.45, height: 0 }, { width: 0, height: 0.25 }, { width: -1, height: -1 }]) {
+      expectView(clampView(view, FLOOR, { ...PANEL, clear }), clampView(view, FLOOR, PANEL));
+      for (const map of [ROOM, FLOOR, square]) {
+        expectView(fitView(map, { ...PANEL, clear }), fitView(map, PANEL));
+      }
+    }
+  });
+
+  it("a corner as big as the panel leaves the map where it would stand without it", () => {
+    const covered: PanelSize = { ...PANEL, clear: { width: 5, height: 5 } };
+    expectView(fitView(ROOM, covered), fitView(ROOM, PANEL));
+    expectView(fitView(FLOOR, covered), fitView(FLOOR, PANEL));
   });
 });
 

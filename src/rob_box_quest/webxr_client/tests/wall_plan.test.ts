@@ -121,14 +121,19 @@ describe("экран-стена: где что стоит", () => {
     expect(layout.panel.z).toBeGreaterThan(CENTER.z);
   });
 
-  it("полоса под вставку считается от верха области карты до низа вставки с зазором", () => {
+  it("занятый угол области карты считается от её верхнего правого угла до края вставки с зазором", () => {
     const mapArea = layoutMapPanel(SIZE, DISTANCE_M).map;
     const mapAreaTop = CENTER.y + mapArea.y + mapArea.height / 2;
+    const mapAreaRight = CENTER.x + mapArea.x + mapArea.width / 2;
     const insetBottom = layout.inset.y - layout.inset.height / 2;
-    expect(layout.clearTopM).toBeCloseTo(mapAreaTop - insetBottom + INSET_CLEARANCE_DMM * DMM, 9);
-    // Полоса больше самой вставки не на много и меньше половины области карты: этажу остаётся место.
-    expect(layout.clearTopM).toBeGreaterThan(layout.inset.height);
-    expect(layout.clearTopM).toBeLessThan(mapArea.height / 2);
+    const insetLeft = layout.inset.x - layout.inset.width / 2;
+    expect(layout.clear.height).toBeCloseTo(mapAreaTop - insetBottom + INSET_CLEARANCE_DMM * DMM, 9);
+    expect(layout.clear.width).toBeCloseTo(mapAreaRight - insetLeft + INSET_CLEARANCE_DMM * DMM, 9);
+    // Угол больше самой вставки ненамного и меньше половины области карты: этажу остаётся место.
+    expect(layout.clear.height).toBeGreaterThan(layout.inset.height);
+    expect(layout.clear.height).toBeLessThan(mapArea.height / 2);
+    expect(layout.clear.width).toBeGreaterThan(layout.inset.width);
+    expect(layout.clear.width).toBeLessThan(mapArea.width / 2);
   });
 
   it("стена в другом месте и другого размера: всё едет вместе с ней", () => {
@@ -139,10 +144,11 @@ describe("экран-стена: где что стоит", () => {
     expect(moved.panel.z).toBeCloseTo(-6 + PLAN_Z_OFFSET_M, 9);
   });
 
-  it("полоса под вставку больше нуля у стены любых пропорций", () => {
+  it("занятый угол больше вставки у стены любых пропорций", () => {
     for (const size of [SIZE, { width: 4.8, height: 0.9 }, { width: 2.4, height: 2.4 }, { width: 1.6, height: 3.2 }]) {
       const layout = wallPlanLayout(CENTER, size, DISTANCE_M);
-      expect(layout.clearTopM).toBeGreaterThan(layout.inset.height);
+      expect(layout.clear.height).toBeGreaterThan(layout.inset.height);
+      expect(layout.clear.width).toBeGreaterThan(layout.inset.width);
     }
   });
 });
@@ -236,6 +242,24 @@ describe("экран-стена: камера и план", () => {
     const topLocal = Math.max(corners[1], corners[4], corners[7], corners[10]);
     const topWorld = map.localToWorld(new THREE.Vector3(0, topLocal, 0)).y;
     expect(topWorld).toBeLessThan(plan.layout.inset.y - plan.layout.inset.height / 2);
+    plan.dispose();
+  });
+
+  it("комната, близкая к квадрату, стоит слева от вставки камеры — вставка её не закрывает", () => {
+    const { plan } = setup();
+    // Карта боевого робота 14.12: 128 × 82 клетки по 5 см.
+    plan.panel.setMap(new THREE.Texture(), { minX: -2.1, minY: -1.6, maxX: 4.3, maxY: 2.5 });
+    plan.select(PLAN_OPEN_TARGET_ID);
+    plan.object.updateWorldMatrix(true, true);
+    const map = object(plan, "map_panel_map");
+    const corners = map.geometry.getAttribute("position").array as Float32Array;
+    const rightLocal = Math.max(corners[0], corners[3], corners[6], corners[9]);
+    const topLocal = Math.max(corners[1], corners[4], corners[7], corners[10]);
+    const rightWorld = map.localToWorld(new THREE.Vector3(rightLocal, 0, 0)).x;
+    const topWorld = map.localToWorld(new THREE.Vector3(0, topLocal, 0)).y;
+    // Правый край карты левее левого края вставки; верх карты выше её низа — карта стоит рядом, а не под ней.
+    expect(rightWorld).toBeLessThan(plan.layout.inset.x - plan.layout.inset.width / 2);
+    expect(topWorld).toBeGreaterThan(plan.layout.inset.y - plan.layout.inset.height / 2);
     plan.dispose();
   });
 });

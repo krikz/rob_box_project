@@ -253,19 +253,33 @@ describe("панель «КАРТА»: карта", () => {
     panel.dispose();
   });
 
-  it("полоса вставки камеры: длинный этаж встаёт под ней", () => {
-    const plain = make();
-    const withInset = createMapPanel({ size: WALL, distanceM: DISTANCE_M, clearTopM: 0.9 });
-    withInset.setMap(new THREE.Texture(), FLOOR);
-    const top = (panel: MapPanelHandle): number => {
+  it("занятый угол (вставка камеры): длинный этаж встаёт под ним, комната — слева от него", () => {
+    const CORNER = { width: 1.5, height: 0.9 };
+    const edges = (panel: MapPanelHandle): { top: number; right: number } => {
       const corners = positions(mesh(panel, "map_panel_map"));
-      return Math.max(corners[1], corners[4], corners[7], corners[10]);
+      return {
+        top: Math.max(corners[1], corners[4], corners[7], corners[10]),
+        right: Math.max(corners[0], corners[3], corners[6], corners[9])
+      };
     };
+    const plain = make();
+    const withInset = createMapPanel({ size: WALL, distanceM: DISTANCE_M, clearCorner: CORNER });
+    withInset.setMap(new THREE.Texture(), FLOOR);
     const area = areaOf(withInset);
-    expect(top(withInset)).toBeLessThanOrEqual(area.height / 2 - 0.9 + 1e-6);
-    expect(top(withInset)).toBeLessThan(top(plain));
+    expect(edges(withInset).top).toBeLessThanOrEqual(area.height / 2 - CORNER.height + 1e-6);
+    expect(edges(withInset).top).toBeLessThan(edges(plain).top);
+    // Этаж по ширине стоит как без вставки.
+    expect(edges(withInset).right).toBeCloseTo(edges(plain).right, 6);
+
+    // Комната 6,4 × 4,1 м под вставку не встаёт — встаёт слева от неё, по высоте по центру.
+    const room: MapRect = { minX: -1, minY: -2, maxX: 5.4, maxY: 2.1 };
+    const roomPanel = createMapPanel({ size: WALL, distanceM: DISTANCE_M, clearCorner: CORNER });
+    roomPanel.setMap(new THREE.Texture(), room);
+    expect(edges(roomPanel).right).toBeLessThanOrEqual(area.width / 2 - CORNER.width + 1e-6);
+    expect(edges(roomPanel).top).toBeGreaterThan(area.height / 2 - CORNER.height);
     plain.dispose();
     withInset.dispose();
+    roomPanel.dispose();
   });
 });
 
