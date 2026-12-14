@@ -10,8 +10,10 @@
 интерфейса ROS 2 и не меняются), чтобы тесты шли без ``rclpy``.
 """
 
+import math
+import os
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Iterable, Mapping, Optional
 
 from rob_box_dialog import knowledge as kn
 
@@ -39,6 +41,10 @@ NAV_LOCALIZATION_LOST = "localization_lost"
 NAV_LOCK_HELD = "lock_held"
 #: Замка ещё не видели: «свободно» и «занято» одинаково не доказаны (#4694, #3789).
 NAV_LOCK_UNKNOWN = "lock_unknown"
+#: Цель сняла следующая цель Nav2 (#5632): вторая команда поверх поездки или цель с карты мостика. Nav2 Humble
+#: завершает прежнюю цель статусом ABORTED, но это не отказ: робот едет, только в другое место. Значение - контракт с
+#: ядром диалога (``kn.NAV_PREEMPTED``, ядро о таком исходе молчит); в пине ядра константы ещё нет - слово то же.
+NAV_PREEMPTED = getattr(kn, "NAV_PREEMPTED", "preempted")
 
 # Виды исхода вызова сервиса.
 SVC_OK = "ok"
@@ -89,6 +95,10 @@ _NAV_FAILURES = {
         "Не вижу замок twist_mux: нет сообщения /joystick_lock или /teleop_lock",
         "Не вижу замок, не поеду",
     ),
+    NAV_PREEMPTED: (
+        "Цель снята следующей целью навигации (preempted)",
+        "Прежняя цель снята: еду по новой команде",
+    ),
 }
 
 
@@ -125,6 +135,51 @@ def arrival_kind(elapsed_s: float, start_distance_m: Optional[float] = None) -> 
     if start_distance_m is not None and start_distance_m <= NAV_XY_TOLERANCE_M:
         return kn.NAV_ALREADY_THERE
     return kn.NAV_ARRIVED
+
+
+#: Срок поездки к точке (#5632): не константа, а от длины пути. До #5632 тул ждал 120 с и отменял цель - на этаже
+#: 58 м робот вставал посреди коридора в 35 м от точки. Темп с запасом: по этажу с разворотами и дверями выходило
+#: 0.12-0.16 м/с (49 м за 366 с), то же правило у стенда этажа (``rob_box_sim.building_run.goal_timeout_s``).
+TRIP_BASE_DEADLINE_S = 120.0
+TRIP_PACE_MPS = 0.10
+TRIP_PACE_MARGIN_S = 15.0
+#: Потолок срока задаёт ядро диалога (``kn.TRIP_TOOL_CEILING_S``): его транспорт ждёт тул потолок + запас. Эта
+#: переменная окружения важнее константы ядра - для стенда и проб; в штатном compose её нет.
+TRIP_CEILING_ENV = "TRIP_TOOL_CEILING_S"
+
+
+def _positive(value: Any) -> Optional[float]:
+    """Положительное конечное число из числа или строки; остальное - ``None``."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number > 0.0 else None
+
+
+def trip_ceiling_s(environ: Optional[Mapping[str, str]] = None) -> float:
+    """Потолок срока поездки: переменная :data:`TRIP_CEILING_ENV`, иначе ``kn.TRIP_TOOL_CEILING_S``.
+
+    В пине ядра константы нет (ядро ещё ждёт итог поездки весь ход молча) - потолок равен прежнему сроку 120 с:
+    длинный срок включается вместе с ядром, которое умеет поздний итог, а не раньше него.
+    """
+    source = os.environ if environ is None else environ
+    for candidate in (source.get(TRIP_CEILING_ENV), getattr(kn, "TRIP_TOOL_CEILING_S", None)):
+        ceiling = _positive(candidate)
+        if ceiling is not None:
+            return ceiling
+    return TRIP_BASE_DEADLINE_S
+
+
+def trip_deadline_s(path_m: Optional[float], ceiling_s: float) -> float:
+    """Срок поездки по длине пути: ``min(потолок, max(120 с, путь / 0.10 м/с + 15 с))``.
+
+    ``path_m`` - путь до цели по обратной связи Nav2 (:func:`start_distance`); ``None`` - её ещё не было, срок прежний.
+    """
+    path = _positive(path_m)
+    if path is None:
+        return min(ceiling_s, TRIP_BASE_DEADLINE_S)
+    return min(ceiling_s, max(TRIP_BASE_DEADLINE_S, path / TRIP_PACE_MPS + TRIP_PACE_MARGIN_S))
 
 
 def start_distance(distances: Iterable[float]) -> Optional[float]:

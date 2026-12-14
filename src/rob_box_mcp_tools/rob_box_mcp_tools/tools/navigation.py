@@ -32,10 +32,14 @@ from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, 
 from ..core.action_outcome import (
     CANCEL_CONFIRMED,
     CANCEL_NO_ACTIVE_GOAL,
+    GOAL_STATUS_ACCEPTED,
+    GOAL_STATUS_EXECUTING,
+    NAV_ABORTED,
     NAV_LOCALIZATION_LOST,
     NAV_LOCK_HELD,
     NAV_LOCK_UNKNOWN,
     NAV_NO_RESPONSE,
+    NAV_PREEMPTED,
     NAV_REJECTED,
     NAV_SERVER_UNAVAILABLE,
     NAV_SUCCEEDED,
@@ -46,6 +50,8 @@ from ..core.action_outcome import (
     nav_data,
     nav_outcome,
     start_distance,
+    trip_ceiling_s,
+    trip_deadline_s,
 )
 from rob_box_core.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
 from rob_box_dialog import knowledge as kn
@@ -77,6 +83,32 @@ JOYSTICK_LOCK_TOPIC = "/joystick_lock"
 TELEOP_LOCK_TOPIC = "/teleop_lock"
 # Тот же потолок ожидания первого сообщения, что у GetRobotStatusTool (system.py), не таймаут Nav2.
 _LOCK_FIRST_MSG_TIMEOUT_SEC = 2.0
+
+# Ожидания тула вокруг самой поездки. Вместе с гашением контроллера это всё, что тул тратит сверх срока поездки
+# (``trip_overhead_s``): ядро диалога ждёт тул «потолок срока + запас», и запас обязан их покрывать (#5632).
+_SERVER_WAIT_SEC = 1.0
+_GOAL_ACCEPT_TIMEOUT_SEC = 10.0
+_HALT_SERVICE_WAIT_SEC = 0.5
+# Срок по длине пути пересчитывается, пока едем: Nav2 отдаёт путь обратной связью и может перестроить его длиннее.
+_TRIP_WAIT_SLICE_SEC = 1.0
+
+# #5632: цель, которую сняла следующая. Состояние целей action-сервера NavigateToPose видно всем клиентам.
+NAV_STATUS_TOPIC = "/navigate_to_pose/_action/status"
+_ACTIVE_GOAL_STATUSES = (GOAL_STATUS_ACCEPTED, GOAL_STATUS_EXECUTING)
+# Итог прежней цели и состояние новой идут разными каналами (ответ action и тема): даём теме догнать.
+_PREEMPT_STATUS_GRACE_SEC = 0.3
+_PREEMPT_STATUS_POLL_SEC = 0.05
+
+
+def trip_overhead_s() -> float:
+    """Сколько секунд тул поездки может работать сверх срока самой поездки (худший случай - исход ``timeout``).
+
+    До цели: замки ``twist_mux``, ожидание action-сервера, приём цели. После срока: гашение контроллера в
+    :data:`_HALT_ROUNDS_ON_FAILURE` круга с паузой между ними.
+    """
+    before = _LOCK_FIRST_MSG_TIMEOUT_SEC + _SERVER_WAIT_SEC + _GOAL_ACCEPT_TIMEOUT_SEC
+    halt = _HALT_ROUNDS_ON_FAILURE * (_HALT_SERVICE_WAIT_SEC + _HALT_CANCEL_TIMEOUT_SEC)
+    return before + halt + (_HALT_ROUNDS_ON_FAILURE - 1) * _HALT_ROUND_GAP_SEC
 
 
 def lock_block(joystick: Optional[bool], teleop: Optional[bool]) -> Optional[str]:
@@ -159,19 +191,170 @@ def _lock_refusal(tool, what: str) -> Optional[MCPToolResult]:
 
 
 def _distance_feedback(distances: List[float]):
-    """Обратная связь Nav2 → ``distance_remaining`` в ``distances`` (путь до цели в начале поездки, #4344)."""
+    """Обратная связь Nav2 → ``distance_remaining`` в ``distances`` (путь до цели в начале поездки, #4344).
+
+    В списке остаётся одно число — наибольшее из пришедших (его и берёт ``start_distance``): обратная связь идёт с
+    частотой дерева навигации (``bt_loop_duration`` 10 мс), а поездка с #5632 длится до потолка срока.
+    """
 
     def on_feedback(message) -> None:
         value = getattr(getattr(message, "feedback", None), "distance_remaining", None)
-        if isinstance(value, (int, float)):
+        if not isinstance(value, (int, float)):
+            return
+        if not distances:
             distances.append(float(value))
+        elif value > distances[0]:
+            distances[0] = float(value)
 
     return on_feedback
 
 
+class GoalLedger:
+    """Порядок целей ``NavigateToPose``, отправленных тулами этого процесса (#5632).
+
+    Три тула (точка, координаты, направление) шлют цели одному action-серверу, а он ведёт одну: приняв следующую,
+    Nav2 Humble завершает прежнюю статусом ABORTED. Для прежнего вызова тула это не отказ навигации, а вытеснение.
+    Метка ставится при отправке, до ответа сервера: итог прежней цели приходит через миллисекунды после приёма
+    новой, и вызов, который ждал прежнюю, успевает проснуться раньше вызова, который отправил новую. Цель, которую
+    Nav2 не принял (отказ, нет ответа), метку снимает - она никого не вытеснила.
+
+    Память: метка нужна, пока не вернулся вызов старше неё; вернулись все - учёт пуст.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last = 0
+        self._open: set = set()  # вызовы, что ещё не вернулись
+        self._standing: set = set()  # цели, которые Nav2 не отверг: приняты или ответа ещё нет
+
+    def sent(self) -> int:
+        """Цель уходит в Nav2: её метка."""
+        with self._lock:
+            self._last += 1
+            self._open.add(self._last)
+            self._standing.add(self._last)
+            return self._last
+
+    def withdrawn(self, mark: int) -> None:
+        """Nav2 цель не принял."""
+        with self._lock:
+            self._standing.discard(mark)
+
+    def superseded(self, mark: int) -> bool:
+        """После цели ``mark`` тулы отправили ещё одну, и Nav2 её не отверг."""
+        with self._lock:
+            return any(other > mark for other in self._standing)
+
+    def closed(self, mark: int) -> None:
+        """Вызов с целью ``mark`` вернулся."""
+        with self._lock:
+            self._open.discard(mark)
+            oldest = min(self._open, default=None)
+            self._standing = set() if oldest is None else {other for other in self._standing if other > oldest}
+
+
+#: Один учёт на процесс: у каждого тула свой ``ActionClient``, а сервер у них общий.
+_GOAL_LEDGER = GoalLedger()
+
+
+_GOAL_UUID_BYTES = 16
+
+
+def _uuid_bytes(holder) -> Optional[bytes]:
+    """Идентификатор цели байтами (``holder.goal_id.uuid``); нет поля или в нём не 16 байт - ``None``."""
+    try:
+        value = bytes(bytearray(int(item) for item in holder.goal_id.uuid))
+    except Exception:  # noqa: BLE001 - без идентификатора свою цель от чужой не отличить, это не сбой поездки
+        return None
+    return value if len(value) == _GOAL_UUID_BYTES else None
+
+
+class NavGoalWatch:
+    """Цели ``NavigateToPose`` в работе у Nav2 по теме состояния action-сервера (#5632).
+
+    Нужен для цели, пришедшей мимо тулов: карта мостика шлёт ``NavigateToPose`` своим клиентом
+    (``rob_box_quest.nav2_goal``), ``bt_navigator`` слушает ``/goal_pose``. :class:`GoalLedger` таких не видит.
+    Нет ``rclpy.qos`` (CI без ROS) или подписка не создалась - сторожа нет, чужая цель не распознаётся, как до #5632.
+    """
+
+    def __init__(self, node) -> None:
+        self._lock = threading.Lock()
+        self._active: tuple = ()
+        try:
+            from action_msgs.msg import GoalStatusArray  # noqa: PLC0415 - лениво: модуль импортируется в CI без ROS
+            from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+
+            # Как у сторожа сирот FollowPath (#4458): поздний подписчик сразу получает последнее состояние.
+            qos = QoSProfile(
+                depth=10, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL
+            )
+            node.create_subscription(GoalStatusArray, NAV_STATUS_TOPIC, self.on_status, qos)
+        except Exception as exc:  # noqa: BLE001 - без сторожа тулы работают, как до #5632
+            node.get_logger().warning(f"#5632 состояние целей NavigateToPose без подписки: {exc}")
+
+    def on_status(self, message) -> None:
+        active = []
+        for entry in getattr(message, "status_list", ()):
+            if getattr(entry, "status", None) not in _ACTIVE_GOAL_STATUSES:
+                continue
+            goal = _uuid_bytes(getattr(entry, "goal_info", None))
+            if goal is not None:  # цель без читаемого идентификатора за чужую не считаем
+                active.append(goal)
+        with self._lock:
+            self._active = tuple(active)
+
+    def other_active(self, own: Optional[bytes], wait_sec: float = 0.0) -> bool:
+        """У Nav2 в работе есть цель, кроме ``own``. Ждёт состояние не дольше ``wait_sec``.
+
+        ``own`` неизвестен - своей цели от чужой не отличить, ответ «нет» (лишнее гашение безопаснее пропущенного).
+        """
+        if own is None:
+            return False
+        deadline = time.monotonic() + max(0.0, wait_sec)
+        while True:
+            with self._lock:
+                if any(goal != own for goal in self._active):
+                    return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(_PREEMPT_STATUS_POLL_SEC)
+
+
+#: Сторожа по узлам: ``id(узла) -> (узел, сторож)``; узел в паре держит свой ``id`` занятым.
+_GOAL_WATCHES: dict = {}
+
+
+def nav_goal_watch(node) -> NavGoalWatch:
+    """Сторож целей узла: один на узел, сколько бы тулов его ни просило."""
+    known = _GOAL_WATCHES.get(id(node))
+    if known is None:
+        known = _GOAL_WATCHES[id(node)] = (node, NavGoalWatch(node))
+    return known[1]
+
+
+#: Чем доказано вытеснение (поле ``preempted_by`` данных исхода): следующей целью тула этого процесса или целью,
+#: пришедшей мимо тулов (мостик, ``/goal_pose``).
+PREEMPTED_BY_TOOL = "tool_goal"
+PREEMPTED_BY_FOREIGN = "foreign_goal"
+
+
+def _preempted_by(mark: int, goal_handle, watch: Optional[NavGoalWatch], kind: str) -> Optional[str]:
+    """Чем доказано, что цель сняла следующая (#5632); ``None`` - не доказано, исход остаётся отказом.
+
+    Цель тула этого процесса - по :class:`GoalLedger`, сразу и при любом неуспехе. Чужая цель - по состоянию
+    action-сервера и только при ABORTED: так Nav2 завершает прежнюю цель, принимая новую; CANCELED - это отмена.
+    """
+    if _GOAL_LEDGER.superseded(mark):
+        return PREEMPTED_BY_TOOL
+    if watch is not None and kind == NAV_ABORTED:
+        if watch.other_active(_uuid_bytes(goal_handle), wait_sec=_PREEMPT_STATUS_GRACE_SEC):
+            return PREEMPTED_BY_FOREIGN
+    return None
+
+
 def _cancel_all_goals(client, label: str, timeout_sec: float):
     """Отменить ВСЕ цели action-сервера (нулевые uuid и время). Возвращает ``(исход вызова, ответ)``."""
-    ready = client.wait_for_service(timeout_sec=0.5)
+    ready = client.wait_for_service(timeout_sec=_HALT_SERVICE_WAIT_SEC)
     response, completed, error = None, False, None
     if ready:
         request = CancelGoal.Request()
@@ -290,6 +473,8 @@ def _send_nav_goal(
     timeout: float = 120.0,
     halt: Optional[Callable[..., str]] = None,
     localization: Optional[LocalizationWatch] = None,
+    ceiling: Optional[float] = None,
+    watch: Optional[NavGoalWatch] = None,
 ):
     """Поездка к цели с проверкой локализации (#4495): сигналы слушаются только на время поездки.
 
@@ -298,11 +483,37 @@ def _send_nav_goal(
     """
     track = localization.start() if localization is not None else None
     try:
-        result = _drive_to_goal(nav_client, node, x, y, theta, frame_id=frame_id, timeout=timeout, halt=halt)
+        result = _drive_to_goal(
+            nav_client, node, x, y, theta, frame_id=frame_id, timeout=timeout, halt=halt, ceiling=ceiling, watch=watch
+        )
     finally:
         if localization is not None:
             localization.stop(track)
     return _confirm_localization(result, track)
+
+
+def _wait_trip(result_future, distances: List[float], started: float, timeout: float, ceiling: Optional[float]):
+    """Ждать исход цели: ``(дождались, срок в секундах, который действовал)``.
+
+    Без ``ceiling`` срок — ``timeout``, как до #5632. С ним срок считается по длине пути
+    (``action_outcome.trip_deadline_s``) и пересчитывается, пока едем: путь становится известен с первой обратной
+    связью Nav2 и растёт, если Nav2 перестроил его длиннее; ``ceiling`` — потолок.
+    """
+    done = threading.Event()
+    result_future.add_done_callback(lambda _: done.set())
+    while True:
+        deadline = timeout if ceiling is None else trip_deadline_s(start_distance(distances), ceiling)
+        remaining = deadline - (time.monotonic() - started)
+        if remaining <= 0.0:
+            return False, deadline
+        if done.wait(timeout=remaining if ceiling is None else min(remaining, _TRIP_WAIT_SLICE_SEC)):
+            return True, deadline
+
+
+def _trip_fields(deadline: float, distances: List[float]) -> dict:
+    """Срок, который действовал, и путь, по которому он посчитан, — в данные исхода (журнал, стенд)."""
+    path = start_distance(distances)
+    return {"deadline_s": round(deadline, 1), "start_distance_m": None if path is None else round(path, 3)}
 
 
 def _drive_to_goal(
@@ -314,6 +525,8 @@ def _drive_to_goal(
     frame_id: str = "map",
     timeout: float = 120.0,
     halt: Optional[Callable[..., str]] = None,
+    ceiling: Optional[float] = None,
+    watch: Optional[NavGoalWatch] = None,
 ):
     """Shared helper: send a NavigateToPose goal and block until completion.
 
@@ -326,9 +539,13 @@ def _drive_to_goal(
     таймаут результата, нет ответа на отправку) — ``halt`` гасит controller_server
     (``ControllerHalt``). Без сервера и при отказе в приёме цели гасить нечего.
 
+    #5632: срок — ``timeout``, а с ``ceiling`` — по длине пути до этого потолка (:func:`_wait_trip`). Цель, которую
+    сняла следующая (:func:`_preempted_by`), — исход ``NAV_PREEMPTED`` без гашения: контроллер уже ведёт новую цель,
+    отмена «всех целей ``follow_path``» остановила бы её.
+
     Returns ``MCPToolResult``.
     """
-    if not nav_client.wait_for_server(timeout_sec=1.0):
+    if not nav_client.wait_for_server(timeout_sec=_SERVER_WAIT_SEC):
         return _nav_failure(NAV_SERVER_UNAVAILABLE)
 
     goal = NavigateToPose.Goal()
@@ -344,28 +561,49 @@ def _drive_to_goal(
     goal.pose.pose.orientation.z = math.sin(theta / 2.0)
     goal.pose.pose.orientation.w = math.cos(theta / 2.0)
 
+    mark = _GOAL_LEDGER.sent()
+    try:
+        return _await_goal(nav_client, node, goal, mark, timeout, halt, ceiling, watch)
+    finally:
+        _GOAL_LEDGER.closed(mark)
+
+
+def _await_goal(nav_client, node, goal, mark: int, timeout: float, halt, ceiling: Optional[float], watch):
+    """Отправить цель с меткой ``mark`` и дождаться исхода; правила — в :func:`_drive_to_goal`."""
     distances: List[float] = []
     send_future = nav_client.send_goal_async(goal, feedback_callback=_distance_feedback(distances))
-    if not wait_future(send_future, timeout_sec=10.0) or send_future.result() is None:
+    if not wait_future(send_future, timeout_sec=_GOAL_ACCEPT_TIMEOUT_SEC) or send_future.result() is None:
+        _GOAL_LEDGER.withdrawn(mark)
         return _halt_after(_nav_failure(NAV_NO_RESPONSE), halt, NAV_NO_RESPONSE)
 
     goal_handle = send_future.result()
     if not goal_handle.accepted:
+        _GOAL_LEDGER.withdrawn(mark)
         return _nav_failure(NAV_REJECTED)
 
     started = time.monotonic()
     result_future = goal_handle.get_result_async()
-    if not wait_future(result_future, timeout_sec=timeout) or result_future.result() is None:
+    finished, deadline = _wait_trip(result_future, distances, started, timeout, ceiling)
+    if not finished or result_future.result() is None:
         _cancel_goal_best_effort(goal_handle, node.get_logger())
-        return _halt_after(_nav_failure(NAV_TIMEOUT), halt, NAV_TIMEOUT)
+        result = _halt_after(_nav_failure(NAV_TIMEOUT), halt, NAV_TIMEOUT)
+        result.data = {**(result.data or {}), **_trip_fields(deadline, distances)}
+        return result
 
     status = getattr(result_future.result(), "status", None)
     outcome = classify_nav_status(status)
     if not outcome.success:
+        proof = _preempted_by(mark, goal_handle, watch, outcome.kind)
+        if proof is not None:
+            node.get_logger().info(
+                f"#5632 цель снята новой ({proof}, статус Nav2 {status!r}): контроллер не гашу, он ведёт новую цель"
+            )
+            result = _nav_failure(NAV_PREEMPTED)
+            result.data = {**(result.data or {}), "preempted_by": proof}
+            return result
         return _halt_after(_nav_failure(outcome.kind, status), halt, outcome.kind)
-    return MCPToolResult(
-        success=True, data=nav_data(NAV_SUCCEEDED, time.monotonic() - started, start_distance(distances))
-    )
+    data = nav_data(NAV_SUCCEEDED, time.monotonic() - started, start_distance(distances))
+    return MCPToolResult(success=True, data={**data, "deadline_s": round(deadline, 1)})
 
 
 def _arrived_message(result: MCPToolResult, where: str) -> str:
@@ -407,6 +645,7 @@ class NavigateToWaypointTool(MCPTool):
     #: #4495: сторож локализации; ставит ``__init__`` (без него — тул собран в обход конструктора, проверки нет).
     localization_watch: Optional[LocalizationWatch] = None
     #: #4694: замки twist_mux; ставит ``__init__``. Нет атрибута — тул собран в обход, проверки нет.
+    #: #5632: сторож чужих целей Nav2 (``goal_watch``); ставит ``__init__``. Нет атрибута — чужая цель не распознаётся.
 
     def __init__(self, node, waypoint_store: "WaypointAdapter"):
         super().__init__(node)
@@ -414,6 +653,7 @@ class NavigateToWaypointTool(MCPTool):
         self.controller_halt = ControllerHalt(node)
         self.localization_watch = LocalizationWatch(node)
         self.twist_locks = TwistMuxLocks(node)
+        self.goal_watch = nav_goal_watch(node)
         self.waypoint_store = waypoint_store
         self.current_goal_handle = None
 
@@ -502,9 +742,11 @@ class NavigateToWaypointTool(MCPTool):
             coords["y"],
             coords["theta"],
             frame_id=frame_id,
-            timeout=120.0,
             halt=self.controller_halt,
             localization=self.localization_watch,
+            # #5632: срок по длине пути; потолок задаёт ядро диалога (без него в пине - прежние 120 с).
+            ceiling=trip_ceiling_s(),
+            watch=getattr(self, "goal_watch", None),
         )
         _with_target(
             result, waypoint, waypoint=waypoint, coordinates=coords, frame_id=frame_id, frame_assumed=frame_assumed
@@ -527,6 +769,7 @@ class NavigateToCoordinatesTool(MCPTool):
     #: #4495: сторож локализации; ставит ``__init__`` (без него — тул собран в обход конструктора, проверки нет).
     localization_watch: Optional[LocalizationWatch] = None
     #: #5643: замки twist_mux, как у точки (#4694); ставит ``__init__``.
+    #: #5632: сторож чужих целей Nav2 (``goal_watch``), как у точки; ставит ``__init__``.
 
     def __init__(self, node):
         super().__init__(node)
@@ -534,6 +777,7 @@ class NavigateToCoordinatesTool(MCPTool):
         self.controller_halt = ControllerHalt(node)
         self.localization_watch = LocalizationWatch(node)
         self.twist_locks = TwistMuxLocks(node)
+        self.goal_watch = nav_goal_watch(node)
 
     @property
     def name(self) -> str:
@@ -583,9 +827,10 @@ class NavigateToCoordinatesTool(MCPTool):
             x,
             y,
             theta,
-            timeout=120.0,
             halt=self.controller_halt,
             localization=self.localization_watch,
+            ceiling=trip_ceiling_s(),  # #5632: срок по длине пути, как у точки
+            watch=getattr(self, "goal_watch", None),
         )
         _with_target(result, target, x=x, y=y, theta=theta)
         if result.success:
@@ -620,6 +865,8 @@ class MoveDirectionTool(MCPTool):
         self.controller_halt = ControllerHalt(node)
         # #5643: замки twist_mux, как у точки (#4694).
         self.twist_locks = TwistMuxLocks(node)
+        # #5632: цель «вперёд на метр» тоже снимают следующей; срок у неё прежний, постоянный.
+        self.goal_watch = nav_goal_watch(node)
         # #5160: тот же сеанс TF, что у «где ты» (mcp_server.map_pose_source).
         # Без него — свой на один запрос: постоянный слушатель /tf в этой ноде
         # жёг ~45 % CPU (map_pose.py).
@@ -703,6 +950,7 @@ class MoveDirectionTool(MCPTool):
             frame_id=frame_id,
             timeout=60.0,
             halt=self.controller_halt,
+            watch=getattr(self, "goal_watch", None),
         )
         if result.success:
             result.data = {
