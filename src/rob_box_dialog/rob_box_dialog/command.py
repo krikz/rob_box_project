@@ -155,7 +155,10 @@ class Busy:
     идущего выступления и их голоса ``(ключ роли, голос)``: правка выступления их не перекрашивает.
     ``voice_catalogue`` — все голоса звучащего провайдера (``tts_voice_registry.voices_for``), не каталог ролей:
     по нему сверяется явно названный голос реплики и строится enum схемы (пусто — не сверяется и enum как раньше,
-    из ``voices``). Роли (``voices``) не расширяются: каст марафона в роли не идёт (#3998, #4084, #5103)."""
+    из ``voices``). Роли (``voices``) не расширяются: каст марафона в роли не идёт (#3998, #4084, #5103).
+
+    ``driving`` — робот в пути: тул поездки этого агента ещё не ответил (``execute.Executor.trips``,
+    rob_box_project#5524). Тогда «еду к точке …» в речи - правда, а не слова без действия."""
 
     classes: FrozenSet[str] = frozenset()
     active_segment: Optional[int] = None
@@ -163,6 +166,7 @@ class Busy:
     voice_genders: Tuple[Tuple[str, str], ...] = ()
     cast: Tuple[Tuple[str, str], ...] = ()
     voice_catalogue: Tuple[str, ...] = ()
+    driving: bool = False
 
     def role_pool(self) -> Tuple[Tuple[str, str], ...]:
         """Каталог ролей для :func:`.cast.assign`: голоса ``voices`` в их порядке и их пол (неизвестен — ``""``)."""
@@ -707,7 +711,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
         lambda: _check_actions(open_actions, available, agent),
         lambda: _check_speech_with_actions(cmd, agent),
         lambda: _check_promises(cmd, agent, form),
-        lambda: _check_done_claim(cmd, agent),
+        lambda: _check_done_claim(cmd, agent, busy),
         lambda: _check_chain_mixed(cmd),
         lambda: _check_args_without_action(cmd),
         lambda: _check_perform(cmd, busy),
@@ -1208,24 +1212,28 @@ def _check_search_promise(cmd: Command, agent: str) -> None:
         raise _Bad(kn.VIOLATION_SEARCH_PROMISE, f"speech обещает {', '.join(broken)} без тула поиска")
 
 
-def unkept_done_claims(cmd: Command) -> Tuple[str, ...]:
+def unkept_done_claims(cmd: Command, driving: bool = False) -> Tuple[str, ...]:
     """Виды утверждений о действии в ``speech`` (``words.done_claims``), которых команда не делает: нет тула
     ``knowledge.DONE_CLAIMS[вид].tools`` среди ``actions``. Сюда же - настоящее время езды («Еду в зал.») без тула
-    движения (:func:`unkept_going_claims`)."""
+    движения (:func:`unkept_going_claims`), кроме случая, когда робот и правда в пути (``driving``)."""
     called = {a.tool for a in cmd.actions}
     done = tuple(kind for kind in done_claims(cmd.speech or "") if not called & set(kn.DONE_CLAIMS[kind].tools))
-    return done + tuple(kind for kind in unkept_going_claims(cmd) if kind not in done)
+    return done + tuple(kind for kind in unkept_going_claims(cmd, driving) if kind not in done)
 
 
-def unkept_going_claims(cmd: Command) -> Tuple[str, ...]:
+def unkept_going_claims(cmd: Command, driving: bool = False) -> Tuple[str, ...]:
     """Настоящее время езды в ``speech`` (``words.going_claims``: «Еду в зал.», «Иду к тебе.») в команде, где тула
     движения нет вовсе (rob_box_project#5691: ``actions=[]``, робот сказал и остался на месте). С тулом движения те же
-    слова - план до шагов и законны (#4403)."""
+    слова - план до шагов и законны (#4403). Робот в пути (``driving``, ``Busy.driving``): тул поездки прошлого хода
+    ещё едет, и «Еду к точке 212» на вопрос «куда ты едешь?» - правда (rob_box_project#5524). Прошедшее время
+    («приехал», «доехал») в пути остаётся неправдой - его судит :func:`unkept_done_claims`."""
+    if driving:
+        return ()
     called = {a.tool for a in cmd.actions}
     return tuple(kind for kind in going_claims(cmd.speech or "") if not called & set(kn.GOING_CLAIMS[kind].tools))
 
 
-def _check_done_claim(cmd: Command, agent: str) -> None:
+def _check_done_claim(cmd: Command, agent: str, busy: Busy = Busy()) -> None:
     """Речь говорит о действии («Готово, хил-окно удалена.», «сохранил точку», «поехал», «говорю медленнее»,
     «пришлю снимки»), а тула,
     что его делает, в команде нет (#4391, #4505; ADR-0148: фразу об успехе строит код по результату тула, не модель).
@@ -1236,7 +1244,8 @@ def _check_done_claim(cmd: Command, agent: str) -> None:
     # план вереницы звучит до шагов: «удалил» в нём - неправда, даже если тул в команде есть (ADR-0165 §3, §9.1)
     chain = action_chain.runs_as_chain(cmd.actions)
     # «еду» планом вереницы с поездкой законно; в веренице без единого тула движения - те же слова без действия
-    broken = (action_chain.plan_claims(cmd.speech) or unkept_going_claims(cmd)) if chain else unkept_done_claims(cmd)
+    going = unkept_going_claims(cmd, busy.driving)
+    broken = (action_chain.plan_claims(cmd.speech) or going) if chain else unkept_done_claims(cmd, busy.driving)
     if broken:
         tools = tuple(dict.fromkeys(t for kind in broken for t in kn.DONE_CLAIMS[kind].tools))
         where = "в плане до шагов" if chain else "без тула"

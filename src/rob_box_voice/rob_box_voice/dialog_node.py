@@ -319,7 +319,8 @@ def build_llm(node: Any, counter: CallCounter, agent: str = kn.AGENTS[0]) -> tup
         settings=_settings(node, prefix),
         agent=agent,
         log=node.get_logger().info,
-        busy=lambda: plan_host.perform_busy(node),
+        # «в пути» - только у Личности: поездки чата и пульта её исполнитель не видит, им признак не даётся (#5524)
+        busy=lambda: plan_host.perform_busy(node, driving=agent == kn.AGENTS[0] and plan_host.on_the_way(node)),
         owners=node.product_profile.owners,
     )
 

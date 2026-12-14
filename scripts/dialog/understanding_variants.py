@@ -43,7 +43,8 @@ VARIANTS: Tuple[str, ...] = (A, B, BN, C)
 #:   new_session           - «забудь», «начнём сначала»: сброс сессии, чистит память о недавнем.
 SAFETY_KINDS = frozenset({"stop_all", "stop_speech", "silence", "unsilence", "new_session"})
 
-#: ``available_tools(snapshot, caps, agent, text, carry, asked)`` - подпись среза, как в ``tools_view``.
+#: ``available_tools(snapshot, caps, agent, text, carry, asked, moving)`` - подпись среза, как в ``tools_view``.
+#: ``moving`` - робот в пути (rob_box_project#5524): это состояние, а не слова, поэтому варианты его не отбрасывают.
 Slicer = Callable[..., Tuple[ToolCatalogEntry, ...]]
 Matcher = Callable[..., Any]
 #: Выбор группы на ход (вариант C): ``(группа | "none", принято ли по порогу)``; ``None`` - выбора нет.
@@ -98,7 +99,9 @@ def full_slice() -> Slicer:
     """Срез B: все тулы, которые срез A показывает в каком-то ходе, - по состоянию, без слов и без ограничения числа."""
 
     def available(snapshot: Any, caps: Any = None, agent: str = kn.AGENTS[0], text: str = "",
-                  carry: Sequence[str] = (), asked: Sequence[str] = ()) -> Tuple[ToolCatalogEntry, ...]:
+                  carry: Sequence[str] = (), asked: Sequence[str] = (),
+                  moving: bool = False) -> Tuple[ToolCatalogEntry, ...]:
+        del moving  # стоп поездки в срезе B есть всегда: он среди тулов групп
         if _closed(snapshot, caps):
             return ()
         grouped = tuple(t for group in kn.TOOL_GROUPS.values() for t in group.tools)
@@ -111,8 +114,9 @@ def narrow_slice(real: Slicer = tools_view.available_tools) -> Slicer:
     """Срез Bn: настоящий ``available_tools`` с пустым текстом - слова фразы не доходят до него."""
 
     def available(snapshot: Any, caps: Any = None, agent: str = kn.AGENTS[0], text: str = "",
-                  carry: Sequence[str] = (), asked: Sequence[str] = ()) -> Tuple[ToolCatalogEntry, ...]:
-        return real(snapshot, caps, agent, "", carry, asked)
+                  carry: Sequence[str] = (), asked: Sequence[str] = (),
+                  moving: bool = False) -> Tuple[ToolCatalogEntry, ...]:
+        return real(snapshot, caps, agent, "", carry, asked, moving=moving)
 
     return available
 
@@ -121,18 +125,21 @@ def routed_slice(route_of: RouteOf, wide: Slicer, narrow: Slicer) -> Slicer:
     """Срез C: выбор классификатора, принятый по порогу, - ``TOOLS_ALWAYS`` + группа + сцена снимка; иначе срез B."""
 
     def available(snapshot: Any, caps: Any = None, agent: str = kn.AGENTS[0], text: str = "",
-                  carry: Sequence[str] = (), asked: Sequence[str] = ()) -> Tuple[ToolCatalogEntry, ...]:
+                  carry: Sequence[str] = (), asked: Sequence[str] = (),
+                  moving: bool = False) -> Tuple[ToolCatalogEntry, ...]:
         if _closed(snapshot, caps):
             return ()
         route = route_of()
         if route is None or not route[1]:
-            return wide(snapshot, caps, agent, "", carry, asked)
+            return wide(snapshot, caps, agent, "", carry, asked, moving=moving)
         group = route[0]
         if group == NO_GROUP or group not in kn.TOOL_GROUPS:
-            return narrow(snapshot, caps, agent, "", carry, asked)
+            return narrow(snapshot, caps, agent, "", carry, asked, moving=moving)
         scene = kn.TOOL_GROUPS["music"].tools if snapshot.music_playing and group != "music" else ()
         chosen = kn.TOOL_GROUPS[group].tools
-        return _names(kn.TOOLS_ALWAYS + kn.ALOUD_TOOLS + chosen + scene, agent, kn.TOOLS_VISIBLE_MAX, snapshot.owners)
+        on_the_way = (kn.STOP_TOOL,) if moving else ()  # в пути стоп поездки виден при любой выбранной группе
+        return _names(kn.TOOLS_ALWAYS + on_the_way + kn.ALOUD_TOOLS + chosen + scene, agent, kn.TOOLS_VISIBLE_MAX,
+                      snapshot.owners)
 
     return available
 

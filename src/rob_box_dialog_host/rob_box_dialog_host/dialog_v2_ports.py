@@ -237,6 +237,11 @@ class V2Ports:
         result = result_of(response)
         return Answer(result, provider, max(1, self._counter.calls - before), tokens, follow_for(result))
 
+    def trips_in_flight(self) -> Sequence[ActionRequest]:
+        """Поездки этого агента в пути (``Executor.trips``): по ним ход открывает стоп поездки при любых словах и
+        пишет в снимок, куда робот едет (rob_box_project#5524)."""
+        return self.executor.trips()
+
     async def execute(self, actions: Sequence[CommandCall], snapshot: SessionSnapshot,
                       turn_id: str) -> List[ActionResult]:
         """Действия команды — владельцам через исполнитель тулов v1; исход — событие владельца."""

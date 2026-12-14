@@ -31,7 +31,7 @@ import logging
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog import memory
@@ -173,6 +173,7 @@ class Executor:
         self._loop: Optional["asyncio.AbstractEventLoop"] = None
         self._waiting: Dict[str, "asyncio.Future[OwnerEvent]"] = {}
         self._requests: Dict[str, ActionRequest] = {}  # ref ожидания или обещания → запрос
+        self._stopped: Set[str] = set()  # ref поездок, которые застал в пути стоп этого же агента
 
     async def run(self, actions: Sequence[Any], snapshot: Any, turn_id: str) -> List[ActionResult]:
         """Исполнить действия команды (``ToolCall`` с ``tool``/``args``) разом; результаты — в порядке команды."""
@@ -210,6 +211,13 @@ class Executor:
         return tuple(ref for ref, request in self._requests.items()
                      if ref not in self._waiting and ref != request.turn_id)
 
+    def trips(self) -> Tuple[ActionRequest, ...]:
+        """Поездки в пути (rob_box_project#5524): вызовы тулов ``knowledge.LATE_SPOKEN_TOOLS``, итог которых ещё не
+        пришёл - в окне старта, под обещанием или шагом вереницы; в порядке отправки. Эпоха запроса не важна: «хватит
+        говорить» меняет эпоху, а тул едет дальше. Запросы читаются снимком: хост спрашивает и из потока моста команд
+        (признак ``Busy.driving`` для валидатора), пока цикл исполнителя их меняет."""
+        return tuple(request for request in tuple(self._requests.values()) if request.tool in kn.LATE_SPOKEN_TOOLS)
+
     def expire(self, ref: str) -> None:
         """Итог обещания не пришёл в срок: поздний результат ``timeout`` (из любого потока), обещание снимается."""
         loop = self._loop
@@ -243,6 +251,31 @@ class Executor:
             loop.call_soon_threadsafe(self._deliver, event)
 
     async def _one(self, request: ActionRequest) -> ActionResult:
+        """Вызов тула и его итог. Свой стоп поездки помечает поездки, что застал в пути (:meth:`_mark_trips`): пометка
+        живёт, только если стоп отмену подтвердил (``knowledge.STOP_CONFIRMED``). Отказ, срок, обрыв хода - пометки
+        этого стопа снимаются: поездка идёт дальше, и её итог скажется как обычно."""
+        marks = self._mark_trips(request)
+        confirmed = False
+        try:
+            result = await self._call(request)
+            confirmed = result.data.get(kn.NAV_OUTCOME_FIELD) == kn.STOP_CONFIRMED
+            return result
+        finally:
+            if marks and not confirmed:
+                self._stopped.difference_update(marks)
+
+    def _mark_trips(self, request: ActionRequest) -> Tuple[str, ...]:
+        """Свой стоп (``knowledge.STOP_TOOL``): ref поездок в пути, которых не пометил стоп раньше, - итог поездки,
+        которую этот стоп отменит, поздно не говорится (:meth:`_halted`). Помечаются до отправки стопа: итог поездки
+        и ответ стопа идут от владельца врозь, и итог поездки может прийти первым. Не стоп - ``()``."""
+        if request.tool != kn.STOP_TOOL:
+            return ()
+        fresh = tuple(ref for ref, trip in self._requests.items()
+                      if trip.tool in kn.LATE_SPOKEN_TOOLS and ref not in self._stopped)
+        self._stopped.update(fresh)
+        return fresh
+
+    async def _call(self, request: ActionRequest) -> ActionResult:
         import asyncio  # noqa: PLC0415
 
         assert self._loop is not None
@@ -327,8 +360,22 @@ class Executor:
             self._stale(event)
             return
         self._requests.pop(event.ref, None)
+        if self._halted(request, event):
+            return
         if not self._stale_epoch(request, event) and self._on_late is not None:
             self._on_late(_result(request, event))
+
+    def _halted(self, request: ActionRequest, event: OwnerEvent) -> bool:
+        """Поздний итог поездки, которую остановил стоп этого же агента (``knowledge.STOP_TOOL`` позван, пока она
+        шла) и которая кончилась отменой: поздно не говорится - о стопе уже сказал стоп («Останавливаюсь.»), а «Не
+        доехал до точки …: движение отменили.» следом - упрёк человеку за его же просьбу (rob_box_project#5524).
+        Поездка, что успела доехать до отмены, говорит свой итог как обычно."""
+        marked = event.ref in self._stopped
+        self._stopped.discard(event.ref)
+        if not marked or event.data.get(kn.NAV_OUTCOME_FIELD) != kn.NAV_CANCELED:
+            return False
+        self._log.info(f"🛑 [execute] {request.tool} {event.ref}: поездку остановил свой стоп - её итог не говорю")
+        return True
 
     def _stale_epoch(self, request: ActionRequest, event: OwnerEvent) -> bool:
         """Исход запроса прошлой эпохи (перебили стопом, новая сессия): в ход не идёт, только строка лога."""

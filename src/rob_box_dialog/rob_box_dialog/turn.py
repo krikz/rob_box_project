@@ -148,6 +148,30 @@ RECENT_UNADDRESSED = "recent_unaddressed"
 BACKGROUND_SINCE_REPLY = "background_since_reply"
 #: Раздел снимка: сводка фона кодом - число голосов, кто узнан, сколько безымянных (``backlog.voices_summary``, #4212).
 BACKGROUND_SUMMARY = "background_summary"
+#: Раздел снимка: робот в пути и куда (:func:`trip_view`, rob_box_project#5524).
+TRIP = "trip"
+
+
+def trips_in_flight(ports: Any) -> Tuple[Any, ...]:
+    """Поездки агента в пути - запросы тулов поездки, итог которых ещё не пришёл (``execute.Executor.trips``), по
+    необязательному порту ``trips_in_flight``. Порта нет (чат, пульт оператора) - ``()``: признака «в пути» у такого
+    хоста нет, ход идёт, как раньше."""
+    ask = getattr(ports, "trips_in_flight", None)
+    return tuple(ask()) if callable(ask) else ()
+
+
+def trip_view(trips: Sequence[Any]) -> Optional[Mapping[str, Any]]:
+    """Раздел ``trip`` снимка хода: робот в пути и куда. ``trips`` - запросы поездок в порядке отправки; цель называют
+    слова вызова последнего (прежнюю цель он вытеснил, rob_box_project#5632): точка или координаты. Не едет - ``None``."""
+    if not trips:
+        return None
+    args = trips[-1].args
+    waypoint = args.get(kn.NAV_WAYPOINT_ARG)
+    if isinstance(waypoint, str) and waypoint.strip():
+        return {"driving": True, "to": waypoint.strip()}
+    if all(isinstance(args.get(axis), (int, float)) and not isinstance(args.get(axis), bool) for axis in ("x", "y")):
+        return {"driving": True, "to": {"x": args["x"], "y": args["y"]}}
+    return {"driving": True}
 
 
 def host_sections(snap: SessionSnapshot, music: Any, providers: Sequence[Any] = (),
@@ -2697,7 +2721,8 @@ class TurnEngine:
         self._ports.stage(turn.turn_id, turn.epoch, "thinking", "started")
         carry = self._carry[1] if self._carry[0] == turn.source else ()
         offered = available_tools(snap, None, snap.agent, turn.text, carry=carry,
-                                  asked=tool_ask.asked_tools(self.session))
+                                  asked=tool_ask.asked_tools(self.session),
+                                  moving=bool(trips_in_flight(self._ports)))
         tools = form_tools(offered, current_form(), snap.agent, snap.owners)
         messages: List[Any] = self._messages(turn, snap)
         if await read_memory_condition(self, turn, snap, messages):
@@ -2836,7 +2861,8 @@ class TurnEngine:
             sections["music_state"] = after_stop(sections.get("music_state"))
         recent = recent_results(past, results_of(self.log, turn.turn_id), memory.memory_owner(snap))
         turn.seen = tuple(recent[-kn.TURN_WINDOW_MAX_TURNS:])  # опора слов о состоянии (``state_claim``)
-        context = build_context({**sections, RECENT_UNADDRESSED: list(turn.recent),
+        context = build_context({**sections, TRIP: trip_view(trips_in_flight(self._ports)),
+                                 RECENT_UNADDRESSED: list(turn.recent),
                                  BACKGROUND_SINCE_REPLY: list(turn.background),
                                  BACKGROUND_SUMMARY: dict(turn.background_summary),
                                  pickup_parties.PICKUP_SECTION: dict(turn.pickup_view),

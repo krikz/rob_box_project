@@ -244,22 +244,31 @@ def tts_context(node: Any) -> dict:
     return tts_context_fields(provider, current_voice=robot_voice(node, provider, fallback))
 
 
-def perform_busy(node: Any) -> Busy:
+def on_the_way(node: Any) -> bool:
+    """Робот в пути у голосового агента: тул поездки Личности ещё не ответил (``V2Ports.trips_in_flight`` -
+    ``Executor.trips``, #5524). Портов ещё нет (старт ноды) или у них нет такого порта - ``False``."""
+    ask = getattr(getattr(node, "_ports", None), "trips_in_flight", None)
+    return bool(ask()) if callable(ask) else False
+
+
+def perform_busy(node: Any, driving: bool = False) -> Busy:
     """Что занято для валидатора команды: идущее выступление, его ACTIVE-сегмент (``edit_pending``) и роли с голосами
     (``Busy.cast``: правка их не перекрашивает), и каталог голосов РОЛЕЙ с полом — русские голоса звучащего провайдера
     без рассказчика (голос робота, :func:`robot_voice`; голоса каста марафона нерусские и в каталог ролей не входят,
     :func:`role_voices_for`, #3998, #4084): из него код даёт голос роли выступления (``rob_box_dialog.cast``).
     Голос реплики ``voice`` сверяется не с ролями, а с каталогом провайдера (``Busy.voice_catalogue``,
-    :func:`voices_for`, #5103): явно названный голос из каталога принимается, роли от этого не растут."""
+    :func:`voices_for`, #5103): явно названный голос из каталога принимается, роли от этого не растут.
+    ``driving`` - робот в пути (:func:`on_the_way`): тогда «Еду к точке …» в речи - правда, а не слова без действия
+    (``Busy.driving``, #5524). Его даёт тот, кто собирает мост агента: признак у каждого агента свой."""
     host = performer(node)
     provider, fallback = tts_state(node)
     voices = tuple(role_voices_for(provider, robot_voice(node, provider, fallback)))
     return Busy(active_segment=None if host is None else host.active_segment, voices=voices,
                 voice_catalogue=tuple(voices_for(provider)),
                 voice_genders=tuple((voice, gender_of(provider, voice)) for voice in voices),
-                cast=tuple((getattr(host, "cast", None) or {}).items()))
+                cast=tuple((getattr(host, "cast", None) or {}).items()), driving=driving)
 
 
 __all__ = ["PLAN_EVENT_TOPIC", "TTS_PROVIDER_STATE_TOPIC", "begin_turn", "make_tool_executor",
            "note_perform_end", "note_perform_speech", "on_music", "on_music_event", "on_sound", "on_speech",
-           "on_tts_provider_state", "perform_busy", "performer", "robot_voice", "tts_context"]
+           "on_the_way", "on_tts_provider_state", "perform_busy", "performer", "robot_voice", "tts_context"]

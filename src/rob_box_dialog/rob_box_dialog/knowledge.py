@@ -893,8 +893,11 @@ CONTEXT_BUDGET_TOKENS: Mapping[str, int] = MappingProxyType({
 #: ``shift_log`` — журнал смены (``shift_log.ShiftLog.section``): кто приходил, что звучало, что робот сделал,
 #: с фразой-итогом кода; только когда человек спрашивает о смене (``shift_log.shift_asked``: ``SHIFT_ASK_*``).
 #: ``operator_journal`` — журнал ТАРС (§7.4): записи моложе своего ``ttl`` и сводка за сутки с датой.
+#: ``trip`` — робот в пути (rob_box_project#5524): ``driving`` и ``to`` — куда, словами вызова тула поездки (точка или
+#: координаты). Есть, только пока тул поездки этого агента не ответил (``turn.trip_view``); робот стоит — раздела нет.
 CONTEXT_SECTIONS: Tuple[str, ...] = (
-    "user_profile", "speaker", "speaker_memory", "tts_context", "speech_gender", "position", "providers", "music_state",
+    "user_profile", "speaker", "speaker_memory", "tts_context", "speech_gender", "position", "trip", "providers",
+    "music_state",
     "performance", "recent_unaddressed", "background_since_reply", "background_summary", "backlog_pickup",
     "recent_actions", "shift_log", "operator_journal",
 )
@@ -1841,8 +1844,11 @@ NAV_OUTCOME_FIELD = "outcome"
 NAV_ALREADY_THERE = "already_there"
 NAV_ARRIVED = "arrived"
 NAV_UNKNOWN_TARGET = "unknown_target"
+#: Цель отменили (стоп тулом, «стой», кнопка мостика). Поздний итог поездки, которую остановил стоп того же агента,
+#: не звучит: о стопе уже сказал стоп (``execute.Executor``, rob_box_project#5524).
+NAV_CANCELED = "canceled"
 NAV_FAILURE_OUTCOMES: Tuple[str, ...] = (
-    "aborted", "canceled", "timeout", "rejected", "no_response", "server_unavailable", "unknown_status",
+    "aborted", NAV_CANCELED, "timeout", "rejected", "no_response", "server_unavailable", "unknown_status",
     NAV_UNKNOWN_TARGET,
     # #4495: Nav2 ответил успехом, но поза на карте за поездку потеряла опору (лидарная одометрия потеряна или карта
     # прыгнула): не «приехал», а «не уверен, где я» (rob_box_mcp_tools.core.localization_check).
@@ -4896,6 +4902,10 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
     PromptRule("music_state", (AGENTS[0],),
                "«Что играет?» — from `music_state` (`get_music_state` only when `playing` there is `unknown`);"
                " «что за трек / про что он» → `music_library(action=\"info\")`."),
+    PromptRule("trip", (AGENTS[0],),
+               "`trip` in the snapshot — you are driving to that point right now; «куда едешь?» — answer from it."
+               " The person wants you to stop, wait or drop the trip, in any words («подожди», «тормози», «отбой»,"
+               " «не надо») → `stop_navigation`."),
     PromptRule("register", (AGENTS[0],),
                "A person introduces themselves («давай знакомиться», «меня зовут Саша», «я Борис», «запомни меня как"
                " …») → `register_speaker(name=\"<имя из реплики>\")` FIRST, then greet. Take the name from the"
