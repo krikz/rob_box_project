@@ -90,8 +90,9 @@ export function mapYawToSceneRotY(pose: Pose2D, mapYaw: number): number {
   return mapYaw - pose.yaw;
 }
 
-/** Угол в (−π, π]. */
+/** Угол в (−π, π]. Угол, который уже в этих пределах, отдаётся как есть — без округлений `atan2(sin, cos)`. */
 export function wrapAngle(a: number): number {
+  if (a > -Math.PI && a <= Math.PI) return a;
   const w = Math.atan2(Math.sin(a), Math.cos(a));
   return w === -Math.PI ? Math.PI : w;
 }

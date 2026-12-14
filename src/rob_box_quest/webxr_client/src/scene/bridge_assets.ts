@@ -186,6 +186,33 @@ export async function addPrecompiled(
   return outcome;
 }
 
+/**
+ * Собрать шейдеры объекта, который уже стоит в сцене, но пока скрыт (панель, которую откроет оператор).
+ *
+ * Скрытый материал three.js не компилирует: его программа собралась бы в кадре первого показа — посреди сеанса
+ * (issue #5579). `compileAsync` обходит объект целиком, вместе со скрытыми мешами, и отдаёт программы драйверу в
+ * фоне. Вариант шейдера у материалов объекта к этому моменту должен быть конечным.
+ *
+ * `true` — шейдеры готовы; `false` — рендерер не умеет или компиляция упала: объект скомпилируется при показе,
+ * как раньше. Сцену ошибка не роняет.
+ */
+export async function precompileHidden(
+  renderer: ShaderPrecompiler,
+  object: THREE.Object3D,
+  camera: THREE.Camera,
+  scene: THREE.Scene,
+): Promise<boolean> {
+  if (typeof renderer.compileAsync !== "function") return false;
+  try {
+    await renderer.compileAsync(object, camera, scene);
+    return true;
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn("[bridge_assets] шейдеры скрытого объекта не собраны заранее — соберутся при показе:", err);
+    return false;
+  }
+}
+
 const DEFAULT_BASE_URL = "/models/environment/";
 const GLB_NAMES = [
   "bridge_floor.optimized.glb",

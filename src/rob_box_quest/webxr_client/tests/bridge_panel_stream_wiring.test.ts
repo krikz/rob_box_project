@@ -64,12 +64,13 @@ describe("мостик: у видеопанели нет выбора поток
   it("нажатие лучом на видеопанель панель не выбирает и поток ей не меняет", () => {
     const onSelect = codeOnly(bracedBlock(bridgeSource, /onSelect: \(id\) => \{/));
     expect(onSelect).not.toMatch(/panelMgr\./);
-    // Всё, что обработчик умеет, — известные цели: отмена цели, пульты, меню голосов, «ПОТОКИ», «РЕЖИМЫ».
+    // Всё, что обработчик умеет, — известные цели: отмена цели, план этажа, пульты, меню голосов, «ПОТОКИ», «РЕЖИМЫ».
     const handled = [...onSelect.matchAll(/^\s*(?:if \((.+)\) \{|const \w+ = (\w+)\(id\);)$/gm)].map(
       (match) => match[1] ?? match[2]
     );
     expect(handled).toEqual([
       'id.startsWith("nav:")',
+      "wallPlan.select(id)",
       "consoleFolds.handleSelect(id)",
       "parsePipelineTargetId",
       "pipelineTarget !== null",

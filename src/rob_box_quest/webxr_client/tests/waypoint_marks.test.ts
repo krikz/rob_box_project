@@ -147,3 +147,67 @@ describe("метки точек: атлас подписей", () => {
     expect(huge[ATLAS_ROWS]).toBeNull();
   });
 });
+
+describe("метки точек: атлас подписей для плана этажа (issue #5766)", () => {
+  it("отдаёт место каждого имени в атласе — то же, что у таблички на полу", () => {
+    const marks = createWaypointMarks();
+    marks.set([
+      { name: "холл", point: { x: 0, z: -4 } },
+      { name: "столовая", point: { x: 9, z: 3 } }
+    ]);
+    const { cells } = marks.atlas();
+    expect([...cells.keys()]).toEqual(["холл", "столовая"]);
+    const [hall, canteen] = layoutAtlas(["холл", "столовая"], (name) => name.length * 26 * 0.6);
+    const hallCell = cells.get("холл")!;
+    // Первая подпись — с левого края верхней строки атласа.
+    expect(hallCell.u0).toBe(0);
+    expect(hallCell.v1).toBe(1);
+    expect(hallCell.v0).toBeCloseTo(1 - 1 / ATLAS_ROWS, 9);
+    expect(hallCell.aspect).toBeCloseTo((hallCell.u1 - hallCell.u0) * ATLAS_WIDTH_PX / ATLAS_ROW_PX, 9);
+    // Вторая стоит вплотную за первой.
+    expect(cells.get("столовая")!.u0).toBeCloseTo(hallCell.u1, 9);
+    expect(hall).not.toBeNull();
+    expect(canteen).not.toBeNull();
+    marks.dispose();
+  });
+
+  it("без холста текстуры атласа нет — места имён всё равно известны", () => {
+    const marks = createWaypointMarks();
+    marks.set([{ name: "холл", point: { x: 0, z: -4 } }]);
+    expect(marks.atlas().texture).toBeNull();
+    expect(marks.atlas().cells.size).toBe(1);
+    marks.dispose();
+  });
+
+  it("набор имён не изменился — таблица мест та же самая; изменился — новая", () => {
+    const marks = createWaypointMarks();
+    marks.set([{ name: "холл", point: { x: 0, z: -4 } }]);
+    const first = marks.atlas().cells;
+    // Робот поехал: точки те же, места в сцене другие.
+    marks.set([{ name: "холл", point: { x: 1, z: -3 } }]);
+    expect(marks.atlas().cells).toBe(first);
+    marks.set([
+      { name: "холл", point: { x: 1, z: -3 } },
+      { name: "вход", point: { x: 4, z: 0 } }
+    ]);
+    expect(marks.atlas().cells).not.toBe(first);
+    expect(marks.atlas().cells.size).toBe(2);
+    // Точек не стало — таблица пустая.
+    marks.set([]);
+    expect(marks.atlas().cells.size).toBe(0);
+    marks.dispose();
+  });
+
+  it("подпись, которой не хватило места в атласе, в таблицу не попадает", () => {
+    const marks = createWaypointMarks();
+    const many = Array.from({ length: MAX_WAYPOINT_MARKS }, (_, index) => ({
+      name: `очень длинное название кабинета номер ${index}`,
+      point: { x: index, z: -4 }
+    }));
+    marks.set(many);
+    const { cells } = marks.atlas();
+    expect(cells.size).toBeGreaterThan(0);
+    expect(cells.size).toBeLessThan(MAX_WAYPOINT_MARKS);
+    marks.dispose();
+  });
+});
