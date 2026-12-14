@@ -86,6 +86,24 @@ export function transparentPixel(): THREE.DataTexture {
   return texture;
 }
 
+/**
+ * Отпечаток PNG карты: длина и два независимых 32-битных хеша по байтам.
+ *
+ * Узел консоли шлёт PNG заново раз в несколько секунд, даже если карта не менялась, — так её получает новый
+ * зритель. Одинаковый отпечаток — та же картинка: декодировать её и заливать на GPU второй раз незачем
+ * (issue #5779). Одного 32-битного хеша мало: совпадение у двух разных карт оставило бы на полу старую.
+ */
+export function pngFingerprint(png: Uint8Array): string {
+  let fnv = 0x811c9dc5;
+  let djb = 5381;
+  for (let index = 0; index < png.length; index += 1) {
+    const byte = png[index];
+    fnv = Math.imul(fnv ^ byte, 0x01000193);
+    djb = (Math.imul(djb, 33) + byte) | 0;
+  }
+  return `${png.length}:${(fnv >>> 0).toString(16)}:${(djb >>> 0).toString(16)}`;
+}
+
 export interface FloorOverlayHandle {
   /** Корень оверлея — добавляется в сцену. */
   object: THREE.Group;
@@ -137,9 +155,14 @@ export function createFloorOverlay(): FloorOverlayHandle {
 
   /** Показана ли карта с робота (а не заглушка). */
   let mapShown = false;
+  /** На материале картинка с робота: её можно показать снова, не заливая заново. */
+  let mapLoaded = false;
   let disposed = false;
   let lastFrame: MapFrame | null = null;
   let pendingImageUrl: string | null = null;
+  /** Отпечаток картинки, что лежит на полу, и той, что принята последней (декодируется или ждёт заливки). */
+  let shownPrint: string | null = null;
+  let requestedPrint: string | null = null;
   let mapGeomSize = { x: 0, z: 0 };
 
   function applyTransform(frame: MapFrame): boolean {
@@ -156,9 +179,14 @@ export function createFloorOverlay(): FloorOverlayHandle {
   }
 
   function applyPng(png: Uint8Array): void {
+    // Та же картинка, что уже на полу или на пути к нему: узел шлёт PNG заново раз в несколько секунд, и без
+    // этой проверки неизменённая карта каждый раз декодировалась и заливалась целиком, с мипмапами (#5779).
+    const print = pngFingerprint(png);
+    if (print === requestedPrint) return;
     // Drop-oldest: пока предыдущий PNG декодируется, новый не начинаем.
     // Карта приходит раз в несколько секунд, очередь тут не нужна.
     if (pendingImageUrl !== null) return;
+    requestedPrint = print;
     const blob = new Blob([png as BlobPart], { type: "image/png" });
     const url = URL.createObjectURL(blob);
     pendingImageUrl = url;
@@ -183,8 +211,12 @@ export function createFloorOverlay(): FloorOverlayHandle {
         mapTexture.dispose();
         mapTexture = tex;
         mapMaterial.map = tex;
-        mapMaterial.visible = true;
-        mapShown = true;
+        mapLoaded = true;
+        shownPrint = print;
+        // Карту показываем, только если её есть куда класть: пока картинка декодировалась, мог прийти кадр без позы.
+        const placed = lastFrame !== null && mapPlaneTransform(lastFrame) !== null;
+        mapMaterial.visible = placed;
+        mapShown = placed;
         return true;
       });
       URL.revokeObjectURL(url);
@@ -193,6 +225,8 @@ export function createFloorOverlay(): FloorOverlayHandle {
     img.onerror = () => {
       URL.revokeObjectURL(url);
       pendingImageUrl = null;
+      // Картинка не декодировалась: тот же PNG со следующим кадром пробуем снова.
+      if (requestedPrint === print) requestedPrint = shownPrint;
     };
     img.src = url;
   }
@@ -206,6 +240,12 @@ export function createFloorOverlay(): FloorOverlayHandle {
       mapMaterial.visible = false;
       mapShown = false;
       return false;
+    }
+    // Поза есть: карта, что уже на GPU, снова на полу. Ждать ради этого следующий PNG нельзя — тот же PNG
+    // теперь не заливается (#5779).
+    if (mapLoaded) {
+      mapMaterial.visible = true;
+      mapShown = true;
     }
     if (frame.png) applyPng(frame.png);
     return true;

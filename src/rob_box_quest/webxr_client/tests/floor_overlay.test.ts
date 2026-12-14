@@ -10,7 +10,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
-import { createFloorOverlay, transparentPixel, type FloorOverlayHandle } from "../src/scene/floor_overlay";
+import { createFloorOverlay, pngFingerprint, transparentPixel, type FloorOverlayHandle } from "../src/scene/floor_overlay";
 import { encodeMsgpackMap } from "../src/wire/msgpack";
 
 /** Карта (renderOrder 5) и эмблема (renderOrder 6) — меши оверлея. */
@@ -29,9 +29,12 @@ function basic(mesh: THREE.Mesh): THREE.MeshBasicMaterial {
   return mesh.material as THREE.MeshBasicMaterial;
 }
 
-/** Кадр map_2d с позой робота и PNG (bin8 дописан руками — кодер клиента bin не умеет). */
-function mapFrame(over: Record<string, number | null> = {}): Uint8Array {
-  const base = encodeMsgpackMap({
+const PNG_A = [0x89, 0x50, 0x4e, 0x47, 1, 2, 3];
+const PNG_B = [0x89, 0x50, 0x4e, 0x47, 1, 2, 4];
+
+/** Лёгкий кадр map_2d: поза робота без картинки. */
+function poseFrame(over: Record<string, number | null> = {}): Uint8Array {
+  return encodeMsgpackMap({
     resolution: 0.05,
     width: 420,
     height: 200,
@@ -43,7 +46,12 @@ function mapFrame(over: Record<string, number | null> = {}): Uint8Array {
     ts_ms: 1700000000000,
     ...over
   });
-  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+}
+
+/** Кадр map_2d с позой робота и PNG (bin8 дописан руками — кодер клиента bin не умеет). */
+function mapFrame(over: Record<string, number | null> = {}, pngBytes: number[] = PNG_A): Uint8Array {
+  const base = poseFrame(over);
+  const png = new Uint8Array(pngBytes);
   const key = new Uint8Array([0xa3, 0x70, 0x6e, 0x67]); // fixstr "png"
   const value = new Uint8Array([0xc4, png.length, ...png]); // bin8
   const out = new Uint8Array(base.length + key.length + value.length);
@@ -168,5 +176,195 @@ describe("floor overlay materials", () => {
     expect(overlay.ingestMapPayload(mapFrame({ robot_x: null, robot_y: null, robot_yaw: null }))).toBe(false);
 
     expect(overlay.isMapVisible()).toBe(false);
+  });
+});
+
+describe("pngFingerprint (issue #5779)", () => {
+  it("одни и те же байты — один отпечаток; другой байт, другая длина — другой", () => {
+    expect(pngFingerprint(new Uint8Array(PNG_A))).toBe(pngFingerprint(new Uint8Array(PNG_A)));
+    expect(pngFingerprint(new Uint8Array(PNG_A))).not.toBe(pngFingerprint(new Uint8Array(PNG_B)));
+    expect(pngFingerprint(new Uint8Array([1, 2, 3]))).not.toBe(pngFingerprint(new Uint8Array([1, 2, 3, 0])));
+    expect(pngFingerprint(new Uint8Array([1, 2, 3]))).not.toBe(pngFingerprint(new Uint8Array([3, 2, 1])));
+  });
+
+  it("состоит из длины и двух хешей: пустая картинка — начальные значения обоих", () => {
+    expect(pngFingerprint(new Uint8Array([]))).toBe("0:811c9dc5:1505");
+    // FNV-1a и djb2 одного байта 0x61 — известные значения.
+    expect(pngFingerprint(new Uint8Array([0x61]))).toBe("1:e40c292c:2b606");
+  });
+});
+
+describe("карта не перезаливается, пока не изменилась (issue #5779)", () => {
+  let overlay: FloorOverlayHandle;
+  /** Все картинки, которые страница начала декодировать. */
+  let decodes: FakeImage[];
+  /** Как ведёт себя следующая картинка: загрузится сама, упадёт сама или ждёт команды теста. */
+  let nextImage: "load" | "fail" | "manual";
+
+  class FakeImage {
+    width = 420;
+    height = 200;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor() {
+      decodes.push(this);
+    }
+    set src(_value: string) {
+      const mode = nextImage;
+      if (mode === "load") queueMicrotask(() => this.onload?.());
+      if (mode === "fail") queueMicrotask(() => this.onerror?.());
+    }
+  }
+
+  const settle = async (): Promise<void> => {
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  const mapTexture = (): THREE.Texture => basic(floorMeshes(overlay).map).map!;
+
+  beforeEach(() => {
+    decodes = [];
+    nextImage = "load";
+    vi.stubGlobal("Image", FakeImage);
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:map", revokeObjectURL: () => undefined });
+    overlay = createFloorOverlay();
+  });
+
+  afterEach(() => {
+    overlay.dispose();
+    vi.unstubAllGlobals();
+  });
+
+  it("тот же PNG второй и третий раз: ни декодирования, ни новой текстуры", async () => {
+    overlay.ingestMapPayload(mapFrame());
+    await settle();
+    const first = mapTexture();
+    const disposed = vi.fn();
+    first.addEventListener("dispose", disposed);
+    expect(decodes).toHaveLength(1);
+
+    // Узел шлёт PNG заново раз в 4 с: робот уехал, картинка та же.
+    expect(overlay.ingestMapPayload(mapFrame({ robot_x: 1.5, robot_yaw: 0.4 }))).toBe(true);
+    expect(overlay.ingestMapPayload(mapFrame({ robot_x: 3 }))).toBe(true);
+    await settle();
+
+    expect(decodes).toHaveLength(1);
+    expect(mapTexture()).toBe(first);
+    expect(disposed).not.toHaveBeenCalled();
+    expect(overlay.isMapVisible()).toBe(true);
+  });
+
+  it("другой PNG — новая текстура, прежняя освобождена; вернулся прежний — заливается снова", async () => {
+    overlay.ingestMapPayload(mapFrame());
+    await settle();
+    const first = mapTexture();
+    const firstDisposed = vi.fn();
+    first.addEventListener("dispose", firstDisposed);
+
+    overlay.ingestMapPayload(mapFrame({}, PNG_B));
+    await settle();
+    const second = mapTexture();
+    expect(decodes).toHaveLength(2);
+    expect(second).not.toBe(first);
+    expect(firstDisposed).toHaveBeenCalledTimes(1);
+
+    overlay.ingestMapPayload(mapFrame());
+    await settle();
+    expect(decodes).toHaveLength(3);
+    expect(mapTexture()).not.toBe(second);
+  });
+
+  it("картинка не декодировалась — тот же PNG со следующим кадром пробуется снова", async () => {
+    nextImage = "fail";
+    overlay.ingestMapPayload(mapFrame());
+    await settle();
+    expect(decodes).toHaveLength(1);
+    expect(overlay.isMapVisible()).toBe(false);
+
+    nextImage = "load";
+    overlay.ingestMapPayload(mapFrame());
+    await settle();
+    expect(decodes).toHaveLength(2);
+    expect(overlay.isMapVisible()).toBe(true);
+  });
+
+  it("сбой новой картинки не забывает ту, что на полу: старый PNG не перезаливается, новый пробуется снова", async () => {
+    overlay.ingestMapPayload(mapFrame());
+    await settle();
+    const first = mapTexture();
+
+    nextImage = "fail";
+    overlay.ingestMapPayload(mapFrame({}, PNG_B));
+    await settle();
+    expect(decodes).toHaveLength(2);
+    expect(mapTexture()).toBe(first);
+
+    nextImage = "load";
+    overlay.ingestMapPayload(mapFrame());
+    await settle();
+    expect(decodes).toHaveLength(2);
+    overlay.ingestMapPayload(mapFrame({}, PNG_B));
+    await settle();
+    expect(decodes).toHaveLength(3);
+    expect(mapTexture()).not.toBe(first);
+  });
+
+  it("пока PNG декодируется: такой же не начинает второго декодирования, другой ждёт следующего кадра", async () => {
+    nextImage = "manual";
+    overlay.ingestMapPayload(mapFrame());
+    overlay.ingestMapPayload(mapFrame());
+    expect(decodes).toHaveLength(1);
+
+    // Другой PNG во время декодирования отбрасывается (очереди нет) и запомнен быть не должен.
+    overlay.ingestMapPayload(mapFrame({}, PNG_B));
+    expect(decodes).toHaveLength(1);
+
+    decodes[0].onload?.();
+    await settle();
+    const first = mapTexture();
+    expect(overlay.isMapVisible()).toBe(true);
+
+    nextImage = "load";
+    overlay.ingestMapPayload(mapFrame({}, PNG_B));
+    await settle();
+    expect(decodes).toHaveLength(2);
+    expect(mapTexture()).not.toBe(first);
+  });
+
+  it("поза пропала и вернулась: карта снова на полу сразу, нового PNG для этого не нужно", async () => {
+    overlay.ingestMapPayload(mapFrame());
+    await settle();
+    const first = mapTexture();
+
+    expect(overlay.ingestMapPayload(poseFrame({ robot_x: null, robot_y: null, robot_yaw: null }))).toBe(false);
+    expect(overlay.isMapVisible()).toBe(false);
+
+    expect(overlay.ingestMapPayload(poseFrame({ robot_x: 2 }))).toBe(true);
+    expect(overlay.isMapVisible()).toBe(true);
+    // И тот же PNG следом карту не перезаливает.
+    overlay.ingestMapPayload(mapFrame({ robot_x: 2 }));
+    await settle();
+    expect(decodes).toHaveLength(1);
+    expect(mapTexture()).toBe(first);
+  });
+
+  it("лёгкий кадр с позой до первой картинки заглушку картой не объявляет", () => {
+    expect(overlay.ingestMapPayload(poseFrame())).toBe(true);
+    expect(overlay.isMapVisible()).toBe(false);
+  });
+
+  it("картинка дозалилась после кадра без позы: карта скрыта, пока поза не вернётся", async () => {
+    nextImage = "manual";
+    overlay.ingestMapPayload(mapFrame());
+    overlay.ingestMapPayload(poseFrame({ robot_x: null, robot_y: null, robot_yaw: null }));
+
+    decodes[0].onload?.();
+    await settle();
+    expect(overlay.isMapVisible()).toBe(false);
+    expect(basic(floorMeshes(overlay).map).visible).toBe(false);
+
+    overlay.ingestMapPayload(poseFrame());
+    expect(overlay.isMapVisible()).toBe(true);
+    expect(decodes).toHaveLength(1);
   });
 });
