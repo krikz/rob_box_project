@@ -12,6 +12,7 @@ import { markTextureDirty } from "./texture_uploads";
 import { decodeMsgpackMap } from "../wire/msgpack";
 import { floorLabel, type FloorLabel, type SupervisorState } from "../state/supervisor_state";
 import {
+  FPS_SHOW_STEP,
   STATUS_CELL_TEXT_GAP,
   STATUS_CELL_TEXT_RIGHT,
   STATUS_CELL_TEXT_X,
@@ -25,6 +26,9 @@ import {
   formatStatusCells,
   layoutStatusCells,
   plaqueCoversRow,
+  robotLinkLevel,
+  rttShowStep,
+  steadyShown,
   type StatusLine
 } from "./status_cells";
 
@@ -297,17 +301,19 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
   return {
     sprite,
     setStatus(next: RobotStatus | null): void {
-      // Смена режима (аварийный стоп) — сразу; цифры — по темпу.
+      // Смена режима (аварийный стоп) и связи с роботом (на связи → молчит) — сразу; цифры — по темпу.
       const modeChanged = (next?.mode ?? null) !== (status?.mode ?? null);
+      const linkChanged = robotLinkLevel(next) !== robotLinkLevel(status);
       status = next;
-      invalidate(modeChanged);
+      invalidate(modeChanged || linkChanged);
     },
     setRtt(next: number | null): void {
-      rttMs = next;
+      // Число на экране меняется, когда ушло от показанного на шаг (#5782): pong приходит пять раз в секунду.
+      rttMs = steadyShown(rttMs, next, rttShowStep(rttMs));
       invalidate(false);
     },
     setFps(next: number | null): void {
-      fps = next;
+      fps = steadyShown(fps, next, FPS_SHOW_STEP);
       invalidate(false);
     },
     setSupervisor(
@@ -315,10 +321,14 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
       myClientId: string | null,
       options?: { degraded?: boolean }
     ): void {
+      // Снимок арбитра приходит раз в секунду, и почти всегда руль в нём тот же. Срочно рисуем, только когда
+      // ячейка «РУЛЬ» изменилась: иначе каждый снимок дорисовывал бы плавные показатели, не дав им отстоять
+      // свою секунду, и таблица заливалась бы вдвое чаще задуманного (#5782).
+      const wheelBefore = `${supervisor !== null}|${supervisorDegraded}|${teleopLabel}`;
       supervisor = next;
       supervisorDegraded = options?.degraded ?? false;
       teleopLabel = next === null ? "unknown" : floorLabel(next, "teleop", myClientId);
-      invalidate(true);
+      invalidate(`${supervisor !== null}|${supervisorDegraded}|${teleopLabel}` !== wheelBefore);
     },
     setNav(next: StatusLine | null): void {
       // Строка появилась, пропала или сменила уровень (цель принята,
@@ -328,12 +338,16 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
       invalidate(urgent);
     },
     setPageStale(next: boolean): void {
+      const changed = next !== pageStale;
       pageStale = next;
-      invalidate(true);
+      invalidate(changed);
     },
     setAlert(next: { text: string; level: "warn" | "error" } | null): void {
-      // Та же тревога, присланная ещё раз, отсчёт плашки не начинает заново.
-      const same = next !== null && alert !== null && next.text === alert.text && next.level === alert.level;
+      // Та же тревога, присланная ещё раз, отсчёт плашки не начинает заново; «тревоги нет» поверх «тревоги нет» —
+      // тоже не перемена.
+      const same =
+        (next === null && alert === null) ||
+        (next !== null && alert !== null && next.text === alert.text && next.level === alert.level);
       alert = next;
       if (same) return;
       if (plaqueTimer !== null) {

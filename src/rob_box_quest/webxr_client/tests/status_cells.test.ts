@@ -21,6 +21,9 @@ import {
   STATUS_LABEL_PX,
   STATUS_VALUE_MIN_PX,
   STATUS_VALUE_PX,
+  FPS_SHOW_STEP,
+  RTT_SHOW_STEP_MS,
+  SPEED_DEADBAND_MPS,
   WARN_PLAQUE_MS,
   WHEEL_NO_ARBITER,
   fitText,
@@ -28,6 +31,9 @@ import {
   layoutStatusCells,
   monoTextWidth,
   plaqueCoversRow,
+  robotLinkLevel,
+  rttShowStep,
+  steadyShown,
   valueRoomPx,
   type StatusCellsInput,
   type StatusLine
@@ -152,6 +158,14 @@ describe("таблица статуса: связь, робот, заряд, х�
     expect(cell({ status: status({ vel_linear: -0.15 }) }, "ХОД").value).toBe("-0.15 м/с");
   });
 
+  it("ход: шум одометрии у стоящего робота — «0.00 м/с» без знака, а не «-0.02» (#5782)", () => {
+    for (const noise of [0, 0.004, -0.004, 0.02, -0.02, SPEED_DEADBAND_MPS - 0.001, -(SPEED_DEADBAND_MPS - 0.001)]) {
+      expect(cell({ status: status({ vel_linear: noise }) }, "ХОД").value, String(noise)).toBe("0.00 м/с");
+    }
+    expect(cell({ status: status({ vel_linear: SPEED_DEADBAND_MPS }) }, "ХОД").value).toBe("0.03 м/с");
+    expect(cell({ status: status({ vel_linear: -SPEED_DEADBAND_MPS }) }, "ХОД").value).toBe("-0.03 м/с");
+  });
+
   const robot = (ageMs: number): StatusLine => cell({ status: status({ robot_age_ms: ageMs }) }, "РОБОТ");
 
   it("робот: одометрия свежее секунды — «на связи»; нулевой возраст — тоже на связи, а не «нет данных»", () => {
@@ -195,6 +209,43 @@ describe("таблица статуса: связь, робот, заряд, х�
     for (const none of [null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(cell({ fps: none }, "КАДРЫ")).toEqual({ label: "КАДРЫ", value: "—", level: "unknown" });
     }
+  });
+});
+
+describe("таблица статуса: показ без дрожания (#5782)", () => {
+  it("число на экране держится, пока новое не ушло от него на шаг", () => {
+    expect(steadyShown(90, 89, FPS_SHOW_STEP)).toBe(90);
+    expect(steadyShown(90, 91.9, FPS_SHOW_STEP)).toBe(90);
+    expect(steadyShown(90, 88, FPS_SHOW_STEP)).toBe(88);
+    expect(steadyShown(90, 92, FPS_SHOW_STEP)).toBe(92);
+  });
+
+  it("первое значение и «данных нет» показываются сразу", () => {
+    expect(steadyShown(null, 72, FPS_SHOW_STEP)).toBe(72);
+    expect(steadyShown(Number.NaN, 72, FPS_SHOW_STEP)).toBe(72);
+    expect(steadyShown(72, null, FPS_SHOW_STEP)).toBeNull();
+    expect(steadyShown(72, Number.NaN, FPS_SHOW_STEP)).toBeNull();
+    expect(steadyShown(72, Number.POSITIVE_INFINITY, FPS_SHOW_STEP)).toBeNull();
+  });
+
+  it("шаг «СВЯЗЬ»: 3 мс у быстрой связи, 15 % — у медленной", () => {
+    expect(rttShowStep(null)).toBe(RTT_SHOW_STEP_MS);
+    expect(rttShowStep(6)).toBe(RTT_SHOW_STEP_MS);
+    expect(rttShowStep(20)).toBe(RTT_SHOW_STEP_MS);
+    expect(rttShowStep(100)).toBeCloseTo(15, 6);
+    expect(rttShowStep(400)).toBeCloseTo(60, 6);
+    // 5 ↔ 7 мс — не перемена; 6 → 9 мс — перемена.
+    expect(steadyShown(6, 7, rttShowStep(6))).toBe(6);
+    expect(steadyShown(6, 5, rttShowStep(6))).toBe(6);
+    expect(steadyShown(6, 9, rttShowStep(6))).toBe(9);
+  });
+
+  it("уровень ячейки «РОБОТ» — тот же, что у самой ячейки", () => {
+    expect(robotLinkLevel(null)).toBe("unknown");
+    expect(robotLinkLevel(status({ robot_age_ms: -1 }))).toBe("unknown");
+    expect(robotLinkLevel(status({ robot_age_ms: 40 }))).toBe("ok");
+    expect(robotLinkLevel(status({ robot_age_ms: ROBOT_AGE_WARN_MS }))).toBe("warn");
+    expect(robotLinkLevel(status({ robot_age_ms: ROBOT_AGE_BAD_MS }))).toBe("bad");
   });
 });
 

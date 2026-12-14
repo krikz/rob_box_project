@@ -34,6 +34,17 @@ export const RTT_BAD_MS = 400;
 /** Кадров в секунду в шлеме меньше — жёлтый; меньше второго порога — красный. */
 export const FPS_WARN = 30;
 export const FPS_BAD = 15;
+/**
+ * Показ без дрожания (issue #5782). Каждая перемена цифры — перерисовка таблицы, то есть заливка 1,5 МБ текстуры.
+ * У стоящего мостика «КАДРЫ» гуляли 89 ↔ 90, «СВЯЗЬ» — 5 ↔ 7 мс, «ХОД» — около нуля: оператору это ничего не
+ * говорит, а таблица заливалась каждую секунду. Число на экране меняется, когда ушло от показанного на шаг.
+ */
+export const FPS_SHOW_STEP = 2;
+/** «СВЯЗЬ»: шаг показа — не меньше стольких миллисекунд и не меньше доли от показанного. */
+export const RTT_SHOW_STEP_MS = 3;
+export const RTT_SHOW_STEP_SHARE = 0.15;
+/** «ХОД»: скорость меньше — робот стоит; так шум одометрии не пишет «-0.02 м/с» у неподвижного робота. */
+export const SPEED_DEADBAND_MPS = 0.03;
 
 /** Канвас таблицы: 6:1, как спрайт 3,0 × 0,5 м (слот status HUD-полосы мостика). */
 export const STATUS_HUD_CANVAS_W = 1536;
@@ -127,7 +138,9 @@ function batteryCell(status: RobotStatus | null): StatusLine {
 
 function speedCell(status: RobotStatus | null): StatusLine {
   if (!status) return { label: "ХОД", value: "—", level: "unknown" };
-  return { label: "ХОД", value: `${status.vel_linear.toFixed(2)} м/с`, level: "ok" };
+  // Мёртвая зона — и заодно без «-0.00»: ноль пишется без знака.
+  const speed = Math.abs(status.vel_linear) < SPEED_DEADBAND_MPS ? 0 : status.vel_linear;
+  return { label: "ХОД", value: `${speed.toFixed(2)} м/с`, level: "ok" };
 }
 
 /**
@@ -157,6 +170,26 @@ function framesCell(fps: number | null): StatusLine {
     value: `${Math.round(fps)}`,
     level: fps < FPS_BAD ? "bad" : fps < FPS_WARN ? "warn" : "ok"
   };
+}
+
+/**
+ * Число для показа: прежнее, пока новое не ушло от него на шаг; `null` (данных нет) и первое значение — сразу.
+ * Порог уровня это не обходит: цвет считается по показанному числу, а оно отстаёт от настоящего меньше чем на шаг.
+ */
+export function steadyShown(shown: number | null, next: number | null, step: number): number | null {
+  if (next === null || !Number.isFinite(next)) return null;
+  if (shown === null || !Number.isFinite(shown)) return next;
+  return Math.abs(next - shown) < step ? shown : next;
+}
+
+/** Шаг показа «СВЯЗЬ» для показанной задержки: 3 мс у быстрой связи, 15 % — у медленной. */
+export function rttShowStep(shownMs: number | null): number {
+  return Math.max(RTT_SHOW_STEP_MS, (shownMs ?? 0) * RTT_SHOW_STEP_SHARE);
+}
+
+/** Уровень ячейки «РОБОТ» — чтобы таблица знала, когда он сменился (рисуется сразу). */
+export function robotLinkLevel(status: RobotStatus | null): StatusLine["level"] {
+  return robotCell(status).level;
 }
 
 /**
