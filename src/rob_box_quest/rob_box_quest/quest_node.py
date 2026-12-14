@@ -64,7 +64,7 @@ from rob_box_core.speech_segmentation import (
     PhraseSegmenter,
 )
 
-from .core.nav_goal import NACK_EMERGENCY, NACK_NAV2_UNAVAILABLE, NavGoalRequest  # noqa: E402
+from .core.nav_goal import NACK_EMERGENCY, NACK_NAV2_UNAVAILABLE, NavGoalRequest, pose_with_age  # noqa: E402
 from .core.safety import Watchdog
 from .core.tars_status import TarsStatusRelay  # noqa: E402
 from .core.waypoints import WaypointsRelay  # noqa: E402
@@ -2237,6 +2237,9 @@ class QuestNode(Node):
                 self,
                 emit=self.ws_server.broadcast_json_event,
                 on_terminal=self.bridge.publish_nav_path_clear,
+                # #5741: ответ Nav2 «доехал» сверяется с тем, где робот на самом деле. Поле с позой
+                # узел заводит ниже, поэтому getattr: до первой локализации позы нет.
+                robot_pose=lambda: pose_with_age(getattr(self, "_latest_map_pose", None), time.monotonic()),
             )
         )
         self._camera_subs = DemandDrivenSubscriptions(
