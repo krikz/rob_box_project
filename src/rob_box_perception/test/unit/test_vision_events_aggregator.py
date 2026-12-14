@@ -526,6 +526,29 @@ def test_publish_event_includes_vision_event_count_and_json():
     assert payload[1]['display_name'] == 'Masha'
 
 
+def test_publish_event_sends_first_and_freshest_event_per_object_not_the_whole_window():
+    """Issue #5727: минута детекций одного человека - в сообщении первое и самое свежее событие объекта.
+
+    Робот, 14.12.2026: 367 событий одного человека за 60 с давали 161 КБ в каждом сообщении, дважды в
+    секунду, каждому подписчику. Буфер узла хранит окно целиком, как раньше.
+    """
+    node = ContextAggregatorNode()
+    node.current_sensors = {'battery': 36.0, 'temperature': 42.0}
+    for frame in range(120):
+        node.on_hailo_vision_event(_make_vision_event(confidence=0.5 + frame / 1000.0))
+        node.on_hailo_vision_event(_make_vision_event(
+            event_type='face', class_name='face', embedding_id='rowid_1', display_name='Masha',
+            attributes_json='{"track_id": 7}', distance_m=1.0 + frame / 1000.0))
+    node.publish_event()
+    published = node.event_pub.published[0]
+    payload = json.loads(published.vision_events_json)
+    assert published.vision_event_count == len(payload) == 4
+    assert [item['event_type'] for item in payload] == ['person', 'face', 'person', 'face']
+    assert [payload[0]['confidence'], payload[2]['confidence']] == pytest.approx([0.5, 0.619])
+    assert [payload[1]['distance_m'], payload[3]['distance_m']] == pytest.approx([1.0, 1.119])
+    assert len(node._hailo_events) == 240, 'окно в узле не прорежено: прореживается только сообщение'
+
+
 def test_publish_event_empty_buffer_yields_empty_json():
     """publish_event без событий публикует count=0 и пустой JSON-массив."""
     node = ContextAggregatorNode()

@@ -59,6 +59,7 @@ from rob_box_perception.vision_hailo_loader import (
     VISION_EVENT_FIELDS,
     is_stub_event,
 )
+from rob_box_perception.vision_window import first_and_freshest_per_object
 
 from rob_box_dialog_msgs.msg import SpeechRequest, Utterance
 from sensor_msgs.msg import BatteryState
@@ -578,9 +579,10 @@ class ContextAggregatorNode(Node):
         # Что в кадре, строит из vision_events_json perception_projection в rob_box_mcp_tools.
 
         # ============ ADR-0089 Phase 1: AI HAT+ structured events ============
-        # Публикуем последние VisionEvent в JSON. vision_event_count
-        # — это cache hint для downstream-консьюмеров (mcp_server.py),
-        # которые могут пропустить парсинг если ничего не изменилось.
+        # Публикуем VisionEvent окна в JSON - первое и самое свежее событие
+        # каждого объекта (см. ниже, issue #5727). vision_event_count - длина этого списка:
+        # cache hint для downstream-консьюмеров (mcp_server.py), которые
+        # могут пропустить парсинг если ничего не изменилось.
         #
         # Приватность (ADR-0089 §2.2, issue #2532): PerceptionEvent — это
         # граница, за которой начинается контекст Личности. StubHEFLoader
@@ -593,10 +595,13 @@ class ContextAggregatorNode(Node):
         # здесь, единственным способом — is_stub_event (маркер из #2583),
         # НЕ самодельным сравнением строк (см. docstring is_stub_event).
         self._prune_hailo_events()
-        hailo_payload = [
+        # В сообщение идёт не всё окно, а первое и самое свежее событие каждого объекта
+        # (issue #5727): 367 детекций одного человека за минуту - это 161 КБ дважды в секунду
+        # каждому подписчику, а проекция Личности по такому списку та же (vision_window).
+        hailo_payload = first_and_freshest_per_object([
             item['event'] for item in self._hailo_events
             if not is_stub_event(item['event'])
-        ]
+        ])
         event.vision_event_count = len(hailo_payload)
         event.vision_events_json = json.dumps(
             hailo_payload, ensure_ascii=False
