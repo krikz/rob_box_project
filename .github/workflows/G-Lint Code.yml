@@ -298,6 +298,9 @@ jobs:
       # репозиториях git во временном каталоге; «команда до платы» — фейк. Там же — шаги деплоя, которые его зовут.
       # test_build_site_image.py — образ консоли под машину площадки, linux/amd64 (#5573): реестр — сервер на
       # 127.0.0.1, git — настоящий, во временном каталоге; сборка и проверка образа через docker подставные.
+      # test_quiet_start_marker.py — отметка тихого старта для узлов голоса (#5725): скрипт идёт через bash,
+      # docker и sudo подставные; test_deploy_quiet_start_step.py — шаги деплоя, которые её ставят и о ней
+      # отчитываются, исполняются как написаны в workflow, с подставным sshpass.
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -313,6 +316,8 @@ jobs:
             scripts/setup/tests/test_main_piboot_layout.py \
             scripts/deploy/tests/test_sync_host_files.py \
             scripts/deploy/tests/test_pin_checkout.py \
+            scripts/deploy/tests/test_quiet_start_marker.py \
+            scripts/ci/tests/test_deploy_quiet_start_step.py \
             scripts/ci/tests/test_deploy_host_files_step.py \
             scripts/ci/tests/test_deploy_sensor_bridge_step.py \
             scripts/ci/tests/test_build_all_release_step.py \
@@ -997,6 +1002,8 @@ jobs:
           shellcheck scripts/deploy/deployed_env.sh scripts/deploy/tests/test_deployed_env.sh
           # #4375: скрипт идёт на плате с sudo — замечание shellcheck блокирует.
           shellcheck scripts/deploy/sync_host_files.sh
+          # #5725: отметка тихого старта пишется на плате, запасным путём - через sudo.
+          shellcheck scripts/deploy/quiet_start_marker.sh
           # Алиасы оператора на плате (rbstart, rbupdate): стек поднимается с окружением деплоя,
           # робот с платы не обновляется. Настоящие алиасы и deployed_env.sh, фейковые docker и git.
           bash scripts/maintenance/tests/test_robbox_aliases.sh
