@@ -158,7 +158,7 @@ def test_real_robot_urdf_ignores_sim_drive_arg():
 
 
 def _xacro_env(env: dict[str, str], *args: str) -> str:
-    full = {k: v for k, v in os.environ.items() if not k.startswith("SIM_CAMERA")}
+    full = {k: v for k, v in os.environ.items() if not k.startswith(("SIM_CAMERA", "SIM_CHASE_CAMERA"))}
     full.update(env)
     out = subprocess.run(
         ["xacro", str(XACRO_FILE), *args], check=True, capture_output=True, text=True, env=full
@@ -208,3 +208,106 @@ def test_real_robot_urdf_ignores_sim_camera():
     golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
     assert _xacro_env({"SIM_CAMERA": "true"}) == golden
     assert _xacro("sim_camera:=true") == golden
+
+
+# ── Камера за роботом для съёмки (#5773): только по флагу sim_chase_camera / SIM_CHASE_CAMERA ──
+
+
+def _chase(urdf: ET.Element):
+    joint = urdf.find("joint[@name='sim_chase_camera_joint']")
+    gz = urdf.find("gazebo[@reference='sim_chase_camera_link']")
+    return joint, (gz.find("sensor") if gz is not None else None)
+
+
+def _axis_hits_floor_level_at(joint: ET.Element) -> tuple[float, float]:
+    """Где ось X камеры (её взгляд) пересекает плоскость z = 0 кадра base_link, по origin соединения."""
+    x, y, z = (float(v) for v in joint.find("origin").get("xyz").split())
+    roll, pitch, yaw = (float(v) for v in joint.find("origin").get("rpy").split())
+    assert roll == 0.0
+    reach = z / math.sin(pitch)
+    return x + reach * math.cos(pitch) * math.cos(yaw), y + reach * math.cos(pitch) * math.sin(yaw)
+
+
+def test_sim_has_no_chase_camera_by_default():
+    """Без флага сим-URDF прежний: камера съёмки не должна появляться в обычных прогонах стенда."""
+    urdf = ET.fromstring(_xacro_env({}, "sim:=true"))
+    assert _chase(urdf) == (None, None)
+    assert urdf.find("link[@name='sim_chase_camera_link']") is None
+
+
+@pytest.mark.parametrize(
+    "env,args",
+    [
+        ({}, ("sim:=true", "sim_chase_camera:=true")),
+        ({"SIM_CHASE_CAMERA": "true"}, ("sim:=true",)),
+        ({"SIM_CHASE_CAMERA": "1"}, ("sim:=true",)),
+    ],
+)
+def test_chase_camera_stands_behind_and_above_and_looks_ahead_of_the_robot(env, args):
+    urdf = ET.fromstring(_xacro_env(env, *args))
+    joint, sensor = _chase(urdf)
+    assert joint.get("type") == "fixed"
+    assert joint.find("parent").get("link") == "base_link"
+    assert [float(v) for v in joint.find("origin").get("xyz").split()] == [-3.2, 0.0, 2.1]
+    assert _axis_hits_floor_level_at(joint) == pytest.approx((3.0, 0.0), abs=1e-6)
+    assert sensor.get("type") == "camera" and sensor.get("name") == "chase_camera"
+    assert sensor.findtext("topic") == "/sim/video/chase"
+    assert float(sensor.findtext("update_rate")) == 10.0
+    assert (sensor.findtext("camera/image/width"), sensor.findtext("camera/image/height")) == ("1280", "720")
+    assert float(sensor.findtext("camera/horizontal_fov")) == 1.3
+    save = sensor.find("camera/save")
+    assert save.get("enabled") == "true"
+    assert save.findtext("path") == "/sim_stage/frames/chase"
+
+
+def test_chase_camera_place_and_frame_come_from_the_environment():
+    env = {
+        "SIM_CHASE_CAMERA": "true",
+        "SIM_CHASE_CAMERA_BACK": "2.0",
+        "SIM_CHASE_CAMERA_SIDE": "1.0",
+        "SIM_CHASE_CAMERA_UP": "1.5",
+        "SIM_CHASE_CAMERA_AHEAD": "0.5",
+        "SIM_CHASE_CAMERA_HZ": "20",
+        "SIM_CHASE_CAMERA_WIDTH": "960",
+        "SIM_CHASE_CAMERA_HEIGHT": "540",
+        "SIM_CHASE_CAMERA_FOV": "1.0",
+        "SIM_CHASE_CAMERA_DIR": "/sim_stage/frames/other",
+    }
+    joint, sensor = _chase(ET.fromstring(_xacro_env(env, "sim:=true")))
+    assert [float(v) for v in joint.find("origin").get("xyz").split()] == [-2.0, 1.0, 1.5]
+    # камера сбоку всё равно смотрит в точку на оси робота: 0,5 м перед ним
+    assert _axis_hits_floor_level_at(joint) == pytest.approx((0.5, 0.0), abs=1e-6)
+    assert float(sensor.findtext("update_rate")) == 20.0
+    assert (sensor.findtext("camera/image/width"), sensor.findtext("camera/image/height")) == ("960", "540")
+    assert float(sensor.findtext("camera/horizontal_fov")) == 1.0
+    assert sensor.findtext("camera/save/path") == "/sim_stage/frames/other"
+
+
+def test_chase_camera_adds_nothing_the_physics_or_the_lidar_can_feel():
+    """Звено камеры пустое: ни массы, ни коллизии, ни визуала - робот едет так же, лидар камеру не видит."""
+    plain = ET.fromstring(_xacro_env({}, "sim:=true"))
+    filmed = ET.fromstring(_xacro_env({"SIM_CHASE_CAMERA": "true"}, "sim:=true"))
+    assert list(filmed.find("link[@name='sim_chase_camera_link']")) == []
+
+    def count(urdf, tag):
+        return len(list(urdf.iter(tag)))
+
+    for tag in ("mass", "collision", "visual"):
+        assert count(filmed, tag) == count(plain, tag), tag
+    assert sum(float(m.get("value")) for m in filmed.iter("mass")) == sum(float(m.get("value")) for m in plain.iter("mass"))
+    extra = {link.get("name") for link in filmed.findall("link")} - {link.get("name") for link in plain.findall("link")}
+    assert extra == {"sim_chase_camera_link"}
+
+
+def test_chase_camera_does_not_touch_the_oak_d_camera():
+    both = ET.fromstring(_xacro_env({"SIM_CHASE_CAMERA": "true", "SIM_CAMERA": "true"}, "sim:=true"))
+    references = sorted(g.get("reference") for g in _cameras(both))
+    assert references == ["camera_rgb_camera_frame", "sim_chase_camera_link"]
+    only_chase = ET.fromstring(_xacro_env({"SIM_CHASE_CAMERA": "true"}, "sim:=true"))
+    assert [g.get("reference") for g in _cameras(only_chase)] == ["sim_chase_camera_link"]
+
+
+def test_real_robot_urdf_ignores_chase_camera():
+    golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
+    assert _xacro_env({"SIM_CHASE_CAMERA": "true"}) == golden
+    assert _xacro("sim_chase_camera:=true") == golden

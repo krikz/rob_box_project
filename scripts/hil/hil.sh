@@ -286,6 +286,7 @@ check_hil_paths() {
     [[ "$HIL_ROUTER_IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]*$ ]] \
         || die "HIL_ROUTER_IMAGE='$HIL_ROUTER_IMAGE' — нужно имя образа роутера песочницы (имя:тег)"
     check_hil_camera
+    check_hil_stage
     check_hil_registry
 }
 
@@ -298,6 +299,32 @@ check_hil_camera() {
     esac
     local name value low high
     for name in HIL_SIM_CAMERA_HZ:1:30 HIL_SIM_CAMERA_WIDTH:160:1280 HIL_SIM_CAMERA_HEIGHT:90:720 HIL_SIM_CAMERA_QUALITY:1:100; do
+        high="${name##*:}"
+        name="${name%:*}"
+        low="${name##*:}"
+        name="${name%:*}"
+        value="${!name}"
+        if ! [[ "$value" =~ ^[0-9]{1,4}$ ]] || [ "$value" -lt "$low" ] || [ "$value" -gt "$high" ]; then
+            die "$name='$value' — нужно целое от $low до $high"
+        fi
+    done
+}
+
+# Съёмка (#5773): каталог кадров уходит в команду compose на песочнице и в том контейнера gazebo — только
+# абсолютный путь из букв, цифр, точки, дефиса, подчёркивания и /, без . и .. ; размеры кадра и частота — целые.
+check_hil_stage() {
+    case "$HIL_SIM_STAGE" in
+        true | false) ;;
+        *) die "HIL_SIM_STAGE='$HIL_SIM_STAGE' — true или false" ;;
+    esac
+    [ "$HIL_SIM_STAGE" = true ] || return 0
+    [[ "$HIL_SIM_STAGE_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] \
+        || die "HIL_SIM_STAGE_DIR='$HIL_SIM_STAGE_DIR' — нужен абсолютный путь на песочнице (буквы, цифры, . _ - /)"
+    case "/$HIL_SIM_STAGE_DIR/" in
+        */../* | */./*) die "HIL_SIM_STAGE_DIR='$HIL_SIM_STAGE_DIR' — без . и .. в пути" ;;
+    esac
+    local name value low high
+    for name in HIL_SIM_STAGE_HZ:1:30 HIL_SIM_STAGE_WIDTH:160:1920 HIL_SIM_STAGE_HEIGHT:90:1080; do
         high="${name##*:}"
         name="${name%:*}"
         low="${name##*:}"
@@ -412,9 +439,21 @@ sim_env() {
     printf ' SIM_CAMERA=%s SIM_CAMERA_HZ=%s SIM_CAMERA_WIDTH=%s SIM_CAMERA_HEIGHT=%s SIM_CAMERA_STREAM_HZ=%s SIM_CAMERA_STREAM_QUALITY=%s' \
         "$(q "$HIL_SIM_CAMERA")" "$(q "$HIL_SIM_CAMERA_HZ")" "$(q "$HIL_SIM_CAMERA_WIDTH")" "$(q "$HIL_SIM_CAMERA_HEIGHT")" \
         "$(q "$HIL_SIM_CAMERA_HZ")" "$(q "$HIL_SIM_CAMERA_QUALITY")"
+    # Съёмка (#5773): каталог кадров и размеры камеры за роботом — для docker/sim/compose.stage.yaml.
+    if [ "$HIL_SIM_STAGE" = true ]; then
+        printf ' SIM_STAGE_DIR=%s SIM_CHASE_CAMERA_HZ=%s SIM_CHASE_CAMERA_WIDTH=%s SIM_CHASE_CAMERA_HEIGHT=%s' \
+            "$(q "$HIL_SIM_STAGE_DIR")" "$(q "$HIL_SIM_STAGE_HZ")" "$(q "$HIL_SIM_STAGE_WIDTH")" "$(q "$HIL_SIM_STAGE_HEIGHT")"
+    fi
+}
+# Файлы compose песочницы: при съёмке третьим идёт оверлей с камерой за роботом и томом под кадры (#5773).
+sim_compose_files() {
+    printf '%s' '-f docker/sim/compose.yaml -f docker/sim/compose.hil.yaml'
+    if [ "$HIL_SIM_STAGE" = true ]; then
+        printf '%s' ' -f docker/sim/compose.stage.yaml'
+    fi
 }
 sim_compose() {  # sim_compose <args compose>...
-    rsh "$HIL_SANDBOX_HOST" "cd $(q "$HIL_SANDBOX_REPO") && $(sim_env) docker compose -p $(q "$HIL_SIM_PROJECT") -f docker/sim/compose.yaml -f docker/sim/compose.hil.yaml $*"
+    rsh "$HIL_SANDBOX_HOST" "cd $(q "$HIL_SANDBOX_REPO") && $(sim_env) docker compose -p $(q "$HIL_SIM_PROJECT") $(sim_compose_files) $*"
 }
 sim_gazebo_state() {
     rsh "$HIL_SANDBOX_HOST" "docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' $(q "$HIL_SIM_PREFIX-gazebo") 2>/dev/null | grep . || echo 'absent -'"
@@ -906,6 +945,12 @@ cmd_on() {
     log "песочница: поднимаю ${SIM_SERVICES[*]} (мир $HIL_SIM_WORLD)"
     if [ "$HIL_SIM_CAMERA" = true ]; then
         log "камера сима включена: ${HIL_SIM_CAMERA_WIDTH}x${HIL_SIM_CAMERA_HEIGHT}, $HIL_SIM_CAMERA_HZ кадров в секунду, JPEG $HIL_SIM_CAMERA_QUALITY → /camera/camera/color/image_raw/compressed"
+    fi
+    if [ "$HIL_SIM_STAGE" = true ]; then
+        # Каталог создаётся заранее и от пользователя песочницы: иначе его создал бы docker от root.
+        rsh "$HIL_SANDBOX_HOST" "mkdir -p $(q "$HIL_SIM_STAGE_DIR")" \
+            || die "песочница: не создан каталог кадров съёмки $HIL_SIM_STAGE_DIR"
+        log "съёмка включена: камера за роботом ${HIL_SIM_STAGE_WIDTH}x${HIL_SIM_STAGE_HEIGHT}, $HIL_SIM_STAGE_HZ кадров в секунду → $HIL_SANDBOX_HOST:$HIL_SIM_STAGE_DIR/frames/chase"
     fi
     if ! sim_compose up -d --no-build "${SIM_SERVICES[@]}"; then
         # #5138, второй заход: compose завис на Creating — контейнер создан и не стартовал.

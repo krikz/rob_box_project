@@ -26,7 +26,10 @@ case "${1:-}" in
             && docker cp "$D/building_step.py" "$G:/building_step.py" \
             && docker exec "$G" mkdir -p /cov /tmp/building \
             && docker cp "$D/pylib/rob_box_sim" "$G:/cov/" || exit 1
-        docker exec "$G" pkill -f ign-transport-topic || true  # CAMERAS=0: подписчики камер держат рендер
+        # Подписчики камер прогона Depot (video_top, video_chase) держат рендер - гасим их. Подписчика камеры съёмки
+        # (/sim/video/chase, его держит sim.launch.py) не трогаем: без него камера молчит, а после возврата сенсор
+        # догоняет счёт кадров, и sim-время стенда стоит (14.12.2026: 48 с на 1340 кадров, #5773).
+        docker exec "$G" pkill -f 'ign-transport-topic .*/sim/video/video_' || true
         docker exec "$G" test -f /cov/rob_box_sim/building_run.py
         ;;
     run)  # run <метка> <арг…> — синхронно (его зовёт start в фоне)
