@@ -23,12 +23,13 @@ Provides direct joystick control with voice feedback:
   container (issue #5720).
 """
 
+import importlib.util
 import os
 import subprocess
 import sys
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 import rclpy
 from rclpy.node import Node
@@ -73,7 +74,7 @@ DEFAULT_USB_SERIAL_PORT_TOOL = "/ros_scripts/usb_serial_port.py"
 #: A path that does not exist: the node gets it instead of a foreign port
 #: (same default as SBUS_ABSENT_PORT in start_teleop.sh).
 DEFAULT_SBUS_ABSENT_PORT = "/dev/rc_receiver_absent"
-#: The helper only reads sysfs; it answers in a fraction of a second.
+#: The helper only reads sysfs; run as a separate process it answers in a fraction of a second.
 PORT_SEARCH_TIMEOUT_S = 10.0
 
 
@@ -142,6 +143,8 @@ class JoystickControlNode(Node):
         # a moment ago (issue #5720).
         self._sbus_lock = threading.Lock()
         self._port_search_note = ""  # last logged result of the port search (logged on change only)
+        self._port_helper_tool: Optional[str] = None  # helper path whose pick() was looked up
+        self._port_helper_pick: Optional[Callable] = None  # its pick(), or None: run the helper as a process
 
         # Diagnostics: last published cmd_vel (for heartbeat logging)
         self._last_linear_x = 0.0
@@ -280,6 +283,11 @@ class JoystickControlNode(Node):
         The ``serial_port`` parameter is the fallback it is given. Without
         ``SBUS_USB_ID``, or with an explicit ``SBUS_SERIAL_PORT``, the parameter
         is used as is; so it is when the helper cannot be run.
+
+        The helper is asked inside this process (its ``pick()`` function) and
+        only when that is not possible as a separate process: on Main Pi a new
+        interpreter costs 0.14 s of CPU per attempt, the function 5 ms, and a
+        robot may stand without the receiver for days (measured 14.12.2026).
         """
         usb_id = os.environ.get("SBUS_USB_ID", "").strip()
         if not usb_id or os.environ.get("SBUS_SERIAL_PORT", "").strip():
@@ -287,9 +295,56 @@ class JoystickControlNode(Node):
 
         tool = os.environ.get("USB_SERIAL_PORT_TOOL", "").strip() or DEFAULT_USB_SERIAL_PORT_TOOL
         absent = os.environ.get("SBUS_ABSENT_PORT", "").strip() or DEFAULT_SBUS_ABSENT_PORT
+        usb_serial = os.environ.get("SBUS_USB_SERIAL", "").strip()
+
+        answer = self._pick_in_process(tool, usb_id, usb_serial, absent)
+        if answer is None:
+            answer = self._pick_as_process(tool, usb_id, usb_serial, absent)
+        if answer is None:
+            return self.serial_port
+        port, said = answer
+        self._note_port_search(f"🔎 SBUS port by USB adapter {usb_id}: {port} ({said})")
+        return port
+
+    def _pick_in_process(self, tool: str, usb_id: str, usb_serial: str, absent: str) -> Optional[tuple]:
+        """Ask the helper's ``pick()`` in this process: ``(port, explanation)``, or None if that cannot be done.
+
+        The helper file is loaded as a module once per path. A helper without
+        ``pick()`` (an older checkout next to a newer image), a file that does
+        not load, or a ``pick()`` that raises leave the separate process as the
+        way to ask - for the rest of the node's life.
+        """
+        if self._port_helper_tool != tool:
+            self._port_helper_tool = tool
+            self._port_helper_pick = None
+            try:
+                spec = importlib.util.spec_from_file_location("rob_box_usb_serial_port", tool)
+                helper = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(helper)
+                pick = getattr(helper, "pick", None)
+                if callable(pick):
+                    self._port_helper_pick = pick
+            except Exception:
+                pass
+        if self._port_helper_pick is None:
+            return None
+        try:
+            port, said = self._port_helper_pick(usb_id, serial=usb_serial, fallback=self.serial_port, absent=absent)
+        except Exception as error:
+            self._port_helper_pick = None
+            self.get_logger().warn(
+                f"⚠️  Port search inside the node failed ({error!r}): from now on the helper runs as a process"
+            )
+            return None
+        if not port:
+            return None
+        return str(port), str(said)
+
+    def _pick_as_process(self, tool: str, usb_id: str, usb_serial: str, absent: str) -> Optional[tuple]:
+        """Ask the helper as a separate process (``pick`` command): ``(port, explanation)``, or None on failure."""
         command = [
             sys.executable or "python3", tool, "pick", usb_id,
-            "--serial", os.environ.get("SBUS_USB_SERIAL", "").strip(),
+            "--serial", usb_serial,
             "--fallback", self.serial_port,
             "--absent", absent,
         ]
@@ -303,7 +358,7 @@ class JoystickControlNode(Node):
                 f"using the serial_port parameter {self.serial_port}",
                 warn=True,
             )
-            return self.serial_port
+            return None
 
         port = done.stdout.strip()
         said = (done.stderr.strip().splitlines() or [""])[-1]
@@ -313,9 +368,8 @@ class JoystickControlNode(Node):
                 f"using the serial_port parameter {self.serial_port}",
                 warn=True,
             )
-            return self.serial_port
-        self._note_port_search(f"🔎 SBUS port by USB adapter {usb_id}: {port} ({said})")
-        return port
+            return None
+        return port, said
 
     def _note_port_search(self, note: str, warn: bool = False) -> None:
         """Log the result of the port search when it changes, not on every attempt."""

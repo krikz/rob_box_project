@@ -23,6 +23,10 @@
     usb_serial_port.py list
         Все последовательные USB-порты: путь, VID:PID, серийный номер.
 
+Из Python - функция ``pick()``: тот же ответ, что команда ``pick`` без ожидания, без запуска интерпретатора. Её
+зовёт узел пульта перед каждой попыткой открыть порт приёмника (#5720): запуск команды на Main Pi стоит 0,14 с
+процессора, а приёмника у робота может не быть сутками.
+
 Коды возврата: 0 — порт назван; 2 — неверные параметры; 3 — ``find`` нашёл несколько; 4 — ``find`` не нашёл.
 Код 1 не занят нарочно: им Python завершает упавший скрипт, и вызывающий отличает «устройства нет» от «помощник
 сломан».
@@ -99,12 +103,18 @@ def usb_device_dir(tty_dir: Path, sysfs: Path = SYSFS) -> Optional[Path]:
 
 def usb_ttys(sysfs: Path = SYSFS, dev: Path = DEV) -> List[UsbTty]:
     """Все последовательные порты на USB, по возрастанию имени."""
+    class_dir = sysfs / "class" / "tty"
     try:
-        entries = sorted((sysfs / "class" / "tty").iterdir(), key=lambda entry: _natural_key(entry.name))
+        names = os.listdir(class_dir)
     except OSError:
         return []
+    # У виртуальных tty (консоли, старые pty) ссылки device нет, а их сотни: на Main Pi 583 записи, со ссылкой - 3.
+    # Их отсеивает одна проверка на запись; путь разбирается только у оставшихся. Замер на Main Pi 14.12.2026:
+    # разбор всех записей - 41 мс, только записей со ссылкой - 5 мс (#5720).
+    prefix = f"{class_dir}{os.sep}"
+    with_device = [name for name in names if os.path.lexists(f"{prefix}{name}{os.sep}device")]
     found = []
-    for entry in entries:
+    for entry in (class_dir / name for name in sorted(with_device, key=_natural_key)):
         device_dir = usb_device_dir(entry, sysfs)
         if device_dir is None:
             continue
@@ -186,6 +196,26 @@ def wait_for(
         if candidates(ttys, usb_id, serial) or clock() >= deadline:
             return ttys
         sleep(1.0)
+
+
+def pick(
+    usb_id: str,
+    serial: str = "",
+    fallback: str = "",
+    absent: str = "",
+    sysfs: Optional[Path] = None,
+    dev: Optional[Path] = None,
+) -> Tuple[str, str]:
+    """То же, что команда ``pick`` без ожидания: (путь, пояснение со списком портов). Чужой порт не возвращает.
+
+    Для вызова из работающего узла (#5720). Корни sysfs и /dev по умолчанию - как у команды: окружение
+    ``USB_SERIAL_SYSFS`` и ``USB_SERIAL_DEV``, иначе ``/sys`` и ``/dev``. Неверный USB-номер - ValueError.
+    """
+    sysfs = Path(sysfs if sysfs is not None else os.environ.get("USB_SERIAL_SYSFS", SYSFS))
+    dev = Path(dev if dev is not None else os.environ.get("USB_SERIAL_DEV", DEV))
+    ttys = usb_ttys(sysfs, dev)
+    port, reason = pick_port(ttys, parse_usb_id(usb_id), serial, fallback, absent, _fallback_exists(fallback, dev))
+    return port, f"{reason}. Порты: {describe(ttys)}"
 
 
 def _parser() -> argparse.ArgumentParser:

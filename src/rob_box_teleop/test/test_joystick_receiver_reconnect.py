@@ -16,6 +16,10 @@
   ``start_teleop.sh`` (#5677): приёмник, вставленный после старта или сменивший номер ``ttyACM``, находится без
   перезапуска контейнера. Чужой порт (лидар, плата датчиков) не открывается ни в одном случае.
 
+* Помощника узел спрашивает в своём процессе (его функция ``pick()``): запуск интерпретатора на Main Pi стоит
+  0,14 с процессора, функция - 5 мс (замер 14.12.2026), а приёмника у робота может не быть сутками. Отдельный
+  процесс - запасной путь: помощник без ``pick()`` (чекаут старше образа) или ``pick()``, которая упала.
+
 ``rclpy`` подставной (conftest пакета). ``pyserial`` в большинстве тестов подставной; один тест идёт на настоящем
 ``pyserial`` и псевдотерминале. Помощник поиска порта - настоящий, на подставном sysfs.
 """
@@ -425,6 +429,121 @@ def test_without_usb_id_the_parameter_port_is_used_as_is(node, monkeypatch) -> N
 
     assert fake.opened == ["/dev/ttyACM1"]
     assert node._port_search_note == "", "без SBUS_USB_ID помощник не зовётся"
+    assert node._port_helper_tool is None, "и модулем не загружается"
+
+
+def forbid_new_processes(monkeypatch) -> None:
+    def refuse(*arguments, **options):
+        raise AssertionError(f"узел запустил процесс: {arguments}")
+
+    monkeypatch.setattr(module.subprocess, "run", refuse)
+
+
+@needs_helper
+def test_port_search_stays_inside_the_node_process(node, board: Path, monkeypatch) -> None:
+    """Пока приёмника нет, поиск идёт каждые 5 с: интерпретатор под него узел не запускает."""
+    forbid_new_processes(monkeypatch)
+    add_tty(board, "ttyACM0", LIDAR)
+    add_tty(board, "ttyACM1", SENSOR_HUB)
+    fake = use_ports(monkeypatch, {})
+
+    for _ in range(3):
+        node._sbus_session()
+    add_tty(board, "ttyACM2", RECEIVER)
+    fake.ports["/dev/ttyACM2"] = [sbus_frame()]
+    node._sbus_session()
+
+    assert fake.opened == [ABSENT, ABSENT, ABSENT, "/dev/ttyACM2"]
+    assert not any("Port search" in line for line in logged(node, "warn")), "поиск в процессе узла не отказывал"
+
+
+#: случай -> (устройства, порт из параметра, серийный номер, какой порт должен быть открыт)
+PROCESS_CASES = {
+    "two-equal-adapters-the-parameter-port-wins": (
+        [("ttyACM1", ("1a86", "55d3", "RX00000002", "usb2/2-3")), ("ttyACM2", RECEIVER)],
+        "/dev/ttyACM2",
+        "",
+        "/dev/ttyACM2",
+    ),
+    "two-equal-adapters-the-serial-number-wins": (
+        [("ttyACM1", ("1a86", "55d3", "RX00000002", "usb2/2-3")), ("ttyACM2", RECEIVER)],
+        ABSENT,
+        RECEIVER[2],
+        "/dev/ttyACM2",
+    ),
+    "foreign-device-on-the-parameter-port": ([("ttyACM0", LIDAR), ("ttyACM1", SENSOR_HUB)], "/dev/ttyACM1", "", ABSENT),
+}
+
+
+@needs_helper
+@pytest.mark.parametrize("case", sorted(PROCESS_CASES))
+def test_helper_asked_as_a_process_gets_the_same_arguments(node, board: Path, monkeypatch, case: str) -> None:
+    """Запасной путь (команда ``pick`` отдельным процессом) передаёт помощнику то же: номер, порт, серийный номер."""
+    devices, parameter_port, serial_number, expected = PROCESS_CASES[case]
+    for name, device in devices:
+        add_tty(board, name, device)
+    if serial_number:
+        monkeypatch.setenv("SBUS_USB_SERIAL", serial_number)
+    node.serial_port = parameter_port
+    node._port_helper_tool = str(HELPER)  # функция pick() «не нашлась»: остаётся процесс
+    node._port_helper_pick = None
+    fake = use_ports(monkeypatch, {"/dev/ttyACM0": [], "/dev/ttyACM1": [], "/dev/ttyACM2": [sbus_frame()]})
+
+    node._sbus_session()
+
+    assert fake.opened == [expected]
+
+
+OLD_HELPER = '''import sys
+
+print("/dev/ttyACM7")
+print("usb_serial_port: помощник из чекаута старше образа", file=sys.stderr)
+'''
+
+FALLING_HELPER = '''from pathlib import Path
+
+CALLS = Path(__file__).with_name("pick_calls.txt")
+
+
+def pick(usb_id, serial="", fallback="", absent=""):
+    CALLS.write_text(str(int(CALLS.read_text()) + 1 if CALLS.exists() else 1))
+    raise RuntimeError("sysfs недоступен")
+
+
+if __name__ == "__main__":
+    print("/dev/ttyACM8")
+'''
+
+
+def test_helper_without_pick_function_is_asked_as_a_process(node, tmp_path: Path, monkeypatch) -> None:
+    """Чекаут старше образа: в помощнике ещё нет ``pick()`` - узел зовёт его командой, как раньше."""
+    helper = tmp_path / "usb_serial_port.py"
+    helper.write_text(OLD_HELPER, encoding="utf-8")
+    monkeypatch.setenv("SBUS_USB_ID", RECEIVER_ID)
+    monkeypatch.setenv("USB_SERIAL_PORT_TOOL", str(helper))
+    fake = use_ports(monkeypatch, {"/dev/ttyACM7": [sbus_frame()]})
+
+    node._sbus_session()
+
+    assert fake.opened == ["/dev/ttyACM7"]
+    notes = [line for line in logged(node, "info") if "SBUS port by USB adapter" in line]
+    assert len(notes) == 1 and "помощник из чекаута старше образа" in notes[0]
+
+
+def test_failed_pick_function_hands_the_search_over_to_the_process(node, tmp_path: Path, monkeypatch) -> None:
+    helper = tmp_path / "usb_serial_port.py"
+    helper.write_text(FALLING_HELPER, encoding="utf-8")
+    monkeypatch.setenv("SBUS_USB_ID", RECEIVER_ID)
+    monkeypatch.setenv("USB_SERIAL_PORT_TOOL", str(helper))
+    fake = use_ports(monkeypatch, {})
+
+    for _ in range(3):
+        node._sbus_session()
+
+    assert fake.opened == ["/dev/ttyACM8"] * 3
+    assert (tmp_path / "pick_calls.txt").read_text() == "1", "упавшую функцию узел второй раз не зовёт"
+    failed = [line for line in logged(node, "warn") if "Port search inside the node failed" in line]
+    assert len(failed) == 1 and "sysfs недоступен" in failed[0]
 
 
 @needs_helper

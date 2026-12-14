@@ -10,6 +10,8 @@
 * помощник ``docker/common/scripts/usb_serial_port.py`` на подставном sysfs: три устройства в любом порядке,
   конвертер ``ttyUSB``, порт не на USB, нет устройства, два одинаковых, узла нет в ``/dev``;
 * правило ``pick`` для узла, который стартует и без устройства: чужой порт не называется никогда;
+* функция ``pick()`` для вызова из работающего узла (#5720): отвечает как команда ``pick``; записи sysfs без ссылки
+  ``device`` (их сотни) отбрасываются до разбора пути;
 * куски стартовых скриптов ``lslidar`` и ``teleop``, которые выбирают порт, — запуском в bash с тем же помощником;
 * обвязка: compose задаёт USB-номера, лидар не привязан к ``/dev/ttyACM0``, порт драйверу даёт launch-файл.
 """
@@ -297,6 +299,100 @@ def test_pick_command_always_names_exactly_one_port(tmp_path: Path) -> None:
     assert (without_receiver.returncode, without_receiver.stdout.splitlines()) == (0, [ABSENT])
     assert "занят другим устройством" in without_receiver.stderr
     assert (with_receiver.returncode, with_receiver.stdout.splitlines()) == (0, ["/dev/ttyACM2"])
+
+
+# ------------------------------------------------------------------- помощник: pick() из процесса узла (#5720)
+
+RECEIVER_TWIN = ("1a86", "55d3", "BBBB000000", "usb2/2-3")
+#: случай -> (устройства, порт из конфига, серийный номер)
+PICK_CASES = {
+    "receiver-present": ([("ttyACM0", LIDAR), ("ttyACM1", SENSOR_HUB), ("ttyACM2", RECEIVER)], "/dev/ttyACM1", ""),
+    "receiver-absent-foreign-device-on-the-configured-port": (
+        [("ttyACM0", LIDAR), ("ttyACM1", SENSOR_HUB)],
+        "/dev/ttyACM1",
+        "",
+    ),
+    "receiver-absent-configured-port-free": ([("ttyACM0", LIDAR)], "/dev/ttyACM1", ""),
+    "two-equal-adapters-chosen-by-serial": (
+        [("ttyACM1", RECEIVER), ("ttyACM3", RECEIVER_TWIN)],
+        "/dev/ttyACM1",
+        "BBBB000000",
+    ),
+    "two-equal-adapters-configured-port-among-them": (
+        [("ttyACM1", RECEIVER), ("ttyACM3", RECEIVER_TWIN)],
+        "/dev/ttyACM3",
+        "",
+    ),
+    "two-equal-adapters-configured-port-elsewhere": (
+        [("ttyACM1", RECEIVER), ("ttyACM3", RECEIVER_TWIN)],
+        "/dev/ttyACM0",
+        "",
+    ),
+    "no-usb-ports-at-all": ([], "/dev/ttyACM1", ""),
+    "no-configured-port": ([("ttyACM0", LIDAR)], "", ""),
+}
+
+
+@linux_only
+@pytest.mark.parametrize("case", sorted(PICK_CASES))
+def test_pick_function_answers_like_the_pick_command(tmp_path: Path, case: str) -> None:
+    """``pick()`` узел пульта зовёт из своего процесса: путь и пояснение обязаны совпадать с командой ``pick``."""
+    devices, fallback, serial = PICK_CASES[case]
+    for name, device in devices:
+        add_tty(tmp_path, name, device)
+
+    command = run_helper(tmp_path, "pick", RECEIVER_ID, "--serial", serial, "--fallback", fallback, "--absent", ABSENT)
+    port, said = usb_serial_port.pick(
+        RECEIVER_ID, serial=serial, fallback=fallback, absent=ABSENT, sysfs=tmp_path / "sys", dev=tmp_path / "dev"
+    )
+
+    assert command.returncode == 0, command.stderr
+    assert port == command.stdout.strip()
+    assert f"usb_serial_port: {said}" == command.stderr.strip()
+    foreign = {f"/dev/{name}" for name, device in devices if device[:2] != RECEIVER[:2]}
+    assert port not in foreign, "чужой порт не называется ни командой, ни функцией"
+
+
+@linux_only
+def test_pick_function_takes_the_roots_from_the_environment_like_the_command(tmp_path: Path, monkeypatch) -> None:
+    add_tty(tmp_path, "ttyACM4", RECEIVER)
+    monkeypatch.setenv("USB_SERIAL_SYSFS", str(tmp_path / "sys"))
+    monkeypatch.setenv("USB_SERIAL_DEV", str(tmp_path / "dev"))
+
+    port, said = usb_serial_port.pick("1A86:55D3", fallback="/dev/ttyACM1", absent=ABSENT)
+
+    assert port == "/dev/ttyACM4"
+    assert said.startswith("адаптер USB 1a86:55d3 - /dev/ttyACM4. Порты: /dev/ttyACM4 1a86:55d3")
+
+
+def test_pick_function_refuses_a_malformed_usb_id(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        usb_serial_port.pick("1a86", absent=ABSENT, sysfs=tmp_path / "sys", dev=tmp_path / "dev")
+
+
+@linux_only
+def test_virtual_ttys_are_dropped_before_their_path_is_resolved(tmp_path: Path, monkeypatch) -> None:
+    """На Main Pi в /sys/class/tty 583 записи, со ссылкой ``device`` - 3. Узел пульта читает sysfs каждые 5 с,
+    пока приёмника нет: путь разбирается только у записей со ссылкой (41 мс -> 5 мс на чтение, замер 14.12.2026)."""
+    add_tty(tmp_path, "ttyACM0", LIDAR)
+    class_dir = tmp_path / "sys" / "class" / "tty"
+    for index in range(300):
+        (class_dir / f"ttyp{index}").mkdir()
+    uart = tmp_path / "sys" / "devices" / "platform" / "serial8250"
+    (uart / "tty" / "ttyS0").mkdir(parents=True)
+    (uart / "tty" / "ttyS0" / "device").symlink_to(uart, target_is_directory=True)
+    (class_dir / "ttyS0").symlink_to(uart / "tty" / "ttyS0", target_is_directory=True)
+    resolved = []
+    real = usb_serial_port.usb_device_dir
+
+    def counting(tty_dir: Path, sysfs: Path = usb_serial_port.SYSFS):
+        resolved.append(tty_dir.name)
+        return real(tty_dir, sysfs)
+
+    monkeypatch.setattr(usb_serial_port, "usb_device_dir", counting)
+
+    assert [tty.name for tty in scan(tmp_path)] == ["ttyACM0"]
+    assert sorted(resolved) == ["ttyACM0", "ttyS0"]
 
 
 # ------------------------------------------------------------------------------------- стартовые скрипты: выбор порта
