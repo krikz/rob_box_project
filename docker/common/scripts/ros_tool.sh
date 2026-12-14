@@ -33,6 +33,14 @@
 #               Время считает сам скрипт (python3), а не `timeout`: `timeout -s INT -k 5` из uutils coreutils
 #               (Ubuntu 26.04) убивает команду сразу, без SIGINT.
 #
+# Запас памяти (#5743). Команда живёт в cgroup контейнера и делит лимит памяти с его службой. Робот, 14.12.2026:
+# две команды `ros2 topic bw` в `sensor-bridge` (лимит 128 МиБ, служба занимает 58) — 7 OOM-kill за две минуты,
+# ядро трижды убило сам мост платы датчиков. Процесс `ros2` занимает 37–39 МиБ, демон ros2, которого он поднимает, —
+# ещё около 40 и остаётся в контейнере на два часа. Поэтому при запасе меньше ROS_TOOL_MIN_FREE_MB (по умолчанию
+# 96 МиБ) команда не запускается: код возврата 3. Занятое — memory.current без страничного кэша файлов (file − shmem
+# из memory.stat): кэш ядро отдаёт само. Лимита нет (memory.max = max, так на Main Pi) или файлы cgroup v2 не
+# читаются — проверки нет. ROS_TOOL_MIN_FREE_MB=0 отключает проверку.
+#
 # Конфиг сессии берётся готовый: ZENOH_SESSION_CONFIG_URI контейнера, его при старте службы создал
 # ros_with_namespace.sh. Если файла нет (новый контейнер `docker compose run`), скрипт создаёт его тем же
 # ros_with_namespace.sh, без вывода. Свой вывод скрипт не печатает: stdout — только вывод команды.
@@ -40,7 +48,7 @@
 # Журнал zenoh команды — только ошибки (RUST_LOG=zenoh=error). Службы работают с zenoh=info, и zenoh пишет журнал
 # в stdout: у команды со своим узлом это пять лишних строк перед ответом. Другой уровень: ROS_TOOL_RUST_LOG.
 #
-# ROS_TOOL_RMW_LIBRARY переопределяется только для проверки вне контейнера.
+# ROS_TOOL_RMW_LIBRARY и ROS_TOOL_CGROUP_ROOT переопределяются только для проверки вне контейнера.
 
 set -e
 
@@ -81,6 +89,50 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ $# -gt 0 ] || usage "нужна команда"
+
+# Запас памяти контейнера (#5743): описание — в шапке. Проверка идёт до всего остального: команда, которой нет места,
+# не должна тратить память даже на окружение ROS.
+TOOL_MIN_FREE_MB="${ROS_TOOL_MIN_FREE_MB:-96}"
+case "$TOOL_MIN_FREE_MB" in
+    "" | *[!0-9]*) usage "ROS_TOOL_MIN_FREE_MB='$TOOL_MIN_FREE_MB' — нужно целое число МиБ" ;;
+esac
+
+is_number() {
+    case "$1" in
+        "" | *[!0-9]*) return 1 ;;
+    esac
+}
+
+check_memory_headroom() {
+    local root="${ROS_TOOL_CGROUP_ROOT:-/sys/fs/cgroup}" limit current file=0 shmem=0 key value
+    [ "$TOOL_MIN_FREE_MB" -gt 0 ] || return 0
+    [ -r "$root/memory.max" ] && [ -r "$root/memory.current" ] || return 0
+    limit=$(<"$root/memory.max")
+    current=$(<"$root/memory.current")
+    # memory.max = max — лимита нет. Нечисловое значение — формат незнакомый, проверять нечем.
+    is_number "$limit" && is_number "$current" || return 0
+    if [ -r "$root/memory.stat" ]; then
+        while read -r key value || [ -n "$key" ]; do
+            case "$key" in
+                file) file="$value" ;;
+                shmem) shmem="$value" ;;
+            esac
+        done <"$root/memory.stat"
+    fi
+    is_number "$file" && is_number "$shmem" && [ "$file" -ge "$shmem" ] || file=0 shmem=0
+    local mib=1048576
+    local limit_mb=$((limit / mib)) used_mb=$(((current - file + shmem) / mib))
+    local free_mb=$((limit_mb - used_mb))
+    if [ "$free_mb" -lt "$TOOL_MIN_FREE_MB" ]; then
+        echo "ros_tool.sh: команда не запущена: до лимита памяти контейнера $free_mb МиБ" \
+            "(лимит $limit_mb, занято $used_mb), нужно не меньше $TOOL_MIN_FREE_MB." >&2
+        echo "  Вместе со службой команда вышла бы за лимит, и ядро убило бы процесс службы (#5743)." >&2
+        echo "  Запусти команду в контейнере с запасом: docker stats --no-stream <имя>." >&2
+        echo "  Порог меняет ROS_TOOL_MIN_FREE_MB (МиБ); 0 — без проверки." >&2
+        exit 3
+    fi
+}
+check_memory_headroom
 
 # Правило доступа zenoh: put этой сессии в ключи .../parameter_events/... наружу не уходит. Остальное разрешено.
 # Точка с запятой внутри значения запрещена: rmw_zenoh делит ZENOH_CONFIG_OVERRIDE на пары по ней.
