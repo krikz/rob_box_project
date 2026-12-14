@@ -275,6 +275,11 @@ class Ports:
             self.sounding.append((speech_id, text))
         return speech_id
 
+    def begin(self):
+        """Владелец речи начал всё, что ждало (``SpeechEvent started``)."""
+        for speech_id, _text in self.sounding:
+            self.engine.speech_started(speech_id)
+
     def finish(self):
         """Владелец речи доиграл всё, что звучит."""
         while self.sounding:
@@ -359,13 +364,95 @@ def test_next_trip_waits_for_the_end_of_the_stop_phrase():
     assert [row for row in ports.log if row[0] == "go"] == [("go", name) for name, _ in STOPS]
 
 
-def test_lost_end_of_the_phrase_does_not_stall_the_route(monkeypatch):
-    """Событие конца реплики потеряно: шаг ждёт её длительность по тексту с запасом и едет дальше."""
-    monkeypatch.setattr(kn, "STOP_SPEECH_SLACK_S", 0.2)
-    monkeypatch.setattr(kn, "SPEECH_CHARS_PER_S_GUESS", 1000.0)
+def test_lost_events_of_the_phrase_do_not_stall_the_route(monkeypatch):
+    """Событий реплики нет вовсе (потеряны): шаг ждёт срок начала и едет дальше."""
+    monkeypatch.setattr(kn, "STOP_SPEECH_START_WAIT_S", 0.2)
     ports = Ports([Answer(route(), "stub")], speech="lost")
     drive(ports)
     assert [row for row in ports.log if row[0] == "go"] == [("go", name) for name, _ in STOPS]
+
+
+def test_lost_end_of_a_sounding_phrase_does_not_stall_the_route(monkeypatch):
+    """Реплика зазвучала, а события конца нет: шаг ждёт её длительность по тексту с запасом и едет дальше."""
+    monkeypatch.setattr(kn, "STOP_SPEECH_SLACK_S", 0.2)
+    monkeypatch.setattr(kn, "SPEECH_CHARS_PER_S_GUESS", 1000.0)
+
+    async def main():
+        ports = Ports([Answer(route(), "stub")], speech="held")
+        engine = engine_for(ports)
+        await engine.run(Addressed("Робот, объедь три кабинета", VOICE))
+        for _name, words in STOPS:
+            ports.finish()  # прежнее отзвучало (план, прошлая остановка)
+            assert await until(lambda words=words: ("say", words) in ports.log)
+            ports.begin()  # зазвучала, конца не будет
+            ports.sounding.clear()
+        await settle(engine)
+        return ports
+
+    ports = asyncio.run(main())
+    assert [row for row in ports.log if row[0] == "go"] == [("go", name) for name, _ in STOPS]
+
+
+def test_slow_synthesis_does_not_let_the_robot_drive_off_before_its_words(monkeypatch):
+    """Стенд этажа 14.12.2026: MiniMax не дал звук за 8,4 с, запасной синтез заговорил через 15 с после приезда.
+    Реплика ждёт своего начала дольше, чем длится сама, - робот стоит и ждёт её, а не едет дальше по сроку длины."""
+    monkeypatch.setattr(kn, "STOP_SPEECH_SLACK_S", 0.1)
+    monkeypatch.setattr(kn, "SPEECH_CHARS_PER_S_GUESS", 1000.0)  # «длительность по тексту» - доли секунды
+
+    async def main():
+        ports = Ports([Answer(route(), "stub")], speech="held")
+        engine = engine_for(ports)
+        await engine.run(Addressed("Робот, объедь три кабинета", VOICE))
+        ports.finish()
+        assert await until(lambda: ("say", STOPS[0][1]) in ports.log)
+        await asyncio.sleep(0.6)  # синтез идёт: дольше длины реплики с запасом, но меньше срока начала
+        assert ("go", STOPS[1][0]) not in ports.log, "уехал, не дождавшись начала своих слов"
+        ports.begin()
+        ports.finish()
+        assert await until(lambda: ("go", STOPS[1][0]) in ports.log)
+        ports.speech = "at_once"
+        ports.finish()
+        await settle(engine)
+
+    asyncio.run(main())
+
+
+def test_wait_for_the_start_does_not_eat_the_time_of_the_phrase_itself(monkeypatch):
+    """Реплика долго ждала начала, потом зазвучала: срок по длине текста считается от начала звучания, а не от
+    запроса - робот дослушивает свои слова, сколько бы ни шёл синтез."""
+    monkeypatch.setattr(kn, "STOP_SPEECH_SLACK_S", 1.0)
+    monkeypatch.setattr(kn, "SPEECH_CHARS_PER_S_GUESS", 1000.0)  # реплика «звучит» секунду с запасом
+
+    async def main():
+        ports = Ports([Answer(route(), "stub")], speech="held")
+        engine = engine_for(ports)
+        await engine.run(Addressed("Робот, объедь три кабинета", VOICE))
+        ports.finish()
+        assert await until(lambda: ("say", STOPS[0][1]) in ports.log)
+        await asyncio.sleep(1.3)  # синтез дольше, чем звучит сама реплика
+        ports.begin()
+        await asyncio.sleep(0.3)
+        assert ("go", STOPS[1][0]) not in ports.log, "реплика только началась, а робот уже едет"
+        ports.finish()
+        assert await until(lambda: ("go", STOPS[1][0]) in ports.log)
+        ports.speech = "at_once"
+        ports.finish()
+        await settle(engine)
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("state, waited, sounded, over", [
+    ("over", 0.0, 0.0, True),
+    ("waiting", 29.9, 0.0, False), ("waiting", 30.0, 0.0, True),
+    ("sounding", 99.0, 19.9, False), ("sounding", 99.0, 20.0, True),
+])
+def test_stop_speech_wait_rule(state, waited, sounded, over):
+    """110 знаков звучат 10 с (11 зн./с) и ещё 10 с запаса; начала ждём 30 с."""
+    from rob_box_dialog.turn import stop_speech_over
+
+    assert (kn.STOP_SPEECH_START_WAIT_S, kn.STOP_SPEECH_SLACK_S, kn.SPEECH_CHARS_PER_S_GUESS) == (30.0, 10.0, 11.0)
+    assert stop_speech_over(state, waited, sounded, 110) is over
 
 
 def test_failed_trip_says_nothing_at_that_stop_and_cancels_the_rest():
