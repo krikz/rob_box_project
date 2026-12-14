@@ -558,27 +558,6 @@ export function bootstrap(opts: BootstrapOptions): {
     // issue #5663: вид окружения — из адреса (`?env=room` — прежняя комната).
     surroundings: surroundingsFromSearch(typeof window !== "undefined" ? window.location.search : ""),
     onFrame: (nowMs, renderMs, stray) => renderReport.noteFrame(nowMs, renderMs, stray),
-    // Панель сменила стрим через меню (R10, closes #2236):
-    //   1) Шлём `stream_select` — мета-команду UI: сервер проверяет, что
-    //      топик есть в registry, и возвращает `stream_select_ack` с
-    //      kind/stream_id. До этого фикса клиент только менял локальный
-    //      стор панели и подписку, а серверный обработчик висел мёртвым
-    //      (ws_server.py:2149).
-    //   2) Подписываемся на новый топик (мета-команда может вернуть
-    //      `stream_id: null`, тогда SUBSCRIBE нужен; если уже подписаны —
-    //      идемпотентно, см. ws_server._on_subscribe).
-    //   3) Отписываемся от старого, если его больше никто не показывает.
-    onPanelTopicChange: (_panelId, oldTopic, newTopic) => {
-      // issue #3150: подписками владеет SubscriptionManager — новый топик
-      // наследует настройки слота (вкл/частота), SUBSCRIBE/UNSUBSCRIBE он
-      // шлёт сам, если сокет подключён.
-      const stillUsed = bridge.videoTopics().includes(oldTopic);
-      subs.replaceTopic(oldTopic, newTopic, stillUsed);
-      if (!conn || disconnected) return;
-      // Мета-команда: UI запросил смену активного стрима. sendCmd логирует
-      // и гасит исключение.
-      sendCmd({ cmd: "stream_select", topic: newTopic, ts_ms: Date.now() });
-    },
     // issue #3150: сброс раскладки (R) сменил топики панелей — менеджер
     // подписок переподписывается на новый набор (и снимает старые).
     onVideoTopicsReset: (topics) => subs.setVideoTopics(topics),
@@ -1635,8 +1614,6 @@ export function bootstrap(opts: BootstrapOptions): {
               subscribe: (topic, maxHz) => c.subscribe(topic, undefined, { maxHz }),
               unsubscribe: (topic) => c.unsubscribe(topic)
             });
-            // Каталог стримов → меню выбора на панелях (R10).
-            conn!.requestStreamList();
             // AV-27: если picker открыт (например, разрыв случился при
             // открытом меню) — перезапрашиваем список: провайдер мог
             // смениться, а старый список после реконнекта не факт.
@@ -1848,11 +1825,6 @@ export function bootstrap(opts: BootstrapOptions): {
         onRtt: (rttMs) => {
           bridge.statusHud.setRtt(rttMs);
           renderReport.noteRtt(rttMs);
-        },
-        onStreamList: (items) => {
-          bridge.setAvailableStreams(
-            items.map((it) => ({ topic: it.topic, description: it.description }))
-          );
         },
         onSupervisorState: (state) => {
           // #5621: STATE_UPDATE и есть знак, что консоль слышит арбитр.
