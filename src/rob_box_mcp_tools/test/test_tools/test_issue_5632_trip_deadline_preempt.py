@@ -334,7 +334,8 @@ def test_timeout_reports_the_deadline_and_the_path_it_came_from(nav, monkeypatch
 
 @pytest.mark.unit
 def test_success_reports_the_deadline_that_applied(nav):
-    result = _go(nav, _NavClient(_done_handle(ao.GOAL_STATUS_SUCCEEDED), feedback=[55.0]), ceiling=900.0)
+    # Последняя обратная связь - у цели: успех с остатком пути в 55 м - не прибытие (#5741).
+    result = _go(nav, _NavClient(_done_handle(ao.GOAL_STATUS_SUCCEEDED), feedback=[55.0, 0.1]), ceiling=900.0)
     assert result.success is True
     assert result.data["deadline_s"] == 565.0 and result.data["start_distance_m"] == 55.0
 
@@ -665,7 +666,7 @@ def test_second_trip_over_the_first_leaves_the_controller_alone(nav):
         assert first_done.wait(timeout=5.0), "первый вызов не вернулся после ABORTED"
 
     coordinates.nav_client = _NavClient(
-        _done_handle(ao.GOAL_STATUS_SUCCEEDED, number=2), feedback=[6.0], on_send=nav2_takes_the_second_goal
+        _done_handle(ao.GOAL_STATUS_SUCCEEDED, number=2), feedback=[6.0, 0.2], on_send=nav2_takes_the_second_goal
     )
     thread = threading.Thread(target=first_trip, daemon=True)
     thread.start()
