@@ -29,6 +29,7 @@ import type {
   UnsubscribeMsg
 } from "./messages";
 import { decodeMsgpackMap, encodeMsgpackMap } from "./msgpack";
+import { normalizeBuild } from "../diag/page_build";
 import { parseSupervisorState } from "../state/supervisor_state";
 import type { SupervisorState } from "../state/supervisor_state";
 
@@ -59,12 +60,15 @@ export interface ConnectionListeners {
    *
    * ``arbiterSilent`` (#5621) — консоль не слышит арбитр робота: держателя назвать некому, руль неизвестен,
    * а ``teleopFloorHeldBy=null`` в этом случае «свободен» не означает.
+   *
+   * ``consoleBuild`` (#5721) — имя сборки клиента, которую отдаёт консоль; ``null`` — консоль её не назвала.
    */
   onWelcome?: (
     sessionId: string,
     serverTimeMs: number,
     teleopFloorHeldBy: string | null,
-    arbiterSilent: boolean
+    arbiterSilent: boolean,
+    consoleBuild: string | null
   ) => void;
   /**
    * Сервер прислал `STATE_UPDATE` (frame 0x33). Если сервер на v1 —
@@ -94,6 +98,8 @@ export interface ConnectionOptions {
    */
   forceV1?: boolean;
   clientVersion: string;
+  /** Имя сборки страницы для `HELLO.build` (#5721); `null` — не называть. */
+  build?: string | null;
   capabilities?: string[];
   pin: string;
   // Watchdog: если нет ничего на сокете > timeoutMs → закрыть + reconnect.
@@ -188,6 +194,7 @@ export class Connection {
       subprotocol: requestedSubprotocol,
       forceV1: opts.forceV1 ?? false,
       clientVersion: opts.clientVersion,
+      build: normalizeBuild(opts.build),
       capabilities: opts.capabilities ?? ["webxr"],
       pin: opts.pin,
       watchdogTimeoutMs: opts.watchdogTimeoutMs ?? 600,
@@ -440,6 +447,7 @@ export class Connection {
         capabilities: this.opts.capabilities,
         session_pin: this.opts.pin
       };
+      if (this.opts.build !== null) hello.build = this.opts.build;
       const bytes = encodeJsonFrame(FrameType.HELLO, STREAM_ID_HELLO, hello);
       ws.send(bytes as unknown as ArrayBuffer);
       this.feedRx(); // HELLO — это тоже RX, watchdog можно сбросить.
@@ -549,6 +557,8 @@ export class Connection {
       teleop_floor_held_by?: string | null;
       // #5621: консоль площадки не слышит арбитр робота. У консоли на роботе поле всегда false.
       arbiter_silent?: boolean;
+      // #5721: имя сборки клиента, которую отдаёт консоль. Старый узел поля не шлёт.
+      client_build?: unknown;
     };
     try {
       obj = JSON.parse(new TextDecoder().decode(frame.payload));
@@ -569,7 +579,8 @@ export class Connection {
         obj.session_id ?? "",
         obj.server_time_ms ?? 0,
         heldBy,
-        obj.arbiter_silent === true
+        obj.arbiter_silent === true,
+        normalizeBuild(obj.client_build)
       );
     } catch (err) {
       // Раньше сбой слушателя назывался «welcome parse» — разбор тут ни при чём.

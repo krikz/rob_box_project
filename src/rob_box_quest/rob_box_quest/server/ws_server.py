@@ -56,6 +56,7 @@ from .session import (
     ClientSession,
     generate_pin,
 )
+from .static_build import normalize_build, welcome_build_note, with_client_build
 from .stream_rate import StreamRateLimiter, parse_max_hz
 from .voice_floor import FloorHolder, FloorState, VoiceFloorCache
 
@@ -945,9 +946,13 @@ class WSSServer:
         floor_cache: Optional[AvatarStateFloorCache] = None,
         voice_cache: Optional[VoiceFloorCache] = None,
         arbiter_state_max_age_s: float = 0.0,
+        static_build: Optional[str] = None,
     ) -> None:
         self.bridge = bridge
         self.pin = pin or ACTIVE_PIN
+        # #5721: имя сборки клиента, которую отдаёт консоль (static_build.read_static_build). None — не знаем:
+        # WELCOME поле client_build не несёт, страницам сверять свою сборку не с чем.
+        self._static_build: Optional[str] = normalize_build(static_build)
         # Текущие сессии (session_id → ClientSession) для отладки/healthcheck.
         self._sessions: dict[str, ClientSession] = {}
         # session_id → активный ws (для broadcast_frame из capture-loops).
@@ -1948,29 +1953,28 @@ class WSSServer:
         local_holder = _floor_holder_at_hello(self, session)
         arbiter_silent = note_arbiter_silence(self)
 
-        await self._send(
-            ws,
-            FrameType.WELCOME,
-            0,
-            {
-                "server_version": "0.1.0",
-                "session_id": session.session_id,
-                "server_time_ms": int(time.time() * 1000),
-                # AV-19: подсказка клиенту о статусе floor (нужно для FSM,
-                # чтобы сразу отрисовать «возьми руль» без ожидания
-                # первого FLOOR_HELD). Отвечает арбитр, если его снимок
-                # уже есть (ArbiterFloorView.holder_hint).
-                "teleop_floor_held_by": self._arbiter_floor.holder_hint(local_holder),
-                # #5621: арбитр молчит — держателя назвать некому, руль неизвестен (а не «свободен»).
-                # На роботе всегда false: срока свежести там нет.
-                "arbiter_silent": arbiter_silent,
-            },
-        )
+        welcome: dict[str, Any] = {
+            "server_version": "0.1.0",
+            "session_id": session.session_id,
+            "server_time_ms": int(time.time() * 1000),
+            # AV-19: подсказка клиенту о статусе floor (нужно для FSM,
+            # чтобы сразу отрисовать «возьми руль» без ожидания
+            # первого FLOOR_HELD). Отвечает арбитр, если его снимок
+            # уже есть (ArbiterFloorView.holder_hint).
+            "teleop_floor_held_by": self._arbiter_floor.holder_hint(local_holder),
+            # #5621: арбитр молчит — держателя назвать некому, руль неизвестен (а не «свободен»).
+            # На роботе всегда false: срока свежести там нет.
+            "arbiter_silent": arbiter_silent,
+        }
+        # #5721: страница сверит имя сборки со своим; не совпало — она открыта до замены консоли и устарела.
+        await self._send(ws, FrameType.WELCOME, 0, with_client_build(welcome, self._static_build))
         log.info(
-            "quest: WELCOME session_id=%s client=%s caps=%s",
+            "quest: WELCOME session_id=%s client=%s caps=%s %s",
             session.session_id,
             client_version,
             capabilities,
+            # #5721: какая сборка страницы вошла; чужое имя из HELLO в журнал идёт только проверенным.
+            welcome_build_note(normalize_build(payload_obj.get("build")), self._static_build),
         )
         return True
 

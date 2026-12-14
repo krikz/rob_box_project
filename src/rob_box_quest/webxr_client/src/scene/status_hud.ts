@@ -64,8 +64,14 @@ export const STATUS_HUD_CANVAS_W = 1536;
 export const STATUS_HUD_CANVAS_H = 256;
 /** Размер спрайта по умолчанию, м. Пропорции = пропорции канваса. */
 export const STATUS_HUD_SIZE_M = { x: 3.0, y: 0.5 } as const;
-/** Колонок в таблице статуса: 11 строк (MODE…NAV) → 3 ряда. */
+/** Колонок в таблице статуса: до 12 строк (MODE…NAV, СБОРКА) → 3 ряда. */
 export const STATUS_HUD_COLUMNS = 4;
+
+/**
+ * Ячейка «страница устарела» (#5721): консоль отдаёт другую сборку клиента, чем открыта на странице, — новые
+ * правки появятся после перезагрузки страницы. Подпись не длиннее 7 знаков: столько места под неё в ячейке.
+ */
+export const PAGE_STALE_LINE: StatusLine = { label: "СБОРКА", value: "старая", level: "warn" };
 
 export interface GridCell {
   x: number;
@@ -342,6 +348,11 @@ export interface StatusHud {
    * `null` — навигации нет, строку не рисуем.
    */
   setNav(line: StatusLine | null): void;
+  /**
+   * #5721: страница устарела — консоль отдаёт другую сборку клиента. `true` — последней ячейкой таблицы
+   * `PAGE_STALE_LINE`; `false` — ячейки нет.
+   */
+  setPageStale(stale: boolean): void;
   /** Сколько раз таблица перерисована (для тестов и замеров). */
   redrawCount(): number;
   dispose(): void;
@@ -404,6 +415,8 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
   let alert: { text: string; level: "warn" | "error" } | null = null;
   // #3151: строка NAV — последней, под статусом робота.
   let navLine: StatusLine | null = null;
+  // #5721: страница устарела — ячейка после NAV. Оператору она не мешает работать, поэтому последняя.
+  let pageStale = false;
 
   /** Строки таблицы в том порядке, в каком они рисуются. */
   function currentLines(): StatusLine[] {
@@ -418,6 +431,7 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
       for (let i = sup.length - 1; i >= 0; i -= 1) lines.unshift(sup[i]);
     }
     if (navLine !== null) lines.push(navLine);
+    if (pageStale) lines.push(PAGE_STALE_LINE);
     return lines;
   }
 
@@ -551,6 +565,10 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
       const urgent = (next === null) !== (navLine === null) || next?.level !== navLine?.level;
       navLine = next;
       invalidate(urgent);
+    },
+    setPageStale(next: boolean): void {
+      pageStale = next;
+      invalidate(true);
     },
     setAlert(next: { text: string; level: "warn" | "error" } | null): void {
       alert = next;

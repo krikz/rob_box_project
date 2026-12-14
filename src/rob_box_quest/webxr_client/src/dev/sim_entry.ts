@@ -12,6 +12,11 @@ import { createCanvasCameraRenderer } from "./sim_camera";
 /** PIN, который симулятор вводит сам. Мок принимает любой. */
 export const SIM_PIN = "000000";
 
+/** Имя сборки страницы в симуляторе (#5721): у настоящей его ставит vite, в режиме разработки там `dev`. */
+export const SIM_PAGE_BUILD = "sim-page";
+/** Имя сборки, которую называет мок-«консоль» при `?sim_stale=1` — как после замены консоли. */
+export const SIM_NEWER_BUILD = "sim-newer";
+
 type BootstrapOptions = Parameters<typeof bootstrap>[0];
 
 export interface SimHandle {
@@ -62,20 +67,25 @@ export function createSimDebugApi(
 }
 
 export function startSim(
-  opts: Omit<BootstrapOptions, "WebSocketCtor" | "url" | "pin">,
-  simOpts: { latencyMs?: number } = {}
+  opts: Omit<BootstrapOptions, "WebSocketCtor" | "url" | "pin" | "pageBuild">,
+  simOpts: { latencyMs?: number; stale?: boolean } = {}
 ): SimHandle {
   const cameraRenderer = createCanvasCameraRenderer();
   if (!cameraRenderer) {
     // Без canvas видеопанели останутся пустыми — говорим об этом в консоли.
     console.warn("[sim] canvas недоступен — камеры симулятора выключены");
   }
-  const robot = new MockRobot({ cameraRenderer, latencyMs: simOpts.latencyMs ?? 0 });
+  const robot = new MockRobot({
+    cameraRenderer,
+    latencyMs: simOpts.latencyMs ?? 0,
+    clientBuild: simOpts.stale ? SIM_NEWER_BUILD : SIM_PAGE_BUILD
+  });
   robot.start();
   const handle = bootstrap({
     ...opts,
     url: "sim://mock-robot/quest",
     pin: "",
+    pageBuild: SIM_PAGE_BUILD,
     WebSocketCtor: createMockWebSocketCtor(robot)
   });
   const badge = mountSimBadge(opts.statusEl.parentElement ?? opts.body);

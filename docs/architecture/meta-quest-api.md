@@ -65,8 +65,8 @@
 
 | `type` | Имя | Направление | Payload schema |
 |---|---|---|---|
-| `0x01` | `HELLO` | client → server | `{client_version: "0.1.0", capabilities: ["webxr","hand_tracking"], session_pin: "123456"}` |
-| `0x02` | `WELCOME` | server → client | `{server_version: "0.1.0", session_id: "<uuid4>", server_time_ms: 1234567890, robot_status: {...}, teleop_floor_held_by: "<client_id>"\|null, arbiter_silent: false}`; `teleop_floor_held_by` — держатель руля по арбитру, `arbiter_silent: true` — консоль площадки не слышит арбитр робота и руля не знает, см. §5.2 и §5.3 |
+| `0x01` | `HELLO` | client → server | `{client_version: "0.1.0", capabilities: ["webxr","hand_tracking"], session_pin: "123456", build: "f4b1b6e6a675"}`; `build` — имя сборки страницы, поля может не быть, см. §11.4 |
+| `0x02` | `WELCOME` | server → client | `{server_version: "0.1.0", session_id: "<uuid4>", server_time_ms: 1234567890, robot_status: {...}, teleop_floor_held_by: "<client_id>"\|null, arbiter_silent: false, client_build: "f4b1b6e6a675"}`; `teleop_floor_held_by` — держатель руля по арбитру, `arbiter_silent: true` — консоль площадки не слышит арбитр робота и руля не знает, см. §5.2 и §5.3; `client_build` — имя сборки клиента, которую отдаёт консоль, поля может не быть, см. §11.4 |
 | `0x03` | `SUBSCRIBE` | client → server | `{topic: "camera_rear"\|"camera_front"\|"lidar_2d"\|"lidar_3d"\|"voice_state"\|"robot_status"\|"person_detections", quality: "low"\|"med"\|"high", max_hz?: number}` — `max_hz` см. §4.1 |
 | `0x04` | `UNSUBSCRIBE` | client → server | `{topic: "..."}` |
 | `0x10` | `BINARY_FRAME` | server → client | binary blob (raw bytes; topic определяется по `stream_id` из `subscribe_ack`, см. §4) |
@@ -736,7 +736,10 @@ QuestNode alert timer 1 Гц):**
   рулём. Таймер ping живёт в главном потоке клиента: пауза потока дольше
   порога — это разрыв, а для оператора ещё и остановка (issue #5579).
 - **Журнал сеанса (сервер, issue #5579).** Вход оператора —
-  `quest: WELCOME session_id=… client=… caps=…`. Закрытие — одна строка:
+  `quest: WELCOME session_id=… client=… caps=… build=…`; `build` — имя сборки
+  страницы (`?` — страница его не назвала), у страницы, открытой до замены
+  консоли, к нему дописано «страница устарела: консоль отдаёт …» (§11.4).
+  Закрытие — одна строка:
   `quest: session closed session_id=… reason=… ws_code=… client=… lived=…s
   pings=… max_ping_gap=…s silent=…s loop_lag_max=…s`.
   `reason`: `watchdog`, `auth_fail`, `goodbye`, `error` либо
@@ -991,6 +994,26 @@ supervisor_service_timeout`), НЕ блокирует event-loop aiohttp (accept
 **breaking change в семантике** (но не в формате subprotocol-уровня,
 поэтому v1 сохранён).
 
+### 11.4. Сборка клиента: какая страница открыта (issue #5721)
+
+Страница мостика в шлеме живёт сутками, консоль за это время меняют. `client_version` у всех страниц один
+(`0.1.0`), поэтому у каждой сборки клиента есть **имя** — отпечаток её файлов.
+
+- **Откуда имя.** `vite build` считает sha256 по содержимому всех файлов сборки (чанки и ассеты бандла, `public/`,
+  сам `index.html`), берёт первые 12 hex-знаков и пишет в `index.html`:
+  `<meta name="rob-box-build" content="f4b1b6e6a675" />` (`webxr_client/scripts/build_fingerprint.ts`). Время и git
+  в отпечаток не входят: тот же клиент в новом образе получает то же имя. В режиме разработки (`vite`) имя — `dev`.
+- **Страница** читает имя из своего документа, пишет в журнал страницы (`сборка страницы: …`) и называет в
+  `HELLO.build`.
+- **Узел** при старте читает имя из `index.html` каталога статики (`/srv/quest_static`, другой каталог —
+  `QUEST_STATIC_DIR`), пишет его в журнал (`Сборка клиента в статике: …`) и называет в `WELCOME.client_build`.
+- **Сверка.** Оба имени известны, ни одно не `dev`, и они разные — страница открыта до замены консоли и устарела.
+  Узел дописывает это в строку `WELCOME` журнала, страница показывает в таблице статуса ячейку `СБОРКА  старая` и
+  пишет запись в журнал. Сама страница не перезагружается: после перезагрузки в шлеме заново вводят PIN.
+- **Совместимость.** Оба поля необязательные. Имя — до 32 знаков из `[0-9A-Za-z._-]`; всё остальное обе стороны
+  читают как «имени нет» и ни с чем не сравнивают. Старая страница имени не шлёт (`build=?` в журнале), старый
+  узел его не называет — ячейки нет.
+
 ## 12. Что НЕ в Phase 1 (out of scope для дизайна, отложено)
 
 - mTLS / OAuth / TOTP (Phase 3, см. ADR-0027 §6 Q3).
@@ -1028,3 +1051,4 @@ architect, issue #2196):
 | 2026-12-13 | issue #5698 | Событие `nav_waypoints`: сохранённые точки навигации активной карты реестра (имя, поза в `map`) из темы робота `/navigation/waypoints` — для меток на карте мостика (§6). Команд и ответов нет; на руль, цели и робота не влияет. |
 | 2026-12-13 | issue #5708 | Журнал страницы: в записи «вход заново» — давность последнего приёма, давность тика таймера ping и наибольший шаг таймера за последние секунды (§7). По ним пауза страницы отличима от паузы сети. Протокол не менялся. |
 | 2026-12-14 | issue #5718 | Ожидание клиента: оператор не смотрит дольше 15 с (шлем снят, вкладка в фоне) — клиент отписывается от всех потоков, кроме служебных, и подписывается заново при возврате (§4.1). Протокол не менялся: те же `SUBSCRIBE` / `UNSUBSCRIBE`. |
+| 2026-12-14 | issue #5721 | Имя сборки клиента: `HELLO.build` и `WELCOME.client_build` (оба необязательные), `build=…` в строке `WELCOME` журнала узла, новый §11.4. По ним видно, какая сборка страницы открыта в шлеме и что она устарела после замены консоли. |

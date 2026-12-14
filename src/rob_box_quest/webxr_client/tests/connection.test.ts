@@ -206,16 +206,24 @@ describe("Connection handshake (loopback)", () => {
       return seen;
     }
 
+    // Пятым слушатель получает имя сборки консоли (#5721, page_build.test.ts); здесь сервер его не называет.
     // Консоль площадки без связи с роботом: держателя нет, но это не «руль свободен».
-    expect(await welcomeSeenBy({ teleop_floor_held_by: null, arbiter_silent: true })).toEqual(["s", 7, null, true]);
+    expect(await welcomeSeenBy({ teleop_floor_held_by: null, arbiter_silent: true })).toEqual([
+      "s",
+      7,
+      null,
+      true,
+      null
+    ]);
     expect(await welcomeSeenBy({ teleop_floor_held_by: "quest:s", arbiter_silent: false })).toEqual([
       "s",
       7,
       "quest:s",
-      false
+      false,
+      null
     ]);
     // Сервер до #5621 поля не шлёт.
-    expect(await welcomeSeenBy({ teleop_floor_held_by: null })).toEqual(["s", 7, null, false]);
+    expect(await welcomeSeenBy({ teleop_floor_held_by: null })).toEqual(["s", 7, null, false, null]);
   });
 
   it("does not write a console line per received frame (issue #5579)", async () => {
