@@ -276,6 +276,10 @@ chimera.cancelled.cancelled_playback: ["Остановил проигрыван�
 chimera.timeout: ["Не дождался Химеры — не знаю, сыграла ли."]
 
 motion.started: ["Еду к {target}."]
+# Обещание поездки (rob_box_project#5632, knowledge.NAV_STARTED): окно старта вышло, тул едет - итог скажет поздний
+# исход. {waypoint} - точка словом вызова; поездка по координатам - без имени.
+motion.trip_started: ["Еду к точке {waypoint}."]
+motion.trip_started_unnamed: ["Еду."]
 motion.done: ["Приехал."]
 motion.rejected: ["Не могу поехать."]
 motion.rejected.mapping_active: ["Идёт картографирование. Сначала скажи «заверши картографирование»."]

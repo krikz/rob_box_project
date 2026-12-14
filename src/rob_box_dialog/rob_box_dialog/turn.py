@@ -110,7 +110,7 @@ from rob_box_dialog.command import (Command, Expression, Form, Invalid, Performa
                                     explain, fit_speech, loud_actions, turn_form)
 from rob_box_dialog.context import build_context
 from rob_box_dialog.deadline import TIMEOUT_PHRASE, DeadlineExpired, ProviderFailed, TurnDeadline, latency_line
-from rob_box_dialog.execute import deadline_s
+from rob_box_dialog.execute import full_wait, promising, wait_s
 from rob_box_dialog.expression import face_label, show_seconds, shown_scene, shows
 from rob_box_dialog.grammar import Tier1Command, Voices, match, own_voices
 from rob_box_dialog.heard import (HEARD_MARK, STOP_REASK_REASON, should_reask_stop,
@@ -263,6 +263,7 @@ class _Turn:
     queried: Tuple[ActionResult, ...] = ()  # исходы выполненного в этом ходе query (для страховки от молчания)
     replacing: bool = False  # ход заказал новую музыку, пока играла прежняя (#4313): фразы ожидания - по этому факту
     waiting: str = "llm"  # чего ждёт ход: ответа LLM или события владельца (класс действия) — фразы В31
+    promising: bool = False  # ход ждёт окно старта поездки: «Еду к точке …» скажет исход, не промежуточная фраза (#5632)
     retried: int = 0  # повторы модели за ответ не тот (``VIOLATION_SILENT_ANSWER``, ``…_REMOTE_OWED``)
     pushed: int = 0  # повторы за словами на последней итерации (``SPEECH_PUSHES_MAX``)
     expression: Optional[Expression] = None  # экспрессия исполненной команды — красит рефлекс ``done``
@@ -2136,9 +2137,18 @@ def _settle_names(results: List[Optional[ActionResult]], names: Mapping[int, int
 
 
 def action_term(actions: Sequence[ToolCall]) -> float:
-    """Срок действий хода: дедлайн самого долгого класса + ``ACTION_GRACE_S`` - исполнитель закроет ожидание честным
-    ``timeout`` раньше, чем дедлайн хода (``TurnDeadline.grant``) оборвёт его «долго думаю»."""
-    return max(deadline_s(kn.call_class(a.tool, a.args)) for a in actions) + kn.ACTION_GRACE_S
+    """Срок действий хода: самое долгое ожидание исполнителя (``execute.wait_s``: срок класса; у поездки - окно старта
+    в ходе и весь срок тула в шаге вереницы, rob_box_project#5632) + ``ACTION_GRACE_S`` - исполнитель закроет ожидание
+    сам (честный ``timeout``, обещание поездки) раньше, чем дедлайн хода (``TurnDeadline.grant``) оборвёт его «долго
+    думаю»."""
+    promise = promising()
+    return max(wait_s(a.tool, kn.call_class(a.tool, a.args), promise) for a in actions) + kn.ACTION_GRACE_S
+
+
+def promises_trip(actions: Sequence[ToolCall]) -> bool:
+    """Ход ждёт окно старта поездки (``knowledge.LATE_SPOKEN_TOOLS``) и закроется обещанием «Еду к точке …»: шаг
+    вереницы ждёт настоящий итог (``execute.full_wait``) и обещания не даёт."""
+    return promising() and any(a.tool in kn.LATE_SPOKEN_TOOLS for a in actions)
 
 
 def close_passed(engine: "TurnEngine", turn: _Turn, cmd: Command) -> None:
@@ -2270,9 +2280,12 @@ def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[ac
 async def _chain_step(engine: "TurnEngine", turn: _Turn, step: "action_chain.Step", snap: SessionSnapshot,
                       ref: str) -> "action_chain.StepOutcome":
     """Один шаг вереницы через исполнитель хода (``TurnEngine._execute``: окно, события, вопрос тула) со своим ``ref``
-    запроса. Срок хода шагу не мешает: шаг получает срок своего класса (``TurnDeadline.grant``)."""
+    запроса. Срок хода шагу не мешает: шаг получает срок своего класса (``TurnDeadline.grant``). Поездку шаг ждёт до
+    настоящего итога (``execute.full_wait``, rob_box_project#5632): обещание «Еду к точке …» пустило бы следующий шаг
+    в пути."""
     try:
-        [result] = await engine._execute(turn, (step.call,), snap, ref=ref)
+        with full_wait():
+            [result] = await engine._execute(turn, (step.call,), snap, ref=ref)
     except DeadlineExpired:
         return action_chain.StepOutcome(step, "timeout")
     status = action_chain.step_status(result.status, result.reason, result.data)
@@ -2282,10 +2295,11 @@ async def _chain_step(engine: "TurnEngine", turn: _Turn, step: "action_chain.Ste
 
 def say_late(engine: "TurnEngine", result: ActionResult) -> None:
     """Итог действия после закрытия его хода (``Executor.on_late``): фраза кода по событию владельца, если класс из
-    ``LATE_SPOKEN_CLASSES`` (музыка заиграла после ``timeout`` - «Включаю музыку.»); тихие успехи и чужие классы
-    молчат."""
+    ``LATE_SPOKEN_CLASSES`` (музыка заиграла после ``timeout`` - «Включаю музыку.») или тул из ``LATE_SPOKEN_TOOLS``
+    (поездка после обещания «Еду к точке …» - «Приехал на точку …», rob_box_project#5632; вытесненная новой целью
+    молчит - ``NAV_PREEMPTED``); тихие успехи и чужие классы молчат."""
     result = classed(result, result.data)  # аргументы вызова лежат в данных результата поверх ответа тула
-    late = result.cls in kn.LATE_SPOKEN_CLASSES
+    late = result.cls in kn.LATE_SPOKEN_CLASSES or result.tool in kn.LATE_SPOKEN_TOOLS
     text = outcome_phrase(audible([result], False, engine.log.performing())) if late else None  # рэп не рвём
     if not text:
         return
@@ -2433,9 +2447,10 @@ def replace_timeout_outcome(engine: "TurnEngine", turn: Any, results: Sequence[A
 
 def progress_due(engine: "TurnEngine", turn: _Turn) -> Optional[str]:
     """Промежуточная фраза хода (В31) или ``None``: ход ещё молчит, речь идёт в динамики, не тишина. Ключ — по тому,
-    чего ход ждёт (``knowledge.PROGRESS_PHRASES``: ответ LLM, старт музыки)."""
+    чего ход ждёт (``knowledge.PROGRESS_PHRASES``: ответ LLM, старт музыки). Ход ждёт окно старта поездки
+    (``_Turn.promising``) - фразы нет: через секунды прозвучит её исход или обещание «Еду к точке …»."""
     snap = engine.session.snapshot
-    if turn.said or agent_spec(snap.agent).sink != Sink.SPEAKERS or snap.top("Silence") is not None:
+    if turn.said or turn.promising or agent_spec(snap.agent).sink != Sink.SPEAKERS or snap.top("Silence") is not None:
         return None
     if replacing_music(engine, turn):
         return engine._pick(kn.MUSIC_REPLACE_PHRASES["progress"])
@@ -2777,12 +2792,14 @@ class TurnEngine:
         turn.waiting = cls
         turn.called += tuple(a.tool for a in actions)
         turn.replacing = orders_over_music(self.session.snapshot, actions)
+        turn.promising = promises_trip(actions)  # окно старта поездки: «Секунду, думаю.» перед «Еду к точке …» не звучит
         self._ports.stage(turn.turn_id, turn.epoch, "executing", "started", cls=cls)
         # свой срок класса целиком (исполнитель закроет честным timeout), а не остаток хода после LLM и его повтора
         turn.deadline.grant(action_term(actions))
         now = pickup_parties.own_snapshot(self.session.snapshot, turn.speaker)  # подхват: собеседник - автор фразы
         run = execute_for_speaker(self._ports, actions, snap, now, request_ref(turn, ref), self._log)
         results = pickup_parties.intro_reasons(await turn.deadline.wait(run, "actions"), turn.pickup_view)
+        turn.promising = False
         self._generated.note(actions, results)
         face_group._noted(self, turn, actions, results)  # «их» следующего хода (#4505)
         turn.music_stopped, results = reconcile_stops(turn.music_stopped, results)  # фраза стопа - правда о ходе
