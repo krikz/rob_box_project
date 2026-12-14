@@ -323,6 +323,13 @@ GUARD_PID=$!
 # supervise — обвязка: держит узел сторожа живым. Обязательным процессом сторож не считается: без него rtabmap
 # работает как раньше, и перезапускать из-за него контейнер незачем. Запуск — после launch и сторожа процессов:
 # выше $! должен остаться их PID.
+# Счисление по колёсам (#5379): на старте сторож сдвигает записанную позу на то, что колёсная одометрия насчитала,
+# пока узел не работал. RTABMAP_WHEEL_ODOM_TOPIC - её тема; off - без счисления (запасной выход на роботе).
+# Ключ понимают только supervise и run, поэтому он добавляется после start-pose.
+case "${RTABMAP_WHEEL_ODOM_TOPIC:-/diff_drive_controller/odom}" in
+    off) POSE_KEEPER_ARGS+=(--wheel-odom-topic "") ;;
+    *) POSE_KEEPER_ARGS+=(--wheel-odom-topic "${RTABMAP_WHEEL_ODOM_TOPIC:-/diff_drive_controller/odom}") ;;
+esac
 if [ "${#SIM_TIME_ROS_ARGS[@]}" -gt 0 ]; then
     POSE_KEEPER_ARGS+=(--ros-args "${SIM_TIME_ROS_ARGS[@]}")
 fi
