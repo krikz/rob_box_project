@@ -48,7 +48,8 @@ export interface StreamConfig {
 export const RATE_STEPS: readonly (number | null)[] = [null, 15, 10, 5, 2, 1];
 
 export interface SubscriptionTransport {
-  subscribe(topic: string, maxHz: number | null): void;
+  /** `maxWidth === null` — кадр как есть (поле max_width в SUBSCRIBE не шлём), issue #5788. */
+  subscribe(topic: string, maxHz: number | null, maxWidth: number | null): void;
   unsubscribe(topic: string): void;
 }
 
@@ -186,8 +187,13 @@ export class SubscriptionManager {
   private readonly order: string[] = [];
   private readonly configs = new Map<string, StreamConfig>();
   private readonly meters = new Map<string, Meter>();
-  /** Что, по нашему мнению, уже подписано на сервере: topic → maxHz. */
-  private readonly applied = new Map<string, number | null>();
+  /** Что, по нашему мнению, уже подписано на сервере: topic → частота и ширина кадра. */
+  private readonly applied = new Map<string, { maxHz: number | null; maxWidth: number | null }>();
+  /**
+   * Ширина кадра видеопотока, точек (issue #5788): её считает сцена по размеру панели в кадре, оператор её
+   * не настраивает, в профиль и в сохранённые настройки она не входит. Нет записи — кадр как есть.
+   */
+  private readonly widths = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
   private readonly mainVideoTopic: string;
   private readonly service: ReadonlySet<string>;
@@ -270,6 +276,24 @@ export class SubscriptionManager {
 
   cycleRate(topic: string): void {
     this.editCustom(topic, (c) => ({ ...c, maxHz: nextRate(c.maxHz) }));
+  }
+
+  /**
+   * Ширина кадра видеопотока (issue #5788); `null` — кадр как есть. Профиль не меняется и ничего не
+   * сохраняется: это не настройка оператора, а размер панели в кадре. Подписка обновляется сразу.
+   */
+  setMaxWidth(topic: string, maxWidth: number | null): void {
+    if (!isVideoTopic(topic)) return;
+    const next = maxWidth !== null && Number.isFinite(maxWidth) && maxWidth > 0 ? Math.floor(maxWidth) : null;
+    if ((this.widths.get(topic) ?? null) === next) return;
+    if (next === null) this.widths.delete(topic);
+    else this.widths.set(topic, next);
+    this.sync();
+  }
+
+  /** Ширина кадра, которую сейчас просим у сервера; `null` — кадр как есть. */
+  maxWidth(topic: string): number | null {
+    return this.widths.get(topic) ?? null;
   }
 
   /**
@@ -421,9 +445,11 @@ export class SubscriptionManager {
     for (const topic of this.order) {
       const c = this.configs.get(topic)!;
       if (!this.wanted(topic)) continue;
-      if (this.applied.has(topic) && this.applied.get(topic) === c.maxHz) continue;
-      t.subscribe(topic, c.maxHz);
-      this.applied.set(topic, c.maxHz);
+      const maxWidth = this.widths.get(topic) ?? null;
+      const sent = this.applied.get(topic);
+      if (sent && sent.maxHz === c.maxHz && sent.maxWidth === maxWidth) continue;
+      t.subscribe(topic, c.maxHz, maxWidth);
+      this.applied.set(topic, { maxHz: c.maxHz, maxWidth });
     }
   }
 

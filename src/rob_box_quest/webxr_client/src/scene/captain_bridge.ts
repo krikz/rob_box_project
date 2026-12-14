@@ -3,6 +3,7 @@
 import * as THREE from "three";
 import { LidarOverlay } from "./lidar_overlay";
 import { createFloorOverlay, type FloorOverlayHandle } from "./floor_overlay";
+import { StreamWidthSelector, type StreamPanelView, type StreamWidthOverride } from "./video_lod";
 import { VideoPanel } from "./video_panel";
 import { PanelManager } from "./panel_manager";
 import {
@@ -415,6 +416,13 @@ export interface CaptainBridgeOptions {
    * цикл XR. Для сводки `client_report` (issues #5539, #5579).
    */
   onFrame?: (nowMs: number, renderMs: number, stray: boolean) => void;
+  /**
+   * Ширина кадра видеопотока сменилась (issue #5788): сцена посчитала, сколько точек панель занимает в кадре.
+   * `null` — кадр как есть. Вызывающий несёт её в подписку (SUBSCRIBE.max_width).
+   */
+  onStreamWidth?: (topic: string, maxWidth: number | null) => void;
+  /** Держать заданную ширину вместо расчёта (параметр адреса `cam_w`, опыт в шлеме). */
+  streamWidthOverride?: StreamWidthOverride;
 }
 
 /** Счётчики заливок текстур (issue #5539), `CaptainBridgeHandle.uploadStats()`. */
@@ -1512,6 +1520,36 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     fpsMeter.markUpdated(now);
   }
 
+  // ---------- Ширина видеопотока по размеру панели в кадре (issue #5788) ----------
+
+  const streamWidths = opts.onStreamWidth
+    ? new StreamWidthSelector(opts.onStreamWidth, opts.streamWidthOverride ?? { mode: "auto" })
+    : null;
+  const headPosition = new THREE.Vector3();
+  const drawingBufferSize = new THREE.Vector2();
+
+  /** Фокус проекции в точках буфера кадра: в шлеме — одного глаза, в окне — канваса. */
+  function projectionFocalPx(): number {
+    if (renderer.xr.isPresenting) {
+      const eye = renderer.xr.getCamera().cameras[0];
+      if (eye) return (eye.projectionMatrix.elements[0] * eye.viewport.z) / 2;
+    }
+    renderer.getDrawingBufferSize(drawingBufferSize);
+    return (camera.projectionMatrix.elements[0] * drawingBufferSize.x) / 2;
+  }
+
+  function* streamPanels(): Generator<StreamPanelView> {
+    for (const panel of [mainScreen, ceilingScreen, ...videoPanels.values()]) {
+      yield { topic: panel.topic, widthM: panel.widthM, distanceM: panel.distanceFrom(headPosition) };
+    }
+  }
+
+  function updateStreamWidths(now: number): void {
+    if (streamWidths === null || !streamWidths.due(now)) return;
+    camera.getWorldPosition(headPosition);
+    streamWidths.update(now, projectionFocalPx(), streamPanels());
+  }
+
   /** Период прогрева текстур, кадров: около секунды на 90 Гц. */
   const WARM_PERIOD_FRAMES = 90;
   let frameIndex = 0;
@@ -1533,6 +1571,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       return;
     }
     tickFps(now);
+    updateStreamWidths(now);
     // Пульты идут за высотой глаз. В шлеме `camera.position` — поза головы
     // из прошлого кадра XR (three.js обновляет её в render()), на десктопе —
     // расчётные 1,6 м, и группа стоит на месте.

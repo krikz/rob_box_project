@@ -72,6 +72,7 @@ from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
 from .server.client_silence import console_was_driving
 from .server.session import WATCHDOG_TIMEOUT_S as SESSION_WATCHDOG_TIMEOUT_S
+from .server.stream_size import DEFAULT_RESIZE_JPEG_QUALITY
 from .server.ws_server import (
     NoOpBridge,
     WSSServer,
@@ -1652,6 +1653,9 @@ class QuestNode(Node):
         # WARNING на старте про «аварийный обход» (см. _require_teleop_floor
         # ниже).
         self.declare_parameter("require_teleop_floor", True)
+        # issue #5788: качество JPEG кадра камеры, уменьшенного под размер экрана в шлеме
+        # (SUBSCRIBE.max_width). Кадр, который уменьшать не просили, идёт как есть.
+        self.declare_parameter("stream_resize_jpeg_quality", DEFAULT_RESIZE_JPEG_QUALITY)
         # AV-26 / R7: robot_alert пороги (см. streams/alerts.py). Дефолты
         # дублируют значения из webxr_client/src/scene/status_hud.ts — клиент
         # и сервер не должны разъезжаться на «свечке» (acceptance: «в PR
@@ -2200,6 +2204,7 @@ class QuestNode(Node):
             require_teleop_floor=self._require_teleop_floor,
             arbiter_state_max_age_s=self._arbiter_state_max_age_s,
             static_build=_read_static_build(self),
+            resize_jpeg_quality=int(self.get_parameter("stream_resize_jpeg_quality").value),
         )
         self.bridge = QuestBridge(
             node=self,

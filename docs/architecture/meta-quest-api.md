@@ -67,7 +67,7 @@
 |---|---|---|---|
 | `0x01` | `HELLO` | client → server | `{client_version: "0.1.0", capabilities: ["webxr","hand_tracking"], session_pin: "123456", build: "f4b1b6e6a675"}`; `build` — имя сборки страницы, поля может не быть, см. §11.4 |
 | `0x02` | `WELCOME` | server → client | `{server_version: "0.1.0", session_id: "<uuid4>", server_time_ms: 1234567890, robot_status: {...}, teleop_floor_held_by: "<client_id>"\|null, arbiter_silent: false, client_build: "f4b1b6e6a675"}`; `teleop_floor_held_by` — держатель руля по арбитру, `arbiter_silent: true` — консоль площадки не слышит арбитр робота и руля не знает, см. §5.2 и §5.3; `client_build` — имя сборки клиента, которую отдаёт консоль, поля может не быть, см. §11.4 |
-| `0x03` | `SUBSCRIBE` | client → server | `{topic: "camera_rear"\|"camera_front"\|"lidar_2d"\|"lidar_3d"\|"voice_state"\|"robot_status"\|"person_detections", quality: "low"\|"med"\|"high", max_hz?: number}` — `max_hz` см. §4.1 |
+| `0x03` | `SUBSCRIBE` | client → server | `{topic: "camera_rear"\|"camera_front"\|"lidar_2d"\|"lidar_3d"\|"voice_state"\|"robot_status"\|"person_detections", quality: "low"\|"med"\|"high", max_hz?: number, max_width?: number}` — `max_hz` см. §4.1, `max_width` см. §4.2 |
 | `0x04` | `UNSUBSCRIBE` | client → server | `{topic: "..."}` |
 | `0x10` | `BINARY_FRAME` | server → client | binary blob (raw bytes; topic определяется по `stream_id` из `subscribe_ack`, см. §4) |
 | `0x11` | `JSON_CMD` | client → server | JSON object; `cmd` is one of the implemented commands catalogued in §5 |
@@ -180,6 +180,54 @@ payload. Он не является частью текущего wire-прот�
 служебные: подписаны всегда и без лимита, строки на панели у них нет
 (на панели восемь строк — больше при норме цели 64 dmm не входит), их
 трафик входит в сумму (issue #5660).
+
+### 4.2 Размер кадра камеры: `SUBSCRIBE.max_width` (issue #5788)
+
+Кадр камеры в шлеме — это заливка текстуры на каждый кадр потока: 1280×720
+— 3,7 МБ. Замер 14.12.2026 (Quest 2, 90 Гц, отчёты `client_report`): с такой
+камерой шлем пропускает такт в 2,8 % кадров, с камерой 640×360 и без камер
+— в 0,6 %. Экран-стена мостика с места оператора занимает в буфере глаза
+около 800 точек по ширине — больше шлем показать не может.
+
+`SUBSCRIBE` принимает необязательное `max_width` (точек, на эту сессию и
+этот topic). Сервер (`server/stream_size.py`, вызывается из
+`broadcast_frame`) уменьшает кадр у себя, до `ws.send_bytes`:
+
+- действует только на потоках камер (`camera_*`); на остальных поле
+  игнорируется, в ack его нет;
+- поля нет, не число, bool, NaN/inf или значение вне 160…4096 → кадр идёт
+  как есть;
+- кадр шире `max_width` уменьшается с сохранением пропорций до чётных
+  размеров (1280×720 при `max_width: 800` → 800×450): декод JPEG
+  (в 1/2, 1/4, 1/8 размера — прямо из коэффициентов), усреднение
+  `INTER_AREA`, JPEG с качеством `stream_resize_jpeg_quality` (параметр
+  узла, по умолчанию 80);
+- кадр не шире `max_width` уходит как есть, байт в байт — сервер ничего не
+  увеличивает и зря не перекодирует;
+- одинаковый `max_width` у нескольких сессий — одно перекодирование на
+  кадр; сессия без `max_width` получает кадр робота нетронутым;
+- повторный `SUBSCRIBE` на тот же topic обновляет размер (без `max_width` —
+  снимает), `stream_id` не меняется. Сервер читает каждый `SUBSCRIBE`
+  целиком, поэтому клиент шлёт `max_hz` и `max_width` вместе, даже если
+  менялось одно;
+- `subscribe_ack.max_width` — действующий размер; поля нет = кадр как есть
+  (в том числе когда серверу нечем уменьшать: нет `cv2`);
+- не JPEG или битый кадр уходит как есть; раз в минуту сервер пишет в журнал
+  строку `quest: stream_resize topic=… 1280x720->800x450 frames=… ms=средн/наиб
+  kb=до->после`.
+
+Цена на консоли площадки (замер 14.12.2026 в контейнере консоли, кадр
+1280×720 78 кБ): до 800×450 — 5,2 мс, до 640×360 — 2,1 мс на кадр.
+
+Клиент (`scene/video_lod.ts`) раз в полсекунды считает, сколько точек
+буфера кадра панель занимает по ширине (ширина панели × фокус проекции /
+расстояние от головы до ближайшей точки панели), и просит ближайшую
+ступень: 320, 480, 640, 800, 960, 1280, дальше — кадр как есть. Вверх
+ступень меняется с запасом 10 %, вниз — как только хватает нижней. Размер
+оператор не настраивает, в профили панели «ПОТОКИ» он не входит. Кадр
+другого размера пересоздаёт текстуру панели (`scene/video_panel.ts`).
+Для опыта в шлеме: `?cam_w=640` держит ширину на всех видеопотоках,
+`?cam_w=full` — кадр как есть.
 
 **Frequency policy:**
 
@@ -604,7 +652,7 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 { "type": "robot_alert",    "active": false, "code": "BATTERY_LOW", "level": "info", "args": {},                 "ts_ms": 1234567890 }
 { "type": "robot_alert",    "active": true, "code": "WIFI_WEAK",    "level": "warn",  "args": {"rssi_dbm": -78},   "ts_ms": 1234567890 }
 { "type": "robot_alert",    "active": true, "code": "ROBOT_STUCK",  "level": "error", "args": {"cmd_linear":0.5, "cmd_angular":0.0, "odom_motion_s":4.2}, "ts_ms": 1234567890 }
-{ "type": "subscribe_ack",  "topic": "camera_rear", "stream_id": 0x1001, "quality": "med", "max_hz": 5.0 }  // max_hz — только если лимит действует (§4.1)
+{ "type": "subscribe_ack",  "topic": "camera_rear", "stream_id": 0x1001, "quality": "med", "max_hz": 5.0, "max_width": 800 }  // max_hz — только если лимит действует (§4.1), max_width — только если кадр уменьшается (§4.2)
 { "type": "subscribe_nack", "topic": "lidar_3d", "reason": "topic_not_available_yet" }
 { "type": "heartbeat",      "ts_ms": 1234567890 }   // каждые 200 мс, см. §7
 { "type": "voice_state",    "state": "speaking", "ts_ms": 1234567890, "utterance_id": "..." }

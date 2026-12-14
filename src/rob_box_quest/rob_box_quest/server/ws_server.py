@@ -59,6 +59,7 @@ from .session import (
 )
 from .static_build import normalize_build, welcome_build_note, with_client_build
 from .stream_rate import StreamRateLimiter, parse_max_hz
+from .stream_size import DEFAULT_RESIZE_JPEG_QUALITY, StreamSizer
 from .voice_floor import FloorHolder, FloorState, VoiceFloorCache
 
 # AV-28 §P7 (issue #1920): whitelist voice-preset ID и языков вывода.
@@ -948,6 +949,7 @@ class WSSServer:
         voice_cache: Optional[VoiceFloorCache] = None,
         arbiter_state_max_age_s: float = 0.0,
         static_build: Optional[str] = None,
+        resize_jpeg_quality: int = DEFAULT_RESIZE_JPEG_QUALITY,
     ) -> None:
         self.bridge = bridge
         self.pin = pin or ACTIVE_PIN
@@ -968,6 +970,10 @@ class WSSServer:
         # issue #3150: session_id → лимитер частоты кадров (SUBSCRIBE.max_hz).
         # Отдельно от ClientSession: offer() зовётся из ROS-потоков.
         self._rate_limiters: dict[str, StreamRateLimiter] = {}
+        # issue #5788: ширина кадра камеры по сессиям (SUBSCRIBE.max_width). Кадр шире
+        # уменьшается до отправки: шлем заливает в текстуру столько точек, сколько
+        # панель занимает в кадре, а не весь 1280×720.
+        self._stream_sizer = StreamSizer(quality=resize_jpeg_quality, emit=log.info)
         # AV-27 / issue #1919 — state для preview_voice + rate-limit.
         # ADR-0055 / issue #1993: общий per-stream реестр активных audio-запросов.
         # Внутри: stream → {request_id: (ws, opened_at)}. Два стрима
@@ -1669,6 +1675,8 @@ class WSSServer:
         if not self._sessions:
             return 0
         count = 0
+        # issue #5788: сессия с max_width получает кадр своего размера, без него — как есть.
+        sized = self._stream_sizer.frame(ui_name, payload)
         for sid, session in list(self._sessions.items()):
             if not session.is_open():
                 continue
@@ -1678,7 +1686,7 @@ class WSSServer:
             ws = self._ws_by_session.get(sid)
             if ws is None:
                 continue
-            frame = encode_frame(FrameType.BINARY_FRAME, stream_id, payload)
+            frame = encode_frame(FrameType.BINARY_FRAME, stream_id, sized.for_session(sid))
             # ws.send_bytes — coroutine. Из aiohttp-loop — await напрямую;
             # из другого потока — call_soon_threadsafe (Phase 1.5).
             # issue #3150: SUBSCRIBE.max_hz — ранний кадр в слот ожидания.
@@ -1877,6 +1885,7 @@ class WSSServer:
         self._sessions[session.session_id] = session
         self._ws_by_session[session.session_id] = ws
         self._rate_limiters[session.session_id] = StreamRateLimiter()
+        self._stream_sizer.open_session(session.session_id)
 
     def _unregister_session(self, session: ClientSession) -> None:
         # Освободить stream_id'ы этой сессии.
@@ -1910,6 +1919,7 @@ class WSSServer:
         self._sessions.pop(session.session_id, None)
         self._ws_by_session.pop(session.session_id, None)
         self._rate_limiters.pop(session.session_id, None)
+        self._stream_sizer.close_session(session.session_id)
         self._supervisor_commands.forget(session.session_id)
 
     async def _on_hello(
@@ -2025,6 +2035,9 @@ class WSSServer:
         }
         if max_hz is not None:
             ack["max_hz"] = max_hz
+        # issue #5788: max_width — тоже необязательный и тоже обновляется повторным
+        # SUBSCRIBE; в ack он есть, только когда кадр этого потока уменьшается.
+        ack.update(self._stream_sizer.subscribe(session.session_id, topic, payload_obj.get("max_width")))
         await self._send(ws, FrameType.JSON_EVENT, 0, ack)
         # voice_state: эмитим актуальный snapshot floor-а сразу при подписке
         # (а не ждём первого события) — UI должен сразу показать «робот
@@ -2091,6 +2104,7 @@ class WSSServer:
         limiter = self._rate_limiters.get(session.session_id)
         if limiter is not None:
             limiter.remove(topic)
+        self._stream_sizer.unsubscribe(session.session_id, topic)
 
     async def _on_json_event(
         self,

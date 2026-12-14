@@ -490,3 +490,166 @@ describe("ожидание: оператор не смотрит (issue #5718)",
     expect(notified).toBe(1);
   });
 });
+
+// ────────────────────────── ширина кадра (#5788) ──────────────────────────
+
+class WidthTransport implements SubscriptionTransport {
+  calls: string[] = [];
+  subscribe(topic: string, maxHz: number | null, maxWidth: number | null): void {
+    this.calls.push(`sub ${topic} hz=${maxHz ?? "-"} w=${maxWidth ?? "-"}`);
+  }
+  unsubscribe(topic: string): void {
+    this.calls.push(`unsub ${topic}`);
+  }
+}
+
+describe("stream width (#5788)", () => {
+  it("the first SUBSCRIBE carries the width chosen before the socket came up", () => {
+    const m = make();
+    m.setMaxWidth("camera_rear", 800);
+    const t = new WidthTransport();
+    m.attach(t);
+    expect(t.calls).toContain("sub camera_rear hz=- w=800");
+    expect(t.calls).toContain("sub camera_ceiling hz=- w=-");
+    expect(t.calls).toContain("sub lidar_2d hz=- w=-");
+  });
+
+  it("a new width re-subscribes that topic only and keeps its rate", () => {
+    const m = make();
+    m.setMaxHz("camera_rear", 5);
+    const t = new WidthTransport();
+    m.attach(t);
+    t.calls = [];
+    m.setMaxWidth("camera_rear", 800);
+    expect(t.calls).toEqual(["sub camera_rear hz=5 w=800"]);
+    t.calls = [];
+    m.setMaxWidth("camera_rear", 1280);
+    expect(t.calls).toEqual(["sub camera_rear hz=5 w=1280"]);
+    expect(m.maxWidth("camera_rear")).toBe(1280);
+  });
+
+  it("the same width again sends nothing", () => {
+    const m = make();
+    const t = new WidthTransport();
+    m.attach(t);
+    m.setMaxWidth("camera_rear", 800);
+    t.calls = [];
+    m.setMaxWidth("camera_rear", 800);
+    m.setMaxWidth("camera_rear", 800.4);
+    expect(t.calls).toEqual([]);
+  });
+
+  it("null lifts the width: the frame comes as is", () => {
+    const m = make();
+    const t = new WidthTransport();
+    m.attach(t);
+    m.setMaxWidth("camera_rear", 800);
+    t.calls = [];
+    m.setMaxWidth("camera_rear", null);
+    expect(t.calls).toEqual(["sub camera_rear hz=- w=-"]);
+    expect(m.maxWidth("camera_rear")).toBeNull();
+  });
+
+  it("garbage means the frame as is", () => {
+    const m = make();
+    m.setMaxWidth("camera_rear", 800);
+    for (const bad of [0, -640, Number.NaN, Number.POSITIVE_INFINITY]) {
+      m.setMaxWidth("camera_rear", 800);
+      m.setMaxWidth("camera_rear", bad);
+      expect(m.maxWidth("camera_rear")).toBeNull();
+    }
+  });
+
+  it("streams without pictures have no width", () => {
+    const m = make();
+    const t = new WidthTransport();
+    m.attach(t);
+    t.calls = [];
+    m.setMaxWidth("lidar_2d", 800);
+    m.setMaxWidth("map_2d", 800);
+    expect(t.calls).toEqual([]);
+    expect(m.maxWidth("lidar_2d")).toBeNull();
+  });
+
+  it("is not an operator setting: the profile stays, nothing is saved, the panel is not redrawn", () => {
+    const storage = new MemStorage();
+    const m = make(storage);
+    m.applyProfile("internet");
+    const saved = storage.data.get(SUBSCRIPTIONS_STORAGE_KEY);
+    let redraws = 0;
+    m.onChange(() => {
+      redraws += 1;
+    });
+    m.setMaxWidth("camera_rear", 800);
+    expect(m.profile()).toBe("internet");
+    expect(storage.data.get(SUBSCRIPTIONS_STORAGE_KEY)).toBe(saved);
+    expect(redraws).toBe(0);
+  });
+
+  it("a rate change keeps the width", () => {
+    const m = make();
+    const t = new WidthTransport();
+    m.attach(t);
+    m.setMaxWidth("camera_rear", 800);
+    t.calls = [];
+    m.cycleRate("camera_rear");
+    expect(t.calls).toEqual(["sub camera_rear hz=15 w=800"]);
+  });
+
+  it("standby drops the stream, the return brings it back with the same width", () => {
+    const m = new SubscriptionManager({
+      topics: TOPICS,
+      mainVideoTopic: "camera_rear",
+      serviceTopics: ["robot_status", "voice_state"],
+      storage: null
+    });
+    const t = new WidthTransport();
+    m.attach(t);
+    m.setMaxWidth("camera_rear", 800);
+    t.calls = [];
+    m.setStandby(true);
+    expect(t.calls).toContain("unsub camera_rear");
+    t.calls = [];
+    m.setStandby(false);
+    expect(t.calls).toContain("sub camera_rear hz=- w=800");
+  });
+
+  it("a width chosen in standby goes out with the return", () => {
+    const m = new SubscriptionManager({
+      topics: TOPICS,
+      mainVideoTopic: "camera_rear",
+      serviceTopics: ["robot_status", "voice_state"],
+      storage: null
+    });
+    const t = new WidthTransport();
+    m.attach(t);
+    m.setStandby(true);
+    t.calls = [];
+    m.setMaxWidth("camera_rear", 640);
+    expect(t.calls).toEqual([]);
+    m.setStandby(false);
+    expect(t.calls).toContain("sub camera_rear hz=- w=640");
+  });
+
+  it("a new socket gets the width again", () => {
+    const m = make();
+    m.attach(new WidthTransport());
+    m.setMaxWidth("camera_rear", 800);
+    m.detach();
+    const t = new WidthTransport();
+    m.attach(t);
+    expect(t.calls).toContain("sub camera_rear hz=- w=800");
+  });
+
+  it("a switched-off stream is not subscribed because of a width", () => {
+    const m = make();
+    const t = new WidthTransport();
+    m.attach(t);
+    m.setEnabled("camera_rear", false);
+    t.calls = [];
+    m.setMaxWidth("camera_rear", 800);
+    expect(t.calls).toEqual([]);
+    m.setEnabled("camera_rear", true);
+    expect(t.calls).toEqual(["sub camera_rear hz=- w=800"]);
+  });
+});

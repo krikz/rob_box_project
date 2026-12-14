@@ -16,6 +16,7 @@ import type * as THREE from "three";
 import { Connection, type ConnectionOptions } from "./wire/connection";
 import { createCaptainBridge, MAIN_SCREEN_TOPIC, type BridgeUploadStats } from "./scene/captain_bridge";
 import { surroundingsFromSearch } from "./scene/bridge_backdrop";
+import { parseStreamWidthOverride } from "./scene/video_lod";
 import { buildClientReport, RenderReportCollector, REPORT_INTERVAL_MS } from "./diag/render_report";
 import {
   SubscriptionManager,
@@ -552,9 +553,19 @@ export function bootstrap(opts: BootstrapOptions): {
   // консоли (issues #5539, #5579): кадры, заливки текстур, пауза таймера ping.
   const renderReport = new RenderReportCollector();
 
+  // issue #5788: ширина видеопотока по размеру панели в кадре. Сцена считает её с первого кадра — раньше, чем
+  // создан менеджер подписок, поэтому до него значения ждут здесь.
+  const streamWidthsWaiting = new Map<string, number | null>();
+  let applyStreamWidth = (topic: string, maxWidth: number | null): void => {
+    streamWidthsWaiting.set(topic, maxWidth);
+  };
+
   const bridge = createCaptainBridge({
     canvas: opts.canvas,
     enableXr: true,
+    onStreamWidth: (topic, maxWidth) => applyStreamWidth(topic, maxWidth),
+    // `?cam_w=800` держит ширину на всех видеопотоках, `?cam_w=full` — кадр как есть (опыт в шлеме).
+    streamWidthOverride: parseStreamWidthOverride(typeof window !== "undefined" ? window.location.search : ""),
     // issue #5663: вид окружения — из адреса (`?env=room` — прежняя комната).
     surroundings: surroundingsFromSearch(typeof window !== "undefined" ? window.location.search : ""),
     onFrame: (nowMs, renderMs, stray) => renderReport.noteFrame(nowMs, renderMs, stray),
@@ -820,6 +831,14 @@ export function bootstrap(opts: BootstrapOptions): {
   };
   subs.onChange(renderSubs);
   renderSubs();
+  // issue #5788: теперь ширину есть куда нести. Строка в журнал — по ней в журнале консоли видно, какой размер
+  // выбрала страница в шлеме.
+  applyStreamWidth = (topic, maxWidth) => {
+    journal.note(`поток ${topic}: кадр ${maxWidth === null ? "как есть" : `не шире ${maxWidth}`}`);
+    subs.setMaxWidth(topic, maxWidth);
+  };
+  for (const [topic, maxWidth] of streamWidthsWaiting) applyStreamWidth(topic, maxWidth);
+  streamWidthsWaiting.clear();
   // issue #5718: оператор не смотрит (шлем снят, страница в фоне) дольше 15 с — потоки для глаз не тянем с робота.
   // Признаки приходят событиями, ожидание наступает по времени — поэтому сверка идёт и по событию, и по тику.
   const presence = new ViewerPresence();
@@ -1610,7 +1629,7 @@ export function bootstrap(opts: BootstrapOptions): {
             // включённые потоки с их max_hz.
             const c = conn!;
             subs.attach({
-              subscribe: (topic, maxHz) => c.subscribe(topic, undefined, { maxHz }),
+              subscribe: (topic, maxHz, maxWidth) => c.subscribe(topic, undefined, { maxHz, maxWidth }),
               unsubscribe: (topic) => c.unsubscribe(topic)
             });
             // AV-27: если picker открыт (например, разрыв случился при

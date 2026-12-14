@@ -842,4 +842,41 @@ describe("Connection subscribe max_hz (issue #3150)", () => {
     conn.subscribe("camera_rear", "med");
     expect(subscribeFrames(client)).toEqual([{ topic: "camera_rear", quality: "med" }]);
   });
+
+  it("sends max_width, resends only when the width changes (issue #5788)", async () => {
+    const { conn, client, server } = await connectPair();
+    conn.subscribe("camera_rear", undefined, { maxHz: null, maxWidth: 800 });
+    await ack(server, "camera_rear", 0x1001);
+    conn.subscribe("camera_rear", undefined, { maxHz: null, maxWidth: 800 }); // та же ширина — тишина
+    conn.subscribe("camera_rear"); // ширина не важна — тишина
+    conn.subscribe("camera_rear", undefined, { maxWidth: 1280 });
+    conn.subscribe("camera_rear", undefined, { maxWidth: null }); // кадр как есть
+    expect(subscribeFrames(client)).toEqual([
+      { topic: "camera_rear", max_width: 800 },
+      { topic: "camera_rear", max_width: 1280 },
+      { topic: "camera_rear" }
+    ]);
+  });
+
+  it("a repeated SUBSCRIBE carries what did not change — the server reads each one whole (issue #5788)", async () => {
+    const { conn, client, server } = await connectPair();
+    conn.subscribe("camera_rear", undefined, { maxHz: 5, maxWidth: 800 });
+    await ack(server, "camera_rear", 0x1001);
+    conn.subscribe("camera_rear", undefined, { maxWidth: 640 }); // меняется только ширина
+    conn.subscribe("camera_rear", undefined, { maxHz: 2 }); // меняется только частота
+    expect(subscribeFrames(client)).toEqual([
+      { topic: "camera_rear", max_hz: 5, max_width: 800 },
+      { topic: "camera_rear", max_hz: 5, max_width: 640 },
+      { topic: "camera_rear", max_hz: 2, max_width: 640 }
+    ]);
+  });
+
+  it("UNSUBSCRIBE forgets the width (issue #5788)", async () => {
+    const { conn, client, server } = await connectPair();
+    conn.subscribe("camera_rear", undefined, { maxHz: 5, maxWidth: 800 });
+    await ack(server, "camera_rear", 0x1001);
+    conn.unsubscribe("camera_rear");
+    conn.subscribe("camera_rear");
+    expect(subscribeFrames(client)).toEqual([{ topic: "camera_rear", max_hz: 5, max_width: 800 }, { topic: "camera_rear" }]);
+  });
 });

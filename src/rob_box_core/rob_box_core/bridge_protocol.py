@@ -760,9 +760,13 @@ EVENTS: tuple[EventSpec, ...] = (
             "topic": "str",
             "stream_id": "int",
             "quality": "str",
-            "kind": "str?", "max_hz": "float?",}),
+            "kind": "str?", "max_hz": "float?", "max_width": "int?",}),
         subprotocol="any",
-        description="Подтверждение SUBSCRIBE (§6). max_hz — действующий лимит частоты кадров (issue #3150); поля нет = без лимита.",
+        description=(
+            "Подтверждение SUBSCRIBE (§6). max_hz — действующий лимит частоты кадров (issue #3150); "
+            "поля нет = без лимита. max_width — действующая наибольшая ширина кадра камеры, точек "
+            "(issue #5788); поля нет = кадр идёт как есть."
+        ),
     ),
     EventSpec(
         name="subscribe_nack",
