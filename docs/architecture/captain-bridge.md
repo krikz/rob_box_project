@@ -157,7 +157,7 @@ THREE.Scene
 ├── Status HUD (text-sprite слева вверху: BAT / WIFI / SPD / RTT / MODE)
 ├── Hover frame (hover_frame.ts: рамка на кнопке под лучом)
 └── TTS picker menu (AV-27: header + строки голосов + APPLY/STOP/CLOSE + footer,
-       renderOrder 20 — тот же слой глубины, что у stream_menu)
+       renderOrder 20 — поверх видеопанелей)
 ```
 
 LiDAR строится от начала координат сцены — это `base_link` робота, то есть
@@ -170,6 +170,16 @@ ROS→сцена: «вперёд робота» (+x REP-103) = −Z сцены, 
 `camera_oak_color` (0x1003) на панель не выводится: это тот же сенсор, что
 и на экране-стене (`camera_rear` = 0x1001 через ROS). Панель глубины стоит на
 +108° — за крылом ТАРС 2 (его сектор 34°…88°).
+
+**У каждой камеры своё место, выбора потока нет (issue #5750).** Камер у робота три: цветная — на экране-стене,
+потолочная — над головой, глубина — на боковой панели. До 14.12.2026 нажатие на боковую панель открывало меню
+всех видеопотоков из `stream_list`, и ни один вариант, кроме самой глубины, не работал: у `camera_front` и
+`camera_oak_color` нет источника (консоль подтверждает подписку, кадров нет), а кадры `camera_rear` и
+`camera_ceiling` уходят только своему экрану — на панели замирал последний кадр глубины. Меню убрано: нажатие на
+видеопанель ничего не выбирает, панель двигают перетаскиванием. Если в сохранённой раскладке на боковой панели
+остался другой поток, при загрузке ей возвращается глубина, а место и размер, заданные оператором, остаются
+(`restrictPanelTopics`, `scene/panel_layout_store.ts`). Появится четвёртая камера — ей нужно своё место в сцене,
+а не строка в меню.
 
 Camera: `PerspectiveCamera(70°, aspect, 0.05, 50)` в позиции
 `(0, 1.6, 0)` — высота глаз ~1.6 м. Y-offset для panels — та же высота
@@ -635,8 +645,7 @@ arm-стейтом и voice-режимом. `currentVoice` / `currentPreset` н�
 
 Отрисовка — `scene/tts_picker_menu.ts`: каждая интерактивная зона это
 отдельный меш с canvas-текстурой и целью указателя `tts:*` (`voice:<id>`,
-`preview:<id>`, `apply`, `stop`, `close`, `launch`) — тот же приём, что в
-`stream_menu.ts`, включая `renderOrder = 20`. Мёртвые кнопки (`APPLY` без
+`preview:<id>`, `apply`, `stop`, `close`, `launch`), `renderOrder = 20`. Мёртвые кнопки (`APPLY` без
 выбора, `STOP` без preview) в PointerSystem не регистрируются: кнопка,
 которая ловит луч и ничего не делает, обманывает оператора.
 
@@ -664,7 +673,7 @@ Captain Bridge использует subprotocol `robbox-quest-v1`. Полная 
 | Категория | Команды | События |
 |---|---|---|
 | **Стримы** | `subscribe`, `unsubscribe`, `stream_list` | `subscribe_ack`, `subscribe_nack`, `stream_list` |
-| **Видео** | `set_panel_topic`, `stream_select` | `stream_select_ack` |
+| **Видео** | `set_panel_topic`, `stream_select` — в протоколе есть, мостик их не шлёт (#5750: у панели свой поток) | `stream_select_ack` |
 | **Teleop** | `teleop_twist`, `stop_emergency` | `safety_stop` |
 | **Голос** | `voice_mode`, `voice_ptt_start`/`_stop`, `set_voice`, `list_voices`, `preview_voice` | `voice_mode_ack`, `voice_state`, `voice_list`, `voice_set_ack`/`_nack`, `preview_voice_audio`/`_done`/`_error` |
 | **System** | `ping`, `admin_logs`, `admin_logs_stop` | `pong`, `heartbeat`, `robot_alert`, `admin_logs_chunk`/`_end` |

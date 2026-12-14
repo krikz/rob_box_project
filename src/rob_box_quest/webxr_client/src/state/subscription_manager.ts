@@ -277,19 +277,6 @@ export class SubscriptionManager {
   }
 
   /**
-   * Панель сменила стрим через меню: новый topic наследует настройки
-   * старого (оператор настраивал «слот», а не имя топика). Старый остаётся,
-   * только если его ещё показывает другая панель.
-   */
-  replaceTopic(oldTopic: string, newTopic: string, keepOld: boolean): void {
-    const inherited = this.configs.get(oldTopic) ?? { enabled: true, maxHz: null };
-    if (!this.configs.has(newTopic)) this.addTopic(newTopic, oldTopic);
-    this.configs.set(newTopic, { ...inherited, enabled: true });
-    if (!keepOld) this.removeTopic(oldTopic);
-    this.commit();
-  }
-
-  /**
    * Набор видеотопиков сцены сменился целиком (сброс раскладки — R):
    * новые топики добавляются с настройками текущего профиля, видеотопики,
    * которых сцена больше не показывает, убираются (их UNSUBSCRIBE уйдёт

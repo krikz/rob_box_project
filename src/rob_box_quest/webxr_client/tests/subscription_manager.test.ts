@@ -129,28 +129,18 @@ describe("transport sync", () => {
     expect(t2.calls).toHaveLength(5);
   });
 
-  it("replaceTopic carries the slot config and drops unused old topic", () => {
-    const m = make();
-    m.applyProfile("internet");
-    const t = new FakeTransport();
-    m.attach(t);
-    t.calls = [];
-    m.replaceTopic("camera_rear", "camera_front", false);
-    expect(m.config("camera_front")).toEqual({ enabled: true, maxHz: 5 });
-    expect(m.config("camera_rear")).toBeUndefined();
-    expect(t.calls).toEqual(["unsub camera_rear", "sub camera_front 5"]);
-    expect(m.topics()[0]).toBe("camera_front");
-  });
 });
 
 describe("layout reset (R) — setVideoTopics", () => {
   it("new panel topics get subscribed, dropped video topics unsubscribed; non-video untouched", () => {
-    const m = make();
+    // Сцена показывала camera_front на боковой панели, сброс раскладки вернул camera_oak_depth.
+    const m = new SubscriptionManager({
+      topics: TOPICS.map((topic) => (topic === "camera_oak_depth" ? "camera_front" : topic)),
+      mainVideoTopic: "camera_rear",
+      storage: null
+    });
     const t = new FakeTransport();
     m.attach(t);
-    t.calls = [];
-    // Панель показывала camera_front (сменили меню), сброс вернул camera_oak_depth.
-    m.replaceTopic("camera_oak_depth", "camera_front", false);
     t.calls = [];
     m.setVideoTopics(["camera_rear", "camera_ceiling", "camera_oak_depth"]);
     expect(t.calls).toEqual(["unsub camera_front", "sub camera_oak_depth -"]);

@@ -9,6 +9,7 @@ import {
   applyLayout,
   createLayoutSaver,
   parseLayout,
+  restrictPanelTopics,
   serializeLayout,
   PANEL_LAYOUT_STORAGE_KEY,
   type LayoutStorage
@@ -31,7 +32,6 @@ import { createPointerBeam, type PointerBeamHandle } from "../interaction/pointe
 import { resizeSize } from "../interaction/pointer_math";
 import { createNavLayer, type NavLayerHandle } from "../nav/nav_layer";
 import type { NavCancelCmd, NavGoalCmd } from "../wire/protocol_generated";
-import { createStreamMenu, topicFromTargetId, type StreamMenuHandle, type StreamMenuRow } from "./stream_menu";
 import { createTtsPickerMenu, TTS_MENU_HEIGHT_M, type TtsPickerMenuHandle } from "./tts_picker_menu";
 import {
   CONSOLE_DRAG_MIN_Y_M,
@@ -131,6 +131,19 @@ const SCREEN_FRAME_MAX_METALNESS = 0.35;
 // `camera_oak_color` сюда не берём — это тот же сенсор, что и на
 // экране-стене (registry: 0x1001 через ROS vs 0x1003 через depthai).
 export const SIDE_PANEL_TOPICS = ["camera_oak_depth"] as const;
+
+/**
+ * Потоки, которые могли остаться в сохранённой раскладке боковых панелей (issue #5750): до 14.12.2026 панель
+ * открывала меню со всеми видеопотоками консоли, и выбранный поток сохранялся вместе с местом панели. По этому
+ * списку раскладку читаем; на панель при этом возвращается её собственный поток (`restrictPanelTopics`).
+ */
+export const STORED_PANEL_TOPICS: ReadonlySet<string> = new Set([
+  "camera_rear",
+  "camera_front",
+  "camera_oak_color",
+  "camera_oak_depth",
+  "camera_ceiling"
+]);
 
 // Углы боковых панелей. Фронт до ±88° занят экраном-стеной и крыльями
 // TARS (tarsWingSectorDeg), поэтому depth стоит справа ЗА крылом TARS2:
@@ -328,11 +341,6 @@ export function hudStripBezel(): HudBezelRect {
 export interface CaptainBridgeOptions {
   canvas: HTMLCanvasElement;
   enableXr?: boolean;
-  /**
-   * Панель сменила топик через меню выбора стрима (R10). Клиент сам
-   * решает, что делать с подписками: сцена про WSS ничего не знает.
-   */
-  onPanelTopicChange?(panelId: string, oldTopic: string, newTopic: string): void;
   /**
    * Сброс раскладки (R) пересоздал панели с топиками по умолчанию — набор
    * видеотопиков сцены мог поменяться целиком (#3150: менеджер подписок
@@ -545,14 +553,8 @@ export interface CaptainBridgeHandle {
    */
   nav: NavLayerHandle;
   /**
-   * Каталог доступных стримов (из `stream_list`) — наполняет меню выбора
-   * стрима, которое всплывает по клику на панель.
-   */
-  setAvailableStreams(rows: StreamMenuRow[]): void;
-  /**
    * AV-27: 3D-меню TTS picker'а. Сцена только рисует и ловит клики —
-   * состояние и WS-команды живут в `main.ts` (тот же контракт, что у
-   * `onPanelTopicChange`: сцена про WSS ничего не знает).
+   * состояние и WS-команды живут в `main.ts`: сцена про WSS ничего не знает.
    */
   renderTtsPicker(state: TtsPickerState): void;
   /** Открыть меню TTS picker'а (рядом с экраном-стеной). */
@@ -678,15 +680,6 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   const layoutSaver = layoutStorage
     ? createLayoutSaver(layoutStorage, opts.layoutSaveDebounceMs ?? 500)
     : null;
-  // Реестр известных топиков: наполняется из stream_list (см.
-  // setAvailableStreams ниже). До первого ответа сервера — содержит
-  // дефолтные топики панелей и mainScreen, чтобы parseLayout мог
-  // принять сохранённую раскладку сразу после старта.
-  const knownTopics = new Set<string>([
-    MAIN_SCREEN_TOPIC,
-    CEILING_SCREEN_TOPIC,
-    ...SIDE_PANEL_TOPICS
-  ]);
 
   /**
    * Восстановить раскладку из store. Возвращает true, если что-то
@@ -702,19 +695,15 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   function applyStoredLayout(): boolean {
     if (!layoutStorage) return false;
     const raw = layoutStorage.getItem(PANEL_LAYOUT_STORAGE_KEY);
-    const parsed = parseLayout(raw, knownTopics);
+    const parsed = parseLayout(raw, STORED_PANEL_TOPICS);
     if (!parsed) return false;
-    // Потолочная камера переехала со боковой панели на собственный экран
-    // над оператором. У тех, кто уже летал на мостике, в localStorage
-    // лежит старая раскладка с панелью camera_ceiling — восстановив её,
-    // мы показали бы один и тот же поток дважды. Панель отбрасываем,
-    // остальную раскладку оператора сохраняем.
-    const panels = parsed.panels.filter((p) => p.topic !== CEILING_SCREEN_TOPIC);
-    if (panels.length !== parsed.panels.length) {
+    // У боковой панели свой поток, и выбрать другой больше нечем (issue #5750). В сохранённой раскладке
+    // другой поток мог остаться от прежнего меню панели или от времён, когда потолочная камера жила на
+    // боковой панели: такая панель получает свой поток, а место и размер, заданные оператором, остаются.
+    const panels = restrictPanelTopics(parsed.panels, SIDE_PANEL_TOPICS);
+    if (panels.some((panel, index) => panel !== parsed.panels[index]) || panels.length !== parsed.panels.length) {
       // eslint-disable-next-line no-console
-      console.info(
-        "[captain_bridge] dropped stored camera_ceiling panel — поток теперь на потолочном экране"
-      );
+      console.info("[captain_bridge] сохранённая раскладка приведена к потокам боковых панелей");
     }
     if (panels.length === 0) return false;
     applyLayout({ ...parsed, panels }, panelMgr);
@@ -750,16 +739,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
         }
         // AV-27: клик по TTS picker'у (вкладка VOICE, строка, PREVIEW,
         // APPLY, STOP, CLOSE) — раньше всего остального: его цели живут
-        // на том же слое указателя, что панели и stream_menu.
+        // на том же слое указателя, что панели.
         const ttsTarget = parseTtsTargetId(id);
         if (ttsTarget !== null) {
           handleTtsTarget(ttsTarget);
-          return;
-        }
-        // Клик по строке меню — смена стрима выбранной панели.
-        const menuTopic = topicFromTargetId(id);
-        if (menuTopic !== null) {
-          applyMenuChoice(menuTopic);
           return;
         }
         // Клик по кнопке панели супервизора (R14): маршрутизируем в
@@ -775,15 +758,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           opts.onSupervisorAction?.(action, supervisorPanel);
           return;
         }
-        // Нажатие на фон пульта «ГОЛОС» без перетаскивания — не выбор
-        // видеопанели: иначе оно снимало бы выбор с панели, оставляя её меню.
-        if (id === PIPELINE_DRAG_TARGET_ID) return;
-        // Клик по панели — выбор + меню стримов (повторный клик закрывает).
-        const already = panelMgr.get(id)?.selected ?? false;
-        panelMgr.select(already ? null : id);
-        if (already) closeStreamMenu();
-        else openStreamMenu(id);
-        refreshHighlights();
+        // Нажатие на видеопанель или на фон пульта «ГОЛОС» ничего не выбирает (issue #5750): у панели
+        // один поток — свой, меню выбора нет. Панель и пульт двигают перетаскиванием (onDrag).
       },
       onDrag: (id, position) => {
         // Фон панели голосового пайплайна — ручка перетаскивания.
@@ -827,7 +803,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
 
   // 3D-панель управления режимами аватара (R14). Каждая кнопка — отдельный
   // меш, raycaster из PointerSystem ловит её по prefix `sup:`. Сама панель
-  // не перекрывается stream_menu (renderOrder=15 < 20) и не участвует в
+  // рисуется под меню голосов (renderOrder=15 < 20) и не участвует в
   // PanelManager-геометрии (это не видео-панель с потоком).
   const supervisorPanel = createSupervisorPanel();
   consoleRig.add(supervisorPanel.object);
@@ -1352,68 +1328,6 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     opts.onVideoTopicsReset?.(videoTopics());
   }
 
-  // ---------- меню выбора стрима (R10) ----------
-
-  let streamMenu: StreamMenuHandle | null = null;
-  let menuPanelId: string | null = null;
-
-  function setAvailableStreams(rows: StreamMenuRow[]): void {
-    closeStreamMenu();
-    streamMenu?.dispose();
-    if (streamMenu) scene.remove(streamMenu.object);
-    // В меню только видео: лидар и robot_status на панель не положишь.
-    const videoRows = rows.filter((r) => r.topic.startsWith("camera_"));
-    streamMenu = videoRows.length > 0 ? createStreamMenu(videoRows) : null;
-    if (streamMenu) scene.add(streamMenu.object);
-    // AV-25: пополняем реестр известных топиков — теперь parseLayout
-    // примет сохранённую раскладку, даже если в ней ещё незнакомый
-    // серверу топик (например, добавленная камера между стартом и
-    // приходом stream_list).
-    for (const r of rows) knownTopics.add(r.topic);
-  }
-
-  function openStreamMenu(panelId: string): void {
-    const state = panelMgr.get(panelId);
-    if (!streamMenu || !state) return;
-    closeStreamMenu();
-    menuPanelId = panelId;
-    streamMenu.show(
-      new THREE.Vector3(state.position.x, state.position.y, state.position.z),
-      Math.atan2(state.facing.x, state.facing.z),
-      state.topic
-    );
-    // Цели регистрируем только на время показа: скрытый меш всё равно
-    // ловил бы луч, и оператор кликал бы в невидимое меню.
-    for (const t of streamMenu.targets()) {
-      pointer.addTarget({ id: t.id, object: t.object, draggable: false, modal: true });
-    }
-  }
-
-  function closeStreamMenu(): void {
-    if (!streamMenu) return;
-    for (const t of streamMenu.targets()) pointer.removeTarget(t.id);
-    streamMenu.hide();
-    menuPanelId = null;
-  }
-
-  function applyMenuChoice(topic: string): void {
-    const panelId = menuPanelId;
-    if (!panelId) return;
-    const state = panelMgr.get(panelId);
-    closeStreamMenu();
-    if (!state || state.topic === topic) return;
-    const oldTopic = state.topic;
-    panelMgr.switchStream(panelId, topic);
-    const next = panelMgr.get(panelId);
-    const vp = videoPanels.get(panelId);
-    if (next && vp) {
-      vp.setState(next);
-      vp.setLabel(next.topic);
-      vp.setPlaceholder(videoPlaceholders.get(next.topic) ?? null);
-    }
-    opts.onPanelTopicChange?.(panelId, oldTopic, topic);
-  }
-
   // Видимый луч + курсор в точке попадания. Держим на уровне сцены, а не
   // как child контроллера: PointerSystem считает попадание в мировых
   // координатах, и рисовать надо ровно то, что он посчитал.
@@ -1478,7 +1392,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   function openTtsPicker(): void {
     if (ttsPicker.isVisible()) return;
     // Ставим меню на точку привязки, чтобы оно оказалось на том же
-    // радиусе и повороте, что панели (глубина слоя как у stream_menu).
+    // радиусе и повороте, что панели.
     const p = TTS_MENU_ANCHOR;
     ttsPicker.show(new THREE.Vector3(p.x, p.y, p.z), 0);
     syncTtsTargets();
@@ -1764,7 +1678,6 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     lidar.dispose();
     floorOverlay.dispose();
     navLayer.dispose();
-    streamMenu?.dispose();
     ttsPicker.dispose();
     pointerBeam.dispose();
     hoverFrame.dispose();
@@ -1809,7 +1722,6 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     setVideoPlaceholder,
     tars1Panel,
     tars2Panel,
-    setAvailableStreams,
     renderTtsPicker,
     openTtsPicker,
     openTtsPickerNearPipeline,
