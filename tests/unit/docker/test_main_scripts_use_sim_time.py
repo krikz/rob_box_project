@@ -111,6 +111,7 @@ SIM_SWITCHES = (
     "RTABMAP_ODOM_LOG_LEVEL",
     "RTABMAP_TAG_GATE",
     "RTABMAP_TAG_POSE_CHECK",
+    "RTABMAP_WHEEL_ODOM_TOPIC",
 )
 
 #: Срок одного запуска скрипта на стенде. Ждать стенду нечего: sleep, wait и команды ROS подменены, запуск идёт
@@ -129,10 +130,13 @@ RTABMAP_STOP = " sigterm_timeout:=120 sigkill_timeout:=10"
 RTABMAP_ODOM_LOG = " odom_log_level:=warn"
 # #5323: сторож позы — свой узел рядом с rtabmap; команды launch он не меняет. В RTABMAP_ARGS нет
 # database_path:=, поэтому и --default-db нет. В симе узел получает то же время, что и остальные.
-RTABMAP_POSE_KEEPER = (
+RTABMAP_POSE_KEEPER_KEYS = (
     "RUN: python3 /scripts/pose_keeper.py supervise --state /maps/.last_pose.json "
     "--start-mode localization --active-db-state /maps/.active_db"
 )
+# #5379: счисление по колёсам — тема колёсной одометрии последним ключом сторожа, перед аргументами ROS.
+RTABMAP_WHEEL_KEY = " --wheel-odom-topic /diff_drive_controller/odom"
+RTABMAP_POSE_KEEPER = RTABMAP_POSE_KEEPER_KEYS + RTABMAP_WHEEL_KEY
 RTABMAP_POSE_KEEPER_SIM = RTABMAP_POSE_KEEPER + " --ros-args -p use_sim_time:=true"
 
 
@@ -296,7 +300,31 @@ def test_rtabmap_pose_keeper_gets_the_database_of_the_service_command():
     args = RTABMAP_ARGS + ["database_path:=/maps/rtabmap.db"]
     r = run_script("rtabmap/start_rtabmap.sh", args=args)
     assert r.returncode == 0, r.stdout
-    assert RTABMAP_POSE_KEEPER + " --default-db /maps/rtabmap.db" in commands(r.stdout)
+    assert RTABMAP_POSE_KEEPER_KEYS + " --default-db /maps/rtabmap.db" + RTABMAP_WHEEL_KEY in commands(r.stdout)
+
+
+# ── Счисление по колёсам (#5379): тема колёсной одометрии для сторожа позы ──
+
+
+def test_rtabmap_pose_keeper_gets_another_wheel_odometry_topic():
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_WHEEL_ODOM_TOPIC": "/wheel/odom"}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert RTABMAP_POSE_KEEPER_KEYS + " --wheel-odom-topic /wheel/odom" in commands(r.stdout)
+
+
+def test_rtabmap_pose_keeper_runs_without_dead_reckoning_when_it_is_switched_off():
+    # Запасной выход на роботе: off — ключ с пустой темой, сторож работает как до счисления.
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_WHEEL_ODOM_TOPIC": "off"}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert RTABMAP_POSE_KEEPER_KEYS + " --wheel-odom-topic " in commands(r.stdout)
+    assert "/diff_drive_controller/odom" not in r.stdout
+
+
+def test_rtabmap_wheel_odometry_key_stands_before_the_ros_arguments_of_the_pose_keeper():
+    # Всё после --ros-args сторож отдаёт rclpy: ключ темы там пропал бы.
+    r = run_script("rtabmap/start_rtabmap.sh", {"USE_SIM_TIME": "true"}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert RTABMAP_POSE_KEEPER_KEYS + RTABMAP_WHEEL_KEY + " --ros-args -p use_sim_time:=true" in commands(r.stdout)
 
 
 # ── Заслонка меток (#5404): узел слушает метки через узел сторожа ──────────
@@ -319,7 +347,7 @@ def test_rtabmap_listens_to_the_tag_gate_and_the_pose_keeper_feeds_it():
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false tag_topic:=/rtabmap/apriltag/detections"
         + TAG_LAUNCH_TAIL
     ) in commands(r.stdout)
-    assert RTABMAP_POSE_KEEPER + TAG_GATE_KEYS in commands(r.stdout)
+    assert RTABMAP_POSE_KEEPER_KEYS + TAG_GATE_KEYS + RTABMAP_WHEEL_KEY in commands(r.stdout)
     assert "заслонка меток: узел слушает /rtabmap/apriltag/detections" in r.stdout
 
 
@@ -339,7 +367,8 @@ def test_rtabmap_tag_gate_keys_stand_before_the_ros_arguments_of_the_pose_keeper
     # Всё после --ros-args сторож отдаёт rclpy: ключи заслонки там пропали бы.
     r = run_script("rtabmap/start_rtabmap.sh", {"USE_SIM_TIME": "true"}, TAG_ARGS)
     assert r.returncode == 0, r.stdout
-    assert RTABMAP_POSE_KEEPER + TAG_GATE_KEYS + " --ros-args -p use_sim_time:=true" in commands(r.stdout)
+    keeper = RTABMAP_POSE_KEEPER_KEYS + TAG_GATE_KEYS + RTABMAP_WHEEL_KEY + " --ros-args -p use_sim_time:=true"
+    assert keeper in commands(r.stdout)
 
 
 @pytest.mark.parametrize(
