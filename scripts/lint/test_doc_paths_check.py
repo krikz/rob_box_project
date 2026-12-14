@@ -7,10 +7,12 @@ Run:
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import doc_paths_check as guard  # noqa: E402
@@ -113,6 +115,40 @@ class DocPathsCheckTest(unittest.TestCase):
         (self.root / "src" / "ros2leds").mkdir(parents=True)
         text = "[драйвер](../src/ros2leds/led_matrix_driver/README.md) [нет такого](../src/none/README.md)"
         self.assertEqual(self._doc("docs/guide.md", text), ["ссылка ../src/none/README.md"])
+
+    # ── пути, исключённые .gitignore ──────────────────────────────────────────────────────────
+
+    def _repo_with_ignores(self) -> None:
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True, capture_output=True)
+        (self.root / ".gitignore").write_text("**/.env.local\ndocker/sound/data/\n", encoding="utf-8")
+
+    def test_every_ignored_path_is_recognised_not_only_the_last_one(self) -> None:
+        """Windows, 14.12.2026: из двух исключённых путей git узнавал один - последний в списке."""
+        self._repo_with_ignores()
+        paths = ["docker/build/.env.local", "docker/sound/data/voice/quiet_start.json", "scripts/gone.sh"]
+        self.assertEqual(
+            guard.gitignored(paths), {"docker/build/.env.local", "docker/sound/data/voice/quiet_start.json"}
+        )
+        self.assertEqual(guard.gitignored(list(reversed(paths))), guard.gitignored(paths))
+        self.assertEqual(guard.gitignored([]), set())
+
+    def test_paths_reach_git_as_bytes_without_line_ending_translation(self) -> None:
+        """На Linux перевода строк нет, и прошлый тест не отличил бы текстовый stdin: сторож стоит на самом вызове."""
+        self._repo_with_ignores()
+        seen: dict = {}
+        real_run = subprocess.run
+
+        def spy(*arguments, **options):
+            seen.update(options)
+            return real_run(*arguments, **options)
+
+        with mock.patch.object(guard.subprocess, "run", spy):
+            guard.gitignored(["docker/build/.env.local", "scripts/gone.sh"])
+
+        self.assertIsInstance(seen["input"], bytes)
+        self.assertNotIn(b"\r", seen["input"])
+        self.assertNotIn(b"\n", seen["input"])
+        self.assertFalse(seen.get("text"))
 
     def test_live_documents_have_no_broken_paths_or_links(self) -> None:
         guard.ROOT = Path(__file__).resolve().parents[2]
