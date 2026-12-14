@@ -44,6 +44,7 @@ from ..core.action_outcome import (
     NAV_SERVER_UNAVAILABLE,
     NAV_SUCCEEDED,
     NAV_TIMEOUT,
+    arrival_refuted,
     classify_cancel_response,
     classify_nav_status,
     classify_service_call,
@@ -190,17 +191,20 @@ def _lock_refusal(tool, what: str) -> Optional[MCPToolResult]:
     return _nav_failure(blocked)
 
 
-def _distance_feedback(distances: List[float]):
+def _distance_feedback(distances: List[float], latest: Optional[List[float]] = None):
     """Обратная связь Nav2 → ``distance_remaining`` в ``distances`` (путь до цели в начале поездки, #4344).
 
     В списке остаётся одно число — наибольшее из пришедших (его и берёт ``start_distance``): обратная связь идёт с
     частотой дерева навигации (``bt_loop_duration`` 10 мс), а поездка с #5632 длится до потолка срока.
+    ``latest`` (#5741) — последняя обратная связь: ``[остаток пути, момент прихода по часам модуля]``.
     """
 
     def on_feedback(message) -> None:
         value = getattr(getattr(message, "feedback", None), "distance_remaining", None)
         if not isinstance(value, (int, float)):
             return
+        if latest is not None:
+            latest[:] = [float(value), time.monotonic()]
         if not distances:
             distances.append(float(value))
         elif value > distances[0]:
@@ -571,7 +575,8 @@ def _drive_to_goal(
 def _await_goal(nav_client, node, goal, mark: int, timeout: float, halt, ceiling: Optional[float], watch):
     """Отправить цель с меткой ``mark`` и дождаться исхода; правила — в :func:`_drive_to_goal`."""
     distances: List[float] = []
-    send_future = nav_client.send_goal_async(goal, feedback_callback=_distance_feedback(distances))
+    latest: List[float] = []
+    send_future = nav_client.send_goal_async(goal, feedback_callback=_distance_feedback(distances, latest))
     if not wait_future(send_future, timeout_sec=_GOAL_ACCEPT_TIMEOUT_SEC) or send_future.result() is None:
         _GOAL_LEDGER.withdrawn(mark)
         return _halt_after(_nav_failure(NAV_NO_RESPONSE), halt, NAV_NO_RESPONSE)
@@ -602,8 +607,41 @@ def _await_goal(nav_client, node, goal, mark: int, timeout: float, halt, ceiling
             result.data = {**(result.data or {}), "preempted_by": proof}
             return result
         return _halt_after(_nav_failure(outcome.kind, status), halt, outcome.kind)
-    data = nav_data(NAV_SUCCEEDED, time.monotonic() - started, start_distance(distances))
+    now = time.monotonic()
+    remaining, age = _last_feedback(latest, now)
+    if arrival_refuted(remaining, age):
+        result = _refuted_arrival(node, status, remaining, age)
+        result.data = {**result.data, "elapsed_s": round(now - started, 3), **_trip_fields(deadline, distances)}
+        return result
+    data = nav_data(NAV_SUCCEEDED, now - started, start_distance(distances))
     return MCPToolResult(success=True, data={**data, "deadline_s": round(deadline, 1)})
+
+
+def _last_feedback(latest: List[float], now: float):
+    """``(остаток пути, возраст в секундах)`` последней обратной связи Nav2; её не было — ``(None, None)``."""
+    seen = list(latest)
+    if len(seen) != 2:
+        return None, None
+    return seen[0], max(0.0, now - seen[1])
+
+
+def _refuted_arrival(node, status, remaining: float, age: float):
+    """#5741: Nav2 ответил успехом, а его же свежая обратная связь — что до цели ещё ехать: исход ``aborted``.
+
+    Так Nav2 закрывает цель, чей ``follow_path`` отменили извне. Контроллер не гасится: робота остановил тот, кто
+    отменил, а отмена «всех целей ``follow_path``» сняла бы поездку, которая могла начаться следом.
+    """
+    said = f"Nav2 ответил SUCCEEDED, хотя за {age:.2f} с до этого сообщал: до цели {remaining:.1f} м пути"
+    node.get_logger().warning(f"#5741 {said} (follow_path отменён извне?): исход aborted, контроллер не гашу")
+    result = _nav_failure(NAV_ABORTED, status)
+    result.error = said
+    result.data = {
+        **(result.data or {}),
+        "refuted_success": True,
+        "remaining_m": round(remaining, 3),
+        "feedback_age_s": round(age, 3),
+    }
+    return result
 
 
 def _arrived_message(result: MCPToolResult, where: str) -> str:
