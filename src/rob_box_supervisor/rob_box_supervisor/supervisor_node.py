@@ -1880,13 +1880,16 @@ class AvatarSupervisor(Node):
                 ROSMCPToolProvider,
                 adapt_tool_provider,
             )
+            from rob_box_dialog.execute import transport_timeouts  # noqa: PLC0415
             from rob_box_mcp_tools.llm_adapter import LLMToolCallAdapter  # noqa: PLC0415
         except ImportError as exc:
             self._log.warning(f"_build_operator_tools: MCP import failed: {exc}")
             return None
         try:
             bridge = LLMToolCallAdapter(self)
-            provider = ROSMCPToolProvider(bridge)
+            # Итог тула транспорт ждёт столько же, сколько исполнитель хода (#5632): по умолчанию он ждал
+            # 10 с любой тул, и поездка дольше 10 с у оператора кончалась «Не могу поехать», пока робот ехал.
+            provider = ROSMCPToolProvider(bridge, tool_timeouts=transport_timeouts())
             registry = ToolRegistry(for_operator=True)
             # Issue #2113 (quest #2112) — TARS 2 tool: ``show_metrics``.
             # Регистрируется ДО ``provider.update_tools``, чтобы у LLM
