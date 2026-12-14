@@ -1,6 +1,6 @@
 """Статические модели для stage_people, метры, Z вверх, взгляд по +X.
 
-Две исходные текстуры с вымышленными взрослыми созданы для этой сцены (ImageGen).
+Исходные текстуры с вымышленными взрослыми созданы для этой сцены (ImageGen).
 UV заданы в пикселях от левого верхнего угла исходного атласа. Строим OBJ без
 Blender и ROS при создании мира. Один комплект одежды в одной позе используется
 повторно, портрет закреплён за человеком независимо от позы.
@@ -34,6 +34,9 @@ class _Mesh:
         self.height = height
         self.count = 0
 
+    def uv(self, u, v):
+        return f"vt {u / self.width:.7f} {1 - v / self.height:.7f}"
+
     def triangle(self, i, j, k):
         self.lines.append(f"f {i}/{i}/{i} {j}/{j}/{j} {k}/{k}/{k}")
 
@@ -43,7 +46,7 @@ class _Mesh:
         for row, ring in enumerate(rings):
             for i, (x, y, z, u, v) in enumerate(ring):
                 self.lines.append(f"v {x:.5f} {y:.5f} {z:.5f}")
-                self.lines.append(f"vt {u / self.width:.7f} {1 - v / self.height:.7f}")
+                self.lines.append(self.uv(u, v))
                 self.lines.append(f"vn {_normal(rings, row, i)}")
             if row:
                 for i in range(self.count + 1, self.count + len(ring)):
@@ -87,8 +90,57 @@ _SKULL = (
 )
 
 
-def _face_ring(section, cx, cy, back):
+# Собеседники крупным планом. У каждого своя линия глаз в hosts.png, масштаб
+# портрета по ширине, расстояние до подбородка и форма лица. Номер из CAST.
+# x, y, масштаб U, масштаб V ниже глаз, ширина челюсти, выступ носа, поворот в градусах.
+_HOSTS = {
+    3: (151, 144, 1.56, 1.62, 0.96, 1.12, -6),
+    7: (445, 136, 1.66, 1.67, 1.02, 0.89, 10),
+    8: (738, 133, 1.76, 1.74, 1.17, 1.22, -9),
+    6: (1035, 132, 1.81, 1.71, 1.16, 0.90, 7),
+    16: (1335, 130, 1.48, 1.68, 1.04, 1.27, 0),
+    12: (1629, 135, 1.68, 1.65, 0.95, 1.04, 11),
+    21: (152, 425, 1.62, 1.66, 1.03, 0.88, 0),
+    22: (447, 414, 1.58, 1.85, 1.10, 1.13, -11),
+    24: (744, 418, 1.46, 1.66, 1.10, 0.92, 5),
+    26: (1039, 422, 1.55, 1.67, 0.93, 1.12, -8),
+    27: (1335, 413, 1.66, 1.78, 1.09, 1.17, 0),
+    29: (1628, 419, 1.57, 1.80, 1.04, 0.91, 8),
+    31: (153, 725, 1.45, 1.64, 1.03, 0.87, -7),
+    32: (447, 728, 1.43, 1.62, 0.94, 1.20, -10),
+    34: (744, 725, 1.53, 1.62, 1.02, 0.89, 0),
+    36: (1038, 710, 1.65, 1.89, 1.15, 1.09, 11),
+    37: (1334, 733, 1.54, 1.52, 0.91, 1.02, -4),
+    39: (1627, 723, 1.75, 1.66, 1.18, 1.03, 0),
+}
+
+
+def glance(portrait: int) -> float:
+    return math.radians(_HOSTS[portrait][-1]) if portrait in _HOSTS else 0.0
+
+
+class _Portrait(_Mesh):
+    def __init__(self, portrait):
+        if portrait in _HOSTS:
+            super().__init__("hosts", 1774, 887)
+            self.cx, self.cy, self.sx, self.sy, self.jaw, self.nose, _ = _HOSTS[portrait]
+            self.forehead = (self.cy % 295 - 8) / 92
+        else:
+            super().__init__("faces", 1354, 1161)
+            row, col = divmod(portrait, len(_EYE_X))
+            self.cx, self.cy = _EYE_X[col], _EYE_Y[row]
+            self.sy = 0.90 if row == len(_EYE_Y) - 1 else 1.0
+            self.sx = self.forehead = self.jaw = self.nose = 1.0
+        self.width_scale = 1.08 if portrait == 0 else 1.0
+
+    def uv(self, u, v):
+        return super().uv(self.cx + u * self.sx, self.cy + v * (self.sy if v > 0 else self.forehead))
+
+
+def _face_ring(section, mesh, back):
     z, rear, front, width, nose, offset, span = section
+    width *= mesh.width_scale * (1 + (mesh.jaw - 1) * min(1.0, max(0, -z - 20) / 63))
+    nose *= mesh.nose
     ring = []
     for i in range(-10, 11):
         # У переносицы и губ более частые сечения. Щёки плавно переходят в виски.
@@ -97,11 +149,11 @@ def _face_ring(section, cx, cy, back):
         depth = math.cos(angle)
         if back:
             x, y = rear * depth, -width * side
-            u, v = cx - 30 * side, cy - 84 + 8 * depth * math.cos(z / 24)
+            u, v = -30 * side, -84 + 8 * depth * math.cos(z / 24)
         else:
             x = front * depth**0.72 + nose * math.exp(-((side / 0.18) ** 2))
             y = width * side
-            u, v = cx + span * side, cy + (0.90 * offset if cy == _EYE_Y[-1] and offset > 0 else offset)
+            u, v = span * side, offset
         # Взгляд чуть вниз, на гостя с камерой у пола. Вращение вокруг линии глаз.
         pitch = math.radians(12)
         px = x * math.cos(pitch) + z * math.sin(pitch)
@@ -110,7 +162,7 @@ def _face_ring(section, cx, cy, back):
     return ring
 
 
-def _hair(mesh, cx, cy, length):
+def _hair(mesh, length):
     """Пряди обрамляют лицо от висков до затылка, не заходя на глаза."""
     rings = []
     for z, depth, width, fringe in (
@@ -130,7 +182,7 @@ def _hair(mesh, cx, cy, length):
             x = (0.008 + depth / 1000 * math.cos(a)) + wave
             y = (width / 1000 + wave) * math.sin(a)
             h = z / 1000 + (wave * 3 if z < 0 else 0)
-            ring.append((x, y, h, cx + i * 1.4 + wave * 700, cy - 82 - z / 24))
+            ring.append((x, y, h, i * 1.4 + wave * 700, -82 - z / 24))
         # Концы у висков заворачиваются под прядь. Колпачок по хорде перекрыл бы подбородок.
         for index, direction in ((0, 1), (-1, -1)):
             x, y, h, u, v = ring[index]
@@ -142,13 +194,11 @@ def _hair(mesh, cx, cy, length):
 
 
 def _head(portrait: int) -> _Mesh:
-    mesh = _Mesh("faces", 1354, 1161)
-    row, col = divmod(portrait, len(_EYE_X))
-    cx, cy = _EYE_X[col], _EYE_Y[row]
+    mesh = _Portrait(portrait)
     for back in (False, True):
-        mesh.strip([_face_ring(section, cx, cy, back) for section in _SKULL])
-    if portrait in (1, 3, 5, 7, 9, 12, 16, 18, 20, 21, 26, 28, 30, 32, 35, 39):
-        _hair(mesh, cx, cy, (142, 104, 173)[portrait % 3])
+        mesh.strip([_face_ring(section, mesh, back) for section in _SKULL])
+    if portrait in (1, 3, 5, 7, 9, 16, 18, 20, 26, 28, 30, 32, 35):
+        _hair(mesh, (142, 104, 173)[portrait % 3])
     # Шея и уши берут тон кожи со скулы того же портрета.
     for sign in (-1, 1):
         for back in (False, True):
@@ -160,10 +210,10 @@ def _head(portrait: int) -> _Mesh:
                     ring.append(
                         (
                             -0.003 + 0.014 * r * math.cos(a),
-                            sign * 0.081 + 0.011 * r * math.sin(a),
+                            sign * 0.081 * mesh.width_scale + 0.011 * r * math.sin(a),
                             z / 1000,
-                            cx + sign * (56 + 8 * math.sin(a)),
-                            cy - z * 0.7,
+                            sign * (56 + 8 * math.sin(a)),
+                            -z * 0.7,
                         )
                     )
                 rings.append(ring)
@@ -179,8 +229,8 @@ def _head(portrait: int) -> _Mesh:
                         -0.013 + radius * math.cos(a),
                         radius * math.sin(a),
                         z,
-                        cx + 38 + 8 * math.sin(a),
-                        cy + 36 + 12 * math.cos(a) + z * 48,
+                        38 + 8 * math.sin(a),
+                        36 + 12 * math.cos(a) + z * 48,
                     )
                 )
             rings.append(ring)
@@ -216,8 +266,12 @@ def _garment(mesh, outfit, sections, tilt=0.0):
                 a = math.pi * (i / 10 + back)
                 d = depth * math.cos(a)
                 side = math.sin(a)
-                tx = _OUTFITS[outfit][int(back)] + (-1 if back else 1) * (u + span * side)
-                ty = 498 + (v - 5) * 1.035 if back else v
+                if outfit is None:
+                    # Для кистей берём образец кожи со щеки того же персонажа.
+                    tx, ty = u + span * side, v
+                else:
+                    tx = _OUTFITS[outfit][int(back)] + (-1 if back else 1) * (u + span * side)
+                    ty = 498 + (v - 5) * 1.035 if back else v
                 ring.append(((x + ca * d) / 1000, (y + side * width) / 1000, (z + sa * d) / 1000, tx, ty))
             rings.append(ring)
         mesh.strip(rings)
@@ -249,10 +303,10 @@ def _torso(mesh, outfit, drop):
             (4, 0, 1100 - drop, 108, w - 24, 0, belt - 27, 35),
             (7, 0, 1250 - drop, 124, w - 9, 0, collar + 58, 39),
             (0, 0, 1350 - drop, 121, w, 0, collar + 29, 42),
-            (-6, 0, 1413 - drop, 98, w + 23, 0, collar + 15, 47),
-            (-8, 0, 1440 - drop, 83, w - 16, 0, collar + 9, 39),
-            (-12, 0, 1474 - drop, 71, 76, 0, collar + 4, 18),
-            (-12, 0, 1491 - drop, 64, 59, 0, collar, 14),
+            (-6, 0, 1405 - drop, 98, w + 23, 0, collar + 15, 47),
+            (-8, 0, 1427 - drop, 83, w - 16, 0, collar + 9, 39),
+            (-12, 0, 1441 - drop, 67, 76, 0, collar + 4, 18),
+            (-12, 0, 1454 - drop, 54, 53, 0, collar, 14),
         ],
     )
 
@@ -308,12 +362,18 @@ def _leg(mesh, outfit, sign, sits):
         )
 
 
+def _wrist(sign, seated):
+    """XYZ запястья в мм и наклон предплечья. Общая точка рукава и кисти."""
+    if seated:
+        return 219, 136, 615, 1.32
+    return 54 + 18 * sign, 214, 857, 0.19
+
+
 def _arm(mesh, outfit, sign, drop):
     _, _, collar, _, _ = _OUTFITS[outfit]
     shoulder = 179 if outfit % 2 == 0 else 158
     elbow = shoulder + 26
     uv = (62, 54, 61, 55, 62, 54, 60, 54)[outfit] * sign
-    hand = (56, 53, 56, 52, 56, 54, 55, 51)[outfit] * sign
     cuff = (240, 249, 216, 248, 243, 244, 200, 257)[outfit]
     # В кресле предплечья лежат на коленях. У стоящего руки слегка согнуты.
     _garment(
@@ -327,12 +387,7 @@ def _arm(mesh, outfit, sign, drop):
             (-6, sign * shoulder, 1418 - drop, 30, 26, uv * 0.81, collar + 18, 4),
         ],
     )
-    if drop:
-        wrist_x, wrist_y, wrist_z = 219, 136, 615
-        tilt = 1.32
-    else:
-        wrist_x, wrist_y, wrist_z = 54 + 18 * sign, 214, 857
-        tilt = 0.19
+    wrist_x, wrist_y, wrist_z, tilt = _wrist(sign, drop)
     _garment(
         mesh,
         outfit,
@@ -352,11 +407,11 @@ def _arm(mesh, outfit, sign, drop):
         ],
         tilt,
     )
-    _hand(mesh, outfit, sign, (wrist_x, wrist_y, wrist_z), tilt, hand, max(cuff + 4, 251), drop)
 
 
-def _hand(mesh, outfit, sign, wrist, tilt, u, v, seated):
+def _hand(mesh, sign, seated):
     """От запястья к кончикам пальцев. У сидящего ладонь лежит плашмя."""
+    *wrist, tilt = _wrist(sign, seated)
 
     def joint(length, offset, radius, thickness, curl=0):
         dx, dy = (-curl, offset) if seated else (offset, -curl)
@@ -369,18 +424,18 @@ def _hand(mesh, outfit, sign, wrist, tilt, u, v, seated):
             z,
             thickness if seated else radius,
             radius if seated else thickness,
-            u + offset / 12,
-            v + length * 0.1,
+            36 + offset / 12,
+            14 + length * 0.08,
             min(5, radius / 5),
         )
 
     _garment(
-        mesh, outfit, [joint(90, 0, 31, 14), joint(71, 0, 37, 19), joint(22, 0, 29, 21), joint(-12, 0, 26, 20)], tilt
+        mesh, None, [joint(90, 0, 31, 14), joint(71, 0, 37, 19), joint(22, 0, 29, 21), joint(-12, 0, 26, 20)], tilt
     )
     for offset, tip in ((-25, 129), (-9, 147), (8, 153), (24, 144)):
         _garment(
             mesh,
-            outfit,
+            None,
             [
                 joint(tip, offset, 5, 5, 13),
                 joint(tip - 11, offset, 7, 7, 10),
@@ -392,7 +447,7 @@ def _hand(mesh, outfit, sign, wrist, tilt, u, v, seated):
     thumb = -1 if seated else 1
     _garment(
         mesh,
-        outfit,
+        None,
         [
             joint(91, thumb * 39, 8, 8, 15),
             joint(64, thumb * 36, 12, 13, 12),
@@ -415,10 +470,14 @@ def body_name(outfit: int, sits: bool) -> str:
     return OUTFIT_NAMES[outfit] + ("_seated" if sits else "_standing")
 
 
+def hands_name(portrait: int, sits: bool) -> str:
+    return f"hands_{portrait}_" + ("seated" if sits else "standing")
+
+
 def write_assets(world: Path, folder: Path, figures, seat_drop: float) -> None:
     """Рядом с выходным SDF оставляем самодостаточную папку OBJ + MTL + PNG."""
     folder.mkdir(parents=True, exist_ok=True)
-    for texture in ("faces", "clothes"):
+    for texture in ("faces", "clothes", "hosts"):
         source = world.parent / "people" / f"{texture}.png"
         target = folder / source.name
         if source.resolve() != target.resolve():
@@ -427,6 +486,11 @@ def write_assets(world: Path, folder: Path, figures, seat_drop: float) -> None:
         (folder / f"{texture}.mtl").write_bytes(material.encode("ascii"))
     for portrait in sorted({f.portrait for f in figures}):
         _head(portrait).save(folder / f"head_{portrait}.obj")
+    for portrait, sits in sorted({(f.portrait, f.sits) for f in figures}):
+        hands = _Portrait(portrait)
+        for sign in (-1, 1):
+            _hand(hands, sign, sits)
+        hands.save(folder / f"{hands_name(portrait, sits)}.obj")
     for outfit, sits in sorted({(f.look, f.sits) for f in figures}):
         drop_mm = round(seat_drop * 1000) if sits else 0
         _body(outfit, sits, drop_mm).save(folder / f"{body_name(outfit, sits)}.obj")

@@ -1,7 +1,7 @@
 """Люди на этаже для съёмки (#5773): манекены в кабинетах и холле мира ``building``.
 
 Ролик с этажа снимается камерой сима, и в кадре нужны «жители»: преподаватель у доски, студенты между партами,
-вахтёр за стойкой. Манекен - статическая модель Gazebo: две текстурированные сетки (тело и голова) и одна
+вахтёр за стойкой. Манекен - статическая модель Gazebo: три текстурированные сетки (одежда, кисти и голова) и одна
 коробка-коллизия. gpu_lidar рендерит визуалы, поэтому робот видит манекен лидаром как человека: на высоте луча
 (0,59 м над полом) - две ноги или спинка стула, и объезжает его, как объезжал бы стоящего человека.
 
@@ -109,10 +109,10 @@ CAST = {
     "person_canteen_3": (18, "blouse"),
     "person_dean_1": (16, "blazer"),
     "person_dean_2": (17, "suit"),
-    "person_library_1": (12, "cardigan"),
-    "person_library_2": (19, "plaid"),
+    "person_library_1": (12, "sweater"),
+    "person_library_2": (19, "lab_coat"),
     "person_wc_1": (20, "sweater"),
-    "person_room_201_1": (21, "blouse"),
+    "person_room_201_1": (21, "sweater"),
     "person_room_207_1": (22, "overshirt"),
     "person_room_207_2": (23, "sweater"),
     "person_room_202_1": (24, "plaid"),
@@ -120,7 +120,7 @@ CAST = {
     "person_room_208_1": (26, "blazer"),
     "person_room_203_1": (27, "suit"),
     "person_room_203_2": (28, "cardigan"),
-    "person_room_209_1": (29, "overshirt"),
+    "person_room_209_1": (29, "suit"),
     "person_room_209_2": (30, "blouse"),
     "person_room_204_1": (31, "plaid"),
     "person_room_210_1": (32, "cardigan"),
@@ -131,7 +131,7 @@ CAST = {
     "person_room_206_1": (37, "blouse"),
     "person_room_206_2": (41, "plaid"),
     "person_room_212_1": (39, "blazer"),
-    "person_room_212_2": (40, "cardigan"),
+    "person_room_212_2": (40, "sweater"),
 }
 #: Рост по кругу, м: люди на этаже не одного роста.
 HEIGHTS: tuple[float, ...] = (1.72, 1.64, 1.8, 1.68, 1.76, 1.6, 1.84, 1.7)
@@ -491,11 +491,11 @@ def _n(value: float) -> str:
     return "0" if text in ("-0", "") else text
 
 
-def _mesh(name: str, model: str, k: float, z: float) -> str:
+def _mesh(name: str, model: str, k: float, z: float, yaw: float = 0) -> str:
     scale = " ".join([_n(k)] * 3)
     return (
         f'        <visual name="{name}">\n'
-        f"          <pose>0 0 {_n(z)} 0 0 0</pose>\n"
+        f"          <pose>0 0 {_n(z)} 0 0 {_n(yaw)}</pose>\n"
         f"          <geometry><mesh><uri>people/{model}.obj</uri><scale>{scale}</scale></mesh></geometry>\n"
         f"        </visual>\n"
     )
@@ -525,7 +525,8 @@ def figure_model(figure: Figure) -> str:
     k = figure.scale
     parts = [
         _mesh("clothes", stage_mesh.body_name(figure.look, figure.sits), k, 0),
-        _mesh("head", f"head_{figure.portrait}", k, figure.top - 0.123 * k),
+        _mesh("hands", stage_mesh.hands_name(figure.portrait, figure.sits), k, 0),
+        _mesh("head", f"head_{figure.portrait}", k, figure.top - 0.123 * k, stage_mesh.glance(figure.portrait)),
     ]
     if figure.sits:
         parts.append(_chair(k))

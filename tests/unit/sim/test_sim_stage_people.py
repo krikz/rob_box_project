@@ -385,9 +385,9 @@ def test_portable_mesh_bundle_with_textures(bundle):
             if not model.get("name").startswith("person_"):
                 continue
             refs = model.findall("link/visual/geometry/mesh/uri")
-            assert len(refs) == 2
+            assert len(refs) == 3
             meshes.update(node.text for node in refs)
-    for name in ("faces.png", "clothes.png"):
+    for name in ("faces.png", "clothes.png", "hosts.png"):
         assert (bundle / "people" / name).read_bytes() == (BUILDING.parent / "people" / name).read_bytes()
     for uri in meshes:
         assert Path(uri).parent == Path("people")
@@ -398,7 +398,7 @@ def test_portable_mesh_bundle_with_textures(bundle):
         assert lines[1].split()[1] == mtl[0].split()[1]
         png = library.parent / next(line.split()[1] for line in mtl if line.startswith("map_Kd "))
         assert png.is_file()
-        assert png.name in ("faces.png", "clothes.png")
+        assert png.name in ("faces.png", "clothes.png", "hosts.png")
         uv = [tuple(map(float, line.split()[1:])) for line in lines if line.startswith("vt ")]
         normals = [tuple(map(float, line.split()[1:])) for line in lines if line.startswith("vn ")]
         assert len(_vertices(obj)) == len(uv) == len(normals)
@@ -467,11 +467,20 @@ def test_different_portraits_on_curved_heads_looking_along_positive_x(bundle, fi
         # Нос на передней стороне; центр лица выше подбородка и ниже лба.
         vertices = _vertices(obj)
         nose = max(vertices)
-        assert nose[0] > 0.097 and abs(nose[1]) < 0.002
+        assert nose[0] > 0.09 and abs(nose[1]) < 0.002
         assert -0.07 < nose[2] < -0.04
         uv = [tuple(map(float, line.split()[1:])) for line in obj.read_text().splitlines() if line.startswith("vt ")]
         u, v = uv[vertices.index(nose)]
-        portraits.add((int(u * 7), int((1 - v) * 1161 / 198)))
+        atlas = obj.read_text().splitlines()[0].split()[1]
+        hands = bundle / _model(root, f).findtext("visual[@name='hands']/geometry/mesh/uri")
+        assert hands.read_text().splitlines()[0] == f"mtllib {atlas}"
+        cols, rows = (6, 3) if atlas == "hosts.mtl" else (7, 6)
+        tile = int(u * cols), int((1 - v) * rows)
+        for line in hands.read_text().splitlines():
+            if line.startswith("vt "):
+                hu, hv = map(float, line.split()[1:])
+                assert (int(hu * cols), int((1 - hv) * rows)) == tile
+        portraits.add((atlas, *tile))
     assert len(portraits) == len(figures)
 
 
