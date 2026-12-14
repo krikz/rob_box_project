@@ -277,6 +277,25 @@ def _declare_arbiter_state_max_age_s(node) -> float:
     return max_age_s
 
 
+def _read_static_build(node) -> Optional[str]:
+    """Прочитать имя сборки клиента, которую отдаёт консоль, и записать его в журнал (#5721).
+
+    Имя стоит в ``index.html`` каталога статики (``server/static_build.py``). Его получает каждая страница в
+    ``WELCOME.client_build`` и сверяет со своим: так видно, что страница в шлеме открыта до замены консоли.
+    """
+    from .server.static_build import read_static_build
+
+    static_build = read_static_build()
+    if static_build is None:
+        node.get_logger().info(
+            "Сборка клиента в статике не названа (нет index.html или мета-тега rob-box-build): "
+            "страницам сверять свою сборку не с чем"
+        )
+    else:
+        node.get_logger().info(f"Сборка клиента в статике: {static_build}")
+    return static_build
+
+
 class OdomMotionTracker:
     """Следит за движением робота по ``/odom`` для ROBOT_STUCK детектора.
 
@@ -2180,6 +2199,7 @@ class QuestNode(Node):
             pin=ACTIVE_PIN,
             require_teleop_floor=self._require_teleop_floor,
             arbiter_state_max_age_s=self._arbiter_state_max_age_s,
+            static_build=_read_static_build(self),
         )
         self.bridge = QuestBridge(
             node=self,

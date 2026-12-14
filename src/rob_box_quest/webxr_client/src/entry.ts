@@ -1,7 +1,7 @@
 // HTML-entry: bootstrap после загрузки DOM.
 
 import { bootstrap } from "./main";
-import { isSimRequested, simLatencyMs } from "./dev/sim_flag";
+import { isSimRequested, isSimStaleRequested, simLatencyMs } from "./dev/sim_flag";
 
 function findEl<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -29,7 +29,7 @@ window.addEventListener("DOMContentLoaded", () => {
   // грузится отдельным чанком только по флагу; без флага путь прежний.
   if (isSimRequested(location.search)) {
     void import("./dev/sim_entry").then(({ startSim }) =>
-      startSim(common, { latencyMs: simLatencyMs(location.search) })
+      startSim(common, { latencyMs: simLatencyMs(location.search), stale: isSimStaleRequested(location.search) })
     );
     return;
   }

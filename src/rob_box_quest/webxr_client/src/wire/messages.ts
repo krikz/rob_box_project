@@ -92,6 +92,8 @@ export interface HelloMsg {
   client_version: string;
   capabilities: string[];
   session_pin: string;
+  /** Имя сборки страницы (#5721, `diag/page_build.ts`); поля нет — страница своей сборки не знает. */
+  build?: string;
 }
 
 export interface WelcomeMsg {
@@ -99,6 +101,8 @@ export interface WelcomeMsg {
   session_id: string;
   server_time_ms: number;
   robot_status?: Record<string, unknown>;
+  /** Имя сборки клиента, которую отдаёт консоль (#5721); поля нет — консоль её не знает. */
+  client_build?: string;
 }
 
 // ──────────────────── Subscribe / Unsubscribe (control frames) ────────────────────

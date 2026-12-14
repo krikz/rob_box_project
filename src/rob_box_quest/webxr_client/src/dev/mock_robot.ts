@@ -110,6 +110,8 @@ export interface MockRobotOptions {
   latencyMs?: number;
   /** Шаг физики, мс. */
   physicsStepMs?: number;
+  /** Имя сборки клиента для `WELCOME.client_build` (#5721); `null` — «консоль» её не называет. */
+  clientBuild?: string | null;
 }
 
 /** Сколько держится E-STOP в симуляторе (у робота — до нового HELLO). */
@@ -229,12 +231,15 @@ export class MockSession {
     }
     this.authenticated = true;
     this.robot.onSessionHello(this);
-    this.sendJson(FrameType.WELCOME, 0, {
+    const welcome: Record<string, unknown> = {
       server_version: "sim-0.1.0",
       session_id: this.sessionId,
       server_time_ms: this.robot.now(),
       teleop_floor_held_by: this.sessionId
-    });
+    };
+    // Как узел: поле есть, только когда консоль знает сборку, которую отдаёт.
+    if (this.robot.clientBuild !== null) welcome.client_build = this.robot.clientBuild;
+    this.sendJson(FrameType.WELCOME, 0, welcome);
     this.robot.sendSupervisorState(this);
   }
 
@@ -300,6 +305,11 @@ export class MockRobot {
   readonly latencyMs: number;
   readonly now: () => number;
   cameraRenderer: CameraRenderer | null;
+  /**
+   * Имя сборки клиента, которую «отдаёт консоль» (#5721). Поле можно менять на ходу: следующий WELCOME назовёт
+   * новое — так симулятор показывает замену консоли при открытой странице.
+   */
+  clientBuild: string | null;
 
   /** Последний скан лидара (обновляется в `tick` на 10 Гц). */
   lastScan: SimScan;
@@ -331,6 +341,7 @@ export class MockRobot {
     this.pin = opts.pin ?? null;
     this.latencyMs = opts.latencyMs ?? 0;
     this.cameraRenderer = opts.cameraRenderer ?? null;
+    this.clientBuild = opts.clientBuild ?? null;
     this.physicsStepMs = opts.physicsStepMs ?? 20;
     this.supervisorSinceMs = this.now();
     this.lastScan = scanLidar(this.world, this.state);

@@ -110,6 +110,7 @@ import {
 } from "./state/voice_style";
 import { createLoopGuard } from "./diag/loop_guard";
 import { createClientJournal } from "./diag/client_journal";
+import { isPageStale, readPageBuild } from "./diag/page_build";
 import {
   parseTarsStateEvent,
   type TarsStage,
@@ -182,6 +183,11 @@ interface BootstrapOptions {
    * сюда мок-робота. В проде не задаётся: Connection берёт globalThis.WebSocket.
    */
   WebSocketCtor?: ConnectionOptions["WebSocketCtor"];
+  /**
+   * Имя сборки страницы (#5721). Не задано — берётся из документа (`<meta name="rob-box-build">`, его ставит
+   * vite). Симулятор подставляет своё, чтобы показать ячейку «СБОРКА старая» без второй сборки клиента.
+   */
+  pageBuild?: string | null;
 }
 
 export function bootstrap(opts: BootstrapOptions): {
@@ -205,6 +211,11 @@ export function bootstrap(opts: BootstrapOptions): {
   // браузера в шлеме без кабеля не прочитать; по этим строкам в журнале сервера видно, что делала страница.
   const journal = createClientJournal({ storage: browserStorage() });
   journal.note(`страница открыта: клиент ${CLIENT_VERSION}, ${navigator.userAgent}`);
+  // Имя сборки страницы (#5721): в журнал, в HELLO и для сверки с той сборкой, которую отдаёт консоль. Страница в
+  // шлеме живёт сутками, консоль за это время меняют — по имени видно, что открыто в шлеме.
+  const pageBuild = opts.pageBuild !== undefined ? opts.pageBuild : readPageBuild(document);
+  journal.note(`сборка страницы: ${pageBuild ?? "без имени"}`);
+  let pageStale = false;
   // Сервер прежней сборки команды `client_journal` не знает и отвечает на неё ошибкой — тогда журнал не шлём.
   let journalAccepted = true;
   // В сводку клиента (`client_report`): ошибок страницы с её загрузки и сколько раз сервер сказал WELCOME.
@@ -1555,6 +1566,7 @@ export function bootstrap(opts: BootstrapOptions): {
         url,
         subprotocol: SUBPROTOCOL,
         clientVersion: CLIENT_VERSION,
+        build: pageBuild,
         capabilities: ["webxr"],
         pin: opts.pin,
         WebSocketCtor: opts.WebSocketCtor
@@ -1675,11 +1687,27 @@ export function bootstrap(opts: BootstrapOptions): {
             syncHudAlert();
           }
         },
-        onWelcome: (sessionId, _serverTimeMs, welcomeHeldBy, welcomeArbiterSilent) => {
+        onWelcome: (sessionId, _serverTimeMs, welcomeHeldBy, welcomeArbiterSilent, consoleBuild) => {
           // Журнал страницы: сеанс назван, и всё, что накопилось без связи и на прошлой загрузке, уходит серверу.
           welcomesTotal += 1;
           journal.note(`сеанс: ${sessionId.slice(0, 8)}`);
           flushJournal();
+          // #5721: консоль отдаёт другую сборку клиента — страница устарела, правки появятся после перезагрузки.
+          // Оператор видит это ячейкой в таблице статуса; сама страница не перезагружается. Сверка стоит после
+          // отправки журнала: накопленное без связи уходит серверу, что бы ни случилось дальше.
+          const stale = isPageStale(pageBuild, consoleBuild);
+          if (stale !== pageStale) {
+            pageStale = stale;
+            bridge.statusHud.setPageStale(stale);
+            journal.note(
+              stale
+                ? `страница устарела: её сборка ${pageBuild}, консоль отдаёт ${consoleBuild}`
+                : consoleBuild === null
+                  ? "консоль свою сборку не назвала: сверить страницу не с чем"
+                  : "сборка страницы снова та же, что отдаёт консоль"
+            );
+            flushJournal();
+          }
           // AV-19: session_id — uuid; держатель floor — ``quest:<uuid>``.
           mySessionId = sessionId;
           supervisorMyClientId = questServerClientId(sessionId);
