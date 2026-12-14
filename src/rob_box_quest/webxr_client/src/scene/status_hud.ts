@@ -1,6 +1,6 @@
 // Таблица статуса мостика: шесть крупных значений над экраном-стеной (issue #5762, часть #5550).
 //
-// РУЛЬ, СВЯЗЬ, ЗАРЯД в первом ряду; ХОД, WI-FI и шестая ячейка (ЦЕЛЬ → СБОРКА → КАДРЫ, по важности) — во втором.
+// РУЛЬ, СВЯЗЬ, РОБОТ в первом ряду; ЗАРЯД, ХОД и шестая ячейка (ЦЕЛЬ → СБОРКА → КАДРЫ, по важности) — во втором.
 // Живёт в «шапке» над экраном-стеной: левый слот HUD-полосы мостика (справа от неё — голос и взвод, см. HUD_STRIP
 // в captain_bridge.ts). Sprite всегда повёрнут к оператору.
 //
@@ -35,19 +35,21 @@ export {
   RTT_WARN_MS,
   STATUS_HUD_CANVAS_H,
   STATUS_HUD_CANVAS_W,
-  WIFI_WEAK_DBM,
   type StatusLine
 } from "./status_cells";
 
-/** robot_status (0x1201), meta-quest-api.md §4 + поле battery_v (Wave 3.A). */
+/** robot_status (0x1201), meta-quest-api.md §4 + поля battery_v (Wave 3.A) и robot_age_ms (#5768). */
 export interface RobotStatus {
   battery_pct: number;
   battery_v: number | null;
+  /** Уровень сигнала Wi-Fi машины, где работает узел консоли; у консоли площадки источника нет — 0. В таблице не показывается. */
   wifi_rssi: number;
   mode: string;
   vel_linear: number;
   vel_angular: number;
   ts_ms: number;
+  /** Сколько миллисекунд назад узел консоли получил одометрию робота; −1 — ещё не получал или узел поля не шлёт. */
+  robot_age_ms: number;
 }
 
 // Плашка тревоги: robot_alert, «нет связи с консолью», «робот не отвечает». Встаёт на место второго ряда во всю
@@ -78,7 +80,8 @@ export function parseRobotStatus(payload: Uint8Array): RobotStatus | null {
     mode: typeof map.mode === "string" ? map.mode : "unknown",
     vel_linear: num(map.vel_linear, 0),
     vel_angular: num(map.vel_angular, 0),
-    ts_ms: num(map.ts_ms, 0)
+    ts_ms: num(map.ts_ms, 0),
+    robot_age_ms: num(map.robot_age_ms, -1)
   };
 }
 

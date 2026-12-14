@@ -92,6 +92,21 @@ class TestRobotStatusPayload:
         assert decoded["vel_angular"] == 0.1
         assert decoded["ts_ms"] == 1234567890
 
+    def test_robot_age_is_unknown_unless_given(self):
+        """``robot_age_ms`` — аддитивное поле (#5768): без значения в payload стоит -1, «робота ещё не слышали»."""
+        payload = encode_robot_status(
+            battery_pct=85, wifi_rssi=0, mode="idle", vel_linear=0.0, vel_angular=0.0, ts_ms=1
+        )
+        assert msgpack.unpackb(payload, raw=False)["robot_age_ms"] == -1
+
+    def test_robot_age_goes_out_as_whole_milliseconds(self):
+        payload = encode_robot_status(
+            battery_pct=85, wifi_rssi=0, mode="idle", vel_linear=0.0, vel_angular=0.0, ts_ms=1, robot_age_ms=2400
+        )
+        decoded = msgpack.unpackb(payload, raw=False)
+        assert decoded["robot_age_ms"] == 2400
+        assert isinstance(decoded["robot_age_ms"], int)
+
 
 class TestPersonDetectionsPayload:
     """person_detections: msgpack, контракт задаём в Phase 1 для Phase 2."""

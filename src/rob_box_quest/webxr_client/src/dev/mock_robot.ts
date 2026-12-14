@@ -829,7 +829,7 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
     topicId: 0x1201,
     kind: "ros_topic",
     source: "aggregation",
-    description: "SIM: 1 Hz battery/wifi/mode/vel",
+    description: "SIM: 1 Hz battery/wifi/mode/vel/robot_age",
     defaultQuality: "med",
     rateHz: 1,
     produce: (robot) =>
@@ -840,7 +840,9 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
         mode: robot.mode(),
         velLinear: robot.state.v,
         velAngular: robot.state.w,
-        tsMs: robot.now()
+        tsMs: robot.now(),
+        // Робот симулятора живёт в том же процессе, что и «консоль»: его одометрия всегда свежая.
+        robotAgeMs: 0
       })
   },
   nav_path: {

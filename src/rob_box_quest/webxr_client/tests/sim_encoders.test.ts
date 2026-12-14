@@ -146,7 +146,8 @@ describe("sim encoders ↔ real client decoders", () => {
         mode: "teleop",
         velLinear: 0.25,
         velAngular: -0.5,
-        tsMs: 1700000000123
+        tsMs: 1700000000123,
+        robotAgeMs: 46.6
       })
     );
     expect(s).toEqual({
@@ -156,8 +157,16 @@ describe("sim encoders ↔ real client decoders", () => {
       mode: "teleop",
       vel_linear: 0.25,
       vel_angular: -0.5,
-      ts_ms: 1700000000123
+      ts_ms: 1700000000123,
+      robot_age_ms: 47
     });
+  });
+
+  it("robot_status: «одометрии ещё не было» (−1) доходит до страницы как есть", () => {
+    const s = parseRobotStatus(
+      encodeRobotStatus({ batteryPct: 50, batteryV: null, wifiRssi: 0, mode: "idle", velLinear: 0, velAngular: 0, tsMs: 1, robotAgeMs: -1 })
+    );
+    expect(s!.robot_age_ms).toBe(-1);
   });
 
   it("voice_state round-trips through parseVoiceState", () => {

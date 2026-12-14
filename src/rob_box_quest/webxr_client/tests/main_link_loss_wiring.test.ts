@@ -96,6 +96,17 @@ describe("main.ts: the operator in the headset sees that the link is lost", () =
     expect(branch).toContain('if (!armed) hapticCue("lost");');
   });
 
+  it("reconnecting and closed blank what the console said about the robot (issue #5768)", () => {
+    // «РОБОТ НА СВЯЗИ» приходит от консоли раз в секунду. Консоли не слышно — ячейка обязана стать прочерком,
+    // иначе под плашкой «нет связи с консолью» в первом ряду стояло бы последнее «на связи».
+    for (const state of ["reconnecting", "closed"]) {
+      const branch = codeLines(bracedBlock(source, new RegExp(`\\} else if \\(state === "${state}"\\) \\{`)));
+      const rtt = branch.indexOf("bridge.statusHud.setRtt(null);");
+      expect(rtt, state).toBeGreaterThan(-1);
+      expect(branch[rtt + 1], state).toBe("bridge.setRobotStatus(null);");
+    }
+  });
+
   it("every scheduled retry updates the attempt number on the strip", () => {
     const onError = bracedBlock(source, /onError: \(code, message\) => \{/);
     const reconnect = bracedBlock(onError, /if \(code === "RECONNECT"\) \{/);
