@@ -572,7 +572,7 @@ async def _next_voice_state_event(ws, timeout_s: float = 1.0):
     NB: heartbeat идёт каждые 200 мс (meta-quest-api.md §7) — он придёт
     раньше voice_state если тест не успеет. Поэтому фильтруем по type.
 
-    NB2: WATCHDOG_TIMEOUT_S = 0.6 с (session.py). Тест должен послать ping
+    NB2: сеанс без ping закрывается через WATCHDOG_TIMEOUT_S (session.py). Тест должен послать ping
     непосредственно перед этой функцией (см. ``_send_ping``), иначе
     watchdog отключит клиента до того, как мы успеем прочитать ответ.
     """

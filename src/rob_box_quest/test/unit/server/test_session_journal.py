@@ -207,7 +207,7 @@ async def test_watchdog_close_is_journaled_with_silence_details(client, fixed_pi
     assert len(trips) == 1
     assert trips[0].levelno == logging.WARNING
     trip = trips[0].getMessage()
-    assert "silent=" in trip and "limit=0.6s" in trip
+    assert "silent=" in trip and f"limit={WATCHDOG_TIMEOUT_S:.1f}s" in trip
     assert "pings=0" in trip and "loop_lag_max=" in trip
 
 

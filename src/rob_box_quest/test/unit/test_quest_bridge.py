@@ -177,12 +177,15 @@ def test_watchdog_consume_trip_does_not_spam():
 
 
 def test_watchdog_check_uses_session_timeout():
-    """Watchdog моста настроен на SESSION_WATCHDOG_TIMEOUT_S (0.6 с).
+    """Watchdog моста настроен на SESSION_WATCHDOG_TIMEOUT_S (с 14.12.2026 — 1,5 с, #5579).
 
     issue #2232: тест сверялся с ``core.safety.WATCHDOG_TIMEOUT_S`` (0.5),
-    хотя мост берёт ``server.session.WATCHDOG_TIMEOUT_S`` (0.6) —
-    ``quest_node.py:371``. Две разные константы с одинаковым именем в
+    хотя мост берёт ``server.session.WATCHDOG_TIMEOUT_S`` —
+    ``quest_node.py``. Две разные константы с одинаковым именем в
     разных модулях; докстринг называл правильную, а assert сверял чужую.
+
+    Мост и сеанс обязаны жить на одном пороге: при срабатывании мост сам закрывает
+    молчащие сеансы, и с меньшим порогом рвал бы их раньше сторожа сеанса.
     """
     bridge, _, _, _ = _make_bridge()
     assert bridge._watchdog.timeout_s == SESSION_WATCHDOG_TIMEOUT_S

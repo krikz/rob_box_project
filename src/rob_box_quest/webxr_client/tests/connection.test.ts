@@ -439,7 +439,7 @@ describe("Connection RTT (ping → pong)", () => {
 });
 
 // Сервер закрывает сессию, если нет JSON_CMD{cmd:ping} дольше
-// WATCHDOG_TIMEOUT_S (session.py = 600 мс). setInterval первый кадр не
+// WATCHDOG_TIMEOUT_S (session.py, 1,5 с). setInterval первый кадр не
 // шлёт — keepalive обязан уйти в том же тике, что WELCOME, и дальше
 // строго чаще порога.
 function pingFrames(frames: Uint8Array[]): Array<{ cmd?: string }> {
@@ -493,7 +493,7 @@ describe("Connection session keepalive (#4763)", () => {
     expect(pingFrames(client.sentFrames)).toHaveLength(1);
   });
 
-  it("keeps pinging faster than the 600 ms session watchdog", async () => {
+  it("keeps pinging faster than the session watchdog", async () => {
     const { client } = await welcome();
     const before = client.sentFrames.length;
     await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_MS - 1);

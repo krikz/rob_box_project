@@ -10,7 +10,7 @@
 // Здесь сокет — сценарный: события ему шлёт тест, время — подставное.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONNECT_TIMEOUT_MS, Connection } from "../src/wire/connection";
+import { CONNECT_TIMEOUT_MS, Connection, RX_WATCHDOG_MS, SESSION_WATCHDOG_MS } from "../src/wire/connection";
 import { FrameType, decodeFrame, encodeJsonFrame } from "../src/wire/protocol";
 
 class ScriptedSocket {
@@ -115,8 +115,10 @@ function connect(
   return { conn, states, errors, welcomes };
 }
 
-/** Тишина сервера, после которой сторож клиента бросает сокет: 600 мс + интервал ping 200 мс. */
-const CLIENT_WATCHDOG_MS = 800;
+/** Интервал ping клиента по умолчанию, мс. */
+const PING_INTERVAL_MS = 200;
+/** Тишина сервера, после которой сторож приёма клиента бросает сокет: его срок + интервал ping. */
+const CLIENT_WATCHDOG_MS = RX_WATCHDOG_MS + PING_INTERVAL_MS;
 
 beforeEach(() => {
   ScriptedSocket.created = [];
@@ -130,6 +132,30 @@ afterEach(() => {
 });
 
 describe("client watchdog", () => {
+  it("the server session watchdog is 1.5 s, the operator's receive watchdog stays 0.6 s (#5579)", () => {
+    // Оба числа — пороги безопасности, менять только по слову владельца. 14.12.2026 он поднял срок сеанса на
+    // сервере (session.py WATCHDOG_TIMEOUT_S, закреплён в test_session_watchdog_threshold.py). Сторож приёма в
+    // шлеме — предохранитель оператора: картинка замерла на 0,8 с — взвод снят. О нём слова не было.
+    expect(SESSION_WATCHDOG_MS).toBe(1500);
+    expect(RX_WATCHDOG_MS).toBe(600);
+    expect(CLIENT_WATCHDOG_MS).toBe(800);
+  });
+
+  it("drops the silent socket only after the receive watchdog plus one ping interval", async () => {
+    const { conn } = connect();
+    const first = ScriptedSocket.created[0];
+    first.open();
+    first.welcome();
+
+    await vi.advanceTimersByTimeAsync(CLIENT_WATCHDOG_MS - 1);
+    expect(first.closeCalls).toEqual([]);
+    expect(conn.getState()).toBe("connected");
+
+    await vi.advanceTimersByTimeAsync(2);
+    expect(first.closeCalls).toEqual([{ code: 4000, reason: "client_watchdog" }]);
+    expect(conn.getState()).toBe("reconnecting");
+  });
+
   it("drops the silent socket itself and opens one new socket after one second", async () => {
     const { conn, states } = connect();
     const first = ScriptedSocket.created[0];
@@ -384,8 +410,8 @@ describe("a failing listener does not change what the connection does", () => {
   });
 
   it("`connected` listener throws — the session still gets its ping", () => {
-    // Без ping сторож сервера закрывает сеанс через 0,6 с: слушатель, падающий на каждом входе, давал бы
-    // бесконечную череду сеансов по полсекунды.
+    // Без ping сторож сервера закрывает сеанс через 1,5 с: слушатель, падающий на каждом входе, давал бы
+    // бесконечную череду сеансов по полторы секунды.
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { conn, errors } = connect({
       onStateChange: (state) => {

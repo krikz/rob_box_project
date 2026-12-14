@@ -102,15 +102,15 @@ export interface ConnectionOptions {
   build?: string | null;
   capabilities?: string[];
   pin: string;
-  // Watchdog: если нет ничего на сокете > timeoutMs → закрыть + reconnect.
-  watchdogTimeoutMs?: number; // дефолт 600
+  // Сторож приёма: нет ничего на сокете дольше timeoutMs + pingIntervalMs → бросить сокет и войти заново.
+  watchdogTimeoutMs?: number; // дефолт RX_WATCHDOG_MS
   // Срок на открытие сокета (DNS + TCP + TLS + апгрейд), дефолт CONNECT_TIMEOUT_MS. Отдельный от сторожа тишины.
   connectTimeoutMs?: number;
   // Клиентский keepalive. Сервер закрывает сессию, если нет
-  // JSON_CMD{cmd:ping} дольше WATCHDOG_TIMEOUT_S (session.py, 600 мс).
+  // JSON_CMD{cmd:ping} дольше WATCHDOG_TIMEOUT_S (session.py, 1,5 с).
   // Интервал обязан быть строго меньше порога. setInterval первый кадр
   // не шлёт, поэтому startPing зовёт sendPing сразу (сокет уже OPEN).
-  pingIntervalMs?: number; // дефолт 200 — меньше серверного порога 600 мс.
+  pingIntervalMs?: number; // дефолт 200 — меньше серверного порога.
   // Reconnect exponential backoff.
   reconnectInitialMs?: number; // 1000
   reconnectMaxMs?: number; // 30000
@@ -197,7 +197,7 @@ export class Connection {
       build: normalizeBuild(opts.build),
       capabilities: opts.capabilities ?? ["webxr"],
       pin: opts.pin,
-      watchdogTimeoutMs: opts.watchdogTimeoutMs ?? 600,
+      watchdogTimeoutMs: opts.watchdogTimeoutMs ?? RX_WATCHDOG_MS,
       connectTimeoutMs: opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS,
       pingIntervalMs: clampPingInterval(opts.pingIntervalMs),
       reconnectInitialMs: opts.reconnectInitialMs ?? 1000,
@@ -571,7 +571,7 @@ export class Connection {
     this.setState("connected");
     this.reconnectAttempt = 0;
     const heldBy = typeof obj.teleop_floor_held_by === "string" ? obj.teleop_floor_held_by : null;
-    // Ping — до слушателя: сторож сеанса на сервере уже отсчитывает 0,6 с от
+    // Ping — до слушателя: сторож сеанса на сервере уже отсчитывает свой срок от
     // HELLO, и сбой в коде слушателя не должен оставить сеанс без ping.
     this.startPing();
     try {
@@ -747,7 +747,7 @@ export class Connection {
     if (this.pingTimer) clearInterval(this.pingTimer);
     console.log("[quest] startPing: interval=", this.opts.pingIntervalMs, "ms");
     // Сразу, не ждя первый тик setInterval: сервер уже завёл
-    // last_ping_monotonic на HELLO и закроет сессию через 600 мс.
+    // last_ping_monotonic на HELLO и закроет сессию через срок сторожа.
     // sendPing молчит, пока readyState не OPEN — на WELCOME он уже OPEN.
     this.lastPingTickMs = null;
     this.recentPingTicks = [];
@@ -867,7 +867,7 @@ export class Connection {
     this.state = s;
     // Слушатель состояния — чужой код (весь мостик). Его сбой не должен менять ход соединения: после
     // `reconnecting` назначается попытка входа, после `authenticating` уходит HELLO, после `connected`
-    // запускается ping, без которого сторож сервера закрывает сеанс через 0,6 с (#5672).
+    // запускается ping, без которого сторож сервера закрывает сеанс через 1,5 с (#5672).
     try {
       this.listeners.onStateChange?.(s, info);
     } catch (err) {
@@ -902,9 +902,16 @@ export class Connection {
   }
 }
 
-// Сервер: session.py WATCHDOG_TIMEOUT_S = 0.6. Интервал ping обязан быть
-// строго меньше, иначе сессия закроется между кадрами.
-export const SESSION_WATCHDOG_MS = 600;
+// Срок сторожа сеанса на сервере: session.py WATCHDOG_TIMEOUT_S = 1.5 (с 14.12.2026, решение владельца,
+// issue #5579; до этого 0,6 с). Сервер закрывает сеанс, если ping нет дольше этого срока, поэтому интервал ping
+// обязан быть строго меньше.
+export const SESSION_WATCHDOG_MS = 1500;
+// Сторож приёма клиента: столько (плюс интервал ping) без единого кадра от сервера — и клиент бросает сокет сам.
+// С этого момента команды не уходят, взвод стика снят, в шлеме строка «нет связи» (main.ts, ветка `reconnecting`).
+// Это предохранитель оператора (ADR-0027 §3.3, п. 4): картинка замерла — руль отпущен. Срок сеанса на сервере
+// подняли до 1,5 с (#5579), этот срок остался прежним: он не про то, когда сервер рвёт сеанс, а про то, сколько
+// оператор может вести робота вслепую. Заминку точки доступа (0,5–0,8 с) он, как и раньше, обычно переживает.
+export const RX_WATCHDOG_MS = 600;
 // Срок на открытие сокета: хватает на два ожидания mDNS по 2 с и вход после них (см. startConnectTimer).
 export const CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_PING_INTERVAL_MS = 200;
