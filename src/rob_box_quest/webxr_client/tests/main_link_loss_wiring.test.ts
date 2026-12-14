@@ -183,7 +183,7 @@ describe("main.ts: the page journal reaches the server (issue #5672, part 2)", (
       expect(source).toMatch(new RegExp(`${name}: createLoopGuard\\("[^"]+", guardOptions\\)`));
     }
     expect(source).toContain('journal.note("XR: сеанс начат");');
-    expect(source).toContain('session.addEventListener("end", () => journal.note("XR: сеанс закончен"));');
+    expect(source).toContain('journal.note("XR: сеанс закончен");');
     expect(source).toContain("journal.note(`XR: видимость ${session.visibilityState}`)");
   });
 
@@ -193,5 +193,27 @@ describe("main.ts: the page journal reaches the server (issue #5672, part 2)", (
 
     expect(unknown).toContain("journalAccepted = false;");
     expect(bracedBlock(source, /function flushJournal\(\): void \{/)).toContain("if (!journalAccepted) return;");
+  });
+});
+
+describe("main.ts: оператор не смотрит — потоки сняты (issue #5718)", () => {
+  it("признаки берутся из сеанса XR и вкладки; сверка идёт по событию и раз в секунду", () => {
+    const sync = bracedBlock(source, /const syncPresence = \(\): void => \{/);
+    expect(sync).toContain('documentHidden: document.visibilityState === "hidden"');
+    expect(sync).toContain("xr: xrVisibility");
+    expect(sync).toContain("if (standby === subs.isStandby()) return;");
+    expect(sync).toContain("subs.setStandby(standby);");
+    expect(sync).toMatch(/journal\.note\(standby \? "ожидание: [^"]+" : "оператор вернулся[^"]+"\)/);
+
+    expect(source).toContain('document.addEventListener("visibilitychange", syncPresence);');
+    expect(source).toContain('document.removeEventListener("visibilitychange", syncPresence);');
+    expect(bracedBlock(source, /const subsTicker = setInterval\(\(\) => \{/)).toContain("syncPresence();");
+  });
+
+  it("сеанс XR сообщает видимость при старте, при смене и при конце", () => {
+    const enterVr = bracedBlock(source, /async function enterVr\(\): Promise<void> \{/);
+    expect(enterVr.match(/syncPresence\(\);/g)).toHaveLength(3);
+    expect(enterVr.match(/xrVisibility = \(session\.visibilityState as XrVisibility\) \?\? "visible";/g)).toHaveLength(2);
+    expect(bracedBlock(enterVr, /session\.addEventListener\("end", \(\) => \{/)).toContain("xrVisibility = null;");
   });
 });

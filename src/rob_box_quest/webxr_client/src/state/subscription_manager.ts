@@ -21,6 +21,11 @@
 // Служебные потоки (`serviceTopics`) — состояние робота и голоса: без них
 // не живут HUD и индикатор голоса. Они подписаны всегда и без лимита, в
 // любом профиле; строки на пульте у них нет, а трафик входит в сумму.
+//
+// Ожидание (issue #5718). Оператор не смотрит на мостик — шлем снят или
+// страница в фоне (state/viewer_presence.ts): всё, кроме служебных потоков,
+// на это время отписано. Настройки пульта при этом не меняются и не
+// сохраняются как «выключено»: вернулся оператор — вернулись те же подписки.
 
 export type ProfileId = "lan" | "internet" | "minimum" | "custom";
 
@@ -191,6 +196,8 @@ export class SubscriptionManager {
   private transport: SubscriptionTransport | null = null;
   private currentProfile: ProfileId = "lan";
   private lastTickMs: number | null = null;
+  /** Оператор не смотрит: подписаны только служебные потоки (issue #5718). */
+  private standby = false;
 
   constructor(opts: SubscriptionManagerOptions) {
     this.mainVideoTopic = opts.mainVideoTopic;
@@ -231,6 +238,11 @@ export class SubscriptionManager {
 
   totalKbps(): number {
     return this.view().totalKbps;
+  }
+
+  /** Страница в ожидании: потоки для глаз отписаны, пока оператор не смотрит. */
+  isStandby(): boolean {
+    return this.standby;
   }
 
   onChange(listener: () => void): () => void {
@@ -303,6 +315,17 @@ export class SubscriptionManager {
       lastVideo = t;
     }
     if (changed) this.commit();
+  }
+
+  /**
+   * Ожидание: оператор не смотрит на мостик (issue #5718). Всё, кроме служебных потоков, отписывается; настройки
+   * пульта и сохранённый профиль не трогаются. `false` возвращает подписки с теми же частотами.
+   */
+  setStandby(standby: boolean): void {
+    if (this.standby === standby) return;
+    this.standby = standby;
+    this.sync();
+    this.emit();
   }
 
   // ─────────────── транспорт ───────────────
@@ -397,18 +420,24 @@ export class SubscriptionManager {
     this.emit();
   }
 
+  /** Нужна ли подписка прямо сейчас: поток включён на пульте и не снят ожиданием. */
+  private wanted(topic: string): boolean {
+    const c = this.configs.get(topic);
+    if (!c || !c.enabled) return false;
+    return !this.standby || this.service.has(topic);
+  }
+
   private sync(): void {
     const t = this.transport;
     if (!t) return;
     for (const topic of [...this.applied.keys()]) {
-      const c = this.configs.get(topic);
-      if (c && c.enabled) continue;
+      if (this.wanted(topic)) continue;
       t.unsubscribe(topic);
       this.applied.delete(topic);
     }
     for (const topic of this.order) {
       const c = this.configs.get(topic)!;
-      if (!c.enabled) continue;
+      if (!this.wanted(topic)) continue;
       if (this.applied.has(topic) && this.applied.get(topic) === c.maxHz) continue;
       t.subscribe(topic, c.maxHz);
       this.applied.set(topic, c.maxHz);

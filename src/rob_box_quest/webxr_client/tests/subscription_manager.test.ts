@@ -396,3 +396,108 @@ describe("local navigation layers in profiles (issue #5660)", () => {
   });
 });
 
+describe("ожидание: оператор не смотрит (issue #5718)", () => {
+  const BRIDGE_TOPICS = [...TOPICS, "nav_path", "nav_local_path", "costmap_local"];
+  const SERVICE = ["robot_status", "voice_state"];
+  const EYES_ONLY = BRIDGE_TOPICS.filter((topic) => !SERVICE.includes(topic));
+
+  function makeBridge(storage: SubscriptionStorage | null = null): SubscriptionManager {
+    return new SubscriptionManager({ topics: BRIDGE_TOPICS, mainVideoTopic: "camera_rear", serviceTopics: SERVICE, storage });
+  }
+
+  it("отписывает всё, что нужно только глазам; служебные потоки остаются", () => {
+    const m = makeBridge();
+    const tr = new FakeTransport();
+    m.attach(tr);
+    tr.calls = [];
+
+    m.setStandby(true);
+
+    expect(tr.calls.sort()).toEqual(EYES_ONLY.map((topic) => `unsub ${topic}`).sort());
+    expect(m.isStandby()).toBe(true);
+  });
+
+  it("возврат подписывает заново с теми же частотами, что стояли на пульте", () => {
+    const m = makeBridge();
+    const tr = new FakeTransport();
+    m.attach(tr);
+    m.setMaxHz("camera_rear", 5);
+    m.setEnabled("camera_oak_depth", false);
+    m.setStandby(true);
+    tr.calls = [];
+
+    m.setStandby(false);
+
+    expect(tr.calls).toContain("sub camera_rear 5");
+    expect(tr.calls).toContain("sub camera_ceiling -");
+    expect(tr.calls).toContain("sub lidar_2d -");
+    expect(tr.calls).toContain("sub map_2d -");
+    // Выключенный руками поток ожидание не включает.
+    expect(tr.calls.some((call) => call.includes("camera_oak_depth"))).toBe(false);
+    // Служебные не трогались ни при уходе, ни при возврате.
+    expect(tr.calls.some((call) => call.includes("robot_status") || call.includes("voice_state"))).toBe(false);
+  });
+
+  it("настройки пульта и сохранённый профиль ожидание не меняет", () => {
+    const storage = new MemStorage();
+    const m = makeBridge(storage);
+    m.applyProfile("internet");
+    const saved = storage.data.get(SUBSCRIPTIONS_STORAGE_KEY);
+    const before = m.view();
+
+    m.setStandby(true);
+
+    expect(storage.data.get(SUBSCRIPTIONS_STORAGE_KEY)).toBe(saved);
+    expect(m.profile()).toBe("internet");
+    expect(m.view().streams.map((s) => [s.topic, s.enabled, s.maxHz])).toEqual(
+      before.streams.map((s) => [s.topic, s.enabled, s.maxHz])
+    );
+    // Заглушку «ПОТОК ВЫКЛЮЧЕН» ожидание не ставит: поток включён, просто на него никто не смотрит.
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
+  });
+
+  it("вход заново во время ожидания подписывает только служебные потоки", () => {
+    const m = makeBridge();
+    const first = new FakeTransport();
+    m.attach(first);
+    m.setStandby(true);
+    m.detach();
+    const second = new FakeTransport();
+
+    m.attach(second);
+
+    expect(second.calls.sort()).toEqual(["sub robot_status -", "sub voice_state -"]);
+  });
+
+  it("смена профиля во время ожидания запоминается и применяется при возврате", () => {
+    const m = makeBridge();
+    const tr = new FakeTransport();
+    m.attach(tr);
+    m.setStandby(true);
+    tr.calls = [];
+
+    m.applyProfile("minimum");
+    expect(tr.calls).toEqual([]);
+
+    m.setStandby(false);
+    expect(tr.calls).toContain("sub lidar_2d 2");
+    expect(tr.calls.some((call) => call.startsWith("sub camera_"))).toBe(false);
+  });
+
+  it("повторный вызов с тем же значением ничего не шлёт и слушателей не будит", () => {
+    const m = makeBridge();
+    const tr = new FakeTransport();
+    m.attach(tr);
+    let notified = 0;
+    m.onChange(() => (notified += 1));
+    tr.calls = [];
+
+    m.setStandby(false);
+    expect(tr.calls).toEqual([]);
+    expect(notified).toBe(0);
+
+    m.setStandby(true);
+    m.setStandby(true);
+    expect(notified).toBe(1);
+  });
+});
