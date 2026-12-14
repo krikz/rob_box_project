@@ -83,6 +83,7 @@ def encode_robot_status(
     vel_angular: float,
     ts_ms: int,
     battery_v: float | None = None,
+    robot_age_ms: int = -1,
 ) -> bytes:
     """Encode robot_status (1 Hz) → MessagePack.
 
@@ -90,6 +91,9 @@ def encode_robot_status(
     заряда на роботе сегодня нет ни от одного источника, а напряжение с
     VESC есть. ``None`` кладём явно, чтобы клиент отличал «нет источника»
     от «0 вольт».
+
+    ``robot_age_ms`` — аддитивное поле (#5768): сколько миллисекунд назад узел получил одометрию робота;
+    ``-1`` — ещё не получал. У консоли площадки это единственный показатель линка робот — площадка.
     """
     return msgpack.packb(
         {
@@ -100,6 +104,7 @@ def encode_robot_status(
             "vel_linear": float(vel_linear),
             "vel_angular": float(vel_angular),
             "ts_ms": int(ts_ms),
+            "robot_age_ms": int(robot_age_ms),
         },
         use_bin_type=True,
     )

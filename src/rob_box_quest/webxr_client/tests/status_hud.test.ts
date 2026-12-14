@@ -15,7 +15,7 @@ import { parseSupervisorState } from "../src/state/supervisor_state";
 
 const hex = (s: string) => new Uint8Array(s.match(/../g)!.map((b) => parseInt(b, 16)));
 
-// Реальный payload сервера:
+// Реальный payload сервера до #5768 (поля robot_age_ms ещё нет):
 // msgpack.packb({'battery_pct': -1, 'battery_v': None, 'wifi_rssi': -48,
 //                'mode': 'idle', 'vel_linear': 0.42, 'vel_angular': 0.0,
 //                'ts_ms': 1700000000123}, use_bin_type=True)
@@ -23,6 +23,15 @@ const STATUS_PAYLOAD = hex(
   "87ab626174746572795f706374ffa9626174746572795f76c0a9776966695f72737369d0d0" +
     "a46d6f6465a469646c65aa76656c5f6c696e656172cb3fdae147ae147ae1ab76656c5f616e" +
     "67756c6172cb0000000000000000a574735f6d73cf0000018bcfe5687b"
+);
+
+// Реальный payload сервера с #5768 — вывод rob_box_quest.protocol.topics.encode_robot_status(
+//   battery_pct=-1, wifi_rssi=0, mode="idle", vel_linear=0.42, vel_angular=0.0,
+//   ts_ms=1700000000123, battery_v=24.1, robot_age_ms=47).hex()
+const STATUS_PAYLOAD_WITH_AGE = hex(
+  "88ab626174746572795f706374ffa9626174746572795f76cb403819999999999aa9776966695f7273736900" +
+    "a46d6f6465a469646c65aa76656c5f6c696e656172cb3fdae147ae147ae1ab76656c5f616e67756c6172cb" +
+    "0000000000000000a574735f6d73cf0000018bcfe5687bac726f626f745f6167655f6d732f"
 );
 
 const status = (over: Partial<RobotStatus> = {}): RobotStatus => ({
@@ -33,6 +42,7 @@ const status = (over: Partial<RobotStatus> = {}): RobotStatus => ({
   vel_linear: 0,
   vel_angular: 0,
   ts_ms: 1_700_000_000_000,
+  robot_age_ms: 40,
   ...over
 });
 
@@ -47,6 +57,19 @@ describe("parseRobotStatus", () => {
     expect(s.ts_ms).toBe(1_700_000_000_123);
   });
 
+  it("узел старше #5768 поля robot_age_ms не шлёт — возраст «неизвестен», а не ноль", () => {
+    expect(parseRobotStatus(STATUS_PAYLOAD)!.robot_age_ms).toBe(-1);
+  });
+
+  it("payload с robot_age_ms: возраст одометрии робота читается как есть", () => {
+    const s = parseRobotStatus(STATUS_PAYLOAD_WITH_AGE)!;
+    expect(s.robot_age_ms).toBe(47);
+    expect(s.wifi_rssi).toBe(0);
+    expect(s.battery_v).toBeCloseTo(24.1, 5);
+    expect(s.vel_linear).toBeCloseTo(0.42, 5);
+    expect(s.ts_ms).toBe(1_700_000_000_123);
+  });
+
   it("returns null on a broken payload", () => {
     expect(parseRobotStatus(new Uint8Array([0xcd, 0x30]))).toBeNull();
   });
@@ -57,6 +80,7 @@ describe("parseRobotStatus", () => {
     expect(s.battery_pct).toBe(-1);
     expect(s.wifi_rssi).toBe(0);
     expect(s.vel_linear).toBe(0);
+    expect(s.robot_age_ms).toBe(-1);
   });
 });
 
@@ -127,7 +151,7 @@ describe("таблица статуса: что нарисовано", () => {
 
   it("без данных: шесть подписей, шесть прочерков, подпись слева, значение у правого края", () => {
     const hud = createStatusHud();
-    expect(texts()).toEqual(["РУЛЬ", "?", "СВЯЗЬ", "—", "ЗАРЯД", "—", "ХОД", "—", "WI-FI", "—", "КАДРЫ", "—"]);
+    expect(texts()).toEqual(["РУЛЬ", "?", "СВЯЗЬ", "—", "РОБОТ", "—", "ЗАРЯД", "—", "ХОД", "—", "КАДРЫ", "—"]);
     drawn.forEach((item, index) => {
       const isLabel = index % 2 === 0;
       expect(item.px, item.text).toBe(isLabel ? STATUS_LABEL_PX : STATUS_VALUE_PX);
@@ -144,18 +168,43 @@ describe("таблица статуса: что нарисовано", () => {
   it("с данными: значения по-русски и в цвете своего уровня", () => {
     const hud = createStatusHud();
     hud.setSupervisor(supervisor, "quest:me");
-    hud.setStatus(status({ battery_pct: 18, vel_linear: 0.15, wifi_rssi: -80 }));
+    hud.setStatus(status({ battery_pct: 18, vel_linear: 0.15, robot_age_ms: 1500 }));
     vi.advanceTimersByTime(1000);
     hud.setRtt(35);
     vi.advanceTimersByTime(1000);
     hud.setFps(72);
     vi.advanceTimersByTime(1000);
 
-    expect(texts()).toEqual(["РУЛЬ", "МОЙ", "СВЯЗЬ", "35 мс", "ЗАРЯД", "18%", "ХОД", "0.15 м/с", "WI-FI", "-80 дБм", "КАДРЫ", "72"]);
+    expect(texts()).toEqual([
+      "РУЛЬ", "МОЙ", "СВЯЗЬ", "35 мс", "РОБОТ", "МОЛЧИТ 1 с", "ЗАРЯД", "18%", "ХОД", "0.15 м/с", "КАДРЫ", "72"
+    ]);
     const fillOf = (text: string): string => drawn.find((item) => item.text === text)!.fill;
     expect(fillOf("МОЙ")).toBe("#2ec27e");
     expect(fillOf("18%")).toBe("#e01b24");
-    expect(fillOf("-80 дБм")).toBe("#f5c211");
+    expect(fillOf("МОЛЧИТ 1 с")).toBe("#f5c211");
+    hud.dispose();
+  });
+
+  it("робот замолчал: счёт тишины в первом ряду растёт и краснеет, вернулся — снова «на связи»", () => {
+    const hud = createStatusHud();
+    const robotCell = (): DrawnText => drawn[drawn.findIndex((item) => item.text === "РОБОТ") + 1];
+    hud.setStatus(status({ robot_age_ms: 60 }));
+    expect(robotCell().text).toBe("НА СВЯЗИ");
+    expect(robotCell().fill).toBe("#2ec27e");
+    expect(robotCell().px).toBe(STATUS_VALUE_PX);
+
+    vi.advanceTimersByTime(1000);
+    hud.setStatus(status({ robot_age_ms: 3400 }));
+    vi.advanceTimersByTime(1000);
+    expect(robotCell().text).toBe("МОЛЧИТ 3 с");
+    expect(robotCell().fill).toBe("#e01b24");
+    expect(robotCell().px).toBeGreaterThanOrEqual(STATUS_VALUE_MIN_PX);
+    // Ячейка стоит в первом ряду — на одной высоте с рулём.
+    expect(robotCell().y).toBeCloseTo(drawn.find((item) => item.text === "РУЛЬ")!.y, 6);
+
+    hud.setStatus(status({ robot_age_ms: 30 }));
+    vi.advanceTimersByTime(1000);
+    expect(robotCell().text).toBe("НА СВЯЗИ");
     hud.dispose();
   });
 
@@ -176,7 +225,7 @@ describe("таблица статуса: что нарисовано", () => {
     const rowY = drawn.find((item) => item.text === "ХОД")!.y;
     hud.setAlert({ text: "Робот не отвечает — руль недоступен", level: "error" });
 
-    expect(texts()).toEqual(["РУЛЬ", "?", "СВЯЗЬ", "—", "ЗАРЯД", "80%", "Робот не отвечает — руль недоступен"]);
+    expect(texts()).toEqual(["РУЛЬ", "?", "СВЯЗЬ", "—", "РОБОТ", "НА СВЯЗИ", "Робот не отвечает — руль недоступен"]);
     const plaque = drawn[drawn.length - 1];
     expect(plaque.y).toBeCloseTo(rowY, 6);
     expect(plaque.px).toBe(STATUS_VALUE_PX);
@@ -192,7 +241,9 @@ describe("таблица статуса: что нарисовано", () => {
     expect(texts()).not.toContain("ХОД");
 
     hud.setAlert(null);
-    expect(texts()).toEqual(["РУЛЬ", "?", "СВЯЗЬ", "20 мс", "ЗАРЯД", "80%", "ХОД", "0.00 м/с", "WI-FI", "-50 дБм", "КАДРЫ", "—"]);
+    expect(texts()).toEqual([
+      "РУЛЬ", "?", "СВЯЗЬ", "20 мс", "РОБОТ", "НА СВЯЗИ", "ЗАРЯД", "80%", "ХОД", "0.00 м/с", "КАДРЫ", "—"
+    ]);
     hud.dispose();
   });
 
@@ -202,17 +253,18 @@ describe("таблица статуса: что нарисовано", () => {
     const calm = frames[frames.length - 1];
     hud.setAlert({ text: "Слабый Wi-Fi — связь с роботом нестабильна", level: "warn" });
     expect(texts()).toContain("Слабый Wi-Fi — связь с роботом нестабильна");
-    expect(texts()).not.toContain("WI-FI");
+    expect(texts()).not.toContain("ХОД");
+    expect(texts()).toContain("РОБОТ");
     expect(frames[frames.length - 1]).toEqual(calm);
 
     vi.advanceTimersByTime(WARN_PLAQUE_MS - 1);
-    expect(texts()).not.toContain("WI-FI");
+    expect(texts()).not.toContain("ХОД");
 
     const before = hud.redrawCount();
     vi.advanceTimersByTime(1);
     expect(hud.redrawCount()).toBe(before + 1);
     expect(texts()).not.toContain("Слабый Wi-Fi — связь с роботом нестабильна");
-    expect(texts()).toContain("WI-FI");
+    expect(texts()).toContain("ХОД");
     const reminder = frames[frames.length - 1];
     expect(reminder.stroke).toBe("#f5c211");
     expect(reminder.lineWidth).toBeGreaterThan(calm.lineWidth);
@@ -262,19 +314,21 @@ describe("таблица статуса: что нарисовано", () => {
     hud.dispose();
   });
 
-  it("цель навигации занимает шестую ячейку; длинная — две колонки вместо Wi-Fi", () => {
+  it("цель навигации занимает шестую ячейку; длинная — две колонки вместо хода", () => {
     const hud = createStatusHud();
     hud.setStatus(status());
     hud.setNav({ label: "NAV", value: "ЕДЕТ 2.8 м", level: "ok" });
-    expect(texts().slice(-4)).toEqual(["WI-FI", "-50 дБм", "ЦЕЛЬ", "ЕДЕТ 2.8 м"]);
+    expect(texts().slice(-4)).toEqual(["ХОД", "0.00 м/с", "ЦЕЛЬ", "ЕДЕТ 2.8 м"]);
 
     hud.setNav({ label: "NAV", value: "НЕ ДОЕХАЛ: 5.4 м", level: "bad" });
-    expect(texts().slice(-4)).toEqual(["ХОД", "0.00 м/с", "ЦЕЛЬ", "НЕ ДОЕХАЛ: 5.4 м"]);
-    expect(texts()).not.toContain("WI-FI");
+    expect(texts().slice(-4)).toEqual(["ЗАРЯД", "80%", "ЦЕЛЬ", "НЕ ДОЕХАЛ: 5.4 м"]);
+    expect(texts()).not.toContain("ХОД");
+    // Первый ряд — руль, связь, робот — длинная цель не трогает.
+    expect(texts().slice(0, 6)).toEqual(["РУЛЬ", "?", "СВЯЗЬ", "—", "РОБОТ", "НА СВЯЗИ"]);
     expect(drawn[drawn.length - 1].px).toBe(STATUS_VALUE_PX);
 
     hud.setNav(null);
-    expect(texts().slice(-4)).toEqual(["WI-FI", "-50 дБм", "КАДРЫ", "—"]);
+    expect(texts().slice(-4)).toEqual(["ХОД", "0.00 м/с", "КАДРЫ", "—"]);
     hud.dispose();
   });
 

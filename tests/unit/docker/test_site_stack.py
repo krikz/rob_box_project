@@ -47,6 +47,7 @@ QUEST_DIFFERENCES = {
     "ROBOT_ID": "умолчания нет",
     "WS_HOST": "WebSocket узла слушает только 127.0.0.1: вход шлема — Caddy, а контейнер работает в сети хоста",
     "QUEST_ARBITER_STATE_MAX_AGE_S": "арбитр робота слышен только через линк: без свежего снимка руль неизвестен",
+    "QUEST_WIFI_IFACE": "в /proc/net/wireless машины площадки — её сигнал, а не робота: источник выключен",
 }
 
 
@@ -203,6 +204,25 @@ def test_only_the_site_console_limits_the_age_of_arbiter_snapshots() -> None:
     )
     node = (REPO / "src" / "rob_box_quest" / "rob_box_quest" / "quest_node.py").read_text(encoding="utf-8")
     assert 'declare_parameter("arbiter_state_max_age_s", 0.0, ' in node, "умолчание узла — срока нет"
+
+
+def test_only_the_site_console_switches_the_wifi_source_off() -> None:
+    """На площадке уровень сигнала Wi-Fi в robot_status выключен, на роботе — как был (#5768).
+
+    Узел читает /proc/net/wireless своей машины. 14.12.2026 консоль площадки показывала на мостике «WI-FI -34 дБм» —
+    сигнал katana до точки доступа — и по тому же числу считала бы тревогу «слабый Wi-Fi — связь с роботом
+    нестабильна». Как давно робот на связи, мостик показывает по возрасту одометрии (robot_age_ms).
+    """
+    robot_quest = yaml.safe_load(SOUND_COMPOSE.read_text(encoding="utf-8"))["services"]["quest"]
+    assert _environment(robot_quest)["QUEST_WIFI_IFACE"] == "", "на роботе — умолчание узла: первый интерфейс платы"
+    assert _environment(_services()["quest"])["QUEST_WIFI_IFACE"] == "none"
+    wifi = (REPO / "src" / "rob_box_quest" / "rob_box_quest" / "streams" / "wifi.py").read_text(encoding="utf-8")
+    assert 'NO_WIFI_SOURCE = "none"' in wifi, "значение стека площадки должно совпадать с тем, что узел считает «источника нет»"
+    script = (REPO / "docker" / "sound" / "scripts" / "quest" / "start_quest.sh").read_text(encoding="utf-8")
+    assert 'WIFI_ARGS=(-p "wifi_iface:=${QUEST_WIFI_IFACE}")' in script, "start_quest.sh должен передать значение узлу"
+    node = (REPO / "src" / "rob_box_quest" / "rob_box_quest" / "quest_node.py").read_text(encoding="utf-8")
+    assert 'self.declare_parameter("wifi_iface", "")' in node, "умолчание узла — первый интерфейс"
+    assert "read_wifi_rssi(iface=self._wifi_iface)" in node
 
 
 def test_site_console_mounts_what_the_robot_console_mounts() -> None:

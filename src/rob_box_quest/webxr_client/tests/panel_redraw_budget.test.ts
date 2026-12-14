@@ -40,6 +40,7 @@ const status = (over: Partial<RobotStatus> = {}): RobotStatus => ({
   vel_linear: 0,
   vel_angular: 0,
   ts_ms: 1_700_000_000_000,
+  robot_age_ms: 40,
   ...over
 });
 
@@ -63,6 +64,29 @@ describe("status HUD: перерисовка по изменению и по т�
     hud.setRtt(null);
 
     expect(hud.redrawCount()).toBe(after);
+    hud.dispose();
+  });
+
+  it("робот на связи: возраст его одометрии и отметка времени гуляют от кадра к кадру — таблица не перерисовывается", () => {
+    // robot_status приходит раз в секунду, и robot_age_ms в нём каждый раз другой (#5768). Пока робот на связи,
+    // ячейка «РОБОТ» говорит одно и то же: заливки текстуры 1,5 МБ раз в секунду ради неё быть не должно.
+    const hud = createStatusHud();
+    hud.setStatus(status());
+    vi.advanceTimersByTime(STATUS_HUD_MIN_REDRAW_MS);
+    const start = hud.redrawCount();
+
+    for (let second = 1; second <= 30; second += 1) {
+      hud.setStatus(status({ robot_age_ms: 20 + ((second * 37) % 900), ts_ms: 1_700_000_000_000 + second * 1000 }));
+      vi.advanceTimersByTime(STATUS_HUD_MIN_REDRAW_MS);
+    }
+    expect(hud.redrawCount()).toBe(start);
+
+    // Замолчал — счёт секунд идёт: по перерисовке на каждый robot_status, не чаще.
+    for (let second = 1; second <= 5; second += 1) {
+      hud.setStatus(status({ robot_age_ms: second * 1000 + 50 }));
+      vi.advanceTimersByTime(STATUS_HUD_MIN_REDRAW_MS);
+    }
+    expect(hud.redrawCount()).toBe(start + 5);
     hud.dispose();
   });
 

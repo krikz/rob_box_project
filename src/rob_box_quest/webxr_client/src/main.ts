@@ -1654,6 +1654,8 @@ export function bootstrap(opts: BootstrapOptions): {
             bridge.nav.onDisconnected();
             // Старый RTT после разрыва — враньё: обнуляем до первого pong.
             bridge.statusHud.setRtt(null);
+            // То же с роботом: «на связи», заряд и ход сказала консоль, которой больше не слышно (#5768).
+            bridge.setRobotStatus(null);
             // AV-19: руль принадлежал сеансу, которого больше нет. Взвод снимается, руль считается не нашим
             // до WELCOME.teleop_floor_held_by / STATE_UPDATE нового сеанса; после входа стик взводят заново.
             // Раньше FSM «оптимистично» считал руль своим и после переподключения слал twist без заявки (#5594).
@@ -1691,6 +1693,7 @@ export function bootstrap(opts: BootstrapOptions): {
             subs.detach();
             bridge.nav.onDisconnected(); // #3151
             bridge.statusHud.setRtt(null);
+            bridge.setRobotStatus(null);
             disconnected = true;
             // AV-19: сброс FSM-state и тостов; взвод снимается вместе с сеансом.
             mySessionId = null;

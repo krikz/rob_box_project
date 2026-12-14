@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
 from rob_box_quest.streams.alerts import (
@@ -295,18 +298,28 @@ def test_unknown_code_does_not_break_diff():
     assert any(a.code == CODE_BATTERY_LOW for a in alerts)
 
 
-# --- Defaults дублируют status_hud.ts ---------------------------------------
+# --- Дефолт порога заряда дублирует таблицу статуса клиента -----------------
+
+STATUS_CELLS_TS = Path(__file__).resolve().parents[3] / "webxr_client" / "src" / "scene" / "status_cells.ts"
 
 
 def test_default_thresholds_match_status_hud_constants():
-    """Дефолты должны совпадать с ``BATTERY_LOW_PCT=20`` и
-    ``WIFI_WEAK_DBM=-75`` из ``webxr_client/src/scene/status_hud.ts``
-    (R8, в PR обе стороны цитатой)."""
+    """Дефолт порога заряда совпадает с ``BATTERY_LOW_PCT`` клиента: по нему красится ячейка «ЗАРЯД» (R8).
+
+    Порог Wi-Fi (−75 дБм) живёт только на сервере: ячейки Wi-Fi на мостике нет, узел читает уровень сигнала
+    у своей машины, а не у робота (#5768).
+    """
     defaults = AlertThresholds()
     assert defaults.battery_low_pct == 20
     assert defaults.wifi_weak_dbm == -75
     assert defaults.hold_ms == 10_000  # из задания
     assert defaults.stuck_timeout_s == 3.0  # из задания
+
+    cells = STATUS_CELLS_TS.read_text(encoding="utf-8")
+    client_low = re.search(r"^export const BATTERY_LOW_PCT = (\d+);$", cells, re.MULTILINE)
+    assert client_low is not None, "в status_cells.ts нет BATTERY_LOW_PCT — сверять порог заряда не с чем"
+    assert int(client_low.group(1)) == defaults.battery_low_pct
+    assert "WIFI_WEAK_DBM" not in cells, "порог Wi-Fi на клиенте не нужен: ячейки Wi-Fi в таблице нет (#5768)"
 
 
 @pytest.mark.parametrize("pct", [-1, -100, None])

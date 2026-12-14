@@ -208,6 +208,8 @@ export interface RobotStatusInput {
   velLinear: number;
   velAngular: number;
   tsMs: number;
+  /** Возраст одометрии робота у узла консоли, мс; −1 — ещё не приходила (#5768). */
+  robotAgeMs: number;
 }
 
 export function encodeRobotStatus(s: RobotStatusInput): Uint8Array {
@@ -218,7 +220,8 @@ export function encodeRobotStatus(s: RobotStatusInput): Uint8Array {
     mode: s.mode,
     vel_linear: s.velLinear,
     vel_angular: s.velAngular,
-    ts_ms: Math.round(s.tsMs)
+    ts_ms: Math.round(s.tsMs),
+    robot_age_ms: Math.round(s.robotAgeMs)
   });
 }
 

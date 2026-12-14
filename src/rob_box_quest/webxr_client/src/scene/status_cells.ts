@@ -20,8 +20,14 @@ export interface StatusLine {
 
 /** Порог «низкий заряд» (robot_alert BATTERY_LOW, meta-quest-api.md §6). */
 export const BATTERY_LOW_PCT = 20;
-/** Порог «слабый Wi-Fi» (robot_alert WIFI_WEAK). */
-export const WIFI_WEAK_DBM = -75;
+/**
+ * Робот на связи, пока его одометрия у консоли свежее первого порога, мс; старше второго — красный (#5768).
+ * Одометрия идёт много раз в секунду: секунда тишины — уже заминка линка робот — площадка. Жёлтый счёт появляется
+ * на 1–2-й секунде — раньше плашки «робот не отвечает» (её срок 3,5 с без снимка арбитра, #5621, встаёт она через
+ * 2,5–3,5 с тишины). Красный порог того же порядка и не позже срока плашки: под ней ячейка не должна быть жёлтой.
+ */
+export const ROBOT_AGE_WARN_MS = 1000;
+export const ROBOT_AGE_BAD_MS = 3000;
 /** Задержка до консоли выше — телеоп уже некомфортный (ADR-0027 §2). */
 export const RTT_WARN_MS = 200;
 export const RTT_BAD_MS = 400;
@@ -55,8 +61,8 @@ export const PAGE_STALE_LINE: StatusLine = { label: "СБОРКА", value: "ст
 export const WHEEL_NO_ARBITER = "БЕЗ АРБИТРА";
 
 /**
- * Сколько плашка предупреждения закрывает второй ряд, мс. Предупреждение (заряд, Wi-Fi) бывает надолго, а под
- * плашкой лежат живые значения — ход, Wi-Fi, цель. Тревога (уровень error) стоит, пока активна.
+ * Сколько плашка предупреждения закрывает второй ряд, мс. Предупреждение (заряд, слабый сигнал) бывает надолго,
+ * а под плашкой лежат живые значения — заряд, ход, цель. Тревога (уровень error) стоит, пока активна.
  */
 export const WARN_PLAQUE_MS = 8000;
 
@@ -124,14 +130,24 @@ function speedCell(status: RobotStatus | null): StatusLine {
   return { label: "ХОД", value: `${status.vel_linear.toFixed(2)} м/с`, level: "ok" };
 }
 
-function wifiCell(status: RobotStatus | null): StatusLine {
-  // 0 — источника нет (плата, где уровень сигнала не читается).
-  if (!status || status.wifi_rssi === 0) return { label: "WI-FI", value: "—", level: "unknown" };
-  return {
-    label: "WI-FI",
-    value: `${Math.round(status.wifi_rssi)} дБм`,
-    level: status.wifi_rssi <= WIFI_WEAK_DBM ? "warn" : "ok"
-  };
+/**
+ * Как давно робот на связи с консолью: возраст его одометрии у узла консоли (`robot_status.robot_age_ms`).
+ *
+ * Раньше на этом месте стоял уровень сигнала Wi-Fi. Узел читает его у машины, где работает сам, — у консоли
+ * площадки это сигнал площадки, а не робота (#5768), а «СВЯЗЬ» рядом — задержка шлем — консоль. О линке до робота
+ * таблица не говорила ничего.
+ */
+function robotCell(status: RobotStatus | null): StatusLine {
+  // Меньше нуля — узел одометрию ещё не получал или поля нет (узел старше #5768).
+  if (!status || !Number.isFinite(status.robot_age_ms) || status.robot_age_ms < 0) {
+    return { label: "РОБОТ", value: "—", level: "unknown" };
+  }
+  const age = status.robot_age_ms;
+  if (age < ROBOT_AGE_WARN_MS) return { label: "РОБОТ", value: "НА СВЯЗИ", level: "ok" };
+  const level = age >= ROBOT_AGE_BAD_MS ? "bad" : "warn";
+  // Секунды целиком: таблица получает robot_status раз в секунду. Дольше ста секунд счёт уже не важен.
+  const seconds = Math.floor(age / 1000);
+  return { label: "РОБОТ", value: seconds < 100 ? `МОЛЧИТ ${seconds} с` : "НЕТ СВЯЗИ", level };
 }
 
 function framesCell(fps: number | null): StatusLine {
@@ -153,14 +169,17 @@ function sixthCell(input: StatusCellsInput): StatusLine {
   return framesCell(input.fps);
 }
 
-/** Шесть ячеек таблицы по порядку: первый ряд — руль, связь, заряд; второй — ход, Wi-Fi и шестая. */
+/**
+ * Шесть ячеек таблицы по порядку. Первый ряд — кто рулит и жива ли связь: руль, связь со шлемом, связь с роботом;
+ * он остаётся и под плашкой тревоги. Второй — заряд, ход и шестая; длинной цели место уступает ход.
+ */
 export function formatStatusCells(input: StatusCellsInput): StatusLine[] {
   return [
     wheelCell(input),
     linkCell(input.rttMs),
+    robotCell(input.status),
     batteryCell(input.status),
     speedCell(input.status),
-    wifiCell(input.status),
     sixthCell(input)
   ];
 }
@@ -220,9 +239,9 @@ export interface StatusLayout {
  * Где лежат ячейки на канвасе.
  *
  * Обычно — три колонки, два ряда. Длинная шестая ячейка («НЕ ДОЕХАЛ: 5.4 м», «НЕ ПРИНЯТО: руль у другого») и на
- * наименьшем кегле в одну колонку не влезает — тогда она занимает две, а Wi-Fi на это время уступает место:
- * слабый сигнал оператору и так покажет плашка. С плашкой (plaqueOverRow) второй ряд целиком отдан ей, первый —
- * руль, связь, заряд — остаётся в полный размер: раньше тревога сжимала всю таблицу до 8–12 dmm.
+ * наименьшем кегле в одну колонку не влезает — тогда она занимает две, а ход на это время уступает место:
+ * такие строки — про цель, которая не едет. С плашкой (plaqueOverRow) второй ряд целиком отдан ей, первый —
+ * руль, связь, робот — остаётся в полный размер: раньше тревога сжимала всю таблицу до 8–12 dmm.
  */
 export function layoutStatusCells(
   lines: StatusLine[],

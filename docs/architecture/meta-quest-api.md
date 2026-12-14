@@ -144,7 +144,7 @@ payload. Он не является частью текущего wire-прот�
 | `lidar_2d` | `stream_id` из `subscribe_ack` | little-endian float32: `[angle_min, angle_max, angle_inc, range_min, range_max, time_increment, scan_time, n_points]` + `n_points × float32 ranges` + `n_points × float32 intensities` (соответствует `sensor_msgs/LaserScan` ROS2 msg). **`n_points` — тоже float32**, весь заголовок однороден: читать его как uint32 нельзя |
 | `lidar_3d` | `stream_id` из `subscribe_ack` | zstd-compressed MessagePack: подвыборка PointCloud2 до 10k точек, `{n_points, frame_id, fields: ["x","y","z","intensity"], points: [[x,y,z,i], ...]}` |
 | `map_2d` | `stream_id` из `subscribe_ack` | MessagePack `{resolution, width, height, origin_x, origin_y, robot_x, robot_y, robot_yaw, ts_ms, png?}` — SLAM-решётка `/rtabmap/map` как RGBA PNG + поза робота из tf `map → base_link`. Поле `png` необязательно: кадр БЕЗ него — лёгкое обновление позы (5 Гц, ~140 байт), кадр С ним — новая картинка карты. `robot_*` = `null`, если tf ещё не собрался |
-| `robot_status` | `stream_id` из `subscribe_ack` | MessagePack `{battery_pct, wifi_rssi, mode, vel_linear, vel_angular, ts_ms}` — 1 Hz |
+| `robot_status` | `stream_id` из `subscribe_ack` | MessagePack `{battery_pct, battery_v, wifi_rssi, mode, vel_linear, vel_angular, ts_ms, robot_age_ms}` — 1 Hz. `battery_pct` = `-1`, `battery_v` = `null` — источника заряда нет. `wifi_rssi` — уровень сигнала Wi-Fi **машины, где работает узел** (`/proc/net/wireless`), дБм; `0` — источника нет. У консоли площадки источник выключен (`wifi_iface: none`): там это сигнал площадки, а не робота (issue #5768). `robot_age_ms` — сколько миллисекунд назад узел получил `/odom` робота; `-1` — ещё не получал. У консоли площадки это показатель линка робот — площадка: мостик показывает его ячейкой «РОБОТ». Поле необязательное: без него (узел старше #5768) клиент показывает «—» |
 | `voice_state` | `stream_id` из `subscribe_ack` | MessagePack `{state: "idle"\|"listening"\|"thinking"\|"speaking"\|"denied", ts_ms, utterance_id?, holder_id?, detail?}` — event-driven. См. §6 `JSON_EVENT{type:voice_state}` для семантики `denied`/`holder_id`/`detail` (добавлены в PR #1930 + #1933 под аудит G8/G19, см. issue #1912). |
 | `person_detections` | `stream_id` из `subscribe_ack` | MessagePack `{ts_ms, detections: [{id, cls, x, y, z, w, h, conf}]}` — Phase 2 (R11) |
 | `nav_path` (topic_id `0x1104`) | `stream_id` из `subscribe_ack` | MessagePack `{frame: "map", n, xy: bin, ts_ms}` — глобальный план Nav2 из `/plan` (`nav_msgs/Path`, публикует `planner_server`). `xy` — `n` пар little-endian float32 `[x0, y0, x1, y1, …]` в кадре `map`, прорежено до ≤ 200 точек (первая и последняя сохраняются). `n = 0` — «пути нет» (цель завершилась), клиент гасит линию. Путь не в `map` сервер не шлёт. Клиент сам кладёт точки в `base_link` по позе из `map_2d` (issue #3151). План идёт от любой цели Nav2, не только поставленной из шлема: путь своей цели клиент держит, пока она жива, чужой — пока кадры свежее 3 с (issue #5660) |
@@ -678,6 +678,10 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 `ROBOT_STUCK (3 с нет cmd_vel)`, `OVER_TEMP`. Phase 3 — `KIDNAPPED` (twist_mux
 рапорт о внезапном отсутствии contact с роботом), `LIDAR_TIMEOUT`.
 
+`WIFI_WEAK` — о сигнале машины, где работает узел (`robot_status.wifi_rssi`). У консоли площадки источник
+выключен, и алёрт не поднимается: сигнал площадки — не сигнал робота (issue #5768). О линке до робота мостику
+говорят `robot_status.robot_age_ms` и событие `arbiter_silent` (§5.3).
+
 **Edge semantics (AV-26 / R7, реализовано в `streams/alerts.py` +
 QuestNode alert timer 1 Гц):**
 
@@ -699,22 +703,22 @@ QuestNode alert timer 1 Гц):**
   status HUD. Принцип из `streams/battery.py` (честный FAIL лучше
   красивого PASS): см. ADR-0018.
 
-**Пороги (ROS-параметры QuestNode, дублируют дефолты в
-`webxr_client/src/scene/status_hud.ts:31-33` для подсветки HUD-строк):**
+**Пороги (ROS-параметры QuestNode; порог заряда дублирует
+`webxr_client/src/scene/status_cells.ts` — по нему красится ячейка «ЗАРЯД»):**
 
 | Параметр | Дефолт | Где дублируется |
 |---|---|---|
-| `alert_battery_low_pct` | `20` | `status_hud.ts` `BATTERY_LOW_PCT = 20` |
+| `alert_battery_low_pct` | `20` | `status_cells.ts` `BATTERY_LOW_PCT = 20` |
 | `alert_battery_hysteresis_pct` | `5` | (только сервер) |
-| `alert_wifi_weak_dbm` | `-75` | `status_hud.ts` `WIFI_WEAK_DBM = -75` |
+| `alert_wifi_weak_dbm` | `-75` | (только сервер; ячейки Wi-Fi в таблице мостика нет, issue #5768) |
 | `alert_wifi_hysteresis_dbm` | `5` | (только сервер) |
 | `alert_stuck_timeout_s` | `3.0` | (только сервер) |
 | `alert_stuck_cmd_eps` | `0.05` | (только сервер) |
 | `alert_hold_ms` | `10000` | (только сервер) |
 
-Дефолт совпадает со значениями в `status_hud.ts:31-33` чтобы клиент и
-сервер не разъехались на «свежке» с пустыми параметрами ноды
-(см. acceptance AV-26: «в PR цитата обеих сторон рядом»).
+Дефолт порога заряда совпадает со значением в `status_cells.ts`, чтобы клиент и
+сервер не разъехались на «свежке» с пустыми параметрами ноды; совпадение держит
+тест `test_default_thresholds_match_status_hud_constants` (`test/unit/streams/test_alerts.py`).
 
 ## 7. Heartbeat, latency, reconnect
 
@@ -1086,3 +1090,4 @@ architect, issue #2196):
 | 2026-12-14 | issue #5735 | §11.4: устаревшая страница перезагружается сама, пока оператор не смотрит, — после проверки, что консоль уже отдаёт названную сборку. Протокол не менялся. |
 | 2026-12-14 | issue #5741 | `nav_status`: ответ Nav2 SUCCEEDED становится `succeeded`, только если робот не дальше 1 м от цели; иначе — `aborted` с `reason: "far_from_goal"` и расстоянием до цели в `distance_remaining` (§6). Набор полей события не менялся. |
 | 2026-12-14 | issue #5750 | Мостик больше не шлёт `stream_list` и `stream_select`: меню выбора потока у видеопанели убрано (§5, примечание у `stream_list`). Команды в протоколе остаются. |
+| 2026-12-14 | issue #5768 | `robot_status`: новое необязательное поле `robot_age_ms` — возраст одометрии робота у узла консоли (§4); в таблице §4 названы все поля payload, включая `battery_v`. Уточнено, что `wifi_rssi` — сигнал машины узла, а не робота: стек площадки источник выключает (`wifi_iface: none`), `WIFI_WEAK` там не поднимается (§6). Порог Wi-Fi на клиенте больше не дублируется. |

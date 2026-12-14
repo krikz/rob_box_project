@@ -117,6 +117,8 @@ describe("MockRobot over the real Connection", () => {
     const st = parseRobotStatus(h.frames.find((f) => f.topic === "robot_status")!.payload)!;
     expect(st.mode).toBe("idle");
     expect(st.battery_pct).toBeGreaterThan(0);
+    // Робот симулятора на связи всегда: ячейка «РОБОТ» в dev-режиме зелёная, а не прочерк (#5768).
+    expect(st.robot_age_ms).toBe(0);
     const vs = parseVoiceState(h.frames.find((f) => f.topic === "voice_state")!.payload)!;
     expect(vs.state).toBe("idle");
     // Без canvas (jsdom) видеокадров нет — и мок этого не скрывает ошибкой.

@@ -121,3 +121,37 @@ def test_battery_state_message_fills_the_status():
     decoded = msgpack.unpackb(s.payload(), raw=False)
     assert decoded["battery_pct"] == 91
     assert round(decoded["battery_v"], 1) == 41.1
+
+
+def test_robot_age_is_unknown_until_the_first_odometry():
+    """Одометрии ещё не было — возраст неизвестен (-1), а не «только что» (#5768)."""
+    s = StatusAggregator()
+    assert s.robot_age_ms(now_monotonic=100.0) == -1
+    assert msgpack.unpackb(s.payload(now_monotonic=100.0), raw=False)["robot_age_ms"] == -1
+
+
+def test_robot_age_counts_from_the_last_odometry_message():
+    s = StatusAggregator()
+    s.update_velocity(0.1, 0.0, now_monotonic=100.0)
+    assert s.robot_age_ms(now_monotonic=100.0) == 0
+    assert s.robot_age_ms(now_monotonic=100.25) == 250
+    assert msgpack.unpackb(s.payload(now_monotonic=103.5), raw=False)["robot_age_ms"] == 3500
+
+    # Новое сообщение — отсчёт заново.
+    s.update_velocity(0.0, 0.0, now_monotonic=104.0)
+    assert s.robot_age_ms(now_monotonic=104.04) == 40
+
+
+def test_robot_age_is_never_negative():
+    """Часы узла монотонны, но отметка и «сейчас» берутся в разных вызовах: отрицательного возраста в payload нет."""
+    s = StatusAggregator()
+    s.update_velocity(0.0, 0.0, now_monotonic=100.0)
+    assert s.robot_age_ms(now_monotonic=99.9) == 0
+
+
+def test_odometry_without_an_explicit_clock_marks_the_robot_as_just_seen():
+    """Так узел и зовёт: update_velocity из обработчика /odom, payload из таймера — оба по time.monotonic()."""
+    s = StatusAggregator()
+    s.update_velocity(0.2, 0.0)
+    age = msgpack.unpackb(s.payload(), raw=False)["robot_age_ms"]
+    assert 0 <= age < 1000

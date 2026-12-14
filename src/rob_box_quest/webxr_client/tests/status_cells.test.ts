@@ -10,6 +10,8 @@ import {
   FPS_BAD,
   FPS_WARN,
   PAGE_STALE_LINE,
+  ROBOT_AGE_BAD_MS,
+  ROBOT_AGE_WARN_MS,
   RTT_BAD_MS,
   RTT_WARN_MS,
   STATUS_CELL_COLUMNS,
@@ -21,7 +23,6 @@ import {
   STATUS_VALUE_PX,
   WARN_PLAQUE_MS,
   WHEEL_NO_ARBITER,
-  WIFI_WEAK_DBM,
   fitText,
   formatStatusCells,
   layoutStatusCells,
@@ -43,6 +44,7 @@ const status = (over: Partial<RobotStatus> = {}): RobotStatus => ({
   vel_linear: 0,
   vel_angular: 0,
   ts_ms: 1_700_000_000_000,
+  robot_age_ms: 40,
   ...over
 });
 
@@ -72,8 +74,14 @@ function dmmPerPx(): number {
 }
 
 describe("таблица статуса: состав", () => {
-  it("ячеек шесть, порядок — руль, связь, заряд; ход, Wi-Fi и шестая", () => {
-    expect(formatStatusCells(input()).map((line) => line.label)).toEqual(["РУЛЬ", "СВЯЗЬ", "ЗАРЯД", "ХОД", "WI-FI", "КАДРЫ"]);
+  it("ячеек шесть, порядок — руль, связь, робот; заряд, ход и шестая", () => {
+    expect(formatStatusCells(input()).map((line) => line.label)).toEqual(["РУЛЬ", "СВЯЗЬ", "РОБОТ", "ЗАРЯД", "ХОД", "КАДРЫ"]);
+  });
+
+  it("уровня сигнала Wi-Fi в таблице нет: узел читает его у своей машины, а не у робота (#5768)", () => {
+    const weak = formatStatusCells(input({ status: status({ wifi_rssi: -90 }) }));
+    expect(weak).toEqual(formatStatusCells(input({ status: status({ wifi_rssi: 0 }) })));
+    expect(JSON.stringify(weak)).not.toMatch(/WI-FI|дБм|-90/);
   });
 
   it("слов разработчика в таблице нет", () => {
@@ -116,7 +124,7 @@ describe("таблица статуса: РУЛЬ", () => {
   });
 });
 
-describe("таблица статуса: связь, заряд, ход, Wi-Fi, кадры", () => {
+describe("таблица статуса: связь, робот, заряд, ход, кадры", () => {
   it("связь: миллисекунды и пороги", () => {
     expect(cell({ rttMs: 39.6 }, "СВЯЗЬ")).toEqual({ label: "СВЯЗЬ", value: "40 мс", level: "ok" });
     expect(cell({ rttMs: RTT_WARN_MS - 1 }, "СВЯЗЬ").level).toBe("ok");
@@ -144,11 +152,38 @@ describe("таблица статуса: связь, заряд, ход, Wi-Fi, 
     expect(cell({ status: status({ vel_linear: -0.15 }) }, "ХОД").value).toBe("-0.15 м/с");
   });
 
-  it("Wi-Fi: дБм, слабый — жёлтый, источника нет — прочерк", () => {
-    expect(cell({ status: status({ wifi_rssi: -48 }) }, "WI-FI")).toEqual({ label: "WI-FI", value: "-48 дБм", level: "ok" });
-    expect(cell({ status: status({ wifi_rssi: WIFI_WEAK_DBM + 1 }) }, "WI-FI").level).toBe("ok");
-    expect(cell({ status: status({ wifi_rssi: WIFI_WEAK_DBM }) }, "WI-FI").level).toBe("warn");
-    expect(cell({ status: status({ wifi_rssi: 0 }) }, "WI-FI")).toEqual({ label: "WI-FI", value: "—", level: "unknown" });
+  const robot = (ageMs: number): StatusLine => cell({ status: status({ robot_age_ms: ageMs }) }, "РОБОТ");
+
+  it("робот: одометрия свежее секунды — «на связи»; нулевой возраст — тоже на связи, а не «нет данных»", () => {
+    expect(robot(40)).toEqual({ label: "РОБОТ", value: "НА СВЯЗИ", level: "ok" });
+    expect(robot(0)).toEqual({ label: "РОБОТ", value: "НА СВЯЗИ", level: "ok" });
+    expect(robot(ROBOT_AGE_WARN_MS - 1)).toEqual({ label: "РОБОТ", value: "НА СВЯЗИ", level: "ok" });
+  });
+
+  it("робот: молчит секунду — жёлтый с числом секунд, три секунды — красный", () => {
+    expect(robot(ROBOT_AGE_WARN_MS)).toEqual({ label: "РОБОТ", value: "МОЛЧИТ 1 с", level: "warn" });
+    expect(robot(ROBOT_AGE_BAD_MS - 1)).toEqual({ label: "РОБОТ", value: "МОЛЧИТ 2 с", level: "warn" });
+    expect(robot(ROBOT_AGE_BAD_MS)).toEqual({ label: "РОБОТ", value: "МОЛЧИТ 3 с", level: "bad" });
+    expect(robot(59_999)).toEqual({ label: "РОБОТ", value: "МОЛЧИТ 59 с", level: "bad" });
+    // Пороги стоят по порядку; красный — не позже срока плашки «робот не отвечает» у консоли (3,5 с без снимка
+    // арбитра), жёлтый — заметно раньше её самого раннего появления (2,5 с тишины).
+    expect(ROBOT_AGE_WARN_MS).toBeLessThan(ROBOT_AGE_BAD_MS);
+    expect(ROBOT_AGE_BAD_MS).toBeLessThanOrEqual(3500);
+    expect(ROBOT_AGE_WARN_MS).toBeLessThanOrEqual(1500);
+  });
+
+  it("робот: дольше ста секунд — «нет связи» без счёта", () => {
+    expect(robot(99_999)).toEqual({ label: "РОБОТ", value: "МОЛЧИТ 99 с", level: "bad" });
+    expect(robot(100_000)).toEqual({ label: "РОБОТ", value: "НЕТ СВЯЗИ", level: "bad" });
+    expect(robot(86_400_000)).toEqual({ label: "РОБОТ", value: "НЕТ СВЯЗИ", level: "bad" });
+  });
+
+  it("робот: одометрии ещё не было или узел поля не шлёт — прочерк, а не «на связи»", () => {
+    const unknown = { label: "РОБОТ", value: "—", level: "unknown" };
+    expect(robot(-1)).toEqual(unknown);
+    expect(robot(Number.NaN)).toEqual(unknown);
+    expect(robot(Number.POSITIVE_INFINITY)).toEqual(unknown);
+    expect(cell({ status: null }, "РОБОТ")).toEqual(unknown);
   });
 
   it("кадры: целое число и пороги; ноль и не-число — прочерк", () => {
@@ -218,10 +253,10 @@ describe("таблица статуса: раскладка", () => {
     expect(rowHeight).toBeGreaterThanOrEqual(STATUS_VALUE_PX * 1.5);
   });
 
-  it("длинная цель занимает две колонки, Wi-Fi уступает место; короткая — одну, Wi-Fi на месте", () => {
+  it("длинная цель занимает две колонки, ход уступает место; короткая — одну, ход на месте", () => {
     const long = formatStatusCells(input({ navLine: { label: "NAV", value: "НЕ ПРИНЯТО: руль у другого", level: "bad" } }));
     const wide = layoutStatusCells(long, false).cells;
-    expect(wide.map((placed) => placed.line.label)).toEqual(["РУЛЬ", "СВЯЗЬ", "ЗАРЯД", "ХОД", "ЦЕЛЬ"]);
+    expect(wide.map((placed) => placed.line.label)).toEqual(["РУЛЬ", "СВЯЗЬ", "РОБОТ", "ЗАРЯД", "ЦЕЛЬ"]);
     const column = wide[0].w;
     expect(wide[4].w).toBeCloseTo(column * 2 + STATUS_CELL_GAP, 6);
     expect(wide[4].x).toBeCloseTo(wide[1].x, 6);
@@ -233,7 +268,7 @@ describe("таблица статуса: раскладка", () => {
 
     const short = formatStatusCells(input({ navLine: { label: "NAV", value: "ЕДЕТ 12.8 м", level: "ok" } }));
     expect(layoutStatusCells(short, false).cells.map((placed) => placed.line.label)).toEqual([
-      "РУЛЬ", "СВЯЗЬ", "ЗАРЯД", "ХОД", "WI-FI", "ЦЕЛЬ"
+      "РУЛЬ", "СВЯЗЬ", "РОБОТ", "ЗАРЯД", "ХОД", "ЦЕЛЬ"
     ]);
   });
 
@@ -266,7 +301,8 @@ describe("таблица статуса: раскладка", () => {
   it("с плашкой: первый ряд в полный размер, второй отдан плашке во всю ширину", () => {
     const plain = layoutStatusCells(lines, false);
     const { cells, plaque } = layoutStatusCells(lines, true);
-    expect(cells.map((placed) => placed.line.label)).toEqual(["РУЛЬ", "СВЯЗЬ", "ЗАРЯД"]);
+    // Под плашкой остаётся ряд «кто рулит и жива ли связь»: с тревогой «робот не отвечает» рядом стоит счёт тишины.
+    expect(cells.map((placed) => placed.line.label)).toEqual(["РУЛЬ", "СВЯЗЬ", "РОБОТ"]);
     expect(cells).toEqual(plain.cells.slice(0, 3));
     expect(plaque).not.toBeNull();
     expect(plaque!.y).toBeCloseTo(plain.cells[3].y, 6);
@@ -291,10 +327,18 @@ describe("таблица статуса: кегль", () => {
     const column = layoutStatusCells(formatStatusCells(input()), false).cells[0].w;
     const samples: Array<[string, string]> = [
       ["РУЛЬ", "СВОБОДЕН"], ["РУЛЬ", "ЗАНЯТ"], ["СВЯЗЬ", "1234 мс"], ["ЗАРЯД", "100%"], ["ЗАРЯД", "24.1 В"],
-      ["ХОД", "-0.15 м/с"], ["WI-FI", "-100 дБм"], ["КАДРЫ", "120"], ["СБОРКА", "старая"], ["ЦЕЛЬ", "ПРИЕХАЛ"]
+      ["ХОД", "-0.15 м/с"], ["РОБОТ", "НА СВЯЗИ"], ["РОБОТ", "НЕТ СВЯЗИ"], ["КАДРЫ", "120"], ["СБОРКА", "старая"],
+      ["ЦЕЛЬ", "ПРИЕХАЛ"]
     ];
     for (const [label, value] of samples) {
       expect(fitText(value, valueRoomPx(column, label)), `${label} ${value}`).toEqual({ text: value, px: STATUS_VALUE_PX });
+    }
+    // Счёт тишины робота длиннее: кегль чуть меньше полного, но текст целый и не мельче 20 dmm.
+    for (const value of ["МОЛЧИТ 1 с", "МОЛЧИТ 99 с"]) {
+      const silent = fitText(value, valueRoomPx(column, "РОБОТ"));
+      expect(silent.text).toBe(value);
+      expect(silent.px).toBeGreaterThanOrEqual(STATUS_VALUE_MIN_PX);
+      expect(silent.px * dmmPerPx()).toBeGreaterThanOrEqual(20);
     }
     // «ЕДЕТ 2.8 м» — десять знаков: на пиксель кегля меньше полного, это 25 dmm.
     const driving = fitText("ЕДЕТ 2.8 м", valueRoomPx(column, "ЦЕЛЬ"));
