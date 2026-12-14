@@ -161,6 +161,8 @@ class _Portrait(_Mesh):
             row_height = 256
         self.cx, self.cy, self.sx, self.sy, self.jaw, self.nose, _ = _PROFILES[portrait]
         self.forehead = (self.cy % row_height - 8) / 92
+        # У людей в очках участок под глазом занят оправой. Берём кожу ниже неё.
+        self.cheek = 35 if portrait in (9, 23, 41) else 19
         self.width_scale = 1.08 if portrait == 0 else 1.0
 
     def uv(self, u, v):
@@ -227,7 +229,7 @@ def _head(portrait: int) -> _Mesh:
     mesh = _Portrait(portrait)
     for back in (False, True):
         mesh.strip([_face_ring(section, mesh, back) for section in _SKULL])
-    if portrait in (1, 3, 7, 9, 11, 16, 18, 20, 23, 26, 28, 30, 32, 34, 35):
+    if portrait in (1, 3, 5, 7, 9, 11, 16, 18, 20, 23, 26, 28, 30, 32, 34, 35):
         _hair(mesh, (142, 104, 173)[portrait % 3])
     # Шея и уши берут тон кожи со скулы того же портрета.
     for sign in (-1, 1):
@@ -260,7 +262,7 @@ def _head(portrait: int) -> _Mesh:
                         radius * math.sin(a),
                         z,
                         37 + 5 * math.sin(a),
-                        19 + 3 * math.cos(a) + z * 18,
+                        mesh.cheek + 3 * math.cos(a) + z * 18,
                     )
                 )
             rings.append(ring)
@@ -455,7 +457,7 @@ def _hand(mesh, sign, seated):
             thickness if seated else radius,
             radius if seated else thickness,
             36 + offset / 12,
-            14 + length * 0.08,
+            mesh.cheek - 4 + length * 0.06,
             min(5, radius / 5),
         )
 
