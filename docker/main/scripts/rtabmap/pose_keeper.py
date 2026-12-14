@@ -49,8 +49,14 @@
 сдвигается на то, что колёса насчитали с тех пор, и отдаётся узлу — на время его следующего кадра, потому что к нему
 узел её и применит (см. :data:`WHEEL_AHEAD_S`). Счислению сторож верит, только когда запись сделана в localization
 для того же файла базы, издатель колёсной одометрии тот же и запись не старше :data:`WHEEL_MAX_AGE_S`; иначе решает
-прежнее правило. Чего счисление не лечит: пробуксовку колёс и перезагрузку всей платы — там одометрия начинается
-с нуля.
+прежнее правило. Чего счисление не лечит: перезагрузку всей платы — там одометрия начинается с нуля.
+
+Сцепление (#5379). Колёса могут крутиться, а робот — стоять: на подставках, упёршись в стену. Счисление сдвинуло бы
+его позу на путь, которого не было. Поэтому, пока узел жив, сторож раз в обновление сверяет колёсную одометрию с
+лидарной (``/odom`` узла ``icp_odometry``) — см. :class:`GripGuard` — и пишет итог в запись. Счислению верит только
+запись с доказанным сцеплением: робот при живом узле проехал :data:`GRIP_PROVE_M` или повернулся на
+:data:`GRIP_PROVE_DEG`, и обе одометрии насчитали одно и то же. Разошлись или сверить было нечем — решает прежнее
+правило. Чего сверка не видит: колёса потеряли сцепление только на то время, пока узел не работал.
 
 Четвёртое дело — заслонка меток (#5404): в режиме съёмки метка, на которую смотрит стоящий робот, заставляла
 rtabmap оставлять в карте узел каждую секунду. Обнаружения меток идут в rtabmap через этот узел; расчёт и
@@ -218,6 +224,28 @@ WHEEL_SLACK_M = 0.5
 #: Как часто узел заново спрашивает у графа, кто издаёт колёсную одометрию.
 WHEEL_SOURCE_REFRESH_S = 1.0
 
+#: Сцепление (#5379): едет ли робот туда, куда крутятся колёса. Лидарная одометрия узла ``icp_odometry`` - то, что
+#: робот прошёл на самом деле; раз в обновление узла её поза сверяется с позой колёс на то же время.
+DEFAULT_LIDAR_ODOM_TOPIC = "/odom"
+#: За сколько секунд назад сравниваются отсчёты. Робот на рабочей скорости (0.15 м/с) за окно проходит путь
+#: доказательства; молчание одометрии дольше окна - сравнение идёт заново.
+GRIP_WINDOW_S = 10.0
+#: Расхождение двух одометрий, которое ещё не расхождение: не строже порога, с которого сторож вмешивается в позу.
+#: Стоящему роботу лидарная одометрия насчитывает 0.011-0.023 м за обновление (стенд HIL 10.12.2026), оценка позы
+#: дрожит с размахом 0.035 м (робот, 09.12.2026): допуск втрое шире, ...
+GRIP_SLACK_M = 0.10
+GRIP_SLACK_DEG = 5.0
+#: ...и доля пути и поворота сверх него: пробуксовка в 15 % на развороте в четверть оборота даёт счислению ошибку
+#: 13.5° - столько узел ещё лечит сам по лидару (15°).
+GRIP_SHARE = 0.15
+#: Доказательство сцепления: колёса насчитали столько пути или поворота, и лидар - то же с точностью до доли
+#: GRIP_SHARE, уже без постоянного допуска. Дрожанием лидарной одометрии столько не набрать.
+GRIP_PROVE_M = 1.0
+GRIP_PROVE_DEG = 45.0
+#: Колёса на время отсчёта лидарной одометрии: он свежее последнего отсчёта колёс (стоя они берутся раз в
+#: WHEEL_SAMPLE_STILL_S), ряд продолжается своей скоростью не дальше этого.
+GRIP_REACH_S = 0.3
+
 #: Обвязка: пауза перед новым запуском упавшего узла. Каждый новый узел оставляет в роутерах zenoh около
 #: 100 КиБ (замеры — docker/main/scripts/nav2/healthcheck_budget.py), поэтому у узла, который падает сразу,
 #: пауза удваивается до потолка: десять минут — шесть узлов в час.
@@ -285,6 +313,9 @@ class State:
     written_unix: Optional[float] = None
     #: Режим узла, в котором сделана запись. Счисление верит только записи из localization: там карта не меняется.
     mode: Optional[str] = None
+    #: Сцепление колёс на момент записи (:class:`GripGuard`): ``True`` - колёсная и лидарная одометрии сошлись на
+    #: настоящем пути, ``False`` - разошлись, ``None`` - сверить было нечем. Счисление верит только ``True``.
+    wheel_grip: Optional[bool] = None
 
     @property
     def pose(self) -> Optional[Pose]:
@@ -337,6 +368,8 @@ def decode_slot(raw: bytes) -> Optional[Tuple[int, State]]:
         value = getattr(state, name)
         if value is not None and not isinstance(value, str):
             return None
+    if state.wheel_grip is not None and not isinstance(state.wheel_grip, bool):
+        return None
     return sequence, state
 
 
@@ -703,7 +736,9 @@ def reckoned_pose(
     Записанная поза, сдвинутая на то, что колёсная одометрия насчитала с момента записи: ``запись ∘ (колёса тогда)⁻¹ ∘
     (колёса сейчас)``. От того, дописал ли узел базу при закрытии, не зависит: это поза робота сейчас, а не тогда.
     Верит только записи, сделанной в localization для того же файла базы: там карта не меняется, и поза в ней значит
-    то же, что значила. ``None`` - счислению верить нельзя, решает прежнее правило (:func:`decide`).
+    то же, что значила, - и только с доказанным сцеплением колёс (:class:`GripGuard`): иначе путь по колёсам может
+    оказаться путём, которого робот не проходил. ``None`` - счислению верить нельзя, решает прежнее правило
+    (:func:`decide`).
     """
     if state is None or state.pose is None:
         return None, "записи позы нет"
@@ -725,6 +760,13 @@ def reckoned_pose(
     age = now_unix - state.written_unix
     if not 0.0 <= age <= WHEEL_MAX_AGE_S:
         return None, f"запись сделана {age:.0f} с назад: счислению верю не дольше {WHEEL_MAX_AGE_S:.0f} с"
+    if state.wheel_grip is not True:
+        if state.wheel_grip is False:
+            return None, "колёса расходились с лидарной одометрией: путь по ним - не путь робота"
+        return None, (
+            "сцепление колёс не проверено: при работающем узле колёсная и лидарная одометрии не сошлись ни на "
+            f"{GRIP_PROVE_M:.1f} м пути, ни на {GRIP_PROVE_DEG:.0f}° поворота"
+        )
     shift = compose(inverse(anchor), wheel_now)
     moved, turned = math.hypot(shift.x, shift.y), abs((shift.yaw_deg + 180.0) % 360.0 - 180.0)
     if moved > WHEEL_MAX_SPEED_M_S * age + WHEEL_SLACK_M:
@@ -878,6 +920,116 @@ class LostGuard:
             self.anchor = base
 
 
+def turn_of(pose: Pose) -> float:
+    """Модуль поворота позы-сдвига, °: курс в пределах половины оборота."""
+    return abs((pose.yaw_deg + 180.0) % 360.0 - 180.0)
+
+
+#: Отсчёт сцепления: время; поза колёс; поза лидарной одометрии; путь и поворот колёс и лидара нарастающим итогом.
+GripMark = Tuple[float, Pose, Pose, float, float, float, float]
+
+
+class GripGuard:
+    """Едет ли робот туда, куда крутятся колёса (#5379). Без ROS: проверяет pytest.
+
+    Счисление по колёсам верно, пока колёса катят робота. На подставках или в упоре они крутятся, а робот стоит -
+    сторож сдвинул бы позу на путь, которого не было. Свидетель - лидарная одометрия: она видит, что робот прошёл на
+    самом деле. Раз в обновление узла сюда приходит её поза и поза колёс на то же время; каждая в своём кадре,
+    поэтому сравниваются сдвиги между отсчётами окна :data:`GRIP_WINDOW_S`, а не сами позы. От карты, привязок и
+    заданной узлу позы сравнение не зависит: обе одометрии о них не знают.
+
+    * Разошлись - сдвиг по колёсам и сдвиг по лидару на каком-то отрезке окна отличаются больше допуска
+      (:data:`GRIP_SLACK_M`, :data:`GRIP_SLACK_DEG` и доля :data:`GRIP_SHARE` пройденного): ``verdict`` - ``False``,
+      сравнение идёт заново с этого отсчёта. В любую сторону: робота, которого несут, колёса тоже не описывают.
+    * Сошлись - на каком-то отрезке колёса насчитали :data:`GRIP_PROVE_M` или :data:`GRIP_PROVE_DEG`, а лидар - то
+      же с точностью до доли :data:`GRIP_SHARE`: ``verdict`` - ``True``.
+    * Иначе ``verdict`` остаётся прежним; ``None`` - с запуска сторожа сверить было нечем.
+
+    Издатель колёсной одометрии сменился (перезапуск ros2-control) - всё заново: это другая одометрия.
+    """
+
+    def __init__(self) -> None:
+        self.verdict: Optional[bool] = None
+        self.source: Optional[str] = None
+        self.marks: Deque[GripMark] = deque()
+
+    def inherit(self, verdict: Optional[bool], source: Optional[str]) -> None:
+        """Итог из записи прошлого запуска сторожа - пока своего нет. Годится, только если издатель колёс тот же."""
+        if self.verdict is None and (self.source is None or self.source == source):
+            self.verdict = verdict
+            self.source = source
+
+    def on_sample(self, stamp: float, wheel: Optional[Pose], lidar: Pose, source: Optional[str]) -> Optional[str]:
+        """Отсчёт лидарной одометрии и колёса на то же время. Возвращает строку для журнала, когда итог сменился."""
+        if wheel is None or source is None:
+            return None
+        said: Optional[str] = None
+        if self.source is not None and source != self.source:
+            self.marks.clear()
+            if self.verdict is not None:
+                said = "издатель колёсной одометрии сменился: сцепление колёс проверяю заново"
+            self.verdict = None
+        self.source = source
+        if self.marks and stamp <= self.marks[-1][0]:
+            # Время лидарной одометрии пошло назад (её перезапустили, часы сима с нуля): прежний ряд с новым не сшить.
+            self.marks.clear()
+        totals = (0.0, 0.0, 0.0, 0.0)
+        if self.marks:
+            _, last_wheel, last_lidar, wheel_m, wheel_deg, lidar_m, lidar_deg = self.marks[-1]
+            wheel_step = compose(inverse(last_wheel), wheel)
+            lidar_step = compose(inverse(last_lidar), lidar)
+            totals = (
+                wheel_m + math.hypot(wheel_step.x, wheel_step.y),
+                wheel_deg + turn_of(wheel_step),
+                lidar_m + math.hypot(lidar_step.x, lidar_step.y),
+                lidar_deg + turn_of(lidar_step),
+            )
+        self.marks.append((stamp, wheel, lidar, *totals))
+        while self.marks[0][0] < stamp - GRIP_WINDOW_S:
+            self.marks.popleft()
+        return self._judge() or said
+
+    def _judge(self) -> Optional[str]:
+        """Сравнить новый отсчёт с каждым прежним в окне: сначала расхождение на любом отрезке, потом доказательство."""
+        stamp, wheel, lidar, wheel_m, wheel_deg, lidar_m, lidar_deg = self.marks[-1]
+        proof: Optional[str] = None
+        for mark in list(self.marks)[:-1]:
+            moment, old_wheel, old_lidar, old_wheel_m, old_wheel_deg, old_lidar_m, old_lidar_deg = mark
+            wheel_shift = compose(inverse(old_wheel), wheel)
+            lidar_shift = compose(inverse(old_lidar), lidar)
+            off = compose(inverse(wheel_shift), lidar_shift)
+            off_m, off_deg = math.hypot(off.x, off.y), turn_of(off)
+            net_m, net_deg = math.hypot(wheel_shift.x, wheel_shift.y), turn_of(wheel_shift)
+            slack_m = GRIP_SLACK_M + GRIP_SHARE * max(wheel_m - old_wheel_m, lidar_m - old_lidar_m)
+            slack_deg = GRIP_SLACK_DEG + GRIP_SHARE * max(wheel_deg - old_wheel_deg, lidar_deg - old_lidar_deg)
+            if off_m > slack_m or off_deg > slack_deg:
+                changed = self.verdict is not False
+                self.verdict = False
+                # Дальше сравниваем с этого отсчёта: старое расхождение не повторяется и доказательству не мешает.
+                newest = self.marks[-1]
+                self.marks.clear()
+                self.marks.append((newest[0], newest[1], newest[2], 0.0, 0.0, 0.0, 0.0))
+                if not changed:
+                    return None
+                return (
+                    f"колёса и лидарная одометрия разошлись: за {stamp - moment:.0f} с колёса насчитали "
+                    f"{net_m:.2f} м и {net_deg:.1f}°, лидар - {math.hypot(lidar_shift.x, lidar_shift.y):.2f} м и "
+                    f"{turn_of(lidar_shift):.1f}°. Счислению по колёсам не верю, пока они не сойдутся на "
+                    f"{GRIP_PROVE_M:.1f} м пути или {GRIP_PROVE_DEG:.0f}° поворота"
+                )
+            by_path = net_m >= GRIP_PROVE_M and off_m <= GRIP_SHARE * net_m
+            by_turn = net_deg >= GRIP_PROVE_DEG and off_deg <= GRIP_SHARE * net_deg
+            if proof is None and (by_path or by_turn):
+                proof = (
+                    f"колёса и лидарная одометрия сошлись на {net_m:.2f} м и {net_deg:.1f}° за {stamp - moment:.0f} с "
+                    f"(расхождение {off_m:.2f} м и {off_deg:.1f}°): счислению по колёсам верю"
+                )
+        if proof is None or self.verdict is True:
+            return None
+        self.verdict = True
+        return proof
+
+
 def node_listens(subscribers: Sequence[Tuple[str, str]], own: Tuple[str, str]) -> bool:
     """На тему начальной позы подписан кто-то, кроме самого сторожа.
 
@@ -939,6 +1091,9 @@ class Keeper:
         #: База и её отпечаток в последней удачной записи.
         self.written: Optional[Tuple[Optional[str], Optional[str]]] = None
         self.write_failed = False
+        #: Сцепление колёс (#5379) и итог, с которым сделана последняя запись: сменился - запись переписывается.
+        self.grip = GripGuard()
+        self.grip_written: Optional[bool] = None
 
     def database(self) -> Tuple[str, Optional[str]]:
         """Загруженная база и её отпечаток сейчас."""
@@ -955,6 +1110,25 @@ class Keeper:
         database, stamp_of_db = self.database()
         wheel_now, source = self._wheel_at(stamp, reach_s)
         return reckoned_pose(state, self.start_mode, database, stamp_of_db, wheel_now, source, self.clock())
+
+    def on_lidar_odometry(self, stamp: float, pose: Pose) -> None:
+        """Отсчёт лидарной одометрии, раз в обновление узла: сверка с колёсами на то же время (:class:`GripGuard`)."""
+        wheel_pose, source = self._wheel_at(stamp, GRIP_REACH_S)
+        said = self.grip.on_sample(stamp, wheel_pose, pose, source)
+        if said is not None:
+            say(said)
+
+    def _inherit_grip(self, state: Optional[State], stamp: Optional[float]) -> None:
+        """Сцепление из записи прошлого запуска сторожа: короткий перезапуск узла его не отменяет.
+
+        Только если издатель колёс тот же и запись свежая (:data:`WHEEL_MAX_AGE_S`): за долгую стоянку узла робота
+        могли поднять на подставки, и доказывать надо заново.
+        """
+        if state is None or state.wheel_source is None or state.written_unix is None:
+            return
+        _wheel_pose, source = self._wheel_at(stamp)
+        if source == state.wheel_source and 0.0 <= self.clock() - state.written_unix <= WHEEL_MAX_AGE_S:
+            self.grip.inherit(state.wheel_grip, source)
 
     def _note_frame(self, stamp: Optional[float]) -> None:
         if stamp is None:
@@ -979,16 +1153,20 @@ class Keeper:
             self._confirm_restore(pose, ref_id, stamp)
             return
         to_record = self.recorder.feed(pose)
-        if to_record is None and self.recorder.recorded is not None and self.database() != self.written:
+        if to_record is None and self.recorder.recorded is not None:
             # Робот стоит, а база изменилась (идёт съёмка, сменили карту) или прошлая запись не удалась:
-            # та же поза пишется с нынешним отпечатком, иначе после обрыва ей не поверили бы.
-            to_record = self.recorder.recorded
+            # та же поза пишется с нынешним отпечатком, иначе после обрыва ей не поверили бы. То же, когда
+            # сменился итог сцепления (#5379): стоящий на подставках робот с крутящимися колёсами позу не меняет,
+            # а запись с прежними колёсами и прежним «верю» после перезапуска узла сдвинула бы его.
+            if self.database() != self.written or self.grip.verdict != self.grip_written:
+                to_record = self.recorder.recorded
         if to_record is not None:
             self._record(to_record, ref_id, stamp)
 
     def _decide(self, pose: Pose, ref_id: int, stamp: Optional[float] = None) -> None:
         self.decided = True
         state = load_state(self.state_path)
+        self._inherit_grip(state, stamp)
         if state is not None and state.boot == self.boot and state.pose is not None:
             say(f"сторож перезапущен в том же запуске контейнера: записано {state.pose.text()}, продолжаю")
             self.recorder.start_from(state.pose)
@@ -1129,9 +1307,11 @@ class Keeper:
             wheel_source=wheel_source if anchored else None,
             written_unix=round(self.clock(), 3),
             mode=self.start_mode,
+            wheel_grip=self.grip.verdict if anchored else None,
         )
         if save_state(self.state_path, state):
             self.written = (database, stamp_of_db)
+            self.grip_written = self.grip.verdict
             if self.write_failed:
                 self.write_failed = False
                 say(f"запись в {self.state_path} снова идёт")
@@ -1315,6 +1495,21 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
         except ImportError as error:
             say(f"счисления по колёсам нет: {error}")
 
+    # Сцепление колёс (#5379): одно сообщение лидарной одометрии на обновление узла, тем же способом, что колёса.
+    # Темы нет в ключах - сверять не с чем, и счислению сторож не поверит ни разу.
+    lidar_gate = None
+    if wheels is not None and arguments.lidar_odom_topic:
+
+        def on_lidar_odometry(message: object) -> None:
+            stamp, pose, _rate = odometry_pose(message)
+            keeper.on_lidar_odometry(stamp, pose)
+
+        lidar_gate = gated_callback_group(CallbackGroup)
+        node.create_subscription(Odometry, arguments.lidar_odom_topic, on_lidar_odometry, 1, callback_group=lidar_gate)
+        say(f"сцепление колёс сверяю с лидарной одометрией: {arguments.lidar_odom_topic}")
+    elif wheels is not None:
+        say("темы лидарной одометрии нет: сцепление колёс не проверить, счислению по колёсам не поверю")
+
     keeper = Keeper(
         arguments.state,
         arguments.boot,
@@ -1336,6 +1531,8 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
         if pose is None:
             return
         heard["updates"] += 1
+        if lidar_gate is not None:
+            lidar_gate.open()  # type: ignore[attr-defined]
         correction = pose_from_stats(
             message.stats_keys, message.stats_values, (STAT_ODOM_X, STAT_ODOM_Y, STAT_ODOM_YAW)
         )
@@ -1495,6 +1692,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "--wheel-odom-topic",
             default=DEFAULT_WHEEL_ODOM_TOPIC,
             help="колёсная одометрия для счисления позы после перезапуска узла (#5379); пусто — без счисления",
+        )
+        command.add_argument(
+            "--lidar-odom-topic",
+            default=DEFAULT_LIDAR_ODOM_TOPIC,
+            help="лидарная одометрия узла: с ней сверяется сцепление колёс (#5379); пусто — счислению не верить",
         )
         command.add_argument("--tags-in", default="", help="тема детектора меток; пусто — заслонки меток нет")
         command.add_argument("--tags-out", default="", help="тема, на которую подписан узел rtabmap")

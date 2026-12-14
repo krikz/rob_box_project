@@ -2016,7 +2016,7 @@ STAMP_OTHER_FILE = "3367999:14073856:1796845211973699675"
 
 
 def anchored_state(**changes) -> State:
-    """Запись сторожа с колёсами: робот в RECORDED, колёсная одометрия в это время — WHEEL_THEN."""
+    """Запись сторожа с колёсами: робот в RECORDED, колёсная одометрия в это время — WHEEL_THEN, сцепление доказано."""
     values = dict(
         wheel_x=WHEEL_THEN.x,
         wheel_y=WHEEL_THEN.y,
@@ -2024,6 +2024,7 @@ def anchored_state(**changes) -> State:
         wheel_source=WHEEL_SOURCE,
         written_unix=WRITTEN_UNIX,
         mode="localization",
+        wheel_grip=True,
     )
     values.update(changes)
     return recorded_state(**values)
@@ -2171,12 +2172,15 @@ class Trip:
     """Робот с колёсами и часами: поза на карте и поза колёс меняются одними и теми же шагами.
 
     ``node`` — что сообщает «узел rtabmap»: отданную ему позу он применяет к своему следующему кадру, а между
-    кадрами ведёт свою позу одометрией (:meth:`node_update`).
+    кадрами ведёт свою позу одометрией (:meth:`node_update`). ``lidar`` — лидарная одометрия в своём кадре: видит,
+    что робот прошёл на самом деле; сторожу приходит после каждого обновления узла, как в узле ``run``.
     """
 
     def __init__(self, robot: Robot, start: Pose = HOME) -> None:
         self.robot = robot
         self.wheels = Wheels()
+        self.lidar = Pose(3.0, -1.0, 45.0)
+        self.lidar_silent = False
         self.truth = start
         self.unix = WRITTEN_UNIX
         self.ref = 0
@@ -2204,7 +2208,14 @@ class Trip:
     def move(self, forward: float, left: float = 0.0, turn_deg: float = 0.0, seconds: float = 1.0) -> None:
         """Робот проехал шаг: сдвинулись и он на карте, и колёса; прошло ``seconds``."""
         self.truth = step_pose(self.truth, forward, left, turn_deg)
+        self.lidar = step_pose(self.lidar, forward, left, turn_deg)
         self.wheels.pose = step_pose(self.wheels.pose, forward, left, turn_deg)
+        self.unix += seconds
+        self.wheels.now += seconds
+
+    def spin(self, forward: float, turn_deg: float = 0.0, seconds: float = 1.0) -> None:
+        """Колёса провернулись, а робот остался на месте (подставки, упор): лидарная одометрия и поза те же."""
+        self.wheels.pose = step_pose(self.wheels.pose, forward, 0.0, turn_deg)
         self.unix += seconds
         self.wheels.now += seconds
 
@@ -2215,6 +2226,7 @@ class Trip:
     def drive(self, seconds: float) -> None:
         """Робот едет ``seconds`` с нынешней скоростью."""
         self.truth = pose_keeper.advance(self.truth, self.wheels.rate, seconds)
+        self.lidar = pose_keeper.advance(self.lidar, self.wheels.rate, seconds)
         self.wheels.pose = pose_keeper.advance(self.wheels.pose, self.wheels.rate, seconds)
         self.unix += seconds
         self.wheels.now += seconds
@@ -2223,6 +2235,12 @@ class Trip:
         """Обновление узла: он сообщает ``pose`` (по умолчанию — где робот на самом деле)."""
         self.ref += 1
         keeper.on_update(self.truth if pose is None else pose, self.ref, self.stamp)
+        if not self.lidar_silent:
+            keeper.on_lidar_odometry(self.stamp, self.lidar)
+
+    def asked_last(self, reach_s: float):
+        """Последний запрос колёс с таким запасом вперёд: запись и возврат позы спрашивают их по-разному."""
+        return [ask for ask in self.wheels.asked if ask[1] == reach_s][-1]
 
     def rise(self, pose: Pose) -> None:
         """Узел поднялся и считает, что робот в ``pose``."""
@@ -2276,7 +2294,7 @@ def test_record_carries_the_wheels_of_the_same_frame_and_the_mode(trip: Trip) ->
     assert state.wheel_source == WHEEL_SOURCE and state.written_unix == pytest.approx(trip.unix)
     assert state.mode == "localization"
     # Колёса спрошены на время кадра, а не «сейчас», и без продолжения вперёд.
-    assert trip.wheels.asked[-1] == (trip.stamp, pose_keeper.WHEEL_NEAREST_S)
+    assert trip.asked_last(pose_keeper.WHEEL_NEAREST_S) == (trip.stamp, pose_keeper.WHEEL_NEAREST_S)
 
 
 def test_record_without_a_wheel_reading_carries_no_anchor(trip: Trip) -> None:
@@ -2286,6 +2304,15 @@ def test_record_without_a_wheel_reading_carries_no_anchor(trip: Trip) -> None:
     state = trip.robot.recorded()
     assert near(state.pose, trip.truth)
     assert state.wheel is None and state.wheel_source is None
+    # Колёса замолчали у сторожа, который сцеплению уже верит: запись без колёс о сцеплении не говорит ничего.
+    trip.wheels.silent = False
+    drive_and_record(trip, keeper)
+    assert trip.robot.recorded().wheel_grip is True
+    trip.wheels.silent = True
+    trip.move(0.15, 0.0, 3.0)
+    trip.update(keeper)
+    state = trip.robot.recorded()
+    assert near(state.pose, trip.truth) and state.wheel is None and state.wheel_grip is None
 
 
 def test_restart_during_a_steady_turn_lands_on_the_next_frame_of_the_node(
@@ -2355,12 +2382,15 @@ def test_pose_is_given_for_the_measured_period_of_the_node(trip: Trip) -> None:
     """Сколько от кадра до кадра, сторож меряет сам: узел, занятый дольше секунды, применит позу позже."""
     second, _ = restart_gracefully(trip, forward_m_s=0.3, turn_deg_s=30.0)
     trip.node_update(second)
-    assert trip.wheels.asked[-1] == (trip.stamp + pose_keeper.UPDATE_PERIOD_S, pose_keeper.WHEEL_AHEAD_S)
+    assert trip.asked_last(pose_keeper.WHEEL_AHEAD_S) == (
+        trip.stamp + pose_keeper.UPDATE_PERIOD_S,
+        pose_keeper.WHEEL_AHEAD_S,
+    )
     trip.cruise(0.0, 12.0)  # робот сменил скорость: первая поза придётся мимо
     trip.drive(1.3)
     trip.node_update(second)
     assert second.update_period_s == pytest.approx(1.3)
-    assert trip.wheels.asked[-1] == (pytest.approx(trip.stamp + 1.3), pose_keeper.WHEEL_AHEAD_S)
+    assert trip.asked_last(pose_keeper.WHEEL_AHEAD_S) == (pytest.approx(trip.stamp + 1.3), pose_keeper.WHEEL_AHEAD_S)
     trip.drive(1.3)
     assert near(trip.robot.received[-1], trip.truth)
     # Промежуток вне разумного (узел молчал десять секунд) намеренный период не портит.
@@ -2410,6 +2440,9 @@ def test_new_odometry_publisher_leaves_the_old_rule_in_charge(trip: Trip, capsys
     assert trip.robot.received == []
     log = capsys.readouterr().err
     assert "остаётся" in log and "издатель колёсной одометрии сменился" in log
+    # И сцепление с новой одометрией надо доказывать заново: «верю» из записи к ней не относится.
+    state = trip.robot.recorded()
+    assert state.boot == "boot-2" and state.wheel_source == "0220bb" and state.wheel_grip is None
 
 
 def test_power_cut_with_new_odometry_still_gives_the_record_back(trip: Trip, capsys: pytest.CaptureFixture) -> None:
@@ -2698,3 +2731,435 @@ def test_wheel_topic_reaches_the_container_and_the_node_parser() -> None:
     source = KEEPER_PATH.read_text(encoding="utf-8")
     assert '"--wheel-odom-topic"' in source
     assert pose_keeper.DEFAULT_WHEEL_ODOM_TOPIC == "/diff_drive_controller/odom"
+
+
+# ── Сцепление колёс (#5379): колёсная одометрия против лидарной, пока узел жив ──────
+
+GRIP_SOURCE = "0110aa"
+
+
+class GripRun:
+    """Два ряда одометрии одного робота: колёсная и лидарная, каждая в своём кадре, отсчёт раз в секунду."""
+
+    def __init__(self, guard=None, wheel: Pose = Pose(10.0, 5.0, 30.0), lidar: Pose = Pose(-2.0, 1.0, -75.0)) -> None:
+        self.guard = guard if guard is not None else pose_keeper.GripGuard()
+        self.wheel = wheel
+        self.lidar = lidar
+        self.stamp = 100.0
+        self.source = GRIP_SOURCE
+        self.said: list = []
+
+    def tick(self, seconds: float = 1.0, wheel: bool = True):
+        self.stamp += seconds
+        said = self.guard.on_sample(self.stamp, self.wheel if wheel else None, self.lidar, self.source)
+        if said:
+            self.said.append(said)
+        return said
+
+    def both(self, forward: float, left: float = 0.0, turn_deg: float = 0.0, seconds: float = 1.0):
+        """Робот проехал шаг: его видят и колёса, и лидар."""
+        self.wheel = step_pose(self.wheel, forward, left, turn_deg)
+        self.lidar = step_pose(self.lidar, forward, left, turn_deg)
+        return self.tick(seconds)
+
+    def wheels_only(self, forward: float, turn_deg: float = 0.0, seconds: float = 1.0):
+        """Колёса провернулись, робот остался на месте: подставки, упор в стену."""
+        self.wheel = step_pose(self.wheel, forward, 0.0, turn_deg)
+        return self.tick(seconds)
+
+    def lidar_only(self, forward: float, left: float = 0.0, turn_deg: float = 0.0, seconds: float = 1.0):
+        """Робот сдвинулся, колёса не крутились: его несут."""
+        self.lidar = step_pose(self.lidar, forward, left, turn_deg)
+        return self.tick(seconds)
+
+
+def test_grip_thresholds_are_in_order() -> None:
+    # Допуск расхождения - не строже порога, с которого сторож вообще вмешивается в позу.
+    assert pose_keeper.GRIP_SLACK_M >= pose_keeper.RESTORE_MOVE_M
+    assert pose_keeper.GRIP_SLACK_DEG >= pose_keeper.RESTORE_TURN_DEG
+    # Доказательство - путь, на котором допуск расхождения заметно меньше самого пути.
+    assert pose_keeper.GRIP_PROVE_M >= 4 * (
+        pose_keeper.GRIP_SLACK_M + pose_keeper.GRIP_SHARE * pose_keeper.GRIP_PROVE_M
+    )
+    assert pose_keeper.GRIP_PROVE_DEG >= 4 * pose_keeper.GRIP_SLACK_DEG
+    # За окно робот на рабочей скорости (0.15 м/с) успевает набрать путь доказательства.
+    assert 0.15 * pose_keeper.GRIP_WINDOW_S >= pose_keeper.GRIP_PROVE_M
+    # Ошибка счисления при допустимой доле пробуксовки на развороте в четверть оборота - то, что узел лечит сам (15°).
+    assert pose_keeper.GRIP_SHARE * 90.0 <= 15.0
+
+
+def test_grip_is_unknown_until_the_robot_really_drives() -> None:
+    run = GripRun()
+    assert run.guard.verdict is None
+    for _ in range(30):  # стоит: колёса молчат, лидарная одометрия дрожит
+        run.lidar = Pose(-2.0 + random.uniform(-0.015, 0.015), 1.0 + random.uniform(-0.015, 0.015), -75.0)
+        run.tick()
+    assert run.guard.verdict is None and run.said == []
+
+
+def test_grip_is_proven_by_a_metre_driven_the_same_by_wheels_and_lidar() -> None:
+    run = GripRun()
+    run.tick()
+    for _ in range(6):
+        run.both(0.15)
+    assert run.guard.verdict is None  # 0.9 м - ещё не доказательство
+    said = run.both(0.15)
+    assert run.guard.verdict is True
+    assert "сошлись" in said and "счислению по колёсам верю" in said
+    for _ in range(20):
+        run.both(0.15, 0.0, 3.0)
+    assert run.said == [said]  # сказано один раз
+
+
+def test_grip_is_proven_by_a_turn_in_place_too() -> None:
+    run = GripRun()
+    run.tick()
+    for _ in range(2):
+        run.both(0.0, 0.0, 20.0)
+    assert run.guard.verdict is None
+    run.both(0.0, 0.0, 20.0)
+    assert run.guard.verdict is True
+
+
+def test_spinning_wheels_of_a_standing_robot_are_caught_at_once() -> None:
+    """Робот на подставках: колёса едут 0.15 м/с, лидар стоит - расхождение видно с первого же отсчёта."""
+    run = GripRun()
+    run.tick()
+    said = run.wheels_only(0.15)
+    assert run.guard.verdict is False
+    assert "разошлись" in said and "не верю" in said and "0.15 м" in said and "лидар - 0.00 м" in said
+    # Медленнее, 0.08 м/с: за один отсчёт это ещё в допуске, за два - уже нет.
+    slow = GripRun()
+    slow.tick()
+    assert slow.wheels_only(0.08) is None and slow.guard.verdict is None
+    slow.wheels_only(0.08)
+    assert slow.guard.verdict is False
+
+
+def test_wheels_turning_in_place_without_the_robot_are_caught() -> None:
+    run = GripRun()
+    run.tick()
+    run.wheels_only(0.0, 12.0)
+    assert run.guard.verdict is False
+
+
+def test_slow_creep_of_free_wheels_never_proves_grip() -> None:
+    """Колёса на подставках ползут 1.5 см/с: за окно набегает больше допуска - не верим; доказательства нет никогда."""
+    run = GripRun()
+    run.tick()
+    for _ in range(60):
+        run.wheels_only(0.015)
+        assert run.guard.verdict is not True
+    assert run.guard.verdict is False
+
+
+def test_carried_robot_is_a_disagreement_too() -> None:
+    run = GripRun()
+    run.tick()
+    for _ in range(8):
+        run.both(0.15)
+    assert run.guard.verdict is True
+    run.lidar_only(0.11)  # в допуске: 0.10 м и 15 % пройденного, чьей бы одометрией оно ни было насчитано
+    assert run.guard.verdict is True
+    run.lidar_only(0.4, 0.2, 25.0)  # подняли и понесли
+    assert run.guard.verdict is False
+
+
+def test_trust_comes_back_only_after_a_fresh_metre_of_agreement() -> None:
+    run = GripRun()
+    run.tick()
+    for _ in range(3):
+        run.wheels_only(0.2)
+    assert run.guard.verdict is False
+    for _ in range(6):  # поставили на пол и поехали: 0.9 м
+        run.both(0.15)
+        assert run.guard.verdict is False
+    said = run.both(0.15)
+    assert run.guard.verdict is True and "сошлись" in said
+    assert [("разошлись" in line, "сошлись" in line) for line in run.said] == [(True, False), (False, True)]
+
+
+def test_slip_inside_the_allowed_share_does_not_break_trust() -> None:
+    """Колёса насчитывают на 8 % больше пути и поворота, чем лидар: это в допуске - счисление с такой ошибкой узел
+    лечит по лидару сам."""
+    run = GripRun()
+    run.tick()
+    for _ in range(40):
+        run.wheel = step_pose(run.wheel, 0.2 * 1.08, 0.0, 6.0 * 1.08)
+        run.lidar = step_pose(run.lidar, 0.2, 0.0, 6.0)
+        run.tick()
+    assert run.guard.verdict is True and len(run.said) == 1
+
+
+def test_slip_beyond_the_share_is_caught_on_a_long_stretch() -> None:
+    """Четверть пути колёса проскальзывают: на коротком отрезке это в допуске, на длинном - нет."""
+    run = GripRun()
+    run.tick()
+    verdicts = []
+    for _ in range(12):
+        run.wheel = step_pose(run.wheel, 0.3 * 1.35)
+        run.lidar = step_pose(run.lidar, 0.3)
+        run.tick()
+        verdicts.append(run.guard.verdict)
+    assert False in verdicts and verdicts[-1] is not True
+
+
+def test_slip_of_a_fifth_never_proves_grip() -> None:
+    """Колёса насчитывают на 22 % больше лидара: до расхождения это дотягивает только на длинном отрезке, но
+    доказательством не становится ни на каком - счисление с такой ошибкой узел по лидару уже не вылечит."""
+    run = GripRun()
+    run.tick()
+    verdicts = []
+    for _ in range(12):
+        run.wheel = step_pose(run.wheel, 0.3 * 1.22)
+        run.lidar = step_pose(run.lidar, 0.3)
+        run.tick()
+        verdicts.append(run.guard.verdict)
+    assert True not in verdicts
+    assert verdicts[:9] == [None] * 9 and verdicts[-1] is False
+
+
+def test_turn_with_a_quarter_of_slip_never_proves_grip() -> None:
+    """Разворот на месте: колёса насчитывают 20° за отсчёт, лидар - 16°. До расхождения дотягивает на шестом
+    отсчёте, доказательством не становится ни на одном - хотя 45° по колёсам набирается уже на третьем."""
+    run = GripRun()
+    run.tick()
+    verdicts = []
+    for _ in range(6):
+        run.wheel = step_pose(run.wheel, 0.0, 0.0, 20.0)
+        run.lidar = step_pose(run.lidar, 0.0, 0.0, 16.0)
+        run.tick()
+        verdicts.append(run.guard.verdict)
+    assert verdicts == [None, None, None, None, None, False]
+
+
+def test_new_wheel_publisher_makes_grip_unknown_again() -> None:
+    """ros2-control перезапустили: одометрия с нуля, прежний ряд с новым не сравнить, доказывать заново."""
+    run = GripRun()
+    run.tick()
+    for _ in range(8):
+        run.both(0.15)
+    assert run.guard.verdict is True
+    run.source, run.wheel = "0220bb", Pose(0.0, 0.0, 0.0)
+    said = run.tick()
+    assert run.guard.verdict is None and "издатель" in said
+    run.both(0.15)
+    assert run.guard.verdict is None  # скачок позы колёс между издателями расхождением не посчитан
+
+
+def test_missing_wheel_reading_is_skipped_and_long_silence_starts_over() -> None:
+    run = GripRun()
+    run.tick()
+    for _ in range(4):
+        run.both(0.15)
+    run.wheel = step_pose(run.wheel, 0.15)
+    run.lidar = step_pose(run.lidar, 0.15)
+    assert run.tick(wheel=False) is None  # колёс на этот отсчёт нет - отсчёт пропущен
+    for _ in range(2):
+        run.both(0.15)
+    assert run.guard.verdict is True  # 1.05 м набралось через пропуск
+    # Лидарная одометрия молчала дольше окна: что было между отсчётами, неизвестно - сравнивать их нельзя.
+    quiet = GripRun()
+    quiet.tick()
+    for _ in range(5):
+        quiet.both(0.15)
+    quiet.wheel = step_pose(quiet.wheel, 3.0)
+    quiet.tick(seconds=pose_keeper.GRIP_WINDOW_S + 1.0)
+    assert quiet.guard.verdict is None and quiet.said == []
+
+
+def test_lidar_clock_going_back_starts_the_comparison_over() -> None:
+    run = GripRun()
+    run.tick()
+    for _ in range(5):
+        run.both(0.15)
+    run.stamp, run.lidar = 3.0, Pose(0.0, 0.0, 0.0)  # лидарная одометрия перезапущена, время сима с нуля
+    assert run.tick(seconds=0.0) is None
+    assert run.guard.verdict is None
+    for _ in range(7):
+        run.both(0.15)
+    assert run.guard.verdict is True
+
+
+def test_inherited_trust_needs_the_same_publisher() -> None:
+    guard = pose_keeper.GripGuard()
+    guard.inherit(True, GRIP_SOURCE)
+    run = GripRun(guard)
+    run.tick()
+    assert guard.verdict is True  # короткий перезапуск узла: издатель тот же, доверие прежнее
+    other = pose_keeper.GripGuard()
+    other.inherit(True, "0220bb")
+    run = GripRun(other)
+    run.tick()
+    assert other.verdict is None
+    # Сторож уже видел колёса другого издателя: запись прежнего к ним не относится.
+    seen = GripRun()
+    seen.tick()
+    seen.guard.inherit(True, "0220bb")
+    assert seen.guard.verdict is None and seen.guard.source == GRIP_SOURCE
+    # Своё расхождение этого запуска запись не перебивает.
+    apart = GripRun()
+    apart.tick()
+    apart.wheels_only(0.3)
+    apart.guard.inherit(True, GRIP_SOURCE)
+    assert apart.guard.verdict is False
+
+
+@pytest.mark.parametrize(
+    "grip,why",
+    [
+        (None, "сцепление колёс не проверено"),
+        (False, "колёса расходились с лидарной одометрией"),
+    ],
+)
+def test_reckoning_is_refused_without_proven_grip(grip, why) -> None:
+    pose, reason = reckon(anchored_state(wheel_grip=grip), step_pose(WHEEL_THEN, 1.0, 0.0, 20.0))
+    assert pose is None and why in reason
+    assert reckon(anchored_state(wheel_grip=True), step_pose(WHEEL_THEN, 1.0, 0.0, 20.0))[0] is not None
+
+
+def test_record_with_a_broken_grip_field_is_not_trusted() -> None:
+    for value in ("yes", 1, 0.0):
+        record = dict(pose_keeper.asdict(anchored_state()), seq=3)
+        record["wheel_grip"] = value
+        body = json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        assert pose_keeper.decode_slot(b"%08x " % zlib.crc32(body) + body) is None
+    for value in (True, False, None):
+        record = dict(pose_keeper.asdict(anchored_state()), seq=3)
+        record["wheel_grip"] = value
+        body = json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        assert pose_keeper.decode_slot(b"%08x " % zlib.crc32(body) + body)[1].wheel_grip is value
+
+
+def test_record_tells_whether_the_wheels_were_checked(trip: Trip, capsys: pytest.CaptureFixture) -> None:
+    keeper = trip.boot()
+    trip.update(keeper)
+    for _ in range(5):
+        trip.move(0.15, 0.0, 0.0)
+        trip.update(keeper)
+    assert trip.robot.recorded().wheel_grip is None  # 0.75 м: сцепление ещё не доказано
+    for _ in range(4):
+        trip.move(0.15, 0.0, 0.0)
+        trip.update(keeper)
+    assert trip.robot.recorded().wheel_grip is True
+    assert "счислению по колёсам верю" in capsys.readouterr().err
+
+
+def test_robot_on_stands_is_not_moved_by_its_spinning_wheels(trip: Trip, capsys: pytest.CaptureFixture) -> None:
+    """Робот на подставках (#5379): колёса крутятся, он стоит. Узел перезапустили - поза остаётся, где была."""
+    first = trip.boot()
+    drive_and_record(trip, first)  # до подставок ездил по полу: сцепление доказано
+    assert trip.robot.recorded().wheel_grip is True
+    parked = trip.truth
+    capsys.readouterr()
+    trip.spin(0.2)
+    trip.update(first)  # расхождение сторож видит по отсчёту лидарной одометрии после этого обновления
+    assert "разошлись" in capsys.readouterr().err
+    assert trip.robot.recorded().wheel_grip is True
+    trip.spin(0.2)
+    trip.update(first)
+    state = trip.robot.recorded()
+    # Поза не менялась, но запись переписана: в ней колёса этого кадра и пометка «не верить».
+    assert state.wheel_grip is False and near(state.pose, parked) and near(state.wheel, trip.wheels.pose)
+    for _ in range(3):
+        trip.spin(0.2)
+        trip.update(first)
+    assert trip.robot.recorded().wheel_grip is False
+    trip.robot.close_gracefully()
+    for _ in range(7):
+        trip.spin(0.2)
+    second = trip.boot()
+    trip.update(second, pose=parked)
+    assert trip.robot.received == []
+    log = capsys.readouterr().err
+    assert "остаётся" in log and "колёса расходились с лидарной одометрией" in log
+
+
+def test_robot_that_never_drove_is_not_reckoned(trip: Trip, capsys: pytest.CaptureFixture) -> None:
+    """С запуска ros2-control робот при живом узле не ехал: едут ли колёса вместе с ним, никто не проверял."""
+    first = trip.boot()
+    trip.update(first)
+    for _ in range(3):
+        trip.move(0.0, 0.0, 0.0)
+        trip.update(first)
+    assert trip.robot.recorded().wheel_grip is None
+    closed_at = trip.truth
+    trip.robot.close_gracefully()
+    trip.move(0.6, 0.0, 30.0, seconds=6.0)
+    second = trip.boot()
+    trip.update(second, pose=closed_at)
+    assert trip.robot.received == []
+    log = capsys.readouterr().err
+    assert "остаётся" in log and "сцепление колёс не проверено" in log
+
+
+def test_trust_survives_a_quick_restart_but_not_a_long_stop(trip: Trip) -> None:
+    second, _ = restart_gracefully(trip)
+    trip.cruise()
+    trip.node_update(second)
+    trip.drive(pose_keeper.UPDATE_PERIOD_S)
+    trip.node_update(second)
+    assert trip.robot.recorded().boot == "boot-2" and trip.robot.recorded().wheel_grip is True
+    # Узел стоял дольше, чем сторож верит счислению: за это время робота могли поднять - доказывать заново.
+    trip.robot.close_gracefully()
+    trip.unix += pose_keeper.WHEEL_MAX_AGE_S + 5.0
+    trip.wheels.now += pose_keeper.WHEEL_MAX_AGE_S + 5.0
+    third = trip.boot()
+    trip.update(third)
+    trip.move(0.0, 0.0, 0.0)
+    trip.update(third)
+    assert trip.robot.recorded().boot == "boot-3" and trip.robot.recorded().wheel_grip is None
+
+
+def test_keeper_without_lidar_odometry_never_trusts_the_wheels(trip: Trip, capsys: pytest.CaptureFixture) -> None:
+    trip.lidar_silent = True
+    first = trip.boot()
+    drive_and_record(trip, first)
+    assert trip.robot.recorded().wheel is not None and trip.robot.recorded().wheel_grip is None
+    closed_at = trip.truth
+    trip.robot.close_gracefully()
+    trip.move(0.6, 0.0, 30.0, seconds=6.0)
+    second = trip.boot()
+    trip.update(second, pose=closed_at)
+    assert trip.robot.received == []
+    assert "сцепление колёс не проверено" in capsys.readouterr().err
+
+
+def test_node_feeds_the_grip_guard_one_lidar_odometry_message_per_update() -> None:
+    code = inspect.getsource(pose_keeper.run_node)
+    assert "arguments.lidar_odom_topic" in code
+    # Ворота: одно сообщение лидарной одометрии на обновление узла, поток 10 Гц сторож не будит.
+    assert "callback_group=lidar_gate" in code and "lidar_gate.open()" in code
+    assert "keeper.on_lidar_odometry(" in code
+    source = KEEPER_PATH.read_text(encoding="utf-8")
+    assert '"--lidar-odom-topic"' in source and pose_keeper.DEFAULT_LIDAR_ODOM_TOPIC == "/odom"
+
+
+def test_start_script_gives_the_keeper_the_odometry_topic_of_the_node() -> None:
+    code = START_SCRIPT.read_text(encoding="utf-8")
+    assert 'odom_topic:=*) POSE_KEEPER_ARGS+=(--lidar-odom-topic "${launch_arg#odom_topic:=}") ;;' in code
+    # Ключ понимают только supervise и run: он добавляется после start-pose.
+    assert (
+        code.index("pose_keeper.py start-pose")
+        < code.index("--lidar-odom-topic")
+        < code.index("pose_keeper.py supervise")
+    )
+    compose = (ROOT / "docker" / "main" / "docker-compose.yaml").read_text(encoding="utf-8")
+    assert "- odom_topic:=/odom" in compose
+
+
+def test_lidar_sample_fresher_than_the_wheels_is_matched_by_carrying_the_wheels_ahead(trip: Trip) -> None:
+    """Отсчёт лидарной одометрии на четверть секунды свежее последнего отсчёта колёс (стоя они берутся раз в
+    0.25 с): колёса продолжаются своей скоростью до его времени, а не пропускаются."""
+    keeper = trip.boot()
+    trip.cruise(0.2)
+    trip.lidar_silent = True
+    trip.update(keeper)
+    lag = 0.25
+    assert pose_keeper.WHEEL_NEAREST_S < lag <= pose_keeper.GRIP_REACH_S
+    for _ in range(8):
+        trip.drive(1.0)
+        trip.update(keeper)
+        keeper.on_lidar_odometry(trip.stamp + lag, pose_keeper.advance(trip.lidar, trip.wheels.rate, lag))
+    assert keeper.grip.verdict is True
+    assert trip.asked_last(pose_keeper.GRIP_REACH_S) == (trip.stamp + lag, pose_keeper.GRIP_REACH_S)

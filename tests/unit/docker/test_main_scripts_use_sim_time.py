@@ -136,6 +136,9 @@ RTABMAP_POSE_KEEPER_KEYS = (
 )
 # #5379: счисление по колёсам — тема колёсной одометрии последним ключом сторожа, перед аргументами ROS.
 RTABMAP_WHEEL_KEY = " --wheel-odom-topic /diff_drive_controller/odom"
+# #5379: сцепление колёс сверяется с одометрией узла — её тема (odom_topic из команды сервиса) идёт следом. В
+# RTABMAP_ARGS её нет, и ключа нет: сторож берёт /odom сам.
+RTABMAP_LIDAR_KEY = " --lidar-odom-topic /odom"
 RTABMAP_POSE_KEEPER = RTABMAP_POSE_KEEPER_KEYS + RTABMAP_WHEEL_KEY
 RTABMAP_POSE_KEEPER_SIM = RTABMAP_POSE_KEEPER + " --ros-args -p use_sim_time:=true"
 
@@ -347,7 +350,7 @@ def test_rtabmap_listens_to_the_tag_gate_and_the_pose_keeper_feeds_it():
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false tag_topic:=/rtabmap/apriltag/detections"
         + TAG_LAUNCH_TAIL
     ) in commands(r.stdout)
-    assert RTABMAP_POSE_KEEPER_KEYS + TAG_GATE_KEYS + RTABMAP_WHEEL_KEY in commands(r.stdout)
+    assert RTABMAP_POSE_KEEPER_KEYS + TAG_GATE_KEYS + RTABMAP_WHEEL_KEY + RTABMAP_LIDAR_KEY in commands(r.stdout)
     assert "заслонка меток: узел слушает /rtabmap/apriltag/detections" in r.stdout
 
 
@@ -367,7 +370,13 @@ def test_rtabmap_tag_gate_keys_stand_before_the_ros_arguments_of_the_pose_keeper
     # Всё после --ros-args сторож отдаёт rclpy: ключи заслонки там пропали бы.
     r = run_script("rtabmap/start_rtabmap.sh", {"USE_SIM_TIME": "true"}, TAG_ARGS)
     assert r.returncode == 0, r.stdout
-    keeper = RTABMAP_POSE_KEEPER_KEYS + TAG_GATE_KEYS + RTABMAP_WHEEL_KEY + " --ros-args -p use_sim_time:=true"
+    keeper = (
+        RTABMAP_POSE_KEEPER_KEYS
+        + TAG_GATE_KEYS
+        + RTABMAP_WHEEL_KEY
+        + RTABMAP_LIDAR_KEY
+        + " --ros-args -p use_sim_time:=true"
+    )
     assert keeper in commands(r.stdout)
 
 
@@ -386,7 +395,7 @@ def test_rtabmap_listens_to_the_detector_itself_when_the_gate_is_off_or_cannot_s
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false tag_topic:=/detections"
         + TAG_LAUNCH_TAIL
     ) in commands(r.stdout)
-    assert RTABMAP_POSE_KEEPER in commands(r.stdout)
+    assert RTABMAP_POSE_KEEPER + RTABMAP_LIDAR_KEY in commands(r.stdout)
     assert "--tags-in" not in r.stdout
     assert said in r.stdout
 
@@ -394,7 +403,7 @@ def test_rtabmap_listens_to_the_detector_itself_when_the_gate_is_off_or_cannot_s
 def test_rtabmap_without_a_tag_topic_has_no_gate():
     r = run_script("rtabmap/start_rtabmap.sh", args=RTABMAP_ARGS + ["odom_topic:=/odom"])
     assert r.returncode == 0, r.stdout
-    assert RTABMAP_POSE_KEEPER in commands(r.stdout)
+    assert RTABMAP_POSE_KEEPER + RTABMAP_LIDAR_KEY in commands(r.stdout)
     assert "--tags-" not in r.stdout
 
 
