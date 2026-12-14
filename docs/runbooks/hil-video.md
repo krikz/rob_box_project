@@ -273,25 +273,26 @@ docker run --rm --network none --entrypoint /bin/bash \
 Камеры пишут PNG сами (`<save enabled="true">`) в `out/frames/video_top` и `video_chase`, по sim time.
 Номер кадра ↔ sim time `compose.py` берёт из линейной подгонки по `GOAL_START/GOAL_END`.
 
-## 4а. Звук робота (#5775) [код; на роботе ещё не слушал]
+## 4а. Звук робота (#5775) [измерено на стенде 14.12.2026]
 
 Видео из Gazebo немое, а речь робота в HIL звучит из его настоящих колонок. Записать её можно без микрофона: ReSpeaker
 отдаёт в захвате шестым каналом «merged playback» — то, что ушло в динамик (речь, звуки, музыка одной дорожкой, 16 кГц).
 `audio_node` пишет этот канал в WAV, пока в каталоге лежит файл-флажок. Каталог `/data` контейнера `voice-assistant` —
-это `docker/sound/data/voice` на Sound Pi.
+это `docker/sound/data/voice` на Sound Pi; он принадлежит root, поэтому флажок ставится изнутри контейнера.
 
 ```bash
-D=~/rob_box_project/docker/sound/data/voice/playback_tap
-ssh ros2@10.1.1.22 "mkdir -p $D && echo take1 > $D/arm"     # запись началась (журнал: «[playback-tap] запись начата»)
-# … заезд …
-ssh ros2@10.1.1.22 "rm $D/arm; sleep 1; ls -la $D"           # take1_<время UTC>.wav и .json
-scp "ros2@10.1.1.22:$D/take1_*" .
-ssh ros2@10.1.1.22 "rm -f $D/take1_*"                        # убрать за собой
+B="docker exec voice-assistant sh -c"
+ssh ros2@10.1.1.22 "$B 'mkdir -p /data/playback_tap && echo take1 > /data/playback_tap/arm'"   # запись началась
+# … заезд … (журнал audio_node: «[playback-tap] запись начата: /data/playback_tap/take1_<время UTC>.wav»)
+ssh ros2@10.1.1.22 "$B 'rm /data/playback_tap/arm; sleep 2; ls -la /data/playback_tap'"         # .wav и .json
+scp "ros2@10.1.1.22:rob_box_project/docker/sound/data/voice/playback_tap/take1_*" .
+ssh ros2@10.1.1.22 "$B 'rm -rf /data/playback_tap'"                                             # убрать за собой
 ```
 
-В `.json` — `started_unix`: когда прозвучал первый отсчёт (часы Sound Pi). По нему дорожка ставится под видео; сверка —
-строка `SpeechEvent started` первой реплики в журнале `voice-assistant`. Запись длиннее 30 минут закрывается сама и
-снимает флажок. Микрофоны в файл не попадают.
+В `.json` — `started_unix`: когда прозвучал первый отсчёт (часы Sound Pi). По нему дорожка ставится под видео. Замер
+14.12: восемь минут записи, потерянных кусков 0; в паузах в файле точные нули (микрофоны в него не попадают), начала
+шести реплик совпали со строками `SpeechEvent started` журнала `tts_node` с точностью шага замера 0,1 с. Запись длиннее
+30 минут закрывается сама и снимает флажок. Музыку и звуки `scsynth` в этом канале ещё не слушали.
 
 ## 5. Монтаж и экспорт
 
