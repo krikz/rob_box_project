@@ -276,6 +276,17 @@ def test_room_without_people_and_boss_out_of_sight_are_reported(figures):
                for problem in sp.view_problems(behind))
 
 
+def test_place_out_of_the_camera_frame_stops_the_staging(world_text, figures):
+    """Кадр камеры - часть проверки мест: мир, где собеседника не видно с точки кабинета, команда не напишет."""
+    talker = _figure(figures, "person_room_201_1")
+    point = bf.room_point(_room("room_201"))
+    close = [replace(talker, y=point.y + 1.6) if figure is talker else figure for figure in figures]
+    assert any("person_room_201_1" in problem and "не видит собеседника" in problem
+               for problem in sp.check_figures(close))
+    with pytest.raises(ValueError, match="не видит собеседника"):
+        sp.overlay(world_text, close)
+
+
 def test_rooms_where_nobody_can_stand_in_the_frame_are_named():
     """За точками лестницы и санузла сразу марш и кабинки: человека в 3,5 м прямо по курсу поставить негде."""
     assert sp.ROOMS_WITHOUT_VIEW == ("stairs", "wc")
