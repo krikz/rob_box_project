@@ -26,7 +26,7 @@ from rob_box_dialog.command import Command, bare_answer
 from rob_box_dialog.session import SessionSnapshot
 from rob_box_dialog import phrases
 from rob_box_dialog.words import (asks_robot_to_act, has_form, has_speech_manner, has_word, introduces_self,
-                                  name_tokens, silence_noun_asked, without_forms)
+                                  name_tokens, names_where_to, silence_noun_asked, without_forms)
 
 
 def groups_for(snapshot: SessionSnapshot, text: str, carry: Sequence[str] = (),
@@ -269,10 +269,14 @@ def motion_led(text: str) -> bool:
     """Начинается ли обращённая реплика формой глагола езды, которой распознаватель подменяет повелительное
     (``knowledge.MOTION_LEAD_FORMS``: «едь в точку зал» → «едет в точку зал», rob_box_project#5691). Только головой
     реплики - первым словом после служебных ``MOTION_LEAD_FILLER`` («теперь поедет в аудиторию 207», «а теперь едет на
-    кафедру») - и не перед частицей вопроса: «автобус едет в парк» и «едет ли автобус» - не команда."""
+    кафедру») - и не перед частицей вопроса: «автобус едет в парк» и «едет ли автобус» - не команда. Та же подмена
+    словом «есть» (``MOTION_SLIP_FORM``: «теперь есть на кафедру и спроси…») - команда, только когда сразу за ним
+    назван путь (``words.names_where_to``): «есть в столовой кто-нибудь» и «есть хочу» - не езда."""
     words = name_tokens(text or "")
     head = next((index for index, word in enumerate(words) if word not in kn.MOTION_LEAD_FILLER), len(words))
     tokens = words[head:]
+    if tokens[:1] == (kn.MOTION_SLIP_FORM,):
+        return names_where_to(tokens[1:])
     if not tokens or tokens[0] not in kn.MOTION_LEAD_FORMS:
         return False
     return len(tokens) < 2 or tokens[1] not in kn.MOTION_LEAD_QUESTION

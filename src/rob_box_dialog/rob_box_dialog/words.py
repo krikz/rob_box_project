@@ -82,6 +82,14 @@ from rob_box_dialog.knowledge import (
     WAKE_SLIP_POLITE,
     WAKE_SLIP_TARGETS,
     WAKE_SLIP_VARIANTS,
+    WHERE_AT_ENDINGS,
+    WHERE_AT_FORMS,
+    WHERE_TO_ADVERBS,
+    WHERE_TO_ENDINGS,
+    WHERE_TO_LAST_LETTERS,
+    WHERE_TO_NOT_A_PLACE,
+    WHERE_TO_OR_AT,
+    WHERE_TO_TOWARDS,
     MusicPromise,
     SlipGate,
 )
@@ -267,6 +275,30 @@ def without_forms(text: str, forms: Sequence[str]) -> Tuple[str, bool]:
 def name_tokens(text: str) -> Tuple[str, ...]:
     """Слова фразы в нижнем регистре, ё → е (как в таблицах имён)."""
     return tuple(t for t in (w.lower().replace("ё", "е").strip("-") for w in _TOKEN.findall(text or "")) if t)
+
+
+def names_where_to(tokens: Sequence[str]) -> bool:
+    """Отвечают ли первые слова (:func:`name_tokens`) на вопрос «куда?»: наречие направления (``WHERE_TO_ADVERBS``:
+    «домой», «сюда»), предлог цели пути со словом за ним (``WHERE_TO_TOWARDS``: «к лестнице», «до кафедры»; не
+    местоимение и не время - ``WHERE_TO_NOT_A_PLACE``) или «в / на» со словом в винительном падеже («на кафедру», «в
+    зал»). «В столовой», «на кафедре», «к тебе», голый предлог и пустой хвост - нет. Читает ``tools_view.motion_led``:
+    так «есть», которым распознаватель подменяет «едь», отличается от «есть» бытия и еды (rob_box_project#5691)."""
+    lead, target = (*tokens[:2], "", "")[:2]
+    if lead in WHERE_TO_ADVERBS:
+        return True
+    if lead in WHERE_TO_TOWARDS:
+        return bool(target) and target not in WHERE_TO_NOT_A_PLACE
+    return lead in WHERE_TO_OR_AT and _accusative(target)
+
+
+def _accusative(word: str) -> bool:
+    """Стоит ли слово после «в / на» в винительном падеже («куда?»), а не в предложном («где?») - по окончанию:
+    ``WHERE_TO_ENDINGS`` («кафедру», «аудиторию», «здание») или нулевое окончание (``WHERE_TO_LAST_LETTERS``: «зал»,
+    «сарай»), если это не окончание предложного (``WHERE_AT_ENDINGS``: «столовой», «большом», «залах») и не форма
+    из ``WHERE_AT_FORMS`` («углу», «борту», «двух»). Пустое слово и число цифрами - нет."""
+    if not word or word in WHERE_AT_FORMS or word.endswith(WHERE_AT_ENDINGS):
+        return False
+    return word.endswith(WHERE_TO_ENDINGS) or word[-1] in WHERE_TO_LAST_LETTERS
 
 
 #: Обратное направление: слово с «не» перед ним значит противоположное («не громко» — тише).
