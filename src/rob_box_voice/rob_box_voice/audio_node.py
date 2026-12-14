@@ -17,6 +17,7 @@ import time
 from typing import Optional
 
 from rob_box_dialog_host.music_player_state import MUSIC_STATE_TOPIC, parse_music_state
+from .core.playback_tap import DEFAULT_DIR as PLAYBACK_TAP_DIR, NO_TAP, tap_for
 from .core.speech_split import publish_speech_chunks
 from .utils.audio_utils import find_respeaker_device, list_audio_devices, calculate_rms, calculate_db
 from .utils.respeaker_interface import ReSpeakerInterface
@@ -77,6 +78,9 @@ class AudioNode(Node):
         # строка отключает запись (на случай окружений без /tmp, тесты).
         self.declare_parameter('audio_heartbeat_file', '/tmp/rob_box_audio_heartbeat')
         self.declare_parameter('device_name', 'ReSpeaker 4 Mic Array')
+        # Запись того, что робот играет в динамик (опорный канал воспроизведения ReSpeaker), по файлу-флажку в этом
+        # каталоге: звук для роликов со стенда (core/playback_tap.py). Пустая строка отключает.
+        self.declare_parameter('playback_tap_dir', PLAYBACK_TAP_DIR)
 
         # Issue 989 Fix B (эхо-окно после речи робота) здесь больше не живёт (#4072): микрофон слышит всегда,
         # а что звучало только в окне после реплики, решает stt_node (core/echo_window.py). Глухой VAD в паузе
@@ -112,6 +116,8 @@ class AudioNode(Node):
         self.channels = self.get_parameter('channels').value
         self.mix_channels = list(self.get_parameter('mix_channels').value or [])
         self.chunk_size = self.get_parameter('chunk_size').value
+        self._playback_tap = tap_for(
+            self.get_parameter('playback_tap_dir').value, self.channels, self.sample_rate, self.get_logger().info)
         self.vad_threshold = self.get_parameter('vad_threshold').value
         self.publish_rate = self.get_parameter('publish_rate').value
         self.device_index = self.get_parameter('device_index').value
@@ -720,6 +726,8 @@ class AudioNode(Node):
                 audio_data = np.frombuffer(in_data, dtype=np.int16)
                 # Разделяем на каналы: [ch1, ch2, ..., ch6, ch1, ch2, ...]
                 audio_data = audio_data.reshape(-1, self.channels)
+                # опорный канал воспроизведения - в файл, пока стоит флажок (core/playback_tap.py)
+                getattr(self, '_playback_tap', NO_TAP).feed(audio_data)
                 # Issue 1117 round-2: усредняем ВЫБРАННЫЕ каналы.
                 # ReSpeaker в 6-канальном режиме (см. /tmp/issue_1117_assets/
                 # datasheet.md): Ch1 = DSP-processed ASR (AEC+beamforming+
@@ -1119,6 +1127,7 @@ class AudioNode(Node):
         """Корректное завершение работы."""
         self.get_logger().info('Остановка AudioNode...')
         self.is_running = False
+        getattr(self, '_playback_tap', NO_TAP).stop()
 
         try:
             if self.stream:

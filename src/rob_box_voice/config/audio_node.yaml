@@ -91,3 +91,7 @@ audio_node:
     # scripts/voice_assistant/healthcheck_audio.sh) — пустая строка
     # отключает запись.
     audio_heartbeat_file: /tmp/rob_box_audio_heartbeat
+    # Запись того, что робот играет в динамик (шестой канал захвата ReSpeaker - «merged playback»), в WAV, пока в
+    # каталоге лежит файл-флажок `arm` (rob_box_voice/core/playback_tap.py): звук для роликов со стенда.
+    # Пустая строка отключает. /data в контейнере - docker/sound/data/voice на Sound Pi.
+    playback_tap_dir: /data/playback_tap

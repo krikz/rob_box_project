@@ -273,6 +273,26 @@ docker run --rm --network none --entrypoint /bin/bash \
 Камеры пишут PNG сами (`<save enabled="true">`) в `out/frames/video_top` и `video_chase`, по sim time.
 Номер кадра ↔ sim time `compose.py` берёт из линейной подгонки по `GOAL_START/GOAL_END`.
 
+## 4а. Звук робота (#5775) [код; на роботе ещё не слушал]
+
+Видео из Gazebo немое, а речь робота в HIL звучит из его настоящих колонок. Записать её можно без микрофона: ReSpeaker
+отдаёт в захвате шестым каналом «merged playback» — то, что ушло в динамик (речь, звуки, музыка одной дорожкой, 16 кГц).
+`audio_node` пишет этот канал в WAV, пока в каталоге лежит файл-флажок. Каталог `/data` контейнера `voice-assistant` —
+это `docker/sound/data/voice` на Sound Pi.
+
+```bash
+D=~/rob_box_project/docker/sound/data/voice/playback_tap
+ssh ros2@10.1.1.22 "mkdir -p $D && echo take1 > $D/arm"     # запись началась (журнал: «[playback-tap] запись начата»)
+# … заезд …
+ssh ros2@10.1.1.22 "rm $D/arm; sleep 1; ls -la $D"           # take1_<время UTC>.wav и .json
+scp "ros2@10.1.1.22:$D/take1_*" .
+ssh ros2@10.1.1.22 "rm -f $D/take1_*"                        # убрать за собой
+```
+
+В `.json` — `started_unix`: когда прозвучал первый отсчёт (часы Sound Pi). По нему дорожка ставится под видео; сверка —
+строка `SpeechEvent started` первой реплики в журнале `voice-assistant`. Запись длиннее 30 минут закрывается сама и
+снимает флажок. Микрофоны в файл не попадают.
+
 ## 5. Монтаж и экспорт
 
 Скилл `vizavi-motion` (раскадровка, подписи, ритм, проверка экспорта) для оформления, а материал только
