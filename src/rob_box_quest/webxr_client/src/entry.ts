@@ -36,8 +36,10 @@ window.addEventListener("DOMContentLoaded", () => {
 
   const handle = bootstrap({ ...common, pin: "" });
   // Отладка со шлема через удалённые DevTools: `__robBoxBridge.uploadStats()`
-  // — сколько текстур залито и сколько из них посреди кадра (issue #5539).
-  (window as unknown as { __robBoxBridge?: { uploadStats(): unknown } }).__robBoxBridge = {
-    uploadStats: () => handle.uploadStats()
+  // — сколько текстур залито и сколько из них посреди кадра (issue #5539);
+  // `__robBoxBridge.scene` — сцена мостика: где стоит объект и виден ли он (как в симуляторе, `__robBoxSim.scene`).
+  (window as unknown as { __robBoxBridge?: { uploadStats(): unknown; scene: unknown } }).__robBoxBridge = {
+    uploadStats: () => handle.uploadStats(),
+    scene: handle.scene
   };
 });

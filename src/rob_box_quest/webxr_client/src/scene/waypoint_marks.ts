@@ -56,10 +56,15 @@ export interface WaypointMarksHandle {
   visibleCount(): number;
   /** Где стоят таблички (в порядке `set`): для тестов и отладки. */
   placements(): readonly LabelPlacement[];
+  /**
+   * Атлас подписей — для панели «КАРТА» (issue #5766): та же текстура, что уже на GPU, и место каждого имени
+   * в ней. Текстуры нет (холст недоступен) — `null`.
+   */
+  atlas(): { texture: THREE.Texture | null; cells: ReadonlyMap<string, AtlasCell> };
   dispose(): void;
 }
 
-interface AtlasCell {
+export interface AtlasCell {
   u0: number;
   v0: number;
   u1: number;
@@ -196,6 +201,7 @@ export function createWaypointMarks(): WaypointMarksHandle {
 
   let atlasKey = "";
   let cells: (AtlasCell | null)[] = [];
+  let cellsByName = new Map<string, AtlasCell>();
   let current: LabelPlacement[] = [];
   let shown = 0;
 
@@ -207,6 +213,11 @@ export function createWaypointMarks(): WaypointMarksHandle {
     const measure = (name: string): number =>
       ctx ? ctx.measureText(name).width : name.length * FONT_PX * GLYPH_ASPECT;
     cells = layoutAtlas(names, measure);
+    cellsByName = new Map();
+    names.forEach((name, index) => {
+      const cell = cells[index];
+      if (cell) cellsByName.set(name, cell);
+    });
     if (!ctx || !texture) return;
     drawAtlas(ctx, names, cells);
     markTextureDirty(texture);
@@ -277,6 +288,7 @@ export function createWaypointMarks(): WaypointMarksHandle {
     set,
     visibleCount: () => shown,
     placements: () => current,
+    atlas: () => ({ texture, cells: cellsByName }),
     dispose() {
       plateGeometry.dispose();
       stemGeometry.dispose();

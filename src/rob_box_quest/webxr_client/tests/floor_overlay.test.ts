@@ -367,4 +367,91 @@ describe("карта не перезаливается, пока не измен
     expect(overlay.isMapVisible()).toBe(true);
     expect(decodes).toHaveLength(1);
   });
+
+  describe("слушатель картинки карты — для плана этажа (issue #5766)", () => {
+    const GRID = { resolution: 0.05, width: 420, height: 200, originX: -10.5, originY: -5 };
+
+    it("получает ту же текстуру, что легла на пол, и решётку, которой она принадлежит", async () => {
+      const seen: Array<{ texture: THREE.Texture | null; grid: unknown }> = [];
+      overlay.onMapTexture((texture, grid) => seen.push({ texture, grid }));
+      // Карты ещё нет — слушателя не зовут.
+      expect(seen).toHaveLength(0);
+      overlay.ingestMapPayload(mapFrame());
+      await settle();
+      expect(seen).toHaveLength(1);
+      expect(seen[0].texture).toBe(mapTexture());
+      expect(seen[0].grid).toEqual(GRID);
+    });
+
+    it("та же картинка повторно — слушателя не зовут; другая картинка — зовут с новой решёткой", async () => {
+      const seen: Array<{ texture: THREE.Texture | null; grid: unknown }> = [];
+      overlay.onMapTexture((texture, grid) => seen.push({ texture, grid }));
+      overlay.ingestMapPayload(mapFrame());
+      await settle();
+      overlay.ingestMapPayload(mapFrame({ robot_x: 2 }));
+      overlay.ingestMapPayload(poseFrame({ robot_x: 3 }));
+      await settle();
+      expect(seen).toHaveLength(1);
+
+      // Робот открыл новое: карта выросла на 40 клеток к западу.
+      overlay.ingestMapPayload(mapFrame({ width: 460, origin_x: -12.5 }, PNG_B));
+      await settle();
+      expect(seen).toHaveLength(2);
+      expect(seen[1].texture).toBe(mapTexture());
+      expect(seen[1].texture).not.toBe(seen[0].texture);
+      expect(seen[1].grid).toEqual({ ...GRID, width: 460, originX: -12.5 });
+    });
+
+    it("решётка — та, с которой пришла картинка, а не та, что в лёгком кадре после неё", async () => {
+      nextImage = "manual";
+      const seen: Array<{ grid: unknown }> = [];
+      overlay.onMapTexture((_texture, grid) => seen.push({ grid }));
+      overlay.ingestMapPayload(mapFrame());
+      // Пока картинка декодируется, пришёл лёгкий кадр с другой решёткой.
+      overlay.ingestMapPayload(poseFrame({ width: 500, origin_x: -14 }));
+      decodes[0].onload?.();
+      await settle();
+      expect(seen).toEqual([{ grid: GRID }]);
+    });
+
+    it("слушатель, пришедший позже карты, получает её сразу", async () => {
+      overlay.ingestMapPayload(mapFrame());
+      await settle();
+      const seen: Array<{ texture: THREE.Texture | null; grid: unknown }> = [];
+      overlay.onMapTexture((texture, grid) => seen.push({ texture, grid }));
+      expect(seen).toEqual([{ texture: mapTexture(), grid: GRID }]);
+    });
+
+    it("отписка прекращает вызовы; остальные слушатели остаются", async () => {
+      const first = vi.fn();
+      const second = vi.fn();
+      const stop = overlay.onMapTexture(first);
+      overlay.onMapTexture(second);
+      stop();
+      overlay.ingestMapPayload(mapFrame());
+      await settle();
+      expect(first).not.toHaveBeenCalled();
+      expect(second).toHaveBeenCalledTimes(1);
+    });
+
+    it("несостоявшаяся картинка слушателя не зовёт", async () => {
+      nextImage = "fail";
+      const listener = vi.fn();
+      overlay.onMapTexture(listener);
+      overlay.ingestMapPayload(mapFrame());
+      await settle();
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it("оверлей разобран — слушатель узнаёт, что карты больше нет, и больше его не зовут", async () => {
+      const local = createFloorOverlay();
+      const seen: Array<THREE.Texture | null> = [];
+      local.onMapTexture((texture) => seen.push(texture));
+      local.ingestMapPayload(mapFrame());
+      await settle();
+      local.dispose();
+      expect(seen).toHaveLength(2);
+      expect(seen[1]).toBeNull();
+    });
+  });
 });

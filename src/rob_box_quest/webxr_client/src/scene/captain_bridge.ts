@@ -5,6 +5,8 @@ import { LidarOverlay } from "./lidar_overlay";
 import { createFloorOverlay, type FloorOverlayHandle } from "./floor_overlay";
 import { StreamWidthSelector, type StreamPanelView, type StreamWidthOverride } from "./video_lod";
 import { VideoPanel } from "./video_panel";
+import { MAP_AREA_TARGET_ID } from "./map_panel";
+import { createWallPlan, type WallPlanHandle } from "./wall_plan";
 import { PanelManager } from "./panel_manager";
 import {
   applyLayout,
@@ -31,7 +33,8 @@ import { createStatusHud, type RobotStatus, type StatusHud } from "./status_hud"
 import { PointerSystem, type PointerRay } from "../interaction/pointer";
 import { createPointerBeam, type PointerBeamHandle } from "../interaction/pointer_beam";
 import { resizeSize } from "../interaction/pointer_math";
-import { createNavLayer, type NavLayerHandle } from "../nav/nav_layer";
+import { createNavLayer, type NavLayerHandle, type NavPlan } from "../nav/nav_layer";
+import { gridRect } from "../nav/map_panel_view";
 import type { NavCancelCmd, NavGoalCmd } from "../wire/protocol_generated";
 import { createTtsPickerMenu, TTS_MENU_HEIGHT_M, type TtsPickerMenuHandle } from "./tts_picker_menu";
 import {
@@ -76,6 +79,7 @@ import {
   loadBridgeAssets,
   placeOnFloor,
   fitScreenFrame,
+  precompileHidden,
   BRIDGE_SCREEN_FACE,
   type BridgeAssetHandle,
 } from "./bridge_assets";
@@ -456,6 +460,8 @@ export interface CaptainBridgeHandle {
   ceilingScreen: VideoPanel;
   /** Большой экран-стена с фронтальной камерой (MAIN_SCREEN_TOPIC). */
   mainScreen: VideoPanel;
+  /** Экран-стена в двух видах (issue #5766): камера во всю стену или план этажа с камерой-вставкой. */
+  wallPlan: WallPlanHandle;
   /**
    * Loaded environment handle once `loadEnvironment()` resolves. `null`
    * until then, or if `environmentBaseUrl === null` was passed.
@@ -732,6 +738,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           navLayer.handleSelect(id);
           return;
         }
+        // Вкладка «ПЛАН ЭТАЖА», кнопки плана и вставка камеры (plan:*, map:*, issue #5766).
+        if (wallPlan.select(id)) {
+          refreshHighlights();
+          return;
+        }
         // Кнопка «СКРЫТЬ» пульта и вкладка «ПОКАЗАТЬ …» (fold:*): в шлеме
         // клавиш M и P нет, пульт убирают и возвращают лучом.
         if (consoleFolds.handleSelect(id)) {
@@ -906,6 +917,33 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   );
   scene.add(mainScreen.mesh);
 
+  // Экран-стена в двух видах (issue #5766): камера во всю стену или план этажа, а камера вставкой в углу.
+  // План показывает ту же текстуру карты, что лежит на полу, и те же подписи точек — второй заливки нет.
+  const wallPlan = createWallPlan({
+    center: MAIN_SCREEN_CENTER,
+    size: MAIN_SCREEN_SIZE,
+    distanceM: Math.abs(MAIN_SCREEN_CENTER.z),
+    placeCamera: (rect) =>
+      mainScreen.setState({
+        id: "main_screen",
+        topic: MAIN_SCREEN_TOPIC,
+        position: { x: rect.x, y: rect.y, z: rect.z },
+        facing: { x: 0, z: 1 },
+        size: { width: rect.width, height: rect.height },
+        selected: false
+      }),
+    onGo: (goal) => navLayer.sendGoalMap(goal),
+    onCancelGoal: () => navLayer.cancel()
+  });
+  scene.add(wallPlan.object);
+  // План до первого открытия скрыт, а скрытый материал three.js не компилирует: его программы готовим заранее,
+  // в фоне, чтобы первое открытие плана не собирало шейдеры посреди сеанса (issue #5579).
+  void precompileHidden(renderer, wallPlan.object, camera, scene);
+  for (const t of wallPlan.targets()) {
+    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
+  floorOverlay.onMapTexture((texture, grid) => wallPlan.panel.setMap(texture, grid ? gridRect(grid) : null));
+
   // #3150: заглушки «поток выключен» по топику — держим здесь, чтобы
   // панели, пересозданные syncPanels (сброс раскладки, смена топика),
   // сразу получали актуальную заглушку, а не чёрный экран до следующего тика.
@@ -1055,9 +1093,17 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     send: (cmd) => opts.onNavCommand?.(cmd) ?? false,
     onStatusLine: (line) => statusHud.setNav(line),
     notify: (text, level) => opts.onNavNotify?.(text, level),
-    pointer
+    pointer,
+    onPlan: (plan) => showPlanOnWall(plan)
   });
   scene.add(navLayer.overlay.object);
+
+  /** План этажа на экране-стене: то же, что слой навигации кладёт на пол, и подписи точек из его атласа. */
+  function showPlanOnWall(plan: NavPlan): void {
+    const labels = navLayer.overlay.waypoints.atlas();
+    wallPlan.panel.setLabelAtlas(labels.texture, labels.cells);
+    wallPlan.panel.setPlan(plan);
+  }
 
   // Voice state indicator (AV-20): средний слот HUD-полосы, между
   // таблицей статуса и ARM. Компактнее статуса: это не «главный HUD», а
@@ -1202,7 +1248,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     const id = pointer.getHovered();
     // Панели подсвечиваются своим тоном — рамка им не нужна и только
     // перекрывала бы кадр видео.
-    if (id === null || videoPanels.has(id) || id === PIPELINE_DRAG_TARGET_ID) {
+    // Область карты на плане — тоже: рамка вокруг всей карты ничего не говорит, точку под лучом план метит сам.
+    if (id === null || videoPanels.has(id) || id === PIPELINE_DRAG_TARGET_ID || id === MAP_AREA_TARGET_ID) {
       hoverFrame.place(null);
       return;
     }
@@ -1361,6 +1408,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     pointerBeam.update(ray, pointer.getHit());
     // #3151: жест nav-цели. Панель/кнопка под лучом приоритетнее пола.
     navLayer.updatePointer(ray, pointer.getHit().id !== null);
+    // #5766: булавка и протяжка на плане этажа.
+    wallPlan.pointer(pointer.getHit());
   }
 
   // ---------- AV-27: TTS picker (3D-меню выбора голоса) ----------
@@ -1712,6 +1761,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     if (activeTextureUploads() === uploads) activateTextureUploads(null);
     layoutSaver?.cancel();
     mainScreen.dispose();
+    wallPlan.dispose();
     ceilingScreen.dispose();
     for (const vp of videoPanels.values()) vp.dispose();
     lidar.dispose();
@@ -1744,6 +1794,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     panels: panelMgr,
     videoPanels,
     mainScreen,
+    wallPlan,
     ceilingScreen,
     environment,
     loadEnvironment,

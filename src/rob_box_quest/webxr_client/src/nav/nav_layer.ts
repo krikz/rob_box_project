@@ -66,6 +66,18 @@ export const LOCAL_PATH_MAX_AGE_MS = 1000;
 /** Локальный костмап: кадр раз в секунду; три пропуска подряд — слой гаснет. */
 export const LOCAL_COSTMAP_MAX_AGE_MS = 3500;
 
+/** План для панели «КАРТА» (issue #5766): то же, что слой кладёт на пол, но в кадре `map`. */
+export interface NavPlan {
+  robot: Pose2D | null;
+  /** Путь Nav2 — своей цели или чужой, пока свежий. */
+  path: readonly Xy[];
+  waypoints: readonly Waypoint[];
+  /** Живая цель оператора. */
+  goal: (Xy & { yaw: number }) | null;
+  /** Строка навигации со статуса мостика и жива ли цель; `null` — показывать нечего. */
+  nav: { text: string; live: boolean } | null;
+}
+
 export interface NavLayerOptions {
   /** Отправить команду на сервер. `false` — связи нет, команда не ушла. */
   send(cmd: NavGoalCmd | NavCancelCmd): boolean;
@@ -75,6 +87,8 @@ export interface NavLayerOptions {
   notify?(text: string, level: "info" | "warn"): void;
   /** Слой указателя — для кнопки отмены. */
   pointer?: PointerSystem;
+  /** План для панели «КАРТА»: зовётся на каждое обновление слоя (поза, путь, точки, цель). */
+  onPlan?(plan: NavPlan): void;
   /** Часы (тесты). */
   now?(): number;
 }
@@ -97,6 +111,8 @@ export interface NavLayerHandle {
   handleSelect(id: string): void;
   toggleAim(): void;
   isAiming(): boolean;
+  /** Цель в кадре `map` — с панели «КАРТА» (issue #5766): точка плана или сохранённая точка с её курсом. */
+  sendGoalMap(goal: Xy & { yaw: number }): void;
   /** Отменить текущую цель (кнопка / клавиша). */
   cancel(): void;
   /** Связь потеряна: статус цели больше не факт. */
@@ -136,8 +152,8 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
     const prev = state;
     state = reduceNav(state, action);
     if (state === prev) return;
-    terminalAtMs = isGoalLive(state) || state.phase === "unknown" ? null : now();
-    if (!isGoalLive(state) && state.phase !== "unknown") pathMap = [];
+    terminalAtMs = goalLive() ? null : now();
+    if (!goalLive()) pathMap = [];
     refresh();
   }
 
@@ -157,14 +173,43 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
     cancelRegistered = visible;
   }
 
-  function pushStatusLine(): void {
+  /** Строка навигации на статус мостика. `true` — строка изменилась. */
+  function pushStatusLine(): boolean {
     const t = now();
     const stale = terminalAtMs !== null && t - terminalAtMs > TERMINAL_LINE_MS;
     const line = stale && !aiming ? null : navStatusLine(state, aiming);
     const key = line ? `${line.value}|${line.level}` : "";
-    if (key === lastLineKey) return;
+    if (key === lastLineKey) return false;
     lastLineKey = key;
     opts.onStatusLine?.(line);
+    return true;
+  }
+
+  /** Цель жива: принята, едет или её судьба ещё не известна. */
+  function goalLive(): boolean {
+    return isGoalLive(state) || state.phase === "unknown";
+  }
+
+  /** Путь на карте показывается: своей цели — пока она жива, чужой — пока свежий (см. шапку модуля). */
+  function pathShown(t: number): boolean {
+    return pose !== null && pathMap.length > 0 && (goalLive() || t - pathAtMs <= PATH_MAX_AGE_MS);
+  }
+
+  /** План для панели «КАРТА»: то же, что слой кладёт на пол, но в кадре `map`. */
+  function pushPlan(): void {
+    if (!opts.onPlan) return;
+    const t = now();
+    const live = goalLive();
+    const line = navStatusLine(state, false);
+    // Итог цели («ПРИЕХАЛ», «НЕ ПРИНЯТО…») держится столько же, сколько на статусе мостика.
+    const lineShown = line !== null && (live || (terminalAtMs !== null && t - terminalAtMs <= TERMINAL_LINE_MS));
+    opts.onPlan({
+      robot: pose,
+      path: pathShown(t) ? pathMap : [],
+      waypoints,
+      goal: live && state.goal ? { x: state.goal.x, y: state.goal.y, yaw: state.goal.yaw } : null,
+      nav: lineShown && line ? { text: line.value, live } : null
+    });
   }
 
   /** Поза робота в кадре `frame`, если она известна и не старше слоя. */
@@ -192,10 +237,8 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
   /** Переложить всё из `map` в сцену по текущей позе. */
   function refresh(): void {
     const t = now();
-    const live = isGoalLive(state) || state.phase === "unknown";
-    // Путь чужой цели — пока свежий (см. шапку модуля).
-    const pathFresh = t - pathAtMs <= PATH_MAX_AGE_MS;
-    const showPath = pose !== null && pathMap.length > 0 && (live || pathFresh);
+    const live = goalLive();
+    const showPath = pathShown(t);
     if (!pose) {
       overlay.setPath([]);
       overlay.setTrail([]);
@@ -214,16 +257,33 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
     refreshLocal(t);
     syncCancelTarget(live && state.goal !== null);
     pushStatusLine();
+    pushPlan();
+  }
+
+  /** Свежая поза робота или `null` с уведомлением: без неё цель не шлём — робот мог уехать или потерять связь. */
+  function freshPose(): Pose2D | null {
+    if (!pose || now() - poseAtMs > POSE_MAX_AGE_MS) {
+      opts.notify?.("Nav-цель не отправлена: нет свежей позы робота", "warn");
+      return null;
+    }
+    return pose;
   }
 
   function sendGoal(point: SceneXz, yawBase: number): void {
-    if (!pose || now() - poseAtMs > POSE_MAX_AGE_MS) {
-      opts.notify?.("Nav-цель не отправлена: нет свежей позы робота", "warn");
-      return;
-    }
-    const m = sceneToMap(pose, point);
+    const fresh = freshPose();
+    if (!fresh) return;
+    const m = sceneToMap(fresh, point);
+    submitGoal({ x: m.x, y: m.y, yaw: wrapAngle(fresh.yaw + yawBase) });
+  }
+
+  function sendGoalMap(target: Xy & { yaw: number }): void {
+    if (!freshPose()) return;
+    submitGoal({ x: target.x, y: target.y, yaw: wrapAngle(target.yaw) });
+  }
+
+  function submitGoal(target: Xy & { yaw: number }): void {
     seq += 1;
-    const goal = { seq, x: m.x, y: m.y, yaw: wrapAngle(pose.yaw + yawBase) };
+    const goal = { seq, x: target.x, y: target.y, yaw: target.yaw };
     const cmd: NavGoalCmd = { cmd: "nav_goal", ts_ms: Date.now(), frame: "map", ...goal };
     if (!opts.send(cmd)) {
       opts.notify?.("Nav-цель не отправлена: нет связи", "warn");
@@ -328,8 +388,8 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
         overlay.setPreview(null);
         sendGoal(out.commit.point, out.commit.yaw);
       }
-      // Итог цели гаснет по таймеру — проверяем в кадре указателя.
-      if (terminalAtMs !== null) pushStatusLine();
+      // Итог цели гаснет по таймеру — проверяем в кадре указателя; на плане он гаснет вместе со статусом.
+      if (terminalAtMs !== null && pushStatusLine()) pushPlan();
       // Слои, живущие по свежести кадров, гаснут здесь же.
       if (now() > Math.min(pathExpiryMs, localExpiryMs)) refresh();
     },
@@ -344,6 +404,7 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       pushStatusLine();
     },
     isAiming: () => aiming,
+    sendGoalMap,
     cancel,
     onDisconnected() {
       aiming = false;

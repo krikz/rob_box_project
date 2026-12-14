@@ -9,7 +9,12 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
-import { PRECOMPILE_TIMEOUT_MS, addPrecompiled, type ShaderPrecompiler } from "../src/scene/bridge_assets";
+import {
+  PRECOMPILE_TIMEOUT_MS,
+  addPrecompiled,
+  precompileHidden,
+  type ShaderPrecompiler
+} from "../src/scene/bridge_assets";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -93,5 +98,55 @@ describe("addPrecompiled", () => {
     expect(typeof THREE.WebGLRenderer.prototype).toBe("object");
     // Метод объявлен в конструкторе рендерера, а не в прототипе; держим версию three.js.
     expect(Number(THREE.REVISION)).toBeGreaterThanOrEqual(158);
+  });
+});
+
+// Панель, которую оператор откроет позже (план этажа, issue #5766), стоит в сцене скрытой: three.js её материалы
+// не компилирует, и программа собралась бы в кадре первого показа. `precompileHidden` собирает их заранее.
+describe("precompileHidden", () => {
+  it("compiles the hidden object against the scene it stands in, and leaves it where it is", async () => {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    const panel = new THREE.Group();
+    panel.visible = false;
+    scene.add(panel);
+    const compileAsync = vi.fn(() => Promise.resolve(panel));
+
+    await expect(precompileHidden({ compileAsync }, panel, camera, scene)).resolves.toBe(true);
+    expect(compileAsync).toHaveBeenCalledTimes(1);
+    expect(compileAsync).toHaveBeenCalledWith(panel, camera, scene);
+    // Объект не показан и не переставлен: открывает его оператор.
+    expect(panel.visible).toBe(false);
+    expect(panel.parent).toBe(scene);
+  });
+
+  it("resolves only when the compilation is done", async () => {
+    const compilation = deferred<unknown>();
+    const compileAsync = vi.fn(() => compilation.promise);
+    let settled: boolean | null = null;
+    const pending = precompileHidden({ compileAsync }, new THREE.Group(), new THREE.PerspectiveCamera(), new THREE.Scene()).then(
+      (value) => (settled = value)
+    );
+    await Promise.resolve();
+    expect(settled).toBeNull();
+    compilation.resolve(undefined);
+    await pending;
+    expect(settled).toBe(true);
+  });
+
+  it("a renderer that cannot precompile changes nothing", async () => {
+    const oldRenderer: ShaderPrecompiler = {};
+    await expect(
+      precompileHidden(oldRenderer, new THREE.Group(), new THREE.PerspectiveCamera(), new THREE.Scene())
+    ).resolves.toBe(false);
+  });
+
+  it("a failed compilation does not break the scene: says so once and goes on", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const compileAsync = vi.fn(() => Promise.reject(new Error("context lost")));
+    await expect(
+      precompileHidden({ compileAsync }, new THREE.Group(), new THREE.PerspectiveCamera(), new THREE.Scene())
+    ).resolves.toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });

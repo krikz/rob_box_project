@@ -2206,6 +2206,10 @@ export function bootstrap(opts: BootstrapOptions): {
       case "streams_panel":
         bridge.toggleConsole("streams");
         break;
+      // #5766: план этажа на экране-стене; в VR — вкладка «ПЛАН ЭТАЖА» в углу экрана.
+      case "floor_plan":
+        bridge.wallPlan.toggle();
+        break;
     }
   });
 

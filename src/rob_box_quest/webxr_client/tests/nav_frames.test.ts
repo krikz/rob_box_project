@@ -93,6 +93,14 @@ describe("курсы", () => {
   it("wrapAngle", () => {
     close(wrapAngle(3 * Math.PI), Math.PI);
     close(wrapAngle(-Math.PI / 2 - 2 * Math.PI), -Math.PI / 2);
+    close(wrapAngle(4), 4 - 2 * Math.PI);
+    // Угол в пределах (−π; π] отдаётся бит в бит: курс сохранённой точки уходит роботу без округлений.
+    expect(wrapAngle(0.3)).toBe(0.3);
+    expect(wrapAngle(-3.1)).toBe(-3.1);
+    expect(wrapAngle(Math.PI)).toBe(Math.PI);
+    // Нижняя граница в диапазон не входит: −π — это π.
+    expect(wrapAngle(-Math.PI)).toBe(Math.PI);
+    expect(wrapAngle(Number.NaN)).toBeNaN();
   });
 });
 
