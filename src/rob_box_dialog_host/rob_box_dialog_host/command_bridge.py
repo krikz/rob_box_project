@@ -277,7 +277,8 @@ def model_call(result: Result) -> Optional[ToolCall]:
     if isinstance(result, Invalid):
         if result.reason == EMPTY:
             return None
-        args: Mapping[str, Any] = ({"actions": [{"tool": a.tool, "args": dict(a.args)} for a in result.salvage]}
+        # действия - в той же форме, что у валидной команды: реплика остановки идёт тулом речи за своим действием
+        args: Mapping[str, Any] = ({"actions": to_args(Command(actions=result.salvage))["actions"]}
                                    if result.salvage else {})
     elif result.passed:
         args = {"passed": result.passed}
@@ -286,6 +287,13 @@ def model_call(result: Result) -> Optional[ToolCall]:
     else:
         return None
     return ToolCall(id=f"{CALL_ID_PREFIX}{uuid.uuid4().hex[:12]}", name=kn.COMMAND_TOOL, arguments=dict(args))
+
+
+def _stops_note(cmd: Optional[Command]) -> str:
+    """Сколько действий команды несут реплику остановки (``ToolCall.say``, rob_box_project#5756) - для строки лога;
+    ни одного - пусто."""
+    stops = sum(1 for a in cmd.actions if a.say) if cmd is not None else 0
+    return f" stop_speech={stops}" if stops else ""
 
 
 def log_line(provider: str, mode: CommandMode, result: Result, verdict: str) -> str:
@@ -300,7 +308,7 @@ def log_line(provider: str, mode: CommandMode, result: Result, verdict: str) -> 
     fixes = (("fields_moved", cmd.moved), ("fields_dropped", cmd.dropped)) if cmd is not None else ()
     fixed = "".join(f" {name}={list(fields)}" for name, fields in fixes if fields)
     return (f"{COMMAND_LOG_MARK} provider={provider} mode={mode} verdict={verdict} "
-            f"actions={actions} speech_dropped={int(bool(dropped))}" + fixed
+            f"actions={actions}{_stops_note(cmd)} speech_dropped={int(bool(dropped))}" + fixed
             + (f" speech={dropped[:120]!r}" if dropped else "") + (f" detail={detail[:120]!r}" if detail else ""))
 
 

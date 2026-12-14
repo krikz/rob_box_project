@@ -61,10 +61,15 @@ class Expression:
 
 @dataclass(frozen=True)
 class ToolCall:
-    """Вызов тула из ``available_tools``; аргументы проверяются по JSON-схеме каталога."""
+    """Вызов тула из ``available_tools``; аргументы проверяются по JSON-схеме каталога.
+
+    ``say`` — реплика остановки (rob_box_project#5756): слова модели, что стояли тулом речи сразу за этим действием
+    после поездки (:func:`_stop_speech`). Их говорит шаг вереницы, когда действие сделано (``turn.say_at_stop``);
+    действием они не являются."""
 
     tool: str
     args: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    say: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -503,6 +508,27 @@ def _actions(data: Any) -> Tuple[ToolCall, ...]:
         if not tool:
             raise _Bad("bad_type", "actions[].tool")
         out.append(ToolCall(tool, MappingProxyType(dict(args))))
+    return _stop_speech(out)
+
+
+def _stop_speech(calls: Sequence[ToolCall]) -> Tuple[ToolCall, ...]:
+    """Тул речи ПОСЛЕ поездки — реплика остановки (rob_box_project#5756): его текст прикрепляется к действию перед
+    ним (``ToolCall.say``), из действий он уходит. Стенд этажа 14.12.2026, 12:30:32Z: на «поезжай к лестнице, потом
+    скажи привет» модель прислала ``[navigate_to_waypoint, speak_text]``, мост переложил слова в ``speech``, речь рядом
+    с поездкой стала ``speech_with_actions`` — робот приехал и промолчал. Порядок действий модели и есть порядок во
+    времени: что стоит за поездкой, звучит по приезде. Несколько реплик подряд склеиваются. Тул речи ДО первой поездки
+    (``knowledge.CHAIN_TRIP_TOOLS``) не трогается: это речь команды, её переносит мост (план до шагов). Пустой текст
+    выбрасывается."""
+    out: List[ToolCall] = []
+    on_route = False
+    for call in calls:
+        if on_route and call.tool in kn.SPEECH_CHANNEL_TOOLS:
+            text = str(call.args.get("text") or "").strip()
+            if text:
+                out[-1] = replace(out[-1], say=f"{out[-1].say} {text}" if out[-1].say else text)
+            continue
+        out.append(call)
+        on_route = on_route or call.tool in kn.CHAIN_TRIP_TOOLS
     return tuple(out)
 
 
@@ -709,6 +735,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
         lambda: _check_speech(cmd.voice, kn.VOICE_MAX_CHARS, "voice"),
         lambda: _check_ask(cmd.ask),
         lambda: _check_actions(open_actions, available, agent),
+        lambda: _check_stop_speech(cmd),
         lambda: _check_speech_with_actions(cmd, agent),
         lambda: _check_promises(cmd, agent, form),
         lambda: _check_done_claim(cmd, agent, busy),
@@ -853,7 +880,17 @@ def _salvage(cmd: Command, available: Collection[str], agent: str) -> Tuple[Tool
             return False
         return True
 
-    return tuple(call for call in cmd.actions if fine(call))
+    return tuple(_sayable(call) for call in cmd.actions if fine(call))
+
+
+def _sayable(call: ToolCall) -> ToolCall:
+    """Спасённое действие со своей репликой остановки, если она звучит (:func:`_check_spoken`), иначе без неё:
+    поездка валидна и без слов, а слова длиннее предела или с управляющими знаками не звучат."""
+    try:
+        _check_spoken(call.say, "say")
+    except _Bad:
+        return replace(call, say=None)
+    return call
 
 
 def _outcome(check: Callable[[], Any]) -> Any:
@@ -1105,7 +1142,8 @@ def words_only(result: Result) -> bool:
 
 
 def fit_speech(cmd: Command) -> Command:
-    """Последний запас (решение Шифу 28.10): речь человеку (``speech``, ``ask.text``) длиннее
+    """Последний запас (решение Шифу 28.10): речь человеку (``speech``, ``ask.text``, реплики остановки
+    ``ToolCall.say``) длиннее
     ``SPEECH_ACCEPT_MAX_CHARS`` и после хода компактнее — первые целые предложения, пока влезают; первое само длиннее —
     по слову. Режет тот же код, что сегменты выступления (``plan.segments.cut``: строки и предложения, слово неделимо),
     второго знания о границах предложения нет; хвостовая запятая или тире обрыва по слову не звучат. Оборванное
@@ -1126,7 +1164,8 @@ def fit_speech(cmd: Command) -> Command:
         return f"{cut(text, limit - len(mark) - 1)[0].rstrip(' ,;:—–-')} {mark}"
 
     ask = None if cmd.ask is None else replace(cmd.ask, text=fit(cmd.ask.text))
-    return replace(cmd, speech=fit(cmd.speech), ask=ask)
+    actions = tuple(a if a.say == fit(a.say) else replace(a, say=fit(a.say)) for a in cmd.actions)
+    return replace(cmd, speech=fit(cmd.speech), ask=ask, actions=actions)
 
 
 def _check_speech_with_actions(cmd: Command, agent: str) -> None:
@@ -1289,9 +1328,33 @@ def _check_actions(actions: Tuple[ToolCall, ...], available: Collection[str], ag
         error = _schema_error(_tool_schema(call.tool), call.args, call.tool)
         if error:
             raise _Bad("bad_args", error)
-    crowded = [c for c in kn.SINGLE_ACTION_CLASSES if per_class.get(c, 0) > 1]
+    crowded = [c for c in kn.SINGLE_ACTION_CLASSES if per_class.get(c, 0) > 1 and not _is_route(c, actions)]
     if crowded:
         raise _Bad("single_action_class", ", ".join(crowded))
+
+
+def _is_route(cls: str, actions: Sequence[ToolCall]) -> bool:
+    """Несколько действий класса движения — маршрут (rob_box_project#5756): все они — поездки к цели
+    (``knowledge.CHAIN_TRIP_TOOLS``), и команда идёт вереницей (``action_chain.runs_as_chain``): шаги уходят по одному,
+    следующая поездка ждёт итог предыдущей. Стенд этажа 14.12.2026, 12:32:45Z: «поезжай в аудиторию 201, потом к
+    лестнице» — две поездки отбиты ``single_action_class``, на повторе модель оставила одну, вторая цель пропала молча.
+    Не вереница (рядом запрос данных или вопрос тула) — поездки ушли бы разом, и вторая вытеснила бы первую: отказ, как
+    раньше. Стоп навигации или карта рядом с поездкой — тоже."""
+    moves = [a for a in actions if kn.TOOL_CLASSES.get(a.tool) == cls]
+    return (cls == kn.TOOL_CLASSES[kn.CHAIN_TRIP_TOOLS[0]] and all(a.tool in kn.CHAIN_TRIP_TOOLS for a in moves)
+            and action_chain.runs_as_chain(actions))
+
+
+def _check_stop_speech(cmd: Command) -> None:
+    """Реплики остановки (``ToolCall.say``, rob_box_project#5756): каждая звучит как речь — предел и знаки те же
+    (:func:`_check_spoken`); и сказать их есть кому — команда идёт вереницей (``action_chain.runs_as_chain``). Рядом
+    запрос данных, вопрос тула или действие, что шагом не бывает, — нарушение ``VIOLATION_STOP_SPEECH``: слова по
+    приезде пропали бы молча."""
+    spoken = [(i, a.say) for i, a in enumerate(cmd.actions) if a.say]
+    for i, text in spoken:
+        _check_spoken(text, f"actions[{i}].say")
+    if spoken and not action_chain.runs_as_chain(cmd.actions):
+        raise _Bad(kn.VIOLATION_STOP_SPEECH, f"actions[{spoken[0][0]}].say")
 
 
 def _same_class_first(tool: str, actionable: Sequence[str]) -> Tuple[str, ...]:
@@ -1560,10 +1623,13 @@ HINTS: Mapping[str, str] = MappingProxyType({
     "perform_with_speech": "при perform поле speech не пиши — весь текст клади в perform.segments",
     kn.VIOLATION_SPEECH_WITH_ACTIONS: "speech при громких actions не звучит: если это ответ по сути (шутка, стих, ответ на "
                                       "вопрос) — положи его в perform.segments; если это слова про само действие "
-                                      "(«вот звук») — убери speech, о результате скажет код",
+                                      "(«вот звук») — убери speech, о результате скажет код; слова по приезде — "
+                                      "действием speak_text сразу после поездки",
     kn.VIOLATION_EMPTY_COMMAND: "команда пустая: ответь речью (speech), вопросом (ask), действием (actions) или "
                                 "выступлением (perform); молчать — passed",
-    "single_action_class": "в этом классе действий — одно действие за ход",
+    "single_action_class": "в этом классе действий — одно действие за ход; несколько поездок к точкам подряд "
+                           "(маршрут) можно, но без запросов данных, стопа навигации и карты в той же команде",
+    kn.VIOLATION_STOP_SPEECH: kn.STOP_SPEECH_HINT,
     kn.VIOLATION_SOUND_ANSWER: "на вопрос звук не отвечает",
     "too_many_actions": f"действий не больше {kn.ACTIONS_ACCEPT_MAX}",
     "bad_args": "аргументы действия не по схеме тула",
@@ -1657,7 +1723,7 @@ def to_args(cmd: Command) -> Dict[str, Any]:
     if cmd.ask is not None:
         out["ask"] = {"expects": cmd.ask.expects, "text": cmd.ask.text}
     if cmd.actions:
-        out["actions"] = [{"tool": a.tool, "args": dict(a.args)} for a in cmd.actions]
+        out["actions"] = [item for a in cmd.actions for item in _action_args(a)]
     if cmd.perform is not None:
         out["perform"] = _perform_args(cmd.perform)
     if cmd.when != "after_current":
@@ -1666,6 +1732,15 @@ def to_args(cmd: Command) -> Dict[str, Any]:
         out["edit_pending"] = True
     out["expression"] = _expression_args(cmd.expression)
     return out
+
+
+def _action_args(call: ToolCall) -> List[Dict[str, Any]]:
+    """Действие в полях схемы; его реплика остановки (``ToolCall.say``) — тулом речи следом, как её пишет модель и
+    собирает обратно разбор (:func:`_stop_speech`)."""
+    items: List[Dict[str, Any]] = [{"tool": call.tool, "args": dict(call.args)}]
+    if call.say:
+        items.append({"tool": kn.SPEECH_CHANNEL_TOOLS[0], "args": {"text": call.say}})
+    return items
 
 
 def _expression_args(expr: Expression) -> Dict[str, Any]:
