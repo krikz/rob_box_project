@@ -3,6 +3,8 @@
 Что защищает.
 
 * Неверное значение ключа останавливает деплой до первого шага на роботе.
+* Тихий деплой идёт только по слову владельца о тишине: приветствие при старте - его требование (14.12.2026).
+  Шаг проверки получает причину запуска и останавливает деплой, если она владельца не называет.
 * Отметка пишется на Sound Pi после обновления чекаута (скрипт уже на плате) и до остановки контейнеров
   (каталог данных голоса принадлежит root, запись идёт через работающий контейнер).
 * Причина запуска - свободный текст из формы. В текст шага и в строку команды ssh он не попадает: значения
@@ -94,6 +96,7 @@ def test_key_is_off_by_default() -> None:
     key = inputs["quiet_start_minutes"]
     assert key["default"] == "0", "без ключа деплой отметку не ставит и робот здоровается, как раньше (#1003)"
     assert key["required"] is False
+    assert "по слову владельца" in key["description"], "форма запуска говорит, когда ключ ставить можно"
 
 
 def test_bad_key_stops_the_deploy_before_the_robot_is_touched() -> None:
@@ -103,7 +106,45 @@ def test_bad_key_stops_the_deploy_before_the_robot_is_touched() -> None:
     check = _step(CHECK)
     assert "if" not in check, "ключ проверяется и в сухом прогоне"
     assert check["run"].strip() == "bash scripts/deploy/quiet_start_marker.sh check"
-    assert check["env"] == {"QUIET_START_MINUTES": "${{ inputs.quiet_start_minutes }}"}
+    assert check["env"] == {
+        "QUIET_START_MINUTES": "${{ inputs.quiet_start_minutes }}",
+        "QUIET_START_REASON": "${{ inputs.triggered_by_reason }}",
+    }
+    assert "${{" not in check["run"], "причина - свободный текст: в шаг идёт только через окружение"
+
+
+CHECK_CASES = {
+    "quiet-without-reason": ("30", "", False),
+    "quiet-to-try-the-key": ("30", "живая проверка #5725", False),
+    "quiet-on-the-owner-word": ("30", "владелец 14.12 10:50 МСК: с 12:00 до моего слова робот молчит", True),
+    "ordinary-without-reason": ("0", "", True),
+    "ordinary-with-any-reason": ("0", "плановая выкатка develop", True),
+    "bad-key": ("сорок", "владелец просил тишины", False),
+}
+
+
+@needs_bash
+@pytest.mark.parametrize("name", sorted(CHECK_CASES))
+def test_check_step_lets_a_quiet_deploy_through_only_on_the_owner_word(name: str) -> None:
+    """Шаг исполняется как написан в workflow, из корня чекаута раннера."""
+    minutes, reason, passes = CHECK_CASES[name]
+
+    done = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", _step(CHECK)["run"]],
+        env={
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "QUIET_START_MINUTES": minutes,
+            "QUIET_START_REASON": reason,
+        },
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+
+    assert (done.returncode == 0) is passes, done.stdout + done.stderr
+    assert ("QUIET_START_CHECK=ok" in done.stdout) is passes
 
 
 def test_marker_is_written_after_code_update_and_before_containers_stop() -> None:
