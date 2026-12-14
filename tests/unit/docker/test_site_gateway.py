@@ -455,6 +455,86 @@ def test_audio_class_queue_holds_a_whole_reply() -> None:
     assert queue[audio_priority] == ZENOH_QUEUE_LIMIT, queue
 
 
+# --------------------------------------------------------------------------------------------------------------
+# Прореживание на выходе к площадке (#5711).
+# --------------------------------------------------------------------------------------------------------------
+
+# Тема, которую шлюз прореживает, конфиг её камеры и сколько кадров в секунду должно доходить до площадки.
+CEILING_TOPIC = "/ceiling_camera/image_raw/compressed"
+CEILING_CAMERA_PARAMS = REPO / "docker" / "vision" / "config" / "ceiling-camera" / "camera_params.yaml"
+CEILING_SITE_FPS = 5.0
+# Поля и слова, которые zenohd 1.10.2 принимает в блоке downsampling. С другим полем или словом он не стартует
+# (стенд ADR-0178 §7.4: `unknown variant push`, `unknown field link_protocol`), и площадка остаётся без робота.
+DOWNSAMPLING_FIELDS = {"id", "interfaces", "link_protocols", "flows", "messages", "rules"}
+DOWNSAMPLING_MESSAGES = {"put", "delete", "query", "reply"}
+
+
+def _downsampling_items() -> dict[str, dict]:
+    """Записи блока downsampling шаблона: id -> текст, имена полей, слова messages, пары (ключ, freq)."""
+    text = TEMPLATE.read_text(encoding="utf-8")
+    block = re.search(r"\n  downsampling: \[\n(.*?)\n  \],\n", text, re.S)
+    assert block, "нет блока downsampling"
+    items: dict[str, dict] = {}
+    for match in re.finditer(r'\{ id: "([^"]+)",.*?rules: \[(.*?)\] \},', block.group(1), re.S):
+        body, rules_text = match.group(0), match.group(2)
+        outside_rules = re.sub(r'"[^"]*"', '""', body.replace(rules_text, ""))
+        messages = re.search(r"messages: \[(.*?)\]", body, re.S)
+        assert messages, f"у записи {match.group(1)} нет messages"
+        rules = re.findall(r'\{ key_expr: "([^"]+)", freq: ([0-9.]+) \}', rules_text)
+        assert len(rules) == rules_text.count("{"), f"запись {match.group(1)}: правило не в виде key_expr + freq"
+        items[match.group(1)] = {
+            "text": body,
+            "fields": set(re.findall(r"(\w+):", outside_rules)),
+            "messages": re.findall(r'"([^"]+)"', messages.group(1)),
+            "rules": [(key, float(freq)) for key, freq in rules],
+        }
+    assert len(items) == block.group(1).count("{ id:"), "запись блока downsampling не разобрана"
+    return items
+
+
+def test_downsampling_block_uses_only_what_zenohd_accepts() -> None:
+    """Опечатка в блоке не делает прореживание «выключенным»: с ней шлюз не стартует вовсе."""
+    items = _downsampling_items()
+    assert items, "блок downsampling пуст"
+    for item_id, item in items.items():
+        unknown = sorted(item["fields"] - DOWNSAMPLING_FIELDS)
+        assert not unknown, f"{item_id}: zenohd 1.10.2 не знает полей {unknown}"
+        assert item["messages"], f"{item_id}: messages не может быть пустым"
+        strange = sorted(set(item["messages"]) - DOWNSAMPLING_MESSAGES)
+        assert not strange, f"{item_id}: zenohd 1.10.2 не знает слов {strange} в messages"
+        assert item["rules"], f"{item_id}: нет правил"
+        assert all(freq > 0 for _, freq in item["rules"]), f"{item_id}: freq должен быть больше нуля"
+
+
+def test_only_the_ceiling_camera_is_downsampled_and_only_towards_the_site() -> None:
+    """Без link_protocols и flows правило резало бы и то, что идёт к роутеру платы; шире ключ — чужие темы."""
+    items = _downsampling_items()
+    assert set(items) == {"site-ceiling-camera"}, f"неожиданный набор правил downsampling: {sorted(items)}"
+    item = items["site-ceiling-camera"]
+    for fragment in ('link_protocols: ["ws"]', 'flows: ["egress"]', 'messages: ["put"]'):
+        assert fragment in item["text"], fragment
+    whitelist = gateway.load_whitelist()
+    assert CEILING_TOPIC in whitelist["from_robot"], f"{CEILING_TOPIC} нет в from_robot белого списка: правило пустое"
+    assert [key for key, _ in item["rules"]] == [gateway.topic_key(whitelist["domain_id"], CEILING_TOPIC)]
+
+
+def test_downsampling_threshold_sits_between_camera_frames() -> None:
+    """zenoh пропускает кадр, если от предыдущего пропущенного прошло не меньше 1/freq секунды. Порог на кратном
+    периода камеры даёт рывки: на стенде freq 5.0 при 15 кадрах/с пропускал то третий кадр, то четвёртый."""
+    parameters = yaml.safe_load(CEILING_CAMERA_PARAMS.read_text(encoding="utf-8"))["/**"]["ros__parameters"]
+    framerate = float(parameters["framerate"])
+    ((_, freq),) = _downsampling_items()["site-ceiling-camera"]["rules"]
+    periods = framerate / freq  # порог в периодах кадра камеры
+    step = int(periods) + 1  # какой по счёту кадр после пропущенного проходит
+    assert 0.25 <= periods % 1 <= 0.75, (
+        f"порог прореживания 1/{freq} с — это {periods:.2f} периода камеры ({framerate} кадров/с): слишком близко "
+        "к целому числу периодов, кадр на границе то проходит, то нет. Возьми freq посередине между кратными."
+    )
+    assert framerate / step == pytest.approx(CEILING_SITE_FPS), (
+        f"до площадки дойдёт каждый {step}-й кадр: {framerate / step:.2f} кадра/с, а нужно {CEILING_SITE_FPS}"
+    )
+
+
 @pytest.mark.parametrize(
     "patch,reason",
     [
