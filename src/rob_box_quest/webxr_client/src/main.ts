@@ -97,6 +97,7 @@ import {
 } from "./ui/accept_tone";
 import { createTarsActivityTracker } from "./state/tars_activity";
 import { createLinkStatus } from "./state/link_status";
+import { ViewerPresence, type XrVisibility } from "./state/viewer_presence";
 import {
   initialVoiceStyle,
   llmStageHint,
@@ -812,7 +813,24 @@ export function bootstrap(opts: BootstrapOptions): {
   };
   subs.onChange(renderSubs);
   renderSubs();
-  const subsTicker = setInterval(() => subs.tick(Date.now()), 1000);
+  // issue #5718: оператор не смотрит (шлем снят, страница в фоне) дольше 15 с — потоки для глаз не тянем с робота.
+  // Признаки приходят событиями, ожидание наступает по времени — поэтому сверка идёт и по событию, и по тику.
+  const presence = new ViewerPresence();
+  let xrVisibility: XrVisibility = null;
+  const syncPresence = (): void => {
+    const standby = presence.update(
+      { documentHidden: document.visibilityState === "hidden", xr: xrVisibility },
+      Date.now()
+    );
+    if (standby === subs.isStandby()) return;
+    subs.setStandby(standby);
+    journal.note(standby ? "ожидание: оператор не смотрит 15 с — потоки сняты" : "оператор вернулся — потоки возвращены");
+  };
+  document.addEventListener("visibilitychange", syncPresence);
+  const subsTicker = setInterval(() => {
+    subs.tick(Date.now());
+    syncPresence();
+  }, 1000);
   // Строка о связи на полосе статуса меняется со временем (секунды разрыва, срок «связь вернулась»):
   // перерисовываем её по таймеру, пока она есть, и ещё раз, когда её не стало. В сеансе XR таймеры страницы идут.
   let linkAlertShown = false;
@@ -2356,8 +2374,18 @@ export function bootstrap(opts: BootstrapOptions): {
     try {
       const session = await xr.requestSession("immersive-vr");
       journal.note("XR: сеанс начат");
-      session.addEventListener("end", () => journal.note("XR: сеанс закончен"));
-      session.addEventListener("visibilitychange", () => journal.note(`XR: видимость ${session.visibilityState}`));
+      xrVisibility = (session.visibilityState as XrVisibility) ?? "visible";
+      syncPresence();
+      session.addEventListener("end", () => {
+        journal.note("XR: сеанс закончен");
+        xrVisibility = null;
+        syncPresence();
+      });
+      session.addEventListener("visibilitychange", () => {
+        journal.note(`XR: видимость ${session.visibilityState}`);
+        xrVisibility = (session.visibilityState as XrVisibility) ?? "visible";
+        syncPresence();
+      });
       xr.bindSession(session);
       // refetch input sources каждый раз при добавлении/удалении контроллеров.
       session.addEventListener("inputsourceschange", () => {
@@ -2469,6 +2497,7 @@ export function bootstrap(opts: BootstrapOptions): {
       window.removeEventListener("unhandledrejection", onUnhandledRejection);
       window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onDocumentVisibility);
+      document.removeEventListener("visibilitychange", syncPresence);
       journal.flush();
       clearInterval(tarsActivityTicker);
       clearApplyTimeout();
