@@ -26,6 +26,9 @@ gz_ros2_control и spawn берут URDF у него, а не у ``/robot_state_
 (боевой URDF с VESC). Имена — rob_box_sim.hil. /clock Gazebo (1 кГц) прореживает rob_box_sim.clock_relay
 до ``clock_hz`` (100 Гц sim): мост пишет в /sim/clock_raw, робот видит только /clock реле.
 
+Съёмка (#5773): при ``SIM_CHASE_CAMERA=true`` в окружении (оверлей docker/sim/compose.stage.yaml) в сим-URDF есть
+камера за роботом, и launch держит подписчика на её тему - без него сенсор не рендерит и кадров не пишет.
+
 Пример (внутри compose-профиля):
   ros2 launch rob_box_sim sim.launch.py
   ros2 launch rob_box_sim sim.launch.py headless_rendering:=false   # программный рендер
@@ -53,6 +56,7 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 from rob_box_sim.clock_relay import RAW_TOPIC as CLOCK_RAW_TOPIC
+from rob_box_sim.stage_camera import CHASE_CAMERA_TOPIC, chase_camera_enabled
 from rob_box_sim.hil import (
     SIM_NAMESPACE,
     SIM_ROBOT_DESCRIPTION_TOPIC,
@@ -211,6 +215,16 @@ def generate_launch_description():
         condition=IfCondition(hil),
     )
 
+    # Съёмка (#5773): камера за роботом рендерит и пишет кадр, только пока на её тему кто-то подписан. Подписчик
+    # нужен с первой секунды мира: сенсор Fortress считает кадры от нуля sim-времени, и поздняя подписка заставляет
+    # его догонять счёт - sim-время стоит, пока не отрендерены все «пропущенные» кадры (замер 14.12.2026: подписка
+    # на 11-й секунде, шесть камер по 2 кадра в секунду - sim-время стояло 4-5 с). Данные подписчик выбрасывает.
+    chase_subscriber = ExecuteProcess(
+        cmd=["bash", "-c", f"exec ign topic -e -t {CHASE_CAMERA_TOPIC} > /dev/null"],
+        output="log",
+    )
+    chase_actions = [chase_subscriber] if chase_camera_enabled(os.environ) else []
+
     def spawner(name):
         return Node(
             package="controller_manager",
@@ -283,6 +297,7 @@ def generate_launch_description():
         bridge_hil,
         clock_relay,
         sim_rsp,
+        *chase_actions,
         spawn,
         RegisterEventHandler(OnProcessExit(target_action=spawn, on_exit=[jsb])),
         RegisterEventHandler(OnProcessExit(target_action=jsb, on_exit=[ddc])),

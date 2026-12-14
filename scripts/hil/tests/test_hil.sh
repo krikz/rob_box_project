@@ -412,6 +412,10 @@ check "on: в журнале назван образ, из которого по
 N_SIM_COMPOSE_CAM=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c " SIM_CAMERA='false' SIM_CAMERA_HZ='5' SIM_CAMERA_WIDTH='640' SIM_CAMERA_HEIGHT='360' SIM_CAMERA_STREAM_HZ='5' SIM_CAMERA_STREAM_QUALITY='70' ")
 check "on: камера сима по умолчанию выключена — compose песочницы получает SIM_CAMERA=false ($N_SIM_COMPOSE_CAM из $N_SIM_COMPOSE)" \
     '[ "$N_SIM_COMPOSE" -gt 0 ] && [ "$N_SIM_COMPOSE" -eq "$N_SIM_COMPOSE_CAM" ] && ! grep -q "камера сима включена" "$WORK/out.log"'
+# Съёмка (#5773): без настройки третьего файла compose нет, каталог кадров и камера за роботом песочнице не названы.
+N_SIM_COMPOSE_STAGE=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c -E "compose\.stage\.yaml|SIM_STAGE_DIR=|SIM_CHASE_CAMERA")
+check "on: съёмка по умолчанию выключена — оверлея камеры за роботом и каталога кадров в командах песочницы нет ($N_SIM_COMPOSE_STAGE)" \
+    '[ "$N_SIM_COMPOSE" -gt 0 ] && [ "$N_SIM_COMPOSE_STAGE" -eq 0 ] && ! grep -q "съёмка включена" "$WORK/out.log"'
 # Команды ROS стенда идут через ros_tool.sh (#5242): узел пробы не публикует в /parameter_events робота.
 L_TOOL_SBX=$(line_of "sbx|test -x '$TOOL_SBX'" "$WORK/ssh.log")
 L_TOOL_MAIN=$(line_of "main|test -x '$WORK/main/../common/scripts/ros_tool.sh'" "$WORK/ssh.log")
@@ -546,6 +550,38 @@ for bad in "HIL_SIM_CAMERA=yes" "HIL_SIM_CAMERA=true;reboot" "HIL_SIM_CAMERA_HZ=
     reset_state
     run_hil on "$bad"; rc=$?
     check "on отказывает при $bad (rc=$rc), ssh не вызывался" \
+        '[ "$rc" -ne 0 ] && grep -q "${bad%%=*}=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+done
+# Съёмка (#5773): флаг добавляет третий файл compose, каталог кадров и размеры камеры за роботом; каталог создаётся
+# на песочнице до подъёма сима, в журнале — размер, частота и куда пишутся кадры.
+reset_state
+rm -rf "$WORK/stage_x"
+run_hil on HIL_SIM_STAGE=true HIL_SIM_STAGE_DIR="$WORK/stage_x" HIL_SIM_STAGE_HZ=12 HIL_SIM_STAGE_WIDTH=960 HIL_SIM_STAGE_HEIGHT=540; rc=$?
+STAGE_ENV=" SIM_STAGE_DIR='$WORK/stage_x' SIM_CHASE_CAMERA_HZ='12' SIM_CHASE_CAMERA_WIDTH='960' SIM_CHASE_CAMERA_HEIGHT='540' "
+N_SIM_COMPOSE=$(grep -c "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log")
+N_SIM_COMPOSE_ENV=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c -F -- "$STAGE_ENV")
+N_SIM_UP=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c " up -d ")
+N_SIM_UP_STAGE=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c -- "-f docker/sim/compose.hil.yaml -f docker/sim/compose.stage.yaml up -d ")
+check "on: HIL_SIM_STAGE=true — каталог кадров и размеры камеры за роботом получает каждый вызов compose песочницы ($N_SIM_COMPOSE_ENV из $N_SIM_COMPOSE, rc=$rc)" \
+    '[ "$rc" -eq 0 ] && [ "$N_SIM_COMPOSE" -gt 0 ] && [ "$N_SIM_COMPOSE" -eq "$N_SIM_COMPOSE_ENV" ]'
+check "on: HIL_SIM_STAGE=true — сим поднят с оверлеем съёмки третьим файлом ($N_SIM_UP_STAGE из $N_SIM_UP)" \
+    '[ "$N_SIM_UP" -gt 0 ] && [ "$N_SIM_UP" -eq "$N_SIM_UP_STAGE" ]'
+L_STAGE_DIR=$(line_of "sbx|mkdir -p '$WORK/stage_x'" "$WORK/ssh.log")
+L_GAZEBO_UP=$(line_of "compose.stage.yaml up -d --no-build zenoh-router gazebo" "$WORK/ssh.log")
+check "on: HIL_SIM_STAGE=true — каталог кадров создан на песочнице до подъёма gazebo" \
+    '[ -d "$WORK/stage_x" ] && [ -n "$L_STAGE_DIR" ] && [ -n "$L_GAZEBO_UP" ] && [ "$L_STAGE_DIR" -lt "$L_GAZEBO_UP" ]'
+check "on: HIL_SIM_STAGE=true — в журнале размер, частота и каталог кадров" \
+    'grep -q "съёмка включена: камера за роботом 960x540, 12 кадров в секунду → sbx:$WORK/stage_x/frames/chase" "$WORK/out.log"'
+run_hil off; rc=$?
+check "off после on со съёмкой: выход 0 без флага съёмки (rc=$rc)" '[ "$rc" -eq 0 ]'
+# Каталог кадров уходит в команду на песочнице и в том контейнера: не абсолютный путь из разрешённых символов,
+# . и .. в пути, размеры и частота не целые в пределах — отказ до ssh.
+for bad in "HIL_SIM_STAGE=yes" "HIL_SIM_STAGE=true;reboot" "HIL_SIM_STAGE_DIR=stage" 'HIL_SIM_STAGE_DIR=/tmp/$(id)' \
+           "HIL_SIM_STAGE_DIR=/tmp/a b" "HIL_SIM_STAGE_DIR=/tmp/../etc" "HIL_SIM_STAGE_DIR=/tmp/./x" "HIL_SIM_STAGE_HZ=0" \
+           "HIL_SIM_STAGE_HZ=31" "HIL_SIM_STAGE_HZ=7.5" "HIL_SIM_STAGE_WIDTH=1921" "HIL_SIM_STAGE_HEIGHT=89"; do
+    reset_state
+    run_hil on HIL_SIM_STAGE=true "$bad"; rc=$?
+    check "on отказывает при HIL_SIM_STAGE=true и $bad (rc=$rc), ssh не вызывался" \
         '[ "$rc" -ne 0 ] && grep -q "${bad%%=*}=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
 done
 # Успех: проба идёт после замка и до остановки моторов.
