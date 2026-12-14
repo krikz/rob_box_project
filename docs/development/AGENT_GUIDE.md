@@ -637,7 +637,7 @@ sshpass -p 'open' ssh ros2@10.1.1.22 \
 > ⚠️ **Устарело (проверено 2026-08-28):** почти все скрипты, перечисленные
 > ниже (`scripts/diagnostics/monitor_system.sh`, `docker/vision/scripts/realtime_monitor.sh`,
 > `scripts/diagnostics/diagnose_data_flow.sh`, `docker/vision/scripts/diagnose.sh`,
-> `docker/vision/scripts/force_publish.sh`, `scripts/diagnostics/tune.sh`,
+> `docker/vision/scripts/force_publish.sh`,
 > `docker/vision/config/start_*.sh`) в репозитории больше **не существуют**.
 > Актуальные стартовые скрипты сервисов — в `docker/main/scripts/<svc>/` и
 > `docker/vision/scripts/<svc>/`; в `docker/scripts/` — утилиты питания и CAN (`check_power_status.sh`,
@@ -793,24 +793,6 @@ cd ~/rob_box_project/docker/vision
 **Рекомендации**:
 - ⚠️ **УСТАРЕЛ** - `update_and_restart.sh` уже включает эту логику
 - 🗑️ **УДАЛИТЬ** - функционал дублируется, можно оставить как справочник
-
----
-
-### 🔧 Скрипты настройки
-
-#### 7. `scripts/diagnostics/tune.sh` - Настройка сетевых буферов (CycloneDDS)
-**Местоположение**: `scripts/diagnostics/tune.sh`  
-**Назначение**: Увеличение сетевых буферов для CycloneDDS  
-**Использование**:
-```bash
-# На любом Pi
-cd ~/rob_box_project/docker
-sudo bash tune.sh
-```
-
-**Рекомендации**:
-- ⚠️ **УСТАРЕЛ** - система перешла на Zenoh, CycloneDDS больше не используется
-- 🗑️ **УДАЛИТЬ** - оставить только как исторический артефакт в документации
 
 ---
 
@@ -1104,8 +1086,6 @@ wsl sshpass -p 'open' ssh -o StrictHostKeyChecking=no ros2@10.1.1.20 'docker ps'
    - Рекомендация: удалить или объединить с realtime_monitor.sh
 2. **docker/vision/scripts/force_publish.sh** - логика в update_and_restart.sh
    - Рекомендация: удалить, оставить как справочник
-3. **scripts/diagnostics/tune.sh** - для CycloneDDS (больше не используется)
-   - Рекомендация: удалить, оставить в TROUBLESHOOTING.md как историю
 
 ### 📚 Документация
 Текущая документация актуальна и хорошо структурирована:

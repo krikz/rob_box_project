@@ -22,7 +22,6 @@ Main Pi на месте до Ubuntu 26.04 (#5369). Этот порядок ну�
 | Ubuntu Server 24.04 LTS; имя платы `RPNAV`; пользователь `ros2`; вход ssh по паролю; Wi-Fi `ROS2`, страна `RU`; пояс `Europe/Moscow` | Raspberry Pi Imager | человек | §3 |
 | ключи ssh платы `/etc/ssh/ssh_host_*`; `~/.ssh/authorized_keys` | копия со старой карты | человек | §4 |
 | netplan: `eth0` metric 100, `wlan0` metric 600 | копия со старой карты. Без копии файл пишет `setup_node.sh main` и спрашивает пароль Wi-Fi | человек | §4, §5 |
-| `net.core.rmem_max` в `/etc/sysctl.d/99-cyclone.conf` | копия со старой карты (#5417) | человек | §4 |
 | файл подкачки 4 ГБ | создаётся заново | человек | §4 |
 | docker; чекаут; юнит `robbox-main.service`; chrony в роли сервера времени; агент chuangong; needrestart; `cgroup_enable=memory`; `insecure-registries`; `can-utils` | репозиторий | `scripts/setup/setup_node.sh main` | §5 |
 | зеркало Docker Hub и прокси apt на katana | репозиторий | `docker/build/scripts/configure_raspberry_pi.sh` | §6 |
@@ -119,7 +118,7 @@ Ubuntu 24.04 работает на двух платах Rev 1.0. На плат�
        etc/ssh/ssh_host_ecdsa_key etc/ssh/ssh_host_ecdsa_key.pub \
        etc/ssh/ssh_host_ed25519_key etc/ssh/ssh_host_ed25519_key.pub \
        etc/ssh/ssh_host_rsa_key etc/ssh/ssh_host_rsa_key.pub \
-       etc/netplan/01-netcfg.yaml etc/sysctl.d/99-cyclone.conf \
+       etc/netplan/01-netcfg.yaml \
        home/ros2/.ssh/authorized_keys
    sudo chown ros2: /tmp/main-maps-and-secrets.tar.gz /tmp/main-host-files.tar.gz
    chmod 600 /tmp/main-maps-and-secrets.tar.gz /tmp/main-host-files.tar.gz
@@ -198,23 +197,19 @@ Ubuntu 24.04 работает на двух платах Rev 1.0. На плат�
    chmod 700 /home/ros2/.ssh
    sudo chmod 600 /etc/netplan/01-netcfg.yaml
    sudo netplan apply
-   sudo sysctl --system > /dev/null
    sudo systemctl restart ssh
    rm /tmp/main-host-files.tar.gz
    ```
 
    Если вход оборвался на `netplan apply`, войдите снова командой из шага 2 и выполните оставшиеся строки.
 
-5. На плате проверьте сеть и буфер приёма.
+5. На плате проверьте сеть.
 
    ```bash
    ip route show default
-   sysctl net.core.rmem_max
    ```
 
    Ожидайте: две строки `default`, одна с `dev eth0 … metric 100`, вторая с `dev wlan0 … metric 600`.
-   Ожидайте: `net.core.rmem_max = 2147483647`.
-   С этим значением узлы ROS на Main Pi получают буфер приёма 16 МБ, как на старой системе (#5417).
 
 6. С katana войдите обычной командой.
 
@@ -422,4 +417,5 @@ sudo apt-get update
 
 1. Храните старую карту, пока Шифу не разрешит её стереть.
 2. Запишите результат §9 в #5369. В первой строке этого документа замените состояние на дату и `PASS`.
-3. Решение по #5417 убирает перенос `99-cyclone.conf` из §2 и §4. До решения шаг остаётся.
+3. Файл `/etc/sysctl.d/99-cyclone.conf` со старой карты (`net.core.rmem_max`) на новую не переносится. С 14.12.2026
+   шаблон сессии zenoh не задаёт размер буфера сокета, буфер подбирает ядро, и файл ни на что не влияет (#5417).
