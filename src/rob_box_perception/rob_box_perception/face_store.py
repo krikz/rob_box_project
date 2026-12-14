@@ -55,7 +55,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -1410,6 +1410,80 @@ def card_snapshot_bytes(store: FaceStore, person_id: str) -> List[bytes]:
     return found
 
 
+#: Исходы :func:`refine_gallery` (issue #5802).
+REFINE_REPLACED = 'replaced'                # вектор трека заменён вектором лучшего кадра того же трека
+REFINE_ENROLLED = 'enrolled'                # вектора трека в галерее не было — дописан по правилам дозаписи
+REFINE_NOT_THIS_PERSON = 'not_this_person'  # лучший кадр не узнан как эта запись — галерея не тронута
+REFINE_NOT_ENROLLED = 'not_enrolled'        # узнан, но правила дозаписи не прошёл — галерея не тронута
+REFINE_NO_GALLERY = 'no_gallery'            # записи нет, галерея пуста или режим ``strict`` (один центроид)
+
+
+def refine_gallery(
+    store: FaceStore, person_id: str, embedding: Any, *, replaces: Any = None,
+) -> Tuple[str, float]:
+    """Уточнить эталон записи вектором лучшего кадра ТОГО ЖЕ трека (issue #5802).
+
+    Встреча пишет вектор в момент, когда лицо едва доросло до порога (стенд 14.12.2026: у десяти новых людей
+    48-54 px, рядом с ними - 70-87 px), и до следующей Встречи этот вектор у человека единственный. Трек живёт
+    дальше; когда в нём появился кадр заметно лучше, ``face_refine.TrackRefiner`` приносит его вектор сюда.
+
+    Правила - те же, что у повторной Встречи; имени и счётчику встреч это не событие:
+
+    1. ``replaces`` - вектор, который этот же трек положил раньше (на Встрече или прошлым уточнением). Он в
+       галерее - заменяется на месте: один трек даёт галерее один вектор, лучший, и прогрев не забивается кадрами
+       одной встречи. Его там нет (не прошёл дозапись на Встрече, уже вытеснен) - вектор дописывается.
+    2. Вектор обязан быть узнан как ЭТА запись: победитель по всем галереям (после ``_disambiguate``) -
+       ``person_id``, и сходство с тем, что запись знала ДО этого трека (галерея без ``replaces``; у записи,
+       рождённой этим треком, - с её единственным вектором), проходит ``identify_threshold``. Чистый кадр судит
+       строже кадра порога: трек перескочил на соседнее лицо либо Встреча узнала человека ошибочно - тогда
+       ``REFINE_NOT_THIS_PERSON``, галерея не тронута, и ошибка не закрепляется вектором получше.
+    3. Вектор обязан пройти ``_should_enroll`` (прогрев либо двойное согласие ``enroll_threshold``), иначе
+       ``REFINE_NOT_ENROLLED``. В прогреве решение считается в ``enroll_warmup_total``, как любая дозапись.
+
+    ``strict`` хранит один центроид, а не галерею: ``REFINE_NO_GALLERY``, как и для записи, которой уже нет.
+
+    Returns:
+        ``(исход, сходство вектора с прежней галереей записи)``; сходство 0.0, когда сравнивать не с чем.
+
+    Функция модуля, а не метод: пишет под замком хранилища, но класс не растёт (ADR-0145, class_budget).
+    """
+    emb = store._prepare_embedding(embedding)
+    old = None if replaces is None else store._prepare_embedding(replaces)
+    with store._lock:
+        rec = store._records.get(person_id)
+        if rec is None or not rec.embeddings or store._mode == MODE_STRICT:
+            return REFINE_NO_GALLERY, 0.0
+        slot = _vector_slot(rec.embeddings, old)
+        own = _similarity_known_before(rec.embeddings, slot, emb)
+        scored = store._score_all(emb)
+        winner = scored[store._disambiguate(scored)[0]][0]
+        if own < store._identify_threshold or winner != person_id:
+            return REFINE_NOT_THIS_PERSON, own
+        if not store._should_enroll(rec, emb, own):
+            return REFINE_NOT_ENROLLED, own
+        if slot is None:
+            rec.embeddings.append(emb)
+            store._evict_most_distant_from_medoid(rec)
+        else:
+            rec.embeddings[slot] = emb
+        if rec.persisted:
+            store._persist_record(rec)
+        return (REFINE_ENROLLED if slot is None else REFINE_REPLACED), own
+
+
+def _similarity_known_before(gallery: List[np.ndarray], slot: Optional[int], emb: np.ndarray) -> float:
+    """Лучшее сходство вектора с тем, что галерея знала до трека: без места ``slot``, куда трек положил свой
+    вектор. Галерея из одного этого места (запись рождена треком) сравнивается с ним самим."""
+    known_before = [vec for index, vec in enumerate(gallery) if index != slot] or gallery
+    return max(_cosine(emb, vec) for vec in known_before)
+
+
+def _vector_slot(gallery: List[np.ndarray], vector: Optional[np.ndarray]) -> Optional[int]:
+    """Место вектора в галерее (точное равенство) или ``None``: его там уже нет либо вектора не дали (``None`` не
+    равен ни одному вектору галереи)."""
+    return next((index for index, kept in enumerate(gallery) if np.array_equal(kept, vector)), None)
+
+
 __all__ = [
     'MODE_WORKSHOP',
     'MODE_EXHIBITION',
@@ -1422,6 +1496,12 @@ __all__ = [
     'EPITHET_POLICY_VISION',
     'FaceMatch',
     'FaceStore',
+    'REFINE_ENROLLED',
+    'REFINE_NOT_ENROLLED',
+    'REFINE_NOT_THIS_PERSON',
+    'REFINE_NO_GALLERY',
+    'REFINE_REPLACED',
     'best_snapshot_bytes',
     'card_snapshot_bytes',
+    'refine_gallery',
 ]

@@ -144,6 +144,7 @@ except ImportError:
 from rob_box_perception import face_voice_binding as fvb
 from rob_box_perception.face_epithet import NO_NAMER
 from rob_box_perception.face_frontality import encounter_gate, estimate_pose
+from rob_box_perception.face_refine import TrackRefiner, refine_for
 from rob_box_perception.face_tracker import FaceObservation, FaceTracker
 
 #: Запас вокруг bbox'а лица при кропе (ADR-0123 §4.2: «40 % по краям,
@@ -298,6 +299,9 @@ class FaceRecognizer:
         store_snapshots: писать ли снимок встречи. Решение «лечь ли ему
             на диск» всё равно принимает ``FaceStore`` по режиму — здесь
             только экономия на JPEG-кодировании в ``strict``.
+        refine_templates: уточнять ли эталон записи лучшим кадром трека после Встречи (issue #5802,
+            :mod:`face_refine`). Работает с настоящим ``FaceStore``; ``False`` - эталон остаётся вектором
+            кадра Встречи.
         log_fn: ``callable(level: str, msg: str)`` для логов ноды.
     """
 
@@ -321,6 +325,7 @@ class FaceRecognizer:
         max_embeds_per_frame: int = DEFAULT_MAX_EMBEDS_PER_FRAME,
         store_snapshots: bool = True,
         namer: Any = NO_NAMER,
+        refine_templates: bool = True,
         log_fn: Optional[Any] = None,
     ) -> None:
         self._embedder = embedder
@@ -339,6 +344,8 @@ class FaceRecognizer:
         # Кличка записи (ADR-0164 этап 6, :mod:`face_epithet`). ``NO_NAMER`` — новым кличек не выдаём.
         self._namer = namer
         self._log_fn = log_fn
+        # Эталон по лучшему кадру трека, а не по кадру порога Встречи (issue #5802).
+        self._refiner = TrackRefiner(self._tracker, refine_for(store, refine_templates), log_fn=self._log)
 
         # Кадры окна фразы и счёт подтверждений «голос — лицо» (issue #4357): одно лицо в ПОСЛЕДНЕМ кадре
         # отдало имя Дэнчика фото на кресле, доказательство теперь копит face_voice_binding.
@@ -465,6 +472,8 @@ class FaceRecognizer:
         self._tracker.expire(ts)
         for encounter in promoted:
             self._on_encounter(encounter, detections, snapshot_crops)
+        # 3. У кого лучший кадр трека стал заметно лучше записанного - уточнить эталон (issue #5802).
+        self._refiner.step()
         _stamp_track_ids(detections, observations)
 
         return detections
@@ -821,6 +830,7 @@ class FaceRecognizer:
 
         # Новой записи — кличка сразу (ADR-0164 В2); известной — её кличка. Ошибки ловит сам неймер.
         epithet = self._namer.on_encounter(match, encounter, snapshot)
+        self._refiner.started(encounter, match)
         if match.is_new:
             self._new_people_total += 1
         else:
@@ -1036,6 +1046,8 @@ class FaceRecognizer:
             # landmarks вход против фолбека на crop_face.
             'align_used_total': self._align_used_total,
             'align_fallback_total': self._align_fallback_total,
+            # Issue #5802 — эталоны, уточнённые лучшим кадром трека, и отказы хранилища.
+            **self._refiner.stats(),
             'active_tracks': self._tracker.active_track_count(),
             'store': store_stats,
             # ADR-0164 этап 6: клички новых лиц — словарные, по внешности, отказы и пропуски.
