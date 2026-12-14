@@ -43,8 +43,8 @@ NAV_LOCK_HELD = "lock_held"
 NAV_LOCK_UNKNOWN = "lock_unknown"
 #: Цель сняла следующая цель Nav2 (#5632): вторая команда поверх поездки или цель с карты мостика. Nav2 Humble
 #: завершает прежнюю цель статусом ABORTED, но это не отказ: робот едет, только в другое место. Значение - контракт с
-#: ядром диалога (``kn.NAV_PREEMPTED``, ядро о таком исходе молчит); в пине ядра константы ещё нет - слово то же.
-NAV_PREEMPTED = getattr(kn, "NAV_PREEMPTED", "preempted")
+#: ядром диалога (``kn.NAV_PREEMPTED``, ядро о таком исходе молчит).
+NAV_PREEMPTED = kn.NAV_PREEMPTED
 
 # Виды исхода вызова сервиса.
 SVC_OK = "ok"
@@ -158,17 +158,11 @@ def _positive(value: Any) -> Optional[float]:
 
 
 def trip_ceiling_s(environ: Optional[Mapping[str, str]] = None) -> float:
-    """Потолок срока поездки: переменная :data:`TRIP_CEILING_ENV`, иначе ``kn.TRIP_TOOL_CEILING_S``.
-
-    В пине ядра константы нет (ядро ещё ждёт итог поездки весь ход молча) - потолок равен прежнему сроку 120 с:
-    длинный срок включается вместе с ядром, которое умеет поздний итог, а не раньше него.
-    """
+    """Потолок срока поездки: переменная :data:`TRIP_CEILING_ENV` с положительным числом, иначе
+    ``kn.TRIP_TOOL_CEILING_S``."""
     source = os.environ if environ is None else environ
-    for candidate in (source.get(TRIP_CEILING_ENV), getattr(kn, "TRIP_TOOL_CEILING_S", None)):
-        ceiling = _positive(candidate)
-        if ceiling is not None:
-            return ceiling
-    return TRIP_BASE_DEADLINE_S
+    from_environment = _positive(source.get(TRIP_CEILING_ENV))
+    return from_environment if from_environment is not None else float(kn.TRIP_TOOL_CEILING_S)
 
 
 def trip_deadline_s(path_m: Optional[float], ceiling_s: float) -> float:

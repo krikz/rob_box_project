@@ -69,16 +69,11 @@ def test_trip_deadline_follows_the_path_up_to_the_ceiling(path_m, ceiling_s, exp
 
 
 @pytest.mark.unit
-def test_trip_ceiling_is_the_old_deadline_until_the_dialog_core_names_one(monkeypatch):
-    """Пока ядро ждёт итог поездки весь ход молча, длинный срок включать нельзя: потолок — прежние 120 с."""
-    monkeypatch.delattr(kn, "TRIP_TOOL_CEILING_S", raising=False)
-    assert ao.trip_ceiling_s({}) == 120.0
-
-
-@pytest.mark.unit
 def test_trip_ceiling_comes_from_the_dialog_core(monkeypatch):
-    monkeypatch.setattr(kn, "TRIP_TOOL_CEILING_S", 900.0, raising=False)
-    assert ao.trip_ceiling_s({}) == 900.0
+    assert ao.trip_ceiling_s({}) == kn.TRIP_TOOL_CEILING_S == 900.0
+    monkeypatch.setattr(kn, "TRIP_TOOL_CEILING_S", 600)
+    ceiling = ao.trip_ceiling_s({})
+    assert ceiling == 600.0 and isinstance(ceiling, float)
 
 
 @pytest.mark.unit
@@ -87,14 +82,12 @@ def test_trip_ceiling_comes_from_the_dialog_core(monkeypatch):
     [("300", 300.0), ("45.5", 45.5), ("", 900.0), ("abc", 900.0), ("0", 900.0), ("-5", 900.0), ("nan", 900.0),
      ("inf", 900.0)],
 )
-def test_trip_ceiling_environment_wins_only_with_a_sane_number(monkeypatch, raw, expected_s):
-    monkeypatch.setattr(kn, "TRIP_TOOL_CEILING_S", 900.0, raising=False)
+def test_trip_ceiling_environment_wins_only_with_a_sane_number(raw, expected_s):
     assert ao.trip_ceiling_s({ao.TRIP_CEILING_ENV: raw}) == expected_s
 
 
 @pytest.mark.unit
 def test_trip_ceiling_reads_the_process_environment(monkeypatch):
-    monkeypatch.delattr(kn, "TRIP_TOOL_CEILING_S", raising=False)
     monkeypatch.setenv(ao.TRIP_CEILING_ENV, "600")
     assert ao.trip_ceiling_s() == 600.0
 
@@ -104,7 +97,7 @@ def test_trip_ceiling_reads_the_process_environment(monkeypatch):
 
 @pytest.mark.unit
 def test_preempted_is_a_failure_kind_with_its_own_words():
-    assert ao.NAV_PREEMPTED == getattr(kn, "NAV_PREEMPTED", "preempted") == "preempted"
+    assert ao.NAV_PREEMPTED == kn.NAV_PREEMPTED == "preempted"
     outcome = ao.nav_outcome(ao.NAV_PREEMPTED)
     assert outcome.success is False and outcome.kind == "preempted"
     assert "снята" in outcome.message and "preempted" in outcome.error
@@ -614,12 +607,9 @@ def _waypoint_tool(nav):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("core_ceiling, expected_s", [(None, 120.0), (900.0, 900.0)])
+@pytest.mark.parametrize("core_ceiling, expected_s", [(900.0, 900.0), (600.0, 600.0)])
 def test_trip_tools_take_the_ceiling_from_the_dialog_core(nav, monkeypatch, core_ceiling, expected_s):
-    if core_ceiling is None:
-        monkeypatch.delattr(kn, "TRIP_TOOL_CEILING_S", raising=False)
-    else:
-        monkeypatch.setattr(kn, "TRIP_TOOL_CEILING_S", core_ceiling, raising=False)
+    monkeypatch.setattr(kn, "TRIP_TOOL_CEILING_S", core_ceiling)
     calls = _recorded_send(nav, monkeypatch)
     waypoint = _waypoint_tool(nav)
     coordinates = nav.NavigateToCoordinatesTool(MagicMock())
@@ -701,4 +691,4 @@ def test_second_trip_over_the_first_leaves_the_controller_alone(nav):
 def test_tool_answers_within_the_slack_the_dialog_core_gives(nav):
     """Ядро ждёт тул «потолок срока + запас»: всё, что тул тратит сверх срока поездки, обязано уложиться в запас."""
     assert nav.trip_overhead_s() == pytest.approx(19.0)  # замки 2 + сервер 1 + приём цели 10 + гашение 2 × 2.5 + 1
-    assert nav.trip_overhead_s() < getattr(kn, "TRIP_WAIT_SLACK_S", 30.0)
+    assert nav.trip_overhead_s() < kn.TRIP_WAIT_SLACK_S
