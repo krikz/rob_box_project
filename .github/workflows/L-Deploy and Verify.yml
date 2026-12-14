@@ -77,6 +77,14 @@ on:
         required: false
         type: string
         default: ''
+      # #5725: тихий старт. До остановки контейнеров Sound Pi деплой кладёт голосовому стеку отметку: до срока и
+      # только в этой загрузке платы стартовые звуки (приветствие, объявление джойстика) не звучат. Отметку
+      # читают узлы голоса; кто поставил и почему - берётся из triggered_by_agent и triggered_by_reason.
+      quiet_start_minutes:
+        description: 'Тихий старт, минут (0 - выключен, до 240): после этого деплоя робот не здоровается вслух'
+        required: false
+        type: string
+        default: '0'
 
 jobs:
   deploy-and-verify:
@@ -111,6 +119,14 @@ jobs:
       - name: "[Build machine] Checkout lag (#5381)"
         run: |
           bash scripts/ci/report_build_checkout_lag.sh /tmp/robbox_build_checkout_lag.env
+
+      # #5725: неверное значение ключа тихого старта останавливает деплой здесь, до первого шага на роботе.
+      # Проверяет тот же скрипт, который потом пишет отметку на плате.
+      - name: "Quiet start: check the key (#5725)"
+        env:
+          QUIET_START_MINUTES: ${{ inputs.quiet_start_minutes }}
+        run: |
+          bash scripts/deploy/quiet_start_marker.sh check
 
       - name: Setup SSH and Environment
         id: setup
@@ -915,6 +931,34 @@ jobs:
              fi" \
             || echo "⚠️  Warning: time sync failed on Sound Pi"
 
+      # #5725: отметка тихого старта. Шаг стоит до остановки контейнеров: каталог данных голоса на плате
+      # принадлежит root, и запись идёт через работающий voice-assistant. Значения уходят скрипту по stdin:
+      # причина - свободный текст из формы запуска, в строку команды ssh и в текст шага он не попадает.
+      # Отказ записи деплой не останавливает: в отчёте будет «не поставлен» и причина.
+      - name: "[Sound Pi] Quiet start marker (#5725)"
+        id: quiet_start
+        if: ${{ !inputs.dry_run && inputs.quiet_start_minutes != '0' && inputs.quiet_start_minutes != '' }}
+        env:
+          QUIET_MINUTES: ${{ inputs.quiet_start_minutes }}
+          QUIET_SET_BY: ${{ inputs.triggered_by_agent }}
+          QUIET_REASON: ${{ inputs.triggered_by_reason }}
+          QUIET_RUN_ID: ${{ github.run_id }}
+        run: |
+          answer="$(printf '%s\n%s\n%s\n%s\n' "$QUIET_MINUTES" "$QUIET_SET_BY" "$QUIET_REASON" "$QUIET_RUN_ID" \
+            | sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+              'SUDO_PASSWORD=open bash ~/rob_box_project/scripts/deploy/quiet_start_marker.sh set --stdin' || true)"
+          printf '%s\n' "$answer"
+          result="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_RESULT=//p' | tail -n 1)"
+          text="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_TEXT=//p' | tail -n 1)"
+          until_epoch="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_UNTIL_EPOCH=//p' | tail -n 1)"
+          if [ "$result" != "set" ]; then
+            text="${text:-Тихий старт НЕ поставлен: плата не ответила или скрипта отметки на ней нет}"
+            echo "::warning title=Quiet start (#5725)::$text"
+          fi
+          echo "text=$text" >> "$GITHUB_OUTPUT"
+          case "$until_epoch" in ''|*[!0-9]*) until_epoch=0 ;; esac
+          echo "until_epoch=$until_epoch" >> "$GITHUB_OUTPUT"
+
       # Stop — ПОСЛЕ Pull (issue #2930), как на Vision/Main.
       - name: "[Sound Pi] Stop Containers"
         if: '!inputs.dry_run'
@@ -1159,6 +1203,26 @@ jobs:
           echo "✅ Initialization wait complete"
 
       # ==================== POST-DEPLOY CLEANUP ====================
+
+      # #5725: после старта - что лежит на плате и подтвердили ли тихий старт узлы голоса. Узел, который
+      # принял отметку, пишет в журнал «quiet_start=on до <время>…»; отметку не принял - «quiet_start=off
+      # (<причина>)»; в образе без чтения отметки строки нет вовсе. Нет «quiet_start=on» при действующей
+      # отметке - предупреждение: робот в этом случае поздоровался вслух.
+      - name: "[Sound Pi] Quiet start report (#5725)"
+        id: quiet_report
+        if: ${{ !inputs.dry_run && steps.quiet_start.outcome == 'success' }}
+        run: |
+          answer="$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+            'bash ~/rob_box_project/scripts/deploy/quiet_start_marker.sh show; echo "QUIET_START_NODE_LINES=$(docker logs voice-assistant 2>&1 | grep -c quiet_start=on)"' || true)"
+          printf '%s\n' "$answer"
+          state="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_STATE=//p' | tail -n 1)"
+          text="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_TEXT=//p' | tail -n 1)"
+          node_lines="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_NODE_LINES=//p' | tail -n 1)"
+          case "$node_lines" in ''|*[!0-9]*) node_lines=0 ;; esac
+          if [ "$state" = "alive" ] && [ "$node_lines" -eq 0 ]; then
+            echo "::warning title=Quiet start (#5725)::отметка на плате действует, но узлы голоса тихий старт не подтвердили (в журнале voice-assistant нет строки quiet_start=on)"
+          fi
+          echo "text=${text:-плата не ответила}; строк quiet_start=on в журнале voice-assistant: $node_lines" >> "$GITHUB_OUTPUT"
 
       - name: "[Vision Pi + Sound Pi + Main Pi] Cleanup Docker Artifacts (parallel)"
         if: '!inputs.dry_run'
@@ -1730,6 +1794,10 @@ jobs:
       - name: "Deployment Summary"
         id: deploy_summary
         if: always() && !inputs.dry_run
+        # #5725: строки про тихий старт несут свободный текст причины - в шаг они приходят через окружение.
+        env:
+          QUIET_START_TEXT: ${{ steps.quiet_start.outputs.text }}
+          QUIET_REPORT_TEXT: ${{ steps.quiet_report.outputs.text }}
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "📊 DEPLOYMENT SUMMARY"
@@ -1741,6 +1809,10 @@ jobs:
           echo "Image Tag: ${{ env.IMAGE_TAG }}"
           echo "Registry: ${{ env.registry_display }}"
           echo "Timestamp: ${{ steps.setup.outputs.timestamp }}"
+          echo "Quiet start: ${QUIET_START_TEXT:-не запрошен}"
+          if [ -n "${QUIET_REPORT_TEXT:-}" ]; then
+            echo "Quiet start, после старта: $QUIET_REPORT_TEXT"
+          fi
           echo ""
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "Vision Pi (${{ env.vision_pi_ip }})"
