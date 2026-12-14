@@ -279,12 +279,12 @@ def test_feedback_keeps_the_last_distance_and_when_it_came(nav, monkeypatch):
     distances, latest = [], []
     on_feedback = nav._distance_feedback(distances, latest)
     assert nav._last_feedback(latest, clock.now) == (None, None)
-    for seconds, value in [(1.0, 0.0), (2.0, 41.4), (3.0, 40.0)]:
+    for seconds, value in [(1.0, 0.0), (2.0, 41.4), (3.0, 41.2)]:
         clock.now = 1000.0 + seconds
         on_feedback(_feedback(value))
     clock.now = 1010.0
     on_feedback(types.SimpleNamespace())  # сообщение без обратной связи записи не трогает
     on_feedback(_feedback(None))
-    assert distances == [41.4] and latest == [40.0, 1003.0]
-    assert nav._last_feedback(latest, 1003.5) == (40.0, 0.5)
-    assert nav._last_feedback(latest, 1002.0) == (40.0, 0.0)  # часы не идут назад - возраст не отрицательный
+    assert distances == [41.4] and latest == [41.2, 1003.0]
+    assert nav._last_feedback(latest, 1003.5) == (41.2, 0.5)
+    assert nav._last_feedback(latest, 1002.0) == (41.2, 0.0)  # часы не идут назад - возраст не отрицательный
