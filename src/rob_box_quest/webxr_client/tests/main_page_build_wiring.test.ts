@@ -81,7 +81,8 @@ describe("main.ts: страница сверяет свою сборку с то
     expect(changed.indexOf("journal.note(")).toBeLessThan(changed.length - 1);
   });
 
-  it("страница сама не перезагружается", () => {
-    expect(source).not.toMatch(/location\.reload\(/);
+  it("сама сверка страницу не перезагружает: перезагрузка — отдельное правило (#5735, main_stale_reload_wiring)", () => {
+    expect(onWelcome).not.toMatch(/location\.reload\(/);
+    expect(onWelcome).not.toMatch(/staleReloader|considerReload/);
   });
 });

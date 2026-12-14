@@ -6,6 +6,7 @@
 // тем же кодом, что с живым роботом.
 
 import { bootstrap } from "../main";
+import { BUILD_META_NAME } from "../diag/page_build";
 import { createMockWebSocketCtor, MockRobot } from "./mock_robot";
 import { createCanvasCameraRenderer } from "./sim_camera";
 
@@ -22,6 +23,12 @@ type BootstrapOptions = Parameters<typeof bootstrap>[0];
 export interface SimHandle {
   robot: MockRobot;
   dispose(): void;
+}
+
+/** Страница, которую «отдаёт» мок-консоль: с именем той сборки, которую она называет в WELCOME (#5735). */
+export function simPageHtml(clientBuild: string | null): string {
+  const meta = clientBuild === null ? "" : `<meta name="${BUILD_META_NAME}" content="${clientBuild}" />`;
+  return `<!DOCTYPE html><html><head>${meta}</head><body></body></html>`;
 }
 
 /** Бейдж «SIM» в DOM-оверлее: оператор не должен спутать мок с роботом. */
@@ -46,17 +53,21 @@ export interface SimDebugApi {
   scene: ReturnType<typeof bootstrap>["scene"];
   /** Счётчики заливок текстур (issue #5539). */
   uploadStats(): ReturnType<ReturnType<typeof bootstrap>["uploadStats"]>;
+  /** Сколько раз страница перезагрузилась бы на новую сборку (issue #5735); симулятор себя не перезагружает. */
+  reloadCount(): number;
 }
 
 export function createSimDebugApi(
   robot: MockRobot,
-  handle: Pick<ReturnType<typeof bootstrap>, "setWalkPose" | "scene" | "uploadStats">
+  handle: Pick<ReturnType<typeof bootstrap>, "setWalkPose" | "scene" | "uploadStats">,
+  reloadCount: () => number = () => 0
 ): SimDebugApi {
   const rad = (deg: number): number => (deg * Math.PI) / 180;
   return {
     robot,
     scene: handle.scene,
     uploadStats: () => handle.uploadStats(),
+    reloadCount,
     lookAt(yawDeg: number, pitchDeg = 0): void {
       handle.setWalkPose({ yaw: rad(yawDeg), pitch: rad(pitchDeg) });
     },
@@ -81,18 +92,28 @@ export function startSim(
     clientBuild: simOpts.stale ? SIM_NEWER_BUILD : SIM_PAGE_BUILD
   });
   robot.start();
+  const badge = mountSimBadge(opts.statusEl.parentElement ?? opts.body);
+  // #5735: мок-«консоль» отдаёт ту сборку, которую называет; саму страницу симулятор не перезагружает — считает,
+  // сколько раз она перезагрузилась бы, и пишет это на бейдже.
+  let reloads = 0;
   const handle = bootstrap({
     ...opts,
     url: "sim://mock-robot/quest",
     pin: "",
     pageBuild: SIM_PAGE_BUILD,
+    pageReload: {
+      fetchPage: async () => simPageHtml(robot.clientBuild),
+      reload: () => {
+        reloads += 1;
+        badge.textContent = `SIM · страница перезагрузилась бы на сборку ${robot.clientBuild ?? "?"}`;
+      }
+    },
     WebSocketCtor: createMockWebSocketCtor(robot)
   });
-  const badge = mountSimBadge(opts.statusEl.parentElement ?? opts.body);
   document.title = `SIM · ${document.title}`;
   // Для отладки из консоли: window.__robBoxSim.robot.state и т.п.
   // lookAt/teleport — осмотреть мостик без pointer lock (скриншоты, ревью).
-  (window as unknown as { __robBoxSim?: SimDebugApi }).__robBoxSim = createSimDebugApi(robot, handle);
+  (window as unknown as { __robBoxSim?: SimDebugApi }).__robBoxSim = createSimDebugApi(robot, handle, () => reloads);
   // Сабмит через форму — тот же путь, что у человека (валидация PIN,
   // openConnection, попытка авто-входа в VR).
   opts.pinInput.value = SIM_PIN;
