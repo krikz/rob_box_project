@@ -312,11 +312,13 @@ class JoystickControlNode(Node):
         The helper file is loaded as a module once per path. A helper without
         ``pick()`` (an older checkout next to a newer image), a file that does
         not load, or a ``pick()`` that raises leave the separate process as the
-        way to ask - for the rest of the node's life.
+        way to ask - for the rest of the node's life. Which way is in use is
+        logged once, when the helper is first needed.
         """
         if self._port_helper_tool != tool:
             self._port_helper_tool = tool
             self._port_helper_pick = None
+            as_process = "the receiver port is searched by running it as a process"
             try:
                 spec = importlib.util.spec_from_file_location("rob_box_usb_serial_port", tool)
                 helper = importlib.util.module_from_spec(spec)
@@ -324,8 +326,11 @@ class JoystickControlNode(Node):
                 pick = getattr(helper, "pick", None)
                 if callable(pick):
                     self._port_helper_pick = pick
-            except Exception:
-                pass
+                    self.get_logger().info(f"🔎 Receiver port is searched inside the node: pick() of {tool}")
+                else:
+                    self.get_logger().warn(f"⚠️  {tool} has no pick(): {as_process}")
+            except Exception as error:
+                self.get_logger().warn(f"⚠️  {tool} did not load as a module ({error!r}): {as_process}")
         if self._port_helper_pick is None:
             return None
         try:

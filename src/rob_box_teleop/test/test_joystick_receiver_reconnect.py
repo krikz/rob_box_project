@@ -455,6 +455,8 @@ def test_port_search_stays_inside_the_node_process(node, board: Path, monkeypatc
 
     assert fake.opened == [ABSENT, ABSENT, ABSENT, "/dev/ttyACM2"]
     assert not any("Port search" in line for line in logged(node, "warn")), "поиск в процессе узла не отказывал"
+    said_once = [line for line in logged(node, "info") if "searched inside the node" in line]
+    assert len(said_once) == 1 and str(HELPER) in said_once[0], "какой путь поиска работает - одной строкой в журнале"
 
 
 #: случай -> (устройства, порт из параметра, серийный номер, какой порт должен быть открыт)
@@ -528,6 +530,9 @@ def test_helper_without_pick_function_is_asked_as_a_process(node, tmp_path: Path
     assert fake.opened == ["/dev/ttyACM7"]
     notes = [line for line in logged(node, "info") if "SBUS port by USB adapter" in line]
     assert len(notes) == 1 and "помощник из чекаута старше образа" in notes[0]
+    node._sbus_session()
+    as_process = [line for line in logged(node, "warn") if "as a process" in line]
+    assert len(as_process) == 1 and "has no pick()" in as_process[0], "запасной путь назван в журнале один раз"
 
 
 def test_failed_pick_function_hands_the_search_over_to_the_process(node, tmp_path: Path, monkeypatch) -> None:
@@ -568,3 +573,5 @@ def test_missing_helper_falls_back_to_the_parameter_with_one_warning(node, monke
     assert fake.opened == ["/dev/ttyACM1"] * 3
     search_warnings = [line for line in logged(node, "warn") if "Port search" in line]
     assert len(search_warnings) == 1 and "serial_port parameter /dev/ttyACM1" in search_warnings[0]
+    not_loaded = [line for line in logged(node, "warn") if "did not load as a module" in line]
+    assert len(not_loaded) == 1 and "as a process" in not_loaded[0]
