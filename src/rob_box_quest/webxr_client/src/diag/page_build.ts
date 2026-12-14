@@ -31,6 +31,15 @@ export function readPageBuild(doc: Pick<Document, "querySelector">): string | nu
 }
 
 /**
+ * Имя сборки из текста `index.html` — того, что консоль отдаёт прямо сейчас (issue #5735: страница запрашивает
+ * свой адрес и смотрит, на что перезагрузится). `null` — мета-тега нет или в нём не имя.
+ */
+export function readBuildFromHtml(html: string): string | null {
+  const match = new RegExp(`<meta\\s+name="${BUILD_META_NAME}"\\s+content="([^"]*)"`, "i").exec(html);
+  return match === null ? null : normalizeBuild(match[1]);
+}
+
+/**
  * Страница устарела: обе сборки известны, ни одна не `dev`, и они разные.
  *
  * Не с чем сравнить — не устарела: старый узел сборку не называет, а в режиме разработки её нет.

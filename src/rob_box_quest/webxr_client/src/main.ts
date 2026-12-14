@@ -111,6 +111,7 @@ import {
 import { createLoopGuard } from "./diag/loop_guard";
 import { createClientJournal } from "./diag/client_journal";
 import { isPageStale, readPageBuild } from "./diag/page_build";
+import { StaleReloader, type ReloadDeps } from "./state/stale_reload";
 import {
   parseTarsStateEvent,
   type TarsStage,
@@ -188,6 +189,21 @@ interface BootstrapOptions {
    * vite). Симулятор подставляет своё, чтобы показать ячейку «СБОРКА старая» без второй сборки клиента.
    */
   pageBuild?: string | null;
+  /**
+   * Чем страница проверяет консоль и перезагружается (#5735). Не задано — запрос своего адреса мимо кэша и
+   * `location.reload()`. Симулятор подставляет своё: перезагружать его незачем, а показать, что страница
+   * перезагрузилась бы, нужно.
+   */
+  pageReload?: Pick<ReloadDeps, "fetchPage" | "reload">;
+}
+
+/** sessionStorage, если доступен: отметка «на эту сборку уже перезагружалась» живёт, пока жива вкладка. */
+function tabStorage(): ReloadDeps["storage"] {
+  try {
+    return typeof window !== "undefined" && window.sessionStorage ? window.sessionStorage : null;
+  } catch {
+    return null;
+  }
 }
 
 export function bootstrap(opts: BootstrapOptions): {
@@ -216,6 +232,8 @@ export function bootstrap(opts: BootstrapOptions): {
   const pageBuild = opts.pageBuild !== undefined ? opts.pageBuild : readPageBuild(document);
   journal.note(`сборка страницы: ${pageBuild ?? "без имени"}`);
   let pageStale = false;
+  // Сборка клиента, которую консоль назвала в последнем WELCOME (#5735: на неё устаревшая страница перезагрузится).
+  let consoleBuildNamed: string | null = null;
   // Сервер прежней сборки команды `client_journal` не знает и отвечает на неё ошибкой — тогда журнал не шлём.
   let journalAccepted = true;
   // В сводку клиента (`client_report`): ошибок страницы с её загрузки и сколько раз сервер сказал WELCOME.
@@ -838,9 +856,38 @@ export function bootstrap(opts: BootstrapOptions): {
     journal.note(standby ? "ожидание: оператор не смотрит 15 с — потоки сняты" : "оператор вернулся — потоки возвращены");
   };
   document.addEventListener("visibilitychange", syncPresence);
+  // issue #5735: устаревшая страница перезагружается сама — только пока оператор не смотрит, связь есть и стик не
+  // взведён, и только убедившись, что консоль уже отдаёт новую сборку (state/stale_reload.ts). Сверка идёт по тику:
+  // и WELCOME новой консоли, и вход в ожидание, и снятие взвода она увидит не позже чем через секунду.
+  const staleReloader = new StaleReloader({
+    fetchPage:
+      opts.pageReload?.fetchPage ??
+      (async () => {
+        const response = await fetch(location.href, { cache: "no-store" });
+        return response.ok ? await response.text() : null;
+      }),
+    reload: opts.pageReload?.reload ?? (() => location.reload()),
+    storage: tabStorage(),
+    note: (text) => journal.note(text),
+    flushJournal: () => journal.flush()
+  });
+  const considerReload = (): void => {
+    void staleReloader.consider(
+      () => ({
+        stale: pageStale,
+        standby: subs.isStandby(),
+        connected: !disconnected,
+        armed,
+        pageBuild,
+        consoleBuild: consoleBuildNamed
+      }),
+      Date.now()
+    );
+  };
   const subsTicker = setInterval(() => {
     subs.tick(Date.now());
     syncPresence();
+    considerReload();
   }, 1000);
   // Строка о связи на полосе статуса меняется со временем (секунды разрыва, срок «связь вернулась»):
   // перерисовываем её по таймеру, пока она есть, и ещё раз, когда её не стало. В сеансе XR таймеры страницы идут.
@@ -1696,6 +1743,7 @@ export function bootstrap(opts: BootstrapOptions): {
           // Оператор видит это ячейкой в таблице статуса; сама страница не перезагружается. Сверка стоит после
           // отправки журнала: накопленное без связи уходит серверу, что бы ни случилось дальше.
           const stale = isPageStale(pageBuild, consoleBuild);
+          consoleBuildNamed = consoleBuild;
           if (stale !== pageStale) {
             pageStale = stale;
             bridge.statusHud.setPageStale(stale);
