@@ -13,7 +13,14 @@ import {
   rayFloorHit,
   type GestureRay
 } from "../src/nav/nav_goal_gesture";
-import { INITIAL_NAV_STATE, navStatusLine, reduceNav, isGoalLive, type NavState } from "../src/nav/nav_state";
+import {
+  INITIAL_NAV_STATE,
+  REASON_FAR_FROM_GOAL,
+  navStatusLine,
+  reduceNav,
+  isGoalLive,
+  type NavState
+} from "../src/nav/nav_state";
 import { buildRibbon } from "../src/nav/ribbon";
 
 /** msgpack-кадр nav_path. Кодер клиента bin не умеет — дописываем руками. */
@@ -158,7 +165,12 @@ describe("NavGoalGesture", () => {
 
 describe("reduceNav / navStatusLine", () => {
   const goal = { seq: 1, x: 1, y: 2, yaw: 0 };
-  const status = (state: string, seq = 1, distanceM: number | null = null): Parameters<typeof reduceNav>[1] => ({
+  const status = (
+    state: string,
+    seq = 1,
+    distanceM: number | null = null,
+    reason: string | null = null
+  ): Parameters<typeof reduceNav>[1] => ({
     kind: "status",
     state,
     seq,
@@ -166,7 +178,7 @@ describe("reduceNav / navStatusLine", () => {
     y: 2,
     yaw: 0,
     distanceM,
-    reason: null
+    reason
   });
 
   it("sent → ack → accepted → active → succeeded", () => {
@@ -204,6 +216,32 @@ describe("reduceNav / navStatusLine", () => {
   it("прицел перекрывает строку", () => {
     expect(navStatusLine(INITIAL_NAV_STATE, true)?.value).toBe("ПРИЦЕЛ: пол");
     expect(navStatusLine(INITIAL_NAV_STATE, false)).toBeNull();
+  });
+  // issue #5741: Nav2 ответил «доехал» в метрах от цели — сервер шлёт aborted с причиной и расстоянием.
+  it("«доехал» вдали от цели — «НЕ ДОЕХАЛ» с расстоянием, а не «ПРИЕХАЛ» и не «СДАЛСЯ»", () => {
+    let s = reduceNav(INITIAL_NAV_STATE, { kind: "sent", goal });
+    s = reduceNav(s, status("active", 1, 41.4));
+    s = reduceNav(s, status("aborted", 1, 5.353, REASON_FAR_FROM_GOAL));
+    expect(isGoalLive(s)).toBe(false);
+    expect(navStatusLine(s, false)).toEqual({ label: "NAV", value: "НЕ ДОЕХАЛ: 5.4 м", level: "bad" });
+  });
+  it("«НЕ ДОЕХАЛ» без расстояния не выдумывает число", () => {
+    let s = reduceNav(INITIAL_NAV_STATE, { kind: "sent", goal });
+    s = reduceNav(s, status("active", 1, 41.4));
+    s = reduceNav(s, status("aborted", 1, null, REASON_FAR_FROM_GOAL));
+    // Расстояние из обратной связи «едет» к терминальному статусу не переносится.
+    expect(navStatusLine(s, false)).toEqual({ label: "NAV", value: "НЕ ДОЕХАЛ", level: "bad" });
+  });
+  it("прочие причины отказа Nav2 остаются «СДАЛСЯ»", () => {
+    let s = reduceNav(INITIAL_NAV_STATE, { kind: "sent", goal });
+    s = reduceNav(s, status("aborted", 1, 3, "nav2_timeout"));
+    expect(navStatusLine(s, false)).toEqual({ label: "NAV", value: "СДАЛСЯ: nav2_timeout", level: "bad" });
+    s = reduceNav(reduceNav(INITIAL_NAV_STATE, { kind: "sent", goal }), status("aborted"));
+    expect(navStatusLine(s, false)).toEqual({ label: "NAV", value: "СДАЛСЯ", level: "bad" });
+  });
+  it("причина «далеко от цели» называется так же, как у сервера", () => {
+    // rob_box_quest/core/nav_goal.py: ABORT_FAR_FROM_GOAL.
+    expect(REASON_FAR_FROM_GOAL).toBe("far_from_goal");
   });
 });
 

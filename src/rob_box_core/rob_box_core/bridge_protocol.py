@@ -1055,7 +1055,10 @@ EVENTS: tuple[EventSpec, ...] = (
             "Жизненный цикл nav-цели от Nav2 (#3151), broadcast всем сессиям. "
             "active — feedback NavigateToPose (≤ 2 Гц, distance_remaining). "
             "aborted{reason:nav2_timeout} — мост не дождался feedback/result "
-            "дольше 15 с (Nav2 умер) и честно оборвал цель сам."
+            "дольше 15 с (Nav2 умер) и честно оборвал цель сам. "
+            "aborted{reason:far_from_goal, distance_remaining} — Nav2 ответил "
+            "SUCCEEDED, а робот дальше 1 м от цели (#5741: так он закрывает цель, "
+            "чей follow_path отменили извне); distance_remaining — сколько до цели."
         ),
     ),
     EventSpec(
