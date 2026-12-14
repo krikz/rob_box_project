@@ -142,3 +142,24 @@ def test_hil_sh_names_are_those_of_the_overlay_and_the_decoder():
 
 def test_vision_on_the_stand_is_off_by_default():
     assert _conf("HIL_SIM_VISION") == "false"
+
+
+def test_runbook_is_linked_and_names_what_the_code_has():
+    """docs/runbooks/hil-vision.md: ссылка из оглавления; переменные, сроки и строки журнала - те, что в коде."""
+    runbook = (REPO_ROOT / "docs" / "runbooks" / "hil-vision.md").read_text(encoding="utf-8")
+    assert "runbooks/hil-vision.md" in (REPO_ROOT / "docs" / "README.md").read_text(encoding="utf-8")
+    conf = HIL_CONF.read_text(encoding="utf-8")
+    named = set(re.findall(r"\bHIL_[A-Z0-9_]+\b", runbook))
+    assert {"HIL_SIM_VISION", "HIL_SIM_VISION_HZ", "HIL_FACE_STORE", "HIL_SIM_CAMERA"} <= named
+    for name in named:
+        assert re.search(rf'^: "\$\{{{name}:?=', conf, re.M), f"{name} назван в runbook, в hil.conf его нет"
+    for name in ("HIL_VISION_FRAME_S", "HIL_VISION_READY_S"):
+        assert f"`{name}`, {_conf(name)} с" in runbook, name
+    assert f"`{_conf('HIL_FACE_STORE')}` внутри" in runbook
+    assert f"«{decoder.FIRST_FRAME_MARK}»" in runbook
+    script = HIL_SH.read_text(encoding="utf-8")
+    for quoted in ("боевая галерея лиц за HIL не изменилась", "боевая галерея лиц за HIL ИЗМЕНИЛАСЬ"):
+        assert quoted in runbook and quoted in script, quoted
+    # Код возврата off при изменившейся галерее - тот, что назван в runbook.
+    assert "выходит с кодом 3" in runbook
+    assert re.search(r"^vision_verify_faces\(\) \{.*?return 3\n\}", script, re.S | re.M)

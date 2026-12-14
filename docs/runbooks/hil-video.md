@@ -444,6 +444,8 @@ scripts/hil/hil.sh on
 - `HIL_SIM_STAGE` — третий файл compose песочницы (`docker/sim/compose.stage.yaml`): звено камеры в сим-URDF и том под
   кадры. Размер и частота — `HIL_SIM_STAGE_WIDTH`, `_HEIGHT`, `_HZ`; место камеры — `SIM_CHASE_CAMERA_BACK`, `_UP`,
   `_AHEAD`, `_FOV` (умолчания в `rob_box.xacro`).
+- `HIL_SIM_VISION` — узлы зрения робота (`vision-hailo`, `vision-face`) работают на кадре передней камеры сима:
+  узнавание лиц на стенде. Порядок, проверки и замеры — `docs/runbooks/hil-vision.md`.
 - Сценарии `run_building.sh` на таком мире откажутся (`в gazebo не мир building`) — так и задумано: приёмка этажа идёт
   на мире без людей. Цели шлют тулы робота или `session`-скрипты.
 - `off` — обычный, без этих переменных.
