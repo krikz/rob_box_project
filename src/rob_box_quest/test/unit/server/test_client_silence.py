@@ -35,7 +35,7 @@ def test_viewer_without_commands_floor_or_goal_was_not_driving() -> None:
 
 
 def test_operator_whose_commands_just_stopped_was_driving() -> None:
-    """Сторож срабатывает через 0,6–0,7 с после последнего кадра: команды оператора к этому моменту «свежие»."""
+    """Сторож срабатывает через порог и до 0,1 с сверху после последнего кадра: команды оператора ещё «свежие»."""
     assert console_was_driving(command_age_s=WATCHDOG_TIMEOUT_S + 0.1, arbiter_holder=None, nav_goal_active=False)
 
 
