@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 #: Ключ годного кропа в выборке; ключи отказов - причины ворот (``dark`` / ``flat`` / ``blurry``).
@@ -28,13 +28,16 @@ ORDER: Tuple[str, ...] = (PASSED, 'dark', 'flat', 'blurry')
 class CropSample:
     """Что увидели ворота качества у одного кропа: ``reason`` - причина отказа или ``None`` (кроп годный);
     ``sharpness`` - ``None``, если до резкости дело не дошло (кроп отбит по яркости или контрасту раньше);
-    ``side_px`` - короткая сторона кропа (лицо с запасом ``crop_margin`` по краям)."""
+    ``side_px`` - короткая сторона кропа (лицо с запасом ``crop_margin`` по краям); ``detail`` - «деталь»
+    выровненного входа сети (``face_embedding.aligned_detail``), ``None`` - не мерили: выравнивания не было
+    (нет точек лица) или кроп отбит раньше резкости. Ворота по ``detail`` не решают."""
 
     reason: Optional[str]
     mean: float
     contrast: float
     sharpness: Optional[float]
     side_px: int
+    detail: Optional[float] = None
 
 
 def judge(crop: Any, mean: float, contrast: float, min_mean: float, min_contrast: float, min_sharpness: float,
@@ -61,16 +64,31 @@ class CropSamples:
     def note(self, sample: CropSample) -> None:
         self._last[sample.reason or PASSED] = (self._clock(), sample)
 
+    def detail(self, key: str, value: Optional[float]) -> None:
+        """«Деталь» выровненного кропа - последней выборке ``key``: её знают после выравнивания, позже ворот.
+        Момент выборки не меняется. Меры нет (``None``) или выборки такого вида нет - ничего не делает."""
+        last = self._last.get(key)
+        if last is not None and value is not None:
+            self._last[key] = (last[0], replace(last[1], detail=float(value)))
+
     def view(self) -> Dict[str, Tuple[float, CropSample]]:
         """Ключ (``ok`` или причина отказа) -> (сколько секунд назад, выборка)."""
         now = self._clock()
         return {key: (now - seen, sample) for key, (seen, sample) in self._last.items()}
 
 
+def measure_detail(samples: CropSamples, key: str, aligned: Any, measure: Callable[[Any], Optional[float]]) -> None:
+    """«Деталь» выровненного кропа (``measure`` - ``face_embedding.aligned_detail``) - в выборку ``key``.
+    ``aligned`` - ``None``, если выравнивания не было: мерить нечего."""
+    if aligned is not None:
+        samples.detail(key, measure(aligned))
+
+
 def _words(key: str, sample: CropSample) -> str:
     head = 'годный' if key == PASSED else f'отказ {key}'
     sharp = '' if sample.sharpness is None else f' резкость={sample.sharpness:.0f}'
-    return f'{head} яркость={sample.mean:.0f} контраст={sample.contrast:.0f}{sharp} сторона={sample.side_px}px'
+    detail = '' if sample.detail is None else f' деталь={sample.detail:.1f}'
+    return f'{head} яркость={sample.mean:.0f} контраст={sample.contrast:.0f}{sharp}{detail} сторона={sample.side_px}px'
 
 
 def samples_line(view: Mapping[str, Tuple[float, CropSample]], max_age_s: float) -> str:
@@ -87,4 +105,4 @@ def log_samples(logger: Any, view: Mapping[str, Tuple[float, CropSample]], max_a
         logger.info(line)
 
 
-__all__ = ['ORDER', 'PASSED', 'CropSample', 'CropSamples', 'judge', 'log_samples', 'samples_line']
+__all__ = ['ORDER', 'PASSED', 'CropSample', 'CropSamples', 'judge', 'log_samples', 'measure_detail', 'samples_line']

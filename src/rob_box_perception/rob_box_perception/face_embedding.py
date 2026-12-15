@@ -830,6 +830,51 @@ def sharpness(crop_rgb: Any) -> float:
     return float(np.var(laplacian))
 
 
+def aligned_detail(aligned_rgb: Any) -> Optional[float]:
+    """«Деталь» выровненного входа ArcFace: энергия перепадов яркости в самом бедном направлении (#5828).
+
+    Меньшее собственное число тензора структуры сглаженного (σ = 1 px) серого кропа 112x112, шкала 0..255.
+
+    Зачем вторая мера рядом с :func:`sharpness`. Замер 15.12.2026: 261 кроп из галереи робота, на ПК каждый
+    испорчен затемнением с шумом, размытием и смазом, вектор сравнён с вектором того же кропа без порчи.
+    Дисперсия лапласиана исходного кропа отличает кроп с годным вектором (сходство от 0,75) от негодного (ниже 0,6)
+    с площадью под ROC 0,58; эта мера - 0,90. Причины:
+
+      - в темноте лапласиан исходного кропа меряет шум матрицы: неподвижная голова перед камерой ночью 15.12 -
+        49..81 при пороге 50 (ворота то пускают, то нет), «деталь» того же лица - 6,8..7,3;
+      - он считается в пикселях кадра, а сеть видит лицо в 112x112: размытие σ = 1 px роняет его в семь раз
+        (265 -> 39) при сходстве векторов 0,97;
+      - смаз движения убирает перепады только вдоль движения: кроп со смазом 15 px (сходство 0,62) проходит порог
+        лапласиана в каждом шестом случае. Собственное число берёт самое бедное направление, каким бы оно ни было.
+
+    Только измерение: ворота качества по-прежнему решают по ``sharpness``; порог для этой меры - после чисел с
+    робота (сводка ``[лицо] кроп: … деталь=…``).
+
+    Returns:
+        Неотрицательное число, либо ``None``: cv2 недоступен, кропа нет или он не ``ARCFACE_INPUT_SIZE`` x
+        ``ARCFACE_INPUT_SIZE`` x 3 - мера определена на том, что уходит в сеть, на другом размере она несравнима.
+    """
+    if aligned_rgb is None or tuple(aligned_rgb.shape) != (ARCFACE_INPUT_SIZE, ARCFACE_INPUT_SIZE, 3):
+        return None
+
+    try:
+        import cv2  # type: ignore[import-not-found]
+        import numpy as np  # type: ignore[import-not-found]
+    except ImportError:
+        _LOG.warning('cv2/numpy недоступны — aligned_detail недоступен')
+        return None
+
+    gray = cv2.cvtColor(aligned_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    smooth = cv2.GaussianBlur(gray, (0, 0), 1.0)
+    grad_x = cv2.Sobel(smooth, cv2.CV_32F, 1, 0, ksize=3) / 8.0  # /8 - перепад в единицах яркости на пиксель
+    grad_y = cv2.Sobel(smooth, cv2.CV_32F, 0, 1, ksize=3) / 8.0
+    xx = float(np.mean(grad_x * grad_x))
+    yy = float(np.mean(grad_y * grad_y))
+    xy = float(np.mean(grad_x * grad_y))
+    spread = float(np.sqrt(((xx - yy) / 2.0) ** 2 + xy * xy))
+    return max(0.0, (xx + yy) / 2.0 - spread)
+
+
 def crop_brightness_contrast(crop_rgb: Any) -> Optional[Tuple[float, float]]:
     """Средняя яркость и контраст (``p95 - p5``) кропа, шкала 0..255.
 
