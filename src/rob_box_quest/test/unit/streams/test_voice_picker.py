@@ -421,9 +421,13 @@ class TestBridgeAndNodeUseTheRule:
         bridge_call = next(
             node for node in ast.walk(init) if isinstance(node, ast.Call) and ast.unparse(node.func) == "QuestBridge"
         )
-        keywords = {keyword.arg: ast.unparse(keyword.value) for keyword in bridge_call.keywords}
+        probe = next(keyword.value for keyword in bridge_call.keywords if keyword.arg == "voices_source_alive")
 
-        assert keywords["voices_source_alive"] == "lambda: self.count_publishers(VOICES_TOPIC) > 0"
+        # Функция без аргументов; сравниваем тело, а не текст всей лямбды: ``ast.unparse`` пишет её по-разному
+        # в Python 3.10 (``lambda : …``, сборка с ROS) и 3.11 (``lambda: …``).
+        assert isinstance(probe, ast.Lambda)
+        assert ast.unparse(probe.args) == ""
+        assert ast.unparse(probe.body) == "self.count_publishers(VOICES_TOPIC) > 0"
         subscriptions = [
             ast.unparse(node.args[1])
             for node in ast.walk(init)
