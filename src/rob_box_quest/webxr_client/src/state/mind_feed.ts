@@ -189,6 +189,8 @@ interface ChainState {
   turn: string;
   agent: string;
   task: string;
+  /** С какого момента идёт текущий шаг: план или конец прошлого шага (часы шлема). */
+  stepSinceMs: number;
   /** Подписи шагов: имя точки, у шага без точки — имя тула. */
   steps: string[];
   /** Итог шага (`done`, `pending`, `timeout` …) или null — ещё не кончился. */
@@ -203,6 +205,8 @@ interface ChainState {
 interface ToolRun {
   tool: string;
   turn: string;
+  /** Был ли «start»: у шага вереницы ядро шлёт только итог — длительности тогда нет. */
+  started: boolean;
   startedAtMs: number;
   /** null — ещё идёт. */
   status: string | null;
@@ -267,11 +271,9 @@ export class MindFeed {
     return false;
   }
 
-  /** Есть ли что-то, что меняется само со временем (счётчики «ИСПОЛНЯЕТСЯ», уход законченной вереницы). */
+  /** Есть ли что-то, что меняется само со временем (счётчики «ИСПОЛНЯЕТСЯ», шаг вереницы, её уход). */
   needsClock(): boolean {
-    if (this.runs.size > 0) return true;
-    for (const chain of this.chains.values()) if (chain.ended) return true;
-    return false;
+    return this.runs.size > 0 || this.chains.size > 0;
   }
 
   private turnActive(nowMs: number): boolean {
@@ -293,7 +295,8 @@ export class MindFeed {
   }
 
   private applyTurnEvent(event: MindEvent, nowMs: number): boolean {
-    if (event.turn === "" || this.oldTurns.includes(event.turn)) return event.kind === "action";
+    if (event.turn === "") return event.kind === "action";
+    if (this.oldTurns.includes(event.turn)) return this.applyLateEvent(event);
     if (this.turn === null || this.turn.id !== event.turn) {
       this.archiveTurn();
       this.background = null;
@@ -308,6 +311,26 @@ export class MindFeed {
     else if (event.kind === "speech") turn.speech = event;
     else if (event.kind === "turn") turn.summary = event;
     return true;
+  }
+
+  /**
+   * Событие хода, который уже сменился новым. Его вереница может ещё идти (ответ «А почём?» на остановке — новый ход,
+   * а маршрут едет дальше): что робот при этом говорит и делает, — это и есть «сейчас», оно идёт в ГОВОРИТ и ДЕЛАЕТ
+   * текущей схемы с пометкой, откуда оно. Остальное от прежнего хода схему не трогает.
+   */
+  private applyLateEvent(event: MindEvent): boolean {
+    const turn = this.turn;
+    if (turn === null || (event.kind !== "speech" && event.kind !== "action")) return event.kind === "action";
+    if (event.kind === "speech") turn.speech = event;
+    else turn.actions = [...turn.actions, event].slice(-ACTIONS_KEPT);
+    return true;
+  }
+
+  /** Пометка к шагу из чужого хода: «по маршруту» (его вереница) или «прежний ход». */
+  lateNote(event: MindEvent): string {
+    const chain = this.chains.get(event.turn);
+    const where = chain ? (TASK_WORDS[chain.task] ?? "ВЕРЕНИЦА").toLowerCase() : "прежний ход";
+    return `${formatRobotClock(event.t)} · ${where}`;
   }
 
   private newTurn(id: string, event: MindEvent, nowMs: number): TurnState {
@@ -344,7 +367,7 @@ export class MindFeed {
           this.runs.set(other, { ...run, status: "replaced", endedAtMs: nowMs });
         }
       }
-      this.runs.set(key, { tool, turn: event.turn, startedAtMs: nowMs, status: null, endedAtMs: 0 });
+      this.runs.set(key, { tool, turn: event.turn, started: true, startedAtMs: nowMs, status: null, endedAtMs: 0 });
       return;
     }
     this.finishRun(key, tool, event.turn, status, nowMs);
@@ -352,7 +375,8 @@ export class MindFeed {
 
   private finishRun(key: string, tool: string, turn: string, status: string, nowMs: number): void {
     const run = this.runs.get(key);
-    this.runs.set(key, { tool, turn, startedAtMs: run?.startedAtMs ?? nowMs, status, endedAtMs: nowMs });
+    const started = run !== undefined && run.status === null && run.started;
+    this.runs.set(key, { tool, turn, started, startedAtMs: started ? run.startedAtMs : nowMs, status, endedAtMs: nowMs });
   }
 
   private trackChain(event: MindEvent, nowMs: number): boolean {
@@ -365,6 +389,7 @@ export class MindFeed {
         turn: event.turn,
         agent: event.agent,
         task: typeof data.task === "string" ? data.task : "",
+        stepSinceMs: nowMs,
         steps,
         results: steps.map(() => null),
         ended: false,
@@ -385,6 +410,7 @@ export class MindFeed {
       if (!chain.steps[index]) chain.steps[index] = label;
       const status = isText(data.status) ? data.status : "done";
       chain.results[index] = status;
+      chain.stepSinceMs = nowMs;
       // Итог шага закрывает его тул в «ИСПОЛНЯЕТСЯ»: у поездки другого закрывающего события нет.
       const key = `${event.turn}|${data.tool}`;
       if (isText(data.tool) && status !== "pending" && this.runs.get(key)?.status === null) {
@@ -435,19 +461,26 @@ export class MindFeed {
 
   view(nowMs: number): MindView {
     const turn = this.turn;
+    const lastAction = turn !== null && turn.actions.length > 0 ? turn.actions[turn.actions.length - 1] : undefined;
     return {
       blocks: {
         heard: this.heardBlock(turn),
         addressee: addresseeBlock(turn),
         decided: decidedBlock(turn),
-        doing: doingBlock(turn),
-        says: saysBlock(turn)
+        doing: this.late(turn, doingBlock(turn), lastAction),
+        says: this.late(turn, saysBlock(turn), turn?.speech ?? undefined)
       },
       current: this.currentBlock(nowMs),
       summary: summaryLine(turn, this.turnActive(nowMs)),
       running: this.runningLines(nowMs),
       tasks: this.taskLines()
     };
+  }
+
+  /** Блок, который показывает шаг чужого хода, вместо задержки подписывает, откуда он. */
+  private late(turn: TurnState | null, block: MindBlockView, event: MindEvent | undefined): MindBlockView {
+    if (turn === null || event === undefined || event.turn === turn.id) return block;
+    return { ...block, note: this.lateNote(event) };
   }
 
   private heardBlock(turn: TurnState | null): MindBlockView {
@@ -504,6 +537,13 @@ export class MindFeed {
 
   private runningLines(nowMs: number): string[] {
     const lines: string[] = [];
+    // Шаг идущей вереницы: ядро шлёт итог шага только в конце, поэтому «идёт» — отсюда, от плана или прошлого шага.
+    for (const chain of this.chains.values()) {
+      const index = chain.ended ? -1 : chain.results.findIndex((result) => result === null);
+      if (index < 0) continue;
+      const label = chain.steps[index] || `шаг ${index + 1}`;
+      lines.push(`▶ шаг ${index + 1} из ${chain.steps.length}: ${label} · ${formatSeconds(nowMs - chain.stepSinceMs)}`);
+    }
     const runs = [...this.runs.values()].sort((a, b) => b.startedAtMs - a.startedAtMs);
     for (const run of runs) {
       if (run.status === null) lines.push(`▶ ${run.tool} · ${formatSeconds(nowMs - run.startedAtMs)}`);
@@ -512,7 +552,8 @@ export class MindFeed {
       if (run.status === null) continue;
       // Удача — галочкой, без слова; отказ, ошибка и вытесненный — словом.
       const outcome = run.status === "ok" ? "✓" : `✗ ${word(ACTION_WORDS, run.status)}:`;
-      lines.push(`${outcome} ${run.tool} · ${formatDuration(run.endedAtMs - run.startedAtMs)}`);
+      // Без «start» начало неизвестно — длительность не выдумываем.
+      lines.push(run.started ? `${outcome} ${run.tool} · ${formatDuration(run.endedAtMs - run.startedAtMs)}` : `${outcome} ${run.tool}`);
     }
     return lines.length > 0 ? lines.slice(0, RUNNING_LINES) : [MIND_DASH];
   }
