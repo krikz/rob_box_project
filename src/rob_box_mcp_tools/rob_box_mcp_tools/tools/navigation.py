@@ -84,6 +84,10 @@ JOYSTICK_LOCK_TOPIC = "/joystick_lock"
 TELEOP_LOCK_TOPIC = "/teleop_lock"
 # Тот же потолок ожидания первого сообщения, что у GetRobotStatusTool (system.py), не таймаут Nav2.
 _LOCK_FIRST_MSG_TIMEOUT_SEC = 2.0
+# #5720: оба замка их издатели публикуют 20 Гц (узел пульта - пока открыт порт приёмника, арбитр - всегда). False,
+# которого не слышно дольше этого срока, уже не «свободно»: издатель замолчал (приёмник пульта вынули, узел умер).
+# True срока не имеет: twist_mux держит его без новых сообщений, и тул тоже.
+_LOCK_STALE_AFTER_SEC = 2.0
 
 # Ожидания тула вокруг самой поездки. Вместе с гашением контроллера это всё, что тул тратит сверх срока поездки
 # (``trip_overhead_s``): ядро диалога ждёт тул «потолок срока + запас», и запас обязан их покрывать (#5632).
@@ -115,7 +119,7 @@ def trip_overhead_s() -> float:
 def lock_block(joystick: Optional[bool], teleop: Optional[bool]) -> Optional[str]:
     """Что сказать до цели по последним Bool замков.
 
-    ``None`` в аргументе — сообщения не было. Любой True — ``NAV_LOCK_HELD``.
+    ``None`` в аргументе — сообщения не было или замок замолчал (#5720). Любой True — ``NAV_LOCK_HELD``.
     Нет хоть одного сообщения — ``NAV_LOCK_UNKNOWN`` (не «свободно»). Оба False — ехать можно.
     """
     if joystick is None or teleop is None:
@@ -129,15 +133,31 @@ class TwistMuxLocks:
     """Последние ``/joystick_lock`` и ``/teleop_lock`` (``std_msgs/Bool``).
 
     Оба True глушат Nav2 в twist_mux. Сообщения ещё не было — замок неизвестен:
-    ни «свободно», ни «занято» (#4694). ``block`` ждёт первое сообщение не дольше
+    ни «свободно», ни «занято» (#4694). ``block`` ждёт сообщение не дольше
     ``_LOCK_FIRST_MSG_TIMEOUT_SEC`` (как холодный старт статуса робота).
     Нет ``std_msgs`` (CI без ROS) — подписок нет, ``block`` честно ``NAV_LOCK_UNKNOWN``.
+
+    Замок, который замолчал (#5720). Последнее False старше ``_LOCK_STALE_AFTER_SEC`` — тоже «неизвестен»: узел
+    пульта перестаёт публиковать ``/joystick_lock``, когда порт приёмника потерян, и помнить его прежнее «свободно»
+    значило бы ехать без приёмника пульта (опыт 14.12.2026: через 3 с без сообщений ``block`` отвечал «ехать
+    можно»). Перед таким ответом ``block`` ждёт свежее сообщение тот же срок, что и первое: издатели шлют 20 Гц, и
+    короткая задержка обратных вызовов узла тулов не должна стоить поездки. Последнее True держится без срока — как
+    в twist_mux, который глушит ``cmd_vel``, пока не придёт False.
     """
 
-    def __init__(self, node, wait_timeout_sec: float = _LOCK_FIRST_MSG_TIMEOUT_SEC):
+    def __init__(
+        self,
+        node,
+        wait_timeout_sec: float = _LOCK_FIRST_MSG_TIMEOUT_SEC,
+        stale_after_sec: float = _LOCK_STALE_AFTER_SEC,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         self._wait_timeout_sec = wait_timeout_sec
+        self._stale_after_sec = stale_after_sec
+        self._clock = clock
         self._values: dict = {}
-        self._seen = threading.Event()
+        self._heard_at: dict = {}
+        self._heard = threading.Condition()
         try:
             from std_msgs.msg import Bool  # noqa: PLC0415 — лениво: модуль импортируется в CI без ROS
 
@@ -148,19 +168,39 @@ class TwistMuxLocks:
 
     def _on(self, topic: str):
         def callback(msg) -> None:
-            self._values[topic] = bool(msg.data)
-            if JOYSTICK_LOCK_TOPIC in self._values and TELEOP_LOCK_TOPIC in self._values:
-                self._seen.set()
+            with self._heard:
+                self._values[topic] = bool(msg.data)
+                self._heard_at[topic] = self._clock()
+                self._heard.notify_all()
 
         return callback
 
+    def _current(self, topic: str, now: float) -> Optional[bool]:
+        """Значение замка для решения «ехать ли»: True, свежее False или ``None`` (не слышали или замолчал)."""
+        value = self._values.get(topic)
+        if value is False and now - self._heard_at.get(topic, now) > self._stale_after_sec:
+            return None
+        return value
+
     def block(self) -> Optional[str]:
-        """``NAV_LOCK_HELD`` / ``NAV_LOCK_UNKNOWN`` / ``None`` (оба False — цель можно слать)."""
-        if not self._seen.is_set():
-            self._seen.wait(timeout=self._wait_timeout_sec)
-        joy = self._values.get(JOYSTICK_LOCK_TOPIC)
-        teleop = self._values.get(TELEOP_LOCK_TOPIC)
-        return lock_block(joy, teleop)
+        """``NAV_LOCK_HELD`` / ``NAV_LOCK_UNKNOWN`` / ``None`` (оба False и оба свежие — цель можно слать).
+
+        Пока ответ «неизвестен» (замка не слышали или он замолчал), ждёт сообщение, но не дольше
+        ``wait_timeout_sec``; «занято» и «свободно» отдаёт сразу.
+        """
+        deadline = self._clock() + self._wait_timeout_sec
+        with self._heard:
+            while True:
+                answer = self._answer()
+                remaining = deadline - self._clock()
+                if answer != NAV_LOCK_UNKNOWN or remaining <= 0:
+                    return answer
+                if not self._heard.wait(timeout=remaining):
+                    return self._answer()  # срок вышел, сообщений не было
+
+    def _answer(self) -> Optional[str]:
+        now = self._clock()
+        return lock_block(self._current(JOYSTICK_LOCK_TOPIC, now), self._current(TELEOP_LOCK_TOPIC, now))
 
 
 def _nav_failure(kind: str, status: Optional[int] = None) -> MCPToolResult:
