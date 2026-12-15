@@ -53,6 +53,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from rob_box_perception.face_quality import log_samples
 from rob_box_perception.vision_face_loader import make_face_loader
 from rob_box_perception.vision_hailo_loader import HEFLoader
 from rob_box_perception.vision_hailo_node import VisionHailoNode
@@ -625,6 +626,9 @@ class VisionFaceNode(VisionHailoNode):
                 stats.get('embed_skipped_budget', 0),
             )
         )
+        # Третья строка - что ворота качества ИЗМЕРИЛИ за период сводки (последний годный кроп и последний
+        # отброшенный по каждой причине): счётчик «blurry=8» не говорит, какой была резкость и при какой яркости.
+        log_samples(self.get_logger(), stats.get('crop_samples', {}), STATS_LOG_PERIOD_SEC)
         warning = _align_dead_warning(
             stats.get('align_used_total', 0),
             stats.get('align_fallback_total', 0),
