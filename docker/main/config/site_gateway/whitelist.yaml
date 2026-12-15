@@ -82,6 +82,9 @@ from_robot_latched_no_history:
 # Сервисы робота, которые вызывает площадка.
 services:
   - /supervisor/execute
+  # Текущая решётка rtabmap одним ответом — консоли, вставшей позже rtabmap (#5657): историю /rtabmap/map
+  # площадка не получает (from_robot_latched_no_history), а стоящий робот карту заново не издаёт.
+  - /rtabmap/rtabmap/get_map
 
 # Действия робота, которые вызывает площадка.
 actions:
