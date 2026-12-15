@@ -26,6 +26,7 @@ import { CONSOLE_AZIMUTH_DEG, CONSOLE_HEIGHT_M, consolePose, consoleWidthM } fro
 import { consoleHideRectPx } from "./console_fold";
 import { markTextureDirty } from "./texture_uploads";
 import { decodeMsgpackMap } from "../wire/msgpack";
+import { modeTitle } from "../state/bridge_words";
 
 // ───────────────────────── источник правды ─────────────────────────
 
@@ -427,20 +428,9 @@ export function formatModeBadge(s: SupervisorState): { text: string; known: bool
   return { text: humanMode(s.mode), known: true };
 }
 
-/** Русское имя режима аватара для UI. */
+/** Русское имя режима аватара для UI — из общего словаря мостика (state/bridge_words.ts). */
 export function humanMode(m: AvatarMode): string {
-  switch (m) {
-    case "off":
-      return "аватар выкл";
-    case "telegram_active":
-      return "telegram";
-    case "avatar_present":
-      return "вы — оператор";
-    case "mixed":
-      return "смешанный";
-    default:
-      return m;
-  }
+  return modeTitle(m);
 }
 
 /**

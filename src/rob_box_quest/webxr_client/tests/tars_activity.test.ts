@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   EMPTY_TARS_SIGNALS,
+  TARS_ACTIVITY_WORDS,
   TARS_TTL_MS,
   createTarsActivityTracker,
   deriveTarsActivity,
@@ -100,11 +101,12 @@ describe("createTarsActivityTracker", () => {
 });
 
 describe("tarsActivityView", () => {
-  it("лейблы состояний", () => {
-    expect(tarsActivityView("listening", 0).label).toBe("LISTENING");
-    expect(tarsActivityView("thinking", 0).label).toBe("THINKING");
-    expect(tarsActivityView("speaking", 0).label).toBe("SPEAKING");
-    expect(tarsActivityView("idle", 0).label).toBe("STANDBY");
+  it("подписи состояний — по-русски, без латиницы (issue #5837)", () => {
+    expect(tarsActivityView("listening", 0).label).toBe("СЛУШАЕТ");
+    expect(tarsActivityView("thinking", 0).label).toBe("ДУМАЕТ");
+    expect(tarsActivityView("speaking", 0).label).toBe("ГОВОРИТ");
+    expect(tarsActivityView("idle", 0).label).toBe("ЖДЁТ");
+    for (const word of Object.values(TARS_ACTIVITY_WORDS)) expect(word).not.toMatch(/[A-Za-z]/);
   });
 
   it("thinking крутит спиннер, speaking даёт 5 столбиков в 0..1, listening пульсирует", () => {

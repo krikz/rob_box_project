@@ -71,7 +71,8 @@ import {
   type StreamsPanelHandle
 } from "./streams_panel";
 import type { SubscriptionsView } from "../state/subscription_manager";
-import { armNoteLines, type ArmHudState } from "../state/supervisor_state";
+import { ARM_HUD_TITLE, ARM_HUD_WORDS, armNoteLines, type ArmHudState } from "../state/supervisor_state";
+import { streamTitle } from "../state/bridge_words";
 import {
   createVoicePipelinePanel,
   parsePipelineTargetId,
@@ -302,8 +303,13 @@ export const HUD_STRIP_SLOTS = {
 /** Канвас плитки TELEOP, px; спрайт — HUD_STRIP_SLOTS.arm. Пропорции те же, что у индикатора голоса. */
 export const ARM_HUD_CANVAS_W = 512;
 export const ARM_HUD_CANVAS_H = 240;
-/** Кегль состояния (DISARM / ЖДУ РУЛЬ / ARM), px канваса — 24 dmm с места оператора. */
+/** Кегль состояния (ВЫКЛ / ЖДУ РУЛЬ / ВКЛ), px канваса — 24 dmm с места оператора. */
 export const ARM_HUD_STATE_PX = 72;
+/**
+ * Кегль подписи плитки («УПРАВЛЕНИЕ»), px канваса — 20 dmm. Раньше подпись шла в 30 px (10 dmm) и в шлеме не
+ * читалась; слово «ВЫКЛ» без неё не говорит, что выключено (issue #5837).
+ */
+export const ARM_HUD_LABEL_PX = 60;
 /** Кегль пояснения, px канваса — 21 dmm; норма текста — от 20 (console_layout.dmm). */
 export const ARM_HUD_NOTE_PX = 64;
 /** Поля текста: слева (за цветной меткой) и справа, px. */
@@ -311,7 +317,7 @@ export const ARM_HUD_TEXT_X = 44;
 export const ARM_HUD_TEXT_RIGHT_PAD = 16;
 
 export interface ArmHudLayout {
-  /** Центр подписи слота «TELEOP» по Y; null — подпись убрана, место занято пояснением. */
+  /** Центр подписи плитки («УПРАВЛЕНИЕ») по Y; null — подпись убрана, место занято пояснением. */
   labelY: number | null;
   /** Центр строки состояния по Y. */
   stateY: number;
@@ -322,8 +328,8 @@ export interface ArmHudLayout {
 /**
  * Где на плитке TELEOP стоят строки (центры по Y, px канваса).
  *
- * Без пояснения — подпись слота и состояние, как у индикатора голоса. С пояснением подпись уступает место:
- * состояние и строки причины идут кеглем, который в шлеме читается (#5550). Пояснение бывает только при DISARM
+ * Без пояснения — подпись плитки и состояние, как у плитки диалога. С пояснением подпись уступает место:
+ * состояние и строки причины идут кеглем, который в шлеме читается (#5550). Пояснение бывает только при «ВЫКЛ»
  * и держится пять секунд — плитку в это время узнают по месту.
  */
 export function armHudLayout(noteLines: number): ArmHudLayout {
@@ -1041,16 +1047,18 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   // ещё не подтвердил, twist не идёт. Пояснение note под состоянием — почему руль не выдан или снят: в шлеме
   // другой подсказки нет (тосты клиента — DOM, в immersive-vr не видны). Оно идёт в две строки крупным кеглем
   // (armHudLayout): одной строкой в 30 px его было не прочесть — 10 dmm при норме от 20 (#5550).
-  const ARM_HUD_LOOK: Record<ArmHudState, { text: string; color: string }> = {
-    disarmed: { text: "DISARM", color: "#8b98a5" },
-    waiting: { text: "ЖДУ РУЛЬ", color: "#f5c211" },
-    armed: { text: "ARM", color: "#2ec27e" }
+  // Слова плитки — в state/supervisor_state.ts (ARM_HUD_TITLE, ARM_HUD_WORDS): по-русски, как «ЖДУ РУЛЬ»; до
+  // #5837 рядом с ним стояли DISARM и ARM.
+  const ARM_HUD_COLORS: Record<ArmHudState, string> = {
+    disarmed: "#8b98a5",
+    waiting: "#f5c211",
+    armed: "#2ec27e"
   };
 
   function drawArmHud(state: ArmHudState, note: string): void {
     const ctx = armCtx!;
     ctx.clearRect(0, 0, armCanvas.width, armCanvas.height);
-    const look = ARM_HUD_LOOK[state];
+    const look = { text: ARM_HUD_WORDS[state], color: ARM_HUD_COLORS[state] };
     // Тёмная подложка + holo-кант — единый стиль HUD-полосы.
     ctx.fillStyle = "rgba(10, 13, 17, 0.82)";
     ctx.fillRect(0, 0, armCanvas.width, armCanvas.height);
@@ -1066,8 +1074,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     ctx.textBaseline = "middle";
     if (layout.labelY !== null) {
       ctx.fillStyle = "#8b98a5";
-      ctx.font = "bold 30px monospace";
-      ctx.fillText("TELEOP", ARM_HUD_TEXT_X, layout.labelY);
+      ctx.font = `bold ${ARM_HUD_LABEL_PX}px monospace`;
+      ctx.fillText(ARM_HUD_TITLE, ARM_HUD_TEXT_X, layout.labelY);
     }
     ctx.fillStyle = look.color;
     ctx.font = `bold ${ARM_HUD_STATE_PX}px monospace`;
@@ -1231,7 +1239,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       } else {
         vp.setState(s);
       }
-      vp.setLabel(s.topic);
+      // Подпись в углу панели — имя потока словами оператора, а не именем каталога (issue #5837).
+      vp.setLabel(streamTitle(s.topic));
       vp.setPlaceholder(videoPlaceholders.get(s.topic) ?? null);
       vp.setHighlight(highlightFor(s.id, s.selected));
     }

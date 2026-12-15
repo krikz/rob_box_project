@@ -115,14 +115,22 @@ export function createTarsActivityTracker(): TarsActivityTracker {
 
 // ── Представление (без canvas) ──────────────────────────────────────────
 
+/** Подписи под фигурой ТАРС — по-русски (issue #5837; были STANDBY, LISTENING, THINKING, SPEAKING). */
+export const TARS_ACTIVITY_WORDS = Object.freeze({
+  idle: "ЖДЁТ",
+  listening: "СЛУШАЕТ",
+  thinking: "ДУМАЕТ",
+  speaking: "ГОВОРИТ"
+});
+
 export interface TarsActivityView {
   label: string;
   color: string;
   /** Символ-анимация для текущего кадра (спиннер). "" если нет. */
   glyph: string;
-  /** 0..1 — яркость пульса (LISTENING) или 1. */
+  /** 0..1 — яркость пульса («СЛУШАЕТ») или 1. */
   pulse: number;
-  /** Высоты 5 столбиков эквалайзера 0..1 (SPEAKING) или []. */
+  /** Высоты 5 столбиков эквалайзера 0..1 («ГОВОРИТ») или []. */
   bars: number[];
 }
 
@@ -133,7 +141,7 @@ export function tarsActivityView(a: TarsActivity, nowMs: number): TarsActivityVi
   switch (a) {
     case "listening":
       return {
-        label: "LISTENING",
+        label: TARS_ACTIVITY_WORDS.listening,
         color: "#33e0ff",
         glyph: "",
         pulse: 0.55 + 0.45 * Math.sin((nowMs / 1000) * Math.PI * 2 * 1.2),
@@ -141,7 +149,7 @@ export function tarsActivityView(a: TarsActivity, nowMs: number): TarsActivityVi
       };
     case "thinking":
       return {
-        label: "THINKING",
+        label: TARS_ACTIVITY_WORDS.thinking,
         color: "#ffb640",
         glyph: SPINNER[Math.floor(nowMs / 120) % SPINNER.length],
         pulse: 1,
@@ -152,9 +160,9 @@ export function tarsActivityView(a: TarsActivity, nowMs: number): TarsActivityVi
       for (let i = 0; i < 5; i += 1) {
         bars.push(0.25 + 0.75 * Math.abs(Math.sin(nowMs / 180 + i * 1.7)));
       }
-      return { label: "SPEAKING", color: "#39ff88", glyph: "", pulse: 1, bars };
+      return { label: TARS_ACTIVITY_WORDS.speaking, color: "#39ff88", glyph: "", pulse: 1, bars };
     }
     default:
-      return { label: "STANDBY", color: "#3f6f5a", glyph: "", pulse: 1, bars: [] };
+      return { label: TARS_ACTIVITY_WORDS.idle, color: "#3f6f5a", glyph: "", pulse: 1, bars: [] };
   }
 }

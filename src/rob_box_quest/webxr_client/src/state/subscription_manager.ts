@@ -27,6 +27,8 @@
 // на это время отписано. Настройки пульта при этом не меняются и не
 // сохраняются как «выключено»: вернулся оператор — вернулись те же подписки.
 
+import { streamTitle } from "./bridge_words";
+
 export type ProfileId = "lan" | "internet" | "minimum" | "custom";
 
 export const PROFILE_IDS: readonly ProfileId[] = ["lan", "internet", "minimum", "custom"];
@@ -121,7 +123,8 @@ const SERVICE_CONFIG: Readonly<StreamConfig> = Object.freeze({ enabled: true, ma
 
 /**
  * Текст заглушки на экране выключенного видеопотока; `null` — поток
- * включён (или это не видео / топика нет). Первая строка — крупно.
+ * включён (или это не видео / топика нет). Первая строка — крупно. Поток назван словами оператора
+ * (issue #5837), а не именем каталога.
  */
 export function videoPlaceholderLines(view: SubscriptionsView, topic: string): string[] | null {
   const s = view.streams.find((x) => x.topic === topic);
@@ -129,7 +132,7 @@ export function videoPlaceholderLines(view: SubscriptionsView, topic: string): s
   return [
     "ПОТОК ВЫКЛЮЧЕН",
     `профиль «${PROFILE_LABELS[view.profile]}»`,
-    topic,
+    streamTitle(topic),
     "включить: панель «ПОТОКИ» (клавиша P)"
   ];
 }

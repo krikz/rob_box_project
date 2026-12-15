@@ -172,13 +172,15 @@ describe("layout reset (R) — setVideoTopics", () => {
 });
 
 describe("videoPlaceholderLines", () => {
-  it("only for disabled video streams; names the profile and the topic", () => {
+  it("only for disabled video streams; names the profile and the stream in the operator's words (#5837)", () => {
     const m = make();
     m.applyProfile("minimum");
     const lines = videoPlaceholderLines(m.view(), "camera_rear")!;
     expect(lines[0]).toBe("ПОТОК ВЫКЛЮЧЕН");
     expect(lines.join(" ")).toContain("Минимум");
-    expect(lines.join(" ")).toContain("camera_rear");
+    expect(lines).toContain("цветная камера");
+    // Имени из каталога на экране нет.
+    expect(lines.join(" ")).not.toContain("camera_rear");
     m.applyProfile("lan");
     expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
     expect(videoPlaceholderLines(m.view(), "lidar_2d")).toBeNull();

@@ -25,8 +25,8 @@ describe("parseTarsStatus (#3253 Ш3)", () => {
     expect(f).toEqual({ llm: "minimax · MiniMax-M2", wake: "робот, робокс" });
     const rows = buildInfoRows({ ...f });
     const m = new Map([...rows.service, ...rows.context].map((x) => [x.label, x.value]));
-    expect(m.get("llm")).toBe("minimax · MiniMax-M2");
-    expect(m.get("wake")).toBe("робот, робокс");
+    expect(m.get("модель")).toBe("minimax · MiniMax-M2");
+    expect(m.get("зовут")).toBe("робот, робокс");
   });
 
   it("не tars_status и мусор → null", () => {
@@ -43,8 +43,8 @@ describe("parseTarsStatus (#3253 Ш3)", () => {
     const f = parseTarsStatus({ type: "tars_status", tts: "yandex" });
     const rows = buildInfoRows({ ...f });
     const m = new Map([...rows.service, ...rows.context].map((x) => [x.label, x.value]));
-    expect(m.get("tts")).toBe("yandex");
-    for (const k of ["llm", "wake", "тема", "рядом"]) expect(m.get(k)).toBe(INFO_DASH);
+    expect(m.get("синтез")).toBe("yandex");
+    for (const k of ["модель", "зовут", "тема", "рядом"]) expect(m.get(k)).toBe(INFO_DASH);
   });
 
   it("новый статус заменяет старый целиком: пропавшее поле снова прочерк", () => {

@@ -254,6 +254,18 @@ export function armHudState(armed: boolean, hasFloor: boolean): ArmHudState {
 }
 
 /**
+ * Подпись плитки над экраном-стеной и слова её состояний — по-русски (issue #5837). Раньше плитка называлась
+ * TELEOP и писала DISARM / ARM рядом с русским «ЖДУ РУЛЬ». В коде и документах она по-прежнему «плитка TELEOP».
+ */
+export const ARM_HUD_TITLE = "УПРАВЛЕНИЕ";
+
+export const ARM_HUD_WORDS: Readonly<Record<ArmHudState, string>> = Object.freeze({
+  disarmed: "ВЫКЛ",
+  waiting: "ЖДУ РУЛЬ",
+  armed: "ВКЛ"
+});
+
+/**
  * Сколько клиент ждёт подтверждения руля после заявки. Ответ арбитра приходит за десятки миллисекунд
  * (стенд 12.12.2026: 43–211 мс); узел консоли сам ждёт супервизор не дольше 0,8 с.
  */

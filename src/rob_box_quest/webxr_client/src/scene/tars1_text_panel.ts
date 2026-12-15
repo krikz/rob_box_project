@@ -15,7 +15,7 @@
 //               Перерисовывается, когда сменились строки справа.
 //   персонаж  — четыре прямоугольника-меша; поза и яркость — геометрией,
 //               без текстур.
-//   подпись   — узкая текстура под персонажем (STANDBY / THINKING / …).
+//   подпись   — узкая текстура под персонажем (ЖДЁТ / ДУМАЕТ / …).
 //   консоль   — по одной узкой текстуре на видимую строку; печать реплики
 //               трогает одну строку.
 //   курсор    — меш; мигает видимостью.
@@ -45,6 +45,7 @@ import {
 } from "../state/tars_console_lines";
 import {
   INFO_DASH,
+  INFO_LABEL_SAMPLE,
   buildInfoRows,
   computeTars1Layout,
   type InfoRow,
@@ -95,7 +96,7 @@ export interface Tars1TextPanelHandle {
   /** Состояние ТАРС для строки статуса на консоли (СЛУШАЕТ/ДУМАЕТ/ГОВОРИТ). */
   setActivity(activity: TarsActivity): void;
   /**
-   * Служебная информация для правой колонки рамки (связь, floor, PTT, …).
+   * Служебная информация для правой колонки рамки (связь, права, режим, микрофон, …).
    * Незаданные/пустые поля рисуются прочерком «—». Перерисовка — по общему
    * бюджету tick(), не на каждый вызов.
    */
@@ -341,7 +342,8 @@ export function createTars1TextPanel(
       c.fillStyle = CYAN;
       c.fillText(head, r.x, r.y);
       c.font = `${rowFont}px monospace`;
-      const labelW = c.measureText("реплика ").width + 6;
+      // Колонка значений начинается за самой длинной подписью — одна на оба блока.
+      const labelW = c.measureText(INFO_LABEL_SAMPLE).width + 6;
       for (let i = 0; i < items.length; i += 1) {
         const y = r.y + (i + 1) * rowH + 2;
         if (y + rowFont > r.y + r.h + 2) break;
@@ -378,7 +380,7 @@ export function createTars1TextPanel(
       material.color.set(view.color).multiplyScalar(0.2 + 0.8 * s.glow);
     }
     // Пульс подписи — множителем цвета материала; текстура меняется только
-    // вместе с текстом (STANDBY → THINKING, кадр спиннера).
+    // вместе с текстом (ЖДЁТ → ДУМАЕТ, кадр спиннера).
     badgeMaterial.color.setScalar(view.pulse);
     const text = `${view.label}${view.glyph ? " " + view.glyph : ""}`;
     const key = `${text}|${view.color}`;
