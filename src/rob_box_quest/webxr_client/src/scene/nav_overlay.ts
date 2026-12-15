@@ -82,6 +82,11 @@ export interface NavOverlayHandle {
   dispose(): void;
 }
 
+/**
+ * Материал слоя на полу. Двусторонний, в один проход (`forceSinglePass`): иначе three.js рисует прозрачный
+ * двусторонний материал дважды, изнанку и лицо, двумя программами шейдера. Ленты и кольца плоские, луч цели —
+ * аддитивный (порядок граней на сумму не влияет): второй проход картинку не менял (issue #5805).
+ */
 function overlayMaterial(color: number, opacity: number, additive = true): THREE.MeshBasicMaterial {
   return new THREE.MeshBasicMaterial({
     color,
@@ -92,6 +97,7 @@ function overlayMaterial(color: number, opacity: number, additive = true): THREE
     fog: false,
     toneMapped: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending
   });
 }
@@ -103,6 +109,9 @@ function ribbonMesh(material: THREE.Material, renderOrder: number): THREE.Mesh {
   mesh.visible = false;
   return mesh;
 }
+
+/** Знаков цвета на вершину следа: RGBA, альфа — свежесть точки. */
+export const TRAIL_COLOR_ITEM_SIZE = 4;
 
 function applyRibbon(mesh: THREE.Mesh, pts: readonly SceneXz[], halfWidth: number, y: number): void {
   const r = buildRibbon(pts, halfWidth, y);
@@ -207,9 +216,14 @@ export function createNavOverlay(): NavOverlayHandle {
     depthWrite: false,
     fog: false,
     toneMapped: false,
-    side: THREE.DoubleSide
+    side: THREE.DoubleSide,
+    forceSinglePass: true
   });
   const trail = ribbonMesh(trailMaterial, 6);
+  // Цвет с альфой на вершину — с самого начала, ещё до первой точки следа. Вариант шейдера зависит от геометрии:
+  // без атрибута цвета сцена заранее собрала бы программу «без альфы», а настоящая собиралась бы, когда робот
+  // тронется, — посреди сеанса (issue #5805).
+  trail.geometry.setAttribute("color", new THREE.BufferAttribute(new Float32Array(0), TRAIL_COLOR_ITEM_SIZE));
   // Обычное смешивание, не аддитивное: поверх пурпурного пути аддитивный
   // лайм выходит белым, и траектория теряет свой цвет.
   const localPath = ribbonMesh(overlayMaterial(LOCAL_PATH_COLOR, 0.95, false), 8.5);
@@ -234,18 +248,18 @@ export function createNavOverlay(): NavOverlayHandle {
     applyRibbon(trail, pts, 0.03, TRAIL_Y);
     if (!trail.visible) return;
     // RGBA на вершину: альфа = свежесть, две вершины на точку.
-    const colors = new Float32Array(pts.length * 2 * 4);
+    const colors = new Float32Array(pts.length * 2 * TRAIL_COLOR_ITEM_SIZE);
     pts.forEach((p, i) => {
       const a = 0.85 * p.freshness;
       for (let k = 0; k < 2; k += 1) {
-        const o = (i * 2 + k) * 4;
+        const o = (i * 2 + k) * TRAIL_COLOR_ITEM_SIZE;
         colors[o] = TRAIL_COLOR.r;
         colors[o + 1] = TRAIL_COLOR.g;
         colors[o + 2] = TRAIL_COLOR.b;
         colors[o + 3] = a;
       }
     });
-    (trail.geometry as THREE.BufferGeometry).setAttribute("color", new THREE.BufferAttribute(colors, 4));
+    (trail.geometry as THREE.BufferGeometry).setAttribute("color", new THREE.BufferAttribute(colors, TRAIL_COLOR_ITEM_SIZE));
   }
 
   function dispose(): void {

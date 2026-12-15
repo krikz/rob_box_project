@@ -53,13 +53,15 @@ export interface SimDebugApi {
   scene: ReturnType<typeof bootstrap>["scene"];
   /** Счётчики заливок текстур (issue #5539). */
   uploadStats(): ReturnType<ReturnType<typeof bootstrap>["uploadStats"]>;
+  /** Сколько программ шейдеров собрано у рендерера (issue #5805). */
+  shaderPrograms(): number;
   /** Сколько раз страница перезагрузилась бы на новую сборку (issue #5735); симулятор себя не перезагружает. */
   reloadCount(): number;
 }
 
 export function createSimDebugApi(
   robot: MockRobot,
-  handle: Pick<ReturnType<typeof bootstrap>, "setWalkPose" | "scene" | "uploadStats">,
+  handle: Pick<ReturnType<typeof bootstrap>, "setWalkPose" | "scene" | "uploadStats" | "shaderPrograms">,
   reloadCount: () => number = () => 0
 ): SimDebugApi {
   const rad = (deg: number): number => (deg * Math.PI) / 180;
@@ -67,6 +69,7 @@ export function createSimDebugApi(
     robot,
     scene: handle.scene,
     uploadStats: () => handle.uploadStats(),
+    shaderPrograms: () => handle.shaderPrograms(),
     reloadCount,
     lookAt(yawDeg: number, pitchDeg = 0): void {
       handle.setWalkPose({ yaw: rad(yawDeg), pitch: rad(pitchDeg) });

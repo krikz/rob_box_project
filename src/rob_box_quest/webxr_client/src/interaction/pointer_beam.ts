@@ -108,6 +108,9 @@ export function createPointerBeam(): PointerBeamHandle {
 
   // Курсор: диск в точке попадания. Именно он отвечает на вопрос «куда я
   // тыкаю» — луч показывает направление, курсор показывает точку.
+  // Диск и кольцо — в один проход (`forceSinglePass`): они плоские, а второй
+  // проход прозрачного двустороннего материала — это лишняя программа шейдера
+  // и лишний вызов отрисовки на каждый кадр с лучом на цели (issue #5805).
   const cursorGeom = new THREE.CircleGeometry(1, 20);
   const cursorMat = new THREE.MeshBasicMaterial({
     color: COLOR_HOVER,
@@ -115,7 +118,8 @@ export function createPointerBeam(): PointerBeamHandle {
     opacity: 0.95,
     depthTest: false,
     depthWrite: false,
-    side: THREE.DoubleSide
+    side: THREE.DoubleSide,
+    forceSinglePass: true
   });
   const cursor = new THREE.Mesh(cursorGeom, cursorMat);
   cursor.renderOrder = 31;
@@ -130,7 +134,8 @@ export function createPointerBeam(): PointerBeamHandle {
     opacity: 0.8,
     depthTest: false,
     depthWrite: false,
-    side: THREE.DoubleSide
+    side: THREE.DoubleSide,
+    forceSinglePass: true
   });
   const ring = new THREE.Mesh(ringGeom, ringMat);
   ring.renderOrder = 31;

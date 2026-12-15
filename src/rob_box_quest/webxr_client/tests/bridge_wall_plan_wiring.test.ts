@@ -66,7 +66,10 @@ describe("мостик: план этажа стоит на месте экра�
 
   it("план в сцене, его шейдеры собираются заранее, все цели луча зарегистрированы", () => {
     expect(bridgeCode).toContain("scene.add(wallPlan.object);");
-    expect(bridgeCode).toContain("void precompileHidden(renderer, wallPlan.object, camera, scene);");
+    // Заранее — вместе со всей сценой, одним вызовом после её сборки (issue #5805): он стоит позже, чем план
+    // добавлен в сцену. Что вызов один и последний — в shader_precompile.test.ts.
+    const added = bridgeCode.indexOf("scene.add(wallPlan.object);");
+    expect(bridgeCode.indexOf("void precompileHidden(renderer, scene, camera, scene);")).toBeGreaterThan(added);
     const registration = bracedBlock(bridgeCode, /for \(const t of wallPlan\.targets\(\)\) \{/);
     expect(registration).toContain("pointer.addTarget({ id: t.id, object: t.object, draggable: false });");
   });

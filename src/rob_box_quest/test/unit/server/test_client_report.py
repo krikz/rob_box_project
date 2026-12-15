@@ -361,3 +361,39 @@ def test_report_line_ends_with_page_errors_and_reconnects() -> None:
     assert report is not None
 
     assert report_line("s-6", report, server_ping_gap_s=0.2).endswith(" heap_mb=143 errors=0 reconnects=4")
+
+
+# --- число программ шейдеров (issue #5805) ------------------------------------
+
+
+def test_programs_is_an_optional_integer() -> None:
+    report = parse_client_report(_payload(programs=24.0))
+
+    assert report is not None
+    assert report.programs == 24 and isinstance(report.programs, int)
+
+
+def test_report_of_an_older_client_has_no_programs() -> None:
+    report = parse_client_report(_payload())
+
+    assert report is not None
+    assert report.programs is None
+    assert "programs=" not in report_line("s-7", report, server_ping_gap_s=0.2)
+
+
+@pytest.mark.parametrize("value", [-1, "24", True, float("inf"), 100_001])
+def test_bad_programs_is_dropped_and_the_report_is_kept(value) -> None:
+    report = parse_client_report(_payload(programs=value))
+
+    assert report is not None
+    assert report.programs is None
+
+
+def test_report_line_ends_with_programs() -> None:
+    """Число идёт в конце строки: по соседним сводкам сеанса видно, в каком окне оно выросло."""
+    report = parse_client_report(_payload(errors=0, reconnects=4, programs=24))
+    assert report is not None
+
+    line = report_line("s-8", report, server_ping_gap_s=0.2)
+    assert line.endswith(" errors=0 reconnects=4 programs=24")
+    assert line.count("programs=") == 1

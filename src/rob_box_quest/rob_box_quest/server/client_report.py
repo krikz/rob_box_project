@@ -56,6 +56,8 @@ _OPTIONAL: Mapping[str, float] = {
     # Ошибки страницы за окно и входы заново с её загрузки (issue #5672). Старый клиент их не шлёт.
     "errors": 1_000_000.0,
     "reconnects": 1_000_000.0,
+    # Программ шейдеров у рендерера к концу окна (issue #5805). Старый клиент не шлёт.
+    "programs": 100_000.0,
 }
 _INTEGERS = frozenset(
     {
@@ -71,6 +73,7 @@ _INTEGERS = frozenset(
         "fb_height",
         "errors",
         "reconnects",
+        "programs",
     }
 )
 # ``XRSession.visibilityState``: шлем показывает сцену, показывает её под системным меню или не показывает.
@@ -107,6 +110,7 @@ class ClientReport:
     visibility: Optional[str] = None
     errors: Optional[int] = None
     reconnects: Optional[int] = None
+    programs: Optional[int] = None
 
 
 def _bounded(value: Any, upper: float) -> Optional[float]:
@@ -160,6 +164,8 @@ def _optional_parts(report: ClientReport) -> list[str]:
         parts.append(f"errors={report.errors}")
     if report.reconnects is not None:
         parts.append(f"reconnects={report.reconnects}")
+    if report.programs is not None:
+        parts.append(f"programs={report.programs}")
     return parts
 
 
@@ -172,7 +178,9 @@ def report_line(session_id: str, report: ClientReport, server_ping_gap_s: float)
     посреди отрисовки (должно быть 0, #5539). ``ping_timer_gap`` — самая долгая пауза таймера ping по часам
     клиента, ``server_ping_gap`` — самая долгая тишина между ping по часам сервера за то же время (#5579).
     ``errors`` — ошибок страницы за окно (должно быть 0; сами ошибки — в строках ``client_journal``),
-    ``reconnects`` — входов заново с загрузки страницы (#5672).
+    ``reconnects`` — входов заново с загрузки страницы (#5672). ``programs`` — сколько программ шейдеров собрано у
+    рендерера к концу окна: после первых секунд сеанса число должно стоять; выросло — программа собиралась посреди
+    сеанса, в кадре (#5805), и ``frame_ms`` того же окна покажет, во что это обошлось.
     """
     window_s = report.window_ms / 1000.0
     fps = report.frames / window_s if window_s > 0.0 else 0.0

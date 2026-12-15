@@ -44,6 +44,8 @@ export interface ReportInputs {
   errorsTotal?: number;
   /** Входов заново с загрузки страницы (issue #5672). */
   reconnects?: number;
+  /** Сколько программ шейдеров собрано у рендерера сейчас (issue #5805). */
+  programs?: number;
 }
 
 /**
@@ -181,6 +183,10 @@ export class RenderReportCollector {
     if (inputs.reconnects !== undefined && Number.isFinite(inputs.reconnects)) {
       report.reconnects = Math.max(0, Math.round(inputs.reconnects));
     }
+    // Число программ шейдеров — как есть, не прирост: по соседним сводкам видно, в каком окне оно выросло.
+    if (inputs.programs !== undefined && Number.isFinite(inputs.programs)) {
+      report.programs = Math.max(0, Math.round(inputs.programs));
+    }
     return report;
   }
 }
@@ -199,6 +205,8 @@ export interface ReportSources {
   errorsTotal?(): number;
   /** Входов заново с загрузки страницы (issue #5672). */
   reconnects?(): number;
+  /** Сколько программ шейдеров собрано у рендерера (`CaptainBridgeHandle.shaderPrograms()`, issue #5805). */
+  programs?(): number;
 }
 
 /** Занято кучей JS, МБ. Отдаёт только Chromium (`performance.memory`); иначе `undefined`. */
@@ -223,6 +231,7 @@ export function buildClientReport(collector: RenderReportCollector, sources: Rep
     xr: sources.xrSnapshot(),
     heapMb: usedHeapMb(),
     errorsTotal: sources.errorsTotal?.(),
-    reconnects: sources.reconnects?.()
+    reconnects: sources.reconnects?.(),
+    programs: sources.programs?.()
   });
 }
