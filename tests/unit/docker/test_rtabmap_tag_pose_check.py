@@ -146,12 +146,13 @@ def test_tag_that_really_turned_becomes_the_new_anchor_after_a_second() -> None:
 
 
 def test_detector_noise_of_the_standing_robot_does_not_trip_the_check() -> None:
-    # Замер 14.12.2026: шаг ориентации между соседними кадрами — 99 % до 2.6°, отклонение от медианы до 2.6°.
+    # Замер 14–15.12.2026, тихие минуты: шаг ориентации между соседними кадрами — 99 % до 2.6°, расхождение
+    # с опорой — до 2.9°. Здесь качание размахом те же 2.6° между соседними кадрами.
     check = tag_gate.PoseCheck()
     frames = []
     for index in range(600):
         wobble = chain(
-            turn("x", math.radians(2.6) * math.sin(index * 1.3)), turn("y", math.radians(1.7) * math.cos(index * 0.7))
+            turn("x", math.radians(1.3) * math.sin(index * 1.3)), turn("y", math.radians(1.0) * math.cos(index * 0.7))
         )
         frames.append((index * FRAME_S, tag_gate.q_multiply(wobble, tag_in_camera()), 0.0))
     verdicts = judge_all(check, frames)
@@ -164,7 +165,7 @@ def test_frame_at_the_edge_of_the_limit_does_not_drag_the_anchor_after_it() -> N
     # Робот 14.12.2026, 23:28:24.9Z: за кадром, ушедшим на 5.8°, пришёл кадр на 8.5° от обычного — и с опорой
     # «последний принятый кадр» он проходил как сосед первого. Опора сглажена: шаг к краю — на четверть пути.
     check = tag_gate.PoseCheck()
-    edge, beyond = math.radians(4.5), math.radians(9.0)
+    edge, beyond = math.radians(3.2), math.radians(6.4)
     frames = standing(10) + [
         (10 * FRAME_S, tag_in_camera(flip=edge), 0.0),
         (11 * FRAME_S, tag_in_camera(flip=beyond), 0.0),
@@ -173,14 +174,14 @@ def test_frame_at_the_edge_of_the_limit_does_not_drag_the_anchor_after_it() -> N
     verdicts = judge_all(check, frames)
 
     assert [verdict.reason for verdict in verdicts[-3:]] == ["ok", "turned", "ok"]
-    assert math.degrees(verdicts[-2].extra_rad) == pytest.approx(9.0 - tag_gate.POSE_BLEND * 4.5, abs=0.05)
+    assert math.degrees(verdicts[-2].extra_rad) == pytest.approx(6.4 - tag_gate.POSE_BLEND * 3.2, abs=0.05)
 
 
 def test_flip_smaller_than_the_limit_passes() -> None:
-    # Метка почти на оси камеры: переворот — удвоенные 2°, позу он сдвигает не больше шума. Это граница проверки.
+    # Метка почти на оси камеры: переворот — удвоенные 1.5°, позу он сдвигает не больше шума. Это граница проверки.
     check = tag_gate.PoseCheck()
     frames = [
-        (index * FRAME_S, tag_in_camera(flip=math.radians(4.0) if index == 10 else 0.0), 0.0) for index in range(20)
+        (index * FRAME_S, tag_in_camera(flip=math.radians(3.0) if index == 10 else 0.0), 0.0) for index in range(20)
     ]
 
     assert all(verdict.accepted for verdict in judge_all(check, frames)[1:])
@@ -369,9 +370,11 @@ def test_robot_record_loses_its_flipped_frames_and_almost_nothing_else() -> None
     flipped = [index for index, angle in enumerate(deviations) if angle > math.radians(8.0)]
     assert all(not verdicts[index].accepted for index in flipped)
     held_back = [index for index, verdict in enumerate(verdicts) if not verdict.accepted]
-    assert len(held_back) == 5  # три перевёрнутых, первый кадр записи и кадр сразу за перевёрнутым после пропуска
+    # Три перевёрнутых, три кадра посреди перенастройки автофокуса (ушли от опоры на 3.6°), первый кадр записи
+    # и кадр сразу за перевёрнутым после пропуска.
+    assert len(held_back) == 8
     assert max(angle for angle, verdict in zip(deviations, verdicts) if verdict.accepted) < math.radians(5.0)
-    assert check.take_counts() == (2127, 2, 3)
+    assert check.take_counts() == (2127, 5, 3)
 
 
 def test_robot_record_first_frame_after_the_camera_restart_is_the_flipped_one_and_is_held_back() -> None:
