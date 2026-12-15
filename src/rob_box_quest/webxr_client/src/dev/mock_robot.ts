@@ -344,6 +344,9 @@ export class MockRobot {
    */
   private floorFree: boolean;
 
+  /** Голос, которым «робот» говорит сейчас: меняется командой `set_voice` (issue #5827). */
+  activeVoiceId = "sim_robot";
+
   /** Последний скан лидара (обновляется в `tick` на 10 Гц). */
   lastScan: SimScan;
   batteryPct = 87;
@@ -673,9 +676,26 @@ function num(v: unknown): number {
   return typeof v === "number" && Number.isFinite(v) ? v : 0;
 }
 
-const SIM_VOICES = [
+/**
+ * Голоса мок-«провайдера». Одиннадцать, как у настоящего (yandex — 11, minimax — 10): в меню выбора голоса
+ * помещается страница из пяти, и листание в симуляторе должно быть видно так же, как у робота (issue #5827).
+ */
+export const SIM_VOICES: ReadonlyArray<{
+  voice_id: string;
+  display_name: string;
+  language: string;
+  gender: "female" | "male" | "neutral";
+  provider: string;
+}> = [
   { voice_id: "sim_robot", display_name: "Робот (sim)", language: "ru", gender: "neutral", provider: "sim" },
-  { voice_id: "sim_alt", display_name: "Второй голос (sim)", language: "ru", gender: "female", provider: "sim" }
+  { voice_id: "sim_alt", display_name: "Второй голос (sim)", language: "ru", gender: "female", provider: "sim" },
+  ...Array.from({ length: 9 }, (_, index) => ({
+    voice_id: `sim_voice_${index + 3}`,
+    display_name: `Голос ${index + 3} (sim)`,
+    language: "ru",
+    gender: index % 2 === 0 ? ("male" as const) : ("female" as const),
+    provider: "sim"
+  }))
 ];
 
 export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Object.freeze({
@@ -718,20 +738,29 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
   },
   teleop_heartbeat: () => undefined,
   stop_emergency: ({ robot }) => robot.emergencyStop(),
-  list_voices: ({ session }) =>
+  list_voices: ({ robot, session }) =>
     session.sendEvent({
       type: "voice_list",
       voices: SIM_VOICES,
       active_provider: "sim",
-      active_voice: SIM_VOICES[0].voice_id
+      active_voice: robot.activeVoiceId
     }),
-  set_voice: ({ session, cmd }) =>
+  set_voice: ({ robot, session, cmd }) => {
+    // Как настоящий узел: голоса, которого нет в списке, не бывает — отказ; применённый голос запоминается,
+    // и следующий `voice_list` называет его активным.
+    const voiceId = String(cmd.voice_id ?? robot.activeVoiceId);
+    if (!SIM_VOICES.some((voice) => voice.voice_id === voiceId)) {
+      session.sendEvent({ type: "voice_set_nack", voice_id: voiceId, reason: "voice_unavailable" });
+      return;
+    }
+    robot.activeVoiceId = voiceId;
     session.sendEvent({
       type: "voice_set_ack",
-      voice_id: String(cmd.voice_id ?? SIM_VOICES[0].voice_id),
+      voice_id: voiceId,
       preset: String(cmd.preset ?? "technical"),
       language: String(cmd.language ?? "ru")
-    }),
+    });
+  },
   preview_voice: ({ session, cmd }) =>
     session.sendEvent({
       type: "preview_voice_error",

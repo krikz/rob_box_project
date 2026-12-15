@@ -149,6 +149,8 @@ describe("console ergonomics", () => {
 });
 
 describe("console menu placement", () => {
+  // Высокое меню для проверки самой формулы: таким было меню выбора голоса с восемью строками на странице.
+  // Настоящее меню теперь ниже (пять строк, issue #5827); его размеры над пультом держит tts_picker_menu.test.ts.
   const MENU_HEIGHT_M = 2.02;
 
   it("stands upright above the console: its bottom edge just over the console's top edge", () => {

@@ -21,8 +21,39 @@
 
 import type { VoiceInfo, VoicePreset } from "../wire/messages";
 
-/** Текст пустого состояния. Дословно из карточки — не менять на «нет голосов». */
-export const EMPTY_VOICES_TEXT = "Provider does not expose a voice list";
+/**
+ * Текст пустого состояния. Смысл — из карточки AV-27 (#1919): список пуст, потому что провайдер его не отдаёт;
+ * это не то же, что «голосов нет». По-русски — с issue #5827, как всё меню.
+ */
+export const EMPTY_VOICES_TEXT = "Провайдер не отдаёт список голосов";
+
+/** Имя меню в заголовке: выбирают голос, которым говорит робот. */
+export const TTS_MENU_TITLE = "ГОЛОС РОБОТА";
+
+/**
+ * Причины отказа сервера по-русски (issue #5827). Коды — из `voice_set_nack` и `preview_voice_error`
+ * (ws_server.py, quest_node.py). Неизвестный код показывается как есть: выдумывать объяснение нельзя.
+ */
+const TTS_ERROR_REASONS: Readonly<Record<string, string>> = {
+  rate_limited: "слишком часто, подождите",
+  timeout: "робот не ответил",
+  too_many: "уже играет другой голос",
+  too_many_concurrent_previews: "уже играет другой голос",
+  tts_unreachable: "синтез речи недоступен",
+  voice_unavailable: "голос недоступен",
+  "not connected": "нет связи с консолью"
+};
+
+/** Страница списка, на которой стоит голос; голоса в списке нет — первая. */
+export function pageOfVoice(voices: ReadonlyArray<VoiceInfo>, voiceId: string | null): number {
+  const index = voiceId === null ? -1 : voices.findIndex((voice) => voice.voice_id === voiceId);
+  return index < 0 ? 0 : Math.floor(index / PAGE_SIZE);
+}
+
+/** Строка ошибки для подвала меню. */
+export function ttsErrorText(reason: string): string {
+  return `ОШИБКА: ${TTS_ERROR_REASONS[reason] ?? reason}`;
+}
 
 /** Фраза, которой озвучиваем preview. Короткая: preview — не спектакль. */
 export const PREVIEW_TEXT = "Привет, оператор. Это проверка голоса.";
@@ -44,15 +75,16 @@ export interface TtsPreviewProgress {
 }
 
 /**
- * Сколько строк голосов помещается в меню за раз. Больше не влезает: меню
- * растёт вниз и уходит оператору под ноги.
+ * Сколько строк голосов помещается в меню за раз.
+ *
+ * Меню над пультом ужимается так, чтобы полная страница кончалась не выше удобного предела взгляда. С восемью
+ * строками оно ужималось в 0,44 раза — строки и кнопки выходили мельче нормы цели луча (64 dmm), текст — мельче
+ * 20 dmm. С пятью строками нормы держатся (issue #5827, тест раскладки в tts_picker_menu.test.ts).
  *
  * У провайдеров голосов БОЛЬШЕ (yandex — 11, minimax — 10, см.
- * tts_voice_registry.PROVIDER_VOICES), поэтому список листается. До этого
- * список просто обрезался на восьмом голосе, и оставшиеся выбрать было
- * нечем — оператор видел меню, но не видел половину голосов.
+ * tts_voice_registry.PROVIDER_VOICES), поэтому список листается: одиннадцать голосов — три страницы.
  */
-export const PAGE_SIZE = 8;
+export const PAGE_SIZE = 5;
 
 export interface TtsPickerState {
   phase: TtsPickerPhase;
@@ -150,13 +182,16 @@ export function ttsPickerReducer(state: TtsPickerState, action: TtsPickerAction)
         state.selectedVoiceId && voices.some((v) => v.voice_id === state.selectedVoiceId)
           ? state.selectedVoiceId
           : null;
+      const current = activeVoice ?? state.currentVoiceId;
       return {
         ...state,
         phase: voices.length === 0 ? "empty" : "ready",
         voices,
-        // Список пришёл заново — страница могла уехать за его конец.
-        page: clampPage(state.page, voices.length),
-        currentVoiceId: activeVoice ?? state.currentVoiceId,
+        // Список пришёл после открытия меню — показываем страницу с голосом, которым робот говорит сейчас: на
+        // странице пять строк, и иначе он мог бы оказаться за листанием (issue #5827). Список обновился, пока
+        // оператор листает, — его страницу не трогаем, только не даём ей уехать за конец списка.
+        page: state.phase === "loading" ? pageOfVoice(voices, current) : clampPage(state.page, voices.length),
+        currentVoiceId: current,
         activeProvider: activeProvider ?? state.activeProvider,
         selectedVoiceId: selected,
         error: null
@@ -183,7 +218,7 @@ export function ttsPickerReducer(state: TtsPickerState, action: TtsPickerAction)
       return {
         ...state,
         applyingVoiceId: null,
-        error: `ERROR: ${action.reason}${available}`
+        error: `${ttsErrorText(action.reason)}${available}`
       };
     }
 
@@ -222,7 +257,7 @@ export function ttsPickerReducer(state: TtsPickerState, action: TtsPickerAction)
     case "preview_error": {
       const p = state.preview;
       if (p && p.requestId !== action.requestId) return state;
-      return { ...state, preview: null, error: `ERROR: ${action.reason}` };
+      return { ...state, preview: null, error: ttsErrorText(action.reason) };
     }
 
     case "preview_stopped":
@@ -372,6 +407,12 @@ export function ttsPageInfo(state: TtsPickerState): TtsPageInfo {
   };
 }
 
+/** Какие голоса на странице: «6–10 из 11»; на странице один голос — «11 из 11», без «11–11». */
+export function ttsPageRangeText(info: TtsPageInfo): string {
+  const range = info.from === info.to ? `${info.to}` : `${info.from}–${info.to}`;
+  return `${range} из ${info.total}`;
+}
+
 /**
  * Строки ТЕКУЩЕЙ страницы для рендера. Пустой массив в loading/empty.
  */
@@ -389,10 +430,17 @@ export function ttsRowViews(state: TtsPickerState): TtsRowView[] {
   }));
 }
 
+/** Пол голоса по-русски; слово, которого здесь нет, показывается как пришло. */
+const VOICE_GENDER_RU: Readonly<Record<string, string>> = {
+  female: "женский",
+  male: "мужской",
+  neutral: "нейтральный"
+};
+
 function rowSubtitle(v: VoiceInfo): string {
   const parts: string[] = [];
   if (v.provider) parts.push(v.provider);
-  if (v.gender) parts.push(v.gender);
+  if (v.gender) parts.push(VOICE_GENDER_RU[v.gender] ?? v.gender);
   if (v.presets && v.presets.length > 0) parts.push(v.presets.join("/"));
   else if (v.description) parts.push(v.description);
   return parts.join(" · ");
@@ -403,12 +451,12 @@ function rowSubtitle(v: VoiceInfo): string {
  * выдуманного значения (тот же принцип, что в status HUD).
  */
 export function ttsHeaderText(state: TtsPickerState): string {
-  if (state.applyingVoiceId !== null) return `APPLYING ${state.applyingVoiceId}…`;
-  if (state.phase === "loading") return "TTS VOICES · loading…";
-  if (state.phase === "empty") return "TTS VOICES · —";
+  if (state.applyingVoiceId !== null) return `ПРИМЕНЯЮ: ${state.applyingVoiceId}…`;
+  if (state.phase === "loading") return `${TTS_MENU_TITLE} · загрузка…`;
+  if (state.phase === "empty") return `${TTS_MENU_TITLE} · —`;
   const provider = state.activeProvider ?? "—";
   const current = state.currentVoiceId ?? "—";
-  return `TTS VOICES · ${provider} · now: ${current}`;
+  return `${TTS_MENU_TITLE} · ${provider} · сейчас: ${current}`;
 }
 
 /**
@@ -419,23 +467,23 @@ export function ttsFooterText(state: TtsPickerState): { text: string; level: "ok
   if (state.error) return { text: state.error, level: "bad" };
   const p = state.preview;
   if (p) {
-    if (p.done) return { text: `PREVIEW ${p.voiceId}: done`, level: "ok" };
-    const total = p.total > 0 ? `/${p.total}` : "";
-    return { text: `PREVIEW ${p.voiceId}: chunk ${p.received}${total}…`, level: "warn" };
+    if (p.done) return { text: `прослушан: ${p.voiceId}`, level: "ok" };
+    const total = p.total > 0 ? ` из ${p.total}` : "";
+    return { text: `играет ${p.voiceId}: часть ${p.received}${total}…`, level: "warn" };
   }
   if (state.phase === "empty") return { text: EMPTY_VOICES_TEXT, level: "warn" };
-  if (state.phase === "loading") return { text: "waiting for voice_list…", level: "warn" };
-  if (state.selectedVoiceId) return { text: `selected ${state.selectedVoiceId} → APPLY`, level: "ok" };
+  if (state.phase === "loading") return { text: "жду список голосов от робота…", level: "warn" };
+  if (state.selectedVoiceId) return { text: `выбран ${state.selectedVoiceId} — нажмите ПРИМЕНИТЬ`, level: "ok" };
   const page = ttsPageInfo(state);
   if (page.total > PAGE_SIZE) {
     // Явно говорим, что список длиннее экрана: без этого оператор
-    // не знает, что за восьмым голосом есть ещё.
+    // не знает, что за последним голосом страницы есть ещё.
     return {
-      text: `голоса ${page.from}–${page.to} из ${page.total} · ◀ ▶ листать`,
+      text: `голоса ${ttsPageRangeText(page)} · ◀ ▶ листать`,
       level: "ok"
     };
   }
-  return { text: "pick a voice · PREVIEW / APPLY", level: "ok" };
+  return { text: "выберите голос: СЛУШАТЬ или ПРИМЕНИТЬ", level: "ok" };
 }
 
 // ---------------------------------------------------------------------------
