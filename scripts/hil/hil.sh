@@ -38,7 +38,8 @@
 #      лиц сверяется: отпечаток до on и перед возвратом узлов в off;
 #   9. при HIL_SIM_CEILING_CAMERA=true (#5877) — потолочная камера сима: до замка проверяется, что образ сима
 #      и чекаут песочницы её знают; в конце on ceiling-camera на Vision Pi пересоздаётся с оверлеем
-#      docker/vision/compose.hil-ceiling.yaml (без usb_cam: кормушка и детектор меток на кадре сима) и
+#      docker/vision/compose.hil-ceiling.yaml (без usb_cam: кормушка и детектор меток на кадре сима, JPEG кадра
+#      для консоли — republish, #5887) и
 #      ждёт первую выдачу детектора /ceiling_camera/apriltag/detections. off возвращает боевую ceiling-camera
 #      вместе с остальными узлами Vision.
 # off: сим гасится первым, затем на Main — Created-контейнеры MAIN_SIM_TIME (в т.ч. с

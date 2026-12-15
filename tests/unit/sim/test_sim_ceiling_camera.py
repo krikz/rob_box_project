@@ -203,6 +203,19 @@ def test_overlay_runs_the_detector_without_usb_cam():
     assert "[c]eiling_tag_feed" in test and "[a]priltag_node" in test and "usb_cam" not in test
 
 
+def test_overlay_gives_the_console_the_jpeg_usb_cam_gives_on_the_robot():
+    """#5887: консоль площадки показывает потолок по /ceiling_camera/image_raw/compressed - на роботе его отдаёт
+    usb_cam (image_transport). На стенде usb_cam нет: JPEG делает republish из кадра сима."""
+    service = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))["services"]["ceiling-camera"]
+    joined = " ".join(service["command"])
+    assert "image_transport republish raw compressed" in joined
+    assert "-r in:=/ceiling_camera/image_raw" in joined
+    assert "-r out/compressed:=/ceiling_camera/image_raw/compressed" in joined
+    # republish - фоном, главный процесс контейнера - детектор (его ждёт healthcheck и hil.sh on)
+    assert joined.index("republish") < joined.index("exec ros2 launch")
+    assert "[i]mage_transport/republish" in " ".join(service["healthcheck"]["test"])
+
+
 def test_overlay_is_not_picked_up_by_the_deploy():
     """Деплой берёт docker/*/docker-compose*.yaml; оверлей стенда туда попадать не должен."""
     assert not OVERLAY.name.startswith("docker-compose")
