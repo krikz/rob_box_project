@@ -306,14 +306,15 @@ check_hil_paths() {
 }
 
 # Камера сима (шаг 2b плана HIL): значения уходят в команду compose на песочнице и в URDF сенсора — только
-# true/false и целые числа в разумных пределах. Пределы: кадр не больше боевого 1280×720, частота не выше 30.
+# true/false и целые числа в разумных пределах. Пределы: кадр не больше боевого 1280×720, частота не выше 30,
+# наклон камеры вверх (#5790) — от 0 до 30°: он уходит в URDF и сима, и робота.
 check_hil_camera() {
     case "$HIL_SIM_CAMERA" in
         true | false) ;;
         *) die "HIL_SIM_CAMERA='$HIL_SIM_CAMERA' — true или false" ;;
     esac
     local name value low high
-    for name in HIL_SIM_CAMERA_HZ:1:30 HIL_SIM_CAMERA_WIDTH:160:1280 HIL_SIM_CAMERA_HEIGHT:90:720 HIL_SIM_CAMERA_QUALITY:1:100; do
+    for name in HIL_SIM_CAMERA_HZ:1:30 HIL_SIM_CAMERA_WIDTH:160:1280 HIL_SIM_CAMERA_HEIGHT:90:720 HIL_SIM_CAMERA_QUALITY:1:100 HIL_CAMERA_TILT_UP_DEG:0:30; do
         high="${name##*:}"
         name="${name%:*}"
         low="${name##*:}"
@@ -567,6 +568,8 @@ sim_env() {
     printf ' SIM_CAMERA=%s SIM_CAMERA_HZ=%s SIM_CAMERA_WIDTH=%s SIM_CAMERA_HEIGHT=%s SIM_CAMERA_STREAM_HZ=%s SIM_CAMERA_STREAM_QUALITY=%s' \
         "$(q "$HIL_SIM_CAMERA")" "$(q "$HIL_SIM_CAMERA_HZ")" "$(q "$HIL_SIM_CAMERA_WIDTH")" "$(q "$HIL_SIM_CAMERA_HEIGHT")" \
         "$(q "$HIL_SIM_CAMERA_HZ")" "$(q "$HIL_SIM_CAMERA_QUALITY")"
+    # Наклон камеры (#5790): URDF сима поворачивает camera_link; тот же угол main_sim_up отдаёт URDF робота.
+    printf ' SIM_CAMERA_TILT_UP_DEG=%s' "$(q "$HIL_CAMERA_TILT_UP_DEG")"
     # Съёмка (#5773): каталог кадров и размеры камеры за роботом — для docker/sim/compose.stage.yaml.
     if [ "$HIL_SIM_STAGE" = true ]; then
         printf ' SIM_STAGE_DIR=%s SIM_CHASE_CAMERA_HZ=%s SIM_CHASE_CAMERA_WIDTH=%s SIM_CHASE_CAMERA_HEIGHT=%s' \
@@ -845,7 +848,8 @@ main_rm_created_sim() {
     rsh "$HIL_MAIN_HOST" "docker rm $line" || log "⚠️  docker rm Created не полностью ($line)"
 }
 
-# compose up сервисов контура (on и restart): sim time, карта HIL_MAPS_DIR, режим rtabmap HIL_RTABMAP_MODE.
+# compose up сервисов контура (on и restart): sim time, карта HIL_MAPS_DIR, режим rtabmap HIL_RTABMAP_MODE,
+# наклон камеры HIL_CAMERA_TILT_UP_DEG в URDF robot-state-publisher (#5790).
 # HIL_NAV2TUNE_COMPOSE — необязательный четвёртый -f (повтор M1, #4694). Пусто — три файла, как раньше.
 # HIL_GOAL_PROBE_COMPOSE — необязательный пятый -f (проба goal-checker, #4945), только вместе с
 # M1_GOAL_PROBE_MOUNT: compose пробы требует переменную (${M1_GOAL_PROBE_MOUNT:?}).
@@ -862,7 +866,7 @@ main_sim_up() {  # main_sim_up [флаги compose up] <сервисы>...
         probe_env="M1_GOAL_PROBE_MOUNT=$(q "${M1_GOAL_PROBE_MOUNT:-}")"
     fi
     # shellcheck disable=SC2086
-    rsh "$HIL_MAIN_HOST" "cd $(q "$HIL_MAIN_DIR") && HIL_MAPS_DIR=$(q "$HIL_MAPS_DIR") HIL_RTABMAP_MODE=$(q "$HIL_RTABMAP_MODE") HIL_GUARD_SOUND=$(q "$HIL_GUARD_SOUND") NAV2TUNE_OVERLAYS=$(q "${NAV2TUNE_OVERLAYS:-}") $probe_env docker compose -f docker-compose.yaml -f $(q "$HIL_REMOTE_DIR/main.images.yaml") -f $(q "$HIL_REMOTE_DIR/main.hil.yaml") $extra up -d --no-deps --pull never $*"
+    rsh "$HIL_MAIN_HOST" "cd $(q "$HIL_MAIN_DIR") && HIL_MAPS_DIR=$(q "$HIL_MAPS_DIR") HIL_RTABMAP_MODE=$(q "$HIL_RTABMAP_MODE") HIL_GUARD_SOUND=$(q "$HIL_GUARD_SOUND") HIL_CAMERA_TILT_UP_DEG=$(q "$HIL_CAMERA_TILT_UP_DEG") NAV2TUNE_OVERLAYS=$(q "${NAV2TUNE_OVERLAYS:-}") $probe_env docker compose -f docker-compose.yaml -f $(q "$HIL_REMOTE_DIR/main.images.yaml") -f $(q "$HIL_REMOTE_DIR/main.hil.yaml") $extra up -d --no-deps --pull never $*"
 }
 
 # ── Команды ───────────────────────────────────────────────────────────────

@@ -158,7 +158,9 @@ def test_real_robot_urdf_ignores_sim_drive_arg():
 
 
 def _xacro_env(env: dict[str, str], *args: str) -> str:
-    full = {k: v for k, v in os.environ.items() if not k.startswith(("SIM_CAMERA", "SIM_CHASE_CAMERA"))}
+    full = {
+        k: v for k, v in os.environ.items() if not k.startswith(("SIM_CAMERA", "SIM_CHASE_CAMERA", "CAMERA_TILT_UP_DEG"))
+    }
     full.update(env)
     out = subprocess.run(
         ["xacro", str(XACRO_FILE), *args], check=True, capture_output=True, text=True, env=full
@@ -311,3 +313,40 @@ def test_real_robot_urdf_ignores_chase_camera():
     golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
     assert _xacro_env({"SIM_CHASE_CAMERA": "true"}) == golden
     assert _xacro("sim_chase_camera:=true") == golden
+
+
+# ── Наклон камеры OAK-D вверх (#5790): CAMERA_TILT_UP_DEG поворачивает camera_link; у робота переменной нет ──
+
+
+def _camera_joint(urdf: ET.Element) -> ET.Element:
+    return urdf.find("joint[@name='camera_joint']/origin")
+
+
+@pytest.mark.parametrize("tilt", ["15", "7.5", "30"])
+def test_camera_tilt_turns_the_camera_link_and_the_sim_sensor_with_it(tilt):
+    urdf = ET.fromstring(_xacro_env({"CAMERA_TILT_UP_DEG": tilt, "SIM_CAMERA": "true"}, "sim:=true"))
+    roll, pitch, yaw = (float(value) for value in _camera_joint(urdf).get("rpy").split())
+    assert (roll, yaw) == (0.0, 0.0)
+    # Наклон вверх в осях ROS (x вперёд, y влево, z вверх) - отрицательный поворот вокруг y.
+    assert abs(pitch + math.radians(float(tilt))) < 1e-12
+    assert _camera_joint(urdf).get("xyz") == "-0.115772 -0.000238 0.4595"
+    # Датчик сима висит на кадре камеры и поворачивается вместе с ним: своей позы у него нет.
+    (gz,) = _cameras(urdf)
+    assert gz.get("reference") == "camera_rgb_camera_frame"
+    assert gz.find("sensor").findtext("pose").split() == ["0", "0", "0", "0", "0", "0"]
+
+
+def test_camera_tilt_up_lifts_the_optical_axis_above_the_horizon():
+    """Знак: ось x camera_link (вдоль оптической оси) после наклона смотрит выше горизонта, а не в пол."""
+    urdf = ET.fromstring(_xacro_env({"CAMERA_TILT_UP_DEG": "15"}, "sim:=true"))
+    pitch = float(_camera_joint(urdf).get("rpy").split()[1])
+    # R_y(pitch) переводит (1, 0, 0) в (cos pitch, 0, -sin pitch).
+    axis_x, axis_z = math.cos(pitch), -math.sin(pitch)
+    assert axis_z > 0.25 and abs(math.degrees(math.atan2(axis_z, axis_x)) - 15.0) < 1e-9
+
+
+def test_camera_tilt_zero_or_unset_keeps_the_robot_urdf_unchanged():
+    golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
+    assert _xacro_env({}) == golden
+    assert _xacro_env({"CAMERA_TILT_UP_DEG": "0"}) == golden
+    assert _xacro_env({"CAMERA_TILT_UP_DEG": "0.0"}) == golden

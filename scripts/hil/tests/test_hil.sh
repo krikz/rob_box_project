@@ -431,6 +431,15 @@ check "on: в журнале назван образ, из которого по
 N_SIM_COMPOSE_CAM=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c " SIM_CAMERA='false' SIM_CAMERA_HZ='5' SIM_CAMERA_WIDTH='640' SIM_CAMERA_HEIGHT='360' SIM_CAMERA_STREAM_HZ='5' SIM_CAMERA_STREAM_QUALITY='70' ")
 check "on: камера сима по умолчанию выключена — compose песочницы получает SIM_CAMERA=false ($N_SIM_COMPOSE_CAM из $N_SIM_COMPOSE)" \
     '[ "$N_SIM_COMPOSE" -gt 0 ] && [ "$N_SIM_COMPOSE" -eq "$N_SIM_COMPOSE_CAM" ] && ! grep -q "камера сима включена" "$WORK/out.log"'
+# Наклон камеры (#5790): без настройки 15° — один и тот же угол уходит в compose песочницы (URDF сима) при каждом
+# вызове и в compose Main (URDF робота у robot-state-publisher); оверлей Main без него берёт 0.
+N_SIM_COMPOSE_TILT=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c " SIM_CAMERA_TILT_UP_DEG='15'")
+check "on: наклон камеры по умолчанию 15° — compose песочницы получает его при каждом вызове ($N_SIM_COMPOSE_TILT из $N_SIM_COMPOSE, #5790)" \
+    '[ "$N_SIM_COMPOSE" -gt 0 ] && [ "$N_SIM_COMPOSE" -eq "$N_SIM_COMPOSE_TILT" ]'
+N_MAIN_UP=$(grep "^main|" "$WORK/ssh.log" | grep -c "main.hil.yaml.* up ")
+N_MAIN_UP_TILT=$(grep "^main|" "$WORK/ssh.log" | grep "main.hil.yaml.* up " | grep -c "HIL_CAMERA_TILT_UP_DEG='15' ")
+check "on: тот же наклон получает compose Main — URDF робота у robot-state-publisher ($N_MAIN_UP_TILT из $N_MAIN_UP, #5790)" \
+    '[ "$N_MAIN_UP" -gt 0 ] && [ "$N_MAIN_UP" -eq "$N_MAIN_UP_TILT" ] && grep -qF "CAMERA_TILT_UP_DEG=\${HIL_CAMERA_TILT_UP_DEG:-0}" "$REPO_ROOT/docker/main/compose.hil.yaml"'
 # Съёмка (#5773): без настройки третьего файла compose нет, каталог кадров и камера за роботом песочнице не названы.
 N_SIM_COMPOSE_STAGE=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c -E "compose\.stage\.yaml|SIM_STAGE_DIR=|SIM_CHASE_CAMERA")
 check "on: съёмка по умолчанию выключена — оверлея камеры за роботом и каталога кадров в командах песочницы нет ($N_SIM_COMPOSE_STAGE)" \
@@ -554,18 +563,21 @@ for bad in "bad image" "x;reboot" '$(id)' "-rf"; do
 done
 # Камера сима включается настройкой: размер, частота и качество доходят до compose песочницы и названы в журнале.
 reset_state
-run_hil on HIL_SIM_CAMERA=true HIL_SIM_CAMERA_HZ=8 HIL_SIM_CAMERA_WIDTH=320 HIL_SIM_CAMERA_HEIGHT=180 HIL_SIM_CAMERA_QUALITY=60; rc=$?
+run_hil on HIL_SIM_CAMERA=true HIL_SIM_CAMERA_HZ=8 HIL_SIM_CAMERA_WIDTH=320 HIL_SIM_CAMERA_HEIGHT=180 HIL_SIM_CAMERA_QUALITY=60 HIL_CAMERA_TILT_UP_DEG=0; rc=$?
 N_SIM_COMPOSE=$(grep -c "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log")
 N_SIM_COMPOSE_CAM=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c " SIM_CAMERA='true' SIM_CAMERA_HZ='8' SIM_CAMERA_WIDTH='320' SIM_CAMERA_HEIGHT='180' SIM_CAMERA_STREAM_HZ='8' SIM_CAMERA_STREAM_QUALITY='60' ")
 check "on: HIL_SIM_CAMERA=true — compose песочницы получает камеру при каждом вызове ($N_SIM_COMPOSE_CAM из $N_SIM_COMPOSE, rc=$rc)" \
     '[ "$rc" -eq 0 ] && [ "$N_SIM_COMPOSE" -gt 0 ] && [ "$N_SIM_COMPOSE" -eq "$N_SIM_COMPOSE_CAM" ]'
 check "on: HIL_SIM_CAMERA=true — в журнале размер, частота, качество и тема потока" \
     'grep -q "камера сима включена: 320x180, 8 кадров в секунду, JPEG 60 → /camera/camera/color/image_raw/compressed" "$WORK/out.log"'
+check "on: HIL_CAMERA_TILT_UP_DEG=0 — камера горизонтально и в симе, и в URDF робота (#5790)" \
+    '! grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -v -q " SIM_CAMERA_TILT_UP_DEG='"'"'0'"'"'" && grep "^main|" "$WORK/ssh.log" | grep "main.hil.yaml.* up " | grep -q "HIL_CAMERA_TILT_UP_DEG='"'"'0'"'"' "'
 run_hil off; rc=$?
 check "off после on с камерой сима: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]'
 # Значения камеры уходят в команду на песочнице и в URDF: не true/false и не целое в пределах — отказ до ssh.
 for bad in "HIL_SIM_CAMERA=yes" "HIL_SIM_CAMERA=true;reboot" "HIL_SIM_CAMERA_HZ=0" "HIL_SIM_CAMERA_HZ=31" "HIL_SIM_CAMERA_HZ=5.5" \
-           "HIL_SIM_CAMERA_WIDTH=1281" 'HIL_SIM_CAMERA_WIDTH=$(id)' "HIL_SIM_CAMERA_HEIGHT=89" "HIL_SIM_CAMERA_QUALITY=101" "HIL_SIM_CAMERA_QUALITY=-1"; do
+           "HIL_SIM_CAMERA_WIDTH=1281" 'HIL_SIM_CAMERA_WIDTH=$(id)' "HIL_SIM_CAMERA_HEIGHT=89" "HIL_SIM_CAMERA_QUALITY=101" "HIL_SIM_CAMERA_QUALITY=-1" \
+           "HIL_CAMERA_TILT_UP_DEG=31" "HIL_CAMERA_TILT_UP_DEG=-5" "HIL_CAMERA_TILT_UP_DEG=7.5" 'HIL_CAMERA_TILT_UP_DEG=15;id'; do
     reset_state
     run_hil on "$bad"; rc=$?
     check "on отказывает при $bad (rc=$rc), ssh не вызывался" \

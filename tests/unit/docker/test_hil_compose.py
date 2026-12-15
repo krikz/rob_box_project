@@ -186,8 +186,12 @@ def test_main_overlay_touches_only_nav_loop():
         assert _env(svc)["USE_SIM_TIME"] == "true", name
         allowed = {"USE_SIM_TIME"} | ({"RTABMAP_START_MODE"} if name == "rtabmap" else set())
         allowed |= {"HIL_GUARD_SOUND"} if name == "proximity-guard" else set()
+        # + robot-state-publisher (#5790): наклон камеры в URDF робота на время HIL - тот же, что у камеры сима.
+        allowed |= {"CAMERA_TILT_UP_DEG"} if name == "robot-state-publisher" else set()
         if name == "proximity-guard":
             assert _env(svc)["HIL_GUARD_SOUND"] == "${HIL_GUARD_SOUND:-off}"
+        if name == "robot-state-publisher":
+            assert _env(svc)["CAMERA_TILT_UP_DEG"] == "${HIL_CAMERA_TILT_UP_DEG:-0}"
         assert set(_env(svc)) == allowed, name
 
 
@@ -210,3 +214,13 @@ def test_main_rtabmap_mapping_only_with_sim_time():
     env = _merged_env(MAIN_BASE["rtabmap"], MAIN_HIL["rtabmap"])
     assert env["RTABMAP_START_MODE"] == "${HIL_RTABMAP_MODE:-mapping}"
     assert env["USE_SIM_TIME"] == "true"
+
+
+def test_camera_tilt_is_set_in_sim_and_hil_but_not_on_the_robot():
+    """#5790: наклон камеры вверх - 15° в URDF сима и на стенде, у боевого robot-state-publisher переменной нет."""
+    sim_env = _load(SIM / "compose.yaml")["x-sim-env"]
+    assert sim_env["CAMERA_TILT_UP_DEG"] == "${SIM_CAMERA_TILT_UP_DEG:-15}"
+    assert "CAMERA_TILT_UP_DEG" not in _env(MAIN_BASE["robot-state-publisher"])
+    assert "CAMERA_TILT_UP_DEG" not in (MAIN / "docker-compose.yaml").read_text(encoding="utf-8")
+    conf = HIL_CONF.read_text(encoding="utf-8")
+    assert re.search(r'^: "\$\{HIL_CAMERA_TILT_UP_DEG:=15\}"$', conf, flags=re.MULTILINE)
