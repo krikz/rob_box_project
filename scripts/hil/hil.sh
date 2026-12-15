@@ -871,6 +871,26 @@ main_sim_up() {  # main_sim_up [флаги compose up] <сервисы>...
 
 # ── Команды ───────────────────────────────────────────────────────────────
 
+# Наклон камеры (#5790): угол должны знать все три места, откуда в HIL берутся URDF и окружение, — xacro робота
+# (смонтирован в robot-state-publisher из чекаута Main Pi), compose песочницы (её чекаут HIL_SANDBOX_REPO передаёт
+# угол в gazebo) и xacro в образе сима (по нему свой RSP сима строит датчик камеры). Если хоть одно место угла не
+# знает, оно молча останется горизонтальным: кадр сима и TF робота разойдутся на угол наклона, позы меток
+# перекосятся. Отказ здесь, до замка и до робота. Угол 0 проверять не нужно: без переменной везде горизонт.
+check_camera_tilt_support() {
+    [ "$HIL_CAMERA_TILT_UP_DEG" -eq 0 ] && return 0
+    local main_xacro=/workspace/src/rob_box_description/urdf/rob_box.xacro
+    local sim_xacro=/ws/install/rob_box_description/share/rob_box_description/urdf/rob_box.xacro
+    local sim_overlay="$HIL_SANDBOX_REPO/docker/sim/compose.hil.yaml"
+    local fix="или запусти с HIL_CAMERA_TILT_UP_DEG=0 (камера горизонтально, как на роботе)"
+    rsh "$HIL_MAIN_HOST" "docker exec robot-state-publisher grep -q CAMERA_TILT_UP_DEG $main_xacro" \
+        || die "наклон камеры ${HIL_CAMERA_TILT_UP_DEG}°: xacro робота ($HIL_MAIN_HOST, robot-state-publisher:$main_xacro) его не знает или не прочитан — TF камеры остался бы горизонтальным; нужен деплой develop с #5790, $fix"
+    rsh "$HIL_SANDBOX_HOST" "grep -q SIM_CAMERA_TILT_UP_DEG $(q "$sim_overlay")" \
+        || die "наклон камеры ${HIL_CAMERA_TILT_UP_DEG}°: compose песочницы ($sim_overlay) его не передаёт — камера сима осталась бы горизонтальной; обнови чекаут песочницы до develop, $fix"
+    rsh "$HIL_SANDBOX_HOST" "docker run --rm --entrypoint grep $(q "$HIL_SIM_IMAGE") -q CAMERA_TILT_UP_DEG $sim_xacro" \
+        || die "наклон камеры ${HIL_CAMERA_TILT_UP_DEG}°: образ сима $HIL_SIM_IMAGE его не знает ($sim_xacro) — камера сима осталась бы горизонтальной; пересобери образ с develop, $fix"
+    log "наклон камеры ${HIL_CAMERA_TILT_UP_DEG}° вверх: его знают xacro робота, compose песочницы и образ сима $HIL_SIM_IMAGE"
+}
+
 preflight() {
     check_hil_paths
     check_net
@@ -896,6 +916,7 @@ preflight() {
         rsh "${board_dir%%:*}" "test -x $(q "${board_dir#*:}/../common/scripts/ros_tool.sh")" \
             || die "на ${board_dir%%:*} нет ${board_dir#*:}/../common/scripts/ros_tool.sh — на плате нужен деплой develop"
     done
+    check_camera_tilt_support
     log "ROBOT_ID=$HIL_ROBOT_ID, песочница $HIL_SANDBOX_IP (iface=${HIL_SANDBOX_IFACE:-—}), роутеры робота: $HIL_ROBOT_ROUTERS, роутер песочницы: $HIL_ROUTER_IMAGE"
     check_sandbox_link
 }

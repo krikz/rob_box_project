@@ -220,6 +220,10 @@ def test_camera_tilt_is_set_in_sim_and_hil_but_not_on_the_robot():
     """#5790: наклон камеры вверх - 15° в URDF сима и на стенде, у боевого robot-state-publisher переменной нет."""
     sim_env = _load(SIM / "compose.yaml")["x-sim-env"]
     assert sim_env["CAMERA_TILT_UP_DEG"] == "${SIM_CAMERA_TILT_UP_DEG:-15}"
+    assert _env(SIM_BASE["gazebo"])["CAMERA_TILT_UP_DEG"] == "${SIM_CAMERA_TILT_UP_DEG:-15}"
+    # В HIL умолчание 0: hil.sh до #5790 угол не передаёт, а робот тогда горизонтален - сим должен быть тоже.
+    hil_env = _merged_env(SIM_BASE["gazebo"], SIM_HIL["gazebo"])
+    assert hil_env["CAMERA_TILT_UP_DEG"] == "${SIM_CAMERA_TILT_UP_DEG:-0}"
     assert "CAMERA_TILT_UP_DEG" not in _env(MAIN_BASE["robot-state-publisher"])
     assert "CAMERA_TILT_UP_DEG" not in (MAIN / "docker-compose.yaml").read_text(encoding="utf-8")
     conf = HIL_CONF.read_text(encoding="utf-8")
