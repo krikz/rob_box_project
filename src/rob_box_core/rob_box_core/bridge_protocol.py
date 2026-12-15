@@ -865,10 +865,16 @@ EVENTS: tuple[EventSpec, ...] = (
             "voices": "list[VoiceInfo]",
             "active_provider": "str?",
             "active_voice": "str?",
+            "error": "str?",
             "ts_ms": "int",}),
         subprotocol="any",
         server_emitted=True,
-        description="Список голосов в ответ на list_voices (§4.1).",
+        description=(
+            "Список голосов в ответ на list_voices (§4.1). error — списка нет "
+            "не из-за провайдера: робот его не прислал или источник пропал "
+            "(tts_unreachable, #5831); пустой список самого провайдера — "
+            "voices: [] без error."
+        ),
     ),
     EventSpec(
         name="voice_set_ack",

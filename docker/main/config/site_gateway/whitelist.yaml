@@ -99,3 +99,4 @@ code_names:
   AVATAR_COMMAND_RESULT_TOPIC: /avatar/command_result
   battery_topic: /device/snapshot
   NAV2_ACTION_NAME: /navigate_to_pose
+  VOICES_TOPIC: /voice/tts/voices

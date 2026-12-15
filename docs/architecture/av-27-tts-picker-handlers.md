@@ -34,9 +34,9 @@
 [ws_server:_on_json_cmd] → rate-limit (1/10s) → bridge.list_voices_snapshot
     ↓
 [QuestBridge] читает кэш (_voices_cache + _active_provider/active_voice)
-    ↓ (если кэш свежий, voices_cache_ttl_sec=300)
-    ↓ (если протух — пустой список; честный FAIL)
-[ws_server:_send] JSON_EVENT{type:"voice_list", voices, active_provider, active_voice, ts_ms}
+    ↓ (список в силе, пока у /voice/tts/voices виден издатель; издатель пропал — ещё voices_cache_ttl_sec=300; #5831)
+    ↓ (списка нет — пустой список и error:"tts_unreachable"; честный FAIL)
+[ws_server:_send] JSON_EVENT{type:"voice_list", voices, active_provider, active_voice, error?, ts_ms}
 
 Источник кэша — tts_node через ROS:
   tts_node._publish_voices_catalog → /voice/tts/voices (TRANSIENT_LOCAL depth=1)

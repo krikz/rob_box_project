@@ -556,7 +556,9 @@ class _MockStringPublisher(_MockPublisher):
 # затеняло первое, и восемь тестов выше падали с
 # ``ValueError: not enough values to unpack (expected 6, got 3)``.
 # Локально это не видно: без geometry_msgs они skip-аются.
-def _make_voice_picker_bridge(set_voice_pub=None, preview_voice_pub=None, voices_cache_ttl_sec=300.0):
+def _make_voice_picker_bridge(
+    set_voice_pub=None, preview_voice_pub=None, voices_cache_ttl_sec=300.0, voices_source_alive=None
+):
     """Construct QuestBridge с mock-publishers для voice-picker.
 
     set_voice_pub / preview_voice_pub опциональны (None → мост будет
@@ -584,6 +586,7 @@ def _make_voice_picker_bridge(set_voice_pub=None, preview_voice_pub=None, voices
         set_voice_pub=svp,
         preview_voice_pub=pvp,
         voices_cache_ttl_sec=voices_cache_ttl_sec,
+        voices_source_alive=voices_source_alive,
     )
     return bridge, svp, pvp
 
@@ -642,6 +645,54 @@ def test_voices_cache_expiry_returns_empty():
     time.sleep(0.15)
     snap2 = bridge.list_voices_snapshot()
     assert snap2["voices"] == [], f"cache should expire but got {snap2['voices']}"
+
+
+# issue #5831: список голосов стареет не от времени, а от пропажи источника. 15.12.2026 консоль площадки через
+# полтора часа после старта отдавала пустой список: tts_node издаёт его вслед за provider_state и по расписанию
+# не повторяет, а кэш жил 300 с с получения.
+_ONE_VOICE_PAYLOAD = json.dumps({"provider": "yandex", "voice": "alena", "voices": [{"voice_id": "alena"}], "ts": 1.0})
+
+
+def test_voices_cache_outlives_the_ttl_while_the_publisher_is_visible():
+    """Издатель темы виден — список в силе и после срока годности."""
+    bridge, _, _ = _make_voice_picker_bridge(voices_cache_ttl_sec=0.1, voices_source_alive=lambda: True)
+    bridge.on_voices_message(_string_msg(_ONE_VOICE_PAYLOAD))
+    time.sleep(0.15)
+    snap = bridge.list_voices_snapshot()
+    assert [voice["voice_id"] for voice in snap["voices"]] == ["alena"]
+    assert "error" not in snap
+
+
+def test_voices_cache_expires_after_the_publisher_is_gone_and_says_why():
+    """Издатель пропал — список живёт ещё срок, считая с последнего раза, когда издатель был виден."""
+    alive = {"value": True}
+    bridge, _, _ = _make_voice_picker_bridge(voices_cache_ttl_sec=0.1, voices_source_alive=lambda: alive["value"])
+    bridge.on_voices_message(_string_msg(_ONE_VOICE_PAYLOAD))
+    time.sleep(0.15)
+    assert bridge.list_voices_snapshot()["voices"] != [], "издатель виден — список в силе"
+    alive["value"] = False
+    assert bridge.list_voices_snapshot()["voices"] != [], "издатель только что пропал — срок ещё идёт"
+    time.sleep(0.15)
+    snap = bridge.list_voices_snapshot()
+    assert snap["voices"] == []
+    assert snap["error"] == "tts_unreachable"
+
+
+def test_voices_snapshot_before_any_list_says_the_robot_sent_none():
+    """Список не приходил: пусто и причина — клиент не должен винить провайдера."""
+    bridge, _, _ = _make_voice_picker_bridge(voices_source_alive=lambda: True)
+    snap = bridge.list_voices_snapshot()
+    assert snap["voices"] == []
+    assert snap["error"] == "tts_unreachable"
+
+
+def test_voices_cache_with_zero_ttl_never_expires():
+    """Параметр обещал «0 — не протухает»; раньше при 0 кэш считался протухшим всегда."""
+    bridge, _, _ = _make_voice_picker_bridge(voices_cache_ttl_sec=0.0)
+    bridge.on_voices_message(_string_msg(_ONE_VOICE_PAYLOAD))
+    time.sleep(0.05)
+    snap = bridge.list_voices_snapshot()
+    assert [voice["voice_id"] for voice in snap["voices"]] == ["alena"]
 
 
 def test_on_provider_state_message_invalidates_cache_on_provider_change():

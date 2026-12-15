@@ -481,9 +481,18 @@ preset, language}` или `voice_set_nack` с reason.
 ```
 
 Phase 2 §4.1. Запрос списка доступных голосов. Сервер отвечает
-`JSON_EVENT{type: "voice_list", voices: [...]}` где `voices[]` —
-массив `VoiceInfo` (`voice_id`, `display_name`, `language`,
-`gender`, `description`, `presets?`).
+`JSON_EVENT{type: "voice_list", voices: [...], active_provider, active_voice}`,
+где `voices[]` — массив `VoiceInfo` (`voice_id`, `display_name`, `language`,
+`gender`, `description`, `presets?`, `provider?`).
+
+Список — последний, что робот издал в `/voice/tts/voices`. Узел консоли отдаёт
+его, пока у темы виден издатель (`tts_node`); издатель пропал — ещё
+`voices_cache_ttl_sec` (300 с; 0 — без срока). Списка нет не из-за провайдера
+(робот его не прислал, издатель пропал давно, провайдер только что сменился) —
+`voices: []` и необязательное поле `error: "tts_unreachable"` (issue #5831):
+клиент пишет «Робот не прислал список голосов». Пустой список самого провайдера —
+`voices: []` без `error`: «Провайдер не отдаёт список голосов». `active_provider`
+и `active_voice` — пустая строка, пока узел их не знает.
 
 ```json
 {
@@ -695,6 +704,7 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 { "type": "ping",           "ts_ms": 1234567890, "nonce": "..." }   // см. §7
 { "type": "pong",           "ts_ms": 1234567890, "nonce": "..." }
 { "type": "voice_list",     "voices": [...], "ts_ms": 1234567890 }     // §4.1
+{ "type": "voice_list",     "voices": [], "active_provider": "", "active_voice": "", "error": "tts_unreachable", "ts_ms": 1234567890 } // списка нет не из-за провайдера (#5831)
 { "type": "voice_set_ack",  "voice_id": "alena", "preset": "friendly", "ts_ms": 1234567890 } // §4.3
 { "type": "voice_set_nack", "voice_id": "alena", "reason": "voice_unavailable", "ts_ms": 1234567890 }
 { "type": "preview_voice_audio", "request_id": "...", "format": "opus", "content_type": "audio/ogg", "seq": 0, "total": 1, "ts_ms": 1234567890 } // §4.2
@@ -1164,3 +1174,4 @@ architect, issue #2196):
 | 2026-12-14 | issue #5766 | §5: цель NAV с плана этажа на экране-стене — тот же `nav_goal`; курс сохранённой точки берётся из `nav_waypoints`, ограничения 20 м у плана нет. Протокол не менялся. §4.2: цена уменьшения кадра приведена к журналу консоли в работе (640×360 — 2,7–6,7 мс для камеры стенда, 11,8 мс для камеры робота); прежние 2,1 и 5,2 мс были замером в цикле без пауз. |
 | 2026-12-15 | issue #5817 | `robot_status`: новое необязательное поле `supervisor_service` (`ok` / `missing` / `unknown`) — видна ли узлу консоли служба `/supervisor/execute` (§4). Заявка в невидимую службу отклоняется сразу с причиной `supervisor_service_unavailable:<имя>`, без ожидания 0,8 с (§5.2). Формат остальных полей и команд не менялся. |
 | 2026-12-15 | issue #5805 | `client_report`: новое необязательное поле `programs` — число программ шейдеров у рендерера клиента к концу окна; в строке журнала узла оно последним (`programs=24`). Остальные поля и команды не менялись. |
+| 2026-12-15 | issue #5831 | `voice_list`: новое необязательное поле `error` (`tts_unreachable`) — списка голосов нет не из-за провайдера: робот его не прислал или издатель темы пропал (§5). Узел консоли отдаёт список, пока у `/voice/tts/voices` виден издатель; срок годности `voices_cache_ttl_sec` считается с пропажи издателя, а не с получения списка, 0 — без срока. Остальные поля и команды не менялись. |

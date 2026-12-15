@@ -30,7 +30,6 @@ import { markTextureDirty } from "./texture_uploads";
 import {
   APPLY_TARGET_ID,
   CLOSE_TARGET_ID,
-  EMPTY_VOICES_TEXT,
   NEXT_PAGE_TARGET_ID,
   PAGE_SIZE,
   PREV_PAGE_TARGET_ID,
@@ -39,6 +38,7 @@ import {
   canStopPreview,
   previewTargetId,
   selectTargetId,
+  ttsEmptyText,
   ttsFooterText,
   ttsHeaderText,
   ttsPageInfo,
@@ -365,10 +365,11 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
   }
 
   function drawPlaceholder(state: TtsPickerState): void {
-    // Пустой список — честный текст: голоса не выдумываем. Загрузка — надпись, не анимация: перерисовка
-    // текстуры на каждый кадр стоит дороже, чем польза.
+    // Пустой список — честный текст: голоса не выдумываем, и «робот не прислал список» не выдаём за «провайдер
+    // не отдаёт» (issue #5831). Загрузка — надпись, не анимация: перерисовка текстуры на каждый кадр стоит
+    // дороже, чем польза.
     const empty = state.phase === "empty";
-    const text = empty ? EMPTY_VOICES_TEXT : LOADING_VOICES_TEXT;
+    const text = empty ? ttsEmptyText(state) : LOADING_VOICES_TEXT;
     paint(placeholder, JSON.stringify([text, empty]), () => {
       fillPlate(placeholder, COLOR_BG, COLOR_TEXT_DIM);
       drawText(placeholder, text, { color: empty ? COLOR_WARN : COLOR_TEXT_DIM, font: font(TTS_MENU_TEXT_M.body) });

@@ -1253,16 +1253,19 @@ export function bootstrap(opts: BootstrapOptions): {
     const type = (ev as { type?: string }).type;
     switch (type) {
       case "voice_list": {
-        const e = ev as { voices?: VoiceInfo[]; active_voice?: string; active_provider?: string };
+        const e = ev as { voices?: VoiceInfo[]; active_voice?: string; active_provider?: string; error?: string };
         dispatchTts({
           kind: "voice_list",
           voices: Array.isArray(e.voices) ? e.voices : [],
           activeVoice: e.active_voice ?? null,
-          activeProvider: e.active_provider ?? null
+          activeProvider: e.active_provider ?? null,
+          // Списка нет не из-за провайдера (issue #5831): меню скажет «робот не прислал список голосов».
+          error: typeof e.error === "string" && e.error ? e.error : null
         });
         // Активный голос сервера — единственный источник истины для
         // mode_manager и панели пайплайна (клиент своё значение не выдумывает).
-        if (typeof e.active_voice === "string") {
+        // Пустая строка — консоль голоса не знает: прежнюю подпись ею не стираем (issue #5831).
+        if (typeof e.active_voice === "string" && e.active_voice !== "") {
           modeManager.setCurrentVoice(e.active_voice);
           bridge.voicePipeline.setCurrentVoice(e.active_voice);
         }

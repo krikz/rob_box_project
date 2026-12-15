@@ -275,6 +275,25 @@ describe("MockRobot over the real Connection", () => {
     expect(robot!.activeVoiceId).toBe("sim_voice_7");
   });
 
+  it("voices: the console has no list from the robot → empty list with the reason, like the real node (#5831)", async () => {
+    const h = connect();
+    await until(() => conn!.getState() === "connected");
+    const lists = () => h.events.filter((e) => e.type === "voice_list");
+    expect(robot!.voiceListKnown).toBe(true);
+
+    robot!.voiceListKnown = false;
+    conn!.send({ cmd: "list_voices", ts_ms: Date.now() });
+    await until(() => lists().length === 1);
+    expect(lists()[0]).toMatchObject({ voices: [], active_provider: "", active_voice: "", error: "tts_unreachable" });
+
+    // Список дошёл — причины в ответе нет вовсе: пустой список провайдера от «робот не прислал» отличает она.
+    robot!.voiceListKnown = true;
+    conn!.send({ cmd: "list_voices", ts_ms: Date.now() });
+    await until(() => lists().length === 2);
+    expect((lists()[1].voices as unknown[]).length).toBe(SIM_VOICES.length);
+    expect("error" in lists()[1]).toBe(false);
+  });
+
   it("unknown topic → ERROR TOPIC_UNKNOWN; unknown cmd → UNKNOWN_COMMAND", async () => {
     const h = connect();
     await until(() => conn!.getState() === "connected");

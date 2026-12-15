@@ -15,6 +15,7 @@ import {
   INITIAL_TTS_PICKER_STATE,
   LAUNCH_TARGET_ID,
   NEXT_PAGE_TARGET_ID,
+  NO_VOICE_LIST_TEXT,
   PAGE_SIZE,
   pageOfVoice,
   ttsErrorText,
@@ -30,6 +31,7 @@ import {
   parseTtsTargetId,
   previewTargetId,
   selectTargetId,
+  ttsEmptyText,
   ttsFooterText,
   ttsHeaderText,
   ttsPageInfo,
@@ -114,6 +116,105 @@ describe("ttsPickerReducer — состояние 2: empty", () => {
   it("header в empty показывает прочерк, а не нулевой голос", () => {
     const st = run([{ kind: "open" }, { kind: "voice_list", voices: [] }]);
     expect(ttsHeaderText(st)).toBe("ГОЛОС РОБОТА · —");
+  });
+});
+
+describe("ttsPickerReducer — списка нет, и провайдер ни при чём (issue #5831)", () => {
+  const unavailable = (): TtsPickerState =>
+    run([{ kind: "open" }, { kind: "voice_list", voices: [], error: "tts_unreachable" }]);
+
+  it("в начале причины нет", () => {
+    expect(INITIAL_TTS_PICKER_STATE.listUnavailable).toBeNull();
+    expect(opened().listUnavailable).toBeNull();
+  });
+
+  it("пустой список с причиной от консоли — фаза empty и причина в состоянии", () => {
+    const st = unavailable();
+    expect(st.phase).toBe("empty");
+    expect(st.listUnavailable).toBe("tts_unreachable");
+  });
+
+  it("меню говорит «робот не прислал список», а провайдера не винит", () => {
+    const st = unavailable();
+    expect(ttsEmptyText(st)).toBe(NO_VOICE_LIST_TEXT);
+    expect(NO_VOICE_LIST_TEXT).toBe("Робот не прислал список голосов");
+    expect(ttsFooterText(st)).toEqual({ text: "Робот не прислал список голосов", level: "warn" });
+    expect(ttsFooterText(st).text).not.toBe(EMPTY_VOICES_TEXT);
+  });
+
+  it("пустой список без причины — это по-прежнему «провайдер не отдаёт»", () => {
+    const st = run([{ kind: "open" }, { kind: "voice_list", voices: [] }]);
+    expect(st.listUnavailable).toBeNull();
+    expect(ttsEmptyText(st)).toBe(EMPTY_VOICES_TEXT);
+  });
+
+  it("пустая строка и null вместо причины — причины нет", () => {
+    for (const error of ["", null]) {
+      const st = run([{ kind: "open" }, { kind: "voice_list", voices: [], error }]);
+      expect(st.listUnavailable).toBeNull();
+      expect(ttsFooterText(st).text).toBe(EMPTY_VOICES_TEXT);
+    }
+  });
+
+  it("список пришёл вместе с причиной — список важнее: голоса показаны, причина не запоминается", () => {
+    const st = run([{ kind: "open" }, { kind: "voice_list", voices: VOICES, error: "tts_unreachable" }]);
+    expect(st.phase).toBe("ready");
+    expect(st.listUnavailable).toBeNull();
+    expect(ttsRowViews(st)).toHaveLength(2);
+  });
+
+  it("следующий ответ со списком снимает причину", () => {
+    const st = ttsPickerReducer(unavailable(), { kind: "voice_list", voices: VOICES, activeVoice: "alena" });
+    expect(st.phase).toBe("ready");
+    expect(st.listUnavailable).toBeNull();
+  });
+
+  it("следующий пустой ответ без причины возвращает текст про провайдера", () => {
+    const st = ttsPickerReducer(unavailable(), { kind: "voice_list", voices: [] });
+    expect(st.listUnavailable).toBeNull();
+    expect(ttsFooterText(st).text).toBe(EMPTY_VOICES_TEXT);
+  });
+
+  it("обрыв связи причину стирает: что скажет консоль после переподключения — неизвестно", () => {
+    const st = ttsPickerReducer(unavailable(), { kind: "disconnected" });
+    expect(st.phase).toBe("loading");
+    expect(st.listUnavailable).toBeNull();
+    expect(ttsFooterText(st).text).toBe("жду список голосов от робота…");
+  });
+
+  it("меню открыли заново — на экране загрузка, а не прежняя причина: список запрошен снова", () => {
+    const reopened = run([{ kind: "close" }, { kind: "open" }], unavailable());
+    expect(reopened.phase).toBe("loading");
+    expect(ttsHeaderText(reopened)).toBe("ГОЛОС РОБОТА · загрузка…");
+    expect(ttsFooterText(reopened).text).toBe("жду список голосов от робота…");
+  });
+
+  it("оба текста пустого списка — по-русски, без латиницы", () => {
+    for (const line of [NO_VOICE_LIST_TEXT, EMPTY_VOICES_TEXT]) {
+      expect(line).not.toMatch(/[A-Za-z]/);
+    }
+  });
+
+  it("пустые имена провайдера и голоса от консоли — «не знаю»: то, что уже известно, ими не стирается", () => {
+    const st = ttsPickerReducer(populated(), {
+      kind: "voice_list",
+      voices: [],
+      activeVoice: "",
+      activeProvider: "",
+      error: "tts_unreachable"
+    });
+    expect(st.currentVoiceId).toBe("alena");
+    expect(st.activeProvider).toBe("yandex");
+  });
+
+  it("с пустыми именами и без прежнего знания голос и провайдер остаются неизвестными, а не пустой строкой", () => {
+    const st = run([
+      { kind: "open" },
+      { kind: "voice_list", voices: VOICES, activeVoice: "", activeProvider: "" }
+    ]);
+    expect(st.currentVoiceId).toBeNull();
+    expect(st.activeProvider).toBeNull();
+    expect(ttsHeaderText(st)).toBe("ГОЛОС РОБОТА · — · сейчас: —");
   });
 });
 

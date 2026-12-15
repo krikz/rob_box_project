@@ -346,6 +346,11 @@ export class MockRobot {
 
   /** Голос, которым «робот» говорит сейчас: меняется командой `set_voice` (issue #5827). */
   activeVoiceId = "sim_robot";
+  /**
+   * Получила ли «консоль» список голосов от «робота» (issue #5831). `false` — меню выбора голоса покажет «робот не
+   * прислал список голосов»: `__robBoxSim.robot.voiceListKnown = false`.
+   */
+  voiceListKnown = true;
 
   /** Последний скан лидара (обновляется в `tick` на 10 Гц). */
   lastScan: SimScan;
@@ -738,13 +743,19 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
   },
   teleop_heartbeat: () => undefined,
   stop_emergency: ({ robot }) => robot.emergencyStop(),
-  list_voices: ({ robot, session }) =>
+  list_voices: ({ robot, session }) => {
+    // «Консоль» списка от «робота» не получила (issue #5831): пусто и причина, как у настоящего узла.
+    if (!robot.voiceListKnown) {
+      session.sendEvent({ type: "voice_list", voices: [], active_provider: "", active_voice: "", error: "tts_unreachable" });
+      return;
+    }
     session.sendEvent({
       type: "voice_list",
       voices: SIM_VOICES,
       active_provider: "sim",
       active_voice: robot.activeVoiceId
-    }),
+    });
+  },
   set_voice: ({ robot, session, cmd }) => {
     // Как настоящий узел: голоса, которого нет в списке, не бывает — отказ; применённый голос запоминается,
     // и следующий `voice_list` называет его активным.

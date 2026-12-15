@@ -33,6 +33,7 @@ import {
   CLOSE_TARGET_ID,
   EMPTY_VOICES_TEXT,
   INITIAL_TTS_PICKER_STATE,
+  NO_VOICE_LIST_TEXT,
   STOP_TARGET_ID,
   previewTargetId,
   selectTargetId,
@@ -107,6 +108,28 @@ describe("tts_picker_menu — пустое состояние", () => {
     menu.render(stateOf([{ kind: "open" }, { kind: "voice_list", voices: [] }]));
     expect(drawn).toContain(EMPTY_VOICES_TEXT);
     expect(drawn).toContain("Провайдер не отдаёт список голосов");
+    menu.dispose();
+  });
+
+  it("консоль назвала причину — пишет «Робот не прислал список голосов» и провайдера не винит (issue #5831)", () => {
+    const menu = createTtsPickerMenu();
+    drawn = [];
+    menu.render(stateOf([{ kind: "open" }, { kind: "voice_list", voices: [], error: "tts_unreachable" }]));
+    // Текст стоит и на месте списка, и в подвале: оба места говорят одно.
+    expect(drawn.filter((t) => t === NO_VOICE_LIST_TEXT)).toHaveLength(2);
+    expect(drawn).toContain("Робот не прислал список голосов");
+    expect(drawn).not.toContain(EMPTY_VOICES_TEXT);
+    menu.dispose();
+  });
+
+  it("причина сменилась — заглушка перерисована: «робот не прислал» → «провайдер не отдаёт»", () => {
+    const menu = createTtsPickerMenu();
+    const unavailable = stateOf([{ kind: "open" }, { kind: "voice_list", voices: [], error: "tts_unreachable" }]);
+    menu.render(unavailable);
+    drawn = [];
+    menu.render(ttsPickerReducer(unavailable, { kind: "voice_list", voices: [] }));
+    expect(drawn.filter((t) => t === EMPTY_VOICES_TEXT)).toHaveLength(2);
+    expect(drawn).not.toContain(NO_VOICE_LIST_TEXT);
     menu.dispose();
   });
 

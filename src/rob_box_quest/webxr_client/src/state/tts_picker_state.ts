@@ -27,6 +27,17 @@ import type { VoiceInfo, VoicePreset } from "../wire/messages";
  */
 export const EMPTY_VOICES_TEXT = "Провайдер не отдаёт список голосов";
 
+/**
+ * Списка нет, и провайдер тут ни при чём: консоль не получила его от робота или источник списка пропал
+ * (`voice_list.error`, issue #5831). Раньше и этот случай назывался «провайдер не отдаёт список».
+ */
+export const NO_VOICE_LIST_TEXT = "Робот не прислал список голосов";
+
+/** Что написать на месте списка, когда он пуст. */
+export function ttsEmptyText(state: Pick<TtsPickerState, "listUnavailable">): string {
+  return state.listUnavailable !== null ? NO_VOICE_LIST_TEXT : EMPTY_VOICES_TEXT;
+}
+
 /** Имя меню в заголовке: выбирают голос, которым говорит робот. */
 export const TTS_MENU_TITLE = "ГОЛОС РОБОТА";
 
@@ -103,6 +114,11 @@ export interface TtsPickerState {
   preview: TtsPreviewProgress | null;
   /** Инлайновая ошибка (nack / preview_error). null — ошибок нет. */
   error: string | null;
+  /**
+   * Почему списка голосов нет, по слову консоли (`voice_list.error`, issue #5831): робот список не прислал или
+   * источник пропал. null — список есть либо пуст у самого провайдера.
+   */
+  listUnavailable: string | null;
 }
 
 export const INITIAL_TTS_PICKER_STATE: TtsPickerState = Object.freeze({
@@ -114,7 +130,8 @@ export const INITIAL_TTS_PICKER_STATE: TtsPickerState = Object.freeze({
   selectedVoiceId: null,
   applyingVoiceId: null,
   preview: null,
-  error: null
+  error: null,
+  listUnavailable: null
 });
 
 export type TtsPickerAction =
@@ -128,6 +145,8 @@ export type TtsPickerAction =
       voices: ReadonlyArray<VoiceInfo>;
       activeVoice?: string | null;
       activeProvider?: string | null;
+      /** `voice_list.error`: списка нет не из-за провайдера (issue #5831). */
+      error?: string | null;
     }
   | { kind: "apply_sent"; voiceId: string }
   | { kind: "voice_set_ack"; voiceId: string; preset?: VoicePreset }
@@ -174,8 +193,9 @@ export function ttsPickerReducer(state: TtsPickerState, action: TtsPickerAction)
 
     case "voice_list": {
       const voices = [...action.voices];
-      const activeVoice = action.activeVoice ?? null;
-      const activeProvider = action.activeProvider ?? null;
+      // Пустая строка от консоли — «не знаю», а не имя: прежнее знание ею не затираем.
+      const activeVoice = action.activeVoice || null;
+      const activeProvider = action.activeProvider || null;
       // Сервер прислал список — выбор оператора оставляем, только если
       // такой голос в новом списке ещё существует.
       const selected =
@@ -194,7 +214,8 @@ export function ttsPickerReducer(state: TtsPickerState, action: TtsPickerAction)
         currentVoiceId: current,
         activeProvider: activeProvider ?? state.activeProvider,
         selectedVoiceId: selected,
-        error: null
+        error: null,
+        listUnavailable: voices.length === 0 && action.error ? action.error : null
       };
     }
 
@@ -273,7 +294,8 @@ export function ttsPickerReducer(state: TtsPickerState, action: TtsPickerAction)
         currentVoiceId: null,
         applyingVoiceId: null,
         preview: null,
-        error: null
+        error: null,
+        listUnavailable: null
       };
 
     default:
@@ -471,7 +493,7 @@ export function ttsFooterText(state: TtsPickerState): { text: string; level: "ok
     const total = p.total > 0 ? ` из ${p.total}` : "";
     return { text: `играет ${p.voiceId}: часть ${p.received}${total}…`, level: "warn" };
   }
-  if (state.phase === "empty") return { text: EMPTY_VOICES_TEXT, level: "warn" };
+  if (state.phase === "empty") return { text: ttsEmptyText(state), level: "warn" };
   if (state.phase === "loading") return { text: "жду список голосов от робота…", level: "warn" };
   if (state.selectedVoiceId) return { text: `выбран ${state.selectedVoiceId} — нажмите ПРИМЕНИТЬ`, level: "ok" };
   const page = ttsPageInfo(state);

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created": "2026-12-15",
-  "base_sha": "b31456faee9a46d07f079568e7efdf93e5713dc3",
+  "base_sha": "c0a9ecc46f33c2c6d025257459d234c09e160b45",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -36,7 +36,7 @@
       "methods": 34
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestBridge": {
-      "wmc": 165,
+      "wmc": 163,
       "methods": 59
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestNode": {
