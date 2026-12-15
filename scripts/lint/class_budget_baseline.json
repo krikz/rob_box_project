@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "created": "2026-12-13",
-  "base_sha": "4e4779e04920a3f671351afc4a0a97ab0691b5d9",
+  "created": "2026-12-15",
+  "base_sha": "b31456faee9a46d07f079568e7efdf93e5713dc3",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -28,7 +28,7 @@
       "methods": 17
     },
     "src/rob_box_perception/rob_box_perception/face_recognition.py:FaceRecognizer": {
-      "wmc": 85,
+      "wmc": 82,
       "methods": 15
     },
     "src/rob_box_perception/rob_box_perception/face_store.py:FaceStore": {

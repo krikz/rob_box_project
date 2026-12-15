@@ -308,5 +308,51 @@ def test_log_stats_no_warning_once_alignment_starts_working():
     assert node._logger.warning_lines == []
 
 
+# ---------------------------------------------------------------------------
+# Третья строка - что ворота качества кропа ИЗМЕРИЛИ за период сводки
+# (``face_quality``): счётчик «blurry=8» не говорит, какой была резкость и
+# при какой яркости. Ночь 14.12.2026 на роботе: на рассвете ``dark`` падает,
+# ``blurry`` растёт - тот же кадр стал ярче порога яркости и отбит «резкостью».
+# ---------------------------------------------------------------------------
+
+def _crop_sample(reason, mean, contrast, sharpness, side_px):
+    from rob_box_perception.face_quality import CropSample
+
+    return CropSample(reason, mean, contrast, sharpness, side_px)
+
+
+def test_log_stats_prints_what_the_crop_gates_measured_as_a_third_line():
+    samples = {
+        'ok': (2.0, _crop_sample(None, 131.0, 182.0, 412.0, 148)),
+        'blurry': (9.0, _crop_sample('blurry', 24.0, 31.0, 12.4, 342)),
+    }
+    node = _run_log_stats(_base_stats(crop_samples=samples))
+    summary, diagnostics, crops = node._logger.info_lines
+    assert summary.startswith('[лицо] режим=workshop') and diagnostics.startswith('[лицо] выравнивание:')
+    assert crops == (
+        '[лицо] кроп: годный яркость=131 контраст=182 резкость=412 сторона=148px'
+        ' | отказ blurry яркость=24 контраст=31 резкость=12 сторона=342px'
+    )
+
+
+def test_log_stats_prints_only_crops_seen_within_the_stats_period():
+    period = m.STATS_LOG_PERIOD_SEC
+    samples = {
+        'ok': (period + 1.0, _crop_sample(None, 131.0, 182.0, 412.0, 148)),
+        'dark': (period - 1.0, _crop_sample('dark', 14.0, 21.0, None, 342)),
+    }
+    node = _run_log_stats(_base_stats(crop_samples=samples))
+    assert node._logger.info_lines[2:] == ['[лицо] кроп: отказ dark яркость=14 контраст=21 сторона=342px']
+
+
+@pytest.mark.parametrize('samples', [None, {}, 'stale'])
+def test_log_stats_prints_no_third_line_when_the_gates_saw_nothing_new(samples):
+    if samples == 'stale':
+        samples = {'ok': (3600.0, _crop_sample(None, 131.0, 182.0, 412.0, 148))}
+    stats = _base_stats() if samples is None else _base_stats(crop_samples=samples)
+    node = _run_log_stats(stats)
+    assert len(node._logger.info_lines) == 2
+
+
 if __name__ == '__main__':  # pragma: no cover
     sys.exit(pytest.main([__file__, '-q']))

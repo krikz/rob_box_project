@@ -125,6 +125,7 @@ from rob_box_perception.face_embedding import (
     encode_jpeg,
     sharpness,
 )
+from rob_box_perception.face_quality import CropSamples, judge
 
 try:
     # align_face — issue #2773, пишет параллельно другой агент в этом же
@@ -383,6 +384,8 @@ class FaceRecognizer:
         #: Лица у края кадра, спасённые воротами по точкам (issue #4544): bbox+запас
         #: вылез за кадр, но все 5 точек внутри — глаза на месте. Не отказ.
         self._crop_kept_by_landmarks = 0
+        #: Что ворота качества измерили у последнего годного и последнего отброшенного кропа (``face_quality``).
+        self._crop_samples = CropSamples()
         self._crop_rejected_by_reason: Dict[str, int] = {
             'dark': 0,      # средняя яркость ниже min_crop_mean (issue #2749)
             'flat': 0,      # контраст p95-p5 ниже min_crop_contrast (issue #2749)
@@ -639,13 +642,12 @@ class FaceRecognizer:
         if metrics is None:
             return None
         mean, contrast = metrics
-        if mean < self._min_crop_mean:
-            return 'dark'
-        if contrast < self._min_crop_contrast:
-            return 'flat'
-        if sharpness(crop) < self._min_sharpness:
-            return 'blurry'
-        return None
+        # Сами проверки - ``face_quality.judge`` (тот же порядок: темно -> плоско -> смазано); ``sharpness``
+        # берётся из этого модуля в момент вызова. Что ворота измерили, уходит в сводку ноды.
+        sample = judge(crop, mean, contrast, self._min_crop_mean, self._min_crop_contrast, self._min_sharpness,
+                       sharpness)
+        self._crop_samples.note(sample)
+        return sample.reason
 
     def _align_or_fallback(
         self,
@@ -1046,6 +1048,8 @@ class FaceRecognizer:
             'crop_rejected_by_reason': dict(self._crop_rejected_by_reason),
             # Issue #4544 — лица у края кадра, пропущенные по точкам (глаза в кадре).
             'crop_kept_by_landmarks': self._crop_kept_by_landmarks,
+            # Измеренные яркость, контраст и резкость последнего годного и последнего отброшенного кропа.
+            'crop_samples': self._crop_samples.view(),
             # Issue #2773 — как часто эмбеддер получил выровненный по
             # landmarks вход против фолбека на crop_face.
             'align_used_total': self._align_used_total,
