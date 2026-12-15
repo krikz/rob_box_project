@@ -121,6 +121,38 @@ def test_sandbox_router_in_hil_runs_the_fixed_zenoh_of_the_robot():
     assert in_conf.group(1) == default.group(1)
 
 
+def test_hil_camera_of_the_sim_is_one_switch_for_the_sensor_and_the_stream():
+    """Камера сима в HIL (шаг 2b плана HIL): один выключатель SIM_CAMERA включает и сенсор в URDF (окружение
+    контейнера gazebo, его читает rob_box.xacro), и мост с JPEG-потоком (аргумент launch). По умолчанию выключена."""
+    env = _merged_env(SIM_BASE["gazebo"], SIM_HIL["gazebo"])
+    assert env["SIM_CAMERA"] == "${SIM_CAMERA:-false}"
+    command = SIM_HIL["gazebo"]["command"]
+    assert "camera:=${SIM_CAMERA:-false}" in command
+    assert "camera_stream_hz:=${SIM_CAMERA_STREAM_HZ:-5}" in command
+    assert "camera_stream_quality:=${SIM_CAMERA_STREAM_QUALITY:-70}" in command
+    # Аргументы идут после world:= — их получает hil_run.sh и отдаёт ros2 launch как есть.
+    assert command.index("camera:=${SIM_CAMERA:-false}") > command.index("/hil_run.sh")
+
+
+def test_camera_sensor_size_and_rate_reach_the_urdf_with_its_own_defaults():
+    """Частоту и размер кадра сенсора xacro читает из окружения контейнера: compose их туда кладёт, умолчания —
+    те же числа, что в rob_box.xacro; в hil.conf — те же (иначе «выключено» и «включено без настройки» разошлись бы)."""
+    xacro = (REPO_ROOT / "src" / "rob_box_description" / "urdf" / "rob_box.xacro").read_text(encoding="utf-8")
+    conf = HIL_CONF.read_text(encoding="utf-8")
+    env = _env(SIM_BASE["gazebo"])
+    for name, hil_name in (
+        ("SIM_CAMERA_HZ", "HIL_SIM_CAMERA_HZ"),
+        ("SIM_CAMERA_WIDTH", "HIL_SIM_CAMERA_WIDTH"),
+        ("SIM_CAMERA_HEIGHT", "HIL_SIM_CAMERA_HEIGHT"),
+    ):
+        in_xacro = re.search(rf"\$\(optenv {name} (\d+)\)", xacro)
+        assert in_xacro, name
+        assert env[name] == f"${{{name}:-{in_xacro.group(1)}}}", name
+        in_conf = re.search(rf'^: "\$\{{{hil_name}:=(\d+)\}}"$', conf, re.M)
+        assert in_conf and in_conf.group(1) == in_xacro.group(1), hil_name
+    assert re.search(r'^: "\$\{HIL_SIM_CAMERA:=false\}"$', conf, re.M)
+
+
 def test_base_sim_mode_stays_isolated():
     # Боевой режим сима не меняется: ID sim, сети нет.
     assert _env(SIM_BASE["zenoh-router"])["ROBOT_ID"] == "sim"

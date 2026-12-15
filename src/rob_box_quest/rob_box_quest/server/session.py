@@ -143,7 +143,18 @@ CLIENT_PING_INTERVAL_S = 5.0  # client → server ожидаемая часто�
 # Нет ping дольше этого — close (ws_server._watchdog_loop).
 # Живой клиент шлёт JSON_CMD{cmd:ping}; JSON_EVENT{type:ping} тоже кормит
 # сторож (старые шлемы). Интервал (connection.ts, 200 мс) строго меньше.
-WATCHDOG_TIMEOUT_S = 0.6
+#
+# 1,5 с — решение владельца 14.12.2026 (issue #5579; до этого 0,6 с). Точка доступа площадки уходит с канала на
+# 0,5–0,8 с, и при пороге 0,6 с каждая вторая такая заминка рвала сеанс: вход заново, подписки заново, 2–4 с без
+# картинки. Тем же числом заведён сторож моста (quest_node: аварийный стоп, блокировка руля, отмена цели,
+# поставленной с мостика) — иначе он закрывал бы сеанс раньше сторожа сеанса.
+#
+# На остановку робота под рулём порог не влияет: команды руля гаснут через DEADMAN_TIMEOUT_S (core/teleop.py,
+# 0,5 с), вход `quest` в twist_mux — через 0,5 с, руль у арбитра слетает по его сторожу heartbeat (0,5 с).
+WATCHDOG_TIMEOUT_S = 1.5
+# Шаг, с которым сторож сеанса проверяет тишину. Раньше шаг был половиной порога — те же 0,3 с; половина от 1,5 с
+# дала бы опоздание до 0,75 с.
+WATCHDOG_CHECK_PERIOD_S = 0.3
 
 
 @dataclass
@@ -192,6 +203,11 @@ class ClientSession:
     # молчал клиент, у сервера больше — ping задержала сеть.
     last_report_monotonic: Optional[float] = None
     report_ping_gap_s: float = 0.0
+    # Журнал страницы клиента (``client_journal``, issue #5672): начало минутного окна, сколько строк в нём записано
+    # и сколько отброшено сверх нормы (``server/client_journal.py``).
+    journal_window_started_monotonic: Optional[float] = None
+    journal_lines_in_window: int = 0
+    journal_dropped_in_window: int = 0
 
     def is_open(self) -> bool:
         return self.state != SessionState.CLOSED

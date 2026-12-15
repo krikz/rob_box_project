@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 import types
 
 import pytest
@@ -32,6 +33,7 @@ except ImportError:
 from rob_box_llm.provider import LLMResponse  # noqa: E402
 from rob_box_voice import dialog_node as dn  # noqa: E402
 from rob_box_voice.core import dialog_v2_parity as parity  # noqa: E402
+from rob_box_voice.core import quiet_start  # noqa: E402
 from rob_box_dialog import knowledge as kn, phrases  # noqa: E402
 from rob_box_dialog.startup import ReadinessWatch, assess  # noqa: E402
 
@@ -428,3 +430,82 @@ def test_startup_greeting_off_by_zero(monkeypatch):
     params = {"startup_greeting_sec": 0.0}
     made.get_parameter = lambda name: types.SimpleNamespace(value=params[name])
     assert parity.arm_startup_greeting(made) is None
+
+
+# -- тихий старт (#5725): отметка выкатки, при которой робот после перезапуска не заговаривает первым -------------
+
+BOARD_BOOT = "b2cecf69-226e-4ab5-b287-254441f76064"
+
+
+def _write_mark(tmp_path, *, until_in_s=600.0, boot=BOARD_BOOT):
+    (tmp_path / "quiet_start.json").write_text(
+        json.dumps({"until_epoch": time.time() + until_in_s, "boot_id": boot, "set_by": "vector2",
+                    "reason": "созвон владельца"}, ensure_ascii=False), encoding="utf-8")
+
+
+@pytest.fixture()
+def mark_dir(monkeypatch, tmp_path):
+    """Место отметки и номер загрузки платы — во временном каталоге; самой отметки ещё нет."""
+    (tmp_path / "boot_id").write_text(BOARD_BOOT + "\n", encoding="ascii")
+    monkeypatch.setattr(quiet_start, "MARK_FILE", str(tmp_path / "quiet_start.json"))
+    monkeypatch.setattr(quiet_start, "BOOT_ID_FILE", str(tmp_path / "boot_id"))
+    return tmp_path
+
+
+@pytest.fixture()
+def quiet_mark(mark_dir):
+    """Живая отметка стоит до старта узла — как у выкатки: она пишет файл перед остановкой контейнера."""
+    _write_mark(mark_dir)
+    return mark_dir
+
+
+def _log_lines(made):
+    return [str(call.args[0]) for call in made.get_logger().info.call_args_list]
+
+
+def test_node_started_under_quiet_mark_arms_no_startup_greeting(quiet_mark, node):
+    assert node._startup_greeting is None and _startup_timer(node) == []
+    assert _published(node, "/voice/expression/request") == [] and _said(node) == []
+    (line,) = [text for text in _log_lines(node) if "quiet_start" in text]
+    assert "quiet_start=on до " in line and "vector2" in line and "созвон владельца" in line
+
+
+@pytest.mark.parametrize("mark", [{"until_in_s": -1.0}, {"boot": "0f0f0f0f-0000-4000-8000-000000000000"}],
+                         ids=["deadline_passed", "board_rebooted"])
+def test_dead_quiet_mark_leaves_startup_greeting_as_usual_and_says_why(mark_dir, node, mark):
+    _write_mark(mark_dir, **mark)
+    timers = len(_startup_timer(node))
+    greeting = parity.arm_startup_greeting(node)
+    assert greeting is not None and len(_startup_timer(node)) == timers + 1
+    assert [text for text in _log_lines(node) if "quiet_start=off (" in text]
+    assert not [text for text in _log_lines(node) if "quiet_start=on" in text]
+
+
+def test_without_mark_file_startup_greeting_is_armed_and_log_is_silent_about_it(mark_dir, node):
+    assert node._startup_greeting is not None and len(_startup_timer(node)) == 1
+    assert not [text for text in _log_lines(node) if "quiet_start" in text]
+
+
+def test_quiet_mark_mutes_meeting_greeting_and_it_is_not_burnt(mark_dir, node):
+    _write_mark(mark_dir)  # отметку можно поставить и при работающем узле
+    assert parity.on_vision_event(node, _face()) is None
+    assert _said(node) == [] and node._session.snapshot.top("GreetingReply") is None
+    (line,) = [text for text in _log_lines(node) if "quiet_start" in text]
+    assert "quiet_start=on до " in line and "Денис" in line
+    (mark_dir / "quiet_start.json").unlink()  # сняли раньше срока: следующая встреча здоровается
+    phrase = parity.on_vision_event(node, _face())
+    assert phrase and "Денис" in phrase and len(_said(node)) == 1
+
+
+def test_mark_is_read_only_when_a_greeting_is_due(mark_dir, node, monkeypatch):
+    # Колбэк лиц горячий (~5 событий в секунду на человека): файл отметки читают, только когда пора здороваться.
+    reads = []
+    real_read = quiet_start.read
+    monkeypatch.setattr(quiet_start, "read", lambda *args, **kwargs: reads.append(1) or real_read(*args, **kwargs))
+    person = types.SimpleNamespace(event_type="person", attributes_json="{}", source_camera="oak_d")
+    assert parity.on_vision_event(node, person) is None
+    assert parity.on_vision_event(node, _face(name="", person_id="x")) is None
+    assert parity.on_vision_event(node, _face(person_id="new", count=1)) is None
+    assert reads == []
+    assert parity.on_vision_event(node, _face()) is not None and reads == [1]
+    assert parity.on_vision_event(node, _face()) is None and reads == [1]  # тот же день: здороваться не пора

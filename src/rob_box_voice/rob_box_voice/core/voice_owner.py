@@ -13,12 +13,28 @@ from __future__ import annotations
 import json
 import os
 import types
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 
 from rob_box_dialog_host.tts_voice_registry import PROVIDER_VOICES, find_voice, resolve_voice
 
 #: Провайдеры, чей голос можно выбрать, — ключи каталога голосов (один источник; Химера с #5492).
 PROVIDERS = tuple(PROVIDER_VOICES)
+#: Причина ``/voice/tts/provider_state``, с которой владелец объявляет смену голоса робота (:meth:`VoiceOwner._apply`).
+VOICE_CHANGED = "voice_changed"
+
+
+def robot_voice_of(node: Any, provider: str, default: str, reason: str = "", voice: Optional[str] = None) -> str:
+    """Голос РОБОТА у провайдера ``provider`` для ``/voice/tts/provider_state`` (#5819) - выбор владельца голоса, а не
+    голос последней реплики: у роли сказки он свой, и читателям (каталог ролей, ``tts_context`` модели) он не нужен.
+
+    Выбор лежит в ``VoiceOwner.state`` (он же переживает рестарт). В самом объявлении смены (``reason`` -
+    :data:`VOICE_CHANGED`) новый голос приходит аргументом ``voice``: состояние владелец обновляет после него. У
+    провайдера, для которого выбора нет (звучит запасной после сбоя основного), - ``default``."""
+    if reason == VOICE_CHANGED and voice:
+        return voice
+    state = getattr(getattr(node, "_voice_owner", None), "state", None) or {}
+    chosen = state.get("applied") if state.get("provider") == provider else None
+    return str(chosen or default)
 
 
 def engine_refusal(node: Any, provider: str) -> str:
@@ -129,4 +145,4 @@ class VoiceOwner:
         param_name, display = self._node._param_for_set_voice_provider(provider)
         self._node._apply_set_voice(param_name, display, provider, voice, source)
         engine_chosen(self._node, provider)
-        self._node._publish_provider_state("voice_changed", provider=provider, voice=voice)
+        self._node._publish_provider_state(VOICE_CHANGED, provider=provider, voice=voice)

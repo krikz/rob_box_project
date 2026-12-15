@@ -6,7 +6,8 @@ import {
   LOCAL_COSTMAP_MAX_AGE_MS,
   LOCAL_PATH_MAX_AGE_MS,
   PATH_MAX_AGE_MS,
-  createNavLayer
+  createNavLayer,
+  type NavPlan
 } from "../src/nav/nav_layer";
 import { encodeCostmapLocal, encodeLocalPath, encodeNavPath } from "../src/dev/sim_encoders";
 import type { Pose2D, SceneXz } from "../src/nav/nav_frames";
@@ -353,3 +354,206 @@ describe("nav_layer: слои местной навигации (issue #5660)", 
   });
 });
 
+describe("nav_layer: сохранённые точки на карте (issue #5698)", () => {
+  const waypointsEvent = (points: unknown) => ({ type: "nav_waypoints", map: "этаж", points, ts_ms: 1 });
+  const twoPoints = [
+    { name: "холл", x: 10, y: 9, yaw: 0 },
+    { name: "вход", x: 13, y: 5, yaw: 0 }
+  ];
+
+  it("точки из map ложатся в сцену по позе робота и едут вместе с ней", () => {
+    const { nav } = setup(); // робот в (10, 5), смотрит на север
+    expect(nav.handleEvent(waypointsEvent(twoPoints))).toBe(true);
+    const placed = nav.overlay.waypoints.placements();
+    expect(placed).toHaveLength(2);
+    // «холл» в 4 м к северу — это 4 м впереди робота (−Z); «вход» в 3 м к востоку — справа (+X).
+    expect(placed[0].x).toBeCloseTo(0, 6);
+    expect(placed[0].z).toBeCloseTo(-4, 6);
+    expect(placed[1].x).toBeCloseTo(3, 6);
+    expect(placed[1].z).toBeCloseTo(0, 6);
+    expect(nav.overlay.waypoints.visibleCount()).toBe(2);
+
+    // Робот проехал 2 м на север: «холл» стал ближе, «вход» ушёл назад.
+    nav.setPose({ x: 10, y: 7, yaw: Math.PI / 2 });
+    const moved = nav.overlay.waypoints.placements();
+    expect(moved[0].z).toBeCloseTo(-2, 6);
+    expect(moved[1].z).toBeCloseTo(2, 6);
+  });
+
+  it("пустой список убирает метки; битое событие прежних не стирает", () => {
+    const { nav } = setup();
+    nav.handleEvent(waypointsEvent(twoPoints));
+    expect(nav.handleEvent(waypointsEvent("не список"))).toBe(true);
+    expect(nav.overlay.waypoints.visibleCount()).toBe(2);
+    nav.handleEvent(waypointsEvent([]));
+    expect(nav.overlay.waypoints.visibleCount()).toBe(0);
+  });
+
+  it("без позы робота меток нет: класть их некуда; поза пришла — метки встают", () => {
+    const nav = createNavLayer({ send: () => true });
+    nav.handleEvent(waypointsEvent(twoPoints));
+    expect(nav.overlay.waypoints.visibleCount()).toBe(0);
+    nav.setPose({ x: 10, y: 5, yaw: Math.PI / 2 });
+    expect(nav.overlay.waypoints.visibleCount()).toBe(2);
+    nav.setPose(null);
+    expect(nav.overlay.waypoints.visibleCount()).toBe(0);
+  });
+
+  it("связь потеряна — метки остаются: это места, а не состояние робота", () => {
+    const { nav } = setup();
+    nav.handleEvent(waypointsEvent(twoPoints));
+    nav.onDisconnected();
+    expect(nav.overlay.waypoints.visibleCount()).toBe(2);
+  });
+});
+
+// ── issue #5766: план для панели «КАРТА» и цель с неё ────────────────────
+
+describe("nav_layer: план этажа и цель с него (issue #5766)", () => {
+  function setupPlan(link = true) {
+    let t = 1000;
+    const sent: Record<string, unknown>[] = [];
+    const notes: string[] = [];
+    const plans: NavPlan[] = [];
+    const nav = createNavLayer({
+      send: (cmd) => {
+        if (link) sent.push(cmd as unknown as Record<string, unknown>);
+        return link;
+      },
+      notify: (text) => notes.push(text),
+      onPlan: (plan) => plans.push(plan),
+      now: () => t
+    });
+    return { nav, sent, notes, plans, advance: (ms: number) => (t += ms) };
+  }
+  const HALL = { name: "холл", x: 10, y: 9, yaw: 0.5 };
+  const waypointsEvent = (points: unknown) => ({ type: "nav_waypoints", map: "этаж", points, ts_ms: 1 });
+
+  it("план несёт позу, точки и путь в кадре map — как прислал робот, а не как лежит в сцене", () => {
+    const { nav, plans } = setupPlan();
+    nav.setPose({ x: 10, y: 5, yaw: Math.PI / 2 });
+    nav.handleEvent(waypointsEvent([HALL]));
+    nav.ingestPathPayload(mapPath(NORTH_PATH));
+    const plan = plans.at(-1)!;
+    expect(plan.robot).toEqual({ x: 10, y: 5, yaw: Math.PI / 2 });
+    expect(plan.waypoints).toEqual([HALL]);
+    expect(plan.path).toEqual(NORTH_PATH);
+    expect(plan.goal).toBeNull();
+    expect(plan.nav).toBeNull();
+  });
+
+  it("план приходит на каждое обновление слоя: позу, точки, путь", () => {
+    const { nav, plans } = setupPlan();
+    nav.setPose({ x: 10, y: 5, yaw: 0 });
+    expect(plans).toHaveLength(1);
+    nav.handleEvent(waypointsEvent([HALL]));
+    expect(plans).toHaveLength(2);
+    nav.ingestPathPayload(mapPath(NORTH_PATH));
+    expect(plans).toHaveLength(3);
+    nav.setPose(null);
+    expect(plans.at(-1)!.robot).toBeNull();
+    // Без позы путь положить некуда — как на полу; точки остаются: это места, а не состояние робота.
+    expect(plans.at(-1)!.path).toEqual([]);
+    expect(plans.at(-1)!.waypoints).toEqual([HALL]);
+  });
+
+  it("цель с плана уходит как есть: точка и курс в map, без пересчёта через позу робота", () => {
+    const { nav, sent } = setupPlan();
+    nav.setPose({ x: 10, y: 5, yaw: Math.PI / 2 });
+    nav.sendGoalMap({ x: 22.5, y: -3, yaw: 1.2 });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ cmd: "nav_goal", frame: "map", x: 22.5, y: -3, yaw: 1.2, seq: 1 });
+    // Следующая цель — следующий номер.
+    nav.sendGoalMap({ x: 1, y: 2, yaw: 0 });
+    expect(sent[1].seq).toBe(2);
+  });
+
+  it("курс цели приводится к (−π; π]", () => {
+    const { nav, sent } = setupPlan();
+    nav.setPose({ x: 0, y: 0, yaw: 0 });
+    nav.sendGoalMap({ x: 1, y: 1, yaw: 4 });
+    expect(sent[0].yaw as number).toBeCloseTo(4 - 2 * Math.PI, 9);
+  });
+
+  it("позы нет или она устарела — цель с плана не уходит, оператору сказано почему", () => {
+    const { nav, sent, notes, advance } = setupPlan();
+    nav.sendGoalMap({ x: 1, y: 1, yaw: 0 });
+    expect(sent).toHaveLength(0);
+    expect(notes.at(-1)).toMatch(/нет свежей позы/);
+    nav.setPose({ x: 0, y: 0, yaw: 0 });
+    advance(5000);
+    nav.sendGoalMap({ x: 1, y: 1, yaw: 0 });
+    expect(sent).toHaveLength(0);
+    expect(notes).toHaveLength(2);
+  });
+
+  it("связи нет — цель не ушла, сказано; номер цели не занят живой целью", () => {
+    const { nav, notes, plans } = setupPlan(false);
+    nav.setPose({ x: 0, y: 0, yaw: 0 });
+    nav.sendGoalMap({ x: 1, y: 1, yaw: 0 });
+    expect(notes.at(-1)).toMatch(/нет связи/);
+    expect(plans.at(-1)!.goal).toBeNull();
+  });
+
+  it("живая цель видна на плане с курсом; строка навигации — та же, что на статусе мостика", () => {
+    const { nav, sent, plans } = setupPlan();
+    nav.setPose({ x: 10, y: 5, yaw: Math.PI / 2 });
+    nav.sendGoalMap({ x: 10, y: 7, yaw: 0.3 });
+    const seq = sent[0].seq as number;
+    // Цель отправлена, ответа ещё нет: на плане она уже стоит.
+    expect(plans.at(-1)!.goal).toEqual({ x: 10, y: 7, yaw: 0.3 });
+    expect(plans.at(-1)!.nav?.live).toBe(true);
+    nav.handleEvent({ type: "nav_goal_ack", seq, ts_ms: 1 });
+    nav.handleEvent({ type: "nav_status", state: "active", seq, x: 10, y: 7, yaw: 0.3, distance_remaining: 1.96, ts_ms: 2 });
+    expect(plans.at(-1)!.nav).toEqual({ text: "ЕДЕТ 2.0 м", live: true });
+    expect(plans.at(-1)!.goal).toEqual({ x: 10, y: 7, yaw: 0.3 });
+  });
+
+  it("итог цели держится на плане столько же, сколько на статусе, и гаснет без новой позы", () => {
+    const { nav, sent, plans, advance } = setupPlan();
+    nav.setPose({ x: 10, y: 5, yaw: Math.PI / 2 });
+    nav.sendGoalMap({ x: 10, y: 7, yaw: 0 });
+    const seq = sent[0].seq as number;
+    nav.handleEvent({ type: "nav_goal_ack", seq, ts_ms: 1 });
+    nav.handleEvent({ type: "nav_status", state: "succeeded", seq, x: 10, y: 7, yaw: 0, ts_ms: 3 });
+    expect(plans.at(-1)!.goal).toBeNull();
+    expect(plans.at(-1)!.nav).toEqual({ text: "ПРИЕХАЛ", live: false });
+    advance(9_000);
+    nav.updatePointer(null, false);
+    expect(plans.at(-1)!.nav).toEqual({ text: "ПРИЕХАЛ", live: false });
+    const before = plans.length;
+    advance(2_000);
+    // Поз больше не было: итог гаснет по кадру указателя, как строка на статусе.
+    nav.updatePointer(null, false);
+    expect(plans.length).toBe(before + 1);
+    expect(plans.at(-1)!.nav).toBeNull();
+    // Дальше кадры указателя план не дёргают.
+    nav.updatePointer(null, false);
+    expect(plans.length).toBe(before + 1);
+  });
+
+  it("отказ сервера виден на плане причиной", () => {
+    const { nav, sent, plans } = setupPlan();
+    nav.setPose({ x: 0, y: 0, yaw: 0 });
+    nav.sendGoalMap({ x: 1, y: 1, yaw: 0 });
+    nav.handleEvent({ type: "nav_goal_nack", seq: sent[0].seq, reason: "emergency_active", ts_ms: 1 });
+    expect(plans.at(-1)!.goal).toBeNull();
+    expect(plans.at(-1)!.nav).toEqual({ text: "НЕ ПРИНЯТО: аварийный стоп", live: false });
+  });
+
+  it("путь чужой цели на плане — пока свежий", () => {
+    const { nav, plans, advance } = setupPlan();
+    nav.setPose({ x: 10, y: 5, yaw: 0 });
+    nav.ingestPathPayload(mapPath(NORTH_PATH));
+    expect(plans.at(-1)!.path).toEqual(NORTH_PATH);
+    advance(PATH_MAX_AGE_MS + 100);
+    nav.updatePointer(null, false);
+    expect(plans.at(-1)!.path).toEqual([]);
+  });
+
+  it("слой без слушателя плана работает как раньше", () => {
+    const nav = createNavLayer({ send: () => true });
+    nav.setPose({ x: 0, y: 0, yaw: 0 });
+    expect(() => nav.sendGoalMap({ x: 1, y: 1, yaw: 0 })).not.toThrow();
+  });
+});

@@ -92,6 +92,8 @@ export interface HelloMsg {
   client_version: string;
   capabilities: string[];
   session_pin: string;
+  /** Имя сборки страницы (#5721, `diag/page_build.ts`); поля нет — страница своей сборки не знает. */
+  build?: string;
 }
 
 export interface WelcomeMsg {
@@ -99,6 +101,8 @@ export interface WelcomeMsg {
   session_id: string;
   server_time_ms: number;
   robot_status?: Record<string, unknown>;
+  /** Имя сборки клиента, которую отдаёт консоль (#5721); поля нет — консоль её не знает. */
+  client_build?: string;
 }
 
 // ──────────────────── Subscribe / Unsubscribe (control frames) ────────────────────
@@ -108,6 +112,8 @@ export interface SubscribeMsg {
   quality?: "low" | "med" | "high";
   /** Лимит кадров/с на поток (issue #3150); поля нет — без лимита. */
   max_hz?: number;
+  /** Наибольшая ширина кадра камеры, точек (issue #5788); поля нет — кадр как есть. */
+  max_width?: number;
 }
 
 export interface UnsubscribeMsg {
@@ -231,6 +237,14 @@ export type JsonEvent =
       lines: TarsPanelLogLine[];
       url: string;
       error: string;
+      ts_ms: number;
+    }
+  // issue #5698 — сохранённые точки навигации активной карты реестра, в `map`
+  // (core/waypoints.py): при изменении и раз в 5 с. Пустой список — меток нет.
+  | {
+      type: "nav_waypoints";
+      map: string;
+      points: { name: string; x: number; y: number; yaw: number }[];
       ts_ms: number;
     }
   | { type: string; ts_ms?: number; [k: string]: unknown };

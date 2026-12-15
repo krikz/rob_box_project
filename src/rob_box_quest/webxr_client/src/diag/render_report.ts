@@ -4,7 +4,7 @@
 // Сервер не видит того, что видно только из шлема: сколько длится кадр, были
 // ли заливки текстур посреди отрисовки (причина ряби в левом глазу) и на
 // сколько опаздывал таймер ping в главном потоке (сторож сеанса рвёт
-// соединение после 0,6 с тишины — молчал клиент или ping задержала сеть).
+// соединение после 1,5 с тишины — молчал клиент или ping задержала сеть).
 // Клиент копит замеры и раз в десять секунд отдаёт сводку; сервер пишет её
 // строкой в журнал узла — читать можно, не снимая шлема.
 //
@@ -40,6 +40,12 @@ export interface ReportInputs {
   xr: XrSnapshot;
   /** Занято кучей JS, МБ — если браузер отдаёт. */
   heapMb?: number;
+  /** Ошибок страницы с её загрузки, нарастающим итогом (issue #5672); в сводку идёт прирост. */
+  errorsTotal?: number;
+  /** Входов заново с загрузки страницы (issue #5672). */
+  reconnects?: number;
+  /** Сколько программ шейдеров собрано у рендерера сейчас (issue #5805). */
+  programs?: number;
 }
 
 /**
@@ -86,6 +92,8 @@ export class RenderReportCollector {
   private lastFrameMs: number | null = null;
   private windowStartMs: number | null = null;
   private uploadsBefore: UploadCounters = { total: 0, late: 0, bytes: 0, worstFrameBytes: 0 };
+  /** Сколько ошибок страницы уже ушло в сводках. Окно без кадров сводки не даёт — его ошибки ждут следующей. */
+  private errorsReported = 0;
 
   /**
    * Кадр нарисован: момент начала кадра и сколько заняла отрисовка.
@@ -168,6 +176,17 @@ export class RenderReportCollector {
     }
     if (inputs.xr.visibility !== undefined) report.visibility = inputs.xr.visibility;
     if (inputs.heapMb !== undefined && Number.isFinite(inputs.heapMb)) report.heap_mb = round1(inputs.heapMb);
+    if (inputs.errorsTotal !== undefined && Number.isFinite(inputs.errorsTotal)) {
+      report.errors = Math.max(0, Math.round(inputs.errorsTotal - this.errorsReported));
+      this.errorsReported = inputs.errorsTotal;
+    }
+    if (inputs.reconnects !== undefined && Number.isFinite(inputs.reconnects)) {
+      report.reconnects = Math.max(0, Math.round(inputs.reconnects));
+    }
+    // Число программ шейдеров — как есть, не прирост: по соседним сводкам видно, в каком окне оно выросло.
+    if (inputs.programs !== undefined && Number.isFinite(inputs.programs)) {
+      report.programs = Math.max(0, Math.round(inputs.programs));
+    }
     return report;
   }
 }
@@ -182,6 +201,12 @@ export interface ReportSources {
   xrSnapshot(): XrSnapshot;
   /** Самая долгая пауза таймера ping с прошлого вызова, мс (`Connection.takePingGapMaxMs()`). */
   takePingGapMaxMs(): number;
+  /** Ошибок страницы с её загрузки, нарастающим итогом (issue #5672). */
+  errorsTotal?(): number;
+  /** Входов заново с загрузки страницы (issue #5672). */
+  reconnects?(): number;
+  /** Сколько программ шейдеров собрано у рендерера (`CaptainBridgeHandle.shaderPrograms()`, issue #5805). */
+  programs?(): number;
 }
 
 /** Занято кучей JS, МБ. Отдаёт только Chromium (`performance.memory`); иначе `undefined`. */
@@ -204,6 +229,9 @@ export function buildClientReport(collector: RenderReportCollector, sources: Rep
     },
     pingGapMaxMs: sources.takePingGapMaxMs(),
     xr: sources.xrSnapshot(),
-    heapMb: usedHeapMb()
+    heapMb: usedHeapMb(),
+    errorsTotal: sources.errorsTotal?.(),
+    reconnects: sources.reconnects?.(),
+    programs: sources.programs?.()
   });
 }

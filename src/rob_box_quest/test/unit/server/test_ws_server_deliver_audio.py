@@ -119,7 +119,7 @@ async def _send_ping(ws) -> None:
 
 
 async def _keep_alive(ws, *, interval_s: float = 0.2):
-    """Background-task: пингуем сервер чаще WATCHDOG_TIMEOUT_S/2 (~0.3 с).
+    """Background-task: пингуем сервер заведомо чаще WATCHDOG_TIMEOUT_S.
 
     Без этого TestClient+сервер закрывают соединение по watchdog, и
     доставленные JSON_EVENT'ы теряются (мы их просто не успеваем прочитать).

@@ -107,6 +107,7 @@ ERR_LOAD_CELL = 1 << 5
 ERR_TX_DROPPED = 1 << 6
 ERR_RX_ERRORS = 1 << 7
 ERR_WATCHDOG_RESET = 1 << 8
+ERR_ADC_REFERENCE = 1 << 9
 
 ERROR_NAMES = {
     ERR_TEMP_MUX: 'temp_mux',
@@ -118,12 +119,17 @@ ERROR_NAMES = {
     ERR_TX_DROPPED: 'tx_dropped',
     ERR_RX_ERRORS: 'rx_errors',
     ERR_WATCHDOG_RESET: 'watchdog_reset',
+    ERR_ADC_REFERENCE: 'adc_reference',
 }
 
 
 def error_names(errors: int) -> List[str]:
-    """Имена поднятых битов ошибок, по возрастанию бита."""
-    return [name for bit, name in sorted(ERROR_NAMES.items()) if errors & bit]
+    """Имена поднятых битов ошибок, по возрастанию бита.
+
+    Бит, которого этот разбор не знает, называется ``bitN``: прошивка новее хоста, и её ошибку
+    нельзя молча потерять.
+    """
+    return [ERROR_NAMES.get(1 << bit, f'bit{bit}') for bit in range(16) if errors & (1 << bit)]
 
 
 @dataclass(frozen=True)

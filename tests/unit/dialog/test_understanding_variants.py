@@ -62,6 +62,23 @@ def test_a_slice_depends_on_the_phrase_control():
         names(tools_view.available_tools(snap, text="Робот, включи сирену"))
 
 
+def test_variants_keep_the_trip_stop_on_the_way():
+    """Робот в пути - состояние, а не слова (rob_box_project#5524): срезы B, Bn и C стоп поездки не теряют, а движок
+    хода передаёт им признак тем же аргументом, что настоящему срезу."""
+    snap = snapshot()
+    wide, narrow = uv.full_slice(), uv.narrow_slice()
+    assert kn.STOP_TOOL not in names(narrow(snap, None, kn.AGENTS[0], "Робот, подожди"))
+    assert kn.STOP_TOOL in names(narrow(snap, None, kn.AGENTS[0], "Робот, подожди", moving=True))
+    assert kn.STOP_TOOL in names(wide(snap, None, kn.AGENTS[0], "Робот, подожди", moving=True))
+    for route in (None, (uv.NO_GROUP, True), ("music", True), ("music", False)):
+        routed = uv.routed_slice(lambda route=route: route, wide, narrow)
+        offered = names(routed(snap, None, kn.AGENTS[0], "Робот, подожди", moving=True))
+        assert kn.STOP_TOOL in offered and len(offered) == len(set(offered)), route
+    chosen = uv.routed_slice(lambda: ("music", True), wide, narrow)
+    assert kn.STOP_TOOL not in names(chosen(snap, None, kn.AGENTS[0], "Робот, подожди"))
+    assert len(names(chosen(snap, None, kn.AGENTS[0], "Робот, подожди", moving=True))) <= kn.TOOLS_VISIBLE_MAX
+
+
 @pytest.mark.parametrize("music", [False, True])
 def test_b_slice_does_not_depend_on_the_phrase(music):
     snap = snapshot(music=music)

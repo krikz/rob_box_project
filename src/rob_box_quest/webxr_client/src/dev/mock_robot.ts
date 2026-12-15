@@ -67,6 +67,8 @@ export interface MockSubscription {
   request: Record<string, unknown>;
   /** SUBSCRIBE.max_hz после нормализации (parseMaxHz); null — без лимита. */
   maxHz: number | null;
+  /** SUBSCRIBE.max_width после нормализации (parseMaxWidth); null — кадр как есть (issue #5788). */
+  maxWidth: number | null;
   nextDueMs: number;
   /** Кадр ещё кодируется (async-камера) — следующий не начинаем. */
   busy: boolean;
@@ -110,10 +112,27 @@ export interface MockRobotOptions {
   latencyMs?: number;
   /** Шаг физики, мс. */
   physicsStepMs?: number;
+  /** Имя сборки клиента для `WELCOME.client_build` (#5721); `null` — «консоль» её не называет. */
+  clientBuild?: string | null;
+  /** Что «узел консоли» говорит о службе руля и режимов (#5817); по умолчанию она видна. */
+  supervisorService?: "ok" | "missing" | "unknown";
 }
 
 /** Сколько держится E-STOP в симуляторе (у робота — до нового HELLO). */
 export const SIM_EMERGENCY_HOLD_MS = 3000;
+
+/** Команды супервизору, как их различает мок. */
+export type SimSupervisorOp = "set_mode" | "acquire_floor" | "release_floor" | "get_state";
+
+/** Причина отказа узла, когда служба руля и режимов ему не видна (supervisor_call.py, #5817). */
+export const SIM_SERVICE_UNAVAILABLE = "supervisor_service_unavailable";
+
+/** Код ошибки и имя вызова в причине отказа — как у настоящего узла (ws_server.py, quest_node.py). */
+const SIM_SERVICE_REFUSALS: Record<Exclude<SimSupervisorOp, "get_state">, { code: string; service: string }> = {
+  set_mode: { code: "MODE_CONFLICT", service: "set_avatar_mode" },
+  acquire_floor: { code: "FLOOR_HELD", service: "acquire_floor" },
+  release_floor: { code: "FLOOR_HELD", service: "release_floor" }
+};
 
 const SERVER_STREAM_ID_BASE = 0x1000;
 
@@ -229,12 +248,15 @@ export class MockSession {
     }
     this.authenticated = true;
     this.robot.onSessionHello(this);
-    this.sendJson(FrameType.WELCOME, 0, {
+    const welcome: Record<string, unknown> = {
       server_version: "sim-0.1.0",
       session_id: this.sessionId,
       server_time_ms: this.robot.now(),
-      teleop_floor_held_by: this.sessionId
-    });
+      teleop_floor_held_by: this.robot.teleopHolderFor(this)
+    };
+    // Как узел: поле есть, только когда консоль знает сборку, которую отдаёт.
+    if (this.robot.clientBuild !== null) welcome.client_build = this.robot.clientBuild;
+    this.sendJson(FrameType.WELCOME, 0, welcome);
     this.robot.sendSupervisorState(this);
   }
 
@@ -250,6 +272,8 @@ export class MockSession {
     // Как ws_server: повторный SUBSCRIBE идемпотентен по stream_id, но
     // обновляет лимит частоты (отсутствие max_hz = снять лимит).
     const maxHz = parseMaxHz(msg.max_hz);
+    // Как ws_server: ширина кадра есть только у потоков камер (issue #5788).
+    const maxWidth = topic.startsWith("camera_") ? parseMaxWidth(msg.max_width) : null;
     let sub = this.subscriptions.get(topic);
     if (!sub) {
       sub = {
@@ -258,6 +282,7 @@ export class MockSession {
         quality,
         request: msg,
         maxHz,
+        maxWidth,
         nextDueMs: 0,
         busy: false,
         memo: {}
@@ -266,6 +291,7 @@ export class MockSession {
     } else {
       sub.request = msg;
       sub.maxHz = maxHz;
+      sub.maxWidth = maxWidth;
       sub.quality = quality;
     }
     const ack: Record<string, unknown> = {
@@ -276,6 +302,7 @@ export class MockSession {
       kind: source.kind
     };
     if (maxHz !== null) ack.max_hz = maxHz;
+    if (maxWidth !== null) ack.max_width = maxWidth;
     this.sendEvent(ack);
     source.onSubscribe?.(this.robot, this, sub);
   }
@@ -300,6 +327,30 @@ export class MockRobot {
   readonly latencyMs: number;
   readonly now: () => number;
   cameraRenderer: CameraRenderer | null;
+  /**
+   * Имя сборки клиента, которую «отдаёт консоль» (#5721). Поле можно менять на ходу: следующий WELCOME назовёт
+   * новое — так симулятор показывает замену консоли при открытой странице.
+   */
+  clientBuild: string | null;
+  /**
+   * Видна ли «узлу консоли» служба руля и режимов робота (#5817): идёт в `robot_status.supervisor_service`.
+   * Поле можно менять на ходу — так симулятор показывает, как служба пропала и вернулась.
+   */
+  supervisorService: "ok" | "missing" | "unknown";
+  /**
+   * Руль свободен (#5817). Арбитра мок не изображает, и обычно руль в симуляторе всегда у сеанса. «Консоль»,
+   * запущенная без службы, руль не получала: он свободен и остаётся свободным, когда служба вернулась, — его
+   * берут кликом стика, как у настоящего робота.
+   */
+  private floorFree: boolean;
+
+  /** Голос, которым «робот» говорит сейчас: меняется командой `set_voice` (issue #5827). */
+  activeVoiceId = "sim_robot";
+  /**
+   * Получила ли «консоль» список голосов от «робота» (issue #5831). `false` — меню выбора голоса покажет «робот не
+   * прислал список голосов»: `__robBoxSim.robot.voiceListKnown = false`.
+   */
+  voiceListKnown = true;
 
   /** Последний скан лидара (обновляется в `tick` на 10 Гц). */
   lastScan: SimScan;
@@ -331,6 +382,9 @@ export class MockRobot {
     this.pin = opts.pin ?? null;
     this.latencyMs = opts.latencyMs ?? 0;
     this.cameraRenderer = opts.cameraRenderer ?? null;
+    this.clientBuild = opts.clientBuild ?? null;
+    this.supervisorService = opts.supervisorService ?? "ok";
+    this.floorFree = this.supervisorService === "missing";
     this.physicsStepMs = opts.physicsStepMs ?? 20;
     this.supervisorSinceMs = this.now();
     this.lastScan = scanLidar(this.world, this.state);
@@ -385,6 +439,12 @@ export class MockRobot {
 
   sessionCount(): number {
     return this.sessions.size;
+  }
+
+  /** Событие nav_waypoints: сохранённые точки помещения, в `map` (issue #5698). */
+  waypointsEvent(now: number): Record<string, unknown> {
+    const points = (this.world.waypoints ?? []).map((w) => ({ name: w.name, x: w.x, y: w.y, yaw: w.yaw }));
+    return { type: "nav_waypoints", map: points.length > 0 ? "мастерская" : "", points, ts_ms: now };
   }
 
   /** JSON_EVENT всем подключённым сессиям (nav_status у сервера — так же). */
@@ -462,13 +522,22 @@ export class MockRobot {
   }
 
   // ── supervisor ──
+  /**
+   * Кто держит руль с точки зрения сеанса: он сам или никто (`null`). Сеанс назван так, как его называет настоящий
+   * узел, — `quest:<session_id>` (`make_server_client_id`): голый session_id страница за свой руль не считает, и
+   * таблица статуса симулятора писала «РУЛЬ ЗАНЯТ» при своём руле.
+   */
+  teleopHolderFor(session: MockSession): string | null {
+    return this.floorFree ? null : `quest:${session.sessionId}`;
+  }
+
   sendSupervisorState(session: MockSession): void {
     session.sendFrame(
       FrameType.STATE_UPDATE,
       0,
       encodeSupervisorState({
         mode: this.supervisorMode,
-        teleopHolder: session.sessionId,
+        teleopHolder: this.teleopHolderFor(session),
         voiceHolder: null,
         sinceMs: this.supervisorSinceMs,
         lastEvent: "sim",
@@ -477,11 +546,28 @@ export class MockRobot {
     );
   }
 
-  applySupervisorFrame(session: MockSession, type: FrameType, body: Record<string, unknown>): void {
-    if (type === FrameType.SET_MODE && typeof body.mode === "string") {
-      this.setSupervisorMode(body.mode);
+  /**
+   * Команда супервизору: режим, взять или отдать руль, спросить состояние.
+   *
+   * Режим и руль у настоящего узла идут службой робота. Пока «узел» её не видит (#5817), он отказывает сразу, не
+   * дожидаясь ответа, — тем же кодом и той же причиной, что настоящий (ws_server.py, supervisor_call.py).
+   * Состояние узел отдаёт из своей памяти: оно доходит и без службы.
+   */
+  supervisorCommand(session: MockSession, op: SimSupervisorOp, mode?: string): void {
+    if (op !== "get_state" && this.supervisorService === "missing") {
+      const refusal = SIM_SERVICE_REFUSALS[op];
+      session.sendError(refusal.code, `${SIM_SERVICE_UNAVAILABLE}:${refusal.service}`);
+      return;
     }
+    if (op === "set_mode" && mode !== undefined) this.setSupervisorMode(mode);
+    if (op === "acquire_floor") this.floorFree = false;
     this.sendSupervisorState(session);
+  }
+
+  applySupervisorFrame(session: MockSession, type: FrameType, body: Record<string, unknown>): void {
+    const op: SimSupervisorOp =
+      type === FrameType.SET_MODE ? "set_mode" : type === FrameType.ACQUIRE_FLOOR ? "acquire_floor" : "release_floor";
+    this.supervisorCommand(session, op, typeof body.mode === "string" ? body.mode : undefined);
   }
 
   setSupervisorMode(mode: string): void {
@@ -541,6 +627,8 @@ export class MockRobot {
     if (now - session.lastStateUpdateMs >= 5000) {
       session.lastStateUpdateMs = now;
       this.sendSupervisorState(session);
+      // Точки навигации — тем же шагом, что у сервера (core/waypoints.py, issue #5698).
+      session.sendEvent(this.waypointsEvent(now));
     }
   }
 }
@@ -569,6 +657,21 @@ export function parseMaxHz(raw: unknown): number | null {
   return raw;
 }
 
+/** Границы max_width (stream_size.py MIN_MAX_WIDTH / MAX_MAX_WIDTH). */
+export const MIN_MAX_WIDTH = 160;
+export const MAX_MAX_WIDTH = 4096;
+
+/**
+ * SUBSCRIBE.max_width → точки или null (кадр как есть) — зеркало stream_size.py
+ * parse_max_width: null для отсутствия, bool, не-числа, NaN/inf и значения вне границ.
+ */
+export function parseMaxWidth(raw: unknown): number | null {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+  const width = Math.trunc(raw);
+  if (width < MIN_MAX_WIDTH || width > MAX_MAX_WIDTH) return null;
+  return width;
+}
+
 /** twist_mux: quest timeout 0.5 с — столько телеоп держит приоритет над nav. */
 export const TELEOP_MUX_TIMEOUT_MS = 500;
 
@@ -578,9 +681,26 @@ function num(v: unknown): number {
   return typeof v === "number" && Number.isFinite(v) ? v : 0;
 }
 
-const SIM_VOICES = [
+/**
+ * Голоса мок-«провайдера». Одиннадцать, как у настоящего (yandex — 11, minimax — 10): в меню выбора голоса
+ * помещается страница из пяти, и листание в симуляторе должно быть видно так же, как у робота (issue #5827).
+ */
+export const SIM_VOICES: ReadonlyArray<{
+  voice_id: string;
+  display_name: string;
+  language: string;
+  gender: "female" | "male" | "neutral";
+  provider: string;
+}> = [
   { voice_id: "sim_robot", display_name: "Робот (sim)", language: "ru", gender: "neutral", provider: "sim" },
-  { voice_id: "sim_alt", display_name: "Второй голос (sim)", language: "ru", gender: "female", provider: "sim" }
+  { voice_id: "sim_alt", display_name: "Второй голос (sim)", language: "ru", gender: "female", provider: "sim" },
+  ...Array.from({ length: 9 }, (_, index) => ({
+    voice_id: `sim_voice_${index + 3}`,
+    display_name: `Голос ${index + 3} (sim)`,
+    language: "ru",
+    gender: index % 2 === 0 ? ("male" as const) : ("female" as const),
+    provider: "sim"
+  }))
 ];
 
 export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Object.freeze({
@@ -623,20 +743,35 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
   },
   teleop_heartbeat: () => undefined,
   stop_emergency: ({ robot }) => robot.emergencyStop(),
-  list_voices: ({ session }) =>
+  list_voices: ({ robot, session }) => {
+    // «Консоль» списка от «робота» не получила (issue #5831): пусто и причина, как у настоящего узла.
+    if (!robot.voiceListKnown) {
+      session.sendEvent({ type: "voice_list", voices: [], active_provider: "", active_voice: "", error: "tts_unreachable" });
+      return;
+    }
     session.sendEvent({
       type: "voice_list",
       voices: SIM_VOICES,
       active_provider: "sim",
-      active_voice: SIM_VOICES[0].voice_id
-    }),
-  set_voice: ({ session, cmd }) =>
+      active_voice: robot.activeVoiceId
+    });
+  },
+  set_voice: ({ robot, session, cmd }) => {
+    // Как настоящий узел: голоса, которого нет в списке, не бывает — отказ; применённый голос запоминается,
+    // и следующий `voice_list` называет его активным.
+    const voiceId = String(cmd.voice_id ?? robot.activeVoiceId);
+    if (!SIM_VOICES.some((voice) => voice.voice_id === voiceId)) {
+      session.sendEvent({ type: "voice_set_nack", voice_id: voiceId, reason: "voice_unavailable" });
+      return;
+    }
+    robot.activeVoiceId = voiceId;
     session.sendEvent({
       type: "voice_set_ack",
-      voice_id: String(cmd.voice_id ?? SIM_VOICES[0].voice_id),
+      voice_id: voiceId,
       preset: String(cmd.preset ?? "technical"),
       language: String(cmd.language ?? "ru")
-    }),
+    });
+  },
   preview_voice: ({ session, cmd }) =>
     session.sendEvent({
       type: "preview_voice_error",
@@ -644,7 +779,14 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
       reason: "sim: нет синтеза речи в симуляторе"
     }),
   voice_mode: ({ session, cmd }) => session.sendEvent({ type: "voice_mode_ack", mode: String(cmd.mode ?? "off") }),
-  voice_pipeline: ({ session }) => session.sendEvent({ type: "voice_pipeline_ack" }),
+  // Как настоящий сервер: в подтверждении — то, что применено (ws_server._json_cmd_voice_pipeline).
+  voice_pipeline: ({ session, cmd }) =>
+    session.sendEvent({
+      type: "voice_pipeline_ack",
+      llm_enabled: cmd.llm_enabled === true,
+      preset: typeof cmd.preset === "string" ? cmd.preset : "",
+      language: typeof cmd.language === "string" ? cmd.language : "ru"
+    }),
   voice_listen_start: ({ session }) => session.sendEvent({ type: "voice_listen_ack", active: true }),
   voice_listen_stop: ({ session }) => session.sendEvent({ type: "voice_listen_ack", active: false }),
   voice_ptt_start: ({ robot, session }) => {
@@ -666,20 +808,25 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
   nav_cancel: ({ robot, session }) => {
     const hadGoal = robot.nav.cancel(robot.now());
     session.sendEvent({ type: "nav_cancel_ack", had_goal: hadGoal });
-  }
+  },
+  // Сводка и журнал клиента: настоящий сервер пишет их в свой журнал и не отвечает; симулятору писать некуда.
+  client_report: () => undefined,
+  client_journal: () => undefined
 });
 
 /** Причины nav_goal_nack (core/nav_goal.py NACK_*). */
 export const NAV_NACK = Object.freeze({
   badPayload: "bad_payload",
   badFrame: "bad_frame",
+  floorHeld: "floor_held",
   emergency: "emergency_active"
 });
 
 /**
  * nav_goal (ws_server._json_cmd_nav_goal + parse_nav_goal): frame обязан
- * быть "map", seq — целое, x/y/yaw — конечные числа; E-STOP → nack. Floor
- * у сессии симулятора всегда свой, floor_held не бывает.
+ * быть "map", seq — целое, x/y/yaw — конечные числа; цель без руля → nack
+ * floor_held; E-STOP → nack. Руль у сессии симулятора свой всегда, кроме
+ * «консоли», запущенной без службы руля (#5817).
  */
 function navGoalCmd({ robot, session, cmd }: MockCommandContext): void {
   const rawSeq = cmd.seq;
@@ -692,20 +839,24 @@ function navGoalCmd({ robot, session, cmd }: MockCommandContext): void {
   if (cmd.frame !== "map") return nack(NAV_NACK.badFrame);
   const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
   if (seq === null || !finite(cmd.x) || !finite(cmd.y) || !finite(cmd.yaw)) return nack(NAV_NACK.badPayload);
+  if (robot.teleopHolderFor(session) === null) return nack(NAV_NACK.floorHeld);
   if (robot.isEmergency()) return nack(NAV_NACK.emergency);
   const yaw = Math.atan2(Math.sin(cmd.yaw), Math.cos(cmd.yaw));
   robot.nav.start({ seq, x: cmd.x, y: cmd.y, yaw: yaw === -Math.PI ? Math.PI : yaw }, robot.now());
   session.sendEvent({ type: "nav_goal_ack", seq });
 }
 
+/** Какая это команда супервизору: имена v1 (`supervisor_*`) и v2 (`avatar_*`) значат одно и то же. */
+export function simSupervisorOp(cmd: unknown): SimSupervisorOp {
+  const name = typeof cmd === "string" ? cmd : "";
+  if (name.endsWith("_set_mode")) return "set_mode";
+  if (name.endsWith("_acquire_floor")) return "acquire_floor";
+  if (name.endsWith("_release_floor")) return "release_floor";
+  return "get_state";
+}
+
 function supervisorCmd({ robot, session, cmd }: MockCommandContext): void {
-  if (
-    (cmd.cmd === "supervisor_set_mode" || cmd.cmd === "avatar_set_mode") &&
-    typeof cmd.mode === "string"
-  ) {
-    robot.setSupervisorMode(cmd.mode);
-  }
-  robot.sendSupervisorState(session);
+  robot.supervisorCommand(session, simSupervisorOp(cmd.cmd), typeof cmd.mode === "string" ? cmd.mode : undefined);
 }
 
 // ────────────────────────── таблица стримов ──────────────────────────
@@ -727,7 +878,8 @@ function cameraStream(topicId: number, source: string, description: string): Moc
         topic: sub.topic,
         kind,
         nowMs: robot.now(),
-        mode: robot.mode()
+        mode: robot.mode(),
+        maxWidth: sub.maxWidth
       });
     }
   };
@@ -800,7 +952,7 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
     topicId: 0x1201,
     kind: "ros_topic",
     source: "aggregation",
-    description: "SIM: 1 Hz battery/wifi/mode/vel",
+    description: "SIM: 1 Hz battery/wifi/mode/vel/robot_age",
     defaultQuality: "med",
     rateHz: 1,
     produce: (robot) =>
@@ -811,7 +963,10 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
         mode: robot.mode(),
         velLinear: robot.state.v,
         velAngular: robot.state.w,
-        tsMs: robot.now()
+        tsMs: robot.now(),
+        // Робот симулятора живёт в том же процессе, что и «консоль»: его одометрия всегда свежая.
+        robotAgeMs: 0,
+        supervisorService: robot.supervisorService
       })
   },
   nav_path: {

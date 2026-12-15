@@ -28,6 +28,8 @@ dialog_node:
     sqlite_db_path: /data/harness_voice.db
     # Стартовая фраза (#1003, перенос v1 #3912): через N с после старта, если робот не занят; 0 — выключено.
     # Пустой startup_greeting_text — случайная из phrases/ru.yaml startup.greeting.
+    # Тихий старт (#5725): пока жива отметка /data/quiet_start.json (срок и загрузка платы; пишет выкатка), на этот
+    # старт молчат и оба сигнала, и фраза, а знакомого по лицу робот не приветствует. Правило — core/quiet_start.py.
     startup_greeting_sec: 12.0
     startup_greeting_text: ""
     # e2e: текст ходов пишется только при непустом пути ВНЕ /data (ставит харнесс через ros2 param set; #3904 —

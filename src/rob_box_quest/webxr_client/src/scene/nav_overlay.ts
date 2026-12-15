@@ -1,6 +1,7 @@
 // Навигационный слой на полу мостика (issue #3151): путь Nav2, след
 // робота, голо-пин цели, прицел и кнопка отмены. С issue #5660 — ещё
-// локальный костмап (costmap_overlay.ts) и траектория контроллера. Только
+// локальный костмап (costmap_overlay.ts) и траектория контроллера, с
+// issue #5698 — метки сохранённых точек (waypoint_marks.ts). Только
 // рисование — координаты уже в сцене (= base_link), пересчёт map → сцена
 // делает nav/nav_layer.ts через nav/nav_frames.ts.
 //
@@ -22,6 +23,7 @@ import * as THREE from "three";
 import type { SceneXz } from "../nav/nav_frames";
 import { buildRibbon } from "../nav/ribbon";
 import { createCostmapOverlay, type CostmapOverlayHandle } from "./costmap_overlay";
+import { createWaypointMarks, type WaypointMarksHandle } from "./waypoint_marks";
 
 export const TRAIL_Y = 0.075;
 export const PATH_Y = 0.08;
@@ -64,6 +66,8 @@ export interface NavOverlayHandle {
   cancelButton: THREE.Mesh;
   /** Локальный костмап Nav2 (issue #5660) — кладётся отдельно, по позе в своём кадре. */
   costmap: CostmapOverlayHandle;
+  /** Сохранённые точки навигации (issue #5698): стойки и таблички с именами. */
+  waypoints: WaypointMarksHandle;
   setPath(pts: readonly SceneXz[]): void;
   isPathVisible(): boolean;
   /** Траектория контроллера (issue #5660); пустой массив — погасить. */
@@ -78,6 +82,11 @@ export interface NavOverlayHandle {
   dispose(): void;
 }
 
+/**
+ * Материал слоя на полу. Двусторонний, в один проход (`forceSinglePass`): иначе three.js рисует прозрачный
+ * двусторонний материал дважды, изнанку и лицо, двумя программами шейдера. Ленты и кольца плоские, луч цели —
+ * аддитивный (порядок граней на сумму не влияет): второй проход картинку не менял (issue #5805).
+ */
 function overlayMaterial(color: number, opacity: number, additive = true): THREE.MeshBasicMaterial {
   return new THREE.MeshBasicMaterial({
     color,
@@ -88,6 +97,7 @@ function overlayMaterial(color: number, opacity: number, additive = true): THREE
     fog: false,
     toneMapped: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending
   });
 }
@@ -99,6 +109,9 @@ function ribbonMesh(material: THREE.Material, renderOrder: number): THREE.Mesh {
   mesh.visible = false;
   return mesh;
 }
+
+/** Знаков цвета на вершину следа: RGBA, альфа — свежесть точки. */
+export const TRAIL_COLOR_ITEM_SIZE = 4;
 
 function applyRibbon(mesh: THREE.Mesh, pts: readonly SceneXz[], halfWidth: number, y: number): void {
   const r = buildRibbon(pts, halfWidth, y);
@@ -203,14 +216,20 @@ export function createNavOverlay(): NavOverlayHandle {
     depthWrite: false,
     fog: false,
     toneMapped: false,
-    side: THREE.DoubleSide
+    side: THREE.DoubleSide,
+    forceSinglePass: true
   });
   const trail = ribbonMesh(trailMaterial, 6);
+  // Цвет с альфой на вершину — с самого начала, ещё до первой точки следа. Вариант шейдера зависит от геометрии:
+  // без атрибута цвета сцена заранее собрала бы программу «без альфы», а настоящая собиралась бы, когда робот
+  // тронется, — посреди сеанса (issue #5805).
+  trail.geometry.setAttribute("color", new THREE.BufferAttribute(new Float32Array(0), TRAIL_COLOR_ITEM_SIZE));
   // Обычное смешивание, не аддитивное: поверх пурпурного пути аддитивный
   // лайм выходит белым, и траектория теряет свой цвет.
   const localPath = ribbonMesh(overlayMaterial(LOCAL_PATH_COLOR, 0.95, false), 8.5);
   const costmap = createCostmapOverlay();
-  object.add(costmap.object, trail, pathGlow, pathCore, localPath);
+  const waypoints = createWaypointMarks();
+  object.add(costmap.object, trail, pathGlow, pathCore, localPath, waypoints.object);
 
   const goalPin = createPin(PATH_COLOR, 0.9);
   const previewPin = createPin(PREVIEW_COLOR, 0.6);
@@ -229,18 +248,18 @@ export function createNavOverlay(): NavOverlayHandle {
     applyRibbon(trail, pts, 0.03, TRAIL_Y);
     if (!trail.visible) return;
     // RGBA на вершину: альфа = свежесть, две вершины на точку.
-    const colors = new Float32Array(pts.length * 2 * 4);
+    const colors = new Float32Array(pts.length * 2 * TRAIL_COLOR_ITEM_SIZE);
     pts.forEach((p, i) => {
       const a = 0.85 * p.freshness;
       for (let k = 0; k < 2; k += 1) {
-        const o = (i * 2 + k) * 4;
+        const o = (i * 2 + k) * TRAIL_COLOR_ITEM_SIZE;
         colors[o] = TRAIL_COLOR.r;
         colors[o + 1] = TRAIL_COLOR.g;
         colors[o + 2] = TRAIL_COLOR.b;
         colors[o + 3] = a;
       }
     });
-    (trail.geometry as THREE.BufferGeometry).setAttribute("color", new THREE.BufferAttribute(colors, 4));
+    (trail.geometry as THREE.BufferGeometry).setAttribute("color", new THREE.BufferAttribute(colors, TRAIL_COLOR_ITEM_SIZE));
   }
 
   function dispose(): void {
@@ -252,12 +271,14 @@ export function createNavOverlay(): NavOverlayHandle {
     });
     cancel.texture?.dispose();
     costmap.dispose();
+    waypoints.dispose();
   }
 
   return {
     object,
     cancelButton: cancel.mesh,
     costmap,
+    waypoints,
     setPath(pts) {
       applyRibbon(pathCore, pts, 0.025, PATH_Y);
       applyRibbon(pathGlow, pts, 0.1, PATH_Y - 0.001);

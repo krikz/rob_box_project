@@ -446,7 +446,7 @@ export function createTars2MetricsPanel(
     }
 
     drawMessage(
-      "Idle.",
+      "Жду запроса.",
       ['Скажи: "ТАРС, покажи дрейф CPU".'],
       "#8b98a5",
       top

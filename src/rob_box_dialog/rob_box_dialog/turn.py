@@ -110,7 +110,7 @@ from rob_box_dialog.command import (Command, Expression, Form, Invalid, Performa
                                     explain, fit_speech, loud_actions, turn_form)
 from rob_box_dialog.context import build_context
 from rob_box_dialog.deadline import TIMEOUT_PHRASE, DeadlineExpired, ProviderFailed, TurnDeadline, latency_line
-from rob_box_dialog.execute import deadline_s
+from rob_box_dialog.execute import full_wait, promising, wait_s
 from rob_box_dialog.expression import face_label, show_seconds, shown_scene, shows
 from rob_box_dialog.grammar import Tier1Command, Voices, match, own_voices
 from rob_box_dialog.heard import (HEARD_MARK, STOP_REASK_REASON, should_reask_stop,
@@ -126,8 +126,9 @@ from rob_box_dialog.words import (asks_own_memory_condition, asks_question, asks
                                   music_stop_claimed, same_stop_rest)
 from rob_box_dialog.tools_view import (abilities_asked, available_tools, catalogs_asked, library_asked, music_asked,
                                        needs_words, robot_asked, show_asked, speech_asked, voice_asked, voice_named)
-from rob_box_dialog.turn_log import (PERFORM_STARTED, TOOL, USER, TurnAggregate, TurnLog, note_started,
-                                     pending_fillers, phrase_label, results_of, speaker_label)
+from rob_box_dialog.turn_log import (PERFORM_STARTED, SPEECH_OVER, SPEECH_SOUNDING, TOOL, USER, TurnAggregate,
+                                     TurnLog, note_started, pending_fillers, phrase_label, results_of, speaker_label,
+                                     speech_state)
 
 _LOG = logging.getLogger(__name__)
 #: Строка лога хода v2 (вход, решение, итог).
@@ -148,6 +149,30 @@ RECENT_UNADDRESSED = "recent_unaddressed"
 BACKGROUND_SINCE_REPLY = "background_since_reply"
 #: Раздел снимка: сводка фона кодом - число голосов, кто узнан, сколько безымянных (``backlog.voices_summary``, #4212).
 BACKGROUND_SUMMARY = "background_summary"
+#: Раздел снимка: робот в пути и куда (:func:`trip_view`, rob_box_project#5524).
+TRIP = "trip"
+
+
+def trips_in_flight(ports: Any) -> Tuple[Any, ...]:
+    """Поездки агента в пути - запросы тулов поездки, итог которых ещё не пришёл (``execute.Executor.trips``), по
+    необязательному порту ``trips_in_flight``. Порта нет (чат, пульт оператора) - ``()``: признака «в пути» у такого
+    хоста нет, ход идёт, как раньше."""
+    ask = getattr(ports, "trips_in_flight", None)
+    return tuple(ask()) if callable(ask) else ()
+
+
+def trip_view(trips: Sequence[Any]) -> Optional[Mapping[str, Any]]:
+    """Раздел ``trip`` снимка хода: робот в пути и куда. ``trips`` - запросы поездок в порядке отправки; цель называют
+    слова вызова последнего (прежнюю цель он вытеснил, rob_box_project#5632): точка или координаты. Не едет - ``None``."""
+    if not trips:
+        return None
+    args = trips[-1].args
+    waypoint = args.get(kn.NAV_WAYPOINT_ARG)
+    if isinstance(waypoint, str) and waypoint.strip():
+        return {"driving": True, "to": waypoint.strip()}
+    if all(isinstance(args.get(axis), (int, float)) and not isinstance(args.get(axis), bool) for axis in ("x", "y")):
+        return {"driving": True, "to": {"x": args["x"], "y": args["y"]}}
+    return {"driving": True}
 
 
 def host_sections(snap: SessionSnapshot, music: Any, providers: Sequence[Any] = (),
@@ -263,6 +288,7 @@ class _Turn:
     queried: Tuple[ActionResult, ...] = ()  # исходы выполненного в этом ходе query (для страховки от молчания)
     replacing: bool = False  # ход заказал новую музыку, пока играла прежняя (#4313): фразы ожидания - по этому факту
     waiting: str = "llm"  # чего ждёт ход: ответа LLM или события владельца (класс действия) — фразы В31
+    promising: bool = False  # ход ждёт окно старта поездки: «Еду к точке …» скажет исход, не промежуточная фраза (#5632)
     retried: int = 0  # повторы модели за ответ не тот (``VIOLATION_SILENT_ANSWER``, ``…_REMOTE_OWED``)
     pushed: int = 0  # повторы за словами на последней итерации (``SPEECH_PUSHES_MAX``)
     expression: Optional[Expression] = None  # экспрессия исполненной команды — красит рефлекс ``done``
@@ -2136,9 +2162,18 @@ def _settle_names(results: List[Optional[ActionResult]], names: Mapping[int, int
 
 
 def action_term(actions: Sequence[ToolCall]) -> float:
-    """Срок действий хода: дедлайн самого долгого класса + ``ACTION_GRACE_S`` - исполнитель закроет ожидание честным
-    ``timeout`` раньше, чем дедлайн хода (``TurnDeadline.grant``) оборвёт его «долго думаю»."""
-    return max(deadline_s(kn.call_class(a.tool, a.args)) for a in actions) + kn.ACTION_GRACE_S
+    """Срок действий хода: самое долгое ожидание исполнителя (``execute.wait_s``: срок класса; у поездки - окно старта
+    в ходе и весь срок тула в шаге вереницы, rob_box_project#5632) + ``ACTION_GRACE_S`` - исполнитель закроет ожидание
+    сам (честный ``timeout``, обещание поездки) раньше, чем дедлайн хода (``TurnDeadline.grant``) оборвёт его «долго
+    думаю»."""
+    promise = promising()
+    return max(wait_s(a.tool, kn.call_class(a.tool, a.args), promise) for a in actions) + kn.ACTION_GRACE_S
+
+
+def promises_trip(actions: Sequence[ToolCall]) -> bool:
+    """Ход ждёт окно старта поездки (``knowledge.LATE_SPOKEN_TOOLS``) и закроется обещанием «Еду к точке …»: шаг
+    вереницы ждёт настоящий итог (``execute.full_wait``) и обещания не даёт."""
+    return promising() and any(a.tool in kn.LATE_SPOKEN_TOOLS for a in actions)
 
 
 def close_passed(engine: "TurnEngine", turn: _Turn, cmd: Command) -> None:
@@ -2179,8 +2214,10 @@ def start_chain(engine: "TurnEngine", turn: _Turn, cmd: Command, actions: Sequen
         engine._say(turn, phrases.text(kn.CHAIN_TOO_LONG_PHRASE), None, "sad")
         return
     source, text = action_chain.plan(chain, cmd.speech)
+    stops = sum(1 for s in chain.steps if s.call.say)
     engine._log.info(f"{LOG_MARK} вереница {chain.task}: шагов {len(chain.steps)}, оценка {chain.estimate_s:.0f} с, "
-                     f"план {source} {[s.call.tool for s in chain.steps]} turn={turn.turn_id}")
+                     f"план {source} {[s.call.tool for s in chain.steps]}"
+                     f"{f', реплик остановок {stops}' if stops else ''} turn={turn.turn_id}")
     engine._say(turn, text, cmd.voice, cmd.expression.emotion)
     chain_run = ChainRun(turn)
     task = asyncio.ensure_future(run_chain(engine, chain_run, chain, snap))
@@ -2230,7 +2267,8 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
     предыдущего; вереница погашена (:func:`_halted`) или срок вышел (:func:`_chain_overdue`) - новых шагов нет,
     остаток ``skipped``; провал поездки гасит остаток. Идущий шаг доживает. Шаг, что шёл при стопе, засчитан по
     исходу владельца (``action_chain.step_status``, ``StepOutcome.cut``). Шаги уходят в эпохе вереницы: после
-    «замолчи» - в новой (:func:`steer_chains`). Итог - :func:`close_chain`."""
+    «замолчи» - в новой (:func:`steer_chains`). Сделанный шаг говорит свою реплику остановки
+    (:func:`say_at_stop`), следующий ждёт её конца. Итог - :func:`close_chain`."""
     turn = chain_run.turn
     outcomes: List[action_chain.StepOutcome] = []
     gone = timed_out = False
@@ -2241,9 +2279,52 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
             outcomes.append(action_chain.StepOutcome(step, kn.CHAIN_STEP_SKIPPED))
             continue
         outcome = await _chain_step(engine, turn, step, replace(snap, epoch=turn.epoch), f"{turn.turn_id}/c{k}")
-        outcomes.append(replace(outcome, cut=_halted(engine, chain_run)))
+        cut = _halted(engine, chain_run)
+        said = outcome.status == "done" and not cut and await say_at_stop(engine, chain_run, step)
+        outcomes.append(replace(outcome, cut=cut, said=said))
         gone = outcome.status not in ("done", "pending") and kn.CHAIN_CLASSES[step.cls].stops_rest
     close_chain(engine, chain_run, outcomes, timed_out=timed_out)
+
+
+async def say_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action_chain.Step") -> bool:
+    """Реплика остановки (rob_box_project#5756): слова модели, что стояли в команде сразу за шагом
+    (``ToolCall.say``), звучат, когда шаг сделан - робот приехал. Следующий шаг ждёт сначала начала реплики, потом её
+    конца (:func:`stop_speech_over`): синтез и очередь могут занять больше самой реплики (стенд этажа 14.12.2026:
+    MiniMax не дал звук за 8,4 с, «Бугагашеньки!» сказал запасной синтез через 15 с после приезда - срок по одной
+    длине текста к тому времени вышел, и робот поехал бы дальше раньше своих слов). Событие потеряно - маршрут не
+    встаёт; вереницу погасили (стоп Tier-1 рвёт и реплику) - не ждёт вовсе. В тишине (В4: объезд идёт молча) реплика не
+    звучит. Канал, где реплика доставлена сразу (чат), журнал звучащей не держит - ждать нечего. ``True`` - реплика
+    отдана владельцу речи."""
+    import asyncio  # noqa: PLC0415 — asyncio тянет socket: импорт пакета чистый (test_purity)
+
+    turn, text = chain_run.turn, step.call.say
+    if not text or engine.session.snapshot.top("Silence") is not None:
+        return False
+    speech_id = engine._say(turn, text)
+    if speech_id is None:
+        return False
+    waited = sounded = 0.0
+    while not _halted(engine, chain_run):
+        state = speech_state(engine.log, speech_id)
+        if stop_speech_over(state, waited, sounded, len(text)):
+            break
+        await asyncio.sleep(kn.STOP_SPEECH_POLL_S)
+        waited += kn.STOP_SPEECH_POLL_S
+        sounded += kn.STOP_SPEECH_POLL_S if state == SPEECH_SOUNDING else 0.0
+    engine._log.info(f"{LOG_MARK} вереница: реплика остановки {step.call.tool} {len(text)} зн., ждал её {waited:.1f} с, "
+                     f"из них звучала {sounded:.1f} с turn={turn.turn_id}")
+    return True
+
+
+def stop_speech_over(state: str, waited_s: float, sounded_s: float, chars: int) -> bool:
+    """Ждать реплику остановки больше нечего: она отзвучала (``SPEECH_OVER``), либо так и не зазвучала за
+    ``STOP_SPEECH_START_WAIT_S`` (событие начала потеряно или владелец речи молчит), либо звучит дольше своей
+    длительности по тексту (``SPEECH_CHARS_PER_S_GUESS``) с запасом ``STOP_SPEECH_SLACK_S`` (потеряно событие конца)."""
+    if state == SPEECH_OVER:
+        return True
+    if state == SPEECH_SOUNDING:
+        return sounded_s >= chars / kn.SPEECH_CHARS_PER_S_GUESS + kn.STOP_SPEECH_SLACK_S
+    return waited_s >= kn.STOP_SPEECH_START_WAIT_S
 
 
 def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[action_chain.StepOutcome],
@@ -2251,7 +2332,8 @@ def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[ac
     """Итог вереницы - одна фраза кода (``action_chain.summary``, ADR-0165 §7). После стопа Tier-1 - «Остановился. …»
     в эпохе стопа (этап 4: ход вереницы переходит в неё, иначе владелец речи отбросил бы фразу старой эпохи); срок
     вышел - «Не успел за отведённое время.»; в тишине (В4) или после новой сессии не звучит: строка журнала и метка
-    ``CHAIN_UNVOICED_MARK`` в окне хода (после новой сессии хода в окне нет - только журнал)."""
+    ``CHAIN_UNVOICED_MARK`` в окне хода (после новой сессии хода в окне нет - только журнал). Итог пуст, когда всё
+    сделано и каждый шаг сказал свою реплику остановки (``action_chain.summary``): тогда фразы нет."""
     turn, now = chain_run.turn, engine.session.snapshot.epoch
     said = action_chain.summary(outcomes, stopped=chain_run.stop_epoch is not None, timed_out=timed_out)
     if chain_run.stop_epoch == now:
@@ -2260,7 +2342,8 @@ def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[ac
     engine._log.info(f"{LOG_MARK} вереница итог{' (не звучит)' if quiet else ''}: "
                      f"{[(o.step.call.tool, o.status) for o in outcomes]} «{said}» turn={turn.turn_id}")
     if quiet:
-        engine.log.mark(turn.turn_id, kn.CHAIN_UNVOICED_MARK.format(summary=said))
+        if said:  # итога нет, когда каждый шаг сказал своё сам (реплики остановки) - метить нечего
+            engine.log.mark(turn.turn_id, kn.CHAIN_UNVOICED_MARK.format(summary=said))
         return
     failed_any = any(o.status not in ("done", "pending") for o in outcomes)
     engine._say(turn, said, None, "sad" if failed_any else None)
@@ -2270,9 +2353,12 @@ def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[ac
 async def _chain_step(engine: "TurnEngine", turn: _Turn, step: "action_chain.Step", snap: SessionSnapshot,
                       ref: str) -> "action_chain.StepOutcome":
     """Один шаг вереницы через исполнитель хода (``TurnEngine._execute``: окно, события, вопрос тула) со своим ``ref``
-    запроса. Срок хода шагу не мешает: шаг получает срок своего класса (``TurnDeadline.grant``)."""
+    запроса. Срок хода шагу не мешает: шаг получает срок своего класса (``TurnDeadline.grant``). Поездку шаг ждёт до
+    настоящего итога (``execute.full_wait``, rob_box_project#5632): обещание «Еду к точке …» пустило бы следующий шаг
+    в пути."""
     try:
-        [result] = await engine._execute(turn, (step.call,), snap, ref=ref)
+        with full_wait():
+            [result] = await engine._execute(turn, (step.call,), snap, ref=ref)
     except DeadlineExpired:
         return action_chain.StepOutcome(step, "timeout")
     status = action_chain.step_status(result.status, result.reason, result.data)
@@ -2282,10 +2368,11 @@ async def _chain_step(engine: "TurnEngine", turn: _Turn, step: "action_chain.Ste
 
 def say_late(engine: "TurnEngine", result: ActionResult) -> None:
     """Итог действия после закрытия его хода (``Executor.on_late``): фраза кода по событию владельца, если класс из
-    ``LATE_SPOKEN_CLASSES`` (музыка заиграла после ``timeout`` - «Включаю музыку.»); тихие успехи и чужие классы
-    молчат."""
+    ``LATE_SPOKEN_CLASSES`` (музыка заиграла после ``timeout`` - «Включаю музыку.») или тул из ``LATE_SPOKEN_TOOLS``
+    (поездка после обещания «Еду к точке …» - «Приехал на точку …», rob_box_project#5632; вытесненная новой целью
+    молчит - ``NAV_PREEMPTED``); тихие успехи и чужие классы молчат."""
     result = classed(result, result.data)  # аргументы вызова лежат в данных результата поверх ответа тула
-    late = result.cls in kn.LATE_SPOKEN_CLASSES
+    late = result.cls in kn.LATE_SPOKEN_CLASSES or result.tool in kn.LATE_SPOKEN_TOOLS
     text = outcome_phrase(audible([result], False, engine.log.performing())) if late else None  # рэп не рвём
     if not text:
         return
@@ -2433,9 +2520,10 @@ def replace_timeout_outcome(engine: "TurnEngine", turn: Any, results: Sequence[A
 
 def progress_due(engine: "TurnEngine", turn: _Turn) -> Optional[str]:
     """Промежуточная фраза хода (В31) или ``None``: ход ещё молчит, речь идёт в динамики, не тишина. Ключ — по тому,
-    чего ход ждёт (``knowledge.PROGRESS_PHRASES``: ответ LLM, старт музыки)."""
+    чего ход ждёт (``knowledge.PROGRESS_PHRASES``: ответ LLM, старт музыки). Ход ждёт окно старта поездки
+    (``_Turn.promising``) - фразы нет: через секунды прозвучит её исход или обещание «Еду к точке …»."""
     snap = engine.session.snapshot
-    if turn.said or agent_spec(snap.agent).sink != Sink.SPEAKERS or snap.top("Silence") is not None:
+    if turn.said or turn.promising or agent_spec(snap.agent).sink != Sink.SPEAKERS or snap.top("Silence") is not None:
         return None
     if replacing_music(engine, turn):
         return engine._pick(kn.MUSIC_REPLACE_PHRASES["progress"])
@@ -2682,7 +2770,8 @@ class TurnEngine:
         self._ports.stage(turn.turn_id, turn.epoch, "thinking", "started")
         carry = self._carry[1] if self._carry[0] == turn.source else ()
         offered = available_tools(snap, None, snap.agent, turn.text, carry=carry,
-                                  asked=tool_ask.asked_tools(self.session))
+                                  asked=tool_ask.asked_tools(self.session),
+                                  moving=bool(trips_in_flight(self._ports)))
         tools = form_tools(offered, current_form(), snap.agent, snap.owners)
         messages: List[Any] = self._messages(turn, snap)
         if await read_memory_condition(self, turn, snap, messages):
@@ -2777,12 +2866,14 @@ class TurnEngine:
         turn.waiting = cls
         turn.called += tuple(a.tool for a in actions)
         turn.replacing = orders_over_music(self.session.snapshot, actions)
+        turn.promising = promises_trip(actions)  # окно старта поездки: «Секунду, думаю.» перед «Еду к точке …» не звучит
         self._ports.stage(turn.turn_id, turn.epoch, "executing", "started", cls=cls)
         # свой срок класса целиком (исполнитель закроет честным timeout), а не остаток хода после LLM и его повтора
         turn.deadline.grant(action_term(actions))
         now = pickup_parties.own_snapshot(self.session.snapshot, turn.speaker)  # подхват: собеседник - автор фразы
         run = execute_for_speaker(self._ports, actions, snap, now, request_ref(turn, ref), self._log)
         results = pickup_parties.intro_reasons(await turn.deadline.wait(run, "actions"), turn.pickup_view)
+        turn.promising = False
         self._generated.note(actions, results)
         face_group._noted(self, turn, actions, results)  # «их» следующего хода (#4505)
         turn.music_stopped, results = reconcile_stops(turn.music_stopped, results)  # фраза стопа - правда о ходе
@@ -2819,7 +2910,8 @@ class TurnEngine:
             sections["music_state"] = after_stop(sections.get("music_state"))
         recent = recent_results(past, results_of(self.log, turn.turn_id), memory.memory_owner(snap))
         turn.seen = tuple(recent[-kn.TURN_WINDOW_MAX_TURNS:])  # опора слов о состоянии (``state_claim``)
-        context = build_context({**sections, RECENT_UNADDRESSED: list(turn.recent),
+        context = build_context({**sections, TRIP: trip_view(trips_in_flight(self._ports)),
+                                 RECENT_UNADDRESSED: list(turn.recent),
                                  BACKGROUND_SINCE_REPLY: list(turn.background),
                                  BACKGROUND_SUMMARY: dict(turn.background_summary),
                                  pickup_parties.PICKUP_SECTION: dict(turn.pickup_view),
@@ -2830,9 +2922,11 @@ class TurnEngine:
         return messages
 
     def _say(self, turn: _Turn, text: str, voice: Optional[str] = None, emotion: Optional[str] = None,
-             filler: bool = False) -> None:
+             filler: bool = False) -> Optional[str]:
+        """Реплика хода владельцу речи; возвращает её ``speech_id`` (``None`` - не отдана: текста нет или эпоха хода
+        ушла)."""
         if not text or self._stale(turn, "speech"):
-            return
+            return None
         turn.sad |= emotion == "sad"  # лицо итога без лица команды - по грустной фразе
         speech_id = send_speech(self._ports, turn.turn_id, turn.epoch, text, voice, emotion)
         # реплика не в динамики (чат, шлем оператора) — SpeechEvent о ней не придёт: в окне она сразу, как отдана
@@ -2841,6 +2935,7 @@ class TurnEngine:
         turn.said.append(speech_id)
         self._event("speech_requested", turn, text=text,
                     data={"speech_id": speech_id, "voice": voice or "", "awaits_start": not delivered})
+        return speech_id
 
     def _finish(self, turn: _Turn) -> TurnAggregate:
         latency = int(turn.deadline.elapsed() * 1000)

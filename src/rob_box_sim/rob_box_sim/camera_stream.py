@@ -1,0 +1,178 @@
+"""HIL: поток камеры сима для мостика шлема (шаг 2b плана HIL, docs/research/2026-11-04-hil-robot-on-gazebo-data.md).
+
+В HIL узлы зрения робота остановлены, а картинку Gazebo мост раньше не отдавал вовсе: сырой кадр 640×360 — это
+0.69 МБ, пять кадров в секунду по сети робота — 3.5 МБ/с. Консоль шлема (``quest_node``) ждёт то же, что даёт
+настоящая OAK-D: JPEG в ``/camera/camera/color/image_raw/compressed`` (поток ``camera_rear``, главный экран мостика).
+
+Поэтому мост Gazebo пишет сырой кадр в частную тему песочницы ``/sim/camera/color/image_raw`` (на роботе у неё
+подписчиков нет, по сети она не идёт), а этот узел отдаёт наружу только JPEG:
+
+* не чаще ``--hz`` кадров в секунду СИМ-времени (как ``clock_relay``: при RTF 0.5 робот получит вдвое меньше кадров
+  в секунду по часам стены, штампы не искажаются). Допуск — десятая часть периода: сенсор, настроенный ровно на
+  эту частоту, отдаёт каждый кадр, даже когда его штамп на наносекунду раньше срока;
+* только пока у темы есть подписчик — консоль подписывается, когда шлем смотрит поток; без зрителя кадры не
+  кодируются и никуда не уходят.
+
+Решения «отдавать ли кадр» и «как его сжать» — чистые функции (ADR-0148), тест tests/unit/sim/test_sim_camera_stream.py.
+Узел — тонкая rclpy-обёртка :func:`main`.
+
+  python3 -m rob_box_sim.camera_stream --hz 5 --quality 70
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import Optional
+
+RAW_TOPIC = "/sim/camera/color/image_raw"
+OUT_TOPIC = "/camera/camera/color/image_raw/compressed"
+DEFAULT_HZ = 5.0
+DEFAULT_QUALITY = 70
+#: Доля периода, которую кадру прощают: штампы сенсора Gazebo дрожат на наносекунды, а частота сенсора в HIL
+#: равна частоте потока. Без допуска кадр со штампом 199.999998 мс при периоде 200 мс пропускался бы, и поток
+#: шёл бы вдвое реже заданного.
+PERIOD_SLACK = 0.1
+#: Кадры, которые узел умеет сжимать: байт на пиксель и порядок каналов.
+CHANNELS = {"rgb8": 3, "bgr8": 3, "rgba8": 4, "bgra8": 4, "mono8": 1}
+
+
+def period_ns(hz: float) -> int:
+    if not hz > 0:
+        raise ValueError(f"hz должен быть > 0, получено {hz!r}")
+    return int(round(1e9 / hz))
+
+
+def should_publish(stamp_ns: int, last_ns: Optional[int], period: int) -> bool:
+    """Отдавать ли кадр со штампом ``stamp_ns``.
+
+    Первый кадр — всегда. Время назад (сим перезапущен) — всегда: иначе поток молчал бы, пока новое время
+    не догонит старое. Иначе — когда с прошлого отданного кадра прошёл период за вычетом допуска
+    :data:`PERIOD_SLACK`.
+    """
+    if last_ns is None or stamp_ns < last_ns:
+        return True
+    return stamp_ns - last_ns >= period - int(period * PERIOD_SLACK)
+
+
+def checked_quality(quality: int) -> int:
+    if not 1 <= quality <= 100:
+        raise ValueError(f"качество JPEG — от 1 до 100, получено {quality!r}")
+    return int(quality)
+
+
+def frame_rows(width: int, height: int, step: int, encoding: str, data: bytes):
+    """Кадр ``sensor_msgs/Image`` → массив ``height × width × каналы`` без хвостов строк; ``None`` — кадр не разобрать.
+
+    ``step`` — байт на строку: Gazebo может дополнять строку, лишнее отбрасывается.
+    """
+    import numpy
+
+    channels = CHANNELS.get(encoding)
+    if channels is None or width <= 0 or height <= 0 or step < width * channels:
+        return None
+    if len(data) < step * height:
+        return None
+    rows = numpy.frombuffer(data, dtype=numpy.uint8, count=step * height).reshape(height, step)
+    return rows[:, : width * channels].reshape(height, width, channels)
+
+
+def encode_jpeg(width: int, height: int, step: int, encoding: str, data: bytes, quality: int) -> Optional[bytes]:
+    """JPEG кадра; ``None`` — кодировка кадра незнакома или кадр короче заявленного."""
+    import cv2
+
+    pixels = frame_rows(width, height, step, encoding, data)
+    if pixels is None:
+        return None
+    # cv2.imencode ждёт порядок BGR (или один канал).
+    if encoding == "rgb8":
+        pixels = cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
+    elif encoding == "rgba8":
+        pixels = cv2.cvtColor(pixels, cv2.COLOR_RGBA2BGR)
+    elif encoding == "bgra8":
+        pixels = cv2.cvtColor(pixels, cv2.COLOR_BGRA2BGR)
+    elif encoding == "mono8":
+        pixels = pixels.reshape(height, width)
+    done, encoded = cv2.imencode(".jpg", pixels, [int(cv2.IMWRITE_JPEG_QUALITY), checked_quality(quality)])
+    return encoded.tobytes() if done else None
+
+
+def main(argv: Optional[list] = None) -> int:
+    parser = argparse.ArgumentParser(description="JPEG-поток камеры сима для мостика шлема (HIL)")
+    parser.add_argument("--hz", type=float, default=DEFAULT_HZ, help="наибольшая частота кадров по sim-времени, Гц")
+    parser.add_argument("--quality", type=int, default=DEFAULT_QUALITY, help="качество JPEG, 1–100")
+    arguments = parser.parse_args(argv)
+    period = period_ns(arguments.hz)
+    quality = checked_quality(arguments.quality)
+
+    import rclpy
+    from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+    from sensor_msgs.msg import CompressedImage, Image
+
+    rclpy.init()
+    node = rclpy.create_node("camera_stream", namespace="/sim")
+    # Тот же профиль, что у подписки консоли (quest_node._CAMERA_QOS): надёжно, без истории, один кадр.
+    publisher = node.create_publisher(
+        CompressedImage,
+        OUT_TOPIC,
+        QoSProfile(
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.VOLATILE,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        ),
+    )
+    state = {"last": None, "in": 0, "out": 0, "bytes": 0, "unknown": None}
+
+    def on_image(message: Image) -> None:
+        state["in"] += 1
+        if publisher.get_subscription_count() == 0:
+            return
+        stamp = message.header.stamp.sec * 1_000_000_000 + message.header.stamp.nanosec
+        if not should_publish(stamp, state["last"], period):
+            return
+        jpeg = encode_jpeg(message.width, message.height, message.step, message.encoding, bytes(message.data), quality)
+        if jpeg is None:
+            if state["unknown"] != message.encoding:
+                state["unknown"] = message.encoding
+                node.get_logger().warning(
+                    f"кадр {message.width}x{message.height} в кодировке {message.encoding!r} не сжимаю: "
+                    f"умею {sorted(CHANNELS)}"
+                )
+            return
+        state["last"] = stamp
+        compressed = CompressedImage()
+        compressed.header = message.header
+        compressed.format = "jpeg"
+        compressed.data = jpeg
+        publisher.publish(compressed)
+        state["out"] += 1
+        state["bytes"] += len(jpeg)
+
+    node.create_subscription(
+        Image,
+        RAW_TOPIC,
+        on_image,
+        QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=1),
+    )
+
+    def report() -> None:
+        node.get_logger().info(
+            f"поток камеры: кадров сима {state['in']}, отдано {state['out']} ({state['bytes'] // 1024} КиБ) за 10 с; "
+            f"зрителей {publisher.get_subscription_count()}, не чаще {arguments.hz:g} Гц sim, JPEG {quality}"
+        )
+        state["in"] = state["out"] = state["bytes"] = 0
+
+    node.create_timer(10.0, report)
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

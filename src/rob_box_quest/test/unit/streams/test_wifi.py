@@ -1,6 +1,6 @@
 """Unit-тесты streams.wifi (RSSI из /proc/net/wireless)."""
 
-from rob_box_quest.streams.wifi import parse_wireless, read_wifi_rssi
+from rob_box_quest.streams.wifi import NO_WIFI_SOURCE, parse_wireless, read_wifi_rssi
 
 # Реальный дамп с Raspberry Pi (2 строки шапки + интерфейс).
 PROC_SAMPLE = """Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
@@ -45,3 +45,14 @@ class TestReadWifiRssi:
     def test_missing_file_returns_none(self, tmp_path):
         # Dev-машина под Windows — /proc/net/wireless не существует.
         assert read_wifi_rssi(str(tmp_path / "nope")) is None
+
+    def test_switched_off_source_reads_nothing(self, tmp_path):
+        """Стек площадки выключает источник: в файле сигнал машины площадки, а не робота (#5768)."""
+        path = tmp_path / "wireless"
+        path.write_text(PROC_SAMPLE, encoding="utf-8")
+        assert NO_WIFI_SOURCE == "none"
+        assert read_wifi_rssi(str(path), iface=NO_WIFI_SOURCE) is None
+        # Файл при выключенном источнике не открывается вовсе.
+        assert read_wifi_rssi(str(tmp_path / "нет такого файла"), iface=NO_WIFI_SOURCE) is None
+        # Обычное имя интерфейса по-прежнему читается.
+        assert read_wifi_rssi(str(path), iface="wlan0") == -48

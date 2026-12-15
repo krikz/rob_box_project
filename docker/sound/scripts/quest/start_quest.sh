@@ -143,6 +143,14 @@ echo "=========================================="
 # QUEST_ARBITER_STATE_MAX_AGE_S — срок свежести снимка арбитра (/avatar/state), секунды. 0 (умолчание, робот) —
 # срока нет: арбитр на той же плате. Стек площадки задаёт срок: там арбитр слышен только через линк до робота,
 # и без свежего снимка узел руль не выдаёт и не держит (#5621).
+#
+# QUEST_WIFI_IFACE — чей уровень сигнала Wi-Fi узел кладёт в robot_status. Пусто (умолчание, робот) — первый
+# интерфейс платы, параметр узлу не передаётся. Стек площадки задаёт none: там это был бы сигнал машины площадки,
+# а не робота, и по нему же поднималась бы тревога «слабый Wi-Fi» (#5768).
+WIFI_ARGS=()
+if [ -n "${QUEST_WIFI_IFACE:-}" ]; then
+    WIFI_ARGS=(-p "wifi_iface:=${QUEST_WIFI_IFACE}")
+fi
 ros2 run rob_box_quest quest_node \
     --ros-args \
     -p quest_host:="${QUEST_HOST}" \
@@ -150,6 +158,7 @@ ros2 run rob_box_quest quest_node \
     -p ws_host:="${WS_HOST:-0.0.0.0}" \
     -p ws_port:="${WS_PORT:-8766}" \
     -p arbiter_state_max_age_s:="${QUEST_ARBITER_STATE_MAX_AGE_S:-0}" \
+    ${WIFI_ARGS[@]+"${WIFI_ARGS[@]}"} \
     &
 QUEST_PID=$!
 

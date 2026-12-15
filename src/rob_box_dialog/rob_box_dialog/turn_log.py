@@ -539,6 +539,19 @@ def note_started(log: TurnLog, speech_id: str) -> None:
         log._started.add(speech_id)
 
 
+#: Где реплика, отданная владельцу речи (:func:`speech_state`).
+SPEECH_WAITING, SPEECH_SOUNDING, SPEECH_OVER = "waiting", "sounding", "over"
+
+
+def speech_state(log: TurnLog, speech_id: str) -> str:
+    """Где реплика: :data:`SPEECH_WAITING` - отдана владельцу речи и ещё не зазвучала (синтез, очередь, смена
+    провайдера), :data:`SPEECH_SOUNDING` - звучит (``SpeechEvent started``), :data:`SPEECH_OVER` - отзвучала, снята или
+    чужая. Свободная функция, как :func:`results_of`: класс журнала на пороге бюджета."""
+    if speech_id not in log._speech:
+        return SPEECH_OVER
+    return SPEECH_SOUNDING if speech_id in log._started else SPEECH_WAITING
+
+
 def pending_fillers(log: TurnLog, turn_id: str) -> Tuple[Tuple[str, bool], ...]:
     """Заглушки ожидания хода, которые ещё не отзвучали: ``(speech_id, уже звучит)`` по порядку отдачи. Нужны
     ходу перед клипом (``turn.settle_fillers``, rob_box_project#5572): незазвучавшую он снимает, звучащую — ждёт."""
@@ -588,6 +601,7 @@ def note_heard(log: TurnLog, turn_id: str, speech_id: str, text: str, spoken_cha
 
 
 __all__ = ["AGGREGATE_MARK", "ASSISTANT", "OnOutcome", "PERFORM_CLASS", "PERFORM_DONE", "PERFORM_INTERRUPTED",
-           "PERFORM_STARTED", "PERFORM_STOPPED", "PERFORM_TOOL", "TOOL", "TurnAggregate", "TurnLog", "USER",
+           "PERFORM_STARTED", "PERFORM_STOPPED", "PERFORM_TOOL", "SPEECH_OVER", "SPEECH_SOUNDING", "SPEECH_WAITING",
+           "TOOL", "TurnAggregate", "TurnLog", "USER",
            "WindowEntry", "drop_proactive", "note_heard", "note_proactive", "note_started", "pending_fillers",
-           "perform_status", "phrase_label", "results_of", "speaker_label"]
+           "perform_status", "phrase_label", "results_of", "speaker_label", "speech_state"]

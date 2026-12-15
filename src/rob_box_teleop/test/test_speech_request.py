@@ -228,7 +228,7 @@ class _FakeSerialModule:
 
 
 def test_sbus_reader_survives_a_failed_connect_phrase(node_params, monkeypatch):
-    """The "joystick connected" phrase is spoken from the serial thread: its failure must not trigger the 5 s reconnect."""
+    """The "joystick connected" phrase is spoken from the serial thread: its failure is not a port failure."""
     from rob_box_teleop import joystick_control_node as module
 
     node = JoystickControlNode()
@@ -240,6 +240,12 @@ def test_sbus_reader_survives_a_failed_connect_phrase(node_params, monkeypatch):
     with pytest.raises(_Stop):
         node._run_sbus_reader()
 
-    assert node.device_connected is True
-    assert sleeps == []  # a speech failure did not send the reader into "SBUS reader error -> sleep(5)"
-    assert fake_serial.opened == 2  # the loop went on to the next iteration by itself
+    # The port opened, the phrase failed and was only logged. The reader reached the read loop and left it
+    # because the fake port is closed - not through "SBUS reader error". A port that is closed is not a
+    # connected receiver (#5720), and one ordinary pause separates the attempts.
+    errors = [str(call.args[0]) for call in node.get_logger().error.call_args_list]
+    assert len(errors) == 1 and "TTS not sent" in errors[0]
+    assert node.get_logger().warn.call_args_list == []
+    assert node.device_connected is False
+    assert sleeps == [5.0]
+    assert fake_serial.opened == 2  # the loop went on to the next attempt by itself

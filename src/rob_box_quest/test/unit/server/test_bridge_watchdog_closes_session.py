@@ -1,9 +1,10 @@
 """Сторож моста закрывает и сеанс: руль не остаётся заблокированным при живом соединении (issue #5579).
 
 Сторож моста (стоп робота, блокировка руля) проверяет тишину клиента раз в 0,1 с, сторож сеанса (закрытие сокета) —
-раз в 0,3 с. Тишину 0,6–0,9 с мост замечал, а сторож сеанса мог пропустить. 12.12.2026 в 19:12Z на консоли площадки:
-тишина 0,73 с, сторож моста сработал, сеанс прожил ещё минуту — с рулём, который снимает с блокировки только новый
-HELLO. Теперь срабатывание моста закрывает сеансы молчащих клиентов тем же кодом 4002.
+раз в 0,3 с. Тишину чуть дольше порога мост замечал, а сторож сеанса мог пропустить. 12.12.2026 в 19:12Z на консоли
+площадки (порог тогда был 0,6 с): тишина 0,73 с, сторож моста сработал, сеанс прожил ещё минуту — с рулём, который
+снимает с блокировки только новый HELLO. Теперь срабатывание моста закрывает сеансы молчащих клиентов тем же кодом
+4002.
 """
 
 import ast
@@ -42,10 +43,10 @@ def fixed_pin(monkeypatch):
 async def stand(fixed_pin, monkeypatch):
     """Сервер, у которого сторож сеанса «спит»: тишину видит только тот, кто спросит сам.
 
-    Период проверки сторожа сеанса — половина ``ws_server.WATCHDOG_TIMEOUT_S``; порог тишины самого сеанса
-    (``session.WATCHDOG_TIMEOUT_S``, 0,6 с) не трогаем. Так воспроизводится случай «мост заметил, сеанс — нет».
+    Растягиваем шаг проверки сторожа сеанса (``ws_server.WATCHDOG_CHECK_PERIOD_S``); порог тишины самого сеанса
+    (``session.WATCHDOG_TIMEOUT_S``) не трогаем. Так воспроизводится случай «мост заметил, сеанс — нет».
     """
-    monkeypatch.setattr(ws_server_module, "WATCHDOG_TIMEOUT_S", 120.0)
+    monkeypatch.setattr(ws_server_module, "WATCHDOG_CHECK_PERIOD_S", 120.0)
     server = WSSServer(bridge=NoOpBridge(), pin=fixed_pin)
     async with TestClient(TestServer(build_app(server))) as client:
         server.set_send_loop(asyncio.get_running_loop())
@@ -115,7 +116,11 @@ async def test_silent_session_is_closed_with_the_watchdog_code(stand, fixed_pin,
     assert " reason=watchdog " in closed[0]
     trips = _messages(caplog, "watchdog trip")
     assert len(trips) == 1, trips
-    assert "(сторож моста)" in trips[0] and "silent=0." in trips[0]
+    assert "(сторож моста)" in trips[0]
+    # В строке — сколько клиент молчал на самом деле и порог, с которым это сравнили.
+    silent_s = float(trips[0].split("silent=")[1].split("s")[0])
+    assert WATCHDOG_TIMEOUT_S < silent_s < WATCHDOG_TIMEOUT_S + 1.0
+    assert f"limit={WATCHDOG_TIMEOUT_S:.1f}s" in trips[0]
 
 
 async def test_session_that_keeps_pinging_is_left_alone(stand, fixed_pin):

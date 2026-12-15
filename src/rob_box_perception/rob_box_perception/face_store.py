@@ -55,7 +55,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -346,6 +346,36 @@ def _gallery_cohesion(embeddings: List[np.ndarray]) -> Optional[float]:
     return float(np.median(sims))
 
 
+#: Ниже этого попарного сходства два вектора одной галереи - скорее разные люди, чем один человек (issue #5803).
+#: Живые записи робота 14.12.2026, минимум попарного сходства: здоровые именованные - 0,82 («Литвин», 20 векторов),
+#: 0,72 («Денчик», 20), 0,55 («Иван», 16); смешанные - 0,17 («Виктор», 10) и 0,01 («Михаил», 16). Медиана у
+#: «Михаила» при этом 0,52: одна медиана (``_gallery_cohesion``) такую запись не выдаёт, а робот по ней 13.12
+#: «узнал Михаила» при сходстве 0,639 и лице 62 px, когда в мастерской были гости.
+MIXED_GALLERY_FLOOR = 0.5
+
+
+def gallery_floor(embeddings: Sequence[np.ndarray]) -> Optional[float]:
+    """Минимум попарного косинуса внутри галереи: худшая пара векторов одной записи. Меньше двух векторов - пар
+    нет, ``None`` (как у :func:`_gallery_cohesion`)."""
+    n = len(embeddings)
+    if n < 2:
+        return None
+    return float(min(_cosine(embeddings[i], embeddings[j]) for i in range(n) for j in range(i + 1, n)))
+
+
+def mixed_named(store: Any, floor: float = MIXED_GALLERY_FLOOR) -> List[Tuple[str, str, float, int]]:
+    """Записи С ИМЕНЕМ, в чьей галерее есть пара векторов со сходством ниже ``floor``, - похоже, в записи не один
+    человек: ``(person_id, имя, минимум попарного сходства, векторов)``, худшая первой. Только именованные: по ним
+    робот называет человека вслух, ложное имя хуже ложного «незнакомца». Читает хранилище его же публичными
+    ``people()`` и ``gallery()`` - функция модуля, а не метод: класс хранилища на пороге бюджета (``class_budget``)."""
+    rows = []
+    for person in store.people():
+        low = gallery_floor(store.gallery(person['person_id'])) if person['name'] else None
+        if low is not None and low < floor:
+            rows.append((person['person_id'], person['name'], low, person['embeddings']))
+    return sorted(rows, key=lambda row: row[2])
+
+
 def _fold_into_centroid(rec: _Record, emb: np.ndarray) -> None:
     """``strict``: схлопнуть галерею в один вектор — скользящее среднее
     по числу встреч, а не простое ``(old+new)/2`` (иначе поздние
@@ -513,7 +543,10 @@ class FaceStore:
         #2775): у живой отравленной записи «Деньчика» он был 0.302,
         должен быть ~0.9. ``enroll_rejected_total`` — счётчик встреч,
         которые назвали имя, но не расширили галерею (issue #2772,
-        см. докстринг конструктора)."""
+        см. докстринг конструктора). ``mixed_named`` — записи с именем,
+        в чьей галерее смешаны разные лица (:func:`mixed_named`, #5803);
+        считается до замка: функция читает хранилище публичными методами."""
+        mixed = mixed_named(self)
         with self._lock:
             named = sum(1 for r in self._records.values() if r.name is not None)
             strangers = len(self._records) - named
@@ -541,6 +574,7 @@ class FaceStore:
                 'strangers': strangers,
                 'embeddings': embeddings,
                 'gallery_cohesion': gallery_cohesion,
+                'mixed_named': mixed,
                 'enroll_rejected_total': self._enroll_rejected_total,
                 'enroll_warmup_total': self._enroll_warmup_total,
                 'disambig_named_total': self._disambig_named_total,
@@ -1410,6 +1444,114 @@ def card_snapshot_bytes(store: FaceStore, person_id: str) -> List[bytes]:
     return found
 
 
+#: Исходы :func:`refine_gallery` (issue #5802).
+REFINE_REPLACED = 'replaced'                # вектор трека заменён вектором лучшего кадра того же трека
+REFINE_ENROLLED = 'enrolled'                # вектора трека в галерее не было — дописан по правилам дозаписи
+REFINE_NOT_THIS_PERSON = 'not_this_person'  # лучший кадр не узнан как эта запись — галерея не тронута
+REFINE_NOT_ENROLLED = 'not_enrolled'        # узнан, но правила дозаписи не прошёл — галерея не тронута
+REFINE_NO_GALLERY = 'no_gallery'            # записи нет, галерея пуста или режим ``strict`` (один центроид)
+
+
+def refine_gallery(
+    store: FaceStore, person_id: str, embedding: Any, *, replaces: Any = None,
+) -> Tuple[str, float]:
+    """Уточнить эталон записи вектором лучшего кадра ТОГО ЖЕ трека (issue #5802).
+
+    Встреча пишет вектор в момент, когда лицо едва доросло до порога (стенд 14.12.2026: у десяти новых людей
+    48-54 px, рядом с ними - 70-87 px), и до следующей Встречи этот вектор у человека единственный. Трек живёт
+    дальше; когда в нём появился кадр заметно лучше, ``face_refine.TrackRefiner`` приносит его вектор сюда.
+
+    Правила - те же, что у повторной Встречи; имени и счётчику встреч это не событие:
+
+    1. ``replaces`` - вектор, который этот же трек положил раньше (на Встрече или прошлым уточнением). Он в
+       галерее - заменяется на месте: один трек даёт галерее один вектор, лучший, и прогрев не забивается кадрами
+       одной встречи. Его там нет (не прошёл дозапись на Встрече, уже вытеснен) - вектор дописывается.
+    2. Вектор обязан быть узнан как ЭТА запись: победитель по всем галереям (после ``_disambiguate``) -
+       ``person_id``, и сходство с тем, что запись знала ДО этого трека (галерея без ``replaces``; у записи,
+       рождённой этим треком, - с её единственным вектором), проходит ``identify_threshold``. Чистый кадр судит
+       строже кадра порога: трек перескочил на соседнее лицо либо Встреча узнала человека ошибочно - тогда
+       ``REFINE_NOT_THIS_PERSON``, галерея не тронута, и ошибка не закрепляется вектором получше.
+    3. Вектор обязан пройти ``_should_enroll`` (прогрев либо двойное согласие ``enroll_threshold``), иначе
+       ``REFINE_NOT_ENROLLED``. В прогреве решение считается в ``enroll_warmup_total``, как любая дозапись.
+
+    ``strict`` хранит один центроид, а не галерею: ``REFINE_NO_GALLERY``, как и для записи, которой уже нет.
+
+    Returns:
+        ``(исход, сходство вектора с прежней галереей записи)``; сходство 0.0, когда сравнивать не с чем.
+
+    Функция модуля, а не метод: пишет под замком хранилища, но класс не растёт (ADR-0145, class_budget).
+    """
+    emb = store._prepare_embedding(embedding)
+    old = None if replaces is None else store._prepare_embedding(replaces)
+    with store._lock:
+        rec = store._records.get(person_id)
+        if rec is None or not rec.embeddings or store._mode == MODE_STRICT:
+            return REFINE_NO_GALLERY, 0.0
+        slot = _vector_slot(rec.embeddings, old)
+        own = _similarity_known_before(rec.embeddings, slot, emb)
+        scored = store._score_all(emb)
+        winner = scored[store._disambiguate(scored)[0]][0]
+        if own < store._identify_threshold or winner != person_id:
+            return REFINE_NOT_THIS_PERSON, own
+        if not store._should_enroll(rec, emb, own):
+            return REFINE_NOT_ENROLLED, own
+        if slot is None:
+            rec.embeddings.append(emb)
+            store._evict_most_distant_from_medoid(rec)
+        else:
+            rec.embeddings[slot] = emb
+        if rec.persisted:
+            store._persist_record(rec)
+        return (REFINE_ENROLLED if slot is None else REFINE_REPLACED), own
+
+
+def refine_snapshot(
+    store: FaceStore, person_id: str, encounter_no: int, snapshot: Optional[bytes], face_px: float,
+) -> bool:
+    """Заменить снимок встречи ``encounter_no`` кадром получше из того же трека (issue #5802).
+
+    Встреча кладёт на диск кроп кадра порога - лицо 48 px, и карточка человека в Telegram показывает его. Когда
+    эталон записи уточнён лучшим кадром (:func:`refine_gallery`), тот же кадр становится и снимком этой встречи; у
+    записи, рождённой этой встречей (№ 1), - ещё и эталонным снимком: ``reference.jpg`` иначе навсегда остался бы
+    кадром порога. В журнал встречи пишется размер лица нового кадра.
+
+    Только замена того, что уже лежит: снимка этой встречи на диске нет (режим его не писал, встреча ушла ротацией,
+    запись забыта или слита) - ничего не создаётся, ``False``; пустой снимок (кадр не стал JPEG) - тоже. Поэтому
+    режимы приватности тут не перечисляются: файл, которого режим не писал, заменой не появится (``strict`` при
+    переходе стирает и файлы, и журнал встреч).
+
+    Функция модуля, а не метод: пишет под замком хранилища, но класс не растёт (ADR-0145, class_budget).
+    """
+    name = f'{int(encounter_no):06d}_face.jpg'
+    with store._lock:
+        rec = store._records.get(person_id)
+        entry = next((e for e in rec.encounters if e.get('face_snapshot') == name), None) if rec else None
+        if not snapshot or entry is None:
+            return False
+        path = store._encounters_dir(person_id) / name
+        if not path.exists():
+            return False
+        _atomic_write_bytes(path, snapshot)
+        entry.setdefault('meta', {})['max_face_px'] = float(face_px)
+        if int(encounter_no) == 1 and rec.has_reference_snapshot:
+            _atomic_write_bytes(store._person_dir(person_id) / _REFERENCE_FILENAME, snapshot)
+        store._persist_record(rec)
+        return True
+
+
+def _similarity_known_before(gallery: List[np.ndarray], slot: Optional[int], emb: np.ndarray) -> float:
+    """Лучшее сходство вектора с тем, что галерея знала до трека: без места ``slot``, куда трек положил свой
+    вектор. Галерея из одного этого места (запись рождена треком) сравнивается с ним самим."""
+    known_before = [vec for index, vec in enumerate(gallery) if index != slot] or gallery
+    return max(_cosine(emb, vec) for vec in known_before)
+
+
+def _vector_slot(gallery: List[np.ndarray], vector: Optional[np.ndarray]) -> Optional[int]:
+    """Место вектора в галерее (точное равенство) или ``None``: его там уже нет либо вектора не дали (``None`` не
+    равен ни одному вектору галереи)."""
+    return next((index for index, kept in enumerate(gallery) if np.array_equal(kept, vector)), None)
+
+
 __all__ = [
     'MODE_WORKSHOP',
     'MODE_EXHIBITION',
@@ -1422,6 +1564,13 @@ __all__ = [
     'EPITHET_POLICY_VISION',
     'FaceMatch',
     'FaceStore',
+    'REFINE_ENROLLED',
+    'REFINE_NOT_ENROLLED',
+    'REFINE_NOT_THIS_PERSON',
+    'REFINE_NO_GALLERY',
+    'REFINE_REPLACED',
     'best_snapshot_bytes',
     'card_snapshot_bytes',
+    'refine_gallery',
+    'refine_snapshot',
 ]

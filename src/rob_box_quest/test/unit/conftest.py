@@ -160,6 +160,8 @@ _STUB_ATTRS = {
     "geometry_msgs.msg": {
         "Twist": _StubTwist,
         "PoseWithCovarianceStamped": _StubPoseWithCovarianceStamped,
+        # #5660: контур корпуса из локального костмапа — поза робота в кадре слоёв.
+        "PolygonStamped": _StubMsg,
     },
     # Path — issue #3151 (nav_path из /plan).
     "nav_msgs.msg": {"OccupancyGrid": _StubMsg, "Odometry": _StubMsg, "Path": _StubMsg},

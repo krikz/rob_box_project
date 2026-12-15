@@ -1,4 +1,43 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
+
+import {
+  buildFingerprint,
+  DEV_BUILD,
+  digestOf,
+  directoryEntries,
+  injectBuildMeta
+} from "./scripts/build_fingerprint.ts";
+
+/**
+ * Имя сборки в `index.html` (issue #5721): `<meta name="rob-box-build" content="…">`.
+ *
+ * При `vite build` — отпечаток всех файлов сборки (бандл, `public/`, сам `index.html`); в режиме разработки — `dev`.
+ * Страница читает имя из своего документа, узел — из `index.html`, который отдаёт (`server/static_build.py`).
+ */
+function buildFingerprintPlugin(): Plugin {
+  let publicDir = "";
+  let building = false;
+  return {
+    name: "rob-box-build-fingerprint",
+    configResolved(config) {
+      publicDir = config.publicDir;
+      building = config.command === "build";
+    },
+    transformIndexHtml: {
+      order: "post",
+      handler(html, ctx) {
+        if (!building || !ctx.bundle) return injectBuildMeta(html, DEV_BUILD);
+        const entries = Object.values(ctx.bundle).map((item) => ({
+          path: item.fileName,
+          digest: digestOf(item.type === "chunk" ? item.code : item.source)
+        }));
+        entries.push(...directoryEntries(publicDir));
+        entries.push({ path: "index.html", digest: digestOf(html) });
+        return injectBuildMeta(html, buildFingerprint(entries));
+      }
+    }
+  };
+}
 
 // Phase 1.5: клиент собирается vite'ом, артефакт уезжает в dist/.
 // base='/' — ассеты Three.js идут по /assets/*, обслуживаются Caddy file_server
@@ -8,6 +47,7 @@ import { defineConfig } from "vite";
 export default defineConfig({
   base: "/",
   root: ".",
+  plugins: [buildFingerprintPlugin()],
   build: {
     outDir: "dist",
     emptyOutDir: true,

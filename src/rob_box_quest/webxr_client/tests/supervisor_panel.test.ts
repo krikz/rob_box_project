@@ -24,7 +24,11 @@ import {
   isUnknownState,
   parseSupervisorState,
   shortHolderName,
+  FLOOR_UNKNOWN_HINT,
+  floorButtonLooks,
+  floorHeldBySelf,
   floorOccupantLabel,
+  holderWord,
   SUPERVISOR_FONT_PX,
   SUPERVISOR_PANEL_ANGLE_DEG,
   SUPERVISOR_PANEL_H_M,
@@ -443,7 +447,7 @@ describe("humanMode / shortHolderName / floorOccupantLabel", () => {
     );
   });
 
-  it("labels `у вас` for own floor, `у <id>` for someone else", () => {
+  it("labels `у вас` for own floor, names someone else in words", () => {
     const mine = {
       held_by: { client_id: "quest:me", since_ms: 1 },
       last_event: "ACQUIRED" as const
@@ -453,7 +457,81 @@ describe("humanMode / shortHolderName / floorOccupantLabel", () => {
       last_event: "ACQUIRED" as const
     };
     expect(floorOccupantLabel(mine, "quest:me")).toBe("у вас");
-    expect(floorOccupantLabel(theirs, "quest:me")).toBe("у tg:42");
+    expect(floorOccupantLabel(theirs, "quest:me")).toBe("у Telegram");
+  });
+});
+
+// issue #5840: пульт создавался без номера клиента (`selfClientId = "quest"`), а арбитр называет держателя
+// `quest:<сеанс>` — свой руль пульт подписывал «у quest:…» и рисовал «Взять руль» запертой, пока таблица
+// статуса рядом писала «РУЛЬ МОЙ».
+describe("свой и чужой руль на пульте «РЕЖИМЫ» (issue #5840)", () => {
+  const SESSION = "3f2b6c1e-0d5a-4f6e-9a55-2f1c7d9e8a10";
+  const heldBy = (clientId: string): Floor => ({ held_by: { client_id: clientId, since_ms: 1 }, last_event: "ACQUIRED" });
+  const free: Floor = { held_by: null, last_event: null };
+
+  it("держатель `quest:<мой сеанс>` — это я, в каком бы виде страница ни знала свой номер", () => {
+    const mine = heldBy(`quest:${SESSION}`);
+    expect(floorHeldBySelf(mine, `quest:${SESSION}`)).toBe(true);
+    expect(floorHeldBySelf(mine, SESSION)).toBe(true);
+    expect(floorOccupantLabel(mine, `quest:${SESSION}`)).toBe("у вас");
+  });
+
+  it("прежнее сравнение со строкой «quest» своим руль не считало", () => {
+    expect(floorHeldBySelf(heldBy(`quest:${SESSION}`), "quest")).toBe(false);
+  });
+
+  it("свой руль: «Отдать» подсвечена, «Взять» не заперта, подсказка «у вас»", () => {
+    expect(floorButtonLooks(heldBy(`quest:${SESSION}`), `quest:${SESSION}`, false)).toEqual({
+      acquire: "idle",
+      release: "active",
+      hint: "у вас"
+    });
+  });
+
+  it("чужой руль: «Взять» заперта, держатель назван словом", () => {
+    expect(floorButtonLooks(heldBy("quest:another-session"), `quest:${SESSION}`, false)).toEqual({
+      acquire: "blocked",
+      release: "idle",
+      hint: "у другого мостика"
+    });
+    expect(floorButtonLooks(heldBy("telegram:7"), `quest:${SESSION}`, false).hint).toBe("у Telegram");
+    expect(floorButtonLooks(heldBy("tg:42"), `quest:${SESSION}`, false).hint).toBe("у Telegram");
+  });
+
+  it("незнакомый номер держателя показан коротко, как пришёл: кто это, пульт не знает", () => {
+    expect(holderWord("dashboard-operator-7")).toBe("dashbo…");
+    expect(holderWord("cli")).toBe("cli");
+    expect(floorButtonLooks(heldBy("cli"), `quest:${SESSION}`, false).hint).toBe("у cli");
+  });
+
+  it("свободный руль: обе кнопки доступны, «свободно»", () => {
+    expect(floorButtonLooks(free, `quest:${SESSION}`, false)).toEqual({ acquire: "idle", release: "idle", hint: "свободно" });
+  });
+
+  it("своего номера ещё нет: руль занят, а чей — сказать нечем; «у другого» было бы выдумкой", () => {
+    expect(floorButtonLooks(heldBy(`quest:${SESSION}`), null, false)).toEqual({
+      acquire: "blocked",
+      release: "idle",
+      hint: "занято"
+    });
+  });
+
+  it("состояние арбитра ещё не пришло: обе кнопки заперты, подсказка «нет данных», а не «свободно»", () => {
+    expect(floorButtonLooks(free, `quest:${SESSION}`, true)).toEqual({
+      acquire: "blocked",
+      release: "blocked",
+      hint: FLOOR_UNKNOWN_HINT
+    });
+    expect(FLOOR_UNKNOWN_HINT).toBe("нет данных");
+  });
+
+  it("каждая подсказка помещается в половинную кнопку своим кеглем", () => {
+    const layout = computeButtonLayout(512, 640);
+    // Подсказка рисуется с полями по 12 px; моноширинный — шаг знака 0,6 кегля.
+    const room = layout.floors.teleop.acquire.rect.w - 24;
+    for (const hint of ["у вас", "у другого мостика", "у Telegram", "свободно", "занято", FLOOR_UNKNOWN_HINT, "у dashbo…"]) {
+      expect(hint.length * SUPERVISOR_FONT_PX.hint * 0.6, hint).toBeLessThanOrEqual(room);
+    }
   });
 });
 

@@ -216,6 +216,40 @@ HALL_ITEMS: tuple[Box, ...] = (
     Box("hall_stand", 2.0, 6.2, 1.5, 0.3, 1.8),
 )
 
+# Палитра этажа (#5682): оператор смотрит на этаж глазами робота — камерой сима на мостике шлема. Одноцветный этаж
+# в кадре сливался: не видно, где стена встаёт на пол, где север и какое крыло. Палитра — только цвета визуалов:
+# gpu_lidar рендерит визуалы, поэтому ни размеры, ни места коробок от неё не зависят (тест сверяет коробки).
+# Цвета подобраны по кадрам камеры, а не по числам: солнце мира светит сверху, стены освещает только рассеянный
+# свет, и в кадре они выходят заметно темнее и глуше заданного — поэтому тона здесь ярче, чем хочется видеть.
+FLOOR_COLOR = "0.3 0.32 0.36 1"  # пол темнее стен: видна линия, где стена встаёт на пол
+SHELL_COLOR = "0.92 0.9 0.84 1"  # наружные стены и тамбур
+PARTITION_COLOR = "0.95 0.95 0.93 1"  # перегородки между кабинетами
+SCENE_AMBIENT = "1 1 1 1"  # рассеянный свет: без него стены, на которые не падает солнце, в кадре почти чёрные
+SCENE_BACKGROUND = "0.78 0.86 0.94 1"  # фон над стенами высотой 1 м — небо, а не серое поле
+WING_SPLIT_X = 28.0  # к востоку — двенадцать одинаковых кабинетов
+# Стены коридора: северная тёплая, южная холодная — по ним видно, куда смотрит робот; крылья разного тона.
+CORRIDOR_COLORS: dict[tuple[str, str], str] = {
+    ("north", "west"): "1 0.85 0.4 1",
+    ("north", "east"): "1 0.62 0.3 1",
+    ("south", "west"): "0.4 0.68 1 1",
+    ("south", "east"): "0.4 0.85 0.55 1",
+}
+# Мебель и опоры холла — по виду предмета: первое слово имени (``desks_1`` → ``desks``, ``hall_column_nw`` → ``column``).
+ITEM_COLORS: dict[str, str] = {
+    "desk": "0.72 0.5 0.28 1",
+    "desks": "0.72 0.5 0.28 1",
+    "table": "0.85 0.66 0.4 1",
+    "cabinet": "0.42 0.28 0.18 1",
+    "shelf": "0.42 0.28 0.18 1",
+    "counter": "0.1 0.55 0.6 1",
+    "reception": "0.1 0.55 0.6 1",
+    "flight": "0.6 0.6 0.62 1",
+    "stall": "0.85 0.92 0.98 1",
+    "sinks": "1 1 1 1",
+    "column": "1 1 0.97 1",
+    "stand": "0.85 0.15 0.12 1",
+}
+
 # Точки вне кабинетов (координаты мира, yaw в радианах).
 EXTRA_POINTS: tuple[NamedPoint, ...] = (
     NamedPoint("hall", "холл", 0.0, 0.0, 0.0),
@@ -334,6 +368,29 @@ def floor_boxes() -> list[Box]:
     return boxes
 
 
+def _item_color(name: str) -> str:
+    kind = name.split("_")[0]
+    if kind not in ITEM_COLORS:
+        raise ValueError(f"предмету {name!r} не назначен цвет: добавь вид {kind!r} в ITEM_COLORS")
+    return ITEM_COLORS[kind]
+
+
+def box_colors() -> dict[str, str]:
+    """Цвет каждой коробки этажа по её роли (палитра #5682). Ключи — имена коробок ``floor_boxes``."""
+    colors = {box.name: SHELL_COLOR for box in _shell()}
+    for box in _corridor_walls():
+        side = "north" if box.cy > 0 else "south"
+        wing = "east" if box.cx >= WING_SPLIT_X else "west"
+        colors[box.name] = CORRIDOR_COLORS[side, wing]
+    colors.update({box.name: PARTITION_COLOR for box in _partitions()})
+    for box in HALL_ITEMS:
+        colors[box.name] = _item_color(box.name.removeprefix("hall_"))
+    for room in ROOMS:
+        for item, box in zip(room.items, _items(room)):
+            colors[box.name] = _item_color(item.name)
+    return colors
+
+
 def room_point(room: Room) -> NamedPoint:
     """Точка кабинета: напротив первой двери, в GOAL_DEPTH от лица стены коридора, лицом внутрь."""
     door = room_doors(room)[0]
@@ -381,6 +438,7 @@ def description() -> str:
         f"  Коридор {2 * CORRIDOR_AXIS - WALL_T:.1f} м в свету вдоль X, {n_rooms} кабинетов, двери ≥ {MIN_DOOR} м.\n"
         "  Восточное крыло (x 28..52) — двенадцать одинаковых кабинетов по 4 м: похожие места.\n"
         "  Стены и мебель — коробки с collision, мебель выше плоскости лидара.\n"
+        "  Цвета — палитра building_floor.box_colors (для камеры сима); геометрия от неё не зависит.\n"
         "  План и точки: rob_box_sim.building_floor, точки — building.goals.yaml.\n"
         "  Робот спавнится в (0, 0) в холле, смотрит по +X вдоль коридора."
     )

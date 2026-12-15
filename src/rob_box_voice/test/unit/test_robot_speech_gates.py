@@ -585,6 +585,22 @@ def test_4501_rejected_outside_greeting_window_asks_once(node_modules):
     node._maybe_speak_unclear.assert_called_once()
 
 
+@pytest.mark.parametrize("guess", ["Go.", "Hm", "ok"])
+def test_5742_short_latin_guess_outside_greeting_window_stays_silent(node_modules, guess):
+    """#5742 (робот, 14.12.2026): владелец говорил с колонкой; в следующем сегменте Яндекс речи не нашёл, фолбек
+    вернул «Go.», и робот сказал «Не расслышал, скажи ещё раз» людям, что говорили не с ним. Условия те же, что у
+    #4501 (тишина, окна приветствия нет), но текст - короткая латиница: догадка на звук, а не обрывок реплики."""
+    from rob_box_voice.core import echo_window
+
+    clock = Clock()
+    node = _pipeline(node_modules[1], clock, guess)
+    _phrase(node, clock, at=30.0, seconds=4.6)
+    assert node._admission.verdict == echo_window.PASS
+    assert echo_window.FREE in node._admission.heard
+    assert node._echo.reply_open() is False
+    _assert_no_turn_or_unclear(node)
+
+
 def test_4501_same_fragment_inside_greeting_window_stays_silent(node_modules):
     """#4695 не сломан: тот же обрывок в окне приветствия — шум, не переспрос."""
     clock = Clock()

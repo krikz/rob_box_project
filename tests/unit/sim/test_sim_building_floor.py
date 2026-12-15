@@ -18,7 +18,7 @@ from rob_box_sim import building_floor as bf
 from rob_box_sim import worlds_catalog as wc
 from rob_box_sim.geometry2d import ROBOT_BODY_BOTTOM_Z, ROBOT_FOOTPRINT, Footprint, Pose2D, clearance
 from rob_box_sim.grid_to_sdf import NAV_CENTER_CLEARANCE, center_clearance
-from rob_box_sim.world_sdf import load_world_boxes
+from rob_box_sim.world_sdf import check_color, load_world_boxes, render_world
 
 REPO = Path(__file__).resolve().parents[3]
 WORLDS = REPO / "src" / "rob_box_sim" / "worlds"
@@ -284,3 +284,119 @@ def test_depot_goals_east_of_west_wall():
         x, y, _yaw = goals[name]
         assert x > -4.0, name
         assert (x, y) != (old_x, old_y), name
+
+
+# ------------------------------------------------------------------------------------------- палитра этажа (#5682)
+# Оператор смотрит на этаж камерой сима с мостика шлема. Палитра обязана помогать глазу и не трогать геометрию:
+# gpu_lidar рендерит визуалы, сдвинутый или лишний визуал изменил бы сканы.
+
+
+def _without_materials(text: str) -> str:
+    root = ET.fromstring(text)
+    for parent in root.iter():
+        for child in list(parent):
+            if child.tag == "material":
+                parent.remove(child)
+    return ET.tostring(root, encoding="unicode")
+
+
+def _luma(color: str) -> float:
+    red, green, blue, _ = (float(value) for value in color.split())
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def test_palette_names_every_box_and_nothing_else():
+    assert set(bf.box_colors()) == {box.name for box in bf.floor_boxes()}
+    for color in list(bf.box_colors().values()) + [bf.FLOOR_COLOR]:
+        check_color(color)
+
+
+def test_palette_changes_materials_and_nothing_else():
+    """Тот же этаж без палитры отличается от файла мира только материалами."""
+    plain = wc.World(
+        "building",
+        bf.description(),
+        tuple(bf.floor_boxes()),
+        single_link=True,
+        ambient=bf.SCENE_AMBIENT,
+        background=bf.SCENE_BACKGROUND,
+    ).sdf()
+    committed = (WORLDS / "building.sdf").read_text(encoding="utf-8")
+    assert plain != committed
+    assert _without_materials(plain) == _without_materials(committed)
+
+
+def test_scene_light_and_sky_are_set_for_the_building_only():
+    """Солнце мира светит сверху: без рассеянного света стены в кадре почти чёрные. Остальные миры — как были."""
+    scene = ET.fromstring((WORLDS / "building.sdf").read_text(encoding="utf-8")).find("world/scene")
+    assert scene is not None
+    assert scene.find("ambient").text == bf.SCENE_AMBIENT
+    assert scene.find("background").text == bf.SCENE_BACKGROUND
+    for name, world in wc.CATALOG.items():
+        if name != "building":
+            assert "<scene>" not in world.sdf(), name
+            assert (world.colors, world.ambient, world.background) == (None, None, None), name
+
+
+def test_every_visual_is_exactly_its_collision_box():
+    link = ET.fromstring((WORLDS / "building.sdf").read_text(encoding="utf-8")).find(
+        "world/model[@name='building_walls']/link"
+    )
+    collisions = [(c.find("pose").text, c.find("geometry/box/size").text) for c in link.findall("collision")]
+    visuals = [(v.find("pose").text, v.find("geometry/box/size").text) for v in link.findall("visual")]
+    assert visuals == collisions
+
+
+def test_floor_is_darker_than_any_wall():
+    """Линия, где стена встаёт на пол, — главная опора глазу: пол заметно темнее стен."""
+    colors = bf.box_colors()
+    walls = {colors[box.name] for box in bf._shell() + bf._corridor_walls() + bf._partitions()}
+    assert _luma(bf.FLOOR_COLOR) < min(_luma(color) for color in walls) - 0.2
+    ground = ET.fromstring((WORLDS / "building.sdf").read_text(encoding="utf-8")).find(
+        "world/model[@name='ground_plane']/link/visual/material"
+    )
+    assert ground.find("ambient").text == ground.find("diffuse").text == bf.FLOOR_COLOR
+
+
+def test_corridor_sides_and_wings_are_told_apart_by_colour():
+    """Север тёплый, юг холодный — видно, куда смотрит робот; у крыльев свой тон."""
+    colors = bf.box_colors()
+    north = {colors[box.name] for box in bf._corridor_walls() if box.cy > 0}
+    south = {colors[box.name] for box in bf._corridor_walls() if box.cy < 0}
+    assert len(north) == len(south) == 2 and not north & south
+    for red, _, blue, _ in (tuple(float(value) for value in color.split()) for color in north):
+        assert red > blue + 0.2
+    for red, _, blue, _ in (tuple(float(value) for value in color.split()) for color in south):
+        assert blue > red
+    west = {colors[box.name] for box in bf._corridor_walls() if box.cx < bf.WING_SPLIT_X}
+    east = {colors[box.name] for box in bf._corridor_walls() if box.cx >= bf.WING_SPLIT_X}
+    assert not west & east
+
+
+def test_east_wing_rooms_stay_alike_in_colour():
+    """Похожие места остаются похожими и для глаза: мебель двенадцати кабинетов одного цвета."""
+    colors = bf.box_colors()
+    east = [room for room in bf.ROOMS if room.id.startswith("room_2")]
+    assert len(east) == 12
+    per_room = {tuple(colors[box.name] for box in bf.room_items(room)) for room in east}
+    assert len(per_room) == 1
+
+
+def test_new_furniture_kind_must_get_a_colour():
+    with pytest.raises(ValueError, match="ITEM_COLORS"):
+        bf._item_color("aquarium_1")
+
+
+@pytest.mark.parametrize("color", ["1.2 0 0 1", "0.5 0.5 0.5", "red", "0.5,0.5,0.5,1", "-0.1 0 0 1", ""])
+def test_malformed_colour_is_rejected(color):
+    with pytest.raises(ValueError):
+        check_color(color)
+    box = bf.floor_boxes()[0]
+    with pytest.raises(ValueError):
+        render_world("w", [box], "описание", colors={box.name: color})
+
+
+def test_palette_for_a_missing_box_is_rejected():
+    box = bf.floor_boxes()[0]
+    with pytest.raises(ValueError, match="которых нет"):
+        render_world("w", [box], "описание", colors={"нет_такой_коробки": "0 0 0 1"})

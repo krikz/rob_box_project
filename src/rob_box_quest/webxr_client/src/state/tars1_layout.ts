@@ -57,21 +57,27 @@ export function computeTars1Layout(w: number, h: number): Tars1Layout {
 /** Прочерк для полей, которых у клиента нет (ADR-0018: ничего не выдумываем). */
 export const INFO_DASH = "—";
 
-/** Что клиент знает про ТАРС; всё необязательное, отсутствие = прочерк. */
+/**
+ * Что клиент знает про ТАРС; всё необязательное, отсутствие = прочерк. Значения приходят уже словами оператора
+ * (state/bridge_words.ts, issue #5837): панель их не переводит и не выдумывает.
+ */
 export interface Tars1Info {
-  /** Состояние связи WSS (CONNECTED / RECONNECTING… / …). */
+  /** Связь страницы с консолью: «есть», «подключаюсь заново…». */
   link?: string | null;
-  /** Кто держит floor: «teleop my · voice free». */
+  /** Чьи руль и голос: «руль мой · голос свободен». */
   floor?: string | null;
-  /** Режим аватара из supervisor (mixed / voice_only / …). */
+  /** Режим аватара теми же словами, что на пульте «РЕЖИМЫ»: «вы — оператор», «смешанный». */
   mode?: string | null;
-  /** PTT: none / radio / robot_voice. */
+  /** Микрофон оператора: «выключен», «рация», «голосом робота». */
   ptt?: string | null;
   /** Время последней реплики ТАРС (чч:мм:сс). */
   lastReplyAt?: string | null;
-  // Поля ниже в Ш1 клиент не получает (появятся в Ш3) → прочерк.
+  // Поля ниже шлёт узел консоли событием tars_status — только те, у которых есть источник на роботе.
+  /** Модель диалога: «провайдер · модель». */
   llm?: string | null;
+  /** Синтез речи: «провайдер · голос». */
   tts?: string | null;
+  /** Слова, на которые робот откликается. */
   wake?: string | null;
   topic?: string | null;
   nearby?: string | null;
@@ -89,17 +95,26 @@ export interface InfoRows {
 
 const val = (v: string | null | undefined): string => (v && v.trim() ? v.trim() : INFO_DASH);
 
-/** Строки правой колонки. Пустое/неизвестное значение → «—». */
+/**
+ * Самая длинная подпись строки с пробелом после неё: по ней панель отмеряет колонку значений. Подпись длиннее
+ * наехала бы на значение — тест сверяет, что таких нет.
+ */
+export const INFO_LABEL_SAMPLE = "микрофон ";
+
+/**
+ * Строки правой колонки. Пустое/неизвестное значение → «—». Подписи — слова оператора (issue #5837): раньше
+ * здесь стояли floor, ptt, llm, tts, wake.
+ */
 export function buildInfoRows(info: Tars1Info): InfoRows {
   return {
     service: [
       { label: "связь", value: val(info.link) },
-      { label: "floor", value: val(info.floor) },
+      { label: "права", value: val(info.floor) },
       { label: "режим", value: val(info.mode) },
-      { label: "ptt", value: val(info.ptt) },
-      { label: "llm", value: val(info.llm) },
-      { label: "tts", value: val(info.tts) },
-      { label: "wake", value: val(info.wake) }
+      { label: "микрофон", value: val(info.ptt) },
+      { label: "модель", value: val(info.llm) },
+      { label: "синтез", value: val(info.tts) },
+      { label: "зовут", value: val(info.wake) }
     ],
     context: [
       { label: "реплика", value: val(info.lastReplyAt) },

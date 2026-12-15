@@ -118,6 +118,12 @@ export interface LoadBridgeAssetsOptions {
    * главного потока (разбор RGBE, шейдер PMREM) в непредсказуемый момент сеанса.
    */
   loadHdr?: boolean;
+  /**
+   * Грузить ли стены и заслонки (`bridge_walls`, `bridge_occluders`). По
+   * умолчанию — да. В открытом пространстве (issue #5663) стен нет: модели не
+   * грузятся вовсе, их шейдеры не компилируются.
+   */
+  walls?: boolean;
   /** Custom fetch impl (used by tests to return fixtures from disk). */
   fetchImpl?: typeof fetch;
   /**
@@ -141,8 +147,9 @@ export const PRECOMPILE_TIMEOUT_MS = 4000;
  * Материалы новой модели three.js компилирует в первом кадре, где она видна, и
  * делает это синхронно: на ПК это 0,25–0,8 с главного потока на модель, в шлеме
  * больше. Модели окружения догружаются уже после входа в консоль, и такая
- * пауза — это и рывок картинки, и тишина в канале: ping клиента живёт в том же
- * потоке, а сторож сеанса на сервере рвёт соединение после 0,6 с (issue #5579).
+ * пауза — это и рывок картинки, и тишина в канале: ping и команды руля живут в
+ * том же потоке; руль на сервере гаснет через 0,5 с тишины, а после 1,5 с сторож
+ * сеанса рвёт соединение (issue #5579).
  *
  * `compileAsync` отдаёт программы драйверу и ждёт их готовности, не занимая
  * кадр (KHR_parallel_shader_compile). Всё, что меняет вариант шейдера
@@ -177,6 +184,50 @@ export async function addPrecompiled(
   }
   scene.add(object);
   return outcome;
+}
+
+/**
+ * Собрать шейдеры объекта, который уже стоит в сцене, но пока скрыт (панель, которую откроет оператор).
+ *
+ * Скрытый материал three.js не компилирует: его программа собралась бы в кадре первого показа — посреди сеанса
+ * (issue #5579). `compileAsync` обходит объект целиком, вместе со скрытыми мешами, и отдаёт программы драйверу в
+ * фоне. Вариант шейдера у материалов объекта к этому моменту должен быть конечным.
+ *
+ * `true` — шейдеры готовы; `false` — рендерер не умеет или компиляция упала: объект скомпилируется при показе,
+ * как раньше. Сцену ошибка не роняет.
+ */
+export async function precompileHidden(
+  renderer: ShaderPrecompiler,
+  object: THREE.Object3D,
+  camera: THREE.Camera,
+  scene: THREE.Scene,
+): Promise<boolean> {
+  if (typeof renderer.compileAsync !== "function") return false;
+  try {
+    await renderer.compileAsync(object, camera, scene);
+    return true;
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn("[bridge_assets] шейдеры скрытого объекта не собраны заранее — соберутся при показе:", err);
+    return false;
+  }
+}
+
+/** То, что нужно от `renderer.info`, чтобы сосчитать программы шейдеров. */
+export interface ShaderProgramInfo {
+  programs?: ArrayLike<unknown> | null;
+}
+
+/**
+ * Сколько программ шейдеров собрано у рендерера (`renderer.info.programs`).
+ *
+ * После первых секунд сеанса число должно стоять: выросло — программа собиралась посреди сеанса, в кадре
+ * (issue #5805). Клиент отдаёт число в сводке `client_report`, и по журналу консоли это видно, не снимая шлема.
+ * Рендерер без списка программ — 0.
+ */
+export function countShaderPrograms(info: ShaderProgramInfo | null | undefined): number {
+  const programs = info?.programs;
+  return programs && Number.isInteger(programs.length) ? programs.length : 0;
 }
 
 const DEFAULT_BASE_URL = "/models/environment/";
@@ -412,6 +463,7 @@ export async function loadBridgeAssets(
 ): Promise<BridgeAssetHandle> {
   const baseUrl = opts.baseUrl ?? DEFAULT_BASE_URL;
   const loadHdr = opts.loadHdr ?? false;
+  const withWalls = opts.walls ?? true;
 
   // GLTFLoader with Draco + Meshopt.
   const draco = new DRACOLoader();
@@ -450,6 +502,7 @@ export async function loadBridgeAssets(
     [GLB_NAMES[1], "walls"],
     [GLB_NAMES[2], "props"],
   ] as const) {
+    if (slot === "walls" && !withWalls) continue;
     const g = await loadGlb(file);
     await addToScene(g);
     groups[slot as "floor" | "walls" | "props"] = g;
@@ -466,10 +519,14 @@ export async function loadBridgeAssets(
   // production their material.colorWrite should be set to false so they
   // only write depth and don't tint the color buffer. We default to
   // visible-faint so dev can see them.
-  const occludersGroup = await loadGlb(GLB_NAMES[4]);
-  applyOpacity(occludersGroup, 0); // start fully transparent (depthWrite=true keeps wall culling)
-  await addToScene(occludersGroup);
-  groups.occluders = occludersGroup;
+  // Без стен заслонкам нечего заслонять — не грузим и их.
+  let occludersGroup: THREE.Group | undefined;
+  if (withWalls) {
+    occludersGroup = await loadGlb(GLB_NAMES[4]);
+    applyOpacity(occludersGroup, 0); // start fully transparent (depthWrite=true keeps wall culling)
+    await addToScene(occludersGroup);
+    groups.occluders = occludersGroup;
+  }
 
   // Hero props (Tripo3D) — added to the scene, positioned later by
   // captain_bridge.ts (their baked scale/origin are unknown at load time).

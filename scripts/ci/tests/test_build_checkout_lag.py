@@ -119,6 +119,31 @@ def test_merged_changes_are_counted_per_directory(machine):
     assert _git(machine["checkout"], "rev-parse", "--short=9", "HEAD") == state["head"], "скрипт чекаут не обновляет"
 
 
+def test_documentation_only_commits_are_not_counted(machine):
+    """13.12.2026 деплой предупреждал: docker/monitoring отстал на три коммита. Все три правили README."""
+    author = machine["author"]
+    _commit(author, "docker/monitoring/README.md", "# мониторинг\n")
+    _commit(author, "docker/monitoring/config/grafana/provisioning/dashboards/README.md", "панели\n")
+    _commit(author, "docker/build/README.md", "# сборка\n")
+    _git(author, "push", "-q", "origin", "develop")
+
+    done, state = _lag(machine)
+
+    assert done.returncode == 0, done.stderr
+    assert (state["behind_total"], state["behind_build"], state["behind_monitoring"]) == ("3", "0", "0")
+
+    # Коммит, который вместе с документом меняет настройку, в счёт идёт: его правка на машине не действует.
+    (author / "docker" / "monitoring" / "README.md").write_text("# мониторинг, новая панель\n", encoding="utf-8")
+    (author / "docker" / "monitoring" / "config" / "loki.yaml").write_text("retention: on\n", encoding="utf-8")
+    _git(author, "add", "docker/monitoring")
+    _git(author, "commit", "-q", "-m", "panel and its description")
+    _git(author, "push", "-q", "origin", "develop")
+
+    done, state = _lag(machine)
+
+    assert (state["behind_total"], state["behind_build"], state["behind_monitoring"]) == ("4", "0", "1")
+
+
 def test_after_the_pull_the_lag_is_gone(machine):
     _commit(machine["author"], "docker/build/docker-compose.yaml", "services: {registry: {}}\n")
     _git(machine["author"], "push", "-q", "origin", "develop")

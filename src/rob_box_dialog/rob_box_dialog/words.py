@@ -19,7 +19,12 @@ from rob_box_dialog.knowledge import (
     CHAT_ROBOT_ACT_VERBS,
     CHAT_ROBOT_ASK_FORMS,
     CHAT_TOPIC_MARKERS,
+    CLAIM_HEAD_LEADS,
     DONE_CLAIMS,
+    GOING_CLAIMS,
+    GOING_PROMISE_AFTER,
+    GOING_PROMISE_HEADS,
+    GOING_PROMISE_UNLESS,
     INTRO_ADJECTIVE_ENDINGS,
     INTRO_GREETING_WORDS,
     INTRO_NOT_A_NAME,
@@ -394,9 +399,25 @@ def _claim_kinds(text: str, table: Mapping) -> Tuple[str, ...]:
             verbs = set(claim.alone) | set(claim.with_near)
             kept = tuple(
                 "" if t in verbs and _fact_excluded(text, tokens, i, claim) else t for i, t in enumerate(kept))
-        if _promises(kept, replace(claim, unless_before=())):
+        if _promises(kept, replace(claim, unless_before=())) or _heads_a_part(text, claim.heads):
             found.append(kind)
     return tuple(found)
+
+
+def _heads_a_part(text: str, heads: Sequence[str]) -> bool:
+    """Начинает ли какую-то часть предложения слово из ``heads`` (``MusicPromise.heads``): «Еду в зал.», «Хорошо,
+    иду к тебе.», «Ну я еду». Перед головой - только служебные ``CLAIM_HEAD_LEADS``; «вкусную еду» и «уже еду» с
+    головы не начинаются. Предложение-вопрос («Еду?») ничего не утверждает."""
+    if not heads:
+        return False
+    for sentence in _CLAIM_SENTENCE.findall(text or ""):
+        if sentence.rstrip().endswith("?"):
+            continue
+        for part in _CLAIM_PART.split(sentence):
+            head = next((t for t in name_tokens(part) if t not in CLAIM_HEAD_LEADS), "")
+            if head in heads:
+                return True
+    return False
 
 
 def done_claims(text: str) -> Tuple[str, ...]:
@@ -409,6 +430,37 @@ def done_claims(text: str) -> Tuple[str, ...]:
     что утверждение делает правдой, судит валидатор команды (``command._check_done_claim``). Настоящее время записи
     («Запоминаю: …») сюда не входит: фраза плана кода звучит до шагов и ничего не утверждает (#4403)."""
     return _claim_kinds(text, DONE_CLAIMS)
+
+
+def going_claims(text: str) -> Tuple[str, ...]:
+    """Настоящее время езды в речи модели (ключи ``knowledge.GOING_CLAIMS``, rob_box_project#5691): «Еду в зал.»,
+    «Хорошо, иду к тебе.», «Направляюсь на кухню.».
+
+    Та же сверка, что у :func:`done_claims`, но отдельная таблица: планом до шагов вереницы эти слова законны
+    («Еду: зал, кухня.», #4403), ложь они - только в команде без тула движения. Судит ``command.unkept_going_claims``.
+    «Вкусную еду», «уже еду», «не еду» и вопрос - не утверждение. Будущее время («Поеду в зал.», :func:`going_promised`)
+    - тот же вид ``motion``: обещание поездки без тула движения - те же слова без действия.
+    """
+    kinds = _claim_kinds(text, GOING_CLAIMS)
+    return kinds if kinds or not going_promised(text) else ("motion",)
+
+
+def going_promised(text: str) -> bool:
+    """Обещает ли речь поездку будущим временем (``knowledge.GOING_PROMISE_HEADS``): глагол - голова части
+    предложения (после служебных ``CLAIM_HEAD_LEADS``), за ним конец части либо слово из ``GOING_PROMISE_AFTER``:
+    «Поеду в аудиторию двести семь и поздравлю всех.», «Хорошо, съезжу.». Вопрос и предложение со словами
+    ``GOING_PROMISE_UNLESS`` («скажи - и поеду», «если хочешь, поеду») не обещают; «поеду кататься», «никуда не
+    поеду» - тоже."""
+    for sentence in _CLAIM_SENTENCE.findall(text or ""):
+        if sentence.rstrip().endswith("?") or set(name_tokens(sentence)) & set(GOING_PROMISE_UNLESS):
+            continue
+        for part in _CLAIM_PART.split(sentence):
+            tokens = name_tokens(part)
+            head = next((index for index, token in enumerate(tokens) if token not in CLAIM_HEAD_LEADS), len(tokens))
+            if tokens[head:head + 1] and tokens[head] in GOING_PROMISE_HEADS and (
+                    len(tokens) == head + 1 or tokens[head + 1] in GOING_PROMISE_AFTER):
+                return True
+    return False
 
 
 def recording_claims(text: str) -> Tuple[str, ...]:

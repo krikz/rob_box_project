@@ -11,7 +11,7 @@
 
 * Main Pi:   listen ``tcp/10.1.1.10:7447``, connect ``tcp/zenoh.robbox.online:7447``
 * Vision Pi: listen ``tcp/10.1.1.11:7447``, connect ``tcp/10.1.1.10:7447#iface=eth0``
-* сессии нод: ``tcp/<IP узла>:7447#so_sndbuf=16777216;so_rcvbuf=16777216``
+* сессии нод: ``tcp/<IP узла>:7447`` (до #5417 - с хвостом ``#so_sndbuf=16777216;so_rcvbuf=16777216``)
 
 Плюс гард issue #3669: у роутеров нет ``storage_manager`` на ключ ``robots/**`` —
 иначе каждый роутер подписан на весь трафик робота, и соседи шлют ему сырые
@@ -184,10 +184,26 @@ def test_session_config_points_at_local_router(pi: str, tmp_path: Path) -> None:
     assert res.returncode == 0, res.stdout + res.stderr
     text = out.read_text(encoding="utf-8")
     assert "${" not in text
-    assert _endpoints(text, "connect") == [
-        f"tcp/{EXPECTED[pi]['ip']}:7447#so_sndbuf=16777216;so_rcvbuf=16777216",
-    ]
+    assert _endpoints(text, "connect") == [f"tcp/{EXPECTED[pi]['ip']}:7447"]
     assert re.search(r'^\s*namespace: "robots/RBXU100001",', text, re.M)
+
+
+@pytest.mark.parametrize("template", [ROUTER_TEMPLATE, SESSION_TEMPLATE], ids=lambda path: path.name)
+def test_templates_do_not_pin_socket_buffer_sizes(template: Path) -> None:
+    """issue #5417: размер буфера сокета шаблон не задаёт - ни хвостом endpoint'а, ни ключом ``link.tcp``.
+
+    ``#so_sndbuf=16777216;so_rcvbuf=16777216`` стоял в шаблоне сессии с 05.03.2026 как «защита» больших
+    сообщений rtabmap. Ядро обрезает заданный размер до ``net.core.wmem_max`` / ``rmem_max`` (на платах 212992)
+    и выключает для сокета автоподбор. Узел получал 425984 байта вместо 16 МБ; без параметра ядро даёт на
+    передачу 2,6 МБ сразу и 4 МБ под нагрузкой, на приём - до 6 МБ. «Защита» делала буфер меньше, чем он был бы
+    без неё (замер на трёх платах 14.12.2026, #5417). Нужен буфер больше - сначала лимиты хоста, потом параметр.
+    """
+    body = _strip_comments(template.read_text(encoding="utf-8"))
+    found = sorted(set(re.findall(r"so_(?:snd|rcv)buf", body)))
+    assert not found, (
+        f"{template.name}: вернулся размер буфера сокета ({', '.join(found)}). Без поднятых net.core.wmem_max / "
+        "rmem_max на платах ядро обрежет его до 425984 байт и выключит автоподбор (#5417)"
+    )
 
 
 @needs_bash
@@ -218,6 +234,47 @@ def _plugins_block(text: str) -> str:
             if depth == 0:
                 return body[start:i]
     raise AssertionError("plugins: не закрыт")
+
+
+def _top_level_block(text: str, name: str) -> str:
+    """Тело ``<name>: { ... }`` верхнего уровня (без комментариев), по счёту скобок."""
+    body = _strip_comments(text)
+    m = re.search(rf"\n  {name}: \{{", body)
+    assert m, f"не нашёл верхнеуровневый {name}"
+    depth, start = 1, m.end()
+    for i in range(start, len(body)):
+        if body[i] == "{":
+            depth += 1
+        elif body[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return body[start:i]
+    raise AssertionError(f"{name}: не закрыт")
+
+
+@pytest.mark.parametrize("template", [ROUTER_TEMPLATE, SESSION_TEMPLATE], ids=lambda path: path.name)
+def test_templates_carry_no_keys_that_zenoh_calls_deprecated(template: Path) -> None:
+    """issue #5699: zenoh 1.10.2 на каждый такой ключ пишет WARN при старте КАЖДОГО контейнера.
+
+    ``routing.router.peers_failover_brokering`` и блок ``routing.peer`` (``mode``, ``linkstate``) пришли из
+    образца старой версии: zenoh их читает, предупреждает («deprecated and has no effect») и не использует.
+    Два предупреждения на контейнер трёх плат забивали отчёт выкатки (#5665). Ключи убраны; тест не даёт
+    им вернуться с новой копией образца. Блок ``routing.router.linkstate`` zenoh устаревшим не называет.
+    """
+    routing = _top_level_block(template.read_text(encoding="utf-8"), "routing")
+    assert "peers_failover_brokering" not in routing, (
+        f"{template.name}: вернулся routing.router.peers_failover_brokering"
+    )
+    # Ключи первого уровня блока routing: имя перед «: {» на глубине 0.
+    depth, keys = 0, []
+    for line in routing.splitlines():
+        stripped = line.strip()
+        opened = re.match(r"([a-z_]+): \{", stripped)
+        if depth == 0 and opened:
+            keys.append(opened.group(1))
+        depth += stripped.count("{") - stripped.count("}")
+    assert "router" in keys and "interests" in keys, f"{template.name}: блок routing разобран неверно: {keys}"
+    assert "peer" not in keys, f"{template.name}: вернулся блок routing.peer (mode, linkstate)"
 
 
 def test_router_template_has_no_storage_manager() -> None:

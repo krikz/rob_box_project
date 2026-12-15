@@ -32,19 +32,41 @@ class StatusAggregator:
     mode: str = "idle"
 
     # Battery — из /battery_state (основной источник, #5558); запасные — JSON-снапшот
-    # (/device/snapshot) и VESC (voltage_input). wifi — из /proc/net/wireless на плате.
+    # (/device/snapshot) и VESC (voltage_input). wifi — из /proc/net/wireless машины, где работает узел:
+    # у консоли площадки это не робот, там источник выключен (streams/wifi.py, #5768).
     battery_pct: Optional[int] = None
     battery_v: Optional[float] = None
     wifi_rssi: Optional[int] = None
     # Основной источник уже дал заряд: запасные его больше не перебивают.
     battery_from_primary: bool = False
+    # Когда от робота пришло последнее сообщение одометрии (time.monotonic()); None — ещё не приходило (#5768).
+    robot_seen_monotonic: Optional[float] = None
+    # Видна ли узлу служба /supervisor/execute: "ok" | "missing" | "unknown" (core/service_watch.py, #5817).
+    supervisor_service: str = "unknown"
 
-    def update_velocity(self, linear: float, angular: float) -> None:
+    def update_velocity(self, linear: float, angular: float, now_monotonic: Optional[float] = None) -> None:
+        """Сообщение одометрии: скорость и отметка «робот на связи».
+
+        Одометрия — самое частое сообщение робота, на которое узел подписан всегда. По времени её прихода
+        мостик показывает, как давно робот на связи: у консоли площадки он слышен только через линк Wi-Fi.
+        """
         self.vel_linear = float(linear)
         self.vel_angular = float(angular)
+        self.robot_seen_monotonic = time.monotonic() if now_monotonic is None else float(now_monotonic)
+
+    def robot_age_ms(self, now_monotonic: Optional[float] = None) -> int:
+        """Сколько миллисекунд назад пришла одометрия; ``-1`` — от робота ещё ничего не было."""
+        if self.robot_seen_monotonic is None:
+            return -1
+        now = time.monotonic() if now_monotonic is None else float(now_monotonic)
+        return max(0, int(round((now - self.robot_seen_monotonic) * 1000)))
 
     def set_mode(self, mode: str) -> None:
         self.mode = str(mode)
+
+    def set_supervisor_service(self, state: str) -> None:
+        """Видимость службы руля и режимов, как её сосчитал ``ServiceWatch`` (#5817)."""
+        self.supervisor_service = str(state)
 
     def update_battery(
         self, pct: Optional[float] = None, volts: Optional[float] = None, primary: bool = False
@@ -73,10 +95,12 @@ class StatusAggregator:
         """Обновить RSSI. ``None`` — источник недоступен (нет /proc/net/wireless)."""
         self.wifi_rssi = int(rssi) if rssi is not None else None
 
-    def payload(self) -> bytes:
+    def payload(self, now_monotonic: Optional[float] = None) -> bytes:
         """Сформировать msgpack-payload. Неопциональные поля заполняются
         значениями по умолчанию если source ещё не подключен."""
         return encode_robot_status(
+            robot_age_ms=self.robot_age_ms(now_monotonic),
+            supervisor_service=self.supervisor_service,
             battery_pct=self.battery_pct if self.battery_pct is not None else -1,
             battery_v=self.battery_v,
             wifi_rssi=self.wifi_rssi if self.wifi_rssi is not None else 0,

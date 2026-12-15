@@ -45,17 +45,21 @@ from .arbiter_watch import (
     note_arbiter_silence,
     refuse_floor_while_arbiter_silent,
 )
+from .client_journal import json_cmd_client_journal
 from .client_report import json_cmd_client_report
 from .command_runner import SessionCommandRunner
 from .session import (
     ErrorCode,
     HEARTBEAT_INTERVAL_S,
     SUPPORTED_SUBPROTOCOLS_V2,
+    WATCHDOG_CHECK_PERIOD_S,
     WATCHDOG_TIMEOUT_S,
     ClientSession,
     generate_pin,
 )
+from .static_build import normalize_build, welcome_build_note, with_client_build
 from .stream_rate import StreamRateLimiter, parse_max_hz
+from .stream_size import DEFAULT_RESIZE_JPEG_QUALITY, StreamSizer
 from .voice_floor import FloorHolder, FloorState, VoiceFloorCache
 
 # AV-28 §P7 (issue #1920): whitelist voice-preset ID и языков вывода.
@@ -550,8 +554,8 @@ class Bridge(Protocol):
     # ── TTS picker (AV-27 / issue #1919) ─────────────────────────────────
     # Эти методы вызываются из JSON_CMD-хэндлеров. Контракт:
     # - list_voices: вернуть (sync) последний кэш /voice/tts/voices + active provider/voice;
-    #   если кэш пуст — значит tts_node ещё ни разу не опубликовал latched-топик
-    #   (см. design t_5b9d5d0c §128-150), отдаём честно пустой список.
+    #   списка нет (tts_node ещё ни разу не опубликовал latched-топик или его издатель пропал) —
+    #   отдаём честно пустой список и ``error`` с причиной (issue #5831).
     # - set_voice: синхронная валидация по текущему активному провайдеру (tts_node
     #   уже держит его в кэше). Если валидно — публикуем запрос в /avatar/set_voice
     #   и шлём ack; финальное подтверждение (или rollback) придёт через
@@ -560,10 +564,11 @@ class Bridge(Protocol):
     #   и публикует результат в /avatar/preview_voice/result + /avatar/preview_voice/audio.
     # См. docs/architecture/tts-picker-ros-path.md.
     def list_voices_snapshot(self) -> dict[str, Any]:
-        """Sync-снимок кэша: {voices:[VoiceInfo], active_provider, active_voice, ts_ms}.
+        """Sync-снимок кэша: {voices:[VoiceInfo], active_provider, active_voice[, error]}.
 
-        QuestBridge сам решает, протух ли кэш (voices_cache_ttl_sec). WS-сервер
-        только форвардит: ни валидации, ни TTL тут нет.
+        QuestBridge сам решает, в силе ли кэш (жив ли издатель темы, voices_cache_ttl_sec). WS-сервер
+        только форвардит: ни валидации, ни TTL тут нет. ``error`` есть, только когда списка нет не из-за
+        провайдера (issue #5831).
         """
         ...
 
@@ -944,9 +949,14 @@ class WSSServer:
         floor_cache: Optional[AvatarStateFloorCache] = None,
         voice_cache: Optional[VoiceFloorCache] = None,
         arbiter_state_max_age_s: float = 0.0,
+        static_build: Optional[str] = None,
+        resize_jpeg_quality: int = DEFAULT_RESIZE_JPEG_QUALITY,
     ) -> None:
         self.bridge = bridge
         self.pin = pin or ACTIVE_PIN
+        # #5721: имя сборки клиента, которую отдаёт консоль (static_build.read_static_build). None — не знаем:
+        # WELCOME поле client_build не несёт, страницам сверять свою сборку не с чем.
+        self._static_build: Optional[str] = normalize_build(static_build)
         # Текущие сессии (session_id → ClientSession) для отладки/healthcheck.
         self._sessions: dict[str, ClientSession] = {}
         # session_id → активный ws (для broadcast_frame из capture-loops).
@@ -961,6 +971,10 @@ class WSSServer:
         # issue #3150: session_id → лимитер частоты кадров (SUBSCRIBE.max_hz).
         # Отдельно от ClientSession: offer() зовётся из ROS-потоков.
         self._rate_limiters: dict[str, StreamRateLimiter] = {}
+        # issue #5788: ширина кадра камеры по сессиям (SUBSCRIBE.max_width). Кадр шире
+        # уменьшается до отправки: шлем заливает в текстуру столько точек, сколько
+        # панель занимает в кадре, а не весь 1280×720.
+        self._stream_sizer = StreamSizer(quality=resize_jpeg_quality, emit=log.info)
         # AV-27 / issue #1919 — state для preview_voice + rate-limit.
         # ADR-0055 / issue #1993: общий per-stream реестр активных audio-запросов.
         # Внутри: stream → {request_id: (ws, opened_at)}. Два стрима
@@ -1662,6 +1676,8 @@ class WSSServer:
         if not self._sessions:
             return 0
         count = 0
+        # issue #5788: сессия с max_width получает кадр своего размера, без него — как есть.
+        sized = self._stream_sizer.frame(ui_name, payload)
         for sid, session in list(self._sessions.items()):
             if not session.is_open():
                 continue
@@ -1671,7 +1687,7 @@ class WSSServer:
             ws = self._ws_by_session.get(sid)
             if ws is None:
                 continue
-            frame = encode_frame(FrameType.BINARY_FRAME, stream_id, payload)
+            frame = encode_frame(FrameType.BINARY_FRAME, stream_id, sized.for_session(sid))
             # ws.send_bytes — coroutine. Из aiohttp-loop — await напрямую;
             # из другого потока — call_soon_threadsafe (Phase 1.5).
             # issue #3150: SUBSCRIBE.max_hz — ранний кадр в слот ожидания.
@@ -1870,6 +1886,7 @@ class WSSServer:
         self._sessions[session.session_id] = session
         self._ws_by_session[session.session_id] = ws
         self._rate_limiters[session.session_id] = StreamRateLimiter()
+        self._stream_sizer.open_session(session.session_id)
 
     def _unregister_session(self, session: ClientSession) -> None:
         # Освободить stream_id'ы этой сессии.
@@ -1903,6 +1920,7 @@ class WSSServer:
         self._sessions.pop(session.session_id, None)
         self._ws_by_session.pop(session.session_id, None)
         self._rate_limiters.pop(session.session_id, None)
+        self._stream_sizer.close_session(session.session_id)
         self._supervisor_commands.forget(session.session_id)
 
     async def _on_hello(
@@ -1947,29 +1965,28 @@ class WSSServer:
         local_holder = _floor_holder_at_hello(self, session)
         arbiter_silent = note_arbiter_silence(self)
 
-        await self._send(
-            ws,
-            FrameType.WELCOME,
-            0,
-            {
-                "server_version": "0.1.0",
-                "session_id": session.session_id,
-                "server_time_ms": int(time.time() * 1000),
-                # AV-19: подсказка клиенту о статусе floor (нужно для FSM,
-                # чтобы сразу отрисовать «возьми руль» без ожидания
-                # первого FLOOR_HELD). Отвечает арбитр, если его снимок
-                # уже есть (ArbiterFloorView.holder_hint).
-                "teleop_floor_held_by": self._arbiter_floor.holder_hint(local_holder),
-                # #5621: арбитр молчит — держателя назвать некому, руль неизвестен (а не «свободен»).
-                # На роботе всегда false: срока свежести там нет.
-                "arbiter_silent": arbiter_silent,
-            },
-        )
+        welcome: dict[str, Any] = {
+            "server_version": "0.1.0",
+            "session_id": session.session_id,
+            "server_time_ms": int(time.time() * 1000),
+            # AV-19: подсказка клиенту о статусе floor (нужно для FSM,
+            # чтобы сразу отрисовать «возьми руль» без ожидания
+            # первого FLOOR_HELD). Отвечает арбитр, если его снимок
+            # уже есть (ArbiterFloorView.holder_hint).
+            "teleop_floor_held_by": self._arbiter_floor.holder_hint(local_holder),
+            # #5621: арбитр молчит — держателя назвать некому, руль неизвестен (а не «свободен»).
+            # На роботе всегда false: срока свежести там нет.
+            "arbiter_silent": arbiter_silent,
+        }
+        # #5721: страница сверит имя сборки со своим; не совпало — она открыта до замены консоли и устарела.
+        await self._send(ws, FrameType.WELCOME, 0, with_client_build(welcome, self._static_build))
         log.info(
-            "quest: WELCOME session_id=%s client=%s caps=%s",
+            "quest: WELCOME session_id=%s client=%s caps=%s %s",
             session.session_id,
             client_version,
             capabilities,
+            # #5721: какая сборка страницы вошла; чужое имя из HELLO в журнал идёт только проверенным.
+            welcome_build_note(normalize_build(payload_obj.get("build")), self._static_build),
         )
         return True
 
@@ -2019,6 +2036,9 @@ class WSSServer:
         }
         if max_hz is not None:
             ack["max_hz"] = max_hz
+        # issue #5788: max_width — тоже необязательный и тоже обновляется повторным
+        # SUBSCRIBE; в ack он есть, только когда кадр этого потока уменьшается.
+        ack.update(self._stream_sizer.subscribe(session.session_id, topic, payload_obj.get("max_width")))
         await self._send(ws, FrameType.JSON_EVENT, 0, ack)
         # voice_state: эмитим актуальный snapshot floor-а сразу при подписке
         # (а не ждём первого события) — UI должен сразу показать «робот
@@ -2085,6 +2105,7 @@ class WSSServer:
         limiter = self._rate_limiters.get(session.session_id)
         if limiter is not None:
             limiter.remove(topic)
+        self._stream_sizer.unsubscribe(session.session_id, topic)
 
     async def _on_json_event(
         self,
@@ -2284,7 +2305,7 @@ class WSSServer:
 
     async def _watchdog_loop(self, ws, session: ClientSession) -> None:
         """Проверяет last_ping_monotonic; > WATCHDOG_TIMEOUT_S → close."""
-        period_s = WATCHDOG_TIMEOUT_S / 2.0
+        period_s = WATCHDOG_CHECK_PERIOD_S
         try:
             while session.is_open():
                 asleep_at = time.monotonic()
@@ -2977,12 +2998,11 @@ async def _json_cmd_supervisor_floor_op(server, ws, client_id, payload) -> bool:
 async def _json_cmd_list_voices(server, ws, session, payload):
     server._voice_rate_limit_check(ws, "list_voices", VOICE_LIST_MIN_INTERVAL_S)
     snap = server.bridge.list_voices_snapshot()
-    await server._send(
-        ws,
-        FrameType.JSON_EVENT,
-        0,
-        {"type": "voice_list", "voices": snap["voices"], "active_provider": snap["active_provider"], "active_voice": snap["active_voice"], "ts_ms": int(time.time() * 1000)},
-    )
+    event = {"type": "voice_list", "voices": snap["voices"], "active_provider": snap["active_provider"], "active_voice": snap["active_voice"], "ts_ms": int(time.time() * 1000)}
+    # Списка нет не из-за провайдера (робот его не прислал, источник пропал) — узел называет причину (issue #5831).
+    if snap.get("error"):
+        event["error"] = str(snap["error"])
+    await server._send(ws, FrameType.JSON_EVENT, 0, event)
 
 
 async def _json_cmd_set_voice(server, ws, session, payload):
@@ -3178,6 +3198,8 @@ JSON_CMD_HANDLERS.update(
         "nav_cancel": _json_cmd_nav_cancel,
         # Сводка клиента об отрисовке и связи — строкой в журнал (issues #5539, #5579).
         "client_report": json_cmd_client_report,
+        # Журнал страницы клиента — строками в журнал (issue #5672).
+        "client_journal": json_cmd_client_journal,
     }
 )
 
@@ -3211,13 +3233,13 @@ def close_sessions_on_client_silence(server: "WSSServer") -> int:
 
     Сторож моста (стоп робота и блокировка руля) и сторож сеанса (закрытие
     сокета) следят за одной и той же тишиной, но каждый по своему таймеру:
-    мост проверяет раз в 0,1 с, сеанс — раз в 0,3 с. Тишину 0,6–0,9 с мост
-    замечал, а сторож сеанса мог пропустить: оператор оставался подключён с
-    заблокированным рулём, а блокировку снимает только новый HELLO
-    (issue #5579; сеанс 12.12.2026 в 19:12Z — тишина 0,73 с, руль
-    заблокирован, сеанс жив ещё минуту). Теперь срабатывание моста
-    закрывает сеанс тем же кодом 4002: клиент входит заново, HELLO снимает
-    блокировку.
+    мост проверяет раз в 0,1 с, сеанс — раз в 0,3 с. Тишину чуть дольше
+    порога мост замечал, а сторож сеанса мог пропустить: оператор оставался
+    подключён с заблокированным рулём, а блокировку снимает только новый
+    HELLO (issue #5579; сеанс 12.12.2026 в 19:12Z при пороге 0,6 с — тишина
+    0,73 с, руль заблокирован, сеанс жив ещё минуту). Теперь срабатывание
+    моста закрывает сеанс тем же кодом 4002: клиент входит заново, HELLO
+    снимает блокировку.
 
     Закрываются только сеансы, от которых нет ping дольше порога. Возвращает,
     сколько закрытий назначено.

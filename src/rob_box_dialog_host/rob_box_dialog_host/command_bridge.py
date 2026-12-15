@@ -35,6 +35,7 @@ from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from rob_box_dialog import action_chain
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog.command import (NOT_RUN, Busy, Command, Expression, Invalid, Result, current_form, explain,
                                     fit_speech, form_schema, is_empty, is_query_data, loud_actions, overlong_only,
@@ -277,7 +278,8 @@ def model_call(result: Result) -> Optional[ToolCall]:
     if isinstance(result, Invalid):
         if result.reason == EMPTY:
             return None
-        args: Mapping[str, Any] = ({"actions": [{"tool": a.tool, "args": dict(a.args)} for a in result.salvage]}
+        # действия - в той же форме, что у валидной команды: реплика остановки идёт тулом речи за своим действием
+        args: Mapping[str, Any] = ({"actions": to_args(Command(actions=result.salvage))["actions"]}
                                    if result.salvage else {})
     elif result.passed:
         args = {"passed": result.passed}
@@ -288,19 +290,34 @@ def model_call(result: Result) -> Optional[ToolCall]:
     return ToolCall(id=f"{CALL_ID_PREFIX}{uuid.uuid4().hex[:12]}", name=kn.COMMAND_TOOL, arguments=dict(args))
 
 
+def _dropped_speech(cmd: Optional[Command], actions: Sequence[str]) -> str:
+    """Речь команды, которая не прозвучит: рядом громкое действие (с тихим ``QUIET_WITH_SPEECH_TOOLS`` она звучит,
+    #4320), и команда не вереница - речь вереницы звучит планом до шагов (ADR-0165 §3; стенд 14.12.2026: строка лога
+    писала ``speech_dropped=1`` про план «Объеду три точки…», который робот сказал). Иначе - пусто."""
+    if cmd is None or not cmd.speech or not actions or not loud_actions(cmd):
+        return ""
+    return "" if action_chain.runs_as_chain(cmd.actions) else cmd.speech
+
+
+def _stops_note(cmd: Optional[Command]) -> str:
+    """Сколько действий команды несут реплику остановки (``ToolCall.say``, rob_box_project#5756) - для строки лога;
+    ни одного - пусто."""
+    stops = sum(1 for a in cmd.actions if a.say) if cmd is not None else 0
+    return f" stop_speech={stops}" if stops else ""
+
+
 def log_line(provider: str, mode: CommandMode, result: Result, verdict: str) -> str:
     """Строка лога ответа: провайдер, режим, исход, действия команды, поправки разбора (слоты лица переложены в
     ``expression.face``, лишние поля отброшены — #3698) и речь, которая не прозвучит (при действиях ``speech`` не
     озвучивается, §4.1: она остаётся только здесь — текстового канала мимо TTS у v1 нет)."""
     cmd = result if isinstance(result, Command) else None
     actions = [a.tool for a in cmd.actions if a.tool not in kn.SPEECH_CHANNEL_TOOLS] if cmd is not None else []
-    # отброшена речь только при громком действии: рядом с тихим (``QUIET_WITH_SPEECH_TOOLS``) она звучит (#4320)
-    dropped = cmd.speech if cmd is not None and cmd.speech and loud_actions(cmd) and actions else ""
+    dropped = _dropped_speech(cmd, actions)
     detail = getattr(result, "detail", "") if isinstance(result, Invalid) else ""
     fixes = (("fields_moved", cmd.moved), ("fields_dropped", cmd.dropped)) if cmd is not None else ()
     fixed = "".join(f" {name}={list(fields)}" for name, fields in fixes if fields)
     return (f"{COMMAND_LOG_MARK} provider={provider} mode={mode} verdict={verdict} "
-            f"actions={actions} speech_dropped={int(bool(dropped))}" + fixed
+            f"actions={actions}{_stops_note(cmd)} speech_dropped={int(bool(dropped))}" + fixed
             + (f" speech={dropped[:120]!r}" if dropped else "") + (f" detail={detail[:120]!r}" if detail else ""))
 
 

@@ -151,6 +151,38 @@ export function parseLayout(
 }
 
 /**
+ * Привести потоки сохранённых панелей к разрешённым (issue #5750).
+ *
+ * У боковой панели мостика свой поток, и сменить его оператору нечем. Панель с разрешённым потоком остаётся как
+ * есть. Панель с другим потоком получает свободный разрешённый — место и размер, которые ей задал оператор,
+ * сохраняются. Двух панелей с одним потоком не бывает: лишняя отбрасывается. Порядок панелей прежний.
+ */
+export function restrictPanelTopics(
+  panels: ReadonlyArray<PersistedPanel>,
+  allowedTopics: ReadonlyArray<string>
+): PersistedPanel[] {
+  const free = [...allowedTopics];
+  const take = (topic: string): boolean => {
+    const index = free.indexOf(topic);
+    if (index < 0) return false;
+    free.splice(index, 1);
+    return true;
+  };
+  // Сначала панели, чей поток разрешён: свой поток они занимают сами, даже если стоят в списке позже чужих.
+  const keepsOwnTopic = panels.map((panel) => take(panel.topic));
+  const result: PersistedPanel[] = [];
+  panels.forEach((panel, index) => {
+    if (keepsOwnTopic[index]) {
+      result.push(panel);
+      return;
+    }
+    const topic = free.shift();
+    if (topic !== undefined) result.push({ ...panel, topic });
+  });
+  return result;
+}
+
+/**
  * Применить PersistedLayout поверх текущего состояния PanelManager.
  * Лишние панели удаляются, отсутствующие создаются, существующие
  * переезжают и меняют размер. Возвращает число изменённых панелей —

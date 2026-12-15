@@ -181,6 +181,14 @@ services:
       # on — обнаружения идут в узел через заслонку в узле сторожа позы (scripts/rtabmap/tag_gate.py): в съёмке
       # окнами, по окну на порог сдвига, в localization все. off — узел слушает детектор сам, как раньше.
       - RTABMAP_TAG_GATE=${RTABMAP_TAG_GATE:-on}
+      # Проверка позы метки в той же заслонке (#5729): кадр, где детектор отдал метку перевёрнутой (смаз,
+      # перенастройка автофокуса), в узел не идёт — иначе в localization он поворачивает позу робота вокруг
+      # метки. off — заслонка без проверки, как до #5729.
+      - RTABMAP_TAG_POSE_CHECK=${RTABMAP_TAG_POSE_CHECK:-on}
+      # Вес ориентации метки-ориентира в графе, рад² (#5729). Пусто — умолчание rtabmap.launch.py (9999:
+      # ориентация метки не используется, и в localization поза робота поворачивается вокруг единственной
+      # метки в кадре). 0.03 — значение со стенда; в бою ставится после проверки карты, снятой при 9999.
+      - RTABMAP_TAG_ANGULAR_VARIANCE=${RTABMAP_TAG_ANGULAR_VARIANCE:-}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -377,13 +385,18 @@ services:
     # Остановка (#5340, пояснение в начале файла): PID 1 - `ros2 launch`.
     stop_signal: SIGINT
     network_mode: host
-    privileged: true  # Для доступа к USB/Serial устройству
-    devices:
-      - /dev/ttyACM0:/dev/ttyACM0  # LSLIDAR N10 USB CDC ACM device
+    # privileged: контейнер видит все последовательные порты платы, какой бы номер ttyACM лидар ни получил.
+    # Строки `devices: /dev/ttyACM0` здесь нет нарочно (#5677): номер зависит от порядка, в котором ядро нашло
+    # устройства, а без узла с таким номером контейнер не создать вовсе. Порт находит start_lslidar.sh.
+    privileged: true
     environment:
       - ROS_DOMAIN_ID=0
       - RMW_IMPLEMENTATION=rmw_zenoh_cpp
       - ROBOT_ID=${ROBOT_ID}  # Для генерации namespace
+      # Адаптер лидара N10 (CH9102 из комплекта): порт ищется по его USB-номеру, не по номеру ttyACM (#5677).
+      # Другой адаптер - переопределить в .env платы; два одинаковых - добавить серийный номер.
+      - LSLIDAR_USB_ID=${LSLIDAR_USB_ID:-1a86:55d4}
+      - LSLIDAR_USB_SERIAL=${LSLIDAR_USB_SERIAL:-}
       - ZENOH_ROUTER_CHECK_ATTEMPTS=10
       - RUST_LOG=zenoh=info
       - ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
@@ -595,6 +608,10 @@ services:
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
       - *zenoh_listen_ip  # адрес локального роутера для session config
       - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      # Адаптер приёмника пульта (USB-UART CH343): порт ищется по его USB-номеру, не по номеру ttyACM (#5677).
+      # Чужой порт (лидар, плата датчиков) узел пульта не открывает. Другой адаптер - переопределить в .env платы.
+      - SBUS_USB_ID=${SBUS_USB_ID:-1a86:55d3}
+      - SBUS_USB_SERIAL=${SBUS_USB_SERIAL:-}
       # Одна арена glibc - пояснение у perception (#5242). Сеанс стенда 12.12.2026: контейнер 60 -> 93 МиБ,
       # после сеанса у узла 37 МиБ в 14 аренах потоков.
       - MALLOC_ARENA_MAX=1
@@ -604,7 +621,7 @@ services:
       - ../common/config:/common_config:ro
       - ./scripts/teleop:/scripts:ro
       - /dev/input:/dev/input  # Доступ к джойстику (для non-SBUS режима)
-      - /dev:/dev  # Полный доступ к /dev для SBUS (номера ttyACM могут меняться)
+      - /dev:/dev  # Весь /dev: приёмник SBUS виден под любым номером ttyACM, какой - решает start_teleop.sh (#5677)
     # privileged: true + /dev монтировано = автоматический доступ ко всем serial портам
     command: ["/ros_scripts/ros_with_namespace.sh", "/scripts/start_teleop.sh"]
     depends_on:

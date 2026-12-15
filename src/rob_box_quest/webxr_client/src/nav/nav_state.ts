@@ -97,6 +97,13 @@ function reduceStatus(state: NavState, a: Extract<NavAction, { kind: "status" }>
   };
 }
 
+/**
+ * Причина `nav_status{aborted}`: Nav2 ответил «доехал», а робот далеко от цели (issue #5741). Так Nav2
+ * закрывает цель, чей `follow_path` отменили извне; сервер успеху не верит и шлёт расстояние до цели в
+ * `distance_remaining`.
+ */
+export const REASON_FAR_FROM_GOAL = "far_from_goal";
+
 const REASON_TEXT: Record<string, string> = {
   floor_held: "руль у другого",
   emergency_active: "аварийный стоп",
@@ -134,6 +141,14 @@ export function navStatusLine(state: NavState, aiming: boolean): StatusLine | nu
     case "canceled":
       return { label: "NAV", value: "ОТМЕНЕНО", level: "unknown" };
     case "aborted":
+      if (state.reason === REASON_FAR_FROM_GOAL) {
+        // Не «сдался»: Nav2 сам назвал это успехом. Оператору важно одно — робот не у цели и сколько до неё.
+        return {
+          label: "NAV",
+          value: state.distanceM !== null ? `НЕ ДОЕХАЛ: ${state.distanceM.toFixed(1)} м` : "НЕ ДОЕХАЛ",
+          level: "bad"
+        };
+      }
       return { label: "NAV", value: withReason("СДАЛСЯ", state.reason), level: "bad" };
     case "rejected":
       return { label: "NAV", value: withReason("ОТКАЗ", state.reason), level: "bad" };

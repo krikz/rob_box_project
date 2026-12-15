@@ -3,6 +3,7 @@
 Что проверяем:
 
 * поза робота из одометрии и правило «поза едет в кадре, только если кадры совпали»;
+* поза робота из контура корпуса — главный источник: на роботе одометрия идёт в другом кадре (``icp_odom``);
 * клетки костмапа: −1 из OccupancyGrid становится 255, чужая решётка в канал не идёт;
 * кадры ``costmap_local`` и ``nav_local_path`` читаются обратно теми же полями, что разбирает клиент;
 * ``LocalNavStreams`` не шлёт чаще раза в секунду (костмап) и пяти раз в секунду (траектория);
@@ -12,8 +13,11 @@
 from __future__ import annotations
 
 import array
+import ast
 import math
+import re
 import struct
+from pathlib import Path
 from types import SimpleNamespace
 
 import msgpack
@@ -24,12 +28,17 @@ from rob_box_quest.streams.local_nav import (
     COSTMAP_MAX_SIDE,
     COSTMAP_MIN_PERIOD_S,
     COST_UNKNOWN,
+    FOOTPRINT_MAX_AGE_S,
+    LOCAL_LAYER_STREAMS,
     LOCAL_PATH_MAX_POINTS,
     LOCAL_PATH_MIN_PERIOD_S,
+    LOCAL_POSE_DEMAND,
     LocalNavStreams,
     costmap_cells,
     encode_costmap_local,
     encode_local_path,
+    footprint_pose,
+    local_layers_demand,
     odometry_pose,
     pose_in_frame,
 )
@@ -279,3 +288,164 @@ def test_both_streams_are_in_the_protocol_catalog() -> None:
     assert by_name["nav_local_path"].topic_id == 0x1106
     assert by_name["nav_local_path"].source == "/local_plan"
     assert len({stream.topic_id for stream in STREAMS}) == len(STREAMS)
+
+
+# --- поза из контура корпуса (на роботе одометрия идёт в другом кадре) ---------
+
+#: Контур корпуса, как его публикует костмап стоящего в начале кадра робота (замер на роботе 13.12.2026).
+ROBOT_FOOTPRINT = [(0.336, 0.333), (0.336, -0.333), (-0.334, -0.333), (-0.334, 0.333)]
+
+
+def _footprint(x=0.0, y=0.0, yaw=0.0, frame="odom", corners=None):
+    """Контур корпуса робота в позе (x, y, yaw) кадра ``frame``."""
+    points = []
+    for corner_x, corner_y in corners if corners is not None else ROBOT_FOOTPRINT:
+        points.append(
+            SimpleNamespace(
+                x=x + corner_x * math.cos(yaw) - corner_y * math.sin(yaw),
+                y=y + corner_x * math.sin(yaw) + corner_y * math.cos(yaw),
+            )
+        )
+    return SimpleNamespace(header=SimpleNamespace(frame_id=frame), polygon=SimpleNamespace(points=points))
+
+
+def test_footprint_gives_the_robot_pose_in_the_costmap_frame() -> None:
+    frame, (x, y, yaw) = footprint_pose(_footprint(x=3.2, y=-1.4, yaw=2.1))
+
+    assert frame == "odom"
+    # Центр корпуса смещён от base_footprint на миллиметр вперёд — это и есть погрешность положения.
+    assert math.hypot(x - 3.2, y + 1.4) < 0.002
+    assert yaw == pytest.approx(2.1)
+
+
+def test_footprint_of_the_standing_robot_reads_as_the_origin() -> None:
+    _frame, (x, y, yaw) = footprint_pose(_footprint())
+
+    assert (x, y) == (pytest.approx(0.001), pytest.approx(0.0))
+    assert yaw == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        None,
+        SimpleNamespace(),
+        _footprint(corners=ROBOT_FOOTPRINT[:3]),
+        _footprint(corners=[(0.0, 0.0)] * 4),
+        _footprint(x=float("nan")),
+    ],
+)
+def test_footprint_that_is_not_a_four_corner_body_gives_no_pose(message) -> None:
+    assert footprint_pose(message) is None
+
+
+def test_on_the_robot_the_pose_comes_from_the_footprint_not_from_the_odometry(streams) -> None:
+    """Как на роботе: /odom в кадре icp_odom, костмап и контур — в odom."""
+    local_nav, sent, _clock, state = streams
+    state["odometry"] = _odometry(x=0.521, y=0.103, yaw=0.3, frame="icp_odom")
+
+    local_nav.on_footprint(_footprint(x=0.0, y=0.0, yaw=0.0))
+    local_nav.on_costmap(_grid())
+    local_nav.on_local_plan(_path([(0.0, 0.0), (0.2, 0.0)]))
+
+    for _name, frame in sent:
+        assert frame["rx"] == pytest.approx(0.001)
+        assert frame["ry"] == pytest.approx(0.0)
+        assert frame["ryaw"] == pytest.approx(0.0)
+    assert [name for name, _frame in sent] == ["costmap_local", "nav_local_path"]
+
+
+def test_without_a_footprint_the_odometry_of_another_frame_gives_no_pose(streams) -> None:
+    """То, что ушло на робота первой версией: слой приходил без позы и не рисовался."""
+    local_nav, sent, _clock, state = streams
+    state["odometry"] = _odometry(frame="icp_odom")
+
+    local_nav.on_costmap(_grid())
+
+    assert sent[0][1]["rx"] is None
+
+
+def test_footprint_wins_over_the_odometry_of_the_same_frame(streams) -> None:
+    local_nav, sent, _clock, _state = streams  # одометрия фикстуры: кадр odom, (1.0, 2.0, 0.5)
+
+    local_nav.on_footprint(_footprint(x=4.0, y=5.0, yaw=1.0))
+    local_nav.on_costmap(_grid())
+
+    frame = sent[0][1]
+    assert math.hypot(frame["rx"] - 4.0, frame["ry"] - 5.0) < 0.002
+    assert frame["ryaw"] == pytest.approx(1.0)
+
+
+def test_stale_footprint_is_not_used(streams) -> None:
+    local_nav, sent, clock, state = streams
+    state["odometry"] = None
+
+    local_nav.on_footprint(_footprint(x=4.0, y=5.0))
+    clock["now"] += FOOTPRINT_MAX_AGE_S + 0.1
+    local_nav.on_costmap(_grid())
+
+    assert sent[0][1]["rx"] is None
+
+
+def test_footprint_of_another_frame_does_not_place_the_layer(streams) -> None:
+    local_nav, sent, _clock, state = streams
+    state["odometry"] = None
+
+    local_nav.on_footprint(_footprint(frame="map"))
+    local_nav.on_costmap(_grid(frame="odom"))
+
+    assert sent[0][1]["rx"] is None
+
+
+def test_broken_footprint_keeps_the_previous_pose(streams) -> None:
+    local_nav, sent, _clock, state = streams
+    state["odometry"] = None
+
+    local_nav.on_footprint(_footprint(x=1.5, y=0.5))
+    local_nav.on_footprint(_footprint(corners=ROBOT_FOOTPRINT[:2]))
+    local_nav.on_costmap(_grid())
+
+    assert sent[0][1]["rx"] == pytest.approx(1.501)
+
+
+# --- служебная подписка на контур ------------------------------------------------
+
+
+def test_footprint_subscription_lives_while_any_local_layer_is_watched() -> None:
+    watched: set[str] = set()
+    has_demand = local_layers_demand(lambda name: name in watched)
+
+    assert has_demand(LOCAL_POSE_DEMAND) is False
+    for stream in LOCAL_LAYER_STREAMS:
+        watched.clear()
+        watched.add(stream)
+        assert has_demand(LOCAL_POSE_DEMAND) is True, stream
+    watched.clear()
+    watched.add("camera_rear")
+    assert has_demand(LOCAL_POSE_DEMAND) is False
+    assert has_demand("camera_rear") is True
+    assert has_demand("nav_path") is False
+
+
+def test_footprint_key_is_not_a_stream_of_the_catalog() -> None:
+    """Клиент не может подписаться на служебный ключ: такого потока нет."""
+    assert LOCAL_POSE_DEMAND not in {spec.ui_name for spec in STREAMS}
+    assert set(LOCAL_LAYER_STREAMS) <= {spec.ui_name for spec in STREAMS}
+
+
+# --- порядок углов в конфиге Nav2 ---------------------------------------------------
+
+NAV2_PARAMS = Path(__file__).resolve().parents[5] / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml"
+
+
+def test_nav2_footprint_lists_the_two_front_corners_first() -> None:
+    """Курс берётся от задней кромки к передней: первые два угла параметра footprint обязаны быть передними."""
+    text = NAV2_PARAMS.read_text(encoding="utf-8")
+    footprints = re.findall(r'^\s*footprint:\s*"(\[\[.*\]\])"', text, flags=re.MULTILINE)
+    assert footprints, "параметр footprint в nav2_params.yaml не найден"
+    for raw in footprints:
+        corners = ast.literal_eval(raw)
+        assert len(corners) == 4, raw
+        assert corners[0][0] > 0 and corners[1][0] > 0, f"первые два угла не передние: {raw}"
+        assert corners[2][0] < 0 and corners[3][0] < 0, f"последние два угла не задние: {raw}"
+

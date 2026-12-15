@@ -48,6 +48,9 @@ def _run(tmp_path: Path, *arguments: str, session: str | None = "ready", **extra
     env = {
         "PATH": os.environ.get("PATH", ""),
         "ROS_TOOL_RMW_LIBRARY": (tmp_path / "нет-такой-библиотеки.so").as_posix(),
+        # Запас памяти (#5743) скрипт читает из cgroup. Каталога нет — проверки нет: тесты не зависят от лимита
+        # памяти машины, на которой идут. Тесты проверки запаса подставляют свой каталог.
+        "ROS_TOOL_CGROUP_ROOT": (tmp_path / "нет-cgroup").as_posix(),
     }
     if session == "ready":
         config = tmp_path / "session.json5"
@@ -251,6 +254,157 @@ def test_old_rmw_zenoh_is_reported_and_the_command_still_runs(tmp_path: Path) ->
     res = _run(tmp_path, "echo", "ok", ROS_TOOL_RMW_LIBRARY=library.as_posix())
     assert res.returncode == 0
     assert res.stderr == ""
+
+
+MIB = 1024 * 1024
+# Робот, 14.12.2026, чтение изнутри контейнеров Sound Pi в 11:05Z (#5743): memory.max, memory.current, file, shmem.
+SENSOR_BRIDGE_CGROUP = (134217728, 63901696, 20480, 0)
+TELEGRAM_BOT_CGROUP = (536870912, 118693888, 7462912, 0)
+
+
+def _cgroup(tmp_path: Path, limit: int | str, current: int, file: int = 0, shmem: int = 0) -> dict[str, str]:
+    """Каталог с файлами cgroup v2, как их видит процесс в контейнере; возвращает переменную для скрипта."""
+    root = tmp_path / "cgroup"
+    root.mkdir(exist_ok=True)
+    (root / "memory.max").write_text(f"{limit}\n", encoding="utf-8")
+    (root / "memory.current").write_text(f"{current}\n", encoding="utf-8")
+    stat = f"anon {current - file}\nfile {file}\nkernel 0\nshmem {shmem}\n"
+    (root / "memory.stat").write_text(stat, encoding="utf-8")
+    return {"ROS_TOOL_CGROUP_ROOT": root.as_posix()}
+
+
+def _marker_command(tmp_path: Path) -> tuple[Path, tuple[str, ...]]:
+    """Команда, запуск которой оставляет след: файл и строку в stdout."""
+    marker = tmp_path / "команда-запущена"
+    return marker, ("bash", "-c", f'touch "{marker.as_posix()}"; echo КОМАНДА-ЗАПУЩЕНА')
+
+
+@needs_bash
+def test_command_is_refused_in_a_container_without_memory_headroom(tmp_path: Path) -> None:
+    """Робот, 14.12.2026: команда в `sensor-bridge` (лимит 128 МиБ) — 7 OOM-kill, мост платы датчиков убит трижды."""
+    marker, command = _marker_command(tmp_path)
+    res = _run(tmp_path, *command, **_cgroup(tmp_path, *SENSOR_BRIDGE_CGROUP))
+    assert res.returncode == 3
+    assert res.stdout == "", "stdout — только вывод команды, а команда не запускалась"
+    assert not marker.exists(), "команда запущена, хотя до лимита памяти 68 МиБ"
+    first = res.stderr.splitlines()[0]
+    assert first == (
+        "ros_tool.sh: команда не запущена: до лимита памяти контейнера 68 МиБ (лимит 128, занято 60), "
+        "нужно не меньше 96."
+    )
+    assert "#5743" in res.stderr and "docker stats --no-stream" in res.stderr and "ROS_TOOL_MIN_FREE_MB" in res.stderr
+
+
+@needs_bash
+def test_command_runs_in_a_container_with_memory_headroom(tmp_path: Path) -> None:
+    marker, command = _marker_command(tmp_path)
+    res = _run(tmp_path, *command, **_cgroup(tmp_path, *TELEGRAM_BOT_CGROUP))
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == "КОМАНДА-ЗАПУЩЕНА\n"
+    assert res.stderr == ""
+    assert marker.exists()
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("used_mib", "code"),
+    [
+        (32, 0),  # запас ровно 96 МиБ — порог включён
+        (33, 3),  # запас 95 МиБ
+    ],
+)
+def test_headroom_threshold_is_96_mib_inclusive(used_mib: int, code: int, tmp_path: Path) -> None:
+    """Порог: процесс `ros2` 37–39 МиБ, демон ros2 около 40 МиБ, таймер ключа -t — ещё несколько."""
+    res = _run(tmp_path, "true", **_cgroup(tmp_path, 128 * MIB, used_mib * MIB))
+    assert res.returncode == code, res.stderr
+
+
+@needs_bash
+def test_page_cache_of_files_is_not_counted_as_used_memory(tmp_path: Path) -> None:
+    """Кэш файлов ядро отдаёт само: контейнер, который читал большие файлы, держит memory.current у лимита."""
+    res = _run(tmp_path, "true", **_cgroup(tmp_path, 128 * MIB, 120 * MIB, file=100 * MIB))
+    assert res.returncode == 0, res.stderr
+
+
+@needs_bash
+def test_tmpfs_pages_are_counted_as_used_memory(tmp_path: Path) -> None:
+    """shmem входит в file, но без swap не освобождается: занято 120 − (100 − 60) = 80 МиБ, запас 48."""
+    res = _run(tmp_path, "true", **_cgroup(tmp_path, 128 * MIB, 120 * MIB, file=100 * MIB, shmem=60 * MIB))
+    assert res.returncode == 3
+    assert "до лимита памяти контейнера 48 МиБ (лимит 128, занято 80)" in res.stderr
+
+
+@needs_bash
+def test_container_without_a_memory_limit_is_not_checked(tmp_path: Path) -> None:
+    """Main Pi: лимитов нет, в memory.max стоит слово max."""
+    res = _run(tmp_path, "echo", "ВЫВОД", **_cgroup(tmp_path, "max", 900 * MIB))
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == "ВЫВОД\n" and res.stderr == ""
+
+
+@needs_bash
+@pytest.mark.parametrize("missing", ["memory.max", "memory.current"])
+def test_unreadable_cgroup_is_not_checked(missing: str, tmp_path: Path) -> None:
+    """cgroup v1 или машина без контейнера: проверять нечем, команда идёт как прежде."""
+    env = _cgroup(tmp_path, *SENSOR_BRIDGE_CGROUP)
+    (tmp_path / "cgroup" / missing).unlink()
+    res = _run(tmp_path, "echo", "ВЫВОД", **env)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == "ВЫВОД\n" and res.stderr == ""
+
+
+@needs_bash
+def test_missing_memory_stat_counts_all_current_memory_as_used(tmp_path: Path) -> None:
+    env = _cgroup(tmp_path, 128 * MIB, 120 * MIB, file=100 * MIB)
+    (tmp_path / "cgroup" / "memory.stat").unlink()
+    res = _run(tmp_path, "true", **env)
+    assert res.returncode == 3
+    assert "до лимита памяти контейнера 8 МиБ (лимит 128, занято 120)" in res.stderr
+
+
+@needs_bash
+def test_headroom_threshold_is_set_by_the_caller(tmp_path: Path) -> None:
+    env = _cgroup(tmp_path, *SENSOR_BRIDGE_CGROUP)
+    assert _run(tmp_path, "true", ROS_TOOL_MIN_FREE_MB="0", **env).returncode == 0, "0 отключает проверку"
+    assert _run(tmp_path, "true", ROS_TOOL_MIN_FREE_MB="68", **env).returncode == 0
+    res = _run(tmp_path, "true", ROS_TOOL_MIN_FREE_MB="69", **env)
+    assert res.returncode == 3
+    assert "нужно не меньше 69." in res.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize("value", ["много", "96M", "-1", "9.5"])
+def test_bad_headroom_threshold_is_a_usage_error(value: str, tmp_path: Path) -> None:
+    marker, command = _marker_command(tmp_path)
+    res = _run(tmp_path, *command, ROS_TOOL_MIN_FREE_MB=value, **_cgroup(tmp_path, *TELEGRAM_BOT_CGROUP))
+    assert res.returncode == 2
+    assert f"ROS_TOOL_MIN_FREE_MB='{value}'" in res.stderr
+    assert not marker.exists()
+
+
+@needs_bash
+def test_empty_headroom_threshold_means_the_default_one(tmp_path: Path) -> None:
+    """Пустая переменная читается как незаданная: порог 96 МиБ остаётся, проверка не отключается."""
+    res = _run(tmp_path, "true", ROS_TOOL_MIN_FREE_MB="", **_cgroup(tmp_path, *SENSOR_BRIDGE_CGROUP))
+    assert res.returncode == 3
+    assert "нужно не меньше 96." in res.stderr
+
+
+@needs_bash
+def test_headroom_is_checked_before_the_session_config_is_rendered(tmp_path: Path) -> None:
+    """Команда, которой нет места, не тратит память контейнера и на подготовку: файл конфига не создаётся."""
+    config = tmp_path / "fresh.json5"
+    res = _run(
+        tmp_path,
+        "true",
+        session=config.as_posix(),
+        ROBOT_ID="RBXU100001",
+        ZENOH_LISTEN_IP="10.1.1.10",
+        ZENOH_SESSION_TEMPLATE=SESSION_TEMPLATE.as_posix(),
+        **_cgroup(tmp_path, *SENSOR_BRIDGE_CGROUP),
+    )
+    assert res.returncode == 3
+    assert not config.exists()
 
 
 _WAITER = """

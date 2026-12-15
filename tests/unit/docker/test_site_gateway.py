@@ -377,9 +377,187 @@ def test_congestion_rule_makes_the_site_link_lossy() -> None:
         'link_protocols: ["ws"]',
         'messages: ["put", "delete"]',
         'flows: ["egress"]',
+        'key_exprs: ["**"]',
         'congestion_control: "drop"',
     ):
         assert fragment in rule.group(0), fragment
+
+
+# Классы приоритета zenoh от старшего к младшему: линк шлёт очереди в этом порядке.
+ZENOH_PRIORITIES = ("real_time", "interactive_high", "interactive_low", "data_high", "data", "data_low", "background")
+# Класс сообщения, которому правило приоритет не назначило (rmw_zenoh публикует всё в data).
+COMMON_PRIORITY = "data"
+# Класс, в котором zenoh шлёт объявления (службы, подписки, токены графа) и состояние связей роутеров.
+DECLARATION_PRIORITY = "control"
+# Голос для шлема в порядке, в каком сообщения нужны консоли: quest_node сначала связывает запрос с сеансом шлема,
+# описание звука даёт частоту, звук без запроса отбрасывается, «договорил» закрывает реплику (#4252, ADR-0078 §4).
+VOICE_CLASSES = {
+    "site-voice-head": ["/voice/speech/request", "/avatar/tts/audio_meta"],
+    "site-voice-audio": ["/avatar/tts/audio", "/avatar/preview_voice/audio"],
+    "site-voice-tail": ["/voice/speech/event"],
+}
+# Больше 16 пакетов в очереди zenohd 1.10.2 не принимает: шлюз не стартует (стенд #5692).
+ZENOH_QUEUE_LIMIT = 16
+
+
+def _qos_rules() -> dict[str, dict]:
+    """Правила qos.network шаблона: id -> текст, ключи и то, что правило переписывает."""
+    text = TEMPLATE.read_text(encoding="utf-8")
+    block = re.search(r"  qos: \{\n    network: \[\n(.*?)\n    \],\n  \},", text, re.S)
+    assert block, "нет блока qos.network"
+    rules: dict[str, dict] = {}
+    for match in re.finditer(r'\{ id: "([^"]+)",.*?overwrite: \{([^}]*)\} \},', block.group(1), re.S):
+        keys = re.search(r"key_exprs: \[(.*?)\]", match.group(0), re.S)
+        assert keys, f"у правила {match.group(1)} нет key_exprs"
+        rules[match.group(1)] = {
+            "text": match.group(0),
+            "keys": re.findall(r'"([^"]+)"', keys.group(1)),
+            "overwrite": dict(re.findall(r'(\w+): "(\w+)"', match.group(2))),
+        }
+    return rules
+
+
+def test_no_rule_makes_the_site_link_wait() -> None:
+    """Ни одно правило линка к площадке не ставит block: шлюз читает роутер платы одним линком, и пока он ждёт
+    место для одного сообщения, с робота не уходит ничего, а издатели в режиме block стоят (ADR-0178 §2.4)."""
+    rules = _qos_rules()
+    assert set(rules) == {"site-lossy", *VOICE_CLASSES}, f"неожиданный набор правил qos.network: {sorted(rules)}"
+    for rule_id, rule in rules.items():
+        for fragment in ('link_protocols: ["ws"]', 'messages: ["put", "delete"]', 'flows: ["egress"]'):
+            assert fragment in rule["text"], f"{rule_id}: {fragment}"
+        # Правила применяются все по порядку, и поле пишет последнее подходящее: режим называет каждое.
+        assert rule["overwrite"].get("congestion_control") == "drop", f"{rule_id}: режим должен быть drop"
+
+
+def test_voice_for_the_headset_has_its_own_delivery_classes() -> None:
+    """В общем классе голос делил два пакета очереди с камерами и на занятом линке терялся (#5692)."""
+    rules = _qos_rules()
+    whitelist = gateway.load_whitelist()
+    domain = whitelist["domain_id"]
+    for rule_id, topics in VOICE_CLASSES.items():
+        for topic in topics:
+            assert topic in whitelist["from_robot"], f"{topic} нет в from_robot белого списка: правило {rule_id} пустое"
+        assert rules[rule_id]["keys"] == [gateway.topic_key(domain, topic) for topic in topics], rule_id
+    rank = {rule_id: ZENOH_PRIORITIES.index(rules[rule_id]["overwrite"]["priority"]) for rule_id in VOICE_CLASSES}
+    # Меньше номер — старше класс. Запрос и описание раньше звука, событие «договорил» — позже, всё раньше общего потока.
+    assert rank["site-voice-head"] < rank["site-voice-audio"] < rank["site-voice-tail"] < ZENOH_PRIORITIES.index(
+        COMMON_PRIORITY
+    ), rank
+    assert "priority" not in rules["site-lossy"]["overwrite"], "общее правило приоритет не трогает"
+
+
+def _queue_sizes() -> dict[str, int]:
+    """Очереди линка из шаблона: класс приоритета -> число пакетов."""
+    text = TEMPLATE.read_text(encoding="utf-8")
+    sizes = re.search(r"transport: \{ link: \{ tx: \{ queue: \{ size: \{([^}]*)\} \} \} \} \},", text)
+    assert sizes, "нет transport.link.tx.queue.size"
+    return {name: int(value) for name, value in re.findall(r"(\w+): (\d+)", sizes.group(1))}
+
+
+def test_audio_class_queue_holds_a_whole_reply() -> None:
+    """Очередь класса по умолчанию — 2 пакета: реплика из трёх и больше кусков zenoh зависела от скорости линка."""
+    queue = _queue_sizes()
+    audio_priority = _qos_rules()["site-voice-audio"]["overwrite"]["priority"]
+    assert queue.get(audio_priority) == ZENOH_QUEUE_LIMIT, queue
+
+
+def test_declaration_class_queue_holds_the_robot_graph() -> None:
+    """Объявления графа робота уходят площадке одной пачкой в классе control — очередь должна её вместить (#5772).
+
+    В очередь по умолчанию (2 пакета) пачка не помещалась: шлюз ждал места 5 с, сам закрывал связь с площадкой, и
+    после переподключения у площадки не оставалось служб робота — руль и цель с мостика не работали.
+    """
+    queue = _queue_sizes()
+    assert queue.get(DECLARATION_PRIORITY) == ZENOH_QUEUE_LIMIT, queue
+    # Данные в класс объявлений не переводит ни одно правило: большая очередь держала бы там устаревшие кадры.
+    for rule_id, rule in _qos_rules().items():
+        assert rule["overwrite"].get("priority") != DECLARATION_PRIORITY, rule_id
+
+
+def test_only_declarations_and_audio_have_a_long_queue() -> None:
+    """Длинная очередь — память и задержка: она есть только у классов, которым нужна, остальные на 2 пакетах."""
+    audio_priority = _qos_rules()["site-voice-audio"]["overwrite"]["priority"]
+    assert set(_queue_sizes()) == {DECLARATION_PRIORITY, audio_priority}, _queue_sizes()
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Прореживание на выходе к площадке (#5711).
+# --------------------------------------------------------------------------------------------------------------
+
+# Тема, которую шлюз прореживает, конфиг её камеры и сколько кадров в секунду должно доходить до площадки.
+CEILING_TOPIC = "/ceiling_camera/image_raw/compressed"
+CEILING_CAMERA_PARAMS = REPO / "docker" / "vision" / "config" / "ceiling-camera" / "camera_params.yaml"
+CEILING_SITE_FPS = 5.0
+# Поля и слова, которые zenohd 1.10.2 принимает в блоке downsampling. С другим полем или словом он не стартует
+# (стенд ADR-0178 §7.4: `unknown variant push`, `unknown field link_protocol`), и площадка остаётся без робота.
+DOWNSAMPLING_FIELDS = {"id", "interfaces", "link_protocols", "flows", "messages", "rules"}
+DOWNSAMPLING_MESSAGES = {"put", "delete", "query", "reply"}
+
+
+def _downsampling_items() -> dict[str, dict]:
+    """Записи блока downsampling шаблона: id -> текст, имена полей, слова messages, пары (ключ, freq)."""
+    text = TEMPLATE.read_text(encoding="utf-8")
+    block = re.search(r"\n  downsampling: \[\n(.*?)\n  \],\n", text, re.S)
+    assert block, "нет блока downsampling"
+    items: dict[str, dict] = {}
+    for match in re.finditer(r'\{ id: "([^"]+)",.*?rules: \[(.*?)\] \},', block.group(1), re.S):
+        body, rules_text = match.group(0), match.group(2)
+        outside_rules = re.sub(r'"[^"]*"', '""', body.replace(rules_text, ""))
+        messages = re.search(r"messages: \[(.*?)\]", body, re.S)
+        assert messages, f"у записи {match.group(1)} нет messages"
+        rules = re.findall(r'\{ key_expr: "([^"]+)", freq: ([0-9.]+) \}', rules_text)
+        assert len(rules) == rules_text.count("{"), f"запись {match.group(1)}: правило не в виде key_expr + freq"
+        items[match.group(1)] = {
+            "text": body,
+            "fields": set(re.findall(r"(\w+):", outside_rules)),
+            "messages": re.findall(r'"([^"]+)"', messages.group(1)),
+            "rules": [(key, float(freq)) for key, freq in rules],
+        }
+    assert len(items) == block.group(1).count("{ id:"), "запись блока downsampling не разобрана"
+    return items
+
+
+def test_downsampling_block_uses_only_what_zenohd_accepts() -> None:
+    """Опечатка в блоке не делает прореживание «выключенным»: с ней шлюз не стартует вовсе."""
+    items = _downsampling_items()
+    assert items, "блок downsampling пуст"
+    for item_id, item in items.items():
+        unknown = sorted(item["fields"] - DOWNSAMPLING_FIELDS)
+        assert not unknown, f"{item_id}: zenohd 1.10.2 не знает полей {unknown}"
+        assert item["messages"], f"{item_id}: messages не может быть пустым"
+        strange = sorted(set(item["messages"]) - DOWNSAMPLING_MESSAGES)
+        assert not strange, f"{item_id}: zenohd 1.10.2 не знает слов {strange} в messages"
+        assert item["rules"], f"{item_id}: нет правил"
+        assert all(freq > 0 for _, freq in item["rules"]), f"{item_id}: freq должен быть больше нуля"
+
+
+def test_only_the_ceiling_camera_is_downsampled_and_only_towards_the_site() -> None:
+    """Без link_protocols и flows правило резало бы и то, что идёт к роутеру платы; шире ключ — чужие темы."""
+    items = _downsampling_items()
+    assert set(items) == {"site-ceiling-camera"}, f"неожиданный набор правил downsampling: {sorted(items)}"
+    item = items["site-ceiling-camera"]
+    for fragment in ('link_protocols: ["ws"]', 'flows: ["egress"]', 'messages: ["put"]'):
+        assert fragment in item["text"], fragment
+    whitelist = gateway.load_whitelist()
+    assert CEILING_TOPIC in whitelist["from_robot"], f"{CEILING_TOPIC} нет в from_robot белого списка: правило пустое"
+    assert [key for key, _ in item["rules"]] == [gateway.topic_key(whitelist["domain_id"], CEILING_TOPIC)]
+
+
+def test_downsampling_threshold_sits_between_camera_frames() -> None:
+    """zenoh пропускает кадр, если от предыдущего пропущенного прошло не меньше 1/freq секунды. Порог на кратном
+    периода камеры даёт рывки: на стенде freq 5.0 при 15 кадрах/с пропускал то третий кадр, то четвёртый."""
+    parameters = yaml.safe_load(CEILING_CAMERA_PARAMS.read_text(encoding="utf-8"))["/**"]["ros__parameters"]
+    framerate = float(parameters["framerate"])
+    ((_, freq),) = _downsampling_items()["site-ceiling-camera"]["rules"]
+    periods = framerate / freq  # порог в периодах кадра камеры
+    step = int(periods) + 1  # какой по счёту кадр после пропущенного проходит
+    assert 0.25 <= periods % 1 <= 0.75, (
+        f"порог прореживания 1/{freq} с — это {periods:.2f} периода камеры ({framerate} кадров/с): слишком близко "
+        "к целому числу периодов, кадр на границе то проходит, то нет. Возьми freq посередине между кратными."
+    )
+    assert framerate / step == pytest.approx(CEILING_SITE_FPS), (
+        f"до площадки дойдёт каждый {step}-й кадр: {framerate / step:.2f} кадра/с, а нужно {CEILING_SITE_FPS}"
+    )
 
 
 @pytest.mark.parametrize(

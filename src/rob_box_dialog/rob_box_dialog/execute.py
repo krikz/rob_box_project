@@ -12,6 +12,11 @@
 в ``on_late``. Транспорт (ROS-топик, вызов MCP) — снаружи: модуль чистый, без ROS; сколько транспорт ждёт итог тула с
 сроком класса и поздним итогом, решает :func:`transport_timeouts` (не меньше срока класса, у позднего итога - дольше).
 
+Долгий тул (``knowledge.LATE_SPOKEN_TOOLS``: поездка к цели, rob_box_project#5632) едет минуты. Ход ждёт его только
+окно старта: события владельца за окно нет - исполнитель сам закрывает ожидание обещанием ``pending`` (точку называют
+слова вызова), а итог тула приходит позже тем же вызовом транспорта - в ``on_late``. Шаг вереницы обещанием не
+закрывается (:func:`full_wait`): он ждёт настоящий итог, иначе следующий шаг начался бы в пути.
+
 Эпоха (PR-9, §6.2): исполнитель с ``epoch`` (текущая эпоха сессии) отбрасывает исход запроса прошлой эпохи —
 ``WARNING stale_epoch``, в ход он приходит ``cancelled{stale_epoch}``, в ``on_late`` не попадает. Отмена хода
 (перебивание) запросы непрерываемых классов (``interrupt.survives``: память, голос, знакомство, движение) не рвёт:
@@ -20,11 +25,13 @@
 
 from __future__ import annotations
 
+import contextvars
 import inspect
 import logging
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog import memory
@@ -51,6 +58,9 @@ class ActionRequest:
     args: Mapping[str, Any]
     cls: str
     timeout_s: float
+    #: Ожидание закроется обещанием (rob_box_project#5632): ``timeout_s`` - окно старта долгого тула
+    #: (``knowledge.LATE_SPOKEN_TOOLS``), по нему ход получает ``pending``, а итог владельца - поздний исход.
+    promise: bool = False
 
 
 @dataclass(frozen=True)
@@ -99,6 +109,38 @@ def deadline_s(cls: str) -> float:
     return float(timeout if timeout is not None else kn.TURN_CEILING_S)
 
 
+#: Вызовы исполнителя в этом контексте ждут итог долгого тула до конца (:func:`full_wait`). Контекст, а не параметр
+#: ``Ports.execute``: порты хостов (голос, чат, ТАРС) не меняются - так же ход передаёт мосту форму
+#: (``command.current_form``).
+_FULL_WAIT: "contextvars.ContextVar[bool]" = contextvars.ContextVar("rob_box_dialog_execute_full_wait", default=False)
+
+
+@contextmanager
+def full_wait() -> Iterator[None]:
+    """Шаг вереницы (``turn.run_chain``): итог долгого тула ждут до конца, обещанием ожидание не закрывается -
+    следующий шаг («съезди в столовую, потом скажи привет») начался бы в пути (rob_box_project#5632)."""
+    token = _FULL_WAIT.set(True)
+    try:
+        yield
+    finally:
+        _FULL_WAIT.reset(token)
+
+
+def promising() -> bool:
+    """Долгий тул, вызванный сейчас, закроет ожидание обещанием по окну старта (ход), а не будет ждать итог
+    (шаг вереницы, :func:`full_wait`)."""
+    return not _FULL_WAIT.get()
+
+
+def wait_s(tool: str, cls: str, promise: bool = False) -> float:
+    """Сколько исполнитель ждёт событие вызова. Долгий тул (``knowledge.LATE_SPOKEN_TOOLS``: поездка,
+    rob_box_project#5632) - весь срок тула с запасом (``TRIP_WAIT_S``), а с обещанием (``promise``) - только окно
+    старта (``TRIP_START_WINDOW_S``); остальные тулы - срок класса (:func:`deadline_s`)."""
+    if tool in kn.LATE_SPOKEN_TOOLS:
+        return float(kn.TRIP_START_WINDOW_S if promise else kn.TRIP_WAIT_S)
+    return deadline_s(cls)
+
+
 def transport_timeouts() -> Mapping[str, float]:
     """Сколько транспорт тула (MCP-вызов v2, ``ROSMCPToolProvider``) ждёт его итог, по тулам: не меньше срока класса +
     ``ACTION_GRACE_S``, чтобы итог тула решал исполнитель, а не обрыв транспорта. Транспорт ждал 10 с
@@ -107,13 +149,14 @@ def transport_timeouts() -> Mapping[str, float]:
     120 с. Тулам классов с поздним итогом (``LATE_SPOKEN_CLASSES``) - дольше срока класса, до потолка хода: срок класса
     закрывает ожидание хода честным ``timeout``, а итог, пришедший позже, транспорт ещё несёт исполнителю - в
     ``on_late`` (n809: трек заиграл через 1,4 с после срока, мост вернул «Timeout ожидания результата», «Включаю
-    музыку.» не прозвучало). Классы без своего срока (речь, выступление: срок задаёт владелец) транспорт ждёт как
-    раньше (``default_timeout``)."""
+    музыку.» не прозвучало). Долгий тул (поездка, rob_box_project#5632) транспорт ждёт весь его срок с запасом
+    (:func:`wait_s`): ход закрывается обещанием по окну старта, а итог поездки транспорт несёт ещё минуты. Классы без
+    своего срока (речь, выступление: срок задаёт владелец) транспорт ждёт как раньше (``default_timeout``)."""
     waits: Dict[str, float] = {}
     for tool, cls in kn.TOOL_CLASSES.items():
         if kn.ACTION_CLASSES[cls].timeout_s is None:
             continue
-        wait = deadline_s(cls) + kn.ACTION_GRACE_S
+        wait = wait_s(tool, cls) + kn.ACTION_GRACE_S
         waits[tool] = max(wait, float(kn.TURN_CEILING_S)) if cls in kn.LATE_SPOKEN_CLASSES else wait
     return MappingProxyType(waits)
 
@@ -130,6 +173,7 @@ class Executor:
         self._loop: Optional["asyncio.AbstractEventLoop"] = None
         self._waiting: Dict[str, "asyncio.Future[OwnerEvent]"] = {}
         self._requests: Dict[str, ActionRequest] = {}  # ref ожидания или обещания → запрос
+        self._stopped: Set[str] = set()  # ref поездок, которые застал в пути стоп этого же агента
 
     async def run(self, actions: Sequence[Any], snapshot: Any, turn_id: str) -> List[ActionResult]:
         """Исполнить действия команды (``ToolCall`` с ``tool``/``args``) разом; результаты — в порядке команды."""
@@ -148,8 +192,10 @@ class Executor:
         а без ``person_ref`` в снимке запроса нет (``memory.bind_person``)."""
         cls = kn.TOOL_CLASSES[call.tool]
         args = memory.bind_person(call, snapshot)
+        promise = call.tool in kn.LATE_SPOKEN_TOOLS and promising()  # ход ждёт окно старта, шаг вереницы - итог
         request = ActionRequest(turn_id, snapshot.epoch, snapshot.agent, call.tool,
-                                MappingProxyType(dict(call.args if args is None else args)), cls, deadline_s(cls))
+                                MappingProxyType(dict(call.args if args is None else args)), cls,
+                                wait_s(call.tool, cls, promise), promise)
         return request, args is not None
 
     def expects(self, ref: str) -> bool:
@@ -158,8 +204,19 @@ class Executor:
         return ref in self._waiting or ref in self._requests
 
     def promised(self) -> Tuple[str, ...]:
-        """``event_ref`` обещаний ``pending``, итог которых ещё не пришёл (хост ставит им срок)."""
-        return tuple(ref for ref in self._requests if ref not in self._waiting)
+        """``event_ref`` обещаний ``pending``, итог которых ещё не пришёл (хост ставит им срок). Запрос, что пережил
+        свой срок ожидания под своим ``turn_id`` (поздний итог музыки, обещание поездки), сюда не входит: его итог
+        несёт транспорт самого вызова и срок ему ставит транспорт (:func:`transport_timeouts`) - срок хоста для
+        реплик (``chats.ChatTurns.tick``) закрыл бы поездку ``timeout`` на второй минуте пути."""
+        return tuple(ref for ref, request in self._requests.items()
+                     if ref not in self._waiting and ref != request.turn_id)
+
+    def trips(self) -> Tuple[ActionRequest, ...]:
+        """Поездки в пути (rob_box_project#5524): вызовы тулов ``knowledge.LATE_SPOKEN_TOOLS``, итог которых ещё не
+        пришёл - в окне старта, под обещанием или шагом вереницы; в порядке отправки. Эпоха запроса не важна: «хватит
+        говорить» меняет эпоху, а тул едет дальше. Запросы читаются снимком: хост спрашивает и из потока моста команд
+        (признак ``Busy.driving`` для валидатора), пока цикл исполнителя их меняет."""
+        return tuple(request for request in tuple(self._requests.values()) if request.tool in kn.LATE_SPOKEN_TOOLS)
 
     def expire(self, ref: str) -> None:
         """Итог обещания не пришёл в срок: поздний результат ``timeout`` (из любого потока), обещание снимается."""
@@ -194,6 +251,31 @@ class Executor:
             loop.call_soon_threadsafe(self._deliver, event)
 
     async def _one(self, request: ActionRequest) -> ActionResult:
+        """Вызов тула и его итог. Свой стоп поездки помечает поездки, что застал в пути (:meth:`_mark_trips`): пометка
+        живёт, только если стоп отмену подтвердил (``knowledge.STOP_CONFIRMED``). Отказ, срок, обрыв хода - пометки
+        этого стопа снимаются: поездка идёт дальше, и её итог скажется как обычно."""
+        marks = self._mark_trips(request)
+        confirmed = False
+        try:
+            result = await self._call(request)
+            confirmed = result.data.get(kn.NAV_OUTCOME_FIELD) == kn.STOP_CONFIRMED
+            return result
+        finally:
+            if marks and not confirmed:
+                self._stopped.difference_update(marks)
+
+    def _mark_trips(self, request: ActionRequest) -> Tuple[str, ...]:
+        """Свой стоп (``knowledge.STOP_TOOL``): ref поездок в пути, которых не пометил стоп раньше, - итог поездки,
+        которую этот стоп отменит, поздно не говорится (:meth:`_halted`). Помечаются до отправки стопа: итог поездки
+        и ответ стопа идут от владельца врозь, и итог поездки может прийти первым. Не стоп - ``()``."""
+        if request.tool != kn.STOP_TOOL:
+            return ()
+        fresh = tuple(ref for ref, trip in self._requests.items()
+                      if trip.tool in kn.LATE_SPOKEN_TOOLS and ref not in self._stopped)
+        self._stopped.update(fresh)
+        return fresh
+
+    async def _call(self, request: ActionRequest) -> ActionResult:
         import asyncio  # noqa: PLC0415
 
         assert self._loop is not None
@@ -212,10 +294,9 @@ class Executor:
             raise
         except asyncio.TimeoutError:
             if not future.done():
-                survivor = request.cls in kn.LATE_SPOKEN_CLASSES  # музыка заиграет позже срока: итог - в on_late
-                self._log.warning(f"⏱ [execute] {request.tool} {request.turn_id}: нет события за "
-                                  f"{request.timeout_s:.0f} с")
-                return _result(request, OwnerEvent(request.turn_id, "timeout"))
+                # музыка заиграет позже срока, поездка едет дольше окна старта: итог - в on_late
+                survivor = request.promise or request.cls in kn.LATE_SPOKEN_CLASSES
+                return self._overdue(request)
             event = future.result()  # итог лёг в ожидание в такте срока (n809): он - ходу, а не в никуда
             self._log.info(f"⏱ [execute] {request.tool} {request.turn_id}: событие {event.status} - на сроке класса")
         except Exception as exc:  # noqa: BLE001 — запрос не ушёл: честный отказ, а не падение хода
@@ -232,6 +313,17 @@ class Executor:
             honest = {kn.STALE_OUTCOME_KEY: _result(request, event).status}
             return _result(request, OwnerEvent(request.turn_id, "cancelled", "stale_epoch", MappingProxyType(honest)))
         return _result(request, event)
+
+    def _overdue(self, request: ActionRequest) -> ActionResult:
+        """Срок ожидания вышел, события владельца нет. Окно старта долгого тула (``ActionRequest.promise``,
+        rob_box_project#5632) - обещание ``pending``: тул работает, итог придёт поздним исходом; в данных - слова вызова
+        (точку называет фраза обещания). Иначе - честный ``timeout``."""
+        if request.promise:
+            self._log.info(f"⏳ [execute] {request.tool} {request.turn_id}: за окно старта {request.timeout_s:.0f} с "
+                           f"итога нет - обещание, итог придёт поздним исходом")
+            return _result(request, OwnerEvent(request.turn_id, "pending", None, request.args))
+        self._log.warning(f"⏱ [execute] {request.tool} {request.turn_id}: нет события за {request.timeout_s:.0f} с")
+        return _result(request, OwnerEvent(request.turn_id, "timeout"))
 
     def _start(self, request: ActionRequest, future: "asyncio.Future[OwnerEvent]") -> Optional["asyncio.Future[Any]"]:
         """Отправка запроса владельцу. Отправка, что исполняет тул до конца (MCP-вызов v2), идёт ЗАДАЧЕЙ рядом с
@@ -268,8 +360,22 @@ class Executor:
             self._stale(event)
             return
         self._requests.pop(event.ref, None)
+        if self._halted(request, event):
+            return
         if not self._stale_epoch(request, event) and self._on_late is not None:
             self._on_late(_result(request, event))
+
+    def _halted(self, request: ActionRequest, event: OwnerEvent) -> bool:
+        """Поздний итог поездки, которую остановил стоп этого же агента (``knowledge.STOP_TOOL`` позван, пока она
+        шла) и которая кончилась отменой: поздно не говорится - о стопе уже сказал стоп («Останавливаюсь.»), а «Не
+        доехал до точки …: движение отменили.» следом - упрёк человеку за его же просьбу (rob_box_project#5524).
+        Поездка, что успела доехать до отмены, говорит свой итог как обычно."""
+        marked = event.ref in self._stopped
+        self._stopped.discard(event.ref)
+        if not marked or event.data.get(kn.NAV_OUTCOME_FIELD) != kn.NAV_CANCELED:
+            return False
+        self._log.info(f"🛑 [execute] {request.tool} {event.ref}: поездку остановил свой стоп - её итог не говорю")
+        return True
 
     def _stale_epoch(self, request: ActionRequest, event: OwnerEvent) -> bool:
         """Исход запроса прошлой эпохи (перебили стопом, новая сессия): в ход не идёт, только строка лога."""
@@ -297,4 +403,5 @@ def _result(request: ActionRequest, event: OwnerEvent) -> ActionResult:
     )
 
 
-__all__ = ["ActionRequest", "Executor", "OwnerEvent", "deadline_s", "transport_timeouts"]
+__all__ = ["ActionRequest", "Executor", "OwnerEvent", "deadline_s", "full_wait", "promising", "transport_timeouts",
+           "wait_s"]

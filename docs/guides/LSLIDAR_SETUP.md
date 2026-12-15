@@ -20,18 +20,20 @@
 **Подключение к Main Pi:**
 1. **USB/Serial кабель**: Подключите LSLIDAR к Main Pi через USB
 2. **Питание**: 5В питание для лидара
-3. **Путь устройства**: Обычно определяется как `/dev/ttyACM0`
+3. **Путь устройства**: `/dev/ttyACMn` — номер зависит от порядка, в котором ядро нашло USB-устройства
+   (на плате ещё приёмник пульта, может быть и плата датчиков). Контейнер `lslidar` находит порт сам, по
+   USB-номеру адаптера лидара `1a86:55d4` (`LSLIDAR_USB_ID` в `docker/main/docker-compose.yaml`, #5677).
 
 **Проверка подключения:**
 ```bash
-# На Main Pi проверьте USB устройства
-ls -la /dev/ttyACM*
+# На Main Pi: все последовательные USB-порты с их USB-номерами
+python3 ~/rob_box_project/docker/common/scripts/usb_serial_port.py list
 
-# Должно показать:
-# /dev/ttyACM0  (устройство лидара)
+# Должна быть строка адаптера лидара, например:
+# /dev/ttyACM0 1a86:55d4 58EB004072
 
-# Проверьте права доступа
-sudo chmod 666 /dev/ttyACM0
+# Какой порт взял драйвер
+docker logs lslidar 2>&1 | grep -E 'LSLIDAR port|open_port'
 ```
 
 ### Физический монтаж

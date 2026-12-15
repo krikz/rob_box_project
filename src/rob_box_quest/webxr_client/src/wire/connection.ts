@@ -29,6 +29,7 @@ import type {
   UnsubscribeMsg
 } from "./messages";
 import { decodeMsgpackMap, encodeMsgpackMap } from "./msgpack";
+import { normalizeBuild } from "../diag/page_build";
 import { parseSupervisorState } from "../state/supervisor_state";
 import type { SupervisorState } from "../state/supervisor_state";
 
@@ -59,12 +60,15 @@ export interface ConnectionListeners {
    *
    * ``arbiterSilent`` (#5621) — консоль не слышит арбитр робота: держателя назвать некому, руль неизвестен,
    * а ``teleopFloorHeldBy=null`` в этом случае «свободен» не означает.
+   *
+   * ``consoleBuild`` (#5721) — имя сборки клиента, которую отдаёт консоль; ``null`` — консоль её не назвала.
    */
   onWelcome?: (
     sessionId: string,
     serverTimeMs: number,
     teleopFloorHeldBy: string | null,
-    arbiterSilent: boolean
+    arbiterSilent: boolean,
+    consoleBuild: string | null
   ) => void;
   /**
    * Сервер прислал `STATE_UPDATE` (frame 0x33). Если сервер на v1 —
@@ -94,15 +98,19 @@ export interface ConnectionOptions {
    */
   forceV1?: boolean;
   clientVersion: string;
+  /** Имя сборки страницы для `HELLO.build` (#5721); `null` — не называть. */
+  build?: string | null;
   capabilities?: string[];
   pin: string;
-  // Watchdog: если нет ничего на сокете > timeoutMs → закрыть + reconnect.
-  watchdogTimeoutMs?: number; // дефолт 600
+  // Сторож приёма: нет ничего на сокете дольше timeoutMs + pingIntervalMs → бросить сокет и войти заново.
+  watchdogTimeoutMs?: number; // дефолт RX_WATCHDOG_MS
+  // Срок на открытие сокета (DNS + TCP + TLS + апгрейд), дефолт CONNECT_TIMEOUT_MS. Отдельный от сторожа тишины.
+  connectTimeoutMs?: number;
   // Клиентский keepalive. Сервер закрывает сессию, если нет
-  // JSON_CMD{cmd:ping} дольше WATCHDOG_TIMEOUT_S (session.py, 600 мс).
+  // JSON_CMD{cmd:ping} дольше WATCHDOG_TIMEOUT_S (session.py, 1,5 с).
   // Интервал обязан быть строго меньше порога. setInterval первый кадр
   // не шлёт, поэтому startPing зовёт sendPing сразу (сокет уже OPEN).
-  pingIntervalMs?: number; // дефолт 200 — меньше серверного порога 600 мс.
+  pingIntervalMs?: number; // дефолт 200 — меньше серверного порога.
   // Reconnect exponential backoff.
   reconnectInitialMs?: number; // 1000
   reconnectMaxMs?: number; // 30000
@@ -145,6 +153,10 @@ export class Connection {
   // увидел тишину, или ping задержала сеть. Уходит на сервер в client_report.
   private lastPingTickMs: number | null = null;
   private pingGapMaxMs = 0;
+  /** Когда пришёл последний кадр сервера — для строки о входе заново (#5708). */
+  private lastRxMs: number | null = null;
+  /** Последние тики таймера ping, мс: по ним видно, стоял ли поток страницы (#5708). */
+  private recentPingTicks: number[] = [];
   // stream_id → topic, присылается в subscribe_ack.
   private streamIdToTopic = new Map<number, string>();
   // topic → stream_id (для дедупа повторных SUBSCRIBE).
@@ -154,6 +166,8 @@ export class Connection {
   // topic → последний отправленный max_hz (null = без лимита), issue #3150.
   // Нужен, чтобы повторный subscribe() с другой частотой дошёл до сервера.
   private topicToMaxHz = new Map<string, number | null>();
+  // topic → последняя отправленная max_width (null = кадр как есть), issue #5788.
+  private topicToMaxWidth = new Map<string, number | null>();
   // SUBSCRIBE ушёл, subscribe_ack ещё нет (stream_id неизвестен).
   private pendingSubscribe = new Set<string>();
   // unsubscribe() пришёл раньше subscribe_ack: UNSUBSCRIBE шлём, как только
@@ -182,9 +196,11 @@ export class Connection {
       subprotocol: requestedSubprotocol,
       forceV1: opts.forceV1 ?? false,
       clientVersion: opts.clientVersion,
+      build: normalizeBuild(opts.build),
       capabilities: opts.capabilities ?? ["webxr"],
       pin: opts.pin,
-      watchdogTimeoutMs: opts.watchdogTimeoutMs ?? 600,
+      watchdogTimeoutMs: opts.watchdogTimeoutMs ?? RX_WATCHDOG_MS,
+      connectTimeoutMs: opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS,
       pingIntervalMs: clampPingInterval(opts.pingIntervalMs),
       reconnectInitialMs: opts.reconnectInitialMs ?? 1000,
       reconnectMaxMs: opts.reconnectMaxMs ?? 30_000,
@@ -252,13 +268,20 @@ export class Connection {
     this.setState("closed");
   }
 
-  send(cmd: JsonCmd): void {
-    if (!this.ws || this.ws.readyState !== 1) {
-      throw new Error("connection not open");
-    }
+  /**
+   * JSON_CMD. `false` — сокет не открыт, команда не ушла.
+   *
+   * Раньше здесь было исключение `connection not open`. Сокет не открыт не только после разрыва: пока сервер
+   * закрывает сеанс, сокет уже в CLOSING, а событие `close` ещё не пришло. Исключение в эти мгновения летело из
+   * опроса контроллеров в цикл ввода XR и останавливало его до перезагрузки страницы, а из слушателя состояния —
+   * в `scheduleReconnect`, и переподключение не назначалось вовсе (issue #5672).
+   */
+  send(cmd: JsonCmd): boolean {
+    if (!this.ws || this.ws.readyState !== 1) return false;
     // JSON_CMD использует stream_id 0 (control), см. ws_server.py.
     const bytes = encodeJsonFrame(FrameType.JSON_CMD, 0, cmd);
     this.ws.send(bytes as unknown as ArrayBuffer);
+    return true;
   }
 
   /**
@@ -373,6 +396,7 @@ export class Connection {
     this.topicToStreamId.clear();
     this.topicToQuality.clear();
     this.topicToMaxHz.clear();
+    this.topicToMaxWidth.clear();
     this.pendingSubscribe.clear();
     this.unsubscribeAfterAck.clear();
     this.staleAcks.clear();
@@ -393,6 +417,7 @@ export class Connection {
     this.ws = ws;
     const generation = this.socketGeneration;
     const stale = (): boolean => generation !== this.socketGeneration;
+    const createdAtMs = Date.now();
 
     ws.addEventListener("open", () => {
       if (stale()) {
@@ -413,16 +438,19 @@ export class Connection {
       const negotiated: NegotiatedSubprotocol =
         negotiatedRaw === "robbox-quest-v1" ? "v1" : negotiatedRaw === "robbox-quest-v2" ? "v2" : this.negotiatedVersion ?? "v1";
       this.negotiatedVersion = negotiated;
+      const openedInMs = Date.now() - createdAtMs;
       console.log("[quest] WS open: negotiated subprotocol =", negotiated, {
         url: this.opts.url,
-        requested: this.opts.subprotocol
+        requested: this.opts.subprotocol,
+        openedInMs
       });
-      this.setState("authenticating");
+      this.setState("authenticating", `socket opened in ${openedInMs} ms`);
       const hello: HelloMsg = {
         client_version: this.opts.clientVersion,
         capabilities: this.opts.capabilities,
         session_pin: this.opts.pin
       };
+      if (this.opts.build !== null) hello.build = this.opts.build;
       const bytes = encodeJsonFrame(FrameType.HELLO, STREAM_ID_HELLO, hello);
       ws.send(bytes as unknown as ArrayBuffer);
       this.feedRx(); // HELLO — это тоже RX, watchdog можно сбросить.
@@ -464,7 +492,7 @@ export class Connection {
       // close сам придёт следом.
     });
 
-    this.startWatchdog();
+    this.startConnectTimer();
   }
 
   private dispatchFrame(frame: DecodedFrame): void {
@@ -532,6 +560,8 @@ export class Connection {
       teleop_floor_held_by?: string | null;
       // #5621: консоль площадки не слышит арбитр робота. У консоли на роботе поле всегда false.
       arbiter_silent?: boolean;
+      // #5721: имя сборки клиента, которую отдаёт консоль. Старый узел поля не шлёт.
+      client_build?: unknown;
     };
     try {
       obj = JSON.parse(new TextDecoder().decode(frame.payload));
@@ -544,7 +574,7 @@ export class Connection {
     this.setState("connected");
     this.reconnectAttempt = 0;
     const heldBy = typeof obj.teleop_floor_held_by === "string" ? obj.teleop_floor_held_by : null;
-    // Ping — до слушателя: сторож сеанса на сервере уже отсчитывает 0,6 с от
+    // Ping — до слушателя: сторож сеанса на сервере уже отсчитывает свой срок от
     // HELLO, и сбой в коде слушателя не должен оставить сеанс без ping.
     this.startPing();
     try {
@@ -552,7 +582,8 @@ export class Connection {
         obj.session_id ?? "",
         obj.server_time_ms ?? 0,
         heldBy,
-        obj.arbiter_silent === true
+        obj.arbiter_silent === true,
+        normalizeBuild(obj.client_build)
       );
     } catch (err) {
       // Раньше сбой слушателя назывался «welcome parse» — разбор тут ни при чём.
@@ -644,14 +675,25 @@ export class Connection {
   /**
    * SUBSCRIBE. `opts.maxHz` (issue #3150): `undefined` — частота не важна
    * (повторный вызов на подписанный topic ничего не шлёт); `null` — без
-   * лимита; число — лимит кадров/с. Если частота изменилась, SUBSCRIBE
-   * уходит повторно — сервер обновит лимит, stream_id останется тем же.
+   * лимита; число — лимит кадров/с. `opts.maxWidth` (issue #5788) — так же:
+   * `null` — кадр как есть, число — не шире стольких точек. Если частота или
+   * ширина изменились, SUBSCRIBE уходит повторно — сервер обновит их,
+   * stream_id останется тем же.
+   *
+   * Сервер читает каждый SUBSCRIBE целиком: поля нет — ограничение снято.
+   * Поэтому повторный SUBSCRIBE несёт и то, что не менялось.
    */
-  subscribe(topic: string, quality?: "low" | "med" | "high", opts?: { maxHz?: number | null }): void {
+  subscribe(
+    topic: string,
+    quality?: "low" | "med" | "high",
+    opts?: { maxHz?: number | null; maxWidth?: number | null }
+  ): void {
     if (!this.ws || this.ws.readyState !== 1) return;
-    const maxHz = opts?.maxHz;
-    const rateUnchanged = maxHz === undefined || (this.topicToMaxHz.get(topic) ?? null) === maxHz;
-    if (this.topicToStreamId.has(topic) && rateUnchanged) {
+    const sentHz = this.topicToMaxHz.get(topic) ?? null;
+    const sentWidth = this.topicToMaxWidth.get(topic) ?? null;
+    const maxHz = opts?.maxHz === undefined ? sentHz : opts.maxHz;
+    const maxWidth = opts?.maxWidth === undefined ? sentWidth : opts.maxWidth;
+    if (this.topicToStreamId.has(topic) && maxHz === sentHz && maxWidth === sentWidth) {
       // уже подписаны — идемпотентно (см. ws_server._on_subscribe).
       return;
     }
@@ -660,10 +702,10 @@ export class Connection {
     this.pendingSubscribe.add(topic);
     const sid = this.allocateClientStreamId();
     const msg: SubscribeMsg = quality ? { topic, quality } : { topic };
-    if (maxHz !== undefined) {
-      this.topicToMaxHz.set(topic, maxHz);
-      if (maxHz !== null) msg.max_hz = maxHz;
-    }
+    this.topicToMaxHz.set(topic, maxHz);
+    if (maxHz !== null) msg.max_hz = maxHz;
+    this.topicToMaxWidth.set(topic, maxWidth);
+    if (maxWidth !== null) msg.max_width = maxWidth;
     const bytes = encodeJsonFrame(FrameType.SUBSCRIBE, sid, msg);
     this.ws.send(bytes as unknown as ArrayBuffer);
   }
@@ -682,6 +724,7 @@ export class Connection {
     this.topicToStreamId.delete(topic);
     this.topicToQuality.delete(topic);
     this.topicToMaxHz.delete(topic);
+    this.topicToMaxWidth.delete(topic);
     this.streamIdToTopic.delete(sid);
     // Повторный SUBSCRIBE (смена max_hz) ещё без ack — его ack устарел.
     if (this.pendingSubscribe.delete(topic)) this.staleAcks.add(topic);
@@ -701,6 +744,7 @@ export class Connection {
   // ----------------------------------------------------------------
 
   private feedRx(): void {
+    this.lastRxMs = Date.now();
     if (this.watchdogTimer) clearTimeout(this.watchdogTimer);
     this.watchdogTimer = setTimeout(() => {
       // Сервер молчит дольше срока: бросаем сокет сами и переподключаемся.
@@ -718,9 +762,10 @@ export class Connection {
     if (this.pingTimer) clearInterval(this.pingTimer);
     console.log("[quest] startPing: interval=", this.opts.pingIntervalMs, "ms");
     // Сразу, не ждя первый тик setInterval: сервер уже завёл
-    // last_ping_monotonic на HELLO и закроет сессию через 600 мс.
+    // last_ping_monotonic на HELLO и закроет сессию через срок сторожа.
     // sendPing молчит, пока readyState не OPEN — на WELCOME он уже OPEN.
     this.lastPingTickMs = null;
+    this.recentPingTicks = [];
     this.sendPing();
     this.pingTimer = setInterval(() => this.sendPing(), this.opts.pingIntervalMs);
   }
@@ -733,6 +778,8 @@ export class Connection {
       this.pingGapMaxMs = Math.max(this.pingGapMaxMs, tickMs - this.lastPingTickMs);
     }
     this.lastPingTickMs = tickMs;
+    this.recentPingTicks.push(tickMs);
+    if (this.recentPingTicks.length > PING_TICKS_KEPT) this.recentPingTicks.shift();
     if (!this.ws || this.ws.readyState !== 1) return;
     // JSON_CMD{cmd:"ping"}: _json_cmd_ping кормит session.feed_ping и
     // bridge-watchdog и отвечает pong с эхом ts_ms.
@@ -747,8 +794,22 @@ export class Connection {
     }
   }
 
-  private startWatchdog(): void {
-    this.feedRx();
+  /**
+   * Срок на открытие сокета. Сторож тишины (`feedRx`) заводится только после `open`: до него сторожить нечего.
+   *
+   * Раньше сторож тишины заводился сразу с `new WebSocket()`, и на весь вход — DNS, TCP, TLS, апгрейд, WELCOME —
+   * было 0,8 с. В шлеме имя консоли `*.local` системный резолвер Android сначала ищет по mDNS и ждёт ответа до двух
+   * секунд на каждый адрес рассылки (AOSP DnsResolver, `res_send.cpp`), и только потом идёт в DNS. Если на mDNS никто
+   * не отвечает, а кэш имён браузера (60 с) истёк, вход дольше 0,8 с: каждая попытка снималась собственным сторожем,
+   * пауза росла до 30 с — «шлем не вернулся» при живой сети (issue #5672; в шлеме гипотеза не проверена).
+   */
+  private startConnectTimer(): void {
+    if (this.watchdogTimer) clearTimeout(this.watchdogTimer);
+    this.watchdogTimer = setTimeout(() => {
+      this.clearTimers();
+      this.dropSocket(4000, "client_connect_timeout");
+      this.scheduleReconnect(`socket not open in ${this.opts.connectTimeoutMs} ms`);
+    }, this.opts.connectTimeoutMs);
   }
 
   // ----------------------------------------------------------------
@@ -766,12 +827,38 @@ export class Connection {
       this.opts.reconnectInitialMs * Math.pow(2, this.reconnectAttempt)
     );
     this.reconnectAttempt += 1;
-    this.listeners.onError?.("RECONNECT", `${reason} (attempt ${this.reconnectAttempt}, next ${delay}ms)`);
-    this.setState("reconnecting");
+    // Таймер — раньше слушателей: что бы ни случилось в их коде, попытка войти заново уже назначена (#5672).
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.openSocket();
     }, delay);
+    this.notifyError(
+      "RECONNECT",
+      `${reason} (attempt ${this.reconnectAttempt}, next ${delay}ms${this.takeLinkAges(Date.now())})`
+    );
+    this.setState("reconnecting");
+  }
+
+  /**
+   * Что было со связью перед входом заново — для журнала страницы (#5708): давно ли был приём, давно ли тикал
+   * таймер ping и каким был наибольший шаг между его тиками за последние секунды. Таймер тикал ровно, а приёма
+   * не было — пауза в сети. Таймер стоял столько же, сколько не было приёма, — стоял поток страницы.
+   *
+   * Числа отдаются один раз: следующие попытки того же обрыва их не повторяют.
+   */
+  private takeLinkAges(nowMs: number): string {
+    const parts: string[] = [];
+    if (this.lastRxMs !== null) parts.push(`приём ${nowMs - this.lastRxMs} мс назад`);
+    const ticks = this.recentPingTicks;
+    if (ticks.length > 0) parts.push(`ping тикал ${nowMs - ticks[ticks.length - 1]} мс назад`);
+    if (ticks.length > 1) {
+      let step = 0;
+      for (let i = 1; i < ticks.length; i += 1) step = Math.max(step, ticks[i] - ticks[i - 1]);
+      parts.push(`шаг ping до ${step} мс`);
+    }
+    this.lastRxMs = null;
+    this.recentPingTicks = [];
+    return parts.length > 0 ? `; ${parts.join(", ")}` : "";
   }
 
   private clearTimers(): void {
@@ -793,7 +880,29 @@ export class Connection {
     if (this.state === s) return;
     console.log("[quest] state:", this.state, "->", s, info ? `(${info})` : "");
     this.state = s;
-    this.listeners.onStateChange?.(s, info);
+    // Слушатель состояния — чужой код (весь мостик). Его сбой не должен менять ход соединения: после
+    // `reconnecting` назначается попытка входа, после `authenticating` уходит HELLO, после `connected`
+    // запускается ping, без которого сторож сервера закрывает сеанс через 1,5 с (#5672).
+    try {
+      this.listeners.onStateChange?.(s, info);
+    } catch (err) {
+      this.reportListenerFailure(`state ${s}`, err);
+    }
+  }
+
+  /** Сообщить слушателю об ошибке; сбой самого слушателя наружу не выходит. */
+  private notifyError(code: string, message: string): void {
+    try {
+      this.listeners.onError?.(code, message);
+    } catch (err) {
+      console.error("[quest] onError listener failed", code, err);
+    }
+  }
+
+  private reportListenerFailure(where: string, err: unknown): void {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[quest] listener failed (${where})`, err);
+    this.notifyError("INTERNAL", `listener ${where}: ${message}`);
   }
 
   private allocateClientStreamId(): number {
@@ -808,10 +917,21 @@ export class Connection {
   }
 }
 
-// Сервер: session.py WATCHDOG_TIMEOUT_S = 0.6. Интервал ping обязан быть
-// строго меньше, иначе сессия закроется между кадрами.
-export const SESSION_WATCHDOG_MS = 600;
+// Срок сторожа сеанса на сервере: session.py WATCHDOG_TIMEOUT_S = 1.5 (с 14.12.2026, решение владельца,
+// issue #5579; до этого 0,6 с). Сервер закрывает сеанс, если ping нет дольше этого срока, поэтому интервал ping
+// обязан быть строго меньше.
+export const SESSION_WATCHDOG_MS = 1500;
+// Сторож приёма клиента: столько (плюс интервал ping) без единого кадра от сервера — и клиент бросает сокет сам.
+// С этого момента команды не уходят, взвод стика снят, в шлеме строка «нет связи» (main.ts, ветка `reconnecting`).
+// Это предохранитель оператора (ADR-0027 §3.3, п. 4): картинка замерла — руль отпущен. Срок сеанса на сервере
+// подняли до 1,5 с (#5579), этот срок остался прежним: он не про то, когда сервер рвёт сеанс, а про то, сколько
+// оператор может вести робота вслепую. Заминку точки доступа (0,5–0,8 с) он, как и раньше, обычно переживает.
+export const RX_WATCHDOG_MS = 600;
+// Срок на открытие сокета: хватает на два ожидания mDNS по 2 с и вход после них (см. startConnectTimer).
+export const CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_PING_INTERVAL_MS = 200;
+/** Сколько последних тиков ping помнить для строки о входе заново: 16 тиков — около трёх секунд. */
+const PING_TICKS_KEPT = 16;
 
 export function clampPingInterval(requested?: number): number {
   const interval = requested ?? DEFAULT_PING_INTERVAL_MS;

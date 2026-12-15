@@ -45,7 +45,8 @@
 Четвёртое дело — заслонка меток (#5404): в режиме съёмки метка, на которую смотрит стоящий робот, заставляла
 rtabmap оставлять в карте узел каждую секунду. Обнаружения меток идут в rtabmap через этот узел; расчёт и
 обвязка — в ``tag_gate.py`` рядом, здесь только их подключение (ключи ``--tags-in`` и ``--tags-out``). Без
-ключей узел меток не касается, и rtabmap слушает детектор сам.
+ключей узел меток не касается, и rtabmap слушает детектор сам. Там же — проверка позы метки (#5729): кадр, где
+детектор отдал метку перевёрнутой, в rtabmap не идёт (ключ ``--tags-pose-check off`` её выключает).
 
 Исключение из «файл менялся — записи не верим» одно: починка базы на старте (#5397).
 ``repair_unclosed_db.py`` достраивает базу, которую узел не успел закрыть, до запуска узла и этим меняет её файл.
@@ -936,7 +937,13 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
         import tag_gate
 
         tags = tag_gate.Relay(
-            node, arguments.tags_in, arguments.tags_out, arguments.tags_odom, arguments.tags_node, say
+            node,
+            arguments.tags_in,
+            arguments.tags_out,
+            arguments.tags_odom,
+            arguments.tags_node,
+            say,
+            pose_check=arguments.tags_pose_check == "on",
         )
     executor = SingleThreadedExecutor()
     executor.add_node(node)
@@ -1054,6 +1061,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         command.add_argument("--tags-out", default="", help="тема, на которую подписан узел rtabmap")
         command.add_argument("--tags-odom", default="/odom", help="одометрия, по которой узел меряет сдвиг")
         command.add_argument("--tags-node", default="/rtabmap/rtabmap", help="узел rtabmap: его режим и пороги")
+        command.add_argument(
+            "--tags-pose-check",
+            choices=("on", "off"),
+            default="on",
+            help="не пускать в rtabmap кадр, где поза метки перевернулась (#5729)",
+        )
     stamp_command = commands.add_parser("stamp", help="напечатать отпечаток файла базы (пусто — файла нет)")
     stamp_command.add_argument("database")
     restamp_command = commands.add_parser(

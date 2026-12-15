@@ -206,16 +206,24 @@ describe("Connection handshake (loopback)", () => {
       return seen;
     }
 
+    // Пятым слушатель получает имя сборки консоли (#5721, page_build.test.ts); здесь сервер его не называет.
     // Консоль площадки без связи с роботом: держателя нет, но это не «руль свободен».
-    expect(await welcomeSeenBy({ teleop_floor_held_by: null, arbiter_silent: true })).toEqual(["s", 7, null, true]);
+    expect(await welcomeSeenBy({ teleop_floor_held_by: null, arbiter_silent: true })).toEqual([
+      "s",
+      7,
+      null,
+      true,
+      null
+    ]);
     expect(await welcomeSeenBy({ teleop_floor_held_by: "quest:s", arbiter_silent: false })).toEqual([
       "s",
       7,
       "quest:s",
-      false
+      false,
+      null
     ]);
     // Сервер до #5621 поля не шлёт.
-    expect(await welcomeSeenBy({ teleop_floor_held_by: null })).toEqual(["s", 7, null, false]);
+    expect(await welcomeSeenBy({ teleop_floor_held_by: null })).toEqual(["s", 7, null, false, null]);
   });
 
   it("does not write a console line per received frame (issue #5579)", async () => {
@@ -431,7 +439,7 @@ describe("Connection RTT (ping → pong)", () => {
 });
 
 // Сервер закрывает сессию, если нет JSON_CMD{cmd:ping} дольше
-// WATCHDOG_TIMEOUT_S (session.py = 600 мс). setInterval первый кадр не
+// WATCHDOG_TIMEOUT_S (session.py, 1,5 с). setInterval первый кадр не
 // шлёт — keepalive обязан уйти в том же тике, что WELCOME, и дальше
 // строго чаще порога.
 function pingFrames(frames: Uint8Array[]): Array<{ cmd?: string }> {
@@ -485,7 +493,7 @@ describe("Connection session keepalive (#4763)", () => {
     expect(pingFrames(client.sentFrames)).toHaveLength(1);
   });
 
-  it("keeps pinging faster than the 600 ms session watchdog", async () => {
+  it("keeps pinging faster than the session watchdog", async () => {
     const { client } = await welcome();
     const before = client.sentFrames.length;
     await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_MS - 1);
@@ -833,5 +841,42 @@ describe("Connection subscribe max_hz (issue #3150)", () => {
     await ack(server, "camera_rear", 0x1002);
     conn.subscribe("camera_rear", "med");
     expect(subscribeFrames(client)).toEqual([{ topic: "camera_rear", quality: "med" }]);
+  });
+
+  it("sends max_width, resends only when the width changes (issue #5788)", async () => {
+    const { conn, client, server } = await connectPair();
+    conn.subscribe("camera_rear", undefined, { maxHz: null, maxWidth: 800 });
+    await ack(server, "camera_rear", 0x1001);
+    conn.subscribe("camera_rear", undefined, { maxHz: null, maxWidth: 800 }); // та же ширина — тишина
+    conn.subscribe("camera_rear"); // ширина не важна — тишина
+    conn.subscribe("camera_rear", undefined, { maxWidth: 1280 });
+    conn.subscribe("camera_rear", undefined, { maxWidth: null }); // кадр как есть
+    expect(subscribeFrames(client)).toEqual([
+      { topic: "camera_rear", max_width: 800 },
+      { topic: "camera_rear", max_width: 1280 },
+      { topic: "camera_rear" }
+    ]);
+  });
+
+  it("a repeated SUBSCRIBE carries what did not change — the server reads each one whole (issue #5788)", async () => {
+    const { conn, client, server } = await connectPair();
+    conn.subscribe("camera_rear", undefined, { maxHz: 5, maxWidth: 800 });
+    await ack(server, "camera_rear", 0x1001);
+    conn.subscribe("camera_rear", undefined, { maxWidth: 640 }); // меняется только ширина
+    conn.subscribe("camera_rear", undefined, { maxHz: 2 }); // меняется только частота
+    expect(subscribeFrames(client)).toEqual([
+      { topic: "camera_rear", max_hz: 5, max_width: 800 },
+      { topic: "camera_rear", max_hz: 5, max_width: 640 },
+      { topic: "camera_rear", max_hz: 2, max_width: 640 }
+    ]);
+  });
+
+  it("UNSUBSCRIBE forgets the width (issue #5788)", async () => {
+    const { conn, client, server } = await connectPair();
+    conn.subscribe("camera_rear", undefined, { maxHz: 5, maxWidth: 800 });
+    await ack(server, "camera_rear", 0x1001);
+    conn.unsubscribe("camera_rear");
+    conn.subscribe("camera_rear");
+    expect(subscribeFrames(client)).toEqual([{ topic: "camera_rear", max_hz: 5, max_width: 800 }, { topic: "camera_rear" }]);
   });
 });

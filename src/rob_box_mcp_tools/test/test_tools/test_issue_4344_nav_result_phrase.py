@@ -22,6 +22,8 @@ from rob_box_llm.provider import ToolResult
 from rob_box_mcp_tools.core import action_outcome as ao
 
 _PKG = Path(__file__).resolve().parents[2] / "rob_box_mcp_tools"
+#: Исходы тула, о которых диалог молчит: своей фразы «Не доехал …» у них нет (``kn.VOICED_BY_OTHER_REASONS``).
+_SILENT_NAV_KINDS = {ao.NAV_PREEMPTED}
 
 
 class _Future:
@@ -165,12 +167,20 @@ def test_unmeasured_time_is_not_instant():
 
 @pytest.mark.unit
 def test_every_nav_failure_kind_has_its_phrase_in_dialog():
-    """Контракт с диалогом: каждый вид неуспеха тула - своя фраза «Не доехал до точки …: причина»."""
-    tool_kinds = {ao.nav_outcome(k).kind for k in (
-        ao.NAV_ABORTED, ao.NAV_CANCELED, ao.NAV_TIMEOUT, ao.NAV_REJECTED, ao.NAV_NO_RESPONSE,
-        ao.NAV_SERVER_UNAVAILABLE, ao.NAV_LOCALIZATION_LOST, ao.NAV_LOCK_HELD, ao.NAV_LOCK_UNKNOWN,
-        "что-то новое")}
-    assert tool_kinds | {kn.NAV_UNKNOWN_TARGET} == set(kn.NAV_FAILURE_OUTCOMES)
+    """Контракт с диалогом: каждый вид неуспеха тула - своя фраза «Не доехал до точки …: причина».
+
+    Виды берутся из таблицы тула, а не из списка в тесте: новый вид без фразы и без записи «молчит» - красный.
+    """
+    tool_kinds = {ao.nav_outcome(kind).kind for kind in (*ao._NAV_FAILURES, "что-то новое")}
+    assert (tool_kinds - _SILENT_NAV_KINDS) | {kn.NAV_UNKNOWN_TARGET} == set(kn.NAV_FAILURE_OUTCOMES)
+
+
+@pytest.mark.unit
+def test_preempted_trip_is_silent_in_dialog():
+    """#5632: вытесненная цель - не «Не доехал …»: о ней говорит поездка, что её вытеснила (ядро молчит)."""
+    assert _SILENT_NAV_KINDS == {kn.NAV_PREEMPTED} == {ao.nav_outcome(ao.NAV_PREEMPTED).kind}
+    assert _SILENT_NAV_KINDS <= set(kn.VOICED_BY_OTHER_REASONS)
+    assert not _SILENT_NAV_KINDS & set(kn.NAV_FAILURE_OUTCOMES)
 
 
 # ---------------------------------------------------------------- тул → фраза кода

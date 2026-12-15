@@ -2,7 +2,8 @@
 //
 // Оператор по интернету выбирает профиль подписок (LAN / Интернет / Минимум /
 // Свой), включает/выключает поток и крутит его частоту (max_hz), а рядом
-// видит живые кбит/с и fps по каждому потоку и сумму.
+// видит живые кбит/с и кадры в секунду по каждому потоку и сумму. Потоки названы
+// словами оператора (state/bridge_words.ts, issue #5837), а не именами каталога.
 //
 // Техника как у supervisor_panel.ts: canvas → CanvasTexture на Plane-меше,
 // каждая кнопка — отдельный прозрачный меш для PointerSystem (prefix `str:`).
@@ -22,6 +23,7 @@ import * as THREE from "three";
 import { markTextureDirty } from "./texture_uploads";
 import { CONSOLE_AZIMUTH_DEG, CONSOLE_HEIGHT_M, consolePose, consoleWidthM } from "./console_layout";
 import { consoleHideRectPx } from "./console_fold";
+import { streamTitle } from "../state/bridge_words";
 import {
   PROFILE_IDS,
   PROFILE_LABELS,
@@ -121,7 +123,7 @@ export function computeStreamsLayout(topics: readonly string[], w = CANVAS_W, h 
   // кнопка (шаг минус зазор) уже ниже нормы цели, поэтому цель — весь шаг.
   const rowH = topics.length > 0 ? Math.min(64, (h - rowsTop - pad) / topics.length) : 0;
   const rowGap = pad / 2;
-  // Ширины: имя потока (самое длинное — 19 знаков жирным 20 px), частота
+  // Ширины: имя потока с меткой (самое длинное — «● препятствия рядом», 19 знаков жирным 20 px), частота
   // («15 Гц»), остальное — цифрам трафика: «12.3 Мбит/с» шрифтом 19 px.
   const toggleW = Math.round(w * 0.5);
   const rateW = Math.round(w * 0.17);
@@ -152,6 +154,11 @@ export function formatKbps(kbps: number): string {
 
 export function formatRate(maxHz: number | null): string {
   return maxHz === null ? "макс" : `${maxHz} Гц`;
+}
+
+/** Частота кадров потока: «8.9 к/с». */
+export function formatFrameRate(fps: number): string {
+  return `${fps.toFixed(1)} к/с`;
 }
 
 export interface StreamsPanelTarget {
@@ -266,13 +273,13 @@ export function createStreamsPanel(): StreamsPanelHandle {
     for (const row of layout.rows) {
       const s = view.streams.find((x) => x.topic === row.topic);
       if (!s) continue;
-      drawButton(row.toggle, `${s.enabled ? "●" : "○"} ${s.topic}`, false, !s.enabled);
+      drawButton(row.toggle, `${s.enabled ? "●" : "○"} ${streamTitle(s.topic)}`, false, !s.enabled);
       drawButton(row.rate, formatRate(s.maxHz), false, !s.enabled);
       ctx.fillStyle = s.enabled ? COLORS.text : COLORS.mute;
       // Две строки по 19 px в кнопке 57 px: трафик и частота кадров потока.
       ctx.font = `${STREAMS_FONT_PX.stats}px monospace`;
       ctx.fillText(formatKbps(s.kbps), row.stats.x, row.stats.y + row.stats.h * 0.28, row.stats.w);
-      ctx.fillText(`${s.fps.toFixed(1)} fps`, row.stats.x, row.stats.y + row.stats.h * 0.74, row.stats.w);
+      ctx.fillText(formatFrameRate(s.fps), row.stats.x, row.stats.y + row.stats.h * 0.74, row.stats.w);
     }
     markTextureDirty(texture);
   }

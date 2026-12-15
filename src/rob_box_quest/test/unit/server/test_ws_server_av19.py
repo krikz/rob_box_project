@@ -81,7 +81,7 @@ async def _send_client_ping(ws):
     """Клиентский JSON_CMD{cmd:\"ping\"} — сбрасывает server watchdog.
 
     Полезно в тестах, где между WS-handshake и проверкой проходит
-    больше WATCHDOG_TIMEOUT_S (0.6 с) — иначе сервер закроет сокет
+    больше WATCHDOG_TIMEOUT_S — иначе сервер закроет сокет
     до того, как тест успеет прочитать результат.
     """
     payload = json.dumps({"cmd": "ping"}).encode("utf-8")
@@ -92,8 +92,8 @@ async def _keepalive_pings(ws, interval_s: float = 0.2) -> None:
     """Фоновый ping-loop — держит WS-сессию живой пока тест спит.
 
     Запускается через ``asyncio.create_task`` и отменяется после
-    завершения основного сценария. Интервал 200 мс < WATCHDOG_TIMEOUT_S
-    (= 600 мс), поэтому сервер не успеет закрыть сокет.
+    завершения основного сценария. Интервал 200 мс < WATCHDOG_TIMEOUT_S,
+    поэтому сервер не успеет закрыть сокет.
     """
     try:
         while True:
@@ -474,7 +474,7 @@ async def test_floor_lost_external_notifies_bridge_and_client(fixed_pin):
         ws_a, sid_a = await _authenticate(client, fixed_pin)
         # issue #2190: floor_holder — server_client_id.
         assert server._avatar_arbiter.floor_holder == make_server_client_id(sid_a)
-        # Watchdog (WATCHDOG_TIMEOUT_S = 0.6 с) трипает сессию, которая
+        # Watchdog (WATCHDOG_TIMEOUT_S) трипает сессию, которая
         # молчит между handshake и чтением floor_lost event — фоновый
         # ping-loop держит её живой, пока тест фильтрует heartbeat-events.
         ping_task = asyncio.create_task(_keepalive_pings(ws_a))

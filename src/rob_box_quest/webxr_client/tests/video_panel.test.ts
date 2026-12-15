@@ -16,6 +16,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import * as THREE from "three";
 import { VideoPanel } from "../src/scene/video_panel";
+import { TextureUploadScheduler, activateTextureUploads } from "../src/scene/texture_uploads";
 import type { PanelState } from "../src/scene/panel_manager";
 
 const STATE: PanelState = {
@@ -230,14 +231,15 @@ describe("VideoPanel.ingestJpeg — drop-oldest и статистика", () => 
     expect(panel.ingestJpeg(JPEG)).toBe(false);
     expect(panel.ingestJpeg(JPEG)).toBe(false);
 
-    expect(panel.getStats()).toEqual({ frameCount: 3, droppedCount: 2 });
+    expect(panel.getStats()).toEqual({ frameCount: 3, droppedCount: 2, uploadCount: 0 });
     expect(createBitmapSpy).toHaveBeenCalledTimes(1);
 
     // Декод завершился — следующий кадр снова принимается.
     pending[0].resolve(makeBitmap());
     await flush();
     expect(panel.ingestJpeg(JPEG)).toBe(true);
-    expect(panel.getStats()).toEqual({ frameCount: 4, droppedCount: 2 });
+    // В текстуру лёг один кадр — тот, что декодировался; пропущенные не заливаются.
+    expect(panel.getStats()).toEqual({ frameCount: 4, droppedCount: 2, uploadCount: 1 });
   });
 
   it("провал декодирования считается дропом и не блокирует поток", async () => {
@@ -245,7 +247,7 @@ describe("VideoPanel.ingestJpeg — drop-oldest и статистика", () => 
     pending[0].reject(new Error("broken jpeg"));
     await flush();
 
-    expect(panel.getStats()).toEqual({ frameCount: 1, droppedCount: 1 });
+    expect(panel.getStats()).toEqual({ frameCount: 1, droppedCount: 1, uploadCount: 0 });
     expect(panel.ingestJpeg(JPEG)).toBe(true);
   });
 });
@@ -345,7 +347,7 @@ describe("VideoPanel.ingestJpeg — фолбэк без createImageBitmap", () =
 
     const panel = new VideoPanel(STATE, { showLabel: false });
     expect(() => panel.ingestJpeg(JPEG)).not.toThrow();
-    expect(panel.getStats()).toEqual({ frameCount: 1, droppedCount: 0 });
+    expect(panel.getStats()).toEqual({ frameCount: 1, droppedCount: 0, uploadCount: 0 });
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     panel.dispose();
   });
@@ -414,6 +416,347 @@ describe("VideoPanel.setPlaceholder — поток выключен (#3150)", ()
     expect(textureOf(panel).image).toBeInstanceOf(HTMLCanvasElement);
     // Подпись — отдельный меш: заглушка её не стирает и не перерисовывает.
     expect(panel.label?.visible).toBe(true);
+    panel.dispose();
+  });
+});
+
+describe("VideoPanel — смена размера кадра (issue #5788)", () => {
+  let panel: VideoPanel;
+
+  beforeEach(() => {
+    panel = new VideoPanel(STATE, { showLabel: false, canvasWidth: 640, canvasHeight: 360 });
+  });
+
+  afterEach(() => {
+    panel.dispose();
+  });
+
+  /** Довести кадр заданного размера до текстуры. */
+  async function show(width: number, height: number): Promise<FakeBitmap> {
+    const bmp = makeBitmap(width, height);
+    expect(panel.ingestJpeg(JPEG)).toBe(true);
+    pending.shift()!.resolve(bmp);
+    await flush();
+    return bmp;
+  }
+
+  /** Сколько раз текстуру панели освободили (three.js по этому событию удаляет её с GPU). */
+  function watchDispose(): ReturnType<typeof vi.fn> {
+    const disposed = vi.fn();
+    textureOf(panel).addEventListener("dispose", disposed);
+    return disposed;
+  }
+
+  it("первый кадр освобождает заглушку 2×2: память выделится под размер кадра", async () => {
+    const disposed = watchDispose();
+    expect(panel.sourceSize()).toEqual({ width: 2, height: 2 });
+
+    await show(1280, 720);
+
+    expect(disposed).toHaveBeenCalledTimes(1);
+    expect(panel.sourceSize()).toEqual({ width: 1280, height: 720 });
+  });
+
+  it("кадры одного размера текстуру не трогают", async () => {
+    await show(800, 450);
+    const disposed = watchDispose();
+
+    await show(800, 450);
+    await show(800, 450);
+
+    expect(disposed).not.toHaveBeenCalled();
+  });
+
+  it("кадр другого размера освобождает текстуру — и меньший, и больший", async () => {
+    await show(1280, 720);
+    const disposed = watchDispose();
+
+    // Оператор отошёл: сервер прислал кадр под размер экрана в кадре.
+    const small = await show(800, 450);
+    expect(disposed).toHaveBeenCalledTimes(1);
+    expect(panel.sourceSize()).toEqual({ width: 800, height: 450 });
+    expect(textureOf(panel).image).toBe(small);
+
+    // Подошёл обратно: кадр снова полный.
+    await show(1280, 720);
+    expect(disposed).toHaveBeenCalledTimes(2);
+    expect(panel.sourceSize()).toEqual({ width: 1280, height: 720 });
+  });
+
+  it("та же ширина при другой высоте — тоже другой размер", async () => {
+    await show(640, 360);
+    const disposed = watchDispose();
+
+    await show(640, 480);
+
+    expect(disposed).toHaveBeenCalledTimes(1);
+  });
+
+  it("объект текстуры и материал остаются теми же", async () => {
+    const before = textureOf(panel);
+
+    await show(1280, 720);
+    await show(640, 360);
+
+    expect(textureOf(panel)).toBe(before);
+  });
+
+  it("предыдущий кадр закрывается и при смене размера", async () => {
+    const first = await show(1280, 720);
+    const second = await show(800, 450);
+
+    expect(first.closed).toBe(true);
+    expect(second.closed).toBe(false);
+  });
+
+  it("заглушка того же размера, что кадр, текстуру не освобождает; другого — освобождает", async () => {
+    await show(640, 360);
+    const disposed = watchDispose();
+
+    // Заглушка панели — canvas 640×360: размер тот же.
+    panel.setPlaceholder(["ПОТОК ВЫКЛЮЧЕН"]);
+    expect(disposed).not.toHaveBeenCalled();
+    expect(panel.sourceSize()).toEqual({ width: 640, height: 360 });
+
+    panel.setPlaceholder(null);
+    await show(1280, 720);
+    expect(disposed).toHaveBeenCalledTimes(1);
+
+    // Теперь заглушка меньше лежащего кадра.
+    panel.setPlaceholder(["ПОТОК ВЫКЛЮЧЕН", "ещё строка"]);
+    expect(disposed).toHaveBeenCalledTimes(2);
+    expect(panel.sourceSize()).toEqual({ width: 640, height: 360 });
+  });
+});
+
+describe("VideoPanel.distanceFrom — расстояние до панели для выбора ширины потока (issue #5788)", () => {
+  let panel: VideoPanel;
+
+  beforeEach(() => {
+    panel = new VideoPanel(STATE, { showLabel: false });
+  });
+
+  afterEach(() => {
+    panel.dispose();
+  });
+
+  it("с места оператора до экрана-стены 3,9 м", () => {
+    expect(panel.widthM).toBe(4.8);
+    expect(panel.distanceFrom(new THREE.Vector3(0, 1.6, 0))).toBeCloseTo(3.9, 6);
+  });
+
+  it("оператор подошёл на 1,2 м и сместился вбок — расстояние до плоскости экрана", () => {
+    expect(panel.distanceFrom(new THREE.Vector3(1.5, 1.2, -1.2))).toBeCloseTo(2.7, 6);
+  });
+
+  it("сбоку от экрана — расстояние до ближайшего края", () => {
+    // 3 м правее правого края (x = 2,4), в плоскости экрана.
+    expect(panel.distanceFrom(new THREE.Vector3(5.4, 1.5, -3.9))).toBeCloseTo(3.0, 6);
+  });
+
+  it("повёрнутая панель считает от своей плоскости", () => {
+    const side = new VideoPanel(
+      { ...STATE, id: "side", position: { x: -3, y: 1.5, z: 0 }, facing: { x: 1, z: 0 }, size: { width: 1.6, height: 0.9 } },
+      { showLabel: false }
+    );
+    try {
+      expect(side.distanceFrom(new THREE.Vector3(0, 1.5, 0))).toBeCloseTo(3.0, 6);
+      // Панель переставили — расстояние считается от нового места.
+      side.setState({ ...STATE, id: "side", position: { x: -1, y: 1.5, z: 0 }, facing: { x: 1, z: 0 }, size: { width: 1.6, height: 0.9 } });
+      expect(side.distanceFrom(new THREE.Vector3(0, 1.5, 0))).toBeCloseTo(1.0, 6);
+    } finally {
+      side.dispose();
+    }
+  });
+});
+
+describe("VideoPanel.setInView — кадр не заливается, пока на панель не смотрят (issue #5797)", () => {
+  let panel: VideoPanel;
+
+  /** Очередной кадр потока доехал до панели (декодирован). */
+  async function frameArrives(bitmap: FakeBitmap): Promise<void> {
+    panel.ingestJpeg(JPEG);
+    pending[pending.length - 1].resolve(bitmap);
+    await flush();
+  }
+
+  beforeEach(() => {
+    panel = new VideoPanel(STATE, { showLabel: false, canvasWidth: 1280, canvasHeight: 720 });
+  });
+
+  afterEach(() => {
+    panel.dispose();
+    activateTextureUploads(null);
+  });
+
+  it("пока сцена не сказала иного, панель на виду и кадры заливаются", async () => {
+    expect(panel.isInView()).toBe(true);
+    const bitmap = makeBitmap();
+    await frameArrives(bitmap);
+    expect(textureOf(panel).image).toBe(bitmap);
+    expect(panel.getStats().uploadCount).toBe(1);
+  });
+
+  it("вне поля зрения кадр в текстуру не идёт, но и не теряется", async () => {
+    const seen = makeBitmap();
+    await frameArrives(seen);
+    const texture = textureOf(panel);
+    const versionBefore = texture.version;
+
+    panel.setInView(false);
+    const unseen = makeBitmap();
+    await frameArrives(unseen);
+
+    // В текстуре — последний залитый кадр, новая заливка не заказана.
+    expect(texture.image).toBe(seen);
+    expect(texture.version).toBe(versionBefore);
+    expect(seen.closed).toBe(false);
+    // Кадр декодирован и ждёт: закрывать его нельзя.
+    expect(unseen.closed).toBe(false);
+    expect(panel.getStats()).toMatchObject({ frameCount: 2, uploadCount: 1 });
+  });
+
+  it("из ждущих остаётся последний: прежний закрывается, память не течёт", async () => {
+    panel.setInView(false);
+    const older = makeBitmap();
+    const newer = makeBitmap();
+    await frameArrives(older);
+    await frameArrives(newer);
+
+    expect(older.closed).toBe(true);
+    expect(newer.closed).toBe(false);
+    expect(panel.getStats().uploadCount).toBe(0);
+  });
+
+  it("на панель посмотрели — последний кадр заливается сразу, один раз", async () => {
+    const seen = makeBitmap();
+    await frameArrives(seen);
+    panel.setInView(false);
+    const older = makeBitmap();
+    const newer = makeBitmap();
+    await frameArrives(older);
+    await frameArrives(newer);
+    const texture = textureOf(panel);
+    const versionBefore = texture.version;
+
+    panel.setInView(true);
+
+    expect(texture.image).toBe(newer);
+    expect(texture.version).toBe(versionBefore + 1);
+    expect(seen.closed).toBe(true);
+    expect(panel.getStats().uploadCount).toBe(2);
+    // Повторное «на виду» ничего не заливает заново.
+    panel.setInView(true);
+    expect(texture.version).toBe(versionBefore + 1);
+  });
+
+  it("посмотрели на панель, а новых кадров не было — заливать нечего", async () => {
+    const seen = makeBitmap();
+    await frameArrives(seen);
+    const texture = textureOf(panel);
+    const versionBefore = texture.version;
+
+    panel.setInView(false);
+    panel.setInView(true);
+
+    expect(texture.version).toBe(versionBefore);
+    expect(texture.image).toBe(seen);
+    expect(seen.closed).toBe(false);
+  });
+
+  it("с планировщиком кадров: вне поля зрения заявок нет, после взгляда — одна, и она уходит в ближайшем кадре", async () => {
+    const scheduler = new TextureUploadScheduler();
+    activateTextureUploads(scheduler);
+    const initTexture = vi.fn();
+    panel.setInView(false);
+
+    await frameArrives(makeBitmap(960, 540));
+    await frameArrives(makeBitmap(960, 540));
+    const latest = makeBitmap(960, 540);
+    await frameArrives(latest);
+
+    expect(scheduler.pendingCount()).toBe(0);
+    expect(scheduler.flush({ initTexture }).uploaded).toBe(0);
+
+    panel.setInView(true);
+    expect(scheduler.pendingCount()).toBe(1);
+    const flushed = scheduler.flush({ initTexture });
+    expect(flushed).toMatchObject({ uploaded: 1, bytes: 960 * 540 * 4, pending: 0 });
+    expect(initTexture).toHaveBeenCalledExactlyOnceWith(textureOf(panel));
+    expect(textureOf(panel).image).toBe(latest);
+  });
+
+  it("заглушка «поток выключен» ложится и на панель, на которую не смотрят: вернётся взгляд — увидит правду", async () => {
+    await frameArrives(makeBitmap());
+    panel.setInView(false);
+    const waiting = makeBitmap();
+    await frameArrives(waiting);
+
+    panel.setPlaceholder(["ПОТОК ВЫКЛЮЧЕН"]);
+
+    expect(textureOf(panel).image).toBeInstanceOf(HTMLCanvasElement);
+    expect(waiting.closed).toBe(true);
+    // Взгляд вернулся: ждущего кадра нет, заглушка остаётся.
+    panel.setInView(true);
+    expect(textureOf(panel).image).toBeInstanceOf(HTMLCanvasElement);
+  });
+
+  it("dispose закрывает кадр, который ждал взгляда", async () => {
+    panel.setInView(false);
+    const waiting = makeBitmap();
+    await frameArrives(waiting);
+    panel.dispose();
+    expect(waiting.closed).toBe(true);
+  });
+
+  it("счётчики панели лежат в mesh.userData.video — их читает отладка со шлема и эмулятор", async () => {
+    expect(panel.mesh.userData.video).toEqual({ topic: STATE.topic, uploads: 0, inView: true });
+    await frameArrives(makeBitmap());
+    panel.setInView(false);
+    await frameArrives(makeBitmap());
+    expect(panel.mesh.userData.video).toEqual({ topic: STATE.topic, uploads: 1, inView: false });
+  });
+});
+
+describe("VideoPanel.cornersIn — углы панели для проверки поля зрения (issue #5797)", () => {
+  const identity = new THREE.Matrix4();
+
+  it("экран-стена: четыре угла в мировых осях, по обходу от левого нижнего", () => {
+    const panel = new VideoPanel(STATE, { showLabel: false });
+    const corners = panel.cornersIn(identity).map((corner) => [corner.x, corner.y, corner.z]);
+    const expected = [
+      [-2.4, 0.15, -3.9],
+      [2.4, 0.15, -3.9],
+      [2.4, 2.85, -3.9],
+      [-2.4, 2.85, -3.9]
+    ];
+    corners.forEach((corner, index) => {
+      corner.forEach((value, axis) => expect(value).toBeCloseTo(expected[index][axis], 9));
+    });
+    panel.dispose();
+  });
+
+  it("переводит углы в оси наблюдателя: голова в месте оператора, взгляд на экран", () => {
+    const panel = new VideoPanel(STATE, { showLabel: false });
+    const head = new THREE.Matrix4().makeTranslation(0, 1.6, 0);
+    const corners = panel.cornersIn(head.clone().invert());
+    expect(corners[0].y).toBeCloseTo(0.15 - 1.6, 9);
+    expect(corners[2].y).toBeCloseTo(2.85 - 1.6, 9);
+    expect(corners.every((corner) => Math.abs(corner.z + 3.9) < 1e-9)).toBe(true);
+    panel.dispose();
+  });
+
+  it("учитывает поворот меша: потолочный экран лежит плашмя над оператором", () => {
+    const panel = new VideoPanel(
+      { ...STATE, position: { x: 0, y: 2.85, z: 0 }, size: { width: 3.2, height: 2.4 } },
+      { showLabel: false }
+    );
+    panel.mesh.rotation.x = Math.PI / 2;
+    const corners = panel.cornersIn(identity);
+    expect(corners.every((corner) => Math.abs(corner.y - 2.85) < 1e-9)).toBe(true);
+    expect(Math.max(...corners.map((corner) => corner.z))).toBeCloseTo(1.2, 9);
+    expect(Math.min(...corners.map((corner) => corner.z))).toBeCloseTo(-1.2, 9);
+    expect(Math.max(...corners.map((corner) => corner.x))).toBeCloseTo(1.6, 9);
     panel.dispose();
   });
 });

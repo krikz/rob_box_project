@@ -578,6 +578,10 @@ services:
       # работает на этой же плате, и узел слышит его всегда. На площадке срок включён: там без свежего
       # /avatar/state руль неизвестен (docker/site/compose.site.yaml, #5621).
       - QUEST_ARBITER_STATE_MAX_AGE_S=0
+      # Чей уровень сигнала Wi-Fi идёт в robot_status (start_quest.sh → wifi_iface). Пусто — первый интерфейс
+      # этой платы. На площадке источник выключен: там это сигнал машины площадки, а не робота
+      # (docker/site/compose.site.yaml, #5768).
+      - QUEST_WIFI_IFACE=
       # Фиксированный PIN для dev-сессий. Если задан — используется вместо
       # случайного из generate_pin(). Чтобы перебить: export QUEST_PIN=XXXXXX
       # до docker compose up, либо через .env (QUEST_PIN=XXXXXX).

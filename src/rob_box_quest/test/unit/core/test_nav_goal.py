@@ -7,11 +7,15 @@ import math
 import pytest
 
 from rob_box_quest.core.nav_goal import (
+    ARRIVAL_MAX_DISTANCE_M,
     NACK_BAD_FRAME,
     NACK_BAD_PAYLOAD,
     NavGoalRequest,
     RateGate,
+    distance_to_goal,
+    is_far_from_goal,
     nav_status_event,
+    pose_with_age,
     normalize_angle,
     parse_nav_goal,
     state_from_goal_status,
@@ -97,3 +101,57 @@ def test_rate_gate():
     assert g.admit(1.6)
     g.reset()
     assert g.admit(1.61)
+
+
+# --- issue #5741: ответ Nav2 «доехал» сверяется с расстоянием до цели -------------------------
+
+
+def test_distance_to_goal_is_planar_distance_in_map():
+    req = NavGoalRequest(seq=1, x=4.0, y=0.0, yaw=0.0)
+    # Стенд 14.12.2026, сценарий tA2: цель (4,0; 0,0), робот в (9,353; −0,020).
+    assert distance_to_goal(req, (9.353, -0.020)) == pytest.approx(5.353, abs=1e-3)
+    assert distance_to_goal(req, (4.0, 0.0)) == 0.0
+    assert distance_to_goal(NavGoalRequest(seq=1, x=0.0, y=0.0, yaw=0.0), (3.0, 4.0)) == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize(
+    "robot_xy",
+    [None, (float("nan"), 0.0), (0.0, float("inf")), (True, 0.0), ("1", 0.0), (None, 0.0)],
+)
+def test_distance_to_goal_unknown_without_a_usable_pose(robot_xy):
+    assert distance_to_goal(NavGoalRequest(seq=1, x=1.0, y=2.0, yaw=0.0), robot_xy) is None
+
+
+def test_far_from_goal_only_beyond_the_arrival_tolerance():
+    assert not is_far_from_goal(0.0)
+    assert not is_far_from_goal(0.25)  # допуск цели Nav2
+    assert not is_far_from_goal(ARRIVAL_MAX_DISTANCE_M)
+    assert is_far_from_goal(ARRIVAL_MAX_DISTANCE_M + 0.01)
+    assert is_far_from_goal(5.4)
+    assert is_far_from_goal(12.3)
+
+
+def test_unknown_distance_is_not_far():
+    """Сверять не с чем — ответ Nav2 не опровергнут (ADR-0018: неизвестно ≠ далеко)."""
+    assert not is_far_from_goal(None)
+
+
+def test_arrival_tolerance_covers_nav2_goal_tolerance_with_margin():
+    """Допуск прибытия шире допуска цели Nav2 (0,25 м): настоящее прибытие «далеко» не станет."""
+    assert ARRIVAL_MAX_DISTANCE_M >= 0.25 + 0.5
+    # …и заметно уже расстояний, на которых Nav2 врал на стенде (5,4 и 12,3 м).
+    assert ARRIVAL_MAX_DISTANCE_M <= 2.0
+
+
+def test_pose_with_age_turns_a_node_snapshot_into_xy_and_age():
+    # Снимок узла: (x, y, yaw, время_monotonic).
+    assert pose_with_age((9.353, -0.02, 1.57, 1000.0), 1002.5) == (9.353, -0.02, 2.5)
+    assert pose_with_age((1.0, 2.0, 0.0, 50.0), 50.0) == (1.0, 2.0, 0.0)
+
+
+def test_pose_with_age_without_a_snapshot_is_unknown():
+    assert pose_with_age(None, 1000.0) is None
+
+
+def test_pose_with_age_never_reports_a_negative_age():
+    assert pose_with_age((1.0, 2.0, 0.0, 1000.0), 999.0) == (1.0, 2.0, 0.0)
