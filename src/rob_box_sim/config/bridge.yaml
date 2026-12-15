@@ -1,6 +1,7 @@
 # ros_gz_bridge: какие топики Gazebo Fortress видны в ROS 2.
-# /tf и /odom в мост НЕ входят: их публикуют robot_state_publisher и
-# diff_drive_controller (gz_ros2_control) — так же, как на роботе.
+# /tf и одометрия в мост НЕ входят — так же, как на роботе: /tf публикует robot_state_publisher, колёсную
+# одометрию — diff_drive_controller (gz_ros2_control) в /diff_drive_controller/odom, а /odom — icp_odometry из
+# контейнера rtabmap (odom_topic:=/odom, docker/main/docker-compose.yaml).
 ---
 - ros_topic_name: /clock
   gz_topic_name: /clock
