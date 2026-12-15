@@ -651,6 +651,7 @@ class DialogNode(Node):
         self._turn_memory: Any = (None, None)  # (person_ref, раздел speaker_memory) хода в работе
         self._music_player_state: Any = None
         self._actual_tts_provider: Optional[str] = None  # из /voice/tts/provider_state (plan_host)
+        self._robot_voice_told = ("", "")  # (провайдер, голос робота) оттуда же: выбор владельца голоса (#5819)
         counter = CallCounter()
         llm, system = build_llm(self, counter)
         self._tool_executor = build_tools(self)
