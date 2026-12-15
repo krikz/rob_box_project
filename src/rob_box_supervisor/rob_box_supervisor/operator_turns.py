@@ -123,6 +123,28 @@ class OperatorPorts:
         self._base.intent(turn_id, epoch, kind)
 
 
+def wire_late(base: Any, engine: Any, ports: OperatorPorts) -> None:
+    """Поздние итоги действий ТАРС - и журналу его хода, а не только оператору (#5824).
+
+    ``say`` отвечает обещанием (``pending``), «Озвучил (N с)» приходит поздним итогом и уходил оператору вторым
+    ``command_result`` (:meth:`OperatorPorts.late`), а запись хода оставалась ``pending``: в журнале супервизора
+    03.11.2026 строка ``[ответ действием: say — идёт]`` стоит в окне каждого следующего хода. Теперь поздний итог
+    сначала заменяет запись в окне (``TurnLog.late``, как у Личности - ``dialog_node.late_outcome``), потом идёт
+    оператору. Итог, о котором не говорят (исход прошлой эпохи, поездку остановил свой стоп, ``V2Ports.on_quiet``,
+    ядро 0.7.71), - только журналу. Функция модуля: её зовёт ``build_host`` после сборки движка."""
+    from rob_box_dialog.turn import outcome_phrase  # noqa: PLC0415
+
+    def journal(result: ActionResult) -> None:
+        engine.log.late(result, lambda before: outcome_phrase([before]))
+
+    def late(result: ActionResult) -> None:
+        journal(result)
+        ports.late(result)
+
+    base.on_late = late
+    base.on_quiet = journal
+
+
 class OperatorHost:
     """Ходы ТАРС по очереди в своём asyncio-цикле (поток): обещания ``say`` ждут ``SpeechEvent`` и после команды."""
 
@@ -250,12 +272,12 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     base = V2Ports(node, build_llm_chain(spec), counter, tools, agent=OPERATOR, intent_pub=intent_pub, log=log,
                    epoch=lambda: session.snapshot.epoch)
     ports = OperatorPorts(base, log)
-    base.on_late = ports.late
     node._operator_journal = node._build_operator_journal()
     engine = TurnEngine(session, ports,
                         system_prompt=operator_prompt(operator_rules(profile.operator_persona), owners=profile.owners),
                         log=node.get_logger(),
                         sections=lambda _snap, _text: {"operator_journal": node._render_journal_context()})
+    wire_late(base, engine, ports)  # поздний итог - журналу хода и оператору (#5824)
     host = OperatorHost(engine, ports, base.executor, log)
     ports.on_late = lambda rid, result, text: node._publish_command_result(
         rid or uuid.uuid4().hex, {"ok": result.status == "done", "summary": text, "tool_calls": [tool_call(result)]})
