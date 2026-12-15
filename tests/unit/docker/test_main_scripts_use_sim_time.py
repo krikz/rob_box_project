@@ -427,7 +427,8 @@ def test_rtabmap_service_command_carries_the_topics_the_gate_needs():
 
 
 # ── Проверка позы метки (#5729): выключатель в той же заслонке ──────────────
-# По умолчанию включена, и команда сторожа прежняя (TAG_GATE_KEYS): ключ появляется только у выключенной.
+# По умолчанию включена, и команда сторожа прежняя: ключ появляется только у выключенной — сразу за ключами
+# заслонки, до ключей колёс и до --ros-args.
 
 
 def test_rtabmap_pose_check_of_the_tag_gate_is_on_without_a_key_and_off_by_the_switch():
@@ -435,9 +436,12 @@ def test_rtabmap_pose_check_of_the_tag_gate_is_on_without_a_key_and_off_by_the_s
     off = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_POSE_CHECK": "off"}, TAG_ARGS)
 
     assert on.returncode == 0 and off.returncode == 0, on.stdout + off.stdout
-    assert RTABMAP_POSE_KEEPER + TAG_GATE_KEYS in commands(on.stdout)
+    assert RTABMAP_POSE_KEEPER_KEYS + TAG_GATE_KEYS + RTABMAP_WHEEL_KEY + RTABMAP_LIDAR_KEY in commands(on.stdout)
     assert "--tags-pose-check" not in on.stdout
-    assert RTABMAP_POSE_KEEPER + TAG_GATE_KEYS + " --tags-pose-check off" in commands(off.stdout)
+    assert (
+        RTABMAP_POSE_KEEPER_KEYS + TAG_GATE_KEYS + " --tags-pose-check off" + RTABMAP_WHEEL_KEY + RTABMAP_LIDAR_KEY
+        in commands(off.stdout)
+    )
     assert "проверка позы метки выключена (RTABMAP_TAG_POSE_CHECK=off)" in off.stdout
 
 
@@ -445,7 +449,12 @@ def test_rtabmap_pose_check_key_stands_before_the_ros_arguments_of_the_pose_keep
     r = run_script("rtabmap/start_rtabmap.sh", {"USE_SIM_TIME": "true", "RTABMAP_TAG_POSE_CHECK": "off"}, TAG_ARGS)
     assert r.returncode == 0, r.stdout
     assert (
-        RTABMAP_POSE_KEEPER + TAG_GATE_KEYS + " --tags-pose-check off --ros-args -p use_sim_time:=true"
+        RTABMAP_POSE_KEEPER_KEYS
+        + TAG_GATE_KEYS
+        + " --tags-pose-check off"
+        + RTABMAP_WHEEL_KEY
+        + RTABMAP_LIDAR_KEY
+        + " --ros-args -p use_sim_time:=true"
         in commands(r.stdout)
     )
 
