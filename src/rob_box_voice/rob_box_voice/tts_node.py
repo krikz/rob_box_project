@@ -107,6 +107,7 @@ from .core.provider_recovery import attach_recovery_watch
 # ADR-0150 PR-3 (#3688) — tts_node владелец речи: SpeechRequest/Cancel/Event,
 # огибающая. Старых JSON-входов речи нет (PR-15 часть 15-core, #3711).
 from .core import headset_audio, tts_cut, tts_pieces, tts_stream
+from .core.minimax_warmup import start_minimax_warmup
 from .core.speech_owner import SpeechOwner, owner_of
 from .core.speech_timing import PREFETCH_PROVIDER
 from rob_box_dialog_host.tts_voice_registry import (
@@ -1239,6 +1240,8 @@ class TTSNode(Node):
         self._minimax_provider_lock = threading.Lock()
         self._minimax_provider_initialized = False
         self._minimax_shutdown_requested = False
+        # #5749: провайдер, его клиент и TTS-loop - в фоне сразу, а не внутри срока первого звука первой фразы.
+        self._minimax_warmup = start_minimax_warmup(self)
         # Typed-проекции для читаемости / unit-тестов:
         self.minimax_pitch = _parse_optional_int(self.minimax_pitch_raw)
         self.minimax_volume = _parse_optional_float(self.minimax_volume_raw)
