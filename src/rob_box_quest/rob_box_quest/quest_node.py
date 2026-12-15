@@ -3135,7 +3135,8 @@ class QuestNode(Node):
 
         from aiohttp import web as _aiohttp_web
 
-        app = build_app(self.ws_server)
+        # /healthz отдаёт и связь с роботом: её читает сторож площадки (#5847).
+        app = build_app(self.ws_server, robot_health=self._status.link_health)
 
         def _runner() -> None:
             self._aio_loop = asyncio.new_event_loop()
