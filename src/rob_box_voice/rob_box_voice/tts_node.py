@@ -102,6 +102,7 @@ from rob_box_core.utterance import missing_tts_request_fields
 from rob_box_dialog.knowledge import SPEECH_OUTPUT_LATENCY_MS
 from .core.provider_health import record_tts_death, tts_provider_states
 from .core.voice_owner import attach_voice_owner, robot_voice_of
+from .core.provider_recovery import attach_recovery_watch
 
 # ADR-0150 PR-3 (#3688) — tts_node владелец речи: SpeechRequest/Cancel/Event,
 # огибающая. Старых JSON-входов речи нет (PR-15 часть 15-core, #3711).
@@ -1666,6 +1667,9 @@ class TTSNode(Node):
         # mcp_server получают корректный контекст ДО первого диалога.
         # голос из файла выбора (VoiceOwner.restore) - иначе контекст LLM до первого синтеза видит дефолт провайдера
         self._publish_provider_state("startup", voice=self._voice_owner.state.get("applied"))
+        # #5851: конец окна «провайдер мёртв» тоже объявляется - иначе до следующей реплики снимок хода видит
+        # запасного провайдера, хотя звучит уже основной.
+        self._recovery_watch = attach_recovery_watch(self)
 
         self.get_logger().info("✅ TTSNode инициализирован")
         self.get_logger().info(
