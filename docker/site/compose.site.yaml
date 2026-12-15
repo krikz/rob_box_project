@@ -1,4 +1,5 @@
-# Стек площадки для пробы Э1 (ADR-0178 §4): роутер zenoh площадки, его ворота и консоль Quest. Стоит на katana.
+# Стек площадки для пробы Э1 (ADR-0178 §4): роутер zenoh площадки, его ворота, сторож ворот и консоль Quest.
+# Стоит на katana.
 #
 # Порядок пробы целиком — docs/runbooks/quest-site-probe.md. Коротко, на katana:
 #
@@ -6,7 +7,7 @@
 #   export ZENOH_SITE_IP=<адрес katana в сети площадки> SITE_ROBOT_ADDRS=<адрес роутера робота в сети площадки>
 #   export ROBOT_ID=<ID робота> QUEST_PIN=<PIN>
 #   export SERVICE_IMAGE_PREFIX=<реестр>/krikz/rob_box QUEST_TAG=<тег образа quest, как на роботе>
-#   docker compose -p site -f compose.site.yaml up -d zenoh-site-gate        # роутер и ворота
+#   docker compose -p site -f compose.site.yaml up -d zenoh-site-gate zenoh-site-watchdog   # роутер, ворота, сторож
 #   docker compose -p site -f compose.site.yaml up -d quest                  # затем консоль
 #   docker compose -p site -f compose.site.yaml down
 #
@@ -26,6 +27,8 @@
 #                         линка). Для сеанса в шлеме — linux/amd64 и тег родного образа в QUEST_TAG
 #   QUEST_ARBITER_STATE_MAX_AGE_S  срок свежести снимка арбитра, с. По умолчанию 3.5: арбитр робота не слышен дольше —
 #                         руль неизвестен, взвод у оператора снят (#5621). 0 — срока нет, как у консоли на роботе
+#   SITE_WATCHDOG_MODE    restart (по умолчанию) — сторож перезапускает ворота, когда у площадки нет служб робота;
+#                         log — только пишет в журнал, что сделал бы (сервис zenoh-site-watchdog ниже)
 
 services:
   # Роутер zenoh площадки. В сеть не слушает: tcp/127.0.0.1:7447 — сервисам этой машины,
@@ -89,6 +92,52 @@ services:
       timeout: 5s
       retries: 6
       start_period: 10s
+
+  # Сторож ворот (#5847, ADR-0178 §7.6). Сеанс шлюза робота у роутера площадки есть, а службы робота
+  # supervisor/execute у площадки нет дольше 60 с — ворота: стоп, 4 с, старт; шлюз открывает связь заново и отдаёт
+  # объявления робота ещё раз. Не чаще раза в 5 минут и не больше трёх раз на одну беду, дальше — только журнал.
+  # Без сеанса шлюза (робот выключен, нет сети) и при нескольких шлюзах ворота не трогает. Журнал:
+  # docker logs zenoh-site-watchdog. Только журнал, без перезапусков: SITE_WATCHDOG_MODE=log.
+  # Сокет Docker даёт контейнеру права root на этой машине; скрипт зовёт только осмотр, стоп и старт ворот.
+  zenoh-site-watchdog:
+    image: python:3.12-alpine
+    container_name: zenoh-site-watchdog
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    init: true
+    network_mode: host
+    mem_limit: 64m
+    memswap_limit: 64m
+    environment:
+      - ROBOT_ID=${ROBOT_ID:?задай ID робота}
+      - SITE_WATCHDOG_MODE=${SITE_WATCHDOG_MODE:-restart}
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./scripts:/scripts:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: ["python3", "/scripts/site_gate_watchdog.py"]
+    depends_on:
+      zenoh-site-router:
+        condition: service_healthy
+      zenoh-site-gate:
+        condition: service_started
+    restart: unless-stopped
+    # Остановка посреди перезапуска ворот ждёт его конца: стоп ворот до 10 с, пауза 4 с, старт с повторами.
+    stop_grace_period: 30s
+    # Цикл опроса раз в 5 с трогает файл; файл старше минуты — цикл встал.
+    healthcheck:
+      test:
+        - "CMD"
+        - "python3"
+        - "-c"
+        - "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/site_gate_watchdog.alive') > 60)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   # Консоль Quest. В Э1 это образ робота (linux/arm64) под эмуляцией: задержка завышена, это проба, а не сервис.
   # Окружение и команда повторяют сервис quest из docker/sound/docker-compose.yaml; отличия подписаны.
