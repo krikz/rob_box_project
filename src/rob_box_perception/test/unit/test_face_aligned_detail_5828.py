@@ -8,7 +8,8 @@
 
 Новая мера - меньшее собственное число тензора структуры сглаженного выровненного входа сети 112x112
 (``face_embedding.aligned_detail``): площадь под ROC на том же опыте 0,90, у той же головы ночью 6,8..7,3.
-Здесь она только измеряется и идёт в строку ``[лицо] кроп: … деталь=…``; порог - после чисел с робота.
+Здесь она только измеряется и вместе с яркостью входа идёт в строку ``[лицо] кроп: … деталь=… яркость_входа=…``;
+каким быть порогу и делить ли меру на квадрат яркости - после чисел с робота.
 
 Слои: сама мера (нужен cv2), ``face_quality`` (число в выборке и в строке), ``FaceRecognizer`` (когда меряется).
 """
@@ -64,7 +65,7 @@ def _both(gray: Any):
     """(«деталь», резкость ворот) одного и того же входа. Без cv2 обе меры не считаются - тест пропускается."""
     pytest.importorskip('cv2')
     picture = _rgb(gray)
-    return embedding.aligned_detail(picture), embedding.sharpness(picture)
+    return embedding.aligned_detail(picture)[0], embedding.sharpness(picture)
 
 
 def test_textured_face_sized_input_has_detail():
@@ -112,7 +113,7 @@ def test_poorest_direction_is_found_when_it_is_not_an_axis():
     along_x = float(np.mean((cv2.Sobel(smooth, cv2.CV_32F, 1, 0, ksize=3) / 8.0) ** 2))
     along_y = float(np.mean((cv2.Sobel(smooth, cv2.CV_32F, 0, 1, ksize=3) / 8.0) ** 2))
     assert min(along_x, along_y) > 100.0
-    assert embedding.aligned_detail(picture) < 0.1 * min(along_x, along_y)
+    assert embedding.aligned_detail(picture)[0] < 0.1 * min(along_x, along_y)
 
 
 def test_detail_grows_as_the_square_of_brightness():
@@ -134,7 +135,21 @@ def test_sensor_noise_passes_the_laplacian_threshold_but_has_no_detail():
 
 def test_flat_input_has_zero_detail_and_never_a_negative_one():
     pytest.importorskip('cv2')
-    assert embedding.aligned_detail(np.full((SIDE, SIDE, 3), 128, dtype=np.uint8)) == 0.0
+    assert embedding.aligned_detail(np.full((SIDE, SIDE, 3), 128, dtype=np.uint8)) == (0.0, 128.0)
+
+
+def test_brightness_of_the_same_input_comes_with_the_detail():
+    """Мера растёт как квадрат яркости, и делить ли её на этот квадрат, решат числа с робота: в сводку идут оба
+    числа. Яркость - самого входа сети, а не кропа снимка: в кропе фон."""
+    pytest.importorskip('cv2')
+    base = _texture()
+    _detail, mean = embedding.aligned_detail(_rgb(base))
+    _dim_detail, dim_mean = embedding.aligned_detail(_rgb(base * 0.5))
+    assert mean == pytest.approx(float(_rgb(base)[..., 0].mean()), abs=0.5)
+    assert 100.0 < mean < 160.0 and dim_mean == pytest.approx(mean / 2.0, abs=1.0)
+    half = np.full((SIDE, SIDE, 3), 40, dtype=np.uint8)
+    half[:, SIDE // 2:] = 200
+    assert embedding.aligned_detail(half)[1] == pytest.approx(120.0, abs=0.5)
 
 
 @pytest.mark.parametrize('crop', [
@@ -180,7 +195,8 @@ BLURRY = CropSample('blurry', 24.0, 31.0, 12.4, 342)
 
 
 def test_a_sample_has_no_detail_until_it_is_measured():
-    assert OK.detail is None and CropSample('dark', 14.0, 21.0, None, 342).detail is None
+    dark = CropSample('dark', 14.0, 21.0, None, 342)
+    assert (OK.detail, OK.input_mean, dark.detail, dark.input_mean) == (None, None, None, None)
 
 
 def test_detail_is_added_to_the_last_sample_of_its_kind_and_keeps_its_moment():
@@ -189,9 +205,9 @@ def test_detail_is_added_to_the_last_sample_of_its_kind_and_keeps_its_moment():
     samples.note(OK)
     samples.note(BLURRY)
     clock.now += 7.0
-    samples.detail('ok', 17.68)
+    samples.detail('ok', (17.68, 96.2))
     view = samples.view()
-    assert view['ok'] == (7.0, CropSample(None, 131.0, 182.0, 412.0, 148, 17.68))
+    assert view['ok'] == (7.0, CropSample(None, 131.0, 182.0, 412.0, 148, 17.68, 96.2))
     assert view['blurry'] == (7.0, BLURRY), 'чужая выборка не тронута'
 
 
@@ -199,19 +215,20 @@ def test_detail_without_a_number_or_without_a_sample_changes_nothing():
     samples = CropSamples(clock=_Clock())
     samples.note(OK)
     samples.detail('ok', None)
-    samples.detail('blurry', 3.3)
+    samples.detail('blurry', (3.3, 40.0))
     assert samples.view() == {'ok': (0.0, OK)}
-    samples.detail('ok', 17.68)
+    samples.detail('ok', (17.68, 96.2))
     samples.detail('ok', None)
-    assert samples.view()['ok'][1].detail == 17.68, 'мера, которую не удалось снять, уже снятую не стирает'
+    kept = samples.view()['ok'][1]
+    assert (kept.detail, kept.input_mean) == (17.68, 96.2), 'мера, которую не удалось снять, уже снятую не стирает'
 
 
 def test_a_newer_crop_starts_without_the_detail_of_the_older_one():
     samples = CropSamples(clock=_Clock())
     samples.note(OK)
-    samples.detail('ok', 17.68)
+    samples.detail('ok', (17.68, 96.2))
     samples.note(OK)
-    assert samples.view()['ok'][1].detail is None
+    assert samples.view()['ok'][1] == OK
 
 
 def test_measure_detail_measures_the_aligned_input_once_and_skips_a_missing_one():
@@ -219,22 +236,24 @@ def test_measure_detail_measures_the_aligned_input_once_and_skips_a_missing_one(
     samples.note(BLURRY)
     aligned, calls = object(), []
 
-    def measure(seen: Any) -> float:
+    def measure(seen: Any) -> tuple:
         calls.append(seen)
-        return 6.9
+        return 6.9, 34.0
 
     quality.measure_detail(samples, 'blurry', None, measure)
     assert calls == [] and samples.view()['blurry'][1].detail is None
     quality.measure_detail(samples, 'blurry', aligned, measure)
-    assert calls == [aligned] and samples.view()['blurry'][1].detail == 6.9
+    measured = samples.view()['blurry'][1]
+    assert calls == [aligned] and (measured.detail, measured.input_mean) == (6.9, 34.0)
 
 
-def test_line_names_detail_after_sharpness_with_one_decimal():
-    view = {'ok': (1.0, CropSample(None, 24.0, 69.0, 61.4, 321, 6.95)),
-            'blurry': (2.0, CropSample('blurry', 24.0, 69.0, 49.3, 333, 6.86))}
+def test_line_names_detail_and_the_brightness_of_the_input_after_sharpness():
+    """Числа головы-манекена ночью 15.12: кроп снимка тёмный (24), вход сети светлее (34) - в нём нет фона."""
+    view = {'ok': (1.0, CropSample(None, 24.0, 69.0, 61.4, 321, 6.95, 34.4)),
+            'blurry': (2.0, CropSample('blurry', 24.0, 69.0, 49.3, 333, 6.86, 33.6))}
     assert quality.samples_line(view, 60.0) == (
-        '[лицо] кроп: годный яркость=24 контраст=69 резкость=61 деталь=7.0 сторона=321px'
-        ' | отказ blurry яркость=24 контраст=69 резкость=49 деталь=6.9 сторона=333px'
+        '[лицо] кроп: годный яркость=24 контраст=69 резкость=61 деталь=7.0 яркость_входа=34 сторона=321px'
+        ' | отказ blurry яркость=24 контраст=69 резкость=49 деталь=6.9 яркость_входа=34 сторона=333px'
     )
 
 
@@ -242,8 +261,9 @@ def test_line_stays_as_it_was_for_a_crop_without_detail():
     assert quality.samples_line({'ok': (1.0, OK)}, 60.0) == (
         '[лицо] кроп: годный яркость=131 контраст=182 резкость=412 сторона=148px')
     logger = MagicMock()
-    quality.log_samples(logger, {'blurry': (1.0, CropSample('blurry', 24.0, 31.0, 12.4, 342, 0.04))}, 60.0)
-    logger.info.assert_called_once_with('[лицо] кроп: отказ blurry яркость=24 контраст=31 резкость=12 деталь=0.0 сторона=342px')
+    quality.log_samples(logger, {'blurry': (1.0, CropSample('blurry', 24.0, 31.0, 12.4, 342, 0.04, 127.6))}, 60.0)
+    logger.info.assert_called_once_with(
+        '[лицо] кроп: отказ blurry яркость=24 контраст=31 резкость=12 деталь=0.0 яркость_входа=128 сторона=342px')
 
 
 # ============================================================================
@@ -285,7 +305,7 @@ def _detection(landmarks: Any = LANDMARKS) -> dict:
 class _Probe:
     """Подмены модуля узнавания: что ворота «измерили», чем выровняли и что отдали мере."""
 
-    def __init__(self, monkeypatch, mean: float, contrast: float, sharp: float, detail: Any = 6.9,
+    def __init__(self, monkeypatch, mean: float, contrast: float, sharp: float, detail: Any = (6.9, 34.0),
                  align: Any = 'ok') -> None:
         self.aligned_calls: List[Any] = []
         self.measured: List[Any] = []
@@ -318,9 +338,9 @@ class _Probe:
 
 
 def test_good_crop_carries_the_detail_of_what_went_to_the_network(monkeypatch):
-    probe = _Probe(monkeypatch, 131.0, 182.0, 412.0, detail=17.68)
+    probe = _Probe(monkeypatch, 131.0, 182.0, 412.0, detail=(17.68, 96.2))
     samples = probe.run()
-    assert set(samples) == {'ok'} and samples['ok'].detail == 17.68
+    assert set(samples) == {'ok'} and (samples['ok'].detail, samples['ok'].input_mean) == (17.68, 96.2)
     assert len(probe.measured) == 1 and probe.measured[0] is ALIGNED
     assert len(probe.embedder.seen) == 1 and probe.embedder.seen[0] is ALIGNED, 'в сеть ушёл тот же кроп, что измерен'
     assert len(probe.aligned_calls) == 1, 'ради меры лицо второй раз не выравнивается'
@@ -341,9 +361,9 @@ def test_good_crop_whose_alignment_failed_has_no_detail(monkeypatch):
 
 def test_crop_rejected_as_blurry_is_aligned_only_to_be_measured(monkeypatch):
     """Главное для выбора порога: какая «деталь» у кропов, которые ворота отбивают сейчас. В сеть такой кроп не идёт."""
-    probe = _Probe(monkeypatch, 24.0, 69.0, 49.3, detail=6.86)
+    probe = _Probe(monkeypatch, 24.0, 69.0, 49.3, detail=(6.86, 33.6))
     samples = probe.run()
-    assert set(samples) == {'blurry'} and samples['blurry'].detail == 6.86
+    assert set(samples) == {'blurry'} and (samples['blurry'].detail, samples['blurry'].input_mean) == (6.86, 33.6)
     assert probe.measured == [ALIGNED] and probe.embedder.seen == []
     stats = probe.recognizer.stats()
     assert stats['crop_rejected_by_reason']['blurry'] == 1 and stats['crop_rejected_total'] == 1
@@ -392,7 +412,7 @@ def test_measure_that_could_not_be_taken_leaves_the_sample_without_detail(monkey
 def test_the_gates_still_decide_by_sharpness_alone(monkeypatch, sharp, detail, reason):
     """Только измерение: кроп с резкостью выше порога и почти без «детали» проходит, с резкостью ниже порога и
     огромной «деталью» - отбит. Порог по новой мере - отдельной правкой, после чисел с робота."""
-    probe = _Probe(monkeypatch, 131.0, 182.0, sharp, detail=detail)
+    probe = _Probe(monkeypatch, 131.0, 182.0, sharp, detail=(detail, 120.0))
     samples = probe.run()
     assert set(samples) == {reason} and samples[reason].detail == detail
     assert len(probe.embedder.seen) == (1 if reason == 'ok' else 0)
