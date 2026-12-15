@@ -50,13 +50,17 @@ export interface HoverFrameHandle {
 }
 
 export function createHoverFrame(): HoverFrameHandle {
+  // Один проход (`forceSinglePass`): прозрачный двусторонний материал three.js иначе рисует дважды — изнанку и
+  // лицо, — и у каждого прохода своя программа шейдера. Рамка плоская, сама себя не перекрывает: второй проход
+  // ничего не добавлял, а его программа собиралась при первом наведении луча на кнопку, посреди сеанса (#5805).
   const material = new THREE.MeshBasicMaterial({
     color: 0x8fd4ff,
     transparent: true,
     opacity: 0.22,
     depthTest: false,
     depthWrite: false,
-    side: THREE.DoubleSide
+    side: THREE.DoubleSide,
+    forceSinglePass: true
   });
   const frame = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material);
   frame.visible = false;

@@ -213,6 +213,23 @@ export async function precompileHidden(
   }
 }
 
+/** То, что нужно от `renderer.info`, чтобы сосчитать программы шейдеров. */
+export interface ShaderProgramInfo {
+  programs?: ArrayLike<unknown> | null;
+}
+
+/**
+ * Сколько программ шейдеров собрано у рендерера (`renderer.info.programs`).
+ *
+ * После первых секунд сеанса число должно стоять: выросло — программа собиралась посреди сеанса, в кадре
+ * (issue #5805). Клиент отдаёт число в сводке `client_report`, и по журналу консоли это видно, не снимая шлема.
+ * Рендерер без списка программ — 0.
+ */
+export function countShaderPrograms(info: ShaderProgramInfo | null | undefined): number {
+  const programs = info?.programs;
+  return programs && Number.isInteger(programs.length) ? programs.length : 0;
+}
+
 const DEFAULT_BASE_URL = "/models/environment/";
 const GLB_NAMES = [
   "bridge_floor.optimized.glb",

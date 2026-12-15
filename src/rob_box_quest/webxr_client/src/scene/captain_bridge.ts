@@ -86,6 +86,7 @@ import {
   loadBridgeAssets,
   placeOnFloor,
   fitScreenFrame,
+  countShaderPrograms,
   precompileHidden,
   BRIDGE_SCREEN_FACE,
   type BridgeAssetHandle,
@@ -588,6 +589,11 @@ export interface CaptainBridgeHandle {
   uploadStats(): BridgeUploadStats;
   /** Сеанс XR сейчас: частота дисплея, фовеация, буфер кадра. Вне VR — `{ active: false }`. */
   xrSnapshot(): XrSnapshot;
+  /**
+   * Сколько программ шейдеров собрано у рендерера. После первых секунд сеанса число должно стоять: выросло —
+   * программа собиралась посреди сеанса, в кадре (issue #5805). Идёт в сводку `client_report`.
+   */
+  shaderPrograms(): number;
   start(): () => void;
   resize(): void;
   dispose(): void;
@@ -943,9 +949,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     onCancelGoal: () => navLayer.cancel()
   });
   scene.add(wallPlan.object);
-  // План до первого открытия скрыт, а скрытый материал three.js не компилирует: его программы готовим заранее,
-  // в фоне, чтобы первое открытие плана не собирало шейдеры посреди сеанса (issue #5579).
-  void precompileHidden(renderer, wallPlan.object, camera, scene);
+  // План до первого открытия скрыт; его программы шейдеров собираются заранее вместе со всей сценой — см.
+  // `precompileHidden` в конце createCaptainBridge (issue #5579, #5805).
   for (const t of wallPlan.targets()) {
     pointer.addTarget({ id: t.id, object: t.object, draggable: false });
   }
@@ -1780,6 +1785,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     return readXrSnapshot(renderer.xr.isPresenting ? renderer.xr.getSession() : null, renderer.xr.getBaseLayer());
   }
 
+  function shaderPrograms(): number {
+    return countShaderPrograms(renderer.info);
+  }
+
   function dispose(): void {
     window.removeEventListener("resize", resize);
     stopDesktopLoop();
@@ -1812,6 +1821,13 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     tars2Panel.dispose();
     renderer.dispose();
   }
+
+  // Всё, что скрыто до действия оператора — рамка наведения, план этажа, путь, след и цель на полу, метки точек,
+  // меню, — three.js не компилирует: программа шейдера собралась бы в кадре первого показа, посреди сеанса
+  // (первое наведение луча на кнопку, робот тронулся). Собираем программы всей сцены сейчас, в фоне: обход идёт
+  // и по скрытым объектам. Вариант шейдера у материала к этому моменту обязан быть конечным — то, что зависит
+  // от геометрии и карт (цвет с альфой у следа), выставлено при создании (issue #5579, #5805).
+  void precompileHidden(renderer, scene, camera, scene);
 
   return {
     scene,
@@ -1856,6 +1872,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     setVoiceState,
     uploadStats,
     xrSnapshot,
+    shaderPrograms,
     start,
     resize,
     dispose

@@ -147,6 +147,8 @@ export function createWaypointMarks(): WaypointMarksHandle {
     texture.magFilter = THREE.LinearFilter;
   }
 
+  // Оба материала — в один проход (`forceSinglePass`): таблички и стойки плоские, а второй проход прозрачного
+  // двустороннего материала — это ещё одна программа шейдера и ещё один вызов отрисовки на кадр (issue #5805).
   const plateMaterial = new THREE.MeshBasicMaterial({
     color: texture ? 0xffffff : 0x0c2c30,
     map: texture,
@@ -155,7 +157,8 @@ export function createWaypointMarks(): WaypointMarksHandle {
     depthWrite: false,
     fog: false,
     toneMapped: false,
-    side: THREE.DoubleSide
+    side: THREE.DoubleSide,
+    forceSinglePass: true
   });
   const stemMaterial = new THREE.MeshBasicMaterial({
     color: MARK_COLOR,
@@ -165,7 +168,8 @@ export function createWaypointMarks(): WaypointMarksHandle {
     depthWrite: false,
     fog: false,
     toneMapped: false,
-    side: THREE.DoubleSide
+    side: THREE.DoubleSide,
+    forceSinglePass: true
   });
 
   // Четыре вершины на табличку; восемь на стойку с кружком (кружок — ромб на полу).

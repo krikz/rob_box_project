@@ -222,6 +222,8 @@ export function bootstrap(opts: BootstrapOptions): {
   readonly scene: THREE.Scene;
   /** Счётчики заливок текстур (issue #5539): сколько залито и сколько — посреди кадра. */
   uploadStats(): BridgeUploadStats;
+  /** Сколько программ шейдеров собрано у рендерера (issue #5805): после первых секунд сеанса число должно стоять. */
+  shaderPrograms(): number;
   dispose(): void;
 } {
   const url = opts.url ?? deriveWsUrl();
@@ -905,7 +907,8 @@ export function bootstrap(opts: BootstrapOptions): {
       xrSnapshot: () => bridge.xrSnapshot(),
       takePingGapMaxMs: () => conn?.takePingGapMaxMs() ?? 0,
       errorsTotal: () => clientErrorsTotal,
-      reconnects: () => Math.max(0, welcomesTotal - 1)
+      reconnects: () => Math.max(0, welcomesTotal - 1),
+      programs: () => bridge.shaderPrograms()
     });
     // Окно закрывается каждые десять секунд и без связи: иначе первый отчёт
     // после переподключения описывал бы всё время разрыва.
@@ -2569,6 +2572,7 @@ export function bootstrap(opts: BootstrapOptions): {
     getWalkPose: () => desktopWalk.getPose(),
     scene: bridge.scene,
     uploadStats: () => bridge.uploadStats(),
+    shaderPrograms: () => bridge.shaderPrograms(),
     dispose(): void {
       document.removeEventListener("keydown", onHotKey);
       stopRender();

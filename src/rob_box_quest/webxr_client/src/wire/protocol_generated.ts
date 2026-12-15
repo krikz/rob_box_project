@@ -206,6 +206,7 @@
     visibility?: "visible" | "visible-blurred" | "hidden";
     errors?: number;
     reconnects?: number;
+    programs?: number;
   }
   export interface ClientJournalCmd {
     cmd: "client_journal";
