@@ -5,14 +5,14 @@
 // видит живые кбит/с и кадры в секунду по каждому потоку и сумму. Потоки названы
 // словами оператора (state/bridge_words.ts, issue #5837), а не именами каталога.
 //
-// Техника как у supervisor_panel.ts: canvas → CanvasTexture на Plane-меше,
+// Техника как у пульта «ГОЛОС» (voice_pipeline_panel.ts): canvas → CanvasTexture на Plane-меше,
 // каждая кнопка — отдельный прозрачный меш для PointerSystem (prefix `str:`).
 // Состояние и транспорт живут в `SubscriptionManager` (state/), сцена только
 // рисует `SubscriptionsView` и сообщает клики через `onStreamsAction`.
 //
 // Геометрия (issue #5550): пульт справа-внизу на +98°, под видеопанелью
 // глубины (+108°); в 1,2 м от глаз и наклонён к ним. Потоки настраивают раз
-// за сеанс, поэтому спереди стоят «ГОЛОС» и «РЕЖИМЫ», а этот пульт — сбоку.
+// за сеанс, поэтому спереди стоит «ГОЛОС», а этот пульт — сбоку.
 // Правила и числа — в console_layout.ts.
 //
 // Скрыть/показать: клавиша P на десктопе, в шлеме — кнопка «СКРЫТЬ» в углу
@@ -203,7 +203,7 @@ export function createStreamsPanel(): StreamsPanelHandle {
   texture.magFilter = THREE.LinearFilter;
 
   const group = new THREE.Group();
-  group.renderOrder = 15; // ниже stream_menu (20), как у панели режимов
+  group.renderOrder = 15; // ниже stream_menu (20)
   const pose = consolePose(STREAMS_PANEL_ANGLE_DEG);
   group.position.set(pose.position.x, pose.position.y, pose.position.z);
   group.rotation.set(pose.pitchRad, pose.yawRad, 0, "YXZ");

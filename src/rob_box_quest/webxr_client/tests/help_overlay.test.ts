@@ -53,7 +53,9 @@ describe("createHelpOverlay", () => {
 
   it("lists every desktop hotkey bound in main.ts (nav G / Shift+G, streams P, floor plan K), no duplicate keys", () => {
     const desktop = DEFAULT_HOTKEYS.filter((h) => h.category === "Desktop").map((h) => h.key);
-    for (const k of ["G", "Shift + G", "P", "K", "M", "R", "V", "E"]) expect(desktop).toContain(k);
+    for (const k of ["G", "Shift + G", "P", "K", "R", "V", "E"]) expect(desktop).toContain(k);
+    // M показывала пульт «РЕЖИМЫ» — пульта больше нет (#5844), клавиша свободна.
+    expect(desktop).not.toContain("M");
     const all = DEFAULT_HOTKEYS.map((h) => `${h.category}:${h.key}`);
     expect(new Set(all).size).toBe(all.length);
     const xr = DEFAULT_HOTKEYS.filter((h) => h.category === "WebXR").map((h) => h.key);

@@ -40,7 +40,6 @@ import {
   VOICE_TILE_TITLE_PX,
   VOICE_TILE_TITLE_Y
 } from "../src/ui/voice_state_indicator";
-import { SUPERVISOR_PANEL_ANGLE_DEG, SUPERVISOR_PANEL_H_M, SUPERVISOR_PANEL_W_M } from "../src/scene/supervisor_panel";
 import { STREAMS_PANEL_ANGLE_DEG, STREAMS_PANEL_H_M, STREAMS_PANEL_W_M } from "../src/scene/streams_panel";
 import { VOICE_PIPELINE_ANGLE_DEG, VOICE_PIPELINE_H_M, VOICE_PIPELINE_W_M } from "../src/scene/voice_pipeline_panel";
 import { CONSOLE_FOLD_H_M, CONSOLE_SHOW_W_M, consoleFoldOffset } from "../src/scene/console_fold";
@@ -79,7 +78,6 @@ function consoleRect(name: string, azimuthDeg: number, width: number, height: nu
 function consoles(): THREE.Mesh[] {
   return [
     consoleRect("voice", VOICE_PIPELINE_ANGLE_DEG, VOICE_PIPELINE_W_M, VOICE_PIPELINE_H_M),
-    consoleRect("modes", SUPERVISOR_PANEL_ANGLE_DEG, SUPERVISOR_PANEL_W_M, SUPERVISOR_PANEL_H_M),
     consoleRect("streams", STREAMS_PANEL_ANGLE_DEG, STREAMS_PANEL_W_M, STREAMS_PANEL_H_M)
   ];
 }
@@ -302,12 +300,6 @@ describe("consoles (issue #5550)", () => {
     }
   });
 
-  it("would overlap if all three stood in a row 38° apart (why streams moved to the side)", () => {
-    const modes = consoleRect("modes", 38, SUPERVISOR_PANEL_W_M, SUPERVISOR_PANEL_H_M);
-    const neighbour = consoleRect("streams", 76, STREAMS_PANEL_W_M, STREAMS_PANEL_H_M);
-    expect(overlapInView(modes, neighbour)).toBe(true);
-  });
-
   it("leave the centre free: the floor ahead with the map, lidar and nav goal", () => {
     for (const mesh of consoles()) {
       for (const point of samplePoints(mesh)) {
@@ -316,18 +308,17 @@ describe("consoles (issue #5550)", () => {
         expect(Math.abs(sight.azimuthDeg), mesh.name).toBeGreaterThan(8);
       }
     }
-    // У верхней кромки (взгляд вперёд-вниз, 3–4 м перед роботом) — шире.
-    const pose = consolePose(SUPERVISOR_PANEL_ANGLE_DEG);
-    const topLeft = new THREE.Vector3(-SUPERVISOR_PANEL_W_M / 2, SUPERVISOR_PANEL_H_M / 2, 0)
+    // У верхней кромки (взгляд вперёд-вниз, 3–4 м перед роботом) — шире: внутренний угол «ГОЛОСА».
+    const pose = consolePose(VOICE_PIPELINE_ANGLE_DEG);
+    const topRight = new THREE.Vector3(VOICE_PIPELINE_W_M / 2, VOICE_PIPELINE_H_M / 2, 0)
       .applyEuler(new THREE.Euler(pose.pitchRad, pose.yawRad, 0, "YXZ"))
       .add(new THREE.Vector3(pose.position.x, pose.position.y, pose.position.z));
-    expect(sightAngles(topLeft).azimuthDeg).toBeGreaterThan(20);
+    expect(sightAngles(topRight).azimuthDeg).toBeLessThan(-20);
   });
 
-  it("speech is on the left under TARS1, control on the right under TARS2", () => {
+  it("speech is on the left under TARS1, streams on the right side (#5844: nothing front right)", () => {
     expect(VOICE_PIPELINE_ANGLE_DEG).toBeLessThan(0);
-    expect(SUPERVISOR_PANEL_ANGLE_DEG).toBe(-VOICE_PIPELINE_ANGLE_DEG);
-    expect(STREAMS_PANEL_ANGLE_DEG).toBeGreaterThan(SUPERVISOR_PANEL_ANGLE_DEG);
+    expect(STREAMS_PANEL_ANGLE_DEG).toBeGreaterThan(90);
     const wing = tarsWingSectorDeg();
     expect(Math.abs(VOICE_PIPELINE_ANGLE_DEG)).toBeGreaterThan(wing.min);
     expect(Math.abs(VOICE_PIPELINE_ANGLE_DEG)).toBeLessThan(wing.max);

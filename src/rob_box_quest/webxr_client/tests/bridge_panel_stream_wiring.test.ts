@@ -64,7 +64,7 @@ describe("мостик: у видеопанели нет выбора поток
   it("нажатие лучом на видеопанель панель не выбирает и поток ей не меняет", () => {
     const onSelect = codeOnly(bracedBlock(bridgeSource, /onSelect: \(id\) => \{/));
     expect(onSelect).not.toMatch(/panelMgr\./);
-    // Всё, что обработчик умеет, — известные цели: отмена цели, план этажа, пульты, меню голосов, «ПОТОКИ», «РЕЖИМЫ».
+    // Всё, что обработчик умеет, — известные цели: отмена цели, план этажа, пульты, меню голосов, «ПОТОКИ».
     const handled = [...onSelect.matchAll(/^\s*(?:if \((.+)\) \{|const \w+ = (\w+)\(id\);)$/gm)].map(
       (match) => match[1] ?? match[2]
     );
@@ -77,9 +77,10 @@ describe("мостик: у видеопанели нет выбора поток
       "parseTtsTargetId",
       "ttsTarget !== null",
       "parseStreamsTargetId",
-      "streamsAction !== null",
-      "id.startsWith(PANEL_TARGET_PREFIX)"
+      "streamsAction !== null"
     ]);
+    // Кнопок пульта «РЕЖИМЫ» (`sup:*`) больше нет (#5844): им и маршрута нет.
+    expect(onSelect).not.toMatch(/PANEL_TARGET_PREFIX|onSupervisorAction/);
   });
 
   it("сцена нигде не выбирает панель и не меняет её поток", () => {
