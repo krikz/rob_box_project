@@ -253,6 +253,11 @@ detections:
   id: 108
   hamming: 0
 ---}" ;;
+            *"topic info /ceiling_camera/image_raw/compressed"*)  # #5887: JPEG потолка от republish оверлея
+                # FAKE_CEILING_JPEG_PUBS — издателей темы (умолч. 1; 0 — republish не поднялся).
+                echo "Type: sensor_msgs/msg/CompressedImage"
+                echo "Publisher count: ${FAKE_CEILING_JPEG_PUBS:-1}"
+                echo "Subscription count: 0" ;;
             *"xacro"*)  # #5790: xacro робота в robot-state-publisher — camera_joint с origin FAKE_CAM_MAIN
                 cam_joint "${FAKE_CAM_MAIN-$CAM_DEFAULT}" ;;
             *"python3 -c"*)  # maps-dump: боевой maps — файл $FAKE_STATE/prod_maps; нет файла — sqlite падает
@@ -1720,6 +1725,9 @@ L_CEIL_OK=$(line_of "потолочная камера работает на к�
 L_HIL_ON=$(line_of "HIL включён" "$WORK/out.log")
 check "on с потолочной камерой: «потолочная камера работает» (меток в кадре 1) сказано до «HIL включён»" \
     '[ -n "$L_CEIL_OK" ] && [ -n "$L_HIL_ON" ] && [ "$L_CEIL_OK" -lt "$L_HIL_ON" ]'
+L_CEIL_JPEG=$(line_of "✅ JPEG потолка для консоли и шлема: /ceiling_camera/image_raw/compressed объявлена" "$WORK/out.log")
+check "on с потолочной камерой: JPEG для шлема проверен через ros_tool.sh после выдачи детектора, «объявлена» — до «HIL включён» (#5887)" \
+    'grep -q "^vision|docker exec .ceiling-camera. /ros_scripts/ros_tool.sh -t 20 bash -c .source /opt/ros/humble/setup.bash && ros2 topic info /ceiling_camera/image_raw/compressed" "$WORK/ssh.log" && [ -n "$L_CEIL_JPEG" ] && [ "$L_CEIL_OK" -lt "$L_CEIL_JPEG" ] && [ "$L_CEIL_JPEG" -lt "$L_HIL_ON" ]'
 run_hil status; rc=$?
 check "status в сеансе с потолочной камерой: источник кадров ceiling-camera — sim (rc=$rc)" \
     'grep -q "ceiling-camera HIL_CEILING_SOURCE=sim" "$WORK/out.log"'
@@ -1734,6 +1742,11 @@ reset_state
 run_hil on HIL_SIM_CEILING_CAMERA=true HIL_VISION_FRAME_S=1 FAKE_CEILING_DETECTIONS=__NONE__; rc=$?
 check "on с потолочной камерой: детектор молчит — отказ (rc=$rc), робот возвращён, ceiling-camera без оверлея" \
     '[ "$rc" -ne 0 ] && grep -q "за 1 с детектор меток потолка ничего не выдал" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && [ ! -e "$WORK/state/ceiling-camera.ceilsrc" ] && [ "$(cat "$WORK/state/ceiling-camera")" = running ] && ! grep -q "HIL включён" "$WORK/out.log"'
+# JPEG для шлема без издателя (republish не поднялся) — предупреждение, стенд включается: детектор меток работает.
+reset_state
+run_hil on HIL_SIM_CEILING_CAMERA=true FAKE_CEILING_JPEG_PUBS=0; rc=$?
+check "on с потолочной камерой: у JPEG потолка нет издателя — предупреждение, стенд включён (rc=$rc, #5887)" \
+    '[ "$rc" -eq 0 ] && grep -q "⚠️  JPEG потолка /ceiling_camera/image_raw/compressed без издателя" "$WORK/out.log" && ! grep -q "✅ JPEG потолка" "$WORK/out.log" && grep -q "HIL включён" "$WORK/out.log"'
 # Оверлей не лёг (поднялась боевая камера) — отказ до пробы детектора, робот возвращён.
 reset_state
 run_hil on HIL_SIM_CEILING_CAMERA=true FAKE_CEILING_SOURCE_IGNORED=1; rc=$?
