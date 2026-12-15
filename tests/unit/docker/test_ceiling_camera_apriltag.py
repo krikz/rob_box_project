@@ -417,3 +417,68 @@ def test_release_object_recovers_camera_from_board_that_is_not_flat():
     assert k[0][0] == pytest.approx(1350, rel=0.003) and k[1][1] == pytest.approx(1350, rel=0.003)
     assert k[0][2] == pytest.approx(330, abs=3) and k[1][2] == pytest.approx(212, abs=3)
     assert d[0] == pytest.approx(-0.41, abs=0.02) and list(d[1:]) == [0, 0, 0, 0]
+
+
+# ------------------------------------------------------------- выпрямление кадра (#5896)
+
+_CAL = yaml.safe_load(CAMERA_INFO.read_text(encoding="utf-8"))
+K_REAL = _CAL["camera_matrix"]["data"]
+D_REAL = _CAL["distortion_coefficients"]["data"]
+CENTER = (K_REAL[2], K_REAL[5])
+
+
+def test_frame_without_distortion_passes_as_it_is():
+    """Сим (#5877): дисторсии нет — тот же кадр, OpenCV не нужен."""
+    frame = _luma(64, 48)
+    assert not feed.has_distortion([0.0] * 5) and not feed.has_distortion([])
+    assert feed.Rectifier().apply(frame, K_REAL, [0.0] * 5) is frame
+
+
+def test_real_calibration_has_distortion_and_straight_projection_is_k():
+    assert feed.has_distortion(D_REAL)
+    assert feed.rectified_projection(K_REAL) == pytest.approx(_CAL["projection_matrix"]["data"])
+    k = [float(v) for v in K_REAL]
+    assert feed.rectified_projection(K_REAL)[:3] == k[:3] and feed.rectified_projection(K_REAL)[3::4] == [0.0] * 3
+
+
+def _dot_seen_by_the_real_camera(ideal_uv, size=(640, 480)):
+    """Кадр настоящей камеры (K, D калибровки) с яркой точкой там, где идеальная камера без дисторсии видит
+    ``ideal_uv``; вторым — где точка легла в настоящем кадре."""
+    cv2 = pytest.importorskip("cv2")
+    matrix = np.array(K_REAL, float).reshape(3, 3)
+    ray = [[(ideal_uv[0] - matrix[0, 2]) / matrix[0, 0], (ideal_uv[1] - matrix[1, 2]) / matrix[1, 1], 1.0]]
+    pts, _ = cv2.projectPoints(np.array(ray), np.zeros(3), np.zeros(3), matrix, np.array(D_REAL, float))
+    u, v = (float(c) for c in pts[0, 0])
+    frame = np.zeros((size[1], size[0]), np.uint8)
+    cv2.circle(frame, (int(round(u * 16)), int(round(v * 16))), 3 * 16, 255, -1, lineType=cv2.LINE_AA, shift=4)
+    return frame, (u, v)
+
+
+def _centroid(frame):
+    ys, xs = np.nonzero(frame > 0)
+    weights = frame[ys, xs].astype(float)
+    return float((xs * weights).sum() / weights.sum()), float((ys * weights).sum() / weights.sum())
+
+
+@pytest.mark.parametrize("ideal", [CENTER, (60.0, 40.0), (590.0, 440.0), (45.0, 430.0), (600.0, 30.0)])
+def test_straight_frame_puts_a_point_where_the_pinhole_camera_sees_it(ideal):
+    """После выпрямления точка там, где её видит камера без дисторсии с той же K, — по таким лучам apriltag_node
+    и считает позу метки. У этих точек настоящий кадр сдвигает их на 7–9 px, в самых углах — на 13–20 px."""
+    frame, seen_at = _dot_seen_by_the_real_camera(ideal)
+    straight = feed.Rectifier().apply(frame, K_REAL, D_REAL)
+    assert straight.shape == frame.shape and straight.dtype == np.uint8
+    assert _centroid(straight) == pytest.approx(ideal, abs=0.5)
+    if ideal != CENTER:
+        assert np.hypot(seen_at[0] - ideal[0], seen_at[1] - ideal[1]) > 5, "у края было что выпрямлять (7–9 px)"
+
+
+def test_maps_are_built_once_per_calibration():
+    pytest.importorskip("cv2")
+    rect = feed.Rectifier()
+    frame = _luma(640, 480)
+    rect.apply(frame, K_REAL, D_REAL)
+    first = rect._maps
+    rect.apply(frame, K_REAL, D_REAL)
+    assert rect._maps is first, "та же калибровка — те же карты"
+    rect.apply(frame, K_REAL, [-0.2, 0.0, 0.0, 0.0, 0.0])
+    assert rect._maps is not first, "новая калибровка — новые карты"
