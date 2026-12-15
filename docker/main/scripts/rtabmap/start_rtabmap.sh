@@ -185,6 +185,13 @@ fi
 # apriltag/detections (launch переназначает его на tag_topic) и через устаревший, с WARN «"tag_detections" input
 # topic name for apriltag_msgs is deprecated» в журнале.
 TAG_GATE_TOPIC=/rtabmap/apriltag/detections
+case "${RTABMAP_TAG_POSE_CHECK:-on}" in
+    on | off) ;;
+    *)
+        echo "❌ ОШИБКА: RTABMAP_TAG_POSE_CHECK='$RTABMAP_TAG_POSE_CHECK' — допустимо on или off" >&2
+        exit 1
+        ;;
+esac
 case "${RTABMAP_TAG_GATE:-on}" in
     on)
         if python3 /scripts/pose_keeper.py selftest --tag-gate >/dev/null 2>&1; then
@@ -206,6 +213,12 @@ case "${RTABMAP_TAG_GATE:-on}" in
                         odom_topic:=*) POSE_KEEPER_ARGS+=(--tags-odom "${launch_arg#odom_topic:=}") ;;
                     esac
                 done
+                # Проверка позы метки (#5729): кадр, где детектор отдал метку перевёрнутой, в узел не идёт.
+                # RTABMAP_TAG_POSE_CHECK=off — заслонка без неё, как до #5729 (сравнение, запасной выход).
+                if [ "${RTABMAP_TAG_POSE_CHECK:-on}" = off ]; then
+                    POSE_KEEPER_ARGS+=(--tags-pose-check off)
+                    echo "[start_rtabmap.sh] проверка позы метки выключена (RTABMAP_TAG_POSE_CHECK=off)"
+                fi
             fi
         else
             echo "[start_rtabmap.sh] WARN: заслонка меток не запускается — узел слушает детектор сам, стоянка у метки в съёмке плодит узлы" >&2

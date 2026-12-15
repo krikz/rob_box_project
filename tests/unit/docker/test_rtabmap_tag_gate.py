@@ -352,6 +352,7 @@ def rig():
         lines.append,
         types=(Array, Odometry, GetParameters),
         clock=clock,
+        pose_check=False,  # проверка позы метки (#5729) — в test_rtabmap_tag_pose_check.py
     )
     return types.SimpleNamespace(node=node, clock=clock, lines=lines, relay=relay)
 
@@ -586,6 +587,20 @@ def test_keeper_node_gets_the_gate_only_with_both_topics(monkeypatch) -> None:
         "/odom",
         "/rtabmap/rtabmap",
     )
+    assert seen[1].tags_pose_check == "on"  # проверка позы метки (#5729) включена, пока её не выключили ключом
+
+
+def test_keeper_node_takes_the_pose_check_switch_and_refuses_anything_but_on_and_off(monkeypatch, capsys) -> None:
+    keeper = _keeper()
+    seen = []
+    monkeypatch.setattr(keeper, "run_node", lambda arguments, ros_arguments: seen.append(arguments) or 0)
+    keys = ["run", "--boot", "b1", "--tags-in", "/detections", "--tags-out", "/rtabmap/apriltag/detections"]
+
+    assert keeper.main(keys + ["--tags-pose-check", "off"]) == 0
+    assert seen[0].tags_pose_check == "off"
+    with pytest.raises(SystemExit):
+        keeper.main(keys + ["--tags-pose-check", "да"])
+    assert "--tags-pose-check" in capsys.readouterr().err
 
 
 def test_supervise_hands_the_gate_topics_to_the_node(monkeypatch) -> None:
@@ -653,6 +668,7 @@ def test_keeper_node_wires_the_gate_and_steps_it_in_its_loop() -> None:
     code = inspect.getsource(_keeper().run_node)
 
     assert "tag_gate.Relay(" in code
+    assert 'pose_check=arguments.tags_pose_check == "on"' in code
     assert code.index("tags.tick()") > code.index("executor.spin_once")
     # С заслонкой цикл просыпается чаще: пропущенное пробуждение задерживает метку не больше чем на этот шаг.
     assert "spin_step_s = SPIN_STEP_S if tags is None else TAGS_SPIN_STEP_S" in code
