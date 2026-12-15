@@ -152,14 +152,20 @@ describe("MindFeed: схема хода", () => {
     expect(feed.view(1_000 + TURN_ACTIVE_MS + 1).blocks.addressee.text).toBe("НИКОМУ");
   });
 
-  it("новый ход сменяет старый; запоздалое событие старого хода схему не трогает", () => {
+  it("новый ход сменяет старый; речь старого хода — в ГОВОРИТ с пометкой, остальное от него схему не трогает", () => {
     const feed = new MindFeed();
     fullTurn(feed, 0, "turn-a");
     feed.apply(ev("user", { turn: "turn-b", text: "а теперь в 209-ю" }), 20_000);
-    expect(feed.apply(ev("speech", { turn: "turn-a", text: "опоздал" }), 20_100)).toBe(false);
-    const view = feed.view(20_100);
-    expect(view.blocks.heard.text).toBe("а теперь в 209-ю");
+    let view = feed.view(20_000);
     expect(view.blocks.says.text).toBe(MIND_DASH);
+    // Что робот говорит сейчас — это «сейчас», даже если реплика из прежнего хода (речь на остановке маршрута).
+    expect(feed.apply(ev("speech", { turn: "turn-a", text: "опоздал" }), 20_100)).toBe(true);
+    // Решение прежнего хода схему нового не трогает.
+    expect(feed.apply(ev("command", { turn: "turn-a", data: { valid: false } }), 20_200)).toBe(false);
+    view = feed.view(20_200);
+    expect(view.blocks.heard.text).toBe("а теперь в 209-ю");
+    expect(view.blocks.says.text).toBe("опоздал");
+    expect(view.blocks.says.note).toMatch(/^\d\d:\d\d:\d\d · прежний ход$/);
     expect(view.blocks.decided.text).toBe(MIND_DASH);
   });
 
@@ -225,6 +231,30 @@ describe("MindFeed: вереница в «ЗАДАЧАХ»", () => {
     }
     // Окно доехало до конца — счётчик не нужен.
     expect(feed.view(2_000).tasks).toEqual(["ПОРУЧЕНИЕ · личность · шаг 5 из 8", "✓ a4", "▶ a5", "· a6", "· a7", "· a8"]);
+  });
+});
+
+describe("MindFeed: «ИСПОЛНЯЕТСЯ» без закрывающего события", () => {
+  it("снимок считает время по часам робота, а не по приходу", () => {
+    const feed = new MindFeed();
+    const start = ev("action", { turn: "a1", t: T0, data: { tool: "navigate_to_waypoint", status: "start" } });
+    const later = ev("speech", { turn: "a1", t: T0 + 60, text: "Еду." });
+    feed.applySnapshot({ seq: later.seq, events: [start, later] }, 500_000);
+    expect(feed.view(500_000).running).toEqual(["▶ navigate_to_waypoint · 1 мин 00 с"]);
+  });
+
+  it("новый запуск того же тула вытесняет прежний; шаг вереницы закрывает свой тул", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("action", { turn: "b1", data: { tool: "navigate_to_waypoint", status: "start" } }), 0);
+    feed.apply(ev("action", { turn: "b2", data: { tool: "navigate_to_waypoint", status: "start" } }), 5_000);
+    expect(feed.view(6_000).running).toEqual([
+      "▶ navigate_to_waypoint · 1 с",
+      "✗ вытеснен: navigate_to_waypoint · 5,0 с"
+    ]);
+    feed.apply(ev("chain", { turn: "b2", data: { phase: "plan", task: "route", steps: ["208"] } }), 5_000);
+    feed.apply(ev("chain", { turn: "b2", data: { phase: "step", n: 1, tool: "navigate_to_waypoint", place: "208", status: "done" } }), 9_000);
+    expect(feed.view(9_000).running[0]).toBe("✓ navigate_to_waypoint · 4,0 с");
+    expect(feed.hasRunning()).toBe(false);
   });
 });
 

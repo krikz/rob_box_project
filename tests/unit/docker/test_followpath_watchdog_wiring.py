@@ -57,3 +57,12 @@ def test_watchdog_mounts_nav2_config_and_turns_at_goal_on_its_own_topic():
     assert yaw["topic"] == "cmd_vel_yaw"
     assert topics["navigation"]["priority"] < yaw["priority"] < topics["voice"]["priority"]
     assert yaw["priority"] < mux["twist_mux"]["ros__parameters"]["locks"]["joystick_lock"]["priority"]
+
+
+def test_localization_guard_switch_reaches_the_node():
+    """#5379 шаг 2: LOCALIZATION_GUARD on|off из окружения сервиса → параметр ноды; неверное значение — отказ."""
+    env = _service()["environment"]
+    assert "LOCALIZATION_GUARD=${LOCALIZATION_GUARD:-on}" in env
+    script = SCRIPT.read_text(encoding="utf-8")
+    assert '-p localization_guard_enabled:="${guard}"' in script
+    assert "допустимо on или off" in script

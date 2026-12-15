@@ -679,7 +679,7 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 { "type": "robot_alert",    "active": true, "code": "WIFI_WEAK",    "level": "warn",  "args": {"rssi_dbm": -78},   "ts_ms": 1234567890 }
 { "type": "robot_alert",    "active": true, "code": "ROBOT_STUCK",  "level": "error", "args": {"cmd_linear":0.5, "cmd_angular":0.0, "odom_motion_s":4.2}, "ts_ms": 1234567890 }
 { "type": "subscribe_ack",  "topic": "camera_rear", "stream_id": 0x1001, "quality": "med", "max_hz": 5.0, "max_width": 800 }  // max_hz — только если лимит действует (§4.1), max_width — только если кадр уменьшается (§4.2)
-{ "type": "subscribe_nack", "topic": "lidar_3d", "reason": "topic_not_available_yet" }
+{ "type": "subscribe_nack", "topic": "camera_front", "reason": "no_source" }  // у потока нет источника на этой консоли (#5752): кадров не будет, клиент повторно не просит до нового соединения
 { "type": "heartbeat",      "ts_ms": 1234567890 }   // каждые 200 мс, см. §7
 { "type": "voice_state",    "state": "speaking", "ts_ms": 1234567890, "utterance_id": "..." }
 // state ∈ "idle"|"listening"|"thinking"|"speaking"|"denied".
@@ -696,7 +696,7 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 //   thinking  → LLM обрабатывает (между STT и TTS).
 //   denied    → второй клиент попытался PTT, пока floor занят;
 //               отправляется ТОЛЬКО requester-у (не broadcast).
-{ "type": "stream_list",    "items": [{"topic": "camera_rear", "kind": "camera"}], "ts_ms": 1234567890 }
+{ "type": "stream_list",    "items": [{"topic": "camera_rear", "kind": "camera", "has_source": true}], "ts_ms": 1234567890 }  // has_source (#5752): есть ли у потока источник на этой консоли; нет поля — консоль старая
 { "type": "stream_select_ack", "topic": "camera_oak_color", "stream_id": null, "kind": "camera_direct", "ts_ms": 1234567890 }
 { "type": "voice_listen_ack", "active": true, "ts_ms": 1234567890 }
 { "type": "voice_pipeline_ack", "llm_enabled": true, "preset": "translate", "language": "en", "ts_ms": 1234567890 }
@@ -759,6 +759,14 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 // Новый сеанс у узла — всем уходят последние 30 событий одним сообщением; у кого они уже есть, тот пропускает
 // снимок по seq.
 { "type": "mind_snapshot", "seq": 17, "events": [ /* mind_event … */ ], "ts_ms": 1234567890 }
+
+// issue #5888: метки потолка — раскладка (тема робота /ceiling_tags/layout, «защёлкнутая», кадр map) и номера тех, что
+// потолочная камера видит сейчас (/ceiling_tags/seen), одним событием, broadcast всем: при изменении и раз в 5 с
+// (видимые — не чаще 5 раз в секунду). Пока ни одна тема не приходила — события нет. Видимые молчат дольше 4 с — seen
+// пустой; раскладка молчит дольше 20 с — tags пустой. Меток не больше 400. На мостике — квадраты на полу и на плане
+// этажа, видимые — ромбом.
+{ "type": "ceiling_tags", "tags": [ { "id": 100, "x": 0.0, "y": 0.5, "yaw": 1.571 } ], "seen": [100],
+  "size": 0.119, "source": "sim", "ts_ms": 1234567890 }
 ```
 
 `robot_alert` codes (Phase 1): `BATTERY_LOW (<20%)`, `WIFI_WEAK (<-75 dBm)`,
@@ -1188,3 +1196,5 @@ architect, issue #2196):
 | 2026-12-15 | issue #5805 | `client_report`: новое необязательное поле `programs` — число программ шейдеров у рендерера клиента к концу окна; в строке журнала узла оно последним (`programs=24`). Остальные поля и команды не менялись. |
 | 2026-12-15 | issue #5831 | `voice_list`: новое необязательное поле `error` (`tts_unreachable`) — списка голосов нет не из-за провайдера: робот его не прислал или издатель темы пропал (§5). Узел консоли отдаёт список, пока у `/voice/tts/voices` виден издатель; срок годности `voices_cache_ttl_sec` считается с пропажи издателя, а не с получения списка, 0 — без срока. Остальные поля и команды не менялись. |
 | 2026-12-15 | issue #5895 | События `mind_event` и `mind_snapshot`: ход робота из темы `/dialog/mind` (услышал, кому, решил, делает, сказал, итог) для экрана «ГОЛОВА» на крыле ТАРС 1 (§6). Только имена тулов и коды причин. Команд и ответов нет; на руль, цели и робота не влияет. |
+| 2026-12-15 | issue #5752 | `subscribe_nack{reason:"no_source"}`: узел отказывает в подписке на поток, у которого на этой консоли нет источника (`camera_front`, `camera_oak_color` без depthai, `lidar_3d`, `person_detections`), вместо `subscribe_ack` без кадров. В строках `stream_list` новое необязательное поле `has_source`. Прочие подписки не менялись. |
+| 2026-12-15 | issue #5888 | Событие `ceiling_tags`: метки потолка (раскладка в `map` из `/ceiling_tags/layout` и видимые сейчас из `/ceiling_tags/seen`) для пола и плана этажа мостика (§6). Команд и ответов нет; на руль, цели и робота не влияет. |

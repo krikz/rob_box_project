@@ -55,6 +55,7 @@ import {
 import { cameraKindForTopic, type CameraRenderer } from "./sim_camera";
 import { SimNavigator } from "./sim_nav";
 import { SimMind } from "./sim_mind";
+import { SimCeilingTags } from "./sim_ceiling_tags";
 import { encodeCostmapLocal, encodeLocalPath, encodeNavPath } from "./sim_encoders";
 import { mapPoseToOdom, simLocalCostmap, simLocalPlan } from "./sim_local_nav";
 
@@ -91,6 +92,8 @@ export interface MockStreamSource {
   ): Uint8Array | null | Promise<Uint8Array | null>;
   /** Снапшот сразу после subscribe_ack (как voice_state у сервера). */
   onSubscribe?(robot: MockRobot, session: MockSession, sub: MockSubscription): void;
+  /** У потока нет источника, как у настоящей консоли (issue #5752): подписка — subscribe_nack{no_source}. */
+  noSource?: boolean;
 }
 
 export interface MockCommandContext {
@@ -268,6 +271,11 @@ export class MockSession {
       this.sendError("TOPIC_UNKNOWN", `topic '${String(topic)}' not in registry`);
       return;
     }
+    // Как узел консоли (server/stream_sources.py, issue #5752): у потока без источника — отказ, а не ack без кадров.
+    if (source.noSource) {
+      this.sendEvent({ type: "subscribe_nack", topic, reason: "no_source" });
+      return;
+    }
     const q = msg.quality;
     const quality = q === "low" || q === "med" || q === "high" ? q : source.defaultQuality;
     // Как ws_server: повторный SUBSCRIBE идемпотентен по stream_id, но
@@ -367,6 +375,8 @@ export class MockRobot {
   lastTeleopMs = -Infinity;
   /** События хода для экрана «ГОЛОВА» (sim_mind.ts, issue #5895). */
   readonly mind: SimMind;
+  /** Метки потолка для пола и плана (sim_ceiling_tags.ts, issue #5888). */
+  readonly ceilingTags: SimCeilingTags;
 
   private readonly sessions = new Set<MockSession>();
   private readonly commands = new Map<string, MockCommandHandler>();
@@ -391,6 +401,7 @@ export class MockRobot {
     this.physicsStepMs = opts.physicsStepMs ?? 20;
     this.supervisorSinceMs = this.now();
     this.mind = new SimMind(this.now());
+    this.ceilingTags = new SimCeilingTags(this.world);
     this.lastScan = scanLidar(this.world, this.state);
     integrateScan(this.grid, this.state, this.lastScan);
     this.nav = new SimNavigator({
@@ -603,6 +614,8 @@ export class MockRobot {
       integrateScan(this.grid, this.state, this.lastScan);
     }
     for (const event of this.mind.due(now)) this.broadcastEvent(event);
+    const tags = this.sessions.size > 0 ? this.ceilingTags.poll(this.state, now) : null;
+    if (tags) this.broadcastEvent(tags);
     for (const session of this.sessions) this.pumpStreams(session, now);
   }
 
@@ -724,7 +737,8 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
           kind: s.kind,
           source: s.source,
           default_quality: s.defaultQuality,
-          description: s.description
+          description: s.description,
+          has_source: !s.noSource
         };
       })
     }),
@@ -924,8 +938,9 @@ export function mapPngDue(
 
 export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Object.freeze({
   camera_rear: cameraStream(0x1001, "/camera/camera/color/image_raw", "OAK-D color — вид вперёд"),
-  camera_front: cameraStream(0x1002, "/camera/front/image_raw", "передняя камера"),
-  camera_oak_color: cameraStream(0x1003, "oak:color", "OAK-D color (depthai)"),
+  // У настоящей консоли этих двух потоков нет (#5752): передней камеры на роботе нет, depthai в образе — тоже.
+  camera_front: { ...cameraStream(0x1002, "/camera/front/image_raw", "передняя камера"), noSource: true },
+  camera_oak_color: { ...cameraStream(0x1003, "oak:color", "OAK-D color (depthai)"), noSource: true },
   camera_oak_depth: cameraStream(0x1004, "/camera/camera/depth/image_rect_raw", "глубина OAK-D"),
   camera_ceiling: cameraStream(0x1005, "/ceiling_camera/image_raw/compressed", "потолочная камера"),
   lidar_2d: {

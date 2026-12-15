@@ -1710,7 +1710,7 @@ class TestMiniMaxErrorMapping:
         return stt_node
 
     def test_auth_error_becomes_stt_auth_error(self, stt_node):
-        from rob_box_voice.stt_providers.minimax_provider import MiniMaxSTTAuthError
+        from rob_box_llm.stt_providers.minimax_provider import MiniMaxSTTAuthError
 
         node = self._node_with_provider(stt_node, MiniMaxSTTAuthError("HTTP 401"))
         with pytest.raises(STTAuthError):
@@ -1719,7 +1719,7 @@ class TestMiniMaxErrorMapping:
     def test_rate_limit_is_not_quota_error(self, stt_node):
         """HTTP 429 — лимит частоты, не «кончились деньги» (#4694)."""
         from rob_box_voice.stt_fallback import failure_class, is_permanent_failure
-        from rob_box_voice.stt_providers.minimax_provider import (
+        from rob_box_llm.stt_providers.minimax_provider import (
             MiniMaxSTTRateLimitError,
         )
 
@@ -1735,7 +1735,7 @@ class TestMiniMaxErrorMapping:
     def test_quota_error_stays_quota_error(self, stt_node):
         """2056 / QUOTA_HINTS — по-прежнему STTQuotaError и класс quota."""
         from rob_box_voice.stt_fallback import failure_class, is_permanent_failure
-        from rob_box_voice.stt_providers.minimax_provider import MiniMaxSTTQuotaError
+        from rob_box_llm.stt_providers.minimax_provider import MiniMaxSTTQuotaError
 
         node = self._node_with_provider(
             stt_node,
@@ -1747,7 +1747,7 @@ class TestMiniMaxErrorMapping:
         assert failure_class(None, caught.value) == "quota"
 
     def test_timeout_becomes_stt_timeout_error(self, stt_node):
-        from rob_box_voice.stt_providers.minimax_provider import (
+        from rob_box_llm.stt_providers.minimax_provider import (
             MiniMaxSTTUnavailableError,
         )
 
@@ -1790,7 +1790,7 @@ class TestDeadCacheTtlOnRealRobotErrors:
 
     def test_minimax_plan_error_gets_long_ttl_and_no_retry(self, stt_node):
         """HTTP 500 + код 2061 = план, а не «сервер моргнул»."""
-        from rob_box_voice.stt_providers.minimax_provider import MiniMaxSTTQuotaError
+        from rob_box_llm.stt_providers.minimax_provider import MiniMaxSTTQuotaError
 
         node = self._chain(stt_node)
         node.minimax_stt_max_retries = 1
@@ -1814,7 +1814,7 @@ class TestDeadCacheTtlOnRealRobotErrors:
         """HTTP 429: цепочка дальше, transient TTL, не quota (#4694)."""
         from rob_box_dialog import phrases
         from rob_box_dialog.degrade import ProviderState, phrase_on_change
-        from rob_box_voice.stt_providers.minimax_provider import (
+        from rob_box_llm.stt_providers.minimax_provider import (
             MiniMaxSTTRateLimitError,
         )
 

@@ -70,6 +70,8 @@ from .core.service_watch import ServiceWatch
 from .core.tars_status import TarsStatusRelay  # noqa: E402
 from .core.waypoints import WaypointsRelay  # noqa: E402
 from .core.mind_feed import MindRelay  # noqa: E402
+from .core.ceiling_tags import CeilingTagsRelay  # noqa: E402
+from .server.stream_sources import ROS_STREAMS_ALWAYS, StreamSources  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
 from .server.client_silence import console_was_driving
@@ -1961,6 +1963,17 @@ class QuestNode(Node):
         )
         self._mind_sub = self.create_subscription(String, "/dialog/mind", self._mind.on_message, 10)
         self._mind_timer = self.create_timer(1.0, self._mind.on_timer)
+        # issue #5888 — метки потолка на плане этажа и на полу: раскладка («защёлкнутая», кадр map) и видимые сейчас
+        # (core/ceiling_tags.py) — клиентам событием ceiling_tags. Нет источника — нет события.
+        self._ceiling_tags = CeilingTagsRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._ceiling_layout_sub = self.create_subscription(
+            String, "/ceiling_tags/layout", self._ceiling_tags.on_layout, _tars_latched
+        )
+        self._ceiling_seen_sub = self.create_subscription(String, "/ceiling_tags/seen", self._ceiling_tags.on_seen, 10)
+        self._ceiling_tags_timer = self.create_timer(1.0, self._ceiling_tags.on_timer)
         self._tars_panel_url_sub = self.create_subscription(
             String,
             "/avatar/tars/panel_url",
@@ -2315,6 +2328,13 @@ class QuestNode(Node):
         for ui_name, source_id, _fps in cameras:
             self.bridge._camera_id_to_ui[source_id] = ui_name
         self._camera_provider.set_callback(self.bridge.on_camera_frame)
+        # issue #5752: какие потоки каталога консоль может отдать — из ROS (подписки и фабрики по требованию) и камеры
+        # в процессе узла, пока их открытие не провалилось. На остальные — subscribe_nack{reason:"no_source"}.
+        self.ws_server.stream_sources = StreamSources(
+            served=(*self._camera_factories, *ROS_STREAMS_ALWAYS),
+            direct=self._camera_provider.ui_names,
+            direct_failed=self._camera_provider.failed,
+        )
 
         # Запускаем aiohttp в отдельном thread (rclpy и aiohttp —
         # оба event-loop; запускать aiohttp в rclpy callback'е нельзя).

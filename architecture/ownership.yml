@@ -328,6 +328,15 @@ topics:
     # (dialog_node) и ТАРС (supervisor_node, operator_turns); читатель - экран мостика (rob_box_quest, vector4)
     writers_allowed: [dialog_node, supervisor_node]
     readers: []
+  /dialog/tasks:
+    owner: dialog_node
+    type: std_msgs/String
+    status: live
+    introduced_by: "#5895"
+    # доска задач Личности (rob_box_voice/core/task_board.py): что робот делает сейчас - маршрут (точки, сколько
+    # пройдено) и действия в работе, по событиям хода; защёлкнутая. Читатель - ТАРС (раздел robot_tasks снимка хода)
+    writers_allowed: [dialog_node]
+    readers: [supervisor_node]
   /dialog/chat/stop:
     owner: telegram_node
     type: std_msgs/String

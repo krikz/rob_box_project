@@ -47,6 +47,7 @@ import {
   type PanelSize
 } from "../nav/map_panel_view";
 import { MAX_WAYPOINT_MARKS } from "../nav/waypoints";
+import { MAX_CEILING_TAGS } from "../nav/ceiling_tags";
 import { transparentPixel } from "./floor_overlay";
 import { markTextureDirty } from "./texture_uploads";
 
@@ -81,6 +82,8 @@ export interface MapPanelPlan {
   robot: Pose2D | null;
   path: readonly Xy[];
   waypoints: readonly MapWaypoint[];
+  /** Метки потолка (issue #5888): раскладка в `map` и номера видимых; нет поля или `null` — меток нет. */
+  ceilingTags?: { tags: readonly (Xy & { id: number })[]; seen: readonly number[] } | null;
   /** Живая цель робота. */
   goal: (Xy & { yaw: number }) | null;
   /** Строка навигации для подсказки и жива ли цель; `null` — про навигацию сказать нечего. */
@@ -120,6 +123,8 @@ export interface MapPanelHandle {
   visibleLabels(): number;
   /** Сколько отрезков пути сейчас на панели (тесты). */
   visiblePathPieces(): number;
+  /** Сколько меток потолка на плане сейчас (issue #5888): все и видимые. */
+  visibleCeilingTags(): { all: number; seen: number };
   dispose(): void;
 }
 
@@ -131,7 +136,9 @@ const COLOR = {
   goal: 0xff4fd8,
   candidate: 0xffd23a,
   robot: 0xffffff,
-  waypoint: 0x7ee8c8
+  waypoint: 0x7ee8c8,
+  ceilingTag: 0x3fb6a8,
+  ceilingTagSeen: 0xffc94d
 } as const;
 
 /** Слой панели над слоями пола и под пультами. */
@@ -144,6 +151,7 @@ const LAYER = {
   map: 3,
   strip: 4,
   path: 5,
+  ceilingTags: 5.5,
   markers: 6,
   labels: 7,
   goal: 8,
@@ -278,6 +286,25 @@ export function createMapPanel(opts: MapPanelOptions): MapPanelHandle {
   pathMesh.position.z = 0.004;
   mapSpace.add(pathMesh);
   const pathHalfWidth = 3 * unit;
+
+  // ── Метки потолка (issue #5888): квадраты под метками, видимые сейчас — ромбом ─────────────────────
+  const tagGeometry = quadGeometry(MAX_CEILING_TAGS, false);
+  const tagMesh = new THREE.Mesh(tagGeometry, basic(COLOR.ceilingTag, 0.75));
+  tagMesh.name = "map_panel_ceiling_tags";
+  const seenGeometry = quadGeometry(MAX_CEILING_TAGS, false);
+  const seenMesh = new THREE.Mesh(seenGeometry, basic(COLOR.ceilingTagSeen, 0.95));
+  seenMesh.name = "map_panel_ceiling_tags_seen";
+  for (const mesh of [tagMesh, seenMesh]) {
+    mesh.renderOrder = layerOrder(LAYER.ceilingTags);
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    mesh.position.z = 0.0045;
+    mapSpace.add(mesh);
+  }
+  seenMesh.renderOrder = layerOrder(LAYER.ceilingTags) + 0.001;
+  // Метка меньше точки навигации (у той 7 dmm), видимая — крупнее неё: её и ищут глазами.
+  const tagHalf = 4 * unit;
+  const seenHalf = 8 * unit;
 
   // ── Точки и их подписи ───────────────────────────────────────────────
   const markerGeometry = quadGeometry(MAX_WAYPOINT_MARKS, false);
@@ -431,6 +458,7 @@ export function createMapPanel(opts: MapPanelOptions): MapPanelHandle {
   let atlasCells: ReadonlyMap<string, LabelCell> = new Map();
   let shownLabels = 0;
   let shownPathPieces = 0;
+  let shownCeilingTags = { all: 0, seen: 0 };
   let drawnKey = "";
   const local = new THREE.Vector3();
 
@@ -497,6 +525,38 @@ export function createMapPanel(opts: MapPanelOptions): MapPanelHandle {
     pathGeometry.setDrawRange(0, pathQuads * 6);
     pathMesh.visible = pathQuads > 0;
     shownPathPieces = pathQuads;
+
+    // Метки потолка: только те, что попали в область карты.
+    const tagFrame = view ? plan.ceilingTags ?? null : null;
+    const seenIds = new Set(tagFrame?.seen ?? []);
+    let tagCount = 0;
+    let seenCount = 0;
+    for (const tag of (tagFrame?.tags ?? []).slice(0, MAX_CEILING_TAGS)) {
+      const at = mapToPanel(view!, area, tag);
+      if (!insidePanel(area, at, seenHalf)) continue;
+      setQuad(tagGeometry, tagCount, [
+        at.u - tagHalf, at.v - tagHalf, 0,
+        at.u + tagHalf, at.v - tagHalf, 0,
+        at.u + tagHalf, at.v + tagHalf, 0,
+        at.u - tagHalf, at.v + tagHalf, 0
+      ]);
+      tagCount += 1;
+      if (!seenIds.has(tag.id)) continue;
+      setQuad(seenGeometry, seenCount, [
+        at.u - seenHalf, at.v, 0,
+        at.u, at.v - seenHalf, 0,
+        at.u + seenHalf, at.v, 0,
+        at.u, at.v + seenHalf, 0
+      ]);
+      seenCount += 1;
+    }
+    tagGeometry.attributes.position.needsUpdate = true;
+    tagGeometry.setDrawRange(0, tagCount * 6);
+    tagMesh.visible = tagCount > 0;
+    seenGeometry.attributes.position.needsUpdate = true;
+    seenGeometry.setDrawRange(0, seenCount * 6);
+    seenMesh.visible = seenCount > 0;
+    shownCeilingTags = { all: tagCount, seen: seenCount };
 
     // Точки и подписи.
     const points = view ? plan.waypoints.slice(0, MAX_WAYPOINT_MARKS) : [];
@@ -629,6 +689,7 @@ export function createMapPanel(opts: MapPanelOptions): MapPanelHandle {
     isVisible: () => group.visible,
     visibleLabels: () => shownLabels,
     visiblePathPieces: () => shownPathPieces,
+    visibleCeilingTags: () => ({ ...shownCeilingTags }),
     dispose() {
       group.traverse((object) => {
         const mesh = object as THREE.Mesh;

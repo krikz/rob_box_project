@@ -132,10 +132,10 @@ def wire_late(base: Any, engine: Any, ports: OperatorPorts) -> None:
     сначала заменяет запись в окне (``TurnLog.late``, как у Личности - ``dialog_node.late_outcome``), потом идёт
     оператору. Итог, о котором не говорят (исход прошлой эпохи, поездку остановил свой стоп, ``V2Ports.on_quiet``,
     ядро 0.7.71), - только журналу. Функция модуля: её зовёт ``build_host`` после сборки движка."""
-    from rob_box_dialog.turn import outcome_phrase  # noqa: PLC0415
+    from rob_box_dialog.turn import note_late  # noqa: PLC0415
 
     def journal(result: ActionResult) -> None:
-        engine.log.late(result, lambda before: outcome_phrase([before]))
+        note_late(engine, result)  # журнал хода и событие итога в ленту (ядро 0.7.81, #5895)
 
     def late(result: ActionResult) -> None:
         journal(result)
@@ -252,7 +252,8 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports, counted_wrapper  # noqa: PLC0415
 
     from rob_box_supervisor.operator_prompt import operator_prompt  # noqa: PLC0415
-    from rob_box_voice.core import mind_feed  # noqa: PLC0415
+    from rob_box_voice.core import mind_feed, task_board  # noqa: PLC0415
+    from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
     from std_msgs.msg import String  # noqa: PLC0415
 
     tools = node._build_operator_tools()
@@ -279,10 +280,17 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     mind_pub = node.create_publisher(String, mind_feed.TOPIC, 10)
     mind = mind_feed.MindFeed(lambda message: mind_pub.publish(String(data=message)), OPERATOR,
                               log=node.get_logger().warning)
+    # #5895 часть 2: что делает Личность сейчас — доска задач её хода (``/dialog/tasks``, защёлкнутая), раздел
+    # ``robot_tasks`` снимка хода ТАРС (ядро 0.7.82): «тарс, какие задачи» - по нему, а не «списка задач нет»
+    robot_tasks = task_board.Latest()
+    latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=1,
+                         durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    node.create_subscription(String, task_board.TOPIC, robot_tasks.on_message, latched)
     engine = TurnEngine(session, ports,
                         system_prompt=operator_prompt(operator_rules(profile.operator_persona), owners=profile.owners),
                         log=node.get_logger(),
-                        sections=lambda _snap, _text: {"operator_journal": node._render_journal_context()},
+                        sections=lambda _snap, _text: {"operator_journal": node._render_journal_context(),
+                                                       "robot_tasks": robot_tasks.section()},
                         events=mind)
     wire_late(base, engine, ports)  # поздний итог - журналу хода и оператору (#5824)
     host = OperatorHost(engine, ports, base.executor, log)

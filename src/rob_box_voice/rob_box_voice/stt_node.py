@@ -178,7 +178,7 @@ def _minimax_http_timeout():
     стадиями (pool + connect + write + read), поэтому предел сторожа считается от них (``STTNode._provider_policies``,
     ревью PR #4140): живой MiniMax отвечает ошибкой/таймаутом за 7-20 с и не «завис».
     """
-    from rob_box_voice.stt_providers.minimax_provider import DEFAULT_TIMEOUT  # noqa: PLC0415 - httpx лениво
+    from rob_box_llm.stt_providers.minimax_provider import DEFAULT_TIMEOUT  # noqa: PLC0415 - httpx лениво
 
     return DEFAULT_TIMEOUT
 
@@ -1316,7 +1316,7 @@ class STTNode(Node):
             if not self.minimax_stt_enabled or not self.minimax_stt_api_key:
                 return None
             try:
-                from rob_box_voice.stt_providers.minimax_provider import MiniMaxSTTProvider
+                from rob_box_llm.stt_providers.minimax_provider import MiniMaxSTTProvider
 
                 self._minimax_stt_provider = MiniMaxSTTProvider(
                     base_url=self.minimax_stt_base_url,
@@ -1348,7 +1348,7 @@ class STTNode(Node):
         provider = self._ensure_minimax_provider()
         if provider is None:
             return None
-        from rob_box_voice.stt_providers.minimax_provider import (
+        from rob_box_llm.stt_providers.minimax_provider import (
             MiniMaxSTTAuthError,
             MiniMaxSTTQuotaError,
             MiniMaxSTTUnavailableError,

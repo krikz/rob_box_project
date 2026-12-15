@@ -300,4 +300,6 @@ export interface StreamMeta {
   source: string;
   default_quality: string;
   description?: string;
+  /** Есть ли у потока источник на этой консоли (issue #5752); нет поля — консоль старая, неизвестно. */
+  has_source?: boolean;
 }

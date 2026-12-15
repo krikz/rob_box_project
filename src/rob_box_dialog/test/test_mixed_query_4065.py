@@ -254,9 +254,11 @@ def test_pr4067_perform_next_to_query_waits_for_the_data():
     assert [r["tool"] for r in _rows(ports)] == ["music_library"]
 
 
-def test_4065_speech_next_to_query_is_a_violation_for_the_voice_agent():
-    """У Личности такая команда до хода не доходит: ``query`` - громкое действие, речь при нём - нарушение
-    ``speech_with_actions`` (повтор моста), так что (в) для голоса - только ``ask``/``perform``."""
+def test_4065_speech_next_to_query_is_dropped_for_the_voice_agent():
+    """У Личности речь рядом с одними ``query`` до хода не доходит: правило (в) то же — слова до данных не звучат. С
+    rob_box_project#3930 (15.12.2026) это не нарушение ``speech_with_actions`` с повтором моста, а лишнее поле: речь —
+    в ``dropped``, запрос исполняется, звучит ответ модели по данным (``command._drop_speech_beside_queries``)."""
     raw = {"speech": "Сейчас гляну!", "actions": [{"tool": "music_library", "args": {"action": "list"}}]}
     res = validate(parse(raw), ("music_library", "play_animation"), form=Form(passed=False, voice=False))
-    assert isinstance(res, Invalid) and res.reason == kn.VIOLATION_SPEECH_WITH_ACTIONS
+    assert isinstance(res, Command) and res.speech is None and "speech" in res.dropped
+    assert [a.tool for a in res.actions] == ["music_library"]

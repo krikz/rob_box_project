@@ -313,6 +313,30 @@ describe("MockRobot over the real Connection", () => {
     expect(topics).toEqual(expect.arrayContaining(["camera_rear", "camera_ceiling", "lidar_2d", "map_2d"]));
   });
 
+  it("потоки без источника, как у настоящей консоли (#5752): подписка — subscribe_nack, в stream_list — has_source", async () => {
+    const h = connect();
+    await until(() => conn!.getState() === "connected");
+    conn!.subscribe("camera_front");
+    conn!.subscribe("camera_rear");
+    await until(() => h.events.some((e) => e.type === "subscribe_nack"));
+    await until(() => h.events.some((e) => e.type === "subscribe_ack" && e.topic === "camera_rear"));
+    expect(h.events.find((e) => e.type === "subscribe_nack")).toMatchObject({
+      type: "subscribe_nack",
+      topic: "camera_front",
+      reason: "no_source"
+    });
+    // Отказ не повисает «ожиданием ack»: повторная подписка уходит снова (и снова получает отказ).
+    conn!.subscribe("camera_front");
+    await until(() => h.events.filter((e) => e.type === "subscribe_nack").length === 2);
+    conn!.requestStreamList();
+    await until(() => h.events.some((e) => e.type === "stream_list"));
+    const items = h.events.find((e) => e.type === "stream_list")!.items as Array<{ topic: string; has_source: boolean }>;
+    const flags = Object.fromEntries(items.map((i) => [i.topic, i.has_source]));
+    expect(flags.camera_front).toBe(false);
+    expect(flags.camera_oak_color).toBe(false);
+    expect(flags.camera_rear).toBe(true);
+  });
+
   it("stream_list: voice_state собирается из контрактов диалога v2, а не из /voice/dialogue/state", async () => {
     const h = connect();
     await until(() => conn!.getState() === "connected");

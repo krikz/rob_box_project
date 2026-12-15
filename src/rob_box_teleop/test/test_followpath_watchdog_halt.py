@@ -34,6 +34,8 @@ def _status(node, topic, goal_id, code):
 def orphaned(node_params):
     """Родительская цель отменена, FollowPath едет: сирота. Часы ноды — в руках теста."""
     node_params["nav2_params_file"] = str(NAV2)
+    # Здесь проверяется сторож сирот; сторож локализации (#5379) — в test_localization_guard_runner.py.
+    node_params["localization_guard_enabled"] = False
     node = FollowPathWatchdogNode()
     node.clock = {"t": 100.0}
     node._now = lambda: node.clock["t"]

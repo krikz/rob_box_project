@@ -54,6 +54,7 @@ import {
 } from "./nav_state";
 import { OdomTrail } from "./odom_trail";
 import { MAX_WAYPOINT_MARKS, parseWaypointsEvent, type Waypoint } from "./waypoints";
+import { parseCeilingTagsEvent, type CeilingTagsFrame } from "./ceiling_tags";
 
 /** Поза старше — цель из неё не считаем (робот мог уехать). */
 export const POSE_MAX_AGE_MS = 1500;
@@ -72,6 +73,8 @@ export interface NavPlan {
   /** Путь Nav2 — своей цели или чужой, пока свежий. */
   path: readonly Xy[];
   waypoints: readonly Waypoint[];
+  /** Метки потолка (issue #5888): раскладка в `map` и номера видимых; `null` — источника нет. */
+  ceilingTags: CeilingTagsFrame | null;
   /** Живая цель оператора. */
   goal: (Xy & { yaw: number }) | null;
   /** Строка навигации со статуса мостика и жива ли цель; `null` — показывать нечего. */
@@ -132,6 +135,8 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
   let pathMap: Xy[] = [];
   /** Сохранённые точки реестра навигации, в `map` (issue #5698). */
   let waypoints: Waypoint[] = [];
+  /** Метки потолка, в `map` (issue #5888). */
+  let ceilingTags: CeilingTagsFrame | null = null;
   /** Когда пришёл последний непустой путь. */
   let pathAtMs = -Infinity;
   /** Последняя поза робота в кадре местных слоёв — из любого их кадра. */
@@ -207,6 +212,7 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       robot: pose,
       path: pathShown(t) ? pathMap : [],
       waypoints,
+      ceilingTags,
       goal: live && state.goal ? { x: state.goal.x, y: state.goal.y, yaw: state.goal.yaw } : null,
       nav: lineShown && line ? { text: line.value, live } : null
     });
@@ -244,9 +250,14 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       overlay.setTrail([]);
       overlay.setGoal(null);
       overlay.waypoints.set([]);
+      overlay.ceilingTags.set([]);
     } else {
       const p = pose;
       overlay.waypoints.set(waypoints.map((w) => ({ name: w.name, point: mapToScene(p, w) })));
+      const seen = new Set(ceilingTags?.seen ?? []);
+      overlay.ceilingTags.set(
+        (ceilingTags?.tags ?? []).map((tag) => ({ point: mapToScene(p, tag), seen: seen.has(tag.id) }))
+      );
       overlay.setPath(showPath ? pathMap.map((q) => mapToScene(p, q)) : []);
       overlay.setTrail(
         trail.samples(t).map((s) => ({ ...mapToScene(p, s), freshness: s.freshness }))
@@ -300,7 +311,7 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
   function handleEvent(event: unknown): boolean {
     const ev = event as Record<string, unknown> | null;
     const type = typeof ev?.type === "string" ? ev.type : "";
-    if (!ev || !type.startsWith("nav_")) return false;
+    if (!ev || (!type.startsWith("nav_") && type !== "ceiling_tags")) return false;
     const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
     if (type === "nav_goal_ack") {
       const s = num(ev.seq);
@@ -332,6 +343,13 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       const frame = parseWaypointsEvent(ev);
       if (frame) {
         waypoints = frame.points.slice(0, MAX_WAYPOINT_MARKS);
+        refresh();
+      }
+    } else if (type === "ceiling_tags") {
+      // #5888: метки потолка; битое событие прежних не стирает, пустой список — стирает (раскладки нет).
+      const frame = parseCeilingTagsEvent(ev);
+      if (frame) {
+        ceilingTags = frame.tags.length > 0 || frame.seen.length > 0 ? frame : null;
         refresh();
       }
     } else {

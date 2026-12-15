@@ -12,6 +12,9 @@
 в цепочке сглаживатель Nav2, на его вход (``rob_box_core.follow_path_halt.HaltTwist``, #5455).
 Каждое срабатывание пишется в журнал с ``goal_id`` и временем.
 Выход по SIGTERM (``docker stop``) — чистый: нода запускается без ``ros2 run`` и сама ловит SIGTERM.
+
+Там же сторож локализации (#5379, шаг 2, ``localization_guard_runner``): пока ``/odom`` или поза узла карты
+молчат, цели навигации снимаются — робот не едет по карте, на которой себя не знает.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 from rob_box_core.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, HaltTwist
 from rob_box_teleop import followpath_orphan as fo
+from rob_box_teleop.localization_guard_runner import LocalizationGuardRunner
 from rob_box_teleop.yaw_at_goal_node import YawAtGoal
 
 #: Action, из которых дерево зовёт FollowPath. Новый источник — строка сюда, не новая ветка правила.
@@ -95,6 +99,10 @@ class FollowPathWatchdogNode(Node):
         self._halt_twist = HaltTwist(self, Twist)
         self.create_timer(1.0 / max(rate, 1.0), self._tick)
         self._yaw = YawAtGoal(self, self._may_approach_goal, self._approach_cut_short, self._trip_alive)
+        # #5379 шаг 2: нет живой локализации — цели навигации снимаются (тот же такт, те же статусы и отмена).
+        self._loc_guard = LocalizationGuardRunner(
+            self, lambda: self._parents, lambda: self._follow, self._cancel_client, self._halt_twist
+        )
         sources = ", ".join(source for source, _ in PARENT_STATUS_TOPICS)
         self.get_logger().info(f"#4458 сторож сирот FollowPath: orphan_timeout_s={self._timeout} источники={sources}")
 
@@ -128,6 +136,7 @@ class FollowPathWatchdogNode(Node):
 
     def _tick(self) -> None:
         now = self._now()
+        self._loc_guard.tick(now)
         parents = tuple((source, goals) for source, goals in self._parents.items())
         decision = fo.decide(self._state, now, parents, self._follow, self._timeout)
         if decision.cancel and not self._cancel_client.service_is_ready():

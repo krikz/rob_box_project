@@ -895,8 +895,13 @@ CONTEXT_BUDGET_TOKENS: Mapping[str, int] = MappingProxyType({
 #: ``operator_journal`` — журнал ТАРС (§7.4): записи моложе своего ``ttl`` и сводка за сутки с датой.
 #: ``trip`` — робот в пути (rob_box_project#5524): ``driving`` и ``to`` — куда, словами вызова тула поездки (точка или
 #: координаты). Есть, только пока тул поездки этого агента не ответил (``turn.trip_view``); робот стоит — раздела нет.
+#: ``robot_tasks`` — что делает Личность робота сейчас, для ТАРС (rob_box_project#5895, слово владельца 15.12.2026:
+#: «вывести текущие задачи»): маршрут (тип, точки, сколько шагов сделано, какая следующая) и действия в работе (тул,
+#: класс, сколько секунд идёт); ``idle`` — задач нет. Данные собирает хост ТАРС по ленте Личности (доска задач,
+#: ``/dialog/tasks``); данных нет (лента молчит) — раздела нет.
 CONTEXT_SECTIONS: Tuple[str, ...] = (
-    "user_profile", "speaker", "speaker_memory", "tts_context", "speech_gender", "position", "trip", "providers",
+    "user_profile", "speaker", "speaker_memory", "tts_context", "speech_gender", "position", "trip", "robot_tasks",
+    "providers",
     "music_state",
     "performance", "recent_unaddressed", "background_since_reply", "background_summary", "backlog_pickup",
     "recent_actions", "shift_log", "operator_journal",
@@ -3459,6 +3464,10 @@ VIOLATION_SPEECH_WITH_ACTIONS = "speech_with_actions"
 #: не добавляем), провал говорит код. Остальные действия (звук, музыка, движение, громкость, голос) - прежнее правило
 #: ``VIOLATION_SPEECH_WITH_ACTIONS``. Единственная таблица: валидатор, фраза хода и промпт читают её.
 QUIET_WITH_SPEECH_TOOLS: Tuple[str, ...] = ("memory_save", "register_speaker", "play_animation", "play_sound")
+#: Запросы, рядом с которыми слова модели — не рассказ до данных, а вопрос перед ожиданием ответа (``listen_for_response``):
+#: правило «слова рядом с одними запросами уходят в dropped» (``command._drop_speech_beside_queries``, rob_box_project#3930)
+#: их не трогает — речь судит ``speech_with_actions``, как раньше.
+QUERY_SPEECH_KEPT_TOOLS: Tuple[str, ...] = ("listen_for_response",)
 
 
 @dataclass(frozen=True)

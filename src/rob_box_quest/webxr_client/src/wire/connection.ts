@@ -653,6 +653,17 @@ export class Connection {
         this.pendingSubscribe.delete(ack.topic);
         if (this.unsubscribeAfterAck.delete(ack.topic)) this.unsubscribe(ack.topic);
       }
+    } else if (type === "subscribe_nack") {
+      // issue #5752: сервер отказал (у потока нет источника на консоли) — подписки нет и не будет: ждать ack
+      // нечего, отписываться не от чего. Повторный SUBSCRIBE с теми же параметрами уйдёт заново.
+      const nack = ev as { topic?: unknown };
+      if (typeof nack.topic === "string") {
+        this.pendingSubscribe.delete(nack.topic);
+        this.unsubscribeAfterAck.delete(nack.topic);
+        this.staleAcks.delete(nack.topic);
+        this.topicToMaxHz.delete(nack.topic);
+        this.topicToMaxWidth.delete(nack.topic);
+      }
     } else if (type === "stream_list") {
       const items = (ev as { items?: Array<Record<string, unknown>> }).items ?? [];
       const meta: StreamMeta[] = items.map((it) => ({
@@ -661,7 +672,9 @@ export class Connection {
         kind: (it.kind as "ros_topic" | "camera_direct") ?? "ros_topic",
         source: String(it.source ?? ""),
         default_quality: String(it.default_quality ?? "med"),
-        description: it.description ? String(it.description) : undefined
+        description: it.description ? String(it.description) : undefined,
+        // issue #5752: признака нет (старая консоль) — неизвестно, не «нет».
+        has_source: typeof it.has_source === "boolean" ? it.has_source : undefined
       }));
       this.listeners.onStreamList?.(meta);
     }

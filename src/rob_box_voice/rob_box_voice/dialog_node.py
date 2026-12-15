@@ -91,7 +91,7 @@ from rob_box_dialog.scenes import HOLD, RESET, RESUME, SceneDirector, apply_cont
 from rob_box_dialog.session import MusicStateRef, SceneFrame, Session
 from rob_box_dialog.shift_log import ShiftLog
 from rob_box_dialog.speaker_adapter import confident_name, named_self, speaker_ref
-from rob_box_dialog.turn import TurnEngine, host_sections, outcome_phrase, say_late
+from rob_box_dialog.turn import TurnEngine, host_sections, note_late, say_late
 from rob_box_dialog.turn_log import TurnLog
 from rob_box_dialog.voice_warmth import WarmVoices
 from rob_box_dialog.window_reset import REASON_E2E_OFF, REASON_E2E_ON, reset_if_idle
@@ -126,7 +126,7 @@ from rob_box_voice.observability import is_metrics_enabled, start_metrics_server
 from . import robot_profile
 from .core import chat_reply
 from .core import dialog_v2_parity as parity
-from .core import echo_window, greeting_window, identity_question, mind_feed, plan_host
+from .core import echo_window, greeting_window, identity_question, mind_feed, plan_host, task_board
 from .core.backlog_voice import note_backlog_voice
 from .core.dialog_metrics import llm_metrics, record_interrupt
 from .core.provider_reporter import ProviderStateReporter, on_provider_states, reporter_context
@@ -394,9 +394,10 @@ def robot_voice_changed(msg: Any) -> bool:
 
 def late_outcome(engine: TurnEngine, say: Callable[[ActionResult], Any], result: ActionResult) -> None:
     """Поздний итог действия (``Executor.on_late``, #3960) у любого агента: журнал хода — правда владельца вместо
-    прежнего ``timeout``/``pending`` (``TurnLog.late``; фраза кода о таймауте — как её строит ход), затем фраза итога
-    своим каналом ``say``: Личность — ``turn.say_late`` («Включаю музыку.»), чат — ``ChatPorts.late``."""
-    engine.log.late(result, lambda before: outcome_phrase([before]))
+    прежнего ``timeout``/``pending`` — и событие итога в ленту «что в голове у робота» (``turn.note_late``, ядро 0.7.81,
+    #5895: поездка закрывается и тогда, когда итог не звучит), затем фраза итога своим каналом ``say``: Личность —
+    ``turn.say_late`` («Включаю музыку.»), чат — ``ChatPorts.late``."""
+    note_late(engine, result)
     say(result)
 
 
@@ -697,8 +698,12 @@ class DialogNode(Node):
             llm, functools.partial(publish_provider_states, make_publisher(self)), self._speak_direct
         )
         self._warm = WarmVoices()  # прогретые голоса без имени: просьба назваться в подхвате (Шифу 05.11)
-        # #5895: лента «что в голове у робота» для экрана мостика — события хода, поверх e2e-БД (если открыта).
-        self._mind = mind_feed.MindFeed(_mind_publisher(self), "personality", log=self.get_logger().warning)
+        # #5895: лента «что в голове у робота» для экрана мостика — события хода, поверх e2e-БД (если открыта);
+        # доска задач по тем же событиям — ТАРС отвечает по ней на «какие задачи» (``/dialog/tasks``, раздел robot_tasks).
+        self._tasks = task_board.TaskBoard(_tasks_publisher(self), "personality")
+        self._mind = mind_feed.MindFeed(_mind_publisher(self), "personality", log=self.get_logger().warning,
+                                        board=self._tasks)
+        self.create_timer(30.0, self._tasks.flush)  # «идёт» без итога снимается по сроку (task_board.ACTING_TTL_S)
         self._engine = TurnEngine(
             self._session,
             self._ports,
@@ -1009,6 +1014,12 @@ class DialogNode(Node):
 def _mind_publisher(node: Any) -> Callable[[str], None]:
     """Издатель ленты ``/dialog/mind`` (#5895): строка JSON → ``std_msgs/String``."""
     pub = node.create_publisher(String, mind_feed.TOPIC, 10)
+    return lambda message: pub.publish(String(data=message))
+
+
+def _tasks_publisher(node: Any) -> Callable[[str], None]:
+    """Издатель доски задач ``/dialog/tasks`` (#5895): защёлкнутая — ТАРС и после своего перезапуска получает снимок."""
+    pub = node.create_publisher(String, task_board.TOPIC, _LATCHED)
     return lambda message: pub.publish(String(data=message))
 
 

@@ -292,7 +292,7 @@ unset MINIMAX_API_KEY        # или:  export MINIMAX_API_KEY=""
 ```
 
 Все остальные параметры (`base_url`, `model`, `language`, `timeout`)
-имеют дефолты в `stt_providers/minimax_provider.py` и могут быть
+имеют дефолты в `rob_box_llm/stt_providers/minimax_provider.py` (провайдер ядра, #4932) и могут быть
 переопределены через `MiniMaxSTTProvider.maybe_from_env(**kwargs)`,
 если Phase 2 поднимет ROS-параметры `minimax_stt_*` (issue #1004).
 

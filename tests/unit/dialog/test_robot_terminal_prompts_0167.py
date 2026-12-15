@@ -4,7 +4,8 @@
 ``src/rob_box_supervisor/prompts/operator_system_prompt.txt`` (оба с именами). Теперь основы без имён - данные пакета
 ядра (``rob_box_dialog/prompts/telegram.txt``, ``operator.txt``), имя продукта - ``name`` профиля робота, персона ТАРС -
 ``docker/sound/config/operator_persona.txt``. Эталоны - текст, который ``load_system_prompt`` отдавал из старых файлов
-на develop e8bfb47 (``fixtures/*_develop_e8bfb47.txt``): поведение робота не меняется.
+на develop e8bfb47 (``fixtures/*_develop_e8bfb47.txt``): поведение робота не меняется. Осознанные правки основ
+правят и эталон: правило 6 оператора (раздел ``robot_tasks``, ядро 0.7.82, rob_box_project#5895).
 """
 
 from __future__ import annotations
