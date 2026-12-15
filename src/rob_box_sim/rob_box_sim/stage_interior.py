@@ -9,6 +9,7 @@ from pathlib import Path
 from rob_box_sim.interior_mesh import Interior
 
 from rob_box_sim import building_floor as bf
+from rob_box_sim import stage_new_year
 
 _HEIGHT = 3.12
 # Ячейки signs.png закреплены за кабинетами, порядок обхода этажа не влияет на надписи.
@@ -66,6 +67,8 @@ def _wall(s, b):
         right = 0.09 if b.cx + b.sx / 2 < bf.X_EAST else 0
         x += (left - right) / 2
         w -= left + right
+        if s.new_year:
+            stage_new_year.corridor(s, x, b.cy, w)
     for finish, low, high, trim in (
         ("graphite", 0, 0.095, 0.014),
         (tone, 0.095, 0.96, 0),
@@ -142,7 +145,7 @@ def _plant(s, x, y, z, scale=1):
 
 def _window(s, x, side, width):
     # Заглублённый вид во двор, рама со штапиком, импостами и подоконником.
-    s.panel("garden", x, side * 7.44, 1.98, width, 1.84, 0, -side)
+    s.panel("snow" if s.new_year else "garden", x, side * 7.44, 1.98, width, 1.84, 0, -side)
     for z in (1.07, 2.45, 2.89):
         s.box("chalkwhite", x, side * 7.38, z, width + 0.09, 0.105, 0.055)
     for dx in (-0.5, -0.17, 0.17, 0.5):
@@ -345,7 +348,10 @@ def _hall(s):
     s.panel(20, -2, -7.41, 2.18, 2.38, 0.88, 0, 1)
     _window(s, 1.93, -1, 2.75)
     for b in bf.HALL_ITEMS:
-        _furniture(s, b, b.name.split("_")[1])
+        if s.new_year and b.name == "hall_column_ne":
+            stage_new_year.tree(s, b)
+        else:
+            _furniture(s, b, b.name.split("_")[1])
 
 
 def _walls_link(root):
@@ -365,20 +371,24 @@ def _walls_link(root):
     return link
 
 
-def decorate(text: str, source: Path, out: Path, figures) -> str:
+def decorate(text: str, source: Path, out: Path, figures, *, new_year=False) -> str:
     """Заменяет только визуалы building_walls. Коллизии и исходный SDF остаются без изменений."""
     root = ET.fromstring(text)
     link = _walls_link(root)
-    s = Interior()
+    s = Interior(new_year=new_year)
     _finish_planes(s)
     for b in bf.floor_boxes():
         if b.name.startswith(("corridor_", "partition_", "outer_", "vestibule_")):
             _wall(s, b)
     _hall(s)
+    if new_year:
+        stage_new_year.common_areas(s)
     for room in bf.ROOMS:
         side = 1 if room.side == "north" else -1
         _doors(s, room, side)
         _backdrop(s, room, side)
+        if new_year:
+            stage_new_year.room_decor(s, room, side)
         for item, b in zip(room.items, bf.room_items(room)):
             _furniture(s, b, item.name.split("_")[0])
     for f in figures:

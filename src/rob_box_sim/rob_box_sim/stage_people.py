@@ -12,6 +12,7 @@
         --out src/rob_box_sim/worlds/local/building_people.sdf --list people.json
 
 Флаг ``--interior`` оформляет этаж для камеры, сохраняя физику и контур стен и мебели на высоте лидара.
+Флаг ``--new-year`` включает этот интерьер с ёлкой в холле и украшениями во всех комнатах.
 Вместе с SDF переносим ``people/`` и при наличии ``interior/``. Флаг ``--close-up`` сажает собеседников ближе
 к камере для знакомства: у стоящего в 4 м ширина лица в кадре 1280×720 меньше порога vision-face (48 пикселей).
 Имя мира внутри файла остаётся ``building``: сервисы ``/world/building/...`` и точки ``building.goals.yaml`` те же.
@@ -593,14 +594,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--list", type=Path, help="куда писать список манекенов (JSON)")
     parser.add_argument("--close-up", action="store_true", help="посадить собеседников ближе для знакомства по лицу")
     parser.add_argument("--interior", action="store_true", help="оформить помещения учебного корпуса для камеры")
+    parser.add_argument("--new-year", action="store_true", help="новогоднее оформление этажа (включает --interior)")
     args = parser.parse_args(argv)
     if args.out.resolve() == args.world.resolve():
         raise SystemExit("--out совпадает с --world: исходный мир не переписываем")
     figures = default_figures(args.close_up)
     text = overlay(args.world.read_text(encoding="utf-8"), figures)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    if args.interior:
-        text = stage_interior.decorate(text, args.world.parent / "interior", args.out, figures)
+    if args.interior or args.new_year:
+        text = stage_interior.decorate(text, args.world.parent / "interior", args.out, figures, new_year=args.new_year)
     stage_mesh.write_assets(args.world, args.out.parent / "people", figures, REFERENCE_HEIGHT - SIT_TOP)
     args.out.write_bytes(text.encode("utf-8"))
     if args.list is not None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -18,11 +19,13 @@ LIDAR_Z = 0.1143 + 0.4765
 @pytest.fixture(scope="module")
 def worlds(tmp_path_factory):
     root = tmp_path_factory.mktemp("interior")
-    for mode in ("plain", "wide", "close"):
+    for mode in ("plain", "wide", "close", "winter", "winter_wide"):
         args = ["--world", str(BUILDING), "--out", str(root / f"{mode}.sdf")]
-        if mode != "plain":
+        if mode in ("wide", "close", "winter_wide"):
             args.append("--interior")
-        if mode != "wide":
+        if mode.startswith("winter"):
+            args.append("--new-year")
+        if mode not in ("wide", "winter_wide"):
             args.append("--close-up")
         assert stage_people.main(args) == 0
     return root
@@ -32,10 +35,10 @@ def _scene(worlds, mode):
     return (worlds / f"{mode}.sdf").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("mode", ["wide", "close"])
+@pytest.mark.parametrize("mode", ["wide", "close", "winter", "winter_wide"])
 def test_only_building_visuals_change(worlds, mode):
     orig = BUILDING.read_text(encoding="utf-8")
-    before = stage_people.overlay(orig, stage_people.default_figures(mode == "close"))
+    before = stage_people.overlay(orig, stage_people.default_figures(mode in ("close", "winter")))
     after = _scene(worlds, mode)
     assert boxes_from_sdf(before) == boxes_from_sdf(after)
     assert _scene(worlds, "plain") == stage_people.overlay(orig, stage_people.default_figures(True))
@@ -59,7 +62,7 @@ def test_two_shoots_can_share_one_directory(worlds):
         worlds / "interior/shade_wide.obj",
         worlds / "interior/shade_close.obj",
     }
-    for mode in ("wide", "close"):
+    for mode in ("wide", "close", "winter", "winter_wide"):
         paths = _assets(worlds, mode)
         assert 0 < len(paths) < len(bf.floor_boxes())
         for path in paths:
@@ -109,10 +112,38 @@ def _box_edges(b):
         yield (x + sign * dx, y - dy), (x + sign * dx, y + dy)
 
 
-def test_lidar_slice_of_exported_triangles_matches_all_original_boxes(worlds):
-    actual = _outline(edge for path in _assets(worlds, "close") for edge in _slice(path))
+@pytest.mark.parametrize("mode", ["close", "winter", "winter_wide"])
+def test_lidar_slice_of_exported_triangles_matches_all_original_boxes(worlds, mode):
+    actual = _outline(edge for path in _assets(worlds, mode) for edge in _slice(path))
     expected = _outline(edge for b in bf.floor_boxes() for edge in _box_edges(b))
     assert actual == expected
+
+
+def _low_surfaces(paths):
+    # OBJ экспортируется четвёрками вершин. До 80 см сравниваем и подошву,
+    # и боковины, в том числе углы за пределами единственного среза лидара.
+    surfaces = Counter()
+    for path in paths:
+        if "shade_" in path.name:  # плоские полупрозрачные тени на полу
+            continue
+        vertices = (
+            tuple(map(float, line.split()[1:]))
+            for line in path.read_text("ascii").splitlines()
+            if line.startswith("v ")
+        )
+        for quad in zip(vertices, vertices, vertices, vertices):
+            if min(z for x, y, z in quad) < 0.80:
+                surfaces[tuple((x, y, min(z, 0.80)) for x, y, z in quad)] += 1
+    return surfaces
+
+
+def test_new_year_keeps_robot_clearance_and_can_share_folder_with_summer(worlds):
+    ordinary = _assets(worlds, "close")
+    festive = _assets(worlds, "winter")
+    assert set(ordinary).isdisjoint(festive)
+    assert _low_surfaces(ordinary) == _low_surfaces(festive)
+    assert {"ny_winter.obj", "ny_greeting.obj", "ny_candle.obj"} <= {p.name for p in festive}
+    assert (worlds / "interior/ny_winter.obj").stat().st_size > 0
 
 
 def test_directory_covers_all_rooms():
