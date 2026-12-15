@@ -330,6 +330,7 @@ jobs:
             scripts/ci/tests/test_build_checkout_lag.py \
             scripts/ci/tests/test_diagnose_runner_network.py \
             scripts/ci/tests/test_build_site_image.py \
+            scripts/robot_dev/tests/test_deploy_gate.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider

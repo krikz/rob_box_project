@@ -65,6 +65,26 @@ gh workflow run "L-Deploy and Verify.yml" \
   -f registry_source=skip
 ```
 
+### Проверки до и после выкатки (`scripts/robot_dev/deploy_gate.py`)
+
+Агент или человек у ПК площадки делает выкатку так: заявка на доске → `pre` → запуск workflow → `post` → строка
+«выкатка закончена». Скрипт только читает: `gh`, `git`, ssh к платам, Loki.
+
+```bash
+# Можно ли запускать: PR влиты, CI на вершине develop зелёный, нет стенда HIL, контейнеры в норме, робот не говорит.
+python scripts/robot_dev/deploy_gate.py pre 5915 5924
+# Как легла выкатка: коммит чекаута на трёх Pi, контейнеры, приветствие на Sound Pi, замок стенда на Main Pi.
+python scripts/robot_dev/deploy_gate.py post f13f3d132
+```
+
+- Итог `pre` — «МОЖНО» (код 0) или «НЕЛЬЗЯ» с причинами (код 1). Итог `post` — «замечаний нет» или замечания.
+- Шаг 6 `pre` — справка, не причина отказа: какой код образов влит после сборки. Выкатка берёт вершину develop
+  целиком, но код в образах — от коммита сборки (теги `dev-<sha>`). Такой код попадёт на робота только с новой сборкой
+  «L: Build All Services» (15.12.2026: #5915 влит через минуту после сборки и в выкатку №9 не попал).
+- Адреса и опции — переменными окружения (`DEPLOY_GATE_SSH_MAIN|VISION|SOUND`, `DEPLOY_GATE_SSH_OPTIONS`,
+  `DEPLOY_GATE_LOKI`, `DEPLOY_GATE_REPO`), подробности — в начале скрипта. На ПК площадки, где `~/.ssh/config` ведёт к
+  платам через katana, прямой путь: `DEPLOY_GATE_SSH_OPTIONS="-o BatchMode=yes -o ProxyJump=none -o ProxyCommand=none"`.
+
 ## Параметры workflow
 
 ### `branch` (required)
