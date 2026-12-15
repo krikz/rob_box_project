@@ -3,7 +3,14 @@
 import * as THREE from "three";
 import { LidarOverlay } from "./lidar_overlay";
 import { createFloorOverlay, type FloorOverlayHandle } from "./floor_overlay";
-import { StreamWidthSelector, type StreamPanelView, type StreamWidthOverride } from "./video_lod";
+import {
+  PANEL_VIEW_INSET_XR_DEG,
+  PanelViewGate,
+  StreamWidthSelector,
+  type PanelInView,
+  type StreamPanelView,
+  type StreamWidthOverride
+} from "./video_lod";
 import { VideoPanel } from "./video_panel";
 import { MAP_AREA_TARGET_ID } from "./map_panel";
 import { createWallPlan, type WallPlanHandle } from "./wall_plan";
@@ -1599,6 +1606,26 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     streamWidths.update(now, projectionFocalPx(), streamPanels());
   }
 
+  // ---------- Кадр не заливается, пока на панель не смотрят (issue #5797) ----------
+
+  const panelViewGate = new PanelViewGate();
+
+  function* panelsInView(): Generator<PanelInView> {
+    for (const panel of [mainScreen, ceilingScreen, ...videoPanels.values()]) {
+      yield { corners: panel.cornersIn(camera.matrixWorldInverse), setInView: (inView) => panel.setInView(inView) };
+    }
+  }
+
+  /**
+   * Поза и проекция — из прошлого кадра: в шлеме three.js кладёт их в `camera` при отрисовке (общее поле зрения
+   * двух глаз). Сужение поля зрения — только в шлеме: у края линзы картинка размыта, у края окна — нет.
+   */
+  function updatePanelsInView(now: number): void {
+    if (!panelViewGate.due(now)) return;
+    const insetDeg = renderer.xr.isPresenting ? PANEL_VIEW_INSET_XR_DEG : 0;
+    panelViewGate.update(now, camera.projectionMatrix.elements, insetDeg, panelsInView());
+  }
+
   /** Период прогрева текстур, кадров: около секунды на 90 Гц. */
   const WARM_PERIOD_FRAMES = 90;
   let frameIndex = 0;
@@ -1621,6 +1648,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     }
     tickFps(now);
     updateStreamWidths(now);
+    updatePanelsInView(now);
     // Пульты идут за высотой глаз. В шлеме `camera.position` — поза головы
     // из прошлого кадра XR (three.js обновляет её в render()), на десктопе —
     // расчётные 1,6 м, и группа стоит на месте.

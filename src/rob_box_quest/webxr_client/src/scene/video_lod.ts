@@ -158,3 +158,147 @@ export class StreamWidthSelector {
     }
   }
 }
+
+// ── Кадр не заливается, пока на панель не смотрят (issue #5797) ─────────────────────────────────────────────────
+//
+// Зачем. Заливка текстуры не зависела от того, видит ли оператор панель: потолочный экран висит над головой, панель
+// глубины стоит за правым плечом, а их кадры шли в видеопамять шлема наравне с экраном-стеной — у потолочной камеры
+// это 2 МБ пять раз в секунду. Каждая заливка — риск пропущенного такта (#5788).
+//
+// Как. Сцена раз в `PANEL_VIEW_PERIOD_MS` проверяет, попадает ли прямоугольник панели в поле зрения. Панель вне его
+// кадры по-прежнему получает и декодирует, но в текстуру не кладёт: держит последний и заливает его сразу, как
+// только на неё посмотрят (`VideoPanel.setInView`).
+//
+// В шлеме поле зрения берётся уже настоящего, на `PANEL_VIEW_INSET_XR_DEG` с каждого края. Потолочный экран своим
+// передним краем поднимается над горизонтом на 46° — это самый край линзы Quest 2 при взгляде прямо. Без сужения он
+// «в поле зрения» всегда, и правка ничего не даёт; с сужением он оживает, когда оператор поднимет голову на
+// десяток градусов, а до того у края линзы стоит последний залитый кадр. В окне браузера сужения нет: там край
+// кадра виден так же резко, как середина.
+
+/** Точка в осях наблюдателя: +X вправо, +Y вверх, взгляд вдоль −Z. */
+export interface ViewPoint {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** Поле зрения: тангенсы углов от оси взгляда до левого, правого, нижнего и верхнего края (все положительные). */
+export interface ViewTangents {
+  left: number;
+  right: number;
+  bottom: number;
+  top: number;
+}
+
+/** На сколько градусов с каждого края поле зрения шлема считается уже настоящего. */
+export const PANEL_VIEW_INSET_XR_DEG = 10;
+
+/** Как часто сцена проверяет, какие панели в поле зрения, мс. Быстрый поворот головы — 200°/с: за это время 10°. */
+export const PANEL_VIEW_PERIOD_MS = 50;
+
+/** Уже этого половина поля зрения не делается: при любом сужении панель прямо по оси взгляда остаётся «на виду». */
+const MIN_VIEW_HALF_ANGLE_DEG = 5;
+
+/** Ближе этой плоскости к глазам прямоугольник не режется: панель вплотную к лицу и так на виду. */
+const VIEW_NEAR_M = 0.05;
+
+const DEG = Math.PI / 180;
+
+/**
+ * Поле зрения из матрицы проекции (16 чисел по столбцам, как `Matrix4.elements` в three.js). Проекция шлема
+ * несимметрична — края считаются по отдельности. `null` — матрица не перспективная.
+ */
+export function viewTangentsFromProjection(elements: ArrayLike<number>): ViewTangents | null {
+  const scaleX = elements[0];
+  const scaleY = elements[5];
+  const shiftX = elements[8];
+  const shiftY = elements[9];
+  if (!(scaleX > 0) || !(scaleY > 0) || !Number.isFinite(shiftX) || !Number.isFinite(shiftY)) return null;
+  const view = {
+    left: (1 - shiftX) / scaleX,
+    right: (1 + shiftX) / scaleX,
+    bottom: (1 - shiftY) / scaleY,
+    top: (1 + shiftY) / scaleY
+  };
+  return view.left > 0 && view.right > 0 && view.bottom > 0 && view.top > 0 ? view : null;
+}
+
+/** Поле зрения, суженное на `insetDeg` с каждого края (отрицательное число — расширенное). */
+export function insetView(view: ViewTangents, insetDeg: number): ViewTangents {
+  const narrow = (tangent: number): number => {
+    const angleDeg = Math.atan(tangent) / DEG - insetDeg;
+    return Math.tan(Math.min(Math.max(angleDeg, MIN_VIEW_HALF_ANGLE_DEG), 89) * DEG);
+  };
+  return { left: narrow(view.left), right: narrow(view.right), bottom: narrow(view.bottom), top: narrow(view.top) };
+}
+
+/** Часть многоугольника, для которой `inside(p) >= 0` (отсечение полуплоскостью, значения вдоль ребра линейны). */
+function clipPolygon(polygon: ViewPoint[], inside: (point: ViewPoint) => number): ViewPoint[] {
+  const result: ViewPoint[] = [];
+  for (let index = 0; index < polygon.length; index += 1) {
+    const current = polygon[index];
+    const next = polygon[(index + 1) % polygon.length];
+    const currentValue = inside(current);
+    const nextValue = inside(next);
+    if (currentValue >= 0) result.push(current);
+    if (currentValue >= 0 !== nextValue >= 0) {
+      const t = currentValue / (currentValue - nextValue);
+      result.push({
+        x: current.x + (next.x - current.x) * t,
+        y: current.y + (next.y - current.y) * t,
+        z: current.z + (next.z - current.z) * t
+      });
+    }
+  }
+  return result;
+}
+
+/**
+ * Попадает ли прямоугольник в поле зрения. `corners` — его углы в осях наблюдателя, по обходу. Считается честно,
+ * отсечением: у большой панели рядом с головой все четыре угла могут быть за краями кадра, а середина — перед лицом.
+ */
+export function quadInView(corners: readonly ViewPoint[], view: ViewTangents): boolean {
+  let polygon: ViewPoint[] = corners.map((corner) => ({ x: corner.x, y: corner.y, z: corner.z }));
+  const planes: Array<(point: ViewPoint) => number> = [
+    (point) => -point.z - VIEW_NEAR_M,
+    (point) => -point.z * view.right - point.x,
+    (point) => -point.z * view.left + point.x,
+    (point) => -point.z * view.top - point.y,
+    (point) => -point.z * view.bottom + point.y
+  ];
+  for (const plane of planes) {
+    polygon = clipPolygon(polygon, plane);
+    if (polygon.length === 0) return false;
+  }
+  return true;
+}
+
+/** Панель, которой сцена сообщает, смотрят на неё или нет. */
+export interface PanelInView {
+  /** Углы панели в осях наблюдателя, по обходу. */
+  corners: readonly ViewPoint[];
+  setInView(inView: boolean): void;
+}
+
+/**
+ * Раз в `PANEL_VIEW_PERIOD_MS` сообщает каждой панели, в поле зрения она или нет. Нет проекции — панели не трогает:
+ * решать не из чего, и лучше залить лишнее, чем заморозить экран перед оператором.
+ */
+export class PanelViewGate {
+  private lastUpdateMs = Number.NEGATIVE_INFINITY;
+
+  /** Пора ли проверять: вызывающий спрашивает до того, как считать углы панелей. */
+  due(nowMs: number): boolean {
+    return nowMs - this.lastUpdateMs >= PANEL_VIEW_PERIOD_MS;
+  }
+
+  /** `projection` — матрица проекции наблюдателя, `insetDeg` — сужение поля зрения (в шлеме `PANEL_VIEW_INSET_XR_DEG`). */
+  update(nowMs: number, projection: ArrayLike<number>, insetDeg: number, panels: Iterable<PanelInView>): void {
+    if (!this.due(nowMs)) return;
+    this.lastUpdateMs = nowMs;
+    const full = viewTangentsFromProjection(projection);
+    if (full === null) return;
+    const view = insetDeg === 0 ? full : insetView(full, insetDeg);
+    for (const panel of panels) panel.setInView(quadInView(panel.corners, view));
+  }
+}
