@@ -448,6 +448,12 @@ jobs:
               sshpass -p 'open' ssh $SSH_OPTS ros2@"$ip"
           done
 
+      # ==================== ПОДГОТОВКА ВСЕХ ТРЁХ PI (#3660) ====================
+      # Чекаут, хостовые файлы, ресурсный пак и Pull идут на всех трёх платах ДО первой остановки контейнеров.
+      # Отказ реестра или чекаута на любой плате (08.12.2026: таймаут Pull на Main Pi, когда Vision и Sound уже
+      # были пересозданы) останавливает выкатку, пока ни один контейнер не тронут. Остановка и запуск — ниже,
+      # в прежнем порядке Vision → Sound → Main (ADR-0159 §3.4).
+
       # ==================== VISION PI DEPLOYMENT ====================
 
       - name: "[Vision Pi] Update Code"
@@ -635,101 +641,6 @@ jobs:
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
              if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
              REGISTRY_SOURCE=${{ inputs.registry_source }} bash ~/rob_box_project/scripts/deploy/preflight_pull_images.sh"
-
-      # ==================== TIME SYNC ====================
-
-      - name: "[Vision Pi] Sync System Time"
-        if: '!inputs.dry_run'
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "🕐 Syncing system time (NTP) on Vision Pi..."
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo ""
-          echo "Why: desynced clocks make zenoh-router reject incoming data"
-          echo "     ('Error treating timestamp ... exceeding delta 500ms is rejected')"
-          echo "     and the deploy workflow reports false critical_log issues."
-          echo "     ntp.ubuntu.com is often unreachable from 10.1.1.x; the"
-          echo "     sync_time.sh script switches to ru.pool.ntp.org."
-          echo ""
-
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            "if [ -f ~/rob_box_project/scripts/maintenance/sync_time.sh ]; then \
-               echo 'open' | sudo -S bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
-             else \
-               echo '⚠️  sync_time.sh not found (old code) — skipping'; \
-             fi" \
-            || echo "⚠️  Warning: time sync failed on Vision Pi"
-
-      # Issue #2930: Stop стоит ПОСЛЕ Pull Docker Images — `down` выполняется,
-      # только если preflight подтвердил, что все образы стека лежат локально.
-      # Раньше down шёл первым, и при отсутствии образов в реестре стек
-      # оставался лежать (Main Pi, 24.09). `down` (а не голый `up -d`)
-      # сохраняем: Start ниже рассчитан на чистый слот имён (#2499) и
-      # --force-recreate (новые bind-mount конфиги из Update Code).
-      - name: "[Vision Pi] Stop Containers"
-        if: '!inputs.dry_run'
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "🛑 Stopping Vision Pi containers..."
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            'cd ~/rob_box_project/docker/vision && bash ../../scripts/deploy/stop_report.sh --label "Vision Pi" run docker compose down --remove-orphans --timeout 20' \
-            || echo "⚠️  Warning: Failed to stop containers (may not be running)"
-
-      - name: "[Vision Pi] Start Containers"
-        if: '!inputs.dry_run'
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "🚀 Starting Vision Pi containers..."
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-          # ИСТОРИЯ (issue #2095, PR #2120, PR #2634): здесь годами жил фикс
-          # гонки вокруг one-shot контейнера voice-resources-init — его
-          # выносили в отдельный sync-шаг, исключали из основного `up -d`
-          # (сначала `--scale voice-resources-init=0`, потом `profiles: [init]`),
-          # вычищали exited-контейнер, чтобы `depends_on:
-          # service_completed_successfully` не ловил «No such container: <HASH>».
-          # Всей этой конструкции больше нет: сэмплы приезжают на хост
-          # шагом «Ensure Renardo samples» ДО старта стека, init-контейнер и
-          # его образ удалены, ждать в compose нечего.
-          # Списки сервисов позиционными аргументами по-прежнему не используем —
-          # они рассинхронизируются с compose-файлом при добавлении сервиса.
-          #
-          # Issue #2499 / deploy run #34920120730 (round-403): race в docker daemon
-          # name-slot release после `compose down`. Логика фикса:
-          # 1) Stop Containers делает `docker compose down --remove-orphans` — daemon
-          #    маркирует контейнеры как Removed, но name-slot для container_name
-          #    (zenoh-router-vision, supercollider, …) иногда остаётся зарезервированным
-          #    на короткое окно (3-4 сек в нашем случае: Removed в 02:10:53,
-          #    новый `compose up -d` в 02:13:29 → Conflict «already in use by ca436eff…»).
-          # 2) `docker container prune -f` НЕ освобождает name-slot удалённых
-          #    контейнеров (reclaimed 0B, что и видим в логе).
-          # 3) Фикс: явный `docker rm -f` для ВСЕХ контейнеров с compose-label
-          #    ПЕРЕД `compose up`. Через `label=com.docker.compose.project` —
-          #    универсально, не зависит от списка container_name в yaml
-          #    (а их 16 на vision, 11 на main — хардкод хрупкий и будет рассинхрон).
-          #    Fallback `docker network rm vision_default` остаётся на случай,
-          #    если daemon держит сеть после неудачного recreate.
-          # 4) `docker ps -a --filter` идёт ПОСЛЕ prune, чтобы не удалить
-          #    контейнеры, которые уже удалены (prune их не трогает, но
-          #    `docker rm -f` на missing — это OK благодаря || true).
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            "cd ~/rob_box_project/docker/vision && \
-             export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
-             export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
-             if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
-             { bash ~/rob_box_project/scripts/deploy/deployed_env.sh record || echo '::warning title=Deploy env record (#5324)::окружение деплоя не записано — после перезагрузки юнит возьмёт .image-versions из чекаута'; } && \
-             echo '🔧 retro t_d01fe536+t_9d35468d+round-403: cleanup stale containers/networks'; \
-             docker network rm vision_default 2>/dev/null || true; \
-             docker container prune -f 2>/dev/null || true; \
-             echo '🔧 round-403 fix #2499: явный rm для всех compose-контейнеров (name-slot release)'; \
-             docker ps -a --filter 'label=com.docker.compose.project=vision' --format '{{.ID}}' | xargs -r docker rm -f 2>/dev/null || true; \
-             echo '🚀 compose up'; \
-             docker compose up -d --force-recreate --pull never --remove-orphans; rc=\$?; \
-             echo '📈 #3300: агенты мониторинга (profile monitoring) — best-effort, образы cadvisor/promtail тянутся из сети'; \
-             docker compose --profile monitoring up -d cadvisor promtail || echo '::warning::monitoring agents не поднялись (нет сети/образов?)'; \
-             exit \$rc"
 
       # ==================== SOUND PI DEPLOYMENT (ADR-0159) ====================
       # Третий узел: voice-assistant, supercollider,
@@ -920,6 +831,171 @@ jobs:
              if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
              REGISTRY_SOURCE=${{ inputs.registry_source }} bash ~/rob_box_project/scripts/deploy/preflight_pull_images.sh"
 
+      # ==================== MAIN PI DEPLOYMENT ====================
+
+      - name: "[Main Pi] Update Code"
+        if: '!inputs.dry_run'
+        run: |
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "📥 Main Pi: чекаут на коммит запуска ${{ github.sha }} (ветка ${{ github.ref_name }})"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+          # #5459: чекаут платы = коммит запуска. Не сошлось — шаг падает до остановки контейнеров платы.
+          # checkout -f и reset --hard: это робот, а не рабочая станция; ветку могли переписать (раунды e2e).
+          bash scripts/deploy/pin_checkout.sh checkout "${{ github.ref_name }}" "${{ github.sha }}" \
+            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }}
+
+      # #4375: хостовые файлы платы следуют чекауту — см. шаг Vision Pi выше.
+      - name: "[Main Pi] Host files follow the checkout (#4375)"
+        if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main') }}
+        run: |
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+            "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role main --apply" \
+            || echo "::warning title=Host files sync (#4375)::Main Pi: юнит автозапуска или агент chuangong не приведены к чекауту — плата работает на прежних файлах"
+
+      # #4579: сабмодули после reset --hard должны стоять на записанных коммитах.
+      # Расхождение — предупреждение в итог деплоя, не падение.
+      - name: "[All Pi] Verify submodules at recorded commits (#4579)"
+        if: '!inputs.dry_run'
+        run: |
+          for pair in "Main:${{ env.main_pi_ip }}" "Vision:${{ env.vision_pi_ip }}" "Sound:${{ env.sound_pi_ip }}"; do
+            name="${pair%%:*}"; ip="${pair#*:}"
+            out=$(sshpass -p 'open' ssh $SSH_OPTS ros2@"$ip" "cd ~/rob_box_project && git submodule status" 2>&1) || true
+            echo "[$name Pi] git submodule status:"; echo "$out"
+            if echo "$out" | grep -qE '^[+U-]'; then
+              echo "::warning::[$name Pi] сабмодули не на записанных коммитах (#4579): $(echo "$out" | grep -E '^[+U-]' | tr '\n' ';')"
+              echo "⚠️ [$name Pi] сабмодули не на записанных коммитах (#4579)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+      - name: "[Main Pi] .image-versions — из текущей ветки (реверт #1139 v2, 15.08)"
+        if: '!inputs.dry_run'
+        run: |
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "🔖 .image-versions теперь в текущей ветке (РЕВЕРТ #1244 15.08)"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          # 🔴 РЕВЕРТ #1244 (15.08, decision #1316): см. Vision-шаг выше.
+          # SHA-теги коммитятся ПРЯМО в develop; если файла нет —
+          # compose возьмёт голые теги (fallback). Issue #4763: файл
+          # грузится и при registry_source=local (SHA-тег есть в local registry).
+
+      - name: "[Main Pi] Pull Docker Images"
+        # Issue #2930: шаг — preflight перед Stop Containers. Pull без
+        # --ignore-pull-failures + проверка, что каждый образ стека лежит
+        # локально (для registry_source=skip — только проверка). Упал ⇒
+        # Stop/Start не выполняются, работающие контейнеры не тронуты.
+        if: '!inputs.dry_run'
+        run: |
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "📦 Pulling Docker images on Main Pi..."
+          echo "   Registry: ${{ env.registry_display }}"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+            "cd ~/rob_box_project/docker/main && \
+             export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
+             export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
+             if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
+             REGISTRY_SOURCE=${{ inputs.registry_source }} bash ~/rob_box_project/scripts/deploy/preflight_pull_images.sh"
+
+      # ==================== ОСТАНОВКА И ЗАПУСК: VISION → SOUND → MAIN (ADR-0159 §3.4) ====================
+      # Сюда выкатка доходит, только если подготовка и Pull прошли на всех трёх платах (#3660).
+
+      # ==================== TIME SYNC ====================
+
+      - name: "[Vision Pi] Sync System Time"
+        if: '!inputs.dry_run'
+        run: |
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "🕐 Syncing system time (NTP) on Vision Pi..."
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo ""
+          echo "Why: desynced clocks make zenoh-router reject incoming data"
+          echo "     ('Error treating timestamp ... exceeding delta 500ms is rejected')"
+          echo "     and the deploy workflow reports false critical_log issues."
+          echo "     ntp.ubuntu.com is often unreachable from 10.1.1.x; the"
+          echo "     sync_time.sh script switches to ru.pool.ntp.org."
+          echo ""
+
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+            "if [ -f ~/rob_box_project/scripts/maintenance/sync_time.sh ]; then \
+               echo 'open' | sudo -S bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
+             else \
+               echo '⚠️  sync_time.sh not found (old code) — skipping'; \
+             fi" \
+            || echo "⚠️  Warning: time sync failed on Vision Pi"
+
+      # Issue #2930: Stop стоит ПОСЛЕ Pull Docker Images — `down` выполняется,
+      # только если preflight подтвердил, что все образы стека лежат локально.
+      # Раньше down шёл первым, и при отсутствии образов в реестре стек
+      # оставался лежать (Main Pi, 24.09). `down` (а не голый `up -d`)
+      # сохраняем: Start ниже рассчитан на чистый слот имён (#2499) и
+      # --force-recreate (новые bind-mount конфиги из Update Code).
+      - name: "[Vision Pi] Stop Containers"
+        if: '!inputs.dry_run'
+        run: |
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "🛑 Stopping Vision Pi containers..."
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+            'cd ~/rob_box_project/docker/vision && bash ../../scripts/deploy/stop_report.sh --label "Vision Pi" run docker compose down --remove-orphans --timeout 20' \
+            || echo "⚠️  Warning: Failed to stop containers (may not be running)"
+
+      - name: "[Vision Pi] Start Containers"
+        if: '!inputs.dry_run'
+        run: |
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "🚀 Starting Vision Pi containers..."
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+          # ИСТОРИЯ (issue #2095, PR #2120, PR #2634): здесь годами жил фикс
+          # гонки вокруг one-shot контейнера voice-resources-init — его
+          # выносили в отдельный sync-шаг, исключали из основного `up -d`
+          # (сначала `--scale voice-resources-init=0`, потом `profiles: [init]`),
+          # вычищали exited-контейнер, чтобы `depends_on:
+          # service_completed_successfully` не ловил «No such container: <HASH>».
+          # Всей этой конструкции больше нет: сэмплы приезжают на хост
+          # шагом «Ensure Renardo samples» ДО старта стека, init-контейнер и
+          # его образ удалены, ждать в compose нечего.
+          # Списки сервисов позиционными аргументами по-прежнему не используем —
+          # они рассинхронизируются с compose-файлом при добавлении сервиса.
+          #
+          # Issue #2499 / deploy run #34920120730 (round-403): race в docker daemon
+          # name-slot release после `compose down`. Логика фикса:
+          # 1) Stop Containers делает `docker compose down --remove-orphans` — daemon
+          #    маркирует контейнеры как Removed, но name-slot для container_name
+          #    (zenoh-router-vision, supercollider, …) иногда остаётся зарезервированным
+          #    на короткое окно (3-4 сек в нашем случае: Removed в 02:10:53,
+          #    новый `compose up -d` в 02:13:29 → Conflict «already in use by ca436eff…»).
+          # 2) `docker container prune -f` НЕ освобождает name-slot удалённых
+          #    контейнеров (reclaimed 0B, что и видим в логе).
+          # 3) Фикс: явный `docker rm -f` для ВСЕХ контейнеров с compose-label
+          #    ПЕРЕД `compose up`. Через `label=com.docker.compose.project` —
+          #    универсально, не зависит от списка container_name в yaml
+          #    (а их 16 на vision, 11 на main — хардкод хрупкий и будет рассинхрон).
+          #    Fallback `docker network rm vision_default` остаётся на случай,
+          #    если daemon держит сеть после неудачного recreate.
+          # 4) `docker ps -a --filter` идёт ПОСЛЕ prune, чтобы не удалить
+          #    контейнеры, которые уже удалены (prune их не трогает, но
+          #    `docker rm -f` на missing — это OK благодаря || true).
+          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+            "cd ~/rob_box_project/docker/vision && \
+             export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
+             export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
+             if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
+             { bash ~/rob_box_project/scripts/deploy/deployed_env.sh record || echo '::warning title=Deploy env record (#5324)::окружение деплоя не записано — после перезагрузки юнит возьмёт .image-versions из чекаута'; } && \
+             echo '🔧 retro t_d01fe536+t_9d35468d+round-403: cleanup stale containers/networks'; \
+             docker network rm vision_default 2>/dev/null || true; \
+             docker container prune -f 2>/dev/null || true; \
+             echo '🔧 round-403 fix #2499: явный rm для всех compose-контейнеров (name-slot release)'; \
+             docker ps -a --filter 'label=com.docker.compose.project=vision' --format '{{.ID}}' | xargs -r docker rm -f 2>/dev/null || true; \
+             echo '🚀 compose up'; \
+             docker compose up -d --force-recreate --pull never --remove-orphans; rc=\$?; \
+             echo '📈 #3300: агенты мониторинга (profile monitoring) — best-effort, образы cadvisor/promtail тянутся из сети'; \
+             docker compose --profile monitoring up -d cadvisor promtail || echo '::warning::monitoring agents не поднялись (нет сети/образов?)'; \
+             exit \$rc"
+
       - name: "[Sound Pi] Sync System Time"
         if: '!inputs.dry_run'
         run: |
@@ -1039,73 +1115,6 @@ jobs:
             echo "::error::Sound Pi без контейнеров: старт стека не прошёл (exit=$start_rc, SSH-попыток: $attempt из $SSH_ATTEMPTS) после снятия контейнеров, робот без голоса. Поднять вручную на Sound Pi (скрипт подставит *_TAG из записи деплоя или .image-versions, #5324): cd ~/rob_box_project/docker/sound && IMAGE_TAG=${{ env.IMAGE_TAG }} SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} bash ../../scripts/deploy/deployed_env.sh exec docker compose up -d --force-recreate --pull never --remove-orphans"
             exit "$start_rc"
           fi
-
-      # ==================== MAIN PI DEPLOYMENT ====================
-
-      - name: "[Main Pi] Update Code"
-        if: '!inputs.dry_run'
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "📥 Main Pi: чекаут на коммит запуска ${{ github.sha }} (ветка ${{ github.ref_name }})"
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-          # #5459: чекаут платы = коммит запуска. Не сошлось — шаг падает до остановки контейнеров платы.
-          # checkout -f и reset --hard: это робот, а не рабочая станция; ветку могли переписать (раунды e2e).
-          bash scripts/deploy/pin_checkout.sh checkout "${{ github.ref_name }}" "${{ github.sha }}" \
-            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }}
-
-      # #4375: хостовые файлы платы следуют чекауту — см. шаг Vision Pi выше.
-      - name: "[Main Pi] Host files follow the checkout (#4375)"
-        if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main') }}
-        run: |
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
-            "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role main --apply" \
-            || echo "::warning title=Host files sync (#4375)::Main Pi: юнит автозапуска или агент chuangong не приведены к чекауту — плата работает на прежних файлах"
-
-      # #4579: сабмодули после reset --hard должны стоять на записанных коммитах.
-      # Расхождение — предупреждение в итог деплоя, не падение.
-      - name: "[All Pi] Verify submodules at recorded commits (#4579)"
-        if: '!inputs.dry_run'
-        run: |
-          for pair in "Main:${{ env.main_pi_ip }}" "Vision:${{ env.vision_pi_ip }}" "Sound:${{ env.sound_pi_ip }}"; do
-            name="${pair%%:*}"; ip="${pair#*:}"
-            out=$(sshpass -p 'open' ssh $SSH_OPTS ros2@"$ip" "cd ~/rob_box_project && git submodule status" 2>&1) || true
-            echo "[$name Pi] git submodule status:"; echo "$out"
-            if echo "$out" | grep -qE '^[+U-]'; then
-              echo "::warning::[$name Pi] сабмодули не на записанных коммитах (#4579): $(echo "$out" | grep -E '^[+U-]' | tr '\n' ';')"
-              echo "⚠️ [$name Pi] сабмодули не на записанных коммитах (#4579)" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done
-
-      - name: "[Main Pi] .image-versions — из текущей ветки (реверт #1139 v2, 15.08)"
-        if: '!inputs.dry_run'
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "🔖 .image-versions теперь в текущей ветке (РЕВЕРТ #1244 15.08)"
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          # 🔴 РЕВЕРТ #1244 (15.08, decision #1316): см. Vision-шаг выше.
-          # SHA-теги коммитятся ПРЯМО в develop; если файла нет —
-          # compose возьмёт голые теги (fallback). Issue #4763: файл
-          # грузится и при registry_source=local (SHA-тег есть в local registry).
-
-      - name: "[Main Pi] Pull Docker Images"
-        # Issue #2930: шаг — preflight перед Stop Containers. Pull без
-        # --ignore-pull-failures + проверка, что каждый образ стека лежит
-        # локально (для registry_source=skip — только проверка). Упал ⇒
-        # Stop/Start не выполняются, работающие контейнеры не тронуты.
-        if: '!inputs.dry_run'
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "📦 Pulling Docker images on Main Pi..."
-          echo "   Registry: ${{ env.registry_display }}"
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
-            "cd ~/rob_box_project/docker/main && \
-             export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
-             export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
-             if [ -f .image-versions.${{ env.IMAGE_TAG }} ]; then set -a && . .image-versions.${{ env.IMAGE_TAG }} && set +a; fi && \
-             REGISTRY_SOURCE=${{ inputs.registry_source }} bash ~/rob_box_project/scripts/deploy/preflight_pull_images.sh"
 
       # ==================== TIME SYNC ====================
 
