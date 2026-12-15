@@ -509,3 +509,105 @@ def test_supports_per_service_branch_names(dual_clone: tuple[Path, Path]) -> Non
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert _git(_origin, "rev-parse", "--verify", "ci/image-versions-vision")
+
+
+# --------------------------------------------------------------------------- #
+# 9. Run 49479951454 (15.12.2026, attempt 1): the network cap killed
+#    ``git pull --rebase`` in the middle of the rebase.  ``rebase-merge`` was
+#    left without REBASE_HEAD, and the script took it for a line conflict.
+#    Now the cap covers only ``fetch``; a timed-out fetch is a network failure
+#    (retry, then fail), never a conflict, and leaves no rebase behind.
+# --------------------------------------------------------------------------- #
+
+
+def _slow_fetch_git(tmp_path: Path) -> Path:
+    """A ``git`` on PATH whose ``fetch`` hangs; every other command is real git."""
+    real_git = shutil.which("git")
+    assert real_git is not None
+    bin_dir = tmp_path / "slow-bin"
+    bin_dir.mkdir()
+    wrapper = bin_dir / "git"
+    wrapper.write_text(
+        textwrap.dedent(
+            f"""\
+            #!/usr/bin/env bash
+            # exec: timeout's SIGTERM must reach the sleeping process itself.
+            if [ "${{1:-}}" = "fetch" ]; then
+              exec sleep 30
+            fi
+            exec {real_git} "$@"
+            """
+        )
+    )
+    wrapper.chmod(0o755)
+    return bin_dir
+
+
+def test_fetch_timeout_is_a_network_failure_not_a_conflict(
+    dual_clone: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work, origin = dual_clone
+    versions = work / "docker" / "sound" / ".image-versions.dev"
+    _commit_and_stage(work, versions, "VOICE_ASSISTANT_TAG=dev-sound\n")
+    _git(work, "commit", "--message=ci: sound SHA tags → dev-sound [skip ci]")
+    local_head = _git(work, "rev-parse", "HEAD")
+
+    bin_dir = _slow_fetch_git(tmp_path)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("IMAGE_VERSIONS_GIT_TERMINAL_TIMEOUT", "1")
+    monkeypatch.setenv("IMAGE_VERSIONS_PUSH_ATTEMPTS", "2")
+    monkeypatch.setenv("IMAGE_VERSIONS_PUSH_RETRY_DELAY", "0")
+
+    started = time.monotonic()
+    result = _run(work, "bash", str(SCRIPT), "develop", "sound", "VOICE_ASSISTANT_TAG")
+    elapsed = time.monotonic() - started
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "git fetch origin develop failed (rc=124" in output
+    assert "конфликт" not in output
+    assert elapsed < 25, f"fetch must be cut by the 1 s cap, took {elapsed:.1f} s"
+    # Nothing half-done is left behind, and the local tags commit survives.
+    assert not (work / ".git" / "rebase-merge").exists()
+    assert not (work / ".git" / "rebase-apply").exists()
+    assert _git(work, "rev-parse", "HEAD") == local_head
+    assert "dev-sound" not in _git(origin, "log", "develop", "--pretty=%s")
+
+
+def test_stale_rebase_in_checkout_is_quit_without_losing_our_commit(
+    dual_clone: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """A runner checkout can keep ``rebase-merge`` from a job killed mid-rebase.
+
+    The script must drop that state with ``git rebase --quit`` (not ``--abort``,
+    which would move HEAD to the dead job's branch) and push our commit.
+    """
+    work, origin = dual_clone
+    versions = work / "docker" / "sound" / ".image-versions.dev"
+    _commit_and_stage(work, versions, "VOICE_ASSISTANT_TAG=dev-sound\n")
+    _git(work, "commit", "--message=ci: sound SHA tags → dev-sound [skip ci]")
+
+    other = _spawn_rival(tmp_path, origin)
+    (other / "README.md").write_text("# seed\n\nmain build was here\n")
+    _git(other, "add", "README.md")
+    _git(other, "commit", "--message=ci: main SHA tags → dev-main [skip ci]")
+    _git(other, "push", "origin", "HEAD:develop")
+
+    # The leftover of a killed rebase: the state directory, no REBASE_HEAD.
+    stale = work / ".git" / "rebase-merge"
+    stale.mkdir()
+    (stale / "head-name").write_text("refs/heads/some-dead-job\n")
+    (stale / "onto").write_text(_git(work, "rev-parse", "HEAD~1") + "\n")
+    (stale / "orig-head").write_text(_git(work, "rev-parse", "HEAD~1") + "\n")
+
+    result = _run(work, "bash", str(SCRIPT), "develop", "sound", "VOICE_ASSISTANT_TAG")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "незаконченный rebase (rebase-merge)" in output
+    assert not stale.exists()
+    log = _git(origin, "log", "develop", "--pretty=%s")
+    assert "sound SHA tags → dev-sound" in log
+    assert "main SHA tags → dev-main" in log
+    final = _git(origin, "show", "develop:docker/sound/.image-versions.dev")
+    assert "VOICE_ASSISTANT_TAG=dev-sound" in final
