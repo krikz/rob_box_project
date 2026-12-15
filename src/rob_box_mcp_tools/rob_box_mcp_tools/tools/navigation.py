@@ -231,23 +231,40 @@ def _lock_refusal(tool, what: str) -> Optional[MCPToolResult]:
     return _nav_failure(blocked)
 
 
+#: #5760: цель, вытеснившая прежнюю, первые обратные связи несёт с остатком пути ПРЕЖНЕЙ цели: Nav2 считает
+#: ``distance_remaining`` по пути на доске дерева поведения, а новый путь планировщик кладёт туда раз в секунду.
+#: Стенд 14.12.2026: до «вахты» 12.4 м, а тул записал 41.272 м и срок 427.7 с. Пока поездка начинается
+#: (``_START_SETTLE_SEC`` от первой обратной связи - период планировщика с запасом на расчёт пути), остаток пути,
+#: упавший скачком больше ``_START_JUMP_M``, - это смена пути, а не езда: под Nav2 робот за это время проезжает
+#: не больше 0.6 м (``velocity_smoother.max_velocity`` 0.2 м/с). Позже окна путь мог сократиться и по делу (сняли
+#: объезд) - там остаётся наибольшее: срок считается от старта, и длинный путь робот уже ехал.
+_START_SETTLE_SEC = 3.0
+_START_JUMP_M = 1.0
+
+
 def _distance_feedback(distances: List[float], latest: Optional[List[float]] = None):
     """Обратная связь Nav2 → ``distance_remaining`` в ``distances`` (путь до цели в начале поездки, #4344).
 
     В списке остаётся одно число — наибольшее из пришедших (его и берёт ``start_distance``): обратная связь идёт с
     частотой дерева навигации (``bt_loop_duration`` 10 мс), а поездка с #5632 длится до потолка срока.
+    Исключение — начало поездки (#5760): остаток, упавший скачком, заменяет наибольшее — оно было путём прежней цели.
     ``latest`` (#5741) — последняя обратная связь: ``[остаток пути, момент прихода по часам модуля]``.
     """
+    first_at: List[float] = []
 
     def on_feedback(message) -> None:
         value = getattr(getattr(message, "feedback", None), "distance_remaining", None)
         if not isinstance(value, (int, float)):
             return
+        now = time.monotonic()
         if latest is not None:
-            latest[:] = [float(value), time.monotonic()]
+            latest[:] = [float(value), now]
         if not distances:
             distances.append(float(value))
+            first_at.append(now)
         elif value > distances[0]:
+            distances[0] = float(value)
+        elif distances[0] - value > _START_JUMP_M and now - first_at[0] <= _START_SETTLE_SEC:
             distances[0] = float(value)
 
     return on_feedback

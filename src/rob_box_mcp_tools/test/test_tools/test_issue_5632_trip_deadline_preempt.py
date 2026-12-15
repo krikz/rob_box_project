@@ -333,9 +333,21 @@ def test_timeout_reports_the_deadline_and_the_path_it_came_from(nav, monkeypatch
 
 
 @pytest.mark.unit
-def test_success_reports_the_deadline_that_applied(nav):
-    # Последняя обратная связь - у цели: успех с остатком пути в 55 м - не прибытие (#5741).
-    result = _go(nav, _NavClient(_done_handle(ao.GOAL_STATUS_SUCCEEDED), feedback=[55.0, 0.1]), ceiling=900.0)
+def test_success_reports_the_deadline_that_applied(nav, monkeypatch):
+    # Последняя обратная связь - у цели: успех с остатком пути в 55 м - не прибытие (#5741). Приходит она в конце
+    # поездки: упади остаток до 0.1 м в первые секунды, это был бы путь прежней цели, а не этой поездки (#5760).
+    clock = _Clock()
+    monkeypatch.setattr(nav, "time", clock)
+    client = _NavClient(_done_handle(ao.GOAL_STATUS_SUCCEEDED))
+
+    def trip(goal, feedback_callback=None):
+        for seconds, distance in [(0.0, 55.0), (540.0, 0.1)]:
+            clock.now += seconds
+            feedback_callback(types.SimpleNamespace(feedback=types.SimpleNamespace(distance_remaining=distance)))
+        return client.send_future
+
+    client.send_goal_async = trip
+    result = _go(nav, client, ceiling=900.0)
     assert result.success is True
     assert result.data["deadline_s"] == 565.0 and result.data["start_distance_m"] == 55.0
 
