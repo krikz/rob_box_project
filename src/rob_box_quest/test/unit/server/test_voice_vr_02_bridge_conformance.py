@@ -221,6 +221,11 @@ def test_server_handlers_have_client_user() -> None:
         # потока по реестру и отвечает, состояния не меняет. Убрать команду
         # из протокола или дать ей дело — решается в issue #5752.
         "stream_select",
+        # avatar_set_mode: мостик его больше не шлёт — пульт «РЕЖИМЫ» убран (issue #5844: кнопки режима
+        # оператору не нужны). Обработчик остаётся: страница, собранная до #5844, живёт в шлеме, пока не
+        # перезагрузится, и с пульта шлёт avatar_set_mode; режим меняют и другие клиенты супервизора
+        # (supervisor_set_mode выше). Убрать команду из протокола — отдельная задача.
+        "avatar_set_mode",
     }
     suspicious = sorted(server_cmds - client_cmds - KNOWN_SERVER_ONLY)
     assert not suspicious, (
