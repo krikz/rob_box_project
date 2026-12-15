@@ -895,8 +895,13 @@ CONTEXT_BUDGET_TOKENS: Mapping[str, int] = MappingProxyType({
 #: ``operator_journal`` — журнал ТАРС (§7.4): записи моложе своего ``ttl`` и сводка за сутки с датой.
 #: ``trip`` — робот в пути (rob_box_project#5524): ``driving`` и ``to`` — куда, словами вызова тула поездки (точка или
 #: координаты). Есть, только пока тул поездки этого агента не ответил (``turn.trip_view``); робот стоит — раздела нет.
+#: ``robot_tasks`` — что делает Личность робота сейчас, для ТАРС (rob_box_project#5895, слово владельца 15.12.2026:
+#: «вывести текущие задачи»): маршрут (тип, точки, сколько шагов сделано, какая следующая) и действия в работе (тул,
+#: класс, сколько секунд идёт); ``idle`` — задач нет. Данные собирает хост ТАРС по ленте Личности (доска задач,
+#: ``/dialog/tasks``); данных нет (лента молчит) — раздела нет.
 CONTEXT_SECTIONS: Tuple[str, ...] = (
-    "user_profile", "speaker", "speaker_memory", "tts_context", "speech_gender", "position", "trip", "providers",
+    "user_profile", "speaker", "speaker_memory", "tts_context", "speech_gender", "position", "trip", "robot_tasks",
+    "providers",
     "music_state",
     "performance", "recent_unaddressed", "background_since_reply", "background_summary", "backlog_pickup",
     "recent_actions", "shift_log", "operator_journal",
