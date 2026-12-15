@@ -26,20 +26,28 @@ _TTS_QUOTA_HINTS: tuple[str, ...] = (
 )
 
 
+#: Слова пустого плана в отказе, который адаптер назвал отказом ключа (#5800). MiniMax отвечает на исчерпанный
+#: тариф кодом 2056 с текстом «Token Plan usage limit reached: Upgrade your Token Plan or purchase Credits…», и
+#: адаптер по слову «token» относит его к ``TTSAuthError`` (журнал робота 11.12.2026 19:37Z). Ключ при этом годен -
+#: кончились деньги. Только слова, без чисел: в теле настоящего отказа ключа числа встречаются сами по себе.
+_TTS_PLAN_HINTS: tuple[str, ...] = ("token plan", "usage limit", "insufficient balance")
+
+
 def tts_failure_class(error: BaseException, permanent: bool) -> str:
     """Класс отказа синтеза: quota (баланс/план) / auth / network / timeout / down.
 
     ``TTSRateLimitError`` сам по себе не «кончились деньги»: HTTP 429 без признака
     пустого счёта → ``degraded`` (нет ключа rate-limit в phrases, не ``provider.exhausted.quota``).
-    402 / 2056 / QUOTA_HINTS в тексте → ``quota`` (#4694).
+    402 / 2056 / QUOTA_HINTS в тексте → ``quota`` (#4694). ``TTSAuthError`` со словами пустого плана
+    (:data:`_TTS_PLAN_HINTS`) - тоже ``quota``, а не «ключ не подходит» (#5800).
 
     ``permanent`` - решение ``_mark_provider_dead`` (ключ, права на папку Yandex): долгий TTL = ключ не подошёл.
     """
+    text = str(error).lower()
     if isinstance(error, TTSRateLimitError):
-        text = str(error).lower()
-        if any(hint in text for hint in _TTS_QUOTA_HINTS):
-            return "quota"
-        return "degraded"
+        return "quota" if any(hint in text for hint in _TTS_QUOTA_HINTS) else "degraded"
+    if isinstance(error, TTSAuthError) and any(hint in text for hint in _TTS_PLAN_HINTS):
+        return "quota"
     if isinstance(error, TTSAuthError) or permanent:
         return "auth"
     if isinstance(error, TTSConnectionError):
