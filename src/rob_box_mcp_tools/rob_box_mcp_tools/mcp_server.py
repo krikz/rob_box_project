@@ -1445,18 +1445,30 @@ class MCPServer(Node):
         self.result_pub.publish(msg)
 
 
+#: Нижняя граница потоков исполнителя (#5891). Блокирующий тул ждёт событие (ответ панели ТАРС на
+#: ``/avatar/tars/panel_data``, ``SpeechEvent``, исход Nav2) прямо в обработчике ``/mcp/execute`` и держит поток
+#: исполнителя всё ожидание, а событие приходит обработчиком того же исполнителя. Сколько таких тулов разом - столько
+#: потоков занято: одна команда модели несёт несколько действий, ходы личности, ТАРС и пульта Telegram идут
+#: параллельно. Sound Pi 15.12.2026 (4 ядра - было 4 потока): два ``show_metrics`` одной командой прошли за 50-70 мс,
+#: три - все прождали срок 8 с, хотя панель ответила на каждый за 60 мс: обработчику ответа потока не нашлось.
+#: Простаивающий поток пула ничего не стоит - пул ``MultiThreadedExecutor`` заводит их по мере задач.
+MIN_EXECUTOR_THREADS = 12
+
+
 def _recommended_executor_threads() -> int:
     """Return a safe worker count for ROS callbacks in containerized runtime.
 
     Mapping/navigation tools synchronously wait for action/service futures from inside
-    subscription callbacks. If the executor ends up with a single worker thread, the
-    waiting callback can starve the service response callback and create a false timeout.
+    subscription callbacks; ``show_metrics``, ``say`` and friends wait for reply topics the same
+    way. Every waiting tool holds an executor thread, so the pool must outnumber the tools
+    that can wait at once, or the reply callback starves and the tool reports a false timeout
+    (#5891): at least ``MIN_EXECUTOR_THREADS``, two per CPU on bigger hosts.
     """
     try:
         affinity_count = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         affinity_count = os.cpu_count() or 0
-    return max(2, affinity_count or 0)
+    return max(MIN_EXECUTOR_THREADS, 2 * (affinity_count or 0))
 
 
 def _make_executor(node: "MCPServer"):
