@@ -84,6 +84,7 @@ from .server.ws_server import (
 from .streams.alerts import Alert, AlertThresholds, evaluate_alerts
 from .avatar_state_codec import AvatarStateIntake, node_warning, report_missing_avatar_state_decoder
 from .log_setup import configure_package_logging
+from .map_start_fetch import MapStartFetcher
 from .supervisor_call import call_supervisor, report_service_visibility
 from .streams.battery import parse_battery_json, voltage_to_pct
 from .streams.lidar import scan_to_payload
@@ -2161,6 +2162,10 @@ class QuestNode(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=1,
         )
+        # #5657: консоль площадки историю /rtabmap/map не получает (шлюз её не отдаёт), а rtabmap на стоящем роботе
+        # карту заново не издаёт — после перезапуска консоли пол оставался пустым. Пока карты нет, консоль сама
+        # просит её вызовом get_map (map_start_fetch.py). Создаётся до подписки: _on_map отмечает в нём карту.
+        self._map_fetcher = MapStartFetcher(self, self._on_map)
         self._map_sub = self.create_subscription(
             OccupancyGrid, "/rtabmap/map", self._on_map, _MAP_QOS
         )
@@ -2451,7 +2456,8 @@ class QuestNode(Node):
         self.bridge.publish_frame("camera_oak_depth", jpeg)
 
     def _on_map(self, msg: OccupancyGrid) -> None:
-        """ROS /rtabmap/map → map_2d (0x1103): PNG решётки + поза робота."""
+        """ROS /rtabmap/map (или ответ get_map, #5657) → map_2d (0x1103): PNG решётки + поза робота."""
+        self._map_fetcher.note_map()
         self.bridge.on_map(msg, self._map_pose())
 
     def _on_nav_plan(self, msg: Path) -> None:
