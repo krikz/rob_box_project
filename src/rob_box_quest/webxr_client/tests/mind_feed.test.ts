@@ -1,0 +1,215 @@
+// Экран «ГОЛОВА» (issue #5895): разбор событий узла консоли и схема хода — чистая логика state/mind_feed.ts.
+
+import { describe, expect, it } from "vitest";
+import {
+  FINISHED_SHOW_MS,
+  MIND_DASH,
+  MIND_TASKS_NO_SOURCE,
+  MindFeed,
+  TURN_ACTIVE_MS,
+  formatDelay,
+  formatDuration,
+  formatSeconds,
+  parseMindEvent,
+  parseMindSnapshot,
+  wrapText,
+  type MindEvent,
+  type MindKind
+} from "../src/state/mind_feed";
+
+const T0 = 1_797_353_562.5;
+let seq = 0;
+
+function ev(kind: MindKind, fields: Partial<MindEvent> = {}): MindEvent {
+  seq += 1;
+  return { seq, agent: "personality", turn: "1fe9e2130048", kind, text: "", t: T0, data: {}, ...fields };
+}
+
+function wire(event: MindEvent): Record<string, unknown> {
+  return { type: "mind_event", ts_ms: 1, ...event };
+}
+
+/** Ход личности: фраза, решение, тул (начал и кончил), речь, итог. */
+function fullTurn(feed: MindFeed, now: number, turn = "1fe9e2130048"): void {
+  feed.apply(ev("user", { turn, text: "отвези меня в 208-ю", data: { source: "voice" } }), now);
+  feed.apply(ev("command", { turn, t: T0 + 1.2, data: { valid: true, provider: "deepseek", tools: ["navigate_to_waypoint"] } }), now);
+  feed.apply(ev("action", { turn, t: T0 + 1.3, data: { tool: "navigate_to_waypoint", status: "start" } }), now);
+  feed.apply(ev("speech", { turn, t: T0 + 1.9, text: "Еду в двести восьмую." }), now);
+  feed.apply(ev("action", { turn, t: T0 + 14, data: { tool: "navigate_to_waypoint", status: "ok" } }), now + 12_000);
+  feed.apply(ev("turn", { turn, t: T0 + 14.1, data: { latency_ms: 1834, llm_calls: 2, tokens: 640, status: "ok" } }), now + 12_000);
+}
+
+describe("parseMindEvent / parseMindSnapshot", () => {
+  it("принимает событие узла и отбрасывает чужое", () => {
+    const event = ev("user", { text: "привет" });
+    expect(parseMindEvent(wire(event))).toEqual(event);
+    expect(parseMindEvent({ ...wire(event), type: "tars_console" })).toBeNull();
+    expect(parseMindEvent({ ...wire(event), kind: "chain" })).toBeNull();
+    expect(parseMindEvent({ ...wire(event), seq: 0 })).toBeNull();
+    expect(parseMindEvent({ ...wire(event), t: "вчера" })).toBeNull();
+    expect(parseMindEvent(null)).toBeNull();
+    expect(parseMindEvent({ ...wire(event), data: "x" })?.data).toEqual({});
+  });
+
+  it("снимок — события по порядку номеров, битые пропущены", () => {
+    const a = ev("user", { text: "раз" });
+    const b = ev("speech", { text: "два" });
+    const snapshot = parseMindSnapshot({ type: "mind_snapshot", seq: b.seq, events: [wire(b), { bad: 1 }, wire(a)], ts_ms: 1 });
+    expect(snapshot?.events.map((e) => e.text)).toEqual(["раз", "два"]);
+    expect(parseMindSnapshot({ type: "mind_snapshot", seq: 1, events: "нет" })).toBeNull();
+  });
+});
+
+describe("MindFeed: схема хода", () => {
+  it("до первого события — прочерки и честные «ЗАДАЧИ»", () => {
+    const view = new MindFeed().view(0);
+    expect(view.blocks.heard.text).toBe(MIND_DASH);
+    expect(view.current).toBeNull();
+    expect(view.summary).toMatch(/ходов ещё не было/);
+    expect(view.tasks).toEqual([MIND_TASKS_NO_SOURCE]);
+    expect(view.running).toEqual([MIND_DASH]);
+  });
+
+  it("ход личности раскладывается по блокам с задержками", () => {
+    const feed = new MindFeed();
+    const now = 1_000_000;
+    feed.apply(ev("user", { text: "отвези меня в 208-ю", data: { source: "voice" } }), now);
+    let view = feed.view(now);
+    expect(view.blocks.heard.text).toBe("отвези меня в 208-ю");
+    expect(view.blocks.heard.note).toMatch(/голосом$/);
+    expect(view.blocks.addressee.text).toBe("ЛИЧНОСТЬ");
+    expect(view.current).toBe("heard");
+    expect(view.summary).toMatch(/^ход 1fe9e2 · личность · идёт$/);
+
+    feed.apply(ev("command", { t: T0 + 1.2, data: { valid: true, provider: "deepseek", tools: ["navigate_to_waypoint"] } }), now);
+    view = feed.view(now);
+    expect(view.blocks.decided.text).toBe("✓ РЕШЕНИЕ ПРИНЯТО\nnavigate_to_waypoint\nмодель: deepseek");
+    expect(view.blocks.decided.note).toBe("+1,2 с");
+    expect(view.blocks.decided.tone).toBe("ok");
+    expect(view.current).toBe("decided");
+
+    feed.apply(ev("action", { t: T0 + 1.3, data: { tool: "navigate_to_waypoint", status: "start" } }), now);
+    feed.apply(ev("speech", { t: T0 + 1.9, text: "Еду в двести восьмую." }), now);
+    view = feed.view(now + 3_000);
+    expect(view.blocks.doing.text).toBe("navigate_to_waypoint\nвыполняет…");
+    expect(view.blocks.says.text).toBe("Еду в двести восьмую.");
+    expect(view.blocks.says.note).toBe("+0,6 с");
+    // Тул ещё идёт — ход «в ДЕЛАЕТ», даже если последней была речь.
+    expect(view.current).toBe("doing");
+    expect(view.running).toEqual(["▶ navigate_to_waypoint · 3 с"]);
+  });
+
+  it("итог хода гасит подсветку и пишет цифры", () => {
+    const feed = new MindFeed();
+    fullTurn(feed, 0);
+    const view = feed.view(12_500);
+    expect(view.current).toBeNull();
+    expect(view.summary).toBe("ход 1fe9e2 · личность · 1,8 с · вызовов модели: 2 · токенов: 640 · итог: ок");
+    expect(view.blocks.doing.text).toBe("navigate_to_waypoint\nготово");
+    expect(view.running).toEqual(["✓ navigate_to_waypoint · 12 с"]);
+    feed.expire(12_000 + FINISHED_SHOW_MS + 1);
+    expect(feed.view(12_000 + FINISHED_SHOW_MS + 1).running).toEqual([MIND_DASH]);
+    expect(feed.needsClock()).toBe(false);
+  });
+
+  it("отказ и ошибка тула — словом, длительность с десятыми", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("action", { turn: "t9", data: { tool: "navigate_to_waypoint", status: "start" } }), 1_000);
+    feed.apply(ev("action", { turn: "t9", data: { tool: "navigate_to_waypoint", status: "error", reason: "timeout" } }), 3_500);
+    const view = feed.view(3_600);
+    expect(view.running).toEqual(["✗ ошибка: navigate_to_waypoint · 2,5 с"]);
+    expect(view.blocks.doing.text).toBe("navigate_to_waypoint\nошибка: timeout");
+    expect(view.blocks.doing.tone).toBe("bad");
+  });
+
+  it("нарушение — красным, с кодом причины", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("user", { text: "сделай что-нибудь" }), 0);
+    feed.apply(ev("command", { t: T0 + 0.8, data: { valid: false, reason: "tool_not_allowed" } }), 0);
+    const block = feed.view(0).blocks.decided;
+    expect(block.text).toBe("✗ НАРУШЕНИЕ\ntool_not_allowed");
+    expect(block.tone).toBe("bad");
+  });
+
+  it("фраза не роботу без хода — «НИКОМУ», во время хода — строкой «фоном»", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("heard", { turn: "", text: "какая погода", data: { reason: "no_wake" } }), 0);
+    let view = feed.view(0);
+    expect(view.blocks.heard.text).toBe("какая погода");
+    expect(view.blocks.heard.tone).toBe("dim");
+    expect(view.blocks.addressee).toEqual({ text: "НИКОМУ", note: "нет слова вызова", tone: "dim" });
+    expect(view.summary).toBe("фраза не роботу — хода нет");
+
+    feed.apply(ev("user", { turn: "t2", agent: "tars", text: "тарс, статус" }), 1_000);
+    feed.apply(ev("heard", { turn: "", text: "чай будешь?" }), 2_000);
+    view = feed.view(2_000);
+    expect(view.blocks.addressee.text).toBe("ТАРС");
+    expect(view.blocks.heard.text).toBe("тарс, статус\n(фоном: чай будешь?)");
+
+    // Ход заброшен (нет событий дольше TURN_ACTIVE_MS) — новая фраза мимо робота занимает схему.
+    feed.apply(ev("heard", { turn: "", text: "алло" }), 1_000 + TURN_ACTIVE_MS + 1);
+    expect(feed.view(1_000 + TURN_ACTIVE_MS + 1).blocks.addressee.text).toBe("НИКОМУ");
+  });
+
+  it("новый ход сменяет старый; запоздалое событие старого хода схему не трогает", () => {
+    const feed = new MindFeed();
+    fullTurn(feed, 0, "turn-a");
+    feed.apply(ev("user", { turn: "turn-b", text: "а теперь в 209-ю" }), 20_000);
+    expect(feed.apply(ev("speech", { turn: "turn-a", text: "опоздал" }), 20_100)).toBe(false);
+    const view = feed.view(20_100);
+    expect(view.blocks.heard.text).toBe("а теперь в 209-ю");
+    expect(view.blocks.says.text).toBe(MIND_DASH);
+    expect(view.blocks.decided.text).toBe(MIND_DASH);
+  });
+
+  it("узел консоли перезапущен (номер меньше) — прежнее сброшено", () => {
+    const feed = new MindFeed();
+    fullTurn(feed, 0);
+    feed.apply({ seq: 1, agent: "tars", turn: "x1", kind: "user", text: "заново", t: T0, data: {} }, 30_000);
+    const view = feed.view(30_000);
+    expect(feed.seq).toBe(1);
+    expect(view.blocks.heard.text).toBe("заново");
+    expect(view.running).toEqual([MIND_DASH]);
+  });
+
+  it("снимок дополняет только недостающее; снимок с меньшим номером собирает экран заново", () => {
+    const feed = new MindFeed();
+    const a = ev("user", { text: "раз" });
+    const b = ev("speech", { text: "два" });
+    expect(feed.applySnapshot({ seq: b.seq, events: [a, b] }, 0)).toBe(true);
+    expect(feed.applySnapshot({ seq: b.seq, events: [a, b] }, 0)).toBe(false);
+    expect(feed.view(0).blocks.says.text).toBe("два");
+    const restarted = { seq: 2, agent: "personality", turn: "n1", kind: "user" as const, text: "после перезапуска", t: T0, data: {} };
+    expect(feed.applySnapshot({ seq: 2, events: [restarted] }, 0)).toBe(true);
+    expect(feed.view(0).blocks.heard.text).toBe("после перезапуска");
+  });
+});
+
+describe("тексты", () => {
+  const measure = (s: string): number => s.length * 10;
+
+  it("formatDelay / formatSeconds", () => {
+    expect(formatDelay(null, 5)).toBe("");
+    expect(formatDelay(10, 10.44)).toBe("+0,4 с");
+    expect(formatDelay(10, 22.6)).toBe("+13 с");
+    expect(formatDelay(10, 9)).toBe("");
+    expect(formatDelay(10, 10_000)).toBe("");
+    expect(formatSeconds(3_999)).toBe("3 с");
+    expect(formatSeconds(125_000)).toBe("2 мин 05 с");
+    expect(formatDuration(600)).toBe("0,6 с");
+    expect(formatDuration(12_400)).toBe("12 с");
+  });
+
+  it("wrapText: по словам, длинное слово режется, лишнее — «…»", () => {
+    expect(wrapText("раз два три", 70, 3, measure)).toEqual(["раз два", "три"]);
+    expect(wrapText("абвгдежзийклмн", 50, 5, measure)).toEqual(["абвгд", "ежзий", "клмн"]);
+    const cut = wrapText("один два три четыре пять шесть", 90, 2, measure);
+    expect(cut).toHaveLength(2);
+    expect(cut[1].endsWith("…")).toBe(true);
+    for (const line of cut) expect(measure(line)).toBeLessThanOrEqual(90);
+    expect(wrapText("верх\nниз", 200, 3, measure)).toEqual(["верх", "низ"]);
+    // Имя тула переносится по «_», а не посреди слова.
+    expect(wrapText("navigate_to_waypoint", 160, 3, measure)).toEqual(["navigate_to_", "waypoint"]);
+    expect(wrapText("что угодно", 200, 0, measure)).toEqual([]);
+  });
+});

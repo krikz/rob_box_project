@@ -68,6 +68,7 @@ import { formatClock } from "./state/tars1_layout";
 import { floorsLine, linkWord, modeTitle, pttTitle } from "./state/bridge_words";
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
 import { parseConsoleEvent } from "./state/tars_console_lines";
+import { parseMindEvent, parseMindSnapshot } from "./state/mind_feed";
 import {
   ARBITER_SILENT_ALERT,
   ARM_NOTES,
@@ -1907,6 +1908,18 @@ export function bootstrap(opts: BootstrapOptions): {
             bridge.tars1Panel.appendLine(consoleLine.kind, consoleLine.text);
             return;
           }
+          // #5895 — экран «ГОЛОВА»: событие хода робота и снимок последних для вошедшего позже
+          // (quest_node: /dialog/mind, core/mind_feed.py).
+          const mindEvent = parseMindEvent(event);
+          if (mindEvent !== null) {
+            bridge.mind.push(mindEvent);
+            return;
+          }
+          const mindSnapshot = parseMindSnapshot(event);
+          if (mindSnapshot !== null) {
+            bridge.mind.pushSnapshot(mindSnapshot);
+            return;
+          }
           if ((event as { type?: string }).type === "tars1_text") {
             const t = event as {
               text?: string;
@@ -2066,6 +2079,10 @@ export function bootstrap(opts: BootstrapOptions): {
       // #5766: план этажа на экране-стене; в VR — вкладка «ПЛАН ЭТАЖА» в углу экрана.
       case "floor_plan":
         bridge.wallPlan.toggle();
+        break;
+      // #5895: экран «ГОЛОВА» на крыле ТАРС 1 (клавиша U, в русской раскладке «Г»); в VR — вкладка в углу крыла.
+      case "mind_panel":
+        bridge.mind.toggle();
         break;
     }
   });
