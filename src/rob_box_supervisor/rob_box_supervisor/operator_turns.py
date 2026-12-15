@@ -252,6 +252,8 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports, counted_wrapper  # noqa: PLC0415
 
     from rob_box_supervisor.operator_prompt import operator_prompt  # noqa: PLC0415
+    from rob_box_voice.core import mind_feed  # noqa: PLC0415
+    from std_msgs.msg import String  # noqa: PLC0415
 
     tools = node._build_operator_tools()
     if tools is None:
@@ -273,10 +275,15 @@ def build_host(node: Any) -> Tuple[Any, Any]:
                    epoch=lambda: session.snapshot.epoch)
     ports = OperatorPorts(base, log)
     node._operator_journal = node._build_operator_journal()
+    # #5895: лента «что в голове у робота» - ходы ТАРС тем же форматом, что у личности
+    mind_pub = node.create_publisher(String, mind_feed.TOPIC, 10)
+    mind = mind_feed.MindFeed(lambda message: mind_pub.publish(String(data=message)), OPERATOR,
+                              log=node.get_logger().warning)
     engine = TurnEngine(session, ports,
                         system_prompt=operator_prompt(operator_rules(profile.operator_persona), owners=profile.owners),
                         log=node.get_logger(),
-                        sections=lambda _snap, _text: {"operator_journal": node._render_journal_context()})
+                        sections=lambda _snap, _text: {"operator_journal": node._render_journal_context()},
+                        events=mind)
     wire_late(base, engine, ports)  # поздний итог - журналу хода и оператору (#5824)
     host = OperatorHost(engine, ports, base.executor, log)
     ports.on_late = lambda rid, result, text: node._publish_command_result(
