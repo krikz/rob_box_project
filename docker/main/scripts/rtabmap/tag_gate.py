@@ -107,8 +107,10 @@ POSE_FIRST_FRAMES = 2
 POSE_CONFIRM_FRAMES = 5
 #: Опора старше этого забывается.
 POSE_ANCHOR_AGE_S = 10.0
-#: Сколько сообщение детектора ждёт позу метки из /tf и одометрию на момент снимка.
-POSE_HOLD_S = 0.3
+#: Сколько сообщение детектора ждёт позу метки из /tf и курс робота на момент снимка. Не меньше срока, который
+#: узел rtabmap сам ждёт эту позу (``wait_for_transform:=0.5`` в команде сервиса): кадр, отпущенный без проверки
+#: раньше, узел ещё мог бы дождаться в TF — и взять перевёрнутым.
+POSE_HOLD_S = 0.6
 #: Пауза в приёме обнаружения, если позы его меток ещё нет в очереди отвода /tf.
 POSE_NAP_S = 0.002
 #: Снимок моложе последнего сообщения одометрии (или старше всей её истории) не больше чем на столько — иначе
@@ -877,6 +879,12 @@ class Relay:
             passed.append(verdict.accepted)
             if verdict.reason == "turned":
                 self._say_turned(frame, verdict.extra_rad, now)
+            elif verdict.reason == "anchored" and verdict.extra_rad > POSE_TURN_LIMIT_RAD:
+                # Редкое и важное: метку перевесили, одометрия прыгнула — или ложная поза продержалась секунду.
+                self._log(
+                    f"заслонка меток: кадр {frame} — метка держит новую ориентацию {POSE_CONFIRM_FRAMES} кадров "
+                    f"подряд, верю ей (ушла от прежней на {math.degrees(verdict.extra_rad):.1f}° сверх поворота робота)"
+                )
         return passed
 
     def _say_turned(self, frame: str, extra_rad: float, now: float) -> None:

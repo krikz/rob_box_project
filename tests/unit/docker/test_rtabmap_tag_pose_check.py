@@ -837,6 +837,40 @@ def test_relay_passes_good_frames_untouched_and_holds_back_the_flipped_one(rig) 
     assert "tag36h11:21" in line and "17.2°" in line
 
 
+def test_relay_says_when_a_tag_holds_a_new_orientation_long_enough_to_be_believed(rig) -> None:
+    # Метку перевесили (или одометрия прыгнула): секунду её кадры не идут, потом заслонка верит новой ориентации —
+    # и пишет об этом строку: по ней видно, что опора сменилась, а не «проверка молчит».
+    for index in range(5):
+        frame(rig, 10.0 + index * FRAME_S)
+    moved = [frame(rig, 11.0 + index * FRAME_S, rotation=tag_in_camera(flip=FLIP)) for index in range(8)]
+
+    assert sent(rig)[-4:] == moved[tag_gate.POSE_CONFIRM_FRAMES - 1 :]
+    (line,) = [line for line in rig.lines if "верю ей" in line]
+    assert "tag36h11:21" in line and "17.2°" in line and f"{tag_gate.POSE_CONFIRM_FRAMES} кадров" in line
+
+
+def test_relay_does_not_announce_the_first_sighting_as_a_new_orientation(rig) -> None:
+    for index in range(5):
+        frame(rig, 10.0 + index * FRAME_S)
+
+    assert not [line for line in rig.lines if "верю ей" in line]
+
+
+def test_hold_time_is_not_shorter_than_the_wait_of_the_rtabmap_node_for_the_same_tag_pose() -> None:
+    # Узел rtabmap ждёт позу метки в TF до wait_for_transform (0.5 с в команде сервиса). Отпусти заслонка кадр без
+    # проверки раньше — узел мог бы ещё дождаться его позы и взять её перевёрнутой.
+    import yaml
+
+    compose = yaml.safe_load((REPO_ROOT / "docker" / "main" / "docker-compose.yaml").read_text(encoding="utf-8"))
+    (wait,) = [
+        float(argument.split(":=")[1])
+        for argument in compose["services"]["rtabmap"]["command"]
+        if argument.startswith("wait_for_transform:=")
+    ]
+
+    assert tag_gate.POSE_HOLD_S > wait
+
+
 def test_relay_says_no_more_than_one_line_about_a_burst_of_flipped_frames(rig) -> None:
     for index in range(5):
         frame(rig, 10.0 + index * FRAME_S)
