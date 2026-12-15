@@ -723,6 +723,10 @@ services:
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
       - *zenoh_listen_ip  # адрес локального роутера для session config
       - LD_LIBRARY_PATH=/opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/aarch64-linux-gnu:/opt/ros/humble/lib
+      # Сторож локализации (#5379, шаг 2): /odom молчит дольше 0,5 с или поза узла карты — дольше 10 с → цели
+      # навигации снимаются, ноль скорости; снова можно после 1 с ровного /odom и новой позы узла. Пульт и руль
+      # шлема не трогает. off — без него, как раньше.
+      - LOCALIZATION_GUARD=${LOCALIZATION_GUARD:-on}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
