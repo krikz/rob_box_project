@@ -71,6 +71,9 @@ services:
       - camera:=${SIM_CAMERA:-false}
       - camera_stream_hz:=${SIM_CAMERA_STREAM_HZ:-5}
       - camera_stream_quality:=${SIM_CAMERA_STREAM_QUALITY:-70}
+      # Потолочная камера сима (#5877): сенсор в URDF включает то же SIM_CEILING_CAMERA=true, launch - мост кадра
+      # в /ceiling_camera/image_raw робота (кормушка меток ceiling-camera на Vision Pi, режим сима - hil.sh).
+      - ceiling_camera:=${SIM_CEILING_CAMERA:-false}
     depends_on: !override
       - zenoh-router
 

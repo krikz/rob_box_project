@@ -126,7 +126,7 @@ from rob_box_voice.observability import is_metrics_enabled, start_metrics_server
 from . import robot_profile
 from .core import chat_reply
 from .core import dialog_v2_parity as parity
-from .core import echo_window, greeting_window, identity_question, plan_host
+from .core import echo_window, greeting_window, identity_question, mind_feed, plan_host
 from .core.backlog_voice import note_backlog_voice
 from .core.dialog_metrics import llm_metrics, record_interrupt
 from .core.provider_reporter import ProviderStateReporter, on_provider_states, reporter_context
@@ -697,6 +697,8 @@ class DialogNode(Node):
             llm, functools.partial(publish_provider_states, make_publisher(self)), self._speak_direct
         )
         self._warm = WarmVoices()  # прогретые голоса без имени: просьба назваться в подхвате (Шифу 05.11)
+        # #5895: лента «что в голове у робота» для экрана мостика — события хода, поверх e2e-БД (если открыта).
+        self._mind = mind_feed.MindFeed(_mind_publisher(self), "personality", log=self.get_logger().warning)
         self._engine = TurnEngine(
             self._session,
             self._ports,
@@ -704,7 +706,7 @@ class DialogNode(Node):
             sections=self._sections,
             voices=voices,
             turn_log=TurnLog(on_outcome=self._shift.outcome),  # исходы — в смену
-            events=self._open_events(),
+            events=self._mind.wrap(self._open_events()),
             log=_RosLog(self.get_logger()),
             sing=sing,
             phrase_voice=self._speakers.resolve,  # голос фразы по её id (#4141)
@@ -773,6 +775,7 @@ class DialogNode(Node):
         if isinstance(decision, NotAddressed):
             greeting_window.not_a_reply(self, heard)  # окно после приветствия открыто, а фраза не ответ (#3776)
             self._backlog.add(heard)
+            self._mind.heard(heard.text, decision.reason)  # #5895: услышано, но не роботу
             voice = self._speakers.peek(uid) if uid else None
             if voice is not None:  # биометрия успела раньше STT: автор фразы — её голос, не нынешний собеседник
                 note_backlog_voice(self, uid, voice)
@@ -994,13 +997,19 @@ class DialogNode(Node):
         old = getattr(self._engine, "_events", None)
         if old is not None:
             old.close()
-        self._engine._events = self._open_events()
+        self._engine._events = self._mind.wrap(self._open_events())
         self.get_logger().info(f"🧪 [e2e] e2e-БД: {self._engine_events_state()}")
 
     def shutdown(self) -> None:
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(timeout=5.0)
         self._package_logs.close()
+
+
+def _mind_publisher(node: Any) -> Callable[[str], None]:
+    """Издатель ленты ``/dialog/mind`` (#5895): строка JSON → ``std_msgs/String``."""
+    pub = node.create_publisher(String, mind_feed.TOPIC, 10)
+    return lambda message: pub.publish(String(data=message))
 
 
 class _RosLog:

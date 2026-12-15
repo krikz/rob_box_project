@@ -164,10 +164,10 @@ def _align_dead_warning(
 def _mixed_gallery_warning(mixed: Sequence[Sequence[Any]], log_stats_calls: int) -> Optional[str]:
     """Текст предупреждения «в записи с именем смешаны разные лица», если пора его печатать (issue #5803).
 
-    ``mixed`` — ``FaceStore.stats()['mixed_named']``: ``(person_id, имя, минимум попарного сходства, векторов)``,
-    худшая запись первой. На роботе 14.12.2026 так выглядели «Михаил» (минимум 0,01 при медиане 0,52) и «Виктор»
-    (0,17): сводка печатала одно число ``gallery_cohesion`` на всю базу, и порча была видна только ручным разбором
-    галереи. Запись с именем, в которой не один человек, называет этим именем посторонних.
+    ``mixed`` — ``FaceStore.stats()['mixed_named']``: ``(person_id, имя, сходство двух самых непохожих групп
+    векторов, векторов)``, худшая запись первой (``face_store.mixed_named``). Запись с именем, в которой не один
+    человек, называет этим именем посторонних; разброс поз одного человека (профиль, запрокинутая голова) сюда не
+    попадает - по нему 14-15.12.2026 ложно помечались «Михаил» и «Виктор».
 
     Троттлинг — как у :func:`_align_dead_warning`: первая сводка и затем каждые
     :data:`ALIGN_DEAD_WARNING_PERIOD_CALLS` сводок.
@@ -175,12 +175,12 @@ def _mixed_gallery_warning(mixed: Sequence[Sequence[Any]], log_stats_calls: int)
     if not mixed or log_stats_calls % ALIGN_DEAD_WARNING_PERIOD_CALLS != 1:
         return None
     named = '; '.join(
-        f'«{name}» ({str(person_id)[:8]}) - минимум попарного сходства {low:.2f} при {count} векторах'
-        for person_id, name, low, count in mixed
+        f'«{name}» ({str(person_id)[:8]}) - две группы векторов похожи друг на друга на {between:.2f} при {count} векторах'
+        for person_id, name, between, count in mixed
     )
     return (
         f'[лицо] галерея: в записи с именем, похоже, смешаны разные лица: {named}. Такая запись называет этим '
-        'именем посторонних. Сброс векторов (имя и снимок остаются): '
+        'именем посторонних. Проверить по снимкам встреч; сброс векторов (имя и снимок остаются): '
         'scripts/maintenance/face_store_admin.py reset-gallery <person_id> (issue #5803).'
     )
 

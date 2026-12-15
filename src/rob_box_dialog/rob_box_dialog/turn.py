@@ -2284,6 +2284,12 @@ async def settle(engine: "TurnEngine") -> None:
         await asyncio.gather(*tuple(engine.chains), return_exceptions=True)
 
 
+def command_tools(result: Any) -> List[str]:
+    """Имена тулов команды модели для события ``command`` (лента «что в голове у робота», rob_box_project#5895):
+    без аргументов - параметры тулов могут нести лишнее; у невалидной команды действий нет - пусто."""
+    return [call.tool for call in getattr(result, "actions", ())]
+
+
 def start_chain(engine: "TurnEngine", turn: _Turn, cmd: Command, actions: Sequence[ToolCall],
                 snap: SessionSnapshot) -> None:
     """Вереница (ADR-0165 §3): фраза плана - речь модели, если она есть и ничего не утверждает сделанным, иначе план
@@ -2307,10 +2313,24 @@ def start_chain(engine: "TurnEngine", turn: _Turn, cmd: Command, actions: Sequen
                      f"{f', реплик остановок {stops}' if stops else ''}"
                      f"{f', поручений по приезде {briefs}' if briefs else ''} turn={turn.turn_id}")
     engine._say(turn, text, cmd.voice, cmd.expression.emotion)
+    chain_event(engine, turn, "plan", text, task=chain.task, steps=chain_steps(chain))
     chain_run = ChainRun(turn)
     task = asyncio.ensure_future(run_chain(engine, chain_run, chain, snap))
     engine.chains[task] = chain_run
     task.add_done_callback(lambda done: chain_over(engine, done))
+
+
+def chain_steps(chain: "action_chain.Chain") -> List[str]:
+    """Шаги вереницы для события ``chain`` (лента «что в голове у робота», rob_box_project#5895): имя точки шага, у
+    шага без точки - имя тула. Без аргументов."""
+    return [action_chain.step_label(step.call) or step.call.tool for step in chain.steps]
+
+
+def chain_event(engine: "TurnEngine", turn: _Turn, phase: str, text: str = "", **data: Any) -> None:
+    """Событие вереницы в события хода (``TurnEngine._events``; rob_box_project#5895): ``plan`` - план и шаги,
+    ``step`` - шаг кончился (его номер, тул, точка, статус), ``end`` - итог (статусы шагов, погасили ли, вышел ли
+    срок; ``text`` - фраза итога). Только имена тулов и точек: параметры тулов в ленту не идут."""
+    engine._event("chain", turn, text=text, data={"phase": phase, **data})
 
 
 def chain_over(engine: "TurnEngine", done: Any) -> None:
@@ -2371,7 +2391,8 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
     исходу владельца (``action_chain.step_status``, ``StepOutcome.cut``). Шаги уходят в эпохе вереницы: после
     «замолчи» - в новой (:func:`steer_chains`). Сделанный шаг говорит свою реплику остановки
     (:func:`say_at_stop`) и исполняет поручение по приезде ходом модели (:func:`brief_at_stop`), следующий ждёт
-    конца их слов и разговора, что начался со слов хода остановки (:func:`talk_at_stop`). Итог - :func:`close_chain`."""
+    конца их слов и разговора, что начался со слов хода остановки или с вопроса в готовой реплике
+    (:func:`talk_at_stop`, :func:`asked_at_stop`). Итог - :func:`close_chain`."""
     turn = chain_run.turn
     outcomes: List[action_chain.StepOutcome] = []
     gone = timed_out = False
@@ -2383,33 +2404,44 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
             continue
         outcome = await _chain_step(engine, turn, step, replace(snap, epoch=turn.epoch), f"{turn.turn_id}/c{k}")
         cut = _halted(engine, chain_run)
-        said = outcome.status == "done" and not cut and await say_at_stop(engine, chain_run, step)
-        told = outcome.status == "done" and not cut and await brief_at_stop(engine, chain_run, step)
-        await talk_at_stop(engine, chain_run, told or ())
+        arrived = outcome.status == "done" and not cut
+        said = await say_at_stop(engine, chain_run, step) if arrived else ()
+        told = await brief_at_stop(engine, chain_run, step) if arrived else ()
+        await talk_at_stop(engine, chain_run, told or asked_at_stop(step, said))
         outcomes.append(replace(outcome, cut=cut, said=bool(said or told)))
+        chain_event(engine, turn, "step", n=k + 1, tool=step.call.tool, place=action_chain.step_label(step.call),
+                    status=outcome.status)
         gone = outcome.status not in ("done", "pending") and kn.CHAIN_CLASSES[step.cls].stops_rest
     close_chain(engine, chain_run, outcomes, timed_out=timed_out)
 
 
-async def say_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action_chain.Step") -> bool:
+async def say_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action_chain.Step") -> Tuple[str, ...]:
     """Реплика остановки (rob_box_project#5756): слова модели, что стояли в команде сразу за шагом
     (``ToolCall.say``), звучат, когда шаг сделан - робот приехал. Следующий шаг ждёт сначала начала реплики, потом её
     конца (:func:`stop_speech_over`): синтез и очередь могут занять больше самой реплики (стенд этажа 14.12.2026:
     MiniMax не дал звук за 8,4 с, «Бугагашеньки!» сказал запасной синтез через 15 с после приезда - срок по одной
     длине текста к тому времени вышел, и робот поехал бы дальше раньше своих слов). Событие потеряно - маршрут не
     встаёт; вереницу погасили (стоп Tier-1 рвёт и реплику) - не ждёт вовсе. В тишине (В4: объезд идёт молча) реплика не
-    звучит. Канал, где реплика доставлена сразу (чат), журнал звучащей не держит - ждать нечего. ``True`` - реплика
-    отдана владельцу речи."""
+    звучит. Канал, где реплика доставлена сразу (чат), журнал звучащей не держит - ждать нечего. Возвращает реплику
+    (``speech_id``), отданную владельцу речи; пусто - не звучала."""
     turn, text = chain_run.turn, step.call.say
     if not text or engine.session.snapshot.top("Silence") is not None:
-        return False
+        return ()
     speech_id = engine._say(turn, text)
     if speech_id is None:
-        return False
+        return ()
     waited, sounded = await speech_out(engine, chain_run, speech_id, len(text))
     engine._log.info(f"{LOG_MARK} вереница: реплика остановки {step.call.tool} {len(text)} зн., ждал её {waited:.1f} с, "
                      f"из них звучала {sounded:.1f} с turn={turn.turn_id}")
-    return True
+    return (speech_id,)
+
+
+def asked_at_stop(step: "action_chain.Step", said: Sequence[str]) -> Tuple[str, ...]:
+    """Готовая реплика остановки, после которой ждать ответа (стенд этажа 15.12.2026 15:17Z: коммивояжёр сказал
+    в столовой «… Последний экземпляр. Берёте?» и уехал, не дождавшись ответа, хотя в задании было «жди ответа»):
+    реплика с вопросом (``stop_talk.asks``) ждёт его, как слова хода остановки (:func:`talk_at_stop`); без вопроса
+    (гид рассказал историю) - нет, маршрут едет дальше. ``said`` - реплика, что прозвучала (:func:`say_at_stop`)."""
+    return tuple(said) if said and stop_talk.asks(step.call.say) else ()
 
 
 async def speech_out(engine: "TurnEngine", chain_run: ChainRun, speech_id: str, chars: int) -> Tuple[float, float]:
@@ -2597,6 +2629,8 @@ def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[ac
     сделано и каждый шаг сказал свою реплику остановки (``action_chain.summary``): тогда фразы нет."""
     turn, now = chain_run.turn, engine.session.snapshot.epoch
     said = action_chain.summary(outcomes, stopped=chain_run.stop_epoch is not None, timed_out=timed_out)
+    chain_event(engine, turn, "end", said, statuses=[o.status for o in outcomes],
+                stopped=chain_run.stop_epoch is not None, timed_out=timed_out)
     if chain_run.stop_epoch == now:
         turn.epoch = now
     quiet = turn.epoch != now or engine.session.snapshot.top("Silence") is not None
@@ -3047,7 +3081,8 @@ class TurnEngine:
             if self._stale(turn, "answer"):
                 return
             data = answer.result.reason if isinstance(answer.result, Invalid) else None
-            self._event("command", turn, data={"provider": answer.provider, "valid": data is None, "reason": data})
+            self._event("command", turn, data={"provider": answer.provider, "valid": data is None, "reason": data,
+                                               "tools": command_tools(answer.result)})
             result = silence_insisted(answer.result)
             more = await act_on_result(self, turn, result, snap, last)
             if more is None:
@@ -3233,7 +3268,7 @@ class TurnEngine:
             self._log.warning(f"{LOG_MARK} e2e-событие {kind} не записано: {exc}")
 
 
-__all__ = ["ASK_MARK", "Answer", "ChainRun", "close_chain", "settle", "start_chain", "steer_chains", "run_chain", "LOG_MARK", "Ports", "RECENT_ACTIONS", "RECENT_UNADDRESSED", "BACKGROUND_SINCE_REPLY",
+__all__ = ["ASK_MARK", "Answer", "ChainRun", "chain_event", "chain_steps", "close_chain", "command_tools", "settle", "start_chain", "steer_chains", "run_chain", "LOG_MARK", "Ports", "RECENT_ACTIONS", "RECENT_UNADDRESSED", "BACKGROUND_SINCE_REPLY",
            "BACKGROUND_SUMMARY", "SAD_FACE", "Shown", "TurnEngine", "answer_recognized", "command_face", "command_form", "done_expression",
            "asked_voice", "finish_stage", "hand_perform", "held_expression", "host_sections", "shown_face",
            "foreign_keys", "invalid_emotion", "outcome_phrase", "over_ordered_music", "owed_reason", "query_answer",

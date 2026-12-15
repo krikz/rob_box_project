@@ -455,7 +455,12 @@ class ControllerHalt:
         kind = CANCEL_CONFIRMED if CANCEL_CONFIRMED in kinds else kinds[-1]
         log = self._node.get_logger()
         line = f"#4435 halt контроллера ({reason}): отмена follow_path {kinds} -> {kind}, ноль в {zero_topic}"
-        (log.warning if kind == CANCEL_CONFIRMED else log.info)(line)
+        # Важность — двумя строками вызова: rclpy помнит её за местом вызова и на смену бросает ValueError
+        # «Logger severity cannot be changed between calls» (стенд 15.12: stop_navigation в пути упал после halt без цели).
+        if kind == CANCEL_CONFIRMED:
+            log.warning(line)
+        else:
+            log.info(line)
         return kind
 
     def _cancel_round(self) -> str:

@@ -319,11 +319,15 @@ class FaceNode(Node):
     def _log_metrics(self, now: float) -> None:
         dt = now - self._metrics_at
         n = max(1, self._frames)
-        level = self.get_logger().warn if self._peak_ma - IDLE_MA > SCENE_LIT_LIMIT_MA else self.get_logger().info
-        level(f'face.metrics scene={self.director.key} fps={self._frames / dt:.1f} '
-              f'render_ms_avg={self._render_sum / n:.2f} render_ms_max={self._render_ms:.2f} '
-              f'panels_per_s={(self.panels.sent - self._sent_at) / dt:.1f} '
-              f'msgs_per_s={(self.panels.messages - self._msgs_at) / dt:.1f} face.peak_ma={self._peak_ma:.0f}')
+        line = (f'face.metrics scene={self.director.key} fps={self._frames / dt:.1f} '
+                f'render_ms_avg={self._render_sum / n:.2f} render_ms_max={self._render_ms:.2f} '
+                f'panels_per_s={(self.panels.sent - self._sent_at) / dt:.1f} '
+                f'msgs_per_s={(self.panels.messages - self._msgs_at) / dt:.1f} face.peak_ma={self._peak_ma:.0f}')
+        # Важность — двумя строками вызова: rclpy помнит её за местом вызова и на смену бросает ValueError.
+        if self._peak_ma - IDLE_MA > SCENE_LIT_LIMIT_MA:
+            self.get_logger().warn(line)
+        else:
+            self.get_logger().info(line)
         self._reset_metrics(now)
 
 

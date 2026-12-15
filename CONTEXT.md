@@ -136,6 +136,10 @@ Runbook — `docs/runbooks/hil-checks.md`.
 и ошибка позы считается как правда Gazebo против `map → base_footprint` (`rob_box_sim.loc_metrics`).
 Итоги — `docs/research/2026-11-09-sim-localization-restart.md`.
 
+**Раскладка потолочных меток** — файл `<имя>.tags.json` рядом с миром Gazebo (#5877). Для каждого ID AprilTag
+36h11 заданы центр рисунка `x, y, z` в метрах системы `world` и курс его верха `yaw` в радианах от +X к +Y.
+Генератор `rob_box_sim.stage_people --ceiling-tags` строит раскладку и видимые метки из одних координат.
+
 **Сухой стенд** — ход диалога v2 без робота: консоль (`chat.py`) или сухой марафон (`dry_marathon.py`).
 Первый шаг проверки логики; робот нужен только для звука, STT и TTS.
 

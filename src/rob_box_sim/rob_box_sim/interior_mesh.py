@@ -114,8 +114,8 @@ class Interior:
         self.batches = {}
         self.new_year = new_year
 
-    def quad(self, finish, a, b, c, d):
-        name, uv = _region(finish)
+    def quad(self, finish, a, b, c, d, *, uv=None):
+        name, uv = _region(finish) if uv is None else (finish, uv)
         if name not in self.batches:
             self.batches[name] = _Batch()
         self.batches[name].add((a, b, c, d), uv)

@@ -30,6 +30,16 @@ describe("bridgeHotkey", () => {
     expect(bridgeHotkey(ev("k", "KeyL"))).toBeNull();
   });
 
+  it("U — экран «ГОЛОВА» (#5895), в русской раскладке это «Г»; с Ctrl/Cmd/Alt и автоповтор — браузеру", () => {
+    expect(bridgeHotkey(ev("u", "KeyU"))).toBe("mind_panel");
+    expect(bridgeHotkey(ev("г", "KeyU"))).toBe("mind_panel");
+    expect(bridgeHotkey(ev("U", "KeyU", { shiftKey: true }))).toBe("mind_panel");
+    expect(bridgeHotkey(ev("u", "KeyU", { ctrlKey: true }))).toBeNull();
+    expect(bridgeHotkey(ev("u", "KeyU", { metaKey: true }))).toBeNull();
+    expect(bridgeHotkey(ev("u", "KeyU", { altKey: true }))).toBeNull();
+    expect(bridgeHotkey(ev("u", "KeyU", { repeat: true }))).toBeNull();
+  });
+
   it("P with Ctrl/Cmd/Alt is left to the browser (print etc.); autorepeat ignored", () => {
     expect(bridgeHotkey(ev("p", "KeyP", { ctrlKey: true }))).toBeNull();
     expect(bridgeHotkey(ev("p", "KeyP", { metaKey: true }))).toBeNull();

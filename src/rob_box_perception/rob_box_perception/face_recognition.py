@@ -145,7 +145,7 @@ except ImportError:
 
 from rob_box_perception import face_voice_binding as fvb
 from rob_box_perception.face_epithet import NO_NAMER
-from rob_box_perception.face_frontality import encounter_gate, estimate_pose
+from rob_box_perception.face_frontality import encounter_gate, estimate_pose, frame_identity
 from rob_box_perception.face_refine import TrackRefiner, refine_for, resnap_for
 from rob_box_perception.face_tracker import FaceObservation, FaceTracker
 
@@ -469,7 +469,7 @@ class FaceRecognizer:
         )
 
         # 1. Кто в кадре — на каждом кадре, только чтение.
-        person_ids = self._annotate_identities(detections, embeddings)
+        person_ids = self._annotate_identities(detections, embeddings, frame_w, frame_h)
         self._binding.note_frame(ts, person_ids, [
             fvb.mouth_ratio(det.get('landmarks'), frame_w, frame_h) for det in detections
         ])
@@ -767,11 +767,15 @@ class FaceRecognizer:
         self,
         detections: List[Dict[str, Any]],
         embeddings: List[Any],
+        frame_w: int = 0,
+        frame_h: int = 0,
     ) -> List[Optional[str]]:
         """Заполнить ``embedding_id``/``display_name`` — только чтение.
 
         Хранилище здесь НЕ пишет: запись — событие уровня Встречи
-        (ADR-0123 §3), а не кадра.
+        (ADR-0123 §3), а не кадра. Лицо не анфас называем только при сходстве
+        от ``face_frontality.MIN_NONFRONTAL_SIMILARITY`` (#5803: профиль чужого
+        человека совпал с профильными векторами знакомого на 0,64).
         """
         person_ids: List[Optional[str]] = []
         for idx, det in enumerate(detections):
@@ -780,7 +784,7 @@ class FaceRecognizer:
                 person_ids.append(None)
                 continue
             try:
-                match = self._store.identify(emb)
+                match = frame_identity(self._store.identify(emb), det.get('landmarks'), frame_w, frame_h)
             except Exception as exc:  # noqa: BLE001
                 self._log('warn', f'FaceStore.identify failed: {exc!r}')
                 person_ids.append(None)

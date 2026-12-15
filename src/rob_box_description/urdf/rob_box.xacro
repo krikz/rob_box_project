@@ -562,6 +562,50 @@
 		</sensor>
 	</gazebo>
 	</xacro:if>
+	<!-- Сим: потолочная камера (#5877) - метки AprilTag на потолке мира стенда. Только при sim_ceiling_camera:=true    -->
+	<!-- (по умолчанию - переменная окружения SIM_CEILING_CAMERA, иначе false): рендер дорог, RTF без неё не трогаем.    -->
+	<!-- Камера Gazebo смотрит по +X своего кадра, верх картинки - его +Z, вправо - его -Y. Поза rpy (pi, -pi/2, 0)       -->
+	<!-- от ceiling_camera_link ставит ось вверх (+Z base_link), верх кадра - вперёд (+X), вправо - влево (+Y): как у     -->
+	<!-- оптического кадра настоящей камеры (ceiling_camera_optical_frame, optical_rpy "0 0 1.5708" выше).               -->
+	<!-- Внутренние параметры - калибровка 11.12.2026 (docker/vision/config/ceiling-camera/ceiling_camera.yaml, 640x480):  -->
+	<!-- HFOV 2*atan(320/1350.92) = 0.4652 рад; fx, fy, cx, cy - в <lens><intrinsics>. Дисторсии нет: у робота k1 -0.41,   -->
+	<!-- apriltag_node её не учитывает - сим здесь честнее робота. Кадр mono8 (L8): кормушка меток ceiling_tag_feed его     -->
+	<!-- берёт как есть, а по сети стенда идёт 0.3 МБ на кадр, а не 0.9 (RGB). Темы - как у usb_cam робота:               -->
+	<!-- /ceiling_camera/image_raw и /ceiling_camera/camera_info (мост - sim.launch.py ceiling_camera:=true).              -->
+	<!-- near 0.05 м: сенсор внутри меша корпуса камеры (camera_rpi.stl); до потолка мира стенда ~2.5 м.                  -->
+	<xacro:arg name="sim_ceiling_camera" default="$(optenv SIM_CEILING_CAMERA false)"/>
+	<xacro:if value="${'$(arg sim_ceiling_camera)'.lower() in ('true', '1')}">
+	<gazebo reference="ceiling_camera_link">
+		<sensor name="ceiling_camera_sensor" type="camera">
+			<always_on>1</always_on>
+			<update_rate>$(optenv SIM_CEILING_CAMERA_HZ 5)</update_rate>
+			<pose>0 0 0 3.141592653589793 -1.5707963267948966 0</pose>
+			<topic>ceiling_camera/image_raw</topic>
+			<ignition_frame_id>ceiling_camera_optical_frame</ignition_frame_id>
+			<camera>
+				<horizontal_fov>0.4652</horizontal_fov>
+				<image>
+					<width>640</width>
+					<height>480</height>
+					<format>L8</format>
+				</image>
+				<clip>
+					<near>0.05</near>
+					<far>10</far>
+				</clip>
+				<lens>
+					<intrinsics>
+						<fx>1350.924866</fx>
+						<fy>1349.091818</fy>
+						<cx>331.561503</cx>
+						<cy>211.273143</cy>
+						<s>0</s>
+					</intrinsics>
+				</lens>
+			</camera>
+		</sensor>
+	</gazebo>
+	</xacro:if>
 	<!-- Сим: камера съёмки «за роботом» (#5773). Только при sim_chase_camera:=true (по умолчанию -     -->
 	<!-- переменная окружения SIM_CHASE_CAMERA, иначе false). Звено жёстко стоит позади робота и над    -->
 	<!-- ним и смотрит на точку перед роботом на полу. Кадры сенсор пишет на диск сам (<save>): в ROS  -->

@@ -355,22 +355,21 @@ def test_log_stats_prints_no_third_line_when_the_gates_saw_nothing_new(samples):
 
 
 # ---------------------------------------------------------------------------
-# Предупреждение «в записи с именем смешаны разные лица» (issue #5803): сводка
-# печатала одно число ``gallery_cohesion`` на всю базу, и запись «Михаил»
-# (минимум попарного сходства 0,01 при медиане 0,52) была видна только
-# ручным разбором галереи.
+# Предупреждение «в записи с именем смешаны разные лица» (issue #5803): две
+# группы векторов одной галереи почти без сходства между собой. Разброс поз
+# одного человека (профиль, запрокинутая голова) сюда не попадает.
 # ---------------------------------------------------------------------------
 
-MIXED_5803 = [('c9e72ad7-1f1e-4c0c-9d2b-000000000001', 'Михаил', 0.0123, 16),
-              ('77fd27a6-2a2b-4d0d-8e3c-000000000002', 'Виктор', 0.1711, 10)]
+MIXED_5803 = [('f00dbabe-1f1e-4c0c-9d2b-000000000001', 'Склейка', 0.0123, 16),
+              ('77fd27a6-2a2b-4d0d-8e3c-000000000002', 'Ближе', 0.1711, 10)]
 
 
-def test_mixed_gallery_warning_names_each_record_with_its_worst_pair():
+def test_mixed_gallery_warning_names_each_record_with_its_groups():
     text = m._mixed_gallery_warning(MIXED_5803, 1)
-    assert '«Михаил» (c9e72ad7) - минимум попарного сходства 0.01 при 16 векторах' in text
-    assert '«Виктор» (77fd27a6) - минимум попарного сходства 0.17 при 10 векторах' in text
-    assert text.index('Михаил') < text.index('Виктор'), 'худшая запись первой - как отдал FaceStore'
-    assert 'reset-gallery' in text and '#5803' in text
+    assert '«Склейка» (f00dbabe) - две группы векторов похожи друг на друга на 0.01 при 16 векторах' in text
+    assert '«Ближе» (77fd27a6) - две группы векторов похожи друг на друга на 0.17 при 10 векторах' in text
+    assert text.index('Склейка') < text.index('Ближе'), 'худшая запись первой - как отдал FaceStore'
+    assert 'reset-gallery' in text and '#5803' in text and 'снимкам встреч' in text
 
 
 def test_mixed_gallery_warning_is_silent_when_nothing_is_mixed():
@@ -389,7 +388,7 @@ def test_log_stats_warns_about_the_mixed_record_from_the_store_stats():
     stats['store']['mixed_named'] = MIXED_5803
     node = _run_log_stats(stats, calls=3)
     mixed = [line for line in node._logger.warning_lines if 'смешаны разные лица' in line]
-    assert len(mixed) == 1 and '«Михаил» (c9e72ad7)' in mixed[0], 'одна строка на первую сводку, не три'
+    assert len(mixed) == 1 and '«Склейка» (f00dbabe)' in mixed[0], 'одна строка на первую сводку, не три'
 
 
 def test_log_stats_says_nothing_about_galleries_when_the_store_has_none_mixed():

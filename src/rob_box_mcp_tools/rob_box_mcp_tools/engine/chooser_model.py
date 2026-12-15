@@ -274,7 +274,12 @@ def chain_from_env(mode: str, env: Mapping[str, str], log: Callable[[], Any],
     names = " → ".join([label for label, _s in stages] + ["code"])
     deadlines = {STAGE_LABELS[k]: STAGE_DEADLINE_MS[k] for k in CHOOSER_MODES[mode]}
     note = f"; без ключа/конфига: {', '.join(missing)}" if missing else ""
-    (log().warning if missing else log().info)(f"🎲 [chooser] режим {mode}: {names}{note}")
+    # Важность — двумя строками вызова: rclpy помнит её за местом вызова и на смену бросает ValueError.
+    line = f"🎲 [chooser] режим {mode}: {names}{note}"
+    if missing:
+        log().warning(line)
+    else:
+        log().info(line)
     return DeterministicChooser(ChainModel(stages, log, deadlines=deadlines))
 
 

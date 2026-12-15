@@ -26,6 +26,14 @@
 // страница в фоне (state/viewer_presence.ts): всё, кроме служебных потоков,
 // на это время отписано. Настройки пульта при этом не меняются и не
 // сохраняются как «выключено»: вернулся оператор — вернулись те же подписки.
+//
+// Тишина (issue #5889). Подписка подтверждена, а кадров нет: камера на роботе
+// выключена или не отвечает (в HIL настоящую камеру гасит hil.sh, а камеры
+// сима может не быть). Раньше экран оставался чёрным или с замёрзшим
+// последним кадром. Теперь менеджер считает, сколько молчит каждый
+// подписанный поток, и через `SILENT_PLACEHOLDER_AFTER_MS` на экранах
+// видеопотока встаёт «НЕТ КАДРОВ». Считается только пока подписка стоит на
+// сервере: выключенный поток, ожидание и разрыв связи тишиной не считаются.
 
 import { streamTitle } from "./bridge_words";
 
@@ -48,6 +56,12 @@ export interface StreamConfig {
 
 /** Шаги частоты, по которым крутит кнопка «rate» на панели. */
 export const RATE_STEPS: readonly (number | null)[] = [null, 15, 10, 5, 2, 1];
+
+/**
+ * Включённый видеопоток молчит дольше — на его экранах «НЕТ КАДРОВ» (issue #5889). Самая редкая частота пульта —
+ * 1 Гц (`RATE_STEPS`), так что живой поток сюда не попадает; камера, которая сама шлёт реже раза в 5 с, — уже беда.
+ */
+export const SILENT_PLACEHOLDER_AFTER_MS = 5000;
 
 export interface SubscriptionTransport {
   /** `maxWidth === null` — кадр как есть (поле max_width в SUBSCRIBE не шлём), issue #5788. */
@@ -72,6 +86,13 @@ export interface StreamView {
   kbps: number;
   /** Кадров в секунду (EMA). */
   fps: number;
+  /**
+   * Сколько подписанный поток уже молчит, мс (issue #5889). Нет поля или 0 — кадры идут, либо подписки сейчас нет
+   * (поток выключен, ожидание, нет связи).
+   */
+  silentMs?: number;
+  /** Когда началась тишина — время страницы, мс от эпохи; `null`/нет поля — поток не молчит. */
+  silentSinceMs?: number | null;
 }
 
 export interface SubscriptionsView {
@@ -121,20 +142,34 @@ export function profileConfig(
 /** Служебный поток: включён всегда, без лимита. */
 const SERVICE_CONFIG: Readonly<StreamConfig> = Object.freeze({ enabled: true, maxHz: null });
 
+/** «ЧЧ:ММ:СС» по часам страницы: время на заглушке не меняется каждую секунду — текстура не перезаливается. */
+export function clockText(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 /**
- * Текст заглушки на экране выключенного видеопотока; `null` — поток
- * включён (или это не видео / топика нет). Первая строка — крупно. Поток назван словами оператора
- * (issue #5837), а не именем каталога.
+ * Текст заглушки на экране видеопотока; `null` — показываем видео (или это не видео / топика нет). Первая строка —
+ * крупно. Поток назван словами оператора (issue #5837), а не именем каталога.
+ *
+ * «ПОТОК ВЫКЛЮЧЕН» — поток выключен на пульте. «НЕТ КАДРОВ» — включён и подписан, но молчит дольше
+ * `SILENT_PLACEHOLDER_AFTER_MS` (issue #5889). Выключенный поток важнее: его тишина ожидаема.
  */
 export function videoPlaceholderLines(view: SubscriptionsView, topic: string): string[] | null {
   const s = view.streams.find((x) => x.topic === topic);
-  if (!s || !s.video || s.enabled) return null;
-  return [
-    "ПОТОК ВЫКЛЮЧЕН",
-    `профиль «${PROFILE_LABELS[view.profile]}»`,
-    streamTitle(topic),
-    "включить: панель «ПОТОКИ» (клавиша P)"
-  ];
+  if (!s || !s.video) return null;
+  if (!s.enabled) {
+    return [
+      "ПОТОК ВЫКЛЮЧЕН",
+      `профиль «${PROFILE_LABELS[view.profile]}»`,
+      streamTitle(topic),
+      "включить: панель «ПОТОКИ» (клавиша P)"
+    ];
+  }
+  const since = s.silentSinceMs ?? null;
+  if ((s.silentMs ?? 0) < SILENT_PLACEHOLDER_AFTER_MS || since === null) return null;
+  return ["НЕТ КАДРОВ", streamTitle(topic), `молчит с ${clockText(since)}`, "поток включён: кадр появится сам"];
 }
 
 /** Следующий шаг частоты по кругу (неизвестное значение → «без лимита»). */
@@ -148,6 +183,16 @@ interface Meter {
   frames: number;
   kbps: number;
   fps: number;
+  /** Тишина подписанного потока, мс (issue #5889). */
+  silentMs: number;
+  /** Начало тишины, мс от эпохи; `null` — не молчит. */
+  silentSinceMs: number | null;
+}
+
+/** Поток не молчит: кадр пришёл, подписки нет или она только что поставлена. */
+function resetSilence(m: Meter): void {
+  m.silentMs = 0;
+  m.silentSinceMs = null;
 }
 
 interface Persisted {
@@ -238,7 +283,16 @@ export class SubscriptionManager {
       .map((topic) => {
         const c = this.configs.get(topic)!;
         const m = this.meters.get(topic)!;
-        return { topic, video: isVideoTopic(topic), enabled: c.enabled, maxHz: c.maxHz, kbps: m.kbps, fps: m.fps };
+        return {
+          topic,
+          video: isVideoTopic(topic),
+          enabled: c.enabled,
+          maxHz: c.maxHz,
+          kbps: m.kbps,
+          fps: m.fps,
+          silentMs: m.silentMs,
+          silentSinceMs: m.silentSinceMs
+        };
       });
     let totalKbps = 0;
     for (const m of this.meters.values()) totalKbps += m.kbps;
@@ -351,6 +405,8 @@ export class SubscriptionManager {
   detach(): void {
     this.transport = null;
     this.applied.clear();
+    // Без связи молчит всё — это показывает строка связи, а не «НЕТ КАДРОВ» на каждом экране.
+    for (const m of this.meters.values()) resetSilence(m);
   }
 
   // ─────────────── счётчик трафика ───────────────
@@ -360,19 +416,25 @@ export class SubscriptionManager {
     if (!m) return;
     m.bytes += bytes;
     m.frames += 1;
+    // Кадр после долгой тишины снимает «НЕТ КАДРОВ» сразу, а не на следующем тике: пока заглушка висит, панель
+    // отбрасывает кадры (VideoPanel.setPlaceholder), и первые кадры ожившей камеры пропали бы.
+    const placeholderShown = m.silentMs >= SILENT_PLACEHOLDER_AFTER_MS;
+    resetSilence(m);
+    if (placeholderShown) this.emit();
   }
 
-  /** Раз в ~секунду: пересчитать EMA по накопленному с прошлого тика. */
+  /** Раз в ~секунду: пересчитать EMA по накопленному с прошлого тика и тишину подписанных потоков. */
   tick(nowMs: number): void {
     const prev = this.lastTickMs;
     this.lastTickMs = nowMs;
     if (prev === null || nowMs <= prev) return;
     const dt = (nowMs - prev) / 1000;
-    for (const m of this.meters.values()) {
+    for (const [topic, m] of this.meters) {
       const kbps = (m.bytes * 8) / 1000 / dt;
       const fps = m.frames / dt;
       m.kbps = this.alpha * kbps + (1 - this.alpha) * m.kbps;
       m.fps = this.alpha * fps + (1 - this.alpha) * m.fps;
+      this.noteSilence(topic, m, prev, nowMs);
       m.bytes = 0;
       m.frames = 0;
     }
@@ -381,6 +443,19 @@ export class SubscriptionManager {
 
   // ─────────────── внутреннее ───────────────
 
+  /**
+   * Тишина потока за интервал тика (issue #5889): только пока подписка стоит на сервере. Начало тишины — начало
+   * первого интервала без кадров: точнее страница не знает, кадр мог прийти в любой момент прошлого интервала.
+   */
+  private noteSilence(topic: string, m: Meter, fromMs: number, toMs: number): void {
+    if (m.frames > 0 || !this.applied.has(topic)) {
+      resetSilence(m);
+      return;
+    }
+    if (m.silentSinceMs === null) m.silentSinceMs = fromMs;
+    m.silentMs += toMs - fromMs;
+  }
+
   private addTopic(topic: string, after?: string): void {
     if (this.configs.has(topic)) return;
     const idx = after !== undefined ? this.order.indexOf(after) : -1;
@@ -388,7 +463,7 @@ export class SubscriptionManager {
     else this.order.push(topic);
     const base = this.currentProfile === "custom" ? "lan" : this.currentProfile;
     this.configs.set(topic, this.configFor(base, topic));
-    this.meters.set(topic, { bytes: 0, frames: 0, kbps: 0, fps: 0 });
+    this.meters.set(topic, { bytes: 0, frames: 0, kbps: 0, fps: 0, silentMs: 0, silentSinceMs: null });
   }
 
   /** Конфиг потока в профиле; служебный поток от профиля не зависит. */
@@ -444,6 +519,8 @@ export class SubscriptionManager {
       if (this.wanted(topic)) continue;
       t.unsubscribe(topic);
       this.applied.delete(topic);
+      const m = this.meters.get(topic);
+      if (m) resetSilence(m);
     }
     for (const topic of this.order) {
       const c = this.configs.get(topic)!;
@@ -451,6 +528,12 @@ export class SubscriptionManager {
       const maxWidth = this.widths.get(topic) ?? null;
       const sent = this.applied.get(topic);
       if (sent && sent.maxHz === c.maxHz && sent.maxWidth === maxWidth) continue;
+      // Новая подписка — тишина с нуля. Смена частоты или ширины кадра (сцена меняет её по размеру панели,
+      // issue #5788) тишину не сбрасывает: иначе у мёртвой камеры заглушка мигала бы от каждого поворота головы.
+      if (!sent) {
+        const m = this.meters.get(topic);
+        if (m) resetSilence(m);
+      }
       t.subscribe(topic, c.maxHz, maxWidth);
       this.applied.set(topic, { maxHz: c.maxHz, maxWidth });
     }

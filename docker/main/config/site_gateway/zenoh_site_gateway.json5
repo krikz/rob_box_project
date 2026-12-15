@@ -153,6 +153,7 @@
           "robots/*/0/voice/speech/event/*/*",
           "robots/*/0/voice/speaker/result/*/*",
           "robots/*/0/voice/tts/provider_state/*/*",
+          "robots/*/0/dialog/mind/*/*",
           "robots/*/0/avatar/state/*/*",
           "robots/*/0/voice/music/state/*/*",
           "robots/*/0/voice/llm_status/*/*",
@@ -167,6 +168,7 @@
         flows: ["ingress"], permission: "allow",
         key_exprs: [
           "robots/*/0/supervisor/execute/*/*",
+          "robots/*/0/rtabmap/rtabmap/get_map/*/*",
           "robots/*/0/navigate_to_pose/_action/**",
         ] },
       // Ответы сервисов и действий; ответ с историей «защёлкнутой» темы несёт ключ самой темы.
@@ -174,6 +176,7 @@
         flows: ["egress"], permission: "allow",
         key_exprs: [
           "robots/*/0/supervisor/execute/*/*",
+          "robots/*/0/rtabmap/rtabmap/get_map/*/*",
           "robots/*/0/navigate_to_pose/_action/**",
           "robots/*/0/avatar/state/*/*",
           "robots/*/0/voice/music/state/*/*",

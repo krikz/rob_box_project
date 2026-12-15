@@ -2,11 +2,14 @@
 """face_frontality.py — можно ли по Встрече ЗАВЕСТИ новую запись лица (ADR-0130 §10.4 п.2).
 
 Дешёвый фикс 1.1 по решению владельца 04.11.2026: «не заводить новую
-запись по нефронтальной встрече или по кадру, где нет лица». Узнавание
-уже существующих записей этот модуль не трогает — он отсекает ТОЛЬКО
-рождение новой записи: нефронтальную Встречу незнакомца не пускает в
-``FaceStore.record_encounter`` (там, ``face_store.py`` ветка «Незнакомец»,
-и рождается запись), а известного человека пускает как раньше.
+запись по нефронтальной встрече или по кадру, где нет лица»: нефронтальную
+Встречу незнакомца модуль не пускает в ``FaceStore.record_encounter`` (там,
+``face_store.py`` ветка «Незнакомец», и рождается запись).
+
+Знакомого по лицу не анфас (#5803) называют только при сходстве от
+``MIN_NONFRONTAL_SIMILARITY`` - и во Встрече (``encounter_gate``), и в имени
+кадра (``frame_identity``): профиль чужого человека совпадал с профильными
+векторами знакомого выше порога имени хранилища.
 
 Откуда фронтальность. Других признаков позы в данных нет: RetinaFace
 (``vision_face_loader._post_process_faces``) отдаёт на детекцию 5 точек
@@ -65,6 +68,13 @@ MIN_EYE_DISTANCE_PX = 2.0
 #: второй детектор (YuNet) лицо нашёл: 5-й процентиль 0,827, 25-й 0,972, медиана 0,997. Порог 0,85 оставляет 94 %
 #: таких снимков и ни одного из трёх фантомов. Знакомых он не касается: их узнают при любой уверенности.
 MIN_BIRTH_CONFIDENCE = 0.85
+
+#: Сходство, с которым знакомого называют по НЕфронтальному лицу (профиль, голова запрокинута или опущена), - порог
+#: дозаписи галереи ``enroll_threshold`` хранилища по умолчанию (#5803). Профильные эмбеддинги разных людей похожи
+#: сильнее фронтальных: 13.12.2026 подросток, отвернувшийся в профиль (лицо 62 px, ``yaw_ratio`` около +3,7 по YuNet),
+#: совпал с профильными векторами записи «Михаил» на 0,639 при пороге имени 0,6 - робот назвал чужого человека.
+#: Анфас называют по прежнему порогу хранилища; ниже этого числа нефронтальное лицо - не имя и не дозапись.
+MIN_NONFRONTAL_SIMILARITY = 0.75
 
 
 # ============================================================================
@@ -143,6 +153,19 @@ def is_frontal(
     return pose is not None and pose.frontal
 
 
+def named_despite_pose(match: Any, frontal: bool) -> bool:
+    """Можно ли назвать знакомого по этому лицу (#5803): ``match`` - совпадение ``FaceStore.identify`` (порог узнавания
+    уже пройден). Анфас - да; не анфас - только при сходстве не ниже :data:`MIN_NONFRONTAL_SIMILARITY`."""
+    return frontal or float(match.similarity) >= MIN_NONFRONTAL_SIMILARITY
+
+
+def frame_identity(match: Any, landmarks: Optional[Sequence[float]], frame_w: int, frame_h: int) -> Any:
+    """Совпадение ``FaceStore.identify`` для одного кадра - или ``None``, если по такой позе имени не даём (#5803)."""
+    if match is None or named_despite_pose(match, is_frontal(landmarks, frame_w, frame_h)):
+        return match
+    return None
+
+
 # ============================================================================
 # Решение по Встрече
 # ============================================================================
@@ -155,6 +178,12 @@ class BirthDecision:
     frontal_frames: int
     considered_frames: int
     reason: str
+
+    @property
+    def frontal(self) -> bool:
+        """Фронтальна ли Встреча по точкам (доля фронтальных кадров не ниже ``MIN_FRONTAL_SHARE``) - независимо от
+        уверенности детектора: ею отсекается только рождение записи."""
+        return self.considered_frames > 0 and self.frontal_frames / self.considered_frames >= MIN_FRONTAL_SHARE
 
 
 def new_record_decision(best_frames: Iterable[Any], mean_confidence: Optional[float] = None) -> BirthDecision:
@@ -225,6 +254,9 @@ def encounter_gate(
       (``identify`` — тот же ``FaceStore.identify``: тот же порог и тот же
       разбор спора, что в ``record_encounter``, но без записи). Незнакомца
       не пишем: новая запись по такой Встрече не рождается.
+    * Знакомый по НЕфронтальной Встрече (#5803) — пишем только при сходстве не ниже
+      :data:`MIN_NONFRONTAL_SIMILARITY`: ниже - ни имени, ни встречи, ни дозаписи галереи (строка в лог).
+      Неуверенный детектор при фронтальных точках - как раньше, знакомого узнаём.
     """
     if encounter.embedding is None:
         # Трек дожил до Встречи, но ни один кадр не дал эмбеддинга. Причину строим из
@@ -241,8 +273,21 @@ def encounter_gate(
             reason=f'Встреча track={encounter.track_id} без эмбеддинга — запись пропущена ({cause}).',
         )
     birth = new_record_decision(encounter.best, getattr(encounter, 'mean_confidence', None))
-    if birth.allowed or identify(encounter.embedding) is not None:
+    if birth.allowed:
         return EncounterGate(record=True)
+    match = identify(encounter.embedding)
+    if match is not None and named_despite_pose(match, birth.frontal):
+        return EncounterGate(record=True)
+    if match is not None:
+        return EncounterGate(
+            record=False, level='info',
+            reason=(
+                f'Встреча track={encounter.track_id}: похоже на «{match.name or str(match.person_id)[:8]}» '
+                f'({float(match.similarity):.2f}), но лицо не анфас (фронтальных {birth.frontal_frames}/'
+                f'{birth.considered_frames}) - ниже {MIN_NONFRONTAL_SIMILARITY:.2f} не называю и в галерею не дописываю '
+                f'(face={encounter.max_face_px:.0f}px).'
+            ),
+        )
     return EncounterGate(
         record=False, suppressed_birth=1, level='info',
         reason=(
