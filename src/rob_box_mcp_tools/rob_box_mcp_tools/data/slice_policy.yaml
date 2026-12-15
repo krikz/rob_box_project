@@ -125,6 +125,8 @@ slices:
   # ``personality``; ``avatar_supervisor`` — через ``operator.speech``.
   operator.speech:
     - say
+    # #5917: задание личности от ТАРС (вопрос-подтверждение кодом, отправка - реплика оператора личности)
+    - personality_task
     - set_voice
     - set_tts_provider
     - list_tts_voices

@@ -126,6 +126,7 @@ from .tools import (
     ContainerStatusTool,
     ReadLogsTool,
     Ros2NodeStatusTool,
+    PersonalityTaskTool,
     SayAloudTool,
     SayTool,
     PeopleListTool,
@@ -960,6 +961,9 @@ class MCPServer(Node):
         self.registry.register(SayTool(self))
         # PR-12b (#3707) — ``say_aloud``: озвучка из чата Telegram, итог по SpeechEvent (срез ``telegram``).
         self.registry.register(SayAloudTool(self))
+        # #5917 — ``personality_task``: задание личности от ТАРС (срез ``operator.speech``), отправка - реплика
+        # оператора в /voice/stt/utterance после «да» оператора (вопрос тула, подтверждает код).
+        self.registry.register(PersonalityTaskTool(self))
         # #4469 — пульт Telegram по лицам (срез ``telegram``): данные и запись у владельца, vision_face /perception/people.
         self.registry.register(PeopleListTool(self))
         self.registry.register(PersonPhotoTool(self))

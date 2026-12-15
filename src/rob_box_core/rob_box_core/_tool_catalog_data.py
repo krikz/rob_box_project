@@ -1561,6 +1561,63 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                           'additionalProperties': False},
         'signature': {'params': ['id'], 'required': ['id'], 'accepts_kwargs': False},
         'skill': ()},
+    {   'llm_visible': False,
+        'operator_visible': True,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'medium',
+        'event_source': '',
+        'name': 'personality_task',
+        'description': 'Поставить задание личности робота: личность сама построит план '
+                       'и выполнит его у людей рядом с роботом - поездки по точкам по '
+                       'порядку, что сказать или сделать на каждой остановке, шутки, '
+                       'продажи, музыка, звуки, битбокс. Звать на «выдай / поставь '
+                       'задание личности», «давай обсудим задание для личности». Пиши '
+                       'задание подробно и по шагам: куда ехать по порядку, что '
+                       'говорить на каждой остановке (найденные шутки и факты - прямо '
+                       'в тексте), когда включать звуки и музыку, ждать ли ответа '
+                       'людей. Без confirm тул только показывает черновик оператору и '
+                       'спрашивает «Отправляю?»; правки оператора - новый вызов с '
+                       'исправленным заданием целиком. Фразу «Отправил …» говорит код '
+                       'по факту: не пиши «отправил» сам.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'task': {   'type': 'string',
+                                                        'description': 'Задание '
+                                                                       'личности '
+                                                                       'целиком, '
+                                                                       'подробно и по '
+                                                                       'шагам (до 2000 '
+                                                                       'знаков), '
+                                                                       'по-русски, от '
+                                                                       'второго лица '
+                                                                       '(«проедь…, в '
+                                                                       'каждом '
+                                                                       'кабинете…»).'},
+                                            'confirm': {   'type': 'boolean',
+                                                           'description': 'true - '
+                                                                          'только '
+                                                                          'после того, '
+                                                                          'как '
+                                                                          'оператор '
+                                                                          'ответил '
+                                                                          '«да» на '
+                                                                          'вопрос '
+                                                                          '«Отправляю '
+                                                                          'личности '
+                                                                          'задание …?» '
+                                                                          '(его задаёт '
+                                                                          'сам тул '
+                                                                          'ответом '
+                                                                          'needs_task_confirmation).',
+                                                           'default': False}},
+                          'required': ['task'],
+                          'additionalProperties': False},
+        'signature': {   'params': ['task', 'confirm'],
+                         'required': ['task'],
+                         'accepts_kwargs': True},
+        'skill': ()},
     {   'llm_visible': True,
         'operator_visible': False,
         'read_only': False,
