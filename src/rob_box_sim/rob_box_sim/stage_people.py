@@ -11,7 +11,8 @@
     python3 -m rob_box_sim.stage_people --world src/rob_box_sim/worlds/building.sdf \
         --out src/rob_box_sim/worlds/local/building_people.sdf --list people.json
 
-Папку ``people/`` с моделями переносим вместе с выходным SDF. Флаг ``--close-up`` сажает собеседников ближе
+Флаг ``--interior`` оформляет этаж для камеры, сохраняя физику и контур стен и мебели на высоте лидара.
+Вместе с SDF переносим ``people/`` и при наличии ``interior/``. Флаг ``--close-up`` сажает собеседников ближе
 к камере для знакомства: у стоящего в 4 м ширина лица в кадре 1280×720 меньше порога vision-face (48 пикселей).
 Имя мира внутри файла остаётся ``building``: сервисы ``/world/building/...`` и точки ``building.goals.yaml`` те же.
 Карты стенда сняты без манекенов - это проверяется стендом, а не здесь (#5773).
@@ -42,7 +43,7 @@ from typing import Optional, Sequence
 from rob_box_sim.geometry2d import Box, Pose2D, signed_distance
 
 from rob_box_sim import building_floor as bf
-from rob_box_sim import stage_mesh
+from rob_box_sim import stage_interior, stage_mesh
 
 Point = tuple[float, float]
 
@@ -591,12 +592,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="куда писать мир с манекенами")
     parser.add_argument("--list", type=Path, help="куда писать список манекенов (JSON)")
     parser.add_argument("--close-up", action="store_true", help="посадить собеседников ближе для знакомства по лицу")
+    parser.add_argument("--interior", action="store_true", help="оформить помещения учебного корпуса для камеры")
     args = parser.parse_args(argv)
     if args.out.resolve() == args.world.resolve():
         raise SystemExit("--out совпадает с --world: исходный мир не переписываем")
     figures = default_figures(args.close_up)
     text = overlay(args.world.read_text(encoding="utf-8"), figures)
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    if args.interior:
+        text = stage_interior.decorate(text, args.world.parent / "interior", args.out, figures)
     stage_mesh.write_assets(args.world, args.out.parent / "people", figures, REFERENCE_HEIGHT - SIT_TOP)
     args.out.write_bytes(text.encode("utf-8"))
     if args.list is not None:
