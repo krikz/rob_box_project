@@ -1165,7 +1165,8 @@ class STTNode(Node):
         Одиночное «тарс» команды не шлёт: следующая фраза шлема идёт ТАРС и без
         слова вызова (``core.operator_wake``, #5891).
         """
-        routed = operator_wake.route(self, text, time.monotonic())
+        spoken = self._echo.journal.sounded(operator_wake.FOLLOWUP_S)  # речь робота, что мог услышать шлем
+        routed = operator_wake.route(self, text, time.monotonic(), spoken)
         if routed.command is None:
             # ADR-0076: side-channel для эмпирического сбора STT-семплов
             # шлема. Никак не меняет маршрутизацию — это side-channel.
