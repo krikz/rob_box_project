@@ -1043,9 +1043,10 @@ def _spoken_outcome(cmd: Command, results: Sequence[ActionResult], agent: str,
         heard = (*heard, told)
     if heard:
         return outcome_phrase(heard)
-    # утверждение «запомнил» без тула: фраза кода, не слова модели (#5128). Диктовка сюда не попадает —
-    # хук хода уже положил тул, и её успех сказал код выше.
-    if fact_dictation.unkept_claim(cmd.speech, cmd.actions):
+    # утверждение «запомнил» без тула, и сказать без него нечего: фраза кода, не слова модели (#5128). Остальное речи
+    # звучит без утверждения (#5864, :func:`_without_unkept_claim`). Диктовка сюда не попадает — хук хода уже положил
+    # тул, и её успех сказал код выше.
+    if fact_dictation.unkept_claim(cmd.speech, cmd.actions) and not fact_dictation.kept_speech(cmd.speech):
         return phrases.text(kn.DONE_CLAIM_PHRASE)
     return None
 
@@ -1055,12 +1056,14 @@ def _content_lines(cmd: Command, agent: str = kn.AGENTS[0], segments: bool = Tru
     """Что звучит из слов модели: реплика или вопрос — только без действий (§4.1), выступление — всегда. У агента с
     текстовым каналом (телеграм, §9.2) реплика при действиях — текст в чат, он не звучит, и правило §4.1 не нужно.
     ``segments=False`` — выступление взял его владелец (``Ports.perform``): сегменты звучат там, не репликами.
-    Успех записи и речь, утверждающая запись, которой не было (:func:`fact_dictation.drop_speech`) — слова модели
-    не звучат (#5166, #5128, #5215, #5221)."""
+    Успех записи и речь о записи, что не вышла (:func:`fact_dictation.drop_speech`) — слова модели не звучат (#5166,
+    #5215, #5221); речь, утверждающая запись без ``memory_save``, звучит без этих предложений (#5128, #5864)."""
     lines: List[Tuple[str, str]] = []
     said = cmd.speech or (cmd.ask.text if cmd.ask is not None else None)
-    if fact_dictation.drop_speech(text, cmd.speech, results) or fact_dictation.unkept_claim(cmd.speech, cmd.actions):
+    if fact_dictation.drop_speech(text, cmd.speech, results):
         said = None
+    elif fact_dictation.unkept_claim(cmd.speech, cmd.actions):
+        said = _without_unkept_claim(cmd.speech)
     if said and (not loud_actions(cmd) or agent == kn.TEXT_CHANNEL_AGENT):
         lines.append((said, cmd.voice or ""))
     elif said:
@@ -1069,6 +1072,15 @@ def _content_lines(cmd: Command, agent: str = kn.AGENTS[0], segments: bool = Tru
         voices = cmd.perform.voice_per_segment or ("",) * len(cmd.perform.segments)
         lines.extend(zip(cmd.perform.segments, voices))
     return lines
+
+
+def _without_unkept_claim(speech: Optional[str]) -> Optional[str]:
+    """Речь без предложений, утверждающих запись без ``memory_save`` (:func:`fact_dictation.kept_speech`), и строка
+    журнала о вырезанном: раньше речь пропадала молча, и разбор живого хода видел только фразу кода (#5864)."""
+    kept = fact_dictation.kept_speech(speech)
+    _LOG.warning(f"{LOG_MARK} речь утверждает запись без memory_save (#5128): звучит {kept[:120]!r} "
+                 f"вместо {str(speech or '')[:200]!r}")
+    return kept or None
 
 
 def hand_perform(ports: Ports, turn_id: str, epoch: int, cmd: Command, log: Any = _LOG) -> Tuple[bool, str]:

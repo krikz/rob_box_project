@@ -127,8 +127,16 @@ def test_plan_must_not_claim_the_arrival():
 
 
 @pytest.mark.parametrize("extra", [{"tool": "stop_navigation"}, {"tool": "stop_navigation", "args": {}}])
-def test_stop_next_to_a_trip_is_still_one_motion_action(extra):
+def test_stop_before_a_trip_is_not_a_route_step(extra):
+    """Стоп перед поездкой шагом маршрута не становится: новая цель сама вытесняет идущую, стоп уходит в ``dropped``
+    (rob_box_project#5862; до 0.7.72 - отказ ``single_action_class``), исполняется одна поездка, вереницы нет."""
     checked = validate(parse({"actions": [extra, trip("лестница")]}), TOOLS)
+    assert isinstance(checked, Command) and [a.tool for a in checked.actions] == [TRIP]
+    assert "actions[0].stop_navigation.stop" in checked.dropped and not ac.runs_as_chain(checked.actions)
+
+
+def test_stop_after_a_trip_is_still_one_motion_action():
+    checked = validate(parse({"actions": [trip("лестница"), {"tool": "stop_navigation"}]}), TOOLS)
     assert isinstance(checked, Invalid) and checked.reason == "single_action_class"
 
 
