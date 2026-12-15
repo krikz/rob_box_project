@@ -49,7 +49,7 @@
 #   SIM_CAMERA_HZ, SIM_CAMERA_WIDTH, SIM_CAMERA_HEIGHT  частота и размер кадра сенсора камеры (5, 640, 360)
 #   SIM_APRILTAG_SIZE  size apriltag_node, м (0.119 — как на роботе; 0.16 — как до 11.03.2026)
 #   SIM_TAG_LINEAR_VARIANCE  вес тега в графе rtabmap (пусто — 0.0001 из rtabmap.launch.py)
-#   SIM_TAG_ANGULAR_VARIANCE  вес ориентации тега, рад² (пусто — 9999 из rtabmap.launch.py: не используется)
+#   SIM_TAG_ANGULAR_VARIANCE  вес ориентации тега, рад² (0.03 — как на роботе; 9999 — умолчание rtabmap.launch.py)
 #   SIM_STALE_NAV2_PLUGIN  allow — nav2 стартует с плагином дерева, собранным из других исходников (#5484)
 #
 # Теги (#4346): мир polygon_tags + SIM_CAMERA=true + профиль tags (apriltag_node):
@@ -178,8 +178,8 @@ services:
       RTABMAP_START_MODE: ${SIM_RTABMAP_MODE:-localization}
       # Вес тега-ориентира (#4346): пусто — как на роботе (0.0001).
       RTABMAP_SIM_TAG_LINEAR_VARIANCE: ${SIM_TAG_LINEAR_VARIANCE:-}
-      # Вес ориентации тега (#5729): пусто — как на роботе (9999, ориентация не используется).
-      RTABMAP_TAG_ANGULAR_VARIANCE: ${SIM_TAG_ANGULAR_VARIANCE:-}
+      # Вес ориентации тега (#5729): по умолчанию как на роботе (0.03); 9999 — умолчание rtabmap.launch.py.
+      RTABMAP_TAG_ANGULAR_VARIANCE: ${SIM_TAG_ANGULAR_VARIANCE:-0.03}
     volumes:
       - sim-maps:/maps
 

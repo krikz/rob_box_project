@@ -82,14 +82,20 @@ def test_tag_variance_flag_only_in_sim():
         assert "SIM_CAMERA" not in _env(svc), name
 
 
-def test_tag_angular_variance_reaches_rtabmap_in_sim_and_on_the_robot_and_is_empty_by_default():
-    """#5729: вес ориентации метки — один переключатель start_rtabmap.sh и для сима, и для робота."""
+def test_tag_angular_variance_reaches_rtabmap_in_sim_and_on_the_robot_with_the_same_default():
+    """#5729: вес ориентации метки — один переключатель start_rtabmap.sh и для сима, и для робота.
+
+    Умолчание — 0.03 рад²: с 9999 (умолчание rtabmap.launch.py) поза в localization поворачивается вокруг метки.
+    Сим по умолчанию — как робот. Прежнее поведение возвращается числом 9999, а не пустой строкой.
+    """
     sim = _env(SIM_COMPOSE["rtabmap"])["RTABMAP_TAG_ANGULAR_VARIANCE"]
-    assert _interpolate(sim, {}) == ""  # пусто = умолчание launch, как на роботе
-    assert _interpolate(sim, {"SIM_TAG_ANGULAR_VARIANCE": "0.03"}) == "0.03"
     robot = _env(MAIN_COMPOSE["rtabmap"])["RTABMAP_TAG_ANGULAR_VARIANCE"]
-    assert _interpolate(robot, {}) == ""  # в бою значение не задано, пока карта при 9999 не проверена
-    assert _interpolate(robot, {"RTABMAP_TAG_ANGULAR_VARIANCE": "0.03"}) == "0.03"
+    assert _interpolate(robot, {}) == "0.03"
+    assert _interpolate(sim, {}) == _interpolate(robot, {})
+    assert _interpolate(robot, {"RTABMAP_TAG_ANGULAR_VARIANCE": ""}) == "0.03"  # пустая строка в .env — тоже умолчание
+    assert _interpolate(robot, {"RTABMAP_TAG_ANGULAR_VARIANCE": "9999"}) == "9999"
+    assert _interpolate(sim, {"SIM_TAG_ANGULAR_VARIANCE": "9999"}) == "9999"
+    assert _interpolate(sim, {"SIM_TAG_ANGULAR_VARIANCE": "0.001"}) == "0.001"
     for name, svc in MAIN_COMPOSE.items():
         if name != "rtabmap":
             assert "RTABMAP_TAG_ANGULAR_VARIANCE" not in _env(svc), name
