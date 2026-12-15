@@ -2,9 +2,10 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  CHAIN_SHOW_MS,
   FINISHED_SHOW_MS,
   MIND_DASH,
-  MIND_TASKS_NO_SOURCE,
+  MIND_NO_CHAIN,
   MindFeed,
   TURN_ACTIVE_MS,
   formatDelay,
@@ -44,7 +45,7 @@ describe("parseMindEvent / parseMindSnapshot", () => {
     const event = ev("user", { text: "привет" });
     expect(parseMindEvent(wire(event))).toEqual(event);
     expect(parseMindEvent({ ...wire(event), type: "tars_console" })).toBeNull();
-    expect(parseMindEvent({ ...wire(event), kind: "chain" })).toBeNull();
+    expect(parseMindEvent({ ...wire(event), kind: "plan" })).toBeNull();
     expect(parseMindEvent({ ...wire(event), seq: 0 })).toBeNull();
     expect(parseMindEvent({ ...wire(event), t: "вчера" })).toBeNull();
     expect(parseMindEvent(null)).toBeNull();
@@ -66,7 +67,7 @@ describe("MindFeed: схема хода", () => {
     expect(view.blocks.heard.text).toBe(MIND_DASH);
     expect(view.current).toBeNull();
     expect(view.summary).toMatch(/ходов ещё не было/);
-    expect(view.tasks).toEqual([MIND_TASKS_NO_SOURCE]);
+    expect(view.tasks).toEqual([MIND_NO_CHAIN]);
     expect(view.running).toEqual([MIND_DASH]);
   });
 
@@ -76,14 +77,14 @@ describe("MindFeed: схема хода", () => {
     feed.apply(ev("user", { text: "отвези меня в 208-ю", data: { source: "voice" } }), now);
     let view = feed.view(now);
     expect(view.blocks.heard.text).toBe("отвези меня в 208-ю");
-    expect(view.blocks.heard.note).toMatch(/голосом$/);
-    expect(view.blocks.addressee.text).toBe("ЛИЧНОСТЬ");
+    expect(view.blocks.heard.note).toMatch(/^\d\d:\d\d:\d\d$/);
+    expect(view.blocks.addressee.text).toBe("ЛИЧНОСТЬ\nголосом");
     expect(view.current).toBe("heard");
-    expect(view.summary).toMatch(/^ход 1fe9e2 · личность · идёт$/);
+    expect(view.summary).toMatch(/^ход 1fe9e213 · личность · идёт$/);
 
     feed.apply(ev("command", { t: T0 + 1.2, data: { valid: true, provider: "deepseek", tools: ["navigate_to_waypoint"] } }), now);
     view = feed.view(now);
-    expect(view.blocks.decided.text).toBe("✓ РЕШЕНИЕ ПРИНЯТО\nnavigate_to_waypoint\nмодель: deepseek");
+    expect(view.blocks.decided.text).toBe("✓ ПРИНЯТО\nnavigate_to_waypoint\nмодель: deepseek");
     expect(view.blocks.decided.note).toBe("+1,2 с");
     expect(view.blocks.decided.tone).toBe("ok");
     expect(view.current).toBe("decided");
@@ -104,7 +105,7 @@ describe("MindFeed: схема хода", () => {
     fullTurn(feed, 0);
     const view = feed.view(12_500);
     expect(view.current).toBeNull();
-    expect(view.summary).toBe("ход 1fe9e2 · личность · 1,8 с · вызовов модели: 2 · токенов: 640 · итог: ок");
+    expect(view.summary).toBe("ход 1fe9e213 · личность · 1,8 с · вызовов модели: 2 · токенов: 640 · итог: ок");
     expect(view.blocks.doing.text).toBe("navigate_to_waypoint\nготово");
     expect(view.running).toEqual(["✓ navigate_to_waypoint · 12 с"]);
     feed.expire(12_000 + FINISHED_SHOW_MS + 1);
@@ -182,6 +183,48 @@ describe("MindFeed: схема хода", () => {
     const restarted = { seq: 2, agent: "personality", turn: "n1", kind: "user" as const, text: "после перезапуска", t: T0, data: {} };
     expect(feed.applySnapshot({ seq: 2, events: [restarted] }, 0)).toBe(true);
     expect(feed.view(0).blocks.heard.text).toBe("после перезапуска");
+  });
+});
+
+describe("MindFeed: вереница в «ЗАДАЧАХ»", () => {
+  it("план, шаги и итог; вереница живёт дольше своего хода", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("user", { turn: "r1", text: "объедь 208 и деканат" }), 0);
+    feed.apply(ev("chain", { turn: "r1", text: "Сначала 208-я.", data: { phase: "plan", task: "route", steps: ["208", "деканат"] } }), 0);
+    feed.apply(ev("turn", { turn: "r1", data: { status: "ok" } }), 500);
+    expect(feed.view(600).tasks).toEqual(["МАРШРУТ · личность · шаг 1 из 2", "▶ 208", "· деканат"]);
+    // Новый ход посреди поездки — вереница остаётся.
+    feed.apply(ev("user", { turn: "q1", text: "а почём?" }), 5_000);
+    feed.apply(ev("chain", { turn: "r1", data: { phase: "step", n: 1, tool: "navigate_to_waypoint", place: "208", status: "done" } }), 9_000);
+    expect(feed.view(9_000).tasks).toEqual(["МАРШРУТ · личность · шаг 2 из 2", "✓ 208", "▶ деканат"]);
+    expect(feed.view(9_000).blocks.heard.text).toBe("а почём?");
+    feed.apply(ev("chain", { turn: "r1", data: { phase: "end", statuses: ["done", "timeout"], stopped: false, timed_out: true } }), 20_000);
+    expect(feed.view(20_000).tasks).toEqual(["МАРШРУТ · итог: сделано 1 из 2 · вышел срок", "✓ 208", "✗ деканат — не успел"]);
+    expect(feed.needsClock()).toBe(true);
+    feed.expire(20_000 + CHAIN_SHOW_MS + 1);
+    expect(feed.view(20_000 + CHAIN_SHOW_MS + 1).tasks).toEqual([MIND_NO_CHAIN]);
+  });
+
+  it("шаг без плана (вошли посреди вереницы) и длинная вереница окном", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("chain", { turn: "r2", data: { phase: "step", n: 2, tool: "say_aloud", status: "pending" } }), 0);
+    expect(feed.view(0).tasks).toEqual(["ВЕРЕНИЦА · личность · шаг 2 из 2", "▶ шаг 1", "… say_aloud"]);
+    const steps = ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"];
+    feed.apply(ev("chain", { turn: "r3", data: { phase: "plan", task: "errand", steps } }), 1_000);
+    feed.apply(ev("chain", { turn: "r3", data: { phase: "step", n: 1, status: "done" } }), 1_001);
+    expect(feed.view(2_000).tasks).toEqual([
+      "ПОРУЧЕНИЕ · личность · шаг 2 из 8",
+      "✓ a1",
+      "▶ a2",
+      "· a3",
+      "· a4",
+      "… ещё шагов: 4"
+    ]);
+    for (let n = 2; n <= 4; n += 1) {
+      feed.apply(ev("chain", { turn: "r3", data: { phase: "step", n, status: "done" } }), 1_000 + n);
+    }
+    // Окно доехало до конца — счётчик не нужен.
+    expect(feed.view(2_000).tasks).toEqual(["ПОРУЧЕНИЕ · личность · шаг 5 из 8", "✓ a4", "▶ a5", "· a6", "· a7", "· a8"]);
   });
 });
 

@@ -22,13 +22,15 @@ describe("SimMind", () => {
     const mind = new SimMind(0);
     const events = mind.due(SIM_MIND_CYCLE_S * 1000 - 1);
     for (const event of events) expect(parseMindEvent(event), JSON.stringify(event)).not.toBeNull();
-    const snapshot = parseMindSnapshot(mind.snapshot(40_000));
-    expect(snapshot?.events).toHaveLength(SIM_MIND_SCRIPT.length);
+    const snapshot = parseMindSnapshot(mind.snapshot(60_000));
+    // Снимок — последние 30 событий, как у узла консоли.
+    expect(snapshot?.events).toHaveLength(Math.min(30, SIM_MIND_SCRIPT.length));
     const feed = new MindFeed();
-    expect(feed.applySnapshot(snapshot!, 40_000)).toBe(true);
-    const view = feed.view(40_000);
-    expect(view.blocks.addressee.text).toBe("ТАРС");
-    expect(view.blocks.says.text).toBe("Задержки — на экране ТАРС 2.");
+    expect(feed.applySnapshot(snapshot!, 60_000)).toBe(true);
+    const view = feed.view(60_000);
+    expect(view.blocks.heard.text).toBe("а почём кофе?");
+    expect(view.blocks.says.text).toBe("Сто пятьдесят рублей.");
     expect(view.summary).toMatch(/вызовов модели: 1/);
+    expect(view.tasks).toEqual(["МАРШРУТ · итог: сделано 2 из 2", "✓ 208", "✓ 209"]);
   });
 });

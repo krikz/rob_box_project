@@ -4,12 +4,14 @@
 // (quest_node: /dialog/mind, core/mind_feed.py). Узел уже оставил только безопасное: имена тулов и коды причин,
 // текст — только у сказанного вслух. Здесь события собираются в ход и превращаются в тексты блоков экрана.
 //
-// Правило ADR-0018: нет источника — нет данных. Пустой блок рисуется прочерком; «ЗАДАЧИ» честно говорят, что
-// робот их пока не сообщает (вереница — следующий шаг #5895).
+// «ЗАДАЧИ» — вереница ядра (0.7.77, событие `chain`): план и шаги (имена точек), какой шаг идёт, итог. Вереница
+// живёт дольше своего хода (робот едет, а люди говорят), поэтому она хранится отдельно от схемы хода.
+//
+// Правило ADR-0018: нет источника — нет данных. Пустой блок рисуется прочерком.
 
-export type MindKind = "heard" | "user" | "command" | "action" | "speech" | "turn";
+export type MindKind = "heard" | "user" | "command" | "action" | "speech" | "turn" | "chain";
 
-const MIND_KINDS: readonly MindKind[] = ["heard", "user", "command", "action", "speech", "turn"];
+const MIND_KINDS: readonly MindKind[] = ["heard", "user", "command", "action", "speech", "turn", "chain"];
 
 export interface MindEvent {
   /** Номер события у узла консоли: растёт, пока узел жив. */
@@ -58,7 +60,7 @@ export interface MindView {
   summary: string;
   /** «ИСПОЛНЯЕТСЯ»: тулы, которые идут, и только что закончившиеся. */
   running: string[];
-  /** «ЗАДАЧИ». */
+  /** «ЗАДАЧИ»: вереница — заголовок и шаги. */
   tasks: string[];
 }
 
@@ -69,9 +71,15 @@ export const TURN_ACTIVE_MS = 30_000;
 export const FINISHED_SHOW_MS = 10_000;
 /** Тул без итога дольше этого — снимается (итог потерялся). */
 export const RUNNING_FORGET_MS = 600_000;
+/** Законченная вереница видна в «ЗАДАЧАХ» ещё столько. */
+export const CHAIN_SHOW_MS = 60_000;
+/** Вереница без событий дольше этого — снимается (итог потерялся). */
+export const CHAIN_FORGET_MS = 1_800_000;
 const OLD_TURNS_KEPT = 20;
 const ACTIONS_KEPT = 8;
 const RUNNING_LINES = 4;
+/** Сколько шагов вереницы помещается в «ЗАДАЧИ» под заголовком. */
+const TASK_STEP_LINES = 5;
 
 const AGENT_WORDS: Record<string, string> = { personality: "ЛИЧНОСТЬ", tars: "ТАРС" };
 const SOURCE_WORDS: Record<string, string> = {
@@ -84,10 +92,20 @@ const SOURCE_WORDS: Record<string, string> = {
 };
 const REASON_WORDS: Record<string, string> = { no_wake: "нет слова вызова" };
 const ACTION_WORDS: Record<string, string> = { start: "выполняет…", ok: "готово", rejected: "отказ", error: "ошибка" };
+const TASK_WORDS: Record<string, string> = { route: "МАРШРУТ", errand: "ПОРУЧЕНИЕ" };
+// Статусы шагов вереницы — как у ядра (`done`, `pending`, `failed`, `cancelled` …); незнакомый показывается кодом.
+const STEP_WORDS: Record<string, string> = {
+  failed: "не вышло",
+  rejected: "отказ",
+  timeout: "не успел",
+  cancelled: "отменён",
+  skipped: "не начинался"
+};
 
-export const MIND_TASKS_NO_SOURCE = "робот пока не сообщает задачи — вереница будет следующим шагом";
+export const MIND_NO_CHAIN = "вереницы нет — команды по одной";
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 
 /** Событие `mind_event` (или элемент снимка) → MindEvent; чужое/битое → null. */
 export function parseMindEvent(raw: unknown): MindEvent | null {
@@ -161,6 +179,21 @@ interface TurnState {
   lastAtMs: number;
 }
 
+interface ChainState {
+  turn: string;
+  agent: string;
+  task: string;
+  /** Подписи шагов: имя точки, у шага без точки — имя тула. */
+  steps: string[];
+  /** Итог шага (`done`, `pending`, `timeout` …) или null — ещё не кончился. */
+  results: (string | null)[];
+  ended: boolean;
+  stopped: boolean;
+  timedOut: boolean;
+  startedAtMs: number;
+  lastAtMs: number;
+}
+
 interface ToolRun {
   tool: string;
   turn: string;
@@ -182,6 +215,7 @@ export class MindFeed {
   private background: MindEvent | null = null;
   private readonly oldTurns: string[] = [];
   private readonly runs = new Map<string, ToolRun>();
+  private readonly chains = new Map<string, ChainState>();
 
   /** Сколько событий принято (для отладки и тестов). */
   get seq(): number {
@@ -194,6 +228,7 @@ export class MindFeed {
     this.background = null;
     this.oldTurns.length = 0;
     this.runs.clear();
+    this.chains.clear();
   }
 
   apply(event: MindEvent, nowMs: number): boolean {
@@ -201,6 +236,7 @@ export class MindFeed {
     if (event.seq <= this.lastSeq) this.reset();
     this.lastSeq = event.seq;
     this.trackTool(event, nowMs);
+    if (event.kind === "chain") return this.trackChain(event, nowMs);
     if (event.kind === "heard") return this.applyHeard(event, nowMs);
     return this.applyTurnEvent(event, nowMs);
   }
@@ -221,9 +257,11 @@ export class MindFeed {
     return false;
   }
 
-  /** Есть ли что-то, что меняется само со временем (счётчики «ИСПОЛНЯЕТСЯ»). */
+  /** Есть ли что-то, что меняется само со временем (счётчики «ИСПОЛНЯЕТСЯ», уход законченной вереницы). */
   needsClock(): boolean {
-    return this.runs.size > 0;
+    if (this.runs.size > 0) return true;
+    for (const chain of this.chains.values()) if (chain.ended) return true;
+    return false;
   }
 
   private turnActive(nowMs: number): boolean {
@@ -297,9 +335,67 @@ export class MindFeed {
     this.runs.set(key, { tool, turn: event.turn, startedAtMs: run?.startedAtMs ?? nowMs, status, endedAtMs: nowMs });
   }
 
-  /** Убрать давно закончившиеся и потерявшие итог тулы. Возвращает, изменился ли список. */
+  private trackChain(event: MindEvent, nowMs: number): boolean {
+    const data = event.data;
+    const phase = data.phase;
+    let chain = this.chains.get(event.turn);
+    if (phase === "plan" || chain === undefined) {
+      const steps = phase === "plan" && Array.isArray(data.steps) ? data.steps.filter(isText) : [];
+      chain = {
+        turn: event.turn,
+        agent: event.agent,
+        task: typeof data.task === "string" ? data.task : "",
+        steps,
+        results: steps.map(() => null),
+        ended: false,
+        stopped: false,
+        timedOut: false,
+        startedAtMs: nowMs,
+        lastAtMs: nowMs
+      };
+      this.chains.set(event.turn, chain);
+      this.trimChains();
+    }
+    chain.lastAtMs = nowMs;
+    if (phase === "step" && typeof data.n === "number" && data.n >= 1 && data.n <= 64) {
+      const index = data.n - 1;
+      while (chain.steps.length <= index) chain.steps.push("");
+      while (chain.results.length < chain.steps.length) chain.results.push(null);
+      const label = isText(data.place) ? data.place : isText(data.tool) ? data.tool : "";
+      if (!chain.steps[index]) chain.steps[index] = label;
+      chain.results[index] = isText(data.status) ? data.status : "done";
+    } else if (phase === "end") {
+      chain.ended = true;
+      chain.stopped = data.stopped === true;
+      chain.timedOut = data.timed_out === true;
+      const statuses = Array.isArray(data.statuses) ? data.statuses : [];
+      statuses.forEach((status, index) => {
+        if (!isText(status)) return;
+        while (chain!.steps.length <= index) chain!.steps.push("");
+        while (chain!.results.length < chain!.steps.length) chain!.results.push(null);
+        chain!.results[index] = status;
+      });
+    }
+    return true;
+  }
+
+  private trimChains(): void {
+    while (this.chains.size > 3) {
+      const oldest = [...this.chains.values()].reduce((a, b) => (a.startedAtMs <= b.startedAtMs ? a : b));
+      this.chains.delete(oldest.turn);
+    }
+  }
+
+  /** Убрать давно закончившиеся и потерявшие итог тулы и вереницы. Возвращает, изменилось ли что-то. */
   expire(nowMs: number): boolean {
     let changed = false;
+    for (const [turn, chain] of this.chains) {
+      const age = nowMs - chain.lastAtMs;
+      if ((chain.ended && age > CHAIN_SHOW_MS) || age > CHAIN_FORGET_MS) {
+        this.chains.delete(turn);
+        changed = true;
+      }
+    }
     for (const [key, run] of this.runs) {
       const finishedLongAgo = run.status !== null && nowMs - run.endedAtMs > FINISHED_SHOW_MS;
       const lost = run.status === null && nowMs - run.startedAtMs > RUNNING_FORGET_MS;
@@ -324,7 +420,7 @@ export class MindFeed {
       current: this.currentBlock(nowMs),
       summary: summaryLine(turn, this.turnActive(nowMs)),
       running: this.runningLines(nowMs),
-      tasks: [MIND_TASKS_NO_SOURCE]
+      tasks: this.taskLines()
     };
   }
 
@@ -332,8 +428,8 @@ export class MindFeed {
     const heard = turn?.heard ?? null;
     const background = this.background ? `\n(фоном: ${this.background.text})` : "";
     if (heard === null) return background ? { text: MIND_DASH + background, note: "", tone: "dim" } : DASH_BLOCK;
-    const how = heard.kind === "heard" ? "не мне" : word(SOURCE_WORDS, heard.data.source);
-    const note = [formatRobotClock(heard.t), how].filter(Boolean).join(" · ");
+    // Время — внизу блока; как пришла фраза (голосом, ответ на остановке) — в «КОМУ».
+    const note = formatRobotClock(heard.t);
     return { text: (heard.text || MIND_DASH) + background, note, tone: heard.kind === "heard" ? "dim" : "normal" };
   }
 
@@ -344,6 +440,40 @@ export class MindFeed {
       if (run.status === null && run.turn === turn.id) return "doing";
     }
     return blockOfKind(turn.last.kind);
+  }
+
+  private taskLines(): string[] {
+    const chains = [...this.chains.values()].sort((a, b) => b.startedAtMs - a.startedAtMs);
+    const chain = chains.find((c) => !c.ended) ?? chains[0];
+    if (chain === undefined) return [MIND_NO_CHAIN];
+    const total = chain.steps.length;
+    const finished = chain.results.filter((result) => result !== null).length;
+    const what = TASK_WORDS[chain.task] ?? "ВЕРЕНИЦА";
+    const who = (AGENT_WORDS[chain.agent] ?? chain.agent).toLowerCase();
+    let head: string;
+    if (!chain.ended) {
+      head = `${what} · ${who} · шаг ${Math.min(finished + 1, Math.max(total, 1))} из ${total || "?"}`;
+    } else {
+      const done = chain.results.filter((result) => result === "done" || result === "pending").length;
+      const why = chain.stopped ? " · погашен «стоп»" : chain.timedOut ? " · вышел срок" : "";
+      head = `${what} · итог: сделано ${done} из ${total}${why}`;
+    }
+    const current = chain.ended ? -1 : chain.results.findIndex((result) => result === null);
+    const lines = chain.steps.map((label, index) => {
+      const name = label || `шаг ${index + 1}`;
+      const result = chain.results[index];
+      if (result === "done") return `✓ ${name}`;
+      if (result === "pending") return `… ${name}`;
+      if (result !== null) return `✗ ${name} — ${STEP_WORDS[result] ?? result}`;
+      if (index === current) return `▶ ${name}`;
+      return chain.ended ? `– ${name}` : `· ${name}`;
+    });
+    if (lines.length <= TASK_STEP_LINES) return [head, ...lines];
+    // Длинная вереница: окно шагов вокруг текущего (у законченной — первые), остальное — счётчиком.
+    const start = Math.max(0, Math.min((current < 0 ? 0 : current) - 1, lines.length - TASK_STEP_LINES));
+    const shown = lines.slice(start, start + TASK_STEP_LINES);
+    const rest = lines.length - start - shown.length;
+    return [head, ...shown.slice(0, rest > 0 ? -1 : undefined), ...(rest > 0 ? [`… ещё шагов: ${rest + 1}`] : [])];
   }
 
   private runningLines(nowMs: number): string[] {
@@ -373,6 +503,7 @@ function blockOfKind(kind: MindKind): MindBlockId {
       return "doing";
     case "speech":
     case "turn":
+    case "chain":
       return "says";
   }
 }
@@ -392,7 +523,9 @@ function addresseeBlock(turn: TurnState | null): MindBlockView {
   if (heard.kind === "heard") {
     return { text: "НИКОМУ", note: word(REASON_WORDS, heard.data.reason) || "не адресовано", tone: "dim" };
   }
-  return { text: AGENT_WORDS[turn.agent] ?? turn.agent.toUpperCase(), note: "ход начат", tone: "normal" };
+  const agent = AGENT_WORDS[turn.agent] ?? turn.agent.toUpperCase();
+  const how = word(SOURCE_WORDS, heard.data.source);
+  return { text: how ? `${agent}\n${how}` : agent, note: "", tone: "normal" };
 }
 
 function decidedBlock(turn: TurnState | null): MindBlockView {
@@ -405,7 +538,7 @@ function decidedBlock(turn: TurnState | null): MindBlockView {
     return { text: ["✗ НАРУШЕНИЕ", reason, provider].filter(Boolean).join("\n"), note, tone: "bad" };
   }
   const tools = Array.isArray(command.data.tools) ? command.data.tools.filter((t) => typeof t === "string") : [];
-  const lines = ["✓ РЕШЕНИЕ ПРИНЯТО", tools.length > 0 ? tools.join(", ") : "", provider];
+  const lines = ["✓ ПРИНЯТО", tools.length > 0 ? tools.join(", ") : "", provider];
   return { text: lines.filter(Boolean).join("\n"), note, tone: "ok" };
 }
 
@@ -437,7 +570,7 @@ function summaryLine(turn: TurnState | null, active: boolean): string {
   if (turn === null) return "ходов ещё не было — экран оживёт с первой фразой роботу";
   if (turn.id === "") return "фраза не роботу — хода нет";
   const agent = AGENT_WORDS[turn.agent] ?? turn.agent;
-  const head = `ход ${turn.id.slice(0, 6)} · ${agent.toLowerCase()}`;
+  const head = `ход ${turn.id.slice(0, 8)} · ${agent.toLowerCase()}`;
   const summary = turn.summary;
   if (summary === null) return active ? `${head} · идёт` : `${head} · итога не было`;
   const data = summary.data;

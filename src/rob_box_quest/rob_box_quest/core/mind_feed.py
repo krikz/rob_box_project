@@ -13,15 +13,21 @@
 * ``command`` — решение модели (``data.valid``, ``reason``, ``provider``, ``tools`` — имена тулов);
 * ``action``  — тул (``data.tool``, ``status``: ``start | ok | rejected | error``, ``reason``, ``cls``);
 * ``speech``  — что робот сказал (``text``, ``data.speech_id``);
-* ``turn``    — итог хода (``data.latency_ms``, ``llm_calls``, ``tokens``, ``stage``, ``status``, ``source``).
+* ``turn``    — итог хода (``data.latency_ms``, ``llm_calls``, ``llm_provider``, ``tokens``, ``stage``, ``status``,
+  ``reason``, ``source``);
+* ``chain``   — вереница (ядро 0.7.77): ``data.phase`` ``plan`` (``task``, ``steps`` — имена точек или тулов шагов),
+  ``step`` (``n``, ``tool``, ``place``, ``status``) и ``end`` (``statuses``, ``stopped``, ``timed_out``); ``text`` —
+  фраза плана или итога, которую робот говорит вслух.
 
 Здесь сообщение проверяется и превращается в событие ``mind_event`` для клиента мостика; последние события
 держатся, чтобы клиент, вошедший позже, получил их снимком ``mind_snapshot``.
 
 Безопасность — как у консоли ТАРС (``core/tars_console.py``): на шлем идут только имена тулов и коды причин.
 Параметры тулов могут нести подписи и секреты, текст ошибки не пересылается. Поле ``data`` собирается по белому
-списку полей своего вида; значение, не похожее на код или имя, отбрасывается целиком, а не обрезается. Текст есть
-только у ``heard``, ``user`` и ``speech`` — это сказанное вслух. Неизвестный ``kind`` — без события.
+списку полей своего вида; значение, не похожее на код или имя, отбрасывается целиком, а не обрезается; пустое
+(``None``, ``""``) — просто не передаётся. Исключение — подписи шагов вереницы (``steps``, ``place``): это короткие
+имена точек, которые робот называет вслух («208», «деканат»), до 60 знаков. Текст есть только у ``heard``, ``user``,
+``speech`` и ``chain`` — это сказанное вслух. Неизвестный ``kind`` — без события.
 """
 
 from __future__ import annotations
@@ -34,13 +40,16 @@ from collections import deque
 from typing import Any, Callable, Iterable, Optional
 
 SUPPORTED_VERSION = 1
-KINDS = ("heard", "user", "command", "action", "speech", "turn")
+KINDS = ("heard", "user", "command", "action", "speech", "turn", "chain")
 # Текст на экран — только у сказанного вслух; у решений и действий текста нет (там могли бы оказаться параметры).
-TEXT_KINDS = frozenset({"heard", "user", "speech"})
+TEXT_KINDS = frozenset({"heard", "user", "speech", "chain"})
 # Длиннее реплика в блок экрана не помещается; издатель режет до того же.
 MAX_TEXT = 300
-# Сколько имён тулов одного решения показывать.
+# Сколько имён тулов одного решения и шагов вереницы показывать.
 MAX_TOOLS = 8
+MAX_STEPS = 16
+# Подпись шага вереницы (имя точки) длиннее не бывает: ядро режет до того же.
+MAX_LABEL = 60
 # Сколько последних событий получает клиент, вошедший позже.
 KEEP_EVENTS = 30
 # Больше событий в секунду — это сбой издателя, а не разговор: лишние не рассылаются.
@@ -89,6 +98,26 @@ def _names(value: Any) -> Optional[list[str]]:
     return [name for name in (_name(item) for item in value) if name is not None][:MAX_TOOLS]
 
 
+def _codes(value: Any) -> Optional[list[str]]:
+    if not isinstance(value, (list, tuple)):
+        return None
+    return [code for code in (_code(item) for item in value) if code is not None][:MAX_STEPS]
+
+
+def _label(value: Any) -> Optional[str]:
+    """Имя точки шага: печатный текст без переводов строк, пробелы схлопнуты, до :data:`MAX_LABEL` знаков."""
+    if not isinstance(value, str) or not value.isprintable():
+        return None
+    label = " ".join(value.split())
+    return label if 0 < len(label) <= MAX_LABEL else None
+
+
+def _labels(value: Any) -> Optional[list[str]]:
+    if not isinstance(value, (list, tuple)):
+        return None
+    return [label for label in (_label(item) for item in value) if label is not None][:MAX_STEPS]
+
+
 _CHECKS: dict[str, Callable[[Any], Any]] = {
     "code": _code,
     "name": _name,
@@ -97,6 +126,9 @@ _CHECKS: dict[str, Callable[[Any], Any]] = {
     "num": _number,
     "int": _count,
     "names": _names,
+    "codes": _codes,
+    "label": _label,
+    "labels": _labels,
 }
 
 # Белый список полей data на вид события: имя поля -> проверка значения.
@@ -109,10 +141,24 @@ DATA_FIELDS: dict[str, dict[str, str]] = {
     "turn": {
         "latency_ms": "num",
         "llm_calls": "int",
+        "llm_provider": "name",
         "tokens": "int",
         "stage": "code",
         "status": "code",
+        "reason": "code",
         "source": "code",
+    },
+    "chain": {
+        "phase": "code",
+        "task": "code",
+        "steps": "labels",
+        "n": "int",
+        "tool": "name",
+        "place": "label",
+        "status": "code",
+        "statuses": "codes",
+        "stopped": "bool",
+        "timed_out": "bool",
     },
 }
 
@@ -124,8 +170,8 @@ def _data(kind: str, raw: Any) -> tuple[dict[str, Any], int]:
     data: dict[str, Any] = {}
     dropped = 0
     for field, check in DATA_FIELDS[kind].items():
-        if field not in raw:
-            continue
+        if raw.get(field) in (None, ""):
+            continue  # пустое — «нет значения», а не мусор: ядро шлёт reason=None у годной команды
         value = _CHECKS[check](raw[field])
         if value is None:
             dropped += 1

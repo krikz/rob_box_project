@@ -21,6 +21,7 @@ import {
   MIND_BLOCKS,
   MIND_BLOCK_TITLES,
   MIND_DASH,
+  MIND_NO_CHAIN,
   MindFeed,
   wrapText,
   type MindBlockId,
@@ -390,7 +391,7 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
     const view = feed.view(wallMs);
     shown = view;
     for (const id of MIND_BLOCKS) paintBlock(blockLayers[id], view.blocks[id]);
-    paintList(tasksLayer, view.tasks, GREY);
+    paintList(tasksLayer, view.tasks, view.tasks[0] === MIND_NO_CHAIN ? GREY : WHITE);
     paintList(runningLayer, view.running, view.running[0] === MIND_DASH ? GREY : WHITE);
     paint(summaryLayer, view.summary, (ctx, w, h) => {
       ctx.font = `bold ${SUMMARY_FONT}px monospace`;

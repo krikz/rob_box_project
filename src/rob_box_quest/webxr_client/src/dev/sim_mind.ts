@@ -1,8 +1,9 @@
 // Мок-робот симулятора: события хода для экрана «ГОЛОВА» (issue #5895), как их шлёт узел консоли
 // (quest_node: /dialog/mind, core/mind_feed.py — `mind_event` и `mind_snapshot` для вошедшего позже).
 //
-// Сценарий по кругу раз в 40 с: личность везёт в аудиторию (тул идёт ~10 с), фраза мимо робота, ТАРС показывает
-// задержки. Только имена тулов и коды причин — как у настоящего узла.
+// Сценарий по кругу раз в 60 с: личность везёт в аудиторию (тул идёт ~10 с), фраза мимо робота, ТАРС показывает
+// задержки, маршрут из двух аудиторий (вереница ядра 0.7.77: план, шаги, итог) и вопрос посреди поездки. Только
+// имена тулов, коды причин и имена точек — как у настоящего узла.
 
 import type { MindKind } from "../state/mind_feed";
 
@@ -17,7 +18,7 @@ interface SimMindStep {
   data?: Record<string, unknown>;
 }
 
-export const SIM_MIND_CYCLE_S = 40;
+export const SIM_MIND_CYCLE_S = 60;
 const KEEP_EVENTS = 30;
 
 export const SIM_MIND_SCRIPT: readonly SimMindStep[] = [
@@ -45,7 +46,62 @@ export const SIM_MIND_SCRIPT: readonly SimMindStep[] = [
   { at: 27.3, kind: "action", agent: "tars", turn: "metrics", data: { tool: "show_metrics", status: "start" } },
   { at: 27.9, kind: "action", agent: "tars", turn: "metrics", data: { tool: "show_metrics", status: "ok" } },
   { at: 28.5, kind: "speech", agent: "tars", turn: "metrics", text: "Задержки — на экране ТАРС 2." },
-  { at: 28.6, kind: "turn", agent: "tars", turn: "metrics", data: { latency_ms: 2600, llm_calls: 1, tokens: 540, status: "ok" } }
+  { at: 28.6, kind: "turn", agent: "tars", turn: "metrics", data: { latency_ms: 2600, llm_calls: 1, tokens: 540, status: "ok" } },
+  {
+    at: 33,
+    kind: "user",
+    agent: "personality",
+    turn: "route",
+    text: "объедь двести восьмую и двести девятую, расскажи там про кофе",
+    data: { source: "voice" }
+  },
+  {
+    at: 34.6,
+    kind: "command",
+    agent: "personality",
+    turn: "route",
+    data: { valid: true, provider: "deepseek", tools: ["navigate_to_waypoint", "navigate_to_waypoint"] }
+  },
+  {
+    at: 34.7,
+    kind: "chain",
+    agent: "personality",
+    turn: "route",
+    text: "Сначала двести восьмая, потом двести девятая.",
+    data: { phase: "plan", task: "route", steps: ["208", "209"] }
+  },
+  { at: 34.8, kind: "speech", agent: "personality", turn: "route", text: "Сначала двести восьмая, потом двести девятая." },
+  { at: 34.9, kind: "action", agent: "personality", turn: "route", data: { tool: "navigate_to_waypoint", status: "start" } },
+  { at: 35, kind: "turn", agent: "personality", turn: "route", data: { latency_ms: 1900, llm_calls: 1, tokens: 702, status: "ok" } },
+  { at: 41, kind: "action", agent: "personality", turn: "route", data: { tool: "navigate_to_waypoint", status: "ok" } },
+  {
+    at: 41.1,
+    kind: "chain",
+    agent: "personality",
+    turn: "route",
+    data: { phase: "step", n: 1, tool: "navigate_to_waypoint", place: "208", status: "done" }
+  },
+  { at: 41.2, kind: "action", agent: "personality", turn: "route", data: { tool: "navigate_to_waypoint", status: "start" } },
+  { at: 44, kind: "user", agent: "personality", turn: "price", text: "а почём кофе?", data: { source: "stop_reply" } },
+  { at: 45.3, kind: "command", agent: "personality", turn: "price", data: { valid: true, provider: "deepseek", tools: [] } },
+  { at: 45.4, kind: "speech", agent: "personality", turn: "price", text: "Сто пятьдесят рублей." },
+  { at: 45.5, kind: "turn", agent: "personality", turn: "price", data: { latency_ms: 1300, llm_calls: 1, tokens: 420, status: "ok" } },
+  { at: 50, kind: "action", agent: "personality", turn: "route", data: { tool: "navigate_to_waypoint", status: "ok" } },
+  {
+    at: 50.1,
+    kind: "chain",
+    agent: "personality",
+    turn: "route",
+    data: { phase: "step", n: 2, tool: "navigate_to_waypoint", place: "209", status: "done" }
+  },
+  {
+    at: 50.2,
+    kind: "chain",
+    agent: "personality",
+    turn: "route",
+    text: "Объехал обе аудитории.",
+    data: { phase: "end", statuses: ["done", "done"], stopped: false, timed_out: false }
+  }
 ];
 
 export class SimMind {

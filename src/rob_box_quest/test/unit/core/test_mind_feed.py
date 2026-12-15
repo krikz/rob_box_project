@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from rob_box_quest.core import mind_feed as mf
+
+# Издатель ленты на роботе (rob_box_voice, #5901): грузится файлом, без пакета — модуль чистый.
+_ROBOT_FEED = Path(__file__).resolve().parents[5] / "src/rob_box_voice/rob_box_voice/core/mind_feed.py"
 
 
 def _msg(**fields) -> SimpleNamespace:
@@ -35,7 +42,7 @@ def test_text_only_for_spoken_kinds() -> None:
     for kind in ("command", "action", "turn"):
         event, _ = _parse(kind=kind, text="navigate_to(кухня) key=sk-123")
         assert event["text"] == "", kind
-    for kind in ("heard", "user", "speech"):
+    for kind in ("heard", "user", "speech", "chain"):
         event, _ = _parse(kind=kind, text="привет")
         assert event["text"] == "привет", kind
 
@@ -89,6 +96,45 @@ def test_turn_summary_numbers() -> None:
     assert note is not None
 
 
+def test_empty_values_are_absent_not_garbage() -> None:
+    # Ядро шлёт reason=None у годной команды и place="" у шага без точки — это не повод для замечания.
+    event, note = _parse(kind="command", data={"valid": True, "reason": None, "provider": "deepseek", "tools": []})
+    assert note is None
+    assert event["data"] == {"valid": True, "provider": "deepseek", "tools": []}
+
+
+def test_chain_plan_step_end() -> None:
+    plan, note = _parse(
+        kind="chain",
+        text="Сначала двести восьмая, потом деканат.",
+        data={"phase": "plan", "task": "route", "steps": ["208", "деканат", "x" * 80, 7]},
+    )
+    assert note is None
+    assert plan["text"] == "Сначала двести восьмая, потом деканат."
+    assert plan["data"] == {"phase": "plan", "task": "route", "steps": ["208", "деканат"]}
+    step, note = _parse(
+        kind="chain", data={"phase": "step", "n": 1, "tool": "navigate_to_waypoint", "place": "", "status": "done"}
+    )
+    assert note is None
+    assert step["data"] == {"phase": "step", "n": 1, "tool": "navigate_to_waypoint", "status": "done"}
+    end, note = _parse(
+        kind="chain",
+        text="Объехал обе.",
+        data={"phase": "end", "statuses": ["done", "timeout", "Сбой: key=1"], "stopped": False, "timed_out": False},
+    )
+    assert note is None
+    assert end["data"] == {"phase": "end", "statuses": ["done", "timeout"], "stopped": False, "timed_out": False}
+    bad, note = _parse(kind="chain", data={"phase": "step", "place": "строка\nвторая"})
+    assert bad["data"] == {"phase": "step"}
+    assert "отброшено" in note
+
+
+def test_turn_summary_keeps_provider_and_reason_code() -> None:
+    event, note = _parse(kind="turn", data={"llm_provider": "deepseek", "reason": "no_answer", "status": "failed"})
+    assert note is None
+    assert event["data"] == {"llm_provider": "deepseek", "reason": "no_answer", "status": "failed"}
+
+
 def test_heard_without_turn() -> None:
     event, note = _parse(kind="heard", turn="", text="какая погода", data={"reason": "no_wake"})
     assert note is None
@@ -102,7 +148,7 @@ def test_rejected_messages_have_a_note() -> None:
     assert mf.parse_mind(None) == (None, "не JSON")
     for fields in (
         {"v": 2},
-        {"kind": "chain"},
+        {"kind": "plan"},
         {"kind": ["user"]},
         {"agent": "личность"},
         {"agent": None},
@@ -196,3 +242,68 @@ def test_broadcast_failure_and_missing_sessions_do_not_raise() -> None:
     assert relay.seq == 1
     assert any("не разослан" in warning for warning in warnings)
     assert any("нет списка сеансов" in warning for warning in warnings)
+
+
+@pytest.mark.skipif(not _ROBOT_FEED.exists(), reason="нет исходника ленты робота")
+def test_contract_with_robot_feed() -> None:
+    """Всё, что издаёт лента робота (rob_box_voice/core/mind_feed.py), консоль принимает без замечаний."""
+    spec = importlib.util.spec_from_file_location("robot_mind_feed", _ROBOT_FEED)
+    robot = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(robot)
+    samples = [
+        ("user", "t1", "personality", "отвези меня в 208-ю", {"source": "voice", "lang": "ru"}),
+        (
+            "command",
+            "t1",
+            "personality",
+            "",
+            {"provider": "deepseek", "valid": True, "reason": None, "tools": ["navigate_to_waypoint"]},
+        ),
+        ("command", "t2", "operator", "", {"provider": "deepseek", "valid": False, "reason": "no_speech", "tools": []}),
+        ("action", "t1", "personality", "", {"tool": "navigate_to_waypoint", "status": "pending", "cls": "action.nav"}),
+        ("action", "t1", "personality", "", {"tool": "navigate_to_waypoint", "status": "timeout", "reason": "timeout"}),
+        ("speech", "t1", "personality", "Еду.", {"speech_id": "s-1"}),
+        (
+            "turn",
+            "t1",
+            "personality",
+            "",
+            {
+                "stage": "done",
+                "status": "ok",
+                "latency_ms": 1834.2,
+                "llm_calls": 2,
+                "llm_provider": "deepseek",
+                "tokens": 640,
+                "source": "voice",
+            },
+        ),
+        (
+            "chain",
+            "t1",
+            "personality",
+            "Сначала 208-я.",
+            {"phase": "plan", "task": "route", "steps": ["208", "деканат"]},
+        ),
+        (
+            "chain",
+            "t1",
+            "personality",
+            "",
+            {"phase": "step", "n": 1, "tool": "navigate_to_waypoint", "place": "208", "status": "done"},
+        ),
+        (
+            "chain",
+            "t1",
+            "personality",
+            "Объехал.",
+            {"phase": "end", "statuses": ["done", "done"], "stopped": False, "timed_out": False},
+        ),
+        ("heard", "", "personality", "чай будешь?", {"reason": "no_wake"}),
+    ]
+    for kind, turn, agent, said, data in samples:
+        message = robot.event(kind, turn, agent, said, data, 1797353562.5)
+        event, note = mf.parse_mind(message)
+        assert event is not None, (kind, note)
+        assert note is None, (kind, note)
+    assert set(robot.kinds()) == set(mf.KINDS)
