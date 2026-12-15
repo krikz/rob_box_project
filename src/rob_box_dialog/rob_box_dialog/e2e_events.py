@@ -25,8 +25,8 @@ TABLE = "dialog_events"
 #: Боевой каталог данных робота: e2e-БД внутри него запрещена.
 ROBOT_DATA_DIR = PurePosixPath("/data")
 #: Виды событий: реплика человека, реплика отдана владельцу речи, началось звучание, отзвучало (озвученная часть),
-#: исход действия, команда модели (принята/отвергнута), агрегат хода.
-KINDS = ("user", "speech_requested", "speech_started", "speech_spoken", "action", "command", "turn")
+#: исход действия, команда модели (принята/отвергнута), агрегат хода, вереница (план, шаг, итог; rob_box_project#5895).
+KINDS = ("user", "speech_requested", "speech_started", "speech_spoken", "action", "command", "turn", "chain")
 
 _SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS {TABLE} (
