@@ -198,7 +198,57 @@ fi
 echo "✅ Test 5 PASSED (non-*_TAG keys skipped)"
 rm -rf "$TMP5"
 
+# ------------------------------------------------------------------
+# Test 6: pin consumed only by the site stack (docker/site, sibling of the
+# component dir) is not a phantom; a pin used nowhere still is (#5848:
+# QUEST_TAG of docker/sound is read only by docker/site/compose.site.yaml).
+# ------------------------------------------------------------------
+TMP6=$(mktemp -d)
+mkdir -p "$TMP6/docker/sound" "$TMP6/docker/site"
+cat > "$TMP6/docker/sound/.image-versions.dev" <<'EOF'
+SITE_ONLY_TAG=dev-site
+NOWHERE_TAG=dev-none
+EOF
+cat > "$TMP6/docker/sound/docker-compose.yaml" <<'EOF'
+services: {}
+EOF
+cat > "$TMP6/docker/site/compose.site.yaml" <<'EOF'
+services:
+  console:
+    image: rbx/console:${SITE_ONLY_TAG:?site.env}
+EOF
+
+set +e
+out6=$(bash "$SCRIPT" "$TMP6/docker/sound" 2>&1)
+rc6=$?
+set -e
+echo "--- Test 6 output ---"
+echo "$out6"
+echo "---"
+if [ "$rc6" -ne 1 ]; then
+  echo "❌ Test 6 FAILED: expected exit 1 (NOWHERE_TAG is a phantom), got $rc6"
+  rm -rf "$TMP6"
+  exit 1
+fi
+if ! echo "$out6" | grep -q 'SITE_ONLY_TAG.*used in:.*docker/site/compose.site.yaml'; then
+  echo "❌ Test 6 FAILED: expected SITE_ONLY_TAG used in docker/site"
+  rm -rf "$TMP6"
+  exit 1
+fi
+if ! echo "$out6" | grep -q 'NOWHERE_TAG.*PHANTOM'; then
+  echo "❌ Test 6 FAILED: expected PHANTOM line for NOWHERE_TAG"
+  rm -rf "$TMP6"
+  exit 1
+fi
+if echo "$out6" | grep -q 'SITE_ONLY_TAG.*PHANTOM'; then
+  echo "❌ Test 6 FAILED: SITE_ONLY_TAG must not be a phantom"
+  rm -rf "$TMP6"
+  exit 1
+fi
+echo "✅ Test 6 PASSED (site stack counts as a consumer)"
+rm -rf "$TMP6"
+
 echo ""
 echo "======================================="
-echo "All 5 tests PASSED (ADR-0094 §7)"
+echo "All 6 tests PASSED (ADR-0094 §7)"
 echo "======================================="

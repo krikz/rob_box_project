@@ -32,6 +32,14 @@ fi
 for component_dir in "$@"; do
   [ -d "$component_dir" ] || continue
 
+  # Стек площадки (docker/site, сосед каталога компонента) — тоже законный потребитель пинов, которые пишет
+  # сборка робота: консоль quest живёт только на площадке (ADR-0178 Э3, #5848), а её тег пишет сборка Sound Pi
+  # в docker/sound/.image-versions.*.
+  # Имён пинов в этом файле не писать: скрипт сам лежит в scripts/ и засчитал бы себя потребителем.
+  site_dir="$(dirname "$component_dir")/site"
+  search_dirs=("$component_dir" scripts/)
+  [ -d "$site_dir" ] && search_dirs+=("$site_dir")
+
   # Find every .image-versions.* file in this component
   for vf in "$component_dir"/.image-versions.*; do
     [ -f "$vf" ] || continue
@@ -49,8 +57,8 @@ for component_dir in "$@"; do
         *) continue ;;
       esac
 
-      # Look for usage of $key (word boundary) anywhere in the component
-      # outside the .image-versions files themselves.
+      # Look for usage of $key (word boundary) anywhere in the component,
+      # in scripts/ and in the site stack, outside the .image-versions files.
       #
       # We search by exact key match (grep -w) so *_TAG_BAK or
       # TWIST_MUX_TAG_FOO won't trigger. This catches the realistic
@@ -61,7 +69,7 @@ for component_dir in "$@"; do
       hits=$(grep -rlw --include="*.yml" --include="*.yaml" \
                        --include="*.env" --include="*.sh" \
                        --include="Dockerfile*" --include="*.dockerfile" \
-             -e "$key" "$component_dir" scripts/ 2>/dev/null \
+             -e "$key" "${search_dirs[@]}" 2>/dev/null \
         | grep -v "/.image-versions" \
         | grep -Ev "(^|/)scripts/ci/tests/" || true)
 
@@ -79,7 +87,7 @@ for component_dir in "$@"; do
           fi
         done
         if [ "$whitelisted" -eq 0 ]; then
-          echo "❌ $vf: $key=$val — PHANTOM (not used in $component_dir or scripts/)" >&2
+          echo "❌ $vf: $key=$val — PHANTOM (not used in ${search_dirs[*]})" >&2
           RC=1
         fi
       else
