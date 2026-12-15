@@ -13,6 +13,8 @@ from rob_box_quest.core import mind_feed as mf
 
 # Издатель ленты на роботе (rob_box_voice, #5901): грузится файлом, без пакета — модуль чистый.
 _ROBOT_FEED = Path(__file__).resolve().parents[5] / "src/rob_box_voice/rob_box_voice/core/mind_feed.py"
+# Настоящая лента: прогон коммивояжёра на стенде HIL 15.12.2026 (тот же файл проигрывает тест экрана мостика).
+_DEMO_FEED = Path(__file__).resolve().parents[3] / "webxr_client/tests/fixtures/mind_feed_demo_20261215.jsonl"
 
 
 def _msg(**fields) -> SimpleNamespace:
@@ -307,3 +309,22 @@ def test_contract_with_robot_feed() -> None:
         assert event is not None, (kind, note)
         assert note is None, (kind, note)
     assert set(robot.kinds()) == set(mf.KINDS)
+
+
+@pytest.mark.skipif(not _DEMO_FEED.exists(), reason="нет записи прогона")
+def test_real_feed_of_the_stand_run_passes_without_notes() -> None:
+    """21 сообщение `/dialog/mind` прогона 15.12 19:57–20:02Z: консоль принимает всё без замечаний."""
+    rows = [json.loads(line) for line in _DEMO_FEED.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 21
+    events = []
+    for row in rows:
+        event, note = mf.parse_mind(json.dumps(row["message"], ensure_ascii=False))
+        assert event is not None, row
+        assert note is None, (row, note)
+        events.append(event)
+    plan = next(e for e in events if e["kind"] == "chain" and e["data"]["phase"] == "plan")
+    assert plan["data"]["steps"] == ["столовая", "аудитория 101", "холл"]
+    end = events[-1]
+    assert end["data"] == {"phase": "end", "statuses": ["done", "done", "done"], "stopped": False, "timed_out": False}
+    stop_reply = next(e for e in events if e["kind"] == "user" and e["data"].get("source") == "stop_reply")
+    assert stop_reply["text"] == "А почём?"
