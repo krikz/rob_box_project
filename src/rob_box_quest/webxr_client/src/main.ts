@@ -1717,6 +1717,7 @@ export function bootstrap(opts: BootstrapOptions): {
             // Аналогично supervisor-state: после разрыва мы не знаем, кто
             // держит floor-ы → «неизвестно», не «свободно» (ADR-0018).
             supervisorMyClientId = null;
+            bridge.supervisorPanel.setSelfClientId(null);
             supervisorDegraded = false;
             prevTeleopLabel = "unknown";
             applySupervisorState(null);
@@ -1785,6 +1786,8 @@ export function bootstrap(opts: BootstrapOptions): {
           // AV-19: session_id — uuid; держатель floor — ``quest:<uuid>``.
           mySessionId = sessionId;
           supervisorMyClientId = questServerClientId(sessionId);
+          // Пульт «РЕЖИМЫ» узнаёт свой номер тут же: без него он писал «у quest:…» про свой руль (#5840).
+          bridge.supervisorPanel.setSelfClientId(supervisorMyClientId);
           if (welcomeArbiterSilent) {
             // #5621: консоль не слышит арбитр робота. Пустое поле держателя тут не «руль свободен»:
             // руль неизвестен, и заявка на него не уходит, пока не придёт STATE_UPDATE.
