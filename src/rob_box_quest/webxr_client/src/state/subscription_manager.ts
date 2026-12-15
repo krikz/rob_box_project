@@ -93,6 +93,8 @@ export interface StreamView {
   silentMs?: number;
   /** Когда началась тишина — время страницы, мс от эпохи; `null`/нет поля — поток не молчит. */
   silentSinceMs?: number | null;
+  /** Консоль отказала в подписке: у потока нет источника (issue #5752). До нового соединения. */
+  noSource?: boolean;
 }
 
 export interface SubscriptionsView {
@@ -167,6 +169,8 @@ export function videoPlaceholderLines(view: SubscriptionsView, topic: string): s
       "включить: панель «ПОТОКИ» (клавиша P)"
     ];
   }
+  // issue #5752: консоль сказала, что у потока нет источника, — кадров не будет, и ждать их незачем.
+  if (s.noSource) return ["НЕТ ИСТОЧНИКА", streamTitle(topic), "у консоли нет этого потока", "кадров не будет"];
   const since = s.silentSinceMs ?? null;
   if ((s.silentMs ?? 0) < SILENT_PLACEHOLDER_AFTER_MS || since === null) return null;
   return ["НЕТ КАДРОВ", streamTitle(topic), `молчит с ${clockText(since)}`, "поток включён: кадр появится сам"];
@@ -237,6 +241,8 @@ export class SubscriptionManager {
   private readonly meters = new Map<string, Meter>();
   /** Что, по нашему мнению, уже подписано на сервере: topic → частота и ширина кадра. */
   private readonly applied = new Map<string, { maxHz: number | null; maxWidth: number | null }>();
+  /** Потоки, на которые консоль ответила «нет источника» (issue #5752), — до нового соединения. */
+  private readonly noSource = new Set<string>();
   /**
    * Ширина кадра видеопотока, точек (issue #5788): её считает сцена по размеру панели в кадре, оператор её
    * не настраивает, в профиль и в сохранённые настройки она не входит. Нет записи — кадр как есть.
@@ -291,7 +297,8 @@ export class SubscriptionManager {
           kbps: m.kbps,
           fps: m.fps,
           silentMs: m.silentMs,
-          silentSinceMs: m.silentSinceMs
+          silentSinceMs: m.silentSinceMs,
+          noSource: this.noSource.has(topic)
         };
       });
     let totalKbps = 0;
@@ -398,7 +405,21 @@ export class SubscriptionManager {
   attach(transport: SubscriptionTransport): void {
     this.transport = transport;
     this.applied.clear();
+    // Новая консоль могла получить источник — отказы прошлого соединения забываются.
+    this.noSource.clear();
     this.sync();
+  }
+
+  /**
+   * Консоль ответила `subscribe_nack{reason:"no_source"}` (issue #5752): у потока нет источника. Подписка считается
+   * отправленной (заново её не шлём до нового соединения), тишины у такого потока нет — на экране «НЕТ ИСТОЧНИКА».
+   */
+  markNoSource(topic: string): void {
+    const m = this.meters.get(topic);
+    if (!m || this.noSource.has(topic)) return;
+    this.noSource.add(topic);
+    resetSilence(m);
+    this.emit();
   }
 
   /** Сокет упал: подписки на сервере пропали вместе с сессией. */
@@ -448,7 +469,7 @@ export class SubscriptionManager {
    * первого интервала без кадров: точнее страница не знает, кадр мог прийти в любой момент прошлого интервала.
    */
   private noteSilence(topic: string, m: Meter, fromMs: number, toMs: number): void {
-    if (m.frames > 0 || !this.applied.has(topic)) {
+    if (m.frames > 0 || !this.applied.has(topic) || this.noSource.has(topic)) {
       resetSilence(m);
       return;
     }
@@ -528,6 +549,8 @@ export class SubscriptionManager {
       const maxWidth = this.widths.get(topic) ?? null;
       const sent = this.applied.get(topic);
       if (sent && sent.maxHz === c.maxHz && sent.maxWidth === maxWidth) continue;
+      // Источника нет: новая частота или ширина кадра его не появит — второй отказ не нужен.
+      if (sent && this.noSource.has(topic)) continue;
       // Новая подписка — тишина с нуля. Смена частоты или ширины кадра (сцена меняет её по размеру панели,
       // issue #5788) тишину не сбрасывает: иначе у мёртвой камеры заглушка мигала бы от каждого поворота головы.
       if (!sent) {

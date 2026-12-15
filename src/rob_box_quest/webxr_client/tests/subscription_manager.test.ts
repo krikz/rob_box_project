@@ -787,3 +787,37 @@ describe("stream width (#5788)", () => {
     expect(t.calls).toEqual(["sub camera_rear hz=- w=800"]);
   });
 });
+
+describe("нет источника: «НЕТ ИСТОЧНИКА» (issue #5752)", () => {
+  it("отказ консоли — заглушка вместо «НЕТ КАДРОВ», повторной подписки нет до нового соединения", () => {
+    const m = make();
+    const transport = new FakeTransport();
+    m.attach(transport);
+    m.markNoSource("camera_oak_depth");
+    const cam = m.view().streams.find((s) => s.topic === "camera_oak_depth")!;
+    expect(cam.noSource).toBe(true);
+    for (let t = 1000; t <= 20_000; t += 1000) m.tick(t);
+    const lines = videoPlaceholderLines(m.view(), "camera_oak_depth")!;
+    expect(lines[0]).toBe("НЕТ ИСТОЧНИКА");
+    expect(lines.join(" ")).not.toContain("camera_oak_depth");
+    // Новая ширина кадра (поворот головы) не шлёт второй SUBSCRIBE на поток без источника.
+    const before = transport.calls.length;
+    m.setMaxWidth("camera_oak_depth", 320);
+    expect(transport.calls.length).toBe(before);
+    // Новое соединение: консоль могла получить источник — подписываемся заново, заглушки нет.
+    const next = new FakeTransport();
+    m.attach(next);
+    expect(next.calls.some((call) => call.startsWith("sub camera_oak_depth"))).toBe(true);
+    expect(videoPlaceholderLines(m.view(), "camera_oak_depth")).toBeNull();
+  });
+
+  it("выключенный поток важнее: «ПОТОК ВЫКЛЮЧЕН»; незнакомый поток — без следствий", () => {
+    const m = make();
+    m.attach(new FakeTransport());
+    m.markNoSource("camera_ceiling");
+    m.setEnabled("camera_ceiling", false);
+    expect(videoPlaceholderLines(m.view(), "camera_ceiling")![0]).toBe("ПОТОК ВЫКЛЮЧЕН");
+    m.markNoSource("нет такого");
+    expect(m.view().streams.every((s) => s.topic !== "нет такого")).toBe(true);
+  });
+});

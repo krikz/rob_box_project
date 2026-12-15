@@ -1741,6 +1741,12 @@ export function bootstrap(opts: BootstrapOptions): {
           // руля приходит в STATE_UPDATE, ack ничего не добавляет; отказ показываем тостом. До #5844 оба ответа
           // рисовал пульт «РЕЖИМЫ» — его убрали.
           const t = (event as { type?: string }).type;
+          // #5752: консоль отказала в подписке — у потока нет источника: на его экранах «НЕТ ИСТОЧНИКА», заново не просим.
+          if (t === "subscribe_nack") {
+            const nack = event as { topic?: unknown; reason?: unknown };
+            if (typeof nack.topic === "string" && nack.reason === "no_source") subs.markNoSource(nack.topic);
+            return;
+          }
           if (t === "avatar_state_ack") return;
           if (t === "avatar_state_nack") {
             const reason = (event as { reason?: string }).reason ?? "супервизор отклонил";
