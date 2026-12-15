@@ -126,7 +126,7 @@ from rob_box_voice.observability import is_metrics_enabled, start_metrics_server
 from . import robot_profile
 from .core import chat_reply
 from .core import dialog_v2_parity as parity
-from .core import echo_window, greeting_window, identity_question, mind_feed, plan_host
+from .core import echo_window, greeting_window, identity_question, mind_feed, plan_host, task_board
 from .core.backlog_voice import note_backlog_voice
 from .core.dialog_metrics import llm_metrics, record_interrupt
 from .core.provider_reporter import ProviderStateReporter, on_provider_states, reporter_context
@@ -698,8 +698,12 @@ class DialogNode(Node):
             llm, functools.partial(publish_provider_states, make_publisher(self)), self._speak_direct
         )
         self._warm = WarmVoices()  # прогретые голоса без имени: просьба назваться в подхвате (Шифу 05.11)
-        # #5895: лента «что в голове у робота» для экрана мостика — события хода, поверх e2e-БД (если открыта).
-        self._mind = mind_feed.MindFeed(_mind_publisher(self), "personality", log=self.get_logger().warning)
+        # #5895: лента «что в голове у робота» для экрана мостика — события хода, поверх e2e-БД (если открыта);
+        # доска задач по тем же событиям — ТАРС отвечает по ней на «какие задачи» (``/dialog/tasks``, раздел robot_tasks).
+        self._tasks = task_board.TaskBoard(_tasks_publisher(self), "personality")
+        self._mind = mind_feed.MindFeed(_mind_publisher(self), "personality", log=self.get_logger().warning,
+                                        board=self._tasks)
+        self.create_timer(30.0, self._tasks.flush)  # «идёт» без итога снимается по сроку (task_board.ACTING_TTL_S)
         self._engine = TurnEngine(
             self._session,
             self._ports,
@@ -1010,6 +1014,12 @@ class DialogNode(Node):
 def _mind_publisher(node: Any) -> Callable[[str], None]:
     """Издатель ленты ``/dialog/mind`` (#5895): строка JSON → ``std_msgs/String``."""
     pub = node.create_publisher(String, mind_feed.TOPIC, 10)
+    return lambda message: pub.publish(String(data=message))
+
+
+def _tasks_publisher(node: Any) -> Callable[[str], None]:
+    """Издатель доски задач ``/dialog/tasks`` (#5895): защёлкнутая — ТАРС и после своего перезапуска получает снимок."""
+    pub = node.create_publisher(String, task_board.TOPIC, _LATCHED)
     return lambda message: pub.publish(String(data=message))
 
 

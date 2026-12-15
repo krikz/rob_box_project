@@ -69,13 +69,15 @@ class MindFeed:
     открыта (``inner``). Сбой публикации ход не роняет: ленту можно потерять, ход - нет."""
 
     def __init__(self, publish: Callable[[str], None], agent: str, clock: Callable[[], float] = time.time,
-                 inner: Any = None, log: Optional[Callable[[str], None]] = None) -> None:
+                 inner: Any = None, log: Optional[Callable[[str], None]] = None, board: Any = None) -> None:
         self._publish = publish
         self._agent = agent
         self._clock = clock
         self.inner = inner
         self._log = log
         self._failed = False
+        #: Доска задач (``task_board.TaskBoard``, #5895 часть 2): те же события хода — маршрут и действия в работе.
+        self.board = board
 
     @property
     def path(self) -> str:
@@ -93,6 +95,7 @@ class MindFeed:
         mind_kind = KIND.get(kind)
         if mind_kind is not None:
             self._send(event(mind_kind, turn_id, agent or self._agent, text, data, self._clock()))
+        self._feed_board(kind, turn_id, data)
         if self.inner is not None:
             self.inner.write(kind, turn_id=turn_id, epoch=epoch, agent=agent, text=text, data=data)
 
@@ -105,6 +108,16 @@ class MindFeed:
         inner, self.inner = self.inner, None
         if inner is not None:
             inner.close()
+
+    def _feed_board(self, kind: str, turn_id: str, data: Optional[Mapping[str, Any]]) -> None:
+        """Событие — доске задач, если она есть; её сбой ход не роняет (как и сбой ленты)."""
+        if self.board is None:
+            return
+        try:
+            self.board.feed(kind, turn_id, data)
+        except Exception as exc:  # noqa: BLE001 — доска вторична
+            if self._log is not None:
+                self._log(f"🧠 [mind] доска задач не обновилась: {exc!r}")
 
     def _send(self, message: str) -> None:
         try:

@@ -1,0 +1,163 @@
+"""Доска задач Личности (#5895, часть 2): что робот делает сейчас — по событиям хода, тем же, что лента «что в голове».
+
+Слово владельца 15.12.2026 16:08Z: «тарса попросил вывести текущие задачи». ТАРС ответил «Списка задач у меня нет» —
+маршрут Личности ему не виден. Доска собирает его по событиям хода ``TurnEngine`` (через :class:`mind_feed.MindFeed`):
+
+* вереница — ``chain``: план (тип, точки шагов), шаг кончился, итог (ядро 0.7.77). Идущий шаг — первый несделанный;
+* действия в работе — ``action``: ``pending`` (обещание: «Еду к точке …») открывает, итог в ходе или поздний
+  (``turn.note_late``, ядро 0.7.81) закрывает. Запись, что не закрылась за :data:`ACTING_TTL_S`, снимается.
+
+Снимок уходит темой :data:`TOPIC` (защёлкнутой) только при перемене. ТАРС кладёт его в снимок своего хода разделом
+``robot_tasks`` (ядро 0.7.82, :func:`section`). Тексты реплик и аргументы тулов на доску не идут — только имена тулов
+и точек.
+
+Чистый модуль: публикацию и часы даёт хост.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+
+TOPIC = "/dialog/tasks"
+VERSION = 1
+#: Запись «действие идёт», что не закрылась итогом за столько секунд, снимается: итог потерян (перезапуск владельца).
+#: Поездка с поздним итогом идёт минуты — запас с лихвой.
+ACTING_TTL_S = 900.0
+#: Не больше стольких действий и точек маршрута на доске; имя — до :data:`NAME_MAX` знаков.
+ACTING_MAX = 8
+STEPS_MAX = 16
+NAME_MAX = 60
+#: Статус действия, что ещё идёт (обещание владельца); любой другой статус — итог.
+PENDING = "pending"
+
+
+def _name(value: Any) -> str:
+    return str(value or "")[:NAME_MAX]
+
+
+class TaskBoard:
+    """Что делает агент сейчас: маршрут и действия в работе. ``feed`` — событие хода ядра (вид, ход, данные);
+    перемена — снимок в ``publish`` (строка JSON). Сбой публикации доску не ломает: следующая перемена уйдёт."""
+
+    def __init__(self, publish: Callable[[str], None], agent: str = "personality",
+                 clock: Callable[[], float] = time.time) -> None:
+        self._publish = publish
+        self._agent = agent
+        self._clock = clock
+        self._route: Optional[Dict[str, Any]] = None
+        self._acting: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        self._sent = ""
+        self._lock = threading.Lock()  # событие хода (поток движка) и таймер узла (flush) — разные потоки
+
+    def feed(self, kind: str, turn_id: str, data: Optional[Mapping[str, Any]]) -> None:
+        """Событие хода ядра: ``chain`` и ``action`` меняют доску, прочие — нет."""
+        if kind not in ("chain", "action"):
+            return
+        with self._lock:
+            if kind == "chain":
+                self._chain(turn_id, dict(data or {}))
+            else:
+                self._action(turn_id, dict(data or {}))
+        self.flush()
+
+    def flush(self) -> None:
+        """Снять просроченные действия и отправить снимок, если он поменялся."""
+        with self._lock:
+            now = self._clock()
+            for key in [k for k, v in self._acting.items() if now - v["since"] > ACTING_TTL_S]:
+                del self._acting[key]
+            body = json.dumps(self._body(), ensure_ascii=False, sort_keys=True)
+            if body == self._sent:
+                return
+            self._sent = body
+        try:
+            self._publish(json.dumps({"v": VERSION, "t": round(now, 3), "agent": self._agent, **json.loads(body)},
+                                     ensure_ascii=False))
+        except Exception:  # noqa: BLE001 — доска вторична: ход не падает, перемена уйдёт следующей
+            with self._lock:
+                self._sent = ""
+
+    def snapshot(self) -> Dict[str, Any]:
+        """Снимок доски (как в теме, без ``t``)."""
+        with self._lock:
+            return {"v": VERSION, "agent": self._agent, **self._body()}
+
+    def _chain(self, turn_id: str, data: Dict[str, Any]) -> None:
+        phase = data.get("phase")
+        if phase == "plan":
+            steps = [_name(step) for step in list(data.get("steps") or [])[:STEPS_MAX]]
+            self._route = {"turn": turn_id, "task": _name(data.get("task")), "steps": steps, "statuses": [],
+                           "since": self._clock()}
+        elif phase == "step" and self._route is not None and self._route["turn"] == turn_id:
+            self._route["statuses"].append(_name(data.get("status")))
+        elif phase == "end" and self._route is not None and self._route["turn"] == turn_id:
+            self._route = None
+
+    def _action(self, turn_id: str, data: Dict[str, Any]) -> None:
+        key = (turn_id, _name(data.get("tool")))
+        if data.get("status") == PENDING:
+            if len(self._acting) < ACTING_MAX or key in self._acting:
+                self._acting[key] = {"tool": key[1], "cls": _name(data.get("cls")), "since": self._clock()}
+        else:
+            self._acting.pop(key, None)
+
+    def _body(self) -> Dict[str, Any]:
+        route = None
+        if self._route is not None:
+            route = {key: self._route[key] for key in ("task", "steps", "statuses", "since")}
+        acting = [dict(item) for item in sorted(self._acting.values(), key=lambda item: item["since"])]
+        return {"route": route, "acting": acting}
+
+
+def section(snapshot: Optional[Mapping[str, Any]], now: float) -> Optional[Dict[str, Any]]:
+    """Раздел ``robot_tasks`` снимка хода ТАРС (ядро 0.7.82) из снимка доски: маршрут — тип, точки, сколько шагов
+    сделано, какая точка следующая (идёт), сколько секунд; действия в работе — тул, класс, сколько секунд; ничего —
+    ``{"idle": true}``. Снимка нет (лента Личности молчит) — ``None``: раздела нет, ТАРС скажет «данных нет»."""
+    if not snapshot:
+        return None
+    out: Dict[str, Any] = {}
+    route = snapshot.get("route")
+    if route:
+        steps: List[str] = list(route.get("steps") or [])
+        done = len(route.get("statuses") or [])
+        out["route"] = {"task": route.get("task") or "", "steps": steps, "done": done,
+                        "next": steps[done] if done < len(steps) else None,
+                        "for_s": max(0, int(now - float(route.get("since") or now)))}
+    acting = [{"tool": item.get("tool"), "cls": item.get("cls"), "for_s": max(0, int(now - float(item.get("since") or now)))}
+              for item in snapshot.get("acting") or []]
+    if acting:
+        out["acting"] = acting
+    return out or {"idle": True}
+
+
+def parse(message: str) -> Optional[Dict[str, Any]]:
+    """Снимок доски из сообщения темы; не JSON или чужая версия — ``None``."""
+    try:
+        data = json.loads(message)
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("v") == VERSION else None
+
+
+class Latest:
+    """Последний снимок доски с темы :data:`TOPIC` (подписчик ТАРС, #5895): ``on_message`` — сообщение
+    ``std_msgs/String`` (или строка), ``section`` — раздел ``robot_tasks`` снимка хода на сейчас (:func:`section`)."""
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self._clock = clock
+        self.snapshot: Optional[Dict[str, Any]] = None
+
+    def on_message(self, message: Any) -> None:
+        snapshot = parse(getattr(message, "data", message))
+        if snapshot is not None:
+            self.snapshot = snapshot
+
+    def section(self) -> Optional[Dict[str, Any]]:
+        return section(self.snapshot, self._clock())
+
+
+__all__ = ["ACTING_MAX", "ACTING_TTL_S", "Latest", "PENDING", "STEPS_MAX", "TOPIC", "TaskBoard", "VERSION", "parse",
+           "section"]
