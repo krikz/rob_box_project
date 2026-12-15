@@ -55,6 +55,7 @@ import {
 import { cameraKindForTopic, type CameraRenderer } from "./sim_camera";
 import { SimNavigator } from "./sim_nav";
 import { SimMind } from "./sim_mind";
+import { SimCeilingTags } from "./sim_ceiling_tags";
 import { encodeCostmapLocal, encodeLocalPath, encodeNavPath } from "./sim_encoders";
 import { mapPoseToOdom, simLocalCostmap, simLocalPlan } from "./sim_local_nav";
 
@@ -374,6 +375,8 @@ export class MockRobot {
   lastTeleopMs = -Infinity;
   /** События хода для экрана «ГОЛОВА» (sim_mind.ts, issue #5895). */
   readonly mind: SimMind;
+  /** Метки потолка для пола и плана (sim_ceiling_tags.ts, issue #5888). */
+  readonly ceilingTags: SimCeilingTags;
 
   private readonly sessions = new Set<MockSession>();
   private readonly commands = new Map<string, MockCommandHandler>();
@@ -398,6 +401,7 @@ export class MockRobot {
     this.physicsStepMs = opts.physicsStepMs ?? 20;
     this.supervisorSinceMs = this.now();
     this.mind = new SimMind(this.now());
+    this.ceilingTags = new SimCeilingTags(this.world);
     this.lastScan = scanLidar(this.world, this.state);
     integrateScan(this.grid, this.state, this.lastScan);
     this.nav = new SimNavigator({
@@ -610,6 +614,8 @@ export class MockRobot {
       integrateScan(this.grid, this.state, this.lastScan);
     }
     for (const event of this.mind.due(now)) this.broadcastEvent(event);
+    const tags = this.sessions.size > 0 ? this.ceilingTags.poll(this.state, now) : null;
+    if (tags) this.broadcastEvent(tags);
     for (const session of this.sessions) this.pumpStreams(session, now);
   }
 

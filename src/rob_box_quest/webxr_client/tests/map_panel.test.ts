@@ -570,3 +570,29 @@ describe("панель «КАРТА»: скрытая панель", () => {
     expect(disposed).toBe(2);
   });
 });
+
+describe("панель «КАРТА»: метки потолка (issue #5888)", () => {
+  it("метки в области карты — квадраты, видимые — ромбы поверх; метки вне карты не рисуются", () => {
+    const panel = make();
+    panel.setVisible(true);
+    const inside = { id: 100, x: ROBOT.x, y: ROBOT.y };
+    const seen = { id: 101, x: ROBOT.x + 1, y: ROBOT.y };
+    const far = { id: 102, x: 500, y: 500 };
+    panel.setPlan({ ...EMPTY_PLAN, robot: ROBOT, ceilingTags: { tags: [inside, seen, far], seen: [101] } });
+    expect(panel.visibleCeilingTags()).toEqual({ all: 2, seen: 1 });
+    expect(quads(mesh(panel, "map_panel_ceiling_tags"))).toBe(2);
+    expect(quads(mesh(panel, "map_panel_ceiling_tags_seen"))).toBe(1);
+    // Ромб видимой метки — вокруг её точки на панели.
+    const at = onPanel(panel, seen);
+    const corners = positions(mesh(panel, "map_panel_ceiling_tags_seen")).slice(0, 12);
+    const cu = (corners[0] + corners[3] + corners[6] + corners[9]) / 4;
+    const cv = (corners[1] + corners[4] + corners[7] + corners[10]) / 4;
+    expect(cu).toBeCloseTo(at.u, 6);
+    expect(cv).toBeCloseTo(at.v, 6);
+    // Меток нет — нет и квадратов.
+    panel.setPlan({ ...EMPTY_PLAN, robot: ROBOT, ceilingTags: null });
+    expect(panel.visibleCeilingTags()).toEqual({ all: 0, seen: 0 });
+    expect(mesh(panel, "map_panel_ceiling_tags").visible).toBe(false);
+    panel.dispose();
+  });
+});

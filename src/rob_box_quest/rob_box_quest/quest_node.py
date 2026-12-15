@@ -70,6 +70,7 @@ from .core.service_watch import ServiceWatch
 from .core.tars_status import TarsStatusRelay  # noqa: E402
 from .core.waypoints import WaypointsRelay  # noqa: E402
 from .core.mind_feed import MindRelay  # noqa: E402
+from .core.ceiling_tags import CeilingTagsRelay  # noqa: E402
 from .server.stream_sources import ROS_STREAMS_ALWAYS, StreamSources  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
@@ -1962,6 +1963,17 @@ class QuestNode(Node):
         )
         self._mind_sub = self.create_subscription(String, "/dialog/mind", self._mind.on_message, 10)
         self._mind_timer = self.create_timer(1.0, self._mind.on_timer)
+        # issue #5888 — метки потолка на плане этажа и на полу: раскладка («защёлкнутая», кадр map) и видимые сейчас
+        # (core/ceiling_tags.py) — клиентам событием ceiling_tags. Нет источника — нет события.
+        self._ceiling_tags = CeilingTagsRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._ceiling_layout_sub = self.create_subscription(
+            String, "/ceiling_tags/layout", self._ceiling_tags.on_layout, _tars_latched
+        )
+        self._ceiling_seen_sub = self.create_subscription(String, "/ceiling_tags/seen", self._ceiling_tags.on_seen, 10)
+        self._ceiling_tags_timer = self.create_timer(1.0, self._ceiling_tags.on_timer)
         self._tars_panel_url_sub = self.create_subscription(
             String,
             "/avatar/tars/panel_url",
