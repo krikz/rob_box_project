@@ -144,7 +144,7 @@ except ImportError:
 from rob_box_perception import face_voice_binding as fvb
 from rob_box_perception.face_epithet import NO_NAMER
 from rob_box_perception.face_frontality import encounter_gate, estimate_pose
-from rob_box_perception.face_refine import TrackRefiner, refine_for
+from rob_box_perception.face_refine import TrackRefiner, refine_for, resnap_for
 from rob_box_perception.face_tracker import FaceObservation, FaceTracker
 
 #: Запас вокруг bbox'а лица при кропе (ADR-0123 §4.2: «40 % по краям,
@@ -301,7 +301,8 @@ class FaceRecognizer:
             только экономия на JPEG-кодировании в ``strict``.
         refine_templates: уточнять ли эталон записи лучшим кадром трека после Встречи (issue #5802,
             :mod:`face_refine`). Работает с настоящим ``FaceStore``; ``False`` - эталон остаётся вектором
-            кадра Встречи.
+            кадра Встречи. Вместе с вектором меняется снимок этой встречи, если узнавание снимки пишет
+            (``store_snapshots``).
         log_fn: ``callable(level: str, msg: str)`` для логов ноды.
     """
 
@@ -345,7 +346,10 @@ class FaceRecognizer:
         self._namer = namer
         self._log_fn = log_fn
         # Эталон по лучшему кадру трека, а не по кадру порога Встречи (issue #5802).
-        self._refiner = TrackRefiner(self._tracker, refine_for(store, refine_templates), log_fn=self._log)
+        self._refiner = TrackRefiner(
+            self._tracker, refine_for(store, refine_templates),
+            resnap=resnap_for(store, refine_templates, self._store_snapshots), log_fn=self._log,
+        )
 
         # Кадры окна фразы и счёт подтверждений «голос — лицо» (issue #4357): одно лицо в ПОСЛЕДНЕМ кадре
         # отдало имя Дэнчика фото на кресле, доказательство теперь копит face_voice_binding.

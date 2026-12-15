@@ -1471,6 +1471,40 @@ def refine_gallery(
         return (REFINE_ENROLLED if slot is None else REFINE_REPLACED), own
 
 
+def refine_snapshot(
+    store: FaceStore, person_id: str, encounter_no: int, snapshot: Optional[bytes], face_px: float,
+) -> bool:
+    """Заменить снимок встречи ``encounter_no`` кадром получше из того же трека (issue #5802).
+
+    Встреча кладёт на диск кроп кадра порога - лицо 48 px, и карточка человека в Telegram показывает его. Когда
+    эталон записи уточнён лучшим кадром (:func:`refine_gallery`), тот же кадр становится и снимком этой встречи; у
+    записи, рождённой этой встречей (№ 1), - ещё и эталонным снимком: ``reference.jpg`` иначе навсегда остался бы
+    кадром порога. В журнал встречи пишется размер лица нового кадра.
+
+    Только замена того, что уже лежит: снимка этой встречи на диске нет (режим его не писал, встреча ушла ротацией,
+    запись забыта или слита) - ничего не создаётся, ``False``; пустой снимок (кадр не стал JPEG) - тоже. Поэтому
+    режимы приватности тут не перечисляются: файл, которого режим не писал, заменой не появится (``strict`` при
+    переходе стирает и файлы, и журнал встреч).
+
+    Функция модуля, а не метод: пишет под замком хранилища, но класс не растёт (ADR-0145, class_budget).
+    """
+    name = f'{int(encounter_no):06d}_face.jpg'
+    with store._lock:
+        rec = store._records.get(person_id)
+        entry = next((e for e in rec.encounters if e.get('face_snapshot') == name), None) if rec else None
+        if not snapshot or entry is None:
+            return False
+        path = store._encounters_dir(person_id) / name
+        if not path.exists():
+            return False
+        _atomic_write_bytes(path, snapshot)
+        entry.setdefault('meta', {})['max_face_px'] = float(face_px)
+        if int(encounter_no) == 1 and rec.has_reference_snapshot:
+            _atomic_write_bytes(store._person_dir(person_id) / _REFERENCE_FILENAME, snapshot)
+        store._persist_record(rec)
+        return True
+
+
 def _similarity_known_before(gallery: List[np.ndarray], slot: Optional[int], emb: np.ndarray) -> float:
     """Лучшее сходство вектора с тем, что галерея знала до трека: без места ``slot``, куда трек положил свой
     вектор. Галерея из одного этого места (запись рождена треком) сравнивается с ним самим."""
@@ -1504,4 +1538,5 @@ __all__ = [
     'best_snapshot_bytes',
     'card_snapshot_bytes',
     'refine_gallery',
+    'refine_snapshot',
 ]

@@ -9,7 +9,8 @@
   1. ``face_store.refine_gallery`` на настоящем ``FaceStore``: кто, по каким правилам и на чьё место;
   2. ``face_refine.TrackRefiner`` на подставном трекере: когда нести кадр и что помнить о треке;
   3. ``FaceRecognizer`` целиком (настоящие трекер и хранилище, эмбеддер по сценарию): трек 50 -> 90 px оставляет в
-     галерее вектор кадра 90 px, и следующая встреча на подъезде узнаёт человека по нему.
+     галерее вектор кадра 90 px, и следующая встреча на подъезде узнаёт человека по нему;
+  4. снимок встречи: вместе с вектором меняется кадр, который лежит на диске и который видит человек в карточке.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ FaceStore = face_store_mod.FaceStore
 FaceTracker = face_tracker_mod.FaceTracker
 TrackRefiner = face_refine_mod.TrackRefiner
 refine_gallery = face_store_mod.refine_gallery
+refine_snapshot = face_store_mod.refine_snapshot
 
 REPLACED = face_store_mod.REFINE_REPLACED
 ENROLLED = face_store_mod.REFINE_ENROLLED
@@ -350,9 +352,10 @@ class FakeTracker:
         self.frames: Dict[int, Any] = {}
         self.snapshots = 0
 
-    def show(self, track_id: int, score: float, embedding: Any, face_px: float, best_has_vector: bool = True):
+    def show(self, track_id: int, score: float, embedding: Any, face_px: float, best_has_vector: bool = True,
+             crop: Any = 'кроп'):
         self.scores[track_id] = score
-        best = SimpleNamespace(embedding=embedding if best_has_vector else None)
+        best = SimpleNamespace(embedding=embedding if best_has_vector else None, crop=crop)
         self.frames[track_id] = SimpleNamespace(track_id=track_id, embedding=embedding, max_face_px=face_px,
                                                 best=[best])
         return self.frames[track_id]
@@ -390,7 +393,7 @@ class Log:
         return ' | '.join(msg for lvl, msg in self.rows if lvl == level)
 
 
-MATCH = SimpleNamespace(person_id='98518eae-0000', name='Фёдор Иванович')
+MATCH = SimpleNamespace(person_id='98518eae-0000', name='Фёдор Иванович', encounter_count=3)
 GAIN = face_refine_mod.DEFAULT_MIN_SCORE_GAIN
 
 
@@ -420,7 +423,8 @@ def test_better_frame_goes_to_the_gallery_of_the_same_record_in_place_of_the_tra
     person_id, embedding, replaces = refine.calls[0]
     assert person_id == MATCH.person_id and embedding is CLOSE and replaces is FAR
     assert '🎯 Эталон уточнён: Фёдор Иванович (person=98518eae face=50->90px sim=0.900 replaced)' in log.text('info')
-    assert refiner.stats() == {'refine_replaced_total': 1, 'refine_enrolled_total': 0, 'refine_rejected_total': 0}
+    assert log.text('error') == '', 'без замены снимков о снимке ничего не пишется'
+    assert refiner.stats() == {'refine_replaced_total': 1, 'refine_enrolled_total': 0, 'refine_rejected_total': 0, 'refine_snapshots_total': 0}
 
 
 def test_after_a_refinement_the_bar_and_the_vector_of_the_track_move():
@@ -452,7 +456,7 @@ def test_enrolled_vector_becomes_the_vector_of_the_track_too():
 
     assert refine.calls[1][2] is CLOSE
     assert 'enrolled' in log.text('info')
-    assert refiner.stats() == {'refine_replaced_total': 0, 'refine_enrolled_total': 2, 'refine_rejected_total': 0}
+    assert refiner.stats() == {'refine_replaced_total': 0, 'refine_enrolled_total': 2, 'refine_rejected_total': 0, 'refine_snapshots_total': 0}
 
 
 @pytest.mark.parametrize('verdict', [NOT_THIS_PERSON, NOT_ENROLLED, NO_GALLERY])
@@ -468,7 +472,7 @@ def test_refusal_keeps_the_vector_of_the_track_and_is_not_repeated_every_frame(v
     assert len(refine.calls) == 1, 'отказ хранилища не повторяется на каждом кадре'
     assert f'Эталон не уточнён: Фёдор Иванович (person=98518eae face=90px sim=0.310 {verdict})' in log.text('info')
     assert '🎯' not in log.text('info')
-    assert refiner.stats() == {'refine_replaced_total': 0, 'refine_enrolled_total': 0, 'refine_rejected_total': 1}
+    assert refiner.stats() == {'refine_replaced_total': 0, 'refine_enrolled_total': 0, 'refine_rejected_total': 1, 'refine_snapshots_total': 0}
 
     refine.verdict = REPLACED
     tracker.show(1, 0.60 + GAIN, CLOSE, 100.0)
@@ -507,7 +511,7 @@ def test_failure_of_the_store_is_logged_and_does_not_break_the_frame():
     refiner.step()
 
     assert 'refine_gallery failed' in log.text('error')
-    assert refiner.stats() == {'refine_replaced_total': 0, 'refine_enrolled_total': 0, 'refine_rejected_total': 0}
+    assert refiner.stats() == {'refine_replaced_total': 0, 'refine_enrolled_total': 0, 'refine_rejected_total': 0, 'refine_snapshots_total': 0}
     refine.error = None
     tracker.show(1, 0.60 + GAIN, CLOSE, 100.0)
     refiner.step()
@@ -698,3 +702,283 @@ def test_recognizer_without_refine_keeps_the_threshold_frame_as_before(tmp_path)
     assert np.allclose(scene.store.gallery(person)[0], FAR)
     stats = scene.recognizer.stats()
     assert (stats['refine_replaced_total'], stats['refine_enrolled_total'], stats['refine_rejected_total']) == (0, 0, 0)
+
+
+# ============================================================================
+# 4. Снимок встречи - тем же кадром, что стал эталоном
+# ============================================================================
+
+FAR_JPEG, CLOSE_JPEG, LATER_JPEG = b'jpeg-of-the-50px-frame', b'jpeg-of-the-90px-frame', b'jpeg-of-the-next-visit'
+
+
+def _files(tmp_path, person: str) -> Dict[str, bytes]:
+    """Снимки записи на диске: имя файла -> байты (эталон и встречи)."""
+    root = Path(tmp_path) / person
+    found = {path.name: path.read_bytes() for path in sorted((root / 'encounters').glob('*.jpg'))}
+    if (root / 'reference.jpg').exists():
+        found['reference.jpg'] = (root / 'reference.jpg').read_bytes()
+    return found
+
+
+def _encounter_px(tmp_path, person: str) -> List[Any]:
+    meta = json.loads((Path(tmp_path) / person / 'meta.json').read_text(encoding='utf-8'))
+    return [entry['meta'].get('max_face_px') for entry in meta['encounters']]
+
+
+def test_snapshot_of_the_encounter_that_made_the_record_and_its_reference_are_replaced(tmp_path):
+    store = _store(tmp_path)
+    person = store.record_encounter(FAR, snapshot=FAR_JPEG, meta={'max_face_px': 50.0}).person_id
+    assert _files(tmp_path, person) == {'000001_face.jpg': FAR_JPEG, 'reference.jpg': FAR_JPEG}
+
+    assert refine_snapshot(store, person, 1, CLOSE_JPEG, 90.0) is True
+
+    assert _files(tmp_path, person) == {'000001_face.jpg': CLOSE_JPEG, 'reference.jpg': CLOSE_JPEG}
+    assert face_store_mod.best_snapshot_bytes(store, person) == CLOSE_JPEG, 'карточка человека - кадр получше'
+    assert _encounter_px(tmp_path, person) == [90.0], 'размер лица в журнале встречи - нового кадра, и он на диске'
+    assert [p['encounter_count'] for p in store.people()] == [1], 'встречей это не считается'
+
+
+def test_later_encounter_changes_only_its_own_snapshot(tmp_path):
+    store = _store(tmp_path)
+    person = store.record_encounter(FAR, snapshot=FAR_JPEG, meta={'max_face_px': 50.0}).person_id
+    assert store.record_encounter(FAR, snapshot=LATER_JPEG, meta={'max_face_px': 52.0}).encounter_count == 2
+
+    assert refine_snapshot(store, person, 2, CLOSE_JPEG, 90.0) is True
+
+    assert _files(tmp_path, person) == {
+        '000001_face.jpg': FAR_JPEG, '000002_face.jpg': CLOSE_JPEG, 'reference.jpg': FAR_JPEG,
+    }, 'эталонный снимок - первой встречи: вторая его не трогает'
+    assert _encounter_px(tmp_path, person) == [50.0, 90.0]
+
+
+def test_first_encounter_without_a_reference_does_not_invent_one(tmp_path):
+    store = _store(tmp_path)
+    person = store.record_encounter(FAR, snapshot=FAR_JPEG).person_id
+    (Path(tmp_path) / person / 'reference.jpg').unlink()
+    store._records[person].has_reference_snapshot = False
+
+    assert refine_snapshot(store, person, 1, CLOSE_JPEG, 90.0) is True
+
+    assert _files(tmp_path, person) == {'000001_face.jpg': CLOSE_JPEG}
+
+
+@pytest.mark.parametrize('encounter_no, snapshot', [(1, b''), (2, CLOSE_JPEG), (99, CLOSE_JPEG)])
+def test_nothing_is_written_without_a_snapshot_or_without_that_encounter(tmp_path, encounter_no, snapshot):
+    store = _store(tmp_path)
+    person = store.record_encounter(FAR, snapshot=FAR_JPEG, meta={'max_face_px': 50.0}).person_id
+
+    assert refine_snapshot(store, person, encounter_no, snapshot, 90.0) is False
+
+    assert _files(tmp_path, person) == {'000001_face.jpg': FAR_JPEG, 'reference.jpg': FAR_JPEG}
+    assert _encounter_px(tmp_path, person) == [50.0]
+
+
+def test_unknown_record_gets_no_directory(tmp_path):
+    store = _store(tmp_path)
+    assert refine_snapshot(store, 'no-such-person', 1, CLOSE_JPEG, 90.0) is False
+    assert list(Path(tmp_path).iterdir()) == []
+
+
+def test_encounter_that_was_recorded_without_a_snapshot_stays_without_one(tmp_path):
+    """Режим или кадр не дали снимка на Встрече - замена его не создаёт."""
+    store = _store(tmp_path)
+    person = store.record_encounter(FAR).person_id
+
+    assert refine_snapshot(store, person, 1, CLOSE_JPEG, 90.0) is False
+
+    assert _files(tmp_path, person) == {}
+
+
+def test_snapshot_gone_from_the_disk_is_not_recreated(tmp_path):
+    """Встреча ушла ротацией или файл стёрли руками: запись в журнале без файла снимком не становится."""
+    store = _store(tmp_path)
+    person = store.record_encounter(FAR, snapshot=FAR_JPEG).person_id
+    (Path(tmp_path) / person / 'encounters' / '000001_face.jpg').unlink()
+
+    assert refine_snapshot(store, person, 1, CLOSE_JPEG, 90.0) is False
+
+    assert _files(tmp_path, person) == {'reference.jpg': FAR_JPEG}, 'и эталонный снимок без встречи не меняется'
+
+
+def test_file_that_the_journal_does_not_know_is_left_alone(tmp_path):
+    """Файл с именем встречи лежит, а в журнале записи такой встречи нет (остаток неудачной уборки): не наш."""
+    store = _store(tmp_path)
+    person = store.record_encounter(FAR, snapshot=FAR_JPEG).person_id
+    stray = Path(tmp_path) / person / 'encounters' / '000002_face.jpg'
+    stray.write_bytes(b'stray')
+
+    assert refine_snapshot(store, person, 2, CLOSE_JPEG, 90.0) is False
+
+    assert stray.read_bytes() == b'stray'
+
+
+def test_frame_that_did_not_become_a_jpeg_changes_nothing(tmp_path, monkeypatch):
+    """Нет cv2 - ``encode_jpeg`` отдаёт ``None``: снимок встречи остаётся прежним."""
+    monkeypatch.setattr(face_refine_mod, 'encode_jpeg', lambda crop: None)
+    store = _store(tmp_path)
+    person = store.record_encounter(FAR, snapshot=FAR_JPEG).person_id
+
+    assert face_refine_mod.resnap_for(store)(person, 1, 'кроп', 90.0) is False
+
+    assert _files(tmp_path, person) == {'000001_face.jpg': FAR_JPEG, 'reference.jpg': FAR_JPEG}
+
+
+def test_rotated_encounter_is_not_brought_back(tmp_path):
+    store = _store(tmp_path, keep_encounters=1)
+    person = store.record_encounter(FAR, snapshot=FAR_JPEG).person_id
+    store.record_encounter(FAR, snapshot=LATER_JPEG)
+
+    assert refine_snapshot(store, person, 1, CLOSE_JPEG, 90.0) is False
+
+    assert _files(tmp_path, person) == {'000002_face.jpg': LATER_JPEG, 'reference.jpg': FAR_JPEG}
+
+
+def test_modes_that_keep_no_snapshot_get_none_from_a_refinement(tmp_path):
+    """``exhibition`` не пишет незнакомца на диск, ``strict`` при переходе стирает снимки и журнал встреч: замена
+    там ничего не находит и ничего не создаёт."""
+    exhibition = FaceStore(root=str(tmp_path / 'exhibition'), mode=face_store_mod.MODE_EXHIBITION)
+    stranger = exhibition.record_encounter(FAR, snapshot=FAR_JPEG).person_id
+    assert refine_snapshot(exhibition, stranger, 1, CLOSE_JPEG, 90.0) is False
+    assert list((tmp_path / 'exhibition').iterdir()) == []
+
+    strict = _store(tmp_path / 'strict')
+    named = strict.record_encounter(FAR, snapshot=FAR_JPEG).person_id
+    assert strict.attach_name(named, 'Фёдор Иванович')
+    strict.set_mode(face_store_mod.MODE_STRICT)
+    assert refine_snapshot(strict, named, 1, CLOSE_JPEG, 90.0) is False
+    assert _files(tmp_path / 'strict', named) == {}
+
+
+class FakeResnap:
+    def __init__(self, answer: bool = True, error: Any = None) -> None:
+        self.calls: List[Any] = []
+        self.answer, self.error = answer, error
+
+    def __call__(self, person_id: str, encounter_no: int, crop: Any, face_px: float) -> bool:
+        self.calls.append((person_id, encounter_no, crop, face_px))
+        if self.error is not None:
+            raise self.error
+        return self.answer
+
+
+def _refiner_with_snapshots(refine, resnap):
+    tracker, log = FakeTracker(), Log()
+    return TrackRefiner(tracker, refine, resnap=resnap, log_fn=log), tracker, log
+
+
+def test_taken_refinement_retakes_the_snapshot_of_that_encounter_with_the_same_frame():
+    refine, resnap = FakeRefine(), FakeResnap()
+    refiner, tracker, _log = _refiner_with_snapshots(refine, resnap)
+    refiner.started(tracker.show(1, 0.50, FAR, 50.0), MATCH)
+    tracker.show(1, 0.60, CLOSE, 90.0, crop='кроп кадра 90 px')
+
+    refiner.step()
+
+    assert resnap.calls == [(MATCH.person_id, 3, 'кроп кадра 90 px', 90.0)]
+    assert refiner.stats()['refine_snapshots_total'] == 1
+
+
+@pytest.mark.parametrize('verdict', [NOT_THIS_PERSON, NOT_ENROLLED, NO_GALLERY])
+def test_refused_frame_does_not_become_the_snapshot_of_the_record(verdict):
+    refine, resnap = FakeRefine(verdict=verdict), FakeResnap()
+    refiner, tracker, _log = _refiner_with_snapshots(refine, resnap)
+    refiner.started(tracker.show(1, 0.50, FAR, 50.0), MATCH)
+    tracker.show(1, 0.60, OTHER, 90.0)
+
+    refiner.step()
+
+    assert resnap.calls == [] and refiner.stats()['refine_snapshots_total'] == 0
+
+
+def test_frame_without_a_crop_and_a_store_that_declined_are_not_counted():
+    refine, resnap = FakeRefine(), FakeResnap(answer=False)
+    refiner, tracker, _log = _refiner_with_snapshots(refine, resnap)
+    refiner.started(tracker.show(1, 0.50, FAR, 50.0), MATCH)
+    tracker.show(1, 0.60, CLOSE, 90.0, crop=None)
+    refiner.step()
+    assert resnap.calls == [], 'кропа нет - кодировать нечего'
+
+    tracker.show(1, 0.60 + GAIN, CLOSE, 100.0)
+    refiner.step()
+    assert len(resnap.calls) == 1 and refiner.stats()['refine_snapshots_total'] == 0, 'хранилище снимок не взяло'
+    assert refiner.stats()['refine_replaced_total'] == 2, 'вектор при этом уточнён оба раза'
+
+
+def test_failure_of_the_snapshot_is_logged_and_the_vector_stays_refined():
+    refine, resnap = FakeRefine(), FakeResnap(error=OSError('диск'))
+    refiner, tracker, log = _refiner_with_snapshots(refine, resnap)
+    refiner.started(tracker.show(1, 0.50, FAR, 50.0), MATCH)
+    tracker.show(1, 0.60, CLOSE, 90.0)
+
+    refiner.step()
+
+    assert 'refine_snapshot failed' in log.text('error')
+    assert refiner.stats()['refine_replaced_total'] == 1 and refiner.stats()['refine_snapshots_total'] == 0
+    tracker.show(1, 0.60 + GAIN, _toward(0.99), 100.0)
+    refiner.step()
+    assert refine.calls[1][2] is CLOSE, 'вектор трека - уже уточнённый'
+
+
+def _rgb(side: int) -> np.ndarray:
+    rng = np.random.RandomState(side)
+    return rng.randint(0, 256, size=(side, side, 3)).astype(np.uint8)
+
+
+def test_only_a_real_store_that_keeps_snapshots_gets_them_retaken(tmp_path):
+    cv2 = pytest.importorskip('cv2')
+    store = _store(tmp_path)
+    person = store.record_encounter(FAR, snapshot=FAR_JPEG).person_id
+
+    resnap = face_refine_mod.resnap_for(store)
+    assert resnap(person, 1, _rgb(162), 90.0) is True
+
+    written = _files(tmp_path, person)
+    assert written['000001_face.jpg'] == written['reference.jpg'] != FAR_JPEG
+    decoded = cv2.imdecode(np.frombuffer(written['reference.jpg'], np.uint8), cv2.IMREAD_COLOR)
+    assert decoded.shape == (162, 162, 3), 'на диске - JPEG того самого кропа'
+    assert face_refine_mod.resnap_for(store, enabled=False) is None
+    assert face_refine_mod.resnap_for(store, snapshots=False) is None, 'узнавание снимков не пишет (strict)'
+    assert face_refine_mod.resnap_for(SimpleNamespace(identify=None)) is None
+
+
+def test_approach_from_50_to_90_px_leaves_the_snapshot_of_the_90_px_frame(tmp_path):
+    """Узнавание целиком: вместе с вектором на диск ложится кроп кадра вблизи - и эталонным снимком, и снимком
+    встречи. Кроп с запасом 40 % по краям: у лица 50 px он 90 px, у лица 90 px - 162 px."""
+    cv2 = pytest.importorskip('cv2')
+    scene = Scene(tmp_path)
+    scene.approach(0.0, FAR)
+    person = scene.markers[0]['person_id']
+    at_the_threshold = _files(tmp_path, person)
+    assert set(at_the_threshold) == {'000001_face.jpg', 'reference.jpg'}
+
+    scene.see(1.5, 90.0, CLOSE)
+
+    close = _files(tmp_path, person)
+    assert close['000001_face.jpg'] == close['reference.jpg'] != at_the_threshold['reference.jpg']
+    sides = [cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR).shape[0]
+             for data in (at_the_threshold['reference.jpg'], close['reference.jpg'])]
+    assert sides[1] > 1.5 * sides[0], f'снимок вблизи крупнее снимка порога: {sides}'
+    assert _encounter_px(tmp_path, person) == [90.0]
+    assert scene.recognizer.stats()['refine_snapshots_total'] == 1
+    assert len(scene.markers) == 1 and [p['encounter_count'] for p in scene.store.people()] == [1]
+
+
+def test_recognizer_that_keeps_no_snapshots_refines_the_vector_only(tmp_path, monkeypatch):
+    """``store_snapshots=False`` (узел в ``strict``): снимков нет, и кадр ради замены в JPEG не кодируется."""
+    encoded: List[Any] = []
+    monkeypatch.setattr(face_refine_mod, 'encode_jpeg', lambda crop: encoded.append(crop) or b'jpeg')
+    store = FaceStore(root=str(tmp_path), mode=face_store_mod.MODE_WORKSHOP)
+    embedder = ScriptedEmbedder()
+    tracker = FaceTracker(min_track_sec=1.0, min_face_px=48.0, max_gap_sec=2.0, best_n=1)
+    recognizer = FaceRecognizer(embedder=embedder, store=store, tracker=tracker, store_snapshots=False)
+    frame = _frame()
+    for now, face_px, vector in ((0.0, 50.0, FAR), (0.5, 50.0, FAR), (1.0, 50.0, FAR), (1.5, 90.0, CLOSE)):
+        embedder.next_vector = vector
+        recognizer.process([_face(face_px)], frame, now=now)
+
+    person = store.people()[0]['person_id']
+    assert np.allclose(store.gallery(person)[0], CLOSE)
+    assert _files(tmp_path, person) == {}
+    assert encoded == []
+    stats = recognizer.stats()
+    assert stats['refine_replaced_total'] == 1 and stats['refine_snapshots_total'] == 0
