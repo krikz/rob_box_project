@@ -69,6 +69,7 @@ import { floorsLine, linkWord, modeTitle, pttTitle } from "./state/bridge_words"
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
+import { parseTaskDraft } from "./state/task_draft";
 
 /**
  * Сколько графики ТАРС 2 держат крыло, прежде чем оно само вернётся к «ГОЛОВЕ» (#5895): хватает прочитать ответ на
@@ -1970,6 +1971,8 @@ export function bootstrap(opts: BootstrapOptions): {
             }
             // #5895: «ГОЛОВА» — основной вид ТАРС 2; ТАРС показал графики — экран уступает крыло на время.
             bridge.mind.yieldFor(MIND_YIELD_TO_METRICS_MS);
+            // #5917: последнее, о чём просил оператор, — графики: экран задания личности уходит.
+            bridge.taskDraft.dismiss();
             return;
           }
           // issue #2184 — TARS 2 panel DATA: ряды точек из Prometheus или
@@ -1985,6 +1988,14 @@ export function bootstrap(opts: BootstrapOptions): {
               >[0]
             );
             bridge.mind.yieldFor(MIND_YIELD_TO_METRICS_MS);
+            bridge.taskDraft.dismiss();
+            return;
+          }
+          // #5917 — задание личности от ТАРС: черновик целиком, «отправлено» или отказ — на крыле ТАРС 2 поверх
+          // «ГОЛОВЫ» (итог хода ТАРС, quest_node: /avatar/command_result, тул personality_task).
+          const taskDraft = parseTaskDraft(event);
+          if (taskDraft !== null) {
+            bridge.taskDraft.show(taskDraft);
             return;
           }
           // AV-26 / R7: robot_alert от сервера → toast + HUD-метка.
