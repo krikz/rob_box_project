@@ -121,5 +121,24 @@ def test_action_status_is_one_of_four(core_status, shown):
 
 
 def test_kinds_are_the_documented_ones():
-    assert mind_feed.kinds() == ("heard", "user", "command", "action", "speech", "turn")
+    assert mind_feed.kinds() == ("heard", "user", "command", "action", "speech", "turn", "chain")
     assert set(mind_feed.KIND.values()) | {"heard"} == set(mind_feed.FIELDS) == set(mind_feed.kinds())
+
+
+def test_command_tools_and_chain_events_keep_lists_of_short_names():
+    """Ядро 0.7.77: ``command.data.tools`` и вид ``chain`` (план, шаг, итог) - списки имён, без аргументов."""
+    mind, sent = feed()
+    mind.write("command", turn_id="t10", epoch=1, agent="personality",
+               data={"valid": True, "reason": None, "provider": "deepseek", "tools": ["navigate_to_waypoint"] * 20})
+    mind.write("chain", turn_id="t10", epoch=1, agent="personality", text="Еду: столовая, аудитория 101, холл.",
+               data={"phase": "plan", "task": "route", "steps": ["столовая", "аудитория 101", "холл"]})
+    mind.write("chain", turn_id="t10", epoch=1, agent="personality",
+               data={"phase": "step", "n": 1, "tool": "navigate_to_waypoint", "place": "столовая", "status": "done"})
+    mind.write("chain", turn_id="t10", epoch=1, agent="personality", text="Готово. Доехал: холл.",
+               data={"phase": "end", "statuses": ["done", "done", "done"], "stopped": False, "timed_out": False})
+    got = [json.loads(m) for m in sent]
+    assert len(got[0]["data"]["tools"]) == mind_feed.LIST_MAX
+    assert [g["kind"] for g in got[1:]] == ["chain"] * 3
+    assert got[1]["data"] == {"phase": "plan", "task": "route", "steps": ["столовая", "аудитория 101", "холл"]}
+    assert got[2]["data"]["n"] == 1 and got[2]["data"]["status"] == "done", "статус шага - как у ядра"
+    assert got[3]["data"]["stopped"] is False and got[3]["text"] == "Готово. Доехал: холл."

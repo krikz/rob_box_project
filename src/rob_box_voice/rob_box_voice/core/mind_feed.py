@@ -2,7 +2,7 @@
 
 Источник - события хода ``TurnEngine`` (слот ``events``, тот же, что у e2e-БД): ход начался с реплики (``user``),
 вердикт команды модели (``command``), исход действия (``action``), что робот сказал (``speech``), итог хода
-(``turn``). Хост добавляет ``heard`` - фразу, что услышана, но не адресована (бэклог). Одно сообщение на событие,
+(``turn``), вереница - план, шаг, итог (``chain``, ядро 0.7.77). Хост добавляет ``heard`` - фразу, что услышана, но не адресована (бэклог). Одно сообщение на событие,
 JSON ``{"v", "t", "agent", "turn", "kind", "text", "data"}``; текст - до :data:`TEXT_MAX` знаков, из данных - только
 короткие поля своего вида. На диск лента ничего не пишет (тексты ходов в проде на диск не попадают, ADR-0150 §7.4):
 только тема; e2e-БД, если харнесс её открыл, получает события как раньше (:meth:`MindFeed.wrap`).
@@ -21,7 +21,8 @@ VERSION = 1
 #: Сколько знаков текста реплики уходит в событие: экрану хватит, сеть не греем.
 TEXT_MAX = 300
 #: Вид события ядра → вид в ленте.
-KIND = {"user": "user", "command": "command", "action": "action", "speech_requested": "speech", "turn": "turn"}
+KIND = {"user": "user", "command": "command", "action": "action", "speech_requested": "speech", "turn": "turn",
+        "chain": "chain"}
 #: Агент ядра → подпись в ленте (экран мостика красит по двум значениям: ``personality``, ``tars``).
 AGENT = {"operator": "tars"}
 #: Статус исхода действия ядра → закрытый набор экрана: начато, сделано, отказ, ошибка.
@@ -30,18 +31,25 @@ ACTION_STATUS_OTHER = "error"
 #: Какие поля данных ядра уходят в ленту по виду (остальное - внутреннее: экрану не нужно).
 FIELDS = {
     "user": ("source",),
-    "command": ("valid", "reason", "provider"),
+    "command": ("valid", "reason", "provider", "tools"),
     "action": ("tool", "status", "reason", "cls"),
     "speech": ("speech_id",),
     "turn": ("stage", "status", "reason", "latency_ms", "llm_calls", "llm_provider", "tokens", "source"),
     "heard": ("reason",),
+    "chain": ("phase", "task", "steps", "n", "tool", "place", "status", "statuses", "stopped", "timed_out"),
 }
+#: Списки в данных (имена тулов, точки шагов): не длиннее стольких элементов, элемент - до :data:`ITEM_MAX` знаков.
+LIST_MAX = 16
+ITEM_MAX = 60
 
 
 def _short(value: Any) -> Any:
-    """Поле данных в ленту: числа, строки и логика как есть (строка - до :data:`TEXT_MAX`), прочее - строкой."""
+    """Поле данных в ленту: числа, логика и ``None`` как есть, список - списком коротких строк (:data:`LIST_MAX`,
+    :data:`ITEM_MAX`), прочее - строкой до :data:`TEXT_MAX`."""
     if isinstance(value, (bool, int, float)) or value is None:
         return value
+    if isinstance(value, (list, tuple)):
+        return [str(item)[:ITEM_MAX] for item in value[:LIST_MAX]]
     return str(value)[:TEXT_MAX]
 
 
@@ -110,7 +118,7 @@ class MindFeed:
 
 def kinds() -> Tuple[str, ...]:
     """Все виды ленты по порядку хода."""
-    return ("heard", "user", "command", "action", "speech", "turn")
+    return ("heard", "user", "command", "action", "speech", "turn", "chain")
 
 
 __all__ = ["ACTION_STATUS", "AGENT", "FIELDS", "KIND", "MindFeed", "TEXT_MAX", "TOPIC", "VERSION", "event", "kinds"]
