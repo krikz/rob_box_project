@@ -436,9 +436,9 @@ class TestStreamingHook:
         assert stream.sample_rate == 16000 and len(stream) == 16000
 
     def test_stream_error_before_audio_raises_for_fallback(self):
-        """Отказ до первого звука — исключение: цепочка уходит на Yandex/Silero, как у HTTP."""
+        """Отказ до первого звука — исключение провайдера как есть (#5800): цепочка уходит на Yandex/Silero."""
         node = self._stream_node([TTSRateLimitError("quota", provider="minimax")])
-        with pytest.raises(Exception, match="нет звука.*quota"):
+        with pytest.raises(TTSRateLimitError, match="quota"):
             tts_stream.open_for_playback(node, "привет", object(), None)
         assert node.audio_pub.publish.call_count == 0
 
@@ -476,7 +476,7 @@ class TestStreamingHook:
     def test_headset_stream_error_before_audio_raises_for_fallback(self):
         node = self._stream_node([TTSRateLimitError("quota", provider="minimax")])
         node._publish_headset_audio = MagicMock()
-        with pytest.raises(Exception, match="нет звука.*quota"):
+        with pytest.raises(TTSRateLimitError, match="quota"):
             tts_stream.open_for_headset(node, "привет", object(), None, "sid-1")
         node._publish_headset_audio.assert_not_called()
 

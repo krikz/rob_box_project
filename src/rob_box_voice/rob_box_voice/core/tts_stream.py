@@ -14,8 +14,9 @@
 * :class:`PcmStream` - буфер реплики: продюсер (вечный TTS-loop) кладёт куски mono float32 в частоте вывода,
   плеер (``AudioPlaybackManager.play_stream``) забирает кадры; без ROS и звука - тестируется сам.
 * :func:`open_for_playback` - запуск потока из ``TTSNode._sap_synthesize_minimax``: ждёт предбуфер или
-  отказ ДО первого звука (тогда исключение - цепочка уходит на Yandex/Silero, как у HTTP). Первый звук ждёт
-  свой короткий срок, а не весь облачный (:func:`first_audio_wait`, #5749).
+  отказ ДО первого звука (тогда исключение - цепочка уходит на Yandex/Silero, как у HTTP). Отказ, о котором
+  сказал сам провайдер, поднимается его же исключением: по типу узел решает, сколько провайдеру отдыхать и что
+  сказать человеку (#5800). Первый звук ждёт свой короткий срок, а не весь облачный (:func:`first_audio_wait`, #5749).
 * :func:`play_local` - воспроизведение из ``TTSNode._sap_local_playback``: ``started`` перед первым
   кадром, огибающая рта по каждому куску, длительность реплики - когда поток кончился.
 
@@ -232,28 +233,34 @@ def _start(node: Any, text: str, settings: Any, deadline: Optional[float],
     """Запустить поток на вечном TTS-loop и дождаться предбуфера; ни одного кадра к сроку - исключение.
 
     Срок первого звука короче облачного (:func:`first_audio_wait`, #5749): зависший поток не съедает время запасного
-    провайдера. Молчание к сроку - :class:`NoFirstAudio`; отказ, о котором сказал сам провайдер, и поток, кончившийся
-    без звука, - обычное исключение, как раньше."""
+    провайдера. Молчание к сроку - :class:`NoFirstAudio`. Отказ, о котором сказал сам провайдер, - его же исключение,
+    а не текст о нём (#5800): робот, 09-11.12.2026, пять отказов «2056 Token Plan usage limit» в потоке ушли в узел
+    обычным ``Exception`` - провайдер отдыхал 30 с вместо 300 и через полминуты получал тот же отказ, а человеку
+    звучало «ошибка» вместо «кончились деньги». Поток, кончившийся без звука и без отказа, - обычное исключение."""
     from rob_box_voice.tts_node import _ensure_tts_loop  # noqa: PLC0415 - tts_node импортирует этот модуль
 
     stream = PcmStream(node.audio_output_sample_rate)
     provider = node._ensure_minimax_provider()
-    stream.future = asyncio.run_coroutine_threadsafe(_produce(node, provider, text, settings, stream, publish),
-                                                     _ensure_tts_loop())
+    failure: List[BaseException] = []
+    stream.future = asyncio.run_coroutine_threadsafe(
+        _produce(node, provider, text, settings, stream, publish, failure), _ensure_tts_loop())
     left_s = (deadline - time.monotonic()) if deadline is not None else float(node.minimax_timeout)
     timeout_s = first_audio_wait(node, left_s)
     stream.wait_ready(timeout_s)
     if len(stream):
         return stream
     stream.cancel()
+    if failure:
+        raise failure[0]
     if stream.error or stream.done:
         raise Exception(f"MiniMax stream: нет звука ({stream.error or 'поток кончился без звука'})")
     raise NoFirstAudio(f"MiniMax stream: нет звука (не уложился в {timeout_s:.1f} с)", provider="minimax")
 
 
 async def _produce(node: Any, provider: Any, text: str, settings: Any, stream: PcmStream,
-                   publish: Optional[Callable[[np.ndarray], None]]) -> None:
-    """Куски провайдера -> буфер реплики и, для динамика, топик ``/voice/audio/speech`` (``publish``)."""
+                   publish: Optional[Callable[[np.ndarray], None]], failure: List[BaseException]) -> None:
+    """Куски провайдера -> буфер реплики и, для динамика, топик ``/voice/audio/speech`` (``publish``).
+    Исключение провайдера кладётся в ``failure`` как есть: до первого звука его поднимает :func:`_start`."""
     chunks = provider.stream(text, settings=settings)
     try:
         async for chunk in chunks:
@@ -269,6 +276,7 @@ async def _produce(node: Any, provider: Any, text: str, settings: Any, stream: P
                     return
         stream.finish()
     except Exception as exc:  # noqa: BLE001 - до первого кадра это отказ провайдера, после - обрыв
+        failure.append(exc)
         stream.finish(f"{type(exc).__name__}: {exc}")
     finally:
         await chunks.aclose()
