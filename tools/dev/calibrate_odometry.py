@@ -20,11 +20,8 @@
     # Указать скорость и дистанцию
     python3 tools/dev/calibrate_odometry.py --linear --speed 0.1 --distance 0.5
 
-Перед запуском:
-    source /opt/ros/humble/setup.bash
-    export RMW_IMPLEMENTATION=rmw_zenoh_cpp
-    export ZENOH_SESSION_CONFIG_URI=$(pwd)/tools/dev/zenoh_local_session.json5
-    export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+Где запускать: на Main Pi в работающем контейнере ROS через ros_tool.sh (см. tools/dev/README.md).
+Конфигов Zenoh для ноутбука в репозитории больше нет (#5411).
 """
 
 import argparse
