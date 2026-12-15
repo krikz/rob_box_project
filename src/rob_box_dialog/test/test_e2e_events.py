@@ -65,4 +65,6 @@ def test_writes_from_threads(tmp_path):
 
 
 def test_kinds_are_what_metrics_read():
-    assert KINDS == ("user", "speech_requested", "speech_started", "speech_spoken", "action", "command", "turn")
+    """``chain`` (rob_box_project#5895) читает лента «что в голове у робота»; метрики (``scripts/dialog/e2e_db.py``)
+    неизвестные им виды пропускают."""
+    assert KINDS == ("user", "speech_requested", "speech_started", "speech_spoken", "action", "command", "turn", "chain")

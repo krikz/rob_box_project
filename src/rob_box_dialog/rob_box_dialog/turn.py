@@ -2284,6 +2284,12 @@ async def settle(engine: "TurnEngine") -> None:
         await asyncio.gather(*tuple(engine.chains), return_exceptions=True)
 
 
+def command_tools(result: Any) -> List[str]:
+    """Имена тулов команды модели для события ``command`` (лента «что в голове у робота», rob_box_project#5895):
+    без аргументов - параметры тулов могут нести лишнее; у невалидной команды действий нет - пусто."""
+    return [call.tool for call in getattr(result, "actions", ())]
+
+
 def start_chain(engine: "TurnEngine", turn: _Turn, cmd: Command, actions: Sequence[ToolCall],
                 snap: SessionSnapshot) -> None:
     """Вереница (ADR-0165 §3): фраза плана - речь модели, если она есть и ничего не утверждает сделанным, иначе план
@@ -2307,10 +2313,24 @@ def start_chain(engine: "TurnEngine", turn: _Turn, cmd: Command, actions: Sequen
                      f"{f', реплик остановок {stops}' if stops else ''}"
                      f"{f', поручений по приезде {briefs}' if briefs else ''} turn={turn.turn_id}")
     engine._say(turn, text, cmd.voice, cmd.expression.emotion)
+    chain_event(engine, turn, "plan", text, task=chain.task, steps=chain_steps(chain))
     chain_run = ChainRun(turn)
     task = asyncio.ensure_future(run_chain(engine, chain_run, chain, snap))
     engine.chains[task] = chain_run
     task.add_done_callback(lambda done: chain_over(engine, done))
+
+
+def chain_steps(chain: "action_chain.Chain") -> List[str]:
+    """Шаги вереницы для события ``chain`` (лента «что в голове у робота», rob_box_project#5895): имя точки шага, у
+    шага без точки - имя тула. Без аргументов."""
+    return [action_chain.step_label(step.call) or step.call.tool for step in chain.steps]
+
+
+def chain_event(engine: "TurnEngine", turn: _Turn, phase: str, text: str = "", **data: Any) -> None:
+    """Событие вереницы в события хода (``TurnEngine._events``; rob_box_project#5895): ``plan`` - план и шаги,
+    ``step`` - шаг кончился (его номер, тул, точка, статус), ``end`` - итог (статусы шагов, погасили ли, вышел ли
+    срок; ``text`` - фраза итога). Только имена тулов и точек: параметры тулов в ленту не идут."""
+    engine._event("chain", turn, text=text, data={"phase": phase, **data})
 
 
 def chain_over(engine: "TurnEngine", done: Any) -> None:
@@ -2389,6 +2409,8 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
         told = await brief_at_stop(engine, chain_run, step) if arrived else ()
         await talk_at_stop(engine, chain_run, told or asked_at_stop(step, said))
         outcomes.append(replace(outcome, cut=cut, said=bool(said or told)))
+        chain_event(engine, turn, "step", n=k + 1, tool=step.call.tool, place=action_chain.step_label(step.call),
+                    status=outcome.status)
         gone = outcome.status not in ("done", "pending") and kn.CHAIN_CLASSES[step.cls].stops_rest
     close_chain(engine, chain_run, outcomes, timed_out=timed_out)
 
@@ -2607,6 +2629,8 @@ def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[ac
     сделано и каждый шаг сказал свою реплику остановки (``action_chain.summary``): тогда фразы нет."""
     turn, now = chain_run.turn, engine.session.snapshot.epoch
     said = action_chain.summary(outcomes, stopped=chain_run.stop_epoch is not None, timed_out=timed_out)
+    chain_event(engine, turn, "end", said, statuses=[o.status for o in outcomes],
+                stopped=chain_run.stop_epoch is not None, timed_out=timed_out)
     if chain_run.stop_epoch == now:
         turn.epoch = now
     quiet = turn.epoch != now or engine.session.snapshot.top("Silence") is not None
@@ -3057,7 +3081,8 @@ class TurnEngine:
             if self._stale(turn, "answer"):
                 return
             data = answer.result.reason if isinstance(answer.result, Invalid) else None
-            self._event("command", turn, data={"provider": answer.provider, "valid": data is None, "reason": data})
+            self._event("command", turn, data={"provider": answer.provider, "valid": data is None, "reason": data,
+                                               "tools": command_tools(answer.result)})
             result = silence_insisted(answer.result)
             more = await act_on_result(self, turn, result, snap, last)
             if more is None:
@@ -3243,7 +3268,7 @@ class TurnEngine:
             self._log.warning(f"{LOG_MARK} e2e-событие {kind} не записано: {exc}")
 
 
-__all__ = ["ASK_MARK", "Answer", "ChainRun", "close_chain", "settle", "start_chain", "steer_chains", "run_chain", "LOG_MARK", "Ports", "RECENT_ACTIONS", "RECENT_UNADDRESSED", "BACKGROUND_SINCE_REPLY",
+__all__ = ["ASK_MARK", "Answer", "ChainRun", "chain_event", "chain_steps", "close_chain", "command_tools", "settle", "start_chain", "steer_chains", "run_chain", "LOG_MARK", "Ports", "RECENT_ACTIONS", "RECENT_UNADDRESSED", "BACKGROUND_SINCE_REPLY",
            "BACKGROUND_SUMMARY", "SAD_FACE", "Shown", "TurnEngine", "answer_recognized", "command_face", "command_form", "done_expression",
            "asked_voice", "finish_stage", "hand_perform", "held_expression", "host_sections", "shown_face",
            "foreign_keys", "invalid_emotion", "outcome_phrase", "over_ordered_music", "owed_reason", "query_answer",
