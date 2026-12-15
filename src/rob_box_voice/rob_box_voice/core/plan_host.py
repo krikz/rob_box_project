@@ -146,13 +146,20 @@ def on_tts_provider_state(node: Any, msg: Any) -> None:
     голосов (``turn_context.tts_state``). Выступлению провайдер не нужен: такт едет в реплике, паузы ставит адаптер
     голоса (ADR-0160 §2.2, #4241).
     Принимается только провайдер из каталога реестра: ``prefetch`` (#4024) факт не затирает — иначе каталог голосов
-    пуст и голоса сегментов сказки не сверяются."""
+    пуст и голоса сегментов сказки не сверяются.
+
+    Вместе с провайдером запоминается голос РОБОТА у него (``robot_voice`` - выбор владельца голоса, #5819): после
+    пересоздания контейнера ``tts_node`` восстанавливает выбор владельца из файла, а новая сессия диалога о нём не
+    знает. Поле ``voice`` того же сообщения не читается: это голос последней реплики, у роли сказки он свой (#4045)."""
     try:
-        provider = known_provider((json.loads(msg.data or "{}") or {}).get("provider"))
+        payload = json.loads(msg.data or "{}") or {}
+        provider = known_provider(payload.get("provider"))
+        voice = str(payload.get("robot_voice") or "")
     except (ValueError, TypeError, AttributeError):
         return
     if provider:
         node._actual_tts_provider = provider
+        node._robot_voice_told = (provider, voice)
 
 
 def _now(node: Any) -> float:
@@ -226,13 +233,18 @@ def robot_voice(node: Any, provider: str, fallback: str) -> str:
     звучать так же (#4045). Нода v2 не хранит ``_actual_tts_voice`` (его пишет только v1), а ``tts_state`` без него
     отдавал голос провайдера по умолчанию, не тот, что робот применил по ``set_voice``: герой сказки получал голос
     рассказчика. Голос робота знает сессия (``session.voice``: ответ владельца голоса на ``set_voice``, подмена голоса
-    сегмента выступления её не меняет - ``dialog_node.robot_voice_changed``). Голос другого провайдера (звучит уже
+    сегмента выступления её не меняет - ``dialog_node.robot_voice_changed``). Сессия голоса ещё не знает (она новая:
+    контейнер пересоздан, а владелец восстановил прежний выбор из файла) - голос робота, который владелец назвал в
+    ``/voice/tts/provider_state`` (:func:`on_tts_provider_state`, #5819). Голос другого провайдера (звучит уже
     запасной после сбоя основного) каталога звучащего не касается - тогда ``fallback`` (``tts_state``: факт v1 или
     голос провайдера по умолчанию). У ноды без сессии (v1) - тоже он."""
     voice = getattr(getattr(getattr(node, "_session", None), "snapshot", None), "voice", None)
     applied = getattr(voice, "applied", None)
     if applied and getattr(voice, "provider", None) in (None, "", provider):
         return str(applied)
+    told_provider, told_voice = getattr(node, "_robot_voice_told", None) or ("", "")
+    if told_voice and told_provider == provider:
+        return told_voice
     return fallback
 
 
