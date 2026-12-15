@@ -84,6 +84,7 @@ from types import MappingProxyType
 from typing import (Any, Awaitable, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Protocol,
                     Sequence, Tuple)
 
+from rob_box_core.speaker_wire import NAME_CONFIRMED
 from rob_box_core.tool_catalog import get_tool
 from rob_box_core.utterance import Sink, Utterance
 from rob_box_dialog import counting
@@ -105,7 +106,7 @@ from rob_box_dialog import phrases
 from rob_box_dialog import tool_ask
 from rob_box_dialog import track_ref
 from rob_box_dialog import action_chain
-from rob_box_dialog.address import GREETING_WAKE, VOICE, WORDLESS, Addressed
+from rob_box_dialog.address import GREETING_REPLY, GREETING_WAKE, VOICE, WORDLESS, Addressed
 from rob_box_dialog.agents import agent_spec, allows_tier1, tools_for
 from rob_box_dialog.command import (Command, Expression, Form, Invalid, Performance, Result, ToolCall, current_form,
                                     explain, fit_speech, loud_actions, plans_trip, turn_form)
@@ -315,6 +316,10 @@ class _Turn:
     pickup_view: Mapping[str, Any] = field(default_factory=dict)  # раздел ``backlog_pickup``: кто и что сказал
     #: Таблица вейков личности (``SessionSnapshot.wake_words``, профиль продукта): ей снимают вейк с реплики хода.
     wake_words: Optional[Tuple[str, ...]] = None
+    #: Ход - ответ на приветствие при встрече (``address.GREETING_REPLY``): имя, которым робот только что назвал
+    #: человека, узнав его по лицу (кадр ``GreetingReply``); иначе ``""``. Раздел ``speaker`` хода и страж чужих имён
+    #: его принимают (:func:`greeting_sections`, :func:`foreign_keys`).
+    greeted: str = ""
 
 
 def picked_heard(addressed: Addressed) -> Tuple[Tuple[str, str], ...]:
@@ -2002,6 +2007,29 @@ def owed_reason(snapshot: SessionSnapshot, turn: "_Turn", cmd: Command, names: C
     return kn.VIOLATION_STATE_CLAIM if unbacked_claims(snapshot.agent, turn, cmd) else ""
 
 
+def greeted_name(snap: SessionSnapshot, source: str) -> str:
+    """Имя, которым робот только что поприветствовал человека по лицу, если ход - ответ на это приветствие (кадр
+    ``GreetingReply``, ``speaker_adapter.greeting_frame``); иначе ``""``."""
+    frame = snap.top("GreetingReply") if source == GREETING_REPLY else None
+    return str(frame.payload.get("name") or "").strip() if frame is not None else ""
+
+
+def greeting_sections(sections: Dict[str, Any], snap: SessionSnapshot, greeted: str) -> Dict[str, Any]:
+    """Разделы хода-ответа на приветствие при встрече: собеседник - тот, кого робот поприветствовал по лицу (слово
+    Шифу 15.12.2026, TG 11:18Z, на вопрос «передавать модели имя того, кого робот узнал по лицу, в ответе на
+    приветствие»: «если это улучшит систему, то да»). Робот только что назвал человека по имени вслух, человек ответил
+    в окне приветствия - раздел ``speaker`` получает это имя как подтверждённое; раньше было «голос без имени», и модель
+    не знала, кому отвечает. Голос уверенно назвал другого - раздел как был: голос не перебивается. Не ответ на
+    приветствие - разделы как были."""
+    if not greeted:
+        return sections
+    block = dict(sections.get("speaker") or speaker_block(snap.speaker))
+    voice = str(block.get("name") or "") if block.get("name_state") == NAME_CONFIRMED else ""
+    if voice and voice.lower() != greeted.lower():
+        return sections
+    return {**sections, "speaker": {**block, "name": greeted, "name_state": NAME_CONFIRMED}}
+
+
 def turn_speaker(snapshot: SessionSnapshot, turn: "_Turn") -> Optional[SpeakerRef]:
     """Собеседник хода: при подхвате - автор фразы (``_Turn.speaker``), иначе собеседник сессии."""
     return turn.speaker if turn.speaker is not None else snapshot.speaker
@@ -2033,7 +2061,8 @@ def foreign_keys(window: Sequence[Any], turn: "_Turn", cmd: Command, snapshot: S
     :func:`foreign_name.name_keys`. У подтверждённого собеседника чужие имена лиц тоже запрещены: его имя даёт профиль,
     не камера.
     Не считаются названные самим человеком в этой реплике и им же в ``register_speaker`` команды: «меня зовут Гриша» -
-    ответ «Понял, Гриша» честен.
+    ответ «Понял, Гриша» честен; и имя, которым робот сам только что поприветствовал собеседника, узнав по лицу
+    (``_Turn.greeted``: ход - ответ на это приветствие).
     Лица в кадре берутся и без снимка собеседника (:func:`foreign_name.named`: фраза без биометрии - инъекция, первая
     после рестарта): лицо в кадре не говорящий, пока голос не подтвердил имя (#4388, живой 05.11)."""
     speaker = snapshot.speaker
@@ -2043,7 +2072,7 @@ def foreign_keys(window: Sequence[Any], turn: "_Turn", cmd: Command, snapshot: S
     if foreign_name.unconfirmed(speaker):
         seen += [e.speaker for e in window if e.role == USER] + [who for who, _ in turn.heard]
         seen += [str(p.get("who") or "") for p in (*turn.recent, *turn.background)]
-    said = [turn.text, *(text for _who, text in turn.heard)]
+    said = [turn.text, *(text for _who, text in turn.heard), turn.greeted]
     said += [str(a.args.get("name") or "") for a in cmd.actions if a.tool == "register_speaker"]
     return foreign_name.name_keys(seen) - foreign_name.name_keys(said)
 
@@ -2914,7 +2943,8 @@ class TurnEngine:
                      background=background_section(addressed), background_summary=addressed.background_summary,
                      command=addressed.command, speaker=speaker, pickup_view=view, wake_words=snap.wake_words,
                      utterance_id=addressed.utterance_id, forward_meter=addressed.forward_meter,
-                     hypotheses_alternatives=addressed.hypotheses.alternatives)
+                     hypotheses_alternatives=addressed.hypotheses.alternatives,
+                     greeted=greeted_name(snap, addressed.source))
         self.log.begin(turn.turn_id, turn.epoch, turn.text, speaker_label(snap.speaker), turn.heard)
         log_pickup(self._log, addressed, turn)
         log_stt_fixes(self._log, addressed, turn)
@@ -3140,7 +3170,7 @@ class TurnEngine:
         другого владельца памяти (спорный голос, другой человек) туда не идёт (``memory.foreign_result``)."""
         past = self.log.window(exclude=turn.turn_id)  # реплика этого хода — последним сообщением, со снимком
         history = [e for e in past if e.role != TOOL]
-        sections = dict(self._sections(snap, turn.text))
+        sections = greeting_sections(dict(self._sections(snap, turn.text)), snap, turn.greeted)
         if turn.music_stopped:  # стоп этого хода: снимок плеера придёт позже, а модель не должна читать «играет»
             sections["music_state"] = after_stop(sections.get("music_state"))
         recent = recent_results(past, results_of(self.log, turn.turn_id), memory.memory_owner(notes_side(turn, snap)))
