@@ -50,6 +50,11 @@
 #      до любых записей на Pi — продолжает ТОЛЬКО по достоверному false; true, пустой/
 #      битый ответ и ненулевая проба — отказ без lock/motor/compose и без «cat >» на Pi;
 #      off только предупреждает — restore возвращает моторы, его не блокируем.
+#   10. зрение на кадре камеры сима (#5801): HIL_SIM_VISION=true без камеры сима и с плохой галереей —
+#      отказ до ssh; on поднимает декодер после сима, узлы зрения — после первого кадра декодера, с
+#      оверлеем и галереей лиц стенда; декодер молчит или галерея осталась боевой — отказ и возврат в
+#      бой; off убирает декодер и сверяет боевую галерею лиц с отпечатком on (изменилась — выход 3);
+#      без флага узлы зрения остановлены, как раньше.
 #
 # Запуск: bash scripts/hil/tests/test_hil.sh
 #
@@ -194,7 +199,8 @@ case "$1" in
             *"State.Status"*) echo "$(st "$name")" ;;
             *"State.Running"*) [ "$(st "$name")" = running ] && echo true || echo false ;;
             *"Config.Env"*) [ -f "$S/$name.simt" ] && echo "USE_SIM_TIME=$(cat "$S/$name.simt")"
-                            [ -f "$S/$name.wpdb" ] && echo "WAYPOINT_DB_PATH=$(cat "$S/$name.wpdb")"; echo PATH=/x ;;
+                            [ -f "$S/$name.wpdb" ] && echo "WAYPOINT_DB_PATH=$(cat "$S/$name.wpdb")"
+                            [ -f "$S/$name.facestore" ] && echo "FACE_STORE_ROOT=$(cat "$S/$name.facestore")"; echo PATH=/x ;;
             *"join .Args"*) [ -f "$S/$name.args" ] && cat "$S/$name.args" || true ;;
             *".Mounts"*) [ -f "$S/$name.mounts" ] && cat "$S/$name.mounts" || true ;;
             # pin (#5325): ссылка, с которой контейнер создан. Файл $S/<имя>.cimage — образ, подменённый
@@ -207,7 +213,13 @@ case "$1" in
     # Память роутера, как её печатает docker stats (#5242). FAKE_ROUTER_USAGE перебивает.
     stats) echo "${FAKE_ROUTER_USAGE:-30MiB / 128MiB}" ;;
     restart) : ;;
-    logs) printf '%s\n' "${FAKE_GZ_LOGS:-fake gazebo log line}" ;;
+    logs)
+        # Декодер камеры сима (#5801): по строке «первый кадр» hil.sh понимает, что узлам зрения есть что читать.
+        # FAKE_DECODER_LOGS перебивает журнал (пусто или без этой строки — декодер кадра не отдал).
+        case "$(last "$@")" in
+            hil-camera-decoder) printf '%s\n' "${FAKE_DECODER_LOGS-[INFO] [hil_camera_decoder]: первый кадр: 1280x720 camera_color_optical_frame, не чаще 5 Гц}" ;;
+            *) printf '%s\n' "${FAKE_GZ_LOGS:-fake gazebo log line}" ;;
+        esac ;;
     exec)
         case "$*" in
             *"python3 -c"*)  # maps-dump: боевой maps — файл $FAKE_STATE/prod_maps; нет файла — sqlite падает
@@ -273,10 +285,10 @@ case "$1" in
         esac ;;
     compose)
         shift
-        hil=0; sim=0; snd=0; verb=""; svcs=()
+        hil=0; sim=0; snd=0; vis=0; verb=""; svcs=()
         while [ "$#" -gt 0 ]; do
             case "$1" in
-                -f) case "$2" in *main.hil.yaml) hil=1 ;; *sound.hil.yaml) snd=1 ;; *compose.hil.yaml) sim=1 ;; esac; shift 2 ;;
+                -f) case "$2" in *main.hil.yaml) hil=1 ;; *sound.hil.yaml) snd=1 ;; *vision.hil.yaml) vis=1 ;; *compose.hil.yaml) sim=1 ;; esac; shift 2 ;;
                 -p) shift 2 ;;
                 --pull) shift 2 ;;
                 up | down | run) verb="$1"; shift ;;
@@ -312,6 +324,13 @@ case "$1" in
                 if [ ! -f "$S/$s.started" ]; then date -u +%Y-%m-%dT%H:%M:%SZ > "$S/$s.started"; fi
                 if [ "$hil" = 1 ]; then echo true > "$S/$s.simt"; else rm -f "$S/$s.simt"; fi
                 if [ "$snd" = 1 ]; then printf '%s\n' "${HIL_WAYPOINT_DB:?compose.hil.yaml Sound без HIL_WAYPOINT_DB}" > "$S/$s.wpdb"; else rm -f "$S/$s.wpdb"; fi
+                # Оверлей зрения (#5801): без трёх переменных compose падает, как настоящий. Галерея лиц — из
+                # HIL_FACE_STORE (FAKE_FACE_STORE_IGNORED — узел остался на боевой); декодер — из образа закрепления.
+                if [ "$vis" = 1 ]; then
+                    : "${HIL_VISION_IMAGE:?compose.hil.yaml Vision без HIL_VISION_IMAGE}" "${HIL_DECODER_SCRIPT:?compose.hil.yaml Vision без HIL_DECODER_SCRIPT}"
+                    if [ -z "${FAKE_FACE_STORE_IGNORED:-}" ]; then printf '%s\n' "${HIL_FACE_STORE:?compose.hil.yaml Vision без HIL_FACE_STORE}" > "$S/$s.facestore"; fi
+                    if [ "$s" = hil-camera-decoder ]; then printf '%s\n' "$HIL_VISION_IMAGE" > "$S/$s.cimage"; fi
+                else rm -f "$S/$s.facestore"; fi
             done
         fi ;;
 esac
@@ -584,6 +603,97 @@ for bad in "HIL_SIM_STAGE=yes" "HIL_SIM_STAGE=true;reboot" "HIL_SIM_STAGE_DIR=st
     check "on отказывает при HIL_SIM_STAGE=true и $bad (rc=$rc), ssh не вызывался" \
         '[ "$rc" -ne 0 ] && grep -q "${bad%%=*}=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
 done
+# ── 10. зрение на кадре камеры сима (#5801) ───────────────────────────────
+# Без флага узлы зрения в HIL стоят, как раньше (#5412): ни оверлея, ни декодера, ни отпечатка галереи.
+reset_state
+run_hil on HIL_SIM_CAMERA=true; rc=$?
+N_VISION_OVERLAY=$(grep -c -E "vision\.hil\.yaml'? .*(up|run)|hil-camera-decoder'? *$|tree-print" "$WORK/ssh.log")
+check "on без HIL_SIM_VISION: оверлей зрения не применяется, декодера и отпечатка галереи нет ($N_VISION_OVERLAY, rc=$rc)" \
+    '[ "$rc" -eq 0 ] && [ "$N_VISION_OVERLAY" -eq 0 ] && [ "$(cat "$WORK/state/vision-face")" = exited ] && [ "$(cat "$WORK/state/vision-hailo")" = exited ] && [ ! -e "$WORK/state/hil-camera-decoder" ]'
+run_hil off; rc=$?
+check "off после on без зрения: выход 0, про галерею лиц ни строки (rc=$rc)" \
+    '[ "$rc" -eq 0 ] && ! grep -q "галере" "$WORK/out.log"'
+# Флаг без камеры сима и негодные значения — отказ до ssh: значения уходят в команду compose на Vision Pi.
+reset_state
+run_hil on HIL_SIM_VISION=true; rc=$?
+check "on отказывает при HIL_SIM_VISION=true без камеры сима (rc=$rc), ssh не вызывался" \
+    '[ "$rc" -ne 0 ] && grep -q "HIL_SIM_VISION=true без HIL_SIM_CAMERA=true" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+for bad in "HIL_SIM_VISION=yes" "HIL_SIM_VISION=true;reboot" "HIL_SIM_VISION_HZ=0" "HIL_SIM_VISION_HZ=31" "HIL_SIM_VISION_HZ=2.5" \
+           "HIL_FACE_STORE=/data/faces" "HIL_FACE_STORE=/data/faces/hil" "HIL_FACE_STORE=faces_hil" "HIL_FACE_STORE=/data/a b" \
+           'HIL_FACE_STORE=/data/$(id)' "HIL_FACE_STORE=/data/.." "HIL_FACE_STORE=/tmp/faces" "HIL_VISION_READY_S=soon" \
+           "HIL_VISION_FRAME_S=-1"; do
+    reset_state
+    run_hil on HIL_SIM_CAMERA=true HIL_SIM_VISION=true "$bad"; rc=$?
+    check "on отказывает при HIL_SIM_VISION=true и $bad (rc=$rc), ssh не вызывался" \
+        '[ "$rc" -ne 0 ] && grep -q "${bad%%=*}=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+done
+# Успех. Порядок: узлы зрения остановлены → образы закреплены, отпечаток боевой галереи снят → сим →
+# декодер → его первый кадр → узлы зрения с оверлеем. Декодер получает образ узлов зрения из закрепления.
+reset_state
+rm -rf "$WORK/vision/data"; mkdir -p "$WORK/vision/data/faces/p1"
+echo '{"name": "Денчик"}' > "$WORK/vision/data/faces/p1/meta.json"
+run_hil on HIL_SIM_CAMERA=true HIL_SIM_VISION=true HIL_SIM_VISION_HZ=4 HIL_FACE_STORE=/data/faces_stand; rc=$?
+check "on со зрением: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]' || cat "$WORK/out.log"
+VISION_FILES="-f docker-compose.yaml -f '$WORK/remote/vision.images.yaml' -f '$WORK/remote/vision.hil.yaml'"
+VISION_ENV="HIL_VISION_IMAGE='ghcr.io/krikz/rob_box:vision-hailo-humble-dev-abc' HIL_FACE_STORE='/data/faces_stand' HIL_DECODER_SCRIPT='$WORK/remote/camera_decoder.py' HIL_SIM_VISION_HZ='4'"
+L_VISION_STOP=$(line_of "vision|.*remote_pi.sh 'stop' 'oak-d' 'ceiling-camera' 'vision-hailo' 'vision-face'" "$WORK/ssh.log")
+L_VISION_PIN=$(line_of "vision|.*remote_pi.sh 'pin' '$WORK/vision' '$WORK/remote/vision.images.yaml' 'HIL on since" "$WORK/ssh.log")
+L_FACES_BEFORE=$(line_of "vision|.*remote_pi.sh tree-print '$WORK/vision/data/faces'" "$WORK/ssh.log")
+L_GAZEBO_UP=$(line_of "up -d --no-build zenoh-router gazebo" "$WORK/ssh.log")
+L_DECODER_UP=$(grep -n -F -- "$VISION_ENV docker compose $VISION_FILES up -d --no-deps --pull never hil-camera-decoder" "$WORK/ssh.log" | head -n 1 | cut -d: -f1)
+L_DECODER_LOGS=$(line_of "vision|docker logs 'hil-camera-decoder'" "$WORK/ssh.log")
+L_NODES_UP=$(grep -n -F -- "$VISION_ENV docker compose $VISION_FILES up -d --no-deps --pull never vision-hailo vision-face" "$WORK/ssh.log" | head -n 1 | cut -d: -f1)
+check "on со зрением: узлы зрения остановлены → образы закреплены с пометкой замка → отпечаток боевой галереи → сим" \
+    '[ -n "$L_VISION_STOP" ] && [ -n "$L_VISION_PIN" ] && [ -n "$L_FACES_BEFORE" ] && [ -n "$L_GAZEBO_UP" ] && [ "$L_VISION_STOP" -lt "$L_VISION_PIN" ] && [ "$L_VISION_PIN" -lt "$L_FACES_BEFORE" ] && [ "$L_FACES_BEFORE" -lt "$L_GAZEBO_UP" ]'
+check "on со зрением: сим → декодер (образ из закрепления, галерея, частота) → его журнал → узлы зрения с тем же оверлеем" \
+    '[ -n "$L_DECODER_UP" ] && [ -n "$L_DECODER_LOGS" ] && [ -n "$L_NODES_UP" ] && [ "$L_GAZEBO_UP" -lt "$L_DECODER_UP" ] && [ "$L_DECODER_UP" -lt "$L_DECODER_LOGS" ] && [ "$L_DECODER_LOGS" -lt "$L_NODES_UP" ]'
+check "on со зрением: оверлей и декодер доставлены на Vision Pi такими, как в репозитории" \
+    'cmp -s "$REPO_ROOT/docker/vision/compose.hil.yaml" "$WORK/remote/vision.hil.yaml" && cmp -s "$REPO_ROOT/scripts/hil/vision/camera_decoder.py" "$WORK/remote/camera_decoder.py"'
+check "on со зрением: узлы зрения работают на галерее стенда, камеры робота стоят, декодер из образа узлов зрения" \
+    '[ "$(cat "$WORK/state/vision-face.facestore")" = /data/faces_stand ] && [ "$(cat "$WORK/state/vision-face")" = running ] && [ "$(cat "$WORK/state/vision-hailo")" = running ] && [ "$(cat "$WORK/state/oak-d")" = exited ] && [ "$(cat "$WORK/state/ceiling-camera")" = exited ] && [ "$(cat "$WORK/state/hil-camera-decoder.cimage")" = "ghcr.io/krikz/rob_box:vision-hailo-humble-dev-abc" ]'
+L_VISION_OK=$(line_of "зрение работает на кадре камеры сима: vision-hailo vision-face готовы, галерея лиц стенда /data/faces_stand" "$WORK/out.log")
+L_HIL_ON=$(line_of "HIL включён" "$WORK/out.log")
+check "on со зрением: «зрение работает» сказано до «HIL включён», первый кадр декодера назван" \
+    '[ -n "$L_VISION_OK" ] && [ -n "$L_HIL_ON" ] && [ "$L_VISION_OK" -lt "$L_HIL_ON" ] && grep -q "декодер отдал кадр: первый кадр: 1280x720 camera_color_optical_frame" "$WORK/out.log"'
+check "on со зрением: отпечаток боевой галереи лиц лежит на Vision Pi (один файл)" \
+    'grep -q "^файлов 1 sha256 [0-9a-f]\{64\}$" "$WORK/remote/vision.faces.before"'
+# off — без флага (как и после съёмки): декодер убран до закрепления, узлы зрения остановлены до сверки, галерея
+# сверена до их возврата, образы — из закрепления on, узлы зрения возвращены без оверлея.
+: > "$WORK/ssh.log"
+run_hil off; rc=$?
+L_DECODER_RM=$(line_of "vision|docker rm -f 'hil-camera-decoder'" "$WORK/ssh.log")
+L_NODES_STOP=$(line_of "vision|.*remote_pi.sh 'stop' 'vision-hailo' 'vision-face'" "$WORK/ssh.log")
+L_FACES_AFTER=$(line_of "vision|.*remote_pi.sh 'tree-print' '$WORK/vision/data/faces'" "$WORK/ssh.log")
+L_VISION_BACK=$(line_of "vision|.*remote_pi.sh 'compose' '$WORK/vision' '-f' 'docker-compose.yaml' '-f' '$WORK/remote/vision.images.yaml' 'up' '-d' '--no-deps' '--pull' 'never' 'oak-d' 'ceiling-camera' 'vision-hailo' 'vision-face'" "$WORK/ssh.log")
+check "off после зрения: выход 0 (rc=$rc), декодер убран → узлы зрения остановлены → галерея сверена → узлы возвращены без оверлея" \
+    '[ "$rc" -eq 0 ] && [ -n "$L_DECODER_RM" ] && [ -n "$L_NODES_STOP" ] && [ -n "$L_FACES_AFTER" ] && [ -n "$L_VISION_BACK" ] && [ "$L_DECODER_RM" -lt "$L_NODES_STOP" ] && [ "$L_NODES_STOP" -lt "$L_FACES_AFTER" ] && [ "$L_FACES_AFTER" -lt "$L_VISION_BACK" ]'
+check "off после зрения: образы Vision взяты из закрепления on, заново не закреплялись" \
+    'grep -q "образы — из закрепления on ($WORK/remote/vision.images.yaml)" "$WORK/out.log" && ! grep -q "vision|.*remote_pi.sh '"'"'pin'"'"'" "$WORK/ssh.log"'
+check "off после зрения: галерея лиц не изменилась — сказано, отпечаток убран, узел лиц снова на боевой галерее, декодера нет" \
+    'grep -q "боевая галерея лиц за HIL не изменилась (файлов 1 sha256 " "$WORK/out.log" && [ ! -e "$WORK/remote/vision.faces.before" ] && [ ! -e "$WORK/state/vision-face.facestore" ] && [ ! -e "$WORK/state/hil-camera-decoder" ] && grep -q "HIL выключен, робот в боевом режиме" "$WORK/out.log"'
+# Боевая галерея изменилась за HIL — off возвращает робота, говорит об этом и выходит с кодом 3; отпечаток остаётся.
+reset_state
+rm -rf "$WORK/vision/data"; mkdir -p "$WORK/vision/data/faces/p1"
+echo '{"name": "Денчик"}' > "$WORK/vision/data/faces/p1/meta.json"
+run_hil on HIL_SIM_CAMERA=true HIL_SIM_VISION=true; rc=$?
+mkdir -p "$WORK/vision/data/faces/p2"; echo '{"name": null}' > "$WORK/vision/data/faces/p2/meta.json"
+run_hil off; rc_off=$?
+check "off: боевая галерея лиц изменилась за HIL — выход 3 (on rc=$rc, off rc=$rc_off), робот возвращён, отпечаток оставлен" \
+    '[ "$rc" -eq 0 ] && [ "$rc_off" -eq 3 ] && grep -q "боевая галерея лиц за HIL ИЗМЕНИЛАСЬ: до on — файлов 1 sha256 .*; сейчас — файлов 2 sha256 " "$WORK/out.log" && grep -q "HIL выключен, робот в боевом режиме, НО боевая галерея лиц изменилась за HIL" "$WORK/out.log" && [ -f "$WORK/remote/vision.faces.before" ] && [ ! -e "$WORK/tmp/hil.lock" ] && [ "$(cat "$WORK/state/vision-face")" = running ]'
+rm -rf "$WORK/vision/data"
+# Декодер не отдал кадр (камера сима не идёт) — отказ, узлы зрения не поднимались, робот возвращён в бой.
+reset_state
+run_hil on HIL_SIM_CAMERA=true HIL_SIM_VISION=true HIL_VISION_FRAME_S=1 FAKE_DECODER_LOGS="[INFO] узел запущен"; rc=$?
+N_NODES_UP=$(grep -c "vision.hil.yaml' up -d --no-deps --pull never vision-hailo vision-face" "$WORK/ssh.log")
+check "on со зрением: декодер молчит — отказ (rc=$rc), узлы зрения с оверлеем не поднимались ($N_NODES_UP), журнал декодера показан" \
+    '[ "$rc" -ne 0 ] && [ "$N_NODES_UP" -eq 0 ] && grep -q "за 1 с декодер не отдал ни одного кадра" "$WORK/out.log" && grep -q "узел запущен" "$WORK/out.log"'
+check "on со зрением: после отказа робот возвращён — замка нет, декодера нет, узлы зрения работают без оверлея" \
+    '[ ! -e "$WORK/tmp/hil.lock" ] && [ ! -e "$WORK/state/hil-camera-decoder" ] && [ "$(cat "$WORK/state/vision-face")" = running ] && [ ! -e "$WORK/state/vision-face.facestore" ] && ! grep -q "HIL включён" "$WORK/out.log"'
+# Узел лиц поднялся, но галерея у него не стенда — отказ: боевую галерею стенд не пишет.
+reset_state
+run_hil on HIL_SIM_CAMERA=true HIL_SIM_VISION=true FAKE_FACE_STORE_IGNORED=1; rc=$?
+check "on со зрением: у vision-face галерея не стенда — отказ (rc=$rc), робот возвращён" \
+    '[ "$rc" -ne 0 ] && grep -q "у vision-face FACE_STORE_ROOT=.unset., ждали ./data/faces_hil. — галерея боевая" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "HIL включён" "$WORK/out.log"'
 # Успех: проба идёт после замка и до остановки моторов.
 reset_state
 run_hil on; rc=$?
