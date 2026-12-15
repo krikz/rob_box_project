@@ -13,6 +13,9 @@
 #   check_image_versions_usage.sh docker/main docker/vision
 #
 # Environment:
+#   IV_SITE_DIR        Site stack directory (default docker/site). It consumes tags
+#                      that the build writes into the robot pins: the quest console
+#                      lives only on the site (ADR-0178 Э3, #5848). Searched too.
 #   IV_KNOWN_PHANTOMS  Space-separated list of "TAG:comment" entries that
 #                      are intentionally unused (e.g. experimental, disabled).
 #                      Whitelisted — script will WARN, not FAIL.
@@ -24,6 +27,7 @@ set -euo pipefail
 
 RC=0
 WARN_COUNT=0
+SITE_DIR="${IV_SITE_DIR:-docker/site}"
 
 if [ "$#" -eq 0 ]; then
   set -- docker/main docker/vision docker/sound
@@ -58,10 +62,13 @@ for component_dir in "$@"; do
       # renames a var without updating references.
       # Exclude scripts/ci/tests/ — test fixtures use phantom-like names by
       # design and would false-positive this check.
+      # The site stack is a consumer too: it takes the quest console tag from the robot pins (#5848).
+      search_dirs=("$component_dir" scripts/)
+      [ -d "$SITE_DIR" ] && search_dirs+=("$SITE_DIR")
       hits=$(grep -rlw --include="*.yml" --include="*.yaml" \
                        --include="*.env" --include="*.sh" \
                        --include="Dockerfile*" --include="*.dockerfile" \
-             -e "$key" "$component_dir" scripts/ 2>/dev/null \
+             -e "$key" "${search_dirs[@]}" 2>/dev/null \
         | grep -v "/.image-versions" \
         | grep -Ev "(^|/)scripts/ci/tests/" || true)
 
@@ -79,7 +86,7 @@ for component_dir in "$@"; do
           fi
         done
         if [ "$whitelisted" -eq 0 ]; then
-          echo "❌ $vf: $key=$val — PHANTOM (not used in $component_dir or scripts/)" >&2
+          echo "❌ $vf: $key=$val — PHANTOM (not used in $component_dir, $SITE_DIR or scripts/)" >&2
           RC=1
         fi
       else

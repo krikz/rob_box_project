@@ -198,7 +198,50 @@ fi
 echo "✅ Test 5 PASSED (non-*_TAG keys skipped)"
 rm -rf "$TMP5"
 
+# ------------------------------------------------------------------
+# Test 6: tag consumed only by the site stack (IV_SITE_DIR) → used;
+#         the same tag with an empty site dir → phantom (#5848)
+# ------------------------------------------------------------------
+TMP6=$(mktemp -d)
+mkdir -p "$TMP6/docker/sound" "$TMP6/docker/site" "$TMP6/empty_site"
+cat > "$TMP6/docker/sound/.image-versions.dev" <<'EOF'
+SITE_ONLY_TAG=dev-ccc
+EOF
+cat > "$TMP6/docker/sound/docker-compose.yaml" <<'EOF'
+services:
+  other:
+    image: rbx/other:latest
+EOF
+cat > "$TMP6/docker/site/compose.site.yaml" <<'EOF'
+services:
+  console:
+    image: rbx/console-humble-${SITE_ONLY_TAG:?tag}
+EOF
+
+set +e
+out6=$(IV_SITE_DIR="$TMP6/docker/site" bash "$SCRIPT" "$TMP6/docker/sound" 2>&1)
+rc6=$?
+out6b=$(IV_SITE_DIR="$TMP6/empty_site" bash "$SCRIPT" "$TMP6/docker/sound" 2>&1)
+rc6b=$?
+set -e
+echo "--- Test 6 output ---"
+echo "$out6"
+echo "$out6b"
+echo "---"
+if [ "$rc6" -ne 0 ] || ! echo "$out6" | grep -q 'SITE_ONLY_TAG.*used'; then
+  echo "❌ Test 6 FAILED: a tag used by the site stack must count as used (rc=$rc6)"
+  rm -rf "$TMP6"
+  exit 1
+fi
+if [ "$rc6b" -ne 1 ] || ! echo "$out6b" | grep -q 'SITE_ONLY_TAG.*PHANTOM'; then
+  echo "❌ Test 6 FAILED: without the site stack the tag must be a phantom (rc=$rc6b)"
+  rm -rf "$TMP6"
+  exit 1
+fi
+echo "✅ Test 6 PASSED (site stack counts as a consumer)"
+rm -rf "$TMP6"
+
 echo ""
 echo "======================================="
-echo "All 5 tests PASSED (ADR-0094 §7)"
+echo "All 6 tests PASSED (ADR-0094 §7)"
 echo "======================================="

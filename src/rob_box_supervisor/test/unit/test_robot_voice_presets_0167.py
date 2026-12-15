@@ -2,8 +2,9 @@
 
 У ядра (``rob_box_core.bridge_protocol``) своего каталога нет: без env ``ROB_BOX_VOICE_PRESETS_YAML`` белый список
 пуст. Робот кладёт ``voice_presets.yaml`` и промпты ``voice_presets/*.txt`` рядом с ``assistant.yaml``
-(``docker/sound/config`` → ``/config``), а compose даёт путь тем, кто его читает: ``quest`` (``ws_server``) и
-``supervisor`` (белый список + ``grip_pipeline``). Тест держит то, что раньше держали проверки «запасного списка» ядра.
+(``docker/sound/config`` → ``/config``), а compose даёт путь тем, кто его читает: ``supervisor`` (белый список +
+``grip_pipeline``) на Sound Pi и консоль ``quest`` (``ws_server``) — с #5848 она только в стеке площадки
+(``docker/site``) и монтирует тот же каталог. Тест держит то, что раньше держали проверки «запасного списка» ядра.
 """
 
 from __future__ import annotations
@@ -21,9 +22,14 @@ REPO = Path(os.environ.get("ROB_BOX_REPO_ROOT") or Path(__file__).resolve().pare
 PROFILE_DIR = REPO / "docker" / "sound" / "config"
 CATALOG = PROFILE_DIR / "voice_presets.yaml"
 COMPOSE = REPO / "docker" / "sound" / "docker-compose.yaml"
+SITE_COMPOSE = REPO / "docker" / "site" / "compose.site.yaml"
 IN_CONTAINER = "/config/voice_presets.yaml"
-#: Сервисы, которые читают каталог: мост шлема и супервизор (белый список, пайплайн грипа).
-READERS = ("quest", "supervisor")
+#: Кто читает каталог: (compose, сервис, том с каталогом) — супервизор (белый список, пайплайн грипа) на Sound Pi и
+#: консоль шлема на площадке (ADR-0178 Э3, #5848).
+READERS = (
+    (COMPOSE, "supervisor", "./config:/config:ro"),
+    (SITE_COMPOSE, "quest", "../sound/config:/config:ro"),
+)
 
 
 def _catalog() -> dict:
@@ -65,8 +71,7 @@ def test_grip_pipeline_reads_the_same_catalog_with_prompts():
 
 
 def test_compose_gives_the_catalog_path_to_its_readers():
-    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
-    for name in READERS:
-        service = services[name]
+    for compose, name, mount in READERS:
+        service = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"][name]
         assert f"{VOICE_PRESETS_ENV}={IN_CONTAINER}" in service["environment"], name
-        assert "./config:/config:ro" in service["volumes"], name
+        assert mount in service["volumes"], name
