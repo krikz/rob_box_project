@@ -120,12 +120,13 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from rob_box_perception.face_embedding import (
+    aligned_detail,
     crop_brightness_contrast,
     crop_face,
     encode_jpeg,
     sharpness,
 )
-from rob_box_perception.face_quality import CropSamples, judge
+from rob_box_perception.face_quality import PASSED, CropSamples, judge, measure_detail
 
 try:
     # align_face — issue #2773, пишет параллельно другой агент в этом же
@@ -575,19 +576,22 @@ class FaceRecognizer:
                 continue
 
             reason = self._pixel_quality_reject_reason(snap)
+            landmarks = detections[idx].get('landmarks')
             if reason is not None:
                 # Ворота качества (issue #2749/#2774): кроп живой, но
                 # почти чёрный/плоский/смазанный — не эмбеддим и не
                 # кладём в снимок, трактуем как отсутствующий кроп (тот
                 # же путь, что и бюджетный/геометрический пропуск выше).
+                _rejected_detail(self._crop_samples, reason, image, landmarks)
                 self._reject_crop(reason)
                 embed_crops.append(None)
                 snapshot_crops.append(None)
                 continue
 
             snapshot_crops.append(snap)
-            landmarks = detections[idx].get('landmarks')
-            embed_crops.append(self._align_or_fallback(image, landmarks, snap))
+            embed = self._align_or_fallback(image, landmarks, snap)
+            _passed_detail(self._crop_samples, embed, snap)
+            embed_crops.append(embed)
 
         return embed_crops, snapshot_crops, face_px_list
 
@@ -1061,6 +1065,25 @@ class FaceRecognizer:
             # ADR-0164 этап 6: клички новых лиц — словарные, по внешности, отказы и пропуски.
             'epithet': self._namer.stats(),
         }
+
+
+def _passed_detail(samples: CropSamples, embed_crop: Any, snapshot_crop: Any) -> None:
+    """Кроп годный: «деталь» его выровненного входа сети - в выборку сводки (#5828, только измерение).
+    Выравнивания не было (вход сети - тот же прямоугольный кроп, что в снимке) - мерить нечего."""
+    measure_detail(samples, PASSED, None if embed_crop is snapshot_crop else embed_crop, aligned_detail)
+
+
+def _rejected_detail(samples: CropSamples, reason: str, image: Any, landmarks: Any) -> None:
+    """Кроп отбит резкостью: какая «деталь» была у его выровненного входа - в выборку сводки (#5828). По этим
+    числам и выбирается порог новой меры: что ворота отбивают сейчас и было ли это размытием. Отказ по яркости и
+    контрасту не меряется (до резкости дело не дошло), без точек лица выравнивать нечем. Измерение кадр не роняет."""
+    if reason != 'blurry' or landmarks is None or align_face is None:
+        return
+    try:
+        aligned = align_face(image, landmarks)
+    except Exception:  # noqa: BLE001 - битые точки лица: без меры, ворота уже решили
+        return
+    measure_detail(samples, reason, aligned, aligned_detail)
 
 
 def _json_with_track(raw: Any, track_id: int) -> Optional[str]:
