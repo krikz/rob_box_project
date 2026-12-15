@@ -30,7 +30,12 @@ if [ -z "$REBASE_DIR" ] || [ ! -d "$REBASE_DIR" ]; then
   exit 2
 fi
 
-OURS="$(git rev-parse REBASE_HEAD)"
+# REBASE_HEAD есть, только когда rebase остановился на конфликте коммита. Каталог rebase-merge без него — rebase,
+# прерванный посреди (run 49479951454: timeout убил git pull --rebase): разрешать нечего.
+if ! OURS="$(git rev-parse -q --verify REBASE_HEAD)"; then
+  echo "❌ resolve-image-versions: rebase не стоит на конфликте коммита (REBASE_HEAD нет) — разрешать нечего" >&2
+  exit 1
+fi
 mapfile -t CONFLICTS < <(git diff --name-only --diff-filter=U)
 if [ "${#CONFLICTS[@]}" -eq 0 ]; then
   echo "❌ resolve-image-versions: rebase идёт, конфликтных файлов нет" >&2
