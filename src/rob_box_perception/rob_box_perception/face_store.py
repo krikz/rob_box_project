@@ -346,6 +346,36 @@ def _gallery_cohesion(embeddings: List[np.ndarray]) -> Optional[float]:
     return float(np.median(sims))
 
 
+#: Ниже этого попарного сходства два вектора одной галереи - скорее разные люди, чем один человек (issue #5803).
+#: Живые записи робота 14.12.2026, минимум попарного сходства: здоровые именованные - 0,82 («Литвин», 20 векторов),
+#: 0,72 («Денчик», 20), 0,55 («Иван», 16); смешанные - 0,17 («Виктор», 10) и 0,01 («Михаил», 16). Медиана у
+#: «Михаила» при этом 0,52: одна медиана (``_gallery_cohesion``) такую запись не выдаёт, а робот по ней 13.12
+#: «узнал Михаила» при сходстве 0,639 и лице 62 px, когда в мастерской были гости.
+MIXED_GALLERY_FLOOR = 0.5
+
+
+def gallery_floor(embeddings: Sequence[np.ndarray]) -> Optional[float]:
+    """Минимум попарного косинуса внутри галереи: худшая пара векторов одной записи. Меньше двух векторов - пар
+    нет, ``None`` (как у :func:`_gallery_cohesion`)."""
+    n = len(embeddings)
+    if n < 2:
+        return None
+    return float(min(_cosine(embeddings[i], embeddings[j]) for i in range(n) for j in range(i + 1, n)))
+
+
+def mixed_named(store: Any, floor: float = MIXED_GALLERY_FLOOR) -> List[Tuple[str, str, float, int]]:
+    """Записи С ИМЕНЕМ, в чьей галерее есть пара векторов со сходством ниже ``floor``, - похоже, в записи не один
+    человек: ``(person_id, имя, минимум попарного сходства, векторов)``, худшая первой. Только именованные: по ним
+    робот называет человека вслух, ложное имя хуже ложного «незнакомца». Читает хранилище его же публичными
+    ``people()`` и ``gallery()`` - функция модуля, а не метод: класс хранилища на пороге бюджета (``class_budget``)."""
+    rows = []
+    for person in store.people():
+        low = gallery_floor(store.gallery(person['person_id'])) if person['name'] else None
+        if low is not None and low < floor:
+            rows.append((person['person_id'], person['name'], low, person['embeddings']))
+    return sorted(rows, key=lambda row: row[2])
+
+
 def _fold_into_centroid(rec: _Record, emb: np.ndarray) -> None:
     """``strict``: схлопнуть галерею в один вектор — скользящее среднее
     по числу встреч, а не простое ``(old+new)/2`` (иначе поздние
@@ -513,7 +543,10 @@ class FaceStore:
         #2775): у живой отравленной записи «Деньчика» он был 0.302,
         должен быть ~0.9. ``enroll_rejected_total`` — счётчик встреч,
         которые назвали имя, но не расширили галерею (issue #2772,
-        см. докстринг конструктора)."""
+        см. докстринг конструктора). ``mixed_named`` — записи с именем,
+        в чьей галерее смешаны разные лица (:func:`mixed_named`, #5803);
+        считается до замка: функция читает хранилище публичными методами."""
+        mixed = mixed_named(self)
         with self._lock:
             named = sum(1 for r in self._records.values() if r.name is not None)
             strangers = len(self._records) - named
@@ -541,6 +574,7 @@ class FaceStore:
                 'strangers': strangers,
                 'embeddings': embeddings,
                 'gallery_cohesion': gallery_cohesion,
+                'mixed_named': mixed,
                 'enroll_rejected_total': self._enroll_rejected_total,
                 'enroll_warmup_total': self._enroll_warmup_total,
                 'disambig_named_total': self._disambig_named_total,

@@ -277,6 +277,9 @@ def _import_face_store():
 fs = _import_face_store()
 FaceStore = fs.FaceStore
 DEFAULT_ROOT = fs.DEFAULT_ROOT
+#: Порог пометки «в галерее не один человек» по минимуму попарного сходства — тот же, по которому узел
+#: предупреждает в сводке (issue #5803): одно число на отчёт ``list`` и на журнал узла.
+MIXED_GALLERY_FLOOR = fs.MIXED_GALLERY_FLOOR
 
 # Имена файлов — те же константы, что face_store.py использует внутри
 # (``_META_FILENAME`` и т.д. там приватные, поэтому продублированы здесь;
@@ -532,6 +535,10 @@ def _cohesion_flag(cohesion: Optional[Dict[str, float]], encounter_count: int) -
     median = cohesion['median']
     if median < 0.5:
         return '  ⚠ ОТРАВЛЕНА? (низкий косинус галереи — похоже на разных людей)'
+    if cohesion['min'] < MIXED_GALLERY_FLOOR:
+        # Issue #5803: «Михаил» на роботе 14.12.2026 — медиана 0.52 (выше порога строкой выше), минимум 0.01:
+        # по одной медиане запись, в которой не один человек, проходила без пометки.
+        return '  ⚠ СМЕШАНА? (в галерее есть пара векторов почти без сходства — похоже, там не один человек)'
     if median > 0.93 and encounter_count > 50:
         return '  ⚠ ФАНТОМ? (подозрительно ровная галерея при большом числе встреч)'
     return ''
