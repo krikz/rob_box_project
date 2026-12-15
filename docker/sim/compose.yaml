@@ -48,6 +48,7 @@
 #   SIM_CAMERA_YAW_ERROR  поворот оси камеры относительно URDF, рад (0) — гипотеза калибровки, #4346
 #   SIM_CAMERA_TILT_UP_DEG  добавочный наклон камеры OAK-D вверх к проставке 15°, градусы (0) — URDF сима, #5790
 #   SIM_CAMERA_HZ, SIM_CAMERA_WIDTH, SIM_CAMERA_HEIGHT  частота и размер кадра сенсора камеры (5, 640, 360)
+#   SIM_CEILING_CAMERA true — потолочная камера в URDF и мост её кадра (#5877); SIM_CEILING_CAMERA_HZ — частота (5)
 #   SIM_APRILTAG_SIZE  size apriltag_node, м (0.119 — как на роботе; 0.16 — как до 11.03.2026)
 #   SIM_TAG_LINEAR_VARIANCE  вес тега в графе rtabmap (пусто — 0.0001 из rtabmap.launch.py)
 #   SIM_TAG_ANGULAR_VARIANCE  вес ориентации тега, рад² (0.03 — как на роботе; 9999 — умолчание rtabmap.launch.py)
@@ -83,6 +84,9 @@ x-sim-env: &sim_env
   SIM_CAMERA_HZ: ${SIM_CAMERA_HZ:-5}
   SIM_CAMERA_WIDTH: ${SIM_CAMERA_WIDTH:-640}
   SIM_CAMERA_HEIGHT: ${SIM_CAMERA_HEIGHT:-360}
+  # Потолочная камера в сим-URDF (#5877): сенсор ceiling_camera_sensor, кадр в /ceiling_camera/image_raw.
+  SIM_CEILING_CAMERA: ${SIM_CEILING_CAMERA:-false}
+  SIM_CEILING_CAMERA_HZ: ${SIM_CEILING_CAMERA_HZ:-5}
   # Образы робота — aarch64; в amd64-образе каталог библиотек x86_64-linux-gnu.
   LD_LIBRARY_PATH: /opt/ros/humble/opt/zenoh_cpp_vendor/lib:/opt/ros/humble/lib/x86_64-linux-gnu:/opt/ros/humble/lib
 
@@ -143,6 +147,7 @@ services:
       - sim.launch.py
       - world:=/sim_worlds/${SIM_WORLD:-polygon}.sdf
       - camera:=${SIM_CAMERA:-false}
+      - ceiling_camera:=${SIM_CEILING_CAMERA:-false}
       - x:=${SIM_SPAWN_X:-0.0}
       - y:=${SIM_SPAWN_Y:-0.0}
       - yaw:=${SIM_SPAWN_YAW:-0.0}

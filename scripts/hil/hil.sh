@@ -35,7 +35,12 @@
 #   8. при HIL_SIM_VISION=true (#5801) — зрение на кадре камеры сима: на Vision Pi поднимается декодер
 #      (JPEG камеры сима → сырой кадр), после его первого кадра — vision-hailo и vision-face с оверлеем
 #      docker/vision/compose.hil.yaml (без глубины, галерея лиц стенда HIL_FACE_STORE). Боевая галерея
-#      лиц сверяется: отпечаток до on и перед возвратом узлов в off.
+#      лиц сверяется: отпечаток до on и перед возвратом узлов в off;
+#   9. при HIL_SIM_CEILING_CAMERA=true (#5877) — потолочная камера сима: до замка проверяется, что образ сима
+#      и чекаут песочницы её знают; в конце on ceiling-camera на Vision Pi пересоздаётся с оверлеем
+#      docker/vision/compose.hil-ceiling.yaml (без usb_cam: кормушка и детектор меток на кадре сима) и
+#      ждёт первую выдачу детектора /ceiling_camera/apriltag/detections. off возвращает боевую ceiling-camera
+#      вместе с остальными узлами Vision.
 # off: сим гасится первым, затем на Main — Created-контейнеры MAIN_SIM_TIME (в т.ч. с
 #   hash-префиксом вроде abe6c83d1f0a_imu-filter) docker rm, иначе следующий recreate
 #   Conflict; дальше Vision и Sound `docker compose up -d --no-deps` тех же сервисов с
@@ -163,6 +168,10 @@ ROUTER_RESTART="$HIL_REMOTE_DIR/restart_bloated_router.sh"
 VISION_HIL_OVERLAY="$HIL_REMOTE_DIR/vision.hil.yaml"
 VISION_DECODER_SCRIPT="$HIL_REMOTE_DIR/camera_decoder.py"
 VISION_FACES_BEFORE="$HIL_REMOTE_DIR/vision.faces.before"
+# Потолочная камера на кадре сима (#5877): оверлей compose, контейнер и тема выдачи детектора меток.
+VISION_CEILING_OVERLAY="$HIL_REMOTE_DIR/vision.hil-ceiling.yaml"
+VISION_CEILING=ceiling-camera
+VISION_CEILING_DETECTIONS=/ceiling_camera/apriltag/detections
 # Строка журнала декодера о первом отданном кадре (scripts/hil/vision/camera_decoder.py: FIRST_FRAME_MARK).
 VISION_FIRST_FRAME_MARK="первый кадр"
 rpi() {  # rpi <host> <подкоманда> <аргументы>...
@@ -302,6 +311,7 @@ check_hil_paths() {
     check_hil_camera
     check_hil_stage
     check_hil_vision
+    check_hil_ceiling
     check_hil_registry
 }
 
@@ -378,6 +388,21 @@ check_hil_vision() {
     done
 }
 
+# Потолочная камера сима (#5877): значения уходят в команду compose на песочнице и в URDF сенсора — только true/false
+# и целая частота. Выше 15 кадров в секунду не нужно: детектор меток берёт не чаще 5, а сырой кадр идёт по проводу.
+check_hil_ceiling() {
+    case "$HIL_SIM_CEILING_CAMERA" in
+        true | false) ;;
+        *) die "HIL_SIM_CEILING_CAMERA='$HIL_SIM_CEILING_CAMERA' — true или false" ;;
+    esac
+    if ! [[ "$HIL_SIM_CEILING_CAMERA_HZ" =~ ^[0-9]{1,2}$ ]] || [ "$HIL_SIM_CEILING_CAMERA_HZ" -lt 1 ] || [ "$HIL_SIM_CEILING_CAMERA_HZ" -gt 15 ]; then
+        die "HIL_SIM_CEILING_CAMERA_HZ='$HIL_SIM_CEILING_CAMERA_HZ' — нужно целое от 1 до 15"
+    fi
+    [ "$HIL_SIM_CEILING_CAMERA" = true ] || return 0
+    [[ "$HIL_VISION_FRAME_S" =~ ^[0-9]{1,4}$ ]] || die "HIL_VISION_FRAME_S='$HIL_VISION_FRAME_S' — нужно целое число секунд"
+    [[ "$HIL_VISION_READY_S" =~ ^[0-9]{1,4}$ ]] || die "HIL_VISION_READY_S='$HIL_VISION_READY_S' — нужно целое число секунд"
+}
+
 # Реестр карт и точек HIL — файл внутри voice-assistant только под /data/hil/ (не боевой
 # /data/voice_memory.db и не соседние БД памяти), имя *.db, без . и .. (#4392).
 check_hil_registry() {
@@ -439,6 +464,7 @@ push_helpers() {
     rput "$HIL_SOUND_HOST" "$REPO_ROOT/docker/sound/compose.hil.yaml" "$HIL_REMOTE_DIR/sound.hil.yaml"
     rput "$HIL_VISION_HOST" "$REPO_ROOT/docker/vision/compose.hil.yaml" "$VISION_HIL_OVERLAY"
     rput "$HIL_VISION_HOST" "$HERE/vision/camera_decoder.py" "$VISION_DECODER_SCRIPT"
+    rput "$HIL_VISION_HOST" "$REPO_ROOT/docker/vision/compose.hil-ceiling.yaml" "$VISION_CEILING_OVERLAY"
 }
 
 # ── Sound Pi: реестр карт и точек (#4392) ─────────────────────────────────
@@ -558,6 +584,38 @@ vision_sim_up() {
     log "✅ зрение работает на кадре камеры сима: ${VISION_SIM[*]} готовы, галерея лиц стенда $HIL_FACE_STORE"
 }
 
+# on, последний шаг перед «HIL включён» (#5877): камера сима уже идёт. ceiling-camera пересоздаётся с оверлеем
+# потолочной камеры (без usb_cam: кормушка и детектор меток на кадре сима), её готовность — healthcheck оверлея, её
+# работа — первая выдача детектора: детектор отдаёт её на каждый кадр, с метками или без, значит кадр сима дошёл.
+vision_ceiling_up() {
+    local deadline word marker out tags
+    log "Vision: потолочная камера на кадре сима — $VISION_CEILING с оверлеем (без usb_cam), $HIL_SIM_CEILING_CAMERA_HZ кадров в секунду"
+    rsh "$HIL_VISION_HOST" "cd $(q "$HIL_VISION_DIR") && docker compose -f docker-compose.yaml -f $(q "$HIL_REMOTE_DIR/vision.images.yaml") -f $(q "$VISION_CEILING_OVERLAY") up -d --no-deps --pull never $VISION_CEILING" \
+        || die "Vision: $VISION_CEILING с оверлеем потолочной камеры не поднялась; hil.sh off"
+    marker=$(rpi "$HIL_VISION_HOST" env "$VISION_CEILING" HIL_CEILING_SOURCE)
+    [ "$marker" = sim ] \
+        || die "Vision: у $VISION_CEILING HIL_CEILING_SOURCE='$marker', ждали 'sim' — поднялась боевая камера; hil.sh off"
+    deadline=$(( $(date +%s) + HIL_VISION_READY_S ))
+    while :; do
+        word=$(svc_ready_word "$HIL_VISION_HOST" "$VISION_CEILING")
+        case "$word" in
+            healthy | none) break ;;
+            starting) ;;
+            *) die "Vision: $VISION_CEILING на кадре сима — $word; журнал: docker logs $VISION_CEILING на $HIL_VISION_HOST" ;;
+        esac
+        [ "$(date +%s)" -lt "$deadline" ] \
+            || die "Vision: за $HIL_VISION_READY_S с $VISION_CEILING не готова (кормушка и детектор меток)"
+        sleep 5
+    done
+    log "жду первую выдачу детектора меток потолка ($VISION_CEILING_DETECTIONS), до $HIL_VISION_FRAME_S с"
+    if ! out=$(rsh "$HIL_VISION_HOST" "docker exec $(q "$VISION_CEILING") /ros_scripts/ros_tool.sh -t $(q "$HIL_VISION_FRAME_S") bash -c $(q "source /opt/ros/humble/setup.bash && ros2 topic echo --once $VISION_CEILING_DETECTIONS")"); then
+        rsh "$HIL_VISION_HOST" "docker logs --tail 15 $(q "$VISION_CEILING") 2>&1" | sed 's/^/    /' >&2 || true
+        die "Vision: за $HIL_VISION_FRAME_S с детектор меток потолка ничего не выдал — кадр потолочной камеры сима не дошёл до Vision Pi; журнал $VISION_CEILING выше"
+    fi
+    tags=$(printf '%s\n' "$out" | grep -c -E '^[[:space:]-]*family:' || true)
+    log "✅ потолочная камера работает на кадре сима: детектор выдал кадр, меток в нём $tags"
+}
+
 # ── Песочница ─────────────────────────────────────────────────────────────
 
 sim_env() {
@@ -570,6 +628,8 @@ sim_env() {
         "$(q "$HIL_SIM_CAMERA_HZ")" "$(q "$HIL_SIM_CAMERA_QUALITY")"
     # Наклон камеры (#5790): URDF сима поворачивает camera_link; тот же угол main_sim_up отдаёт URDF робота.
     printf ' SIM_CAMERA_TILT_UP_DEG=%s' "$(q "$HIL_CAMERA_TILT_UP_DEG")"
+    # Потолочная камера (#5877): SIM_CEILING_CAMERA читают и URDF сенсора, и команда launch (мост кадра).
+    printf ' SIM_CEILING_CAMERA=%s SIM_CEILING_CAMERA_HZ=%s' "$(q "$HIL_SIM_CEILING_CAMERA")" "$(q "$HIL_SIM_CEILING_CAMERA_HZ")"
     # Съёмка (#5773): каталог кадров и размеры камеры за роботом — для docker/sim/compose.stage.yaml.
     if [ "$HIL_SIM_STAGE" = true ]; then
         printf ' SIM_STAGE_DIR=%s SIM_CHASE_CAMERA_HZ=%s SIM_CHASE_CAMERA_WIDTH=%s SIM_CHASE_CAMERA_HEIGHT=%s' \
@@ -898,6 +958,20 @@ check_camera_geometry() {
     log "камера в URDF робота и сима одна: $robot (добавочный наклон ${HIL_CAMERA_TILT_UP_DEG}°)"
 }
 
+# Потолочная камера сима (#5877): сенсор — в xacro образа сима (сборка образа), мост и флаг — в launch образа и в
+# compose чекаута песочницы. Старый образ или чекаут молча не дали бы кадров, а это выяснилось бы только в конце on,
+# когда моторы уже остановлены. Здесь, до замка: compose песочницы передаёт флаг, URDF сима с флагом несёт сенсор.
+check_ceiling_camera_support() {
+    local sim_xacro=/ws/install/rob_box_description/share/rob_box_description/urdf/rob_box.xacro
+    local sensors
+    rsh "$HIL_SANDBOX_HOST" "grep -q 'ceiling_camera:=' $(q "$HIL_SANDBOX_REPO/docker/sim/compose.hil.yaml")" \
+        || die "потолочная камера сима: compose песочницы ($HIL_SANDBOX_REPO/docker/sim/compose.hil.yaml) не передаёт ceiling_camera — обнови чекаут песочницы до develop или запусти с HIL_SIM_CEILING_CAMERA=false"
+    sensors=$(rsh "$HIL_SANDBOX_HOST" "docker run --rm -e SIM_CEILING_CAMERA=true --entrypoint bash $(q "$HIL_SIM_IMAGE") -c 'source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && xacro $sim_xacro sim:=true' | grep -c 'ceiling_camera_sensor'") || sensors=0
+    [ "${sensors:-0}" -ge 1 ] \
+        || die "потолочная камера сима: в URDF образа $HIL_SIM_IMAGE нет сенсора ceiling_camera_sensor — собери образ сима с develop (docker build -f docker/sim/Dockerfile -t $HIL_SIM_IMAGE .) или запусти с HIL_SIM_CEILING_CAMERA=false"
+    log "потолочная камера сима: образ $HIL_SIM_IMAGE и чекаут песочницы её знают ($HIL_SIM_CEILING_CAMERA_HZ кадров в секунду)"
+}
+
 preflight() {
     check_hil_paths
     check_net
@@ -918,12 +992,19 @@ preflight() {
     # контейнера с «No such file» — на гейте, когда моторы уже остановлены. Отказ здесь, до замка и до робота.
     rsh "$HIL_SANDBOX_HOST" "test -x $(q "$HIL_SANDBOX_REPO/docker/common/scripts/ros_tool.sh")" \
         || die "в чекауте песочницы $HIL_SANDBOX_REPO нет docker/common/scripts/ros_tool.sh — обнови его до develop"
-    local board_dir
-    for board_dir in "$HIL_MAIN_HOST:$HIL_MAIN_DIR" "$HIL_SOUND_HOST:$HIL_SOUND_DIR"; do
+    local board_dir boards=("$HIL_MAIN_HOST:$HIL_MAIN_DIR" "$HIL_SOUND_HOST:$HIL_SOUND_DIR")
+    # Потолочная камера сима (#5877): проба детектора меток идёт через ros_tool.sh в ceiling-camera на Vision Pi.
+    if [ "$HIL_SIM_CEILING_CAMERA" = true ]; then
+        boards+=("$HIL_VISION_HOST:$HIL_VISION_DIR")
+    fi
+    for board_dir in "${boards[@]}"; do
         rsh "${board_dir%%:*}" "test -x $(q "${board_dir#*:}/../common/scripts/ros_tool.sh")" \
             || die "на ${board_dir%%:*} нет ${board_dir#*:}/../common/scripts/ros_tool.sh — на плате нужен деплой develop"
     done
     check_camera_geometry
+    if [ "$HIL_SIM_CEILING_CAMERA" = true ]; then
+        check_ceiling_camera_support
+    fi
     log "ROBOT_ID=$HIL_ROBOT_ID, песочница $HIL_SANDBOX_IP (iface=${HIL_SANDBOX_IFACE:-—}), роутеры робота: $HIL_ROBOT_ROUTERS, роутер песочницы: $HIL_ROUTER_IMAGE"
     check_sandbox_link
 }
@@ -1052,10 +1133,13 @@ cmd_on() {
     rpi "$HIL_MAIN_HOST" stop "${MAIN_STOP[@]}" || die "Main: не остановились ${MAIN_STOP[*]} — HIL не включён, замок стоит; разобраться и hil.sh off"
     log "Vision: останавливаю ${VISION_STOP[*]}"
     rpi "$HIL_VISION_HOST" stop "${VISION_STOP[@]}" || die "Vision: не остановились ${VISION_STOP[*]}; hil.sh off"
-    if [ "$HIL_SIM_VISION" = true ]; then
-        # Образы — по боевым контейнерам, до пересоздания под HIL (#5325); боевая галерея лиц — пока её никто не пишет.
+    if [ "$HIL_SIM_VISION" = true ] || [ "$HIL_SIM_CEILING_CAMERA" = true ]; then
+        # Образы — по боевым контейнерам, до пересоздания под HIL (#5325): узлы зрения (#5801) и ceiling-camera (#5877).
         rpi "$HIL_VISION_HOST" pin "$HIL_VISION_DIR" "$HIL_REMOTE_DIR/vision.images.yaml" "$who" \
             || die "Vision: образы не закреплены; hil.sh off"
+    fi
+    if [ "$HIL_SIM_VISION" = true ]; then
+        # Боевая галерея лиц — пока её никто не пишет.
         vision_snapshot_faces || die "Vision: отпечаток боевой галереи лиц не снят — зрение на кадре сима не включаю; hil.sh off"
         log "Vision: боевая галерея лиц до on — $(rsh "$HIL_VISION_HOST" "cat $(q "$VISION_FACES_BEFORE")" || echo '?')"
     fi
@@ -1193,6 +1277,9 @@ cmd_on() {
     fi
     if [ "$HIL_SIM_VISION" = true ]; then
         vision_sim_up
+    fi
+    if [ "$HIL_SIM_CEILING_CAMERA" = true ]; then
+        vision_ceiling_up
     fi
     log "HIL включён. Сторож в gazebo следит дальше (docker logs $HIL_SIM_PREFIX-gazebo | grep hil-guard)."
     cmd_status
@@ -1532,6 +1619,10 @@ cmd_status() {
     status_pi "$HIL_VISION_HOST" "${VISION_STOP[@]}"
     # Декодер камеры сима (#5801) есть только в сеансе с HIL_SIM_VISION=true.
     rsh "$HIL_VISION_HOST" "docker ps -a --filter name=^$VISION_DECODER\$ --format '{{.Names}} {{.Status}}'" 2>/dev/null || true
+    # Потолочная камера на кадре сима (#5877): sim — контейнер стенда с оверлеем, unset — боевой (usb_cam).
+    if rsh "$HIL_VISION_HOST" "test -f $(q "$REMOTE_PI")" 2>/dev/null; then
+        echo "  $VISION_CEILING HIL_CEILING_SOURCE=$(rpi "$HIL_VISION_HOST" env "$VISION_CEILING" HIL_CEILING_SOURCE || echo '?') (sim — кадры потолочной камеры сима, unset — usb_cam)"
+    fi
     echo "── Sound Pi (реестр карт и точек: WAYPOINT_DB_PATH, unset = боевой)"
     status_pi "$HIL_SOUND_HOST" "${SOUND_SWITCH[@]}"
     if rsh "$HIL_SOUND_HOST" "test -f $(q "$REMOTE_PI")" 2>/dev/null; then

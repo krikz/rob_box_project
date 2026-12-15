@@ -159,7 +159,7 @@ def test_real_robot_urdf_ignores_sim_drive_arg():
 
 def _xacro_env(env: dict[str, str], *args: str) -> str:
     full = {
-        k: v for k, v in os.environ.items() if not k.startswith(("SIM_CAMERA", "SIM_CHASE_CAMERA", "CAMERA_TILT_UP_DEG"))
+        k: v for k, v in os.environ.items() if not k.startswith(("SIM_CAMERA", "SIM_CHASE_CAMERA", "SIM_CEILING_CAMERA", "CAMERA_TILT_UP_DEG"))
     }
     full.update(env)
     out = subprocess.run(
@@ -364,3 +364,58 @@ def test_extra_tilt_zero_or_unset_keeps_the_robot_urdf():
     assert _xacro_env({}) == golden
     assert _xacro_env({"CAMERA_TILT_UP_DEG": "0"}) == golden
     assert _xacro_env({"CAMERA_TILT_UP_DEG": "0.0"}) == golden
+
+
+# ── Потолочная камера сима (#5877): только по флагу sim_ceiling_camera / SIM_CEILING_CAMERA ──
+
+
+def _ceiling(urdf: ET.Element):
+    gz = urdf.find("gazebo[@reference='ceiling_camera_link']")
+    return gz.find("sensor") if gz is not None else None
+
+
+def test_sim_has_no_ceiling_camera_by_default():
+    """Без флага сим-URDF прежний: рендер потолочной камеры стоит симулятору времени."""
+    assert _ceiling(ET.fromstring(_xacro_env({}, "sim:=true"))) is None
+
+
+@pytest.mark.parametrize(
+    "env,args",
+    [
+        ({}, ("sim:=true", "sim_ceiling_camera:=true")),
+        ({"SIM_CEILING_CAMERA": "true"}, ("sim:=true",)),
+        ({"SIM_CEILING_CAMERA": "1"}, ("sim:=true",)),
+    ],
+)
+def test_ceiling_camera_looks_up_in_the_frame_of_the_robot_camera(env, args):
+    urdf = ET.fromstring(_xacro_env(env, *args))
+    sensor = _ceiling(urdf)
+    assert sensor.get("type") == "camera" and sensor.get("name") == "ceiling_camera_sensor"
+    # кадры - в темы usb_cam робота, в оптическом кадре его потолочной камеры (TF из того же URDF)
+    assert sensor.findtext("topic") == "ceiling_camera/image_raw"
+    assert sensor.findtext("ignition_frame_id") == "ceiling_camera_optical_frame"
+    assert urdf.find("link[@name='ceiling_camera_optical_frame']") is not None
+    assert float(sensor.findtext("update_rate")) == 5.0
+    assert (sensor.findtext("camera/image/width"), sensor.findtext("camera/image/height")) == ("640", "480")
+    assert sensor.findtext("camera/image/format") == "L8"
+    intrinsics = sensor.find("camera/lens/intrinsics")
+    assert [float(intrinsics.findtext(k)) for k in ("fx", "fy", "cx", "cy")] == [
+        1350.924866,
+        1349.091818,
+        331.561503,
+        211.273143,
+    ]
+    assert abs(float(sensor.findtext("camera/horizontal_fov")) - 2 * math.atan(320 / 1350.924866)) < 1e-4
+    roll, pitch, yaw = (float(v) for v in sensor.findtext("pose").split()[3:])
+    assert (roll, pitch, yaw) == pytest.approx((math.pi, -math.pi / 2, 0.0))
+
+
+def test_ceiling_camera_rate_comes_from_the_environment():
+    sensor = _ceiling(ET.fromstring(_xacro_env({"SIM_CEILING_CAMERA": "true", "SIM_CEILING_CAMERA_HZ": "2"}, "sim:=true")))
+    assert float(sensor.findtext("update_rate")) == 2.0
+
+
+def test_real_robot_urdf_ignores_sim_ceiling_camera():
+    golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
+    assert _xacro_env({"SIM_CEILING_CAMERA": "true"}) == golden
+    assert _xacro("sim_ceiling_camera:=true") == golden
