@@ -241,6 +241,23 @@ def test_late_outcome_of_a_chat_action_fixes_the_chat_window_3960(monkeypatch):
         made.shutdown()
 
 
+def test_late_outcome_of_a_chat_action_in_a_new_epoch_fixes_the_window_without_words_5824(monkeypatch):
+    """Итог обещания пришёл в новой эпохе чата (#5824): «Озвучил (12 с).» в чат не идёт, как и раньше, а окно чата
+    всё равно видит ``done`` - итог без слов исполнитель отдаёт журналу (``V2Ports.on_quiet``), а не теряет."""
+    made = _aloud_node(monkeypatch)
+    try:
+        made._on_utterance(_chat_utterance("сочини историю про робота и расскажи вслух"))
+        made.last_chat_turn.result(timeout=10)
+        engine = made._chats.engine(42)
+        engine.session.replace_epoch()  # перебивание в чате: исход прошлой эпохи словами не идёт
+        made._on_speech_event(_speech_event(M.SpeechEvent.KIND_FINISHED, "sp-77", seconds=11.6))
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0.1), made._loop).result(5)
+        assert [dict(e.content)["status"] for e in engine.log.window() if e.role == "tool"] == ["done"]
+        assert [o.text for o in _published(made, "/dialog/output") if not o.kind] == ["Жил-был робот."]
+    finally:
+        made.shutdown()
+
+
 def test_say_aloud_is_refused_while_the_operator_holds_the_robot(monkeypatch):
     made = _aloud_node(monkeypatch, hold=True)
     try:
@@ -1390,6 +1407,37 @@ def test_music_started_after_the_class_deadline_is_said_late_and_fixes_the_windo
         assert [dict(e.content)["status"] for e in window if e.role == "tool"] == ["done"]
         [(_, _, waited, _)] = made.test_bridge.calls
         assert waited >= kn.TURN_CEILING_S, "транспорт ждёт итог тула с поздним итогом дольше срока класса"
+    finally:
+        made.shutdown()
+
+
+def test_music_started_after_the_epoch_changed_fixes_the_window_without_words_5824(monkeypatch):
+    """Тот же n809, но между сроком класса и итогом человек перебил робота - эпоха новая (#5824). «Включаю музыку.»
+    уже не звучит, как и раньше, а окно следующего хода всё равно видит ``done``, а не «итога нет в срок»: итог без
+    слов исполнитель отдаёт журналу (``V2Ports.on_quiet``), а не теряет."""
+    import dataclasses
+
+    from rob_box_dialog import knowledge as kn
+
+    deadline = kn.ACTION_CLASSES["action.media"].timeout_s
+    media = dataclasses.replace(kn.ACTION_CLASSES["action.media"], timeout_s=deadline * SCALE)
+    monkeypatch.setattr(kn, "ACTION_CLASSES", types.MappingProxyType({**kn.ACTION_CLASSES, "action.media": media}))
+    made = _music_node(monkeypatch, delay=(deadline + 1.4) * SCALE)
+
+    def statuses():
+        return [dict(e.content)["status"] for e in made._engine.log.window() if e.role == "tool"]
+
+    try:
+        made._on_utterance(_said(f"Робот, {N809}", "u809"))
+        made.last_turn.result(timeout=10)
+        assert statuses() == ["timeout"]
+        made._session.replace_epoch()  # перебивание: исход прошлой эпохи словами не идёт
+        until = time.monotonic() + 5.0
+        while statuses() != ["done"] and time.monotonic() < until:  # итог тула - через 1,4 с (×SCALE) после хода
+            time.sleep(0.05)
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0.05), made._loop).result(5)
+        assert statuses() == ["done"]
+        assert [t for t, _ in _said_texts(made)] == [phrases.text(kn.MEDIA_STILL_WORKING_PHRASE)]
     finally:
         made.shutdown()
 
