@@ -247,9 +247,32 @@ export type JsonEvent =
       points: { name: string; x: number; y: number; yaw: number }[];
       ts_ms: number;
     }
+  // issue #5895 — экран «ГОЛОВА»: событие хода робота из /dialog/mind (core/mind_feed.py) и снимок последних
+  // событий для клиента, вошедшего позже. Узел пропускает только имена тулов и коды причин; текст есть только у
+  // сказанного вслух (heard, user, speech). `t` — время робота, с; `seq` растёт, пока жив узел консоли.
+  | MindEventMessage
+  | {
+      type: "mind_snapshot";
+      seq: number;
+      events: MindEventMessage[];
+      ts_ms: number;
+    }
   | { type: string; ts_ms?: number; [k: string]: unknown };
 
 // ──────────────────── Error frame + stream metadata ────────────────────
+
+/** Событие хода робота для экрана «ГОЛОВА» (issue #5895, core/mind_feed.py). */
+export interface MindEventMessage {
+  type: "mind_event";
+  seq: number;
+  agent: string;
+  turn: string;
+  kind: "heard" | "user" | "command" | "action" | "speech" | "turn";
+  text: string;
+  t: number;
+  data: Record<string, unknown>;
+  ts_ms: number;
+}
 
 /** Один ряд Prometheus: точки ``[unix_seconds, value]`` по возрастанию ts. */
 export interface TarsPanelSeries {

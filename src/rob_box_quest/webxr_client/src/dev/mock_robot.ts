@@ -54,6 +54,7 @@ import {
 } from "./sim_world";
 import { cameraKindForTopic, type CameraRenderer } from "./sim_camera";
 import { SimNavigator } from "./sim_nav";
+import { SimMind } from "./sim_mind";
 import { encodeCostmapLocal, encodeLocalPath, encodeNavPath } from "./sim_encoders";
 import { mapPoseToOdom, simLocalCostmap, simLocalPlan } from "./sim_local_nav";
 
@@ -364,6 +365,8 @@ export class MockRobot {
   readonly nav: SimNavigator;
   /** Последний teleop_twist — телеоп перебивает навигацию (twist_mux 90 > 10). */
   lastTeleopMs = -Infinity;
+  /** События хода для экрана «ГОЛОВА» (sim_mind.ts, issue #5895). */
+  readonly mind: SimMind;
 
   private readonly sessions = new Set<MockSession>();
   private readonly commands = new Map<string, MockCommandHandler>();
@@ -387,6 +390,7 @@ export class MockRobot {
     this.floorFree = this.supervisorService === "missing";
     this.physicsStepMs = opts.physicsStepMs ?? 20;
     this.supervisorSinceMs = this.now();
+    this.mind = new SimMind(this.now());
     this.lastScan = scanLidar(this.world, this.state);
     integrateScan(this.grid, this.state, this.lastScan);
     this.nav = new SimNavigator({
@@ -458,9 +462,12 @@ export class MockRobot {
     return sid;
   }
 
-  onSessionHello(_session: MockSession): void {
+  onSessionHello(session: MockSession): void {
     // Как bridge.reset() сервера на HELLO: новая сессия снимает E-STOP.
     this.emergencyUntilMs = 0;
+    // Как узел консоли (core/mind_feed.py): вошедшему — последние события хода снимком.
+    const snapshot = this.mind.snapshot(this.now());
+    if (snapshot) session.sendEvent(snapshot);
   }
 
   isEmergency(): boolean {
@@ -595,6 +602,7 @@ export class MockRobot {
       this.lastScan = scanLidar(this.world, this.state);
       integrateScan(this.grid, this.state, this.lastScan);
     }
+    for (const event of this.mind.due(now)) this.broadcastEvent(event);
     for (const session of this.sessions) this.pumpStreams(session, now);
   }
 

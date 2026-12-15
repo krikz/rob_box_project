@@ -153,6 +153,7 @@
           "robots/*/0/voice/speech/event/*/*",
           "robots/*/0/voice/speaker/result/*/*",
           "robots/*/0/voice/tts/provider_state/*/*",
+          "robots/*/0/dialog/mind/*/*",
           "robots/*/0/avatar/state/*/*",
           "robots/*/0/voice/music/state/*/*",
           "robots/*/0/voice/llm_status/*/*",

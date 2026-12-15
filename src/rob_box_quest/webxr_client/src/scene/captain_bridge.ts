@@ -14,6 +14,7 @@ import {
 import { VideoPanel } from "./video_panel";
 import { MAP_AREA_TARGET_ID } from "./map_panel";
 import { createWallPlan, type WallPlanHandle } from "./wall_plan";
+import { createMindPanel, type MindPanelHandle } from "./mind_panel";
 import { PanelManager } from "./panel_manager";
 import {
   applyLayout,
@@ -481,6 +482,11 @@ export interface CaptainBridgeHandle {
    */
   tars1Panel: Tars1TextPanelHandle;
   /**
+   * Экран «ГОЛОВА» на крыле ТАРС 1 (issue #5895): схема хода робота по событиям `mind_event` / `mind_snapshot`.
+   * Вкладка в углу крыла (и клавиша M) переключает его с текстом ТАРС. API: push / pushSnapshot / toggle.
+   */
+  mind: MindPanelHandle;
+  /**
    * TARS 2 — дашборд метрик (issue #2113, quest #2112). Справа от
    * FRONT CAM, симметрично TARS 1. URL Grafana-панели (Prometheus /
    * Loki) приходит через `/avatar/tars/panel_url` и рисуется ТЕКСТОМ на
@@ -713,6 +719,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           refreshHighlights();
           return;
         }
+        // Вкладка «ГОЛОВА» / «ТЕКСТ ТАРС» на крыле ТАРС 1 (mind:toggle, issue #5895).
+        if (mindPanel.select(id)) {
+          refreshHighlights();
+          return;
+        }
         // Кнопка «СКРЫТЬ» пульта и вкладка «ПОКАЗАТЬ …» (fold:*): в шлеме
         // клавиши P нет, пульт убирают и возвращают лучом.
         if (consoleFolds.handleSelect(id)) {
@@ -941,6 +952,21 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   tars1Panel.mesh.scale.set(TARS_PANEL_SIZE.width, TARS_PANEL_SIZE.height, 1);
   tars1Panel.mesh.rotation.y = TARS_FLARE_RAD;
   scene.add(tars1Panel.mesh);
+
+  // Экран «ГОЛОВА» (issue #5895) — на том же крыле: открыт он — текст ТАРС спрятан, и наоборот. Вкладка в
+  // правом верхнем углу крыла видна всегда. До первого открытия экран скрыт; шейдеры — в precompileHidden.
+  const mindPanel = createMindPanel({
+    size: TARS_PANEL_SIZE,
+    onOpenChange: (open) => {
+      tars1Panel.mesh.visible = !open;
+    }
+  });
+  mindPanel.object.position.set(-TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
+  mindPanel.object.rotation.y = TARS_FLARE_RAD;
+  scene.add(mindPanel.object);
+  for (const t of mindPanel.targets()) {
+    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
 
   // Правое крыло (TARS 2) — зеркально левому: разворот −50°.
   const tars2Panel = createTars2MetricsPanel();
@@ -1510,6 +1536,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     // Один вызов на кадр и в desktop-loop, и в XR animation loop: печать/
     // курсор/статус консоли ТАРС 1 (сама решает, нужна ли перерисовка).
     tars1Panel.tick(now);
+    mindPanel.tick(now);
     fpsMeter.push(now);
     if (!fpsMeter.shouldUpdate(500, now)) return;
     const v = fpsMeter.value();
@@ -1753,6 +1780,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     streamsPanel.dispose();
     voiceIndicator.dispose();
     tars1Panel.dispose();
+    mindPanel.dispose();
     tars2Panel.dispose();
     renderer.dispose();
   }
@@ -1789,6 +1817,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     isConsoleVisible: (key: ConsoleKey) => consoleFolds.isVisible(key),
     setVideoPlaceholder,
     tars1Panel,
+    mind: mindPanel,
     tars2Panel,
     renderTtsPicker,
     openTtsPicker,
