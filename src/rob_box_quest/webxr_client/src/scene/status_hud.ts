@@ -28,6 +28,7 @@ import {
   plaqueCoversRow,
   robotLinkLevel,
   rttShowStep,
+  serviceMissing,
   steadyShown,
   type StatusLine
 } from "./status_cells";
@@ -42,7 +43,10 @@ export {
   type StatusLine
 } from "./status_cells";
 
-/** robot_status (0x1201), meta-quest-api.md §4 + поля battery_v (Wave 3.A) и robot_age_ms (#5768). */
+/**
+ * robot_status (0x1201), meta-quest-api.md §4 + поля battery_v (Wave 3.A), robot_age_ms (#5768) и
+ * supervisor_service (#5817).
+ */
 export interface RobotStatus {
   battery_pct: number;
   battery_v: number | null;
@@ -54,7 +58,14 @@ export interface RobotStatus {
   ts_ms: number;
   /** Сколько миллисекунд назад узел консоли получил одометрию робота; −1 — ещё не получал или узел поля не шлёт. */
   robot_age_ms: number;
+  /**
+   * Видна ли узлу консоли служба робота, через которую идут руль и режимы (#5817): `missing` — робот слышен, а
+   * службы нет, руль с мостика не возьмётся; `unknown` — робот не слышен, узел не проверял или поля не шлёт.
+   */
+  supervisor_service: SupervisorService;
 }
+
+export type SupervisorService = "ok" | "missing" | "unknown";
 
 // Плашка тревоги: robot_alert, «нет связи с консолью», «робот не отвечает». Встаёт на место второго ряда во всю
 // ширину и держится, пока тревога активна; предупреждение (жёлтое) через WARN_PLAQUE_MS уступает ряду место и
@@ -85,8 +96,14 @@ export function parseRobotStatus(payload: Uint8Array): RobotStatus | null {
     vel_linear: num(map.vel_linear, 0),
     vel_angular: num(map.vel_angular, 0),
     ts_ms: num(map.ts_ms, 0),
-    robot_age_ms: num(map.robot_age_ms, -1)
+    robot_age_ms: num(map.robot_age_ms, -1),
+    supervisor_service: supervisorService(map.supervisor_service)
   };
+}
+
+/** Поле `supervisor_service`: знанием считаются только «ok» и «missing»; нет поля или другое слово — «unknown». */
+function supervisorService(raw: unknown): SupervisorService {
+  return raw === "ok" || raw === "missing" ? raw : "unknown";
 }
 
 const LEVEL_COLORS: Record<StatusLine["level"], string> = {
@@ -301,11 +318,13 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
   return {
     sprite,
     setStatus(next: RobotStatus | null): void {
-      // Смена режима (аварийный стоп) и связи с роботом (на связи → молчит) — сразу; цифры — по темпу.
+      // Смена режима (аварийный стоп), связи с роботом (на связи → молчит) и видимости службы руля (#5817) —
+      // сразу; цифры — по темпу.
       const modeChanged = (next?.mode ?? null) !== (status?.mode ?? null);
       const linkChanged = robotLinkLevel(next) !== robotLinkLevel(status);
+      const serviceChanged = serviceMissing(next) !== serviceMissing(status);
       status = next;
-      invalidate(modeChanged || linkChanged);
+      invalidate(modeChanged || linkChanged || serviceChanged);
     },
     setRtt(next: number | null): void {
       // Число на экране меняется, когда ушло от показанного на шаг (#5782): pong приходит пять раз в секунду.

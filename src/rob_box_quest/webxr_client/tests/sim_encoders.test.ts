@@ -158,8 +158,17 @@ describe("sim encoders ↔ real client decoders", () => {
       vel_linear: 0.25,
       vel_angular: -0.5,
       ts_ms: 1700000000123,
-      robot_age_ms: 47
+      robot_age_ms: 47,
+      // Мок-«консоль» по умолчанию службу руля видит (#5817).
+      supervisor_service: "ok"
     });
+  });
+
+  it("robot_status: «служба руля не видна» доходит до страницы как есть (#5817)", () => {
+    const base = { batteryPct: 50, batteryV: null, wifiRssi: 0, mode: "idle", velLinear: 0, velAngular: 0, tsMs: 1, robotAgeMs: 0 };
+    for (const state of ["ok", "missing", "unknown"] as const) {
+      expect(parseRobotStatus(encodeRobotStatus({ ...base, supervisorService: state }))!.supervisor_service).toBe(state);
+    }
   });
 
   it("robot_status: «одометрии ещё не было» (−1) доходит до страницы как есть", () => {

@@ -23,7 +23,8 @@ import {
   videoPlaceholderLines,
   type SubscriptionStorage
 } from "./state/subscription_manager";
-import { parseRobotStatus } from "./scene/status_hud";
+import { parseRobotStatus, type RobotStatus } from "./scene/status_hud";
+import { serviceMissing } from "./scene/status_cells";
 import {
   isUnknownState,
   type AvatarMode,
@@ -75,6 +76,7 @@ import { parseConsoleEvent } from "./state/tars_console_lines";
 import {
   ARBITER_SILENT_ALERT,
   ARM_NOTES,
+  SERVICE_MISSING_ALERT,
   armBlockNote,
   armConfirmExpired,
   armHudState,
@@ -699,6 +701,8 @@ export function bootstrap(opts: BootstrapOptions): {
   let supervisorState: SupervisorState | null = null;
   let supervisorMyClientId: string | null = null;
   let supervisorDegraded = false;
+  // #5817: узел консоли слышит робота, но не видит его службу руля и режимов (robot_status.supervisor_service).
+  let robotServiceMissing = false;
   // Кэш предыдущего floorLabel для teleop: чтобы зафиксировать переход
   // «my → other» и снять ARM (только на этом переходе).
   let prevTeleopLabel: FloorLabel = "unknown";
@@ -1494,7 +1498,8 @@ export function bootstrap(opts: BootstrapOptions): {
   /**
    * Строка тревоги в таблице статуса — она одна, старшинство такое. Нет связи с консолью: без неё всё остальное на
    * мостике устарело (issue #5672). Молчание арбитра старше алёртов робота: они о роботе, которого консоль сейчас
-   * не слышит. «Связь вернулась» держится несколько секунд и уступает любой ошибке.
+   * не слышит. Следом — «служба руля не видна» (#5817): робот слышен, но руль с мостика не взять.
+   * «Связь вернулась» держится несколько секунд и уступает любой ошибке.
    */
   function syncHudAlert(): void {
     const link = linkStatus.alert(Date.now());
@@ -1504,6 +1509,10 @@ export function bootstrap(opts: BootstrapOptions): {
     }
     if (arbiterSilent) {
       bridge.statusHud.setAlert({ text: ARBITER_SILENT_ALERT, level: "error" });
+      return;
+    }
+    if (robotServiceMissing) {
+      bridge.statusHud.setAlert({ text: SERVICE_MISSING_ALERT, level: "error" });
       return;
     }
     const worst = alertToast.worstActive;
@@ -1516,6 +1525,18 @@ export function bootstrap(opts: BootstrapOptions): {
       return;
     }
     bridge.statusHud.setAlert(worst ? { text: alertText(worst), level: "warn" } : null);
+  }
+
+  /**
+   * Новый robot_status (или `null` — консоль больше не слышно). Вместе с таблицей обновляет тревогу «служба руля
+   * не видна» (#5817): она встаёт и гаснет по слову узла консоли.
+   */
+  function noteRobotStatus(status: RobotStatus | null): void {
+    bridge.setRobotStatus(status);
+    const missing = serviceMissing(status);
+    if (missing === robotServiceMissing) return;
+    robotServiceMissing = missing;
+    syncHudAlert();
   }
 
   /**
@@ -1674,7 +1695,7 @@ export function bootstrap(opts: BootstrapOptions): {
             // Старый RTT после разрыва — враньё: обнуляем до первого pong.
             bridge.statusHud.setRtt(null);
             // То же с роботом: «на связи», заряд и ход сказала консоль, которой больше не слышно (#5768).
-            bridge.setRobotStatus(null);
+            noteRobotStatus(null);
             // AV-19: руль принадлежал сеансу, которого больше нет. Взвод снимается, руль считается не нашим
             // до WELCOME.teleop_floor_held_by / STATE_UPDATE нового сеанса; после входа стик взводят заново.
             // Раньше FSM «оптимистично» считал руль своим и после переподключения слал twist без заявки (#5594).
@@ -1712,7 +1733,7 @@ export function bootstrap(opts: BootstrapOptions): {
             subs.detach();
             bridge.nav.onDisconnected(); // #3151
             bridge.statusHud.setRtt(null);
-            bridge.setRobotStatus(null);
+            noteRobotStatus(null);
             disconnected = true;
             // AV-19: сброс FSM-state и тостов; взвод снимается вместе с сеансом.
             mySessionId = null;
@@ -1821,7 +1842,7 @@ export function bootstrap(opts: BootstrapOptions): {
             return;
           }
           if (topic === "robot_status") {
-            bridge.setRobotStatus(parseRobotStatus(payload));
+            noteRobotStatus(parseRobotStatus(payload));
             return;
           }
           if (topic === "voice_state") {

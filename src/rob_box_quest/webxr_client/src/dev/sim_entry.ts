@@ -79,7 +79,7 @@ export function createSimDebugApi(
 
 export function startSim(
   opts: Omit<BootstrapOptions, "WebSocketCtor" | "url" | "pin" | "pageBuild">,
-  simOpts: { latencyMs?: number; stale?: boolean } = {}
+  simOpts: { latencyMs?: number; stale?: boolean; serviceMissing?: boolean } = {}
 ): SimHandle {
   const cameraRenderer = createCanvasCameraRenderer();
   if (!cameraRenderer) {
@@ -89,7 +89,8 @@ export function startSim(
   const robot = new MockRobot({
     cameraRenderer,
     latencyMs: simOpts.latencyMs ?? 0,
-    clientBuild: simOpts.stale ? SIM_NEWER_BUILD : SIM_PAGE_BUILD
+    clientBuild: simOpts.stale ? SIM_NEWER_BUILD : SIM_PAGE_BUILD,
+    supervisorService: simOpts.serviceMissing ? "missing" : "ok"
   });
   robot.start();
   const badge = mountSimBadge(opts.statusEl.parentElement ?? opts.body);

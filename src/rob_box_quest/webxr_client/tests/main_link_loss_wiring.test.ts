@@ -103,8 +103,11 @@ describe("main.ts: the operator in the headset sees that the link is lost", () =
       const branch = codeLines(bracedBlock(source, new RegExp(`\\} else if \\(state === "${state}"\\) \\{`)));
       const rtt = branch.indexOf("bridge.statusHud.setRtt(null);");
       expect(rtt, state).toBeGreaterThan(-1);
-      expect(branch[rtt + 1], state).toBe("bridge.setRobotStatus(null);");
+      expect(branch[rtt + 1], state).toBe("noteRobotStatus(null);");
     }
+    // Статус идёт в таблицу через noteRobotStatus (#5817) — первой же строкой и без условий.
+    const note = codeLines(bracedBlock(source, /function noteRobotStatus\([^)]*\): void \{/));
+    expect(note[0]).toBe("bridge.setRobotStatus(status);");
   });
 
   it("every scheduled retry updates the attempt number on the strip", () => {

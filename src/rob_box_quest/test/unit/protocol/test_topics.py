@@ -107,6 +107,26 @@ class TestRobotStatusPayload:
         assert decoded["robot_age_ms"] == 2400
         assert isinstance(decoded["robot_age_ms"], int)
 
+    def test_supervisor_service_is_unknown_unless_given(self):
+        """``supervisor_service`` — аддитивное поле (#5817): без значения — «unknown», узел ещё не проверял."""
+        payload = encode_robot_status(
+            battery_pct=85, wifi_rssi=0, mode="idle", vel_linear=0.0, vel_angular=0.0, ts_ms=1
+        )
+        assert msgpack.unpackb(payload, raw=False)["supervisor_service"] == "unknown"
+
+    def test_supervisor_service_goes_out_as_given(self):
+        for state in ("ok", "missing", "unknown"):
+            payload = encode_robot_status(
+                battery_pct=85,
+                wifi_rssi=0,
+                mode="idle",
+                vel_linear=0.0,
+                vel_angular=0.0,
+                ts_ms=1,
+                supervisor_service=state,
+            )
+            assert msgpack.unpackb(payload, raw=False)["supervisor_service"] == state
+
 
 class TestPersonDetectionsPayload:
     """person_detections: msgpack, контракт задаём в Phase 1 для Phase 2."""

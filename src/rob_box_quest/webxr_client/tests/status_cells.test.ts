@@ -26,6 +26,7 @@ import {
   SPEED_DEADBAND_MPS,
   WARN_PLAQUE_MS,
   WHEEL_NO_ARBITER,
+  WHEEL_NO_SERVICE,
   fitText,
   formatStatusCells,
   layoutStatusCells,
@@ -33,13 +34,14 @@ import {
   plaqueCoversRow,
   robotLinkLevel,
   rttShowStep,
+  serviceMissing,
   steadyShown,
   valueRoomPx,
   type StatusCellsInput,
   type StatusLine
 } from "../src/scene/status_cells";
 import type { RobotStatus } from "../src/scene/status_hud";
-import { ARBITER_SILENT_ALERT } from "../src/state/supervisor_state";
+import { ARBITER_SILENT_ALERT, SERVICE_MISSING_ALERT } from "../src/state/supervisor_state";
 import { alertText } from "../src/scene/alert_toast";
 
 const status = (over: Partial<RobotStatus> = {}): RobotStatus => ({
@@ -51,6 +53,7 @@ const status = (over: Partial<RobotStatus> = {}): RobotStatus => ({
   vel_angular: 0,
   ts_ms: 1_700_000_000_000,
   robot_age_ms: 40,
+  supervisor_service: "ok",
   ...over
 });
 
@@ -127,6 +130,42 @@ describe("таблица статуса: РУЛЬ", () => {
     expect(cell({ status: status({ mode: "emergency" }), teleopLabel: "my" }, "РУЛЬ")).toEqual(stop);
     expect(cell({ status: status({ mode: "emergency" }), supervisorDegraded: true }, "РУЛЬ")).toEqual(stop);
     expect(cell({ status: status({ mode: "emergency" }), supervisorKnown: false }, "РУЛЬ")).toEqual(stop);
+    expect(cell({ status: status({ mode: "emergency", supervisor_service: "missing" }) }, "РУЛЬ")).toEqual(stop);
+  });
+
+  describe("служба руля робота консоли не видна (#5817)", () => {
+    const missing = status({ supervisor_service: "missing" });
+    const noService = { label: "РУЛЬ", value: WHEEL_NO_SERVICE, level: "bad" };
+
+    it("руль «свободен» или «занят» — взять его всё равно нельзя: так и написано, красным", () => {
+      // 14.12.2026 в этом состоянии таблица шесть часов показывала зелёное «СВОБОДЕН».
+      expect(cell({ status: missing, teleopLabel: "free" }, "РУЛЬ")).toEqual(noService);
+      expect(cell({ status: missing, teleopLabel: "other" }, "РУЛЬ")).toEqual(noService);
+      expect(cell({ status: missing, teleopLabel: "unknown" }, "РУЛЬ")).toEqual(noService);
+    });
+
+    it("руль уже наш — он держится темами: «МОЙ» остаётся", () => {
+      expect(cell({ status: missing, teleopLabel: "my" }, "РУЛЬ")).toEqual({ label: "РУЛЬ", value: "МОЙ", level: "ok" });
+    });
+
+    it("снимка арбитра нет — «?»: о роботе, которого не слышно, говорит «робот не отвечает»", () => {
+      expect(cell({ status: missing, supervisorKnown: false }, "РУЛЬ").value).toBe("?");
+      expect(cell({ status: missing, supervisorDegraded: true, supervisorKnown: false }, "РУЛЬ").value).toBe(WHEEL_NO_ARBITER);
+    });
+
+    it("служба видна или узел не знает — ячейка как раньше", () => {
+      for (const service of ["ok", "unknown"] as const) {
+        expect(cell({ status: status({ supervisor_service: service }), teleopLabel: "free" }, "РУЛЬ").value).toBe("СВОБОДЕН");
+      }
+      expect(cell({ status: null, teleopLabel: "free" }, "РУЛЬ").value).toBe("СВОБОДЕН");
+    });
+
+    it("serviceMissing — только слово «missing» от узла", () => {
+      expect(serviceMissing(missing)).toBe(true);
+      expect(serviceMissing(status())).toBe(false);
+      expect(serviceMissing(status({ supervisor_service: "unknown" }))).toBe(false);
+      expect(serviceMissing(null)).toBe(false);
+    });
   });
 });
 
@@ -391,6 +430,10 @@ describe("таблица статуса: кегль", () => {
       expect(silent.px).toBeGreaterThanOrEqual(STATUS_VALUE_MIN_PX);
       expect(silent.px * dmmPerPx()).toBeGreaterThanOrEqual(20);
     }
+    // «НЕТ СЛУЖБЫ» (#5817) — тоже десять знаков: текст целый, кегль почти полный.
+    const noService = fitText(WHEEL_NO_SERVICE, valueRoomPx(column, "РУЛЬ"));
+    expect(noService.text).toBe(WHEEL_NO_SERVICE);
+    expect(noService.px).toBeGreaterThanOrEqual(STATUS_VALUE_PX - 2);
     // «ЕДЕТ 2.8 м» — десять знаков: на пиксель кегля меньше полного, это 25 dmm.
     const driving = fitText("ЕДЕТ 2.8 м", valueRoomPx(column, "ЦЕЛЬ"));
     expect(driving.text).toBe("ЕДЕТ 2.8 м");
@@ -426,7 +469,7 @@ describe("таблица статуса: кегль", () => {
 
   it("тексты тревог: короткие — полным кеглем, длинные — не мельче 20 dmm", () => {
     const room = STATUS_HUD_CANVAS_W - STATUS_CELL_GAP * 2 - 40;
-    const full = [ARBITER_SILENT_ALERT, alertText({ code: "BATTERY_LOW", args: { pct: 18 } })];
+    const full = [ARBITER_SILENT_ALERT, SERVICE_MISSING_ALERT, alertText({ code: "BATTERY_LOW", args: { pct: 18 } })];
     for (const text of full) expect(fitText(text, room), text).toEqual({ text, px: STATUS_VALUE_PX });
     const weak = fitText(alertText({ code: "WIFI_WEAK" }), room);
     expect(weak.text).toBe(alertText({ code: "WIFI_WEAK" }));

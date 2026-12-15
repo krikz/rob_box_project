@@ -66,6 +66,7 @@ from rob_box_core.speech_segmentation import (
 
 from .core.nav_goal import NACK_EMERGENCY, NACK_NAV2_UNAVAILABLE, NavGoalRequest, pose_with_age  # noqa: E402
 from .core.safety import Watchdog
+from .core.service_watch import ServiceWatch
 from .core.tars_status import TarsStatusRelay  # noqa: E402
 from .core.waypoints import WaypointsRelay  # noqa: E402
 from .core import tars_console  # noqa: E402
@@ -83,7 +84,7 @@ from .server.ws_server import (
 from .streams.alerts import Alert, AlertThresholds, evaluate_alerts
 from .avatar_state_codec import AvatarStateIntake, node_warning, report_missing_avatar_state_decoder
 from .log_setup import configure_package_logging
-from .supervisor_call import call_supervisor
+from .supervisor_call import call_supervisor, report_service_visibility
 from .streams.battery import parse_battery_json, voltage_to_pct
 from .streams.lidar import scan_to_payload
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
@@ -2184,6 +2185,7 @@ class QuestNode(Node):
             )
         self._latest_odom: Optional[Odometry] = None
         self._status = StatusAggregator()
+        self._service_watch = ServiceWatch()
         # Заряд робота — /battery_state (battery_state_publisher, #5558). Разбор живёт в агрегаторе
         # статуса (streams/status.py); когда этот источник дал заряд, запасные его не перебивают.
         self._battery_state_sub = self.create_subscription(
@@ -2798,6 +2800,15 @@ class QuestNode(Node):
         """1 Hz robot_status broadcast."""
         self._status.update_wifi(read_wifi_rssi(iface=self._wifi_iface))
         self._status.set_mode(self.bridge.current_mode(time.monotonic()))
+        # Видна ли служба руля и режимов (#5817): итог — в robot_status, перемена — в журнал.
+        report_service_visibility(
+            self._service_watch,
+            self._srv_execute,
+            not self.ws_server._arbiter_floor.is_silent(),
+            self._status,
+            self.get_logger(),
+            time.monotonic(),
+        )
         try:
             payload = self._status.payload()
             self.bridge.publish_frame("robot_status", payload)
