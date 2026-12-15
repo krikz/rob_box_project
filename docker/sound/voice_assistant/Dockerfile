@@ -35,7 +35,7 @@ FROM ${MSGS_IMAGE} AS msgs
 # <исходники>/crates/chimera-cli/../../public/data. В образе по этому пути лежит ссылка на
 # /opt/chimera/data, а каталог crates/chimera-cli пуст и нужен только чтобы «..» разрешались.
 # CHIMERA_SHA — тот же, что PINNED_SHA в rob_box_mcp_tools/chimera_host/invoke.py (тест держит).
-FROM --platform=$BUILDPLATFORM rust:1.91.1 AS chimera
+FROM --platform=$BUILDPLATFORM rust:1.100.1 AS chimera
 ARG TARGETARCH
 ARG CHIMERA_SHA=caf270abf893bdc63f6342059d4468f754edf5c6
 WORKDIR /opt/chimera/src
