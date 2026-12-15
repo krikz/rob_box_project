@@ -60,6 +60,7 @@ from .session import (
 from .static_build import normalize_build, welcome_build_note, with_client_build
 from .stream_rate import StreamRateLimiter, parse_max_hz
 from .stream_size import DEFAULT_RESIZE_JPEG_QUALITY, StreamSizer
+from .stream_sources import no_source_nack, with_sources
 from .voice_floor import FloorHolder, FloorState, VoiceFloorCache
 
 # AV-28 §P7 (issue #1920): whitelist voice-preset ID и языков вывода.
@@ -137,6 +138,11 @@ async def _dispatch_subscribe(self, ws, session, payload) -> bool:
         payload_obj = json.loads(payload.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         await self._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, f"bad SUBSCRIBE json: {e}")
+        return True
+    # issue #5752: у потока нет источника на этой консоли — честный отказ, а не ack без кадров.
+    nack = no_source_nack(self, session, payload_obj)
+    if nack is not None:
+        await self._send(ws, FrameType.JSON_EVENT, 0, nack)
         return True
     await self._on_subscribe(ws, session, payload_obj)
     return True
@@ -2703,7 +2709,8 @@ async def _json_cmd_stream_list(server, ws, session, payload):
         ws,
         FrameType.JSON_EVENT,
         0,
-        {"type": "stream_list", "items": list(server.bridge.available_streams())},
+        # issue #5752: у каждого потока — есть ли у него источник на этой консоли.
+        {"type": "stream_list", "items": with_sources(server, server.bridge.available_streams())},
     )
 
 

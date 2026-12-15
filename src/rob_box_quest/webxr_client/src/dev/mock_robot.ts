@@ -91,6 +91,8 @@ export interface MockStreamSource {
   ): Uint8Array | null | Promise<Uint8Array | null>;
   /** Снапшот сразу после subscribe_ack (как voice_state у сервера). */
   onSubscribe?(robot: MockRobot, session: MockSession, sub: MockSubscription): void;
+  /** У потока нет источника, как у настоящей консоли (issue #5752): подписка — subscribe_nack{no_source}. */
+  noSource?: boolean;
 }
 
 export interface MockCommandContext {
@@ -266,6 +268,11 @@ export class MockSession {
     const source = typeof topic === "string" ? this.robot.getStream(topic) : undefined;
     if (typeof topic !== "string" || !source) {
       this.sendError("TOPIC_UNKNOWN", `topic '${String(topic)}' not in registry`);
+      return;
+    }
+    // Как узел консоли (server/stream_sources.py, issue #5752): у потока без источника — отказ, а не ack без кадров.
+    if (source.noSource) {
+      this.sendEvent({ type: "subscribe_nack", topic, reason: "no_source" });
       return;
     }
     const q = msg.quality;
@@ -724,7 +731,8 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
           kind: s.kind,
           source: s.source,
           default_quality: s.defaultQuality,
-          description: s.description
+          description: s.description,
+          has_source: !s.noSource
         };
       })
     }),
@@ -924,8 +932,9 @@ export function mapPngDue(
 
 export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Object.freeze({
   camera_rear: cameraStream(0x1001, "/camera/camera/color/image_raw", "OAK-D color — вид вперёд"),
-  camera_front: cameraStream(0x1002, "/camera/front/image_raw", "передняя камера"),
-  camera_oak_color: cameraStream(0x1003, "oak:color", "OAK-D color (depthai)"),
+  // У настоящей консоли этих двух потоков нет (#5752): передней камеры на роботе нет, depthai в образе — тоже.
+  camera_front: { ...cameraStream(0x1002, "/camera/front/image_raw", "передняя камера"), noSource: true },
+  camera_oak_color: { ...cameraStream(0x1003, "oak:color", "OAK-D color (depthai)"), noSource: true },
   camera_oak_depth: cameraStream(0x1004, "/camera/camera/depth/image_rect_raw", "глубина OAK-D"),
   camera_ceiling: cameraStream(0x1005, "/ceiling_camera/image_raw/compressed", "потолочная камера"),
   lidar_2d: {
