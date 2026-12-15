@@ -301,21 +301,36 @@ def test_register_tools_registers_music_tools_without_track_library(monkeypatch)
 
 
 @pytest.mark.unit
-def test_recommended_executor_threads_never_returns_less_than_two(monkeypatch):
+@pytest.mark.parametrize("cpus", [1, 2, 4])
+def test_recommended_executor_threads_never_returns_less_than_the_floor(monkeypatch, cpus):
+    """#5891: на Sound Pi (4 ядра) было 4 потока - три ``show_metrics`` разом прождали срок 8 с."""
     module = _load_mcp_server_module(monkeypatch)
 
-    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0}, raising=False)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(cpus)), raising=False)
 
-    assert module._recommended_executor_threads() == 2
+    assert module._recommended_executor_threads() == module.MIN_EXECUTOR_THREADS == 12
 
 
 @pytest.mark.unit
-def test_recommended_executor_threads_uses_affinity_when_available(monkeypatch):
+def test_recommended_executor_threads_is_two_per_cpu_on_bigger_hosts(monkeypatch):
     module = _load_mcp_server_module(monkeypatch)
 
-    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 1, 2, 3}, raising=False)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
 
-    assert module._recommended_executor_threads() == 4
+    assert module._recommended_executor_threads() == 16
+
+
+@pytest.mark.unit
+def test_recommended_executor_threads_falls_back_to_cpu_count(monkeypatch):
+    module = _load_mcp_server_module(monkeypatch)
+
+    def no_affinity(pid):
+        raise OSError("no affinity on this platform")
+
+    monkeypatch.setattr(os, "sched_getaffinity", no_affinity, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 10)
+
+    assert module._recommended_executor_threads() == 20
 
 
 # ---------------------------------------------------------------------------
