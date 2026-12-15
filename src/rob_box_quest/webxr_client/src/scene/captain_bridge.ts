@@ -76,6 +76,7 @@ import {
   type VoicePipelinePanelHandle
 } from "./voice_pipeline_panel";
 import { createConsoleFolds, type ConsoleKey } from "./console_fold";
+import { TARS_FLARE_RAD, TARS_PANEL_SIZE, TARS_PANEL_Y, TARS_WING_X, TARS_WING_Z } from "./tars_wing_geometry";
 import {
   loadBridgeAssets,
   placeOnFloor,
@@ -229,44 +230,17 @@ export function ceilingScreenPitchRad(
 export const CEILING_SCREEN_ROLL_RAD = 0;
 
 // ── Крылья TARS (issue #2113) ───────────────────────────────────────────
-// Копии главного экрана по бокам, шарнирно прижаты к его вертикальным
-// кромкам и отогнуты на 50° к оператору (подробности — у создания крыльев
-// в createCaptainBridge).
-export const TARS_PANEL_SIZE = { width: 4.8, height: 2.7 } as const; // = как главный экран
-export const TARS_PANEL_Y = 1.5; // = как главный экран
-const TARS_MAIN_EDGE_X = 2.4; // край главного экрана (половина его 4.8 м)
-/**
- * Зазор между вертикальной кромкой главного экрана и шарниром крыла, м.
- * Рамка главного экрана выступает за видео на ~0.05 м, поэтому 0.2 м
- * оставляют видимую щель ~0.15 м между рамкой и панелью ТАРС (раньше
- * крылья стояли вплотную и «торчали» в главный экран). Дальняя кромка
- * при этом уходит в |x| ≈ 5.69 < SHELL_HALF_W 5.8.
- */
-export const TARS_WING_GAP_M = 0.2;
-const TARS_HINGE_X = TARS_MAIN_EDGE_X + TARS_WING_GAP_M;
-const TARS_MAIN_Z = -3.9; // плоскость главного экрана
-/** Отгиб крыла от плоскости главного: 180° − 130° = 50°. */
-export const TARS_FLARE_RAD = (50 * Math.PI) / 180;
-// Центр крыла = кромка главного + половина ширины крыла вдоль отгиба.
-export const TARS_WING_X =
-  TARS_HINGE_X + (TARS_PANEL_SIZE.width / 2) * Math.cos(TARS_FLARE_RAD);
-export const TARS_WING_Z =
-  TARS_MAIN_Z + (TARS_PANEL_SIZE.width / 2) * Math.sin(TARS_FLARE_RAD);
-
-/**
- * Сектор азимутов (градусы, 0 = прямо, модуль — в любую сторону), который
- * крыло TARS занимает из глаз оператора в (0, 0). Чистая функция: панели
- * на окружности вокруг оператора не должны заходить в этот сектор, иначе
- * они закрывают крыло (так было с depth −75° и «ГОЛОС» +60°).
- */
-export function tarsWingSectorDeg(): { min: number; max: number } {
-  const nearX = TARS_HINGE_X;
-  const nearZ = TARS_MAIN_Z;
-  const farX = TARS_HINGE_X + TARS_PANEL_SIZE.width * Math.cos(TARS_FLARE_RAD);
-  const farZ = TARS_MAIN_Z + TARS_PANEL_SIZE.width * Math.sin(TARS_FLARE_RAD);
-  const az = (x: number, z: number) => (Math.atan2(x, -z) * 180) / Math.PI;
-  return { min: az(nearX, nearZ), max: az(farX, farZ) };
-}
+// Числа и сектор крыльев — в tars_wing_geometry.ts: их читает и раскладка табличек мест (#5866), которой
+// импортировать сцену нельзя. Отсюда — реэкспорт, прежние импорты из captain_bridge работают.
+export {
+  TARS_FLARE_RAD,
+  TARS_PANEL_SIZE,
+  TARS_PANEL_Y,
+  TARS_WING_GAP_M,
+  TARS_WING_X,
+  TARS_WING_Z,
+  tarsWingSectorDeg
+} from "./tars_wing_geometry";
 
 /**
  * Угловая полуширина панели шириной `widthM` на радиусе `radiusM`, градусы.

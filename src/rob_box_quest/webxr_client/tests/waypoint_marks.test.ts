@@ -63,6 +63,20 @@ describe("метки точек: меши", () => {
     marks.dispose();
   });
 
+  it("место за крылом ТАРС 2 — без таблички: крылья для текста (#5866)", () => {
+    const marks = createWaypointMarks();
+    marks.set([
+      // 45° вправо, 11 м — за правым крылом (его сектор 34°…88°).
+      { name: "аудитория 207", point: { x: 8, z: -8 } },
+      { name: "холл", point: { x: 0, z: -4 } }
+    ]);
+    const [behindWing, hall] = marks.placements();
+    expect(behindWing.visible).toBe(false);
+    expect(hall.visible).toBe(true);
+    expect(marks.visibleCount()).toBe(1);
+    marks.dispose();
+  });
+
   it("пустой список убирает метки", () => {
     const marks = createWaypointMarks();
     marks.set([{ name: "холл", point: { x: 0, z: -4 } }]);
