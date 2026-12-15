@@ -39,7 +39,9 @@ def _first_touch() -> int:
 
 @pytest.mark.parametrize("board", BOARDS)
 @pytest.mark.parametrize("step", PREPARING)
-def test_every_board_is_prepared_before_any_container_stops(board: str, step: str) -> None:
+def test_every_board_is_prepared_before_any_container_stops(
+    board: str, step: str
+) -> None:
     assert _index(f"[{board}] {step}") < _first_touch(), (
         f"«[{board}] {step}» идёт после первой остановки контейнеров: отказ на этом шаге оставит робота "
         "обновлённым наполовину (#3660, разбор 08.12.2026)"
@@ -47,13 +49,18 @@ def test_every_board_is_prepared_before_any_container_stops(board: str, step: st
 
 
 def test_all_submodules_are_checked_before_any_container_stops() -> None:
-    assert _index("[All Pi] Verify submodules at recorded commits (#4579)") < _first_touch()
+    assert (
+        _index("[All Pi] Verify submodules at recorded commits (#4579)")
+        < _first_touch()
+    )
 
 
 def test_stop_and_start_keep_the_board_order() -> None:
     """ADR-0159 §3.4: Vision → Sound → Main; каждая плата запускается до остановки следующей."""
     order = [_index(f"[{board}] {step}") for board in BOARDS for step in TOUCHING]
-    assert order == sorted(order), [f"{board}: {step}" for board in BOARDS for step in TOUCHING]
+    assert order == sorted(order), [
+        f"{board}: {step}" for board in BOARDS for step in TOUCHING
+    ]
 
 
 @pytest.mark.parametrize("board", BOARDS)
