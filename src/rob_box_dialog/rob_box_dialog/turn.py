@@ -2371,7 +2371,8 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
     исходу владельца (``action_chain.step_status``, ``StepOutcome.cut``). Шаги уходят в эпохе вереницы: после
     «замолчи» - в новой (:func:`steer_chains`). Сделанный шаг говорит свою реплику остановки
     (:func:`say_at_stop`) и исполняет поручение по приезде ходом модели (:func:`brief_at_stop`), следующий ждёт
-    конца их слов и разговора, что начался со слов хода остановки (:func:`talk_at_stop`). Итог - :func:`close_chain`."""
+    конца их слов и разговора, что начался со слов хода остановки или с вопроса в готовой реплике
+    (:func:`talk_at_stop`, :func:`asked_at_stop`). Итог - :func:`close_chain`."""
     turn = chain_run.turn
     outcomes: List[action_chain.StepOutcome] = []
     gone = timed_out = False
@@ -2383,33 +2384,42 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
             continue
         outcome = await _chain_step(engine, turn, step, replace(snap, epoch=turn.epoch), f"{turn.turn_id}/c{k}")
         cut = _halted(engine, chain_run)
-        said = outcome.status == "done" and not cut and await say_at_stop(engine, chain_run, step)
-        told = outcome.status == "done" and not cut and await brief_at_stop(engine, chain_run, step)
-        await talk_at_stop(engine, chain_run, told or ())
+        arrived = outcome.status == "done" and not cut
+        said = await say_at_stop(engine, chain_run, step) if arrived else ()
+        told = await brief_at_stop(engine, chain_run, step) if arrived else ()
+        await talk_at_stop(engine, chain_run, told or asked_at_stop(step, said))
         outcomes.append(replace(outcome, cut=cut, said=bool(said or told)))
         gone = outcome.status not in ("done", "pending") and kn.CHAIN_CLASSES[step.cls].stops_rest
     close_chain(engine, chain_run, outcomes, timed_out=timed_out)
 
 
-async def say_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action_chain.Step") -> bool:
+async def say_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action_chain.Step") -> Tuple[str, ...]:
     """Реплика остановки (rob_box_project#5756): слова модели, что стояли в команде сразу за шагом
     (``ToolCall.say``), звучат, когда шаг сделан - робот приехал. Следующий шаг ждёт сначала начала реплики, потом её
     конца (:func:`stop_speech_over`): синтез и очередь могут занять больше самой реплики (стенд этажа 14.12.2026:
     MiniMax не дал звук за 8,4 с, «Бугагашеньки!» сказал запасной синтез через 15 с после приезда - срок по одной
     длине текста к тому времени вышел, и робот поехал бы дальше раньше своих слов). Событие потеряно - маршрут не
     встаёт; вереницу погасили (стоп Tier-1 рвёт и реплику) - не ждёт вовсе. В тишине (В4: объезд идёт молча) реплика не
-    звучит. Канал, где реплика доставлена сразу (чат), журнал звучащей не держит - ждать нечего. ``True`` - реплика
-    отдана владельцу речи."""
+    звучит. Канал, где реплика доставлена сразу (чат), журнал звучащей не держит - ждать нечего. Возвращает реплику
+    (``speech_id``), отданную владельцу речи; пусто - не звучала."""
     turn, text = chain_run.turn, step.call.say
     if not text or engine.session.snapshot.top("Silence") is not None:
-        return False
+        return ()
     speech_id = engine._say(turn, text)
     if speech_id is None:
-        return False
+        return ()
     waited, sounded = await speech_out(engine, chain_run, speech_id, len(text))
     engine._log.info(f"{LOG_MARK} вереница: реплика остановки {step.call.tool} {len(text)} зн., ждал её {waited:.1f} с, "
                      f"из них звучала {sounded:.1f} с turn={turn.turn_id}")
-    return True
+    return (speech_id,)
+
+
+def asked_at_stop(step: "action_chain.Step", said: Sequence[str]) -> Tuple[str, ...]:
+    """Готовая реплика остановки, после которой ждать ответа (стенд этажа 15.12.2026 15:17Z: коммивояжёр сказал
+    в столовой «… Последний экземпляр. Берёте?» и уехал, не дождавшись ответа, хотя в задании было «жди ответа»):
+    реплика с вопросом (``stop_talk.asks``) ждёт его, как слова хода остановки (:func:`talk_at_stop`); без вопроса
+    (гид рассказал историю) - нет, маршрут едет дальше. ``said`` - реплика, что прозвучала (:func:`say_at_stop`)."""
+    return tuple(said) if said and stop_talk.asks(step.call.say) else ()
 
 
 async def speech_out(engine: "TurnEngine", chain_run: ChainRun, speech_id: str, chars: int) -> Tuple[float, float]:

@@ -13,11 +13,17 @@ from rob_box_dialog import knowledge as kn
 from rob_box_dialog.session import SceneFrame
 
 
+def asks(words: str) -> bool:
+    """В словах робота ``words`` вопрос («?» в реплике): ответа на них ждут дольше (:func:`window_s`), а готовая
+    реплика остановки ждёт его вообще (``turn.asked_at_stop``)."""
+    return "?" in (words or "")
+
+
 def window_s(words: str) -> float:
-    """Сколько секунд ждать ответа на слова робота ``words``: после вопроса (в реплике есть «?») -
+    """Сколько секунд ждать ответа на слова робота ``words``: после вопроса (:func:`asks`) -
     ``STOP_REPLY_WINDOW_S``; после слов без вопроса и после реплики, на которую робот промолчал (``words`` пуст), -
     ``STOP_REPLY_WINDOW_AFTER_WORDS_S``."""
-    return kn.STOP_REPLY_WINDOW_S if "?" in (words or "") else kn.STOP_REPLY_WINDOW_AFTER_WORDS_S
+    return kn.STOP_REPLY_WINDOW_S if asks(words) else kn.STOP_REPLY_WINDOW_AFTER_WORDS_S
 
 
 def frame(asked_at: float, seconds: float) -> Dict[str, Any]:
@@ -54,4 +60,4 @@ def watch(session: Any, announce: Callable[[float], None]) -> None:
     session.subscribe(on_change)
 
 
-__all__ = ["answers", "frame", "watch", "window_s"]
+__all__ = ["answers", "asks", "frame", "watch", "window_s"]
