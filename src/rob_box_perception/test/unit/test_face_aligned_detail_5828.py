@@ -61,6 +61,8 @@ def _smear(gray: np.ndarray, kernel: np.ndarray) -> np.ndarray:
 
 
 def _both(gray: Any):
+    """(«деталь», резкость ворот) одного и того же входа. Без cv2 обе меры не считаются - тест пропускается."""
+    pytest.importorskip('cv2')
     picture = _rgb(gray)
     return embedding.aligned_detail(picture), embedding.sharpness(picture)
 
