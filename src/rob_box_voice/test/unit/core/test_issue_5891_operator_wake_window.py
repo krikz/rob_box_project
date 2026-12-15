@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+from rob_box_voice.core.echo_window import Spoken
+
 import pytest
 
 from rob_box_voice.core import operator_wake
@@ -54,3 +56,27 @@ def test_node_without_the_window_field_works():
     """Узел, собранный без __init__ (тесты stt_node), окна ещё не знает - решение то же."""
     assert route(node(), "покажи логи", 10.0).command is None
     assert operator_wake.__all__ == ["FOLLOWUP_S", "Routed", "route"]
+
+
+ROBOT_SAID = "Понял, битбокс зачитаю прямо в аудитории, когда доедем. Еду дальше."
+HELMET_HEARD = "понял битбокс сочетаю прямо в аудитории когда доедем"  # 15.12 15:50:25Z, шлем рядом с роботом
+
+
+def test_robot_speech_heard_by_the_helmet_is_not_the_command():
+    n = node()
+    route(n, "тарс", 10.0)
+    echo = route(n, HELMET_HEARD, 11.0, (Spoken("sp1", ROBOT_SAID),))
+    assert echo.command is None and "речь робота" in echo.line
+    assert route(n, "покажи логи", 12.0, (Spoken("sp1", ROBOT_SAID),)).command == "покажи логи", "окно ждёт команду"
+
+
+def test_command_is_not_taken_for_an_echo_of_other_robot_words():
+    n = node()
+    route(n, "тарс", 10.0)
+    assert route(n, "покажи логи", 11.0, (Spoken("sp1", ROBOT_SAID),)).command == "покажи логи"
+
+
+def test_echo_check_only_inside_the_window():
+    """Без окна фраза без слова вызова не маршрутизируется и так - эхо или нет."""
+    got = route(node(), HELMET_HEARD, 11.0, (Spoken("sp1", ROBOT_SAID),))
+    assert got.command is None and "Нет operator-вейка" in got.line

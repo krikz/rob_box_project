@@ -433,6 +433,24 @@ class TestWakeOnlyThenCommand:
         node._route_wake_result("и ещё одно")
         node.avatar_stt_result_pub.publish.assert_called_once()
 
+    def test_robot_speech_in_the_window_is_not_sent_to_tars(self, monkeypatch):
+        """Шлем рядом с роботом слышит его динамик: эта фраза - не команда ТАРС, окно ждёт команду дальше."""
+        from rob_box_core import speech_client
+
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        said = "Понял, битбокс зачитаю прямо в аудитории, когда доедем."
+        node._echo.journal.on_request(SimpleNamespace(speech_id="sp7", text=said, commit=True))
+        node._echo.journal.on_event(SimpleNamespace(kind=speech_client.KIND_STARTED, speech_id="sp7", agent="personality"))
+        node._route_wake_result("тарс")
+        node._route_wake_result("понял битбокс сочетаю прямо в аудитории когда доедем")
+        node.avatar_stt_result_pub.publish.assert_not_called()
+        node._route_wake_result("покажи текущие задачи")
+        node.avatar_stt_result_pub.publish.assert_called_once()
+        payload = json.loads(node.avatar_stt_result_pub.publish.call_args[0][0].data)
+        assert payload["text"] == "покажи текущие задачи"
+
     def test_no_window_without_the_wake(self, monkeypatch):
         t = [100.0]
         self._clock(monkeypatch, t)
