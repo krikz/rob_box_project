@@ -243,7 +243,13 @@ services:
       - odom_guess_frame_id:=odom
       - vo_frame_id:=icp_odom
       - frame_id:=base_footprint
-      - odom_frame_id:=icp_odom
+      # Одометрия узлу — из топика /odom (его издаёт icp_odometry, кадр icp_odom), odom_frame_id не задан (#5769).
+      # С odom_frame_id:=icp_odom кадр одометрии узлу известен уже в конструкторе, и поток TF с первой секунды шлёт
+      # единичную map -> icp_odom, пока узел не обработал первый кадр: после каждого старта узла 0,2–0,5 с робот
+      # «в начале карты» (стенд 14.12: 11–17 м мимо, 7 перезапусков из 7). Без odom_frame_id кадр узел берёт из
+      # первого сообщения одометрии, а первая map -> icp_odom уходит уже с поправкой из базы. Стенд 15.12, перезапуск
+      # узла: с odom_frame_id — 9 единичных сообщений /tf за 0,33 с, без него — 0; поездка с перезапуском в пути и
+      # проход 12 кабинетов — в #5769.
       - odom_topic:=/odom
       # IMU: imu_topic:= и wait_imu_to_init:= дописывает start_rtabmap.sh из
       # RTABMAP_IMU_TOPIC (см. environment). OAK-D публикует СЫРОЙ IMU в

@@ -183,7 +183,7 @@ RGBD/ProximityBySpace: true      # Proximity detection
 icp_odometry:=true            # Включить ICP одометрию
 odom_guess_frame_id:=odom     # Wheel odometry как guess
 vo_frame_id:=icp_odom         # Frame для ICP odom
-odom_frame_id:=icp_odom       # RTABMAP использует ICP odom
+odom_topic:=/odom             # RTABMAP берёт ICP odom из топика (кадр icp_odom); odom_frame_id не задан — #5769
 ```
 
 ### Параметры ICP алгоритма (в args):
