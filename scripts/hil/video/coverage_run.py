@@ -229,12 +229,19 @@ def _send(n, cl, k, group, timeout, stop_fn, here, nav=None, recovery_s=0.0, rob
         t = lane_timeout([p], here, timeout, recovery_s=recovery_s)
         raw, em = run_goal(n, nav, f"{name}a", *_xy_yaw(p), t, stop=stop_fn)
         out.append(GoalOutcome.from_route(f"{name}a", raw, em))
-        if not out[-1].succeeded:
+        if not approach_reached(out[-1]):
             return out + [GoalOutcome.not_sent(name, len(group) - 1)]
         rest, here = group[1:], (p.x, p.y)
     t = lane_timeout(rest, here, timeout, recovery_s=recovery_s)
     raw, em, left = run_lane(n, cl, name, [_xy_yaw(q) for q in rest], t, stop=stop_fn)
     return out + [GoalOutcome.from_route(name, raw, em, poses=len(rest), remaining=left)]
+
+
+def approach_reached(outcome):
+    """Подъезд удался: Nav2 закрыл цель успехом. OUTSIDE_TOLERANCE — тоже успех Nav2, только истина Gazebo чуть
+    дальше допуска чекера 0.25 м (стенд 15.12: подъезды кончались в 0.23–0.25 м, один — в 0.252 м, и полоса
+    из-за этого не поехала). Начать полосу оттуда можно: её путь Nav2 строит от места, где робот стоит."""
+    return outcome.succeeded or outcome.result == "OUTSIDE_TOLERANCE"
 
 
 def _robot(n):

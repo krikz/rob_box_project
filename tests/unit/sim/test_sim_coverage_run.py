@@ -430,3 +430,18 @@ def test_cli_approach_and_recovery_allowance_defaults(coverage_run):
     assert args.recovery_allowance == 140.0 and not args.no_approach
     args = coverage_run.parse_args(["--no-approach", "--recovery-allowance", "0"])
     assert args.no_approach and args.recovery_allowance == 0.0
+
+
+def test_approach_outside_checker_tolerance_still_starts_the_lane(coverage_run, monkeypatch):
+    lanes = []
+    monkeypatch.setattr(coverage_run, "run_goal", lambda *a, **kw: ("OUTSIDE_TOLERANCE", 0))
+
+    def fake_run_lane(n, cl, name, poses, timeout, stop=None):
+        lanes.append((name, len(poses)))
+        return "STATUS_SUCCEEDED", 0, 0
+
+    monkeypatch.setattr(coverage_run, "run_lane", fake_run_lane)
+    outcomes, why = coverage_run.drive(None, "lane", _lanes(2), timeout=1.0, max_fail=1, lanes=True, nav="nav")
+    assert why == ""
+    assert lanes == [("L0000_c0l0", 1)]
+    assert [(o.name, o.result) for o in outcomes] == [("L0000_c0l0a", "OUTSIDE_TOLERANCE"), ("L0000_c0l0", "SUCCEEDED")]
