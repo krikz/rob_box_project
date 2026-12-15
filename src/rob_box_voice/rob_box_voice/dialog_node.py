@@ -91,7 +91,7 @@ from rob_box_dialog.scenes import HOLD, RESET, RESUME, SceneDirector, apply_cont
 from rob_box_dialog.session import MusicStateRef, SceneFrame, Session
 from rob_box_dialog.shift_log import ShiftLog
 from rob_box_dialog.speaker_adapter import confident_name, named_self, speaker_ref
-from rob_box_dialog.turn import TurnEngine, host_sections, outcome_phrase, say_late
+from rob_box_dialog.turn import TurnEngine, host_sections, note_late, say_late
 from rob_box_dialog.turn_log import TurnLog
 from rob_box_dialog.voice_warmth import WarmVoices
 from rob_box_dialog.window_reset import REASON_E2E_OFF, REASON_E2E_ON, reset_if_idle
@@ -394,9 +394,10 @@ def robot_voice_changed(msg: Any) -> bool:
 
 def late_outcome(engine: TurnEngine, say: Callable[[ActionResult], Any], result: ActionResult) -> None:
     """Поздний итог действия (``Executor.on_late``, #3960) у любого агента: журнал хода — правда владельца вместо
-    прежнего ``timeout``/``pending`` (``TurnLog.late``; фраза кода о таймауте — как её строит ход), затем фраза итога
-    своим каналом ``say``: Личность — ``turn.say_late`` («Включаю музыку.»), чат — ``ChatPorts.late``."""
-    engine.log.late(result, lambda before: outcome_phrase([before]))
+    прежнего ``timeout``/``pending`` — и событие итога в ленту «что в голове у робота» (``turn.note_late``, ядро 0.7.81,
+    #5895: поездка закрывается и тогда, когда итог не звучит), затем фраза итога своим каналом ``say``: Личность —
+    ``turn.say_late`` («Включаю музыку.»), чат — ``ChatPorts.late``."""
+    note_late(engine, result)
     say(result)
 
 

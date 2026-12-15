@@ -3459,6 +3459,10 @@ VIOLATION_SPEECH_WITH_ACTIONS = "speech_with_actions"
 #: не добавляем), провал говорит код. Остальные действия (звук, музыка, движение, громкость, голос) - прежнее правило
 #: ``VIOLATION_SPEECH_WITH_ACTIONS``. Единственная таблица: валидатор, фраза хода и промпт читают её.
 QUIET_WITH_SPEECH_TOOLS: Tuple[str, ...] = ("memory_save", "register_speaker", "play_animation", "play_sound")
+#: Запросы, рядом с которыми слова модели — не рассказ до данных, а вопрос перед ожиданием ответа (``listen_for_response``):
+#: правило «слова рядом с одними запросами уходят в dropped» (``command._drop_speech_beside_queries``, rob_box_project#3930)
+#: их не трогает — речь судит ``speech_with_actions``, как раньше.
+QUERY_SPEECH_KEPT_TOOLS: Tuple[str, ...] = ("listen_for_response",)
 
 
 @dataclass(frozen=True)

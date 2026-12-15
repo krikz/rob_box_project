@@ -740,6 +740,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
     cmd = _drop_replaced_stops(cmd)  # стоп + старт, что сам его заменяет, - смена, не два действия класса (#4347, #5862)
     cmd = _drop_speech_beside_clip(cmd, form)  # битбокс клипом: слова рядом с клипом не звучат (#5492)
     cmd = _drop_speech_beside_stop(cmd, agent)  # стоп поездки: исход говорит код, повтора модели нет (#5863)
+    cmd = _drop_speech_beside_queries(cmd, agent, form)  # слова до данных запроса не звучат, повтора нет (#3930)
     # подложка: сначала вид без просьбы о музыке теряет её, потом путь пения подгоняет остальное;
     # число лиц по сегментам правит другое поле выступления и идёт последним, порядок с подложкой не важен
     cmd = _fit_sing_backing(_drop_default_backing(cmd, form), form)
@@ -997,6 +998,34 @@ def _drop_speech_beside_stop(cmd: Command, agent: str) -> Command:
     if any(a.tool != kn.STOP_TOOL for a in cmd.actions):
         return cmd
     return replace(cmd, speech=None, dropped=cmd.dropped + ("speech",))
+
+
+def _drop_speech_beside_queries(cmd: Command, agent: str, form: Form) -> Command:
+    """Слова рядом с одними запросами данных (класс вызова ``query``: ``list_waypoints``, ``get_perception_context``,
+    ``memory_search``…) — лишнее поле, а не нарушение. Правило #4065 то же: слова, написанные до данных, не звучат —
+    данные уходят модели, звучит её ответ по ним. Но отказ ``speech_with_actions`` стоил повтора моста — ещё 1,0–1,2 с до
+    первого звука и ~9 тыс. токенов, а ответ после повтора тот же запрос без слов (журнал робота 14–15.12.2026: 3 из 7
+    повторов по этому нарушению за сутки — запрос и речь, «Еду в аудиторию двести шесть, потом в двести восемь.» до списка
+    точек; rob_box_project#3930). Речь уходит в ``dropped``, запросы исполняются сразу.
+
+    Не трогает: команду, где есть не только запросы (её речь судит ``speech_with_actions``); запрос из
+    ``knowledge.QUERY_SPEECH_KEPT_TOOLS`` (слова рядом с ``listen_for_response`` — вопрос перед ожиданием ответа);
+    выступление (``perform`` рядом с запросом — #4067); последнюю итерацию после запроса (``Form.speech_required``:
+    запрос уже не исполняется, слова — сам ответ); телеграм-агента (речь — текст в чат, она законна)."""
+    if not cmd.speech or not cmd.actions or cmd.perform is not None or form.speech_required:
+        return cmd
+    if agent == kn.TEXT_CHANNEL_AGENT or not all(_plain_query(a) for a in cmd.actions):
+        return cmd
+    return replace(cmd, speech=None, dropped=cmd.dropped + ("speech",))
+
+
+def _plain_query(call: ToolCall) -> bool:
+    """Вызов — запрос данных, рядом с которым слова модели преждевременны (:func:`_drop_speech_beside_queries`): класс
+    вызова ``query`` (``knowledge.call_class``: ``music_library list`` — запрос, ``play`` — нет), не из
+    ``knowledge.QUERY_SPEECH_KEPT_TOOLS``. Тул вне таблицы классов — не запрос: его судит валидатор."""
+    if call.tool not in kn.TOOL_CLASSES or call.tool in kn.QUERY_SPEECH_KEPT_TOOLS:
+        return False
+    return kn.call_class(call.tool, call.args) == "query"
 
 
 def _voice_allowed(voice: str, busy: Busy) -> bool:

@@ -132,10 +132,10 @@ def wire_late(base: Any, engine: Any, ports: OperatorPorts) -> None:
     сначала заменяет запись в окне (``TurnLog.late``, как у Личности - ``dialog_node.late_outcome``), потом идёт
     оператору. Итог, о котором не говорят (исход прошлой эпохи, поездку остановил свой стоп, ``V2Ports.on_quiet``,
     ядро 0.7.71), - только журналу. Функция модуля: её зовёт ``build_host`` после сборки движка."""
-    from rob_box_dialog.turn import outcome_phrase  # noqa: PLC0415
+    from rob_box_dialog.turn import note_late  # noqa: PLC0415
 
     def journal(result: ActionResult) -> None:
-        engine.log.late(result, lambda before: outcome_phrase([before]))
+        note_late(engine, result)  # журнал хода и событие итога в ленту (ядро 0.7.81, #5895)
 
     def late(result: ActionResult) -> None:
         journal(result)
