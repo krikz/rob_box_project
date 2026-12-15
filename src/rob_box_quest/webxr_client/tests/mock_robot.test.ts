@@ -4,7 +4,14 @@
 
 import { describe, it, expect, afterEach } from "vitest";
 import { Connection } from "../src/wire/connection";
-import { createMockWebSocketCtor, MockRobot, SIM_EMERGENCY_HOLD_MS, type MockRobotOptions } from "../src/dev/mock_robot";
+import {
+  createMockWebSocketCtor,
+  MockRobot,
+  SIM_EMERGENCY_HOLD_MS,
+  SIM_VOICES,
+  type MockRobotOptions
+} from "../src/dev/mock_robot";
+import { PAGE_SIZE } from "../src/state/tts_picker_state";
 import { parseLidar2d } from "../src/scene/lidar_payload";
 import { parseMapFrame } from "../src/scene/map_payload";
 import { parseLocalCostmap, parseLocalPath } from "../src/nav/local_nav_payload";
@@ -240,6 +247,32 @@ describe("MockRobot over the real Connection", () => {
     await until(() => h.frames.some((f) => f.topic === "robot_status"), 3000);
     const st = parseRobotStatus(h.frames.find((f) => f.topic === "robot_status")!.payload)!;
     expect(st.supervisor_service).toBe("ok");
+  });
+
+  it("voices: the list is longer than a menu page, like a real provider's; the applied voice is remembered (#5827)", async () => {
+    const h = connect();
+    await until(() => conn!.getState() === "connected");
+    const lists = () => h.events.filter((e) => e.type === "voice_list");
+    conn!.send({ cmd: "list_voices", ts_ms: Date.now() });
+    await until(() => lists().length === 1);
+    expect(SIM_VOICES).toHaveLength(11);
+    expect(SIM_VOICES.length).toBeGreaterThan(PAGE_SIZE);
+    expect((lists()[0].voices as unknown[]).length).toBe(11);
+    expect(lists()[0].active_voice).toBe("sim_robot");
+    expect(robot!.activeVoiceId).toBe(SIM_VOICES[0].voice_id);
+
+    conn!.send({ cmd: "set_voice", ts_ms: Date.now(), voice_id: "sim_voice_7" });
+    await until(() => h.events.some((e) => e.type === "voice_set_ack"));
+    expect(h.events.find((e) => e.type === "voice_set_ack")).toMatchObject({ voice_id: "sim_voice_7" });
+    conn!.send({ cmd: "list_voices", ts_ms: Date.now() });
+    await until(() => lists().length === 2);
+    expect(lists()[1].active_voice).toBe("sim_voice_7");
+
+    // Голоса, которого нет в списке, робот не применяет — и говорит об этом.
+    conn!.send({ cmd: "set_voice", ts_ms: Date.now(), voice_id: "ghost" });
+    await until(() => h.events.some((e) => e.type === "voice_set_nack"));
+    expect(h.events.find((e) => e.type === "voice_set_nack")).toMatchObject({ voice_id: "ghost", reason: "voice_unavailable" });
+    expect(robot!.activeVoiceId).toBe("sim_voice_7");
   });
 
   it("unknown topic → ERROR TOPIC_UNKNOWN; unknown cmd → UNKNOWN_COMMAND", async () => {
