@@ -1,5 +1,10 @@
 # Quest e2e smoke — ручная методичка + скрипт-помощник
 
+> **Устарело в части «где живёт консоль» (15.12.2026, #5848).** Консоли на Sound Pi больше нет: она — сервис
+> площадки на katana, контейнер `rob-box-quest-site` (`docker/site/compose.site.yaml`, ADR-0178). Команды ниже
+> с `rob-box-quest` выполняйте на katana с `rob-box-quest-site`; порядок пробы площадки —
+> `docs/runbooks/quest-site-probe.md`.
+
 > **Цель документа:** за один подход (~10 минут) проверить, что Phase 1.6
 > (Caddy + Docker-сервис `rob-box-quest` на Sound Pi (до ADR-0159 PR-7 — Vision Pi)) живёт, отдаёт
 > TLS, шлёт heartbeat, отдаёт видео + LiDAR, и что Quest на самом

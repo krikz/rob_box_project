@@ -35,7 +35,8 @@ import pytest
 # tools/dev/ -> repo root
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CADDYFILE = _REPO_ROOT / "docker" / "sound" / "quest" / "Caddyfile"
-_COMPOSE = _REPO_ROOT / "docker" / "sound" / "docker-compose.yaml"  # quest — Sound Pi с ADR-0159 PR-7
+# Консоль quest — сервис площадки (ADR-0178 Э3, #5848): WS_PORT задаёт стек площадки.
+_COMPOSE = _REPO_ROOT / "docker" / "site" / "compose.site.yaml"
 
 # Порт voice-action-server. Для quest-апстрима он ЗАПРЕЩЁН: сервис чужой,
 # отвечает 200 на /healthz и тем самым делает smoke-проверку бессмысленной.
@@ -128,7 +129,7 @@ class TestComposeWsPortContract:
     def test_compose_declares_ws_port(self):
         assert _COMPOSE.is_file(), f"compose не найден: {_COMPOSE}"
         assert re.search(r"WS_PORT=\$\{QUEST_WS_PORT:-(\d+)\}", _COMPOSE.read_text(encoding="utf-8")), (
-            "В docker/sound/docker-compose.yaml нет `WS_PORT=${QUEST_WS_PORT:-...}` "
+            "В docker/site/compose.site.yaml нет `WS_PORT=${QUEST_WS_PORT:-...}` "
             "для сервиса quest. Без него quest_node возьмёт default 8765 из "
             "quest_node.py и упадёт с EADDRINUSE против voice-action-server."
         )

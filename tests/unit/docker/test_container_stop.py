@@ -77,7 +77,6 @@ KNOWN = {
     ("sound", "voice-assistant"): "launch",
     ("sound", "telegram-bot"): "run",
     ("sound", "sensor-bridge"): "run",
-    ("sound", "quest"): "self",
     ("sound", "health-alert"): "plain",
 }
 
