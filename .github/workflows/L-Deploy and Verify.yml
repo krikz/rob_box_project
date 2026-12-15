@@ -734,8 +734,10 @@ jobs:
       # ==================== SOUND PI DEPLOYMENT (ADR-0159) ====================
       # Третий узел: voice-assistant, supercollider,
       # avatar-supervisor, zenoh-router-sound и (волна 2, PR-7, В9) avatar-arbiter,
-      # rob-box-quest, telegram-bot (+ cadvisor/promtail, profile
+      # telegram-bot (+ cadvisor/promtail, profile
       # monitoring; sensor-bridge, profile sensors — деплой поднимает его всегда, плату мост ждёт сам).
+      # Консоли quest на плате нет (ADR-0178 Э3, #5848): она — сервис площадки, деплой роботов её не трогает;
+      #   оставшийся контейнер rob-box-quest первая же выкатка снимет (rm по метке проекта sound и --remove-orphans).
       # Порядок узлов — ADR-0159 §3.4: Vision → Sound → Main. Шаги — по образцу
       # Vision Pi; намеренно НЕ скопированы «Ensure systemd unit» (ADR-0159 §2.5:
       # robbox-sound.service не нужен CI) и Hailo (PCIe-карта стоит на Vision).
@@ -1320,7 +1322,7 @@ jobs:
           # CONFIRM_INTERVAL=15 не новая константа: это уже принятое в этом
           # workflow значение SSH keepalive (ServerAliveInterval=5 ×
           # ServerAliveCountMax=3, см. "Setup SSH and Environment") и совпадает
-          # с interval: 15s healthcheck самого quest-сервиса.
+          # с interval: 15s healthcheck консоли quest (с #5848 она только на площадке, docker/site).
           PI_HOST="${{ env.vision_pi_ip }}" \
           PI_USER=ros2 \
           PI_PASSWORD=open \
@@ -1374,7 +1376,7 @@ jobs:
           FINDINGS_FILE="$SOUND_FINDINGS_FILE" \
           ENVIRONMENT="${{ inputs.environment }}" \
           SCOPE=sound \
-          EXPECTED_CONTAINERS="zenoh-router-sound supercollider voice-assistant avatar-supervisor avatar-arbiter rob-box-quest telegram-bot health-agent-sound health-alert" \
+          EXPECTED_CONTAINERS="zenoh-router-sound supercollider voice-assistant avatar-supervisor avatar-arbiter telegram-bot health-agent-sound health-alert" \
             bash scripts/ci/check_container_status.sh > /tmp/sound_status.json
 
           touch sound_status_summary.txt

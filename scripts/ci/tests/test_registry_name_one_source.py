@@ -37,9 +37,8 @@ CONSUMERS: dict[str, str] = {
     # ресурсный пак: откуда плата качает архив партитур и куда его кладёт сборка
     "docker/vision/scripts/resource_pack/score_library.lock.json": r"\"registry\": \"http://([^\"]+)\"",
     "scripts/music/build_score_library.py": r"(?m)^ROBOT_REGISTRY = \"http://([^\"]+)\"",
-    # dependabot не трогает образы локального реестра; сценарий e2e тянет образ с него же
+    # dependabot не трогает образы локального реестра
     ".github/dependabot.yml": r"dependency-name: \"([^\"/]+)/\*\"",
-    ".github/e2e/scenarios/2089_quest_supervisor_msgs_smoke_v1.json": r"\"image\": \"([^\"/]+)/krikz/rob_box:",
 }
 
 # Файлы, где адрес стоит только в комментарии или в docstring: значение ни на что не влияет.

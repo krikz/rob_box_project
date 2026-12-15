@@ -299,11 +299,19 @@ def test_only_a_tag_without_variables_counts_as_static(tmp_path, registry):
     assert _release_builder().compose_static_images(yaml.safe_load(compose_text)) == {"fixed": "tool-1.2.3-fix"}
 
 
+# Пины образов, которых на роботе нет: консоль quest — сервис площадки (ADR-0178 Э3, #5848). Сборка пишет её тег
+# в .image-versions (по нему build_site_image.py называет образ площадки), а строка образа — в стеке площадки,
+# с тегом из site.env без умолчания.
+SITE_ONLY_PINS = {"QUEST_TAG": "quest"}
+SITE_COMPOSE = ROOT / "docker" / "site" / "compose.site.yaml"
+
+
 def test_image_name_rule_matches_compose():
     """Правило `<VAR>_TAG → <var-with-dashes>-humble` — не догадка: каждый пин
     из настоящих .image-versions.* обязан встречаться в compose своего компонента
-    именно как `image: …:<имя>-${ROS_DISTRO:-humble}-${VAR:-…}`."""
+    именно как `image: …:<имя>-${ROS_DISTRO:-humble}-${VAR:-…}`. Пин образа площадки — в её стеке."""
     checked = 0
+    site_compose_text = SITE_COMPOSE.read_text(encoding="utf-8")
     for pin_file in sorted((ROOT / "docker").glob("*/.image-versions.*")):
         compose = pin_file.parent / "docker-compose.yaml"
         if not compose.exists():
@@ -317,6 +325,15 @@ def test_image_name_rule_matches_compose():
             if not var.endswith("_TAG"):
                 continue
             base = var[: -len("_TAG")].lower().replace("_", "-")
+            if var in SITE_ONLY_PINS:
+                assert SITE_ONLY_PINS[var] == base, f"{var}: имя образа площадки разошлось с правилом"
+                assert "${" + var + ":-" not in compose_text, f"{var}: образ площадки вернулся в {compose}"
+                site_needle = ":" + base + "-humble-${" + var + ":?"
+                assert site_needle in site_compose_text, (
+                    f"{pin_file}: {var} → {base}, но в {SITE_COMPOSE} нет строки образа с этой парой"
+                )
+                checked += 1
+                continue
             needle = "}:" + base + "-${ROS_DISTRO:-humble}-${" + var + ":-"
             assert needle in compose_text, (
                 f"{pin_file}: {var} → {base}, но в {compose} нет строки образа "

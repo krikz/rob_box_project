@@ -569,7 +569,7 @@ docker/
 | `cadvisor-vision` *(profile: monitoring)* | Container metrics → Prometheus | — |
 | `promtail-vision` *(profile: monitoring)* | Log shipping → Loki | — |
 
-> **Sound Pi (ADR-0159):** голосовой стек (`voice-assistant`, `supercollider`, `voice-action-server`), ТАРС (`supervisor`) и, с волны 2 (PR-7, решение Шифу 20.10), `avatar-arbiter`, `rob-box-quest`, `telegram-bot` живут в `docker/sound` (см. `docker/sound/README.md`). Строки `supercollider`/`voice-assistant` в таблице выше — прежнее место до PR-2b, будут переписаны вместе с остальным обзором.
+> **Sound Pi (ADR-0159):** голосовой стек (`voice-assistant`, `supercollider`, `voice-action-server`), ТАРС (`supervisor`) и, с волны 2 (PR-7, решение Шифу 20.10), `avatar-arbiter`, `telegram-bot` живут в `docker/sound` (см. `docker/sound/README.md`). Консоль Quest (`rob-box-quest`) жила здесь до 15.12.2026; теперь она — сервис площадки на katana, `docker/site` (ADR-0178 Э3, #5848). Строки `supercollider`/`voice-assistant` в таблице выше — прежнее место до PR-2b, будут переписаны вместе с остальным обзором.
 
 > **Примечание**: `docker/vision/apriltag/` — orphaned директория. AprilTag detection работает **внутри `oak-d` контейнера**. Отдельного `apriltag` сервиса нет.
 

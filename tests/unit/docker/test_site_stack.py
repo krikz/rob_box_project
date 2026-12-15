@@ -6,7 +6,7 @@
 * роутер площадки в сеть не слушает: и свои сервисы, и шлюзы роботов он принимает на 127.0.0.1;
 * в сеть площадки открыт один порт — ворота; они пускают только адреса роботов, остальным отвечают 403;
 * порт и протокол ворот те же, что ждёт шлюз робота;
-* консоль на площадке запускается тем же образом и той же командой, что на роботе; отличия перечислены;
+* консоль живёт только здесь: на роботе её нет с #5848 (ADR-0178 Э3); набор её переменных закреплён списком;
 * без адреса, списка адресов роботов, PIN и ID робота стек не стартует: умолчаний нет.
 
 Проба пары «роутер площадки — шлюз робота» настоящими узлами ROS 2 на ПК — ADR-0178 §7. Docker тестам не нужен.
@@ -29,7 +29,6 @@ COMPOSE = SITE / "compose.site.yaml"
 ROUTER_CONFIG = SITE / "config" / "zenoh_site_router.json5"
 GATE_CONFIG = SITE / "config" / "Caddyfile.gate"
 GATE_START = SITE / "scripts" / "start_site_gate.sh"
-SOUND_COMPOSE = REPO / "docker" / "sound" / "docker-compose.yaml"
 MAIN_COMPOSE = REPO / "docker" / "main" / "docker-compose.yaml"
 GATEWAY_COMPOSE = REPO / "docker" / "main" / "compose.site-gateway.yaml"
 GATEWAY_START = REPO / "docker" / "common" / "scripts" / "zenoh-router" / "start_zenoh_site_gateway.sh"
@@ -37,17 +36,28 @@ GATEWAY_START = REPO / "docker" / "common" / "scripts" / "zenoh-router" / "start
 SH = shutil.which("sh")
 needs_sh = pytest.mark.skipif(SH is None, reason="нет sh в PATH")
 
-# Чем консоль на площадке отличается от консоли на роботе: переменная -> почему.
-QUEST_DIFFERENCES = {
-    "ZENOH_LISTEN_IP": "роутер площадки принимает свои сервисы на 127.0.0.1",
-    "ZENOH_ROUTER_REST_URL": "REST роутера площадки — на порту 8002; порт 8000 на katana занят другим сервисом",
-    "QUEST_HOST": "имя в сертификате — имя площадки",
-    "QUEST_IP": "в сертификате адрес katana, а не Sound Pi",
-    "QUEST_PIN": "умолчания нет",
-    "ROBOT_ID": "умолчания нет",
-    "WS_HOST": "WebSocket узла слушает только 127.0.0.1: вход шлема — Caddy, а контейнер работает в сети хоста",
-    "QUEST_ARBITER_STATE_MAX_AGE_S": "арбитр робота слышен только через линк: без свежего снимка руль неизвестен",
-    "QUEST_WIFI_IFACE": "в /proc/net/wireless машины площадки — её сигнал, а не робота: источник выключен",
+# Окружение консоли площадки: переменная -> кто её читает. До #5848 набор сверялся с сервисом quest на Sound Pi;
+# консоли на роботе больше нет, и эталон — этот список. Новая переменная консоли — сюда и в compose.site.yaml.
+SITE_CONSOLE_ENVIRONMENT = {
+    "ROS_DOMAIN_ID": "ROS 2",
+    "ROS_DISTRO": "start_quest.sh: source /opt/ros/$ROS_DISTRO",
+    "RMW_IMPLEMENTATION": "ROS 2: rmw_zenoh",
+    "ROS_AUTOMATIC_DISCOVERY_RANGE": "ROS 2",
+    "ROBOT_ID": "ros_with_namespace.sh: пространство имён сессии zenoh — какого робота смотрит консоль; умолчания нет",
+    "ZENOH_SESSION_CONFIG_URI": "rmw_zenoh: конфиг сессии из шаблона docker/common",
+    "ZENOH_LISTEN_IP": "шаблон сессии: роутер площадки принимает свои сервисы на 127.0.0.1",
+    "ZENOH_ROUTER_CHECK_ATTEMPTS": "start_quest.sh: сколько раз ждать REST роутера",
+    "ZENOH_ROUTER_REST_URL": "start_quest.sh: REST роутера площадки, порт 8002 (8000 на katana занят)",
+    "PYTHONUNBUFFERED": "журнал узла без буфера",
+    "ROB_BOX_VOICE_PRESETS_YAML": "ws_server: белый список стилей голоса",
+    "QUEST_HOST": "start_quest.sh: имя в сертификате — имя площадки",
+    "QUEST_IP": "start_quest.sh: адрес katana в сертификате; умолчания нет",
+    "CERT_DAYS": "start_quest.sh: срок сертификата",
+    "WS_PORT": "start_quest.sh и Caddyfile: порт WebSocket узла",
+    "WS_HOST": "start_quest.sh: WebSocket узла слушает только 127.0.0.1 — вход шлема через Caddy",
+    "QUEST_ARBITER_STATE_MAX_AGE_S": "start_quest.sh: срок свежести снимка арбитра — без него руль неизвестен",
+    "QUEST_WIFI_IFACE": "start_quest.sh: источник Wi-Fi выключен — это сигнал машины площадки, а не робота",
+    "QUEST_PIN": "quest_node: PIN входа; умолчания нет",
 }
 
 
@@ -151,21 +161,17 @@ def test_site_router_runs_the_same_zenoh_version_as_the_robot() -> None:
     assert "http://127.0.0.1:8002/@/local/router" in " ".join(router["healthcheck"]["test"])
 
 
-def test_site_console_is_the_robot_console_with_listed_differences() -> None:
-    robot_quest = yaml.safe_load(SOUND_COMPOSE.read_text(encoding="utf-8"))["services"]["quest"]
+def test_site_console_environment_is_pinned() -> None:
+    """Набор переменных консоли закреплён списком: на роботе консоли больше нет, сверять не с чем (#5848)."""
     site_quest = _services()["quest"]
-    assert site_quest["command"] == robot_quest["command"]
-    # По умолчанию — образ робота под эмуляцией (проба линка); для сеанса платформу задаёт QUEST_PLATFORM.
+    assert site_quest["command"] == ["/ros_scripts/ros_with_namespace.sh", "/bin/bash", "/scripts/start_quest.sh"]
+    # По умолчанию — образ под эмуляцией arm64 (проба линка); для сеанса платформу задаёт QUEST_PLATFORM.
     assert site_quest["platform"] == "${QUEST_PLATFORM:-linux/arm64}"
-    robot_environment, site_environment = _environment(robot_quest), _environment(site_quest)
-    assert set(site_environment) == set(robot_environment), (
-        "набор переменных консоли на площадке разошёлся с docker/sound/docker-compose.yaml: "
-        f"нет {sorted(set(robot_environment) - set(site_environment))}, "
-        f"лишние {sorted(set(site_environment) - set(robot_environment))}"
+    site_environment = _environment(site_quest)
+    assert set(site_environment) == set(SITE_CONSOLE_ENVIRONMENT), (
+        f"нет {sorted(set(SITE_CONSOLE_ENVIRONMENT) - set(site_environment))}, "
+        f"лишние {sorted(set(site_environment) - set(SITE_CONSOLE_ENVIRONMENT))}"
     )
-    different = sorted(name for name in site_environment if site_environment[name] != robot_environment[name])
-    assert different == sorted(QUEST_DIFFERENCES), different
-
 
 def test_site_console_websocket_is_not_open_to_the_site_network() -> None:
     """WebSocket узла на площадке слушает только петлевой адрес (#5408).
@@ -184,37 +190,33 @@ def test_site_console_websocket_is_not_open_to_the_site_network() -> None:
     assert _services()["quest"]["network_mode"] == "host"
 
 
-def test_only_the_site_console_limits_the_age_of_arbiter_snapshots() -> None:
-    """Срок свежести снимка арбитра включён на площадке и выключен на роботе (#5621).
+def test_site_console_limits_the_age_of_arbiter_snapshots() -> None:
+    """Срок свежести снимка арбитра на площадке включён (#5621); умолчание узла и скрипта — срока нет.
 
-    На роботе арбитр работает на той же плате, что и узел консоли: срок там дал бы только ложные снятия руля.
+    Без срока узел годится для запуска рядом с арбитром на одной машине: там срок дал бы только ложные снятия руля.
     На площадке арбитр слышен через линк Wi-Fi, и без срока консоль держала `ARM` при потерянном роботе.
     Срок не короче трёх секунд: снимок идёт раз в секунду, а шлюз при заторе теряет публикации в сторону
     площадки — одиночная потеря молчанием считаться не должна.
     """
-    robot_quest = yaml.safe_load(SOUND_COMPOSE.read_text(encoding="utf-8"))["services"]["quest"]
-    assert _environment(robot_quest)["QUEST_ARBITER_STATE_MAX_AGE_S"] == "0"
     site_value = _environment(_services()["quest"])["QUEST_ARBITER_STATE_MAX_AGE_S"]
     default = re.fullmatch(r"\$\{QUEST_ARBITER_STATE_MAX_AGE_S:-([0-9.]+)\}", site_value)
     assert default, site_value
     assert 3.0 <= float(default.group(1)) <= 10.0, site_value
     script = (REPO / "docker" / "sound" / "scripts" / "quest" / "start_quest.sh").read_text(encoding="utf-8")
     assert '-p arbiter_state_max_age_s:="${QUEST_ARBITER_STATE_MAX_AGE_S:-0}"' in script, (
-        "start_quest.sh должен передать срок узлу; без переменной — 0, как на роботе"
+        "start_quest.sh должен передать срок узлу; без переменной — 0 (срока нет)"
     )
     node = (REPO / "src" / "rob_box_quest" / "rob_box_quest" / "quest_node.py").read_text(encoding="utf-8")
     assert 'declare_parameter("arbiter_state_max_age_s", 0.0, ' in node, "умолчание узла — срока нет"
 
 
-def test_only_the_site_console_switches_the_wifi_source_off() -> None:
-    """На площадке уровень сигнала Wi-Fi в robot_status выключен, на роботе — как был (#5768).
+def test_site_console_switches_the_wifi_source_off() -> None:
+    """На площадке уровень сигнала Wi-Fi в robot_status выключен (#5768).
 
     Узел читает /proc/net/wireless своей машины. 14.12.2026 консоль площадки показывала на мостике «WI-FI -34 дБм» —
     сигнал katana до точки доступа — и по тому же числу считала бы тревогу «слабый Wi-Fi — связь с роботом
     нестабильна». Как давно робот на связи, мостик показывает по возрасту одометрии (robot_age_ms).
     """
-    robot_quest = yaml.safe_load(SOUND_COMPOSE.read_text(encoding="utf-8"))["services"]["quest"]
-    assert _environment(robot_quest)["QUEST_WIFI_IFACE"] == "", "на роботе — умолчание узла: первый интерфейс платы"
     assert _environment(_services()["quest"])["QUEST_WIFI_IFACE"] == "none"
     wifi = (REPO / "src" / "rob_box_quest" / "rob_box_quest" / "streams" / "wifi.py").read_text(encoding="utf-8")
     assert 'NO_WIFI_SOURCE = "none"' in wifi, "значение стека площадки должно совпадать с тем, что узел считает «источника нет»"
@@ -225,7 +227,7 @@ def test_only_the_site_console_switches_the_wifi_source_off() -> None:
     assert "read_wifi_rssi(iface=self._wifi_iface)" in node
 
 
-def test_site_console_mounts_what_the_robot_console_mounts() -> None:
+def test_site_console_mounts_its_scripts_and_configs() -> None:
     site_quest = _services()["quest"]
     expected = {
         "../sound/config:/config:ro": REPO / "docker" / "sound" / "config" / "voice_presets.yaml",
@@ -249,15 +251,13 @@ def test_site_console_waits_for_the_site_router_rest() -> None:
     assert 'wget -qO- "${ZENOH_ROUTER_REST_URL}"' in script
 
 
-@pytest.mark.parametrize("compose_file,service", [(COMPOSE, "quest"), (SOUND_COMPOSE, "quest")])
-def test_console_healthcheck_goes_through_the_https_entry(compose_file: Path, service: str) -> None:
+def test_console_healthcheck_goes_through_the_https_entry() -> None:
     """Проверка здоровья консоли идёт путём шлема: https → Caddy → quest_node.
 
     12.12.2026 на katana Caddy упал, а контейнер остался healthy: проверка была `pgrep -f 'caddy run' && …`
     в форме CMD-SHELL, и pgrep находил оболочку самой проверки — в её командной строке есть оба шаблона.
     """
-    quest = yaml.safe_load(compose_file.read_text(encoding="utf-8"))["services"][service]
-    kind, command = quest["healthcheck"]["test"]
+    kind, command = _services()["quest"]["healthcheck"]["test"]
     assert kind == "CMD-SHELL"
     assert "pgrep" not in command, "pgrep -f в CMD-SHELL находит оболочку самой проверки"
     assert "curl -fsk" in command and "https://127.0.0.1:8443/healthz" in command, command

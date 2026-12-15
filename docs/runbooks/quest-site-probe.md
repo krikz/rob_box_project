@@ -159,7 +159,7 @@
 | `ZENOH_SITE_IP` | адрес katana в сети площадки | `ip -4 -br addr` на katana |
 | `SITE_ROBOT_ADDRS` | адрес роутера робота в сети площадки: с него приходит соединение шлюза. Несколько роботов — через пробел | `docs/runbooks/katana-address-move.md` |
 | `ROBOT_ID` | ID робота | `docker/sound/.env` на Sound Pi |
-| `QUEST_TAG` | тег образа `quest` на роботе | `docker inspect rob-box-quest --format '{{.Config.Image}}'` на Sound Pi |
+| `QUEST_TAG` | тег образа `quest` | `QUEST_TAG` в `docker/sound/.image-versions.dev` (его пишет сборка; консоли на роботе с #5848 нет) |
 | `SERVICE_IMAGE_PREFIX` | реестр образов. На katana — `localhost:5000/krikz/rob_box`: реестр работает на ней же, а по адресу `192.168.2.122:5000` её Docker образ не берёт («server gave HTTP response to HTTPS client») | — |
 | `QUEST_PIN` | PIN входа в консоль | назначает владелец; в репозиторий не записывать |
 | `QUEST_PLATFORM` | платформа образа `quest`; необязательна. Без неё — `linux/arm64` под эмуляцией (только проба линка). Для сеанса — `linux/amd64` и тег родного образа в `QUEST_TAG` | итог запуска «L: Build Site Image», см. ниже |
@@ -233,19 +233,18 @@ Test-NetConnection <адрес katana> -Port 7450
 
 Проверка: первая команда печатает `403`; у второй `TcpTestSucceeded : False`.
 
-### 3.3. Sound Pi: остановить консоль робота
+### 3.3. Sound Pi: консоли робота нет
 
-Перед этим шагом сделайте исходный замер из раздела 4.3: после остановки консоли робота сделать его нельзя.
-
-Два узла `quest_node` на одном роботе одновременно не работают: оба публикуют `cmd_vel_quest`.
+С #5848 (15.12.2026, ADR-0178 Э3) консоли на роботе нет: сервис `quest` убран из `docker/sound/docker-compose.yaml`,
+выкатка его не поднимает. Два узла `quest_node` на одном роботе одновременно не работают (оба публикуют
+`cmd_vel_quest`), поэтому раньше здесь консоль робота гасили руками — после каждой выкатки. Шаг остался только
+проверкой:
 
 ```bash
-docker stop rob-box-quest
-docker ps --filter name=rob-box-quest --format '{{.Names}}'
+docker ps -a --filter name=rob-box-quest --format '{{.Names}}'
 ```
 
-Проверка: вторая команда ничего не печатает. Сторож контейнеров может сообщить владельцу об остановленном
-`rob-box-quest`; во время пробы это ожидаемо.
+Проверка: команда ничего не печатает (остановленный `rob-box-quest` от старых выкаток снимет первая же новая выкатка).
 
 ### 3.4. Main Pi: шлюз
 
@@ -582,15 +581,10 @@ docker compose -p site -f compose.site.yaml down
 cd ~/rob_box_project/docker/main
 ZENOH_SITE_ENDPOINT=ws/<адрес katana>:7448 docker compose -p site-gateway -f compose.site-gateway.yaml down
 docker ps -a --filter name=zenoh-site-gateway --format '{{.Names}}'    # пусто
-
-# Sound Pi
-docker start rob-box-quest
-docker inspect rob-box-quest --format '{{.State.Health.Status}}'
 ```
 
 Проверка: на Main Pi нет контейнера `zenoh-site-gateway`; на katana нет `zenoh-site-router`, `zenoh-site-gate`
-и `rob-box-quest-site`;
-на Sound Pi `rob-box-quest` в состоянии `healthy`; консоль робота открывается из Wi-Fi робота, как до пробы.
+и `rob-box-quest-site`. Консоли без площадки нет: на роботе её нет с #5848.
 
 Для `compose down` на katana нужны те же переменные окружения, что для подъёма (раздел 3.2).
 

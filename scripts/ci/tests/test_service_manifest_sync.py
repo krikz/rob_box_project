@@ -440,16 +440,18 @@ def test_compose_tag_vars_of_manifest_images_are_declared_for_that_pi(compose_pi
 
 
 def test_quest_is_sha_pinned_not_bare_humble_dev():
-    """registry_source=local берёт тег из compose. image_versions: false
-    оставляет голый quest-humble-dev (как teleop до TELEOP_TAG): сборка
-    SHA-тег не пишет, .image-versions его не несёт.
+    """Сборка пишет SHA-тег консоли quest в .image-versions (QUEST_TAG): по нему build_site_image.py называет
+    образ площадки. Консоль на роботе с #5848 нет (ADR-0178 Э3), стек площадки берёт тег из site.env — без
+    умолчания: голый quest-humble-dev молча взял бы старый образ.
     """
     quest = _services("sound")["quest"]
     assert quest.get("image_versions") == "QUEST_TAG"
-    compose = (REPO_ROOT / "docker" / "sound" / "docker-compose.yaml").read_text(encoding="utf-8")
-    image = next(line for line in compose.splitlines() if "quest-${ROS_DISTRO" in line)
-    assert "${QUEST_TAG:-${IMAGE_TAG}}" in image
-    assert "${IMAGE_TAG:-local}" not in image
+    sound_compose = (REPO_ROOT / "docker" / "sound" / "docker-compose.yaml").read_text(encoding="utf-8")
+    assert "quest-${ROS_DISTRO" not in sound_compose, "консоль quest вернулась в стек Sound Pi (#5848)"
+    site_compose = (REPO_ROOT / "docker" / "site" / "compose.site.yaml").read_text(encoding="utf-8")
+    image = next(line for line in site_compose.splitlines() if ":quest-humble-" in line)
+    assert "${QUEST_TAG:?" in image, image
+    assert "${IMAGE_TAG" not in image, image
     for suffix in ("dev", "test", "latest"):
         text = (REPO_ROOT / "docker" / "sound" / f".image-versions.{suffix}").read_text(encoding="utf-8")
         assert re.search(r"^QUEST_TAG=\S+$", text, re.M), suffix
