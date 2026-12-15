@@ -58,7 +58,10 @@ def _ok(s: Sample, tol: Tolerance) -> bool:
 
 
 def converged_at(samples: list[Sample], t_event: float, tol: Tolerance) -> float | None:
-    """Первый t ≥ t_event, после которого все замеры в допуске хотя бы ``hold_s`` (и до конца окна)."""
+    """Первый t ≥ t_event, после которого все замеры в допуске хотя бы ``hold_s``: начало первой такой серии.
+
+    Что было после серии, функция не смотрит: уход из допуска позже ловят ``err_final_m`` и ``bad_jumps``.
+    """
     run_start: float | None = None
     for s in samples:
         if s.t < t_event:
