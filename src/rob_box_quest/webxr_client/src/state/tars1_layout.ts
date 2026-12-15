@@ -124,6 +124,26 @@ export function buildInfoRows(info: Tars1Info): InfoRows {
   };
 }
 
+/**
+ * Значение, которое помещается в колонку шириной `maxWidth`: длиннее — обрезается и кончается «…» (issue #5837).
+ * На настоящей консоли список слов вызова («зовут») длиннее колонки и выходил за рамку экрана ТАРС: ширина
+ * значения не ограничивалась. Хвост из пробелов и запятых перед «…» убирается. Не помещается и «…» — пусто.
+ */
+export function fitToWidth(text: string, maxWidth: number, measure: (s: string) => number): string {
+  if (measure(text) <= maxWidth) return text;
+  const ellipsis = "…";
+  if (measure(ellipsis) > maxWidth) return "";
+  // Самый длинный префикс, который с «…» помещается: двоичный поиск по длине.
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (measure(text.slice(0, middle).trimEnd() + ellipsis) <= maxWidth) low = middle;
+    else high = middle - 1;
+  }
+  return text.slice(0, low).replace(/[\s,;·]+$/, "") + ellipsis;
+}
+
 /** Локальное время чч:мм:сс для «время последней реплики». */
 export function formatClock(ms: number): string {
   const d = new Date(ms);

@@ -47,6 +47,7 @@ import {
   INFO_DASH,
   INFO_LABEL_SAMPLE,
   buildInfoRows,
+  fitToWidth,
   computeTars1Layout,
   type InfoRow,
   type Rect,
@@ -352,7 +353,9 @@ export function createTars1TextPanel(
         const dash = items[i].value === INFO_DASH;
         c.fillStyle = dash ? FG_DIM : FG;
         c.globalAlpha = dash ? 0.6 : 1;
-        c.fillText(items[i].value, r.x + labelW, y);
+        // Значение не шире колонки: длинный список слов вызова выходил за рамку экрана (issue #5837).
+        const value = fitToWidth(items[i].value, r.w - labelW, (s) => c.measureText(s).width);
+        c.fillText(value, r.x + labelW, y);
         c.globalAlpha = 1;
       }
     };
