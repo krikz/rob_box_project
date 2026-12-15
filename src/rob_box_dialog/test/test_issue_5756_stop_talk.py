@@ -418,9 +418,9 @@ def test_silent_stop_turn_opens_no_window():
 
 
 def test_ready_words_of_a_stop_open_no_window():
-    """Готовые слова остановки (шаг 1: гид рассказал и поехал) ответа не ждут: окно открывает только ход остановки."""
+    """Готовые слова остановки без вопроса (шаг 1: гид рассказал и поехал) ответа не ждут."""
     async def main():
-        cmd = parse({"actions": [trip("кабинет 101"), {"tool": SPEAK, "args": {"text": "Это кабинет сто один?"}},
+        cmd = parse({"actions": [trip("кабинет 101"), {"tool": SPEAK, "args": {"text": GUIDE_STORY}},
                                  trip("кабинет 102")]})
         session = Session("personality")
         changes = scene_changes(session)
@@ -432,6 +432,115 @@ def test_ready_words_of_a_stop_open_no_window():
 
     changes, ports = asyncio.run(main())
     assert trips(ports) == ["кабинет 101", "кабинет 102"]
+    assert not [row for row in changes if kn.STOP_TALK_SCENE in row[1]]
+
+
+#: Готовые слова остановки из команды (шаг 1): рассказ гида - без вопроса, реклама коммивояжёра - с вопросом.
+GUIDE_STORY = "Это кабинет сто один: здесь в прошлом веке собрали первого робота."
+READY_PITCH = "Добрый день! Чудо-кружка сама греет чай. Последний экземпляр. Берёте?"
+
+
+def ready_route(say=READY_PITCH):
+    """Коммивояжёр с готовыми словами (стенд этажа 15.12.2026 15:16Z): реклама стоит в команде сразу за поездкой."""
+    return Answer(parse({"actions": [trip("кабинет 101"), {"tool": SPEAK, "args": {"text": say}},
+                                     trip("кабинет 102")]}), "stub")
+
+
+@pytest.mark.parametrize("words_of_robot, asks", [
+    (READY_PITCH, True),
+    (GUIDE_STORY, False),
+    ("", False),
+    (None, False),
+])
+def test_question_is_a_question_mark_in_the_words_of_the_robot(words_of_robot, asks):
+    assert stop_talk.asks(words_of_robot) is asks
+
+
+def test_only_ready_words_with_a_question_that_sounded_await_the_answer():
+    from rob_box_dialog.turn import asked_at_stop
+
+    step = type("S", (), {"call": type("C", (), {"say": READY_PITCH})()})()
+    story = type("S", (), {"call": type("C", (), {"say": GUIDE_STORY})()})()
+    assert asked_at_stop(step, ("sp2",)) == ("sp2",)
+    assert asked_at_stop(step, ()) == (), "реплика не прозвучала (тишина, чат) - ждать ответа не на что"
+    assert asked_at_stop(story, ("sp2",)) == ()
+
+
+def test_ready_question_waits_for_the_answer_and_the_robot_replies(monkeypatch):
+    """Стенд этажа 15.12.2026 15:17Z: коммивояжёр сказал «… Берёте?» и уехал. Готовая реплика с вопросом ждёт ответа,
+    как слова хода остановки: фраза без «робот» в окне - ход-ответ, робот отвечает и только потом едет дальше."""
+    async def main():
+        set_windows(monkeypatch, 7.0, 3.0)
+        ports = Ports([ready_route(), words(PRICE)])
+        engine = engine_for(ports)
+        await engine.run(Addressed(ORDER, VOICE))
+        assert await until(lambda: frame_of(engine) is not None), "после вопроса в готовой реплике окна нет"
+        waiting = (trips(ports), frame_of(engine).payload["window_s"])
+        decision = hear(engine, "А почём?")
+        set_windows(monkeypatch, 0.0, 0.0)  # дальше никто не отвечает
+        await engine.run(decision)
+        await settled(engine)
+        return waiting, decision, ports
+
+    waiting, decision, ports = asyncio.run(main())
+    assert waiting == (["кабинет 101"], 7.0), "робот стоит и ждёт ответа на вопрос - окно длинное"
+    assert decision.source == STOP_REPLY
+    assert ports.log[2:7] == [
+        ("go", "кабинет 101"), ("say", READY_PITCH),
+        ("ask", note("А почём?")), ("say", PRICE),
+        ("go", "кабинет 102"),
+    ]
+
+
+def test_ready_question_without_an_answer_and_the_route_goes_on(monkeypatch):
+    async def main():
+        set_windows(monkeypatch, 0.05, 0.0)
+        session = Session("personality")
+        changes = scene_changes(session)
+        ports = Ports([ready_route()])
+        engine = engine_for(ports, session)
+        await engine.run(Addressed(ORDER, VOICE))
+        await settled(engine)
+        return changes, ports
+
+    changes, ports = asyncio.run(main())
+    assert trips(ports) == ["кабинет 101", "кабинет 102"] and len(ports.asked) == 1, "ответа нет - модель не зовётся"
+    opened = [row for row in changes if row[0] == "push_scene" and kn.STOP_TALK_SCENE in row[1]]
+    assert len(opened) == 1, "окно одно - после вопроса в первом кабинете"
+
+
+def test_stop_in_the_window_of_a_ready_question_halts_the_route():
+    async def main():
+        ports = Ports([ready_route()])
+        engine = engine_for(ports)
+        await engine.run(Addressed(ORDER, VOICE))
+        assert await until(lambda: frame_of(engine) is not None)
+        await engine.run(hear(engine, "Стоп"))
+        await settled(engine, AT_ONCE)
+        return ports
+
+    ports = asyncio.run(main())
+    assert trips(ports) == ["кабинет 101"] and len(ports.asked) == 1, "стоп - кодом, модель не зовётся"
+    assert said(ports)[-1].startswith(phrases.text(kn.CHAIN_STOPPED_PHRASE))
+
+
+def test_ready_question_in_silence_is_not_said_and_awaits_nothing():
+    """В4: «Робот, замолчи» до приезда - объезд идёт молча, реплика остановки не звучит, окна нет."""
+    async def main():
+        session = Session("personality")
+        changes = scene_changes(session)
+        ports = Ports([ready_route()], speech="held")
+        engine = engine_for(ports, session)
+        await engine.run(Addressed(ORDER, VOICE))
+        await engine.run(Addressed("Робот, замолчи", VOICE))
+        ports.speech = "at_once"
+        ports.finish()
+        await settled(engine, AT_ONCE)
+        return changes, ports
+
+    changes, ports = asyncio.run(main())
+    assert trips(ports) == ["кабинет 101", "кабинет 102"]
+    assert READY_PITCH not in said(ports)
     assert not [row for row in changes if kn.STOP_TALK_SCENE in row[1]]
 
 
