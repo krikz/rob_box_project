@@ -14,7 +14,9 @@
 // Глубина. Как путь, цель и лидар — `depthTest: false` + renderOrder: карта
 // больше мостика, и экран-стена с крыльями закрыла бы всё, что дальше четырёх
 // метров. Метки рисуются поверх экрана (11) и под пультами (15) — на кнопки
-// имена не ложатся.
+// имена не ложатся. Поверх крыльев ТАРС — нет: место за крылом таблички не
+// получает (`placeLabels(…, WING_OCCLUDERS)`, #5866), иначе таблички коридора
+// вставали башней на графиках ТАРС 2 и тексте ТАРС 1.
 //
 // Цвет — мятный (0x7ee8c8), как рамки пультов: не спорит с пурпурным путём,
 // голубой картой и жёлто-красным костмапом.
@@ -24,6 +26,10 @@ import type { SceneXz } from "../nav/nav_frames";
 import { MAX_WAYPOINT_MARKS } from "../nav/waypoints";
 import { FOOT_RADIUS_M, placeLabels, type LabelPlacement } from "../nav/waypoint_labels";
 import { markTextureDirty } from "./texture_uploads";
+import { tarsWingFloorSegments } from "./tars_wing_geometry";
+
+/** Крылья ТАРС на полу: места за ними без табличек (#5866). */
+const WING_OCCLUDERS = tarsWingFloorSegments();
 
 /** Высота основания стойки и кружка над полом: над слоями навигации (0.085). */
 export const MARK_FLOOR_Y = 0.09;
@@ -235,7 +241,8 @@ export function createWaypointMarks(): WaypointMarksHandle {
       list.map((mark, index) => {
         const cell = cells[index];
         return cell ? { x: mark.point.x, z: mark.point.z, aspect: cell.aspect } : { x: 0, z: 0, aspect: 1 };
-      })
+      }),
+      WING_OCCLUDERS
     );
     let plateCount = 0;
     let stemQuads = 0;
