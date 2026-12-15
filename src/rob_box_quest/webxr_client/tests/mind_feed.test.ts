@@ -228,6 +228,30 @@ describe("MindFeed: вереница в «ЗАДАЧАХ»", () => {
   });
 });
 
+describe("MindFeed: «ИСПОЛНЯЕТСЯ» без закрывающего события", () => {
+  it("снимок считает время по часам робота, а не по приходу", () => {
+    const feed = new MindFeed();
+    const start = ev("action", { turn: "a1", t: T0, data: { tool: "navigate_to_waypoint", status: "start" } });
+    const later = ev("speech", { turn: "a1", t: T0 + 60, text: "Еду." });
+    feed.applySnapshot({ seq: later.seq, events: [start, later] }, 500_000);
+    expect(feed.view(500_000).running).toEqual(["▶ navigate_to_waypoint · 1 мин 00 с"]);
+  });
+
+  it("новый запуск того же тула вытесняет прежний; шаг вереницы закрывает свой тул", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("action", { turn: "b1", data: { tool: "navigate_to_waypoint", status: "start" } }), 0);
+    feed.apply(ev("action", { turn: "b2", data: { tool: "navigate_to_waypoint", status: "start" } }), 5_000);
+    expect(feed.view(6_000).running).toEqual([
+      "▶ navigate_to_waypoint · 1 с",
+      "✗ вытеснен: navigate_to_waypoint · 5,0 с"
+    ]);
+    feed.apply(ev("chain", { turn: "b2", data: { phase: "plan", task: "route", steps: ["208"] } }), 5_000);
+    feed.apply(ev("chain", { turn: "b2", data: { phase: "step", n: 1, tool: "navigate_to_waypoint", place: "208", status: "done" } }), 9_000);
+    expect(feed.view(9_000).running[0]).toBe("✓ navigate_to_waypoint · 4,0 с");
+    expect(feed.hasRunning()).toBe(false);
+  });
+});
+
 describe("тексты", () => {
   const measure = (s: string): number => s.length * 10;
 

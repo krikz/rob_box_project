@@ -91,7 +91,13 @@ const SOURCE_WORDS: Record<string, string> = {
   telegram: "из Telegram"
 };
 const REASON_WORDS: Record<string, string> = { no_wake: "нет слова вызова" };
-const ACTION_WORDS: Record<string, string> = { start: "выполняет…", ok: "готово", rejected: "отказ", error: "ошибка" };
+const ACTION_WORDS: Record<string, string> = {
+  start: "выполняет…",
+  ok: "готово",
+  rejected: "отказ",
+  error: "ошибка",
+  replaced: "вытеснен"
+};
 const TASK_WORDS: Record<string, string> = { route: "МАРШРУТ", errand: "ПОРУЧЕНИЕ" };
 // Статусы шагов вереницы — как у ядра (`done`, `pending`, `failed`, `cancelled` …); незнакомый показывается кодом.
 const STEP_WORDS: Record<string, string> = {
@@ -244,10 +250,14 @@ export class MindFeed {
   applySnapshot(snapshot: MindSnapshot, nowMs: number): boolean {
     // Снимок меньше нашего номера — узел перезапущен: собрать экран заново. Иначе — только то, чего нет.
     if (snapshot.seq < this.lastSeq) this.reset();
+    // События снимка случились раньше, чем пришли: время каждого — по часам робота относительно последнего
+    // (иначе «▶ тул · N с» считало бы от входа клиента, а законченное — не уходило бы по сроку).
+    const newestT = snapshot.events.reduce((latest, event) => Math.max(latest, event.t), -Infinity);
     let changed = false;
     for (const event of snapshot.events) {
       if (event.seq <= this.lastSeq) continue;
-      changed = this.apply(event, nowMs) || changed;
+      const ageMs = Number.isFinite(newestT) ? Math.max(0, (newestT - event.t) * 1000) : 0;
+      changed = this.apply(event, nowMs - ageMs) || changed;
     }
     return changed;
   }
@@ -328,11 +338,21 @@ export class MindFeed {
     if (!tool || !status) return;
     const key = `${event.turn}|${tool}`;
     if (status === "start") {
+      // Новый запуск того же тула вытесняет прежний (новая цель Nav2 отменяет старую): итога у прежнего не будет.
+      for (const [other, run] of this.runs) {
+        if (other !== key && run.tool === tool && run.status === null) {
+          this.runs.set(other, { ...run, status: "replaced", endedAtMs: nowMs });
+        }
+      }
       this.runs.set(key, { tool, turn: event.turn, startedAtMs: nowMs, status: null, endedAtMs: 0 });
       return;
     }
+    this.finishRun(key, tool, event.turn, status, nowMs);
+  }
+
+  private finishRun(key: string, tool: string, turn: string, status: string, nowMs: number): void {
     const run = this.runs.get(key);
-    this.runs.set(key, { tool, turn: event.turn, startedAtMs: run?.startedAtMs ?? nowMs, status, endedAtMs: nowMs });
+    this.runs.set(key, { tool, turn, startedAtMs: run?.startedAtMs ?? nowMs, status, endedAtMs: nowMs });
   }
 
   private trackChain(event: MindEvent, nowMs: number): boolean {
@@ -363,7 +383,13 @@ export class MindFeed {
       while (chain.results.length < chain.steps.length) chain.results.push(null);
       const label = isText(data.place) ? data.place : isText(data.tool) ? data.tool : "";
       if (!chain.steps[index]) chain.steps[index] = label;
-      chain.results[index] = isText(data.status) ? data.status : "done";
+      const status = isText(data.status) ? data.status : "done";
+      chain.results[index] = status;
+      // Итог шага закрывает его тул в «ИСПОЛНЯЕТСЯ»: у поездки другого закрывающего события нет.
+      const key = `${event.turn}|${data.tool}`;
+      if (isText(data.tool) && status !== "pending" && this.runs.get(key)?.status === null) {
+        this.finishRun(key, data.tool, event.turn, status === "done" ? "ok" : "error", nowMs);
+      }
     } else if (phase === "end") {
       chain.ended = true;
       chain.stopped = data.stopped === true;
@@ -484,7 +510,7 @@ export class MindFeed {
     }
     for (const run of runs) {
       if (run.status === null) continue;
-      // Удача — галочкой, без слова; отказ и ошибка — словом.
+      // Удача — галочкой, без слова; отказ, ошибка и вытесненный — словом.
       const outcome = run.status === "ok" ? "✓" : `✗ ${word(ACTION_WORDS, run.status)}:`;
       lines.push(`${outcome} ${run.tool} · ${formatDuration(run.endedAtMs - run.startedAtMs)}`);
     }
