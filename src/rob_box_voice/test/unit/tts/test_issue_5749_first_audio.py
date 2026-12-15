@@ -193,7 +193,7 @@ def test_stream_that_speaks_after_the_limit_is_dropped():
 
 def test_provider_refusal_before_sound_is_not_called_a_timeout():
     node = _stream_node(_Refusing(), first_audio_s=4.0)
-    with pytest.raises(Exception, match=r"нет звука \(TTSRateLimitError: 2056") as caught:
+    with pytest.raises(TTSRateLimitError, match="2056 Token Plan usage limit reached") as caught:
         tts_stream.open_for_playback(node, "привет", object(), time.monotonic() + CLOUD_BUDGET_S)
     assert not isinstance(caught.value, TTSTimeoutError), "отказ провайдера - не «не уложился в срок»"
 

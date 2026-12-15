@@ -22,10 +22,10 @@ export interface PanelSize {
   width: number;
   height: number;
   /**
-   * Полоса у верхнего края, занятая чужим (вставка камеры на экране-стене), м. Карта, которая по высоте
-   * умещается под полосой, под неё и встаёт; которая не умещается — стоит по всей высоте, как без полосы.
+   * Правый верхний угол области, занятый чужим (вставка камеры на экране-стене), м. Карта, которая умещается
+   * под ним, встаёт под него; иначе, если умещается слева от него, — слева; иначе стоит как без него.
    */
-  clearTop?: number;
+  clear?: { width: number; height: number };
 }
 
 /** Что показывает панель: точка карты в её центре и метров карты по её ширине. */
@@ -123,12 +123,30 @@ export function clipToPanel(size: PanelSize, from: PanelPoint, to: PanelPoint): 
   ];
 }
 
-/** `span`, при котором карта умещается на панели целиком, с полем. */
+/** Занятый угол панели, урезанный до её размеров. Угла нет или у него нет ширины или высоты — нули. */
+function clearCorner(size: PanelSize): { width: number; height: number } {
+  const width = Math.min(size.width, Math.max(0, size.clear?.width ?? 0));
+  const height = Math.min(size.height, Math.max(0, size.clear?.height ?? 0));
+  return width > 0 && height > 0 ? { width, height } : { width: 0, height: 0 };
+}
+
+/**
+ * `span`, при котором карта умещается на панели целиком, с полем. Если угол панели занят, карта встаёт под ним
+ * или слева от него — где выходит крупнее: длинному этажу хватает места под вставкой, комнате — слева от неё.
+ */
 export function fitSpan(rect: MapRect, size: PanelSize): number {
   const mapWidth = Math.max(rect.maxX - rect.minX, 1e-6);
   const mapHeight = Math.max(rect.maxY - rect.minY, 1e-6);
-  const aspect = size.width / size.height;
-  return Math.max(mapWidth, mapHeight * aspect) * (1 + 2 * FIT_MARGIN);
+  const clear = clearCorner(size);
+  const freeWidth = size.width - clear.width;
+  const freeHeight = size.height - clear.height;
+  // Метров карты по ширине всей панели, когда карта стоит под занятым углом и когда — слева от него.
+  const below = freeHeight > 0 ? Math.max(mapWidth, (mapHeight * size.width) / freeHeight) : Infinity;
+  const beside = freeWidth > 0 ? Math.max((mapWidth * size.width) / freeWidth, (mapHeight * size.width) / size.height) : Infinity;
+  const span = Math.min(below, beside);
+  // Угол занял панель целиком — деваться некуда: карта стоит как без него.
+  const whole = Math.max(mapWidth, (mapHeight * size.width) / size.height);
+  return (Number.isFinite(span) ? span : whole) * (1 + 2 * FIT_MARGIN);
 }
 
 /** Границы масштаба: от самого крупного плана до всего этажа (маленькая карта — крупнее не станет). */
@@ -139,24 +157,30 @@ export function spanLimits(rect: MapRect, size: PanelSize): { min: number; max: 
 
 /**
  * Удержать вид в пределах карты. По оси, где карта меньше панели, она стоит по центру; где больше — панель
- * не выезжает за край карты, чтобы половина панели не оказалась пустой. Карта, которая по высоте умещается
- * под полосой `size.clearTop`, встаёт по центру того, что под полосой.
+ * не выезжает за край карты, чтобы половина панели не оказалась пустой. Если правый верхний угол панели занят
+ * (`size.clear`): карта, которая по высоте умещается под ним, встаёт по центру того, что под ним; не умещается
+ * под ним, но по ширине умещается слева от него — по центру того, что слева.
  */
 export function clampView(view: MapView, rect: MapRect, size: PanelSize): MapView {
   const limits = spanLimits(rect, size);
   const span = Math.min(limits.max, Math.max(limits.min, view.span));
   const visibleX = span;
   const visibleY = (span * size.height) / size.width;
-  const axis = (center: number, min: number, max: number, visible: number, clear = 0): number => {
-    // Центр вида выше центра карты на полполосы — карта на панели ниже на те же полполосы.
-    if (max - min <= visible - clear) return (min + max) / 2 + clear / 2;
+  const axis = (center: number, min: number, max: number, visible: number): number => {
     if (max - min <= visible) return (min + max) / 2;
     return Math.min(max - visible / 2, Math.max(min + visible / 2, center));
   };
-  const clearTop = (Math.max(0, size.clearTop ?? 0) * span) / size.width;
+  // Занятый угол в метрах карты при этом масштабе.
+  const corner = clearCorner(size);
+  const clearX = (corner.width * span) / size.width;
+  const clearY = (corner.height * span) / size.width;
+  const fitsBelow = clearY > 0 && rect.maxY - rect.minY <= visibleY - clearY;
+  const fitsBeside = clearX > 0 && rect.maxX - rect.minX <= visibleX - clearX;
   return {
-    centerX: axis(view.centerX, rect.minX, rect.maxX, visibleX),
-    centerY: axis(view.centerY, rect.minY, rect.maxY, visibleY, clearTop),
+    // Центр вида правее центра карты на полугла — карта на панели левее на те же полугла.
+    centerX: !fitsBelow && fitsBeside ? (rect.minX + rect.maxX) / 2 + clearX / 2 : axis(view.centerX, rect.minX, rect.maxX, visibleX),
+    // Центр вида выше центра карты на полугла — карта на панели ниже.
+    centerY: fitsBelow ? (rect.minY + rect.maxY) / 2 + clearY / 2 : axis(view.centerY, rect.minY, rect.maxY, visibleY),
     span
   };
 }

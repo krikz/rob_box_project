@@ -51,8 +51,8 @@ export interface WallPlanLayout {
   tab: WallRect;
   /** Центр панели «КАРТА». */
   panel: WallPoint;
-  /** Полоса у верхнего края области карты, которую занимает вставка камеры (с рамкой и зазором), м. */
-  clearTopM: number;
+  /** Правый верхний угол области карты, который занимает вставка камеры (с рамкой и зазором), м. */
+  clear: { width: number; height: number };
 }
 
 /**
@@ -68,13 +68,17 @@ export function wallPlanLayout(center: WallPoint, size: PanelSize, distanceM: nu
   const insetHeight = (insetWidth * size.height) / size.width;
   const tabHeight = MAP_BUTTON_DMM * unit;
   const tabWidth = tabHeight * PLAN_TAB_ASPECT;
-  // Сколько вставка занимает от верхнего края области карты: карта этажа, которая умещается ниже, встаёт ниже.
+  // Какой угол области карты занимает вставка: карта этажа встаёт под ним или слева от него (map_panel_view.ts).
+  // Вставка стоит в верхнем правом углу стены, область карты доходит до тех же краёв: угол всегда больше нуля.
   const mapArea = layoutMapPanel(size, distanceM).map;
   const mapAreaTop = center.y + mapArea.y + mapArea.height / 2;
-  const insetBottom = top - insetHeight - INSET_CLEARANCE_DMM * unit;
+  const mapAreaRight = center.x + mapArea.x + mapArea.width / 2;
+  const clearance = INSET_CLEARANCE_DMM * unit;
   return {
-    // Вставка стоит в верхнем углу стены, область карты начинается у её верхнего края: полоса всегда больше нуля.
-    clearTopM: mapAreaTop - insetBottom,
+    clear: {
+      width: mapAreaRight - (right - insetWidth - clearance),
+      height: mapAreaTop - (top - insetHeight - clearance)
+    },
     camera: { ...center, width: size.width, height: size.height },
     inset: {
       x: right - insetWidth / 2,
@@ -153,7 +157,7 @@ export function createWallPlan(opts: WallPlanOptions): WallPlanHandle {
   const group = new THREE.Group();
   group.name = "wall_plan";
 
-  const panel = createMapPanel({ size: opts.size, distanceM: opts.distanceM, clearTopM: layout.clearTopM });
+  const panel = createMapPanel({ size: opts.size, distanceM: opts.distanceM, clearCorner: layout.clear });
   panel.object.position.set(layout.panel.x, layout.panel.y, layout.panel.z);
   panel.setVisible(false);
   group.add(panel.object);

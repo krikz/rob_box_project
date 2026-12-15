@@ -101,7 +101,7 @@ from rob_box_core.provider_publisher import ProviderStatePublisher
 from rob_box_core.utterance import missing_tts_request_fields
 from rob_box_dialog.knowledge import SPEECH_OUTPUT_LATENCY_MS
 from .core.provider_health import record_tts_death, tts_provider_states
-from .core.voice_owner import attach_voice_owner
+from .core.voice_owner import attach_voice_owner, robot_voice_of
 
 # ADR-0150 PR-3 (#3688) — tts_node владелец речи: SpeechRequest/Cancel/Event,
 # огибающая. Старых JSON-входов речи нет (PR-15 часть 15-core, #3711).
@@ -3353,9 +3353,12 @@ class TTSNode(Node):
                 реестра, #4024) → вычислить самим.
             voice: фактически использованный голос (для synthesis_ok).
 
-        Публикует JSON ``{"provider": str, "voice": str, "default_voice": str,
-        "reason": str, "ts": float}`` в /voice/tts/provider_state и пишет
-        персистентный файл (dead_providers для восстановления кэша).
+        Публикует JSON ``{"provider": str, "voice": str, "robot_voice": str,
+        "default_voice": str, "reason": str, "ts": float}`` в
+        /voice/tts/provider_state и пишет персистентный файл (dead_providers
+        для восстановления кэша). ``voice`` - голос последней реплики (у роли
+        сказки свой), ``robot_voice`` - голос РОБОТА: выбор владельца голоса
+        (``voice_owner.robot_voice_of``, #5819).
         """
         pub = getattr(self, "provider_state_pub", None)
         if pub is None:
@@ -3371,6 +3374,7 @@ class TTSNode(Node):
         payload = {
             "provider": eff,
             "voice": used_voice,
+            "robot_voice": robot_voice_of(self, eff, default_voice, reason, voice),
             "default_voice": default_voice,
             "reason": reason,
             "ts": time.time(),
