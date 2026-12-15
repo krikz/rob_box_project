@@ -735,16 +735,17 @@ def validate(cmd: Result, available_tools: Collection[str], session: Any = None,
 
 def _validate_form(cmd: Command, available_tools: Collection[str], session: Any, busy: Busy, form: Form) -> Result:
     """Проверки :func:`validate` при уже выставленной форме хода."""
+    agent = getattr(session, "agent", None) or kn.AGENTS[0]
     cmd = _drop_closed_passed(_drop_cosmetic_voice(_fit_soft_args(_drop_nested_extras(cmd)), form, busy), form)
     cmd = _drop_replaced_stops(cmd)  # стоп + старт, что сам его заменяет, - смена, не два действия класса (#4347, #5862)
     cmd = _drop_speech_beside_clip(cmd, form)  # битбокс клипом: слова рядом с клипом не звучат (#5492)
+    cmd = _drop_speech_beside_stop(cmd, agent)  # стоп поездки: исход говорит код, повтора модели нет (#5863)
     # подложка: сначала вид без просьбы о музыке теряет её, потом путь пения подгоняет остальное;
     # число лиц по сегментам правит другое поле выступления и идёт последним, порядок с подложкой не важен
     cmd = _fit_sing_backing(_drop_default_backing(cmd, form), form)
     # пустые сегменты, длина ролей и герои вне cast - до лиц: лица по числу сегментов
     cmd = _fit_expression_count(_fit_foreign_roles(_fit_segments(cmd)))
     cmd = _voice_roles(cmd, busy)
-    agent = getattr(session, "agent", None) or kn.AGENTS[0]
     # тулы, закрытые путём пения, судит _check_sing своим нарушением: не «тула нет в срезе» — мост его не расширяет
     available = set(available_tools) - set(form.closed_tools())
     open_actions = tuple(a for a in cmd.actions if a.tool not in form.closed_tools())
@@ -980,6 +981,20 @@ def _drop_speech_beside_clip(cmd: Command, form: Form) -> Command:
     if sing is None or not sing.perform_closed or not cmd.speech or cmd.edit_pending:
         return cmd
     if sing.needs_tool not in {a.tool for a in cmd.actions}:
+        return cmd
+    return replace(cmd, speech=None, dropped=cmd.dropped + ("speech",))
+
+
+def _drop_speech_beside_stop(cmd: Command, agent: str) -> Command:
+    """Слова рядом со стопом поездки — лишнее поле, а не нарушение: об исходе стопа говорит код («Останавливаюсь.»,
+    «Я и так стою.» — ``knowledge.STOP_TOOL_PHRASES``), речь модели рядом с ним не прозвучит. Отказ
+    ``speech_with_actions`` стоил второго вызова модели, а робот всё это время ехал (rob_box_project#5863, стенд этажа
+    15.12.2026 11:21:04Z: «тормози» в пути — стоп отправлен через 1,99 с, у ответа без слов — через 0,93 с). Речь уходит
+    в ``dropped``, стоп исполняется сразу. Только когда действия команды — одни стопы поездки: рядом с другими
+    действиями речь судит ``speech_with_actions``, как раньше. У телеграм-агента речь — текст в чат, она законна."""
+    if not cmd.speech or not cmd.actions or agent == kn.TEXT_CHANNEL_AGENT:
+        return cmd
+    if any(a.tool != kn.STOP_TOOL for a in cmd.actions):
         return cmd
     return replace(cmd, speech=None, dropped=cmd.dropped + ("speech",))
 
