@@ -40,8 +40,8 @@
 #      и чекаут песочницы её знают; в конце on ceiling-camera на Vision Pi пересоздаётся с оверлеем
 #      docker/vision/compose.hil-ceiling.yaml (без usb_cam: кормушка и детектор меток на кадре сима, JPEG кадра
 #      для консоли — republish, #5887) и
-#      ждёт первую выдачу детектора /ceiling_camera/apriltag/detections. off возвращает боевую ceiling-camera
-#      вместе с остальными узлами Vision.
+#      ждёт первую выдачу детектора /ceiling_camera/apriltag/detections; JPEG для шлема без издателя —
+#      предупреждение, не отказ. off возвращает боевую ceiling-camera вместе с остальными узлами Vision.
 # off: сим гасится первым, затем на Main — Created-контейнеры MAIN_SIM_TIME (в т.ч. с
 #   hash-префиксом вроде abe6c83d1f0a_imu-filter) docker rm, иначе следующий recreate
 #   Conflict; дальше Vision и Sound `docker compose up -d --no-deps` тех же сервисов с
@@ -173,6 +173,8 @@ VISION_FACES_BEFORE="$HIL_REMOTE_DIR/vision.faces.before"
 VISION_CEILING_OVERLAY="$HIL_REMOTE_DIR/vision.hil-ceiling.yaml"
 VISION_CEILING=ceiling-camera
 VISION_CEILING_DETECTIONS=/ceiling_camera/apriltag/detections
+# JPEG кадра потолка для консоли площадки и шлема (#5887): на роботе тему отдаёт usb_cam, на стенде — republish оверлея.
+VISION_CEILING_JPEG=/ceiling_camera/image_raw/compressed
 # Строка журнала декодера о первом отданном кадре (scripts/hil/vision/camera_decoder.py: FIRST_FRAME_MARK).
 VISION_FIRST_FRAME_MARK="первый кадр"
 rpi() {  # rpi <host> <подкоманда> <аргументы>...
@@ -615,6 +617,14 @@ vision_ceiling_up() {
     fi
     tags=$(printf '%s\n' "$out" | grep -c -E '^[[:space:]-]*family:' || true)
     log "✅ потолочная камера работает на кадре сима: детектор выдал кадр, меток в нём $tags"
+    # JPEG для консоли и шлема (#5887): без издателя панель потолка в шлеме пустая, но детектор меток работает —
+    # предупреждение, не отказ.
+    if out=$(rsh "$HIL_VISION_HOST" "docker exec $(q "$VISION_CEILING") /ros_scripts/ros_tool.sh -t 20 bash -c $(q "source /opt/ros/humble/setup.bash && ros2 topic info $VISION_CEILING_JPEG")") \
+        && grep -q -E '^Publisher count: [1-9]' <<<"$out"; then
+        log "✅ JPEG потолка для консоли и шлема: $VISION_CEILING_JPEG объявлена"
+    else
+        log "⚠️  JPEG потолка $VISION_CEILING_JPEG без издателя — в шлеме панель потолка будет пустой (детектор меток работает); журнал: docker logs $VISION_CEILING на $HIL_VISION_HOST"
+    fi
 }
 
 # ── Песочница ─────────────────────────────────────────────────────────────
