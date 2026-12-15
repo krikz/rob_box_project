@@ -49,7 +49,8 @@ def test_robot_profile_path_and_env(monkeypatch):
     loaded = robot_profile.load()
     personality, operator = kn.resolve_wake_word_namespaces(str(CONFIG / "wake_words.yaml"))
     assert loaded.name == "РОББОКС" and list(loaded.wake_personality) == personality and "робот" in personality
-    assert list(loaded.wake_operator) == operator == ["тарс", "tars"]
+    assert list(loaded.wake_operator) == operator
+    assert operator[:2] == ["тарс", "tars"] and "старс" in operator  # искажения из логов шлема - #5891
 
 
 def test_robot_profile_is_strict(tmp_path, monkeypatch):

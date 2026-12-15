@@ -304,7 +304,7 @@ _SRC_WAKE = "wake"  # /audio/quest_wake → /avatar/stt/result (агент оп�
 # Вейк-слова — одна таблица rob_box_dialog (ADR-0150 PR-1/PR-5): адресация решает address, своих копий нет.
 from rob_box_dialog import address  # noqa: E402 — как соседние импорты после констант
 from rob_box_dialog import knowledge as kn  # noqa: E402
-from rob_box_voice.core.dialogue_text import has_wake_word, strip_wake_word  # noqa: E402
+from rob_box_voice.core import operator_wake  # noqa: E402 — #5891, фраза шлема → ТАРС
 
 
 def _run_recognition(node, audio_bytes: bytes, *, yandex_language=None, minimax_language=None, only=None):
@@ -572,6 +572,8 @@ class STTNode(Node):
         _profile = robot_profile.load(str(self.get_parameter("profile_path").value or ""))
         self.wake_words: list = list(_profile.wake_personality)
         self.operator_wake_words: list = list(_profile.wake_operator)
+        # #5891: до какого момента (monotonic) фраза шлема идёт ТАРС без слова вызова - после одиночного «тарс».
+        self._operator_followup_until: float = 0.0
         # #1990 — источник текущей обрабатываемой фразы (для barge-гейтов).
         self._active_source: str = _SRC_RESPEAKER
         # ADR-0076: последние STT-попытки (используется side-channel-сборщиком
@@ -1160,11 +1162,13 @@ class STTNode(Node):
         /avatar/command (source/client_id/text/ts_ms): обработчик супервизора
         на /avatar/stt/result — тот же, что на /avatar/command (04a §3.5).
         client_id сессии шлема stt_node не знает — привяжет шаг 5а/quest-слой.
+        Одиночное «тарс» команды не шлёт: следующая фраза шлема идёт ТАРС и без
+        слова вызова (``core.operator_wake``, #5891).
         """
-        # ADR-0076: site-channel для эмпирического сбора STT-семплов
-        # шлема. Никак не меняет маршрутизацию ниже — это side-channel.
-        text_lower = text.lower()
-        if not has_wake_word(text_lower, self.operator_wake_words):
+        routed = operator_wake.route(self, text, time.monotonic())
+        if routed.command is None:
+            # ADR-0076: side-channel для эмпирического сбора STT-семплов
+            # шлема. Никак не меняет маршрутизацию — это side-channel.
             # Длительность сегмента: пишем «от последней фразы до текущего
             # момента». self._phrase_started_at обнуляется между сегментами
             # в ``_process_audio`` (инициализируется при старте каждой
@@ -1173,22 +1177,18 @@ class STTNode(Node):
             _duration = (time.monotonic() - _started) if _started > 0 else 0.0
             _maybe_emit_tars_sample(
                 raw_text=text,
-                has_operator_wake=False,
+                has_operator_wake=routed.woke,
                 duration_s=_duration,
                 attempts=getattr(self, "_last_attempts", None),
                 operator_wake_words=self.operator_wake_words,
             )
-            self.get_logger().info(f"🔇 [wake] Нет operator-вейка в {text[:40]!r} — не маршрутизирую")
+            self.get_logger().info(routed.line)
             return
-        # Вейк найден — это НЕ семпл «не сработало», а нормальная публикация.
-        # В ADR §2.2 нет требования писать и успешные wake: для текущей задачи
-        # интересны «арс расскажи анекдот», а не «тарс расскажи анекдот».
-        stripped = strip_wake_word(text, self.operator_wake_words)
         payload = json.dumps(
             {
                 "source": "quest",
                 "client_id": "",
-                "text": stripped,
+                "text": routed.command,
                 "ts_ms": int(time.time() * 1000),
             },
             ensure_ascii=False,
@@ -1196,7 +1196,7 @@ class STTNode(Node):
         msg = String()
         msg.data = payload
         self.avatar_stt_result_pub.publish(msg)
-        self.get_logger().info(f"🎯 [wake] Operator wake → /avatar/stt/result: {stripped!r}" f" (was {text[:40]!r})")
+        self.get_logger().info(f"🎯 [wake] Operator wake → /avatar/stt/result: {routed.command!r} {routed.line}")
 
     def _maybe_speak_unclear(self) -> None:
         """Проговорить «Не расслышал, скажи ещё раз» при неясном результате.

@@ -357,13 +357,88 @@ class TestWakeRoute:
         ],
     )
     def test_wake_stt_distortions_do_not_match_today(self, misrecognition):
-        """На сегодняшнем wake-листе (``тарс``, ``tars``) STT-искажения
-        из микрофона шлема НЕ адресуют агента. Этот тест — freeze
-        baseline; если он упадёт, значит кто-то расширил wake-список
-        без эмпирической сводки (см. ADR-0076 §2.6) или изменил
-        has_wake_word (целевая §7.1)."""
+        """На голом wake-листе (``тарс``, ``tars``) STT-искажения
+        из микрофона шлема НЕ адресуют агента: роутер не угадывает
+        похожие слова сам. Искажения, найденные в логах шлема (сводка
+        #5891: «старс», «дарс», «тарас», «чарс», «торс»), живут в профиле
+        робота (``wake_words.yaml``), а не в роутере — их проверяет
+        ``test_issue_5891_operator_wake_slips.py``. Если этот тест упадёт,
+        значит изменили has_wake_word (целевая §7.1)."""
         node = _make_node()
         node._route_wake_result(misrecognition)
+        node.avatar_stt_result_pub.publish.assert_not_called()
+
+
+class TestWakeOnlyThenCommand:
+    """#5891: «тарс» отдельной фразой — пустую команду супервизору не шлём, а следующая фраза шлема идёт ТАРС.
+
+    Сеанс владельца 15.12.2026 15:51Z: «тарс» (0,66 с) → супервизор ``malformed_input: missing 'text' field``,
+    команда после паузы терялась — владелец повторял её со словом вызова через 7–8 с.
+    """
+
+    @staticmethod
+    def _clock(monkeypatch, t):
+        from rob_box_voice import stt_node as stt_node_module
+
+        monkeypatch.setattr(stt_node_module.time, "monotonic", lambda: t[0])
+
+    def test_wake_alone_sends_no_empty_command(self, monkeypatch):
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс")
+        node.avatar_stt_result_pub.publish.assert_not_called()
+
+    def test_phrase_after_wake_alone_goes_to_tars_without_the_wake(self, monkeypatch):
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс")
+        t[0] = 105.0
+        node._route_wake_result("покажи текущие задачи")
+        node.avatar_stt_result_pub.publish.assert_called_once()
+        payload = json.loads(node.avatar_stt_result_pub.publish.call_args[0][0].data)
+        assert payload["text"] == "покажи текущие задачи" and payload["source"] == "quest"
+
+    def test_only_one_phrase_follows_the_wake(self, monkeypatch):
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс")
+        node._route_wake_result("покажи логи")
+        node._route_wake_result("а это уже разговор рядом")
+        assert node.avatar_stt_result_pub.publish.call_count == 1
+
+    def test_window_after_wake_alone_expires(self, monkeypatch):
+        from rob_box_voice.core import operator_wake
+
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс")
+        t[0] = 100.0 + operator_wake.FOLLOWUP_S + 0.1
+        node._route_wake_result("покажи логи")
+        node.avatar_stt_result_pub.publish.assert_not_called()
+
+    def test_full_command_after_wake_alone_is_one_command(self, monkeypatch):
+        """Владелец повторил со словом вызова — одна команда, без слова вызова в тексте."""
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("тарс")
+        node._route_wake_result("тарс покажи текущие задачи")
+        node.avatar_stt_result_pub.publish.assert_called_once()
+        payload = json.loads(node.avatar_stt_result_pub.publish.call_args[0][0].data)
+        assert payload["text"] == "покажи текущие задачи"
+        node._route_wake_result("и ещё одно")
+        node.avatar_stt_result_pub.publish.assert_called_once()
+
+    def test_no_window_without_the_wake(self, monkeypatch):
+        t = [100.0]
+        self._clock(monkeypatch, t)
+        node = _make_node()
+        node._route_wake_result("робокс")
+        node._route_wake_result("покажи логи")
         node.avatar_stt_result_pub.publish.assert_not_called()
 
 
