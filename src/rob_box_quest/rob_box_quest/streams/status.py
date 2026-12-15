@@ -68,6 +68,15 @@ class StatusAggregator:
         """Видимость службы руля и режимов, как её сосчитал ``ServiceWatch`` (#5817)."""
         self.supervisor_service = str(state)
 
+    def link_health(self, now_monotonic: Optional[float] = None) -> dict[str, Any]:
+        """Слышен ли робот и видна ли служба руля — поле ``robot`` в ``/healthz`` консоли.
+
+        Его читает сторож площадки (#5847, ``docker/site/scripts/site_gate_watchdog.py``): связь шлюза с воротами
+        есть, а робот консоли не слышен или служба руля не видна — ворота перезапускаются. Админку роутера сторож
+        не опрашивает: её опрос во время объявлений вешает zenohd 1.10 (eclipse-zenoh/zenoh#2581).
+        """
+        return {"age_ms": self.robot_age_ms(now_monotonic), "supervisor_service": self.supervisor_service}
+
     def update_battery(
         self, pct: Optional[float] = None, volts: Optional[float] = None, primary: bool = False
     ) -> None:

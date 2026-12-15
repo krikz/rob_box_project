@@ -1,10 +1,13 @@
-"""Сторож ворот площадки (#5847): docker/site/scripts/site_gate_watchdog.py и его сервис в compose.site.yaml.
+"""Сторож площадки (#5847): docker/site/scripts/site_gate_watchdog.py и его сервис в compose.site.yaml.
 
-Беда, которую он лечит: сеанс шлюза робота у роутера площадки есть, темы идут, а служб робота у площадки нет — руль и
-цель с мостика не работают, и само это не проходит (15.12.2026, 06:08–06:42Z). Ошибиться сторожу можно в две стороны:
-промолчать, когда площадка осталась без служб, и дёргать ворота, когда беда не в связи (робот выключен, шлюз завис,
-сеть дребезжит) — каждый перезапуск ворот рвёт линк робота на секунды. Тесты держат обе стороны, частоту, предел
-попыток, строки журнала и то, что сервис в стеке смотрит туда же, куда настроены роутер и ворота.
+Две беды. Связь шлюза робота с воротами есть, а консоль робота не слышит или не видит его службу руля (15.12.2026,
+06:08–06:42Z) — лечит перезапуск ворот. Роутер площадки завис (zenohd 1.10 под опросом админки во время объявлений,
+eclipse-zenoh/zenoh#2581; 15.12.2026 13:25–13:45Z) — лечит перезапуск роутера.
+
+Ошибиться сторожу можно в две стороны: промолчать, когда площадка осталась без робота, и дёргать ворота или роутер,
+когда беда не здесь (робот выключен, шлюз завис, сеть дребезжит, консоль лежит) — каждый перезапуск рвёт линк робота.
+Тесты держат обе стороны, частоту, предел попыток, строки журнала, то, что админку роутера сторож не трогает, и то, что
+сервис в стеке смотрит туда же, куда настроены роутер, ворота и консоль.
 """
 
 from __future__ import annotations
@@ -25,30 +28,7 @@ SITE = REPO / "docker" / "site"
 SCRIPT = SITE / "scripts" / "site_gate_watchdog.py"
 COMPOSE = SITE / "compose.site.yaml"
 ROUTER_CONFIG = SITE / "config" / "zenoh_site_router.json5"
-
-SITE_ZID = "cbb59ec7348f0243e7ce6d5ea273f881"
-GATEWAY_ZID = "6530b8110e7f47cb2a77558835906a1a"
-OTHER_GATEWAY_ZID = "1f2e3d4c5b6a79881f2e3d4c5b6a7988"
-CONSOLE_ZID = "75e92fc53635ddb7ea28ca553cc731b0"
-MAIN_ZID = "e5e2f81de628bc3d351a3e7b0137916"
-SOUND_ZID = "bec0009ab962b4cf8a363c38a36839b9"
-
-ROBOT = "RBXU100001"
-EXECUTE = (
-    f"robots/{ROBOT}/0/supervisor/execute/rob_box_supervisor_msgs::srv::dds_::ExecuteCommand_/TypeHashNotSupported"
-)
-ARBITER = f"robots/{ROBOT}/0/avatar_arbiter/acquire_floor/rob_box_supervisor_msgs::srv::dds_::AcquireFloor_/TypeHashNotSupported"
-CONSOLE_PARAMETERS = [
-    f"robots/{ROBOT}/0/quest_node/{name}/rcl_interfaces::srv::dds_::{kind}_/TypeHashNotSupported"
-    for name, kind in (
-        ("describe_parameters", "DescribeParameters"),
-        ("get_parameter_types", "GetParameterTypes"),
-        ("get_parameters", "GetParameters"),
-        ("list_parameters", "ListParameters"),
-        ("set_parameters", "SetParameters"),
-        ("set_parameters_atomically", "SetParametersAtomically"),
-    )
-]
+QUEST = REPO / "src" / "rob_box_quest" / "rob_box_quest"
 
 
 def _load():
@@ -62,198 +42,162 @@ def _load():
 
 wd = _load()
 
+# /proc/net/tcp katana в сети хоста (формат ядра): слушающий ws-порт роутера, его конец соединения с воротами,
+# конец ворот, соединение консоли с tcp-портом роутера и чужое соединение.
+PROC_NET_TCP = """\
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:1D1A 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 4101 1 0000000000000000
+   1: 0100007F:1D1A 0100007F:A5C0 01 00000000:00000000 00:00000000 00000000     0        0 4102 1 0000000000000000
+   2: 0100007F:A5C0 0100007F:1D1A 01 00000000:00000000 00:00000000 00000000     0        0 4103 1 0000000000000000
+   3: 0100007F:1D17 0100007F:8822 01 00000000:00000000 00:00000000 00000000     0        0 4104 1 0000000000000000
+   4: 7A02A8C0:01BB 6502A8C0:D431 01 00000000:00000000 00:00000000 00000000     0        0 4105 1 0000000000000000
+   5: 0100007F:1D1A 0100007F:B000 06 00000000:00000000 00:00000000 00000000     0        0 4106 1 0000000000000000
+"""
+GATE_LINK = "127.0.0.1:42432"
 
-# --- ответы REST роутера площадки: как их отдаёт zenohd 1.10.2 (сняты на katana 15.12.2026) ---
 
-
-def _router_answer(*gateway_ports: int, gateway: str = GATEWAY_ZID, as_text: bool = False) -> list:
-    sessions = [
-        {
-            "links": [{"dst": "tcp/127.0.0.1:49098", "src": "tcp/127.0.0.1:7447"}],
-            "peer": CONSOLE_ZID,
-            "region": "south:0:peer",
-            "shm": False,
-            "weight": None,
-            "whatami": "peer",
-        }
-    ]
-    for port in gateway_ports:
-        sessions.append(
-            {
-                "links": [{"dst": f"ws/127.0.0.1:{port}", "src": "ws/127.0.0.1:7450"}],
-                "peer": gateway,
-                "region": "north",
-                "shm": False,
-                "weight": {"actual_weight": 100, "dst_weight": None, "src_weight": None},
-                "whatami": "router",
-            }
-        )
-    value = {
-        "locators": ["tcp/127.0.0.1:7447"],
-        "metadata": None,
-        "sessions": sessions,
-        "version": "v1.10.2",
-        "zid": SITE_ZID,
+def _healthz(age_ms: int = 40, service: str = "ok") -> dict:
+    return {
+        "status": "ok",
+        "sessions_active": 0,
+        "server_version": "0.1.0",
+        "robot": {"age_ms": age_ms, "supervisor_service": service},
     }
-    return [
-        {
-            "key": f"@/{SITE_ZID}/router",
-            "value": json.dumps(value) if as_text else value,
-            "encoding": "application/json",
-            "timestamp": None,
-        }
-    ]
 
 
-def _table(entries: dict[str, list[str]]) -> list:
-    return [
-        {
-            "key": f"@/{SITE_ZID}/router/queryable/{key}",
-            "value": {"clients": [], "peers": [CONSOLE_ZID] if routers == [SITE_ZID] else [], "routers": routers},
-            "encoding": "application/json",
-            "timestamp": None,
-        }
-        for key, routers in entries.items()
-    ]
+# --- соединения шлюзов из /proc/net/tcp ---
 
 
-def _console_only() -> dict[str, list[str]]:
-    return {key: [SITE_ZID] for key in CONSOLE_PARAMETERS}
+def test_gate_link_is_the_routers_end_of_an_established_connection_on_the_link_port() -> None:
+    """Слушающий сокет, конец ворот, соединение консоли и TIME_WAIT — не шлюзы."""
+    assert wd.parse_links(PROC_NET_TCP, 7450) == (GATE_LINK,)
 
 
-# --- разбор ответов ---
+def test_addresses_are_decoded_from_the_kernel_format() -> None:
+    assert wd._decode_address("0100007F:1D1A") == "127.0.0.1:7450"
+    assert wd._decode_address("7A02A8C0:01BB") == "192.168.2.122:443"
 
 
-def test_router_answer_gives_the_site_zid_and_the_gateway_session() -> None:
-    site_zid, gateways = wd.parse_router(_router_answer(50640), wd.DEFAULT_LINK)
-    assert site_zid == SITE_ZID
-    assert gateways == (f"{GATEWAY_ZID}@ws/127.0.0.1:50640",), "сеанс консоли (peer по tcp) — не шлюз"
+def test_no_gateway_means_no_link_and_two_gateways_mean_two() -> None:
+    header = PROC_NET_TCP.splitlines()[0]
+    assert wd.parse_links(header + "\n", 7450) == ()
+    second = "   6: 0100007F:1D1A 0100007F:C000 01 00000000:00000000 00:00000000 00000000 0 0 4107 1 0\n"
+    assert len(wd.parse_links(PROC_NET_TCP + second, 7450)) == 2
 
 
-def test_router_value_may_come_as_json_text() -> None:
-    assert wd.parse_router(_router_answer(50640, as_text=True), wd.DEFAULT_LINK)[1] == (
-        f"{GATEWAY_ZID}@ws/127.0.0.1:50640",
-    )
+# --- /healthz консоли ---
 
 
-def test_router_without_gateways_has_no_sessions_on_the_gate_link() -> None:
-    assert wd.parse_router(_router_answer(), wd.DEFAULT_LINK) == (SITE_ZID, ())
-    assert wd.parse_router(_router_answer(50640), "ws/127.0.0.1:17450") == (SITE_ZID, ())
+def test_console_health_gives_the_robot_age_and_the_service_state() -> None:
+    assert wd.parse_console_health(_healthz(1234, "missing")) == (1234, "missing")
 
 
 @pytest.mark.parametrize(
     "payload",
-    [[], [{}, {}], "router", [{"key": "@/x/router", "value": {"zid": SITE_ZID}}], [{"value": "не json"}]],
-    ids=["пусто", "две записи", "строка", "нет sessions", "битый текст"],
-)
-def test_router_answer_out_of_shape_is_an_error(payload: object) -> None:
-    with pytest.raises(ValueError):
-        wd.parse_router(payload, wd.DEFAULT_LINK)
-
-
-def test_robot_services_are_the_ones_from_robot_routers() -> None:
-    table = _table({EXECUTE: [SOUND_ZID], ARBITER: [SOUND_ZID], **_console_only()})
-    assert wd.parse_queryables(table, SITE_ZID, ROBOT, wd.DEFAULT_SERVICE) == (2, True)
-
-
-def test_site_with_only_its_own_services_sees_no_robot() -> None:
-    """Случай 15.12.2026, 06:08–06:42Z: у площадки 6 служб из 467 — служба параметров узла консоли, и всё."""
-    assert wd.parse_queryables(_table(_console_only()), SITE_ZID, ROBOT, wd.DEFAULT_SERVICE) == (0, False)
-    assert wd.parse_queryables([], SITE_ZID, ROBOT, wd.DEFAULT_SERVICE) == (0, False)
-
-
-def test_service_declared_by_the_robot_and_the_site_is_still_the_robots() -> None:
-    table = _table({EXECUTE: [SITE_ZID, MAIN_ZID]})
-    assert wd.parse_queryables(table, SITE_ZID, ROBOT, wd.DEFAULT_SERVICE) == (1, True)
-
-
-@pytest.mark.parametrize(
-    "key",
     [
-        f"robots/{ROBOT}/0/supervisor/execute_batch/T/H",
-        f"robots/{ROBOT}/0/other/supervisor/execute/T/H",
-        f"robots/{ROBOT}/0/supervisor/T/H",
-        "robots/RBXU100002/0/supervisor/execute/T/H",
+        {"status": "ok", "sessions_active": 0},
+        {"robot": {"age_ms": "12", "supervisor_service": "ok"}},
+        {"robot": {"age_ms": True, "supervisor_service": "ok"}},
+        {"robot": {"age_ms": 12}},
+        ["robot"],
     ],
-    ids=["другая служба", "другой узел", "узел без службы", "другой робот"],
+    ids=["консоль без поля robot", "возраст строкой", "возраст bool", "без службы", "список"],
 )
-def test_service_match_is_exact(key: str) -> None:
-    count, visible = wd.parse_queryables(_table({key: [SOUND_ZID]}), SITE_ZID, ROBOT, wd.DEFAULT_SERVICE)
-    assert (count, visible) == (1, False)
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [{}, "[]", [{"key": "robots/x"}], [{"key": f"@/{SITE_ZID}/router/subscriber/robots/x"}], [None]],
-    ids=["объект", "строка", "ключ без админки", "подписка вместо службы", "None"],
-)
-def test_table_out_of_shape_is_an_error_not_an_empty_table(payload: object) -> None:
+def test_console_health_out_of_shape_is_an_error(payload: object) -> None:
     with pytest.raises(ValueError):
-        wd.parse_queryables(payload, SITE_ZID, ROBOT, wd.DEFAULT_SERVICE)
+        wd.parse_console_health(payload)
 
 
-def test_observe_asks_the_router_about_this_robot_only() -> None:
+# --- опрос ---
+
+
+class FakeRouter:
+    container = "zenoh-site-router"
+
+    def __init__(self, health: str = "healthy", error: Exception | None = None) -> None:
+        self._health = health
+        self._error = error
+
+    def health(self) -> str:
+        if self._error is not None:
+            raise self._error
+        return self._health
+
+
+def test_observe_reads_links_console_and_router_without_the_router_admin_space() -> None:
     asked = []
 
     def fetch(url: str, timeout: float) -> object:
-        asked.append((url, timeout))
-        return _router_answer(50640) if url.endswith("/@/local/router") else _table({EXECUTE: [SOUND_ZID]})
+        asked.append(url)
+        return _healthz(55, "ok")
 
-    seen = wd.observe("http://127.0.0.1:8002", ROBOT, wd.DEFAULT_SERVICE, wd.DEFAULT_LINK, fetch=fetch)
-    assert seen == wd.Observation(
-        gateways=(f"{GATEWAY_ZID}@ws/127.0.0.1:50640",), robot_services=1, service_visible=True
-    )
-    assert [url for url, _ in asked] == [
-        "http://127.0.0.1:8002/@/local/router",
-        f"http://127.0.0.1:8002/@/*/router/queryable/robots/{ROBOT}/**",
-    ]
-    assert all(timeout <= 10 for _, timeout in asked), "опрос не должен висеть дольше шага сторожа"
+    seen = wd.observe(wd.Config(), FakeRouter("healthy"), fetch=fetch, read_text=lambda path: PROC_NET_TCP)
+    assert seen == wd.Observation(links=(GATE_LINK,), robot_age_ms=55, supervisor_service="ok", router_health="healthy")
+    assert asked == ["http://127.0.0.1:8766/healthz"]
 
 
-@pytest.mark.parametrize(
-    "failure",
-    [ConnectionRefusedError("refused"), TimeoutError("timed out"), ValueError("Expecting value")],
-    ids=["отказ", "таймаут", "не JSON"],
-)
-def test_observe_turns_failures_into_an_error(failure: Exception) -> None:
+def test_observe_turns_every_failure_into_an_error_field() -> None:
     def fetch(url: str, timeout: float) -> object:
-        raise failure
+        raise ConnectionRefusedError("refused")
 
-    seen = wd.observe("http://127.0.0.1:8002", ROBOT, wd.DEFAULT_SERVICE, wd.DEFAULT_LINK, fetch=fetch)
-    assert seen.error is not None and type(failure).__name__ in seen.error
-    assert not seen.gateways and not seen.service_visible
+    def read_text(path: str) -> str:
+        raise PermissionError("denied")
+
+    seen = wd.observe(wd.Config(), FakeRouter(error=wd.GateError("HTTP 404")), fetch=fetch, read_text=read_text)
+    assert "PermissionError" in seen.links_error and "ConnectionRefusedError" in seen.console_error
+    assert seen.router_health is None and "HTTP 404" in seen.router_error
 
 
-# --- решение сторожа: мир «связь есть, служб нет» с опросом раз в 5 с ---
+def test_router_without_healthcheck_or_stopped_is_unknown() -> None:
+    for state in ("none", "stopped"):
+        seen = wd.observe(
+            wd.Config(), FakeRouter(state), fetch=lambda u, t: _healthz(), read_text=lambda p: PROC_NET_TCP
+        )
+        assert seen.router_health is None and state in seen.router_error
+
+
+# --- решение сторожа: мир с опросом раз в 5 с ---
 
 
 class World:
-    """Роутер площадки глазами сторожа. Перезапуск ворот: 10 с без сеанса, потом новый сеанс (новый порт).
+    """Площадка глазами сторожа. Перезапуск ворот: 10 с без соединения, потом новое (новый порт ворот).
 
-    heal_on=k — после k-го перезапуска служба робота возвращается через 25 с; visible — промежутки времени, когда
-    служба видна сама (робот здоров или его вылечил человек).
+    heal_on=k — после k-го перезапуска ворот робот снова слышен через 25 с; healthy — промежутки, когда робот слышен
+    и служба видна сама; trouble — какая беда в остальное время: робот молчит или служба не видна.
     """
 
-    def __init__(self, heal_on: int | None = None, visible: tuple[tuple[float, float], ...] = (), gateway_from=0.0):
+    def __init__(
+        self,
+        heal_on: int | None = None,
+        healthy: tuple[tuple[float, float], ...] = (),
+        link_from: float = 0.0,
+        trouble: str = "silent",
+    ) -> None:
         self.port = 50000
         self.down_until = -1.0
         self.restarts: list[float] = []
         self.heal_on = heal_on
         self.healed_at: float | None = None
-        self.visible = visible
-        self.gateway_from = gateway_from
+        self.healthy = healthy
+        self.link_from = link_from
+        self.trouble = trouble
+
+    def robot_ok(self, now: float) -> bool:
+        return (self.healed_at is not None and now >= self.healed_at) or any(a <= now < b for a, b in self.healthy)
 
     def look(self, now: float) -> object:
-        if now < self.down_until or now < self.gateway_from:
-            return wd.Observation()
-        visible = (self.healed_at is not None and now >= self.healed_at) or any(a <= now < b for a, b in self.visible)
+        linked = now >= self.link_from and now >= self.down_until
+        links = (f"127.0.0.1:{self.port}",) if linked else ()
+        if self.robot_ok(now):
+            return wd.Observation(links=links, robot_age_ms=40, supervisor_service="ok", router_health="healthy")
+        if self.trouble == "missing":
+            return wd.Observation(links=links, robot_age_ms=40, supervisor_service="missing", router_health="healthy")
         return wd.Observation(
-            gateways=(f"{GATEWAY_ZID}@ws/127.0.0.1:{self.port}",),
-            robot_services=446 if visible else 0,
-            service_visible=visible,
+            links=links, robot_age_ms=int(now * 1000) + 60000, supervisor_service="unknown", router_health="healthy"
         )
 
-    def restart(self, now: float) -> None:
+    def act(self, now: float, action: str) -> None:
+        assert action == wd.ACTION_GATE
         self.restarts.append(now)
         self.port += 1
         self.down_until = now + 10
@@ -261,53 +205,58 @@ class World:
             self.healed_at = now + 25
 
 
-def _drive(world: World, until: float, settings: object | None = None, poll: float = 5.0) -> list[tuple[float, str]]:
-    watchdog = wd.Watchdog(settings or wd.Settings(), wd.DEFAULT_SERVICE)
+def _drive(world, until: float, settings=None, poll: float = 5.0) -> list[tuple[float, str]]:
+    watchdog = wd.Watchdog(settings or wd.Settings())
     lines = []
     now = 0.0
     while now <= until:
         verdict = watchdog.step(now, world.look(now))
         lines.extend((now, line) for line in verdict.lines)
-        if verdict.restart:
-            world.restart(now)
+        if verdict.action is not None:
+            world.act(now, verdict.action)
         now += poll
     return lines
 
 
 def test_healthy_link_is_never_touched_and_reported_every_ten_minutes() -> None:
-    world = World(visible=((0.0, 1e9),))
+    world = World(healthy=((0.0, 1e9),))
     lines = _drive(world, 3600)
     assert world.restarts == []
     assert [at for at, _ in lines] == [0, 600, 1200, 1800, 2400, 3000, 3600]
-    assert "служба supervisor/execute робота видна: служб робота у площадки 446" in lines[0][1]
-    assert "виден 600 с" in lines[1][1]
+    assert lines[0][1].startswith("робот слышен (одометрия 40 мс назад), служба руля видна")
+    assert "соединение шлюза видно 600 с" in lines[1][1]
 
 
-def test_stuck_link_gets_the_gate_restarted_after_a_minute_and_heals() -> None:
-    """Случай 15.12.2026: сеанс шлюза есть, служб робота нет. Перезапуск — через 60 с, а не через 34 минуты."""
+def test_link_without_robot_gets_the_gate_restarted_after_a_minute_and_heals() -> None:
+    """Случай 15.12.2026 06:08Z: соединение ворот живо, робота консоль не слышит. Перезапуск — через 60 с, не 34 мин."""
     world = World(heal_on=1)
     lines = _drive(world, 900)
     assert world.restarts == [60]
     restart_line = next(line for at, line in lines if at == 60)
-    assert "перезапускаю ворота (попытка 1 из 3)" in restart_line
-    assert "нет у площадки 60 с, сеанс шлюза виден 60 с (служб робота у площадки 0)" in restart_line
-    healed = [line for at, line in lines if "снова видна" in line]
-    assert healed == [
-        "служба supervisor/execute робота снова видна через 25 с после перезапуска ворот (попытка 1);"
-        " служб робота у площадки 446"
-    ]
+    assert restart_line.startswith("робот молчит (одометрия ")
+    assert "60 с, соединение шлюза видно 60 с — перезапускаю ворота (попытка 1 из 3)" in restart_line
+    healed = [line for _, line in lines if "снова слышен" in line]
+    assert healed == ["робот снова слышен и служба руля видна через 25 с после перезапуска ворот (попытка 1)"]
 
 
-def test_normal_reconnect_is_not_a_stuck_link() -> None:
-    """Связь открылась, объявления дошли за 15 с (стенд: все поднимались за ≤ 15 с) — сторож молчит."""
-    world = World(visible=((15.0, 1e9),))
+def test_missing_service_with_a_heard_robot_also_gets_the_gate_restarted() -> None:
+    """Случай 14.12.2026: темы идут, а службы руля у площадки нет (#5772, #5817)."""
+    world = World(heal_on=1, trouble="missing")
+    lines = _drive(world, 600)
+    assert world.restarts == [60]
+    assert any(line.startswith("служба руля supervisor/execute консоли не видна 60 с") for _, line in lines)
+
+
+def test_normal_reconnect_is_not_trouble() -> None:
+    """Связь открылась, робот слышен через 15 с (стенд: все службы за ≤ 15 с) — ворота не трогаем."""
+    world = World(healthy=((15.0, 1e9),))
     lines = _drive(world, 600)
     assert world.restarts == []
-    assert "жду" in lines[0][1] and "видна" in lines[1][1]
+    assert "жду" in lines[0][1] and "робот слышен" in lines[1][1]
 
 
-def test_flapping_gateway_is_never_restarted() -> None:
-    """Сеанс шлюза живёт по 20 с (Wi-Fi рвётся): ворота тут ни при чём, перезапуск только добавит обрывов."""
+def test_flapping_link_is_never_restarted() -> None:
+    """Соединение живёт по 20 с (Wi-Fi рвётся): ворота тут ни при чём, перезапуск только добавит обрывов."""
 
     class Flapping(World):
         def look(self, now: float) -> object:
@@ -320,18 +269,18 @@ def test_flapping_gateway_is_never_restarted() -> None:
     assert len(lines) <= 4, lines
 
 
-def test_without_a_gateway_session_only_the_journal_speaks() -> None:
+def test_without_a_link_only_the_journal_speaks() -> None:
     """Робот выключен или шлюз завис (как 09:46–11:09Z 15.12): ворота не трогаем, пишем причину и как лечить."""
-    world = World(gateway_from=1e9)
+    world = World(link_from=1e9)
     lines = _drive(world, 3600)
     assert world.restarts == []
     assert [at for at, _ in lines] == [0, 600, 1200, 1800, 2400, 3000, 3600]
-    assert "нет сеанса шлюза робота" in lines[0][1] and "docker restart zenoh-site-gateway" in lines[0][1]
+    assert "нет связи шлюза робота с воротами" in lines[0][1] and "docker restart zenoh-site-gateway" in lines[0][1]
 
 
-def test_silence_is_counted_only_while_the_gateway_session_lives() -> None:
-    """Робот включился через 5 минут: его службам даётся минута от появления сеанса, а не от старта сторожа."""
-    world = World(gateway_from=300.0)
+def test_trouble_is_counted_only_while_the_link_lives() -> None:
+    """Робот включился через 5 минут: ему даётся минута от появления соединения, а не от старта сторожа."""
+    world = World(link_from=300.0)
     _drive(world, 400)
     assert world.restarts == [360]
 
@@ -342,37 +291,87 @@ def test_restarts_are_spaced_limited_and_then_a_human_is_called() -> None:
     assert world.restarts == [60, 360, 660], "не чаще раза в 5 минут и не больше трёх раз на одну беду"
     gave_up = [at for at, line in lines if "нужен человек" in line]
     assert gave_up == [730, 1330, 1930, 2530, 3130]
-    assert "3 перезапуска ворот её не вернули" in next(line for at, line in lines if at == 730)
-    cooldown = [line for _, line in lines if "не раньше чем через" in line]
-    assert cooldown and all("служб робота у площадки 0" in line for line in cooldown)
+    assert "3 перезапуска ворот не помогли" in next(line for at, line in lines if at == 730)
+    assert any("следующий перезапуск ворот не раньше чем через" in line for _, line in lines)
 
 
 def test_new_trouble_after_recovery_gets_fresh_attempts() -> None:
-    """Беда кончилась (человек перезапустил шлюз, служба видна) — следующая беда снова получает три попытки."""
-    world = World(visible=((1000.0, 2000.0),))
+    """Беда кончилась (человек перезапустил шлюз, робот слышен) — следующая беда снова получает три попытки."""
+    world = World(healthy=((1000.0, 2000.0),))
     _drive(world, 3600)
     assert world.restarts == [60, 360, 660, 2060, 2360, 2660]
 
 
+def _steps(observations: list, settings=None) -> list:
+    watchdog = wd.Watchdog(settings or wd.Settings())
+    return [watchdog.step(float(index * 5), seen) for index, seen in enumerate(observations)]
+
+
 def test_several_gateways_are_never_cut_together() -> None:
-    watchdog = wd.Watchdog(wd.Settings(), wd.DEFAULT_SERVICE)
-    two = wd.Observation(gateways=(f"{GATEWAY_ZID}@ws/127.0.0.1:1", f"{OTHER_GATEWAY_ZID}@ws/127.0.0.1:2"))
-    verdicts = [watchdog.step(float(now), two) for now in range(0, 900, 5)]
-    assert not any(verdict.restart for verdict in verdicts)
+    two = wd.Observation(
+        links=("127.0.0.1:1", "127.0.0.1:2"), robot_age_ms=-1, supervisor_service="unknown", router_health="healthy"
+    )
+    verdicts = _steps([two] * 180)
+    assert not any(verdict.action for verdict in verdicts)
+    assert verdicts[0].lines == ["соединений шлюзов с воротами 2: перезапуск ворот оборвал бы все — только журнал"]
+
+
+def test_without_the_console_the_gate_is_not_touched_blindly() -> None:
+    blind = wd.Observation(links=(GATE_LINK,), console_error="ConnectionRefusedError: refused", router_health="healthy")
+    verdicts = _steps([blind] * 180)
+    assert not any(verdict.action for verdict in verdicts)
+    assert "консоль не ответила (ConnectionRefusedError: refused)" in verdicts[0].lines[0]
+
+
+def test_unreadable_links_are_not_a_reason_to_act() -> None:
+    blind = wd.Observation(
+        links_error="соединения шлюзов не прочитаны: PermissionError",
+        robot_age_ms=-1,
+        supervisor_service="unknown",
+        router_health="healthy",
+    )
+    verdicts = _steps([blind] * 180)
+    assert not any(verdict.action for verdict in verdicts)
+
+
+def test_stalled_router_is_restarted_after_a_minute_and_the_gate_waits() -> None:
+    """Случай 15.12.2026 13:25Z: healthcheck роутера unhealthy, робот консоли не слышен — виноват роутер, не ворота."""
+    stalled = wd.Observation(
+        links=(GATE_LINK,), robot_age_ms=600000, supervisor_service="unknown", router_health="unhealthy"
+    )
+    starting = wd.Observation(links=(), robot_age_ms=600000, supervisor_service="unknown", router_health="starting")
+    healthy = wd.Observation(links=(GATE_LINK,), robot_age_ms=40, supervisor_service="ok", router_health="healthy")
+    verdicts = _steps([stalled] * 13 + [starting] * 3 + [healthy] * 3)
+    actions = [(index * 5, verdict.action) for index, verdict in enumerate(verdicts) if verdict.action]
+    assert actions == [(60, wd.ACTION_ROUTER)], "только роутер и только через минуту"
     lines = [line for verdict in verdicts for line in verdict.lines]
-    assert lines[0] == "шлюзов у роутера площадки 2: перезапуск ворот оборвал бы все — только журнал"
+    assert "роутер площадки не отвечает на healthcheck 60 с — перезапускаю роутер (попытка 1 из 3)" in lines
+    assert "роутер снова здоров через 20 с после перезапуска (попытка 1)" in lines
 
 
-def test_router_that_does_not_answer_is_not_a_reason_to_touch_the_gate() -> None:
-    watchdog = wd.Watchdog(wd.Settings(), wd.DEFAULT_SERVICE)
-    broken = wd.Observation(error="ConnectionRefusedError: refused")
-    verdicts = [watchdog.step(float(now), broken) for now in range(0, 900, 5)]
-    assert not any(verdict.restart for verdict in verdicts)
-    lines = [line for verdict in verdicts for line in verdict.lines]
-    assert len(lines) == 2 and "REST роутера площадки не ответил (ConnectionRefusedError: refused)" in lines[0]
+def test_router_restarts_are_spaced_and_limited_too() -> None:
+    stalled = wd.Observation(
+        links=(GATE_LINK,), robot_age_ms=-1, supervisor_service="unknown", router_health="unhealthy"
+    )
+    verdicts = _steps([stalled] * 720)
+    actions = [index * 5 for index, verdict in enumerate(verdicts) if verdict.action == wd.ACTION_ROUTER]
+    assert actions == [60, 360, 660]
+    assert not any(verdict.action == wd.ACTION_GATE for verdict in verdicts)
 
 
-# --- ворота через Docker Engine API ---
+def test_unknown_router_health_does_not_block_the_gate_logic() -> None:
+    unknown = wd.Observation(
+        links=(GATE_LINK,),
+        robot_age_ms=-1,
+        supervisor_service="unknown",
+        router_error="контейнер zenoh-site-router: none",
+    )
+    verdicts = _steps([unknown] * 13)
+    assert verdicts[12].action == wd.ACTION_GATE
+    assert "состояние роутера неизвестно (контейнер zenoh-site-router: none)" in verdicts[0].lines[0]
+
+
+# --- контейнеры через Docker Engine API ---
 
 
 class FakeResponse:
@@ -399,46 +398,60 @@ class FakeConnection:
         self._journal.append("close")
 
 
-def _gate(status: int, body: bytes = b"") -> tuple[object, list]:
+def _container(name: str, status: int, body: bytes = b"") -> tuple:
     journal: list = []
-    return wd.DockerGate("zenoh-site-gate", connect=lambda: FakeConnection(journal, status, body)), journal
+    return wd.DockerContainer(name, connect=lambda: FakeConnection(journal, status, body)), journal
 
 
-def test_gate_commands_go_to_the_named_container_only() -> None:
-    gate, journal = _gate(204)
+def test_container_commands_go_to_the_named_container_only() -> None:
+    gate, journal = _container("zenoh-site-gate", 204)
     gate.stop()
     gate.start()
-    assert journal == [
+    gate.restart()
+    assert [entry for entry in journal if entry != "close"] == [
         ("POST", f"/containers/zenoh-site-gate/stop?t={wd.STOP_WAIT_S}"),
-        "close",
         ("POST", "/containers/zenoh-site-gate/start"),
-        "close",
+        ("POST", f"/containers/zenoh-site-gate/restart?t={wd.STOP_WAIT_S}"),
     ]
-    running, _ = _gate(200, json.dumps({"State": {"Running": True}}).encode())
-    assert running.running() is True
+    assert journal.count("close") == 3, "соединение с Docker закрывается после каждого вызова"
 
 
-def test_gate_already_stopped_or_started_is_fine() -> None:
-    gate, _ = _gate(304)
+@pytest.mark.parametrize(
+    "state,health",
+    [
+        ({"Running": True, "Health": {"Status": "unhealthy"}}, "unhealthy"),
+        ({"Running": True, "Health": {"Status": "healthy"}}, "healthy"),
+        ({"Running": True}, "none"),
+        ({"Running": False, "Health": {"Status": "unhealthy"}}, "stopped"),
+    ],
+)
+def test_container_health_comes_from_its_state(state: dict, health: str) -> None:
+    router, _ = _container("zenoh-site-router", 200, json.dumps({"State": state}).encode())
+    assert router.health() == health
+
+
+def test_already_stopped_or_started_is_fine() -> None:
+    gate, _ = _container("zenoh-site-gate", 304)
     gate.stop()
     gate.start()
 
 
 @pytest.mark.parametrize("status", [404, 409, 500])
 def test_docker_refusal_is_an_error(status: int) -> None:
-    gate, journal = _gate(status, b'{"message":"No such container: zenoh-site-gate"}')
+    gate, journal = _container("zenoh-site-gate", status, b'{"message":"No such container"}')
     with pytest.raises(wd.GateError, match=str(status)):
         gate.stop()
-    assert journal[-1] == "close", "соединение с Docker закрывается и после отказа"
+    assert journal[-1] == "close"
 
 
 class FakeGate:
     container = "zenoh-site-gate"
 
-    def __init__(self, stop_fails: bool = False, start_failures: int = 0) -> None:
+    def __init__(self, stop_fails: bool = False, start_failures: int = 0, restart_fails: bool = False) -> None:
         self.calls: list[str] = []
         self._stop_fails = stop_fails
         self._start_failures = start_failures
+        self._restart_fails = restart_fails
 
     def stop(self) -> None:
         self.calls.append("stop")
@@ -451,8 +464,13 @@ class FakeGate:
             self._start_failures -= 1
             raise ConnectionRefusedError("docker.sock")
 
+    def restart(self) -> None:
+        self.calls.append("restart")
+        if self._restart_fails:
+            raise wd.GateError("HTTP 500")
 
-def test_restart_is_stop_pause_start() -> None:
+
+def test_gate_restart_is_stop_pause_start() -> None:
     gate, sleeps, lines = FakeGate(), [], []
     assert wd.restart_gate(gate, 4.0, lines.append, sleep=sleeps.append, clock=iter([0.0, 0.8]).__next__)
     assert gate.calls == ["stop", "start"]
@@ -460,18 +478,11 @@ def test_restart_is_stop_pause_start() -> None:
     assert lines == ["ворота zenoh-site-gate перезапущены: остановлены за 0.8 с, пауза 4 с, запущены"]
 
 
-def test_failed_start_is_retried_and_then_called_out_loudly() -> None:
-    gate, sleeps, lines = FakeGate(start_failures=99), [], []
-    assert not wd.restart_gate(gate, 4.0, lines.append, sleep=sleeps.append, clock=iter([0.0, 1.0]).__next__)
+def test_failed_gate_start_is_retried_and_then_called_out_loudly() -> None:
+    gate, lines = FakeGate(start_failures=99), []
+    assert not wd.restart_gate(gate, 4.0, lines.append, sleep=lambda _: None, clock=iter([0.0, 1.0]).__next__)
     assert gate.calls == ["stop", "start", "start", "start"]
     assert "docker start zenoh-site-gate" in lines[-1] and "НЕ ЗАПУЩЕНЫ" in lines[-1]
-
-
-def test_start_that_fails_once_is_recovered() -> None:
-    gate, lines = FakeGate(start_failures=1), []
-    assert wd.restart_gate(gate, 4.0, lines.append, sleep=lambda _: None, clock=iter([0.0, 1.0]).__next__)
-    assert gate.calls == ["stop", "start", "start"]
-    assert "перезапущены" in lines[-1]
 
 
 def test_gate_that_did_not_stop_is_not_started_again() -> None:
@@ -479,6 +490,14 @@ def test_gate_that_did_not_stop_is_not_started_again() -> None:
     assert not wd.restart_gate(gate, 4.0, lines.append, sleep=lambda _: None, clock=iter([0.0]).__next__)
     assert gate.calls == ["stop"]
     assert "не остановились" in lines[0]
+
+
+def test_router_restart_says_what_happened() -> None:
+    router, lines = FakeGate(), []
+    assert wd.restart_router(router, lines.append)
+    failing, failed_lines = FakeGate(restart_fails=True), []
+    assert not wd.restart_router(failing, failed_lines.append)
+    assert lines[-1].endswith("перезапущен") and "docker restart" in failed_lines[-1]
 
 
 # --- цикл ---
@@ -498,55 +517,72 @@ class StopAfter:
 
 
 @pytest.mark.parametrize("mode", ["restart", "log"])
-def test_loop_restarts_only_in_restart_mode(mode: str, tmp_path: Path) -> None:
+def test_loop_acts_only_in_restart_mode(mode: str, tmp_path: Path) -> None:
     config = wd.Config(
-        robot_id=ROBOT,
-        mode=mode,
-        heartbeat=str(tmp_path / "alive"),
-        settings=wd.Settings(session_min_s=5, silence_s=10),
+        mode=mode, heartbeat=str(tmp_path / "alive"), settings=wd.Settings(session_min_s=5, silence_s=10)
     )
     times = iter(float(now) for now in range(0, 1000, 5))
-    stuck = wd.Observation(gateways=(f"{GATEWAY_ZID}@ws/127.0.0.1:50640",))
-    restarts, lines = [], []
+    stuck = wd.Observation(links=(GATE_LINK,), robot_age_ms=-1, supervisor_service="unknown", router_health="healthy")
+    gate, router, lines = FakeGate(), FakeGate(), []
     wd.run(
         config,
-        gate=None,
-        stop=StopAfter(4),
+        gate,
+        router,
+        StopAfter(4),
         log=lines.append,
         look=lambda: stuck,
         clock=times.__next__,
-        restart=lambda gate, hold, log: restarts.append(hold) or True,
+        do=lambda action: wd.act(
+            config, action, gate, router, lines.append, restart_gate_fn=lambda g, h, log: g.calls.append(f"gate {h:g}")
+        ),
     )
-    assert restarts == ([4.0] if mode == "restart" else [])
+    assert gate.calls == (["gate 4"] if mode == "restart" else [])
+    assert router.calls == []
     assert any("перезапускаю ворота (попытка 1 из 3)" in line for line in lines)
     assert any("режим log" in line for line in lines) == (mode == "log")
     assert (tmp_path / "alive").is_file(), "по этому файлу healthcheck видит, что цикл жив"
 
 
+def test_router_action_goes_to_the_router() -> None:
+    gate, router, lines = FakeGate(), FakeGate(), []
+    wd.act(wd.Config(), wd.ACTION_ROUTER, gate, router, lines.append)
+    assert router.calls == ["restart"] and gate.calls == []
+
+
 # --- окружение и стек ---
 
 
+def _services() -> dict:
+    return yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+
+
+def _environment(service: dict) -> dict[str, str]:
+    return dict(str(item).partition("=")[::2] for item in service["environment"])
+
+
 def test_defaults_point_where_the_site_stack_is() -> None:
-    config = wd.Config.from_env({"ROBOT_ID": ROBOT})
-    router = ROUTER_CONFIG.read_text(encoding="utf-8")
-    assert f'"{config.link}"' in router, "сеансы шлюзов роботов — на линке ворот роутера площадки"
-    assert config.rest == "http://" + re.search(r'rest: \{ http_port: "([0-9.:]+)" \}', router).group(1)
-    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    config = wd.Config.from_env({})
+    router_config = ROUTER_CONFIG.read_text(encoding="utf-8")
+    assert f'"ws/127.0.0.1:{config.link_port}"' in router_config, "соединения шлюзов — на ws-порту роутера"
+    services = _services()
     assert config.gate == services["zenoh-site-gate"]["container_name"]
-    assert (config.mode, config.service, config.poll_s, config.hold_s) == ("restart", "supervisor/execute", 5.0, 4.0)
-    assert config.settings == wd.Settings(session_min_s=30, silence_s=60, cooldown_s=300, max_attempts=3)
+    assert config.router == services["zenoh-site-router"]["container_name"]
+    quest_ws_port = re.fullmatch(r"\$\{QUEST_WS_PORT:-(\d+)\}", _environment(services["quest"])["WS_PORT"])
+    assert quest_ws_port and config.console_health == f"http://127.0.0.1:{quest_ws_port.group(1)}/healthz"
+    assert (config.mode, config.poll_s, config.hold_s) == ("restart", 5.0, 4.0)
+    assert config.settings == wd.Settings()
 
 
 @pytest.mark.parametrize(
     "environment,variable",
     [
-        ({}, "ROBOT_ID"),
-        ({"ROBOT_ID": "RBX U1"}, "ROBOT_ID"),
-        ({"ROBOT_ID": ROBOT, "SITE_WATCHDOG_MODE": "dry"}, "SITE_WATCHDOG_MODE"),
-        ({"ROBOT_ID": ROBOT, "SITE_WATCHDOG_SERVICE": "supervisor/execute/**"}, "SITE_WATCHDOG_SERVICE"),
-        ({"ROBOT_ID": ROBOT, "SITE_WATCHDOG_SILENCE_S": "минута"}, "SITE_WATCHDOG_SILENCE_S"),
-        ({"ROBOT_ID": ROBOT, "SITE_WATCHDOG_COOLDOWN_S": "0"}, "SITE_WATCHDOG_COOLDOWN_S"),
-        ({"ROBOT_ID": ROBOT, "SITE_WATCHDOG_MAX_ATTEMPTS": "2.5"}, "SITE_WATCHDOG_MAX_ATTEMPTS"),
+        ({"SITE_WATCHDOG_MODE": "dry"}, "SITE_WATCHDOG_MODE"),
+        ({"SITE_CONSOLE_HEALTH_URL": "http://192.168.2.122:8766/healthz"}, "SITE_CONSOLE_HEALTH_URL"),
+        ({"SITE_GATE_LINK_PORT": "70000"}, "SITE_GATE_LINK_PORT"),
+        ({"SITE_GATE_LINK_PORT": "74.5"}, "SITE_GATE_LINK_PORT"),
+        ({"SITE_WATCHDOG_SILENCE_S": "минута"}, "SITE_WATCHDOG_SILENCE_S"),
+        ({"SITE_WATCHDOG_COOLDOWN_S": "0"}, "SITE_WATCHDOG_COOLDOWN_S"),
+        ({"SITE_WATCHDOG_MAX_ATTEMPTS": "2.5"}, "SITE_WATCHDOG_MAX_ATTEMPTS"),
     ],
 )
 def test_bad_environment_is_refused_by_name(environment: dict[str, str], variable: str) -> None:
@@ -554,49 +590,75 @@ def test_bad_environment_is_refused_by_name(environment: dict[str, str], variabl
         wd.Config.from_env(environment)
 
 
-def test_main_refuses_to_start_without_robot_id(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    monkeypatch.delenv("ROBOT_ID", raising=False)
+def test_main_refuses_to_start_with_a_bad_mode(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setenv("SITE_WATCHDOG_MODE", "dry")
     assert wd.main() == 2
-    assert "ROBOT_ID" in capsys.readouterr().err
+    assert "SITE_WATCHDOG_MODE" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="нет unix-сокетов")
 def test_main_stops_when_docker_is_out_of_reach(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys) -> None:
-    monkeypatch.setenv("ROBOT_ID", ROBOT)
+    monkeypatch.delenv("SITE_WATCHDOG_MODE", raising=False)
     monkeypatch.setenv("DOCKER_SOCKET", str(tmp_path / "нет.sock"))
     assert wd.main() == 1
     assert "нет доступа к Docker" in capsys.readouterr().err
 
 
+def test_watchdog_never_asks_the_router_admin_space() -> None:
+    """Опрос таблиц zenohd 1.10 во время объявлений вешает роутер (eclipse-zenoh/zenoh#2581): 15.12.2026 первая
+    версия сторожа опрашивала `@/*/router/queryable/**`, и роутер площадки простоял 19 минут."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    module_docstring = tree.body[0].value if isinstance(tree.body[0], ast.Expr) else None
+    strings = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node is not module_docstring
+    ]
+    assert not [value for value in strings if "@/" in value], "сторож не опрашивает админку роутера"
+    code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
+    assert ":8002" not in code, "REST роутера сторожу не нужен"
+
+
+def test_console_healthz_carries_what_the_watchdog_reads() -> None:
+    """Поле robot в /healthz консоли — из StatusAggregator.link_health (#5847)."""
+    node = (QUEST / "quest_node.py").read_text(encoding="utf-8")
+    assert "build_app(self.ws_server, robot_health=self._status.link_health)" in node
+    status = (QUEST / "streams" / "status.py").read_text(encoding="utf-8")
+    assert (
+        'return {"age_ms": self.robot_age_ms(now_monotonic), "supervisor_service": self.supervisor_service}' in status
+    )
+    server = (QUEST / "server" / "ws_server.py").read_text(encoding="utf-8")
+    assert 'body["robot"] = robot_health()' in server
+    assert wd.parse_console_health({"robot": {"age_ms": -1, "supervisor_service": "unknown"}}) == (-1, "unknown")
+
+
 def _service() -> dict:
-    return yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["zenoh-site-watchdog"]
-
-
-def _environment(service: dict) -> dict[str, str]:
-    return dict(str(item).partition("=")[::2] for item in service["environment"])
+    return _services()["zenoh-site-watchdog"]
 
 
 def test_watchdog_service_sits_next_to_the_gate() -> None:
     service = _service()
     assert re.fullmatch(r"python:3\.\d+-alpine", service["image"]), service["image"]
     assert service["container_name"] == "zenoh-site-watchdog"
-    assert service["network_mode"] == "host", "REST роутера площадки слушает 127.0.0.1"
+    assert service["network_mode"] == "host", "консоль и соединения ворот — на петлевом адресе этой машины"
     assert service["init"] is True
     assert service["restart"] == "unless-stopped"
     assert service["command"] == ["python3", "/scripts/" + SCRIPT.name]
     assert "./scripts:/scripts:ro" in service["volumes"]
-    assert "/var/run/docker.sock:/var/run/docker.sock" in service["volumes"], "ворота он перезапускает через Docker"
+    assert "/var/run/docker.sock:/var/run/docker.sock" in service["volumes"], "ворота и роутер — через Docker"
     assert service["depends_on"]["zenoh-site-router"]["condition"] == "service_healthy"
     assert set(service["logging"]["options"]) == {"max-size", "max-file"}
 
 
-def test_watchdog_environment_has_no_robot_default_and_restarts_by_default() -> None:
+def test_watchdog_environment() -> None:
     environment = _environment(_service())
-    assert re.fullmatch(r"\$\{ROBOT_ID:\?[^}]+\}", environment["ROBOT_ID"]), environment["ROBOT_ID"]
     assert environment["SITE_WATCHDOG_MODE"] == "${SITE_WATCHDOG_MODE:-restart}"
+    assert environment["SITE_CONSOLE_HEALTH_URL"] == "http://127.0.0.1:${QUEST_WS_PORT:-8766}/healthz"
+    assert "ROBOT_ID" not in environment, "какого робота смотреть, знает консоль"
 
 
-def test_watchdog_is_given_time_to_finish_a_gate_restart_on_stop() -> None:
+def test_watchdog_is_given_time_to_finish_a_restart_on_stop() -> None:
     """docker stop сторожа посреди перезапуска ворот не должен оставить ворота остановленными."""
     grace = re.fullmatch(r"(\d+)s", _service()["stop_grace_period"])
     assert grace and int(grace.group(1)) >= wd.STOP_WAIT_S + 4 + 2 * wd.START_TRIES + 5

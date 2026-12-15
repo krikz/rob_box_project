@@ -21,7 +21,7 @@ import os
 import secrets
 import threading
 import time
-from typing import Any, Optional, Protocol
+from typing import Any, Callable, Dict, Optional, Protocol
 
 from ..core.avatar_arbiter import (
     FLOOR_HELD_RATE_LIMIT_S,
@@ -3274,18 +3274,23 @@ def close_sessions_on_client_silence(server: "WSSServer") -> int:
     return scheduled
 
 
-def build_app(server: WSSServer):
-    """Собрать aiohttp Application: /healthz + /quest WS endpoint."""
+def build_app(server: WSSServer, robot_health: Optional[Callable[[], Dict[str, Any]]] = None):
+    """Собрать aiohttp Application: /healthz + /quest WS endpoint.
+
+    ``robot_health`` — поле ``robot`` ответа ``/healthz``: как давно слышен робот и видна ли служба руля
+    (``StatusAggregator.link_health``). По нему сторож площадки решает, перезапускать ли ворота (#5847).
+    """
     web = _import_aiohttp_web()
 
     async def healthz(_request):
-        return web.json_response(
-            {
-                "status": "ok",
-                "sessions_active": server.get_active_sessions(),
-                "server_version": "0.1.0",
-            }
-        )
+        body: Dict[str, Any] = {
+            "status": "ok",
+            "sessions_active": server.get_active_sessions(),
+            "server_version": "0.1.0",
+        }
+        if robot_health is not None:
+            body["robot"] = robot_health()
+        return web.json_response(body)
 
     async def quest_ws(request):
         # Передаём управление в server._ws_handler, но в нём уже
