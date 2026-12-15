@@ -346,33 +346,66 @@ def _gallery_cohesion(embeddings: List[np.ndarray]) -> Optional[float]:
     return float(np.median(sims))
 
 
-#: Ниже этого попарного сходства два вектора одной галереи - скорее разные люди, чем один человек (issue #5803).
-#: Живые записи робота 14.12.2026, минимум попарного сходства: здоровые именованные - 0,82 («Литвин», 20 векторов),
-#: 0,72 («Денчик», 20), 0,55 («Иван», 16); смешанные - 0,17 («Виктор», 10) и 0,01 («Михаил», 16). Медиана у
-#: «Михаила» при этом 0,52: одна медиана (``_gallery_cohesion``) такую запись не выдаёт, а робот по ней 13.12
-#: «узнал Михаила» при сходстве 0,639 и лице 62 px, когда в мастерской были гости.
-MIXED_GALLERY_FLOOR = 0.5
+#: Две группы векторов одной галереи, похожие друг на друга меньше этого (медиана сходства между группами), - похоже,
+#: разные люди (issue #5803). Прежнее правило - минимум попарного сходства ниже 0,5 - путало разброс поз со смешением:
+#: на снимках встреч 15.12.2026 в галереях «Михаила» и «Виктора» по одному человеку, а минимумы 0,01 и 0,17 давали
+#: профиль и запрокинутая голова. Галерея робота 15.12.2026: группа профиля против группы анфаса у «Михаила» - 0,36,
+#: одиночные позы у «Виктора» против основной группы - 0,36-0,47; склейка галерей двух разных людей той же базы -
+#: от -0,05 до 0,14.
+FOREIGN_GROUPS_CEILING = 0.2
+#: Связь внутри группы при разбиении галереи (средняя связь): группы сливаются, пока среднее сходство между ними
+#: не ниже этого. Тот же порог группы давал разбор #5803: «Михаил» - 9 и 7 векторов, «Виктор» - 8 и два одиночных.
+GALLERY_GROUP_LINK = 0.45
+#: Меньше скольких векторов группа в счёт не идёт: один вектор не отличить от редкой позы того же человека.
+MIN_FOREIGN_GROUP = 2
 
 
-def gallery_floor(embeddings: Sequence[np.ndarray]) -> Optional[float]:
-    """Минимум попарного косинуса внутри галереи: худшая пара векторов одной записи. Меньше двух векторов - пар
-    нет, ``None`` (как у :func:`_gallery_cohesion`)."""
-    n = len(embeddings)
-    if n < 2:
+def gallery_groups(embeddings: Sequence[np.ndarray]) -> List[List[int]]:
+    """Индексы векторов галереи по группам (средняя связь, average linkage): две группы сливаются, пока среднее
+    попарное сходство между ними не ниже :data:`GALLERY_GROUP_LINK`. Галерея - до ``max_embeddings`` векторов,
+    перебор пар дешёвый. Пустая галерея - пустой список."""
+    if not len(embeddings):
+        return []
+    matrix = np.stack([_normalize(np.asarray(vector, dtype=np.float32)) for vector in embeddings]).astype(np.float64)
+    similarity = matrix @ matrix.T
+    groups: List[List[int]] = [[index] for index in range(len(matrix))]
+    while len(groups) > 1:
+        link, first, second = max(
+            (float(similarity[np.ix_(groups[a], groups[b])].mean()), a, b)
+            for a in range(len(groups))
+            for b in range(a + 1, len(groups))
+        )
+        if link < GALLERY_GROUP_LINK:
+            break
+        groups[first] = groups[first] + groups.pop(second)
+    return groups
+
+
+def foreign_groups_similarity(embeddings: Sequence[np.ndarray]) -> Optional[float]:
+    """Медиана сходства между двумя самыми непохожими группами галереи (:func:`gallery_groups`) по
+    :data:`MIN_FOREIGN_GROUP` векторов и больше; таких групп меньше двух - ``None``: смешение не видно."""
+    groups = [group for group in gallery_groups(embeddings) if len(group) >= MIN_FOREIGN_GROUP]
+    if len(groups) < 2:
         return None
-    return float(min(_cosine(embeddings[i], embeddings[j]) for i in range(n) for j in range(i + 1, n)))
+    matrix = np.stack([_normalize(np.asarray(vector, dtype=np.float32)) for vector in embeddings]).astype(np.float64)
+    return min(
+        float(np.median(matrix[groups[a]] @ matrix[groups[b]].T))
+        for a in range(len(groups))
+        for b in range(a + 1, len(groups))
+    )
 
 
-def mixed_named(store: Any, floor: float = MIXED_GALLERY_FLOOR) -> List[Tuple[str, str, float, int]]:
-    """Записи С ИМЕНЕМ, в чьей галерее есть пара векторов со сходством ниже ``floor``, - похоже, в записи не один
-    человек: ``(person_id, имя, минимум попарного сходства, векторов)``, худшая первой. Только именованные: по ним
-    робот называет человека вслух, ложное имя хуже ложного «незнакомца». Читает хранилище его же публичными
-    ``people()`` и ``gallery()`` - функция модуля, а не метод: класс хранилища на пороге бюджета (``class_budget``)."""
+def mixed_named(store: Any, ceiling: float = FOREIGN_GROUPS_CEILING) -> List[Tuple[str, str, float, int]]:
+    """Записи С ИМЕНЕМ, в чьей галерее две группы векторов похожи друг на друга меньше ``ceiling`` (:func:
+    `foreign_groups_similarity`), - похоже, в записи не один человек: ``(person_id, имя, сходство групп, векторов)``,
+    худшая первой. Только именованные: по ним робот называет человека вслух, ложное имя хуже ложного «незнакомца».
+    Читает хранилище его же публичными ``people()`` и ``gallery()`` - функция модуля, а не метод: класс хранилища на
+    пороге бюджета (``class_budget``)."""
     rows = []
     for person in store.people():
-        low = gallery_floor(store.gallery(person['person_id'])) if person['name'] else None
-        if low is not None and low < floor:
-            rows.append((person['person_id'], person['name'], low, person['embeddings']))
+        between = foreign_groups_similarity(store.gallery(person['person_id'])) if person['name'] else None
+        if between is not None and between < ceiling:
+            rows.append((person['person_id'], person['name'], between, person['embeddings']))
     return sorted(rows, key=lambda row: row[2])
 
 

@@ -277,9 +277,9 @@ def _import_face_store():
 fs = _import_face_store()
 FaceStore = fs.FaceStore
 DEFAULT_ROOT = fs.DEFAULT_ROOT
-#: Порог пометки «в галерее не один человек» по минимуму попарного сходства — тот же, по которому узел
+#: Порог пометки «в галерее не один человек» по сходству двух групп векторов — тот же, по которому узел
 #: предупреждает в сводке (issue #5803): одно число на отчёт ``list`` и на журнал узла.
-MIXED_GALLERY_FLOOR = fs.MIXED_GALLERY_FLOOR
+FOREIGN_GROUPS_CEILING = fs.FOREIGN_GROUPS_CEILING
 
 # Имена файлов — те же константы, что face_store.py использует внутри
 # (``_META_FILENAME`` и т.д. там приватные, поэтому продублированы здесь;
@@ -525,21 +525,27 @@ def _format_cohesion(cohesion: Optional[Dict[str, float]]) -> str:
     return f"med={cohesion['median']:.2f} min={cohesion['min']:.2f}"
 
 
-def _cohesion_flag(cohesion: Optional[Dict[str, float]], encounter_count: int) -> str:
+def _cohesion_flag(
+    cohesion: Optional[Dict[str, float]], encounter_count: int, between: Optional[float] = None
+) -> str:
     """Метка-подсказка рядом со строкой таблицы (issue #2775 диагностика).
     Пороги — не калиброванный классификатор, а грубая эвристика из
     диапазонов, названных в самой карточке; решение по конкретной записи
-    всегда принимает человек, не скрипт."""
+    всегда принимает человек, не скрипт.
+
+    ``between`` — сходство двух самых непохожих групп векторов галереи
+    (``face_store.foreign_groups_similarity``, ``None`` — групп меньше двух).
+    Issue #5803: прежние пометки по медиане (< 0,5) и по минимуму пары (< 0,5)
+    ставились на разброс поз одного человека — профиль, запрокинутую голову
+    («Михаил», «Виктор» 14-15.12.2026, на снимках встреч — по одному человеку)."""
     if cohesion is None:
         return ''
-    median = cohesion['median']
-    if median < 0.5:
-        return '  ⚠ ОТРАВЛЕНА? (низкий косинус галереи — похоже на разных людей)'
-    if cohesion['min'] < MIXED_GALLERY_FLOOR:
-        # Issue #5803: «Михаил» на роботе 14.12.2026 — медиана 0.52 (выше порога строкой выше), минимум 0.01:
-        # по одной медиане запись, в которой не один человек, проходила без пометки.
-        return '  ⚠ СМЕШАНА? (в галерее есть пара векторов почти без сходства — похоже, там не один человек)'
-    if median > 0.93 and encounter_count > 50:
+    if between is not None and between < FOREIGN_GROUPS_CEILING:
+        return (
+            f'  ⚠ СМЕШАНА? (две группы векторов похожи друг на друга на {between:.2f} — похоже, там не один человек;'
+            ' проверить по снимкам встреч)'
+        )
+    if cohesion['median'] > 0.93 and encounter_count > 50:
         return '  ⚠ ФАНТОМ? (подозрительно ровная галерея при большом числе встреч)'
     return ''
 
@@ -565,7 +571,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         name = p['name'] or '<без имени>'
         speaker_id = meta.get('speaker_id') or '-'
         disk_kb = _dir_size(person_dir) // 1024
-        flag = _cohesion_flag(cohesion, p['encounter_count'])
+        flag = _cohesion_flag(cohesion, p['encounter_count'], fs.foreign_groups_similarity(store.gallery(person_id)))
         print(
             f"{person_id:38} {name:16.16} {str(speaker_id):14.14} "
             f"{p['encounter_count']:>10} {p['embeddings']:>7} "
