@@ -5,13 +5,20 @@
 //     битый payload, отсутствующие поля, неизвестные значения).
 //   - formatVoiceStatePresentation: маппинг (state, detail) →
 //     {label, color, ariaText, level}. Ключевые инварианты:
-//       * detail="denied" перебивает state в красный "MIC DENIED";
-//       * detail="silenced" перебивает state в серый "MUTED";
+//       * detail="denied" перебивает state в красный «ГОЛОС ЗАНЯТ»;
+//       * detail="silenced" перебивает state в серый «ЗАГЛУШЁН»;
 //       * неизвестный state → серый "—";
 //       * уровень "bad" только для denied, остальное "ok" / "warn" / "unknown".
 
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect } from "vitest";
 import {
+  VOICE_STATE_TITLE,
+  VOICE_STATE_WORDS,
+  VOICE_TILE_CANVAS_W,
+  VOICE_TILE_STATE_PX,
+  VOICE_TILE_TEXT_X,
+  VOICE_TILE_TITLE_PX,
+  createVoiceStateIndicator,
   parseVoiceState,
   formatVoiceStatePresentation,
   type VoiceState,
@@ -172,33 +179,33 @@ describe("formatVoiceStatePresentation", () => {
     ...over
   });
 
-  it("idle state → grey IDLE", () => {
+  it("idle → серое «ТИХО»", () => {
     const p = formatVoiceStatePresentation(frame({ state: "idle" }));
-    expect(p.label).toBe("IDLE");
+    expect(p.label).toBe("ТИХО");
     expect(p.color).toBe("#8b98a5");
-    expect(p.ariaText).toContain("idle");
+    expect(p.ariaText).toContain("тихо");
     expect(p.level).toBe("ok");
   });
 
-  it("listening state → blue LISTENING", () => {
+  it("listening → голубое «СЛУШАЕТ»", () => {
     const p = formatVoiceStatePresentation(frame({ state: "listening" }));
-    expect(p.label).toBe("LISTENING");
+    expect(p.label).toBe("СЛУШАЕТ");
     expect(p.color).toBe("#3b8eea");
-    expect(p.ariaText).toContain("listening");
+    expect(p.ariaText).toContain("слушает");
   });
 
-  it("thinking state → orange THINKING", () => {
+  it("thinking → оранжевое «ДУМАЕТ»", () => {
     const p = formatVoiceStatePresentation(frame({ state: "thinking" }));
-    expect(p.label).toBe("THINKING");
+    expect(p.label).toBe("ДУМАЕТ");
     expect(p.color).toBe("#f5a623");
-    expect(p.ariaText).toContain("thinking");
+    expect(p.ariaText).toContain("думает");
   });
 
-  it("speaking state → green SPEAKING", () => {
+  it("speaking → зелёное «ГОВОРИТ»", () => {
     const p = formatVoiceStatePresentation(frame({ state: "speaking" }));
-    expect(p.label).toBe("SPEAKING");
+    expect(p.label).toBe("ГОВОРИТ");
     expect(p.color).toBe("#2ec27e");
-    expect(p.ariaText).toContain("speaking");
+    expect(p.ariaText).toContain("говорит");
   });
 
   it("unknown state → grey dash, level=unknown", () => {
@@ -208,23 +215,23 @@ describe("formatVoiceStatePresentation", () => {
     expect(p.level).toBe("unknown");
   });
 
-  it("detail='denied' OVERRIDES state → red MIC DENIED, level=bad", () => {
+  it("detail='denied' перебивает state → красное «ГОЛОС ЗАНЯТ», level=bad", () => {
     const p = formatVoiceStatePresentation(
       frame({ state: "listening", detail: "denied" })
     );
-    expect(p.label).toBe("MIC DENIED");
+    expect(p.label).toBe("ГОЛОС ЗАНЯТ");
     expect(p.color).toBe("#e01b24");
-    expect(p.ariaText).toContain("denied");
+    expect(p.ariaText).toContain("голос занят");
     expect(p.level).toBe("bad");
   });
 
-  it("detail='silenced' OVERRIDES state → grey MUTED, level=warn", () => {
+  it("detail='silenced' перебивает state → серое «ЗАГЛУШЁН», level=warn", () => {
     const p = formatVoiceStatePresentation(
       frame({ state: "speaking", detail: "silenced" })
     );
-    expect(p.label).toBe("MUTED");
+    expect(p.label).toBe("ЗАГЛУШЁН");
     expect(p.color).toBe("#8b98a5");
-    expect(p.ariaText).toContain("muted");
+    expect(p.ariaText).toContain("заглушён");
     expect(p.level).toBe("warn");
   });
 
@@ -232,7 +239,79 @@ describe("formatVoiceStatePresentation", () => {
     const p = formatVoiceStatePresentation(
       frame({ state: "unknown", detail: "denied" })
     );
-    expect(p.label).toBe("MIC DENIED");
+    expect(p.label).toBe("ГОЛОС ЗАНЯТ");
     expect(p.level).toBe("bad");
+  });
+});
+
+// issue #5837: на плитке стояли VOICE / IDLE / LISTENING / MIC DENIED — имена из кода рядом с русской таблицей статуса.
+describe("плитка «ДИАЛОГ»: слова оператора", () => {
+  it("подпись и все состояния — по-русски, без латиницы", () => {
+    expect(VOICE_STATE_TITLE).toBe("ДИАЛОГ");
+    for (const word of [VOICE_STATE_TITLE, ...Object.values(VOICE_STATE_WORDS)]) {
+      expect(word, word).not.toMatch(/[A-Za-z]/);
+    }
+  });
+
+  it("«ТИХО», а не «МОЛЧИТ»: «МОЛЧИТ» в таблице статуса значит «робот не отвечает консоли»", () => {
+    expect(Object.values(VOICE_STATE_WORDS)).not.toContain("МОЛЧИТ");
+  });
+
+  it("каждое слово помещается в плитку своим кеглем", () => {
+    // Моноширинный жирный: шаг знака — 0,6 кегля. Справа от текста остаётся поле не меньше левого канта (16 px).
+    const room = VOICE_TILE_CANVAS_W - VOICE_TILE_TEXT_X - 16;
+    for (const word of Object.values(VOICE_STATE_WORDS)) {
+      expect(word.length * VOICE_TILE_STATE_PX * 0.6, word).toBeLessThanOrEqual(room);
+    }
+    expect(VOICE_STATE_TITLE.length * VOICE_TILE_TITLE_PX * 0.6).toBeLessThanOrEqual(room);
+  });
+});
+
+describe("плитка «ДИАЛОГ»: что нарисовано", () => {
+  let drawn: string[] = [];
+  /** Кегли, которыми нарисованы строки, — в том же порядке. */
+  let drawnPx: number[] = [];
+  let originalGetContext: HTMLCanvasElement["getContext"];
+
+  beforeEach(() => {
+    drawn = [];
+    drawnPx = [];
+    originalGetContext = HTMLCanvasElement.prototype.getContext;
+    const recording = {
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 0,
+      font: "",
+      textBaseline: "",
+      clearRect: () => {},
+      fillRect: () => {},
+      strokeRect: () => {},
+      fillText(this: { font: string }, text: string) {
+        drawn.push(text);
+        drawnPx.push(Number(/(\d+)px/.exec(this.font)?.[1] ?? Number.NaN));
+      }
+    } as unknown as CanvasRenderingContext2D;
+    HTMLCanvasElement.prototype.getContext = function () {
+      return recording;
+    } as unknown as HTMLCanvasElement["getContext"];
+  });
+
+  afterEach(() => {
+    HTMLCanvasElement.prototype.getContext = originalGetContext;
+  });
+
+  it("подпись «ДИАЛОГ» и состояние словом; до первого кадра — прочерк", () => {
+    const indicator = createVoiceStateIndicator();
+    expect(drawn).toEqual(["ДИАЛОГ", "—"]);
+    // Подпись — кеглем, который читается в шлеме (60 px — 20 dmm), состояние — своим.
+    expect(drawnPx).toEqual([VOICE_TILE_TITLE_PX, VOICE_TILE_STATE_PX]);
+    expect(VOICE_TILE_TITLE_PX).toBe(60);
+    drawn = [];
+    indicator.setState({ state: "listening", detail: "none", tsMs: 1 });
+    expect(drawn).toEqual(["ДИАЛОГ", "СЛУШАЕТ"]);
+    drawn = [];
+    indicator.setState({ state: "speaking", detail: "denied", tsMs: 2 });
+    expect(drawn).toEqual(["ДИАЛОГ", "ГОЛОС ЗАНЯТ"]);
+    indicator.dispose();
   });
 });
