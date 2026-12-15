@@ -19,9 +19,10 @@ from __future__ import annotations
 import asyncio
 import io
 import math
+import re
 import time
 import wave
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Iterator, Optional
 
 import grpc
 import numpy as np
@@ -45,6 +46,17 @@ YANDEX_SAMPLE_RATE: int = 22050
 #: Звук по проводу: OGG Opus (в 4,6 раза меньше байт) или WAV (запасной: нечем разобрать Opus).
 OGG_OPUS = "ogg_opus"
 WAV = "wav"
+#: Пауза между предложениями при синтезе кусками (:meth:`YandexTTSProvider.pieces`): своей тишины не добавляем -
+#: у каждого ответа Yandex есть свои края, и целая реплика из нескольких запросов всегда клеилась без пауз (#931).
+SENTENCE_PAUSE_S: float = 0.0
+#: Сколько ждать первый кусок (с): предложение в OGG Opus - десятки КБ, около секунды и на канале стенда (~44 КБ/с);
+#: запас - на сеть площадки. Не дождались - ошибка Yandex, цепочка провайдеров идёт дальше (#5749).
+PIECE_TIMEOUT_S: float = 15.0
+#: Кусок короче этого (знаков) читается вместе со следующим предложением: «Да.» или «т. е.» отдельным запросом -
+#: рваная интонация и лишний запрос без выигрыша (короткое Yandex отдаёт за доли секунды).
+MIN_PIECE_CHARS: int = 25
+#: Конец предложения: «.», «!», «?» или «…» и пробел после.
+_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
 def opus_decodable() -> bool:
@@ -75,6 +87,30 @@ def decode_ogg_opus(data: bytes) -> np.ndarray:
         common = math.gcd(int(rate), YANDEX_SAMPLE_RATE)
         audio = resample_poly(audio, YANDEX_SAMPLE_RATE // common, int(rate) // common)
     return np.asarray(audio, dtype=np.float32)
+
+
+def sentences(text: str, min_chars: int = MIN_PIECE_CHARS) -> list[str]:
+    """Куски реплики по предложениям, по порядку, без пустых; предложение короче ``min_chars`` идёт вместе со
+    следующим (:data:`MIN_PIECE_CHARS`).
+
+    >>> sentences("Докладываю: в холле был человек. Я вернулся на базу и жду команды!")
+    ['Докладываю: в холле был человек.', 'Я вернулся на базу и жду команды!']
+    >>> sentences("Да. Я стою.")
+    ['Да. Я стою.']
+    """
+    pieces: list[str] = []
+    current = ""
+    for part in _SENTENCE_END.split(text or ""):
+        part = part.strip()
+        if not part:
+            continue
+        current = f"{current} {part}" if current else part
+        if len(current) >= min_chars:
+            pieces.append(current)
+            current = ""
+    if current:
+        pieces.append(current)
+    return pieces
 
 
 def chunk_text(
@@ -204,6 +240,34 @@ class YandexTTSProvider(BaseTTSProvider):
         )
         return audio_np
 
+    def pieces(self, text: str, *, voice: Optional[str] = None, speed: float = 1.0) -> Iterator[np.ndarray]:
+        """Синтез по предложениям (:func:`sentences`): каждое - свой запрос, звук отдаётся, как только готов
+        (float32 mono, :data:`YANDEX_SAMPLE_RATE`), - первая фраза звучит, пока сервис читает следующие (#5749).
+
+        Ответ v3 приходит одним куском, сколько бы ни длился звук, и в канал робота упирается его размер: на стенде
+        15.12.2026 143 знака шли 11,9 с, первая фраза прозвучала через 16 с после запроса. Первое предложение - треть
+        байт и треть ожидания. Предложение длиннее лимита v3 режется :func:`chunk_text`, как раньше; текст без слов -
+        ошибка (на первом же куске: цепочка провайдеров идёт дальше)."""
+        if not self._stub:
+            raise Exception("Yandex gRPC stub не инициализирован")
+        voice = voice or self._default_voice
+        parts = [chunk for sentence in sentences(text) for chunk in chunk_text(sentence, max_chars=self._chunk_max_chars)]
+        if not parts:
+            raise Exception("Yandex: в реплике нечего читать")
+        for part in parts:
+            segment, _rate = self._synthesize_one_logged(part, speed, voice)
+            yield segment
+
+    @property
+    def sentence_pause_s(self) -> float:
+        """Пауза между кусками :meth:`pieces` (с) - :data:`SENTENCE_PAUSE_S`."""
+        return SENTENCE_PAUSE_S
+
+    @property
+    def piece_timeout_s(self) -> float:
+        """Сколько ждать первый кусок :meth:`pieces` (с) - :data:`PIECE_TIMEOUT_S`."""
+        return PIECE_TIMEOUT_S
+
     def _synthesize_one(self, text: str, speed: float, voice: str) -> tuple[np.ndarray, int]:
         """Один gRPC ``UtteranceSynthesis`` → ``(audio_np, sample_rate)``: OGG Opus разбирается в
         :data:`YANDEX_SAMPLE_RATE` (:func:`decode_ogg_opus`), WAV - как раньше, частота из заголовка."""
@@ -268,11 +332,15 @@ class YandexTTSProvider(BaseTTSProvider):
 
 
 __all__ = [
+    "MIN_PIECE_CHARS",
     "OGG_OPUS",
+    "PIECE_TIMEOUT_S",
+    "SENTENCE_PAUSE_S",
     "WAV",
     "YANDEX_SAMPLE_RATE",
     "YandexTTSProvider",
     "chunk_text",
     "decode_ogg_opus",
     "opus_decodable",
+    "sentences",
 ]
