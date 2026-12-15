@@ -18,7 +18,9 @@
 закрывается (:func:`full_wait`): он ждёт настоящий итог, иначе следующий шаг начался бы в пути.
 
 Эпоха (PR-9, §6.2): исполнитель с ``epoch`` (текущая эпоха сессии) отбрасывает исход запроса прошлой эпохи —
-``WARNING stale_epoch``, в ход он приходит ``cancelled{stale_epoch}``, в ``on_late`` не попадает. Отмена хода
+``WARNING stale_epoch``, в ход он приходит ``cancelled{stale_epoch}``, в ``on_late`` не попадает. Поздний итог, о
+котором не говорят (прошлая эпоха, поездку остановил свой стоп), уходит в ``on_quiet`` — журналу хода, без слов:
+иначе запись «идёт» стоит в окне, пока ход из него не выпадет (rob_box_project#5824). Отмена хода
 (перебивание) запросы непрерываемых классов (``interrupt.survives``: память, голос, знакомство, движение) не рвёт:
 их отправка доживает до события владельца; остальные отменяются вместе с ходом.
 """
@@ -165,9 +167,10 @@ class Executor:
     """Исполнитель одного агента: запросы владельцам и сопоставление их событий с ожиданиями."""
 
     def __init__(self, send: Send, on_late: Optional[OnLate] = None, log: Optional[logging.Logger] = None,
-                 epoch: Optional[Epoch] = None) -> None:
+                 epoch: Optional[Epoch] = None, on_quiet: Optional[OnLate] = None) -> None:
         self._send = send
         self._on_late = on_late
+        self._on_quiet = on_quiet  # поздний итог, о котором не говорят: журналу хода (:func:`_tell`)
         self._epoch = epoch
         self._log = log or _LOG
         self._loop: Optional["asyncio.AbstractEventLoop"] = None
@@ -230,8 +233,7 @@ class Executor:
         if request is None:
             return
         event = OwnerEvent(ref, "timeout")
-        if not self._stale_epoch(request, event) and self._on_late is not None:
-            self._on_late(_result(request, event))
+        _tell(self._on_quiet if self._stale_epoch(request, event) else self._on_late, request, event)
 
     def on_event(self, event: OwnerEvent) -> None:
         """Событие владельца из любого потока (колбэк ROS); сопоставление — в цикле исполнителя."""
@@ -360,10 +362,8 @@ class Executor:
             self._stale(event)
             return
         self._requests.pop(event.ref, None)
-        if self._halted(request, event):
-            return
-        if not self._stale_epoch(request, event) and self._on_late is not None:
-            self._on_late(_result(request, event))
+        quiet = self._halted(request, event) or self._stale_epoch(request, event)
+        _tell(self._on_quiet if quiet else self._on_late, request, event)
 
     def _halted(self, request: ActionRequest, event: OwnerEvent) -> bool:
         """Поздний итог поездки, которую остановил стоп этого же агента (``knowledge.STOP_TOOL`` позван, пока она
@@ -388,6 +388,16 @@ class Executor:
 
     def _stale(self, event: OwnerEvent) -> None:
         self._log.warning(f"⚠️ [execute] stale_event ref={event.ref} status={event.status} reason={event.reason}")
+
+
+def _tell(sink: Optional[OnLate], request: ActionRequest, event: OwnerEvent) -> None:
+    """Поздний итог - приёмнику хоста, если он есть: ``on_late`` (итог говорят) или ``on_quiet`` (не говорят: поездку
+    остановил свой стоп - о нём сказал стоп; исход прошлой эпохи - слова ушли бы после «стоп»). Итог без слов хост
+    пишет в журнал хода: действие-то кончилось, а без этого запись «идёт» стоит в окне, пока ход из него не выпадет,
+    хотя снимок хода уже говорит, что робот стоит (rob_box_project#5824). Хост без ``on_quiet`` - как раньше, такой
+    итог пропадает. Функция модуля, а не метод: класс исполнителя на пороге бюджета (``class_budget``)."""
+    if sink is not None:
+        sink(_result(request, event))
 
 
 def _result(request: ActionRequest, event: OwnerEvent) -> ActionResult:

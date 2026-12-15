@@ -400,6 +400,11 @@ def late_outcome(engine: TurnEngine, say: Callable[[ActionResult], Any], result:
     say(result)
 
 
+def no_words(_result: ActionResult) -> None:
+    """Канал ``say`` позднего итога, о котором не говорят (``V2Ports.on_quiet``, #5824): поездку остановил свой стоп
+    или исход пришёл в новой эпохе. Журнал хода итог получил (:func:`late_outcome`), слов нет."""
+
+
 def _mcp_provider(node: Any, sender: str, for_telegram: bool = False) -> Any:
     """Провайдер MCP-тулов под подписью ``sender`` (``LLMToolCallAdapter`` → ``ROSMCPToolProvider``). Итог тула с
     сроком класса транспорт ждёт не меньше срока (поездка 120 с, #4344), с поздним итогом - дольше срока класса
@@ -534,6 +539,7 @@ def build_chats(
             voices=voices,
         )
         base.on_late = functools.partial(late_outcome, engine, ports.late)
+        base.on_quiet = functools.partial(late_outcome, engine, no_words)  # итог без слов - журналу чата (#5824)
         return engine
 
     chats = ChatTurns(make_engine, wake, log)
@@ -707,6 +713,7 @@ class DialogNode(Node):
         self._ports.on_late = functools.partial(
             late_outcome, self._engine, functools.partial(say_late, self._engine)
         )  # поздний итог (#3960)
+        self._ports.on_quiet = functools.partial(late_outcome, self._engine, no_words)  # он же без слов (#5824)
         self._subscribe()
         # Паритет с v1 (#3912): статус LLM/вейков для ТАРС, приветствие по встрече лицом, стартовая фраза.
         self._tars_status_feeds = parity.start_v2_status_feeds(self, String)
