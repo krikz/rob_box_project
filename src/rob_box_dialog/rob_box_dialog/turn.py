@@ -2661,6 +2661,20 @@ async def _chain_step(engine: "TurnEngine", turn: _Turn, step: "action_chain.Ste
     return action_chain.StepOutcome(step, status, told.text if told is not None else "")
 
 
+def note_late(engine: "TurnEngine", result: ActionResult) -> None:
+    """Поздний итог действия (``Executor.on_late`` и ``on_quiet``) - журналу хода и событием хода. Запись в окне
+    заменяется итогом владельца (``TurnLog.late``), событие ``action`` с итогом (тул, статус, причина, класс; ``late``)
+    уходит тем же ходом, что начало действия (``pending``), - всегда, звучит фраза итога или нет: поездка доехала
+    («Приехал…»), вытеснена новой целью, погашена своим стопом, тихий успех. Лента «что в голове у робота»
+    (rob_box_project#5895) иначе держала поездку «в работе» после приезда или стопа: событие ``action`` было одно -
+    ``pending`` в ходе. Слова итога - отдельно, своим каналом хоста (:func:`say_late`, чат)."""
+    engine.log.late(result, lambda before: outcome_phrase([before]))
+    final = classed(result, result.data)  # класс вызова по аргументам: ``music_library list`` - запрос
+    engine._event_raw("action", result.turn_id.split("/")[0], result.epoch, "",
+                      {"tool": final.tool, "status": final.status, "reason": final.reason, "cls": final.cls,
+                       "late": True})
+
+
 def say_late(engine: "TurnEngine", result: ActionResult) -> None:
     """Итог действия после закрытия его хода (``Executor.on_late``): фраза кода по событию владельца, если класс из
     ``LATE_SPOKEN_CLASSES`` (музыка заиграла после ``timeout`` - «Включаю музыку.») или тул из ``LATE_SPOKEN_TOOLS``
@@ -3268,7 +3282,7 @@ class TurnEngine:
             self._log.warning(f"{LOG_MARK} e2e-событие {kind} не записано: {exc}")
 
 
-__all__ = ["ASK_MARK", "Answer", "ChainRun", "chain_event", "chain_steps", "close_chain", "command_tools", "settle", "start_chain", "steer_chains", "run_chain", "LOG_MARK", "Ports", "RECENT_ACTIONS", "RECENT_UNADDRESSED", "BACKGROUND_SINCE_REPLY",
+__all__ = ["ASK_MARK", "Answer", "ChainRun", "chain_event", "chain_steps", "close_chain", "command_tools", "note_late", "settle", "start_chain", "steer_chains", "run_chain", "LOG_MARK", "Ports", "RECENT_ACTIONS", "RECENT_UNADDRESSED", "BACKGROUND_SINCE_REPLY",
            "BACKGROUND_SUMMARY", "SAD_FACE", "Shown", "TurnEngine", "answer_recognized", "command_face", "command_form", "done_expression",
            "asked_voice", "finish_stage", "hand_perform", "held_expression", "host_sections", "shown_face",
            "foreign_keys", "invalid_emotion", "outcome_phrase", "over_ordered_music", "owed_reason", "query_answer",
