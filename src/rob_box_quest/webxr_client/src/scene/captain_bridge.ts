@@ -15,6 +15,7 @@ import { VideoPanel } from "./video_panel";
 import { MAP_AREA_TARGET_ID } from "./map_panel";
 import { createWallPlan, type WallPlanHandle } from "./wall_plan";
 import { createMindPanel, type MindPanelHandle } from "./mind_panel";
+import { liftOverFloor } from "./wing_render_order";
 import { PanelManager } from "./panel_manager";
 import {
   applyLayout,
@@ -981,6 +982,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     pointer.addTarget({ id: t.id, object: t.object, draggable: false });
   }
   mindPanel.setOpen(true);
+  // Крылья — поверх слоёв пола (#5913): карта этажа за крылом больше не светится поверх его нижней части.
+  for (const wing of [tars1Panel.mesh, tars2Panel.mesh, mindPanel.object]) liftOverFloor(wing);
 
   // Arm-state HUD: правый слот HUD-полосы над экраном-стеной.
   // Sprite всегда повёрнут к камере — читается из любой позы оператора.
