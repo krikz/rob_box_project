@@ -110,6 +110,7 @@ SIM_SWITCHES = (
     "RTABMAP_TAG_ANGULAR_VARIANCE",
     "RTABMAP_ODOM_LOG_LEVEL",
     "RTABMAP_TAG_GATE",
+    "RTABMAP_TAG_POSE_CHECK",
 )
 
 #: Срок одного запуска скрипта на стенде. Ждать стенду нечего: sleep, wait и команды ROS подменены, запуск идёт
@@ -384,6 +385,53 @@ def test_rtabmap_service_command_carries_the_topics_the_gate_needs():
     assert "tag_topic:=/detections" in service["command"]
     assert "odom_topic:=/odom" in service["command"]
     assert "RTABMAP_TAG_GATE=${RTABMAP_TAG_GATE:-on}" in service["environment"]
+    assert "RTABMAP_TAG_POSE_CHECK=${RTABMAP_TAG_POSE_CHECK:-on}" in service["environment"]
+
+
+# ── Проверка позы метки (#5729): выключатель в той же заслонке ──────────────
+# По умолчанию включена, и команда сторожа прежняя (TAG_GATE_KEYS): ключ появляется только у выключенной.
+
+
+def test_rtabmap_pose_check_of_the_tag_gate_is_on_without_a_key_and_off_by_the_switch():
+    on = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_POSE_CHECK": "on"}, TAG_ARGS)
+    off = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_POSE_CHECK": "off"}, TAG_ARGS)
+
+    assert on.returncode == 0 and off.returncode == 0, on.stdout + off.stdout
+    assert RTABMAP_POSE_KEEPER + TAG_GATE_KEYS in commands(on.stdout)
+    assert "--tags-pose-check" not in on.stdout
+    assert RTABMAP_POSE_KEEPER + TAG_GATE_KEYS + " --tags-pose-check off" in commands(off.stdout)
+    assert "проверка позы метки выключена (RTABMAP_TAG_POSE_CHECK=off)" in off.stdout
+
+
+def test_rtabmap_pose_check_key_stands_before_the_ros_arguments_of_the_pose_keeper():
+    r = run_script("rtabmap/start_rtabmap.sh", {"USE_SIM_TIME": "true", "RTABMAP_TAG_POSE_CHECK": "off"}, TAG_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert (
+        RTABMAP_POSE_KEEPER + TAG_GATE_KEYS + " --tags-pose-check off --ros-args -p use_sim_time:=true"
+        in commands(r.stdout)
+    )
+
+
+@pytest.mark.parametrize(
+    "env, args",
+    [
+        ({"RTABMAP_TAG_GATE": "off"}, TAG_ARGS),  # заслонку выключил оператор
+        ({"TAG_GATE_SELFTEST": "fail"}, TAG_ARGS),  # заслонка в образе не запускается
+        ({}, RTABMAP_ARGS + ["odom_topic:=/odom"]),  # в команде узла нет темы меток
+    ],
+)
+def test_rtabmap_pose_check_switch_means_nothing_without_the_gate(env, args):
+    # Заслонки нет — проверять позу некому: узел слушает детектор сам, ключей сторожу не даём.
+    r = run_script("rtabmap/start_rtabmap.sh", {**env, "RTABMAP_TAG_POSE_CHECK": "off"}, args)
+    assert r.returncode == 0, r.stdout
+    assert "--tags-" not in r.stdout
+
+
+def test_rtabmap_refuses_an_unknown_pose_check_value():
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_POSE_CHECK": "да"}, TAG_ARGS)
+    assert r.returncode == 1
+    assert "RTABMAP_TAG_POSE_CHECK='да'" in r.stdout
+    assert not any(line.startswith("RUN: ros2 launch") for line in commands(r.stdout))
 
 
 # ── Поза после обрыва питания (#5323): аргумент initial_pose ────────────────
