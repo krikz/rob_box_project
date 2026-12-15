@@ -13,6 +13,9 @@
 месте): ни диска, ни режимов приватности здесь нет. Подставным хранилищам тестов она не подходит - для них
 уточнения нет (:func:`refine_for`).
 
+Вместе с вектором меняется и снимок этой встречи (``face_store.refine_snapshot``): карточка человека показывает
+кадр, по которому робот его теперь узнаёт, а не кадр порога.
+
 Это не Встреча: счётчик встреч, приветствие и маркер ``encounter=start`` не трогаются.
 """
 
@@ -22,7 +25,14 @@ import functools
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from rob_box_perception.face_store import REFINE_ENROLLED, REFINE_REPLACED, FaceStore, refine_gallery
+from rob_box_perception.face_embedding import encode_jpeg
+from rob_box_perception.face_store import (
+    REFINE_ENROLLED,
+    REFINE_REPLACED,
+    FaceStore,
+    refine_gallery,
+    refine_snapshot,
+)
 
 #: Насколько скор лучшего кадра трека (``face_tracker._observation_score``: размер, резкость, confidence) должен
 #: превысить скор записанного кадра, чтобы эталон уточнился. 0,04 - это +16 px лица (0,5 · 16 / 200) либо +67 единиц
@@ -32,6 +42,9 @@ DEFAULT_MIN_SCORE_GAIN = 0.04
 
 #: ``refine(person_id, embedding, replaces=...) -> (исход, сходство)`` - ``face_store.refine_gallery`` с хранилищем.
 Refine = Callable[..., Tuple[str, float]]
+#: ``resnap(person_id, encounter_no, crop, face_px) -> заменён ли снимок`` - кроп лучшего кадра (RGB) в JPEG и в
+#: ``face_store.refine_snapshot``.
+Resnap = Callable[[str, int, Any, float], bool]
 
 
 def refine_for(store: Any, enabled: bool = True) -> Optional[Refine]:
@@ -42,12 +55,27 @@ def refine_for(store: Any, enabled: bool = True) -> Optional[Refine]:
     return functools.partial(refine_gallery, store)
 
 
+def resnap_for(store: Any, enabled: bool = True, snapshots: bool = True) -> Optional[Resnap]:
+    """Замена снимка встречи для хранилища узнавания; ``None`` - уточнение выключено (``enabled``), узнавание
+    снимков не пишет (``snapshots``: режим ``strict``) либо хранилище подставное."""
+    if not (enabled and snapshots) or not isinstance(store, FaceStore):
+        return None
+    return functools.partial(_resnap, store)
+
+
+def _resnap(store: FaceStore, person_id: str, encounter_no: int, crop: Any, face_px: float) -> bool:
+    """Кроп лучшего кадра - в JPEG и на место снимка встречи. Кадр, не ставший JPEG (нет cv2), хранилище не берёт."""
+    return refine_snapshot(store, person_id, encounter_no, encode_jpeg(crop), face_px)
+
+
 @dataclass
 class _Written:
     """Что трек уже положил в галерею своей записи и с какого кадра."""
 
     person_id: str
     name: str
+    #: Номер встречи записи, которой стал этот трек: под ним лежит её снимок.
+    encounter_no: int
     embedding: Any
     score: float
     face_px: float
@@ -59,6 +87,7 @@ class TrackRefiner:
     Args:
         tracker: ``FaceTracker`` узнавания - у него спрашивают скор лучшего кадра и снимок трека.
         refine: запись в хранилище (:data:`Refine`, см. :func:`refine_for`). ``None`` - уточнения нет вовсе.
+        resnap: замена снимка встречи (:data:`Resnap`, см. :func:`resnap_for`). ``None`` - снимки остаются как есть.
         min_score_gain: см. :data:`DEFAULT_MIN_SCORE_GAIN`.
         log_fn: ``callable(level, msg)``; исключений не бросает (``FaceRecognizer._log``).
     """
@@ -68,17 +97,20 @@ class TrackRefiner:
         tracker: Any,
         refine: Optional[Refine] = None,
         *,
+        resnap: Optional[Resnap] = None,
         min_score_gain: float = DEFAULT_MIN_SCORE_GAIN,
         log_fn: Optional[Callable[[str, str], None]] = None,
     ) -> None:
         self._tracker = tracker
         self._refine = refine
+        self._resnap = resnap
         self._min_score_gain = float(min_score_gain)
         self._log = log_fn if log_fn is not None else (lambda level, msg: None)
         self._tracks: Dict[int, _Written] = {}
         #: Принятые уточнения по исходу хранилища; отказы - одним числом (исход отказа - в строке журнала).
         self._taken = {REFINE_REPLACED: 0, REFINE_ENROLLED: 0}
         self._rejected_total = 0
+        self._snapshots_total = 0
 
     def started(self, encounter: Any, match: Any) -> None:
         """Встреча записана: трек ``encounter`` принадлежит записи ``match`` и положил в неё свой вектор."""
@@ -88,6 +120,7 @@ class TrackRefiner:
         self._tracks[encounter.track_id] = _Written(
             person_id=match.person_id,
             name=match.name or '',
+            encounter_no=int(match.encounter_count),
             embedding=encounter.embedding,
             score=score,
             face_px=float(encounter.max_face_px),
@@ -125,14 +158,30 @@ class TrackRefiner:
                           f'face={written.face_px:.0f}->{face_px:.0f}px sim={similarity:.3f} {verdict})')
         written.embedding = snapshot.embedding
         written.face_px = face_px
+        self._retake(written, snapshot.best[0].crop)
+
+    def _retake(self, written: _Written, crop: Any) -> None:
+        """Снимок встречи - тем же кадром, что стал эталоном. Только после принятого вектора: кадр, не узнанный как
+        эта запись, её снимком не становится."""
+        if self._resnap is None or crop is None:
+            return
+        try:
+            retaken = self._resnap(written.person_id, written.encounter_no, crop, written.face_px)
+        except Exception as exc:  # noqa: BLE001 — сбой диска не роняет кадр
+            self._log('error', f'refine_snapshot failed: {exc!r}')
+            return
+        if retaken:
+            self._snapshots_total += 1
 
     def stats(self) -> Dict[str, int]:
-        """Счётчики для ``FaceRecognizer.stats``: сколько эталонов заменено, дописано и сколько отказов."""
+        """Счётчики для ``FaceRecognizer.stats``: сколько эталонов заменено, дописано, сколько отказов и сколько
+        снимков встреч заменено лучшим кадром."""
         return {
             'refine_replaced_total': self._taken[REFINE_REPLACED],
             'refine_enrolled_total': self._taken[REFINE_ENROLLED],
             'refine_rejected_total': self._rejected_total,
+            'refine_snapshots_total': self._snapshots_total,
         }
 
 
-__all__ = ['DEFAULT_MIN_SCORE_GAIN', 'TrackRefiner', 'refine_for']
+__all__ = ['DEFAULT_MIN_SCORE_GAIN', 'TrackRefiner', 'refine_for', 'resnap_for']
