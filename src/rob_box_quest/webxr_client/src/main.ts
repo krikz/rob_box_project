@@ -25,12 +25,6 @@ import {
 } from "./state/subscription_manager";
 import { parseRobotStatus, type RobotStatus } from "./scene/status_hud";
 import { serviceMissing } from "./scene/status_cells";
-import {
-  isUnknownState,
-  type AvatarMode,
-  type SupervisorState as PanelSupervisorState,
-  UNKNOWN_STATE
-} from "./scene/supervisor_panel";
 import { createAlertToast, alertText } from "./scene/alert_toast";
 import { TeleopFSM } from "./input/teleop_fsm";
 import { createDesktopTeleop } from "./input/desktop_teleop";
@@ -131,7 +125,6 @@ import {
   type TtsPickerTarget
 } from "./state/tts_picker_state";
 import type { JsonEvent, VoiceInfo, VoicePreset } from "./wire/messages";
-import type { JsonCmd } from "./wire/messages";
 import { buildVoicePipelineCmd } from "./wire/voice_pipeline_cmd";
 import { createEdge, navAimPressed } from "./nav/nav_xr_input";
 
@@ -265,125 +258,6 @@ export function bootstrap(opts: BootstrapOptions): {
   window.addEventListener("unhandledrejection", onUnhandledRejection);
   window.addEventListener("pagehide", onPageHide);
   document.addEventListener("visibilitychange", onDocumentVisibility);
-  // Состояние ПАНЕЛИ режимов (R14) — проекция того же STATE_UPDATE,
-  // который разбирает AV-17. Отдельная переменная нужна лишь потому, что
-  // у панели своя форма (teleop_floor/voice_floor c last_event), а не
-  // потому, что это второй источник истины: пишется она только из
-  // applySupervisorState и из avatar_state_ack.
-  // `UNKNOWN_STATE` — «до первого STATE_UPDATE»: панель блокирует
-  // floor-кнопки (см. `draw()` в supervisor_panel.ts).
-  let panelState: PanelSupervisorState = UNKNOWN_STATE;
-  // Кэш последнего подтверждённого voice_input_mode==off (диалог выкл).
-  // Используется supervisorActionToCmd, чтобы корректно выставить следующий
-  // режим без лишнего round-trip.
-  let voiceOffCached = false;
-
-  /** Маппит действие с панели супервизора (R14) в JSON_CMD. */
-  function supervisorActionToCmd(
-    action: string,
-    panel: { showToast(msg: string, level?: "warn" | "bad"): void }
-  ): JsonCmd | null {
-    const ts = Date.now();
-
-    if (action.startsWith("mode:")) {
-      const target = action.slice("mode:".length) as AvatarMode;
-      // Допустимость перехода решает супервизор, а не клиент. Раньше
-      // здесь стояла локальная копия таблицы переходов FSM — она успела
-      // разъехаться с сервером (разрешала telegram_active →
-      // avatar_present, который сервер отклоняет, и запрещала
-      // telegram_active → mixed, который сервер как раз разрешает).
-      // Отказ прилетит как ERROR{MODE_CONFLICT} и покажется тостом
-      // (см. onSupervisorError).
-      return {
-        cmd: "avatar_set_mode",
-        ts_ms: ts,
-        mode: target,
-        reason: "ui_panel"
-      };
-    }
-
-    if (action.startsWith("floor:")) {
-      // `floor:teleop:acquire` / `floor:voice:release`
-      const [, kind, op] = action.split(":");
-      if (kind !== "teleop" && kind !== "voice") return null;
-      if (op === "acquire") {
-        // До STATE_UPDATE кнопка всё равно заблокирована в UI (см. supervisor_panel
-        // draw → blocked). Доп. сторож здесь на случай пропуска события.
-        if (isUnknownState(panelState)) {
-          panel.showToast("статус неизвестен, повторите позже", "warn");
-          return null;
-        }
-        return { cmd: "avatar_acquire_floor", ts_ms: ts, kind };
-      }
-      if (op === "release") {
-        return { cmd: "avatar_release_floor", ts_ms: ts, kind };
-      }
-      return null;
-    }
-
-    if (action === "dialogue:toggle") {
-      // Существующий путь: voice_mode → супервизор → dialogue_node.
-      // off — глушит ТОЛЬКО ReSpeaker (люди рядом, ADR-0028 S5), не Quest-микрофон.
-      const next = voiceOffCached ? "passthrough" : "off";
-      voiceOffCached = !voiceOffCached;
-      return { cmd: "voice_mode", ts_ms: ts, mode: next };
-    }
-
-    return null;
-  }
-
-  /**
-   * Распаковывает `state` из avatar_state_ack. Сервер сейчас шлёт state
-   * JSON-объектом внутри JSON_EVENT; msgpack-вариант (0x1203) —
-   * forward-compatible, парсер уже есть в supervisor_panel.ts.
-   */
-  function applySupervisorAck(
-    raw: Record<string, unknown>,
-    panel: { setState(s: PanelSupervisorState): void }
-  ): void {
-    const mode = typeof raw.mode === "string" ? (raw.mode as AvatarMode) : "off";
-    const teleopRaw = (raw.teleop as Record<string, unknown> | undefined) ?? {};
-    const voiceRaw = (raw.voice as Record<string, unknown> | undefined) ?? {};
-    const teleop = parseFloorShallow(teleopRaw);
-    const voice = parseFloorShallow(voiceRaw);
-    const lastEvent =
-      typeof raw.last_event === "string" ? raw.last_event : "STATE_UPDATE";
-    const lastTs =
-      typeof raw.last_event_ts_ms === "number" ? raw.last_event_ts_ms : Date.now();
-    panelState = {
-      mode,
-      teleop_floor: teleop,
-      voice_floor: voice,
-      last_event: lastEvent,
-      last_event_ts_ms: lastTs
-    };
-    panel.setState(panelState);
-  }
-
-  function parseFloorShallow(v: Record<string, unknown>): {
-    held_by: { client_id: string; since_ms: number } | null;
-    last_event: "ACQUIRED" | "RELEASED" | "TAKEOVER" | "DENIED" | null;
-  } {
-    const heldRaw = v.held_by;
-    let heldBy: { client_id: string; since_ms: number } | null = null;
-    if (heldRaw && typeof heldRaw === "object") {
-      const h = heldRaw as Record<string, unknown>;
-      heldBy = {
-        client_id: typeof h.client_id === "string" ? h.client_id : "unknown",
-        since_ms: typeof h.since_ms === "number" ? h.since_ms : Date.now()
-      };
-    }
-    const ev = v.last_event;
-    const lastEvent =
-      ev === "ACQUIRED" ||
-      ev === "RELEASED" ||
-      ev === "TAKEOVER" ||
-      ev === "DENIED"
-        ? ev
-        : null;
-    return { held_by: heldBy, last_event: lastEvent };
-  }
-
   // Phase 2.3 overlays — создаём ДО старта асинхронных pipeline'ов,
   // чтобы loading-screen сразу перекрыл экран пока грузятся CC0 GLB.
   const loading = createLoadingScreen(opts.body, "Loading environment…");
@@ -591,13 +465,6 @@ export function bootstrap(opts: BootstrapOptions): {
     // по действию оператора, к тому времени bootstrap уже прошёл.
     onNavCommand: (cmd) => sendCmd(cmd),
     onNavNotify: (text, level) => toast.show(text, { level, autoHideMs: 4000 }),
-    // Клик по кнопке панели супервизора (R14): маппим action → JSON_CMD.
-    onSupervisorAction: (action) => {
-      if (!conn || disconnected) return;
-      const cmd = supervisorActionToCmd(action, bridge.supervisorPanel);
-      if (cmd === null) return;
-      sendCmd(cmd);
-    },
     // Клик по панели голосового пайплайна (W6-2 / спека §3.6).
     onPipelineAction: (action) => {
       if (!conn || disconnected) {
@@ -1550,7 +1417,7 @@ export function bootstrap(opts: BootstrapOptions): {
    * #5621: консоль перестала слышать арбитр робота или услышала снова.
    *
    * Пока арбитр молчит, о руле никто ничего не знает: взвод снимается с пояснением на плитке, twist и heartbeat
-   * не идут, таблица статуса и пульт «РЕЖИМЫ» показывают «неизвестно», а не последнее услышанное. Робот в это
+   * не идут, таблица статуса и экран ТАРС показывают «неизвестно», а не последнее услышанное. Робот в это
    * время останавливается сам (сторож арбитра, срок входа в twist_mux). Возвращает всё первый же STATE_UPDATE.
    */
   function setArbiterSilent(silent: boolean): void {
@@ -1598,38 +1465,6 @@ export function bootstrap(opts: BootstrapOptions): {
 
     bridge.statusHud.setSupervisor(next, supervisorMyClientId, { degraded: supervisorDegraded });
 
-    // AV-18: та же истина — в панель режимов. Панель не подписывается на
-    // сервер сама: STATE_UPDATE разбирается один раз здесь, дальше это
-    // просто вторая проекция того же состояния.
-    panelState =
-      next === null
-        ? UNKNOWN_STATE
-        : {
-            mode: next.mode as AvatarMode,
-            teleop_floor: {
-              held_by:
-                next.teleopFloor.clientId === null
-                  ? null
-                  : {
-                      client_id: next.teleopFloor.clientId,
-                      since_ms: next.teleopFloor.sinceMs
-                    },
-              last_event: null
-            },
-            voice_floor: {
-              held_by:
-                next.voiceFloor.clientId === null
-                  ? null
-                  : {
-                      client_id: next.voiceFloor.clientId,
-                      since_ms: next.voiceFloor.sinceMs
-                    },
-              last_event: null
-            },
-            last_event: "STATE_UPDATE",
-            last_event_ts_ms: next.updatedMs
-          };
-    bridge.supervisorPanel.setState(panelState);
   }
 
   function openConnection(): void {
@@ -1717,7 +1552,6 @@ export function bootstrap(opts: BootstrapOptions): {
             // Аналогично supervisor-state: после разрыва мы не знаем, кто
             // держит floor-ы → «неизвестно», не «свободно» (ADR-0018).
             supervisorMyClientId = null;
-            bridge.supervisorPanel.setSelfClientId(null);
             supervisorDegraded = false;
             prevTeleopLabel = "unknown";
             applySupervisorState(null);
@@ -1786,8 +1620,6 @@ export function bootstrap(opts: BootstrapOptions): {
           // AV-19: session_id — uuid; держатель floor — ``quest:<uuid>``.
           mySessionId = sessionId;
           supervisorMyClientId = questServerClientId(sessionId);
-          // Пульт «РЕЖИМЫ» узнаёт свой номер тут же: без него он писал «у quest:…» про свой руль (#5840).
-          bridge.supervisorPanel.setSelfClientId(supervisorMyClientId);
           if (welcomeArbiterSilent) {
             // #5621: консоль не слышит арбитр робота. Пустое поле держателя тут не «руль свободен»:
             // руль неизвестен, и заявка на него не уходит, пока не придёт STATE_UPDATE.
@@ -1904,24 +1736,18 @@ export function bootstrap(opts: BootstrapOptions): {
           handleVoiceEvent(event as JsonEvent);
           // #3151: nav_goal_ack / nav_goal_nack / nav_status / nav_cancel_ack.
           if (bridge.nav.handleEvent(event)) return;
-          // AV-18: ack/nack панели режимов — у них свои типы событий,
-          // ниже по функции их уже не ждут.
+          // Ответы на заявку и отпускание руля по стику (avatar_acquire_floor / avatar_release_floor). Состояние
+          // руля приходит в STATE_UPDATE, ack ничего не добавляет; отказ показываем тостом. До #5844 оба ответа
+          // рисовал пульт «РЕЖИМЫ» — его убрали.
           const t = (event as { type?: string }).type;
-          if (t === "avatar_state_ack") {
-            const raw = (event as { state?: Record<string, unknown> }).state;
-            if (raw) applySupervisorAck(raw, bridge.supervisorPanel);
-            return;
-          }
+          if (t === "avatar_state_ack") return;
           if (t === "avatar_state_nack") {
             const reason = (event as { reason?: string }).reason ?? "супервизор отклонил";
-            bridge.supervisorPanel.showToast(reason, "bad");
+            toast.show(reason, { level: "warn", autoHideMs: 4000 });
             return;
           }
           if (t === "voice_mode_ack") {
-            const mode = (event as { mode?: string }).mode;
-            voiceOffCached = mode === "off";
-            bridge.supervisorPanel.setVoiceOff(voiceOffCached);
-            applyVoiceModeToPipeline(mode);
+            applyVoiceModeToPipeline((event as { mode?: string }).mode);
             return;
           }
 
@@ -2454,25 +2280,6 @@ export function bootstrap(opts: BootstrapOptions): {
   }
   requestAnimationFrame(teleopLoop);
 
-  // ---- Hot keys (M: panel, H: help) ---------------------------------------
-
-  function onHotKey(ev: KeyboardEvent): void {
-    // Не реагируем, если фокус на input/textarea (PIN, future chat).
-    const target = ev.target as HTMLElement | null;
-    const tag = target?.tagName?.toLowerCase();
-    if (tag === "input" || tag === "textarea" || target?.isContentEditable) {
-      return;
-    }
-    // PIN-overlay ещё на экране → не открывать панель M-клавишей.
-    if (!opts.pinOverlay.classList.contains("pin-overlay--hidden")) return;
-
-    if (ev.key === "m" || ev.key === "M" || ev.key === "ь" || ev.key === "Ь") {
-      ev.preventDefault();
-      // Через мостик, а не напрямую: за пультом идёт его вкладка «ПОКАЗАТЬ …».
-      bridge.toggleConsole("modes");
-    }
-  }
-  document.addEventListener("keydown", onHotKey);
 
   async function enterVr(): Promise<void> {
     try {
@@ -2581,8 +2388,7 @@ export function bootstrap(opts: BootstrapOptions): {
     uploadStats: () => bridge.uploadStats(),
     shaderPrograms: () => bridge.shaderPrograms(),
     dispose(): void {
-      document.removeEventListener("keydown", onHotKey);
-      stopRender();
+        stopRender();
       desktopTeleop.destroy();
       desktopWalk.destroy();
       if (xrRafSession && xrRafId) {

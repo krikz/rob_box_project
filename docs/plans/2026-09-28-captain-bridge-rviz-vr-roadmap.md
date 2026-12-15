@@ -40,7 +40,7 @@
 | Карта занятости | ✅ | `floor_overlay.ts`, `map_2d` 0x1103, PNG ≤ 1 раз/5 с + поза 5 Гц |
 | Статус (батарея, Wi-Fi, скорость, RTT, режим) | ✅ | `status_hud.ts`, `robot_status` 0x1201 |
 | Телеоп (deadman, emergency) | ✅ | `teleop_fsm.ts`, XR + desktop |
-| Голосовой пайплайн, TTS-picker, супервизор | ✅ | `voice_pipeline_panel.ts`, `tts_picker_menu.ts`, `supervisor_panel.ts` |
+| Голосовой пайплайн, TTS-picker, супервизор | ✅ | `voice_pipeline_panel.ts`, `tts_picker_menu.ts`, `supervisor_panel.ts` (пульт «РЕЖИМЫ» убран 15.12.2026, #5844) |
 | Метрики/логи (TARS-крылья) | ✅ | `tars1_text_panel.ts`, `tars2_metrics_panel.ts` |
 | Hero-ассеты Tripo3D (подиум, экран, голо-проектор) | ✅ в сцене | `placeHeroProps()` в `captain_bridge.ts` |
 | Выбор подписок под тонкий канал | ❌ → волна 1 | — |

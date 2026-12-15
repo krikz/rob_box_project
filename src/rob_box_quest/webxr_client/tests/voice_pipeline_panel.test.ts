@@ -1,7 +1,7 @@
 // voice_pipeline_panel: pure-логика (без Three.js).
 // Формат-разбор, геометрия раскладки и hit-test — детерминированные
 // функции; render/WebGL не тестируем (jsdom не даёт WebGL, как в
-// supervisor_panel.test.ts и status_hud.test.ts).
+// status_hud.test.ts).
 
 import { describe, it, expect } from "vitest";
 import {

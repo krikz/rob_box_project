@@ -1,6 +1,6 @@
 // Панели мостика перерисовываются по изменению, а не по каждому вызову
 // (issue #5539). Каждая перерисовка canvas — заливка текстуры на GPU:
-// таблица статуса — 1,5 МБ, панели «ПОТОКИ» и «РЕЖИМЫ» — по 1,3 МБ.
+// таблица статуса — 1,5 МБ, панель «ПОТОКИ» — 1,3 МБ (пульт «РЕЖИМЫ» убран, #5844).
 //
 // Замер симулятора 12.12.2026: таблица статуса заливалась 8 раз в секунду
 // на простаивающем мостике (каждый setFps / setRtt / setStatus и тогдашний
@@ -10,7 +10,6 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vite
 import * as THREE from "three";
 import { createStatusHud, STATUS_HUD_MIN_REDRAW_MS, type RobotStatus } from "../src/scene/status_hud";
 import { createStreamsPanel } from "../src/scene/streams_panel";
-import { createSupervisorPanel, type SupervisorState } from "../src/scene/supervisor_panel";
 import type { SubscriptionsView } from "../src/state/subscription_manager";
 import { parseSupervisorState } from "../src/state/supervisor_state";
 
@@ -374,106 +373,6 @@ describe("панель «ПОТОКИ»: скрытая не перерисов�
 
     panel.setVisible(true);
     expect(texture.version).toBe(hiddenVersion + 1);
-    panel.dispose();
-  });
-});
-
-function supervisorState(over: Partial<SupervisorState> = {}, updatedMs = 1_700_000_000_000): SupervisorState {
-  return {
-    mode: "avatar_present",
-    teleop_floor: { held_by: null, last_event: null },
-    voice_floor: { held_by: null, last_event: null },
-    last_event: "STATE_UPDATE",
-    last_event_ts_ms: updatedMs,
-    ...over
-  };
-}
-
-describe("панель «РЕЖИМЫ»: видна всегда, но рисуется только по изменению (#5550, #5539)", () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("видна сразу: в шлеме её нечем открыть", () => {
-    const panel = createSupervisorPanel();
-    expect(panel.isVisible()).toBe(true);
-    panel.dispose();
-  });
-
-  it("ежесекундное состояние супервизора без изменений — без перерисовки", () => {
-    const panel = createSupervisorPanel();
-    panel.setState(supervisorState());
-    const start = panel.redrawCount();
-
-    // Минута работы: супервизор шлёт то же состояние раз в секунду, меняется только метка времени.
-    for (let second = 1; second <= 60; second += 1) {
-      vi.advanceTimersByTime(1000);
-      panel.setState(supervisorState({}, 1_700_000_000_000 + second * 1000));
-    }
-    expect(panel.redrawCount()).toBe(start);
-    panel.dispose();
-  });
-
-  it("смена режима, владельца руля или тумблера диалога — по одной перерисовке", () => {
-    const panel = createSupervisorPanel();
-    panel.setState(supervisorState());
-    let count = panel.redrawCount();
-
-    panel.setState(supervisorState({ mode: "mixed" }));
-    expect(panel.redrawCount()).toBe(count + 1);
-    count = panel.redrawCount();
-
-    panel.setState(
-      supervisorState({ mode: "mixed", teleop_floor: { held_by: { client_id: "quest", since_ms: 5 }, last_event: null } })
-    );
-    expect(panel.redrawCount()).toBe(count + 1);
-    count = panel.redrawCount();
-
-    panel.setVoiceOff(true);
-    expect(panel.redrawCount()).toBe(count + 1);
-    count = panel.redrawCount();
-
-    panel.setVoiceOff(true);
-    expect(panel.redrawCount()).toBe(count);
-    panel.dispose();
-  });
-
-  it("баннер отказа висит свои 2,5 с при повторах состояния и гаснет сам", () => {
-    const panel = createSupervisorPanel();
-    panel.setState(supervisorState());
-    const start = panel.redrawCount();
-
-    panel.showToast("руль занят", "bad");
-    expect(panel.redrawCount()).toBe(start + 1);
-
-    // Раньше первое же ежесекундное состояние стирало баннер — он жил меньше секунды.
-    vi.advanceTimersByTime(1000);
-    panel.setState(supervisorState({}, 1_700_000_001_000));
-    vi.advanceTimersByTime(1000);
-    panel.setState(supervisorState({}, 1_700_000_002_000));
-    expect(panel.redrawCount()).toBe(start + 1);
-
-    vi.advanceTimersByTime(600);
-    expect(panel.redrawCount()).toBe(start + 2);
-    panel.dispose();
-  });
-
-  it("настоящая смена состояния стирает баннер сразу", () => {
-    const panel = createSupervisorPanel();
-    panel.setState(supervisorState());
-    panel.showToast("руль занят", "bad");
-    const withToast = panel.redrawCount();
-
-    panel.setState(supervisorState({ mode: "mixed" }));
-    expect(panel.redrawCount()).toBe(withToast + 1);
-
-    // Таймер баннера снят: через 2,5 с лишней перерисовки нет.
-    vi.advanceTimersByTime(3000);
-    expect(panel.redrawCount()).toBe(withToast + 1);
     panel.dispose();
   });
 });

@@ -56,13 +56,6 @@ import {
 import { createHoverFrame } from "./hover_frame";
 import { parseTtsTargetId, type TtsPickerState, type TtsPickerTarget } from "../state/tts_picker_state";
 import {
-  createSupervisorPanel,
-  type SupervisorPanelHandle,
-  PANEL_TARGET_PREFIX,
-  SUPERVISOR_PANEL_H_M,
-  SUPERVISOR_PANEL_W_M
-} from "./supervisor_panel";
-import {
   createStreamsPanel,
   parseStreamsTargetId,
   STREAMS_PANEL_H_M,
@@ -167,7 +160,7 @@ export const STORED_PANEL_TOPICS: ReadonlySet<string> = new Set([
 // Панели управления — не на флангах, а на пультах внизу, в 1,2 м от глаз
 // (issue #5550, console_layout.ts):
 //   слева  −38° «ГОЛОС» (под TARS1 — речью);
-//   справа +38° «РЕЖИМЫ» (под TARS2 — метриками), +98° «ПОТОКИ» (под depth).
+//   справа +98° «ПОТОКИ» (под depth). Пульт «РЕЖИМЫ» (+38°) убран (#5844).
 export const SIDE_PANEL_ANGLES_DEG = [108];
 
 // ── Потолочный экран ────────────────────────────────────────────────────
@@ -373,22 +366,11 @@ export interface CaptainBridgeOptions {
    */
   onTtsPickerAction?(action: TtsPickerTarget): void;
   /**
-   * Клик по кнопке панели супервизора (R14). Действие — одна из строк:
-   *   `mode:<avatar_mode>` — отправить SET_MODE (`avatar_set_mode` cmd);
-   *   `floor:<teleop|voice>:<acquire|release>` — `ACQUIRE/RELEASE_FLOOR`;
-   *   `dialogue:toggle` — переключить локальный `voice_mode`.
-   * Сцена сама не знает транспорт — это ответственность bootstrap.
-   */
-  onSupervisorAction?(
-    action: string,
-    panel: SupervisorPanelHandle
-  ): void;
-  /**
    * Клик по кнопке панели голосового пайплайна (W6-2 / спека §3.6):
    *   `stt` / `llm` — тумблеры ступеней (клиент решает, какой `voice_mode`
    *   слать); `tts` — открыть TTS picker; `preset:<id>` / `lang:<lang>` —
    *   сменить стиль/язык. Сцена сама не знает транспорт — это ответственность
-   *   bootstrap (тот же контракт, что у `onSupervisorAction`).
+   *   bootstrap.
    */
   onPipelineAction?(action: VoicePipelineAction): void;
   /**
@@ -495,11 +477,6 @@ export interface CaptainBridgeHandle {
   /** Status HUD на стене (слева вверху): battery / Wi-Fi / speed / RTT. */
   statusHud: StatusHud;
   /**
-   * 3D-панель управления режимами аватара (R14, ADR-0027 R14 + ADR-0028 §4).
-   * Правый пульт. Прятать и возвращать — через `toggleConsole("modes")`.
-   */
-  supervisorPanel: SupervisorPanelHandle;
-  /**
    * 3D-панель голосового пайплайна оператора (W6-2 / спека §3.6):
    * `голос → STT → LLM → TTS → динамик` + быстрые настройки ступеней.
    * Левый пульт (это не HUD-оверлей, а панель на мостике).
@@ -512,7 +489,7 @@ export interface CaptainBridgeHandle {
   /**
    * Скрыть показанный пульт или показать скрытый (issue #5550). В шлеме то
    * же делают кнопка «СКРЫТЬ» в углу пульта и вкладка «ПОКАЗАТЬ …» на её
-   * месте; на десктопе — клавиши M («РЕЖИМЫ») и P («ПОТОКИ»). Возвращает,
+   * месте; на десктопе — клавиша P («ПОТОКИ»). Возвращает,
    * виден ли пульт теперь. Что скрыто, запоминается между сеансами.
    */
   toggleConsole(key: ConsoleKey): boolean;
@@ -746,7 +723,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   // Указатель: наведение / клик / перетаскивание панелей лучом.
   // Центр сферы драга — голова оператора (панели катаются вокруг него,
   // расстояние не меняется, facing всегда в центр). Сюда же потом
-  // регистрируются кнопки панели режимов супервизора и карта.
+  // регистрируются кнопки пультов и карта.
   const pointer = new PointerSystem({
     center: { x: 0, y: 1.6, z: 0 },
     handlers: {
@@ -763,7 +740,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           return;
         }
         // Кнопка «СКРЫТЬ» пульта и вкладка «ПОКАЗАТЬ …» (fold:*): в шлеме
-        // клавиш M и P нет, пульт убирают и возвращают лучом.
+        // клавиши P нет, пульт убирают и возвращают лучом.
         if (consoleFolds.handleSelect(id)) {
           refreshHighlights();
           return;
@@ -783,17 +760,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           handleTtsTarget(ttsTarget);
           return;
         }
-        // Клик по кнопке панели супервизора (R14): маршрутизируем в
-        // callback, который установлен через `onSupervisorAction`.
         // issue #3150: кнопки панели «ПОТОКИ» (prefix `str:`).
         const streamsAction = parseStreamsTargetId(id);
         if (streamsAction !== null) {
           opts.onStreamsAction?.(streamsAction);
-          return;
-        }
-        if (id.startsWith(PANEL_TARGET_PREFIX)) {
-          const action = id.slice(PANEL_TARGET_PREFIX.length);
-          opts.onSupervisorAction?.(action, supervisorPanel);
           return;
         }
         // Нажатие на видеопанель или на фон пульта «ГОЛОС» ничего не выбирает (issue #5750): у панели
@@ -831,23 +801,13 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     }
   });
 
-  // Пульты (issue #5550): «ГОЛОС», «РЕЖИМЫ», «ПОТОКИ» стоят спереди-внизу в
+  // Пульты (issue #5550): «ГОЛОС» и «ПОТОКИ» стоят внизу в
   // одной группе. Группа ездит по высоте за глазами оператора (якорь —
   // `updateEyeAnchor` в renderFrame): пульт в 1,2 м от глаз, и у сидящего
   // оператора без этого он закрыл бы низ экранов.
   const consoleRig = new THREE.Group();
   scene.add(consoleRig);
   const eyeAnchor = createEyeAnchor();
-
-  // 3D-панель управления режимами аватара (R14). Каждая кнопка — отдельный
-  // меш, raycaster из PointerSystem ловит её по prefix `sup:`. Сама панель
-  // рисуется под меню голосов (renderOrder=15 < 20) и не участвует в
-  // PanelManager-геометрии (это не видео-панель с потоком).
-  const supervisorPanel = createSupervisorPanel();
-  consoleRig.add(supervisorPanel.object);
-  for (const t of supervisorPanel.targets()) {
-    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
-  }
 
   // 3D-панель голосового пайплайна (W6-2 / спека §3.6): оператор видит и
   // настраивает путь «голос → STT → LLM → TTS → динамик». Это панель на
@@ -859,7 +819,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     pointer.addTarget({ id: t.id, object: t.object, draggable: false });
   }
 
-  // Панель «ПОТОКИ» (issue #3150): второй правый пульт, правее «РЕЖИМОВ».
+  // Панель «ПОТОКИ» (issue #3150): пульт сбоку справа.
   // Набор строк меняется вместе с набором потоков, поэтому цели указателя
   // перерегистрируются при каждой пересборке хит-мешей.
   const streamsPanel = createStreamsPanel();
@@ -876,13 +836,6 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
         heightM: VOICE_PIPELINE_H_M,
         setVisible: (visible) => voicePipeline.setVisible(visible),
         isVisible: () => voicePipeline.isVisible()
-      },
-      modes: {
-        object: supervisorPanel.object,
-        widthM: SUPERVISOR_PANEL_W_M,
-        heightM: SUPERVISOR_PANEL_H_M,
-        setVisible: (visible) => supervisorPanel.setVisible(visible),
-        isVisible: () => supervisorPanel.isVisible()
       },
       streams: {
         object: streamsPanel.object,
@@ -1822,7 +1775,6 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     backdrop?.dispose();
     statusHud.dispose();
     consoleFolds.dispose();
-    supervisorPanel.dispose();
     voicePipeline.dispose();
     streamsPanel.dispose();
     voiceIndicator.dispose();
@@ -1856,7 +1808,6 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     updatePointer,
     pointer,
     nav: navLayer,
-    supervisorPanel,
     voicePipeline,
     streamsPanel,
     renderStreams,

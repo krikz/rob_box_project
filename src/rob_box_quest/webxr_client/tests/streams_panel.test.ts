@@ -17,7 +17,6 @@ import {
   STREAMS_PANEL_H_M,
   STREAMS_PANEL_W_M
 } from "../src/scene/streams_panel";
-import { SUPERVISOR_PANEL_ANGLE_DEG } from "../src/scene/supervisor_panel";
 import { VOICE_PIPELINE_ANGLE_DEG } from "../src/scene/voice_pipeline_panel";
 import { consoleFoldTargetId, consoleHideRectPx } from "../src/scene/console_fold";
 import { CONSOLE_DISTANCE_M, OPERATOR_EYE_HEIGHT_M, consolePose, dmm } from "../src/scene/console_layout";
@@ -83,10 +82,10 @@ describe("layout", () => {
     expect(l.rows[0].toggle.y).toBeGreaterThan(l.profiles[0].rect.y + l.profiles[0].rect.h);
   });
 
-  it("is a console on the right, beyond the modes console, away from the pipeline", () => {
-    // «ГОЛОС» — слева, «РЕЖИМЫ» и «ПОТОКИ» — справа, «ПОТОКИ» дальше от центра.
+  it("is a console on the right, off to the side, away from the pipeline", () => {
+    // «ГОЛОС» — слева спереди, «ПОТОКИ» — сбоку справа: справа спереди пусто (пульт «РЕЖИМЫ» убран, #5844).
     expect(Math.sign(STREAMS_PANEL_ANGLE_DEG)).not.toBe(Math.sign(VOICE_PIPELINE_ANGLE_DEG));
-    expect(STREAMS_PANEL_ANGLE_DEG).toBeGreaterThan(SUPERVISOR_PANEL_ANGLE_DEG);
+    expect(STREAMS_PANEL_ANGLE_DEG).toBeGreaterThan(Math.abs(VOICE_PIPELINE_ANGLE_DEG));
     const pose = consolePose(STREAMS_PANEL_ANGLE_DEG);
     expect(pose.position.x).toBeGreaterThan(0);
     // Пульт в 1,2 м от глаз — а не в 2,4 м за спиной, как раньше.

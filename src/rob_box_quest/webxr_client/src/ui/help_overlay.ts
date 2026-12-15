@@ -40,7 +40,6 @@ export const DEFAULT_HOTKEYS: ReadonlyArray<HotkeyEntry> = Object.freeze([
   { key: "W A S D", description: "Ходить по мостику (Shift — бегом)", category: "Desktop" },
   { key: "Space + ← ↑ → ↓", description: "Вести робота (Space — deadman, без него стрелки не едут)", category: "Desktop" },
   { key: "E", description: "Emergency stop (desktop)", category: "Desktop" },
-  { key: "M", description: "Показать / скрыть 3D-панель режима аватара", category: "Desktop" },
   { key: "R", description: "Сброс раскладки панелей к default", category: "Desktop" },
   { key: "V", description: "TTS picker: выбор голоса робота", category: "Desktop" },
   { key: "G", description: "Nav-цель: взвести прицел → ЛКМ по полу, потянуть — курс, отпустить — цель уходит в Nav2", category: "Desktop" },
