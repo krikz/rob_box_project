@@ -735,16 +735,17 @@ def validate(cmd: Result, available_tools: Collection[str], session: Any = None,
 
 def _validate_form(cmd: Command, available_tools: Collection[str], session: Any, busy: Busy, form: Form) -> Result:
     """Проверки :func:`validate` при уже выставленной форме хода."""
+    agent = getattr(session, "agent", None) or kn.AGENTS[0]
     cmd = _drop_closed_passed(_drop_cosmetic_voice(_fit_soft_args(_drop_nested_extras(cmd)), form, busy), form)
-    cmd = _drop_replaced_stops(cmd)  # stop+start одного тула - смена, не два действия класса (#4347)
+    cmd = _drop_replaced_stops(cmd)  # стоп + старт, что сам его заменяет, - смена, не два действия класса (#4347, #5862)
     cmd = _drop_speech_beside_clip(cmd, form)  # битбокс клипом: слова рядом с клипом не звучат (#5492)
+    cmd = _drop_speech_beside_stop(cmd, agent)  # стоп поездки: исход говорит код, повтора модели нет (#5863)
     # подложка: сначала вид без просьбы о музыке теряет её, потом путь пения подгоняет остальное;
     # число лиц по сегментам правит другое поле выступления и идёт последним, порядок с подложкой не важен
     cmd = _fit_sing_backing(_drop_default_backing(cmd, form), form)
     # пустые сегменты, длина ролей и герои вне cast - до лиц: лица по числу сегментов
     cmd = _fit_expression_count(_fit_foreign_roles(_fit_segments(cmd)))
     cmd = _voice_roles(cmd, busy)
-    agent = getattr(session, "agent", None) or kn.AGENTS[0]
     # тулы, закрытые путём пения, судит _check_sing своим нарушением: не «тула нет в срезе» — мост его не расширяет
     available = set(available_tools) - set(form.closed_tools())
     open_actions = tuple(a for a in cmd.actions if a.tool not in form.closed_tools())
@@ -810,22 +811,30 @@ def _extra_args_droppable(call: ToolCall) -> bool:
 
 
 def _drop_replaced_stops(cmd: Command) -> Command:
-    """Команда без стопа музыки, который заменяет старт того же тула ПОЗЖЕ в этой команде
-    (``knowledge.START_REPLACES_STOP``: ``dj_set start`` сам гасит идущий сет). Живой n604 04.11 (#4347): «уводи в
-    сторону рока» под сетом - ``dj_set stop`` + ``dj_set start style=rock``, два действия ``action.media`` - отказ
-    ``single_action_class``, а повтор вернул один стоп: музыка выключена, рока нет. Пара - это смена темы, решает код:
-    стоп уходит в ``dropped``, старт остаётся. Стоп без старта того же тула (и старт ДО стопа) не трогается."""
+    """Команда без стопа, который заменяет старт ПОЗЖЕ в этой команде (:func:`_replaced_later`). Живой n604 04.11
+    (#4347): «уводи в сторону рока» под сетом - ``dj_set stop`` + ``dj_set start style=rock``, два действия
+    ``action.media`` - отказ ``single_action_class``, а повтор вернул один стоп: музыка выключена, рока нет. Пара - это
+    смена темы, решает код: стоп уходит в ``dropped``, старт остаётся. То же у поездки (#5862): ``stop_navigation`` +
+    ``navigate_to_waypoint`` - поездка. Стоп без старта (и старт ДО стопа) не трогается."""
     actions, notes = [], []
     for i, call in enumerate(cmd.actions):
-        later = cmd.actions[i + 1:]
-        if kn.stops_music(call.tool, call.args) and any(
-                a.tool == call.tool and kn.replaces_stop(a.tool, a.args) for a in later):
+        if _replaced_later(call, cmd.actions[i + 1:]):
             notes.append(f"actions[{i}].{call.tool}.stop")
             continue
         actions.append(call)
     if not notes:
         return cmd
     return replace(cmd, actions=tuple(actions), dropped=(*cmd.dropped, *notes))
+
+
+def _replaced_later(call: ToolCall, later: Sequence[ToolCall]) -> bool:
+    """``call`` - стоп, который заменяет старт среди ``later``: стоп музыки - старт того же тула, что сам гасит
+    играющее (``knowledge.START_REPLACES_STOP``, #4347); стоп навигации - поездка к цели, новая цель Nav2 сама
+    вытесняет идущую (``knowledge.TRIP_REPLACES_STOP``, #5862)."""
+    if call.tool == kn.STOP_TOOL:
+        return any(a.tool in kn.TRIP_REPLACES_STOP for a in later)
+    return kn.stops_music(call.tool, call.args) and any(
+        a.tool == call.tool and kn.replaces_stop(a.tool, a.args) for a in later)
 
 
 def _drop_nested_extras(cmd: Command) -> Command:
@@ -972,6 +981,20 @@ def _drop_speech_beside_clip(cmd: Command, form: Form) -> Command:
     if sing is None or not sing.perform_closed or not cmd.speech or cmd.edit_pending:
         return cmd
     if sing.needs_tool not in {a.tool for a in cmd.actions}:
+        return cmd
+    return replace(cmd, speech=None, dropped=cmd.dropped + ("speech",))
+
+
+def _drop_speech_beside_stop(cmd: Command, agent: str) -> Command:
+    """Слова рядом со стопом поездки — лишнее поле, а не нарушение: об исходе стопа говорит код («Останавливаюсь.»,
+    «Я и так стою.» — ``knowledge.STOP_TOOL_PHRASES``), речь модели рядом с ним не прозвучит. Отказ
+    ``speech_with_actions`` стоил второго вызова модели, а робот всё это время ехал (rob_box_project#5863, стенд этажа
+    15.12.2026 11:21:04Z: «тормози» в пути — стоп отправлен через 1,99 с, у ответа без слов — через 0,93 с). Речь уходит
+    в ``dropped``, стоп исполняется сразу. Только когда действия команды — одни стопы поездки: рядом с другими
+    действиями речь судит ``speech_with_actions``, как раньше. У телеграм-агента речь — текст в чат, она законна."""
+    if not cmd.speech or not cmd.actions or agent == kn.TEXT_CHANNEL_AGENT:
+        return cmd
+    if any(a.tool != kn.STOP_TOOL for a in cmd.actions):
         return cmd
     return replace(cmd, speech=None, dropped=cmd.dropped + ("speech",))
 

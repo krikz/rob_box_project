@@ -15,6 +15,7 @@ MCP позовёт ``VoiceMemory.save_fact``. Второй писатель в `
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from types import MappingProxyType
 from typing import Optional, Sequence, Tuple
@@ -145,6 +146,22 @@ def voice_claimed(speech: Optional[str]) -> bool:
     без тула ловит валидатор (``DONE_CLAIMS["remember_person"]``), не эта функция.
     """
     return "remember_voice" in recording_claims(speech or "")
+
+
+#: Конец предложения в речи модели: «.», «!», «?» или «…» и пробел после. Делит речь для :func:`kept_speech`;
+#: сокращение («т. е.») режет предложение лишний раз - это безопасно: кусок без утверждения записи остаётся, кусок с
+#: ним уходит.
+_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+
+
+def kept_speech(speech: Optional[str]) -> str:
+    """Речь модели без предложений, утверждающих запись (:func:`claimed`) - то, что можно сказать честно, когда
+    ``memory_save`` в ходе нет (:func:`unkept_claim`). Реклама на остановке маршрута «Термос триста рублей! Записываю
+    вас первым покупателем.» раньше целиком заменялась фразой «Этого я не сделал — скажи ещё раз, что нужно.»
+    (rob_box_project#5864, стенд этажа 15.12.2026 11:39:41Z). Ничего не осталось - ``""``: тогда говорит фраза кода,
+    как в #5128 («Запомнил, Борис: …» при пустых действиях)."""
+    parts = _SENTENCE_END.split((speech or "").strip())
+    return " ".join(part for part in parts if part and not claimed(part)).strip()
 
 
 def saved(text: str, results: Sequence[object], speech: Optional[str] = None) -> Optional[object]:

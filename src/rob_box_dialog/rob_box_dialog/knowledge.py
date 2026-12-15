@@ -1857,6 +1857,13 @@ MUSIC_STOP_TOOLS: Mapping[str, Optional[Tuple[str, str]]] = MappingProxyType({
 #: ``single_action_class``, повтор вернул один стоп, рока нет). Валидатор (``command._drop_replaced_stops``)
 #: выбрасывает такой стоп, а не отвергает команду. Тул -> (аргумент, значение старта).
 START_REPLACES_STOP: Mapping[str, Tuple[str, str]] = MappingProxyType({"dj_set": ("action", "start")})
+#: Поездка, что сама снимает идущую цель: новая цель Nav2 вытесняет старую (исход старой - :data:`NAV_PREEMPTED`,
+#: #5632). Стоп навигации ПЕРЕД такой поездкой в ОДНОЙ команде лишний - пара «стоп + поездка» есть поездка
+#: (rob_box_project#5862, стенд этажа 15.12.2026 11:18:48Z: «едь в холл» сразу после «стой» -> ``stop_navigation`` +
+#: ``navigate_to_waypoint`` -> отказ ``single_action_class``, повтор вернул один стоп, «Я и так стою.», поездки нет).
+#: Валидатор (``command._drop_replaced_stops``) выбрасывает такой стоп, как стоп сета перед стартом сета.
+#: ``move_direction`` здесь нет: его цель Nav2 не вытесняет, стоп перед ним остаётся.
+TRIP_REPLACES_STOP: Tuple[str, ...] = LATE_SPOKEN_TOOLS
 
 
 def stops_music(tool: str, args: Mapping[str, Any]) -> bool:
