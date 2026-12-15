@@ -7,7 +7,7 @@ import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-# У двух фотографических атласов (ImageGen) по четыре равных области.
+# У фотографических атласов (ImageGen) по четыре равных области.
 # Номера табличек в signs.png идут слева направо по четырём столбцам.
 _TILES = {
     "stone": ("surfaces", 0),
@@ -18,6 +18,10 @@ _TILES = {
     "books": ("campus", 1),
     "notice": ("campus", 2),
     "chalk": ("campus", 3),
+    "snow": ("winter", 0),
+    "fir": ("winter", 1),
+    "garland": ("winter", 2),
+    "wrap": ("winter", 3),
 }
 _COLORS = {
     "ink": "183c44",
@@ -41,6 +45,11 @@ _COLORS = {
     "blue": "356486",
     "coffee": "593529",
     "lamp": "fffbe9",
+    "berry": "ce1031",
+    "ruby": "900324",
+    "gold": "ffb944",
+    "candle": "ffcf64",
+    "ice": "c0f1ff",
 }
 
 
@@ -101,8 +110,9 @@ class _Batch:
 
 
 class Interior:
-    def __init__(self):
+    def __init__(self, *, new_year=False):
         self.batches = {}
+        self.new_year = new_year
 
     def quad(self, finish, a, b, c, d):
         name, uv = _region(finish)
@@ -145,7 +155,8 @@ class Interior:
         (folder / "paints.mtl").write_bytes(paints.encode("ascii"))
         for name, batch in self.batches.items():
             # Тени зависят от расстановки людей. Два SDF могут лежать рядом.
-            filename = f"shade_{scene}.obj" if name == "shade" else f"{name}.obj"
+            prefix = "ny_" if self.new_year else ""
+            filename = prefix + (f"shade_{scene}.obj" if name == "shade" else f"{name}.obj")
             batch.write(name, folder, source, filename)
             visual = ET.SubElement(link, "visual", name=f"interior_{name}")
             mesh = ET.SubElement(ET.SubElement(visual, "geometry"), "mesh")
@@ -167,3 +178,7 @@ def _paint(visual, name):
         ET.SubElement(material, kind).text = rgb
     if name == "lamp":
         ET.SubElement(material, "emissive").text = "1 0.97 0.88 1"
+    elif name == "candle":
+        ET.SubElement(material, "emissive").text = "1 0.56 0.10 1"
+    elif name == "ice":
+        ET.SubElement(material, "emissive").text = "0.36 0.72 1 1"
