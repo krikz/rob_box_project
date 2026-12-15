@@ -197,6 +197,10 @@ services:
       # только уменьшает (9–13° против 17°) — их отсекает проверка позы в заслонке меток.
       # Вернуть прежнее — RTABMAP_TAG_ANGULAR_VARIANCE=9999 в .env.
       - RTABMAP_TAG_ANGULAR_VARIANCE=${RTABMAP_TAG_ANGULAR_VARIANCE:-0.03}
+      # Счисление по колёсам (#5379): на старте сторож позы сдвигает записанную позу на то, что колёсная одометрия
+      # насчитала, пока узел не работал (перезапуск rtabmap на ходу). Здесь её тема; off — без счисления, поза на
+      # старте берётся, как раньше, из базы или из записи сторожа как есть.
+      - RTABMAP_WHEEL_ODOM_TOPIC=${RTABMAP_WHEEL_ODOM_TOPIC:-/diff_drive_controller/odom}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
