@@ -2,8 +2,8 @@
 
 Баг #4390 (HIL 04.11): ``save_waypoint`` и ``get_current_pose`` брали позу
 из ``/odom``, а ``navigate_to_waypoint`` слал цель в кадре ``map``. Дерево
-TF робота (``docker/main/docker-compose.yaml``, rtabmap
-``odom_frame_id:=icp_odom``; ``controller_manager.yaml``)::
+TF робота (``docker/main/docker-compose.yaml``: rtabmap берёт одометрию из
+``/odom``, кадр ``icp_odom``; ``controller_manager.yaml``)::
 
     map ──rtabmap──▶ icp_odom ──icp_odometry──▶ odom ──diff_drive──▶ base_footprint
 
