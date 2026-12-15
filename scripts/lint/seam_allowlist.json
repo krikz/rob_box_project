@@ -62,6 +62,7 @@
     "/ceiling_tags/seen": "#5888: номера меток, которые потолочная камера видит сейчас. Издатель — узел ceiling_tags_seen в контейнере ceiling-camera (docker/vision/scripts/ceiling-camera/ceiling_tags_seen.py, запуск — docker/vision/config/ceiling-camera/launch/ceiling_apriltag.launch.py; вне скана src/), на стенде — оверлей, на роботе — при CEILING_APRILTAG_ENABLED=true. Потребитель — консоль (src/rob_box_quest/rob_box_quest/core/ceiling_tags.py)."
   },
   "action_tools_without_event_source": {
+    "personality_task": "Публикация синхронная: сам тул (rob_box_mcp_tools/tools/personality_task.py) после «да» оператора отдаёт задание личности репликой оператора в /voice/stt/utterance, фразу «Отправил личности задание (N знаков).» строит по этому факту. Владельца со своим событием нет; как идёт задание - доска задач /dialog/tasks (#5917).",
     "topic_publish": "Публикация синхронная: сам тул (rob_box_mcp_tools/topic_publish.py) публикует и в том же вызове читает у издателя число сопоставленных подписчиков, фразу «Опубликовал … подписчиков N» строит по этому факту. Отдельного владельца со своим событием нет, ждать нечего (#4516)."
   }
 }

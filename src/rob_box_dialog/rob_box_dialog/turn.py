@@ -1304,13 +1304,21 @@ def considered(engine: "TurnEngine", turn: "_Turn", cmd: Command, last: bool) ->
 def unconfirmed_by_model(log: Any, turn: "_Turn", cmd: Command) -> Command:
     """Вызовы МОДЕЛИ тулов с вопросом (``knowledge.TOOL_QUESTIONS``) идут без ключей подтверждения
     (``ToolQuestion.confirm``): «да» человека не заменить словом модели, тул обязан спросить. Подтверждённый вызов
-    приходит только через ``tool_ask`` (``Asked.confirmed()``, код) и сюда не попадает. Решает таблица, не имена."""
+    приходит только через ``tool_ask`` (``Asked.confirmed()``, код) и сюда не попадает. Решает таблица, не имена.
+    Исключение - слова самого человека в этой реплике (``ToolQuestion.direct``: «сразу отправь» задания личности,
+    rob_box_project#5917): подтвердил он, ключи остаются."""
     confirm_keys: dict = {}
+    direct: dict = {}
     for (tool, _), question in kn.TOOL_QUESTIONS.items():
         confirm_keys.setdefault(tool, set()).update(question.confirm)
+        direct.setdefault(tool, set()).update(question.direct)
+    said = (getattr(turn, "text", "") or "").lower().replace("ё", "е")
     fixed, changed = [], False
     for call in cmd.actions:
         keys = confirm_keys.get(call.tool, set()) & set(call.args)
+        if keys and any(phrase in said for phrase in direct.get(call.tool, ())):
+            log.info(f"{LOG_MARK} confirm оставлен: {call.tool} - человек сам сказал отправить сразу turn={turn.turn_id}")
+            keys = set()
         if keys:
             log.warning(f"{LOG_MARK} confirm от модели снят: {call.tool} {sorted(keys)} turn={turn.turn_id}")
             call = replace(call, args=MappingProxyType({k: v for k, v in call.args.items() if k not in keys}))

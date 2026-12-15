@@ -37,8 +37,9 @@ TOOL_OWNERS: Mapping[str, Tuple[str, ...]] = MappingProxyType(
             "say",
             "say_aloud",
         ),
-        # слух - stt_node: ждать ответ человека
-        "hearing": ("listen_for_response",),
+        # слух - stt_node: ждать ответ человека; задание личности от ТАРС приходит ей тем же входом - репликой оператора в
+        # /voice/stt/utterance (rob_box_project#5917): у продукта без слуха личности задание не дать
+        "hearing": ("listen_for_response", "personality_task"),
         # память о людях и фактах (БД памяти голоса)
         "memory": ("memory_save", "memory_search", "memory_context"),
         "clock": ("get_current_time",),

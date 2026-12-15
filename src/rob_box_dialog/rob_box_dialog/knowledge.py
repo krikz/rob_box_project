@@ -792,7 +792,7 @@ TOOL_CLASSES: Mapping[str, str] = MappingProxyType({
     )},
     **{t: "action.local" for t in (
         "add_music_material", "clear_waypoints", "delete_map", "delete_waypoint", "find_similar", "memory_save",
-        "merge_people", "name_person", "topic_publish",
+        "merge_people", "name_person", "personality_task", "topic_publish",
         "play_animation", "save_waypoint", "set_music_volume", "set_pitch", "set_speed", "set_tts_provider", "set_voice",
         "set_volume",
     )},
@@ -1447,6 +1447,9 @@ TOOL_GROUPS: Mapping[str, ToolGroup] = MappingProxyType({
         weak=MUSIC_WEAK_VERB_STEMS,
         forms=MUSIC_SET_FORMS + MUSIC_INSTRUMENT_FORMS,
     ),
+    # задание личности от ТАРС (rob_box_project#5917): «выдай задание личности», «давай обсудим задание», «поручи
+    # личности»; у личности и чата тула нет (каталог агента) - им группа ничего не открывает
+    "task": ToolGroup(("задани", "личност", "поручи", "поручен"), ("personality_task",)),
     "volume": ToolGroup(("громк", "громче", "погромче", "тише", "потише"), ("set_volume", "set_music_volume")),
     "voice": ToolGroup(
         tuple(dict.fromkeys((
@@ -2059,6 +2062,8 @@ TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     "merge_people": MappingProxyType({"done": "people.merged"}),
     # публикация в топик (#4516, шаг 2а): «Опубликовал в /x (тип) 1 раз, подписчиков 2.» строит код по факту (поле ``summary``)
     "topic_publish": MappingProxyType({"done": "publish.done"}),
+    # задание личности от ТАРС (rob_box_project#5917): «Отправил личности задание (N знаков).» строит код тула (``summary``)
+    "personality_task": MappingProxyType({"done": "task.sent"}),
     "set_voice": MappingProxyType({"done": VOICE_DONE, "rejected": VOICE_FAILED, "timeout": "voice.timeout"}),
     "set_tts_provider": MappingProxyType({"done": VOICE_DONE, "rejected": VOICE_FAILED, "timeout": "voice.timeout"}),
     # звук - не музыка: класс action.media, но фраза о SoundEvent, а не «Включаю музыку»
@@ -2127,11 +2132,21 @@ class ToolQuestion:
     objects: Tuple[str, ...]
     declined: str
     emotion: str = "neutral"
+    #: Слова человека в той же реплике, что подтверждают заранее («сразу отправь», rob_box_project#5917): ``confirm``
+    #: модели тогда не снимается (``turn.unconfirmed_by_model``) - подтвердил человек, а не модель. Сравнение - по
+    #: подстроке в реплике строчными буквами, «ё» как «е». Пусто - подтверждает только ответ на вопрос.
+    direct: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "confirm", MappingProxyType(dict(self.confirm)))
 
 
+#: «Отправь сразу» задания личности (rob_box_project#5917): слова оператора в той же реплике, что подтверждают
+#: отправку без вопроса (``ToolQuestion.direct``). Только явные: «отправь» без «сразу» - вопрос, как обычно.
+TASK_SEND_NOW_PHRASES: Tuple[str, ...] = (
+    "сразу отправ", "отправь сразу", "отправляй сразу", "сразу кинь", "сразу кидай", "кидай сразу", "без подтвержд",
+    "без обсужд", "не спрашивай", "без вопрос",
+)
 #: Отказы тулов, которые - вопрос человеку: ``(тул, причина)`` -> :class:`ToolQuestion`. Причина - константа тула
 #: (``gen_library.NEEDS_CONFIRMATION``; сверку держит ``rob_box_mcp_tools/test/test_tools/test_gen_library.py``).
 #: Живой робот 27.10 14:47: на «Робот, да, удаляй» ``music_library`` не было в срезе, модель сказала «Удаляю все
@@ -2148,6 +2163,13 @@ TOOL_QUESTIONS: Mapping[Tuple[str, str], ToolQuestion] = MappingProxyType({
     ("topic_publish", "needs_publish_confirmation"): ToolQuestion(
         {"confirm": True}, ("публикуй", "опубликуй", "отправь", "шли", "отправляй"), ("топик", "сообщен", "публикац"),
         "publish.kept"),
+    # задание личности от ТАРС (rob_box_project#5917, слово владельца 15.12.2026: «обсудить задание и подтвердить, либо
+    # сказать определённым образом, чтоб сразу кидал»): «Отправляю личности задание: «…»? Скажи «да, отправляй»» -
+    # вопрос строит тул (``question``), полный черновик - в данных (``task``) для экрана ТАРС 2; «да» исполняет код тем
+    # же вызовом с ``confirm``. Сказал сам «сразу отправь» - подтверждение его (``direct``), вопроса нет.
+    ("personality_task", "needs_task_confirmation"): ToolQuestion(
+        {"confirm": True}, ("отправ", "шли", "кидай", "кинь", "передай", "передавай"), ("задани", "личност"),
+        "task.kept", direct=TASK_SEND_NOW_PHRASES),
 })
 #: Ответ на вопрос тула (``tool_ask.answer``): реплика ЦЕЛИКОМ из этих слов, глагола и предмета вопроса
 #: (:class:`ToolQuestion`) и служебных :data:`TOOL_ANSWER_FILLER`. Есть слово «нет» - отказ (необратимое не делаем по
