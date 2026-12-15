@@ -24,6 +24,7 @@ import type { SceneXz } from "../nav/nav_frames";
 import { buildRibbon } from "../nav/ribbon";
 import { createCostmapOverlay, type CostmapOverlayHandle } from "./costmap_overlay";
 import { createWaypointMarks, type WaypointMarksHandle } from "./waypoint_marks";
+import { createCeilingTagMarks, type CeilingTagMarksHandle } from "./ceiling_tag_marks";
 
 export const TRAIL_Y = 0.075;
 export const PATH_Y = 0.08;
@@ -68,6 +69,8 @@ export interface NavOverlayHandle {
   costmap: CostmapOverlayHandle;
   /** Сохранённые точки навигации (issue #5698): стойки и таблички с именами. */
   waypoints: WaypointMarksHandle;
+  /** Метки потолка (issue #5888): квадраты на полу под метками, видимые сейчас — ромбом. */
+  ceilingTags: CeilingTagMarksHandle;
   setPath(pts: readonly SceneXz[]): void;
   isPathVisible(): boolean;
   /** Траектория контроллера (issue #5660); пустой массив — погасить. */
@@ -229,7 +232,8 @@ export function createNavOverlay(): NavOverlayHandle {
   const localPath = ribbonMesh(overlayMaterial(LOCAL_PATH_COLOR, 0.95, false), 8.5);
   const costmap = createCostmapOverlay();
   const waypoints = createWaypointMarks();
-  object.add(costmap.object, trail, pathGlow, pathCore, localPath, waypoints.object);
+  const ceilingTags = createCeilingTagMarks();
+  object.add(costmap.object, trail, pathGlow, pathCore, localPath, waypoints.object, ceilingTags.object);
 
   const goalPin = createPin(PATH_COLOR, 0.9);
   const previewPin = createPin(PREVIEW_COLOR, 0.6);
@@ -279,6 +283,7 @@ export function createNavOverlay(): NavOverlayHandle {
     cancelButton: cancel.mesh,
     costmap,
     waypoints,
+    ceilingTags,
     setPath(pts) {
       applyRibbon(pathCore, pts, 0.025, PATH_Y);
       applyRibbon(pathGlow, pts, 0.1, PATH_Y - 0.001);
