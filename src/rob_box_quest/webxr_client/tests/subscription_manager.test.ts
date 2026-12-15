@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import {
   SubscriptionManager,
   SUBSCRIPTIONS_STORAGE_KEY,
+  SILENT_PLACEHOLDER_AFTER_MS,
+  clockText,
   nextRate,
   parsePersisted,
   videoPlaceholderLines,
@@ -185,6 +187,136 @@ describe("videoPlaceholderLines", () => {
     expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
     expect(videoPlaceholderLines(m.view(), "lidar_2d")).toBeNull();
     expect(videoPlaceholderLines(m.view(), "camera_unknown")).toBeNull();
+  });
+});
+
+describe("тишина потока: «НЕТ КАДРОВ» (issue #5889)", () => {
+  /** Тики раз в секунду от `fromMs` до `toMs` включительно. */
+  function ticks(m: SubscriptionManager, fromMs: number, toMs: number): void {
+    for (let t = fromMs; t <= toMs; t += 1000) m.tick(t);
+  }
+
+  function attached(): SubscriptionManager {
+    const m = make();
+    m.attach(new FakeTransport());
+    return m;
+  }
+
+  it("подписанный видеопоток молчит 5 с — заглушка с потоком словами оператора и временем начала тишины", () => {
+    const m = attached();
+    ticks(m, 1000, 5000);
+    // 4 с тишины — ещё не беда: камера могла на миг задуматься.
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
+    m.tick(6000);
+    const lines = videoPlaceholderLines(m.view(), "camera_rear")!;
+    expect(lines[0]).toBe("НЕТ КАДРОВ");
+    expect(lines).toContain("цветная камера");
+    expect(lines).toContain(`молчит с ${clockText(1000)}`);
+    expect(lines.join(" ")).not.toContain("camera_rear");
+    const cam = m.view().streams.find((s) => s.topic === "camera_rear")!;
+    expect(cam.silentMs).toBe(SILENT_PLACEHOLDER_AFTER_MS);
+    expect(cam.silentSinceMs).toBe(1000);
+    // Текст не меняется каждую секунду: на экране время начала, а не счётчик.
+    m.tick(7000);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).toEqual(lines);
+  });
+
+  it("живой поток не молчит, даже на самой редкой частоте пульта (1 Гц)", () => {
+    const m = attached();
+    m.setMaxHz("camera_rear", 1);
+    for (let t = 0; t <= 20_000; t += 1000) {
+      m.recordFrame("camera_rear", 30_000);
+      m.tick(t);
+    }
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
+    expect(m.view().streams.find((s) => s.topic === "camera_rear")!.silentMs).toBe(0);
+  });
+
+  it("первый кадр после тишины снимает заглушку сразу и один раз извещает сцену", () => {
+    const m = attached();
+    ticks(m, 0, 6000);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).not.toBeNull();
+    let notified = 0;
+    m.onChange(() => (notified += 1));
+    m.recordFrame("camera_rear", 30_000);
+    expect(notified).toBe(1);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
+    // Дальше кадры идут как обычно — без лишних перерисовок до тика.
+    m.recordFrame("camera_rear", 30_000);
+    expect(notified).toBe(1);
+  });
+
+  it("кадр до порога заглушки сцену не дёргает", () => {
+    const m = attached();
+    ticks(m, 0, 3000);
+    let notified = 0;
+    m.onChange(() => (notified += 1));
+    m.recordFrame("camera_rear", 30_000);
+    expect(notified).toBe(0);
+    expect(m.view().streams.find((s) => s.topic === "camera_rear")!.silentMs).toBe(0);
+  });
+
+  it("выключенный поток — «ПОТОК ВЫКЛЮЧЕН», а не «НЕТ КАДРОВ»", () => {
+    const m = attached();
+    ticks(m, 0, 6000);
+    m.setEnabled("camera_ceiling", false);
+    expect(videoPlaceholderLines(m.view(), "camera_ceiling")![0]).toBe("ПОТОК ВЫКЛЮЧЕН");
+    ticks(m, 7000, 12_000);
+    expect(videoPlaceholderLines(m.view(), "camera_ceiling")![0]).toBe("ПОТОК ВЫКЛЮЧЕН");
+  });
+
+  it("ожидание и разрыв связи тишиной не считаются; после возврата счёт с нуля", () => {
+    const m = attached();
+    ticks(m, 0, 6000);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")![0]).toBe("НЕТ КАДРОВ");
+    m.setStandby(true);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
+    ticks(m, 7000, 20_000);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
+    m.setStandby(false);
+    // Подписка встала заново сразу после тика 20 000 — тишина считается с него.
+    ticks(m, 21_000, 24_000);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
+    m.tick(25_000);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")![0]).toBe("НЕТ КАДРОВ");
+    expect(m.view().streams.find((s) => s.topic === "camera_rear")!.silentSinceMs).toBe(20_000);
+    m.detach();
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
+    ticks(m, 26_000, 40_000);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
+  });
+
+  it("без транспорта (страница ещё не вошла) тишины нет", () => {
+    const m = make();
+    ticks(m, 0, 10_000);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
+  });
+
+  it("смена ширины кадра (#5788) тишину не сбрасывает; новая подписка после выключения — сбрасывает", () => {
+    const m = attached();
+    ticks(m, 0, 3000);
+    m.setMaxWidth("camera_rear", 640);
+    ticks(m, 4000, 5000);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")![0]).toBe("НЕТ КАДРОВ");
+    m.setEnabled("camera_rear", false);
+    m.setEnabled("camera_rear", true);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
+    ticks(m, 6000, 9000);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")).toBeNull();
+    m.tick(10_000);
+    expect(videoPlaceholderLines(m.view(), "camera_rear")![0]).toBe("НЕТ КАДРОВ");
+  });
+
+  it("молчащий невидеопоток заглушки не получает", () => {
+    const m = attached();
+    ticks(m, 0, 10_000);
+    expect(m.view().streams.find((s) => s.topic === "lidar_2d")!.silentMs).toBe(10_000);
+    expect(videoPlaceholderLines(m.view(), "lidar_2d")).toBeNull();
+  });
+
+  it("clockText — ЧЧ:ММ:СС по часам страницы", () => {
+    const at = new Date(2026, 11, 15, 8, 5, 9).getTime();
+    expect(clockText(at)).toBe("08:05:09");
   });
 });
 
