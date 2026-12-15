@@ -68,7 +68,7 @@ import { formatClock } from "./state/tars1_layout";
 import { floorsLine, linkWord, modeTitle, pttTitle } from "./state/bridge_words";
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
 import { parseConsoleEvent } from "./state/tars_console_lines";
-import { parseMindEvent, parseMindSnapshot } from "./state/mind_feed";
+import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
 
 /**
  * Сколько графики ТАРС 2 держат крыло, прежде чем оно само вернётся к «ГОЛОВЕ» (#5895): хватает прочитать ответ на
@@ -1930,6 +1930,12 @@ export function bootstrap(opts: BootstrapOptions): {
           const mindSnapshot = parseMindSnapshot(event);
           if (mindSnapshot !== null) {
             bridge.mind.pushSnapshot(mindSnapshot);
+            return;
+          }
+          // Доска задач (/dialog/tasks, core/mind_tasks.py): маршрут и действия в работе — «сейчас» по словам робота.
+          const mindTasks = parseMindTasks(event);
+          if (mindTasks !== null) {
+            bridge.mind.pushTasks(mindTasks);
             return;
           }
           if ((event as { type?: string }).type === "tars1_text") {

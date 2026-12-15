@@ -476,9 +476,10 @@ export class MockRobot {
   onSessionHello(session: MockSession): void {
     // Как bridge.reset() сервера на HELLO: новая сессия снимает E-STOP.
     this.emergencyUntilMs = 0;
-    // Как узел консоли (core/mind_feed.py): вошедшему — последние события хода снимком.
+    // Как узел консоли (core/mind_feed.py): вошедшему — последние события хода снимком, потом доска задач.
     const snapshot = this.mind.snapshot(this.now());
     if (snapshot) session.sendEvent(snapshot);
+    session.sendEvent(this.mind.tasks(this.now()));
   }
 
   isEmergency(): boolean {
@@ -614,6 +615,8 @@ export class MockRobot {
       integrateScan(this.grid, this.state, this.lastScan);
     }
     for (const event of this.mind.due(now)) this.broadcastEvent(event);
+    const tasks = this.mind.takeTasks(now);
+    if (tasks) this.broadcastEvent(tasks);
     const tags = this.sessions.size > 0 ? this.ceilingTags.poll(this.state, now) : null;
     if (tags) this.broadcastEvent(tags);
     for (const session of this.sessions) this.pumpStreams(session, now);

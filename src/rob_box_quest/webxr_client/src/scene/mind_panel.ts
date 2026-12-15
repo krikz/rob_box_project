@@ -29,6 +29,7 @@ import {
   type MindBlockView,
   type MindEvent,
   type MindSnapshot,
+  type MindTasks,
   type MindTone,
   type MindView
 } from "../state/mind_feed";
@@ -150,6 +151,8 @@ export interface MindPanelHandle {
   select(id: string): boolean;
   push(event: MindEvent): void;
   pushSnapshot(snapshot: MindSnapshot): void;
+  /** Доска задач (`mind_tasks`): маршрут и действия в работе по словам робота. */
+  pushTasks(tasks: MindTasks): void;
   /** Шаг кадра: перерисовать изменившиеся слои (если экран открыт и пора). */
   tick(nowMs: number): void;
   /** Что сейчас на экране (для тестов и отладки со шлема). */
@@ -190,7 +193,11 @@ function placeInPanel(object: THREE.Object3D, rect: Rect, z: number): void {
   object.scale.set(rect.w / MIND_REF_W, rect.h / MIND_REF_H, 1);
 }
 
-function drawBase(ctx: CanvasRenderingContext2D, layout: MindLayout): void {
+/**
+ * Основа экрана: фон, заголовок, рамки и подписи блоков. Заголовок — в верхнем углу без вкладки: вкладка лежит поверх
+ * своего угла и закрыла бы его (на ТАРС 2 она слева, у шарнира).
+ */
+function drawBase(ctx: CanvasRenderingContext2D, layout: MindLayout, titleSide: "left" | "right"): void {
   ctx.save();
   ctx.scale(BASE_SCALE, BASE_SCALE);
   ctx.fillStyle = BG;
@@ -198,7 +205,9 @@ function drawBase(ctx: CanvasRenderingContext2D, layout: MindLayout): void {
   ctx.textBaseline = "top";
   ctx.fillStyle = CYAN;
   ctx.font = "bold 30px monospace";
-  ctx.fillText("ГОЛОВА РОБОТА", PAD + 8, 22);
+  ctx.textAlign = titleSide;
+  ctx.fillText("ГОЛОВА РОБОТА", titleSide === "left" ? PAD + 8 : MIND_REF_W - PAD - 8, 22);
+  ctx.textAlign = "left";
   const frame = (r: Rect, color: string): void => {
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
@@ -268,7 +277,7 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
   baseCanvas.width = Math.round(MIND_REF_W * BASE_SCALE);
   baseCanvas.height = Math.round(MIND_REF_H * BASE_SCALE);
   const baseCtx = baseCanvas.getContext("2d");
-  if (baseCtx) drawBase(baseCtx, layout);
+  if (baseCtx) drawBase(baseCtx, layout, (opts.tabSide ?? "right") === "right" ? "left" : "right");
   const baseTexture = canvasTexture(baseCanvas);
   markTextureDirty(baseTexture);
   const mesh = new THREE.Mesh(
@@ -467,6 +476,9 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
     },
     pushSnapshot(snapshot: MindSnapshot): void {
       if (feed.applySnapshot(snapshot, Date.now())) dirty = true;
+    },
+    pushTasks(tasks: MindTasks): void {
+      if (feed.applyTasks(tasks, Date.now())) dirty = true;
     },
     tick(nowMs: number): void {
       if (!open && returnAtMs !== null && Date.now() >= returnAtMs) {

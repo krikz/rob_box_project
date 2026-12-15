@@ -241,7 +241,10 @@ def parse_mind(text: Any) -> tuple[Optional[dict[str, Any]], Optional[str]]:
 
 
 class MindRelay:
-    """Связка темы ``/dialog/mind`` с клиентами мостика: колбэки подписки и таймера (ADR-0145 — вне QuestNode)."""
+    """Связка темы ``/dialog/mind`` с клиентами мостика: колбэки подписки и таймера (ADR-0145 — вне QuestNode).
+
+    ``tasks`` — доска задач ``/dialog/tasks`` (core/mind_tasks.py, ``MindTasks``): её колбэк — :meth:`on_tasks`,
+    а вошедший позже получает её вместе со снимком событий."""
 
     def __init__(
         self,
@@ -249,11 +252,13 @@ class MindRelay:
         session_ids: Callable[[], Iterable[Any]],
         log_warning: Callable[[str], Any],
         now: Callable[[], float] = time.time,
+        tasks: Any = None,
     ) -> None:
         self._broadcast = broadcast
         self._session_ids = session_ids
         self._log_warning = log_warning
         self._now = now
+        self._tasks = tasks
         self._events: deque[dict[str, Any]] = deque(maxlen=KEEP_EVENTS)
         self._seq = 0
         self._sessions: frozenset = frozenset()
@@ -268,7 +273,7 @@ class MindRelay:
     def _note(self, note: Optional[str]) -> None:
         """Замечание уходит в журнал один раз подряд, а не с каждым сообщением."""
         if note is not None and note != self._last_note:
-            self._log_warning(f"🧠 [#5895] /dialog/mind: {note}")
+            self._log_warning(f"🧠 [#5895] ГОЛОВА: {note}")
         self._last_note = note
 
     def _send(self, event: dict[str, Any]) -> None:
@@ -287,17 +292,26 @@ class MindRelay:
     def on_message(self, msg: Any) -> None:
         """Колбэк ``/dialog/mind``: событие — всем клиентам и в память для вошедших позже."""
         event, note = parse_mind(getattr(msg, "data", None))
-        self._note(note)
+        self._note(None if note is None else f"/dialog/mind: {note}")
         if event is None:
             return
         now = self._now()
         if self._over_rate(now):
-            self._note(f"больше {MAX_EVENTS_PER_S} событий в секунду — лишние не рассылаются")
+            self._note(f"/dialog/mind: больше {MAX_EVENTS_PER_S} событий в секунду — лишние не рассылаются")
             return
         self._seq += 1
         out = {"type": "mind_event", "seq": self._seq, **event, "ts_ms": int(now * 1000)}
         self._events.append(out)
         self._send(out)
+
+    def on_tasks(self, msg: Any) -> None:
+        """Колбэк ``/dialog/tasks``: доска задач — всем клиентам (тема шлёт только перемены, частоты нет)."""
+        if self._tasks is None:
+            return
+        event, note = self._tasks.on_message(getattr(msg, "data", None))
+        self._note(None if note is None else f"/dialog/tasks: {note}")
+        if event is not None:
+            self._send(event)
 
     def snapshot(self) -> Optional[dict[str, Any]]:
         """Последние события одним сообщением; событий не было — None."""
@@ -319,6 +333,9 @@ class MindRelay:
             return
         joined = sessions - self._sessions
         self._sessions = sessions
-        snapshot = self.snapshot() if joined else None
-        if snapshot is not None:
-            self._send(snapshot)
+        if not joined:
+            return
+        # Сначала события, потом доска: доска — «сейчас», она поправляет то, что клиент собрал из событий.
+        for event in (self.snapshot(), self._tasks.event() if self._tasks is not None else None):
+            if event is not None:
+                self._send(event)

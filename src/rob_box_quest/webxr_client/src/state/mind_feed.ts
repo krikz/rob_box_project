@@ -7,6 +7,10 @@
 // «ЗАДАЧИ» — вереница ядра (0.7.77, событие `chain`): план и шаги (имена точек), какой шаг идёт, итог. Вереница
 // живёт дольше своего хода (робот едет, а люди говорят), поэтому она хранится отдельно от схемы хода.
 //
+// Доска задач (`mind_tasks`, ядро 0.7.82: /dialog/tasks, core/mind_tasks.py) — «сейчас» по словам самого робота:
+// маршрут личности и её действия в работе. Она поправляет собранное из событий: шлем, вошедший посреди маршрута
+// (план уже выпал из последних событий), видит маршрут; вереница или тул, чей итог потерялся, не висят «идущими».
+//
 // Правило ADR-0018: нет источника — нет данных. Пустой блок рисуется прочерком.
 
 export type MindKind = "heard" | "user" | "command" | "action" | "speech" | "turn" | "chain";
@@ -29,6 +33,21 @@ export interface MindEvent {
 export interface MindSnapshot {
   seq: number;
   events: MindEvent[];
+}
+
+/** Маршрут на доске задач: подписи шагов, итоги законченных по порядку, сколько секунд идёт (на момент прихода). */
+export interface MindTasksRoute {
+  task: string;
+  steps: string[];
+  statuses: string[];
+  ageS: number;
+}
+
+/** Доска задач (`mind_tasks`): что агент делает сейчас — маршрут (или null) и действия, обещанные и ещё без итога. */
+export interface MindTasks {
+  agent: string;
+  route: MindTasksRoute | null;
+  acting: { tool: string; cls: string; ageS: number }[];
 }
 
 export const MIND_BLOCKS = ["heard", "addressee", "decided", "doing", "says"] as const;
@@ -80,6 +99,12 @@ const ACTIONS_KEPT = 8;
 const RUNNING_LINES = 4;
 /** Сколько шагов вереницы помещается в «ЗАДАЧИ» под заголовком. */
 const TASK_STEP_LINES = 5;
+/** Тул, запущенный раньше прихода доски меньше чем на столько, доской не судится: она могла ещё не догнать. */
+export const BOARD_GRACE_MS = 3_000;
+/** Больше действий ядро на доску не кладёт: на полной доске отсутствие тула ничего не значит. */
+const BOARD_ACTING_MAX = 8;
+/** Итог шага есть, но какой — доска не сказала (негодный код). */
+const UNKNOWN_RESULT = "?";
 
 const AGENT_WORDS: Record<string, string> = { personality: "ЛИЧНОСТЬ", tars: "ТАРС" };
 const SOURCE_WORDS: Record<string, string> = {
@@ -139,6 +164,30 @@ export function parseMindSnapshot(raw: unknown): MindSnapshot | null {
   const events = raw.events.map(parseMindEvent).filter((event): event is MindEvent => event !== null);
   events.sort((a, b) => a.seq - b.seq);
   return { seq: raw.seq, events };
+}
+
+const isAge = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const textsKept = (value: unknown): string[] =>
+  Array.isArray(value) ? value.map((item) => (typeof item === "string" ? item : "")) : [];
+
+/** Событие `mind_tasks` → доска; чужое/битое → null. Негодный шаг или итог — пустая строка на своём месте. */
+export function parseMindTasks(raw: unknown): MindTasks | null {
+  if (!isRecord(raw) || raw.type !== "mind_tasks" || !isText(raw.agent) || !Array.isArray(raw.acting)) return null;
+  let route: MindTasksRoute | null = null;
+  if (raw.route !== null && raw.route !== undefined) {
+    const r = raw.route;
+    if (!isRecord(r) || !isAge(r.age_s)) return null;
+    route = {
+      task: typeof r.task === "string" ? r.task : "",
+      steps: textsKept(r.steps),
+      statuses: textsKept(r.statuses),
+      ageS: r.age_s
+    };
+  }
+  const acting = raw.acting
+    .filter((item): item is Record<string, unknown> => isRecord(item) && isText(item.tool) && isAge(item.age_s))
+    .map((item) => ({ tool: item.tool as string, cls: typeof item.cls === "string" ? item.cls : "", ageS: item.age_s as number }));
+  return { agent: raw.agent, route, acting };
 }
 
 const word = (table: Record<string, string>, code: unknown): string =>
@@ -205,6 +254,7 @@ interface ChainState {
 interface ToolRun {
   tool: string;
   turn: string;
+  agent: string;
   /** Был ли «start»: у шага вереницы ядро шлёт только итог — длительности тогда нет. */
   started: boolean;
   startedAtMs: number;
@@ -226,6 +276,8 @@ export class MindFeed {
   private readonly oldTurns: string[] = [];
   private readonly runs = new Map<string, ToolRun>();
   private readonly chains = new Map<string, ChainState>();
+  /** Последняя доска задач и когда пришла (часы шлема); событий она не сбрасывает и сбросом не стирается. */
+  private board: { tasks: MindTasks; atMs: number } | null = null;
 
   /** Сколько событий принято (для отладки и тестов). */
   get seq(): number {
@@ -233,6 +285,7 @@ export class MindFeed {
   }
 
   reset(): void {
+    // Доска — отдельный поток «целиком»: перезапуск узла консоли её не старит, новый сеанс получит свежую.
     this.lastSeq = 0;
     this.turn = null;
     this.background = null;
@@ -266,6 +319,12 @@ export class MindFeed {
     return changed;
   }
 
+  /** Доска задач пришла: «сейчас» по словам робота заменяет прежнюю доску целиком. */
+  applyTasks(tasks: MindTasks, nowMs: number): boolean {
+    this.board = { tasks, atMs: nowMs };
+    return true;
+  }
+
   hasRunning(): boolean {
     for (const run of this.runs.values()) if (run.status === null) return true;
     return false;
@@ -273,7 +332,9 @@ export class MindFeed {
 
   /** Есть ли что-то, что меняется само со временем (счётчики «ИСПОЛНЯЕТСЯ», шаг вереницы, её уход). */
   needsClock(): boolean {
-    return this.runs.size > 0 || this.chains.size > 0;
+    const board = this.board?.tasks;
+    const boardBusy = board !== undefined && (board.route !== null || board.acting.length > 0);
+    return this.runs.size > 0 || this.chains.size > 0 || boardBusy;
   }
 
   private turnActive(nowMs: number): boolean {
@@ -367,16 +428,17 @@ export class MindFeed {
           this.runs.set(other, { ...run, status: "replaced", endedAtMs: nowMs });
         }
       }
-      this.runs.set(key, { tool, turn: event.turn, started: true, startedAtMs: nowMs, status: null, endedAtMs: 0 });
+      const run = { tool, turn: event.turn, agent: event.agent, started: true, startedAtMs: nowMs, status: null, endedAtMs: 0 };
+      this.runs.set(key, run);
       return;
     }
-    this.finishRun(key, tool, event.turn, status, nowMs);
+    this.finishRun(key, { tool, turn: event.turn, agent: event.agent }, status, nowMs);
   }
 
-  private finishRun(key: string, tool: string, turn: string, status: string, nowMs: number): void {
+  private finishRun(key: string, who: { tool: string; turn: string; agent: string }, status: string, nowMs: number): void {
     const run = this.runs.get(key);
     const started = run !== undefined && run.status === null && run.started;
-    this.runs.set(key, { tool, turn, started, startedAtMs: started ? run.startedAtMs : nowMs, status, endedAtMs: nowMs });
+    this.runs.set(key, { ...who, started, startedAtMs: started ? run.startedAtMs : nowMs, status, endedAtMs: nowMs });
   }
 
   private trackChain(event: MindEvent, nowMs: number): boolean {
@@ -414,7 +476,7 @@ export class MindFeed {
       // Итог шага закрывает его тул в «ИСПОЛНЯЕТСЯ»: у поездки другого закрывающего события нет.
       const key = `${event.turn}|${data.tool}`;
       if (isText(data.tool) && status !== "pending" && this.runs.get(key)?.status === null) {
-        this.finishRun(key, data.tool, event.turn, status === "done" ? "ok" : "error", nowMs);
+        this.finishRun(key, { tool: data.tool, turn: event.turn, agent: event.agent }, status === "done" ? "ok" : "error", nowMs);
       }
     } else if (phase === "end") {
       chain.ended = true;
@@ -501,9 +563,24 @@ export class MindFeed {
     return blockOfKind(turn.last.kind);
   }
 
+  /**
+   * Идущие вереницы, новые первыми. Доска задач — «сейчас» для своего агента: у него идёт только её маршрут
+   * (вереница, чей итог потерялся, не висит; маршрут, чей план выпал из последних событий, виден).
+   */
+  private liveChains(): ChainState[] {
+    const live = [...this.chains.values()].filter((chain) => !chain.ended).sort((a, b) => b.startedAtMs - a.startedAtMs);
+    if (this.board === null) return live;
+    const { tasks, atMs } = this.board;
+    const others = live.filter((chain) => chain.agent !== tasks.agent);
+    const route = tasks.route;
+    if (route === null) return others;
+    const same = live.find((chain) => chain.agent === tasks.agent && sameRoute(chain, route));
+    return [chainOfBoard(tasks.agent, route, atMs, same), ...others];
+  }
+
   private taskLines(): string[] {
-    const chains = [...this.chains.values()].sort((a, b) => b.startedAtMs - a.startedAtMs);
-    const chain = chains.find((c) => !c.ended) ?? chains[0];
+    const ended = [...this.chains.values()].filter((c) => c.ended).sort((a, b) => b.startedAtMs - a.startedAtMs);
+    const chain = this.liveChains()[0] ?? ended[0];
     if (chain === undefined) return [MIND_NO_CHAIN];
     const total = chain.steps.length;
     const finished = chain.results.filter((result) => result !== null).length;
@@ -523,6 +600,7 @@ export class MindFeed {
       const result = chain.results[index];
       if (result === "done") return `✓ ${name}`;
       if (result === "pending") return `… ${name}`;
+      if (result === UNKNOWN_RESULT) return `? ${name}`;
       if (result !== null) return `✗ ${name} — ${STEP_WORDS[result] ?? result}`;
       if (index === current) return `▶ ${name}`;
       return chain.ended ? `– ${name}` : `· ${name}`;
@@ -538,15 +616,20 @@ export class MindFeed {
   private runningLines(nowMs: number): string[] {
     const lines: string[] = [];
     // Шаг идущей вереницы: ядро шлёт итог шага только в конце, поэтому «идёт» — отсюда, от плана или прошлого шага.
-    for (const chain of this.chains.values()) {
-      const index = chain.ended ? -1 : chain.results.findIndex((result) => result === null);
+    // Начало шага, известное только по доске (вошли посреди маршрута), не выдумываем.
+    for (const chain of this.liveChains()) {
+      const index = chain.results.findIndex((result) => result === null);
       if (index < 0) continue;
       const label = chain.steps[index] || `шаг ${index + 1}`;
-      lines.push(`▶ шаг ${index + 1} из ${chain.steps.length}: ${label} · ${formatSeconds(nowMs - chain.stepSinceMs)}`);
+      const since = Number.isFinite(chain.stepSinceMs) ? ` · ${formatSeconds(nowMs - chain.stepSinceMs)}` : "";
+      lines.push(`▶ шаг ${index + 1} из ${chain.steps.length}: ${label}${since}`);
     }
     const runs = [...this.runs.values()].sort((a, b) => b.startedAtMs - a.startedAtMs);
     for (const run of runs) {
-      if (run.status === null) lines.push(`▶ ${run.tool} · ${formatSeconds(nowMs - run.startedAtMs)}`);
+      if (run.status === null && !this.lostByBoard(run)) lines.push(`▶ ${run.tool} · ${formatSeconds(nowMs - run.startedAtMs)}`);
+    }
+    for (const item of this.boardOnlyActing()) {
+      lines.push(`▶ ${item.tool} · ${formatSeconds(nowMs - item.startedAtMs)}`);
     }
     for (const run of runs) {
       if (run.status === null) continue;
@@ -557,6 +640,68 @@ export class MindFeed {
     }
     return lines.length > 0 ? lines.slice(0, RUNNING_LINES) : [MIND_DASH];
   }
+
+  /** Тул агента доски, которого нет среди её действий, хотя доска пришла позже его запуска: итог не дошёл. */
+  private lostByBoard(run: ToolRun): boolean {
+    const board = this.board;
+    if (board === null || run.agent !== board.tasks.agent || board.tasks.acting.length >= BOARD_ACTING_MAX) return false;
+    if (board.atMs < run.startedAtMs + BOARD_GRACE_MS) return false;
+    return !board.tasks.acting.some((item) => item.tool === run.tool);
+  }
+
+  /** Действия доски, которых нет среди идущих тулов из событий (шлем вошёл позже их запуска). */
+  private boardOnlyActing(): { tool: string; startedAtMs: number }[] {
+    const board = this.board;
+    if (board === null) return [];
+    const runs = [...this.runs.values()];
+    const running = runs.filter((run) => run.status === null).map((run) => run.tool);
+    const out: { tool: string; startedAtMs: number }[] = [];
+    for (const item of board.tasks.acting) {
+      const at = running.indexOf(item.tool);
+      if (at >= 0) {
+        running.splice(at, 1);
+        continue;
+      }
+      // Итог пришёл событием позже доски — доска о нём ещё не знает.
+      if (runs.some((run) => run.tool === item.tool && run.status !== null && run.endedAtMs >= board.atMs)) continue;
+      out.push({ tool: item.tool, startedAtMs: board.atMs - item.ageS * 1000 });
+    }
+    return out;
+  }
+}
+
+function sameRoute(chain: ChainState, route: MindTasksRoute): boolean {
+  return (
+    chain.task === route.task &&
+    chain.steps.length === route.steps.length &&
+    chain.steps.every((label, index) => label === route.steps[index])
+  );
+}
+
+/**
+ * Маршрут доски как вереница экрана. Есть та же вереница из событий — берутся её итоги и начало шага, а чего события
+ * не донесли, — с доски; тогда начало шага неизвестно (NaN). Нет — всё с доски, начало шага неизвестно.
+ */
+function chainOfBoard(agent: string, route: MindTasksRoute, atMs: number, same: ChainState | undefined): ChainState {
+  const total = Math.max(route.steps.length, route.statuses.length);
+  const steps = Array.from({ length: total }, (_, index) => route.steps[index] || same?.steps[index] || "");
+  const fromBoard = (index: number): string | null =>
+    index < route.statuses.length ? route.statuses[index] || UNKNOWN_RESULT : null;
+  const results = steps.map((_, index) => same?.results[index] ?? fromBoard(index));
+  const filledByBoard = same !== undefined && steps.some((_, index) => same.results[index] == null && fromBoard(index) !== null);
+  return {
+    turn: same?.turn ?? "",
+    agent,
+    task: route.task,
+    stepSinceMs: same !== undefined && !filledByBoard ? same.stepSinceMs : Number.NaN,
+    steps,
+    results,
+    ended: false,
+    stopped: false,
+    timedOut: false,
+    startedAtMs: same?.startedAtMs ?? atMs - route.ageS * 1000,
+    lastAtMs: same?.lastAtMs ?? atMs
+  };
 }
 
 function blockOfKind(kind: MindKind): MindBlockId {

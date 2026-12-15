@@ -257,6 +257,15 @@ export type JsonEvent =
       events: MindEventMessage[];
       ts_ms: number;
     }
+  // Доска задач личности из /dialog/tasks (core/mind_tasks.py): маршрут и действия в работе — «сейчас» по словам
+  // робота; при каждой перемене и вошедшему позже. Вместо времени робота — `age_s`, сколько идёт на момент отправки.
+  | {
+      type: "mind_tasks";
+      agent: string;
+      route: { task: string; steps: string[]; statuses: string[]; age_s: number } | null;
+      acting: { tool: string; cls: string; age_s: number }[];
+      ts_ms: number;
+    }
   | { type: string; ts_ms?: number; [k: string]: unknown };
 
 // ──────────────────── Error frame + stream metadata ────────────────────

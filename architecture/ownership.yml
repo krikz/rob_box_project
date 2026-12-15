@@ -335,6 +335,7 @@ topics:
     introduced_by: "#5895"
     # доска задач Личности (rob_box_voice/core/task_board.py): что робот делает сейчас - маршрут (точки, сколько
     # пройдено) и действия в работе, по событиям хода; защёлкнутая. Читатель - ТАРС (раздел robot_tasks снимка хода)
+    # и экран «ГОЛОВА» мостика на площадке (rob_box_quest/core/mind_tasks.py, через шлюз площадки)
     writers_allowed: [dialog_node]
     readers: [supervisor_node]
   /dialog/chat/stop:
