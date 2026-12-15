@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit-тесты для :mod:`rob_box_voice.stt_providers.minimax_provider`.
+"""Unit-тесты для :mod:`rob_box_llm.stt_providers.minimax_provider` (провайдер ядра; своей копии у робота нет, #4932).
 
 Phase 1 PoC (issue #2365). Никаких сетевых вызовов — только httpx mock.
 
@@ -26,7 +26,7 @@ from typing import Any, Optional
 import httpx
 import pytest
 
-from rob_box_voice.stt_providers.minimax_provider import (
+from rob_box_llm.stt_providers.minimax_provider import (
     DEFAULT_BASE_URL,
     DEFAULT_MODEL,
     MAX_AUDIO_BYTES,
@@ -237,7 +237,7 @@ SILENCE_AUDIO = b"\x00\x00" * 16000
 #     clauses is evaluated at runtime, Python raises
 #     ``AttributeError: 'types.SimpleNamespace' object has no attribute 'TimeoutException'``.
 #   * The shim is installed with ``setdefault``, so any module that loads
-#     real httpx *first* wins — but :mod:`rob_box_voice.stt_providers.minimax_provider`
+#     real httpx *first* wins — but :mod:`rob_box_llm.stt_providers.minimax_provider`
 #     is imported lazily inside the tests, by which time the shim has
 #     already won.
 #
@@ -492,7 +492,7 @@ class TestRecognizeEmpty:
         transport = _StubHTTPClient(status=200, payload={"text": ""})
         provider = _make_provider(transport)
 
-        with caplog.at_level(logging.WARNING, logger="rob_box_voice.stt_providers.minimax_provider"):
+        with caplog.at_level(logging.WARNING, logger="rob_box_llm.stt_providers.minimax_provider"):
             result = provider.recognize(SILENCE_AUDIO)
 
         assert result == ""
@@ -504,7 +504,7 @@ class TestRecognizeEmpty:
     def test_transcribe_with_empty_text_returns_response_not_raises(self):
         # ``transcribe()`` тоже не должен raise'ить на пустом тексте —
         # это валидный результат, не invalid response.
-        from rob_box_voice.stt_providers.minimax_provider import (
+        from rob_box_llm.stt_providers.minimax_provider import (
             MiniMaxSTTResponse,
         )
 
@@ -553,20 +553,19 @@ class TestRecognizeErrorCases:
 
     @pytest.mark.parametrize("status", [401, 403])
     def test_auth_status_raises_typed_error_for_the_chain(self, status):
-        """PR-4 ч.2 (#3693): ключ не подошёл - цепочка получает ``STTAuthError`` (мёртв надолго, класс auth)."""
-        from rob_box_voice.stt_fallback import STTAuthError
-
+        """PR-4 ч.2 (#3693): ключ не подошёл - ``recognize()`` не глушит ошибку в ``None``, а поднимает типом провайдера;
+        в класс цепочки ``STTAuthError`` (мёртв надолго) её переводит узел (``stt_node._recognize_minimax``,
+        test_stt_node_fallback). Провайдер - из ядра (#4932)."""
         provider = _make_provider(_StubHTTPClient(status=status, payload={"error": "x"}))
-        with pytest.raises(STTAuthError):
+        with pytest.raises(MiniMaxSTTAuthError):
             provider.recognize(SILENCE_AUDIO)
 
     def test_quota_body_raises_typed_error_for_the_chain(self):
-        """PR-4 ч.2 (#3693): квота/план - ``STTQuotaError`` вместо «empty» на каждой фразе."""
-        from rob_box_voice.stt_fallback import STTQuotaError
-
+        """PR-4 ч.2 (#3693): квота/план - тип провайдера вместо «empty» на каждой фразе; ``STTQuotaError`` цепочки -
+        в узле (как выше)."""
         payload = {"base_resp": {"status_code": 2056, "status_msg": "Token Plan usage limit reached"}}
         provider = _make_provider(_StubHTTPClient(status=200, payload=payload))
-        with pytest.raises(STTQuotaError):
+        with pytest.raises(MiniMaxSTTQuotaError):
             provider.recognize(SILENCE_AUDIO)
 
     def test_400_with_unexpected_payload_returns_none(self):
@@ -783,8 +782,8 @@ class TestParityWithFallback:
 
 class TestLogRedaction:
     def test_redaction_filter_installed_on_module_logger(self):
-        from rob_box_voice.stt_providers import minimax_provider as mod
-        from rob_box_voice.stt_providers.minimax_provider import (
+        from rob_box_llm.stt_providers import minimax_provider as mod
+        from rob_box_llm.stt_providers.minimax_provider import (
             MiniMaxSTTRedactedLogFilter,
         )
 
