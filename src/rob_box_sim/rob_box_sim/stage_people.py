@@ -13,6 +13,7 @@
 
 Флаг ``--interior`` оформляет этаж для камеры, сохраняя физику и контур стен и мебели на высоте лидара.
 Флаг ``--new-year`` включает этот интерьер с ёлкой в холле и украшениями во всех комнатах.
+Флаг ``--ceiling-tags`` включает интерьер с AprilTag, раскладка рядом с миром в ``<имя>.tags.json``.
 Вместе с SDF переносим ``people/`` и при наличии ``interior/``. Флаг ``--close-up`` сажает собеседников ближе
 к камере для знакомства: у стоящего в 4 м ширина лица в кадре 1280×720 меньше порога vision-face (48 пикселей).
 Имя мира внутри файла остаётся ``building``: сервисы ``/world/building/...`` и точки ``building.goals.yaml`` те же.
@@ -595,14 +596,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--close-up", action="store_true", help="посадить собеседников ближе для знакомства по лицу")
     parser.add_argument("--interior", action="store_true", help="оформить помещения учебного корпуса для камеры")
     parser.add_argument("--new-year", action="store_true", help="новогоднее оформление этажа (включает --interior)")
+    parser.add_argument("--ceiling-tags", action="store_true", help="AprilTag и <имя>.tags.json (включает --interior)")
     args = parser.parse_args(argv)
     if args.out.resolve() == args.world.resolve():
         raise SystemExit("--out совпадает с --world: исходный мир не переписываем")
+    layout = args.out.with_suffix(".tags.json") if args.ceiling_tags else None
+    if layout and layout.resolve() in {p.resolve() for p in (args.world, args.out, args.list) if p}:
+        parser.error("файл раскладки .tags.json совпадает с другим файлом")
     figures = default_figures(args.close_up)
     text = overlay(args.world.read_text(encoding="utf-8"), figures)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    if args.interior or args.new_year:
-        text = stage_interior.decorate(text, args.world.parent / "interior", args.out, figures, new_year=args.new_year)
+    if args.interior or args.new_year or args.ceiling_tags:
+        text = stage_interior.decorate(
+            text, args.world.parent / "interior", args.out, figures, new_year=args.new_year, tag_layout=layout
+        )
     stage_mesh.write_assets(args.world, args.out.parent / "people", figures, REFERENCE_HEIGHT - SIT_TOP)
     args.out.write_bytes(text.encode("utf-8"))
     if args.list is not None:

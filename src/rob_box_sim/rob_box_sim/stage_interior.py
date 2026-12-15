@@ -9,7 +9,7 @@ from pathlib import Path
 from rob_box_sim.interior_mesh import Interior
 
 from rob_box_sim import building_floor as bf
-from rob_box_sim import stage_new_year
+from rob_box_sim import ceiling_tags, stage_new_year
 
 _HEIGHT = 3.12
 # Ячейки signs.png закреплены за кабинетами, порядок обхода этажа не влияет на надписи.
@@ -371,12 +371,13 @@ def _walls_link(root):
     return link
 
 
-def decorate(text: str, source: Path, out: Path, figures, *, new_year=False) -> str:
+def decorate(text: str, source: Path, out: Path, figures, *, new_year=False, tag_layout: Path | None = None) -> str:
     """Заменяет только визуалы building_walls. Коллизии и исходный SDF остаются без изменений."""
     root = ET.fromstring(text)
     link = _walls_link(root)
     s = Interior(new_year=new_year)
     _finish_planes(s)
+    layout = ceiling_tags.add(s, _HEIGHT) if tag_layout is not None else None
     for b in bf.floor_boxes():
         if b.name.startswith(("corridor_", "partition_", "outer_", "vestibule_")):
             _wall(s, b)
@@ -395,5 +396,7 @@ def decorate(text: str, source: Path, out: Path, figures, *, new_year=False) -> 
         ahead = 0.19 if f.sits else 0.03
         s.tile("shade", f.x + ahead * math.cos(f.yaw), f.y + ahead * math.sin(f.yaw), 0.007, 1.16, 1.24)
     s.write(link, out.parent / "interior", source, out.stem)
+    if tag_layout is not None and layout is not None:
+        tag_layout.write_bytes(layout)
     ET.indent(root)
     return ET.tostring(root, encoding="unicode") + "\n"
