@@ -2,10 +2,11 @@
 // УСЛЫШАЛ → КОМУ → РЕШИЛ → ДЕЛАЕТ → ГОВОРИТ, строка итога хода, «ИСПОЛНЯЕТСЯ» и «ЗАДАЧИ». Данные и тексты —
 // state/mind_feed.ts; здесь только раскладка и рисование.
 //
-// Где. На месте экрана ТАРС 1, той же геометрии (левое крыло, отогнуто к оператору). Переключает вкладка в правом
-// верхнем углу крыла, у шарнира — ближе к главному экрану: «ГОЛОВА ▸» открывает схему, «◂ ТЕКСТ ТАРС» возвращает
-// текст. В шлеме — лучом, на десктопе — клавишей M. Новую панель не ставим: место вокруг оператора занято
-// пультами (#5550).
+// Где. На крыле ТАРС 2 (правое, отогнуто к оператору), той же геометрии — основной вид крыла (слово владельца
+// 15.12: «может, голову перенести на ТАРС 2?»; до этого экран делил левое крыло с текстом ТАРС). Графики ТАРС 2
+// (`show_metrics`) встают поверх, когда ТАРС их показывает, и сами уходят обратно в ГОЛОВУ через `AUTO_RETURN_MS`, если
+// оператор вкладку не трогал. Вкладка — в верхнем углу крыла у шарнира, ближе к главному экрану; в шлеме — лучом, на
+// десктопе — клавишей U («Г»). Новую панель не ставим: место вокруг оператора занято пультами (#5550).
 //
 // Бюджет заливок (#5539; по замеру #5788 заливка 3,7 МБ срывает такт шлема в ≈20 % случаев, 0,9 МБ — в ≈0,4 %).
 // Основа — рамки, заголовки, стрелки — рисуется один раз в 960×540 (2,1 МБ, одна заливка при создании). Остальное —
@@ -117,10 +118,17 @@ export function computeMindLayout(): MindLayout {
 }
 
 export interface MindPanelOptions {
-  /** Размер крыла, м (как у экрана ТАРС 1). */
+  /** Размер крыла, м (как у экранов ТАРС). */
   size: { width: number; height: number };
-  /** Открыт экран или текст ТАРС — сообщается сцене, чтобы спрятать/показать экран ТАРС 1. */
+  /** Открыт экран или то, что под ним, — сообщается сцене, чтобы спрятать/показать экран крыла. */
   onOpenChange?: (open: boolean) => void;
+  /**
+   * В каком верхнем углу вкладка: у шарнира крыла, ближе к главному экрану. У левого крыла шарнир справа (локальная
+   * +X), у правого — слева. По умолчанию — справа.
+   */
+  tabSide?: "left" | "right";
+  /** Подписи вкладки: при открытом экране (вернуться к тому, что под ним) и при закрытом. */
+  tabLabels?: { open: string; closed: string };
 }
 
 export interface MindPanelHandle {
@@ -133,6 +141,11 @@ export interface MindPanelHandle {
   isOpen(): boolean;
   setOpen(open: boolean): void;
   toggle(): void;
+  /**
+   * Уступить крыло на время: экран закрывается (под ним — графики ТАРС 2) и сам открывается через `holdMs`, если
+   * оператор вкладку не трогал. Нажатие на вкладку возврат отменяет.
+   */
+  yieldFor(holdMs: number, nowMs?: number): void;
   /** Нажата цель луча. `true` — цель этого модуля. */
   select(id: string): boolean;
   push(event: MindEvent): void;
@@ -223,7 +236,12 @@ function drawBase(ctx: CanvasRenderingContext2D, layout: MindLayout): void {
   ctx.restore();
 }
 
-function drawTab(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, open: boolean): void {
+function drawTab(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  open: boolean,
+  labels: { open: string; closed: string }
+): void {
   const line = 4;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = "rgba(11, 20, 28, 0.92)";
@@ -235,7 +253,7 @@ function drawTab(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, open:
   ctx.font = `bold ${Math.round(canvas.height * 0.5)}px monospace`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(open ? "◂ ТЕКСТ ТАРС" : "ГОЛОВА ▸", canvas.width / 2, canvas.height / 2 + 1, canvas.width - 24);
+  ctx.fillText(open ? labels.open : labels.closed, canvas.width / 2, canvas.height / 2 + 1, canvas.width - 24);
 }
 
 export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
@@ -323,12 +341,14 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
     })
   );
   tab.name = MIND_TOGGLE_TARGET_ID;
-  // Правый верхний угол крыла: у левого крыла локальная +X смотрит на шарнир — к главному экрану.
+  // Верхний угол крыла у шарнира: у левого крыла шарнир — локальная +X, у правого — −X.
+  const tabSign = (opts.tabSide ?? "right") === "right" ? 1 : -1;
   tab.position.set(
-    opts.size.width / 2 - TAB_W_M / 2 - TAB_MARGIN_M,
+    tabSign * (opts.size.width / 2 - TAB_W_M / 2 - TAB_MARGIN_M),
     opts.size.height / 2 - TAB_H_M / 2 - TAB_MARGIN_M,
     TAB_Z
   );
+  const tabLabels = opts.tabLabels ?? { open: "◂ ТЕКСТ ТАРС", closed: "ГОЛОВА ▸" };
   group.add(tab);
 
   let open = false;
@@ -340,7 +360,7 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
 
   function drawTabNow(): void {
     if (!tabCtx) return;
-    drawTab(tabCanvas, tabCtx, open);
+    drawTab(tabCanvas, tabCtx, open, tabLabels);
     markTextureDirty(tabTexture);
   }
   drawTabNow();
@@ -406,6 +426,9 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
     dirty = false;
   }
 
+  /** Когда экран сам откроется после `yieldFor` (часы Date.now); null — не откроется. */
+  let returnAtMs: number | null = null;
+
   function setOpen(next: boolean): void {
     if (next === open) return;
     open = next;
@@ -421,10 +444,21 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
     tab,
     targets: () => [{ id: MIND_TOGGLE_TARGET_ID, object: tab }],
     isOpen: () => open,
-    setOpen,
-    toggle: () => setOpen(!open),
+    setOpen(next: boolean): void {
+      returnAtMs = null;
+      setOpen(next);
+    },
+    toggle: () => {
+      returnAtMs = null;
+      setOpen(!open);
+    },
+    yieldFor(holdMs: number, nowMs = Date.now()): void {
+      setOpen(false);
+      returnAtMs = nowMs + holdMs;
+    },
     select(id: string): boolean {
       if (id !== MIND_TOGGLE_TARGET_ID) return false;
+      returnAtMs = null;
       setOpen(!open);
       return true;
     },
@@ -435,6 +469,10 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
       if (feed.applySnapshot(snapshot, Date.now())) dirty = true;
     },
     tick(nowMs: number): void {
+      if (!open && returnAtMs !== null && Date.now() >= returnAtMs) {
+        returnAtMs = null;
+        setOpen(true);
+      }
       if (!open) return;
       const clockDue = feed.needsClock() && nowMs - lastDrawMs >= CLOCK_REDRAW_MS;
       if (!dirty && !clockDue) return;

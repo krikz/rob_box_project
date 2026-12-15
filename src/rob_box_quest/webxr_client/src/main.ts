@@ -69,6 +69,12 @@ import { floorsLine, linkWord, modeTitle, pttTitle } from "./state/bridge_words"
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot } from "./state/mind_feed";
+
+/**
+ * Сколько графики ТАРС 2 держат крыло, прежде чем оно само вернётся к «ГОЛОВЕ» (#5895): хватает прочитать ответ на
+ * «покажи задержки» и не держать экран мёртвым до конца сеанса. Нажатие на вкладку возврат отменяет.
+ */
+const MIND_YIELD_TO_METRICS_MS = 120_000;
 import {
   ARBITER_SILENT_ALERT,
   ARM_NOTES,
@@ -1956,6 +1962,8 @@ export function bootstrap(opts: BootstrapOptions): {
             } else {
               bridge.tars2Panel.setState("error");
             }
+            // #5895: «ГОЛОВА» — основной вид ТАРС 2; ТАРС показал графики — экран уступает крыло на время.
+            bridge.mind.yieldFor(MIND_YIELD_TO_METRICS_MS);
             return;
           }
           // issue #2184 — TARS 2 panel DATA: ряды точек из Prometheus или
@@ -1970,6 +1978,7 @@ export function bootstrap(opts: BootstrapOptions): {
                 typeof bridge.tars2Panel.setPanelData
               >[0]
             );
+            bridge.mind.yieldFor(MIND_YIELD_TO_METRICS_MS);
             return;
           }
           // AV-26 / R7: robot_alert от сервера → toast + HUD-метка.
@@ -2086,7 +2095,7 @@ export function bootstrap(opts: BootstrapOptions): {
       case "floor_plan":
         bridge.wallPlan.toggle();
         break;
-      // #5895: экран «ГОЛОВА» на крыле ТАРС 1 (клавиша U, в русской раскладке «Г»); в VR — вкладка в углу крыла.
+      // #5895: экран «ГОЛОВА» на крыле ТАРС 2 (клавиша U, в русской раскладке «Г»); в VR — вкладка в углу крыла.
       case "mind_panel":
         bridge.mind.toggle();
         break;
