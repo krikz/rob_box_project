@@ -29,6 +29,7 @@ import {
   type MindBlockView,
   type MindEvent,
   type MindSnapshot,
+  type MindTasks,
   type MindTone,
   type MindView
 } from "../state/mind_feed";
@@ -150,6 +151,8 @@ export interface MindPanelHandle {
   select(id: string): boolean;
   push(event: MindEvent): void;
   pushSnapshot(snapshot: MindSnapshot): void;
+  /** Доска задач (`mind_tasks`): маршрут и действия в работе по словам робота. */
+  pushTasks(tasks: MindTasks): void;
   /** Шаг кадра: перерисовать изменившиеся слои (если экран открыт и пора). */
   tick(nowMs: number): void;
   /** Что сейчас на экране (для тестов и отладки со шлема). */
@@ -467,6 +470,9 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
     },
     pushSnapshot(snapshot: MindSnapshot): void {
       if (feed.applySnapshot(snapshot, Date.now())) dirty = true;
+    },
+    pushTasks(tasks: MindTasks): void {
+      if (feed.applyTasks(tasks, Date.now())) dirty = true;
     },
     tick(nowMs: number): void {
       if (!open && returnAtMs !== null && Date.now() >= returnAtMs) {

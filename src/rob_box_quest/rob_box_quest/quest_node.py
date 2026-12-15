@@ -70,6 +70,7 @@ from .core.service_watch import ServiceWatch
 from .core.tars_status import TarsStatusRelay  # noqa: E402
 from .core.waypoints import WaypointsRelay  # noqa: E402
 from .core.mind_feed import MindRelay  # noqa: E402
+from .core.mind_tasks import TOPIC as MIND_TASKS_TOPIC, MindTasks  # noqa: E402
 from .core.ceiling_tags import CeilingTagsRelay  # noqa: E402
 from .server.stream_sources import ROS_STREAMS_ALWAYS, StreamSources  # noqa: E402
 from .core import tars_console  # noqa: E402
@@ -1955,13 +1956,16 @@ class QuestNode(Node):
         self._waypoints_timer = self.create_timer(1.0, self._waypoints.on_timer)
         # issue #5895 — экран «ГОЛОВА»: события хода робота (услышал, кому, решил, делает, сказал, итог) из
         # /dialog/mind — клиентам событием mind_event, вошедшему позже — снимком последних (core/mind_feed.py).
+        # Доска задач /dialog/tasks («защёлкнутая»: маршрут и действия в работе) — событием mind_tasks (core/mind_tasks.py).
         # Сеансы и рассылка — лямбдами: сервер создаётся ниже подписок.
         self._mind = MindRelay(
             lambda event: self.ws_server.broadcast_json_event(event),
             lambda: tuple(self.ws_server._sessions),
             lambda text: self.get_logger().warning(text),
+            tasks=MindTasks(),
         )
         self._mind_sub = self.create_subscription(String, "/dialog/mind", self._mind.on_message, 10)
+        self._mind_tasks_sub = self.create_subscription(String, MIND_TASKS_TOPIC, self._mind.on_tasks, _tars_latched)
         self._mind_timer = self.create_timer(1.0, self._mind.on_timer)
         # issue #5888 — метки потолка на плане этажа и на полу: раскладка («защёлкнутая», кадр map) и видимые сейчас
         # (core/ceiling_tags.py) — клиентам событием ceiling_tags. Нет источника — нет события.
