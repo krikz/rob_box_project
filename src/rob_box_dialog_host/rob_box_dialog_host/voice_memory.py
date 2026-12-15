@@ -135,7 +135,22 @@ def fact_overlap_score(fact: str, tokens: List[str]) -> float:
     Сравнение — по целым словам после casefold и ``ё``→``е``, не по куску
     внутри другого корня: «если» не находит «есть», «письмо» не находит
     «пить». Токен короче ``_MIN_SUBSTRING_CHARS`` в подстроку не идёт.
-    Несколько токенов складываются и режутся потолком 1.0.
+    Несколько токенов складываются (``fact_match_strength``) и режутся
+    потолком 1.0.
+    """
+    return min(fact_match_strength(fact, tokens), 1.0)
+
+
+def fact_match_strength(fact: str, tokens: List[str]) -> float:
+    """Сумма совпадений слов запроса с фактом, без потолка: по ней факты
+    идут в выдаче (``rank_fact_rows``).
+
+    Счёт ``fact_overlap_score`` режется потолком 1.0, и по нему факт с обоими
+    словами запроса «аудитория 101» не отличался от факта с одним
+    «аудитория» - первыми шли более свежие записи про аудиторию 102
+    (rob_box_project#5756: записи записной книжки маршрута код ищет по
+    имени точки). Слово считается так же, как в ``fact_overlap_score``:
+    1.0 - целое слово или семья форм, 0.5 - подстрока.
     """
     if not tokens:
         return 0.0
@@ -151,25 +166,26 @@ def fact_overlap_score(fact: str, tokens: List[str]) -> float:
             total += 1.0
         elif any(folded in word and folded != word for word in fact_words):
             total += 0.5
-    return min(total, 1.0)
+    return total
 
 
 def rank_fact_rows(
     rows: Sequence[sqlite3.Row], tokens: List[str], limit: int
 ) -> List[Dict]:
-    """Совпавшие факты по убыванию ``fact_overlap_score``, не больше ``limit``.
+    """Совпавшие факты по убыванию ``fact_match_strength``, не больше ``limit``.
 
-    При равном счёте побеждает более свежий: ``rows`` уже идут
-    ``ORDER BY updated_at DESC``, стабильная сортировка это сохраняет.
-    ``source`` остаётся ``"fact"`` — это поиск, не каталог
-    (``fact_browse``). Вектор сюда не подмешивается.
+    Факт, где нашлось больше слов запроса, идёт выше (#5756); счёт в выдаче -
+    прежний ``fact_overlap_score`` с потолком 1.0. При равной силе побеждает
+    более свежий: ``rows`` уже идут ``ORDER BY updated_at DESC``, стабильная
+    сортировка это сохраняет. ``source`` остаётся ``"fact"`` — это поиск, не
+    каталог (``fact_browse``). Вектор сюда не подмешивается.
     """
     if limit <= 0 or not tokens:
         return []
-    ranked = [(fact_overlap_score(row["fact"], tokens), row) for row in rows]
-    ranked = [(score, row) for score, row in ranked if score > 0.0]
+    ranked = [(fact_match_strength(row["fact"], tokens), row) for row in rows]
+    ranked = [(strength, row) for strength, row in ranked if strength > 0.0]
     ranked.sort(key=lambda item: item[0], reverse=True)
-    return [_fact_hit(row, score) for score, row in ranked[:limit]]
+    return [_fact_hit(row, min(strength, 1.0)) for strength, row in ranked[:limit]]
 
 
 def _fact_hit(row: sqlite3.Row, score: float) -> Dict:

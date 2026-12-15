@@ -26,7 +26,7 @@ from rob_box_dialog.command import Command, bare_answer
 from rob_box_dialog.session import SessionSnapshot
 from rob_box_dialog import phrases
 from rob_box_dialog.words import (asks_robot_to_act, has_form, has_speech_manner, has_word, introduces_self,
-                                  name_tokens, silence_noun_asked, without_forms)
+                                  name_tokens, names_where_to, silence_noun_asked, without_forms)
 
 
 def groups_for(snapshot: SessionSnapshot, text: str, carry: Sequence[str] = (),
@@ -269,10 +269,14 @@ def motion_led(text: str) -> bool:
     """Начинается ли обращённая реплика формой глагола езды, которой распознаватель подменяет повелительное
     (``knowledge.MOTION_LEAD_FORMS``: «едь в точку зал» → «едет в точку зал», rob_box_project#5691). Только головой
     реплики - первым словом после служебных ``MOTION_LEAD_FILLER`` («теперь поедет в аудиторию 207», «а теперь едет на
-    кафедру») - и не перед частицей вопроса: «автобус едет в парк» и «едет ли автобус» - не команда."""
+    кафедру») - и не перед частицей вопроса: «автобус едет в парк» и «едет ли автобус» - не команда. Та же подмена
+    словом «есть» (``MOTION_SLIP_FORM``: «теперь есть на кафедру и спроси…») - команда, только когда сразу за ним
+    назван путь (``words.names_where_to``): «есть в столовой кто-нибудь» и «есть хочу» - не езда."""
     words = name_tokens(text or "")
     head = next((index for index, word in enumerate(words) if word not in kn.MOTION_LEAD_FILLER), len(words))
     tokens = words[head:]
+    if tokens[:1] == (kn.MOTION_SLIP_FORM,):
+        return names_where_to(tokens[1:])
     if not tokens or tokens[0] not in kn.MOTION_LEAD_FORMS:
         return False
     return len(tokens) < 2 or tokens[1] not in kn.MOTION_LEAD_QUESTION
@@ -375,7 +379,26 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     return tuple(get_tool(name) for name in names)
 
 
+def stop_slice(offered: Sequence[ToolCatalogEntry], snapshot: SessionSnapshot,
+               agent: str = "personality") -> Tuple[ToolCatalogEntry, ...]:
+    """Срез хода остановки маршрута (``knowledge.STOP_SOURCE``, rob_box_project#5756 шаг 2) из среза хода
+    ``offered``: тулы зрения ``knowledge.STOP_TURN_TOOLS`` стоят сразу за всегда-видимыми (поручение «глянь, там ли
+    …» по словам их не открывает), а тулов движения нет при любых словах поручения: дальше везёт маршрут, а не этот
+    ход. Не больше ``TOOLS_VISIBLE_MAX``: лишнее уходит с хвоста. Пустой срез (тишина, провайдер без тулов) остаётся
+    пустым. Отдельная функция, а не параметр :func:`available_tools`: его подпись - шов, который подменяют стенды
+    вариантов понимания (``scripts/dialog/understanding_variants.py`` робота)."""
+    if not offered:
+        return ()
+    allowed = set(tools_for(agent_spec(agent), snapshot.owners))
+    still = [tool.name for tool in offered if tool.name not in kn.MOTION_TOOLS]
+    seeing = [name for name in kn.STOP_TURN_TOOLS if name in allowed]
+    head = [name for name in still if name in kn.TOOLS_ALWAYS]
+    rest = [name for name in still if name not in kn.TOOLS_ALWAYS and name not in seeing]
+    names = (head + seeing + rest)[:kn.TOOLS_VISIBLE_MAX]
+    return tuple(get_tool(name) for name in names)
+
+
 __all__ = ["asked_groups", "available_tools", "catalogs_asked", "command_groups", "face_asked", "groups_for",
            "library_asked", "motion_led", "motion_named", "motion_refusal", "music_asked", "needs_words", "requested_groups",
-           "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "voice_asked",
+           "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "stop_slice", "voice_asked",
            "voice_named", "widen_for"]

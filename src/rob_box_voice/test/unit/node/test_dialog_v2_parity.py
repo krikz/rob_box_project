@@ -34,7 +34,7 @@ from rob_box_llm.provider import LLMResponse  # noqa: E402
 from rob_box_voice import dialog_node as dn  # noqa: E402
 from rob_box_voice.core import dialog_v2_parity as parity  # noqa: E402
 from rob_box_voice.core import quiet_start  # noqa: E402
-from rob_box_dialog import knowledge as kn, phrases  # noqa: E402
+from rob_box_dialog import knowledge as kn, phrases, stop_talk  # noqa: E402
 from rob_box_dialog.startup import ReadinessWatch, assess  # noqa: E402
 
 TIME = type(M.TurnEvent().stamp)
@@ -509,3 +509,61 @@ def test_mark_is_read_only_when_a_greeting_is_due(mark_dir, node, monkeypatch):
     assert reads == []
     assert parity.on_vision_event(node, _face()) is not None and reads == [1]
     assert parity.on_vision_event(node, _face()) is None and reads == [1]  # тот же день: здороваться не пора
+
+
+# -- окно ответа на остановке маршрута (#5756) -----------------------------------------------------------------------
+# Ядро кладёт в сессию кадр StopTalk, когда слова робота на остановке отзвучали. Хост проводит два провода:
+# событие окна ответа для stt_node (иначе короткий ответ сразу за словами робота отсеется как их эхо) и адресацию
+# фразы без вейка в окне.
+
+
+def _stop_window(node, seconds=15.0):
+    session = node._session
+    session.push_scene(
+        kn.STOP_TALK_SCENE,
+        "code",
+        ttl_s=seconds + kn.STOP_REPLY_STT_LAG_S,
+        payload=stop_talk.frame(session.now(), seconds),
+    )
+    return session.snapshot.top(kn.STOP_TALK_SCENE)
+
+
+def _reply_window_events(node):
+    """Значения события окна ответа по мере публикации: сообщение-заглушка одно на все вызовы, читаем в момент вызова."""
+    seen = []
+    (pub,) = [p for t, p in node._publishers if t == "/dialog/reply_window"]
+    pub.publish.side_effect = lambda message: seen.append(message.data)
+    return seen
+
+
+def test_stop_talk_window_is_announced_to_stt_when_it_opens_and_when_it_is_gone(node):
+    sent = _reply_window_events(node)
+    _stop_window(node, 15.0)
+    node._session.pop_scene(kn.STOP_TALK_SCENE)
+    assert sent == [15.0 + kn.STOP_REPLY_STT_LAG_S, 0.0]
+
+
+def test_wakeless_phrase_in_the_stop_window_is_a_turn_of_the_reply(node):
+    sent = _reply_window_events(node)
+    frame = _stop_window(node, 15.0)
+    reply = M.Utterance()
+    reply.text, reply.source, reply.utterance_id = "нет, спасибо", "respeaker", "u-stop"
+    reply.ended_at = TIME(sec=int(frame.payload["asked_at"]) + 1, nanosec=0)
+    node._on_utterance(reply)
+    assert node.last_turn is not None, "фраза без вейка в окне остановки - ход, а не бэклог"
+    node.last_turn.result(timeout=10)
+    assert node.test_llm.calls == 1
+    (messages,) = node.test_llm.messages
+    assert messages[-1].role == "user"
+    assert messages[-1].content.endswith(kn.STOP_REPLY_NOTE.format(text="нет, спасибо"))
+    assert node._session.snapshot.top(kn.STOP_TALK_SCENE) is None, "ход-ответ снял окно"
+    assert sent == [15.0 + kn.STOP_REPLY_STT_LAG_S, 0.0], "и stt_node узнал, что окно закрыто"
+
+
+def test_the_same_phrase_after_the_stop_window_stays_in_backlog(node):
+    frame = _stop_window(node, 6.0)
+    late = M.Utterance()
+    late.text, late.source, late.utterance_id = "нет, спасибо", "respeaker", "u-late"
+    late.ended_at = TIME(sec=int(frame.payload["asked_at"]) + 8, nanosec=0)
+    node._on_utterance(late)
+    assert node.last_turn is None and node.test_llm.calls == 0
