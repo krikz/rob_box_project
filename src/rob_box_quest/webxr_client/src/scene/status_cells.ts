@@ -70,6 +70,12 @@ export const STATUS_CELL_TEXT_RIGHT = 14;
 export const PAGE_STALE_LINE: StatusLine = { label: "СБОРКА", value: "старая", level: "warn" };
 /** Руль без арбитра: сервер на v1, рулём никто не распоряжается. */
 export const WHEEL_NO_ARBITER = "БЕЗ АРБИТРА";
+/**
+ * Робот слышен, а его служба руля и режимов консоли не видна (#5817): руль с мостика не возьмётся, что бы ни
+ * показывал снимок арбитра. 14.12.2026 в таком состоянии таблица писала «СВОБОДЕН», а взять руль было нельзя
+ * почти шесть часов.
+ */
+export const WHEEL_NO_SERVICE = "НЕТ СЛУЖБЫ";
 
 /**
  * Сколько плашка предупреждения закрывает второй ряд, мс. Предупреждение (заряд, слабый сигнал) бывает надолго,
@@ -100,6 +106,11 @@ function wheelCell(input: StatusCellsInput): StatusLine {
   if (input.status?.mode === "emergency") return { label: "РУЛЬ", value: "СТОП", level: "bad" };
   if (input.supervisorDegraded) return { label: "РУЛЬ", value: WHEEL_NO_ARBITER, level: "warn" };
   if (!input.supervisorKnown) return { label: "РУЛЬ", value: "?", level: "unknown" };
+  // Руль уже наш — он держится темами, служба для этого не нужна: «МОЙ» остаётся правдой. Иначе без службы руль
+  // не взять, свободен он или занят.
+  if (input.teleopLabel !== "my" && serviceMissing(input.status)) {
+    return { label: "РУЛЬ", value: WHEEL_NO_SERVICE, level: "bad" };
+  }
   switch (input.teleopLabel) {
     case "my":
       return { label: "РУЛЬ", value: "МОЙ", level: "ok" };
@@ -185,6 +196,11 @@ export function steadyShown(shown: number | null, next: number | null, step: num
 /** Шаг показа «СВЯЗЬ» для показанной задержки: 3 мс у быстрой связи, 15 % — у медленной. */
 export function rttShowStep(shownMs: number | null): number {
   return Math.max(RTT_SHOW_STEP_MS, (shownMs ?? 0) * RTT_SHOW_STEP_SHARE);
+}
+
+/** Узел консоли сказал, что служба руля и режимов робота ему не видна (#5817). */
+export function serviceMissing(status: RobotStatus | null): boolean {
+  return status?.supervisor_service === "missing";
 }
 
 /** Уровень ячейки «РОБОТ» — чтобы таблица знала, когда он сменился (рисуется сразу). */

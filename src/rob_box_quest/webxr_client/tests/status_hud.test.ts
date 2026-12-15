@@ -34,6 +34,16 @@ const STATUS_PAYLOAD_WITH_AGE = hex(
     "0000000000000000a574735f6d73cf0000018bcfe5687bac726f626f745f6167655f6d732f"
 );
 
+// Реальный payload сервера с #5817 — вывод rob_box_quest.protocol.topics.encode_robot_status(
+//   battery_pct=-1, wifi_rssi=0, mode="idle", vel_linear=0.42, vel_angular=0.0, ts_ms=1700000000123,
+//   battery_v=24.1, robot_age_ms=47, supervisor_service="missing").hex()
+const STATUS_PAYLOAD_SERVICE_MISSING = hex(
+  "89ab626174746572795f706374ffa9626174746572795f76cb403819999999999aa9776966695f7273736900" +
+    "a46d6f6465a469646c65aa76656c5f6c696e656172cb3fdae147ae147ae1ab76656c5f616e67756c6172cb00" +
+    "00000000000000a574735f6d73cf0000018bcfe5687bac726f626f745f6167655f6d732fb273757065727669" +
+    "736f725f73657276696365a76d697373696e67"
+);
+
 const status = (over: Partial<RobotStatus> = {}): RobotStatus => ({
   battery_pct: 80,
   battery_v: null,
@@ -43,6 +53,7 @@ const status = (over: Partial<RobotStatus> = {}): RobotStatus => ({
   vel_angular: 0,
   ts_ms: 1_700_000_000_000,
   robot_age_ms: 40,
+  supervisor_service: "ok",
   ...over
 });
 
@@ -68,6 +79,18 @@ describe("parseRobotStatus", () => {
     expect(s.battery_v).toBeCloseTo(24.1, 5);
     expect(s.vel_linear).toBeCloseTo(0.42, 5);
     expect(s.ts_ms).toBe(1_700_000_000_123);
+  });
+
+  it("узел старше #5817 поля supervisor_service не шлёт — «неизвестно», а не «служба видна»", () => {
+    expect(parseRobotStatus(STATUS_PAYLOAD)!.supervisor_service).toBe("unknown");
+    expect(parseRobotStatus(STATUS_PAYLOAD_WITH_AGE)!.supervisor_service).toBe("unknown");
+  });
+
+  it("payload с supervisor_service: «служба не видна» читается как есть, остальные поля на месте", () => {
+    const s = parseRobotStatus(STATUS_PAYLOAD_SERVICE_MISSING)!;
+    expect(s.supervisor_service).toBe("missing");
+    expect(s.robot_age_ms).toBe(47);
+    expect(s.battery_v).toBeCloseTo(24.1, 5);
   });
 
   it("returns null on a broken payload", () => {
@@ -205,6 +228,33 @@ describe("таблица статуса: что нарисовано", () => {
     hud.setStatus(status({ robot_age_ms: 30 }));
     vi.advanceTimersByTime(1000);
     expect(robotCell().text).toBe("НА СВЯЗИ");
+    hud.dispose();
+  });
+
+  it("служба руля пропала: «НЕТ СЛУЖБЫ» красным сразу, не дожидаясь секунды; вернулась — сразу «СВОБОДЕН» (#5817)", () => {
+    const hud = createStatusHud();
+    const wheelCell = (): DrawnText => drawn[drawn.findIndex((item) => item.text === "РУЛЬ") + 1];
+    const free = parseSupervisorState({ mode: "avatar_present", teleop_floor: null, voice_floor: null, since_ms: 1 })!;
+    hud.setSupervisor(free, "quest:me");
+    hud.setStatus(status());
+    vi.advanceTimersByTime(1000);
+    expect(wheelCell().text).toBe("СВОБОДЕН");
+    const before = hud.redrawCount();
+
+    // Следующий robot_status приходит через секунду после прежнего; перерисовка — в том же вызове.
+    hud.setStatus(status({ supervisor_service: "missing" }));
+    expect(hud.redrawCount()).toBe(before + 1);
+    expect(wheelCell().text).toBe("НЕТ СЛУЖБЫ");
+    expect(wheelCell().fill).toBe("#e01b24");
+    expect(wheelCell().px).toBeGreaterThanOrEqual(STATUS_VALUE_PX - 2);
+
+    // Тот же статус ещё раз — картинка та же, перерисовки нет.
+    hud.setStatus(status({ supervisor_service: "missing" }));
+    expect(hud.redrawCount()).toBe(before + 1);
+
+    hud.setStatus(status({ supervisor_service: "ok" }));
+    expect(hud.redrawCount()).toBe(before + 2);
+    expect(wheelCell().text).toBe("СВОБОДЕН");
     hud.dispose();
   });
 

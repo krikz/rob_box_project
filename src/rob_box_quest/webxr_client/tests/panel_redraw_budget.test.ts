@@ -42,6 +42,7 @@ const status = (over: Partial<RobotStatus> = {}): RobotStatus => ({
   vel_angular: 0,
   ts_ms: 1_700_000_000_000,
   robot_age_ms: 40,
+  supervisor_service: "ok",
   ...over
 });
 

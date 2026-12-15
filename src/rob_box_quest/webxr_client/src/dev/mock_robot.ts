@@ -114,10 +114,25 @@ export interface MockRobotOptions {
   physicsStepMs?: number;
   /** Имя сборки клиента для `WELCOME.client_build` (#5721); `null` — «консоль» её не называет. */
   clientBuild?: string | null;
+  /** Что «узел консоли» говорит о службе руля и режимов (#5817); по умолчанию она видна. */
+  supervisorService?: "ok" | "missing" | "unknown";
 }
 
 /** Сколько держится E-STOP в симуляторе (у робота — до нового HELLO). */
 export const SIM_EMERGENCY_HOLD_MS = 3000;
+
+/** Команды супервизору, как их различает мок. */
+export type SimSupervisorOp = "set_mode" | "acquire_floor" | "release_floor" | "get_state";
+
+/** Причина отказа узла, когда служба руля и режимов ему не видна (supervisor_call.py, #5817). */
+export const SIM_SERVICE_UNAVAILABLE = "supervisor_service_unavailable";
+
+/** Код ошибки и имя вызова в причине отказа — как у настоящего узла (ws_server.py, quest_node.py). */
+const SIM_SERVICE_REFUSALS: Record<Exclude<SimSupervisorOp, "get_state">, { code: string; service: string }> = {
+  set_mode: { code: "MODE_CONFLICT", service: "set_avatar_mode" },
+  acquire_floor: { code: "FLOOR_HELD", service: "acquire_floor" },
+  release_floor: { code: "FLOOR_HELD", service: "release_floor" }
+};
 
 const SERVER_STREAM_ID_BASE = 0x1000;
 
@@ -237,7 +252,7 @@ export class MockSession {
       server_version: "sim-0.1.0",
       session_id: this.sessionId,
       server_time_ms: this.robot.now(),
-      teleop_floor_held_by: this.sessionId
+      teleop_floor_held_by: this.robot.teleopHolderFor(this)
     };
     // Как узел: поле есть, только когда консоль знает сборку, которую отдаёт.
     if (this.robot.clientBuild !== null) welcome.client_build = this.robot.clientBuild;
@@ -317,6 +332,17 @@ export class MockRobot {
    * новое — так симулятор показывает замену консоли при открытой странице.
    */
   clientBuild: string | null;
+  /**
+   * Видна ли «узлу консоли» служба руля и режимов робота (#5817): идёт в `robot_status.supervisor_service`.
+   * Поле можно менять на ходу — так симулятор показывает, как служба пропала и вернулась.
+   */
+  supervisorService: "ok" | "missing" | "unknown";
+  /**
+   * Руль свободен (#5817). Арбитра мок не изображает, и обычно руль в симуляторе всегда у сеанса. «Консоль»,
+   * запущенная без службы, руль не получала: он свободен и остаётся свободным, когда служба вернулась, — его
+   * берут кликом стика, как у настоящего робота.
+   */
+  private floorFree: boolean;
 
   /** Последний скан лидара (обновляется в `tick` на 10 Гц). */
   lastScan: SimScan;
@@ -349,6 +375,8 @@ export class MockRobot {
     this.latencyMs = opts.latencyMs ?? 0;
     this.cameraRenderer = opts.cameraRenderer ?? null;
     this.clientBuild = opts.clientBuild ?? null;
+    this.supervisorService = opts.supervisorService ?? "ok";
+    this.floorFree = this.supervisorService === "missing";
     this.physicsStepMs = opts.physicsStepMs ?? 20;
     this.supervisorSinceMs = this.now();
     this.lastScan = scanLidar(this.world, this.state);
@@ -486,13 +514,22 @@ export class MockRobot {
   }
 
   // ── supervisor ──
+  /**
+   * Кто держит руль с точки зрения сеанса: он сам или никто (`null`). Сеанс назван так, как его называет настоящий
+   * узел, — `quest:<session_id>` (`make_server_client_id`): голый session_id страница за свой руль не считает, и
+   * таблица статуса симулятора писала «РУЛЬ ЗАНЯТ» при своём руле.
+   */
+  teleopHolderFor(session: MockSession): string | null {
+    return this.floorFree ? null : `quest:${session.sessionId}`;
+  }
+
   sendSupervisorState(session: MockSession): void {
     session.sendFrame(
       FrameType.STATE_UPDATE,
       0,
       encodeSupervisorState({
         mode: this.supervisorMode,
-        teleopHolder: session.sessionId,
+        teleopHolder: this.teleopHolderFor(session),
         voiceHolder: null,
         sinceMs: this.supervisorSinceMs,
         lastEvent: "sim",
@@ -501,11 +538,28 @@ export class MockRobot {
     );
   }
 
-  applySupervisorFrame(session: MockSession, type: FrameType, body: Record<string, unknown>): void {
-    if (type === FrameType.SET_MODE && typeof body.mode === "string") {
-      this.setSupervisorMode(body.mode);
+  /**
+   * Команда супервизору: режим, взять или отдать руль, спросить состояние.
+   *
+   * Режим и руль у настоящего узла идут службой робота. Пока «узел» её не видит (#5817), он отказывает сразу, не
+   * дожидаясь ответа, — тем же кодом и той же причиной, что настоящий (ws_server.py, supervisor_call.py).
+   * Состояние узел отдаёт из своей памяти: оно доходит и без службы.
+   */
+  supervisorCommand(session: MockSession, op: SimSupervisorOp, mode?: string): void {
+    if (op !== "get_state" && this.supervisorService === "missing") {
+      const refusal = SIM_SERVICE_REFUSALS[op];
+      session.sendError(refusal.code, `${SIM_SERVICE_UNAVAILABLE}:${refusal.service}`);
+      return;
     }
+    if (op === "set_mode" && mode !== undefined) this.setSupervisorMode(mode);
+    if (op === "acquire_floor") this.floorFree = false;
     this.sendSupervisorState(session);
+  }
+
+  applySupervisorFrame(session: MockSession, type: FrameType, body: Record<string, unknown>): void {
+    const op: SimSupervisorOp =
+      type === FrameType.SET_MODE ? "set_mode" : type === FrameType.ACQUIRE_FLOOR ? "acquire_floor" : "release_floor";
+    this.supervisorCommand(session, op, typeof body.mode === "string" ? body.mode : undefined);
   }
 
   setSupervisorMode(mode: string): void {
@@ -724,13 +778,15 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
 export const NAV_NACK = Object.freeze({
   badPayload: "bad_payload",
   badFrame: "bad_frame",
+  floorHeld: "floor_held",
   emergency: "emergency_active"
 });
 
 /**
  * nav_goal (ws_server._json_cmd_nav_goal + parse_nav_goal): frame обязан
- * быть "map", seq — целое, x/y/yaw — конечные числа; E-STOP → nack. Floor
- * у сессии симулятора всегда свой, floor_held не бывает.
+ * быть "map", seq — целое, x/y/yaw — конечные числа; цель без руля → nack
+ * floor_held; E-STOP → nack. Руль у сессии симулятора свой всегда, кроме
+ * «консоли», запущенной без службы руля (#5817).
  */
 function navGoalCmd({ robot, session, cmd }: MockCommandContext): void {
   const rawSeq = cmd.seq;
@@ -743,20 +799,24 @@ function navGoalCmd({ robot, session, cmd }: MockCommandContext): void {
   if (cmd.frame !== "map") return nack(NAV_NACK.badFrame);
   const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
   if (seq === null || !finite(cmd.x) || !finite(cmd.y) || !finite(cmd.yaw)) return nack(NAV_NACK.badPayload);
+  if (robot.teleopHolderFor(session) === null) return nack(NAV_NACK.floorHeld);
   if (robot.isEmergency()) return nack(NAV_NACK.emergency);
   const yaw = Math.atan2(Math.sin(cmd.yaw), Math.cos(cmd.yaw));
   robot.nav.start({ seq, x: cmd.x, y: cmd.y, yaw: yaw === -Math.PI ? Math.PI : yaw }, robot.now());
   session.sendEvent({ type: "nav_goal_ack", seq });
 }
 
+/** Какая это команда супервизору: имена v1 (`supervisor_*`) и v2 (`avatar_*`) значат одно и то же. */
+export function simSupervisorOp(cmd: unknown): SimSupervisorOp {
+  const name = typeof cmd === "string" ? cmd : "";
+  if (name.endsWith("_set_mode")) return "set_mode";
+  if (name.endsWith("_acquire_floor")) return "acquire_floor";
+  if (name.endsWith("_release_floor")) return "release_floor";
+  return "get_state";
+}
+
 function supervisorCmd({ robot, session, cmd }: MockCommandContext): void {
-  if (
-    (cmd.cmd === "supervisor_set_mode" || cmd.cmd === "avatar_set_mode") &&
-    typeof cmd.mode === "string"
-  ) {
-    robot.setSupervisorMode(cmd.mode);
-  }
-  robot.sendSupervisorState(session);
+  robot.supervisorCommand(session, simSupervisorOp(cmd.cmd), typeof cmd.mode === "string" ? cmd.mode : undefined);
 }
 
 // ────────────────────────── таблица стримов ──────────────────────────
@@ -865,7 +925,8 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
         velAngular: robot.state.w,
         tsMs: robot.now(),
         // Робот симулятора живёт в том же процессе, что и «консоль»: его одометрия всегда свежая.
-        robotAgeMs: 0
+        robotAgeMs: 0,
+        supervisorService: robot.supervisorService
       })
   },
   nav_path: {

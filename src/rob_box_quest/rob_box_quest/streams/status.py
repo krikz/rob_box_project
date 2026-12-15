@@ -41,6 +41,8 @@ class StatusAggregator:
     battery_from_primary: bool = False
     # Когда от робота пришло последнее сообщение одометрии (time.monotonic()); None — ещё не приходило (#5768).
     robot_seen_monotonic: Optional[float] = None
+    # Видна ли узлу служба /supervisor/execute: "ok" | "missing" | "unknown" (core/service_watch.py, #5817).
+    supervisor_service: str = "unknown"
 
     def update_velocity(self, linear: float, angular: float, now_monotonic: Optional[float] = None) -> None:
         """Сообщение одометрии: скорость и отметка «робот на связи».
@@ -61,6 +63,10 @@ class StatusAggregator:
 
     def set_mode(self, mode: str) -> None:
         self.mode = str(mode)
+
+    def set_supervisor_service(self, state: str) -> None:
+        """Видимость службы руля и режимов, как её сосчитал ``ServiceWatch`` (#5817)."""
+        self.supervisor_service = str(state)
 
     def update_battery(
         self, pct: Optional[float] = None, volts: Optional[float] = None, primary: bool = False
@@ -94,6 +100,7 @@ class StatusAggregator:
         значениями по умолчанию если source ещё не подключен."""
         return encode_robot_status(
             robot_age_ms=self.robot_age_ms(now_monotonic),
+            supervisor_service=self.supervisor_service,
             battery_pct=self.battery_pct if self.battery_pct is not None else -1,
             battery_v=self.battery_v,
             wifi_rssi=self.wifi_rssi if self.wifi_rssi is not None else 0,
