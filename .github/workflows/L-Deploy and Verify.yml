@@ -441,12 +441,27 @@ jobs:
         if: '!inputs.dry_run'
         run: |
           echo "📌 Коммит запуска: ${{ github.sha }} (ветка ${{ github.ref_name }})"
+          # #3660: три платы — параллельно. Каждая тянет коммит с GitHub через Wi-Fi робота; по очереди шаг шёл
+          # 50–100 с (выкатки 15.12.2026). Отказ любой платы — отказ шага; ни один контейнер ещё не тронут.
+          logs=$(mktemp -d)
+          jobs_started=""
           for pair in "Vision:${{ env.vision_pi_ip }}" "Sound:${{ env.sound_pi_ip }}" "Main:${{ env.main_pi_ip }}"; do
             name="${pair%%:*}"; ip="${pair#*:}"
-            echo "[$name Pi]"
             bash scripts/deploy/pin_checkout.sh fetch "${{ github.sha }}" \
-              sshpass -p 'open' ssh $SSH_OPTS ros2@"$ip"
+              sshpass -p 'open' ssh $SSH_OPTS ros2@"$ip" > "$logs/$name.log" 2>&1 &
+            jobs_started="$jobs_started $name:$!"
           done
+          failed=""
+          for entry in $jobs_started; do
+            name="${entry%%:*}"; pid="${entry#*:}"
+            if wait "$pid"; then status="ok"; else status="ОТКАЗ"; failed="$failed $name"; fi
+            echo "[$name Pi] $status"
+            cat "$logs/$name.log"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error title=Fetch the run commit (#5459)::коммита запуска нет на платах:$failed. Ни один контейнер не тронут."
+            exit 1
+          fi
 
       # ==================== ПОДГОТОВКА ВСЕХ ТРЁХ PI (#3660) ====================
       # Чекаут, хостовые файлы, ресурсный пак и Pull идут на всех трёх платах ДО первой остановки контейнеров.

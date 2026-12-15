@@ -394,11 +394,12 @@ def test_all_boards_have_the_run_commit_before_the_first_board_changes() -> None
     assert names == [], f"между fetch и первым изменением платы появились шаги: {names}"
 
 
-def test_fetch_step_stops_at_the_first_board_without_the_commit(tmp_path: Path) -> None:
-    """Шаг исполняется как в Actions (`bash -e`): отказ одной платы — отказ шага, остальные платы не опрашиваются."""
+def _run_fetch_step(tmp_path: Path, failing_ip: str | None) -> tuple[subprocess.CompletedProcess, list[str]]:
+    """Шаг исполняется как в Actions (`bash -e`), pin_checkout.sh подменён: пишет вызов и падает на failing_ip."""
     stub = tmp_path / "scripts" / "deploy" / "pin_checkout.sh"
     stub.parent.mkdir(parents=True)
-    stub.write_bytes(b'#!/usr/bin/env bash\necho "$*" >> calls.log\ncase "$*" in *10.0.0.2*) exit 1 ;; esac\n')
+    fail_case = f'case "$*" in *{failing_ip}*) exit 1 ;; esac\n' if failing_ip else ""
+    stub.write_bytes(f'#!/usr/bin/env bash\necho "$*" >> calls.log\n{fail_case}'.encode("utf-8"))
     values = {
         "github.sha": "a" * 40,
         "github.ref_name": "develop",
@@ -412,10 +413,27 @@ def test_fetch_step_stops_at_the_first_board_without_the_commit(tmp_path: Path) 
     done = subprocess.run(
         [BASH, "-e", "step.sh"], cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", check=False
     )
-    assert done.returncode != 0
     calls = (tmp_path / "calls.log").read_text(encoding="utf-8").splitlines()
-    assert [line.split()[-1] for line in calls] == ["ros2@10.0.0.1", "ros2@10.0.0.2"]
+    return done, calls
+
+
+def test_fetch_step_asks_all_three_boards_and_fails_if_one_has_no_commit(tmp_path: Path) -> None:
+    """#3660: платы опрашиваются параллельно; отказ одной — отказ шага, и в журнале видно, какой."""
+    done, calls = _run_fetch_step(tmp_path, failing_ip="10.0.0.2")
+    assert done.returncode != 0
+    assert sorted(line.split()[-1] for line in calls) == ["ros2@10.0.0.1", "ros2@10.0.0.2", "ros2@10.0.0.3"]
     assert all(line.startswith(f"fetch {'a' * 40} sshpass -p open ssh") for line in calls)
+    assert "[Sound Pi] ОТКАЗ" in done.stdout
+    assert "[Vision Pi] ok" in done.stdout and "[Main Pi] ok" in done.stdout
+    assert "коммита запуска нет на платах: Sound" in done.stdout
+
+
+def test_fetch_step_passes_when_every_board_has_the_commit(tmp_path: Path) -> None:
+    done, calls = _run_fetch_step(tmp_path, failing_ip=None)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(calls) == 3
+    for board in ("Vision", "Sound", "Main"):
+        assert f"[{board} Pi] ok" in done.stdout
 
 
 @pytest.mark.parametrize("name", ["Dry Run Notice", "Deployment Summary", "Dry Run Summary"])
