@@ -48,11 +48,22 @@ class OperatorReply:
 
     ok: bool
     summary: str
-    tool_calls: Tuple[Dict[str, str], ...]
+    tool_calls: Tuple[Dict[str, Any], ...]
 
 
-def tool_call(result: ActionResult) -> Dict[str, str]:
-    return {"name": result.tool, "status": result.status, "reason": result.reason or ""}
+#: Поля данных тула, что уходят оператору в ``command_result.tool_calls`` сверх имени, статуса и причины: черновик
+#: задания личности для экрана ТАРС 2 (#5917, ``personality_task``: ``task`` до 2000 знаков, ``chars``, ``outcome``,
+#: ``question``, ``summary``). Только эти ключи этих тулов: параметры и данные остальных на шлем не идут.
+TOOL_CALL_DATA: Mapping[str, Tuple[str, ...]] = {"personality_task": ("task", "chars", "outcome", "question", "summary")}
+
+
+def tool_call(result: ActionResult) -> Dict[str, Any]:
+    call: Dict[str, Any] = {"name": result.tool, "status": result.status, "reason": result.reason or ""}
+    data = result.data or {}
+    for key in TOOL_CALL_DATA.get(result.tool, ()):
+        if data.get(key) is not None:
+            call[key] = data[key]
+    return call
 
 
 def reply_of(status: str, said: Sequence[str], results: Sequence[ActionResult]) -> OperatorReply:
