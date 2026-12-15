@@ -308,5 +308,96 @@ def test_log_stats_no_warning_once_alignment_starts_working():
     assert node._logger.warning_lines == []
 
 
+# ---------------------------------------------------------------------------
+# Третья строка - что ворота качества кропа ИЗМЕРИЛИ за период сводки
+# (``face_quality``): счётчик «blurry=8» не говорит, какой была резкость и
+# при какой яркости. Ночь 14.12.2026 на роботе: на рассвете ``dark`` падает,
+# ``blurry`` растёт - тот же кадр стал ярче порога яркости и отбит «резкостью».
+# ---------------------------------------------------------------------------
+
+def _crop_sample(reason, mean, contrast, sharpness, side_px):
+    from rob_box_perception.face_quality import CropSample
+
+    return CropSample(reason, mean, contrast, sharpness, side_px)
+
+
+def test_log_stats_prints_what_the_crop_gates_measured_as_a_third_line():
+    samples = {
+        'ok': (2.0, _crop_sample(None, 131.0, 182.0, 412.0, 148)),
+        'blurry': (9.0, _crop_sample('blurry', 24.0, 31.0, 12.4, 342)),
+    }
+    node = _run_log_stats(_base_stats(crop_samples=samples))
+    summary, diagnostics, crops = node._logger.info_lines
+    assert summary.startswith('[лицо] режим=workshop') and diagnostics.startswith('[лицо] выравнивание:')
+    assert crops == (
+        '[лицо] кроп: годный яркость=131 контраст=182 резкость=412 сторона=148px'
+        ' | отказ blurry яркость=24 контраст=31 резкость=12 сторона=342px'
+    )
+
+
+def test_log_stats_prints_only_crops_seen_within_the_stats_period():
+    period = m.STATS_LOG_PERIOD_SEC
+    samples = {
+        'ok': (period + 1.0, _crop_sample(None, 131.0, 182.0, 412.0, 148)),
+        'dark': (period - 1.0, _crop_sample('dark', 14.0, 21.0, None, 342)),
+    }
+    node = _run_log_stats(_base_stats(crop_samples=samples))
+    assert node._logger.info_lines[2:] == ['[лицо] кроп: отказ dark яркость=14 контраст=21 сторона=342px']
+
+
+@pytest.mark.parametrize('samples', [None, {}, 'stale'])
+def test_log_stats_prints_no_third_line_when_the_gates_saw_nothing_new(samples):
+    if samples == 'stale':
+        samples = {'ok': (3600.0, _crop_sample(None, 131.0, 182.0, 412.0, 148))}
+    stats = _base_stats() if samples is None else _base_stats(crop_samples=samples)
+    node = _run_log_stats(stats)
+    assert len(node._logger.info_lines) == 2
+
+
+# ---------------------------------------------------------------------------
+# Предупреждение «в записи с именем смешаны разные лица» (issue #5803): сводка
+# печатала одно число ``gallery_cohesion`` на всю базу, и запись «Михаил»
+# (минимум попарного сходства 0,01 при медиане 0,52) была видна только
+# ручным разбором галереи.
+# ---------------------------------------------------------------------------
+
+MIXED_5803 = [('c9e72ad7-1f1e-4c0c-9d2b-000000000001', 'Михаил', 0.0123, 16),
+              ('77fd27a6-2a2b-4d0d-8e3c-000000000002', 'Виктор', 0.1711, 10)]
+
+
+def test_mixed_gallery_warning_names_each_record_with_its_worst_pair():
+    text = m._mixed_gallery_warning(MIXED_5803, 1)
+    assert '«Михаил» (c9e72ad7) - минимум попарного сходства 0.01 при 16 векторах' in text
+    assert '«Виктор» (77fd27a6) - минимум попарного сходства 0.17 при 10 векторах' in text
+    assert text.index('Михаил') < text.index('Виктор'), 'худшая запись первой - как отдал FaceStore'
+    assert 'reset-gallery' in text and '#5803' in text
+
+
+def test_mixed_gallery_warning_is_silent_when_nothing_is_mixed():
+    assert m._mixed_gallery_warning([], 1) is None
+    assert m._mixed_gallery_warning((), 1) is None
+
+
+def test_mixed_gallery_warning_repeats_every_period_not_every_minute():
+    period = m.ALIGN_DEAD_WARNING_PERIOD_CALLS
+    said = [call for call in range(1, 2 * period + 2) if m._mixed_gallery_warning(MIXED_5803, call)]
+    assert said == [1, period + 1, 2 * period + 1]
+
+
+def test_log_stats_warns_about_the_mixed_record_from_the_store_stats():
+    stats = _base_stats()
+    stats['store']['mixed_named'] = MIXED_5803
+    node = _run_log_stats(stats, calls=3)
+    mixed = [line for line in node._logger.warning_lines if 'смешаны разные лица' in line]
+    assert len(mixed) == 1 and '«Михаил» (c9e72ad7)' in mixed[0], 'одна строка на первую сводку, не три'
+
+
+def test_log_stats_says_nothing_about_galleries_when_the_store_has_none_mixed():
+    stats = _base_stats()
+    stats['store']['mixed_named'] = []
+    assert _run_log_stats(stats)._logger.warning_lines == []
+    assert _run_log_stats(_base_stats())._logger.warning_lines == [], 'старое хранилище без поля - тоже тихо'
+
+
 if __name__ == '__main__':  # pragma: no cover
     sys.exit(pytest.main([__file__, '-q']))

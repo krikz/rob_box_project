@@ -4,6 +4,9 @@
 искать, «а это правда закрыли».
 """
 
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -15,6 +18,7 @@ sys.path.insert(0, str(REPO / "scripts" / "telegram"))
 import channel_studio as studio  # noqa: E402
 import studio_develop as develop  # noqa: E402
 import studio_draft as draft  # noqa: E402
+import studio_facts as facts_mod  # noqa: E402
 import studio_reply as reply  # noqa: E402
 import studio_text as text  # noqa: E402
 
@@ -177,15 +181,64 @@ def test_develop_worktree_is_read_only_clone(monkeypatch):
     assert "checkout" in source and "--detach" in source
 
 
-def test_media_from_develop_is_visible_in_facts():
-    """Материал, которого нет в рабочей ветке, виден через worktree develop."""
-    worktree = develop.develop_worktree_path()
-    if not (worktree / ".git").exists():
-        pytest.skip("worktree develop не создан")
-    media = worktree / "docs/channel/media/locdrift-before-after.png"
-    if not media.exists():
-        pytest.skip("материала нет в develop")
-    assert media.exists()
+def _git(repo: Path, *arguments: str, when: str = "") -> None:
+    environment = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    if when:
+        environment.update(GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+    subprocess.run(
+        ["git", "-c", "user.name=studio-test", "-c", "user.email=studio-test@example.invalid", *arguments],
+        cwd=repo,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="нужен git: тест собирает временный репозиторий")
+def test_media_from_develop_is_visible_in_facts(tmp_path):
+    """Материал, добавленный в develop после прошлой сессии, становится видимым фактом.
+
+    Раньше тест смотрел в рабочее дерево ``rob_box_develop`` рядом с клоном, которое создавал сосед
+    (``studio_facts.main()`` с настоящими ``git fetch`` и ``gh``), и упасть не мог: дерева нет - пропуск, файл
+    есть - успех (#5638). Теперь дерево develop - временный репозиторий, и проверяется сам сборщик по истории git.
+    """
+    tree = tmp_path / "rob_box_develop"
+    media = tree / "docs" / "channel" / "media"
+    media.mkdir(parents=True)
+    _git(tree, "init", "--quiet")
+    (media / "old-shot.png").write_bytes(b"old")
+    _git(tree, "add", ".")
+    _git(tree, "commit", "--quiet", "-m", "docs: старый снимок (#4400)", when="2026-11-01T10:00:00+00:00")
+    (media / "locdrift-before-after.png").write_bytes(b"new")
+    (tree / "notes.txt").write_text("не медиа\n", encoding="utf-8")
+    _git(tree, "add", ".")
+    _git(
+        tree,
+        "commit",
+        "--quiet",
+        "-m",
+        "fix(nav): дрейф локализации до и после (#4495) (#4508)",
+        when="2026-11-06T09:00:00+00:00",
+    )
+
+    found = facts_mod.collect_new_files_by_git(tree, "2026-11-05T00:00:00Z")
+
+    assert found == [
+        {
+            "kind": "media",
+            "claim": "Новое медиа: docs/channel/media/locdrift-before-after.png",
+            "source": "docs/channel/media/locdrift-before-after.png",
+            "pr": "4508",
+            "visible": True,
+        }
+    ]
+    # Вся история: старый снимок тоже факт; номер PR - последний в теме коммита.
+    everything = facts_mod.collect_new_files_by_git(tree, "2026-10-01T00:00:00Z")
+    assert [(fact["source"], fact["pr"]) for fact in everything] == [
+        ("docs/channel/media/locdrift-before-after.png", "4508"),
+        ("docs/channel/media/old-shot.png", "4400"),
+    ]
 
 
 # ------------------------------------------------------------------ 6. Готовый пост (решение Шифу)

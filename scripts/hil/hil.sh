@@ -31,7 +31,11 @@
 #      значит, единственный контроллер — Gazebo; у /diff_drive_controller/cmd_vel_unstamped
 #      ровно один подписчик (§5.1). Иначе сим гасится, робот остаётся без моторов;
 #   7. контроллеры сима joint_state_broadcaster и diff_drive_controller — active (#5295): выключенные
-#      включаются; не включились за HIL_CONTROLLERS_TRIES проб — отказ, робот возвращается в бой.
+#      включаются; не включились за HIL_CONTROLLERS_TRIES проб — отказ, робот возвращается в бой;
+#   8. при HIL_SIM_VISION=true (#5801) — зрение на кадре камеры сима: на Vision Pi поднимается декодер
+#      (JPEG камеры сима → сырой кадр), после его первого кадра — vision-hailo и vision-face с оверлеем
+#      docker/vision/compose.hil.yaml (без глубины, галерея лиц стенда HIL_FACE_STORE). Боевая галерея
+#      лиц сверяется: отпечаток до on и перед возвратом узлов в off.
 # off: сим гасится первым, затем на Main — Created-контейнеры MAIN_SIM_TIME (в т.ч. с
 #   hash-префиксом вроде abe6c83d1f0a_imu-filter) docker rm, иначе следующий recreate
 #   Conflict; дальше Vision и Sound `docker compose up -d --no-deps` тех же сервисов с
@@ -94,6 +98,10 @@ pypath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else pri
 
 MAIN_STOP=(ros2-control lslidar)
 VISION_STOP=(oak-d ceiling-camera vision-hailo vision-face)
+# Зрение на кадре камеры сима (HIL_SIM_VISION, #5801): узлы, которые после остановки поднимаются снова с
+# оверлеем docker/vision/compose.hil.yaml, и декодер — сервис этого оверлея, в боевом compose его нет.
+VISION_SIM=(vision-hailo vision-face)
+VISION_DECODER=hil-camera-decoder
 MAIN_SIM_TIME=(robot-state-publisher twist-mux proximity-guard followpath-watchdog rtabmap imu-filter nav2)
 SIM_SERVICES=(zenoh-router gazebo)
 # Сервис и контейнер Sound Pi с mcp_server — владельцем реестра карт и точек (WaypointStore).
@@ -151,6 +159,12 @@ has_text() {  # has_text <текст> <подстрока>
 
 REMOTE_PI="$HIL_REMOTE_DIR/remote_pi.sh"
 ROUTER_RESTART="$HIL_REMOTE_DIR/restart_bloated_router.sh"
+# Vision Pi, зрение на кадре камеры сима (#5801): оверлей compose, декодер и отпечаток боевой галереи лиц до on.
+VISION_HIL_OVERLAY="$HIL_REMOTE_DIR/vision.hil.yaml"
+VISION_DECODER_SCRIPT="$HIL_REMOTE_DIR/camera_decoder.py"
+VISION_FACES_BEFORE="$HIL_REMOTE_DIR/vision.faces.before"
+# Строка журнала декодера о первом отданном кадре (scripts/hil/vision/camera_decoder.py: FIRST_FRAME_MARK).
+VISION_FIRST_FRAME_MARK="первый кадр"
 rpi() {  # rpi <host> <подкоманда> <аргументы>...
     local host="$1"; shift
     local args=() a
@@ -285,7 +299,82 @@ check_hil_paths() {
     # Имя образа уходит в команду compose на песочнице: только символы имени образа и тега.
     [[ "$HIL_ROUTER_IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]*$ ]] \
         || die "HIL_ROUTER_IMAGE='$HIL_ROUTER_IMAGE' — нужно имя образа роутера песочницы (имя:тег)"
+    check_hil_camera
+    check_hil_stage
+    check_hil_vision
     check_hil_registry
+}
+
+# Камера сима (шаг 2b плана HIL): значения уходят в команду compose на песочнице и в URDF сенсора — только
+# true/false и целые числа в разумных пределах. Пределы: кадр не больше боевого 1280×720, частота не выше 30.
+check_hil_camera() {
+    case "$HIL_SIM_CAMERA" in
+        true | false) ;;
+        *) die "HIL_SIM_CAMERA='$HIL_SIM_CAMERA' — true или false" ;;
+    esac
+    local name value low high
+    for name in HIL_SIM_CAMERA_HZ:1:30 HIL_SIM_CAMERA_WIDTH:160:1280 HIL_SIM_CAMERA_HEIGHT:90:720 HIL_SIM_CAMERA_QUALITY:1:100; do
+        high="${name##*:}"
+        name="${name%:*}"
+        low="${name##*:}"
+        name="${name%:*}"
+        value="${!name}"
+        if ! [[ "$value" =~ ^[0-9]{1,4}$ ]] || [ "$value" -lt "$low" ] || [ "$value" -gt "$high" ]; then
+            die "$name='$value' — нужно целое от $low до $high"
+        fi
+    done
+}
+
+# Съёмка (#5773): каталог кадров уходит в команду compose на песочнице и в том контейнера gazebo — только
+# абсолютный путь из букв, цифр, точки, дефиса, подчёркивания и /, без . и .. ; размеры кадра и частота — целые.
+check_hil_stage() {
+    case "$HIL_SIM_STAGE" in
+        true | false) ;;
+        *) die "HIL_SIM_STAGE='$HIL_SIM_STAGE' — true или false" ;;
+    esac
+    [ "$HIL_SIM_STAGE" = true ] || return 0
+    [[ "$HIL_SIM_STAGE_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] \
+        || die "HIL_SIM_STAGE_DIR='$HIL_SIM_STAGE_DIR' — нужен абсолютный путь на песочнице (буквы, цифры, . _ - /)"
+    case "/$HIL_SIM_STAGE_DIR/" in
+        */../* | */./*) die "HIL_SIM_STAGE_DIR='$HIL_SIM_STAGE_DIR' — без . и .. в пути" ;;
+    esac
+    local name value low high
+    for name in HIL_SIM_STAGE_HZ:1:30 HIL_SIM_STAGE_WIDTH:160:1920 HIL_SIM_STAGE_HEIGHT:90:1080; do
+        high="${name##*:}"
+        name="${name%:*}"
+        low="${name##*:}"
+        name="${name%:*}"
+        value="${!name}"
+        if ! [[ "$value" =~ ^[0-9]{1,4}$ ]] || [ "$value" -lt "$low" ] || [ "$value" -gt "$high" ]; then
+            die "$name='$value' — нужно целое от $low до $high"
+        fi
+    done
+}
+
+# Зрение на кадре камеры сима (#5801): без камеры сима узлам зрения нечего читать; галерея лиц стенда — путь
+# внутри vision-face, только /data/<имя> и не боевая /data/faces (и не каталог внутри неё). Значения уходят в
+# команду compose на Vision Pi.
+check_hil_vision() {
+    case "$HIL_SIM_VISION" in
+        true | false) ;;
+        *) die "HIL_SIM_VISION='$HIL_SIM_VISION' — true или false" ;;
+    esac
+    [ "$HIL_SIM_VISION" = true ] || return 0
+    [ "$HIL_SIM_CAMERA" = true ] \
+        || die "HIL_SIM_VISION=true без HIL_SIM_CAMERA=true — узлам зрения нечего читать: включи камеру сима"
+    if ! [[ "$HIL_SIM_VISION_HZ" =~ ^[0-9]{1,2}$ ]] || [ "$HIL_SIM_VISION_HZ" -lt 1 ] || [ "$HIL_SIM_VISION_HZ" -gt 30 ]; then
+        die "HIL_SIM_VISION_HZ='$HIL_SIM_VISION_HZ' — нужно целое от 1 до 30"
+    fi
+    [[ "$HIL_FACE_STORE" =~ ^/data/[A-Za-z0-9._-]+$ ]] \
+        || die "HIL_FACE_STORE='$HIL_FACE_STORE' — нужен путь /data/<имя> внутри vision-face (буквы, цифры, . _ -)"
+    case "$HIL_FACE_STORE" in
+        /data/faces | /data/. | /data/..)
+            die "HIL_FACE_STORE='$HIL_FACE_STORE' — это боевая галерея лиц (или не каталог галереи); стенд туда не пишет" ;;
+    esac
+    local name
+    for name in HIL_VISION_FRAME_S HIL_VISION_READY_S; do
+        [[ "${!name}" =~ ^[0-9]{1,4}$ ]] || die "$name='${!name}' — нужно целое число секунд"
+    done
 }
 
 # Реестр карт и точек HIL — файл внутри voice-assistant только под /data/hil/ (не боевой
@@ -347,6 +436,8 @@ push_helpers() {
     done
     rput "$HIL_MAIN_HOST" "$REPO_ROOT/docker/main/compose.hil.yaml" "$HIL_REMOTE_DIR/main.hil.yaml"
     rput "$HIL_SOUND_HOST" "$REPO_ROOT/docker/sound/compose.hil.yaml" "$HIL_REMOTE_DIR/sound.hil.yaml"
+    rput "$HIL_VISION_HOST" "$REPO_ROOT/docker/vision/compose.hil.yaml" "$VISION_HIL_OVERLAY"
+    rput "$HIL_VISION_HOST" "$HERE/vision/camera_decoder.py" "$VISION_DECODER_SCRIPT"
 }
 
 # ── Sound Pi: реестр карт и точек (#4392) ─────────────────────────────────
@@ -381,15 +472,116 @@ sound_verify_maps() {
     return 3
 }
 
+# ── Vision Pi: зрение на кадре камеры сима (#5801) ────────────────────────
+
+# Отпечаток боевой галереи лиц (имена, размеры и время файлов; содержимое не читается) — в файл на Vision Pi.
+# Снимается, когда узлы зрения уже остановлены: до этого боевой vision-face дописывает галерею сам.
+vision_snapshot_faces() {
+    rsh "$HIL_VISION_HOST" "bash $REMOTE_PI tree-print $(q "$HIL_VISION_DIR/data/faces") > $(q "$VISION_FACES_BEFORE.part") && mv -f $(q "$VISION_FACES_BEFORE.part") $(q "$VISION_FACES_BEFORE")"
+}
+
+# off, до возврата узлов зрения: боевая галерея сейчас против отпечатка on.
+# 0 — совпало; 3 — изменилась; 1 — не сверить; 2 — отпечатка нет: сеанс без зрения, сверять нечего.
+vision_verify_faces() {
+    local now before
+    rsh "$HIL_VISION_HOST" "test -f $(q "$VISION_FACES_BEFORE")" || return 2
+    before=$(rsh "$HIL_VISION_HOST" "cat $(q "$VISION_FACES_BEFORE")") \
+        || { log "⚠️  отпечаток боевой галереи лиц не прочитан"; return 1; }
+    now=$(rpi "$HIL_VISION_HOST" tree-print "$HIL_VISION_DIR/data/faces") \
+        || { log "⚠️  боевая галерея лиц не прочитана ($HIL_VISION_DIR/data/faces) — сверка не сделана"; return 1; }
+    if [ "$before" = "$now" ]; then
+        log "✅ боевая галерея лиц за HIL не изменилась ($now)"
+        rsh "$HIL_VISION_HOST" "rm -f -- $(q "$VISION_FACES_BEFORE")" || true
+        return 0
+    fi
+    log "❌ боевая галерея лиц за HIL ИЗМЕНИЛАСЬ: до on — $before; сейчас — $now"
+    log "отпечаток оставлен для разбора: $HIL_VISION_HOST:$VISION_FACES_BEFORE"
+    return 3
+}
+
+# docker compose на Vision Pi с оверлеем зрения. Образ декодера — закреплённый образ узлов зрения: pin подменяет
+# образы только сервисов боевого compose, декодеру его передаёт переменная.
+vision_compose() {  # vision_compose <args compose>...
+    rsh "$HIL_VISION_HOST" "cd $(q "$HIL_VISION_DIR") && HIL_VISION_IMAGE=$(q "$VISION_IMAGE") HIL_FACE_STORE=$(q "$HIL_FACE_STORE") HIL_DECODER_SCRIPT=$(q "$VISION_DECODER_SCRIPT") HIL_SIM_VISION_HZ=$(q "$HIL_SIM_VISION_HZ") docker compose -f docker-compose.yaml -f $(q "$HIL_REMOTE_DIR/vision.images.yaml") -f $(q "$VISION_HIL_OVERLAY") $*"
+}
+
+# on, последний шаг перед «HIL включён»: камера сима уже идёт. Декодер → его первый кадр → узлы зрения →
+# их готовность. Порядок обязателен: узел зрения ждёт первый кадр 10 с и без него выходит.
+vision_sim_up() {
+    local deadline name word logs store pending
+    VISION_IMAGE=$(rsh "$HIL_VISION_HOST" "docker inspect -f '{{.Config.Image}}' $(q "${VISION_SIM[0]}")" 2>/dev/null | grep . | head -n 1) || VISION_IMAGE=""
+    [ -n "$VISION_IMAGE" ] || die "Vision: образ ${VISION_SIM[0]} не прочитан — декодер поднять не из чего; hil.sh off"
+    log "Vision: зрение на кадре камеры сима — $VISION_DECODER ($VISION_IMAGE), $HIL_SIM_VISION_HZ сырых кадров в секунду"
+    vision_compose up -d --no-deps --pull never "$VISION_DECODER" \
+        || die "Vision: $VISION_DECODER не поднялся; hil.sh off"
+    deadline=$(( $(date +%s) + HIL_VISION_FRAME_S ))
+    while :; do
+        logs=$(rsh "$HIL_VISION_HOST" "docker logs $(q "$VISION_DECODER") 2>&1" || true)
+        if has_text "$logs" "$VISION_FIRST_FRAME_MARK"; then
+            log "✅ декодер отдал кадр: $(printf '%s\n' "$logs" | grep -a -F -m 1 "$VISION_FIRST_FRAME_MARK" | sed 's/^.*\('"$VISION_FIRST_FRAME_MARK"'\)/\1/')"
+            break
+        fi
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+            printf '%s\n' "$logs" | tail -n 15 | sed 's/^/    /' >&2
+            die "Vision: за $HIL_VISION_FRAME_S с декодер не отдал ни одного кадра — камера сима не идёт или JPEG не доходит до Vision Pi; журнал декодера выше"
+        fi
+        sleep 3
+    done
+    log "Vision: поднимаю ${VISION_SIM[*]} — без глубины, галерея лиц стенда $HIL_FACE_STORE"
+    vision_compose up -d --no-deps --pull never "${VISION_SIM[@]}" \
+        || die "Vision: ${VISION_SIM[*]} с оверлеем зрения не поднялись; hil.sh off"
+    store=$(rpi "$HIL_VISION_HOST" env vision-face FACE_STORE_ROOT)
+    [ "$store" = "$HIL_FACE_STORE" ] \
+        || die "Vision: у vision-face FACE_STORE_ROOT='$store', ждали '$HIL_FACE_STORE' — галерея боевая; hil.sh off"
+    log "жду готовность ${VISION_SIM[*]} (healthcheck), до $HIL_VISION_READY_S с"
+    deadline=$(( $(date +%s) + HIL_VISION_READY_S ))
+    while :; do
+        pending=""
+        for name in "${VISION_SIM[@]}"; do
+            word=$(svc_ready_word "$HIL_VISION_HOST" "$name")
+            case "$word" in
+                healthy | none) ;;
+                starting) pending+=" $name" ;;
+                *) die "Vision: $name после старта на кадре сима — $word; журнал: docker logs $name на $HIL_VISION_HOST" ;;
+            esac
+        done
+        [ -n "$pending" ] || break
+        [ "$(date +%s)" -lt "$deadline" ] \
+            || die "Vision: за $HIL_VISION_READY_S с не готовы:$pending"
+        sleep 5
+    done
+    case "$(rpi "$HIL_VISION_HOST" state "${VISION_SIM[@]}")" in
+        *" exited "* | *" absent "* | *" restarting "* | *" created "*)
+            die "Vision: ${VISION_SIM[*]} не работают после старта на кадре сима; hil.sh off" ;;
+    esac
+    log "✅ зрение работает на кадре камеры сима: ${VISION_SIM[*]} готовы, галерея лиц стенда $HIL_FACE_STORE"
+}
+
 # ── Песочница ─────────────────────────────────────────────────────────────
 
 sim_env() {
     printf 'HIL_ROBOT_ID=%s HIL_SANDBOX_IP=%s HIL_ZENOH_CONNECT=%s HIL_ROUTER_IMAGE=%s SIM_IMAGE=%s SIM_PREFIX=%s SIM_WORLD=%s SIM_DRI_CARD=%s SIM_DRI_RENDER=%s' \
         "$(q "$HIL_ROBOT_ID")" "$(q "$HIL_SANDBOX_IP")" "$(q "$(zenoh_connect)")" "$(q "$HIL_ROUTER_IMAGE")" "$(q "$HIL_SIM_IMAGE")" \
         "$(q "$HIL_SIM_PREFIX")" "$(q "$HIL_SIM_WORLD")" "$(q "$HIL_SIM_DRI_CARD")" "$(q "$HIL_SIM_DRI_RENDER")"
+    # Камера сима для мостика шлема: SIM_CAMERA читает и URDF сенсора (окружение контейнера), и команда launch.
+    printf ' SIM_CAMERA=%s SIM_CAMERA_HZ=%s SIM_CAMERA_WIDTH=%s SIM_CAMERA_HEIGHT=%s SIM_CAMERA_STREAM_HZ=%s SIM_CAMERA_STREAM_QUALITY=%s' \
+        "$(q "$HIL_SIM_CAMERA")" "$(q "$HIL_SIM_CAMERA_HZ")" "$(q "$HIL_SIM_CAMERA_WIDTH")" "$(q "$HIL_SIM_CAMERA_HEIGHT")" \
+        "$(q "$HIL_SIM_CAMERA_HZ")" "$(q "$HIL_SIM_CAMERA_QUALITY")"
+    # Съёмка (#5773): каталог кадров и размеры камеры за роботом — для docker/sim/compose.stage.yaml.
+    if [ "$HIL_SIM_STAGE" = true ]; then
+        printf ' SIM_STAGE_DIR=%s SIM_CHASE_CAMERA_HZ=%s SIM_CHASE_CAMERA_WIDTH=%s SIM_CHASE_CAMERA_HEIGHT=%s' \
+            "$(q "$HIL_SIM_STAGE_DIR")" "$(q "$HIL_SIM_STAGE_HZ")" "$(q "$HIL_SIM_STAGE_WIDTH")" "$(q "$HIL_SIM_STAGE_HEIGHT")"
+    fi
+}
+# Файлы compose песочницы: при съёмке третьим идёт оверлей с камерой за роботом и томом под кадры (#5773).
+sim_compose_files() {
+    printf '%s' '-f docker/sim/compose.yaml -f docker/sim/compose.hil.yaml'
+    if [ "$HIL_SIM_STAGE" = true ]; then
+        printf '%s' ' -f docker/sim/compose.stage.yaml'
+    fi
 }
 sim_compose() {  # sim_compose <args compose>...
-    rsh "$HIL_SANDBOX_HOST" "cd $(q "$HIL_SANDBOX_REPO") && $(sim_env) docker compose -p $(q "$HIL_SIM_PROJECT") -f docker/sim/compose.yaml -f docker/sim/compose.hil.yaml $*"
+    rsh "$HIL_SANDBOX_HOST" "cd $(q "$HIL_SANDBOX_REPO") && $(sim_env) docker compose -p $(q "$HIL_SIM_PROJECT") $(sim_compose_files) $*"
 }
 sim_gazebo_state() {
     rsh "$HIL_SANDBOX_HOST" "docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' $(q "$HIL_SIM_PREFIX-gazebo") 2>/dev/null | grep . || echo 'absent -'"
@@ -828,6 +1020,13 @@ cmd_on() {
     rpi "$HIL_MAIN_HOST" stop "${MAIN_STOP[@]}" || die "Main: не остановились ${MAIN_STOP[*]} — HIL не включён, замок стоит; разобраться и hil.sh off"
     log "Vision: останавливаю ${VISION_STOP[*]}"
     rpi "$HIL_VISION_HOST" stop "${VISION_STOP[@]}" || die "Vision: не остановились ${VISION_STOP[*]}; hil.sh off"
+    if [ "$HIL_SIM_VISION" = true ]; then
+        # Образы — по боевым контейнерам, до пересоздания под HIL (#5325); боевая галерея лиц — пока её никто не пишет.
+        rpi "$HIL_VISION_HOST" pin "$HIL_VISION_DIR" "$HIL_REMOTE_DIR/vision.images.yaml" "$who" \
+            || die "Vision: образы не закреплены; hil.sh off"
+        vision_snapshot_faces || die "Vision: отпечаток боевой галереи лиц не снят — зрение на кадре сима не включаю; hil.sh off"
+        log "Vision: боевая галерея лиц до on — $(rsh "$HIL_VISION_HOST" "cat $(q "$VISION_FACES_BEFORE")" || echo '?')"
+    fi
 
     log "Sound: снапшот боевого реестра карт ($HIL_PROD_TOOLS_DB, только чтение) → $HIL_MAPS_SNAPSHOT"
     sound_snapshot_maps || die "Sound: снапшот боевого maps не снят — реестр не переключаю; hil.sh off"
@@ -879,6 +1078,15 @@ cmd_on() {
     rm -f "$_depot_compose"
 
     log "песочница: поднимаю ${SIM_SERVICES[*]} (мир $HIL_SIM_WORLD)"
+    if [ "$HIL_SIM_CAMERA" = true ]; then
+        log "камера сима включена: ${HIL_SIM_CAMERA_WIDTH}x${HIL_SIM_CAMERA_HEIGHT}, $HIL_SIM_CAMERA_HZ кадров в секунду, JPEG $HIL_SIM_CAMERA_QUALITY → /camera/camera/color/image_raw/compressed"
+    fi
+    if [ "$HIL_SIM_STAGE" = true ]; then
+        # Каталог создаётся заранее и от пользователя песочницы: иначе его создал бы docker от root.
+        rsh "$HIL_SANDBOX_HOST" "mkdir -p $(q "$HIL_SIM_STAGE_DIR")" \
+            || die "песочница: не создан каталог кадров съёмки $HIL_SIM_STAGE_DIR"
+        log "съёмка включена: камера за роботом ${HIL_SIM_STAGE_WIDTH}x${HIL_SIM_STAGE_HEIGHT}, $HIL_SIM_STAGE_HZ кадров в секунду → $HIL_SANDBOX_HOST:$HIL_SIM_STAGE_DIR/frames/chase"
+    fi
     if ! sim_compose up -d --no-build "${SIM_SERVICES[@]}"; then
         # #5138, второй заход: compose завис на Creating — контейнер создан и не стартовал.
         # Это не «compose up не прошёл»: причина своя, контейнер down не снимает.
@@ -950,6 +1158,9 @@ cmd_on() {
     _depot_args=$(rsh "$HIL_SANDBOX_HOST" "docker inspect -f '{{join .Args \" \"}}' $(q "$HIL_SIM_PREFIX-gazebo")" 2>/dev/null || true)
     if sim_world_gate_required "${HIL_EXPECT_WORLD:-}" "$_depot_args"; then
         sim_check_expect_world depot
+    fi
+    if [ "$HIL_SIM_VISION" = true ]; then
+        vision_sim_up
     fi
     log "HIL включён. Сторож в gazebo следит дальше (docker logs $HIL_SIM_PREFIX-gazebo | grep hil-guard)."
     cmd_status
@@ -1147,8 +1358,17 @@ cmd_off() {
     main_rm_created_sim
     rpi "$HIL_MAIN_HOST" compose "$HIL_MAIN_DIR" -f docker-compose.yaml -f "$HIL_REMOTE_DIR/main.images.yaml" \
         up -d --no-deps --pull never "${MAIN_SIM_TIME[@]}" "${MAIN_STOP[@]}"
+    # Зрение на кадре сима (#5801): декодера в боевом compose нет — убираем сами, иначе он останется сиротой и
+    # попадёт в закрепление образов. Узлы зрения стенда останавливаем до сверки: после неё боевую галерею
+    # снова пишет боевой vision-face. Сеанс без зрения: декодера нет, узлы уже стоят — команды ничего не меняют.
+    rsh "$HIL_VISION_HOST" "docker rm -f $(q "$VISION_DECODER")" >/dev/null 2>&1 || true
+    local faces=0
+    if rsh "$HIL_VISION_HOST" "test -f $(q "$VISION_FACES_BEFORE")"; then
+        rpi "$HIL_VISION_HOST" stop "${VISION_SIM[@]}" >/dev/null || log "⚠️  Vision: ${VISION_SIM[*]} не остановились перед сверкой галереи лиц"
+    fi
+    vision_verify_faces || faces=$?
     log "Vision: возвращаю ${VISION_STOP[*]}"
-    rpi "$HIL_VISION_HOST" pin "$HIL_VISION_DIR" "$HIL_REMOTE_DIR/vision.images.yaml"
+    off_pin "$HIL_VISION_HOST" "$HIL_VISION_DIR" "$HIL_REMOTE_DIR/vision.images.yaml"
     rpi "$HIL_VISION_HOST" compose "$HIL_VISION_DIR" -f docker-compose.yaml -f "$HIL_REMOTE_DIR/vision.images.yaml" \
         up -d --no-deps --pull never "${VISION_STOP[@]}"
     log "Sound: возвращаю ${SOUND_SWITCH[*]} на боевой реестр карт и точек"
@@ -1234,12 +1454,26 @@ cmd_off() {
     off_restart_routers
     local tail_note=""
     [ "$warn" = 0 ] || tail_note="; ⚠️  сервисов нерабочих и до on: $warn (см. ⚠️ выше, чинить отдельно)"
+    # Галерея лиц (#5801): 2 — сеанс без зрения, сверять было нечего; 1 — не сверена; 3 — изменилась.
+    case "$faces" in
+        0 | 2) ;;
+        3) tail_note+=", НО боевая галерея лиц изменилась за HIL (строки выше)" ;;
+        *) tail_note+="; ⚠️  боевая галерея лиц НЕ сверена (см. выше)" ;;
+    esac
     case "$reg" in
-        0) log "✅ HIL выключен, робот в боевом режиме$tail_note" ;;
+        0) if [ "$faces" = 3 ]; then
+               printf '❌ %s\n' "HIL выключен, робот в боевом режиме$tail_note" >&2
+               exit 3
+           fi
+           log "✅ HIL выключен, робот в боевом режиме$tail_note" ;;
         3) printf '❌ %s
 ' "HIL выключен, робот в боевом режиме$tail_note, НО боевой реестр карт изменился за HIL (diff выше)" >&2
            exit 3 ;;
-        *) log "✅ HIL выключен, робот в боевом режиме$tail_note; ⚠️  боевой реестр карт НЕ сверен (см. выше)" ;;
+        *) if [ "$faces" = 3 ]; then
+               printf '❌ %s\n' "HIL выключен, робот в боевом режиме$tail_note; ⚠️  боевой реестр карт НЕ сверен (см. выше)" >&2
+               exit 3
+           fi
+           log "✅ HIL выключен, робот в боевом режиме$tail_note; ⚠️  боевой реестр карт НЕ сверен (см. выше)" ;;
     esac
 }
 
@@ -1264,6 +1498,8 @@ cmd_status() {
     status_pi "$HIL_MAIN_HOST" "${MAIN_STOP[@]}" "${MAIN_SIM_TIME[@]}"
     echo "── Vision Pi"
     status_pi "$HIL_VISION_HOST" "${VISION_STOP[@]}"
+    # Декодер камеры сима (#5801) есть только в сеансе с HIL_SIM_VISION=true.
+    rsh "$HIL_VISION_HOST" "docker ps -a --filter name=^$VISION_DECODER\$ --format '{{.Names}} {{.Status}}'" 2>/dev/null || true
     echo "── Sound Pi (реестр карт и точек: WAYPOINT_DB_PATH, unset = боевой)"
     status_pi "$HIL_SOUND_HOST" "${SOUND_SWITCH[@]}"
     if rsh "$HIL_SOUND_HOST" "test -f $(q "$REMOTE_PI")" 2>/dev/null; then

@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import json
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -532,11 +532,51 @@ def results_of(log: TurnLog, turn_id: str) -> Tuple[WindowEntry, ...]:
     return tuple(e for e in turn.entries if e.role == TOOL) if turn is not None else ()
 
 
+def action_ended(log: TurnLog, ref: str, status: str, reason: Optional[str] = None) -> bool:
+    """Действие шло (исход ``pending``), и его владелец сообщил конец событием своего запроса ``ref`` - id из поля
+    ``knowledge.OWNER_REQUEST_FIELD`` данных исхода (клип Химеры: запрос звука, rob_box_project#5748). Запись действия
+    в окне заменяется итогом на месте, как у позднего итога (:meth:`TurnLog.late`): ``done`` - доиграл, ``cancelled`` -
+    оборвали, ``rejected`` - не вышло; наблюдатель исходов итог получает. Слов об итоге нет: звук и его обрыв человек
+    слышит сам, а модель на следующем ходу видит правду. Эпоху журнал не спрашивает: «стоп» посреди клипа начинает
+    новую эпоху, а запись о клипе закрыть всё равно надо. Идущего действия с таким запросом нет (чужой звук, конец уже
+    записан, ход выпал из окна, новая сессия) - ``False``. Свободная функция, как :func:`results_of`: класс журнала
+    на пороге бюджета."""
+    if not ref:
+        return False
+    for _, _, before in tuple(log._actions.values()):
+        if before.status == "pending" and before.data.get(kn.OWNER_REQUEST_FIELD) == ref:
+            return log.late(_ended(before, status, reason), lambda _before: None)
+    return False
+
+
+def _ended(before: ActionResult, status: str, reason: Optional[str]) -> ActionResult:
+    """Итог действия, что шло: данные вызова те же, а копии статуса и причины, которые тул сам положил в данные
+    (``status: pending``, ``reason: started``), - по итогу: запись окна не называет двух разных статусов."""
+    data = dict(before.data)
+    for key, value in (("status", status), ("reason", reason or "")):
+        if key in data:
+            data[key] = value
+    return replace(before, status=status, reason=reason, data=MappingProxyType(data))
+
+
 def note_started(log: TurnLog, speech_id: str) -> None:
     """Владелец речи начал реплику (``SpeechEvent started``): она звучит. Чужая или уже отзвучавшая — мимо.
     Свободная функция, как :func:`results_of`: класс журнала на пороге бюджета."""
     if speech_id in log._speech:
         log._started.add(speech_id)
+
+
+#: Где реплика, отданная владельцу речи (:func:`speech_state`).
+SPEECH_WAITING, SPEECH_SOUNDING, SPEECH_OVER = "waiting", "sounding", "over"
+
+
+def speech_state(log: TurnLog, speech_id: str) -> str:
+    """Где реплика: :data:`SPEECH_WAITING` - отдана владельцу речи и ещё не зазвучала (синтез, очередь, смена
+    провайдера), :data:`SPEECH_SOUNDING` - звучит (``SpeechEvent started``), :data:`SPEECH_OVER` - отзвучала, снята или
+    чужая. Свободная функция, как :func:`results_of`: класс журнала на пороге бюджета."""
+    if speech_id not in log._speech:
+        return SPEECH_OVER
+    return SPEECH_SOUNDING if speech_id in log._started else SPEECH_WAITING
 
 
 def pending_fillers(log: TurnLog, turn_id: str) -> Tuple[Tuple[str, bool], ...]:
@@ -588,6 +628,7 @@ def note_heard(log: TurnLog, turn_id: str, speech_id: str, text: str, spoken_cha
 
 
 __all__ = ["AGGREGATE_MARK", "ASSISTANT", "OnOutcome", "PERFORM_CLASS", "PERFORM_DONE", "PERFORM_INTERRUPTED",
-           "PERFORM_STARTED", "PERFORM_STOPPED", "PERFORM_TOOL", "TOOL", "TurnAggregate", "TurnLog", "USER",
+           "PERFORM_STARTED", "PERFORM_STOPPED", "PERFORM_TOOL", "SPEECH_OVER", "SPEECH_SOUNDING", "SPEECH_WAITING",
+           "TOOL", "TurnAggregate", "TurnLog", "USER",
            "WindowEntry", "drop_proactive", "note_heard", "note_proactive", "note_started", "pending_fillers",
-           "perform_status", "phrase_label", "results_of", "speaker_label"]
+           "perform_status", "phrase_label", "results_of", "speaker_label", "speech_state"]

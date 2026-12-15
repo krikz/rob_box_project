@@ -64,7 +64,17 @@ SMOKE_MODULES = (
     "rob_box_dialog_msgs.msg",
     "cv2",
 )
-SMOKE_SCRIPT = r"""
+# Узел создаётся целиком: строка «node QuestNode OK». 13.12.2026 модуль импортировался, а конструктор падал
+# (#5665) — проверка одного импорта такой образ пропускала. Сервер узел поднимает позже, в первом вызове таймера,
+# поэтому порт здесь не открывается; сеть у контейнера проверки выключена (см. smoke), живой консоли он не виден.
+SMOKE_NODE_OK = "node QuestNode OK"
+SMOKE_NODE_SNIPPET = (
+    "import rclpy; from rob_box_quest.quest_node import QuestNode; "
+    "rclpy.init(); node = QuestNode(); node.destroy_node(); rclpy.shutdown()"
+)
+SMOKE_NODE_TIMEOUT_S = 90
+SMOKE_SCRIPT = (
+    r"""
 echo "arch $(uname -m)"
 echo "caddy $(caddy version 2>/dev/null | cut -d' ' -f1)"
 source /opt/ros/${ROS_DISTRO:-humble}/setup.bash
@@ -78,8 +88,22 @@ for module in MODULES; do
         echo "import $module FAIL $(tail -n 1 /tmp/import_error | cut -c1-160)"
     fi
 done
+timeout NODE_TIMEOUT python3 -c "NODE_SNIPPET" >/tmp/node_output 2>/tmp/node_error
+node_exit=$?
+if [ "$node_exit" -eq 0 ]; then
+    echo "NODE_OK"
+else
+    # Строку с PIN сеанса в журнал сборки не несём. Причина — последняя строка вида «…Error: …», иначе последняя.
+    reason="$(grep -v PIN /tmp/node_error | grep -E '^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception)' | tail -n 1)"
+    if [ -z "$reason" ]; then reason="$(grep -v PIN /tmp/node_error | tail -n 1)"; fi
+    echo "node QuestNode FAIL exit=$node_exit $(printf '%s' "$reason" | cut -c1-200)"
+fi
 """.replace(
-    "MODULES", " ".join(SMOKE_MODULES)
+        "MODULES", " ".join(SMOKE_MODULES)
+    )
+    .replace("NODE_TIMEOUT", str(SMOKE_NODE_TIMEOUT_S))
+    .replace("NODE_SNIPPET", SMOKE_NODE_SNIPPET)
+    .replace("NODE_OK", SMOKE_NODE_OK)
 )
 
 
@@ -161,6 +185,11 @@ def smoke_failures(output: str, platform: str = PLATFORM) -> list[str]:
     for module in SMOKE_MODULES:
         if f"import {module} OK" not in lines:
             failures.append(f"не импортируется {module}")
+    if SMOKE_NODE_OK not in lines:
+        reported = [line for line in lines if line.startswith("node QuestNode")]
+        failures.append(
+            "узел QuestNode не создаётся" + (f": {reported[-1]}" if reported else "")
+        )
     return failures
 
 
@@ -295,6 +324,9 @@ def smoke(image: str) -> str:
             "docker",
             "run",
             "--rm",
+            # Без сети: проверка создаёт узел, и он не должен увидеть роутер живой консоли или робота.
+            "--network",
+            "none",
             "--platform",
             PLATFORM,
             "--entrypoint",

@@ -370,7 +370,8 @@ def reask_for_rejected(admission: echo_window.Admission, reply_open: bool, text:
     Факт строит код, не LLM (ADR-0148) и не регекс по тексту STT. Окно приветствия — то же
     ``EchoWindow.reply_open`` (#4509). Голос в тишине вне окна и причина гейта ``short`` —
     реплика не принята. ``filler`` / ``foreign`` и шум окна молчат; ``REPLY_AFTER``
-    переспрашивает как раньше.
+    переспрашивает как раньше. Короткая латиница («Go.» от фолбека на звук без слов) —
+    ``foreign``: людей, что говорили не с роботом, он не переспрашивает (#5742).
     """
     if admission.verdict == echo_window.REPLY_AFTER:
         return True

@@ -1432,9 +1432,11 @@ def test_progress_is_not_said_in_silence_nor_to_chat_nor_after_speech():
     from rob_box_dialog.turn import progress_due
 
     engine = _engine(Ports())
-    turn = SimpleNamespace(said=[], waiting="llm")
+    turn = SimpleNamespace(said=[], waiting="llm", promising=False)
     assert progress_due(engine, turn) in phrases.catalog()["understand.progress"]
-    assert progress_due(engine, SimpleNamespace(said=["sp1"], waiting="llm")) is None  # ход уже что-то сказал
+    assert progress_due(engine, SimpleNamespace(said=["sp1"], waiting="llm", promising=False)) is None  # уже сказал
+    # ход ждёт окно старта поездки: через секунды прозвучит её исход или «Еду к точке …» (rob_box_project#5632)
+    assert progress_due(engine, SimpleNamespace(said=[], waiting="action.motion", promising=True)) is None
     engine.session.push_scene("Silence", "user")
     assert progress_due(engine, turn) is None  # тишина: робот обязан молчать
     chat = TurnEngine(Session(kn.TEXT_CHANNEL_AGENT), Ports())

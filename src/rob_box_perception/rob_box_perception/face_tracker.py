@@ -488,6 +488,17 @@ class FaceTracker:
             return None
         return track.snapshot(self._best_n)
 
+    def best_score(self, track_id: int) -> Optional[float]:
+        """Скор лучшего кадра живого трека (``_observation_score``); ``None`` — трека нет.
+
+        Дешёвый вопрос «не появился ли кадр лучше»: ``snapshot`` на каждый кадр
+        усреднял бы эмбеддинги зря. Читает ``face_refine.TrackRefiner`` (issue #5802).
+        """
+        track = self._tracks.get(track_id)
+        if track is None:
+            return None
+        return _observation_score(track.best[0])
+
     def active_track_count(self) -> int:
         return len(self._tracks)
 

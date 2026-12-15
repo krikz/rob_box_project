@@ -241,6 +241,23 @@ def test_late_outcome_of_a_chat_action_fixes_the_chat_window_3960(monkeypatch):
         made.shutdown()
 
 
+def test_late_outcome_of_a_chat_action_in_a_new_epoch_fixes_the_window_without_words_5824(monkeypatch):
+    """Итог обещания пришёл в новой эпохе чата (#5824): «Озвучил (12 с).» в чат не идёт, как и раньше, а окно чата
+    всё равно видит ``done`` - итог без слов исполнитель отдаёт журналу (``V2Ports.on_quiet``), а не теряет."""
+    made = _aloud_node(monkeypatch)
+    try:
+        made._on_utterance(_chat_utterance("сочини историю про робота и расскажи вслух"))
+        made.last_chat_turn.result(timeout=10)
+        engine = made._chats.engine(42)
+        engine.session.replace_epoch()  # перебивание в чате: исход прошлой эпохи словами не идёт
+        made._on_speech_event(_speech_event(M.SpeechEvent.KIND_FINISHED, "sp-77", seconds=11.6))
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0.1), made._loop).result(5)
+        assert [dict(e.content)["status"] for e in engine.log.window() if e.role == "tool"] == ["done"]
+        assert [o.text for o in _published(made, "/dialog/output") if not o.kind] == ["Жил-был робот."]
+    finally:
+        made.shutdown()
+
+
 def test_say_aloud_is_refused_while_the_operator_holds_the_robot(monkeypatch):
     made = _aloud_node(monkeypatch, hold=True)
     try:
@@ -588,6 +605,56 @@ def test_voice_stop_reaches_the_clip_owner_and_late_finished_stays_silent(node, 
     late.request_id, late.kind, late.reason = "clip-1", SoundEvent.KIND_FINISHED, ""
     node._on_sound_event(late)
     assert "Сказал." not in node._sound_answer.spoken
+
+
+def _clip_going(log, request_id):
+    """Запись хода о клипе Химеры, что зазвучал: исход тула ``pending`` с id запроса звука в данных."""
+    from rob_box_dialog import knowledge as kn
+    from rob_box_dialog.respond import ActionResult
+
+    data = {"action": "call", "creature": "битбокс", "call": "качающий", "status": "pending", "reason": "started",
+            kn.OWNER_REQUEST_FIELD: request_id}
+    log.begin("t-clip", 0, "битбокс")
+    log.result("t-clip", ActionResult("t-clip/0", 0, "personality", kn.CHIMERA_TOOL,
+                                      kn.TOOL_CLASSES[kn.CHIMERA_TOOL], "pending", "started", data))
+
+
+def _clip_said(log):
+    return [e.text() for e in log.window() if e.role == "assistant"]
+
+
+CLIP_HEAD_5748 = "[ответ действием: chimera_perform call (creature: битбокс; call: качающий)"
+
+
+def test_sound_event_of_the_finished_clip_closes_its_record_in_the_turn_window_5748(node):
+    """#5748: клип Химеры доиграл - колбэк ``SoundEvent`` узла отдаёт конец журналу хода. Робот 14.12 через 13 с после
+    конца клипа видел в окне «идёт (started)» и ответил «Битбокс уже запущен, сейчас зазвучит»."""
+    from rob_box_dialog_msgs.msg import SoundEvent
+
+    _clip_going(node._engine.log, "clip-5748")
+    assert _clip_said(node._engine.log) == [f"{CLIP_HEAD_5748} — идёт (started)]"]
+    started = SoundEvent()
+    started.request_id, started.kind = "clip-5748", SoundEvent.KIND_STARTED
+    node._on_sound_event(started)
+    assert _clip_said(node._engine.log) == [f"{CLIP_HEAD_5748} — идёт (started)]"]
+    finished = SoundEvent()
+    finished.request_id, finished.kind = "clip-5748", SoundEvent.KIND_FINISHED
+    node._on_sound_event(finished)
+    assert _clip_said(node._engine.log) == [f"{CLIP_HEAD_5748} — сделано]"]
+    assert _published(node, "/voice/speech/request") == [], "слов об итоге клипа нет"
+
+
+def test_sound_event_of_the_cut_clip_closes_its_record_in_the_chat_that_asked_5748(node):
+    """Клип просил чат Telegram, «стоп» его оборвал: запись закрывается в окне этого чата, Личности не касается."""
+    from rob_box_dialog_msgs.msg import SoundEvent
+
+    chat = node._chats.engine(42).log
+    _clip_going(chat, "clip-chat-5748")
+    cut = SoundEvent()
+    cut.request_id, cut.kind, cut.reason = "clip-chat-5748", SoundEvent.KIND_SKIPPED, "cancelled"
+    node._on_sound_event(cut)
+    assert _clip_said(chat) == [f"{CLIP_HEAD_5748} — отменено (cancelled)]"]
+    assert _clip_said(node._engine.log) == []
 
 
 def test_known_name_from_the_session_is_not_replaced_by_a_clip(node, tmp_path):
@@ -1340,6 +1407,37 @@ def test_music_started_after_the_class_deadline_is_said_late_and_fixes_the_windo
         assert [dict(e.content)["status"] for e in window if e.role == "tool"] == ["done"]
         [(_, _, waited, _)] = made.test_bridge.calls
         assert waited >= kn.TURN_CEILING_S, "транспорт ждёт итог тула с поздним итогом дольше срока класса"
+    finally:
+        made.shutdown()
+
+
+def test_music_started_after_the_epoch_changed_fixes_the_window_without_words_5824(monkeypatch):
+    """Тот же n809, но между сроком класса и итогом человек перебил робота - эпоха новая (#5824). «Включаю музыку.»
+    уже не звучит, как и раньше, а окно следующего хода всё равно видит ``done``, а не «итога нет в срок»: итог без
+    слов исполнитель отдаёт журналу (``V2Ports.on_quiet``), а не теряет."""
+    import dataclasses
+
+    from rob_box_dialog import knowledge as kn
+
+    deadline = kn.ACTION_CLASSES["action.media"].timeout_s
+    media = dataclasses.replace(kn.ACTION_CLASSES["action.media"], timeout_s=deadline * SCALE)
+    monkeypatch.setattr(kn, "ACTION_CLASSES", types.MappingProxyType({**kn.ACTION_CLASSES, "action.media": media}))
+    made = _music_node(monkeypatch, delay=(deadline + 1.4) * SCALE)
+
+    def statuses():
+        return [dict(e.content)["status"] for e in made._engine.log.window() if e.role == "tool"]
+
+    try:
+        made._on_utterance(_said(f"Робот, {N809}", "u809"))
+        made.last_turn.result(timeout=10)
+        assert statuses() == ["timeout"]
+        made._session.replace_epoch()  # перебивание: исход прошлой эпохи словами не идёт
+        until = time.monotonic() + 5.0
+        while statuses() != ["done"] and time.monotonic() < until:  # итог тула - через 1,4 с (×SCALE) после хода
+            time.sleep(0.05)
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0.05), made._loop).result(5)
+        assert statuses() == ["done"]
+        assert [t for t, _ in _said_texts(made)] == [phrases.text(kn.MEDIA_STILL_WORKING_PHRASE)]
     finally:
         made.shutdown()
 

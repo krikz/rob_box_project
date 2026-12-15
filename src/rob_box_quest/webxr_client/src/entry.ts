@@ -1,7 +1,7 @@
 // HTML-entry: bootstrap после загрузки DOM.
 
 import { bootstrap } from "./main";
-import { isSimRequested, simLatencyMs } from "./dev/sim_flag";
+import { isSimRequested, isSimServiceMissingRequested, isSimStaleRequested, simLatencyMs } from "./dev/sim_flag";
 
 function findEl<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -29,15 +29,25 @@ window.addEventListener("DOMContentLoaded", () => {
   // грузится отдельным чанком только по флагу; без флага путь прежний.
   if (isSimRequested(location.search)) {
     void import("./dev/sim_entry").then(({ startSim }) =>
-      startSim(common, { latencyMs: simLatencyMs(location.search) })
+      startSim(common, {
+        latencyMs: simLatencyMs(location.search),
+        stale: isSimStaleRequested(location.search),
+        serviceMissing: isSimServiceMissingRequested(location.search)
+      })
     );
     return;
   }
 
   const handle = bootstrap({ ...common, pin: "" });
   // Отладка со шлема через удалённые DevTools: `__robBoxBridge.uploadStats()`
-  // — сколько текстур залито и сколько из них посреди кадра (issue #5539).
-  (window as unknown as { __robBoxBridge?: { uploadStats(): unknown } }).__robBoxBridge = {
-    uploadStats: () => handle.uploadStats()
+  // — сколько текстур залито и сколько из них посреди кадра (issue #5539);
+  // `__robBoxBridge.shaderPrograms()` — сколько программ шейдеров собрано (issue #5805: посреди сеанса не растёт);
+  // `__robBoxBridge.scene` — сцена мостика: где стоит объект и виден ли он (как в симуляторе, `__robBoxSim.scene`).
+  (
+    window as unknown as { __robBoxBridge?: { uploadStats(): unknown; shaderPrograms(): number; scene: unknown } }
+  ).__robBoxBridge = {
+    uploadStats: () => handle.uploadStats(),
+    shaderPrograms: () => handle.shaderPrograms(),
+    scene: handle.scene
   };
 });

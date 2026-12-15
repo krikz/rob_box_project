@@ -367,7 +367,7 @@ async def test_watchdog_closes_socket_without_ping(client, fixed_pin):
                     welcomed = True
         assert welcomed
         # Теперь молчим. Сервер должен закрыть сокет по watchdog.
-        # WATCHDOG_TIMEOUT_S = 0.6 с, плюс check раз в 0.3 с.
+        # Порог WATCHDOG_TIMEOUT_S, плюс проверка раз в 0,3 с.
         deadline = time.monotonic() + WATCHDOG_TIMEOUT_S + 1.0
         closed = False
         while time.monotonic() < deadline:

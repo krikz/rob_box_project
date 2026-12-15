@@ -120,11 +120,13 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from rob_box_perception.face_embedding import (
+    aligned_detail,
     crop_brightness_contrast,
     crop_face,
     encode_jpeg,
     sharpness,
 )
+from rob_box_perception.face_quality import PASSED, CropSamples, judge, measure_detail
 
 try:
     # align_face — issue #2773, пишет параллельно другой агент в этом же
@@ -144,6 +146,7 @@ except ImportError:
 from rob_box_perception import face_voice_binding as fvb
 from rob_box_perception.face_epithet import NO_NAMER
 from rob_box_perception.face_frontality import encounter_gate, estimate_pose
+from rob_box_perception.face_refine import TrackRefiner, refine_for, resnap_for
 from rob_box_perception.face_tracker import FaceObservation, FaceTracker
 
 #: Запас вокруг bbox'а лица при кропе (ADR-0123 §4.2: «40 % по краям,
@@ -298,6 +301,10 @@ class FaceRecognizer:
         store_snapshots: писать ли снимок встречи. Решение «лечь ли ему
             на диск» всё равно принимает ``FaceStore`` по режиму — здесь
             только экономия на JPEG-кодировании в ``strict``.
+        refine_templates: уточнять ли эталон записи лучшим кадром трека после Встречи (issue #5802,
+            :mod:`face_refine`). Работает с настоящим ``FaceStore``; ``False`` - эталон остаётся вектором
+            кадра Встречи. Вместе с вектором меняется снимок этой встречи, если узнавание снимки пишет
+            (``store_snapshots``).
         log_fn: ``callable(level: str, msg: str)`` для логов ноды.
     """
 
@@ -321,6 +328,7 @@ class FaceRecognizer:
         max_embeds_per_frame: int = DEFAULT_MAX_EMBEDS_PER_FRAME,
         store_snapshots: bool = True,
         namer: Any = NO_NAMER,
+        refine_templates: bool = True,
         log_fn: Optional[Any] = None,
     ) -> None:
         self._embedder = embedder
@@ -339,6 +347,11 @@ class FaceRecognizer:
         # Кличка записи (ADR-0164 этап 6, :mod:`face_epithet`). ``NO_NAMER`` — новым кличек не выдаём.
         self._namer = namer
         self._log_fn = log_fn
+        # Эталон по лучшему кадру трека, а не по кадру порога Встречи (issue #5802).
+        self._refiner = TrackRefiner(
+            self._tracker, refine_for(store, refine_templates),
+            resnap=resnap_for(store, refine_templates, self._store_snapshots), log_fn=self._log,
+        )
 
         # Кадры окна фразы и счёт подтверждений «голос — лицо» (issue #4357): одно лицо в ПОСЛЕДНЕМ кадре
         # отдало имя Дэнчика фото на кресле, доказательство теперь копит face_voice_binding.
@@ -372,6 +385,8 @@ class FaceRecognizer:
         #: Лица у края кадра, спасённые воротами по точкам (issue #4544): bbox+запас
         #: вылез за кадр, но все 5 точек внутри — глаза на месте. Не отказ.
         self._crop_kept_by_landmarks = 0
+        #: Что ворота качества измерили у последнего годного и последнего отброшенного кропа (``face_quality``).
+        self._crop_samples = CropSamples()
         self._crop_rejected_by_reason: Dict[str, int] = {
             'dark': 0,      # средняя яркость ниже min_crop_mean (issue #2749)
             'flat': 0,      # контраст p95-p5 ниже min_crop_contrast (issue #2749)
@@ -465,6 +480,8 @@ class FaceRecognizer:
         self._tracker.expire(ts)
         for encounter in promoted:
             self._on_encounter(encounter, detections, snapshot_crops)
+        # 3. У кого лучший кадр трека стал заметно лучше записанного - уточнить эталон (issue #5802).
+        self._refiner.step()
         _stamp_track_ids(detections, observations)
 
         return detections
@@ -559,19 +576,22 @@ class FaceRecognizer:
                 continue
 
             reason = self._pixel_quality_reject_reason(snap)
+            landmarks = detections[idx].get('landmarks')
             if reason is not None:
                 # Ворота качества (issue #2749/#2774): кроп живой, но
                 # почти чёрный/плоский/смазанный — не эмбеддим и не
                 # кладём в снимок, трактуем как отсутствующий кроп (тот
                 # же путь, что и бюджетный/геометрический пропуск выше).
+                _rejected_detail(self._crop_samples, reason, image, landmarks)
                 self._reject_crop(reason)
                 embed_crops.append(None)
                 snapshot_crops.append(None)
                 continue
 
             snapshot_crops.append(snap)
-            landmarks = detections[idx].get('landmarks')
-            embed_crops.append(self._align_or_fallback(image, landmarks, snap))
+            embed = self._align_or_fallback(image, landmarks, snap)
+            _passed_detail(self._crop_samples, embed, snap)
+            embed_crops.append(embed)
 
         return embed_crops, snapshot_crops, face_px_list
 
@@ -626,13 +646,12 @@ class FaceRecognizer:
         if metrics is None:
             return None
         mean, contrast = metrics
-        if mean < self._min_crop_mean:
-            return 'dark'
-        if contrast < self._min_crop_contrast:
-            return 'flat'
-        if sharpness(crop) < self._min_sharpness:
-            return 'blurry'
-        return None
+        # Сами проверки - ``face_quality.judge`` (тот же порядок: темно -> плоско -> смазано); ``sharpness``
+        # берётся из этого модуля в момент вызова. Что ворота измерили, уходит в сводку ноды.
+        sample = judge(crop, mean, contrast, self._min_crop_mean, self._min_crop_contrast, self._min_sharpness,
+                       sharpness)
+        self._crop_samples.note(sample)
+        return sample.reason
 
     def _align_or_fallback(
         self,
@@ -821,6 +840,7 @@ class FaceRecognizer:
 
         # Новой записи — кличка сразу (ADR-0164 В2); известной — её кличка. Ошибки ловит сам неймер.
         epithet = self._namer.on_encounter(match, encounter, snapshot)
+        self._refiner.started(encounter, match)
         if match.is_new:
             self._new_people_total += 1
         else:
@@ -1032,15 +1052,38 @@ class FaceRecognizer:
             'crop_rejected_by_reason': dict(self._crop_rejected_by_reason),
             # Issue #4544 — лица у края кадра, пропущенные по точкам (глаза в кадре).
             'crop_kept_by_landmarks': self._crop_kept_by_landmarks,
+            # Измеренные яркость, контраст и резкость последнего годного и последнего отброшенного кропа.
+            'crop_samples': self._crop_samples.view(),
             # Issue #2773 — как часто эмбеддер получил выровненный по
             # landmarks вход против фолбека на crop_face.
             'align_used_total': self._align_used_total,
             'align_fallback_total': self._align_fallback_total,
+            # Issue #5802 — эталоны, уточнённые лучшим кадром трека, и отказы хранилища.
+            **self._refiner.stats(),
             'active_tracks': self._tracker.active_track_count(),
             'store': store_stats,
             # ADR-0164 этап 6: клички новых лиц — словарные, по внешности, отказы и пропуски.
             'epithet': self._namer.stats(),
         }
+
+
+def _passed_detail(samples: CropSamples, embed_crop: Any, snapshot_crop: Any) -> None:
+    """Кроп годный: «деталь» его выровненного входа сети - в выборку сводки (#5828, только измерение).
+    Выравнивания не было (вход сети - тот же прямоугольный кроп, что в снимке) - мерить нечего."""
+    measure_detail(samples, PASSED, None if embed_crop is snapshot_crop else embed_crop, aligned_detail)
+
+
+def _rejected_detail(samples: CropSamples, reason: str, image: Any, landmarks: Any) -> None:
+    """Кроп отбит резкостью: какая «деталь» была у его выровненного входа - в выборку сводки (#5828). По этим
+    числам и выбирается порог новой меры: что ворота отбивают сейчас и было ли это размытием. Отказ по яркости и
+    контрасту не меряется (до резкости дело не дошло), без точек лица выравнивать нечем. Измерение кадр не роняет."""
+    if reason != 'blurry' or landmarks is None or align_face is None:
+        return
+    try:
+        aligned = align_face(image, landmarks)
+    except Exception:  # noqa: BLE001 - битые точки лица: без меры, ворота уже решили
+        return
+    measure_detail(samples, reason, aligned, aligned_detail)
 
 
 def _json_with_track(raw: Any, track_id: int) -> Optional[str]:

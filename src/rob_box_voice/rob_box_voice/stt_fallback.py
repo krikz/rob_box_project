@@ -611,6 +611,11 @@ def short_phrase_reason(text: Optional[str], min_chars: int = DEFAULT_MIN_TEXT_C
 
     Одна таблица с гейтом принятия (ADR-0148): переспрос отличает обрывок реплики (``short``) от шума,
     не заводя второй подсчёт букв.
+
+    Короткий текст латиницей без единой кириллической буквы - ``foreign``, а не ``short`` (#5742): обрывок русской
+    реплики пишется кириллицей («не», «ро»), а «Go.» или «Hm» у распознавателя русской речи - догадка на звук без слов.
+    Робот, 14.12.2026: Яндекс речи в сегменте не нашёл, фолбек вернул «Go.», и робот сказал «Не расслышал, скажи ещё
+    раз» людям, которые говорили не с ним. Число («42») остаётся ``short``: это распознанная речь.
     """
     if text is None:
         return "empty"
@@ -627,8 +632,13 @@ def short_phrase_reason(text: Optional[str], min_chars: int = DEFAULT_MIN_TEXT_C
     if letters and len(set(letters)) == 1:  # «э», «ммм», «ааа» - междометия, не речь
         return "filler"
     if len(letters) < min_chars:
-        return "short"
+        return "foreign" if _latin_only(text) else "short"
     return None
+
+
+def _latin_only(text: str) -> bool:
+    """Буквы в тексте есть, и все они латинские: кириллицы нет ни одной."""
+    return _has_script(text, _is_latin) and not _has_script(text, _is_cyrillic)
 
 
 def _has_script(text: str, letter_range: Callable[[str], bool]) -> bool:

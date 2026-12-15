@@ -21,6 +21,18 @@ JSON_CMD), колбэки future/feedback — из ROS executor. Общее со
 провал, а замена, поэтому колбэки несут токен цели и события устаревших
 целей молча отбрасываются.
 
+Сверка прибытия (issue #5741). Ответ Nav2 SUCCEEDED — ещё не «доехал»: цель,
+чей ``follow_path`` отменили извне (гашение контроллера тулом поездки, сторож
+сирот, ``stop_navigation``), Nav2 Humble тоже закрывает успехом — узел дерева
+на «отменено» отвечает SUCCESS. На стенде 14.12.2026 цель с карты мостика
+получила «доехал» за 0,0 с в 5,4 м от точки. Поэтому успех принимается, только
+если робот у цели: поза — из последней обратной связи этой цели
+(``current_pose``, её Nav2 берёт тем же tf, что и проверку допуска), а если
+обратной связи не было — из ``robot_pose`` (у узла это
+``/rtabmap/localization_pose``). Дальше допуска — ``aborted`` с причиной
+``far_from_goal`` и расстоянием. Свежей позы нет — сверять не с чем, ответ
+Nav2 остаётся как есть.
+
 Тестируется без rclpy: ``Nav2GoalBridge`` принимает action-клиент и
 фабрику goal-сообщений извне (см. test/unit/test_nav2_goal.py).
 """
@@ -28,21 +40,27 @@ JSON_CMD), колбэки future/feedback — из ROS executor. Общее со
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from .core.nav_goal import (
+    ABORT_FAR_FROM_GOAL,
+    ARRIVAL_POSE_MAX_AGE_S,
     NACK_NAV2_UNAVAILABLE,
     NAV_GOAL_FRAME,
     STATE_ABORTED,
     STATE_ACCEPTED,
     STATE_ACTIVE,
     STATE_REJECTED,
+    STATE_SUCCEEDED,
     TERMINAL_STATES,
     NavGoalRequest,
     RateGate,
+    distance_to_goal,
+    is_far_from_goal,
     nav_status_event,
     state_from_goal_status,
     yaw_to_quaternion_zw,
@@ -75,6 +93,28 @@ class _ActiveGoal:
     #: monotonic-время последнего прогресса (send/accept/feedback) — основа
     #: для check_timeout().
     last_progress_at: float = 0.0
+    #: Поза робота в ``map`` из последней обратной связи этой цели и когда она пришла — для сверки
+    #: прибытия (#5741). ``None`` — обратной связи с позой не было.
+    last_pose_xy: Optional[tuple[float, float]] = None
+    last_pose_at: float = 0.0
+
+
+def feedback_pose_xy(feedback: Any) -> Optional[tuple[float, float]]:
+    """Поза робота из обратной связи NavigateToPose (``current_pose``), если она в ``map``.
+
+    bt_navigator кладёт туда позу в своём ``global_frame``; не нашёл tf — оставляет пустой кадр. Позу не в
+    ``map`` с целью не сравнить, поэтому она не годится.
+    """
+    current = getattr(feedback, "current_pose", None)
+    frame = getattr(getattr(current, "header", None), "frame_id", None)
+    if not isinstance(frame, str) or frame.lstrip("/") != NAV_GOAL_FRAME:
+        return None
+    position = getattr(getattr(current, "pose", None), "position", None)
+    x, y = getattr(position, "x", None), getattr(position, "y", None)
+    for value in (x, y):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return None
+    return float(x), float(y)
 
 
 class Nav2GoalBridge:
@@ -87,14 +127,19 @@ class Nav2GoalBridge:
         emit: Callable[[dict[str, Any]], Any],
         *,
         on_terminal: Optional[Callable[[], None]] = None,
+        robot_pose: Optional[Callable[[], Optional[tuple[float, float, float]]]] = None,
         clock: Callable[[], float] = time.monotonic,
         wall_ms: Callable[[], int] = lambda: int(time.time() * 1000),
         result_timeout_s: float = NAV2_RESULT_TIMEOUT_S,
     ) -> None:
+        """``robot_pose`` — поза робота в ``map`` и её возраст: ``(x, y, возраст_с)`` или ``None``, если
+        позы нет. Нужна для сверки прибытия, когда у цели не было обратной связи (#5741).
+        """
         self._client = action_client
         self._make_goal = make_goal
         self._emit = emit
         self._on_terminal = on_terminal
+        self._robot_pose = robot_pose
         self._clock = clock
         self._wall_ms = wall_ms
         self._result_timeout_s = float(result_timeout_s)
@@ -205,12 +250,18 @@ class Nav2GoalBridge:
         if active is None:
             return
         now = self._clock()
+        feedback = getattr(feedback_msg, "feedback", None)
+        pose_xy = feedback_pose_xy(feedback)
         with self._lock:
             active.last_progress_at = now
+            # Позу запоминаем с каждой обратной связи, а не только с той, что ушла клиенту: сверке
+            # прибытия нужна последняя (#5741).
+            if pose_xy is not None:
+                active.last_pose_xy = pose_xy
+                active.last_pose_at = now
         # Робот жив — таймаут отложен, даже если emit ниже дросселируется.
         if not self._feedback_gate.admit(now):
             return
-        feedback = getattr(feedback_msg, "feedback", None)
         distance = getattr(feedback, "distance_remaining", None)
         self._emit_state(
             active.req,
@@ -227,16 +278,65 @@ class Nav2GoalBridge:
         if state not in TERMINAL_STATES:
             # Result без терминального статуса — не выдумываем успех.
             state = STATE_ABORTED
-        self._finish(token, state, reason=reason)
+        distance: Optional[float] = None
+        if state == STATE_SUCCEEDED:
+            active = self._current(token)
+            if active is None:
+                return  # цель уже вытеснена новой
+            robot_xy, source = self._robot_xy_now(active)
+            distance = distance_to_goal(active.req, robot_xy)
+            if is_far_from_goal(distance):
+                # Nav2 сказал «доехал», а робот не у цели: follow_path отменили извне (#5741).
+                log.warning(
+                    "quest nav: goal seq=%d — Nav2 ответил SUCCEEDED в %.2f м от цели (поза: %s); это не прибытие",
+                    active.req.seq, distance, source,
+                )
+                state, reason = STATE_ABORTED, ABORT_FAR_FROM_GOAL
+            else:
+                if distance is None:
+                    log.info(
+                        "quest nav: goal seq=%d — SUCCEEDED принят без сверки расстояния: свежей позы нет",
+                        active.req.seq,
+                    )
+                # У «доехал» расстояния в событии нет, как и раньше.
+                distance = None
+        self._finish(token, state, reason=reason, distance_remaining=distance)
 
-    def _finish(self, token: int, state: str, *, reason: Optional[str] = None) -> None:
+    def _robot_xy_now(self, active: _ActiveGoal) -> tuple[Optional[tuple[float, float]], str]:
+        """Где робот сейчас, для сверки прибытия: ``(x, y)`` в ``map`` и откуда поза; ``None`` — свежей нет."""
+        with self._lock:
+            pose_xy, pose_at = active.last_pose_xy, active.last_pose_at
+        if pose_xy is not None and self._clock() - pose_at <= ARRIVAL_POSE_MAX_AGE_S:
+            return pose_xy, "обратная связь Nav2"
+        if self._robot_pose is None:
+            return None, "нет"
+        try:
+            snapshot = self._robot_pose()
+        except Exception as exc:  # noqa: BLE001 — источник позы не должен ронять ROS-колбэк
+            log.warning("quest nav: поза робота для сверки прибытия не прочитана: %s", exc)
+            return None, "нет"
+        if snapshot is None:
+            return None, "нет"
+        x, y, age_s = snapshot
+        if not (isinstance(age_s, (int, float)) and 0.0 <= age_s <= ARRIVAL_POSE_MAX_AGE_S):
+            return None, "нет"
+        return (x, y), "локализация"
+
+    def _finish(
+        self,
+        token: int,
+        state: str,
+        *,
+        reason: Optional[str] = None,
+        distance_remaining: Optional[float] = None,
+    ) -> None:
         with self._lock:
             active = self._active
             if active is None or active.token != token:
                 return
             self._active = None
         log.info("quest nav: goal seq=%d → %s%s", active.req.seq, state, f" ({reason})" if reason else "")
-        self._emit_state(active.req, state, reason=reason)
+        self._emit_state(active.req, state, distance_remaining=distance_remaining, reason=reason)
         if self._on_terminal is not None:
             self._on_terminal()
 
@@ -280,6 +380,7 @@ def create_nav2_goal_bridge(
     *,
     emit: Callable[[dict[str, Any]], Any],
     on_terminal: Optional[Callable[[], None]] = None,
+    robot_pose: Optional[Callable[[], Optional[tuple[float, float, float]]]] = None,
 ) -> Optional[Nav2GoalBridge]:
     """Собрать мост поверх настоящего rclpy ActionClient.
 
@@ -299,4 +400,4 @@ def create_nav2_goal_bridge(
             NavigateToPose.Goal, req, node.get_clock().now().to_msg()
         )
 
-    return Nav2GoalBridge(client, make_goal, emit, on_terminal=on_terminal)
+    return Nav2GoalBridge(client, make_goal, emit, on_terminal=on_terminal, robot_pose=robot_pose)

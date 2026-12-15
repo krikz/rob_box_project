@@ -170,3 +170,22 @@ def test_arbiter_snapshot_age_limit_reaches_the_node(stage: dict[str, str]) -> N
     _run({**stage, "QUEST_ARBITER_STATE_MAX_AGE_S": "3.5", "FAKE_ROS2_LIFE_S": "0.3"})
     started = (Path(stage["MARKS"]) / "ros2.started").read_text(encoding="utf-8")
     assert "arbiter_state_max_age_s:=3.5" in started.split(), started
+
+
+@pytest.mark.parametrize("unset_as", [None, ""])
+def test_wifi_source_is_the_board_by_default(stage: dict[str, str], unset_as: str | None) -> None:
+    """Без QUEST_WIFI_IFACE (или с пустой, как в compose робота) параметр узлу не передаётся: умолчание узла (#5768)."""
+    extra = {} if unset_as is None else {"QUEST_WIFI_IFACE": unset_as}
+    _run({**stage, **extra, "FAKE_ROS2_LIFE_S": "0.3"})
+    started = (Path(stage["MARKS"]) / "ros2.started").read_text(encoding="utf-8")
+    assert "wifi_iface" not in started, started
+    # Остальные параметры на месте: пустой хвост списка не съел строку запуска.
+    assert "arbiter_state_max_age_s:=0" in started.split(), started
+
+
+def test_site_switches_the_wifi_source_off(stage: dict[str, str]) -> None:
+    """Площадка задаёт QUEST_WIFI_IFACE=none: сигнал машины площадки за сигнал робота не выдаётся (#5768)."""
+    _run({**stage, "QUEST_WIFI_IFACE": "none", "FAKE_ROS2_LIFE_S": "0.3"})
+    started = (Path(stage["MARKS"]) / "ros2.started").read_text(encoding="utf-8")
+    assert "wifi_iface:=none" in started.split(), started
+    assert "arbiter_state_max_age_s:=0" in started.split(), started

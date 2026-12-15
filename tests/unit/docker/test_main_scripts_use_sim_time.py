@@ -107,8 +107,11 @@ kill() { :; }
 SIM_SWITCHES = (
     "USE_SIM_TIME", "URDF_SIM", "NAV2_PARAMS_OVERLAYS", "NAV2_SMOOTH_CMD_VEL", "RTABMAP_START_MODE",
     "RTABMAP_SIM_TAG_LINEAR_VARIANCE",
+    "RTABMAP_TAG_ANGULAR_VARIANCE",
     "RTABMAP_ODOM_LOG_LEVEL",
     "RTABMAP_TAG_GATE",
+    "RTABMAP_TAG_POSE_CHECK",
+    "RTABMAP_WHEEL_ODOM_TOPIC",
 )
 
 #: Срок одного запуска скрипта на стенде. Ждать стенду нечего: sleep, wait и команды ROS подменены, запуск идёт
@@ -127,10 +130,16 @@ RTABMAP_STOP = " sigterm_timeout:=120 sigkill_timeout:=10"
 RTABMAP_ODOM_LOG = " odom_log_level:=warn"
 # #5323: сторож позы — свой узел рядом с rtabmap; команды launch он не меняет. В RTABMAP_ARGS нет
 # database_path:=, поэтому и --default-db нет. В симе узел получает то же время, что и остальные.
-RTABMAP_POSE_KEEPER = (
+RTABMAP_POSE_KEEPER_KEYS = (
     "RUN: python3 /scripts/pose_keeper.py supervise --state /maps/.last_pose.json "
     "--start-mode localization --active-db-state /maps/.active_db"
 )
+# #5379: счисление по колёсам — тема колёсной одометрии последним ключом сторожа, перед аргументами ROS.
+RTABMAP_WHEEL_KEY = " --wheel-odom-topic /diff_drive_controller/odom"
+# #5379: сцепление колёс сверяется с одометрией узла — её тема (odom_topic из команды сервиса) идёт следом. В
+# RTABMAP_ARGS её нет, и ключа нет: сторож берёт /odom сам.
+RTABMAP_LIDAR_KEY = " --lidar-odom-topic /odom"
+RTABMAP_POSE_KEEPER = RTABMAP_POSE_KEEPER_KEYS + RTABMAP_WHEEL_KEY
 RTABMAP_POSE_KEEPER_SIM = RTABMAP_POSE_KEEPER + " --ros-args -p use_sim_time:=true"
 
 
@@ -294,7 +303,31 @@ def test_rtabmap_pose_keeper_gets_the_database_of_the_service_command():
     args = RTABMAP_ARGS + ["database_path:=/maps/rtabmap.db"]
     r = run_script("rtabmap/start_rtabmap.sh", args=args)
     assert r.returncode == 0, r.stdout
-    assert RTABMAP_POSE_KEEPER + " --default-db /maps/rtabmap.db" in commands(r.stdout)
+    assert RTABMAP_POSE_KEEPER_KEYS + " --default-db /maps/rtabmap.db" + RTABMAP_WHEEL_KEY in commands(r.stdout)
+
+
+# ── Счисление по колёсам (#5379): тема колёсной одометрии для сторожа позы ──
+
+
+def test_rtabmap_pose_keeper_gets_another_wheel_odometry_topic():
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_WHEEL_ODOM_TOPIC": "/wheel/odom"}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert RTABMAP_POSE_KEEPER_KEYS + " --wheel-odom-topic /wheel/odom" in commands(r.stdout)
+
+
+def test_rtabmap_pose_keeper_runs_without_dead_reckoning_when_it_is_switched_off():
+    # Запасной выход на роботе: off — ключ с пустой темой, сторож работает как до счисления.
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_WHEEL_ODOM_TOPIC": "off"}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert RTABMAP_POSE_KEEPER_KEYS + " --wheel-odom-topic " in commands(r.stdout)
+    assert "/diff_drive_controller/odom" not in r.stdout
+
+
+def test_rtabmap_wheel_odometry_key_stands_before_the_ros_arguments_of_the_pose_keeper():
+    # Всё после --ros-args сторож отдаёт rclpy: ключ темы там пропал бы.
+    r = run_script("rtabmap/start_rtabmap.sh", {"USE_SIM_TIME": "true"}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert RTABMAP_POSE_KEEPER_KEYS + RTABMAP_WHEEL_KEY + " --ros-args -p use_sim_time:=true" in commands(r.stdout)
 
 
 # ── Заслонка меток (#5404): узел слушает метки через узел сторожа ──────────
@@ -317,7 +350,7 @@ def test_rtabmap_listens_to_the_tag_gate_and_the_pose_keeper_feeds_it():
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false tag_topic:=/rtabmap/apriltag/detections"
         + TAG_LAUNCH_TAIL
     ) in commands(r.stdout)
-    assert RTABMAP_POSE_KEEPER + TAG_GATE_KEYS in commands(r.stdout)
+    assert RTABMAP_POSE_KEEPER_KEYS + TAG_GATE_KEYS + RTABMAP_WHEEL_KEY + RTABMAP_LIDAR_KEY in commands(r.stdout)
     assert "заслонка меток: узел слушает /rtabmap/apriltag/detections" in r.stdout
 
 
@@ -337,7 +370,14 @@ def test_rtabmap_tag_gate_keys_stand_before_the_ros_arguments_of_the_pose_keeper
     # Всё после --ros-args сторож отдаёт rclpy: ключи заслонки там пропали бы.
     r = run_script("rtabmap/start_rtabmap.sh", {"USE_SIM_TIME": "true"}, TAG_ARGS)
     assert r.returncode == 0, r.stdout
-    assert RTABMAP_POSE_KEEPER + TAG_GATE_KEYS + " --ros-args -p use_sim_time:=true" in commands(r.stdout)
+    keeper = (
+        RTABMAP_POSE_KEEPER_KEYS
+        + TAG_GATE_KEYS
+        + RTABMAP_WHEEL_KEY
+        + RTABMAP_LIDAR_KEY
+        + " --ros-args -p use_sim_time:=true"
+    )
+    assert keeper in commands(r.stdout)
 
 
 @pytest.mark.parametrize(
@@ -355,7 +395,7 @@ def test_rtabmap_listens_to_the_detector_itself_when_the_gate_is_off_or_cannot_s
         "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false tag_topic:=/detections"
         + TAG_LAUNCH_TAIL
     ) in commands(r.stdout)
-    assert RTABMAP_POSE_KEEPER in commands(r.stdout)
+    assert RTABMAP_POSE_KEEPER + RTABMAP_LIDAR_KEY in commands(r.stdout)
     assert "--tags-in" not in r.stdout
     assert said in r.stdout
 
@@ -363,7 +403,7 @@ def test_rtabmap_listens_to_the_detector_itself_when_the_gate_is_off_or_cannot_s
 def test_rtabmap_without_a_tag_topic_has_no_gate():
     r = run_script("rtabmap/start_rtabmap.sh", args=RTABMAP_ARGS + ["odom_topic:=/odom"])
     assert r.returncode == 0, r.stdout
-    assert RTABMAP_POSE_KEEPER in commands(r.stdout)
+    assert RTABMAP_POSE_KEEPER + RTABMAP_LIDAR_KEY in commands(r.stdout)
     assert "--tags-" not in r.stdout
 
 
@@ -383,6 +423,62 @@ def test_rtabmap_service_command_carries_the_topics_the_gate_needs():
     assert "tag_topic:=/detections" in service["command"]
     assert "odom_topic:=/odom" in service["command"]
     assert "RTABMAP_TAG_GATE=${RTABMAP_TAG_GATE:-on}" in service["environment"]
+    assert "RTABMAP_TAG_POSE_CHECK=${RTABMAP_TAG_POSE_CHECK:-on}" in service["environment"]
+
+
+# ── Проверка позы метки (#5729): выключатель в той же заслонке ──────────────
+# По умолчанию включена, и команда сторожа прежняя: ключ появляется только у выключенной — сразу за ключами
+# заслонки, до ключей колёс и до --ros-args.
+
+
+def test_rtabmap_pose_check_of_the_tag_gate_is_on_without_a_key_and_off_by_the_switch():
+    on = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_POSE_CHECK": "on"}, TAG_ARGS)
+    off = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_POSE_CHECK": "off"}, TAG_ARGS)
+
+    assert on.returncode == 0 and off.returncode == 0, on.stdout + off.stdout
+    assert RTABMAP_POSE_KEEPER_KEYS + TAG_GATE_KEYS + RTABMAP_WHEEL_KEY + RTABMAP_LIDAR_KEY in commands(on.stdout)
+    assert "--tags-pose-check" not in on.stdout
+    assert (
+        RTABMAP_POSE_KEEPER_KEYS + TAG_GATE_KEYS + " --tags-pose-check off" + RTABMAP_WHEEL_KEY + RTABMAP_LIDAR_KEY
+        in commands(off.stdout)
+    )
+    assert "проверка позы метки выключена (RTABMAP_TAG_POSE_CHECK=off)" in off.stdout
+
+
+def test_rtabmap_pose_check_key_stands_before_the_ros_arguments_of_the_pose_keeper():
+    r = run_script("rtabmap/start_rtabmap.sh", {"USE_SIM_TIME": "true", "RTABMAP_TAG_POSE_CHECK": "off"}, TAG_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert (
+        RTABMAP_POSE_KEEPER_KEYS
+        + TAG_GATE_KEYS
+        + " --tags-pose-check off"
+        + RTABMAP_WHEEL_KEY
+        + RTABMAP_LIDAR_KEY
+        + " --ros-args -p use_sim_time:=true"
+        in commands(r.stdout)
+    )
+
+
+@pytest.mark.parametrize(
+    "env, args",
+    [
+        ({"RTABMAP_TAG_GATE": "off"}, TAG_ARGS),  # заслонку выключил оператор
+        ({"TAG_GATE_SELFTEST": "fail"}, TAG_ARGS),  # заслонка в образе не запускается
+        ({}, RTABMAP_ARGS + ["odom_topic:=/odom"]),  # в команде узла нет темы меток
+    ],
+)
+def test_rtabmap_pose_check_switch_means_nothing_without_the_gate(env, args):
+    # Заслонки нет — проверять позу некому: узел слушает детектор сам, ключей сторожу не даём.
+    r = run_script("rtabmap/start_rtabmap.sh", {**env, "RTABMAP_TAG_POSE_CHECK": "off"}, args)
+    assert r.returncode == 0, r.stdout
+    assert "--tags-" not in r.stdout
+
+
+def test_rtabmap_refuses_an_unknown_pose_check_value():
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_POSE_CHECK": "да"}, TAG_ARGS)
+    assert r.returncode == 1
+    assert "RTABMAP_TAG_POSE_CHECK='да'" in r.stdout
+    assert not any(line.startswith("RUN: ros2 launch") for line in commands(r.stdout))
 
 
 # ── Поза после обрыва питания (#5323): аргумент initial_pose ────────────────
@@ -837,4 +933,54 @@ def test_rtabmap_sim_tag_variance_must_be_a_number(value):
         RTABMAP_ARGS,
     )
     assert r.returncode != 0
+    assert not any(line.startswith(("EXEC: ", "RUN: ros2 launch")) for line in r.stdout.splitlines())
+
+
+# ── Вес ориентации метки (#5729): робот и сим, пусто — команда прежняя ─────
+
+
+def test_rtabmap_tag_angular_variance_becomes_launch_arg_on_the_robot():
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_ANGULAR_VARIANCE": "0.03"}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert commands(r.stdout) == sorted(
+        [
+            "RUN: python3 /scripts/patch_rtabmap_launch.py",
+            RTABMAP_GUARD,
+            RTABMAP_RECORDER,
+            RTABMAP_POSE_KEEPER,
+            "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
+            "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
+            "localization:=true tag_angular_variance:=0.03" + RTABMAP_STOP + RTABMAP_ODOM_LOG,
+        ]
+    )
+    assert "tag_linear_variance" not in r.stdout
+
+
+def test_rtabmap_empty_tag_angular_variance_is_the_robot_command():
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_ANGULAR_VARIANCE": ""}, RTABMAP_ARGS)
+    assert r.returncode == 0, r.stdout
+    assert commands(r.stdout) == RTABMAP_EXPECTED
+
+
+def test_rtabmap_tag_angular_variance_goes_after_the_linear_one_in_sim():
+    r = run_script(
+        "rtabmap/start_rtabmap.sh",
+        {"USE_SIM_TIME": "true", "RTABMAP_SIM_TAG_LINEAR_VARIANCE": "0.01", "RTABMAP_TAG_ANGULAR_VARIANCE": "3e-2"},
+        RTABMAP_ARGS,
+    )
+    assert r.returncode == 0, r.stdout
+    assert (
+        "RUN: ros2 launch rtabmap_launch rtabmap.launch.py use_sim_time:=false "
+        "imu_topic:=/camera/imu/data wait_imu_to_init:=false "
+        "localization:=true tag_linear_variance:=0.01 tag_angular_variance:=3e-2 use_sim_time:=true"
+        + RTABMAP_STOP
+        + RTABMAP_ODOM_LOG
+    ) in commands(r.stdout)
+
+
+@pytest.mark.parametrize("value", ["abc", "0.03 x:=1", "-1", "0", "0.0", "0e3", ".5"])
+def test_rtabmap_tag_angular_variance_must_be_a_number_above_zero(value):
+    r = run_script("rtabmap/start_rtabmap.sh", {"RTABMAP_TAG_ANGULAR_VARIANCE": value}, RTABMAP_ARGS)
+    assert r.returncode != 0
+    assert "RTABMAP_TAG_ANGULAR_VARIANCE" in r.stdout
     assert not any(line.startswith(("EXEC: ", "RUN: ros2 launch")) for line in r.stdout.splitlines())

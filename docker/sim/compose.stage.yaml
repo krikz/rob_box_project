@@ -1,0 +1,46 @@
+# Оверлей docker/sim/compose.yaml (и compose.hil.yaml): съёмка, камера за роботом (#5773).
+#
+# Включает в сим-URDF звено камеры за роботом (rob_box.xacro, SIM_CHASE_CAMERA) и даёт сенсору каталог хоста под
+# кадры. Мир - любой; этаж с манекенами - SIM_WORLD=local/building_people (его пишет rob_box_sim.stage_people).
+# Камера рендерит и пишет каждый кадр, пока жив Gazebo (подписчика держит sim.launch.py): оверлей подключают только
+# на время съёмки.
+#
+#   SIM_STAGE_DIR=/home/ros2/stage docker compose -f docker/sim/compose.yaml -f docker/sim/compose.stage.yaml up -d
+#
+# В HIL третий файл добавляет scripts/hil/hil.sh при HIL_SIM_STAGE=true (переменные - scripts/hil/hil.conf).
+#
+# Обязательная переменная:
+#   SIM_STAGE_DIR  каталог хоста под кадры: <каталог>/frames/chase/*.png (пишет root контейнера)
+# Необязательные (умолчания - те же, что в rob_box.xacro):
+#   SIM_CHASE_CAMERA_HZ      кадров в секунду sim-времени (10; при 15 на песочнице RTF 0,88 - замер 14.12.2026)
+#   SIM_CHASE_CAMERA_WIDTH   ширина кадра (1280)
+#   SIM_CHASE_CAMERA_HEIGHT  высота кадра (720)
+#   SIM_CHASE_CAMERA_FOV     угол по горизонтали, рад (1.3)
+#   SIM_CHASE_CAMERA_BACK    на сколько камера позади base_link, м (3.2)
+#   SIM_CHASE_CAMERA_SIDE    на сколько левее, м (0)
+#   SIM_CHASE_CAMERA_UP      на сколько выше, м (2.1)
+#   SIM_CHASE_CAMERA_AHEAD   на сколько впереди робота точка, в которую смотрит камера, м (3.0)
+
+x-stage-env: &stage_env
+  SIM_CHASE_CAMERA: "true"
+  SIM_CHASE_CAMERA_HZ: ${SIM_CHASE_CAMERA_HZ:-10}
+  SIM_CHASE_CAMERA_WIDTH: ${SIM_CHASE_CAMERA_WIDTH:-1280}
+  SIM_CHASE_CAMERA_HEIGHT: ${SIM_CHASE_CAMERA_HEIGHT:-720}
+  SIM_CHASE_CAMERA_FOV: ${SIM_CHASE_CAMERA_FOV:-1.3}
+  SIM_CHASE_CAMERA_BACK: ${SIM_CHASE_CAMERA_BACK:-3.2}
+  SIM_CHASE_CAMERA_SIDE: ${SIM_CHASE_CAMERA_SIDE:-0.0}
+  SIM_CHASE_CAMERA_UP: ${SIM_CHASE_CAMERA_UP:-2.1}
+  SIM_CHASE_CAMERA_AHEAD: ${SIM_CHASE_CAMERA_AHEAD:-3.0}
+
+services:
+  # В HIL сим-URDF строит RSP внутри gazebo (sim.launch.py hil:=true): окружение читает он.
+  gazebo:
+    environment:
+      <<: *stage_env
+    volumes:
+      - ${SIM_STAGE_DIR:?SIM_STAGE_DIR не задан - каталог хоста под кадры съёмки}:/sim_stage
+
+  # В обычном симе сим-URDF строит этот сервис (боевой start_robot_state_publisher.sh, URDF_SIM=true).
+  robot-state-publisher:
+    environment:
+      <<: *stage_env

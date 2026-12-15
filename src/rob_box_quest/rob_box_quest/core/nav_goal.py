@@ -40,6 +40,20 @@ STATE_CANCELED = "canceled"
 #: Состояния, после которых цель закрыта (путь гасим, пин снимаем).
 TERMINAL_STATES = frozenset({STATE_REJECTED, STATE_SUCCEEDED, STATE_ABORTED, STATE_CANCELED})
 
+#: Причина ``nav_status{state:"aborted"}``: Nav2 ответил «доехал», а робот далеко от цели (issue #5741).
+ABORT_FAR_FROM_GOAL = "far_from_goal"
+
+#: Дальше этого от цели ответ Nav2 «доехал» прибытием не считается, м (issue #5741).
+#:
+#: Настоящее прибытие — робот в ``xy_goal_tolerance`` от точки (0,25 м, docker/main/config/nav2/nav2_params.yaml).
+#: Но успехом Nav2 закрывает и цель, чей ``follow_path`` отменили извне: узел дерева на «отменено» отвечает
+#: SUCCESS, и «доехал» приходит за доли секунды в метрах от точки (стенд 14.12.2026: в 5,4 и в 12,3 м).
+#: Запас сверх допуска Nav2 — на возраст позы: робот едет не быстрее 0,15 м/с, поза бывает старше секунды.
+ARRIVAL_MAX_DISTANCE_M: float = 1.0
+
+#: Поза робота старше этого для сверки прибытия не годится, с: робот мог от неё уехать.
+ARRIVAL_POSE_MAX_AGE_S: float = 3.0
+
 # action_msgs/msg/GoalStatus (числа из IDL, чтобы не тянуть action_msgs в
 # чистый модуль): 1 ACCEPTED, 2 EXECUTING, 3 CANCELING, 4 SUCCEEDED,
 # 5 CANCELED, 6 ABORTED.
@@ -92,6 +106,36 @@ def normalize_angle(a: float) -> float:
     """Угол в (−π, π]."""
     wrapped = math.atan2(math.sin(a), math.cos(a))
     return math.pi if wrapped == -math.pi else wrapped
+
+
+def distance_to_goal(req: NavGoalRequest, robot_xy: Optional[tuple[float, float]]) -> Optional[float]:
+    """Расстояние от робота до цели в ``map``, м. ``None`` — позы нет или в ней не числа."""
+    if robot_xy is None:
+        return None
+    x, y = _finite(robot_xy[0]), _finite(robot_xy[1])
+    if x is None or y is None:
+        return None
+    return math.hypot(req.x - x, req.y - y)
+
+
+def pose_with_age(
+    snapshot: Optional[tuple[float, float, float, float]], now_monotonic: float
+) -> Optional[tuple[float, float, float]]:
+    """Снимок позы узла ``(x, y, yaw, время_monotonic)`` → ``(x, y, возраст_с)``; ``None`` — снимка нет.
+
+    Так мост Nav2 получает позу для сверки прибытия: по возрасту он решает, годится ли она.
+    """
+    if snapshot is None:
+        return None
+    return (snapshot[0], snapshot[1], max(0.0, now_monotonic - snapshot[3]))
+
+
+def is_far_from_goal(distance_m: Optional[float]) -> bool:
+    """Робот заведомо не у цели: расстояние известно и больше допуска прибытия.
+
+    Неизвестное расстояние — не «далеко»: сверять не с чем, ответ Nav2 остаётся как есть (ADR-0018).
+    """
+    return distance_m is not None and distance_m > ARRIVAL_MAX_DISTANCE_M
 
 
 def state_from_goal_status(code: int) -> Optional[str]:

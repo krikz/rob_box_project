@@ -89,10 +89,20 @@ case "$ODOM_LOG_LEVEL" in
 esac
 ODOM_LOG_ARGS=("odom_log_level:=$ODOM_LOG_LEVEL")
 
-# ── Вес тега-ориентира в графе (#4346, стенд локализации): только сим ────────
-# RTABMAP_SIM_TAG_LINEAR_VARIANCE ставит только docker/sim (SIM_TAG_LINEAR_VARIANCE):
-# launch-аргумент tag_linear_variance → landmark_linear_variance узла rtabmap
-# (по умолчанию rtabmap.launch.py — 0.0001, σ = 1 см). На роботе переменной нет, команда прежняя.
+# ── Вес метки-ориентира в графе (#4346, #5729) ──────────────────────────────
+# Launch-аргументы tag_linear_variance и tag_angular_variance → landmark_linear_variance и
+# landmark_angular_variance узла rtabmap. Умолчания rtabmap.launch.py — 0.0001 м² (σ = 1 см) и 9999
+# (ориентация метки не используется).
+#   RTABMAP_SIM_TAG_LINEAR_VARIANCE  м², ставит только docker/sim (SIM_TAG_LINEAR_VARIANCE); на роботе
+#                                    переменной нет, команда прежняя.
+#   RTABMAP_TAG_ANGULAR_VARIANCE     рад², робот и сим; пусто — умолчание launch (9999), команда прежняя.
+#                                    В compose робота и сима умолчание — 0.03.
+# С 9999 RTAB-Map 0.25.2 в localization поворачивает позу робота вокруг единственной метки в кадре: стенд
+# 09.12.2026 — 2.62 м и 79° после переноса; живой робот 14.12.2026 — 168 скачков на 11–25° за 11 ч стоянки
+# (#5729). С 0.03 рад² на стенде метки работают. Карта, снятая при 9999, с 0.03 в localization проверена на
+# роботе 14.12.2026: поза сходится со сканом лидара (98 % лучей против 48 % при 9999), отказов привязки нет.
+# Толчок у скачков — перевёрнутый кадр метки (ложное решение позы плоской метки, 17–19°): конечный вес делает
+# скачок меньше (9–13°), убирает его проверка позы в заслонке меток. Новую карту снимать уже с 0.03.
 TAG_ARGS=()
 if [ -n "${RTABMAP_SIM_TAG_LINEAR_VARIANCE:-}" ]; then
     if [ "$USE_SIM_TIME" != "true" ]; then
@@ -105,6 +115,16 @@ if [ -n "${RTABMAP_SIM_TAG_LINEAR_VARIANCE:-}" ]; then
     fi
     TAG_ARGS=("tag_linear_variance:=$RTABMAP_SIM_TAG_LINEAR_VARIANCE")
     echo "[start_rtabmap.sh] Sim tag variance: ${TAG_ARGS[*]}"
+fi
+if [ -n "${RTABMAP_TAG_ANGULAR_VARIANCE:-}" ]; then
+    # Число больше нуля: с нулевой дисперсией вес связи в графе бесконечен.
+    if ! [[ "$RTABMAP_TAG_ANGULAR_VARIANCE" =~ ^[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$ ]] ||
+        [[ "$RTABMAP_TAG_ANGULAR_VARIANCE" =~ ^0*([.]0*)?([eE][-+]?[0-9]+)?$ ]]; then
+        echo "❌ ОШИБКА: RTABMAP_TAG_ANGULAR_VARIANCE='$RTABMAP_TAG_ANGULAR_VARIANCE' — нужно число больше нуля (рад²)" >&2
+        exit 1
+    fi
+    TAG_ARGS+=("tag_angular_variance:=$RTABMAP_TAG_ANGULAR_VARIANCE")
+    echo "[start_rtabmap.sh] Tag angular variance: tag_angular_variance:=$RTABMAP_TAG_ANGULAR_VARIANCE"
 fi
 
 # ── Последняя загруженная база (#4346) ──────────────────────────────────────
@@ -169,6 +189,13 @@ fi
 # apriltag/detections (launch переназначает его на tag_topic) и через устаревший, с WARN «"tag_detections" input
 # topic name for apriltag_msgs is deprecated» в журнале.
 TAG_GATE_TOPIC=/rtabmap/apriltag/detections
+case "${RTABMAP_TAG_POSE_CHECK:-on}" in
+    on | off) ;;
+    *)
+        echo "❌ ОШИБКА: RTABMAP_TAG_POSE_CHECK='$RTABMAP_TAG_POSE_CHECK' — допустимо on или off" >&2
+        exit 1
+        ;;
+esac
 case "${RTABMAP_TAG_GATE:-on}" in
     on)
         if python3 /scripts/pose_keeper.py selftest --tag-gate >/dev/null 2>&1; then
@@ -190,6 +217,12 @@ case "${RTABMAP_TAG_GATE:-on}" in
                         odom_topic:=*) POSE_KEEPER_ARGS+=(--tags-odom "${launch_arg#odom_topic:=}") ;;
                     esac
                 done
+                # Проверка позы метки (#5729): кадр, где детектор отдал метку перевёрнутой, в узел не идёт.
+                # RTABMAP_TAG_POSE_CHECK=off — заслонка без неё, как до #5729 (сравнение, запасной выход).
+                if [ "${RTABMAP_TAG_POSE_CHECK:-on}" = off ]; then
+                    POSE_KEEPER_ARGS+=(--tags-pose-check off)
+                    echo "[start_rtabmap.sh] проверка позы метки выключена (RTABMAP_TAG_POSE_CHECK=off)"
+                fi
             fi
         else
             echo "[start_rtabmap.sh] WARN: заслонка меток не запускается — узел слушает детектор сам, стоянка у метки в съёмке плодит узлы" >&2
@@ -290,6 +323,21 @@ GUARD_PID=$!
 # supervise — обвязка: держит узел сторожа живым. Обязательным процессом сторож не считается: без него rtabmap
 # работает как раньше, и перезапускать из-за него контейнер незачем. Запуск — после launch и сторожа процессов:
 # выше $! должен остаться их PID.
+# Счисление по колёсам (#5379): на старте сторож сдвигает записанную позу на то, что колёсная одометрия насчитала,
+# пока узел не работал. RTABMAP_WHEEL_ODOM_TOPIC - её тема; off - без счисления (запасной выход на роботе).
+# Ключ понимают только supervise и run, поэтому он добавляется после start-pose.
+case "${RTABMAP_WHEEL_ODOM_TOPIC:-/diff_drive_controller/odom}" in
+    off) POSE_KEEPER_ARGS+=(--wheel-odom-topic "") ;;
+    *) POSE_KEEPER_ARGS+=(--wheel-odom-topic "${RTABMAP_WHEEL_ODOM_TOPIC:-/diff_drive_controller/odom}") ;;
+esac
+# Сцепление колёс (#5379): счислению сторож верит, только пока колёсная одометрия сходится с лидарной - той, по
+# которой работает узел (odom_topic из команды сервиса; без ключа сторож берёт /odom). На подставках колёса крутятся,
+# а робот стоит: без сверки перезапуск узла сдвинул бы его позу на путь, которого не было.
+for launch_arg in "${LAUNCH_ARGS[@]}"; do
+    case "$launch_arg" in
+        odom_topic:=*) POSE_KEEPER_ARGS+=(--lidar-odom-topic "${launch_arg#odom_topic:=}") ;;
+    esac
+done
 if [ "${#SIM_TIME_ROS_ARGS[@]}" -gt 0 ]; then
     POSE_KEEPER_ARGS+=(--ros-args "${SIM_TIME_ROS_ARGS[@]}")
 fi

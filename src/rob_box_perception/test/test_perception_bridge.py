@@ -417,6 +417,22 @@ class TestPerceptionBridge(unittest.TestCase):
         self._tick(self.hub.status(uptime_ms=7000, errors=0))
         self.assertEqual(self._health()['status'], STATUS_HEALTHY)
 
+    def test_adc_without_reference_is_reported_with_what_to_do(self) -> None:
+        # Модуль YD-RP2040 без перемычки VREF (прошивка 3.1): напряжений нет, плата говорит почему.
+        self._tick(self.hub.info(version=(3, 1, 0)), self.hub.status(errors=m.ERR_ADC_REFERENCE))
+        health = self._health()
+        self.assertEqual(health['status'], STATUS_DEGRADED)
+        self.assertEqual(health['device_errors'], ['adc_reference'])
+        self.assertEqual(self._published()[-1]['errors'], ['adc_reference'])
+        warnings = [call.args[0] for call in self.node.get_logger().warn.call_args_list]
+        self.assertTrue(any('adc_reference' in text and 'VREF jumper' in text for text in warnings))
+
+    def test_error_bit_newer_than_this_bridge_is_not_lost(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(errors=1 << 12))
+        health = self._health()
+        self.assertEqual(health['status'], STATUS_DEGRADED)
+        self.assertEqual(health['device_errors'], ['bit12'])
+
     def test_link_noise_alone_keeps_health_green(self) -> None:
         self._tick(self.hub.info(), self.hub.status(errors=m.ERR_RX_ERRORS | m.ERR_TX_DROPPED))
         self.assertEqual(self._health()['status'], STATUS_HEALTHY)
@@ -496,6 +512,45 @@ class TestPerceptionBridge(unittest.TestCase):
         self._tick(board.info(), board.status())
         self.assertEqual([snapshot['seq'] for snapshot in self._published()], [1, 2])
         self.assertEqual(self._health()['status'], STATUS_HEALTHY)
+
+    # ------------------------------------------- плата называет себя в журнале
+    def _identity_lines(self) -> List[str]:
+        infos = [call.args[0] for call in self.node.get_logger().info.call_args_list]
+        return [text for text in infos if text.startswith('sensor hub: firmware')]
+
+    def test_board_identity_is_logged_once_not_on_every_info(self) -> None:
+        # Плата повторяет Info раз в 10 с. Робот, 13.12.2026: одна и та же строка 6 раз в минуту, 8600 в сутки.
+        for _ in range(3):
+            self._tick(self.hub.info(version=(3, 1, 0)), self.hub.status())
+        self.assertEqual(len(self._identity_lines()), 1)
+        self.assertIn('firmware 3.1.0', self._identity_lines()[0])
+
+        self._tick(self.hub.info(version=(3, 2, 0)))   # прошивку сменили, порт не терялся
+        self._tick(self.hub.info(version=(3, 2, 0)))
+        self.assertEqual(len(self._identity_lines()), 2)
+        self.assertIn('firmware 3.2.0', self._identity_lines()[1])
+
+    def test_board_identity_is_logged_again_after_the_port_comes_back(self) -> None:
+        self._tick(self.hub.info(), self.hub.status())
+        self.node._uart = _BrokenPort()
+        for _ in range(MAX_PORT_FAILURES):
+            self.node._read_sensors()
+        returned = _FakePort()
+        with patch.object(bridge_module, '_open_uart', return_value=returned):
+            self._health()
+        self.port = returned
+        board = FakeHub()
+        self._tick(board.info(), board.status())
+        self.assertEqual(
+            len(self._identity_lines()), 2, 'та же плата после возврата порта называет себя заново',
+        )
+
+    def test_wrong_protocol_is_reported_once_not_on_every_info(self) -> None:
+        for _ in range(3):
+            self._tick(self.hub.info(protocol=m.PROTOCOL_VERSION + 1), self.hub.status())
+        errors = [call.args[0] for call in self.node.get_logger().error.call_args_list]
+        self.assertEqual(len([text for text in errors if 'speaks protocol' in text]), 1)
+        self.assertEqual(self._published(), [], 'данные чужого протокола по-прежнему не публикуются')
 
     def test_named_port_without_a_board_makes_the_bridge_wait_not_stub(self) -> None:
         with patch.dict(os.environ, {'SENSOR_UART_PORT': '/dev/sensor_hub'}), \

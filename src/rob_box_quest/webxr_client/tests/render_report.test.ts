@@ -266,3 +266,96 @@ describe("buildClientReport", () => {
     expect(typeof report?.ts_ms).toBe("number");
   });
 });
+
+describe("page errors and re-entries in the report (issue #5672)", () => {
+  it("reports the errors of the window, not the running total", () => {
+    const collector = new RenderReportCollector();
+    feedFrames(collector, 10, PERIOD_72_HZ_MS);
+    const first = collector.take(inputs({ errorsTotal: 3, reconnects: 0 }));
+    expect(first?.errors).toBe(3);
+    expect(first?.reconnects).toBe(0);
+
+    feedFrames(collector, 10, PERIOD_72_HZ_MS);
+    const second = collector.take(inputs({ nowMs: 20_000, errorsTotal: 3, reconnects: 2 }));
+
+    expect(second?.errors).toBe(0);
+    expect(second?.reconnects).toBe(2);
+  });
+
+  it("errors of a window without frames wait for the next report", () => {
+    // Шлем снят: кадров нет, сводки нет — ошибки этого времени не должны пропасть из счёта.
+    const collector = new RenderReportCollector();
+    feedFrames(collector, 10, PERIOD_72_HZ_MS);
+    collector.take(inputs({ errorsTotal: 1 }));
+
+    expect(collector.take(inputs({ nowMs: 20_000, errorsTotal: 5 }))).toBeNull();
+    feedFrames(collector, 10, PERIOD_72_HZ_MS);
+    const report = collector.take(inputs({ nowMs: 30_000, errorsTotal: 6 }));
+
+    expect(report?.errors).toBe(5);
+  });
+
+  it("a client that does not count them sends neither field", () => {
+    const collector = new RenderReportCollector();
+    feedFrames(collector, 10, PERIOD_72_HZ_MS);
+
+    const report = collector.take(inputs());
+
+    expect(report).not.toBeNull();
+    expect(report).not.toHaveProperty("errors");
+    expect(report).not.toHaveProperty("reconnects");
+  });
+
+  it("buildClientReport takes both from the sources", () => {
+    const collector = new RenderReportCollector();
+    feedFrames(collector, 10, PERIOD_72_HZ_MS);
+
+    const report = buildClientReport(collector, {
+      uploadStats: () => ({ totalUploads: 0, lateUploads: 0, bytes: 0, worstFrameBytes: 0 }),
+      xrSnapshot: () => ({ active: false }),
+      takePingGapMaxMs: () => 0,
+      errorsTotal: () => 4,
+      reconnects: () => 1
+    });
+
+    expect(report?.errors).toBe(4);
+    expect(report?.reconnects).toBe(1);
+  });
+});
+
+describe("shader programs in the report (issue #5805)", () => {
+  it("reports the count as it is, not the growth: neighbouring reports show the window where it grew", () => {
+    const collector = new RenderReportCollector();
+    feedFrames(collector, 10, PERIOD_72_HZ_MS);
+    expect(collector.take(inputs({ programs: 24 }))?.programs).toBe(24);
+
+    feedFrames(collector, 10, PERIOD_72_HZ_MS);
+    expect(collector.take(inputs({ nowMs: 20_000, programs: 24 }))?.programs).toBe(24);
+
+    feedFrames(collector, 10, PERIOD_72_HZ_MS);
+    expect(collector.take(inputs({ nowMs: 30_000, programs: 26 }))?.programs).toBe(26);
+  });
+
+  it("a renderer that does not say sends no field; a broken number is not sent either", () => {
+    const collector = new RenderReportCollector();
+    feedFrames(collector, 10, PERIOD_72_HZ_MS);
+    expect(collector.take(inputs())).not.toHaveProperty("programs");
+
+    feedFrames(collector, 10, PERIOD_72_HZ_MS);
+    expect(collector.take(inputs({ nowMs: 20_000, programs: Number.NaN }))).not.toHaveProperty("programs");
+  });
+
+  it("buildClientReport takes it from the sources", () => {
+    const collector = new RenderReportCollector();
+    feedFrames(collector, 10, PERIOD_72_HZ_MS);
+
+    const report = buildClientReport(collector, {
+      uploadStats: () => ({ totalUploads: 0, lateUploads: 0, bytes: 0, worstFrameBytes: 0 }),
+      xrSnapshot: () => ({ active: false }),
+      takePingGapMaxMs: () => 0,
+      programs: () => 24
+    });
+
+    expect(report?.programs).toBe(24);
+  });
+});

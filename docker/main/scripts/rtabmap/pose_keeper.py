@@ -42,10 +42,27 @@
 путь без привязки и пишет в журнал, когда он вырос сверх порога, — см. :class:`LostGuard`. Пока только журнал:
 порог для живого робота ещё не снят, тревогу владельцу по нему решать после.
 
+Счисление по колёсам (#5379) — то же решение на старте для робота, который ехал, пока узел не работал. Узел на
+первом кадре ставит робота в позу из базы и о том, что было без него, не знает: стенд HIL 10.12.2026 — 24° ошибки
+курса за 1.4 с поворота, маршрут доехал 1 из 24. Рядом с позой сторож пишет позу колёсной одометрии на время того же
+кадра; колёсная одометрия живёт в контейнере ros2-control и перезапуск rtabmap переживает. На старте записанная поза
+сдвигается на то, что колёса насчитали с тех пор, и отдаётся узлу — на время его следующего кадра, потому что к нему
+узел её и применит (см. :data:`WHEEL_AHEAD_S`). Счислению сторож верит, только когда запись сделана в localization
+для того же файла базы, издатель колёсной одометрии тот же и запись не старше :data:`WHEEL_MAX_AGE_S`; иначе решает
+прежнее правило. Чего счисление не лечит: перезагрузку всей платы — там одометрия начинается с нуля.
+
+Сцепление (#5379). Колёса могут крутиться, а робот — стоять: на подставках, упёршись в стену. Счисление сдвинуло бы
+его позу на путь, которого не было. Поэтому, пока узел жив, сторож раз в обновление сверяет колёсную одометрию с
+лидарной (``/odom`` узла ``icp_odometry``) — см. :class:`GripGuard` — и пишет итог в запись. Счислению верит только
+запись с доказанным сцеплением: робот при живом узле проехал :data:`GRIP_PROVE_M` или повернулся на
+:data:`GRIP_PROVE_DEG`, и обе одометрии насчитали одно и то же. Разошлись или сверить было нечем — решает прежнее
+правило. Чего сверка не видит: колёса потеряли сцепление только на то время, пока узел не работал.
+
 Четвёртое дело — заслонка меток (#5404): в режиме съёмки метка, на которую смотрит стоящий робот, заставляла
 rtabmap оставлять в карте узел каждую секунду. Обнаружения меток идут в rtabmap через этот узел; расчёт и
 обвязка — в ``tag_gate.py`` рядом, здесь только их подключение (ключи ``--tags-in`` и ``--tags-out``). Без
-ключей узел меток не касается, и rtabmap слушает детектор сам.
+ключей узел меток не касается, и rtabmap слушает детектор сам. Там же — проверка позы метки (#5729): кадр, где
+детектор отдал метку перевёрнутой, в rtabmap не идёт (ключ ``--tags-pose-check off`` её выключает).
 
 Исключение из «файл менялся — записи не верим» одно: починка базы на старте (#5397).
 ``repair_unclosed_db.py`` достраивает базу, которую узел не успел закрыть, до запуска узла и этим меняет её файл.
@@ -83,6 +100,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import uuid
 import zlib
@@ -168,6 +186,66 @@ LOST_STEP_M = 0.10
 LOST_NOTE_FROM_M = 1.0
 LOST_NOTE_STEP_M = 0.5
 
+#: Счисление по колёсам (#5379). Узел rtabmap на старте ставит робота в позу из базы на первом же кадре, а что
+#: робот проехал, пока узел не работал, не знает: стенд HIL 10.12.2026 - 24° ошибки курса за 1.4 с поворота,
+#: маршрут доехал 1 из 24 (по одному лидару узел лечит не больше 15° и 0.2 м). Лидарная одометрия живёт в том же
+#: контейнере и начинается заново; колёсная - в контейнере ros2-control и перезапуск rtabmap переживает. Сторож
+#: пишет её позу рядом с позой робота и на старте сдвигает записанную позу на то, что колёса насчитали с тех пор.
+DEFAULT_WHEEL_ODOM_TOPIC = "/diff_drive_controller/odom"
+#: Как часто брать отсчёт колёс: на ходу и стоя. Одно сообщение на запрос через ворота - поток 50 Гц узел не будит.
+#: Стоя - не реже, чем обновление узла отстаёт от своего кадра (робот, 14.12.2026: 0.25-0.47 с): иначе кадр
+#: стоящего робота не попадал бы между отсчётами и запись шла бы без колёс.
+WHEEL_SAMPLE_MOVING_S = 0.1
+WHEEL_SAMPLE_STILL_S = 0.25
+#: Сдвиг между соседними отсчётами, с которого робот «едет» и отсчёты берутся часто.
+WHEEL_MOVING_M = 0.003
+WHEEL_MOVING_DEG = 0.2
+#: Сколько секунд отсчётов держать: обновление узла приходит позже своего кадра (в съёмке - на секунды, #5307).
+WHEEL_KEEP_S = 8.0
+#: Кадр узла не лежит между двумя отсчётами: раньше первого - годится он сам, позже последнего - он же, продолженный
+#: своей скоростью; но не дальше этого.
+WHEEL_NEAREST_S = 0.2
+#: Узел применяет заданную позу не к тому кадру, по которому сторож её считал, а к следующему (rtabmap: поправка
+#: ``map → odom`` = заданная поза ∘ одометрия⁻¹ на ближайшем обновлении). Едущему роботу поза нужна на время того
+#: кадра: колёса продолжаются своей скоростью вперёд, но не дальше этого. Без этого поза отставала бы на целое
+#: обновление: 0.3 м на прямой при 0.3 м/с, 28° на развороте при 0.5 рад/с - больше, чем узел лечит по лидару.
+WHEEL_AHEAD_S = 1.5
+#: Сколько от кадра до кадра узла, пока сторож не намерил сам: DetectionRate 1 Гц и до одного скана лидара (10 Гц)
+#: сверху (робот, 14.12.2026: Rate=1.00s). Намеренное берётся, если оно в разумных пределах.
+UPDATE_PERIOD_S = 1.05
+UPDATE_PERIOD_MIN_S = 0.2
+UPDATE_PERIOD_MAX_S = 3.0
+#: Запись старше - счислению не верим: чем дольше ехали вслепую, тем больше накопили колёса. Перезапуск узла на
+#: роботе - 16 с от старта контейнера до первого обновления (14.12.2026) плюс остановка; запас - вчетверо.
+WHEEL_MAX_AGE_S = 120.0
+#: Быстрее робот не ездит (пульт - до 1.0 м/с): сдвиг больше «скорость × время + запас» - одометрия не та.
+WHEEL_MAX_SPEED_M_S = 1.2
+WHEEL_SLACK_M = 0.5
+#: Как часто узел заново спрашивает у графа, кто издаёт колёсную одометрию.
+WHEEL_SOURCE_REFRESH_S = 1.0
+
+#: Сцепление (#5379): едет ли робот туда, куда крутятся колёса. Лидарная одометрия узла ``icp_odometry`` - то, что
+#: робот прошёл на самом деле; раз в обновление узла её поза сверяется с позой колёс на то же время.
+DEFAULT_LIDAR_ODOM_TOPIC = "/odom"
+#: За сколько секунд назад сравниваются отсчёты. Робот на рабочей скорости (0.15 м/с) за окно проходит путь
+#: доказательства; молчание одометрии дольше окна - сравнение идёт заново.
+GRIP_WINDOW_S = 10.0
+#: Расхождение двух одометрий, которое ещё не расхождение: не строже порога, с которого сторож вмешивается в позу.
+#: Стоящему роботу лидарная одометрия насчитывает 0.011-0.023 м за обновление (стенд HIL 10.12.2026), оценка позы
+#: дрожит с размахом 0.035 м (робот, 09.12.2026): допуск втрое шире, ...
+GRIP_SLACK_M = 0.10
+GRIP_SLACK_DEG = 5.0
+#: ...и доля пути и поворота сверх него: пробуксовка в 15 % на развороте в четверть оборота даёт счислению ошибку
+#: 13.5° - столько узел ещё лечит сам по лидару (15°).
+GRIP_SHARE = 0.15
+#: Доказательство сцепления: колёса насчитали столько пути или поворота, и лидар - то же с точностью до доли
+#: GRIP_SHARE, уже без постоянного допуска. Дрожанием лидарной одометрии столько не набрать.
+GRIP_PROVE_M = 1.0
+GRIP_PROVE_DEG = 45.0
+#: Колёса на время отсчёта лидарной одометрии: он свежее последнего отсчёта колёс (стоя они берутся раз в
+#: WHEEL_SAMPLE_STILL_S), ряд продолжается своей скоростью не дальше этого.
+GRIP_REACH_S = 0.3
+
 #: Обвязка: пауза перед новым запуском упавшего узла. Каждый новый узел оставляет в роутерах zenoh около
 #: 100 КиБ (замеры — docker/main/scripts/nav2/healthcheck_budget.py), поэтому у узла, который падает сразу,
 #: пауза удваивается до потолка: десять минут — шесть узлов в час.
@@ -226,12 +304,30 @@ class State:
     db_stamp: Optional[str] = None
     ref_id: Optional[int] = None
     written_at: Optional[str] = None
+    #: Счисление по колёсам (#5379): поза колёсной одометрии на момент той же позы робота, отпечаток её издателя
+    #: (сменился - одометрия началась заново) и время записи. Записи без этих полей читаются как раньше.
+    wheel_x: Optional[float] = None
+    wheel_y: Optional[float] = None
+    wheel_yaw_deg: Optional[float] = None
+    wheel_source: Optional[str] = None
+    written_unix: Optional[float] = None
+    #: Режим узла, в котором сделана запись. Счисление верит только записи из localization: там карта не меняется.
+    mode: Optional[str] = None
+    #: Сцепление колёс на момент записи (:class:`GripGuard`): ``True`` - колёсная и лидарная одометрии сошлись на
+    #: настоящем пути, ``False`` - разошлись, ``None`` - сверить было нечем. Счисление верит только ``True``.
+    wheel_grip: Optional[bool] = None
 
     @property
     def pose(self) -> Optional[Pose]:
         if self.pose_x is None or self.pose_y is None or self.pose_yaw_deg is None:
             return None
         return Pose(self.pose_x, self.pose_y, self.pose_yaw_deg)
+
+    @property
+    def wheel(self) -> Optional[Pose]:
+        if self.wheel_x is None or self.wheel_y is None or self.wheel_yaw_deg is None:
+            return None
+        return Pose(self.wheel_x, self.wheel_y, self.wheel_yaw_deg)
 
 
 def encode_slot(state: State, sequence: int) -> bytes:
@@ -262,16 +358,18 @@ def decode_slot(raw: bytes) -> Optional[Tuple[int, State]]:
         return None
     known = {field.name for field in fields(State)}
     state = State(**{key: value for key, value in record.items() if key in known})
-    for name in ("pose_x", "pose_y", "pose_yaw_deg"):
+    for name in ("pose_x", "pose_y", "pose_yaw_deg", "wheel_x", "wheel_y", "wheel_yaw_deg", "written_unix"):
         value = getattr(state, name)
         if value is None:
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             return None
-    for name in ("boot", "db", "db_stamp"):
+    for name in ("boot", "db", "db_stamp", "wheel_source", "mode"):
         value = getattr(state, name)
         if value is not None and not isinstance(value, str):
             return None
+    if state.wheel_grip is not None and not isinstance(state.wheel_grip, bool):
+        return None
     return sequence, state
 
 
@@ -354,6 +452,13 @@ def db_stamp(path: str) -> Optional[str]:
     except OSError:
         return None
     return f"{status.st_ino}:{status.st_size}:{status.st_mtime_ns}"
+
+
+def same_file(stamp: Optional[str], other: Optional[str]) -> bool:
+    """Два отпечатка - один файл (inode): базу могли дописать, но не подменили."""
+    if not stamp or not other:
+        return False
+    return stamp.split(":", 1)[0] == other.split(":", 1)[0]
 
 
 def active_db(active_db_state: str, default_db: str) -> str:
@@ -537,6 +642,140 @@ def inverse(pose: Pose) -> Pose:
     )
 
 
+def between(first: Pose, second: Pose, share: float) -> Pose:
+    """Поза на доле ``share`` пути от ``first`` к ``second``; курс - по короткой дуге."""
+    turn = (second.yaw_deg - first.yaw_deg + 180.0) % 360.0 - 180.0
+    return Pose(
+        first.x + (second.x - first.x) * share,
+        first.y + (second.y - first.y) * share,
+        (first.yaw_deg + turn * share + 180.0) % 360.0 - 180.0,
+    )
+
+
+STILL = Pose(0.0, 0.0, 0.0)
+
+
+def advance(pose: Pose, rate: Pose, seconds: float) -> Pose:
+    """Поза через ``seconds`` при постоянной скорости ``rate`` в осях робота (м/с и °/с): дуга окружности."""
+    spin = math.radians(rate.yaw_deg)
+    turn = spin * seconds
+    if abs(turn) < 1e-9:
+        step = Pose(rate.x * seconds, rate.y * seconds, 0.0)
+    else:
+        step = Pose(
+            (rate.x * math.sin(turn) - rate.y * (1.0 - math.cos(turn))) / spin,
+            (rate.x * (1.0 - math.cos(turn)) + rate.y * math.sin(turn)) / spin,
+            math.degrees(turn),
+        )
+    moved = compose(pose, step)
+    return Pose(moved.x, moved.y, (moved.yaw_deg + 180.0) % 360.0 - 180.0)
+
+
+class WheelTrack:
+    """Отсчёты колёсной одометрии за последние секунды: где были колёса в момент кадра узла (#5379).
+
+    Обновление rtabmap приходит позже кадра, по которому посчитана поза, - на доли секунды, в съёмке на секунды. Поза
+    колёс берётся на время кадра, а не на время прихода обновления: за 0.3 с разворота на месте (0.5 рад/с) между
+    ними набегает 9°. Отсчёт - время, поза и скорость в осях робота (м/с и °/с): ею ряд продолжается вперёд.
+    """
+
+    def __init__(self, keep_s: float = WHEEL_KEEP_S) -> None:
+        self.keep_s = keep_s
+        self.samples: Deque[Tuple[float, Pose, Pose]] = deque()
+
+    def add(self, stamp: float, pose: Pose, rate: Pose = STILL) -> None:
+        """Отсчёт колёс с его временем. Время пошло назад (другой издатель, часы сима с нуля) - ряд идёт заново."""
+        if self.samples and stamp <= self.samples[-1][0]:
+            if stamp == self.samples[-1][0]:
+                return
+            self.samples.clear()
+        self.samples.append((stamp, pose, rate))
+        while self.samples and stamp - self.samples[0][0] > self.keep_s:
+            self.samples.popleft()
+
+    def latest(self) -> Optional[Tuple[float, Pose]]:
+        return self.samples[-1][:2] if self.samples else None
+
+    def moving(self) -> bool:
+        """Два последних отсчёта разошлись заметнее шума - робот едет."""
+        if len(self.samples) < 2:
+            return False
+        moved, turned = self.samples[-1][1].distance_to(self.samples[-2][1])
+        return moved > WHEEL_MOVING_M or turned > WHEEL_MOVING_DEG
+
+    def at(self, stamp: Optional[float], reach_s: float = WHEEL_NEAREST_S) -> Optional[Pose]:
+        """Поза колёс на время ``stamp``: между двумя отсчётами - по прямой; раньше первого - он сам; позже
+        последнего - он же, продолженный своей скоростью. С краю - не дальше ``reach_s``. ``None`` - на это время
+        колёс не знаем."""
+        if stamp is None or not self.samples:
+            return None
+        previous: Optional[Tuple[float, Pose, Pose]] = None
+        for sample in self.samples:
+            moment, pose, _rate = sample
+            if moment >= stamp:
+                if previous is None:
+                    return pose if moment - stamp <= min(reach_s, WHEEL_NEAREST_S) else None
+                return between(previous[1], pose, (stamp - previous[0]) / (moment - previous[0]))
+            previous = sample
+        assert previous is not None
+        ahead = stamp - previous[0]
+        return advance(previous[1], previous[2], ahead) if ahead <= reach_s else None
+
+
+def reckoned_pose(
+    state: Optional[State],
+    start_mode: str,
+    database: str,
+    stamp_of_db: Optional[str],
+    wheel_now: Optional[Pose],
+    source_now: Optional[str],
+    now_unix: float,
+) -> Tuple[Optional[Pose], str]:
+    """Где робот должен стоять по записи и колёсам (#5379), и причина одной фразой.
+
+    Записанная поза, сдвинутая на то, что колёсная одометрия насчитала с момента записи: ``запись ∘ (колёса тогда)⁻¹ ∘
+    (колёса сейчас)``. От того, дописал ли узел базу при закрытии, не зависит: это поза робота сейчас, а не тогда.
+    Верит только записи, сделанной в localization для того же файла базы: там карта не меняется, и поза в ней значит
+    то же, что значила, - и только с доказанным сцеплением колёс (:class:`GripGuard`): иначе путь по колёсам может
+    оказаться путём, которого робот не проходил. ``None`` - счислению верить нельзя, решает прежнее правило
+    (:func:`decide`).
+    """
+    if state is None or state.pose is None:
+        return None, "записи позы нет"
+    anchor = state.wheel
+    if anchor is None or state.wheel_source is None or state.written_unix is None:
+        return None, "в записи нет колёсной одометрии"
+    if start_mode != MODE_LOCALIZATION:
+        return None, f"старт в режиме {start_mode}"
+    if state.mode != MODE_LOCALIZATION:
+        return None, f"запись сделана в режиме {state.mode}: карта с тех пор могла сдвинуться"
+    if state.db != database:
+        return None, f"запись сделана для другой базы: {state.db}"
+    if not same_file(state.db_stamp, stamp_of_db):
+        return None, f"файл базы {database} подменён или не читается"
+    if wheel_now is None or source_now is None:
+        return None, "колёсной одометрии на время кадра узла нет"
+    if source_now != state.wheel_source:
+        return None, "издатель колёсной одометрии сменился: она началась заново"
+    age = now_unix - state.written_unix
+    if not 0.0 <= age <= WHEEL_MAX_AGE_S:
+        return None, f"запись сделана {age:.0f} с назад: счислению верю не дольше {WHEEL_MAX_AGE_S:.0f} с"
+    if state.wheel_grip is not True:
+        if state.wheel_grip is False:
+            return None, "колёса расходились с лидарной одометрией: путь по ним - не путь робота"
+        return None, (
+            "сцепление колёс не проверено: при работающем узле колёсная и лидарная одометрии не сошлись ни на "
+            f"{GRIP_PROVE_M:.1f} м пути, ни на {GRIP_PROVE_DEG:.0f}° поворота"
+        )
+    shift = compose(inverse(anchor), wheel_now)
+    moved, turned = math.hypot(shift.x, shift.y), abs((shift.yaw_deg + 180.0) % 360.0 - 180.0)
+    if moved > WHEEL_MAX_SPEED_M_S * age + WHEEL_SLACK_M:
+        return None, f"колёса насчитали {moved:.2f} м за {age:.0f} с - столько робот проехать не мог"
+    reckoned = compose(state.pose, shift)
+    reckoned = Pose(reckoned.x, reckoned.y, (reckoned.yaw_deg + 180.0) % 360.0 - 180.0)
+    return reckoned, f"запись {state.pose.text()} и сдвиг колёс {moved:.2f} м, {turned:.1f}° за {age:.0f} с"
+
+
 def jump_of(previous_correction: Pose, correction: Pose, base: Pose) -> Tuple[float, float]:
     """Насколько смена поправки ``map → odom`` сдвинула робота в кадре карты: метры и градусы.
 
@@ -681,6 +920,116 @@ class LostGuard:
             self.anchor = base
 
 
+def turn_of(pose: Pose) -> float:
+    """Модуль поворота позы-сдвига, °: курс в пределах половины оборота."""
+    return abs((pose.yaw_deg + 180.0) % 360.0 - 180.0)
+
+
+#: Отсчёт сцепления: время; поза колёс; поза лидарной одометрии; путь и поворот колёс и лидара нарастающим итогом.
+GripMark = Tuple[float, Pose, Pose, float, float, float, float]
+
+
+class GripGuard:
+    """Едет ли робот туда, куда крутятся колёса (#5379). Без ROS: проверяет pytest.
+
+    Счисление по колёсам верно, пока колёса катят робота. На подставках или в упоре они крутятся, а робот стоит -
+    сторож сдвинул бы позу на путь, которого не было. Свидетель - лидарная одометрия: она видит, что робот прошёл на
+    самом деле. Раз в обновление узла сюда приходит её поза и поза колёс на то же время; каждая в своём кадре,
+    поэтому сравниваются сдвиги между отсчётами окна :data:`GRIP_WINDOW_S`, а не сами позы. От карты, привязок и
+    заданной узлу позы сравнение не зависит: обе одометрии о них не знают.
+
+    * Разошлись - сдвиг по колёсам и сдвиг по лидару на каком-то отрезке окна отличаются больше допуска
+      (:data:`GRIP_SLACK_M`, :data:`GRIP_SLACK_DEG` и доля :data:`GRIP_SHARE` пройденного): ``verdict`` - ``False``,
+      сравнение идёт заново с этого отсчёта. В любую сторону: робота, которого несут, колёса тоже не описывают.
+    * Сошлись - на каком-то отрезке колёса насчитали :data:`GRIP_PROVE_M` или :data:`GRIP_PROVE_DEG`, а лидар - то
+      же с точностью до доли :data:`GRIP_SHARE`: ``verdict`` - ``True``.
+    * Иначе ``verdict`` остаётся прежним; ``None`` - с запуска сторожа сверить было нечем.
+
+    Издатель колёсной одометрии сменился (перезапуск ros2-control) - всё заново: это другая одометрия.
+    """
+
+    def __init__(self) -> None:
+        self.verdict: Optional[bool] = None
+        self.source: Optional[str] = None
+        self.marks: Deque[GripMark] = deque()
+
+    def inherit(self, verdict: Optional[bool], source: Optional[str]) -> None:
+        """Итог из записи прошлого запуска сторожа - пока своего нет. Годится, только если издатель колёс тот же."""
+        if self.verdict is None and (self.source is None or self.source == source):
+            self.verdict = verdict
+            self.source = source
+
+    def on_sample(self, stamp: float, wheel: Optional[Pose], lidar: Pose, source: Optional[str]) -> Optional[str]:
+        """Отсчёт лидарной одометрии и колёса на то же время. Возвращает строку для журнала, когда итог сменился."""
+        if wheel is None or source is None:
+            return None
+        said: Optional[str] = None
+        if self.source is not None and source != self.source:
+            self.marks.clear()
+            if self.verdict is not None:
+                said = "издатель колёсной одометрии сменился: сцепление колёс проверяю заново"
+            self.verdict = None
+        self.source = source
+        if self.marks and stamp <= self.marks[-1][0]:
+            # Время лидарной одометрии пошло назад (её перезапустили, часы сима с нуля): прежний ряд с новым не сшить.
+            self.marks.clear()
+        totals = (0.0, 0.0, 0.0, 0.0)
+        if self.marks:
+            _, last_wheel, last_lidar, wheel_m, wheel_deg, lidar_m, lidar_deg = self.marks[-1]
+            wheel_step = compose(inverse(last_wheel), wheel)
+            lidar_step = compose(inverse(last_lidar), lidar)
+            totals = (
+                wheel_m + math.hypot(wheel_step.x, wheel_step.y),
+                wheel_deg + turn_of(wheel_step),
+                lidar_m + math.hypot(lidar_step.x, lidar_step.y),
+                lidar_deg + turn_of(lidar_step),
+            )
+        self.marks.append((stamp, wheel, lidar, *totals))
+        while self.marks[0][0] < stamp - GRIP_WINDOW_S:
+            self.marks.popleft()
+        return self._judge() or said
+
+    def _judge(self) -> Optional[str]:
+        """Сравнить новый отсчёт с каждым прежним в окне: сначала расхождение на любом отрезке, потом доказательство."""
+        stamp, wheel, lidar, wheel_m, wheel_deg, lidar_m, lidar_deg = self.marks[-1]
+        proof: Optional[str] = None
+        for mark in list(self.marks)[:-1]:
+            moment, old_wheel, old_lidar, old_wheel_m, old_wheel_deg, old_lidar_m, old_lidar_deg = mark
+            wheel_shift = compose(inverse(old_wheel), wheel)
+            lidar_shift = compose(inverse(old_lidar), lidar)
+            off = compose(inverse(wheel_shift), lidar_shift)
+            off_m, off_deg = math.hypot(off.x, off.y), turn_of(off)
+            net_m, net_deg = math.hypot(wheel_shift.x, wheel_shift.y), turn_of(wheel_shift)
+            slack_m = GRIP_SLACK_M + GRIP_SHARE * max(wheel_m - old_wheel_m, lidar_m - old_lidar_m)
+            slack_deg = GRIP_SLACK_DEG + GRIP_SHARE * max(wheel_deg - old_wheel_deg, lidar_deg - old_lidar_deg)
+            if off_m > slack_m or off_deg > slack_deg:
+                changed = self.verdict is not False
+                self.verdict = False
+                # Дальше сравниваем с этого отсчёта: старое расхождение не повторяется и доказательству не мешает.
+                newest = self.marks[-1]
+                self.marks.clear()
+                self.marks.append((newest[0], newest[1], newest[2], 0.0, 0.0, 0.0, 0.0))
+                if not changed:
+                    return None
+                return (
+                    f"колёса и лидарная одометрия разошлись: за {stamp - moment:.0f} с колёса насчитали "
+                    f"{net_m:.2f} м и {net_deg:.1f}°, лидар - {math.hypot(lidar_shift.x, lidar_shift.y):.2f} м и "
+                    f"{turn_of(lidar_shift):.1f}°. Счислению по колёсам не верю, пока они не сойдутся на "
+                    f"{GRIP_PROVE_M:.1f} м пути или {GRIP_PROVE_DEG:.0f}° поворота"
+                )
+            by_path = net_m >= GRIP_PROVE_M and off_m <= GRIP_SHARE * net_m
+            by_turn = net_deg >= GRIP_PROVE_DEG and off_deg <= GRIP_SHARE * net_deg
+            if proof is None and (by_path or by_turn):
+                proof = (
+                    f"колёса и лидарная одометрия сошлись на {net_m:.2f} м и {net_deg:.1f}° за {stamp - moment:.0f} с "
+                    f"(расхождение {off_m:.2f} м и {off_deg:.1f}°): счислению по колёсам верю"
+                )
+        if proof is None or self.verdict is True:
+            return None
+        self.verdict = True
+        return proof
+
+
 def node_listens(subscribers: Sequence[Tuple[str, str]], own: Tuple[str, str]) -> bool:
     """На тему начальной позы подписан кто-то, кроме самого сторожа.
 
@@ -698,6 +1047,10 @@ def say(text: str) -> None:
     print(f"[pose_keeper] {text}", file=sys.stderr, flush=True)
 
 
+#: Что узел знает о колёсах на время кадра: поза колёсной одометрии и отпечаток её издателя; ``None`` - не знает.
+WheelReading = Tuple[Optional[Pose], Optional[str]]
+
+
 class Keeper:
     """Логика сторожа без ROS: её зовёт узел на каждое обновление rtabmap и проверяет pytest."""
 
@@ -710,6 +1063,8 @@ class Keeper:
         default_db: str,
         publish_pose: Callable[[Pose], None],
         stamp: Callable[[str], Optional[str]] = db_stamp,
+        wheel: Optional[Callable[[Optional[float], float], WheelReading]] = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.state_path = state_path
         self.boot = boot
@@ -718,51 +1073,119 @@ class Keeper:
         self.default_db = default_db
         self.publish_pose = publish_pose
         self.stamp = stamp
+        #: Колёса на время кадра (#5379): ``wheel(время, на сколько продолжать ряд вперёд)``. Нет источника - сторож
+        #: работает как до счисления.
+        self.wheel = wheel
+        self.clock = clock
         self.recorder = Recorder()
         self.decided = False
         #: Идёт возврат позы: куда и откуда (поза узла в момент решения).
         self.restoring: Optional[Pose] = None
         self.restore_from: Optional[Pose] = None
         self.restore_updates = 0
+        #: Запись, от которой идёт счисление, пока узел не принял позу: цель возврата едет вместе с роботом.
+        self.reckoning: Optional[State] = None
+        #: Время прошлого кадра узла и намеренный промежуток между кадрами: на столько вперёд отдаётся поза.
+        self.last_frame: Optional[float] = None
+        self.update_period_s = UPDATE_PERIOD_S
         #: База и её отпечаток в последней удачной записи.
         self.written: Optional[Tuple[Optional[str], Optional[str]]] = None
         self.write_failed = False
+        #: Сцепление колёс (#5379) и итог, с которым сделана последняя запись: сменился - запись переписывается.
+        self.grip = GripGuard()
+        self.grip_written: Optional[bool] = None
 
     def database(self) -> Tuple[str, Optional[str]]:
         """Загруженная база и её отпечаток сейчас."""
         path = active_db(self.active_db_state, self.default_db)
         return path, self.stamp(path)
 
-    def on_update(self, pose: Pose, ref_id: int) -> None:
-        """Одно обновление rtabmap с позой ``map → base``."""
+    def _wheel_at(self, stamp: Optional[float], reach_s: float = WHEEL_NEAREST_S) -> WheelReading:
+        return self.wheel(stamp, reach_s) if self.wheel is not None else (None, None)
+
+    def _reckon(
+        self, state: Optional[State], stamp: Optional[float], reach_s: float = WHEEL_NEAREST_S
+    ) -> Tuple[Optional[Pose], str]:
+        """Поза робота по записи ``state`` и колёсам на время ``stamp`` (:func:`reckoned_pose`)."""
+        database, stamp_of_db = self.database()
+        wheel_now, source = self._wheel_at(stamp, reach_s)
+        return reckoned_pose(state, self.start_mode, database, stamp_of_db, wheel_now, source, self.clock())
+
+    def on_lidar_odometry(self, stamp: float, pose: Pose) -> None:
+        """Отсчёт лидарной одометрии, раз в обновление узла: сверка с колёсами на то же время (:class:`GripGuard`)."""
+        wheel_pose, source = self._wheel_at(stamp, GRIP_REACH_S)
+        said = self.grip.on_sample(stamp, wheel_pose, pose, source)
+        if said is not None:
+            say(said)
+
+    def _inherit_grip(self, state: Optional[State], stamp: Optional[float]) -> None:
+        """Сцепление из записи прошлого запуска сторожа: короткий перезапуск узла его не отменяет.
+
+        Только если издатель колёс тот же и запись свежая (:data:`WHEEL_MAX_AGE_S`): за долгую стоянку узла робота
+        могли поднять на подставки, и доказывать надо заново.
+        """
+        if state is None or state.wheel_source is None or state.written_unix is None:
+            return
+        _wheel_pose, source = self._wheel_at(stamp)
+        if source == state.wheel_source and 0.0 <= self.clock() - state.written_unix <= WHEEL_MAX_AGE_S:
+            self.grip.inherit(state.wheel_grip, source)
+
+    def _note_frame(self, stamp: Optional[float]) -> None:
+        if stamp is None:
+            return
+        if self.last_frame is not None and UPDATE_PERIOD_MIN_S <= stamp - self.last_frame <= UPDATE_PERIOD_MAX_S:
+            self.update_period_s = stamp - self.last_frame
+        self.last_frame = stamp
+
+    def on_update(self, pose: Pose, ref_id: int, stamp: Optional[float] = None) -> None:
+        """Одно обновление rtabmap с позой ``map → base``; ``stamp`` - время кадра, по которому она посчитана."""
+        self._note_frame(stamp)
+        self._handle(pose, ref_id, stamp)
+
+    def _handle(self, pose: Pose, ref_id: int, stamp: Optional[float]) -> None:
         if not self.decided:
-            self._decide(pose, ref_id)
+            self._decide(pose, ref_id, stamp)
+            return
+        if self.reckoning is not None:
+            self._confirm_reckoned(pose, ref_id, stamp)
             return
         if self.restoring is not None:
-            self._confirm_restore(pose, ref_id)
+            self._confirm_restore(pose, ref_id, stamp)
             return
         to_record = self.recorder.feed(pose)
-        if to_record is None and self.recorder.recorded is not None and self.database() != self.written:
+        if to_record is None and self.recorder.recorded is not None:
             # Робот стоит, а база изменилась (идёт съёмка, сменили карту) или прошлая запись не удалась:
-            # та же поза пишется с нынешним отпечатком, иначе после обрыва ей не поверили бы.
-            to_record = self.recorder.recorded
+            # та же поза пишется с нынешним отпечатком, иначе после обрыва ей не поверили бы. То же, когда
+            # сменился итог сцепления (#5379): стоящий на подставках робот с крутящимися колёсами позу не меняет,
+            # а запись с прежними колёсами и прежним «верю» после перезапуска узла сдвинула бы его.
+            if self.database() != self.written or self.grip.verdict != self.grip_written:
+                to_record = self.recorder.recorded
         if to_record is not None:
-            self._record(to_record, ref_id)
+            self._record(to_record, ref_id, stamp)
 
-    def _decide(self, pose: Pose, ref_id: int) -> None:
+    def _decide(self, pose: Pose, ref_id: int, stamp: Optional[float] = None) -> None:
         self.decided = True
         state = load_state(self.state_path)
+        self._inherit_grip(state, stamp)
         if state is not None and state.boot == self.boot and state.pose is not None:
             say(f"сторож перезапущен в том же запуске контейнера: записано {state.pose.text()}, продолжаю")
             self.recorder.start_from(state.pose)
             self.written = (state.db, state.db_stamp)
-            self.on_update(pose, ref_id)
+            self._handle(pose, ref_id, stamp)
             return
-        database, stamp = self.database()
-        restore, reason = decide(state, self.start_mode, database, stamp, pose)
+        # Сначала счисление по колёсам (#5379): оно говорит, где робот сейчас, и годится и после штатной
+        # остановки, когда поза в базе свежее записанной, но робот с тех пор ехал.
+        reckoned, how = self._reckon(state, stamp)
+        if reckoned is not None:
+            self._decide_reckoned(state, pose, reckoned, how, ref_id, stamp)
+            return
+        database, stamp_of_db = self.database()
+        restore, reason = decide(state, self.start_mode, database, stamp_of_db, pose)
+        if state is not None and state.wheel is not None:
+            reason = f"{reason}; счисления по колёсам нет: {how}"
         if not restore or state is None or state.pose is None:
             say(f"поза узла {pose.text()} остаётся: {reason}")
-            self._settle(pose, ref_id)
+            self._settle(pose, ref_id, stamp)
             return
         say(f"узел поднялся в {pose.text()}, записано {state.pose.text()}: {reason}. Отдаю записанную")
         self.restoring = state.pose
@@ -770,14 +1193,73 @@ class Keeper:
         self.restore_updates = 0
         self.publish_pose(state.pose)
 
-    def _confirm_restore(self, pose: Pose, ref_id: int) -> None:
+    def _decide_reckoned(
+        self, state: Optional[State], pose: Pose, reckoned: Pose, how: str, ref_id: int, stamp: Optional[float]
+    ) -> None:
+        moved, turned = pose.distance_to(reckoned)
+        if close_enough(pose, reckoned):
+            say(f"поза узла {pose.text()} сходится со счислением по колёсам ({moved:.2f} м, {turned:.1f}°): {how}")
+            self._settle(pose, ref_id, stamp)
+            return
+        say(
+            f"узел поднялся в {pose.text()}, по колёсам робот в {reckoned.text()}: {how}; "
+            f"расхождение {moved:.2f} м и {turned:.1f}°. Отдаю поправленную"
+        )
+        self.reckoning = state
+        self.restoring = reckoned
+        self.restore_from = pose
+        self.restore_updates = 0
+        self._hand_over(reckoned, stamp)
+
+    def _hand_over(self, now_pose: Pose, stamp: Optional[float]) -> None:
+        """Отдать узлу позу счисления на время его следующего кадра: к нему узел её и применит.
+
+        Колёса на то время - последний отсчёт, продолженный своей скоростью. Не выходит (отсчёт стар, времени кадра
+        нет) - отдаётся поза на время этого кадра: стоящему роботу она та же.
+        """
+        ahead: Optional[Pose] = None
+        if stamp is not None:
+            ahead, _ = self._reckon(self.reckoning, stamp + self.update_period_s, WHEEL_AHEAD_S)
+        self.publish_pose(ahead if ahead is not None else now_pose)
+
+    def _confirm_reckoned(self, pose: Pose, ref_id: int, stamp: Optional[float] = None) -> None:
+        """Принял ли узел позу счисления. Поза узла и колёса берутся на одно и то же время кадра: остаток точен."""
+        target, how = self._reckon(self.reckoning, stamp)
+        if target is None:
+            say(f"счисление по колёсам пропало ({how}): узел сообщает {pose.text()}, позу больше не отдаю")
+            self._settle(pose, ref_id, stamp)
+            return
+        self.restoring = target
+        self.restore_updates += 1
+        moved, turned = pose.distance_to(target)
+        if close_enough(pose, target):
+            say(
+                f"поза восстановлена: узел сообщает {pose.text()}, до поправленной по колёсам "
+                f"{moved:.2f} м и {turned:.1f}° (обновлений: {self.restore_updates})"
+            )
+            self._settle(pose, ref_id, stamp)
+            return
+        if self.restore_updates >= RESTORE_CONFIRM_UPDATES:
+            say(
+                f"ОШИБКА: узел не встал в позу по колёсам за {self.restore_updates} обновлений: сообщает "
+                f"{pose.text()}, по колёсам {target.text()}, расхождение {moved:.2f} м и {turned:.1f}°. "
+                "Дальше пишу то, что сообщает узел"
+            )
+            self._settle(pose, ref_id, stamp)
+            return
+        # Узел применил позу к своему кадру, а робот к тому времени уехал не туда, куда вели колёса (разгон,
+        # торможение), либо позу ещё не применил. Остаток известен - отдаём позу на следующий кадр.
+        say(f"узел сообщает {pose.text()}, по колёсам {target.text()}: ещё {moved:.2f} м и {turned:.1f}°, отдаю снова")
+        self._hand_over(target, stamp)
+
+    def _confirm_restore(self, pose: Pose, ref_id: int, stamp: Optional[float] = None) -> None:
         target, start = self.restoring, self.restore_from
         assert target is not None and start is not None
         self.restore_updates += 1
         moved, turned = pose.distance_to(target)
         if close_enough(pose, target):
             say(f"поза восстановлена: узел сообщает {pose.text()}, до записанной {moved:.2f} м и {turned:.1f}°")
-            self._settle(pose, ref_id)
+            self._settle(pose, ref_id, stamp)
             return
         if not close_enough(pose, start):
             # Узел ушёл со стартовой позы, но не в записанную: робот уже едет или узел нашёл себя сам.
@@ -786,45 +1268,149 @@ class Keeper:
                 f"узел сообщает {pose.text()} — не стартовая {start.text()} и не записанная {target.text()}: "
                 "позу больше не отдаю"
             )
-            self._settle(pose, ref_id)
+            self._settle(pose, ref_id, stamp)
             return
         if self.restore_updates >= RESTORE_CONFIRM_UPDATES:
             say(
                 f"ОШИБКА: узел позу не принял за {self.restore_updates} обновлений: сообщает {pose.text()}, "
-                f"записано {target.text()}. Дальше пишу то, что сообщает узел"
+                f"до записанной {target.text()} {moved:.2f} м и {turned:.1f}°. Дальше пишу то, что сообщает узел"
             )
-            self._settle(pose, ref_id)
+            self._settle(pose, ref_id, stamp)
             return
         if self.restore_updates % RESTORE_REPEAT_UPDATES == 0:
             self.publish_pose(target)
 
-    def _settle(self, pose: Pose, ref_id: int) -> None:
+    def _settle(self, pose: Pose, ref_id: int, stamp: Optional[float] = None) -> None:
         """Решение на старте принято: с этого обновления идёт обычная запись."""
         self.restoring = None
         self.restore_from = None
-        self._record(pose, ref_id)
+        self.reckoning = None
+        self._record(pose, ref_id, stamp)
         self.recorder.start_from(pose)
 
-    def _record(self, pose: Pose, ref_id: int) -> None:
-        database, stamp = self.database()
+    def _record(self, pose: Pose, ref_id: int, stamp: Optional[float] = None) -> None:
+        database, stamp_of_db = self.database()
+        wheel_pose, wheel_source = self._wheel_at(stamp)
+        anchored = wheel_pose is not None and wheel_source is not None
         state = State(
             boot=self.boot,
             pose_x=pose.x,
             pose_y=pose.y,
             pose_yaw_deg=pose.yaw_deg,
             db=database,
-            db_stamp=stamp,
+            db_stamp=stamp_of_db,
             ref_id=int(ref_id),
             written_at=utc_now(),
+            wheel_x=wheel_pose.x if anchored else None,
+            wheel_y=wheel_pose.y if anchored else None,
+            wheel_yaw_deg=wheel_pose.yaw_deg if anchored else None,
+            wheel_source=wheel_source if anchored else None,
+            written_unix=round(self.clock(), 3),
+            mode=self.start_mode,
+            wheel_grip=self.grip.verdict if anchored else None,
         )
         if save_state(self.state_path, state):
-            self.written = (database, stamp)
+            self.written = (database, stamp_of_db)
+            self.grip_written = self.grip.verdict
             if self.write_failed:
                 self.write_failed = False
                 say(f"запись в {self.state_path} снова идёт")
         elif not self.write_failed:
             self.write_failed = True
             say(f"ОШИБКА: не могу записать {self.state_path} — после обрыва питания поза не восстановится")
+
+
+def gated_callback_group(callback_group_base: type) -> object:
+    """Группа обратных вызовов rclpy, которая пускает одно сообщение на ``open()``.
+
+    То же, что ``rob_box_core.message_gate`` (#5301): исполнитель кладёт подписку в ожидание, только пока ворота
+    открыты, - поток 50 Гц узел не будит, сообщения копятся в очереди глубиной 1. Копия здесь, потому что скрипт
+    едет в образ rtabmap один, без пакетов робота.
+    """
+
+    class GatedCallbackGroup(callback_group_base):  # type: ignore[misc, valid-type]
+        def __init__(self) -> None:
+            super().__init__()
+            self._gate_open = False
+            self._gate_lock = threading.Lock()
+
+        def open(self) -> None:
+            with self._gate_lock:
+                self._gate_open = True
+
+        def can_execute(self, entity: object) -> bool:
+            return self._gate_open
+
+        def beginning_execution(self, entity: object) -> bool:
+            with self._gate_lock:
+                if not self._gate_open:
+                    return False
+                self._gate_open = False
+                return True
+
+        def ending_execution(self, entity: object) -> None:
+            return None
+
+    return GatedCallbackGroup()
+
+
+def odometry_pose(message: object) -> Tuple[float, Pose, Pose]:
+    """Время, поза и скорость из ``nav_msgs/Odometry``: секунды штампа; метры и градусы; м/с и °/с в осях робота."""
+    stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9  # type: ignore[attr-defined]
+    pose = message.pose.pose  # type: ignore[attr-defined]
+    q = pose.orientation
+    yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+    twist = message.twist.twist  # type: ignore[attr-defined]
+    rate = Pose(float(twist.linear.x), float(twist.linear.y), math.degrees(float(twist.angular.z)))
+    if not all(math.isfinite(value) for value in (rate.x, rate.y, rate.yaw_deg)):
+        rate = STILL
+    return stamp, Pose(float(pose.position.x), float(pose.position.y), math.degrees(yaw)), rate
+
+
+class WheelFeed:
+    """Обвязка счисления в узле (#5379): отсчёты колёсной одометрии через ворота и отпечаток её издателя.
+
+    ``gate`` - группа с ``open()`` (:func:`gated_callback_group`); ``publishers`` - кто сейчас издаёт тему: список
+    отпечатков (GID), по одному на издателя. Перезапуск издателя меняет отпечаток - одометрия началась заново.
+    """
+
+    def __init__(
+        self,
+        gate: object,
+        publishers: Callable[[], Sequence[str]],
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._gate = gate
+        self._publishers = publishers
+        self._clock = clock
+        self.track = WheelTrack()
+        self._opened_at = -math.inf
+        self._source: Optional[str] = None
+        self._source_at = -math.inf
+
+    def on_odometry(self, message: object) -> None:
+        self.track.add(*odometry_pose(message))
+
+    def period_s(self) -> float:
+        return WHEEL_SAMPLE_MOVING_S if self.track.moving() else WHEEL_SAMPLE_STILL_S
+
+    def tick(self) -> None:
+        """Пора ли брать следующий отсчёт: на ходу - каждые 0.1 с, стоя - четыре раза в секунду."""
+        now = self._clock()
+        if now - self._opened_at >= self.period_s():
+            self._opened_at = now
+            self._gate.open()  # type: ignore[attr-defined]
+
+    def source(self) -> Optional[str]:
+        now = self._clock()
+        if now - self._source_at >= WHEEL_SOURCE_REFRESH_S:
+            self._source_at = now
+            found = sorted(self._publishers())
+            self._source = ",".join(found) if found else None
+        return self._source
+
+    def reading(self, stamp: Optional[float], reach_s: float = WHEEL_NEAREST_S) -> WheelReading:
+        return self.track.at(stamp, reach_s), self.source()
 
 
 def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int:
@@ -887,6 +1473,43 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
         publisher.publish(message)
         pose_was_set()  # своё сообщение из темы может и не вернуться — говорим сторожам сами
 
+    # Счисление по колёсам (#5379): одно сообщение колёсной одометрии на запрос. Темы нет в ключах или в образе
+    # нет типа - сторож работает как до счисления.
+    wheels: Optional[WheelFeed] = None
+    if arguments.wheel_odom_topic:
+        try:
+            from nav_msgs.msg import Odometry
+            from rclpy.callback_groups import CallbackGroup
+
+            wheel_gate = gated_callback_group(CallbackGroup)
+
+            def wheel_publishers() -> List[str]:
+                infos = node.get_publishers_info_by_topic(arguments.wheel_odom_topic)
+                return [bytes(bytearray(int(part) for part in info.endpoint_gid)).hex() for info in infos]
+
+            wheels = WheelFeed(wheel_gate, wheel_publishers)
+            node.create_subscription(
+                Odometry, arguments.wheel_odom_topic, wheels.on_odometry, 1, callback_group=wheel_gate
+            )
+            say(f"счисление по колёсам: {arguments.wheel_odom_topic}")
+        except ImportError as error:
+            say(f"счисления по колёсам нет: {error}")
+
+    # Сцепление колёс (#5379): одно сообщение лидарной одометрии на обновление узла, тем же способом, что колёса.
+    # Темы нет в ключах - сверять не с чем, и счислению сторож не поверит ни разу.
+    lidar_gate = None
+    if wheels is not None and arguments.lidar_odom_topic:
+
+        def on_lidar_odometry(message: object) -> None:
+            stamp, pose, _rate = odometry_pose(message)
+            keeper.on_lidar_odometry(stamp, pose)
+
+        lidar_gate = gated_callback_group(CallbackGroup)
+        node.create_subscription(Odometry, arguments.lidar_odom_topic, on_lidar_odometry, 1, callback_group=lidar_gate)
+        say(f"сцепление колёс сверяю с лидарной одометрией: {arguments.lidar_odom_topic}")
+    elif wheels is not None:
+        say("темы лидарной одометрии нет: сцепление колёс не проверить, счислению по колёсам не поверю")
+
     keeper = Keeper(
         arguments.state,
         arguments.boot,
@@ -894,6 +1517,7 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
         arguments.active_db_state,
         arguments.default_db,
         publish_pose,
+        wheel=wheels.reading if wheels is not None else None,
     )
     heard = {"updates": 0, "waiting": 0}
     own = (node.get_namespace(), node.get_name())
@@ -907,6 +1531,8 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
         if pose is None:
             return
         heard["updates"] += 1
+        if lidar_gate is not None:
+            lidar_gate.open()  # type: ignore[attr-defined]
         correction = pose_from_stats(
             message.stats_keys, message.stats_values, (STAT_ODOM_X, STAT_ODOM_Y, STAT_ODOM_YAW)
         )
@@ -921,7 +1547,9 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
             if heard["waiting"] <= SUBSCRIBER_WAIT_UPDATES:
                 return
             say(f"у {arguments.initialpose_topic} нет подписчика — узел позу принять не сможет")
-        keeper.on_update(pose, message.ref_id)
+        # Время кадра, по которому узел посчитал позу: на него берётся и поза колёс.
+        frame_stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+        keeper.on_update(pose, message.ref_id, frame_stamp)
 
     node.create_subscription(Info, arguments.info_topic, on_info, 5)
     say(
@@ -936,7 +1564,13 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
         import tag_gate
 
         tags = tag_gate.Relay(
-            node, arguments.tags_in, arguments.tags_out, arguments.tags_odom, arguments.tags_node, say
+            node,
+            arguments.tags_in,
+            arguments.tags_out,
+            arguments.tags_odom,
+            arguments.tags_node,
+            say,
+            pose_check=arguments.tags_pose_check == "on",
         )
     executor = SingleThreadedExecutor()
     executor.add_node(node)
@@ -946,7 +1580,11 @@ def run_node(arguments: argparse.Namespace, ros_arguments: Sequence[str]) -> int
     try:
         spin_step_s = SPIN_STEP_S if tags is None else TAGS_SPIN_STEP_S
         while not stopping:
-            executor.spin_once(timeout_sec=spin_step_s)
+            # На ходу отсчёты колёс нужны каждые 0.1 с: шаг ожидания не длиннее их периода.
+            step_s = spin_step_s if wheels is None else min(spin_step_s, wheels.period_s())
+            executor.spin_once(timeout_sec=step_s)
+            if wheels is not None:
+                wheels.tick()
             if tags is not None:
                 tags.tick()
             if silent_until is not None and (heard["updates"] or time.monotonic() >= silent_until):
@@ -1050,10 +1688,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             default=DEFAULT_CLEAR_COSTMAP_SERVICE,
             help="сервис очистки глобальной карты стоимости Nav2 после скачка позы; пусто — не очищать",
         )
+        command.add_argument(
+            "--wheel-odom-topic",
+            default=DEFAULT_WHEEL_ODOM_TOPIC,
+            help="колёсная одометрия для счисления позы после перезапуска узла (#5379); пусто — без счисления",
+        )
+        command.add_argument(
+            "--lidar-odom-topic",
+            default=DEFAULT_LIDAR_ODOM_TOPIC,
+            help="лидарная одометрия узла: с ней сверяется сцепление колёс (#5379); пусто — счислению не верить",
+        )
         command.add_argument("--tags-in", default="", help="тема детектора меток; пусто — заслонки меток нет")
         command.add_argument("--tags-out", default="", help="тема, на которую подписан узел rtabmap")
         command.add_argument("--tags-odom", default="/odom", help="одометрия, по которой узел меряет сдвиг")
         command.add_argument("--tags-node", default="/rtabmap/rtabmap", help="узел rtabmap: его режим и пороги")
+        command.add_argument(
+            "--tags-pose-check",
+            choices=("on", "off"),
+            default="on",
+            help="не пускать в rtabmap кадр, где поза метки перевернулась (#5729)",
+        )
     stamp_command = commands.add_parser("stamp", help="напечатать отпечаток файла базы (пусто — файла нет)")
     stamp_command.add_argument("database")
     restamp_command = commands.add_parser(

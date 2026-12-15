@@ -51,8 +51,9 @@ Touchpoints:
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
+from rob_box_perception.face_quality import log_samples
 from rob_box_perception.vision_face_loader import make_face_loader
 from rob_box_perception.vision_hailo_loader import HEFLoader
 from rob_box_perception.vision_hailo_node import VisionHailoNode
@@ -158,6 +159,36 @@ def _align_dead_warning(
         'HEF — сверка со stub/офлайн-эталоном RetinaFace это не '
         'гарантирует (issue #2777).'
     )
+
+
+def _mixed_gallery_warning(mixed: Sequence[Sequence[Any]], log_stats_calls: int) -> Optional[str]:
+    """Текст предупреждения «в записи с именем смешаны разные лица», если пора его печатать (issue #5803).
+
+    ``mixed`` — ``FaceStore.stats()['mixed_named']``: ``(person_id, имя, минимум попарного сходства, векторов)``,
+    худшая запись первой. На роботе 14.12.2026 так выглядели «Михаил» (минимум 0,01 при медиане 0,52) и «Виктор»
+    (0,17): сводка печатала одно число ``gallery_cohesion`` на всю базу, и порча была видна только ручным разбором
+    галереи. Запись с именем, в которой не один человек, называет этим именем посторонних.
+
+    Троттлинг — как у :func:`_align_dead_warning`: первая сводка и затем каждые
+    :data:`ALIGN_DEAD_WARNING_PERIOD_CALLS` сводок.
+    """
+    if not mixed or log_stats_calls % ALIGN_DEAD_WARNING_PERIOD_CALLS != 1:
+        return None
+    named = '; '.join(
+        f'«{name}» ({str(person_id)[:8]}) - минимум попарного сходства {low:.2f} при {count} векторах'
+        for person_id, name, low, count in mixed
+    )
+    return (
+        f'[лицо] галерея: в записи с именем, похоже, смешаны разные лица: {named}. Такая запись называет этим '
+        'именем посторонних. Сброс векторов (имя и снимок остаются): '
+        'scripts/maintenance/face_store_admin.py reset-gallery <person_id> (issue #5803).'
+    )
+
+
+def _warn(logger: Any, warning: Optional[str]) -> None:
+    """Напечатать предупреждение, если оно есть (ветвление здесь, а не в методе ноды)."""
+    if warning:
+        logger.warning(warning)
 
 
 class RecognizingFaceLoader(HEFLoader):
@@ -625,6 +656,9 @@ class VisionFaceNode(VisionHailoNode):
                 stats.get('embed_skipped_budget', 0),
             )
         )
+        # Третья строка - что ворота качества ИЗМЕРИЛИ за период сводки (последний годный кроп и последний
+        # отброшенный по каждой причине): счётчик «blurry=8» не говорит, какой была резкость и при какой яркости.
+        log_samples(self.get_logger(), stats.get('crop_samples', {}), STATS_LOG_PERIOD_SEC)
         warning = _align_dead_warning(
             stats.get('align_used_total', 0),
             stats.get('align_fallback_total', 0),
@@ -632,6 +666,7 @@ class VisionFaceNode(VisionHailoNode):
         )
         if warning:
             self.get_logger().warning(warning)
+        _warn(self.get_logger(), _mixed_gallery_warning(store.get('mixed_named', ()), self._log_stats_calls))
 
 
 def main(args: Optional[List[str]] = None) -> None:

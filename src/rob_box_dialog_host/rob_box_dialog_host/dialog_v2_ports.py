@@ -204,7 +204,10 @@ class V2Ports:
         self._performer = performer
         #: Хост агента (чат Telegram) берёт поздний итог ``pending``-действия: «Озвучил (12 с)» по SpeechEvent.
         self.on_late: Optional[Callable[[ActionResult], None]] = None
-        self.executor = Executor(self._send, on_late=self._late, epoch=epoch)
+        #: Хост берёт и поздний итог, о котором не говорят (свой стоп поездки, исход прошлой эпохи): журналу хода,
+        #: без слов (rob_box_project#5824).
+        self.on_quiet: Optional[Callable[[ActionResult], None]] = None
+        self.executor = Executor(self._send, on_late=self._late, epoch=epoch, on_quiet=self._quiet)
 
     def provider(self) -> str:
         """Провайдер, к которому идёт вызов сейчас (фразы потолка и отказа, В31).
@@ -237,6 +240,11 @@ class V2Ports:
         result = result_of(response)
         return Answer(result, provider, max(1, self._counter.calls - before), tokens, follow_for(result))
 
+    def trips_in_flight(self) -> Sequence[ActionRequest]:
+        """Поездки этого агента в пути (``Executor.trips``): по ним ход открывает стоп поездки при любых словах и
+        пишет в снимок, куда робот едет (rob_box_project#5524)."""
+        return self.executor.trips()
+
     async def execute(self, actions: Sequence[CommandCall], snapshot: SessionSnapshot,
                       turn_id: str) -> List[ActionResult]:
         """Действия команды — владельцам через исполнитель тулов v1; исход — событие владельца."""
@@ -260,6 +268,12 @@ class V2Ports:
         self._log(f"🧭 [turn-v2] поздний исход {result.tool} {result.turn_id}: {result.status} {result.reason}")
         if self.on_late is not None:
             self.on_late(result)
+
+    def _quiet(self, result: ActionResult) -> None:
+        self._log(f"🧭 [turn-v2] поздний исход без слов {result.tool} {result.turn_id}: {result.status} "
+                  f"{result.reason} - журналу хода")
+        if self.on_quiet is not None:
+            self.on_quiet(result)
 
     def say(self, turn_id: str, epoch: int, text: str, voice: Optional[str] = None,
             emotion: Optional[str] = None, boundary: str = "none") -> str:

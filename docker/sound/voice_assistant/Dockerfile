@@ -35,7 +35,7 @@ FROM ${MSGS_IMAGE} AS msgs
 # <исходники>/crates/chimera-cli/../../public/data. В образе по этому пути лежит ссылка на
 # /opt/chimera/data, а каталог crates/chimera-cli пуст и нужен только чтобы «..» разрешались.
 # CHIMERA_SHA — тот же, что PINNED_SHA в rob_box_mcp_tools/chimera_host/invoke.py (тест держит).
-FROM --platform=$BUILDPLATFORM rust:1.91.1 AS chimera
+FROM --platform=$BUILDPLATFORM rust:1.100.1 AS chimera
 ARG TARGETARCH
 ARG CHIMERA_SHA=caf270abf893bdc63f6342059d4468f754edf5c6
 WORKDIR /opt/chimera/src
@@ -298,7 +298,7 @@ COPY docker/sound/voice_assistant/custom_synthdefs /ws/custom_synthdefs
 # Ставится ДО colcon: colcon собирает только ROS-хосты (rob_box_voice) и
 # полный ROS-пакет rob_box_mcp_tools, а ядро уже лежит в окружении.
 RUN pip3 install --no-cache-dir \
-    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.57"
+    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.71"
 
 # ============================================
 # 🚀 СБОРКА ROS2 ПАКЕТОВ

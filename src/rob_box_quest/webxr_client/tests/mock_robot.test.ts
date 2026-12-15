@@ -4,12 +4,20 @@
 
 import { describe, it, expect, afterEach } from "vitest";
 import { Connection } from "../src/wire/connection";
-import { createMockWebSocketCtor, MockRobot, SIM_EMERGENCY_HOLD_MS } from "../src/dev/mock_robot";
+import {
+  createMockWebSocketCtor,
+  MockRobot,
+  SIM_EMERGENCY_HOLD_MS,
+  SIM_VOICES,
+  type MockRobotOptions
+} from "../src/dev/mock_robot";
+import { PAGE_SIZE } from "../src/state/tts_picker_state";
 import { parseLidar2d } from "../src/scene/lidar_payload";
 import { parseMapFrame } from "../src/scene/map_payload";
 import { parseLocalCostmap, parseLocalPath } from "../src/nav/local_nav_payload";
 import { mapPoseToOdom } from "../src/dev/sim_local_nav";
 import { parseRobotStatus } from "../src/scene/status_hud";
+import { questServerClientId, sameFloorClient } from "../src/state/supervisor_state";
 import { parseVoiceState } from "../src/ui/voice_state_indicator";
 import { createDefaultWorld, isFree, ROBOT_RADIUS_M, stepRobot, createRobotState } from "../src/dev/sim_world";
 
@@ -36,14 +44,17 @@ describe("MockRobot over the real Connection", () => {
     robot = null;
   });
 
-  function connect(pin = "000000", robotPin: string | null = null) {
-    robot = new MockRobot({ pin: robotPin });
+  function connect(pin = "000000", robotPin: string | null = null, robotOpts: MockRobotOptions = {}) {
+    robot = new MockRobot({ pin: robotPin, ...robotOpts });
     robot.start();
     const frames: Array<{ topic: string | undefined; payload: Uint8Array }> = [];
     const events: Array<Record<string, unknown>> = [];
     const errors: string[] = [];
+    const supervisorErrors: Array<{ code: string; message: string }> = [];
     const states: string[] = [];
     let supervisorMode: string | null = null;
+    let teleopHolder: string | null | undefined;
+    let stateUpdates = 0;
     let welcomeHeldBy: string | null | undefined;
     let sessionId = "";
     conn = new Connection(
@@ -59,7 +70,12 @@ describe("MockRobot over the real Connection", () => {
         onBinaryFrame: (sid, payload) => frames.push({ topic: conn!.getTopicForStream(sid), payload }),
         onJsonEvent: (ev) => events.push(ev as Record<string, unknown>),
         onError: (code) => errors.push(code),
-        onSupervisorState: (st) => (supervisorMode = st.mode),
+        onSupervisorError: (code, message) => supervisorErrors.push({ code, message }),
+        onSupervisorState: (st) => {
+          supervisorMode = st.mode;
+          teleopHolder = st.teleopFloor.clientId;
+          stateUpdates += 1;
+        },
         onWelcome: (sid, _t, held) => {
           sessionId = sid;
           welcomeHeldBy = held;
@@ -71,9 +87,18 @@ describe("MockRobot over the real Connection", () => {
       frames,
       events,
       errors,
+      supervisorErrors,
       states,
       get supervisorMode() {
         return supervisorMode;
+      },
+      /** Держатель руля из последнего STATE_UPDATE: `undefined` — состояния ещё не было, `null` — руль свободен. */
+      get teleopHolder() {
+        return teleopHolder;
+      },
+      /** Сколько STATE_UPDATE пришло. */
+      get stateUpdates() {
+        return stateUpdates;
       },
       get welcome() {
         return { sessionId, heldBy: welcomeHeldBy };
@@ -86,7 +111,13 @@ describe("MockRobot over the real Connection", () => {
     await until(() => conn!.getState() === "connected");
     expect(conn!.getNegotiatedVersion()).toBe("v2");
     expect(h.welcome.sessionId).toMatch(/^sim-/);
-    expect(h.welcome.heldBy).toBe(h.welcome.sessionId);
+    // Держателя мок называет как настоящий узел — `quest:<session_id>`: страница сравнивает его со своим именем
+    // (floorLabel), и голый session_id давал в таблице статуса «РУЛЬ ЗАНЯТ» при своём руле.
+    const mine = questServerClientId(h.welcome.sessionId);
+    expect(h.welcome.heldBy).toBe(`quest:${h.welcome.sessionId}`);
+    expect(sameFloorClient(h.welcome.heldBy ?? null, mine)).toBe(true);
+    await until(() => h.teleopHolder !== undefined);
+    expect(sameFloorClient(h.teleopHolder ?? null, mine)).toBe(true);
     await until(() => h.supervisorMode !== null);
     expect(h.supervisorMode).toBe("avatar_present");
   });
@@ -117,6 +148,8 @@ describe("MockRobot over the real Connection", () => {
     const st = parseRobotStatus(h.frames.find((f) => f.topic === "robot_status")!.payload)!;
     expect(st.mode).toBe("idle");
     expect(st.battery_pct).toBeGreaterThan(0);
+    // Робот симулятора на связи всегда: ячейка «РОБОТ» в dev-режиме зелёная, а не прочерк (#5768).
+    expect(st.robot_age_ms).toBe(0);
     const vs = parseVoiceState(h.frames.find((f) => f.topic === "voice_state")!.payload)!;
     expect(vs.state).toBe("idle");
     // Без canvas (jsdom) видеокадров нет — и мок этого не скрывает ошибкой.
@@ -124,6 +157,141 @@ describe("MockRobot over the real Connection", () => {
     await sleep(150);
     expect(h.frames.some((f) => f.topic === "camera_rear")).toBe(false);
     expect(h.errors).toEqual([]);
+  });
+
+  it("robot_status says whether the console node sees the robot's service; the field follows the robot on the fly (#5817)", async () => {
+    const h = connect("000000", null, { supervisorService: "missing" });
+    await until(() => conn!.getState() === "connected");
+    conn!.subscribe("robot_status");
+    const statuses = () => h.frames.filter((f) => f.topic === "robot_status").map((f) => parseRobotStatus(f.payload)!);
+    await until(() => statuses().length >= 1, 3000);
+    expect(statuses()[0].supervisor_service).toBe("missing");
+    // Робот при этом «на связи»: ровно тот случай, когда без поля таблица врёт.
+    expect(statuses()[0].robot_age_ms).toBe(0);
+
+    robot!.supervisorService = "ok";
+    await until(() => statuses().some((st) => st.supervisor_service === "ok"), 4000);
+    expect(h.errors).toEqual([]);
+  });
+
+  it("a console that started without the service: the wheel is free and cannot be taken (#5817)", async () => {
+    const h = connect("000000", null, { supervisorService: "missing" });
+    await until(() => conn!.getState() === "connected");
+    await until(() => h.teleopHolder !== undefined);
+    // Как 14.12.2026: снимок арбитра приходит, руль по нему свободен.
+    expect(h.welcome.heldBy).toBeNull();
+    expect(h.teleopHolder).toBeNull();
+
+    // Заявка на руль, отдача руля и смена режима идут службой — узел отказывает сразу, своей причиной.
+    conn!.send({ cmd: "avatar_acquire_floor", ts_ms: Date.now(), kind: "teleop" });
+    conn!.send({ cmd: "avatar_release_floor", ts_ms: Date.now(), kind: "teleop" });
+    conn!.send({ cmd: "avatar_set_mode", ts_ms: Date.now(), mode: "mixed" });
+    await until(() => h.supervisorErrors.length >= 3);
+    expect(h.supervisorErrors).toEqual([
+      { code: "FLOOR_HELD", message: "supervisor_service_unavailable:acquire_floor" },
+      { code: "FLOOR_HELD", message: "supervisor_service_unavailable:release_floor" },
+      { code: "MODE_CONFLICT", message: "supervisor_service_unavailable:set_avatar_mode" }
+    ]);
+    expect(h.supervisorMode).toBe("avatar_present");
+    expect(h.teleopHolder).toBeNull();
+
+    // Цель без руля не принимается — как у настоящего сервера.
+    const { x, y, yaw } = robot!.state;
+    conn!.send({ cmd: "nav_goal", ts_ms: Date.now(), seq: 7, frame: "map", x: x + 1, y, yaw });
+    await until(() => h.events.some((e) => e.type === "nav_goal_nack"));
+    expect(h.events.find((e) => e.type === "nav_goal_nack")).toMatchObject({ seq: 7, reason: "floor_held" });
+
+    // Состояние узел отдаёт из своей памяти — оно доходит и без службы.
+    const before = h.stateUpdates;
+    conn!.send({ cmd: "supervisor_get_state", ts_ms: Date.now() });
+    await until(() => h.stateUpdates > before);
+    expect(h.supervisorErrors).toHaveLength(3);
+    expect(h.errors).toEqual([]);
+  });
+
+  it("the service is back: the wheel stays free until it is asked for, then it is ours (#5817)", async () => {
+    const h = connect("000000", null, { supervisorService: "missing" });
+    await until(() => conn!.getState() === "connected");
+    await until(() => h.teleopHolder !== undefined);
+
+    robot!.supervisorService = "ok";
+    conn!.send({ cmd: "supervisor_get_state", ts_ms: Date.now() });
+    await sleep(60);
+    expect(h.teleopHolder).toBeNull();
+
+    conn!.send({ cmd: "avatar_acquire_floor", ts_ms: Date.now(), kind: "teleop" });
+    await until(() => h.teleopHolder === questServerClientId(h.welcome.sessionId));
+    expect(h.supervisorErrors).toEqual([]);
+  });
+
+  it("the service disappears while the wheel is ours: it stays ours, new requests are refused (#5817)", async () => {
+    const h = connect();
+    await until(() => conn!.getState() === "connected");
+    await until(() => h.teleopHolder !== undefined);
+    expect(h.teleopHolder).toBe(questServerClientId(h.welcome.sessionId));
+
+    robot!.supervisorService = "missing";
+    conn!.send({ cmd: "supervisor_get_state", ts_ms: Date.now() });
+    conn!.send({ cmd: "avatar_set_mode", ts_ms: Date.now(), mode: "mixed" });
+    await until(() => h.supervisorErrors.length >= 1);
+    // Руль держится темами: служба для этого не нужна.
+    expect(h.teleopHolder).toBe(questServerClientId(h.welcome.sessionId));
+    expect(h.supervisorErrors).toEqual([{ code: "MODE_CONFLICT", message: "supervisor_service_unavailable:set_avatar_mode" }]);
+    expect(h.supervisorMode).toBe("avatar_present");
+  });
+
+  it("by default the mock console sees the service", async () => {
+    const h = connect();
+    await until(() => conn!.getState() === "connected");
+    conn!.subscribe("robot_status");
+    await until(() => h.frames.some((f) => f.topic === "robot_status"), 3000);
+    const st = parseRobotStatus(h.frames.find((f) => f.topic === "robot_status")!.payload)!;
+    expect(st.supervisor_service).toBe("ok");
+  });
+
+  it("voices: the list is longer than a menu page, like a real provider's; the applied voice is remembered (#5827)", async () => {
+    const h = connect();
+    await until(() => conn!.getState() === "connected");
+    const lists = () => h.events.filter((e) => e.type === "voice_list");
+    conn!.send({ cmd: "list_voices", ts_ms: Date.now() });
+    await until(() => lists().length === 1);
+    expect(SIM_VOICES).toHaveLength(11);
+    expect(SIM_VOICES.length).toBeGreaterThan(PAGE_SIZE);
+    expect((lists()[0].voices as unknown[]).length).toBe(11);
+    expect(lists()[0].active_voice).toBe("sim_robot");
+    expect(robot!.activeVoiceId).toBe(SIM_VOICES[0].voice_id);
+
+    conn!.send({ cmd: "set_voice", ts_ms: Date.now(), voice_id: "sim_voice_7" });
+    await until(() => h.events.some((e) => e.type === "voice_set_ack"));
+    expect(h.events.find((e) => e.type === "voice_set_ack")).toMatchObject({ voice_id: "sim_voice_7" });
+    conn!.send({ cmd: "list_voices", ts_ms: Date.now() });
+    await until(() => lists().length === 2);
+    expect(lists()[1].active_voice).toBe("sim_voice_7");
+
+    // Голоса, которого нет в списке, робот не применяет — и говорит об этом.
+    conn!.send({ cmd: "set_voice", ts_ms: Date.now(), voice_id: "ghost" });
+    await until(() => h.events.some((e) => e.type === "voice_set_nack"));
+    expect(h.events.find((e) => e.type === "voice_set_nack")).toMatchObject({ voice_id: "ghost", reason: "voice_unavailable" });
+    expect(robot!.activeVoiceId).toBe("sim_voice_7");
+  });
+
+  it("voices: the console has no list from the robot → empty list with the reason, like the real node (#5831)", async () => {
+    const h = connect();
+    await until(() => conn!.getState() === "connected");
+    const lists = () => h.events.filter((e) => e.type === "voice_list");
+    expect(robot!.voiceListKnown).toBe(true);
+
+    robot!.voiceListKnown = false;
+    conn!.send({ cmd: "list_voices", ts_ms: Date.now() });
+    await until(() => lists().length === 1);
+    expect(lists()[0]).toMatchObject({ voices: [], active_provider: "", active_voice: "", error: "tts_unreachable" });
+
+    // Список дошёл — причины в ответе нет вовсе: пустой список провайдера от «робот не прислал» отличает она.
+    robot!.voiceListKnown = true;
+    conn!.send({ cmd: "list_voices", ts_ms: Date.now() });
+    await until(() => lists().length === 2);
+    expect((lists()[1].voices as unknown[]).length).toBe(SIM_VOICES.length);
+    expect("error" in lists()[1]).toBe(false);
   });
 
   it("unknown topic → ERROR TOPIC_UNKNOWN; unknown cmd → UNKNOWN_COMMAND", async () => {

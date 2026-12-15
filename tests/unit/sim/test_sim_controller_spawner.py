@@ -151,6 +151,47 @@ def test_spawner_does_not_exec_on_failed_state_contract(monkeypatch, state_resul
     assert not any(event[0] == "exec" for event in events)
 
 
+#: Что ``ign`` печатает в stderr в контейнере с одним ``lo`` (отдельный сим, network_mode: none) - при настоящем
+#: ответе в stdout. Текст снят с песочницы 14.12.2026 (#5793).
+LOOPBACK_ONLY_WARNING = (
+    "Couldn't find a preferred IP via the getifaddrs() call; I'm assuming that your IP address is 127.0.0.1.  "
+    "This should work for local processes, but will almost certainly not work if you have remote processes."
+    "Report to the disc-zmq development team to seek a fix.\n"
+)
+
+
+def test_spawner_execs_when_ign_warns_about_loopback_only_network(monkeypatch):
+    """Отдельный сим: ``ign`` ругается на сеть в stderr, а состояние отдаёт - контроллер запускается (#5793)."""
+    events = _fake_ign(
+        monkeypatch,
+        list_results=[_result(stdout="/world/depot/state\n", stderr=LOOPBACK_ONLY_WARNING)],
+        state_results=[_result(stdout=VALID_STATE, stderr=LOOPBACK_ONLY_WARNING * 4)],
+    )
+    _capture_exec(monkeypatch, events)
+
+    assert _run_main() == 0
+
+    assert [event[0] for event in events] == ["list", "request", "exec"]
+
+
+@pytest.mark.parametrize(
+    "state_result",
+    [
+        _result(stdout=VALID_STATE, stderr=LOOPBACK_ONLY_WARNING, returncode=1),
+        _result(stdout="", stderr=LOOPBACK_ONLY_WARNING),
+        _result(stdout="Service call timed out\n", stderr=LOOPBACK_ONLY_WARNING),
+    ],
+)
+def test_loopback_warning_does_not_make_a_failed_answer_good(monkeypatch, state_result):
+    events = _fake_ign(monkeypatch, state_results=[state_result])
+    monkeypatch.setattr(cs.os, "execvp", lambda *args: events.append(("exec",)))
+
+    rc = cs.main(["joint_state_broadcaster", "--startup-timeout", "0.01"])
+
+    assert rc == 1
+    assert not any(event[0] == "exec" for event in events)
+
+
 def test_spawner_rejects_true_nested_in_state_without_stats(monkeypatch):
     result = _result(stdout="state {\n  has_one_time_component_changes: true\n}\n")
     events = _fake_ign(monkeypatch, state_results=[result])

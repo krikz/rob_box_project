@@ -15,13 +15,16 @@
 import type * as THREE from "three";
 import { Connection, type ConnectionOptions } from "./wire/connection";
 import { createCaptainBridge, MAIN_SCREEN_TOPIC, type BridgeUploadStats } from "./scene/captain_bridge";
+import { surroundingsFromSearch } from "./scene/bridge_backdrop";
+import { parseStreamWidthOverride } from "./scene/video_lod";
 import { buildClientReport, RenderReportCollector, REPORT_INTERVAL_MS } from "./diag/render_report";
 import {
   SubscriptionManager,
   videoPlaceholderLines,
   type SubscriptionStorage
 } from "./state/subscription_manager";
-import { parseRobotStatus } from "./scene/status_hud";
+import { parseRobotStatus, type RobotStatus } from "./scene/status_hud";
+import { serviceMissing } from "./scene/status_cells";
 import {
   isUnknownState,
   type AvatarMode,
@@ -53,7 +56,7 @@ import {
   type ClientModeManager,
   type ClientModeDefaults
 } from "./ui/mode_manager";
-import { PRESET_ORDER } from "./scene/voice_pipeline_panel";
+import { LANG_LABELS, LANG_ORDER, PRESET_ORDER } from "./scene/voice_pipeline_panel";
 import {
   INITIAL_UTTERANCE_PROGRESS,
   utteranceProgressReducer,
@@ -68,11 +71,13 @@ import type {
 } from "./wire/messages";
 import { createToast, type Toast } from "./ui/toast";
 import { formatClock } from "./state/tars1_layout";
+import { floorsLine, linkWord, modeTitle, pttTitle } from "./state/bridge_words";
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import {
   ARBITER_SILENT_ALERT,
   ARM_NOTES,
+  SERVICE_MISSING_ALERT,
   armBlockNote,
   armConfirmExpired,
   armHudState,
@@ -95,6 +100,22 @@ import {
   type AcceptTonePlayer
 } from "./ui/accept_tone";
 import { createTarsActivityTracker } from "./state/tars_activity";
+import { createLinkStatus } from "./state/link_status";
+import { ViewerPresence, type XrVisibility } from "./state/viewer_presence";
+import {
+  initialVoiceStyle,
+  llmStageHint,
+  voicePipelineFields,
+  voiceStyleFromAck,
+  voiceStyleReducer,
+  type VoiceStyleAction,
+  type VoiceStyleDefaults,
+  type VoiceStyleState
+} from "./state/voice_style";
+import { createLoopGuard } from "./diag/loop_guard";
+import { createClientJournal } from "./diag/client_journal";
+import { isPageStale, readPageBuild } from "./diag/page_build";
+import { StaleReloader, type ReloadDeps } from "./state/stale_reload";
 import {
   parseTarsStateEvent,
   type TarsStage,
@@ -167,6 +188,26 @@ interface BootstrapOptions {
    * сюда мок-робота. В проде не задаётся: Connection берёт globalThis.WebSocket.
    */
   WebSocketCtor?: ConnectionOptions["WebSocketCtor"];
+  /**
+   * Имя сборки страницы (#5721). Не задано — берётся из документа (`<meta name="rob-box-build">`, его ставит
+   * vite). Симулятор подставляет своё, чтобы показать ячейку «СБОРКА старая» без второй сборки клиента.
+   */
+  pageBuild?: string | null;
+  /**
+   * Чем страница проверяет консоль и перезагружается (#5735). Не задано — запрос своего адреса мимо кэша и
+   * `location.reload()`. Симулятор подставляет своё: перезагружать его незачем, а показать, что страница
+   * перезагрузилась бы, нужно.
+   */
+  pageReload?: Pick<ReloadDeps, "fetchPage" | "reload">;
+}
+
+/** sessionStorage, если доступен: отметка «на эту сборку уже перезагружалась» живёт, пока жива вкладка. */
+function tabStorage(): ReloadDeps["storage"] {
+  try {
+    return typeof window !== "undefined" && window.sessionStorage ? window.sessionStorage : null;
+  } catch {
+    return null;
+  }
 }
 
 export function bootstrap(opts: BootstrapOptions): {
@@ -182,9 +223,48 @@ export function bootstrap(opts: BootstrapOptions): {
   readonly scene: THREE.Scene;
   /** Счётчики заливок текстур (issue #5539): сколько залито и сколько — посреди кадра. */
   uploadStats(): BridgeUploadStats;
+  /** Сколько программ шейдеров собрано у рендерера (issue #5805): после первых секунд сеанса число должно стоять. */
+  shaderPrograms(): number;
   dispose(): void;
 } {
   const url = opts.url ?? deriveWsUrl();
+  // «Чёрный ящик» страницы (issue #5672): события клиента лежат в localStorage и уходят серверу при входе и раз в
+  // десять секунд (flushJournal) — в том числе записи прошлой загрузки страницы и времени без связи. Консоль
+  // браузера в шлеме без кабеля не прочитать; по этим строкам в журнале сервера видно, что делала страница.
+  const journal = createClientJournal({ storage: browserStorage() });
+  journal.note(`страница открыта: клиент ${CLIENT_VERSION}, ${navigator.userAgent}`);
+  // Имя сборки страницы (#5721): в журнал, в HELLO и для сверки с той сборкой, которую отдаёт консоль. Страница в
+  // шлеме живёт сутками, консоль за это время меняют — по имени видно, что открыто в шлеме.
+  const pageBuild = opts.pageBuild !== undefined ? opts.pageBuild : readPageBuild(document);
+  journal.note(`сборка страницы: ${pageBuild ?? "без имени"}`);
+  let pageStale = false;
+  // Сборка клиента, которую консоль назвала в последнем WELCOME (#5735: на неё устаревшая страница перезагрузится).
+  let consoleBuildNamed: string | null = null;
+  // Сервер прежней сборки команды `client_journal` не знает и отвечает на неё ошибкой — тогда журнал не шлём.
+  let journalAccepted = true;
+  // В сводку клиента (`client_report`): ошибок страницы с её загрузки и сколько раз сервер сказал WELCOME.
+  let clientErrorsTotal = 0;
+  let welcomesTotal = 0;
+  function noteClientError(text: string): void {
+    clientErrorsTotal += 1;
+    journal.note(text);
+  }
+  const onWindowError = (ev: ErrorEvent): void => {
+    const file = (ev.filename ?? "").split("/").pop() ?? "";
+    noteClientError(`ошибка страницы: ${ev.message} (${file}:${ev.lineno ?? 0})`);
+  };
+  const onUnhandledRejection = (ev: PromiseRejectionEvent): void => {
+    noteClientError(`ошибка страницы (promise): ${String(ev.reason)}`);
+  };
+  const onPageHide = (): void => {
+    journal.note("страница закрывается");
+    journal.flush();
+  };
+  const onDocumentVisibility = (): void => journal.note(`страница: ${document.visibilityState}`);
+  window.addEventListener("error", onWindowError);
+  window.addEventListener("unhandledrejection", onUnhandledRejection);
+  window.addEventListener("pagehide", onPageHide);
+  document.addEventListener("visibilitychange", onDocumentVisibility);
   // Состояние ПАНЕЛИ режимов (R14) — проекция того же STATE_UPDATE,
   // который разбирает AV-17. Отдельная переменная нужна лишь потому, что
   // у панели своя форма (teleop_floor/voice_floor c last_event), а не
@@ -334,10 +414,19 @@ export function bootstrap(opts: BootstrapOptions): {
   // входе в робот-голос; voice_mode_ack синхронизирует состояние.
   let pipelineSttOn: boolean | null = true;
   let pipelineLlmOn: boolean | null = false;
-  // Последние стиль/язык, ПОДТВЕРЖДЁННЫЕ сервером (voice_set_ack). Клик по
-  // чипу подсвечивает выбор оптимистично, до ответа робота; на nack панель
-  // обязана вернуться сюда, иначе оператор смотрит на ST:STREET@FR, которого
-  // на роботе нет (ADR-0018 — не показывать желаемое за действительное).
+  // Стиль и язык речи — две независимые оси (issue #5680, state/voice_style.ts): язык сам включает перевод, стиль
+  // накладывается поверх, а что делает LLM-ступень, из них следует. Здесь — выбор оператора; `pipelineLlmOn` выше
+  // повторяет `voiceStyle.llmOn` и бывает `null`, только когда сервер назвал режим, которого пульт не знает.
+  const voiceStyleDefaults: VoiceStyleDefaults = { language: DEFAULT_VOICE_LANGUAGE, style: DEFAULT_VOICE_PRESET };
+  let voiceStyle: VoiceStyleState = initialVoiceStyle(voiceStyleDefaults);
+  // Последний выбор, который подтвердил супервизор (voice_pipeline_ack): на отказ пульт возвращается к нему,
+  // иначе оператор смотрит на стиль и язык, которых на роботе нет (ADR-0018).
+  let ackedVoiceStyle: VoiceStyleState = voiceStyle;
+  // Сколько команд voice_pipeline ждут ответа. Ответ применяется, когда он на последнюю из них: два клика
+  // подряд — и подтверждение первого на мгновение вернуло бы на пульт прежний язык.
+  let voicePipelineAwaiting = 0;
+  // Последние стиль/язык, ПОДТВЕРЖДЁННЫЕ сервером (voice_set_ack). После ADR-0087 такие ответы не приходят;
+  // ветки ниже по файлу оставлены как были.
   let ackedPreset: VoicePreset | null = null;
   let ackedLanguage: VoiceLanguage | null = null;
 
@@ -347,50 +436,70 @@ export function bootstrap(opts: BootstrapOptions): {
     return pipelineLlmOn ? "llm_formalize" : "ttts_proxy";
   }
 
+  /** Показать на пульте выбор оператора и то, что из него следует для LLM-ступени. */
+  function showVoiceStyle(): void {
+    pipelineLlmOn = voiceStyle.llmOn;
+    bridge.voicePipeline.setCurrentPreset(voiceStyle.style);
+    bridge.voicePipeline.setCurrentLanguage(voiceStyle.language);
+    bridge.voicePipeline.setLlmOn(voiceStyle.llmOn);
+    bridge.voicePipeline.setLlmStage({
+      hint: llmStageHint(voiceStyle, voiceStyleDefaults, LANG_LABELS[voiceStyle.language]),
+      styleApplied: voiceStyle.llmOn || voiceStyle.style === null,
+      languageApplied: voiceStyle.llmOn || voiceStyle.language === voiceStyleDefaults.language
+    });
+    modeManager.setCurrentPreset(voiceStyle.style);
+    modeManager.setCurrentLanguage(voiceStyle.language);
+  }
+
+  /**
+   * Клик по стилю, языку, «Без стиля» или тумблеру LLM: новый выбор — на пульт и роботу.
+   *
+   * Роботу уходят две команды: `voice_mode` — если LLM-ступень включилась или выключилась (диалоговая нода слушает
+   * стиль и язык только в режиме `llm_formalize`), и `voice_pipeline` — что именно делать с репликой грипа.
+   */
+  function applyVoiceStyle(action: VoiceStyleAction): void {
+    const modeBefore = voiceModeForToggles();
+    voiceStyle = voiceStyleReducer(voiceStyle, action, voiceStyleDefaults);
+    // LLM работает по распознанному тексту: включённая ступень включает и STT.
+    if (voiceStyle.llmOn && pipelineSttOn !== true) {
+      pipelineSttOn = true;
+      bridge.voicePipeline.setSttOn(true);
+    }
+    showVoiceStyle();
+    const modeNow = voiceModeForToggles();
+    if (modeNow !== modeBefore) sendCmd({ cmd: "voice_mode", ts_ms: Date.now(), mode: modeNow });
+    sendVoicePipeline();
+  }
+
   /**
    * Шаг 4б (t_80e7aa1e, issue #1989): синхронизировать конфиг пайплайна
    * грипа на супервизоре. Это ЕДИНСТВЕННЫЙ канал смены стиля/языка
    * речи с панели пайплайна (ADR-0087, 2026-09-09): legacy AV-28
    * `set_voice` cmd с payload {preset, language} удалён из ws_server
    * вместе с подписками `/avatar/set_voice_preset|language` на
-   * супервизоре — канал был «честный no-op» после PR #2255, без
-   * владельца на `/dialogue/control`, и на каждый клик чипа
-   * отправлялся впустую.
+   * супервизоре.
    *
    * Что отправляется (см. buildVoicePipelineCmd): {llm_enabled, preset,
    * language} — точно та полезная нагрузка, что парсит
    * supervisor._on_grip_voice_pipeline. Сервер валидирует whitelist и
-   * публикует в /avatar/voice_pipeline.
+   * публикует в /avatar/voice_pipeline. Поля следуют из выбора оператора
+   * (voicePipelineFields): без стиля и на языке оператора — дословно, без
+   * стиля на другом языке — пресет перевода, со стилем — стиль на выбранном
+   * языке (issue #5680).
    *
-   * Зовётся из всех веток onPipelineAction, где меняется любое из
-   * (stt, llm, preset, language) — чтобы супервизор всегда имел
-   * актуальный snapshot панели. До этой правки (t_80e7aa1e) канал
-   * /avatar/voice_pipeline не имел автора и супервизор сидел на default
-   * «Без стиля», поэтому грип повторял дословно при любом выборе
-   * оператора.
+   * Зовётся при любой смене (stt, llm, стиль, язык) и при входе — чтобы
+   * супервизор всегда имел актуальный снимок пульта.
    */
   function sendVoicePipeline(): void {
-    const c = conn;
-    if (!c || disconnected) return;
-    // Снимок состояния панели для buildVoicePipelineCmd:
-    //   * llm_enabled = pipelineLlmOn (true=стилизуем, false=дословно);
-    //   * preset = modeManager.snapshot().currentPreset, причём если
-    //     llm=false — preset="" (грип не стилизует, см. supervisor_node.py:359);
-    //   * language = modeManager.snapshot().currentLanguage;
-    //   * sttOn идёт только в voice_pipeline cmd как «не трогает» —
-    //     этот канал про грип, STT-ступень управляется через voice_mode.
-    const snap = modeManager.snapshot();
-    const preset = pipelineLlmOn === false
-      ? ""
-      : (snap.currentPreset ?? DEFAULT_VOICE_PRESET);
-    const language = snap.currentLanguage ?? DEFAULT_VOICE_LANGUAGE;
+    if (!conn || disconnected) return;
+    const fields = voicePipelineFields(voiceStyle, voiceStyleDefaults);
     const cmd = buildVoicePipelineCmd({
       sttOn: pipelineSttOn === true,
-      llmOn: pipelineLlmOn === true,
-      preset: preset as VoicePresetId | "",
-      language: language as VoiceLanguage
+      llmOn: fields.llmOn,
+      preset: fields.preset,
+      language: fields.language
     });
-    c.send(cmd);
+    if (sendCmd(cmd)) voicePipelineAwaiting += 1;
   }
 
   /**
@@ -401,45 +510,35 @@ export function bootstrap(opts: BootstrapOptions): {
    *   off / прочее → неизвестно (показываем «…»).
    */
   function applyVoiceModeToPipeline(mode: string | undefined): void {
+    let llmOn: boolean | null;
     switch (mode) {
       case "passthrough":
         pipelineSttOn = false;
-        pipelineLlmOn = false;
+        llmOn = false;
         break;
       case "ttts_proxy":
         pipelineSttOn = true;
-        pipelineLlmOn = false;
+        llmOn = false;
         break;
       case "stt_llm":
       case "llm_formalize":
         pipelineSttOn = true;
-        pipelineLlmOn = true;
+        llmOn = true;
         break;
       default:
         pipelineSttOn = null;
-        pipelineLlmOn = null;
+        llmOn = null;
         break;
     }
     bridge.voicePipeline.setSttOn(pipelineSttOn);
-    bridge.voicePipeline.setLlmOn(pipelineLlmOn);
-  }
-
-  /**
-   * Выбор стиля/языка — настройка LLM-ступени. Чтобы робот реально
-   * перефразировал (а не повторял дословно), включить STT+LLM и перевести
-   * диалоговую ноду в `quest_llm_formalize` (иначе `voice_preset`/`language`
-   * ни на что не влияют при `voice_input_mode=quest_ttts`).
-   */
-  function ensureLlmFormalize(): void {
-    const c = conn;
-    const wasLlmOn = pipelineLlmOn === true;
-    pipelineLlmOn = true;
-    pipelineSttOn = true;
-    bridge.voicePipeline.setLlmOn(true);
-    bridge.voicePipeline.setSttOn(true);
-    if (c && !disconnected && !wasLlmOn) {
-      c.send({ cmd: "voice_mode", ts_ms: Date.now(), mode: "llm_formalize" });
+    if (llmOn === null) {
+      // Режим, которого пульт не знает: тумблер показывает «…», выбор оператора не трогаем.
+      pipelineLlmOn = null;
+      bridge.voicePipeline.setLlmOn(null);
+      return;
     }
+    voiceStyle = voiceStyleReducer(voiceStyle, { kind: "llm_ack", on: llmOn }, voiceStyleDefaults);
+    showVoiceStyle();
   }
 
   // HUD: подключаем help-toggle кнопку (если есть) к help overlay.
@@ -459,31 +558,22 @@ export function bootstrap(opts: BootstrapOptions): {
   // консоли (issues #5539, #5579): кадры, заливки текстур, пауза таймера ping.
   const renderReport = new RenderReportCollector();
 
+  // issue #5788: ширина видеопотока по размеру панели в кадре. Сцена считает её с первого кадра — раньше, чем
+  // создан менеджер подписок, поэтому до него значения ждут здесь.
+  const streamWidthsWaiting = new Map<string, number | null>();
+  let applyStreamWidth = (topic: string, maxWidth: number | null): void => {
+    streamWidthsWaiting.set(topic, maxWidth);
+  };
+
   const bridge = createCaptainBridge({
     canvas: opts.canvas,
     enableXr: true,
+    onStreamWidth: (topic, maxWidth) => applyStreamWidth(topic, maxWidth),
+    // `?cam_w=800` держит ширину на всех видеопотоках, `?cam_w=full` — кадр как есть (опыт в шлеме).
+    streamWidthOverride: parseStreamWidthOverride(typeof window !== "undefined" ? window.location.search : ""),
+    // issue #5663: вид окружения — из адреса (`?env=room` — прежняя комната).
+    surroundings: surroundingsFromSearch(typeof window !== "undefined" ? window.location.search : ""),
     onFrame: (nowMs, renderMs, stray) => renderReport.noteFrame(nowMs, renderMs, stray),
-    // Панель сменила стрим через меню (R10, closes #2236):
-    //   1) Шлём `stream_select` — мета-команду UI: сервер проверяет, что
-    //      топик есть в registry, и возвращает `stream_select_ack` с
-    //      kind/stream_id. До этого фикса клиент только менял локальный
-    //      стор панели и подписку, а серверный обработчик висел мёртвым
-    //      (ws_server.py:2149).
-    //   2) Подписываемся на новый топик (мета-команда может вернуть
-    //      `stream_id: null`, тогда SUBSCRIBE нужен; если уже подписаны —
-    //      идемпотентно, см. ws_server._on_subscribe).
-    //   3) Отписываемся от старого, если его больше никто не показывает.
-    onPanelTopicChange: (_panelId, oldTopic, newTopic) => {
-      // issue #3150: подписками владеет SubscriptionManager — новый топик
-      // наследует настройки слота (вкл/частота), SUBSCRIBE/UNSUBSCRIBE он
-      // шлёт сам, если сокет подключён.
-      const stillUsed = bridge.videoTopics().includes(oldTopic);
-      subs.replaceTopic(oldTopic, newTopic, stillUsed);
-      if (!conn || disconnected) return;
-      // Мета-команда: UI запросил смену активного стрима. sendCmd логирует
-      // и гасит исключение.
-      sendCmd({ cmd: "stream_select", topic: newTopic, ts_ms: Date.now() });
-    },
     // issue #3150: сброс раскладки (R) сменил топики панелей — менеджер
     // подписок переподписывается на новый набор (и снимает старые).
     onVideoTopicsReset: (topics) => subs.setVideoTopics(topics),
@@ -506,36 +596,23 @@ export function bootstrap(opts: BootstrapOptions): {
       if (!conn || disconnected) return;
       const cmd = supervisorActionToCmd(action, bridge.supervisorPanel);
       if (cmd === null) return;
-      conn.send(cmd);
+      sendCmd(cmd);
     },
     // Клик по панели голосового пайплайна (W6-2 / спека §3.6).
     onPipelineAction: (action) => {
       if (!conn || disconnected) {
-        // Нет соединения: оптимистичную подсветку откатываем к стора.
-        if (action.kind === "style_off") {
-          bridge.voicePipeline.setLlmOn(pipelineLlmOn);
-        } else if (action.kind === "preset") {
-          bridge.voicePipeline.setCurrentPreset(modeManager.snapshot().currentPreset);
-        } else if (action.kind === "lang") {
-          bridge.voicePipeline.setCurrentLanguage(modeManager.snapshot().currentLanguage);
-        }
+        // Нет связи: выбор не меняем — роботу его всё равно не передать; пульт показывает прежнее.
+        showVoiceStyle();
         return;
       }
       switch (action.kind) {
         case "stt": {
           pipelineSttOn = !pipelineSttOn;
           bridge.voicePipeline.setSttOn(pipelineSttOn);
-          conn.send({ cmd: "voice_mode", ts_ms: Date.now(), mode: voiceModeForToggles() });
+          sendCmd({ cmd: "voice_mode", ts_ms: Date.now(), mode: voiceModeForToggles() });
           // Шаг 4б (t_80e7aa1e): грип-пайплайн тоже должен знать про
-          // STT-тумблер. llm_enabled идёт от pipelineLlmOn, не от sttOn —
+          // STT-тумблер. llm_enabled идёт от выбора стиля и языка, не от sttOn —
           // см. сужение «стиль/язык грипа не зависят от STT» в buildVoicePipelineCmd.
-          sendVoicePipeline();
-          return;
-        }
-        case "llm": {
-          pipelineLlmOn = !pipelineLlmOn;
-          bridge.voicePipeline.setLlmOn(pipelineLlmOn);
-          conn.send({ cmd: "voice_mode", ts_ms: Date.now(), mode: voiceModeForToggles() });
           sendVoicePipeline();
           return;
         }
@@ -551,42 +628,26 @@ export function bootstrap(opts: BootstrapOptions): {
           }
           return;
         }
-        case "style_off": {
-          // «Без стиля» = выключить LLM-ступень: реплика уходит дословно,
-          // как сказал оператор. Это выход из режима переписывания, а не
-          // ещё один стиль — поэтому set_voice здесь не шлём вовсе.
-          if (pipelineLlmOn === false) return;
-          pipelineLlmOn = false;
-          bridge.voicePipeline.setLlmOn(false);
-          conn.send({ cmd: "voice_mode", ts_ms: Date.now(), mode: voiceModeForToggles() });
-          // Шаг 4б: уведомить супервизор, что пайплайн переведён в «Без стиля».
-          sendVoicePipeline();
+        // Стиль, язык, «Без стиля» и тумблер LLM — один выбор оператора (issue #5680): язык сам включает
+        // перевод, стиль накладывается поверх, тумблер выключает ступень, не стирая выбора.
+        case "llm":
+          applyVoiceStyle({ kind: "llm_toggle" });
           return;
-        }
-        case "preset": {
-          bridge.voicePipeline.setCurrentPreset(action.preset);
-          modeManager.setCurrentPreset(action.preset);
-          ensureLlmFormalize();
-          // Шаг 4б: новый пресет → новый llm_enabled=true + preset=<X>.
-          // ADR-0087: legacy `sendStyleChange` удалён — `voice_pipeline`
-          // единственный канал смены стиля/языка с панели.
-          sendVoicePipeline();
+        case "style_off":
+          applyVoiceStyle({ kind: "style_off" });
           return;
-        }
-        case "lang": {
-          bridge.voicePipeline.setCurrentLanguage(action.language);
-          modeManager.setCurrentLanguage(action.language);
-          ensureLlmFormalize();
-          // Шаг 4б: новый язык → новый language=<Y>, llm_enabled/preset
-          // не трогаем. ADR-0087: legacy `sendStyleChange` удалён —
-          // `voice_pipeline` единственный канал смены стиля/языка.
-          sendVoicePipeline();
+        case "preset":
+          applyVoiceStyle({ kind: "style", preset: action.preset });
           return;
-        }
+        case "lang":
+          applyVoiceStyle({ kind: "lang", language: action.language });
+          return;
       }
     }
   });
   bridge.initLayout();
+  // Пульт «ГОЛОС» с первого кадра показывает выбор оператора: без стиля, язык оператора, дословно.
+  showVoiceStyle();
   const stopRender = bridge.start();
   // Phase 2.1: load Captain Bridge CC0 environment (5 GLB + HDR).
   // Fail-soft — see captain_bridge.ts → loadEnvironment(). The procedural
@@ -619,6 +680,8 @@ export function bootstrap(opts: BootstrapOptions): {
 
   let conn: Connection | null = null;
   let disconnected = true;
+  // Разрыв связи глазами оператора в шлеме: строка на полосе статуса (issue #5672).
+  const linkStatus = createLinkStatus();
   // AV-19 (issue #1911, ADR-0028 §4.4): session_id нашей сессии.
   // WELCOME.teleop_floor_held_by — server_client_id ``quest:<uuid>``
   // (issue #2190), не голый session_id. Сверка — sameFloorClient.
@@ -641,6 +704,8 @@ export function bootstrap(opts: BootstrapOptions): {
   let supervisorState: SupervisorState | null = null;
   let supervisorMyClientId: string | null = null;
   let supervisorDegraded = false;
+  // #5817: узел консоли слышит робота, но не видит его службу руля и режимов (robot_status.supervisor_service).
+  let robotServiceMissing = false;
   // Кэш предыдущего floorLabel для teleop: чтобы зафиксировать переход
   // «my → other» и снять ARM (только на этом переходе).
   let prevTeleopLabel: FloorLabel = "unknown";
@@ -705,12 +770,10 @@ export function bootstrap(opts: BootstrapOptions): {
     if (on === wakeListenEnabled) return;
     wakeListenEnabled = on;
     voiceCapture.setWakeGate({ enabled: on, suppressed: !on ? true : false });
-    if (conn !== null && !disconnected) {
-      // Сервер должен знать: иначе мост продолжит публиковать «лишний»
-      // /avatar/wake_stream{state:active}, и наблюдатели (e2e-тесты,
-      // dashboard) зафиксируют активный wake там, где клиент его выключил.
-      conn.send({ cmd: on ? "voice_listen_start" : "voice_listen_stop", ts_ms: Date.now() });
-    }
+    // Сервер должен знать: иначе мост продолжит публиковать «лишний»
+    // /avatar/wake_stream{state:active}, и наблюдатели (e2e-тесты,
+    // dashboard) зафиксируют активный wake там, где клиент его выключил.
+    sendCmd({ cmd: on ? "voice_listen_start" : "voice_listen_stop", ts_ms: Date.now() });
   }
 
   /**
@@ -770,24 +833,103 @@ export function bootstrap(opts: BootstrapOptions): {
   const renderSubs = (): void => {
     const view = subs.view();
     bridge.renderStreams(view);
-    bridge.statusHud.setBandwidth(subs.totalKbps());
     // Выключенный видеопоток — заглушка на его экранах, а не замёрзший кадр.
     for (const t of bridge.videoTopics()) bridge.setVideoPlaceholder(t, videoPlaceholderLines(view, t));
   };
   subs.onChange(renderSubs);
   renderSubs();
-  const subsTicker = setInterval(() => subs.tick(Date.now()), 1000);
+  // issue #5788: теперь ширину есть куда нести. Строка в журнал — по ней в журнале консоли видно, какой размер
+  // выбрала страница в шлеме.
+  applyStreamWidth = (topic, maxWidth) => {
+    journal.note(`поток ${topic}: кадр ${maxWidth === null ? "как есть" : `не шире ${maxWidth}`}`);
+    subs.setMaxWidth(topic, maxWidth);
+  };
+  for (const [topic, maxWidth] of streamWidthsWaiting) applyStreamWidth(topic, maxWidth);
+  streamWidthsWaiting.clear();
+  // issue #5718: оператор не смотрит (шлем снят, страница в фоне) дольше 15 с — потоки для глаз не тянем с робота.
+  // Признаки приходят событиями, ожидание наступает по времени — поэтому сверка идёт и по событию, и по тику.
+  const presence = new ViewerPresence();
+  let xrVisibility: XrVisibility = null;
+  const syncPresence = (): void => {
+    const standby = presence.update(
+      { documentHidden: document.visibilityState === "hidden", xr: xrVisibility },
+      Date.now()
+    );
+    if (standby === subs.isStandby()) return;
+    subs.setStandby(standby);
+    journal.note(standby ? "ожидание: оператор не смотрит 15 с — потоки сняты" : "оператор вернулся — потоки возвращены");
+  };
+  document.addEventListener("visibilitychange", syncPresence);
+  // issue #5735: устаревшая страница перезагружается сама — только пока оператор не смотрит, связь есть и стик не
+  // взведён, и только убедившись, что консоль уже отдаёт новую сборку (state/stale_reload.ts). Сверка идёт по тику:
+  // и WELCOME новой консоли, и вход в ожидание, и снятие взвода она увидит не позже чем через секунду.
+  const staleReloader = new StaleReloader({
+    fetchPage:
+      opts.pageReload?.fetchPage ??
+      (async () => {
+        const response = await fetch(location.href, { cache: "no-store" });
+        return response.ok ? await response.text() : null;
+      }),
+    reload: opts.pageReload?.reload ?? (() => location.reload()),
+    storage: tabStorage(),
+    note: (text) => journal.note(text),
+    flushJournal: () => journal.flush()
+  });
+  const considerReload = (): void => {
+    void staleReloader.consider(
+      () => ({
+        stale: pageStale,
+        standby: subs.isStandby(),
+        connected: !disconnected,
+        armed,
+        pageBuild,
+        consoleBuild: consoleBuildNamed
+      }),
+      Date.now()
+    );
+  };
+  const subsTicker = setInterval(() => {
+    subs.tick(Date.now());
+    syncPresence();
+    considerReload();
+  }, 1000);
+  // Строка о связи на полосе статуса меняется со временем (секунды разрыва, срок «связь вернулась»):
+  // перерисовываем её по таймеру, пока она есть, и ещё раз, когда её не стало. В сеансе XR таймеры страницы идут.
+  let linkAlertShown = false;
+  const linkTicker = setInterval(() => {
+    const showing = linkStatus.alert(Date.now()) !== null;
+    if (showing || linkAlertShown) syncHudAlert();
+    linkAlertShown = showing;
+  }, 500);
 
   const reportTicker = setInterval(() => {
     const report = buildClientReport(renderReport, {
       uploadStats: () => bridge.uploadStats(),
       xrSnapshot: () => bridge.xrSnapshot(),
-      takePingGapMaxMs: () => conn?.takePingGapMaxMs() ?? 0
+      takePingGapMaxMs: () => conn?.takePingGapMaxMs() ?? 0,
+      errorsTotal: () => clientErrorsTotal,
+      reconnects: () => Math.max(0, welcomesTotal - 1),
+      programs: () => bridge.shaderPrograms()
     });
     // Окно закрывается каждые десять секунд и без связи: иначе первый отчёт
     // после переподключения описывал бы всё время разрыва.
     if (report) sendCmd(report);
+    flushJournal();
   }, REPORT_INTERVAL_MS);
+
+  /**
+   * Отдать серверу неотправленные записи журнала страницы, пачками. Пачка считается отданной, когда ушла в сокет;
+   * без связи записи ждут следующего входа.
+   */
+  function flushJournal(): void {
+    if (!journalAccepted) return;
+    for (let batches = 0; batches < 4; batches += 1) {
+      const batch = journal.takeBatch();
+      if (batch === null) return;
+      if (!sendCmd({ cmd: "client_journal", ts_ms: Date.now(), entries: batch.lines })) return;
+      journal.confirm(batch.through);
+    }
+  }
 
   const utteranceTicker = setInterval(() => {
     dispatchUtterance({ kind: "tick", atMs: Date.now() });
@@ -801,12 +943,11 @@ export function bootstrap(opts: BootstrapOptions): {
     const next: "none" | "radio" | "robot_voice" = robot ? "robot_voice" : radio ? "radio" : "none";
     if (next === voicePttMode) return;
     const prevMode = voicePttMode;
-    const c = conn;
-    const send = c !== null && !disconnected;
 
-    // Закрыть предыдущий PTT-режим.
-    if (voicePttMode !== "none" && send) {
-      c!.send({ cmd: "voice_ptt_stop", mode: voicePttMode, ts_ms: Date.now() });
+    // Закрыть предыдущий PTT-режим. Без связи команда не уходит (sendCmd): сеанс на сервере закрыт вместе с его
+    // рацией, а отпускание гриппа в эти секунды не должно ронять опрос контроллеров (issue #5672).
+    if (voicePttMode !== "none") {
+      sendCmd({ cmd: "voice_ptt_stop", mode: voicePttMode, ts_ms: Date.now() });
     }
     // Отпустили грипп робот-голоса — реплика ушла, дальше её ведёт робот
     // (стадия «отправлено» → «обрабатываю»). Рацию не трекаем: там нет ни
@@ -851,13 +992,9 @@ export function bootstrap(opts: BootstrapOptions): {
       // Стадия «запись»: панель показывает её сразу, не дожидаясь моста —
       // это единственный момент пути, о котором клиент знает точно.
       dispatchUtterance({ kind: "ptt_start", atMs: Date.now() });
-      if (send) {
-        c!.send({ cmd: "voice_mode", mode: voiceModeForToggles(), ts_ms: Date.now() });
-      }
+      sendCmd({ cmd: "voice_mode", mode: voiceModeForToggles(), ts_ms: Date.now() });
     }
-    if (send) {
-      c!.send({ cmd: "voice_ptt_start", mode: next, ts_ms: Date.now() });
-    }
+    sendCmd({ cmd: "voice_ptt_start", mode: next, ts_ms: Date.now() });
     // ADR-0055 / issue #1993 — локальный barge-in: обрываем проигрывание
     // ТАРС в шлем ДО отправки команды на сервер. Оператор должен услышать
     // тишину раньше, чем сервер обработает STOP и перестанет слать чанки
@@ -934,24 +1071,24 @@ export function bootstrap(opts: BootstrapOptions): {
   }
   // TTL сигналов истекает сам по себе (сервер `idle` может не прислать).
   const tarsActivityTicker = setInterval(syncTarsActivity, 500);
-  // Правая колонка рамки ТАРС 1 (#3253 Ш1): только то, что клиент реально
-  // знает. llm/tts/wake/тема/кто рядом клиенту не приходят (Ш3) — панель
-  // нарисует прочерк, ничего не выдумываем.
+  // Правая колонка рамки ТАРС 1 (#3253 Ш1): только то, что клиент реально знает, и словами оператора
+  // (state/bridge_words.ts, issue #5837). Раньше сюда шли имена из кода: CONNECTED, teleop my, avatar_present,
+  // none. Чего клиент не знает — панель рисует прочерк, ничего не выдумываем.
   let tarsLinkText: string | null = null;
   let tarsLastReplyAtMs: number | null = null;
-  // #3253 Ш3: tts/тема/рядом от сервера (tars_status); llm и wake сервер не
-  // шлёт — нет источника в графе, остаются прочерком.
+  // #3253 Ш3: модель, синтез, слова вызова, тема и «кто рядом» — от узла консоли (tars_status). Чего узел на
+  // роботе не слышал, того в событии нет.
   let tarsStatus: TarsStatusFields = {};
   function syncTarsInfo(): void {
     const sup = supervisorState;
     bridge.tars1Panel.setInfo({
       ...tarsStatus,
-      link: tarsLinkText,
+      link: linkWord(tarsLinkText),
       floor: sup
-        ? `teleop ${floorLabel(sup, "teleop", supervisorMyClientId)} · voice ${floorLabel(sup, "voice", supervisorMyClientId)}`
+        ? floorsLine(floorLabel(sup, "teleop", supervisorMyClientId), floorLabel(sup, "voice", supervisorMyClientId))
         : null,
-      mode: sup ? String(sup.mode) : null,
-      ptt: voicePttMode,
+      mode: sup ? modeTitle(String(sup.mode)) : null,
+      ptt: pttTitle(voicePttMode),
       lastReplyAt: tarsLastReplyAtMs === null ? null : formatClock(tarsLastReplyAtMs)
     });
   }
@@ -1003,15 +1140,20 @@ export function bootstrap(opts: BootstrapOptions): {
     }, APPLY_TIMEOUT_MS);
   }
 
-  /** Отправить команду, если сокет жив. `false` — не отправили. */
+  /**
+   * Отправить команду, если сокет жив. `false` — не отправили.
+   *
+   * Единственное место, где мостик зовёт `Connection.send`: команда без связи молча не уходит, а не роняет того,
+   * кто её послал, — цикл ввода, слушателя состояния или обработчик клика (issue #5672).
+   */
   function sendCmd(cmd: Parameters<Connection["send"]>[0]): boolean {
     if (!conn || disconnected) return false;
     try {
-      conn.send(cmd);
-      return true;
+      return conn.send(cmd);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn("[quest] send failed:", (err as Error).message, cmd);
+      noteClientError(`команда ${cmd.cmd} не ушла: ${(err as Error).message}`);
       return false;
     }
   }
@@ -1112,16 +1254,19 @@ export function bootstrap(opts: BootstrapOptions): {
     const type = (ev as { type?: string }).type;
     switch (type) {
       case "voice_list": {
-        const e = ev as { voices?: VoiceInfo[]; active_voice?: string; active_provider?: string };
+        const e = ev as { voices?: VoiceInfo[]; active_voice?: string; active_provider?: string; error?: string };
         dispatchTts({
           kind: "voice_list",
           voices: Array.isArray(e.voices) ? e.voices : [],
           activeVoice: e.active_voice ?? null,
-          activeProvider: e.active_provider ?? null
+          activeProvider: e.active_provider ?? null,
+          // Списка нет не из-за провайдера (issue #5831): меню скажет «робот не прислал список голосов».
+          error: typeof e.error === "string" && e.error ? e.error : null
         });
         // Активный голос сервера — единственный источник истины для
         // mode_manager и панели пайплайна (клиент своё значение не выдумывает).
-        if (typeof e.active_voice === "string") {
+        // Пустая строка — консоль голоса не знает: прежнюю подпись ею не стираем (issue #5831).
+        if (typeof e.active_voice === "string" && e.active_voice !== "") {
           modeManager.setCurrentVoice(e.active_voice);
           bridge.voicePipeline.setCurrentVoice(e.active_voice);
         }
@@ -1358,18 +1503,47 @@ export function bootstrap(opts: BootstrapOptions): {
   }
 
   /**
-   * Строка тревоги в таблице статуса. Молчание арбитра старше алёртов робота: они о роботе, которого консоль
-   * сейчас не слышит.
+   * Строка тревоги в таблице статуса — она одна, старшинство такое. Нет связи с консолью: без неё всё остальное на
+   * мостике устарело (issue #5672). Молчание арбитра старше алёртов робота: они о роботе, которого консоль сейчас
+   * не слышит. Следом — «служба руля не видна» (#5817): робот слышен, но руль с мостика не взять.
+   * «Связь вернулась» держится несколько секунд и уступает любой ошибке.
    */
   function syncHudAlert(): void {
+    const link = linkStatus.alert(Date.now());
+    if (link !== null && link.level === "error") {
+      bridge.statusHud.setAlert(link);
+      return;
+    }
     if (arbiterSilent) {
       bridge.statusHud.setAlert({ text: ARBITER_SILENT_ALERT, level: "error" });
       return;
     }
+    if (robotServiceMissing) {
+      bridge.statusHud.setAlert({ text: SERVICE_MISSING_ALERT, level: "error" });
+      return;
+    }
     const worst = alertToast.worstActive;
-    bridge.statusHud.setAlert(
-      worst ? { text: alertText(worst), level: worst.level === "error" ? "error" : "warn" } : null
-    );
+    if (worst !== null && worst.level === "error") {
+      bridge.statusHud.setAlert({ text: alertText(worst), level: "error" });
+      return;
+    }
+    if (link !== null) {
+      bridge.statusHud.setAlert(link);
+      return;
+    }
+    bridge.statusHud.setAlert(worst ? { text: alertText(worst), level: "warn" } : null);
+  }
+
+  /**
+   * Новый robot_status (или `null` — консоль больше не слышно). Вместе с таблицей обновляет тревогу «служба руля
+   * не видна» (#5817): она встаёт и гаснет по слову узла консоли.
+   */
+  function noteRobotStatus(status: RobotStatus | null): void {
+    bridge.setRobotStatus(status);
+    const missing = serviceMissing(status);
+    if (missing === robotServiceMissing) return;
+    robotServiceMissing = missing;
+    syncHudAlert();
   }
 
   /**
@@ -1464,14 +1638,18 @@ export function bootstrap(opts: BootstrapOptions): {
         url,
         subprotocol: SUBPROTOCOL,
         clientVersion: CLIENT_VERSION,
+        build: pageBuild,
         capabilities: ["webxr"],
         pin: opts.pin,
         WebSocketCtor: opts.WebSocketCtor
       },
       {
-        onStateChange: (state) => {
+        onStateChange: (state, info) => {
+          journal.note(info ? `связь: ${state} — ${info}` : `связь: ${state}`);
           if (state === "connected") {
             disconnected = false;
+            linkStatus.noteRestored(Date.now());
+            syncHudAlert();
             setStatus("CONNECTED", "connected");
             // Phase 2.3: ошибка прячется при восстановлении коннекта.
             watchdog.markConnected();
@@ -1479,11 +1657,9 @@ export function bootstrap(opts: BootstrapOptions): {
             // включённые потоки с их max_hz.
             const c = conn!;
             subs.attach({
-              subscribe: (topic, maxHz) => c.subscribe(topic, undefined, { maxHz }),
+              subscribe: (topic, maxHz, maxWidth) => c.subscribe(topic, undefined, { maxHz, maxWidth }),
               unsubscribe: (topic) => c.unsubscribe(topic)
             });
-            // Каталог стримов → меню выбора на панелях (R10).
-            conn!.requestStreamList();
             // AV-27: если picker открыт (например, разрыв случился при
             // открытом меню) — перезапрашиваем список: провайдер мог
             // смениться, а старый список после реконнекта не факт.
@@ -1491,7 +1667,7 @@ export function bootstrap(opts: BootstrapOptions): {
             // AV-28 §P7: запросить список голосов для панели пресетов.
             // Сервер ответит JSON_EVENT{type:"voice_list"} (voice_id+display_name)
             // и/или {type:"voice_presets"} (список пресетов+языков+дефолты).
-            conn!.send({ cmd: "list_voices", ts_ms: Date.now() });
+            sendCmd({ cmd: "list_voices", ts_ms: Date.now() });
             // Шаг 4б (t_80e7aa1e): первичная синхронизация конфига
             // пайплайна грипа с супервизором. До этой правки канал
             // /avatar/voice_pipeline не имел автора, и супервизор сидел
@@ -1501,18 +1677,32 @@ export function bootstrap(opts: BootstrapOptions): {
             sendVoicePipeline();
             opts.pinOverlay.classList.add("pin-overlay--hidden");
           } else if (state === "auth_failed") {
+            linkStatus.reset();
+            syncHudAlert();
             setStatus("WRONG PIN", "lost");
             opts.pinOverlay.classList.remove("pin-overlay--hidden");
             opts.pinError.hidden = false;
             // Если уже вошли в VR с неверным PIN — выходим обратно к форме.
             void exitVr();
           } else if (state === "reconnecting") {
+            // Связи нет с этой строки и до WELCOME: команды не уходят (sendCmd). Раньше флаг поднимался только в
+            // `closed`, и всё время переподключения мостик считал сокет живым (issue #5672).
+            disconnected = true;
+            // Первым делом — строка на полосе статуса и толчок в руку: в шлеме больше ничто о разрыве не скажет.
+            // Взведённому стику толчок даст снятие взвода ниже.
+            linkStatus.noteLost(Date.now());
+            syncHudAlert();
+            if (!armed) hapticCue("lost");
+            // Ответы прежнего сеанса на voice_pipeline уже не придут.
+            voicePipelineAwaiting = 0;
             setStatus("RECONNECTING…", "connecting");
             subs.detach();
             // #3151: статус nav-цели после разрыва — не факт (ADR-0018).
             bridge.nav.onDisconnected();
             // Старый RTT после разрыва — враньё: обнуляем до первого pong.
             bridge.statusHud.setRtt(null);
+            // То же с роботом: «на связи», заряд и ход сказала консоль, которой больше не слышно (#5768).
+            noteRobotStatus(null);
             // AV-19: руль принадлежал сеансу, которого больше нет. Взвод снимается, руль считается не нашим
             // до WELCOME.teleop_floor_held_by / STATE_UPDATE нового сеанса; после входа стик взводят заново.
             // Раньше FSM «оптимистично» считал руль своим и после переподключения слал twist без заявки (#5594).
@@ -1527,6 +1717,7 @@ export function bootstrap(opts: BootstrapOptions): {
             // Аналогично supervisor-state: после разрыва мы не знаем, кто
             // держит floor-ы → «неизвестно», не «свободно» (ADR-0018).
             supervisorMyClientId = null;
+            bridge.supervisorPanel.setSelfClientId(null);
             supervisorDegraded = false;
             prevTeleopLabel = "unknown";
             applySupervisorState(null);
@@ -1550,6 +1741,7 @@ export function bootstrap(opts: BootstrapOptions): {
             subs.detach();
             bridge.nav.onDisconnected(); // #3151
             bridge.statusHud.setRtt(null);
+            noteRobotStatus(null);
             disconnected = true;
             // AV-19: сброс FSM-state и тостов; взвод снимается вместе с сеансом.
             mySessionId = null;
@@ -1565,13 +1757,37 @@ export function bootstrap(opts: BootstrapOptions): {
             // устаревшие «Батарея 12%».
             alertToast.clear();
             arbiterSilent = false;
+            linkStatus.reset();
             syncHudAlert();
           }
         },
-        onWelcome: (sessionId, _serverTimeMs, welcomeHeldBy, welcomeArbiterSilent) => {
+        onWelcome: (sessionId, _serverTimeMs, welcomeHeldBy, welcomeArbiterSilent, consoleBuild) => {
+          // Журнал страницы: сеанс назван, и всё, что накопилось без связи и на прошлой загрузке, уходит серверу.
+          welcomesTotal += 1;
+          journal.note(`сеанс: ${sessionId.slice(0, 8)}`);
+          flushJournal();
+          // #5721: консоль отдаёт другую сборку клиента — страница устарела, правки появятся после перезагрузки.
+          // Оператор видит это ячейкой в таблице статуса; сама страница не перезагружается. Сверка стоит после
+          // отправки журнала: накопленное без связи уходит серверу, что бы ни случилось дальше.
+          const stale = isPageStale(pageBuild, consoleBuild);
+          consoleBuildNamed = consoleBuild;
+          if (stale !== pageStale) {
+            pageStale = stale;
+            bridge.statusHud.setPageStale(stale);
+            journal.note(
+              stale
+                ? `страница устарела: её сборка ${pageBuild}, консоль отдаёт ${consoleBuild}`
+                : consoleBuild === null
+                  ? "консоль свою сборку не назвала: сверить страницу не с чем"
+                  : "сборка страницы снова та же, что отдаёт консоль"
+            );
+            flushJournal();
+          }
           // AV-19: session_id — uuid; держатель floor — ``quest:<uuid>``.
           mySessionId = sessionId;
           supervisorMyClientId = questServerClientId(sessionId);
+          // Пульт «РЕЖИМЫ» узнаёт свой номер тут же: без него он писал «у quest:…» про свой руль (#5840).
+          bridge.supervisorPanel.setSelfClientId(supervisorMyClientId);
           if (welcomeArbiterSilent) {
             // #5621: консоль не слышит арбитр робота. Пустое поле держателя тут не «руль свободен»:
             // руль неизвестен, и заявка на него не уходит, пока не придёт STATE_UPDATE.
@@ -1636,7 +1852,7 @@ export function bootstrap(opts: BootstrapOptions): {
             return;
           }
           if (topic === "robot_status") {
-            bridge.setRobotStatus(parseRobotStatus(payload));
+            noteRobotStatus(parseRobotStatus(payload));
             return;
           }
           if (topic === "voice_state") {
@@ -1661,11 +1877,6 @@ export function bootstrap(opts: BootstrapOptions): {
         onRtt: (rttMs) => {
           bridge.statusHud.setRtt(rttMs);
           renderReport.noteRtt(rttMs);
-        },
-        onStreamList: (items) => {
-          bridge.setAvailableStreams(
-            items.map((it) => ({ topic: it.topic, description: it.description }))
-          );
         },
         onSupervisorState: (state) => {
           // #5621: STATE_UPDATE и есть знак, что консоль слышит арбитр.
@@ -1732,19 +1943,15 @@ export function bootstrap(opts: BootstrapOptions): {
             if (Array.isArray(p.languages) && p.languages.length > 0) {
               bridge.voicePipeline.setLanguages(p.languages);
             }
-            // Дефолт сервера имеет приоритет над локальным fallback.
-            const srvPreset =
-              p.default_preset ?? modeManager.snapshot().currentPreset;
-            const srvLang =
-              p.default_language ?? modeManager.snapshot().currentLanguage;
-            if (srvPreset) {
-              bridge.voicePipeline.setCurrentPreset(srvPreset);
-              modeManager.setCurrentPreset(srvPreset);
+            // Дефолты сервера — это язык оператора и стиль, который включает тумблер LLM, когда оператор ещё
+            // ничего не выбирал. Самого выбора они не меняют: стиль и язык выбирает оператор (issue #5680).
+            if (p.default_preset && (PRESET_ORDER as readonly string[]).includes(p.default_preset)) {
+              voiceStyleDefaults.style = p.default_preset;
             }
-            if (srvLang) {
-              bridge.voicePipeline.setCurrentLanguage(srvLang);
-              modeManager.setCurrentLanguage(srvLang);
+            if (p.default_language && (LANG_ORDER as readonly string[]).includes(p.default_language)) {
+              voiceStyleDefaults.language = p.default_language;
             }
+            showVoiceStyle();
             bridge.voicePipeline.setLoading(false);
             return;
           }
@@ -1794,39 +2001,24 @@ export function bootstrap(opts: BootstrapOptions): {
           // ack → синхронизируем modeManager/UI с тем, что супервизор
           // реально применил (полезно, если сервер дропнул/изменил поля).
           if (type === "voice_pipeline_ack") {
-            const ack = event as {
-              llm_enabled?: boolean;
-              preset?: string;
-              language?: string;
-            };
-            // llm_enabled false → панель должна показать «Без стиля».
-            // Меняем только LLM-тумблер; preset/language обрабатываются
-            // симметрично voice_set_ack выше.
-            if (typeof ack.llm_enabled === "boolean") {
-              pipelineLlmOn = ack.llm_enabled;
-              bridge.voicePipeline.setLlmOn(ack.llm_enabled);
-            }
-            // preset: только если пришёл whitelist-валидный (пустая строка
-            // для «Без стиля» — допустима).
-            if (typeof ack.preset === "string") {
-              const stylePreset =
-                ack.preset === "" || (PRESET_ORDER as readonly string[]).includes(ack.preset)
-                  ? (ack.preset as "" | VoicePresetId)
-                  : null;
-              if (stylePreset !== null) {
-                modeManager.setCurrentPreset(stylePreset as VoicePreset);
-                bridge.voicePipeline.setCurrentPreset(stylePreset as VoicePreset);
-              }
-            }
-            if (typeof ack.language === "string") {
-              modeManager.setCurrentLanguage(ack.language as VoiceLanguage);
-              bridge.voicePipeline.setCurrentLanguage(ack.language as VoiceLanguage);
-            }
+            voicePipelineAwaiting = Math.max(0, voicePipelineAwaiting - 1);
+            // Ответ на команду, после которой оператор успел кликнуть ещё: ждём ответа на последнюю.
+            if (voicePipelineAwaiting > 0) return;
+            // Пульт показывает то, что супервизор применил: пресет перевода — это «без стиля» с языком,
+            // выключенная ступень выбора оператора не стирает (voiceStyleFromAck).
+            voiceStyle = voiceStyleFromAck(
+              voiceStyle,
+              event as { llm_enabled?: unknown; preset?: unknown; language?: unknown },
+              voiceStyleDefaults,
+              PRESET_ORDER,
+              LANG_ORDER
+            );
+            ackedVoiceStyle = voiceStyle;
+            showVoiceStyle();
             return;
           }
-          // Шаг 4б: сервер отказал в конфиге пайплайна → откатываем
-          // оптимистичный апдейт UI к последнему snapshot'у modeManager.
-          // Это симметрично voice_set_nack (см. блок выше).
+          // Шаг 4б: сервер отказал в конфиге пайплайна → пульт возвращается к
+          // последнему выбору, который супервизор подтвердил (ackedVoiceStyle).
           if (type === "voice_pipeline_nack") {
             const nack = event as { reason?: string };
             // eslint-disable-next-line no-console
@@ -1834,10 +2026,10 @@ export function bootstrap(opts: BootstrapOptions): {
               "[quest] voice_pipeline_nack:",
               nack.reason ?? "(no reason)"
             );
-            const snap = modeManager.snapshot();
-            bridge.voicePipeline.setCurrentPreset(snap.currentPreset);
-            bridge.voicePipeline.setCurrentLanguage(snap.currentLanguage);
-            bridge.voicePipeline.setLlmOn(pipelineLlmOn);
+            // Пульт возвращается к последнему выбору, который супервизор подтвердил.
+            voicePipelineAwaiting = Math.max(0, voicePipelineAwaiting - 1);
+            voiceStyle = ackedVoiceStyle;
+            showVoiceStyle();
             errorOverlay.show(
               "Не удалось обновить пайплайн",
               nack.reason ?? "Сервер отклонил запрос"
@@ -1967,10 +2159,23 @@ export function bootstrap(opts: BootstrapOptions): {
           syncHudAlert();
         },
         onError: (code, message) => {
-          if (code === "AUTH_FAIL") return;
+          if (code === "AUTH_FAIL") {
+            journal.note("PIN отвергнут сервером");
+            return;
+          }
+          if (code === "UNKNOWN_COMMAND" && message.includes("client_journal")) {
+            journalAccepted = false;
+            return;
+          }
+          if (code === "INTERNAL") noteClientError(`ошибка клиента: ${message}`);
+          else if (code !== "RECONNECT") journal.note(`ошибка сервера ${code}: ${message}`);
           if (code === "RECONNECT") {
+            journal.note(`вход заново: ${message}`);
             // eslint-disable-next-line no-console
             console.warn("[quest] reconnect:", message);
+            // Назначена очередная попытка входа: её номер — на полосе статуса.
+            linkStatus.noteAttempt(Date.now());
+            syncHudAlert();
             return;
           }
           // eslint-disable-next-line no-console
@@ -2032,6 +2237,10 @@ export function bootstrap(opts: BootstrapOptions): {
       case "streams_panel":
         bridge.toggleConsole("streams");
         break;
+      // #5766: план этажа на экране-стене; в VR — вкладка «ПЛАН ЭТАЖА» в углу экрана.
+      case "floor_plan":
+        bridge.wallPlan.toggle();
+        break;
     }
   });
 
@@ -2092,7 +2301,7 @@ export function bootstrap(opts: BootstrapOptions): {
     armRequestedAtMs = null;
     fsm.setDeadman(false);
     const stop = fsm.tick(Date.now(), true);
-    if (stop && conn && !disconnected) conn.send(stop.cmd);
+    if (stop) sendCmd(stop.cmd);
     bridge.setControllerActive(false);
     modeManager.setTeleopState("disarmed");
     // Пояснение есть — взвод снят не кликом оператора; свой клик откликом не сопровождается.
@@ -2108,9 +2317,7 @@ export function bootstrap(opts: BootstrapOptions): {
   function releaseFloorAndDisarm(): void {
     const floorIsOursOrRequested = fsm.hasFloor() || armRequestedAtMs !== null;
     disarmLocally(null);
-    if (floorIsOursOrRequested && conn && !disconnected) {
-      conn.send({ cmd: "avatar_release_floor", ts_ms: Date.now(), kind: "teleop" });
-    }
+    if (floorIsOursOrRequested) sendCmd({ cmd: "avatar_release_floor", ts_ms: Date.now(), kind: "teleop" });
   }
 
   function pollXrControllers(): void {
@@ -2157,9 +2364,7 @@ export function bootstrap(opts: BootstrapOptions): {
         if (decision.action === "acquire_then_arm") {
           // Заявка на свободный руль. hasFloor не поднимаем: twist ждёт подтверждения арбитра
           // (STATE_UPDATE), плитка до него показывает «ЖДУ РУЛЬ». require_teleop_floor не трогаем.
-          if (conn && !disconnected) {
-            conn.send({ cmd: "avatar_acquire_floor", ts_ms: Date.now(), kind: "teleop" });
-          }
+          sendCmd({ cmd: "avatar_acquire_floor", ts_ms: Date.now(), kind: "teleop" });
           armRequestedAtMs = Date.now();
         }
         armed = true;
@@ -2175,7 +2380,7 @@ export function bootstrap(opts: BootstrapOptions): {
     fsm.setAngular(angular);
     bridge.setControllerActive(armed);
     if (emergency && !xrEmergencyWasPressed && conn && !disconnected) {
-      conn.send(fsm.triggerEmergency("controller_b"));
+      sendCmd(fsm.triggerEmergency("controller_b"));
       // B/Y — жёсткий стоп: локально дизармимся, HUD отражает реальность.
       armed = false;
       armRequestedAtMs = null;
@@ -2195,16 +2400,16 @@ export function bootstrap(opts: BootstrapOptions): {
         window as unknown as { __questDesktopTeleop?: { consumeEmergency(): boolean } }
       ).__questDesktopTeleop;
       if (teleopHandle?.consumeEmergency()) {
-        conn.send(fsm.triggerEmergency("ui_button"));
+        sendCmd(fsm.triggerEmergency("ui_button"));
       }
       const out = fsm.tick(Date.now());
-      if (out) conn.send(out.cmd);
+      if (out) sendCmd(out.cmd);
       // AV-19: relay teleop_heartbeat 10 Гц пока FSM в armed (== ARM+floor).
       // Источник живости — клиент; сервер не генерирует heartbeat-ы сам
       // (иначе dead-man теряет смысл). Шлём через общий tick, чтобы
       // пользоваться одним event-loop и не плодить setInterval.
       const hb = fsm.heartbeatCmd(Date.now());
-      if (hb) conn.send(hb);
+      if (hb) sendCmd(hb);
     }
     pollXrControllers();
     // Стик взведён, а руля нет: либо заявка ждёт ответа, либо руль пропал без объяснения. Ждём подтверждения
@@ -2216,16 +2421,36 @@ export function bootstrap(opts: BootstrapOptions): {
     syncArmHud();
   }
 
+  // Стражи шагов цикла ввода (issue #5672). Оба цикла — на экране и в шлеме — назначают следующий кадр первой
+  // строкой и выполняют шаги через стражей: исключение в одном шаге не останавливает ни цикл, ни соседние шаги.
+  // Раньше следующий кадр назначался последней строкой, и одно исключение в опросе контроллеров оставляло оператора
+  // в шлеме с замершими лучами до перезагрузки страницы.
+  const guardOptions = {
+    onFault: (): void => {
+      clientErrorsTotal += 1;
+    },
+    log: (line: string, err: unknown): void => {
+      // eslint-disable-next-line no-console
+      console.error(line, err);
+      journal.note(line.replace("[quest] ", ""));
+    }
+  };
+  const inputGuards = {
+    teleop: createLoopGuard("руль и кнопки", guardOptions),
+    navAim: createLoopGuard("прицел цели", guardOptions),
+    pointer: createLoopGuard("луч указателя", guardOptions)
+  };
+
   function teleopLoop(): void {
+    requestAnimationFrame(teleopLoop);
     const now = performance.now();
     if (now - lastTickTs >= 33) {
       lastTickTs = now;
-      tickTeleop();
+      inputGuards.teleop.run(tickTeleop);
     }
     // В immersive-vr этот цикл заморожен, указатель там тикает из
     // XR-кадра (ниже) — здесь только desktop-мышь.
-    if (!xr.isActive()) bridge.updatePointer(desktopPointer.poll());
-    requestAnimationFrame(teleopLoop);
+    if (!xr.isActive()) inputGuards.pointer.run(() => bridge.updatePointer(desktopPointer.poll()));
   }
   requestAnimationFrame(teleopLoop);
 
@@ -2252,6 +2477,19 @@ export function bootstrap(opts: BootstrapOptions): {
   async function enterVr(): Promise<void> {
     try {
       const session = await xr.requestSession("immersive-vr");
+      journal.note("XR: сеанс начат");
+      xrVisibility = (session.visibilityState as XrVisibility) ?? "visible";
+      syncPresence();
+      session.addEventListener("end", () => {
+        journal.note("XR: сеанс закончен");
+        xrVisibility = null;
+        syncPresence();
+      });
+      session.addEventListener("visibilitychange", () => {
+        journal.note(`XR: видимость ${session.visibilityState}`);
+        xrVisibility = (session.visibilityState as XrVisibility) ?? "visible";
+        syncPresence();
+      });
       xr.bindSession(session);
       // refetch input sources каждый раз при добавлении/удалении контроллеров.
       session.addEventListener("inputsourceschange", () => {
@@ -2268,18 +2506,20 @@ export function bootstrap(opts: BootstrapOptions): {
       );
       const xrFrame = (_time: DOMHighResTimeStamp, frame: XRFrame): void => {
         if (!xr.isActive()) return;
-        tickTeleop();
-        pollXrNavAim();
-        // Луч указателя — из targetRaySpace активного контроллера.
-        bridge.updatePointer(
-          refSpace ? xrPointer.ray(frame, refSpace, xrInputSources) : null
-        );
+        // Следующий кадр — до шагов (см. inputGuards).
         xrRafId = session.requestAnimationFrame(xrFrame);
+        inputGuards.teleop.run(tickTeleop);
+        inputGuards.navAim.run(pollXrNavAim);
+        // Луч указателя — из targetRaySpace активного контроллера.
+        inputGuards.pointer.run(() =>
+          bridge.updatePointer(refSpace ? xrPointer.ray(frame, refSpace, xrInputSources) : null)
+        );
       };
       xrRafId = session.requestAnimationFrame(xrFrame);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn("[quest] requestSession failed:", err);
+      journal.note(`XR: вход не удался — ${String(err)}`);
     }
   }
 
@@ -2339,6 +2579,7 @@ export function bootstrap(opts: BootstrapOptions): {
     getWalkPose: () => desktopWalk.getPose(),
     scene: bridge.scene,
     uploadStats: () => bridge.uploadStats(),
+    shaderPrograms: () => bridge.shaderPrograms(),
     dispose(): void {
       document.removeEventListener("keydown", onHotKey);
       stopRender();
@@ -2356,6 +2597,13 @@ export function bootstrap(opts: BootstrapOptions): {
       clearInterval(utteranceTicker);
       clearInterval(reportTicker);
       clearInterval(subsTicker);
+      clearInterval(linkTicker);
+      window.removeEventListener("error", onWindowError);
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onDocumentVisibility);
+      document.removeEventListener("visibilitychange", syncPresence);
+      journal.flush();
       clearInterval(tarsActivityTicker);
       clearApplyTimeout();
       previewSink.dispose();

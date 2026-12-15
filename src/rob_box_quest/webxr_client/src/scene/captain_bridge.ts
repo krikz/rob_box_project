@@ -3,12 +3,23 @@
 import * as THREE from "three";
 import { LidarOverlay } from "./lidar_overlay";
 import { createFloorOverlay, type FloorOverlayHandle } from "./floor_overlay";
+import {
+  PANEL_VIEW_INSET_XR_DEG,
+  PanelViewGate,
+  StreamWidthSelector,
+  type PanelInView,
+  type StreamPanelView,
+  type StreamWidthOverride
+} from "./video_lod";
 import { VideoPanel } from "./video_panel";
+import { MAP_AREA_TARGET_ID } from "./map_panel";
+import { createWallPlan, type WallPlanHandle } from "./wall_plan";
 import { PanelManager } from "./panel_manager";
 import {
   applyLayout,
   createLayoutSaver,
   parseLayout,
+  restrictPanelTopics,
   serializeLayout,
   PANEL_LAYOUT_STORAGE_KEY,
   type LayoutStorage
@@ -17,13 +28,21 @@ import { FpsMeter } from "./fps_meter";
 import { readXrSnapshot, type XrSnapshot } from "../diag/xr_snapshot";
 import { handRenderLoopToXr, isStrayRender, takeRenderLoopFromXr } from "./xr_render_loop";
 import { createBridgeShell, type HudBezelRect } from "./bridge_shell";
+import {
+  DEFAULT_SURROUNDINGS,
+  OPEN_CAMERA_FAR_M,
+  OPEN_FOG,
+  createBridgeBackdrop,
+  type BridgeBackdropHandle,
+  type BridgeSurroundings
+} from "./bridge_backdrop";
 import { createStatusHud, type RobotStatus, type StatusHud } from "./status_hud";
 import { PointerSystem, type PointerRay } from "../interaction/pointer";
 import { createPointerBeam, type PointerBeamHandle } from "../interaction/pointer_beam";
 import { resizeSize } from "../interaction/pointer_math";
-import { createNavLayer, type NavLayerHandle } from "../nav/nav_layer";
+import { createNavLayer, type NavLayerHandle, type NavPlan } from "../nav/nav_layer";
+import { gridRect } from "../nav/map_panel_view";
 import type { NavCancelCmd, NavGoalCmd } from "../wire/protocol_generated";
-import { createStreamMenu, topicFromTargetId, type StreamMenuHandle, type StreamMenuRow } from "./stream_menu";
 import { createTtsPickerMenu, TTS_MENU_HEIGHT_M, type TtsPickerMenuHandle } from "./tts_picker_menu";
 import {
   CONSOLE_DRAG_MIN_Y_M,
@@ -52,7 +71,8 @@ import {
   type StreamsPanelHandle
 } from "./streams_panel";
 import type { SubscriptionsView } from "../state/subscription_manager";
-import { armNoteLines, type ArmHudState } from "../state/supervisor_state";
+import { ARM_HUD_TITLE, ARM_HUD_WORDS, armNoteLines, type ArmHudState } from "../state/supervisor_state";
+import { streamTitle } from "../state/bridge_words";
 import {
   createVoicePipelinePanel,
   parsePipelineTargetId,
@@ -67,6 +87,8 @@ import {
   loadBridgeAssets,
   placeOnFloor,
   fitScreenFrame,
+  countShaderPrograms,
+  precompileHidden,
   BRIDGE_SCREEN_FACE,
   type BridgeAssetHandle,
 } from "./bridge_assets";
@@ -123,6 +145,19 @@ const SCREEN_FRAME_MAX_METALNESS = 0.35;
 // `camera_oak_color` сюда не берём — это тот же сенсор, что и на
 // экране-стене (registry: 0x1001 через ROS vs 0x1003 через depthai).
 export const SIDE_PANEL_TOPICS = ["camera_oak_depth"] as const;
+
+/**
+ * Потоки, которые могли остаться в сохранённой раскладке боковых панелей (issue #5750): до 14.12.2026 панель
+ * открывала меню со всеми видеопотоками консоли, и выбранный поток сохранялся вместе с местом панели. По этому
+ * списку раскладку читаем; на панель при этом возвращается её собственный поток (`restrictPanelTopics`).
+ */
+export const STORED_PANEL_TOPICS: ReadonlySet<string> = new Set([
+  "camera_rear",
+  "camera_front",
+  "camera_oak_color",
+  "camera_oak_depth",
+  "camera_ceiling"
+]);
 
 // Углы боковых панелей. Фронт до ±88° занят экраном-стеной и крыльями
 // TARS (tarsWingSectorDeg), поэтому depth стоит справа ЗА крылом TARS2:
@@ -268,8 +303,13 @@ export const HUD_STRIP_SLOTS = {
 /** Канвас плитки TELEOP, px; спрайт — HUD_STRIP_SLOTS.arm. Пропорции те же, что у индикатора голоса. */
 export const ARM_HUD_CANVAS_W = 512;
 export const ARM_HUD_CANVAS_H = 240;
-/** Кегль состояния (DISARM / ЖДУ РУЛЬ / ARM), px канваса — 24 dmm с места оператора. */
+/** Кегль состояния (ВЫКЛ / ЖДУ РУЛЬ / ВКЛ), px канваса — 24 dmm с места оператора. */
 export const ARM_HUD_STATE_PX = 72;
+/**
+ * Кегль подписи плитки («УПРАВЛЕНИЕ»), px канваса — 20 dmm. Раньше подпись шла в 30 px (10 dmm) и в шлеме не
+ * читалась; слово «ВЫКЛ» без неё не говорит, что выключено (issue #5837).
+ */
+export const ARM_HUD_LABEL_PX = 60;
 /** Кегль пояснения, px канваса — 21 dmm; норма текста — от 20 (console_layout.dmm). */
 export const ARM_HUD_NOTE_PX = 64;
 /** Поля текста: слева (за цветной меткой) и справа, px. */
@@ -277,7 +317,7 @@ export const ARM_HUD_TEXT_X = 44;
 export const ARM_HUD_TEXT_RIGHT_PAD = 16;
 
 export interface ArmHudLayout {
-  /** Центр подписи слота «TELEOP» по Y; null — подпись убрана, место занято пояснением. */
+  /** Центр подписи плитки («УПРАВЛЕНИЕ») по Y; null — подпись убрана, место занято пояснением. */
   labelY: number | null;
   /** Центр строки состояния по Y. */
   stateY: number;
@@ -288,8 +328,8 @@ export interface ArmHudLayout {
 /**
  * Где на плитке TELEOP стоят строки (центры по Y, px канваса).
  *
- * Без пояснения — подпись слота и состояние, как у индикатора голоса. С пояснением подпись уступает место:
- * состояние и строки причины идут кеглем, который в шлеме читается (#5550). Пояснение бывает только при DISARM
+ * Без пояснения — подпись плитки и состояние, как у плитки диалога. С пояснением подпись уступает место:
+ * состояние и строки причины идут кеглем, который в шлеме читается (#5550). Пояснение бывает только при «ВЫКЛ»
  * и держится пять секунд — плитку в это время узнают по месту.
  */
 export function armHudLayout(noteLines: number): ArmHudLayout {
@@ -320,11 +360,6 @@ export function hudStripBezel(): HudBezelRect {
 export interface CaptainBridgeOptions {
   canvas: HTMLCanvasElement;
   enableXr?: boolean;
-  /**
-   * Панель сменила топик через меню выбора стрима (R10). Клиент сам
-   * решает, что делать с подписками: сцена про WSS ничего не знает.
-   */
-  onPanelTopicChange?(panelId: string, oldTopic: string, newTopic: string): void;
   /**
    * Сброс раскладки (R) пересоздал панели с топиками по умолчанию — набор
    * видеотопиков сцены мог поменяться целиком (#3150: менеджер подписок
@@ -377,6 +412,12 @@ export interface CaptainBridgeOptions {
    */
   environmentBaseUrl?: string | null;
   /**
+   * Вид окружения (issue #5663): открытое пространство («void», «stars»,
+   * «blackhole») или прежняя комната со стенами («room»). По умолчанию —
+   * `DEFAULT_SURROUNDINGS`.
+   */
+  surroundings?: BridgeSurroundings;
+  /**
    * AV-25: layout-store. Если не передавать — используется window.localStorage.
    * Для unit-тестов инжектится in-memory store. `null` отключает persist
    * (например, для тестов, которые не должны трогать реальный storage).
@@ -393,6 +434,13 @@ export interface CaptainBridgeOptions {
    * цикл XR. Для сводки `client_report` (issues #5539, #5579).
    */
   onFrame?: (nowMs: number, renderMs: number, stray: boolean) => void;
+  /**
+   * Ширина кадра видеопотока сменилась (issue #5788): сцена посчитала, сколько точек панель занимает в кадре.
+   * `null` — кадр как есть. Вызывающий несёт её в подписку (SUBSCRIBE.max_width).
+   */
+  onStreamWidth?: (topic: string, maxWidth: number | null) => void;
+  /** Держать заданную ширину вместо расчёта (параметр адреса `cam_w`, опыт в шлеме). */
+  streamWidthOverride?: StreamWidthOverride;
 }
 
 /** Счётчики заливок текстур (issue #5539), `CaptainBridgeHandle.uploadStats()`. */
@@ -426,6 +474,8 @@ export interface CaptainBridgeHandle {
   ceilingScreen: VideoPanel;
   /** Большой экран-стена с фронтальной камерой (MAIN_SCREEN_TOPIC). */
   mainScreen: VideoPanel;
+  /** Экран-стена в двух видах (issue #5766): камера во всю стену или план этажа с камерой-вставкой. */
+  wallPlan: WallPlanHandle;
   /**
    * Loaded environment handle once `loadEnvironment()` resolves. `null`
    * until then, or if `environmentBaseUrl === null` was passed.
@@ -531,14 +581,8 @@ export interface CaptainBridgeHandle {
    */
   nav: NavLayerHandle;
   /**
-   * Каталог доступных стримов (из `stream_list`) — наполняет меню выбора
-   * стрима, которое всплывает по клику на панель.
-   */
-  setAvailableStreams(rows: StreamMenuRow[]): void;
-  /**
    * AV-27: 3D-меню TTS picker'а. Сцена только рисует и ловит клики —
-   * состояние и WS-команды живут в `main.ts` (тот же контракт, что у
-   * `onPanelTopicChange`: сцена про WSS ничего не знает).
+   * состояние и WS-команды живут в `main.ts`: сцена про WSS ничего не знает.
    */
   renderTtsPicker(state: TtsPickerState): void;
   /** Открыть меню TTS picker'а (рядом с экраном-стеной). */
@@ -551,6 +595,11 @@ export interface CaptainBridgeHandle {
   uploadStats(): BridgeUploadStats;
   /** Сеанс XR сейчас: частота дисплея, фовеация, буфер кадра. Вне VR — `{ active: false }`. */
   xrSnapshot(): XrSnapshot;
+  /**
+   * Сколько программ шейдеров собрано у рендерера. После первых секунд сеанса число должно стоять: выросло —
+   * программа собиралась посреди сеанса, в кадре (issue #5805). Идёт в сводку `client_report`.
+   */
+  shaderPrograms(): number;
   start(): () => void;
   resize(): void;
   dispose(): void;
@@ -565,7 +614,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setClearColor(0x0a0d11, 1);
+  // Открытое пространство или комната со стенами (issue #5663).
+  const surroundings = opts.surroundings ?? DEFAULT_SURROUNDINGS;
+  const backdrop: BridgeBackdropHandle | null = surroundings === "room" ? null : createBridgeBackdrop(surroundings);
+  const backgroundColor = backdrop ? backdrop.fogColor : 0x0a0d11;
+  renderer.setClearColor(backgroundColor, 1);
 
   // Заливки текстур — в начале кадра, до отрисовки (issue #5539). Планировщик
   // ставим до создания панелей: все их `markTextureDirty` идут через него.
@@ -574,13 +627,17 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   const lateUploads = watchLateUploads(renderer.getContext());
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0x0a0d11, 6, 16);
+  // В комнате дымка прячет край пола за стенами (6 → 16 м). В открытом
+  // пространстве она уводит палубу в цвет горизонта, а камера видит до купола.
+  scene.fog = backdrop
+    ? new THREE.Fog(backgroundColor, OPEN_FOG.near, OPEN_FOG.far)
+    : new THREE.Fog(backgroundColor, 6, 16);
 
   const camera = new THREE.PerspectiveCamera(
     70,
     window.innerWidth / window.innerHeight,
     0.05,
-    50
+    backdrop ? OPEN_CAMERA_FAR_M : 50
   );
   camera.position.set(0, EYE_HEIGHT_M, 0);
 
@@ -592,23 +649,29 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   dir.position.set(2, 4, 1);
   scene.add(dir);
 
-  // Пол: grid + solid plane.
-  const grid = new THREE.GridHelper(20, 20, 0x444a52, 0x2a2f36);
-  grid.position.y = 0;
-  scene.add(grid);
-  const floorGeom = new THREE.PlaneGeometry(20, 20);
-  const floorMat = new THREE.MeshStandardMaterial({
-    color: 0x14181f,
-    roughness: 0.95,
-    metalness: 0.0
-  });
-  const floor = new THREE.Mesh(floorGeom, floorMat);
-  floor.rotation.x = -Math.PI / 2;
-  scene.add(floor);
+  if (backdrop) {
+    // Открытое пространство: небо, палуба до горизонта и её сетка у ног.
+    scene.add(backdrop.object);
+  } else {
+    // Комната: пол 20 × 20 м с сеткой, край прячут стены.
+    const grid = new THREE.GridHelper(20, 20, 0x444a52, 0x2a2f36);
+    grid.position.y = 0;
+    scene.add(grid);
+    const floorGeom = new THREE.PlaneGeometry(20, 20);
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: 0x14181f,
+      roughness: 0.95,
+      metalness: 0.0
+    });
+    const floor = new THREE.Mesh(floorGeom, floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    scene.add(floor);
+  }
 
-  // Оболочка мостика: стены по бокам и сзади, потолок, шапка под
-  // HUD-полосой (bridge_shell.ts). Процедурная — стоит и без GLB-окружения.
-  const shell = createBridgeShell({ hudBezel: hudStripBezel() });
+  // Оболочка мостика (bridge_shell.ts). Процедурная — стоит и без
+  // GLB-окружения. В комнате это стены по бокам и сзади, потолок и шапка под
+  // HUD-полосой; в открытом пространстве — одна подложка HUD-полосы.
+  const shell = createBridgeShell({ hudBezel: hudStripBezel(), enclosure: backdrop === null });
   scene.add(shell.object);
 
   // Маркер позиции пользователя.
@@ -650,15 +713,6 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   const layoutSaver = layoutStorage
     ? createLayoutSaver(layoutStorage, opts.layoutSaveDebounceMs ?? 500)
     : null;
-  // Реестр известных топиков: наполняется из stream_list (см.
-  // setAvailableStreams ниже). До первого ответа сервера — содержит
-  // дефолтные топики панелей и mainScreen, чтобы parseLayout мог
-  // принять сохранённую раскладку сразу после старта.
-  const knownTopics = new Set<string>([
-    MAIN_SCREEN_TOPIC,
-    CEILING_SCREEN_TOPIC,
-    ...SIDE_PANEL_TOPICS
-  ]);
 
   /**
    * Восстановить раскладку из store. Возвращает true, если что-то
@@ -674,19 +728,15 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   function applyStoredLayout(): boolean {
     if (!layoutStorage) return false;
     const raw = layoutStorage.getItem(PANEL_LAYOUT_STORAGE_KEY);
-    const parsed = parseLayout(raw, knownTopics);
+    const parsed = parseLayout(raw, STORED_PANEL_TOPICS);
     if (!parsed) return false;
-    // Потолочная камера переехала со боковой панели на собственный экран
-    // над оператором. У тех, кто уже летал на мостике, в localStorage
-    // лежит старая раскладка с панелью camera_ceiling — восстановив её,
-    // мы показали бы один и тот же поток дважды. Панель отбрасываем,
-    // остальную раскладку оператора сохраняем.
-    const panels = parsed.panels.filter((p) => p.topic !== CEILING_SCREEN_TOPIC);
-    if (panels.length !== parsed.panels.length) {
+    // У боковой панели свой поток, и выбрать другой больше нечем (issue #5750). В сохранённой раскладке
+    // другой поток мог остаться от прежнего меню панели или от времён, когда потолочная камера жила на
+    // боковой панели: такая панель получает свой поток, а место и размер, заданные оператором, остаются.
+    const panels = restrictPanelTopics(parsed.panels, SIDE_PANEL_TOPICS);
+    if (panels.some((panel, index) => panel !== parsed.panels[index]) || panels.length !== parsed.panels.length) {
       // eslint-disable-next-line no-console
-      console.info(
-        "[captain_bridge] dropped stored camera_ceiling panel — поток теперь на потолочном экране"
-      );
+      console.info("[captain_bridge] сохранённая раскладка приведена к потокам боковых панелей");
     }
     if (panels.length === 0) return false;
     applyLayout({ ...parsed, panels }, panelMgr);
@@ -707,6 +757,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           navLayer.handleSelect(id);
           return;
         }
+        // Вкладка «ПЛАН ЭТАЖА», кнопки плана и вставка камеры (plan:*, map:*, issue #5766).
+        if (wallPlan.select(id)) {
+          refreshHighlights();
+          return;
+        }
         // Кнопка «СКРЫТЬ» пульта и вкладка «ПОКАЗАТЬ …» (fold:*): в шлеме
         // клавиш M и P нет, пульт убирают и возвращают лучом.
         if (consoleFolds.handleSelect(id)) {
@@ -722,16 +777,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
         }
         // AV-27: клик по TTS picker'у (вкладка VOICE, строка, PREVIEW,
         // APPLY, STOP, CLOSE) — раньше всего остального: его цели живут
-        // на том же слое указателя, что панели и stream_menu.
+        // на том же слое указателя, что панели.
         const ttsTarget = parseTtsTargetId(id);
         if (ttsTarget !== null) {
           handleTtsTarget(ttsTarget);
-          return;
-        }
-        // Клик по строке меню — смена стрима выбранной панели.
-        const menuTopic = topicFromTargetId(id);
-        if (menuTopic !== null) {
-          applyMenuChoice(menuTopic);
           return;
         }
         // Клик по кнопке панели супервизора (R14): маршрутизируем в
@@ -747,15 +796,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           opts.onSupervisorAction?.(action, supervisorPanel);
           return;
         }
-        // Нажатие на фон пульта «ГОЛОС» без перетаскивания — не выбор
-        // видеопанели: иначе оно снимало бы выбор с панели, оставляя её меню.
-        if (id === PIPELINE_DRAG_TARGET_ID) return;
-        // Клик по панели — выбор + меню стримов (повторный клик закрывает).
-        const already = panelMgr.get(id)?.selected ?? false;
-        panelMgr.select(already ? null : id);
-        if (already) closeStreamMenu();
-        else openStreamMenu(id);
-        refreshHighlights();
+        // Нажатие на видеопанель или на фон пульта «ГОЛОС» ничего не выбирает (issue #5750): у панели
+        // один поток — свой, меню выбора нет. Панель и пульт двигают перетаскиванием (onDrag).
       },
       onDrag: (id, position) => {
         // Фон панели голосового пайплайна — ручка перетаскивания.
@@ -799,7 +841,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
 
   // 3D-панель управления режимами аватара (R14). Каждая кнопка — отдельный
   // меш, raycaster из PointerSystem ловит её по prefix `sup:`. Сама панель
-  // не перекрывается stream_menu (renderOrder=15 < 20) и не участвует в
+  // рисуется под меню голосов (renderOrder=15 < 20) и не участвует в
   // PanelManager-геометрии (это не видео-панель с потоком).
   const supervisorPanel = createSupervisorPanel();
   consoleRig.add(supervisorPanel.object);
@@ -894,6 +936,32 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   );
   scene.add(mainScreen.mesh);
 
+  // Экран-стена в двух видах (issue #5766): камера во всю стену или план этажа, а камера вставкой в углу.
+  // План показывает ту же текстуру карты, что лежит на полу, и те же подписи точек — второй заливки нет.
+  const wallPlan = createWallPlan({
+    center: MAIN_SCREEN_CENTER,
+    size: MAIN_SCREEN_SIZE,
+    distanceM: Math.abs(MAIN_SCREEN_CENTER.z),
+    placeCamera: (rect) =>
+      mainScreen.setState({
+        id: "main_screen",
+        topic: MAIN_SCREEN_TOPIC,
+        position: { x: rect.x, y: rect.y, z: rect.z },
+        facing: { x: 0, z: 1 },
+        size: { width: rect.width, height: rect.height },
+        selected: false
+      }),
+    onGo: (goal) => navLayer.sendGoalMap(goal),
+    onCancelGoal: () => navLayer.cancel()
+  });
+  scene.add(wallPlan.object);
+  // План до первого открытия скрыт; его программы шейдеров собираются заранее вместе со всей сценой — см.
+  // `precompileHidden` в конце createCaptainBridge (issue #5579, #5805).
+  for (const t of wallPlan.targets()) {
+    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
+  floorOverlay.onMapTexture((texture, grid) => wallPlan.panel.setMap(texture, grid ? gridRect(grid) : null));
+
   // #3150: заглушки «поток выключен» по топику — держим здесь, чтобы
   // панели, пересозданные syncPanels (сброс раскладки, смена топика),
   // сразу получали актуальную заглушку, а не чёрный экран до следующего тика.
@@ -979,16 +1047,18 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   // ещё не подтвердил, twist не идёт. Пояснение note под состоянием — почему руль не выдан или снят: в шлеме
   // другой подсказки нет (тосты клиента — DOM, в immersive-vr не видны). Оно идёт в две строки крупным кеглем
   // (armHudLayout): одной строкой в 30 px его было не прочесть — 10 dmm при норме от 20 (#5550).
-  const ARM_HUD_LOOK: Record<ArmHudState, { text: string; color: string }> = {
-    disarmed: { text: "DISARM", color: "#8b98a5" },
-    waiting: { text: "ЖДУ РУЛЬ", color: "#f5c211" },
-    armed: { text: "ARM", color: "#2ec27e" }
+  // Слова плитки — в state/supervisor_state.ts (ARM_HUD_TITLE, ARM_HUD_WORDS): по-русски, как «ЖДУ РУЛЬ»; до
+  // #5837 рядом с ним стояли DISARM и ARM.
+  const ARM_HUD_COLORS: Record<ArmHudState, string> = {
+    disarmed: "#8b98a5",
+    waiting: "#f5c211",
+    armed: "#2ec27e"
   };
 
   function drawArmHud(state: ArmHudState, note: string): void {
     const ctx = armCtx!;
     ctx.clearRect(0, 0, armCanvas.width, armCanvas.height);
-    const look = ARM_HUD_LOOK[state];
+    const look = { text: ARM_HUD_WORDS[state], color: ARM_HUD_COLORS[state] };
     // Тёмная подложка + holo-кант — единый стиль HUD-полосы.
     ctx.fillStyle = "rgba(10, 13, 17, 0.82)";
     ctx.fillRect(0, 0, armCanvas.width, armCanvas.height);
@@ -1004,8 +1074,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     ctx.textBaseline = "middle";
     if (layout.labelY !== null) {
       ctx.fillStyle = "#8b98a5";
-      ctx.font = "bold 30px monospace";
-      ctx.fillText("TELEOP", ARM_HUD_TEXT_X, layout.labelY);
+      ctx.font = `bold ${ARM_HUD_LABEL_PX}px monospace`;
+      ctx.fillText(ARM_HUD_TITLE, ARM_HUD_TEXT_X, layout.labelY);
     }
     ctx.fillStyle = look.color;
     ctx.font = `bold ${ARM_HUD_STATE_PX}px monospace`;
@@ -1043,9 +1113,17 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     send: (cmd) => opts.onNavCommand?.(cmd) ?? false,
     onStatusLine: (line) => statusHud.setNav(line),
     notify: (text, level) => opts.onNavNotify?.(text, level),
-    pointer
+    pointer,
+    onPlan: (plan) => showPlanOnWall(plan)
   });
   scene.add(navLayer.overlay.object);
+
+  /** План этажа на экране-стене: то же, что слой навигации кладёт на пол, и подписи точек из его атласа. */
+  function showPlanOnWall(plan: NavPlan): void {
+    const labels = navLayer.overlay.waypoints.atlas();
+    wallPlan.panel.setLabelAtlas(labels.texture, labels.cells);
+    wallPlan.panel.setPlan(plan);
+  }
 
   // Voice state indicator (AV-20): средний слот HUD-полосы, между
   // таблицей статуса и ARM. Компактнее статуса: это не «главный HUD», а
@@ -1128,6 +1206,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       environment = await loadBridgeAssets(scene, renderer, {
         baseUrl: environmentBaseUrl,
         camera,
+        // В открытом пространстве стен нет (issue #5663).
+        walls: backdrop === null,
       });
       placeHeroProps(environment);
       // Текстуры окружения — на GPU сразу, а не когда оператор впервые
@@ -1159,7 +1239,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       } else {
         vp.setState(s);
       }
-      vp.setLabel(s.topic);
+      // Подпись в углу панели — имя потока словами оператора, а не именем каталога (issue #5837).
+      vp.setLabel(streamTitle(s.topic));
       vp.setPlaceholder(videoPlaceholders.get(s.topic) ?? null);
       vp.setHighlight(highlightFor(s.id, s.selected));
     }
@@ -1188,7 +1269,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     const id = pointer.getHovered();
     // Панели подсвечиваются своим тоном — рамка им не нужна и только
     // перекрывала бы кадр видео.
-    if (id === null || videoPanels.has(id) || id === PIPELINE_DRAG_TARGET_ID) {
+    // Область карты на плане — тоже: рамка вокруг всей карты ничего не говорит, точку под лучом план метит сам.
+    if (id === null || videoPanels.has(id) || id === PIPELINE_DRAG_TARGET_ID || id === MAP_AREA_TARGET_ID) {
       hoverFrame.place(null);
       return;
     }
@@ -1322,68 +1404,6 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     opts.onVideoTopicsReset?.(videoTopics());
   }
 
-  // ---------- меню выбора стрима (R10) ----------
-
-  let streamMenu: StreamMenuHandle | null = null;
-  let menuPanelId: string | null = null;
-
-  function setAvailableStreams(rows: StreamMenuRow[]): void {
-    closeStreamMenu();
-    streamMenu?.dispose();
-    if (streamMenu) scene.remove(streamMenu.object);
-    // В меню только видео: лидар и robot_status на панель не положишь.
-    const videoRows = rows.filter((r) => r.topic.startsWith("camera_"));
-    streamMenu = videoRows.length > 0 ? createStreamMenu(videoRows) : null;
-    if (streamMenu) scene.add(streamMenu.object);
-    // AV-25: пополняем реестр известных топиков — теперь parseLayout
-    // примет сохранённую раскладку, даже если в ней ещё незнакомый
-    // серверу топик (например, добавленная камера между стартом и
-    // приходом stream_list).
-    for (const r of rows) knownTopics.add(r.topic);
-  }
-
-  function openStreamMenu(panelId: string): void {
-    const state = panelMgr.get(panelId);
-    if (!streamMenu || !state) return;
-    closeStreamMenu();
-    menuPanelId = panelId;
-    streamMenu.show(
-      new THREE.Vector3(state.position.x, state.position.y, state.position.z),
-      Math.atan2(state.facing.x, state.facing.z),
-      state.topic
-    );
-    // Цели регистрируем только на время показа: скрытый меш всё равно
-    // ловил бы луч, и оператор кликал бы в невидимое меню.
-    for (const t of streamMenu.targets()) {
-      pointer.addTarget({ id: t.id, object: t.object, draggable: false, modal: true });
-    }
-  }
-
-  function closeStreamMenu(): void {
-    if (!streamMenu) return;
-    for (const t of streamMenu.targets()) pointer.removeTarget(t.id);
-    streamMenu.hide();
-    menuPanelId = null;
-  }
-
-  function applyMenuChoice(topic: string): void {
-    const panelId = menuPanelId;
-    if (!panelId) return;
-    const state = panelMgr.get(panelId);
-    closeStreamMenu();
-    if (!state || state.topic === topic) return;
-    const oldTopic = state.topic;
-    panelMgr.switchStream(panelId, topic);
-    const next = panelMgr.get(panelId);
-    const vp = videoPanels.get(panelId);
-    if (next && vp) {
-      vp.setState(next);
-      vp.setLabel(next.topic);
-      vp.setPlaceholder(videoPlaceholders.get(next.topic) ?? null);
-    }
-    opts.onPanelTopicChange?.(panelId, oldTopic, topic);
-  }
-
   // Видимый луч + курсор в точке попадания. Держим на уровне сцены, а не
   // как child контроллера: PointerSystem считает попадание в мировых
   // координатах, и рисовать надо ровно то, что он посчитал.
@@ -1409,6 +1429,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     pointerBeam.update(ray, pointer.getHit());
     // #3151: жест nav-цели. Панель/кнопка под лучом приоритетнее пола.
     navLayer.updatePointer(ray, pointer.getHit().id !== null);
+    // #5766: булавка и протяжка на плане этажа.
+    wallPlan.pointer(pointer.getHit());
   }
 
   // ---------- AV-27: TTS picker (3D-меню выбора голоса) ----------
@@ -1448,7 +1470,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   function openTtsPicker(): void {
     if (ttsPicker.isVisible()) return;
     // Ставим меню на точку привязки, чтобы оно оказалось на том же
-    // радиусе и повороте, что панели (глубина слоя как у stream_menu).
+    // радиусе и повороте, что панели.
     const p = TTS_MENU_ANCHOR;
     ttsPicker.show(new THREE.Vector3(p.x, p.y, p.z), 0);
     syncTtsTargets();
@@ -1568,6 +1590,56 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     fpsMeter.markUpdated(now);
   }
 
+  // ---------- Ширина видеопотока по размеру панели в кадре (issue #5788) ----------
+
+  const streamWidths = opts.onStreamWidth
+    ? new StreamWidthSelector(opts.onStreamWidth, opts.streamWidthOverride ?? { mode: "auto" })
+    : null;
+  const headPosition = new THREE.Vector3();
+  const drawingBufferSize = new THREE.Vector2();
+
+  /** Фокус проекции в точках буфера кадра: в шлеме — одного глаза, в окне — канваса. */
+  function projectionFocalPx(): number {
+    if (renderer.xr.isPresenting) {
+      const eye = renderer.xr.getCamera().cameras[0];
+      if (eye) return (eye.projectionMatrix.elements[0] * eye.viewport.z) / 2;
+    }
+    renderer.getDrawingBufferSize(drawingBufferSize);
+    return (camera.projectionMatrix.elements[0] * drawingBufferSize.x) / 2;
+  }
+
+  function* streamPanels(): Generator<StreamPanelView> {
+    for (const panel of [mainScreen, ceilingScreen, ...videoPanels.values()]) {
+      yield { topic: panel.topic, widthM: panel.widthM, distanceM: panel.distanceFrom(headPosition) };
+    }
+  }
+
+  function updateStreamWidths(now: number): void {
+    if (streamWidths === null || !streamWidths.due(now)) return;
+    camera.getWorldPosition(headPosition);
+    streamWidths.update(now, projectionFocalPx(), streamPanels());
+  }
+
+  // ---------- Кадр не заливается, пока на панель не смотрят (issue #5797) ----------
+
+  const panelViewGate = new PanelViewGate();
+
+  function* panelsInView(): Generator<PanelInView> {
+    for (const panel of [mainScreen, ceilingScreen, ...videoPanels.values()]) {
+      yield { corners: panel.cornersIn(camera.matrixWorldInverse), setInView: (inView) => panel.setInView(inView) };
+    }
+  }
+
+  /**
+   * Поза и проекция — из прошлого кадра: в шлеме three.js кладёт их в `camera` при отрисовке (общее поле зрения
+   * двух глаз). Сужение поля зрения — только в шлеме: у края линзы картинка размыта, у края окна — нет.
+   */
+  function updatePanelsInView(now: number): void {
+    if (!panelViewGate.due(now)) return;
+    const insetDeg = renderer.xr.isPresenting ? PANEL_VIEW_INSET_XR_DEG : 0;
+    panelViewGate.update(now, camera.projectionMatrix.elements, insetDeg, panelsInView());
+  }
+
   /** Период прогрева текстур, кадров: около секунды на 90 Гц. */
   const WARM_PERIOD_FRAMES = 90;
   let frameIndex = 0;
@@ -1589,6 +1661,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       return;
     }
     tickFps(now);
+    updateStreamWidths(now);
+    updatePanelsInView(now);
     // Пульты идут за высотой глаз. В шлеме `camera.position` — поза головы
     // из прошлого кадра XR (three.js обновляет её в render()), на десктопе —
     // расчётные 1,6 м, и группа стоит на месте.
@@ -1720,6 +1794,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     return readXrSnapshot(renderer.xr.isPresenting ? renderer.xr.getSession() : null, renderer.xr.getBaseLayer());
   }
 
+  function shaderPrograms(): number {
+    return countShaderPrograms(renderer.info);
+  }
+
   function dispose(): void {
     window.removeEventListener("resize", resize);
     stopDesktopLoop();
@@ -1729,18 +1807,19 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     if (activeTextureUploads() === uploads) activateTextureUploads(null);
     layoutSaver?.cancel();
     mainScreen.dispose();
+    wallPlan.dispose();
     ceilingScreen.dispose();
     for (const vp of videoPanels.values()) vp.dispose();
     lidar.dispose();
     floorOverlay.dispose();
     navLayer.dispose();
-    streamMenu?.dispose();
     ttsPicker.dispose();
     pointerBeam.dispose();
     hoverFrame.dispose();
     environment?.dispose();
     armTexture.dispose();
     shell.dispose();
+    backdrop?.dispose();
     statusHud.dispose();
     consoleFolds.dispose();
     supervisorPanel.dispose();
@@ -1752,6 +1831,13 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     renderer.dispose();
   }
 
+  // Всё, что скрыто до действия оператора — рамка наведения, план этажа, путь, след и цель на полу, метки точек,
+  // меню, — three.js не компилирует: программа шейдера собралась бы в кадре первого показа, посреди сеанса
+  // (первое наведение луча на кнопку, робот тронулся). Собираем программы всей сцены сейчас, в фоне: обход идёт
+  // и по скрытым объектам. Вариант шейдера у материала к этому моменту обязан быть конечным — то, что зависит
+  // от геометрии и карт (цвет с альфой у следа), выставлено при создании (issue #5579, #5805).
+  void precompileHidden(renderer, scene, camera, scene);
+
   return {
     scene,
     renderer,
@@ -1761,6 +1847,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     panels: panelMgr,
     videoPanels,
     mainScreen,
+    wallPlan,
     ceilingScreen,
     environment,
     loadEnvironment,
@@ -1778,7 +1865,6 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     setVideoPlaceholder,
     tars1Panel,
     tars2Panel,
-    setAvailableStreams,
     renderTtsPicker,
     openTtsPicker,
     openTtsPickerNearPipeline,
@@ -1795,6 +1881,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     setVoiceState,
     uploadStats,
     xrSnapshot,
+    shaderPrograms,
     start,
     resize,
     dispose

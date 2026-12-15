@@ -101,11 +101,11 @@ from rob_box_core.provider_publisher import ProviderStatePublisher
 from rob_box_core.utterance import missing_tts_request_fields
 from rob_box_dialog.knowledge import SPEECH_OUTPUT_LATENCY_MS
 from .core.provider_health import record_tts_death, tts_provider_states
-from .core.voice_owner import attach_voice_owner
+from .core.voice_owner import attach_voice_owner, robot_voice_of
 
 # ADR-0150 PR-3 (#3688) — tts_node владелец речи: SpeechRequest/Cancel/Event,
 # огибающая. Старых JSON-входов речи нет (PR-15 часть 15-core, #3711).
-from .core import tts_cut, tts_pieces, tts_stream
+from .core import headset_audio, tts_cut, tts_pieces, tts_stream
 from .core.speech_owner import SpeechOwner, owner_of
 from .core.speech_timing import PREFETCH_PROVIDER
 from rob_box_dialog_host.tts_voice_registry import (
@@ -874,6 +874,11 @@ class TTSNode(Node):
         # (#4694, см. _cloud_tts_budget_for_text): фиксированный потолок
         # обрекает их по построению и провоцирует ложный transient dead-mark.
         self.declare_parameter("cloud_tts_budget_s", 8.0)
+        # #5749 — сколько ждать ПЕРВЫЙ звук потока MiniMax. Раньше поток ждал весь облачный срок, запасному
+        # Yandex времени не оставалось, и реплика звучала через 15 с голосом Silero. Замер робота за 07-14.12.2026
+        # (684 реплики): медиана 1,1 с, 95 % - до 3,1 с. Остаток срока - запасному облачному провайдеру.
+        # 0 - ждать весь срок, как было. Читает ``core.tts_stream.first_audio_wait``.
+        self.declare_parameter("minimax_first_audio_s", 4.0)
         # Issue #1229 — файл персистентного состояния фактического
         # провайдера TTS (переживает рестарт контейнера; пустая строка =
         # отключено). tts_node пишет {provider, dead_until_ts, ...} при
@@ -3091,6 +3096,7 @@ class TTSNode(Node):
         self.cloud_tts_budget_s = max(
             0.5, float(self.get_parameter("cloud_tts_budget_s").value or 8.0)
         )
+        self.minimax_first_audio_s = float(self.get_parameter("minimax_first_audio_s").value)
         # Streak транзиентных (не quota/auth) отказов подряд, по провайдеру —
         # питает эскалацию TTL 30 → 120 → 300с (issue #2702 п.3).
         self._provider_transient_streak: Dict[str, int] = {}
@@ -3347,9 +3353,12 @@ class TTSNode(Node):
                 реестра, #4024) → вычислить самим.
             voice: фактически использованный голос (для synthesis_ok).
 
-        Публикует JSON ``{"provider": str, "voice": str, "default_voice": str,
-        "reason": str, "ts": float}`` в /voice/tts/provider_state и пишет
-        персистентный файл (dead_providers для восстановления кэша).
+        Публикует JSON ``{"provider": str, "voice": str, "robot_voice": str,
+        "default_voice": str, "reason": str, "ts": float}`` в
+        /voice/tts/provider_state и пишет персистентный файл (dead_providers
+        для восстановления кэша). ``voice`` - голос последней реплики (у роли
+        сказки свой), ``robot_voice`` - голос РОБОТА: выбор владельца голоса
+        (``voice_owner.robot_voice_of``, #5819).
         """
         pub = getattr(self, "provider_state_pub", None)
         if pub is None:
@@ -3365,6 +3374,7 @@ class TTSNode(Node):
         payload = {
             "provider": eff,
             "voice": used_voice,
+            "robot_voice": robot_voice_of(self, eff, default_voice, reason, voice),
             "default_voice": default_voice,
             "reason": reason,
             "ts": time.time(),
@@ -3535,8 +3545,9 @@ class TTSNode(Node):
             "prefetch": False,  # True - аудио взято из готового пред-синтеза (commit=true после commit=false)
             "used_voice": None,  # issue #1229 — фактический голос
             "result": {},  # последний result от MiniMax (already_published etc.)
-            # #3930 — в динамик можно потоком (пред-синтез, шлем, бурундук — целиком).
+            # #3930 — в динамик можно потоком (пред-синтез и бурундук — целиком). Шлем: ``tts_stream.wanted`` (#5710).
             "stream_ok": tts_stream.allowed(self, sink),
+            "speech_id": speech_id,  # #5710 — поток в шлем: ключ кусков и признак отмены
             "beat_s": beat_s,  # #4241 — такт рэпа: ``prepare`` адаптера ставит паузы (MiniMax) или пишет «без такта»
         }
         try:
@@ -3586,6 +3597,7 @@ class TTSNode(Node):
                 ctx["result"],
                 voice,
                 ctx["used_voice"],
+                speech_id,
             )
 
             raw_duration_sec: float = (
@@ -3898,17 +3910,20 @@ class TTSNode(Node):
         try:
             # #4241 — паузы такта рэпа MiniMax ``<#x#>`` ставит адаптер по ``beat_s`` реплики (ADR-0160 §2.5).
             text = minimax_text(text, ctx.get("beat_s", 0.0), self.get_logger().info)
-            if ctx.get("stream_ok") and self.minimax_streaming:
-                # #3930 — звук с первых кусков; в ctx["audio_np"] — PcmStream.
+            if tts_stream.wanted(self, ctx, sink):
+                # #3930 — звук с первых кусков; в ctx["audio_np"] — PcmStream. #5710 — в шлем: куски
+                # уходят оператору по мере синтеза, в ctx["audio_np"] — реплика целиком.
                 self.get_logger().info("🔊 Синтез через MiniMax T2A v2 (поток)...")
-                result = tts_stream.open_for_playback(
+                result = tts_stream.open_for_sink(
                     self,
+                    sink,
                     text,
                     TTSNode._minimax_settings(
                         self, _mm_voice, language,
                         sample_rate=self.audio_output_sample_rate,
                     ),
                     budget_deadline,
+                    ctx.get("speech_id"),
                 )
             else:
                 self.get_logger().info("🔊 Синтез через MiniMax T2A v2 (HTTP)...")
@@ -4180,11 +4195,14 @@ class TTSNode(Node):
         result: dict,
         voice: Optional[str],
         used_voice: Optional[str],
+        speech_id: Optional[str] = None,
     ) -> None:
         """Публикация аудио в ROS-топик + provider_state.
 
         ADR-0055 / issue #1993 — sink="headset" → ``/avatar/tts/audio`` (ТАРС
-        в шлем), без публикации в ``/voice/audio/speech``.  Иначе — старый
+        в шлем), без публикации в ``/voice/audio/speech``: реплика уходит кусками
+        по паузам речи и с темпом (``core/headset_audio``, #5688), ``speech_id`` —
+        ключ кусков и признак отмены.  Иначе — старый
         путь в динамики робота через ``/voice/audio/speech``.  В streaming-
         режиме MiniMax каждый чанк уже опубликован до чтения следующего,
         поэтому полный буфер повторно не отправляем.
@@ -4198,7 +4216,7 @@ class TTSNode(Node):
             # (_prepare_audio_for_topic), а не исходный rate провайдера:
             # иначе PCM 16 кГц подписывается 32 кГц и ТАРС звучит ×2 («хомяк»).
             topic_audio = self._prepare_audio_for_topic(audio_np, sample_rate)
-            self._publish_headset_audio(topic_audio, self.audio_output_sample_rate)
+            headset_audio.publish_reply(self, topic_audio, self.audio_output_sample_rate, speech_id)
         else:
             self._publish_audio(self._prepare_audio_for_topic(audio_np, sample_rate))
         # Issue #1229 — после успешного синтеза публикуем фактического
@@ -4959,8 +4977,9 @@ class TTSNode(Node):
         *,
         request_id: Optional[str] = None,
     ):
-        """ADR-0055 / issue #1993 — публикация синтезированной реплики ТАРС
+        """ADR-0055 / issue #1993 — публикация одного куска реплики ТАРС
         в ``/avatar/tts/audio`` (int16 LE PCM, тот же SR, что ``/voice/audio/speech``).
+        Реплику на куски режет ``core/headset_audio.publish_reply`` (#5688).
 
         Подписчик (quest_node) заберёт чанк и через
         ``ws_server.deliver_audio(stream="operator_tts", ...)`` доставит

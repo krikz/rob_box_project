@@ -35,10 +35,23 @@
 // `texture_uploads.ts`): готовый кадр ждёт в `pendingFrame`, в текстуру его
 // подставляет планировщик. Пришёл следующий кадр раньше — прежний
 // отбрасывается, на экран идёт свежий.
+//
+// Размер кадра может смениться посреди сеанса (issue #5788): сервер
+// уменьшает кадр под размер панели в кадре (`video_lod.ts`), камера
+// робота может прийти в другом разрешении. Память текстуры three.js
+// выделяет один раз (`texStorage2D`), и кадр другого размера в неё не
+// зальётся — поэтому при смене размера источника текстура освобождается
+// и следующая заливка создаёт её заново (`applySource`).
+//
+// Панель, на которую не смотрят, кадры в текстуру не кладёт (issue #5797):
+// декодирует, держит последний и заливает его, как только сцена скажет, что
+// панель снова в поле зрения (`setInView`). Решает сцена, по позе головы
+// (`video_lod.ts`, `PanelViewGate`).
 
 import * as THREE from "three";
 import type { PanelState } from "./panel_manager";
 import { markTextureDirty, requestTextureUpload } from "./texture_uploads";
+import { distanceToPanel } from "./video_lod";
 
 /** Что вернул декодер: быстрый путь — ImageBitmap, фолбэк — <img>. */
 type DecodedFrame = ImageBitmap | HTMLImageElement;
@@ -132,6 +145,16 @@ export class VideoPanel {
   private readonly bitmapOptions: ImageBitmapOptions = { imageOrientation: "flipY" };
   /** Текст заглушки «поток выключен»; null — показываем видео. */
   private placeholderKey: string | null = null;
+  /** Размер источника, под который выделена память текстуры (до первого кадра — заглушка 2×2). */
+  private textureWidth = 2;
+  private textureHeight = 2;
+  private readonly localPoint = new THREE.Vector3();
+  /** В поле зрения ли панель: вне его кадры ждут в `pendingFrame` и не заливаются (issue #5797). */
+  private inView = true;
+  /** Сколько кадров легло в текстуру. */
+  private uploadCount = 0;
+  private readonly corners = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  private readonly diagnostics = { topic: "", uploads: 0, inView: true };
 
   constructor(state: PanelState, opts: VideoPanelOptions = {}) {
     this.state = state;
@@ -157,6 +180,7 @@ export class VideoPanel {
       toneMapped: false
     });
     this.mesh = new THREE.Mesh(geom, mat);
+    this.publishDiagnostics();
 
     if (this.showLabel) {
       const canvas = document.createElement("canvas");
@@ -284,9 +308,61 @@ export class VideoPanel {
       this.currentBitmap.close();
       this.currentBitmap = null;
     }
-    this.texture.flipY = true;
-    this.texture.image = canvas;
-    markTextureDirty(this.texture);
+    // Источник меняется в начале кадра, прямо перед заливкой: если размер другой, текстура освобождается, и между
+    // освобождением и новой заливкой кадр рисоваться не должен.
+    requestTextureUpload(this.texture, w * h * 4, () => {
+      this.applySource(canvas, true);
+      return true;
+    });
+  }
+
+  /** Ширина панели, м. */
+  get widthM(): number {
+    return this.state.size.width;
+  }
+
+  /** Размер кадра, который сейчас лежит в текстуре, точек (для тестов и расчёта размера потока). */
+  sourceSize(): { width: number; height: number } {
+    return { width: this.textureWidth, height: this.textureHeight };
+  }
+
+  /** Расстояние от точки мира до ближайшей точки панели, м: по нему сцена выбирает ширину потока (#5788). */
+  distanceFrom(worldPoint: THREE.Vector3): number {
+    this.mesh.updateWorldMatrix(true, false);
+    const local = this.mesh.worldToLocal(this.localPoint.copy(worldPoint));
+    return distanceToPanel(local, this.state.size.width, this.state.size.height);
+  }
+
+  /**
+   * Углы панели в осях наблюдателя, по обходу (issue #5797). `worldToView` — обратная матрица позы головы.
+   * Возвращает один и тот же массив: прочитать до следующего вызова.
+   */
+  cornersIn(worldToView: THREE.Matrix4): readonly THREE.Vector3[] {
+    this.mesh.updateWorldMatrix(true, false);
+    const halfWidth = this.state.size.width / 2;
+    const halfHeight = this.state.size.height / 2;
+    this.corners[0].set(-halfWidth, -halfHeight, 0);
+    this.corners[1].set(halfWidth, -halfHeight, 0);
+    this.corners[2].set(halfWidth, halfHeight, 0);
+    this.corners[3].set(-halfWidth, halfHeight, 0);
+    for (const corner of this.corners) corner.applyMatrix4(this.mesh.matrixWorld).applyMatrix4(worldToView);
+    return this.corners;
+  }
+
+  /**
+   * Смотрит ли оператор на панель (issue #5797). Вне поля зрения кадры декодируются, но в текстуру не идут:
+   * панель держит последний и заливает его в ближайшем кадре отрисовки после того, как на неё посмотрели.
+   */
+  setInView(inView: boolean): void {
+    if (inView === this.inView) return;
+    this.inView = inView;
+    this.publishDiagnostics();
+    if (inView) this.requestPendingUpload();
+  }
+
+  /** В поле зрения ли панель, как сказала сцена (до первого слова — да). */
+  isInView(): boolean {
+    return this.inView;
   }
 
   /** Сейчас на панели заглушка (для тестов и HUD). */
@@ -294,8 +370,8 @@ export class VideoPanel {
     return this.placeholderKey !== null;
   }
 
-  getStats(): { frameCount: number; droppedCount: number } {
-    return { frameCount: this.frameCount, droppedCount: this.droppedCount };
+  getStats(): { frameCount: number; droppedCount: number; uploadCount: number } {
+    return { frameCount: this.frameCount, droppedCount: this.droppedCount, uploadCount: this.uploadCount };
   }
 
   dispose(): void {
@@ -355,6 +431,14 @@ export class VideoPanel {
     // который ждал до него, устарел — на экран идёт свежий.
     this.dropPendingFrame();
     this.pendingFrame = frame;
+    // На панель не смотрят — кадр ждёт: заливка стоит такта шлема, а показать её некому (issue #5797).
+    if (this.inView) this.requestPendingUpload();
+  }
+
+  /** Заявка на заливку ждущего кадра. Кадра нет — заливать нечего. */
+  private requestPendingUpload(): void {
+    const frame = this.pendingFrame;
+    if (frame === null) return;
     requestTextureUpload(this.texture, frame.width * frame.height * 4, () => this.commitPendingFrame());
   }
 
@@ -370,11 +454,39 @@ export class VideoPanel {
     const previous = this.currentBitmap;
     const bitmap = asBitmap(frame);
     this.currentBitmap = bitmap;
-    this.texture.flipY = bitmap === null;
-    this.texture.image = frame;
+    this.applySource(frame, bitmap === null);
     // Предыдущий кадр освобождаем ПОСЛЕ замены, иначе течёт GPU-память.
     if (previous && previous !== bitmap) previous.close();
+    this.uploadCount += 1;
+    this.publishDiagnostics();
     return true;
+  }
+
+  /**
+   * Счётчики панели в `mesh.userData.video` — для отладки со шлема и для эмулятора (`__robBoxBridge.scene`):
+   * какой поток, сколько кадров залито и смотрят ли на панель.
+   */
+  private publishDiagnostics(): void {
+    this.diagnostics.topic = this.state.topic;
+    this.diagnostics.uploads = this.uploadCount;
+    this.diagnostics.inView = this.inView;
+    this.mesh.userData.video = this.diagnostics;
+  }
+
+  /**
+   * Подставить источник в текстуру. Источник другого размера — текстура освобождается: память под неё выделена
+   * один раз, и three.js зальёт новый кадр в старый размер (issue #5788). Следующая заливка создаст её заново.
+   */
+  private applySource(source: DecodedFrame | HTMLCanvasElement, flipY: boolean): void {
+    const width = source.width;
+    const height = source.height;
+    if (width !== this.textureWidth || height !== this.textureHeight) {
+      this.texture.dispose();
+      this.textureWidth = width;
+      this.textureHeight = height;
+    }
+    this.texture.flipY = flipY;
+    this.texture.image = source;
   }
 
   /** Отбросить кадр, который ждал заливки (пришёл новый, заглушка, dispose). */

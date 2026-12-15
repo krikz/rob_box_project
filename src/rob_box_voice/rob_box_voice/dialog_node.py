@@ -65,6 +65,7 @@ from rob_box_core.tools_db import TOOLS_E2E_DB_DEFAULT, tools_db_path
 from rob_box_dialog import face_group
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog import phrases
+from rob_box_dialog import stop_talk
 from rob_box_dialog.address import (
     BARE_WAKE,
     HELD,
@@ -319,7 +320,8 @@ def build_llm(node: Any, counter: CallCounter, agent: str = kn.AGENTS[0]) -> tup
         settings=_settings(node, prefix),
         agent=agent,
         log=node.get_logger().info,
-        busy=lambda: plan_host.perform_busy(node),
+        # «в пути» - только у Личности: поездки чата и пульта её исполнитель не видит, им признак не даётся (#5524)
+        busy=lambda: plan_host.perform_busy(node, driving=agent == kn.AGENTS[0] and plan_host.on_the_way(node)),
         owners=node.product_profile.owners,
     )
 
@@ -396,6 +398,11 @@ def late_outcome(engine: TurnEngine, say: Callable[[ActionResult], Any], result:
     своим каналом ``say``: Личность — ``turn.say_late`` («Включаю музыку.»), чат — ``ChatPorts.late``."""
     engine.log.late(result, lambda before: outcome_phrase([before]))
     say(result)
+
+
+def no_words(_result: ActionResult) -> None:
+    """Канал ``say`` позднего итога, о котором не говорят (``V2Ports.on_quiet``, #5824): поездку остановил свой стоп
+    или исход пришёл в новой эпохе. Журнал хода итог получил (:func:`late_outcome`), слов нет."""
 
 
 def _mcp_provider(node: Any, sender: str, for_telegram: bool = False) -> Any:
@@ -532,6 +539,7 @@ def build_chats(
             voices=voices,
         )
         base.on_late = functools.partial(late_outcome, engine, ports.late)
+        base.on_quiet = functools.partial(late_outcome, engine, no_words)  # итог без слов - журналу чата (#5824)
         return engine
 
     chats = ChatTurns(make_engine, wake, log)
@@ -634,6 +642,9 @@ class DialogNode(Node):
         self._voice_pub = self.create_publisher(String, VOICE_REQUEST_TOPIC, 10)
         reply_pub = self.create_publisher(Float32, echo_window.REPLY_WINDOW_TOPIC, 10)  # окно ответа → stt_node (#4509)
         self.announce_reply_window = functools.partial(publish_seconds, reply_pub)
+        # Окно ответа на остановке маршрута (#5756): без события stt_node отсеет короткий ответ сразу за словами
+        # робота как их эхо. Кадр StopTalk кладёт и снимает вереница ядра.
+        stop_talk.watch(self._session, self.announce_reply_window)
         self._scenes = SceneDirector(self._session, self._restore_voice, robot_default_voice())
         self._backlog = Backlog()
         self._speakers = UtteranceSpeakerRegistry()
@@ -650,6 +661,7 @@ class DialogNode(Node):
         self._turn_memory: Any = (None, None)  # (person_ref, раздел speaker_memory) хода в работе
         self._music_player_state: Any = None
         self._actual_tts_provider: Optional[str] = None  # из /voice/tts/provider_state (plan_host)
+        self._robot_voice_told = ("", "")  # (провайдер, голос робота) оттуда же: выбор владельца голоса (#5819)
         counter = CallCounter()
         llm, system = build_llm(self, counter)
         self._tool_executor = build_tools(self)
@@ -701,6 +713,7 @@ class DialogNode(Node):
         self._ports.on_late = functools.partial(
             late_outcome, self._engine, functools.partial(say_late, self._engine)
         )  # поздний итог (#3960)
+        self._ports.on_quiet = functools.partial(late_outcome, self._engine, no_words)  # он же без слов (#5824)
         self._subscribe()
         # Паритет с v1 (#3912): статус LLM/вейков для ТАРС, приветствие по встрече лицом, стартовая фраза.
         self._tars_status_feeds = parity.start_v2_status_feeds(self, String)

@@ -58,6 +58,14 @@ MIN_FRONTAL_SHARE = 0.5
 #: слиплись, лица по ним не видно.
 MIN_EYE_DISTANCE_PX = 2.0
 
+#: Средняя уверенность детектора лица по треку, ниже которой по Встрече не заводят новую запись (#5842). Пять точек
+#: детектор рисует и там, где лица нет: галерея робота 15.12.2026 - записи по брюкам (10 встреч, «лицо» 406-505 px),
+#: по плечу в куртке и по чёрному силуэту головы против окна (97 встреч), первая заведена уже при воротах
+#: фронтальности. Средняя уверенность у них 0,66-0,83, 0,72-0,80 и 0,64-0,82. У 261 снимка встречи, на котором
+#: второй детектор (YuNet) лицо нашёл: 5-й процентиль 0,827, 25-й 0,972, медиана 0,997. Порог 0,85 оставляет 94 %
+#: таких снимков и ни одного из трёх фантомов. Знакомых он не касается: их узнают при любой уверенности.
+MIN_BIRTH_CONFIDENCE = 0.85
+
 
 # ============================================================================
 # Поза одного кадра
@@ -149,12 +157,16 @@ class BirthDecision:
     reason: str
 
 
-def new_record_decision(best_frames: Iterable[Any]) -> BirthDecision:
+def new_record_decision(best_frames: Iterable[Any], mean_confidence: Optional[float] = None) -> BirthDecision:
     """Решить по лучшим кадрам Встречи, можно ли родить новую запись.
 
     ``best_frames`` — ``FaceEncounter.best``: объекты с полями
     ``embedding``, ``landmarks``, ``frame_w``, ``frame_h``. Учитываются
     только кадры с эмбеддингом — именно они составили эмбеддинг Встречи.
+
+    ``mean_confidence`` — ``FaceEncounter.mean_confidence``: средняя уверенность детектора по всем кадрам трека.
+    Фронтальная по точкам Встреча, в которой детектор не был уверен (ниже ``MIN_BIRTH_CONFIDENCE``), новую запись
+    не рождает: точки лица он рисует и на брюках (#5842). ``None`` — уверенность неизвестна, решают только точки.
     """
     considered = 0
     frontal = 0
@@ -180,6 +192,11 @@ def new_record_decision(best_frames: Iterable[Any]) -> BirthDecision:
             False, frontal, considered,
             f'фронтальных кадров {frontal}/{considered} < {MIN_FRONTAL_SHARE:.0%}',
         )
+    if mean_confidence is not None and mean_confidence < MIN_BIRTH_CONFIDENCE:
+        return BirthDecision(
+            False, frontal, considered,
+            f'детектор не уверен, что это лицо: средняя уверенность {mean_confidence:.2f} < {MIN_BIRTH_CONFIDENCE:.2f}',
+        )
     return BirthDecision(True, frontal, considered, 'фронтальная встреча')
 
 
@@ -202,8 +219,9 @@ def encounter_gate(
     """Решить, идёт ли Встреча в ``FaceStore.record_encounter``.
 
     * Нет эмбеддинга — писать нечего (как и раньше).
-    * Встреча фронтальная — пишем: узнаём или заводим новую запись.
-    * Нефронтальная / без лица — пишем ТОЛЬКО если человек уже известен
+    * Встреча фронтальная и детектор в лице уверен — пишем: узнаём или
+      заводим новую запись.
+    * Нефронтальная / без лица / детектор не уверен (#5842) — пишем ТОЛЬКО если человек уже известен
       (``identify`` — тот же ``FaceStore.identify``: тот же порог и тот же
       разбор спора, что в ``record_encounter``, но без записи). Незнакомца
       не пишем: новая запись по такой Встрече не рождается.
@@ -222,7 +240,7 @@ def encounter_gate(
             record=False, level='warn',
             reason=f'Встреча track={encounter.track_id} без эмбеддинга — запись пропущена ({cause}).',
         )
-    birth = new_record_decision(encounter.best)
+    birth = new_record_decision(encounter.best, getattr(encounter, 'mean_confidence', None))
     if birth.allowed or identify(encounter.embedding) is not None:
         return EncounterGate(record=True)
     return EncounterGate(

@@ -212,14 +212,15 @@ def test_server_handlers_have_client_user() -> None:
         # поддерживает для обратной совместимости (см. ws_server.py:1864).
         "voice_listen_start",
         "voice_listen_stop",
-        # stream_select (closes #2236): клиент шлёт из main.ts
-        # `onPanelTopicChange` после клика по строке меню
-        # (scene/stream_menu.ts: `topicFromTargetId` → applyMenuChoice →
-        # switchStream → callback). Серверный обработчик — мета-команда:
-        # проверяет топик в registry и возвращает stream_select_ack.
-        # До #2236 клиент только менял локальный стор панели, и эта
-        # запись в KNOWN_SERVER_ONLY была честной отметкой о шве; теперь
-        # шов закрыт и исключение больше не нужно.
+        # stream_select: мостик его больше не шлёт — меню выбора потока у
+        # видеопанели убрано (issue #5750: у каждой камеры своё место в
+        # сцене, а чужой поток панель не показывала). Обработчик остаётся:
+        # страница, собранная до #5750, живёт в шлеме, пока не
+        # перезагрузится, и по нажатию в меню шлёт stream_select и ждёт
+        # stream_select_ack. Сам обработчик — мета-команда: проверяет имя
+        # потока по реестру и отвечает, состояния не меняет. Убрать команду
+        # из протокола или дать ей дело — решается в issue #5752.
+        "stream_select",
     }
     suspicious = sorted(server_cmds - client_cmds - KNOWN_SERVER_ONLY)
     assert not suspicious, (

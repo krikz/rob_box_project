@@ -59,8 +59,8 @@ class TestWatchdog:
         s.mark_authenticated("0.1.0", [])
         # Используем целочисленный «monotonic base» вместо time.monotonic().
         # Иначе ``base + WATCHDOG_TIMEOUT_S`` может давать float, чуть больший
-        # 0.6 (напр. ``0.6 + 3.6e-13``), и при строгом ``> WATCHDOG_TIMEOUT_S``
-        # boundary трипнется — flaky на 64-bit IEEE 754 (issue #2232).
+        # порога (при пороге 0,6 с выходило ``0.6 + 3.6e-13``), и при строгом
+        # ``> WATCHDOG_TIMEOUT_S`` boundary трипнется — flaky на 64-bit IEEE 754 (issue #2232).
         base = 1000.0
         s.feed_ping(now_monotonic=base)
         # Свежий ping — нет trip.

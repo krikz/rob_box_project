@@ -22,6 +22,7 @@ from rob_box_dialog.speaker_adapter import FaceSightings
 from rob_box_dialog.startup import NodeReport, Readiness, ReadinessWatch, assess, llm_usable, pick_startup_phrase
 from rob_box_dialog.status_feed import StatusFeed, describe_chain, describe_wake
 
+from . import quiet_start
 from .greeting_window import open_window
 
 _AGENT = kn.AGENTS[0]
@@ -108,6 +109,16 @@ def on_vision_event(node: Any, msg: Any) -> Optional[str]:
         return None
 
 
+def _may_greet(node: Any, marker: MeetingMarker) -> bool:
+    """Шов «можно ли заговорить» приветствия по встрече: при живой отметке тихого старта (#5725) — нельзя. Спрашивают
+    его, только когда приветствие положено. Человека при отказе виденным не отмечают (``greet_on_meeting``): отметка
+    погаснет — следующая встреча поздоровается."""
+    mark = quiet_start.read()
+    if mark.quiet:
+        node.get_logger().info(f"🤫 [встреча] {quiet_start.describe(mark)} — с {marker.name.strip()} не здороваюсь")
+    return not mark.quiet
+
+
 def _greet(node: Any, marker: MeetingMarker) -> Optional[str]:
     spoken = {}
 
@@ -121,7 +132,8 @@ def _greet(node: Any, marker: MeetingMarker) -> Optional[str]:
         note_proactive(node._engine.log, speech_id, epoch, speech_id, text)
 
     quiet = unprompted_quiet(node._session.snapshot, turn_busy(node))
-    phrase = greet_on_meeting(node._meeting_greeter, marker, idle=not quiet, allowed=lambda _m: True, speak=speak)
+    phrase = greet_on_meeting(node._meeting_greeter, marker, idle=not quiet,
+                              allowed=lambda met: _may_greet(node, met), speak=speak)
     if phrase:
         # #3776: после приветствия окно 15 с — «привет» в ответ без «робот» (кадр ждёт конца речи).
         open_window(node, marker.person_id, marker.name.strip(), str(spoken.get("speech_id") or ""), text=phrase)
@@ -216,10 +228,17 @@ class StartupGreeting:
 
 
 def arm_startup_greeting(node: Any) -> Optional[StartupGreeting]:
-    """Параметры ``startup_greeting_sec`` (0 — выключено) и ``startup_greeting_text`` (пусто — фраза по готовности)."""
+    """Параметры ``startup_greeting_sec`` (0 — выключено) и ``startup_greeting_text`` (пусто — фраза по готовности).
+    Жива отметка тихого старта (#5725) — приветствие на этот старт не взводится: ни сигналов, ни фразы."""
     delay = float(node.get_parameter("startup_greeting_sec").value or 0.0)
     if delay <= 0:
         return None
+    mark = quiet_start.read()
+    if mark.quiet:
+        node.get_logger().info(f"🤫 {quiet_start.describe(mark)} — приветствие при старте не говорю")
+        return None
+    if mark.why:
+        node.get_logger().info(f"🗣 {quiet_start.describe(mark)} — старт обычный")
     node.get_logger().info(f"🗣 Startup greeting через {delay:.0f}s (после готовности узлов, не позже "
                            f"{kn.STARTUP_READY_TIMEOUT_S:.0f}s)")
     watch = subscribe_readiness(node)

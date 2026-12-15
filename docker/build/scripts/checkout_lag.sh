@@ -20,8 +20,8 @@
 #   checkout_branch             ветка, которая выбрана в чекауте
 #   head, upstream              короткие коммиты чекаута и origin/<branch>
 #   behind_total                на сколько коммитов чекаут отстал
-#   behind_build                из них меняют docker/build
-#   behind_monitoring           из них меняют docker/monitoring
+#   behind_build                из них меняют docker/build (кроме *.md)
+#   behind_monitoring           из них меняют docker/monitoring (кроме *.md)
 #   changed_by_hand             сколько отслеживаемых файлов в этих каталогах изменено на машине руками
 #
 # Переменные (для тестов):
@@ -52,6 +52,10 @@ count() {
     git -C "$checkout" rev-list --count "HEAD..origin/$branch" -- "$@" 2> /dev/null || echo 0
 }
 
+# Документация на работающие стеки не влияет. Коммит, который меняет в каталоге только *.md, в счёт не идёт:
+# 13.12.2026 деплой предупреждал об отставании docker/monitoring на три коммита, и все три правили README.
+not_docs=':(exclude,glob)**/*.md'
+
 head_commit="$(git -C "$checkout" rev-parse --short=9 HEAD 2> /dev/null || echo unknown)"
 upstream="$(git -C "$checkout" rev-parse --short=9 "origin/$branch" 2> /dev/null || echo unknown)"
 checkout_branch="$(git -C "$checkout" rev-parse --abbrev-ref HEAD 2> /dev/null || echo unknown)"
@@ -67,7 +71,7 @@ tmp="$out.tmp.$$"
     echo "head=$head_commit"
     echo "upstream=$upstream"
     echo "behind_total=$(count)"
-    echo "behind_build=$(count docker/build)"
-    echo "behind_monitoring=$(count docker/monitoring)"
+    echo "behind_build=$(count docker/build "$not_docs")"
+    echo "behind_monitoring=$(count docker/monitoring "$not_docs")"
     echo "changed_by_hand=$((changed_by_hand))"
 } > "$tmp" && mv -f "$tmp" "$out"

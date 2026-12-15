@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================================
-# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324, #5349, #5364, #5384, #5535, #5611).
+# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324, #5349, #5364, #5384, #5535, #5611,
+# #5711).
 #
 # Зачем. Юнит автозапуска `robbox-<роль>.service`, агент доставки chuangong,
 # настройка needrestart и срок старта containerd лежат вне чекаута (/etc/systemd/system,
@@ -65,6 +66,12 @@
 #      монтирует сервис sensor-bridge; в нём перечислены USB-номера модуля и конвертеров (#5611).
 #      После установки udev перечитывает правила и заново проходит по последовательным устройствам:
 #      уже подключённая плата получает имя без перетыкания. Контейнеры не трогаются.
+#  10. Ровная отправка TCP (только Main Pi). host/main/net/robbox-tcp-pacing.service →
+#      /etc/systemd/system/; затем `systemctl daemon-reload`. Юнит ставит на eth0 дисциплину очереди fq:
+#      ядро отправляет TCP ровно, а не пачкой во всё окно. Пачки ронял роутер робота: на потоке шлюза
+#      площадки повторялось 0,51 % сегментов, с fq — 0,09–0,16 % (#5711). При первой установке юнит
+#      включается и сразу запускается: смена дисциплины соединений не рвёт. Позже скрипт его не включает
+#      и не выключает; изменённый юнит перезапускается, только если он работает.
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
@@ -76,7 +83,8 @@
 # /etc/ssh/sshd_config.d и строка Include с ним в /etc/ssh/sshd_config). Настройки
 # chrony скрипт меняет, только если файл на плате писал setup_chrony.sh для этой же
 # роли: файл, написанный руками или пакетом, остаётся как есть. Правило udev платы датчиков
-# обновляется, только если оно на плате уже стоит: первый раз его ставит setup_node.sh.
+# обновляется, только если оно на плате уже стоит: первый раз его ставит setup_node.sh. Юнит ровной
+# отправки ставится и тогда, когда его на плате ещё нет (признак — программа /usr/sbin/tc).
 #
 # Параметры:
 #   --role <роль>    main | vision | sound
@@ -154,6 +162,8 @@ CHRONY_SETUP="$REPO/scripts/maintenance/setup_chrony.sh"
 CHRONY_MARKER="# managed-by: scripts/maintenance/setup_chrony.sh (ADR-0137)"
 SENSOR_HUB_UDEV_SRC="$REPO/host/sound/udev/99-robbox-sensor-hub.rules"
 SENSOR_HUB_UDEV_DST="$root/etc/udev/rules.d/99-robbox-sensor-hub.rules"
+TCP_PACING_UNIT="robbox-tcp-pacing.service"
+TCP_PACING_SRC="$REPO/host/main/net/$TCP_PACING_UNIT"
 
 pending=0
 synced=0
@@ -752,6 +762,66 @@ sync_sensor_hub_udev() {
     echo "  установлен $SENSOR_HUB_UDEV_DST; udev перечитал правила, последовательные устройства пройдены заново"
 }
 
+sync_tcp_pacing() {
+    local name="ровная отправка $TCP_PACING_UNIT" dst="$SYSTEMD_DIR/$TCP_PACING_UNIT" first_install=0
+    if [ "$role" != main ]; then
+        return 0   # замер сделан на Main Pi: с неё идёт поток шлюза площадки; на других платах юнита нет
+    fi
+    if [ ! -f "$TCP_PACING_SRC" ]; then
+        echo "= $name: в чекауте нет host/main/net/$TCP_PACING_UNIT — пропуск"
+        return 0
+    fi
+    if [ ! -x "$root/usr/sbin/tc" ]; then
+        echo "— $name: на плате нет /usr/sbin/tc (пакет iproute2) — пропуск"
+        return 0
+    fi
+    if cmp -s "$TCP_PACING_SRC" "$dst"; then
+        echo "= $name: совпадает с чекаутом"
+        return 0
+    fi
+    if [ ! -f "$dst" ]; then
+        first_install=1
+        echo "~ $name: на плате нет — TCP уходит с платы пачками, и роутер робота роняет их хвосты"
+    else
+        echo "~ $name: отличается от чекаута"
+        diff -u "$dst" "$TCP_PACING_SRC" | sed -e '1,2d' -e 's/^/    /'
+    fi
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    if ! as_root install -m 0644 "$TCP_PACING_SRC" "$dst"; then
+        echo "✗ $name: установка не удалась" >&2
+        return 1
+    fi
+    if ! as_root systemctl daemon-reload; then
+        echo "✗ $name: файл установлен, но systemctl daemon-reload не удался" >&2
+        return 1
+    fi
+    if ! cmp -s "$TCP_PACING_SRC" "$dst"; then
+        echo "✗ $name: после установки файл на плате не равен файлу из чекаута" >&2
+        return 1
+    fi
+    # Первая установка включает юнит и запускает его: fq встаёт на eth0 сразу, соединения не рвутся. Позже
+    # скрипт его не включает и не выключает: выключенный руками остаётся выключенным. Изменённый юнит
+    # перезапускается, только если он работает.
+    if [ "$first_install" -eq 1 ]; then
+        if ! as_root systemctl enable --now "$TCP_PACING_UNIT"; then
+            echo "✗ $name: юнит установлен, но не включился — ровной отправки нет, пока его не запустят" >&2
+            return 1
+        fi
+    elif ! as_root systemctl try-restart "$TCP_PACING_UNIT"; then
+        echo "✗ $name: юнит обновлён, но systemctl try-restart не удался — действует прежняя команда юнита" >&2
+        return 1
+    fi
+    synced=$((synced + 1))
+    if [ "$first_install" -eq 1 ]; then
+        echo "  установлен $dst; юнит включён и запущен: на eth0 дисциплина очереди fq"
+    else
+        echo "  обновлён $dst; юнит не включался и не выключался"
+    fi
+}
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
@@ -761,9 +831,10 @@ sync_docker_log_repair || failed=$((failed + 1))
 sync_sshd_ipqos || failed=$((failed + 1))
 sync_chrony_conf || failed=$((failed + 1))
 sync_sensor_hub_udev || failed=$((failed + 1))
+sync_tcp_pacing || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 9. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 10. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then

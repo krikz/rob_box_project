@@ -7,6 +7,7 @@ import * as THREE from "three";
 import {
   ARM_HUD_CANVAS_H,
   ARM_HUD_CANVAS_W,
+  ARM_HUD_LABEL_PX,
   ARM_HUD_NOTE_PX,
   ARM_HUD_STATE_PX,
   ARM_HUD_TEXT_RIGHT_PAD,
@@ -28,7 +29,17 @@ import {
   panelHalfSpanDeg,
   tarsWingSectorDeg
 } from "../src/scene/captain_bridge";
-import { ARM_NOTE_LINE_CHARS, ARM_NOTE_MAX_LINES } from "../src/state/supervisor_state";
+import { ARM_HUD_TITLE, ARM_NOTE_LINE_CHARS, ARM_NOTE_MAX_LINES } from "../src/state/supervisor_state";
+import {
+  VOICE_STATE_TITLE,
+  VOICE_TILE_CANVAS_H,
+  VOICE_TILE_CANVAS_W,
+  VOICE_TILE_STATE_PX,
+  VOICE_TILE_STATE_Y,
+  VOICE_TILE_TEXT_X,
+  VOICE_TILE_TITLE_PX,
+  VOICE_TILE_TITLE_Y
+} from "../src/ui/voice_state_indicator";
 import { SUPERVISOR_PANEL_ANGLE_DEG, SUPERVISOR_PANEL_H_M, SUPERVISOR_PANEL_W_M } from "../src/scene/supervisor_panel";
 import { STREAMS_PANEL_ANGLE_DEG, STREAMS_PANEL_H_M, STREAMS_PANEL_W_M } from "../src/scene/streams_panel";
 import { VOICE_PIPELINE_ANGLE_DEG, VOICE_PIPELINE_H_M, VOICE_PIPELINE_W_M } from "../src/scene/voice_pipeline_panel";
@@ -348,12 +359,20 @@ describe("TELEOP tile: the state and the reason are readable from the operator's
     expect(ARM_NOTE_LINE_CHARS * 0.6 * ARM_HUD_NOTE_PX).toBeLessThanOrEqual(room);
   });
 
-  it("without a reason the tile shows the slot label and the state, as before", () => {
+  it("the tile label is at least 20 dmm — at 30 px it was 10 dmm, and «ВЫКЛ» without it says nothing (issue #5837)", () => {
+    expect(textDmm(ARM_HUD_LABEL_PX)).toBeGreaterThanOrEqual(20);
+    expect(textDmm(30)).toBeLessThan(11);
+    const room = ARM_HUD_CANVAS_W - ARM_HUD_TEXT_X - ARM_HUD_TEXT_RIGHT_PAD;
+    expect(ARM_HUD_TITLE.length * 0.6 * ARM_HUD_LABEL_PX).toBeLessThanOrEqual(room);
+  });
+
+  it("without a reason the tile shows the label and the state; they do not overlap and stay inside", () => {
     const layout = armHudLayout(0);
     expect(layout.labelY).not.toBeNull();
     expect(layout.noteYs).toEqual([]);
+    expect(layout.labelY! - ARM_HUD_LABEL_PX / 2).toBeGreaterThanOrEqual(0);
     expect(layout.stateY + ARM_HUD_STATE_PX / 2).toBeLessThanOrEqual(ARM_HUD_CANVAS_H);
-    expect(layout.stateY - ARM_HUD_STATE_PX / 2).toBeGreaterThan(layout.labelY! + 15);
+    expect(layout.stateY - ARM_HUD_STATE_PX / 2).toBeGreaterThan(layout.labelY! + ARM_HUD_LABEL_PX / 2);
   });
 
   it("with a reason the state and every reason line stay inside the tile and do not overlap", () => {
@@ -369,6 +388,29 @@ describe("TELEOP tile: the state and the reason are readable from the operator's
       }
       expect(bottom).toBeLessThanOrEqual(ARM_HUD_CANVAS_H);
     }
+  });
+});
+
+describe("«ДИАЛОГ» tile: the label and the state are readable from the operator's place (issue #5837)", () => {
+  const slot = HUD_STRIP_SLOTS.voice;
+  const distance = Math.hypot(slot.x, HUD_STRIP_Y - OPERATOR_EYE_HEIGHT_M, HUD_STRIP_Z);
+  const textDmm = (px: number) => dmm((px * slot.width) / VOICE_TILE_CANVAS_W, distance);
+
+  it("the canvas keeps the proportions of the sprite", () => {
+    expect(VOICE_TILE_CANVAS_W / VOICE_TILE_CANVAS_H).toBeCloseTo(slot.width / slot.height, 2);
+  });
+
+  it("the label and the state are at least 20 dmm — the label was 10 dmm at 30 px", () => {
+    expect(textDmm(VOICE_TILE_TITLE_PX)).toBeGreaterThanOrEqual(20);
+    expect(textDmm(VOICE_TILE_STATE_PX)).toBeGreaterThanOrEqual(20);
+    expect(textDmm(30)).toBeLessThan(11);
+  });
+
+  it("the label fits the tile; the label and the state do not overlap and stay inside", () => {
+    expect(VOICE_STATE_TITLE.length * 0.6 * VOICE_TILE_TITLE_PX).toBeLessThanOrEqual(VOICE_TILE_CANVAS_W - VOICE_TILE_TEXT_X - 16);
+    expect(VOICE_TILE_TITLE_Y - VOICE_TILE_TITLE_PX / 2).toBeGreaterThanOrEqual(0);
+    expect(VOICE_TILE_STATE_Y - VOICE_TILE_STATE_PX / 2).toBeGreaterThan(VOICE_TILE_TITLE_Y + VOICE_TILE_TITLE_PX / 2);
+    expect(VOICE_TILE_STATE_Y + VOICE_TILE_STATE_PX / 2).toBeLessThanOrEqual(VOICE_TILE_CANVAS_H);
   });
 });
 
@@ -429,5 +471,35 @@ describe("bridge shell", () => {
   it("stays light for Quest (few hundred boxes → two merged meshes)", () => {
     expect(boxes.length).toBeLessThan(300);
     expect(new Set(boxes.map((b) => b.layer))).toEqual(new Set(["solid", "glow"]));
+  });
+});
+
+describe("bridge shell in the open space (issue #5663)", () => {
+  const bezel = hudStripBezel();
+  const open = bridgeShellBoxes({ hudBezel: bezel, enclosure: false });
+
+  it("has no walls and no ceiling: nothing tall, nothing at the room border, nothing overhead", () => {
+    for (const b of open) {
+      expect(b.size.y, JSON.stringify(b.center)).toBeLessThan(1);
+      expect(Math.abs(b.center.x)).toBeLessThan(SHELL_HALF_W - 0.5);
+      expect(b.center.z).toBeLessThan(0);
+      expect(b.center.y).toBeLessThan(SHELL_HEIGHT);
+    }
+  });
+
+  it("keeps only the plate behind the HUD strip", () => {
+    expect(open.length).toBe(3);
+    for (const b of open) {
+      expect(Math.abs(b.center.y - bezel.center.y)).toBeLessThanOrEqual(bezel.height / 2 + 0.06);
+      expect(b.center.z).toBeLessThan(bezel.center.z);
+    }
+  });
+
+  it("without the HUD strip the open shell is empty", () => {
+    expect(bridgeShellBoxes({ enclosure: false })).toEqual([]);
+  });
+
+  it("the room is still the default of the shell builder (вид «room»)", () => {
+    expect(bridgeShellBoxes({ hudBezel: bezel }).length).toBeGreaterThan(open.length + 50);
   });
 });

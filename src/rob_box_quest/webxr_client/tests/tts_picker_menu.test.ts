@@ -3,19 +3,37 @@
 //
 // jsdom не реализует canvas 2D (см. bridge_environment.test.ts), поэтому
 // подменяем `getContext("2d")` записывающим фейком: он собирает все
-// `fillText`, и мы проверяем, что на плашках реально нарисовано —
-// в частности точный текст пустого состояния из карточки
-// («Provider does not expose a voice list»), который ЛЕГКО потерять при
+// `fillText` и кегли, и мы проверяем, что на плашках реально нарисовано —
+// в частности текст пустого состояния («провайдер не отдаёт список голосов»,
+// а не «голосов нет» — смысл из карточки), который ЛЕГКО потерять при
 // рефакторинге, и что мёртвые кнопки не регистрируются как цели указателя.
+//
+// С issue #5827: слова меню — по-русски, размеры над пультом — по норме
+// (цель луча от 64 dmm, текст от 20 dmm), одинаковая плашка не перерисовывается.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as THREE from "three";
-import { createTtsPickerMenu, MAX_VISIBLE_ROWS, TTS_MENU_HEIGHT_M } from "../src/scene/tts_picker_menu";
+import {
+  APPLY_LABEL,
+  CLOSE_LABEL,
+  CURRENT_VOICE_BADGE,
+  LOADING_VOICES_TEXT,
+  MAX_VISIBLE_ROWS,
+  PREVIEW_LABEL,
+  PREVIEW_PLAYING_LABEL,
+  STOP_LABEL,
+  TTS_MENU_HEIGHT_M,
+  TTS_MENU_PX_PER_M,
+  createTtsPickerMenu,
+  ttsMenuMetrics
+} from "../src/scene/tts_picker_menu";
+import { CONSOLE_AZIMUTH_DEG, OPERATOR_EYE_HEIGHT_M, consoleMenuPlacement, dmm } from "../src/scene/console_layout";
 import {
   APPLY_TARGET_ID,
   CLOSE_TARGET_ID,
   EMPTY_VOICES_TEXT,
   INITIAL_TTS_PICKER_STATE,
+  NO_VOICE_LIST_TEXT,
   STOP_TARGET_ID,
   previewTargetId,
   selectTargetId,
@@ -27,22 +45,28 @@ import type { VoiceInfo } from "../src/wire/messages";
 
 /** Все строки, нарисованные через fillText с момента последнего сброса. */
 let drawn: string[] = [];
+/** Кегли (px текстуры), которыми рисовались эти строки, — в том же порядке. */
+let drawnFontPx: number[] = [];
 let originalGetContext: HTMLCanvasElement["getContext"];
 
 function fakeContext(): CanvasRenderingContext2D {
+  let currentFont = "10px monospace";
   return {
     clearRect: () => undefined,
     fillRect: () => undefined,
     fillText: (text: string) => {
       drawn.push(text);
+      drawnFontPx.push(Number(/(\d+)px/.exec(currentFont)?.[1] ?? Number.NaN));
     },
     set fillStyle(_v: unknown) {},
     get fillStyle() {
       return "#000";
     },
-    set font(_v: unknown) {},
+    set font(value: string) {
+      currentFont = value;
+    },
     get font() {
-      return "10px monospace";
+      return currentFont;
     },
     set textBaseline(_v: unknown) {},
     get textBaseline() {
@@ -57,6 +81,7 @@ function fakeContext(): CanvasRenderingContext2D {
 
 beforeEach(() => {
   drawn = [];
+  drawnFontPx = [];
   originalGetContext = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = vi.fn((kind: string) =>
     kind === "2d" ? fakeContext() : null
@@ -77,12 +102,34 @@ function stateOf(actions: TtsPickerAction[]): TtsPickerState {
 }
 
 describe("tts_picker_menu — пустое состояние", () => {
-  it("рисует ДОСЛОВНЫЙ текст из карточки, когда voices: []", () => {
+  it("говорит, что список не отдаёт провайдер, когда voices: []", () => {
     const menu = createTtsPickerMenu();
     drawn = [];
     menu.render(stateOf([{ kind: "open" }, { kind: "voice_list", voices: [] }]));
     expect(drawn).toContain(EMPTY_VOICES_TEXT);
-    expect(drawn).toContain("Provider does not expose a voice list");
+    expect(drawn).toContain("Провайдер не отдаёт список голосов");
+    menu.dispose();
+  });
+
+  it("консоль назвала причину — пишет «Робот не прислал список голосов» и провайдера не винит (issue #5831)", () => {
+    const menu = createTtsPickerMenu();
+    drawn = [];
+    menu.render(stateOf([{ kind: "open" }, { kind: "voice_list", voices: [], error: "tts_unreachable" }]));
+    // Текст стоит и на месте списка, и в подвале: оба места говорят одно.
+    expect(drawn.filter((t) => t === NO_VOICE_LIST_TEXT)).toHaveLength(2);
+    expect(drawn).toContain("Робот не прислал список голосов");
+    expect(drawn).not.toContain(EMPTY_VOICES_TEXT);
+    menu.dispose();
+  });
+
+  it("причина сменилась — заглушка перерисована: «робот не прислал» → «провайдер не отдаёт»", () => {
+    const menu = createTtsPickerMenu();
+    const unavailable = stateOf([{ kind: "open" }, { kind: "voice_list", voices: [], error: "tts_unreachable" }]);
+    menu.render(unavailable);
+    drawn = [];
+    menu.render(ttsPickerReducer(unavailable, { kind: "voice_list", voices: [] }));
+    expect(drawn.filter((t) => t === EMPTY_VOICES_TEXT)).toHaveLength(2);
+    expect(drawn).not.toContain(NO_VOICE_LIST_TEXT);
     menu.dispose();
   });
 
@@ -98,7 +145,8 @@ describe("tts_picker_menu — пустое состояние", () => {
     const menu = createTtsPickerMenu();
     drawn = [];
     menu.render(stateOf([{ kind: "open" }]));
-    expect(drawn.some((t) => t.includes("loading voices"))).toBe(true);
+    expect(drawn).toContain(LOADING_VOICES_TEXT);
+    expect(LOADING_VOICES_TEXT).toBe("загружаю голоса…");
     expect(drawn).not.toContain(EMPTY_VOICES_TEXT);
     menu.dispose();
   });
@@ -111,34 +159,70 @@ describe("tts_picker_menu — наполненный список", () => {
       { kind: "voice_list", voices: VOICES, activeVoice: "alena", activeProvider: "yandex" }
     ]);
 
-  it("рисует строки голосов, метку ACTIVE и кнопки", () => {
+  it("рисует строки голосов, отметку текущего голоса и кнопки — по-русски", () => {
     const menu = createTtsPickerMenu();
     drawn = [];
     menu.render(ready());
     expect(drawn).toContain("Алёна · ru-RU");
     expect(drawn).toContain("Филипп · ru-RU");
-    expect(drawn).toContain("ACTIVE");
-    expect(drawn).toContain("APPLY");
-    expect(drawn).toContain("STOP");
-    expect(drawn).toContain("CLOSE");
-    expect(drawn.filter((t) => t === "▶ PREVIEW")).toHaveLength(2);
+    expect(drawn).toContain(CURRENT_VOICE_BADGE);
+    expect(drawn).toContain(APPLY_LABEL);
+    expect(drawn).toContain(STOP_LABEL);
+    expect(drawn).toContain(CLOSE_LABEL);
+    expect(drawn.filter((t) => t === PREVIEW_LABEL)).toHaveLength(2);
+    expect([CURRENT_VOICE_BADGE, APPLY_LABEL, STOP_LABEL, CLOSE_LABEL, PREVIEW_LABEL, PREVIEW_PLAYING_LABEL]).toEqual([
+      "СЕЙЧАС",
+      "ПРИМЕНИТЬ",
+      "СТОП",
+      "ЗАКРЫТЬ",
+      "▶ СЛУШАТЬ",
+      "▮ ИГРАЕТ"
+    ]);
     menu.dispose();
   });
 
-  it("header печатает провайдера и активный голос", () => {
+  it("на плашках нет латиницы, кроме имён (провайдер, id голоса, язык)", () => {
+    const menu = createTtsPickerMenu();
+    const states = [
+      stateOf([{ kind: "open" }]),
+      stateOf([{ kind: "open" }, { kind: "voice_list", voices: [] }]),
+      ready(),
+      ttsPickerReducer(ready(), { kind: "select", voiceId: "filipp" }),
+      ttsPickerReducer(ready(), { kind: "apply_sent", voiceId: "filipp" }),
+      ttsPickerReducer(ready(), { kind: "preview_sent", requestId: "r1", voiceId: "alena" })
+    ];
+    drawn = [];
+    for (const state of states) menu.render(state);
+    expect(drawn.length).toBeGreaterThan(12);
+    for (const text of drawn) {
+      expect(text.replace(/\b(yandex|alena|filipp|ru-RU)\b/g, ""), text).not.toMatch(/[A-Za-z]/);
+    }
+    menu.dispose();
+  });
+
+  it("заголовок называет меню, провайдера и голос, которым робот говорит сейчас", () => {
     const menu = createTtsPickerMenu();
     drawn = [];
     menu.render(ready());
-    expect(drawn).toContain("TTS VOICES · yandex · now: alena");
+    expect(drawn).toContain("ГОЛОС РОБОТА · yandex · сейчас: alena");
     menu.dispose();
   });
 
-  it("во время apply рисует APPLYING в header", () => {
+  it("пока голос применяется, заголовок говорит об этом", () => {
     const menu = createTtsPickerMenu();
     const st = ttsPickerReducer(ready(), { kind: "apply_sent", voiceId: "filipp" });
     drawn = [];
     menu.render(st);
-    expect(drawn).toContain("APPLYING filipp…");
+    expect(drawn).toContain("ПРИМЕНЯЮ: filipp…");
+    menu.dispose();
+  });
+
+  it("пока голос играет, его кнопка говорит «ИГРАЕТ»", () => {
+    const menu = createTtsPickerMenu();
+    menu.render(ready());
+    drawn = [];
+    menu.render(ttsPickerReducer(ready(), { kind: "preview_sent", requestId: "r1", voiceId: "alena" }));
+    expect(drawn).toContain(PREVIEW_PLAYING_LABEL);
     menu.dispose();
   });
 
@@ -270,7 +354,7 @@ describe("tts_picker_menu — слой глубины (как у stream_menu)", 
 
   it("showAbove ставит НИЖНЮЮ кромку меню в точку и ужимает его целиком (меню над пультом)", () => {
     const menu = createTtsPickerMenu();
-    // Список во всю длину: 9 голосов → 8 строк и листание.
+    // Список во всю длину: голосов на один больше страницы → полная страница строк и листание.
     menu.render(stateOf([{ kind: "open" }, { kind: "voice_list", voices: voicesOf(MAX_VISIBLE_ROWS + 1) }]));
     const scale = 0.4;
     menu.showAbove(new THREE.Vector3(-0.7, 1.2, -0.9), 0.6, scale);
@@ -306,6 +390,131 @@ describe("tts_picker_menu — слой глубины (как у stream_menu)", 
     expect(menu.object.position.y).toBeCloseTo(2.5);
     menu.render(stateOf([{ kind: "open" }, { kind: "voice_list", voices: voicesOf(2) }]));
     expect(menu.object.position.y).toBeCloseTo(2.5);
+    menu.dispose();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Размеры над пультом (issue #5827). Меню выбора голоса открывается над пультом
+// «ГОЛОС» и ужимается под удобный предел взгляда. С восемью строками на
+// странице строка выходила 59 dmm, кнопки — 50 dmm, текст — 14–21 dmm; норма
+// мостика (#5550) — цель луча от 64 dmm, текст от 20 dmm.
+// ---------------------------------------------------------------------------
+
+describe("tts_picker_menu — над пультом цели и текст по норме VR", () => {
+  const placement = consoleMenuPlacement(CONSOLE_AZIMUTH_DEG.voice, TTS_MENU_HEIGHT_M);
+  // Мерим с самой дальней от глаз точки меню: его верхняя или нижняя кромка.
+  const radius = Math.hypot(placement.bottom.x, placement.bottom.z);
+  const topY = placement.bottom.y + TTS_MENU_HEIGHT_M * placement.scale;
+  const farthestM = Math.max(
+    Math.hypot(radius, topY - OPERATOR_EYE_HEIGHT_M),
+    Math.hypot(radius, placement.bottom.y - OPERATOR_EYE_HEIGHT_M)
+  );
+  const metrics = ttsMenuMetrics();
+
+  it("страница списка — пять строк, и меню рисует ровно страницу", () => {
+    expect(MAX_VISIBLE_ROWS).toBe(5);
+  });
+
+  it("меню ужато не сильнее, чем в 0,55 раза (с восемью строками было 0,44)", () => {
+    expect(placement.scale).toBeGreaterThan(0.55);
+    expect(placement.scale).toBeLessThanOrEqual(1);
+  });
+
+  it.each(Object.entries(metrics.targets))("цель «%s» — не меньше 64 dmm в обе стороны", (_name, size) => {
+    expect(dmm(size.heightM * placement.scale, farthestM)).toBeGreaterThanOrEqual(64);
+    expect(dmm(size.widthM * placement.scale, farthestM)).toBeGreaterThanOrEqual(64);
+  });
+
+  it.each(Object.entries(metrics.textM))("кегль «%s» — не мельче 20 dmm", (_name, sizeM) => {
+    expect(dmm(sizeM * placement.scale, farthestM)).toBeGreaterThanOrEqual(20);
+  });
+
+  it("всё, что меню рисует на самом деле, набрано этими кеглями — мельче 20 dmm строки нет", () => {
+    const menu = createTtsPickerMenu();
+    const ready = stateOf([
+      { kind: "open" },
+      {
+        kind: "voice_list",
+        voices: Array.from({ length: MAX_VISIBLE_ROWS + 2 }, (_, i) => ({
+          voice_id: `v${i}`,
+          display_name: `Голос ${i}`,
+          language: "ru-RU",
+          gender: "female" as const,
+          provider: "yandex"
+        })),
+        activeVoice: "v0",
+        activeProvider: "yandex"
+      }
+    ]);
+    drawn = [];
+    drawnFontPx = [];
+    for (const state of [
+      stateOf([{ kind: "open" }]),
+      stateOf([{ kind: "open" }, { kind: "voice_list", voices: [] }]),
+      ready,
+      ttsPickerReducer(ready, { kind: "select", voiceId: "v1" }),
+      ttsPickerReducer(ready, { kind: "preview_sent", requestId: "r1", voiceId: "v1" }),
+      ttsPickerReducer(ready, { kind: "apply_sent", voiceId: "v1" })
+    ]) {
+      menu.render(state);
+    }
+    // Заголовок, заглушка, строки с подписью и отметкой, кнопки, листание, подвал — десятки надписей.
+    expect(drawnFontPx.length).toBeGreaterThan(30);
+    const declared = new Set(Object.values(metrics.textM).map((sizeM) => Math.round(sizeM * TTS_MENU_PX_PER_M)));
+    for (const [index, fontPx] of drawnFontPx.entries()) {
+      expect(declared.has(fontPx), `«${drawn[index]}» набрано кеглем ${fontPx} px`).toBe(true);
+      expect(dmm((fontPx / TTS_MENU_PX_PER_M) * placement.scale, farthestM)).toBeGreaterThanOrEqual(20);
+    }
+    menu.dispose();
+  });
+
+  it("плашки не сплющены: пикселей на метр одинаково по ширине и высоте", () => {
+    const menu = createTtsPickerMenu();
+    const meshes = menu.object.children.filter((child) => (child as THREE.Mesh).isMesh) as THREE.Mesh[];
+    expect(meshes.length).toBeGreaterThan(10);
+    for (const mesh of meshes) {
+      const size = (mesh.geometry as THREE.PlaneGeometry).parameters;
+      const canvas = ((mesh.material as THREE.MeshBasicMaterial).map as THREE.CanvasTexture).image as HTMLCanvasElement;
+      expect(canvas.width).toBe(Math.round(size.width * TTS_MENU_PX_PER_M));
+      expect(canvas.height).toBe(Math.round(size.height * TTS_MENU_PX_PER_M));
+    }
+    menu.dispose();
+  });
+});
+
+describe("tts_picker_menu — одинаковая плашка заново не рисуется (issue #5539)", () => {
+  const ready = () =>
+    stateOf([
+      { kind: "open" },
+      { kind: "voice_list", voices: VOICES, activeVoice: "alena", activeProvider: "yandex" }
+    ]);
+
+  it("повторная отрисовка того же состояния не красит ничего", () => {
+    const menu = createTtsPickerMenu();
+    menu.render(ready());
+    drawn = [];
+    menu.render(ready());
+    expect(drawn).toEqual([]);
+    menu.dispose();
+  });
+
+  it("пока голос играет, с каждой порцией звука перерисовывается один подвал", () => {
+    const menu = createTtsPickerMenu();
+    const playing = ttsPickerReducer(ready(), { kind: "preview_sent", requestId: "r1", voiceId: "alena" });
+    menu.render(playing);
+    drawn = [];
+    menu.render(ttsPickerReducer(playing, { kind: "preview_audio", requestId: "r1", seq: 0, total: 5 }));
+    expect(drawn).toEqual(["играет alena: часть 1 из 5…"]);
+    menu.dispose();
+  });
+
+  it("выбор голоса перерисовывает его строку, кнопку «ПРИМЕНИТЬ» и подвал — и только их", () => {
+    const menu = createTtsPickerMenu();
+    menu.render(ready());
+    drawn = [];
+    menu.render(ttsPickerReducer(ready(), { kind: "select", voiceId: "filipp" }));
+    expect(drawn).toEqual(["Филипп · ru-RU", "yandex · мужской", APPLY_LABEL, "выбран filipp — нажмите ПРИМЕНИТЬ"]);
     menu.dispose();
   });
 });

@@ -11,11 +11,19 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from rob_box_quest.core.nav_goal import NavGoalRequest
+import pytest
+
+from rob_box_quest.core.nav_goal import (
+    ABORT_FAR_FROM_GOAL,
+    ARRIVAL_MAX_DISTANCE_M,
+    ARRIVAL_POSE_MAX_AGE_S,
+    NavGoalRequest,
+)
 from rob_box_quest.nav2_goal import (
     NAV2_TIMEOUT_REASON,
     Nav2GoalBridge,
     build_navigate_to_pose_goal,
+    feedback_pose_xy,
 )
 
 
@@ -75,7 +83,7 @@ class _Clock:
         return self.t
 
 
-def _make(ready=True, result_timeout_s=15.0):
+def _make(ready=True, result_timeout_s=15.0, robot_pose=None):
     client = _Client(ready)
     events = []
     terminals = []
@@ -85,11 +93,32 @@ def _make(ready=True, result_timeout_s=15.0):
         make_goal=lambda req: ("goal", req),
         emit=events.append,
         on_terminal=lambda: terminals.append(True),
+        robot_pose=robot_pose,
         clock=clock,
         wall_ms=lambda: 123,
         result_timeout_s=result_timeout_s,
     )
     return bridge, client, events, terminals, clock
+
+
+def _feedback(distance_remaining, x=None, y=None, frame="map"):
+    """Обратная связь NavigateToPose; с ``x``/``y`` — ещё и ``current_pose`` в кадре ``frame``."""
+    feedback = SimpleNamespace(distance_remaining=distance_remaining)
+    if x is not None:
+        feedback.current_pose = SimpleNamespace(
+            header=SimpleNamespace(frame_id=frame),
+            pose=SimpleNamespace(position=SimpleNamespace(x=x, y=y, z=0.0)),
+        )
+    return SimpleNamespace(feedback=feedback)
+
+
+def _accepted(bridge, client, req):
+    """Цель принята Nav2: (колбэк обратной связи, handle)."""
+    assert bridge.send_goal(req) is None
+    _, fb_cb, fut = client.sent[-1]
+    handle = _Handle(accepted=True)
+    fut.complete(handle)
+    return fb_cb, handle
 
 
 REQ = NavGoalRequest(seq=1, x=2.0, y=3.0, yaw=0.5)
@@ -289,3 +318,221 @@ def test_build_goal_sets_map_frame_and_quaternion():
     assert (goal.pose.pose.position.x, goal.pose.pose.position.y) == (1.0, 2.0)
     assert abs(goal.pose.pose.orientation.z - 1.0) < 1e-9
     assert abs(goal.pose.pose.orientation.w) < 1e-9
+
+
+# --- issue #5741: SUCCEEDED от Nav2 — прибытие, только если робот у цели ------------------------
+#
+# Цель мостика — REQ: (2,0; 3,0). Nav2 Humble закрывает успехом и цель, чей follow_path отменили извне;
+# на стенде 14.12.2026 «доехал» пришёл за 0,0 с в 5,4 м от точки.
+
+
+def test_succeeded_at_the_goal_stays_succeeded():
+    bridge, client, events, terminals, _ = _make()
+    fb_cb, handle = _accepted(bridge, client, REQ)
+    fb_cb(_feedback(0.1, x=2.1, y=3.05))
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "succeeded"
+    assert "reason" not in events[-1]
+    assert "distance_remaining" not in events[-1]
+    assert terminals == [True]
+
+
+def test_succeeded_far_from_the_goal_is_aborted_with_distance():
+    bridge, client, events, terminals, _ = _make()
+    fb_cb, handle = _accepted(bridge, client, REQ)
+    # Робот в 5,4 м от цели, а Nav2 отвечает «доехал».
+    fb_cb(_feedback(41.4, x=2.0 + 5.4, y=3.0))
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "aborted"
+    assert events[-1]["reason"] == ABORT_FAR_FROM_GOAL
+    assert events[-1]["distance_remaining"] == pytest.approx(5.4)
+    assert events[-1]["seq"] == REQ.seq
+    assert terminals == [True]
+    assert not bridge.has_active_goal()
+
+
+def test_arrival_boundary_is_the_tolerance_itself():
+    for offset, expected in ((ARRIVAL_MAX_DISTANCE_M, "succeeded"), (ARRIVAL_MAX_DISTANCE_M + 0.02, "aborted")):
+        bridge, client, events, _, _ = _make()
+        fb_cb, handle = _accepted(bridge, client, REQ)
+        fb_cb(_feedback(0.0, x=REQ.x, y=REQ.y + offset))
+        handle.result_future.complete(SimpleNamespace(status=4))
+        assert _states(events)[-1] == expected, offset
+
+
+def test_arrival_uses_the_last_feedback_pose_even_when_throttled():
+    """Поза берётся из последней обратной связи, а не из последней, что ушла клиенту."""
+    bridge, client, events, _, _ = _make()
+    fb_cb, handle = _accepted(bridge, client, REQ)
+    fb_cb(_feedback(9.0, x=11.0, y=3.0))  # ушла клиенту: робот далеко
+    fb_cb(_feedback(0.1, x=2.0, y=3.1))  # придушена дросселем: робот у цели
+    assert _states(events) == ["accepted", "active"]
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "succeeded"
+
+
+def test_arrival_far_after_throttled_feedback_is_aborted():
+    """И наоборот: придушенная обратная связь «далеко» перекрывает прежнюю «у цели»."""
+    bridge, client, events, _, _ = _make()
+    fb_cb, handle = _accepted(bridge, client, REQ)
+    fb_cb(_feedback(0.1, x=2.0, y=3.1))
+    fb_cb(_feedback(9.0, x=11.0, y=3.0))
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "aborted"
+    assert events[-1]["distance_remaining"] == pytest.approx(9.0)
+
+
+def test_no_feedback_falls_back_to_localization_pose():
+    """«Доехал» за 0,0 с: обратной связи у цели не было — поза из локализации узла."""
+    bridge, client, events, _, _ = _make(robot_pose=lambda: (9.353, -0.020, 0.4))
+    req = NavGoalRequest(seq=7, x=4.0, y=0.0, yaw=0.0)  # стенд, сценарий tA2
+    _, handle = _accepted(bridge, client, req)
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "aborted"
+    assert events[-1]["reason"] == ABORT_FAR_FROM_GOAL
+    assert events[-1]["distance_remaining"] == pytest.approx(5.353, abs=1e-3)
+
+
+def test_no_feedback_and_robot_already_at_the_goal_succeeds():
+    """Цель в шаге от стоящего робота: Nav2 отвечает сразу, и это настоящее прибытие."""
+    bridge, client, events, _, _ = _make(robot_pose=lambda: (2.1, 3.0, 0.9))
+    _, handle = _accepted(bridge, client, REQ)
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "succeeded"
+
+
+def test_feedback_pose_wins_over_localization_pose():
+    """Обратная связь Nav2 свежее локализации (та приходит раз в секунду)."""
+    bridge, client, events, _, _ = _make(robot_pose=lambda: (50.0, 50.0, 0.1))
+    fb_cb, handle = _accepted(bridge, client, REQ)
+    fb_cb(_feedback(0.1, x=2.0, y=3.0))
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "succeeded"
+
+
+def test_stale_localization_pose_does_not_refute_success():
+    """Поза старше срока — робот мог уехать от неё: сверять не с чем, ответ Nav2 остаётся."""
+    bridge, client, events, _, _ = _make(robot_pose=lambda: (50.0, 50.0, ARRIVAL_POSE_MAX_AGE_S + 0.1))
+    _, handle = _accepted(bridge, client, REQ)
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "succeeded"
+
+
+def test_localization_pose_at_the_age_limit_is_still_used():
+    bridge, client, events, _, _ = _make(robot_pose=lambda: (50.0, 50.0, ARRIVAL_POSE_MAX_AGE_S))
+    _, handle = _accepted(bridge, client, REQ)
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "aborted"
+
+
+def test_stale_feedback_pose_falls_back_to_localization():
+    """Обратная связь замолчала задолго до ответа — её поза не годится, берём локализацию."""
+    bridge, client, events, _, clock = _make(robot_pose=lambda: (2.0, 3.0, 0.2))
+    fb_cb, handle = _accepted(bridge, client, REQ)
+    fb_cb(_feedback(9.0, x=11.0, y=3.0))
+    clock.t += ARRIVAL_POSE_MAX_AGE_S + 0.1
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "succeeded"
+
+
+def test_stale_feedback_pose_without_localization_does_not_refute_success():
+    bridge, client, events, _, clock = _make()
+    fb_cb, handle = _accepted(bridge, client, REQ)
+    fb_cb(_feedback(9.0, x=11.0, y=3.0))
+    clock.t += ARRIVAL_POSE_MAX_AGE_S + 0.1
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "succeeded"
+
+
+def test_no_pose_at_all_keeps_nav2_answer():
+    for robot_pose in (None, lambda: None):
+        bridge, client, events, _, _ = _make(robot_pose=robot_pose)
+        fb_cb, handle = _accepted(bridge, client, REQ)
+        fb_cb(_feedback(4.5))  # обратная связь без current_pose
+        handle.result_future.complete(SimpleNamespace(status=4))
+        assert _states(events)[-1] == "succeeded"
+
+
+def test_feedback_pose_in_another_frame_is_ignored():
+    """Позу не в map с целью не сравнить: она не опровергает успех и не заслоняет локализацию."""
+    bridge, client, events, _, _ = _make()
+    fb_cb, handle = _accepted(bridge, client, REQ)
+    fb_cb(_feedback(0.1, x=50.0, y=50.0, frame="odom"))
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "succeeded"
+
+    bridge, client, events, _, _ = _make(robot_pose=lambda: (50.0, 50.0, 0.1))
+    fb_cb, handle = _accepted(bridge, client, REQ)
+    fb_cb(_feedback(0.1, x=2.0, y=3.0, frame=""))  # bt_navigator не нашёл tf
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "aborted"
+
+
+def test_broken_pose_source_does_not_raise_and_keeps_nav2_answer():
+    def broken():
+        raise RuntimeError("нет позы")
+
+    for robot_pose in (broken, lambda: (50.0, 50.0, float("nan")), lambda: (50.0, 50.0, -1.0), lambda: (50.0, 50.0, None)):
+        bridge, client, events, terminals, _ = _make(robot_pose=robot_pose)
+        _, handle = _accepted(bridge, client, REQ)
+        handle.result_future.complete(SimpleNamespace(status=4))  # не должно бросить
+        assert _states(events)[-1] == "succeeded"
+        assert terminals == [True]
+
+
+def test_non_finite_localization_pose_does_not_refute_success():
+    bridge, client, events, _, _ = _make(robot_pose=lambda: (float("nan"), 3.0, 0.1))
+    _, handle = _accepted(bridge, client, REQ)
+    handle.result_future.complete(SimpleNamespace(status=4))
+    assert _states(events)[-1] == "succeeded"
+
+
+@pytest.mark.parametrize("status,state", [(5, "canceled"), (6, "aborted")])
+def test_arrival_check_applies_to_success_only(status, state):
+    """Отмена и отказ Nav2 остаются как есть — где бы робот ни стоял, причины far_from_goal нет."""
+    bridge, client, events, _, _ = _make(robot_pose=lambda: (50.0, 50.0, 0.1))
+    fb_cb, handle = _accepted(bridge, client, REQ)
+    fb_cb(_feedback(9.0, x=11.0, y=3.0))
+    handle.result_future.complete(SimpleNamespace(status=status))
+    assert _states(events)[-1] == state
+    assert "reason" not in events[-1]
+    assert "distance_remaining" not in events[-1]
+
+
+def test_pose_of_a_preempted_goal_is_not_used_for_the_new_one():
+    """Поза обратной связи принадлежит цели: у новой цели сверка идёт по её собственной."""
+    bridge, client, events, _, _ = _make()
+    old_fb, _ = _accepted(bridge, client, REQ)
+    old_fb(_feedback(0.1, x=2.0, y=3.0))
+    req2 = NavGoalRequest(seq=2, x=20.0, y=20.0, yaw=0.0)
+    new_fb, new_handle = _accepted(bridge, client, req2)
+    old_fb(_feedback(0.1, x=20.0, y=20.0))  # опоздавшая обратная связь старой цели — мимо
+    new_fb(_feedback(30.0, x=2.0, y=3.0))
+    new_handle.result_future.complete(SimpleNamespace(status=4))
+    assert (events[-1]["seq"], events[-1]["state"], events[-1].get("reason")) == (2, "aborted", ABORT_FAR_FROM_GOAL)
+
+
+def test_new_goal_without_feedback_does_not_inherit_the_old_goal_pose():
+    """Без своей обратной связи новая цель сверяется по локализации, а не по позе вытесненной цели."""
+    bridge, client, events, _, _ = _make(robot_pose=lambda: (30.0, 30.0, 0.2))
+    old_fb, _ = _accepted(bridge, client, REQ)
+    old_fb(_feedback(0.1, x=20.0, y=20.0))  # по позе старой цели робот стоит там, куда пойдёт новая
+    req2 = NavGoalRequest(seq=2, x=20.0, y=20.0, yaw=0.0)
+    _, new_handle = _accepted(bridge, client, req2)
+    new_handle.result_future.complete(SimpleNamespace(status=4))
+    assert (events[-1]["seq"], events[-1]["state"], events[-1].get("reason")) == (2, "aborted", ABORT_FAR_FROM_GOAL)
+
+
+def test_feedback_pose_xy_reads_map_pose_only():
+    assert feedback_pose_xy(_feedback(1.0, x=1.5, y=-2.5).feedback) == (1.5, -2.5)
+    assert feedback_pose_xy(_feedback(1.0, x=1, y=2, frame="/map").feedback) == (1.0, 2.0)
+    assert feedback_pose_xy(_feedback(1.0).feedback) is None
+    assert feedback_pose_xy(None) is None
+    for frame in ("odom", "", None, 5):
+        assert feedback_pose_xy(_feedback(1.0, x=1.5, y=2.5, frame=frame).feedback) is None
+    for x, y in ((float("nan"), 0.0), (0.0, float("inf")), (True, 0.0), ("1", 0.0), (None, 0.0)):
+        assert feedback_pose_xy(_feedback(1.0, x=0.0, y=0.0).feedback) == (0.0, 0.0)
+        broken = _feedback(1.0, x=0.0, y=0.0).feedback
+        broken.current_pose.pose.position.x = x
+        broken.current_pose.pose.position.y = y
+        assert feedback_pose_xy(broken) is None
