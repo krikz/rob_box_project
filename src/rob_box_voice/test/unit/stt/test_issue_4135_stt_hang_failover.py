@@ -838,7 +838,7 @@ def test_thread_start_failure_is_an_outcome_not_a_crash_of_the_phrase_thread(mon
 
 def test_node_policies_take_the_guard_limit_from_each_providers_own_timeouts(stt_node_module, log_lines):
     """Пункты 1 и 6 на проводке ноды: Yandex - две фазы, MiniMax - HTTP-стадии, Vosk - один проход."""
-    from rob_box_voice.stt_providers.minimax_provider import DEFAULT_TIMEOUT
+    from rob_box_llm.stt_providers.minimax_provider import DEFAULT_TIMEOUT
 
     logger, _lines = log_lines
     node = _node(stt_node_module, logger, chain=["yandex", "minimax", "vosk"], minimax_text=TEXT, yandex_timeout_s=5.0)

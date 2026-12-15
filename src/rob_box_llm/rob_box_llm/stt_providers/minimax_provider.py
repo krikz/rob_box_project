@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-"""MiniMax STT provider (PoC, issue #2365).
+"""MiniMax STT provider (PoC, issue #2365; перенесён в ядро ADR-0167 Ш3).
 
-Adds MiniMax Speech-to-Text as a new ``STTProvider``-compatible adapter to
-the rob_box_voice STT chain. Implements the same minimal ``STTProvider``
-Protocol declared in :mod:`rob_box_voice.stt_fallback`:
+Перенесён из ``rob_box_voice`` робота в pip-ядро без изменений поведения, по ADR-0167 §2.1
+(«адаптеры речи без ROS: ``stt_providers/*`` → ядро»). Новое место — ``rob_box_llm.stt_providers``
+(README ядра: ``rob_box_llm`` — «провайдеры LLM, STT и TTS»), старый путь ``rob_box_voice.*`` НЕ воскрешаем.
+
+Исходник добавлял MiniMax Speech-to-Text как новый ``STTProvider``-совместимый адаптер к
+STT-цепочке робота. Контракт ``transcribe()`` + ``MiniMaxSTT*Error`` + ``ensure_wav_container`` —
+ровно то, что использует хост колонки (``rob_box_station/scripts/station_stt.py``) и узел распознавания
+робота (``rob_box_voice.stt_node``: ``transcribe(audio, language=)`` - язык фразы для грипа, rob_box_project#4932;
+своей копии провайдера у робота больше нет). Цепочка ``select_recognition`` и ошибки
+``STTAuthError``/``STTQuotaError`` из ``rob_box_voice.stt_fallback`` в ядро НЕ переносятся: их держит робот,
+``MiniMaxSTT*Error`` в них переводит сам узел:
 
 * ``name: str``                        — provider tag for metrics/logs
 * ``recognize(audio_bytes) -> str | None`` — return text or ``None`` on failure
@@ -67,7 +75,8 @@ from typing import Any, Mapping, Optional
 
 import httpx
 
-from ..stt_fallback import STTAuthError, STTQuotaError
+# STTAuthError / STTQuotaError из rob_box_voice.stt_fallback НЕ переносятся: цепочки select_recognition
+# в pip-ядре нет, её держит робот в rob_box_voice (ADR-0167 §2.1). См. recognise() ниже.
 
 # ---------------------------------------------------------------------------
 # Module-level constants
@@ -214,7 +223,7 @@ def _httpx_timeout_exc() -> type:
     Returns the real class under a normal ``httpx`` install. Falls back to
     :class:`MiniMaxSTTUnavailableError` when ``httpx`` is monkey-patched to
     a ``types.SimpleNamespace`` (see ``test/unit/node/conftest.py:97`` —
-    used to skip real network in the dialog_node suite). Without the
+    used to skip real network in the dialogue_node suite). Without the
     fallback ``except httpx.TimeoutException`` raises
     ``AttributeError`` at the call site instead of catching the test
     stub exception, which broke PR #2369's Unit Tests (ROS2 Humble) job.
@@ -453,13 +462,14 @@ class MiniMaxSTTProvider:
         try:
             response = self.transcribe(audio_bytes)
         except MiniMaxSTTAuthError as exc:
-            # Auth errors are not retryable: тип уходит в цепочку - провайдер мёртв надолго (класс auth).
+            # Неретраимая ошибка: в цепочке это класс auth (мёртв надолго). В ядре typе-ошибки свои —
+            # цепочки select_recognition здесь нет, поэтому re-raise тем же типом, что и transcribe() (ADR-0167 §2.1).
             _log.warning("minimax STT: auth error (%s) — skipping", exc)
-            raise STTAuthError(str(exc)) from exc
+            raise
         except MiniMaxSTTQuotaError as exc:
-            # Квота/план: цепочка метит провайдера мёртвым на длинный TTL (класс quota), а не «empty» каждую фразу.
+            # Квота/план — тоже неретраимая (класс quota): re-raise типом провайдера.
             _log.warning("minimax STT: quota (%s) — long dead TTL", exc)
-            raise STTQuotaError(str(exc)) from exc
+            raise
         except MiniMaxSTTRateLimitError as exc:
             _log.warning("minimax STT: rate-limited (%s) — falling back", exc)
             return None
@@ -480,8 +490,8 @@ class MiniMaxSTTProvider:
         :meth:`recognize` wrapper downgrades these to ``None`` so the
         STT chain can keep flowing.
 
-        ``language`` — код этой фразы (грип). ``None`` оставляет язык,
-        с которым создан клиент (диалог).
+        ``language`` — код этой фразы (грип робота, rob_box_project#4932: узел распознавания робота берёт провайдер
+        из ядра). ``None`` оставляет язык, с которым создан клиент.
         """
         if not audio_bytes:
             raise MiniMaxSTTError("audio_bytes is empty")
