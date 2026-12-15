@@ -169,6 +169,8 @@ def test_camera_numbers_are_those_of_the_robot_urdf():
     wheel = re.search(r'<xacro:property name="wheel_radius" value="([\d.]+)"', xacro)
     assert float(origin.group(1)) == sp.CAMERA_X
     assert float(wheel.group(1)) + float(origin.group(2)) == pytest.approx(sp.CAMERA_Z)
+    tilt = re.search(r'<xacro:property name="camera_mount_tilt_deg" value="([\d.]+)"', xacro)
+    assert math.radians(float(tilt.group(1))) == pytest.approx(sp.CAMERA_TILT)
     sensor = xacro[xacro.index('<sensor name="oak_rgb_sensor"') :]
     assert float(re.search(r"<horizontal_fov>([\d.]+)</horizontal_fov>", sensor).group(1)) == sp.CAMERA_HFOV
     width, height = re.search(r"SIM_CAMERA_WIDTH (\d+)\).*?SIM_CAMERA_HEIGHT (\d+)\)", sensor, re.S).groups()
@@ -201,14 +203,17 @@ def _standing(x, y, height=1.72, sits=False):
 
 
 def test_camera_sees_a_standing_person_only_from_a_distance():
-    """Замер кадром сима 14.12.2026: с точки кабинета у ближнего манекена в кадре одни ноги. Камера на 0,57 м
-    смотрит горизонтально, половина кадра по высоте - 19,7°: макушка 1,72 м входит в кадр с 3,4 м."""
+    """Замер кадром сима 14.12.2026 (камера ещё горизонтально): с точки кабинета у ближнего манекена в кадре одни
+    ноги. Камера на 0,57 м, половина кадра по высоте - 19,7°; на проставке ось поднята на 15° (#5790): макушка 1,72 м
+    входит в кадр с 1,6 м от камеры (горизонтально было с 3,4 м)."""
     robot = Pose2D(0.0, 0.0, 0.0)
     assert sp.camera_blind_to(_standing(3.6, 0.0), robot, []) is None
-    assert "выше кадра" in sp.camera_blind_to(_standing(2.5, 0.0), robot, [])
-    # сидящий ниже: его видно с двух с половиной метров
+    assert sp.camera_blind_to(_standing(2.0, 0.0), robot, []) is None
+    assert "выше кадра" in sp.camera_blind_to(_standing(1.5, 0.0), robot, [])
+    # сидящий ниже: его видно с полутора метров
     assert sp.camera_blind_to(_standing(2.5, 0.0, sits=True), robot, []) is None
-    assert "выше кадра" in sp.camera_blind_to(_standing(1.5, 0.0, sits=True), robot, [])
+    assert sp.camera_blind_to(_standing(1.5, 0.0, sits=True), robot, []) is None
+    assert "выше кадра" in sp.camera_blind_to(_standing(1.0, 0.0, sits=True), robot, [])
 
 
 def test_camera_does_not_see_aside_behind_or_through_furniture():
@@ -269,7 +274,8 @@ def test_boss_is_in_the_frame_from_the_start_of_the_stand(figures):
 def test_talker_moved_out_of_the_frame_is_reported(figures):
     talker = _figure(figures, "person_room_201_1")
     point = bf.room_point(_room("room_201"))
-    close = [replace(talker, y=point.y + 1.6) if figure is talker else figure for figure in figures]
+    # 1,2 м перед точкой — 1,3 м от камеры: камера на проставке видит макушку стоящего только с 1,6 м (#5790)
+    close = [replace(talker, y=point.y + 1.2) if figure is talker else figure for figure in figures]
     assert any(
         "person_room_201_1" in problem and "не видит собеседника - макушка" in problem
         for problem in sp.view_problems(close)
@@ -297,7 +303,7 @@ def test_place_out_of_the_camera_frame_stops_the_staging(world_text, figures):
     """Кадр камеры - часть проверки мест: мир, где собеседника не видно с точки кабинета, команда не напишет."""
     talker = _figure(figures, "person_room_201_1")
     point = bf.room_point(_room("room_201"))
-    close = [replace(talker, y=point.y + 1.6) if figure is talker else figure for figure in figures]
+    close = [replace(talker, y=point.y + 1.2) if figure is talker else figure for figure in figures]
     assert any(
         "person_room_201_1" in problem and "не видит собеседника" in problem for problem in sp.check_figures(close)
     )

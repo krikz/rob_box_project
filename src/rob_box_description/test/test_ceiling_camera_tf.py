@@ -99,7 +99,9 @@ def test_ceiling_camera_position_unchanged(joints):
     _assert_dir(pos, [-0.170663, 0.065, 0.4615], "позиция оптического кадра")
 
 
-def test_oak_d_optical_axis_still_forward(joints):
-    """Правка макроса usb_camera не задела OAK-D: его оптика смотрит вперёд."""
+def test_oak_d_optical_axis_forward_and_15_degrees_up(joints):
+    """Правка макроса usb_camera не задела OAK-D: его оптика смотрит вперёд и на 15° вверх — камера на проставке
+    (#5790)."""
     rot, _ = _pose_in_base(joints, "camera_color_optical_frame")
-    _assert_dir(_apply(rot, [0, 0, 1]), [1, 0, 0], "оптическая ось OAK-D")
+    tilt = math.radians(15)
+    _assert_dir(_apply(rot, [0, 0, 1]), [math.cos(tilt), 0, math.sin(tilt)], "оптическая ось OAK-D")

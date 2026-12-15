@@ -57,8 +57,8 @@ services:
       <<: *hil_ids
       HIL_GUARD_INTERVAL: ${HIL_GUARD_INTERVAL:-5}
       HIL_GUARD_NO_LINK: ${HIL_GUARD_NO_LINK:-0}
-      # Наклон камеры (#5790). В HIL угол сима обязан совпасть с углом в URDF робота: hil.sh передаёт один и тот же
-      # обоим. Без переменной (hil.sh до #5790) - 0, как у робота: умолчание 15 из compose.yaml здесь не действует.
+      # Добавочный наклон камеры (#5790). В HIL угол сима обязан совпасть с углом в URDF робота: hil.sh передаёт один и
+      # тот же обоим. Без переменной (hil.sh до #5790) - 0, как у робота.
       CAMERA_TILT_UP_DEG: ${SIM_CAMERA_TILT_UP_DEG:-0}
     volumes:
       - ./hil_run.sh:/hil_run.sh:ro
