@@ -150,12 +150,32 @@ Cache lives on **quest_node side**, not tts_node side. Reasoning:
 Default TTL exposed as a quest-node config (`voices_cache_ttl_sec`,
 default `300`).
 
+> **As implemented since issue #5831 (15.12.2026).** The "5 min idle → forces a
+> fresh publish" rule above was never built: tts_node republishes
+> `/voice/tts/voices` only after `_publish_provider_state` (startup, provider or
+> voice change, provider marked dead, every successful synthesis), never on a
+> timer, and has no on-demand trigger. With the TTL counted from receipt the
+> list vanished from the menu after five minutes of robot silence, and the menu
+> blamed the provider. The rule now
+> (`rob_box_quest/streams/voice_picker.py`, `voices_cache_verdict`):
+>
+> - the cached list is served for as long as `/voice/tts/voices` has a visible
+>   publisher (`Node.count_publishers`), no matter how long ago it arrived;
+> - once the publisher is gone (or the graph cannot be asked), the list is
+>   served for another `voices_cache_ttl_sec`, counted from the moment the
+>   publisher was last seen or the list was received, whichever is later;
+>   `0` means "no expiry" — the parameter always promised that, the code did
+>   the opposite;
+> - no list (never received, dropped on a provider change, expired) →
+>   `voices: []` **with** `error: "tts_unreachable"`; the provider's own empty
+>   list → `voices: []` without `error`.
+
 ## Failure modes
 
 | Scenario | Behaviour |
 |---|---|
 | Provider returns empty `voices` (e.g. registry has no entry for the name) | tts_node publishes `voice_list` with `voices: []`; UI shows "провайдер не отдаёт список голосов" (per issue #1919 acceptance). **No hardcoded fallback** in quest-node. |
-| `/voice/tts/voices` topic missing (e.g. tts_node down) | quest_node cache stale after TTL; UI shows "голосовой пайплайн недоступен"; subsequent `list_voices` returns cached (if any) or `voice_list` with `voices: []` and `error: "tts_unreachable"`. |
+| `/voice/tts/voices` topic missing (e.g. tts_node down) | quest_node serves the cached list for `voices_cache_ttl_sec` after the publisher disappears, then `voice_list` with `voices: []` and `error: "tts_unreachable"`; UI shows «Робот не прислал список голосов» (issue #5831). |
 | `/voice/tts/provider_state` mismatch with `/voice/tts/voices` | quest_node trusts `provider_state` as SoT for `active_provider`; flags the voices list as `stale: true` until next republish lands within TTL. |
 | `set_voice` to unknown voice | supervisor validates against the same registry (`voices_for` at `tts_voice_registry.py:69-71`), exactly as `SetVoiceTool` already does (`dialogue.py:1205,1210,1213` → `voice_unavailable` + `available` list); returns `voice_set_nack{reason: "voice_unavailable", available: [...]}`; **no change applied** to tts_node parameters. |
 

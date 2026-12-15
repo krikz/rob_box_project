@@ -47,6 +47,7 @@ class RecordingBridge(NoOpBridge):
         self.active_provider: str = "yandex"
         self.active_voice: str = "alena"
         self.voices_payload: list[dict[str, Any]] = []
+        self.voices_error: str | None = None
         # ADR-0087 (2026-09-09, вариант (a)): AV-28 §P7 voice_preset /
         # voice_language канал удалён вместе с `set_voice_preset` /
         # `set_voice_language` на ``Bridge``. RecordingBridge больше
@@ -98,6 +99,9 @@ class RecordingBridge(NoOpBridge):
             "active_provider": self.active_provider,
             "active_voice": self.active_voice,
         }
+        # issue #5831: списка нет не из-за провайдера — мост называет причину.
+        if self.voices_error is not None:
+            snap["error"] = self.voices_error
         self.voices_snapshots.append(snap)
         return snap
 
@@ -330,6 +334,29 @@ async def test_list_voices_empty_provider_returns_empty(client, fixed_pin):
         assert body["voices"] == []
         assert body["active_provider"] == ""
         assert body["active_voice"] == ""
+        # Мост причины не назвал — поля ``error`` в событии нет: пустой список отдал сам провайдер.
+        assert "error" not in body
+    finally:
+        await ws.close()
+
+
+async def test_list_voices_says_why_when_the_robot_sent_no_list(client, fixed_pin):
+    """issue #5831: списка нет не из-за провайдера — в ``voice_list`` уходит ``error`` с причиной моста."""
+    http_client, _server, bridge = client
+    bridge.active_provider = "yandex"
+    bridge.active_voice = "alena"
+    bridge.voices_payload = []
+    bridge.voices_error = "tts_unreachable"
+    ws = await _open_and_hello(http_client, fixed_pin)
+    try:
+        await _send_json_cmd(ws, {"cmd": "list_voices", "ts_ms": 0})
+        body = await _wait_for_json_event(ws, lambda b: b.get("type") == "voice_list", timeout=1.0)
+        assert body is not None
+        assert body["voices"] == []
+        assert body["error"] == "tts_unreachable"
+        # Что консоль знает о провайдере и голосе, уходит как есть.
+        assert body["active_provider"] == "yandex"
+        assert body["active_voice"] == "alena"
     finally:
         await ws.close()
 

@@ -103,7 +103,7 @@ from .streams.registry import STREAM_CATALOG
 from .streams.ros_demand import DemandDrivenSubscriptions
 from .streams.status import StatusAggregator
 from .streams.voice_state import send_voice_state
-from .streams.voice_picker import pick_voice
+from .streams.voice_picker import pick_voice, probe_source_alive, voices_cache_verdict, voices_snapshot
 from .streams.wifi import read_wifi_rssi
 from .tars_stage_relay import TarsStageRelay  # noqa: E402
 
@@ -155,6 +155,10 @@ AVATAR_TARS_STAGE_TOPIC: str = "/avatar/tars/stage"
 HEADSET_SINK: str = "headset"
 # Период опроса трекера стадий: отложенный idle после конца звука.
 TARS_STAGE_TICK_S: float = 0.1
+
+# Защёлкнутая тема со списком голосов активного провайдера (издаёт ``tts_node``). Узел на неё подписан и у неё же
+# спрашивает, виден ли издатель: пока виден — список в силе (issue #5831).
+VOICES_TOPIC: str = "/voice/tts/voices"
 
 
 def _notify_tars_barge_in(node: Any) -> None:
@@ -375,6 +379,8 @@ class QuestBridge:
         preview_voice_pub=None,
         voice_pipeline_pub=None,  # Шаг 4б (t_80e7aa1e): /avatar/voice_pipeline (grip cfg)
         voices_cache_ttl_sec: float = 300.0,
+        # Виден ли издатель темы списка голосов (issue #5831): функция без аргументов → bool. None — спросить нечем.
+        voices_source_alive=None,
         heartbeat_pub=None,  # AV-19: publisher in /teleop_heartbeat
         # Phase 2 (issue #2002): QuestNode шлёт supervisor-API команды
         # через ЕДИНЫЙ /supervisor/execute (ExecuteCommand.srv,
@@ -476,15 +482,19 @@ class QuestBridge:
         self._map_png_encoded_ts: float = 0.0
         self._map_png_sent_ts: float = 0.0
         # ── AV-27 voices-cache ────────────────────────────────────────────
-        # Кэш последнего /voice/tts/voices (latched, TRANSIENT_LOCAL). tts_node
-        # перепубликует на старт + каждый set_provider → мы не теряем свежести.
-        # Тем не менее держим локальный expiry на случай переподключения WS без
-        # рестарта quest_node (tts_node мог переподняться, а quest-WS не
-        # переподписался). По дизайн-доку t_5b9d5d0c §128-150.
+        # Кэш последнего /voice/tts/voices (latched, TRANSIENT_LOCAL). tts_node издаёт список вслед за каждым
+        # provider_state (старт, смена провайдера или голоса, удачная реплика); по расписанию не повторяет.
+        # Поэтому список в силе, пока у темы виден издатель (``voices_source_alive``), а срок годности считается
+        # только с момента, когда издатель пропал (issue #5831: раньше срок шёл с получения, и стоило роботу
+        # пять минут помолчать, как меню выбора голоса пустело). Правило —
+        # ``streams.voice_picker.voices_cache_verdict``.
         self._voices_cache: list[dict[str, Any]] = []
         self._voices_cache_ts: float = 0.0
         self._voices_cache_ttl_sec: float = float(voices_cache_ttl_sec)
         self._voices_cache_lock = threading.Lock()
+        self._voices_source_alive = voices_source_alive
+        # Когда издатель темы последний раз был виден (time.monotonic()); 0 — ещё не видели.
+        self._voices_source_seen_ts: float = 0.0
         # Кэш активного провайдера + голоса (/voice/tts/provider_state).
         self._active_provider: str = ""
         self._active_voice: str = ""
@@ -870,24 +880,26 @@ class QuestBridge:
 
         Возвращаемый словарь — это ровно та полезная нагрузка, которую ws_server
         форвардит клиенту в ``JSON_EVENT{type:"voice_list"}`` + добавляет ts_ms.
-        Если tts_node ещё ни разу не прислал /voice/tts/voices (например, нода
-        упала) — voices=[] и active_provider="" ; UI отрисует
-        «провайдер не отдаёт список голосов» (acceptance #1919). Никаких
-        хардкод-fallback'ов (см. design t_5b9d5d0c §52-87).
+        Никаких хардкод-fallback'ов (см. design t_5b9d5d0c §52-87).
+
+        Список в силе, пока у темы ``/voice/tts/voices`` виден издатель; издатель пропал — ещё
+        ``voices_cache_ttl_sec`` (0 — без срока). Списка нет (tts_node ни разу его не прислал, провайдер только
+        что сменился, издатель пропал давно) — ``voices=[]`` и ``error="tts_unreachable"``: клиент напишет
+        «робот не прислал список голосов», а не «провайдер не отдаёт» (issue #5831). Пустой список от самого
+        провайдера — ``voices=[]`` без ``error``.
         """
         with self._voices_cache_lock:
             cache = list(self._voices_cache)
             cache_ts = self._voices_cache_ts
-        fresh = (cache_ts > 0.0) and (
-            (time.monotonic() - cache_ts) <= self._voices_cache_ttl_sec
+        verdict = voices_cache_verdict(
+            received_at=cache_ts,
+            source_seen_at=self._voices_source_seen_ts,
+            source_alive=probe_source_alive(self._voices_source_alive),
+            now=time.monotonic(),
+            ttl_s=self._voices_cache_ttl_sec,
         )
-        if not fresh:
-            cache = []  # просрочен — честно пусто (WS-клиент увидит voices=[])
-        return {
-            "voices": cache,
-            "active_provider": self._active_provider,
-            "active_voice": self._active_voice,
-        }
+        self._voices_source_seen_ts = verdict.source_seen_at
+        return voices_snapshot(cache, verdict, self._active_provider, self._active_voice)
 
     def set_voice(
         self, voice_id: str, preset: str | None
@@ -1669,8 +1681,8 @@ class QuestNode(Node):
         self.declare_parameter("alert_stuck_cmd_eps", 0.05)
         self.declare_parameter("alert_hold_ms", 10_000)
 
-        # AV-27 / issue #1919 — TTL локального voices-кэша. По дизайн-доку
-        # t_5b9d5d0c §128-150 default 300 (5 минут); 0 = «никогда не
+        # AV-27 / issue #1919 — срок годности локального кэша списка голосов ПОСЛЕ пропажи издателя темы
+        # (issue #5831: пока издатель виден, список не стареет). По умолчанию 300 с; 0 — «никогда не
         # протухает, всегда отдавать последний latched-payload».
         self.declare_parameter("voices_cache_ttl_sec", 300)
 
@@ -1966,7 +1978,7 @@ class QuestNode(Node):
         )
         self._voices_sub = self.create_subscription(
             String,
-            "/voice/tts/voices",
+            VOICES_TOPIC,
             self._on_tts_voices,
             _LATCHED_VOICES_QOS,
         )
@@ -2228,6 +2240,7 @@ class QuestNode(Node):
             voices_cache_ttl_sec=float(
                 self.get_parameter("voices_cache_ttl_sec").value
             ),
+            voices_source_alive=lambda: self.count_publishers(VOICES_TOPIC) > 0,
             heartbeat_pub=self._heartbeat_pub,
             # Phase 2 (issue #2002): QuestBridge теперь ходит через
             # ЕДИНЫЙ /supervisor/execute (ExecuteCommand.srv). Legacy

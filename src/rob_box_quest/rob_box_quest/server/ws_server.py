@@ -554,8 +554,8 @@ class Bridge(Protocol):
     # ── TTS picker (AV-27 / issue #1919) ─────────────────────────────────
     # Эти методы вызываются из JSON_CMD-хэндлеров. Контракт:
     # - list_voices: вернуть (sync) последний кэш /voice/tts/voices + active provider/voice;
-    #   если кэш пуст — значит tts_node ещё ни разу не опубликовал latched-топик
-    #   (см. design t_5b9d5d0c §128-150), отдаём честно пустой список.
+    #   списка нет (tts_node ещё ни разу не опубликовал latched-топик или его издатель пропал) —
+    #   отдаём честно пустой список и ``error`` с причиной (issue #5831).
     # - set_voice: синхронная валидация по текущему активному провайдеру (tts_node
     #   уже держит его в кэше). Если валидно — публикуем запрос в /avatar/set_voice
     #   и шлём ack; финальное подтверждение (или rollback) придёт через
@@ -564,10 +564,11 @@ class Bridge(Protocol):
     #   и публикует результат в /avatar/preview_voice/result + /avatar/preview_voice/audio.
     # См. docs/architecture/tts-picker-ros-path.md.
     def list_voices_snapshot(self) -> dict[str, Any]:
-        """Sync-снимок кэша: {voices:[VoiceInfo], active_provider, active_voice, ts_ms}.
+        """Sync-снимок кэша: {voices:[VoiceInfo], active_provider, active_voice[, error]}.
 
-        QuestBridge сам решает, протух ли кэш (voices_cache_ttl_sec). WS-сервер
-        только форвардит: ни валидации, ни TTL тут нет.
+        QuestBridge сам решает, в силе ли кэш (жив ли издатель темы, voices_cache_ttl_sec). WS-сервер
+        только форвардит: ни валидации, ни TTL тут нет. ``error`` есть, только когда списка нет не из-за
+        провайдера (issue #5831).
         """
         ...
 
@@ -2997,12 +2998,11 @@ async def _json_cmd_supervisor_floor_op(server, ws, client_id, payload) -> bool:
 async def _json_cmd_list_voices(server, ws, session, payload):
     server._voice_rate_limit_check(ws, "list_voices", VOICE_LIST_MIN_INTERVAL_S)
     snap = server.bridge.list_voices_snapshot()
-    await server._send(
-        ws,
-        FrameType.JSON_EVENT,
-        0,
-        {"type": "voice_list", "voices": snap["voices"], "active_provider": snap["active_provider"], "active_voice": snap["active_voice"], "ts_ms": int(time.time() * 1000)},
-    )
+    event = {"type": "voice_list", "voices": snap["voices"], "active_provider": snap["active_provider"], "active_voice": snap["active_voice"], "ts_ms": int(time.time() * 1000)}
+    # Списка нет не из-за провайдера (робот его не прислал, источник пропал) — узел называет причину (issue #5831).
+    if snap.get("error"):
+        event["error"] = str(snap["error"])
+    await server._send(ws, FrameType.JSON_EVENT, 0, event)
 
 
 async def _json_cmd_set_voice(server, ws, session, payload):

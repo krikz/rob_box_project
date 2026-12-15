@@ -277,6 +277,7 @@
     voices: Array<"VoiceInfo">;
     active_provider?: string;
     active_voice?: string;
+    error?: string;
     ts_ms: number;
   }
   export interface VoiceSetAckEvent {

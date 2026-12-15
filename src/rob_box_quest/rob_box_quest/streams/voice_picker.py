@@ -33,7 +33,7 @@ Capability-honest: пустой кэш = честный ``tts_unreachable``, н�
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import Any, NamedTuple, Optional
 
 # Контракт причин nack — стабильный wire-формат, читается ws_handler
 # и клиентом Quest (см. docs/architecture/meta-quest-api.md §5.2,
@@ -106,6 +106,92 @@ def pick_voice(
     )
 
 
+# ── Годен ли кэш списка голосов (issue #5831) ───────────────────────────────────────────────────────────────────
+#
+# ``tts_node`` издаёт список защёлкнутой темой вслед за каждым ``provider_state``: при старте, при смене
+# провайдера или голоса, когда провайдер помечен мёртвым и после каждой удачной реплики. По расписанию не
+# повторяет. Раньше узел консоли считал список годным 300 с после получения: робот пять минут молчит — и клиент
+# получает пустой список; меню выбора голоса писало «провайдер не отдаёт список голосов», хотя список выбросила
+# сама консоль (15.12.2026, консоль площадки: запущена в 01:50Z, в 03:22Z меню пустое).
+#
+# Список стареет не от времени, а от пропажи источника. Пока у темы виден издатель — список в силе.
+
+
+class VoicesVerdict(NamedTuple):
+    """Годен ли кэш списка голосов и что сказать клиенту, если нет."""
+
+    usable: bool
+    # Почему списка нет (``None`` — список в силе). Уходит клиенту полем ``voice_list.error``.
+    reason: str | None
+    # Когда издатель темы последний раз был виден, монотонные секунды. Вызывающий хранит и отдаёт в следующий вызов.
+    source_seen_at: float
+
+
+def probe_source_alive(probe: Any) -> Optional[bool]:
+    """Виден ли издатель темы списка голосов. ``None`` — спросить нечем или граф не ответил.
+
+    ``probe`` — функция без аргументов (у узла — ``count_publishers(тема) > 0``). Ответ не логического типа и
+    исключение графа знанием не считаются.
+    """
+    if not callable(probe):
+        return None
+    try:
+        alive = probe()
+    except Exception:  # noqa: BLE001 — узел закрывается или граф недоступен: это «не знаю», а не «издателя нет»
+        return None
+    return alive if isinstance(alive, bool) else None
+
+
+def voices_cache_verdict(
+    *,
+    received_at: float,
+    source_seen_at: float,
+    source_alive: Optional[bool],
+    now: float,
+    ttl_s: float,
+) -> VoicesVerdict:
+    """Решить, отдавать ли клиенту кэш списка голосов.
+
+    * списка не было (``received_at <= 0``: не приходил или сброшен сменой провайдера) — нет, причина
+      ``tts_unreachable``;
+    * издатель темы виден — да, сколько бы ни прошло с получения;
+    * издателя не видно или спросить нечем — да, пока с последнего раза, когда он был виден (или с получения
+      списка), прошло не больше ``ttl_s``; ``ttl_s <= 0`` — срока нет;
+    * срок вышел — нет, причина ``tts_unreachable``.
+
+    Времена — секунды одной монотонной шкалы.
+    """
+    if received_at <= 0.0:
+        return VoicesVerdict(False, VOICE_UNREACHABLE_REASON, source_seen_at)
+    if source_alive is True:
+        return VoicesVerdict(True, None, now)
+    last_known = max(received_at, source_seen_at)
+    if ttl_s <= 0.0 or (now - last_known) <= ttl_s:
+        return VoicesVerdict(True, None, source_seen_at)
+    return VoicesVerdict(False, VOICE_UNREACHABLE_REASON, source_seen_at)
+
+
+def voices_snapshot(
+    cache_voices: list[dict],
+    verdict: VoicesVerdict,
+    active_provider: str,
+    active_voice: str,
+) -> dict[str, Any]:
+    """Полезная нагрузка ``voice_list`` для клиента (без ``type`` и ``ts_ms``).
+
+    Список не в силе — ``voices: []`` и ``error`` с причиной: клиент отличает «робот не прислал список» от
+    «провайдер отдал пустой список» (второе — ``voices: []`` без ``error``).
+    """
+    snapshot: dict[str, Any] = {
+        "voices": list(cache_voices) if verdict.usable else [],
+        "active_provider": active_provider,
+        "active_voice": active_voice,
+    }
+    if verdict.reason is not None:
+        snapshot["error"] = verdict.reason
+    return snapshot
+
+
 def _voice_ids_dedup(cache_voices: list[dict]) -> list[str]:
     """Достать voice_id'ы из кэша, дедуплицировать, сохранить порядок.
 
@@ -133,7 +219,11 @@ def _voice_ids_dedup(cache_voices: list[dict]) -> list[str]:
 
 __all__ = [
     "VoiceChoice",
+    "VoicesVerdict",
     "VOICE_UNREACHABLE_REASON",
     "VOICE_UNAVAILABLE_REASON",
     "pick_voice",
+    "probe_source_alive",
+    "voices_cache_verdict",
+    "voices_snapshot",
 ]
