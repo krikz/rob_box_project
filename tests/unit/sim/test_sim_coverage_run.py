@@ -349,3 +349,99 @@ def test_perimeter_only_skips_the_snake(coverage_run, monkeypatch):
     assert args.wall_offset == 0.45 and not args.perimeter
     snake, perim, why, k0 = coverage_run._drive_all(node, (None, None, None), args, [], _pplan(1), None)
     assert snake == [] and [o.name for o in perim] == ["P0000a"] and k0 == 0
+
+
+# ── Подъезд к началу полосы и лестница восстановлений в таймауте (#5874) ─────
+
+
+def test_needs_approach_by_distance_and_heading(coverage_run):
+    start = CoveragePose(3.0, 1.0, math.pi, 0, 0, "start")
+    assert coverage_run.needs_approach(None, start)
+    assert not coverage_run.needs_approach((3.2, 1.1, math.pi - 0.3), start)
+    assert coverage_run.needs_approach((3.0, 1.6, math.pi), start)  # дальше 0.5 м
+    assert coverage_run.needs_approach((3.0, 1.0, 0.0), start)  # лицом не туда — разворот посреди цели
+    assert not coverage_run.needs_approach((3.0, 1.0, -math.pi + 0.1), start)  # курс через ±180°
+
+
+def test_lane_timeout_adds_recovery_allowance(coverage_run):
+    group = _lanes(2)
+    assert coverage_run.lane_timeout(group, None, 45.0, recovery_s=140.0) == pytest.approx(
+        coverage_run.lane_timeout(group, None, 45.0) + 140.0
+    )
+
+
+def test_lane_with_nav_approaches_start_then_sends_the_rest(coverage_run, monkeypatch):
+    goals, lanes = [], []
+
+    def fake_run_goal(n, cl, name, x, y, yaw, timeout, stop=None):
+        goals.append((name, cl, x, y, yaw, round(timeout, 3)))
+        return "STATUS_SUCCEEDED", 0
+
+    def fake_run_lane(n, cl, name, poses, timeout, stop=None):
+        lanes.append((name, cl, poses, round(timeout, 3)))
+        return "STATUS_SUCCEEDED", 0, 0
+
+    monkeypatch.setattr(coverage_run, "run_goal", fake_run_goal)
+    monkeypatch.setattr(coverage_run, "run_lane", fake_run_lane)
+    group = _lanes(3)
+    outcomes, why = coverage_run.drive(
+        None, "lane", group, timeout=45.0, max_fail=3, lanes=True, nav="nav", recovery_s=140.0
+    )
+    assert why == ""
+    assert [(o.name, o.result, o.poses, o.passed) for o in outcomes] == [
+        ("L0000_c0l0a", "SUCCEEDED", 1, 1),
+        ("L0000_c0l0", "SUCCEEDED", 2, 2),
+    ]
+    first = group[0]
+    assert goals == [("L0000_c0l0a", "nav", round(first.x, 3), round(first.y, 3), round(math.degrees(first.yaw), 1),
+                      round(45.0 + 140.0, 3))]  # fmt: skip
+    speed = coverage_run.SPEED_MPS
+    name, client, poses, timeout = lanes[0]
+    assert (name, client, len(poses)) == ("L0000_c0l0", "lane", 2)
+    assert poses[0][:2] == (round(group[1].x, 3), round(group[1].y, 3))
+    assert timeout == round(45.0 * 2 + 2.0 / speed + 140.0, 3)  # путь от начала полосы: 1 м + 1 м
+
+
+def test_failed_approach_leaves_the_lane_not_sent_and_counts_one_failure(coverage_run, monkeypatch):
+    monkeypatch.setattr(coverage_run, "run_goal", lambda *a, **kw: ("STATUS_ABORTED", 0))
+    monkeypatch.setattr(coverage_run, "run_lane", lambda *a, **kw: pytest.fail("без подъезда полоса не шлётся"))
+    outcomes, why = coverage_run.drive(None, "lane", _lanes(3, 2), timeout=1.0, max_fail=1, lanes=True, nav="nav")
+    assert why == "1_failures_in_row"
+    assert [(o.name, o.result, o.poses) for o in outcomes] == [
+        ("L0000_c0l0a", "ABORTED", 1),
+        ("L0000_c0l0", "NOT_SENT", 2),
+        ("g0001", "NOT_SENT", 2),
+    ]
+    assert sum(o.poses for o in outcomes) == 5 and sum(o.passed for o in outcomes) == 0
+
+
+def test_robot_already_at_lane_start_goes_without_approach(coverage_run, monkeypatch):
+    monkeypatch.setattr(coverage_run, "run_goal", lambda *a, **kw: pytest.fail("робот уже в начале полосы"))
+    monkeypatch.setattr(coverage_run, "run_lane", lambda n, cl, name, poses, t, stop=None: ("STATUS_SUCCEEDED", 0, 0))
+    group = _lanes(2)
+    start = group[0]
+    monitor = types.SimpleNamespace(gt=(start.x + 0.1, start.y, math.degrees(start.yaw) + 10.0))
+    outcomes, _ = coverage_run.drive(monitor, "lane", group, timeout=1.0, max_fail=3, lanes=True, nav="nav")
+    assert [(o.name, o.poses) for o in outcomes] == [("L0000_c0l0", 2)]
+
+
+def test_cli_approach_and_recovery_allowance_defaults(coverage_run):
+    args = coverage_run.parse_args([])
+    assert args.recovery_allowance == 140.0 and not args.no_approach
+    args = coverage_run.parse_args(["--no-approach", "--recovery-allowance", "0"])
+    assert args.no_approach and args.recovery_allowance == 0.0
+
+
+def test_approach_outside_checker_tolerance_still_starts_the_lane(coverage_run, monkeypatch):
+    lanes = []
+    monkeypatch.setattr(coverage_run, "run_goal", lambda *a, **kw: ("OUTSIDE_TOLERANCE", 0))
+
+    def fake_run_lane(n, cl, name, poses, timeout, stop=None):
+        lanes.append((name, len(poses)))
+        return "STATUS_SUCCEEDED", 0, 0
+
+    monkeypatch.setattr(coverage_run, "run_lane", fake_run_lane)
+    outcomes, why = coverage_run.drive(None, "lane", _lanes(2), timeout=1.0, max_fail=1, lanes=True, nav="nav")
+    assert why == ""
+    assert lanes == [("L0000_c0l0", 1)]
+    assert [(o.name, o.result) for o in outcomes] == [("L0000_c0l0a", "OUTSIDE_TOLERANCE"), ("L0000_c0l0", "SUCCEEDED")]

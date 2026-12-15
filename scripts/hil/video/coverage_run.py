@@ -8,8 +8,10 @@ tests/unit/sim/test_sim_coverage.py); здесь только ROS и поряд�
 
 Полоса (позы одной полосы плана: start → промежуточные → end) уходит одной целью NavigateThroughPoses —
 робот не тормозит в каждой позе (HIL Depot 09.11, попытка 3: позами по одной средняя 0.06 м/с, в движении
-59 % времени). Таймаут полосы — ``--timeout`` на позу × поз + путь / потолок скорости Nav2. ``--per-pose`` —
-по-старому, NavigateToPose на каждую позу.
+59 % времени). Таймаут полосы — ``--timeout`` на позу × поз + путь / потолок скорости Nav2 + ``--recovery-allowance``
+на лестницу восстановлений. Перед полосой — подъезд к её началу целью NavigateToPose с курсом полосы, если робот не
+там (#5874: полоса от места, где он стоит, начиналась разворотом на 180° посреди цели); ``--no-approach`` — без него.
+``--per-pose`` — по-старому, NavigateToPose на каждую позу.
 
 Неудачную цель (ABORTED/REJECTED/TIMEOUT) пропускаем и считаем; после --max-fail неудач подряд
 обход останавливается (робот застрял — дальше только таймауты). Итоговую строку COVERAGE_DONE строит
@@ -100,6 +102,17 @@ def parse_args(argv):
     ap.add_argument("--waypoint-step", type=float, default=0.0, help="промежуточные позы на полосе, м (0 — нет)")
     ap.add_argument("--timeout", type=float, default=45.0, help="таймаут на позу, с стены (полоса: × поз + путь)")
     ap.add_argument("--per-pose", action="store_true", help="NavigateToPose на каждую позу вместо полосы целиком")
+    ap.add_argument(
+        "--no-approach",
+        action="store_true",
+        help="полосу слать от места, где робот стоит, без подъезда к её началу NavigateToPose (как до #5874)",
+    )
+    ap.add_argument(
+        "--recovery-allowance",
+        type=float,
+        default=140.0,
+        help="добавка к таймауту полосы и подъезда на лестницу восстановлений Nav2, с (0 — как до #5874)",
+    )
     ap.add_argument("--max-fail", type=int, default=5, help="столько неудач подряд — стоп")
     ap.add_argument("--max-poses", type=int, default=0, help="ограничить число поз (0 — все)")
     ap.add_argument("--plan-only", action="store_true", help="только план и картинка, без езды")
@@ -169,34 +182,80 @@ def lanes_of(poses):
     return out
 
 
-def lane_timeout(group, here, per_pose_s, speed_mps=SPEED_MPS):
-    """Таймаут полосы, с: ``per_pose_s`` на позу + путь (от ``here`` через все позы) на потолке скорости Nav2."""
+def lane_timeout(group, here, per_pose_s, speed_mps=SPEED_MPS, recovery_s=0.0):
+    """Таймаут полосы, с: ``per_pose_s`` на позу + путь (от ``here`` через все позы) на потолке скорости Nav2
+    + ``recovery_s`` на лестницу восстановлений (#5874: два срыва FollowPath по 30 с, отъезд, ещё два срыва и Spin
+    в 147 с полосы холла не помещались — все полосы кончались TIMEOUT посреди лестницы)."""
     pts = ([here] if here is not None else []) + [(p.x, p.y) for p in group]
     path_m = sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
-    return per_pose_s * len(group) + path_m / speed_mps
+    return per_pose_s * len(group) + path_m / speed_mps + recovery_s
+
+
+#: Подъезд к началу полосы не нужен, если робот уже там: ближе этого и с курсом полосы в пределах угла (#5874).
+APPROACH_SKIP_M = 0.5
+APPROACH_SKIP_DEG = 45.0
+
+
+def needs_approach(robot, start, skip_m=APPROACH_SKIP_M, skip_deg=APPROACH_SKIP_DEG):
+    """Нужен ли подъезд к началу полосы отдельной целью. ``robot`` — (x, y, курс рад) или None (позы нет — нужен).
+
+    Полоса целью NavigateThroughPoses от места, где робот стоит: робот лицом не туда разворачивается посреди цели,
+    а WouldSpinOnStall разворачивает только в её начале (#4475) — стенд 15.12, полоса L0000 началась разворотом
+    на 180° и кончилась TIMEOUT (#5874). Подъезд NavigateToPose с курсом полосы ставит робота лицом вдоль неё."""
+    if robot is None:
+        return True
+    dyaw = math.atan2(math.sin(start.yaw - robot[2]), math.cos(start.yaw - robot[2]))
+    return math.hypot(start.x - robot[0], start.y - robot[1]) > skip_m or abs(math.degrees(dyaw)) > skip_deg
 
 
 def _xy_yaw(p):
     return round(p.x, 3), round(p.y, 3), round(math.degrees(p.yaw), 1)
 
 
-def _send(n, cl, k, group, timeout, stop_fn, here):
-    """Одна цель: поза (NavigateToPose) или полоса (NavigateThroughPoses). Вернуть GoalOutcome."""
+def _send(n, cl, k, group, timeout, stop_fn, here, nav=None, recovery_s=0.0, robot=None):
+    """Одна цель: поза (NavigateToPose) или полоса (NavigateThroughPoses). Вернуть список GoalOutcome.
+
+    Полоса с ``nav`` (клиент NavigateToPose) — сначала подъезд к её началу с курсом полосы (``L…a``), если робот
+    не там (``needs_approach``), потом остаток полосы. Подъезд не удался — полоса NOT_SENT: иначе Nav2 повёз бы
+    робота к полосе оттуда, где он застрял, с тем же разворотом посреди цели."""
     p = group[0]
     if len(group) == 1:
         name = f"p{k:04d}_c{p.cell}l{p.lane}{p.kind[0]}"
         raw, em = run_goal(n, cl, name, *_xy_yaw(p), timeout, stop=stop_fn)
-        return GoalOutcome.from_route(name, raw, em)
+        return [GoalOutcome.from_route(name, raw, em)]
     name = f"L{k:04d}_c{p.cell}l{p.lane}"
-    t = lane_timeout(group, here, timeout)
-    raw, em, left = run_lane(n, cl, name, [_xy_yaw(q) for q in group], t, stop=stop_fn)
-    return GoalOutcome.from_route(name, raw, em, poses=len(group), remaining=left)
+    out, rest = [], group
+    if nav is not None and needs_approach(robot, p):
+        t = lane_timeout([p], here, timeout, recovery_s=recovery_s)
+        raw, em = run_goal(n, nav, f"{name}a", *_xy_yaw(p), t, stop=stop_fn)
+        out.append(GoalOutcome.from_route(f"{name}a", raw, em))
+        if not approach_reached(out[-1]):
+            return out + [GoalOutcome.not_sent(name, len(group) - 1)]
+        rest, here = group[1:], (p.x, p.y)
+    t = lane_timeout(rest, here, timeout, recovery_s=recovery_s)
+    raw, em, left = run_lane(n, cl, name, [_xy_yaw(q) for q in rest], t, stop=stop_fn)
+    return out + [GoalOutcome.from_route(name, raw, em, poses=len(rest), remaining=left)]
 
 
-def drive(n, cl, poses, timeout, max_fail, stop=None, lanes=False):
+def approach_reached(outcome):
+    """Подъезд удался: Nav2 закрыл цель успехом. OUTSIDE_TOLERANCE — тоже успех Nav2, только истина Gazebo чуть
+    дальше допуска чекера 0.25 м (стенд 15.12: подъезды кончались в 0.23–0.25 м, один — в 0.252 м, и полоса
+    из-за этого не поехала). Начать полосу оттуда можно: её путь Nav2 строит от места, где робот стоит."""
+    return outcome.succeeded or outcome.result == "OUTSIDE_TOLERANCE"
+
+
+def _robot(n):
+    """Поза робота (x, y, курс рад) по истинной позе монитора; нет монитора или позы — None."""
+    gt = getattr(n, "gt", None)
+    return None if gt is None else (gt[0], gt[1], math.radians(gt[2]))
+
+
+def drive(n, cl, poses, timeout, max_fail, stop=None, lanes=False, nav=None, recovery_s=0.0):
     """Цели по одной; вернуть (исходы, причина остановки). «Стоп» — по счёту неудач подряд или по сигналу.
 
     ``lanes`` — полоса одной целью (``cl`` — клиент NavigateThroughPoses), иначе поза одной целью.
+    ``nav`` — клиент NavigateToPose для подъезда к началу полосы (#5874), ``recovery_s`` — добавка к таймауту
+    полосы и подъезда на лестницу восстановлений. Неудача полосы или её подъезда — одна неудача в счёт ``max_fail``.
     """
     stop = stop or StopSignal()
     groups = lanes_of(poses) if lanes else [[p] for p in poses]
@@ -206,9 +265,10 @@ def drive(n, cl, poses, timeout, max_fail, stop=None, lanes=False):
         if why:
             outcomes += [GoalOutcome.not_sent(f"g{j:04d}", len(g)) for j, g in enumerate(groups[k:], k)]
             return outcomes, why
-        outcomes.append(_send(n, cl, k, group, timeout, lambda: bool(stop.name), here))
+        sent = _send(n, cl, k, group, timeout, lambda: bool(stop.name), here, nav, recovery_s, _robot(n))
+        outcomes += sent
         here = (group[-1].x, group[-1].y)
-        fails = 0 if outcomes[-1].succeeded else fails + 1
+        fails = 0 if sent[-1].succeeded else fails + 1
     return outcomes, f"interrupted_{stop.name}" if stop.name else ""
 
 
@@ -335,7 +395,11 @@ def _drive_all(n, clients, args, poses, pplan, stop):
     nav, lane, follow = clients
     snake, perim, why = [], [], ""
     if not args.perimeter_only:
-        snake, why = drive(n, lane, poses, args.timeout, args.max_fail, stop, lanes=not args.per_pose)
+        approach = None if args.per_pose or args.no_approach else nav
+        snake, why = drive(
+            n, lane, poses, args.timeout, args.max_fail, stop, lanes=not args.per_pose, nav=approach,
+            recovery_s=args.recovery_allowance,
+        )
     k0 = len(n.track)
     if pplan is not None:
         if why:
