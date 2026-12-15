@@ -472,14 +472,17 @@
 	<!-- Сенсоры - ОБНОВЛЕНО из Fusion 360 Export (исправленный экспорт 2e0e5f8) -->
 	<!-- LiDAR: Fusion 360 исправленный экспорт xyz="-0.170806 -0.000331 0.4765" -->
 	<xacro:lidar name="lslidar_n10" parent_link="base_link" origin_xyz="-0.170806 -0.000331 0.4765" origin_rpy="0 0 0" topic_name="/scan"/>
-	<!-- OAK-D-Lite камера: Fusion 360 исправленный экспорт xyz="-0.115772 -0.000238 0.4595" rpy="0 0 0" -->
-	<!-- Наклон камеры вверх, градусы (#5790): CAMERA_TILT_UP_DEG в окружении того, кто собирает URDF. Робот - 0,  -->
-	<!-- камера стоит горизонтально, URDF прежний. Сим (docker/sim/compose.yaml) и стенд HIL (hil.conf) ставят       -->
-	<!-- наклон, которого пока нет на роботе: поворачивается сам camera_link, вместе с ним и датчик сима, и TF        -->
-	<!-- base_link → камера - позы меток и кадр не расходятся. Наклон вверх в осях ROS - отрицательный pitch.        -->
+	<!-- OAK-D-Lite камера на проставке 15° (#5790, решение владельца 15.12.2026). Проставка — клин под камерой, те же  -->
+	<!-- винты в пазах Body17 головы; xyz и угол из модели переходника OAKD_SPACER (Fusion, vector3). До проставки   -->
+	<!-- было: xyz="-0.115772 -0.000238 0.4595" rpy="0 0 0" (Fusion 360 исправленный экспорт).                        -->
+	<!-- Наклон вверх в осях ROS — отрицательный pitch; поворачивается сам camera_link, вместе с ним датчик сима и   -->
+	<!-- TF base_link → камера. Меш корпуса (смещение внутри макроса) едет и наклоняется вместе со звеном.           -->
+	<xacro:property name="camera_mount_tilt_deg" value="15"/>
+	<!-- Добавочный наклон к проставке, градусы: CAMERA_TILT_UP_DEG в окружении того, кто собирает URDF — только для  -->
+	<!-- опытов в симе и на стенде (SIM_CAMERA_TILT_UP_DEG, HIL_CAMERA_TILT_UP_DEG). Робот переменную не получает.    -->
 	<xacro:property name="camera_tilt_up_deg" value="$(optenv CAMERA_TILT_UP_DEG 0)"/>
-	<xacro:property name="camera_origin_rpy" value="${'0 0 0' if float(camera_tilt_up_deg) == 0 else '0 %r 0' % (-radians(float(camera_tilt_up_deg)))}"/>
-	<xacro:oak_d_camera name="camera" parent_link="base_link" origin_xyz="-0.115772 -0.000238 0.4595" origin_rpy="${camera_origin_rpy}"/>
+	<xacro:property name="camera_pitch" value="${-radians(camera_mount_tilt_deg + float(camera_tilt_up_deg))}"/>
+	<xacro:oak_d_camera name="camera" parent_link="base_link" origin_xyz="-0.1079 -0.0002 0.4567" origin_rpy="${'0 %r 0' % camera_pitch}"/>
 	<!-- Потолочная USB камера: Fusion 360 исправленный экспорт xyz="-0.170663 0.065 0.4615" -->
 	<!-- Камера смотрит вертикально вверх (HARDWARE.md §3.3). Линк оставлен как в Fusion   -->
 	<!-- (rpy 0, к нему привязан меш), поворачивается только оптический кадр:               -->

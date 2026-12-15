@@ -216,15 +216,16 @@ def test_main_rtabmap_mapping_only_with_sim_time():
     assert env["USE_SIM_TIME"] == "true"
 
 
-def test_camera_tilt_is_set_in_sim_and_hil_but_not_on_the_robot():
-    """#5790: наклон камеры вверх - 15° в URDF сима и на стенде, у боевого robot-state-publisher переменной нет."""
+def test_camera_extra_tilt_defaults_to_zero_and_never_reaches_the_robot():
+    """#5790: проставка 15° — в rob_box.xacro у всех; добавочный наклон для опытов — 0 в симе и на стенде, у боевого
+    robot-state-publisher переменной нет."""
     sim_env = _load(SIM / "compose.yaml")["x-sim-env"]
-    assert sim_env["CAMERA_TILT_UP_DEG"] == "${SIM_CAMERA_TILT_UP_DEG:-15}"
-    assert _env(SIM_BASE["gazebo"])["CAMERA_TILT_UP_DEG"] == "${SIM_CAMERA_TILT_UP_DEG:-15}"
-    # В HIL умолчание 0: hil.sh до #5790 угол не передаёт, а робот тогда горизонтален - сим должен быть тоже.
+    assert sim_env["CAMERA_TILT_UP_DEG"] == "${SIM_CAMERA_TILT_UP_DEG:-0}"
+    assert _env(SIM_BASE["gazebo"])["CAMERA_TILT_UP_DEG"] == "${SIM_CAMERA_TILT_UP_DEG:-0}"
+    # В HIL тоже 0: hil.sh до #5790 угол не передаёт, робот тогда без добавки - сим должен быть тоже.
     hil_env = _merged_env(SIM_BASE["gazebo"], SIM_HIL["gazebo"])
     assert hil_env["CAMERA_TILT_UP_DEG"] == "${SIM_CAMERA_TILT_UP_DEG:-0}"
     assert "CAMERA_TILT_UP_DEG" not in _env(MAIN_BASE["robot-state-publisher"])
     assert "CAMERA_TILT_UP_DEG" not in (MAIN / "docker-compose.yaml").read_text(encoding="utf-8")
     conf = HIL_CONF.read_text(encoding="utf-8")
-    assert re.search(r'^: "\$\{HIL_CAMERA_TILT_UP_DEG:=15\}"$', conf, flags=re.MULTILINE)
+    assert re.search(r'^: "\$\{HIL_CAMERA_TILT_UP_DEG:=0\}"$', conf, flags=re.MULTILINE)

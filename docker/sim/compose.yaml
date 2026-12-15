@@ -46,7 +46,7 @@
 #   SIM_SPAWN_X/_Y/_YAW поза спавна робота в мире (0 0 0)
 #   SIM_CAMERA         true — камера OAK-D в URDF и мост картинки (false: рендер дорог, RTF)
 #   SIM_CAMERA_YAW_ERROR  поворот оси камеры относительно URDF, рад (0) — гипотеза калибровки, #4346
-#   SIM_CAMERA_TILT_UP_DEG  наклон камеры OAK-D вверх, градусы (15) — в URDF сима, #5790; робот пока 0
+#   SIM_CAMERA_TILT_UP_DEG  добавочный наклон камеры OAK-D вверх к проставке 15°, градусы (0) — URDF сима, #5790
 #   SIM_CAMERA_HZ, SIM_CAMERA_WIDTH, SIM_CAMERA_HEIGHT  частота и размер кадра сенсора камеры (5, 640, 360)
 #   SIM_APRILTAG_SIZE  size apriltag_node, м (0.119 — как на роботе; 0.16 — как до 11.03.2026)
 #   SIM_TAG_LINEAR_VARIANCE  вес тега в графе rtabmap (пусто — 0.0001 из rtabmap.launch.py)
@@ -76,9 +76,9 @@ x-sim-env: &sim_env
   # Камера OAK-D в сим-URDF (rob_box.xacro читает их через $(optenv ...)), #4346.
   SIM_CAMERA: ${SIM_CAMERA:-false}
   SIM_CAMERA_YAW_ERROR: ${SIM_CAMERA_YAW_ERROR:-0}
-  # Наклон камеры вверх (#5790, слово владельца 15.12.2026: «наклоним пока в симе»). rob_box.xacro поворачивает
-  # camera_link: и датчик, и TF. На роботе наклона пока нет (нужна новая проставка) - там переменной нет, 0.
-  CAMERA_TILT_UP_DEG: ${SIM_CAMERA_TILT_UP_DEG:-15}
+  # Добавочный наклон камеры вверх к проставке 15° (#5790): проставка уже в rob_box.xacro, как на роботе. Переменная —
+  # для опытов: rob_box.xacro поворачивает camera_link ещё на этот угол, и датчик, и TF. Робот её не получает.
+  CAMERA_TILT_UP_DEG: ${SIM_CAMERA_TILT_UP_DEG:-0}
   # Частота и размер кадра сенсора камеры (те же умолчания, что в rob_box.xacro).
   SIM_CAMERA_HZ: ${SIM_CAMERA_HZ:-5}
   SIM_CAMERA_WIDTH: ${SIM_CAMERA_WIDTH:-640}
