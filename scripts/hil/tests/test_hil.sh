@@ -54,7 +54,10 @@
 #      отказ до ssh; on поднимает декодер после сима, узлы зрения — после первого кадра декодера, с
 #      оверлеем и галереей лиц стенда; декодер молчит или галерея осталась боевой — отказ и возврат в
 #      бой; off убирает декодер и сверяет боевую галерею лиц с отпечатком on (изменилась — выход 3);
-#      без флага узлы зрения остановлены, как раньше.
+#      без флага узлы зрения остановлены, как раньше;
+#   13. потолочная камера на кадре сима (#5877): негодные значения — отказ до ssh; чекаут песочницы или образ
+#      сима без неё — отказ до замка; on поднимает ceiling-camera с оверлеем после сима и ждёт выдачу детектора
+#      меток; оверлей не лёг или детектор молчит — отказ и возврат в бой; off возвращает боевую ceiling-camera.
 #
 # Запуск: bash scripts/hil/tests/test_hil.sh
 #
@@ -207,7 +210,8 @@ case "$1" in
             *"State.Running"*) [ "$(st "$name")" = running ] && echo true || echo false ;;
             *"Config.Env"*) [ -f "$S/$name.simt" ] && echo "USE_SIM_TIME=$(cat "$S/$name.simt")"
                             [ -f "$S/$name.wpdb" ] && echo "WAYPOINT_DB_PATH=$(cat "$S/$name.wpdb")"
-                            [ -f "$S/$name.facestore" ] && echo "FACE_STORE_ROOT=$(cat "$S/$name.facestore")"; echo PATH=/x ;;
+                            [ -f "$S/$name.facestore" ] && echo "FACE_STORE_ROOT=$(cat "$S/$name.facestore")"
+                            [ -f "$S/$name.ceilsrc" ] && echo "HIL_CEILING_SOURCE=$(cat "$S/$name.ceilsrc")"; echo PATH=/x ;;
             *"join .Args"*) [ -f "$S/$name.args" ] && cat "$S/$name.args" || true ;;
             *".Mounts"*) [ -f "$S/$name.mounts" ] && cat "$S/$name.mounts" || true ;;
             # pin (#5325): ссылка, с которой контейнер создан. Файл $S/<имя>.cimage — образ, подменённый
@@ -221,7 +225,13 @@ case "$1" in
     stats) echo "${FAKE_ROUTER_USAGE:-30MiB / 128MiB}" ;;
     restart) : ;;
     # docker run образа сима (#5790): xacro его URDF — camera_joint с origin FAKE_CAM_SIM.
-    run) case "$*" in *"xacro"*) cam_joint "${FAKE_CAM_SIM-$CAM_DEFAULT}" ;; *) : ;; esac ;;
+    # Потолочная камера (#5877): xacro образа с SIM_CEILING_CAMERA=true печатает её сенсор; FAKE_SIM_NO_CEILING — образ
+    # сима до #5877, сенсора нет.
+    run) case "$*" in
+            *"SIM_CEILING_CAMERA=true"*"xacro"*) [ -n "${FAKE_SIM_NO_CEILING:-}" ] || printf '    <sensor name="ceiling_camera_sensor" type="camera">\n' ;;
+            *"xacro"*) cam_joint "${FAKE_CAM_SIM-$CAM_DEFAULT}" ;;
+            *) : ;;
+         esac ;;
     logs)
         # Декодер камеры сима (#5801): по строке «первый кадр» hil.sh понимает, что узлам зрения есть что читать.
         # FAKE_DECODER_LOGS перебивает журнал (пусто или без этой строки — декодер кадра не отдал).
@@ -231,6 +241,18 @@ case "$1" in
         esac ;;
     exec)
         case "$*" in
+            *"apriltag/detections"*)  # #5877: первая выдача детектора меток потолка; __NONE__ — молчит до срока ros_tool.sh
+                [ "${FAKE_CEILING_DETECTIONS:-}" = __NONE__ ] && exit 124
+                printf '%s\n' "${FAKE_CEILING_DETECTIONS:-header:
+  stamp:
+    sec: 120
+    nanosec: 0
+  frame_id: ceiling_camera_optical_frame
+detections:
+- family: 36h11
+  id: 108
+  hamming: 0
+---}" ;;
             *"xacro"*)  # #5790: xacro робота в robot-state-publisher — camera_joint с origin FAKE_CAM_MAIN
                 cam_joint "${FAKE_CAM_MAIN-$CAM_DEFAULT}" ;;
             *"python3 -c"*)  # maps-dump: боевой maps — файл $FAKE_STATE/prod_maps; нет файла — sqlite падает
@@ -296,10 +318,10 @@ case "$1" in
         esac ;;
     compose)
         shift
-        hil=0; sim=0; snd=0; vis=0; verb=""; svcs=()
+        hil=0; sim=0; snd=0; vis=0; ceil=0; verb=""; svcs=()
         while [ "$#" -gt 0 ]; do
             case "$1" in
-                -f) case "$2" in *main.hil.yaml) hil=1 ;; *sound.hil.yaml) snd=1 ;; *vision.hil.yaml) vis=1 ;; *compose.hil.yaml) sim=1 ;; esac; shift 2 ;;
+                -f) case "$2" in *main.hil.yaml) hil=1 ;; *sound.hil.yaml) snd=1 ;; *vision.hil.yaml) vis=1 ;; *vision.hil-ceiling.yaml) ceil=1 ;; *compose.hil.yaml) sim=1 ;; esac; shift 2 ;;
                 -p) shift 2 ;;
                 --pull) shift 2 ;;
                 up | down | run) verb="$1"; shift ;;
@@ -342,6 +364,9 @@ case "$1" in
                     if [ -z "${FAKE_FACE_STORE_IGNORED:-}" ]; then printf '%s\n' "${HIL_FACE_STORE:?compose.hil.yaml Vision без HIL_FACE_STORE}" > "$S/$s.facestore"; fi
                     if [ "$s" = hil-camera-decoder ]; then printf '%s\n' "$HIL_VISION_IMAGE" > "$S/$s.cimage"; fi
                 else rm -f "$S/$s.facestore"; fi
+                # Оверлей потолочной камеры (#5877): метка HIL_CEILING_SOURCE=sim (FAKE_CEILING_SOURCE_IGNORED — оверлей
+                # не лёг, поднялась боевая камера); боевой compose метку снимает.
+                if [ "$ceil" = 1 ] && [ -z "${FAKE_CEILING_SOURCE_IGNORED:-}" ]; then printf 'sim\n' > "$S/$s.ceilsrc"; else rm -f "$S/$s.ceilsrc"; fi
             done
         fi ;;
 esac
@@ -1641,6 +1666,79 @@ check "голый hil.sh on, Depot-копия: артефакты compose/args/i
 # вернуть обычную копию, чтобы хвост файла не зависел от Depot
 cp "$REPO_ROOT/docker/sim/compose.hil.yaml" "$WORK/sbx/docker/sim/compose.hil.yaml"
 rm -f "$WORK/state/t-hil-gazebo.args" "$WORK/state/t-hil-gazebo.mounts"
+
+# ── 13. потолочная камера на кадре сима (#5877) ───────────────────────────
+# Копия compose песочницы здесь — настоящий docker/sim/compose.hil.yaml (строкой выше): он передаёт ceiling_camera.
+CEIL_ENV_OFF="SIM_CEILING_CAMERA='false' SIM_CEILING_CAMERA_HZ='5'"
+CEIL_ENV_ON="SIM_CEILING_CAMERA='true' SIM_CEILING_CAMERA_HZ='3'"
+CEIL_UP="docker compose -f docker-compose.yaml -f '$WORK/remote/vision.images.yaml' -f '$WORK/remote/vision.hil-ceiling.yaml' up -d --no-deps --pull never ceiling-camera"
+# Без флага ceiling-camera в HIL стоит, как раньше: ни оверлея, ни пробы детектора; песочнице — false.
+reset_state
+run_hil on; rc=$?
+N_CEIL=$(grep -c -E "vision\.hil-ceiling\.yaml' up|apriltag/detections|SIM_CEILING_CAMERA=true" "$WORK/ssh.log")
+check "on без HIL_SIM_CEILING_CAMERA: ceiling-camera стоит, оверлей и проба детектора не звались ($N_CEIL, rc=$rc), песочнице — false" \
+    '[ "$rc" -eq 0 ] && [ "$N_CEIL" -eq 0 ] && [ "$(cat "$WORK/state/ceiling-camera")" = exited ] && grep -qF -- "$CEIL_ENV_OFF" "$WORK/ssh.log"'
+run_hil off >/dev/null 2>&1
+# Негодные значения — отказ до ssh: они уходят в команду compose песочницы и в URDF сенсора.
+for bad in "HIL_SIM_CEILING_CAMERA=yes" "HIL_SIM_CEILING_CAMERA=true;reboot" "HIL_SIM_CEILING_CAMERA_HZ=0" \
+           "HIL_SIM_CEILING_CAMERA_HZ=16" "HIL_SIM_CEILING_CAMERA_HZ=2.5" "HIL_VISION_FRAME_S=soon"; do
+    reset_state
+    run_hil on HIL_SIM_CEILING_CAMERA=true "$bad"; rc=$?
+    check "on отказывает при HIL_SIM_CEILING_CAMERA=true и $bad (rc=$rc), ssh не вызывался" \
+        '[ "$rc" -ne 0 ] && grep -q "${bad%%=*}=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+done
+# Чекаут песочницы или образ сима до #5877 — отказ до замка: моторы не трогались.
+reset_state
+cp "$WORK/sbx/docker/sim/compose.hil.yaml" "$WORK/compose.hil.keep"
+printf '%s\n' "$TILT_SBX_LINE" > "$WORK/sbx/docker/sim/compose.hil.yaml"
+run_hil on HIL_SIM_CEILING_CAMERA=true; rc=$?
+cp "$WORK/compose.hil.keep" "$WORK/sbx/docker/sim/compose.hil.yaml"
+check "on: compose песочницы не передаёт ceiling_camera — отказ до замка (rc=$rc), моторы не трогались" \
+    '[ "$rc" -ne 0 ] && grep -q "не передаёт ceiling_camera" "$WORK/out.log" && ! grep -q "lock-take" "$WORK/ssh.log" && ! grep -q "remote_pi.sh .stop." "$WORK/ssh.log"'
+reset_state
+run_hil on HIL_SIM_CEILING_CAMERA=true FAKE_SIM_NO_CEILING=1; rc=$?
+check "on: в URDF образа сима нет сенсора потолочной камеры — отказ до замка (rc=$rc), моторы не трогались" \
+    '[ "$rc" -ne 0 ] && grep -q "нет сенсора ceiling_camera_sensor" "$WORK/out.log" && ! grep -q "lock-take" "$WORK/ssh.log" && ! grep -q "remote_pi.sh .stop." "$WORK/ssh.log"'
+# Успех. Порядок: узлы Vision остановлены → образы закреплены → сим с камерой → ceiling-camera с оверлеем →
+# её метка → выдача детектора → «HIL включён». Отпечаток галереи лиц — только у зрения (#5801), здесь его нет.
+reset_state
+run_hil on HIL_SIM_CEILING_CAMERA=true HIL_SIM_CEILING_CAMERA_HZ=3; rc=$?
+check "on с потолочной камерой: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]' || cat "$WORK/out.log"
+L_VISION_STOP=$(line_of "vision|.*remote_pi.sh 'stop' 'oak-d' 'ceiling-camera' 'vision-hailo' 'vision-face'" "$WORK/ssh.log")
+L_VISION_PIN=$(line_of "vision|.*remote_pi.sh 'pin' '$WORK/vision' '$WORK/remote/vision.images.yaml' 'HIL on since" "$WORK/ssh.log")
+L_GAZEBO_UP=$(line_of "up -d --no-build zenoh-router gazebo" "$WORK/ssh.log")
+L_CEIL_UP=$(grep -n -F -- "$CEIL_UP" "$WORK/ssh.log" | head -n 1 | cut -d: -f1)
+L_CEIL_SOURCE=$(line_of "vision|.*remote_pi.sh 'env' 'ceiling-camera' 'HIL_CEILING_SOURCE'" "$WORK/ssh.log")
+L_CEIL_PROBE=$(line_of "vision|docker exec 'ceiling-camera' /ros_scripts/ros_tool.sh -t '60' bash -c 'source /opt/ros/humble/setup.bash && ros2 topic echo --once /ceiling_camera/apriltag/detections'" "$WORK/ssh.log")
+check "on с потолочной камерой: Vision остановлен → образы закреплены → сим → ceiling-camera с оверлеем → её метка → выдача детектора" \
+    '[ -n "$L_VISION_STOP" ] && [ -n "$L_VISION_PIN" ] && [ -n "$L_GAZEBO_UP" ] && [ -n "$L_CEIL_UP" ] && [ -n "$L_CEIL_SOURCE" ] && [ -n "$L_CEIL_PROBE" ] && [ "$L_VISION_STOP" -lt "$L_VISION_PIN" ] && [ "$L_VISION_PIN" -lt "$L_GAZEBO_UP" ] && [ "$L_GAZEBO_UP" -lt "$L_CEIL_UP" ] && [ "$L_CEIL_UP" -lt "$L_CEIL_SOURCE" ] && [ "$L_CEIL_SOURCE" -lt "$L_CEIL_PROBE" ]'
+check "on с потолочной камерой: песочнице — флаг и частота, оверлей доставлен таким, как в репозитории, ros_tool.sh проверен и на Vision" \
+    'grep -qF -- "$CEIL_ENV_ON" "$WORK/ssh.log" && cmp -s "$REPO_ROOT/docker/vision/compose.hil-ceiling.yaml" "$WORK/remote/vision.hil-ceiling.yaml" && grep -q "^vision|test -x .*/vision/../common/scripts/ros_tool.sh" "$WORK/ssh.log"'
+check "on с потолочной камерой: ceiling-camera работает с меткой стенда, остальные камеры и узлы зрения стоят, галерею лиц не трогали" \
+    '[ "$(cat "$WORK/state/ceiling-camera")" = running ] && [ "$(cat "$WORK/state/ceiling-camera.ceilsrc")" = sim ] && [ "$(cat "$WORK/state/oak-d")" = exited ] && [ "$(cat "$WORK/state/vision-face")" = exited ] && ! grep -q "tree-print" "$WORK/ssh.log" && [ ! -e "$WORK/state/hil-camera-decoder" ]'
+L_CEIL_OK=$(line_of "потолочная камера работает на кадре сима: детектор выдал кадр, меток в нём 1" "$WORK/out.log")
+L_HIL_ON=$(line_of "HIL включён" "$WORK/out.log")
+check "on с потолочной камерой: «потолочная камера работает» (меток в кадре 1) сказано до «HIL включён»" \
+    '[ -n "$L_CEIL_OK" ] && [ -n "$L_HIL_ON" ] && [ "$L_CEIL_OK" -lt "$L_HIL_ON" ]'
+run_hil status; rc=$?
+check "status в сеансе с потолочной камерой: источник кадров ceiling-camera — sim (rc=$rc)" \
+    'grep -q "ceiling-camera HIL_CEILING_SOURCE=sim" "$WORK/out.log"'
+# off возвращает боевую ceiling-camera тем же compose, что остальные узлы Vision, образ — из закрепления on.
+: > "$WORK/ssh.log"
+run_hil off; rc=$?
+L_VISION_BACK=$(line_of "vision|.*remote_pi.sh 'compose' '$WORK/vision' '-f' 'docker-compose.yaml' '-f' '$WORK/remote/vision.images.yaml' 'up' '-d' '--no-deps' '--pull' 'never' 'oak-d' 'ceiling-camera' 'vision-hailo' 'vision-face'" "$WORK/ssh.log")
+check "off после потолочной камеры: выход 0 (rc=$rc), ceiling-camera возвращена без оверлея, образы из закрепления on" \
+    '[ "$rc" -eq 0 ] && [ -n "$L_VISION_BACK" ] && [ ! -e "$WORK/state/ceiling-camera.ceilsrc" ] && [ "$(cat "$WORK/state/ceiling-camera")" = running ] && grep -q "образы — из закрепления on ($WORK/remote/vision.images.yaml)" "$WORK/out.log" && grep -q "HIL выключен, робот в боевом режиме" "$WORK/out.log"'
+# Детектор молчит (кадр сима не дошёл) — отказ, робот возвращён в бой: замка нет, ceiling-camera боевая.
+reset_state
+run_hil on HIL_SIM_CEILING_CAMERA=true HIL_VISION_FRAME_S=1 FAKE_CEILING_DETECTIONS=__NONE__; rc=$?
+check "on с потолочной камерой: детектор молчит — отказ (rc=$rc), робот возвращён, ceiling-camera без оверлея" \
+    '[ "$rc" -ne 0 ] && grep -q "за 1 с детектор меток потолка ничего не выдал" "$WORK/out.log" && [ ! -e "$WORK/tmp/hil.lock" ] && [ ! -e "$WORK/state/ceiling-camera.ceilsrc" ] && [ "$(cat "$WORK/state/ceiling-camera")" = running ] && ! grep -q "HIL включён" "$WORK/out.log"'
+# Оверлей не лёг (поднялась боевая камера) — отказ до пробы детектора, робот возвращён.
+reset_state
+run_hil on HIL_SIM_CEILING_CAMERA=true FAKE_CEILING_SOURCE_IGNORED=1; rc=$?
+check "on с потолочной камерой: у ceiling-camera нет метки стенда — отказ (rc=$rc), проба детектора не звалась, робот возвращён" \
+    '[ "$rc" -ne 0 ] && grep -q "HIL_CEILING_SOURCE=.unset., ждали .sim." "$WORK/out.log" && ! grep -q "apriltag/detections" "$WORK/ssh.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "HIL включён" "$WORK/out.log"'
 }
 
 case "$TEST_HIL_PART" in
