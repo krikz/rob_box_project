@@ -194,3 +194,44 @@ describe("createMindPanel", () => {
     panel.dispose();
   });
 });
+
+describe("createMindPanel на правом крыле (ТАРС 2)", () => {
+  it("вкладка у шарнира — в левом верхнем углу; подписи свои", () => {
+    const panel = createMindPanel({ size: SIZE, tabSide: "left", tabLabels: { open: "◂ ГРАФИКИ ТАРС", closed: "ГОЛОВА ▸" } });
+    const geometry = panel.tab.geometry as THREE.PlaneGeometry;
+    expect(panel.tab.position.x).toBeLessThan(0);
+    expect(panel.tab.position.x - geometry.parameters.width / 2).toBeGreaterThanOrEqual(-SIZE.width / 2);
+    panel.dispose();
+  });
+
+  it("yieldFor: графики держат крыло, потом экран открывается сам; нажатие на вкладку возврат отменяет", () => {
+    const onOpenChange = vi.fn();
+    const panel = createMindPanel({ size: SIZE, tabSide: "left", onOpenChange });
+    panel.setOpen(true);
+    const realNow = Date.now;
+    let clock = 1_000_000;
+    Date.now = () => clock;
+    try {
+      panel.yieldFor(120_000);
+      expect(panel.isOpen()).toBe(false);
+      clock += 60_000;
+      panel.tick(1);
+      expect(panel.isOpen()).toBe(false);
+      clock += 61_000;
+      panel.tick(2);
+      expect(panel.isOpen()).toBe(true);
+      expect(onOpenChange).toHaveBeenLastCalledWith(true);
+      // Оператор сам выбрал графики — сам и вернёт.
+      panel.yieldFor(120_000);
+      panel.select(MIND_TOGGLE_TARGET_ID);
+      expect(panel.isOpen()).toBe(true);
+      panel.select(MIND_TOGGLE_TARGET_ID);
+      clock += 200_000;
+      panel.tick(3);
+      expect(panel.isOpen()).toBe(false);
+    } finally {
+      Date.now = realNow;
+    }
+    panel.dispose();
+  });
+});

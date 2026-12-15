@@ -482,8 +482,9 @@ export interface CaptainBridgeHandle {
    */
   tars1Panel: Tars1TextPanelHandle;
   /**
-   * Экран «ГОЛОВА» на крыле ТАРС 1 (issue #5895): схема хода робота по событиям `mind_event` / `mind_snapshot`.
-   * Вкладка в углу крыла (и клавиша M) переключает его с текстом ТАРС. API: push / pushSnapshot / toggle.
+   * Экран «ГОЛОВА» на крыле ТАРС 2 (issue #5895): схема хода робота по событиям `mind_event` / `mind_snapshot`.
+   * Основной вид крыла; графики ТАРС 2 под ним. Вкладка в углу крыла (и клавиша U) переключает. API: push /
+   * pushSnapshot / toggle / yieldFor.
    */
   mind: MindPanelHandle;
   /**
@@ -953,20 +954,6 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   tars1Panel.mesh.rotation.y = TARS_FLARE_RAD;
   scene.add(tars1Panel.mesh);
 
-  // Экран «ГОЛОВА» (issue #5895) — на том же крыле: открыт он — текст ТАРС спрятан, и наоборот. Вкладка в
-  // правом верхнем углу крыла видна всегда. До первого открытия экран скрыт; шейдеры — в precompileHidden.
-  const mindPanel = createMindPanel({
-    size: TARS_PANEL_SIZE,
-    onOpenChange: (open) => {
-      tars1Panel.mesh.visible = !open;
-    }
-  });
-  mindPanel.object.position.set(-TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
-  mindPanel.object.rotation.y = TARS_FLARE_RAD;
-  scene.add(mindPanel.object);
-  for (const t of mindPanel.targets()) {
-    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
-  }
 
   // Правое крыло (TARS 2) — зеркально левому: разворот −50°.
   const tars2Panel = createTars2MetricsPanel();
@@ -974,6 +961,26 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   tars2Panel.mesh.scale.set(TARS_PANEL_SIZE.width, TARS_PANEL_SIZE.height, 1);
   tars2Panel.mesh.rotation.y = -TARS_FLARE_RAD;
   scene.add(tars2Panel.mesh);
+
+  // Экран «ГОЛОВА» (issue #5895) — основной вид правого крыла (слово владельца 15.12: «может, голову перенести на
+  // ТАРС 2?»). Под ним — графики ТАРС 2: открыт экран — графики спрятаны, и наоборот; ТАРС показал графики — экран
+  // уступает крыло на время (`yieldFor`, main.ts). Вкладка — в левом верхнем углу крыла, у шарнира. Шейдеры — в
+  // precompileHidden.
+  const mindPanel = createMindPanel({
+    size: TARS_PANEL_SIZE,
+    tabSide: "left",
+    tabLabels: { open: "◂ ГРАФИКИ ТАРС", closed: "ГОЛОВА ▸" },
+    onOpenChange: (open) => {
+      tars2Panel.mesh.visible = !open;
+    }
+  });
+  mindPanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
+  mindPanel.object.rotation.y = -TARS_FLARE_RAD;
+  scene.add(mindPanel.object);
+  for (const t of mindPanel.targets()) {
+    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
+  mindPanel.setOpen(true);
 
   // Arm-state HUD: правый слот HUD-полосы над экраном-стеной.
   // Sprite всегда повёрнут к камере — читается из любой позы оператора.

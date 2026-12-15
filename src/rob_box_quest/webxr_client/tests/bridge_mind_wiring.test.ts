@@ -26,12 +26,21 @@ const bridge = codeOnly(join("scene", "captain_bridge.ts"));
 const main = codeOnly("main.ts");
 
 describe("экран «ГОЛОВА» в сцене мостика", () => {
-  it("стоит на крыле ТАРС 1 и прячет текст ТАРС, пока открыт", () => {
-    expect(bridge).toMatch(/const mindPanel = createMindPanel\(\{\s*size: TARS_PANEL_SIZE,/);
-    expect(bridge).toMatch(/tars1Panel\.mesh\.visible = !open;/);
-    expect(bridge).toMatch(/mindPanel\.object\.position\.set\(-TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z\);/);
-    expect(bridge).toMatch(/mindPanel\.object\.rotation\.y = TARS_FLARE_RAD;/);
+  it("основной вид правого крыла (ТАРС 2): прячет графики, пока открыт; вкладка у шарнира, слева", () => {
+    expect(bridge).toMatch(/const mindPanel = createMindPanel\(\{\s*size: TARS_PANEL_SIZE,\s*tabSide: "left",/);
+    expect(bridge).toMatch(/tars2Panel\.mesh\.visible = !open;/);
+    expect(bridge).not.toMatch(/tars1Panel\.mesh\.visible = !open;/);
+    expect(bridge).toMatch(/mindPanel\.object\.position\.set\(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z\);/);
+    expect(bridge).toMatch(/mindPanel\.object\.rotation\.y = -TARS_FLARE_RAD;/);
     expect(bridge).toMatch(/scene\.add\(mindPanel\.object\);/);
+    // Открыт с самого начала: это вид крыла по умолчанию, графики — по запросу ТАРС.
+    expect(bridge).toMatch(/mindPanel\.setOpen\(true\);/);
+    expect(bridge.indexOf("const mindPanel")).toBeGreaterThan(bridge.indexOf("const tars2Panel"));
+  });
+
+  it("графики ТАРС 2 пришли — экран уступает крыло на время", () => {
+    const yields = main.match(/bridge\.mind\.yieldFor\(MIND_YIELD_TO_METRICS_MS\);/g) ?? [];
+    expect(yields).toHaveLength(2);
   });
 
   it("вкладка — цель луча; нажатие разбирает экран; тик и разбор есть", () => {
