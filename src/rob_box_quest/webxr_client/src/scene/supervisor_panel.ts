@@ -27,6 +27,7 @@ import { consoleHideRectPx } from "./console_fold";
 import { markTextureDirty } from "./texture_uploads";
 import { decodeMsgpackMap } from "../wire/msgpack";
 import { modeTitle } from "../state/bridge_words";
+import { sameFloorClient } from "../state/supervisor_state";
 
 // ───────────────────────── источник правды ─────────────────────────
 
@@ -406,16 +407,63 @@ export function shortHolderName(clientId: string | null | undefined): string {
 }
 
 /**
+ * Чужой держатель словом (issue #5840): другой сеанс мостика, Telegram. Незнакомый номер — коротко, как пришёл:
+ * кто это, пульт не знает и не выдумывает.
+ */
+export function holderWord(clientId: string): string {
+  if (clientId === "quest" || clientId.startsWith("quest:")) return "другого мостика";
+  if (clientId.startsWith("telegram:") || clientId.startsWith("tg:")) return "Telegram";
+  return shortHolderName(clientId);
+}
+
+/**
+ * Держит ли руль или голос этот клиент. Номер сеанса и ``quest:<номер>`` — один клиент (issue #2190): то же
+ * правило, что у таблицы статуса. Своего номера пульт не знает (``null``: связи ещё нет) — «не мой».
+ */
+export function floorHeldBySelf(floor: Floor, selfClientId: string | null): boolean {
+  return floor.held_by !== null && sameFloorClient(floor.held_by.client_id, selfClientId);
+}
+
+/**
  * Подпись под кнопкой «Взять руль» / «Взять голос» — что произойдёт по факту.
- * Используется и в тосте отказа, и в подсказке панели.
+ * Используется и в тосте отказа, и в подсказке панели. Своего номера пульт не знает — «занято»: чьё, сказать
+ * нечем, а «у другого» было бы выдумкой (ADR-0018).
  */
 export function floorOccupantLabel(
   floor: Floor,
-  selfClientId: string
+  selfClientId: string | null
 ): string {
   if (floor.held_by === null) return "свободно";
-  if (floor.held_by.client_id === selfClientId) return "у вас";
-  return `у ${shortHolderName(floor.held_by.client_id)}`;
+  if (floorHeldBySelf(floor, selfClientId)) return "у вас";
+  if (selfClientId === null) return "занято";
+  return `у ${holderWord(floor.held_by.client_id)}`;
+}
+
+export type FloorButtonLook = "active" | "blocked" | "idle";
+
+/** Подсказка под кнопками руля и голоса, пока состояние арбитра не пришло. */
+export const FLOOR_UNKNOWN_HINT = "нет данных";
+
+/**
+ * Как нарисовать пару кнопок «Взять» / «Отдать» одного floor и что написать под ними.
+ *
+ * Свой floor: «Отдать» подсвечена, «Взять» не заперта. Чужой: «Взять» заперта. Состояние неизвестно (до первого
+ * STATE_UPDATE) — заперты обе. До #5840 пульт своего номера не знал и свой руль рисовал как чужой.
+ */
+export function floorButtonLooks(
+  floor: Floor,
+  selfClientId: string | null,
+  unknown: boolean
+): { acquire: FloorButtonLook; release: FloorButtonLook; hint: string } {
+  // Состояния ещё нет: «свободно» под запертой кнопкой было бы неправдой.
+  if (unknown) return { acquire: "blocked", release: "blocked", hint: FLOOR_UNKNOWN_HINT };
+  const hint = floorOccupantLabel(floor, selfClientId);
+  const mine = floorHeldBySelf(floor, selfClientId);
+  return {
+    acquire: floor.held_by !== null && !mine ? "blocked" : "idle",
+    release: mine ? "active" : "idle",
+    hint
+  };
 }
 
 /**
@@ -468,7 +516,10 @@ export interface SupervisorPanelOptions {
   /** Дефолтный canvas size (если первый draw вызван до setSize). */
   canvasWidth?: number;
   canvasHeight?: number;
-  /** ID этого клиента — чтобы понять «у вас» в floor. */
+  /**
+   * Номер этого клиента — чтобы понять «у вас» в floor. Обычно его ещё нет: страница узнаёт его из WELCOME и
+   * отдаёт пульту через `setSelfClientId`.
+   */
   selfClientId?: string;
 }
 
@@ -481,6 +532,11 @@ export interface SupervisorPanelHandle {
   targets(): Array<{ id: string; object: THREE.Object3D }>;
   /** Обновить состояние (пришёл `STATE_UPDATE`). */
   setState(state: SupervisorState): void;
+  /**
+   * Номер этого клиента у консоли (`quest:<сеанс>`); `null` — связи нет, своего номера пульт не знает.
+   * Без него пульт писал «у quest:…» про свой же руль и рисовал «Взять руль» запертой (issue #5840).
+   */
+  setSelfClientId(clientId: string | null): void;
   /** Обновить флажок `voice_off` (по событию voice_mode_ack). */
   setVoiceOff(off: boolean): void;
   /** Показать/скрыть. */
@@ -601,7 +657,7 @@ export function createSupervisorPanel(
   let voiceOff = false;
   let toast: { message: string; level: "warn" | "bad" } | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
-  const selfClientId = opts.selfClientId ?? "quest";
+  let selfClientId: string | null = opts.selfClientId ?? null;
   let redraws = 0;
   let drawnKey = "";
 
@@ -620,6 +676,7 @@ export function createSupervisorPanel(
       unknown ? null : state.mode,
       state.teleop_floor.held_by?.client_id ?? null,
       state.voice_floor.held_by?.client_id ?? null,
+      selfClientId,
       voiceOff,
       toast
     ]);
@@ -663,37 +720,14 @@ export function createSupervisorPanel(
     }
 
     // Floor buttons
-    const blocked = isUnknownState(state);
+    const unknown = isUnknownState(state);
     for (const kind of ["teleop", "voice"] as const) {
       const pair = layout.floors[kind];
       const floor = kind === "teleop" ? state.teleop_floor : state.voice_floor;
-      const heldBySelf =
-        floor.held_by !== null && floor.held_by.client_id === selfClientId;
-      const held = floor.held_by !== null;
-      const acquire: "active" | "blocked" | "idle" = blocked
-        ? "blocked"
-        : held && !heldBySelf
-          ? "blocked"
-          : "idle";
-      const release: "active" | "blocked" | "idle" = blocked
-        ? "blocked"
-        : heldBySelf
-          ? "active"
-          : "idle";
-      drawButton(
-        ctx,
-        pair.acquire.rect,
-        `Взять ${kind === "teleop" ? "руль" : "голос"}`,
-        floorOccupantLabel(floor, selfClientId),
-        acquire
-      );
-      drawButton(
-        ctx,
-        pair.release.rect,
-        `Отдать ${kind === "teleop" ? "руль" : "голос"}`,
-        floorOccupantLabel(floor, selfClientId),
-        release
-      );
+      const look = floorButtonLooks(floor, selfClientId, unknown);
+      const what = kind === "teleop" ? "руль" : "голос";
+      drawButton(ctx, pair.acquire.rect, `Взять ${what}`, look.hint, look.acquire);
+      drawButton(ctx, pair.release.rect, `Отдать ${what}`, look.hint, look.release);
     }
 
     // Dialogue toggle
@@ -737,6 +771,11 @@ export function createSupervisorPanel(
     // Состояние действительно сменилось — баннер про прошлый отказ устарел.
     // Повтор того же состояния баннер не трогает: иначе он жил бы меньше секунды.
     if (toast && contentKey() !== before) clearToast();
+    redrawIfChanged();
+  }
+
+  function setSelfClientId(clientId: string | null): void {
+    selfClientId = clientId;
     redrawIfChanged();
   }
 
@@ -785,6 +824,7 @@ export function createSupervisorPanel(
       return [...buttonMeshes.entries()].map(([id, object]) => ({ id, object }));
     },
     setState,
+    setSelfClientId,
     setVoiceOff,
     setVisible,
     isVisible: isVisibleFn,
