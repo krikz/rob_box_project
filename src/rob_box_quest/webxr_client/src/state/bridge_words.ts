@@ -53,7 +53,7 @@ export function floorsLine(teleop: FloorLabel, voice: FloorLabel): string {
   return `руль ${floorWord(teleop) ?? "?"} · голос ${floorWord(voice) ?? "?"}`;
 }
 
-/** Режим аватара — одни слова для заголовка пульта «РЕЖИМЫ» и строки «режим» экрана ТАРС. */
+/** Режим аватара — слова строки «режим» экрана ТАРС (до #5844 — и заголовка пульта «РЕЖИМЫ»). */
 export const MODE_TITLES: Readonly<Record<string, string>> = Object.freeze({
   off: "аватар выкл",
   telegram_active: "telegram",

@@ -10,9 +10,12 @@ import {
   LABEL_MIN_DISTANCE_M,
   OPERATOR_EYE_M,
   STEM_WIDTH_DEG,
+  hiddenBehind,
   placeLabels,
   type LabelPlacement
 } from "../src/nav/waypoint_labels";
+import { tarsWingFloorSegments, tarsWingSectorDeg } from "../src/scene/tars_wing_geometry";
+import { MAIN_SCREEN_CENTER, MAIN_SCREEN_SIZE } from "../src/scene/captain_bridge";
 import { EYE_HEIGHT_M } from "../src/scene/captain_bridge";
 
 const RAD = Math.PI / 180;
@@ -156,5 +159,107 @@ describe("таблички точек: не закрывают друг друг
     ]);
     expect(left.y).toBeCloseTo(LABEL_BASE_HEIGHT_M, 9);
     expect(right.elevation - left.elevation).toBeGreaterThanOrEqual((LABEL_HEIGHT_DEG + LABEL_GAP_DEG) * RAD - 1e-9);
+  });
+});
+
+describe("таблички мест не ложатся на крылья ТАРС и не встают башней (#5866)", () => {
+  const wings = tarsWingFloorSegments();
+  const sector = tarsWingSectorDeg();
+  const middle = (sector.min + sector.max) / 2;
+  /** Точка на полу по азимуту (0 — вперёд, + вправо) и расстоянию. */
+  const at = (azimuthDeg: number, distance: number) => ({
+    x: distance * Math.sin(azimuthDeg * RAD),
+    z: -distance * Math.cos(azimuthDeg * RAD)
+  });
+  /** Полоса, которую занимают таблички из глаз оператора: низ нижней и верх верхней, градусы. */
+  const band = (labels: readonly LabelPlacement[]) => {
+    const half = (LABEL_HEIGHT_DEG * RAD) / 2;
+    return {
+      bottom: Math.min(...labels.map((label) => label.elevation - half)) / RAD,
+      top: Math.max(...labels.map((label) => label.elevation + half)) / RAD
+    };
+  };
+
+  it("крылья на полу — там же, где их сектор из глаз оператора", () => {
+    for (const wing of wings) {
+      const ends = [Math.atan2(wing.x1, -wing.z1), Math.atan2(wing.x2, -wing.z2)]
+        .map((azimuth) => Math.abs(azimuth) / RAD)
+        .sort((a, b) => a - b);
+      expect(ends[0]).toBeCloseTo(sector.min, 9);
+      expect(ends[1]).toBeCloseTo(sector.max, 9);
+    }
+    // Левое — ТАРС 1 (x < 0), правое — ТАРС 2 (x > 0).
+    expect(wings.map((wing) => Math.sign(wing.x1 + wing.x2))).toEqual([-1, 1]);
+  });
+
+  it("место за правым крылом — без таблички; в том же направлении, но до крыла — с табличкой", () => {
+    const [behind, before] = placeLabels([{ ...at(middle, 12), aspect: 4 }, { ...at(middle, 1.5), aspect: 4 }], wings);
+    expect(behind.visible).toBe(false);
+    expect(before.visible).toBe(true);
+  });
+
+  it("за левым крылом — так же", () => {
+    const [behind, before] = placeLabels([{ ...at(-middle, 12), aspect: 4 }, { ...at(-middle, 1.5), aspect: 4 }], wings);
+    expect(behind.visible).toBe(false);
+    expect(before.visible).toBe(true);
+  });
+
+  it("за экраном-стеной и в стороне за дальней кромкой крыла таблички остаются", () => {
+    const labels = placeLabels(
+      [
+        { ...at(0, 15), aspect: 4 },
+        { ...at(25, 15), aspect: 4 },
+        { ...at(sector.max + 6, 10), aspect: 4 },
+        { ...at(180, 10), aspect: 4 }
+      ],
+      wings
+    );
+    expect(labels.map((label) => label.visible)).toEqual([true, true, true, true]);
+  });
+
+  it("без крыльев место за крылом табличку получает: прятать его — дело крыльев, а не расстояния", () => {
+    const [behind] = placeLabels([{ ...at(middle, 12), aspect: 4 }]);
+    expect(behind.visible).toBe(true);
+  });
+
+  it("луч взгляда: пересечение до точки — закрыто, отрезок дальше точки или в стороне — нет", () => {
+    const wall = { x1: -1, z1: -5, x2: 1, z2: -5 };
+    expect(hiddenBehind(0, -8, wall)).toBe(true);
+    expect(hiddenBehind(0, -4, wall)).toBe(false);
+    expect(hiddenBehind(3, -8, wall)).toBe(false);
+    expect(hiddenBehind(0, 8, wall)).toBe(false);
+    // Точка ровно на отрезке видна: табличка у самого крыла.
+    expect(hiddenBehind(0, -5, wall)).toBe(false);
+  });
+
+  it("закрытая крылом табличка ближней места не занимает и выше её не поднимает", () => {
+    // Обе — у шарнира правого крыла: ближняя чуть левее, по эту сторону экрана, дальняя — за крылом.
+    const near = at(sector.min - 1, 9);
+    const far = at(sector.min + 2, 14);
+    const [nearLabel, farLabel] = placeLabels([{ ...near, aspect: 6 }, { ...far, aspect: 6 }], wings);
+    expect(farLabel.visible).toBe(false);
+    expect(nearLabel.visible).toBe(true);
+    expect(nearLabel.y).toBeCloseTo(LABEL_BASE_HEIGHT_M, 9);
+  });
+
+  it("коридор из 15 мест в одну сторону: столбик не выше предела, видны ближние подряд, дальние — только на плане", () => {
+    const inputs = Array.from({ length: 15 }, (_, index) => ({ ...at(8, 6 + 2 * index), aspect: 5 }));
+    const labels = placeLabels(inputs, wings);
+    const shown = labels.filter((label) => label.visible);
+    expect(shown.length).toBeGreaterThanOrEqual(3);
+    expect(shown.length).toBeLessThanOrEqual(7);
+    for (const label of shown) expect(label.elevation).toBeLessThanOrEqual(LABEL_MAX_ELEVATION_DEG * RAD + 1e-9);
+    const firstHidden = labels.findIndex((label) => !label.visible);
+    expect(firstHidden).toBe(shown.length);
+  });
+
+  it("столбик над экраном-стеной не доходит до верхней четверти экрана (раньше вставал выше рамки)", () => {
+    const screenBottom = Math.atan2(MAIN_SCREEN_CENTER.y - MAIN_SCREEN_SIZE.height / 2 - OPERATOR_EYE_M, -MAIN_SCREEN_CENTER.z) / RAD;
+    const screenTop = Math.atan2(MAIN_SCREEN_CENTER.y + MAIN_SCREEN_SIZE.height / 2 - OPERATOR_EYE_M, -MAIN_SCREEN_CENTER.z) / RAD;
+    const inputs = Array.from({ length: 20 }, (_, index) => ({ ...at(3, 5 + 1.5 * index), aspect: 5 }));
+    const shown = placeLabels(inputs, wings).filter((label) => label.visible);
+    const occupied = band(shown);
+    expect(occupied.top).toBeLessThanOrEqual(LABEL_MAX_ELEVATION_DEG + LABEL_HEIGHT_DEG / 2 + 1e-6);
+    expect((screenTop - occupied.top) / (screenTop - screenBottom)).toBeGreaterThanOrEqual(0.25);
   });
 });

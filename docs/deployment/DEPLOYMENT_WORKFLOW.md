@@ -315,39 +315,37 @@ Solutions:
 
 **Важно:** Эта проверка пропускается в dry-run режиме.
 
-### 3. Vision Pi Deployment
+### 3. Подготовка трёх плат — до первой остановки (#3660)
+
+Платы по очереди Vision → Sound → Main. На этой фазе контейнеры работают, ничего не останавливается.
 
 ```
-🛑 Stop Containers
-   └─> docker compose down --remove-orphans
-
 📥 Update Code
-   └─> git checkout -f <branch>
    └─> git reset --hard <коммит запуска>   (scripts/deploy/pin_checkout.sh, #5459)
+
+🗂 Host files, ресурсный пак, .image-versions
+   └─> scripts/deploy/sync_host_files.sh, модели и сэмплы, теги образов из чекаута
 
 📦 Pull Docker Images
    └─> docker compose pull
+```
 
+Отказ любого шага подготовки на любой плате останавливает деплой, пока ни один контейнер не тронут. До 15.12.2026
+каждая плата шла целиком («Update → Pull → Stop → Start»), и 08.12.2026 таймаут Pull на Main Pi оставил робота
+обновлённым наполовину: Vision Pi и Sound Pi уже работали на новых образах.
+
+### 3a. Остановка и запуск: Vision → Sound → Main (ADR-0159 §3.4)
+
+```
+🕒 Sync System Time
+🛑 Stop Containers
+   └─> docker compose down --remove-orphans
 🚀 Start Containers
    └─> docker compose up -d
 ```
 
-### 3. Main Pi Deployment
-
-```
-🛑 Stop Containers
-   └─> docker compose down --remove-orphans
-
-📥 Update Code
-   └─> git checkout -f <branch>
-   └─> git reset --hard <коммит запуска>   (scripts/deploy/pin_checkout.sh, #5459)
-
-📦 Pull Docker Images
-   └─> docker compose pull
-
-🚀 Start Containers
-   └─> docker compose up -d
-```
+Каждая плата запускается до остановки следующей. Перед остановкой Sound Pi ставится отметка тихого старта
+(`quiet_start_minutes`, #5725), перед остановкой Main Pi удаляется `mapping_state.json` (#5045).
 
 #### Деплой закреплён на коммит запуска (#5459)
 
@@ -355,7 +353,8 @@ Solutions:
 шага не берёт никто.
 
 1. Шаг `[All Pi] Fetch the run commit` идёт до первого изменения на роботе. Он проверяет, что коммит запуска есть
-   в репозитории каждой платы. Плата без коммита останавливает деплой: ни один контейнер ещё не тронут.
+   в репозитории каждой платы; три платы опрашиваются параллельно (#3660). Плата без коммита останавливает деплой: ни
+   один контейнер ещё не тронут.
 2. Шаг `[<плата>] Update Code` ставит чекаут платы на коммит запуска и сверяет `HEAD`. Не сошлось — шаг падает до
    остановки контейнеров этой платы.
 3. Сводка деплоя называет коммит: строка `Commit:`.

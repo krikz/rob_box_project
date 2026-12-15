@@ -9,27 +9,28 @@ Procedures for testing motor response, calibrating speed parameters, and verifyi
 
 ## Prerequisites
 
-1. **Zenoh connectivity** established (see `zenoh-dev-setup` skill)
-2. **Robot running** — all Docker containers on Main Pi (10.1.1.10) are up
-3. **Teleop disarmed** — joystick not publishing to avoid twist_mux conflicts
-4. **Clear space** — at least 3m straight line in front of robot
-5. **Measuring tape** ready for physical distance verification
+1. **Robot running** — all Docker containers on Main Pi are up
+2. **Teleop disarmed** — joystick not publishing to avoid twist_mux conflicts
+3. **Clear space** — at least 3m straight line in front of robot
+4. **Measuring tape** ready for physical distance verification
 
-### Environment Setup (dev machine)
+### Where the scripts run
+
+Run the scripts on Main Pi, inside a running ROS container, through `ros_tool.sh`. The dev machine is no longer a
+Zenoh peer of the robot: since 10.12.2026 it is in the site network behind the robot router NAT, and the laptop Zenoh
+configs were removed (#5411). Board addresses and SSH ports: `scripts/ci/board_ssh_targets.sh`.
 
 ```bash
-# Source ROS 2
-source /opt/ros/humble/setup.bash
-
-# Zenoh env (adjust paths)
-export RMW_IMPLEMENTATION=rmw_zenoh_cpp
-export ZENOH_SESSION_CONFIG_URI=$(pwd)/tools/dev/zenoh_local_session.json5
-export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+# On Main Pi: copy the script into the container once
+docker cp tools/dev/move_test.py twist-mux:/tmp/move_test.py
 
 # Verify topics
-ros2 topic list | grep -E "odom|cmd_vel"
+docker exec twist-mux /ros_scripts/ros_tool.sh ros2 topic list | grep -E "odom|cmd_vel"
 # Must see: /odom, /cmd_vel_web (among others)
 ```
+
+In the commands below, `python3 tools/dev/move_test.py …` means
+`docker exec twist-mux /ros_scripts/ros_tool.sh -t 60 python3 /tmp/move_test.py …`.
 
 ## Quick Start — Movement Test
 

@@ -267,7 +267,8 @@ pis:
         # SHA-тег, как у voice-assistant/supervisor. Раньше image_versions:
         # false («причина не найдена»): staging+local поднимал голый
         # quest-${ROS_DISTRO}-${IMAGE_TAG}, который сборка не обязана
-        # обновлять. rob-box-quest берёт QUEST_TAG.
+        # обновлять. Консоли на роботе с #5848 нет (ADR-0178 Э3): стек площадки
+        # берёт тег из site.env, а QUEST_TAG отсюда — имя для build_site_image.py.
         image_versions: QUEST_TAG
 
       supervisor:

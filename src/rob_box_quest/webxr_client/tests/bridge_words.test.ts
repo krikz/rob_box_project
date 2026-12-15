@@ -33,7 +33,6 @@ import {
 } from "../src/scene/captain_bridge";
 import { DEFAULT_VIDEO_TOPICS } from "../src/scene/panel_manager";
 import { STREAMS_FONT_PX, computeStreamsLayout, createStreamsPanel, formatFrameRate } from "../src/scene/streams_panel";
-import { humanMode, type AvatarMode } from "../src/scene/supervisor_panel";
 import type { SubscriptionsView } from "../src/state/subscription_manager";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -236,9 +235,8 @@ describe("экран ТАРС: значения строк «СЛУЖЕБНОЕ�
     expect(pttTitle("whisper")).toBe("whisper");
   });
 
-  it("режим — те же слова, что в заголовке пульта «РЕЖИМЫ»", () => {
+  it("режим — словами, без кодовых имён (строка «режим» экрана ТАРС)", () => {
     for (const mode of Object.keys(MODE_TITLES)) {
-      expect(humanMode(mode as AvatarMode), mode).toBe(modeTitle(mode));
       expect(modeTitle(mode), mode).not.toContain("_");
     }
     expect(modeTitle("avatar_present")).toBe("вы — оператор");

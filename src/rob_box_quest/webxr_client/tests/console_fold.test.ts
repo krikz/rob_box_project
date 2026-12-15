@@ -27,7 +27,6 @@ import {
 } from "../src/scene/console_fold";
 import { CONSOLE_DISTANCE_M, CONSOLE_HEIGHT_M, consoleWidthM, dmm } from "../src/scene/console_layout";
 import { PointerSystem } from "../src/interaction/pointer";
-import { computeButtonLayout, SUPERVISOR_PANEL_H_M, SUPERVISOR_PANEL_W_M } from "../src/scene/supervisor_panel";
 import { computeStreamsLayout, STREAMS_PANEL_H_M, STREAMS_PANEL_W_M } from "../src/scene/streams_panel";
 import {
   CANVAS_H as VOICE_CANVAS_H,
@@ -74,7 +73,7 @@ function fakeConsole(): FoldableConsole {
 }
 
 function fakeConsoles(): Record<ConsoleKey, FoldableConsole> {
-  return { voice: fakeConsole(), modes: fakeConsole(), streams: fakeConsole() };
+  return { voice: fakeConsole(), streams: fakeConsole() };
 }
 
 function memoryStorage(initial: Record<string, string> = {}) {
@@ -102,6 +101,13 @@ describe("target ids", () => {
 
   it("foreign and malformed ids are not ours", () => {
     for (const id of ["sup:mode:off", "str:toggle:camera_rear", "vpl:drag", "fold:", "fold:voice", "fold:wat:hide", "fold:voice:flip", "fold:voice:hide:x"]) {
+      expect(parseConsoleFoldTargetId(id), id).toBeNull();
+    }
+  });
+
+  it("the removed «РЕЖИМЫ» console has no fold targets any more (#5844)", () => {
+    expect(CONSOLE_KEYS).toEqual(["voice", "streams"]);
+    for (const id of ["fold:modes:hide", "fold:modes:show"]) {
       expect(parseConsoleFoldTargetId(id), id).toBeNull();
     }
   });
@@ -166,15 +172,6 @@ describe("console headers leave room for the hide button", () => {
     expect(layout.progress.y).toBeGreaterThanOrEqual(hide.y + hide.h);
   });
 
-  it("«РЕЖИМЫ»: the header ends left of the button, the first mode button starts below it", () => {
-    const layout = computeButtonLayout(512, 640);
-    const hide = consoleHideRectPx(512, 640, SUPERVISOR_PANEL_W_M, SUPERVISOR_PANEL_H_M);
-    expect(layout.header.x + layout.header.w).toBeLessThanOrEqual(hide.x);
-    expect(layout.modeButtons[0].rect.y).toBeGreaterThanOrEqual(hide.y + hide.h);
-    // Имя пульта (28 px, 6 букв) и режим (22 px, до 13 букв) помещаются в заголовок.
-    expect(layout.header.w).toBeGreaterThan(6 * 28 * 0.6 + 13 * 22 * 0.6 + 12);
-  });
-
   it("«ПОТОКИ»: the header ends left of the button, the profile row starts below it", () => {
     const layout = computeStreamsLayout(["camera_rear"], 512, 640);
     const hide = consoleHideRectPx(512, 640, STREAMS_PANEL_W_M, STREAMS_PANEL_H_M);
@@ -193,6 +190,11 @@ describe("hidden consoles storage", () => {
     for (const raw of [null, "", "{", "null", "[]", '{"hidden":"voice"}', '{"hidden":["wat", 3]}']) {
       expect(parseHiddenConsoles(raw), String(raw)).toEqual([]);
     }
+  });
+
+  it("«modes» saved before #5844 is skipped, the rest of the list stays", () => {
+    expect(parseHiddenConsoles('{"hidden":["modes"]}')).toEqual([]);
+    expect(parseHiddenConsoles('{"hidden":["modes","streams"]}')).toEqual(["streams"]);
   });
 });
 
@@ -220,26 +222,26 @@ describe("createConsoleFolds", () => {
     const consoles = fakeConsoles();
     const storage = memoryStorage();
     const folds = createConsoleFolds(consoles, storage);
-    const tab = folds.targets().find((t) => t.id === "fold:modes:show")?.object;
+    const tab = folds.targets().find((t) => t.id === "fold:streams:show")?.object;
 
-    expect(folds.handleSelect("sup:mode:off")).toBe(false);
-    expect(folds.handleSelect("fold:modes:hide")).toBe(true);
-    expect(folds.isVisible("modes")).toBe(false);
-    expect(consoles.modes.object.visible).toBe(false);
+    expect(folds.handleSelect("str:toggle:camera_rear")).toBe(false);
+    expect(folds.handleSelect("fold:modes:hide")).toBe(false);
+    expect(folds.handleSelect("fold:streams:hide")).toBe(true);
+    expect(folds.isVisible("streams")).toBe(false);
+    expect(consoles.streams.object.visible).toBe(false);
     expect(tab?.visible).toBe(true);
-    expect(parseHiddenConsoles(storage.getItem(CONSOLE_FOLD_STORAGE_KEY))).toEqual(["modes"]);
-    // Остальные пульты не тронуты.
+    expect(parseHiddenConsoles(storage.getItem(CONSOLE_FOLD_STORAGE_KEY))).toEqual(["streams"]);
+    // Другой пульт не тронут.
     expect(folds.isVisible("voice")).toBe(true);
-    expect(folds.isVisible("streams")).toBe(true);
 
-    expect(folds.handleSelect("fold:modes:show")).toBe(true);
-    expect(folds.isVisible("modes")).toBe(true);
+    expect(folds.handleSelect("fold:streams:show")).toBe(true);
+    expect(folds.isVisible("streams")).toBe(true);
     expect(tab?.visible).toBe(false);
     expect(storage.getItem(CONSOLE_FOLD_STORAGE_KEY)).toBeNull();
     folds.dispose();
   });
 
-  it("toggle returns the new state (desktop keys M and P)", () => {
+  it("toggle returns the new state (desktop key P)", () => {
     const folds = createConsoleFolds(fakeConsoles());
     expect(folds.toggle("streams")).toBe(false);
     expect(folds.toggle("streams")).toBe(true);
@@ -248,7 +250,8 @@ describe("createConsoleFolds", () => {
 
   it("consoles hidden in the previous session start hidden", () => {
     const consoles = fakeConsoles();
-    const storage = memoryStorage({ [CONSOLE_FOLD_STORAGE_KEY]: serializeHiddenConsoles(["streams"]) });
+    // Запись прошлого сеанса может помнить и убранный пульт «РЕЖИМЫ» (#5844) — он пропускается.
+    const storage = memoryStorage({ [CONSOLE_FOLD_STORAGE_KEY]: '{"hidden":["modes","streams"]}' });
     const folds = createConsoleFolds(consoles, storage);
     expect(folds.isVisible("streams")).toBe(false);
     expect(folds.isVisible("voice")).toBe(true);

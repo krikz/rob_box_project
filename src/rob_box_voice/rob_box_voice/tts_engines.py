@@ -43,11 +43,12 @@ def build_yandex_request(
     pitch_hz: Optional[float] = None,
     role: Optional[str] = None,
     raw_sample_rate: Optional[int] = None,
+    ogg_opus: bool = False,
 ) -> Any:
     """``UtteranceSynthesisRequest``.
 
-    ``raw_sample_rate=None`` -> контейнер WAV (поведение tts_node);
-    число -> сырой LINEAR16 PCM с этой частотой (вокал для песни).
+    ``raw_sample_rate=None`` -> контейнер: WAV или, при ``ogg_opus=True``, OGG Opus (реплики ноды, #5749);
+    число -> сырой LINEAR16 PCM с этой частотой (вокал для песни), ``ogg_opus`` тогда не действует.
     """
     from yandex.cloud.ai.tts.v3 import tts_pb2
 
@@ -57,10 +58,9 @@ def build_yandex_request(
     if pitch_hz is not None:
         hints.append(tts_pb2.Hints(pitch_shift=pitch_hz))
     if raw_sample_rate is None:
+        container = tts_pb2.ContainerAudio.OGG_OPUS if ogg_opus else tts_pb2.ContainerAudio.WAV
         spec = tts_pb2.AudioFormatOptions(
-            container_audio=tts_pb2.ContainerAudio(
-                container_audio_type=tts_pb2.ContainerAudio.WAV
-            )
+            container_audio=tts_pb2.ContainerAudio(container_audio_type=container)
         )
     else:
         spec = tts_pb2.AudioFormatOptions(

@@ -21,7 +21,9 @@ MOVED_SERVICES = ("voice-assistant", "supercollider", "supervisor")
 # ADR-0150 PR-7c ч.4в (#3700): сайдкар без клиентов удалён — его нет ни на одном узле.
 REMOVED_SERVICES = ("voice-action-server",)
 # Волна 2 (ADR-0159 PR-7, решение Шифу 20.10 — В9): им не нужны устройства Vision Pi, только топики.
-WAVE2_SERVICES = ("avatar-arbiter", "quest", "telegram-bot")
+WAVE2_SERVICES = ("avatar-arbiter", "telegram-bot")
+# Консоль quest переехала с Sound Pi на площадку (ADR-0178 Э3, #5848): на платах робота её нет.
+SITE_ONLY_SERVICES = ("quest",)
 
 
 def _compose(pi_dir: Path) -> dict:
@@ -48,15 +50,17 @@ def test_voice_stack_lives_on_sound_pi_only() -> None:
         assert name not in vision, f"{name} остался в docker/vision — две реализации"
     for name in REMOVED_SERVICES:
         assert name not in sound and name not in vision, f"{name} удалён (ADR-0150 PR-7c ч.4в)"
+    for name in SITE_ONLY_SERVICES:
+        assert name not in sound and name not in vision, f"{name} — сервис площадки (ADR-0178 Э3, #5848)"
     # Vision не зависит от переехавших сервисов: межузловой depends_on compose не выражает
     for name, svc in vision.items():
         deps = svc.get("depends_on") or {}
         assert not set(deps) & set(MOVED_SERVICES + WAVE2_SERVICES), f"vision/{name} ждёт сервис другого Pi"
     assert "sc_synthdefs" in (_compose(SOUND).get("volumes") or {})
     assert "sc_synthdefs" not in (_compose(VISION).get("volumes") or {})
-    # именованный том сертификата quest уехал вместе с quest; на Vision из именованных томов остаётся
-    # только том позиций promtail (#5409) — он есть на каждой плате
-    assert "quest-certs" in (_compose(SOUND).get("volumes") or {})
+    # том сертификата консоли уехал вместе с ней на площадку (quest-site-certs, #5848); на Vision из именованных
+    # томов остаётся только том позиций promtail (#5409) — он есть на каждой плате
+    assert "quest-certs" not in (_compose(SOUND).get("volumes") or {})
     assert set(_compose(VISION).get("volumes") or {}) <= {"promtail-positions"}
 
 
@@ -126,20 +130,26 @@ def test_zenoh_router_of_sound_pi() -> None:
     ]
 
 
-def test_wave2_quest_is_addressed_by_sound_pi() -> None:
-    """Quest-очки ходят на адрес узла: IP в SAN сертификата и Caddyfile — Sound Pi, не Vision."""
-    quest = _compose(SOUND)["services"]["quest"]
-    assert quest["container_name"] == "rob-box-quest"
-    env = _env(quest)
-    assert env["QUEST_IP"] == "10.1.1.12"
-    assert env["WS_PORT"] == "8766", "порт quest на Sound Pi — 8766 (Caddyfile)"
-    assert quest["build"]["dockerfile"] == "docker/sound/quest/Dockerfile"
-    assert "quest-certs:/certs" in quest["volumes"]
-    script = (SOUND / "scripts/quest/start_quest.sh").read_text(encoding="utf-8")
-    assert 'QUEST_IP="${QUEST_IP:-10.1.1.12}"' in script
+def test_quest_console_lives_on_the_site_only() -> None:
+    """Консоль Quest — сервис площадки (ADR-0178 Э3, #5848): на Sound Pi её нет, а образ и скрипт — здесь.
+
+    Образ консоли собирается из docker/sound/quest/Dockerfile (под площадку — scripts/ci/build_site_image.py),
+    стек площадки берёт отсюда же скрипт запуска и конфиги. До #5848 каждая выкатка поднимала на роботе вторую
+    консоль рядом с консолью площадки — два quest_node на одного робота (ADR-0178 §4).
+    """
+    for pi in ("sound", "vision", "main"):
+        services = _compose(REPO_ROOT / "docker" / pi)["services"]
+        assert "quest" not in services, f"docker/{pi}: консоль quest вернулась на робота"
+        assert all(
+            service.get("container_name") != "rob-box-quest" for service in services.values()
+        ), f"docker/{pi}: контейнер rob-box-quest вернулся"
+    site = yaml.safe_load((REPO_ROOT / "docker" / "site" / "compose.site.yaml").read_text(encoding="utf-8"))
+    site_quest = site["services"]["quest"]
+    assert site_quest["container_name"] == "rob-box-quest-site"
+    assert "../sound/scripts/quest:/scripts:ro" in site_quest["volumes"]
+    assert (SOUND / "scripts/quest/start_quest.sh").is_file()
     dockerfile = (SOUND / "quest" / "Dockerfile").read_text(encoding="utf-8")
     assert "docker/sound/quest/Caddyfile" in dockerfile and "docker/vision" not in dockerfile.replace("Vision Pi", "")
-
 
 def test_wave2_telegram_bot_reads_host_resources_that_exist_on_sound() -> None:
     bot = _compose(SOUND)["services"]["telegram-bot"]

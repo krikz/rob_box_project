@@ -112,12 +112,11 @@ describe("console ergonomics", () => {
 
   it("main consoles need no more than a comfortable head turn (±30° head + ±15° eyes)", () => {
     expect(Math.abs(CONSOLE_AZIMUTH_DEG.voice)).toBeLessThanOrEqual(45);
-    expect(Math.abs(CONSOLE_AZIMUTH_DEG.modes)).toBeLessThanOrEqual(45);
   });
 
   it("the rarely used streams console is off to the side, but not behind the operator", () => {
     // Было +145°. Сбоку: поворот головы до предела (55°) плюс глаза и плечи.
-    expect(Math.abs(CONSOLE_AZIMUTH_DEG.streams)).toBeGreaterThan(Math.abs(CONSOLE_AZIMUTH_DEG.modes));
+    expect(Math.abs(CONSOLE_AZIMUTH_DEG.streams)).toBeGreaterThan(Math.abs(CONSOLE_AZIMUTH_DEG.voice));
     expect(Math.abs(CONSOLE_AZIMUTH_DEG.streams)).toBeLessThanOrEqual(100);
   });
 

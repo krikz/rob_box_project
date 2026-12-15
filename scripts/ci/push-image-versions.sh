@@ -132,6 +132,18 @@ remote_branch_exists() {
   git_net ls-remote --exit-code --heads "$REMOTE" "$BRANCH" >/dev/null 2>&1
 }
 
+# Незаконченный rebase в чекауте раннера (прогон, убитый посреди rebase) снимаем до своего rebase.
+# Нужен --quit, не --abort: abort вернул бы HEAD на ветку того прогона, и наш коммит с тегами пропал бы.
+quit_stale_rebase() {
+  local name dir
+  for name in rebase-merge rebase-apply; do
+    dir="$(git rev-parse --git-path "$name")"
+    [ -d "$dir" ] || continue
+    echo "⚠️  ${COMPONENT}: в чекауте незаконченный rebase (${name}) — снимаю git rebase --quit, HEAD не трогаю" >&2
+    git rebase --quit >/dev/null 2>&1 || rm -rf "$dir"
+  done
+}
+
 pull_and_rebase() {
   local rc=0
   remote_branch_exists || rc=$?
@@ -148,15 +160,29 @@ pull_and_rebase() {
   # доходит до дочернего rebase — пишем в локальный конфиг чекаута.
   git config rebase.backend merge
   capture_own_tags
-  if git_net pull --rebase "$REMOTE" "$BRANCH"; then
+  quit_stale_rebase
+
+  # Сетевой потолок — только на fetch, rebase идёт локально и без него. Раньше потолок стоял на
+  # `git pull --rebase` целиком. Run 49479951454 (15.12.2026, попытка 1): на занятой сборочной машине fetch шёл
+  # около 20 с, rebase в остаток не уложился, и timeout убил git посреди rebase. Каталог rebase-merge остался без
+  # REBASE_HEAD, скрипт принял это за конфликт строк и упал в разрешении конфликта.
+  rc=0
+  git_net fetch "$REMOTE" "+refs/heads/${BRANCH}:refs/remotes/${REMOTE}/${BRANCH}" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    echo "❌ ${COMPONENT}: git fetch ${REMOTE} ${BRANCH} failed (rc=${rc}, cap ${NET_TIMEOUT}s; 124 = timed out)" >&2
+    return 3
+  fi
+  if git rebase "${REMOTE}/${BRANCH}"; then
     rewrite_own_tags_from_head || return 1
     return 0
   fi
 
   # Гонка соседних строк .image-versions.* (run 44404978409): rebase встал
   # на CONFLICT. Свои теги переписываем поверх свежей ветки и продолжаем.
+  # Конфликт — только когда rebase стоит на коммите (есть REBASE_HEAD) и в индексе есть файлы в состоянии U.
   # Не наш конфликт или нечем переписывать — abort, попытка не повторяется.
-  if [ "${#OURS_VARS[@]}" -gt 0 ] && [ -d "$(git rev-parse --git-path rebase-merge 2>/dev/null || true)" ]; then
+  if [ "${#OURS_VARS[@]}" -gt 0 ] && git rev-parse -q --verify REBASE_HEAD >/dev/null 2>&1 \
+      && [ -n "$(git diff --name-only --diff-filter=U)" ]; then
     echo "⚠️  ${COMPONENT}: rebase конфликтует — переписываю только свои теги: ${OURS_VARS[*]}" >&2
     if bash "$RESOLVE" "${OURS_VARS[@]}" && GIT_EDITOR=true git rebase --continue; then
       rewrite_own_tags_from_head || return 1
@@ -164,7 +190,7 @@ pull_and_rebase() {
     fi
     echo "❌ ${COMPONENT}: конфликт .image-versions не разрешён, rebase прерван" >&2
   else
-    echo "❌ ${COMPONENT}: git pull --rebase ${REMOTE} ${BRANCH} failed" >&2
+    echo "❌ ${COMPONENT}: git rebase ${REMOTE}/${BRANCH} failed" >&2
   fi
   git rebase --abort >/dev/null 2>&1 || true
   return 1

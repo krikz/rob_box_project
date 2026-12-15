@@ -45,6 +45,8 @@ OTHER_PREFIX = "registry.in.robbox.tech/krikz/rob_box"
 _MAIN_COMPOSE = yaml.safe_load((REPO_ROOT / "docker" / "main" / "docker-compose.yaml").read_text(encoding="utf-8"))
 # Сторонний образ, который есть в compose каждой роли: по нему проверяется закрепление сторонних.
 EXTERNAL_IMAGE = _MAIN_COMPOSE["services"]["promtail"]["image"]
+# Пины образов площадки: сборка пишет их в .image-versions робота, но на робот они не едут (ADR-0178 Э3, #5848).
+SITE_ONLY_PINS = {"QUEST_TAG"}
 # Свой образ роутера zenoh (ADR-0179): тег стоит в compose целиком, в манифесте сборки его нет.
 ROUTER_SERVICE = "zenoh-router"
 ROUTER_TAG = _MAIN_COMPOSE["services"][ROUTER_SERVICE]["image"].rsplit(":", 1)[1]
@@ -93,7 +95,6 @@ def test_roles_take_images_from_their_compose(built):
         "voice-assistant",
         "supervisor",
         "telegram-bot",
-        "quest",
         "supercollider",
         "perception",
         ROUTER_SERVICE,
@@ -123,7 +124,7 @@ def test_roles_take_images_from_their_compose(built):
     assert (
         "supercollider-dev" in asked
         and "teleop-humble-dev-b704404" in asked
-        and "quest-humble-dev-b704404" in asked
+        and "telegram-bot-humble-dev-b704404" in asked
     )
     assert (
         release["roles"]["vision"]["images"]["oak-d"]
@@ -234,7 +235,11 @@ def test_compose_relative_paths_are_inside_role_bundle():
 
 
 def test_image_versions_from_release_match_current_files(built):
-    """Переходный период: .image-versions, сгенерированный из релиза, несёт те же поля, что файлы в репо сегодня."""
+    """Переходный период: .image-versions, сгенерированный из релиза, несёт те же поля, что файлы в репо сегодня.
+
+    Кроме пинов образов площадки: QUEST_TAG сборка пишет в docker/sound (по нему build_site_image.py называет
+    образ консоли), но консоли на роботе с #5848 нет — в релиз робота она не входит.
+    """
     release, _, _ = built
     manifest = release_py.GBM.load_manifest(REPO_ROOT / release_py.BUILD_MANIFEST)
     for role in rf.ROLES:
@@ -252,7 +257,7 @@ def test_image_versions_from_release_match_current_files(built):
             for ln in current.splitlines()
             if ln.strip() and not ln.startswith("#")
         }
-        assert set(got) == want, role
+        assert set(got) == want - SITE_ONLY_PINS, role
         assert set(got.values()) == {"dev-b704404"}
     pinned = release_py.image_versions_text(release, "vision", manifest, pinned=True)
     assert f"OAK_D_TAG=dev-b704404@{_fake_digest('oak-d-humble-dev-b704404')}" in pinned

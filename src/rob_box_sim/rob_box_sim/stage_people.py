@@ -11,7 +11,9 @@
     python3 -m rob_box_sim.stage_people --world src/rob_box_sim/worlds/building.sdf \
         --out src/rob_box_sim/worlds/local/building_people.sdf --list people.json
 
-Папку ``people/`` с моделями переносим вместе с выходным SDF. Флаг ``--close-up`` сажает собеседников ближе
+Флаг ``--interior`` оформляет этаж для камеры, сохраняя физику и контур стен и мебели на высоте лидара.
+Флаг ``--new-year`` включает этот интерьер с ёлкой в холле и украшениями во всех комнатах.
+Вместе с SDF переносим ``people/`` и при наличии ``interior/``. Флаг ``--close-up`` сажает собеседников ближе
 к камере для знакомства: у стоящего в 4 м ширина лица в кадре 1280×720 меньше порога vision-face (48 пикселей).
 Имя мира внутри файла остаётся ``building``: сервисы ``/world/building/...`` и точки ``building.goals.yaml`` те же.
 Карты стенда сняты без манекенов - это проверяется стендом, а не здесь (#5773).
@@ -22,8 +24,9 @@
 не перекрывает путь от двери к точке. ROS не нужен.
 
 По умолчанию сохраняется расстановка для съёмки с мостика. Передняя камера робота стоит на высоте 0,57 м
-и смотрит горизонтально, парты и столы этажа выше неё (0,8 м). Вплотную от человека в кадре одни ноги, голова
-стоящего видна с 3,3 м и дальше (замер кадром сима 14.12.2026). Поэтому первый манекен кабинета - «собеседник»: он
+и с 15.12.2026 смотрит на 15° вверх (проставка, #5790), парты и столы этажа выше неё (0,8 м). Вплотную от человека в
+кадре одни ноги. Горизонтальная камера видела голову стоящего с 3,3 м (замер кадром сима 14.12.2026), с наклоном
+15° - с 1,6 м (:func:`camera_blind_to`). Первый манекен кабинета - «собеседник»: он
 стоит прямо по курсу точки кабинета в 3,5-4 м, и камера видит его целиком (:func:`camera_blind_to`); студенты за
 партами сидят - над партой видны голова и плечи.
 """
@@ -41,7 +44,7 @@ from typing import Optional, Sequence
 from rob_box_sim.geometry2d import Box, Pose2D, signed_distance
 
 from rob_box_sim import building_floor as bf
-from rob_box_sim import stage_mesh
+from rob_box_sim import stage_interior, stage_mesh
 
 Point = tuple[float, float]
 
@@ -69,9 +72,11 @@ SIT_FRONT = 0.52
 SIT_WIDTH = 0.5
 
 #: Передняя камера робота (rob_box.xacro: макрос oak_d_camera на base_link и сенсор oak_rgb_sensor): место
-#: относительно центра робота, высота над полом и поле зрения. Тест сверяет числа с xacro.
-CAMERA_X = -0.115772
-CAMERA_Z = 0.1143 + 0.4595
+#: относительно центра робота, высота над полом, наклон оси вверх (проставка 15°, camera_mount_tilt_deg, #5790) и поле
+#: зрения. Тест сверяет числа с xacro.
+CAMERA_X = -0.1079
+CAMERA_Z = 0.1143 + 0.4567
+CAMERA_TILT = math.radians(15.0)
 CAMERA_HFOV = 1.133
 CAMERA_ASPECT = 16 / 9
 #: Запас кадра: манекен «виден», если до края кадра остаётся эта доля половины поля зрения.
@@ -353,7 +358,9 @@ def camera_blind_to(figure: Figure, robot: Pose2D, obstacles: Sequence[Box]) -> 
     half_height = math.tan(CAMERA_HFOV / 2) / CAMERA_ASPECT * (1 - VIEW_MARGIN)
     if (abs(left) + BODY_WIDTH / 2) / forward > half_width:
         return f"не помещается в кадр по ширине: {math.degrees(math.atan2(left, forward)):.0f}° от оси камеры"
-    if (figure.top - CAMERA_Z) / forward > half_height:
+    # Ось камеры поднята на CAMERA_TILT: верхний край кадра - под углом CAMERA_TILT + atan(half_height) к горизонту.
+    # Нижний край голову и грудь не режет: они выше камеры, а он ниже горизонта меньше чем на 5°.
+    if math.atan2(figure.top - CAMERA_Z, forward) > CAMERA_TILT + math.atan(half_height):
         return f"макушка ({figure.top:.2f} м) выше кадра с {forward:.2f} м"
     k = figure.scale
     targets = (("голова", (1.245 if figure.sits else 1.63) * k), ("грудь", (0.9 if figure.sits else 1.25) * k))
@@ -586,12 +593,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="куда писать мир с манекенами")
     parser.add_argument("--list", type=Path, help="куда писать список манекенов (JSON)")
     parser.add_argument("--close-up", action="store_true", help="посадить собеседников ближе для знакомства по лицу")
+    parser.add_argument("--interior", action="store_true", help="оформить помещения учебного корпуса для камеры")
+    parser.add_argument("--new-year", action="store_true", help="новогоднее оформление этажа (включает --interior)")
     args = parser.parse_args(argv)
     if args.out.resolve() == args.world.resolve():
         raise SystemExit("--out совпадает с --world: исходный мир не переписываем")
     figures = default_figures(args.close_up)
     text = overlay(args.world.read_text(encoding="utf-8"), figures)
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    if args.interior or args.new_year:
+        text = stage_interior.decorate(text, args.world.parent / "interior", args.out, figures, new_year=args.new_year)
     stage_mesh.write_assets(args.world, args.out.parent / "people", figures, REFERENCE_HEIGHT - SIT_TOP)
     args.out.write_bytes(text.encode("utf-8"))
     if args.list is not None:

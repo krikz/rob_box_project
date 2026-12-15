@@ -6,7 +6,8 @@
 #
 # Волна 2 (ADR-0159 PR-7, решение Шифу 20.10 — В9): сюда же переехали avatar-arbiter,
 # quest и telegram-bot — им не нужны устройства Vision Pi (только топики), а Vision
-# оставляет за собой тяжёлое: камеры и распознавание лиц.
+# оставляет за собой тяжёлое: камеры и распознавание лиц. Консоль quest с 15.12.2026
+# живёт только на площадке (ADR-0178 Э3, #5848).
 #
 # Общие шаблоны конфигов и скрипты лежат в docker/common; узел отличается
 # только ZENOH_LISTEN_IP (здесь) и ZENOH_CONNECT_ENDPOINTS (сервис zenoh-router).
@@ -517,104 +518,9 @@ services:
     labels:
       logging: "promtail"
 
-  # ============ Meta Quest WebXR-консоль (Phase 1.6, ADR-0027) — Sound Pi с волны 2 (ADR-0159 В9) ============
-  # Лёгкий лёгкий сервис (caddy:2-alpine + aiohttp): статика WebXR-клиента +
-  # reverse_proxy на rob_box_quest. Self-signed TLS, без certbot.
-  #
-  # Адрес для шлема сменился с 10.1.1.11 на 10.1.1.12 (eth0 Sound Pi): DNS-запись
-  # quest.rob_box.local на роутере надо перевести на новый адрес. Порты host-сети
-  # (443, 8443, 8766) на Sound Pi свободны (ss -ltn, 20.10); 8765 тоже свободен (сайдкар action-сервера удалён, ADR-0150 PR-7c ч.4в).
-  # Видео не сырое: quest подписывается на *compressed* топики камер (JPEG/PNG, по запросу
-  # шлема, см. rob_box_quest/streams/ros_demand.py) — с Vision Pi это идёт по Zenoh-линку Sound↔Vision.
-  #
-  # Build context: docker/sound/quest/Dockerfile — multi-stage:
-  #   node:20-alpine (Vite build) → caddy:2-alpine (runtime + pip aiohttp).
-  # Не использует voice-assistant image (нет тяги pytorch/Renardo, ~10GB).
-  #
-  # Зависимость: webxr_client/ (Phase 1.5) должен быть merged в текущую
-  # ветку ДО сборки образа. Если его нет — COPY в Dockerfile упадёт
-  # (явная ошибка зависимости, не silent degradation).
-  quest:
-    # Tag tracked in docker/sound/.image-versions.{env} — updated by CI after each build
-    image: ${SERVICE_IMAGE_PREFIX:-ghcr.io/krikz/rob_box}:quest-${ROS_DISTRO:-humble}-${QUEST_TAG:-${IMAGE_TAG}}
-    container_name: rob-box-quest
-    logging: *container-logs
-    pull_policy: if_not_present
-    network_mode: host
-    # mem_limit ADR-0111 (issue #2621): 266 MB RSS замер, даём 512 MB
-    mem_limit: 512m
-    memswap_limit: 512m
-    build:
-      context: .
-      dockerfile: docker/sound/quest/Dockerfile
-    environment:
-      - ROS_DOMAIN_ID=0
-      - ROS_DISTRO=humble
-      - RMW_IMPLEMENTATION=rmw_zenoh_cpp
-      - ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-      - ROBOT_ID=${ROBOT_ID}
-      - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
-      - *zenoh_listen_ip  # адрес локального роутера для session config
-      - ZENOH_ROUTER_CHECK_ATTEMPTS=10
-      # REST роутера, которого ждёт start_quest.sh: роутер этой платы.
-      - ZENOH_ROUTER_REST_URL=http://localhost:8000/@/local/router
-      - PYTHONUNBUFFERED=1
-      # Каталог пресетов стиля - профиль робота рядом с assistant.yaml (ADR-0167 Ш1а-2); без env белый список моста
-      # пуст и ws_server отвечает voice_pipeline_nack на любой стиль.
-      - ROB_BOX_VOICE_PRESETS_YAML=/config/voice_presets.yaml
-      - QUEST_HOST=${QUEST_HOST:-quest.rob_box.local}
-      # IP в SAN самоподписанного сертификата (start_quest.sh): адрес eth0 Sound Pi.
-      # Сертификат из тома quest-certs НЕ пересоздаётся, если файл уже есть.
-      - QUEST_IP=${QUEST_IP:-10.1.1.12}
-      - CERT_DAYS=${QUEST_CERT_DAYS:-365}
-      # WS_PORT=8766: исторически 8765 занимал сайдкар action-сервера (EADDRINUSE →
-      # Caddy 404 на /quest, Phase 1.6); сайдкар удалён (ADR-0150 PR-7c ч.4в), порт quest не меняем.
-      - WS_PORT=${QUEST_WS_PORT:-8766}
-      # Адрес, на котором узел слушает WebSocket (start_quest.sh → ws_host). Шлем ходит в Caddy, тот проксирует
-      # на 127.0.0.1:WS_PORT. На плате — все адреса, как было: порт виден только во внутренней сети робота.
-      # На площадке стек задаёт 127.0.0.1 (docker/site/compose.site.yaml, #5408).
-      - WS_HOST=${QUEST_WS_HOST:-0.0.0.0}
-      # Срок свежести снимка арбитра, с (start_quest.sh → arbiter_state_max_age_s). 0 — срока нет: арбитр
-      # работает на этой же плате, и узел слышит его всегда. На площадке срок включён: там без свежего
-      # /avatar/state руль неизвестен (docker/site/compose.site.yaml, #5621).
-      - QUEST_ARBITER_STATE_MAX_AGE_S=0
-      # Чей уровень сигнала Wi-Fi идёт в robot_status (start_quest.sh → wifi_iface). Пусто — первый интерфейс
-      # этой платы. На площадке источник выключен: там это сигнал машины площадки, а не робота
-      # (docker/site/compose.site.yaml, #5768).
-      - QUEST_WIFI_IFACE=
-      # Фиксированный PIN для dev-сессий. Если задан — используется вместо
-      # случайного из generate_pin(). Чтобы перебить: export QUEST_PIN=XXXXXX
-      # до docker compose up, либо через .env (QUEST_PIN=XXXXXX).
-      - QUEST_PIN=${QUEST_PIN:-103856}
-    volumes:
-      # certs persist between restarts; монтируем именованный путь,
-      # чтобы self-signed не пересоздавался на каждом redeploy
-      - quest-certs:/certs
-      # Конфиги Zenoh + scripts (DOCKER_STANDARDS: нет COPY config/scripts)
-      - ./config:/config:ro
-      - ../common/scripts:/ros_scripts:ro
-      - ../common/config:/common_config:ro
-      - ./scripts/quest:/scripts:ro
-    command: ["/ros_scripts/ros_with_namespace.sh", "/bin/bash", "/scripts/start_quest.sh"]
-    depends_on:
-      zenoh-router:
-        condition: service_healthy
-    restart: unless-stopped
-    healthcheck:
-      # Проверка идёт тем же путём, что шлем: https → Caddy → quest_node
-      # (Caddyfile проксирует /healthz в узел). Упал любой из двух — отказ.
-      # Раньше здесь стояло `pgrep -f 'caddy run' && pgrep -f 'ros2 run …'`:
-      # в форме CMD-SHELL pgrep находил оболочку самой проверки (в её командной
-      # строке есть оба шаблона), и проверка не могла отказать (#5408).
-      # Поднимает упавший процесс не эта проверка, а start_quest.sh: он выходит,
-      # когда умер любой из двух, и срабатывает `restart: unless-stopped`.
-      test: ["CMD-SHELL", "curl -fsk --max-time 4 -o /dev/null https://127.0.0.1:8443/healthz || exit 1"]
-      interval: 15s
-      timeout: 5s
-      start_period: 30s
-      retries: 3
-    labels:
-      logging: "promtail"
+  # Консоли Meta Quest (WebXR) на роботе больше нет: она — сервис площадки, docker/site/compose.site.yaml
+  # (ADR-0178, этап Э3; владелец 15.12.2026: «убираем, зачем она на нём, если мы вывели её на билдовую», #5848).
+  # Образ консоли собирается из docker/sound/quest/Dockerfile, её скрипт — docker/sound/scripts/quest/start_quest.sh.
 
   # ============ Telegram Bot — Sound Pi с волны 2 (ADR-0159 В9) ============
   # Операторский интерфейс через Telegram
@@ -884,16 +790,6 @@ volumes:
   # and supercollider (scsynth reads them). Without this, scsynth can't find SynthDefs by name
   # → "bassguitar.scsyndef could not be opened" + negative node IDs (issue 986).
   sc_synthdefs:
-  # Self-signed TLS-сертификат для rob_box_quest (Phase 1.6, ADR-0027 §4.1).
-  # Без named-volume cert пересоздавался бы при каждом redeploy → пришлось
-  # бы заново импортировать его в Meta Quest.
-  # ВНИМАНИЕ (переезд с Vision Pi, ADR-0159 PR-7): на Sound Pi том называется
-  # sound_quest-certs и стартует ПУСТЫМ — start_quest.sh сгенерирует новый
-  # сертификат (SAN: quest.rob_box.local + QUEST_IP), и шлему придётся принять его
-  # заново. Чтобы сохранить доверие шлема, до первого старта quest скопировать
-  # содержимое vision_quest-certs в sound_quest-certs (команды — в описании PR-7)
-  # и перевести DNS quest.rob_box.local на 10.1.1.12.
-  quest-certs:
   # Состояние сторожа контейнеров (#5261): какие случаи уже сообщены владельцу.
   health-alert-state:
   # Позиции чтения promtail (#5409). Раньше они лежали в /tmp контейнера и пропадали при каждом деплое:

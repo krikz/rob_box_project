@@ -306,14 +306,15 @@ check_hil_paths() {
 }
 
 # Камера сима (шаг 2b плана HIL): значения уходят в команду compose на песочнице и в URDF сенсора — только
-# true/false и целые числа в разумных пределах. Пределы: кадр не больше боевого 1280×720, частота не выше 30.
+# true/false и целые числа в разумных пределах. Пределы: кадр не больше боевого 1280×720, частота не выше 30,
+# добавочный наклон камеры к проставке (#5790) — от 0 до 30°: он уходит в URDF и сима, и робота.
 check_hil_camera() {
     case "$HIL_SIM_CAMERA" in
         true | false) ;;
         *) die "HIL_SIM_CAMERA='$HIL_SIM_CAMERA' — true или false" ;;
     esac
     local name value low high
-    for name in HIL_SIM_CAMERA_HZ:1:30 HIL_SIM_CAMERA_WIDTH:160:1280 HIL_SIM_CAMERA_HEIGHT:90:720 HIL_SIM_CAMERA_QUALITY:1:100; do
+    for name in HIL_SIM_CAMERA_HZ:1:30 HIL_SIM_CAMERA_WIDTH:160:1280 HIL_SIM_CAMERA_HEIGHT:90:720 HIL_SIM_CAMERA_QUALITY:1:100 HIL_CAMERA_TILT_UP_DEG:0:30; do
         high="${name##*:}"
         name="${name%:*}"
         low="${name##*:}"
@@ -567,6 +568,8 @@ sim_env() {
     printf ' SIM_CAMERA=%s SIM_CAMERA_HZ=%s SIM_CAMERA_WIDTH=%s SIM_CAMERA_HEIGHT=%s SIM_CAMERA_STREAM_HZ=%s SIM_CAMERA_STREAM_QUALITY=%s' \
         "$(q "$HIL_SIM_CAMERA")" "$(q "$HIL_SIM_CAMERA_HZ")" "$(q "$HIL_SIM_CAMERA_WIDTH")" "$(q "$HIL_SIM_CAMERA_HEIGHT")" \
         "$(q "$HIL_SIM_CAMERA_HZ")" "$(q "$HIL_SIM_CAMERA_QUALITY")"
+    # Наклон камеры (#5790): URDF сима поворачивает camera_link; тот же угол main_sim_up отдаёт URDF робота.
+    printf ' SIM_CAMERA_TILT_UP_DEG=%s' "$(q "$HIL_CAMERA_TILT_UP_DEG")"
     # Съёмка (#5773): каталог кадров и размеры камеры за роботом — для docker/sim/compose.stage.yaml.
     if [ "$HIL_SIM_STAGE" = true ]; then
         printf ' SIM_STAGE_DIR=%s SIM_CHASE_CAMERA_HZ=%s SIM_CHASE_CAMERA_WIDTH=%s SIM_CHASE_CAMERA_HEIGHT=%s' \
@@ -845,7 +848,8 @@ main_rm_created_sim() {
     rsh "$HIL_MAIN_HOST" "docker rm $line" || log "⚠️  docker rm Created не полностью ($line)"
 }
 
-# compose up сервисов контура (on и restart): sim time, карта HIL_MAPS_DIR, режим rtabmap HIL_RTABMAP_MODE.
+# compose up сервисов контура (on и restart): sim time, карта HIL_MAPS_DIR, режим rtabmap HIL_RTABMAP_MODE,
+# добавочный наклон камеры HIL_CAMERA_TILT_UP_DEG в URDF robot-state-publisher (#5790).
 # HIL_NAV2TUNE_COMPOSE — необязательный четвёртый -f (повтор M1, #4694). Пусто — три файла, как раньше.
 # HIL_GOAL_PROBE_COMPOSE — необязательный пятый -f (проба goal-checker, #4945), только вместе с
 # M1_GOAL_PROBE_MOUNT: compose пробы требует переменную (${M1_GOAL_PROBE_MOUNT:?}).
@@ -862,10 +866,37 @@ main_sim_up() {  # main_sim_up [флаги compose up] <сервисы>...
         probe_env="M1_GOAL_PROBE_MOUNT=$(q "${M1_GOAL_PROBE_MOUNT:-}")"
     fi
     # shellcheck disable=SC2086
-    rsh "$HIL_MAIN_HOST" "cd $(q "$HIL_MAIN_DIR") && HIL_MAPS_DIR=$(q "$HIL_MAPS_DIR") HIL_RTABMAP_MODE=$(q "$HIL_RTABMAP_MODE") HIL_GUARD_SOUND=$(q "$HIL_GUARD_SOUND") NAV2TUNE_OVERLAYS=$(q "${NAV2TUNE_OVERLAYS:-}") $probe_env docker compose -f docker-compose.yaml -f $(q "$HIL_REMOTE_DIR/main.images.yaml") -f $(q "$HIL_REMOTE_DIR/main.hil.yaml") $extra up -d --no-deps --pull never $*"
+    rsh "$HIL_MAIN_HOST" "cd $(q "$HIL_MAIN_DIR") && HIL_MAPS_DIR=$(q "$HIL_MAPS_DIR") HIL_RTABMAP_MODE=$(q "$HIL_RTABMAP_MODE") HIL_GUARD_SOUND=$(q "$HIL_GUARD_SOUND") HIL_CAMERA_TILT_UP_DEG=$(q "$HIL_CAMERA_TILT_UP_DEG") NAV2TUNE_OVERLAYS=$(q "${NAV2TUNE_OVERLAYS:-}") $probe_env docker compose -f docker-compose.yaml -f $(q "$HIL_REMOTE_DIR/main.images.yaml") -f $(q "$HIL_REMOTE_DIR/main.hil.yaml") $extra up -d --no-deps --pull never $*"
 }
 
 # ── Команды ───────────────────────────────────────────────────────────────
+
+# Камера в HIL (#5790): URDF собирают два независимых места — robot-state-publisher робота (xacro смонтирован из
+# чекаута Main Pi, обновляется выкаткой) и свой RSP сима в gazebo (xacro зашит в образ HIL_SIM_IMAGE, обновляется
+# сборкой образа). Если они ставят камеру по-разному (проставка есть только у одного, добавочный наклон не дошёл),
+# кадр сима и TF камеры робота разойдутся, позы меток перекосятся молча. Здесь, до замка и до робота: оба xacro с тем
+# же добавочным углом HIL_CAMERA_TILT_UP_DEG, сравниваются origin у camera_joint. Угол больше 0 — ещё проверка, что
+# compose песочницы (её чекаут HIL_SANDBOX_REPO) передаёт его в gazebo.
+check_camera_geometry() {
+    local main_xacro=/workspace/src/rob_box_description/urdf/rob_box.xacro
+    local sim_xacro=/ws/install/rob_box_description/share/rob_box_description/urdf/rob_box.xacro
+    local tilt pick robot sim
+    tilt=$(q "$HIL_CAMERA_TILT_UP_DEG")
+    pick="grep -A3 'name=\"camera_joint\"' | grep -o '<origin[^>]*>'"
+    robot=$(rsh "$HIL_MAIN_HOST" "docker exec -e CAMERA_TILT_UP_DEG=$tilt robot-state-publisher bash -c 'source /opt/ros/humble/setup.bash && xacro $main_xacro' | $pick") || robot=""
+    [ -n "$robot" ] \
+        || die "камера: URDF робота не собран (robot-state-publisher на $HIL_MAIN_HOST, $main_xacro) — сверить камеру робота и сима нечем"
+    sim=$(rsh "$HIL_SANDBOX_HOST" "docker run --rm -e CAMERA_TILT_UP_DEG=$tilt --entrypoint bash $(q "$HIL_SIM_IMAGE") -c 'source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && xacro $sim_xacro sim:=true' | $pick") || sim=""
+    [ -n "$sim" ] \
+        || die "камера: URDF сима не собран (образ $HIL_SIM_IMAGE на песочнице, $sim_xacro) — сверить камеру робота и сима нечем"
+    [ "$robot" = "$sim" ] \
+        || die "камера в URDF робота и сима стоит по-разному (добавочный наклон ${HIL_CAMERA_TILT_UP_DEG}°): робот $robot, сим $sim — кадр сима и TF камеры робота разошлись бы. Обнови отстающую сторону: робот — выкаткой develop, сим — сборкой образа с develop"
+    if [ "$HIL_CAMERA_TILT_UP_DEG" -ne 0 ]; then
+        rsh "$HIL_SANDBOX_HOST" "grep -q SIM_CAMERA_TILT_UP_DEG $(q "$HIL_SANDBOX_REPO/docker/sim/compose.hil.yaml")" \
+            || die "добавочный наклон камеры ${HIL_CAMERA_TILT_UP_DEG}°: compose песочницы ($HIL_SANDBOX_REPO/docker/sim/compose.hil.yaml) его не передаёт — камера сима осталась бы без него; обнови чекаут песочницы до develop или запусти с HIL_CAMERA_TILT_UP_DEG=0"
+    fi
+    log "камера в URDF робота и сима одна: $robot (добавочный наклон ${HIL_CAMERA_TILT_UP_DEG}°)"
+}
 
 preflight() {
     check_hil_paths
@@ -892,6 +923,7 @@ preflight() {
         rsh "${board_dir%%:*}" "test -x $(q "${board_dir#*:}/../common/scripts/ros_tool.sh")" \
             || die "на ${board_dir%%:*} нет ${board_dir#*:}/../common/scripts/ros_tool.sh — на плате нужен деплой develop"
     done
+    check_camera_geometry
     log "ROBOT_ID=$HIL_ROBOT_ID, песочница $HIL_SANDBOX_IP (iface=${HIL_SANDBOX_IFACE:-—}), роутеры робота: $HIL_ROBOT_ROUTERS, роутер песочницы: $HIL_ROUTER_IMAGE"
     check_sandbox_link
 }

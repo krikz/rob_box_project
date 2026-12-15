@@ -289,16 +289,28 @@ def test_deploy_sources_image_versions_for_local_registry():
 
 
 def test_wave2_services_are_expected_on_sound_and_gone_from_vision_checks():
-    """quest, telegram-bot, avatar-arbiter — обязательные контейнеры Sound Pi (EXPECTED_CONTAINERS);
+    """telegram-bot, avatar-arbiter — обязательные контейнеры Sound Pi (EXPECTED_CONTAINERS);
     в шагах Vision на них ничего не завязано."""
     steps = dict(_steps(WORKFLOW_PATH.read_text(encoding="utf-8")))
     sound_status = steps["[Sound Pi] Check Container Status"]
-    for name in ("rob-box-quest", "telegram-bot", "avatar-arbiter"):
+    for name in ("telegram-bot", "avatar-arbiter"):
         assert name in re.search(r'EXPECTED_CONTAINERS="([^"]*)"', sound_status).group(1).split()
         for step_name, body in steps.items():
             if step_name.startswith("[Vision Pi]"):
                 assert f"docker exec {name}" not in body and f"--filter name={name}" not in body, step_name
 
+
+def test_no_board_expects_the_quest_console():
+    """Консоль quest — сервис площадки (ADR-0178 Э3, #5848): ни одна плата робота не ждёт rob-box-quest.
+
+    До #5848 Sound Pi ждал его в EXPECTED_CONTAINERS, и каждая выкатка поднимала на роботе вторую консоль рядом с
+    консолью площадки; её гасили руками после каждой выкатки, один раз (13.12.2026) забыли до утра.
+    """
+    workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
+    expected_lists = re.findall(r'EXPECTED_CONTAINERS="([^"]*)"', workflow)
+    assert expected_lists, "проверки контейнеров плат не найдены"
+    for expected in expected_lists:
+        assert "rob-box-quest" not in expected.split(), expected
 
 def test_every_referenced_step_id_is_defined_once():
     """Опечатка в `steps.sound_status.outputs...` проявилась бы только на реальном

@@ -31,6 +31,9 @@ SUCCESS; обнуляет номер только его ``halt()``. А ``haltCh
 Навигационная ветка (план, разворот, FollowPath со своим повтором) здесь подставная: тест про то, что следует
 за её отказом. Остальное дерево цели строится из файла — поменяют его устройство, поменяется и прогон.
 
+Дерево NavigateThroughPoses с 15.12.2026 (#5620) восстанавливается так же; что его ветки совпадают с этим деревом и
+что модель на нём идёт той же лестницей, проверяет ``test_through_poses_tree.py``.
+
 Исходы действий в прогонах, которых на стенде не было, — допущение модели, а не запись: какой отъезд удался бы
 на стенде при другом порядке, знает только стенд.
 """
@@ -317,22 +320,24 @@ def during(action: str, run: int):
 class Robot:
     """Дерево цели с подставной навигацией.
 
-    Без аргумента — дерево из файла целиком. С аргументом — прежнее устройство: один ``RecoveryNode`` на
-    ``RETRIES_BEFORE`` повторов и данная ветка восстановления вторым ребёнком.
+    Без ветки — дерево из файла ``tree`` целиком (по умолчанию NavigateToPose). С веткой — прежнее устройство:
+    один ``RecoveryNode`` на ``retries`` повторов и данная ветка восстановления вторым ребёнком.
     """
 
-    def __init__(self, recovery_branch: str | None = None) -> None:
+    def __init__(
+        self, recovery_branch: str | None = None, tree: Path = TREE, retries: int = RETRIES_BEFORE
+    ) -> None:
         self.started: list[str] = []
         self.results: dict[str, list[str]] = {}
         if recovery_branch is None:
-            outer = ET.parse(TREE).getroot().find("BehaviorTree/RecoveryNode")
+            outer = ET.parse(tree).getroot().find("BehaviorTree/RecoveryNode")
             assert outer is not None and outer.get("name") == "NavigateRecovery"
             self.root = self._build(outer)
         else:
             self.root = RecoveryNode(
                 "NavigateRecovery",
                 [Action("Navigate", self.started, self.results), self._build(ET.fromstring(recovery_branch))],
-                retries=RETRIES_BEFORE,
+                retries=retries,
             )
 
     def _build(self, element: ET.Element) -> Node:

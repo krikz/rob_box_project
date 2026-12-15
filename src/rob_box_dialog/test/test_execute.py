@@ -251,18 +251,35 @@ def test_class_deadline_runs_from_request_while_tool_call_still_works(monkeypatc
     assert took < 0.3, f"ход ждал конца вызова ({took:.2f} с), а не срока класса"
 
 
+def _answered_after_the_deadline(call, turn_id, data, on_late=None):
+    """Исполнить действие, владелец которого отвечает ``done`` ПОСЛЕ срока класса: тул держит ответ, пока ход не
+    получит свой итог по сроку. Прежде тесты разводили срок (0,02 с) и ответ (0,06-0,08 с) одним ``sleep``: пауза
+    цикла событий в 40-60 мс на загруженной машине укладывала оба в один такт, и ход получал ``done`` вместо
+    ``timeout`` (ветка «итог на сроке класса» - она верна, но тест проверяет не её)."""
+
+    async def scenario():
+        released = asyncio.Event()
+
+        async def send(request):
+            await released.wait()
+            executor.on_event(OwnerEvent(request.turn_id, "done", data=data))
+
+        executor = Executor(send, on_late=on_late)
+        [res] = await executor.run([call], SNAP, turn_id)  # срок класса вышел: ход свой итог получил
+        released.set()
+        await asyncio.sleep(0.05)  # позднему событию - дойти до исполнителя
+        return res
+
+    return _run(scenario())
+
+
 def test_music_started_after_class_timeout_reaches_on_late(monkeypatch):
     """Музыка заиграла позже срока ``action.media``: ход получил честный ``timeout``, поздний ``done`` - в ``on_late``
     (фразу «Включаю музыку.» скажет ``turn.say_late``), а не ``stale_event``."""
     monkeypatch.setattr("rob_box_dialog.execute.deadline_s", lambda cls: 0.02)
     late = []
-
-    async def send(request):
-        await asyncio.sleep(0.08)
-        ex.on_event(OwnerEvent(request.turn_id, "done", data={"title": "x"}))
-
-    ex = Executor(send, on_late=late.append)
-    res, _ = _timed(ex, ToolCall("request_music", {"intent": "track"}), "t31", settle_s=0.15)
+    res = _answered_after_the_deadline(ToolCall("request_music", {"intent": "track"}), "t31", {"title": "x"},
+                                       on_late=late.append)
     assert res.status == "timeout"
     assert [(r.tool, r.status, r.cls) for r in late] == [("request_music", "done", "action.media")]
 
@@ -271,14 +288,9 @@ def test_late_result_of_other_class_after_timeout_stays_stale(monkeypatch, caplo
     """Поздний итог берут только классы ``LATE_SPOKEN_CLASSES``: память после ``timeout`` - ``stale_event``."""
     monkeypatch.setattr("rob_box_dialog.execute.deadline_s", lambda cls: 0.02)
     late = []
-
-    async def send(request):
-        await asyncio.sleep(0.06)
-        ex.on_event(OwnerEvent(request.turn_id, "done", data={"fact": "x", "fact_id": 1}))
-
-    ex = Executor(send, on_late=late.append)
     with caplog.at_level(logging.WARNING):
-        res, _ = _timed(ex, ToolCall("memory_save", {"fact": "x"}), "t32", settle_s=0.1)
+        res = _answered_after_the_deadline(ToolCall("memory_save", {"fact": "x"}), "t32", {"fact": "x", "fact_id": 1},
+                                           on_late=late.append)
     assert res.status == "timeout" and late == []
     assert "stale_event ref=t32/0" in caplog.text
 
@@ -319,14 +331,9 @@ def test_owner_event_leaves_an_entry_line_with_its_tool(monkeypatch, caplog):
     """n809: в логе не было ни строки о том, дошёл ли поздний итог до исполнителя. Каждое событие владельца - строка
     на входе ``_deliver``: тул, ref, статус, ждёт ли его ход, есть ли запрос."""
     monkeypatch.setattr("rob_box_dialog.execute.deadline_s", lambda cls: 0.02)
-
-    async def send(request):
-        await asyncio.sleep(0.08)
-        ex.on_event(OwnerEvent(request.turn_id, "done", data={"title": "x"}))
-
-    ex = Executor(send, on_late=lambda result: None)
     with caplog.at_level(logging.INFO, logger="rob_box_dialog.execute"):
-        res, _ = _timed(ex, ToolCall("request_music", {"intent": "track"}), "t35", settle_s=0.15)
+        res = _answered_after_the_deadline(ToolCall("request_music", {"intent": "track"}), "t35", {"title": "x"},
+                                           on_late=lambda result: None)
     assert res.status == "timeout"
     assert "📨 [execute] событие request_music t35/0 done - ход_ждёт=False запрос=True" in caplog.text
 

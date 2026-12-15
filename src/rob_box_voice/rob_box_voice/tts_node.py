@@ -88,6 +88,7 @@ from .audio_playback_manager import AudioPlaybackManager
 # ADR-0160 §2.5 (#4240) — синтез Yandex и Silero живёт в адаптерах на BaseTTSProvider, нода их только зовёт.
 # Химера (#5492) — такой же адаптер: свой движок на роботе, три тела — три голоса каталога.
 from .tts_providers import ChimeraTTSProvider, SileroTTSProvider, YandexTTSProvider
+from .tts_providers.yandex import sentences as yandex_sentences
 from .tts_providers.beat import minimax_text
 from .utils.stderr_silence import silence_alsa_errors
 
@@ -102,10 +103,12 @@ from rob_box_core.utterance import missing_tts_request_fields
 from rob_box_dialog.knowledge import SPEECH_OUTPUT_LATENCY_MS
 from .core.provider_health import record_tts_death, tts_provider_states
 from .core.voice_owner import attach_voice_owner, robot_voice_of
+from .core.provider_recovery import attach_recovery_watch
 
 # ADR-0150 PR-3 (#3688) — tts_node владелец речи: SpeechRequest/Cancel/Event,
 # огибающая. Старых JSON-входов речи нет (PR-15 часть 15-core, #3711).
 from .core import headset_audio, tts_cut, tts_pieces, tts_stream
+from .core.minimax_warmup import start_minimax_warmup
 from .core.speech_owner import SpeechOwner, owner_of
 from .core.speech_timing import PREFETCH_PROVIDER
 from rob_box_dialog_host.tts_voice_registry import (
@@ -734,9 +737,28 @@ def _chimera_audio(node, chimera, prepared: str, used_voice: str, ctx: Dict[str,
     return "по предложениям, первая фраза через"
 
 
+def _yandex_audio(node, yandex_tts, prepared: str, used_voice: str, ctx: Dict[str, Any]) -> str:
+    """Звук Яндекса в ``ctx``; возвращает, как синтезирован (для строки лога).
+
+    В динамик и больше одного куска (:func:`.tts_providers.yandex.sentences`) - по предложениям (``ctx["stream_ok"]``,
+    :mod:`.core.tts_pieces`, как у Химеры): первая фраза звучит, пока сервис читает следующие (#5749: робот,
+    15.12.2026 11:29Z - MiniMax не дал звука, ответ Yandex на 143 знака шёл 11,9 с, первая фраза прозвучала через
+    16 с после запроса). Короткая реплика, пред-синтез, шлем и «бурундук» - одним запросом, как раньше."""
+    speed = getattr(node, "yandex_speed", 1.0)
+    if not ctx.get("stream_ok") or len(yandex_sentences(prepared)) < 2:
+        ctx["audio_np"] = yandex_tts.synthesize_np(prepared, voice=used_voice, speed=speed)
+        ctx["sample_rate"] = yandex_tts.sample_rate
+        return "одним запросом"
+    result = tts_pieces.open_for_playback(
+        node, yandex_tts.pieces(prepared, voice=used_voice, speed=speed), yandex_tts.sample_rate,
+        pause_s=yandex_tts.sentence_pause_s, timeout_s=yandex_tts.piece_timeout_s)
+    ctx["audio_np"], ctx["sample_rate"], ctx["result"] = result["audio_np"], result["sample_rate"], result
+    return "по предложениям, первая фраза уже звучит"
+
+
 def _synthesize_by_adapter(node, provider_name: str, voice, language, text: str, ctx: Dict[str, Any]) -> None:
-    """Провайдеры цепочки, чей синтез ведёт адаптер: Яндекс (реплика одним вызовом) и Химера (в динамик - по
-    предложениям, :func:`_chimera_audio`).
+    """Провайдеры цепочки, чей синтез ведёт адаптер: Яндекс и Химера (в динамик - по предложениям,
+    :func:`_yandex_audio`, :func:`_chimera_audio`).
 
     Отдельная развилка, а не ветки ``_sap_run_provider_chain``: новый провайдер не растит класс (ADR-0145).
     """
@@ -1238,6 +1260,8 @@ class TTSNode(Node):
         self._minimax_provider_lock = threading.Lock()
         self._minimax_provider_initialized = False
         self._minimax_shutdown_requested = False
+        # #5749: провайдер, его клиент и TTS-loop - в фоне сразу, а не внутри срока первого звука первой фразы.
+        self._minimax_warmup = start_minimax_warmup(self)
         # Typed-проекции для читаемости / unit-тестов:
         self.minimax_pitch = _parse_optional_int(self.minimax_pitch_raw)
         self.minimax_volume = _parse_optional_float(self.minimax_volume_raw)
@@ -1666,6 +1690,9 @@ class TTSNode(Node):
         # mcp_server получают корректный контекст ДО первого диалога.
         # голос из файла выбора (VoiceOwner.restore) - иначе контекст LLM до первого синтеза видит дефолт провайдера
         self._publish_provider_state("startup", voice=self._voice_owner.state.get("applied"))
+        # #5851: конец окна «провайдер мёртв» тоже объявляется - иначе до следующей реплики снимок хода видит
+        # запасного провайдера, хотя звучит уже основной.
+        self._recovery_watch = attach_recovery_watch(self)
 
         self.get_logger().info("✅ TTSNode инициализирован")
         self.get_logger().info(
@@ -4057,11 +4084,9 @@ class TTSNode(Node):
                 f"🔊 Синтез через Yandex Cloud TTS gRPC v3 ({_yandex_voice})..."
             )
             # Скорость — ROS-параметр ``yandex_speed``; просодии на проводе нет (ADR-0160 §2.3).
-            ctx["audio_np"] = yandex_tts.synthesize_np(
-                yandex_tts.prepare(_yandex_text, ctx.get("beat_s", 0.0)), voice=_yandex_voice,
-                speed=getattr(self, "yandex_speed", 1.0),
-            )
-            ctx["sample_rate"] = yandex_tts.sample_rate
+            how = _yandex_audio(self, yandex_tts, yandex_tts.prepare(_yandex_text, ctx.get("beat_s", 0.0)),
+                                _yandex_voice, ctx)
+            self.get_logger().info(f"🧩 [#5749] Yandex: {how}")
             ctx["used_provider"] = "yandex"
             ctx["used_voice"] = _yandex_voice
             _yandex_succeeded = True

@@ -159,7 +159,7 @@
 | `ZENOH_SITE_IP` | адрес katana в сети площадки | `ip -4 -br addr` на katana |
 | `SITE_ROBOT_ADDRS` | адрес роутера робота в сети площадки: с него приходит соединение шлюза. Несколько роботов — через пробел | `docs/runbooks/katana-address-move.md` |
 | `ROBOT_ID` | ID робота | `docker/sound/.env` на Sound Pi |
-| `QUEST_TAG` | тег образа `quest` на роботе | `docker inspect rob-box-quest --format '{{.Config.Image}}'` на Sound Pi |
+| `QUEST_TAG` | тег образа `quest` | `QUEST_TAG` в `docker/sound/.image-versions.dev` (его пишет сборка; консоли на роботе с #5848 нет) |
 | `SERVICE_IMAGE_PREFIX` | реестр образов. На katana — `localhost:5000/krikz/rob_box`: реестр работает на ней же, а по адресу `192.168.2.122:5000` её Docker образ не берёт («server gave HTTP response to HTTPS client») | — |
 | `QUEST_PIN` | PIN входа в консоль | назначает владелец; в репозиторий не записывать |
 | `QUEST_PLATFORM` | платформа образа `quest`; необязательна. Без неё — `linux/arm64` под эмуляцией (только проба линка). Для сеанса — `linux/amd64` и тег родного образа в `QUEST_TAG` | итог запуска «L: Build Site Image», см. ниже |
@@ -215,14 +215,19 @@ ssh -p 2220 ros2@<адрес из SITE_ROBOT_ADDRS> hostname    # отвечае
 ```bash
 cd ~/rob_box_site/repo/docker/site
 set -a; . ~/rob_box_site/site.env; set +a
-docker compose -p site -f compose.site.yaml up -d zenoh-site-gate
-docker inspect zenoh-site-router zenoh-site-gate --format '{{.Name}} {{.State.Health.Status}}'
+docker compose -p site -f compose.site.yaml up -d zenoh-site-gate zenoh-site-watchdog
+docker inspect zenoh-site-router zenoh-site-gate zenoh-site-watchdog --format '{{.Name}} {{.State.Health.Status}}'
+docker logs --tail 3 zenoh-site-watchdog
 ss -ltn | grep -E ':(7447|7448|7450|8002)\s'
 curl -s -o /dev/null -w '%{http_code}\n' http://$ZENOH_SITE_IP:7448/
 ```
 
-Проверка: оба контейнера `healthy`; порты 7447, 7450 и 8002 слушают `127.0.0.1`, порт 7448 — адрес katana;
-последняя команда печатает `403`: katana в списке роботов нет, и ворота её не пускают.
+Проверка: все три контейнера `healthy`; порты 7447, 7450 и 8002 слушают `127.0.0.1`, порт 7448 — адрес katana;
+последняя команда печатает `403`: katana в списке роботов нет, и ворота её не пускают. В журнале сторожа площадки —
+строки `сторож площадки: ворота zenoh-site-gate, роутер zenoh-site-router … режим restart` и `контейнеры:
+zenoh-site-gate — healthy, zenoh-site-router — healthy`; пока шлюз робота не подключён (раздел 3.4), сторож пишет
+`нет связи шлюза робота с воротами — ворота не трогаю`, а пока нет консоли (раздел 3.5) — `консоль не ответила` —
+так и должно быть. Что делает сторож — раздел 3.8.
 
 С машины оператора (PowerShell):
 
@@ -233,19 +238,18 @@ Test-NetConnection <адрес katana> -Port 7450
 
 Проверка: первая команда печатает `403`; у второй `TcpTestSucceeded : False`.
 
-### 3.3. Sound Pi: остановить консоль робота
+### 3.3. Sound Pi: консоли робота нет
 
-Перед этим шагом сделайте исходный замер из раздела 4.3: после остановки консоли робота сделать его нельзя.
-
-Два узла `quest_node` на одном роботе одновременно не работают: оба публикуют `cmd_vel_quest`.
+С #5848 (15.12.2026, ADR-0178 Э3) консоли на роботе нет: сервис `quest` убран из `docker/sound/docker-compose.yaml`,
+выкатка его не поднимает. Два узла `quest_node` на одном роботе одновременно не работают (оба публикуют
+`cmd_vel_quest`), поэтому раньше здесь консоль робота гасили руками — после каждой выкатки. Шаг остался только
+проверкой:
 
 ```bash
-docker stop rob-box-quest
-docker ps --filter name=rob-box-quest --format '{{.Names}}'
+docker ps -a --filter name=rob-box-quest --format '{{.Names}}'
 ```
 
-Проверка: вторая команда ничего не печатает. Сторож контейнеров может сообщить владельцу об остановленном
-`rob-box-quest`; во время пробы это ожидаемо.
+Проверка: команда ничего не печатает (остановленный `rob-box-quest` от старых выкаток снимет первая же новая выкатка).
 
 ### 3.4. Main Pi: шлюз
 
@@ -383,6 +387,47 @@ docker restart zenoh-site-gate            # katana; связь шлюза рвё
 нет: после 7 перезапусков из 30 площадка оставалась без служб, поэтому на шлюзе со старым конфигом повторяйте
 «перезапуск — сверка», пока сверка не станет чистой. Какой конфиг у запущенного шлюза:
 `docker exec zenoh-site-gateway grep -c 'control: 16' /tmp/zenoh_site_gateway.json5` — `1` значит новый.
+
+**Сверку таблиц не запускайте, пока идут перезапуски** узлов робота, шлюза или выкатка. Она спрашивает у роутеров
+таблицы через админку (`@/*/router/queryable/**`, `subscriber/**`), а zenohd 1.10 под таким запросом во время объявлений
+встаёт навсегда (eclipse-zenoh/zenoh#2581): 15.12.2026 так висел роутер площадки 19 минут (ADR-0178 §7.6). Шлюз на
+Main Pi — тот же zenohd 1.10. Подождите, пока перезапуски кончатся (служб у роутера перестало прибавляться), и только
+тогда сверяйте. Роутер завис (REST не отвечает, `docker inspect zenoh-site-router` — `unhealthy`) — `docker restart
+zenoh-site-router`; это же делает сторож.
+
+**Сторож площадки** (`zenoh-site-watchdog`, с 15.12.2026, #5847, ADR-0178 §7.6) делает два лечения сам. Админку роутера
+он не опрашивает. Раз в 5 с он смотрит:
+
+- соединение ворот с роутером (порт 7450 в `/proc/net/tcp`) — есть ли связь шлюза;
+- `/healthz` консоли, поле `robot`: сколько миллисекунд назад пришла одометрия робота и видна ли служба
+  `supervisor/execute`;
+- healthcheck контейнера `zenoh-site-router`.
+
+Роутер `unhealthy` дольше 60 с — перезапуск роутера. Соединение шлюза живёт не меньше 30 с, а робот консоли не слышен
+или служба руля не видна дольше 60 с — ворота: стоп, 4 с, старт. Каждое — не чаще раза в 5 минут; после трёх
+перезапусков, которые не помогли, — только журнал, пока беда не кончится. Без соединения шлюза, при нескольких шлюзах и
+без ответа консоли ничего не трогает.
+
+```bash
+docker logs --since 1h zenoh-site-watchdog      # katana
+```
+
+| Строка журнала | Что значит |
+|---|---|
+| `робот слышен (одометрия N мс назад), служба руля видна` | всё в порядке; повторяется раз в 10 минут |
+| `… — жду: ворота перезапускаю после 60 с такой беды` | связь только что открылась или робот только что пропал; через 60 с — перезапуск |
+| `— перезапускаю ворота (попытка K из 3)` и `ворота zenoh-site-gate перезапущены` | сторож лечит связь: линк робота пропадает на 4–15 с |
+| `робот снова слышен и служба руля видна через N с после перезапуска ворот` | вылечил |
+| `роутер площадки не отвечает на healthcheck … — перезапускаю роутер` и `роутер zenoh-site-router перезапущен` | роутер завис; после перезапуска консоль и шлюз переподключаются сами |
+| `… не помогли: больше не трогаю, нужен человек` | беда не в связи: супервизор на Sound Pi, шлюз на Main Pi (`docker restart zenoh-site-gateway`), журнал роутера |
+| `нет связи шлюза робота с воротами — ворота не трогаю` | робот выключен, нет сети или шлюз завис; число новых соединений за 10 минут больше нуля — линк дребезжит |
+| `консоль не ответила (…)` | консоль лежит или перезапускается (раздел 3.5); без неё сторож ворота не трогает |
+| `ВОРОТА … ОСТАНОВЛЕНЫ И НЕ ЗАПУЩЕНЫ` | Docker не запустил ворота трижды: `docker start zenoh-site-gate` руками |
+
+Только журнал, без перезапусков, — `SITE_WATCHDOG_MODE=log` в `site.env` и
+`docker compose -p site -f compose.site.yaml up -d zenoh-site-watchdog`; выключить совсем —
+`docker compose -p site -f compose.site.yaml stop zenoh-site-watchdog`. Режим `log` нужен на время стенда HIL, где
+робот работает без супервизора, и опытов, где робот намеренно молчит при живом линке: иначе сторож сочтёт это бедой.
 
 ## 4. Замеры
 
@@ -582,15 +627,10 @@ docker compose -p site -f compose.site.yaml down
 cd ~/rob_box_project/docker/main
 ZENOH_SITE_ENDPOINT=ws/<адрес katana>:7448 docker compose -p site-gateway -f compose.site-gateway.yaml down
 docker ps -a --filter name=zenoh-site-gateway --format '{{.Names}}'    # пусто
-
-# Sound Pi
-docker start rob-box-quest
-docker inspect rob-box-quest --format '{{.State.Health.Status}}'
 ```
 
-Проверка: на Main Pi нет контейнера `zenoh-site-gateway`; на katana нет `zenoh-site-router`, `zenoh-site-gate`
-и `rob-box-quest-site`;
-на Sound Pi `rob-box-quest` в состоянии `healthy`; консоль робота открывается из Wi-Fi робота, как до пробы.
+Проверка: на Main Pi нет контейнера `zenoh-site-gateway`; на katana нет `zenoh-site-router`, `zenoh-site-gate`,
+`zenoh-site-watchdog` и `rob-box-quest-site`. Консоли без площадки нет: на роботе её нет с #5848.
 
 Для `compose down` на katana нужны те же переменные окружения, что для подъёма (раздел 3.2).
 
@@ -604,6 +644,8 @@ docker inspect rob-box-quest --format '{{.State.Health.Status}}'
 | консоль открылась, данных робота нет | `docker logs rob-box-quest-site`; имя темы в `docker/main/config/site_gateway/whitelist.yaml` |
 | видео и состояние идут, а руль не берётся («нет ответа» на заявку) или цель с мостика отклоняется; началось после перезапуска шлюза, ворот или обрыва сети | площадка не видит службы робота: сверка таблиц и лечение — раздел 3.8 |
 | в журнале шлюза `Unable to push non droppable network message … Closing transport!` | шлюз сам закрыл связь с площадкой; после этого объявления робота до площадки могут не дойти: раздел 3.8 |
+| в журнале сторожа площадки (`docker logs zenoh-site-watchdog`) `нужен человек` | три перезапуска ворот или роутера не помогли: раздел 3.8, таблица строк сторожа |
+| REST роутера площадки не отвечает, `docker inspect zenoh-site-router` — `unhealthy`, консоль без робота | роутер завис (zenoh#2581, часто — после опроса таблиц во время перезапусков): `docker restart zenoh-site-router`; сторож делает это сам через минуту (раздел 3.8) |
 | в таблице статуса красная строка «Робот не отвечает — руль недоступен», на плитке `TELEOP` — «робот не отвечает» | консоль не слышит арбитр робота дольше 3,5 с (#5621): шлюз на Main Pi (раздел 3.4), контейнер `avatar-arbiter` на Sound Pi, линк Wi-Fi. В журнале консоли — `quest: арбитр молчит …`; при закрытии сеанса — `снимки арбитра …: наибольший X с`. Если наибольший промежуток подходит к сроку при живом линке — срок мал: `QUEST_ARBITER_STATE_MAX_AGE_S` в `site.env` |
 | шлем или ПК в сети площадки не открывает `https://quest.rob_box.local/`: ожидание и отказ по сроку | имя ведёт не на katana: раздел 3.7, первая строка таблицы |
 | браузер шлема предупреждает о сертификате | в томе консоли площадки не та пара: раздел 3.7, вторая строка таблицы |

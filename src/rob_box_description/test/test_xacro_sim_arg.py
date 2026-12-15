@@ -158,7 +158,9 @@ def test_real_robot_urdf_ignores_sim_drive_arg():
 
 
 def _xacro_env(env: dict[str, str], *args: str) -> str:
-    full = {k: v for k, v in os.environ.items() if not k.startswith(("SIM_CAMERA", "SIM_CHASE_CAMERA"))}
+    full = {
+        k: v for k, v in os.environ.items() if not k.startswith(("SIM_CAMERA", "SIM_CHASE_CAMERA", "CAMERA_TILT_UP_DEG"))
+    }
     full.update(env)
     out = subprocess.run(
         ["xacro", str(XACRO_FILE), *args], check=True, capture_output=True, text=True, env=full
@@ -311,3 +313,54 @@ def test_real_robot_urdf_ignores_chase_camera():
     golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
     assert _xacro_env({"SIM_CHASE_CAMERA": "true"}) == golden
     assert _xacro("sim_chase_camera:=true") == golden
+
+
+# ── Камера OAK-D на проставке 15° (#5790); CAMERA_TILT_UP_DEG — добавочный наклон для опытов, у робота его нет ──
+
+# Положение и угол камеры на проставке — из модели переходника OAKD_SPACER (Fusion, vector3, 15.12.2026).
+SPACER_XYZ = "-0.1079 -0.0002 0.4567"
+SPACER_TILT_DEG = 15.0
+
+
+def _camera_joint(urdf: ET.Element) -> ET.Element:
+    return urdf.find("joint[@name='camera_joint']/origin")
+
+
+def _camera_pitch(urdf: ET.Element) -> float:
+    roll, pitch, yaw = (float(value) for value in _camera_joint(urdf).get("rpy").split())
+    assert (roll, yaw) == (0.0, 0.0)
+    return pitch
+
+
+def test_robot_camera_sits_on_the_15_degree_spacer():
+    urdf = ET.fromstring(_xacro_env({}))
+    assert _camera_joint(urdf).get("xyz") == SPACER_XYZ
+    # Наклон вверх в осях ROS (x вперёд, y влево, z вверх) - отрицательный поворот вокруг y.
+    assert abs(_camera_pitch(urdf) + math.radians(SPACER_TILT_DEG)) < 1e-12
+
+
+@pytest.mark.parametrize("extra", ["15", "7.5", "30"])
+def test_extra_tilt_adds_to_the_spacer_and_turns_the_sim_sensor_with_it(extra):
+    urdf = ET.fromstring(_xacro_env({"CAMERA_TILT_UP_DEG": extra, "SIM_CAMERA": "true"}, "sim:=true"))
+    assert abs(_camera_pitch(urdf) + math.radians(SPACER_TILT_DEG + float(extra))) < 1e-12
+    assert _camera_joint(urdf).get("xyz") == SPACER_XYZ
+    # Датчик сима висит на кадре камеры и поворачивается вместе с ним: своей позы у него нет.
+    (gz,) = _cameras(urdf)
+    assert gz.get("reference") == "camera_rgb_camera_frame"
+    assert gz.find("sensor").findtext("pose").split() == ["0", "0", "0", "0", "0", "0"]
+
+
+def test_spacer_lifts_the_optical_axis_above_the_horizon():
+    """Знак: ось x camera_link (вдоль оптической оси) на проставке смотрит на 15° выше горизонта, а не в пол."""
+    urdf = ET.fromstring(_xacro_env({}, "sim:=true"))
+    pitch = _camera_pitch(urdf)
+    # R_y(pitch) переводит (1, 0, 0) в (cos pitch, 0, -sin pitch).
+    axis_x, axis_z = math.cos(pitch), -math.sin(pitch)
+    assert axis_z > 0.25 and abs(math.degrees(math.atan2(axis_z, axis_x)) - SPACER_TILT_DEG) < 1e-9
+
+
+def test_extra_tilt_zero_or_unset_keeps_the_robot_urdf():
+    golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
+    assert _xacro_env({}) == golden
+    assert _xacro_env({"CAMERA_TILT_UP_DEG": "0"}) == golden
+    assert _xacro_env({"CAMERA_TILT_UP_DEG": "0.0"}) == golden
