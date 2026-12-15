@@ -590,6 +590,56 @@ def test_voice_stop_reaches_the_clip_owner_and_late_finished_stays_silent(node, 
     assert "Сказал." not in node._sound_answer.spoken
 
 
+def _clip_going(log, request_id):
+    """Запись хода о клипе Химеры, что зазвучал: исход тула ``pending`` с id запроса звука в данных."""
+    from rob_box_dialog import knowledge as kn
+    from rob_box_dialog.respond import ActionResult
+
+    data = {"action": "call", "creature": "битбокс", "call": "качающий", "status": "pending", "reason": "started",
+            kn.OWNER_REQUEST_FIELD: request_id}
+    log.begin("t-clip", 0, "битбокс")
+    log.result("t-clip", ActionResult("t-clip/0", 0, "personality", kn.CHIMERA_TOOL,
+                                      kn.TOOL_CLASSES[kn.CHIMERA_TOOL], "pending", "started", data))
+
+
+def _clip_said(log):
+    return [e.text() for e in log.window() if e.role == "assistant"]
+
+
+CLIP_HEAD_5748 = "[ответ действием: chimera_perform call (creature: битбокс; call: качающий)"
+
+
+def test_sound_event_of_the_finished_clip_closes_its_record_in_the_turn_window_5748(node):
+    """#5748: клип Химеры доиграл - колбэк ``SoundEvent`` узла отдаёт конец журналу хода. Робот 14.12 через 13 с после
+    конца клипа видел в окне «идёт (started)» и ответил «Битбокс уже запущен, сейчас зазвучит»."""
+    from rob_box_dialog_msgs.msg import SoundEvent
+
+    _clip_going(node._engine.log, "clip-5748")
+    assert _clip_said(node._engine.log) == [f"{CLIP_HEAD_5748} — идёт (started)]"]
+    started = SoundEvent()
+    started.request_id, started.kind = "clip-5748", SoundEvent.KIND_STARTED
+    node._on_sound_event(started)
+    assert _clip_said(node._engine.log) == [f"{CLIP_HEAD_5748} — идёт (started)]"]
+    finished = SoundEvent()
+    finished.request_id, finished.kind = "clip-5748", SoundEvent.KIND_FINISHED
+    node._on_sound_event(finished)
+    assert _clip_said(node._engine.log) == [f"{CLIP_HEAD_5748} — сделано]"]
+    assert _published(node, "/voice/speech/request") == [], "слов об итоге клипа нет"
+
+
+def test_sound_event_of_the_cut_clip_closes_its_record_in_the_chat_that_asked_5748(node):
+    """Клип просил чат Telegram, «стоп» его оборвал: запись закрывается в окне этого чата, Личности не касается."""
+    from rob_box_dialog_msgs.msg import SoundEvent
+
+    chat = node._chats.engine(42).log
+    _clip_going(chat, "clip-chat-5748")
+    cut = SoundEvent()
+    cut.request_id, cut.kind, cut.reason = "clip-chat-5748", SoundEvent.KIND_SKIPPED, "cancelled"
+    node._on_sound_event(cut)
+    assert _clip_said(chat) == [f"{CLIP_HEAD_5748} — отменено (cancelled)]"]
+    assert _clip_said(node._engine.log) == []
+
+
 def test_known_name_from_the_session_is_not_replaced_by_a_clip(node, tmp_path):
     """«Это Маша» остаётся речью: имя собеседника нода отдаёт гейту сама, тест список не подсовывает."""
     from rob_box_dialog.session import SpeakerRef

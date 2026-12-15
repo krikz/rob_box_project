@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import json
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -530,6 +530,33 @@ def results_of(log: TurnLog, turn_id: str) -> Tuple[WindowEntry, ...]:
     функция модуля журнала, а не метод: класс журнала на пороге бюджета (``class_budget``)."""
     turn = log._turns.get(turn_id)
     return tuple(e for e in turn.entries if e.role == TOOL) if turn is not None else ()
+
+
+def action_ended(log: TurnLog, ref: str, status: str, reason: Optional[str] = None) -> bool:
+    """Действие шло (исход ``pending``), и его владелец сообщил конец событием своего запроса ``ref`` - id из поля
+    ``knowledge.OWNER_REQUEST_FIELD`` данных исхода (клип Химеры: запрос звука, rob_box_project#5748). Запись действия
+    в окне заменяется итогом на месте, как у позднего итога (:meth:`TurnLog.late`): ``done`` - доиграл, ``cancelled`` -
+    оборвали, ``rejected`` - не вышло; наблюдатель исходов итог получает. Слов об итоге нет: звук и его обрыв человек
+    слышит сам, а модель на следующем ходу видит правду. Эпоху журнал не спрашивает: «стоп» посреди клипа начинает
+    новую эпоху, а запись о клипе закрыть всё равно надо. Идущего действия с таким запросом нет (чужой звук, конец уже
+    записан, ход выпал из окна, новая сессия) - ``False``. Свободная функция, как :func:`results_of`: класс журнала
+    на пороге бюджета."""
+    if not ref:
+        return False
+    for _, _, before in tuple(log._actions.values()):
+        if before.status == "pending" and before.data.get(kn.OWNER_REQUEST_FIELD) == ref:
+            return log.late(_ended(before, status, reason), lambda _before: None)
+    return False
+
+
+def _ended(before: ActionResult, status: str, reason: Optional[str]) -> ActionResult:
+    """Итог действия, что шло: данные вызова те же, а копии статуса и причины, которые тул сам положил в данные
+    (``status: pending``, ``reason: started``), - по итогу: запись окна не называет двух разных статусов."""
+    data = dict(before.data)
+    for key, value in (("status", status), ("reason", reason or "")):
+        if key in data:
+            data[key] = value
+    return replace(before, status=status, reason=reason, data=MappingProxyType(data))
 
 
 def note_started(log: TurnLog, speech_id: str) -> None:

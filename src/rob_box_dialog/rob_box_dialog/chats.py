@@ -371,6 +371,14 @@ class ChatTurns:
                 return said
         return ""
 
+    def action_ended(self, ref: str, status: str, reason: Optional[str] = None) -> bool:
+        """Действие на роботе, что шло по просьбе чата (клип Химеры), кончилось - событие его владельца с запросом
+        ``ref``: запись «идёт» закрывается в окне того чата, что его просил (``turn_log.action_ended``,
+        rob_box_project#5748). Просил не чат - ``False``."""
+        from rob_box_dialog.turn_log import action_ended  # noqa: PLC0415
+
+        return any([action_ended(engine.log, ref, status, reason) for engine in self._engaged()])
+
     def _engaged(self) -> list:
         """Движки чатов копией: ``set_music`` и ``performance_ended`` зовут ROS-колбэки музыки и ``block_end``, а
         :meth:`engine` добавляет чат из колбэка реплик — при многопоточном исполнителе обход самого словаря упал бы

@@ -26,7 +26,7 @@ from rob_box_dialog_msgs.msg import SoundEvent, SpeechEvent
 from rob_box_dialog_host.tts_voice_registry import (gender_of, known_provider, role_voices_for, tts_context_fields,
                                                     voices_for)
 
-from . import perform_ask
+from . import clip_end, perform_ask
 from rob_box_dialog_host.music_player_state import parse_music_event
 from .perform_host import TICK_S, PerformHost
 from .plan_tools import PlanToolExecutor
@@ -201,11 +201,13 @@ def on_speech(node: Any, msg: SpeechEvent) -> None:
 
 
 def on_sound(node: Any, msg: SoundEvent) -> None:
+    """``SoundEvent`` владельца звука: снимку плана - занят ли звук, журналу хода - конец клипа, что шёл (#5748)."""
+    kind = _SOUND_KINDS.get(int(msg.kind), "")
     planner = _planner(node)
-    if planner is None:
-        return
-    planner.state.on_sound(_SOUND_KINDS.get(int(msg.kind), ""), msg.request_id)
-    planner.changed()
+    if planner is not None:
+        planner.state.on_sound(kind, msg.request_id)
+        planner.changed()
+    clip_end.on_sound(node, kind, msg.request_id, msg.reason)
 
 
 def on_music(node: Any, snapshot: Any) -> None:
