@@ -112,10 +112,13 @@ describe("проводка в сцене мостика", () => {
     .map((line) => line.replace(/\/\/.*$/, ""))
     .join("\n");
 
-  it("все три крыла подняты над полом, когда собраны и поставлены", () => {
-    expect(bridge).toMatch(/for \(const wing of \[tars1Panel\.mesh, tars2Panel\.mesh, mindPanel\.object\]\) liftOverFloor\(wing\);/);
+  it("все крылья (и экран задания личности на правом) подняты над полом, когда собраны и поставлены", () => {
+    expect(bridge).toMatch(
+      /for \(const wing of \[tars1Panel\.mesh, tars2Panel\.mesh, mindPanel\.object, taskDraftPanel\.object\]\) liftOverFloor\(wing\);/
+    );
     const lift = bridge.indexOf("liftOverFloor(wing)");
     expect(lift).toBeGreaterThan(bridge.indexOf("scene.add(mindPanel.object);"));
+    expect(lift).toBeGreaterThan(bridge.indexOf("scene.add(taskDraftPanel.object);"));
     expect(lift).toBeGreaterThan(bridge.indexOf("scene.add(tars1Panel.mesh);"));
     expect(lift).toBeGreaterThan(bridge.indexOf("scene.add(tars2Panel.mesh);"));
   });
