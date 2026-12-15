@@ -457,7 +457,40 @@ def test_heading_at_the_frame_time_lies_between_the_odometry_messages() -> None:
 
     assert track.at(10.05) == pytest.approx(0.15)
     assert track.at(10.1) == pytest.approx(0.20)
-    assert track.covers(10.1) and not track.covers(10.11)
+
+
+def test_heading_a_little_after_the_last_odometry_message_is_carried_on_at_the_last_turn_rate() -> None:
+    # Робот 14.12.2026: и одометрия, и кадр камеры приходят через 0.13 с после своего штампа — последнее сообщение
+    # одометрии старше снимка на 0–0.1 с. Ждать следующего — держать каждое обнаружение лишний кадр.
+    turning = tag_gate.YawTrack()
+    turning.add(10.0, 0.10)
+    turning.add(10.1, 0.20)  # 1 рад/с
+    standing_still = tag_gate.YawTrack()
+    standing_still.add(10.0, 0.30)
+    standing_still.add(10.1, 0.30)
+    single = tag_gate.YawTrack()
+    single.add(10.1, 0.30)
+
+    assert turning.at(10.18) == pytest.approx(0.28)
+    assert standing_still.at(10.18) == pytest.approx(0.30)
+    assert single.at(10.18) == pytest.approx(0.30)  # скорости взять неоткуда — курс последнего сообщения
+
+
+def test_heading_is_carried_on_across_the_180_degree_seam() -> None:
+    track = tag_gate.YawTrack()
+    track.add(0.0, math.radians(179.0))
+    track.add(0.1, math.radians(-179.0))  # +2° за 0.1 с через шов
+
+    assert abs(tag_gate.angle_between(track.at(0.15), math.radians(-178.0))) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_heading_is_not_carried_on_across_a_gap_in_the_odometry() -> None:
+    # Между двумя последними сообщениями — секунда тишины: «скорость поворота» по ним — не скорость.
+    track = tag_gate.YawTrack()
+    track.add(10.0, 0.0)
+    track.add(11.0, 1.0)
+
+    assert track.at(11.1) == pytest.approx(1.0)
 
 
 def test_heading_is_interpolated_across_the_180_degree_seam() -> None:
@@ -472,12 +505,12 @@ def test_heading_far_from_the_odometry_in_time_is_not_a_heading() -> None:
     track = tag_gate.YawTrack()
     assert track.at(1.0) is None
     track.add(10.0, 0.1)
-    track.add(10.1, 0.2)
+    track.add(10.1, 0.1)
 
-    assert track.at(10.1 + tag_gate.POSE_YAW_REACH_S) == pytest.approx(0.2)  # одометрия чуть отстала от снимка
-    assert track.at(10.2 + tag_gate.POSE_YAW_REACH_S) is None
-    assert track.at(10.0 - tag_gate.POSE_YAW_REACH_S) == pytest.approx(0.1)
-    assert track.at(9.9 - tag_gate.POSE_YAW_REACH_S) is None
+    assert track.at(10.09 + tag_gate.POSE_YAW_REACH_S) == pytest.approx(0.1)  # одометрия отстала от снимка
+    assert track.at(10.11 + tag_gate.POSE_YAW_REACH_S) is None  # одометрия встала: курса на этот момент нет
+    assert track.at(10.01 - tag_gate.POSE_YAW_REACH_S) == pytest.approx(0.1)
+    assert track.at(9.99 - tag_gate.POSE_YAW_REACH_S) is None
 
 
 def test_heading_history_is_short_and_restarts_when_the_clock_goes_back() -> None:
@@ -766,20 +799,26 @@ def test_relay_does_not_pause_when_the_pose_is_already_there(rig) -> None:
     assert sent(rig) == [message]
 
 
-def test_relay_holds_a_detection_until_its_tag_pose_and_the_odometry_of_its_time_arrive(rig) -> None:
+def test_relay_holds_a_detection_until_its_tag_pose_arrives(rig) -> None:
     frame(rig, 10.0)
     message = Array([21], stamp=10.2)
+    rig.taps["/odom"].queue.append(odom_message(10.1))  # одометрия старше снимка на период — как на роботе
     rig.node.subscriptions["/detections"](message)
     assert sent(rig) == []
 
     rig.taps["/tf"].queue.append(tag_tf(10.2))
     rig.relay.tick()
-    assert sent(rig) == []  # поза есть, а одометрия ещё старше снимка
+    assert sent(rig) == [message]
 
-    rig.taps["/odom"].queue.append(odom_message(10.19))
-    rig.relay.tick()
+
+def test_relay_holds_a_detection_until_the_odometry_comes_near_its_time(rig) -> None:
+    frame(rig, 10.0)
+    message = Array([21], stamp=10.0 + tag_gate.POSE_YAW_REACH_S + 0.1)  # одометрия отстала дальше, чем можно продлить
+    rig.taps["/tf"].queue.append(tag_tf(message.header.stamp))
+    rig.node.subscriptions["/detections"](message)
     assert sent(rig) == []
-    rig.taps["/odom"].queue.append(odom_message(10.29))
+
+    rig.taps["/odom"].queue.append(odom_message(10.2))
     rig.relay.tick()
     assert sent(rig) == [message]
 
