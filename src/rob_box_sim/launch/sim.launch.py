@@ -192,6 +192,13 @@ def generate_launch_description():
         }],
         condition=IfCondition(LaunchConfiguration("ceiling_camera")),
     )
+    # Раскладка меток потолка мира темой /ceiling_tags/layout для консоли и шлема (#5888). Файла рядом с миром нет —
+    # процесс пишет строку и выходит.
+    ceiling_tags_layout = ExecuteProcess(
+        cmd=["python3", "-m", "rob_box_sim.ceiling_tags_layout", "--world", world],
+        output="screen",
+        condition=IfCondition(LaunchConfiguration("ceiling_camera")),
+    )
 
     # HIL: сырой /clock Gazebo (1 кГц) уходит в /sim/clock_raw, а в /clock — только
     # прореженный clock_relay (по умолчанию 100 Гц sim). Мосту sim time не нужен: иначе его
@@ -323,6 +330,7 @@ def generate_launch_description():
         bridge_camera_hil,
         camera_stream,
         bridge_ceiling_camera,
+        ceiling_tags_layout,
         bridge_hil,
         clock_relay,
         sim_rsp,
