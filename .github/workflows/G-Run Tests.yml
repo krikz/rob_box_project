@@ -856,7 +856,7 @@ jobs:
   # Отдельное задание, а не блок в unit-tests: пакет - чистый Python (ADR-0149), colcon build ему не
   # нужен. До 13.12.2026 его тесты шли внутри «Unit Tests (ROS2 Humble)»: 107 с из 253 с шага тестов, и
   # то задание было самым долгим в PR - 373 с при 257 с у следующего (#5628). Из соседей тестам нужны
-  # исходники rob_box_mcp_tools и rob_box_core: их из checkout'а подключают test_theme.py и скрипт.
+  # исходники rob_box_mcp_tools (их подключает test_theme.py) и ядро - пакетом по пину (#4932 шаг 1).
   # ROS-окружение здесь не подключается: без него нет и плагинов pytest из apt-пакетов ROS. Вся логика -
   # в scripts/testing/run_music_unit_tests.sh, локально запускается тем же скриптом.
   # Что задание есть, а в unit-tests пакет второй раз не идёт, сверяет
@@ -875,6 +875,10 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Dialog core from the Dockerfile pin
+        # #4932 шаг 1: rob_box_music и rob_box_core - пакеты ядра; код - пакет пина, тесты - из чекаута.
+        run: bash scripts/testing/install_dialog_core.sh
 
       - name: Run rob_box_music tests
         run: |
