@@ -99,6 +99,16 @@ PACKAGES_UP_TO_RE = re.compile(
     r"--packages-up-to[ \t]+(?P<pkgs>(?:rob_box_\w+[ \t]+)*rob_box_\w+)(?=[ \t]*\\)",
     re.MULTILINE,
 )
+PACKAGES_SKIP_RE = re.compile(
+    r"--packages-skip[ \t]+(?P<pkgs>(?:rob_box_\w+[ \t]+)*rob_box_\w+)(?=[ \t]*\\)",
+    re.MULTILINE,
+)
+#: Копия ядра диалога в монорепо (#4932 шаг 1): в Unit Tests её не собирают и не тестируют - ядро ставится пакетом
+#: по пину Dockerfile голоса (scripts/testing/install_dialog_core.sh), его тесты гоняет CI krikz/rob_box_dialog_core.
+#: Собранная копия легла бы в install/ и перекрыла бы пакет пина - поэтому каждый из них обязан быть в --packages-skip.
+CORE_PACKAGES = frozenset({
+    "rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_harness", "rob_box_llm", "rob_box_music",
+})
 PYTEST_HEADER_RE = re.compile(
     r"===\s*pytest:\s*(?P<pkg>rob_box_\w+)\s*\([^)]*\)\s*==="
 )
@@ -108,6 +118,12 @@ COLCON_HEADER_RE = re.compile(
 PER_FILE_HEADER_RE = re.compile(
     r"---\s*(?P<pkg>rob_box_\w+):\s+\S+\s*---"
 )
+
+
+def parse_skipped() -> set[str]:
+    """Пакеты из --packages-skip первой сборки Unit Tests (копия ядра, #4932 шаг 1)."""
+    m = PACKAGES_SKIP_RE.search(WORKFLOW.read_text(encoding="utf-8"))
+    return {tok for tok in m.group("pkgs").split() if tok.startswith("rob_box_")} if m else set()
 
 
 def parse_workflow() -> tuple[set[str], set[str]]:
@@ -153,7 +169,6 @@ def main() -> int:
     # for CI.
     EXPECTED = {
         "rob_box_animations",
-        "rob_box_core",
         "rob_box_nav_common",
         "rob_box_perception",
         "rob_box_quest",
@@ -170,7 +185,14 @@ def main() -> int:
         if pkg not in run:
             problems.append(f"{pkg}: built but no pytest/colcon header")
 
-    other = sorted(set(pkgs) - EXPECTED)
+    skipped_core = parse_skipped()
+    for pkg in sorted(CORE_PACKAGES):
+        if pkg in built:
+            problems.append(f"{pkg}: ядро диалога в --packages-up-to - копию собирать нельзя (#4932)")
+        if pkg not in skipped_core:
+            problems.append(f"{pkg}: ядро диалога не в --packages-skip - копия перекрыла бы пакет пина (#4932)")
+
+    other = sorted(set(pkgs) - EXPECTED - CORE_PACKAGES)
     if other:
         print(
             f"\nℹ️  packages present but NOT in EXPECTED (out of #2232 scope): {other}",
