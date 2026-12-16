@@ -2026,7 +2026,7 @@
       "event_source": "",
       "name": "read_logs",
       "telegram_visible": true,
-      "description": "Получить логи конкретной ROS2-ноды или контейнера. Используй когда нужно посмотреть почему нода не работает ('покажи логи stt_node', 'что в логах voice-assistant').",
+      "description": "Прочитать логи (журнал) контейнера или ROS2-ноды из Loki: свежие строки за последние minutes минут, contains - только строки с этими словами. Звать на 'покажи логи stt_node', 'что в логах voice-assistant за 10 минут', 'почему ты меня не услышал - глянь в логах' (node='voice-assistant', contains='operator-вейка', minutes=15). Где что: голос, STT, слова вызова, Личность, mcp_server - контейнер voice-assistant; ТАРС - avatar-supervisor; навигация - nav2; лица - vision-face. Отказ с known_containers - такого имени нет: повтори с именем из списка. Строки пересказывай коротко, не зачитывай подряд.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -2045,6 +2045,14 @@
           "limit": {
             "type": "integer",
             "description": "Максимум строк (по умолчанию и не больше 30)."
+          },
+          "minutes": {
+            "type": "integer",
+            "description": "За сколько последних минут читать (по умолчанию 5, не больше 60). Только для loki."
+          },
+          "contains": {
+            "type": "string",
+            "description": "Только строки, где есть все эти слова (через пробел, без учёта регистра): 'operator-вейка', 'error', 'personality_task'. Только для loki."
           }
         },
         "required": [
@@ -2056,7 +2064,9 @@
         "params": [
           "node",
           "source",
-          "limit"
+          "limit",
+          "minutes",
+          "contains"
         ],
         "required": [
           "node"
