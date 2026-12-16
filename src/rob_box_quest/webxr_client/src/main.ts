@@ -1115,7 +1115,9 @@ export function bootstrap(opts: BootstrapOptions): {
         const ok = sendCmd({
           cmd: "set_voice",
           ts_ms: Date.now(),
-          voice_id: voiceId
+          voice_id: voiceId,
+          // Чей голос (#5827, ядро 0.7.84): робот различает голоса агентов — агент явно; нет — поля нет, как раньше.
+          ...(ttsState.agentsSupported ? { agent: ttsState.agent } : {})
         });
         if (!ok) return;
         // Лочим UI до ack/nack — второй set_voice до ответа не отправить.
