@@ -50,6 +50,7 @@ const VOICES: VoiceInfo[] = Array.from({ length: 8 }, (_, index) => ({
   voice_id: `voice${index}`,
   display_name: `Голос ${index}`,
   language: "ru-RU",
+  gender: "female",
   provider: "yandex"
 }));
 
