@@ -42,6 +42,25 @@ export function ttsEmptyText(state: Pick<TtsPickerState, "listUnavailable">): st
 export const TTS_MENU_TITLE = "ГОЛОС РОБОТА";
 
 /**
+ * Чей голос меняем (слово владельца 15.12 22:51Z: «я хочу сам менять голос тарсу и личности»): личности (`personality`
+ * — она говорит с людьми у робота) или ТАРС (`operator` — он отвечает оператору). Имена — как у ядра
+ * (`set_voice.agent`, `voice_set_ack.agent`; голос ТАРС — `voice_list.operator_voice`).
+ */
+export type VoiceAgent = "personality" | "operator";
+
+/** Подписи агентов в меню. */
+export const VOICE_AGENT_WORDS: Readonly<Record<VoiceAgent, string>> = { personality: "ЛИЧНОСТЬ", operator: "ТАРС" };
+
+/** Заголовок меню, когда робот различает голоса агентов: чей голос выбирают. */
+const VOICE_AGENT_TITLES: Readonly<Record<VoiceAgent, string>> = {
+  personality: "ГОЛОС ЛИЧНОСТИ",
+  operator: "ГОЛОС ТАРС"
+};
+
+/** ТАРС своего голоса не выбирал — говорит голосом личности. */
+export const OPERATOR_VOICE_INHERITED = "как у личности";
+
+/**
  * Причины отказа сервера по-русски (issue #5827). Коды — из `voice_set_nack` и `preview_voice_error`
  * (ws_server.py, quest_node.py). Неизвестный код показывается как есть: выдумывать объяснение нельзя.
  */
@@ -119,6 +138,15 @@ export interface TtsPickerState {
    * источник пропал. null — список есть либо пуст у самого провайдера.
    */
   listUnavailable: string | null;
+  /** Чей голос меняем сейчас. Пока робот голоса агентов не различает — всегда личность. */
+  agent: VoiceAgent;
+  /**
+   * Робот различает голоса агентов: в `voice_list` есть поле `operator_voice` (пусть и null). Нет поля — старый робот:
+   * переключателя нет, голос один на двоих, как раньше.
+   */
+  agentsSupported: boolean;
+  /** Голос ТАРС (`voice_list.operator_voice`, ack с `agent: operator`); null — ТАРС говорит голосом личности. */
+  operatorVoiceId: string | null;
 }
 
 export const INITIAL_TTS_PICKER_STATE: TtsPickerState = Object.freeze({
@@ -131,13 +159,18 @@ export const INITIAL_TTS_PICKER_STATE: TtsPickerState = Object.freeze({
   applyingVoiceId: null,
   preview: null,
   error: null,
-  listUnavailable: null
+  listUnavailable: null,
+  agent: "personality",
+  agentsSupported: false,
+  operatorVoiceId: null
 });
 
 export type TtsPickerAction =
   | { kind: "open" }
   | { kind: "close" }
   | { kind: "select"; voiceId: string }
+  /** Переключатель «ЛИЧНОСТЬ | ТАРС»: чей голос меняем. */
+  | { kind: "agent"; agent: VoiceAgent }
   /** Листание списка: +1 / −1 страницы (за границы не уходит). */
   | { kind: "page"; delta: number }
   | {
@@ -147,9 +180,15 @@ export type TtsPickerAction =
       activeProvider?: string | null;
       /** `voice_list.error`: списка нет не из-за провайдера (issue #5831). */
       error?: string | null;
+      /**
+       * `voice_list.operator_voice`: голос ТАРС (null — голосом личности). `undefined` — поля нет: робот голоса
+       * агентов не различает.
+       */
+      operatorVoice?: string | null;
     }
   | { kind: "apply_sent"; voiceId: string }
-  | { kind: "voice_set_ack"; voiceId: string; preset?: VoicePreset }
+  /** `agent` — эхо из запроса; нет — личность (старый робот его не шлёт). */
+  | { kind: "voice_set_ack"; voiceId: string; preset?: VoicePreset; agent?: VoiceAgent }
   | { kind: "voice_set_nack"; voiceId?: string | null; reason: string; available?: ReadonlyArray<string> }
   | { kind: "preview_sent"; requestId: string; voiceId: string }
   | { kind: "preview_audio"; requestId: string; seq: number; total: number }
@@ -191,11 +230,22 @@ export function ttsPickerReducer(state: TtsPickerState, action: TtsPickerAction)
       return { ...state, selectedVoiceId: action.voiceId, error: null };
     }
 
+    case "agent": {
+      if (!isInteractive(state) || !state.agentsSupported || state.agent === action.agent) return state;
+      const next = { ...state, agent: action.agent, selectedVoiceId: null, error: null };
+      // Список открывается на странице с голосом выбранного агента, как при открытии меню.
+      return { ...next, page: pageOfVoice(state.voices, agentVoiceId(next)) };
+    }
+
     case "voice_list": {
       const voices = [...action.voices];
       // Пустая строка от консоли — «не знаю», а не имя: прежнее знание ею не затираем.
       const activeVoice = action.activeVoice || null;
       const activeProvider = action.activeProvider || null;
+      // Поле `operator_voice` есть (пусть null) — робот различает голоса агентов; нет — переключателя нет.
+      const agentsSupported = action.operatorVoice !== undefined;
+      const operatorVoiceId = agentsSupported ? action.operatorVoice || null : null;
+      const agent: VoiceAgent = agentsSupported ? state.agent : "personality";
       // Сервер прислал список — выбор оператора оставляем, только если
       // такой голос в новом списке ещё существует.
       const selected =
@@ -203,6 +253,7 @@ export function ttsPickerReducer(state: TtsPickerState, action: TtsPickerAction)
           ? state.selectedVoiceId
           : null;
       const current = activeVoice ?? state.currentVoiceId;
+      const shownVoice = agentVoiceId({ agent, currentVoiceId: current, operatorVoiceId });
       return {
         ...state,
         phase: voices.length === 0 ? "empty" : "ready",
@@ -210,12 +261,15 @@ export function ttsPickerReducer(state: TtsPickerState, action: TtsPickerAction)
         // Список пришёл после открытия меню — показываем страницу с голосом, которым робот говорит сейчас: на
         // странице пять строк, и иначе он мог бы оказаться за листанием (issue #5827). Список обновился, пока
         // оператор листает, — его страницу не трогаем, только не даём ей уехать за конец списка.
-        page: state.phase === "loading" ? pageOfVoice(voices, current) : clampPage(state.page, voices.length),
+        page: state.phase === "loading" ? pageOfVoice(voices, shownVoice) : clampPage(state.page, voices.length),
         currentVoiceId: current,
         activeProvider: activeProvider ?? state.activeProvider,
         selectedVoiceId: selected,
         error: null,
-        listUnavailable: voices.length === 0 && action.error ? action.error : null
+        listUnavailable: voices.length === 0 && action.error ? action.error : null,
+        agent,
+        agentsSupported,
+        operatorVoiceId
       };
     }
 
@@ -224,6 +278,9 @@ export function ttsPickerReducer(state: TtsPickerState, action: TtsPickerAction)
       return { ...state, applyingVoiceId: action.voiceId, error: null };
 
     case "voice_set_ack":
+      if (action.agent === "operator") {
+        return { ...state, applyingVoiceId: null, operatorVoiceId: action.voiceId, selectedVoiceId: null, error: null };
+      }
       return {
         ...state,
         applyingVoiceId: null,
@@ -295,7 +352,10 @@ export function ttsPickerReducer(state: TtsPickerState, action: TtsPickerAction)
         applyingVoiceId: null,
         preview: null,
         error: null,
-        listUnavailable: null
+        listUnavailable: null,
+        // Различает ли робот голоса агентов и какой у ТАРС — скажет следующий список; чей голос меняли — помним.
+        agentsSupported: false,
+        operatorVoiceId: null
       };
 
     default:
@@ -306,6 +366,14 @@ export function ttsPickerReducer(state: TtsPickerState, action: TtsPickerAction)
 /** Сколько всего страниц в списке (минимум одна, даже если он пуст). */
 export function pageCount(voiceCount: number): number {
   return Math.max(1, Math.ceil(voiceCount / PAGE_SIZE));
+}
+
+/**
+ * Голос, которым говорит выбранный агент: у личности — активный голос робота, у ТАРС — свой, а не выбран — голос
+ * личности (ТАРС тогда говорит им). null — сервер ещё не сказал.
+ */
+export function agentVoiceId(state: Pick<TtsPickerState, "agent" | "currentVoiceId" | "operatorVoiceId">): string | null {
+  return state.agent === "operator" ? state.operatorVoiceId ?? state.currentVoiceId : state.currentVoiceId;
 }
 
 function clampPage(page: number, voiceCount: number): number {
@@ -339,6 +407,8 @@ export type TtsPickerTarget =
   | { kind: "apply" }
   | { kind: "stop" }
   | { kind: "close" }
+  /** Переключатель «ЛИЧНОСТЬ | ТАРС» в заголовке меню. */
+  | { kind: "agent"; agent: VoiceAgent }
   /** Постоянная «вкладка» в сцене: открыть/закрыть меню (доступна в VR). */
   | { kind: "launch" };
 
@@ -348,6 +418,10 @@ export function selectTargetId(voiceId: string): string {
 
 export function previewTargetId(voiceId: string): string {
   return `${TTS_TARGET_PREFIX}preview:${voiceId}`;
+}
+
+export function agentTargetId(agent: VoiceAgent): string {
+  return `${TTS_TARGET_PREFIX}agent:${agent}`;
 }
 
 export const PREV_PAGE_TARGET_ID = `${TTS_TARGET_PREFIX}page:prev`;
@@ -370,6 +444,9 @@ export function parseTtsTargetId(id: string): TtsPickerTarget | null {
   if (rest === "stop") return { kind: "stop" };
   if (rest === "close") return { kind: "close" };
   if (rest === "launch") return { kind: "launch" };
+  if (rest === "agent:personality" || rest === "agent:operator") {
+    return { kind: "agent", agent: rest.slice("agent:".length) as VoiceAgent };
+  }
   if (rest.startsWith("voice:")) {
     const voiceId = rest.slice("voice:".length);
     return voiceId ? { kind: "select", voiceId } : null;
@@ -446,7 +523,7 @@ export function ttsRowViews(state: TtsPickerState): TtsRowView[] {
     voiceId: v.voice_id,
     title: `${v.display_name || v.voice_id}${v.language ? ` · ${v.language}` : ""}`,
     subtitle: rowSubtitle(v),
-    current: state.currentVoiceId === v.voice_id,
+    current: agentVoiceId(state) === v.voice_id,
     selected: state.selectedVoiceId === v.voice_id,
     previewing: state.preview?.voiceId === v.voice_id && !state.preview.done
   }));
@@ -473,12 +550,31 @@ function rowSubtitle(v: VoiceInfo): string {
  * выдуманного значения (тот же принцип, что в status HUD).
  */
 export function ttsHeaderText(state: TtsPickerState): string {
-  if (state.applyingVoiceId !== null) return `ПРИМЕНЯЮ: ${state.applyingVoiceId}…`;
-  if (state.phase === "loading") return `${TTS_MENU_TITLE} · загрузка…`;
-  if (state.phase === "empty") return `${TTS_MENU_TITLE} · —`;
+  const title = state.agentsSupported ? VOICE_AGENT_TITLES[state.agent] : TTS_MENU_TITLE;
+  if (state.applyingVoiceId !== null) {
+    const whose = state.agentsSupported ? ` ${VOICE_AGENT_WORDS[state.agent]}` : "";
+    return `ПРИМЕНЯЮ${whose}: ${state.applyingVoiceId}…`;
+  }
+  if (state.phase === "loading") return `${title} · загрузка…`;
+  if (state.phase === "empty") return `${title} · —`;
   const provider = state.activeProvider ?? "—";
-  const current = state.currentVoiceId ?? "—";
-  return `${TTS_MENU_TITLE} · ${provider} · сейчас: ${current}`;
+  return `${title} · ${provider} · сейчас: ${agentVoiceText(state)}`;
+}
+
+/** Чем говорит агент сейчас, для заголовка и переключателя: имя голоса, у ТАРС без своего — «как у личности». */
+export function agentVoiceText(state: Pick<TtsPickerState, "agent" | "currentVoiceId" | "operatorVoiceId">): string {
+  if (state.agent === "operator" && state.operatorVoiceId === null) return OPERATOR_VOICE_INHERITED;
+  return agentVoiceId(state) ?? "—";
+}
+
+/** Плашки переключателя «ЛИЧНОСТЬ | ТАРС»: подпись (агент и его голос) и какая выбрана. Робот не различает — пусто. */
+export function ttsAgentViews(state: TtsPickerState): { agent: VoiceAgent; text: string; active: boolean }[] {
+  if (!state.agentsSupported) return [];
+  return (["personality", "operator"] as const).map((agent) => ({
+    agent,
+    text: `${VOICE_AGENT_WORDS[agent]} · ${agentVoiceText({ ...state, agent })}`,
+    active: state.agent === agent
+  }));
 }
 
 /**
@@ -487,6 +583,8 @@ export function ttsHeaderText(state: TtsPickerState): string {
  */
 export function ttsFooterText(state: TtsPickerState): { text: string; level: "ok" | "warn" | "bad" } {
   if (state.error) return { text: state.error, level: "bad" };
+  // Робот различает голоса агентов — заголовка нет (на его месте переключатель «ЛИЧНОСТЬ | ТАРС»): «применяю» — здесь.
+  if (state.agentsSupported && state.applyingVoiceId !== null) return { text: ttsHeaderText(state), level: "warn" };
   const p = state.preview;
   if (p) {
     if (p.done) return { text: `прослушан: ${p.voiceId}`, level: "ok" };
@@ -496,6 +594,9 @@ export function ttsFooterText(state: TtsPickerState): { text: string; level: "ok
   if (state.phase === "empty") return { text: ttsEmptyText(state), level: "warn" };
   if (state.phase === "loading") return { text: "жду список голосов от робота…", level: "warn" };
   if (state.selectedVoiceId) return { text: `выбран ${state.selectedVoiceId} — нажмите ПРИМЕНИТЬ`, level: "ok" };
+  if (state.agentsSupported && state.agent === "operator" && state.operatorVoiceId === null) {
+    return { text: "ТАРС говорит голосом личности — выберите ему свой", level: "ok" };
+  }
   const page = ttsPageInfo(state);
   if (page.total > PAGE_SIZE) {
     // Явно говорим, что список длиннее экрана: без этого оператор
