@@ -1004,6 +1004,9 @@ class MoveDirectionTool(MCPTool):
         self.twist_locks = TwistMuxLocks(node)
         # #5632: цель «вперёд на метр» тоже снимают следующей; срок у неё прежний, постоянный.
         self.goal_watch = nav_goal_watch(node)
+        # #5379: сторож локализации снимает и «вперёд на метр» — тул говорит «потерял, где нахожусь на карте», а не
+        # «движение отменили». Фразы без точки — ключи класса motion.rejected.localization_* (ядро 0.7.87, core#119).
+        self.localization_watch = LocalizationWatch(node)
         # #5160: тот же сеанс TF, что у «где ты» (mcp_server.map_pose_source).
         # Без него — свой на один запрос: постоянный слушатель /tf в этой ноде
         # жёг ~45 % CPU (map_pose.py).
@@ -1087,6 +1090,7 @@ class MoveDirectionTool(MCPTool):
             frame_id=frame_id,
             timeout=60.0,
             halt=self.controller_halt,
+            localization=getattr(self, "localization_watch", None),
             watch=getattr(self, "goal_watch", None),
         )
         if result.success:
