@@ -1961,6 +1961,10 @@ class QuestNode(Node):
         self._alone_mode_sub = self.create_subscription(
             String, "/avatar/alone_mode", self._tars_status.on_alone_mode, _tars_latched
         )
+        # У Личности свой режим «наедине» (dialog_node, та же форма) — шлем пишет его в строке «рядом» на ТАРС 1.
+        self._personality_alone_sub = self.create_subscription(
+            String, "/dialog/alone_mode", self._tars_status.on_personality_alone, _tars_latched
+        )
         self._tars_status_timer = self.create_timer(1.0, self._tars_status.on_timer)
         # issue #5698 — сохранённые точки навигации на карте мостика: реестр активной карты приходит
         # «защёлкнутой» темой (издатель повторяет её раз в 5 с) и уходит клиентам событием nav_waypoints.

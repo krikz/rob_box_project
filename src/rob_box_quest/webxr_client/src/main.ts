@@ -67,7 +67,14 @@ import { createToast, type Toast } from "./ui/toast";
 import { formatClock } from "./state/tars1_layout";
 import { floorsLine, linkWord, modeTitle, pttTitle } from "./state/bridge_words";
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
-import { ALONE_OFF, aloneTransitionText, aloneWakeText, parseAloneMode, type AloneMode } from "./state/alone_mode";
+import {
+  ALONE_OFF,
+  aloneNearbyText,
+  aloneTransitionText,
+  aloneWakeText,
+  parseAloneMode,
+  type AloneMode
+} from "./state/alone_mode";
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
 import { parseTaskDraft } from "./state/task_draft";
@@ -961,12 +968,15 @@ export function bootstrap(opts: BootstrapOptions): {
   let tarsStatus: TarsStatusFields = {};
   // #5972: режим «наедине» (ТАРС слушает фразы шлема без позывного) — тоже из tars_status.
   let aloneMode: AloneMode = ALONE_OFF;
+  // #5972: режим «наедине» Личности (отвечает людям у робота без вейка) — строка «рядом».
+  let personalityAlone: AloneMode = ALONE_OFF;
   function syncTarsInfo(): void {
     const sup = supervisorState;
     bridge.tars1Panel.setInfo({
       ...tarsStatus,
       // Пока режим «наедине» включён, позывной не нужен — строка «зовут» говорит об этом вместо списка слов.
       wake: aloneWakeText(aloneMode, formatClock) ?? tarsStatus.wake,
+      nearby: aloneNearbyText(tarsStatus.nearby, personalityAlone, formatClock),
       link: linkWord(tarsLinkText),
       floor: sup
         ? floorsLine(floorLabel(sup, "teleop", supervisorMyClientId), floorLabel(sup, "voice", supervisorMyClientId))
@@ -1950,6 +1960,7 @@ export function bootstrap(opts: BootstrapOptions): {
           if (tarsStatusEvent !== null) {
             tarsStatus = tarsStatusEvent;
             noteAloneMode(parseAloneMode(event) ?? ALONE_OFF);
+            personalityAlone = parseAloneMode(event, "personality_alone") ?? ALONE_OFF;
             syncTarsInfo();
             return;
           }
