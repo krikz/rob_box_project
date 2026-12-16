@@ -16,7 +16,9 @@ import pytest
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog.address import VOICE, Addressed
 from rob_box_dialog.command import Command, parse
-from rob_box_dialog.turn import Answer, ChainRun, TurnDeadline, _Turn, may_pass, settle, task_goes_on
+from rob_box_dialog.tools_view import motion_named
+from rob_box_dialog.turn import (Answer, ChainRun, TurnDeadline, _Turn, mark_task, may_pass, settle, slice_text,
+                                 task_goes_on)
 from stop_stand import Ports, engine_for, trip  # noqa: E402
 
 TASK = ("Задание от оператора: РОЛЬ: ты кот Бегемот. ШАГИ: объезжай точки этажа, находи людей и каждому говори "
@@ -148,3 +150,65 @@ def test_task_goes_on_only_for_the_latest_task():
     old = ChainRun(_Turn("t1", 0, TASK, "operator", TurnDeadline(10.0), task_gen=1))
     new = ChainRun(_Turn("t2", 0, TASK, "operator", TurnDeadline(10.0), task_gen=2))
     assert not task_goes_on(engine, old) and task_goes_on(engine, new)
+
+
+# --- срез хода продолжения - по словам задания: «объезжай точки» открывает тулы движения и в продолжении -----------
+
+
+def offered(ports):
+    """Тулы среза каждого хода модели по порядку."""
+    return [tools for _messages, tools in ports.asked]
+
+
+def test_the_continuation_slice_has_the_trips_the_task_asked_for():
+    """Пометка кода ``TASK_NOTE`` глагола езды не несёт: с итогом «Готово. Доехал: …» продолжение ехать не могло."""
+    ports, _ = run(TASK, "operator", [route("столовая", "библиотека"), route("холл", "вахта"), done()])
+    task, first, second = offered(ports)
+    assert "navigate_to_waypoint" in task
+    assert "navigate_to_waypoint" in first and "navigate_to_waypoint" in second
+    assert not motion_named(asked(ports)[1]), "сама пометка движения не называет - его называет задание"
+
+
+def test_an_amendment_keeps_the_task_words_in_the_slice():
+    ports = _Held([route("столовая", "библиотека"), route("холл", "вахта"), done()])
+
+    async def main():
+        engine = engine_for(ports)
+        await engine.run(Addressed(TASK, "operator"))
+        await ports.reached.wait()
+        await engine.run(Addressed(f"{kn.TASK_AMEND_HEAD} на каждой точке показывай победу.", "operator"))
+        ports.gate.set()
+        await settle(engine)
+        return engine
+
+    engine = asyncio.run(main())
+    assert engine.task_words.startswith(TASK) and engine.task_words.endswith("показывай победу.")
+    amendment = offered(ports)[1]
+    assert "navigate_to_waypoint" in amendment, "уточнение без глагола езды - всё ещё задание объезжать точки"
+
+
+def test_slice_words_of_a_task_turn():
+    note = kn.TASK_NOTE.format(round=1, limit=3, summary="Готово. Доехал: холл.")
+    plain = _Turn("t1", 0, "Робот, привет", "voice", TurnDeadline(10.0))
+    task = _Turn("t2", 0, TASK, "operator", TurnDeadline(10.0), task_text=TASK)
+    going_on = _Turn("t3", 0, note, kn.TASK_SOURCE, TurnDeadline(10.0), task_text=TASK)
+    assert slice_text(plain) == "Робот, привет" and slice_text(task) == TASK
+    assert slice_text(going_on) == f"{TASK}\n{note}"
+
+
+def test_a_new_task_replaces_the_task_words_and_an_amendment_adds_to_them():
+    engine = type("E", (), {"task_gen": 0, "task_words": ""})()
+    lone = _Turn("t0", 0, f"{kn.TASK_AMEND_HEAD} громче.", "operator", TurnDeadline(10.0))
+    mark_task(engine, lone)
+    assert lone.task_text == f"{kn.TASK_AMEND_HEAD} громче.", "уточнять нечего - уточнение и есть задание"
+    first = _Turn("t1", 0, TASK, "operator", TurnDeadline(10.0))
+    mark_task(engine, first)
+    amend = _Turn("t2", 0, f"{kn.TASK_AMEND_HEAD} громче.", "operator", TurnDeadline(10.0))
+    mark_task(engine, amend)
+    assert first.task_text == TASK and amend.task_text == f"{TASK}\n{kn.TASK_AMEND_HEAD} громче."
+    new = _Turn("t3", 0, "Задание от оператора: спой песню.", "operator", TurnDeadline(10.0))
+    mark_task(engine, new)
+    assert new.task_text == engine.task_words == "Задание от оператора: спой песню."
+    voice = _Turn("t4", 0, "Робот, привет", "voice", TurnDeadline(10.0))
+    mark_task(engine, voice)
+    assert voice.task_text == "" and engine.task_gen == 4

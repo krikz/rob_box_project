@@ -835,8 +835,8 @@ TOOL_CLASSES: Mapping[str, str] = MappingProxyType({
     )},
     # долгие операции навигационного стека (Nav2/картирование): тот же дедлайн 120 с и непрерываемость
     **{t: "action.motion" for t in (
-        "continue_mapping", "finish_mapping", "load_map", "move_direction", "navigate_to_coordinates",
-        "navigate_to_waypoint", "optimize_map", "start_mapping", "stop_navigation",
+        "approach_person", "continue_mapping", "finish_mapping", "load_map", "move_direction",
+        "navigate_to_coordinates", "navigate_to_waypoint", "optimize_map", "start_mapping", "stop_navigation",
     )},
     "register_speaker": "action.identity",
     "say": "action.speak_aloud",
@@ -1086,7 +1086,12 @@ MOTION_TURN_STEMS: Tuple[str, ...] = ("поверн", "разверн")
 MOTION_EYES_STEMS: Tuple[str, ...] = ("глаз", "взгляд", "взглян", "голов")
 #: Тулы, двигающие базу по слову человека: без глагола движения в реплике не видны LLM.
 MOVE_DIRECTION_TOOL = "move_direction"
-MOTION_TOOLS: Tuple[str, ...] = (MOVE_DIRECTION_TOOL, "navigate_to_waypoint", "navigate_to_coordinates")
+#: Подъезд к человеку в кадре передней камеры (rob_box_project#6035): «подъедь ко мне», «подойди к Маше». Тоже езда по
+#: глаголу человека («подъед», «подойди» - :data:`MOTION_VERB_STEMS`) и тоже поездка к цели (:data:`CHAIN_TRIP_TOOLS`):
+#: «подъедь к Маше и скажи привет» - вереница, слова звучат по приезде. Итог - в ходе: подъезд - метры, тул укладывается
+#: в срок класса движения (не :data:`LATE_SPOKEN_TOOLS`).
+APPROACH_TOOL = "approach_person"
+MOTION_TOOLS: Tuple[str, ...] = (MOVE_DIRECTION_TOOL, "navigate_to_waypoint", "navigate_to_coordinates", APPROACH_TOOL)
 #: Полная короткая команда после адресации. Она направляет ровно на метр вперёд без выбора цели моделью.
 FORWARD_METER_WORDS = ("вперед", "на", "метр")
 
@@ -1507,21 +1512,25 @@ TOOL_GROUPS: Mapping[str, ToolGroup] = MappingProxyType({
     "navigation": ToolGroup(
         # глаголы движения - таблица ``MOTION_VERB_STEMS`` целиком (rob_box_project#5755: копия отстала, «подъезжай»
         # и «пройди» были глаголом движения, а группу не открывали); рядом - слова о месте и маршруте
-        (*MOTION_VERB_STEMS, *MOTION_TURN_STEMS, "точк", "кухн", "комнат", "маршрут", "где ты", "остановись",
+        (*MOTION_VERB_STEMS, *MOTION_TURN_STEMS, "точк", "кухн", "комнат", "маршрут", "остановись",
          "туда", "сюда",
          # rob_box_project#5524 (стенд HIL 12.12.2026): робот ехал, на «отмени навигацию» срез был без
          # ``stop_navigation``, и модель ответила «я не в пути, моторы стоят». Группу открывает её собственное имя и
          # существительное того, что она делает («отмени поездку»); тулы движения по-прежнему ждут глагола
          # (``tools_view.motion_named``), ``stop_navigation`` в них не входит
          "навигац", "поездк"),
-        ("navigate_to_waypoint", "list_waypoints", "move_direction", "save_waypoint", "stop_navigation",
-         "get_current_pose"),
+        ("navigate_to_waypoint", "list_waypoints", "move_direction", APPROACH_TOOL, "save_waypoint",
+         "stop_navigation"),
         # #4406 (HIL 05.11): «запомни это место как хил-один» без слова «точку» - срез без save_waypoint, модель звала
         # memory_save. Так просит и подсказка list_waypoints («Скажи 'запомни это место как [имя]'»): глагол + предмет
         verbs=WAYPOINT_SAVE_VERBS,
         objects=WAYPOINT_SAVE_OBJECTS,
         forms=MOTION_VERB_FORMS,
     ),
+    # «где ты?» - вопрос о месте на карте, а не езда (rob_box_project#6035): своя группа. В группе навигации место
+    # занял подъезд к человеку (группа - не больше шести тулов), и срез хода с глаголом движения (12 тулов на стенде)
+    # остался тем же по размеру: тулы движения, точки, сохранение, стоп - без позы, ехать она не помогает.
+    "pose": ToolGroup(("где ты", "ты где", "где находишься", "где стоишь"), ("get_current_pose", "list_waypoints")),
     # #4391 (HIL 04.11): «удали ещё точку хил-окно» не совпадало с «удали точк» - срез без delete_waypoint, а модель
     # сказала «удалена» без тула. Глагол и предмет - по отдельности (``ToolGroup.verbs``/``objects``)
     "waypoints_edit": ToolGroup(
@@ -2018,6 +2027,39 @@ NAV_STARTED = ByData((NAV_TARGET_FIELD, NAV_WAYPOINT_ARG), {
 }, present=(NAV_TARGET_FIELD, NAV_WAYPOINT_ARG))
 NAV_TOOL_PHRASES: Mapping[str, Any] = MappingProxyType({"done": NAV_DONE, "rejected": NAV_FAILED,
                                                         "pending": NAV_STARTED})
+#: Итог подъезда к человеку (:data:`APPROACH_TOOL`, rob_box_project#6035): фразу строит код по данным тула
+#: (``rob_box_mcp_tools.tools.approach``), а не «Приехал.» класса - к человеку не приезжают на точку. Поля данных (поверх
+#: аргументов вызова): :data:`APPROACH_TURN_ONLY_FIELD` - человек ближе дистанции остановки, робот только повернулся к
+#: нему; :data:`APPROACH_NAME_FIELD` - имя записи лица в именительном падеже или ``None`` (имени не просили). Имя записи
+#: тул кладёт поверх аргумента ``name`` (имя, как его назвала модель): фразы обращаются к человеку этим именем
+#: («Подъехал, Маша.») - склонять его ядру нечем, а обращение - именительный. Отказ до поездки - свой вид исхода
+#: :data:`APPROACH_FAILURE_OUTCOMES` в :data:`NAV_OUTCOME_FIELD` (и в ``reason``). Отказы Nav2 и замка руля - виды
+#: :data:`NAV_FAILURE_OUTCOMES`: своей таблицы у них нет, звучит фраза класса ``motion.rejected.<вид>``, как у шага на
+#: метр (имени точки у человека нет); вытесненный подъезд молчит (:data:`VOICED_BY_OTHER_REASONS`). Значения - контракт
+#: с тулом (тест в ``rob_box_mcp_tools``).
+APPROACH_TURN_ONLY_FIELD = "turn_only"
+APPROACH_NAME_FIELD = "name"
+APPROACH_NO_PERSON = "no_person_in_view"
+APPROACH_NOT_IN_VIEW = "person_not_in_view"
+APPROACH_UNKNOWN_NAME = "person_unknown"
+APPROACH_PEOPLE_UNAVAILABLE = "people_unavailable"
+APPROACH_VISION_SILENT = "vision_silent"
+APPROACH_NO_RANGE = "range_unknown"
+APPROACH_FAILURE_OUTCOMES: Tuple[str, ...] = (
+    APPROACH_NO_PERSON, APPROACH_NOT_IN_VIEW, APPROACH_UNKNOWN_NAME, APPROACH_PEOPLE_UNAVAILABLE, APPROACH_VISION_SILENT,
+    APPROACH_NO_RANGE,
+)
+APPROACH_DONE = ByData((APPROACH_TURN_ONLY_FIELD, APPROACH_NAME_FIELD), {
+    (True, True): "approach.turned_named", (True, False): "approach.turned",
+    (False, True): "approach.arrived_named", (False, False): "approach.arrived",
+}, "approach.arrived", present=(APPROACH_NAME_FIELD,))
+#: Человека с этим именем нет в кадре: имя записи в данных есть (тул нашёл его в списке лиц до взгляда); нет - фраза
+#: зовёт его словом вызова (``target``), а не роняет ход пустым слотом.
+APPROACH_FAILED = ByData((NAV_OUTCOME_FIELD, APPROACH_NAME_FIELD), {
+    **{(kind, named): f"approach.failed.{kind}" for kind in APPROACH_FAILURE_OUTCOMES for named in (True, False)},
+    (APPROACH_NOT_IN_VIEW, False): "approach.failed.person_not_in_view_unnamed",
+}, present=(APPROACH_NAME_FIELD,))
+APPROACH_TOOL_PHRASES: Mapping[str, Any] = MappingProxyType({"done": APPROACH_DONE, "rejected": APPROACH_FAILED})
 #: Стоп навигации (``stop_navigation``, #3789): тул в классе ``action.motion``, но «Приехал.»/«Не могу поехать.»/«Не
 #: доехал — время вышло.» класса о стопе - ложь (HIL 04.11 21:51:18: активной цели нет, тул ответил ``no_active_goal``,
 #: робот сказал «Приехал.»). Фразу строит код по виду исхода отмены в поле :data:`NAV_OUTCOME_FIELD` (кладёт тул:
@@ -2103,6 +2145,9 @@ TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     # исхода; данных нет (отказ плана, моторы) - ключ класса ``motion.*``
     "navigate_to_waypoint": NAV_TOOL_PHRASES,
     "navigate_to_coordinates": NAV_TOOL_PHRASES,
+    # подъезд к человеку (rob_box_project#6035): «Подъехал, Маша.» / «Не вижу перед собой человека.» по данным исхода;
+    # отказ Nav2 - фраза класса ``motion.rejected.<вид>``
+    APPROACH_TOOL: APPROACH_TOOL_PHRASES,
     # стоп (#3789): «Останавливаюсь.» / «Я и так стою.» по виду отмены, а не «Приехал.» класса
     STOP_TOOL: STOP_TOOL_PHRASES,
     "memory_save": MappingProxyType({"done": "memory.saved"}),
@@ -4274,6 +4319,8 @@ CHAIN_VERBS: Mapping[str, ChainVerb] = MappingProxyType({
     "save_waypoint": _CHAIN_SAVE,
     "memory_save": _CHAIN_SAVE,
     "navigate_to_waypoint": _chain_verb("trip"),
+    # подъезд к человеку (rob_box_project#6035): «Готово. Подъехал: Маша.», а не «Сделал: Маша.»
+    APPROACH_TOOL: _chain_verb("approach"),
     "request_music": _chain_verb("music"),
 })
 #: Итог вереницы (§7): начало фразы по исходу, дальше - сделанные и не сделанные шаги фразами :data:`CHAIN_VERBS`.
@@ -4318,6 +4365,10 @@ CHAIN_QUIET_SOURCES: Tuple[str, ...] = ("operator", "task")
 TASK_SOURCE = "task"
 #: Источники ходов задания оператора: само задание (реплика ``source=operator`` от ``personality_task``) и продолжения.
 TASK_SOURCES: Tuple[str, ...] = ("operator", TASK_SOURCE)
+#: Начало реплики уточнения к заданию (``personality_task(amend=true)``, rob_box_project#6040 - ``AMEND_PREFIX`` тула):
+#: уточнение не отменяет задание, а дополняет. Слова задания, по которым его ходы выбирают срез тулов
+#: (``turn.slice_text``), уточнение дописывает, а новое задание - заменяет.
+TASK_AMEND_HEAD = "Уточнение к заданию от оператора:"
 TASK_ROUNDS_MAX = 3
 TASK_NOTE = ("[задание оператора идёт: продолжение {round} из {limit}. Итог прошлой части: {summary} Сделай следующую "
              "часть задания одной командой - маршрут по точкам с поручениями на приезд; задание уже выполнено или его "
@@ -4329,6 +4380,8 @@ TASK_NOTE_DONE = "все точки пройдены."
 CHAIN_TOOL_NOUNS: Mapping[str, str] = MappingProxyType({
     "play_animation": "анимация",
     "play_sound": "звук",
+    # подъезд без имени («подъедь ко мне») - к человеку, а не «поездка»
+    APPROACH_TOOL: "человек",
 })
 #: Статус шага вереницы, который не начинался (стоп, срок, несостоявшаяся поездка). Только внутри вереницы: исполнитель
 #: его не отдаёт, в :data:`ACTION_STATUSES` его нет (ADR-0165 §7).
