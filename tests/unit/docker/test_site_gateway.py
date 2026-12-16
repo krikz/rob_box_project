@@ -24,6 +24,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.unit.core_source import core_source
+
 REPO = Path(__file__).resolve().parents[3]
 CONFIG_DIR = REPO / "docker" / "main" / "config" / "site_gateway"
 WHITELIST = CONFIG_DIR / "whitelist.yaml"
@@ -33,7 +35,7 @@ START_SCRIPT = REPO / "docker" / "common" / "scripts" / "zenoh-router" / "start_
 COMPOSE = REPO / "docker" / "main" / "compose.site-gateway.yaml"
 MAIN_COMPOSE = REPO / "docker" / "main" / "docker-compose.yaml"
 QUEST_PACKAGE = REPO / "src" / "rob_box_quest" / "rob_box_quest"
-CORE_PACKAGE = REPO / "src" / "rob_box_core" / "rob_box_core"
+CORE_PACKAGE = core_source("src/rob_box_core/rob_box_core")  # пакет ядра по пину (#4932), без него - копия
 WRITE_COMMAND = "python scripts/quest/render_site_gateway.py --write"
 
 SH = shutil.which("sh")

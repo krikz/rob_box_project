@@ -14,8 +14,9 @@
 #
 # Таблица вейков профиля продукта робота (ADR-0167 Ш1б): её читает docker/sound/config/assistant.yaml.
 # Кодовой копии в ядре больше нет (нейтральные умолчания ядра - без вейков). Тесты ядра держат копию в
-# src/rob_box_dialog/test/fixtures/robot_profile/wake_words.yaml; при правке списка - менять ОБА места в одном
-# коммите (держит tests/unit/dialog/test_robot_profile_fixture_0167.py).
+# src/rob_box_dialog/test/fixtures/robot_profile/wake_words.yaml репо krikz/rob_box_dialog_core; при правке списка -
+# поправить и её (PR в ядро). Сверку держит тест ядра tests/unit/dialog/test_robot_profile_fixture_0167.py в CI ядра,
+# против develop робота (#4932: копия ядра из монорепо уходит, тест здесь больше не идёт).
 
 personality:
   - роб бокс

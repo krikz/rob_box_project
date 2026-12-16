@@ -31,8 +31,25 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[3]
-PHRASES_FILE = ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "phrases" / "ru.yaml"
 PROXIMITY_FILE = ROOT / "src" / "rob_box_teleop" / "rob_box_teleop" / "proximity.py"
+
+
+def dialog_phrases_file() -> Path:
+    """``phrases/ru.yaml`` диалога: из пакета ядра, если он стоит, иначе - из копии ядра в чекауте.
+
+    Робот говорит фразами пакета ядра по пину Dockerfile голоса (#4932): копия ``src/rob_box_dialog`` в монорепо
+    уходит (шаг 3), и CI каталога tests/unit идёт уже без неё. Пакет ищется без импорта (``find_spec``).
+    """
+    spec = importlib.util.find_spec("rob_box_dialog")
+    locations = list(spec.submodule_search_locations or []) if spec else []
+    for location in locations:
+        packaged = Path(location) / "phrases" / "ru.yaml"
+        if packaged.is_file():
+            return packaged
+    return ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "phrases" / "ru.yaml"
+
+
+PHRASES_FILE = dialog_phrases_file()
 
 PASS, FAIL, NOT_TRIGGERED, NO_DATA = "PASS", "FAIL", "NOT_TRIGGERED", "NO_DATA"
 EXIT_CODES = {PASS: 0, FAIL: 1, NOT_TRIGGERED: 2, NO_DATA: 2}

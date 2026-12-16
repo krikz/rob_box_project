@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.core_source import core_source
 from tests.unit.e2e_scripts.test_issue_2846_registration_verdict import extract_scenario_loop
 from tests.unit.e2e_scripts.test_issue_3857_event_waits import _feed, _l, _run, accept, needs_bash, speech, turn_done
 from tests.unit.e2e_scripts.test_issue_3857_run_step import extract_function
@@ -120,8 +121,8 @@ class TestPerformWait:
             assert re.search(grep, line), line
 
     def test_marker_sources_exist_in_robot_code(self):
-        turn = (REPO_ROOT / "src/rob_box_dialog/rob_box_dialog/turn.py").read_text(encoding="utf-8")
-        perform = (REPO_ROOT / "src/rob_box_dialog/rob_box_dialog/plan/perform.py").read_text(encoding="utf-8")
+        turn = core_source("src/rob_box_dialog/rob_box_dialog/turn.py").read_text(encoding="utf-8")
+        perform = core_source("src/rob_box_dialog/rob_box_dialog/plan/perform.py").read_text(encoding="utf-8")
         assert "выступление {'правка' if cmd.edit_pending else 'старт'} kind={cmd.perform.kind}" in turn
         assert 'self.log(f"конец ({reason}) сегментов' in perform
 

@@ -39,6 +39,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.core_source import core_source
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ACT2 = (
     REPO_ROOT
@@ -49,8 +51,8 @@ ACT2 = (
     / "night_marathon_act2_acquaintance_v1.json"
 )
 #: Фразы «новая сессия» — одна таблица ``rob_box_dialog.knowledge.NEW_SESSION_PHRASES`` (ADR-0150 PR-6, #3696;
-#: раньше ``DialogueNode._DEFAULT_NEW_SESSION_PHRASES``). Читается без импорта, как и раньше.
-KNOWLEDGE = REPO_ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "knowledge.py"
+#: раньше ``DialogueNode._DEFAULT_NEW_SESSION_PHRASES``). Читается без импорта, из пакета ядра по пину (#4932).
+KNOWLEDGE = core_source("src/rob_box_dialog/rob_box_dialog/knowledge.py")
 MCP_PKG = REPO_ROOT / "src" / "rob_box_mcp_tools" / "rob_box_mcp_tools"
 
 #: Строка, которую dialogue_node.reset_session пишет в лог при сбросе.

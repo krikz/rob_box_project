@@ -17,6 +17,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from tests.unit.core_source import core_source
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "e2e"))
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "ci" / "e2e"))
@@ -166,7 +168,7 @@ def test_n808_repeat_has_no_keywords_because_the_code_repeats_what_was_heard():
     """#4776: фразу повтора строит код из прозвучавшего. Ключей в сценарии нет — их нечем ослабить."""
     step = _steps()["n808_repeat_last"]
     assert "expected_keywords" not in step.get("acceptance", {})
-    log = (REPO_ROOT / "src/rob_box_dialog/rob_box_dialog/turn_log.py").read_text(encoding="utf-8")
+    log = core_source("src/rob_box_dialog/rob_box_dialog/turn_log.py").read_text(encoding="utf-8")
     assert "def last_spoken" in log
 
 

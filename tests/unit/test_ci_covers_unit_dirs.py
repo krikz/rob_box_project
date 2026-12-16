@@ -51,7 +51,6 @@ def test_every_shard_of_the_directory_runs():
     assert job["strategy"]["fail-fast"] is False, "отказ одной доли не должен отменять остальные"
     assert "if" not in job and "if" not in step, "задание каталога идёт всегда"
     assert "continue-on-error" not in job and "continue-on-error" not in step
-    assert 'PYTHONPATH="src/rob_box_core"' in step["run"], "tests/unit/core импортирует rob_box_core"
     for option in ("-v \\", '-o addopts="" \\', "-p no:cacheprovider"):
         assert option in step["run"]
 
@@ -96,3 +95,22 @@ def test_offline_job_installs_pillow_for_sim_anim():
     """Прежнее задание по-прежнему ставит Pillow: его шаги со списками файлов тоже зовут тесты анимаций."""
     install = "\n".join(run for run in _runs(_jobs()["unit-offline-tests"]) if "pip install" in run)
     assert re.search(r"pip install [^\n]*\bpillow\b", install)
+
+
+CORE_PACKAGES = ("rob_box_core", "rob_box_llm", "rob_box_harness", "rob_box_dialog", "rob_box_dialog_host", "rob_box_music")
+
+
+def test_directory_job_runs_on_the_pinned_core_without_the_src_copy():
+    """#4932 шаг 1: ядро - пакет по пину Dockerfile голоса; копия ядра из чекаута убрана до прогона долей.
+
+    Тесты сами вставляют src/<пакет ядра> в sys.path (tests/unit/dialog/conftest.py и ещё десятки файлов): пока
+    копия лежит в чекауте, они молча брали бы её, а не пакет, которым говорит робот.
+    """
+    steps = _tree_job()["steps"]
+    shard_index = steps.index(_shard_step())
+    before = "\n".join(step.get("run", "") for step in steps[:shard_index])
+    assert "bash scripts/testing/install_dialog_core.sh" in before, "ядро ставится по пину до прогона"
+    removal = re.search(r"rm -rf ((?:src/rob_box_\w+\s*\\?\s*)+)", before)
+    assert removal, "копия ядра убирается из чекаута до прогона"
+    assert set(re.findall(r"src/(rob_box_\w+)", removal.group(1))) == set(CORE_PACKAGES)
+    assert "PYTHONPATH" not in _shard_step()["run"], "в путь доли копия ядра не кладётся"
