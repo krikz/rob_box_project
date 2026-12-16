@@ -3392,11 +3392,14 @@ class TTSNode(Node):
 
         default_voice = _default_voice(eff)
         used_voice = voice or default_voice
+        agent_voices = {
+            "robot_voice": robot_voice_of(self, eff, default_voice, reason, voice),
+            "operator_voice": operator_voice_state(self, eff),
+        }
         payload = {
             "provider": eff,
             "voice": used_voice,
-            "robot_voice": robot_voice_of(self, eff, default_voice, reason, voice),
-            "operator_voice": operator_voice_state(self, eff),
+            **agent_voices,
             "default_voice": default_voice,
             "reason": reason,
             "ts": time.time(),
@@ -3428,15 +3431,21 @@ class TTSNode(Node):
         # provider_dead). Никаких x-check что голоса изменились: payload
         # дешёвый (≤30 dict'ов), а latched QoS гарантирует что новый
         # подписчик получит САМЫЙ ПОСЛЕДНИЙ (TRANSIENT_LOCAL depth=1).
-        self._publish_voices_catalog(eff, used_voice, default_voice)
+        # #5827: голоса агентов - и в защёлкнутой теме (provider_state не защёлкнута).
+        self._publish_voices_catalog(eff, used_voice, default_voice, agent_voices)
 
     def _publish_voices_catalog(
         self,
         provider: str,
         used_voice: str,
         default_voice: str,
+        agent_voices: Dict[str, Optional[str]],
     ) -> None:
         """AV-27 — опубликовать каталог VoiceInfo для активного провайдера.
+
+        ``agent_voices`` (#5827) — те же ``robot_voice`` и ``operator_voice``, что в ``provider_state``: тема
+        ``provider_state`` не защёлкнута, и консоль после перезапуска до первой реплики робота голосов агентов не
+        знала. ``operator_voice: null`` — свой голос ТАРС не выбран.
 
         Источник — :func:`voices_info_for` из ``tts_voice_registry``. Если
         провайдер неизвестен реестру — публикуем честно пустой список
@@ -3454,6 +3463,7 @@ class TTSNode(Node):
         payload = {
             "provider": provider,
             "voice": used_voice,
+            **agent_voices,
             "default_voice": default_voice,
             "voices": voices,
             "ts": time.time(),
