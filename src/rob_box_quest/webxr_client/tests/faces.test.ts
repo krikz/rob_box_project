@@ -103,6 +103,21 @@ describe("лица из хода ТАРС (people_list, ядро #6038)", () => 
     expect(parseTarsFaceList({ type: "face_list" })).toBeNull();
   });
 
+  it("поиск ТАРС по имени (ядро #6041): «ПОИСК «Вася»» и найденные", () => {
+    const search = {
+      type: "avatar_command_result",
+      tool_calls: [{ name: "people_list", status: "done", filter: "name", query: "Вася", people: [row(1, { name: "Вася" })], total: 1 }]
+    };
+    const list = parseTarsFaceList(search)!;
+    expect(list).toMatchObject({ filter: "name", query: "Вася" });
+    const panel = createFacesPanel({ size: SIZE });
+    panel.present(list);
+    expect(panel.view()).toMatchObject({ status: "ПОИСК «Вася»: 1 лиц", titles: ["Вася"] });
+    panel.present({ ...list, people: [], total: 0 });
+    expect(panel.view().status).toBe("ПОИСК «Вася»: никого");
+    panel.dispose();
+  });
+
   it("экран открывается со списком ТАРС, без запроса консоли; снимки страницы — да", () => {
     const requested: string[] = [];
     const asked: string[][] = [];

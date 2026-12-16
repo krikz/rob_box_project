@@ -72,7 +72,8 @@ describe("parseTaskDraft", () => {
       task: TASK,
       chars: TASK.length,
       reason: "",
-      said: asked.question
+      said: asked.question,
+      amend: false
     });
     expect(parseTaskDraft(result(sent))).toMatchObject({ outcome: "sent", task: TASK, said: sent.summary });
     const empty = { name: "personality_task", status: "rejected", reason: "task_empty", summary: "Задание пустое — личности нечего отправить." };
@@ -81,7 +82,8 @@ describe("parseTaskDraft", () => {
       task: "",
       chars: 0,
       reason: "task_empty",
-      said: empty.summary
+      said: empty.summary,
+      amend: false
     });
   });
 
@@ -97,7 +99,33 @@ describe("parseTaskDraft", () => {
 });
 
 describe("TaskDraftState", () => {
-  const draft = (outcome: TaskDraft["outcome"]): TaskDraft => ({ outcome, task: TASK, chars: TASK.length, reason: "", said: "" });
+  const draft = (outcome: TaskDraft["outcome"]): TaskDraft => ({
+    outcome,
+    task: TASK,
+    chars: TASK.length,
+    reason: "",
+    said: "",
+    amend: false
+  });
+
+  it("уточнение к отправленному заданию — строкой под ним; без задания на экране — само (ядро #6040)", () => {
+    const state = new TaskDraftState();
+    state.apply(draft("sent"), 1000);
+    const amendment: TaskDraft = { ...draft("sent"), task: "Ещё пошути про примус.", chars: 22, amend: true };
+    state.apply(amendment, 2000);
+    expect(state.current?.draft.task).toBe(`${TASK}\n\nУТОЧНЕНИЕ: Ещё пошути про примус.`);
+    expect(taskDraftView(state.current!).status).toBe("УТОЧНЕНИЕ ОТПРАВЛЕНО ЛИЧНОСТИ");
+    expect(taskDraftView(state.current!).footer).toMatch(/^уточнение 22 знаков · .* без нового «да, отправляй»/);
+    const fresh = new TaskDraftState();
+    fresh.apply(amendment, 3000);
+    expect(fresh.current?.draft.task).toBe("Ещё пошути про примус.");
+  });
+
+  it("поле amend итога тула — сверху или в data", () => {
+    const top = parseTaskDraft(result({ ...sent, amend: true }));
+    const nested = parseTaskDraft(result({ ...sent, data: { amend: true } }));
+    expect([top?.amend, nested?.amend, parseTaskDraft(result(sent))?.amend]).toEqual([true, true, false]);
+  });
 
   it("правки до отправки нумеруются; отправка — про тот же черновик; новый вопрос после отправки — снова первый", () => {
     const state = new TaskDraftState();
@@ -127,7 +155,11 @@ describe("taskDraftView", () => {
   it("строка состояния и подвал по исходу", () => {
     const at = new Date(2026, 11, 16, 1, 2, 3).getTime();
     const view = (draftFields: Partial<TaskDraft>, revision = 1) =>
-      taskDraftView({ draft: { outcome: "asked", task: TASK, chars: 42, reason: "", said: "", ...draftFields }, revision, atMs: at });
+      taskDraftView({
+        draft: { outcome: "asked", task: TASK, chars: 42, reason: "", said: "", amend: false, ...draftFields },
+        revision,
+        atMs: at
+      });
     expect(view({})).toEqual({
       status: "ЧЕРНОВИК — ТАРС ждёт «да, отправляй»",
       tone: "asked",

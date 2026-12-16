@@ -184,6 +184,10 @@ function statusLine(state: PanelState): string {
   if (state.loading && state.list === null) return "спрашиваю у робота…";
   if (state.list === null) return "списка ещё нет";
   if (!state.list.ok) return `НЕТ СПИСКА: ${faceReasonWords(state.list.reason)}`;
+  if (state.list.filter === "name") {
+    const found = state.list.people.length;
+    return `ПОИСК «${state.list.query ?? "?"}»: ${found === 0 ? "никого" : `${found} лиц`}`;
+  }
   const which = state.list.filter === "all" ? "ВСЯ БАЗА" : "СЕГОДНЯ";
   if (state.list.people.length === 0) return `${which}: никого не встречал`;
   const more = state.list.total > state.list.people.length ? ` (всего ${state.list.total})` : "";
