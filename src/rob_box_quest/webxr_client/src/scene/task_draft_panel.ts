@@ -9,8 +9,12 @@
 // вкладку, а его вкладка «✕ К ГОЛОВЕ» лежит ровно поверх вкладки головы — луч попадает в неё первой. Закрыт — не виден,
 // лучу не мешает. Что под ним (голова или графики ТАРС 2), не трогается: закрылся — видно то же, что было.
 //
-// Заливки. Холст рисуется заново только когда пришёл черновик или он закрылся (не по кадрам): один холст 960×540 —
-// одна заливка на черновик, через планировщик до отрисовки кадра (#5539).
+// Заливки. Холст рисуется заново только когда пришёл черновик, он закрылся или листнули страницу (не по кадрам): один
+// холст 960×540 — одна заливка на событие, через планировщик до отрисовки кадра (#5539).
+//
+// Страницы (16.12). Владелец ждёт от ТАРС подробный сценарий роли: кто она, фразы, поведение, когда звуки, анимации и
+// эффекты. Такое задание не помещалось даже мелким шрифтом и молча обрезалось. Теперь не поместилось на одну страницу —
+// листается: «стр. 1/3» в подвале и кнопка «ДАЛЕЕ ▶» в правом нижнем углу (на последней странице — «↺ В НАЧАЛО»).
 
 import * as THREE from "three";
 import { markTextureDirty } from "./texture_uploads";
@@ -19,6 +23,8 @@ import { TaskDraftState, reasonWords, type TaskDraft, type TaskDraftShown } from
 
 /** Цель луча: вкладка «✕ К ГОЛОВЕ» — закрыть экран задания. */
 export const TASK_DRAFT_CLOSE_TARGET_ID = "task_draft:close";
+/** Цель луча: кнопка «ДАЛЕЕ ▶» — следующая страница задания (после последней — первая). */
+export const TASK_DRAFT_NEXT_TARGET_ID = "task_draft:next";
 
 /** Опорная сетка, px (как у «ГОЛОВЫ»); холст — 3/4 от неё. */
 export const TASK_DRAFT_REF_W = 1280;
@@ -41,8 +47,15 @@ const STATUS_TOP = 80;
 const STATUS_H = 56;
 const BODY_TOP = 152;
 const FOOTER_H = 48;
-/** Размеры шрифта задания по убыванию: берётся самый крупный, в котором задание помещается целиком. */
+/** Размеры шрифта задания по убыванию: берётся самый крупный, в котором задание помещается на одну страницу. */
 const BODY_FONTS = [34, 30, 26, 23, 20];
+/** Не поместилось на одну страницу и мелким — страницы этим шрифтом: с ним крупнее, чем втиснутое в одну. */
+const PAGE_FONT = 26;
+/** Больше страниц не листаем: тул режет задание до 2000 знаков — это две-три страницы; дальше — «…». */
+export const TASK_DRAFT_MAX_PAGES = 6;
+// Кнопка «ДАЛЕЕ ▶» — в правом нижнем углу, того же размера, что вкладка.
+const NEXT_W_M = TAB_W_M;
+const NEXT_H_M = TAB_H_M;
 
 const BG = "#020a07";
 const BLOCK_BG = "#04140d";
@@ -124,6 +137,10 @@ export interface TaskDraftPanelHandle {
   isVisible(): boolean;
   /** Что сейчас на экране (для тестов и отладки со шлема). */
   view(): TaskDraftView | null;
+  /** Страница задания на экране (с нуля) и сколько их. */
+  pages(): { index: number; count: number };
+  /** Кнопка «ДАЛЕЕ ▶»: видна, когда страниц больше одной. */
+  readonly next: THREE.Mesh;
   dispose(): void;
 }
 
@@ -137,28 +154,51 @@ function canvasTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
   return texture;
 }
 
-/** Задание в ширину `width`: самый крупный шрифт, в котором оно помещается в `maxHeight`; не поместилось — обрезано. */
-function fitBody(
+/** Раскладка задания: шрифт, шаг строки и страницы строк. */
+export interface TaskDraftBodyLayout {
+  font: number;
+  line: number;
+  pages: string[][];
+}
+
+/**
+ * Задание в ширину `width`: самый крупный шрифт, в котором оно помещается в `maxHeight` одной страницей; не поместилось
+ * и мелким — страницы шрифтом `PAGE_FONT`, не больше `TASK_DRAFT_MAX_PAGES` (дальше — «…» в конце последней).
+ */
+export function layoutTaskDraftBody(
   ctx: CanvasRenderingContext2D,
   body: string,
   width: number,
   maxHeight: number
-): { font: number; line: number; lines: string[] } {
+): TaskDraftBodyLayout {
   const measure = (s: string): number => ctx.measureText(s).width;
   for (const font of BODY_FONTS) {
     ctx.font = `${font}px monospace`;
     const line = Math.round(font * 1.3);
     const capacity = Math.max(1, Math.floor(maxHeight / line));
     const all = wrapText(body, width, capacity + 1, measure);
-    if (all.length <= capacity) return { font, line, lines: all };
+    if (all.length <= capacity) return { font, line, pages: [all] };
   }
-  const font = BODY_FONTS[BODY_FONTS.length - 1];
-  ctx.font = `${font}px monospace`;
-  const line = Math.round(font * 1.3);
-  return { font, line, lines: wrapText(body, width, Math.max(1, Math.floor(maxHeight / line)), measure) };
+  ctx.font = `${PAGE_FONT}px monospace`;
+  const line = Math.round(PAGE_FONT * 1.3);
+  const capacity = Math.max(1, Math.floor(maxHeight / line));
+  const all = wrapText(body, width, capacity * TASK_DRAFT_MAX_PAGES, measure);
+  const pages: string[][] = [];
+  for (let start = 0; start < all.length; start += capacity) pages.push(all.slice(start, start + capacity));
+  return { font: PAGE_FONT, line, pages };
 }
 
-function drawContent(ctx: CanvasRenderingContext2D, view: TaskDraftView | null): void {
+/**
+ * Холст экрана; страница `page` задания. `footerRoom` — ref px справа в подвале под кнопку «ДАЛЕЕ ▶» (если страниц
+ * больше одной). Возвращает число страниц.
+ */
+function drawContent(
+  ctx: CanvasRenderingContext2D,
+  view: TaskDraftView | null,
+  page: number,
+  footerRoom: number
+): number {
+  let pageCount = 1;
   ctx.save();
   ctx.scale(SCALE, SCALE);
   ctx.fillStyle = BG;
@@ -183,18 +223,24 @@ function drawContent(ctx: CanvasRenderingContext2D, view: TaskDraftView | null):
     ctx.font = "bold 30px monospace";
     ctx.fillText(view.status, PAD + 14, STATUS_TOP + 12, TASK_DRAFT_REF_W - PAD * 2 - 28);
     const bodyH = TASK_DRAFT_REF_H - BODY_TOP - FOOTER_H - PAD;
-    const fit = fitBody(ctx, view.body, TASK_DRAFT_REF_W - PAD * 2 - 28, bodyH);
+    const layout = layoutTaskDraftBody(ctx, view.body, TASK_DRAFT_REF_W - PAD * 2 - 28, bodyH);
+    pageCount = layout.pages.length;
+    const shownPage = Math.min(Math.max(0, page), pageCount - 1);
     ctx.fillStyle = view.tone === "rejected" && !view.body ? GREY : WHITE;
-    ctx.font = `${fit.font}px monospace`;
-    fit.lines.forEach((line, index) => ctx.fillText(line, PAD + 14, BODY_TOP + index * fit.line));
+    ctx.font = `${layout.font}px monospace`;
+    (layout.pages[shownPage] ?? []).forEach((line, index) => ctx.fillText(line, PAD + 14, BODY_TOP + index * layout.line));
     ctx.fillStyle = CYAN;
     ctx.font = "22px monospace";
-    ctx.fillText(view.footer, PAD + 14, TASK_DRAFT_REF_H - FOOTER_H, TASK_DRAFT_REF_W - PAD * 2 - 28);
+    const paged = pageCount > 1;
+    const footer = paged ? `стр. ${shownPage + 1}/${pageCount} · ${view.footer}` : view.footer;
+    const footerWidth = TASK_DRAFT_REF_W - PAD * 2 - 28 - (paged ? footerRoom : 0);
+    ctx.fillText(footer, PAD + 14, TASK_DRAFT_REF_H - FOOTER_H, footerWidth);
   }
   ctx.restore();
+  return pageCount;
 }
 
-function drawTab(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D): void {
+function drawTab(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, label = "✕ К ГОЛОВЕ"): void {
   const line = 4;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = "rgba(11, 20, 28, 0.92)";
@@ -206,7 +252,7 @@ function drawTab(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D): void
   ctx.font = `bold ${Math.round(canvas.height * 0.5)}px monospace`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText("✕ К ГОЛОВЕ", canvas.width / 2, canvas.height / 2 + 1, canvas.width - 24);
+  ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 1, canvas.width - 24);
 }
 
 export function createTaskDraftPanel(opts: TaskDraftPanelOptions): TaskDraftPanelHandle {
@@ -258,14 +304,59 @@ export function createTaskDraftPanel(opts: TaskDraftPanelOptions): TaskDraftPane
     markTextureDirty(tabTexture);
   }
 
+  // «ДАЛЕЕ ▶» — правый нижний угол, над подвалом; видна, только когда страниц больше одной.
+  const nextCanvas = document.createElement("canvas");
+  nextCanvas.width = TAB_CANVAS_W;
+  nextCanvas.height = tabCanvas.height;
+  const nextCtx = nextCanvas.getContext("2d");
+  const nextTexture = canvasTexture(nextCanvas);
+  const next = new THREE.Mesh(
+    new THREE.PlaneGeometry(NEXT_W_M, NEXT_H_M),
+    new THREE.MeshBasicMaterial({
+      map: nextTexture,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+      fog: false,
+      toneMapped: false
+    })
+  );
+  next.name = TASK_DRAFT_NEXT_TARGET_ID;
+  next.position.set(
+    opts.size.width / 2 - NEXT_W_M / 2 - TAB_MARGIN_M,
+    -(opts.size.height / 2 - NEXT_H_M / 2 - TAB_MARGIN_M),
+    TAB_Z
+  );
+  next.visible = false;
+  group.add(next);
+  /** Место под кнопку в подвале, ref px. */
+  const footerRoom = Math.ceil(((NEXT_W_M + TAB_MARGIN_M * 2) / opts.size.width) * TASK_DRAFT_REF_W);
+  let nextLabel = "";
+
   let shown: TaskDraftView | null = null;
+  let shownDraft: unknown = null;
+  let page = 0;
+  let pageCount = 1;
+
+  function drawNext(label: string): void {
+    if (label === nextLabel || !nextCtx) return;
+    nextLabel = label;
+    drawTab(nextCanvas, nextCtx, label);
+    markTextureDirty(nextTexture);
+  }
 
   function sync(): void {
     const current = state.current;
+    // Новый черновик (правка, отправка) — с первой страницы.
+    if (current !== shownDraft) page = 0;
+    shownDraft = current;
     shown = current === null ? null : taskDraftView(current);
     group.visible = shown !== null;
     if (shown === null || !ctx) return;
-    drawContent(ctx, shown);
+    pageCount = drawContent(ctx, shown, page, footerRoom);
+    page = Math.min(page, pageCount - 1);
+    next.visible = pageCount > 1;
+    if (pageCount > 1) drawNext(page === pageCount - 1 ? "↺ В НАЧАЛО" : "ДАЛЕЕ ▶");
     markTextureDirty(texture);
   }
 
@@ -273,7 +364,11 @@ export function createTaskDraftPanel(opts: TaskDraftPanelOptions): TaskDraftPane
     object: group,
     mesh,
     tab,
-    targets: () => [{ id: TASK_DRAFT_CLOSE_TARGET_ID, object: tab }],
+    next,
+    targets: () => [
+      { id: TASK_DRAFT_CLOSE_TARGET_ID, object: tab },
+      { id: TASK_DRAFT_NEXT_TARGET_ID, object: next }
+    ],
     show(draft: TaskDraft): void {
       if (state.apply(draft, Date.now())) sync();
     },
@@ -281,6 +376,13 @@ export function createTaskDraftPanel(opts: TaskDraftPanelOptions): TaskDraftPane
       if (state.dismiss()) sync();
     },
     select(id: string): boolean {
+      if (id === TASK_DRAFT_NEXT_TARGET_ID) {
+        if (pageCount > 1) {
+          page = (page + 1) % pageCount;
+          sync();
+        }
+        return true;
+      }
       if (id !== TASK_DRAFT_CLOSE_TARGET_ID) return false;
       if (state.dismiss()) sync();
       return true;
@@ -290,13 +392,17 @@ export function createTaskDraftPanel(opts: TaskDraftPanelOptions): TaskDraftPane
     },
     isVisible: () => group.visible,
     view: () => shown,
+    pages: () => ({ index: page, count: pageCount }),
     dispose(): void {
       texture.dispose();
       tabTexture.dispose();
+      nextTexture.dispose();
       (mesh.material as THREE.Material).dispose();
       (tab.material as THREE.Material).dispose();
+      (next.material as THREE.Material).dispose();
       mesh.geometry.dispose();
       tab.geometry.dispose();
+      next.geometry.dispose();
     }
   };
 }
