@@ -101,6 +101,7 @@ from rob_box_dialog import siren_ask
 from rob_box_dialog import speech_show
 from rob_box_dialog.voice_warmth import no_warm_voices
 from rob_box_dialog import state_claim
+from rob_box_dialog import stop_move
 from rob_box_dialog import stop_talk
 from rob_box_dialog import theme_switch
 from rob_box_dialog import phrases
@@ -1677,6 +1678,24 @@ def query_more(engine: "TurnEngine", turn: _Turn, results: Sequence[ActionResult
     return _query_data(readable)
 
 
+def returns_to_model(turn: _Turn, last: bool, results: Sequence[ActionResult]) -> bool:
+    """Исходы команды уходят модели следующей итерацией хода: данные ``query`` (``face_group.returns_to_model``) и
+    подъезд к человеку в ходе остановки маршрута (``stop_move.returns``, rob_box_project#6035)."""
+    return face_group.returns_to_model(turn.text, last, results) or stop_move.returns(turn.source, last, results)
+
+
+def results_to_model(engine: "TurnEngine", turn: _Turn, results: Sequence[ActionResult],
+                     emotion: Optional[str] = None) -> Optional[str]:
+    """Что уходит модели (:func:`returns_to_model`): исход подъезда в ходе остановки - данными, фразы кода о нём нет
+    (слова человеку скажет модель, зная исход); иначе - данные ``query`` (:func:`query_more`)."""
+    moved = stop_move.moved(results) if turn.source in kn.STOP_SOURCES else ()
+    if not moved:
+        return query_more(engine, turn, results, emotion)
+    engine._log.info(f"{LOG_MARK} подъезд в ходе остановки {[(r.tool, r.status, r.reason) for r in moved]} → исход "
+                     f"модели turn={turn.turn_id}")
+    return _query_data(moved)
+
+
 def _before_data(refusal: Optional[Utterance], acted: Sequence[ActionResult]) -> Tuple[str, bool]:
     """Реплика кода, пока данные ``query`` идут модели (:func:`query_more`): отказ чтения памяти первым, затем исход
     исполненных действий команды (:func:`outcome_phrase`); ``True`` - грустно (отказ или провал действия)."""
@@ -3239,10 +3258,10 @@ class TurnEngine:
         results = await self._execute(turn, runnable, snap)
         if self._stale(turn, "results"):
             return None
-        if face_group.returns_to_model(turn.text, last, results):
+        if returns_to_model(turn, last, results):
             turn.expression = command_face(turn.expression, results, turn.text, earlier=turn.expression,
                                            wake_words=turn.wake_words)
-            return query_more(self, turn, results, cmd.expression.emotion)
+            return results_to_model(self, turn, results, cmd.expression.emotion)
         self._speak(turn, fresh, results, unread=unanswered(cmd, fresh, runnable))
         return None
 

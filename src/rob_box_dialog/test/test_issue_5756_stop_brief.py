@@ -163,7 +163,8 @@ def test_stop_turn_always_sees_the_camera_and_never_the_wheels():
     assert set(names(usual)) & set(kn.MOTION_TOOLS), "слова поручения открыли обычному срезу движение"
     seen = names(stop_slice(usual, snap, "personality"))
     assert set(kn.STOP_TURN_TOOLS) <= set(seen) and SPEAK in seen
-    assert not set(seen) & set(kn.MOTION_TOOLS), "дальше везёт маршрут, а не ход остановки"
+    wheels = set(kn.MOTION_TOOLS) - set(kn.STOP_MOTION_TOOLS)  # подъезд к человеку - свой (rob_box_project#6035)
+    assert not set(seen) & wheels, "дальше везёт маршрут, а не ход остановки"
     always = [name for name in seen if name in kn.TOOLS_ALWAYS]
     assert seen[:len(always) + len(kn.STOP_TURN_TOOLS)] == always + list(kn.STOP_TURN_TOOLS), "зрение - сразу за всегда-видимыми"
 
@@ -182,7 +183,8 @@ def test_camera_already_in_the_slice_moves_forward_and_is_not_doubled():
     usual = names(available_tools(snap, None, "personality", "привет"))
     assert LOOK in usual and usual.index(LOOK) > len(kn.TOOLS_ALWAYS), "зрение в обычном срезе есть, но не впереди"
     seen = names(stop_slice(available_tools(snap, None, "personality", "привет"), snap, "personality"))
-    assert sorted(seen) == sorted(usual), "тул зрения, уже бывший в срезе, не двоится, остальные на месте"
+    assert seen.count(LOOK) == 1, "тул зрения, уже бывший в срезе, не двоится"
+    assert set(seen) - set(usual) <= set(kn.STOP_MOTION_TOOLS), "нового в срезе - только подъезд к человеку (#6035)"
     assert seen.index(LOOK) == len([name for name in seen if name in kn.TOOLS_ALWAYS])
 
 
@@ -238,7 +240,7 @@ def test_stop_turn_is_a_note_of_code_with_the_camera_in_the_slice():
     drive(ports)
     messages, tools = ports.asked[1]
     assert messages[-1]["role"] == "user" and messages[-1]["content"].endswith(NOTE_1)
-    assert set(kn.STOP_TURN_TOOLS) <= set(tools) and not set(tools) & set(kn.MOTION_TOOLS)
+    assert set(kn.STOP_TURN_TOOLS) <= set(tools) and not set(tools) & (set(kn.MOTION_TOOLS) - set(kn.STOP_MOTION_TOOLS))
     assert stop_note(ac.chain_of(errand().actions).steps[0]) == NOTE_1
     assert ("t2", "addressed", "started", kn.STOP_SOURCE) in ports.stages
     assert [row[1:3] for row in ports.stages if row[0] == "t2"][-1] == ("done", "finished"), "ход остановки закрыт"

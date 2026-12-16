@@ -250,7 +250,8 @@ def test_reply_turn_sees_the_camera_and_cannot_drive_and_the_history_keeps_plain
     ports = asyncio.run(main())
     messages, tools = ports.asked[2]
     assert messages[-1]["content"].endswith("[на остановке тебе ответили] Поезжай отсюда в деканат и возвращайся")
-    assert LOOK in tools and SPEAK in tools and not set(tools) & set(kn.MOTION_TOOLS), "дальше везёт маршрут"
+    wheels = set(kn.MOTION_TOOLS) - set(kn.STOP_MOTION_TOOLS)  # подъезд к человеку - свой (rob_box_project#6035)
+    assert LOOK in tools and SPEAK in tools and not set(tools) & wheels, "дальше везёт маршрут"
     later = [(m["role"], m["content"]) for m in ports.asked[3][0][1:-1]]
     [kept] = [content for role, content in later if role == "user" and content.endswith("в деканат и возвращайся")]
     assert kn.STOP_REPLY_NOTE.split("{")[0].strip() not in kept, "в окне - слова человека, без пометки кода"
