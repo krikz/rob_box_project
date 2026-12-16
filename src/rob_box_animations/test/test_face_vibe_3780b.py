@@ -44,12 +44,16 @@ def worn_slots(d: FaceDirector, now: float):
 
 
 def test_style_table_uses_only_existing_slots():
-    """Одна таблица, значения — из слотов лица. Фона и новых пикселей нет."""
+    """Only matching continuous backgrounds follow a style. One-shot pulses never loop."""
     assert set(STYLE_SLOTS) <= set(FACE_SCENE_SLOTS["eyes"]) | set(FACE_SCENE_SLOTS["bg"]) | set(
         FACE_SCENE_SLOTS["fx"]
     ) | {"shades"}
-    for slots in STYLE_SLOTS.values():
-        assert "bg" not in slots and "fx" not in slots
+    for style, slots in STYLE_SLOTS.items():
+        assert "fx" not in slots
+        if style in FACE_SCENE_SLOTS["bg"]:
+            assert slots["bg"] == style
+        else:
+            assert "bg" not in slots
         for slot, value in slots.items():
             assert value in FACE_SCENE_SLOTS[slot]
 

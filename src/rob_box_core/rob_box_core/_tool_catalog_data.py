@@ -1731,8 +1731,29 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                        'эмбиент, без '
                                                                        'повода; rain - '
                                                                        'грусть, дождь, '
-                                                                       'тихая погода. '
-                                                                       'fx (разовый '
+                                                                       'тихая погода; '
+                                                                       'snow - '
+                                                                       'снегопад, '
+                                                                       'мороз, Новый '
+                                                                       'год; stars - '
+                                                                       'мерцание '
+                                                                       'звёзд, ночь, '
+                                                                       'космос; aurora '
+                                                                       '- северное '
+                                                                       'сияние, '
+                                                                       'спокойствие; '
+                                                                       'scanline - '
+                                                                       'бегущая строка '
+                                                                       'развёртки, '
+                                                                       'сканирование; '
+                                                                       'heartbeat - '
+                                                                       'сердцебиение, '
+                                                                       'волнение; '
+                                                                       'equalizer - '
+                                                                       'столбики звука '
+                                                                       'на всех '
+                                                                       'панелях. fx '
+                                                                       '(разовый '
                                                                        'импульс в '
                                                                        'начале сцены): '
                                                                        'slash - резкое '
@@ -1746,15 +1767,53 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                        'включился; '
                                                                        'power_down - '
                                                                        'засыпаю, '
-                                                                       'выключаюсь. '
-                                                                       'feat (замена '
-                                                                       'черт): '
+                                                                       'выключаюсь; '
+                                                                       'shockwave - '
+                                                                       'волна от '
+                                                                       'центра рта, '
+                                                                       'дроп; flash - '
+                                                                       'одиночная '
+                                                                       'вспышка '
+                                                                       'фотоаппарата; '
+                                                                       'sparkle - '
+                                                                       'искры, '
+                                                                       'получилось; '
+                                                                       'wipe - шторка, '
+                                                                       'переход; '
+                                                                       'charge - коплю '
+                                                                       'энергию. feat '
+                                                                       '(замена черт): '
                                                                        'loading_eyes - '
                                                                        'долгое '
                                                                        'ожидание, '
-                                                                       'загрузка. '
+                                                                       'загрузка; '
+                                                                       'pixel_eyes - '
+                                                                       'пиксельный '
+                                                                       'взгляд, ретро; '
+                                                                       'spiral_eyes - '
+                                                                       'спирали, '
+                                                                       'голова кругом; '
+                                                                       'heart_eyes - '
+                                                                       'сердечки, '
+                                                                       'симпатия; '
+                                                                       'star_eyes - '
+                                                                       'звёздочки, '
+                                                                       'восторг; '
+                                                                       'dollar_eyes - '
+                                                                       'доллары, шутка '
+                                                                       'о цене; tear - '
+                                                                       'катится слеза. '
                                                                        'tint=rainbow - '
-                                                                       'тоже праздник.',
+                                                                       'тоже праздник. '
+                                                                       'feedback '
+                                                                       'только при '
+                                                                       'прямой оценке '
+                                                                       'робота '
+                                                                       'собеседником: '
+                                                                       'praise - '
+                                                                       'похвалили, '
+                                                                       'blame - '
+                                                                       'отругали.',
                                                         'properties': {   'eyes': {   'type': 'string',
                                                                                       'description': 'Слот '
                                                                                                      'лица '
@@ -1835,7 +1894,13 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                                                 'fire',
                                                                                                 'matrix',
                                                                                                 'plasma',
-                                                                                                'rain']},
+                                                                                                'rain',
+                                                                                                'snow',
+                                                                                                'stars',
+                                                                                                'aurora',
+                                                                                                'scanline',
+                                                                                                'heartbeat',
+                                                                                                'equalizer']},
                                                                           'fx': {   'type': 'string',
                                                                                     'description': 'Слот '
                                                                                                    'лица '
@@ -1843,12 +1908,29 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                                     'enum': [   'slash',
                                                                                                 'glitch',
                                                                                                 'boot',
-                                                                                                'power_down']},
+                                                                                                'power_down',
+                                                                                                'shockwave',
+                                                                                                'flash',
+                                                                                                'sparkle',
+                                                                                                'wipe',
+                                                                                                'charge']},
                                                                           'feat': {   'type': 'string',
                                                                                       'description': 'Слот '
                                                                                                      'лица '
                                                                                                      '«feat»',
-                                                                                      'enum': [   'loading_eyes']},
+                                                                                      'enum': [   'loading_eyes',
+                                                                                                  'pixel_eyes',
+                                                                                                  'spiral_eyes',
+                                                                                                  'heart_eyes',
+                                                                                                  'star_eyes',
+                                                                                                  'dollar_eyes',
+                                                                                                  'tear']},
+                                                                          'feedback': {   'type': 'string',
+                                                                                          'description': 'Слот '
+                                                                                                         'лица '
+                                                                                                         '«feedback»',
+                                                                                          'enum': [   'praise',
+                                                                                                      'blame']},
                                                                           'duration_s': {   'type': 'number',
                                                                                             'description': 'Сколько '
                                                                                                            'держать '

@@ -2993,9 +2993,11 @@ FACE_SCENE_SLOTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "tint": ("warm", "cold", "red", "green", "blue", "purple", "rainbow"),
     "tempo": ("slow", "normal", "fast"),
     "rear": ("off", "markers", "hazard", "party", "new_year", "halloween", "heart", "rocket"),
-    "bg": ("none", "rainbow", "fire", "matrix", "plasma", "rain"),
-    "fx": ("slash", "glitch", "boot", "power_down"),
-    "feat": ("loading_eyes",),
+    "bg": ("none", "rainbow", "fire", "matrix", "plasma", "rain", "snow", "stars", "aurora", "scanline",
+           "heartbeat", "equalizer"),
+    "fx": ("slash", "glitch", "boot", "power_down", "shockwave", "flash", "sparkle", "wipe", "charge"),
+    "feat": ("loading_eyes", "pixel_eyes", "spiral_eyes", "heart_eyes", "star_eyes", "dollar_eyes", "tear"),
+    "feedback": ("praise", "blame"),
 })
 FACE_SCENE_MAX_S = 30.0
 #: Показ по просьбе человека (Шифу 27.10: «показывает анимации не микросекунды, а полноценно, хотя бы 5–10
@@ -3023,15 +3025,32 @@ FACE_EFFECT_WHEN: Mapping[str, Mapping[str, str]] = MappingProxyType({
         "matrix": "думаю, ищу, считаю, «взламываю»",
         "plasma": "спокойный перелив, эмбиент, без повода",
         "rain": "грусть, дождь, тихая погода",
+        "snow": "снегопад, мороз, Новый год",
+        "stars": "мерцание звёзд, ночь, космос",
+        "aurora": "северное сияние, спокойствие",
+        "scanline": "бегущая строка развёртки, сканирование",
+        "heartbeat": "сердцебиение, волнение",
+        "equalizer": "столбики звука на всех панелях",
     }),
     "fx": MappingProxyType({
         "slash": "резкое «отрезал», шутка-удар",
         "glitch": "что-то не вышло, ошибка, путаница",
         "boot": "проснулся, включился",
         "power_down": "засыпаю, выключаюсь",
+        "shockwave": "волна от центра рта, дроп",
+        "flash": "одиночная вспышка фотоаппарата",
+        "sparkle": "искры, получилось",
+        "wipe": "шторка, переход",
+        "charge": "коплю энергию",
     }),
     "feat": MappingProxyType({
         "loading_eyes": "долгое ожидание, загрузка",
+        "pixel_eyes": "пиксельный взгляд, ретро",
+        "spiral_eyes": "спирали, голова кругом",
+        "heart_eyes": "сердечки, симпатия",
+        "star_eyes": "звёздочки, восторг",
+        "dollar_eyes": "доллары, шутка о цене",
+        "tear": "катится слеза",
     }),
 })
 
@@ -3065,7 +3084,8 @@ FACE_SCENE_HINT = ("Слоты лица; всё, что не задано, бе�
                    " напротив робота. Только значения из списков, свободных цветов и форм нет."
                    " Эффекты - когда уместно к смыслу реплики, не в каждом ответе. bg (фон под глазами и ртом): "
                    f"{_effects_when('bg')}. fx (разовый импульс в начале сцены): {_effects_when('fx')}. "
-                   f"feat (замена черт): {_effects_when('feat')}. tint=rainbow - тоже праздник.")
+                   f"feat (замена черт): {_effects_when('feat')}. tint=rainbow - тоже праздник."
+                   " feedback только при прямой оценке робота собеседником: praise - похвалили, blame - отругали.")
 #: Стадии хода, чьи сцены лица снимают сцену LLM (``failed``/``silenced``: «радостно» о провале не бывает).
 FACE_SCENE_CANCEL_STAGES: Tuple[str, ...] = ("failed", "silenced")
 

@@ -29,12 +29,20 @@ python tools/led_face_lab/render_gifs.py docs/assets/animations --gallery src/ro
   сцены ≤ 1 А по модели драйвера (20 мА на канал при 255, тест); пик с
   покоем ленты 381 мА — до ~1,25 А при ограничителе 4,5 А. `face_node` пишет
   `face.peak_ma` в лог раз в 10 с.
-- **Эффекты полотна (#3780):** слоты сцены LLM `bg` (фон сквозь всё полотно:
-  `rainbow`, `fire`, `matrix`, `plasma`, `rain`; ≤ 6 уровней, черты светят своим уровнем),
-  `fx` (импульс в начале сцены: `slash`, `glitch`, `boot`, `power_down`) и
-  `feat` (`loading_eyes`). Полотно — одна таблица `face/layout.py:CANVAS_AT`
-  рядом с `GROUP_OF`, рендер — ros2leds `led_matrix_effects` (привязка к лицу — `face/effects.py`;
-  `plasma` и `rain` живут там же: класса в пакете нет).
+- **Эффекты полотна (#3780)** задаются в `expression.face` и `play_animation(face=…)`.
+  Можно сочетать фон, импульс и черты, например `{"bg":"aurora","fx":"sparkle","feat":"heart_eyes"}`.
+  Сетка панелей задана в `face/layout.py:CANVAS_AT`, таблицы отрисовки — в `face/effects.py`.
+  - `bg` задаёт фон до 6 уровней яркости. Доступны `rainbow`, `fire`, `matrix`, `plasma`, `rain`,
+    `snow`, `stars`, `aurora`, `scanline`, `heartbeat` и `equalizer`. Пульс берёт фазу трека,
+    без музыки держит 72 удара в минуту. Высота столбиков следует за огибающей речи.
+    Без речи движение задаёт бит трека или внутренний ритм. Спектр звука не измеряется.
+  - `fx` срабатывает один раз в начале показа. Доступны `slash`, `glitch`, `boot`, `power_down`,
+    `shockwave`, `flash`, `sparkle`, `wipe` и `charge`.
+  - `feat` меняет глаза. Доступны `loading_eyes`, `pixel_eyes`, `spiral_eyes`, `heart_eyes`,
+    `star_eyes`, `dollar_eyes` и `tear`. Во время речи рот продолжает двигаться.
+  - `feedback` передаёт прямую оценку робота. При `praise` вспыхивают искры, при `blame` возникает
+    короткий сбой картинки. Явный `fx` имеет приоритет. В покое и под музыку фон следует за
+    стилем вайба. Своя тема фонарей и явная сцена, включая `bg=none`, отключают автофон.
 - **Какая сцена когда:** речь — `talk_<mouth_design>` (рот по голосу, В13:
   `jaw`), запрос `play_animation`/`ExpressionRequest` — сцена на время,
   музыка — по темпу (`< 100` кайф, `100–125` грув, `≥ 125` очки), покой —
