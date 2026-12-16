@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 import statistics
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 #: Классы детекций, которые значат «человек»: YOLOv8n ``person`` и лицо RetinaFace (``Observation.class_name``).
@@ -31,18 +31,32 @@ FRONT_SOURCES: Tuple[str, ...] = ("oak_d",)
 #: Дистанция остановки от человека, м (карточка #6035: «подъехать до ~1,2 м»). Считается от центра базы робота
 #: до точки детекции (поверхность человека): до переднего края корпуса остаётся около метра.
 STOP_DISTANCE_M = 1.2
-#: Пределы дистанции, которую может попросить модель: ближе - корпус упрётся в человека, дальше - это не «подъехать».
-STOP_DISTANCE_MIN_M = 0.6
+#: Пределы дистанции, которую может попросить модель: ближе - корпус упрётся в человека (передний край корпуса в 0.31 м
+#: от центра базы, ``footprint`` в ``nav2_params.yaml``), дальше - это не «подъехать».
+STOP_DISTANCE_MIN_M = 0.9
 STOP_DISTANCE_MAX_M = 3.0
 #: Ехать меньше - только поворот к человеку (карточка #6035: «ближе 0,2 м - только поворот»).
 TURN_ONLY_M = 0.2
+#: Nav2 закрывает цель, как только робот вошёл в круг допуска (``xy_goal_tolerance`` 0.25 м, ``nav2_params.yaml``;
+#: то же число - ``action_outcome.NAV_XY_TOLERANCE_M``). Робот, едущий к человеку по прямой, встаёт на столько раньше
+#: цели: стенд 16.12.2026 - до человека 1.43 м вместо 1.2 м. Цель ставится ближе к человеку на этот запас.
+ARRIVE_SLACK_M = 0.25
+#: Ближе этого к человеку цель не ставится, даже с запасом допуска, м: если Nav2 всё же доведёт до самой цели,
+#: между передним краем корпуса (0.31 м от центра) и человеком останется 0.4 м.
+MIN_GOAL_GAP_M = 0.7
 #: Наблюдения старше самого свежего на столько - уже другой кадр: человек мог уйти.
 FRESH_S = 1.0
 
 #: Сектор лидара вокруг направления на человека - эта доля ширины бокса: края бокса - уже фон по бокам.
 BBOX_CORE_FRACTION = 0.8
 #: Сектор не уже этого угла, рад: у дальнего человека бокс узкий, а луч лидара - через градус и меньше.
-MIN_SECTOR_RAD = math.radians(1.0)
+MIN_SECTOR_RAD = math.radians(2.0)
+#: Лицо уже тела: в секторе лидара по боксу лица - один-два луча (стенд 16.12.2026: лицо 53 px на 3.4 м - сектор ±1.2°,
+#: группы лучей нет). Для дальности берётся бокс человека, в котором лицо, а без него - бокс лица шире во столько раз
+#: (плечи - около трёх лиц).
+FACE_TO_BODY_WIDTH = 3.0
+#: Лицо и человек одного кадра: их считают разные узлы зрения (vision-face, vision-hailo), кадры могут разойтись.
+FRAME_MATCH_S = 0.3
 #: Лучи на одном предмете - разрыв по дальности между соседними (по дальности) не больше этого, м.
 CLUSTER_GAP_M = 0.3
 #: Ноги человека - это несколько лучей; одиночный луч ближе всех - шум, а не человек.
@@ -165,6 +179,28 @@ def pick_target(sightings: Sequence[Sighting], ids: Optional[Iterable[str]] = No
     return max(people, key=lambda s: (s.bbox[3], s.confidence))
 
 
+def _contains(bbox: Tuple[float, float, float, float], u: float, v: float) -> bool:
+    cx, cy, w, h = bbox
+    return abs(u - cx) <= w / 2.0 and abs(v - cy) <= h / 2.0
+
+
+def body_box(face: Sighting, sightings: Sequence[Sighting]) -> Sighting:
+    """Наблюдение, по чьему боксу искать дальность лидаром: для лица - человек того же кадра, в чьём боксе центр лица
+    (самый тесный), а нет такого - лицо с боксом шире в :data:`FACE_TO_BODY_WIDTH` раз. Не лицо - оно само."""
+    if face.class_name != "face":
+        return face
+    u, v = face.bbox[0], face.bbox[1]
+    bodies = [
+        s for s in sightings
+        if s.class_name == "person" and s.source == face.source and abs(s.stamp - face.stamp) <= FRAME_MATCH_S
+        and _contains(s.bbox, u, v)
+    ]
+    if bodies:
+        return min(bodies, key=lambda s: s.bbox[2] * s.bbox[3])
+    cx, cy, w, h = face.bbox
+    return replace(face, bbox=(cx, cy, w * FACE_TO_BODY_WIDTH, h))
+
+
 def _pixel_ray(u: float, v: float, camera: Intrinsics) -> Vec3:
     """Луч через пиксель ``(u, v)`` в оптическом кадре камеры (REP-103: z вперёд, x вправо, y вниз)."""
     return ((u - camera.cx) / camera.fx, (v - camera.cy) / camera.fy, 1.0)
@@ -248,10 +284,12 @@ def base_to_map(point: Vec2, robot: Vec2, yaw: float) -> Vec2:
 
 
 def plan_approach(robot: Vec2, robot_yaw: float, person: Vec2, stop_m: float = STOP_DISTANCE_M,
-                  turn_only_m: float = TURN_ONLY_M) -> ApproachPlan:
-    """Цель подъезда в кадре карты: на прямой к человеку за ``stop_m`` до него, курсом на него.
+                  turn_only_m: float = TURN_ONLY_M, slack_m: float = ARRIVE_SLACK_M) -> ApproachPlan:
+    """Цель подъезда в кадре карты: на прямой к человеку, курсом на него; робот встанет в ``stop_m`` от него.
 
-    Ехать меньше ``turn_only_m`` (и человек ближе ``stop_m``) - цель в точке робота, только курс на человека.
+    Цель - ближе на ``slack_m`` (Nav2 закрывает её на входе в круг допуска), но не ближе :data:`MIN_GOAL_GAP_M` к
+    человеку. Ехать меньше ``turn_only_m`` (и человек ближе ``stop_m``) - цель в точке робота, только курс на человека.
+    ``travel_m`` - сколько робот проедет (до ``stop_m``), а не до точки цели.
     """
     dx, dy = person[0] - robot[0], person[1] - robot[1]
     distance = math.hypot(dx, dy)
@@ -259,7 +297,8 @@ def plan_approach(robot: Vec2, robot_yaw: float, person: Vec2, stop_m: float = S
     travel = distance - stop_m
     if travel < turn_only_m:
         return ApproachPlan(robot, heading, distance, 0.0, True)
-    goal = (robot[0] + dx / distance * travel, robot[1] + dy / distance * travel)
+    reach = distance - max(stop_m - slack_m, MIN_GOAL_GAP_M)
+    goal = (robot[0] + dx / distance * reach, robot[1] + dy / distance * reach)
     return ApproachPlan(goal, heading, distance, travel, False)
 
 

@@ -32,6 +32,8 @@ _PKG = Path(__file__).resolve().parents[2] / "rob_box_mcp_tools"
 _OPTICAL = (-0.5, 0.5, -0.5, 0.5)
 _IDENTITY = (0.0, 0.0, 0.0, 1.0)
 _CAMERA = ap.Intrinsics(fx=600.0, fy=600.0, cx=640.0, cy=360.0, width=1280, height=720)
+#: Цель при дистанции 1.2 м - ближе к человеку на допуск Nav2: робот встаёт на входе в круг допуска.
+_AIM = ap.STOP_DISTANCE_M - ap.ARRIVE_SLACK_M
 
 
 def _sighting(**overrides):
@@ -147,17 +149,44 @@ def test_no_beams_in_the_sector_is_unknown_range():
     assert ap.lidar_range(empty, laser, bearing) is None
 
 
+@pytest.mark.unit
+def test_face_takes_the_body_box_of_its_frame_for_lidar():
+    face = _sighting(class_name="face", bbox=(400.0, 200.0, 50.0, 60.0), stamp=100.0)
+    body = _sighting(class_name="person", bbox=(410.0, 380.0, 180.0, 480.0), stamp=100.1)
+    other = _sighting(class_name="person", bbox=(900.0, 380.0, 180.0, 480.0), stamp=100.0)
+    old = _sighting(class_name="person", bbox=(405.0, 380.0, 150.0, 480.0), stamp=99.0)
+    assert ap.body_box(face, [face, other, old, body]) is body
+    widened = ap.body_box(face, [face, other])
+    assert widened.bbox == (400.0, 200.0, 50.0 * ap.FACE_TO_BODY_WIDTH, 60.0) and widened.class_name == "face"
+    assert ap.body_box(body, [face, body]) is body
+
+
 # ---------------------------------------------------------------- core.approach: куда
 
 
 @pytest.mark.unit
 def test_goal_stops_short_of_the_person_facing_them():
-    plan = ap.plan_approach((1.0, 1.0), 0.0, (4.0, 5.0), stop_m=1.2)
+    plan = ap.plan_approach((1.0, 1.0), 0.0, (4.0, 5.0), stop_m=1.2, slack_m=0.0)
     assert plan.distance_m == pytest.approx(5.0)
     assert plan.travel_m == pytest.approx(3.8)
     assert plan.goal == pytest.approx((1.0 + 3.0 * 3.8 / 5.0, 1.0 + 4.0 * 3.8 / 5.0))
     assert plan.heading == pytest.approx(math.atan2(4.0, 3.0))
     assert not plan.turn_only
+
+
+@pytest.mark.unit
+def test_goal_is_closer_by_the_nav2_tolerance():
+    """Стенд 16.12: Nav2 закрыл цель на входе в круг допуска - до человека 1.43 м вместо 1.2. Цель ближе на допуск."""
+    assert ap.ARRIVE_SLACK_M == ao.NAV_XY_TOLERANCE_M
+    plan = ap.plan_approach((0.0, 0.0), 0.0, (4.0, 0.0), stop_m=1.2)
+    assert plan.goal == pytest.approx((4.0 - 1.2 + ap.ARRIVE_SLACK_M, 0.0)) and plan.travel_m == pytest.approx(2.8)
+
+
+@pytest.mark.unit
+def test_goal_never_closer_than_the_minimal_gap():
+    plan = ap.plan_approach((0.0, 0.0), 0.0, (3.0, 0.0), stop_m=0.9)
+    assert plan.goal == pytest.approx((3.0 - ap.MIN_GOAL_GAP_M, 0.0))
+    assert ap.MIN_GOAL_GAP_M > 0.31, "передний край корпуса - 0.31 м от центра базы"
 
 
 @pytest.mark.unit
@@ -169,7 +198,7 @@ def test_close_person_means_turn_only(person):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("given, used", [(None, 1.2), ("x", 1.2), (0.1, 0.6), (2.0, 2.0), (9.0, 3.0)])
+@pytest.mark.parametrize("given, used", [(None, 1.2), ("x", 1.2), (0.1, 0.9), (2.0, 2.0), (9.0, 3.0)])
 def test_stop_distance_is_clamped(given, used):
     assert ap.clamp_stop_distance(given) == used
 
@@ -266,8 +295,9 @@ _PEOPLE = {"people": [
     {"id": "abcd1234", "name": "Маша"},
     {"id": "abcd9999", "name": "Маша"},
     {"id": "77777777", "name": "Шифу"},
+    {"id": "98518eae", "name": None, "epithet": "Седой усач"},
     {"id": "00000000", "name": None},
-], "total": 4}
+], "total": 5}
 
 
 def _people_call(ok=True, data=None, reason=""):
@@ -310,7 +340,7 @@ def test_drives_to_the_nearest_person_and_faces_them(approach):
     res = tool.execute()
     assert res.success is True
     frame, x, y, yaw = _goal(tool)
-    assert frame == "map" and (x, y) == pytest.approx((1.0 + 2.0, 2.0)) and yaw == pytest.approx(0.0)
+    assert frame == "map" and (x, y) == pytest.approx((1.0 + 3.2 - _AIM, 2.0)) and yaw == pytest.approx(0.0)
     assert res.data[kn.NAV_TARGET_FIELD] == "человек"
     assert res.data["position_source"] == ap.SOURCE_BASE
     assert res.data["distance_before_m"] == pytest.approx(3.2) and res.data["travel_m"] == pytest.approx(2.0)
@@ -324,7 +354,7 @@ def test_base_point_turns_with_robot_heading(approach):
     tool = _tool(approach.approach, _Sensors([_sighting(base=(2.2, 0.0, 0.5))]), pose=pose)
     assert tool.execute().success is True
     _frame, x, y, yaw = _goal(tool)
-    assert (x, y) == pytest.approx((0.0, 1.0)) and yaw == pytest.approx(math.pi / 2)
+    assert (x, y) == pytest.approx((0.0, 2.2 - _AIM)) and yaw == pytest.approx(math.pi / 2)
 
 
 @pytest.mark.unit
@@ -333,7 +363,7 @@ def test_map_point_is_preferred(approach):
     tool = _tool(approach.approach, _Sensors([sighting]))
     res = tool.execute(distance=2.0)
     _frame, x, y, yaw = _goal(tool)
-    assert (x, y) == pytest.approx((1.0, 4.0)) and yaw == pytest.approx(math.pi / 2)
+    assert (x, y) == pytest.approx((1.0, 6.0 - 2.0 + ap.ARRIVE_SLACK_M)) and yaw == pytest.approx(math.pi / 2)
     assert res.data["position_source"] == ap.SOURCE_MAP and res.data["stop_distance_m"] == 2.0
 
 
@@ -346,10 +376,21 @@ def test_named_person_in_another_case(approach):
     res = tool.execute(name="Маше")
     assert res.success is True
     _frame, x, y, yaw = _goal(tool)
-    assert (x, y) == pytest.approx((1.0, 2.0 + 2.0)) and yaw == pytest.approx(math.pi / 2)
+    assert (x, y) == pytest.approx((1.0, 2.0 + 3.2 - _AIM)) and yaw == pytest.approx(math.pi / 2)
     assert res.data["name"] == "Маша" and res.data["person_id"] == "abcd9999"
     assert res.message == "Подъехал: Маша передо мной"
     assert people.calls == [(0, "all")]
+
+
+@pytest.mark.unit
+def test_unnamed_face_by_its_epithet_in_another_case(approach):
+    """Стенд 16.12: у лиц галереи имён нет, только клички - «подъедь к Седому усачу»."""
+    boss = _sighting(class_name="face", candidate_id="98518eaeffff", base=(2.2, 0.0, 1.6))
+    tool = _tool(approach.approach, _Sensors([_sighting(base=(1.5, 0.5, 0.5)), boss]))
+    res = tool.execute(name="Седому усачу")
+    assert res.success is True and res.data["name"] == "Седой усач" and res.data["person_id"] == "98518eae"
+    _frame, x, y, _yaw = _goal(tool)
+    assert (x, y) == pytest.approx((1.0 + 2.2 - _AIM, 2.0))
 
 
 @pytest.mark.unit
@@ -428,8 +469,21 @@ def test_without_depth_direction_from_box_and_range_from_lidar(approach):
     _frame, x, y, yaw = _goal(tool)
     angle = math.radians(20.0)
     assert res.data["distance_before_m"] == pytest.approx(3.2, abs=0.06)
-    assert (x, y) == pytest.approx((1.0 + 2.0 * math.cos(angle), 2.0 + 2.0 * math.sin(angle)), abs=0.06)
+    reach = res.data["distance_before_m"] - _AIM
+    assert (x, y) == pytest.approx((1.0 + reach * math.cos(angle), 2.0 + reach * math.sin(angle)), abs=0.01)
     assert yaw == pytest.approx(angle, abs=0.02)
+
+
+@pytest.mark.unit
+def test_named_face_without_depth_measures_its_body(approach):
+    """Стенд 16.12: «к Седому усачу» без глубины - по боксу лица лучей лидара не нашлось; дальность - по боксу тела."""
+    u = _pixel_for(20.0)
+    face = _sighting(class_name="face", candidate_id="98518eae0000", bbox=(u, 200.0, 30.0, 36.0))
+    body = _sighting(class_name="person", bbox=(u, 380.0, 90.0, 400.0))
+    tool = _tool(approach.approach, _lidar_sensors([face, body], _scan(20, 3.2)))
+    res = tool.execute(name="Седой усач")
+    assert res.success is True and res.data["position_source"] == ap.SOURCE_LIDAR
+    assert res.data["distance_before_m"] == pytest.approx(3.2, abs=0.06) and res.data["class_name"] == "face"
 
 
 @pytest.mark.unit

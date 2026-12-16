@@ -250,7 +250,8 @@ class ApproachPersonTool(MCPTool):
         return (
             "Подъехать к человеку, которого робот видит передней камерой, и встать к нему лицом. "
             "Звать на «подъедь ко мне», «подъезжай к человеку», «подойди к Маше». "
-            "name - имя знакомого человека; «ко мне», «к человеку», «к нему» - без имени: тогда ближайший в кадре. "
+            "name - имя или кличка знакомого человека; «ко мне», «к человеку», «к нему» - без имени: тогда ближайший "
+            "в кадре. "
             "Человека не видно - тул так и скажет, сам не ищет."
         )
 
@@ -260,7 +261,7 @@ class ApproachPersonTool(MCPTool):
             MCPToolParameter(
                 name="name",
                 type="string",
-                description="Имя знакомого человека, как его назвали. Пусто - ближайший человек в кадре.",
+                description="Имя или кличка знакомого человека, как его назвали. Пусто - ближайший человек в кадре.",
                 required=False,
                 default="",
             ),
@@ -272,7 +273,7 @@ class ApproachPersonTool(MCPTool):
                 description="На каком расстоянии от человека остановиться, м (по умолчанию 1.2).",
                 required=False,
                 default=1.2,
-                minimum=0.6,
+                minimum=0.9,
                 maximum=3.0,
             ),
         ]
@@ -305,8 +306,8 @@ class ApproachPersonTool(MCPTool):
         found = self._find(said, target)
         if isinstance(found, MCPToolResult):
             return found
-        sighting, person_name = found
-        located = self._locate(sighting, target)
+        sighting, person_name, sightings = found
+        located = self._locate(sighting, target, sightings)
         if isinstance(located, MCPToolResult):
             return located
         pose, person, source = located
@@ -325,7 +326,7 @@ class ApproachPersonTool(MCPTool):
         return self._drive(plan, pose.frame_id, target, fields)
 
     def _find(self, said: str, target: str):
-        """Кого объезжать: ``(наблюдение, имя записи лица или None)`` или отказ."""
+        """Кого объезжать: ``(наблюдение, имя записи лица или None, все наблюдения окна)`` или отказ."""
         ids, person_name = None, None
         if said:
             named = self._ids_for(said)
@@ -335,24 +336,32 @@ class ApproachPersonTool(MCPTool):
         sightings, heard = self._sensors.observations(LOOK_S)
         sighting = ap.pick_target(sightings, ids)
         if sighting is not None:
-            return sighting, person_name
+            return sighting, person_name, sightings
         if not heard:
             return _failure(APPROACH_VISION_SILENT, target)
         seen = sorted({s.class_name for s in sightings})
         return _failure(APPROACH_NOT_IN_VIEW if said else APPROACH_NO_PERSON, target, name=person_name, seen=seen)
 
     def _ids_for(self, said: str):
-        """Имя -> ``(имя записи, id записей лиц с ним)`` по списку службы лиц или отказ."""
+        """Имя -> ``(имя записи, id записей лиц с ним)`` по списку службы лиц или отказ.
+
+        Сначала имена, потом клички (``epithet``): лицо без имени робот называет кличкой («Седой усач»), и так же его
+        может назвать человек или ТАРС.
+        """
         ok, reason, data = self._people(people_tools.OP_LIST, "all", "", "")
         if not ok:
             return _failure(APPROACH_PEOPLE_UNAVAILABLE, said, owner_reason=reason or people_tools.OWNER_UNAVAILABLE)
-        rows = [row for row in (data or {}).get("people", []) if row.get("name") and row.get("id")]
-        match = waypoint_names.resolve(said, sorted({str(row["name"]) for row in rows}))
-        if match.name is None:
-            return _failure(APPROACH_UNKNOWN_NAME, said, candidates=list(match.candidates))
-        return match.name, [str(row["id"]) for row in rows if row["name"] == match.name]
+        rows = [row for row in (data or {}).get("people", []) if row.get("id")]
+        candidates: List[str] = []
+        for field in ("name", "epithet"):
+            labels = sorted({str(row[field]) for row in rows if row.get(field)})
+            match = waypoint_names.resolve(said, labels)
+            if match.name is not None:
+                return match.name, [str(row["id"]) for row in rows if row.get(field) == match.name]
+            candidates.extend(match.candidates)
+        return _failure(APPROACH_UNKNOWN_NAME, said, candidates=candidates)
 
-    def _locate(self, sighting: ap.Sighting, target: str):
+    def _locate(self, sighting: ap.Sighting, target: str, sightings: Sequence[ap.Sighting] = ()):
         """``(поза робота, точка человека в карте, откуда точка)`` или отказ."""
         pose = self._pose_source()
         if not pose.ok:
@@ -362,7 +371,7 @@ class ApproachPersonTool(MCPTool):
             return pose, (sighting.map[0], sighting.map[1]), ap.SOURCE_MAP
         if sighting.base is not None:
             return pose, ap.base_to_map((sighting.base[0], sighting.base[1]), robot, yaw), ap.SOURCE_BASE
-        point, detail = self._lidar_point(sighting)
+        point, detail = self._lidar_point(ap.body_box(sighting, sightings))
         if point is None:
             self.log_warning(f"#6035 до человека не достать: {detail}")
             return _failure(APPROACH_NO_RANGE, target, detail=detail)
