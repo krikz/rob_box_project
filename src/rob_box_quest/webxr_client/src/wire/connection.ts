@@ -127,6 +127,15 @@ export interface ConnectionOptions {
 export const STREAM_ID_HELLO = 0x0000;
 // Control frames (HELLO/WELCOME/GOODBYE/ERROR) используют stream_id = 0.
 
+/** Разбор кадров сервера за окно (`Connection.takeMessageTiming`, #5977). */
+export interface MessageTiming {
+  maxMs: number;
+  /** Чей самый долгий разбор: топик потока, тип события (`tars_state`) или вид кадра (`welcome`); "" — кадров не было. */
+  maxSource: string;
+  totalMs: number;
+  count: number;
+}
+
 export class Connection {
   private ws: WebSocket | null = null;
   private opts: Required<Omit<ConnectionOptions, "pin" | "WebSocketCtor">> & { pin: string };
@@ -156,6 +165,7 @@ export class Connection {
   // Сколько главный поток стоит на разборе кадров сервера (#5977): долгие кадры в шлеме идут при заливках до 3 мс и
   // подготовке кадра до 9 мс — время уходит вне цикла кадра, и разбор сообщений — первый подозреваемый.
   private messageMaxMs = 0;
+  private messageMaxSource = "";
   private messageTotalMs = 0;
   private messageCount = 0;
   /** Когда пришёл последний кадр сервера — для строки о входе заново (#5708). */
@@ -235,17 +245,29 @@ export class Connection {
     return gap;
   }
 
-  /** Разбор кадров сервера с прошлого вызова: самый долгий, сумма (мс) и число; отсчёт начинается заново (#5977). */
-  takeMessageTiming(): { maxMs: number; totalMs: number; count: number } {
-    const timing = { maxMs: this.messageMaxMs, totalMs: this.messageTotalMs, count: this.messageCount };
+  /**
+   * Разбор кадров сервера с прошлого вызова: самый долгий и чей он (поток или тип события), сумма (мс) и число;
+   * отсчёт начинается заново (#5977).
+   */
+  takeMessageTiming(): MessageTiming {
+    const timing = {
+      maxMs: this.messageMaxMs,
+      maxSource: this.messageMaxSource,
+      totalMs: this.messageTotalMs,
+      count: this.messageCount
+    };
     this.messageMaxMs = 0;
+    this.messageMaxSource = "";
     this.messageTotalMs = 0;
     this.messageCount = 0;
     return timing;
   }
 
-  private noteMessageTime(spentMs: number): void {
-    this.messageMaxMs = Math.max(this.messageMaxMs, spentMs);
+  private noteMessageTime(spentMs: number, source: string): void {
+    if (this.messageCount === 0 || spentMs > this.messageMaxMs) {
+      this.messageMaxMs = spentMs;
+      this.messageMaxSource = source;
+    }
     this.messageTotalMs += spentMs;
     this.messageCount += 1;
   }
@@ -479,6 +501,7 @@ export class Connection {
     ws.addEventListener("message", (ev) => {
       if (stale()) return;
       const started = performance.now();
+      let source = "bad-frame";
       try {
         this.feedRx();
         const buf = ev.data as ArrayBuffer;
@@ -490,9 +513,9 @@ export class Connection {
           this.listeners.onError?.("BAD_PAYLOAD", (err as Error).message);
           return;
         }
-        this.dispatchFrame(frame);
+        source = this.dispatchFrame(frame);
       } finally {
-        this.noteMessageTime(performance.now() - started);
+        this.noteMessageTime(performance.now() - started, source);
       }
     });
 
@@ -520,32 +543,32 @@ export class Connection {
     this.startConnectTimer();
   }
 
-  private dispatchFrame(frame: DecodedFrame): void {
+  /** Разобрать кадр сервера; вернуть, чей он: поток, тип события или вид кадра — для времени разбора (#5977). */
+  private dispatchFrame(frame: DecodedFrame): string {
     // Здесь нет строки в консоль на каждый кадр: видео, лидар и keepalive дают десятки кадров в секунду, и при
     // отладке со шлема через удалённые DevTools такая строка хоронила под собой всё остальное (#5579).
     if (frame.type === FrameType.WELCOME) {
       this.handleWelcome(frame);
-      return;
+      return "welcome";
     }
     if (frame.type === FrameType.GOODBYE) {
       this.ws?.close(1000, "goodbye");
-      return;
+      return "goodbye";
     }
     if (frame.type === FrameType.ERROR) {
       this.handleError(frame);
-      return;
+      return "error";
     }
     if (frame.type === FrameType.JSON_EVENT) {
-      this.handleJsonEvent(frame);
-      return;
+      return this.handleJsonEvent(frame);
     }
     if (frame.type === FrameType.BINARY_FRAME) {
       this.listeners.onBinaryFrame?.(frame.streamId, frame.payload);
-      return;
+      return this.streamIdToTopic.get(frame.streamId) ?? `stream ${frame.streamId}`;
     }
     if (frame.type === FrameType.STATE_UPDATE) {
       this.handleSupervisorState(frame.payload);
-      return;
+      return "state";
     }
     // SUBSCRIBE / UNSUBSCRIBE / JSON_CMD от сервера не ожидаются в Phase 1.
     // SET_MODE / ACQUIRE_FLOOR / RELEASE_FLOOR — это client→server
@@ -556,9 +579,10 @@ export class Connection {
       frame.type === FrameType.RELEASE_FLOOR
     ) {
       this.listeners.onError?.("BAD_PAYLOAD", `unexpected server→client supervisor frame 0x${frame.type.toString(16)}`);
-      return;
+      return "unexpected";
     }
     this.listeners.onError?.("BAD_PAYLOAD", `unexpected server frame type ${frame.type}`);
+    return "unexpected";
   }
 
   private handleSupervisorState(payload: Uint8Array): void {
@@ -650,12 +674,13 @@ export class Connection {
     }
   }
 
-  private handleJsonEvent(frame: DecodedFrame): void {
+  /** Событие сервера; вернуть его тип (для времени разбора). */
+  private handleJsonEvent(frame: DecodedFrame): string {
     let ev: JsonEvent;
     try {
       ev = JSON.parse(new TextDecoder().decode(frame.payload));
     } catch {
-      return;
+      return "bad-event";
     }
     const type = (ev as { type?: string }).type;
     if (type === "pong") {
@@ -704,6 +729,7 @@ export class Connection {
       this.listeners.onStreamList?.(meta);
     }
     this.listeners.onJsonEvent?.(ev);
+    return typeof type === "string" && type !== "" ? type : "event";
   }
 
   // ----------------------------------------------------------------
