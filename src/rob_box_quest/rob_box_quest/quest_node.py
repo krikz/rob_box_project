@@ -2328,6 +2328,9 @@ class QuestNode(Node):
         )
         # Replace NoOpBridge на реальный (после создания обоих).
         self.ws_server.bridge = self.bridge
+        # Экран «ЛИЦА» (#6033): команды face_* берут FacesRelay как bridge.faces (server/faces_cmd.py). Мост сервера —
+        # QuestBridge, не узел: без этой строки консоль отвечала шлему «unavailable» (консоль площадки 16.12 18:41Z).
+        self.bridge.faces = self.faces
         # issue #3151: nav-цели из VR → Nav2 NavigateToPose; nav_status —
         # broadcast всем сессиям, по завершении цели гасим путь на полу.
         self.bridge.attach_nav2(
