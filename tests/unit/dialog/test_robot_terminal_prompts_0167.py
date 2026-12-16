@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
 
 import pytest
@@ -54,6 +55,11 @@ def test_full_prompts_are_built_on_the_same_rules():
     ports = pytest.importorskip("rob_box_dialog_host.dialog_v2_ports", reason="мосту нужен rob_box_llm")
     full = ports.system_prompt(telegram_prompt(_profile().name), "telegram")
     assert full.startswith(GOLDEN_TELEGRAM.read_text(encoding="utf-8") + "\n\n")
+    # Хост ТАРС - пакет робота в этом репо. Без явного пути тест шёл или пропускался по тому, положил ли путь
+    # тест из другого файла раньше (в доле CI проходил, один - пропускался).
+    supervisor = str(REPO / "src" / "rob_box_supervisor")
+    if (REPO / "src" / "rob_box_supervisor").is_dir() and supervisor not in sys.path:
+        sys.path.insert(0, supervisor)
     op = pytest.importorskip("rob_box_supervisor.operator_prompt", reason="нужен rob_box_supervisor")
     assert op.operator_prompt(operator_rules(_profile().operator_persona)).startswith(
         GOLDEN_OPERATOR.read_text(encoding="utf-8") + "\n\n" + op.TOOLS_HEADER
