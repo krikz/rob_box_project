@@ -13,6 +13,7 @@ from rob_box_quest.core.tars_status import (
     TarsStatusAggregator,
     TarsStatusRelay,
     format_tts,
+    tars_voice,
 )
 
 
@@ -35,6 +36,16 @@ def test_format_tts() -> None:
     assert format_tts("yandex", "alena") == "yandex · alena"
     assert format_tts("yandex", None) == "yandex"
     assert format_tts(None, "alena") is None
+
+
+def test_tars_voice_is_own_voice_else_personality_voice() -> None:
+    # 16.12: ТАРС говорил Russian_ReliableMan, а «синтез» на ТАРС 1 показывал голос личности.
+    assert tars_voice("English_Jovialman", "Russian_ReliableMan") == "Russian_ReliableMan"
+    # "" — ТАРС своего голоса не выбирал, None — робот голоса агентов не различает: голос личности.
+    assert tars_voice("English_Jovialman", "") == "English_Jovialman"
+    assert tars_voice("English_Jovialman", None) == "English_Jovialman"
+    assert tars_voice("English_Jovialman", "   ") == "English_Jovialman"
+    assert tars_voice("", None) == ""
 
 
 def test_dj_topic_from_music_state() -> None:
