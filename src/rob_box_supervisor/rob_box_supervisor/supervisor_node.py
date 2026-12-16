@@ -608,6 +608,9 @@ class AvatarSupervisor(Node):
         # ADR-0150 PR-13 (#3708): ТАРС — общий движок rob_box_dialog (operator_turns); путь v1 AgentCore удалён
         # (#4354 A3).
         self._agent_builder, self._agent_runner = operator_turns.agent_path(self)
+        # Доска задач Личности - со старта, а не при сборке ТАРС на первой команде: иначе первая команда шла без
+        # раздела robot_tasks (#5917, проба на роботе 16.12.2026 00:40Z). Подписка дешёвая и при agent_enabled=false.
+        operator_turns.watch_robot_tasks(self)
         # Журнал ТАРС (§5.4) — тоже лениво, персист по journal_path.
         self._operator_journal: Any = None
         # Метрики супервизор-агента (issue #2232). РАНЬШЕ здесь стояла
