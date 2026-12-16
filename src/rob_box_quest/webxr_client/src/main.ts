@@ -1087,7 +1087,7 @@ export function bootstrap(opts: BootstrapOptions): {
       bridge.faces.showLoading();
       return;
     }
-    bridge.faces.setList({ ok: false, reason: "offline", filter, people: [], total: 0 });
+    bridge.faces.setList({ ok: false, reason: "offline", filter, people: [], total: 0, query: null });
   }
 
   function pumpFacePhotos(): void {

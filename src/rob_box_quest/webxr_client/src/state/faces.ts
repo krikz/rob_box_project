@@ -24,6 +24,8 @@ export interface FaceList {
   people: FaceRow[];
   /** Сколько лиц всего (владелец отдаёт не больше 30). */
   total: number;
+  /** Что искали (`filter: "name"`, ядро #6041 — «ТАРС, найди Васю»); иначе `null`. */
+  query: string | null;
 }
 
 export interface FacePhoto {
@@ -70,7 +72,8 @@ export function parseFaceList(event: unknown): FaceList | null {
     reason: text(e.reason),
     filter: text(e.filter) ?? "today",
     people,
-    total: typeof e.total === "number" && e.total >= people.length ? e.total : people.length
+    total: typeof e.total === "number" && e.total >= people.length ? e.total : people.length,
+    query: text(e.query)
   };
 }
 
