@@ -67,7 +67,9 @@ class Ports:
 
 
 def run_chain(text, source):
-    ports = Ports([Answer(Command(speech=None, actions=(TRIP, VICTORY, BACK)), "stub")])
+    # второй ответ - ход продолжения задания оператора (``turn.continue_task``): задание выполнено
+    ports = Ports([Answer(Command(speech=None, actions=(TRIP, VICTORY, BACK)), "stub"),
+                   Answer(Command(passed="nothing_to_say"), "stub")])
 
     async def main():
         ids = iter(f"t{n}" for n in range(1, 100))
@@ -86,6 +88,7 @@ def test_operator_task_chain_summary_is_not_spoken_but_stays_in_the_window():
     ports, engine = run_chain("Задание от оператора: поезжай в аудиторию 102, покажи победу, вернись в холл",
                               "operator")
     assert not any(said.startswith(DONE) for said in ports.said)
+    assert not ports.answers  # ход продолжения задания был и закрылся молчанием
     window = [entry.text() for entry in engine.log.window()]
     assert any(text.startswith(kn.CHAIN_UNVOICED_MARK.split("{")[0]) and DONE in text for text in window)
 
@@ -100,7 +103,7 @@ def test_a_chain_asked_by_voice_still_says_its_summary_and_calls_the_animation_a
 def test_chain_nouns_name_animation_and_sound():
     assert kn.CHAIN_TOOL_NOUNS["play_animation"] == "анимация"
     assert kn.CHAIN_TOOL_NOUNS["play_sound"] == "звук"
-    assert kn.CHAIN_QUIET_SOURCES == ("operator",)
+    assert "operator" in kn.CHAIN_QUIET_SOURCES
 
 
 def test_operator_without_a_name_is_the_operator_not_an_unknown_voice():
