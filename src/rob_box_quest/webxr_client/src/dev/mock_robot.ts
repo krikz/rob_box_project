@@ -25,7 +25,7 @@
 //     исходное сообщение целиком).
 
 import { encodeMsgpackMap } from "../wire/msgpack";
-import { simFaceList, simFacePhoto } from "./sim_faces";
+import { simFaceList, simFaceMerge, simFacePhoto } from "./sim_faces";
 import {
   decodeFrame,
   encodeFrame,
@@ -738,9 +738,16 @@ export const SIM_VOICES: ReadonlyArray<{
 
 export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Object.freeze({
   ping: ({ session, cmd }) => session.sendEvent({ type: "pong", ts_ms: cmd.ts_ms ?? null }),
-  // Экран «ЛИЦА» (#6033): восемь лиц на две страницы, у третьего снимка нет (dev/sim_faces.ts).
-  face_list: ({ session, cmd }) => session.sendEvent(simFaceList(cmd.filter, Date.now())),
+  // Экран «ЛИЦА» (#6033, #6051): сегодня — восемь лиц, вся база — 42 (страницы по 30), у третьего снимка нет;
+  // склейка отвечает через 0,6 с — видно «СКЛЕИВАЮ…» (dev/sim_faces.ts).
+  face_list: ({ session, cmd }) =>
+    session.sendEvent(simFaceList(cmd.filter, Date.now(), typeof cmd.offset === "number" ? cmd.offset : 0)),
   face_photo: ({ session, cmd }) => session.sendEvent(simFacePhoto(String(cmd.person_id ?? ""), Date.now())),
+  face_merge: ({ session, cmd }) => {
+    const sources = Array.isArray(cmd.source_ids) ? cmd.source_ids.map(String) : [];
+    const reply = simFaceMerge(String(cmd.target_id ?? ""), sources, Date.now());
+    setTimeout(() => session.sendEvent(reply), 600);
+  },
   stream_list: ({ robot, session }) =>
     session.sendEvent({
       type: "stream_list",

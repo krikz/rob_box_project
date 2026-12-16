@@ -306,7 +306,8 @@ payload. Он не является частью текущего wire-прот�
 | `nav_cancel` | implemented | Captain Bridge волна 2 / #3151 | `nav_cancel_ack`; итог — `nav_status{state:"canceled"}` |
 | `client_report` | implemented | #5539 / #5579 | строка `quest: client_report …` в журнале узла; ответа нет (§7) |
 | `client_journal` | implemented | #5672 | строки `quest: client_journal …` в журнале узла; ответа нет (§7) |
-| `face_list` / `face_photo` | implemented | ADR-0135 / #6033 | список лиц и снимок лица у владельца лиц `/perception/people` (`People.srv` OP_LIST / OP_PHOTO) → события `face_list` / `face_photo`, когда служба ответит (срок 8 с, не больше 4 вызовов в полёте; `rob_box_quest/faces_relay.py`) |
+| `face_list` / `face_photo` | implemented | ADR-0135 / #6033, #6051 | список лиц (сегодня / все / без имени; страницы по 30 — `offset`, у владельца фильтр `all@30`) и снимок лица у владельца лиц `/perception/people` (`People.srv` OP_LIST / OP_PHOTO) → события `face_list` / `face_photo`, когда служба ответит (срок 8 с, не больше 4 вызовов в полёте; `rob_box_quest/faces_relay.py`) |
+| `face_merge` | implemented | ADR-0135 / #6051 | склейка дублей «ОДИН ЧЕЛОВЕК» после подтверждения оператора на экране «ЛИЦА»: `source_ids` (до 12) вливаются в `target_id` (`People.srv` OP_MERGE, бэкап у владельца) → событие `face_merge` (срок 20 с; строка `quest: face_merge` в журнале узла) |
 | `ui_button` | planned | Phase 2 / R14 | не реализовано; Q11 |
 | `admin_logs` / `admin_logs_stop` | planned | Phase 2 / R14 | не реализовано; Q11 |
 | `set_panel_topic` | planned | Phase 2 / R10 | заменено реализованным `stream_select` |

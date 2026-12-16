@@ -80,7 +80,7 @@ import {
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
 import { parseTaskDraft } from "./state/task_draft";
-import { parseFaceList, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
+import { parseFaceList, parseFaceMerge, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
 import { parseDetections } from "./state/detections";
 import { LocalizationGuardTracker, parseLocalizationGuard } from "./state/localization_guard";
 
@@ -1094,19 +1094,26 @@ export function bootstrap(opts: BootstrapOptions): {
     else conn?.unsubscribe("person_detections");
   });
 
-  // Экран «ЛИЦА» (ADR-0135, #6033): список — по открытию экрана, снимки — по странице, не больше трёх в полёте
-  // (консоль держит не больше четырёх вызовов службы лиц). Ответы — события face_list / face_photo.
+  // Экран «ЛИЦА» (ADR-0135, #6033, #6051): список — по открытию экрана и страницами по 30 со смещением, снимки — по
+  // странице, не больше трёх в полёте (консоль держит не больше четырёх вызовов службы лиц); склейка «ОДИН ЧЕЛОВЕК» —
+  // по подтверждению оператора. Ответы — события face_list / face_photo / face_merge.
   const FACE_PHOTOS_IN_FLIGHT = 3;
   const facePhotoQueue: string[] = [];
   let facePhotosInFlight = 0;
 
-  function requestFaces(filter: "today" | "all"): void {
-    facePhotoQueue.length = 0;
-    if (sendCmd({ cmd: "face_list", ts_ms: Date.now(), filter })) {
-      bridge.faces.showLoading();
+  function requestFaces(filter: "today" | "all" | "unnamed", offset: number): void {
+    if (offset === 0) facePhotoQueue.length = 0;
+    if (sendCmd({ cmd: "face_list", ts_ms: Date.now(), filter, offset })) {
+      if (offset === 0) bridge.faces.showLoading();
       return;
     }
-    bridge.faces.setList({ ok: false, reason: "offline", filter, people: [], total: 0, query: null });
+    bridge.faces.setList({ ok: false, reason: "offline", filter, people: [], total: 0, query: null, offset });
+  }
+
+  function requestFaceMerge(targetId: string, sourceIds: string[]): void {
+    journal.note(`лица: склейка ${sourceIds.join(",")} → ${targetId}`);
+    if (sendCmd({ cmd: "face_merge", ts_ms: Date.now(), target_id: targetId, source_ids: sourceIds })) return;
+    bridge.faces.setMergeResult({ ok: false, reason: "offline", targetId, merged: 0, name: null, mergedIds: [] });
   }
 
   function pumpFacePhotos(): void {
@@ -1144,7 +1151,7 @@ export function bootstrap(opts: BootstrapOptions): {
     void decodeFacePhoto(photo).then((image) => bridge.faces.setPhoto(photo.personId, image));
   }
 
-  bridge.faces.bind({ onRequest: requestFaces, onPage: requestFacePhotos });
+  bridge.faces.bind({ onRequest: requestFaces, onPage: requestFacePhotos, onMerge: requestFaceMerge });
 
   function requestVoiceList(): void {
     if (!sendCmd({ cmd: "list_voices", ts_ms: Date.now() })) {
@@ -2165,6 +2172,14 @@ export function bootstrap(opts: BootstrapOptions): {
           const facePhoto = parseFacePhoto(event);
           if (facePhoto !== null) {
             onFacePhoto(facePhoto);
+            return;
+          }
+          // #6051 — склейка «ОДИН ЧЕЛОВЕК»: итог владельца лиц на экран и в журнал страницы.
+          const faceMerge = parseFaceMerge(event);
+          if (faceMerge !== null) {
+            const outcome = faceMerge.ok ? `влито ${faceMerge.merged}` : `отказ ${faceMerge.reason}`;
+            journal.note(`лица: склейка в ${faceMerge.targetId} — ${outcome}`);
+            bridge.faces.setMergeResult(faceMerge);
             return;
           }
           // #5379 — сторож локализации: потерял карту — тревога «НЕТ КАРТЫ», вернул — снята (повтор состояния — тихо).

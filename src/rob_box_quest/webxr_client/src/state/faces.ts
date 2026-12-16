@@ -1,4 +1,5 @@
-// Экран «ЛИЦА» на мостике (ADR-0135, #6033): разбор событий консоли face_list / face_photo и подписи — чистая логика.
+// Экран «ЛИЦА» на мостике (ADR-0135, #6033, #6051): разбор событий консоли face_list / face_photo / face_merge,
+// страницы всей базы, план склейки «ОДИН ЧЕЛОВЕК» и подписи — чистая логика.
 //
 // Данные — у владельца лиц на роботе (служба `/perception/people`, та же, что у пульта Telegram). Консоль площадки
 // спрашивает её по команде шлема и отвечает событием, когда служба ответит (или по сроку). Здесь — только разбор и
@@ -22,10 +23,35 @@ export interface FaceList {
   reason: string | null;
   filter: string;
   people: FaceRow[];
-  /** Сколько лиц всего (владелец отдаёт не больше 30). */
+  /** Сколько лиц всего (владелец отдаёт страницами по 30). */
   total: number;
   /** Что искали (`filter: "name"`, ядро #6041 — «ТАРС, найди Васю»); иначе `null`. */
   query: string | null;
+  /** Номер первой строки этой страницы владельца (0, 30, 60…; #6051). */
+  offset: number;
+}
+
+/** Ответ консоли на склейку (`face_merge`). */
+export interface FaceMergeResult {
+  ok: boolean;
+  reason: string | null;
+  targetId: string;
+  /** Сколько записей влилось в цель. */
+  merged: number;
+  /** Имя цели после склейки (`null` — без имени). */
+  name: string | null;
+  /** Id влитых записей: их больше нет в базе. */
+  mergedIds: string[];
+}
+
+/** План склейки выбранных лиц: кто остаётся, кто вливается, какое имя будет. */
+export interface MergePlan {
+  targetId: string;
+  sourceIds: string[];
+  /** Имя после склейки (`null` — имён у выбранных нет). */
+  name: string | null;
+  /** Разные имена выбранных (без учёта регистра): из них оператор выбирает, какое оставить. */
+  names: string[];
 }
 
 export interface FacePhoto {
@@ -38,6 +64,10 @@ export interface FacePhoto {
 
 /** Лиц на странице экрана: сетка 3 × 2, снимок и две строки подписи читаются с места оператора. */
 export const FACES_PER_PAGE = 6;
+/** Строк в одном ответе владельца лиц (`people_service.LIST_MAX`): следующая страница — запрос со смещением. */
+export const OWNER_PAGE_ROWS = 30;
+/** Выбрать для склейки не больше: цель и до 12 записей (`face_merge.MERGE_MAX` у владельца). */
+export const MERGE_MAX_SELECTED = 13;
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -73,8 +103,91 @@ export function parseFaceList(event: unknown): FaceList | null {
     filter: text(e.filter) ?? "today",
     people,
     total: typeof e.total === "number" && e.total >= people.length ? e.total : people.length,
-    query: text(e.query)
+    query: text(e.query),
+    offset: typeof e.offset === "number" && e.offset > 0 ? Math.floor(e.offset) : 0
   };
+}
+
+/**
+ * Следующая страница владельца — к уже загруженным. Между запросами запись может сместиться (человека встретили снова,
+ * он стал свежим): повтор не дублируется. `total` — последний, что назвал владелец.
+ */
+export function appendFacePage(loaded: FaceList, page: FaceList): FaceList {
+  const seen = new Set(loaded.people.map((row) => row.id));
+  const fresh = page.people.filter((row) => !seen.has(row.id));
+  const people = [...loaded.people, ...fresh];
+  return { ...loaded, people, total: Math.max(page.total, people.length) };
+}
+
+const sameName = (a: string, b: string): boolean => a.toLocaleLowerCase("ru") === b.toLocaleLowerCase("ru");
+
+/**
+ * Кого во что склеить. Цель — запись с выбранным именем (по умолчанию — имя той, кого встречали чаще); имён нет —
+ * запись с наибольшим числом встреч (при равенстве — выбранная раньше). Владелец оставляет имя цели (`face_merge`).
+ * Меньше двух записей — склеивать нечего (`null`).
+ */
+export function mergePlan(selected: readonly FaceRow[], chosenName: string | null = null): MergePlan | null {
+  if (selected.length < 2) return null;
+  const byEncounters = [...selected].sort((a, b) => b.encounters - a.encounters);
+  const names: string[] = [];
+  for (const row of byEncounters) {
+    if (row.name !== null && !names.some((name) => sameName(name, row.name as string))) names.push(row.name);
+  }
+  const known = chosenName !== null && names.some((name) => sameName(name, chosenName));
+  const wanted = known ? chosenName : names[0] ?? null;
+  const target =
+    wanted === null ? byEncounters[0] : byEncounters.find((row) => row.name !== null && sameName(row.name, wanted));
+  if (!target) return null;
+  return {
+    targetId: target.id,
+    sourceIds: selected.filter((row) => row.id !== target.id).map((row) => row.id),
+    name: target.name,
+    names
+  };
+}
+
+/** Событие `face_merge` консоли; чужое событие — `null`. */
+export function parseFaceMerge(event: unknown): FaceMergeResult | null {
+  const e = record(event);
+  const targetId = e ? text(e.target_id) : null;
+  if (!e || e.type !== "face_merge" || targetId === null) return null;
+  const mergedIds = Array.isArray(e.merged_ids)
+    ? e.merged_ids.filter((id): id is string => typeof id === "string" && id !== "")
+    : [];
+  return {
+    ok: e.ok === true,
+    reason: text(e.reason),
+    targetId,
+    merged: typeof e.merged === "number" && e.merged > 0 ? Math.floor(e.merged) : mergedIds.length,
+    name: text(e.name),
+    mergedIds
+  };
+}
+
+/**
+ * Список после удачной склейки — без перезапроса: влитых записей больше нет, у цели — имя от владельца, встречи
+ * сложены, последняя встреча — самая свежая. Список и страница на экране остаются на месте.
+ */
+export function applyFaceMerge(list: FaceList, result: FaceMergeResult, plan: MergePlan | null): FaceList {
+  if (!result.ok) return list;
+  const gone = new Set(result.mergedIds.length > 0 ? result.mergedIds : plan?.sourceIds ?? []);
+  const absorbed = list.people.filter((row) => gone.has(row.id));
+  const people = list.people
+    .filter((row) => !gone.has(row.id))
+    .map((row) => {
+      if (row.id !== result.targetId) return row;
+      const seen = [row.lastSeenMs, ...absorbed.map((item) => item.lastSeenMs)].filter(
+        (ms): ms is number => ms !== null
+      );
+      return {
+        ...row,
+        name: result.name ?? row.name,
+        encounters: absorbed.reduce((sum, item) => sum + item.encounters, row.encounters),
+        lastSeenMs: seen.length > 0 ? Math.max(...seen) : null,
+        hasSnapshot: row.hasSnapshot || absorbed.some((item) => item.hasSnapshot)
+      };
+    });
+  return { ...list, people, total: Math.max(people.length, list.total - gone.size) };
 }
 
 /**
@@ -142,14 +255,20 @@ export function faceCaption(row: FaceRow, nowMs: number): { title: string; detai
 const REASON_WORDS: Record<string, string> = {
   offline: "нет связи с консолью",
   unavailable: "консоль не дошла до службы лиц",
-  timeout: "служба лиц не ответила за 8 с",
+  timeout: "служба лиц не ответила вовремя",
   busy: "служба лиц занята — повтори",
   call_failed: "сбой вызова службы лиц",
   exhibition_mode: "режим выставки: снимки и список скрыты",
   bad_filter: "неизвестный фильтр списка",
+  bad_offset: "неверная страница списка",
   no_snapshot: "нет снимка",
-  person_not_found: "лицо не найдено",
-  store_error: "сбой базы лиц на роботе"
+  person_not_found: "лицо не найдено — список устарел",
+  store_error: "сбой базы лиц на роботе",
+  bad_id: "неверный id лица",
+  bad_ids: "неверный выбор лиц",
+  same_person: "это одна и та же запись",
+  ambiguous_id: "id подходит к нескольким записям",
+  merge_failed: "склейка на роботе не удалась"
 };
 
 /** Причина отказа словами оператора; неизвестная — как есть. */

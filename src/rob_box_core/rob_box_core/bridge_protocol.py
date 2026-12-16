@@ -759,12 +759,14 @@ COMMANDS: tuple[CommandSpec, ...] = (
         payload=_p({
             "cmd": "face_list",
             "ts_ms": "int",
-            "filter": {"type": "literal", "values": ["today", "all"], "optional": True},
+            "filter": {"type": "literal", "values": ["today", "all", "unnamed"], "optional": True},
+            "offset": "int?",
         }),
         subprotocol="any",
         description=(
-            "Список лиц у владельца лиц (`People.srv` OP_LIST): сегодня (по умолчанию) или все. "
-            "Ответ — событие face_list, когда служба ответит (или срок 8 с)."
+            "Список лиц у владельца лиц (`People.srv` OP_LIST): сегодня (по умолчанию), все или без имени. "
+            "offset — номер первой строки страницы (0, 30, 60…; страница — 30 строк владельца, "
+            "rob_box_project#6051). Ответ — событие face_list, когда служба ответит (или срок 8 с)."
         ),
     ),
     CommandSpec(
@@ -777,6 +779,21 @@ COMMANDS: tuple[CommandSpec, ...] = (
         subprotocol="any",
         description=(
             "Лучший снимок лица (`People.srv` OP_PHOTO) по id из face_list. Ответ — событие face_photo."
+        ),
+    ),
+    CommandSpec(
+        name="face_merge",
+        payload=_p({
+            "cmd": "face_merge",
+            "ts_ms": "int",
+            "target_id": "str",
+            "source_ids": "list[str]",
+        }),
+        subprotocol="any",
+        description=(
+            "Склеить записи лиц в одну (`People.srv` OP_MERGE, rob_box_project#6051): source_ids (id из face_list, "
+            "до 12) вливаются в target_id; имя остаётся у цели (нет — первое имя склеенных), бэкап записей — у "
+            "владельца до склейки. Оператор подтверждает на экране «ЛИЦА». Ответ — событие face_merge."
         ),
     ),
 )
@@ -898,14 +915,16 @@ EVENTS: tuple[EventSpec, ...] = (
             "people": "list[Record<string, unknown>]",
             "total": "int?",
             "shown": "int?",
+            "offset": "int?",
             "ts_ms": "int",
         }),
         subprotocol="any",
         server_emitted=True,
         description=(
             "Ответ на face_list (ADR-0135, rob_box_project#6033). people — строки владельца лиц: id (8 hex), name, "
-            "epithet, last_encounter, last_encounter_ts, encounters, voice_linked, has_snapshot. ok=false — reason: "
-            "причина владельца (bad_filter, exhibition_mode, …) или консоли (unavailable, busy, timeout, call_failed)."
+            "epithet, last_encounter, last_encounter_ts, encounters, voice_linked, has_snapshot; offset — номер "
+            "первой строки страницы (#6051). ok=false — reason: причина владельца (bad_filter, exhibition_mode, …) "
+            "или консоли (unavailable, busy, timeout, call_failed)."
         ),
     ),
     EventSpec(
@@ -924,6 +943,26 @@ EVENTS: tuple[EventSpec, ...] = (
         description=(
             "Ответ на face_photo: JPEG снимка base64 (не шире 256 px) или отказ reason (no_snapshot, "
             "exhibition_mode, person_not_found, unavailable, busy, timeout, …)."
+        ),
+    ),
+    EventSpec(
+        name="face_merge",
+        payload=_p({
+            "type": "face_merge",
+            "ok": "bool",
+            "reason": "str?",
+            "target_id": "str",
+            "merged": "int?",
+            "name": "str?",
+            "merged_ids": "list[str]?",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Ответ на face_merge (rob_box_project#6051): merged — сколько записей влилось в target_id, name — имя "
+            "цели после склейки, merged_ids — id влитых. ok=false — reason владельца (bad_ids, same_person, "
+            "person_not_found, ambiguous_id, merge_failed) или консоли (unavailable, busy, timeout, call_failed)."
         ),
     ),
     EventSpec(

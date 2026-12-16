@@ -1,4 +1,5 @@
-// Экран «ЛИЦА» на крыле ТАРС 2 (ADR-0135, #6033): разбор событий консоли, подписи, страницы и экран.
+// Экран «ЛИЦА» на крыле ТАРС 2 (ADR-0135, #6033, #6051): разбор событий консоли, подписи, страницы всей базы,
+// склейка «ОДИН ЧЕЛОВЕК» и экран.
 
 import { beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -7,22 +8,35 @@ import { fileURLToPath } from "node:url";
 import { createMindPanel } from "../src/scene/mind_panel";
 import { createTaskDraftPanel } from "../src/scene/task_draft_panel";
 import {
+  FACES_CELL_TARGET_PREFIX,
+  FACES_CLEAR_TARGET_ID,
   FACES_FILTER_TARGET_ID,
+  FACES_MERGE_TARGET_ID,
+  FACES_NAME_TARGET_ID,
   FACES_NEXT_TARGET_ID,
+  FACES_NO_TARGET_ID,
+  FACES_PREV_TARGET_ID,
   FACES_TOGGLE_TARGET_ID,
+  FACES_YES_TARGET_ID,
   createFacesPanel
 } from "../src/scene/faces_panel";
 import {
   FACES_PER_PAGE,
+  MERGE_MAX_SELECTED,
+  appendFacePage,
+  applyFaceMerge,
   faceCaption,
   facePageCount,
   faceReasonWords,
   facesOnPage,
+  mergePlan,
   parseFaceList,
+  parseFaceMerge,
   parseFacePhoto,
   parseTarsFaceList,
   seenWords
 } from "../src/state/faces";
+import { resetSimFaces, simFaceList, simFaceMerge } from "../src/dev/sim_faces";
 
 beforeAll(() => {
   HTMLCanvasElement.prototype.getContext = function () {
@@ -112,7 +126,7 @@ describe("лица из хода ТАРС (people_list, ядро #6038)", () => 
     expect(list).toMatchObject({ filter: "name", query: "Вася" });
     const panel = createFacesPanel({ size: SIZE });
     panel.present(list);
-    expect(panel.view()).toMatchObject({ status: "ПОИСК «Вася»: 1 лиц", titles: ["Вася"] });
+    expect(panel.view()).toMatchObject({ status: "ПОИСК «Вася»: 1 лицо", titles: ["Вася"] });
     panel.present({ ...list, people: [], total: 0 });
     expect(panel.view().status).toBe("ПОИСК «Вася»: никого");
     panel.dispose();
@@ -126,7 +140,7 @@ describe("лица из хода ТАРС (people_list, ядро #6038)", () => 
     expect(panel.isOpen()).toBe(true);
     expect(requested).toEqual([]);
     expect(asked).toEqual([["a1b2c301", "a1b2c302"]]);
-    expect(panel.view().status).toBe("ВСЯ БАЗА: 2 лиц");
+    expect(panel.view().status).toBe("ВСЯ БАЗА: 2 лица");
     panel.dispose();
   });
 });
@@ -153,7 +167,8 @@ describe("подписи и страницы", () => {
   });
 
   it("причины словами оператора", () => {
-    expect(faceReasonWords("timeout")).toBe("служба лиц не ответила за 8 с");
+    expect(faceReasonWords("timeout")).toBe("служба лиц не ответила вовремя");
+    expect(faceReasonWords("merge_failed")).toBe("склейка на роботе не удалась");
     expect(faceReasonWords("exhibition_mode")).toMatch(/режим выставки/);
     expect(faceReasonWords("что-то новое")).toBe("что-то новое");
   });
@@ -164,7 +179,10 @@ describe("createFacesPanel", () => {
     const asked: string[][] = [];
     const requested: string[] = [];
     const panel = createFacesPanel({ size: SIZE });
-    panel.bind({ onRequest: (filter) => requested.push(filter), onPage: (ids) => asked.push(ids) });
+    panel.bind({
+      onRequest: (filter, offset) => requested.push(offset > 0 ? `${filter}@${offset}` : filter),
+      onPage: (ids) => asked.push(ids)
+    });
     expect(panel.mesh.visible).toBe(false);
     expect(panel.filterButton.visible).toBe(false);
     expect(panel.select(FACES_TOGGLE_TARGET_ID)).toBe(true);
@@ -175,7 +193,7 @@ describe("createFacesPanel", () => {
     expect(panel.view().status).toBe("спрашиваю у робота…");
     panel.setPhoto("a1b2c301", null);
     panel.setList(parseFaceList(listEvent(Array.from({ length: 8 }, (_, i) => row(i, { has_snapshot: i !== 2 }))))!);
-    expect(panel.view()).toMatchObject({ status: "СЕГОДНЯ: 8 лиц", page: 0, pageCount: 2 });
+    expect(panel.view()).toMatchObject({ status: "СЕГОДНЯ: 8 лиц · стр. 1/2", page: 0, pageCount: 2 });
     expect(asked[0]).toEqual(["a1b2c300", "a1b2c303", "a1b2c304", "a1b2c305"]);
     expect(panel.next.visible).toBe(true);
     expect(panel.select(FACES_NEXT_TARGET_ID)).toBe(true);
@@ -186,9 +204,11 @@ describe("createFacesPanel", () => {
     expect(requested).toEqual(["today", "all"]);
     expect(panel.view()).toMatchObject({ status: "спрашиваю у робота…", page: 0 });
     panel.setList(parseFaceList(listEvent([row(1)], { filter: "all", total: 40 }))!);
-    expect(panel.view().status).toBe("ВСЯ БАЗА: 1 лиц (всего 40)");
+    // Вся база — 40 лиц, а пришла одна строка: экран листает все 40 и сразу просит следующие.
+    expect(panel.view().status).toBe("ВСЯ БАЗА: 40 лиц · стр. 1/7");
+    expect(requested).toEqual(["today", "all", "all@1"]);
     expect(panel.select(FACES_FILTER_TARGET_ID)).toBe(true);
-    expect(requested).toEqual(["today", "all", "today"]);
+    expect(requested).toEqual(["today", "all", "all@1", "today"]);
     expect(panel.select(FACES_TOGGLE_TARGET_ID)).toBe(true);
     expect(panel.isOpen()).toBe(false);
     expect(panel.mesh.visible).toBe(false);
@@ -236,12 +256,274 @@ describe("проводка", () => {
     expect(bridge).toContain("liftOverFloor(facesPanel.object);");
   });
 
-  it("main: команды face_list / face_photo, события в экран, черновик ТАРС закрывает лица", () => {
-    expect(main).toContain('cmd: "face_list"');
+  it("main: команды face_list / face_photo / face_merge, события в экран, черновик ТАРС закрывает лица", () => {
+    expect(main).toContain('cmd: "face_list", ts_ms: Date.now(), filter, offset');
     expect(main).toContain('cmd: "face_photo"');
-    expect(main).toContain("bridge.faces.bind({ onRequest: requestFaces, onPage: requestFacePhotos })");
+    expect(main).toContain('cmd: "face_merge", ts_ms: Date.now(), target_id: targetId, source_ids: sourceIds');
+    expect(main).toContain(
+      "bridge.faces.bind({ onRequest: requestFaces, onPage: requestFacePhotos, onMerge: requestFaceMerge })"
+    );
     expect(main).toContain("bridge.faces.setList(faceList)");
+    expect(main).toContain("bridge.faces.setMergeResult(faceMerge)");
     expect(main).toContain("if (tarsFaces !== null) bridge.faces.present(tarsFaces);");
     expect(main).toMatch(/bridge\.taskDraft\.show\(taskDraft\);\s*\/\/[^\n]*\n\s*bridge\.faces\.close\(\);/);
+  });
+});
+
+// --- #6051: вся база страницами и склейка «ОДИН ЧЕЛОВЕК» -----------------------------------------------------------
+
+function rows(count: number, from = 0, extra: (i: number) => Record<string, unknown> = () => ({})): Record<string, unknown>[] {
+  return Array.from({ length: count }, (_, i) => row(from + i, extra(from + i)));
+}
+
+function ownerPage(all: Record<string, unknown>[], offset: number, filter = "all"): Record<string, unknown> {
+  const people = all.slice(offset, offset + 30);
+  return listEvent(people, { filter, total: all.length, offset });
+}
+
+describe("страницы всей базы (#6051)", () => {
+  it("face_list несёт offset; следующая страница дописывается без повторов", () => {
+    const first = parseFaceList(ownerPage(rows(42), 0))!;
+    const second = parseFaceList(ownerPage(rows(42), 30))!;
+    expect([first.offset, second.offset, second.people.length]).toEqual([0, 30, 12]);
+    // Запись сместилась между запросами (её встретили снова): во второй странице она повторилась бы.
+    const shifted = parseFaceList(listEvent([row(29), ...rows(12, 30)], { filter: "all", total: 42, offset: 30 }))!;
+    const joined = appendFacePage(first, shifted);
+    expect(joined.people.map((p) => p.id)).toEqual(rows(42).map((r) => r.id));
+    expect(joined.total).toBe(42);
+  });
+
+  it("экран листает все 42 и просит следующие 30 за страницу до конца загруженного", () => {
+    const requested: string[] = [];
+    const all = rows(42);
+    const panel = createFacesPanel({ size: SIZE, onRequest: (f, o) => requested.push(`${f}@${o}`) });
+    panel.open();
+    panel.select(FACES_FILTER_TARGET_ID);
+    expect(requested).toEqual(["today@0", "all@0"]);
+    panel.setList(parseFaceList(ownerPage(all, 0))!);
+    expect(panel.view()).toMatchObject({ pageCount: 7, status: "ВСЯ БАЗА: 42 лица · стр. 1/7" });
+    expect(panel.prev.visible && panel.next.visible).toBe(true);
+    for (let i = 0; i < 3; i += 1) panel.select(FACES_NEXT_TARGET_ID);
+    expect(requested).toEqual(["today@0", "all@0"]);
+    panel.select(FACES_NEXT_TARGET_ID); // стр. 5: строки 24–29, следующей странице нужны 30–35
+    expect(requested).toEqual(["today@0", "all@0", "all@30"]);
+    panel.select(FACES_NEXT_TARGET_ID);
+    expect(requested).toHaveLength(3); // уже ждём — второй раз не просим
+    expect(panel.view().titles).toEqual([]); // стр. 6 ещё не пришла
+    panel.setList(parseFaceList(ownerPage(all, 30))!);
+    expect(panel.view()).toMatchObject({ page: 5, titles: rows(6, 30).map((r) => `незнакомец ${r.id}`) });
+    panel.select(FACES_NEXT_TARGET_ID);
+    panel.select(FACES_NEXT_TARGET_ID);
+    expect(panel.view().page).toBe(0); // после последней — в начало
+    panel.select(FACES_PREV_TARGET_ID);
+    expect(panel.view().page).toBe(6); // назад с первой — на последнюю
+    expect(requested).toHaveLength(3);
+    panel.dispose();
+  });
+
+  it("чужая страница (сменили фильтр) — мимо; старая служба без страниц — честно и без потери показанных", () => {
+    const requested: string[] = [];
+    const all = rows(42);
+    const panel = createFacesPanel({ size: SIZE, onRequest: (f, o) => requested.push(`${f}@${o}`) });
+    panel.present(parseFaceList(ownerPage(all, 0))!);
+    for (let i = 0; i < 4; i += 1) panel.select(FACES_NEXT_TARGET_ID);
+    expect(requested).toEqual(["all@30"]);
+    panel.setList(parseFaceList(listEvent(rows(5, 100), { filter: "all", total: 42, offset: 60 }))!);
+    expect(panel.view().pageCount).toBe(7);
+    // Служба лиц до #6051 отвечает на «all@30» отказом bad_filter.
+    panel.setList(parseFaceList({ type: "face_list", ok: false, reason: "bad_filter", filter: "all", people: [], offset: 30 })!);
+    expect(panel.view()).toMatchObject({ pageCount: 5, page: 4 });
+    expect(panel.view().hint).toBe("дальше не листается: служба лиц на роботе ещё без страниц");
+    expect(panel.view().titles).toHaveLength(6);
+    panel.select(FACES_NEXT_TARGET_ID);
+    expect(panel.view().page).toBe(0);
+    expect(requested).toEqual(["all@30"]);
+    panel.dispose();
+  });
+
+  it("страница не пришла из-за связи — следующее листание спрашивает снова, пустую страницу не пропускает", () => {
+    const requested: string[] = [];
+    const all = rows(42);
+    const panel = createFacesPanel({ size: SIZE, onRequest: (f, o) => requested.push(`${f}@${o}`) });
+    panel.present(parseFaceList(ownerPage(all, 0))!);
+    for (let i = 0; i < 5; i += 1) panel.select(FACES_NEXT_TARGET_ID);
+    expect(requested).toEqual(["all@30"]);
+    panel.setList(parseFaceList({ type: "face_list", ok: false, reason: "timeout", filter: "all", people: [], offset: 30 })!);
+    expect(panel.view()).toMatchObject({ page: 5, pageCount: 7 });
+    expect(panel.view().hint).toBe("дальше не листается: служба лиц не ответила вовремя — листни ещё раз");
+    panel.select(FACES_NEXT_TARGET_ID);
+    expect(panel.view().page).toBe(5);
+    expect(requested).toEqual(["all@30", "all@30"]);
+    panel.setList(parseFaceList(ownerPage(all, 30))!);
+    expect(panel.view().titles).toHaveLength(6);
+    panel.dispose();
+  });
+});
+
+describe("склейка «ОДИН ЧЕЛОВЕК» (#6051)", () => {
+  const people = parseFaceList(
+    listEvent([
+      row(1, { name: "Литвин", encounters: 1 }),
+      row(2, { epithet: "Тёмный капюшон", encounters: 7 }),
+      row(3, { name: "Тёмный силуэт", encounters: 4 }),
+      row(4, { encounters: 9 }),
+      row(5, { name: "литвин", encounters: 3 })
+    ])
+  )!.people;
+  const [litvin, hood, silhouette, stranger, litvinLower] = people;
+
+  it("цель — запись с именем (чаще встречали); имён нет — запись с наибольшим числом встреч", () => {
+    expect(mergePlan([litvin])).toBeNull();
+    expect(mergePlan([hood, litvin])).toEqual({
+      targetId: litvin.id,
+      sourceIds: [hood.id],
+      name: "Литвин",
+      names: ["Литвин"]
+    });
+    expect(mergePlan([hood, stranger])).toMatchObject({ targetId: stranger.id, sourceIds: [hood.id], name: null, names: [] });
+    // «Литвин» и «литвин» — одно имя; цель — тот, кого встречали чаще.
+    expect(mergePlan([litvin, litvinLower, hood])).toMatchObject({ targetId: litvinLower.id, names: ["литвин"] });
+    const both = mergePlan([litvin, silhouette, hood])!;
+    expect(both).toMatchObject({ targetId: silhouette.id, name: "Тёмный силуэт", names: ["Тёмный силуэт", "Литвин"] });
+    expect(mergePlan([litvin, silhouette, hood], "Литвин")).toMatchObject({
+      targetId: litvin.id,
+      sourceIds: [silhouette.id, hood.id],
+      name: "Литвин"
+    });
+  });
+
+  it("face_merge разбирается; список после склейки — без влитых, встречи сложены, имя от владельца", () => {
+    const result = parseFaceMerge({
+      type: "face_merge",
+      ok: true,
+      target_id: litvin.id,
+      merged: 1,
+      name: "Литвин",
+      merged_ids: [hood.id]
+    })!;
+    expect(result).toEqual({ ok: true, reason: null, targetId: litvin.id, merged: 1, name: "Литвин", mergedIds: [hood.id] });
+    expect(parseFaceMerge({ type: "face_merge", ok: false, reason: "merge_failed" })).toBeNull();
+    const list = parseFaceList(listEvent(people.map((p) => row(Number(p.id.slice(-2)), {
+      name: p.name, epithet: p.epithet, encounters: p.encounters
+    }))))!;
+    const after = applyFaceMerge(list, result, mergePlan([hood, litvin]));
+    expect(after.people.map((p) => p.id)).toEqual([litvin.id, silhouette.id, stranger.id, litvinLower.id]);
+    expect(after.people[0]).toMatchObject({ name: "Литвин", encounters: 8 });
+    expect(after.total).toBe(4);
+  });
+
+  it("отметка лучом, «ОДИН ЧЕЛОВЕК», вопрос: «НЕТ» на месте кнопки, «ДА» — слева; ответ владельца — на экране", () => {
+    const merges: Array<[string, string[]]> = [];
+    const panel = createFacesPanel({ size: SIZE, onMerge: (target, sources) => merges.push([target, sources]) });
+    panel.open();
+    panel.setList(parseFaceList(listEvent([
+      row(1, { name: "Литвин", encounters: 1 }),
+      row(2, { epithet: "Тёмный капюшон", encounters: 7 }),
+      row(3, { name: "Тёмный силуэт", encounters: 4 })
+    ]))!);
+    expect(panel.cells.map((c) => c.visible)).toEqual([true, true, true, false, false, false]);
+    expect(panel.view().hint).toMatch(/луч на лицо/);
+    expect(panel.mergeButton.visible).toBe(false);
+    panel.select(`${FACES_CELL_TARGET_PREFIX}0`);
+    expect(panel.clearButton.visible).toBe(true);
+    expect(panel.mergeButton.visible).toBe(false);
+    panel.select(`${FACES_CELL_TARGET_PREFIX}1`);
+    expect(panel.view()).toMatchObject({ selected: ["a1b2c301", "a1b2c302"], status: "СЕГОДНЯ: 3 лица · ОТМЕЧЕНО 2" });
+    expect(panel.mergeButton.visible).toBe(true);
+    // Двойное нажатие «ОДИН ЧЕЛОВЕК» попадает в «НЕТ», а не в «ДА».
+    expect(panel.noButton.position.toArray()).toEqual(panel.mergeButton.position.toArray());
+    expect(panel.yesButton.position.toArray()).toEqual(panel.prev.position.toArray());
+    expect(panel.yesButton.position.x).toBeLessThan(0);
+    panel.select(FACES_MERGE_TARGET_ID);
+    expect(panel.view()).toMatchObject({ confirming: true, status: "ОДИН ЧЕЛОВЕК?" });
+    expect(panel.view().plan).toMatchObject({ targetId: "a1b2c301", sourceIds: ["a1b2c302"], name: "Литвин" });
+    expect([panel.yesButton.visible, panel.noButton.visible, panel.nameButton.visible]).toEqual([true, true, false]);
+    expect(panel.cells.every((c) => !c.visible) && !panel.mergeButton.visible && !panel.filterButton.visible).toBe(true);
+    panel.select(FACES_NO_TARGET_ID);
+    expect(panel.view()).toMatchObject({ confirming: false, selected: ["a1b2c301", "a1b2c302"] });
+    panel.select(FACES_MERGE_TARGET_ID);
+    panel.select(FACES_YES_TARGET_ID);
+    expect(merges).toEqual([["a1b2c301", ["a1b2c302"]]]);
+    expect(panel.view().status).toBe("СКЛЕИВАЮ…");
+    expect([panel.yesButton.visible, panel.noButton.visible]).toEqual([false, false]);
+    panel.select(FACES_YES_TARGET_ID);
+    expect(merges).toHaveLength(1); // второй раз не отправить
+    panel.setMergeResult(parseFaceMerge({
+      type: "face_merge", ok: true, target_id: "a1b2c301", merged: 1, name: "Литвин", merged_ids: ["a1b2c302"]
+    })!);
+    expect(panel.view()).toMatchObject({ confirming: false, selected: [], status: "СКЛЕЕНО: 2 → Литвин" });
+    expect(panel.view().titles).toEqual(["Литвин", "Тёмный силуэт"]);
+    panel.dispose();
+  });
+
+  it("разные имена — «ИМЯ ▸» выбирает, какое оставить; отказ владельца — словами, отметки остаются", () => {
+    const merges: Array<[string, string[]]> = [];
+    const panel = createFacesPanel({ size: SIZE, onMerge: (target, sources) => merges.push([target, sources]) });
+    panel.open();
+    panel.setList(parseFaceList(listEvent([
+      row(1, { name: "Литвин", encounters: 1 }),
+      row(3, { name: "Тёмный силуэт", encounters: 4 })
+    ]))!);
+    panel.select(`${FACES_CELL_TARGET_PREFIX}0`);
+    panel.select(`${FACES_CELL_TARGET_PREFIX}1`);
+    panel.select(FACES_MERGE_TARGET_ID);
+    expect(panel.nameButton.visible).toBe(true);
+    expect(panel.view().plan).toMatchObject({ targetId: "a1b2c303", name: "Тёмный силуэт" });
+    panel.select(FACES_NAME_TARGET_ID);
+    expect(panel.view().plan).toMatchObject({ targetId: "a1b2c301", sourceIds: ["a1b2c303"], name: "Литвин" });
+    panel.select(FACES_YES_TARGET_ID);
+    panel.setMergeResult(parseFaceMerge({ type: "face_merge", ok: false, reason: "merge_failed", target_id: "a1b2c301" })!);
+    expect(panel.view()).toMatchObject({
+      confirming: false,
+      selected: ["a1b2c301", "a1b2c303"],
+      status: "НЕ СКЛЕИЛ: склейка на роботе не удалась"
+    });
+    panel.dispose();
+  });
+
+  it("нет ответа вовремя — список заново, отметки сняты; больше 13 не отметить; закрыли экран — отметки сняты", () => {
+    const requested: string[] = [];
+    const panel = createFacesPanel({ size: SIZE, onRequest: (f, o) => requested.push(`${f}@${o}`) });
+    panel.open();
+    panel.setList(parseFaceList(listEvent(rows(6)))!);
+    panel.select(`${FACES_CELL_TARGET_PREFIX}0`);
+    panel.select(`${FACES_CELL_TARGET_PREFIX}1`);
+    panel.select(FACES_MERGE_TARGET_ID);
+    panel.select(FACES_YES_TARGET_ID);
+    panel.setMergeResult(parseFaceMerge({ type: "face_merge", ok: false, reason: "timeout", target_id: panel.view().plan!.targetId })!);
+    expect(requested).toEqual(["today@0", "today@0"]);
+    expect(panel.view()).toMatchObject({ selected: [], status: "служба лиц не ответила вовремя — список обновлён, проверь" });
+    const many = parseFaceList(listEvent(rows(30), { filter: "all" }))!;
+    panel.setList(many);
+    for (let page = 0; page < 3; page += 1) {
+      for (let cell = 0; cell < FACES_PER_PAGE; cell += 1) panel.select(`${FACES_CELL_TARGET_PREFIX}${cell}`);
+      panel.select(FACES_NEXT_TARGET_ID);
+    }
+    expect(panel.view().selected).toHaveLength(MERGE_MAX_SELECTED);
+    expect(panel.view().status).toBe(`за раз — не больше ${MERGE_MAX_SELECTED}`);
+    panel.select(FACES_CLEAR_TARGET_ID);
+    expect(panel.view().selected).toEqual([]);
+    panel.select(`${FACES_CELL_TARGET_PREFIX}0`);
+    panel.close();
+    panel.open();
+    expect(panel.view().selected).toEqual([]);
+    panel.dispose();
+  });
+});
+
+describe("симулятор лиц (#6051)", () => {
+  it("вся база — 42 лица страницами по 30; склейка убирает влитых и складывает встречи", () => {
+    resetSimFaces();
+    const first = simFaceList("all", NOW, 0);
+    const second = simFaceList("all", NOW, 30);
+    expect([first.total, (first.people as unknown[]).length, (second.people as unknown[]).length, second.offset]).toEqual([
+      42, 30, 12, 30
+    ]);
+    expect((simFaceList("today", NOW).people as unknown[]).length).toBe(8);
+    const merged = simFaceMerge("5a1f0000", ["6b2e0003"], NOW);
+    expect(merged).toMatchObject({ ok: true, merged: 1, name: "Вася", merged_ids: ["6b2e0003"] });
+    expect(simFaceList("all", NOW).total).toBe(41);
+    expect(simFaceMerge("5a1f0000", ["6b2e0003"], NOW)).toMatchObject({ ok: false, reason: "bad_ids" });
+    resetSimFaces();
   });
 });
