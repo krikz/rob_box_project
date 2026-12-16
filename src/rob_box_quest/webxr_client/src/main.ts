@@ -129,6 +129,7 @@ import {
   PREVIEW_TEXT,
   newPreviewRequestId,
   ttsPickerReducer,
+  voiceName,
   type TtsPickerAction,
   type TtsPickerState,
   type TtsPickerTarget
@@ -1160,7 +1161,8 @@ export function bootstrap(opts: BootstrapOptions): {
         // Пустая строка — консоль голоса не знает: прежнюю подпись ею не стираем (issue #5831).
         if (typeof e.active_voice === "string" && e.active_voice !== "") {
           modeManager.setCurrentVoice(e.active_voice);
-          bridge.voicePipeline.setCurrentVoice(e.active_voice);
+          // Пульт «ГОЛОС» — имя голоса словами оператора (#5837): «Весельчак», а не «English_Jovialman».
+          bridge.voicePipeline.setCurrentVoice(voiceName(ttsState.voices, e.active_voice));
         }
         return true;
       }
@@ -1190,7 +1192,7 @@ export function bootstrap(opts: BootstrapOptions): {
           modeManager.setCurrentVoice(voiceId);
           // Панель пайплайна показывает активный голос в строке «ГОЛОС:» —
           // без этого applied-голос был виден только после нового voice_list.
-          bridge.voicePipeline.setCurrentVoice(voiceId);
+          bridge.voicePipeline.setCurrentVoice(voiceName(ttsState.voices, voiceId));
         }
         // `preset` / `language` в voice_set_ack больше не приходят
         // (после ADR-0087 AV-28 ветка удалена), но если бэкенд
@@ -1823,12 +1825,14 @@ export function bootstrap(opts: BootstrapOptions): {
               voice_id?: string;
               preset?: string;
               language?: string;
+              agent?: string;
             };
             // AV-27 (TTS picker): ack всегда с voice_id; preset там — пресет
             // провайдера (standard/friendly/...), а НЕ стиль речи AV-28.
-            if (typeof ack.voice_id === "string" && ack.voice_id) {
+            // Голос ТАРС (#5827, ack с agent=operator) — не голос робота: пульт и режимы его не показывают.
+            if (typeof ack.voice_id === "string" && ack.voice_id && ack.agent !== "operator") {
               modeManager.setCurrentVoice(ack.voice_id);
-              bridge.voicePipeline.setCurrentVoice(ack.voice_id);
+              bridge.voicePipeline.setCurrentVoice(voiceName(ttsState.voices, ack.voice_id));
             }
             // AV-28 (§P7): стиль речи только из whitelist'а PRESET_ORDER.
             const stylePreset =

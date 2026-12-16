@@ -204,7 +204,7 @@ describe("tts_picker_menu — наполненный список", () => {
     const menu = createTtsPickerMenu();
     drawn = [];
     menu.render(ready());
-    expect(drawn).toContain("ГОЛОС РОБОТА · yandex · сейчас: alena");
+    expect(drawn).toContain("ГОЛОС РОБОТА · yandex · сейчас: Алёна");
     menu.dispose();
   });
 
@@ -213,7 +213,7 @@ describe("tts_picker_menu — наполненный список", () => {
     const st = ttsPickerReducer(ready(), { kind: "apply_sent", voiceId: "filipp" });
     drawn = [];
     menu.render(st);
-    expect(drawn).toContain("ПРИМЕНЯЮ: filipp…");
+    expect(drawn).toContain("ПРИМЕНЯЮ: Филипп…");
     menu.dispose();
   });
 
@@ -505,7 +505,7 @@ describe("tts_picker_menu — одинаковая плашка заново н�
     menu.render(playing);
     drawn = [];
     menu.render(ttsPickerReducer(playing, { kind: "preview_audio", requestId: "r1", seq: 0, total: 5 }));
-    expect(drawn).toEqual(["играет alena: часть 1 из 5…"]);
+    expect(drawn).toEqual(["играет Алёна: часть 1 из 5…"]);
     menu.dispose();
   });
 
@@ -514,7 +514,7 @@ describe("tts_picker_menu — одинаковая плашка заново н�
     menu.render(ready());
     drawn = [];
     menu.render(ttsPickerReducer(ready(), { kind: "select", voiceId: "filipp" }));
-    expect(drawn).toEqual(["Филипп · ru-RU", "yandex · мужской", APPLY_LABEL, "выбран filipp — нажмите ПРИМЕНИТЬ"]);
+    expect(drawn).toEqual(["Филипп · ru-RU", "yandex · мужской", APPLY_LABEL, "выбран Филипп — нажмите ПРИМЕНИТЬ"]);
     menu.dispose();
   });
 });

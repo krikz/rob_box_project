@@ -3,6 +3,9 @@
 // вместо заголовка переключатель «ЛИЧНОСТЬ | ТАРС». Нет поля — старый робот: меню как было.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createTtsPickerMenu } from "../src/scene/tts_picker_menu";
 import {
   INITIAL_TTS_PICKER_STATE,
@@ -15,6 +18,7 @@ import {
   ttsHeaderText,
   ttsPickerReducer,
   ttsRowViews,
+  voiceName,
   type TtsPickerAction,
   type TtsPickerState
 } from "../src/state/tts_picker_state";
@@ -69,14 +73,14 @@ describe("состояние: чей голос меняем", () => {
     expect(state.agentsSupported).toBe(false);
     expect(state.agent).toBe("personality");
     expect(ttsAgentViews(state)).toEqual([]);
-    expect(ttsHeaderText(state)).toBe("ГОЛОС РОБОТА · yandex · сейчас: voice1");
+    expect(ttsHeaderText(state)).toBe("ГОЛОС РОБОТА · yandex · сейчас: Голос 1");
   });
 
   it("ТАРС своего голоса не выбирал — говорит голосом личности, так и написано", () => {
     const state = stateOf(open(null));
     expect(state.agentsSupported).toBe(true);
     expect(ttsAgentViews(state)).toEqual([
-      { agent: "personality", text: "ЛИЧНОСТЬ · voice1", active: true },
+      { agent: "personality", text: "ЛИЧНОСТЬ · Голос 1", active: true },
       { agent: "operator", text: `ТАРС · ${OPERATOR_VOICE_INHERITED}`, active: false }
     ]);
     const operator = ttsPickerReducer(state, { kind: "agent", agent: "operator" });
@@ -104,7 +108,7 @@ describe("состояние: чей голос меняем", () => {
       { kind: "select", voiceId: "voice3" },
       { kind: "apply_sent", voiceId: "voice3" }
     ]);
-    expect(ttsFooterText(operator)).toEqual({ text: "ПРИМЕНЯЮ ТАРС: voice3…", level: "warn" });
+    expect(ttsFooterText(operator)).toEqual({ text: "ПРИМЕНЯЮ ТАРС: Голос 3…", level: "warn" });
     const acked = ttsPickerReducer(operator, { kind: "voice_set_ack", voiceId: "voice3", agent: "operator" });
     expect(acked.operatorVoiceId).toBe("voice3");
     expect(acked.currentVoiceId).toBe("voice1");
@@ -141,7 +145,7 @@ describe("меню: переключатель вместо заголовка",
     const ids = menu.targets().map((target) => target.id);
     expect(ids).toContain(agentTargetId("personality"));
     expect(ids).toContain(agentTargetId("operator"));
-    expect(drawn).toContain("ЛИЧНОСТЬ · voice1");
+    expect(drawn).toContain("ЛИЧНОСТЬ · Голос 1");
     expect(drawn).toContain(`ТАРС · ${OPERATOR_VOICE_INHERITED}`);
     const applying = ttsPickerReducer(ttsPickerReducer(state, { kind: "select", voiceId: "voice2" }), {
       kind: "apply_sent",
@@ -157,7 +161,24 @@ describe("меню: переключатель вместо заголовка",
     menu.show({ x: 0, y: 1, z: -1 } as never, 0);
     menu.render(stateOf(open()));
     expect(menu.targets().map((target) => target.id)).not.toContain(agentTargetId("operator"));
-    expect(drawn).toContain("ГОЛОС РОБОТА · yandex · сейчас: voice1");
+    expect(drawn).toContain("ГОЛОС РОБОТА · yandex · сейчас: Голос 1");
     menu.dispose();
+  });
+});
+
+describe("имена голосов словами оператора (#5837)", () => {
+  it("display_name из списка, без списка — id как есть", () => {
+    expect(voiceName(VOICES, "voice2")).toBe("Голос 2");
+    expect(voiceName([], "English_Jovialman")).toBe("English_Jovialman");
+    expect(voiceName(VOICES, "нет такого")).toBe("нет такого");
+  });
+
+  it("проводка main.ts: пульт «ГОЛОС» — имя голоса; ack голоса ТАРС не трогает голос робота", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const main = readFileSync(join(here, "..", "src", "main.ts"), "utf-8");
+    const panelCalls = main.match(/bridge\.voicePipeline\.setCurrentVoice\(([^)]*\))?\)/g) ?? [];
+    expect(panelCalls.length).toBeGreaterThanOrEqual(3);
+    for (const call of panelCalls) expect(call).toMatch(/setCurrentVoice\(voiceName\(ttsState\.voices, /);
+    expect(main).toMatch(/ack\.voice_id && ack\.agent !== "operator"\)/);
   });
 });
