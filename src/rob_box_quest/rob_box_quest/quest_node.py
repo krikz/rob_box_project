@@ -72,6 +72,7 @@ from .core.waypoints import WaypointsRelay  # noqa: E402
 from .core.mind_feed import MindRelay  # noqa: E402
 from .core.mind_tasks import MindTasks  # noqa: E402
 from .core.ceiling_tags import CeilingTagsRelay  # noqa: E402
+from .core.localization_guard import LocalizationGuardRelay  # noqa: E402
 from .server.stream_sources import ROS_STREAMS_ALWAYS, StreamSources  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
@@ -1987,6 +1988,16 @@ class QuestNode(Node):
         )
         self._ceiling_seen_sub = self.create_subscription(String, "/ceiling_tags/seen", self._ceiling_tags.on_seen, 10)
         self._ceiling_tags_timer = self.create_timer(1.0, self._ceiling_tags.on_timer)
+        # issue #5379 — «НЕТ КАРТЫ»: сторож локализации («защёлкнутая», при переходах) — клиентам событием
+        # localization_guard, при перемене и раз в 5 с (core/localization_guard.py).
+        self._localization_guard = LocalizationGuardRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._localization_guard_sub = self.create_subscription(
+            String, "/navigation/localization_guard", self._localization_guard.on_message, _tars_latched
+        )
+        self._localization_guard_timer = self.create_timer(1.0, self._localization_guard.on_timer)
         self._tars_panel_url_sub = self.create_subscription(
             String,
             "/avatar/tars/panel_url",

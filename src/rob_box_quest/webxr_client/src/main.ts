@@ -70,6 +70,7 @@ import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
 import { parseTaskDraft } from "./state/task_draft";
+import { LocalizationGuardTracker, parseLocalizationGuard } from "./state/localization_guard";
 
 /**
  * Сколько графики ТАРС 2 держат крыло, прежде чем оно само вернётся к «ГОЛОВЕ» (#5895): хватает прочитать ответ на
@@ -288,6 +289,8 @@ export function bootstrap(opts: BootstrapOptions): {
     parent: opts.body,
     errorOverlay
   });
+  // #5379 — «НЕТ КАРТЫ»: переходы сторожа локализации робота → тревога в тот же тост и HUD.
+  const localizationGuard = new LocalizationGuardTracker();
 
   // W6-2 / спека §3.6: панель голосового пайплайна теперь 3D на мостике
   // (bridge.voicePipeline). Здесь — только клиентское состояние тумблеров
@@ -1617,6 +1620,7 @@ export function bootstrap(opts: BootstrapOptions): {
             // Очищаем alert'ы — соединения нет, оператору не показываем
             // устаревшие «Батарея 12%».
             alertToast.clear();
+            localizationGuard.reset();
             arbiterSilent = false;
             linkStatus.reset();
             syncHudAlert();
@@ -2015,6 +2019,16 @@ export function bootstrap(opts: BootstrapOptions): {
           const taskDraft = parseTaskDraft(event);
           if (taskDraft !== null) {
             bridge.taskDraft.show(taskDraft);
+            return;
+          }
+          // #5379 — сторож локализации: потерял карту — тревога «НЕТ КАРТЫ», вернул — снята (повтор состояния — тихо).
+          const guard = parseLocalizationGuard(event);
+          if (guard !== null) {
+            const guardAlert = localizationGuard.apply(guard, Date.now());
+            if (guardAlert !== null) {
+              alertToast.ingest(guardAlert);
+              syncHudAlert();
+            }
             return;
           }
           // AV-26 / R7: robot_alert от сервера → toast + HUD-метка.
