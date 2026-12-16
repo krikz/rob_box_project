@@ -81,6 +81,7 @@ import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
 import { parseTaskDraft } from "./state/task_draft";
 import { parseFaceList, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
+import { parseDetections } from "./state/detections";
 import { LocalizationGuardTracker, parseLocalizationGuard } from "./state/localization_guard";
 
 /**
@@ -1075,6 +1076,24 @@ export function bootstrap(opts: BootstrapOptions): {
     }
   }
 
+  // Рамки детекций на главном экране (#6037): галочка «РАМКИ» — подписка на поток person_detections, пока включена;
+  // выбор хранит шлем. Кадры — onBinaryFrame → bridge.detections.update.
+  const DETECTIONS_STORAGE_KEY = "robbox.detections";
+  function subscribeDetections(): void {
+    conn?.subscribe("person_detections", "low");
+  }
+  bridge.detections.setEnabled(browserStorage()?.getItem(DETECTIONS_STORAGE_KEY) === "1");
+  bridge.detections.onToggle((on) => {
+    try {
+      window.localStorage?.setItem(DETECTIONS_STORAGE_KEY, on ? "1" : "0");
+    } catch {
+      // приватный режим — выбор живёт до перезагрузки
+    }
+    journal.note(`рамки детекций: ${on ? "включены" : "выключены"}`);
+    if (on) subscribeDetections();
+    else conn?.unsubscribe("person_detections");
+  });
+
   // Экран «ЛИЦА» (ADR-0135, #6033): список — по открытию экрана, снимки — по странице, не больше трёх в полёте
   // (консоль держит не больше четырёх вызовов службы лиц). Ответы — события face_list / face_photo.
   const FACE_PHOTOS_IN_FLIGHT = 3;
@@ -1747,6 +1766,8 @@ export function bootstrap(opts: BootstrapOptions): {
             );
             flushJournal();
           }
+          // #6037: рамки детекций включены — подписка на кадры детектора заново (сокет новый).
+          if (bridge.detections.enabled()) subscribeDetections();
           // AV-19: session_id — uuid; держатель floor — ``quest:<uuid>``.
           mySessionId = sessionId;
           supervisorMyClientId = questServerClientId(sessionId);
@@ -1790,6 +1811,12 @@ export function bootstrap(opts: BootstrapOptions): {
           subs.recordFrame(topic, payload.byteLength);
           if (topic === "lidar_2d") {
             bridge.lidar.ingestPayload(payload);
+            return;
+          }
+          if (topic === "person_detections") {
+            // #6037: кадр детектора — рамки поверх главного экрана (часы — те же, что у цикла кадров).
+            const detections = parseDetections(payload);
+            if (detections !== null) bridge.detections.update(detections, performance.now());
             return;
           }
           if (topic === "nav_path") {

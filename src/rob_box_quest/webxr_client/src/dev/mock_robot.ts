@@ -24,6 +24,7 @@
 //     туда и ляжет `max_hz` из SUBSCRIBE (запись подписки уже хранит
 //     исходное сообщение целиком).
 
+import { encodeMsgpackMap } from "../wire/msgpack";
 import { simFaceList, simFacePhoto } from "./sim_faces";
 import {
   decodeFrame,
@@ -1010,6 +1011,26 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
         robotAgeMs: 0,
         supervisorService: robot.supervisorService
       })
+  },
+  // Рамки детекций (#6037): человек ходит по кадру главного экрана, чашка стоит на месте; 5 Гц, как консоль.
+  person_detections: {
+    topicId: 0x1301,
+    kind: "ros_topic",
+    source: "phase2_source",
+    description: "SIM: рамки детекций на кадре главного экрана (5 Гц)",
+    defaultQuality: "low",
+    rateHz: 5,
+    produce(robot) {
+      const t = robot.now() / 1000;
+      return encodeMsgpackMap({
+        ts_ms: robot.now(),
+        detections: [
+          { id: 0, cls: "person", x: 0.5 + 0.25 * Math.sin(t / 3), y: 0.55, z: 2.4, w: 0.16, h: 0.62, conf: 0.91 },
+          { id: 1, cls: "cup", x: 0.22, y: 0.78, z: 1.1, w: 0.07, h: 0.1, conf: 0.66 },
+          { id: 2, cls: "face", x: 0.5 + 0.25 * Math.sin(t / 3), y: 0.33, z: 2.4, w: 0.05, h: 0.08, conf: 0.8, name: "Вася" }
+        ]
+      });
+    }
   },
   nav_path: {
     topicId: 0x1104,

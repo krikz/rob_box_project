@@ -72,6 +72,7 @@ describe("мостик: у видеопанели нет выбора поток
     expect(handled).toEqual([
       'id.startsWith("nav:")',
       "wallPlan.select(id)",
+      "detectionOverlay.select(id)",
       "facesPanel.select(id)",
       "taskDraftPanel.select(id)",
       "mindPanel.select(id)",
