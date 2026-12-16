@@ -186,17 +186,14 @@ pis:
         source_hash:
           arg: SOURCE_HASH
           groups:
+            # Хеш - то, что образ копирует из чекаута (COPY после ARG SOURCE_HASH). Ядро диалога (rob_box_core,
+            # _dialog, _dialog_host, _music…) образ ставит pip'ом по пину - литерал в Dockerfile, копию src/ не берёт
+            # (#4932): её пути в хеше только пересобирали образ на правку копии. rob_box_mcp_tools образ копирует -
+            # в хеше его не было.
             - paths:
                 - src/rob_box_voice/rob_box_voice
-                - src/rob_box_core
+                - src/rob_box_mcp_tools/rob_box_mcp_tools
                 - src/rob_box_nav_common/rob_box_nav_common
-                - src/rob_box_music/rob_box_music
-              extensions: [".py"]
-            # ADR-0150: ядро диалога v2 (знание; каталог фраз — YAML рядом с кодом)
-            - paths: [src/rob_box_dialog/rob_box_dialog]
-              extensions: [".py", ".yaml"]
-            # ADR-0167 Ш1г: связка хода ядра (мост команд, порты, память)
-            - paths: [src/rob_box_dialog_host/rob_box_dialog_host]
               extensions: [".py"]
             # ADR-0150 PR-2 (#3687): типы диалога v2 собираются в этом образе.
             - paths: [src/rob_box_dialog_msgs]
