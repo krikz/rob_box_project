@@ -280,9 +280,11 @@ def test_owner_that_merged_nothing_is_not_trusted():
 
 
 def test_new_tools_are_for_the_telegram_agent_only_and_the_schema_is_narrow():
-    for name in ("find_similar", "merge_people"):
-        entry = get_tool(name)
-        assert entry.telegram_visible and not entry.llm_visible and not entry.operator_visible
+    similar = get_tool("find_similar")
+    assert similar.telegram_visible and not similar.llm_visible and not similar.operator_visible
+    # склейка - и у ТАРС (срез operator.people, слово владельца 16.12.2026 20:17Z), голосу личности - нет
+    merge = get_tool("merge_people")
+    assert merge.telegram_visible and not merge.llm_visible
     merge = get_tool("merge_people").parameters
     assert merge["required"] == ["target"] and merge["additionalProperties"] is False
     assert merge["properties"]["numbers"]["items"]["type"] == "integer"
