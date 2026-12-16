@@ -1,7 +1,8 @@
 """Срез тулов хода: LLM видит ≤ 12 схем по снимку, словам человека и агенту (ADR-0150 §4.2, §2.1 п.5).
 
 Функция, а не правило в промпте и не догадка LLM (подгрузка скиллов моделью удалена): всегда —
-``knowledge.TOOLS_ALWAYS`` (речь, память, время, поиск, анимация); группы ``knowledge.TOOL_GROUPS`` — по словам
+``knowledge.TOOLS_ALWAYS`` (речь, память, время, поиск, анимация), озвучка своего агента (``knowledge.ALOUD_TOOLS``) и
+задание личности у ТАРС (``knowledge.HANDOFF_TOOLS``); группы ``knowledge.TOOL_GROUPS`` — по словам
 реплики («спой», «голос», «поезжай»…), затем сцены снимка (кадр ``DJ`` и играющая музыка — музыкальные тулы); ни одна
 группа не совпала — группы прошлого хода (продолжение разговора), иначе ``TOOL_GROUPS_DEFAULT``. В SILENCED
 ничего звучащего: срез пуст (LLM в тишине не зовётся). Провайдер без тулов — пусто. Слова с двумя владельцами («ускорь
@@ -371,7 +372,7 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     drive = motion_named(text)
     grouped = tuple(t for g in groups_for(snapshot, text, carry, asked, agent) for t in kn.TOOL_GROUPS[g].tools)
     on_the_way = (kn.STOP_TOOL,) if moving else ()
-    for name in kn.TOOLS_ALWAYS + on_the_way + _driven(drive) + kn.ALOUD_TOOLS + grouped:
+    for name in kn.TOOLS_ALWAYS + on_the_way + _driven(drive) + kn.ALOUD_TOOLS + kn.HANDOFF_TOOLS + grouped:
         if name in kn.MOTION_TOOLS and not drive:
             continue
         if name in allowed and name not in names and len(names) < kn.TOOLS_VISIBLE_MAX:

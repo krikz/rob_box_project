@@ -23,11 +23,20 @@ def _names(text, agent):
         "померяй частоту /scan",
         "какой hz у камеры",
         "покажи полосу по /odom",
-        "список сервисов ros",
     ],
 )
 def test_graph_tools_open_by_words(agent, text):
     assert GRAPH <= _names(text, agent)
+
+
+def test_services_list_opens_three_admin_groups():
+    """«список сервисов ros» открывает три группы (ноды, контейнеры, граф). Чату влезают все тулы; у ТАРС в срезе
+    всегда ещё ``say`` и задание личности (``knowledge.HANDOFF_TOOLS``, rob_box_project#5917) - 13 схем в 12, хвост
+    графа (``topic_stats``, частота темы) уходит: его откроет «померяй частоту …», а список сервисов - ``ros_list``."""
+    assert GRAPH | {"container_status", "ros2_node_status"} <= _names("список сервисов ros", "telegram")
+    operator = _names("список сервисов ros", "operator")
+    assert {"ros_list", "topic_echo", "container_status", "ros2_node_status", *kn.HANDOFF_TOOLS} <= operator
+    assert len(operator) == kn.TOOLS_VISIBLE_MAX
 
 
 @pytest.mark.parametrize("agent", ["telegram", "operator"])
