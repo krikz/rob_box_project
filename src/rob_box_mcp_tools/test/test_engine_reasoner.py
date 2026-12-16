@@ -215,3 +215,26 @@ def test_late_llm_leaves_the_whole_set_seeded():
 def test_dj_set_without_reasoner_is_disabled_by_default():
     rig = _rig()
     assert _dj(rig, None).execute(action="start", theme="космос").data["reasoner"] == "disabled"
+
+
+def test_the_plan_goes_to_the_heavy_model_with_medium_depth():
+    """План сета - фон с дедлайном 45 с: тяжёлая модель (решение владельца 16.12.2026), глубина medium."""
+    from rob_box_llm.providers.minimax import HEAVY_MODEL
+    from rob_box_mcp_tools.engine import reasoner as engine_reasoner
+
+    provider = Provider(_tool_reply(GOOD))
+    r, _built, log = _reasoner(provider)
+    r.request("s5", "ночной город", PLAN, lambda ref: None)
+    (_messages, _tools, settings), = provider.calls
+    assert settings.model == HEAVY_MODEL == engine_reasoner.PLAN_MODEL
+    assert dict(settings.extra) == {"reasoning_effort": "medium"}
+    assert f"model={HEAVY_MODEL}" in log.lines[-1][1]
+
+
+def test_a_transition_line_stays_on_the_default_model():
+    """Реплики переходов (``ask``) - короткие дедлайны: модель провайдера по умолчанию, без своей глубины."""
+    provider = Provider(_tool_reply(GOOD))
+    r, _built, _log = _reasoner(provider)
+    outcome, _response, _detail = r.ask("система", "реплика", rz.tool("club", PLAN.profile), 5.0)
+    (_messages, _tools, settings), = provider.calls
+    assert outcome == "ok" and settings.model is None and dict(settings.extra) == {}
