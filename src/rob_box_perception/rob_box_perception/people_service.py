@@ -30,8 +30,10 @@ PHOTO_MAX_BYTES = 200 * 1024
 #: Значения ``People.srv`` ``op`` (зеркало констант .srv: модуль не импортирует ROS-типы).
 OP_LIST, OP_PHOTO, OP_SET_NAME, OP_SIMILAR, OP_MERGE, OP_COLLAGE, OP_CARD = 0, 1, 2, 3, 4, 5, 6
 
-#: Фильтр списка - перечисление, а не свободный текст.
+#: Фильтр списка - перечисление, а не свободный текст; кроме поиска по имени ``name:<часть имени или клички>``
+#: (rob_box_project#5895: «найди Васю» у ТАРС и на экране «ЛИЦА» - по всей базе, а не по 30 последним).
 FILTERS = ("all", "unnamed", "today")
+NAME_FILTER_PREFIX = "name:"
 #: Сколько лиц в одном ответе: сообщение Telegram ограничено 4096 знаками.
 LIST_MAX = 30
 #: Длина имени и допустимые знаки: буквы любого алфавита, цифры, пробел, точка, дефис, апостроф.
@@ -114,6 +116,19 @@ def _row(person: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def name_search_reply(people: List[Dict[str, Any]], query: str) -> Reply:
+    """Поиск по имени и кличке (часть, без регистра) по всей базе: ``name:<запрос>`` в фильтре ``OP_LIST``. Пустой или
+    длиннее :data:`NAME_MAX` запрос - ``bad_filter``. Свежие встречи первыми, не больше :data:`LIST_MAX`."""
+    needle = " ".join(str(query or "").split()).lower()
+    if not needle or len(needle) > NAME_MAX:
+        return _refuse("bad_filter")
+    found = [p for p in people
+             if needle in str(p.get("name") or "").lower() or needle in str(p.get("epithet") or "").lower()]
+    found.sort(key=lambda p: float(p.get("last_encounter_ts") or 0.0), reverse=True)
+    rows = [_row(p) for p in found[:LIST_MAX]]
+    return Reply(True, "", {"people": rows, "total": len(found), "shown": len(rows), "filter": "name", "query": needle})
+
+
 class PeopleService:
     """Операции пульта над ``FaceStore``; ``clock`` подменяется в тестах."""
 
@@ -147,6 +162,8 @@ class PeopleService:
         return _refuse("bad_op")
 
     def _list(self, flt: str) -> Reply:
+        if flt.startswith(NAME_FILTER_PREFIX):
+            return name_search_reply(self._store.people(), flt[len(NAME_FILTER_PREFIX):])
         if flt not in FILTERS:
             return _refuse("bad_filter")
         people = self._store.people()

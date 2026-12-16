@@ -193,3 +193,33 @@ def test_photo_caption_uses_name_then_epithet_then_placeholder():
                           ({"name": None, "epithet": None}, "fff371fe - без имени")):
         tool, _ = make(people.PersonPhotoTool, (True, "", {"id": "fff371fe", "size": 4, **data}))
         assert tool.execute(id="fff371fe").data["caption"] == caption
+
+
+# --- поиск по имени (#5895) --------------------------------------------------------------------------------------------
+
+
+def test_list_query_asks_the_owner_to_search_the_whole_base():
+    found = {"people": ROWS[1:], "total": 1, "shown": 1, "filter": "name", "query": "кирилл"}
+    tool, owner = make(people.PeopleListTool, (True, "", found))
+    result = tool.execute(query=" Кирилл ")
+    assert owner.calls == [(people.OP_LIST, "name:Кирилл", "", "")]
+    assert result.success and result.data["query"] == "кирилл" and "a1b2c3d4 - Кирилл" in result.message
+
+
+def test_list_query_says_plainly_when_nobody_matches():
+    tool, _ = make(people.PeopleListTool, (True, "", {"people": [], "total": 0, "shown": 0, "filter": "name",
+                                                       "query": "вася"}))
+    assert tool.execute(query="Вася").message == "Лиц с «вася» в имени или кличке нет."
+
+
+def test_an_old_owner_without_name_search_is_searched_in_its_last_thirty_and_marked_partial():
+    class OldOwner(Owner):
+        def __call__(self, op, flt, person_id, name):
+            self.calls.append((op, flt, person_id, name))
+            return (False, "bad_filter", {}) if flt.startswith("name:") else self.reply
+
+    owner = OldOwner((True, "", {"people": ROWS, "total": 2, "shown": 2, "filter": "all"}))
+    tool = people.PeopleListTool(MagicMock(), owner)
+    result = tool.execute(query="очкар")
+    assert [c[1] for c in owner.calls] == ["name:очкар", "all"]
+    assert result.success and result.data["partial"] is True and [r["id"] for r in result.data["people"]] == ["a1b2c3d4"]

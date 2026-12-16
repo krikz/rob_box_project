@@ -37,6 +37,8 @@ PEOPLE_SERVICE = "/perception/people"
 #: Срез тулов лиц для ТАРС и пульта Telegram (``slice_policy.yaml``): список и имя лица. Снимок, похожие и склейка -
 #: только в чате (срез ``telegram``): снимок ТАРС показывает экран «ЛИЦА» шлема, а не тул.
 OPERATOR_PEOPLE_SLICE = "operator.people"
+#: Поиск по имени у владельца: фильтр ``OP_LIST`` ``name:<часть имени или клички>`` (``people_service``).
+NAME_FILTER_PREFIX = "name:"
 OP_LIST, OP_PHOTO, OP_SET_NAME, OP_SIMILAR, OP_MERGE = 0, 1, 2, 3, 4
 #: Сколько тул ждёт ответа владельца: чтение/запись каталога на Vision Pi - миллисекунды, потолок на сеть.
 CALL_TIMEOUT_S = 6.0
@@ -111,7 +113,7 @@ def list_message(data: Dict[str, Any]) -> str:
     """Готовый текст списка (по данным владельца): модель пересказывает его, а не пересчитывает."""
     rows: List[Dict[str, Any]] = data.get("people", [])
     if not rows:
-        return "Лиц по этому фильтру нет."
+        return f"Лиц с «{data['query']}» в имени или кличке нет." if data.get("query") else "Лиц по этому фильтру нет."
     head = f"Лиц: {data.get('total', len(rows))}" + (f", показано {len(rows)}" if data.get("total") != len(rows) else "")
     return head + ".\n" + "\n".join(_row_line(r) for r in rows)
 
@@ -158,8 +160,8 @@ class PeopleListTool(_PeopleCalls, MCPTool):
         return (
             "Список лиц, которых робот видел камерой: id (8 знаков), имя, кличка, когда видел последний раз, "
             "сколько встреч, связано ли лицо с голосом. Звать на «покажи лица», «кто без имени», «кого видел "
-            "сегодня». id из списка передавай в person_photo и name_person как есть. Пересказывай данные результата, "
-            "ничего не добавляй. Кто в кадре сейчас - не этот список, а faces в get_perception_context."
+            "сегодня», «найди Васю» (query). id из списка передавай в person_photo и name_person как есть. Пересказывай "
+            "данные результата, ничего не добавляй. Кто в кадре сейчас - не этот список, а faces в get_perception_context."
         )
 
     @property
@@ -169,14 +171,36 @@ class PeopleListTool(_PeopleCalls, MCPTool):
                 name="filter", type="string", required=False, enum=["all", "unnamed", "today"],
                 description="all - все; unnamed - только без имени; today - встречались сегодня. По умолчанию all.",
             ),
+            MCPToolParameter(
+                name="query", type="string", required=False,
+                description="Имя или кличка (можно часть): «найди Васю» -> query=\"Вася\". Ищет по всей базе; "
+                "filter тогда не нужен.",
+            ),
         ]
 
-    def execute(self, filter: str = "all") -> MCPToolResult:
-        """Список от владельца; отказ - его причина."""
-        ok, reason, data = self._call(OP_LIST, filter or "all", "", "")
+    def execute(self, filter: str = "all", query: str = "") -> MCPToolResult:
+        """Список от владельца; отказ - его причина. ``query`` - поиск по имени и кличке по всей базе (фильтр
+        владельца ``name:<запрос>``, #5895)."""
+        needle = " ".join(str(query or "").split())
+        flt = f"{NAME_FILTER_PREFIX}{needle}" if needle else (filter or "all")
+        ok, reason, data = self._call(OP_LIST, flt, "", "")
+        if not ok and needle and reason == "bad_filter":
+            ok, reason, data = self._old_owner_search(needle)
         if not ok:
             return _rejected(reason or OWNER_UNAVAILABLE)
         return MCPToolResult(success=True, data={"status": "done", **data}, message=list_message(data))
+
+    def _old_owner_search(self, needle: str) -> Tuple[bool, str, Any]:
+        """Владелец без поиска по имени (образ Vision старее этого тула): ищем в его 30 последних, честно помечая
+        ``partial`` - в старых встречах тот же человек мог остаться."""
+        ok, reason, data = self._call(OP_LIST, "all", "", "")
+        if not ok:
+            return ok, reason, data
+        low = needle.lower()
+        rows = [r for r in data.get("people", [])
+                if low in str(r.get("name") or "").lower() or low in str(r.get("epithet") or "").lower()]
+        return True, "", {"people": rows, "total": len(rows), "shown": len(rows), "filter": "name", "query": low,
+                          "partial": True}
 
 
 class PersonPhotoTool(_PeopleCalls, MCPTool):
