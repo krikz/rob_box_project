@@ -302,6 +302,11 @@ motion.rejected.unknown_status: ["Не уверен, что доехал: нав
 # = True, - тул отказывает до цели. Те же причины, что у поездки к точке (motion.not_reached.lock_*), но точки нет.
 motion.rejected.lock_held: ["Руль занят, не поеду."]
 motion.rejected.lock_unknown: ["Не вижу замок, не поеду."]
+# move_direction, снятый сторожем локализации (rob_box_project#5379, сторож #5912) или доехавший с потерянной позой
+# (#4495): те же причины, что у поездки к точке (motion.not_reached.localization_*), но точки нет. Без этих строк
+# звучало бы «Не доехал: движение отменили.» (Nav2 отвечает CANCELED) или общее «Не могу поехать.».
+motion.rejected.localization_guard: ["Не доехал: потерял, где нахожусь на карте, — стою."]
+motion.rejected.localization_lost: ["Не уверен, что доехал: потерял, где нахожусь на карте."]
 # Итог поездки к точке (#4344, knowledge.NAV_TOOL_PHRASES): по данным исхода тула, {target} - точка словами.
 motion.already_there: ["Я уже на точке {target}."]
 motion.arrived: ["Приехал на точку {target}."]
