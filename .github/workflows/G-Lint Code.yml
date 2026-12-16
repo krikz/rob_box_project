@@ -204,14 +204,15 @@ jobs:
       # ADR-0150 PR-1b (#3686): контракт адаптеров LLM. Тесты тянут rob_box_llm (openai/httpx/respx), поэтому лежат в
       # tests/dialog_adapters (отдельный каталог: ни TTS-job rob_box_llm, ни G-Run Tests его не собирают; зависимостей pyyaml/rob_box_llm в лёгком tests/unit/dialog быть не должно). Чистые тесты пакета rob_box_dialog (в т.ч. test_degrade)
       # гоняет G-Run Tests (шаг pytest: rob_box_dialog) — здесь их нет, чтобы не дублировать.
+      # #4932 шаг 1: rob_box_llm, rob_box_dialog, rob_box_core - пакет ядра по пину Dockerfile голоса, а не копия src/;
+      # test_provider_capabilities_3686.py - тест самого ядра, его гоняет CI krikz/rob_box_dialog_core.
       - name: Dialog adapter contract tests (ADR-0150)
         run: |
           pip install httpx openai respx pytest-asyncio
-          PYTHONPATH="src/rob_box_dialog:src/rob_box_llm:src/rob_box_core" \
+          bash scripts/testing/install_dialog_core.sh
           python -m pytest -v -o addopts= -p no:cacheprovider \
             tests/dialog_adapters/test_llm_adapter_contract.py \
-            tests/dialog_adapters/test_adapter_benchmark.py \
-            src/rob_box_llm/test/test_provider_capabilities_3686.py
+            tests/dialog_adapters/test_adapter_benchmark.py
 
       - name: Class-size budget self-tests
         run: |
@@ -597,7 +598,8 @@ jobs:
       - name: mcp_server voice_memory e2e isolation (issue #2781/#2890)
         run: |
           pip install httpx openai
-          PYTHONPATH="src/rob_box_harness:src/rob_box_llm:src/rob_box_core:src/rob_box_nav_common:src/rob_box_voice:src/rob_box_mcp_tools:src/rob_box_music:src/rob_box_dialog:src/rob_box_dialog_host" \
+          bash scripts/testing/install_dialog_core.sh  # #4932 шаг 1: ядро - пакет пина, не копия src/
+          PYTHONPATH="src/rob_box_nav_common:src/rob_box_voice:src/rob_box_mcp_tools" \
           python -m pytest src/rob_box_mcp_tools/test/test_issue_2781_voice_memory_e2e_isolation.py \
             -v \
             -o addopts="" \
@@ -641,7 +643,8 @@ jobs:
       - name: scripts/music + scripts/dialog/rap_sync offline tests (ADR-0166)
         run: |
           pip install scipy soundfile librosa music21
-          PYTHONPATH="src/rob_box_music:src/rob_box_core:src/rob_box_nav_common:src/rob_box_dialog:src/rob_box_mcp_tools" \
+          bash scripts/testing/install_dialog_core.sh  # #4932 шаг 1: rob_box_music/core/dialog - пакет пина
+          PYTHONPATH="src/rob_box_nav_common:src/rob_box_mcp_tools" \
           python -m pytest \
             scripts/music/test_loudness_nrt_v2.py \
             scripts/music/test_pdmx_batch.py \
