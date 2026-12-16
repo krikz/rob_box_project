@@ -140,7 +140,13 @@ jobs:
           # tests can resolve paths like ``../../docker/vision/...`` relative
           # to repo root when the tests are copied into test_ws/src/.
           mkdir -p ${{ github.workspace }}/test_ws/src
-          rsync -av --exclude='ros2leds' --exclude='vesc_nexus' --exclude='robot_sensor_hub_msg' src/ ${{ github.workspace }}/test_ws/src/
+          # Копию ядра диалога в рабочее пространство не кладём (#4932 шаг 1): ядро уже стоит пакетом пина (шаг
+          # выше), у пакетов робота оно только exec_depend. Колкон, увидев копию, собрал бы её (или, с
+          # --packages-skip, потребовал бы её install/), и собранная копия перекрыла бы пакет пина.
+          rsync -av --exclude='ros2leds' --exclude='vesc_nexus' --exclude='robot_sensor_hub_msg' \
+            --exclude='/rob_box_core/' --exclude='/rob_box_dialog/' --exclude='/rob_box_dialog_host/' \
+            --exclude='/rob_box_llm/' --exclude='/rob_box_harness/' --exclude='/rob_box_music/' \
+            src/ ${{ github.workspace }}/test_ws/src/
           # Из сабмодуля ros2leds берём только led_matrix_effects: чистый numpy, лицо (rob_box_animations)
           # импортирует из него холст, фоны, импульсы, спецсигналы и темы фар.
           rsync -a src/ros2leds/led_matrix_effects/ ${{ github.workspace }}/test_ws/src/led_matrix_effects/
@@ -194,11 +200,8 @@ jobs:
             echo "colcon cache: miss (cache-hit='${COLCON_CACHE_HIT}'), full build"
           fi
 
-          # Копию ядра диалога не собираем (#4932 шаг 1): ядро уже стоит пакетом пина (шаг выше), у пакетов
-          # робота оно только exec_depend. Собранная копия легла бы в install/ и перекрыла бы пакет пина.
           colcon build --symlink-install \
             --packages-up-to rob_box_voice rob_box_animations rob_box_perception rob_box_nav_common rob_box_quest rob_box_supervisor rob_box_telegram rob_box_teleop \
-            --packages-skip rob_box_core rob_box_dialog rob_box_dialog_host rob_box_llm rob_box_harness rob_box_music \
             --cmake-args -DCMAKE_BUILD_TYPE=Release
 
       - name: Pack colcon build cache

@@ -77,9 +77,9 @@ echo "  ✅ returned non-zero + mentions rob_box_supervisor"
 
 cp "$BACKUP" "$WORKFLOW"
 
-# Case 2b: копия ядра снова собирается (#4932 шаг 1) - rob_box_dialog выпал из --packages-skip
-echo "--- Case 2b: rob_box_dialog missing from --packages-skip ---"
-sed -i 's|--packages-skip rob_box_core rob_box_dialog |--packages-skip rob_box_core |' "$WORKFLOW"
+# Case 2b: копия ядра снова попадает в test_ws (#4932 шаг 1) - rob_box_dialog выпал из исключений rsync
+echo "--- Case 2b: rob_box_dialog copied into test_ws ---"
+sed -i "s|--exclude='/rob_box_dialog/' ||" "$WORKFLOW"
 set +e
 "$SCRIPT" >/dev/null 2>"$ERR_FILE"
 rc=$?
