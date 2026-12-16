@@ -177,3 +177,39 @@ def test_relay_routes_llm_and_wake_callbacks() -> None:
     relay.on_timer()
     assert len(sent) == 1
     assert sent[0]["llm"] == "deepseek · v4" and sent[0]["wake"] == "робот"
+
+
+def test_alone_mode_appears_while_on_and_goes_away_with_off() -> None:
+    """#5972: режим «наедине» — защёлкнутая тема супервизора {on, until, ts} (секунды unix)."""
+    from rob_box_quest.core.tars_status import parse_alone_mode
+
+    assert parse_alone_mode({"on": True, "until": 1797400000.5, "ts": 1797399400}) == (True, 1797400000500)
+    assert parse_alone_mode({"on": False, "until": None, "ts": 1}) == (False, None)
+    assert parse_alone_mode({"on": "yes"}) is None
+    assert parse_alone_mode({"until": 5}) is None
+    assert parse_alone_mode("x") is None
+    assert parse_alone_mode({"on": True, "until": True}) == (True, None)
+
+    agg = TarsStatusAggregator()
+    agg.note_alone_mode({"on": False, "until": None, "ts": 1})
+    assert agg.snapshot(0.0, None, None) == {}
+    agg.note_alone_mode({"on": True, "until": 1797400000, "ts": 1797399400})
+    assert agg.snapshot(0.0, None, None) == {"alone": True, "alone_until_ms": 1797400000000}
+    agg.note_alone_mode("не тот формат")
+    assert agg.snapshot(0.0, None, None)["alone"] is True
+    agg.note_alone_mode({"on": False, "until": None, "ts": 1797400001})
+    assert agg.snapshot(0.0, None, None) == {}
+
+
+def test_relay_routes_alone_mode_and_sends_the_change() -> None:
+    from types import SimpleNamespace
+
+    sent: list = []
+    relay = TarsStatusRelay(lambda: ("minimax", "v1"), sent.append, lambda _t: None)
+    relay.on_timer()
+    assert "alone" not in sent[-1]
+    relay.on_alone_mode(SimpleNamespace(data=json.dumps({"on": True, "until": 1797400000, "ts": 1797399400})))
+    relay.on_alone_mode(SimpleNamespace(data="не json"))
+    relay._agg._last_sent_at -= MIN_INTERVAL_S  # смена уходит не раньше MIN_INTERVAL_S после прошлого события
+    relay.on_timer()
+    assert sent[-1]["alone"] is True and sent[-1]["alone_until_ms"] == 1797400000000

@@ -1957,6 +1957,10 @@ class QuestNode(Node):
         self._wake_words_sub = self.create_subscription(
             String, "/voice/wake_words", self._tars_status.on_wake_words, _tars_latched
         )
+        # #5972 — режим «наедине»: супервизор держит защёлкнутую тему {on, until, ts}; шлем пишет его в строке ТАРС 1.
+        self._alone_mode_sub = self.create_subscription(
+            String, "/avatar/alone_mode", self._tars_status.on_alone_mode, _tars_latched
+        )
         self._tars_status_timer = self.create_timer(1.0, self._tars_status.on_timer)
         # issue #5698 — сохранённые точки навигации на карте мостика: реестр активной карты приходит
         # «защёлкнутой» темой (издатель повторяет её раз в 5 с) и уходит клиентам событием nav_waypoints.

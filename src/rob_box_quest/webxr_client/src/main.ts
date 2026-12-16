@@ -67,6 +67,7 @@ import { createToast, type Toast } from "./ui/toast";
 import { formatClock } from "./state/tars1_layout";
 import { floorsLine, linkWord, modeTitle, pttTitle } from "./state/bridge_words";
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
+import { ALONE_OFF, aloneTransitionText, aloneWakeText, parseAloneMode, type AloneMode } from "./state/alone_mode";
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
 import { parseTaskDraft } from "./state/task_draft";
@@ -958,10 +959,14 @@ export function bootstrap(opts: BootstrapOptions): {
   // #3253 Ш3: модель, синтез, слова вызова, тема и «кто рядом» — от узла консоли (tars_status). Чего узел на
   // роботе не слышал, того в событии нет.
   let tarsStatus: TarsStatusFields = {};
+  // #5972: режим «наедине» (ТАРС слушает фразы шлема без позывного) — тоже из tars_status.
+  let aloneMode: AloneMode = ALONE_OFF;
   function syncTarsInfo(): void {
     const sup = supervisorState;
     bridge.tars1Panel.setInfo({
       ...tarsStatus,
+      // Пока режим «наедине» включён, позывной не нужен — строка «зовут» говорит об этом вместо списка слов.
+      wake: aloneWakeText(aloneMode, formatClock) ?? tarsStatus.wake,
       link: linkWord(tarsLinkText),
       floor: sup
         ? floorsLine(floorLabel(sup, "teleop", supervisorMyClientId), floorLabel(sup, "voice", supervisorMyClientId))
@@ -970,6 +975,12 @@ export function bootstrap(opts: BootstrapOptions): {
       ptt: pttTitle(voicePttMode),
       lastReplyAt: tarsLastReplyAtMs === null ? null : formatClock(tarsLastReplyAtMs)
     });
+  }
+  /** Режим «наедине» из tars_status: смена — тостом (вход, выход фразой или по тишине). */
+  function noteAloneMode(next: AloneMode): void {
+    const message = aloneTransitionText(aloneMode, next, Date.now());
+    aloneMode = next;
+    if (message) toast.show(message, { level: "info", autoHideMs: 5000 });
   }
   function logLastTarsEvent(): void {
     // no-op в проде; в dev-build можно подвесить на window.
@@ -1938,6 +1949,7 @@ export function bootstrap(opts: BootstrapOptions): {
           const tarsStatusEvent = parseTarsStatus(event);
           if (tarsStatusEvent !== null) {
             tarsStatus = tarsStatusEvent;
+            noteAloneMode(parseAloneMode(event) ?? ALONE_OFF);
             syncTarsInfo();
             return;
           }
