@@ -309,6 +309,7 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     # «Робот, …» с команды оператора; персона оператора - кто ТАРС (Ш1б-4); владельцы тулов - срез сессии, мост и
     # раздел инструментов промпта (Ш1в). Нет профиля - ТАРС не поднимается (``_safe_build`` пишет причину).
     profile = robot_profile.load()
+    log(robot_profile.tool_catalog_line())  # каталог тулов продукта (#4932 шаг 3), как у dialog_node
     bridge = command_bridge.wrapper_for(log=log, agent=OPERATOR, owners=profile.owners)
     spec = AgentSpec(name=OPERATOR, provider_chain=chain, settings=node._build_operator_llm_settings(),
                      wrap_provider=counted_wrapper(bridge, counter))

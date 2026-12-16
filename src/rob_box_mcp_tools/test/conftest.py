@@ -29,6 +29,15 @@ import pytest
 # пина в окружении нет (dev-машина без него). Раньше копия вставала первой
 # всегда и перекрывала пакет пина и в CI.
 _SRC_DIR = Path(__file__).resolve().parents[2]
+
+# Каталог тулов - данные продукта (#4932 шаг 3): хосты на роботе читают /config/tool_catalog.json (env
+# ROB_BOX_TOOL_CATALOG в compose), тесты - тот же файл из чекаута (CI test_ws: ROB_BOX_REPO_ROOT). Ставится ДО
+# импорта rob_box_core.tool_catalog: каталог читается на импорте. Заданный снаружи env не трогаем; файла нет - каталог
+# пакета ядра.
+_TOOL_CATALOG = Path(os.environ.get("ROB_BOX_REPO_ROOT") or _SRC_DIR.parent) / "docker/sound/config/tool_catalog.json"
+if _TOOL_CATALOG.is_file():
+    os.environ.setdefault("ROB_BOX_TOOL_CATALOG", str(_TOOL_CATALOG))
+
 _CORE_DISTRIBUTION = "rob-box-dialog-core"
 _ROBOT_SIBLINGS = ("rob_box_voice", "rob_box_nav_common")
 _CORE_SIBLINGS = (

@@ -634,6 +634,7 @@ class DialogNode(Node):
         # Вейки, персона и владельцы тулов - из профиля робота (ADR-0167 Ш1б, Ш1в): таблица одна на адресацию, сессию
         # и правила хода; владельцы - на срез тулов сессии и мост команд.
         self.product_profile = robot_profile.load(str(self.get_parameter("profile_path").value))
+        self.get_logger().info(robot_profile.tool_catalog_line())  # каталог тулов продукта (#4932 шаг 3)
         self._wake = list(self.product_profile.wake_personality)
         self._session = Session(
             "personality", clock=time.time, wake_words=self._wake, owners=self.product_profile.owners
