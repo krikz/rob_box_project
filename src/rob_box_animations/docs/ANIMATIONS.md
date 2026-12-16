@@ -89,6 +89,7 @@ python tools/led_face_lab/render_gifs.py docs/assets/animations --gallery src/ro
 | `sad` | Грусть: веки домиком, зрачки вниз, слеза | ![](../../../docs/assets/animations/sad.gif) |
 | `angry` | Злость: веки клином, краснеет, скрежет зубами | ![](../../../docs/assets/animations/angry.gif) |
 | `surprised` | Удивление: моргнул — глаза распахнуты, зрачок-точка, «О» | ![](../../../docs/assets/animations/surprised.gif) |
+| `hypnotoad` | Гипножаба: зрачки меняют форму вразнобой, радужные губы вибрируют на выдохе «бр-р-р» | ![](../../../docs/assets/animations/hypnotoad.gif) |
 | `victory` | Победа: глаза ^^ прыгают, радуга по зубам, салют и конфетти сзади | ![](../../../docs/assets/animations/victory.gif) |
 
 ### Музыка
