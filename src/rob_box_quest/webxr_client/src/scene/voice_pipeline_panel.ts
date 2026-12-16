@@ -507,6 +507,7 @@ export function createVoicePipelinePanel(): VoicePipelinePanelHandle {
   const ctx: CanvasRenderingContext2D = ctx2d;
 
   const texture = new THREE.CanvasTexture(canvas);
+  texture.name = "voice-pipeline";
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
 

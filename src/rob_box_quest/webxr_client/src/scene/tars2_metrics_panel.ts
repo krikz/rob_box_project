@@ -139,6 +139,7 @@ export function createTars2MetricsPanel(
   }
 
   const texture = new THREE.CanvasTexture(canvas);
+  texture.name = "tars2";
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.colorSpace = THREE.SRGBColorSpace;

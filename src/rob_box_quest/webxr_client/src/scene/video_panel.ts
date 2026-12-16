@@ -169,6 +169,7 @@ export class VideoPanel {
     initial.height = 2;
 
     this.texture = new THREE.CanvasTexture(initial);
+    this.texture.name = "video";
     this.texture.minFilter = THREE.LinearFilter;
     this.texture.magFilter = THREE.LinearFilter;
     this.texture.colorSpace = THREE.SRGBColorSpace;
@@ -193,6 +194,7 @@ export class VideoPanel {
       this.labelCanvas = canvas;
       this.labelCtx = ctx;
       this.labelTexture = new THREE.CanvasTexture(canvas);
+      this.labelTexture.name = "video-label";
       this.labelTexture.minFilter = THREE.LinearFilter;
       this.labelTexture.magFilter = THREE.LinearFilter;
       this.labelTexture.colorSpace = THREE.SRGBColorSpace;

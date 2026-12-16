@@ -57,6 +57,15 @@ export interface TextureUploadStats {
   pending: number;
 }
 
+/** Заливки одного источника за окно (`TextureUploadScheduler.takeSources`). */
+export interface UploadSourceCount {
+  /** `texture.name` — панель, которой принадлежит текстура; безымянная — «?». */
+  name: string;
+  uploads: number;
+  /** Байт (оценка, как в `bytes` сводки). */
+  bytes: number;
+}
+
 export interface TextureUploadSchedulerOptions {
   /** Бюджет заливки на кадр, байт. По умолчанию `DEFAULT_UPLOAD_BUDGET_BYTES`. */
   maxBytesPerFrame?: number;
@@ -91,6 +100,8 @@ export class TextureUploadScheduler {
   private totalBytes = 0;
   private framesWithUploads = 0;
   private worstFrameBytes = 0;
+  /** Заливки по источникам с прошлого `takeSources` (#5977: что именно заливается в окна долгих кадров). */
+  private readonly sources = new Map<string, UploadSourceCount>();
 
   constructor(opts: TextureUploadSchedulerOptions = {}) {
     this.maxBytesPerFrame = Math.max(1, opts.maxBytesPerFrame ?? DEFAULT_UPLOAD_BUDGET_BYTES);
@@ -132,7 +143,9 @@ export class TextureUploadScheduler {
       renderer.initTexture(item.texture);
       uploaded += 1;
       // После prepare источник мог смениться (кадр другого размера).
-      bytes += item.prepare !== null ? textureBytes(item.texture) || item.bytes : item.bytes;
+      const itemBytes = item.prepare !== null ? textureBytes(item.texture) || item.bytes : item.bytes;
+      bytes += itemBytes;
+      this.countSource(item.texture.name, itemBytes);
     }
     if (uploaded > 0) {
       this.totalUploaded += uploaded;
@@ -145,6 +158,24 @@ export class TextureUploadScheduler {
 
   pendingCount(): number {
     return this.queue.size;
+  }
+
+  /** Заливки по источникам с прошлого вызова — больше заливок раньше; счётчики начинаются заново. */
+  takeSources(): UploadSourceCount[] {
+    const rows = [...this.sources.values()].sort((a, b) => b.uploads - a.uploads || b.bytes - a.bytes);
+    this.sources.clear();
+    return rows;
+  }
+
+  private countSource(name: string, bytes: number): void {
+    const key = name || "?";
+    const row = this.sources.get(key);
+    if (row) {
+      row.uploads += 1;
+      row.bytes += bytes;
+      return;
+    }
+    this.sources.set(key, { name: key, uploads: 1, bytes });
   }
 
   stats(): TextureUploadStats {

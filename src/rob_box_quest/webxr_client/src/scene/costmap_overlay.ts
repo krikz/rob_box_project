@@ -114,6 +114,7 @@ export interface CostmapOverlayHandle {
 
 function transparentPixel(): THREE.DataTexture {
   const texture = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
+  texture.name = "costmap";
   texture.colorSpace = THREE.SRGBColorSpace;
   markTextureDirty(texture);
   return texture;
@@ -175,6 +176,7 @@ export function createCostmapOverlay(): CostmapOverlayHandle {
       if (material.map !== texture) texture.dispose();
       rgba = new Uint8Array(width * height * 4);
       texture = new THREE.DataTexture(rgba, width, height, THREE.RGBAFormat);
+      texture.name = "costmap";
       texture.colorSpace = THREE.SRGBColorSpace;
       // Клетки — данные: вблизи видны клетками, вдали не рябят.
       texture.magFilter = THREE.NearestFilter;

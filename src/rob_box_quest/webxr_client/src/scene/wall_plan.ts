@@ -173,6 +173,7 @@ export function createWallPlan(opts: WallPlanOptions): WallPlanHandle {
       // Кегль — по тому же правилу, что на панели: текст не мельче MAP_TEXT_DMM с расстояния до стены.
       drawTab(tabCanvas, ctx, Math.round((MAP_TEXT_DMM / MAP_BUTTON_DMM) * tabCanvas.height * 1.15));
       tabTexture = new THREE.CanvasTexture(tabCanvas);
+      tabTexture.name = "wall-plan-tab";
       tabTexture.generateMipmaps = false;
       tabTexture.minFilter = THREE.LinearFilter;
       tabTexture.magFilter = THREE.LinearFilter;

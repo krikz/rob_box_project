@@ -110,7 +110,8 @@ import {
   markTextureDirty,
   warmSceneTextures,
   watchLateUploads,
-  type TextureUploadStats
+  type TextureUploadStats,
+  type UploadSourceCount
 } from "./texture_uploads";
 
 // Фронтальная камера робота — выводится на большой экран-стену перед
@@ -558,6 +559,8 @@ export interface CaptainBridgeHandle {
   isTtsPickerOpen(): boolean;
   /** Счётчики заливок текстур: сколько залито и сколько — посреди кадра (#5539). */
   uploadStats(): BridgeUploadStats;
+  /** Заливки по панелям (`texture.name`) с прошлого вызова; счётчики начинаются заново (#5977). */
+  uploadSources(): UploadSourceCount[];
   /** Сеанс XR сейчас: частота дисплея, фовеация, буфер кадра. Вне VR — `{ active: false }`. */
   xrSnapshot(): XrSnapshot;
   /**
@@ -1016,6 +1019,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     throw new Error("captain_bridge: failed to acquire arm HUD 2D context");
   }
   const armTexture = new THREE.CanvasTexture(armCanvas);
+  armTexture.name = "arm-hud";
   armTexture.minFilter = THREE.LinearFilter;
   armTexture.magFilter = THREE.LinearFilter;
   const armSprite = new THREE.Sprite(
@@ -1776,6 +1780,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     };
   }
 
+  function uploadSources(): UploadSourceCount[] {
+    return uploads.takeSources();
+  }
+
   function xrSnapshot(): XrSnapshot {
     return readXrSnapshot(renderer.xr.isPresenting ? renderer.xr.getSession() : null, renderer.xr.getBaseLayer());
   }
@@ -1868,6 +1876,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     setRobotStatus,
     setVoiceState,
     uploadStats,
+    uploadSources,
     xrSnapshot,
     shaderPrograms,
     start,

@@ -84,6 +84,7 @@ const LOGO_RASTER_PX = 2048;
  */
 export function transparentPixel(): THREE.DataTexture {
   const texture = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
+  texture.name = "pixel";
   texture.colorSpace = THREE.SRGBColorSpace;
   // Заливка — в начале ближайшего кадра, до отрисовки (#5539).
   markTextureDirty(texture);
@@ -210,6 +211,7 @@ export function createFloorOverlay(): FloorOverlayHandle {
     const img = new Image();
     img.onload = () => {
       const tex = new THREE.Texture(img);
+      tex.name = "floor-grid";
       tex.colorSpace = THREE.SRGBColorSpace;
       // Решётка — данные, а не фото: NearestFilter показывает клетки как
       // клетки, а не как размытое пятно на масштабе 5 см/клетку.
@@ -319,6 +321,7 @@ export function createFloorOverlay(): FloorOverlayHandle {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       const tex = new THREE.CanvasTexture(canvas);
+      tex.name = "floor-map";
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.magFilter = THREE.LinearFilter;

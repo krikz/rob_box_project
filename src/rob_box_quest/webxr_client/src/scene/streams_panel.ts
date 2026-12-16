@@ -199,6 +199,7 @@ export function createStreamsPanel(): StreamsPanelHandle {
   if (!ctx2d) throw new Error("streams_panel: failed to acquire 2D context");
   const ctx: CanvasRenderingContext2D = ctx2d;
   const texture = new THREE.CanvasTexture(canvas);
+  texture.name = "streams";
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
 

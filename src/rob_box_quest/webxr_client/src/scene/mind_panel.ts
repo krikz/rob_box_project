@@ -178,8 +178,9 @@ const TAB_H_M = 0.16;
 const TAB_MARGIN_M = 0.04;
 const TAB_CANVAS_W = 512;
 
-function canvasTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
+function canvasTexture(canvas: HTMLCanvasElement, name: string): THREE.CanvasTexture {
   const texture = new THREE.CanvasTexture(canvas);
+  texture.name = name;
   texture.generateMipmaps = false;
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
@@ -278,7 +279,7 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
   baseCanvas.height = Math.round(MIND_REF_H * BASE_SCALE);
   const baseCtx = baseCanvas.getContext("2d");
   if (baseCtx) drawBase(baseCtx, layout, (opts.tabSide ?? "right") === "right" ? "left" : "right");
-  const baseTexture = canvasTexture(baseCanvas);
+  const baseTexture = canvasTexture(baseCanvas, "mind-base");
   markTextureDirty(baseTexture);
   const mesh = new THREE.Mesh(
     unitPlane,
@@ -295,7 +296,7 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, rect.w);
     canvas.height = Math.max(1, rect.h);
-    const texture = canvasTexture(canvas);
+    const texture = canvasTexture(canvas, name);
     const layerMesh = new THREE.Mesh(unitPlane, new THREE.MeshBasicMaterial({ map: texture, toneMapped: false }));
     layerMesh.name = name;
     placeInPanel(layerMesh, rect, LAYER_Z);
@@ -337,7 +338,7 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
   tabCanvas.width = TAB_CANVAS_W;
   tabCanvas.height = 2 * Math.round((TAB_CANVAS_W * TAB_H_M) / TAB_W_M / 2);
   const tabCtx = tabCanvas.getContext("2d");
-  const tabTexture = canvasTexture(tabCanvas);
+  const tabTexture = canvasTexture(tabCanvas, "mind-tab");
   const tab = new THREE.Mesh(
     new THREE.PlaneGeometry(TAB_W_M, TAB_H_M),
     new THREE.MeshBasicMaterial({
