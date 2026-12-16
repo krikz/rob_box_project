@@ -1941,6 +1941,8 @@ NAV_UNKNOWN_TARGET = "unknown_target"
 #: Цель отменили (стоп тулом, «стой», кнопка мостика). Поздний итог поездки, которую остановил стоп того же агента,
 #: не звучит: о стопе уже сказал стоп (``execute.Executor``, rob_box_project#5524).
 NAV_CANCELED = "canceled"
+#: Цель снял сторож локализации (rob_box_project#5379, сторож #5912): вид исхода тула навигации.
+NAV_LOCALIZATION_GUARD = "localization_guard"
 NAV_FAILURE_OUTCOMES: Tuple[str, ...] = (
     "aborted", NAV_CANCELED, "timeout", "rejected", "no_response", "server_unavailable", "unknown_status",
     NAV_UNKNOWN_TARGET,
@@ -1951,6 +1953,10 @@ NAV_FAILURE_OUTCOMES: Tuple[str, ...] = (
     # (timeout 0.0, липкий). Нет сообщения — не «свободно» и не «занято».
     "lock_held",
     "lock_unknown",
+    # #5379: цель снял сторож локализации (#5912) - робот потерял, где он на карте, и встал. Для Nav2 это тот же
+    # CANCELED, но цель никто не отменял: не «движение отменили», а «потерял карту, стою». Поздний итог звучит -
+    # тишина своего стопа только у NAV_CANCELED.
+    NAV_LOCALIZATION_GUARD,
 )
 NAV_DONE = ByData((NAV_ARRIVAL_FIELD,), {
     (NAV_ALREADY_THERE,): "motion.already_there", (NAV_ARRIVED,): "motion.arrived",
