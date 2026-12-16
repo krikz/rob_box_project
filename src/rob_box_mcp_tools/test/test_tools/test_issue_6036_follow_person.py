@@ -384,10 +384,25 @@ def test_nobody_in_view_is_the_approach_refusal(follow, monkeypatch):
 @pytest.mark.unit
 def test_tool_contract(follow, monkeypatch):
     tool, _publisher, _clock = _tool(follow, _Feed([]), monkeypatch=monkeypatch)
-    assert tool.name == "follow_person" and tool.slice == "personality" and tool.llm_visible is False
+    assert tool.name == "follow_person" and tool.slice == "personality"
+    assert tool.llm_visible is True, "ядро 0.7.105 знает тул: класс, срез по «за мной», обещание и фразы исхода"
     assert tool.event_source == "action:/navigate_to_pose"
     distance = {p.name: p for p in tool.parameters}["distance"]
     assert (distance.default, distance.minimum, distance.maximum) == (
         ap.STOP_DISTANCE_M, ap.STOP_DISTANCE_MIN_M, ap.STOP_DISTANCE_MAX_M
     )
     assert math.isclose(follow.follow.UPDATE_PERIOD_S * 2, 0.5)
+
+
+@pytest.mark.unit
+def test_outcome_kinds_are_the_cores(follow):
+    """Виды исхода - контракт с ядром диалога: фразы исхода строит ядро (``kn.FOLLOW_TOOL_PHRASES``), поздний итог после
+    своего стопа молчит по ``kn.HALTED_OUTCOMES``."""
+    module = follow.follow
+    assert (module.FOLLOW_STOPPED, module.FOLLOW_LOST, module.FOLLOW_TIMEOUT) == (
+        kn.FOLLOW_STOPPED, kn.FOLLOW_LOST, kn.FOLLOW_TIMEOUT
+    )
+    assert set(module.FOLLOW_MESSAGES) == {kn.FOLLOW_STOPPED, *kn.FOLLOW_FAILURE_OUTCOMES}
+    assert kn.FOLLOW_STOPPED in kn.HALTED_OUTCOMES
+    assert kn.TOOL_CLASSES["follow_person"] == "action.motion" and "follow_person" in kn.LATE_SPOKEN_TOOLS
+    assert module.FOLLOW_MAX_S < kn.TRIP_TOOL_CEILING_S, "исполнитель ждёт итог слежения столько же, сколько поездки"

@@ -52,10 +52,12 @@ FEED_DEPTH = 64
 #: Строка журнала о слежении (где робот, человек, цель) - не чаще, с.
 LOG_PERIOD_S = 1.0
 
-# Исходы слежения (поле ``outcome``); отказы до старта - те же, что у подъезда (``kn.APPROACH_*``).
-FOLLOW_STOPPED = "stopped"
-FOLLOW_LOST = "follow_lost"
-FOLLOW_TIMEOUT = "timeout"
+# Исходы слежения (поле ``outcome``) - контракт с ядром диалога: фразы исхода строит ядро по ним
+# (``kn.FOLLOW_TOOL_PHRASES``, rob_box_dialog_core 0.7.105), значения берутся оттуда. Отказы до старта - те же,
+# что у подъезда (``kn.APPROACH_*``).
+FOLLOW_STOPPED = kn.FOLLOW_STOPPED
+FOLLOW_LOST = kn.FOLLOW_LOST
+FOLLOW_TIMEOUT = kn.FOLLOW_TIMEOUT
 
 #: ``исход -> (ошибка для журнала, подсказка модели)``.
 FOLLOW_MESSAGES: Dict[str, Tuple[str, str]] = {
@@ -229,12 +231,6 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
     @property
     def execution_type(self) -> ToolExecutionType:
         return ToolExecutionType.LONG
-
-    @property
-    def llm_visible(self) -> bool:
-        # Пока ядро диалога не знает тул (класс, обещание «Иду за тобой», поздний итог), модели его не показываем и на
-        # сервере не регистрируем - как подъезд до 0.7.102 (#6044).
-        return False
 
     def execute(self, name: str = "", distance: float = ap.STOP_DISTANCE_M) -> MCPToolResult:
         said = (name or "").strip()
