@@ -2,8 +2,9 @@
 
 Владелец данных — ``FaceStore`` на Vision Pi (``vision_face_node``, служба ``People.srv`` — та же, что у пульта
 Telegram). Консоль площадки спрашивает ``OP_LIST`` (сегодня, все или без имени — страницами по 30, #6051) и
-``OP_PHOTO`` (лучший снимок лица), а склейку дублей ``OP_MERGE`` передаёт, когда оператор подтвердил её на экране
-(«ОДИН ЧЕЛОВЕК», #6051). Ответы уходят шлему событиями ``face_list`` / ``face_photo`` / ``face_merge``. Служба стоит в
+``OP_PHOTO`` (лучший снимок лица), ``OP_SIMILAR`` без коллажа (кнопка «ПОХОЖИЕ»), а склейку дублей ``OP_MERGE``
+передаёт, когда оператор подтвердил её на экране («ОДИН ЧЕЛОВЕК», #6051). Ответы уходят шлему событиями ``face_list`` /
+``face_photo`` / ``face_similar`` / ``face_merge``. Служба стоит в
 белом списке шлюза робота (``docker/main/config/site_gateway/whitelist.yaml``): без строки там вызов с площадки ответа
 не получает.
 
@@ -27,7 +28,10 @@ from typing import Any, Callable, Optional
 #: Операции ``People.srv`` (зеркало констант .srv: модуль грузится и без ROS-типов).
 OP_LIST = 0
 OP_PHOTO = 1
+OP_SIMILAR = 3
 OP_MERGE = 4
+#: ``OP_SIMILAR`` с этим фильтром — только кандидаты, без коллажа (``people_service.SIMILAR_LIST_ONLY``).
+SIMILAR_LIST_ONLY = "list"
 #: Фильтры списка: экран листает «сегодня» и «вся база»; «без имени» — список, который открыл ТАРС (``people_list``).
 FILTERS = ("today", "all", "unnamed")
 #: Страница владельца — код в фильтре ``<фильтр>@<смещение>`` (``people_service.split_page``, #6051), ``.srv`` тот же.
@@ -95,6 +99,23 @@ def face_merge_event(target_id: str, ok: bool, reason: str, data: Any) -> dict:
     ids = payload.get("merged_ids")
     if isinstance(ids, list):
         event["merged_ids"] = [item for item in ids if isinstance(item, str)]
+    return event
+
+
+def face_similar_event(person_id: str, ok: bool, reason: str, data: Any) -> dict:
+    """Событие ``face_similar`` по ответу ``OP_SIMILAR``: кандидаты на склейку (строки владельца) или отказ."""
+    event: dict = {"type": "face_similar", "ok": bool(ok), "person_id": person_id, "candidates": [],
+                   "ts_ms": _now_ms()}
+    if not ok:
+        event["reason"] = reason or "unknown"
+        return event
+    payload = data if isinstance(data, dict) else {}
+    name = payload.get("name")
+    if isinstance(name, str) and name:
+        event["name"] = name
+    candidates = payload.get("candidates")
+    if isinstance(candidates, list):
+        event["candidates"] = [row for row in candidates if isinstance(row, dict) and isinstance(row.get("id"), str)]
     return event
 
 
@@ -194,6 +215,19 @@ class FacesRelay:
             {"op": OP_LIST, "filter": owner_filter},
             lambda response: face_list_event(response.ok, response.reason, _data(response), flt, offset),
             lambda reason: face_list_event(False, reason, None, flt, offset),
+            reply,
+        )
+
+    def request_similar(self, person_id: Any, reply: Reply) -> None:
+        """``OP_SIMILAR`` без коллажа по id лица → ``face_similar`` (кнопка «ПОХОЖИЕ» экрана «ЛИЦА»)."""
+        pid = _clean_id(person_id)
+        if not _ID_RE.fullmatch(pid):
+            reply(face_similar_event(pid, False, "bad_id", None))
+            return
+        self._call(
+            {"op": OP_SIMILAR, "person_id": pid, "filter": SIMILAR_LIST_ONLY},
+            lambda response: face_similar_event(pid, response.ok, response.reason, _data(response)),
+            lambda reason: face_similar_event(pid, False, reason, None),
             reply,
         )
 

@@ -149,3 +149,29 @@ export function simFaceMerge(targetId: string, sourceIds: readonly string[], now
     ts_ms: nowMs
   };
 }
+
+/**
+ * Ответ на `face_similar`: тёзки первыми (как у владельца), затем записи с той же кличкой или без имени — со сходством
+ * 0,4–0,7; образец в список не входит. Нет такой записи — `person_not_found`.
+ */
+export function simFaceSimilar(personId: string, nowMs: number): Record<string, unknown> {
+  const faces = simBase();
+  const anchor = faces.find((face) => face.id === personId);
+  if (!anchor) {
+    const reason = "person_not_found";
+    return { type: "face_similar", ok: false, reason, person_id: personId, candidates: [], ts_ms: nowMs };
+  }
+  const others = faces.filter((face) => face !== anchor);
+  const namesakes = others.filter((face) => anchor.name !== null && face.name === anchor.name);
+  const lookalikes = others
+    .filter((face) => !namesakes.includes(face) && (face.epithet === anchor.epithet || face.name === null))
+    .slice(0, 5);
+  const candidates = [...namesakes, ...lookalikes].map((face, index) => ({
+    ...ownerRow(face, nowMs / 1000),
+    n: index + 1,
+    similarity: Number((0.7 - index * 0.05).toFixed(3)),
+    same_name: namesakes.includes(face)
+  }));
+  const name = anchor.name ?? undefined;
+  return { type: "face_similar", ok: true, person_id: personId, name, candidates, ts_ms: nowMs };
+}

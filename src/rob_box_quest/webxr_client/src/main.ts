@@ -80,7 +80,14 @@ import {
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
 import { parseTaskDraft } from "./state/task_draft";
-import { parseFaceList, parseFaceMerge, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
+import {
+  parseFaceList,
+  parseFaceMerge,
+  parseFacePhoto,
+  parseFaceSimilar,
+  parseTarsFaceList,
+  type FacePhoto
+} from "./state/faces";
 import { parseDetections } from "./state/detections";
 import { LocalizationGuardTracker, parseLocalizationGuard } from "./state/localization_guard";
 
@@ -1115,6 +1122,11 @@ export function bootstrap(opts: BootstrapOptions): {
     bridge.faces.setList({ ok: false, reason: "offline", filter, people: [], total: 0, query: null, offset });
   }
 
+  function requestFaceSimilar(personId: string): void {
+    if (sendCmd({ cmd: "face_similar", ts_ms: Date.now(), person_id: personId })) return;
+    bridge.faces.setSimilar({ ok: false, reason: "offline", personId, candidates: [] });
+  }
+
   function requestFaceMerge(targetId: string, sourceIds: string[]): void {
     journal.note(`лица: склейка ${sourceIds.join(",")} → ${targetId}`);
     if (sendCmd({ cmd: "face_merge", ts_ms: Date.now(), target_id: targetId, source_ids: sourceIds })) return;
@@ -1156,7 +1168,12 @@ export function bootstrap(opts: BootstrapOptions): {
     void decodeFacePhoto(photo).then((image) => bridge.faces.setPhoto(photo.personId, image));
   }
 
-  bridge.faces.bind({ onRequest: requestFaces, onPage: requestFacePhotos, onMerge: requestFaceMerge });
+  bridge.faces.bind({
+    onRequest: requestFaces,
+    onPage: requestFacePhotos,
+    onMerge: requestFaceMerge,
+    onSimilar: requestFaceSimilar
+  });
 
   function requestVoiceList(): void {
     if (!sendCmd({ cmd: "list_voices", ts_ms: Date.now() })) {
@@ -2177,6 +2194,12 @@ export function bootstrap(opts: BootstrapOptions): {
           const facePhoto = parseFacePhoto(event);
           if (facePhoto !== null) {
             onFacePhoto(facePhoto);
+            return;
+          }
+          // «ПОХОЖИЕ»: кандидаты на склейку от владельца лиц — списком на экран «ЛИЦА».
+          const faceSimilar = parseFaceSimilar(event);
+          if (faceSimilar !== null) {
+            bridge.faces.setSimilar(faceSimilar);
             return;
           }
           // #6051 — склейка «ОДИН ЧЕЛОВЕК»: итог владельца лиц на экран и в журнал страницы.

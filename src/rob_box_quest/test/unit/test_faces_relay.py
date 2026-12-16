@@ -8,7 +8,12 @@ import json
 from types import SimpleNamespace
 
 from rob_box_quest import faces_relay as fr
-from rob_box_quest.server.faces_cmd import json_cmd_face_list, json_cmd_face_merge, json_cmd_face_photo
+from rob_box_quest.server.faces_cmd import (
+    json_cmd_face_list,
+    json_cmd_face_merge,
+    json_cmd_face_photo,
+    json_cmd_face_similar,
+)
 
 
 class FakeFuture:
@@ -219,6 +224,9 @@ class FakeRelay:
     def request_merge(self, target_id, source_ids, reply) -> None:
         self.asked.append(("merge", target_id, source_ids))
 
+    def request_similar(self, person_id, reply) -> None:
+        self.asked.append(("similar", person_id))
+
 
 def test_commands_hand_requests_to_the_relay_and_answer_the_same_socket() -> None:
     relay = FakeRelay()
@@ -348,3 +356,41 @@ def test_merge_command_hands_target_and_sources_to_the_relay() -> None:
     asyncio.run(json_cmd_face_list(server, "ws1", None, {"cmd": "face_list", "filter": "all", "offset": 30}))
     asyncio.run(json_cmd_face_list(server, "ws1", None, {"cmd": "face_list", "filter": "all", "offset": "30"}))
     assert relay.asked == [("merge", "566331d3", ["23a41401"]), ("list", "all", 30), ("list", "all", -1)]
+
+
+# --- «ПОХОЖИЕ»: OP_SIMILAR без коллажа -------------------------------------------------------------------------------
+
+
+def test_similar_asks_the_owner_for_candidates_without_a_collage() -> None:
+    relay, node = make_relay()
+    replies = []
+    relay.request_similar("566331D3", replies.append)
+    request, future = node.client.calls[0]
+    assert (request.op, request.person_id, request.filter) == (fr.OP_SIMILAR, "566331d3", "list")
+    rows = [{"n": 1, "id": "23a41401", "name": "Литвин", "similarity": 0.62, "encounters": 1}, {"n": 2}, "мусор"]
+    future.complete(response(data={"id": "566331d3", "name": None, "candidates": rows}))
+    event = replies[0]
+    assert (event["type"], event["ok"], event["person_id"]) == ("face_similar", True, "566331d3")
+    assert event["candidates"] == [rows[0]]
+    assert "name" not in event
+
+
+def test_similar_refusals_and_bad_id() -> None:
+    relay, node = make_relay()
+    replies = []
+    relay.request_similar("не id", replies.append)
+    relay.request_similar("566331d3", replies.append)
+    node.client.calls[0][1].complete(response(ok=False, reason="exhibition_mode"))
+    assert [(event["ok"], event["reason"]) for event in replies] == [(False, "bad_id"), (False, "exhibition_mode")]
+    assert len(node.client.calls) == 1
+
+
+def test_similar_command_hands_the_id_to_the_relay_or_answers_unavailable() -> None:
+    relay = FakeRelay()
+    server = FakeServer(relay)
+    asyncio.run(json_cmd_face_similar(server, "ws1", None, {"cmd": "face_similar", "person_id": "566331d3"}))
+    assert relay.asked == [("similar", "566331d3")]
+    bare = FakeServer()
+    asyncio.run(json_cmd_face_similar(bare, "ws1", None, {"cmd": "face_similar", "person_id": 5}))
+    assert [(body["type"], body["reason"], body["person_id"]) for _, body in bare.sent] == [
+        ("face_similar", "unavailable", "")]

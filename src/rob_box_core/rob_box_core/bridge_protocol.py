@@ -796,6 +796,19 @@ COMMANDS: tuple[CommandSpec, ...] = (
             "владельца до склейки. Оператор подтверждает на экране «ЛИЦА». Ответ — событие face_merge."
         ),
     ),
+    CommandSpec(
+        name="face_similar",
+        payload=_p({
+            "cmd": "face_similar",
+            "ts_ms": "int",
+            "person_id": "str",
+        }),
+        subprotocol="any",
+        description=(
+            "Похожие на лицо записи (`People.srv` OP_SIMILAR с фильтром list — без коллажа): кандидаты на склейку для "
+            "кнопки «ПОХОЖИЕ» экрана «ЛИЦА». Ответ — событие face_similar."
+        ),
+    ),
 )
 
 
@@ -963,6 +976,25 @@ EVENTS: tuple[EventSpec, ...] = (
             "Ответ на face_merge (rob_box_project#6051): merged — сколько записей влилось в target_id, name — имя "
             "цели после склейки, merged_ids — id влитых. ok=false — reason владельца (bad_ids, same_person, "
             "person_not_found, ambiguous_id, merge_failed) или консоли (unavailable, busy, timeout, call_failed)."
+        ),
+    ),
+    EventSpec(
+        name="face_similar",
+        payload=_p({
+            "type": "face_similar",
+            "ok": "bool",
+            "reason": "str?",
+            "person_id": "str",
+            "name": "str?",
+            "candidates": "list[Record<string, unknown>]",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Ответ на face_similar: candidates — до 12 записей владельца лиц (id, name, similarity, same_name и строка "
+            "записи: epithet, encounters, last_encounter_ts, has_snapshot), похожие — первыми. ok=false — reason "
+            "(exhibition_mode, person_not_found, ambiguous_id, unavailable, busy, timeout, …)."
         ),
     ),
     EventSpec(

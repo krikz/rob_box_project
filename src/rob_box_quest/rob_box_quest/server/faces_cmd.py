@@ -1,5 +1,5 @@
-"""Команды экрана «ЛИЦА» (ADR-0135, #6033, #6051): ``face_list``, ``face_photo`` и ``face_merge`` → служба владельца лиц
-через ``FacesRelay``.
+"""Команды экрана «ЛИЦА» (ADR-0135, #6033, #6051): ``face_list``, ``face_photo``, ``face_similar`` и ``face_merge`` →
+служба владельца лиц через ``FacesRelay``.
 
 Обработчик не ждёт службу: отдаёт запрос ``bridge.faces`` (``rob_box_quest/faces_relay.py``) и сразу возвращается, чтобы
 приём кадров сеанса (и его ping) не стоял. Ответ — событие ``face_list`` / ``face_photo`` / ``face_merge`` тому же
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
-from ..faces_relay import face_list_event, face_merge_event, face_photo_event
+from ..faces_relay import face_list_event, face_merge_event, face_photo_event, face_similar_event
 from .session import ClientSession
 
 
@@ -59,3 +59,15 @@ async def json_cmd_face_merge(server: Any, ws: Any, session: ClientSession, payl
         reply(face_merge_event(target_id, False, "unavailable", None))
         return
     relay.request_merge(target_id, payload.get("source_ids"), reply)
+
+
+async def json_cmd_face_similar(server: Any, ws: Any, session: ClientSession, payload: Mapping[str, Any]) -> None:
+    """``JSON_CMD{cmd: "face_similar", person_id}`` → ``face_similar`` (кнопка «ПОХОЖИЕ»)."""
+    person_id = payload.get("person_id")
+    person_id = person_id if isinstance(person_id, str) else ""
+    reply = _replier(server, ws)
+    relay = getattr(server.bridge, "faces", None)
+    if relay is None:
+        reply(face_similar_event(person_id, False, "unavailable", None))
+        return
+    relay.request_similar(person_id, reply)

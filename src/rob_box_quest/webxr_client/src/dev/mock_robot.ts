@@ -25,7 +25,7 @@
 //     исходное сообщение целиком).
 
 import { encodeMsgpackMap } from "../wire/msgpack";
-import { simFaceList, simFaceMerge, simFacePhoto } from "./sim_faces";
+import { simFaceList, simFaceMerge, simFacePhoto, simFaceSimilar } from "./sim_faces";
 import {
   decodeFrame,
   encodeFrame,
@@ -743,6 +743,7 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
   face_list: ({ session, cmd }) =>
     session.sendEvent(simFaceList(cmd.filter, Date.now(), typeof cmd.offset === "number" ? cmd.offset : 0)),
   face_photo: ({ session, cmd }) => session.sendEvent(simFacePhoto(String(cmd.person_id ?? ""), Date.now())),
+  face_similar: ({ session, cmd }) => session.sendEvent(simFaceSimilar(String(cmd.person_id ?? ""), Date.now())),
   face_merge: ({ session, cmd }) => {
     const sources = Array.isArray(cmd.source_ids) ? cmd.source_ids.map(String) : [];
     const reply = simFaceMerge(String(cmd.target_id ?? ""), sources, Date.now());

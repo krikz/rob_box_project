@@ -51,6 +51,7 @@ EXPECTED_JSON_COMMANDS = {
     "face_list",
     "face_photo",
     "face_merge",
+    "face_similar",
 }
 
 

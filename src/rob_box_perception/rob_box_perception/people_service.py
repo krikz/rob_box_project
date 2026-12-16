@@ -41,6 +41,9 @@ LIST_MAX = 30
 #: Без ``@`` - первая страница, как раньше; ``.srv`` не меняется (поле ``filter`` уже несёт код ``name:``).
 PAGE_SEPARATOR = "@"
 _OFFSET_RE = re.compile(r"\d{1,6}")
+#: ``OP_SIMILAR`` с фильтром ``list`` - только кандидаты, без коллажа: экран «ЛИЦА» в шлеме показывает снимки сам
+#: (кнопка «ПОХОЖИЕ»), а сборка коллажа на Vision Pi ему лишняя. Без фильтра - как раньше (пульт Telegram, ТАРС).
+SIMILAR_LIST_ONLY = "list"
 #: Длина имени и допустимые знаки: буквы любого алфавита, цифры, пробел, точка, дефис, апостроф.
 NAME_MAX = 40
 _NAME_RE = re.compile(r"[^\W_](?:[\w .'\-]*[^\W_.'\- ])?", re.UNICODE)
@@ -138,6 +141,14 @@ def page_reply(people: List[Dict[str, Any]], offset: int, head: Dict[str, Any]) 
     return Reply(True, "", {"people": rows, "total": len(people), "shown": len(rows), "offset": offset, **head})
 
 
+def similar_row(n: int, candidate: Any, person: Dict[str, Any]) -> Dict[str, Any]:
+    """Кандидат ``OP_SIMILAR`` для экрана: номер, id, имя, сходство и строка записи (встречи, когда, снимок)."""
+    row = _row(person) if person else {"id": candidate.person_id[:8]}
+    row.update({"n": n, "id": candidate.person_id[:8], "name": candidate.name,
+                "similarity": round(candidate.similarity, 3), "same_name": candidate.same_name})
+    return row
+
+
 def name_search_reply(people: List[Dict[str, Any]], query: str, offset: int = 0) -> Reply:
     """Поиск по имени и кличке (часть, без регистра) по всей базе: ``name:<запрос>`` в фильтре ``OP_LIST``. Пустой или
     длиннее :data:`NAME_MAX` запрос - ``bad_filter``. Свежие встречи первыми, страница - :data:`LIST_MAX` строк."""
@@ -173,7 +184,7 @@ class PeopleService:
         if op == OP_SET_NAME:
             return self._set_name(person_id, name)
         if op == OP_SIMILAR:
-            return self._similar(person_id)
+            return self._similar(person_id, collage=filter != SIMILAR_LIST_ONLY)
         if op == OP_COLLAGE:
             return self._collage(person_id)
         if op == OP_CARD:
@@ -240,17 +251,24 @@ class PeopleService:
         stored = next((p.get("name") for p in self._store.people() if p["person_id"] == full), None)
         return Reply(True, "", {"id": full[:8], "name": stored, "previous_name": before})
 
-    def _similar(self, query: str) -> Reply:
-        """Кандидаты на склейку и коллаж (его картинку забирает ``OP_COLLAGE``): сходство считает код (``face_merge``)."""
+    def _similar(self, query: str, collage: bool = True) -> Reply:
+        """Кандидаты на склейку и коллаж (его картинку забирает ``OP_COLLAGE``): сходство считает код (``face_merge``).
+
+        ``collage=False`` - только кандидаты (экран «ЛИЦА»): у каждого ещё встречи, последняя встреча и есть ли снимок.
+        """
         if self._store.mode == MODE_EXHIBITION:  # снимки лиц режим выставки наружу не отдаёт (ADR-0123)
             return _refuse("exhibition_mode")
         full = self._resolve(query)
         if isinstance(full, Reply):
             return full
         found = similar_people(self._store, full, SIMILAR_K_MAX)
-        person = next((p for p in self._store.people() if p["person_id"] == full), {})
+        rows = {p["person_id"]: p for p in self._store.people()}
+        person = rows.get(full, {})
         head = {"id": full[:8], "name": person.get("name"), "candidates": []}
         if not found:
+            return Reply(True, "", head)
+        if not collage:
+            head["candidates"] = [similar_row(n, c, rows.get(c.person_id, {})) for n, c in enumerate(found, 1)]
             return Reply(True, "", head)
         tiles = [Tile(TARGET_MARK, full[:8], None, best_snapshot_bytes(self._store, full))]
         tiles += [Tile(str(n), c.person_id[:8], c.similarity, best_snapshot_bytes(self._store, c.person_id))
@@ -378,5 +396,5 @@ def serve(service: PeopleService, request: Any, response: Any) -> Any:
 
 
 __all__ = ["FILTERS", "LIST_MAX", "NAME_MAX", "OP_CARD", "OP_COLLAGE", "OP_LIST", "OP_MERGE", "OP_PHOTO",
-           "OP_SET_NAME", "OP_SIMILAR", "PAGE_SEPARATOR", "PeopleService", "REASONS", "Reply",
-           "PHOTO_MAX_BYTES", "card_reply", "day_start", "fit_jpeg", "serve", "split_page", "valid_name"]
+           "OP_SET_NAME", "OP_SIMILAR", "PAGE_SEPARATOR", "PeopleService", "REASONS", "Reply", "SIMILAR_LIST_ONLY",
+           "PHOTO_MAX_BYTES", "card_reply", "day_start", "fit_jpeg", "serve", "similar_row", "split_page", "valid_name"]

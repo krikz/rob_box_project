@@ -16,6 +16,7 @@ import {
   FACES_NEXT_TARGET_ID,
   FACES_NO_TARGET_ID,
   FACES_PREV_TARGET_ID,
+  FACES_SIMILAR_TARGET_ID,
   FACES_TOGGLE_TARGET_ID,
   FACES_YES_TARGET_ID,
   createFacesPanel
@@ -33,10 +34,11 @@ import {
   parseFaceList,
   parseFaceMerge,
   parseFacePhoto,
+  parseFaceSimilar,
   parseTarsFaceList,
   seenWords
 } from "../src/state/faces";
-import { resetSimFaces, simFaceList, simFaceMerge } from "../src/dev/sim_faces";
+import { resetSimFaces, simFaceList, simFaceMerge, simFaceSimilar } from "../src/dev/sim_faces";
 
 beforeAll(() => {
   HTMLCanvasElement.prototype.getContext = function () {
@@ -260,9 +262,11 @@ describe("проводка", () => {
     expect(main).toContain('cmd: "face_list", ts_ms: Date.now(), filter, offset');
     expect(main).toContain('cmd: "face_photo"');
     expect(main).toContain('cmd: "face_merge", ts_ms: Date.now(), target_id: targetId, source_ids: sourceIds');
-    expect(main).toContain(
-      "bridge.faces.bind({ onRequest: requestFaces, onPage: requestFacePhotos, onMerge: requestFaceMerge })"
+    expect(main).toMatch(
+      /bridge\.faces\.bind\(\{\s*onRequest: requestFaces,\s*onPage: requestFacePhotos,\s*onMerge: requestFaceMerge,\s*onSimilar: requestFaceSimilar\s*\}\)/
     );
+    expect(main).toContain('cmd: "face_similar", ts_ms: Date.now(), person_id: personId');
+    expect(main).toContain("bridge.faces.setSimilar(faceSimilar)");
     expect(main).toContain("bridge.faces.setList(faceList)");
     expect(main).toContain("bridge.faces.setMergeResult(faceMerge)");
     expect(main).toContain("if (tarsFaces !== null) bridge.faces.present(tarsFaces);");
@@ -525,5 +529,88 @@ describe("симулятор лиц (#6051)", () => {
     expect(simFaceList("all", NOW).total).toBe(41);
     expect(simFaceMerge("5a1f0000", ["6b2e0003"], NOW)).toMatchObject({ ok: false, reason: "bad_ids" });
     resetSimFaces();
+  });
+});
+
+describe("«ПОХОЖИЕ» — кандидаты на склейку от владельца лиц", () => {
+  it("face_similar разбирается; у кандидата в подписи — сходство", () => {
+    const similar = parseFaceSimilar({
+      type: "face_similar",
+      ok: true,
+      person_id: "a1b2c301",
+      candidates: [row(2, { name: "Литвин", similarity: 0.62, encounters: 4 }), { name: "без id" }]
+    })!;
+    expect(similar).toMatchObject({ ok: true, personId: "a1b2c301" });
+    expect(similar.candidates.map((c) => c.id)).toEqual(["a1b2c302"]);
+    expect(faceCaption(similar.candidates[0], NOW)).toEqual({ title: "Литвин", detail: "сходство 62 % · 4 встречи" });
+    expect(parseFaceSimilar({ type: "face_similar", ok: false, reason: "exhibition_mode" })).toBeNull();
+  });
+
+  it("одно отмеченное — «ПОХОЖИЕ ▸» на месте «ОДИН ЧЕЛОВЕК»; список: образец и похожие; «◂ К СПИСКУ» — назад", () => {
+    const asked: string[] = [];
+    const requested: string[] = [];
+    const panel = createFacesPanel({
+      size: SIZE,
+      onSimilar: (id) => asked.push(id),
+      onRequest: (f, o) => requested.push(`${f}@${o}`)
+    });
+    panel.open();
+    panel.setList(parseFaceList(listEvent([row(1, { epithet: "Тёмный капюшон", encounters: 7 }), row(2), row(3)]))!);
+    expect(panel.similarButton.visible).toBe(false);
+    panel.select(`${FACES_CELL_TARGET_PREFIX}0`);
+    expect(panel.similarButton.visible).toBe(true);
+    expect(panel.similarButton.position.toArray()).toEqual(panel.mergeButton.position.toArray());
+    expect(panel.view().hint).toMatch(/«ПОХОЖИЕ ▸»/);
+    panel.select(FACES_SIMILAR_TARGET_ID);
+    expect(asked).toEqual(["a1b2c301"]);
+    expect(panel.view().status).toBe("ищу похожих: «Тёмный капюшон»…");
+    expect(panel.similarButton.visible).toBe(false);
+    panel.setSimilar(parseFaceSimilar({
+      type: "face_similar",
+      ok: true,
+      person_id: "a1b2c301",
+      candidates: [row(9, { name: "Литвин", similarity: 0.62 }), row(8, { similarity: 0.45 })]
+    })!);
+    expect(panel.view()).toMatchObject({
+      status: "ПОХОЖИЕ — «Тёмный капюшон»: 2 лица · ОТМЕЧЕНО 1",
+      titles: ["«Тёмный капюшон»", "Литвин", "незнакомец a1b2c308"],
+      selected: ["a1b2c301"]
+    });
+    expect(panel.view().hint).toMatch(/образец/);
+    panel.select(`${FACES_CELL_TARGET_PREFIX}1`);
+    expect(panel.mergeButton.visible).toBe(true);
+    expect(panel.similarButton.visible).toBe(false);
+    // «◂ К СПИСКУ» — тот же фильтр (сегодня), отметки на месте.
+    panel.select(FACES_FILTER_TARGET_ID);
+    expect(requested).toEqual(["today@0", "today@0"]);
+    expect(panel.view().selected).toEqual(["a1b2c301", "a1b2c309"]);
+    panel.dispose();
+  });
+
+  it("похожих нет или отказ — список не меняется, причина в строке", () => {
+    const panel = createFacesPanel({ size: SIZE });
+    panel.open();
+    panel.setList(parseFaceList(listEvent([row(1, { name: "Вася" }), row(2)]))!);
+    panel.select(`${FACES_CELL_TARGET_PREFIX}0`);
+    panel.select(FACES_SIMILAR_TARGET_ID);
+    panel.setSimilar({ ok: true, reason: null, personId: "a1b2c301", candidates: [] });
+    expect(panel.view()).toMatchObject({ status: "похожих не нашлось: Вася", titles: ["Вася", "незнакомец a1b2c302"] });
+    panel.select(FACES_SIMILAR_TARGET_ID);
+    panel.setSimilar({ ok: false, reason: "exhibition_mode", personId: "a1b2c301", candidates: [] });
+    expect(panel.view().status).toBe("ПОХОЖИЕ: режим выставки: снимки и список скрыты");
+    // Чужой ответ (другой образец) — мимо.
+    panel.select(FACES_SIMILAR_TARGET_ID);
+    panel.setSimilar({ ok: true, reason: null, personId: "ffffffff", candidates: [] });
+    expect(panel.view().status).toBe("ищу похожих: Вася…");
+    panel.dispose();
+  });
+
+  it("симулятор: у «Васи» первым — второй «Вася»", () => {
+    resetSimFaces();
+    const reply = simFaceSimilar("5a1f0000", NOW);
+    const similar = parseFaceSimilar(reply)!;
+    expect(similar.ok).toBe(true);
+    expect(similar.candidates[0]).toMatchObject({ id: "6b2e0003", name: "Вася" });
+    expect(simFaceSimilar("nope", NOW)).toMatchObject({ ok: false, reason: "person_not_found" });
   });
 });

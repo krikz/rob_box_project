@@ -15,6 +15,8 @@ export interface FaceRow {
   /** Последняя встреча, мс эпохи; `null` — неизвестно. */
   lastSeenMs: number | null;
   hasSnapshot: boolean;
+  /** Сходство с образцом 0…1 (список «ПОХОЖИЕ»); `null` — строка обычного списка. */
+  similarity: number | null;
 }
 
 export interface FaceList {
@@ -42,6 +44,14 @@ export interface FaceMergeResult {
   name: string | null;
   /** Id влитых записей: их больше нет в базе. */
   mergedIds: string[];
+}
+
+/** Ответ консоли на «ПОХОЖИЕ» (`face_similar`): кандидаты на склейку с образцом `personId`. */
+export interface FaceSimilar {
+  ok: boolean;
+  reason: string | null;
+  personId: string;
+  candidates: FaceRow[];
 }
 
 /** План склейки выбранных лиц: кто остаётся, кто вливается, какое имя будет. */
@@ -88,7 +98,8 @@ function faceRow(value: unknown): FaceRow | null {
     epithet: text(row.epithet),
     encounters: typeof row.encounters === "number" && row.encounters > 0 ? Math.floor(row.encounters) : 0,
     lastSeenMs: seconds === null ? null : Math.round(seconds * 1000),
-    hasSnapshot: row.has_snapshot === true
+    hasSnapshot: row.has_snapshot === true,
+    similarity: typeof row.similarity === "number" && row.similarity >= 0 ? Math.min(1, row.similarity) : null
   };
 }
 
@@ -203,6 +214,17 @@ export function parseTarsFaceList(event: unknown): FaceList | null {
   return parseFaceList({ ...call, type: "face_list", ok: true });
 }
 
+/** Событие `face_similar` консоли; чужое событие — `null`. Кандидаты — в порядке владельца (похожие первыми). */
+export function parseFaceSimilar(event: unknown): FaceSimilar | null {
+  const e = record(event);
+  const personId = e ? text(e.person_id) : null;
+  if (!e || e.type !== "face_similar" || personId === null) return null;
+  const candidates = Array.isArray(e.candidates)
+    ? e.candidates.map(faceRow).filter((row): row is FaceRow => row !== null)
+    : [];
+  return { ok: e.ok === true, reason: text(e.reason), personId, candidates };
+}
+
 /** Событие `face_photo` консоли; чужое событие — `null`. */
 export function parseFacePhoto(event: unknown): FacePhoto | null {
   const e = record(event);
@@ -245,11 +267,16 @@ function encountersWord(n: number): string {
   return "встреч";
 }
 
-/** Подпись ячейки: имя (или прозвище, или «незнакомец») и строка «N встреч · когда». */
+/**
+ * Подпись ячейки: имя (или прозвище, или «незнакомец») и строка «N встреч · когда»; в списке «ПОХОЖИЕ» —
+ * «сходство NN % · N встреч».
+ */
 export function faceCaption(row: FaceRow, nowMs: number): { title: string; detail: string } {
   // Незнакомец — с полным id: по нему оператор назовёт лицо (пульт Telegram, ТАРС), а начала id совпадают.
   const title = row.name ?? (row.epithet ? `«${row.epithet}»` : `незнакомец ${row.id}`);
-  return { title, detail: `${row.encounters} ${encountersWord(row.encounters)} · ${seenWords(row.lastSeenMs, nowMs)}` };
+  const meetings = `${row.encounters} ${encountersWord(row.encounters)}`;
+  if (row.similarity !== null) return { title, detail: `сходство ${Math.round(row.similarity * 100)} % · ${meetings}` };
+  return { title, detail: `${meetings} · ${seenWords(row.lastSeenMs, nowMs)}` };
 }
 
 const REASON_WORDS: Record<string, string> = {

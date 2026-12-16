@@ -13,6 +13,10 @@
 // строк; экран листает по шесть и заранее, за страницу до конца загруженного, просит следующие 30 (`onRequest` со
 // смещением). Внизу — «◀ НАЗАД» и «ДАЛЕЕ ▶».
 //
+// «ПОХОЖИЕ». Отмечено одно лицо — на месте «ОДИН ЧЕЛОВЕК» кнопка «ПОХОЖИЕ ▸»: владелец лиц считает сходство (как для
+// пульта Telegram, `OP_SIMILAR` без коллажа), экран показывает образец и до 12 похожих — дубли видно без листания всей
+// базы. «◂ К СПИСКУ» (кнопка фильтра) возвращает обычный список; отметки не теряются.
+//
 // Склейка («…чтобы я выбрал несколько и нажал на кнопку один человек»). Луч на лицо — отметка (жёлтая рамка, ✓), можно
 // на разных страницах; две и больше — кнопка «ОДИН ЧЕЛОВЕК (N)», затем вопрос со снимками отмеченных: «ДА, СКЛЕИТЬ»
 // слева, «НЕТ» — на месте «ОДИН ЧЕЛОВЕК», чтобы двойное нажатие отменило, а не склеило. Имена разные — «ИМЯ ▸»
@@ -37,6 +41,7 @@ import {
   type FaceList,
   type FaceMergeResult,
   type FaceRow,
+  type FaceSimilar,
   type MergePlan
 } from "../state/faces";
 
@@ -52,6 +57,8 @@ export const FACES_FILTER_TARGET_ID = "faces:filter";
 export const FACES_CLEAR_TARGET_ID = "faces:clear";
 /** Цель луча: «ОДИН ЧЕЛОВЕК (N)» — вопрос о склейке отмеченных. */
 export const FACES_MERGE_TARGET_ID = "faces:merge";
+/** Цель луча: «ПОХОЖИЕ ▸» — на месте «ОДИН ЧЕЛОВЕК», когда отмечено одно лицо. */
+export const FACES_SIMILAR_TARGET_ID = "faces:similar";
 /** Цель луча: «ДА, СКЛЕИТЬ» на вопросе. */
 export const FACES_YES_TARGET_ID = "faces:yes";
 /** Цель луча: «НЕТ» на вопросе — на месте «ОДИН ЧЕЛОВЕК». */
@@ -110,6 +117,8 @@ export interface FacesPanelOptions {
   onPage?: (ids: string[]) => void;
   /** Оператор подтвердил склейку: `sourceIds` влить в `targetId`. */
   onMerge?: (targetId: string, sourceIds: string[]) => void;
+  /** «ПОХОЖИЕ ▸»: спросить у владельца лиц похожих на это лицо. */
+  onSimilar?: (personId: string) => void;
 }
 
 /** Что на экране — для тестов и отладки со шлема. */
@@ -136,6 +145,7 @@ export interface FacesPanelHandle {
   readonly filterButton: THREE.Mesh;
   readonly clearButton: THREE.Mesh;
   readonly mergeButton: THREE.Mesh;
+  readonly similarButton: THREE.Mesh;
   readonly yesButton: THREE.Mesh;
   readonly noButton: THREE.Mesh;
   readonly nameButton: THREE.Mesh;
@@ -155,8 +165,10 @@ export interface FacesPanelHandle {
   setPhoto(id: string, image: CanvasImageSource | null): void;
   /** Ответ на склейку. */
   setMergeResult(result: FaceMergeResult): void;
+  /** Ответ на «ПОХОЖИЕ». */
+  setSimilar(result: FaceSimilar): void;
   /** Кто спрашивает консоль: сцена создаёт экран раньше соединения (main.ts). */
-  bind(handlers: Pick<FacesPanelOptions, "onRequest" | "onPage" | "onMerge">): void;
+  bind(handlers: Pick<FacesPanelOptions, "onRequest" | "onPage" | "onMerge" | "onSimilar">): void;
   select(id: string): boolean;
   tick(nowMs: number): void;
   view(): FacesView;
@@ -266,6 +278,8 @@ interface PanelState {
   confirm: { chosenName: string | null } | null;
   /** Склейка ушла — ждём ответ (кнопки вопроса спрятаны: второй раз не отправить). */
   merging: MergePlan | null;
+  /** «ПОХОЖИЕ» ушли — образец, с которым сравниваем; `null` — не ждём. */
+  similarAsk: FaceRow | null;
   note: Note | null;
 }
 
@@ -296,14 +310,24 @@ function filterWords(filter: string): string {
   return "СЕГОДНЯ";
 }
 
+/** Подпись образца в строке состояния: имя, прозвище или id. */
+function anchorWords(row: FaceRow): string {
+  return row.name ?? (row.epithet ? `«${row.epithet}»` : row.id);
+}
+
 function statusLine(state: PanelState, nowMs: number): string {
   if (state.merging) return "СКЛЕИВАЮ…";
   if (state.confirm) return "ОДИН ЧЕЛОВЕК?";
   if (state.note && nowMs < state.note.untilMs) return state.note.text;
+  if (state.similarAsk) return `ищу похожих: ${anchorWords(state.similarAsk)}…`;
   if (state.loading && state.list === null) return "спрашиваю у робота…";
   if (state.list === null) return "списка ещё нет";
   if (!state.list.ok) return `НЕТ СПИСКА: ${faceReasonWords(state.list.reason)}`;
   const marked = state.selected.size > 0 ? ` · ОТМЕЧЕНО ${state.selected.size}` : "";
+  if (state.list.filter === "similar") {
+    const found = Math.max(0, state.list.people.length - 1);
+    return `ПОХОЖИЕ — ${state.list.query ?? "?"}: ${found} ${facesWord(found)}${marked}`;
+  }
   if (state.list.filter === "name") {
     const found = state.list.people.length;
     return `ПОИСК «${state.list.query ?? "?"}»: ${found === 0 ? "никого" : `${found} ${facesWord(found)}`}${marked}`;
@@ -322,8 +346,9 @@ function hintLine(state: PanelState): string {
     return `дальше не листается: ${state.pagingStop.words}${state.pagingStop.retry ? " — листни ещё раз" : ""}`;
   }
   const n = state.selected.size;
+  if (state.list.filter === "similar" && n <= 1) return "первое — образец; отметь его дубли и нажми «ОДИН ЧЕЛОВЕК»";
   if (n === 0) return "луч на лицо — отметить дубли одного человека, потом «ОДИН ЧЕЛОВЕК»";
-  if (n === 1) return "отмечено 1 — отметь ещё запись того же человека (можно на другой странице)";
+  if (n === 1) return "отмечено 1 — отметь ещё запись того же человека или нажми «ПОХОЖИЕ ▸»";
   return `отмечено ${n} — «ОДИН ЧЕЛОВЕК» склеит их в одну запись`;
 }
 
@@ -521,6 +546,9 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
   place(clearButton, -innerX, bottomY);
   const mergeButton = button(TAB_W_M, TAB_H_M, FACES_MERGE_TARGET_ID, AMBER);
   place(mergeButton, innerX, bottomY);
+  const similarButton = button(TAB_W_M, TAB_H_M, FACES_SIMILAR_TARGET_ID);
+  place(similarButton, innerX, bottomY);
+  similarButton.draw("ПОХОЖИЕ ▸");
   const next = button(TAB_W_M, TAB_H_M, FACES_NEXT_TARGET_ID);
   place(next, outerX, bottomY);
   // Вопрос: «ДА» — слева (где «◀ НАЗАД»), «НЕТ» — где «ОДИН ЧЕЛОВЕК»: двойное нажатие отменяет, а не склеивает.
@@ -560,11 +588,13 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
     selected: new Map(),
     confirm: null,
     merging: null,
+    similarAsk: null,
     note: null
   };
   let onRequest = opts.onRequest;
   let onPage = opts.onPage;
   let onMerge = opts.onMerge;
+  let onSimilar = opts.onSimilar;
   let filter: FacesFilter = "today";
   let opened = false;
   let dirty = false;
@@ -587,7 +617,8 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
     mesh.visible = opened;
     tab.draw(opened ? "✕ ЛИЦА" : "ЛИЦА ▸");
     filterButton.mesh.visible = browsing;
-    filterButton.draw(filter === "today" ? "ВСЯ БАЗА ▸" : "◂ СЕГОДНЯ");
+    const backToList = state.list?.filter === "similar" || state.similarAsk !== null;
+    filterButton.draw(backToList ? "◂ К СПИСКУ" : filter === "today" ? "ВСЯ БАЗА ▸" : "◂ СЕГОДНЯ");
     const pages = pageCount();
     prev.mesh.visible = browsing && pages > 1;
     next.mesh.visible = browsing && pages > 1;
@@ -595,6 +626,7 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
     clearButton.mesh.visible = browsing && state.selected.size > 0;
     mergeButton.mesh.visible = browsing && state.selected.size >= 2;
     mergeButton.draw(`ОДИН ЧЕЛОВЕК (${state.selected.size})`);
+    similarButton.mesh.visible = browsing && state.selected.size === 1 && state.similarAsk === null;
     const rows = pageRows();
     cells.forEach((cell, index) => {
       cell.visible = browsing && index < rows.length;
@@ -630,6 +662,7 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
   }
 
   function requestFirstPage(): void {
+    state.similarAsk = null;
     state.list = null;
     state.loading = true;
     state.page = 0;
@@ -762,10 +795,45 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
     sync();
   }
 
+  function askSimilar(): void {
+    const [anchor] = [...state.selected.values()];
+    if (state.selected.size !== 1 || !anchor || state.similarAsk) return;
+    state.similarAsk = anchor;
+    state.note = null;
+    sync();
+    onSimilar?.(anchor.id);
+  }
+
+  function setSimilar(result: FaceSimilar): void {
+    const anchor = state.similarAsk;
+    if (!anchor || anchor.id !== result.personId) return;
+    state.similarAsk = null;
+    if (!result.ok) {
+      note(`ПОХОЖИЕ: ${faceReasonWords(result.reason)}`, true);
+    } else if (result.candidates.length === 0) {
+      note(`похожих не нашлось: ${anchorWords(anchor)}`, false);
+    } else {
+      // Образец первым и отмеченным (он в отметках): осталось отметить его дубли.
+      const people = [{ ...anchor, similarity: null }, ...result.candidates.filter((row) => row.id !== anchor.id)];
+      const query = anchorWords(anchor);
+      state.list = { ok: true, reason: null, filter: "similar", people, total: people.length, query, offset: 0 };
+      state.page = 0;
+      state.pendingOffset = null;
+      state.pagingStop = null;
+    }
+    sync();
+    askPhotos();
+  }
+
   function selectBrowsing(id: string): boolean {
     if (id === FACES_FILTER_TARGET_ID) {
-      filter = filter === "today" ? "all" : "today";
+      // Из «ПОХОЖИЕ» — назад к тому же списку; иначе — сменить «сегодня / вся база».
+      if (state.list?.filter !== "similar" && state.similarAsk === null) filter = filter === "today" ? "all" : "today";
       requestFirstPage();
+      return true;
+    }
+    if (id === FACES_SIMILAR_TARGET_ID) {
+      askSimilar();
       return true;
     }
     if (id === FACES_NEXT_TARGET_ID || id === FACES_PREV_TARGET_ID) {
@@ -810,6 +878,7 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
     { id: FACES_FILTER_TARGET_ID, object: filterButton.mesh },
     { id: FACES_CLEAR_TARGET_ID, object: clearButton.mesh },
     { id: FACES_MERGE_TARGET_ID, object: mergeButton.mesh },
+    { id: FACES_SIMILAR_TARGET_ID, object: similarButton.mesh },
     { id: FACES_YES_TARGET_ID, object: yesButton.mesh },
     { id: FACES_NO_TARGET_ID, object: noButton.mesh },
     { id: FACES_NAME_TARGET_ID, object: nameButton.mesh },
@@ -825,6 +894,7 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
     filterButton: filterButton.mesh,
     clearButton: clearButton.mesh,
     mergeButton: mergeButton.mesh,
+    similarButton: similarButton.mesh,
     yesButton: yesButton.mesh,
     noButton: noButton.mesh,
     nameButton: nameButton.mesh,
@@ -849,10 +919,12 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
       dirty = opened;
     },
     setMergeResult,
+    setSimilar,
     bind(handlers): void {
       onRequest = handlers.onRequest;
       onPage = handlers.onPage;
       onMerge = handlers.onMerge;
+      onSimilar = handlers.onSimilar;
     },
     select(id: string): boolean {
       if (id === FACES_TOGGLE_TARGET_ID) {
