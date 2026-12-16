@@ -75,8 +75,9 @@ RTABMAP_PARAMS = {
     # 22 % of a core instead of 63 %, missed controller cycles 6.9 % instead of 19.6 %; pose error against ground
     # truth unchanged (1.4 cm median, 3.2 cm p95), 26 of 26 goals. Single-pass floor survey (offline replay,
     # 2102 nodes): half the cost (646 -> 305 ms at the end), map error against truth 5.1 cm instead of 3.6 cm
-    # (global rotation 0.075 deg instead of 0.028 deg); docs/research/2026-12-09-nav-operating-envelope.md §3.2.
-    # Listed so the value does not come from the map.
+    # (global rotation 0.075 deg instead of 0.028 deg). Localization on the mapped Depot (13 goals): update 71 ms
+    # instead of 125 ms, same share of updates registered to the map (84 %), same pose error.
+    # docs/research/2026-12-09-nav-operating-envelope.md §3.2. Listed so the value does not come from the map.
     "RGBD/ProximityMaxPaths": "1",
     # Frames the node drops are not written to the database (#5462). In mapping, a frame taken before the robot
     # moved by the step above never enters the graph, but with the rtabmap default (true) ``Memory::moveToTrash``
