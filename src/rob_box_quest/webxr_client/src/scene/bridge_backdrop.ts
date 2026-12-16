@@ -24,7 +24,7 @@
 // draw-вызовов вместо двух у оболочки со стенами, заливок текстур нет.
 
 import * as THREE from "three";
-import { shadowEdge, SHADOW_CENTER, traceDisk } from "./kerr_disk";
+import { encoded, latitudeDeg, rows } from "virtual:kerr-disk";
 
 /**
  * Вид окружения:
@@ -129,7 +129,7 @@ export const BLACK_HOLE = {
   elevationDeg: 21.8,
   shadowRadiusDeg: 13.1,
   distanceM: 68,
-  latitudeDeg: 3.7,
+  latitudeDeg,
   rollDeg: 8
 } as const;
 
@@ -212,22 +212,19 @@ const glowVertex = `
   attribute vec3 edge;
   attribute vec3 below;
   attribute vec4 flow;
+  attribute vec4 phase0;
+  attribute float height;
   varying vec4 light;
   void main() {
     vec3 ray = mix(edge, view > 0.0 ? above : below, abs(view));
-    float theta = flow.x;
+    float belt = flow.x;
     float d = flow.y;
     float r = ray.y;
-    float x = cos(theta) * d;
-    float y = sin(theta) * d;
-    float belt = smoothstep(0.10, 0.60, abs(y)) * (1.0 - smoothstep(1.48, 1.94, d));
-    float inner = sin(3.0*(theta - orbit.x) + 10.0*d) + 0.6*sin(8.0*(theta - orbit.x) - 6.0*d);
-    float outer = sin(2.0*(theta - orbit.y) - 8.0*d) + 0.5*sin(6.0*(theta - orbit.y) + 6.0*d);
-    float filaments = sin(48.0*d + inner + 0.6*outer) * sin(18.0*d - 1.7*outer);
-    float arc = 0.26*mix(inner, outer, smoothstep(6.0, 12.0, r)) + 0.36*filaments;
-    float wind = 0.42*sin(2.0*x - 4.0*orbit.y + 4.0*y) + 0.31*sin(4.0*x - 6.0*orbit.x - 6.0*y);
-    float stream = sin(30.0*y/(1.0+0.3*d) + wind) * sin(19.0*y - wind);
-    float heat = 1.0 + flow.w * mix(0.84*wind + 0.52*stream, arc, belt);
+    vec4 wave = sin(phase0 - orbit.xyxy * vec4(3.0, 2.0, 3.0, 2.0));
+    float arc = mix(wave.x, wave.y, smoothstep(5.5, 12.0, r));
+    float wind = mix(wave.z, wave.w, smoothstep(1.0, 4.0, d));
+    float heat = 1.0 + flow.w * mix(0.52 * wind, 0.42 * arc, belt);
+    float y = height;
     float e = ray.x * 9800.0 * heat * heat * orbit.z;
     float halo = max(0.0, d - 1.22);
     e *= mix(1.0, exp(-25.0 * halo * halo), 1.0 - exp(-7.0*y*y));
@@ -260,56 +257,67 @@ function connectRows(indices: number[], left: number[], right: number[]): void {
   }
 }
 
-/** Сетка лучей сгущается вдоль диска и вблизи критической кривой. Одна поверхность на весь эффект. */
+/** Трассировка выполнена при сборке. Декодируем только в окружении blackhole. */
+let cachedRays: Float32Array | undefined;
+function diskRays(): Float32Array {
+  if (!cachedRays) {
+    const data = atob(encoded);
+    const bytes = new Uint8Array(data.length);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = data.charCodeAt(i);
+    cachedRays = new Float32Array(bytes.buffer);
+  }
+  return cachedRays;
+}
+
+/** Парные вершины верхней и нижней половины. У нижней меняются местами ракурсы ±широты. */
 function diskGeometry(): THREE.BufferGeometry {
-  const positions: number[] = [], flow: number[] = [], indices: number[] = [];
-  const edge: number[] = [], above: number[] = [], below: number[] = [];
-  const segments = 176;
-  const rings = [
-    ...Array.from({ length: 29 }, (_, i) => i * 0.035),
-    0.994, 1.002, 1.008, 1.014, 1.021, 1.032, 1.05, 1.075,
-    ...Array.from({ length: 32 }, (_, i) => 1.10 + i * 0.025),
-    ...Array.from({ length: 18 }, (_, i) => 1.9 + i * 0.06),
-    ...Array.from({ length: 20 }, (_, i) => 3 + i * 0.15)
-  ];
+  const rays = diskRays();
+  const vertexCount = rows.reduce((sum, n) => sum + 2 * n, 0);
+  const buffer = (size: number) => new THREE.BufferAttribute(new Float32Array(vertexCount * size), size);
+  const position = buffer(3), flow = buffer(4), phase0 = buffer(4), height = buffer(1);
+  const edge = buffer(3), above = buffer(3), below = buffer(3);
+  const indices: number[] = [];
   const scale = THREE.MathUtils.degToRad(BLACK_HOLE.shadowRadiusDeg) / Math.sqrt(27);
   const distance = BLACK_HOLE.distanceM;
-  const latitude = THREE.MathUtils.degToRad(BLACK_HOLE.latitudeDeg);
-  // Симметрия экватора: нижняя половина для +широты совпадает с верхней для −широты.
-  // Храним вершины парами. Внизу меняются местами ракурсы и порядок обхода треугольников.
+
+  let offset = 0, index = 0;
   let previous: number[] = [];
-  for (let i = 0; i <= segments / 2; i++) {
+  for (const count of rows) {
     const row: number[] = [];
-    const t = (i / segments) * 2 * Math.PI;
-    const rim = shadowEdge(t - 0.385 * Math.sin(2 * t));
-    for (const d of rings) {
-      const x = d * (rim.x - SHADOW_CENTER);
-      const y = d * rim.y;
-      const front = traceDisk(x + SHADOW_CENTER, y, 0);
-      const top = traceDisk(x + SHADOW_CENTER, y, latitude);
-      const bottom = traceDisk(x + SHADOW_CENTER, y, -latitude);
-      row.push(positions.length / 3);
-      // Проецируем на купол вокруг оператора, чтобы диск продолжался по бокам.
+    for (let i = 0; i < count; i++) {
+      const x = rays[offset++], y = rays[offset++], d = rays[offset++];
+      const a = index, b = index + 1;
+      index += 2;
+      row.push(a);
       const azimuth = x * scale, elevation = y * scale;
       const horizontal = distance * Math.cos(elevation);
       const dx = horizontal * Math.sin(azimuth), dy = distance * Math.sin(elevation);
       const dz = distance - horizontal * Math.cos(azimuth);
-      positions.push(dx, dy, dz, dx, -dy, dz);
-      const theta = Math.atan2(y, x), mask = d <= 1 ? 1 : 0;
-      // Ближняя сторона светит и перед тенью. Сгустки видны только за её краем.
+      position.setXYZ(a, dx, dy, dz).setXYZ(b, dx, -dy, dz);
+
+      // По дугам газ идёт по углу, у горизонта — поперёк экрана. На периферии растягиваем волны.
+      const theta = Math.atan2(y, x);
+      const u = Math.cos(theta) * d / (1 + 0.22 * d), v = Math.sin(theta) * d;
+      const bend = 2.2 * Math.min(d, 1.9);
+      phase0.setXYZW(a, 3 * theta + bend, 2 * theta - bend, 1.6 * u + v, 1.3 * u - v);
+      phase0.setXYZW(b, -3 * theta + bend, -2 * theta - bend, 1.6 * u - v, 1.3 * u + v);
+      height.setX(a, v).setX(b, -v);
       const contrast = THREE.MathUtils.smoothstep(d, 1.04, 1.32);
-      flow.push(theta, d, mask, contrast, -theta, d, mask, contrast);
-      edge.push(front.light, front.radius, front.shift, front.light, front.radius, front.shift);
-      above.push(top.light, top.radius, top.shift, bottom.light, bottom.radius, bottom.shift);
-      below.push(bottom.light, bottom.radius, bottom.shift, top.light, top.radius, top.shift);
-      if (y > 1.74 * Math.sqrt(27)) break; // один тёмный ряд за краем свечения
+      const belt = THREE.MathUtils.smoothstep(v, 0.10, 0.60) * (1 - THREE.MathUtils.smoothstep(d, 1.48, 1.94));
+      flow.setXYZW(a, belt, d, d <= 1 ? 1 : 0, contrast).copyAt(b, flow, a);
+
+      edge.setXYZ(a, rays[offset++], rays[offset++], rays[offset++]).copyAt(b, edge, a);
+      above.setXYZ(a, rays[offset++], rays[offset++], rays[offset++]);
+      below.setXYZ(a, rays[offset++], rays[offset++], rays[offset++]);
+      above.copyAt(b, below, a);
+      below.copyAt(b, above, a);
     }
-    if (i > 0) connectRows(indices, previous, row);
+    if (previous.length) connectRows(indices, previous, row);
     previous = row;
   }
   const geometry = new THREE.BufferGeometry();
-  for (const [name, data] of Object.entries({ position: positions, flow, edge, above, below })) {
-    geometry.setAttribute(name, new THREE.Float32BufferAttribute(data, name === "flow" ? 4 : 3));
+  for (const [name, data] of Object.entries({ position, flow, edge, above, below, phase0, height })) {
+    geometry.setAttribute(name, data);
   }
   geometry.setIndex(indices);
   return geometry;
