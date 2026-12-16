@@ -61,6 +61,15 @@ const VOICE_AGENT_TITLES: Readonly<Record<VoiceAgent, string>> = {
 export const OPERATOR_VOICE_INHERITED = "как у личности";
 
 /**
+ * Имя голоса словами оператора (#5837): `display_name` из списка («Весельчак»), а не служебный id провайдера
+ * («English_Jovialman»). Голоса нет в списке (список ещё не пришёл) — id как есть: выдумывать имя нельзя.
+ */
+export function voiceName(voices: ReadonlyArray<VoiceInfo>, voiceId: string): string {
+  const voice = voices.find((item) => item.voice_id === voiceId);
+  return voice?.display_name || voiceId;
+}
+
+/**
  * Причины отказа сервера по-русски (issue #5827). Коды — из `voice_set_nack` и `preview_voice_error`
  * (ws_server.py, quest_node.py). Неизвестный код показывается как есть: выдумывать объяснение нельзя.
  */
@@ -553,7 +562,7 @@ export function ttsHeaderText(state: TtsPickerState): string {
   const title = state.agentsSupported ? VOICE_AGENT_TITLES[state.agent] : TTS_MENU_TITLE;
   if (state.applyingVoiceId !== null) {
     const whose = state.agentsSupported ? ` ${VOICE_AGENT_WORDS[state.agent]}` : "";
-    return `ПРИМЕНЯЮ${whose}: ${state.applyingVoiceId}…`;
+    return `ПРИМЕНЯЮ${whose}: ${voiceName(state.voices, state.applyingVoiceId)}…`;
   }
   if (state.phase === "loading") return `${title} · загрузка…`;
   if (state.phase === "empty") return `${title} · —`;
@@ -562,9 +571,12 @@ export function ttsHeaderText(state: TtsPickerState): string {
 }
 
 /** Чем говорит агент сейчас, для заголовка и переключателя: имя голоса, у ТАРС без своего — «как у личности». */
-export function agentVoiceText(state: Pick<TtsPickerState, "agent" | "currentVoiceId" | "operatorVoiceId">): string {
+export function agentVoiceText(
+  state: Pick<TtsPickerState, "agent" | "currentVoiceId" | "operatorVoiceId"> & { voices?: ReadonlyArray<VoiceInfo> }
+): string {
   if (state.agent === "operator" && state.operatorVoiceId === null) return OPERATOR_VOICE_INHERITED;
-  return agentVoiceId(state) ?? "—";
+  const voiceId = agentVoiceId(state);
+  return voiceId === null ? "—" : voiceName(state.voices ?? [], voiceId);
 }
 
 /** Плашки переключателя «ЛИЧНОСТЬ | ТАРС»: подпись (агент и его голос) и какая выбрана. Робот не различает — пусто. */
@@ -587,13 +599,16 @@ export function ttsFooterText(state: TtsPickerState): { text: string; level: "ok
   if (state.agentsSupported && state.applyingVoiceId !== null) return { text: ttsHeaderText(state), level: "warn" };
   const p = state.preview;
   if (p) {
-    if (p.done) return { text: `прослушан: ${p.voiceId}`, level: "ok" };
+    const name = voiceName(state.voices, p.voiceId);
+    if (p.done) return { text: `прослушан: ${name}`, level: "ok" };
     const total = p.total > 0 ? ` из ${p.total}` : "";
-    return { text: `играет ${p.voiceId}: часть ${p.received}${total}…`, level: "warn" };
+    return { text: `играет ${name}: часть ${p.received}${total}…`, level: "warn" };
   }
   if (state.phase === "empty") return { text: ttsEmptyText(state), level: "warn" };
   if (state.phase === "loading") return { text: "жду список голосов от робота…", level: "warn" };
-  if (state.selectedVoiceId) return { text: `выбран ${state.selectedVoiceId} — нажмите ПРИМЕНИТЬ`, level: "ok" };
+  if (state.selectedVoiceId) {
+    return { text: `выбран ${voiceName(state.voices, state.selectedVoiceId)} — нажмите ПРИМЕНИТЬ`, level: "ok" };
+  }
   if (state.agentsSupported && state.agent === "operator" && state.operatorVoiceId === null) {
     return { text: "ТАРС говорит голосом личности — выберите ему свой", level: "ok" };
   }

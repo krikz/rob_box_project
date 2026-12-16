@@ -263,7 +263,7 @@ describe("ttsPickerReducer — состояние 3: populated", () => {
   });
 
   it("header показывает провайдера и текущий голос", () => {
-    expect(ttsHeaderText(populated())).toBe("ГОЛОС РОБОТА · yandex · сейчас: alena");
+    expect(ttsHeaderText(populated())).toBe("ГОЛОС РОБОТА · yandex · сейчас: Алёна");
   });
 
   it("новый voice_list сбрасывает выбор, если голоса больше нет в списке", () => {
@@ -312,7 +312,7 @@ describe("ttsPickerReducer — состояние 4: previewing", () => {
       populated()
     );
     expect(st.preview).toMatchObject({ received: 2, total: 3, done: false });
-    expect(ttsFooterText(st).text).toBe("играет alena: часть 2 из 3…");
+    expect(ttsFooterText(st).text).toBe("играет Алёна: часть 2 из 3…");
   });
 
   it("чанк чужого request_id игнорируется (несколько preview параллельно)", () => {
@@ -331,7 +331,7 @@ describe("ttsPickerReducer — состояние 4: previewing", () => {
     );
     expect(st.preview?.done).toBe(true);
     expect(canStopPreview(st)).toBe(false);
-    expect(ttsFooterText(st)).toEqual({ text: "прослушан: alena", level: "ok" });
+    expect(ttsFooterText(st)).toEqual({ text: "прослушан: Алёна", level: "ok" });
   });
 
   it("строка голоса помечена previewing только пока preview не завершён", () => {
@@ -384,7 +384,7 @@ describe("ttsPickerReducer — состояние 5: applying", () => {
     expect(st.applyingVoiceId).toBe("alena");
     expect(isInteractive(st)).toBe(false);
     expect(canApply(st)).toBe(false);
-    expect(ttsHeaderText(st)).toBe("ПРИМЕНЯЮ: alena…");
+    expect(ttsHeaderText(st)).toBe("ПРИМЕНЯЮ: Алёна…");
   });
 
   it("второй apply_sent до ответа игнорируется", () => {
@@ -632,7 +632,7 @@ describe("footer подсказки в обычном состоянии", () =>
 
   it("с выбором — что применится", () => {
     const st = ttsPickerReducer(populated(), { kind: "select", voiceId: "alena" });
-    expect(ttsFooterText(st).text).toBe("выбран alena — нажмите ПРИМЕНИТЬ");
+    expect(ttsFooterText(st).text).toBe("выбран Алёна — нажмите ПРИМЕНИТЬ");
   });
 
   it("ошибка приоритетнее прогресса preview", () => {
