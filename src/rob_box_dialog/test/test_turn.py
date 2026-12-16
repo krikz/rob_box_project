@@ -780,11 +780,14 @@ def test_4179_backlog_pickup_bare_animation_is_retried_for_words():
 
 
 def test_3995_words_owed_only_for_speakers_and_not_silenced():
-    """Правило — только у Личности (речь в динамики) и не в тишине; подхват бэклога голым «робот» - тоже (#4179)."""
+    """Правило — у голосовых агентов (Личность - динамики, оператор - шлем) и не в тишине; подхват бэклога голым
+    «робот» - тоже (#4179). Шлем - с rob_box_project#5917 (16.12.2026: пять ходов ТАРС одной анимацией, в шлеме
+    тишина); текстовый чат - нет."""
     bare = Command(actions=(HAPPY,))
     personality = Session("personality")
     assert words_owed(personality.snapshot, N101, bare)
-    assert not words_owed(Session("operator").snapshot, N101, bare), "шлем оператора — не динамики"
+    assert words_owed(Session("operator").snapshot, N101, bare), "шлем оператора - голосовой выход"
+    assert not words_owed(Session("telegram").snapshot, N101, bare), "чат - текст, его ловит read_owed"
     personality.push_scene("Silence", "user")
     assert not words_owed(personality.snapshot, N101, bare), "тишина"
 
