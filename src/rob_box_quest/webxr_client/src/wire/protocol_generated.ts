@@ -110,6 +110,7 @@
     voice_id?: string;
     preset?: "standard" | "friendly" | "authoritative" | "whisper" | "technical" | "street" | "caveman" | "business" | "philosopher" | "lenin";
     language?: "ru" | "en";
+    agent?: "personality" | "operator";
   }
   export interface VoicePipelineCmd {
     cmd: "voice_pipeline";
@@ -277,6 +278,7 @@
     voices: Array<"VoiceInfo">;
     active_provider?: string;
     active_voice?: string;
+    operator_voice?: string;
     error?: string;
     ts_ms: number;
   }
@@ -285,6 +287,7 @@
     voice_id: string;
     preset: string;
     language: string;
+    agent?: "personality" | "operator";
     ts_ms: number;
   }
   export interface VoiceSetNackEvent {
@@ -294,6 +297,7 @@
     language?: string;
     reason: string;
     available?: Array<string>;
+    agent?: "personality" | "operator";
     ts_ms: number;
   }
   export interface VoicePipelineAckEvent {
