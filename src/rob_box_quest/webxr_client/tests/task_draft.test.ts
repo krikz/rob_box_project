@@ -15,6 +15,8 @@ import {
   TASK_DRAFT_NEXT_TARGET_ID,
   createTaskDraftPanel,
   layoutTaskDraftBody,
+  taskDraftDisplayText,
+  taskDraftHeading,
   taskDraftView
 } from "../src/scene/task_draft_panel";
 import { TASK_DRAFT_HOLD_MS, TaskDraftState, parseTaskDraft, type TaskDraft } from "../src/state/task_draft";
@@ -213,6 +215,21 @@ describe("экран задания: страницы (16.12, сценарий �
     const capped = layoutTaskDraftBody(ctx, huge, 1220, 504);
     expect(capped.pages).toHaveLength(TASK_DRAFT_MAX_PAGES);
     expect(capped.pages[TASK_DRAFT_MAX_PAGES - 1].at(-1)?.endsWith("…")).toBe(true);
+  });
+});
+
+describe("экран задания: разделы сценария (#6013: РОЛЬ / ШАГИ / РЕАКЦИИ / КОНЕЦ)", () => {
+  it("заголовок раздела — прописными с двоеточием в начале строки; иначе строка обычная", () => {
+    expect(taskDraftHeading("РОЛЬ: Кот Бегемот, шутник")).toEqual({ heading: "РОЛЬ:", rest: " Кот Бегемот, шутник" });
+    expect(taskDraftHeading("ЭФФЕКТЫ ГЛАЗ: зелёные зрачки")).toEqual({ heading: "ЭФФЕКТЫ ГЛАЗ:", rest: " зелёные зрачки" });
+    expect(taskDraftHeading("КОНЕЦ:")).toEqual({ heading: "КОНЕЦ:", rest: "" });
+    expect(taskDraftHeading("Роль: со строчной — не заголовок")).toBeNull();
+    expect(taskDraftHeading("ОК: две буквы — не заголовок")).toBeNull();
+    expect(taskDraftHeading("• «Не шалю, никого не трогаю»")).toBeNull();
+  });
+
+  it("разметка жирного снимается только для экрана", () => {
+    expect(taskDraftDisplayText("**РОЛЬ:** кот\n__ШАГИ:__ ехать")).toBe("РОЛЬ: кот\nШАГИ: ехать");
   });
 });
 
