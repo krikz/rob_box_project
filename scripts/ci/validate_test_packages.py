@@ -154,6 +154,7 @@ def main() -> int:
     EXPECTED = {
         "rob_box_animations",
         "rob_box_core",
+        "rob_box_nav_common",
         "rob_box_perception",
         "rob_box_quest",
         "rob_box_supervisor",

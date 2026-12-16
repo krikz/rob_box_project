@@ -597,7 +597,7 @@ jobs:
       - name: mcp_server voice_memory e2e isolation (issue #2781/#2890)
         run: |
           pip install httpx openai
-          PYTHONPATH="src/rob_box_harness:src/rob_box_llm:src/rob_box_core:src/rob_box_voice:src/rob_box_mcp_tools:src/rob_box_music:src/rob_box_dialog:src/rob_box_dialog_host" \
+          PYTHONPATH="src/rob_box_harness:src/rob_box_llm:src/rob_box_core:src/rob_box_nav_common:src/rob_box_voice:src/rob_box_mcp_tools:src/rob_box_music:src/rob_box_dialog:src/rob_box_dialog_host" \
           python -m pytest src/rob_box_mcp_tools/test/test_issue_2781_voice_memory_e2e_isolation.py \
             -v \
             -o addopts="" \
@@ -641,7 +641,7 @@ jobs:
       - name: scripts/music + scripts/dialog/rap_sync offline tests (ADR-0166)
         run: |
           pip install scipy soundfile librosa music21
-          PYTHONPATH="src/rob_box_music:src/rob_box_core:src/rob_box_dialog:src/rob_box_mcp_tools" \
+          PYTHONPATH="src/rob_box_music:src/rob_box_core:src/rob_box_nav_common:src/rob_box_dialog:src/rob_box_mcp_tools" \
           python -m pytest \
             scripts/music/test_loudness_nrt_v2.py \
             scripts/music/test_pdmx_batch.py \

@@ -25,8 +25,8 @@ def test_service_is_always_in_the_stack_and_runs_the_watchdog_script():
 
 
 def test_watchdog_and_navigation_tools_share_one_halt_path():
-    assert "rob_box_core.follow_path_halt" in NODE.read_text(encoding="utf-8")
-    assert "rob_box_core.follow_path_halt" in NAVIGATION.read_text(encoding="utf-8")
+    assert "rob_box_nav_common.follow_path_halt" in NODE.read_text(encoding="utf-8")
+    assert "rob_box_nav_common.follow_path_halt" in NAVIGATION.read_text(encoding="utf-8")
 
 
 def test_declare_parameter_names_are_unique_in_the_node():
@@ -48,7 +48,7 @@ def test_watchdog_mounts_nav2_config_and_turns_at_goal_on_its_own_topic():
     assert "./config:/config:ro" in svc["volumes"]
     node = NODE.read_text(encoding="utf-8")
     assert "YawAtGoal" in node
-    assert "YAW_AT_GOAL_CMD_VEL_TOPIC" in (REPO / "src/rob_box_core/rob_box_core/follow_path_halt.py").read_text(
+    assert "YAW_AT_GOAL_CMD_VEL_TOPIC" in (REPO / "src/rob_box_nav_common/rob_box_nav_common/follow_path_halt.py").read_text(
         encoding="utf-8"
     )
     mux = yaml.safe_load((REPO / "docker/main/config/twist_mux/twist_mux.yaml").read_text(encoding="utf-8"))

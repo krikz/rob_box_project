@@ -190,7 +190,7 @@ jobs:
           fi
 
           colcon build --symlink-install \
-            --packages-up-to rob_box_voice rob_box_animations rob_box_perception rob_box_core rob_box_quest rob_box_supervisor rob_box_telegram rob_box_teleop \
+            --packages-up-to rob_box_voice rob_box_animations rob_box_perception rob_box_core rob_box_nav_common rob_box_quest rob_box_supervisor rob_box_telegram rob_box_teleop \
             --cmake-args -DCMAKE_BUILD_TYPE=Release
 
       - name: Pack colcon build cache
@@ -347,6 +347,19 @@ jobs:
               --tb=short --no-header \
               "$TELEOP_DIR/test/" ) || { echo "❌ rob_box_teleop tests FAILED"; exit 1; }
           echo "✅ rob_box_teleop passed"
+
+          # rob_box_nav_common (#4932): остановка FollowPath, ворота подписки, адаптер tf2 — переехали из
+          # rob_box_core. Чистый Python без ROS на уровне импорта; сборка — как зависимость rob_box_teleop.
+          echo "=== pytest: rob_box_nav_common (#4932) ==="
+          NAV_COMMON_DIR="${{ github.workspace }}/test_ws/src/rob_box_nav_common"
+          ( cd "$NAV_COMMON_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 120 python3 -m pytest \
+              -p no:launch_testing \
+              -p no:ament_flake8 -p no:ament_pep257 \
+              -p no:ament_copyright -p no:ament_xmllint \
+              -p no:ament_lint -p no:colcon_core \
+              --tb=short --no-header \
+              "$NAV_COMMON_DIR/test/" ) || { echo "❌ rob_box_nav_common tests FAILED"; exit 1; }
+          echo "✅ rob_box_nav_common passed"
 
           # rob_box_core / rob_box_quest / rob_box_supervisor: pytest only
           # (issue #2232). Ранее CI их не запускал, из-за чего:

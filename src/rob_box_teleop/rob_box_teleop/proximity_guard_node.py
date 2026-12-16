@@ -46,8 +46,8 @@ from std_msgs.msg import String
 
 from rob_box_core import expression_client, speech_client
 from rob_box_core.speech_client import SYSTEM_AGENT
-from rob_box_core.tf_lookup import stop_listening
 from rob_box_core.utterance import Utterance
+from rob_box_nav_common.tf_lookup import stop_listening
 
 from rob_box_teleop import proximity as px
 

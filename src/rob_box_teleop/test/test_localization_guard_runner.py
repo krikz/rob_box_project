@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from rob_box_core.follow_path_halt import NAV_CMD_VEL_TOPIC
+from rob_box_nav_common.follow_path_halt import NAV_CMD_VEL_TOPIC
 from rob_box_teleop import followpath_orphan as fo
 from rob_box_teleop.followpath_watchdog_node import FOLLOW_STATUS_TOPIC, PARENT_STATUS_TOPICS, FollowPathWatchdogNode
 from rob_box_teleop.localization_guard_runner import LOC_TOPIC, ODOM_TOPIC

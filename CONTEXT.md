@@ -582,7 +582,7 @@ dead-man 500 мс. Всё прочее, похожее на floor, — кэш.
 из которой дерево зовёт FollowPath, от любого клиента. Родители — `NavigateToPose` (голос, Quest, HIL-скрипт) и
 `NavigateThroughPoses` (полоса HIL). Правило одно: если последняя родительская цель терминальна и живой нет, а
 FollowPath активен дольше `orphan_timeout_s` (1.5 с) — отменяет его по `goal_id` и шлёт нулевой `cmd_vel` тем же
-путём, что `ControllerHalt` (имена — `rob_box_core/follow_path_halt.py`). Решение — чистая
+путём, что `ControllerHalt` (имена — `rob_box_nav_common/follow_path_halt.py`). Решение — чистая
 `rob_box_teleop/followpath_orphan.py`. #4770 это не закрывает: там abort самого FollowPath внутри контроллера.
 
 **Разворот у цели** — та же нода (#4694), теперь финальный подъезд, не только разворот: xy уже внутри
