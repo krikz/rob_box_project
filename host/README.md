@@ -24,7 +24,9 @@ host/
 ├── common/            # Файлы для всех трёх плат
 │   ├── docker-logs/   # robbox-docker-log-repair: перед стартом docker обрезает хвост json-журналов контейнеров,
 │   │                  #   повреждённый обрывом питания, — иначе `docker logs` молча показывает старое (#5384)
-│   └── needrestart/   # 50-robbox.conf: needrestart только перечисляет службы, сам не перезапускает (#5364)
+│   ├── needrestart/   # 50-robbox.conf: needrestart только перечисляет службы, сам не перезапускает (#5364)
+│   └── sysctl/        # 60-robbox-arp.conf: на ARP отвечает только адаптер, на котором адрес, — роутер шлёт
+│                      #   плате по проводу, а не по Wi-Fi; ставит деплой (sync_host_files.sh), #5952
 │
 └── chuangong/         # Агент доставки релиза на каждой Pi (ADR-0168, фаза B: fetch + проверка подписи +
     ├── chuangong/     #   stage + отчёт; ничего не переключает). Python 3 + PyYAML + cryptography, без pip.
