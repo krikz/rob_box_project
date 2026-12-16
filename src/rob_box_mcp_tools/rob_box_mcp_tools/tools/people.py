@@ -34,6 +34,9 @@ from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, 
 
 #: Сервис владельца (``vision_face_node``) и значения ``People.srv`` ``op``.
 PEOPLE_SERVICE = "/perception/people"
+#: Срез тулов лиц для ТАРС и пульта Telegram (``slice_policy.yaml``): список и имя лица. Снимок, похожие и склейка -
+#: только в чате (срез ``telegram``): снимок ТАРС показывает экран «ЛИЦА» шлема, а не тул.
+OPERATOR_PEOPLE_SLICE = "operator.people"
 OP_LIST, OP_PHOTO, OP_SET_NAME, OP_SIMILAR, OP_MERGE = 0, 1, 2, 3, 4
 #: Сколько тул ждёт ответа владельца: чтение/запись каталога на Vision Pi - миллисекунды, потолок на сеть.
 CALL_TIMEOUT_S = 6.0
@@ -127,7 +130,7 @@ class PeopleListTool(_PeopleCalls, MCPTool):
 
     @property
     def llm_visible(self) -> bool:
-        return False  # голосу и ТАРС не даётся: отдельное решение Шифу
+        return False  # голосу личности не даётся: отдельное решение Шифу (#4469)
 
     @property
     def telegram_visible(self) -> bool:
@@ -135,7 +138,8 @@ class PeopleListTool(_PeopleCalls, MCPTool):
 
     @property
     def slice(self) -> str:
-        return "telegram"
+        # ТАРС и пульт Telegram (#5895, слово владельца 16.12.2026 17:05Z «да, делать» на «дать ТАРС тулы лиц»)
+        return "operator.people"  # OPERATOR_PEOPLE_SLICE: генератор каталога читает литерал
 
     @property
     def execution_type(self) -> ToolExecutionType:
@@ -155,7 +159,7 @@ class PeopleListTool(_PeopleCalls, MCPTool):
             "Список лиц, которых робот видел камерой: id (8 знаков), имя, кличка, когда видел последний раз, "
             "сколько встреч, связано ли лицо с голосом. Звать на «покажи лица», «кто без имени», «кого видел "
             "сегодня». id из списка передавай в person_photo и name_person как есть. Пересказывай данные результата, "
-            "ничего не добавляй."
+            "ничего не добавляй. Кто в кадре сейчас - не этот список, а faces в get_perception_context."
         )
 
     @property
@@ -237,7 +241,7 @@ class NamePersonTool(_PeopleCalls, MCPTool):
 
     @property
     def llm_visible(self) -> bool:
-        return False  # голосу и ТАРС не даётся: отдельное решение Шифу
+        return False  # голосу личности не даётся: отдельное решение Шифу (#4469)
 
     @property
     def telegram_visible(self) -> bool:
@@ -245,7 +249,8 @@ class NamePersonTool(_PeopleCalls, MCPTool):
 
     @property
     def slice(self) -> str:
-        return "telegram"
+        # ТАРС и пульт Telegram (#5895, слово владельца 16.12.2026 17:05Z «да, делать» на «дать ТАРС тулы лиц»)
+        return "operator.people"  # OPERATOR_PEOPLE_SLICE: генератор каталога читает литерал
 
     @property
     def execution_type(self) -> ToolExecutionType:
@@ -263,7 +268,9 @@ class NamePersonTool(_PeopleCalls, MCPTool):
     def description(self) -> str:
         return (
             "Дать или сменить имя лицу в базе лиц робота. Звать на «назови fff371fe Кириллом», «это Кирилл» про "
-            "лицо из списка. id - ровно 8 знаков 0-9a-f из people_list; имя - до 40 знаков: буквы, цифры, пробел, "
+            "лицо из списка, «этого в кадре зови Вася» про лицо в кадре. id - ровно 8 знаков 0-9a-f из people_list "
+            "или поле id лица в faces get_perception_context (лицо в кадре; id нет - лицо ещё не в базе, назвать "
+            "нельзя); имя - до 40 знаков: буквы, цифры, пробел, "
             "точка, дефис, апостроф. Имя записывает владелец базы, а фразу «Готово» говорит код по его ответу: "
             "не пиши «записал» сам. В память (memory_save) id лица не клади."
         )
@@ -272,9 +279,9 @@ class NamePersonTool(_PeopleCalls, MCPTool):
     def parameters(self) -> List[MCPToolParameter]:
         return [
             MCPToolParameter(name="id", type="string", required=True,
-                             description="id лица: 8 знаков 0-9a-f из people_list."),
+                             description="id лица: 8 знаков 0-9a-f из people_list или faces[].id кадра."),
             MCPToolParameter(name="name", type="string", required=True,
-                             description="Имя, как его назвал человек в чате, до 40 знаков."),
+                             description="Имя, как его назвал человек (в чате или оператор), до 40 знаков."),
         ]
 
     def execute(self, id: str, name: str) -> MCPToolResult:  # noqa: A002 - имя параметра в схеме тула
