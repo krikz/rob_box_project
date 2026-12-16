@@ -154,6 +154,23 @@ function canvasTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
   return texture;
 }
 
+/**
+ * Заголовок раздела в начале строки: слово (слова) прописными и двоеточие — «РОЛЬ:», «ШАГИ:», «РЕАКЦИИ:», «КОНЕЦ:»
+ * (описание тула `personality_task`, #6013). Формат задаёт модель: заголовков нет — строка рисуется как обычно.
+ */
+const HEADING = /^([A-ZА-ЯЁ][A-ZА-ЯЁ ]{2,}:)(.*)$/;
+
+/** Строка задания → заголовок раздела и остаток; без заголовка — `null`. */
+export function taskDraftHeading(line: string): { heading: string; rest: string } | null {
+  const match = HEADING.exec(line);
+  return match ? { heading: match[1], rest: match[2] } : null;
+}
+
+/** Задание для экрана: без разметки жирного (`**РОЛЬ:**` → `РОЛЬ:`) — модель её иногда ставит, на холсте она — мусор. */
+export function taskDraftDisplayText(body: string): string {
+  return body.replace(/\*\*|__/g, "");
+}
+
 /** Раскладка задания: шрифт, шаг строки и страницы строк. */
 export interface TaskDraftBodyLayout {
   font: number;
@@ -223,12 +240,28 @@ function drawContent(
     ctx.font = "bold 30px monospace";
     ctx.fillText(view.status, PAD + 14, STATUS_TOP + 12, TASK_DRAFT_REF_W - PAD * 2 - 28);
     const bodyH = TASK_DRAFT_REF_H - BODY_TOP - FOOTER_H - PAD;
-    const layout = layoutTaskDraftBody(ctx, view.body, TASK_DRAFT_REF_W - PAD * 2 - 28, bodyH);
+    const layout = layoutTaskDraftBody(ctx, taskDraftDisplayText(view.body), TASK_DRAFT_REF_W - PAD * 2 - 28, bodyH);
     pageCount = layout.pages.length;
     const shownPage = Math.min(Math.max(0, page), pageCount - 1);
-    ctx.fillStyle = view.tone === "rejected" && !view.body ? GREY : WHITE;
-    ctx.font = `${layout.font}px monospace`;
-    (layout.pages[shownPage] ?? []).forEach((line, index) => ctx.fillText(line, PAD + 14, BODY_TOP + index * layout.line));
+    const textColor = view.tone === "rejected" && !view.body ? GREY : WHITE;
+    (layout.pages[shownPage] ?? []).forEach((line, index) => {
+      const y = BODY_TOP + index * layout.line;
+      const heading = taskDraftHeading(line);
+      ctx.font = `${layout.font}px monospace`;
+      if (heading === null) {
+        ctx.fillStyle = textColor;
+        ctx.fillText(line, PAD + 14, y);
+        return;
+      }
+      // Заголовок раздела — жирным янтарём, остаток строки — как текст.
+      ctx.font = `bold ${layout.font}px monospace`;
+      ctx.fillStyle = AMBER;
+      ctx.fillText(heading.heading, PAD + 14, y);
+      const headingWidth = ctx.measureText(heading.heading).width;
+      ctx.font = `${layout.font}px monospace`;
+      ctx.fillStyle = textColor;
+      ctx.fillText(heading.rest, PAD + 14 + headingWidth, y);
+    });
     ctx.fillStyle = CYAN;
     ctx.font = "22px monospace";
     const paged = pageCount > 1;
