@@ -320,6 +320,9 @@ class _Turn:
     #: Продолжение задания оператора (``knowledge.TASK_SOURCE``): номер продолжения, у самого задания - 0
     #: (:func:`continue_task`).
     task_round: int = 0
+    #: Номер задания оператора (``TurnEngine.task_gen`` на его начало, :func:`mark_task`); у продолжения - как у
+    #: задания; не задание - 0.
+    task_gen: int = 0
     #: Ход - ответ на приветствие при встрече (``address.GREETING_REPLY``): имя, которым робот только что назвал
     #: человека, узнав его по лицу (кадр ``GreetingReply``); иначе ``""``. Раздел ``speaker`` хода и страж чужих имён
     #: его принимают (:func:`greeting_sections`, :func:`foreign_keys`).
@@ -2680,13 +2683,22 @@ def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[ac
     return said
 
 
+def mark_task(engine: "TurnEngine", turn: _Turn) -> None:
+    """Ход - новое задание оператора или уточнение к нему (реплика ``source=operator``): у задания новый номер
+    (``TurnEngine.task_gen``), прежнее задание больше не продолжается (:func:`task_goes_on`) - его заменило новое."""
+    if turn.source in kn.TASK_SOURCES:
+        engine.task_gen += 1
+        turn.task_gen = engine.task_gen
+
+
 def task_goes_on(engine: "TurnEngine", chain_run: ChainRun) -> bool:
     """Продолжать ли задание оператора после его вереницы (:func:`continue_task`): вереница хода задания
-    (``knowledge.TASK_SOURCES``), её не гасили (стоп Tier-1, новая сессия), не тишина и продолжений ещё меньше
-    ``knowledge.TASK_ROUNDS_MAX``."""
+    (``knowledge.TASK_SOURCES``), её не гасили (стоп Tier-1, новая сессия), не тишина, продолжений ещё меньше
+    ``knowledge.TASK_ROUNDS_MAX`` и задание - последнее (новое задание или уточнение его заменило)."""
     parent = chain_run.turn
     return (parent.source in kn.TASK_SOURCES and chain_run.stop_epoch is None and not _halted(engine, chain_run)
-            and engine.session.snapshot.top("Silence") is None and parent.task_round < kn.TASK_ROUNDS_MAX)
+            and engine.session.snapshot.top("Silence") is None and parent.task_round < kn.TASK_ROUNDS_MAX
+            and parent.task_gen == engine.task_gen)
 
 
 async def continue_task(engine: "TurnEngine", chain_run: ChainRun, summary: str) -> None:
@@ -2703,7 +2715,7 @@ async def continue_task(engine: "TurnEngine", chain_run: ChainRun, summary: str)
     note = kn.TASK_NOTE.format(round=task_round, limit=kn.TASK_ROUNDS_MAX, summary=summary or kn.TASK_NOTE_DONE)
     turn = _Turn(engine._new_id(), parent.epoch, note, kn.TASK_SOURCE,
                  TurnDeadline(engine._deadline_s, clock=engine._clock), speaker=parent.speaker,
-                 wake_words=parent.wake_words, task_round=task_round)
+                 wake_words=parent.wake_words, task_round=task_round, task_gen=parent.task_gen)
     engine.log.begin(turn.turn_id, turn.epoch, turn.text)
     engine._log.info(f"{LOG_MARK} задание оператора: продолжение {task_round}/{kn.TASK_ROUNDS_MAX} "
                      f"turn={turn.turn_id} после вереницы={parent.turn_id}")
@@ -3040,6 +3052,8 @@ class TurnEngine:
         self._faces = face_group.FaceGroup("", ())
         #: Идущие вереницы (:func:`run_chain`): задача живёт после закрытия своего хода, ссылка держит её от сборщика.
         self.chains: Dict[Any, ChainRun] = {}
+        #: Номер последнего задания оператора (:func:`mark_task`): продолжают только его (:func:`task_goes_on`).
+        self.task_gen = 0
 
     def reset_window(self, reason: str) -> None:
         """Сброс окна по смене режима e2e (#4258); хост зовёт в потоке цикла ходов."""
@@ -3065,6 +3079,7 @@ class TurnEngine:
                      hypotheses_alternatives=addressed.hypotheses.alternatives,
                      greeted=greeted_name(snap, addressed.source))
         self.log.begin(turn.turn_id, turn.epoch, turn.text, speaker_label(snap.speaker, snap.agent), turn.heard)
+        mark_task(self, turn)
         log_pickup(self._log, addressed, turn)
         log_stt_fixes(self._log, addressed, turn)
         self._event("user", turn, text=turn.text, data={"source": turn.source})

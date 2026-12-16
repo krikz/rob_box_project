@@ -16,7 +16,7 @@ import pytest
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog.address import VOICE, Addressed
 from rob_box_dialog.command import Command, parse
-from rob_box_dialog.turn import Answer, may_pass, settle
+from rob_box_dialog.turn import Answer, ChainRun, TurnDeadline, _Turn, may_pass, settle, task_goes_on
 from stop_stand import Ports, engine_for, trip  # noqa: E402
 
 TASK = ("Задание от оператора: РОЛЬ: ты кот Бегемот. ШАГИ: объезжай точки этажа, находи людей и каждому говори "
@@ -96,3 +96,55 @@ def test_the_continuation_turn_may_pass():
 
     assert may_pass(_Turn())
     assert kn.TASK_SOURCE in kn.CHAIN_QUIET_SOURCES and kn.TASK_SOURCES == ("operator", kn.TASK_SOURCE)
+
+
+# --- новое задание или уточнение заменяет прежнее: его вереница больше не продолжается ------------------------------
+
+
+class _Held(Ports):
+    """Первая поездка ждёт события теста: пока она едет, приходит новое задание оператора."""
+
+    def __init__(self, answers):
+        super().__init__(answers)
+        self.gate, self.reached, self.trips = asyncio.Event(), asyncio.Event(), 0
+
+    async def execute(self, actions, snapshot, turn_id):
+        if any(call.tool == "navigate_to_waypoint" for call in actions):
+            self.trips += 1
+            if self.trips == 1:
+                self.reached.set()
+                await self.gate.wait()
+        return await super().execute(actions, snapshot, turn_id)
+
+
+def test_a_new_task_replaces_the_old_one_and_only_the_new_one_goes_on():
+    ports = _Held([route("столовая", "библиотека"), route("холл", "вахта"), done()])
+
+    async def main():
+        engine = engine_for(ports)
+        await engine.run(Addressed(TASK, "operator"))
+        await ports.reached.wait()
+        await engine.run(Addressed("Уточнение к заданию от оператора: езжай в холл и на вахту.", "operator"))
+        ports.gate.set()
+        await settle(engine)
+        return engine
+
+    engine = asyncio.run(main())
+    notes = asked(ports)
+    assert engine.task_gen == 2
+    # задание, уточнение, одно продолжение - уточнения; прежнее задание не продолжалось
+    assert len(notes) == 3 and notes[2].startswith(NOTE_HEAD) and "продолжение 1 из 3" in notes[2]
+    assert not ports.answers
+
+
+def test_task_goes_on_only_for_the_latest_task():
+    class _Snap:
+        epoch = 0
+
+        def top(self, name):
+            return None
+
+    engine = type("E", (), {"task_gen": 2, "session": type("S", (), {"snapshot": _Snap()})()})()
+    old = ChainRun(_Turn("t1", 0, TASK, "operator", TurnDeadline(10.0), task_gen=1))
+    new = ChainRun(_Turn("t2", 0, TASK, "operator", TurnDeadline(10.0), task_gen=2))
+    assert not task_goes_on(engine, old) and task_goes_on(engine, new)
