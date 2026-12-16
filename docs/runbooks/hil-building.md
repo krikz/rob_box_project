@@ -114,13 +114,22 @@ scripts/hil/hil.sh off
 `HIL_RTABMAP_MODE=localization` (режим mapping стирает базу на старте), затем `run_building.sh loc`.
 
 Остановить шаг: `ssh ros2@10.1.1.250 'docker exec rob-box-hil-gazebo pkill -INT -f /building_step.py'`. Не
-`pkill -f run_building` через ssh: шаблон совпадёт с самой ssh-командой.
+`pkill -f run_building` через ssh: шаблон совпадёт с самой ssh-командой. Сервер шагов (§3) после SIGINT живёт
+дальше и снимает цели Nav2 прерванного шага. Остановить сам сервер — `run_building.sh stop` или на песочнице
+`BUILDING_DIR=/home/ros2/rob_box_hilbuilding bash /home/ros2/rob_box_hilbuilding/building_remote.sh server_down`;
+`hil.sh off` убирает его вместе с контейнером.
 
 ## 3. Что делает каждый блок [код]
 
-- **Шаг** — один вызов `building_step.py` в контейнере `rob-box-hil-gazebo`: `survey`, `goto`, `mark`, `teleport`,
+- **Шаг** — команда `building_step.py` в контейнере `rob-box-hil-gazebo`: `survey`, `goto`, `mark`, `teleport`,
   `probe`, `kidnap`, `arrive`, `mapshot`. Запускается в фоне на песочнице (`building_remote.sh start`), обрыв ssh
-  его не убивает; оркестр ждёт файл `out/building/steps/<метка>.rc`. Лог шага — строки `route.py`
+  его не убивает; оркестр ждёт файл `out/building/steps/<метка>.rc`. Шаги исполняет **сервер шагов** — один процесс
+  ROS на блок (`building_step.py serve`, #5317): новый процесс ROS в контейнере сима задерживал сканы у робота на
+  0.2–0.75 с на старте каждого шага, а сторож локализации (#5379) снимает цели при молчании `/odom` дольше 0.5 с.
+  Сервер поднимает `building_remote.sh push` (в предусловиях блока, до первой цели); команду шага `start` кладёт
+  файлом в очередь контейнера через `docker cp` — в контейнере при этом не стартует ни один процесс. Журнал сервера
+  (старты, `SERVER_READY`, шум zenoh) — `out/building/server.log`. `BUILDING_STEP_MODE=process` — прежний процесс
+  на шаг. Лог шага — строки `route.py`
   (`GOAL_START/GOAL_END`, `TRACK`, `EM_ON`) и `EVENT <вид> sim=…` (у съёмки — `SURVEY_START`, `SURVEY_LEG` на
   каждый отрезок, `SURVEY_STALL`, `SURVEY_END`). Отрезки прогона размечены `EVENT SEG_START name= kind=` / `SEG_END`.
 - **Рекордер поз** — `rob_box_sim.map_recorder` в контейнере: истина Gazebo и `map → base_footprint` по 10 Гц
@@ -152,7 +161,7 @@ scripts/hil/hil.sh off
 плюс `prep` ~2 мин, `hil.sh on/off` по 2–3 мин, голос до 5 мин на фразу. Расчёт съёмки: 424 м, 0.30 м/с,
 через двери 0.18 м/с, развороты 0.6 рад/с — нижняя оценка без разгонов (`plan` печатает её строкой `SURVEY`). Расчёт
 маршрута: объезд 223 м по оценке пути через коридор, 0.10 м/с, 15 с на цель, рестарт 90 с, поворот 45 с, RTF 1.0
-без камер (замер 09.11 на Depot). Шаги-метки добавляют по 3–10 с на ssh и старт rclpy.
+без камер (замер 09.11 на Depot). Шаги-метки добавляют по 3–10 с на ssh (с сервером шагов — без старта rclpy).
 
 ## 5. Переменные (умолчания — в шапке `run_building.sh`)
 
@@ -168,6 +177,8 @@ scripts/hil/hil.sh off
 | `BUILDING_RESTART` | сервисы рестарта стека (`rtabmap`) |
 | `BUILDING_VOICE`, `BUILDING_VOICE_TARGETS` | голосовой сценарий (0) и пары `точка=фраза` через `\|` |
 | `BUILDING_STEP_TIMEOUT_S` | потолок одного шага, с стены (7200) |
+| `BUILDING_STEP_MODE` | `server` — шаги исполняет один процесс ROS на блок (умолчание, #5317); `process` — процесс на шаг |
+| `BUILDING_SERVER_READY_S` | сколько ждать `SERVER_READY` сервера шагов, с (90) |
 | `HIL_RESTART_STOP_S` | сколько ждать `docker stop` при рестарте (60, `hil.conf`) |
 
 ## 6. Что приложить в #4468
