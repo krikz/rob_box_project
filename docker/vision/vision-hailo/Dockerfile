@@ -151,10 +151,9 @@ COPY src/rob_box_perception_msgs/package.xml /ws/src/rob_box_perception_msgs/
 # ADR-0150 PR-2 (#3687): rob_box_perception зависит от rob_box_dialog_msgs
 # (vision_face_node читает SpeakerResult для слияния голос -> лицо).
 COPY src/rob_box_dialog_msgs/package.xml /ws/src/rob_box_dialog_msgs/
-# #4001/#4002: rob_box_perception объявляет exec_depend на rob_box_core (кривая
-# заряда). Узлы батареи в этом образе не запускаются, но rosdep должен
-# резолвить ключ из workspace, а не искать его в apt.
-COPY src/rob_box_core/package.xml /ws/src/rob_box_core/
+# rob_box_perception объявляет exec_depend на rob_box_core (#4001/#4002): ядро здесь не собирается colcon'ом,
+# а ставится pip'ом по пину в конце builder-стадии (#4932 шаг 2, шаг 7 ниже). Ключа rob_box_core в
+# рабочем пространстве нет — rosdep его пропускает (-r), colcon считает зависимость внешней.
 COPY src/rob_box_perception/package.xml /ws/src/rob_box_perception/
 
 # 2. rosdep (best-effort — apt-зависимости явно установлены выше)
@@ -209,15 +208,9 @@ COPY src/rob_box_perception/prompts /ws/src/rob_box_perception/prompts
 COPY src/rob_box_perception/launch /ws/src/rob_box_perception/launch
 
 # 5. весь исходный код (горячий слой). SOURCE_HASH инвалидирует кэш
-# при изменении src/rob_box_perception* и src/rob_box_core (issue #2314 pattern).
+# при изменении src/rob_box_perception* (issue #2314 pattern).
 ARG SOURCE_HASH=unknown
 RUN echo "Source hash: ${SOURCE_HASH}" > /tmp/.source_hash
-# #4167 (#4001/#4002): rob_box_perception зависит от rob_box_core (кривая заряда).
-# Копируем ВЕСЬ пакет, не выборочные файлы: setup.py тащит data_files
-# (config/, resource/) — образец docker/main/perception и docker/main/teleop.
-# Одного package.xml (шаг 1) мало: без собранного rob_box_core в /ws/install
-# colcon падает на ament_python-хуке (package.sh не найден).
-COPY src/rob_box_core /ws/src/rob_box_core
 COPY src/rob_box_perception /ws/src/rob_box_perception
 
 # 6. сборка ноды (msgs уже собраны слоем выше)
@@ -230,8 +223,32 @@ COPY src/rob_box_perception /ws/src/rob_box_perception
 # В одностадийном образе это не проявлялось: /ws/src и /ws/build лежали рядом.
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     colcon build \
-    --packages-select rob_box_core rob_box_perception \
+    --packages-select rob_box_perception \
     --cmake-args -DCMAKE_BUILD_TYPE=Release
+
+# 7. Ядро диалога из публичного пакета по пину (#4932 шаг 2, ADR-0167 Ш3) — тот же тег, что у voice-assistant и
+# telegram-bot (равенство пинов во всех Dockerfile сверяет CI). Восприятие берёт из ядра rob_box_core: persona
+# (лица: кличка, галерея), object_classes, battery, message_gate, tf_lookup — до #4932 копия src/ монорепо,
+# собранная colcon'ом здесь же. --no-deps: этим модулям хватает stdlib (openai и pytz уже стоят из requirements
+# восприятия; PyYAML пакета не тянем — в образе apt python3-yaml); импорт ниже роняет сборку, если новому тегу
+# понадобится зависимость. pip обновляется: apt pip 22.0.2 не читает PEP 621-метаданные ядра (#4940) — только в
+# builder-стадии, в рантайм едет лишь /pyinstall. Отдельный слой в конце стадии: подъём пина не пересобирает
+# colcon. Раскладка /pyinstall нормализуется так же, как в шаге 3.
+RUN pip3 install --no-cache-dir --upgrade pip && \
+    pip3 install --no-cache-dir --no-deps --prefix=/pyinstall \
+        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.86" && \
+    if [ -d /pyinstall/local ]; then \
+        cp -a /pyinstall/local/. /pyinstall/ && rm -r /pyinstall/local; \
+    fi && \
+    for d in /pyinstall/lib/python3*; do \
+        if [ -d "$d/site-packages" ]; then \
+            mkdir -p "$d/dist-packages" && \
+            cp -a "$d/site-packages/." "$d/dist-packages/" && \
+            rm -r "$d/site-packages"; \
+        fi; \
+    done && \
+    cd / && PYTHONPATH="$(echo /pyinstall/lib/python3*/dist-packages)" python3 -c \
+        "import rob_box_core, rob_box_core.persona, rob_box_core.object_classes, rob_box_core.battery, rob_box_core.message_gate, rob_box_core.tf_lookup; assert rob_box_core.__file__.startswith('/pyinstall/'), rob_box_core.__file__"
 
 # ============================================================
 # Stage 2: runtime — та же база, БЕЗ rosidl-генераторов, ament-cmake
@@ -288,7 +305,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-${ROS_DISTRO}-control-msgs \
     && rm -rf /var/lib/apt/lists/*
 
-# pip site-packages из builder-стадии (openai, pytz и транзитивные зависимости).
+# pip site-packages из builder-стадии (openai, pytz и транзитивные зависимости; ядро диалога по пину).
 # ABI совпадает — обе стадии на одном BASE_IMAGE, один Python 3.10/glibc.
 # Копируем нормализованный /pyinstall — см. шапку файла.
 COPY --from=builder /pyinstall /usr/local

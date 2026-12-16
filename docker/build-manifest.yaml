@@ -125,9 +125,8 @@ pis:
           groups:
             - paths: [src/rob_box_perception/rob_box_perception]
               extensions: [".py"]
-            # #4167: rob_box_core собирается в этом образе (exec_depend perception).
-            - paths: [src/rob_box_core]
-              extensions: [".py"]
+            # rob_box_core в хеше нет: ядро ставится pip'ом по пину (литерал в Dockerfile), копию src/ образ не
+            # берёт (#4932 шаг 2).
             - paths: [src/rob_box_perception_msgs]
               extensions: [".msg", "CMakeLists.txt", "package.xml"]
             # ADR-0150 PR-2 (#3687): vision_face_node читает SpeakerResult.
