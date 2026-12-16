@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================================
 # sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #5324, #5349, #5364, #5384, #5535, #5611,
-# #5711).
+# #5711, #5952).
 #
 # Зачем. Юнит автозапуска `robbox-<роль>.service`, агент доставки chuangong,
 # настройка needrestart и срок старта containerd лежат вне чекаута (/etc/systemd/system,
@@ -72,6 +72,12 @@
 #      площадки повторялось 0,51 % сегментов, с fq — 0,09–0,16 % (#5711). При первой установке юнит
 #      включается и сразу запускается: смена дисциплины соединений не рвёт. Позже скрипт его не включает
 #      и не выключает; изменённый юнит перезапускается, только если он работает.
+#  11. ARP одним адаптером. host/common/sysctl/60-robbox-arp.conf → /etc/sysctl.d/. У платы провод и
+#      Wi-Fi в одной подсети; с настройками ядра по умолчанию на ARP-запрос роутера отвечают оба адаптера,
+#      роутер запоминает ответ Wi-Fi и шлёт плате по Wi-Fi (#5952). В файле arp_ignore=1, arp_announce=2.
+#      После установки — `sysctl -p` с этим файлом и сверка действующих значений; если ядро их не
+#      приняло, возвращаются прежний файл и прежние значения. Затем плата спрашивает шлюз с основного
+#      интерфейса (`ip neigh del` и один ping): по этому запросу роутер переучивает адрес платы сразу.
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
@@ -84,7 +90,8 @@
 # chrony скрипт меняет, только если файл на плате писал setup_chrony.sh для этой же
 # роли: файл, написанный руками или пакетом, остаётся как есть. Правило udev платы датчиков
 # обновляется, только если оно на плате уже стоит: первый раз его ставит setup_node.sh. Юнит ровной
-# отправки ставится и тогда, когда его на плате ещё нет (признак — программа /usr/sbin/tc).
+# отправки ставится и тогда, когда его на плате ещё нет (признак — программа /usr/sbin/tc). Файл ARP
+# ставится, если на плате есть каталог /etc/sysctl.d.
 #
 # Параметры:
 #   --role <роль>    main | vision | sound
@@ -164,6 +171,9 @@ SENSOR_HUB_UDEV_SRC="$REPO/host/sound/udev/99-robbox-sensor-hub.rules"
 SENSOR_HUB_UDEV_DST="$root/etc/udev/rules.d/99-robbox-sensor-hub.rules"
 TCP_PACING_UNIT="robbox-tcp-pacing.service"
 TCP_PACING_SRC="$REPO/host/main/net/$TCP_PACING_UNIT"
+ARP_SYSCTL_SRC="$REPO/host/common/sysctl/60-robbox-arp.conf"
+ARP_SYSCTL_DIR="$root/etc/sysctl.d"
+ARP_SYSCTL_DST="$ARP_SYSCTL_DIR/60-robbox-arp.conf"
 
 pending=0
 synced=0
@@ -822,6 +832,100 @@ sync_tcp_pacing() {
     fi
 }
 
+# Действующее значение настройки ARP ядра платы (net.ipv4.conf.all.<имя>).
+arp_sysctl_value() { sysctl -n "net.ipv4.conf.all.$1" 2> /dev/null; }
+
+# Отказ после установки файла ARP: возвращаются прежний файл (или файла снова нет) и прежние значения ядра.
+arp_sysctl_undo() {
+    local name="$1" previous="$2" old_ignore="$3" old_announce="$4" reason="$5"
+    if [ -n "$previous" ]; then
+        as_root install -m 0644 "$previous" "$ARP_SYSCTL_DST"
+        rm -f "$previous"
+    else
+        as_root rm -f "$ARP_SYSCTL_DST"
+    fi
+    if [ -n "$old_ignore" ] && [ -n "$old_announce" ]; then
+        as_root sysctl -w "net.ipv4.conf.all.arp_ignore=$old_ignore" "net.ipv4.conf.all.arp_announce=$old_announce" \
+            > /dev/null
+    fi
+    echo "✗ $name: $reason; прежний файл и прежние значения ядра возвращены" >&2
+}
+
+# Роутер помнит адрес платы за Wi-Fi до своей проверки. Плата сама спрашивает шлюз с основного интерфейса
+# (маршрут по умолчанию с наименьшей метрикой): с arp_announce=2 в запросе стоит адрес этого интерфейса, и роутер
+# переучивает запись сразу. Не вышло — роутер переучит её при своей проверке; плата работает и так.
+arp_relearn() {
+    local gateway="" device=""
+    read -r gateway device < <(ip -4 route show default 2> /dev/null | awk '
+        $2 == "via" && $4 == "dev" {
+            metric = 0
+            for (i = 1; i < NF; i++) if ($i == "metric") metric = $(i + 1)
+            print metric, $3, $5
+        }' | sort -n | awk '{ print $2, $3; exit }')
+    if [ -z "$gateway" ] || [ -z "$device" ]; then
+        echo "  маршрута по умолчанию нет — роутер переучит адрес платы при своей проверке"
+        return 0
+    fi
+    as_root ip neigh del "$gateway" dev "$device" > /dev/null 2>&1 || true
+    if ping -c 1 -W 2 -I "$device" "$gateway" > /dev/null 2>&1; then
+        echo "  плата спросила шлюз $gateway с $device — роутер переучивает её адрес на этот адаптер"
+    else
+        echo "  шлюз $gateway не ответил на ping с $device — роутер переучит адрес платы при своей проверке"
+    fi
+}
+
+sync_arp_sysctl() {
+    local name="ARP одним адаптером 60-robbox-arp.conf" previous="" old_ignore="" old_announce="" ignore announce
+    if [ ! -f "$ARP_SYSCTL_SRC" ]; then
+        echo "= $name: в чекауте нет host/common/sysctl/60-robbox-arp.conf — пропуск"
+        return 0
+    fi
+    if [ ! -d "$ARP_SYSCTL_DIR" ]; then
+        echo "— $name: на плате нет /etc/sysctl.d — пропуск"
+        return 0
+    fi
+    if cmp -s "$ARP_SYSCTL_SRC" "$ARP_SYSCTL_DST"; then
+        echo "= $name: совпадает с чекаутом"
+        return 0
+    fi
+    if [ ! -f "$ARP_SYSCTL_DST" ]; then
+        echo "~ $name: на плате нет — на ARP-запрос роутера отвечают и провод, и Wi-Fi платы; роутер шлёт плате по Wi-Fi"
+    else
+        echo "~ $name: отличается от чекаута"
+        diff -u "$ARP_SYSCTL_DST" "$ARP_SYSCTL_SRC" | sed -e '1,2d' -e 's/^/    /'
+    fi
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    old_ignore="$(arp_sysctl_value arp_ignore)"
+    old_announce="$(arp_sysctl_value arp_announce)"
+    if [ -f "$ARP_SYSCTL_DST" ]; then
+        previous="$(mktemp)" && cp "$ARP_SYSCTL_DST" "$previous"
+    fi
+    if ! as_root install -m 0644 "$ARP_SYSCTL_SRC" "$ARP_SYSCTL_DST"; then
+        echo "✗ $name: установка не удалась" >&2
+        rm -f "$previous"
+        return 1
+    fi
+    if ! as_root sysctl -p "$ARP_SYSCTL_DST" > /dev/null; then
+        arp_sysctl_undo "$name" "$previous" "$old_ignore" "$old_announce" "sysctl -p не применил файл"
+        return 1
+    fi
+    ignore="$(arp_sysctl_value arp_ignore)"
+    announce="$(arp_sysctl_value arp_announce)"
+    if [ "$ignore" != 1 ] || [ "$announce" != 2 ]; then
+        arp_sysctl_undo "$name" "$previous" "$old_ignore" "$old_announce" \
+            "после sysctl -p действуют arp_ignore=${ignore:-?}, arp_announce=${announce:-?}, а не 1 и 2"
+        return 1
+    fi
+    rm -f "$previous"
+    synced=$((synced + 1))
+    echo "  установлен $ARP_SYSCTL_DST; действуют arp_ignore=1, arp_announce=2 (было ${old_ignore:-?} и ${old_announce:-?})"
+    arp_relearn
+}
+
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
@@ -832,9 +936,10 @@ sync_sshd_ipqos || failed=$((failed + 1))
 sync_chrony_conf || failed=$((failed + 1))
 sync_sensor_hub_udev || failed=$((failed + 1))
 sync_tcp_pacing || failed=$((failed + 1))
+sync_arp_sysctl || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 10. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 11. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then
