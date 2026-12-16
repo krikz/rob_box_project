@@ -19,9 +19,9 @@ from rob_box_dialog.owners import owned_tools
 #:: лицо есть только у Личности. ``repeat`` — «повтори»: повтор озвученной реплики, у Личности.
 GRAMMAR_GROUPS: Tuple[str, ...] = ("stop", "silence", "volume", "voice", "new_session", "dj", "yes_no", "face",
                                    "repeat", "alone")
-#: «Наедине» (rob_box_project#5972) - пока только у оператора: у Личности слово вызова снимает ``address.py`` ядра, а
-#: гейта режима там ещё нет (и выход по чужому голосу ждёт распознавания лучше): «слушаю без имени» было бы неправдой.
-PERSONALITY_GRAMMAR: Tuple[str, ...] = tuple(group for group in GRAMMAR_GROUPS if group != "alone")
+#: У Личности все группы, и «наедине» (rob_box_project#5972, владелец 16.12.2026 07:59Z: «можно… это интересно»):
+#: фразу без вейка в режиме берёт ``address.decide_in_session`` по кадру режима в снимке.
+PERSONALITY_GRAMMAR: Tuple[str, ...] = GRAMMAR_GROUPS
 #: Вид команды Tier-1 (``grammar.match``, ``knowledge.TIER1_KINDS``) → группа грамматики агента.
 TIER1_GROUPS: Mapping[str, str] = MappingProxyType({
     "stop_all": "stop", "stop_speech": "stop", "silence": "silence", "unsilence": "silence", "volume": "volume",

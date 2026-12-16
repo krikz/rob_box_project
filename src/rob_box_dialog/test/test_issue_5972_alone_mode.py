@@ -2,7 +2,8 @@
 слова вызова, «мы не одни» - снова по имени, 10 минут без реплик - режим кончается сам.
 
 Ядро держит кадр режима в сессии агента (Tier-1 кодом, 0 вызовов LLM) и продлевает срок каждой адресованной
-репликой; слово вызова в режиме снимает хост (у ТАРС - stt_node робота по теме режима). Пока режим только у ТАРС.
+репликой; слово вызова в режиме снимает у ТАРС stt_node робота (по теме режима), у Личности - адресация ядра
+(``test_issue_5972_alone_personality.py``).
 """
 
 import asyncio
@@ -91,9 +92,10 @@ def test_exit_phrases_turn_it_off_only_inside_the_mode(said):
     assert match(said, session.snapshot).kind == kn.ALONE_OFF_KIND
 
 
-def test_the_mode_is_the_operators_for_now():
+def test_the_mode_is_tars_and_the_personalitys_not_the_chats():
+    """Владелец 16.12.2026 07:59Z о Личности: «можно… это интересно». В чате Telegram вейка нет - режима нет."""
     assert allows_tier1(agent_spec("operator"), kn.ALONE_ON_KIND)
-    assert not allows_tier1(agent_spec("personality"), kn.ALONE_ON_KIND), "Личности - после замера распознавания"
+    assert allows_tier1(agent_spec("personality"), kn.ALONE_ON_KIND)
     assert not allows_tier1(agent_spec("telegram"), kn.ALONE_ON_KIND)
 
 
@@ -136,7 +138,6 @@ def test_entry_inside_the_mode_keeps_one_frame():
     _run(engine, "мы наедине")
     _run(engine, "мы одни")
     assert [f.kind for f in session.snapshot.scenes].count(kn.ALONE_SCENE) == 1
-
 
 
 def test_a_turn_after_the_silence_does_not_revive_the_mode_without_expire():
