@@ -11,12 +11,13 @@ import random
 
 import numpy as np
 
+from led_matrix_effects import hue
 from led_matrix_effects import lamps as R
 
 from . import talk as TK
 from . import vehicles as V
 from .scene import SceneSpec
-from .face import (EYE, EYE_RIM, TEETH, TEETH_HI, Eye, Frame,
+from .face import (EYE, EYE_MASK, EYE_RIM, TEETH, TEETH_HI, Eye, Frame,
                    Mouth, Track, apply_blink, blink_curve, clamp, col, draw_eye,
                    draw_mouth, ease_io, gaze_at, gaze_px, lerp, schedule_blinks,
                    schedule_saccades, tooth_pixels, tooth_ring)
@@ -196,6 +197,45 @@ def surprised(ticks, seed=11, T=5.0):
             m = Mouth(shape='O2' if o > 0.66 else ('O1' if o > 0.25 else 'C'))
         f = Frame()
         put_face(f, e, e, m)
+        yield f
+
+
+def _lip_trill(cycle, profile, row):
+    """Four short exhales per loop. The lower lip follows the upper one frame later at 25 fps."""
+    breath = cycle % 1.0
+    pressure = ease_io(breath / 0.12) * ease_io((0.88 - breath) / 0.24)
+    pulse = math.tau * (6 * breath + 0.14 * math.sin(math.tau * breath))
+    upper = np.clip(0.35 - 0.7 * math.cos(pulse), 0.0, 1.0)
+    lower = np.clip(0.35 - 0.7 * math.cos(pulse - 1.0), 0.0, 1.0)
+    # Pinch the corners and keep the two coloured lips visible even at full extension.
+    top = 2 - profile * (0.55 + 1.45 * pressure * upper)
+    bottom = 2 + profile * (0.55 + 1.45 * pressure * lower)
+    distance = np.minimum(abs(row - top), abs(row - bottom))
+    return np.clip(1.35 - distance, 0, 1)
+
+
+def hypnotoad(ticks, T=6.0):
+    """Keep the gaze fixed. Deform the pupil boundary, with one eye trailing the other."""
+    y, x = np.mgrid[:8, :8] - 3.5
+    radius, angle = np.hypot(x, y), np.arctan2(y, x)
+    row, column = np.mgrid[:5, :25]
+    profile = np.clip(1 - ((column - 12) / 11.5) ** 2, 0, 1)
+    grille = np.where(column % 4 == 0, 0.55, 1.0) * (profile > 0)
+    wave = np.hypot(column - 12, 1.5 * (row - 2)) / 13.5
+    for t in ticks:
+        f = Frame()
+        phase = math.tau * t / T
+        for eye, offset in ((f.eye_l, 0.0), (f.eye_r, 1.9)):
+            # Two lobes stretch the pupil into an oval, three pull it into a rounded triangle.
+            stretch = 0.5 + 0.5 * math.cos(8 * phase + offset)
+            oval = (0.25 + 0.4 * stretch) * np.cos(2 * angle - 7 * phase - offset)
+            wobble = (0.5 - 0.3 * stretch) * np.sin(3 * angle + 5 * phase + offset)
+            edge = radius - (2.1 + oval + wobble + 0.09 * math.sin(9 * phase + offset))
+            # Stagger the red and green ramps to keep a soft ember rim on the 8x8 grid.
+            eye[:, :, 0] = 25 * np.clip(edge + 0.45, 0, 1) * EYE_MASK
+            eye[:, :, 1] = 19 * np.clip(edge - 0.35, 0, 1) * EYE_MASK
+        lips = _lip_trill(4 * t / T, profile, row)
+        f.mouth[:] = (20 * grille * lips)[..., None] * hue(wave - 3 * t / T + 0.75)
         yield f
 
 
@@ -508,6 +548,8 @@ SCENES = {
     'sad': _s(sad, 7.0, 'emotion', 'Грусть', 'веки домиком, зрачки вниз, слеза'),
     'angry': _s(angry, 6.0, 'emotion', 'Злость', 'веки клином, краснеет, скрежет зубами'),
     'surprised': _s(surprised, 5.0, 'emotion', 'Удивление', 'моргнул — глаза распахнуты, зрачок-точка, «О»'),
+    'hypnotoad': _s(hypnotoad, 6.0, 'emotion', 'Гипножаба',
+                    'зрачки меняют форму вразнобой, радужные губы вибрируют на выдохе «бр-р-р»'),
     'victory': _s(V.victory, 6.0, 'emotion', 'Победа', 'глаза ^^ прыгают, радуга по зубам, салют и конфетти сзади'),
     'music_groove': _s(music_groove, 8.0, 'music', 'Музыка · «грув»', 'кивок на долю, эквалайзер в зубах, кольца-динамики'),
     'music_shades': _s(music_shades, 8.0, 'music', 'Музыка · «очки»', 'очки съезжают, блик раз в такт, диско'),

@@ -92,7 +92,10 @@ def finish(f: Frame, t: float, ctx: FaceContext) -> Frame:
     if ctx.tint is not None:
         k = np.asarray(ctx.tint, dtype=float)
         f.eye_l, f.eye_r, f.mouth = f.eye_l * k, f.eye_r * k, f.mouth * k
-    return E.layers(f, t, ctx.face)
+    beats = ctx.beat_phase
+    if beats is None and ctx.bpm:
+        beats = t * ctx.bpm / 60.0
+    return E.layers(f, t, ctx.face, beats=beats, level=ctx.mouth_level)
 
 
 class Scene:

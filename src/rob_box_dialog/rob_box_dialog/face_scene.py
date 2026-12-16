@@ -45,6 +45,7 @@ class FaceScene:
     fx: Optional[str] = None
     feat: Optional[str] = None
     duration_s: Optional[float] = None  # не задано - время по умолчанию ``expression.show_seconds``
+    feedback: Optional[str] = None
 
     def slots(self) -> Dict[str, str]:
         """Заданные слоты (без длительности), в порядке таблицы."""

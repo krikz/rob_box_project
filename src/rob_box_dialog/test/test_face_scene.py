@@ -22,6 +22,13 @@ def test_twenty_cases_validate_and_keep_their_slots():
 
 def test_cases_reach_every_slot():
     used = {slot for case in CASES for slot in case["face"]}
+    # Feedback describes the speaker's judgement, outside the 20 visual requests.
+    for value in ("praise", "blame"):
+        face, why = fs.validate({"feedback": value, "feat": "heart_eyes", "fx": "sparkle", "bg": "aurora"})
+        assert not why and face.slots()["feedback"] == value
+        assert fs.validate(face.to_dict())[0] == face
+        used.add("feedback")
+    assert fs.validate({"feedback": "anything"})[0] is None
     assert used >= set(kn.FACE_SCENE_SLOTS)
 
 

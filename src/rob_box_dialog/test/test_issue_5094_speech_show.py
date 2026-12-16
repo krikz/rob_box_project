@@ -129,6 +129,13 @@ def test_a_named_scene_the_model_skipped_is_taken_from_the_words():
     assert JOKE in ports.said
 
 
+def test_hypnotoad_is_named_in_both_forms_and_reaches_the_animation_tool():
+    assert kn.animation_name("Гипножаба") == "hypnotoad"
+    assert speech_show.scene_named("Робот, покажи гипножабу") == "hypnotoad"
+    ports = _run("расскажи анекдот и покажи гипножабу", Command(speech=JOKE))
+    assert ports.executed == [[("play_animation", {"animation": "hypnotoad"})]]
+
+
 def test_a_bare_tell_does_not_gain_an_animation():
     """Обычная одиночная команда «расскажи анекдот»: речи довольно, сцену код не выдумывает."""
     ports = _run(TELL, Command(speech=JOKE))

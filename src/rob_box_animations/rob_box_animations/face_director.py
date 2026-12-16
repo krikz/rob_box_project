@@ -245,6 +245,7 @@ class FaceDirector:
         self._now = now
         self.vibe = VibeBall(clock=lambda: self._now)
         self._vibe_facts: dict = {}
+        self._feedback_at: dict = {}
         self._speech = SpeakingWatch(ANY_AGENT, clock=lambda: self._now)
         self._speech_hang_until = -math.inf
         self._voice_seen = now          # grace: the voice owner has voice_timeout_s to show up
@@ -337,6 +338,7 @@ class FaceDirector:
         at once. The overlay itself still expires by ``FACE_SCENE_MAX_S``.
         """
         seconds = min(max(float(seconds), 0.0), FACE_SCENE_MAX_S)
+        slots = self._feedback(slots, now)
         asked = self._ask_accessory(slots, now)
         # Аксессуар живёт на шаре. Сцена LLM с тем же слотом глаз перекрыла бы и «сними», и минуты после 30 с.
         # Пустая сцена (нет слотов) — по-прежнему оверлей: её ждут тесты DSL как «сцену покоя».
@@ -356,13 +358,23 @@ class FaceDirector:
     def silenced(self) -> bool:
         return self._silenced
 
+    def _feedback(self, slots: Mapping[str, str], now: float) -> Mapping[str, str]:
+        """React once on receipt. An explicit pulse from the caller always wins."""
+        reactions = {'praise': (self.note_praise, 'sparkle'), 'blame': (self.note_blame, 'glitch')}
+        response = reactions.get(slots.get('feedback', ''))
+        if response is None:
+            return slots
+        note, pulse = response
+        note(now)
+        return {'fx': pulse, **slots}
+
     def note_praise(self, now: float) -> None:
         """Похвала — структурный факт, не разбор текста. Толчок разогрева, один раз за приход."""
-        self._vibe_fact('praise', 'fire', now)
+        self.vibe.hint('fire', now, self._feedback_at)
 
     def note_blame(self, now: float) -> None:
         """Ругань — структурный факт. Толчок сбоя, один раз за приход."""
-        self._vibe_fact('blame', 'glitch', now)
+        self.vibe.hint('glitch', now, self._feedback_at)
 
     def set_silenced(self, silenced: bool) -> bool:
         """Silence scene is on the session stack (#3984): the face is the taped mouth until it ends; entering it takes
@@ -455,13 +467,17 @@ class FaceDirector:
         return DSL_KEY, self._dsl_context(slots, gaze, rear, now)
 
     def _with_vibe(self, ctx: FaceContext, now: float) -> FaceContext:
-        """Оттенок вайба на уже выбранную сцену. Своего оттенка (оверлей, аксессуар) не трогаем."""
+        """Auto background only on music and idle. An explicit rear theme keeps its own lights."""
         if ctx.tint is not None:
             return ctx
-        tint = worn(self.vibe.at(now)).get('tint')
+        style = worn(self.vibe.at(now))
+        tint = style.get('tint')
         if not tint:
             return ctx
-        return replace(ctx, tint=tint_of(tint, now), tint_slot=tint)
+        face = ctx.face
+        if 'bg' in style and ctx.rear_theme == 'default' and face is None:
+            face = {'bg': style['bg']}
+        return replace(ctx, tint=tint_of(tint, now), tint_slot=tint, face=face)
 
     def _vibe_fact(self, kind: str, style: str, now: float) -> None:
         """Один толчок на приход факта. Повтор того же факта шар не дёргает (кадр музыки — не новое событие)."""
@@ -487,8 +503,10 @@ class FaceDirector:
     def _dsl_context(self, slots: Mapping[str, str], gaze: Optional[float], rear: str, now: float) -> FaceContext:
         level, vowel = self.mouth.level(now) if self.speaking(now) else (None, 'A')
         slot = slots.get('tint')
+        music = self.music.scene(now)
+        _, bpm, beats = music or (None, None, None)
         return FaceContext(gaze_deg=gaze, mouth_level=level, vowel=vowel, tint=tint_of(slot, now),
-                           tint_slot=slot, rear_theme=rear, face=slots)
+                           tint_slot=slot, rear_theme=rear, face=slots, bpm=bpm, beat_phase=beats)
 
     def _idle(self, now: float) -> str:
         if not self.key.startswith('idle_'):

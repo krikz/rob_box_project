@@ -9,11 +9,10 @@ One slot of ``knowledge.FACE_SCENE_SLOTS`` per kind, the tables below are the re
 * ``fx`` (:data:`PULSES`) is one pulse from the scene start (after :data:`PULSE_LEAD_S`): ``fx(t, f) -> Frame``
   takes the composed frame (``glitch`` tears it, ``boot``/``power_down`` mask it, ``slash`` draws over it); past
   its length the frame is the scene's own, only ``power_down`` stays dark — the face has been switched off.
-* ``feat`` (:data:`FEATURES`) swaps the features: ``loading_eyes(t, f)`` draws spinners in place of the eyes.
+* ``feat`` (:data:`FEATURES`) replaces or accents the eyes, keeping the speaking mouth.
 
-``t`` is seconds since the scene started. Levels 0..25 as everywhere in ``face``. The renderers themselves live in
-ros2leds (``led_matrix_effects``: canvas, backgrounds, pulses); this module binds them to the rover canvas with the
-face's settings and keeps what is the face's own (the spinner eyes, the slot tables).
+``t`` is seconds since the scene started. Levels 0..25 as everywhere in ``face``. The tables combine ros2leds
+effects with the rover's own renderers on a single shared canvas.
 """
 from __future__ import annotations
 
@@ -26,8 +25,11 @@ from led_matrix_effects import Boot, Canvas, Fire, Glitch, MatrixRain, PowerDown
 from led_matrix_effects import hue as _hue
 from led_matrix_effects import under as _under
 
+from . import eye_effects
+from .backdrops import Backdrops
 from .face import EYE, EYE_RIM_MASK, FPS, RAINBOW_PERIOD_S, Frame
 from .layout import CANVAS_AT, GROUP_OF, ROVER
+from .pulses import pulses
 from .sides import MARKS
 
 #: The rover canvas (``layout.CANVAS_AT``); effects return frames of the face's own ``Frame``.
@@ -104,10 +106,14 @@ bg_fire = Fire(CANVAS, level=BG_LV)
 bg_matrix = MatrixRain(CANVAS, seed=SEED, level=BG_LV)
 bg_plasma = _Plasma(BG_LV)
 bg_rain = _Rain(BG_LV)
+_sky = Backdrops(CANVAS, BG_LV, SEED)
 
 #: Slot ``bg`` -> background. ``none`` — no background.
 BACKGROUNDS: Mapping[str, Callable[[float], Frame]] = {
-    'rainbow': bg_rainbow, 'fire': bg_fire, 'matrix': bg_matrix, 'plasma': bg_plasma, 'rain': bg_rain}
+    'rainbow': bg_rainbow, 'fire': bg_fire, 'matrix': bg_matrix, 'plasma': bg_plasma, 'rain': bg_rain,
+    'snow': _sky.snow, 'stars': _sky.stars, 'aurora': _sky.aurora, 'scanline': _sky.scanline,
+    'heartbeat': _sky.heartbeat, 'equalizer': _sky.equalizer,
+}
 
 
 def under(f: Frame, bg: Frame) -> Frame:
@@ -138,9 +144,11 @@ POWER_DOWN_S = fx_power_down.duration
 
 #: Slot ``fx`` -> pulse.
 PULSES: Mapping[str, Callable[[float, Frame], Frame]] = {
-    'slash': fx_slash, 'glitch': fx_glitch, 'boot': fx_boot, 'power_down': fx_power_down}
+    'slash': fx_slash, 'glitch': fx_glitch, 'boot': fx_boot, 'power_down': fx_power_down,
+    **pulses(CANVAS, (CANVAS_AT['mouth'][0] + 12, CANVAS_AT['mouth'][1] + 2), SEED),
+}
 #: Length of every pulse, seconds (``power_down`` then holds the face dark).
-PULSE_S: Mapping[str, float] = {'slash': SLASH_S, 'glitch': GLITCH_S, 'boot': BOOT_S, 'power_down': POWER_DOWN_S}
+PULSE_S: Mapping[str, float] = {key: pulse.duration for key, pulse in PULSES.items()}
 #: A pulse starts this long after its scene: ``FaceDirector`` crossfades into a new scene for 0.12 s, and a 0.24 s
 #: slash would lose half of itself in the fade.
 PULSE_LEAD_S = 0.12
@@ -170,7 +178,11 @@ def loading_eyes(t: float, f: Frame) -> None:
 
 
 #: Slot ``feat`` -> feature swap (draws into the frame in place).
-FEATURES: Mapping[str, Callable[[float, Frame], None]] = {'loading_eyes': loading_eyes}
+FEATURES: Mapping[str, Callable[[float, Frame], None]] = {
+    'loading_eyes': loading_eyes, 'pixel_eyes': eye_effects.pixel_eyes, 'spiral_eyes': eye_effects.spiral_eyes,
+    'heart_eyes': eye_effects.heart_eyes, 'star_eyes': eye_effects.star_eyes, 'dollar_eyes': eye_effects.dollar_eyes,
+    'tear': eye_effects.tear,
+}
 
 
 def features(f: Frame, t: float, slots: Optional[Mapping[str, str]]) -> None:
@@ -180,12 +192,17 @@ def features(f: Frame, t: float, slots: Optional[Mapping[str, str]]) -> None:
         fn(t, f)
 
 
-def layers(f: Frame, t: float, slots: Optional[Mapping[str, str]]) -> Frame:
+def layers(f: Frame, t: float, slots: Optional[Mapping[str, str]], *,
+           beats: Optional[float] = None, level: Optional[float] = None) -> Frame:
     """Slots ``bg`` and ``fx`` over a finished (tinted) frame: background under, then the pulse."""
     slots = slots or {}
-    bg = BACKGROUNDS.get(slots.get('bg') or '')
-    if bg is not None:
-        f = under(f, bg(t))
+    name = slots.get('bg')
+    if name == 'heartbeat':
+        f = under(f, _sky.heartbeat(t, beats))
+    elif name == 'equalizer':
+        f = under(f, _sky.equalizer(t, beats, level))
+    elif name in BACKGROUNDS:
+        f = under(f, BACKGROUNDS[name](t))
     fx = PULSES.get(slots.get('fx') or '')
     return f if fx is None else fx(t - PULSE_LEAD_S, f)
 

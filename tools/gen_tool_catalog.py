@@ -17,6 +17,13 @@ Now there is one declaration — the tool class — and this script derives
 the pure-Python catalog that ``rob_box_harness`` (and anything else that
 must not import ROS2) consumes.
 
+Каталог продукта (#4932 шаг 3, ADR-0167: «тулы - по владельцам продукта»). Каталог - данные робота, а не ядра:
+скрипт пишет ``docker/sound/config/tool_catalog.json`` (формат ядра ``rob_box_core.tool_catalog``:
+``{"format": 1, "tools": [...]}``), compose даёт его хостам через env ``ROB_BOX_TOOL_CATALOG``
+(``/config/tool_catalog.json``), тесты робота - тем же env из чекаута. Правка описания или схемы тула - один PR
+робота, без релиза ядра и пина. Каталог пакета ядра (``_tool_catalog_data.py``) остаётся умолчанием продуктов без
+своего файла; копия ядра в ``src/`` равна тегу пина, генератор её не пишет.
+
 Why AST instead of importing the classes
 ----------------------------------------
 ``rob_box_mcp_tools.tools`` cannot be imported without a ROS2 runtime
@@ -26,7 +33,7 @@ script runnable in plain CI, on a laptop, and inside the drift test.
 
 Usage
 -----
-    python tools/gen_tool_catalog.py            # rewrite the data module
+    python tools/gen_tool_catalog.py            # rewrite the product catalog
     python tools/gen_tool_catalog.py --check    # exit 1 if it is stale
 """
 
@@ -34,14 +41,18 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import pathlib
-import pprint
 import sys
 from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "src" / "rob_box_mcp_tools" / "rob_box_mcp_tools" / "tools"
-OUT_FILE = REPO_ROOT / "src" / "rob_box_core" / "rob_box_core" / "_tool_catalog_data.py"
+#: Каталог продукта робота: рядом с профилем (``assistant.yaml``), в контейнерах - ``/config/tool_catalog.json``.
+OUT_FILE = REPO_ROOT / "docker" / "sound" / "config" / "tool_catalog.json"
+#: Формат файла каталога - ``rob_box_core.tool_catalog.CATALOG_FORMAT`` (генератор не импортирует ядро: равенство
+#: держит ``test_tool_catalog_sync``).
+CATALOG_FORMAT = 1
 #: ADR-0149 PR-6: узкие тулы движка v2 живут в ``engine/``, а не в ``tools/`` — каталог читает и их.
 ENGINE_TOOL_SOURCES = (TOOLS_DIR.parent / "engine" / "engine_tools.py",)
 
@@ -986,38 +997,9 @@ def _signature(fn: ast.AST) -> dict[str, Any]:
 # Rendering
 # ---------------------------------------------------------------------------
 
-HEADER = '''"""Dialogue tool catalog — GENERATED, do not edit by hand.
-
-Source of truth: the ``MCPTool`` subclasses in
-``src/rob_box_mcp_tools/rob_box_mcp_tools/tools/*.py``.
-
-Regenerate with::
-
-    python tools/gen_tool_catalog.py
-
-``test_tool_catalog_is_current`` fails the build when this file drifts from
-the tool classes, which is what keeps the LLM-facing catalog and the
-executable tools from disagreeing (they did, for a long time — see the
-generator's module docstring).
-
-Consumers: ``rob_box_core.tool_catalog`` (typed access) and, through it,
-``rob_box_harness.core.tool_registry`` — neither may import ROS2, which is
-why this is checked-in data rather than an import-time reflection.
-"""
-
-from __future__ import annotations
-
-from typing import Any
-
-#: One entry per ``MCPTool`` subclass, sorted by name. ``signature`` mirrors
-#: what ``execute()`` accepts so the catalog can be verified against the
-#: code that runs it.
-TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = '''
-
-
 def render(entries: list[dict[str, Any]]) -> str:
-    body = pprint.pformat(tuple(entries), indent=4, width=88, sort_dicts=False)
-    return HEADER + body + "\n"
+    """Каталог продукта JSON-текстом: ``{"format": 1, "tools": [...]}``, тулы по имени, отступ 2, кириллица как есть."""
+    return json.dumps({"format": CATALOG_FORMAT, "tools": entries}, ensure_ascii=False, indent=2) + "\n"
 
 
 def main() -> int:
@@ -1032,7 +1014,8 @@ def main() -> int:
     rendered = render(extract_tools())
 
     if opts.check:
-        current = OUT_FILE.read_text(encoding="utf-8") if OUT_FILE.exists() else ""
+        # Байты, а не read_text: CRLF с Windows-чекаута - тоже дрейф (файл едет в /config контейнеров как есть).
+        current = OUT_FILE.read_bytes().decode("utf-8") if OUT_FILE.exists() else ""
         if current != rendered:
             print(
                 f"{OUT_FILE.relative_to(REPO_ROOT)} is stale — " "run `python tools/gen_tool_catalog.py`",
@@ -1043,7 +1026,7 @@ def main() -> int:
         return 0
 
     OUT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    OUT_FILE.write_text(rendered, encoding="utf-8")
+    OUT_FILE.write_text(rendered, encoding="utf-8", newline="\n")
     print(f"wrote {OUT_FILE.relative_to(REPO_ROOT)}")
     return 0
 
