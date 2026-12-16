@@ -14,6 +14,7 @@ from rob_box_quest.server import ws_server
 from rob_box_quest.streams.voice_picker import (
     VOICE_AGENTS,
     VoicesVerdict,
+    operator_voice_kept,
     operator_voice_of,
     robot_voice_of,
     set_voice_request,
@@ -41,6 +42,14 @@ def test_robot_voice_is_the_owner_choice_not_the_last_reply_voice() -> None:
     assert robot_voice_of({"voice": "alena", "default_voice": "anton"}) == "alena"
     assert robot_voice_of({"robot_voice": "", "voice": "", "default_voice": "anton"}) == "anton"
     assert robot_voice_of({}) is None
+
+
+def test_latched_voices_keep_operator_voice_known_after_console_restart() -> None:
+    """Защёлкнутая ``/voice/tts/voices`` с ключом — голос ТАРС по ней; без ключа — прежнее знание не стирается."""
+    assert operator_voice_kept({"operator_voice": "filipp"}, None) == "filipp"
+    assert operator_voice_kept({"operator_voice": None}, "filipp") == ""
+    assert operator_voice_kept({"voices": []}, "filipp") == "filipp"
+    assert operator_voice_kept({"voices": []}, None) is None
 
 
 def test_voice_agent_accepts_only_known_agents() -> None:

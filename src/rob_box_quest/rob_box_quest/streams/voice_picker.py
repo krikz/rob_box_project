@@ -214,6 +214,13 @@ def operator_voice_of(provider_state: dict[str, Any]) -> Optional[str]:
     return voice if isinstance(voice, str) else ""
 
 
+def operator_voice_kept(payload: dict[str, Any], current: Optional[str]) -> Optional[str]:
+    """Голос ТАРС из защёлкнутой ``/voice/tts/voices``: ключ есть — по нему (как :func:`operator_voice_of`), нет —
+    прежнее знание (старый робот кладёт голос ТАРС только в ``provider_state``, а она не защёлкнута: после перезапуска
+    консоли до первой реплики робота её нет)."""
+    return operator_voice_of(payload) if "operator_voice" in payload else current
+
+
 def robot_voice_of(provider_state: dict[str, Any]) -> Optional[str]:
     """Голос робота (личности) из ``/voice/tts/provider_state``: ``robot_voice`` — выбор владельца голоса (#5819).
 
