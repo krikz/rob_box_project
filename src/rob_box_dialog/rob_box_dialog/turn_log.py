@@ -98,12 +98,16 @@ class WindowEntry:
         return self.content
 
 
-def speaker_label(speaker: Any) -> str:
-    """Кто говорит в ход, словами кода: имя из снимка; профиль голоса без имени (``person_ref`` есть, #3858) -
-    «голос без имени, запомнен» (#4314, n211: не «незнакомый» - профиль заведён); нет и профиля - «незнакомый голос»."""
+def speaker_label(speaker: Any, agent: str = "") -> str:
+    """Кто говорит в ход, словами кода: имя из снимка; в ходе агента оператора без имени - «оператор»
+    (``knowledge.OPERATOR_SPEAKER_LABEL``: говорит тот, кто в шлеме или у пульта); профиль голоса без имени
+    (``person_ref`` есть, #3858) - «голос без имени, запомнен» (#4314, n211: не «незнакомый» - профиль заведён); нет и
+    профиля - «незнакомый голос»."""
     name = getattr(speaker, "name", None)
     if name:
         return name.strip()
+    if agent == kn.OPERATOR_AGENT:
+        return kn.OPERATOR_SPEAKER_LABEL
     return kn.NAMELESS_SPEAKER_LABEL if getattr(speaker, "person_ref", None) else kn.UNKNOWN_SPEAKER_LABEL
 
 
