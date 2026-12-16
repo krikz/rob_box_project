@@ -263,8 +263,7 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports, counted_wrapper  # noqa: PLC0415
 
     from rob_box_supervisor.operator_prompt import operator_prompt  # noqa: PLC0415
-    from rob_box_voice.core import mind_feed, task_board  # noqa: PLC0415
-    from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+    from rob_box_voice.core import mind_feed  # noqa: PLC0415
     from std_msgs.msg import String  # noqa: PLC0415
 
     tools = node._build_operator_tools()
@@ -291,12 +290,10 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     mind_pub = node.create_publisher(String, mind_feed.TOPIC, 10)
     mind = mind_feed.MindFeed(lambda message: mind_pub.publish(String(data=message)), OPERATOR,
                               log=node.get_logger().warning)
-    # #5895 часть 2: что делает Личность сейчас — доска задач её хода (``/dialog/tasks``, защёлкнутая), раздел
-    # ``robot_tasks`` снимка хода ТАРС (ядро 0.7.82): «тарс, какие задачи» - по нему, а не «списка задач нет»
-    robot_tasks = task_board.Latest()
-    latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=1,
-                         durability=DurabilityPolicy.TRANSIENT_LOCAL)
-    node.create_subscription(String, task_board.TOPIC, robot_tasks.on_message, latched)
+    # #5895 часть 2: что делает Личность сейчас — доска задач её хода (``/dialog/tasks``), раздел ``robot_tasks``
+    # снимка хода ТАРС (ядро 0.7.82): «тарс, какие задачи» - по нему, а не «списка задач нет». Подписка - со старта
+    # ноды (:func:`watch_robot_tasks`), здесь она уже есть.
+    robot_tasks = watch_robot_tasks(node)
     engine = TurnEngine(session, ports,
                         system_prompt=operator_prompt(operator_rules(profile.operator_persona), owners=profile.owners),
                         log=node.get_logger(),
@@ -314,6 +311,28 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     return (host, None)
 
 
+def watch_robot_tasks(node: Any) -> Any:
+    """Доска задач Личности (``/dialog/tasks``, защёлкнутая) для раздела ``robot_tasks`` хода ТАРС; одна на ноду.
+
+    Подписка - при старте ноды (``AvatarSupervisor.__init__``), не при сборке ТАРС: сборка идёт на первой команде, и та же
+    команда сразу становится ходом, а защёлкнутое сообщение доходит до подписчика не мгновенно. Проба на роботе
+    16.12.2026 00:40Z (rob_box_project#5917): первая команда после старта супервизора «тарс, какие задачи у личности?»
+    - «Раздел с задачами в этом ходе не пришёл», повтор через минуту - «Задач у личности нет»."""
+    latest = getattr(node, "_robot_tasks", None)
+    if latest is not None:
+        return latest
+    from rob_box_voice.core import task_board  # noqa: PLC0415
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+    from std_msgs.msg import String  # noqa: PLC0415
+
+    latest = task_board.Latest()
+    # история по умолчанию - KEEP_LAST (глубина задана): та же защёлка, что у издателя доски
+    latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    node.create_subscription(String, task_board.TOPIC, latest.on_message, latched)
+    node._robot_tasks = latest
+    return latest
+
+
 def agent_path(node: Any) -> Tuple[Callable[[], Tuple[Any, Any]], Callable[[Any, Mapping[str, Any]], Any]]:
     """Сборка и ход агента ТАРС на общем движке: ``(сборка хоста, ход хоста)``."""
     return (lambda: _safe_build(node)), (lambda host, payload: host.run_payload(payload))
@@ -328,4 +347,4 @@ def _safe_build(node: Any) -> Tuple[Any, Any]:
 
 
 __all__ = ["LOG_MARK", "NO_REPLY", "OPERATOR", "OperatorHost", "OperatorPorts", "OperatorReply", "agent_path",
-           "build_host", "reply_of", "tool_call"]
+           "build_host", "reply_of", "tool_call", "watch_robot_tasks"]
