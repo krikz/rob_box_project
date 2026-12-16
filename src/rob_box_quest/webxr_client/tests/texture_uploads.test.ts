@@ -26,7 +26,7 @@ import {
   warmSceneTextures,
   watchLateUploads
 } from "../src/scene/texture_uploads";
-import { VideoPanel } from "../src/scene/video_panel";
+import { VideoPanel, videoSourceName } from "../src/scene/video_panel";
 import type { PanelState } from "../src/scene/panel_manager";
 
 /** Текстура с источником заданного размера (как canvas или ImageBitmap). */
@@ -598,5 +598,14 @@ describe("сторож #5977: у текстур мостика есть имя",
       missing,
       'назови текстуру (texture.name = "панель"): по имени журнал клиента показывает, кто заливает в окна долгих кадров (#5977)'
     ).toEqual([]);
+  });
+});
+
+describe("имена видеотекстур по потоку (#5977: журнал отличает камеры)", () => {
+  it("camera_rear → video:rear; без префикса и со слешем — тоже коротко; пустой — просто video", () => {
+    expect(videoSourceName("camera_rear")).toBe("video:rear");
+    expect(videoSourceName("camera_oak_depth")).toBe("video:oak_depth");
+    expect(videoSourceName("/front")).toBe("video:front");
+    expect(videoSourceName("")).toBe("video");
   });
 });

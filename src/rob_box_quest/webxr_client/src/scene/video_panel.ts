@@ -51,6 +51,15 @@
 import * as THREE from "three";
 import type { PanelState } from "./panel_manager";
 import { markTextureDirty, requestTextureUpload } from "./texture_uploads";
+
+/**
+ * Имя текстуры видеопанели по её потоку: `camera_rear` → `video:rear`. По имени строка журнала о плохом окне (#5977)
+ * отличает заднюю камеру от потолочной и глубины; раньше все три были одним «video».
+ */
+export function videoSourceName(topic: string): string {
+  const short = topic.replace(/^\/+/, "").replace(/^camera_/, "");
+  return short ? `video:${short}` : "video";
+}
 import { distanceToPanel } from "./video_lod";
 
 /** Что вернул декодер: быстрый путь — ImageBitmap, фолбэк — <img>. */
@@ -312,6 +321,7 @@ export class VideoPanel {
     }
     // Источник меняется в начале кадра, прямо перед заливкой: если размер другой, текстура освобождается, и между
     // освобождением и новой заливкой кадр рисоваться не должен.
+    this.texture.name = videoSourceName(this.state.topic);
     requestTextureUpload(this.texture, w * h * 4, () => {
       this.applySource(canvas, true);
       return true;
@@ -441,6 +451,7 @@ export class VideoPanel {
   private requestPendingUpload(): void {
     const frame = this.pendingFrame;
     if (frame === null) return;
+    this.texture.name = videoSourceName(this.state.topic);
     requestTextureUpload(this.texture, frame.width * frame.height * 4, () => this.commitPendingFrame());
   }
 
