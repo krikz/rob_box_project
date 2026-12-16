@@ -1,46 +1,80 @@
-// Экран «ЛИЦА» на крыле ТАРС 2 (ADR-0135, #6033): кого робот встречал сегодня — снимок, имя или «незнакомец»,
-// сколько встреч и когда.
+// Экран «ЛИЦА» на крыле ТАРС 2 (ADR-0135, #6033, #6051): кого робот встречал — снимок, имя или «незнакомец», сколько
+// встреч и когда; вся база страницами и склейка дублей «ОДИН ЧЕЛОВЕК».
 //
 // Владелец в прогоне 16.12 просил ТАРС «выведи лица — на каком экране»: экрана лиц в шлеме не было. Данные — у
 // владельца лиц на роботе (`/perception/people`, те же, что в пульте Telegram); консоль отвечает событиями
-// `face_list` / `face_photo` (`state/faces.ts`).
+// `face_list` / `face_photo` / `face_merge` (`state/faces.ts`).
 //
 // Где. Поза «ГОЛОВЫ» (правое крыло), ближе к оператору, чем экран задания: открытый экран закрывает крыло. Вкладка
 // «ЛИЦА ▸» — в правом верхнем углу крыла (у «ГОЛОВЫ» вкладка слева), видна всегда; открытый экран — «✕ ЛИЦА».
-// Открыли — сцена зовёт `onOpen` (команда `face_list`), листнули — `onPage` (снимки этой страницы).
+// Открыли — сцена зовёт `onRequest` (команда `face_list`), листнули — `onPage` (снимки этой страницы).
 //
-// Заливки. Холст 960×540 перерисовывается по событию (список, снимок, страница), а не по кадрам; снимки страницы
-// приходят пачкой — перерисовка не чаще раза в `REDRAW_MIN_MS` (одна заливка через планировщик до кадра, #5539).
+// Вся база (слово владельца 16.12 20:17Z: «не могу смотреть всю базу, только 30 из всей»). Владелец лиц отдаёт по 30
+// строк; экран листает по шесть и заранее, за страницу до конца загруженного, просит следующие 30 (`onRequest` со
+// смещением). Внизу — «◀ НАЗАД» и «ДАЛЕЕ ▶».
+//
+// Склейка («…чтобы я выбрал несколько и нажал на кнопку один человек»). Луч на лицо — отметка (жёлтая рамка, ✓), можно
+// на разных страницах; две и больше — кнопка «ОДИН ЧЕЛОВЕК (N)», затем вопрос со снимками отмеченных: «ДА, СКЛЕИТЬ»
+// слева, «НЕТ» — на месте «ОДИН ЧЕЛОВЕК», чтобы двойное нажатие отменило, а не склеило. Имена разные — «ИМЯ ▸»
+// выбирает, какое оставить. Решает оператор, склеивает владелец лиц (`OP_MERGE`, бэкап записей до склейки).
+//
+// Заливки. Холст 960×540 перерисовывается по событию (список, снимок, страница, отметка), а не по кадрам; снимки
+// страницы приходят пачкой — перерисовка не чаще раза в `REDRAW_MIN_MS` (одна заливка через планировщик до кадра,
+// #5539).
 
 import * as THREE from "three";
 import { markTextureDirty } from "./texture_uploads";
 import {
   FACES_PER_PAGE,
+  MERGE_MAX_SELECTED,
+  appendFacePage,
+  applyFaceMerge,
   faceCaption,
   facePageCount,
   faceReasonWords,
   facesOnPage,
+  mergePlan,
   type FaceList,
-  type FaceRow
+  type FaceMergeResult,
+  type FaceRow,
+  type MergePlan
 } from "../state/faces";
 
 /** Цель луча: вкладка «ЛИЦА ▸» / «✕ ЛИЦА». */
 export const FACES_TOGGLE_TARGET_ID = "faces:toggle";
 /** Цель луча: «ДАЛЕЕ ▶» — следующая страница (после последней — первая). */
 export const FACES_NEXT_TARGET_ID = "faces:next";
+/** Цель луча: «◀ НАЗАД» — предыдущая страница (с первой — последняя загруженная). */
+export const FACES_PREV_TARGET_ID = "faces:prev";
 /** Цель луча: «ВСЯ БАЗА ▸» / «◂ СЕГОДНЯ» — какие лица показывать (слово владельца 16.12: «посмотреть базу»). */
 export const FACES_FILTER_TARGET_ID = "faces:filter";
+/** Цель луча: «СБРОС ✕» — снять все отметки. */
+export const FACES_CLEAR_TARGET_ID = "faces:clear";
+/** Цель луча: «ОДИН ЧЕЛОВЕК (N)» — вопрос о склейке отмеченных. */
+export const FACES_MERGE_TARGET_ID = "faces:merge";
+/** Цель луча: «ДА, СКЛЕИТЬ» на вопросе. */
+export const FACES_YES_TARGET_ID = "faces:yes";
+/** Цель луча: «НЕТ» на вопросе — на месте «ОДИН ЧЕЛОВЕК». */
+export const FACES_NO_TARGET_ID = "faces:no";
+/** Цель луча: «ИМЯ: … ▸» на вопросе — какое из разных имён оставить. */
+export const FACES_NAME_TARGET_ID = "faces:name";
+/** Цели луча ячеек сетки: `faces:cell:0` … `faces:cell:5` — отметить лицо для склейки. */
+export const FACES_CELL_TARGET_PREFIX = "faces:cell:";
 
-/** Какие лица на экране: встреченные сегодня или вся база (владелец отдаёт до 30 последних за раз). */
-export type FacesFilter = "today" | "all";
+/** Какие лица на экране: встреченные сегодня, вся база; «без имени» — когда список открыл ТАРС. */
+export type FacesFilter = "today" | "all" | "unnamed";
 /** Перерисовка холста не чаще, мс: снимки страницы приходят по одному в течение доли секунды. */
 export const REDRAW_MIN_MS = 200;
+/** Итог склейки и подсказки держатся в строке состояния, мс. */
+export const FACES_NOTE_MS = 10000;
 
 const REF_W = 1280;
 const REF_H = 720;
 const SCALE = 0.75;
 /** Ближе к оператору, чем экран задания (0,03 м) и его вкладка (0,04 м). */
 const COVER_Z = 0.05;
+/** Цели ячеек — перед экраном, за кнопками. */
+const CELL_Z = COVER_Z + 0.005;
 const TAB_Z = COVER_Z + 0.01;
 const TAB_W_M = 0.9;
 const TAB_H_M = 0.16;
@@ -50,11 +84,14 @@ const TAB_CANVAS_W = 512;
 const PAD = 24;
 /** Ref px на метр крыла (4,8 м ↔ 1280 px): где на холсте лежат кнопки-меши. */
 const HEAD_PX_PER_M = REF_W / 4.8;
+const HINT_Y = 80;
 const GRID_TOP = 104;
 const GRID_BOTTOM = REF_H - 72;
 const COLS = 3;
 const ROWS = FACES_PER_PAGE / COLS;
 const PHOTO = 184;
+const CELL_W = (REF_W - PAD * 2) / COLS;
+const CELL_H = (GRID_BOTTOM - GRID_TOP) / ROWS;
 
 const BG = "#020a07";
 const FG = "#39ff88";
@@ -62,22 +99,32 @@ const CYAN = "#33e0ff";
 const AMBER = "#ffc94d";
 const WHITE = "#e6f2f2";
 const GREY = "#7a8a8a";
+const BUTTON_EDGE = "#7ee8c8";
 
 export interface FacesPanelOptions {
   /** Размер крыла, м (как у экранов ТАРС). */
   size: { width: number; height: number };
-  /** Экран открыли или сменили «сегодня / вся база» — запросить список. */
-  onRequest?: (filter: FacesFilter) => void;
+  /** Экран открыли, сменили «сегодня / вся база» или нужна следующая страница — запросить список с `offset`. */
+  onRequest?: (filter: FacesFilter, offset: number) => void;
   /** На экране новая страница — запросить снимки этих лиц (без уже пришедших). */
   onPage?: (ids: string[]) => void;
+  /** Оператор подтвердил склейку: `sourceIds` влить в `targetId`. */
+  onMerge?: (targetId: string, sourceIds: string[]) => void;
 }
 
 /** Что на экране — для тестов и отладки со шлема. */
 export interface FacesView {
   status: string;
+  hint: string;
   titles: string[];
   page: number;
   pageCount: number;
+  /** Отмеченные для склейки id, в порядке отметки. */
+  selected: string[];
+  /** Открыт вопрос «ОДИН ЧЕЛОВЕК?» (или склейка уже ушла). */
+  confirming: boolean;
+  /** План склейки на вопросе: цель, источники, имя. */
+  plan: MergePlan | null;
 }
 
 export interface FacesPanelHandle {
@@ -85,7 +132,14 @@ export interface FacesPanelHandle {
   readonly mesh: THREE.Mesh;
   readonly tab: THREE.Mesh;
   readonly next: THREE.Mesh;
+  readonly prev: THREE.Mesh;
   readonly filterButton: THREE.Mesh;
+  readonly clearButton: THREE.Mesh;
+  readonly mergeButton: THREE.Mesh;
+  readonly yesButton: THREE.Mesh;
+  readonly noButton: THREE.Mesh;
+  readonly nameButton: THREE.Mesh;
+  readonly cells: readonly THREE.Mesh[];
   targets(): Array<{ id: string; object: THREE.Object3D }>;
   /** Открыть экран (и спросить список через `onRequest`). */
   open(): void;
@@ -93,14 +147,16 @@ export interface FacesPanelHandle {
   isOpen(): boolean;
   /** Запрос ушёл — «спрашиваю у робота…» до ответа. */
   showLoading(): void;
-  /** Пришёл список (или отказ). */
+  /** Пришёл список или страница (`offset` > 0 — дописать к загруженным), либо отказ. */
   setList(list: FaceList): void;
   /** Список пришёл сам (ТАРС позвал `people_list`): открыть экран с ним, не спрашивая консоль заново. */
   present(list: FaceList): void;
   /** Пришёл снимок лица (`null` — снимка нет). */
   setPhoto(id: string, image: CanvasImageSource | null): void;
+  /** Ответ на склейку. */
+  setMergeResult(result: FaceMergeResult): void;
   /** Кто спрашивает консоль: сцена создаёт экран раньше соединения (main.ts). */
-  bind(handlers: Pick<FacesPanelOptions, "onRequest" | "onPage">): void;
+  bind(handlers: Pick<FacesPanelOptions, "onRequest" | "onPage" | "onMerge">): void;
   select(id: string): boolean;
   tick(nowMs: number): void;
   view(): FacesView;
@@ -117,26 +173,27 @@ function canvasTexture(canvas: HTMLCanvasElement, name: string): THREE.CanvasTex
   return texture;
 }
 
-function drawButton(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, label: string): void {
+function drawButton(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, label: string, edge: string): void {
   const line = 4;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = "rgba(11, 20, 28, 0.92)";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = "#7ee8c8";
-  ctx.lineWidth = line;
-  ctx.strokeRect(line / 2, line / 2, canvas.width - line, canvas.height - line);
-  ctx.fillStyle = "#f4fffb";
+  ctx.strokeStyle = edge;
+  ctx.lineWidth = edge === BUTTON_EDGE ? line : line * 2;
+  ctx.strokeRect(line, line, canvas.width - line * 2, canvas.height - line * 2);
+  ctx.fillStyle = edge === BUTTON_EDGE ? "#f4fffb" : edge;
   ctx.font = `bold ${Math.round(canvas.height * 0.5)}px monospace`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 1, canvas.width - 24);
 }
 
-function button(width: number, height: number, name: string): {
+interface Button {
   mesh: THREE.Mesh;
   draw: (label: string) => void;
-  texture: THREE.CanvasTexture;
-} {
+}
+
+function button(width: number, height: number, name: string, edge = BUTTON_EDGE): Button {
   const canvas = document.createElement("canvas");
   canvas.width = TAB_CANVAS_W;
   canvas.height = 2 * Math.round((TAB_CANVAS_W * height) / width / 2);
@@ -158,10 +215,10 @@ function button(width: number, height: number, name: string): {
   const draw = (label: string): void => {
     if (label === drawn || !ctx) return;
     drawn = label;
-    drawButton(canvas, ctx, label);
+    drawButton(canvas, ctx, label, edge);
     markTextureDirty(texture);
   };
-  return { mesh, draw, texture };
+  return { mesh, draw };
 }
 
 /** Снимок в квадрат «по центру, с обрезкой» — лицо не сплющено. */
@@ -173,25 +230,101 @@ function drawCover(ctx: CanvasRenderingContext2D, image: CanvasImageSource, x: n
   ctx.drawImage(image, (w - side) / 2, (h - side) / 2, side, side, x, y, size, size);
 }
 
+/** Слово при числе: одно / два–четыре / пять и больше (11–14 — как пять). */
+function plural(n: number, one: string, few: string, many: string): string {
+  const tens = n % 100;
+  const ones = n % 10;
+  if (tens >= 11 && tens <= 14) return many;
+  if (ones === 1) return one;
+  if (ones >= 2 && ones <= 4) return few;
+  return many;
+}
+
+const facesWord = (n: number): string => plural(n, "лицо", "лица", "лиц");
+
+interface Note {
+  text: string;
+  warn: boolean;
+  untilMs: number;
+}
+
 interface PanelState {
   list: FaceList | null;
   loading: boolean;
   page: number;
   photos: Map<string, CanvasImageSource | null>;
+  /** Смещение страницы владельца, которую ждём; `null` — не ждём. */
+  pendingOffset: number | null;
+  /**
+   * Страница не пришла — причина словами. `retry`: сбой связи или занятость (следующее листание спросит снова);
+   * без `retry` — владелец страниц не умеет (служба лиц до #6051) или новых строк не дал. `null` — листается.
+   */
+  pagingStop: { words: string; retry: boolean } | null;
+  /** Отмеченные для склейки, по id в порядке отметки (копии строк: отмечают и на других страницах). */
+  selected: Map<string, FaceRow>;
+  /** Вопрос «ОДИН ЧЕЛОВЕК?» открыт; `chosenName` — имя, которое выбрал оператор (`null` — по умолчанию). */
+  confirm: { chosenName: string | null } | null;
+  /** Склейка ушла — ждём ответ (кнопки вопроса спрятаны: второй раз не отправить). */
+  merging: MergePlan | null;
+  note: Note | null;
 }
 
-function statusLine(state: PanelState): string {
+/** Список листается запросами со смещением: фильтр известен консоли (не поиск по имени), владелец страницы умеет. */
+function pageable(list: FaceList | null, state: PanelState): boolean {
+  return (
+    list !== null &&
+    list.ok &&
+    (state.pagingStop === null || state.pagingStop.retry) &&
+    (list.filter === "today" || list.filter === "all" || list.filter === "unnamed")
+  );
+}
+
+/** Сколько строк у списка: известное владельцу `total`, если листать можно, иначе — загруженные. */
+function knownRows(state: PanelState): number {
+  const list = state.list;
+  if (!list || !list.ok) return 0;
+  return pageable(list, state) ? Math.max(list.total, list.people.length) : list.people.length;
+}
+
+function currentPlan(state: PanelState): MergePlan | null {
+  return mergePlan([...state.selected.values()], state.confirm?.chosenName ?? null);
+}
+
+function filterWords(filter: string): string {
+  if (filter === "all") return "ВСЯ БАЗА";
+  if (filter === "unnamed") return "БЕЗ ИМЕНИ";
+  return "СЕГОДНЯ";
+}
+
+function statusLine(state: PanelState, nowMs: number): string {
+  if (state.merging) return "СКЛЕИВАЮ…";
+  if (state.confirm) return "ОДИН ЧЕЛОВЕК?";
+  if (state.note && nowMs < state.note.untilMs) return state.note.text;
   if (state.loading && state.list === null) return "спрашиваю у робота…";
   if (state.list === null) return "списка ещё нет";
   if (!state.list.ok) return `НЕТ СПИСКА: ${faceReasonWords(state.list.reason)}`;
+  const marked = state.selected.size > 0 ? ` · ОТМЕЧЕНО ${state.selected.size}` : "";
   if (state.list.filter === "name") {
     const found = state.list.people.length;
-    return `ПОИСК «${state.list.query ?? "?"}»: ${found === 0 ? "никого" : `${found} лиц`}`;
+    return `ПОИСК «${state.list.query ?? "?"}»: ${found === 0 ? "никого" : `${found} ${facesWord(found)}`}${marked}`;
   }
-  const which = state.list.filter === "all" ? "ВСЯ БАЗА" : "СЕГОДНЯ";
-  if (state.list.people.length === 0) return `${which}: никого не встречал`;
-  const more = state.list.total > state.list.people.length ? ` (всего ${state.list.total})` : "";
-  return `${which}: ${state.list.people.length} лиц${more}`;
+  const which = filterWords(state.list.filter);
+  const rows = knownRows(state);
+  if (rows === 0) return `${which}: никого не встречал`;
+  const pages = facePageCount(rows);
+  const page = pages > 1 ? ` · стр. ${state.page + 1}/${pages}` : "";
+  return `${which}: ${rows} ${facesWord(rows)}${page}${marked}`;
+}
+
+function hintLine(state: PanelState): string {
+  if (state.confirm || !state.list || !state.list.ok) return "";
+  if (state.pagingStop !== null) {
+    return `дальше не листается: ${state.pagingStop.words}${state.pagingStop.retry ? " — листни ещё раз" : ""}`;
+  }
+  const n = state.selected.size;
+  if (n === 0) return "луч на лицо — отметить дубли одного человека, потом «ОДИН ЧЕЛОВЕК»";
+  if (n === 1) return "отмечено 1 — отметь ещё запись того же человека (можно на другой странице)";
+  return `отмечено ${n} — «ОДИН ЧЕЛОВЕК» склеит их в одну запись`;
 }
 
 function drawCell(
@@ -200,13 +333,14 @@ function drawCell(
   photo: CanvasImageSource | null | undefined,
   x: number,
   y: number,
-  width: number,
+  marked: boolean,
   nowMs: number
 ): void {
-  const photoX = x + (width - PHOTO) / 2;
-  ctx.strokeStyle = CYAN;
-  ctx.lineWidth = 2;
-  ctx.strokeRect(photoX - 1, y - 1, PHOTO + 2, PHOTO + 2);
+  const photoX = x + (CELL_W - PHOTO) / 2;
+  ctx.strokeStyle = marked ? AMBER : CYAN;
+  ctx.lineWidth = marked ? 8 : 2;
+  const edge = marked ? 5 : 1;
+  ctx.strokeRect(photoX - edge, y - edge, PHOTO + edge * 2, PHOTO + edge * 2);
   if (photo) {
     drawCover(ctx, photo, photoX, y, PHOTO);
   } else {
@@ -215,19 +349,87 @@ function drawCell(
     ctx.fillStyle = GREY;
     ctx.font = "22px monospace";
     ctx.textAlign = "center";
-    ctx.fillText(photo === null || !row.hasSnapshot ? "нет снимка" : "снимок…", x + width / 2, y + PHOTO / 2);
+    ctx.fillText(photo === null || !row.hasSnapshot ? "нет снимка" : "снимок…", x + CELL_W / 2, y + PHOTO / 2);
+  }
+  if (marked) {
+    // Отметка — жёлтый квадрат с галочкой в углу снимка: видна и на тёмном снимке.
+    ctx.fillStyle = AMBER;
+    ctx.fillRect(photoX + PHOTO - 44, y, 44, 44);
+    ctx.fillStyle = BG;
+    ctx.font = "bold 36px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("✓", photoX + PHOTO - 22, y + 23);
   }
   const caption = faceCaption(row, nowMs);
   ctx.textAlign = "center";
   ctx.fillStyle = row.name ? FG : AMBER;
   ctx.font = "bold 30px monospace";
-  ctx.fillText(caption.title, x + width / 2, y + PHOTO + 36, width - 12);
+  ctx.fillText(caption.title, x + CELL_W / 2, y + PHOTO + 36, CELL_W - 12);
   ctx.fillStyle = WHITE;
   ctx.font = "22px monospace";
-  ctx.fillText(caption.detail, x + width / 2, y + PHOTO + 66, width - 12);
+  ctx.fillText(caption.detail, x + CELL_W / 2, y + PHOTO + 66, CELL_W - 12);
 }
 
-function drawScreen(ctx: CanvasRenderingContext2D, state: PanelState, pageCount: number, nowMs: number): void {
+/** Вопрос «ОДИН ЧЕЛОВЕК?»: снимки отмеченных, кто остаётся и что перейдёт к нему. */
+function drawConfirm(ctx: CanvasRenderingContext2D, state: PanelState, nowMs: number): void {
+  const plan = currentPlan(state);
+  const rows = [...state.selected.values()];
+  ctx.fillStyle = BG;
+  ctx.fillRect(PAD, GRID_TOP - 8, REF_W - PAD * 2, GRID_BOTTOM - GRID_TOP + 8);
+  ctx.strokeStyle = AMBER;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(PAD, GRID_TOP - 8, REF_W - PAD * 2, GRID_BOTTOM - GRID_TOP + 8);
+  ctx.textAlign = "center";
+  ctx.fillStyle = AMBER;
+  ctx.font = "bold 38px monospace";
+  const records = plural(rows.length, "ЗАПИСЬ", "ЗАПИСИ", "ЗАПИСЕЙ");
+  ctx.fillText(`СКЛЕИТЬ ${rows.length} ${records} В ОДНУ?`, REF_W / 2, GRID_TOP + 36);
+  const gap = 12;
+  const size = Math.min(PHOTO, Math.floor((REF_W - PAD * 4 - gap * (rows.length - 1)) / Math.max(1, rows.length)));
+  const rowWidth = rows.length * size + (rows.length - 1) * gap;
+  const top = GRID_TOP + 76;
+  rows.forEach((row, index) => {
+    const x = (REF_W - rowWidth) / 2 + index * (size + gap);
+    const photo = state.photos.get(row.id);
+    const target = plan !== null && row.id === plan.targetId;
+    ctx.strokeStyle = target ? AMBER : CYAN;
+    ctx.lineWidth = target ? 6 : 2;
+    ctx.strokeRect(x - 3, top - 3, size + 6, size + 6);
+    if (photo) {
+      drawCover(ctx, photo, x, top, size);
+    } else {
+      ctx.fillStyle = "#04140d";
+      ctx.fillRect(x, top, size, size);
+    }
+    ctx.fillStyle = row.name ? FG : WHITE;
+    ctx.font = `${size >= 120 ? 20 : 16}px monospace`;
+    ctx.fillText(faceCaption(row, nowMs).title, x + size / 2, top + size + 22, size + gap);
+    if (target) {
+      ctx.fillStyle = AMBER;
+      ctx.font = "bold 18px monospace";
+      ctx.fillText("ОСТАНЕТСЯ", x + size / 2, top + size + 46, size + gap);
+    }
+  });
+  const target = plan ? rows.find((row) => row.id === plan.targetId) : undefined;
+  const textTop = top + size + 92;
+  ctx.fillStyle = FG;
+  ctx.font = "bold 30px monospace";
+  const keeps = target ? faceCaption(target, nowMs).title : "?";
+  ctx.fillText(`останется: ${keeps}`, REF_W / 2, textTop, REF_W - PAD * 4);
+  ctx.fillStyle = WHITE;
+  ctx.font = "22px monospace";
+  ctx.fillText("встречи, снимки и голос перейдут к ней; бэкап записей — на роботе", REF_W / 2, textTop + 38);
+  if (state.merging) {
+    ctx.fillStyle = AMBER;
+    ctx.fillText("склеиваю — служба лиц на роботе…", REF_W / 2, textTop + 74);
+  } else if (plan && plan.names.length > 1) {
+    ctx.fillStyle = AMBER;
+    ctx.fillText(`имена разные (${plan.names.join(", ")}) — «ИМЯ ▸» выбирает, какое оставить`, REF_W / 2, textTop + 74,
+      REF_W - PAD * 4);
+  }
+}
+
+function drawScreen(ctx: CanvasRenderingContext2D, state: PanelState, nowMs: number): void {
   ctx.save();
   ctx.scale(SCALE, SCALE);
   ctx.fillStyle = BG;
@@ -242,28 +444,41 @@ function drawScreen(ctx: CanvasRenderingContext2D, state: PanelState, pageCount:
   ctx.fillStyle = CYAN;
   ctx.font = "bold 34px monospace";
   ctx.fillText("ЛИЦА", headLeft, 44);
-  ctx.fillStyle = state.list && !state.list.ok ? AMBER : WHITE;
+  const noteWarns = state.note !== null && state.note.warn && nowMs < state.note.untilMs;
+  const warn = state.confirm !== null || (state.list !== null && !state.list.ok) || noteWarns;
+  ctx.fillStyle = warn ? AMBER : WHITE;
   ctx.font = "26px monospace";
-  ctx.fillText(statusLine(state), headLeft + 120, 44, REF_W - headLeft * 2 - 120);
-  const people = state.list && state.list.ok ? facesOnPage(state.list.people, state.page) : [];
-  const cellW = (REF_W - PAD * 2) / COLS;
-  const cellH = (GRID_BOTTOM - GRID_TOP) / ROWS;
-  people.forEach((row, index) => {
-    const x = PAD + (index % COLS) * cellW;
-    const y = GRID_TOP + Math.floor(index / COLS) * cellH;
-    drawCell(ctx, row, state.photos.get(row.id), x, y, cellW, nowMs);
-  });
-  ctx.textAlign = "left";
-  ctx.fillStyle = GREY;
-  ctx.font = "22px monospace";
-  const pages = pageCount > 1 ? `стр. ${state.page + 1}/${pageCount} · ` : "";
-  ctx.fillText(`${pages}данные — у робота (служба лиц), как в Telegram`, PAD, REF_H - 34);
+  ctx.fillText(statusLine(state, nowMs), headLeft + 120, 44, REF_W - headLeft * 2 - 120);
+  const hint = hintLine(state);
+  if (hint) {
+    ctx.textAlign = "center";
+    ctx.fillStyle = state.pagingStop !== null ? AMBER : GREY;
+    ctx.font = "22px monospace";
+    ctx.fillText(hint, REF_W / 2, HINT_Y, REF_W - PAD * 2);
+  }
+  if (state.confirm) {
+    drawConfirm(ctx, state, nowMs);
+  } else {
+    const people = state.list && state.list.ok ? facesOnPage(state.list.people, state.page) : [];
+    people.forEach((row, index) => {
+      const x = PAD + (index % COLS) * CELL_W;
+      const y = GRID_TOP + Math.floor(index / COLS) * CELL_H;
+      drawCell(ctx, row, state.photos.get(row.id), x, y, state.selected.has(row.id), nowMs);
+    });
+    if (people.length === 0 && state.pendingOffset !== null) {
+      ctx.textAlign = "center";
+      ctx.fillStyle = WHITE;
+      ctx.font = "26px monospace";
+      ctx.fillText("спрашиваю у робота следующие…", REF_W / 2, (GRID_TOP + GRID_BOTTOM) / 2);
+    }
+  }
   ctx.restore();
 }
 
 export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
   const group = new THREE.Group();
   group.name = "faces";
+  const { width: W, height: H } = opts.size;
 
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(REF_W * SCALE);
@@ -275,102 +490,346 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
     new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide, toneMapped: false })
   );
   mesh.name = "faces_panel";
-  mesh.scale.set(opts.size.width, opts.size.height, 1);
+  mesh.scale.set(W, H, 1);
   mesh.position.z = COVER_Z;
   mesh.visible = false;
   group.add(mesh);
 
+  const outerX = W / 2 - TAB_W_M / 2 - TAB_MARGIN_M;
+  // Четыре кнопки низа — с равными промежутками: внутренние на трети от края до края внешних.
+  const innerX = outerX / 3;
+  const topY = H / 2 - TAB_H_M / 2 - TAB_MARGIN_M;
+  const bottomY = -topY;
+  const place = (item: Button, x: number, y: number): THREE.Mesh => {
+    item.mesh.position.set(x, y, TAB_Z);
+    item.mesh.visible = false;
+    group.add(item.mesh);
+    return item.mesh;
+  };
+
   // Вкладка — правый верхний угол крыла: у «ГОЛОВЫ» вкладка в левом, они не спорят за луч.
   const tab = button(TAB_W_M, TAB_H_M, FACES_TOGGLE_TARGET_ID);
-  tab.mesh.position.set(
-    opts.size.width / 2 - TAB_W_M / 2 - TAB_MARGIN_M,
-    opts.size.height / 2 - TAB_H_M / 2 - TAB_MARGIN_M,
-    TAB_Z
-  );
-  group.add(tab.mesh);
+  place(tab, outerX, topY).visible = true;
   tab.draw("ЛИЦА ▸");
-
-  const next = button(TAB_W_M, TAB_H_M, FACES_NEXT_TARGET_ID);
-  next.mesh.position.set(
-    opts.size.width / 2 - TAB_W_M / 2 - TAB_MARGIN_M,
-    -(opts.size.height / 2 - TAB_H_M / 2 - TAB_MARGIN_M),
-    TAB_Z
-  );
-  next.mesh.visible = false;
-  group.add(next.mesh);
-
   // «ВСЯ БАЗА ▸» — левый верхний угол, ровно поверх вкладки «ГОЛОВЫ»: открытый экран её закрывает, и луч не должен
   // попасть в неё сквозь экран.
   const filterButton = button(TAB_W_M, TAB_H_M, FACES_FILTER_TARGET_ID);
-  filterButton.mesh.position.set(
-    -(opts.size.width / 2 - TAB_W_M / 2 - TAB_MARGIN_M),
-    opts.size.height / 2 - TAB_H_M / 2 - TAB_MARGIN_M,
-    TAB_Z
-  );
-  filterButton.mesh.visible = false;
-  group.add(filterButton.mesh);
+  place(filterButton, -outerX, topY);
+  const prev = button(TAB_W_M, TAB_H_M, FACES_PREV_TARGET_ID);
+  place(prev, -outerX, bottomY);
+  const clearButton = button(TAB_W_M, TAB_H_M, FACES_CLEAR_TARGET_ID);
+  place(clearButton, -innerX, bottomY);
+  const mergeButton = button(TAB_W_M, TAB_H_M, FACES_MERGE_TARGET_ID, AMBER);
+  place(mergeButton, innerX, bottomY);
+  const next = button(TAB_W_M, TAB_H_M, FACES_NEXT_TARGET_ID);
+  place(next, outerX, bottomY);
+  // Вопрос: «ДА» — слева (где «◀ НАЗАД»), «НЕТ» — где «ОДИН ЧЕЛОВЕК»: двойное нажатие отменяет, а не склеивает.
+  const yesButton = button(TAB_W_M, TAB_H_M, FACES_YES_TARGET_ID, AMBER);
+  place(yesButton, -outerX, bottomY);
+  const nameButton = button(TAB_W_M, TAB_H_M, FACES_NAME_TARGET_ID);
+  place(nameButton, -innerX, bottomY);
+  const noButton = button(TAB_W_M, TAB_H_M, FACES_NO_TARGET_ID);
+  place(noButton, innerX, bottomY);
+  yesButton.draw("ДА, СКЛЕИТЬ");
+  noButton.draw("НЕТ");
+  clearButton.draw("СБРОС ✕");
+  prev.draw("◀ НАЗАД");
 
-  const state: PanelState = { list: null, loading: false, page: 0, photos: new Map() };
+  // Ячейки сетки — цели луча без рисования (`visible: false` у материала: луч three.js его не проверяет); рамку
+  // наведения мостик рисует по их размеру.
+  const hitMaterial = new THREE.MeshBasicMaterial({ visible: false });
+  const cellGeometry = new THREE.PlaneGeometry((CELL_W / REF_W) * W, (CELL_H / REF_H) * H);
+  const cells = Array.from({ length: FACES_PER_PAGE }, (_, index) => {
+    const cell = new THREE.Mesh(cellGeometry, hitMaterial);
+    cell.name = `${FACES_CELL_TARGET_PREFIX}${index}`;
+    const cx = PAD + (index % COLS) * CELL_W + CELL_W / 2;
+    const cy = GRID_TOP - 8 + Math.floor(index / COLS) * CELL_H + CELL_H / 2;
+    cell.position.set((cx / REF_W - 0.5) * W, (0.5 - cy / REF_H) * H, CELL_Z);
+    cell.visible = false;
+    group.add(cell);
+    return cell;
+  });
+
+  const state: PanelState = {
+    list: null,
+    loading: false,
+    page: 0,
+    photos: new Map(),
+    pendingOffset: null,
+    pagingStop: null,
+    selected: new Map(),
+    confirm: null,
+    merging: null,
+    note: null
+  };
   let onRequest = opts.onRequest;
   let onPage = opts.onPage;
+  let onMerge = opts.onMerge;
   let filter: FacesFilter = "today";
   let opened = false;
   let dirty = false;
   let lastDrawMs = -Infinity;
 
-  const pageCount = (): number => (state.list && state.list.ok ? facePageCount(state.list.people.length) : 1);
+  const pageCount = (): number => facePageCount(knownRows(state));
+  const pageRows = (): FaceRow[] => (state.list && state.list.ok ? facesOnPage(state.list.people, state.page) : []);
 
   function redraw(nowMs: number): void {
     dirty = false;
     lastDrawMs = nowMs;
     if (!ctx) return;
-    drawScreen(ctx, state, pageCount(), Date.now());
+    drawScreen(ctx, state, Date.now());
     markTextureDirty(texture);
   }
 
   function sync(): void {
+    const asking = opened && state.confirm !== null;
+    const browsing = opened && !asking;
     mesh.visible = opened;
     tab.draw(opened ? "✕ ЛИЦА" : "ЛИЦА ▸");
-    filterButton.mesh.visible = opened;
+    filterButton.mesh.visible = browsing;
     filterButton.draw(filter === "today" ? "ВСЯ БАЗА ▸" : "◂ СЕГОДНЯ");
     const pages = pageCount();
-    next.mesh.visible = opened && pages > 1;
-    if (pages > 1) next.draw(state.page === pages - 1 ? "↺ В НАЧАЛО" : "ДАЛЕЕ ▶");
+    prev.mesh.visible = browsing && pages > 1;
+    next.mesh.visible = browsing && pages > 1;
+    if (pages > 1) next.draw(state.page >= pages - 1 ? "↺ В НАЧАЛО" : "ДАЛЕЕ ▶");
+    clearButton.mesh.visible = browsing && state.selected.size > 0;
+    mergeButton.mesh.visible = browsing && state.selected.size >= 2;
+    mergeButton.draw(`ОДИН ЧЕЛОВЕК (${state.selected.size})`);
+    const rows = pageRows();
+    cells.forEach((cell, index) => {
+      cell.visible = browsing && index < rows.length;
+    });
+    const plan = asking ? currentPlan(state) : null;
+    yesButton.mesh.visible = asking && state.merging === null && plan !== null;
+    noButton.mesh.visible = asking && state.merging === null;
+    nameButton.mesh.visible = asking && state.merging === null && plan !== null && plan.names.length > 1;
+    if (plan && plan.name) nameButton.draw(`ИМЯ: ${plan.name} ▸`);
     if (opened) redraw(performance.now());
   }
 
   function askPhotos(): void {
     if (!state.list || !state.list.ok) return;
-    const ids = facesOnPage(state.list.people, state.page)
+    const ids = pageRows()
       .filter((row) => row.hasSnapshot && !state.photos.has(row.id))
       .map((row) => row.id);
     if (ids.length > 0) onPage?.(ids);
+  }
+
+  /** Строк загружено меньше, чем нужно этой и следующей странице, — попросить следующие 30 у владельца. */
+  function ensureRows(): void {
+    const list = state.list;
+    if (!opened || !list || state.pendingOffset !== null || state.pagingStop !== null || !pageable(list, state)) return;
+    const needed = Math.min(list.total, (state.page + 2) * FACES_PER_PAGE);
+    if (list.people.length >= needed) return;
+    state.pendingOffset = list.people.length;
+    onRequest?.(list.filter as FacesFilter, list.people.length);
+  }
+
+  function note(textLine: string, warn: boolean): void {
+    state.note = { text: textLine, warn, untilMs: Date.now() + FACES_NOTE_MS };
+  }
+
+  function requestFirstPage(): void {
+    state.list = null;
+    state.loading = true;
+    state.page = 0;
+    state.pendingOffset = null;
+    state.pagingStop = null;
+    sync();
+    onRequest?.(filter, 0);
   }
 
   function open(): void {
     if (opened) return;
     opened = true;
     sync();
-    onRequest?.(filter);
+    onRequest?.(filter, 0);
   }
 
   function close(): void {
     if (!opened) return;
     opened = false;
+    state.selected.clear();
+    state.confirm = null;
     sync();
   }
+
+  function turnPage(step: number): void {
+    const pages = pageCount();
+    if (!opened || pages <= 1) return;
+    if (state.pagingStop?.retry) {
+      // Страница не пришла из-за связи: листание спрашивает снова; пустую страницу не пропускаем.
+      state.pagingStop = null;
+      if (pageRows().length === 0) {
+        sync();
+        ensureRows();
+        return;
+      }
+    }
+    state.page = (state.page + step + pages) % pages;
+    sync();
+    askPhotos();
+    ensureRows();
+  }
+
+  function toggleCell(index: number): void {
+    const row = pageRows()[index];
+    if (!row) return;
+    if (state.selected.has(row.id)) {
+      state.selected.delete(row.id);
+    } else if (state.selected.size >= MERGE_MAX_SELECTED) {
+      note(`за раз — не больше ${MERGE_MAX_SELECTED}`, true);
+    } else {
+      state.selected.set(row.id, row);
+    }
+    sync();
+  }
+
+  function confirmMerge(): void {
+    const plan = currentPlan(state);
+    if (!state.confirm || state.merging || plan === null) return;
+    state.merging = plan;
+    sync();
+    onMerge?.(plan.targetId, plan.sourceIds);
+  }
+
+  function cycleName(): void {
+    const plan = currentPlan(state);
+    if (!state.confirm || state.merging || plan === null || plan.names.length < 2) return;
+    const at = plan.names.findIndex((name) => name === plan.name);
+    state.confirm = { chosenName: plan.names[(at + 1) % plan.names.length] };
+    sync();
+  }
+
+  function setList(list: FaceList): void {
+    const loaded = state.list;
+    if (list.offset > 0) {
+      // Страница владельца: дописать к загруженным. Чужая (устаревшая: сменили фильтр) — мимо.
+      if (state.pendingOffset !== list.offset || !loaded || !loaded.ok || loaded.filter !== list.filter) return;
+      state.pendingOffset = null;
+      if (list.ok) {
+        const before = loaded.people.length;
+        state.list = appendFacePage(loaded, list);
+        if (state.list.people.length === before) state.pagingStop = { words: "робот не дал новых строк", retry: false };
+      } else if (list.reason === "bad_filter") {
+        state.pagingStop = { words: "служба лиц на роботе ещё без страниц", retry: false };
+      } else {
+        state.pagingStop = { words: faceReasonWords(list.reason), retry: true };
+      }
+      sync();
+      askPhotos();
+      ensureRows();
+      return;
+    }
+    state.list = list;
+    state.loading = false;
+    state.page = 0;
+    state.pendingOffset = null;
+    state.pagingStop = null;
+    sync();
+    if (opened) {
+      askPhotos();
+      ensureRows();
+    }
+  }
+
+  function setMergeResult(result: FaceMergeResult): void {
+    const plan = state.merging;
+    if (!plan || plan.targetId !== result.targetId) return;
+    state.merging = null;
+    state.confirm = null;
+    if (result.ok) {
+      const target = state.selected.get(plan.targetId);
+      if (state.list) state.list = applyFaceMerge(state.list, result, plan);
+      for (const id of [plan.targetId, ...plan.sourceIds]) state.photos.delete(id);
+      state.selected.clear();
+      state.page = Math.min(state.page, pageCount() - 1);
+      const keeps = result.name ?? (target ? faceCaption(target, Date.now()).title : plan.targetId);
+      note(`СКЛЕЕНО: ${result.merged + 1} → ${keeps}`, false);
+      sync();
+      askPhotos();
+      ensureRows();
+      return;
+    }
+    if (result.reason === "timeout") {
+      // Служба могла склеить и не успеть ответить: список — заново, отметки сняты (их записи могли исчезнуть).
+      state.selected.clear();
+      note("служба лиц не ответила вовремя — список обновлён, проверь", true);
+      requestFirstPage();
+      return;
+    }
+    note(`НЕ СКЛЕИЛ: ${faceReasonWords(result.reason)}`, true);
+    sync();
+  }
+
+  function selectBrowsing(id: string): boolean {
+    if (id === FACES_FILTER_TARGET_ID) {
+      filter = filter === "today" ? "all" : "today";
+      requestFirstPage();
+      return true;
+    }
+    if (id === FACES_NEXT_TARGET_ID || id === FACES_PREV_TARGET_ID) {
+      turnPage(id === FACES_NEXT_TARGET_ID ? 1 : -1);
+      return true;
+    }
+    if (id === FACES_CLEAR_TARGET_ID) {
+      state.selected.clear();
+      sync();
+      return true;
+    }
+    if (id === FACES_MERGE_TARGET_ID) {
+      if (state.selected.size >= 2) {
+        state.confirm = { chosenName: null };
+        sync();
+      }
+      return true;
+    }
+    if (id.startsWith(FACES_CELL_TARGET_PREFIX)) {
+      toggleCell(Number(id.slice(FACES_CELL_TARGET_PREFIX.length)));
+      return true;
+    }
+    return false;
+  }
+
+  function selectAsking(id: string): boolean {
+    if (id === FACES_YES_TARGET_ID) confirmMerge();
+    else if (id === FACES_NAME_TARGET_ID) cycleName();
+    else if (id === FACES_NO_TARGET_ID) {
+      if (!state.merging) {
+        state.confirm = null;
+        sync();
+      }
+    } else return false;
+    return true;
+  }
+
+  const allTargets: Array<{ id: string; object: THREE.Object3D }> = [
+    { id: FACES_TOGGLE_TARGET_ID, object: tab.mesh },
+    { id: FACES_NEXT_TARGET_ID, object: next.mesh },
+    { id: FACES_PREV_TARGET_ID, object: prev.mesh },
+    { id: FACES_FILTER_TARGET_ID, object: filterButton.mesh },
+    { id: FACES_CLEAR_TARGET_ID, object: clearButton.mesh },
+    { id: FACES_MERGE_TARGET_ID, object: mergeButton.mesh },
+    { id: FACES_YES_TARGET_ID, object: yesButton.mesh },
+    { id: FACES_NO_TARGET_ID, object: noButton.mesh },
+    { id: FACES_NAME_TARGET_ID, object: nameButton.mesh },
+    ...cells.map((cell) => ({ id: cell.name, object: cell as THREE.Object3D }))
+  ];
 
   return {
     object: group,
     mesh,
     tab: tab.mesh,
     next: next.mesh,
+    prev: prev.mesh,
     filterButton: filterButton.mesh,
-    targets: () => [
-      { id: FACES_TOGGLE_TARGET_ID, object: tab.mesh },
-      { id: FACES_NEXT_TARGET_ID, object: next.mesh },
-      { id: FACES_FILTER_TARGET_ID, object: filterButton.mesh }
-    ],
+    clearButton: clearButton.mesh,
+    mergeButton: mergeButton.mesh,
+    yesButton: yesButton.mesh,
+    noButton: noButton.mesh,
+    nameButton: nameButton.mesh,
+    cells,
+    targets: () => allTargets,
     open,
     close,
     isOpen: () => opened,
@@ -378,29 +837,22 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
       state.loading = true;
       if (opened) sync();
     },
-    setList(list: FaceList): void {
-      state.list = list;
-      state.loading = false;
-      state.page = 0;
-      sync();
-      if (opened) askPhotos();
-    },
+    setList,
     present(list: FaceList): void {
       filter = list.filter === "today" ? "today" : "all";
       opened = true;
-      state.list = list;
-      state.loading = false;
-      state.page = 0;
-      sync();
-      askPhotos();
+      state.confirm = null;
+      setList({ ...list, offset: 0 });
     },
     setPhoto(id: string, image: CanvasImageSource | null): void {
       state.photos.set(id, image);
       dirty = opened;
     },
+    setMergeResult,
     bind(handlers): void {
       onRequest = handlers.onRequest;
       onPage = handlers.onPage;
+      onMerge = handlers.onMerge;
     },
     select(id: string): boolean {
       if (id === FACES_TOGGLE_TARGET_ID) {
@@ -408,44 +860,37 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
         else open();
         return true;
       }
-      if (id === FACES_FILTER_TARGET_ID) {
-        if (opened) {
-          filter = filter === "today" ? "all" : "today";
-          state.list = null;
-          state.loading = true;
-          state.page = 0;
-          sync();
-          onRequest?.(filter);
-        }
-        return true;
-      }
-      if (id !== FACES_NEXT_TARGET_ID) return false;
-      const pages = pageCount();
-      if (opened && pages > 1) {
-        state.page = (state.page + 1) % pages;
-        sync();
-        askPhotos();
-      }
-      return true;
+      if (!id.startsWith("faces:")) return false;
+      if (!opened) return true;
+      return state.confirm ? selectAsking(id) || true : selectBrowsing(id) || true;
     },
     tick(nowMs: number): void {
+      if (state.note && Date.now() >= state.note.untilMs) {
+        state.note = null;
+        dirty = opened;
+      }
       if (dirty && opened && nowMs - lastDrawMs >= REDRAW_MIN_MS) redraw(nowMs);
     },
     view: () => ({
-      status: statusLine(state),
-      titles:
-        state.list && state.list.ok
-          ? facesOnPage(state.list.people, state.page).map((row) => faceCaption(row, Date.now()).title)
-          : [],
+      status: statusLine(state, Date.now()),
+      hint: hintLine(state),
+      titles: pageRows().map((row) => faceCaption(row, Date.now()).title),
       page: state.page,
-      pageCount: pageCount()
+      pageCount: pageCount(),
+      selected: [...state.selected.keys()],
+      confirming: state.confirm !== null,
+      plan: state.confirm ? currentPlan(state) : null
     }),
     dispose(): void {
-      for (const item of [mesh, tab.mesh, next.mesh, filterButton.mesh]) {
+      const cellObjects = new Set<THREE.Object3D>(cells);
+      for (const item of [mesh, ...allTargets.map((target) => target.object as THREE.Mesh)]) {
+        if (cellObjects.has(item)) continue;
         (item.material as THREE.MeshBasicMaterial).map?.dispose();
         (item.material as THREE.Material).dispose();
         item.geometry.dispose();
       }
+      hitMaterial.dispose();
+      cellGeometry.dispose();
     }
   };
 }
