@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+"""follow.py - тул ``follow_person``: ехать за человеком, пока не скажут «стой» или он не пропадёт (#6036).
+
+Слово владельца 16.12.2026: «фичу фоллоу - если человек возьмёт жёлтый мяч и пойдёт, чтобы робот ехал за ним, ну или за
+человеком целиком»; 17:14Z: «не только за мячом, за объектом в общем». Первая часть - человек; предметы - когда детектор
+станет давать им точку (``OBSERVATION_CLASSES``, ADR-0130 §2.2).
+
+Как едет. Кого и где - как подъезд (``tools.approach``: имя или ближайший, глубина, а без неё бокс + лидар). Дальше одна
+цель ``NavigateToPose`` с деревом ``follow_person.xml`` (``docker/main/config/nav2/behavior_trees``): путь к свежей цели
+2 раза в секунду, ``FollowPath`` без конца. Тул 4 раза в секунду находит человека в новых кадрах (``core.follow``)
+и шлёт цель в тему ``goal_update`` (``GoalUpdater`` Nav2): точка за дистанцию до человека, курсом на него. Конец:
+* «стой» / ``stop_navigation`` / кнопка - цель снята (CANCELED) - исход ``stopped``, успех;
+* человека не видно дольше ``core.follow.LOST_S`` - цель снимает тул, контроллер гасится - исход ``follow_lost``;
+* срок :data:`FOLLOW_MAX_S` - так же, исход ``timeout``;
+* Nav2 отказал (путь перекрыт) - исход Nav2; цель сняла следующая команда - ``preempted``, молча.
+
+Подписки (кадры зрения, лидар) и слушатель TF живут только пока едем (:class:`FollowFeed`).
+"""
+
+from __future__ import annotations
+
+import collections
+import math
+import threading
+import time
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+
+from rob_box_dialog import knowledge as kn
+
+from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, shared_publisher, wait_future
+from ..core import action_outcome as ao
+from ..core import approach as ap
+from ..core import follow as fl
+from ..map_pose import BASE_FRAME, MAP_FRAME, MapPose, POSE_STATUS_OK, OnDemandTf
+from . import approach as approach_tools
+from .navigation import _GOAL_LEDGER, _nav_failure, _preempted_by, _with_target
+
+#: Тема ``GoalUpdater`` (``goal_updater_topic`` bt_navigator, по умолчанию ``goal_update``).
+GOAL_UPDATE_TOPIC = "/goal_update"
+#: Дерево слежения внутри контейнера nav2 (``./config:/config`` в ``docker/main/docker-compose.yaml``).
+FOLLOW_TREE = "/config/nav2/behavior_trees/follow_person.xml"
+#: Как часто тул ищет человека в новых кадрах и обновляет цель, с.
+UPDATE_PERIOD_S = 0.25
+#: Дольше за человеком не едем без новой команды, с.
+FOLLOW_MAX_S = 600.0
+#: Сколько ждать позу робота у слушателя TF слежения на шаге, с.
+POSE_WAIT_S = 0.2
+#: Сколько ждать приёма цели Nav2, с (как у поездки: ``navigation._GOAL_ACCEPT_TIMEOUT_SEC``).
+GOAL_ACCEPT_TIMEOUT_S = 10.0
+#: Последних кадров в буфере между шагами: 5 кадров в секунду на узел зрения, два узла.
+FEED_DEPTH = 64
+#: Строка журнала о слежении (где робот, человек, цель) - не чаще, с.
+LOG_PERIOD_S = 1.0
+
+# Исходы слежения (поле ``outcome``); отказы до старта - те же, что у подъезда (``kn.APPROACH_*``).
+FOLLOW_STOPPED = "stopped"
+FOLLOW_LOST = "follow_lost"
+FOLLOW_TIMEOUT = "timeout"
+
+#: ``исход -> (ошибка для журнала, подсказка модели)``.
+FOLLOW_MESSAGES: Dict[str, Tuple[str, str]] = {
+    FOLLOW_STOPPED: ("", "Остановился, больше не еду за {target}"),
+    FOLLOW_LOST: ("Человек пропал из кадра дольше {lost:.1f} с", "Потерял из виду: {target}"),
+    FOLLOW_TIMEOUT: ("Слежение дольше {limit:.0f} с", "Еду за {target} слишком долго - остановился"),
+}
+
+
+def _follow_result(kind: str, target: str, **data: Any) -> MCPToolResult:
+    error, message = FOLLOW_MESSAGES[kind]
+    fields = {kn.NAV_OUTCOME_FIELD: kind, kn.NAV_TARGET_FIELD: target, **data}
+    if kind != FOLLOW_STOPPED:
+        fields["reason"] = kind
+    return MCPToolResult(
+        success=kind == FOLLOW_STOPPED,
+        error=error.format(lost=fl.LOST_S, limit=FOLLOW_MAX_S) or None,
+        message=message.format(target=target),
+        data=fields,
+    )
+
+
+# ============================================================
+# Подписки на время слежения
+# ============================================================
+
+
+class FollowFeed:
+    """Кадры зрения, лидар и слушатель TF - пока едем за человеком; ``close`` снимает всё."""
+
+    def __init__(self, node: Any) -> None:
+        from rclpy.qos import qos_profile_sensor_data  # noqa: PLC0415 - лениво: модуль импортируется в CI без ROS
+        from rob_box_perception_msgs.msg import Observation  # noqa: PLC0415
+        from sensor_msgs.msg import LaserScan  # noqa: PLC0415
+
+        self._node = node
+        self._lock = threading.Lock()
+        self._sightings: Deque[ap.Sighting] = collections.deque(maxlen=FEED_DEPTH)
+        self._scan: Optional[ap.Scan] = None
+        self._static: Dict[str, Any] = {}
+        #: Сколько пришло и сколько обратных вызовов упало - в данные исхода (почему потеряли человека).
+        self.counts = collections.Counter(observations=0, scans=0, callback_errors=0)
+        self._tf = OnDemandTf(node)
+        self._subscriptions = [
+            node.create_subscription(Observation, approach_tools.OBSERVATIONS_TOPIC, self._on_observation,
+                                     qos_profile_sensor_data),
+            node.create_subscription(LaserScan, approach_tools.SCAN_TOPIC, self._on_scan, qos_profile_sensor_data),
+        ]
+
+    def _on_observation(self, message: Any) -> None:
+        # Исключение в обратном вызове поднялось бы в исполнитель и остановило бы узел (mcp_server ловит только
+        # снятые на ходу подписки, #5631): кадр, который не разобрался, - строка в счётчике, а не падение сервера.
+        try:
+            sighting = approach_tools.sighting_from_message(message)
+        except Exception:  # noqa: BLE001
+            self.counts["callback_errors"] += 1
+            return
+        with self._lock:
+            self._sightings.append(sighting)
+            self.counts["observations"] += 1
+
+    def _on_scan(self, message: Any) -> None:
+        try:
+            scan = approach_tools.scan_from_message(message)
+        except Exception:  # noqa: BLE001
+            self.counts["callback_errors"] += 1
+            return
+        with self._lock:
+            self._scan = scan
+            self.counts["scans"] += 1
+
+    def drain(self) -> List[ap.Sighting]:
+        """Кадры, пришедшие с прошлого вызова."""
+        with self._lock:
+            sightings = list(self._sightings)
+            self._sightings.clear()
+        return sightings
+
+    def scan(self) -> Optional[ap.Scan]:
+        with self._lock:
+            return self._scan
+
+    def robot_pose(self) -> MapPose:
+        """Поза робота в карте сейчас; нет трансформа - отказ со статусом (как ``MapPoseSource``)."""
+        try:
+            transform = self._tf.latest(MAP_FRAME, BASE_FRAME, POSE_WAIT_S)
+        except Exception as exc:  # noqa: BLE001 - нет позы = шаг без цели, а не падение тула
+            return MapPose("no_transform", MAP_FRAME, detail=str(exc))
+        x, y, _z = transform.translation
+        return MapPose(POSE_STATUS_OK, MAP_FRAME, x=float(x), y=float(y), theta=transform.yaw)
+
+    def static(self, source: str) -> Optional[Any]:
+        """Неподвижный трансформ база ← ``source`` (камера, лидар): запрашивается один раз."""
+        if source not in self._static:
+            try:
+                self._static[source] = self._tf.latest(BASE_FRAME, source, approach_tools.TF_WAIT_S)
+            except Exception:  # noqa: BLE001 - нет трансформа: без глубины точку не посчитать
+                return None
+        return self._static[source]
+
+    def close(self) -> None:
+        for subscription in self._subscriptions:
+            self._node.destroy_subscription(subscription)
+        self._subscriptions = []
+        self._tf.close()
+
+
+# ============================================================
+# FollowPersonTool
+# ============================================================
+
+
+class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
+    """Ехать за человеком, держа дистанцию, пока не скажут «стой» или он не пропадёт из кадра.
+
+    Поиск человека и точка - от подъезда (наследование). ``MCPTool`` в базах и свойства каталога в теле класса -
+    для генератора каталога (tools/gen_tool_catalog.py читает исходник, наследованное он не видит).
+    """
+
+    event_source = "action:/navigate_to_pose"
+
+    def __init__(self, node: Any, pose_source=None, people_call=None, sensors=None,
+                 open_feed: Optional[Callable[[], Any]] = None, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+        super().__init__(node, pose_source, people_call, sensors)
+        self._open_feed = open_feed if open_feed is not None else (lambda: FollowFeed(node))
+        self._clock = clock
+        self._sleep = sleep
+        self._camera: Optional[ap.Intrinsics] = None
+
+    @property
+    def name(self) -> str:
+        return "follow_person"
+
+    @property
+    def description(self) -> str:
+        return (
+            "Ехать за человеком, которого робот видит передней камерой, держа дистанцию, пока не скажут «стой» или "
+            "человек не пропадёт из кадра. Звать на «за мной», «иди за мной», «езжай за Машей». name - имя или кличка "
+            "знакомого в именительном падеже; «за мной» - без имени: ближайший в кадре."
+        )
+
+    @property
+    def parameters(self) -> List[MCPToolParameter]:
+        return [
+            MCPToolParameter(
+                name="name",
+                type="string",
+                description=(
+                    "Имя или кличка знакомого человека в именительном падеже. Пусто - ближайший человек в кадре."
+                ),
+                required=False,
+                default="",
+            ),
+            # Числа - литералами: каталог тулов строится разбором исходника; равенство константам - тест #6036.
+            MCPToolParameter(
+                name="distance",
+                type="number",
+                description="На каком расстоянии держаться за человеком, м (по умолчанию 1.2).",
+                required=False,
+                default=1.2,
+                minimum=0.9,
+                maximum=3.0,
+            ),
+        ]
+
+    @property
+    def slice(self) -> str:
+        return "personality"
+
+    @property
+    def execution_type(self) -> ToolExecutionType:
+        return ToolExecutionType.LONG
+
+    @property
+    def llm_visible(self) -> bool:
+        # Пока ядро диалога не знает тул (класс, обещание «Иду за тобой», поздний итог), модели его не показываем и на
+        # сервере не регистрируем - как подъезд до 0.7.102 (#6044).
+        return False
+
+    def execute(self, name: str = "", distance: float = ap.STOP_DISTANCE_M) -> MCPToolResult:
+        said = (name or "").strip()
+        target = said or approach_tools.PERSON_WORD
+        stop_m = ap.clamp_stop_distance(distance)
+        self.log_info(f"Слежение: {target}, дистанция {stop_m:.1f} м")
+        refusal = approach_tools._lock_refusal(self, f"Слежение ({target}) не начато")
+        if refusal is not None:
+            return _with_target(refusal, target)
+        found = self._find(said, target)
+        if isinstance(found, MCPToolResult):
+            return found
+        sighting, person_name, sightings = found
+        located = self._locate(sighting, target, sightings)
+        if isinstance(located, MCPToolResult):
+            return located
+        pose, person, _source = located
+        feed = self._open_feed()
+        try:
+            result = self._follow(feed, pose, fl.Track(person, sighting.stamp, self._clock(),
+                                                       candidate_id=sighting.candidate_id), stop_m, target)
+        finally:
+            feed.close()
+        feed_counts = getattr(feed, "counts", None)
+        if feed_counts is not None and result.data is not None:
+            result.data.setdefault("follow_counts", {}).update(dict(feed_counts))
+        return _with_target(result, target, **{kn.APPROACH_NAME_FIELD: person_name})
+
+    # ------------------------------------------------------------------ цель Nav2
+
+    def _goal_message(self, plan: ap.ApproachPlan, frame_id: str):
+        from geometry_msgs.msg import PoseStamped  # noqa: PLC0415 - ROS-типы только в рантайме ноды
+
+        pose = PoseStamped()
+        pose.header.frame_id = frame_id
+        pose.header.stamp = self.node.get_clock().now().to_msg()
+        pose.pose.position.x, pose.pose.position.y = float(plan.goal[0]), float(plan.goal[1])
+        pose.pose.orientation.z = math.sin(plan.heading / 2.0)
+        pose.pose.orientation.w = math.cos(plan.heading / 2.0)
+        return pose
+
+    def _start(self, plan: ap.ApproachPlan, frame_id: str):
+        """Цель слежения в Nav2: ``(метка, goal_handle, будущее итога)`` или отказ."""
+        from nav2_msgs.action import NavigateToPose  # noqa: PLC0415
+
+        if not self.nav_client.wait_for_server(timeout_sec=1.0):
+            return _nav_failure(ao.NAV_SERVER_UNAVAILABLE)
+        goal = NavigateToPose.Goal()
+        goal.pose = self._goal_message(plan, frame_id)
+        goal.behavior_tree = FOLLOW_TREE
+        mark = _GOAL_LEDGER.sent()
+        future = self.nav_client.send_goal_async(goal)
+        accepted = wait_future(future, timeout_sec=GOAL_ACCEPT_TIMEOUT_S) and future.result() is not None
+        handle = future.result() if accepted else None
+        if handle is None or not handle.accepted:
+            _GOAL_LEDGER.withdrawn(mark)
+            _GOAL_LEDGER.closed(mark)
+            if handle is None:
+                self.controller_halt(ao.NAV_NO_RESPONSE)  # запрос цели ушёл: мог дойти позже (#4435)
+            return _nav_failure(ao.NAV_NO_RESPONSE if handle is None else ao.NAV_REJECTED)
+        return mark, handle, handle.get_result_async()
+
+    def _stop_goal(self, handle, reason: str) -> None:
+        """Снять цель слежения и погасить контроллер (как после неуспеха поездки, #4435)."""
+        try:
+            wait_future(handle.cancel_goal_async(), timeout_sec=2.0)
+        except Exception as exc:  # noqa: BLE001 - отмена не прошла: гашение ниже всё равно остановит
+            self.log_warning(f"#6036 отмена цели слежения: {exc}")
+        self.controller_halt(reason)
+
+    # ------------------------------------------------------------------ шаг слежения
+
+    def _candidates(self, feed, sightings: List[ap.Sighting], pose: MapPose) -> List[fl.Candidate]:
+        """Точки людей в карте из новых кадров (глубина, иначе бокс + лидар)."""
+        people = [s for s in sightings if ap.is_person(s)]
+        robot, yaw = (pose.x, pose.y), pose.theta or 0.0
+        candidates = []
+        for sighting in people:
+            point = self._point_of(feed, sighting, people, robot, yaw)
+            if point is not None:
+                candidates.append(fl.Candidate(point, sighting.stamp, sighting.candidate_id))
+        return candidates
+
+    def _point_of(self, feed, sighting: ap.Sighting, people, robot, yaw) -> Optional[ap.Vec2]:
+        if sighting.map is not None:
+            return sighting.map[0], sighting.map[1]
+        if sighting.base is not None:
+            return ap.base_to_map((sighting.base[0], sighting.base[1]), robot, yaw)
+        body = ap.body_box(sighting, people)
+        scan = feed.scan()
+        camera = self._camera_intrinsics()
+        if scan is None or camera is None:
+            return None
+        camera_tf, laser_tf = feed.static(body.frame_id), feed.static(scan.frame_id)
+        if camera_tf is None or laser_tf is None:
+            return None
+        bearing = ap.bbox_bearing(body, camera, camera_tf)
+        distance = ap.lidar_range(scan, laser_tf, bearing)
+        return None if distance is None else ap.base_to_map(ap.point_on_bearing(bearing, distance), robot, yaw)
+
+    def _camera_intrinsics(self) -> Optional[ap.Intrinsics]:
+        if self._camera is None:
+            self._camera = self._sensors.camera(approach_tools.CAMERA_INFO_WAIT_S)
+        return self._camera
+
+    def _update(self, feed, track: fl.Track, stop_m: float, publisher) -> fl.Track:
+        """Шаг: новые кадры → тот же человек → цель в ``goal_update``. Не нашли - трек прежний (стареет).
+
+        Счётчики шага (``self._counts``) уходят в данные исхода: сколько кадров с людьми пришло, сколько точек
+        посчитано, сколько совпало - по ним видно, почему слежение потеряло человека (стенд, журнал).
+        """
+        sightings = [s for s in feed.drain() if ap.is_person(s)]
+        counts = self._counts
+        counts["frames"] += len(sightings)
+        if not sightings:
+            return track
+        pose = feed.robot_pose()
+        if not pose.ok:
+            counts["pose_failures"] += 1
+            return track
+        candidates = self._candidates(feed, sightings, pose)
+        counts["points"] += len(candidates)
+        candidate = fl.associate(track, candidates)
+        if candidate is None:
+            points = [(round(c.point[0], 2), round(c.point[1], 2)) for c in candidates]
+            self._log_step(f"человек не найден: кадров {len(sightings)}, точек {len(candidates)}, "
+                           f"трек ({track.point[0]:.2f}, {track.point[1]:.2f}), точки {points}")
+            return track
+        counts["matched"] += 1
+        track = fl.advance(track, candidate, self._clock())
+        plan = ap.plan_approach((pose.x, pose.y), pose.theta or 0.0, track.point, stop_m, slack_m=0.0)
+        publisher.publish(self._goal_message(plan, pose.frame_id))
+        self._log_step(
+            f"робот ({pose.x:.2f}, {pose.y:.2f}) человек ({track.point[0]:.2f}, {track.point[1]:.2f}) "
+            f"v=({track.velocity[0]:.2f}, {track.velocity[1]:.2f}) цель ({plan.goal[0]:.2f}, {plan.goal[1]:.2f})"
+        )
+        return track
+
+    def _log_step(self, line: str) -> None:
+        """Строка журнала о слежении - не чаще :data:`LOG_PERIOD_S`."""
+        now = self._clock()
+        if now - getattr(self, "_logged_at", -math.inf) >= LOG_PERIOD_S:
+            self._logged_at = now
+            self.log_info(f"🧍 {line}")
+
+    # ------------------------------------------------------------------ слежение целиком
+
+    def _follow(self, feed, pose: MapPose, track: fl.Track, stop_m: float, target: str) -> MCPToolResult:
+        from geometry_msgs.msg import PoseStamped  # noqa: PLC0415
+
+        plan = ap.plan_approach((pose.x, pose.y), pose.theta or 0.0, track.point, stop_m, slack_m=0.0)
+        started = self._start(plan, pose.frame_id)
+        if isinstance(started, MCPToolResult):
+            return started
+        mark, handle, result_future = started
+        publisher = shared_publisher(self.node, PoseStamped, GOAL_UPDATE_TOPIC, 10)
+        watch = self.localization_watch.start() if self.localization_watch is not None else None
+        begun = self._clock()
+        updates = 0
+        self._counts = collections.Counter(frames=0, points=0, matched=0, pose_failures=0)
+        try:
+            while True:
+                if result_future.done():
+                    return self._finished(result_future, mark, handle, target, begun, updates, watch)
+                if fl.lost(track, self._clock()):
+                    self._stop_goal(handle, ao.NAV_CANCELED)
+                    return _follow_result(FOLLOW_LOST, target, **self._summary(begun, updates))
+                if self._clock() - begun > FOLLOW_MAX_S:
+                    self._stop_goal(handle, ao.NAV_TIMEOUT)
+                    return _follow_result(FOLLOW_TIMEOUT, target, **self._summary(begun, updates))
+                self._sleep(UPDATE_PERIOD_S)
+                previous = track.seen_at
+                track = self._update(feed, track, stop_m, publisher)
+                updates += track.seen_at != previous
+        finally:
+            _GOAL_LEDGER.closed(mark)
+            if self.localization_watch is not None:
+                self.localization_watch.stop(watch)
+
+    def _summary(self, begun: float, updates: int) -> Dict[str, Any]:
+        counts = dict(getattr(self, "_counts", {}))
+        return {"followed_s": round(self._clock() - begun, 1), "goal_updates": updates, "follow_counts": counts}
+
+    def _finished(self, result_future, mark: int, handle, target: str, begun: float, updates: int,
+                  watch) -> MCPToolResult:
+        """Цель слежения закончилась сама: «стой» (CANCELED), сторож локализации, вытеснение или отказ Nav2."""
+        status = getattr(result_future.result(), "status", None)
+        summary = self._summary(begun, updates)
+        guard = watch.guard_lost_reason() if watch is not None and hasattr(watch, "guard_lost_reason") else None
+        # «Стой» снимает цель (CANCELED); сама цель слежения не завершается (KeepRunningUntilFailure), но успех -
+        # тоже конец слежения, а не отказ.
+        if status == ao.GOAL_STATUS_SUCCEEDED or (status == ao.GOAL_STATUS_CANCELED and guard is None):
+            return _follow_result(FOLLOW_STOPPED, target, **summary)
+        outcome = ao.classify_nav_status(status)
+        if guard is not None and ao.guard_outcome_supported():
+            outcome = ao.nav_outcome(ao.NAV_LOCALIZATION_GUARD)
+        proof = _preempted_by(mark, handle, getattr(self, "goal_watch", None), outcome.kind)
+        result = _nav_failure(ao.NAV_PREEMPTED if proof else outcome.kind, status)
+        result.data = {**(result.data or {}), **summary}
+        if proof is None and outcome.kind != ao.NAV_LOCALIZATION_GUARD:
+            self.controller_halt(outcome.kind)
+        return result

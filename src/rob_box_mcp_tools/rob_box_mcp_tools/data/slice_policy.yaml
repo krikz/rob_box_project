@@ -112,6 +112,8 @@ slices:
     - move_direction
     # #6035: подъехать к человеку в кадре
     - approach_person
+    # #6036: ехать за человеком
+    - follow_person
     - stop_navigation
     - save_waypoint
     - delete_waypoint
