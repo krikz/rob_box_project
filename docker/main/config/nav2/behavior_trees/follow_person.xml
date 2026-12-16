@@ -1,0 +1,30 @@
+<!--
+  #6036: ехать за человеком. Цель NavigateToPose ставит и обновляет тул follow_person (rob_box_mcp_tools/tools/follow.py)
+  через GoalUpdater: тема goal_update, PoseStamped в map, 4 раза в секунду - точка за дистанцию слежения до человека,
+  курсом на него (rob_box_mcp_tools/core/approach.py plan_approach). Человек ближе дистанции - цель в точке робота,
+  только курс на него: назад робот не сдаёт.
+
+  Основа - штатное nav2_bt_navigator/behavior_trees/follow_point.xml (Humble) без TruncatePath: дистанцию считает тул.
+  Путь перестраивается 2 раза в секунду к свежей цели. FollowPath - под KeepRunningUntilFailure: цель сама не
+  завершается, её снимает тул (человек пропал, «стой», срок) или отказ планировщика/контроллера (тогда ABORTED).
+  Восстановлений нет нарочно: за человеком не крутятся на месте и не отъезжают - потеряли, встали, сказали.
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <PipelineSequence name="FollowWithReplanning">
+      <!-- Путь к свежей цели не построился (цель у человека попала в раздутое им препятствие, стенд 16.12.2026:
+           «GridBased failed to create plan» через 4 с после начала шага - и вся цель ABORTED) - едем по прежнему
+           пути, следующая цель через полсекунды. Первый путь не построился - FollowPath без пути откажет. -->
+      <RateController hz="2.0">
+        <ForceSuccess>
+          <GoalUpdater input_goal="{goal}" output_goal="{updated_goal}">
+            <ComputePathToPose goal="{updated_goal}" path="{path}" planner_id="GridBased"/>
+          </GoalUpdater>
+        </ForceSuccess>
+      </RateController>
+      <KeepRunningUntilFailure>
+        <FollowPath path="{path}" controller_id="FollowPath"/>
+      </KeepRunningUntilFailure>
+    </PipelineSequence>
+  </BehaviorTree>
+</root>

@@ -1,0 +1,393 @@
+"""#6036: тул ``follow_person`` - ехать за человеком, пока не скажут «стой» или он не пропадёт.
+
+Контракт:
+  1. Удержание (``core.follow``): тот же человек - то же лицо в двойных воротах, иначе ближайший к предсказанной точке в
+     воротах, растущих со временем без кадров; не видели дольше ``LOST_S`` по часам тула - потерян.
+  2. Тул: одна цель ``NavigateToPose`` с деревом ``follow_person.xml``, дальше цели - в тему ``goal_update`` с новым
+     штампом (``GoalUpdater`` берёт только цель новее текущей), точка за дистанцию до человека, курсом на него.
+  3. Конец: «стой» (CANCELED) - успех ``stopped``; человек пропал - цель снята, контроллер погашен, ``follow_lost``;
+     срок - ``timeout``; Nav2 отказал - его исход с гашением; цель сняла следующая команда - ``preempted`` без гашения.
+  4. До старта - те же отказы, что у подъезда (руль, имя, никого в кадре).
+"""
+
+import importlib.util
+import math
+import sys
+import types
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from rob_box_dialog import knowledge as kn
+from rob_box_mcp_tools import map_pose as mp
+from rob_box_mcp_tools.core import action_outcome as ao
+from rob_box_mcp_tools.core import approach as ap
+from rob_box_mcp_tools.core import follow as fl
+
+_PKG = Path(__file__).resolve().parents[2] / "rob_box_mcp_tools"
+_TREES = Path(__file__).resolve().parents[4] / "docker" / "main" / "config" / "nav2" / "behavior_trees"
+_TREE = _TREES / "follow_person.xml"
+
+
+def _track(point=(0.0, 0.0), stamp=10.0, seen_at=100.0, velocity=(0.0, 0.0), candidate_id=""):
+    return fl.Track(point, stamp, seen_at, velocity, candidate_id)
+
+
+# ---------------------------------------------------------------- core.follow
+
+
+@pytest.mark.unit
+def test_nearest_candidate_in_the_gate_is_the_same_person():
+    track = _track(point=(2.0, 0.0))
+    near = fl.Candidate((2.3, 0.1), 10.2)
+    other = fl.Candidate((2.0, 1.5), 10.2)
+    assert fl.associate(track, [other, near]) is near
+    assert fl.associate(track, [fl.Candidate((4.0, 0.0), 10.2)]) is None
+
+
+@pytest.mark.unit
+def test_gate_grows_while_the_person_is_not_seen_but_not_forever():
+    track = _track()
+    assert fl.gate(track, 10.0) == pytest.approx(fl.GATE_M)
+    assert fl.gate(track, 11.0) == pytest.approx(fl.GATE_M + fl.GATE_SPEED_MPS)
+    assert fl.gate(track, 30.0) == pytest.approx(fl.GATE_M + fl.GATE_SPEED_MPS * fl.GATE_MAX_AGE_S)
+    assert fl.associate(track, [fl.Candidate((1.5, 0.0), 10.0)]) is None
+    assert fl.associate(track, [fl.Candidate((1.5, 0.0), 11.0)]) is not None
+
+
+@pytest.mark.unit
+def test_same_face_wins_over_a_nearer_stranger():
+    track = _track(point=(2.0, 0.0), candidate_id="abcd1234ffff")
+    stranger = fl.Candidate((2.1, 0.0), 10.1)
+    face = fl.Candidate((3.2, 0.0), 10.1, "abcd1234")
+    assert fl.associate(track, [stranger, face]) is face
+
+
+@pytest.mark.unit
+def test_prediction_follows_the_walking_person():
+    track = _track(point=(2.0, 0.0), velocity=(1.0, 0.0))
+    assert fl.predict(track, 10.5) == pytest.approx((2.5, 0.0))
+    assert fl.predict(track, 20.0) == pytest.approx((2.0 + fl.MAX_PREDICT_S, 0.0))
+    walking = fl.Candidate((3.1, 0.0), 11.0)
+    assert fl.associate(track, [walking, fl.Candidate((2.0, 0.9), 11.0)]) is walking
+
+
+@pytest.mark.unit
+def test_advance_smooths_velocity_and_ignores_jitter_and_old_frames():
+    track = _track(point=(0.0, 0.0), stamp=10.0)
+    moved = fl.advance(track, fl.Candidate((1.0, 0.0), 11.0, "face"), seen_at=101.0)
+    assert moved.point == (1.0, 0.0) and moved.seen_at == 101.0 and moved.candidate_id == "face"
+    assert moved.velocity == pytest.approx((fl.VELOCITY_WEIGHT * 1.0, 0.0))
+    jitter = fl.advance(moved, fl.Candidate((1.05, 0.0), 11.05), seen_at=101.1)
+    assert jitter.velocity == moved.velocity and jitter.candidate_id == "face"
+    old = fl.advance(moved, fl.Candidate((9.0, 9.0), 10.5), seen_at=101.2)
+    assert old.point == moved.point and old.seen_at == 101.2
+
+
+@pytest.mark.unit
+def test_lost_after_the_limit_by_the_tool_clock():
+    track = _track(seen_at=100.0)
+    assert not fl.lost(track, 100.0 + fl.LOST_S)
+    assert fl.lost(track, 100.0 + fl.LOST_S + 0.01)
+
+
+# ---------------------------------------------------------------- дерево Nav2
+
+
+@pytest.mark.unit
+def test_follow_tree_updates_the_goal_and_never_ends_by_itself():
+    import xml.etree.ElementTree as ET
+
+    root = ET.parse(_TREE).getroot()
+    tags = [node.tag for node in root.iter()]
+    assert "GoalUpdater" in tags and "TruncatePath" not in tags
+    force = next(root.iter("ForceSuccess"))
+    assert [child.tag for child in force] == ["GoalUpdater"], "путь не построился - едем по прежнему"
+    keep = next(root.iter("KeepRunningUntilFailure"))
+    assert [child.tag for child in keep] == ["FollowPath"]
+    assert next(root.iter("FollowPath")).get("controller_id") == "FollowPath"
+    assert next(root.iter("ComputePathToPose")).get("goal") == "{updated_goal}"
+
+
+# ---------------------------------------------------------------- тул
+
+
+@pytest.fixture
+def follow(monkeypatch):
+    for name in (
+        "rclpy", "rclpy.action", "geometry_msgs", "geometry_msgs.msg", "nav2_msgs", "nav2_msgs.action",
+        "action_msgs", "action_msgs.srv", "action_msgs.msg", "std_msgs", "std_msgs.msg",
+    ):
+        monkeypatch.setitem(sys.modules, name, MagicMock())
+    tools_pkg = types.ModuleType("rob_box_mcp_tools.tools")
+    tools_pkg.__path__ = [str(_PKG / "tools")]
+    monkeypatch.setitem(sys.modules, "rob_box_mcp_tools.tools", tools_pkg)
+    modules = {}
+    for short in ("navigation", "people", "approach", "follow"):
+        full = f"rob_box_mcp_tools.tools.{short}"
+        monkeypatch.delitem(sys.modules, full, raising=False)
+        spec = importlib.util.spec_from_file_location(full, _PKG / "tools" / f"{short}.py")
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, full, module)
+        spec.loader.exec_module(module)
+        modules[short] = module
+    return types.SimpleNamespace(**modules)
+
+
+class _Future:
+    def __init__(self, result=None, done=True):
+        self._result = result
+        self._done = done
+
+    def done(self):
+        return self._done
+
+    def add_done_callback(self, callback):
+        if self._done:
+            callback(self)
+
+    def result(self):
+        return self._result
+
+
+class _Goal:
+    """Цель слежения в фейке Nav2: итог появляется, когда тест его задаст."""
+
+    def __init__(self):
+        self.accepted = True
+        self.canceled = 0
+        self.result_future = _Future(done=False)
+
+    def get_result_async(self):
+        return self.result_future
+
+    def cancel_goal_async(self):
+        self.canceled += 1
+        return _Future(types.SimpleNamespace(return_code=0))
+
+    def finish(self, status):
+        self.result_future._result = types.SimpleNamespace(status=status)
+        self.result_future._done = True
+
+
+class _NavClient:
+    def __init__(self):
+        self.goals = []
+        self.handle = _Goal()
+
+    def wait_for_server(self, timeout_sec=0.0):
+        return True
+
+    def send_goal_async(self, goal, feedback_callback=None):
+        # Копия полей на момент отправки: подставной PoseStamped() отдаёт один и тот же объект на каждый вызов.
+        pose = goal.pose.pose
+        self.goals.append(types.SimpleNamespace(
+            behavior_tree=goal.behavior_tree, x=pose.position.x, y=pose.position.y, frame_id=goal.pose.header.frame_id,
+        ))
+        return _Future(self.handle)
+
+
+class _Clock:
+    def __init__(self, start=1000.0):
+        self.now = start
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class _Feed:
+    """Кадры по шагам: ``frames[i]`` - то, что отдаст i-й ``drain``; поза робота - неподвижна."""
+
+    def __init__(self, frames, pose=None, on_drain=None):
+        self.frames = list(frames)
+        self.pose = pose or mp.MapPose(mp.POSE_STATUS_OK, "map", x=0.0, y=0.0, theta=0.0)
+        self.on_drain = on_drain
+        self.drains = 0
+        self.closed = False
+
+    def drain(self):
+        self.drains += 1
+        if self.on_drain is not None:
+            self.on_drain(self.drains)
+        return self.frames.pop(0) if self.frames else []
+
+    def scan(self):
+        return None
+
+    def robot_pose(self):
+        return self.pose
+
+    def static(self, source):
+        return None
+
+    def close(self):
+        self.closed = True
+
+
+class _Publisher:
+    def __init__(self):
+        self.goals = []
+
+    def publish(self, message):
+        self.goals.append((message.pose.position.x, message.pose.position.y))
+
+
+class _Sensors:
+    def __init__(self, sightings):
+        self.sightings = list(sightings)
+
+    def observations(self, seconds):
+        return list(self.sightings), True
+
+    def camera(self, seconds):
+        return None
+
+    def scan(self, seconds):
+        return None
+
+    def transforms(self, target, sources):
+        return {}
+
+
+def _sighting(x, y, stamp=100.0, **overrides):
+    values = dict(class_name="person", source="oak_d", stamp=stamp, frame_id="cam", bbox=(640.0, 360.0, 120.0, 400.0),
+                  image=(1280, 720), confidence=0.9, base=(x, y, 0.5))
+    values.update(overrides)
+    return ap.Sighting(**values)
+
+
+def _tool(module, feed, first=(2.5, 0.0), locks=None, monkeypatch=None):
+    clock = _Clock()
+    tool = module.follow.FollowPersonTool.__new__(module.follow.FollowPersonTool)
+    tool.node = MagicMock()
+    tool.nav_client = _NavClient()
+    tool.halts = []
+    tool.controller_halt = lambda reason, rounds=2: tool.halts.append(reason) or ao.CANCEL_NO_ACTIVE_GOAL
+    tool.twist_locks = locks or types.SimpleNamespace(block=lambda: None)
+    tool.goal_watch = None
+    tool.localization_watch = None
+    tool._pose_source = lambda: mp.MapPose(mp.POSE_STATUS_OK, "map", x=0.0, y=0.0, theta=0.0)
+    tool._people = lambda op, flt, person_id, name: (True, "", {"people": []})
+    tool._sensors = _Sensors([_sighting(*first)])
+    tool._open_feed = lambda: feed
+    tool._clock = clock
+    tool._sleep = clock.sleep
+    tool._camera = None
+    publisher = _Publisher()
+    monkeypatch.setattr(module.follow, "shared_publisher", lambda node, kind, topic, depth: publisher)
+    return tool, publisher, clock
+
+
+@pytest.mark.unit
+def test_follows_the_walking_person_until_stop(follow, monkeypatch):
+    frames = [[_sighting(2.5 + 0.1 * i, 0.0, stamp=100.0 + 0.25 * (i + 1))] for i in range(8)]
+    feed = _Feed(frames)
+    tool, publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
+    feed.on_drain = lambda n: tool.nav_client.handle.finish(ao.GOAL_STATUS_CANCELED) if n == 6 else None
+    res = tool.execute()
+    goal = tool.nav_client.goals[0]
+    assert goal.behavior_tree == follow.follow.FOLLOW_TREE and goal.frame_id == "map"
+    assert (goal.x, goal.y) == pytest.approx((2.5 - 1.2, 0.0))
+    assert res.success is True and res.data[kn.NAV_OUTCOME_FIELD] == follow.follow.FOLLOW_STOPPED
+    assert res.data["goal_updates"] == len(publisher.goals) == 6
+    assert res.data["follow_counts"]["matched"] == 6 and res.data["follow_counts"]["pose_failures"] == 0
+    xs = [x for x, _y in publisher.goals]
+    assert xs == sorted(xs) and xs[-1] == pytest.approx(2.5 + 0.5 - 1.2)
+    assert tool.halts == [] and feed.closed and res.data[kn.NAV_TARGET_FIELD] == "человек"
+
+
+@pytest.mark.unit
+def test_lost_person_stops_the_robot(follow, monkeypatch):
+    feed = _Feed([[_sighting(2.6, 0.0, stamp=100.25)]])
+    tool, publisher, clock = _tool(follow, feed, monkeypatch=monkeypatch)
+    res = tool.execute()
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == follow.follow.FOLLOW_LOST
+    assert tool.nav_client.handle.canceled == 1 and tool.halts == [ao.NAV_CANCELED]
+    assert res.message == "Потерял из виду: человек"
+    assert res.data["followed_s"] == pytest.approx(fl.LOST_S + follow.follow.UPDATE_PERIOD_S, abs=0.3)
+
+
+@pytest.mark.unit
+def test_stranger_far_away_does_not_keep_the_follow_alive(follow, monkeypatch):
+    stranger = [[_sighting(2.5, 4.0, stamp=100.0 + 0.25 * (i + 1))] for i in range(40)]
+    tool, publisher, _clock = _tool(follow, _Feed(stranger), monkeypatch=monkeypatch)
+    res = tool.execute()
+    assert res.data[kn.NAV_OUTCOME_FIELD] == follow.follow.FOLLOW_LOST and publisher.goals == []
+
+
+@pytest.mark.unit
+def test_follow_has_a_time_limit(follow, monkeypatch):
+    monkeypatch.setattr(follow.follow, "FOLLOW_MAX_S", 1.0)
+    frames = [[_sighting(2.5, 0.0, stamp=100.0 + 0.25 * (i + 1))] for i in range(20)]
+    tool, _publisher, _clock = _tool(follow, _Feed(frames), monkeypatch=monkeypatch)
+    res = tool.execute()
+    assert res.data[kn.NAV_OUTCOME_FIELD] == follow.follow.FOLLOW_TIMEOUT
+    assert tool.nav_client.handle.canceled == 1 and tool.halts == [ao.NAV_TIMEOUT]
+
+
+@pytest.mark.unit
+def test_nav2_abort_is_a_failure_with_halt(follow, monkeypatch):
+    feed = _Feed([[_sighting(2.6, 0.0, stamp=100.25)]] * 3)
+    tool, _publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
+    feed.on_drain = lambda n: tool.nav_client.handle.finish(ao.GOAL_STATUS_ABORTED) if n == 2 else None
+    res = tool.execute()
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_ABORTED
+    assert tool.halts == [ao.NAV_ABORTED]
+
+
+@pytest.mark.unit
+def test_next_command_preempts_silently(follow, monkeypatch):
+    feed = _Feed([[_sighting(2.6, 0.0, stamp=100.25)]] * 3)
+    tool, _publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
+
+    def next_command(n):
+        if n == 2:
+            follow.navigation._GOAL_LEDGER.sent()  # следующая цель другого тула этого процесса
+            tool.nav_client.handle.finish(ao.GOAL_STATUS_ABORTED)
+
+    feed.on_drain = next_command
+    res = tool.execute()
+    assert res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_PREEMPTED and tool.halts == []
+
+
+@pytest.mark.unit
+def test_close_person_turns_in_place_instead_of_backing_up(follow, monkeypatch):
+    frames = [[_sighting(0.8, 0.0, stamp=100.25)]]
+    feed = _Feed(frames)
+    tool, publisher, _clock = _tool(follow, feed, first=(2.0, 0.0), monkeypatch=monkeypatch)
+    feed.on_drain = lambda n: tool.nav_client.handle.finish(ao.GOAL_STATUS_CANCELED) if n == 2 else None
+    tool.execute()
+    assert publisher.goals == [(0.0, 0.0)], "человек ближе дистанции - цель в точке робота"
+
+
+@pytest.mark.unit
+def test_held_wheel_refuses_before_looking(follow, monkeypatch):
+    locks = types.SimpleNamespace(block=lambda: ao.NAV_LOCK_HELD)
+    feed = _Feed([])
+    tool, _publisher, _clock = _tool(follow, feed, locks=locks, monkeypatch=monkeypatch)
+    res = tool.execute()
+    assert res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_LOCK_HELD and tool.nav_client.goals == [] and not feed.closed
+
+
+@pytest.mark.unit
+def test_nobody_in_view_is_the_approach_refusal(follow, monkeypatch):
+    tool, _publisher, _clock = _tool(follow, _Feed([]), monkeypatch=monkeypatch)
+    tool._sensors = _Sensors([])
+    res = tool.execute()
+    assert res.data[kn.NAV_OUTCOME_FIELD] == kn.APPROACH_NO_PERSON and tool.nav_client.goals == []
+
+
+@pytest.mark.unit
+def test_tool_contract(follow, monkeypatch):
+    tool, _publisher, _clock = _tool(follow, _Feed([]), monkeypatch=monkeypatch)
+    assert tool.name == "follow_person" and tool.slice == "personality" and tool.llm_visible is False
+    assert tool.event_source == "action:/navigate_to_pose"
+    distance = {p.name: p for p in tool.parameters}["distance"]
+    assert (distance.default, distance.minimum, distance.maximum) == (
+        ap.STOP_DISTANCE_M, ap.STOP_DISTANCE_MIN_M, ap.STOP_DISTANCE_MAX_M
+    )
+    assert math.isclose(follow.follow.UPDATE_PERIOD_S * 2, 0.5)
