@@ -22,6 +22,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.core_source import core_source
+
 ROOT = Path(__file__).resolve().parents[3]
 NIGHT = ROOT / ".github/e2e/scenarios/night"
 GEN = ROOT / "scripts/e2e/gen_night_marathon.py"
@@ -81,7 +83,7 @@ def test_log_formats_the_patterns_rely_on_exist_in_v2_sources():
     assert '🛑 [interrupt] {stop.policy} via={via}' in node
     owner = (ROOT / "src/rob_box_voice/rob_box_voice/core/speech_owner.py").read_text(encoding="utf-8")
     assert "🗣️ SpeechEvent {kind} speech_id={rec.speech_id[:8]}" in owner
-    tlog = (ROOT / "src/rob_box_dialog/rob_box_dialog/turn_log.py").read_text(encoding="utf-8")
+    tlog = core_source("src/rob_box_dialog/rob_box_dialog/turn_log.py").read_text(encoding="utf-8")
     assert 'AGGREGATE_MARK = "📊 [turn]"' in tlog
     assert "stage={self.stage} " in tlog and "status={self.status} " in tlog and "llm_calls={self.llm_calls}" in tlog
     adapter = (ROOT / "src/rob_box_mcp_tools/rob_box_mcp_tools/llm_adapter.py").read_text(encoding="utf-8")
@@ -157,7 +159,7 @@ def test_act3_backlog_flow_is_bare_robot_pickup():
 
 
 def test_pickup_window_constants_match_the_scenario_comment():
-    kn = (ROOT / "src/rob_box_dialog/rob_box_dialog/knowledge.py").read_text(encoding="utf-8")
+    kn = core_source("src/rob_box_dialog/rob_box_dialog/knowledge.py").read_text(encoding="utf-8")
     # #3975: дальность подхвата - всё окно бэклога (3 мин), а «по любому» (всё свежее, чужое тоже) осталось 20 с:
     # LRU акта 3 (n308 старше 20 с - не берётся, берётся n309) держится на BACKLOG_FRESH_S
     assert "BACKLOG_FRESH_S = 20.0" in kn, "сценарий акта 3 рассчитан на границу «свежего» подхвата 20 с"

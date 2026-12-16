@@ -31,6 +31,8 @@ from typing import Any, Dict
 
 import pytest
 
+from tests.unit.core_source import core_source
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS_DIR = REPO_ROOT / "scripts" / "ci" / "e2e"
 NIGHT = REPO_ROOT / ".github" / "e2e" / "scenarios" / "night"
@@ -182,7 +184,7 @@ def test_n809_asks_the_synth_by_the_engine_word_stt_keeps():
 def test_robot_phrases_are_the_catalog_phrases():
     """Таблица фраз генератора -- те же варианты, что в каталоге робота (``phrases/ru.yaml``), ключ в ключ."""
     yaml = pytest.importorskip("yaml")
-    catalog = yaml.safe_load((REPO_ROOT / "src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(
+    catalog = yaml.safe_load(core_source("src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(
         encoding="utf-8"))
     for key, variants in gen.ROBOT_PHRASES.items():
         value = catalog[key]
@@ -379,8 +381,10 @@ def test_n805b_own_lost_wake_is_recovered_by_the_bare_wake_never_by_its_own_phra
                                                   '"query_fallback:ceiling"'),
 ])
 def test_marker_sources_exist_in_robot_code(rel, fragment):
-    """Маркеры видов результата собраны из строк кода робота: поменяли строку -- тест краснеет раньше марафона."""
-    assert fragment in (REPO_ROOT / rel).read_text(encoding="utf-8"), rel
+    """Маркеры видов результата собраны из строк кода робота: поменяли строку -- тест краснеет раньше марафона.
+
+    Код ядра - из пакета по пину (#4932): им робот и говорит."""
+    assert fragment in core_source(rel).read_text(encoding="utf-8"), rel
 
 
 def test_skip_rule_absent_must_be_a_bool():

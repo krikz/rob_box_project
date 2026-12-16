@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.core_source import core_source
 from tests.unit.e2e_scripts.test_issue_2846_registration_verdict import extract_scenario_loop
 from tests.unit.e2e_scripts.test_issue_3857_event_waits import _feed, _l, accept, llm, speech, turn_done
 from tests.unit.e2e_scripts.test_issue_3857_run_step import extract_function
@@ -196,18 +197,18 @@ class TestSessionSilence:
 
 
 class TestKnowledgeDrift:
-    """Харнесс живёт на katana без пакетов робота: литералы сверяются с исходниками владельцев."""
+    """Харнесс живёт на katana без пакетов робота: литералы сверяются с исходниками владельцев (ядро - пакет по пину)."""
 
     def test_silenced_stage_and_scene(self):
-        kn = (REPO_ROOT / "src/rob_box_dialog/rob_box_dialog/knowledge.py").read_text(encoding="utf-8")
-        vs = (REPO_ROOT / "src/rob_box_core/rob_box_core/voice_state.py").read_text(encoding="utf-8")
+        kn = core_source("src/rob_box_dialog/rob_box_dialog/knowledge.py").read_text(encoding="utf-8")
+        vs = core_source("src/rob_box_core/rob_box_core/voice_state.py").read_text(encoding="utf-8")
         assert 'SILENCED_TURN_STAGE = "%s"' % e2e_events.SILENCED in kn
         assert 'SILENCE_SCENE = "%s"' % e2e_events.SILENCE_SCENE in vs
         tier1_kinds = re.search(r"TIER1_KINDS: Mapping\[str, bool\] = MappingProxyType\(\{(.*?)\}\)", kn, re.S).group(1)
         assert '"%s":' % e2e_events.SILENCE_TIER1 in tier1_kinds
 
     def test_recovery_phrases_mean_what_robot_knows(self):
-        kn = (REPO_ROOT / "src/rob_box_dialog/rob_box_dialog/knowledge.py").read_text(encoding="utf-8")
+        kn = core_source("src/rob_box_dialog/rob_box_dialog/knowledge.py").read_text(encoding="utf-8")
         unsilence = re.search(r"UNSILENCE_WORDS: Tuple\[str, \.\.\.\] = \(([^)]*)\)", kn).group(1)
         words = e2e_events._norm(e2e_events.RECOVERY["silenced"].phrase).split()
         assert words[0] == "робот" and any(w.startswith(s.strip(' "')) for w in words[1:] for s in unsilence.split(","))

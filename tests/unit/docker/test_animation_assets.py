@@ -25,6 +25,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.unit.core_source import core_source
+
 np = pytest.importorskip("numpy")
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -158,9 +160,9 @@ def test_side_frame_marks_every_board():
 
 def _known_animations():
     """Словарь тула ``play_animation`` - один источник ``rob_box_dialog.knowledge.KNOWN_ANIMATIONS`` (#4103; тулы
-    берут его через ``rob_box_mcp_tools.animations``). Литерал читается без импорта пакета: в офлайн-джобе
-    ``rob_box_dialog`` не на пути."""
-    path = REPO_ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "knowledge.py"
+    берут его через ``rob_box_mcp_tools.animations``). Литерал читается без импорта пакета; файл - из пакета ядра
+    по пину (#4932), без пакета - из копии в чекауте."""
+    path = core_source("src/rob_box_dialog/rob_box_dialog/knowledge.py")
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
         if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "KNOWN_ANIMATIONS":
             return ast.literal_eval(node.value)
