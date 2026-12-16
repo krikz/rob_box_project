@@ -47,17 +47,28 @@ import type { VoiceInfo } from "../src/wire/messages";
 let drawn: string[] = [];
 /** Кегли (px текстуры), которыми рисовались эти строки, — в том же порядке. */
 let drawnFontPx: number[] = [];
+/** Где и в какую ширину рисовались эти строки (x, maxWidth, выравнивание), — в том же порядке. */
+let drawnPlaces: Array<{ text: string; x: number; maxWidth: number; align: CanvasTextAlign; fontPx: number }> = [];
 let originalGetContext: HTMLCanvasElement["getContext"];
+
+/** Ширина моноширинной строки в фейке: 0,6 кегля на знак, как у настоящего monospace. */
+function fakeTextWidth(text: string, fontPx: number): number {
+  return text.length * fontPx * 0.6;
+}
 
 function fakeContext(): CanvasRenderingContext2D {
   let currentFont = "10px monospace";
+  let currentAlign: CanvasTextAlign = "left";
+  const currentFontPx = (): number => Number(/(\d+)px/.exec(currentFont)?.[1] ?? Number.NaN);
   return {
     clearRect: () => undefined,
     fillRect: () => undefined,
-    fillText: (text: string) => {
+    fillText: (text: string, x: number, _y: number, maxWidth: number) => {
       drawn.push(text);
-      drawnFontPx.push(Number(/(\d+)px/.exec(currentFont)?.[1] ?? Number.NaN));
+      drawnFontPx.push(currentFontPx());
+      drawnPlaces.push({ text, x, maxWidth, align: currentAlign, fontPx: currentFontPx() });
     },
+    measureText: (text: string) => ({ width: fakeTextWidth(text, currentFontPx()) }) as TextMetrics,
     set fillStyle(_v: unknown) {},
     get fillStyle() {
       return "#000";
@@ -72,9 +83,11 @@ function fakeContext(): CanvasRenderingContext2D {
     get textBaseline() {
       return "middle" as CanvasTextBaseline;
     },
-    set textAlign(_v: unknown) {},
+    set textAlign(value: CanvasTextAlign) {
+      currentAlign = value;
+    },
     get textAlign() {
-      return "left" as CanvasTextAlign;
+      return currentAlign;
     }
   } as unknown as CanvasRenderingContext2D;
 }
@@ -82,6 +95,7 @@ function fakeContext(): CanvasRenderingContext2D {
 beforeEach(() => {
   drawn = [];
   drawnFontPx = [];
+  drawnPlaces = [];
   originalGetContext = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = vi.fn((kind: string) =>
     kind === "2d" ? fakeContext() : null
@@ -178,6 +192,27 @@ describe("tts_picker_menu — наполненный список", () => {
       "▶ СЛУШАТЬ",
       "▮ ИГРАЕТ"
     ]);
+    menu.dispose();
+  });
+
+  it("на строке текущего голоса подпись кончается до отметки «СЕЙЧАС», а не уходит под неё", () => {
+    // Консоль площадки 16.12: «мужской · standard/friendly» шла на всю ширину строки, и «СЕЙЧАС» наезжала на неё.
+    const voices: VoiceInfo[] = [
+      { voice_id: "jovial", display_name: "Весельчак", language: "en", gender: "male", presets: ["standard", "friendly"] },
+      { voice_id: "alena", display_name: "Алёна", language: "ru-RU", gender: "female", presets: ["standard", "friendly"] }
+    ];
+    const menu = createTtsPickerMenu();
+    drawnPlaces = [];
+    menu.render(stateOf([{ kind: "open" }, { kind: "voice_list", voices, activeVoice: "jovial" }]));
+    const badge = drawnPlaces.find((place) => place.text === CURRENT_VOICE_BADGE);
+    const current = drawnPlaces.find((place) => place.text === "мужской · standard/friendly");
+    const other = drawnPlaces.find((place) => place.text === "женский · standard/friendly");
+    expect(badge?.align).toBe("right");
+    expect(current?.align).toBe("left");
+    const badgeLeft = (badge?.x ?? 0) - fakeTextWidth(CURRENT_VOICE_BADGE, badge?.fontPx ?? 0);
+    expect((current?.x ?? 0) + (current?.maxWidth ?? Infinity)).toBeLessThan(badgeLeft);
+    // На строке без отметки подпись — на всю ширину, как раньше.
+    expect(other?.maxWidth).toBeGreaterThan(current?.maxWidth ?? Infinity);
     menu.dispose();
   });
 

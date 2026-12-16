@@ -36,6 +36,8 @@ beforeEach(() => {
       get(target, prop) {
         if (prop in target) return target[prop];
         if (prop === "fillText") return (text: string) => drawn.push(text);
+        // Ширина строки: отметка «СЕЙЧАС» отмеряет место у подписи строки голоса.
+        if (prop === "measureText") return (text: string) => ({ width: text.length * 10 });
         return () => undefined;
       },
       set(target, prop, value) {

@@ -106,6 +106,8 @@ function font(sizeM: number, bold = true): string {
 /** Поля текста на плашке, пиксели текстуры: слева и справа. */
 const TEXT_PAD_LEFT_PX = px(0.04);
 const TEXT_PAD_RIGHT_PX = px(0.02);
+/** Зазор между подписью строки голоса и отметкой «СЕЙЧАС», пиксели текстуры. */
+const BADGE_GAP_PX = px(0.02);
 
 /**
  * Цели луча и кегли меню в метрах до ужатия — для теста норм (#5550: цель от 64 dmm, текст от 20 dmm).
@@ -231,7 +233,7 @@ function fillPlate(tile: Tile, bg: string, accent: string | null): void {
 function drawText(
   tile: Tile,
   text: string,
-  opts: { color: string; font: string; x?: number; y?: number; align?: CanvasTextAlign }
+  opts: { color: string; font: string; x?: number; y?: number; align?: CanvasTextAlign; maxWidth?: number }
 ): void {
   const { ctx, width, height } = tile;
   ctx.fillStyle = opts.color;
@@ -240,8 +242,25 @@ function drawText(
   ctx.textAlign = opts.align ?? "left";
   const x = opts.x ?? TEXT_PAD_LEFT_PX;
   const y = opts.y ?? height / 2;
-  // Строка длиннее плашки ужимается по ширине (четвёртый аргумент), а не обрезается.
-  ctx.fillText(text, opts.align === "center" ? width / 2 : x, y, width - TEXT_PAD_LEFT_PX - TEXT_PAD_RIGHT_PX);
+  // Строка длиннее места ужимается по ширине (четвёртый аргумент), а не обрезается.
+  ctx.fillText(text, opts.align === "center" ? width / 2 : x, y, opts.maxWidth ?? width - TEXT_PAD_LEFT_PX - TEXT_PAD_RIGHT_PX);
+}
+
+/**
+ * Отметка «СЕЙЧАС» справа на строке подписи голоса; возвращает её ширину, пиксели текстуры.
+ *
+ * Подпись строки ужимается до отметки: раньше она шла на всю ширину плашки, и на консоли площадки 16.12
+ * «standard/friendly» и «СЕЙЧАС» наезжали друг на друга.
+ */
+function drawCurrentBadge(tile: Tile, y: number): number {
+  drawText(tile, CURRENT_VOICE_BADGE, {
+    color: COLOR_TEXT_INVERT,
+    font: font(TTS_MENU_TEXT_M.body),
+    align: "right",
+    x: tile.width - TEXT_PAD_RIGHT_PX,
+    y
+  });
+  return tile.ctx.measureText(CURRENT_VOICE_BADGE).width;
 }
 
 export function createTtsPickerMenu(): TtsPickerMenuHandle {
@@ -419,17 +438,15 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
       const titleColor = row.current ? COLOR_TEXT_INVERT : COLOR_TEXT;
       const subColor = row.current ? COLOR_TEXT_INVERT : COLOR_TEXT_DIM;
       drawText(tile, row.title, { color: titleColor, font: font(TTS_MENU_TEXT_M.title), y: tile.height * 0.36 });
+      const subtitleY = tile.height * 0.72;
+      // Этим голосом робот говорит сейчас: отметка справа, подпись — до неё.
+      const badgeWidth = row.current ? drawCurrentBadge(tile, subtitleY) + BADGE_GAP_PX : 0;
       if (row.subtitle) {
-        drawText(tile, row.subtitle, { color: subColor, font: font(TTS_MENU_TEXT_M.body, false), y: tile.height * 0.72 });
-      }
-      if (row.current) {
-        // Этим голосом робот говорит сейчас.
-        drawText(tile, CURRENT_VOICE_BADGE, {
-          color: COLOR_TEXT_INVERT,
-          font: font(TTS_MENU_TEXT_M.body),
-          align: "right",
-          x: tile.width - TEXT_PAD_RIGHT_PX,
-          y: tile.height * 0.72
+        drawText(tile, row.subtitle, {
+          color: subColor,
+          font: font(TTS_MENU_TEXT_M.body, false),
+          y: subtitleY,
+          maxWidth: tile.width - TEXT_PAD_LEFT_PX - TEXT_PAD_RIGHT_PX - badgeWidth
         });
       }
     });
