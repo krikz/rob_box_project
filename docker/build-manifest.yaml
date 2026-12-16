@@ -190,6 +190,7 @@ pis:
             - paths:
                 - src/rob_box_voice/rob_box_voice
                 - src/rob_box_core
+                - src/rob_box_nav_common/rob_box_nav_common
                 - src/rob_box_music/rob_box_music
               extensions: [".py"]
             # ADR-0150: ядро диалога v2 (знание; каталог фраз — YAML рядом с кодом)

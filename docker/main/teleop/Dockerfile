@@ -56,6 +56,8 @@ RUN ln -s /ws /workspace
 # setup.py тащит data_files (config/, resource/), и новый файл там ломает сборку
 # выборочного COPY (#2250 в quest). Образец - docker/sound/telegram_bot/Dockerfile.
 COPY src/rob_box_core /ws/src/rob_box_core
+# rob_box_nav_common (#4932): остановка FollowPath, ворота подписки и адаптер tf2 сторожей - переехали из ядра.
+COPY src/rob_box_nav_common /ws/src/rob_box_nav_common
 # Copy workspace source (пакет rob_box_teleop)
 COPY --chown=ros2:ros2 src/rob_box_teleop /ws/src/rob_box_teleop
 
@@ -74,7 +76,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     . /ws/install/setup.sh && \
     cd /ws && \
     colcon build \
-        --packages-select rob_box_core rob_box_teleop \
+        --packages-select rob_box_core rob_box_nav_common rob_box_teleop \
         --cmake-args -DCMAKE_BUILD_TYPE=Release && \
     test -f /workspace/install/setup.bash
 

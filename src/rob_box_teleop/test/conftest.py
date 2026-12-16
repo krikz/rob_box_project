@@ -164,7 +164,7 @@ def _install_ros_mocks():
             self.nanoseconds = nanoseconds
 
     duration_mod.Duration = Duration
-    # База групп обратных вызовов: от неё наследуют ворота rob_box_core.message_gate (#5301).
+    # База групп обратных вызовов: от неё наследуют ворота rob_box_nav_common.message_gate (#5301).
     callback_groups_mod = types.ModuleType("rclpy.callback_groups")
 
     class CallbackGroup:

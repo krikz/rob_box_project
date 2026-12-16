@@ -54,8 +54,8 @@ from ..core.action_outcome import (
     trip_ceiling_s,
     trip_deadline_s,
 )
-from rob_box_core.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
 from rob_box_dialog import knowledge as kn
+from rob_box_nav_common.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
 from .. import waypoint_names
 from ..localization_watch import LocalizationWatch
 from ..map_pose import LEGACY_WAYPOINT_FRAME, MapPose, MapPoseSource, OnDemandTf
@@ -434,7 +434,7 @@ class ControllerHalt:
     Возвращает вид исхода отмены (``action_outcome``): ``CANCEL_CONFIRMED`` — «сирота» была
     и погашена, ``CANCEL_NO_ACTIVE_GOAL`` — контроллер и так стоял, иначе — сбой вызова.
 
-    Ноль идёт туда же, куда пишет Nav2 (``rob_box_core.follow_path_halt.HaltTwist``, #5455, #5481): со
+    Ноль идёт туда же, куда пишет Nav2 (``rob_box_nav_common.follow_path_halt.HaltTwist``, #5455, #5481): со
     сглаживателем скорости в цепочке — на его вход ``/cmd_vel_nav``, без него — прямо в ``/cmd_vel``.
     Ноль, опубликованный в ``/cmd_vel`` рядом с потоком сглаживателя, жил бы до его следующего сообщения
     (≤ 50 мс): на входе ``twist_mux`` получалось «ноль — снова ход — ноль».
