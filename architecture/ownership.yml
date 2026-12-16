@@ -338,6 +338,16 @@ topics:
     # и экран «ГОЛОВА» мостика на площадке (rob_box_quest/core/mind_tasks.py, через шлюз площадки)
     writers_allowed: [dialog_node]
     readers: [supervisor_node]
+  /dialog/alone_mode:
+    owner: dialog_node
+    type: std_msgs/String
+    status: live
+    introduced_by: "#5972"
+    # режим «наедине» Личности (rob_box_voice/core/alone_feed.py): защёлкнутый JSON {on, until, ts} по кадру Alone
+    # сессии Личности, только на смену; читатель - экран мостика (блок «КОНТЕКСТ» ТАРС 1, rob_box_quest, vector4,
+    # через шлюз площадки). Слово вызова в режиме снимает ядро (address.decide_in_session), тема - для оператора
+    writers_allowed: [dialog_node]
+    readers: []
   /dialog/chat/stop:
     owner: telegram_node
     type: std_msgs/String

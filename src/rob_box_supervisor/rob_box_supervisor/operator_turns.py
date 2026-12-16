@@ -328,19 +328,14 @@ def build_host(node: Any) -> Tuple[Any, Any]:
 
 
 def wire_alone_mode(node: Any, session: Any) -> Any:
-    """Тема режима «наедине» (#5972, ``alone_mode.TOPIC``, защёлкнутая): издатель по кадру сессии ТАРС. Сразу -
-    «выключен»: после перезапуска супервизора stt_node не держит прежний «включён»."""
-    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+    """Тема режима «наедине» ТАРС (#5972, ``alone_feed.TARS_TOPIC``, защёлкнутая): издатель по кадру сессии ТАРС.
+    Сразу - «выключен»: после перезапуска супервизора stt_node не держит прежний «включён»."""
     from std_msgs.msg import String  # noqa: PLC0415
 
-    from rob_box_supervisor.alone_mode import TOPIC, AloneFeed  # noqa: PLC0415
+    from rob_box_voice.core import alone_feed  # noqa: PLC0415
 
-    latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-    publisher = node.create_publisher(String, TOPIC, latched)
-    feed = AloneFeed(session, lambda data: publisher.publish(String(data=data)))
-    session.subscribe(feed.update)
-    feed.update()
-    return feed
+    publisher = node.create_publisher(String, alone_feed.TARS_TOPIC, alone_feed.latched_qos())
+    return alone_feed.follow(session, alone_feed.to_topic(publisher, String))
 
 
 def watch_robot_tasks(node: Any) -> Any:
