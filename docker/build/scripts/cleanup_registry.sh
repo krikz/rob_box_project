@@ -370,13 +370,107 @@ for t in final:
     echo ""
 done
 
+# Сборка мусора (#5938).
+#
+# 1. Реестр на время сборки мусора остановлен. На работающем реестре сборка мусора удаляет слои образа, который
+#    заливают в эту минуту: манифеста ещё нет, слои ни на что не «помечены». Сухой прогон 16.12.2026 в 01:18Z
+#    поймал ровно это (заливка образа консоли во время прогона). Остановленный реестр заливку отклоняет —
+#    сборка падает явно и перезапускается, а не получает молча битый образ.
+# 2. Если за GC_QUIET_MINUTES в реестр писали (идёт сборка), сборку мусора пропускаем до следующего запуска.
+# 3. --delete-untagged убирает прежние версии плавающих тегов (*-buildcache, *-humble-dev): без него они копятся
+#    вечно (16.12.2026: 3361 манифест, ~98 ГБ из 135 ГБ). Флаг включается, только если registry_gc_guard.py не
+#    нашёл, что он удалит зря (дети индекса, образы релизов по digest). GC_DELETE_UNTAGGED=never выключает его.
+# 4. Полный вывод — в GC_LOG; в журнал cron — итог и свободное место до/после.
+GC_LOG="${GC_LOG:-/tmp/cleanup_registry_gc.log}"
+GC_QUIET_MINUTES="${GC_QUIET_MINUTES:-10}"
+GC_DELETE_UNTAGGED="${GC_DELETE_UNTAGGED:-auto}"
+
+registry_storage() {
+    # каталог docker/registry/v2 на хосте — из точки монтирования /var/lib/registry
+    local data_dir
+    data_dir=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/registry"}}{{.Source}}{{end}}{{end}}' \
+        "$REGISTRY_CONTAINER" 2>/dev/null || true)
+    [ -n "$data_dir" ] && echo "$data_dir/docker/registry/v2"
+}
+
+free_gb() {
+    df -B1 --output=avail "$1" 2>/dev/null | tail -n 1 | awk '{printf "%.1f", $1 / 1e9}'
+}
+
+registry_gc_preview() {
+    local storage
+    storage=$(registry_storage) || true
+    if [ -z "$storage" ]; then
+        echo "   ⚠️  контейнер $REGISTRY_CONTAINER не найден — проверку --delete-untagged пропускаю"
+        return 0
+    fi
+    python3 "$SCRIPT_DIR/registry_gc_guard.py" "$storage" 2>&1 | sed 's/^/   /' || true
+}
+
+registry_gc() {
+    if ! docker inspect "$REGISTRY_CONTAINER" > /dev/null 2>&1; then
+        echo "   ⚠️  контейнер $REGISTRY_CONTAINER не найден — сборку мусора пропускаю"
+        return 0
+    fi
+    local writes
+    writes=$(docker logs --since "${GC_QUIET_MINUTES}m" "$REGISTRY_CONTAINER" 2>&1 | grep -cE '"(PUT|PATCH|POST) /v2/' || true)
+    if [ "${writes:-0}" -gt 0 ]; then
+        echo "   ⚠️  за $GC_QUIET_MINUTES мин в реестр писали ($writes запросов) — идёт сборка, сборку мусора пропускаю до следующего запуска"
+        return 0
+    fi
+    local image storage free_before
+    image=$(docker inspect -f '{{.Config.Image}}' "$REGISTRY_CONTAINER")
+    storage=$(registry_storage) || true
+    free_before=$(free_gb "${storage:-/}")
+    local -a gc_args=()
+
+    echo "   ⏸  реестр остановлен на время сборки мусора"
+    docker stop "$REGISTRY_CONTAINER" > /dev/null
+    trap 'docker start "$REGISTRY_CONTAINER" > /dev/null 2>&1 || true' EXIT
+
+    if [ "$GC_DELETE_UNTAGGED" = "auto" ] && [ -n "$storage" ]; then
+        if python3 "$SCRIPT_DIR/registry_gc_guard.py" "$storage" 2>&1 | sed 's/^/   /'; then
+            gc_args+=(--delete-untagged)
+        else
+            echo "   ⚠️  --delete-untagged не включаю (причины выше)"
+        fi
+    fi
+    echo "   garbage-collect ${gc_args[*]:-без --delete-untagged}; полный вывод — $GC_LOG"
+    if docker run --rm --volumes-from "$REGISTRY_CONTAINER" "$image" \
+        garbage-collect ${gc_args[@]+"${gc_args[@]}"} /etc/docker/registry/config.yml > "$GC_LOG" 2>&1; then
+        echo "   удалено манифестов: $(grep -c 'manifest eligible for deletion' "$GC_LOG" || true)," \
+            "блобов: $(grep -c 'blob eligible for deletion' "$GC_LOG" || true)"
+    else
+        echo "   ⚠️  garbage-collect failed (continue): $(tail -n 1 "$GC_LOG")"
+    fi
+
+    docker start "$REGISTRY_CONTAINER" > /dev/null
+    trap - EXIT
+    local attempt
+    for attempt in $(seq 1 30); do
+        curl -sf "$REGISTRY_URL/v2/" > /dev/null 2>&1 && break
+        sleep 2
+    done
+    if curl -sf "$REGISTRY_URL/v2/" > /dev/null 2>&1; then
+        echo "   ▶  реестр снова отвечает (попытка $attempt)"
+    else
+        echo "   ❌ реестр не ответил после запуска — проверьте: docker ps --filter name=$REGISTRY_CONTAINER"
+    fi
+    echo "   свободно на диске: $free_before → $(free_gb "${storage:-/}") ГБ"
+}
+
 if [ "$DRY_RUN" = true ]; then
     echo "🔍 DRY RUN — nothing deleted (preview only)"
-elif [ "$DELETE_ALL" = true ] || [ "$DELETED" -gt 0 ]; then
-    echo "🔄 Running garbage collection..."
-    docker exec "$REGISTRY_CONTAINER" bin/registry garbage-collect /etc/docker/registry/config.yml > /dev/null 2>&1 || \
-        echo "   ⚠️  garbage-collect failed (continue)"
-    echo "✅ Deleted $DELETED tag(s), GC done"
+    echo "🔎 --delete-untagged при сборке мусора:"
+    registry_gc_preview
 else
-    echo "ℹ️  Nothing deleted (all groups are within keep=$KEEP_N)"
+    if [ "$DELETE_ALL" = true ] || [ "$DELETED" -gt 0 ]; then
+        echo "✅ Deleted $DELETED tag(s)"
+    else
+        echo "ℹ️  Nothing deleted (all groups are within keep=$KEEP_N)"
+    fi
+    # Сборка мусора — каждый запуск: прежние версии плавающих тегов появляются с каждой сборкой.
+    echo "🔄 Running garbage collection..."
+    registry_gc
+    echo "✅ GC done"
 fi
