@@ -80,6 +80,8 @@ class FakeNode:
     def create_publisher(self, msg_type, topic, depth):
         pub = FakePublisher(topic)
         self.publishers.append((topic, pub))
+        # QoS издателя: тесты защёлкнутых тем (#5379) проверяют, как издатель создан.
+        self.__dict__.setdefault("publisher_qos", {})[topic] = depth
         return pub
 
     def create_subscription(self, msg_type, topic, callback, *args, **kwargs):
@@ -129,6 +131,13 @@ class FakeBool:
         self.data = False
 
 
+class FakeString:
+    """std_msgs/String with a real data attribute: each message is its own object."""
+
+    def __init__(self):
+        self.data = ""
+
+
 def _install_ros_mocks():
     mock_rclpy = MagicMock()
     mock_rclpy_node = MagicMock()
@@ -146,6 +155,7 @@ def _install_ros_mocks():
     mock_std_msgs = MagicMock()
     mock_std_msgs_msg = MagicMock()
     mock_std_msgs_msg.Bool = FakeBool
+    mock_std_msgs_msg.String = FakeString
 
     # Tf2Lookup(buffer) в yaw_at_goal_node импортирует rclpy.time / rclpy.duration.
     # Без модулей в sys.modules конструктор падает в юнит-тесте, и #4788 подсунул

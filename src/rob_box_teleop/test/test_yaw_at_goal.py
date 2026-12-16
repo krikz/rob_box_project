@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from rob_box_nav_common.follow_path_halt import NAV_CMD_VEL_TOPIC, YAW_AT_GOAL_CMD_VEL_TOPIC
+from rob_box_nav_common import localization_guard_status as guard_status  # защёлка сторожа — не движение
 from rob_box_teleop import followpath_orphan as fo
 from rob_box_teleop import yaw_at_goal as yag
 from rob_box_teleop.followpath_watchdog_node import FOLLOW_STATUS_TOPIC, PARENT_STATUS_TOPICS, FollowPathWatchdogNode
@@ -269,7 +270,7 @@ def test_node_does_not_invent_path_from_stale_plan_when_far(node_params):
     node = _node(node_params)
     _arm(node, M1_FAR, M1_GOAL, now_s=M1_NOW_S, stamp_s=M1_PLAN_STAMP_S)
     node._yaw._tick()
-    assert all(pub.messages == [] for _, pub in node.publishers)
+    assert all(pub.messages == [] for topic, pub in node.publishers if topic != guard_status.TOPIC)
     assert node._yaw._hold is None
 
 
@@ -281,7 +282,7 @@ def test_node_is_silent_outside_the_xy_window_and_when_nav_is_not_live(node_para
     _action_status(node, _TO_POSE, (1, fo.STATUS_ABORTED))
     yaw._lookup._buffer.lookup_transform = lambda *args: _tf(M2_POSE)
     yaw._tick()
-    assert all(pub.messages == [] for _, pub in node.publishers)
+    assert all(pub.messages == [] for topic, pub in node.publishers if topic != guard_status.TOPIC)
 
 
 # Gate 2 Depot 20.11, окна стоянки 2 с: /cmd_vel_yaw = wz 0.0 ровно 20/20 на 10 Гц

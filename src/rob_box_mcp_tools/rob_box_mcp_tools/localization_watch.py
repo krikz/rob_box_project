@@ -2,7 +2,9 @@
 
 Решение «верить ли позе» — ``core.localization_check`` (без ROS). Здесь только адаптер: на время
 поездки ``NavigateToPose`` нода сервера подписывается на ``/odom`` (ICP-одометрия rtabmap, 10 Гц,
-~0.7 КБ) и ``/rtabmap/info`` (1 Гц, ~10 КБ) и снимает подписки сразу после ответа Nav2.
+~0.7 КБ) и ``/rtabmap/info`` (1 Гц, ~10 КБ) и снимает подписки сразу после ответа Nav2. Третья подписка —
+защёлкнутое состояние сторожа локализации (``/navigation/localization_guard``, #5379, сотни байт на переход): по нему
+тул отличает «цель снял сторож» от «цель отменили».
 Постоянных подписок нет: как и ``map_pose.OnDemandTf``, сервер не держит поток топиков
 между поездками (mcp-server-cpu-loop-2026-08-22).
 """
@@ -10,6 +12,8 @@
 from __future__ import annotations
 
 from typing import Any, Optional
+
+from rob_box_nav_common import localization_guard_status as guard_status
 
 from .core.localization_check import LIMITS, LocalizationLimits, LocalizationTrack, map_to_odom_from_stats
 
@@ -45,6 +49,18 @@ class LocalizationWatch:
             subs.append(self._node.create_subscription(Info, INFO_TOPIC, lambda m: _on_info(track, m), 10))
         except Exception as exc:  # noqa: BLE001 — нет подписки = «не проверено», а не падение поездки
             self._node.get_logger().warning(f"#4495 сторож локализации без подписок: {exc}")
+        try:
+            from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415 — лениво, как выше
+            from std_msgs.msg import String  # noqa: PLC0415
+
+            latched = QoSProfile(
+                depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE
+            )
+            subs.append(
+                self._node.create_subscription(String, guard_status.TOPIC, lambda m: _on_guard(track, m), latched)
+            )
+        except Exception as exc:  # noqa: BLE001 — без сторожа отмена остаётся «отменой», поездка идёт
+            self._node.get_logger().warning(f"#5379 тул навигации не слушает сторож локализации: {exc}")
         self._subs[id(track)] = subs
         return track
 
@@ -57,3 +73,9 @@ def _on_info(track: LocalizationTrack, msg: Any) -> None:
     pose = map_to_odom_from_stats(msg.stats_keys, msg.stats_values)
     if pose is not None:
         track.on_map_to_odom(*pose)
+
+
+def _on_guard(track: LocalizationTrack, msg: Any) -> None:
+    state = guard_status.parse(getattr(msg, "data", None))
+    if state is not None:
+        track.on_guard(state["state"], state.get("reason", ""))
