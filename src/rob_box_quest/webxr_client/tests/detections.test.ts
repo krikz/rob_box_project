@@ -107,7 +107,11 @@ describe("проводка", () => {
   it("main: подписка по галочке и после входа, кадры в наложение, выбор в localStorage", () => {
     expect(main).toContain('conn?.subscribe("person_detections", "low")');
     expect(main).toContain('conn?.unsubscribe("person_detections")');
-    expect(main).toContain("if (bridge.detections.enabled()) subscribeDetections();");
+    expect(main).toContain("if (bridge.detections.enabled() && !subs.isStandby()) subscribeDetections();");
+    // Шлем снят дольше 15 с (ожидание, #5718) — рамки не тянем; вернулся оператор — подписка снова.
+    expect(main).toMatch(
+      /subs\.setStandby\(standby\);[\s\S]{0,200}if \(bridge\.detections\.enabled\(\)\) \{\s*if \(standby\) conn\?\.unsubscribe\("person_detections"\);\s*else subscribeDetections\(\);/
+    );
     expect(main).toContain("bridge.detections.update(detections, performance.now())");
     expect(main).toContain('"robbox.detections"');
   });

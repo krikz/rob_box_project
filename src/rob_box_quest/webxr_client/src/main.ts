@@ -749,6 +749,11 @@ export function bootstrap(opts: BootstrapOptions): {
     );
     if (standby === subs.isStandby()) return;
     subs.setStandby(standby);
+    // #6037: рамки детекций — тоже поток для глаз (подписка мимо менеджера, по галочке «РАМКИ»): в ожидании не тянем.
+    if (bridge.detections.enabled()) {
+      if (standby) conn?.unsubscribe("person_detections");
+      else subscribeDetections();
+    }
     journal.note(standby ? "ожидание: оператор не смотрит 15 с — потоки сняты" : "оператор вернулся — потоки возвращены");
   };
   document.addEventListener("visibilitychange", syncPresence);
@@ -1773,8 +1778,8 @@ export function bootstrap(opts: BootstrapOptions): {
             );
             flushJournal();
           }
-          // #6037: рамки детекций включены — подписка на кадры детектора заново (сокет новый).
-          if (bridge.detections.enabled()) subscribeDetections();
+          // #6037: рамки детекций включены — подписка на кадры детектора заново (сокет новый); в ожидании — нет.
+          if (bridge.detections.enabled() && !subs.isStandby()) subscribeDetections();
           // AV-19: session_id — uuid; держатель floor — ``quest:<uuid>``.
           mySessionId = sessionId;
           supervisorMyClientId = questServerClientId(sessionId);
