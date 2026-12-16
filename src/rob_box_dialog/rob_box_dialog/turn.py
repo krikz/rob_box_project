@@ -323,6 +323,9 @@ class _Turn:
     #: Номер задания оператора (``TurnEngine.task_gen`` на его начало, :func:`mark_task`); у продолжения - как у
     #: задания; не задание - 0.
     task_gen: int = 0
+    #: Слова задания оператора с уточнениями (:func:`mark_task`); у продолжения - как у задания; не задание - ``""``.
+    #: По ним ход задания выбирает срез тулов (:func:`slice_text`).
+    task_text: str = ""
     #: Ход - ответ на приветствие при встрече (``address.GREETING_REPLY``): имя, которым робот только что назвал
     #: человека, узнав его по лицу (кадр ``GreetingReply``); иначе ``""``. Раздел ``speaker`` хода и страж чужих имён
     #: его принимают (:func:`greeting_sections`, :func:`foreign_keys`).
@@ -2685,10 +2688,28 @@ def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[ac
 
 def mark_task(engine: "TurnEngine", turn: _Turn) -> None:
     """Ход - новое задание оператора или уточнение к нему (реплика ``source=operator``): у задания новый номер
-    (``TurnEngine.task_gen``), прежнее задание больше не продолжается (:func:`task_goes_on`) - его заменило новое."""
+    (``TurnEngine.task_gen``), прежнее задание больше не продолжается (:func:`task_goes_on`) - его заменило новое.
+    Слова задания (``TurnEngine.task_words``, срез его ходов - :func:`slice_text`) новое задание заменяет, а уточнение
+    (``knowledge.TASK_AMEND_HEAD``) дописывает: «уточнение: на каждой точке показывай победу» не отменяет «объезжай
+    точки»."""
     if turn.source in kn.TASK_SOURCES:
         engine.task_gen += 1
         turn.task_gen = engine.task_gen
+        amend = turn.text.startswith(kn.TASK_AMEND_HEAD) and engine.task_words
+        engine.task_words = f"{engine.task_words}\n{turn.text}" if amend else turn.text
+        turn.task_text = engine.task_words
+
+
+def slice_text(turn: _Turn) -> str:
+    """Слова, по которым ход выбирает срез тулов (``tools_view.available_tools``): реплика хода, а у хода задания
+    оператора - слова задания (``_Turn.task_text``) и реплика. Ход продолжения задания (``knowledge.TASK_SOURCE``) -
+    пометка кода ``knowledge.TASK_NOTE``: глаголов и предметов задания в ней нет, тулы движения (только по глаголу
+    человека, ``tools_view.motion_named``) в срез не попадали, и продолжение «объезжай точки, находи людей» ехать не
+    могло - видно было случайно, когда итогом стояло «все точки пройдены» (основа «пройд»)."""
+    words = turn.task_text
+    if not words:
+        return turn.text
+    return words if turn.text in words else f"{words}\n{turn.text}"
 
 
 def task_goes_on(engine: "TurnEngine", chain_run: ChainRun) -> bool:
@@ -2715,7 +2736,8 @@ async def continue_task(engine: "TurnEngine", chain_run: ChainRun, summary: str)
     note = kn.TASK_NOTE.format(round=task_round, limit=kn.TASK_ROUNDS_MAX, summary=summary or kn.TASK_NOTE_DONE)
     turn = _Turn(engine._new_id(), parent.epoch, note, kn.TASK_SOURCE,
                  TurnDeadline(engine._deadline_s, clock=engine._clock), speaker=parent.speaker,
-                 wake_words=parent.wake_words, task_round=task_round, task_gen=parent.task_gen)
+                 wake_words=parent.wake_words, task_round=task_round, task_gen=parent.task_gen,
+                 task_text=parent.task_text or parent.text)
     engine.log.begin(turn.turn_id, turn.epoch, turn.text)
     engine._log.info(f"{LOG_MARK} задание оператора: продолжение {task_round}/{kn.TASK_ROUNDS_MAX} "
                      f"turn={turn.turn_id} после вереницы={parent.turn_id}")
@@ -3054,6 +3076,8 @@ class TurnEngine:
         self.chains: Dict[Any, ChainRun] = {}
         #: Номер последнего задания оператора (:func:`mark_task`): продолжают только его (:func:`task_goes_on`).
         self.task_gen = 0
+        #: Слова последнего задания оператора с уточнениями (:func:`mark_task`).
+        self.task_words = ""
 
     def reset_window(self, reason: str) -> None:
         """Сброс окна по смене режима e2e (#4258); хост зовёт в потоке цикла ходов."""
@@ -3166,7 +3190,7 @@ class TurnEngine:
         слов после запроса - ещё ≤ ``SPEECH_PUSHES_MAX`` вызовов за словами (:func:`_push_for_words`)."""
         self._ports.stage(turn.turn_id, turn.epoch, "thinking", "started")
         carry = self._carry[1] if self._carry[0] == turn.source else ()
-        offered = available_tools(snap, None, snap.agent, turn.text, carry=carry,
+        offered = available_tools(snap, None, snap.agent, slice_text(turn), carry=carry,
                                   asked=tool_ask.asked_tools(self.session),
                                   moving=bool(trips_in_flight(self._ports)))
         offered = stop_tools(turn, offered, snap)  # ход остановки: зрение есть всегда, движения нет (#5756)

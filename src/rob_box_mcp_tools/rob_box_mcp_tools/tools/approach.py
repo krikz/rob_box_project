@@ -59,13 +59,14 @@ APPROACH_TRIP_TIMEOUT_S = 60.0
 #: Цель словами, когда имени не назвали (слот ``{target}`` фраз исхода).
 PERSON_WORD = "человек"
 
-# Виды отказа до поездки (поле ``outcome`` данных; фразы ядра - по ним).
-APPROACH_NO_PERSON = "no_person_in_view"
-APPROACH_NOT_IN_VIEW = "person_not_in_view"
-APPROACH_UNKNOWN_NAME = "person_unknown"
-APPROACH_PEOPLE_UNAVAILABLE = "people_unavailable"
-APPROACH_VISION_SILENT = "vision_silent"
-APPROACH_NO_RANGE = "range_unknown"
+# Виды отказа до поездки (поле ``outcome`` данных) и поля данных - контракт с ядром диалога: фразы исхода строит ядро
+# по ним (``kn.APPROACH_TOOL_PHRASES``, rob_box_dialog_core 0.7.102), значения берутся оттуда.
+APPROACH_NO_PERSON = kn.APPROACH_NO_PERSON
+APPROACH_NOT_IN_VIEW = kn.APPROACH_NOT_IN_VIEW
+APPROACH_UNKNOWN_NAME = kn.APPROACH_UNKNOWN_NAME
+APPROACH_PEOPLE_UNAVAILABLE = kn.APPROACH_PEOPLE_UNAVAILABLE
+APPROACH_VISION_SILENT = kn.APPROACH_VISION_SILENT
+APPROACH_NO_RANGE = kn.APPROACH_NO_RANGE
 
 #: ``вид -> (ошибка для журнала, подсказка модели)``; ``{target}`` - имя или «человек».
 APPROACH_FAILURES: Dict[str, Tuple[str, str]] = {
@@ -261,7 +262,10 @@ class ApproachPersonTool(MCPTool):
             MCPToolParameter(
                 name="name",
                 type="string",
-                description="Имя или кличка знакомого человека, как его назвали. Пусто - ближайший человек в кадре.",
+                description=(
+                    "Имя или кличка знакомого человека в именительном падеже («Маша», а не «Маше»). Пусто - ближайший "
+                    "человек в кадре."
+                ),
                 required=False,
                 default="",
             ),
@@ -281,14 +285,6 @@ class ApproachPersonTool(MCPTool):
     @property
     def slice(self) -> str:
         return "personality"
-
-    @property
-    def llm_visible(self) -> bool:
-        # Пока ядро диалога не знает тул (класс действия, группа навигации, фразы исхода), модели его не показываем
-        # и на сервере не регистрируем: тул вне ``TOOL_CLASSES`` валидатор команды всё равно не исполнит, а каталог
-        # пакета ядра его не содержит. Включит PR с пином ядра, где тул уже есть: ``llm_visible`` True, скилл
-        # navigation (tools/gen_tool_catalog.py), регистрация в ``mcp_server`` с ``self.map_pose_source``.
-        return False
 
     @property
     def execution_type(self) -> ToolExecutionType:
@@ -313,7 +309,7 @@ class ApproachPersonTool(MCPTool):
         pose, person, source = located
         plan = ap.plan_approach((pose.x, pose.y), pose.theta or 0.0, person, stop_m)
         fields = {
-            "name": person_name,
+            kn.APPROACH_NAME_FIELD: person_name,
             "person_id": sighting.candidate_id[:8] or None,
             "class_name": sighting.class_name,
             "position_source": source,
@@ -321,7 +317,7 @@ class ApproachPersonTool(MCPTool):
             "distance_before_m": round(plan.distance_m, 3),
             "travel_m": round(plan.travel_m, 3),
             "stop_distance_m": stop_m,
-            "turn_only": plan.turn_only,
+            kn.APPROACH_TURN_ONLY_FIELD: plan.turn_only,
         }
         return self._drive(plan, pose.frame_id, target, fields)
 
@@ -340,7 +336,8 @@ class ApproachPersonTool(MCPTool):
         if not heard:
             return _failure(APPROACH_VISION_SILENT, target)
         seen = sorted({s.class_name for s in sightings})
-        return _failure(APPROACH_NOT_IN_VIEW if said else APPROACH_NO_PERSON, target, name=person_name, seen=seen)
+        kind = APPROACH_NOT_IN_VIEW if said else APPROACH_NO_PERSON
+        return _failure(kind, target, seen=seen, **{kn.APPROACH_NAME_FIELD: person_name})
 
     def _ids_for(self, said: str):
         """Имя -> ``(имя записи, id записей лиц с ним)`` по списку службы лиц или отказ.
@@ -416,7 +413,7 @@ class ApproachPersonTool(MCPTool):
         goal = {"x": round(plan.goal[0], 3), "y": round(plan.goal[1], 3), "theta": round(plan.heading, 3)}
         _with_target(result, target, goal=goal, **fields)
         if result.success:
-            result.message = _arrival_message(plan.turn_only, fields.get("name"))
+            result.message = _arrival_message(plan.turn_only, fields.get(kn.APPROACH_NAME_FIELD))
             self.log_info(f"✅ Подъезд ({target}) завершён: {result.data.get(kn.NAV_ARRIVAL_FIELD)}")
         return result
 

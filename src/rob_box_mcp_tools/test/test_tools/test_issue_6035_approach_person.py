@@ -552,7 +552,7 @@ def test_constructor_wires_the_same_guards_as_coordinates(approach):
 def test_tool_contract(approach):
     tool = _tool(approach.approach, _Sensors())
     assert tool.name == "approach_person" and tool.slice == "personality"
-    assert tool.llm_visible is False, "до ядра с классом и фразами тула модель его не видит"
+    assert tool.llm_visible is True, "ядро 0.7.102 знает тул: класс, срез по глаголу, фразы исхода"
     assert tool.event_source == "action:/navigate_to_pose"
     params = {p.name: p for p in tool.parameters}
     assert set(params) == {"name", "distance"} and not any(p.required for p in params.values())
@@ -560,3 +560,14 @@ def test_tool_contract(approach):
     assert (distance.default, distance.minimum, distance.maximum) == (
         ap.STOP_DISTANCE_M, ap.STOP_DISTANCE_MIN_M, ap.STOP_DISTANCE_MAX_M
     )
+
+
+@pytest.mark.unit
+def test_outcome_kinds_and_fields_are_the_cores(approach):
+    """Виды отказа и поля данных - контракт с ядром диалога: фразы исхода строит ядро (``kn.APPROACH_TOOL_PHRASES``)."""
+    tool_module = approach.approach
+    assert set(tool_module.APPROACH_FAILURES) == set(kn.APPROACH_FAILURE_OUTCOMES)
+    assert kn.TOOL_CLASSES["approach_person"] == "action.motion" and "approach_person" in kn.MOTION_TOOLS
+    res = _tool(tool_module, _Sensors(sightings=[_sighting(base=(3.0, 0.0, 0.5))])).execute()
+    assert res.success, res.error
+    assert res.data[kn.APPROACH_NAME_FIELD] is None and res.data[kn.APPROACH_TURN_ONLY_FIELD] is False

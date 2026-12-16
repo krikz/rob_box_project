@@ -61,6 +61,48 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                          'required': ['text'],
                          'accepts_kwargs': False},
         'skill': ('composer', 'dj')},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'approach_person',
+        'description': 'Подъехать к человеку, которого робот видит передней камерой, и '
+                       'встать к нему лицом. Звать на «подъедь ко мне», «подъезжай к '
+                       'человеку», «подойди к Маше». name - имя знакомого человека; '
+                       '«ко мне», «к человеку», «к нему» - без имени: тогда ближайший '
+                       'в кадре. Человека не видно - тул так и скажет, сам не ищет.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'name': {   'type': 'string',
+                                                        'description': 'Имя знакомого '
+                                                                       'человека, как '
+                                                                       'его назвали. '
+                                                                       'Пусто - '
+                                                                       'ближайший '
+                                                                       'человек в '
+                                                                       'кадре.',
+                                                        'default': ''},
+                                            'distance': {   'type': 'number',
+                                                            'description': 'На каком '
+                                                                           'расстоянии '
+                                                                           'от '
+                                                                           'человека '
+                                                                           'остановиться, '
+                                                                           'м (по '
+                                                                           'умолчанию '
+                                                                           '1.2).',
+                                                            'default': 1.2,
+                                                            'minimum': 0.6,
+                                                            'maximum': 3.0}},
+                          'required': [],
+                          'additionalProperties': False},
+        'signature': {   'params': ['name', 'distance'],
+                         'required': [],
+                         'accepts_kwargs': False},
+        'skill': ()},
     {   'llm_visible': True,
         'operator_visible': False,
         'read_only': False,
