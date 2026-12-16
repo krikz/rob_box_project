@@ -120,6 +120,7 @@ from .streams.voice_picker import (
     voices_snapshot,
 )
 from .streams.wifi import read_wifi_rssi
+from .faces_relay import FacesRelay  # noqa: E402
 from .tars_stage_relay import TarsStageRelay  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -1894,6 +1895,9 @@ class QuestNode(Node):
         # Путь реплики и логика — в tars_stage_relay.py (ADR-0145: QuestNode
         # не растим). ws_server — геттером: он создаётся ниже подписок.
         self._tars_relay = TarsStageRelay(lambda: self.ws_server, self.get_logger())
+        # Экран «ЛИЦА» (ADR-0135, #6033): список и снимки у владельца лиц /perception/people; ws_server берёт
+        # его как bridge.faces (server/faces_cmd.py). Отдельный класс — ADR-0145: QuestNode не растим.
+        self.faces = FacesRelay(self)
         self._tars_stage_sub = self.create_subscription(
             String, AVATAR_TARS_STAGE_TOPIC, self._tars_relay.on_supervisor_stage, 10,
         )

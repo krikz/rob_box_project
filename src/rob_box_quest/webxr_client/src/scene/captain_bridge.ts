@@ -16,6 +16,7 @@ import { MAP_AREA_TARGET_ID } from "./map_panel";
 import { createWallPlan, type WallPlanHandle } from "./wall_plan";
 import { createMindPanel, type MindPanelHandle } from "./mind_panel";
 import { createTaskDraftPanel, type TaskDraftPanelHandle } from "./task_draft_panel";
+import { createFacesPanel, type FacesPanelHandle } from "./faces_panel";
 import { liftOverFloor } from "./wing_render_order";
 import { PanelManager } from "./panel_manager";
 import {
@@ -502,6 +503,11 @@ export interface CaptainBridgeHandle {
    */
   taskDraft: TaskDraftPanelHandle;
   /**
+   * Экран «ЛИЦА» (ADR-0135, #6033) на крыле ТАРС 2: кого робот встречал — снимок, имя, встречи. Данные — у владельца
+   * лиц на роботе через консоль (`face_list` / `face_photo`). API: bind / open / close / setList / setPhoto.
+   */
+  faces: FacesPanelHandle;
+  /**
    * TARS 2 — дашборд метрик (issue #2113, quest #2112). Справа от
    * FRONT CAM, симметрично TARS 1. URL Grafana-панели (Prometheus /
    * Loki) приходит через `/avatar/tars/panel_url` и рисуется ТЕКСТОМ на
@@ -735,6 +741,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
         }
         // Вкладка «ПЛАН ЭТАЖА», кнопки плана и вставка камеры (plan:*, map:*, issue #5766).
         if (wallPlan.select(id)) {
+          refreshHighlights();
+          return;
+        }
+        // Экран «ЛИЦА» — ближе всех на крыле ТАРС 2: его вкладка и «ДАЛЕЕ ▶» — первыми (faces:*, #6033).
+        if (facesPanel.select(id)) {
           refreshHighlights();
           return;
         }
@@ -1013,8 +1024,17 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   for (const t of taskDraftPanel.targets()) {
     pointer.addTarget({ id: t.id, object: t.object, draggable: false });
   }
+  // Экран «ЛИЦА» (ADR-0135, #6033) — то же крыло, ближе экрана задания; вкладка «ЛИЦА ▸» в правом верхнем углу.
+  const facesPanel = createFacesPanel({ size: TARS_PANEL_SIZE });
+  facesPanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
+  facesPanel.object.rotation.y = -TARS_FLARE_RAD;
+  scene.add(facesPanel.object);
+  for (const t of facesPanel.targets()) {
+    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
   // Крылья — поверх слоёв пола (#5913): карта этажа за крылом больше не светится поверх его нижней части.
   for (const wing of [tars1Panel.mesh, tars2Panel.mesh, mindPanel.object, taskDraftPanel.object]) liftOverFloor(wing);
+  liftOverFloor(facesPanel.object);
 
   // Arm-state HUD: правый слот HUD-полосы над экраном-стеной.
   // Sprite всегда повёрнут к камере — читается из любой позы оператора.
@@ -1580,6 +1600,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     tars1Panel.tick(now);
     mindPanel.tick(now);
     taskDraftPanel.tick(now);
+    facesPanel.tick(now);
     fpsMeter.push(now);
     if (!fpsMeter.shouldUpdate(500, now)) return;
     const v = fpsMeter.value();
@@ -1840,6 +1861,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     tars1Panel.dispose();
     mindPanel.dispose();
     taskDraftPanel.dispose();
+    facesPanel.dispose();
     tars2Panel.dispose();
     renderer.dispose();
   }
@@ -1878,6 +1900,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     tars1Panel,
     mind: mindPanel,
     taskDraft: taskDraftPanel,
+    faces: facesPanel,
     tars2Panel,
     renderTtsPicker,
     openTtsPicker,

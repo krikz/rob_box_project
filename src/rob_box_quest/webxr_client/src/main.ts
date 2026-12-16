@@ -80,6 +80,7 @@ import {
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
 import { parseTaskDraft } from "./state/task_draft";
+import { parseFaceList, parseFacePhoto, type FacePhoto } from "./state/faces";
 import { LocalizationGuardTracker, parseLocalizationGuard } from "./state/localization_guard";
 
 /**
@@ -1073,6 +1074,58 @@ export function bootstrap(opts: BootstrapOptions): {
       return false;
     }
   }
+
+  // Экран «ЛИЦА» (ADR-0135, #6033): список — по открытию экрана, снимки — по странице, не больше трёх в полёте
+  // (консоль держит не больше четырёх вызовов службы лиц). Ответы — события face_list / face_photo.
+  const FACE_PHOTOS_IN_FLIGHT = 3;
+  const facePhotoQueue: string[] = [];
+  let facePhotosInFlight = 0;
+
+  function requestFaces(filter: "today" | "all"): void {
+    facePhotoQueue.length = 0;
+    if (sendCmd({ cmd: "face_list", ts_ms: Date.now(), filter })) {
+      bridge.faces.showLoading();
+      return;
+    }
+    bridge.faces.setList({ ok: false, reason: "offline", filter, people: [], total: 0 });
+  }
+
+  function pumpFacePhotos(): void {
+    while (facePhotosInFlight < FACE_PHOTOS_IN_FLIGHT && facePhotoQueue.length > 0) {
+      const id = facePhotoQueue.shift() as string;
+      if (!sendCmd({ cmd: "face_photo", ts_ms: Date.now(), person_id: id })) {
+        bridge.faces.setPhoto(id, null);
+        continue;
+      }
+      facePhotosInFlight += 1;
+    }
+  }
+
+  function requestFacePhotos(ids: string[]): void {
+    for (const id of ids) if (!facePhotoQueue.includes(id)) facePhotoQueue.push(id);
+    pumpFacePhotos();
+  }
+
+  /** Снимок base64 → картинка для холста; не разобрался — «нет снимка». */
+  async function decodeFacePhoto(photo: FacePhoto): Promise<CanvasImageSource | null> {
+    if (!photo.ok || photo.jpegB64 === null || typeof createImageBitmap !== "function") return null;
+    try {
+      const binary = atob(photo.jpegB64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      return await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+    } catch {
+      return null;
+    }
+  }
+
+  function onFacePhoto(photo: FacePhoto): void {
+    facePhotosInFlight = Math.max(0, facePhotosInFlight - 1);
+    pumpFacePhotos();
+    void decodeFacePhoto(photo).then((image) => bridge.faces.setPhoto(photo.personId, image));
+  }
+
+  bridge.faces.bind({ onRequest: requestFaces, onPage: requestFacePhotos });
 
   function requestVoiceList(): void {
     if (!sendCmd({ cmd: "list_voices", ts_ms: Date.now() })) {
@@ -2069,6 +2122,19 @@ export function bootstrap(opts: BootstrapOptions): {
           const taskDraft = parseTaskDraft(event);
           if (taskDraft !== null) {
             bridge.taskDraft.show(taskDraft);
+            // Черновик ТАРС ждёт «да, отправляй» — экран лиц его не заслоняет.
+            bridge.faces.close();
+            return;
+          }
+          // #6033 — экран «ЛИЦА»: список и снимки от владельца лиц через консоль.
+          const faceList = parseFaceList(event);
+          if (faceList !== null) {
+            bridge.faces.setList(faceList);
+            return;
+          }
+          const facePhoto = parseFacePhoto(event);
+          if (facePhoto !== null) {
+            onFacePhoto(facePhoto);
             return;
           }
           // #5379 — сторож локализации: потерял карту — тревога «НЕТ КАРТЫ», вернул — снята (повтор состояния — тихо).

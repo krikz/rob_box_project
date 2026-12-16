@@ -47,6 +47,9 @@ EXPECTED_JSON_COMMANDS = {
     "client_report",
     # issue #5672 — журнал страницы клиента.
     "client_journal",
+    # ADR-0135 / #6033 — экран «ЛИЦА»: список и снимок у владельца лиц.
+    "face_list",
+    "face_photo",
 }
 
 
