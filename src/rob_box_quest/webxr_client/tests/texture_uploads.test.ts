@@ -206,6 +206,30 @@ describe("TextureUploadScheduler", () => {
     ]);
     expect(scheduler.takeSources()).toEqual([]);
   });
+
+  it("takeFlushTiming: время flush с заливками и медленные кадры за окно, потом с нуля (#5977)", () => {
+    let clock = 0;
+    const scheduler = new TextureUploadScheduler({ maxBytesPerFrame: 10_000, now: () => clock });
+    const costs = new Map<THREE.Texture, number>();
+    const renderer = {
+      initTexture: (texture: THREE.Texture) => {
+        clock += costs.get(texture) ?? 0;
+      }
+    };
+    const slow = textureOfSize(10, 10);
+    costs.set(slow, 6);
+    const quick = textureOfSize(10, 10);
+    costs.set(quick, 1);
+    scheduler.request(slow, 400);
+    scheduler.flush(renderer); // 6 мс — дольше SLOW_FLUSH_MS
+    scheduler.request(quick, 100);
+    scheduler.flush(renderer); // 1 мс
+    clock += 50;
+    scheduler.flush(renderer); // заливать нечего — не считается
+
+    expect(scheduler.takeFlushTiming()).toEqual({ maxMs: 6, totalMs: 7, slow: 1 });
+    expect(scheduler.takeFlushTiming()).toEqual({ maxMs: 0, totalMs: 0, slow: 0 });
+  });
 });
 
 describe("markTextureDirty / requestTextureUpload", () => {

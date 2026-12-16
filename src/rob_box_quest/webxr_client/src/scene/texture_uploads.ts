@@ -66,9 +66,24 @@ export interface UploadSourceCount {
   bytes: number;
 }
 
+/** Время заливок за окно (`TextureUploadScheduler.takeFlushTiming`): сколько кадр тратит на `flush`. */
+export interface FlushTiming {
+  /** Самый долгий `flush` с заливками, мс. */
+  maxMs: number;
+  /** Сумма времени `flush` с заливками, мс. */
+  totalMs: number;
+  /** Кадров, в которых `flush` шёл дольше `SLOW_FLUSH_MS`. */
+  slow: number;
+}
+
+/** Заливка дольше этого — заметная доля кадра 90 Гц (11,1 мс). */
+export const SLOW_FLUSH_MS = 4;
+
 export interface TextureUploadSchedulerOptions {
   /** Бюджет заливки на кадр, байт. По умолчанию `DEFAULT_UPLOAD_BUDGET_BYTES`. */
   maxBytesPerFrame?: number;
+  /** Часы для замера заливок, мс. По умолчанию `performance.now`. */
+  now?: () => number;
 }
 
 /**
@@ -102,9 +117,13 @@ export class TextureUploadScheduler {
   private worstFrameBytes = 0;
   /** Заливки по источникам с прошлого `takeSources` (#5977: что именно заливается в окна долгих кадров). */
   private readonly sources = new Map<string, UploadSourceCount>();
+  /** Время `flush` с прошлого `takeFlushTiming` (#5977: сколько стоят заливки кадру). */
+  private timing: FlushTiming = { maxMs: 0, totalMs: 0, slow: 0 };
+  private readonly now: () => number;
 
   constructor(opts: TextureUploadSchedulerOptions = {}) {
     this.maxBytesPerFrame = Math.max(1, opts.maxBytesPerFrame ?? DEFAULT_UPLOAD_BUDGET_BYTES);
+    this.now = opts.now ?? (() => performance.now());
   }
 
   /**
@@ -131,6 +150,8 @@ export class TextureUploadScheduler {
    * Залить накопленное. Зовётся один раз за кадр, ДО `renderer.render()`.
    */
   flush(renderer: UploadRenderer): UploadFlushResult {
+    if (this.queue.size === 0) return { uploaded: 0, bytes: 0, pending: 0 };
+    const started = this.now();
     let uploaded = 0;
     let bytes = 0;
     for (const item of [...this.queue.values()]) {
@@ -152,6 +173,7 @@ export class TextureUploadScheduler {
       this.totalBytes += bytes;
       this.framesWithUploads += 1;
       this.worstFrameBytes = Math.max(this.worstFrameBytes, bytes);
+      this.noteFlushTime(this.now() - started);
     }
     return { uploaded, bytes, pending: this.queue.size };
   }
@@ -165,6 +187,19 @@ export class TextureUploadScheduler {
     const rows = [...this.sources.values()].sort((a, b) => b.uploads - a.uploads || b.bytes - a.bytes);
     this.sources.clear();
     return rows;
+  }
+
+  /** Время заливок с прошлого вызова; счётчики начинаются заново. */
+  takeFlushTiming(): FlushTiming {
+    const timing = this.timing;
+    this.timing = { maxMs: 0, totalMs: 0, slow: 0 };
+    return timing;
+  }
+
+  private noteFlushTime(spentMs: number): void {
+    this.timing.maxMs = Math.max(this.timing.maxMs, spentMs);
+    this.timing.totalMs += spentMs;
+    if (spentMs > SLOW_FLUSH_MS) this.timing.slow += 1;
   }
 
   private countSource(name: string, bytes: number): void {

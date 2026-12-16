@@ -802,9 +802,10 @@ export function bootstrap(opts: BootstrapOptions): {
     // Окно закрывается каждые десять секунд и без связи: иначе первый отчёт
     // после переподключения описывал бы всё время разрыва. Источники заливок — за то же окно.
     const sources = bridge.uploadSources();
+    const timing = bridge.frameTiming();
     if (report) {
       sendCmd(report);
-      const slowWindow = slowWindowLine(report, sources);
+      const slowWindow = slowWindowLine(report, sources, timing);
       if (slowWindow) journal.note(slowWindow);
     }
     flushJournal();
