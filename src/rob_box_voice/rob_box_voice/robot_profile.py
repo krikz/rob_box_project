@@ -30,4 +30,15 @@ def load(where: Optional[str] = None) -> ProductProfile:
     return load_profile(where or path())
 
 
-__all__ = ["ENV", "PATH", "load", "path"]
+def tool_catalog_line() -> str:
+    """Строка журнала хоста: откуда ядро взяло каталог тулов и сколько в нём тулов.
+
+    Каталог тулов - тоже данные продукта (#4932 шаг 3): ``docker/sound/config/tool_catalog.json`` рядом с профилем, в
+    контейнерах - ``/config/tool_catalog.json`` (env ``ROB_BOX_TOOL_CATALOG`` в compose). ``package`` в журнале хоста
+    робота значит, что env не дошёл и тулы описаны каталогом пакета ядра - старым до следующего релиза ядра."""
+    from rob_box_core import tool_catalog  # noqa: PLC0415 - каталог читается на импорте, строка нужна раз на старте
+
+    return f"каталог тулов: {tool_catalog.CATALOG_SOURCE} ({len(tool_catalog.TOOL_CATALOG)} тулов)"
+
+
+__all__ = ["ENV", "PATH", "load", "path", "tool_catalog_line"]

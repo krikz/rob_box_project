@@ -1,4 +1,5 @@
-# .sh на Windows-чекауте не должен превращаться в CRLF (bash падает на ).
+# .sh на Windows-чекауте не должен превращаться в CRLF (bash падает на 
+).
 scripts/**/*.sh text eol=lf
 # Точка входа контейнера симуляции (docker/sim) — тоже только LF.
 docker/sim/*.sh text eol=lf
@@ -12,3 +13,5 @@ host/**/*.example text eol=lf
 # Свод решений Шифу — LF на любой платформе: --write-toc на Windows записал весь файл с CRLF (294fa90d3,
 # 2360 строк в диффе, конфликт в каждом открытом PR со сводом). Проверка свода падает на CR.
 docs/shifu-decisions.md text eol=lf
+# Каталог тулов продукта (#4932): пишет tools/gen_tool_catalog.py, сверка --check - по байтам; едет в /config как есть.
+docker/sound/config/tool_catalog.json text eol=lf

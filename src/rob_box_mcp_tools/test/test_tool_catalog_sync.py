@@ -73,19 +73,36 @@ def generator():
 
 
 def test_tool_catalog_is_current(generator) -> None:
-    """``_tool_catalog_data.py`` must match what the tool classes declare.
+    """The product catalog (``docker/sound/config/tool_catalog.json``) must match what the tool classes declare.
 
     This is what makes the tool class the single source of truth: change a
     description, a parameter or an enum and this test fails until the
     catalog is regenerated, so the LLM-facing schema can never quietly fall
-    behind the code that executes it.
+    behind the code that executes it. Compared byte for byte: a CRLF file from a
+    Windows checkout would ship to ``/config`` as is.
     """
     rendered = generator.render(generator.extract_tools())
-    committed = generator.OUT_FILE.read_text(encoding="utf-8")
+    committed = generator.OUT_FILE.read_bytes().decode("utf-8")
     assert committed == rendered, (
-        "src/rob_box_core/rob_box_core/_tool_catalog_data.py is stale — "
+        "docker/sound/config/tool_catalog.json is stale — "
         "run `python tools/gen_tool_catalog.py` and commit the result"
     )
+
+
+def test_tests_check_the_product_catalog_not_the_package_one(generator) -> None:
+    """Каталог тулов - данные продукта (#4932 шаг 3): тесты робота смотрят в тот же файл, что хосты на роботе.
+
+    conftest ставит env ``ROB_BOX_TOOL_CATALOG`` на файл чекаута, ядро читает его на импорте. Без этого сверки ниже
+    сравнивали бы классы тулов с каталогом пакета пина - старым до следующего релиза ядра.
+    """
+    from rob_box_core import tool_catalog
+
+    assert tool_catalog.CATALOG_FORMAT == generator.CATALOG_FORMAT
+    assert tool_catalog.CATALOG_SOURCE != tool_catalog.PACKAGE_SOURCE, (
+        f"каталог взят из пакета ядра, а не из {generator.OUT_FILE}: env {tool_catalog.CATALOG_ENV} не задан"
+    )
+    assert pathlib.Path(tool_catalog.CATALOG_SOURCE).resolve() == generator.OUT_FILE.resolve()
+    assert tool_catalog.load_catalog_file(generator.OUT_FILE)
 
 
 # ---------------------------------------------------------------------------
