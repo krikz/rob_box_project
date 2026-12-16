@@ -22,7 +22,7 @@ export interface LocalizationGuard {
 
 /** Причины закрытого сторожа словами оператора; незнакомая — кодом. */
 export const GUARD_REASON_WORDS: Readonly<Record<string, string>> = {
-  start: "навигация только запустилась",
+  start: "навигация запускается",
   odom: "нет одометрии",
   localization_pose: "нет позы на карте"
 };
@@ -37,11 +37,14 @@ export function parseLocalizationGuard(raw: unknown): LocalizationGuard | null {
   return { lost: raw.state === "lost", reason: typeof raw.reason === "string" ? raw.reason : "", ageS };
 }
 
-/** Текст тревоги: что случилось, почему и с какого времени (часы шлема). */
+/**
+ * Текст тревоги: что случилось, почему и с какого времени (часы шлема). Коротко: плашка тревоги HUD — в ширину
+ * таблицы, и длинная строка теряла время («… нет одометрии · с…», консоль площадки 16.12 02:41Z).
+ */
 export function localizationLostText(args: Record<string, unknown>): string {
   const reason = typeof args.reason === "string" && args.reason ? GUARD_REASON_WORDS[args.reason] ?? args.reason : "";
   const since = typeof args.since_ms === "number" ? ` · с ${clockOf(args.since_ms)}` : "";
-  return `НЕТ КАРТЫ — робот не знает, где он${reason ? `: ${reason}` : ""}${since}`;
+  return `НЕТ КАРТЫ — ${reason || "робот не знает, где он"}${since}`;
 }
 
 function clockOf(ms: number): string {

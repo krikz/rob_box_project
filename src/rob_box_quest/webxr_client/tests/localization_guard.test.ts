@@ -38,7 +38,7 @@ describe("LocalizationGuardTracker", () => {
       args: { reason: "odom", since_ms: NOW - 12_000 },
       ts_ms: NOW
     });
-    expect(alertText(lost!)).toBe("НЕТ КАРТЫ — робот не знает, где он: нет одометрии · с 03:52:18");
+    expect(alertText(lost!)).toBe("НЕТ КАРТЫ — нет одометрии · с 03:52:18");
     expect(tracker.apply({ lost: true, reason: "odom", ageS: 17 }, NOW + 5_000)).toBeNull();
     // Причина сменилась — тревога обновляется.
     expect(tracker.apply({ lost: true, reason: "localization_pose", ageS: 1 }, NOW + 6_000)?.active).toBe(true);
@@ -53,11 +53,17 @@ describe("LocalizationGuardTracker", () => {
     expect(tracker.apply({ lost: true, reason: "start", ageS: 8 }, NOW + 5_000)?.active).toBe(true);
   });
 
-  it("незнакомая причина — кодом, без причины — без двоеточия", () => {
-    expect(alertText({ code: LOCALIZATION_LOST_CODE, args: { reason: "unknown" } })).toBe(
-      "НЕТ КАРТЫ — робот не знает, где он: unknown"
-    );
+  it("незнакомая причина — кодом, без причины — «робот не знает, где он»", () => {
+    expect(alertText({ code: LOCALIZATION_LOST_CODE, args: { reason: "unknown" } })).toBe("НЕТ КАРТЫ — unknown");
     expect(alertText({ code: LOCALIZATION_LOST_CODE, args: {} })).toBe("НЕТ КАРТЫ — робот не знает, где он");
+  });
+
+  // На плашке тревоги HUD помещается ~52 знака (консоль 16.12 02:41Z: длиннее — время срезалось «· с…»); с запасом — 48.
+  it("плашка HUD: строка тревоги с причиной и временем — не длиннее 48 знаков", () => {
+    for (const reason of ["start", "odom", "localization_pose"]) {
+      const text = alertText({ code: LOCALIZATION_LOST_CODE, args: { reason, since_ms: NOW } });
+      expect(text.length, text).toBeLessThanOrEqual(48);
+    }
   });
 });
 
