@@ -224,10 +224,11 @@ describe("operator audio sink — проигрывание и barge-in (ADR-0055
     // Первый source играет.
     expect(fake.sources[0].started).toBe(true);
     expect(fake.sources[0].stopped).toBe(false);
-    // Второй play — в очередь, источник не останавливается и не стартует.
-    sink.onMeta("op2", "audio/pcm", 0, 1, 16000);
+    // Второй чанк той же реплики — в очередь, источник не останавливается и не стартует
+    // (чанки одной реплики идут с одним request_id; другой request_id — новая реплика, она вытесняет).
+    sink.onMeta("op1", "audio/pcm", 1, 1, 16000);
     sink.onChunk(new Uint8Array([2]));
-    await sink.play("op2");
+    await sink.play("op1");
     expect(fake.sources).toHaveLength(1);
     expect(fake.sources[0].stopped).toBe(false);
     expect(fake.sources[0].started).toBe(true);
@@ -424,15 +425,15 @@ describe("operator audio sink — ADR-0078: queue mode (самодостаточ
     sink.onMeta("q1", "audio/pcm", 0, 1, 16000);
     sink.onChunk(new Uint8Array([0x00, 0x00]));
     await sink.play("q1");
-    // Второй чанк приходит, пока первый ещё играет.
-    sink.onMeta("q2", "audio/pcm", 0, 1, 16000);
+    // Второй чанк той же реплики приходит, пока первый ещё играет.
+    sink.onMeta("q1", "audio/pcm", 1, 1, 16000);
     sink.onChunk(new Uint8Array([0x10, 0x00]));
-    await sink.play("q2");
-    // Сразу стартует только q1.
+    await sink.play("q1");
+    // Сразу стартует только первый чанк.
     expect(wrapped.sources).toHaveLength(1);
     expect(wrapped.sources[0].started).toBe(true);
     expect(wrapped.sources[0].stopped).toBe(false);
-    // q2 в очереди — буфер создан, но source ещё не создан.
+    // Второй чанк в очереди — буфер создан, но source ещё не создан.
     expect(wrapped.buffers).toHaveLength(2);
     // Имитируем конец первого source (WebAudio onended):
     // стоп на обёртке → асинхронно срабатывает onended → следующий из очереди.
@@ -453,10 +454,10 @@ describe("operator audio sink — ADR-0078: queue mode (самодостаточ
     sink.onMeta("s1", "audio/pcm", 0, 1, 16000);
     sink.onChunk(new Uint8Array([0x00, 0x00]));
     await sink.play("s1");
-    // Второй в очереди.
-    sink.onMeta("s2", "audio/pcm", 0, 1, 16000);
+    // Второй чанк той же реплики — в очереди.
+    sink.onMeta("s1", "audio/pcm", 1, 1, 16000);
     sink.onChunk(new Uint8Array([0x10, 0x00]));
-    await sink.play("s2");
+    await sink.play("s1");
     expect(wrapped.buffers).toHaveLength(2);
     expect(wrapped.sources).toHaveLength(1);
 
@@ -470,5 +471,75 @@ describe("operator audio sink — ADR-0078: queue mode (самодостаточ
     // pending очищен, queuedCount() = 0.
     expect(sink.queuedCount()).toBe(0);
     expect(sink.bufferedBytes("s1")).toBe(0);
+  });
+});
+
+describe("operator audio sink — новая реплика вытесняет прежнюю (прогон владельца 16.12)", () => {
+  /** Чанк реплики в порядке main.ts: мета → байты → play. */
+  async function chunk(sink: ReturnType<typeof sinkWithFake>["sink"], requestId: string): Promise<boolean> {
+    sink.onMeta(requestId, "audio/pcm", 0, 0, 16000);
+    const consumed = sink.onChunk(new Uint8Array([1, 0, 2, 0]));
+    if (consumed) await sink.play(requestId);
+    return consumed;
+  }
+
+  it("мета новой реплики обрывает звук и очередь прежней; новая играет сразу, а не за старой", async () => {
+    const { sink, fake } = sinkWithFake();
+    await chunk(sink, "old");
+    await chunk(sink, "old");
+    expect(sink.queuedCount()).toBe(2);
+    expect(fake.sources[0].started).toBe(true);
+
+    await chunk(sink, "new");
+    expect(fake.sources[0].stopped).toBe(true);
+    expect(fake.sources).toHaveLength(2);
+    expect(fake.sources[1].started).toBe(true);
+    expect(sink.queuedCount()).toBe(1);
+    expect(sink.activeReply()).toBe("new");
+  });
+
+  it("запоздалый чанк вытесненной реплики не играется и новую не трогает", async () => {
+    const { sink, fake } = sinkWithFake();
+    await chunk(sink, "old");
+    await chunk(sink, "new");
+    expect(await chunk(sink, "old")).toBe(false);
+    expect(fake.sources).toHaveLength(2);
+    expect(fake.sources[1].stopped).toBe(false);
+    expect(sink.activeReply()).toBe("new");
+  });
+
+  it("done вытесненной реплики новую не обрывает; done текущей — тишина", async () => {
+    const { sink, fake } = sinkWithFake();
+    await chunk(sink, "old");
+    await chunk(sink, "new");
+    sink.stop("old");
+    expect(fake.sources[1].stopped).toBe(false);
+    expect(sink.activeReply()).toBe("new");
+    sink.stop("new");
+    expect(fake.sources[1].stopped).toBe(true);
+    expect(sink.activeReply()).toBeNull();
+    expect(sink.queuedCount()).toBe(0);
+  });
+
+  it("после конца реплики её запоздалые чанки звук не воскрешают; следующая реплика играет", async () => {
+    const { sink, fake } = sinkWithFake();
+    await chunk(sink, "a");
+    sink.stop("a");
+    expect(await chunk(sink, "a")).toBe(false);
+    expect(fake.sources).toHaveLength(1);
+    expect(await chunk(sink, "b")).toBe(true);
+    expect(fake.sources[1].started).toBe(true);
+  });
+
+  it("барж-ин stop() без id глушит текущую реплику; error чужой реплики — нет", async () => {
+    const { sink, fake } = sinkWithFake();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await chunk(sink, "a");
+    sink.error("tts_failed", "other");
+    expect(fake.sources[0].stopped).toBe(false);
+    sink.stop();
+    expect(fake.sources[0].stopped).toBe(true);
+    expect(sink.activeReply()).toBeNull();
+    warn.mockRestore();
   });
 });

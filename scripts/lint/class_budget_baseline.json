@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created": "2026-12-16",
-  "base_sha": "dc576b4b27b1dc5a7686e254db17664d6952d0a4",
+  "base_sha": "8f869a6453afa3cbd500bb9bf8cda0f3dcb0fbd0",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -44,7 +44,7 @@
       "methods": 35
     },
     "src/rob_box_quest/rob_box_quest/server/ws_server.py:WSSServer": {
-      "wmc": 214,
+      "wmc": 212,
       "methods": 54
     },
     "src/rob_box_supervisor/rob_box_supervisor/arbiter_node.py:AvatarArbiter": {

@@ -46,6 +46,7 @@ from .arbiter_watch import (
     note_arbiter_silence,
     refuse_floor_while_arbiter_silent,
 )
+from .audio_slots import prune_audio_slots
 from .client_journal import json_cmd_client_journal
 from .client_report import json_cmd_client_report
 from .command_runner import SessionCommandRunner
@@ -926,6 +927,10 @@ _AUDIO_STREAMS: frozenset[str] = frozenset({"preview", "operator_tts"})
 # Один и тот же потолок для preview и operator_tts — на Quest один оператор.
 _AUDIO_PENDING_STALE_S: float = 60.0
 
+# Стримы, где новая регистрация на тот же ws снимает прежние: реплика ТАРС в шлем — новая вытесняет прежнюю
+# (``server/audio_slots.py``). Лимит VOICE_PREVIEW_MAX_CONCURRENT для них считает шлемы, а не вытесненные реплики.
+_SUPERSEDING_AUDIO_STREAMS: frozenset[str] = frozenset({"operator_tts"})
+
 # ADR-0087 (2026-09-09, вариант (a)): AV-28 set_voice_style cmd удалён
 # вместе с `_json_cmd_set_voice_style`. rate-limit-слот остался и теперь
 # обслуживает voice_pipeline — единственный путь смены стиля/языка
@@ -1182,15 +1187,15 @@ class WSSServer:
                 )
                 return False
             # Чистим зависшие (старше _AUDIO_PENDING_STALE_S) — на случай
-            # если supervisor упал. Per-stream чистка (preview/operator_tts
-            # не делят слот, но «зависшие» друг друга не касаются).
+            # если supervisor упал — и вытесненные реплики ТАРС того же шлема.
+            # Per-stream чистка (preview/operator_tts не делят слот).
             now = time.monotonic()
-            stale = [
-                k for k, (_, t) in per_stream.items()
-                if now - t > _AUDIO_PENDING_STALE_S
-            ]
-            for k in stale:
-                per_stream.pop(k, None)
+            prune_audio_slots(
+                per_stream,
+                now=now,
+                stale_s=_AUDIO_PENDING_STALE_S,
+                superseded_by=ws if stream in _SUPERSEDING_AUDIO_STREAMS else None,
+            )
             if len(per_stream) >= VOICE_PREVIEW_MAX_CONCURRENT:
                 return False
             per_stream[request_id] = (ws, now)

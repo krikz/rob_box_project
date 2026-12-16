@@ -1348,7 +1348,8 @@ export function bootstrap(opts: BootstrapOptions): {
         // низируем tars_state→idle (после последнего чанка опера услышала
         // ответ полностью).
         // NB: после #3272 сервер шлёт done по концу реплики (tars_stage_relay).
-        operatorAudioSink.stop();
+        // С request_id: done вытесненной реплики новую не обрывает.
+        operatorAudioSink.stop(e.request_id);
         tarsActivity.noteTarsStage("idle", Date.now());
         syncTarsActivity();
         bridge.tars1Panel.endReply();
@@ -1364,7 +1365,7 @@ export function bootstrap(opts: BootstrapOptions): {
       }
       case "operator_tts_error": {
         const e = ev as { request_id: string; reason: string };
-        operatorAudioSink.error(e.reason);
+        operatorAudioSink.error(e.reason, e.request_id);
         tarsActivity.noteTarsStage("idle", Date.now());
         syncTarsActivity();
         bridge.tars1Panel.endReply();
