@@ -1081,6 +1081,10 @@ export function bootstrap(opts: BootstrapOptions): {
         // Чисто локально: список уже у клиента, второй list_voices не нужен.
         dispatchTts({ kind: "page", delta: action.delta });
         return;
+      case "agent":
+        // Чей голос меняем — локально: список у клиента тот же, голоса агентов в нём уже есть (voice_list).
+        dispatchTts({ kind: "agent", agent: action.agent });
+        return;
       case "preview": {
         const requestId = newPreviewRequestId();
         const ok = sendCmd({
@@ -1111,7 +1115,9 @@ export function bootstrap(opts: BootstrapOptions): {
         const ok = sendCmd({
           cmd: "set_voice",
           ts_ms: Date.now(),
-          voice_id: voiceId
+          voice_id: voiceId,
+          // Чей голос (#5827, ядро 0.7.84): робот различает голоса агентов — агент явно; нет — поля нет, как раньше.
+          ...(ttsState.agentsSupported ? { agent: ttsState.agent } : {})
         });
         if (!ok) return;
         // Лочим UI до ack/nack — второй set_voice до ответа не отправить.
@@ -1129,14 +1135,22 @@ export function bootstrap(opts: BootstrapOptions): {
     const type = (ev as { type?: string }).type;
     switch (type) {
       case "voice_list": {
-        const e = ev as { voices?: VoiceInfo[]; active_voice?: string; active_provider?: string; error?: string };
+        const e = ev as {
+          voices?: VoiceInfo[];
+          active_voice?: string;
+          active_provider?: string;
+          error?: string;
+          operator_voice?: string | null;
+        };
         dispatchTts({
           kind: "voice_list",
           voices: Array.isArray(e.voices) ? e.voices : [],
           activeVoice: e.active_voice ?? null,
           activeProvider: e.active_provider ?? null,
           // Списка нет не из-за провайдера (issue #5831): меню скажет «робот не прислал список голосов».
-          error: typeof e.error === "string" && e.error ? e.error : null
+          error: typeof e.error === "string" && e.error ? e.error : null,
+          // Голос ТАРС (#5827): поле есть (пусть null) — робот различает голоса агентов, меню покажет переключатель.
+          operatorVoice: "operator_voice" in e ? (typeof e.operator_voice === "string" ? e.operator_voice : null) : undefined
         });
         // Активный голос сервера — единственный источник истины для
         // mode_manager и панели пайплайна (клиент своё значение не выдумывает).
@@ -1160,9 +1174,14 @@ export function bootstrap(opts: BootstrapOptions): {
           voice_id?: string;
           preset?: VoicePreset;
           language?: VoiceLanguage;
+          agent?: string;
         };
         const voiceId = typeof e.voice_id === "string" && e.voice_id ? e.voice_id : null;
-        if (voiceId !== null) {
+        if (voiceId !== null && e.agent === "operator") {
+          // Голос ТАРС (#5827): у личности и у панели пайплайна голос прежний — меняется только строка ТАРС в меню.
+          clearApplyTimeout();
+          dispatchTts({ kind: "voice_set_ack", voiceId, preset: e.preset, agent: "operator" });
+        } else if (voiceId !== null) {
           clearApplyTimeout();
           dispatchTts({ kind: "voice_set_ack", voiceId, preset: e.preset });
           modeManager.setCurrentVoice(voiceId);

@@ -37,6 +37,7 @@ from ..core.nav_goal import (
 )
 from ..protocol.frame import FrameType, decode_frame, encode_frame
 from ..streams.registry import STREAM_CATALOG, get_stream
+from ..streams.voice_picker import voice_agent
 from .arbiter_watch import (
     accept_arbiter_snapshot,
     arbiter_grants_floor,
@@ -579,7 +580,7 @@ class Bridge(Protocol):
         ...
 
     def set_voice(
-        self, voice_id: str, preset: str | None
+        self, voice_id: str, preset: str | None, agent: str | None = None
     ) -> tuple[bool, str | None, str | None, list[str] | None]:
         """Sync-валидация + публикация /avatar/set_voice.
 
@@ -810,7 +811,7 @@ class NoOpBridge:
         }
 
     def set_voice(
-        self, voice_id: str, preset: str | None
+        self, voice_id: str, preset: str | None, agent: str | None = None
     ) -> tuple[bool, str | None, str | None, list[str] | None]:
         # Тестовая среда не публикует ничего; возвращаем nack чтобы WS-тесты
         # видели честный «no-op без моста».
@@ -3006,6 +3007,9 @@ async def _json_cmd_list_voices(server, ws, session, payload):
     server._voice_rate_limit_check(ws, "list_voices", VOICE_LIST_MIN_INTERVAL_S)
     snap = server.bridge.list_voices_snapshot()
     event = {"type": "voice_list", "voices": snap["voices"], "active_provider": snap["active_provider"], "active_voice": snap["active_voice"], "ts_ms": int(time.time() * 1000)}
+    # Голос ТАРС (#5827): поле есть — робот различает голоса агентов, шлем делит меню переключателем.
+    if "operator_voice" in snap:
+        event["operator_voice"] = snap["operator_voice"]
     # Списка нет не из-за провайдера (робот его не прислал, источник пропал) — узел называет причину (issue #5831).
     if snap.get("error"):
         event["error"] = str(snap["error"])
@@ -3028,8 +3032,11 @@ async def _json_cmd_set_voice(server, ws, session, payload):
 async def _json_cmd_set_voice_provider(server, ws, payload):
     voice_id = payload.get("voice_id")
     preset = payload.get("preset")
+    # Чей голос (#5827, ядро 0.7.84): "operator" — ТАРС; нет поля — личность. Эхо — в ack/nack.
+    agent, agent_error = voice_agent(payload)
+    echo = {} if agent is None else {"agent": agent}
     if not server._voice_rate_limit_check(ws, "set_voice", VOICE_SET_MIN_INTERVAL_S):
-        await server._send(ws, FrameType.JSON_EVENT, 0, {"type": "voice_set_nack", "voice_id": voice_id if isinstance(voice_id, str) else "", "reason": "rate_limited", "ts_ms": int(time.time() * 1000)})
+        await server._send(ws, FrameType.JSON_EVENT, 0, {"type": "voice_set_nack", "voice_id": voice_id if isinstance(voice_id, str) else "", "reason": "rate_limited", **echo, "ts_ms": int(time.time() * 1000)})
         return
     if not isinstance(voice_id, str) or not voice_id:
         await server._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, "set_voice: voice_id required")
@@ -3037,14 +3044,19 @@ async def _json_cmd_set_voice_provider(server, ws, payload):
     if preset is not None and not isinstance(preset, str):
         await server._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, "set_voice: preset must be string")
         return
-    ok, applied_voice, reason, available = server.bridge.set_voice(voice_id, preset)
+    if agent_error is not None:
+        await server._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, agent_error)
+        return
+    # Без агента — прежний вызов: мост старой сигнатуры (и подставные мосты тестов) о нём не знают.
+    call = server.bridge.set_voice(voice_id, preset) if agent is None else server.bridge.set_voice(voice_id, preset, agent)
+    ok, applied_voice, reason, available = call
     if not ok:
-        err = {"type": "voice_set_nack", "voice_id": voice_id, "reason": reason or "unknown", "ts_ms": int(time.time() * 1000)}
+        err = {"type": "voice_set_nack", "voice_id": voice_id, "reason": reason or "unknown", **echo, "ts_ms": int(time.time() * 1000)}
         if available:
             err["available"] = available
         await server._send(ws, FrameType.JSON_EVENT, 0, err)
         return
-    await server._send(ws, FrameType.JSON_EVENT, 0, {"type": "voice_set_ack", "voice_id": applied_voice or voice_id, "preset": preset or "standard", "ts_ms": int(time.time() * 1000)})
+    await server._send(ws, FrameType.JSON_EVENT, 0, {"type": "voice_set_ack", "voice_id": applied_voice or voice_id, "preset": preset or "standard", **echo, "ts_ms": int(time.time() * 1000)})
 
 
 async def _json_cmd_voice_pipeline(server, ws, session, payload):

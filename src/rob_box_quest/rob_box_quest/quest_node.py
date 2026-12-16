@@ -108,7 +108,14 @@ from .streams.registry import STREAM_CATALOG
 from .streams.ros_demand import DemandDrivenSubscriptions
 from .streams.status import StatusAggregator
 from .streams.voice_state import send_voice_state
-from .streams.voice_picker import pick_voice, probe_source_alive, voices_cache_verdict, voices_snapshot
+from .streams.voice_picker import (
+    operator_voice_of,
+    pick_voice,
+    probe_source_alive,
+    set_voice_request,
+    voices_cache_verdict,
+    voices_snapshot,
+)
 from .streams.wifi import read_wifi_rssi
 from .tars_stage_relay import TarsStageRelay  # noqa: E402
 
@@ -503,6 +510,9 @@ class QuestBridge:
         # Кэш активного провайдера + голоса (/voice/tts/provider_state).
         self._active_provider: str = ""
         self._active_voice: str = ""
+        # Голос ТАРС (#5827, provider_state.operator_voice): None — робот голоса агентов не различает, "" — ТАРС
+        # говорит голосом личности.
+        self._operator_voice: Optional[str] = None
         # Сохраняем loop aiohttp для отправки STATE_UPDATE из ROS-callback-а.
         # None до тех пор, пока ``QuestNode._start_aiohttp()`` не сходится.
         self._aio_send_loop: Optional[asyncio.AbstractEventLoop] = None
@@ -904,12 +914,15 @@ class QuestBridge:
             ttl_s=self._voices_cache_ttl_sec,
         )
         self._voices_source_seen_ts = verdict.source_seen_at
-        return voices_snapshot(cache, verdict, self._active_provider, self._active_voice)
+        return voices_snapshot(cache, verdict, self._active_provider, self._active_voice, self._operator_voice)
 
     def set_voice(
-        self, voice_id: str, preset: str | None
+        self, voice_id: str, preset: str | None, agent: str | None = None
     ) -> tuple[bool, str | None, str | None, list[str] | None]:
         """Sync-валидация + публикация запроса на /avatar/set_voice.
+
+        ``agent`` (#5827, ядро 0.7.84): ``"operator"`` — голос ТАРС, ``"personality"`` или ``None`` — голос личности;
+        уходит в запрос как есть (``None`` — без поля, как раньше). Список голосов у агентов общий — провайдер один.
 
         Валидация делается ЗДЕСЬ (а не откладывается на supervisor) чтобы
         ws_server мог сразу вернуть voice_set_nack с осмысленным reason
@@ -951,12 +964,7 @@ class QuestBridge:
             return False, None, choice.reason, choice.available
         # Валидно → публикуем запрос супервизору. Формат: JSON-строка в
         # std_msgs/String (как /avatar/set_voice_mode и /avatar/set_voice).
-        payload = {
-            "voice_id": voice_id,
-            "preset": preset,
-            "provider": provider,
-            "ts_ms": int(time.time() * 1000),
-        }
+        payload = set_voice_request(voice_id, preset, provider, int(time.time() * 1000), agent)
         # ADR-0073 / issue #2138.C: observability. Без этого лога невозможно
         # отличить «pub/sub не доезжает до supervisor» (H2/H3 в ADR §3.3) от
         # «picker ничего не прислал» (H5) — без raw-вывода в grep ничего не
@@ -965,7 +973,7 @@ class QuestBridge:
         # видна только первая строка — publish завис/упал.
         self._node.get_logger().info(
             f"set_voice: publishing voice_id={voice_id} provider={provider} "
-            f"preset={preset} → /avatar/set_voice"
+            f"preset={preset} agent={agent} → /avatar/set_voice"
         )
         try:
             self._set_voice_pub.publish(
@@ -1074,6 +1082,7 @@ class QuestBridge:
                 self._voices_cache_ts = 0.0
         if isinstance(voice, str) and voice:
             self._active_voice = voice
+        self._operator_voice = operator_voice_of(data)
 
     def on_camera_frame(self, frame: CameraFrame) -> None:
         """Hook из CameraProvider.capture-loop (capture-thread)."""
