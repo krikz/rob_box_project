@@ -19,6 +19,7 @@ import { surroundingsFromSearch } from "./scene/bridge_backdrop";
 import { parseStreamWidthOverride } from "./scene/video_lod";
 import { buildClientReport, RenderReportCollector, REPORT_INTERVAL_MS } from "./diag/render_report";
 import { slowWindowLine } from "./diag/upload_sources";
+import { watchLongTasks } from "./diag/long_tasks";
 import {
   SubscriptionManager,
   videoPlaceholderLines,
@@ -791,6 +792,8 @@ export function bootstrap(opts: BootstrapOptions): {
     linkAlertShown = showing;
   }, 500);
 
+  // Длинные задачи главного потока — для строки журнала о плохом окне (#5977).
+  const longTasks = watchLongTasks();
   const reportTicker = setInterval(() => {
     const report = buildClientReport(renderReport, {
       uploadStats: () => bridge.uploadStats(),
@@ -804,9 +807,14 @@ export function bootstrap(opts: BootstrapOptions): {
     // после переподключения описывал бы всё время разрыва. Источники заливок — за то же окно.
     const sources = bridge.uploadSources();
     const timing = bridge.frameTiming();
+    const messages = conn?.takeMessageTiming();
+    const tasks = longTasks.take();
     if (report) {
       sendCmd(report);
-      const slowWindow = slowWindowLine(report, sources, timing);
+      const slowWindow = slowWindowLine(report, sources, timing, {
+        messages,
+        longTasks: longTasks.supported ? tasks : null
+      });
       if (slowWindow) journal.note(slowWindow);
     }
     flushJournal();

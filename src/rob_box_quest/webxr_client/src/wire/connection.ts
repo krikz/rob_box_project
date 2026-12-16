@@ -153,6 +153,11 @@ export class Connection {
   // увидел тишину, или ping задержала сеть. Уходит на сервер в client_report.
   private lastPingTickMs: number | null = null;
   private pingGapMaxMs = 0;
+  // Сколько главный поток стоит на разборе кадров сервера (#5977): долгие кадры в шлеме идут при заливках до 3 мс и
+  // подготовке кадра до 9 мс — время уходит вне цикла кадра, и разбор сообщений — первый подозреваемый.
+  private messageMaxMs = 0;
+  private messageTotalMs = 0;
+  private messageCount = 0;
   /** Когда пришёл последний кадр сервера — для строки о входе заново (#5708). */
   private lastRxMs: number | null = null;
   /** Последние тики таймера ping, мс: по ним видно, стоял ли поток страницы (#5708). */
@@ -228,6 +233,21 @@ export class Connection {
     const gap = this.pingGapMaxMs;
     this.pingGapMaxMs = 0;
     return gap;
+  }
+
+  /** Разбор кадров сервера с прошлого вызова: самый долгий, сумма (мс) и число; отсчёт начинается заново (#5977). */
+  takeMessageTiming(): { maxMs: number; totalMs: number; count: number } {
+    const timing = { maxMs: this.messageMaxMs, totalMs: this.messageTotalMs, count: this.messageCount };
+    this.messageMaxMs = 0;
+    this.messageTotalMs = 0;
+    this.messageCount = 0;
+    return timing;
+  }
+
+  private noteMessageTime(spentMs: number): void {
+    this.messageMaxMs = Math.max(this.messageMaxMs, spentMs);
+    this.messageTotalMs += spentMs;
+    this.messageCount += 1;
   }
 
   /**
@@ -458,17 +478,22 @@ export class Connection {
 
     ws.addEventListener("message", (ev) => {
       if (stale()) return;
-      this.feedRx();
-      const buf = ev.data as ArrayBuffer;
-      const bytes = new Uint8Array(buf);
-      let frame: DecodedFrame;
+      const started = performance.now();
       try {
-        frame = decodeFrame(bytes);
-      } catch (err) {
-        this.listeners.onError?.("BAD_PAYLOAD", (err as Error).message);
-        return;
+        this.feedRx();
+        const buf = ev.data as ArrayBuffer;
+        const bytes = new Uint8Array(buf);
+        let frame: DecodedFrame;
+        try {
+          frame = decodeFrame(bytes);
+        } catch (err) {
+          this.listeners.onError?.("BAD_PAYLOAD", (err as Error).message);
+          return;
+        }
+        this.dispatchFrame(frame);
+      } finally {
+        this.noteMessageTime(performance.now() - started);
       }
-      this.dispatchFrame(frame);
     });
 
     ws.addEventListener("close", (ev) => {
