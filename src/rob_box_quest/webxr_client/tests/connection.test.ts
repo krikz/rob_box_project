@@ -521,6 +521,16 @@ describe("Connection session keepalive (#4763)", () => {
     // Прочитали — отсчёт пошёл заново.
     expect(conn.takePingGapMaxMs()).toBe(0);
   });
+
+  it("считает разбор кадров сервера и начинает заново при чтении (#5977)", async () => {
+    const { conn } = await welcome();
+    const first = conn.takeMessageTiming();
+    // WELCOME уже разобран: хотя бы один кадр, время не отрицательное.
+    expect(first.count).toBeGreaterThanOrEqual(1);
+    expect(first.maxMs).toBeGreaterThanOrEqual(0);
+    expect(first.totalMs).toBeGreaterThanOrEqual(first.maxMs);
+    expect(conn.takeMessageTiming()).toEqual({ maxMs: 0, totalMs: 0, count: 0 });
+  });
 });
 
 // ─── ADR-0071 step 5a: sendVoiceAudio streamId (1|2) ─────────────────────
