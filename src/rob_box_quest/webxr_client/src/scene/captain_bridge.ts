@@ -17,6 +17,7 @@ import { createWallPlan, type WallPlanHandle } from "./wall_plan";
 import { createMindPanel, type MindPanelHandle } from "./mind_panel";
 import { createTaskDraftPanel, type TaskDraftPanelHandle } from "./task_draft_panel";
 import { createFacesPanel, type FacesPanelHandle } from "./faces_panel";
+import { createDetectionOverlay, type DetectionOverlayHandle } from "./detection_overlay";
 import { liftOverFloor } from "./wing_render_order";
 import { PanelManager } from "./panel_manager";
 import {
@@ -508,6 +509,11 @@ export interface CaptainBridgeHandle {
    */
   faces: FacesPanelHandle;
   /**
+   * Рамки детекций поверх главного экрана (#6037) и галочка «РАМКИ». API: onToggle / setEnabled / update (кадр
+   * потока person_detections).
+   */
+  detections: DetectionOverlayHandle;
+  /**
    * TARS 2 — дашборд метрик (issue #2113, quest #2112). Справа от
    * FRONT CAM, симметрично TARS 1. URL Grafana-панели (Prometheus /
    * Loki) приходит через `/avatar/tars/panel_url` и рисуется ТЕКСТОМ на
@@ -744,6 +750,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           refreshHighlights();
           return;
         }
+        // Галочка «РАМКИ» на главном экране (detections:toggle, #6037).
+        if (detectionOverlay.select(id)) {
+          refreshHighlights();
+          return;
+        }
         // Экран «ЛИЦА» — ближе всех на крыле ТАРС 2: его вкладка и «ДАЛЕЕ ▶» — первыми (faces:*, #6033).
         if (facesPanel.select(id)) {
           refreshHighlights();
@@ -908,6 +919,12 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     { showLabel: false, canvasWidth: 1280, canvasHeight: 720 }
   );
   scene.add(mainScreen.mesh);
+  // Рамки детекций поверх видео главного экрана (#6037): дочерние к его мешу, галочка «РАМКИ» в левом верхнем углу.
+  const detectionOverlay = createDetectionOverlay({ size: MAIN_SCREEN_SIZE });
+  mainScreen.mesh.add(detectionOverlay.object);
+  for (const t of detectionOverlay.targets()) {
+    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
 
   // Экран-стена в двух видах (issue #5766): камера во всю стену или план этажа, а камера вставкой в углу.
   // План показывает ту же текстуру карты, что лежит на полу, и те же подписи точек — второй заливки нет.
@@ -915,7 +932,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     center: MAIN_SCREEN_CENTER,
     size: MAIN_SCREEN_SIZE,
     distanceM: Math.abs(MAIN_SCREEN_CENTER.z),
-    placeCamera: (rect) =>
+    placeCamera: (rect) => {
       mainScreen.setState({
         id: "main_screen",
         topic: MAIN_SCREEN_TOPIC,
@@ -923,7 +940,9 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
         facing: { x: 0, z: 1 },
         size: { width: rect.width, height: rect.height },
         selected: false
-      }),
+      });
+      detectionOverlay.setSize(rect.width, rect.height);
+    },
     onGo: (goal) => navLayer.sendGoalMap(goal),
     onCancelGoal: () => navLayer.cancel()
   });
@@ -1601,6 +1620,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     mindPanel.tick(now);
     taskDraftPanel.tick(now);
     facesPanel.tick(now);
+    detectionOverlay.tick(now);
     fpsMeter.push(now);
     if (!fpsMeter.shouldUpdate(500, now)) return;
     const v = fpsMeter.value();
@@ -1862,6 +1882,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     mindPanel.dispose();
     taskDraftPanel.dispose();
     facesPanel.dispose();
+    detectionOverlay.dispose();
     tars2Panel.dispose();
     renderer.dispose();
   }
@@ -1901,6 +1922,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     mind: mindPanel,
     taskDraft: taskDraftPanel,
     faces: facesPanel,
+    detections: detectionOverlay,
     tars2Panel,
     renderTtsPicker,
     openTtsPicker,

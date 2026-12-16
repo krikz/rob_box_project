@@ -121,6 +121,10 @@ from .streams.voice_picker import (
 )
 from .streams.wifi import read_wifi_rssi
 from .faces_relay import FacesRelay  # noqa: E402
+from .streams.detections import DetectionFrames, subscribe_vision_events  # noqa: E402
+
+#: Таймер кадров рамок (#6037): кадр без продолжения и пустой кадр после тишины.
+DETECTIONS_TICK_S = 0.1
 from .tars_stage_relay import TarsStageRelay  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -2196,11 +2200,15 @@ class QuestNode(Node):
             lambda ui_name, payload: self.bridge.publish_frame(ui_name, payload),
             lambda: self._latest_odom,
         )
+        # Рамки детекций на главном экране (#6037): события детектора → кадры рамок, 5 Гц; подписка — пока смотрят.
+        self._detections = DetectionFrames(lambda payload: self.bridge.publish_frame("person_detections", payload))
+        self._detections_timer = self.create_timer(DETECTIONS_TICK_S, self._detections.tick)
         self._camera_factories = {
             "camera_rear": _camera_rear_sub,
             "camera_ceiling": _camera_ceiling_sub,
             "camera_oak_depth": _camera_oak_depth_sub,
             "nav_path": _nav_path_sub,
+            "person_detections": lambda: subscribe_vision_events(self, self._detections.on_event),
             "costmap_local": lambda: self.create_subscription(
                 OccupancyGrid, "/local_costmap/costmap", self._local_nav.on_costmap, _RE
             ),
