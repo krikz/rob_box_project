@@ -189,6 +189,53 @@ describe("движение Гаргантюа", () => {
     expect(diskView(day + 30 * hour)).toEqual(diskView(day + 6 * hour));
   });
 
+  it("три ракурса в сетке совпадают с прямой трассировкой выборочных лучей", () => {
+    const backdrop = createBridgeBackdrop("blackhole");
+    const glow = backdrop.object.getObjectByName("bridge_blackhole_glow") as THREE.Mesh;
+    const { position, flow, edge, above, below } = glow.geometry.attributes;
+    const scale = THREE.MathUtils.degToRad(BLACK_HOLE.shadowRadiusDeg) / Math.sqrt(27);
+    const latitude = THREE.MathUtils.degToRad(BLACK_HOLE.latitudeDeg);
+    let lit = 0;
+    for (let i = 0; i < position.count; i += 83) {
+      // У кольца микроскопическая погрешность координат Float32 меняет число оборотов луча.
+      if (Math.abs(flow.getY(i) - 1) < 0.1) continue;
+      const x = Math.atan2(position.getX(i), BLACK_HOLE.distanceM - position.getZ(i)) / scale + SHADOW_CENTER;
+      const y = Math.asin(position.getY(i) / BLACK_HOLE.distanceM) / scale;
+      for (const [view, angle] of [[edge, 0], [above, latitude], [below, -latitude]] as const) {
+        const ray = traceDisk(x, y, angle);
+        expect(view.getX(i)).toBeCloseTo(ray.light, 6);
+        if (ray.light > 1e-6) {
+          expect(view.getY(i)).toBeCloseTo(ray.radius, 3);
+          expect(view.getZ(i)).toBeCloseTo(ray.shift, 4);
+          lit++;
+        }
+      }
+    }
+    expect(lit).toBeGreaterThan(10);
+    backdrop.dispose();
+  });
+
+  it("на каждом ребре сетки в движущемся газе набег фазы каждой волны не превышает 0,5 рад", () => {
+    const backdrop = createBridgeBackdrop("blackhole");
+    const glow = backdrop.object.getObjectByName("bridge_blackhole_glow") as THREE.Mesh;
+    const { phase0, flow } = glow.geometry.attributes;
+    const indices = glow.geometry.index!.array;
+    // Время добавляет одинаковый сдвиг по обе стороны ребра, разность постоянна.
+    let maxStep = 0;
+    for (let i = 0; i < indices.length; i++) {
+      const a = indices[i], b = indices[i % 3 === 2 ? i - 2 : i + 1];
+      if (flow.getW(a) === 0 && flow.getW(b) === 0) continue;
+      for (let k = 0; k < 4; k++) {
+        const step = phase0.array[a * 4 + k] - phase0.array[b * 4 + k];
+        maxStep = Math.max(maxStep, Math.abs(Math.atan2(Math.sin(step), Math.cos(step))));
+      }
+    }
+    expect(maxStep).toBeGreaterThan(0);
+    expect(maxStep).toBeLessThanOrEqual(0.5);
+    expect(indices.length / 3).toBeLessThan(18000);
+    backdrop.dispose();
+  });
+
   it("между кадрами меняются только параметры материала и поворот, буферы и программа прежние", () => {
     const backdrop = createBridgeBackdrop("blackhole");
     const glow = backdrop.object.getObjectByName("bridge_blackhole_glow") as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;

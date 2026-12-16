@@ -7,6 +7,26 @@ import {
   directoryEntries,
   injectBuildMeta
 } from "./scripts/build_fingerprint.ts";
+import { bakeKerrDisk } from "./src/scene/kerr_disk.ts";
+
+// Таблица пересчитывается из того же исходника при сборке, в dev и в Vitest.
+// Данные входят в отпечаток сборки. Браузеру не нужны ни решатель, ни пересчёт при подключении.
+function kerrDiskPlugin(): Plugin {
+  const name = "virtual:kerr-disk";
+  return {
+    name: "rob-box-kerr-disk",
+    resolveId(id) {
+      if (id === name) return "\0" + name;
+    },
+    load(id) {
+      if (id !== "\0" + name) return;
+      const { latitudeDeg, rows, samples } = bakeKerrDisk();
+      return `export const latitudeDeg = ${latitudeDeg};
+        export const rows = ${JSON.stringify(rows)};
+        export const encoded = "${Buffer.from(samples.buffer).toString("base64")}";`;
+    }
+  };
+}
 
 /**
  * Имя сборки в `index.html` (issue #5721): `<meta name="rob-box-build" content="…">`.
@@ -47,7 +67,7 @@ function buildFingerprintPlugin(): Plugin {
 export default defineConfig({
   base: "/",
   root: ".",
-  plugins: [buildFingerprintPlugin()],
+  plugins: [kerrDiskPlugin(), buildFingerprintPlugin()],
   build: {
     outDir: "dist",
     emptyOutDir: true,
@@ -57,6 +77,8 @@ export default defineConfig({
       output: {
         // Vite 8 (rolldown) принимает только функцию, объектная форма удалена.
         manualChunks(id: string) {
+          // Кэшируем таблицу отдельно, чтобы правка панели не меняла имя файла лучей.
+          if (id === "\0virtual:kerr-disk") return "kerr-disk";
           if (id.includes("/node_modules/three/")) return "three";
         }
       }

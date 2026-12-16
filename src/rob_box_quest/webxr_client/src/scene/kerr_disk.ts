@@ -1,6 +1,6 @@
 // Трассировка в единицах G = c = M = 1. Потенциалы Керра и экран удалённого наблюдателя:
 // Gralla & Lupsasca, Lensing by Kerr Black Holes, §II, https://arxiv.org/abs/1910.12873.
-// Один раз при создании неба. На GPU уходят значения интеграла по лучу, без цикла трассировки в кадре.
+// Один раз при сборке Vite. На GPU уходят значения интеграла по лучу, без цикла трассировки в кадре.
 const SPIN = 0.6;
 const A2 = SPIN * SPIN;
 const HORIZON = 1 + Math.sqrt(1 - A2);
@@ -60,4 +60,40 @@ export function traceDisk(x: number, y: number, latitude: number, step = 0.04) {
     shift += intensity * g;
   }
   return { light, radius: light ? radius / light : 0, shift: light ? shift / light : 0, captured: u >= 1 / HORIZON };
+}
+
+// Сетка сгущается вдоль диска и у критической кривой. Нижняя половина получается
+// отражением верхней со сменой знака широты, поэтому храним только верхнюю.
+export function bakeKerrDisk() {
+  const segments = 128;
+  const latitudeDeg = 3.7;
+  const latitude = latitudeDeg * Math.PI / 180;
+  const rings = [
+    0, 0.024, 0.048, 0.072, 0.096, 0.12,
+    ...Array.from({ length: 18 }, (_, i) => (i + 3) * 0.049),
+    0.994, 1.002, 1.008, 1.014, 1.021, 1.032, 1.05, 1.075,
+    ...Array.from({ length: 20 }, (_, i) => 1.10 + i * 0.04),
+    ...Array.from({ length: 11 }, (_, i) => 1.9 + i * 0.10),
+    ...Array.from({ length: 16 }, (_, i) => 3 + i * 0.19)
+  ];
+  const rows: number[] = [];
+  const samples: number[] = [];
+  for (let i = 0; i <= segments / 2; i++) {
+    const t = (i / segments) * 2 * Math.PI;
+    const rim = shadowEdge(t - 0.385 * Math.sin(2 * t));
+    let count = 0;
+    for (const d of rings) {
+      const x = d * (rim.x - SHADOW_CENTER);
+      const y = d * rim.y;
+      samples.push(x, y, d);
+      for (const angle of [0, latitude, -latitude]) {
+        const ray = traceDisk(x + SHADOW_CENTER, y, angle);
+        samples.push(ray.light, ray.radius, ray.shift);
+      }
+      count++;
+      if (y > 1.74 * Math.sqrt(27)) break;
+    }
+    rows.push(count);
+  }
+  return { latitudeDeg, rows, samples: new Float32Array(samples) };
 }
