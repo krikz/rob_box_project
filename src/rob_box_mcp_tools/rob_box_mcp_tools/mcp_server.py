@@ -71,6 +71,7 @@ from .engine.engine_tools import DjSetTool, EditMusicTool, GenerateMusicTool, Re
 from .registry import MCPToolRegistry
 from .topic_publish import execute_as
 from .tools import (
+    ApproachPersonTool,
     NavigateToWaypointTool,
     NavigateToCoordinatesTool,
     MoveDirectionTool,
@@ -890,6 +891,8 @@ class MCPServer(Node):
         self.registry.register(DeleteWaypointTool(self, self.waypoint_store))
         self.registry.register(ClearWaypointsTool(self, self.waypoint_store))
         self.registry.register(GetCurrentPoseTool(self, self.map_pose_source))
+        # #6035: подъехать к человеку в кадре; поза - тот же сеанс TF, что у «где ты»
+        self.registry.register(ApproachPersonTool(self, self.map_pose_source))
 
         # System tools
         self.registry.register(SetVolumeTool(self))

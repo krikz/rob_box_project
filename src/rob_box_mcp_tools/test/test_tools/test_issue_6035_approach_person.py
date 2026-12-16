@@ -1,0 +1,495 @@
+"""#6035: тул ``approach_person`` - подъехать к человеку в кадре и встать к нему лицом.
+
+Контракт:
+  1. Кого: ближайший человек передней камеры (``person``/``face``, источник ``oak_d``); по имени - запись лица из
+     службы ``/perception/people`` (имя в падеже: «к Маше» - «Маша»), наблюдение с её ``candidate_id``.
+  2. Где: точка детекции в ``map``, иначе в ``base_link`` + поза робота, иначе (без глубины) направление по боксу и
+     ``camera_info``, дальность - ближайшая группа лучей лидара в секторе бокса.
+  3. Куда: цель Nav2 в ``map`` на прямой к человеку за дистанцию остановки до него, курсом на него; ехать меньше
+     0.2 м (или человек ближе дистанции) - только поворот на месте.
+  4. Отказы до цели - кодом, с видом исхода в данных: руль занят, имя неизвестно, служба лиц молчит, человека не
+     видно, зрение молчит, расстояние не определить, поза неизвестна. Цель при отказе не уходит.
+"""
+
+import importlib.util
+import math
+import sys
+import types
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from rob_box_dialog import knowledge as kn
+from rob_box_mcp_tools import map_pose as mp
+from rob_box_mcp_tools.core import action_outcome as ao
+from rob_box_mcp_tools.core import approach as ap
+from rob_box_nav_common.tf_lookup import RigidTransform
+
+_PKG = Path(__file__).resolve().parents[2] / "rob_box_mcp_tools"
+
+#: База ← оптический кадр камеры, смотрящей вперёд (REP-103: z вперёд, x вправо, y вниз).
+_OPTICAL = (-0.5, 0.5, -0.5, 0.5)
+_IDENTITY = (0.0, 0.0, 0.0, 1.0)
+_CAMERA = ap.Intrinsics(fx=600.0, fy=600.0, cx=640.0, cy=360.0, width=1280, height=720)
+
+
+def _sighting(**overrides):
+    values = dict(
+        class_name="person", source="oak_d", stamp=100.0, frame_id="oak_rgb_camera_optical_frame",
+        bbox=(640.0, 360.0, 120.0, 400.0), image=(1280, 720), confidence=0.9,
+    )
+    values.update(overrides)
+    return ap.Sighting(**values)
+
+
+def _pixel_for(angle_deg, camera=_CAMERA):
+    """Столбец пикселя, луч через который смотрит на ``angle_deg`` влево от оси камеры."""
+    return camera.cx - camera.fx * math.tan(math.radians(angle_deg))
+
+
+# ---------------------------------------------------------------- core.approach: кого
+
+
+@pytest.mark.unit
+def test_nearest_measured_person_is_the_target():
+    far = _sighting(base=(4.0, 0.0, 0.5))
+    near = _sighting(base=(2.0, 1.0, 0.5))
+    chair = _sighting(class_name="chair", base=(1.0, 0.0, 0.3))
+    assert ap.pick_target([far, chair, near]) is near
+
+
+@pytest.mark.unit
+def test_ceiling_camera_and_stale_frames_are_ignored():
+    ceiling = _sighting(source="ceiling_camera", base=(1.0, 0.0, 0.0))
+    stale = _sighting(stamp=97.0, base=(1.5, 0.0, 0.0))
+    current = _sighting(stamp=100.0, base=(3.0, 0.0, 0.0))
+    assert ap.pick_target([ceiling, stale, current]) is current
+    assert ap.pick_target([ceiling]) is None
+
+
+@pytest.mark.unit
+def test_without_depth_the_tallest_box_is_the_nearest():
+    small = _sighting(bbox=(300.0, 360.0, 50.0, 150.0))
+    tall = _sighting(bbox=(900.0, 360.0, 120.0, 500.0))
+    assert ap.pick_target([small, tall]) is tall
+
+
+@pytest.mark.unit
+def test_named_target_needs_recognized_face():
+    stranger = _sighting(base=(1.5, 0.0, 0.5))
+    masha = _sighting(class_name="face", candidate_id="abcd1234ffff", base=(3.0, 0.5, 1.5))
+    other = _sighting(class_name="face", candidate_id="99999999aaaa", base=(2.0, 0.0, 1.5))
+    assert ap.pick_target([stranger, masha, other], ids=["abcd1234"]) is masha
+    assert ap.pick_target([stranger, other], ids=["abcd1234"]) is None
+
+
+# ---------------------------------------------------------------- core.approach: где
+
+
+@pytest.mark.unit
+def test_bbox_bearing_from_camera_intrinsics():
+    camera_in_base = RigidTransform(translation=(0.2, 0.0, 0.4), rotation=_OPTICAL)
+    sighting = _sighting(bbox=(_pixel_for(-10.0), 360.0, 2 * 600.0 * math.tan(math.radians(4.0)), 400.0))
+    bearing = ap.bbox_bearing(sighting, _CAMERA, camera_in_base)
+    assert bearing.origin == pytest.approx((0.2, 0.0))
+    assert math.degrees(bearing.angle) == pytest.approx(-10.0, abs=1e-6)
+    tan10, tan4 = math.tan(math.radians(10.0)), math.tan(math.radians(4.0))
+    edges = math.atan(tan10 + tan4) - math.atan(tan10 - tan4)
+    assert bearing.half_width == pytest.approx(edges / 2.0, abs=1e-9)
+
+
+@pytest.mark.unit
+def test_bbox_bearing_scales_camera_to_the_frame_size():
+    camera_in_base = RigidTransform(translation=(0.0, 0.0, 0.0), rotation=_OPTICAL)
+    half = _sighting(bbox=(_pixel_for(15.0) / 2.0, 180.0, 40.0, 200.0), image=(640, 360))
+    assert math.degrees(ap.bbox_bearing(half, _CAMERA, camera_in_base).angle) == pytest.approx(15.0, abs=1e-6)
+
+
+def _scan(person_deg, person_m, wall_m=6.0, extra=()):
+    """Скан на 360° по градусу: стена ``wall_m``, человек - три луча вокруг ``person_deg`` на ``person_m``."""
+    ranges = [wall_m] * 360
+    for offset in (-1, 0, 1):
+        ranges[(180 + person_deg + offset) % 360] = person_m + 0.05 * abs(offset)
+    for index, value in extra:
+        ranges[index] = value
+    return ap.Scan("laser", -math.pi, math.radians(1.0), 0.1, 12.0, ranges)
+
+
+@pytest.mark.unit
+def test_lidar_range_is_the_nearest_group_in_the_box_sector():
+    laser = RigidTransform(translation=(0.0, 0.0, 0.0), rotation=_IDENTITY)
+    bearing = ap.Bearing((0.0, 0.0), math.radians(-10.0), math.radians(4.0))
+    assert ap.lidar_range(_scan(-10, 2.5), laser, bearing) == pytest.approx(2.5, abs=0.06)
+
+
+@pytest.mark.unit
+def test_single_close_beam_is_noise_not_the_person():
+    laser = RigidTransform(translation=(0.0, 0.0, 0.0), rotation=_IDENTITY)
+    bearing = ap.Bearing((0.0, 0.0), math.radians(-10.0), math.radians(4.0))
+    noisy = _scan(-10, 2.5, extra=[(180 - 12, 0.4)])
+    assert ap.lidar_range(noisy, laser, bearing) == pytest.approx(2.5, abs=0.06)
+
+
+@pytest.mark.unit
+def test_lidar_range_from_camera_origin_with_offset_laser():
+    """Лидар в 0.3 м за камерой: дальность считается от центра камеры, не от лидара."""
+    laser = RigidTransform(translation=(-0.1, 0.0, 0.2), rotation=_IDENTITY)
+    bearing = ap.Bearing((0.2, 0.0), 0.0, math.radians(5.0))
+    assert ap.lidar_range(_scan(0, 2.8), laser, bearing) == pytest.approx(2.5, abs=0.06)
+
+
+@pytest.mark.unit
+def test_no_beams_in_the_sector_is_unknown_range():
+    laser = RigidTransform(translation=(0.0, 0.0, 0.0), rotation=_IDENTITY)
+    bearing = ap.Bearing((0.0, 0.0), 0.0, math.radians(3.0))
+    empty = ap.Scan("laser", -math.pi, math.radians(1.0), 0.1, 12.0, [float("inf")] * 360)
+    assert ap.lidar_range(empty, laser, bearing) is None
+
+
+# ---------------------------------------------------------------- core.approach: куда
+
+
+@pytest.mark.unit
+def test_goal_stops_short_of_the_person_facing_them():
+    plan = ap.plan_approach((1.0, 1.0), 0.0, (4.0, 5.0), stop_m=1.2)
+    assert plan.distance_m == pytest.approx(5.0)
+    assert plan.travel_m == pytest.approx(3.8)
+    assert plan.goal == pytest.approx((1.0 + 3.0 * 3.8 / 5.0, 1.0 + 4.0 * 3.8 / 5.0))
+    assert plan.heading == pytest.approx(math.atan2(4.0, 3.0))
+    assert not plan.turn_only
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("person", [(1.35, 0.0), (0.5, 0.5)])
+def test_close_person_means_turn_only(person):
+    plan = ap.plan_approach((0.0, 0.0), 1.0, person, stop_m=1.2)
+    assert plan.turn_only and plan.goal == (0.0, 0.0) and plan.travel_m == 0.0
+    assert plan.heading == pytest.approx(math.atan2(person[1], person[0]))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("given, used", [(None, 1.2), ("x", 1.2), (0.1, 0.6), (2.0, 2.0), (9.0, 3.0)])
+def test_stop_distance_is_clamped(given, used):
+    assert ap.clamp_stop_distance(given) == used
+
+
+# ---------------------------------------------------------------- тул
+
+
+@pytest.fixture
+def approach(monkeypatch):
+    for name in (
+        "rclpy", "rclpy.action", "geometry_msgs", "geometry_msgs.msg", "nav2_msgs", "nav2_msgs.action",
+        "action_msgs", "action_msgs.srv", "action_msgs.msg", "std_msgs", "std_msgs.msg",
+    ):
+        monkeypatch.setitem(sys.modules, name, MagicMock())
+    tools_pkg = types.ModuleType("rob_box_mcp_tools.tools")
+    tools_pkg.__path__ = [str(_PKG / "tools")]
+    monkeypatch.setitem(sys.modules, "rob_box_mcp_tools.tools", tools_pkg)
+    modules = {}
+    for short in ("navigation", "people", "approach"):
+        full = f"rob_box_mcp_tools.tools.{short}"
+        monkeypatch.delitem(sys.modules, full, raising=False)
+        spec = importlib.util.spec_from_file_location(full, _PKG / "tools" / f"{short}.py")
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, full, module)
+        spec.loader.exec_module(module)
+        modules[short] = module
+    return types.SimpleNamespace(**modules)
+
+
+class _Future:
+    def __init__(self, result):
+        self._result = result
+
+    def add_done_callback(self, cb):
+        cb(self)
+
+    def result(self):
+        return self._result
+
+
+class _NavClient:
+    """Фейк Nav2: принимает цель, запоминает её и отвечает успехом."""
+
+    def __init__(self):
+        self.goals = []
+        self._handle = types.SimpleNamespace(
+            accepted=True,
+            get_result_async=lambda: _Future(types.SimpleNamespace(status=ao.GOAL_STATUS_SUCCEEDED)),
+            cancel_goal_async=lambda: None,
+        )
+
+    def wait_for_server(self, timeout_sec=0.0):
+        return True
+
+    def send_goal_async(self, goal, feedback_callback=None):
+        self.goals.append(goal)
+        return _Future(self._handle)
+
+
+class _Sensors:
+    """Фейк датчиков: что «видно» и что спрашивали."""
+
+    def __init__(self, sightings=(), heard=True, camera=None, scan=None, frames=None):
+        self.sightings, self.heard = list(sightings), heard
+        self._camera, self._scan, self._frames = camera, scan, dict(frames or {})
+        self.asked = []
+
+    def observations(self, seconds):
+        self.asked.append("observations")
+        return list(self.sightings), self.heard
+
+    def camera(self, seconds):
+        self.asked.append("camera")
+        return self._camera
+
+    def scan(self, seconds):
+        self.asked.append("scan")
+        return self._scan
+
+    def transforms(self, target, sources):
+        self.asked.append(("tf", target, tuple(sources)))
+        return {s: self._frames[s] for s in sources if s in self._frames}
+
+
+class _Locks:
+    def __init__(self, answer=None):
+        self.answer = answer
+
+    def block(self):
+        return self.answer
+
+
+_PEOPLE = {"people": [
+    {"id": "abcd1234", "name": "Маша"},
+    {"id": "abcd9999", "name": "Маша"},
+    {"id": "77777777", "name": "Шифу"},
+    {"id": "00000000", "name": None},
+], "total": 4}
+
+
+def _people_call(ok=True, data=None, reason=""):
+    calls = []
+
+    def call(op, flt, person_id, name):
+        calls.append((op, flt))
+        return ok, reason, (_PEOPLE if data is None else data)
+
+    call.calls = calls
+    return call
+
+
+def _tool(module, sensors, pose=None, people=None, locks=None):
+    tool = module.ApproachPersonTool.__new__(module.ApproachPersonTool)
+    tool.node = MagicMock()
+    tool.nav_client = _NavClient()
+    tool.controller_halt = lambda reason, rounds=2: ao.CANCEL_NO_ACTIVE_GOAL
+    tool.twist_locks = locks or _Locks()
+    tool.goal_watch = None
+    tool.localization_watch = None
+    tool._pose_source = lambda: pose or mp.MapPose(mp.POSE_STATUS_OK, "map", x=1.0, y=2.0, theta=0.0)
+    tool._people = people or _people_call()
+    tool._sensors = sensors
+    return tool
+
+
+def _goal(tool):
+    assert len(tool.nav_client.goals) == 1
+    goal = tool.nav_client.goals[0]
+    pose = goal.pose.pose
+    yaw = 2.0 * math.atan2(pose.orientation.z, pose.orientation.w)
+    return goal.pose.header.frame_id, pose.position.x, pose.position.y, yaw
+
+
+@pytest.mark.unit
+def test_drives_to_the_nearest_person_and_faces_them(approach):
+    sensors = _Sensors([_sighting(base=(3.2, 0.0, 0.5)), _sighting(base=(5.0, 1.0, 0.5))])
+    tool = _tool(approach.approach, sensors)
+    res = tool.execute()
+    assert res.success is True
+    frame, x, y, yaw = _goal(tool)
+    assert frame == "map" and (x, y) == pytest.approx((1.0 + 2.0, 2.0)) and yaw == pytest.approx(0.0)
+    assert res.data[kn.NAV_TARGET_FIELD] == "человек"
+    assert res.data["position_source"] == ap.SOURCE_BASE
+    assert res.data["distance_before_m"] == pytest.approx(3.2) and res.data["travel_m"] == pytest.approx(2.0)
+    assert res.data[kn.NAV_ARRIVAL_FIELD] in (kn.NAV_ARRIVED, kn.NAV_ALREADY_THERE)
+    assert res.message == "Подъехал к человеку"
+
+
+@pytest.mark.unit
+def test_base_point_turns_with_robot_heading(approach):
+    pose = mp.MapPose(mp.POSE_STATUS_OK, "map", x=0.0, y=0.0, theta=math.pi / 2)
+    tool = _tool(approach.approach, _Sensors([_sighting(base=(2.2, 0.0, 0.5))]), pose=pose)
+    assert tool.execute().success is True
+    _frame, x, y, yaw = _goal(tool)
+    assert (x, y) == pytest.approx((0.0, 1.0)) and yaw == pytest.approx(math.pi / 2)
+
+
+@pytest.mark.unit
+def test_map_point_is_preferred(approach):
+    sighting = _sighting(base=(9.0, 9.0, 0.0), map=(1.0, 6.0, 0.5))
+    tool = _tool(approach.approach, _Sensors([sighting]))
+    res = tool.execute(distance=2.0)
+    _frame, x, y, yaw = _goal(tool)
+    assert (x, y) == pytest.approx((1.0, 4.0)) and yaw == pytest.approx(math.pi / 2)
+    assert res.data["position_source"] == ap.SOURCE_MAP and res.data["stop_distance_m"] == 2.0
+
+
+@pytest.mark.unit
+def test_named_person_in_another_case(approach):
+    stranger = _sighting(base=(1.6, 0.0, 0.5))
+    masha = _sighting(class_name="face", candidate_id="abcd9999eeee", base=(0.0, 3.2, 1.5))
+    people = _people_call()
+    tool = _tool(approach.approach, _Sensors([stranger, masha]), people=people)
+    res = tool.execute(name="Маше")
+    assert res.success is True
+    _frame, x, y, yaw = _goal(tool)
+    assert (x, y) == pytest.approx((1.0, 2.0 + 2.0)) and yaw == pytest.approx(math.pi / 2)
+    assert res.data["name"] == "Маша" and res.data["person_id"] == "abcd9999"
+    assert res.message == "Подъехал: Маша передо мной"
+    assert people.calls == [(0, "all")]
+
+
+@pytest.mark.unit
+def test_unknown_name_is_refused_before_looking(approach):
+    sensors = _Sensors([_sighting(base=(2.0, 0.0, 0.5))])
+    tool = _tool(approach.approach, sensors)
+    res = tool.execute(name="Вася")
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == approach.approach.APPROACH_UNKNOWN_NAME
+    assert res.data[kn.NAV_TARGET_FIELD] == "Вася" and res.message == "Не знаю человека по имени Вася"
+    assert tool.nav_client.goals == [] and sensors.asked == []
+
+
+@pytest.mark.unit
+def test_silent_people_service_is_refused(approach):
+    tool = _tool(approach.approach, _Sensors(), people=_people_call(ok=False, reason="owner_unavailable"))
+    res = tool.execute(name="Маша")
+    assert res.success is False and res.data["reason"] == approach.approach.APPROACH_PEOPLE_UNAVAILABLE
+    assert res.data["owner_reason"] == "owner_unavailable" and tool.nav_client.goals == []
+
+
+@pytest.mark.unit
+def test_named_person_not_in_view(approach):
+    tool = _tool(approach.approach, _Sensors([_sighting(base=(2.0, 0.0, 0.5))]))
+    res = tool.execute(name="Шифу")
+    assert res.success is False and res.data["reason"] == approach.approach.APPROACH_NOT_IN_VIEW
+    assert res.data["seen"] == ["person"] and tool.nav_client.goals == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("heard, kind", [(True, "no_person_in_view"), (False, "vision_silent")])
+def test_nobody_in_view(approach, heard, kind):
+    tool = _tool(approach.approach, _Sensors([_sighting(class_name="chair")] if heard else [], heard=heard))
+    res = tool.execute()
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == kind
+    assert tool.nav_client.goals == []
+
+
+@pytest.mark.unit
+def test_held_wheel_refuses_before_looking(approach):
+    sensors = _Sensors([_sighting(base=(2.0, 0.0, 0.5))])
+    tool = _tool(approach.approach, sensors, locks=_Locks(ao.NAV_LOCK_HELD))
+    res = tool.execute()
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_LOCK_HELD
+    assert res.data[kn.NAV_TARGET_FIELD] == "человек"
+    assert sensors.asked == [] and tool.nav_client.goals == []
+
+
+@pytest.mark.unit
+def test_unknown_pose_is_refused(approach):
+    pose = mp.MapPose(mp.POSE_STATUS_NO_TRANSFORM, "map")
+    tool = _tool(approach.approach, _Sensors([_sighting(base=(2.0, 0.0, 0.5))]), pose=pose)
+    res = tool.execute()
+    assert res.success is False and res.data["pose_status"] == mp.POSE_STATUS_NO_TRANSFORM
+    assert tool.nav_client.goals == []
+
+
+def _lidar_sensors(sightings, scan):
+    return _Sensors(
+        sightings,
+        camera=_CAMERA,
+        scan=scan,
+        frames={
+            "oak_rgb_camera_optical_frame": RigidTransform(translation=(0.0, 0.0, 0.4), rotation=_OPTICAL),
+            "laser": RigidTransform(translation=(0.0, 0.0, 0.2), rotation=_IDENTITY),
+        },
+    )
+
+
+@pytest.mark.unit
+def test_without_depth_direction_from_box_and_range_from_lidar(approach):
+    """HIL без глубины: человек на 20° влево в 3.2 м - цель в 2 м по тому же направлению."""
+    box = _sighting(bbox=(_pixel_for(20.0), 360.0, 80.0, 400.0))
+    tool = _tool(approach.approach, _lidar_sensors([box], _scan(20, 3.2)))
+    res = tool.execute()
+    assert res.success is True and res.data["position_source"] == ap.SOURCE_LIDAR
+    _frame, x, y, yaw = _goal(tool)
+    angle = math.radians(20.0)
+    assert res.data["distance_before_m"] == pytest.approx(3.2, abs=0.06)
+    assert (x, y) == pytest.approx((1.0 + 2.0 * math.cos(angle), 2.0 + 2.0 * math.sin(angle)), abs=0.06)
+    assert yaw == pytest.approx(angle, abs=0.02)
+
+
+@pytest.mark.unit
+def test_without_depth_and_lidar_the_range_is_unknown(approach):
+    sensors = _lidar_sensors([_sighting()], scan=None)
+    tool = _tool(approach.approach, sensors)
+    res = tool.execute()
+    assert res.success is False and res.data["reason"] == approach.approach.APPROACH_NO_RANGE
+    assert res.data["detail"] == "нет /scan" and tool.nav_client.goals == []
+
+
+@pytest.mark.unit
+def test_close_person_turn_only(approach):
+    tool = _tool(approach.approach, _Sensors([_sighting(base=(0.9, 0.9, 0.5))]))
+    res = tool.execute()
+    _frame, x, y, yaw = _goal(tool)
+    assert (x, y) == pytest.approx((1.0, 2.0)) and yaw == pytest.approx(math.pi / 4)
+    assert res.data["turn_only"] is True and res.message == "Повернулся к человеку"
+
+
+@pytest.mark.unit
+def test_observation_message_is_parsed(approach):
+    point = types.SimpleNamespace
+    message = types.SimpleNamespace(
+        header=types.SimpleNamespace(stamp=types.SimpleNamespace(sec=12, nanosec=500_000_000), frame_id="cam"),
+        class_name="face", source="oak_d", confidence=0.8, candidate_id="abc",
+        bbox_cx_px=10.0, bbox_cy_px=20.0, bbox_w_px=30.0, bbox_h_px=40.0, image_width=1280, image_height=720,
+        position_base_link=point(x=1.0, y=2.0, z=3.0), base_link_status="ok",
+        position_map=point(x=float("nan"), y=float("nan"), z=float("nan")), map_status="no_transform",
+    )
+    sighting = approach.approach.sighting_from_message(message)
+    assert sighting.stamp == pytest.approx(12.5) and sighting.base == (1.0, 2.0, 3.0) and sighting.map is None
+    assert sighting.bbox == (10.0, 20.0, 30.0, 40.0) and sighting.image == (1280, 720)
+
+
+@pytest.mark.unit
+def test_camera_info_is_parsed_and_zero_matrix_refused(approach):
+    info = types.SimpleNamespace(k=[600.0, 0, 640.0, 0, 610.0, 360.0, 0, 0, 1], width=1280, height=720)
+    assert approach.approach.intrinsics_from_camera_info(info) == ap.Intrinsics(600.0, 610.0, 640.0, 360.0, 1280, 720)
+    assert approach.approach.intrinsics_from_camera_info(types.SimpleNamespace(k=[0.0] * 9, width=1, height=1)) is None
+
+
+@pytest.mark.unit
+def test_twist_locks_are_one_per_node(approach):
+    """#6035: пара подписок на замки 20 Гц - одна на узел, а не на каждый тул поездки."""
+    node, other = MagicMock(), MagicMock()
+    locks = approach.navigation.twist_mux_locks(node)
+    assert approach.navigation.twist_mux_locks(node) is locks
+    assert approach.navigation.twist_mux_locks(other) is not locks
+    assert node.create_subscription.call_count == 2
+
+
+@pytest.mark.unit
+def test_tool_contract(approach):
+    tool = _tool(approach.approach, _Sensors())
+    assert tool.name == "approach_person" and tool.slice == "personality"
+    assert tool.event_source == "action:/navigate_to_pose"
+    params = {p.name: p for p in tool.parameters}
+    assert set(params) == {"name", "distance"} and not any(p.required for p in params.values())
+    distance = params["distance"]
+    assert (distance.default, distance.minimum, distance.maximum) == (
+        ap.STOP_DISTANCE_M, ap.STOP_DISTANCE_MIN_M, ap.STOP_DISTANCE_MAX_M
+    )

@@ -208,6 +208,22 @@ class TwistMuxLocks:
         return lock_block(self._current(JOYSTICK_LOCK_TOPIC, now), self._current(TELEOP_LOCK_TOPIC, now))
 
 
+#: Замки по узлам: ``id(узла) -> (узел, замки)``; узел в паре держит свой ``id`` занятым (#6035).
+_TWIST_LOCKS: dict = {}
+
+
+def twist_mux_locks(node) -> TwistMuxLocks:
+    """Замки ``twist_mux`` узла: одна пара подписок на узел, сколько бы тулов поездки их ни просило (#6035).
+
+    Оба замка публикуются 20 Гц, а обратный вызов rclpy стоит около миллисекунды ЦП (#5473): своя пара подписок у
+    каждого тула поездки - 40 вызовов в секунду на тул впустую, ответ у всех один и тот же.
+    """
+    known = _TWIST_LOCKS.get(id(node))
+    if known is None:
+        known = _TWIST_LOCKS[id(node)] = (node, TwistMuxLocks(node))
+    return known[1]
+
+
 def _nav_failure(kind: str, status: Optional[int] = None) -> MCPToolResult:
     """Неуспех навигации: ошибку и фразу строит код (ADR-0148), не LLM."""
     outcome = nav_outcome(kind, status)
@@ -789,7 +805,7 @@ class NavigateToWaypointTool(MCPTool):
         self.nav_client = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self.controller_halt = ControllerHalt(node)
         self.localization_watch = LocalizationWatch(node)
-        self.twist_locks = TwistMuxLocks(node)
+        self.twist_locks = twist_mux_locks(node)
         self.goal_watch = nav_goal_watch(node)
         self.waypoint_store = waypoint_store
         self.current_goal_handle = None
@@ -913,7 +929,7 @@ class NavigateToCoordinatesTool(MCPTool):
         self.nav_client = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self.controller_halt = ControllerHalt(node)
         self.localization_watch = LocalizationWatch(node)
-        self.twist_locks = TwistMuxLocks(node)
+        self.twist_locks = twist_mux_locks(node)
         self.goal_watch = nav_goal_watch(node)
 
     @property
@@ -1001,7 +1017,7 @@ class MoveDirectionTool(MCPTool):
         self.nav_client = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self.controller_halt = ControllerHalt(node)
         # #5643: замки twist_mux, как у точки (#4694).
-        self.twist_locks = TwistMuxLocks(node)
+        self.twist_locks = twist_mux_locks(node)
         # #5632: цель «вперёд на метр» тоже снимают следующей; срок у неё прежний, постоянный.
         self.goal_watch = nav_goal_watch(node)
         # #5379: сторож локализации снимает и «вперёд на метр» — тул говорит «потерял, где нахожусь на карте», а не
