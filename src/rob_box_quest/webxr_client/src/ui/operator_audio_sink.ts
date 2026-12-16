@@ -28,6 +28,14 @@
 // Зовётся в main.ts на `voice_ptt_start` ДО отправки команды на сервер
 // (оператор должен услышать тишину раньше, чем сервер обработает STOP).
 //
+// Новая реплика вытесняет прежнюю (как в ядре — `core/tars_stages.py`): мета
+// с другим request_id обрывает звук и очередь прежней, новая играет сразу.
+// Раньше новая ждала в очереди за старой, а `operator_tts_done` нового ответа
+// (сервер считает его конец от прихода чанков) обрывал всё: в прогоне
+// владельца 16.12 из 39 ответов 6 оборвались, 3 не прозвучали вовсе.
+// Запоздалые чанки вытесненной или законченной реплики не играются;
+// `stop(requestId)` / `error(reason, requestId)` чужой реплики текущую не трогают.
+//
 // Формат: pcm_s16le (int16 LE PCM, тот же SR, что /voice/audio/speech)
 // собирается руками через AudioBuffer.createBuffer + copyToChannel; иначе
 // (audio/mpeg / audio/ogg / audio/wav) — fallback на decodeAudioData.
@@ -50,10 +58,15 @@ export interface OperatorAudioSink {
   onChunk(payload: Uint8Array): boolean;
   /** Запустить проигрывание накопленного request_id (или поставить в очередь). */
   play(requestId: string): Promise<void>;
-  /** Barge-in: обрезать проигрывание + всю очередь. */
-  stop(): void;
-  /** Сервер сказал error: выбросить буфер и очередь, ничего не играть. */
-  error(reason: string): void;
+  /**
+   * Barge-in или конец реплики: обрезать проигрывание и всю очередь. С `requestId` — только если это текущая
+   * реплика: done вытесненной не обрывает новую.
+   */
+  stop(requestId?: string): void;
+  /** Сервер сказал error: выбросить буфер и очередь, ничего не играть (с `requestId` — только для текущей реплики). */
+  error(reason: string, requestId?: string): void;
+  /** Реплика, чей звук сейчас играет или ждёт в очереди; `null` — тишина. */
+  activeReply(): string | null;
   /** Сколько байт накоплено для request_id (для тестов/диагностики). */
   bufferedBytes(requestId: string): number;
   /** Размер очереди (для тестов/диагностики). */
@@ -70,6 +83,9 @@ interface PendingOperator {
 
 /** Мусор не копим: одна реплика — максимум 8 МБ (60 c mp3 @ 128 kbps). */
 export const OPERATOR_TTS_MAX_BYTES = 8 * 1024 * 1024;
+
+/** Сколько последних вытесненных/законченных реплик помнить, чтобы не играть их запоздалые чанки. */
+export const OPERATOR_TTS_RETIRED_MEMORY = 16;
 
 /**
  * Делим PCM-Float32-данные, делим int16-байты на 32768.
@@ -117,6 +133,26 @@ export function createOperatorAudioSink(
   let currentSource: AudioBufferSourceNode | null = null;
   // Буферы, ожидающие своей очереди на запуск.
   const queue: AudioBuffer[] = [];
+  // Реплика, чей звук играет или ждёт в очереди; очередь — только её буферы.
+  let activeReplyId: string | null = null;
+  // Вытесненные и законченные реплики: их запоздалые чанки не играем.
+  const retiredReplies: string[] = [];
+
+  function retire(requestId: string | null): void {
+    if (requestId === null || retiredReplies.includes(requestId)) return;
+    retiredReplies.push(requestId);
+    if (retiredReplies.length > OPERATOR_TTS_RETIRED_MEMORY) retiredReplies.shift();
+  }
+
+  /** Тишина: звук, очередь и накопленное — прочь; текущая реплика уходит в законченные. */
+  function silence(): void {
+    retire(activeReplyId);
+    activeReplyId = null;
+    stopSource();
+    queue.length = 0;
+    pending.clear();
+    currentRequestId = null;
+  }
 
   function ensureCtx(): AudioContext | null {
     if (!AudioContextCtor) return null;
@@ -131,6 +167,14 @@ export function createOperatorAudioSink(
     _total: number,
     sampleRate?: number
   ): void {
+    if (retiredReplies.includes(requestId)) {
+      // Запоздалый чанк вытесненной или законченной реплики: байты не копим.
+      currentRequestId = null;
+      return;
+    }
+    // Новая реплика вытесняет прежнюю: звук прежней обрываем сразу.
+    if (activeReplyId !== null && activeReplyId !== requestId) silence();
+    activeReplyId = requestId;
     currentRequestId = requestId;
     const existing = pending.get(requestId);
     if (existing) {
@@ -281,9 +325,10 @@ export function createOperatorAudioSink(
     const entry = pending.get(requestId);
     pending.delete(requestId);
     if (currentRequestId === requestId) currentRequestId = null;
-    if (!entry || entry.bytes === 0) return;
+    if (!entry || entry.bytes === 0 || requestId !== activeReplyId) return;
     const buf = await buildAudioBuffer(entry);
-    if (!buf) return;
+    // Пока буфер собирался (decodeAudioData), реплику могли вытеснить или закончить.
+    if (!buf || requestId !== activeReplyId) return;
     queue.push(buf);
     flushQueue();
   }
@@ -306,20 +351,25 @@ export function createOperatorAudioSink(
     // следующий из очереди.
   }
 
-  function stop(): void {
-    stopSource();
-    queue.length = 0;
-    pending.clear();
-    currentRequestId = null;
+  /** `requestId` не текущей реплики (вытесненной или неизвестной) — не наш конец. */
+  function isOtherReply(requestId?: string): boolean {
+    return requestId !== undefined && activeReplyId !== null && requestId !== activeReplyId;
   }
 
-  function error(reason: string): void {
+  function stop(requestId?: string): void {
+    if (isOtherReply(requestId)) return;
+    silence();
+  }
+
+  function error(reason: string, requestId?: string): void {
+    if (isOtherReply(requestId)) return;
     // eslint-disable-next-line no-console
     console.warn("[quest] operator_tts error:", reason);
-    queue.length = 0;
-    pending.clear();
-    currentRequestId = null;
-    stopSource();
+    silence();
+  }
+
+  function activeReply(): string | null {
+    return activeReplyId;
   }
 
   function bufferedBytes(requestId: string): number {
@@ -344,6 +394,7 @@ export function createOperatorAudioSink(
     play,
     stop,
     error,
+    activeReply,
     bufferedBytes,
     queuedCount,
     dispose
