@@ -43,6 +43,7 @@ import argparse
 import ast
 import json
 import pathlib
+import re
 import sys
 from typing import Any
 
@@ -226,11 +227,55 @@ def _collect_class_constants(tree: ast.Module) -> dict[str, dict[str, ast.AST]]:
 #: never silently guesses at a value it cannot actually see. The dialogue's
 #: knowledge module is read for the animation vocabulary only: its hundreds
 #: of other constants must not leak into tool schemas by name.
+#: Пакет ядра диалога (pyproject krikz/rob_box_dialog_core) и где робот держит его пин - Dockerfile голоса (#4932).
+CORE_DISTRIBUTION = "rob-box-dialog-core"
+CORE_PIN_DOCKERFILE = REPO_ROOT / "docker" / "sound" / "voice_assistant" / "Dockerfile"
+_CORE_PIN = re.compile(r"rob_box_dialog_core@v(\d+\.\d+\.\d+)")
+
+
+def _pinned_core_version() -> str:
+    """Версия ядра по пину Dockerfile голоса (``…rob_box_dialog_core@vX.Y.Z``)."""
+    found = _CORE_PIN.search(CORE_PIN_DOCKERFILE.read_text(encoding="utf-8"))
+    if found is None:
+        raise ToolSourceError(f"пин ядра не найден в {CORE_PIN_DOCKERFILE.relative_to(REPO_ROOT)}")
+    return found.group(1)
+
+
+def _installed_core_file(package: str, *parts: str) -> pathlib.Path:
+    """Файл модуля ядра из поставленного пакета пина; пакета нет или он не той версии - :class:`ToolSourceError`
+    (каталог из чужой версии словарей разошёлся бы с CI, где стоит пакет пина)."""
+    from importlib import metadata
+
+    try:
+        distribution = metadata.distribution(CORE_DISTRIBUTION)
+    except metadata.PackageNotFoundError:
+        raise ToolSourceError(
+            f"нет копии ядра src/{package} и пакета {CORE_DISTRIBUTION}: поставь пин scripts/testing/install_dialog_core.sh"
+        ) from None
+    pin = _pinned_core_version()
+    if distribution.version != pin:
+        raise ToolSourceError(f"в окружении {CORE_DISTRIBUTION} {distribution.version}, пин робота {pin}")
+    path = pathlib.Path(str(distribution.locate_file(pathlib.Path(package, *parts))))
+    if not path.exists():
+        raise ToolSourceError(f"в пакете {CORE_DISTRIBUTION} {pin} нет {package}/{'/'.join(parts)}")
+    return path
+
+
+def core_file(package: str, *parts: str) -> pathlib.Path:
+    """Исходник модуля ядра диалога: копия ``src/<пакет>/<пакет>/…`` (= тег пина), пока она есть, иначе - тот же файл
+    поставленного пакета пина (#4932 шаг 3: копия уходит). Копия первой: каталог не должен зависеть от того, какое
+    ядро стоит у разработчика, пока копия есть."""
+    copy = REPO_ROOT / "src" / package / package / pathlib.Path(*parts)
+    if copy.exists():
+        return copy
+    return _installed_core_file(package, *parts)
+
+
 SHARED_CONSTANT_MODULES: tuple[tuple[pathlib.Path, tuple[str, ...] | None], ...] = (
     (TOOLS_DIR.parent / "animations.py", None),
-    (REPO_ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "knowledge.py", ("KNOWN_ANIMATIONS",)),
+    (core_file("rob_box_dialog", "knowledge.py"), ("KNOWN_ANIMATIONS",)),
     # виды генерации ``generate_music`` — одна таблица с путём музыки (#4015 ревью: не держать вторую в engine_tools)
-    (REPO_ROOT / "src" / "rob_box_music" / "rob_box_music" / "source.py", ("GEN_KINDS",)),
+    (core_file("rob_box_music", "source.py"), ("GEN_KINDS",)),
 )
 
 
@@ -338,7 +383,7 @@ def _knowledge() -> Any:
     """``rob_box_music.knowledge`` из дерева репо (одна таблица знания), без установки пакета."""
     import importlib.util
 
-    path = REPO_ROOT / "src" / "rob_box_music" / "rob_box_music" / "knowledge.py"
+    path = core_file("rob_box_music", "knowledge.py")
     spec = importlib.util.spec_from_file_location("_knowledge_for_catalog", path)
     if spec is None or spec.loader is None:
         raise ToolSourceError(f"cannot load {path}")
@@ -401,7 +446,7 @@ def _chimera_offer():
     """``chimera_offer`` из дерева репо. Без ROS: описание и поля схемы живут в ядре диалога."""
     import importlib.util
 
-    path = REPO_ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "chimera_offer.py"
+    path = core_file("rob_box_dialog", "chimera_offer.py")
     spec = importlib.util.spec_from_file_location("_chimera_offer_for_catalog", path)
     if spec is None or spec.loader is None:
         raise ToolSourceError(f"cannot load {path}")
@@ -454,7 +499,7 @@ def _dialog_knowledge() -> Any:
     """``rob_box_dialog.knowledge`` из дерева репо (одна таблица знания диалога), без установки пакета."""
     import importlib.util
 
-    path = REPO_ROOT / "src" / "rob_box_dialog" / "rob_box_dialog" / "knowledge.py"
+    path = core_file("rob_box_dialog", "knowledge.py")
     spec = importlib.util.spec_from_file_location("_dialog_knowledge_for_catalog", path)
     if spec is None or spec.loader is None:
         raise ToolSourceError(f"cannot load {path}")
