@@ -182,3 +182,23 @@ def test_change_of_voice_announces_the_new_one_and_later_replies_keep_it(tmp_pat
         (VOICE_CHANGED, "Russian_ReliableMan", "Russian_ReliableMan"),
         ("synthesis_ok", "Russian_BrightHeroine", "Russian_ReliableMan"),
     ]
+
+
+
+# -- голос ТАРС в provider_state (меню голоса шлема, voice_list.operator_voice) ---------------------------------------
+
+
+def test_provider_state_tells_the_operator_voice_of_the_sounding_provider():
+    node = _node(OWNER_CHOICE)
+    node._voice_owner = VoiceOwner(MagicMock(), "", lambda *a: None)
+    node._voice_owner.state = dict(OWNER_CHOICE)
+    node._voice_owner.operator = {"provider": "minimax", "requested": "x", "applied": "Russian_ReliableMan"}
+    TTSNode._publish_provider_state(node, voice_owner.OPERATOR_VOICE_CHANGED, provider="minimax")
+    sent = _published(node)
+    assert (sent["robot_voice"], sent["operator_voice"]) == ("English_Jovialman", "Russian_ReliableMan")
+
+
+def test_provider_state_without_an_operator_choice_says_null():
+    node = _node(OWNER_CHOICE)
+    TTSNode._publish_provider_state(node, "startup", voice="English_Jovialman")
+    assert _published(node)["operator_voice"] is None, "свой голос ТАРС не выбран - говорит голосом робота"

@@ -201,6 +201,11 @@ def current_author() -> str:
     return AUTHORS.get(_CALLER.get() or "", UNKNOWN_AUTHOR)
 
 
+def current_sender() -> str:
+    """``sender`` подписанного запроса MCP текущего вызова тула; вне вызова - пусто."""
+    return _CALLER.get() or ""
+
+
 # ----------------------------------------------------------------------------------------------------------------
 # Запреты
 # ----------------------------------------------------------------------------------------------------------------
@@ -661,6 +666,7 @@ __all__: List[str] = [
     "caller_sender",
     "execute_as",
     "current_author",
+    "current_sender",
     "fields_preview",
     "forbidden_topic_category",
     "forbidden_type_category",

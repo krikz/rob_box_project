@@ -87,7 +87,11 @@ PERSONALITY_SENDER = "dialogue_node"
 #: Имя агента чата Telegram в MCP (PR-12b): срез ``telegram`` (``say_aloud``) доступен только ему.
 TELEGRAM_SENDER = "telegram_agent"
 
-DEFAULT_ALLOWED_SENDERS = frozenset({PERSONALITY_SENDER, TELEGRAM_SENDER, "avatar_supervisor", "harness"})
+#: Имя ТАРС в MCP: так подписывает запросы ``avatar_supervisor`` (ходы оператора, #2132). По нему тул голоса узнаёт,
+#: что голос просит ТАРС для себя (голоса по агенту, слово владельца 15.12.2026).
+OPERATOR_SENDER = "avatar_supervisor"
+
+DEFAULT_ALLOWED_SENDERS = frozenset({PERSONALITY_SENDER, TELEGRAM_SENDER, OPERATOR_SENDER, "harness"})
 
 
 class RequestAuthenticator:
