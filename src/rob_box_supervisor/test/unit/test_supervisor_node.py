@@ -439,6 +439,21 @@ class TestAvatarSupervisorVoicePresetsAndLanguage(unittest.TestCase):
         self.assertEqual(payload["source"], "set_voice")
         # topic объявлен в SET_TTS_VOICE_TOPIC.
         self.assertEqual(SET_TTS_VOICE_TOPIC, "/voice/tts/set_voice")
+        self.assertNotIn("agent", payload, "без агента - голос робота, как раньше")
+
+    def test_apply_set_voice_passes_the_agent_of_the_voice(self) -> None:
+        """Голоса по агенту (слово владельца 15.12.2026): меню голоса шлема «ЛИЧНОСТЬ | ТАРС» шлёт ``agent``;
+        супервизор передаёт его tts_node как есть, чужое значение - не передаёт (поменялся бы голос робота)."""
+        import json as _json
+        from unittest.mock import MagicMock
+
+        self.node._mode = "active"
+        for agent, expected in (("operator", "operator"), ("personality", "personality"), ("robot", None)):
+            self.node._set_voice_tts_pub = MagicMock()
+            applied, _reason = self.node._apply_set_voice("alena", provider_hint="yandex", agent=agent)
+            self.assertTrue(applied)
+            payload = _json.loads(self.node._set_voice_tts_pub.publish.call_args[0][0].data)
+            self.assertEqual(payload.get("agent"), expected, agent)
 
     def test_no_set_parameters_call_to_dialogue_node_in_source(self) -> None:
         """voice-vr 21 / ADR-0080 §2.7 — DoD-критерий: в исходниках

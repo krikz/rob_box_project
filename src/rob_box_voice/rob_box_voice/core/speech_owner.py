@@ -38,6 +38,7 @@ from rob_box_core.speech_client import ANY_AGENT, PRIORITY_OPERATOR_U8, VOICE_OW
 from rob_box_dialog import knowledge as kn
 
 from .speech_timing import PREFETCH_PROVIDER, Presynth, at_delay_s
+from .voice_owner import agent_voice
 
 FRAME_MS = 40
 #: ``SpeechCancel.boundary``: резать по границе из запроса (``boundary=sentence`` — на конце предложения) или сразу.
@@ -313,6 +314,10 @@ class SpeechOwner:
 
     def on_request(self, msg: Any) -> None:
         chunk = chunk_from_request(msg)
+        if "voice" not in chunk:  # реплика без своего голоса: у ТАРС - его выбор (голоса по агенту, voice_owner)
+            own = agent_voice(self._node, chunk["_speech"]["agent"])
+            if own:
+                chunk["voice"] = own
         reason = unsupported_field(msg)
         if reason:
             rec = SpeechRecord(chunk["speech_id"], SpeechMeta.from_chunk(chunk), 0, (0,))
@@ -483,19 +488,22 @@ class SpeechOwner:
             f"epoch={rec.meta.epoch} text_len={rec.text_len} {extra}"
         )
 
-    def voice_changed(self, request_id: str, requested: str, applied: str, provider: str, reason: str = "") -> None:
+    def voice_changed(self, request_id: str, requested: str, applied: str, provider: str, reason: str = "",
+                      agent: str = VOICE_OWNER_AGENT) -> None:
         """Итог запроса смены голоса (``/voice/tts/voice_request``): не привязан к реплике.
 
-        ``turn_id`` несёт ``request_id`` запроса - так ждущий (тул ``set_voice``) узнаёт свой ответ.
+        ``turn_id`` несёт ``request_id`` запроса - так ждущий (тул ``set_voice``) узнаёт свой ответ. ``agent`` - чей
+        голос сменился: владелец голоса (голос робота, его слушает сессия личности, ``dialog_node.robot_voice_changed``)
+        или ``operator`` (голос ТАРС: сессия личности его не берёт).
         """
         ev = self._msgs.SpeechEvent()
         ev.kind = _KINDS.index("voice_changed")
-        ev.turn_id, ev.agent, ev.provider, ev.reason = request_id, VOICE_OWNER_AGENT, provider, reason
+        ev.turn_id, ev.agent, ev.provider, ev.reason = request_id, agent, provider, reason
         ev.voice_requested, ev.voice_applied = requested, applied
         ev.stamp = self._node.get_clock().now().to_msg()
         self._event_pub.publish(ev)
         self._log(f"🗣️ SpeechEvent voice_changed request={request_id[:8]} requested={requested!r} "
-                  f"applied={applied!r} provider={provider} reason={reason}")
+                  f"applied={applied!r} provider={provider} reason={reason} agent={agent}")
 
     def _log(self, text: str) -> None:
         self._node.get_logger().info(text)

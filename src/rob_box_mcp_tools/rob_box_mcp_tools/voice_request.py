@@ -71,11 +71,14 @@ class VoiceRequests:
         self._events = OwnerEvents(node, SpeechEvent, EVENT_TOPIC, key_of=lambda m: m.turn_id,
                                    accept=lambda m: m.kind == kind)
 
-    def request(self, voice: str, provider: str = "", wait_s: float = WAIT_S) -> VoiceOutcome:
-        """Попросить голос ``voice`` (пусто - дефолт провайдера) и дождаться исхода от владельца."""
+    def request(self, voice: str, provider: str = "", wait_s: float = WAIT_S, agent: str = "") -> VoiceOutcome:
+        """Попросить голос ``voice`` (пусто - дефолт провайдера) и дождаться исхода от владельца.
+
+        ``agent="operator"`` - голос ТАРС: пустой голос у него значит «как у робота» (``VoiceOwner.set_operator``)."""
         def publish(rid: str) -> None:
             body = self._String()
-            body.data = json.dumps({"request_id": rid, "voice": voice, "provider": provider}, ensure_ascii=False)
+            request = {"request_id": rid, "voice": voice, "provider": provider, **({"agent": agent} if agent else {})}
+            body.data = json.dumps(request, ensure_ascii=False)
             self._pub.publish(body)
 
         _rid, ev = self._events.ask(publish, wait_s)

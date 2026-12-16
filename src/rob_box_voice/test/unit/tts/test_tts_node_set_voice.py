@@ -246,3 +246,24 @@ def test_set_voice_topic_subscribed():
             n.destroy_node()
         except Exception:
             pass
+
+
+
+# ── голос ТАРС из меню голоса шлема (голоса по агенту, слово владельца 15.12.2026) ─────────────────────────────────
+
+
+def test_set_voice_for_operator_goes_to_the_voice_owner_and_keeps_the_robot_voice():
+    n = _make_set_voice_node()
+    n._voice_owner = MagicMock()
+    n._on_set_voice(_msg({"voice_id": "Russian_ReliableMan", "provider": "minimax", "source": "set_voice",
+                          "agent": "operator"}))
+    n._voice_owner.set_operator.assert_called_once_with("", "Russian_ReliableMan", "minimax")
+    assert n.minimax_voice == "male-qn-qingse", "голос робота не меняется"
+
+
+def test_set_voice_for_personality_is_the_robot_voice_as_before():
+    n = _make_set_voice_node()
+    n._voice_owner = MagicMock()
+    n._on_set_voice(_msg({"voice_id": "Russian_BrightHeroine", "provider": "minimax", "agent": "personality"}))
+    assert n.minimax_voice == "Russian_BrightHeroine"
+    n._voice_owner.set_operator.assert_not_called()
