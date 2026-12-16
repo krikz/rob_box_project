@@ -883,7 +883,7 @@ class MCPServer(Node):
         self.registry.register(NavigateToCoordinatesTool(self))
         self.registry.register(MoveDirectionTool(self, self.map_pose_source))
         self.registry.register(StopNavigationTool(self))
-        self.registry.register(ListWaypointsTool(self, self.waypoint_store))
+        self.registry.register(ListWaypointsTool(self, self.waypoint_store, self.map_pose_source))
         self.registry.register(
             SaveWaypointTool(self, self.waypoint_store, self.map_pose_source, self.mapping_state)
         )

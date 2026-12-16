@@ -944,10 +944,10 @@
       "destructive": true,
       "idempotent": false,
       "starts_music": false,
-      "execution_type": "instant",
+      "execution_type": "fast",
       "event_source": "",
       "name": "list_waypoints",
-      "description": "Получить список всех сохранённых точек (waypoints) для навигации на текущей карте.",
+      "description": "Получить список всех сохранённых точек (waypoints) для навигации на текущей карте и где робот стоит сейчас: here — точка, у которой он стоит (до 0,5 м), distance_m у каждой точки — расстояние от робота по прямой, метры (стены не учтены). В сообщении точки идут от ближней к дальней.",
       "parameters": {
         "type": "object",
         "properties": {},
