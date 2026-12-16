@@ -61,7 +61,7 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                          'required': ['text'],
                          'accepts_kwargs': False},
         'skill': ('composer', 'dj')},
-    {   'llm_visible': False,
+    {   'llm_visible': True,
         'operator_visible': False,
         'read_only': False,
         'destructive': True,
@@ -72,16 +72,20 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'name': 'approach_person',
         'description': 'Подъехать к человеку, которого робот видит передней камерой, и '
                        'встать к нему лицом. Звать на «подъедь ко мне», «подъезжай к '
-                       'человеку», «подойди к Маше». name - имя знакомого человека; '
-                       '«ко мне», «к человеку», «к нему» - без имени: тогда ближайший '
-                       'в кадре. Человека не видно - тул так и скажет, сам не ищет.',
+                       'человеку», «подойди к Маше». name - имя или кличка знакомого '
+                       'человека; «ко мне», «к человеку», «к нему» - без имени: тогда '
+                       'ближайший в кадре. Человека не видно - тул так и скажет, сам '
+                       'не ищет.',
         'parameters': {   'type': 'object',
                           'properties': {   'name': {   'type': 'string',
-                                                        'description': 'Имя знакомого '
-                                                                       'человека, как '
-                                                                       'его назвали. '
-                                                                       'Пусто - '
-                                                                       'ближайший '
+                                                        'description': 'Имя или кличка '
+                                                                       'знакомого '
+                                                                       'человека в '
+                                                                       'именительном '
+                                                                       'падеже '
+                                                                       '(«Маша», а не '
+                                                                       '«Маше»). Пусто '
+                                                                       '- ближайший '
                                                                        'человек в '
                                                                        'кадре.',
                                                         'default': ''},
@@ -95,14 +99,14 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                            'умолчанию '
                                                                            '1.2).',
                                                             'default': 1.2,
-                                                            'minimum': 0.6,
+                                                            'minimum': 0.9,
                                                             'maximum': 3.0}},
                           'required': [],
                           'additionalProperties': False},
         'signature': {   'params': ['name', 'distance'],
                          'required': [],
                          'accepts_kwargs': False},
-        'skill': ()},
+        'skill': ('navigation',)},
     {   'llm_visible': True,
         'operator_visible': False,
         'read_only': False,

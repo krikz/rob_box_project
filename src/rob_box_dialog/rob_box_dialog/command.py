@@ -757,6 +757,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
         lambda: _check_speech(cmd.voice, kn.VOICE_MAX_CHARS, "voice"),
         lambda: _check_ask(cmd.ask),
         lambda: _check_actions(open_actions, available, agent),
+        lambda: _check_stop_trip(cmd, form),
         lambda: _check_stop_speech(cmd),
         lambda: _check_stop_brief(cmd),
         lambda: _check_speech_with_actions(cmd, agent),
@@ -1439,6 +1440,19 @@ def _is_route(cls: str, actions: Sequence[ToolCall]) -> bool:
             and action_chain.runs_as_chain(actions))
 
 
+def _check_stop_trip(cmd: Command, form: Form) -> None:
+    """Ход остановки маршрута (``Form.on_route``): подъезд к человеку (``knowledge.STOP_MOTION_TOOLS``,
+    rob_box_project#6035) - единственное действие команды, без речи рядом, слов и поручения после него. Вереница из
+    хода остановки живёт после его закрытия: маршрут поехал бы к следующей точке, пока робот подъезжает, - вторая цель
+    Nav2 вытеснила бы первую. Слова человеку - следующим ответом, когда исход подъезда вернётся модели (``stop_move``).
+    Иначе - нарушение ``VIOLATION_STOP_TRIP``."""
+    if not form.on_route:
+        return
+    moves = [i for i, call in enumerate(cmd.actions) if call.tool in kn.CHAIN_TRIP_TOOLS]
+    if moves and (len(cmd.actions) > 1 or cmd.speech or any(call.say or call.then for call in cmd.actions)):
+        raise _Bad(kn.VIOLATION_STOP_TRIP, f"actions[{moves[0]}]")
+
+
 def _check_stop_speech(cmd: Command) -> None:
     """Реплики остановки (``ToolCall.say``, rob_box_project#5756): каждая звучит как речь — предел и знаки те же
     (:func:`_check_spoken`); и сказать их есть кому — команда идёт вереницей (``action_chain.runs_as_chain``). Рядом
@@ -1738,6 +1752,7 @@ HINTS: Mapping[str, str] = MappingProxyType({
                            "(маршрут) можно, но без запросов данных, стопа навигации и карты в той же команде",
     kn.VIOLATION_STOP_SPEECH: kn.STOP_SPEECH_HINT,
     kn.VIOLATION_STOP_BRIEF: kn.STOP_BRIEF_HINT,
+    kn.VIOLATION_STOP_TRIP: kn.STOP_TRIP_HINT,
     kn.VIOLATION_SOUND_ANSWER: "на вопрос звук не отвечает",
     "too_many_actions": f"действий не больше {kn.ACTIONS_ACCEPT_MAX}",
     "bad_args": "аргументы действия не по схеме тула",

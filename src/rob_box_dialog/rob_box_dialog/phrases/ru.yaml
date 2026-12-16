@@ -196,6 +196,8 @@ local.rejected.owner_unavailable: ["База лиц на Vision Pi не отве
 people.similar: ["{summary}"]
 people.merged: ["{summary}"]
 people.merge_kept: ["Не склеиваю, записи остались как были."]
+people.merge.not_found: ["Лица с таким id в базе нет — склеивать не стал."]
+people.merge.bad_id: ["id лица — ровно 8 знаков 0-9a-f из списка лиц. Склеивать не стал."]
 local.rejected.needs_merge_confirmation: ["{question}"]
 # публикация в топик (#4516, шаг 2а): «Опубликовал ...» и причину отказа строит код тула (поля summary, question)
 publish.done: ["{summary}"]

@@ -2156,7 +2156,11 @@ TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     "name_person": MappingProxyType({"done": ByData(("previous_name",), {(None,): "people.named"}, "people.renamed")}),
     # найди похожих и склейка (#4469): обе фразы строит код из данных владельца (поле ``summary``), не модель
     "find_similar": MappingProxyType({"done": "people.similar"}),
-    "merge_people": MappingProxyType({"done": "people.merged"}),
+    # склейка по id у ТАРС (rob_box_project, слово владельца 16.12.2026 20:17Z): «нет такого id» / «id не 8 знаков» - о
+    # склейке, а не «имя не записал» класса
+    "merge_people": MappingProxyType({"done": "people.merged", "rejected": ByData(("reason",), {
+        ("person_not_found",): "people.merge.not_found", ("bad_id",): "people.merge.bad_id",
+    })}),
     # публикация в топик (#4516, шаг 2а): «Опубликовал в /x (тип) 1 раз, подписчиков 2.» строит код по факту (поле ``summary``)
     "topic_publish": MappingProxyType({"done": "publish.done"}),
     # задание личности от ТАРС (rob_box_project#5917): «Отправил личности задание (N знаков).» строит код тула (``summary``)
@@ -4458,9 +4462,21 @@ STOP_TRUE_CLAIMS: Tuple[str, ...] = ("motion",)
 #: Тулы зрения, что ход остановки видит всегда: кто в кадре (лица с именем, если узнаны). По словам поручения срез
 #: их не открывает, а «глянь, там ли …» без них не исполнить.
 STOP_TURN_TOOLS: Tuple[str, ...] = ("get_perception_context",)
+#: Движение, которое ход остановки делает сам (rob_box_project#6035, согласовано с vector 16.12.2026 20:07Z): подъехать к
+#: человеку на точке («объехать точки, подъехать к людям, поговорить» - задание владельца личности). Остальные тулы
+#: движения ход остановки не видит: дальше везёт маршрут. Подъезд - одним действием, без вереницы
+#: (:data:`VIOLATION_STOP_TRIP`): вереница хода остановки жила бы после его закрытия, и маршрут поехал бы к следующей
+#: точке параллельно подъезду. Исход подъезда идёт модели следующей итерацией хода (``stop_move``), а не фразой кода:
+#: слова человеку она говорит, зная, подъехал ли робот и к кому.
+STOP_MOTION_TOOLS: Tuple[str, ...] = (APPROACH_TOOL,)
 #: Нарушение: поручение по приезде стоит не у поездки к цели, длиннее :data:`STOP_BRIEF_MAX_CHARS` или в команде, что
 #: вереницей не идёт (рядом запрос данных, вопрос тула): исполнить его некому - оно пропало бы молча.
 VIOLATION_STOP_BRIEF = "stop_brief_alone"
+#: Нарушение: в ходе остановки подъезд к человеку (:data:`STOP_MOTION_TOOLS`) не одним действием - рядом другие
+#: действия, речь, слова или поручение после него.
+VIOLATION_STOP_TRIP = "stop_trip_not_alone"
+STOP_TRIP_HINT = ("на остановке подъезд к человеку — одно действие approach_person в команде, без speech и без слов или "
+                  "поручения после него: итог подъезда вернётся тебе следующим ответом, тогда и скажи человеку, что нужно")
 STOP_BRIEF_HINT = (f"поручение по приезде (поле {STOP_BRIEF_FIELD}) — короткая заметка до {STOP_BRIEF_MAX_CHARS}"
                    " знаков и только у поездки к точке; в команде — поездки и действия, запрос данных (list_waypoints и"
                    " другие query) — отдельной командой ДО неё")
@@ -5312,7 +5328,9 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " come back and report, end the route with a trip back that has its own `then`. A turn that starts with"
                " «[приехал: …» is not a person speaking: you have arrived, and the note is your own task. Look first"
                " (`get_perception_context`), then say what the task asks to the people there, as the robot; nobody you"
-               " need is there → `passed`. Call a person by a name only when the camera data gives that name. Asked"
+               " need is there → `passed`. To talk to a person you see there, you may first drive up to them:"
+               " `approach_person` as the only action of the command (`name` only from the camera data); its outcome"
+               " comes back to you, then speak. Call a person by a name only when the camera data gives that name. Asked"
                " in the note to report — tell what you saw and said at the earlier stops (they are in the conversation"
                " above); that is a report, not a false claim. Do not start trips in that turn: the route goes on by"
                " itself. After your words at a stop the robot waits a little for an answer (longer after a question)."
