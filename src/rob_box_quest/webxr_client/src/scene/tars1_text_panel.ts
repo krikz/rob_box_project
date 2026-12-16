@@ -45,6 +45,7 @@ import {
   plainReplyText,
   type ConsoleLineKind
 } from "../state/tars_console_lines";
+import { ReplyEcho, echoKey } from "../state/reply_echo";
 import {
   INFO_DASH,
   INFO_LABEL_SAMPLE,
@@ -170,6 +171,8 @@ export function createTars1TextPanel(
   // чтобы setStreaming индикатор рисовался корректно даже до первого
   // append.
   const buffer = new ConsoleBuffer(maxLines);
+  // Голос, повторяющий строку «≡» слово в слово, второй раз не печатается (#3296).
+  const echo = new ReplyEcho();
   let streaming = false;
 
   // Хакерская палитра: зелёный/циановый фосфор на почти чёрном.
@@ -649,6 +652,7 @@ export function createTars1TextPanel(
 
   function append(text: string): void {
     if (!text) return;
+    if (echo.swallow(text)) return;
     if (typewriterCps > 0) {
       pending += text;
       // Раскладка — сразу с хвостом: в ближайшем кадре строка рисуется целиком и дальше только открывается.
@@ -668,11 +672,18 @@ export function createTars1TextPanel(
       // Ответ ТАРС многострочный: переводы строк сохраняем (#3296).
       const lines = plainReplyText(text);
       if (lines.length === 0) return;
+      const reply = lines.join("\n");
+      // Голос пришёл раньше ответа и уже напечатал тот же текст — второй строки не нужно.
+      if (echoKey(spokenTail()) === echoKey(reply)) {
+        echo.reset();
+        return;
+      }
       if (pending.length > 0) {
         buffer.appendTars(pending);
         pending = "";
       }
-      buffer.pushBlock("reply", lines.join("\n"));
+      buffer.pushBlock("reply", reply);
+      echo.noteReply(reply);
       invalidateConsole(true);
       return;
     }
@@ -682,6 +693,7 @@ export function createTars1TextPanel(
       append(clean);
       return;
     }
+    if (kind === "operator") echo.reset();
     // Фраза оператора — сразу: недопечатанный хвост ТАРС дописываем мгновенно.
     if (pending.length > 0) {
       buffer.appendTars(pending);
@@ -691,8 +703,17 @@ export function createTars1TextPanel(
     invalidateConsole(true);
   }
 
+  /** Реплика ТАРС после последней строки другого вида, вместе с недопечатанным хвостом. */
+  function spokenTail(): string {
+    const rows = buffer.lines;
+    let start = rows.length;
+    while (start > 0 && rows[start - 1].kind === "tars") start -= 1;
+    return rows.slice(start).map((row) => row.text).join(" ") + pending;
+  }
+
   function clear(): void {
     buffer.clear();
+    echo.reset();
     pending = "";
     streaming = false;
     invalidateConsole(true);
