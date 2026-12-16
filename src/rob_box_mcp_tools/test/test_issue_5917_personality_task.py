@@ -137,7 +137,9 @@ def test_the_description_says_the_personality_speaks_for_itself():
     нём нет - их знает профиль робота, не тул."""
     made = PersonalityTaskTool(node=None)
     task_param = next(param for param in made.parameters if param.name == "task")
-    assert "своим именем и голосом" in made.description and "своё имя и свою роль ей не вкладывай" in made.description
+    # «роль оператора» (16.12.2026): роль персонажа («стань котом Бегемотом») описание просит описать, а свою - нет
+    assert "своим именем и голосом" in made.description
+    assert "своё имя и свою роль оператора ей не вкладывай" in made.description
     assert "без твоего имени" in task_param.description
     for name in ("ТАРС", "РОББОКС"):
         assert name not in made.description and name not in task_param.description
