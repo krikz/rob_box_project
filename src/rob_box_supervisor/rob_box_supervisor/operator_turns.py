@@ -24,7 +24,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from rob_box_dialog.address import Addressed
+from rob_box_dialog.address import SOURCE_OPERATOR, Addressed
 from rob_box_dialog.chats import ChatTurns
 from rob_box_dialog.respond import ActionResult, phrase_from_result
 
@@ -37,6 +37,9 @@ LOG_MARK = "🛰 [tars-v2]"
 NO_REPLY = ""
 #: Сколько поток ROS ждёт ход сверх его потолка (``TURN_CEILING_S``, В31): потолок хода ставит сам движок.
 RUN_SLACK_S = 10.0
+#: Транспорты команды ТАРС (``/avatar/command.source``), чья реплика для движка - реплика оператора
+#: (``address.SOURCE_OPERATOR``): шлем и консоль площадки шлют ``quest``. Telegram остаётся Telegram.
+OPERATOR_TRANSPORTS: Tuple[str, ...] = ("quest", "")
 #: Поздний итог действия: ``(request_id команды, результат, фраза кода)``.
 OnLate = Callable[[str, ActionResult, str], None]
 
@@ -55,6 +58,17 @@ class OperatorReply:
 #: задания личности для экрана ТАРС 2 (#5917, ``personality_task``: ``task`` до 2000 знаков, ``chars``, ``outcome``,
 #: ``question``, ``summary``). Только эти ключи этих тулов: параметры и данные остальных на шлем не идут.
 TOOL_CALL_DATA: Mapping[str, Tuple[str, ...]] = {"personality_task": ("task", "chars", "outcome", "question", "summary")}
+
+
+def address_source(transport: str) -> str:
+    """Источник реплики для движка по транспорту команды ТАРС (#5917, живой сеанс владельца 16.12.2026 07:50Z).
+
+    Шлем шлёт ``source=quest``, а ответ на вопрос тула («да, отправляй» на «Отправляю личности задание …?») движок
+    принимает только от голоса с вейком, Telegram и оператора (``tool_ask.ANSWER_SOURCES``). С ``quest`` ответ уходил
+    модели, модель звала тул с ``confirm``, ядро его снимало - и ТАРС спрашивал снова: владелец шесть раз сказал
+    «да, отправляй», задание не ушло. Шлем и консоль - это оператор.
+    """
+    return SOURCE_OPERATOR if (transport or "") in OPERATOR_TRANSPORTS else transport
 
 
 def tool_call(result: ActionResult) -> Dict[str, Any]:
@@ -180,7 +194,7 @@ class OperatorHost:
         self._lock = self._lock or asyncio.Lock()
         async with self._lock:
             self.ports.begin(request_id)
-            agg = await self.engine.run(Addressed(text=text, source=source or "operator"))
+            agg = await self.engine.run(Addressed(text=text, source=address_source(source)))
             reply = self.ports.reply(agg.status)
             self._log(f"{LOG_MARK} request={request_id} status={agg.status} latency_ms={agg.latency_ms} "
                       f"llm_calls={agg.llm_calls} tools={[c['name'] for c in reply.tool_calls]}")
