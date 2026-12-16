@@ -20,6 +20,7 @@ except ImportError:
         "rob_box_mcp_tools.tools.mapping",
         "rob_box_mcp_tools.tools.memory",
         "rob_box_mcp_tools.tools.music",
+        "rob_box_mcp_tools.tools.approach",  # #6035: rclpy.action на уровне модуля
     ):
         sys.modules.setdefault(_mod, Mock())
 

@@ -1251,7 +1251,7 @@
     },
     {
       "llm_visible": false,
-      "operator_visible": false,
+      "operator_visible": true,
       "read_only": false,
       "destructive": true,
       "idempotent": false,
@@ -1260,13 +1260,21 @@
       "event_source": "srv:/perception/people",
       "telegram_visible": true,
       "name": "merge_people",
-      "description": "Склеить дубли лица: записи с номерами последнего коллажа find_similar вливаются в target. Звать, когда человек ответил на коллаж номерами: «1, 3, 5 - да» -> numbers=[1,3,5]; «все, кроме 2» -> all_except=[2]. Передай ровно одно из двух. Номера - с коллажа, id ты не подставляешь: перевод в id делает код и откажет, если коллажа нет или номер не из него. Без confirm тул только спрашивает (needs_merge_confirmation), confirm=true - после «да» человека. Слияние делает владелец базы с бэкапом, а фразу «склеено N, теперь у … M снимков» говорит код по его ответу: не пиши «склеил» сам.",
+      "description": "Склеить дубли одного человека в запись target (обычно в ту, что с именем). Кого вливать - ровно одно из трёх: ids - id записей из people_list или faces[].id кадра («тёмный силуэт и Литвин - один человек» -> target=id Литвина, ids=[id силуэта]); numbers - номера последнего коллажа find_similar («1, 3, 5 - да»); all_except - все номера коллажа, кроме этих («все, кроме 2»). Номера переводит в id код, id не выдумывай. Без confirm тул только спрашивает (needs_merge_confirmation), confirm=true - после «да» человека. Слияние делает владелец базы с бэкапом, а фразу «склеено N, теперь у … M снимков» говорит код по его ответу: не пиши «склеил» сам.",
       "parameters": {
         "type": "object",
         "properties": {
           "target": {
             "type": "string",
-            "description": "id лица, в которое склеиваем (то, для которого делали коллаж): 8 знаков."
+            "description": "id лица, в которое склеиваем (обычно запись с именем): 8 знаков."
+          },
+          "ids": {
+            "type": "array",
+            "description": "id записей, которые влить в target: из people_list или faces[].id кадра.",
+            "items": {
+              "type": "string",
+              "description": "id лица: 8 знаков 0-9a-f."
+            }
           },
           "numbers": {
             "type": "array",
@@ -1298,6 +1306,7 @@
       "signature": {
         "params": [
           "target",
+          "ids",
           "numbers",
           "all_except",
           "confirm"
