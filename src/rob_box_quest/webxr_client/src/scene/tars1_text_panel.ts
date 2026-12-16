@@ -249,6 +249,23 @@ export function createTars1TextPanel(
   mesh.add(badgeMesh);
   let badgeKey = "";
 
+  // «ДУМАЕТ» — три точки-меша за подписью, яркая бежит по кругу. Подпись при этом не перерисовывается: раньше каждый
+  // кадр спиннера («| / - \») перерисовывал и заливал её — до 8 раз в секунду, пока ТАРС думал (#5977).
+  const SPINNER_DOTS = 3;
+  const spinnerDot = Math.max(3, Math.round(labelFont * 0.22));
+  const spinnerGap = Math.round(spinnerDot * 0.9);
+  const spinnerW = SPINNER_DOTS * spinnerDot + (SPINNER_DOTS - 1) * spinnerGap;
+  const spinnerDots: THREE.Mesh[] = [];
+  for (let i = 0; i < SPINNER_DOTS; i += 1) {
+    const dot = new THREE.Mesh(unitPlane, new THREE.MeshBasicMaterial({ toneMapped: false }));
+    dot.name = `tars1-spinner-${i}`;
+    dot.visible = false;
+    mesh.add(dot);
+    spinnerDots.push(dot);
+  }
+  /** Где начинаются точки, пиксели основы; ставит отрисовка подписи. */
+  let spinnerOrigin = { x: 0, y: 0 };
+
   // Консоль: строка = узкая текстура. Полоса на ROW_TOP_PAD px выше текста,
   // чтобы свечение букв не обрезалось верхним краем.
   const cons = layout.console;
@@ -402,10 +419,16 @@ export function createTars1TextPanel(
       material.color.set(view.color).multiplyScalar(0.2 + 0.8 * s.glow);
     }
     // Пульс подписи — множителем цвета материала; текстура меняется только
-    // вместе с текстом (ЖДЁТ → ДУМАЕТ, кадр спиннера).
+    // вместе с текстом (ЖДЁТ → ДУМАЕТ); спиннер — точки-меши.
     badgeMaterial.color.setScalar(view.pulse);
-    const text = `${view.label}${view.glyph ? " " + view.glyph : ""}`;
-    const key = `${text}|${view.color}`;
+    const spinning = view.glyph !== "";
+    drawBadge(view.label, view.color, spinning);
+    updateSpinner(spinning, nowMs, view.color);
+  }
+
+  /** Подпись состояния; перерисовка — только при смене слова, цвета или появлении точек. */
+  function drawBadge(label: string, color: string, spinning: boolean): void {
+    const key = `${label}|${color}|${spinning ? 1 : 0}`;
     if (key === badgeKey || !badgeCtx) return;
     badgeKey = key;
     const c = badgeCtx;
@@ -413,14 +436,36 @@ export function createTars1TextPanel(
     c.fillRect(0, 0, badgeCanvas.width, badgeCanvas.height);
     c.font = `bold ${labelFont}px monospace`;
     c.textBaseline = "top";
-    const textW = c.measureText(text).width;
-    c.fillStyle = view.color;
-    c.shadowColor = view.color;
+    const textW = c.measureText(label).width;
+    // Подпись с точками — по центру вместе: место под точки оставлено справа от слова.
+    const total = textW + (spinning ? spinnerGap * 2 + spinnerW : 0);
+    const x0 = Math.round((badgeCanvas.width - total) / 2);
+    c.fillStyle = color;
+    c.shadowColor = color;
     c.shadowBlur = 8;
-    c.fillText(text, Math.round((badgeCanvas.width - textW) / 2), 6);
+    c.fillText(label, x0, 6);
     c.shadowBlur = 0;
     drawScanlines(c, badgeRect.y, badgeCanvas.width, badgeCanvas.height);
     markTextureDirty(badgeTexture);
+    spinnerOrigin = {
+      x: badgeRect.x + x0 + textW + spinnerGap * 2,
+      y: badgeRect.y + 6 + Math.round(labelFont * 0.62) - Math.round(spinnerDot / 2)
+    };
+  }
+
+  /** Точки «ДУМАЕТ»: яркая бежит раз в 150 мс — цветом материала, без заливок. */
+  function updateSpinner(spinning: boolean, nowMs: number, color: string): void {
+    const active = Math.floor(nowMs / 150) % SPINNER_DOTS;
+    spinnerDots.forEach((dot, i) => {
+      dot.visible = spinning;
+      if (!spinning) return;
+      placeLayer(
+        dot,
+        { x: spinnerOrigin.x + i * (spinnerDot + spinnerGap), y: spinnerOrigin.y, w: spinnerDot, h: spinnerDot },
+        LAYER_Z * 2
+      );
+      (dot.material as THREE.MeshBasicMaterial).color.set(color).multiplyScalar(i === active ? 1 : 0.3);
+    });
   }
 
   // ── Консоль ─────────────────────────────────────────────────────────
@@ -667,6 +712,7 @@ export function createTars1TextPanel(
     for (const segment of segmentMeshes) (segment.material as THREE.Material).dispose();
     badgeMaterial.dispose();
     badgeTexture.dispose();
+    for (const dot of spinnerDots) (dot.material as THREE.Material).dispose();
     for (const row of consoleRows) {
       (row.mesh.material as THREE.Material).dispose();
       row.texture.dispose();
