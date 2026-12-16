@@ -45,7 +45,7 @@
       ]
     },
     {
-      "llm_visible": false,
+      "llm_visible": true,
       "operator_visible": false,
       "read_only": false,
       "destructive": true,
@@ -60,7 +60,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "Имя или кличка знакомого человека, как его назвали. Пусто - ближайший человек в кадре.",
+            "description": "Имя или кличка знакомого человека в именительном падеже («Маша», а не «Маше»). Пусто - ближайший человек в кадре.",
             "default": ""
           },
           "distance": {
@@ -82,7 +82,9 @@
         "required": [],
         "accepts_kwargs": false
       },
-      "skill": []
+      "skill": [
+        "navigation"
+      ]
     },
     {
       "llm_visible": true,
