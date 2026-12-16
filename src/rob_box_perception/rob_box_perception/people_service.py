@@ -36,6 +36,11 @@ FILTERS = ("all", "unnamed", "today")
 NAME_FILTER_PREFIX = "name:"
 #: Сколько лиц в одном ответе: сообщение Telegram ограничено 4096 знаками.
 LIST_MAX = 30
+#: Страница списка - ``<фильтр>@<смещение>`` (``all@30``, ``today@60``, ``name:вася@30``; rob_box_project#6051): экран
+#: «ЛИЦА» листает всю базу, а не 30 свежих. Смещение - номер первой строки страницы, страница - те же :data:`LIST_MAX`.
+#: Без ``@`` - первая страница, как раньше; ``.srv`` не меняется (поле ``filter`` уже несёт код ``name:``).
+PAGE_SEPARATOR = "@"
+_OFFSET_RE = re.compile(r"\d{1,6}")
 #: Длина имени и допустимые знаки: буквы любого алфавита, цифры, пробел, точка, дефис, апостроф.
 NAME_MAX = 40
 _NAME_RE = re.compile(r"[^\W_](?:[\w .'\-]*[^\W_.'\- ])?", re.UNICODE)
@@ -116,17 +121,33 @@ def _row(person: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def name_search_reply(people: List[Dict[str, Any]], query: str) -> Reply:
+def split_page(flt: str) -> "tuple[str, int] | None":
+    """Фильтр и смещение страницы: ``all@30`` - (``all``, 30), без ``@`` - смещение 0; после ``@`` не число - ``None``
+    (отказ ``bad_filter``: смещение не угадывается)."""
+    base, sep, tail = flt.rpartition(PAGE_SEPARATOR)
+    if not sep:
+        return flt, 0
+    if not _OFFSET_RE.fullmatch(tail):
+        return None
+    return base, int(tail)
+
+
+def page_reply(people: List[Dict[str, Any]], offset: int, head: Dict[str, Any]) -> Reply:
+    """Страница уже отсортированного списка: строки ``offset .. offset + LIST_MAX``, ``total`` - сколько всего."""
+    rows = [_row(p) for p in people[offset:offset + LIST_MAX]]
+    return Reply(True, "", {"people": rows, "total": len(people), "shown": len(rows), "offset": offset, **head})
+
+
+def name_search_reply(people: List[Dict[str, Any]], query: str, offset: int = 0) -> Reply:
     """Поиск по имени и кличке (часть, без регистра) по всей базе: ``name:<запрос>`` в фильтре ``OP_LIST``. Пустой или
-    длиннее :data:`NAME_MAX` запрос - ``bad_filter``. Свежие встречи первыми, не больше :data:`LIST_MAX`."""
+    длиннее :data:`NAME_MAX` запрос - ``bad_filter``. Свежие встречи первыми, страница - :data:`LIST_MAX` строк."""
     needle = " ".join(str(query or "").split()).lower()
     if not needle or len(needle) > NAME_MAX:
         return _refuse("bad_filter")
     found = [p for p in people
              if needle in str(p.get("name") or "").lower() or needle in str(p.get("epithet") or "").lower()]
     found.sort(key=lambda p: float(p.get("last_encounter_ts") or 0.0), reverse=True)
-    rows = [_row(p) for p in found[:LIST_MAX]]
-    return Reply(True, "", {"people": rows, "total": len(found), "shown": len(rows), "filter": "name", "query": needle})
+    return page_reply(found, offset, {"filter": "name", "query": needle})
 
 
 class PeopleService:
@@ -161,9 +182,13 @@ class PeopleService:
             return self._merge(person_id, filter)  # id источников - в поле ``filter`` (через запятую), .srv не меняем
         return _refuse("bad_op")
 
-    def _list(self, flt: str) -> Reply:
+    def _list(self, raw_filter: str) -> Reply:
+        page = split_page(raw_filter)
+        if page is None:
+            return _refuse("bad_filter")
+        flt, offset = page
         if flt.startswith(NAME_FILTER_PREFIX):
-            return name_search_reply(self._store.people(), flt[len(NAME_FILTER_PREFIX):])
+            return name_search_reply(self._store.people(), flt[len(NAME_FILTER_PREFIX):], offset)
         if flt not in FILTERS:
             return _refuse("bad_filter")
         people = self._store.people()
@@ -173,8 +198,7 @@ class PeopleService:
             since = day_start(self._clock())
             people = [p for p in people if float(p.get("last_encounter_ts") or 0.0) >= since]
         people.sort(key=lambda p: float(p.get("last_encounter_ts") or 0.0), reverse=True)
-        rows: List[Dict[str, Any]] = [_row(p) for p in people[:LIST_MAX]]
-        return Reply(True, "", {"people": rows, "total": len(people), "shown": len(rows), "filter": flt})
+        return page_reply(people, offset, {"filter": flt})
 
     def _resolve(self, query: str) -> "str | Reply":
         """Полный id записи по префиксу или отказ: id проверяется по существующим записям (ADR-0148)."""
@@ -354,5 +378,5 @@ def serve(service: PeopleService, request: Any, response: Any) -> Any:
 
 
 __all__ = ["FILTERS", "LIST_MAX", "NAME_MAX", "OP_CARD", "OP_COLLAGE", "OP_LIST", "OP_MERGE", "OP_PHOTO",
-           "OP_SET_NAME", "OP_SIMILAR", "PeopleService", "REASONS", "Reply",
-           "PHOTO_MAX_BYTES", "card_reply", "day_start", "fit_jpeg", "serve", "valid_name"]
+           "OP_SET_NAME", "OP_SIMILAR", "PAGE_SEPARATOR", "PeopleService", "REASONS", "Reply",
+           "PHOTO_MAX_BYTES", "card_reply", "day_start", "fit_jpeg", "serve", "split_page", "valid_name"]

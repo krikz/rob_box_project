@@ -882,10 +882,12 @@ jobs:
       # ADR-0159 PR-3: два per-Pi workflow стали одним "L-Build Pi Services.yml"
       # (вход `pi`); в область добавлен его вызывающий "L-Build-All-Services.yml" —
       # actionlint сверяет `with:` трёх вызовов с inputs вызываемого workflow.
+      # Образ — через зеркало Docker Hub mirror.gcr.io (тот же digest sha256:887a259a…): 16.12.2026 с 20:28Z
+      # анонимный pull с раннеров GitHub получал 429 Too Many Requests от auth.docker.io, и шаг падал до проверки.
       - name: actionlint (build workflows, hard gate)
         run: |
           echo "::group::actionlint"
-          docker run --rm -v "${PWD}:/repo" -w /repo rhysd/actionlint:1.7.7 -color \
+          docker run --rm -v "${PWD}:/repo" -w /repo mirror.gcr.io/rhysd/actionlint:1.7.7 -color \
             ".github/workflows/L-Build Pi Services.yml" \
             ".github/workflows/L-Build-All-Services.yml" \
             ".github/workflows/L-Build Single Service.yml" \
