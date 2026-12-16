@@ -130,6 +130,7 @@ import { isPageStale, readPageBuild } from "./diag/page_build";
 import { StaleReloader, type ReloadDeps } from "./state/stale_reload";
 import {
   parseTarsStateEvent,
+  tarsIdleNote,
   type TarsStage,
   type TarsStateEvent
 } from "./ui/tars_state_indicator";
@@ -1390,6 +1391,9 @@ export function bootstrap(opts: BootstrapOptions): {
         } else if (parsed.stage === "idle") {
           bridge.tars1Panel.setStreaming(false);
           bridge.tars1Panel.endReply();
+          // Ход без реплики в шлем — иначе на консоли пусто, и не понять, был ли ответ.
+          const idleNote = tarsIdleNote(parsed);
+          if (idleNote) bridge.tars1Panel.appendLine("event", idleNote);
         } else if (parsed.stage === "accepted") {
           toast.show("✓ ТАРС принял", { level: "info", autoHideMs: 2000 });
         } else if (parsed.stage === "thinking") {
