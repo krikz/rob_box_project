@@ -56,7 +56,7 @@ class OperatorReply:
 
 
 #: Поля данных тула, что уходят оператору в ``command_result.tool_calls`` сверх имени, статуса и причины: черновик
-#: задания личности для экрана ТАРС 2 (#5917, ``personality_task``: ``task`` до 2000 знаков, ``chars``, ``outcome``,
+#: задания личности для экрана ТАРС 2 (#5917, ``personality_task``: ``task`` до 3000 знаков, ``chars``, ``outcome``,
 #: ``question``, ``summary``). Только эти ключи этих тулов: параметры и данные остальных на шлем не идут.
 TOOL_CALL_DATA: Mapping[str, Tuple[str, ...]] = {"personality_task": ("task", "chars", "outcome", "question", "summary")}
 
