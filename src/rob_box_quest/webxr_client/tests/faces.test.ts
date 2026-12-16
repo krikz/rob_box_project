@@ -20,6 +20,7 @@ import {
   facesOnPage,
   parseFaceList,
   parseFacePhoto,
+  parseTarsFaceList,
   seenWords
 } from "../src/state/faces";
 
@@ -82,6 +83,36 @@ describe("разбор событий консоли", () => {
     });
     expect(parseFacePhoto({ type: "face_photo", ok: true, person_id: "a1b2c301" })?.ok).toBe(false);
     expect(parseFacePhoto({ type: "face_photo", ok: false, reason: "no_snapshot" })).toBeNull();
+  });
+});
+
+describe("лица из хода ТАРС (people_list, ядро #6038)", () => {
+  it("итог хода с people_list done — список для экрана; отказ и чужие тулы — нет", () => {
+    const done = {
+      type: "avatar_command_result",
+      ok: true,
+      tool_calls: [
+        { name: "get_robot_status", status: "done" },
+        { name: "people_list", status: "done", filter: "all", people: [row(1, { name: "Кирилл", encounters: 9 })], total: 12, shown: 1 }
+      ]
+    };
+    expect(parseTarsFaceList(done)).toMatchObject({ ok: true, filter: "all", total: 12, people: [{ id: "a1b2c301", name: "Кирилл" }] });
+    const refused = { ...done, tool_calls: [{ name: "people_list", status: "rejected", reason: "owner_unavailable" }] };
+    expect(parseTarsFaceList(refused)).toBeNull();
+    expect(parseTarsFaceList({ type: "avatar_command_result", tool_calls: [{ name: "personality_task" }] })).toBeNull();
+    expect(parseTarsFaceList({ type: "face_list" })).toBeNull();
+  });
+
+  it("экран открывается со списком ТАРС, без запроса консоли; снимки страницы — да", () => {
+    const requested: string[] = [];
+    const asked: string[][] = [];
+    const panel = createFacesPanel({ size: SIZE, onRequest: (f) => requested.push(f), onPage: (ids) => asked.push(ids) });
+    panel.present(parseFaceList(listEvent([row(1), row(2)], { filter: "all" }))!);
+    expect(panel.isOpen()).toBe(true);
+    expect(requested).toEqual([]);
+    expect(asked).toEqual([["a1b2c301", "a1b2c302"]]);
+    expect(panel.view().status).toBe("ВСЯ БАЗА: 2 лиц");
+    panel.dispose();
   });
 });
 
@@ -195,6 +226,7 @@ describe("проводка", () => {
     expect(main).toContain('cmd: "face_photo"');
     expect(main).toContain("bridge.faces.bind({ onRequest: requestFaces, onPage: requestFacePhotos })");
     expect(main).toContain("bridge.faces.setList(faceList)");
+    expect(main).toContain("if (tarsFaces !== null) bridge.faces.present(tarsFaces);");
     expect(main).toMatch(/bridge\.taskDraft\.show\(taskDraft\);\s*\/\/[^\n]*\n\s*bridge\.faces\.close\(\);/);
   });
 });

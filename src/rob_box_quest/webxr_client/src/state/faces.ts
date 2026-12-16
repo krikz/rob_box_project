@@ -74,6 +74,19 @@ export function parseFaceList(event: unknown): FaceList | null {
   };
 }
 
+/**
+ * Лица из хода ТАРС: тул `people_list` в итоге хода (`avatar_command_result`, ядро #6038) — «ТАРС, выведи лица».
+ * Данные тула — ответ владельца лиц и `status`; отказ (`rejected`) экран не открывает: ТАРС скажет причину сам.
+ */
+export function parseTarsFaceList(event: unknown): FaceList | null {
+  const e = record(event);
+  if (!e || e.type !== "avatar_command_result" || !Array.isArray(e.tool_calls)) return null;
+  const calls = e.tool_calls.map(record).filter((call) => call !== null && call.name === "people_list");
+  const call = calls[calls.length - 1];
+  if (!call || call.status !== "done") return null;
+  return parseFaceList({ ...call, type: "face_list", ok: true });
+}
+
 /** Событие `face_photo` консоли; чужое событие — `null`. */
 export function parseFacePhoto(event: unknown): FacePhoto | null {
   const e = record(event);

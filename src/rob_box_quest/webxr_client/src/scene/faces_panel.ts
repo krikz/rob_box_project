@@ -95,6 +95,8 @@ export interface FacesPanelHandle {
   showLoading(): void;
   /** Пришёл список (или отказ). */
   setList(list: FaceList): void;
+  /** Список пришёл сам (ТАРС позвал `people_list`): открыть экран с ним, не спрашивая консоль заново. */
+  present(list: FaceList): void;
   /** Пришёл снимок лица (`null` — снимка нет). */
   setPhoto(id: string, image: CanvasImageSource | null): void;
   /** Кто спрашивает консоль: сцена создаёт экран раньше соединения (main.ts). */
@@ -378,6 +380,15 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
       state.page = 0;
       sync();
       if (opened) askPhotos();
+    },
+    present(list: FaceList): void {
+      filter = list.filter === "today" ? "today" : "all";
+      opened = true;
+      state.list = list;
+      state.loading = false;
+      state.page = 0;
+      sync();
+      askPhotos();
     },
     setPhoto(id: string, image: CanvasImageSource | null): void {
       state.photos.set(id, image);

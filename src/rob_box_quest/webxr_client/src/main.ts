@@ -80,7 +80,7 @@ import {
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
 import { parseTaskDraft } from "./state/task_draft";
-import { parseFaceList, parseFacePhoto, type FacePhoto } from "./state/faces";
+import { parseFaceList, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
 import { LocalizationGuardTracker, parseLocalizationGuard } from "./state/localization_guard";
 
 /**
@@ -2119,6 +2119,9 @@ export function bootstrap(opts: BootstrapOptions): {
           }
           // #5917 — задание личности от ТАРС: черновик целиком, «отправлено» или отказ — на крыле ТАРС 2 поверх
           // «ГОЛОВЫ» (итог хода ТАРС, quest_node: /avatar/command_result, тул personality_task).
+          // #6033 — «ТАРС, выведи лица»: тул people_list в итоге хода открывает экран «ЛИЦА» с его списком.
+          const tarsFaces = parseTarsFaceList(event);
+          if (tarsFaces !== null) bridge.faces.present(tarsFaces);
           const taskDraft = parseTaskDraft(event);
           if (taskDraft !== null) {
             bridge.taskDraft.show(taskDraft);
