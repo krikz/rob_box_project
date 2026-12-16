@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 from . import knowledge as kn
@@ -23,6 +24,10 @@ FIELDS: Tuple[str, ...] = (*kn.FACE_SCENE_SLOTS, "duration_s")
 
 #: Одна JSON-схема сцены (каталог тулов и ``Command.expression.face``).
 schema = kn.face_schema
+#: Двадцать фраз со сценами лица - контракт ядра и лица робота: ядро сверяет сцены (test_face_scene), лицо робота
+#: рендерит каждую (rob_box_animations, test_face_dsl). Файл - данные пакета: роботу нужен и без копии ядра в чекауте
+#: (rob_box_project#4932).
+CASES_FILE = Path(__file__).with_name("data") / "face_scene_cases.json"
 
 
 @dataclass(frozen=True)

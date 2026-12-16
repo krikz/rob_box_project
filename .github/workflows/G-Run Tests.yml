@@ -111,9 +111,14 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: colcon-test-ws.tgz
-          key: colcon-humble-v5-unit-${{ runner.os }}-${{ hashFiles('src/*_msgs/**', 'src/*/package.xml', 'src/*/CMakeLists.txt', 'src/*/setup.py') }}
+          key: colcon-humble-v6-unit-${{ runner.os }}-${{ hashFiles('src/*_msgs/**', 'src/*/package.xml', 'src/*/CMakeLists.txt', 'src/*/setup.py') }}
           restore-keys: |
-            colcon-humble-v5-unit-${{ runner.os }}-
+            colcon-humble-v6-unit-${{ runner.os }}-
+
+      - name: Dialog core from the Dockerfile pin
+        # #4932 шаг 1: ядро диалога - пакетом по тегу из Dockerfile голоса, как в образе voice-assistant, а не
+        # копией src/ (её colcon больше не собирает, тесты ядра идут в CI krikz/rob_box_dialog_core).
+        run: bash scripts/testing/install_dialog_core.sh
 
       - name: Build workspace
         env:
@@ -135,7 +140,13 @@ jobs:
           # tests can resolve paths like ``../../docker/vision/...`` relative
           # to repo root when the tests are copied into test_ws/src/.
           mkdir -p ${{ github.workspace }}/test_ws/src
-          rsync -av --exclude='ros2leds' --exclude='vesc_nexus' --exclude='robot_sensor_hub_msg' src/ ${{ github.workspace }}/test_ws/src/
+          # Копию ядра диалога в рабочее пространство не кладём (#4932 шаг 1): ядро уже стоит пакетом пина (шаг
+          # выше), у пакетов робота оно только exec_depend. Колкон, увидев копию, собрал бы её (или, с
+          # --packages-skip, потребовал бы её install/), и собранная копия перекрыла бы пакет пина.
+          rsync -av --exclude='ros2leds' --exclude='vesc_nexus' --exclude='robot_sensor_hub_msg' \
+            --exclude='/rob_box_core/' --exclude='/rob_box_dialog/' --exclude='/rob_box_dialog_host/' \
+            --exclude='/rob_box_llm/' --exclude='/rob_box_harness/' --exclude='/rob_box_music/' \
+            src/ ${{ github.workspace }}/test_ws/src/
           # Из сабмодуля ros2leds берём только led_matrix_effects: чистый numpy, лицо (rob_box_animations)
           # импортирует из него холст, фоны, импульсы, спецсигналы и темы фар.
           rsync -a src/ros2leds/led_matrix_effects/ ${{ github.workspace }}/test_ws/src/led_matrix_effects/
@@ -190,7 +201,7 @@ jobs:
           fi
 
           colcon build --symlink-install \
-            --packages-up-to rob_box_voice rob_box_animations rob_box_perception rob_box_core rob_box_nav_common rob_box_quest rob_box_supervisor rob_box_telegram rob_box_teleop \
+            --packages-up-to rob_box_voice rob_box_animations rob_box_perception rob_box_nav_common rob_box_quest rob_box_supervisor rob_box_telegram rob_box_teleop \
             --cmake-args -DCMAKE_BUILD_TYPE=Release
 
       - name: Pack colcon build cache
@@ -378,21 +389,10 @@ jobs:
           # (#3929). Если упало — образ откатился, смотреть B: Build CI Image.
           python3 -c "import msgpack, aiohttp"
 
-          CORE_DIR="${{ github.workspace }}/test_ws/src/rob_box_core"
+          # Тесты ядра диалога (rob_box_core, rob_box_dialog, rob_box_dialog_host) здесь больше не идут (#4932
+          # шаг 1): ядро - пакет пина, его тесты гоняет CI krikz/rob_box_dialog_core с наложенным чекаутом робота.
           QUEST_DIR="${{ github.workspace }}/test_ws/src/rob_box_quest"
           SUP_DIR="${{ github.workspace }}/test_ws/src/rob_box_supervisor"
-
-          echo "=== pytest: rob_box_core (timeout 240s) ==="
-          ( cd "$CORE_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 240 python3 -m pytest \
-              -p no:launch_testing \
-              -p no:ament_flake8 -p no:ament_pep257 \
-              -p no:ament_copyright -p no:ament_xmllint \
-              -p no:ament_lint -p no:colcon_core \
-              --tb=short --no-header -q \
-              --junitxml "${{ github.workspace }}/test_ws/build/rob_box_core/pytest.xml" \
-              test/ ) \
-            || { echo "❌ rob_box_core FAILED"; exit 1; }
-          echo "✅ rob_box_core passed"
 
           # rob_box_music (ADR-0149 PR-1) здесь не идёт: это чистый Python, его тесты гоняет задание
           # music-unit-tests ниже (#5628). Собирается он по-прежнему - как зависимость rob_box_voice.
@@ -412,37 +412,6 @@ jobs:
               test/ ) \
             || { echo "❌ rob_box_animations FAILED"; exit 1; }
           echo "✅ rob_box_animations passed"
-
-          # rob_box_dialog (ADR-0150 PR-1): чистое ядро диалога v2 — знание, сверка слов; без ROS/сети/LLM.
-          # pytest only, по образцу rob_box_core. Собирается colcon'ом как зависимость
-          # rob_box_voice/rob_box_harness (--packages-up-to выше).
-          DIALOG_DIR="${{ github.workspace }}/test_ws/src/rob_box_dialog"
-          echo "=== pytest: rob_box_dialog (timeout 240s) ==="
-          ( cd "$DIALOG_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 240 python3 -m pytest \
-              -p no:launch_testing \
-              -p no:ament_flake8 -p no:ament_pep257 \
-              -p no:ament_copyright -p no:ament_xmllint \
-              -p no:ament_lint -p no:colcon_core \
-              --tb=short --no-header -v \
-              --junitxml "${{ github.workspace }}/test_ws/build/rob_box_dialog/pytest.xml" \
-              test/ ) \
-            || { echo "❌ rob_box_dialog FAILED"; exit 1; }
-          echo "✅ rob_box_dialog passed"
-
-          # rob_box_dialog_host (ADR-0167 Ш1г): связка хода ядра без ROS - мост команд, порты, память. Тесты
-          # переезда (псевдонимы старых путей rob_box_voice); тесты самих модулей пока в rob_box_voice/test.
-          HOST_DIR="${{ github.workspace }}/test_ws/src/rob_box_dialog_host"
-          echo "=== pytest: rob_box_dialog_host (timeout 120s) ==="
-          ( cd "$HOST_DIR" && PYTHONPATH=".:$PYTHONPATH" timeout 120 python3 -m pytest \
-              -p no:launch_testing \
-              -p no:ament_flake8 -p no:ament_pep257 \
-              -p no:ament_copyright -p no:ament_xmllint \
-              -p no:ament_lint -p no:colcon_core \
-              --tb=short --no-header -v \
-              --junitxml "${{ github.workspace }}/test_ws/build/rob_box_dialog_host/pytest.xml" \
-              test/ ) \
-            || { echo "❌ rob_box_dialog_host FAILED"; exit 1; }
-          echo "✅ rob_box_dialog_host passed"
 
           # rob_box_supervisor: тесты в test/unit/ (issue #2232: conftest.py
           # ставит mock-rclpy + std_srvs; без rclpy CI-окружения тесты
@@ -853,6 +822,10 @@ jobs:
           source /opt/ros/humble/setup.bash
           ros2 pkg prefix nav2_msgs
           python3 -c "import httpx, openai, msgpack, aiohttp, requests, yaml, pytz"
+
+      - name: Dialog core from the Dockerfile pin
+        # #4932 шаг 1: ядро диалога - пакетом пина, как в образе; скрипт тестов копию src/ в PYTHONPATH не кладёт.
+        run: bash scripts/testing/install_dialog_core.sh
 
       - name: Run rob_box_mcp_tools tests
         run: |

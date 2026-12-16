@@ -1,7 +1,6 @@
 """FaceScene: проверка кодом, одна схема на тул и команду (ADR-0150 §5.5.9, PR-3c #3691)."""
 
 import json
-import pathlib
 import random
 
 import pytest
@@ -9,7 +8,7 @@ import pytest
 from rob_box_dialog import command, face_scene as fs
 from rob_box_dialog import knowledge as kn
 
-CASES = json.loads((pathlib.Path(__file__).parent / "face_scene_cases.json").read_text(encoding="utf-8"))
+CASES = json.loads(fs.CASES_FILE.read_text(encoding="utf-8"))
 
 
 def test_twenty_cases_validate_and_keep_their_slots():
