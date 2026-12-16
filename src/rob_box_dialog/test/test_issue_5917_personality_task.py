@@ -79,3 +79,15 @@ def test_the_phrases_come_from_the_tool_data():
                         {"summary": "Отправил личности задание (88 знаков).", "chars": 88})
     assert phrase_from_result(sent).text == "Отправил личности задание (88 знаков)."
     assert phrases.text(kn.TOOL_QUESTIONS[QUESTION_KEY].declined) == "Не отправляю, задание личности не ушло."
+
+
+
+def test_the_catalog_says_the_personality_speaks_for_itself():
+    """Ночная проверка 16.12.2026: ТАРС вложил личности своё имя («Здравствуйте! Я ТАРС…»). Каталог (его видит модель
+    оператора) говорит: исполняет личность со своим именем и голосом, реплики - от её лица. Имён продукта нет."""
+    entry = next(t for t in TOOL_CATALOG if t.name == TOOL)
+    task_description = entry.parameters["properties"]["task"]["description"]
+    assert "своим именем и голосом" in entry.description and "своё имя и свою роль ей не вкладывай" in entry.description
+    assert "без твоего имени" in task_description
+    for name in ("ТАРС", "РОББОКС"):
+        assert name not in entry.description and name not in task_description

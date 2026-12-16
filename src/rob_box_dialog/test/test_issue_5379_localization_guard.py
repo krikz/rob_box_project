@@ -11,8 +11,10 @@ import asyncio
 import pytest
 
 from rob_box_dialog import knowledge as kn
+from rob_box_dialog import phrases
 from rob_box_dialog.command import ToolCall
 from rob_box_dialog.execute import Executor
+from rob_box_dialog.respond import ActionResult, phrase_from_result, phrase_key
 from rob_box_dialog.turn import outcome_phrase
 from test_issue_5632_long_trips import POINT, SNAP, TRIP, WINDOW_S, Trips
 
@@ -66,3 +68,28 @@ def test_guard_outcome_is_said_even_after_the_agents_own_stop():
     trips = asyncio.run(scenario())
     assert [result.data[kn.NAV_OUTCOME_FIELD] for result in trips.late] == [kn.NAV_LOCALIZATION_GUARD]
     assert trips.quiet == []
+
+
+
+# -- «вперёд на метр» (move_direction): точки нет, фраза класса motion.rejected.<причина> (просьба vector 16.12) ------
+
+LOST_REASONS = [
+    (kn.NAV_LOCALIZATION_GUARD, "Не доехал: потерял, где нахожусь на карте, — стою."),
+    ("localization_lost", "Не уверен, что доехал: потерял, где нахожусь на карте."),
+]
+
+
+@pytest.mark.parametrize("reason, said", LOST_REASONS)
+def test_move_direction_without_the_map_says_why(reason, said):
+    """Сторож снял цель «вперёд на метр» (Nav2: CANCELED) - не «движение отменили» и не «Не могу поехать.»."""
+    result = ActionResult("turn-1", 0, "personality", kn.MOVE_DIRECTION_TOOL, kn.TOOL_CLASSES[kn.MOVE_DIRECTION_TOOL],
+                          "rejected", reason, {"outcome": reason, "direction": "вперёд", "distance": 1.0})
+    assert phrase_key(result) == f"motion.rejected.{reason}"
+    assert phrase_from_result(result).text == said
+
+
+def test_class_phrases_of_lost_localization_have_no_slots():
+    """Фраза класса звучит у тула движения без точки: слотов в ней быть не может."""
+    for reason, _said in LOST_REASONS:
+        (variant,) = phrases.catalog()[f"motion.rejected.{reason}"]
+        assert "{" not in variant
