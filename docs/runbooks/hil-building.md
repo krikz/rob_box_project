@@ -129,7 +129,9 @@ scripts/hil/hil.sh off
   Сервер поднимает `building_remote.sh push` (в предусловиях блока, до первой цели); команду шага `start` кладёт
   файлом в очередь контейнера через `docker cp` — в контейнере при этом не стартует ни один процесс. Журнал сервера
   (старты, `SERVER_READY`, шум zenoh) — `out/building/server.log`. `BUILDING_STEP_MODE=process` — прежний процесс
-  на шаг. Лог шага — строки `route.py`
+  на шаг. Метка шага — `<прогон>_<ЧЧММСС запуска>_<номер>_<имя>`, прогон — имя каталога `BUILDING_OUT`: блоки одного
+  прогона, запущенные по отдельности, друг друга не затирают, а `fetch` уносит с песочницы только журналы своего
+  прогона. Лог шага — строки `route.py`
   (`GOAL_START/GOAL_END`, `TRACK`, `EM_ON`) и `EVENT <вид> sim=…` (у съёмки — `SURVEY_START`, `SURVEY_LEG` на
   каждый отрезок, `SURVEY_STALL`, `SURVEY_END`). Отрезки прогона размечены `EVENT SEG_START name= kind=` / `SEG_END`.
 - **Рекордер поз** — `rob_box_sim.map_recorder` в контейнере: истина Gazebo и `map → base_footprint` по 10 Гц
