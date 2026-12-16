@@ -4,6 +4,7 @@
 что и когда отменяет, куда шлёт ноль.
 """
 
+import json
 import types
 from pathlib import Path
 
@@ -12,6 +13,8 @@ import pytest
 from rob_box_nav_common.follow_path_halt import NAV_CMD_VEL_TOPIC
 from rob_box_teleop import followpath_orphan as fo
 from rob_box_teleop.followpath_watchdog_node import FOLLOW_STATUS_TOPIC, PARENT_STATUS_TOPICS, FollowPathWatchdogNode
+from rob_box_nav_common import localization_guard_status as guard_status
+from rob_box_teleop import localization_guard_runner as runner
 from rob_box_teleop.localization_guard_runner import LOC_TOPIC, ODOM_TOPIC
 
 _TO_POSE = PARENT_STATUS_TOPICS[0][1]
@@ -34,8 +37,7 @@ def _publish(node, topic):
             callback(types.SimpleNamespace())
 
 
-@pytest.fixture
-def guarded(node_params):
+def _guarded_node(node_params):
     node_params["nav2_params_file"] = str(NAV2)
     node = FollowPathWatchdogNode()
     clock = {"t": 100.0}
@@ -47,6 +49,17 @@ def guarded(node_params):
     node.graph_subscribers = {}
     node.clock = clock
     return node
+
+
+@pytest.fixture
+def guarded(node_params):
+    return _guarded_node(node_params)
+
+
+@pytest.fixture
+def guarded_factory(node_params):
+    """Нода создаётся в тесте: подмены модуля (QoS) делаются до неё."""
+    return lambda: _guarded_node(node_params)
 
 
 def _feed(node, seconds, odom=True, loc_every=None):
@@ -118,3 +131,55 @@ def test_disabled_guard_neither_listens_nor_cancels(node_params):
     _status(node, _TO_POSE, 1, fo.STATUS_EXECUTING)
     node._tick()
     assert node._cancel_client.call_async.call_count == 0
+
+
+# -- состояние на шине: тул навигации и консоль читают, почему поездку сняли (#5379) ------------------------------
+@pytest.fixture
+def latched_qos(monkeypatch):
+    """QoS издателя как простой объект с полями, которыми его создали."""
+    monkeypatch.setattr(runner, "QoSProfile", lambda **kwargs: types.SimpleNamespace(**kwargs))
+    monkeypatch.setattr(runner, "DurabilityPolicy", types.SimpleNamespace(TRANSIENT_LOCAL="transient_local"))
+    monkeypatch.setattr(runner, "ReliabilityPolicy", types.SimpleNamespace(RELIABLE="reliable"))
+
+
+def _states(node):
+    messages = [publisher.messages for topic, publisher in node.publishers if topic == guard_status.TOPIC][0]
+    return [json.loads(message.data) for message in messages]
+
+
+def test_state_topic_is_latched_and_starts_lost_until_localization_is_seen(latched_qos, guarded_factory):
+    node = guarded_factory()
+    qos = node.publisher_qos[guard_status.TOPIC]
+    assert (qos.depth, qos.durability, qos.reliability) == (1, "transient_local", "reliable")
+    first = _states(node)
+    assert len(first) == 1 and first[0]["state"] == "lost" and first[0]["reason"] == "start"
+    assert first[0]["v"] == guard_status.VERSION
+
+
+def test_every_transition_is_published_once_with_the_reason_on_the_wire(latched_qos, guarded_factory):
+    node = guarded_factory()
+    wall = {"t": 1797370000.0}
+    node._loc_guard.wall = lambda: wall["t"]
+    wall["t"] += 2.0
+    _feed(node, 2.0, loc_every=1.0)  # открылся
+    _feed(node, 3.0, loc_every=1.0)  # открыт — новых сообщений нет
+    wall["t"] += 5.0
+    _feed(node, 0.7, odom=False)  # /odom молчит
+    states = _states(node)
+    assert [(s["state"], s["reason"]) for s in states] == [("lost", "start"), ("alive", ""), ("lost", "odom")]
+    assert states[1]["since"] == 1797370002.0 and states[2]["since"] == 1797370007.0
+    assert all(s["t"] >= s["since"] for s in states)
+
+
+def test_quiet_map_node_pose_goes_out_as_localization_pose(latched_qos, guarded_factory):
+    node = guarded_factory()
+    _feed(node, 2.0, loc_every=1.0)
+    _feed(node, 10.5)  # /odom идёт, позы узла нет больше 10 с
+    assert _states(node)[-1]["reason"] == "localization_pose"
+
+
+def test_disabled_guard_publishes_no_state(node_params):
+    node_params["localization_guard_enabled"] = False
+    node_params["nav2_params_file"] = str(NAV2)
+    node = FollowPathWatchdogNode()
+    assert guard_status.TOPIC not in {topic for topic, _ in node.publishers}

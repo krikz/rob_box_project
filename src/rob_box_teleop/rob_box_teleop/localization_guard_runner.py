@@ -6,18 +6,23 @@
 * закрыт — каждый такт, пока есть живая цель ``navigate_to_pose`` / ``navigate_through_poses`` / ``follow_path``:
   отмена всех целей этого action (``CancelGoal`` с нулевым ``goal_id`` — «все цели», не чаще ``cancel_period_s``)
   и ноль скорости от имени Nav2 (``HaltTwist``). Пульт и руль шлема не трогает.
-* каждый переход (закрыт / открыт) — строка в журнал с причиной.
+* каждый переход (закрыт / открыт) — строка в журнал с причиной и защёлкнутое состояние в
+  ``/navigation/localization_guard`` (``rob_box_nav_common.localization_guard_status``): по нему тул навигации
+  говорит «потерял, где нахожусь на карте», а консоль показывает «НЕТ КАРТЫ».
 """
 
 from __future__ import annotations
 
+import time
 from typing import Callable, Sequence
 
 from action_msgs.srv import CancelGoal
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from std_msgs.msg import String
 
+from rob_box_nav_common import localization_guard_status as guard_status
 from rob_box_teleop import followpath_orphan as fo
 from rob_box_teleop import localization_guard as lg
 
@@ -28,6 +33,13 @@ NAV_CANCEL_SERVICES = (
     ("navigate_to_pose", "/navigate_to_pose/_action/cancel_goal"),
     ("navigate_through_poses", "/navigate_through_poses/_action/cancel_goal"),
 )
+
+#: Причина закрытия на шине (``localization_guard_status``) — по коду причины решения.
+WIRE_REASONS = {
+    lg.REASON_START: guard_status.REASON_START,
+    lg.REASON_ODOM_GAP: guard_status.REASON_ODOM,
+    lg.REASON_LOC_GAP: guard_status.REASON_LOCALIZATION_POSE,
+}
 
 DEFAULTS = {
     "localization_guard_enabled": True,
@@ -59,12 +71,21 @@ class LocalizationGuardRunner:
         self._halt = halt
         self.state = lg.GuardState()
         self._last_cancel: dict = {}
+        #: Настенные часы для времени на шине (подменяют тесты); ``since`` — когда наступило нынешнее состояние.
+        self.wall = time.time
+        self._since = self.wall()
+        self._status_pub = None
         if not self.enabled:
             node.get_logger().info("#5379 сторож локализации выключен (localization_guard_enabled=false)")
             return
         node.create_subscription(Odometry, ODOM_TOPIC, self._on_odom, qos_profile_sensor_data)
         node.create_subscription(PoseWithCovarianceStamped, LOC_TOPIC, self._on_loc, 10)
         self._clients = {source: node.create_client(CancelGoal, srv) for source, srv in NAV_CANCEL_SERVICES}
+        latched = QoSProfile(
+            depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE
+        )
+        self._status_pub = node.create_publisher(String, guard_status.TOPIC, latched)
+        self._publish_status()
         c = self._config
         node.get_logger().info(
             f"#5379 сторож локализации: закрыт, пока {ODOM_TOPIC} молчит дольше {c.odom_gap_s:g} с или {LOC_TOPIC} "
@@ -87,12 +108,22 @@ class LocalizationGuardRunner:
         self.state = decision.state
         log = self._node.get_logger()
         if decision.changed:
+            self._since = self.wall()
+            self._publish_status()
             if self.state.closed:
                 log.warning(f"#5379 локализация мертва ({self.state.reason}): {decision.note} — цели навигации снимаю")
             else:
                 log.info(f"#5379 {decision.note} — цели навигации снова можно")
         if self.state.closed:
             self._cancel_live_goals(now)
+
+    def _publish_status(self) -> None:
+        """Защёлкнутое состояние сторожа: закрыт ли и почему, с какого момента (настенные часы)."""
+        message = String()
+        message.data = guard_status.payload(
+            self.state.closed, WIRE_REASONS.get(self.state.reason, self.state.reason), self.wall(), self._since
+        )
+        self._status_pub.publish(message)
 
     def _cancel_live_goals(self, now: float) -> None:
         live = {
