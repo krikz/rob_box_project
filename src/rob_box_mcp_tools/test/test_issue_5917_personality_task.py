@@ -115,3 +115,16 @@ def test_the_server_registers_the_tool_and_the_slice_lists_it():
     policy = (PKG / "rob_box_mcp_tools" / "data" / "slice_policy.yaml").read_text(encoding="utf-8")
     speech = policy.split("  operator.speech:", 1)[1].split("\n\n", 1)[0]
     assert "- personality_task" in speech
+
+
+
+def test_the_description_says_the_personality_speaks_for_itself():
+    """Ночная проверка 16.12.2026 00:40Z: ТАРС написал личности «поздоровайся: „Здравствуйте! Я ТАРС…“» - исполняет
+    задание личность со своим именем и голосом (слово владельца в TG 06:04Z). Описание это говорит; имён продукта в
+    нём нет - их знает профиль робота, не тул."""
+    made = PersonalityTaskTool(node=None)
+    task_param = next(param for param in made.parameters if param.name == "task")
+    assert "своим именем и голосом" in made.description and "своё имя и свою роль ей не вкладывай" in made.description
+    assert "без твоего имени" in task_param.description
+    for name in ("ТАРС", "РОББОКС"):
+        assert name not in made.description and name not in task_param.description
