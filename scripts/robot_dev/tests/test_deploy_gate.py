@@ -84,6 +84,56 @@ def test_ci_problems_unfinished_and_red():
     assert bad == ["CodeQL Advanced -> failure"]
 
 
+def test_ci_problems_pull_request_waiting_approval_is_not_red():
+    """16.12: CodeQL и Defender релизного PR ждали одобрения — develop зелёный, гейт не должен отказывать."""
+    runs = [
+        {
+            "name": "G: Lint Code",
+            "status": "completed",
+            "conclusion": "success",
+            "event": "push",
+        },
+        {
+            "name": "CodeQL Advanced",
+            "status": "completed",
+            "conclusion": "action_required",
+            "event": "pull_request",
+        },
+        {
+            "name": "Microsoft Defender For Devops",
+            "status": "completed",
+            "conclusion": "action_required",
+            "event": "pull_request",
+        },
+    ]
+    unfinished, bad = gate.ci_problems(runs)
+    assert unfinished == []
+    assert bad == []
+    assert [run["name"] for run in runs if gate.waits_approval(run)] == [
+        "CodeQL Advanced",
+        "Microsoft Defender For Devops",
+    ]
+
+
+def test_ci_problems_waiting_approval_on_push_stays_red():
+    runs = [
+        {
+            "name": "G: Run Tests",
+            "status": "completed",
+            "conclusion": "action_required",
+            "event": "push",
+        },
+        {
+            "name": "G: Lint Code",
+            "status": "completed",
+            "conclusion": "action_required",
+        },
+    ]
+    unfinished, bad = gate.ci_problems(runs)
+    assert unfinished == []
+    assert bad == ["G: Run Tests -> action_required", "G: Lint Code -> action_required"]
+
+
 @pytest.mark.parametrize(
     ("role", "output", "expected", "problems"),
     [
@@ -131,14 +181,34 @@ def test_main_requires_command():
 
 
 def test_ssh_timeout_is_a_code_not_an_exception(monkeypatch):
+    calls = []
+
     def hanging_tool(arguments, timeout=60, stdin_text=None):
+        calls.append(arguments)
         raise subprocess.TimeoutExpired(arguments, timeout)
 
     monkeypatch.setattr(gate, "run_tool", hanging_tool)
     code, out, err = gate.ssh("main", "true", timeout=60)
     assert code == gate.SSH_TIMEOUT_CODE
     assert out == ""
-    assert err == "ssh ros2@10.1.1.10: нет ответа за 60 с"
+    assert err == "ssh ros2@10.1.1.10: нет ответа за 60 с, попыток 2"
+    assert len(calls) == gate.SSH_ATTEMPTS == 2
+
+
+def test_ssh_repeats_once_after_a_hang(monkeypatch):
+    """16.12: первый ssh через проброс на Wi-Fi висел 60 с, повтор ответил за секунду (#5952)."""
+    calls = []
+
+    def flaky_tool(arguments, timeout=60, stdin_text=None):
+        calls.append(arguments)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(arguments, timeout)
+        return 0, "ok\n", ""
+
+    monkeypatch.setattr(gate, "run_tool", flaky_tool)
+    assert gate.ssh("sound", "true", timeout=60) == (0, "ok\n", "")
+    assert len(calls) == 2
+    assert calls[0] == calls[1]
 
 
 def test_check_boards_reports_every_board_when_one_hangs(monkeypatch, capsys):

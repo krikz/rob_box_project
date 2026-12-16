@@ -9,6 +9,7 @@
 «pre» проверяет:
   1. Названные PR влиты.
   2. Прогоны CI на вершине develop завершены и зелёные (коммиты «[skip ci]» с тегами образов пропускает).
+     Прогон события pull_request, который ждёт одобрения (action_required), не причина отказа: он не шёл.
   3. На Main Pi нет /tmp/hil.lock (идёт стенд HIL — выкатка запрещена).
   4. На трёх платах нет контейнеров unhealthy, starting, Restarting, Dead, Paused.
   5. Живого диалога нет: за 5 минут робот не начинал говорить (Loki, `SpeechEvent started`).
@@ -52,6 +53,9 @@ DEFAULT_TARGETS = {
     "sound": "ros2@10.1.1.12",
 }
 GOOD_CONCLUSIONS = {"success", "skipped", "neutral"}
+# Прогон не шёл, а ждёт одобрения в GitHub. 16.12: CodeQL и Defender на релизном PR develop → main
+# (событие pull_request) ждали одобрения, и гейт отказывал в выкатке при зелёном develop.
+WAITING_APPROVAL = "action_required"
 BAD_STATUS_MARKS = ("unhealthy", "starting")
 BAD_STATUS_PREFIXES = ("Restarting", "Dead", "Paused", "Removal")
 DIALOG_WINDOW_MINUTES = 5
@@ -112,13 +116,22 @@ def image_commits_from_subjects(subjects: list[str]) -> dict[str, str]:
     return found
 
 
+def waits_approval(run: dict) -> bool:
+    """Прогон события pull_request ждёт одобрения: проверка не шла, это не красный прогон."""
+    return (
+        run.get("event") == "pull_request" and run.get("conclusion") == WAITING_APPROVAL
+    )
+
+
 def ci_problems(runs: list[dict]) -> tuple[list[str], list[str]]:
-    """Прогоны gh run list → (незавершённые, не зелёные) по именам."""
+    """Прогоны gh run list → (незавершённые, не зелёные) по именам. Ждущие одобрения PR — не в «не зелёных»."""
     unfinished = [run["name"] for run in runs if run["status"] != "completed"]
     bad = [
         f"{run['name']} -> {run['conclusion']}"
         for run in runs
-        if run["status"] == "completed" and run["conclusion"] not in GOOD_CONCLUSIONS
+        if run["status"] == "completed"
+        and run["conclusion"] not in GOOD_CONCLUSIONS
+        and not waits_approval(run)
     ]
     return unfinished, bad
 
@@ -186,6 +199,10 @@ def git(*arguments: str) -> str:
 
 
 SSH_TIMEOUT_CODE = 124  # как у timeout(1): команда не уложилась в срок
+# 16.12 14:46–15:00Z гейт трижды отказал по коду 124 (то Main и Vision, то Sound), а прямой ssh через минуту
+# отвечал за 1 с: проброс роутера робота ведёт на Wi-Fi-адреса плат (#5952). Команды гейта только читают,
+# поэтому зависший ssh повторяется один раз.
+SSH_ATTEMPTS = 2
 
 
 def ssh(
@@ -197,14 +214,22 @@ def ssh(
             "DEPLOY_GATE_SSH_OPTIONS", "-o BatchMode=yes -o ConnectTimeout=30"
         )
     )
-    try:
-        return run_tool(
-            ["ssh", *options, target, command], timeout=timeout, stdin_text=stdin_text
-        )
-    except subprocess.TimeoutExpired:
-        # 15.12 23:45Z: ssh на Main и Sound висел 60 с, Vision ответила за 1 с. Исключение роняло
-        # весь шаг «платы», и отчёт не показывал, какие платы ответили. Теперь — код 124 по плате.
-        return SSH_TIMEOUT_CODE, "", f"ssh {target}: нет ответа за {timeout} с"
+    for _attempt in range(SSH_ATTEMPTS):
+        try:
+            return run_tool(
+                ["ssh", *options, target, command],
+                timeout=timeout,
+                stdin_text=stdin_text,
+            )
+        except subprocess.TimeoutExpired:
+            # 15.12 23:45Z: ssh на Main и Sound висел 60 с, Vision ответила за 1 с. Исключение роняло
+            # весь шаг «платы», и отчёт не показывал, какие платы ответили. Теперь — код 124 по плате.
+            continue
+    return (
+        SSH_TIMEOUT_CODE,
+        "",
+        f"ssh {target}: нет ответа за {timeout} с, попыток {SSH_ATTEMPTS}",
+    )
 
 
 def loki_lines(query: str, minutes: int) -> list[tuple[int, str]]:
@@ -280,7 +305,7 @@ def check_develop_runs(problems: list[str]) -> None:
             "--limit",
             "60",
             "--json",
-            "name,status,conclusion",
+            "name,status,conclusion,event",
         ]
     )
     unfinished, bad = ci_problems(runs)
@@ -291,6 +316,11 @@ def check_develop_runs(problems: list[str]) -> None:
         print(f"    идёт: {name}")
     for line in bad:
         print(f"    НЕ зелёный: {line}")
+    for run in runs:
+        if waits_approval(run):
+            print(
+                f"    ждёт одобрения, не шёл (не причина отказа): {run['name']} ({run['event']})"
+            )
     if not runs:
         problems.append("на вершине develop нет ни одного прогона CI")
     if unfinished:
