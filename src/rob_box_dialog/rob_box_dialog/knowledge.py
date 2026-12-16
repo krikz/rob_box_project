@@ -404,6 +404,15 @@ VOICE_STEP_KIND = "voice_step"
 #: без LLM. Марафон 23.10, n808: «повтори последнее ещё раз, я не расслышал» шло в LLM, и та во время выступления
 #: правкой (``edit_pending``) заменила его сегменты 3–11. Слова - :data:`REPEAT`.
 REPEAT_KIND = "repeat"
+#: Режим «наедине» (rob_box_project#5972, слово владельца 16.12.2026 07:54Z): человек сам включает разговор без слова
+#: вызова - «тарс, мы наедине» - и сам выключает - «мы не одни»; режим сам кончается после :data:`ALONE_IDLE_S` без
+#: реплик (владелец: «давай десять минут»). Кадр сессии :data:`ALONE_SCENE`, каждая адресованная реплика продлевает
+#: его срок (``alone.touch``). Слово вызова снимает в режиме хост канала: у ТАРС - маршрут фраз шлема (stt_node робота
+#: по защёлкнутой теме режима). Пока только ТАРС (группа грамматики ``alone``); Личности - после замера распознавания
+#: голоса (выход по чужому голосу: сейчас метка диктора меняется у соседних фраз владельца в 68 % случаев).
+ALONE_ON_KIND, ALONE_OFF_KIND = "alone_on", "alone_off"
+ALONE_SCENE = "Alone"
+ALONE_IDLE_S = 600.0
 #: Вид Tier-1 «выключи музыку» под играющей музыкой (#4349): ``stop_music`` (идёт сет - и ``dj_set stop``) кодом по
 #: снимку плеера, фраза - по исходу тула. Речь, выступление и движение не трогает. Слова - ``MUSIC_OFF_*``.
 MUSIC_OFF_KIND = "music_off"
@@ -423,7 +432,7 @@ MUSIC_STOP_QUIET = "music.stop_quiet"
 TIER1_KINDS: Mapping[str, bool] = MappingProxyType({
     "stop_all": False, "stop_speech": False, "silence": False, "unsilence": False, "volume": False,
     "new_session": False, "set_voice": True, PROSODY_NORMAL_KIND: True, VOICE_STEP_KIND: True, "answer": False,
-    SHOW_QUEUE_KIND: True, REPEAT_KIND: True, MUSIC_OFF_KIND: False,
+    SHOW_QUEUE_KIND: True, REPEAT_KIND: True, MUSIC_OFF_KIND: False, ALONE_ON_KIND: True, ALONE_OFF_KIND: True,
 })
 #: Служебные слова закрытой грамматики: команда «покрыта целиком», если вне них в ней только слова команды.
 #: Этот же список — служебные слова медиа-грамматики v1 (``media_command_grammar._COMMON_FILLER``).
@@ -561,6 +570,14 @@ class RepeatWords:
     filler: Tuple[str, ...]
 
 
+#: Слова режима «наедине» (#5972): фраза ЦЕЛИКОМ из просьбы и служебных слов (как «повтори», :data:`REPEAT`).
+#: «Мы одни?» с лишним словом или «мы не одни» вне режима - не команда. Вход - :data:`ALONE_ON`, выход (только в
+#: режиме) - :data:`ALONE_OFF`.
+ALONE_FILLER: Tuple[str, ...] = (
+    "мы", "ну", "а", "и", "всё", "все", "теперь", "уже", "больше", "тут", "сейчас", "давай", "пожалуйста", "ладно",
+    "короче", "так", "вот", "с", "тобой", "ты", "я", "режим", "режиме", "включи", "включай", "говорим", "поговорим",
+    "слушай", "можно", "остались",
+)
 REPEAT = RepeatWords(
     asks=(("повтори",), ("повторите",), ("повторить",), ("повтори-ка",), ("не", "расслышал"), ("не", "расслышала"),
           ("не", "расслышали"), ("не", "услышал"), ("не", "услышала"), ("не", "услышали"), ("скажи", "еще", "раз"),
@@ -569,6 +586,19 @@ REPEAT = RepeatWords(
             "не", "понял", "поняла", "плохо", "извини", "прости", "можешь", "можно", "пожалуйста", "ну", "а", "ка",
             "это", "что", "ты", "сказал", "давай"),
 )
+ALONE_ON = RepeatWords(
+    asks=(("наедине",), ("одни",), ("без", "имени"), ("без", "позывного")),
+    filler=ALONE_FILLER,
+)
+ALONE_OFF = RepeatWords(
+    asks=(("не", "одни"), ("не", "наедине"), ("выйди", "из", "режима", "наедине"), ("выключи", "режим", "наедине"),
+          ("режим", "наедине", "выключи"), ("снова", "по", "имени")),
+    filler=ALONE_FILLER,
+)
+#: Фразы кода режима (``phrases/ru.yaml``): вход, выход, вход в режиме (уже наедине - срок продлён).
+ALONE_PHRASES: Mapping[str, str] = MappingProxyType({
+    ALONE_ON_KIND: "alone.on", ALONE_OFF_KIND: "alone.off",
+})
 #: Повторять нечего: в журнале сессии нет озвученной реплики робота (новая сессия, перезапуск) - фраза кода, а не
 #: тишина на адресованную просьбу.
 REPEAT_NOTHING_PHRASE = "tier1.repeat_nothing"
@@ -2727,6 +2757,7 @@ PHRASE_KEYS: Tuple[str, ...] = (
     "speak_aloud.rejected.unsupported_script", "speak_aloud.rejected.operator_hold", "speak_aloud.timeout",
     "speak_aloud.lost",
     "motion.rejected.not_asked", "provider.switched", "provider.no_fallback", "provider.switched.stt",
+    *ALONE_PHRASES.values(),
     *(f"provider.subject.{kind}" for kind in PROVIDER_KINDS),
     "voice.applied", "voice.unavailable", "voice.rejected", "voice.timeout", "voice.already_default",
     "voice.applied_default", "voice.unavailable_default", "voice.provider_same",
@@ -3129,7 +3160,7 @@ CALENDAR: Tuple[CalendarTheme, ...] = (
 
 #: Кадры стека сцен сессии.
 SCENE_KINDS: Tuple[str, ...] = ("Silence", "Persona", "DJ", "OperatorHold", "Identity", "GreetingReply", "PerformAsk",
-                                "ToolAsk", "StopTalk")
+                                "ToolAsk", "StopTalk", ALONE_SCENE)
 #: Кадры вопроса робота: их истечение снимает и ``pending_ask`` сессии (имя; «выключить и зачитать?», О9′).
 ASK_SCENES: Tuple[str, ...] = ("Identity", "PerformAsk")
 #: Кто кладёт кадр ``Silence``/``OperatorHold``: пользовательскую тишину снимает не оператор, и наоборот.

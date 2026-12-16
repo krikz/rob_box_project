@@ -705,6 +705,8 @@ class STTNode(Node):
         # (source/client_id/text/ts_ms, как /avatar/command).
         self.avatar_ptt_result_pub = self.create_publisher(String, "/avatar/ptt/result", 10)
         self.avatar_stt_result_pub = self.create_publisher(String, "/avatar/stt/result", 10)
+        # #5972: режим «наедине» ТАРС - защёлкнутая тема супервизора; в режиме фраза шлема идёт ТАРС без «тарс»
+        operator_wake.watch_alone_mode(self)
         self.state_pub = self.create_publisher(String, "/voice/stt/state", 10)
         # Issue #1077 — speaker_tag Yandex едет полем Utterance.speaker_tag; отдельный топик
         # /voice/stt/speaker читал только dialog_node v1 — снят (#4354 A2).
@@ -1166,7 +1168,7 @@ class STTNode(Node):
         слова вызова (``core.operator_wake``, #5891).
         """
         spoken = self._echo.journal.sounded(operator_wake.FOLLOWUP_S)  # речь робота, что мог услышать шлем
-        routed = operator_wake.route(self, text, time.monotonic(), spoken)
+        routed = operator_wake.route(self, text, time.monotonic(), spoken, wall=time.time())
         if routed.command is None:
             # ADR-0076: side-channel для эмпирического сбора STT-семплов
             # шлема. Никак не меняет маршрутизацию — это side-channel.

@@ -20,6 +20,7 @@ from itertools import groupby
 from types import MappingProxyType
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
+from rob_box_dialog import alone
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog.session import SessionSnapshot
 from rob_box_dialog.words import (STOP_CLEAR, STOP_DISPUTED, clauses, has_form, has_word, music_off_rest,
@@ -62,8 +63,8 @@ def match(text: str, snapshot: SessionSnapshot, voices: Voices = ()) -> Optional
     """Tier-1 команда во фразе (вейк уже снят или ещё стоит — без разницы) или ``None``."""
     silenced = snapshot.top("Silence") is not None
     body = strip_wake_word(text or "", snapshot.wake_words)
-    for rule in (_voice_step, _stop, _music_off, _new_session, _unsilence, _volume, _voice, _prosody, _answer, _show_queue,
-                 _repeat):
+    for rule in (_voice_step, _stop, _music_off, _new_session, _unsilence, _alone, _volume, _voice, _prosody, _answer,
+                 _show_queue, _repeat):
         command = rule((text or "") if rule is _stop else body, snapshot, voices)
         if command is not None and not (silenced and kn.TIER1_KINDS[command.kind]):
             return command
@@ -290,6 +291,13 @@ def _music_off(text: str, snapshot: SessionSnapshot, _voices: Voices) -> Optiona
 def _new_session(text: str, _snapshot: SessionSnapshot, _voices: Voices) -> Optional[Tier1Command]:
     low = text.lower()
     return Tier1Command("new_session") if any(p in low for p in kn.NEW_SESSION_PHRASES) else None
+
+
+def _alone(text: str, snapshot: SessionSnapshot, _voices: Voices) -> Optional[Tier1Command]:
+    """«мы наедине» - вход в режим без слова вызова, «мы не одни» - выход (только в режиме): фраза целиком
+    (:func:`rob_box_dialog.alone.command`, rob_box_project#5972). Чей агент режим знает - решает его грамматика."""
+    kind = alone.command(text, snapshot)
+    return Tier1Command(kind) if kind else None
 
 
 def _unsilence(text: str, snapshot: SessionSnapshot, _voices: Voices) -> Optional[Tier1Command]:
