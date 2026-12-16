@@ -1,7 +1,7 @@
 """core.operator_wake (#5972): режим «наедине» ТАРС - фраза шлема идёт ТАРС без слова вызова до срока режима.
 
 Режим включает и выключает сессия ТАРС (ядро ``rob_box_dialog.alone``: «тарс, мы наедине», «мы не одни», 10 минут
-тишины), супервизор издаёт защёлкнутую ``/avatar/alone_mode`` (``rob_box_supervisor.alone_mode``), stt_node держит
+тишины), супервизор издаёт защёлкнутую ``/avatar/alone_mode`` (``rob_box_voice.core.alone_feed``), stt_node держит
 срок и маршрутизирует фразы шлема.
 """
 
@@ -21,10 +21,10 @@ def node(until=0.0):
     return SimpleNamespace(operator_wake_words=WORDS, _operator_alone_until=until)
 
 
-def test_the_topic_is_the_supervisors():
-    from rob_box_supervisor.alone_mode import TOPIC
+def test_the_topic_is_the_one_the_supervisor_publishes():
+    from rob_box_voice.core.alone_feed import TARS_TOPIC
 
-    assert ALONE_TOPIC == TOPIC == "/avatar/alone_mode"
+    assert ALONE_TOPIC == TARS_TOPIC == "/avatar/alone_mode"
 
 
 @pytest.mark.parametrize("data, until", [
