@@ -202,3 +202,48 @@ def test_provider_state_without_an_operator_choice_says_null():
     node = _node(OWNER_CHOICE)
     TTSNode._publish_provider_state(node, "startup", voice="English_Jovialman")
     assert _published(node)["operator_voice"] is None, "свой голос ТАРС не выбран - говорит голосом робота"
+
+
+# -- голоса агентов и в защёлкнутой /voice/tts/voices (#5827) ---------------------------------------------------------
+
+
+def _node_with_catalog(state=None):
+    """``provider_state`` и защёлкнутый каталог публикуют настоящие методы узла."""
+    node = _node(state)
+    node.voices_catalog_pub = MagicMock()
+    node._publish_voices_catalog = lambda *args: TTSNode._publish_voices_catalog(node, *args)
+    return node
+
+
+def _catalog(node) -> dict:
+    return json.loads(node.voices_catalog_pub.publish.call_args.args[0].data)
+
+
+def test_latched_catalog_tells_the_agent_voices_like_provider_state():
+    """Консоль после перезапуска берёт голоса агентов из защёлкнутой темы: ``provider_state`` она не застала."""
+    node = _node_with_catalog(OWNER_CHOICE)
+    node._voice_owner = VoiceOwner(MagicMock(), "", lambda *a: None)
+    node._voice_owner.state = dict(OWNER_CHOICE)
+    node._voice_owner.operator = {"provider": "minimax", "requested": "x", "applied": "Russian_ReliableMan"}
+
+    TTSNode._publish_provider_state(node, "synthesis_ok", provider="minimax", voice="Russian_BrightHeroine")
+
+    catalog = _catalog(node)
+    assert (catalog["robot_voice"], catalog["operator_voice"]) == ("English_Jovialman", "Russian_ReliableMan")
+    assert catalog["voice"] == "Russian_BrightHeroine", "голос последней реплики - как прежде"
+    assert catalog["voices"], "сам список голосов на месте"
+
+
+def test_latched_catalog_without_an_operator_choice_says_null():
+    node = _node_with_catalog(OWNER_CHOICE)
+    TTSNode._publish_provider_state(node, "startup", voice="English_Jovialman")
+    catalog = _catalog(node)
+    assert catalog["robot_voice"] == "English_Jovialman"
+    assert "operator_voice" in catalog and catalog["operator_voice"] is None, "ключ есть: свой голос ТАРС не выбран"
+
+
+def test_latched_catalog_carries_the_announced_voice_of_a_change():
+    """Объявление смены: в каталоге - новый голос робота, как и в ``provider_state``."""
+    node = _node_with_catalog(OWNER_CHOICE)
+    TTSNode._publish_provider_state(node, VOICE_CHANGED, provider="minimax", voice="Russian_ReliableMan")
+    assert _catalog(node)["robot_voice"] == _published(node)["robot_voice"] == "Russian_ReliableMan"
