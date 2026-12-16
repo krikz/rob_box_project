@@ -49,6 +49,16 @@ def format_tts(provider: Optional[str], voice: Optional[str]) -> Optional[str]:
     return f"{p} · {v}" if v else p
 
 
+def tars_voice(active_voice: Optional[str], operator_voice: Optional[str]) -> Optional[str]:
+    """Голос, которым говорит ТАРС: свой ``operator_voice`` (#5827), а без него — голос личности ``active_voice``.
+
+    ``operator_voice`` ``""`` — ТАРС своего голоса не выбирал, ``None`` — робот голоса агентов не различает; в обоих
+    случаях ТАРС говорит голосом личности. Строка «синтез» на ТАРС 1 — про ТАРС: 16.12 она показывала голос личности
+    (English_Jovialman), пока ТАРС говорил Russian_ReliableMan.
+    """
+    return _clean(operator_voice) or active_voice
+
+
 def format_llm(payload: Any) -> Optional[str]:
     """``/voice/llm_status`` → «provider · model»; без провайдера None."""
     if not isinstance(payload, dict):
