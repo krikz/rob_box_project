@@ -146,7 +146,7 @@ def test_registry_cleanup_does_not_take_the_router_tag_for_a_build_version() -> 
     на предпроверке.
     """
     cleanup = REGISTRY_CLEANUP.read_text(encoding="utf-8")
-    build_version = r"^(.*)-([0-9a-f]{7,40})$"
+    build_version = r"^(.*)-([0-9a-f]{7,40})(-(?:amd64|arm64))?$"
     assert f'sha_re = re.compile(r"{build_version}")' in cleanup, "правило уборки изменилось: сверить тег роутера"
     assert re.match(build_version, _image_tag()) is None, _image_tag()
 

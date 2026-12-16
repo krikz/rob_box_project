@@ -11,6 +11,7 @@
 # Группировка сервис-варианта: у тега вида
 #   voice-assistant-humble-dev-8c1090b9
 # отбрасывается sha-суффикс → группа voice-assistant-humble-dev.
+# У тега с платформой (quest-humble-dev-2fb4209-amd64) группа — quest-humble-dev-amd64.
 # Внутри группы сортируем по времени создания образа (created из image
 # config), оставляем N самых свежих, остальные удаляем. Теги без
 # sha-суффикса (rolling: voice-assistant-humble-dev, supercollider-local,
@@ -164,7 +165,10 @@ tags = [t.strip() for t in sys.stdin.read().splitlines() if t.strip()]
 if not tags:
     sys.exit(0)
 
-sha_re = re.compile(r"^(.*)-([0-9a-f]{7,40})$")
+# sha-версия: <группа>-<sha> или <группа>-<sha>-<платформа>. Второй вид — образы amd64 (консоль площадки
+# quest-humble-dev-<sha>-amd64): раньше суффикс -amd64 делал тег «плавающим», и чистка их не трогала
+# (16.12.2026: 43 тега). Группа второго вида — <группа>-<платформа>: amd64 и arm64 считаются отдельно.
+sha_re = re.compile(r"^(.*)-([0-9a-f]{7,40})(-(?:amd64|arm64))?$")
 
 HEAD_ACCEPTS = (
     # тот же Accept, что у curl -I ниже в bash (по нему считается digest при DELETE)
@@ -276,7 +280,7 @@ groups = defaultdict(list)
 for t in tags:
     m = sha_re.match(t)
     if m:
-        groups[m.group(1)].append(t)
+        groups[m.group(1) + (m.group(3) or "")].append(t)
 
 out = []
 for prefix, group in sorted(groups.items()):
