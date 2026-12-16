@@ -251,7 +251,7 @@ def plan_claims(speech: Optional[str]) -> Tuple[str, ...]:
 
 
 def _item(step: Step) -> str:
-    return step_label(step.call) or kn.CHAIN_CLASS_NOUNS[step.cls]
+    return step_label(step.call) or kn.CHAIN_TOOL_NOUNS.get(step.call.tool) or kn.CHAIN_CLASS_NOUNS[step.cls]
 
 
 def _grouped(steps: Sequence[Step], key: str) -> List[str]:

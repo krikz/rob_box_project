@@ -2649,16 +2649,18 @@ def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[ac
                 timed_out: bool = False) -> None:
     """Итог вереницы - одна фраза кода (``action_chain.summary``, ADR-0165 §7). После стопа Tier-1 - «Остановился. …»
     в эпохе стопа (этап 4: ход вереницы переходит в неё, иначе владелец речи отбросил бы фразу старой эпохи); срок
-    вышел - «Не успел за отведённое время.»; в тишине (В4) или после новой сессии не звучит: строка журнала и метка
-    ``CHAIN_UNVOICED_MARK`` в окне хода (после новой сессии хода в окне нет - только журнал). Итог пуст, когда всё
-    сделано и каждый шаг сказал свою реплику остановки (``action_chain.summary``): тогда фразы нет."""
+    вышел - «Не успел за отведённое время.»; в тишине (В4), после новой сессии и у вереницы задания оператора
+    (``knowledge.CHAIN_QUIET_SOURCES``) не звучит: строка журнала и метка ``CHAIN_UNVOICED_MARK`` в окне хода (после
+    новой сессии хода в окне нет - только журнал). Итог пуст, когда всё сделано и каждый шаг сказал свою реплику
+    остановки (``action_chain.summary``): тогда фразы нет."""
     turn, now = chain_run.turn, engine.session.snapshot.epoch
     said = action_chain.summary(outcomes, stopped=chain_run.stop_epoch is not None, timed_out=timed_out)
     chain_event(engine, turn, "end", said, statuses=[o.status for o in outcomes],
                 stopped=chain_run.stop_epoch is not None, timed_out=timed_out)
     if chain_run.stop_epoch == now:
         turn.epoch = now
-    quiet = turn.epoch != now or engine.session.snapshot.top("Silence") is not None
+    quiet = (turn.epoch != now or engine.session.snapshot.top("Silence") is not None
+             or turn.source in kn.CHAIN_QUIET_SOURCES)
     engine._log.info(f"{LOG_MARK} вереница итог{' (не звучит)' if quiet else ''}: "
                      f"{[(o.step.call.tool, o.status) for o in outcomes]} «{said}» turn={turn.turn_id}")
     if quiet:
@@ -3019,7 +3021,7 @@ class TurnEngine:
                      utterance_id=addressed.utterance_id, forward_meter=addressed.forward_meter,
                      hypotheses_alternatives=addressed.hypotheses.alternatives,
                      greeted=greeted_name(snap, addressed.source))
-        self.log.begin(turn.turn_id, turn.epoch, turn.text, speaker_label(snap.speaker), turn.heard)
+        self.log.begin(turn.turn_id, turn.epoch, turn.text, speaker_label(snap.speaker, snap.agent), turn.heard)
         log_pickup(self._log, addressed, turn)
         log_stt_fixes(self._log, addressed, turn)
         self._event("user", turn, text=turn.text, data={"source": turn.source})
