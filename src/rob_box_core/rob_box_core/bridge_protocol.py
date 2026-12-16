@@ -509,11 +509,14 @@ COMMANDS: tuple[CommandSpec, ...] = (
                                   "technical", "street", "caveman", "business",
                                   "philosopher", "lenin"],
                        "optional": True},
-            "language": {"type": "literal", "values": ["ru", "en"], "optional": True},}),
+            "language": {"type": "literal", "values": ["ru", "en"], "optional": True},
+            # Чей голос меняем (rob_box_project, слово владельца 15.12.2026): личность или ТАРС; нет поля - личность.
+            "agent": {"type": "literal", "values": ["personality", "operator"], "optional": True},}),
         subprotocol="v1",
         description=(
             "Установка voice_id (AV-27) или preset/language (AV-28 §P7). "
-            "Диспетчер по ЗНАЧЕНИЮ preset'а, см. ws_server.py:2156."
+            "Диспетчер по ЗНАЧЕНИЮ preset'а, см. ws_server.py:2156. "
+            "agent - чей голос: personality (по умолчанию) или operator (ТАРС)."
         ),
     ),
     CommandSpec(
@@ -865,6 +868,7 @@ EVENTS: tuple[EventSpec, ...] = (
             "voices": "list[VoiceInfo]",
             "active_provider": "str?",
             "active_voice": "str?",
+            "operator_voice": "str?",
             "error": "str?",
             "ts_ms": "int",}),
         subprotocol="any",
@@ -873,7 +877,8 @@ EVENTS: tuple[EventSpec, ...] = (
             "Список голосов в ответ на list_voices (§4.1). error — списка нет "
             "не из-за провайдера: робот его не прислал или источник пропал "
             "(tts_unreachable, #5831); пустой список самого провайдера — "
-            "voices: [] без error."
+            "voices: [] без error. active_voice — голос личности; operator_voice — "
+            "голос ТАРС, null — свой не выбран и ТАРС говорит голосом личности."
         ),
     ),
     EventSpec(
@@ -882,6 +887,7 @@ EVENTS: tuple[EventSpec, ...] = (
             "voice_id": "str",
             "preset": "str",
             "language": "str",
+            "agent": {"type": "literal", "values": ["personality", "operator"], "optional": True},
             "ts_ms": "int",}),
         subprotocol="any",
         server_emitted=True,
@@ -895,6 +901,7 @@ EVENTS: tuple[EventSpec, ...] = (
             "language": "str?",
             "reason": "str",
             "available": "list[str]?",
+            "agent": {"type": "literal", "values": ["personality", "operator"], "optional": True},
             "ts_ms": "int",}),
         subprotocol="any",
         server_emitted=True,

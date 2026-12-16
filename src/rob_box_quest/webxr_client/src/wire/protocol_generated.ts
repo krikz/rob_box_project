@@ -1,9 +1,11 @@
 // ⚠️  GENERATED FILE — DO NOT EDIT BY HAND.
 //
 // Source of truth:
-//   src/rob_box_core/rob_box_core/bridge_protocol.py
+//   rob_box_core.bridge_protocol of the dialog core package
+//   (rob-box-dialog-core, pinned in docker/sound/voice_assistant/Dockerfile)
 //
 // Regenerate with:
+//   bash scripts/testing/install_dialog_core.sh  # the pinned core
 //   python tools/gen_bridge_protocol_ts.py
 //
 // Detect drift in CI with:
@@ -12,7 +14,8 @@
 //
 // Hand-written parts of ``messages.ts`` import from this file; this file
 // must NEVER be edited to fix a server contract bug — instead fix the
-// catalog and re-run the generator (ADR-0080 §2.2).
+// catalog in the core, tag it, bump the pin and re-run the generator
+// (ADR-0080 §2.2, #4932).
 
 // JSON_CMD — client → server (meta-quest-api.md §5)
   export interface PingCmd {
@@ -110,6 +113,7 @@
     voice_id?: string;
     preset?: "standard" | "friendly" | "authoritative" | "whisper" | "technical" | "street" | "caveman" | "business" | "philosopher" | "lenin";
     language?: "ru" | "en";
+    agent?: "personality" | "operator";
   }
   export interface VoicePipelineCmd {
     cmd: "voice_pipeline";
@@ -277,6 +281,7 @@
     voices: Array<"VoiceInfo">;
     active_provider?: string;
     active_voice?: string;
+    operator_voice?: string;
     error?: string;
     ts_ms: number;
   }
@@ -285,6 +290,7 @@
     voice_id: string;
     preset: string;
     language: string;
+    agent?: "personality" | "operator";
     ts_ms: number;
   }
   export interface VoiceSetNackEvent {
@@ -294,6 +300,7 @@
     language?: string;
     reason: string;
     available?: Array<string>;
+    agent?: "personality" | "operator";
     ts_ms: number;
   }
   export interface VoicePipelineAckEvent {

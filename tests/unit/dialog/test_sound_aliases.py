@@ -1,7 +1,7 @@
 """Русские названия звуков (``knowledge.SOUND_ALIASES_RU``, #3976) сверены с ``sound_pack/sound_catalog.json``.
 
 Лежит здесь, а не в пакете ``rob_box_dialog/test``: в сборке пакета (G-Run Tests, ``test_ws``) корня репозитория и
-каталога звуков нет, а здесь (Offline Unit Tests, шаг «Dialog metrics scripts self-tests») есть.
+каталога звуков нет, а здесь (каталог tests/unit долями, «Offline Unit Tests — tests/unit K/4») есть.
 """
 
 import json

@@ -19,10 +19,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.unit.core_source import core_source
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SRC = REPO_ROOT / "src"
 E2E_SCRIPT = REPO_ROOT / "scripts" / "ci" / "e2e" / "e2e_voice_test.sh"
-OWNER_MODULE = SRC / "rob_box_core" / "rob_box_core" / "e2e_mode.py"
+OWNER_MODULE = core_source("src/rob_box_core/rob_box_core/e2e_mode.py")  # пакет ядра по пину (#4932)
 
 _DECLARE_MODE = re.compile(r"""declare_parameter\(\s*["']e2e_mode["']""")
 _FOLLOWER = re.compile(r"\bE2EModeFollower\(")

@@ -112,7 +112,12 @@ def _probe(
 
 
 def test_src_on_pythonpath_is_detected_as_substitution():
-    """Подсунутый ``src/`` детектится: проба падает и пишет «подмена»."""
+    """Подсунутый ``src/`` детектится: проба падает и пишет «подмена».
+
+    Подсунуть можно только то, что есть: CI колкона копию ядра в рабочее пространство не кладёт (#4932 шаг 1) -
+    там проверять нечего."""
+    if not all((path / path.name).is_dir() for path in _src_dirs()):
+        pytest.skip("копии ядра в этом чекауте нет - подменять нечем (#4932)")
     got = _probe(sys.executable, "local-src", planted=_src_dirs())
     assert got.returncode != 0, got.stdout + got.stderr
     assert "подмена" in (got.stdout + got.stderr)

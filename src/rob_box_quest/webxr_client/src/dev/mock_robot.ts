@@ -55,6 +55,7 @@ import {
 import { cameraKindForTopic, type CameraRenderer } from "./sim_camera";
 import { SimNavigator } from "./sim_nav";
 import { SimMind } from "./sim_mind";
+import { SimTaskDraft } from "./sim_task_draft";
 import { SimCeilingTags } from "./sim_ceiling_tags";
 import { encodeCostmapLocal, encodeLocalPath, encodeNavPath } from "./sim_encoders";
 import { mapPoseToOdom, simLocalCostmap, simLocalPlan } from "./sim_local_nav";
@@ -355,6 +356,8 @@ export class MockRobot {
 
   /** Голос, которым «робот» говорит сейчас: меняется командой `set_voice` (issue #5827). */
   activeVoiceId = "sim_robot";
+  /** Голос ТАРС (issue #5827): null — ТАРС своего не выбирал и говорит голосом личности. */
+  operatorVoiceId: string | null = null;
   /**
    * Получила ли «консоль» список голосов от «робота» (issue #5831). `false` — меню выбора голоса покажет «робот не
    * прислал список голосов»: `__robBoxSim.robot.voiceListKnown = false`.
@@ -375,6 +378,8 @@ export class MockRobot {
   lastTeleopMs = -Infinity;
   /** События хода для экрана «ГОЛОВА» (sim_mind.ts, issue #5895). */
   readonly mind: SimMind;
+  /** Задание личности от ТАРС: черновик и «отправлено» (sim_task_draft.ts, issue #5917). */
+  readonly taskDraft: SimTaskDraft;
   /** Метки потолка для пола и плана (sim_ceiling_tags.ts, issue #5888). */
   readonly ceilingTags: SimCeilingTags;
 
@@ -401,6 +406,7 @@ export class MockRobot {
     this.physicsStepMs = opts.physicsStepMs ?? 20;
     this.supervisorSinceMs = this.now();
     this.mind = new SimMind(this.now());
+    this.taskDraft = new SimTaskDraft(this.now());
     this.ceilingTags = new SimCeilingTags(this.world);
     this.lastScan = scanLidar(this.world, this.state);
     integrateScan(this.grid, this.state, this.lastScan);
@@ -476,9 +482,10 @@ export class MockRobot {
   onSessionHello(session: MockSession): void {
     // Как bridge.reset() сервера на HELLO: новая сессия снимает E-STOP.
     this.emergencyUntilMs = 0;
-    // Как узел консоли (core/mind_feed.py): вошедшему — последние события хода снимком.
+    // Как узел консоли (core/mind_feed.py): вошедшему — последние события хода снимком, потом доска задач.
     const snapshot = this.mind.snapshot(this.now());
     if (snapshot) session.sendEvent(snapshot);
+    session.sendEvent(this.mind.tasks(this.now()));
   }
 
   isEmergency(): boolean {
@@ -614,6 +621,9 @@ export class MockRobot {
       integrateScan(this.grid, this.state, this.lastScan);
     }
     for (const event of this.mind.due(now)) this.broadcastEvent(event);
+    for (const event of this.taskDraft.due(now)) this.broadcastEvent(event);
+    const tasks = this.mind.takeTasks(now);
+    if (tasks) this.broadcastEvent(tasks);
     const tags = this.sessions.size > 0 ? this.ceilingTags.poll(this.state, now) : null;
     if (tags) this.broadcastEvent(tags);
     for (const session of this.sessions) this.pumpStreams(session, now);
@@ -775,23 +785,28 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
       type: "voice_list",
       voices: SIM_VOICES,
       active_provider: "sim",
-      active_voice: robot.activeVoiceId
+      active_voice: robot.activeVoiceId,
+      // Мок различает голоса агентов, как робот с раздельными голосами (#5827): поле есть всегда, пусть null.
+      operator_voice: robot.operatorVoiceId
     });
   },
   set_voice: ({ robot, session, cmd }) => {
     // Как настоящий узел: голоса, которого нет в списке, не бывает — отказ; применённый голос запоминается,
-    // и следующий `voice_list` называет его активным.
+    // и следующий `voice_list` называет его активным. `agent: "operator"` — голос ТАРС; эхо агента — в ответе.
+    const agent = cmd.agent === "operator" ? "operator" : undefined;
     const voiceId = String(cmd.voice_id ?? robot.activeVoiceId);
     if (!SIM_VOICES.some((voice) => voice.voice_id === voiceId)) {
-      session.sendEvent({ type: "voice_set_nack", voice_id: voiceId, reason: "voice_unavailable" });
+      session.sendEvent({ type: "voice_set_nack", voice_id: voiceId, reason: "voice_unavailable", ...(agent ? { agent } : {}) });
       return;
     }
-    robot.activeVoiceId = voiceId;
+    if (agent === "operator") robot.operatorVoiceId = voiceId;
+    else robot.activeVoiceId = voiceId;
     session.sendEvent({
       type: "voice_set_ack",
       voice_id: voiceId,
       preset: String(cmd.preset ?? "technical"),
-      language: String(cmd.language ?? "ru")
+      language: String(cmd.language ?? "ru"),
+      ...(agent ? { agent } : {})
     });
   },
   preview_voice: ({ session, cmd }) =>

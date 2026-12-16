@@ -408,7 +408,11 @@ class TestBridgeAndNodeUseTheRule:
             "ttl_s": "self._voices_cache_ttl_sec",
         }
         returned = next(node for node in ast.walk(method) if isinstance(node, ast.Return))
-        assert ast.unparse(returned.value) == "voices_snapshot(cache, verdict, self._active_provider, self._active_voice)"
+        # Голос ТАРС (#5827) — пятым: None, пока робот голоса агентов не различает.
+        assert (
+            ast.unparse(returned.value)
+            == "voices_snapshot(cache, verdict, self._active_provider, self._active_voice, self._operator_voice)"
+        )
         # Отметка «издателя видели» переживает вызов: без неё срок считался бы от получения списка.
         assignments = [ast.unparse(node) for node in ast.walk(method) if isinstance(node, ast.Assign)]
         assert "self._voices_source_seen_ts = verdict.source_seen_at" in assignments

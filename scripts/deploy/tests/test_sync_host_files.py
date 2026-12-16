@@ -1,9 +1,10 @@
 """scripts/deploy/sync_host_files.sh: юнит автозапуска, агент chuangong, настройка needrestart, срок старта
 containerd, таймер часов, починка журналов контейнеров, файл sshd, настройки chrony, правило udev платы датчиков
-и юнит ровной отправки TCP на плате следуют чекауту (#4375, #5324, #5349, #5364, #5384, #5535, #5611, #5711).
+юнит ровной отправки TCP и настройка ARP на плате следуют чекауту (#4375, #5324, #5349, #5364, #5384, #5535, #5611,
+#5711, #5952).
 
-Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl``, ``sshd`` и ``udevadm``
-подменены в PATH и пишут свои аргументы в журнал; повышения прав нет. Агента ставит настоящий
+Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl``, ``sshd``, ``udevadm``,
+``sysctl``, ``ip`` и ``ping`` подменены в PATH и пишут свои аргументы в журнал; повышения прав нет. Агента ставит настоящий
 ``host/chuangong/install.sh`` — в тот же подменённый корень, как в его собственных тестах.
 """
 
@@ -32,6 +33,7 @@ CHRONY_SETUP = REPO / "scripts" / "maintenance" / "setup_chrony.sh"
 SENSOR_HUB_UDEV_SRC = REPO / "host" / "sound" / "udev" / "99-robbox-sensor-hub.rules"
 TCP_PACING_UNIT = "robbox-tcp-pacing.service"
 TCP_PACING_SRC = REPO / "host" / "main" / "net" / TCP_PACING_UNIT
+ARP_SYSCTL_SRC = REPO / "host" / "common" / "sysctl" / "60-robbox-arp.conf"
 pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 OLD_UNIT = "[Service]\nExecStart=/usr/bin/docker compose up -d --pull never\n"
@@ -158,6 +160,50 @@ exec "$@"
 """
 
 
+# sysctl: состояние ядра — файл FAKE_SYSCTL_STATE со строками «ключ=значение» (последняя строка ключа действует).
+# ``-p файл`` дописывает ключи файла (код FAKE_SYSCTL_P_RC; при FAKE_SYSCTL_P_IGNORES ядро «не принимает» значения),
+# ``-w ключ=значение`` дописывает их, ``-n ключ`` печатает действующее значение.
+FAKE_SYSCTL = r"""#!/usr/bin/env bash
+echo "sysctl $*" >> "$FAKE_LOG"
+state="$FAKE_SYSCTL_STATE"
+case "$1" in
+    -n)
+        sed -n "s/^$2=//p" "$state" | tail -n 1
+        ;;
+    -p)
+        rc="${FAKE_SYSCTL_P_RC:-0}"
+        if [ "$rc" -ne 0 ]; then
+            echo "sysctl: cannot open \"$2\"" >&2
+            exit "$rc"
+        fi
+        if [ -z "${FAKE_SYSCTL_P_IGNORES:-}" ]; then
+            sed -n 's/^\([a-z0-9_.]*\)[[:space:]]*=[[:space:]]*\(.*\)$/\1=\2/p' "$2" >> "$state"
+        fi
+        ;;
+    -w)
+        shift
+        printf '%s\n' "$@" >> "$state"
+        ;;
+esac
+"""
+# ip: маршруты по умолчанию — FAKE_DEFAULT_ROUTES (как на Sound Pi 16.12.2026: Wi-Fi с метрикой 600 — первым,
+# чтобы скрипт выбирал по метрике, а не по порядку строк); остальные вызовы только пишутся в журнал.
+FAKE_IP = r"""#!/usr/bin/env bash
+echo "ip $*" >> "$FAKE_LOG"
+if [ "$*" = "-4 route show default" ]; then
+    printf '%s\n' "${FAKE_DEFAULT_ROUTES-default via 10.1.1.1 dev wlan0 proto dhcp src 10.1.1.22 metric 600
+default via 10.1.1.1 dev eth0 proto dhcp src 10.1.1.12 metric 100}"
+fi
+exit 0
+"""
+FAKE_PING = r"""#!/usr/bin/env bash
+echo "ping $*" >> "$FAKE_LOG"
+exit "${FAKE_PING_RC:-0}"
+"""
+# Ядро платы 16.12.2026: значения ARP по умолчанию.
+KERNEL_ARP_DEFAULTS = "net.ipv4.conf.all.arp_ignore=0\nnet.ipv4.conf.all.arp_announce=0\n"
+
+
 class Board:
     """Плата, на которой юнит и агент уже стоят — как после setup_node.sh месяц назад."""
 
@@ -188,6 +234,11 @@ class Board:
         # Программы tc нет, пока тест не скажет, что iproute2 на плате установлен.
         self.tc = self.root / "usr/sbin/tc"
         self.tcp_pacing = self.systemd / TCP_PACING_UNIT
+        # Каталога sysctl.d нет, пока тест не скажет, что он на плате есть.
+        self.sysctl_dir = self.root / "etc/sysctl.d"
+        self.arp_sysctl = self.sysctl_dir / "60-robbox-arp.conf"
+        self.sysctl_state = tmp_path / "sysctl.state"
+        self.sysctl_state.write_text(KERNEL_ARP_DEFAULTS, encoding="utf-8")
         self.log = tmp_path / "calls.log"
         self.bin = tmp_path / "bin"
         self.systemd.mkdir(parents=True)
@@ -199,6 +250,9 @@ class Board:
             ("fake-sudo", FAKE_SUDO),
             ("sshd", FAKE_SSHD),
             ("udevadm", FAKE_UDEVADM),
+            ("sysctl", FAKE_SYSCTL),
+            ("ip", FAKE_IP),
+            ("ping", FAKE_PING),
         )
         for name, text in fakes:
             (self.bin / name).write_text(text, encoding="utf-8")
@@ -243,6 +297,21 @@ class Board:
         self.tc.chmod(0o755)
         if unit_text is not None:
             self.tcp_pacing.write_text(unit_text, encoding="utf-8")
+
+    def install_sysctl_dir(self, text: str | None = None) -> None:
+        """Каталог /etc/sysctl.d на плате есть; с ``text`` — ещё и наш файл ARP с таким содержимым."""
+        self.sysctl_dir.mkdir(parents=True, exist_ok=True)
+        if text is not None:
+            self.arp_sysctl.write_text(text, encoding="utf-8")
+
+    def kernel(self, key: str) -> str | None:
+        """Действующее значение net.ipv4.conf.all.<key> в «ядре» подменённого sysctl."""
+        values = [
+            line.split("=", 1)[1]
+            for line in self.sysctl_state.read_text(encoding="utf-8").splitlines()
+            if line.startswith(f"net.ipv4.conf.all.{key}=")
+        ]
+        return values[-1] if values else None
 
     def install_containerd(self, text: str | None = None) -> None:
         """containerd на плате стоит (есть его юнит); с ``text`` — ещё и наш файл срока с таким содержимым."""
@@ -313,6 +382,7 @@ class Board:
             "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
             "FAKE_LOG": str(self.log),
             "FAKE_CHRONY_CONF": str(self.chrony_conf),
+            "FAKE_SYSCTL_STATE": str(self.sysctl_state),
             "SYNC_HOST_SUDO": "",
             "CHUANGONG_SKIP_APT": "1",
             "CHUANGONG_USER": getpass.getuser(),
@@ -491,7 +561,7 @@ def test_failed_unit_install_is_an_error_and_the_agent_is_still_synced(tmp_path)
     assert "установка не удалась" in result.stderr
     assert board.unit.read_text(encoding="utf-8") == OLD_UNIT
     assert board.agent_files() == checkout_agent(), "сбой одного файла не оставляет второй отставшим"
-    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 11" in result.stderr
 
 
 def test_failed_daemon_reload_is_an_error(tmp_path):
@@ -655,7 +725,7 @@ def test_failed_needrestart_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "needrestart 50-robbox.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 11" in result.stderr
     assert not board.needrestart.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -755,7 +825,7 @@ def test_failed_containerd_timeout_install_is_an_error_and_the_rest_is_still_syn
 
     assert result.returncode == 1
     assert "containerd 10-robbox-start-timeout.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 11" in result.stderr
     assert not board.containerd_timeout.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -861,7 +931,7 @@ def test_failed_clock_timer_start_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "таймер не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 11" in result.stderr
 
 
 def test_docker_log_repair_is_installed_and_enabled_on_a_board_that_has_docker(tmp_path):
@@ -952,7 +1022,7 @@ def test_failed_docker_log_repair_enable_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "юнит не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 11" in result.stderr
 
 
 def test_sshd_file_stops_the_marking_and_sets_nothing_else() -> None:
@@ -1081,7 +1151,7 @@ def test_settings_that_sshd_rejects_do_not_stay_on_the_board(tmp_path):
 
     assert result.returncode == 1
     assert "sshd -t не принял настройки с новым файлом; на плате возвращено прежнее состояние" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 11" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert "systemctl reload ssh" not in board.calls("systemctl"), "работающий sshd непринятых настроек не читает"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1172,7 +1242,7 @@ def test_failed_sshd_file_install_is_an_error_and_the_rest_is_still_synced(tmp_p
 
     assert result.returncode == 1
     assert "sshd 10-ipqos-none.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 11" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert board.calls("sshd") == [], "файл не встал: проверять и перечитывать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1333,7 +1403,7 @@ def test_chrony_conf_written_for_another_role_is_an_error_and_is_not_touched(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: файл на плате написан для роли «main», а плата — sound; файл не тронут" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 11" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == for_main
     assert board.calls() == []
 
@@ -1355,7 +1425,7 @@ def test_settings_that_chronyd_rejects_bring_the_previous_file_back_and_chrony_r
 
     assert result.returncode == 1
     assert "chrony с новыми настройками не стартовал; прежний файл возвращён, chrony стартовал с ним" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 11" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     # Второй запуск — `restart`, а не `try-restart`: после неудачного старта служба уже не работает.
     assert board.calls("systemctl") == [
@@ -1401,7 +1471,7 @@ def test_failed_chrony_conf_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 11" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     assert "systemctl restart chrony" not in board.calls("systemctl"), "файл не встал: перезапускать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1518,7 +1588,7 @@ def test_failed_sensor_hub_rule_install_is_an_error_and_the_rest_is_still_synced
 
     assert result.returncode == 1
     assert "udev 99-robbox-sensor-hub.rules: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 11" in result.stderr
     assert board.sensor_hub_udev.read_text(encoding="utf-8") == BOARD_SENSOR_HUB_RULE
     assert board.calls("udevadm") == [], "правила не перечитываются, если файл не установлен"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1666,7 +1736,7 @@ def test_failed_pacing_unit_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert f"ровная отправка {TCP_PACING_UNIT}: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 10" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 11" in result.stderr
     assert not board.tcp_pacing.exists()
     assert f"systemctl enable --now {TCP_PACING_UNIT}" not in board.calls("systemctl"), "нет файла — нечего включать"
     assert board.unit.read_bytes() == (REPO / "host/main/robbox-main.service").read_bytes()
@@ -1703,3 +1773,122 @@ def test_bad_arguments(tmp_path, args):
     result = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, encoding="utf-8", timeout=30)
 
     assert result.returncode == 2
+
+
+# --- #5952: ARP отвечает только адаптер, на котором адрес ------------------------------------------------------
+
+
+def test_board_without_the_arp_file_gets_it_applied_and_asks_the_gateway_from_the_wire(tmp_path):
+    """16.12.2026: 2 МБ на 10.1.1.10/.11/.12 пришли на wlan0 всех трёх плат — роутер учил их адреса за Wi-Fi."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sysctl_dir()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.arp_sysctl.read_bytes() == ARP_SYSCTL_SRC.read_bytes()
+    assert "ARP одним адаптером 60-robbox-arp.conf: на плате нет" in result.stdout
+    assert "действуют arp_ignore=1, arp_announce=2 (было 0 и 0)" in result.stdout
+    assert (board.kernel("arp_ignore"), board.kernel("arp_announce")) == ("1", "2")
+    assert board.calls("sysctl -p") == [f"sysctl -p {board.arp_sysctl}"]
+    # Шлюз спрашивается с основного интерфейса — с наименьшей метрикой маршрута, а не с первой строки.
+    assert board.calls("ip neigh") == ["ip neigh del 10.1.1.1 dev eth0"]
+    assert board.calls("ping") == ["ping -c 1 -W 2 -I eth0 10.1.1.1"]
+    assert "плата спросила шлюз 10.1.1.1 с eth0" in result.stdout
+    assert "приведено к чекауту: 1" in result.stdout
+    assert board.calls("systemctl") == [], "ни одна служба не тронута"
+
+
+def test_show_names_the_missing_arp_file_and_changes_nothing(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sysctl_dir()
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "ARP одним адаптером 60-robbox-arp.conf: на плате нет" in result.stdout
+    assert "Расхождений: 1" in result.stdout
+    assert not board.arp_sysctl.exists()
+    assert board.calls() == []
+
+
+def test_arp_file_that_matches_is_left_alone(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sysctl_dir(ARP_SYSCTL_SRC.read_text(encoding="utf-8"))
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "ARP одним адаптером 60-robbox-arp.conf: совпадает с чекаутом" in result.stdout
+    assert board.calls() == [], "совпадающий файл: sysctl не зовут, шлюз не спрашивают"
+
+
+def test_board_without_sysctl_dir_is_skipped(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "ARP одним адаптером 60-robbox-arp.conf: на плате нет /etc/sysctl.d — пропуск" in result.stdout
+    assert board.calls() == []
+
+
+@pytest.mark.parametrize(
+    ("env", "reason"),
+    [
+        ({"FAKE_SYSCTL_P_RC": "255"}, "sysctl -p не применил файл"),
+        ({"FAKE_SYSCTL_P_IGNORES": "1"}, "после sysctl -p действуют arp_ignore=0, arp_announce=0, а не 1 и 2"),
+    ],
+)
+def test_arp_file_the_kernel_did_not_take_is_rolled_back(tmp_path, env, reason):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sysctl_dir("# прежний файл\nnet.ipv4.conf.all.arp_ignore = 0\n")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    result = board.run("--apply", TMPDIR=str(scratch), **env)
+
+    assert result.returncode == 1
+    assert reason in result.stderr, result.stderr
+    assert "прежний файл и прежние значения ядра возвращены" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 11" in result.stderr
+    assert board.arp_sysctl.read_text(encoding="utf-8") == "# прежний файл\nnet.ipv4.conf.all.arp_ignore = 0\n"
+    assert (board.kernel("arp_ignore"), board.kernel("arp_announce")) == ("0", "0")
+    assert board.calls("ping") == [], "шлюз не спрашивают, если настройка не встала"
+    assert list(scratch.iterdir()) == [], "копия прежнего файла для возврата убрана"
+
+
+def test_without_a_default_route_the_router_relearns_by_itself(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sysctl_dir()
+
+    result = board.run("--apply", FAKE_DEFAULT_ROUTES="")
+
+    assert result.returncode == 0, result.stderr
+    assert "маршрута по умолчанию нет — роутер переучит адрес платы при своей проверке" in result.stdout
+    assert board.calls("ping") == []
+
+
+def test_gateway_silent_to_ping_does_not_fail_the_sync(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sysctl_dir()
+
+    result = board.run("--apply", FAKE_PING_RC="1")
+
+    assert result.returncode == 0, result.stderr
+    assert "шлюз 10.1.1.1 не ответил на ping с eth0 — роутер переучит адрес платы при своей проверке" in result.stdout
+    assert (board.kernel("arp_ignore"), board.kernel("arp_announce")) == ("1", "2")

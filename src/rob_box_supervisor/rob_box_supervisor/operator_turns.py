@@ -24,7 +24,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from rob_box_dialog.address import Addressed
+from rob_box_dialog.address import SOURCE_OPERATOR, Addressed
 from rob_box_dialog.chats import ChatTurns
 from rob_box_dialog.respond import ActionResult, phrase_from_result
 
@@ -37,6 +37,9 @@ LOG_MARK = "🛰 [tars-v2]"
 NO_REPLY = ""
 #: Сколько поток ROS ждёт ход сверх его потолка (``TURN_CEILING_S``, В31): потолок хода ставит сам движок.
 RUN_SLACK_S = 10.0
+#: Транспорты команды ТАРС (``/avatar/command.source``), чья реплика для движка - реплика оператора
+#: (``address.SOURCE_OPERATOR``): шлем и консоль площадки шлют ``quest``. Telegram остаётся Telegram.
+OPERATOR_TRANSPORTS: Tuple[str, ...] = ("quest", "")
 #: Поздний итог действия: ``(request_id команды, результат, фраза кода)``.
 OnLate = Callable[[str, ActionResult, str], None]
 
@@ -48,11 +51,33 @@ class OperatorReply:
 
     ok: bool
     summary: str
-    tool_calls: Tuple[Dict[str, str], ...]
+    tool_calls: Tuple[Dict[str, Any], ...]
 
 
-def tool_call(result: ActionResult) -> Dict[str, str]:
-    return {"name": result.tool, "status": result.status, "reason": result.reason or ""}
+#: Поля данных тула, что уходят оператору в ``command_result.tool_calls`` сверх имени, статуса и причины: черновик
+#: задания личности для экрана ТАРС 2 (#5917, ``personality_task``: ``task`` до 2000 знаков, ``chars``, ``outcome``,
+#: ``question``, ``summary``). Только эти ключи этих тулов: параметры и данные остальных на шлем не идут.
+TOOL_CALL_DATA: Mapping[str, Tuple[str, ...]] = {"personality_task": ("task", "chars", "outcome", "question", "summary")}
+
+
+def address_source(transport: str) -> str:
+    """Источник реплики для движка по транспорту команды ТАРС (#5917, живой сеанс владельца 16.12.2026 07:50Z).
+
+    Шлем шлёт ``source=quest``, а ответ на вопрос тула («да, отправляй» на «Отправляю личности задание …?») движок
+    принимает только от голоса с вейком, Telegram и оператора (``tool_ask.ANSWER_SOURCES``). С ``quest`` ответ уходил
+    модели, модель звала тул с ``confirm``, ядро его снимало - и ТАРС спрашивал снова: владелец шесть раз сказал
+    «да, отправляй», задание не ушло. Шлем и консоль - это оператор.
+    """
+    return SOURCE_OPERATOR if (transport or "") in OPERATOR_TRANSPORTS else transport
+
+
+def tool_call(result: ActionResult) -> Dict[str, Any]:
+    call: Dict[str, Any] = {"name": result.tool, "status": result.status, "reason": result.reason or ""}
+    data = result.data or {}
+    for key in TOOL_CALL_DATA.get(result.tool, ()):
+        if data.get(key) is not None:
+            call[key] = data[key]
+    return call
 
 
 def reply_of(status: str, said: Sequence[str], results: Sequence[ActionResult]) -> OperatorReply:
@@ -169,7 +194,7 @@ class OperatorHost:
         self._lock = self._lock or asyncio.Lock()
         async with self._lock:
             self.ports.begin(request_id)
-            agg = await self.engine.run(Addressed(text=text, source=source or "operator"))
+            agg = await self.engine.run(Addressed(text=text, source=address_source(source)))
             reply = self.ports.reply(agg.status)
             self._log(f"{LOG_MARK} request={request_id} status={agg.status} latency_ms={agg.latency_ms} "
                       f"llm_calls={agg.llm_calls} tools={[c['name'] for c in reply.tool_calls]}")
@@ -252,8 +277,7 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports, counted_wrapper  # noqa: PLC0415
 
     from rob_box_supervisor.operator_prompt import operator_prompt  # noqa: PLC0415
-    from rob_box_voice.core import mind_feed, task_board  # noqa: PLC0415
-    from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+    from rob_box_voice.core import mind_feed  # noqa: PLC0415
     from std_msgs.msg import String  # noqa: PLC0415
 
     tools = node._build_operator_tools()
@@ -280,12 +304,10 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     mind_pub = node.create_publisher(String, mind_feed.TOPIC, 10)
     mind = mind_feed.MindFeed(lambda message: mind_pub.publish(String(data=message)), OPERATOR,
                               log=node.get_logger().warning)
-    # #5895 часть 2: что делает Личность сейчас — доска задач её хода (``/dialog/tasks``, защёлкнутая), раздел
-    # ``robot_tasks`` снимка хода ТАРС (ядро 0.7.82): «тарс, какие задачи» - по нему, а не «списка задач нет»
-    robot_tasks = task_board.Latest()
-    latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=1,
-                         durability=DurabilityPolicy.TRANSIENT_LOCAL)
-    node.create_subscription(String, task_board.TOPIC, robot_tasks.on_message, latched)
+    # #5895 часть 2: что делает Личность сейчас — доска задач её хода (``/dialog/tasks``), раздел ``robot_tasks``
+    # снимка хода ТАРС (ядро 0.7.82): «тарс, какие задачи» - по нему, а не «списка задач нет». Подписка - со старта
+    # ноды (:func:`watch_robot_tasks`), здесь она уже есть.
+    robot_tasks = watch_robot_tasks(node)
     engine = TurnEngine(session, ports,
                         system_prompt=operator_prompt(operator_rules(profile.operator_persona), owners=profile.owners),
                         log=node.get_logger(),
@@ -293,14 +315,54 @@ def build_host(node: Any) -> Tuple[Any, Any]:
                                                        "robot_tasks": robot_tasks.section()},
                         events=mind)
     wire_late(base, engine, ports)  # поздний итог - журналу хода и оператору (#5824)
+    alone_feed = wire_alone_mode(node, session)  # «наедине» (#5972): тема режима для stt_node и мостика
     host = OperatorHost(engine, ports, base.executor, log)
     ports.on_late = lambda rid, result, text: node._publish_command_result(
         rid or uuid.uuid4().hex, {"ok": result.status == "done", "summary": text, "tool_calls": [tool_call(result)]})
     node.create_subscription(SpeechEvent, "/voice/speech/event",
                              lambda msg: msg.agent == OPERATOR and host.on_speech(msg), 10)
     node.create_timer(5.0, host.tick)
+    node.create_timer(5.0, alone_feed.update)  # срок режима вышел сам - тема «выключен» (expire хост не зовёт)
     log(f"{LOG_MARK} ТАРС на общем движке: providers={chain} prompt=operator_persona профиля {profile.root}")
     return (host, None)
+
+
+def wire_alone_mode(node: Any, session: Any) -> Any:
+    """Тема режима «наедине» (#5972, ``alone_mode.TOPIC``, защёлкнутая): издатель по кадру сессии ТАРС. Сразу -
+    «выключен»: после перезапуска супервизора stt_node не держит прежний «включён»."""
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+    from std_msgs.msg import String  # noqa: PLC0415
+
+    from rob_box_supervisor.alone_mode import TOPIC, AloneFeed  # noqa: PLC0415
+
+    latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    publisher = node.create_publisher(String, TOPIC, latched)
+    feed = AloneFeed(session, lambda data: publisher.publish(String(data=data)))
+    session.subscribe(feed.update)
+    feed.update()
+    return feed
+
+
+def watch_robot_tasks(node: Any) -> Any:
+    """Доска задач Личности (``/dialog/tasks``, защёлкнутая) для раздела ``robot_tasks`` хода ТАРС; одна на ноду.
+
+    Подписка - при старте ноды (``AvatarSupervisor.__init__``), не при сборке ТАРС: сборка идёт на первой команде, и та же
+    команда сразу становится ходом, а защёлкнутое сообщение доходит до подписчика не мгновенно. Проба на роботе
+    16.12.2026 00:40Z (rob_box_project#5917): первая команда после старта супервизора «тарс, какие задачи у личности?»
+    - «Раздел с задачами в этом ходе не пришёл», повтор через минуту - «Задач у личности нет»."""
+    latest = getattr(node, "_robot_tasks", None)
+    if latest is not None:
+        return latest
+    from rob_box_voice.core import task_board  # noqa: PLC0415
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+    from std_msgs.msg import String  # noqa: PLC0415
+
+    latest = task_board.Latest()
+    # история по умолчанию - KEEP_LAST (глубина задана): та же защёлка, что у издателя доски
+    latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    node.create_subscription(String, task_board.TOPIC, latest.on_message, latched)
+    node._robot_tasks = latest
+    return latest
 
 
 def agent_path(node: Any) -> Tuple[Callable[[], Tuple[Any, Any]], Callable[[Any, Mapping[str, Any]], Any]]:
@@ -317,4 +379,4 @@ def _safe_build(node: Any) -> Tuple[Any, Any]:
 
 
 __all__ = ["LOG_MARK", "NO_REPLY", "OPERATOR", "OperatorHost", "OperatorPorts", "OperatorReply", "agent_path",
-           "build_host", "reply_of", "tool_call"]
+           "build_host", "reply_of", "tool_call", "watch_robot_tasks", "wire_alone_mode"]

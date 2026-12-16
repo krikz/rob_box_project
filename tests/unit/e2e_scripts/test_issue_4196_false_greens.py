@@ -21,6 +21,7 @@ from typing import Any, Dict
 
 import pytest
 
+from tests.unit.core_source import core_source
 from tests.unit.e2e_scripts.test_issue_3857_event_waits import _l
 from tests.unit.e2e_scripts.test_issue_3989_recover import (
     REPLY,
@@ -267,7 +268,7 @@ def test_n605_generic_start_phrase_is_not_the_first_track_announced():
 @pytest.mark.parametrize("variant", range(3))
 def test_n605_every_catalog_variant_of_the_opening_is_recognised(variant):
     yaml = pytest.importorskip("yaml")
-    catalog = yaml.safe_load((ROOT / "src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(
+    catalog = yaml.safe_load(core_source("src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(
         encoding="utf-8"))
     said = catalog["music.set_opening"][variant].format(tracks_text="3 трека", opening="Рок дискотека у тёти Гриши")
     got = _verdict("n605_dj_set_plan", SPEECH, _tts(said), SET_TOOL, SET_OF_THREE_GEN, DONE)

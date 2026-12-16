@@ -19,6 +19,8 @@ from ..owner_event import OwnerEvents, owner_events
 from rob_box_dialog.knowledge import VOICE_DEFAULT_ARG
 from rob_box_dialog.words import name_key, profile_name
 
+from ..mcp_auth import OPERATOR_SENDER
+from ..topic_publish import current_sender
 from ..voice_request import VoiceOutcome, outcome_data, resolve_speak_voice, voice_requests
 from ..animations import (
     KNOWN_ANIMATIONS,
@@ -1255,6 +1257,12 @@ class SetVoiceTool(MCPTool):
     def destructive(self) -> bool:
         return False
 
+    def _operator_voice(self, voice: str) -> MCPToolResult:
+        """Голос просит ТАРС (подписанный ``sender`` - :data:`OPERATOR_SENDER`): это его голос, не голос робота."""
+        result = _operator_voice_request(self.node, voice)
+        self.log_info(f"[set_voice] agent=operator voice={voice!r} status={result.data.get('status')}")
+        return result
+
     def _already_default(self, provider: str, voice: str) -> bool:
         """Робот уже говорит голосом по умолчанию (фактическое состояние ``tts_node``, не догадка)."""
         node = self.node
@@ -1278,6 +1286,8 @@ class SetVoiceTool(MCPTool):
                 error="voice_empty",
                 message="Параметр voice не может быть пустым — передай имя голоса из [TTS] voices=...",
             )
+        if current_sender() == OPERATOR_SENDER:
+            return self._operator_voice(voice_clean)
 
         # Issue #1765 — опциональное переключение провайдера.
         # Валидируем параметр ДО валидации voice: если юзер указал
@@ -1293,23 +1303,9 @@ class SetVoiceTool(MCPTool):
                     data=outcome_data(VoiceOutcome("already_default", voice_clean, voice_clean, provider)),
                     message="Голос и так обычный: менять нечего.",
                 )
-        requested_provider, prov_err = _validate_provider(provider)
-        if prov_err == "provider_empty":
-            # Пустая строка — пользовательский «не указывать»; не ошибка.
-            requested_provider = None
-        elif prov_err == "provider_unknown":
-            return MCPToolResult(
-                success=False,
-                data={
-                    "error": "provider_unknown",
-                    "requested": provider,
-                    "supported": list(SUPPORTED_TTS_PROVIDERS),
-                },
-                message=(
-                    f"Провайдер '{provider}' не поддерживается. "
-                    f"Допустимые: {', '.join(SUPPORTED_TTS_PROVIDERS)}."
-                ),
-            )
+        requested_provider, refusal = _requested_provider(provider)
+        if refusal is not None:
+            return refusal
 
         # Активный провайдер — как в speak_text (фактический от tts_node
         # после фолбека, иначе mcp_server param tts_provider).
@@ -1344,6 +1340,35 @@ class SetVoiceTool(MCPTool):
             },
             message=_outcome_message(outcome),
         )
+
+
+def _requested_provider(provider: str):
+    """Параметр ``provider`` тула -> ``(провайдер или None, отказ или None)``: пустая строка — пользовательское «не
+    указывать», не ошибка; неизвестное имя — отказ ``provider_unknown`` (молча в активного не сбрасываем)."""
+    name, error = _validate_provider(provider)
+    if error == "provider_unknown":
+        return None, MCPToolResult(
+            success=False,
+            data={"error": "provider_unknown", "requested": provider, "supported": list(SUPPORTED_TTS_PROVIDERS)},
+            message=f"Провайдер '{provider}' не поддерживается. Допустимые: {', '.join(SUPPORTED_TTS_PROVIDERS)}.",
+        )
+    return (None if error else name), None
+
+
+def _operator_voice_request(node, voice: str) -> MCPToolResult:
+    """Голос ТАРС (голоса по агенту, слово владельца 15.12.2026): просьба владельцу голоса с ``agent=operator``.
+
+    Голос робота не меняется. «Обычный голос» у ТАРС - снять свой выбор (пустой голос): ТАРС снова говорит голосом
+    робота. Провайдера ТАРС не переключает - реплики у всех одной цепочкой, голос ищется у звучащего."""
+    asked = "" if voice.lower() == VOICE_DEFAULT_ARG else voice
+    outcome = voice_requests(node).request(asked, "", agent="operator")
+    provider = outcome.provider or _active_tts_provider(node)
+    return MCPToolResult(
+        success=outcome.status == "applied",
+        data={**outcome_data(outcome), "voice_requested": voice, "provider": provider, "agent": "operator",
+              "provider_switched": False, "available": voices_for(provider)},
+        message=_outcome_message(outcome),
+    )
 
 
 class SetTtsProviderTool(MCPTool):

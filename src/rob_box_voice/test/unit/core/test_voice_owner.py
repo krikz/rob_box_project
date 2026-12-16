@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-from rob_box_voice.core.voice_owner import VoiceOwner, read_state, write_state
+from rob_box_voice.core.voice_owner import (OPERATOR, OPERATOR_VOICE_CHANGED, VoiceOwner, agent_voice,
+                                            operator_voice_of, read_state, write_state)
 
 
 class _Node:
@@ -34,6 +35,7 @@ class _Node:
 
     def _apply_set_voice(self, param, display, provider, voice, source):
         self.voices[provider] = voice
+        setattr(self, param, voice)  # живой атрибут голоса провайдера, как у TTSNode
 
     def _publish_provider_state(self, reason, provider=None, voice=None):
         self.published.append((reason, provider, voice))
@@ -142,3 +144,83 @@ def test_bad_request_payload_is_rejected(tmp_path):
     owner, _, events = _owner(tmp_path)
     owner.on_request(SimpleNamespace(data="{broken"))
     assert events and events[0][4] in ("", "unknown_provider")
+
+
+# --- голос ТАРС (голоса по агенту, слово владельца 15.12.2026) -------------------------------------------------------
+
+
+def _robot_on(node, owner, voice="English_Jovialman"):
+    """Робот говорит голосом ``voice`` у MiniMax; узел знает своего владельца голоса (как ``TTSNode._voice_owner``)."""
+    node._voice_owner = owner
+    _request(owner, request_id="robot", voice=voice)
+
+
+def test_operator_voice_is_kept_apart_from_the_robot_voice(tmp_path):
+    owner, node, events = _owner(tmp_path)
+    _robot_on(node, owner)
+    _request(owner, request_id="t1", voice="Russian_ReliableMan", agent="operator")
+    assert node.voices == {"minimax": "English_Jovialman"}, "голос робота не трогаем"
+    assert events[-1] == ("t1", "Russian_ReliableMan", "Russian_ReliableMan", "minimax", "", OPERATOR)
+    assert operator_voice_of(node, "minimax") == "Russian_ReliableMan"
+    assert node.published[-1] == (OPERATOR_VOICE_CHANGED, "minimax", "English_Jovialman"), \
+        "в provider_state голос робота прежний - не голос провайдера по умолчанию"
+
+
+def test_operator_lines_sound_with_its_voice_only_at_the_same_provider(tmp_path):
+    owner, node, _ = _owner(tmp_path)
+    _robot_on(node, owner)
+    _request(owner, request_id="t1", voice="Весельчак", agent="operator")
+    assert agent_voice(node, OPERATOR) == "English_Jovialman"
+    assert agent_voice(node, "personality") == "", "реплики личности - голосом робота"
+    node.provider = "yandex"  # робот переехал на Яндекс: голос MiniMax у ТАРС там не звучит
+    assert agent_voice(node, OPERATOR) == ""
+
+
+def test_unknown_operator_voice_changes_nothing_and_says_what_sounds(tmp_path):
+    owner, node, events = _owner(tmp_path)
+    _robot_on(node, owner)
+    _request(owner, request_id="t2", voice="Терминатор", agent="operator")
+    assert owner.operator == {} and node.voices == {"minimax": "English_Jovialman"}
+    assert events[-1] == ("t2", "Терминатор", "English_Jovialman", "minimax", "voice_unavailable", OPERATOR)
+
+
+def test_operator_voice_of_another_provider_is_not_taken(tmp_path):
+    """Своей цепочки провайдеров у ТАРС нет: «Яндекс Антон» при звучащем MiniMax ТАРС взять не может."""
+    owner, node, events = _owner(tmp_path)
+    _robot_on(node, owner)
+    _request(owner, request_id="t3", voice="anton", provider="yandex", agent="operator")
+    assert owner.operator == {} and node.provider_switches == []
+    assert events[-1][4:] == ("voice_unavailable", OPERATOR)
+
+
+def test_empty_operator_voice_returns_tars_to_the_robot_voice(tmp_path):
+    owner, node, events = _owner(tmp_path)
+    _robot_on(node, owner)
+    _request(owner, request_id="t1", voice="Russian_ReliableMan", agent="operator")
+    _request(owner, request_id="t4", voice="", agent="operator")
+    assert owner.operator == {} and agent_voice(node, OPERATOR) == ""
+    assert events[-1] == ("t4", "", "English_Jovialman", "minimax", "", OPERATOR)
+
+
+def test_both_choices_survive_restart_in_one_file(tmp_path):
+    owner, node, _ = _owner(tmp_path)
+    _robot_on(node, owner)
+    _request(owner, request_id="t1", voice="Russian_ReliableMan", agent="operator")
+    _request(owner, request_id="r2", voice="female-shaonv")  # смена голоса робота выбор ТАРС не стирает
+    saved = read_state(str(tmp_path / "tts_voice_state.json"))
+    assert saved["applied"] == "female-shaonv" and saved["operator"]["applied"] == "Russian_ReliableMan"
+    fresh_node = _Node()
+    fresh, _, _ = _owner(tmp_path, fresh_node)
+    fresh.restore()
+    assert fresh_node.voices == {"minimax": "female-shaonv"}
+    assert fresh.operator_voice("minimax") == "Russian_ReliableMan"
+    assert fresh.state == {"provider": "minimax", "requested": "female-shaonv", "applied": "female-shaonv"}
+
+
+def test_old_state_file_without_operator_restores_as_before(tmp_path):
+    write_state(str(tmp_path / "tts_voice_state.json"),
+                {"provider": "minimax", "requested": "x", "applied": "Russian_ReliableMan"})
+    node = _Node()
+    owner, _, _ = _owner(tmp_path, node)
+    owner.restore()
+    assert node.voices == {"minimax": "Russian_ReliableMan"} and owner.operator == {}

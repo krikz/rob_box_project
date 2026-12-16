@@ -9,7 +9,7 @@
 
 Срабатывание — как у тулов навигации (#4456): отмена цели ``controller_server`` через
 ``/follow_path/_action/cancel_goal`` (по ``goal_id``) и нулевой ``Twist`` от имени Nav2 — в ``/cmd_vel``, а когда
-в цепочке сглаживатель Nav2, на его вход (``rob_box_core.follow_path_halt.HaltTwist``, #5455).
+в цепочке сглаживатель Nav2, на его вход (``rob_box_nav_common.follow_path_halt.HaltTwist``, #5455).
 Каждое срабатывание пишется в журнал с ``goal_id`` и временем.
 Выход по SIGTERM (``docker stop``) — чистый: нода запускается без ``ros2 run`` и сама ловит SIGTERM.
 
@@ -28,7 +28,7 @@ from geometry_msgs.msg import Twist
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
-from rob_box_core.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, HaltTwist
+from rob_box_nav_common.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, HaltTwist
 from rob_box_teleop import followpath_orphan as fo
 from rob_box_teleop.localization_guard_runner import LocalizationGuardRunner
 from rob_box_teleop.yaw_at_goal_node import YawAtGoal

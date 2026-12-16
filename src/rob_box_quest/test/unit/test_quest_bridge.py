@@ -1114,3 +1114,69 @@ def test_relay_teleop_heartbeat_publishes_one_message_per_call():
         import sys as _sys
 
         _sys.modules.pop("rob_box_supervisor_msgs.msg", None)
+
+
+# issue #5827 (ядро 0.7.84): голос ТАРС и голос личности раздельно — голос ТАРС из provider_state, агент в запросе.
+_VOICES_5827 = {
+    "provider": "yandex",
+    "voice": "alena",
+    "default_voice": "anton",
+    "voices": [{"voice_id": "alena"}, {"voice_id": "filipp"}],
+    "ts": 1.0,
+}
+
+
+def test_bridge_takes_operator_voice_from_provider_state_and_sends_agent() -> None:
+    bridge, svp, _ = _make_voice_picker_bridge()
+    bridge.on_provider_state_message(_string_msg(json.dumps({"provider": "yandex", "voice": "alena"})))
+    bridge.on_voices_message(_string_msg(json.dumps(_VOICES_5827)))
+    assert "operator_voice" not in bridge.list_voices_snapshot()
+    bridge.on_provider_state_message(
+        _string_msg(json.dumps({"provider": "yandex", "voice": "alena", "operator_voice": None}))
+    )
+    assert bridge.list_voices_snapshot()["operator_voice"] == ""
+    bridge.on_provider_state_message(
+        _string_msg(json.dumps({"provider": "yandex", "voice": "alena", "operator_voice": "filipp"}))
+    )
+    assert bridge.list_voices_snapshot()["operator_voice"] == "filipp"
+    ok, applied, reason, _ = bridge.set_voice("filipp", None, "operator")
+    assert (ok, applied, reason) == (True, "filipp", None)
+    assert json.loads(svp.published[-1])["agent"] == "operator"
+    bridge.set_voice("alena", None)
+    assert "agent" not in json.loads(svp.published[-1])
+
+
+def test_bridge_active_voice_is_robot_voice_after_tars_reply() -> None:
+    """После реплики ТАРС своим голосом ``provider_state.voice`` — голос ТАРС: личности консоль берёт ``robot_voice``."""
+    bridge, _svp, _ = _make_voice_picker_bridge()
+    bridge.on_voices_message(_string_msg(json.dumps(_VOICES_5827)))
+    bridge.on_provider_state_message(
+        _string_msg(
+            json.dumps(
+                {
+                    "provider": "yandex",
+                    "voice": "filipp",
+                    "robot_voice": "alena",
+                    "operator_voice": "filipp",
+                    "reason": "synthesis_ok",
+                }
+            )
+        )
+    )
+    snapshot = bridge.list_voices_snapshot()
+    assert snapshot["active_voice"] == "alena"
+    assert snapshot["operator_voice"] == "filipp"
+
+
+def test_bridge_knows_agent_voices_from_latched_voices_after_restart() -> None:
+    """Перезапуск консоли: ``provider_state`` не защёлкнута, голоса агентов — из защёлкнутой ``/voice/tts/voices``."""
+    bridge, _svp, _ = _make_voice_picker_bridge()
+    bridge.on_voices_message(
+        _string_msg(json.dumps({**_VOICES_5827, "robot_voice": "alena", "operator_voice": "filipp", "voice": "filipp"}))
+    )
+    snapshot = bridge.list_voices_snapshot()
+    assert snapshot["active_voice"] == "alena"
+    assert snapshot["operator_voice"] == "filipp"
+    # Старый робот: в списке ключа нет — знание из provider_state не стирается.
+    bridge.on_voices_message(_string_msg(json.dumps(_VOICES_5827)))
+    assert bridge.list_voices_snapshot()["operator_voice"] == "filipp"

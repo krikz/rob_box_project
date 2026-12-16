@@ -465,6 +465,7 @@ Patched-launch с новым скриптом отличается от того
 | RGBD/OptimizeMaxError | 5.0 (явный) | 5.0 | явный |
 | **RGBD/ProximityBySpace** | true (по умолч.) | false | **true**. Без камер это единственный способ привязать позу к карте: петли rtabmap ищет по визуальным словам, а их нет. В HIL при false — 0 связей proximity, поправка карты 0 (ниже) |
 | RGBD/ProximityPathMaxNeighbors | 10 | 10 | по умолчанию |
+| **RGBD/ProximityMaxPaths** | 3 (по умолч.) | — | **1** (добавлено 16.12, #5307). Езда в mapping по уже снятому (HIL Depot, второй проход, 512 → 1019 узлов): обновление 172 мс против 1067 мс, промахи такта контроллера 6.9 % против 19.6 %, точность против истины та же — `docs/research/2026-12-09-nav-operating-envelope.md` §3.2 |
 | Reg/Force3DoF | rtabmap true (явный), icp_odometry false (по умолч.) | true | как есть: одометрия по 2D-скану, проверена в HIL |
 | Reg/Strategy | 1 (явный) | 1 | явный |
 

@@ -10,10 +10,7 @@
 // Что вместо стен:
 //   * купол неба — тёмный зенит и слабое свечение у горизонта;
 //   * звёзды — редкие точки выше горизонта (вид «stars» и «blackhole»);
-//   * чёрная дыра вдалеке (вид «blackhole», по умолчанию; владелец 13.12.2026:
-//     «нравится идея с чёрной дырой вдалеке, типа Гаргантюа»): чёрная тень,
-//     светлое кольцо линзы вокруг неё и полоса аккреционного диска поперёк —
-//     справа за плечом оператора, над горизонтом;
+//   * чёрная дыра — тень и линзированный диск за спиной оператора (#5784);
 //   * палуба — тёмный диск до горизонта, в дымке уходит в цвет горизонта;
 //   * сетка палубы — метр на метр у ног, гаснет к 10 м.
 //
@@ -23,16 +20,17 @@
 //   * предметов в пределах карты: карта едет под оператором, а мостик стоит;
 //     неподвижный столб посреди карты читался бы препятствием.
 //
-// Всё процедурно: цвет на вершину, без текстур и без новых GLB — до шести
+// Всё процедурно, без текстур и без новых GLB — до пяти
 // draw-вызовов вместо двух у оболочки со стенами, заливок текстур нет.
 
 import * as THREE from "three";
+import { encoded, latitudeDeg, rows } from "virtual:kerr-disk";
 
 /**
  * Вид окружения:
  *   «void»  — открытая палуба, небо без звёзд;
  *   «stars» — то же со звёздами;
- *   «blackhole» — звёзды и чёрная дыра вдалеке;
+ *   «blackhole» — звёзды и чёрная дыра;
  *   «room»  — прежняя комната со стенами (для сравнения).
  */
 export type BridgeSurroundings = "void" | "stars" | "blackhole" | "room";
@@ -62,11 +60,7 @@ export const SKY_COLORS = {
   horizon: 0x0f2a38,
   deck: 0x14181f,
   gridLine: 0x39424d,
-  star: 0xcfe6ff,
-  // Свечение у чёрной дыры: от белого накала у кольца к тёмно-рыжему по краю — тёплое пятно на холодном небе.
-  holeGlowCore: 0xfff0d2,
-  holeGlowWarm: 0xff9a3a,
-  holeGlowDeep: 0x8a2c08
+  star: 0xcfe6ff
 } as const;
 
 /** Насколько высоко поднимается свечение горизонта, градусы (спад по Гауссу). */
@@ -129,70 +123,15 @@ export function starField(count: number, seed = 5663): Star[] {
   return stars;
 }
 
-/**
- * Чёрная дыра вдалеке: где висит и как велика. Справа за плечом оператора — в рабочей зоне (экран, пульты, карта
- * под ногами) её нет, она видна, когда оператор оглядывается. Вся целиком над горизонтом и над поясом без звёзд.
- */
+/** В просвете за спиной оператора, между боковыми панелями и потолочным экраном. */
 export const BLACK_HOLE = {
-  azimuthDeg: 128,
-  elevationDeg: 16,
-  /** Угловой радиус тени, градусы. Диск тянется на `diskOuterRadii` таких радиусов в стороны. */
-  shadowRadiusDeg: 2.6,
-  distanceM: 100,
-  /** Наклон диска к горизонту, градусы. */
-  tiltDeg: 13,
-  /** Диск виден почти с ребра: во столько раз он сплющен по вертикали. */
-  diskFlatten: 0.085
+  azimuthDeg: 179,
+  elevationDeg: 21.8,
+  shadowRadiusDeg: 13.1,
+  distanceM: 68,
+  latitudeDeg,
+  rollDeg: 8
 } as const;
-
-/** Ступень яркости: радиус в радиусах тени и яркость 0…1 на нём. Между ступенями — линейно. */
-export interface GlowStop {
-  radius: number;
-  level: number;
-}
-
-/**
- * Кольцо линзы — свет дальней стороны диска, обогнувший дыру: ярче всего вплотную к тени, наружу гаснет в ноль.
- * Полуширина яркой части — десятая радиуса тени: в шлеме это около 6 пикселей, не линия в один пиксель.
- */
-export const LENS_RING_STOPS: readonly GlowStop[] = [
-  { radius: 0.94, level: 0 },
-  { radius: 1.0, level: 0.6 },
-  { radius: 1.07, level: 1 },
-  { radius: 1.2, level: 0.5 },
-  { radius: 1.5, level: 0.16 },
-  { radius: 2.0, level: 0 }
-];
-
-/** Аккреционный диск: слабый перед самой тенью, ярче всего у её края, к внешнему краю гаснет в ноль. */
-export const ACCRETION_DISK_STOPS: readonly GlowStop[] = [
-  { radius: 0.02, level: 0.55 },
-  { radius: 1.1, level: 0.85 },
-  { radius: 1.6, level: 1 },
-  { radius: 2.5, level: 0.5 },
-  { radius: 3.4, level: 0.16 },
-  { radius: 4.2, level: 0 }
-];
-
-/** Яркость кольца линзы по углу (0 — вправо, π/2 — вверх): дуга над тенью ярче дуги под ней. */
-export function lensRingAngular(thetaRad: number): number {
-  return 0.62 + 0.38 * Math.sin(thetaRad);
-}
-
-/** Яркость диска по углу: сторона, что летит к наблюдателю (левая), ярче уходящей — как у настоящего диска. */
-export function accretionDiskAngular(thetaRad: number): number {
-  return 0.72 - 0.28 * Math.cos(thetaRad);
-}
-
-/** Цвет свечения по яркости 0…1: тёмно-рыжий → оранжевый → почти белый, и в ноль — в чёрный (свет складывается). */
-export function holeGlowColor(level: number): THREE.Color {
-  const k = Math.min(1, Math.max(0, level));
-  const deep = new THREE.Color(SKY_COLORS.holeGlowDeep);
-  const warm = new THREE.Color(SKY_COLORS.holeGlowWarm);
-  const core = new THREE.Color(SKY_COLORS.holeGlowCore);
-  const hue = k < 0.5 ? mix(deep, warm, k / 0.5) : mix(warm, core, (k - 0.5) / 0.5);
-  return hue.multiplyScalar(k);
-}
 
 function createSkyDome(): THREE.Mesh {
   const geometry = new THREE.SphereGeometry(SKY_RADIUS_M, 32, 24);
@@ -250,104 +189,160 @@ function createStars(count: number): THREE.Points {
   return points;
 }
 
-/**
- * Лента вокруг центра: кольца по ступеням яркости, цвет на вершину. `flatten` сплющивает ленту по вертикали
- * (диск с ребра). Вершины и индексы дописываются в общие массивы — кольцо линзы и диск рисуются одним вызовом.
- */
-function appendGlowBand(
-  positions: number[],
-  colors: number[],
-  indices: number[],
-  stops: readonly GlowStop[],
-  angular: (thetaRad: number) => number,
-  shadowRadius: number,
-  flatten: number,
-  segments = 96
-): void {
-  const base = positions.length / 3;
-  const rings = stops.length;
-  for (let step = 0; step <= segments; step += 1) {
-    const theta = (step / segments) * 2 * Math.PI;
-    const weight = angular(theta);
-    for (const stop of stops) {
-      const r = stop.radius * shadowRadius;
-      positions.push(r * Math.cos(theta), r * Math.sin(theta) * flatten, 0);
-      const color = holeGlowColor(stop.level * weight);
-      colors.push(color.r, color.g, color.b);
-    }
+function phase(ms: number, period: number): number {
+  return ((ms % period) / period) * 2 * Math.PI;
+}
+
+/** Два периода обращения и мягкая пульсация. Отсчёт от монотонных часов, без накопления ошибки. */
+export function blackHoleMotion(nowMs: number, out = new THREE.Vector3()): THREE.Vector3 {
+  return out.set(phase(nowMs, 30000), phase(nowMs, 70000), 1 + 0.04 * Math.sin(phase(nowMs, 21000)));
+}
+
+/** +1 — взгляд сверху утром, 0 — с ребра в полдень, −1 — снизу вечером. Часы Москвы (UTC+3). */
+export function diskView(unixMs: number): number {
+  return Math.sin(phase(unixMs + 3 * 3600000, 86400000));
+}
+
+// Три ракурса рассчитаны заранее. Смешиваем интенсивности и красное смещение в вершинах.
+// Целые угловые гармоники не дают скачка на шве и при переходе через 2π.
+const glowVertex = `
+  uniform vec3 orbit;
+  uniform float view;
+  attribute vec3 above;
+  attribute vec3 edge;
+  attribute vec3 below;
+  attribute vec4 flow;
+  attribute vec4 phase0;
+  attribute float height;
+  varying vec4 light;
+  void main() {
+    vec3 ray = mix(edge, view > 0.0 ? above : below, abs(view));
+    float belt = flow.x;
+    float d = flow.y;
+    float r = ray.y;
+    vec4 wave = sin(phase0 - orbit.xyxy * vec4(3.0, 2.0, 3.0, 2.0));
+    float arc = mix(wave.x, wave.y, smoothstep(5.5, 12.0, r));
+    float wind = mix(wave.z, wave.w, smoothstep(1.0, 4.0, d));
+    float heat = 1.0 + flow.w * mix(0.52 * wind, 0.42 * arc, belt);
+    float y = height;
+    float e = ray.x * 9800.0 * heat * heat * orbit.z;
+    float halo = max(0.0, d - 1.22);
+    e *= mix(1.0, exp(-25.0 * halo * halo), 1.0 - exp(-7.0*y*y));
+    float g = clamp(ray.z, 0.45, 1.4);
+    vec3 rgb = vec3(6.5, 1.16*g, 0.28*g*g) * e;
+    rgb = mix(rgb, vec3(7.0, 5.0, 3.2)*e, smoothstep(0.15, 0.55, abs(y)) * (1.0 - smoothstep(0.0, 0.026, abs(d-1.014))));
+    rgb = rgb / (1.0 + rgb);
+    light = vec4(rgb, max(flow.z, min(1.0, e * 4.0)));
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
-  for (let step = 0; step < segments; step += 1) {
-    for (let ring = 0; ring < rings - 1; ring += 1) {
-      const a = base + step * rings + ring;
-      const b = a + rings;
-      indices.push(a, b, a + 1, b, b + 1, a + 1);
-    }
+`;
+
+const glowFragment = `
+  varying vec4 light;
+  void main() {
+    gl_FragColor = light;
+    #include <colorspace_fragment>
+  }
+`;
+
+/** Соединяем соседние лучи. Ближе к полюсам ряд короче, край заканчивается веером. */
+function connectRows(indices: number[], left: number[], right: number[]): void {
+  for (let i = 1; i < Math.max(left.length, right.length); i++) {
+    const a = left[Math.min(i - 1, left.length - 1)];
+    const b = right[Math.min(i - 1, right.length - 1)];
+    const c = left[Math.min(i, left.length - 1)];
+    const d = right[Math.min(i, right.length - 1)];
+    if (a !== c) indices.push(a, c, d, a + 1, d + 1, c + 1);
+    if (b !== d && i > 1) indices.push(a, d, b, a + 1, b + 1, d + 1);
   }
 }
 
-/** Чёрная дыра: тень и свечение на плоскости, повёрнутой к оператору. */
-function createBlackHole(): THREE.Group {
-  const rad = Math.PI / 180;
-  const azimuth = BLACK_HOLE.azimuthDeg * rad;
-  const elevation = BLACK_HOLE.elevationDeg * rad;
-  const center = new THREE.Vector3(
-    Math.cos(elevation) * Math.sin(azimuth),
-    Math.sin(elevation),
-    -Math.cos(elevation) * Math.cos(azimuth)
-  ).multiplyScalar(BLACK_HOLE.distanceM);
-  const shadowRadius = BLACK_HOLE.distanceM * Math.tan(BLACK_HOLE.shadowRadiusDeg * rad);
+/** Трассировка выполнена при сборке. Декодируем только в окружении blackhole. */
+let cachedRays: Float32Array | undefined;
+function diskRays(): Float32Array {
+  if (!cachedRays) {
+    const data = atob(encoded);
+    const bytes = new Uint8Array(data.length);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = data.charCodeAt(i);
+    cachedRays = new Float32Array(bytes.buffer);
+  }
+  return cachedRays;
+}
 
-  const shadowGeometry = new THREE.CircleGeometry(shadowRadius, 64);
-  shadowGeometry.deleteAttribute("uv");
-  shadowGeometry.deleteAttribute("normal");
-  // transparent: three.js рисует непрозрачное раньше прозрачного при любом renderOrder, а звёзды — прозрачные
-  // (складываются с небом). Непрозрачная тень легла бы под них, и звёзды светили бы сквозь дыру.
-  const shadow = new THREE.Mesh(
-    shadowGeometry,
-    new THREE.MeshBasicMaterial({
-      color: 0x000000,
-      fog: false,
-      toneMapped: false,
-      depthWrite: false,
-      transparent: true
-    })
-  );
-  shadow.name = "bridge_blackhole_shadow";
-  shadow.renderOrder = -8; // после звёзд (-9): за тенью звёзд нет
-  shadow.frustumCulled = false;
-
-  const positions: number[] = [];
-  const colors: number[] = [];
+/** Парные вершины верхней и нижней половины. У нижней меняются местами ракурсы ±широты. */
+function diskGeometry(): THREE.BufferGeometry {
+  const rays = diskRays();
+  const vertexCount = rows.reduce((sum, n) => sum + 2 * n, 0);
+  const buffer = (size: number) => new THREE.BufferAttribute(new Float32Array(vertexCount * size), size);
+  const position = buffer(3), flow = buffer(4), phase0 = buffer(4), height = buffer(1);
+  const edge = buffer(3), above = buffer(3), below = buffer(3);
   const indices: number[] = [];
-  appendGlowBand(positions, colors, indices, LENS_RING_STOPS, lensRingAngular, shadowRadius, 1);
-  appendGlowBand(positions, colors, indices, ACCRETION_DISK_STOPS, accretionDiskAngular, shadowRadius, BLACK_HOLE.diskFlatten);
-  const glowGeometry = new THREE.BufferGeometry();
-  glowGeometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(positions), 3));
-  glowGeometry.setAttribute("color", new THREE.BufferAttribute(new Float32Array(colors), 3));
-  glowGeometry.setIndex(indices);
-  const glow = new THREE.Mesh(
-    glowGeometry,
-    new THREE.MeshBasicMaterial({
-      vertexColors: true,
-      fog: false,
-      toneMapped: false,
-      depthWrite: false,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide
-    })
-  );
-  glow.name = "bridge_blackhole_glow";
-  glow.renderOrder = -7; // свет складывается с небом и ложится поверх тени: полоса диска идёт перед дырой
-  glow.frustumCulled = false;
+  const scale = THREE.MathUtils.degToRad(BLACK_HOLE.shadowRadiusDeg) / Math.sqrt(27);
+  const distance = BLACK_HOLE.distanceM;
 
+  let offset = 0, index = 0;
+  let previous: number[] = [];
+  for (const count of rows) {
+    const row: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const x = rays[offset++], y = rays[offset++], d = rays[offset++];
+      const a = index, b = index + 1;
+      index += 2;
+      row.push(a);
+      const azimuth = x * scale, elevation = y * scale;
+      const horizontal = distance * Math.cos(elevation);
+      const dx = horizontal * Math.sin(azimuth), dy = distance * Math.sin(elevation);
+      const dz = distance - horizontal * Math.cos(azimuth);
+      position.setXYZ(a, dx, dy, dz).setXYZ(b, dx, -dy, dz);
+
+      // По дугам газ идёт по углу, у горизонта — поперёк экрана. На периферии растягиваем волны.
+      const theta = Math.atan2(y, x);
+      const u = Math.cos(theta) * d / (1 + 0.22 * d), v = Math.sin(theta) * d;
+      const bend = 2.2 * Math.min(d, 1.9);
+      phase0.setXYZW(a, 3 * theta + bend, 2 * theta - bend, 1.6 * u + v, 1.3 * u - v);
+      phase0.setXYZW(b, -3 * theta + bend, -2 * theta - bend, 1.6 * u - v, 1.3 * u + v);
+      height.setX(a, v).setX(b, -v);
+      const contrast = THREE.MathUtils.smoothstep(d, 1.04, 1.32);
+      const belt = THREE.MathUtils.smoothstep(v, 0.10, 0.60) * (1 - THREE.MathUtils.smoothstep(d, 1.48, 1.94));
+      flow.setXYZW(a, belt, d, d <= 1 ? 1 : 0, contrast).copyAt(b, flow, a);
+
+      edge.setXYZ(a, rays[offset++], rays[offset++], rays[offset++]).copyAt(b, edge, a);
+      above.setXYZ(a, rays[offset++], rays[offset++], rays[offset++]);
+      below.setXYZ(a, rays[offset++], rays[offset++], rays[offset++]);
+      above.copyAt(b, below, a);
+      below.copyAt(b, above, a);
+    }
+    if (previous.length) connectRows(indices, previous, row);
+    previous = row;
+  }
+  const geometry = new THREE.BufferGeometry();
+  for (const [name, data] of Object.entries({ position, flow, edge, above, below, phase0, height })) {
+    geometry.setAttribute(name, data);
+  }
+  geometry.setIndex(indices);
+  return geometry;
+}
+
+function createBlackHole(orbit: THREE.Vector3, view: THREE.IUniform<number>): THREE.Group {
+  const azimuth = THREE.MathUtils.degToRad(BLACK_HOLE.azimuthDeg);
+  const elevation = THREE.MathUtils.degToRad(BLACK_HOLE.elevationDeg);
   const hole = new THREE.Group();
   hole.name = "bridge_blackhole";
-  hole.add(shadow, glow);
-  hole.position.copy(center);
-  // Плоскость смотрит на оператора; затем диск наклонён к горизонту.
-  hole.lookAt(0, 0, 0);
-  hole.rotateZ(BLACK_HOLE.tiltDeg * rad);
+  hole.position.setFromSphericalCoords(BLACK_HOLE.distanceM, Math.PI / 2 - elevation, Math.PI - azimuth);
+  hole.rotation.set(elevation, -azimuth, THREE.MathUtils.degToRad(BLACK_HOLE.rollDeg * view.value), "YXZ");
+  const material = new THREE.ShaderMaterial({
+    uniforms: { orbit: { value: orbit }, view },
+    vertexShader: glowVertex,
+    fragmentShader: glowFragment,
+    toneMapped: false,
+    depthWrite: false,
+    transparent: true,
+    premultipliedAlpha: true
+  });
+  const glow = new THREE.Mesh(diskGeometry(), material);
+  glow.name = "bridge_blackhole_glow";
+  glow.renderOrder = -8; // после звёзд (-9), тень закрывает звёзды в том же проходе
+  hole.add(glow);
   return hole;
 }
 
@@ -411,6 +406,7 @@ export interface BridgeBackdropHandle {
   object: THREE.Group;
   /** Цвет дымки сцены и фона: цвет горизонта. */
   fogColor: number;
+  tick(nowMs: number, unixMs?: number): void;
   dispose(): void;
 }
 
@@ -423,10 +419,19 @@ export function createBridgeBackdrop(kind: Exclude<BridgeSurroundings, "room">):
   object.name = "bridge_backdrop";
   object.add(createSkyDome(), createDeck(), createDeckGrid());
   if (kind === "stars" || kind === "blackhole") object.add(createStars(STAR_COUNT));
-  if (kind === "blackhole") object.add(createBlackHole());
+  const orbit = kind === "blackhole" ? blackHoleMotion(0) : null;
+  const view = { value: diskView(Date.now()) };
+  const hole = orbit && createBlackHole(orbit, view);
+  if (hole) object.add(hole);
   return {
     object,
     fogColor: SKY_COLORS.horizon,
+    tick(nowMs, unixMs) {
+      if (!orbit || !hole) return;
+      blackHoleMotion(nowMs, orbit);
+      view.value = diskView(unixMs ?? Date.now());
+      hole.rotation.z = THREE.MathUtils.degToRad(BLACK_HOLE.rollDeg * view.value);
+    },
     dispose(): void {
       object.traverse((child) => {
         const mesh = child as THREE.Mesh;

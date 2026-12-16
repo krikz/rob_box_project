@@ -2,11 +2,16 @@
 
 Чистая логика без ROS: собирает то, что quest_node реально слышит в графе
 (``/voice/music/state``, ``/voice/speaker/result``, ``/voice/tts/provider_state``,
-``/voice/llm_status``, ``/voice/wake_words``), в событие ``tars_status`` и решает, пора ли его слать (троттлинг).
+``/voice/llm_status``, ``/voice/wake_words``, ``/avatar/alone_mode``), в событие ``tars_status`` и решает, пора ли его
+слать (троттлинг).
 
 Правило ADR-0018: нет источника — нет ключа в событии, клиент рисует прочерк.
 llm и wake приходят latched-топиками dialog_node (Ш3б); пока их никто не
 опубликовал (нода не стартовала), ключей нет.
+
+Режим «наедине» (#5972): ``/avatar/alone_mode`` — защёлкнутая тема супервизора ``{"on", "until", "ts"}``
+(секунды unix платы Sound). Включён — в событии ``alone: true`` и ``alone_until_ms``; выключен или не слышали —
+ключей нет.
 """
 
 from __future__ import annotations
@@ -56,6 +61,15 @@ def format_wake(payload: Any) -> Optional[str]:
     return ", ".join(words) if words else None
 
 
+def parse_alone_mode(payload: Any) -> Optional[tuple[bool, Optional[int]]]:
+    """``/avatar/alone_mode`` → (включён ли, до какого момента в мс unix); не тот формат — None."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("on"), bool):
+        return None
+    until = payload.get("until")
+    until_ms = int(until * 1000) if isinstance(until, (int, float)) and not isinstance(until, bool) else None
+    return payload["on"], until_ms
+
+
 class TarsStatusAggregator:
     """Копит сигналы и отдаёт ``tars_status`` с троттлингом."""
 
@@ -66,6 +80,8 @@ class TarsStatusAggregator:
         self._wake: Optional[str] = None
         self._nearby: Optional[str] = None
         self._nearby_at: float = 0.0
+        self._alone_until_ms: Optional[int] = None
+        self._alone = False
         self._last_sent: Optional[dict[str, Any]] = None
         self._last_sent_at: float = 0.0
 
@@ -88,6 +104,13 @@ class TarsStatusAggregator:
         value = format_wake(payload)
         if value:
             self._wake = value
+
+    def note_alone_mode(self, payload: Any) -> None:
+        """``/avatar/alone_mode``: ``{on, until, ts}`` (latched, издаётся только на смену)."""
+        parsed = parse_alone_mode(payload)
+        if parsed is None:
+            return
+        self._alone, self._alone_until_ms = parsed
 
     def note_speaker(self, payload: Any, now: float) -> None:
         """``/voice/speaker/result``: узнанный по голосу человек.
@@ -128,6 +151,10 @@ class TarsStatusAggregator:
             snap["topic"] = topic
         if self._nearby and now - self._nearby_at <= NEARBY_TTL_S:
             snap["nearby"] = self._nearby
+        if self._alone:
+            snap["alone"] = True
+            if self._alone_until_ms is not None:
+                snap["alone_until_ms"] = self._alone_until_ms
         return snap
 
     def _should_send(self, snap: dict[str, Any], now: float) -> bool:
@@ -187,6 +214,10 @@ class TarsStatusRelay:
     def on_wake_words(self, msg: Any) -> None:
         """Колбэк ``/voice/wake_words``."""
         self._agg.note_wake(self._parse(msg))
+
+    def on_alone_mode(self, msg: Any) -> None:
+        """Колбэк ``/avatar/alone_mode`` (режим «наедине», #5972)."""
+        self._agg.note_alone_mode(self._parse(msg))
 
     def on_speaker_result(self, msg: Any) -> None:
         """Колбэк ``/voice/speaker/result`` (``SpeakerResult``, ADR-0150 PR-2)."""

@@ -87,6 +87,7 @@ from typing import (Any, Awaitable, Callable, Collection, Dict, FrozenSet, Itera
 from rob_box_core.speaker_wire import NAME_CONFIRMED
 from rob_box_core.tool_catalog import get_tool
 from rob_box_core.utterance import Sink, Utterance
+from rob_box_dialog import alone
 from rob_box_dialog import counting
 from rob_box_dialog import fact_dictation
 from rob_box_dialog import face_group
@@ -889,6 +890,8 @@ def tier1_phrase(command: Tier1Command, results: Sequence[ActionResult],
     (:func:`voice_phrase`), тул голоса не говорит."""
     if command.kind == kn.REPEAT_KIND:
         return repeat_phrase(last_spoken)
+    if command.kind in kn.ALONE_PHRASES:  # «наедине» вкл/выкл (#5972): фраза кода
+        return phrases.text(kn.ALONE_PHRASES[command.kind])
     if command.kind == "new_session":
         return pick(kn.NEW_SESSION_PHRASE)
     if command.kind == kn.PROSODY_NORMAL_KIND:
@@ -1304,13 +1307,21 @@ def considered(engine: "TurnEngine", turn: "_Turn", cmd: Command, last: bool) ->
 def unconfirmed_by_model(log: Any, turn: "_Turn", cmd: Command) -> Command:
     """Вызовы МОДЕЛИ тулов с вопросом (``knowledge.TOOL_QUESTIONS``) идут без ключей подтверждения
     (``ToolQuestion.confirm``): «да» человека не заменить словом модели, тул обязан спросить. Подтверждённый вызов
-    приходит только через ``tool_ask`` (``Asked.confirmed()``, код) и сюда не попадает. Решает таблица, не имена."""
+    приходит только через ``tool_ask`` (``Asked.confirmed()``, код) и сюда не попадает. Решает таблица, не имена.
+    Исключение - слова самого человека в этой реплике (``ToolQuestion.direct``: «сразу отправь» задания личности,
+    rob_box_project#5917): подтвердил он, ключи остаются."""
     confirm_keys: dict = {}
+    direct: dict = {}
     for (tool, _), question in kn.TOOL_QUESTIONS.items():
         confirm_keys.setdefault(tool, set()).update(question.confirm)
+        direct.setdefault(tool, set()).update(question.direct)
+    said = (getattr(turn, "text", "") or "").lower().replace("ё", "е")
     fixed, changed = [], False
     for call in cmd.actions:
         keys = confirm_keys.get(call.tool, set()) & set(call.args)
+        if keys and any(phrase in said for phrase in direct.get(call.tool, ())):
+            log.info(f"{LOG_MARK} confirm оставлен: {call.tool} - человек сам сказал отправить сразу turn={turn.turn_id}")
+            keys = set()
         if keys:
             log.warning(f"{LOG_MARK} confirm от модели снят: {call.tool} {sorted(keys)} turn={turn.turn_id}")
             call = replace(call, args=MappingProxyType({k: v for k, v in call.args.items() if k not in keys}))
@@ -2984,6 +2995,7 @@ class TurnEngine:
         if reset_if_idle(self.session, self.log, self._window, self._clock(), self._log):  # #4258
             face_group.dropped(self)  # ночь стирает и id лиц, не только журнал (#4694)
         self._window.touch(self._clock())
+        alone.touch(self.session)  # «наедине»: адресованная реплика продлевает режим (#5972)
         speaker, snap, view = pickup_parts(addressed, self.session.snapshot, self._warm_voices())  # права - у автора
         turn = _Turn(self._new_id(), snap.epoch, addressed.text.strip(), addressed.source,
                      TurnDeadline(self._deadline_s, clock=self._clock), pickup=addressed.pickup,
@@ -3044,6 +3056,7 @@ class TurnEngine:
             self.log.reset()
             face_group.dropped(self)  # «их» новой сессии — не лица прошлой (#4694)
             turn.epoch = self.session.snapshot.epoch  # сам ход — в новой сессии: его подтверждение не «устарело»
+        alone.apply(self.session, command.kind)  # «наедине» вкл/выкл (#5972); другие виды не трогает
         self.log.mark(turn.turn_id, kn.WINDOW_SILENCE_MARKS.get(command.kind, ""))  # тишина вкл/выкл без слов
         results = await self._execute(turn, actions, snap)
         turn.expression = tier1_face(command, results, turn.text)  # очередь показа красит итог done

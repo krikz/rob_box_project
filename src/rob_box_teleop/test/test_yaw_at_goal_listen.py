@@ -19,8 +19,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from rob_box_core.follow_path_halt import YAW_AT_GOAL_CMD_VEL_TOPIC
-from rob_box_core.message_gate import MessageGate
+from rob_box_nav_common.follow_path_halt import YAW_AT_GOAL_CMD_VEL_TOPIC
+from rob_box_nav_common.message_gate import MessageGate
 from rob_box_teleop import followpath_orphan as fo
 from rob_box_teleop import yaw_at_goal as yag
 from rob_box_teleop.followpath_watchdog_node import FOLLOW_STATUS_TOPIC, PARENT_STATUS_TOPICS, FollowPathWatchdogNode

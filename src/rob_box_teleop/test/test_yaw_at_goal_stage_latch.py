@@ -198,7 +198,7 @@ def test_release_publishes_exactly_one_zero(node_params, hard):
     Команда уже стоит (ограничители на нуле) — спуску идти некуда, и обычное снятие, и снятие оборванной
     поездки (``hard``, #5482) дают один ноль. Спуск с ненулевой команды — test_yaw_at_goal_drive_ramp.py.
     """
-    from rob_box_core.follow_path_halt import YAW_AT_GOAL_CMD_VEL_TOPIC as topic
+    from rob_box_nav_common.follow_path_halt import YAW_AT_GOAL_CMD_VEL_TOPIC as topic
     from rob_box_teleop.followpath_watchdog_node import FollowPathWatchdogNode
 
     node_params["nav2_params_file"] = str(

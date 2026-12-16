@@ -132,7 +132,10 @@ def test_stop_in_chat_is_tier1_without_llm_and_stops_motion():
 
 def test_tier1_groups_cover_every_grammar_kind_and_follow_agent_specs():
     assert set(TIER1_GROUPS) == set(kn.TIER1_KINDS)
-    assert all(allows_tier1(agent_spec("personality"), kind) for kind in kn.TIER1_KINDS)
+    # «наедине» (rob_box_project#5972) у Личности - после гейта слова вызова в address.py: иначе «слушаю без имени»
+    # было бы неправдой
+    alone_kinds = {kn.ALONE_ON_KIND, kn.ALONE_OFF_KIND}
+    assert all(allows_tier1(agent_spec("personality"), kind) for kind in set(kn.TIER1_KINDS) - alone_kinds)
     telegram = agent_spec("telegram")
     assert allows_tier1(telegram, "stop_all") and allows_tier1(telegram, "new_session")
     assert not allows_tier1(telegram, "silence") and not allows_tier1(telegram, "volume")

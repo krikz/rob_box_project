@@ -1,0 +1,199 @@
+// Задание личности от ТАРС на крыле ТАРС 2 (issue #5917): разбор итога хода ТАРС, сколько держать, что на экране,
+// экран поверх «ГОЛОВЫ», мок симулятора и проводка.
+
+import { beforeAll, describe, expect, it } from "vitest";
+import * as THREE from "three";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { SIM_TASK_TEXT, SimTaskDraft } from "../src/dev/sim_task_draft";
+import { SIM_MIND_CYCLE_S } from "../src/dev/sim_mind";
+import { createMindPanel } from "../src/scene/mind_panel";
+import { TASK_DRAFT_CLOSE_TARGET_ID, createTaskDraftPanel, taskDraftView } from "../src/scene/task_draft_panel";
+import { TASK_DRAFT_HOLD_MS, TaskDraftState, parseTaskDraft, type TaskDraft } from "../src/state/task_draft";
+
+beforeAll(() => {
+  HTMLCanvasElement.prototype.getContext = function () {
+    const store: Record<string | symbol, unknown> = {};
+    const noop = (): void => {};
+    return new Proxy(store, {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        if (prop === "measureText") return (text: string) => ({ width: String(text).length * 12 });
+        return noop;
+      },
+      set(target, prop, value) {
+        target[prop] = value;
+        return true;
+      }
+    }) as unknown as CanvasRenderingContext2D;
+  } as unknown as typeof HTMLCanvasElement.prototype.getContext;
+});
+
+const TASK = "Проедь 208 и 209.\nВ каждой пошути про кофе.";
+const SIZE = { width: 4.8, height: 2.7 };
+
+/** Итог хода ТАРС, как его шлёт консоль (quest_node._on_avatar_command_result). */
+function result(...calls: Record<string, unknown>[]): Record<string, unknown> {
+  return { type: "avatar_command_result", request_id: "quest:abc:1", ok: true, summary: "", tool_calls: calls, ts_ms: 1 };
+}
+
+const asked = {
+  name: "personality_task",
+  status: "rejected",
+  reason: "needs_task_confirmation",
+  task: TASK,
+  chars: TASK.length,
+  outcome: "asked",
+  question: "Отправляю личности задание: «Проедь 208 и 209. В каждой пошути про кофе.»? Скажи «да, отправляй»."
+};
+const sent = {
+  name: "personality_task",
+  status: "done",
+  reason: "",
+  task: TASK,
+  chars: TASK.length,
+  summary: `Отправил личности задание (${TASK.length} знаков).`
+};
+
+describe("parseTaskDraft", () => {
+  it("вопрос, отправка и отказ тула personality_task", () => {
+    expect(parseTaskDraft(result(asked))).toEqual({
+      outcome: "asked",
+      task: TASK,
+      chars: TASK.length,
+      reason: "",
+      said: asked.question
+    });
+    expect(parseTaskDraft(result(sent))).toMatchObject({ outcome: "sent", task: TASK, said: sent.summary });
+    const empty = { name: "personality_task", status: "rejected", reason: "task_empty", summary: "Задание пустое — личности нечего отправить." };
+    expect(parseTaskDraft(result(empty))).toEqual({
+      outcome: "rejected",
+      task: "",
+      chars: 0,
+      reason: "task_empty",
+      said: empty.summary
+    });
+  });
+
+  it("в ходе несколько вызовов — последний; чужие тулы и чужие события — не черновик", () => {
+    const other = { name: "show_metrics", status: "done", reason: "" };
+    expect(parseTaskDraft(result(asked, other, sent))?.outcome).toBe("sent");
+    expect(parseTaskDraft(result(other))).toBeNull();
+    expect(parseTaskDraft({ ...result(asked), type: "tars_console" })).toBeNull();
+    expect(parseTaskDraft({ type: "avatar_command_result", tool_calls: "personality_task" })).toBeNull();
+    // Вопрос без текста задания показывать нечего.
+    expect(parseTaskDraft(result({ ...asked, task: "  " }))).toBeNull();
+  });
+});
+
+describe("TaskDraftState", () => {
+  const draft = (outcome: TaskDraft["outcome"]): TaskDraft => ({ outcome, task: TASK, chars: TASK.length, reason: "", said: "" });
+
+  it("правки до отправки нумеруются; отправка — про тот же черновик; новый вопрос после отправки — снова первый", () => {
+    const state = new TaskDraftState();
+    state.apply(draft("asked"), 0);
+    state.apply(draft("asked"), 1_000);
+    expect(state.current?.revision).toBe(2);
+    state.apply(draft("sent"), 2_000);
+    expect(state.current?.revision).toBe(2);
+    state.apply(draft("asked"), 3_000);
+    expect(state.current?.revision).toBe(1);
+  });
+
+  it("держится по сроку своего исхода, закрытие — сразу", () => {
+    const state = new TaskDraftState();
+    state.apply(draft("sent"), 0);
+    expect(state.tick(TASK_DRAFT_HOLD_MS.sent - 1)).toBe(false);
+    expect(state.tick(TASK_DRAFT_HOLD_MS.sent)).toBe(true);
+    expect(state.current).toBeNull();
+    state.apply(draft("asked"), 0);
+    expect(state.tick(TASK_DRAFT_HOLD_MS.sent)).toBe(false);
+    expect(state.dismiss()).toBe(true);
+    expect(state.dismiss()).toBe(false);
+  });
+});
+
+describe("taskDraftView", () => {
+  it("строка состояния и подвал по исходу", () => {
+    const at = new Date(2026, 11, 16, 1, 2, 3).getTime();
+    const view = (draftFields: Partial<TaskDraft>, revision = 1) =>
+      taskDraftView({ draft: { outcome: "asked", task: TASK, chars: 42, reason: "", said: "", ...draftFields }, revision, atMs: at });
+    expect(view({})).toEqual({
+      status: "ЧЕРНОВИК — ТАРС ждёт «да, отправляй»",
+      tone: "asked",
+      body: TASK,
+      footer: "42 знаков · 01:02:03 · правку скажи ТАРС — придёт новый черновик"
+    });
+    expect(view({}, 3).status).toBe("ЧЕРНОВИК · ПРАВКА 3 — ТАРС ждёт «да, отправляй»");
+    expect(view({ outcome: "sent" }).status).toBe("ОТПРАВЛЕНО ЛИЧНОСТИ");
+    expect(view({ outcome: "sent" }).footer).toMatch(/смотри «ГОЛОВУ»$/);
+    const failed = view({ outcome: "rejected", reason: "task_publish_failed", task: "", said: "Не отправил." });
+    expect(failed).toMatchObject({ status: "НЕ ОТПРАВЛЕНО: сбой связи с диалогом", tone: "rejected", body: "Не отправил." });
+  });
+});
+
+describe("createTaskDraftPanel", () => {
+  it("закрыт, пока черновика нет; черновик открывает; вкладка «✕ К ГОЛОВЕ» и срок закрывают", () => {
+    const panel = createTaskDraftPanel({ size: SIZE });
+    expect(panel.isVisible()).toBe(false);
+    panel.show(parseTaskDraft(result(asked))!);
+    expect(panel.isVisible()).toBe(true);
+    expect(panel.view()?.tone).toBe("asked");
+    expect(panel.select("mind:toggle")).toBe(false);
+    expect(panel.select(TASK_DRAFT_CLOSE_TARGET_ID)).toBe(true);
+    expect(panel.isVisible()).toBe(false);
+    panel.dispose();
+  });
+
+  it("лежит перед «ГОЛОВОЙ», а вкладка — ровно поверх её вкладки и ближе к оператору", () => {
+    const panel = createTaskDraftPanel({ size: SIZE });
+    const mind = createMindPanel({ size: SIZE, tabSide: "left" });
+    expect(panel.mesh.position.z).toBeGreaterThan(mind.tab.position.z);
+    expect(panel.tab.position.z).toBeGreaterThan(panel.mesh.position.z);
+    expect(panel.tab.position.x).toBeCloseTo(mind.tab.position.x, 6);
+    expect(panel.tab.position.y).toBeCloseTo(mind.tab.position.y, 6);
+    const size = (mesh: THREE.Mesh) => (mesh.geometry as THREE.PlaneGeometry).parameters;
+    expect(size(panel.tab)).toEqual(size(mind.tab));
+    panel.dispose();
+    mind.dispose();
+  });
+});
+
+describe("мок-робот симулятора", () => {
+  it("за круг: черновик, потом «отправлено» — оба разбираются, текст целиком", () => {
+    const sim = new SimTaskDraft(0);
+    expect(sim.due(51_000)).toEqual([]);
+    const drafts = sim.due(SIM_MIND_CYCLE_S * 1000 - 1).map(parseTaskDraft);
+    expect(drafts.map((draft) => draft?.outcome)).toEqual(["asked", "sent"]);
+    expect(drafts[0]?.task).toBe(SIM_TASK_TEXT);
+    expect(drafts[1]?.chars).toBe(SIM_TASK_TEXT.length);
+    expect(sim.due(SIM_MIND_CYCLE_S * 1000 + 52_000)).toHaveLength(1);
+  });
+});
+
+describe("проводка", () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const code = (file: string): string =>
+    readFileSync(join(here, "..", "src", file), "utf-8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .split("\n")
+      .map((line) => line.replace(/\/\/.*$/, ""))
+      .join("\n");
+  const bridge = code(join("scene", "captain_bridge.ts"));
+  const main = code("main.ts");
+
+  it("сцена: экран на правом крыле, поднят над полом, его вкладка — раньше вкладки «ГОЛОВЫ», тикает", () => {
+    expect(bridge).toMatch(/taskDraftPanel\.object\.position\.set\(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z\);/);
+    expect(bridge).toMatch(/taskDraftPanel\.object\.rotation\.y = -TARS_FLARE_RAD;/);
+    expect(bridge).toMatch(/mindPanel\.object, taskDraftPanel\.object\]\) liftOverFloor\(wing\);/);
+    expect(bridge.indexOf("taskDraftPanel.select(id)")).toBeLessThan(bridge.indexOf("mindPanel.select(id)"));
+    expect(bridge).toMatch(/taskDraftPanel\.tick\(now\);/);
+    expect(bridge).toMatch(/taskDraft: taskDraftPanel,/);
+  });
+
+  it("страница: итог хода ТАРС — на экран; графики ТАРС закрывают экран задания", () => {
+    expect(main).toMatch(/const taskDraft = parseTaskDraft\(event\);\s*if \(taskDraft !== null\) \{\s*bridge\.taskDraft\.show\(taskDraft\);/);
+    expect(main.match(/bridge\.taskDraft\.dismiss\(\);/g)).toHaveLength(2);
+  });
+});

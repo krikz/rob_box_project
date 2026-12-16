@@ -37,6 +37,10 @@ NAV_SERVER_UNAVAILABLE = "server_unavailable"
 NAV_UNKNOWN_STATUS = "unknown_status"
 #: Nav2 ответил успехом, но поза на карте за поездку потеряла опору (#4495, ``core.localization_check``).
 NAV_LOCALIZATION_LOST = "localization_lost"
+#: Поездку снял сторож локализации (#5379): ``/odom`` или поза узла карты молчали дольше порога, цель отменена
+#: (``rob_box_nav_common.localization_guard_status``). Вид исхода — контракт с ядром диалога (``kn.NAV_FAILURE_OUTCOMES``,
+#: ядро 0.7.85): пока пин ядра его не знает, тул отдаёт прежнее ``canceled`` (:func:`guard_outcome_supported`).
+NAV_LOCALIZATION_GUARD = "localization_guard"
 #: twist_mux глушит cmd_vel (priority 10): /joystick_lock или /teleop_lock = True (залипший замок, timeout 0.0).
 NAV_LOCK_HELD = "lock_held"
 #: Замка ещё не видели: «свободно» и «занято» одинаково не доказаны (#4694, #3789).
@@ -100,6 +104,21 @@ _NAV_FAILURES = {
         "Прежняя цель снята: еду по новой команде",
     ),
 }
+
+
+def guard_outcome_supported() -> bool:
+    """Знает ли пин ядра вид исхода :data:`NAV_LOCALIZATION_GUARD` (фраза «Не доехал до точки …: потерял, где нахожусь
+    на карте, — стою.»). Не знает — тул говорит ``canceled``, как до #5379: вид без фразы ядро не скажет, а таблица
+    тула и список ядра обязаны совпадать (``test_issue_4344_nav_result_phrase``). Порядок выпусков ядра и монорепо
+    поэтому не важен."""
+    return NAV_LOCALIZATION_GUARD in kn.NAV_FAILURE_OUTCOMES
+
+
+if guard_outcome_supported():
+    _NAV_FAILURES[NAV_LOCALIZATION_GUARD] = (
+        "Цель снял сторож локализации: /odom или поза узла карты молчат (#5379)",
+        "Не доехал: потерял, где нахожусь на карте, — стою",
+    )
 
 
 def nav_outcome(kind: str, status: Optional[int] = None) -> Outcome:

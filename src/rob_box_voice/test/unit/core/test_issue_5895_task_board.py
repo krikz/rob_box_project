@@ -150,3 +150,19 @@ def test_dialog_node_publishes_the_board_latched_and_feeds_it_from_the_mind_feed
 
 def test_the_topic_is_the_one_the_tars_side_reads():
     assert task_board.TOPIC == "/dialog/tasks"
+
+
+def test_a_fresh_board_tells_idle_on_the_first_flush():
+    """Старт ``dialog_node``: доска сразу шлёт «задач нет» (защёлкнутая) - ТАРС до первого события личности видит
+    ``idle``, а не отсутствие раздела («данных нет»)."""
+    board, sent = _board()
+    board.flush()
+    assert len(sent) == 1 and section(json.loads(sent[0]), 1000.0) == {"idle": True}
+    board.flush()
+    assert len(sent) == 1, "без перемен второй раз не шлёт"
+
+
+def test_dialog_node_sends_the_first_snapshot_at_start():
+    tree = ast.parse((PKG / "rob_box_voice" / "dialog_node.py").read_text(encoding="utf-8"))
+    flushes = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "self._tasks.flush"]
+    assert flushes, "dialog_node должен сразу отправить снимок доски"

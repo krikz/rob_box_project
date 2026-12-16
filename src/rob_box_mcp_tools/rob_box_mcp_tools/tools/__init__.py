@@ -23,6 +23,7 @@ from .people import *  # #4469: пульт Telegram по лицам (people_list
 from .perception import *
 from .ros_admin import *  # #4516: чтение ROS-графа и VESC для пульта TG и ТАРС (operator.admin)
 from .say import *  # AV-21: operator-agent minimal TTS (no emotion/animation)
+from .personality_task import PersonalityTaskTool  # #5917: задание личности от ТАРС
 from .sound import *
 from .system import *  # includes GetCurrentTimeTool, SetVolumeTool, etc.
 
@@ -78,6 +79,7 @@ __all__ = [
     # AV-21: minimal operator-voice TTS (каркас; полная интеграция — AV-27)
     "SayTool",
     "SayAloudTool",  # PR-12b: озвучка из чата Telegram с итогом по SpeechEvent
+    "PersonalityTaskTool",  # #5917: задание личности от ТАРС (вопрос-подтверждение кодом)
     # #4469: пульт Telegram по лицам (срез telegram)
     "PeopleListTool",
     "PersonPhotoTool",

@@ -18,7 +18,9 @@
 Дополнительно:
 
 * `tts_node.py:_publish_voices_catalog` (новый, после `_publish_provider_state`)
-  → `/voice/tts/voice` latched topic (TRANSIENT_LOCAL, depth=1).
+  → `/voice/tts/voices` latched topic (TRANSIENT_LOCAL, depth=1). Поля: `provider`, `voice` (голос последней
+  реплики), `robot_voice` и `operator_voice` (голоса личности и ТАРС, те же, что в `provider_state`; `null` у ТАРС —
+  свой не выбран; #5827), `default_voice`, `voices`, `ts`.
 * `tts_voice_registry.py` — добавлены `VOICE_METADATA`, `voice_info_for(provider, voice_id)`,
   `voices_info_for(provider)`. SoT — старая `PROVIDER_VOICES` (список id).
 * `QuestBridge` — кэш voices + active_provider/active_voice, новые

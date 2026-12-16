@@ -171,8 +171,9 @@ class RealRepositoryTests(unittest.TestCase):
 
     def test_typed_stt_and_speaker_topics_have_expected_writers(self) -> None:
         topics = oc.load_ownership()["topics"]
+        # mcp_server - задание личности от ТАРС (тул personality_task, source=operator, #5917)
         self.assertEqual(sorted(topics["/voice/stt/utterance"]["writers_allowed"]),
-                         ["stt_node", "telegram_node"])
+                         ["mcp_server", "stt_node", "telegram_node"])
         self.assertEqual(topics["/voice/speaker/result"]["writers_allowed"], ["speaker_id_node"])
         self.assertEqual(topics["/voice/speaker/result"]["type"], "rob_box_dialog_msgs/SpeakerResult")
         self.assertEqual(topics["/voice/stt/utterance"]["type"], "rob_box_dialog_msgs/Utterance")

@@ -26,7 +26,7 @@ mcp-server-cpu-loop-2026-08-22). Поза нужна редко — по ком�
 :data:`DEFAULT_TIMEOUT_SEC` взят меньше потолка FAST-тула (2 с в
 ``async_executor``), проверка — HIL.
 
-Адаптер tf2 и трансформ — общие с восприятием: ``rob_box_core.tf_lookup``
+Адаптер tf2 и трансформ — общие с восприятием: ``rob_box_nav_common.tf_lookup``
 (PR #4304), второй реализации нет.
 """
 
@@ -36,7 +36,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Protocol
 
-from rob_box_core.tf_lookup import NoTransform, RigidTransform, Tf2Lookup, TransformStale
+from rob_box_nav_common.tf_lookup import NoTransform, RigidTransform, Tf2Lookup, TransformStale
 
 #: Кадр, в котором пишутся точки и в который шлётся цель Nav2
 #: (``global_frame: map`` в ``docker/main/config/nav2/nav2_params.yaml``).

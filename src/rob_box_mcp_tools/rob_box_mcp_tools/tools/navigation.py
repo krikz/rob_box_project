@@ -35,6 +35,8 @@ from ..core.action_outcome import (
     GOAL_STATUS_ACCEPTED,
     GOAL_STATUS_EXECUTING,
     NAV_ABORTED,
+    NAV_CANCELED,
+    NAV_LOCALIZATION_GUARD,
     NAV_LOCALIZATION_LOST,
     NAV_LOCK_HELD,
     NAV_LOCK_UNKNOWN,
@@ -48,14 +50,15 @@ from ..core.action_outcome import (
     classify_cancel_response,
     classify_nav_status,
     classify_service_call,
+    guard_outcome_supported,
     nav_data,
     nav_outcome,
     start_distance,
     trip_ceiling_s,
     trip_deadline_s,
 )
-from rob_box_core.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
 from rob_box_dialog import knowledge as kn
+from rob_box_nav_common.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
 from .. import waypoint_names
 from ..localization_watch import LocalizationWatch
 from ..map_pose import LEGACY_WAYPOINT_FRAME, MapPose, MapPoseSource, OnDemandTf
@@ -103,6 +106,8 @@ _ACTIVE_GOAL_STATUSES = (GOAL_STATUS_ACCEPTED, GOAL_STATUS_EXECUTING)
 # Итог прежней цели и состояние новой идут разными каналами (ответ action и тема): даём теме догнать.
 _PREEMPT_STATUS_GRACE_SEC = 0.3
 _PREEMPT_STATUS_POLL_SEC = 0.05
+# #5379: отменённая поездка ждёт состояние сторожа локализации (оно и итог Nav2 идут разными путями).
+_GUARD_GRACE_SEC = 0.5
 
 
 def trip_overhead_s() -> float:
@@ -434,7 +439,7 @@ class ControllerHalt:
     Возвращает вид исхода отмены (``action_outcome``): ``CANCEL_CONFIRMED`` — «сирота» была
     и погашена, ``CANCEL_NO_ACTIVE_GOAL`` — контроллер и так стоял, иначе — сбой вызова.
 
-    Ноль идёт туда же, куда пишет Nav2 (``rob_box_core.follow_path_halt.HaltTwist``, #5455, #5481): со
+    Ноль идёт туда же, куда пишет Nav2 (``rob_box_nav_common.follow_path_halt.HaltTwist``, #5455, #5481): со
     сглаживателем скорости в цепочке — на его вход ``/cmd_vel_nav``, без него — прямо в ``/cmd_vel``.
     Ноль, опубликованный в ``/cmd_vel`` рядом с потоком сглаживателя, жил бы до его следующего сообщения
     (≤ 50 мс): на входе ``twist_mux`` получалось «ноль — снова ход — ноль».
@@ -498,8 +503,29 @@ def _confirm_localization(result: MCPToolResult, track) -> MCPToolResult:
     extra = {"localization": verdict.status, "localization_detail": verdict.detail}
     if result.success and not verdict.trusted:
         result = _nav_failure(NAV_LOCALIZATION_LOST)
+    elif _canceled(result) and track.guard_lost_reason() is not None and guard_outcome_supported():
+        # #5379: цель снял сторож локализации, а не человек — «потерял, где нахожусь на карте, — стою».
+        guarded = _nav_failure(NAV_LOCALIZATION_GUARD)
+        guarded.data = {**(result.data or {}), **(guarded.data or {}), "guard_reason": track.guard_lost_reason()}
+        result = guarded
     result.data = {**(result.data or {}), **extra}
     return result
+
+
+def _canceled(result: MCPToolResult) -> bool:
+    """Исход поездки — отмена цели Nav2 (CANCELED)."""
+    return not result.success and (result.data or {}).get(kn.NAV_OUTCOME_FIELD) == NAV_CANCELED
+
+
+def _await_guard(track, seconds: float = _GUARD_GRACE_SEC) -> None:
+    """Отменённая поездка: подождать состояние сторожа локализации до ``seconds``.
+
+    Сторож шлёт «закрыт» до отмены цели, но тема и итог Nav2 идут разными путями: состояние может прийти чуть позже
+    итога. Пока ждём, подписки поездки живы (их снимает :func:`_send_nav_goal` после этого ожидания).
+    """
+    deadline = time.monotonic() + seconds
+    while track.guard_lost_reason() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
 
 
 def relative_goal_in_map(
@@ -552,6 +578,8 @@ def _send_nav_goal(
         result = _drive_to_goal(
             nav_client, node, x, y, theta, frame_id=frame_id, timeout=timeout, halt=halt, ceiling=ceiling, watch=watch
         )
+        if track is not None and _canceled(result) and guard_outcome_supported():
+            _await_guard(track)
     finally:
         if localization is not None:
             localization.stop(track)
@@ -976,6 +1004,9 @@ class MoveDirectionTool(MCPTool):
         self.twist_locks = TwistMuxLocks(node)
         # #5632: цель «вперёд на метр» тоже снимают следующей; срок у неё прежний, постоянный.
         self.goal_watch = nav_goal_watch(node)
+        # #5379: сторож локализации снимает и «вперёд на метр» — тул говорит «потерял, где нахожусь на карте», а не
+        # «движение отменили». Фразы без точки — ключи класса motion.rejected.localization_* (ядро 0.7.87, core#119).
+        self.localization_watch = LocalizationWatch(node)
         # #5160: тот же сеанс TF, что у «где ты» (mcp_server.map_pose_source).
         # Без него — свой на один запрос: постоянный слушатель /tf в этой ноде
         # жёг ~45 % CPU (map_pose.py).
@@ -1059,6 +1090,7 @@ class MoveDirectionTool(MCPTool):
             frame_id=frame_id,
             timeout=60.0,
             halt=self.controller_halt,
+            localization=getattr(self, "localization_watch", None),
             watch=getattr(self, "goal_watch", None),
         )
         if result.success:

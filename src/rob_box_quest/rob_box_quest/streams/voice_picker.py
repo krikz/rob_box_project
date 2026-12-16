@@ -176,20 +176,83 @@ def voices_snapshot(
     verdict: VoicesVerdict,
     active_provider: str,
     active_voice: str,
+    operator_voice: Optional[str] = None,
 ) -> dict[str, Any]:
     """Полезная нагрузка ``voice_list`` для клиента (без ``type`` и ``ts_ms``).
 
     Список не в силе — ``voices: []`` и ``error`` с причиной: клиент отличает «робот не прислал список» от
     «провайдер отдал пустой список» (второе — ``voices: []`` без ``error``).
+
+    ``operator_voice`` (#5827, ядро 0.7.84) — голос ТАРС; ``""`` — ТАРС своего не выбирал и говорит голосом личности;
+    ``None`` — робот голоса агентов не различает, поля в снимке нет (шлем тогда меню переключателем не делит).
     """
     snapshot: dict[str, Any] = {
         "voices": list(cache_voices) if verdict.usable else [],
         "active_provider": active_provider,
         "active_voice": active_voice,
     }
+    if operator_voice is not None:
+        snapshot["operator_voice"] = operator_voice
     if verdict.reason is not None:
         snapshot["error"] = verdict.reason
     return snapshot
+
+
+#: Агенты, голос которых меняют раздельно (#5827, ядро 0.7.84 ``set_voice.agent``): личность и ТАРС.
+VOICE_AGENTS = ("personality", "operator")
+
+
+def operator_voice_of(provider_state: dict[str, Any]) -> Optional[str]:
+    """Голос ТАРС из ``/voice/tts/provider_state`` (ключ ``operator_voice``, #5827).
+
+    Ключа нет — ``None``: робот голоса агентов не различает. Ключ есть, а голоса нет (``null``, пусто) — ``""``:
+    ТАРС говорит голосом личности.
+    """
+    if "operator_voice" not in provider_state:
+        return None
+    voice = provider_state.get("operator_voice")
+    return voice if isinstance(voice, str) else ""
+
+
+def operator_voice_kept(payload: dict[str, Any], current: Optional[str]) -> Optional[str]:
+    """Голос ТАРС из защёлкнутой ``/voice/tts/voices``: ключ есть — по нему (как :func:`operator_voice_of`), нет —
+    прежнее знание (старый робот кладёт голос ТАРС только в ``provider_state``, а она не защёлкнута: после перезапуска
+    консоли до первой реплики робота её нет)."""
+    return operator_voice_of(payload) if "operator_voice" in payload else current
+
+
+def robot_voice_of(provider_state: dict[str, Any]) -> Optional[str]:
+    """Голос робота (личности) из ``/voice/tts/provider_state``: ``robot_voice`` — выбор владельца голоса (#5819).
+
+    ``voice`` там — голос ПОСЛЕДНЕЙ реплики: после реплики ТАРС своим голосом (#5939) он чужой, и меню «ГОЛОС»
+    показывало голос ТАРС у личности (консоль площадки 16.12 02:45Z). ``voice``/``default_voice`` — запасом для робота
+    без ``robot_voice``. Голоса нет — ``None``.
+    """
+    for key in ("robot_voice", "voice", "default_voice"):
+        voice = provider_state.get(key)
+        if isinstance(voice, str) and voice:
+            return voice
+    return None
+
+
+def voice_agent(payload: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
+    """Агент из команды ``set_voice``: (агент или ``None`` — поля нет, это личность; ошибка для ``BAD_PAYLOAD``)."""
+    agent = payload.get("agent")
+    if agent is None:
+        return None, None
+    if agent not in VOICE_AGENTS:
+        return None, "set_voice: agent must be personality|operator"
+    return agent, None
+
+
+def set_voice_request(
+    voice_id: str, preset: Optional[str], provider: str, ts_ms: int, agent: Optional[str] = None
+) -> dict[str, Any]:
+    """JSON запроса в ``/avatar/set_voice``: агента нет — поля нет (старый супервизор, голос личности)."""
+    request: dict[str, Any] = {"voice_id": voice_id, "preset": preset, "provider": provider, "ts_ms": ts_ms}
+    if agent is not None:
+        request["agent"] = agent
+    return request
 
 
 def _voice_ids_dedup(cache_voices: list[dict]) -> list[str]:
@@ -220,10 +283,15 @@ def _voice_ids_dedup(cache_voices: list[dict]) -> list[str]:
 __all__ = [
     "VoiceChoice",
     "VoicesVerdict",
+    "VOICE_AGENTS",
     "VOICE_UNREACHABLE_REASON",
     "VOICE_UNAVAILABLE_REASON",
+    "operator_voice_of",
     "pick_voice",
     "probe_source_alive",
+    "robot_voice_of",
+    "set_voice_request",
+    "voice_agent",
     "voices_cache_verdict",
     "voices_snapshot",
 ]

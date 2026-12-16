@@ -25,6 +25,10 @@ understand.silent_answer: ["Угу, я тут.", "Слышу, я здесь.", "
 # Голое «робот» подхватило из бэклога просьбу слушать и не встревать (knowledge.LISTEN_ONLY_FORMS): код
 # подтверждает коротко, LLM не зовётся.
 understand.listening: ["Слушаю."]
+# Режим «наедине» (rob_box_project#5972, knowledge.ALONE_PHRASES): вход - «мы наедине» со словом вызова, выход - «мы
+# не одни»; режим сам кончается после 10 минут без реплик. Фразы - Tier-1, код.
+alone.on: ["Понял, мы наедине — слушаю без имени."]
+alone.off: ["Понял, мы не одни — снова по имени."]
 # Tier-1 «новая сессия» подтверждается вслух (решение Шифу 22.10); выбор кодом, без повтора подряд.
 tier1.new_session: ["Ок, забыл всё — начинаем сначала!", "Память чиста, как свежий лист. Поехали!",
                     "Стёр всё подчистую. Привет, незнакомец!", "Был разговор — и нет разговора. Начнём заново!",
@@ -194,6 +198,12 @@ local.rejected.needs_merge_confirmation: ["{question}"]
 publish.done: ["{summary}"]
 publish.kept: ["Не публикую, ничего не отправлено."]
 local.rejected.needs_publish_confirmation: ["{question}"]
+# задание личности от ТАРС (#5917): «Отправил личности задание (N знаков).», вопрос и отказы строит код тула
+task.sent: ["{summary}"]
+task.kept: ["Не отправляю, задание личности не ушло."]
+local.rejected.needs_task_confirmation: ["{question}"]
+local.rejected.task_empty: ["{summary}"]
+local.rejected.task_publish_failed: ["{summary}"]
 local.rejected.topic_forbidden: ["{summary}"]
 local.rejected.type_forbidden: ["{summary}"]
 local.rejected.no_such_topic: ["{summary}"]
@@ -296,6 +306,11 @@ motion.rejected.unknown_status: ["Не уверен, что доехал: нав
 # = True, - тул отказывает до цели. Те же причины, что у поездки к точке (motion.not_reached.lock_*), но точки нет.
 motion.rejected.lock_held: ["Руль занят, не поеду."]
 motion.rejected.lock_unknown: ["Не вижу замок, не поеду."]
+# move_direction, снятый сторожем локализации (rob_box_project#5379, сторож #5912) или доехавший с потерянной позой
+# (#4495): те же причины, что у поездки к точке (motion.not_reached.localization_*), но точки нет. Без этих строк
+# звучало бы «Не доехал: движение отменили.» (Nav2 отвечает CANCELED) или общее «Не могу поехать.».
+motion.rejected.localization_guard: ["Не доехал: потерял, где нахожусь на карте, — стою."]
+motion.rejected.localization_lost: ["Не уверен, что доехал: потерял, где нахожусь на карте."]
 # Итог поездки к точке (#4344, knowledge.NAV_TOOL_PHRASES): по данным исхода тула, {target} - точка словами.
 motion.already_there: ["Я уже на точке {target}."]
 motion.arrived: ["Приехал на точку {target}."]
@@ -308,6 +323,7 @@ motion.not_reached.server_unavailable: ["Не доехал до точки {targ
 motion.not_reached.unknown_status: ["Не уверен, что доехал до точки {target}: навигация не подтвердила прибытие."]
 motion.not_reached.unknown_target: ["Не знаю точку {target}."]
 motion.not_reached.localization_lost: ["Не уверен, что доехал до точки {target}: потерял, где нахожусь на карте."]
+motion.not_reached.localization_guard: ["Не доехал до точки {target}: потерял, где нахожусь на карте, — стою."]
 motion.not_reached.lock_held: ["Руль занят, не поеду к точке {target}."]
 motion.not_reached.lock_unknown: ["Не вижу замок, не поеду к точке {target}."]
 # Стоп навигации (#3789, knowledge.STOP_TOOL_PHRASES): по виду отмены из данных тула, а не «Приехал.» класса.

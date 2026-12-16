@@ -102,7 +102,7 @@ from rob_box_core.provider_publisher import ProviderStatePublisher
 from rob_box_core.utterance import missing_tts_request_fields
 from rob_box_dialog.knowledge import SPEECH_OUTPUT_LATENCY_MS
 from .core.provider_health import record_tts_death, tts_provider_states
-from .core.voice_owner import attach_voice_owner, robot_voice_of
+from .core.voice_owner import attach_voice_owner, operator_voice_state, robot_voice_of, robot_voice_request
 from .core.provider_recovery import attach_recovery_watch
 
 # ADR-0150 PR-3 (#3688) — tts_node владелец речи: SpeechRequest/Cancel/Event,
@@ -2063,7 +2063,8 @@ class TTSNode(Node):
         (знание внутренней схемы имён); он публикует JSON в топик
         ``/voice/tts/set_voice``, и этот handler применяет голос.
 
-        Wire-формат: ``{"voice_id": str, "provider"?: str, "source"?: str}``.
+        Wire-формат: ``{"voice_id": str, "provider"?: str, "source"?: str, "agent"?: str}``;
+        ``agent: operator`` - голос ТАРС (``VoiceOwner.set_operator``), иначе голос робота.
         ``voice_id`` обязан быть голосом каталога (``_resolve_set_voice_provider``, #4086): иначе warning,
         голос не меняется.
         Логика вынесена в ``_parse_set_voice_payload``,
@@ -2071,19 +2072,10 @@ class TTSNode(Node):
         ``_apply_set_voice`` — этот метод остаётся диспетчером
         (CC ≤ 15, см. ADR-0021).
         """
-        payload = self._parse_set_voice_payload(msg)
-        if payload is None:
-            self.get_logger().warning(
-                "⚠️ [voice-vr 21] set_voice: bad JSON or non-dict payload"
-            )
+        request = robot_voice_request(self, self._parse_set_voice_payload(msg))
+        if request is None:  # битый запрос (warning уже в логе) или голос ТАРС - его взял владелец голоса
             return
-        voice_id_raw = payload.get("voice_id")
-        if not isinstance(voice_id_raw, str) or not voice_id_raw.strip():
-            self.get_logger().warning(
-                "⚠️ [voice-vr 21] set_voice: missing or empty voice_id"
-            )
-            return
-        voice_id = voice_id_raw.strip()
+        payload, voice_id = request
         provider = self._resolve_set_voice_provider(payload, voice_id)
         if not provider:
             self.get_logger().warning(
@@ -3381,11 +3373,13 @@ class TTSNode(Node):
             voice: фактически использованный голос (для synthesis_ok).
 
         Публикует JSON ``{"provider": str, "voice": str, "robot_voice": str,
-        "default_voice": str, "reason": str, "ts": float}`` в
+        "operator_voice": str | null, "default_voice": str, "reason": str, "ts": float}`` в
         /voice/tts/provider_state и пишет персистентный файл (dead_providers
         для восстановления кэша). ``voice`` - голос последней реплики (у роли
         сказки свой), ``robot_voice`` - голос РОБОТА: выбор владельца голоса
-        (``voice_owner.robot_voice_of``, #5819).
+        (``voice_owner.robot_voice_of``, #5819). ``operator_voice`` - голос ТАРС у
+        этого провайдера (``voice_owner.operator_voice_of``); ``null`` - свой не
+        выбран, ТАРС говорит голосом робота (меню голоса шлема, ``voice_list``).
         """
         pub = getattr(self, "provider_state_pub", None)
         if pub is None:
@@ -3398,10 +3392,14 @@ class TTSNode(Node):
 
         default_voice = _default_voice(eff)
         used_voice = voice or default_voice
+        agent_voices = {
+            "robot_voice": robot_voice_of(self, eff, default_voice, reason, voice),
+            "operator_voice": operator_voice_state(self, eff),
+        }
         payload = {
             "provider": eff,
             "voice": used_voice,
-            "robot_voice": robot_voice_of(self, eff, default_voice, reason, voice),
+            **agent_voices,
             "default_voice": default_voice,
             "reason": reason,
             "ts": time.time(),
@@ -3433,15 +3431,21 @@ class TTSNode(Node):
         # provider_dead). Никаких x-check что голоса изменились: payload
         # дешёвый (≤30 dict'ов), а latched QoS гарантирует что новый
         # подписчик получит САМЫЙ ПОСЛЕДНИЙ (TRANSIENT_LOCAL depth=1).
-        self._publish_voices_catalog(eff, used_voice, default_voice)
+        # #5827: голоса агентов - и в защёлкнутой теме (provider_state не защёлкнута).
+        self._publish_voices_catalog(eff, used_voice, default_voice, agent_voices)
 
     def _publish_voices_catalog(
         self,
         provider: str,
         used_voice: str,
         default_voice: str,
+        agent_voices: Dict[str, Optional[str]],
     ) -> None:
         """AV-27 — опубликовать каталог VoiceInfo для активного провайдера.
+
+        ``agent_voices`` (#5827) — те же ``robot_voice`` и ``operator_voice``, что в ``provider_state``: тема
+        ``provider_state`` не защёлкнута, и консоль после перезапуска до первой реплики робота голосов агентов не
+        знала. ``operator_voice: null`` — свой голос ТАРС не выбран.
 
         Источник — :func:`voices_info_for` из ``tts_voice_registry``. Если
         провайдер неизвестен реестру — публикуем честно пустой список
@@ -3459,6 +3463,7 @@ class TTSNode(Node):
         payload = {
             "provider": provider,
             "voice": used_voice,
+            **agent_voices,
             "default_voice": default_voice,
             "voices": voices,
             "ts": time.time(),

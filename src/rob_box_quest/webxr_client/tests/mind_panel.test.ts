@@ -16,13 +16,17 @@ import { MIND_BLOCKS, type MindEvent, type MindKind } from "../src/state/mind_fe
 import type { Rect } from "../src/state/tars1_layout";
 
 const drawn = new WeakMap<HTMLCanvasElement, string[]>();
+/** Где нарисован текст: x опорной сетки основы (с поправкой на масштаб холста не считаем — сравниваем в долях). */
+const placed = new WeakMap<HTMLCanvasElement, { text: string; x: number; align: string }[]>();
 
 beforeAll(() => {
   HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
     const texts: string[] = [];
+    const spots: { text: string; x: number; align: string }[] = [];
     drawn.set(this, texts);
+    placed.set(this, spots);
     const noop = (): void => {};
-    return {
+    const ctx = {
       fillStyle: "",
       strokeStyle: "",
       lineWidth: 1,
@@ -40,9 +44,13 @@ beforeAll(() => {
       lineTo: noop,
       closePath: noop,
       fill: noop,
-      fillText: (text: string) => texts.push(text),
+      fillText: (text: string, x: number) => {
+        texts.push(text);
+        spots.push({ text, x, align: ctx.textAlign });
+      },
       measureText: (text: string) => ({ width: text.length * 12 })
-    } as unknown as CanvasRenderingContext2D;
+    };
+    return ctx as unknown as CanvasRenderingContext2D;
   } as unknown as typeof HTMLCanvasElement.prototype.getContext;
 });
 
@@ -191,6 +199,67 @@ describe("createMindPanel", () => {
       Date.now = now;
     }
     expect(panel.getStats().redraws).toBe(before + 1);
+    panel.dispose();
+  });
+});
+
+describe("createMindPanel на правом крыле (ТАРС 2)", () => {
+  it("вкладка у шарнира — в левом верхнем углу; подписи свои", () => {
+    const panel = createMindPanel({ size: SIZE, tabSide: "left", tabLabels: { open: "◂ ГРАФИКИ ТАРС", closed: "ГОЛОВА ▸" } });
+    const geometry = panel.tab.geometry as THREE.PlaneGeometry;
+    expect(panel.tab.position.x).toBeLessThan(0);
+    expect(panel.tab.position.x - geometry.parameters.width / 2).toBeGreaterThanOrEqual(-SIZE.width / 2);
+    panel.dispose();
+  });
+
+  it("заголовок «ГОЛОВА РОБОТА» — в углу без вкладки: вкладка его не закрывает (снимок консоли 15.12 22:34Z)", () => {
+    // Ширина заголовка по-настоящему (жирный моноширинный 30 px): ~18 px на знак опорной сетки.
+    const titleW = "ГОЛОВА РОБОТА".length * 18;
+    for (const tabSide of ["left", "right"] as const) {
+      const panel = createMindPanel({ size: SIZE, tabSide });
+      const base = (panel.mesh.material as THREE.MeshBasicMaterial).map?.image as HTMLCanvasElement;
+      const title = placed.get(base)?.find((spot) => spot.text === "ГОЛОВА РОБОТА");
+      expect(title, tabSide).toBeDefined();
+      const left = title!.align === "right" ? title!.x - titleW : title!.x;
+      const geometry = panel.tab.geometry as THREE.PlaneGeometry;
+      const toRef = (metres: number): number => (metres / SIZE.width + 0.5) * MIND_REF_W;
+      const tabLeft = toRef(panel.tab.position.x - geometry.parameters.width / 2);
+      const tabRight = toRef(panel.tab.position.x + geometry.parameters.width / 2);
+      expect(left + titleW <= tabLeft || left >= tabRight, `${tabSide}: заголовок ${left}…${left + titleW}, вкладка ${tabLeft}…${tabRight}`).toBe(true);
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(left + titleW).toBeLessThanOrEqual(MIND_REF_W);
+      panel.dispose();
+    }
+  });
+
+  it("yieldFor: графики держат крыло, потом экран открывается сам; нажатие на вкладку возврат отменяет", () => {
+    const onOpenChange = vi.fn();
+    const panel = createMindPanel({ size: SIZE, tabSide: "left", onOpenChange });
+    panel.setOpen(true);
+    const realNow = Date.now;
+    let clock = 1_000_000;
+    Date.now = () => clock;
+    try {
+      panel.yieldFor(120_000);
+      expect(panel.isOpen()).toBe(false);
+      clock += 60_000;
+      panel.tick(1);
+      expect(panel.isOpen()).toBe(false);
+      clock += 61_000;
+      panel.tick(2);
+      expect(panel.isOpen()).toBe(true);
+      expect(onOpenChange).toHaveBeenLastCalledWith(true);
+      // Оператор сам выбрал графики — сам и вернёт.
+      panel.yieldFor(120_000);
+      panel.select(MIND_TOGGLE_TARGET_ID);
+      expect(panel.isOpen()).toBe(true);
+      panel.select(MIND_TOGGLE_TARGET_ID);
+      clock += 200_000;
+      panel.tick(3);
+      expect(panel.isOpen()).toBe(false);
+    } finally {
+      Date.now = realNow;
+    }
     panel.dispose();
   });
 });

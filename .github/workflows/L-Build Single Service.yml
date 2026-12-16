@@ -579,30 +579,29 @@ jobs:
             # Dockerfile'ом на стадии webxr-builder). Формула — общая
             # scripts/ci/source_hash.sh (та же, что использует matrix-job
             # Vision Pi через docker/build-manifest.yaml source_hash.groups),
-            # группы путей — те же, что у build-quest. Issue #2314:
-            # rob_box_core обязан быть в хеше — иначе изменения
-            # avatar_command.py не инвалидируют COPY-слой. Issue #5559:
+            # группы путей — те же, что у build-quest. Issue #5559:
             # rob_box_supervisor — кодек /avatar/state, собирается в образ.
+            # Ядра (src/rob_box_core, было с #2314) в хеше нет: в образе оно —
+            # пакет пина rob-box-dialog-core (#4932), его смену ловит Dockerfile.
             if [ "$SERVICE_NAME" = "quest" ]; then
-              QUEST_SPEC="$(printf '%s\t%s\n%s\t%s\n%s\t%s\n%s\t%s\n' \
+              QUEST_SPEC="$(printf '%s\t%s\n%s\t%s\n%s\t%s\n' \
                 "src/rob_box_quest/rob_box_quest" "*.py" \
                 "src/rob_box_quest/webxr_client" "*.ts *.json *.html" \
-                "src/rob_box_core" "*.py" \
                 "src/rob_box_supervisor/rob_box_supervisor" "*.py")"
               SOURCE_HASH="$(bash scripts/ci/source_hash.sh "$QUEST_SPEC")"
               echo "SOURCE_HASH=${SOURCE_HASH}"
-              echo "  SOURCE_HASH (quest, rob_box_quest+webxr_client+rob_box_core+rob_box_supervisor): ${SOURCE_HASH}" >&2
+              echo "  SOURCE_HASH (quest, rob_box_quest+webxr_client+rob_box_supervisor): ${SOURCE_HASH}" >&2
             fi
 
-            # supervisor (AV-9): hash Python-исходников rob_box_supervisor +
-            # rob_box_core (supervisor_node.py импортирует avatar_command
-            # handlers — issue #2314). Совпадает с build-supervisor.
+            # supervisor (AV-9): hash Python-исходников rob_box_supervisor.
+            # Совпадает с build-supervisor. Ядро (avatar_command и др., #2314)
+            # приходит пакетом пина из базы voice-assistant (#4932) — не в хеше.
             if [ "$SERVICE_NAME" = "supervisor" ]; then
               SUPERVISOR_SPEC="$(printf '%s\t%s\n' \
-                "src/rob_box_supervisor/rob_box_supervisor src/rob_box_core" "*.py")"
+                "src/rob_box_supervisor/rob_box_supervisor" "*.py")"
               SOURCE_HASH="$(bash scripts/ci/source_hash.sh "$SUPERVISOR_SPEC")"
               echo "SOURCE_HASH=${SOURCE_HASH}"
-              echo "  SOURCE_HASH (supervisor + rob_box_core): ${SOURCE_HASH}" >&2
+              echo "  SOURCE_HASH (supervisor): ${SOURCE_HASH}" >&2
             fi
             echo "BUILD_ARGS_EOF"
 

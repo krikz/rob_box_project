@@ -108,6 +108,18 @@ from rob_box_core.bridge_protocol import (  # noqa: E402,F401 — re-export SoT
 # имён ``yandex_voice``/``minimax_voice``/``silero_speaker``) — это
 # явный шов ADR-0080 §2.7, теперь закрыт.
 SET_TTS_VOICE_TOPIC: str = "/voice/tts/set_voice"
+#: Чей голос меняет ``/avatar/set_voice`` (поле ``agent`` команды шлема, каталог ядра 0.7.84): личность - голос
+#: робота, ``operator`` - голос ТАРС. Чужое значение не передаём: tts_node поменял бы голос робота.
+VOICE_AGENTS: tuple[str, ...] = ("personality", "operator")
+
+
+def set_voice_body(voice_id: str, provider: str, agent: str | None = None) -> dict:
+    """JSON ``/voice/tts/set_voice``: голос, провайдер и - если назван и известен - чей голос (меню голоса шлема
+    «ЛИЧНОСТЬ | ТАРС»; tts_node отдаёт голос ТАРС владельцу голоса)."""
+    body = {"voice_id": voice_id, "provider": provider, "source": "set_voice"}
+    if agent in VOICE_AGENTS:
+        body["agent"] = agent
+    return body
 
 
 # AV-14 (issue #1906) — ``/avatar/state`` wire format lives in
@@ -608,6 +620,9 @@ class AvatarSupervisor(Node):
         # ADR-0150 PR-13 (#3708): ТАРС — общий движок rob_box_dialog (operator_turns); путь v1 AgentCore удалён
         # (#4354 A3).
         self._agent_builder, self._agent_runner = operator_turns.agent_path(self)
+        # Доска задач Личности - со старта, а не при сборке ТАРС на первой команде: иначе первая команда шла без
+        # раздела robot_tasks (#5917, проба на роботе 16.12.2026 00:40Z). Подписка дешёвая и при agent_enabled=false.
+        operator_turns.watch_robot_tasks(self)
         # Журнал ТАРС (§5.4) — тоже лениво, персист по journal_path.
         self._operator_journal: Any = None
         # Метрики супервизор-агента (issue #2232). РАНЬШЕ здесь стояла
@@ -1442,14 +1457,16 @@ class AvatarSupervisor(Node):
             self._log.warning(f"SetVoice: missing voice_id (raw={raw!r})")
             return
         provider_hint = data.get("provider") if isinstance(data, dict) else None
-        applied, reason = self._apply_set_voice(voice_id, provider_hint=provider_hint)
+        agent = data.get("agent")  # data - словарь: иначе выше не нашлось бы voice_id
+        applied, reason = self._apply_set_voice(voice_id, provider_hint=provider_hint, agent=agent)
         # f-string: RcutilsLogger принимает ОДИН один (issue #1644).
         self._log.info(
-            f"SetVoice: voice_id={voice_id} provider={provider_hint} applied={applied} reason={reason}"
+            f"SetVoice: voice_id={voice_id} provider={provider_hint} agent={agent} "
+            f"applied={applied} reason={reason}"
         )
 
     def _apply_set_voice(
-        self, voice_id: str, provider_hint: str | None = None
+        self, voice_id: str, provider_hint: str | None = None, agent: str | None = None
     ) -> tuple[bool, str]:
         """Чистая логика применения set_voice (тестируется без rclpy).
 
@@ -1486,9 +1503,7 @@ class AvatarSupervisor(Node):
         # принимает, валидирует, обновляет атрибут и логирует. Никаких
         # write-side в чужие ROS-параметры в supervisor_node больше нет
         # (DoD-критерий: «supervisor не пишет в чужие ROS-параметры»).
-        payload = json.dumps(
-            {"voice_id": voice_id, "provider": provider, "source": "set_voice"}
-        )
+        payload = json.dumps(set_voice_body(voice_id, provider, agent))
         self._set_voice_tts_pub.publish(RosString(data=payload))
         self._log.info(
             f"SetVoice: published voice_id={voice_id} provider={provider} "

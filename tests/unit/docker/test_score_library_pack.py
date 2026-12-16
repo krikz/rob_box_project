@@ -147,7 +147,7 @@ def test_version_format_is_enforced(builder, bad):
 def test_tag_survives_registry_rotation(builder):
     """cleanup_registry.sh --keep удаляет только теги «<префикс>-<hex 7..40>» — тег пака под это не попадает."""
     script = (REPO_ROOT / "docker" / "build" / "scripts" / "cleanup_registry.sh").read_text(encoding="utf-8")
-    assert r'sha_re = re.compile(r"^(.*)-([0-9a-f]{7,40})$")' in script, "регулярка ротации поменялась — сверить тест"
+    assert r'sha_re = re.compile(r"^(.*)-([0-9a-f]{7,40})(-(?:amd64|arm64))?$")' in script, "регулярка ротации поменялась — сверить тест"
     assert builder.check_version("2026.10.07.1")
     assert not builder.CLEANUP_SHA_RE.match(builder.tag_of("2026.10.07.1"))
     assert not builder.CLEANUP_SHA_RE.match(builder.tag_of("2027.01.01.12"))

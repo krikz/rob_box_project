@@ -138,9 +138,9 @@ topics:
     owner: stt_node
     type: rob_box_dialog_msgs/Utterance
     status: live
-    # telegram_node пишет сообщения чата и кнопки меню (source=telegram|operator);
-    # различает писателей поле Utterance.source, не имя топика.
-    writers_allowed: [stt_node, telegram_node]
+    # telegram_node пишет сообщения чата и кнопки меню (source=telegram|operator); mcp_server - задание личности от
+    # ТАРС (тул personality_task, source=operator, #5917); различает писателей поле Utterance.source, не имя топика.
+    writers_allowed: [stt_node, telegram_node, mcp_server]
     # v2 (PR-12a #3706): source=telegram читает dialog_node как вход телеграм-агента, не Личности;
     # speaker_id_node (#4145): фраза ReSpeaker ушла в диалог - вердикт «не эхо» для профилей (core/echo_window.listen)
     readers: [dialog_node, context_aggregator_node, speaker_id_node]
@@ -335,6 +335,7 @@ topics:
     introduced_by: "#5895"
     # доска задач Личности (rob_box_voice/core/task_board.py): что робот делает сейчас - маршрут (точки, сколько
     # пройдено) и действия в работе, по событиям хода; защёлкнутая. Читатель - ТАРС (раздел robot_tasks снимка хода)
+    # и экран «ГОЛОВА» мостика на площадке (rob_box_quest/core/mind_tasks.py, через шлюз площадки)
     writers_allowed: [dialog_node]
     readers: [supervisor_node]
   /dialog/chat/stop:

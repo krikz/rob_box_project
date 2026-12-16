@@ -46,7 +46,7 @@ export const DEFAULT_HOTKEYS: ReadonlyArray<HotkeyEntry> = Object.freeze([
   { key: "Shift + G", description: "Отменить nav-цель (или кнопка «✕ ОТМЕНА НАВ»)", category: "Desktop" },
   { key: "P", description: "Показать / скрыть панель «ПОТОКИ» (подписки, частоты, трафик)", category: "Desktop" },
   { key: "K", description: "План этажа на экране-стене: точка или место на плане → «ЕХАТЬ» (в шлеме — вкладка «ПЛАН ЭТАЖА»)", category: "Desktop" },
-  { key: "U", description: "Экран «ГОЛОВА» (в русской раскладке — Г) на крыле ТАРС 1: услышал → кому → решил → делает → говорит (в шлеме — вкладка «ГОЛОВА»)", category: "Desktop" },
+  { key: "U", description: "Экран «ГОЛОВА» / графики на крыле ТАРС 2 (в русской раскладке — Г): услышал → кому → решил → делает → говорит (в шлеме — вкладка в углу крыла)", category: "Desktop" },
   { key: "L", description: "Left stick forward/back/strafe", category: "WebXR" },
   { key: "R stick click", description: "Arm / disarm teleop (toggle)", category: "WebXR" },
   { key: "L grip", description: "Voice mode: passthrough (рация)", category: "WebXR" },

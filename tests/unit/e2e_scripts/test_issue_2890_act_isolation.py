@@ -30,6 +30,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.core_source import core_source
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 E2E_SCRIPT = REPO_ROOT / "scripts" / "ci" / "e2e" / "e2e_voice_test.sh"
 SCENARIOS = REPO_ROOT / ".github" / "e2e" / "scenarios"
@@ -549,9 +551,9 @@ def test_trap_returns_dialog_node_from_e2e_db():
 def test_v2_log_lines_match_harness_patterns():
     """Контракт «лог dialog_node v2 ↔ паттерны харнесса»: строки берутся из исходников v2."""
     node = (REPO_ROOT / "src/rob_box_voice/rob_box_voice/dialog_node.py").read_text(encoding="utf-8")
-    turn = (REPO_ROOT / "src/rob_box_dialog/rob_box_dialog/turn.py").read_text(encoding="utf-8")
-    address = (REPO_ROOT / "src/rob_box_dialog/rob_box_dialog/address.py").read_text(encoding="utf-8")
-    grammar = (REPO_ROOT / "src/rob_box_dialog/rob_box_dialog/grammar.py").read_text(encoding="utf-8")
+    turn = core_source("src/rob_box_dialog/rob_box_dialog/turn.py").read_text(encoding="utf-8")
+    address = core_source("src/rob_box_dialog/rob_box_dialog/address.py").read_text(encoding="utf-8")
+    grammar = core_source("src/rob_box_dialog/rob_box_dialog/grammar.py").read_text(encoding="utf-8")
     assert 'f"[backlog] accumulated reason={decision.reason} entries="' in node
     assert re.search(r'NO_WAKE, [A-Z_, ]+= "no_wake"', address)
     assert 'f"{LOG_MARK} tier1 kind={command.kind} ' in turn and 'Tier1Command("new_session")' in grammar

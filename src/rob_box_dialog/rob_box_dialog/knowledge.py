@@ -404,6 +404,15 @@ VOICE_STEP_KIND = "voice_step"
 #: без LLM. Марафон 23.10, n808: «повтори последнее ещё раз, я не расслышал» шло в LLM, и та во время выступления
 #: правкой (``edit_pending``) заменила его сегменты 3–11. Слова - :data:`REPEAT`.
 REPEAT_KIND = "repeat"
+#: Режим «наедине» (rob_box_project#5972, слово владельца 16.12.2026 07:54Z): человек сам включает разговор без слова
+#: вызова - «тарс, мы наедине» - и сам выключает - «мы не одни»; режим сам кончается после :data:`ALONE_IDLE_S` без
+#: реплик (владелец: «давай десять минут»). Кадр сессии :data:`ALONE_SCENE`, каждая адресованная реплика продлевает
+#: его срок (``alone.touch``). Слово вызова снимает в режиме хост канала: у ТАРС - маршрут фраз шлема (stt_node робота
+#: по защёлкнутой теме режима). Пока только ТАРС (группа грамматики ``alone``); Личности - после замера распознавания
+#: голоса (выход по чужому голосу: сейчас метка диктора меняется у соседних фраз владельца в 68 % случаев).
+ALONE_ON_KIND, ALONE_OFF_KIND = "alone_on", "alone_off"
+ALONE_SCENE = "Alone"
+ALONE_IDLE_S = 600.0
 #: Вид Tier-1 «выключи музыку» под играющей музыкой (#4349): ``stop_music`` (идёт сет - и ``dj_set stop``) кодом по
 #: снимку плеера, фраза - по исходу тула. Речь, выступление и движение не трогает. Слова - ``MUSIC_OFF_*``.
 MUSIC_OFF_KIND = "music_off"
@@ -423,7 +432,7 @@ MUSIC_STOP_QUIET = "music.stop_quiet"
 TIER1_KINDS: Mapping[str, bool] = MappingProxyType({
     "stop_all": False, "stop_speech": False, "silence": False, "unsilence": False, "volume": False,
     "new_session": False, "set_voice": True, PROSODY_NORMAL_KIND: True, VOICE_STEP_KIND: True, "answer": False,
-    SHOW_QUEUE_KIND: True, REPEAT_KIND: True, MUSIC_OFF_KIND: False,
+    SHOW_QUEUE_KIND: True, REPEAT_KIND: True, MUSIC_OFF_KIND: False, ALONE_ON_KIND: True, ALONE_OFF_KIND: True,
 })
 #: Служебные слова закрытой грамматики: команда «покрыта целиком», если вне них в ней только слова команды.
 #: Этот же список — служебные слова медиа-грамматики v1 (``media_command_grammar._COMMON_FILLER``).
@@ -561,6 +570,14 @@ class RepeatWords:
     filler: Tuple[str, ...]
 
 
+#: Слова режима «наедине» (#5972): фраза ЦЕЛИКОМ из просьбы и служебных слов (как «повтори», :data:`REPEAT`).
+#: «Мы одни?» с лишним словом или «мы не одни» вне режима - не команда. Вход - :data:`ALONE_ON`, выход (только в
+#: режиме) - :data:`ALONE_OFF`.
+ALONE_FILLER: Tuple[str, ...] = (
+    "мы", "ну", "а", "и", "всё", "все", "теперь", "уже", "больше", "тут", "сейчас", "давай", "пожалуйста", "ладно",
+    "короче", "так", "вот", "с", "тобой", "ты", "я", "режим", "режиме", "включи", "включай", "говорим", "поговорим",
+    "слушай", "можно", "остались",
+)
 REPEAT = RepeatWords(
     asks=(("повтори",), ("повторите",), ("повторить",), ("повтори-ка",), ("не", "расслышал"), ("не", "расслышала"),
           ("не", "расслышали"), ("не", "услышал"), ("не", "услышала"), ("не", "услышали"), ("скажи", "еще", "раз"),
@@ -569,6 +586,19 @@ REPEAT = RepeatWords(
             "не", "понял", "поняла", "плохо", "извини", "прости", "можешь", "можно", "пожалуйста", "ну", "а", "ка",
             "это", "что", "ты", "сказал", "давай"),
 )
+ALONE_ON = RepeatWords(
+    asks=(("наедине",), ("одни",), ("без", "имени"), ("без", "позывного")),
+    filler=ALONE_FILLER,
+)
+ALONE_OFF = RepeatWords(
+    asks=(("не", "одни"), ("не", "наедине"), ("выйди", "из", "режима", "наедине"), ("выключи", "режим", "наедине"),
+          ("режим", "наедине", "выключи"), ("снова", "по", "имени")),
+    filler=ALONE_FILLER,
+)
+#: Фразы кода режима (``phrases/ru.yaml``): вход, выход, вход в режиме (уже наедине - срок продлён).
+ALONE_PHRASES: Mapping[str, str] = MappingProxyType({
+    ALONE_ON_KIND: "alone.on", ALONE_OFF_KIND: "alone.off",
+})
 #: Повторять нечего: в журнале сессии нет озвученной реплики робота (новая сессия, перезапуск) - фраза кода, а не
 #: тишина на адресованную просьбу.
 REPEAT_NOTHING_PHRASE = "tier1.repeat_nothing"
@@ -792,7 +822,7 @@ TOOL_CLASSES: Mapping[str, str] = MappingProxyType({
     )},
     **{t: "action.local" for t in (
         "add_music_material", "clear_waypoints", "delete_map", "delete_waypoint", "find_similar", "memory_save",
-        "merge_people", "name_person", "topic_publish",
+        "merge_people", "name_person", "personality_task", "topic_publish",
         "play_animation", "save_waypoint", "set_music_volume", "set_pitch", "set_speed", "set_tts_provider", "set_voice",
         "set_volume",
     )},
@@ -1447,6 +1477,9 @@ TOOL_GROUPS: Mapping[str, ToolGroup] = MappingProxyType({
         weak=MUSIC_WEAK_VERB_STEMS,
         forms=MUSIC_SET_FORMS + MUSIC_INSTRUMENT_FORMS,
     ),
+    # задание личности от ТАРС (rob_box_project#5917): «выдай задание личности», «давай обсудим задание», «поручи
+    # личности»; у личности и чата тула нет (каталог агента) - им группа ничего не открывает
+    "task": ToolGroup(("задани", "личност", "поручи", "поручен"), ("personality_task",)),
     "volume": ToolGroup(("громк", "громче", "погромче", "тише", "потише"), ("set_volume", "set_music_volume")),
     "voice": ToolGroup(
         tuple(dict.fromkeys((
@@ -1938,6 +1971,8 @@ NAV_UNKNOWN_TARGET = "unknown_target"
 #: Цель отменили (стоп тулом, «стой», кнопка мостика). Поздний итог поездки, которую остановил стоп того же агента,
 #: не звучит: о стопе уже сказал стоп (``execute.Executor``, rob_box_project#5524).
 NAV_CANCELED = "canceled"
+#: Цель снял сторож локализации (rob_box_project#5379, сторож #5912): вид исхода тула навигации.
+NAV_LOCALIZATION_GUARD = "localization_guard"
 NAV_FAILURE_OUTCOMES: Tuple[str, ...] = (
     "aborted", NAV_CANCELED, "timeout", "rejected", "no_response", "server_unavailable", "unknown_status",
     NAV_UNKNOWN_TARGET,
@@ -1948,6 +1983,10 @@ NAV_FAILURE_OUTCOMES: Tuple[str, ...] = (
     # (timeout 0.0, липкий). Нет сообщения — не «свободно» и не «занято».
     "lock_held",
     "lock_unknown",
+    # #5379: цель снял сторож локализации (#5912) - робот потерял, где он на карте, и встал. Для Nav2 это тот же
+    # CANCELED, но цель никто не отменял: не «движение отменили», а «потерял карту, стою». Поздний итог звучит -
+    # тишина своего стопа только у NAV_CANCELED.
+    NAV_LOCALIZATION_GUARD,
 )
 NAV_DONE = ByData((NAV_ARRIVAL_FIELD,), {
     (NAV_ALREADY_THERE,): "motion.already_there", (NAV_ARRIVED,): "motion.arrived",
@@ -2059,6 +2098,8 @@ TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     "merge_people": MappingProxyType({"done": "people.merged"}),
     # публикация в топик (#4516, шаг 2а): «Опубликовал в /x (тип) 1 раз, подписчиков 2.» строит код по факту (поле ``summary``)
     "topic_publish": MappingProxyType({"done": "publish.done"}),
+    # задание личности от ТАРС (rob_box_project#5917): «Отправил личности задание (N знаков).» строит код тула (``summary``)
+    "personality_task": MappingProxyType({"done": "task.sent"}),
     "set_voice": MappingProxyType({"done": VOICE_DONE, "rejected": VOICE_FAILED, "timeout": "voice.timeout"}),
     "set_tts_provider": MappingProxyType({"done": VOICE_DONE, "rejected": VOICE_FAILED, "timeout": "voice.timeout"}),
     # звук - не музыка: класс action.media, но фраза о SoundEvent, а не «Включаю музыку»
@@ -2127,11 +2168,21 @@ class ToolQuestion:
     objects: Tuple[str, ...]
     declined: str
     emotion: str = "neutral"
+    #: Слова человека в той же реплике, что подтверждают заранее («сразу отправь», rob_box_project#5917): ``confirm``
+    #: модели тогда не снимается (``turn.unconfirmed_by_model``) - подтвердил человек, а не модель. Сравнение - по
+    #: подстроке в реплике строчными буквами, «ё» как «е». Пусто - подтверждает только ответ на вопрос.
+    direct: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "confirm", MappingProxyType(dict(self.confirm)))
 
 
+#: «Отправь сразу» задания личности (rob_box_project#5917): слова оператора в той же реплике, что подтверждают
+#: отправку без вопроса (``ToolQuestion.direct``). Только явные: «отправь» без «сразу» - вопрос, как обычно.
+TASK_SEND_NOW_PHRASES: Tuple[str, ...] = (
+    "сразу отправ", "отправь сразу", "отправляй сразу", "сразу кинь", "сразу кидай", "кидай сразу", "без подтвержд",
+    "без обсужд", "не спрашивай", "без вопрос",
+)
 #: Отказы тулов, которые - вопрос человеку: ``(тул, причина)`` -> :class:`ToolQuestion`. Причина - константа тула
 #: (``gen_library.NEEDS_CONFIRMATION``; сверку держит ``rob_box_mcp_tools/test/test_tools/test_gen_library.py``).
 #: Живой робот 27.10 14:47: на «Робот, да, удаляй» ``music_library`` не было в срезе, модель сказала «Удаляю все
@@ -2148,6 +2199,13 @@ TOOL_QUESTIONS: Mapping[Tuple[str, str], ToolQuestion] = MappingProxyType({
     ("topic_publish", "needs_publish_confirmation"): ToolQuestion(
         {"confirm": True}, ("публикуй", "опубликуй", "отправь", "шли", "отправляй"), ("топик", "сообщен", "публикац"),
         "publish.kept"),
+    # задание личности от ТАРС (rob_box_project#5917, слово владельца 15.12.2026: «обсудить задание и подтвердить, либо
+    # сказать определённым образом, чтоб сразу кидал»): «Отправляю личности задание: «…»? Скажи «да, отправляй»» -
+    # вопрос строит тул (``question``), полный черновик - в данных (``task``) для экрана ТАРС 2; «да» исполняет код тем
+    # же вызовом с ``confirm``. Сказал сам «сразу отправь» - подтверждение его (``direct``), вопроса нет.
+    ("personality_task", "needs_task_confirmation"): ToolQuestion(
+        {"confirm": True}, ("отправ", "шли", "кидай", "кинь", "передай", "передавай"), ("задани", "личност"),
+        "task.kept", direct=TASK_SEND_NOW_PHRASES),
 })
 #: Ответ на вопрос тула (``tool_ask.answer``): реплика ЦЕЛИКОМ из этих слов, глагола и предмета вопроса
 #: (:class:`ToolQuestion`) и служебных :data:`TOOL_ANSWER_FILLER`. Есть слово «нет» - отказ (необратимое не делаем по
@@ -2699,6 +2757,7 @@ PHRASE_KEYS: Tuple[str, ...] = (
     "speak_aloud.rejected.unsupported_script", "speak_aloud.rejected.operator_hold", "speak_aloud.timeout",
     "speak_aloud.lost",
     "motion.rejected.not_asked", "provider.switched", "provider.no_fallback", "provider.switched.stt",
+    *ALONE_PHRASES.values(),
     *(f"provider.subject.{kind}" for kind in PROVIDER_KINDS),
     "voice.applied", "voice.unavailable", "voice.rejected", "voice.timeout", "voice.already_default",
     "voice.applied_default", "voice.unavailable_default", "voice.provider_same",
@@ -3101,7 +3160,7 @@ CALENDAR: Tuple[CalendarTheme, ...] = (
 
 #: Кадры стека сцен сессии.
 SCENE_KINDS: Tuple[str, ...] = ("Silence", "Persona", "DJ", "OperatorHold", "Identity", "GreetingReply", "PerformAsk",
-                                "ToolAsk", "StopTalk")
+                                "ToolAsk", "StopTalk", ALONE_SCENE)
 #: Кадры вопроса робота: их истечение снимает и ``pending_ask`` сессии (имя; «выключить и зачитать?», О9′).
 ASK_SCENES: Tuple[str, ...] = ("Identity", "PerformAsk")
 #: Кто кладёт кадр ``Silence``/``OperatorHold``: пользовательскую тишину снимает не оператор, и наоборот.

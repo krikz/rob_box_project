@@ -704,6 +704,7 @@ class DialogNode(Node):
         self._mind = mind_feed.MindFeed(_mind_publisher(self), "personality", log=self.get_logger().warning,
                                         board=self._tasks)
         self.create_timer(30.0, self._tasks.flush)  # «идёт» без итога снимается по сроку (task_board.ACTING_TTL_S)
+        self._tasks.flush()  # снимок «задач нет» сразу: ТАРС после старта скажет «задач нет», а не «данных нет»
         self._engine = TurnEngine(
             self._session,
             self._ports,

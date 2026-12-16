@@ -1,5 +1,8 @@
 // Мок-робот симулятора: события хода для экрана «ГОЛОВА» (issue #5895), как их шлёт узел консоли
 // (quest_node: /dialog/mind, core/mind_feed.py — `mind_event` и `mind_snapshot` для вошедшего позже).
+// Доска задач личности (`mind_tasks`, /dialog/tasks, core/mind_tasks.py) — по тем же событиям, как у ядра
+// (task_board.TaskBoard): план открывает маршрут, шаг добавляет итог, конец закрывает; «start» тула открывает
+// действие в работе, итог — закрывает.
 //
 // Сценарий по кругу раз в 60 с: личность везёт в аудиторию (тул идёт ~10 с), фраза мимо робота, ТАРС показывает
 // задержки, маршрут из двух аудиторий (вереница ядра 0.7.77: план, шаги, итог) и вопрос посреди поездки. Только
@@ -20,6 +23,14 @@ interface SimMindStep {
 
 export const SIM_MIND_CYCLE_S = 60;
 const KEEP_EVENTS = 30;
+
+interface SimBoardRoute {
+  turn: string;
+  task: string;
+  steps: string[];
+  statuses: string[];
+  sinceMs: number;
+}
 
 export const SIM_MIND_SCRIPT: readonly SimMindStep[] = [
   { at: 2, kind: "user", agent: "personality", turn: "ride", text: "робот, отвези меня в 208-ю", data: { source: "voice" } },
@@ -109,6 +120,9 @@ export class SimMind {
   private cycle = 0;
   private index = 0;
   private readonly recent: Record<string, unknown>[] = [];
+  private route: SimBoardRoute | null = null;
+  private readonly acting = new Map<string, { tool: string; cls: string; sinceMs: number }>();
+  private boardChanged = false;
 
   constructor(private readonly startMs: number) {}
 
@@ -134,6 +148,7 @@ export class SimMind {
       out.push(event);
       this.recent.push(event);
       if (this.recent.length > KEEP_EVENTS) this.recent.shift();
+      this.feedBoard(step, event.turn, atMs);
       this.index += 1;
       if (this.index >= SIM_MIND_SCRIPT.length) {
         this.index = 0;
@@ -147,5 +162,49 @@ export class SimMind {
   snapshot(nowMs: number): Record<string, unknown> | null {
     if (this.recent.length === 0) return null;
     return { type: "mind_snapshot", seq: this.seq, events: [...this.recent], ts_ms: nowMs };
+  }
+
+  /** Доска задач, если она поменялась с прошлого раза (узел консоли шлёт её при перемене); нет — null. */
+  takeTasks(nowMs: number): Record<string, unknown> | null {
+    if (!this.boardChanged) return null;
+    this.boardChanged = false;
+    return this.tasks(nowMs);
+  }
+
+  /** Доска задач на сейчас — вошедшему позже (тема защёлкнутая: доска есть всегда, в покое — пустая). */
+  tasks(nowMs: number): Record<string, unknown> {
+    const age = (sinceMs: number): number => Math.round(Math.max(0, nowMs - sinceMs) / 100) / 10;
+    const route = this.route;
+    return {
+      type: "mind_tasks",
+      agent: "personality",
+      route: route ? { task: route.task, steps: [...route.steps], statuses: [...route.statuses], age_s: age(route.sinceMs) } : null,
+      acting: [...this.acting.values()].map((item) => ({ tool: item.tool, cls: item.cls, age_s: age(item.sinceMs) })),
+      ts_ms: nowMs
+    };
+  }
+
+  /** Доска — только у личности (на роботе её ведёт dialog_node), как у ядра. */
+  private feedBoard(step: SimMindStep, turn: string, atMs: number): void {
+    if (step.agent !== "personality") return;
+    const data = step.data ?? {};
+    if (step.kind === "chain") {
+      if (data.phase === "plan") {
+        const steps = Array.isArray(data.steps) ? data.steps.map(String) : [];
+        this.route = { turn, task: String(data.task ?? ""), steps, statuses: [], sinceMs: atMs };
+      } else if (data.phase === "step" && this.route?.turn === turn) {
+        this.route.statuses.push(String(data.status ?? ""));
+      } else if (data.phase === "end" && this.route?.turn === turn) {
+        this.route = null;
+      } else {
+        return;
+      }
+      this.boardChanged = true;
+    } else if (step.kind === "action" && typeof data.tool === "string") {
+      const key = `${turn}|${data.tool}`;
+      if (data.status === "start") this.acting.set(key, { tool: data.tool, cls: String(data.cls ?? ""), sinceMs: atMs });
+      else if (!this.acting.delete(key)) return;
+      this.boardChanged = true;
+    }
   }
 }

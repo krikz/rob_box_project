@@ -67,8 +67,17 @@ import { createToast, type Toast } from "./ui/toast";
 import { formatClock } from "./state/tars1_layout";
 import { floorsLine, linkWord, modeTitle, pttTitle } from "./state/bridge_words";
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
+import { ALONE_OFF, aloneTransitionText, aloneWakeText, parseAloneMode, type AloneMode } from "./state/alone_mode";
 import { parseConsoleEvent } from "./state/tars_console_lines";
-import { parseMindEvent, parseMindSnapshot } from "./state/mind_feed";
+import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
+import { parseTaskDraft } from "./state/task_draft";
+import { LocalizationGuardTracker, parseLocalizationGuard } from "./state/localization_guard";
+
+/**
+ * Сколько графики ТАРС 2 держат крыло, прежде чем оно само вернётся к «ГОЛОВЕ» (#5895): хватает прочитать ответ на
+ * «покажи задержки» и не держать экран мёртвым до конца сеанса. Нажатие на вкладку возврат отменяет.
+ */
+const MIND_YIELD_TO_METRICS_MS = 120_000;
 import {
   ARBITER_SILENT_ALERT,
   ARM_NOTES,
@@ -121,6 +130,7 @@ import {
   PREVIEW_TEXT,
   newPreviewRequestId,
   ttsPickerReducer,
+  voiceName,
   type TtsPickerAction,
   type TtsPickerState,
   type TtsPickerTarget
@@ -281,6 +291,8 @@ export function bootstrap(opts: BootstrapOptions): {
     parent: opts.body,
     errorOverlay
   });
+  // #5379 — «НЕТ КАРТЫ»: переходы сторожа локализации робота → тревога в тот же тост и HUD.
+  const localizationGuard = new LocalizationGuardTracker();
 
   // W6-2 / спека §3.6: панель голосового пайплайна теперь 3D на мостике
   // (bridge.voicePipeline). Здесь — только клиентское состояние тумблеров
@@ -947,10 +959,14 @@ export function bootstrap(opts: BootstrapOptions): {
   // #3253 Ш3: модель, синтез, слова вызова, тема и «кто рядом» — от узла консоли (tars_status). Чего узел на
   // роботе не слышал, того в событии нет.
   let tarsStatus: TarsStatusFields = {};
+  // #5972: режим «наедине» (ТАРС слушает фразы шлема без позывного) — тоже из tars_status.
+  let aloneMode: AloneMode = ALONE_OFF;
   function syncTarsInfo(): void {
     const sup = supervisorState;
     bridge.tars1Panel.setInfo({
       ...tarsStatus,
+      // Пока режим «наедине» включён, позывной не нужен — строка «зовут» говорит об этом вместо списка слов.
+      wake: aloneWakeText(aloneMode, formatClock) ?? tarsStatus.wake,
       link: linkWord(tarsLinkText),
       floor: sup
         ? floorsLine(floorLabel(sup, "teleop", supervisorMyClientId), floorLabel(sup, "voice", supervisorMyClientId))
@@ -959,6 +975,12 @@ export function bootstrap(opts: BootstrapOptions): {
       ptt: pttTitle(voicePttMode),
       lastReplyAt: tarsLastReplyAtMs === null ? null : formatClock(tarsLastReplyAtMs)
     });
+  }
+  /** Режим «наедине» из tars_status: смена — тостом (вход, выход фразой или по тишине). */
+  function noteAloneMode(next: AloneMode): void {
+    const message = aloneTransitionText(aloneMode, next, Date.now());
+    aloneMode = next;
+    if (message) toast.show(message, { level: "info", autoHideMs: 5000 });
   }
   function logLastTarsEvent(): void {
     // no-op в проде; в dev-build можно подвесить на window.
@@ -1074,6 +1096,10 @@ export function bootstrap(opts: BootstrapOptions): {
         // Чисто локально: список уже у клиента, второй list_voices не нужен.
         dispatchTts({ kind: "page", delta: action.delta });
         return;
+      case "agent":
+        // Чей голос меняем — локально: список у клиента тот же, голоса агентов в нём уже есть (voice_list).
+        dispatchTts({ kind: "agent", agent: action.agent });
+        return;
       case "preview": {
         const requestId = newPreviewRequestId();
         const ok = sendCmd({
@@ -1104,7 +1130,9 @@ export function bootstrap(opts: BootstrapOptions): {
         const ok = sendCmd({
           cmd: "set_voice",
           ts_ms: Date.now(),
-          voice_id: voiceId
+          voice_id: voiceId,
+          // Чей голос (#5827, ядро 0.7.84): робот различает голоса агентов — агент явно; нет — поля нет, как раньше.
+          ...(ttsState.agentsSupported ? { agent: ttsState.agent } : {})
         });
         if (!ok) return;
         // Лочим UI до ack/nack — второй set_voice до ответа не отправить.
@@ -1122,21 +1150,30 @@ export function bootstrap(opts: BootstrapOptions): {
     const type = (ev as { type?: string }).type;
     switch (type) {
       case "voice_list": {
-        const e = ev as { voices?: VoiceInfo[]; active_voice?: string; active_provider?: string; error?: string };
+        const e = ev as {
+          voices?: VoiceInfo[];
+          active_voice?: string;
+          active_provider?: string;
+          error?: string;
+          operator_voice?: string | null;
+        };
         dispatchTts({
           kind: "voice_list",
           voices: Array.isArray(e.voices) ? e.voices : [],
           activeVoice: e.active_voice ?? null,
           activeProvider: e.active_provider ?? null,
           // Списка нет не из-за провайдера (issue #5831): меню скажет «робот не прислал список голосов».
-          error: typeof e.error === "string" && e.error ? e.error : null
+          error: typeof e.error === "string" && e.error ? e.error : null,
+          // Голос ТАРС (#5827): поле есть (пусть null) — робот различает голоса агентов, меню покажет переключатель.
+          operatorVoice: "operator_voice" in e ? (typeof e.operator_voice === "string" ? e.operator_voice : null) : undefined
         });
         // Активный голос сервера — единственный источник истины для
         // mode_manager и панели пайплайна (клиент своё значение не выдумывает).
         // Пустая строка — консоль голоса не знает: прежнюю подпись ею не стираем (issue #5831).
         if (typeof e.active_voice === "string" && e.active_voice !== "") {
           modeManager.setCurrentVoice(e.active_voice);
-          bridge.voicePipeline.setCurrentVoice(e.active_voice);
+          // Пульт «ГОЛОС» — имя голоса словами оператора (#5837): «Весельчак», а не «English_Jovialman».
+          bridge.voicePipeline.setCurrentVoice(voiceName(ttsState.voices, e.active_voice));
         }
         return true;
       }
@@ -1153,15 +1190,20 @@ export function bootstrap(opts: BootstrapOptions): {
           voice_id?: string;
           preset?: VoicePreset;
           language?: VoiceLanguage;
+          agent?: string;
         };
         const voiceId = typeof e.voice_id === "string" && e.voice_id ? e.voice_id : null;
-        if (voiceId !== null) {
+        if (voiceId !== null && e.agent === "operator") {
+          // Голос ТАРС (#5827): у личности и у панели пайплайна голос прежний — меняется только строка ТАРС в меню.
+          clearApplyTimeout();
+          dispatchTts({ kind: "voice_set_ack", voiceId, preset: e.preset, agent: "operator" });
+        } else if (voiceId !== null) {
           clearApplyTimeout();
           dispatchTts({ kind: "voice_set_ack", voiceId, preset: e.preset });
           modeManager.setCurrentVoice(voiceId);
           // Панель пайплайна показывает активный голос в строке «ГОЛОС:» —
           // без этого applied-голос был виден только после нового voice_list.
-          bridge.voicePipeline.setCurrentVoice(voiceId);
+          bridge.voicePipeline.setCurrentVoice(voiceName(ttsState.voices, voiceId));
         }
         // `preset` / `language` в voice_set_ack больше не приходят
         // (после ADR-0087 AV-28 ветка удалена), но если бэкенд
@@ -1591,6 +1633,7 @@ export function bootstrap(opts: BootstrapOptions): {
             // Очищаем alert'ы — соединения нет, оператору не показываем
             // устаревшие «Батарея 12%».
             alertToast.clear();
+            localizationGuard.reset();
             arbiterSilent = false;
             linkStatus.reset();
             syncHudAlert();
@@ -1793,12 +1836,14 @@ export function bootstrap(opts: BootstrapOptions): {
               voice_id?: string;
               preset?: string;
               language?: string;
+              agent?: string;
             };
             // AV-27 (TTS picker): ack всегда с voice_id; preset там — пресет
             // провайдера (standard/friendly/...), а НЕ стиль речи AV-28.
-            if (typeof ack.voice_id === "string" && ack.voice_id) {
+            // Голос ТАРС (#5827, ack с agent=operator) — не голос робота: пульт и режимы его не показывают.
+            if (typeof ack.voice_id === "string" && ack.voice_id && ack.agent !== "operator") {
               modeManager.setCurrentVoice(ack.voice_id);
-              bridge.voicePipeline.setCurrentVoice(ack.voice_id);
+              bridge.voicePipeline.setCurrentVoice(voiceName(ttsState.voices, ack.voice_id));
             }
             // AV-28 (§P7): стиль речи только из whitelist'а PRESET_ORDER.
             const stylePreset =
@@ -1904,6 +1949,7 @@ export function bootstrap(opts: BootstrapOptions): {
           const tarsStatusEvent = parseTarsStatus(event);
           if (tarsStatusEvent !== null) {
             tarsStatus = tarsStatusEvent;
+            noteAloneMode(parseAloneMode(event) ?? ALONE_OFF);
             syncTarsInfo();
             return;
           }
@@ -1924,6 +1970,12 @@ export function bootstrap(opts: BootstrapOptions): {
           const mindSnapshot = parseMindSnapshot(event);
           if (mindSnapshot !== null) {
             bridge.mind.pushSnapshot(mindSnapshot);
+            return;
+          }
+          // Доска задач (/dialog/tasks, core/mind_tasks.py): маршрут и действия в работе — «сейчас» по словам робота.
+          const mindTasks = parseMindTasks(event);
+          if (mindTasks !== null) {
+            bridge.mind.pushTasks(mindTasks);
             return;
           }
           if ((event as { type?: string }).type === "tars1_text") {
@@ -1956,6 +2008,10 @@ export function bootstrap(opts: BootstrapOptions): {
             } else {
               bridge.tars2Panel.setState("error");
             }
+            // #5895: «ГОЛОВА» — основной вид ТАРС 2; ТАРС показал графики — экран уступает крыло на время.
+            bridge.mind.yieldFor(MIND_YIELD_TO_METRICS_MS);
+            // #5917: последнее, о чём просил оператор, — графики: экран задания личности уходит.
+            bridge.taskDraft.dismiss();
             return;
           }
           // issue #2184 — TARS 2 panel DATA: ряды точек из Prometheus или
@@ -1970,6 +2026,25 @@ export function bootstrap(opts: BootstrapOptions): {
                 typeof bridge.tars2Panel.setPanelData
               >[0]
             );
+            bridge.mind.yieldFor(MIND_YIELD_TO_METRICS_MS);
+            bridge.taskDraft.dismiss();
+            return;
+          }
+          // #5917 — задание личности от ТАРС: черновик целиком, «отправлено» или отказ — на крыле ТАРС 2 поверх
+          // «ГОЛОВЫ» (итог хода ТАРС, quest_node: /avatar/command_result, тул personality_task).
+          const taskDraft = parseTaskDraft(event);
+          if (taskDraft !== null) {
+            bridge.taskDraft.show(taskDraft);
+            return;
+          }
+          // #5379 — сторож локализации: потерял карту — тревога «НЕТ КАРТЫ», вернул — снята (повтор состояния — тихо).
+          const guard = parseLocalizationGuard(event);
+          if (guard !== null) {
+            const guardAlert = localizationGuard.apply(guard, Date.now());
+            if (guardAlert !== null) {
+              alertToast.ingest(guardAlert);
+              syncHudAlert();
+            }
             return;
           }
           // AV-26 / R7: robot_alert от сервера → toast + HUD-метка.
@@ -2086,7 +2161,7 @@ export function bootstrap(opts: BootstrapOptions): {
       case "floor_plan":
         bridge.wallPlan.toggle();
         break;
-      // #5895: экран «ГОЛОВА» на крыле ТАРС 1 (клавиша U, в русской раскладке «Г»); в VR — вкладка в углу крыла.
+      // #5895: экран «ГОЛОВА» на крыле ТАРС 2 (клавиша U, в русской раскладке «Г»); в VR — вкладка в углу крыла.
       case "mind_panel":
         bridge.mind.toggle();
         break;

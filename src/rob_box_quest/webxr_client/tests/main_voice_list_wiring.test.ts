@@ -46,9 +46,11 @@ describe("main.ts: событие voice_list", () => {
   });
 
   it("пустое имя голоса не стирает подпись на пульте «ГОЛОС» и в менеджере режимов", () => {
+    // На пульте — имя голоса словами оператора (#5837): display_name из пришедшего списка, без списка — id.
     expect(event).toContain(
       'if (typeof e.active_voice === "string" && e.active_voice !== "") { ' +
-        "modeManager.setCurrentVoice(e.active_voice); bridge.voicePipeline.setCurrentVoice(e.active_voice); }"
+        "modeManager.setCurrentVoice(e.active_voice); " +
+        "bridge.voicePipeline.setCurrentVoice(voiceName(ttsState.voices, e.active_voice)); }"
     );
   });
 

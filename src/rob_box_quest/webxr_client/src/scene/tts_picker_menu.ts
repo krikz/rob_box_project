@@ -10,6 +10,8 @@
 //
 // Состав меню (сверху вниз):
 //   [заголовок]                       — «ГОЛОС РОБОТА», провайдер и голос, которым робот говорит сейчас
+//                                       (робот различает голоса агентов — вместо заголовка переключатель
+//                                       [ЛИЧНОСТЬ · голос] [ТАРС · голос]: чей голос меняем, слово владельца 15.12)
 //   [строка + СЛУШАТЬ] × N            — голоса; строка = выбрать, кнопка = прослушать
 //   [заглушка]                        — пока список грузится или пуст, вместо строк
 //   [◀] [N–M из K] [▶]                — листание, если голосов больше страницы
@@ -28,16 +30,19 @@
 import * as THREE from "three";
 import { markTextureDirty } from "./texture_uploads";
 import {
+  type VoiceAgent,
   APPLY_TARGET_ID,
   CLOSE_TARGET_ID,
   NEXT_PAGE_TARGET_ID,
   PAGE_SIZE,
   PREV_PAGE_TARGET_ID,
   STOP_TARGET_ID,
+  agentTargetId,
   canApply,
   canStopPreview,
   previewTargetId,
   selectTargetId,
+  ttsAgentViews,
   ttsEmptyText,
   ttsFooterText,
   ttsHeaderText,
@@ -54,7 +59,8 @@ const ROW_H = 0.16;
 const ROW_GAP = 0.02;
 /** Доля ширины строки, отданная кнопке «СЛУШАТЬ»: слово должно входить в неё несплющенным. */
 const PREVIEW_FRAC = 0.3;
-const HEADER_H = 0.14;
+/** Высота заголовка; он же — строка переключателя «ЛИЧНОСТЬ | ТАРС» (цели луча), поэтому как у кнопок. */
+const HEADER_H = 0.15;
 const FOOTER_H = 0.12;
 const BUTTON_H = 0.15;
 /** Сколько строк рисуем максимум — страница списка (`PAGE_SIZE`): больше — и меню пришлось бы ужимать мельче нормы. */
@@ -100,13 +106,15 @@ function font(sizeM: number, bold = true): string {
 /** Поля текста на плашке, пиксели текстуры: слева и справа. */
 const TEXT_PAD_LEFT_PX = px(0.04);
 const TEXT_PAD_RIGHT_PX = px(0.02);
+/** Зазор между подписью строки голоса и отметкой «СЕЙЧАС», пиксели текстуры. */
+const BADGE_GAP_PX = px(0.02);
 
 /**
  * Цели луча и кегли меню в метрах до ужатия — для теста норм (#5550: цель от 64 dmm, текст от 20 dmm).
  * Числа те же, по которым меню рисуется.
  */
 export function ttsMenuMetrics(): {
-  targets: Record<"row" | "preview" | "pagerArrow" | "button", { widthM: number; heightM: number }>;
+  targets: Record<"row" | "preview" | "pagerArrow" | "button" | "agent", { widthM: number; heightM: number }>;
   textM: Record<keyof typeof TTS_MENU_TEXT_M, number>;
 } {
   return {
@@ -114,7 +122,8 @@ export function ttsMenuMetrics(): {
       row: { widthM: MENU_W * (1 - PREVIEW_FRAC), heightM: ROW_H },
       preview: { widthM: MENU_W * PREVIEW_FRAC - ROW_GAP, heightM: ROW_H },
       pagerArrow: { widthM: MENU_W * PAGER_ARROW_FRAC, heightM: PAGER_H },
-      button: { widthM: (MENU_W - 2 * ROW_GAP) / 3, heightM: BUTTON_H }
+      button: { widthM: (MENU_W - 2 * ROW_GAP) / 3, heightM: BUTTON_H },
+      agent: { widthM: (MENU_W - ROW_GAP) / 2, heightM: HEADER_H }
     },
     // Кегль на текстуре — целое число пикселей: в метры переводим то, что нарисовано на самом деле.
     textM: {
@@ -224,7 +233,7 @@ function fillPlate(tile: Tile, bg: string, accent: string | null): void {
 function drawText(
   tile: Tile,
   text: string,
-  opts: { color: string; font: string; x?: number; y?: number; align?: CanvasTextAlign }
+  opts: { color: string; font: string; x?: number; y?: number; align?: CanvasTextAlign; maxWidth?: number }
 ): void {
   const { ctx, width, height } = tile;
   ctx.fillStyle = opts.color;
@@ -233,8 +242,25 @@ function drawText(
   ctx.textAlign = opts.align ?? "left";
   const x = opts.x ?? TEXT_PAD_LEFT_PX;
   const y = opts.y ?? height / 2;
-  // Строка длиннее плашки ужимается по ширине (четвёртый аргумент), а не обрезается.
-  ctx.fillText(text, opts.align === "center" ? width / 2 : x, y, width - TEXT_PAD_LEFT_PX - TEXT_PAD_RIGHT_PX);
+  // Строка длиннее места ужимается по ширине (четвёртый аргумент), а не обрезается.
+  ctx.fillText(text, opts.align === "center" ? width / 2 : x, y, opts.maxWidth ?? width - TEXT_PAD_LEFT_PX - TEXT_PAD_RIGHT_PX);
+}
+
+/**
+ * Отметка «СЕЙЧАС» справа на строке подписи голоса; возвращает её ширину, пиксели текстуры.
+ *
+ * Подпись строки ужимается до отметки: раньше она шла на всю ширину плашки, и на консоли площадки 16.12
+ * «standard/friendly» и «СЕЙЧАС» наезжали друг на друга.
+ */
+function drawCurrentBadge(tile: Tile, y: number): number {
+  drawText(tile, CURRENT_VOICE_BADGE, {
+    color: COLOR_TEXT_INVERT,
+    font: font(TTS_MENU_TEXT_M.body),
+    align: "right",
+    x: tile.width - TEXT_PAD_RIGHT_PX,
+    y
+  });
+  return tile.ctx.measureText(CURRENT_VOICE_BADGE).width;
 }
 
 export function createTtsPickerMenu(): TtsPickerMenuHandle {
@@ -245,8 +271,13 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
   const rowW = MENU_W * (1 - PREVIEW_FRAC);
   const previewW = MENU_W * PREVIEW_FRAC - ROW_GAP;
   const buttonW = (MENU_W - 2 * ROW_GAP) / 3;
+  const agentW = (MENU_W - ROW_GAP) / 2;
 
   const header = createTile(MENU_W, HEADER_H);
+  const agentTiles: Record<VoiceAgent, Tile> = {
+    personality: createTile(agentW, HEADER_H),
+    operator: createTile(agentW, HEADER_H)
+  };
   const placeholder = createTile(MENU_W, ROW_H);
   const footer = createTile(MENU_W, FOOTER_H);
   const pagerPrev = createTile(MENU_W * PAGER_ARROW_FRAC, PAGER_H);
@@ -265,6 +296,8 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
 
   const allTiles = [
     header,
+    agentTiles.personality,
+    agentTiles.operator,
     placeholder,
     footer,
     pagerPrev,
@@ -285,6 +318,9 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
   let pagerVisible = false;
   let prevEnabled = false;
   let nextEnabled = false;
+  /** Переключатель «ЛИЧНОСТЬ | ТАРС» виден и нажимается (робот различает голоса, голос не применяется). */
+  let agentsShown = false;
+  let agentsEnabled = false;
 
   /** Высота меню при текущем числе строк, м (без масштаба группы). */
   let contentHeight = TTS_MENU_HEIGHT_M;
@@ -307,6 +343,11 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
   function layout(rowCount: number, showPager: boolean): void {
     let y = 0;
     header.mesh.position.set(0, y, 0);
+    header.mesh.visible = !agentsShown;
+    agentTiles.personality.mesh.visible = agentsShown;
+    agentTiles.operator.mesh.visible = agentsShown;
+    agentTiles.personality.mesh.position.set(-(agentW + ROW_GAP) / 2, y, 0);
+    agentTiles.operator.mesh.position.set((agentW + ROW_GAP) / 2, y, 0);
     y -= HEADER_H / 2 + ROW_GAP;
 
     if (rowCount === 0) {
@@ -364,6 +405,20 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
     });
   }
 
+  /** Переключатель «ЛИЧНОСТЬ | ТАРС»: выбранный агент — залит, как голос, которым робот говорит сейчас. */
+  function drawAgents(state: TtsPickerState, locked: boolean): void {
+    for (const view of ttsAgentViews(state)) {
+      const tile = agentTiles[view.agent];
+      paint(tile, JSON.stringify([view.text, view.active, locked]), () => {
+        fillPlate(tile, view.active ? COLOR_BG_ACTIVE : locked ? COLOR_BG_DISABLED : COLOR_BG, view.active ? null : COLOR_ACCENT);
+        drawText(tile, view.text, {
+          color: view.active ? COLOR_TEXT_INVERT : locked ? COLOR_TEXT_DIM : COLOR_TEXT,
+          font: font(TTS_MENU_TEXT_M.body)
+        });
+      });
+    }
+  }
+
   function drawPlaceholder(state: TtsPickerState): void {
     // Пустой список — честный текст: голоса не выдумываем, и «робот не прислал список» не выдаём за «провайдер
     // не отдаёт» (issue #5831). Загрузка — надпись, не анимация: перерисовка текстуры на каждый кадр стоит
@@ -383,17 +438,15 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
       const titleColor = row.current ? COLOR_TEXT_INVERT : COLOR_TEXT;
       const subColor = row.current ? COLOR_TEXT_INVERT : COLOR_TEXT_DIM;
       drawText(tile, row.title, { color: titleColor, font: font(TTS_MENU_TEXT_M.title), y: tile.height * 0.36 });
+      const subtitleY = tile.height * 0.72;
+      // Этим голосом робот говорит сейчас: отметка справа, подпись — до неё.
+      const badgeWidth = row.current ? drawCurrentBadge(tile, subtitleY) + BADGE_GAP_PX : 0;
       if (row.subtitle) {
-        drawText(tile, row.subtitle, { color: subColor, font: font(TTS_MENU_TEXT_M.body, false), y: tile.height * 0.72 });
-      }
-      if (row.current) {
-        // Этим голосом робот говорит сейчас.
-        drawText(tile, CURRENT_VOICE_BADGE, {
-          color: COLOR_TEXT_INVERT,
-          font: font(TTS_MENU_TEXT_M.body),
-          align: "right",
-          x: tile.width - TEXT_PAD_RIGHT_PX,
-          y: tile.height * 0.72
+        drawText(tile, row.subtitle, {
+          color: subColor,
+          font: font(TTS_MENU_TEXT_M.body, false),
+          y: subtitleY,
+          maxWidth: tile.width - TEXT_PAD_LEFT_PX - TEXT_PAD_RIGHT_PX - badgeWidth
         });
       }
     });
@@ -469,10 +522,13 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
     pagerVisible = state.phase === "ready" && pageInfo.pages > 1;
     prevEnabled = pagerVisible && pageInfo.hasPrev && !locked;
     nextEnabled = pagerVisible && pageInfo.hasNext && !locked;
+    agentsShown = state.agentsSupported;
+    agentsEnabled = agentsShown && state.phase !== "closed" && !locked;
 
     layout(rows.length, pagerVisible);
     if (pagerVisible) drawPager(pageInfo, locked);
-    drawHeader(state);
+    if (agentsShown) drawAgents(state, locked);
+    else drawHeader(state);
     if (rows.length === 0) drawPlaceholder(state);
     for (let i = 0; i < rows.length; i++) {
       drawRow(rowTiles[i], rows[i], locked);
@@ -487,6 +543,10 @@ export function createTtsPickerMenu(): TtsPickerMenuHandle {
   function targets(): Array<{ id: string; object: THREE.Object3D }> {
     const out: Array<{ id: string; object: THREE.Object3D }> = [];
     if (!group.visible) return out;
+    if (agentsEnabled) {
+      out.push({ id: agentTargetId("personality"), object: agentTiles.personality.mesh });
+      out.push({ id: agentTargetId("operator"), object: agentTiles.operator.mesh });
+    }
     for (let i = 0; i < visibleRows.length; i++) {
       out.push({ id: selectTargetId(visibleRows[i].voiceId), object: rowTiles[i].mesh });
       out.push({ id: previewTargetId(visibleRows[i].voiceId), object: previewTiles[i].mesh });

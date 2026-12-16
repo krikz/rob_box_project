@@ -220,6 +220,9 @@ RUN echo "Source hash: ${SOURCE_HASH}" > /tmp/.source_hash
 # Шаг 8: Копируем исходный код Python (меняется чаще всего - последний слой!)
 COPY src/rob_box_voice/rob_box_voice /ws/src/rob_box_voice/rob_box_voice
 COPY src/rob_box_mcp_tools/rob_box_mcp_tools /ws/src/rob_box_mcp_tools/rob_box_mcp_tools
+# rob_box_nav_common (#4932): остановка FollowPath и адаптер tf2 тулов навигации - переехали из ядра,
+# в пине rob_box_dialog_core их не будет. Пакет маленький - целиком одним слоем.
+COPY src/rob_box_nav_common /ws/src/rob_box_nav_common
 
 # После копирования Python исходников можно переиспользовать patch helper для
 # ремонта broken Renardo SynthDef-ов в установленном пакете.
@@ -298,7 +301,7 @@ COPY docker/sound/voice_assistant/custom_synthdefs /ws/custom_synthdefs
 # Ставится ДО colcon: colcon собирает только ROS-хосты (rob_box_voice) и
 # полный ROS-пакет rob_box_mcp_tools, а ядро уже лежит в окружении.
 RUN pip3 install --no-cache-dir \
-    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.82"
+    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.89"
 
 # ============================================
 # 🚀 СБОРКА ROS2 ПАКЕТОВ
@@ -315,7 +318,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     rm -rf /opt/ros/${ROS_DISTRO}/share/*/cmake/*.cmake~ && \
     ldconfig && \
     colcon build \
-    --packages-select rob_box_mcp_tools rob_box_voice \
+    --packages-select rob_box_nav_common rob_box_mcp_tools rob_box_voice \
     --cmake-args \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON

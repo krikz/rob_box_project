@@ -83,7 +83,7 @@ describe("ConsoleBuffer", () => {
     expect(b.lines[0].text).toBe("фраза 3");
     b.clear();
     expect(b.length).toBe(1);
-    expect(b.lines[0]).toEqual({ kind: "tars", text: "" });
+    expect(b.lines[0]).toMatchObject({ kind: "tars", text: "" });
   });
 
   it("пустые вставки — no-op", () => {
@@ -91,6 +91,27 @@ describe("ConsoleBuffer", () => {
     b.appendTars("");
     b.pushLine("operator", "");
     expect(b.length).toBe(1);
+  });
+
+  it("preview: строки, какими они станут после печати, — буфер не меняется (#5977)", () => {
+    const b = new ConsoleBuffer(32);
+    b.appendTars("Привет");
+    const preview = b.preview(", как дела?\nВсё хорошо");
+    expect(preview.map((l) => l.text)).toEqual(["Привет, как дела?", "Всё хорошо"]);
+    expect(b.lines.map((l) => l.text)).toEqual(["Привет"]);
+    expect(b.preview("")).toBe(b.lines);
+  });
+
+  it("номер строки не меняется, пока она дописывается, и совпадает с номером в preview (#5977)", () => {
+    const b = new ConsoleBuffer(32);
+    b.appendTars("Раз");
+    const preview = b.preview(" два\nтри");
+    const firstId = b.lines[0].id;
+    b.appendTars(" два");
+    expect(b.lines[0].id).toBe(firstId);
+    b.appendTars("\nтри");
+    expect(b.lines.map((l) => l.id)).toEqual(preview.map((l) => l.id));
+    expect(new Set(b.lines.map((l) => l.id)).size).toBe(b.lines.length);
   });
 });
 

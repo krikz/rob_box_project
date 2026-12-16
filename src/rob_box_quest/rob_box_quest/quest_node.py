@@ -70,7 +70,9 @@ from .core.service_watch import ServiceWatch
 from .core.tars_status import TarsStatusRelay  # noqa: E402
 from .core.waypoints import WaypointsRelay  # noqa: E402
 from .core.mind_feed import MindRelay  # noqa: E402
+from .core.mind_tasks import MindTasks  # noqa: E402
 from .core.ceiling_tags import CeilingTagsRelay  # noqa: E402
+from .core.localization_guard import LocalizationGuardRelay  # noqa: E402
 from .server.stream_sources import ROS_STREAMS_ALWAYS, StreamSources  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
@@ -107,7 +109,16 @@ from .streams.registry import STREAM_CATALOG
 from .streams.ros_demand import DemandDrivenSubscriptions
 from .streams.status import StatusAggregator
 from .streams.voice_state import send_voice_state
-from .streams.voice_picker import pick_voice, probe_source_alive, voices_cache_verdict, voices_snapshot
+from .streams.voice_picker import (
+    operator_voice_kept,
+    operator_voice_of,
+    pick_voice,
+    probe_source_alive,
+    robot_voice_of,
+    set_voice_request,
+    voices_cache_verdict,
+    voices_snapshot,
+)
 from .streams.wifi import read_wifi_rssi
 from .tars_stage_relay import TarsStageRelay  # noqa: E402
 
@@ -502,6 +513,9 @@ class QuestBridge:
         # Кэш активного провайдера + голоса (/voice/tts/provider_state).
         self._active_provider: str = ""
         self._active_voice: str = ""
+        # Голос ТАРС (#5827, provider_state.operator_voice): None — робот голоса агентов не различает, "" — ТАРС
+        # говорит голосом личности.
+        self._operator_voice: Optional[str] = None
         # Сохраняем loop aiohttp для отправки STATE_UPDATE из ROS-callback-а.
         # None до тех пор, пока ``QuestNode._start_aiohttp()`` не сходится.
         self._aio_send_loop: Optional[asyncio.AbstractEventLoop] = None
@@ -903,12 +917,15 @@ class QuestBridge:
             ttl_s=self._voices_cache_ttl_sec,
         )
         self._voices_source_seen_ts = verdict.source_seen_at
-        return voices_snapshot(cache, verdict, self._active_provider, self._active_voice)
+        return voices_snapshot(cache, verdict, self._active_provider, self._active_voice, self._operator_voice)
 
     def set_voice(
-        self, voice_id: str, preset: str | None
+        self, voice_id: str, preset: str | None, agent: str | None = None
     ) -> tuple[bool, str | None, str | None, list[str] | None]:
         """Sync-валидация + публикация запроса на /avatar/set_voice.
+
+        ``agent`` (#5827, ядро 0.7.84): ``"operator"`` — голос ТАРС, ``"personality"`` или ``None`` — голос личности;
+        уходит в запрос как есть (``None`` — без поля, как раньше). Список голосов у агентов общий — провайдер один.
 
         Валидация делается ЗДЕСЬ (а не откладывается на supervisor) чтобы
         ws_server мог сразу вернуть voice_set_nack с осмысленным reason
@@ -950,12 +967,7 @@ class QuestBridge:
             return False, None, choice.reason, choice.available
         # Валидно → публикуем запрос супервизору. Формат: JSON-строка в
         # std_msgs/String (как /avatar/set_voice_mode и /avatar/set_voice).
-        payload = {
-            "voice_id": voice_id,
-            "preset": preset,
-            "provider": provider,
-            "ts_ms": int(time.time() * 1000),
-        }
+        payload = set_voice_request(voice_id, preset, provider, int(time.time() * 1000), agent)
         # ADR-0073 / issue #2138.C: observability. Без этого лога невозможно
         # отличить «pub/sub не доезжает до supervisor» (H2/H3 в ADR §3.3) от
         # «picker ничего не прислал» (H5) — без raw-вывода в grep ничего не
@@ -964,7 +976,7 @@ class QuestBridge:
         # видна только первая строка — publish завис/упал.
         self._node.get_logger().info(
             f"set_voice: publishing voice_id={voice_id} provider={provider} "
-            f"preset={preset} → /avatar/set_voice"
+            f"preset={preset} agent={agent} → /avatar/set_voice"
         )
         try:
             self._set_voice_pub.publish(
@@ -1040,11 +1052,13 @@ class QuestBridge:
         # payload — обновляем по согласованию (provider_state — основной
         # источник, этот — fallback).
         provider = data.get("provider")
-        voice = data.get("voice") or data.get("default_voice")
+        voice = robot_voice_of(data)
         if isinstance(provider, str) and provider:
             self._active_provider = provider
         if isinstance(voice, str) and voice:
             self._active_voice = voice
+        # Голос ТАРС (#5827): защёлкнутая тема держит его и после перезапуска консоли; нет ключа — прежнее знание.
+        self._operator_voice = operator_voice_kept(data, self._operator_voice)
 
     def on_provider_state_message(self, msg: String) -> None:
         """Подписка на /voice/tts/provider_state (volatile, depth=10).
@@ -1062,7 +1076,7 @@ class QuestBridge:
         if not isinstance(data, dict):
             return
         provider = data.get("provider")
-        voice = data.get("voice") or data.get("default_voice")
+        voice = robot_voice_of(data)
         if isinstance(provider, str) and provider and provider != self._active_provider:
             self._active_provider = provider
             # Смена провайдера → invalidate локальный TTL, чтобы следующий
@@ -1073,6 +1087,7 @@ class QuestBridge:
                 self._voices_cache_ts = 0.0
         if isinstance(voice, str) and voice:
             self._active_voice = voice
+        self._operator_voice = operator_voice_of(data)
 
     def on_camera_frame(self, frame: CameraFrame) -> None:
         """Hook из CameraProvider.capture-loop (capture-thread)."""
@@ -1942,6 +1957,10 @@ class QuestNode(Node):
         self._wake_words_sub = self.create_subscription(
             String, "/voice/wake_words", self._tars_status.on_wake_words, _tars_latched
         )
+        # #5972 — режим «наедине»: супервизор держит защёлкнутую тему {on, until, ts}; шлем пишет его в строке ТАРС 1.
+        self._alone_mode_sub = self.create_subscription(
+            String, "/avatar/alone_mode", self._tars_status.on_alone_mode, _tars_latched
+        )
         self._tars_status_timer = self.create_timer(1.0, self._tars_status.on_timer)
         # issue #5698 — сохранённые точки навигации на карте мостика: реестр активной карты приходит
         # «защёлкнутой» темой (издатель повторяет её раз в 5 с) и уходит клиентам событием nav_waypoints.
@@ -1955,13 +1974,16 @@ class QuestNode(Node):
         self._waypoints_timer = self.create_timer(1.0, self._waypoints.on_timer)
         # issue #5895 — экран «ГОЛОВА»: события хода робота (услышал, кому, решил, делает, сказал, итог) из
         # /dialog/mind — клиентам событием mind_event, вошедшему позже — снимком последних (core/mind_feed.py).
+        # Доска задач /dialog/tasks («защёлкнутая»: маршрут и действия в работе) — событием mind_tasks (core/mind_tasks.py).
         # Сеансы и рассылка — лямбдами: сервер создаётся ниже подписок.
         self._mind = MindRelay(
             lambda event: self.ws_server.broadcast_json_event(event),
             lambda: tuple(self.ws_server._sessions),
             lambda text: self.get_logger().warning(text),
+            tasks=MindTasks(),
         )
         self._mind_sub = self.create_subscription(String, "/dialog/mind", self._mind.on_message, 10)
+        self._mind_tasks_sub = self.create_subscription(String, "/dialog/tasks", self._mind.on_tasks, _tars_latched)
         self._mind_timer = self.create_timer(1.0, self._mind.on_timer)
         # issue #5888 — метки потолка на плане этажа и на полу: раскладка («защёлкнутая», кадр map) и видимые сейчас
         # (core/ceiling_tags.py) — клиентам событием ceiling_tags. Нет источника — нет события.
@@ -1974,6 +1996,16 @@ class QuestNode(Node):
         )
         self._ceiling_seen_sub = self.create_subscription(String, "/ceiling_tags/seen", self._ceiling_tags.on_seen, 10)
         self._ceiling_tags_timer = self.create_timer(1.0, self._ceiling_tags.on_timer)
+        # issue #5379 — «НЕТ КАРТЫ»: сторож локализации («защёлкнутая», при переходах) — клиентам событием
+        # localization_guard, при перемене и раз в 5 с (core/localization_guard.py).
+        self._localization_guard = LocalizationGuardRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._localization_guard_sub = self.create_subscription(
+            String, "/navigation/localization_guard", self._localization_guard.on_message, _tars_latched
+        )
+        self._localization_guard_timer = self.create_timer(1.0, self._localization_guard.on_timer)
         self._tars_panel_url_sub = self.create_subscription(
             String,
             "/avatar/tars/panel_url",

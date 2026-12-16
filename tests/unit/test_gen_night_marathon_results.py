@@ -23,6 +23,8 @@ from typing import Any, Dict, List
 
 import pytest
 
+from tests.unit.core_source import core_source
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "e2e"))
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "ci" / "e2e"))
@@ -736,7 +738,8 @@ def test_delete_markers_are_lines_of_the_container_log_not_python_info_logger():
 
 
 def _src(rel: str) -> str:
-    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+    """Исходник по пути от корня репо; код ядра - из пакета по пину (#4932): им робот и говорит."""
+    return core_source(rel).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("rel,fragment", [

@@ -8,8 +8,12 @@
 # рядом, своим заданием (#5628).
 #
 # Соседи. Одному файлу тестов (test_theme.py) нужна библиотека мелодий из rob_box_mcp_tools: каталог
-# пакета он добавляет в sys.path сам, а библиотека импортирует rob_box_core - его исходники в
-# PYTHONPATH кладёт этот скрипт. Раньше оба приходили из собранного test_ws.
+# пакета он добавляет в sys.path сам, а библиотека импортирует rob_box_core.
+#
+# Ядро (#4932 шаг 1). rob_box_music и rob_box_core - пакеты ядра диалога: код берётся из пакета по пину
+# Dockerfile голоса (scripts/testing/install_dialog_core.sh, в CI - шаг задания), тесты - отсюда. Копию
+# src/rob_box_music и src/rob_box_core на пути не кладём: pytest запускается из корня репозитория, а не из
+# каталога пакета (`python3 -m pytest` добавляет текущий каталог в sys.path, и копия перекрыла бы пакет пина).
 #
 # Как гоняем:
 #   * из каталога пакета в checkout'е, без копии в test_ws: тесты ходят вверх до src/ и до корня
@@ -49,10 +53,19 @@ fi
 
 echo "=== pytest: rob_box_music (timeout ${TIMEOUT}s) ==="
 rc=0
+# Настоящий прогон пакета (MUSIC_PKG_DIR не задан) без ядра в окружении - громкий провал, а не тесты на чём попало.
+if [ -z "${MUSIC_PKG_DIR:-}" ] && ! ( cd / && python3 -c "import rob_box_music, rob_box_core" ) 2>/dev/null; then
+  echo "❌ rob_box_music: ядра диалога нет в окружении - поставьте его по пину: scripts/testing/install_dialog_core.sh"
+  exit 1
+fi
+ini_args=()
+if [ -f "$PKG_DIR/pytest.ini" ]; then
+  ini_args=(-c "$PKG_DIR/pytest.ini")
+fi
 # -p no:* - плагины pytest из apt-пакетов ROS, собранные под pytest 6, роняют pytest 9. Без ROS-окружения
 # их нет, и ключи ничего не делают.
-( cd "$PKG_DIR" && PYTHONPATH=".:$REPO_ROOT/src/rob_box_core${PYTHONPATH:+:$PYTHONPATH}" \
-    timeout "$TIMEOUT" python3 -m pytest \
+( cd "$REPO_ROOT" && timeout "$TIMEOUT" python3 -m pytest \
+    "${ini_args[@]}" --rootdir "$PKG_DIR" \
     -p no:launch_testing -p no:launch_ros \
     -p no:ament_flake8 -p no:ament_pep257 \
     -p no:ament_copyright -p no:ament_xmllint \
@@ -60,7 +73,7 @@ rc=0
     -p no:cacheprovider \
     --tb=short --no-header -q --durations=15 \
     "${extra_args[@]}" \
-    test/ ) || rc=$?
+    "$PKG_DIR/test" ) || rc=$?
 
 case "$rc" in
   0) echo "✅ rob_box_music passed" ;;

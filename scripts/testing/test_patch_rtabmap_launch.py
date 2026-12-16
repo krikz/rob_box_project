@@ -266,3 +266,16 @@ def test_measured_optimizer_params_are_locked_and_not_duplicated():
 
     keys = list(module.RTABMAP_PARAMS)
     assert len(keys) == len(set(keys))
+
+
+def test_proximity_max_paths_is_the_measured_value():
+    """#5307: один путь близости на обновление — значение замера, а не умолчание rtabmap (3).
+
+    Стенд HIL 16.12.2026, Depot, съёмка двумя проходами по 13 целей, второй — по уже снятому (512 → 1019 узлов):
+    обновление rtabmap 172 мс (медиана) против 1067 мс с умолчанием, промахи такта контроллера 6.9 % против 19.6 %,
+    ошибка оценки против истины та же (docs/research/2026-12-09-nav-operating-envelope.md §3.2). Ключ стоит явным
+    параметром узла rtabmap, иначе узел возьмёт значение из базы карты. Вернуть 3 — только с новым замером.
+    """
+    module = load_module()
+    assert module.RTABMAP_PARAMS["RGBD/ProximityMaxPaths"] == "1"
+    assert "RGBD/ProximityMaxPaths" not in module.ICP_ODOMETRY_PARAMS

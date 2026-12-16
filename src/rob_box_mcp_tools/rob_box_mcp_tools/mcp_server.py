@@ -126,6 +126,7 @@ from .tools import (
     ContainerStatusTool,
     ReadLogsTool,
     Ros2NodeStatusTool,
+    PersonalityTaskTool,
     SayAloudTool,
     SayTool,
     PeopleListTool,
@@ -439,6 +440,14 @@ def _speaker_signal(data: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
     return True, None
 
 
+def robot_voice_in(payload: Dict[str, Any]) -> Optional[str]:
+    """Голос робота (личности) из ``/voice/tts/provider_state``: выбор владельца голоса - ``robot_voice`` (#5819).
+
+    Поле ``voice`` - голос последней реплики: у роли сказки и у ТАРС (свой голос, голоса по агенту) он свой, а песня
+    личности и проверка «голос и так обычный» нужны голосом робота. Старый tts_node без ``robot_voice`` - по ``voice``."""
+    return payload.get("robot_voice") or payload.get("voice")
+
+
 class MCPServer(Node):
     """
     MCP Server - центральная нода для управления инструментами
@@ -726,7 +735,7 @@ class MCPServer(Node):
         if not provider:
             return
         self.actual_tts_provider = str(provider)
-        self.actual_tts_voice = payload.get("voice")  # голос, который реально звучит (песня голосом робота, PR-7)
+        self.actual_tts_voice = robot_voice_in(payload)  # голос робота: песня личности, «голос и так обычный»
         self.get_logger().info(
             f"🎙️ [issue 1229] actual TTS provider → '{self.actual_tts_provider}' "
             f"(reason: {payload.get('reason')})"
@@ -960,6 +969,9 @@ class MCPServer(Node):
         self.registry.register(SayTool(self))
         # PR-12b (#3707) — ``say_aloud``: озвучка из чата Telegram, итог по SpeechEvent (срез ``telegram``).
         self.registry.register(SayAloudTool(self))
+        # #5917 — ``personality_task``: задание личности от ТАРС (срез ``operator.speech``), отправка - реплика
+        # оператора в /voice/stt/utterance после «да» оператора (вопрос тула, подтверждает код).
+        self.registry.register(PersonalityTaskTool(self))
         # #4469 — пульт Telegram по лицам (срез ``telegram``): данные и запись у владельца, vision_face /perception/people.
         self.registry.register(PeopleListTool(self))
         self.registry.register(PersonPhotoTool(self))

@@ -16,8 +16,10 @@
 //   персонаж  — четыре прямоугольника-меша; поза и яркость — геометрией,
 //               без текстур.
 //   подпись   — узкая текстура под персонажем (ЖДЁТ / ДУМАЕТ / …).
-//   консоль   — по одной узкой текстуре на видимую строку; печать реплики
-//               трогает одну строку.
+//   консоль   — по одной узкой текстуре на видимую строку. Реплика ТАРС
+//               раскладывается сразу целиком и рисуется в строку один раз;
+//               печать открывает строку слева направо шириной меша, без
+//               перерисовки (#5977). При сдвиге строки едут мешами.
 //   курсор    — меш; мигает видимостью.
 // Слои — дочерние меши основы: позу и масштаб панели задаёт вызывающий код
 // у `mesh`, слои едут вместе с ним.
@@ -58,8 +60,8 @@ import {
 const LAYER_Z = 0.002;
 /** Запас над текстом строки консоли, px: свечение букв не режется краем. */
 const ROW_TOP_PAD = 3;
-/** Строки консоли перерисовываются не чаще, мс (25 раз в секунду). */
-const ROWS_MIN_REDRAW_MS = 40;
+/** Запас справа от последней открытой буквы, px: свечение буквы (shadowBlur 4) не режется краем строки. */
+const REVEAL_GLOW_PX = 6;
 
 export interface Tars1TextPanelOptions {
   /** Ширина canvas в пикселях (default 1280 — 16:9 как у основного экрана). */
@@ -252,13 +254,19 @@ export function createTars1TextPanel(
   const cons = layout.console;
   const consoleStartY = cons.y + 4;
   const rowCapacity = Math.max(1, Math.floor((cons.y + cons.h - consoleStartY) / lineHeight));
+  /**
+   * Слот консоли: узкая текстура с одной строкой экрана. Слот держит свою строку (`rowId`), пока она видна: при
+   * сдвиге консоли слот едет мешем вверх, а не перерисовывается (#5977).
+   */
   interface ConsoleRow {
     canvas: HTMLCanvasElement;
     ctx: CanvasRenderingContext2D | null;
     texture: THREE.CanvasTexture;
     mesh: THREE.Mesh;
+    /** Что нарисовано: вид, префикс, текст, фаза сканлайнов. */
     key: string;
-    originY: number;
+    /** Какая строка экрана в слоте (`VisualRow.id`); null — слот свободен. */
+    rowId: string | null;
   }
   const consoleRows: ConsoleRow[] = [];
   for (let i = 0; i < rowCapacity; i += 1) {
@@ -275,7 +283,7 @@ export function createTars1TextPanel(
     rowMesh.name = `tars1-row-${i}`;
     rowMesh.visible = false;
     mesh.add(rowMesh);
-    consoleRows.push({ canvas: rowCanvas, ctx: rowCanvas.getContext("2d"), texture: rowTexture, mesh: rowMesh, key: "", originY });
+    consoleRows.push({ canvas: rowCanvas, ctx: rowCanvas.getContext("2d"), texture: rowTexture, mesh: rowMesh, key: "", rowId: null });
   }
 
   // Курсор — меш поверх строк; мигает видимостью, без заливок.
@@ -284,16 +292,27 @@ export function createTars1TextPanel(
   mesh.add(cursorMesh);
   const cursorW = Math.round(fontSize * 0.55);
 
-  /** Что видно в консоли: хвост буфера, разбитый на строки экрана. */
+  /**
+   * Строка экрана: кусок строки буфера после переноса по ширине консоли. Раскладывается весь текст вместе с
+   * недопечатанным хвостом реплики, поэтому слова не прыгают на следующую строку во время печати.
+   */
   interface VisualRow {
+    /** Номер строки буфера и куска: та же строка экрана после сдвига консоли. */
+    id: string;
     text: string;
     first: boolean;
     kind: ConsoleLineKind;
     prefixW: number;
+    /** Номер первого знака строки в потоке консоли (знаки строк буфера подряд, без переводов строк). */
+    start: number;
   }
-  let visibleRows: VisualRow[] = [];
-  let lastRowsDrawMs = -Infinity;
-  let rowsDirty = true;
+  /** Раскладка всего текста консоли, вместе с недопечатанным хвостом. */
+  let fullRows: VisualRow[] = [];
+  /** Сколько знаков в потоке консоли (с хвостом). */
+  let fullChars = 0;
+  let layoutDirty = true;
+  /** Сколько знаков было открыто при последней сверке слотов; −1 — ещё не сверялись. */
+  let shownRevealed = -1;
 
   // ── Основа: рамка, заголовок, «служебное» и «контекст» ───────────────
   function renderBase(): void {
@@ -405,64 +424,133 @@ export function createTars1TextPanel(
   }
 
   // ── Консоль ─────────────────────────────────────────────────────────
-  /** Буфер → строки экрана (перенос по ширине консоли), хвост по вместимости. */
+  /** Весь текст консоли с недопечатанным хвостом → строки экрана (перенос по ширине консоли). */
   function layoutConsole(): void {
     const c = ctx!;
     c.font = consoleFont;
     const rows: VisualRow[] = [];
-    for (const row of buffer.lines) {
-      const style = CONSOLE_STYLES[row.kind];
+    let offset = 0;
+    for (const line of buffer.preview(pending)) {
+      const style = CONSOLE_STYLES[line.kind];
       const prefixW = c.measureText(style.prefix).width;
-      const wrapped = wrapLine(row.text, c, cons.w - prefixW);
-      wrapped.forEach((t, k) => rows.push({ text: t, first: k === 0 && !row.cont, kind: row.kind, prefixW }));
+      const pieces = wrapLineWithOffsets(line.text, c, cons.w - prefixW);
+      pieces.forEach((piece, k) =>
+        rows.push({
+          id: `${line.id ?? "?"}:${k}`,
+          text: piece.text,
+          first: k === 0 && !line.cont,
+          kind: line.kind,
+          prefixW,
+          start: offset + piece.offset
+        })
+      );
+      offset += line.text.length;
     }
-    visibleRows = rows.slice(-rowCapacity);
+    fullRows = rows;
+    fullChars = offset;
+    layoutDirty = false;
   }
 
-  /** Перерисовать только те строки экрана, чьё содержимое изменилось. */
-  function drawConsoleRows(nowMs: number): void {
-    rowsDirty = false;
-    lastRowsDrawMs = nowMs;
-    layoutConsole();
-    for (let i = 0; i < consoleRows.length; i += 1) {
-      const slot = consoleRows[i];
-      const row = i < visibleRows.length ? visibleRows[i] : null;
-      const key = row ? `${row.kind}|${row.first ? 1 : 0}|${row.text}` : "";
-      if (key === slot.key) continue;
-      slot.key = key;
-      slot.mesh.visible = row !== null;
-      if (!row || !slot.ctx) continue;
-      const c = slot.ctx;
-      const style = CONSOLE_STYLES[row.kind];
-      c.fillStyle = BG;
-      c.fillRect(0, 0, slot.canvas.width, slot.canvas.height);
+  /** Сколько знаков потока уже напечатано: хвост печати — в конце потока (переводы строк знаками не считаются). */
+  function revealedChars(): number {
+    return Math.max(0, fullChars - pending.replace(/\n/g, "").length);
+  }
+
+  /** Сколько знаков строки открыто. */
+  function shownChars(row: VisualRow, revealed: number): number {
+    return Math.min(row.text.length, Math.max(0, revealed - row.start));
+  }
+
+  /** Видна ли строка: открыт хоть один её знак; пустая — когда напечатано всё до неё. */
+  function rowShown(row: VisualRow, revealed: number): boolean {
+    return row.start < revealed || (row.text.length === 0 && row.start <= revealed);
+  }
+
+  /** Строки экрана, которые сейчас в консоли: до последней открытой, не больше вместимости. */
+  function consoleWindow(revealed: number): VisualRow[] {
+    let last = -1;
+    for (let i = 0; i < fullRows.length; i += 1) {
+      if (rowShown(fullRows[i], revealed)) last = i;
+    }
+    return fullRows.slice(Math.max(0, last + 1 - rowCapacity), last + 1);
+  }
+
+  /**
+   * Свести слоты с консолью. Слот, чья строка ещё видна, оставляет её себе и только едет на новое место; новая
+   * строка занимает освободившийся слот и рисуется один раз. Открытая часть строки — ширина меша и
+   * `texture.repeat`: печать не перерисовывает и не заливает текстуру (#5977).
+   */
+  function syncConsole(): void {
+    if (layoutDirty) layoutConsole();
+    const revealed = revealedChars();
+    const window = consoleWindow(revealed);
+    const wanted = new Set(window.map((row) => row.id));
+    for (const slot of consoleRows) {
+      if (slot.rowId !== null && !wanted.has(slot.rowId)) slot.rowId = null;
+    }
+    window.forEach((row, i) => {
+      const slot = consoleRows.find((item) => item.rowId === row.id) ?? consoleRows.find((item) => item.rowId === null);
+      if (!slot) return;
+      slot.rowId = row.id;
+      const originY = consoleStartY + i * lineHeight - ROW_TOP_PAD;
+      drawConsoleRow(slot, row, originY);
+      revealConsoleRow(slot, row, revealed, originY);
+    });
+    for (const slot of consoleRows) slot.mesh.visible = slot.rowId !== null;
+    placeCursor(window, revealed);
+    shownRevealed = revealed;
+  }
+
+  /** Нарисовать строку в слот, если в нём нарисовано другое. */
+  function drawConsoleRow(slot: ConsoleRow, row: VisualRow, originY: number): void {
+    // Сканлайны строки — в фазе с основой: фаза зависит от места строки.
+    const key = `${row.kind}|${row.first ? 1 : 0}|${row.text}|${(((1 - originY) % 4) + 4) % 4}`;
+    if (key === slot.key || !slot.ctx) return;
+    slot.key = key;
+    const c = slot.ctx;
+    const style = CONSOLE_STYLES[row.kind];
+    c.fillStyle = BG;
+    c.fillRect(0, 0, slot.canvas.width, slot.canvas.height);
+    c.font = consoleFont;
+    c.textBaseline = "top";
+    c.shadowBlur = 4;
+    c.shadowColor = style.textColor;
+    if (row.first) {
+      c.fillStyle = style.prefixColor;
+      c.fillText(style.prefix, pad, ROW_TOP_PAD);
+    }
+    c.fillStyle = style.textColor;
+    c.fillText(row.text, pad + row.prefixW, ROW_TOP_PAD);
+    c.shadowBlur = 0;
+    drawScanlines(c, originY, slot.canvas.width, slot.canvas.height);
+    markTextureDirty(slot.texture);
+  }
+
+  /** Показать открытую часть строки: меш и выборка текстуры по ширину последней открытой буквы. */
+  function revealConsoleRow(slot: ConsoleRow, row: VisualRow, revealed: number, originY: number): void {
+    const shown = shownChars(row, revealed);
+    let width = canvasWidth;
+    if (shown < row.text.length) {
+      const c = ctx!;
       c.font = consoleFont;
-      c.textBaseline = "top";
-      c.shadowBlur = 4;
-      c.shadowColor = style.textColor;
-      if (row.first) {
-        c.fillStyle = style.prefixColor;
-        c.fillText(style.prefix, pad, ROW_TOP_PAD);
-      }
-      c.fillStyle = style.textColor;
-      c.fillText(row.text, pad + row.prefixW, ROW_TOP_PAD);
-      c.shadowBlur = 0;
-      drawScanlines(c, slot.originY, slot.canvas.width, slot.canvas.height);
-      markTextureDirty(slot.texture);
+      const textW = c.measureText(row.text.slice(0, shown)).width;
+      width = Math.min(canvasWidth, Math.ceil(pad + row.prefixW + textW + REVEAL_GLOW_PX));
     }
-    placeCursor();
+    placeLayer(slot.mesh, { x: 0, y: originY, w: width, h: lineHeight }, LAYER_Z);
+    slot.texture.repeat.set(width / canvasWidth, 1);
   }
 
-  /** Курсор — за последней строкой экрана. */
-  function placeCursor(): void {
+  /** Курсор — за последней открытой буквой. */
+  function placeCursor(window: VisualRow[], revealed: number): void {
     const c = ctx!;
     c.font = consoleFont;
-    const lastRow = visibleRows.length > 0 ? visibleRows[visibleRows.length - 1] : null;
-    const cy = consoleStartY + Math.max(0, visibleRows.length - 1) * lineHeight;
+    const lastRow = window.length > 0 ? window[window.length - 1] : null;
+    const cy = consoleStartY + Math.max(0, window.length - 1) * lineHeight;
+    const typed = lastRow ? lastRow.text.slice(0, shownChars(lastRow, revealed)) : "";
     const cx =
       pad +
       (lastRow ? lastRow.prefixW : c.measureText(CONSOLE_STYLES.tars.prefix).width) +
-      c.measureText(lastRow ? lastRow.text : "").width +
+      c.measureText(typed).width +
       2;
     placeLayer(cursorMesh, { x: cx, y: cy + 2, w: cursorW, h: lineHeight - 6 }, LAYER_Z * 2);
   }
@@ -472,10 +560,10 @@ export function createTars1TextPanel(
     cursorMesh.visible = pending.length > 0 || Math.floor(nowMs / 530) % 2 === 0;
   }
 
-  /** Пометить консоль изменившейся; `now` — перерисовать сразу. */
+  /** Текст консоли изменился; `now` — свести слоты сразу, иначе — в ближайшем кадре. */
   function invalidateConsole(now: boolean): void {
-    rowsDirty = true;
-    if (now) drawConsoleRows(lastNowMs);
+    layoutDirty = true;
+    if (now) syncConsole();
   }
 
   function tick(nowMs: number): void {
@@ -488,11 +576,10 @@ export function createTars1TextPanel(
       const n = Math.max(1, Math.round((typewriterCps * dt * boost) / 1000));
       buffer.appendTars(pending.slice(0, n));
       pending = pending.slice(n);
-      rowsDirty = true;
     }
-    // Печать идёт посимвольно в каждом кадре, а строку перерисовываем не
-    // чаще ROWS_MIN_REDRAW_MS: глазу хватает, заливок втрое меньше.
-    if (rowsDirty && nowMs - lastRowsDrawMs >= ROWS_MIN_REDRAW_MS) drawConsoleRows(nowMs);
+    // Печать посимвольно в каждом кадре — без заливок: раскладка та же (весь текст с хвостом), меняется только,
+    // сколько знаков открыто. Слоты сводятся, когда изменились текст или открытая часть.
+    if (layoutDirty || revealedChars() !== shownRevealed) syncConsole();
     if (infoKey !== drawnInfoKey) renderBase();
     updateFigure(nowMs);
     updateCursor(nowMs);
@@ -516,6 +603,8 @@ export function createTars1TextPanel(
     if (!text) return;
     if (typewriterCps > 0) {
       pending += text;
+      // Раскладка — сразу с хвостом: в ближайшем кадре строка рисуется целиком и дальше только открывается.
+      layoutDirty = true;
       return;
     }
     commit(text);
@@ -587,7 +676,7 @@ export function createTars1TextPanel(
 
   // Первый рендер — пустая панель с заголовком.
   renderBase();
-  drawConsoleRows(0);
+  syncConsole();
   updateFigure(0);
   updateCursor(0);
 
@@ -671,4 +760,22 @@ function wrapLine(line: string, ctx: CanvasRenderingContext2D, maxWidth: number)
   }
   if (current) out.push(current);
   return out.length > 0 ? out : [""];
+}
+
+/**
+ * Перенос по словам (`wrapLine`) и где каждый кусок начинается в исходной строке: по этому номеру печать знает,
+ * сколько знаков куска уже открыто. Пробел на месте переноса ни одному куску не принадлежит.
+ */
+function wrapLineWithOffsets(
+  line: string,
+  ctx: CanvasRenderingContext2D,
+  maxWidth: number
+): { text: string; offset: number }[] {
+  let cursor = 0;
+  return wrapLine(line, ctx, maxWidth).map((text) => {
+    const found = text ? line.indexOf(text, cursor) : -1;
+    const offset = found < 0 ? cursor : found;
+    cursor = offset + text.length;
+    return { text, offset };
+  });
 }

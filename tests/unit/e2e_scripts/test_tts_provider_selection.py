@@ -28,6 +28,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.core_source import core_source
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 E2E_SCRIPT = REPO_ROOT / "scripts" / "ci" / "e2e" / "e2e_voice_test.sh"
 E2E_LIB = REPO_ROOT / "scripts" / "ci" / "e2e" / "e2e_voice_lib.sh"
@@ -162,13 +164,9 @@ class TestMapTtsVoice:
     def test_mapped_voices_exist_in_registry(self):
         """Silero: целевые голоса обязаны быть в PROVIDER_VOICES, иначе провайдер
         молча возьмёт свой дефолт и все шаги зазвучат одинаково."""
-        registry = (
-            REPO_ROOT
-            / "src"
-            / "rob_box_dialog_host"  # ADR-0167 Ш1г-1
-            / "rob_box_dialog_host"
-            / "tts_voice_registry.py"
-        ).read_text(encoding="utf-8")
+        # ADR-0167 Ш1г-1; каталог - пакет ядра по пину (#4932), без пакета - копия в чекауте
+        registry = core_source("src/rob_box_dialog_host/rob_box_dialog_host/tts_voice_registry.py").read_text(
+            encoding="utf-8")
         for voice in SCENARIO_VOICES:
             mapped = map_voice("silero", voice)
             assert '"%s"' % mapped.split(":")[0] in registry, ("silero", voice, mapped)
