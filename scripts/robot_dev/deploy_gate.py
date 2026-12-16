@@ -185,6 +185,9 @@ def git(*arguments: str) -> str:
     return out
 
 
+SSH_TIMEOUT_CODE = 124  # как у timeout(1): команда не уложилась в срок
+
+
 def ssh(
     role: str, command: str, timeout: int = 60, stdin_text: str | None = None
 ) -> tuple[int, str, str]:
@@ -194,9 +197,14 @@ def ssh(
             "DEPLOY_GATE_SSH_OPTIONS", "-o BatchMode=yes -o ConnectTimeout=30"
         )
     )
-    return run_tool(
-        ["ssh", *options, target, command], timeout=timeout, stdin_text=stdin_text
-    )
+    try:
+        return run_tool(
+            ["ssh", *options, target, command], timeout=timeout, stdin_text=stdin_text
+        )
+    except subprocess.TimeoutExpired:
+        # 15.12 23:45Z: ssh на Main и Sound висел 60 с, Vision ответила за 1 с. Исключение роняло
+        # весь шаг «платы», и отчёт не показывал, какие платы ответили. Теперь — код 124 по плате.
+        return SSH_TIMEOUT_CODE, "", f"ssh {target}: нет ответа за {timeout} с"
 
 
 def loki_lines(query: str, minutes: int) -> list[tuple[int, str]]:
