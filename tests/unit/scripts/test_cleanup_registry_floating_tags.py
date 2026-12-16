@@ -307,3 +307,32 @@ def test_every_channel_protects_its_own_release(tmp_path):
         assert "образ релиза канала stable → 2026.12.01-1" in out
     finally:
         reg.close()
+
+
+def test_platform_sha_tags_are_kept_per_platform(tmp_path):
+    # #5938: quest-humble-dev-<sha>-amd64 раньше считался плавающим и не чистился (43 тега на 16.12.2026).
+    reg = FakeRegistry(
+        {
+            "quest": {
+                "quest-humble-dev-aaaaaaa-amd64": ("sha256:a1", "2026-12-01T00:00:00Z"),
+                "quest-humble-dev-bbbbbbb-amd64": ("sha256:a2", "2026-12-02T00:00:00Z"),
+                "quest-humble-dev-ccccccc-amd64": ("sha256:a3", "2026-12-03T00:00:00Z"),
+                "quest-humble-dev-aaaaaaa": ("sha256:r1", "2026-12-01T00:00:00Z"),
+                "quest-humble-dev-bbbbbbb": ("sha256:r2", "2026-12-02T00:00:00Z"),
+                "quest-buildcache-amd64": ("sha256:cache", "2026-12-03T00:00:00Z"),
+            }
+        }
+    )
+    try:
+        r = _run(reg, tmp_path, "--keep", "2")
+        out = r.stdout + r.stderr
+        assert r.returncode == 0, out
+        assert sorted(reg.repos["quest"]) == [
+            "quest-buildcache-amd64",
+            "quest-humble-dev-aaaaaaa",
+            "quest-humble-dev-bbbbbbb",
+            "quest-humble-dev-bbbbbbb-amd64",
+            "quest-humble-dev-ccccccc-amd64",
+        ], out
+    finally:
+        reg.close()
