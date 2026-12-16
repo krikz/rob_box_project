@@ -580,8 +580,8 @@ def test_turn_there_and_back_is_judged_by_its_span():
 
 # --- запертый разворот на месте (#5551) --------------------------------------------------------------------
 
-#: Наименьший образец поворота DWB: 40 образцов от −0.6 до +0.6 рад/с (nav2_params.yaml), ближайшие к нулю ±0.6 / 39.
-DWB_SMALLEST_TURN = 0.6 / 39
+#: Наименьший образец поворота DWB: 22 образца от −0.6 до +0.6 рад/с (nav2_params.yaml, #5971), ближайшие к нулю ±0.6 / 21.
+DWB_SMALLEST_TURN = 0.6 / 21
 
 
 def _wall(points: list[tuple[float, float]], pose: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> list[int]:

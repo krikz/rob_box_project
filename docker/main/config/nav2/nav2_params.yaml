@@ -125,7 +125,13 @@ controller_server:
       decel_lim_theta: -1.0  # Symmetric with angular acceleration for cleaner curves
       vx_samples: 20
       vy_samples: 0  # Differential drive cannot move sideways
-      vtheta_samples: 40  # More samples for better trajectory selection
+      # #5971: 40 -> 22. HIL 16.12.2026: one DWB control cycle evaluates vx_samples x vtheta_samples trajectories, and with
+      # 800 of them controller_server took 43 % of a core and missed 4.5-5.3 % of the 20 Hz cycles (Depot, 13 goals,
+      # localization); with 400 — 29 % and 0.3 %, same goals, recoveries and route time. Floor route with 22 (24 goals,
+      # 1.0 m doors): 24 of 24, 0 recoveries, 31 % of a core, 0.3 % missed cycles (10.3 % on 09.12). The count is even
+      # and not 20 on purpose: the samples span -0.6..+0.6 rad/s, the smallest turn is 0.6 / (N - 1) = 0.029 rad/s, still
+      # under the command threshold of stuck_against (CMD_EPS 0.03, #5551); with 20 it would be 0.032 and count as a command.
+      vtheta_samples: 22
       sim_time: 1.5  # Increased from 1.2 - plan smoother trajectories
       linear_granularity: 0.05
       angular_granularity: 0.025
@@ -253,7 +259,7 @@ controller_server:
       decel_lim_theta: -1.0
       vx_samples: 20
       vy_samples: 0
-      vtheta_samples: 40
+      vtheta_samples: 22  # как у FollowPath (#5971)
       sim_time: 1.5
       linear_granularity: 0.05
       angular_granularity: 0.025
