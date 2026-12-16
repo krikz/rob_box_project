@@ -47,12 +47,14 @@ class ProviderPreset(NamedTuple):
     key_env: str
 
 
-#: Единственная таблица пресетов. MiniMax: картинки понимает только M3 (M2.x — текст).
+#: Единственная таблица пресетов. MiniMax: клички - тяжёлая M4 (``rob_box_llm.providers.minimax.HEAVY_MODEL``,
+#: решение владельца 16.12.2026 «тяжёлые - где не важна скорость»; проба 16.12 запросом этого модуля: 4 из 4 - JSON,
+#: 2,2-3,5 с против 1,6 у M3); картинки понимают M3 и M4 (M2.x - текст).
 #: DeepSeek: обычный ``deepseek-v4-flash`` на картинку отвечает 400; vision-модель —
 #: ``deepseek-v4-flash-vision-exp`` (по стороннему гайду её заменил ``deepseek-flash`` — официально не
 #: подтверждено; имя меняется через ``FACE_PERSONA_VLM_MODEL``).
 PROVIDER_PRESETS: Dict[str, ProviderPreset] = {
-    'minimax': ProviderPreset('https://api.minimax.io/v1', 'MiniMax-M3', 'MINIMAX_API_KEY'),
+    'minimax': ProviderPreset('https://api.minimax.io/v1', 'MiniMax-M4', 'MINIMAX_API_KEY'),
     'deepseek': ProviderPreset('https://api.deepseek.com', 'deepseek-v4-flash-vision-exp', 'DEEPSEEK_API_KEY'),
 }
 
@@ -64,6 +66,9 @@ PROVIDER_PRESETS: Dict[str, ProviderPreset] = {
 #: ``vision-hailo`` ``rob_box_llm`` не входит, поэтому таблица здесь, а согласие с ним держит тест.
 MODEL_EXTRA_BODY: Dict[str, Dict[str, Any]] = {
     'minimax-m3': {'thinking': {'type': 'disabled'}},
+    # M4 думание не выключает (400 на disabled), рассуждение кладёт в reasoning_content, а не в content:
+    # минимальная глубина - 54-151 токен рассуждения из лимита MAX_TOKENS (проба 16.12).
+    'minimax-m4': {'reasoning_effort': 'low'},
 }
 
 DEFAULT_TIMEOUT_SEC = 20.0
