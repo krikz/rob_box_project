@@ -94,9 +94,17 @@ def test_script_is_green_on_passing_tests_and_names_the_package(tmp_path: Path) 
 
 
 @needs_bash
-def test_script_puts_rob_box_core_of_the_checkout_on_the_path(tmp_path: Path) -> None:
-    """test_theme.py берёт библиотеку мелодий из rob_box_mcp_tools, а та импортирует rob_box_core."""
-    body = "from rob_box_core.tools_db import tools_db_path\n\n\ndef test_core():\n    assert callable(tools_db_path)\n"
+def test_script_does_not_put_the_core_copy_of_the_checkout_on_the_path(tmp_path: Path) -> None:
+    """#4932 шаг 1: ядро (rob_box_core, rob_box_music) - пакет по пину, копия src/ чекаута на путь не попадает.
+
+    Где ядра нет вовсе, ``find_spec`` вернёт ``None`` - тоже не копия."""
+    body = (
+        "import importlib.util\n\n\n"
+        "def test_core_is_not_the_checkout_copy():\n"
+        "    for name in ('rob_box_core', 'rob_box_music'):\n"
+        "        spec = importlib.util.find_spec(name)\n"
+        f"        assert spec is None or not str(spec.origin).startswith({str(REPO_ROOT / 'src')!r}), spec\n"
+    )
     done = _run(_package(tmp_path, body))
 
     assert done.returncode == 0, done.stdout + done.stderr
