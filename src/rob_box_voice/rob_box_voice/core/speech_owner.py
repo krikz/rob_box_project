@@ -502,8 +502,9 @@ class SpeechOwner:
         ev.voice_requested, ev.voice_applied = requested, applied
         ev.stamp = self._node.get_clock().now().to_msg()
         self._event_pub.publish(ev)
+        whose = "" if agent == VOICE_OWNER_AGENT else f" agent={agent}"  # строку голоса робота читают e2e - как была
         self._log(f"🗣️ SpeechEvent voice_changed request={request_id[:8]} requested={requested!r} "
-                  f"applied={applied!r} provider={provider} reason={reason} agent={agent}")
+                  f"applied={applied!r} provider={provider} reason={reason}" + whose)
 
     def _log(self, text: str) -> None:
         self._node.get_logger().info(text)
