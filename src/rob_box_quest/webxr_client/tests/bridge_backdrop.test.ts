@@ -8,24 +8,22 @@ import {
   DECK_RADIUS_M,
   DEFAULT_SURROUNDINGS,
   HORIZON_GLOW_DEG,
-  ACCRETION_DISK_STOPS,
   BLACK_HOLE,
-  LENS_RING_STOPS,
   OPEN_CAMERA_FAR_M,
   OPEN_FOG,
   SKY_COLORS,
   SKY_RADIUS_M,
   STAR_COUNT,
   STAR_MIN_ELEVATION_DEG,
+  blackHoleMotion,
   createBridgeBackdrop,
-  accretionDiskAngular,
+  diskView,
   deckGridVertices,
-  holeGlowColor,
-  lensRingAngular,
   skyColorAt,
   starField,
   surroundingsFromSearch
 } from "../src/scene/bridge_backdrop";
+import { shadowEdge, SHADOW_CENTER, traceDisk } from "../src/scene/kerr_disk";
 import { MAIN_SCREEN_CENTER } from "../src/scene/captain_bridge";
 
 describe("вид окружения из адреса страницы", () => {
@@ -40,7 +38,7 @@ describe("вид окружения из адреса страницы", () => {
     expect(DEFAULT_SURROUNDINGS).not.toBe("room");
   });
 
-  it("по умолчанию — чёрная дыра вдалеке: выбор владельца", () => {
+  it("по умолчанию — Гаргантюа", () => {
     expect(DEFAULT_SURROUNDINGS).toBe("blackhole");
   });
 });
@@ -130,75 +128,114 @@ describe("палуба и её сетка", () => {
   });
 });
 
-describe("чёрная дыра вдалеке", () => {
-  const halfWidthDeg = (radii: number): number => radii * BLACK_HOLE.shadowRadiusDeg;
-  const lensOuter = LENS_RING_STOPS[LENS_RING_STOPS.length - 1].radius;
-  const diskOuter = ACCRETION_DISK_STOPS[ACCRETION_DISK_STOPS.length - 1].radius;
-
-  it("висит не в рабочей зоне: сбоку-сзади, целиком над горизонтом и над поясом без звёзд", () => {
-    expect(Math.abs(BLACK_HOLE.azimuthDeg)).toBeGreaterThan(100);
-    const bottom = BLACK_HOLE.elevationDeg - halfWidthDeg(lensOuter);
-    expect(bottom).toBeGreaterThan(STAR_MIN_ELEVATION_DEG);
-    // Диск наклонён: его край поднимается и опускается на sin(наклона) от своей полуширины.
-    const diskDrop = halfWidthDeg(diskOuter) * Math.sin((BLACK_HOLE.tiltDeg * Math.PI) / 180);
-    expect(BLACK_HOLE.elevationDeg - diskDrop).toBeGreaterThan(STAR_MIN_ELEVATION_DEG);
+describe("лучи диска Керра", () => {
+  it("по разные стороны аналитической критической кривой луч захвачен или уходит на бесконечность", () => {
+    expect(shadowEdge(0).x).toBeCloseTo(6.31565, 4);
+    expect(shadowEdge(Math.PI).x).toBeCloseTo(-3.83849, 4);
+    for (let i = 0; i < 32; i++) {
+      const { x, y } = shadowEdge(i * Math.PI / 16);
+      expect(traceDisk(x * 0.998, y * 0.998, 0).captured).toBe(true);
+      expect(traceDisk(x * 1.002, y * 1.002, 0).captured).toBe(false);
+    }
   });
 
-  it("вдалеке, а не на полнеба: вся вместе не шире 25° и умещается до дальней плоскости камеры", () => {
-    expect(2 * halfWidthDeg(diskOuter)).toBeLessThan(25);
-    expect(2 * halfWidthDeg(diskOuter)).toBeGreaterThan(12);
-    const edge = BLACK_HOLE.distanceM * (1 + Math.tan((halfWidthDeg(diskOuter) * Math.PI) / 180));
-    expect(edge).toBeLessThan(OPEN_CAMERA_FAR_M);
+  it("с ребра видны обе дуги, между ними и передним газом — тень, за внешним краем свет гаснет", () => {
+    const at = (y: number) => traceDisk(SHADOW_CENTER, y, 0).light;
+    expect(at(0)).toBeGreaterThan(at(6.9));
+    expect(at(6.9)).toBeGreaterThan(0);
+    expect(at(6.9)).toBeCloseTo(at(-6.9), 10);
+    expect(at(3)).toBeLessThan(at(6.9) / 100);
+    expect(at(20)).toBe(0);
+    expect(traceDisk(31, 0, 0).light).toBe(0);
   });
 
-  it("свечение гаснет в ноль по обоим краям кольца и по краю диска: резких краёв нет", () => {
-    expect(LENS_RING_STOPS[0].level).toBe(0);
-    expect(LENS_RING_STOPS[LENS_RING_STOPS.length - 1].level).toBe(0);
-    expect(ACCRETION_DISK_STOPS[ACCRETION_DISK_STOPS.length - 1].level).toBe(0);
-    expect(holeGlowColor(0).getHex()).toBe(0x000000);
+  it("набегающая сторона ярче и смещена в синюю область, уходящая — в красную", () => {
+    const left = traceDisk(-7, 0, 0);
+    const right = traceDisk(7, 0, 0);
+    expect(left.shift).toBeGreaterThan(1);
+    expect(right.shift).toBeLessThan(1);
+    expect(left.light).toBeGreaterThan(right.light);
   });
 
-  it("кольцо линзы — не линия в один пиксель: яркая часть шире 0,2° (в шлеме около 5 пикселей)", () => {
-    // Ширина на половине яркости: между ступенями яркость меняется линейно.
-    const crossings: number[] = [];
-    for (let index = 0; index < LENS_RING_STOPS.length - 1; index += 1) {
-      const a = LENS_RING_STOPS[index];
-      const b = LENS_RING_STOPS[index + 1];
-      if ((a.level - 0.5) * (b.level - 0.5) <= 0 && a.level !== b.level) {
-        crossings.push(a.radius + ((0.5 - a.level) / (b.level - a.level)) * (b.radius - a.radius));
+  it("смена широты отражает поток, уменьшение шага вчетверо меняет яркость контрольных лучей менее чем на 1%", () => {
+    for (const [x, y] of [[0, 0], [1.24, 6.9], [1.24, 5.25], [-7, 0.5], [10, 0]]) {
+      const ray = traceDisk(x, y, 0.05);
+      expect(traceDisk(x, -y, -0.05)).toEqual(ray);
+      const fine = traceDisk(x, y, 0.05, 0.01);
+      expect(Math.abs(ray.light / fine.light - 1)).toBeLessThan(0.01);
+    }
+  });
+});
+
+describe("движение Гаргантюа", () => {
+  it("за 7,5 секунд внутренний пояс проходит четверть оборота, внешний отстаёт", () => {
+    const p = blackHoleMotion(7500);
+    expect(p.x).toBeCloseTo(Math.PI / 2);
+    expect(p.y).toBeCloseTo(2 * Math.PI * 7500 / 70000);
+    expect(blackHoleMotion(30000).x).toBe(0);
+    expect(blackHoleMotion(70000).y).toBe(0);
+    expect(blackHoleMotion(5250).z).toBeCloseTo(1.04);
+    expect(blackHoleMotion(15750).z).toBeCloseTo(0.96);
+    expect(blackHoleMotion(210000 + 7500)).toEqual(p);
+  });
+
+  const day = Date.UTC(2026, 11, 16, -3);
+  const hour = 3600000;
+  it("утром диск сверху, в полдень с ребра, вечером снизу, в полночь ракурс непрерывен (МСК)", () => {
+    expect(diskView(day + 6 * hour)).toBeCloseTo(1);
+    expect(diskView(day + 12 * hour)).toBeCloseTo(0);
+    expect(diskView(day + 18 * hour)).toBeCloseTo(-1);
+    expect(diskView(day - 1)).toBeCloseTo(diskView(day + 1), 6);
+    expect(diskView(day + 30 * hour)).toEqual(diskView(day + 6 * hour));
+  });
+
+  it("между кадрами меняются только параметры материала и поворот, буферы и программа прежние", () => {
+    const backdrop = createBridgeBackdrop("blackhole");
+    const glow = backdrop.object.getObjectByName("bridge_blackhole_glow") as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+    const { geometry, material } = glow;
+    const buffers = [...Object.values(geometry.attributes), geometry.index!] as THREE.BufferAttribute[];
+    const copies = buffers.map((attr) => attr.array.slice());
+    const uniforms = material.uniforms;
+    const orbit = uniforms.orbit.value;
+    const version = material.version;
+    for (let i = 0; i <= 96; i++) {
+      backdrop.tick(1000 * i, day + i * hour / 4);
+      expect(uniforms.orbit.value).toBe(orbit);
+      expect(orbit).toEqual(blackHoleMotion(i * 1000));
+      expect(uniforms.view.value).toBeCloseTo(diskView(day + i * hour / 4));
+      expect(glow.parent!.rotation.z).toBeCloseTo(THREE.MathUtils.degToRad(BLACK_HOLE.rollDeg * uniforms.view.value));
+    }
+    expect(glow.geometry).toBe(geometry);
+    expect(glow.material).toBe(material);
+    expect(material.version).toBe(version);
+    buffers.forEach((attr, i) => {
+      expect(attr.version).toBe(0);
+      expect(attr.array.every((n, j) => n === copies[i][j])).toBe(true);
+    });
+    backdrop.dispose();
+  });
+
+  it("диск занимает около половины неба сзади, обе стороны и тень помещаются в дальнюю плоскость", () => {
+    const backdrop = createBridgeBackdrop("blackhole");
+    const glow = backdrop.object.getObjectByName("bridge_blackhole_glow") as THREE.Mesh;
+    for (const h of [6, 12, 18]) {
+      backdrop.tick(0, day + h * hour);
+      backdrop.object.updateMatrixWorld(true);
+      const positions = glow.geometry.getAttribute("position");
+      const point = new THREE.Vector3();
+      let min = Infinity, max = -Infinity, far = 0;
+      for (let i = 0; i < positions.count; i++) {
+        point.fromBufferAttribute(positions, i).applyMatrix4(glow.matrixWorld);
+        const bearing = THREE.MathUtils.radToDeg(Math.atan2(point.x, point.z));
+        min = Math.min(min, bearing);
+        max = Math.max(max, bearing);
+        far = Math.max(far, point.length());
       }
+      expect(max - min).toBeGreaterThan(135);
+      expect(Math.max(-min, max)).toBeLessThan(90);
+      expect(far).toBeLessThan(OPEN_CAMERA_FAR_M);
     }
-    expect(crossings.length).toBeGreaterThanOrEqual(2);
-    const widthDeg = (Math.max(...crossings) - Math.min(...crossings)) * BLACK_HOLE.shadowRadiusDeg;
-    expect(widthDeg).toBeGreaterThan(0.2);
-  });
-
-  it("ярче всего кольцо вплотную к тени, а диск — у её края", () => {
-    const peak = (stops: typeof LENS_RING_STOPS) => stops.reduce((best, stop) => (stop.level > best.level ? stop : best));
-    expect(peak(LENS_RING_STOPS).radius).toBeGreaterThan(1);
-    expect(peak(LENS_RING_STOPS).radius).toBeLessThan(1.15);
-    expect(peak(ACCRETION_DISK_STOPS).radius).toBeGreaterThan(1.2);
-    expect(peak(ACCRETION_DISK_STOPS).radius).toBeLessThan(2);
-  });
-
-  it("дуга над тенью ярче дуги под ней; сторона диска, летящая к наблюдателю, ярче уходящей", () => {
-    expect(lensRingAngular(Math.PI / 2)).toBeGreaterThan(lensRingAngular(-Math.PI / 2));
-    expect(lensRingAngular(-Math.PI / 2)).toBeGreaterThan(0.15);
-    expect(accretionDiskAngular(Math.PI)).toBeGreaterThan(accretionDiskAngular(0));
-    for (let step = 0; step < 16; step += 1) {
-      const theta = (step / 16) * 2 * Math.PI;
-      expect(lensRingAngular(theta)).toBeLessThanOrEqual(1);
-      expect(accretionDiskAngular(theta)).toBeLessThanOrEqual(1);
-      expect(accretionDiskAngular(theta)).toBeGreaterThan(0);
-    }
-  });
-
-  it("цвет свечения: от тёмно-рыжего к почти белому, тёплый на холодном небе", () => {
-    const dim = holeGlowColor(0.3);
-    const bright = holeGlowColor(1);
-    expect(bright.getHex()).toBe(SKY_COLORS.holeGlowCore);
-    expect(dim.r).toBeGreaterThan(dim.b);
-    expect(bright.r + bright.g + bright.b).toBeGreaterThan(dim.r + dim.g + dim.b);
+    backdrop.dispose();
   });
 
   it("тень и свечение стоят там, где сказано, и повёрнуты к оператору", () => {
@@ -214,11 +251,6 @@ describe("чёрная дыра вдалеке", () => {
     // Нормаль плоскости (+Z группы) смотрит на оператора.
     const normal = new THREE.Vector3(0, 0, 1).transformDirection(hole.matrixWorld);
     expect(normal.dot(direction)).toBeCloseTo(-1, 4);
-    const shadow = hole.getObjectByName("bridge_blackhole_shadow") as THREE.Mesh;
-    expect((shadow.material as THREE.MeshBasicMaterial).color.getHex()).toBe(0x000000);
-    const glow = hole.getObjectByName("bridge_blackhole_glow") as THREE.Mesh;
-    expect((glow.material as THREE.Material).blending).toBe(THREE.AdditiveBlending);
-    expect(glow.renderOrder).toBeGreaterThan(shadow.renderOrder);
     backdrop.dispose();
   });
 });
@@ -248,7 +280,7 @@ describe("сцена открытого пространства", () => {
 
   it("небо, звёзды и чёрная дыра рисуются первыми и не пишут глубину — мостик всегда поверх", () => {
     const backdrop = createBridgeBackdrop("blackhole");
-    for (const name of ["bridge_sky", "bridge_stars", "bridge_blackhole_shadow", "bridge_blackhole_glow"]) {
+    for (const name of ["bridge_sky", "bridge_stars", "bridge_blackhole_glow"]) {
       const object = backdrop.object.getObjectByName(name) as THREE.Mesh;
       expect(object.renderOrder, name).toBeLessThan(0);
       expect((object.material as THREE.Material).depthWrite, name).toBe(false);
@@ -258,28 +290,39 @@ describe("сцена открытого пространства", () => {
     backdrop.dispose();
   });
 
-  it("звёзды за тенью не видны: тень рисуется в том же проходе, что и звёзды, и после них; свечение — после тени", () => {
+  it("тень закрывает звёзды в том же проходе, что и поток, а у внешнего края газ гаснет", () => {
     const backdrop = createBridgeBackdrop("blackhole");
     const stars = backdrop.object.getObjectByName("bridge_stars") as THREE.Points;
-    const shadow = backdrop.object.getObjectByName("bridge_blackhole_shadow") as THREE.Mesh;
     const glow = backdrop.object.getObjectByName("bridge_blackhole_glow") as THREE.Mesh;
-    // three.js рисует непрозрачное раньше прозрачного при любом renderOrder: порядок сравним только внутри прохода.
+    const material = glow.material as THREE.ShaderMaterial;
     expect((stars.material as THREE.Material).transparent).toBe(true);
-    expect((shadow.material as THREE.Material).transparent).toBe(true);
-    expect((glow.material as THREE.Material).transparent).toBe(true);
-    expect((shadow.material as THREE.Material).opacity).toBe(1);
-    expect(shadow.renderOrder).toBeGreaterThan(stars.renderOrder);
-    expect(glow.renderOrder).toBeGreaterThan(shadow.renderOrder);
+    expect(material.transparent).toBe(true);
+    expect(material.premultipliedAlpha).toBe(true);
+    expect(glow.renderOrder).toBeGreaterThan(stars.renderOrder);
+    const { flow, edge, above, below } = glow.geometry.attributes;
+    let badMask = 0, darkEdge = 0, animated = 0;
+    for (let i = 0; i < flow.count; i++) {
+      const d = flow.getY(i);
+      if (flow.getZ(i) !== (d <= 1 ? 1 : 0)) badMask++;
+      if (flow.getW(i) > 0) {
+        if (d <= 1.04) badMask++;
+        if (edge.getX(i) > 0) animated++;
+      }
+      if (d >= 5.84 && edge.getX(i) + above.getX(i) + below.getX(i) === 0) darkEdge++;
+    }
+    expect(badMask).toBe(0);
+    expect(animated).toBeGreaterThan(0);
+    expect(darkEdge).toBeGreaterThan(0);
     backdrop.dispose();
   });
 
-  it("окружение рисуется не больше чем шестью вызовами", () => {
+  it("окружение рисуется не больше чем пятью вызовами", () => {
     const backdrop = createBridgeBackdrop("blackhole");
     let drawables = 0;
     backdrop.object.traverse((child) => {
       if ((child as THREE.Mesh).geometry) drawables += 1;
     });
-    expect(drawables).toBeLessThanOrEqual(6);
+    expect(drawables).toBeLessThanOrEqual(5);
     backdrop.dispose();
   });
 });

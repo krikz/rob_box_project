@@ -1645,6 +1645,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       opts.onFrame?.(now, 0, true);
       return;
     }
+    backdrop?.tick(now);
     tickFps(now);
     updateStreamWidths(now);
     updatePanelsInView(now);
