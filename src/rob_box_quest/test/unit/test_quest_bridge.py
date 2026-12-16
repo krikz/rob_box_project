@@ -1166,3 +1166,17 @@ def test_bridge_active_voice_is_robot_voice_after_tars_reply() -> None:
     snapshot = bridge.list_voices_snapshot()
     assert snapshot["active_voice"] == "alena"
     assert snapshot["operator_voice"] == "filipp"
+
+
+def test_bridge_knows_agent_voices_from_latched_voices_after_restart() -> None:
+    """Перезапуск консоли: ``provider_state`` не защёлкнута, голоса агентов — из защёлкнутой ``/voice/tts/voices``."""
+    bridge, _svp, _ = _make_voice_picker_bridge()
+    bridge.on_voices_message(
+        _string_msg(json.dumps({**_VOICES_5827, "robot_voice": "alena", "operator_voice": "filipp", "voice": "filipp"}))
+    )
+    snapshot = bridge.list_voices_snapshot()
+    assert snapshot["active_voice"] == "alena"
+    assert snapshot["operator_voice"] == "filipp"
+    # Старый робот: в списке ключа нет — знание из provider_state не стирается.
+    bridge.on_voices_message(_string_msg(json.dumps(_VOICES_5827)))
+    assert bridge.list_voices_snapshot()["operator_voice"] == "filipp"

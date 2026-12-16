@@ -110,6 +110,7 @@ from .streams.ros_demand import DemandDrivenSubscriptions
 from .streams.status import StatusAggregator
 from .streams.voice_state import send_voice_state
 from .streams.voice_picker import (
+    operator_voice_kept,
     operator_voice_of,
     pick_voice,
     probe_source_alive,
@@ -1056,6 +1057,8 @@ class QuestBridge:
             self._active_provider = provider
         if isinstance(voice, str) and voice:
             self._active_voice = voice
+        # Голос ТАРС (#5827): защёлкнутая тема держит его и после перезапуска консоли; нет ключа — прежнее знание.
+        self._operator_voice = operator_voice_kept(data, self._operator_voice)
 
     def on_provider_state_message(self, msg: String) -> None:
         """Подписка на /voice/tts/provider_state (volatile, depth=10).
