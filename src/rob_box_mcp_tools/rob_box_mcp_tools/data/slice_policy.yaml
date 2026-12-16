@@ -110,6 +110,8 @@ slices:
     - navigate_to_waypoint
     - navigate_to_coordinates
     - move_direction
+    # #6035: подъехать к человеку в кадре
+    - approach_person
     - stop_navigation
     - save_waypoint
     - delete_waypoint

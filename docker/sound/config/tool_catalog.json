@@ -45,6 +45,46 @@
       ]
     },
     {
+      "llm_visible": false,
+      "operator_visible": false,
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "starts_music": false,
+      "execution_type": "long",
+      "event_source": "action:/navigate_to_pose",
+      "name": "approach_person",
+      "description": "Подъехать к человеку, которого робот видит передней камерой, и встать к нему лицом. Звать на «подъедь ко мне», «подъезжай к человеку», «подойди к Маше». name - имя или кличка знакомого человека; «ко мне», «к человеку», «к нему» - без имени: тогда ближайший в кадре. Человека не видно - тул так и скажет, сам не ищет.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Имя или кличка знакомого человека, как его назвали. Пусто - ближайший человек в кадре.",
+            "default": ""
+          },
+          "distance": {
+            "type": "number",
+            "description": "На каком расстоянии от человека остановиться, м (по умолчанию 1.2).",
+            "default": 1.2,
+            "minimum": 0.9,
+            "maximum": 3.0
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [
+          "name",
+          "distance"
+        ],
+        "required": [],
+        "accepts_kwargs": false
+      },
+      "skill": []
+    },
+    {
       "llm_visible": true,
       "operator_visible": false,
       "read_only": false,

@@ -14,6 +14,7 @@ tools - Коллекция MCP инструментов для Rob Box
 """
 
 from .animation import *
+from .approach import ApproachPersonTool  # #6035: подъехать к человеку в кадре
 from .chimera import ChimeraPerformTool  # ADR-0175 §2.1: mcp_server импортирует из .tools
 from .dialogue import *
 from .mapping import *
@@ -49,6 +50,7 @@ __all__ = [
     "DeleteWaypointTool",
     "ClearWaypointsTool",
     "GetCurrentPoseTool",
+    "ApproachPersonTool",  # #6035
     # System tools
     "SetVolumeTool",
     "SetPitchTool",
