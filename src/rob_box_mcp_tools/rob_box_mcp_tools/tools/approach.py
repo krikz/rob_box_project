@@ -282,6 +282,14 @@ class ApproachPersonTool(MCPTool):
         return "personality"
 
     @property
+    def llm_visible(self) -> bool:
+        # Пока ядро диалога не знает тул (класс действия, группа навигации, фразы исхода), модели его не показываем
+        # и на сервере не регистрируем: тул вне ``TOOL_CLASSES`` валидатор команды всё равно не исполнит, а каталог
+        # пакета ядра его не содержит. Включит PR с пином ядра, где тул уже есть: ``llm_visible`` True, скилл
+        # navigation (tools/gen_tool_catalog.py), регистрация в ``mcp_server`` с ``self.map_pose_source``.
+        return False
+
+    @property
     def execution_type(self) -> ToolExecutionType:
         return ToolExecutionType.LONG
 

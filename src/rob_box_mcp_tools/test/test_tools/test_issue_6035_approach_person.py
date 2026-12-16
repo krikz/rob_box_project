@@ -483,9 +483,22 @@ def test_twist_locks_are_one_per_node(approach):
 
 
 @pytest.mark.unit
+def test_constructor_wires_the_same_guards_as_coordinates(approach):
+    """Проводка в ``__init__``: замки руля - общие для узла (``twist_mux_locks``), сторож целей, гашение, датчики."""
+    node = MagicMock()
+    tool = approach.approach.ApproachPersonTool(node)
+    assert tool.twist_locks is approach.navigation.twist_mux_locks(node)
+    assert tool.goal_watch is approach.navigation.nav_goal_watch(node)
+    assert isinstance(tool.controller_halt, approach.navigation.ControllerHalt)
+    assert tool.localization_watch is not None
+    assert isinstance(tool._sensors, approach.approach.RosSensors)
+
+
+@pytest.mark.unit
 def test_tool_contract(approach):
     tool = _tool(approach.approach, _Sensors())
     assert tool.name == "approach_person" and tool.slice == "personality"
+    assert tool.llm_visible is False, "до ядра с классом и фразами тула модель его не видит"
     assert tool.event_source == "action:/navigate_to_pose"
     params = {p.name: p for p in tool.parameters}
     assert set(params) == {"name", "distance"} and not any(p.required for p in params.values())
