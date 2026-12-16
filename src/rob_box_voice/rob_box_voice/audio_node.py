@@ -5,6 +5,7 @@ AudioNode - захват аудио с ReSpeaker Mic Array v2.0
 """
 
 import rclpy
+from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from std_msgs.msg import Bool, Int32, String
@@ -1169,7 +1170,7 @@ def main(args=None):
     finally:
         node.shutdown()
         node.destroy_node()
-        rclpy.try_shutdown()  # SIGINT launch уже закрыл контекст: без RCLError и «exit code 1» на штатной остановке
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 
 
 if __name__ == '__main__':

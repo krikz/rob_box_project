@@ -63,6 +63,7 @@ from pathlib import Path
 
 import numpy as np
 import rclpy
+from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 import sounddevice as sd
 # Issue #2609 — torch is NOT imported at module load. The voice-assistant
 # container runs 9 nodes; tts_node only uses torch for Silero TTS (offline
@@ -5715,7 +5716,7 @@ def main(args=None):
         node.shutdown_synthesis_executor(wait=False)
         node.close_minimax_provider()
         node.destroy_node()
-        rclpy.try_shutdown()  # SIGINT launch уже закрыл контекст: без RCLError и «exit code 1» на штатной остановке
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 
 
 if __name__ == "__main__":

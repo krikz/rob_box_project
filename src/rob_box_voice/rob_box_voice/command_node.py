@@ -17,6 +17,7 @@ ADR-0086 (2026-09-09). ``handle_stop()`` cancels Nav2 goals via
 from typing import Optional, Dict, List
 
 import rclpy
+from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 from rclpy.node import Node
 from rclpy.action import ActionClient
 from rob_box_dialog_msgs.msg import Intent
@@ -373,7 +374,7 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()  # SIGINT launch уже закрыл контекст: без RCLError и «exit code 1» на штатной остановке
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «exit code 1» (ros_exit)
 
 
 if __name__ == '__main__':

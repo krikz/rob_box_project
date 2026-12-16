@@ -1,9 +1,14 @@
-"""Штатная остановка узлов voice-assistant (SIGINT от launch) без трейсбека: в ``main`` - ``rclpy.try_shutdown()``.
+"""Штатная остановка узлов voice-assistant (SIGINT от launch) без трейсбека: в ``main`` - ``shutdown_rclpy(rclpy)``.
 
 Журнал робота 16.12.2026 08:45:55Z, 09:56:02Z, 10:00:41Z: при каждой остановке контейнера все девять узлов падали с
 ``RCLError: failed to shutdown: rcl_shutdown already called`` и «process has died … exit code 1» - контекст уже
 закрыл обработчик SIGINT rclpy, а ``finally`` звал ``rclpy.shutdown()`` второй раз. Шум в журнале выглядел как
 падение всех узлов разом.
+
+#5988 поставил ``rclpy.try_shutdown()`` - журнал 16.12.2026 18:56:35Z (переключение стенда HIL): те же девять падений,
+уже из ``Context.try_shutdown``: на ``ok()`` контекст жив, к ``shutdown()`` его закрыл поток обработчика сигнала
+(rmw_zenoh закрывает сессию не мгновенно). Теперь ``rob_box_mcp_tools.ros_exit.shutdown_rclpy`` глотает ровно этот
+отказ.
 """
 
 import ast
@@ -11,15 +16,20 @@ from pathlib import Path
 
 import pytest
 
+from rob_box_mcp_tools.ros_exit import ALREADY_SHUT_DOWN, shutdown_rclpy
+
 SRC = Path(__file__).resolve().parents[4]
 MAINS = [f"rob_box_voice/rob_box_voice/{name}.py" for name in (
     "audio_node", "command_node", "dialog_node", "led_node", "sound_node", "speaker_id_node", "stt_node", "tts_node",
 )] + ["rob_box_mcp_tools/rob_box_mcp_tools/mcp_server.py"]
 
 
-def _rclpy_shutdowns(path: Path) -> list:
+def _main(path: Path) -> ast.FunctionDef:
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+    return next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+
+
+def _rclpy_shutdowns(main: ast.FunctionDef) -> list:
     return [
         call.func.attr
         for call in ast.walk(main)
@@ -31,6 +41,39 @@ def _rclpy_shutdowns(path: Path) -> list:
     ]
 
 
+def _helper_calls(main: ast.FunctionDef) -> int:
+    return sum(
+        1 for call in ast.walk(main)
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "shutdown_rclpy"
+    )
+
+
 @pytest.mark.parametrize("relative", MAINS)
-def test_main_shuts_rclpy_down_only_if_the_signal_has_not(relative):
-    assert _rclpy_shutdowns(SRC / relative) == ["try_shutdown"]
+def test_main_shuts_rclpy_down_through_the_race_proof_helper(relative):
+    main = _main(SRC / relative)
+    assert _rclpy_shutdowns(main) == [], "прямой rclpy.shutdown / try_shutdown гонку с обработчиком SIGINT не закрывает"
+    assert _helper_calls(main) == 1
+
+
+class _Rclpy:
+    def __init__(self, error=None):
+        self.error, self.calls = error, 0
+
+    def try_shutdown(self):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+
+
+def test_the_context_closed_by_the_signal_handler_is_a_normal_stop():
+    raced = _Rclpy(RuntimeError(f"failed to shutdown: {ALREADY_SHUT_DOWN} on the given context, at ./src/rcl/init.c:241"))
+    shutdown_rclpy(raced)
+    assert raced.calls == 1
+
+
+def test_an_open_context_is_closed_and_other_failures_still_fly():
+    calm = _Rclpy()
+    shutdown_rclpy(calm)
+    assert calm.calls == 1
+    with pytest.raises(RuntimeError, match="rmw_shutdown failed"):
+        shutdown_rclpy(_Rclpy(RuntimeError("failed to shutdown: rmw_shutdown failed")))
