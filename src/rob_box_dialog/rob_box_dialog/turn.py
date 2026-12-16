@@ -317,6 +317,9 @@ class _Turn:
     pickup_view: Mapping[str, Any] = field(default_factory=dict)  # раздел ``backlog_pickup``: кто и что сказал
     #: Таблица вейков личности (``SessionSnapshot.wake_words``, профиль продукта): ей снимают вейк с реплики хода.
     wake_words: Optional[Tuple[str, ...]] = None
+    #: Продолжение задания оператора (``knowledge.TASK_SOURCE``): номер продолжения, у самого задания - 0
+    #: (:func:`continue_task`).
+    task_round: int = 0
     #: Ход - ответ на приветствие при встрече (``address.GREETING_REPLY``): имя, которым робот только что назвал
     #: человека, узнав его по лицу (кадр ``GreetingReply``); иначе ``""``. Раздел ``speaker`` хода и страж чужих имён
     #: его принимают (:func:`greeting_sections`, :func:`foreign_keys`).
@@ -485,8 +488,9 @@ def may_pass(turn: "_Turn") -> bool:
     """Ходу можно честно промолчать (``passed``): подхват бэклога и ходы на остановке маршрута
     (``knowledge.STOP_SOURCES``, rob_box_project#5756 шаг 2) - поручение себе «глянь, там ли …; если там - скажи»: в
     кабинете никого - говорить некому; и фраза без вейка в окне ответа остановки: люди в кабинете говорят и между
-    собой. На реплику с обращением молчать нельзя."""
-    return turn.pickup or turn.source in kn.STOP_SOURCES
+    собой. Ход продолжения задания оператора (``knowledge.TASK_SOURCE``): задание выполнено - сказать нечего. На
+    реплику с обращением молчать нельзя."""
+    return turn.pickup or turn.source in kn.STOP_SOURCES or turn.source == kn.TASK_SOURCE
 
 
 def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), sing: str = "") -> Form:
@@ -2417,7 +2421,8 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
     «замолчи» - в новой (:func:`steer_chains`). Сделанный шаг говорит свою реплику остановки
     (:func:`say_at_stop`) и исполняет поручение по приезде ходом модели (:func:`brief_at_stop`), следующий ждёт
     конца их слов и разговора, что начался со слов хода остановки или с вопроса в готовой реплике
-    (:func:`talk_at_stop`, :func:`asked_at_stop`). Итог - :func:`close_chain`."""
+    (:func:`talk_at_stop`, :func:`asked_at_stop`). Итог - :func:`close_chain`; вереница задания оператора, что
+    кончилась не по сроку, - ход продолжения задания (:func:`continue_task`)."""
     turn = chain_run.turn
     outcomes: List[action_chain.StepOutcome] = []
     gone = timed_out = False
@@ -2437,7 +2442,9 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
         chain_event(engine, turn, "step", n=k + 1, tool=step.call.tool, place=action_chain.step_label(step.call),
                     status=outcome.status)
         gone = outcome.status not in ("done", "pending") and kn.CHAIN_CLASSES[step.cls].stops_rest
-    close_chain(engine, chain_run, outcomes, timed_out=timed_out)
+    summary = close_chain(engine, chain_run, outcomes, timed_out=timed_out)
+    if not timed_out:
+        await continue_task(engine, chain_run, summary)
 
 
 async def say_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action_chain.Step") -> Tuple[str, ...]:
@@ -2646,13 +2653,13 @@ def stop_speech_over(state: str, waited_s: float, sounded_s: float, chars: int) 
 
 
 def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[action_chain.StepOutcome],
-                timed_out: bool = False) -> None:
+                timed_out: bool = False) -> str:
     """Итог вереницы - одна фраза кода (``action_chain.summary``, ADR-0165 §7). После стопа Tier-1 - «Остановился. …»
     в эпохе стопа (этап 4: ход вереницы переходит в неё, иначе владелец речи отбросил бы фразу старой эпохи); срок
     вышел - «Не успел за отведённое время.»; в тишине (В4), после новой сессии и у вереницы задания оператора
     (``knowledge.CHAIN_QUIET_SOURCES``) не звучит: строка журнала и метка ``CHAIN_UNVOICED_MARK`` в окне хода (после
     новой сессии хода в окне нет - только журнал). Итог пуст, когда всё сделано и каждый шаг сказал свою реплику
-    остановки (``action_chain.summary``): тогда фразы нет."""
+    остановки (``action_chain.summary``): тогда фразы нет. Возвращает фразу итога (``""`` - итога нет)."""
     turn, now = chain_run.turn, engine.session.snapshot.epoch
     said = action_chain.summary(outcomes, stopped=chain_run.stop_epoch is not None, timed_out=timed_out)
     chain_event(engine, turn, "end", said, statuses=[o.status for o in outcomes],
@@ -2666,10 +2673,46 @@ def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[ac
     if quiet:
         if said:  # итога нет, когда каждый шаг сказал своё сам (реплики остановки) - метить нечего
             engine.log.mark(turn.turn_id, kn.CHAIN_UNVOICED_MARK.format(summary=said))
-        return
+        return said
     failed_any = any(o.status not in ("done", "pending") for o in outcomes)
     engine._say(turn, said, None, "sad" if failed_any else None)
     finish_stage(engine._ports, turn, engine.session.snapshot)
+    return said
+
+
+def task_goes_on(engine: "TurnEngine", chain_run: ChainRun) -> bool:
+    """Продолжать ли задание оператора после его вереницы (:func:`continue_task`): вереница хода задания
+    (``knowledge.TASK_SOURCES``), её не гасили (стоп Tier-1, новая сессия), не тишина и продолжений ещё меньше
+    ``knowledge.TASK_ROUNDS_MAX``."""
+    parent = chain_run.turn
+    return (parent.source in kn.TASK_SOURCES and chain_run.stop_epoch is None and not _halted(engine, chain_run)
+            and engine.session.snapshot.top("Silence") is None and parent.task_round < kn.TASK_ROUNDS_MAX)
+
+
+async def continue_task(engine: "TurnEngine", chain_run: ChainRun, summary: str) -> None:
+    """Ход продолжения задания оператора (``knowledge.TASK_SOURCE``, rob_box_project#5917): вереница хода задания
+    кончилась сама (:func:`task_goes_on`) - модель получает ход, в котором реплика - пометка кода
+    ``knowledge.TASK_NOTE`` с номером продолжения и итогом прошлой части, а не слова человека. Ход обычный (срок,
+    проверка команды, запросы данных, речь), промолчать можно (``passed``: задание выполнено, :func:`may_pass`); его
+    вереница - снова ход задания, и после неё задание продолжается, пока продолжений меньше
+    ``knowledge.TASK_ROUNDS_MAX``. Собеседник хода - тот же, что у задания."""
+    if not task_goes_on(engine, chain_run):
+        return
+    parent = chain_run.turn
+    task_round = parent.task_round + 1
+    note = kn.TASK_NOTE.format(round=task_round, limit=kn.TASK_ROUNDS_MAX, summary=summary or kn.TASK_NOTE_DONE)
+    turn = _Turn(engine._new_id(), parent.epoch, note, kn.TASK_SOURCE,
+                 TurnDeadline(engine._deadline_s, clock=engine._clock), speaker=parent.speaker,
+                 wake_words=parent.wake_words, task_round=task_round)
+    engine.log.begin(turn.turn_id, turn.epoch, turn.text)
+    engine._log.info(f"{LOG_MARK} задание оператора: продолжение {task_round}/{kn.TASK_ROUNDS_MAX} "
+                     f"turn={turn.turn_id} после вереницы={parent.turn_id}")
+    engine._event("user", turn, text=turn.text, data={"source": turn.source})
+    engine._ports.stage(turn.turn_id, turn.epoch, "addressed", "started", source=turn.source)
+    try:
+        await _paced(engine, turn, understand(engine, turn, replace(engine.session.snapshot, epoch=turn.epoch)))
+    finally:
+        engine._finish(turn)
 
 
 async def _chain_step(engine: "TurnEngine", turn: _Turn, step: "action_chain.Step", snap: SessionSnapshot,

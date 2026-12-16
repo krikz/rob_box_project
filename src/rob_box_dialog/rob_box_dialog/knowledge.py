@@ -4308,7 +4308,22 @@ CHAIN_CLASS_NOUNS: Mapping[str, str] = MappingProxyType({
 #: ``source=operator`` от ``personality_task``) - его просил оператор, а он не у робота. Людям рядом служебный доклад
 #: «Готово. Доехал: аудитория 102. Сделал: настройка.» посреди роли - шум (стенд 16.12.2026 15:44:35Z, слово владельца
 #: 15:53Z: «приехал и сказал какую-то хрень»); ход видит итог меткой в окне, ТАРС - по задачам робота.
-CHAIN_QUIET_SOURCES: Tuple[str, ...] = ("operator",)
+CHAIN_QUIET_SOURCES: Tuple[str, ...] = ("operator", "task")
+#: Ведение задания оператора (rob_box_project#5917; стенд 16.12.2026 15:28-15:46Z, владелец: «поехал с 3-4 раза»,
+#: «задание было кривое и нифига не происходило»): задание длиннее одного маршрута («ездит, ищет людей, должен найти
+#: десять лиц») личность делала первым шагом - одной вереницей - и на этом считала сделанным. Вереница хода задания
+#: кончилась сама (не стоп, не срок, не тишина) - код даёт личности ход продолжения (``turn.continue_task``): реплика -
+#: пометка :data:`TASK_NOTE`, в окне - задание и что уже было. Ход делает следующую часть задания или говорит, что
+#: выполнено (``passed``). Продолжений на одно задание - не больше :data:`TASK_ROUNDS_MAX`.
+TASK_SOURCE = "task"
+#: Источники ходов задания оператора: само задание (реплика ``source=operator`` от ``personality_task``) и продолжения.
+TASK_SOURCES: Tuple[str, ...] = ("operator", TASK_SOURCE)
+TASK_ROUNDS_MAX = 3
+TASK_NOTE = ("[задание оператора идёт: продолжение {round} из {limit}. Итог прошлой части: {summary} Сделай следующую "
+             "часть задания одной командой - маршрут по точкам с поручениями на приезд; задание уже выполнено или его "
+             "не выполнить - passed]")
+#: Итог прошлой части в :data:`TASK_NOTE`, когда фразы итога нет (каждая остановка сказала своё).
+TASK_NOTE_DONE = "все точки пройдены."
 #: Тулы, которых слово класса называет неверно: анимация - не «настройка», звуковой эффект - не «музыка». Стенд
 #: 16.12.2026 15:44:35Z: «Готово. Доехал: аудитория 102. Сделал: настройка.» - так прозвучала анимация victory.
 CHAIN_TOOL_NOUNS: Mapping[str, str] = MappingProxyType({
@@ -5231,6 +5246,13 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " greeting), each stop its own; they are not a performance. Point names — only those you know from"
                " `list_waypoints` or the request; you do not know them → `list_waypoints` alone first, the route in"
                " the next command."),
+    PromptRule("operator_task", (AGENTS[0],),
+               "A turn «Задание от оператора: …» is a script from the operator, not words of a person nearby: play"
+               " it, do not retell or announce it. Trips between points — ONE command: the trips in the task's order,"
+               " what the task asks to say or show at each place as that trip's `then` note (or ready words after the"
+               " trip), not as a speech before driving; point names only from `list_waypoints` (unknown → call it alone"
+               " first). A task longer than one route goes on by itself: after your route you get a turn «[задание"
+               " оператора идёт: …» — do the next part, or `passed` when the task is done or cannot be done."),
     PromptRule("stop", (AGENTS[0],),
                "What to say at a stop depends on who or what you find there («глянь, там ли Фёдор Иванович, и передай"
                " …», «посмотри, кто в кабинете, и доложи») → give that trip a `then` note instead of ready words; to"
