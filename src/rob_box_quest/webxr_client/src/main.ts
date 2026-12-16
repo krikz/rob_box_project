@@ -18,6 +18,7 @@ import { createCaptainBridge, MAIN_SCREEN_TOPIC, type BridgeUploadStats } from "
 import { surroundingsFromSearch } from "./scene/bridge_backdrop";
 import { parseStreamWidthOverride } from "./scene/video_lod";
 import { buildClientReport, RenderReportCollector, REPORT_INTERVAL_MS } from "./diag/render_report";
+import { slowWindowLine } from "./diag/upload_sources";
 import {
   SubscriptionManager,
   videoPlaceholderLines,
@@ -799,8 +800,13 @@ export function bootstrap(opts: BootstrapOptions): {
       programs: () => bridge.shaderPrograms()
     });
     // Окно закрывается каждые десять секунд и без связи: иначе первый отчёт
-    // после переподключения описывал бы всё время разрыва.
-    if (report) sendCmd(report);
+    // после переподключения описывал бы всё время разрыва. Источники заливок — за то же окно.
+    const sources = bridge.uploadSources();
+    if (report) {
+      sendCmd(report);
+      const slowWindow = slowWindowLine(report, sources);
+      if (slowWindow) journal.note(slowWindow);
+    }
     flushJournal();
   }, REPORT_INTERVAL_MS);
 

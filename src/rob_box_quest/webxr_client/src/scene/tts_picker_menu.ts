@@ -195,6 +195,7 @@ function createTile(widthM: number, heightM: number): Tile {
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("tts_picker_menu: failed to acquire 2D context");
   const texture = new THREE.CanvasTexture(canvas);
+  texture.name = "voice-menu";
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
   const mesh = new THREE.Mesh(

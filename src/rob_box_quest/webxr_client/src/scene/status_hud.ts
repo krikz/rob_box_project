@@ -172,6 +172,7 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
   // Явный const после guard: TS не переносит narrowing внутрь замыкания draw().
   const ctx: CanvasRenderingContext2D = ctx2d;
   const texture = new THREE.CanvasTexture(canvas);
+  texture.name = "status";
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
 

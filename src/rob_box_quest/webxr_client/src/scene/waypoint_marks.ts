@@ -148,6 +148,7 @@ export function createWaypointMarks(): WaypointMarksHandle {
     canvas.width = ATLAS_WIDTH_PX;
     canvas.height = ATLAS_ROWS * ATLAS_ROW_PX;
     texture = new THREE.CanvasTexture(canvas);
+    texture.name = "waypoint";
     texture.generateMipmaps = false;
     texture.minFilter = THREE.LinearFilter;
     texture.magFilter = THREE.LinearFilter;

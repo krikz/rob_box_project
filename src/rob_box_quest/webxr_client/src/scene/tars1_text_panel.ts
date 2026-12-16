@@ -140,6 +140,7 @@ export function createTars1TextPanel(
   }
 
   const texture = new THREE.CanvasTexture(canvas);
+  texture.name = "tars1";
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -239,6 +240,7 @@ export function createTars1TextPanel(
   badgeCanvas.height = Math.max(1, badgeRect.h);
   const badgeCtx = badgeCanvas.getContext("2d");
   const badgeTexture = new THREE.CanvasTexture(badgeCanvas);
+  badgeTexture.name = "tars1-badge";
   badgeTexture.minFilter = THREE.LinearFilter;
   badgeTexture.magFilter = THREE.LinearFilter;
   badgeTexture.colorSpace = THREE.SRGBColorSpace;
@@ -291,6 +293,7 @@ export function createTars1TextPanel(
     rowCanvas.width = canvasWidth;
     rowCanvas.height = lineHeight;
     const rowTexture = new THREE.CanvasTexture(rowCanvas);
+    rowTexture.name = "tars1-row";
     rowTexture.minFilter = THREE.LinearFilter;
     rowTexture.magFilter = THREE.LinearFilter;
     rowTexture.colorSpace = THREE.SRGBColorSpace;
