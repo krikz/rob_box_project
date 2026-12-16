@@ -465,6 +465,24 @@ def test_tts_provider_state_updates_actual_provider(monkeypatch):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("payload,voice", [
+    # реплика ТАРС своим голосом (голоса по агенту): голос робота - выбор владельца, не голос последней реплики
+    ('{"provider": "minimax", "voice": "Russian_ReliableMan", "robot_voice": "English_Jovialman", '
+     '"reason": "synthesis_ok"}', "English_Jovialman"),
+    # старый tts_node без robot_voice - как раньше, по voice
+    ('{"provider": "yandex", "voice": "anton", "reason": "startup"}', "anton"),
+])
+def test_tts_provider_state_takes_the_robot_voice(monkeypatch, payload, voice):
+    """Песня личности и проверка «голос и так обычный» (``actual_tts_voice``) - голосом робота, а не ТАРС."""
+    module = _load_mcp_server_module(monkeypatch)
+    server = _FakeServer()
+    msg = module.String()
+    msg.data = payload
+    module.MCPServer._on_tts_provider_state(server, msg)
+    assert server.actual_tts_voice == voice
+
+
+@pytest.mark.unit
 def test_tts_provider_state_ignores_empty_payload(monkeypatch):
     module = _load_mcp_server_module(monkeypatch)
     server = _FakeServer()
