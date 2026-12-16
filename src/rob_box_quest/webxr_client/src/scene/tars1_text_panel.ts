@@ -97,6 +97,11 @@ export interface Tars1TextPanelHandle {
   appendLine(kind: ConsoleLineKind, text: string): void;
   clear(): void;
   setStreaming(streaming: boolean): void;
+  /**
+   * Ход ТАРС закончен (tars_state idle, конец озвучки). Если голос сказал только начало ответа «≡», это начало
+   * печатается строкой «>»; повтор ответа целиком не печатается (#3296).
+   */
+  endReply(): void;
   /** Состояние ТАРС для строки статуса на консоли (СЛУШАЕТ/ДУМАЕТ/ГОВОРИТ). */
   setActivity(activity: TarsActivity): void;
   /**
@@ -652,7 +657,12 @@ export function createTars1TextPanel(
 
   function append(text: string): void {
     if (!text) return;
-    if (echo.swallow(text)) return;
+    print(echo.feed(text));
+  }
+
+  /** Реплика ТАРС на консоль: typewriter или сразу. */
+  function print(text: string): void {
+    if (!text) return;
     if (typewriterCps > 0) {
       pending += text;
       // Раскладка — сразу с хвостом: в ближайшем кадре строка рисуется целиком и дальше только открывается.
@@ -678,6 +688,7 @@ export function createTars1TextPanel(
         echo.reset();
         return;
       }
+      print(echo.finish());
       if (pending.length > 0) {
         buffer.appendTars(pending);
         pending = "";
@@ -693,7 +704,11 @@ export function createTars1TextPanel(
       append(clean);
       return;
     }
-    if (kind === "operator") echo.reset();
+    // Новая фраза оператора: начало прошлого ответа, сказанное вслух и придержанное, — на консоль, эхо забыто.
+    if (kind === "operator") {
+      print(echo.finish());
+      echo.reset();
+    }
     // Фраза оператора — сразу: недопечатанный хвост ТАРС дописываем мгновенно.
     if (pending.length > 0) {
       buffer.appendTars(pending);
@@ -722,6 +737,11 @@ export function createTars1TextPanel(
   function setStreaming(value: boolean): void {
     // На картинку не влияет: признак «ТАРС ещё говорит» читает getStats().
     streaming = value;
+  }
+
+  function endReply(): void {
+    // Голос замолчал, сказав только начало ответа «≡», — это начало печатается строкой «>» (#3296).
+    print(echo.finish());
   }
 
   function getStats(): { lineCount: number; streaming: boolean; pending: number } {
@@ -756,6 +776,7 @@ export function createTars1TextPanel(
     appendLine,
     clear,
     setStreaming,
+    endReply,
     setActivity,
     setInfo,
     tick,

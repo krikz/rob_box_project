@@ -91,6 +91,36 @@ describe("tars1_text_panel — консоль в обе стороны (#3253 Ш
     expect(panel.getStats().lineCount).toBe(2);
   });
 
+  it("#3296: голос сказал только начало ответа — к концу хода оно печатается строкой «>»", () => {
+    const { panel } = recordingPanel();
+    panel.appendLine("reply", "Заряд восемьдесят процентов. Карта загружена, до кухни двенадцать метров.");
+    panel.append("Заряд восемьдесят процентов.");
+    // Озвучка идёт кусками, каждый со своим done: конец куска — ещё не конец хода.
+    panel.setStreaming(false);
+    expect(panel.getStats().lineCount).toBe(1);
+    panel.endReply();
+    expect(panel.getStats().lineCount).toBe(2);
+  });
+
+  it("#3296: голос повторил ответ целиком двумя кусками — к концу хода строки «>» нет", () => {
+    const { panel } = recordingPanel();
+    panel.appendLine("reply", "Заряд восемьдесят процентов. Карта загружена.");
+    panel.append("Заряд восемьдесят процентов.");
+    panel.setStreaming(false);
+    panel.append("Карта загружена");
+    panel.setStreaming(false);
+    panel.endReply();
+    expect(panel.getStats().lineCount).toBe(1);
+  });
+
+  it("#3296: начало ответа придержано, а оператор уже говорит — начало печатается до его фразы", () => {
+    const { panel } = recordingPanel();
+    panel.appendLine("reply", "Заряд восемьдесят процентов. Карта загружена.");
+    panel.append("Заряд восемьдесят процентов.");
+    panel.appendLine("operator", "стоп");
+    expect(panel.getStats().lineCount).toBe(3);
+  });
+
   it("#3296: голос раньше ответа — блок «≡» того же текста не добавляется", () => {
     const { panel } = recordingPanel({ typewriterCps: 50 });
     panel.append("Понял, мы не одни — снова по имени.");

@@ -1341,6 +1341,7 @@ export function bootstrap(opts: BootstrapOptions): {
         operatorAudioSink.stop();
         tarsActivity.noteTarsStage("idle", Date.now());
         syncTarsActivity();
+        bridge.tars1Panel.endReply();
         if (currentTarsStage !== "idle") {
           currentTarsStage = "idle";
           lastTarsEvent = {
@@ -1356,6 +1357,7 @@ export function bootstrap(opts: BootstrapOptions): {
         operatorAudioSink.error(e.reason);
         tarsActivity.noteTarsStage("idle", Date.now());
         syncTarsActivity();
+        bridge.tars1Panel.endReply();
         if (currentTarsStage !== "idle") {
           currentTarsStage = "idle";
           lastTarsEvent = {
@@ -1386,6 +1388,7 @@ export function bootstrap(opts: BootstrapOptions): {
           bridge.tars1Panel.setStreaming(true);
         } else if (parsed.stage === "idle") {
           bridge.tars1Panel.setStreaming(false);
+          bridge.tars1Panel.endReply();
         } else if (parsed.stage === "accepted") {
           toast.show("✓ ТАРС принял", { level: "info", autoHideMs: 2000 });
         } else if (parsed.stage === "thinking") {
