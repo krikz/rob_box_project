@@ -529,7 +529,70 @@ describe("Connection session keepalive (#4763)", () => {
     expect(first.count).toBeGreaterThanOrEqual(1);
     expect(first.maxMs).toBeGreaterThanOrEqual(0);
     expect(first.totalMs).toBeGreaterThanOrEqual(first.maxMs);
-    expect(conn.takeMessageTiming()).toEqual({ maxMs: 0, totalMs: 0, count: 0 });
+    expect(first.maxSource).not.toBe("");
+    expect(conn.takeMessageTiming()).toEqual({ maxMs: 0, maxSource: "", totalMs: 0, count: 0 });
+  });
+});
+
+describe("Connection: чей разбор кадра был самым долгим (#5977)", () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    FakeWebSocket.nextInstance = null;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("называет поток по stream_id из subscribe_ack и тип события", async () => {
+    const server = FakeWebSocket.makeServer();
+    const client = FakeWebSocket.reserveClient();
+    FakeWebSocket.link(client, server);
+    let now = 1000;
+    let binaryCostMs = 0;
+    const conn = new Connection(
+      {
+        url: "ws://test",
+        clientVersion: "0.1.0",
+        pin: "123456",
+        autoReconnect: false,
+        pingIntervalMs: 100_000,
+        WebSocketCtor: FakeWebSocket as unknown as new (url: string, protocols?: string | string[]) => WebSocket
+      },
+      {
+        // Разбор кадра потока «стоит» binaryCostMs по подменённым часам страницы.
+        onBinaryFrame: () => {
+          now += binaryCostMs;
+        }
+      }
+    );
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    conn.connect();
+    client.dispatchOpen();
+    server.dispatchOpen();
+    const flush = (): Promise<void> => new Promise<void>((r) => setTimeout(r, 0));
+    server.send(
+      encodeJsonFrame(FrameType.WELCOME, 0, { server_version: "0.1.0", session_id: "s", server_time_ms: 1 }) as unknown as ArrayBuffer
+    );
+    server.send(
+      encodeJsonFrame(FrameType.JSON_EVENT, 0, { type: "subscribe_ack", topic: "map", stream_id: 7 }) as unknown as ArrayBuffer
+    );
+    await flush();
+    conn.takeMessageTiming();
+
+    binaryCostMs = 56.5;
+    server.send(encodeFrame(FrameType.BINARY_FRAME, 7, new Uint8Array([1, 2, 3])) as unknown as ArrayBuffer);
+    server.send(encodeJsonFrame(FrameType.JSON_EVENT, 0, { type: "tars_state", state: "idle" }) as unknown as ArrayBuffer);
+    await flush();
+    const mapWindow = conn.takeMessageTiming();
+    expect(mapWindow).toEqual({ maxMs: 56.5, maxSource: "map", totalMs: 56.5, count: 2 });
+
+    // Поток без subscribe_ack — по номеру; событие без разбора дешевле — не перебивает.
+    binaryCostMs = 3;
+    server.send(encodeFrame(FrameType.BINARY_FRAME, 9, new Uint8Array([1])) as unknown as ArrayBuffer);
+    await flush();
+    expect(conn.takeMessageTiming().maxSource).toBe("stream 9");
+    conn.close();
   });
 });
 

@@ -56,6 +56,15 @@ describe("slowWindowLine", () => {
       "долгие кадры 14/650; заливки 144, 69.1 МБ; заливка ≤1.2 мс ×0; до кадра ≤7.0 мс; разбор ≤3.1 мс Σ40.2; " +
         "задачи>50 мс: 2 ≤81.0: video:rear 93/63.0"
     );
+    const withSource = slowWindowLine(report(14), sources, timing, {
+      messages: { maxMs: 56.5, totalMs: 271.3, maxSource: "map" },
+      longTasks: { count: 1, maxMs: 56 }
+    });
+    expect(withSource).toContain("разбор ≤56.5 мс (map) Σ271.3; задачи>50 мс: 1 ≤56.0");
+    const longName = slowWindowLine(report(14), sources, timing, {
+      messages: { maxMs: 2, totalMs: 3, maxSource: "personality_task_draft" }
+    });
+    expect(longName).toContain("разбор ≤2.0 мс (personality_tas…) Σ3.0");
     const withoutTasks = slowWindowLine(report(14), sources, timing, { messages: { maxMs: 1, totalMs: 2 }, longTasks: null });
     expect(withoutTasks).not.toContain("задачи");
     const zeroTasks = slowWindowLine(report(14), sources, timing, { longTasks: { count: 0, maxMs: 0 } });
@@ -74,7 +83,7 @@ describe("slowWindowLine", () => {
       { frames: 9_999, long_frames: 9_999, uploads: 99_999, upload_bytes: 9_999_900_000 },
       sources,
       timing,
-      { messages: { maxMs: 99.9, totalMs: 999.9 }, longTasks: { count: 99, maxMs: 999.9 } }
+      { messages: { maxMs: 99.9, totalMs: 999.9, maxSource: "camera_oak_depth_x" }, longTasks: { count: 99, maxMs: 999.9 } }
     );
     expect((line ?? "").length).toBeLessThanOrEqual(JOURNAL_MAX_TEXT);
   });
