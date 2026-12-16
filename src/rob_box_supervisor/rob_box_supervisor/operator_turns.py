@@ -315,14 +315,32 @@ def build_host(node: Any) -> Tuple[Any, Any]:
                                                        "robot_tasks": robot_tasks.section()},
                         events=mind)
     wire_late(base, engine, ports)  # поздний итог - журналу хода и оператору (#5824)
+    alone_feed = wire_alone_mode(node, session)  # «наедине» (#5972): тема режима для stt_node и мостика
     host = OperatorHost(engine, ports, base.executor, log)
     ports.on_late = lambda rid, result, text: node._publish_command_result(
         rid or uuid.uuid4().hex, {"ok": result.status == "done", "summary": text, "tool_calls": [tool_call(result)]})
     node.create_subscription(SpeechEvent, "/voice/speech/event",
                              lambda msg: msg.agent == OPERATOR and host.on_speech(msg), 10)
     node.create_timer(5.0, host.tick)
+    node.create_timer(5.0, alone_feed.update)  # срок режима вышел сам - тема «выключен» (expire хост не зовёт)
     log(f"{LOG_MARK} ТАРС на общем движке: providers={chain} prompt=operator_persona профиля {profile.root}")
     return (host, None)
+
+
+def wire_alone_mode(node: Any, session: Any) -> Any:
+    """Тема режима «наедине» (#5972, ``alone_mode.TOPIC``, защёлкнутая): издатель по кадру сессии ТАРС. Сразу -
+    «выключен»: после перезапуска супервизора stt_node не держит прежний «включён»."""
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+    from std_msgs.msg import String  # noqa: PLC0415
+
+    from rob_box_supervisor.alone_mode import TOPIC, AloneFeed  # noqa: PLC0415
+
+    latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    publisher = node.create_publisher(String, TOPIC, latched)
+    feed = AloneFeed(session, lambda data: publisher.publish(String(data=data)))
+    session.subscribe(feed.update)
+    feed.update()
+    return feed
 
 
 def watch_robot_tasks(node: Any) -> Any:
@@ -361,4 +379,4 @@ def _safe_build(node: Any) -> Tuple[Any, Any]:
 
 
 __all__ = ["LOG_MARK", "NO_REPLY", "OPERATOR", "OperatorHost", "OperatorPorts", "OperatorReply", "agent_path",
-           "build_host", "reply_of", "tool_call", "watch_robot_tasks"]
+           "build_host", "reply_of", "tool_call", "watch_robot_tasks", "wire_alone_mode"]

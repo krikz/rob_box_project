@@ -18,12 +18,16 @@ from rob_box_dialog.owners import owned_tools
 #: Группы закрытой грамматики Tier-1 (§4.2); разбор — ``grammar.py`` (PR-6). ``face`` — очередь показа лица
 #:: лицо есть только у Личности. ``repeat`` — «повтори»: повтор озвученной реплики, у Личности.
 GRAMMAR_GROUPS: Tuple[str, ...] = ("stop", "silence", "volume", "voice", "new_session", "dj", "yes_no", "face",
-                                   "repeat")
+                                   "repeat", "alone")
+#: «Наедине» (rob_box_project#5972) - пока только у оператора: у Личности слово вызова снимает ``address.py`` ядра, а
+#: гейта режима там ещё нет (и выход по чужому голосу ждёт распознавания лучше): «слушаю без имени» было бы неправдой.
+PERSONALITY_GRAMMAR: Tuple[str, ...] = tuple(group for group in GRAMMAR_GROUPS if group != "alone")
 #: Вид команды Tier-1 (``grammar.match``, ``knowledge.TIER1_KINDS``) → группа грамматики агента.
 TIER1_GROUPS: Mapping[str, str] = MappingProxyType({
     "stop_all": "stop", "stop_speech": "stop", "silence": "silence", "unsilence": "silence", "volume": "volume",
     "set_voice": "voice", kn.PROSODY_NORMAL_KIND: "voice", kn.VOICE_STEP_KIND: "voice", "new_session": "new_session",
     "answer": "yes_no", kn.SHOW_QUEUE_KIND: "face", kn.REPEAT_KIND: "repeat", kn.MUSIC_OFF_KIND: "stop",
+    kn.ALONE_ON_KIND: "alone", kn.ALONE_OFF_KIND: "alone",
 })
 
 _VIEWS: Mapping[str, Callable[[], Tuple[ToolCatalogEntry, ...]]] = MappingProxyType({
@@ -47,8 +51,8 @@ class AgentSpec:
 
 #: Тишина «замолчи/помолчи» — только у Личности (решение О2): оператор и телеграм ею не блокируются.
 AGENT_SPECS: Mapping[str, AgentSpec] = MappingProxyType({
-    "personality": AgentSpec("personality", GRAMMAR_GROUPS, "llm", "personality", Sink.SPEAKERS),
-    "operator": AgentSpec("operator", ("stop", "volume", "yes_no"), "operator", "operator", Sink.HEADSET),
+    "personality": AgentSpec("personality", PERSONALITY_GRAMMAR, "llm", "personality", Sink.SPEAKERS),
+    "operator": AgentSpec("operator", ("stop", "volume", "yes_no", "alone"), "operator", "operator", Sink.HEADSET),
     "telegram": AgentSpec("telegram", ("stop", "new_session"), "telegram", "telegram", None),
 })
 
