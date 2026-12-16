@@ -19,6 +19,11 @@ export interface ConsoleLine {
   text: string;
   /** Продолжение многострочного блока: без префикса, с отступом (#3296). */
   cont?: boolean;
+  /**
+   * Номер строки в буфере: растёт с каждой новой строкой и не меняется, пока строка дописывается. По нему панель
+   * узнаёт строку после сдвига консоли и не перерисовывает её (#5977). Даёт буфер; у строк из события его нет.
+   */
+  id?: number;
 }
 
 /** Сколько строк ответа показываем; остальное — видимый маркер «… ещё N». */
@@ -86,7 +91,8 @@ export function parseConsoleEvent(event: unknown): ConsoleLine | null {
  * фразы оператора и события — целыми строками (`pushLine`).
  */
 export class ConsoleBuffer {
-  private rows: ConsoleLine[] = [{ kind: "tars", text: "" }];
+  private nextId = 1;
+  private rows: ConsoleLine[] = [this.make("tars", "")];
   // Последняя строка — «открытая» реплика ТАРС, в которую дописывается поток.
   private open = true;
 
@@ -98,6 +104,20 @@ export class ConsoleBuffer {
 
   get length(): number {
     return this.rows.length;
+  }
+
+  /**
+   * Строки, какими они станут, когда допечатается `text` (сам буфер не меняется). Номера новых строк — те же, что
+   * получат строки буфера, когда печать до них дойдёт: панель раскладывает реплику сразу целиком (#5977).
+   */
+  preview(text: string): readonly ConsoleLine[] {
+    if (!text) return this.rows;
+    const copy = new ConsoleBuffer(this.maxLines);
+    copy.rows = this.rows.map((row) => ({ ...row }));
+    copy.open = this.open;
+    copy.nextId = this.nextId;
+    copy.appendTars(text);
+    return copy.rows;
   }
 
   appendTars(text: string): void {
@@ -116,7 +136,7 @@ export class ConsoleBuffer {
     // Пустая «стартовая» строка не должна оставаться дыркой перед первой фразой.
     if (this.open && last && last.kind === "tars" && last.text === "") this.rows.pop();
     this.open = false;
-    this.rows.push({ kind, text });
+    this.rows.push(this.make(kind, text));
     this.trim();
   }
 
@@ -126,14 +146,14 @@ export class ConsoleBuffer {
       if (i === 0) {
         this.pushLine(kind, line || " ");
       } else {
-        this.rows.push({ kind, text: line, cont: true });
+        this.rows.push({ ...this.make(kind, line), cont: true });
       }
     });
     this.trim();
   }
 
   clear(): void {
-    this.rows = [{ kind: "tars", text: "" }];
+    this.rows = [this.make("tars", "")];
     this.open = true;
   }
 
@@ -142,9 +162,15 @@ export class ConsoleBuffer {
     if (this.open && last && last.kind === "tars") {
       last.text += part;
     } else {
-      this.rows.push({ kind: "tars", text: part });
+      this.rows.push(this.make("tars", part));
     }
     this.open = true;
+  }
+
+  private make(kind: ConsoleLineKind, text: string): ConsoleLine {
+    const id = this.nextId;
+    this.nextId += 1;
+    return { kind, text, id };
   }
 
   private trim(): void {

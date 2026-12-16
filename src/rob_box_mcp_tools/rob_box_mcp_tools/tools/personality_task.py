@@ -18,6 +18,8 @@
 import re
 from typing import Any, Dict, List
 
+from rob_box_music.track_brief import plural
+
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, shared_publisher
 
 TOPIC = "/voice/stt/utterance"
@@ -53,7 +55,10 @@ def question_text(text: str) -> str:
 
 
 def sent_text(text: str) -> str:
-    return f"Отправил личности задание ({len(text)} знаков)."
+    """Фраза оператору по факту отправки; число согласовано - «71 знак», «72 знака», «75 знаков» (звучит в шлеме,
+    живой ход 16.12.2026 08:40Z: «Отправил личности задание (71 знаков).»)."""
+    chars = len(text)
+    return f"Отправил личности задание ({chars} {plural(chars, 'знак', 'знака', 'знаков')})."
 
 
 def _rejected(reason: str, summary: str, **data: Any) -> MCPToolResult:

@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, NamedTuple, Optional, Sequence
 
 from rob_box_voice.core.dialogue_text import has_wake_word, strip_wake_word
@@ -22,6 +23,10 @@ from rob_box_voice.core.echo_window import echo_of
 
 #: Сколько секунд после одиночного слова вызова следующая фраза шлема идёт ТАРС без него.
 FOLLOWUP_S = 8.0
+#: Тема режима «наедине» ТАРС (#5972, ``rob_box_supervisor.alone_mode.TOPIC``): защёлкнутый JSON
+#: ``{"on": bool, "until": unix_s | null}``. В режиме (до ``until`` по часам платы) каждая фраза шлема идёт ТАРС и без
+#: слова вызова; режим включает и выключает сессия ТАРС («тарс, мы наедине» / «мы не одни» / 10 минут тишины).
+ALONE_TOPIC = "/avatar/alone_mode"
 
 
 class Routed(NamedTuple):
@@ -33,10 +38,47 @@ class Routed(NamedTuple):
     woke: bool
 
 
-def route(node: Any, text: str, now: float, spoken: Sequence[Any] = ()) -> Routed:
+def on_alone_mode(node: Any, data: str) -> None:
+    """Сообщение темы режима «наедине»: включён - срок ``until`` (unix-секунды) на узле, выключен или битое - 0."""
+    try:
+        payload = json.loads(data or "{}")
+        until = float(payload.get("until") or 0.0) if payload.get("on") else 0.0
+    except (ValueError, TypeError, AttributeError):
+        until = 0.0
+    node._operator_alone_until = until
+
+
+def watch_alone_mode(node: Any) -> None:
+    """Подписка узла на тему режима (защёлкнутая: режим, включённый до старта stt_node, виден сразу)."""
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+    from std_msgs.msg import String  # noqa: PLC0415
+
+    latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    node._operator_alone_until = 0.0
+    node.create_subscription(String, ALONE_TOPIC, lambda msg: on_alone_mode(node, msg.data), latched)
+
+
+def _alone(node: Any, text: str, wall: Optional[float], spoken: Sequence[Any]) -> Optional[Routed]:
+    """Режим «наедине» (#5972): фраза шлема идёт ТАРС без слова вызова (слово, если есть, срезано); речь робота,
+    услышанная шлемом, - нет. Режима нет или срок вышел - ``None``, решает обычный маршрут."""
+    until = getattr(node, "_operator_alone_until", 0.0)
+    if wall is None or not until or wall > until:
+        return None
+    if echo_of(text, spoken) is not None:
+        return Routed(None, f"🔁 [wake] наедине — речь робота, услышанная шлемом: {text[:40]!r} (#5972)", False)
+    woke = has_wake_word(text.lower(), node.operator_wake_words)
+    command = (strip_wake_word(text, node.operator_wake_words) if woke else text).strip()
+    return Routed(command, "(наедине, без слова вызова — #5972)", woke) if command else None
+
+
+def route(node: Any, text: str, now: float, spoken: Sequence[Any] = (), wall: Optional[float] = None) -> Routed:
     """Куда идёт фраза wake-потока шлема (см. модуль). Окно после одиночного слова вызова живёт на узле
     (``node._operator_followup_until``, часы ``now`` - монотонные); первая фраза человека его закрывает.
-    ``spoken`` - реплики робота, звучавшие рядом (``SpeechJournal.sounded``): фраза-эхо их в окне не берётся."""
+    ``spoken`` - реплики робота, звучавшие рядом (``SpeechJournal.sounded``): фраза-эхо их в окне не берётся.
+    ``wall`` - часы платы (unix): по ним срок режима «наедине» (:func:`_alone`, тема :data:`ALONE_TOPIC`)."""
+    alone = _alone(node, text, wall, spoken)
+    if alone is not None:
+        return alone
     words = node.operator_wake_words
     until = getattr(node, "_operator_followup_until", 0.0)
     if has_wake_word(text.lower(), words):
@@ -55,4 +97,4 @@ def route(node: Any, text: str, now: float, spoken: Sequence[Any] = ()) -> Route
     return Routed(None, f"🔇 [wake] Нет operator-вейка в {text[:40]!r} — не маршрутизирую", False)
 
 
-__all__ = ["FOLLOWUP_S", "Routed", "route"]
+__all__ = ["ALONE_TOPIC", "FOLLOWUP_S", "Routed", "on_alone_mode", "route", "watch_alone_mode"]

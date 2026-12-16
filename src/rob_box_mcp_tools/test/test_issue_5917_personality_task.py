@@ -76,7 +76,21 @@ def test_confirmed_task_goes_to_the_personality_as_an_operator_utterance(tool):
     assert tool.seen["topic"] == "/voice/stt/utterance"
     assert msg.source == "operator" and msg.provider == "tars"
     assert msg.text.startswith(pt.PREFIX) and "свежей шуткой" in msg.text
-    assert result.data["summary"] == f"Отправил личности задание ({result.data['chars']} знаков)."
+    assert result.data["summary"] == pt.sent_text(result.data["task"])
+    assert result.data["chars"] == len(result.data["task"])
+
+
+@pytest.mark.parametrize("chars, said", [
+    (71, "Отправил личности задание (71 знак)."),
+    (72, "Отправил личности задание (72 знака)."),
+    (75, "Отправил личности задание (75 знаков)."),
+    (11, "Отправил личности задание (11 знаков)."),
+    (112, "Отправил личности задание (112 знаков)."),
+    (121, "Отправил личности задание (121 знак)."),
+])
+def test_the_sent_phrase_agrees_the_number(chars, said):
+    """Живой ход 16.12.2026 08:40Z: в шлем прозвучало «Отправил личности задание (71 знаков).» - без согласования."""
+    assert pt.sent_text("я" * chars) == said
 
 
 def test_confirm_as_a_string_from_the_transport_counts(tool):
@@ -115,7 +129,6 @@ def test_the_server_registers_the_tool_and_the_slice_lists_it():
     policy = (PKG / "rob_box_mcp_tools" / "data" / "slice_policy.yaml").read_text(encoding="utf-8")
     speech = policy.split("  operator.speech:", 1)[1].split("\n\n", 1)[0]
     assert "- personality_task" in speech
-
 
 
 def test_the_description_says_the_personality_speaks_for_itself():

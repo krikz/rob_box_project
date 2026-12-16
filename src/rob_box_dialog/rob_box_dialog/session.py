@@ -133,6 +133,7 @@ Listener = Callable[[SessionChanged], None]
 _DEFAULT_TTL_S: Mapping[Tuple[str, str], float] = MappingProxyType({
     ("Silence", "user"): float(kn.SILENCE_TTL_S),
     ("Identity", "code"): float(kn.IDENTITY_TTL_S),
+    (kn.ALONE_SCENE, "user"): float(kn.ALONE_IDLE_S),
 })
 
 
