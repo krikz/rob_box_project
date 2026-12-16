@@ -380,11 +380,12 @@ def _capture(env):
     return seen, note
 
 
-def test_default_provider_is_minimax_m3_with_minimax_key():
+def test_default_provider_is_the_heavy_minimax_m4_with_minimax_key():
+    """Клички - фоновое место, скорость не важна: тяжёлая M4 (решение владельца 16.12.2026)."""
     seen, note = _capture({'MINIMAX_API_KEY': 'mm-secret'})
     assert seen['url'] == 'https://api.minimax.io/v1/chat/completions'
     assert seen['auth'] == 'Bearer mm-secret'
-    assert seen['body']['model'] == 'MiniMax-M3'
+    assert seen['body']['model'] == 'MiniMax-M4'
     assert seen['body']['messages'][0]['content'][1]['image_url']['url'].startswith('data:image/jpeg;base64,')
     assert 'mm-secret' not in note
 
@@ -412,8 +413,15 @@ def test_explicit_vlm_env_overrides_preset():
 
 def test_minimax_m3_request_disables_thinking():
     """05.11: M3 без ``thinking: disabled`` кладёт ``<think>…</think>`` в content → отказ schema."""
-    seen, _ = _capture({'MINIMAX_API_KEY': 'mm'})
+    seen, _ = _capture({'MINIMAX_API_KEY': 'mm', vl.ENV_MODEL: 'MiniMax-M3'})
     assert seen['body']['thinking'] == {'type': 'disabled'}
+    assert seen['body']['response_format'] == {'type': 'json_object'}
+
+
+def test_minimax_m4_request_asks_the_lowest_depth_not_disabled():
+    """16.12: M4 на ``thinking: disabled`` отвечает 400 - вместо него минимальная глубина."""
+    seen, _ = _capture({'MINIMAX_API_KEY': 'mm'})
+    assert 'thinking' not in seen['body'] and seen['body']['reasoning_effort'] == 'low'
     assert seen['body']['response_format'] == {'type': 'json_object'}
 
 
@@ -431,6 +439,14 @@ def test_disabled_thinking_table_agrees_with_rob_box_llm():
     for model, extra in vl.MODEL_EXTRA_BODY.items():
         if extra.get('thinking') == {'type': 'disabled'}:
             assert not minimax.model_always_thinks(model), model
+        if 'reasoning_effort' in extra:
+            assert minimax.model_always_thinks(model), model
+
+
+def test_the_minimax_preset_is_the_heavy_model_of_rob_box_llm():
+    """В образ vision-hailo ``rob_box_llm`` не входит - имя тяжёлой модели здесь литералом, согласие держит тест."""
+    minimax = pytest.importorskip('rob_box_llm.providers.minimax')
+    assert vl.PROVIDER_PRESETS['minimax'].model == minimax.HEAVY_MODEL
 
 
 # ── Новая Встреча известного лица: один вызов на Встречу ─────────────────────
