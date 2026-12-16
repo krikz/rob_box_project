@@ -378,7 +378,7 @@ def test_known_face_in_view_is_named_in_vision_context():
     assert ctx['vision_context'] == (
         'в кадре: лицо «Литвин» ~1.0 м; силуэт человека ~1.0 м; метки AprilTag: 21'
     )
-    assert ctx['faces'] == [{'name': 'Литвин', 'distance_m': pytest.approx(1.02), 'age_s': 0.5}]
+    assert ctx['faces'] == [{'id': '566331d3', 'name': 'Литвин', 'distance_m': pytest.approx(1.02), 'age_s': 0.5}]
 
 
 def test_repeated_detections_collapse_to_one_entry_per_object():
@@ -431,7 +431,7 @@ def test_unnamed_face_from_other_frame_at_same_place_merges_into_named():
         _face_at(1_700_000_000, 0, distance=1.1148),
     ], ensure_ascii=False)
     ctx = project_perception_event(_FakePerceptionEvent(vision_events_json=payload, apriltag_ids=[21]))
-    assert ctx['faces'] == [{'name': 'Литвин', 'distance_m': pytest.approx(1.1148), 'age_s': 0.5}]
+    assert ctx['faces'] == [{'id': '566331d3', 'name': 'Литвин', 'distance_m': pytest.approx(1.1148), 'age_s': 0.5}]
     assert ctx['vision_context'] == 'в кадре: лицо «Литвин» ~1.1 м; метки AprilTag: 21'
 
 
@@ -481,7 +481,7 @@ def test_one_track_id_is_one_face_line():
         _face_track(1_700_000_000, 0, 7, distance=1.1148),
     ], ensure_ascii=False)
     ctx = project_perception_event(_FakePerceptionEvent(vision_events_json=payload, apriltag_ids=[]))
-    assert ctx['faces'] == [{'name': 'Литвин', 'distance_m': pytest.approx(1.1148), 'age_s': 0.5}]
+    assert ctx['faces'] == [{'id': '566331d3', 'name': 'Литвин', 'distance_m': pytest.approx(1.1148), 'age_s': 0.5}]
     assert ctx['vision_context'] == 'в кадре: лицо «Литвин» ~1.1 м'
     assert 'незнакомое лицо' not in ctx['vision_context']
 
@@ -529,7 +529,7 @@ def test_new_track_id_replaces_previous_face_at_the_same_distance():
         _face_track(1_700_000_000, 0, 8, distance=1.12),
     ], ensure_ascii=False)
     ctx = project_perception_event(_FakePerceptionEvent(vision_events_json=payload, apriltag_ids=[]))
-    assert ctx['faces'] == [{'name': None, 'distance_m': pytest.approx(1.12), 'age_s': 0.5}]
+    assert ctx['faces'] == [{'id': None, 'name': None, 'distance_m': pytest.approx(1.12), 'age_s': 0.5}]
     assert ctx['vision_context'] == 'в кадре: незнакомое лицо ~1.1 м'
     assert 'Литвин' not in ctx['vision_context']
 
@@ -541,5 +541,32 @@ def test_new_track_id_does_not_keep_the_previous_person_in_view():
         _face_track(1_700_000_000, 0, 8, distance=2.40),
     ], ensure_ascii=False)
     ctx = project_perception_event(_FakePerceptionEvent(vision_events_json=payload, apriltag_ids=[]))
-    assert ctx['faces'] == [{'name': None, 'distance_m': pytest.approx(2.40), 'age_s': 0.5}]
+    assert ctx['faces'] == [{'id': None, 'name': None, 'distance_m': pytest.approx(2.40), 'age_s': 0.5}]
     assert 'Литвин' not in ctx['vision_context']
+
+
+# --- #5895: id лица в кадре для ТАРС («этого в кадре зови Вася» -> name_person) -----------------------------------
+
+
+def test_face_in_view_carries_its_short_person_id_for_naming():
+    """id лица - 8 знаков ``person_id`` (``embedding_id`` встречи), как в ``people_list``: по нему ТАРС даёт имя."""
+    payload = json.dumps([_live_event('face', 1_700_000_000, embedding_id='0f3c9a7e-1111-2222-3333-444455556666')])
+    ctx = project_perception_event(_FakePerceptionEvent(vision_events_json=payload, apriltag_ids=[]))
+    assert ctx['faces'][0]['id'] == '0f3c9a7e' and ctx['faces'][0]['name'] is None
+
+
+def test_face_without_a_record_has_no_id_and_other_objects_carry_no_id_field():
+    payload = json.dumps([_live_event('face', 1_700_000_000), _live_event('person', 1_700_000_000, distance=1.5)])
+    ctx = project_perception_event(_FakePerceptionEvent(vision_events_json=payload, apriltag_ids=[]))
+    assert ctx['faces'][0]['id'] is None
+    assert 'person_id' not in next(e for e in ctx['vision_events'] if e['kind'] == 'person')
+
+
+def test_a_fresh_detection_of_the_same_track_keeps_the_known_id():
+    """Узнавание идёт не в каждом кадре: свежая детекция трека без id не стирает уже известный (как имя, #4388)."""
+    known = _live_event('face', 1_699_999_999, 'Литвин', '566331d3')
+    fresh = _live_event('face', 1_700_000_000)
+    for event in (known, fresh):
+        event['attributes_json'] = json.dumps({'track_id': 7})
+    ctx = project_perception_event(_FakePerceptionEvent(vision_events_json=json.dumps([known, fresh]), apriltag_ids=[]))
+    assert [(f['id'], f['name']) for f in ctx['faces']] == [('566331d3', 'Литвин')]

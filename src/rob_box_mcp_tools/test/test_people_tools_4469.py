@@ -155,21 +155,26 @@ def test_ros_call_without_a_ready_service_is_owner_unavailable():
     assert people.ros_people_call(node)(people.OP_LIST, "all", "", "") == (False, "owner_unavailable", {})
 
 
-def test_tools_are_visible_only_to_the_telegram_agent():
+#: Тулы лиц у ТАРС (#5895, слово владельца 16.12.2026 17:05Z «да, делать»): список и имя лица. Снимок - только в чате.
+OPERATOR_TOOLS = ("people_list", "name_person")
+
+
+def test_tools_are_visible_to_the_chat_and_list_and_name_also_to_tars():
     for name in TOOLS:
         entry = get_tool(name)
-        assert entry.telegram_visible and not entry.llm_visible and not entry.operator_visible
+        assert entry.telegram_visible and not entry.llm_visible
+        assert entry.operator_visible == (name in OPERATOR_TOOLS)
         assert name in {e.name for e in telegram_visible_tools()}
         assert name not in {e.name for e in llm_visible_tools()}
-        assert name not in {e.name for e in operator_visible_tools()}
+        assert (name in {e.name for e in operator_visible_tools()}) == (name in OPERATOR_TOOLS)
 
 
-def test_slice_policy_gives_the_tools_to_the_chat_agent_only():
+def test_slice_policy_gives_the_tools_to_the_chat_and_list_and_name_to_tars_never_to_the_voice():
     authority = load_default_authority()
     for name in TOOLS:
         assert authority.is_allowed(TELEGRAM_SENDER, name).allowed
         assert not authority.is_allowed(PERSONALITY_SENDER, name).allowed
-        assert not authority.is_allowed("avatar_supervisor", name).allowed
+        assert authority.is_allowed("avatar_supervisor", name).allowed == (name in OPERATOR_TOOLS)
 
 
 def test_schemas_are_narrow():

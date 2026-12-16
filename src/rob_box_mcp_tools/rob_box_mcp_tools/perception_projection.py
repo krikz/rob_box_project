@@ -195,10 +195,11 @@ def _object_key(item: Dict[str, Any], entry: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def _keep_name(entry: Dict[str, Any], kept: Any) -> Dict[str, Any]:
-    """Свежая детекция того же объекта не стирает уже узнанное имя (issue #4388)."""
-    if kept is not None and entry['kind'] == 'face' and not entry['name'] and kept['name']:
-        return dict(entry, name=kept['name'])
-    return entry
+    """Свежая детекция того же объекта не стирает уже узнанное имя (issue #4388) и id лица в базе (#5895)."""
+    if kept is None or entry['kind'] != 'face':
+        return entry
+    keep = {key: kept[key] for key in ('name', 'person_id') if not entry.get(key) and kept.get(key)}
+    return dict(entry, **keep) if keep else entry
 
 
 def _track_id(item: Dict[str, Any]) -> str:
@@ -332,7 +333,7 @@ def _vision_entry(item: Dict[str, Any], now: float) -> Dict[str, Any]:
         if isinstance(distance, (int, float)) and distance >= 0
         else None
     )
-    return {
+    entry = {
         'label': str(name or item.get('class_name') or kind),
         'kind': str(kind),
         'name': str(name) if name else None,
@@ -340,6 +341,16 @@ def _vision_entry(item: Dict[str, Any], now: float) -> Dict[str, Any]:
         'distance_m': distance_m,
         'age_s': _event_age(item.get('stamp'), now),
     }
+    if entry['kind'] == 'face':
+        entry['person_id'] = _short_person_id(item)
+    return entry
+
+
+def _short_person_id(item: Dict[str, Any]) -> Any:
+    """id лица в базе лиц, как его отдаёт ``people_list`` (8 знаков ``person_id``; ``embedding_id`` встречи - тот же
+    ``person_id``): по нему ТАРС даёт имя лицу в кадре (``name_person``, #5895). Лица нет в базе - ``None``."""
+    person = str(item.get('embedding_id') or '')
+    return person[:8] if person else None
 
 
 def _fresher(entry: Dict[str, Any], kept: Dict[str, Any]) -> bool:
@@ -419,9 +430,10 @@ def describe_view(vision_events: List[Dict[str, Any]], apriltag_ids: List[int]) 
 
 
 def _faces(vision_events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Лица в кадре сейчас: имя (None - не узнано), дистанция, возраст детекции."""
+    """Лица в кадре сейчас: id в базе лиц (None - лица в базе нет), имя (None - не узнано), дистанция, возраст
+    детекции."""
     return [
-        {'name': e['name'], 'distance_m': e['distance_m'], 'age_s': e['age_s']}
+        {'id': e.get('person_id'), 'name': e['name'], 'distance_m': e['distance_m'], 'age_s': e['age_s']}
         for e in vision_events if e['kind'] == 'face' and in_view(e)
     ]
 
