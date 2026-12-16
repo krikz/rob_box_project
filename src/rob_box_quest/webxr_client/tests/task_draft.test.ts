@@ -9,7 +9,14 @@ import { fileURLToPath } from "node:url";
 import { SIM_TASK_TEXT, SimTaskDraft } from "../src/dev/sim_task_draft";
 import { SIM_MIND_CYCLE_S } from "../src/dev/sim_mind";
 import { createMindPanel } from "../src/scene/mind_panel";
-import { TASK_DRAFT_CLOSE_TARGET_ID, createTaskDraftPanel, taskDraftView } from "../src/scene/task_draft_panel";
+import {
+  TASK_DRAFT_CLOSE_TARGET_ID,
+  TASK_DRAFT_MAX_PAGES,
+  TASK_DRAFT_NEXT_TARGET_ID,
+  createTaskDraftPanel,
+  layoutTaskDraftBody,
+  taskDraftView
+} from "../src/scene/task_draft_panel";
 import { TASK_DRAFT_HOLD_MS, TaskDraftState, parseTaskDraft, type TaskDraft } from "../src/state/task_draft";
 
 beforeAll(() => {
@@ -157,6 +164,55 @@ describe("createTaskDraftPanel", () => {
     expect(size(panel.tab)).toEqual(size(mind.tab));
     panel.dispose();
     mind.dispose();
+  });
+});
+
+/** Сценарий роли, какой владелец ждёт от ТАРС 16.12: роль, фразы, поведение, звуки, анимации — 40 строк. */
+const SCENARIO = Array.from({ length: 40 }, (_, i) => `${i + 1}. Кот Бегемот: строка сценария роли номер ${i + 1}.`).join("\n");
+
+function draftOf(task: string): Record<string, unknown> {
+  return { ...asked, task, chars: task.length };
+}
+
+describe("экран задания: страницы (16.12, сценарий роли не помещался и обрезался)", () => {
+  it("короткое задание — одна страница, кнопки «ДАЛЕЕ» нет", () => {
+    const panel = createTaskDraftPanel({ size: SIZE });
+    panel.show(parseTaskDraft(result(asked))!);
+    expect(panel.pages()).toEqual({ index: 0, count: 1 });
+    expect(panel.next.visible).toBe(false);
+    panel.dispose();
+  });
+
+  it("длинный сценарий — страницы; «ДАЛЕЕ ▶» листает, после последней — первая; новый черновик — с первой", () => {
+    const panel = createTaskDraftPanel({ size: SIZE });
+    panel.show(parseTaskDraft(result(draftOf(SCENARIO)))!);
+    const { count } = panel.pages();
+    expect(count).toBeGreaterThan(1);
+    expect(panel.next.visible).toBe(true);
+    expect(panel.targets().map((t) => t.id)).toContain(TASK_DRAFT_NEXT_TARGET_ID);
+    for (let step = 1; step < count; step += 1) {
+      expect(panel.select(TASK_DRAFT_NEXT_TARGET_ID)).toBe(true);
+      expect(panel.pages().index).toBe(step);
+    }
+    panel.select(TASK_DRAFT_NEXT_TARGET_ID);
+    expect(panel.pages().index).toBe(0);
+    panel.select(TASK_DRAFT_NEXT_TARGET_ID);
+    // Правка — новый черновик целиком: снова первая страница.
+    panel.show(parseTaskDraft(result(draftOf(`${SCENARIO}\nПравка: громче мурлычь.`)))!);
+    expect(panel.pages().index).toBe(0);
+    panel.dispose();
+  });
+
+  it("раскладка: каждая строка сценария — на какой-то странице; сверх предела — «…» в конце последней", () => {
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    const layout = layoutTaskDraftBody(ctx, SCENARIO, 1220, 504);
+    const lines = layout.pages.flat();
+    expect(lines).toHaveLength(40);
+    expect(lines[39]).toContain("номер 40");
+    const huge = Array.from({ length: 400 }, (_, i) => `строка ${i}`).join("\n");
+    const capped = layoutTaskDraftBody(ctx, huge, 1220, 504);
+    expect(capped.pages).toHaveLength(TASK_DRAFT_MAX_PAGES);
+    expect(capped.pages[TASK_DRAFT_MAX_PAGES - 1].at(-1)?.endsWith("…")).toBe(true);
   });
 });
 
