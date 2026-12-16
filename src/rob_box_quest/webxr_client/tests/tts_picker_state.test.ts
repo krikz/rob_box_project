@@ -743,6 +743,30 @@ describe("листание списка голосов", () => {
     expect(s.page).toBe(0);
   });
 
+  it("список, спрошенный при подключении, меню не открывает и открытие не съедает: меню — на странице голоса робота", () => {
+    // Консоль площадки 16.12 (#5827): шлем спрашивает список при подключении для пульта «ГОЛОС». Закрытое меню
+    // получало от него фазу ready, «open» после этого ничего не делал, и меню открывалось на первой странице.
+    let s = ttsPickerReducer(INITIAL_TTS_PICKER_STATE, {
+      kind: "voice_list",
+      voices: many(15),
+      activeVoice: "v12",
+      operatorVoice: "v0"
+    });
+    expect(s.phase).toBe("closed");
+    expect(isInteractive(s)).toBe(false);
+    expect(ttsRowViews(s)).toEqual([]);
+    // Знание из списка не теряется: имя голоса для пульта и голос ТАРС уже известны.
+    expect(s.currentVoiceId).toBe("v12");
+    expect(s.voices).toHaveLength(15);
+    expect(s.operatorVoiceId).toBe("v0");
+    s = ttsPickerReducer(s, { kind: "open" });
+    expect(s.phase).toBe("loading");
+    s = ttsPickerReducer(s, { kind: "voice_list", voices: many(15), activeVoice: "v12", operatorVoice: "v0" });
+    expect(s.phase).toBe("ready");
+    expect(s.page).toBe(2);
+    expect(ttsRowViews(s).find((row) => row.current)?.voiceId).toBe("v12");
+  });
+
   it("за границы списка не уходит", () => {
     const first = ready(11);
     expect(ttsPickerReducer(first, { kind: "page", delta: -1 })).toBe(first);

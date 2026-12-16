@@ -263,14 +263,19 @@ export function ttsPickerReducer(state: TtsPickerState, action: TtsPickerAction)
           : null;
       const current = activeVoice ?? state.currentVoiceId;
       const shownVoice = agentVoiceId({ agent, currentVoiceId: current, operatorVoiceId });
+      // Меню закрыто: список спросили при подключении для пульта «ГОЛОС» (#5837). Знание обновляем, а меню не
+      // «открываем». Раньше закрытое меню получало здесь фазу ready, следующее «open» из-за неё ничего не делало, и
+      // первое после подключения меню открывалось на первой странице, а не на странице голоса агента (консоль
+      // площадки, 16.12, issue #5827).
+      const closed = state.phase === "closed";
       return {
         ...state,
-        phase: voices.length === 0 ? "empty" : "ready",
+        phase: closed ? "closed" : listPhase(voices.length),
         voices,
         // Список пришёл после открытия меню — показываем страницу с голосом, которым робот говорит сейчас: на
         // странице пять строк, и иначе он мог бы оказаться за листанием (issue #5827). Список обновился, пока
         // оператор листает, — его страницу не трогаем, только не даём ей уехать за конец списка.
-        page: state.phase === "loading" ? pageOfVoice(voices, shownVoice) : clampPage(state.page, voices.length),
+        page: closed || state.phase === "loading" ? pageOfVoice(voices, shownVoice) : clampPage(state.page, voices.length),
         currentVoiceId: current,
         activeProvider: activeProvider ?? state.activeProvider,
         selectedVoiceId: selected,
@@ -388,6 +393,11 @@ export function agentVoiceId(state: Pick<TtsPickerState, "agent" | "currentVoice
 function clampPage(page: number, voiceCount: number): number {
   if (!Number.isFinite(page)) return 0;
   return Math.min(Math.max(0, Math.trunc(page)), pageCount(voiceCount) - 1);
+}
+
+/** Фаза открытого меню, когда пришёл список: пустой — empty, иначе ready. */
+function listPhase(voiceCount: number): TtsPickerPhase {
+  return voiceCount === 0 ? "empty" : "ready";
 }
 
 /** Меню открыто и не залочено (не идёт apply) — можно жать строки/кнопки. */
