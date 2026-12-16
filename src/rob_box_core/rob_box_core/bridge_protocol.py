@@ -753,6 +753,32 @@ COMMANDS: tuple[CommandSpec, ...] = (
             "кормит, роботу ничего не уходит."
         ),
     ),
+    # ── ADR-0135 / rob_box_project#6033 — экран «ЛИЦА»: данные у владельца лиц /perception/people (People.srv)
+    CommandSpec(
+        name="face_list",
+        payload=_p({
+            "cmd": "face_list",
+            "ts_ms": "int",
+            "filter": {"type": "literal", "values": ["today", "all"], "optional": True},
+        }),
+        subprotocol="any",
+        description=(
+            "Список лиц у владельца лиц (`People.srv` OP_LIST): сегодня (по умолчанию) или все. "
+            "Ответ — событие face_list, когда служба ответит (или срок 8 с)."
+        ),
+    ),
+    CommandSpec(
+        name="face_photo",
+        payload=_p({
+            "cmd": "face_photo",
+            "ts_ms": "int",
+            "person_id": "str",
+        }),
+        subprotocol="any",
+        description=(
+            "Лучший снимок лица (`People.srv` OP_PHOTO) по id из face_list. Ответ — событие face_photo."
+        ),
+    ),
 )
 
 
@@ -861,6 +887,44 @@ EVENTS: tuple[EventSpec, ...] = (
         subprotocol="any",
         server_emitted=True,
         description="ACK на voice_listen_start/stop (ADR-0071).",
+    ),
+    EventSpec(
+        name="face_list",
+        payload=_p({
+            "type": "face_list",
+            "ok": "bool",
+            "reason": "str?",
+            "filter": "str",
+            "people": "list[Record<string, unknown>]",
+            "total": "int?",
+            "shown": "int?",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Ответ на face_list (ADR-0135, rob_box_project#6033). people — строки владельца лиц: id (8 hex), name, "
+            "epithet, last_encounter, last_encounter_ts, encounters, voice_linked, has_snapshot. ok=false — reason: "
+            "причина владельца (bad_filter, exhibition_mode, …) или консоли (unavailable, busy, timeout, call_failed)."
+        ),
+    ),
+    EventSpec(
+        name="face_photo",
+        payload=_p({
+            "type": "face_photo",
+            "ok": "bool",
+            "reason": "str?",
+            "person_id": "str",
+            "name": "str?",
+            "jpeg_b64": "str?",
+            "ts_ms": "int",
+        }),
+        subprotocol="any",
+        server_emitted=True,
+        description=(
+            "Ответ на face_photo: JPEG снимка base64 (не шире 256 px) или отказ reason (no_snapshot, "
+            "exhibition_mode, person_not_found, unavailable, busy, timeout, …)."
+        ),
     ),
     EventSpec(
         name="voice_list",

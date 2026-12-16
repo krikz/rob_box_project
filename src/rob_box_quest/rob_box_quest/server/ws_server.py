@@ -49,6 +49,7 @@ from .arbiter_watch import (
 from .audio_slots import prune_audio_slots
 from .client_journal import json_cmd_client_journal
 from .client_report import json_cmd_client_report
+from .faces_cmd import json_cmd_face_list, json_cmd_face_photo
 from .command_runner import SessionCommandRunner
 from .session import (
     ErrorCode,
@@ -3224,6 +3225,9 @@ JSON_CMD_HANDLERS.update(
         "client_report": json_cmd_client_report,
         # Журнал страницы клиента — строками в журнал (issue #5672).
         "client_journal": json_cmd_client_journal,
+        # Экран «ЛИЦА» (ADR-0135, #6033): список и снимок у владельца лиц, ответ — событием, когда придёт.
+        "face_list": json_cmd_face_list,
+        "face_photo": json_cmd_face_photo,
     }
 )
 

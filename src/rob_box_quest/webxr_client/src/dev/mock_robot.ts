@@ -24,6 +24,7 @@
 //     туда и ляжет `max_hz` из SUBSCRIBE (запись подписки уже хранит
 //     исходное сообщение целиком).
 
+import { simFaceList, simFacePhoto } from "./sim_faces";
 import {
   decodeFrame,
   encodeFrame,
@@ -736,6 +737,9 @@ export const SIM_VOICES: ReadonlyArray<{
 
 export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Object.freeze({
   ping: ({ session, cmd }) => session.sendEvent({ type: "pong", ts_ms: cmd.ts_ms ?? null }),
+  // Экран «ЛИЦА» (#6033): восемь лиц на две страницы, у третьего снимка нет (dev/sim_faces.ts).
+  face_list: ({ session, cmd }) => session.sendEvent(simFaceList(cmd.filter, Date.now())),
+  face_photo: ({ session, cmd }) => session.sendEvent(simFacePhoto(String(cmd.person_id ?? ""), Date.now())),
   stream_list: ({ robot, session }) =>
     session.sendEvent({
       type: "stream_list",
