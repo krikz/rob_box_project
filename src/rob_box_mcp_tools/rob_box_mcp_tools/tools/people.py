@@ -39,6 +39,8 @@ PEOPLE_SERVICE = "/perception/people"
 OPERATOR_PEOPLE_SLICE = "operator.people"
 #: Поиск по имени у владельца: фильтр ``OP_LIST`` ``name:<часть имени или клички>`` (``people_service``).
 NAME_FILTER_PREFIX = "name:"
+#: Страница списка у владельца: ``<фильтр>@<смещение>`` (``all@30``, ``name:вася@30``; ``people_service``, #6051).
+PAGE_SEPARATOR = "@"
 OP_LIST, OP_PHOTO, OP_SET_NAME, OP_SIMILAR, OP_MERGE = 0, 1, 2, 3, 4
 #: Сколько тул ждёт ответа владельца: чтение/запись каталога на Vision Pi - миллисекунды, потолок на сеть.
 CALL_TIMEOUT_S = 6.0
@@ -109,12 +111,34 @@ def _row_line(row: Dict[str, Any]) -> str:
     return f"{row['id']} - {_who(row)}{epithet}; встреч {row.get('encounters', 0)}; последняя {seen}; голос: {voice}"
 
 
+def _offset(value: Any) -> int:
+    """Смещение страницы из аргумента тула: целое ≥ 0; иное (строка, дробь, отрицательное) - первая страница."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, value)
+
+
+def with_next_offset(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Данные страницы с ``next_offset`` - откуда следующая страница (``None`` - эта последняя): «дальше» модель
+    берёт отсюда, а не считает сама."""
+    offset = int(data.get("offset") or 0)
+    shown = int(data.get("shown", len(data.get("people", []))) or 0)
+    total = int(data.get("total", shown) or 0)
+    return {**data, "next_offset": offset + shown if offset + shown < total else None}
+
+
 def list_message(data: Dict[str, Any]) -> str:
     """Готовый текст списка (по данным владельца): модель пересказывает его, а не пересчитывает."""
     rows: List[Dict[str, Any]] = data.get("people", [])
     if not rows:
+        if data.get("offset"):
+            return f"Дальше лиц нет: всего {data.get('total', 0)}."
         return f"Лиц с «{data['query']}» в имени или кличке нет." if data.get("query") else "Лиц по этому фильтру нет."
-    head = f"Лиц: {data.get('total', len(rows))}" + (f", показано {len(rows)}" if data.get("total") != len(rows) else "")
+    offset = int(data.get("offset") or 0)
+    shown = f", показаны {offset + 1}–{offset + len(rows)}" if offset or data.get("total") != len(rows) else ""
+    head = f"Лиц: {data.get('total', len(rows))}{shown}"
+    if data.get("next_offset") is not None:
+        head += f"; дальше - offset={data['next_offset']}"
     return head + ".\n" + "\n".join(_row_line(r) for r in rows)
 
 
@@ -160,8 +184,10 @@ class PeopleListTool(_PeopleCalls, MCPTool):
         return (
             "Список лиц, которых робот видел камерой: id (8 знаков), имя, кличка, когда видел последний раз, "
             "сколько встреч, связано ли лицо с голосом. Звать на «покажи лица», «кто без имени», «кого видел "
-            "сегодня», «найди Васю» (query). id из списка передавай в person_photo и name_person как есть. Пересказывай "
-            "данные результата, ничего не добавляй. Кто в кадре сейчас - не этот список, а faces в get_perception_context. "
+            "сегодня», «найди Васю» (query). Страница - 30 лиц, свежие первыми; «дальше», «покажи остальные», «все» - "
+            "следующая страница: offset из ответа (next_offset). id из списка передавай в person_photo, name_person и "
+            "merge_people как есть. Пересказывай данные результата, ничего не добавляй. Кто в кадре сейчас - не этот "
+            "список, а faces в get_perception_context. "
             "У оператора в шлеме вызов сам открывает экран «ЛИЦА» с этим списком (правое крыло, вкладка «ЛИЦА ▸» "
             "справа вверху; снимки подтянутся)."
         )
@@ -178,18 +204,26 @@ class PeopleListTool(_PeopleCalls, MCPTool):
                 description="Имя или кличка (можно часть): «найди Васю» -> query=\"Вася\". Ищет по всей базе; "
                 "filter тогда не нужен.",
             ),
+            MCPToolParameter(
+                name="offset", type="integer", required=False, default=0, minimum=0,
+                description="С какого лица страница (0 - первая; следующая - next_offset из прошлого ответа).",
+            ),
         ]
 
-    def execute(self, filter: str = "all", query: str = "") -> MCPToolResult:
+    def execute(self, filter: str = "all", query: str = "", offset: int = 0) -> MCPToolResult:
         """Список от владельца; отказ - его причина. ``query`` - поиск по имени и кличке по всей базе (фильтр
-        владельца ``name:<запрос>``, #5895)."""
+        владельца ``name:<запрос>``, #5895); ``offset`` - страница (``<фильтр>@<смещение>``, #6051)."""
         needle = " ".join(str(query or "").split())
         flt = f"{NAME_FILTER_PREFIX}{needle}" if needle else (filter or "all")
+        start = _offset(offset)
+        if start:
+            flt = f"{flt}{PAGE_SEPARATOR}{start}"
         ok, reason, data = self._call(OP_LIST, flt, "", "")
         if not ok and needle and reason == "bad_filter":
             ok, reason, data = self._old_owner_search(needle)
         if not ok:
             return _rejected(reason or OWNER_UNAVAILABLE)
+        data = with_next_offset(data)
         return MCPToolResult(success=True, data={"status": "done", **data}, message=list_message(data))
 
     def _old_owner_search(self, needle: str) -> Tuple[bool, str, Any]:
