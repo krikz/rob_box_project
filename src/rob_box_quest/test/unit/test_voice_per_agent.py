@@ -15,6 +15,7 @@ from rob_box_quest.streams.voice_picker import (
     VOICE_AGENTS,
     VoicesVerdict,
     operator_voice_of,
+    robot_voice_of,
     set_voice_request,
     voice_agent,
     voices_snapshot,
@@ -27,6 +28,19 @@ def test_operator_voice_of_tells_old_robot_from_inherited_voice() -> None:
     assert operator_voice_of({"operator_voice": ""}) == ""
     assert operator_voice_of({"operator_voice": "filipp"}) == "filipp"
     assert operator_voice_of({"operator_voice": 7}) == ""
+
+
+def test_robot_voice_is_the_owner_choice_not_the_last_reply_voice() -> None:
+    """После реплики ТАРС своим голосом ``voice`` — голос ТАРС; голос личности — ``robot_voice`` (#5819, 16.12)."""
+    state = {
+        "voice": "Russian_ReliableMan",
+        "robot_voice": "English_Jovialman",
+        "operator_voice": "Russian_ReliableMan",
+    }
+    assert robot_voice_of(state) == "English_Jovialman"
+    assert robot_voice_of({"voice": "alena", "default_voice": "anton"}) == "alena"
+    assert robot_voice_of({"robot_voice": "", "voice": "", "default_voice": "anton"}) == "anton"
+    assert robot_voice_of({}) is None
 
 
 def test_voice_agent_accepts_only_known_agents() -> None:

@@ -214,6 +214,20 @@ def operator_voice_of(provider_state: dict[str, Any]) -> Optional[str]:
     return voice if isinstance(voice, str) else ""
 
 
+def robot_voice_of(provider_state: dict[str, Any]) -> Optional[str]:
+    """Голос робота (личности) из ``/voice/tts/provider_state``: ``robot_voice`` — выбор владельца голоса (#5819).
+
+    ``voice`` там — голос ПОСЛЕДНЕЙ реплики: после реплики ТАРС своим голосом (#5939) он чужой, и меню «ГОЛОС»
+    показывало голос ТАРС у личности (консоль площадки 16.12 02:45Z). ``voice``/``default_voice`` — запасом для робота
+    без ``robot_voice``. Голоса нет — ``None``.
+    """
+    for key in ("robot_voice", "voice", "default_voice"):
+        voice = provider_state.get(key)
+        if isinstance(voice, str) and voice:
+            return voice
+    return None
+
+
 def voice_agent(payload: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
     """Агент из команды ``set_voice``: (агент или ``None`` — поля нет, это личность; ошибка для ``BAD_PAYLOAD``)."""
     agent = payload.get("agent")
@@ -268,6 +282,7 @@ __all__ = [
     "operator_voice_of",
     "pick_voice",
     "probe_source_alive",
+    "robot_voice_of",
     "set_voice_request",
     "voice_agent",
     "voices_cache_verdict",

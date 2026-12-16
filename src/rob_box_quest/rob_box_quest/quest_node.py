@@ -113,6 +113,7 @@ from .streams.voice_picker import (
     operator_voice_of,
     pick_voice,
     probe_source_alive,
+    robot_voice_of,
     set_voice_request,
     voices_cache_verdict,
     voices_snapshot,
@@ -1050,7 +1051,7 @@ class QuestBridge:
         # payload — обновляем по согласованию (provider_state — основной
         # источник, этот — fallback).
         provider = data.get("provider")
-        voice = data.get("voice") or data.get("default_voice")
+        voice = robot_voice_of(data)
         if isinstance(provider, str) and provider:
             self._active_provider = provider
         if isinstance(voice, str) and voice:
@@ -1072,7 +1073,7 @@ class QuestBridge:
         if not isinstance(data, dict):
             return
         provider = data.get("provider")
-        voice = data.get("voice") or data.get("default_voice")
+        voice = robot_voice_of(data)
         if isinstance(provider, str) and provider and provider != self._active_provider:
             self._active_provider = provider
             # Смена провайдера → invalidate локальный TTL, чтобы следующий
