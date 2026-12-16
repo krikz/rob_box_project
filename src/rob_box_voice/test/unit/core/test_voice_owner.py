@@ -162,7 +162,8 @@ def test_operator_voice_is_kept_apart_from_the_robot_voice(tmp_path):
     assert node.voices == {"minimax": "English_Jovialman"}, "голос робота не трогаем"
     assert events[-1] == ("t1", "Russian_ReliableMan", "Russian_ReliableMan", "minimax", "", OPERATOR)
     assert operator_voice_of(node, "minimax") == "Russian_ReliableMan"
-    assert node.published[-1] == (OPERATOR_VOICE_CHANGED, "minimax", None), "голос робота в provider_state прежний"
+    assert node.published[-1] == (OPERATOR_VOICE_CHANGED, "minimax", "English_Jovialman"), \
+        "в provider_state голос робота прежний - не голос провайдера по умолчанию"
 
 
 def test_operator_lines_sound_with_its_voice_only_at_the_same_provider(tmp_path):

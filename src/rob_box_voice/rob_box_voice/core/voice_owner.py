@@ -211,11 +211,14 @@ class VoiceOwner:
         """Выбор ТАРС у провайдера ``provider``; нет выбора или он у другого провайдера - пусто."""
         return str(self.operator.get("applied") or "") if self.operator.get("provider") == provider else ""
 
-    def _operator_sound(self, provider: str) -> str:
-        """Чем звучит ТАРС у провайдера: свой выбор, иначе голос робота - живой атрибут голоса провайдера в ``tts_node``."""
+    def _robot_sound(self, provider: str) -> str:
+        """Голос робота у провайдера - живой атрибут голоса провайдера в ``tts_node``."""
         mapped = self._node._param_for_set_voice_provider(provider)
-        robot = getattr(self._node, mapped[0], "") if mapped else ""
-        return self.operator_voice(provider) or str(robot or "")
+        return str((getattr(self._node, mapped[0], "") if mapped else "") or "")
+
+    def _operator_sound(self, provider: str) -> str:
+        """Чем звучит ТАРС у провайдера: свой выбор, иначе голос робота."""
+        return self.operator_voice(provider) or self._robot_sound(provider)
 
     def set_operator(self, rid: str, voice: str, provider: str = "") -> None:
         """Голос ТАРС. Только у звучащего провайдера: реплики ТАРС идут через общую цепочку провайдеров, своей у него
@@ -234,7 +237,9 @@ class VoiceOwner:
         self._persist()
         self._node.get_logger().info(f"🎙️ голос ТАРС: {sounding}/{self.operator.get('applied') or 'как у робота'}")
         self._emit(rid, voice, self._operator_sound(sounding), sounding, "", OPERATOR)
-        self._node._publish_provider_state(OPERATOR_VOICE_CHANGED, provider=sounding)
+        # ``voice`` сообщения - голос робота: голос робота не менялся (без него в поле встал бы голос по умолчанию)
+        self._node._publish_provider_state(OPERATOR_VOICE_CHANGED, provider=sounding,
+                                           voice=self._robot_sound(sounding) or None)
 
     def _apply(self, provider: str, voice: str, source: str) -> None:
         """Выставить провайдера (цепочка) и голос в живой параметр ``tts_node``, переопубликовать ``provider_state``."""
