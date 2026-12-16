@@ -11,12 +11,17 @@
 - Фраза в окне, которая повторяет речь робота (шлем рядом с роботом слышит его динамик: 15.12.2026 15:50:25Z
   «понял битбокс сочетаю прямо в аудитории когда доедем» - это сказал робот), командой ТАРС не становится и окно
   не закрывает (``echo_window.echo_of``).
+- Режим «наедине» (#5972): фраза без слова вызова идёт ТАРС, кроме эха. Сравнения слов мало: стенд 16.12.2026
+  15:28-15:46Z - личность играла Бегемота, шлем слышал динамик, фильтр отсёк 24 фразы, а 17 искажённых STT
+  («Hey there, chick.», «мира ашдамин», «собственной персоной год бегемота») ушли ТАРС как слова владельца, и ТАРС
+  пять раз ответил динамиком робота. Поэтому без слова вызова не берётся и фраза, во время которой звучала речь
+  робота (``during``), и фраза без русских букв (английский STT на шум и чужую речь); со словом вызова - берётся.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any, NamedTuple, Optional, Sequence
+from typing import Any, NamedTuple, Optional, Sequence, Tuple
 
 from rob_box_voice.core.dialogue_text import has_wake_word, strip_wake_word
 from rob_box_voice.core.echo_window import echo_of
@@ -58,25 +63,56 @@ def watch_alone_mode(node: Any) -> None:
     node.create_subscription(String, ALONE_TOPIC, lambda msg: on_alone_mode(node, msg.data), latched)
 
 
-def _alone(node: Any, text: str, wall: Optional[float], spoken: Sequence[Any]) -> Optional[Routed]:
+def heard_during(journal: Any, started: float, duration: float, now: float) -> Tuple[Any, ...]:
+    """Реплики робота, звучавшие во время фразы шлема и пока её распознавали (``SpeechJournal.sounded``): от начала
+    фразы (сегмент приходит, когда она кончилась, - ``started`` минус ``duration``) до ``now``. Начала нет -
+    окно :data:`FOLLOWUP_S`."""
+    seconds = (now - started + duration) if started > 0 else FOLLOWUP_S
+    return tuple(journal.sounded(seconds))
+
+
+def _cyrillic(text: str) -> bool:
+    """Есть ли во фразе русская буква: владелец говорит с ТАРС по-русски, английский STT - шум или чужая речь."""
+    return any("а" <= char <= "я" or char == "ё" for char in text.lower())
+
+
+def _unaddressed(text: str, during: Sequence[Any]) -> str:
+    """Почему фраза «наедине» без слова вызова - не ТАРС (строка журнала), ``""`` - ТАРС: см. модуль."""
+    if not _cyrillic(text):
+        return f"🔇 [wake] наедине — без русских букв {text[:40]!r}: шум или чужая речь, не ТАРС (#5972)"
+    if during:
+        return (f"🔁 [wake] наедине — во время фразы звучала речь робота: {text[:40]!r}, без слова вызова "
+                "не беру (#5972)")
+    return ""
+
+
+def _alone(node: Any, text: str, wall: Optional[float], spoken: Sequence[Any],
+           during: Sequence[Any] = ()) -> Optional[Routed]:
     """Режим «наедине» (#5972): фраза шлема идёт ТАРС без слова вызова (слово, если есть, срезано); речь робота,
-    услышанная шлемом, - нет. Режима нет или срок вышел - ``None``, решает обычный маршрут."""
+    услышанная шлемом, - нет, как и фраза без слова вызова под речь робота или без русских букв (:func:`_unaddressed`).
+    Режима нет или срок вышел - ``None``, решает обычный маршрут."""
     until = getattr(node, "_operator_alone_until", 0.0)
     if wall is None or not until or wall > until:
         return None
     if echo_of(text, spoken) is not None:
         return Routed(None, f"🔁 [wake] наедине — речь робота, услышанная шлемом: {text[:40]!r} (#5972)", False)
     woke = has_wake_word(text.lower(), node.operator_wake_words)
+    reason = "" if woke else _unaddressed(text, during)
+    if reason:
+        return Routed(None, reason, False)
     command = (strip_wake_word(text, node.operator_wake_words) if woke else text).strip()
     return Routed(command, "(наедине, без слова вызова — #5972)", woke) if command else None
 
 
-def route(node: Any, text: str, now: float, spoken: Sequence[Any] = (), wall: Optional[float] = None) -> Routed:
+def route(node: Any, text: str, now: float, spoken: Sequence[Any] = (), wall: Optional[float] = None,
+          during: Sequence[Any] = ()) -> Routed:
     """Куда идёт фраза wake-потока шлема (см. модуль). Окно после одиночного слова вызова живёт на узле
     (``node._operator_followup_until``, часы ``now`` - монотонные); первая фраза человека его закрывает.
     ``spoken`` - реплики робота, звучавшие рядом (``SpeechJournal.sounded``): фраза-эхо их в окне не берётся.
-    ``wall`` - часы платы (unix): по ним срок режима «наедине» (:func:`_alone`, тема :data:`ALONE_TOPIC`)."""
-    alone = _alone(node, text, wall, spoken)
+    ``wall`` - часы платы (unix): по ним срок режима «наедине» (:func:`_alone`, тема :data:`ALONE_TOPIC`).
+    ``during`` - реплики робота, звучавшие во время самой фразы (и пока её распознавали): «наедине» такая фраза без
+    слова вызова - не ТАРС."""
+    alone = _alone(node, text, wall, spoken, during)
     if alone is not None:
         return alone
     words = node.operator_wake_words
@@ -97,4 +133,4 @@ def route(node: Any, text: str, now: float, spoken: Sequence[Any] = (), wall: Op
     return Routed(None, f"🔇 [wake] Нет operator-вейка в {text[:40]!r} — не маршрутизирую", False)
 
 
-__all__ = ["ALONE_TOPIC", "FOLLOWUP_S", "Routed", "on_alone_mode", "route", "watch_alone_mode"]
+__all__ = ["ALONE_TOPIC", "FOLLOWUP_S", "Routed", "heard_during", "on_alone_mode", "route", "watch_alone_mode"]

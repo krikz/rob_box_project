@@ -1072,7 +1072,7 @@ class STTNode(Node):
                 self._publish_ptt_result(text)
                 self.publish_state("ready")
             else:  # wake
-                self._route_wake_result(text)
+                self._route_wake_result(text, duration)
             self._active_source = _SRC_RESPEAKER
         else:
             self._handle_rejected_text(text, source, duration, admission)
@@ -1155,7 +1155,7 @@ class STTNode(Node):
         self.avatar_ptt_result_pub.publish(msg)
         self.get_logger().info(f"📤 [ptt] /avatar/ptt/result: {text}")
 
-    def _route_wake_result(self, text: str) -> None:
+    def _route_wake_result(self, text: str, duration: float = 0.0) -> None:
         """Wake-ветка: оператор-вейк («ТАРС») → /avatar/stt/result, иначе drop.
 
         Проверяем operator-namespace (не personality — «роббокс» из микрофона
@@ -1168,7 +1168,9 @@ class STTNode(Node):
         слова вызова (``core.operator_wake``, #5891).
         """
         spoken = self._echo.journal.sounded(operator_wake.FOLLOWUP_S)  # речь робота, что мог услышать шлем
-        routed = operator_wake.route(self, text, time.monotonic(), spoken, wall=time.time())
+        during = operator_wake.heard_during(  # речь робота во время самой фразы (#5972)
+            self._echo.journal, getattr(self, "_phrase_started_at", 0), duration, time.monotonic())
+        routed = operator_wake.route(self, text, time.monotonic(), spoken, wall=time.time(), during=during)
         if routed.command is None:
             # ADR-0076: side-channel для эмпирического сбора STT-семплов
             # шлема. Никак не меняет маршрутизацию — это side-channel.
