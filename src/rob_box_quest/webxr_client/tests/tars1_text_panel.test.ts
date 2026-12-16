@@ -309,3 +309,95 @@ describe("tars1_text_panel — рамка, персонаж, setInfo (#3253 Ш1)
     expect(base.version).toBe(version + 1);
   });
 });
+
+/** Строки консоли панели и счётчик их заливок (версии текстур). */
+function consoleRowsOf(panel: Tars1TextPanelHandle): { rows: THREE.Mesh[]; uploads(): number } {
+  const rows = panel.mesh.children.filter((child) => child.name.startsWith("tars1-row-")) as THREE.Mesh[];
+  const versionOf = (row: THREE.Mesh): number => (row.material as THREE.MeshBasicMaterial).map?.version ?? 0;
+  const start = rows.reduce((sum, row) => sum + versionOf(row), 0);
+  return { rows, uploads: () => rows.reduce((sum, row) => sum + versionOf(row), 0) - start };
+}
+
+describe("tars1_text_panel — печать без заливок (#5977)", () => {
+  // Сеанс владельца 16.12: пока ТАРС говорил, строка консоли заливалась до 25 раз в секунду, пропусков такта
+  // становилось в 3–7 раз больше. Теперь строка рисуется один раз, а печать открывает её шириной меша.
+  const REPLY =
+    "Слушаю. Робот стоит на зарядке, заряд восемьдесят процентов, карта загружена, " +
+    "до точки «кухня» двенадцать метров. Могу поехать сейчас или подождать, пока закончится обновление.";
+
+  it("реплика печатается, а строк заливается не больше, чем строк в ней", () => {
+    const p = createTars1TextPanel({ typewriterCps: 90 });
+    p.tick(9_990);
+    const rows = consoleRowsOf(p);
+    p.append(REPLY);
+    for (let t = 10_000; t < 14_000; t += 8) p.tick(t);
+    expect(p.getStats().pending).toBe(0);
+    const linesOnScreen = rows.rows.filter((row) => row.visible).length;
+    expect(linesOnScreen).toBeGreaterThan(0);
+    // Раньше — десятки заливок: строка перерисовывалась каждые 40 мс, пока в неё печаталось.
+    expect(rows.uploads()).toBeLessThanOrEqual(linesOnScreen);
+  });
+
+  it("строка открывается слева направо: ширина растёт, текстура не перезаливается, курсор за последней буквой", () => {
+    const p = createTars1TextPanel({ typewriterCps: 90 });
+    p.tick(9_990);
+    p.append("Робот на связи, руль свободен");
+    p.tick(10_000);
+    p.tick(10_100);
+    const rows = consoleRowsOf(p);
+    const shown = rows.rows.filter((row) => row.visible);
+    expect(shown).toHaveLength(1);
+    const row = shown[0];
+    const texture = (row.material as THREE.MeshBasicMaterial).map;
+    if (!texture) throw new Error("у строки нет текстуры");
+    const cursor = p.mesh.getObjectByName("tars1-cursor");
+    if (!cursor) throw new Error("нет курсора");
+    const widthEarly = row.scale.x;
+    const cursorEarly = cursor.position.x;
+    expect(widthEarly).toBeLessThan(1);
+    expect(texture.repeat.x).toBeCloseTo(widthEarly, 6);
+    const versionEarly = texture.version;
+    p.tick(10_200);
+    expect(row.scale.x).toBeGreaterThan(widthEarly);
+    expect(cursor.position.x).toBeGreaterThan(cursorEarly);
+    expect(texture.version).toBe(versionEarly);
+    for (let t = 10_300; t < 12_000; t += 50) p.tick(t);
+    expect(p.getStats().pending).toBe(0);
+    expect(row.scale.x).toBe(1);
+    expect(texture.repeat.x).toBe(1);
+    expect(texture.version).toBe(versionEarly);
+  });
+
+  it("сдвиг консоли не перерисовывает прежние строки: новая строка — одна заливка", () => {
+    const p = createTars1TextPanel();
+    const rows = consoleRowsOf(p);
+    const capacity = rows.rows.length;
+    for (let i = 0; i < capacity + 4; i += 1) {
+      const before = rows.uploads();
+      p.appendLine("operator", `фраза ${i}`);
+      expect(rows.uploads() - before).toBe(1);
+    }
+    expect(rows.rows.filter((row) => row.visible)).toHaveLength(capacity);
+  });
+
+  it("перенос по словам считается по всей реплике: во время печати слово не прыгает на следующую строку", () => {
+    const p = createTars1TextPanel({ canvasWidth: 256, canvasHeight: 160, typewriterCps: 90 });
+    p.tick(9_990);
+    const rows = consoleRowsOf(p);
+    p.append("один два три четыре пять шесть семь восемь девять десять");
+    const seen = new Map<THREE.Mesh, number>();
+    for (let t = 10_000; t < 12_000; t += 8) {
+      p.tick(t);
+      for (const row of rows.rows) {
+        if (!row.visible) continue;
+        const version = (row.material as THREE.MeshBasicMaterial).map?.version ?? 0;
+        const earlier = seen.get(row);
+        // Строка, уже нарисованная в слоте, во время печати больше не перерисовывается.
+        if (earlier !== undefined) expect(version).toBe(earlier);
+        seen.set(row, version);
+      }
+    }
+    expect(p.getStats().pending).toBe(0);
+    expect(seen.size).toBeGreaterThan(1);
+  });
+});
