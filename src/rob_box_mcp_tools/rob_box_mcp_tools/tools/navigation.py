@@ -1181,11 +1181,21 @@ class StopNavigationTool(MCPTool):
 
 
 class ListWaypointsTool(MCPTool):
-    """Список доступных точек из базы данных."""
+    """Список точек текущей карты, где робот стоит и сколько до каждой точки.
 
-    def __init__(self, node, waypoint_store: "WaypointAdapter"):
+    Без позы робота модель не знает, у какой точки он стоит: в прогоне владельца 16.12 15:32Z личность начала маршрут
+    «в холл», стоя в холле, — ``already_there`` за 0,9 с, и вереница кончилась без движения. Поэтому в ответе —
+    ``here`` и ``distance_m`` (по прямой от робота), а в сообщении точки идут от ближней к дальней.
+    """
+
+    #: «Робот у точки»: шире допуска цели Nav2 (``NAV_XY_TOLERANCE_M`` = 0,25 м). Приехав, робот встаёт в 0,22–0,32 м
+    #: от точки (маршрут этажа, Criteria.arrive_m = 0,32 м); до 0,5 м место для человека и модели — то же.
+    HERE_RADIUS_M = 0.5
+
+    def __init__(self, node, waypoint_store: "WaypointAdapter", pose_source: Optional[Callable[[], MapPose]] = None):
         super().__init__(node)
         self.waypoint_store = waypoint_store
+        self._pose_source = pose_source
 
     @property
     def name(self) -> str:
@@ -1193,7 +1203,11 @@ class ListWaypointsTool(MCPTool):
 
     @property
     def description(self) -> str:
-        return "Получить список всех сохранённых точек (waypoints) для навигации на текущей карте."
+        return (
+            "Получить список всех сохранённых точек (waypoints) для навигации на текущей карте и где робот стоит сейчас: "
+            "here — точка, у которой он стоит (до 0,5 м), distance_m у каждой точки — расстояние от робота по прямой, "
+            "метры (стены не учтены). В сообщении точки идут от ближней к дальней."
+        )
 
     @property
     def parameters(self) -> List[MCPToolParameter]:
@@ -1201,7 +1215,8 @@ class ListWaypointsTool(MCPTool):
 
     @property
     def execution_type(self) -> ToolExecutionType:
-        return ToolExecutionType.INSTANT
+        # Поза — сеанс TF на запрос (до 1,5 с, map_pose.DEFAULT_TIMEOUT_SEC), как у get_current_pose.
+        return ToolExecutionType.FAST
 
     def execute(self) -> MCPToolResult:
         waypoints = self.waypoint_store.list_waypoints()
@@ -1215,10 +1230,27 @@ class ListWaypointsTool(MCPTool):
                 message=f"Нет сохранённых точек (карта: {map_name}). Скажи 'запомни это место как [имя]' чтобы добавить.",
             )
 
+        pose = self._pose_source() if self._pose_source is not None else None
+        if pose is None or not pose.ok:
+            where = "где стою — неизвестно" + (f": {pose.reason}" if pose is not None else "")
+            return MCPToolResult(
+                success=True,
+                data={"waypoints": waypoints, "map_name": map_name, "here": None, "pose_known": False},
+                message=(
+                    f"Карта '{map_name}': {', '.join(w['name'] for w in waypoints)} ({len(waypoints)} точек); {where}"
+                ),
+            )
+
+        placed = [{**w, "distance_m": round(math.hypot(w["x"] - pose.x, w["y"] - pose.y), 1)} for w in waypoints]
+        nearest = min(placed, key=lambda w: w["distance_m"])
+        here = nearest["name"] if nearest["distance_m"] <= self.HERE_RADIUS_M else None
+        others = sorted((w for w in placed if w["name"] != here), key=lambda w: w["distance_m"])
+        head = f"ты у точки «{here}»" if here else "ни у одной точки не стоишь"
+        listed = ", ".join(f"{w['name']} {w['distance_m']:.1f} м" for w in others)
         return MCPToolResult(
             success=True,
-            data={"waypoints": waypoints, "map_name": map_name},
-            message=f"Карта '{map_name}': {', '.join(w['name'] for w in waypoints)} ({len(waypoints)} точек)",
+            data={"waypoints": placed, "map_name": map_name, "here": here, "pose_known": True},
+            message=f"Карта '{map_name}': {head}. По прямой от тебя: {listed} ({len(placed)} точек)",
         )
 
 
