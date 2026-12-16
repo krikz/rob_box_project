@@ -255,8 +255,7 @@ pis:
               extensions: [".py"]
             - paths: [src/rob_box_quest/webxr_client]
               extensions: [".ts", ".json", ".html"]
-            - paths: [src/rob_box_core]
-              extensions: [".py"]
+            # Ядра (src/rob_box_core) в хеше нет: в образе оно — пакет пина (#4932), его смену ловит Dockerfile.
             # #5559: quest_node разбирает /avatar/state кодеком супервизора.
             - paths: [src/rob_box_supervisor/rob_box_supervisor]
               extensions: [".py"]
@@ -281,9 +280,9 @@ pis:
         source_hash:
           arg: SOURCE_HASH
           groups:
+            # Ядра (src/rob_box_core) в хеше нет: оно приходит пакетом пина из базы voice-assistant (#4932).
             - paths:
                 - src/rob_box_supervisor/rob_box_supervisor
-                - src/rob_box_core
               extensions: [".py"]
             # ADR-0150 PR-2 (#3687): база voice-assistant несёт типы диалога v2.
             - paths: [src/rob_box_dialog_msgs]

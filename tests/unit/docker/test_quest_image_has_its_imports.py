@@ -5,9 +5,11 @@
 отбрасывалось, панель режимов в шлеме оставалась без данных.
 
 Правило: каждый пакет ``rob_box_*``, который импортирует код ``src/rob_box_quest/rob_box_quest``, попадает в образ
-одним из двух путей — сборкой colcon в самом Dockerfile (с COPY исходников) или готовым из общего образа ``msgs``
-(пакеты сообщений). Для пакетов первого пути исходники названы и в ``docker/build-manifest.yaml``: иначе правка
-пакета не пересоберёт образ.
+одним из трёх путей — сборкой colcon в самом Dockerfile (с COPY исходников), готовым из общего образа ``msgs``
+(пакеты сообщений) или пакетом ядра диалога ``rob-box-dialog-core`` по пину (#4932: ``rob_box_core`` и другие
+пакеты ядра — pip, той же строкой, что у voice-assistant). Для пакетов первого пути исходники названы и в
+``docker/build-manifest.yaml``: иначе правка пакета не пересоберёт образ. Пакет ядра из копии ``src/`` не собирается
+и в хеше исходников не стоит: копия перекрыла бы пакет пина, а её правка зря пересобирала бы образ.
 
 Сети нет: читаются только исходники, Dockerfile и манифест.
 """
@@ -20,6 +22,8 @@ from pathlib import Path
 
 import yaml
 
+from tests.unit.core_source import CORE_PACKAGES
+
 REPO = Path(__file__).resolve().parents[3]
 QUEST_SRC = REPO / "src" / "rob_box_quest" / "rob_box_quest"
 QUEST_DOCKERFILE = REPO / "docker" / "sound" / "quest" / "Dockerfile"
@@ -27,6 +31,10 @@ MSGS_DOCKERFILE = REPO / "docker" / "msgs" / "Dockerfile"
 MANIFEST = REPO / "docker" / "build-manifest.yaml"
 
 OWN_PACKAGE = "rob_box_quest"
+# Ядро диалога пакетом по пину (#4932) — строка pip, как в docker/sound/voice_assistant/Dockerfile.
+CORE_PIN_INSTALL = re.compile(
+    r'"rob-box-dialog-core @ git\+https://github\.com/krikz/rob_box_dialog_core@v[0-9][0-9A-Za-z._-]*"'
+)
 
 
 def _imported_project_packages() -> dict[str, str]:
@@ -98,6 +106,12 @@ def test_every_imported_project_package_is_in_the_image() -> None:
     for package, where in _imported_project_packages().items():
         if package in from_msgs_image:
             continue
+        if package in CORE_PACKAGES:
+            assert CORE_PIN_INSTALL.search(dockerfile), (
+                f"{where} импортирует {package} (ядро диалога), а docker/sound/quest/Dockerfile не ставит "
+                "rob-box-dialog-core по пину"
+            )
+            continue
         assert package in built_here, (
             f"{where} импортирует {package}, а docker/sound/quest/Dockerfile его не собирает "
             f"(--packages-select: {sorted(built_here)}) и в образе msgs его нет ({sorted(from_msgs_image)})"
@@ -113,8 +127,22 @@ def test_sources_of_built_packages_rebuild_the_image() -> None:
     source_paths = _quest_source_paths()
     from_msgs_image = _colcon_selected(MSGS_DOCKERFILE)
     for package in _imported_project_packages():
-        if package in from_msgs_image:
+        if package in from_msgs_image or package in CORE_PACKAGES:
             continue
         assert any(path == f"src/{package}" or path.startswith(f"src/{package}/") for path in source_paths), (
             f"исходники {package} не названы в source_hash сервиса quest (docker/build-manifest.yaml): {source_paths}"
+        )
+
+
+def test_dialog_core_comes_from_the_pin_not_from_the_copy() -> None:
+    """#4932 шаг 2: ядро в образе — пакет пина. Копия src/ не собирается, не копируется и не стоит в хеше исходников."""
+    dockerfile = QUEST_DOCKERFILE.read_text(encoding="utf-8")
+    assert CORE_PIN_INSTALL.search(dockerfile), "docker/sound/quest/Dockerfile не ставит rob-box-dialog-core по пину"
+    built_here = _colcon_selected(QUEST_DOCKERFILE)
+    source_paths = _quest_source_paths()
+    for package in sorted(CORE_PACKAGES):
+        assert package not in built_here, f"{package} собирается colcon'ом из копии и перекрыл бы пакет пина"
+        assert f"COPY src/{package}" not in dockerfile, f"копия {package} попала в образ рядом с пакетом пина"
+        assert not any(path == f"src/{package}" or path.startswith(f"src/{package}/") for path in source_paths), (
+            f"копия {package} стоит в source_hash сервиса quest: её правка зря пересобирала бы образ"
         )

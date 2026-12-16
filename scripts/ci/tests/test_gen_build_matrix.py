@@ -560,7 +560,7 @@ def test_source_hash_spec_keeps_group_order_for_multi_group_services():
     assert entry["source_hash_spec"].splitlines() == [
         "src/rob_box_quest/rob_box_quest\t*.py",
         "src/rob_box_quest/webxr_client\t*.ts *.json *.html",
-        "src/rob_box_core\t*.py",
+        # ядра нет (#4932): в образе оно — пакет пина, не копия src/rob_box_core
         "src/rob_box_supervisor/rob_box_supervisor\t*.py",  # #5559: кодек /avatar/state
         "src/rob_box_dialog_msgs\t*.msg *.srv CMakeLists.txt package.xml",  # ADR-0150 PR-2
     ]
