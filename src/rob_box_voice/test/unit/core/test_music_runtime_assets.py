@@ -166,10 +166,10 @@ def test_search_web_description_does_not_ban_music_research() -> None:
     the model read it as "not for music", which is the opposite of what the
     melody-lookup path needs.
     """
-    catalog_path = (
-        REPO_ROOT / "src" / "rob_box_core" / "rob_box_core" / "_tool_catalog_data.py"
-    )
-    content = catalog_path.read_text(encoding="utf-8")
+    # Каталог тулов - ядра диалога, которое стоит в окружении (пакет пина, #4932), а не копия в чекауте.
+    from rob_box_core import _tool_catalog_data
+
+    content = Path(_tool_catalog_data.__file__).read_text(encoding="utf-8")
     start = content.index("'name': 'search_web'")
     entry = content[start:start + 2000]
 
