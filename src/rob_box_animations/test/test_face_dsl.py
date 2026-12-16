@@ -10,6 +10,7 @@ import types
 import numpy as np
 import pytest
 
+from rob_box_dialog import face_scene
 from rob_box_dialog import knowledge as kn
 from led_matrix_effects import lamps as R
 from rob_box_animations.face import dsl
@@ -17,8 +18,9 @@ from rob_box_animations.face.face import SHADES_L, TINTS, tint_of, to_wire
 from rob_box_animations.face_director import FaceDirector
 
 T0 = 1_800_000_000.0
-CASES = json.loads((pathlib.Path(__file__).parents[2] / 'rob_box_dialog' / 'test' / 'face_scene_cases.json')
-                   .read_text(encoding='utf-8'))
+# Двадцать сцен - контракт с ядром: файл данных пакета rob_box_dialog, который стоит в окружении (пин ядра,
+# rob_box_project#4932), а не файл тестов копии ядра в чекауте.
+CASES = json.loads(face_scene.CASES_FILE.read_text(encoding='utf-8'))
 #: Значения слотов, что и есть «как у покоя»: от пустой сцены не отличаются.
 SAME_AS_BASE = {('eyes', 'open'), ('gaze', 'speaker'), ('gaze', 'wander'), ('blink', 'normal'), ('mouth', 'flat'), ('mouth', 'talk'),
                 ('tempo', 'normal'), ('rear', 'markers'), ('bg', 'none')}

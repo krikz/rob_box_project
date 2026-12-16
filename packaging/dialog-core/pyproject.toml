@@ -78,6 +78,7 @@ exclude = ["*.test", "*.test.*"]
 rob_box_mcp_tools = "../../src/rob_box_mcp_tools/rob_box_mcp_tools"
 
 [tool.setuptools.package-data]
+"rob_box_dialog" = ["data/*.json"]
 "rob_box_dialog.phrases" = ["*.yaml"]
 "rob_box_dialog.prompts" = ["*.txt"]
 "rob_box_harness.core.data" = ["*.yaml"]
