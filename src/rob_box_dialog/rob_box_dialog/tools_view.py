@@ -266,16 +266,31 @@ def motion_named(text: str) -> bool:
     return has_word(text or "", kn.MOTION_TURN_STEMS) and not has_word(text or "", kn.MOTION_EYES_STEMS)
 
 
+def follow_named(text: str) -> bool:
+    """Просил ли человек ехать следом (rob_box_project#6036): движение названо (:func:`motion_named`), и в реплике есть
+    «за» («иди за мной», «езжай за Машей», «за мной!») или слово следования (``knowledge.FOLLOW_STEMS``,
+    ``FOLLOW_FORMS``). «Поезжай за угол» сюда тоже попадёт - лишний тул в срезе не страшен; важно, что на «поезжай к
+    лестнице, потом включи музыку» слежение не занимает место заказа музыки."""
+    said = text or ""
+    if not motion_named(said):
+        return False
+    return (kn.FOLLOW_PREPOSITION in name_tokens(said) or has_word(said, kn.FOLLOW_STEMS)
+            or has_form(said, kn.FOLLOW_FORMS))
+
+
 def motion_led(text: str) -> bool:
     """Начинается ли обращённая реплика формой глагола езды, которой распознаватель подменяет повелительное
     (``knowledge.MOTION_LEAD_FORMS``: «едь в точку зал» → «едет в точку зал», rob_box_project#5691). Только головой
     реплики - первым словом после служебных ``MOTION_LEAD_FILLER`` («теперь поедет в аудиторию 207», «а теперь едет на
     кафедру») - и не перед частицей вопроса: «автобус едет в парк» и «едет ли автобус» - не команда. Та же подмена
     словом «есть» (``MOTION_SLIP_FORM``: «теперь есть на кафедру и спроси…») - команда, только когда сразу за ним
-    назван путь (``words.names_where_to``): «есть в столовой кто-нибудь» и «есть хочу» - не езда."""
+    назван путь (``words.names_where_to``): «есть в столовой кто-нибудь» и «есть хочу» - не езда. «За мной!» той же
+    головой (``FOLLOW_LEAD_WORDS``, rob_box_project#6036) - просьба ехать следом; «повторяй за мной» - нет."""
     words = name_tokens(text or "")
     head = next((index for index, word in enumerate(words) if word not in kn.MOTION_LEAD_FILLER), len(words))
     tokens = words[head:]
+    if tuple(tokens[:2]) in kn.FOLLOW_LEAD_WORDS:
+        return True
     if tokens[:1] == (kn.MOTION_SLIP_FORM,):
         return names_where_to(tokens[1:])
     if not tokens or tokens[0] not in kn.MOTION_LEAD_FORMS:
@@ -345,10 +360,15 @@ def _ordered(names: set) -> Tuple[str, ...]:
     return tuple(name for name in kn.TOOL_GROUPS if name in names)
 
 
-def _driven(drive: bool) -> Tuple[str, ...]:
+def _driven(drive: bool, follow: bool = False) -> Tuple[str, ...]:
     """Тулы движения группы навигации в её порядке, когда человек назвал движение глаголом (:func:`motion_named`);
-    иначе ``()``. Их место в срезе - перед группами (:func:`available_tools`)."""
-    return tuple(t for t in kn.TOOL_GROUPS[kn.MOTION_GROUP].tools if t in kn.MOTION_TOOLS) if drive else ()
+    иначе ``()``. Слежение (``knowledge.FOLLOW_TOOL``) - только когда человек просил ехать следом (``follow``,
+    :func:`follow_named`); иначе оно остаётся в хвосте своей группы. Место этих тулов в срезе - перед группами
+    (:func:`available_tools`)."""
+    if not drive:
+        return ()
+    return tuple(t for t in kn.TOOL_GROUPS[kn.MOTION_GROUP].tools
+                 if t in kn.MOTION_TOOLS and (follow or t != kn.FOLLOW_TOOL))
 
 
 def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent: str = "personality",
@@ -363,7 +383,8 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     только на «остановись» и «отмени поездку»; «подожди», «тормози», «отбой» до него не доходили (rob_box_project#5524).
     Глагол движения в реплике (:func:`motion_named`) ставит тулы движения своей группы туда же, перед группами: на
     «поезжай к лестнице, потом включи музыку» группа музыки (6 схем) занимала срез целиком, поездки в нём не было, и
-    музыка заиграла на месте (стенд этажа 14.12.2026, 12:34:56Z, rob_box_project#5756).
+    музыка заиграла на месте (стенд этажа 14.12.2026, 12:34:56Z, rob_box_project#5756). Слежение за человеком - туда
+    же, только по просьбе ехать следом (:func:`follow_named`, rob_box_project#6036).
     """
     if snapshot.top("Silence") is not None or (caps is not None and not getattr(caps, "tools", True)):
         return ()
@@ -372,7 +393,8 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     drive = motion_named(text)
     grouped = tuple(t for g in groups_for(snapshot, text, carry, asked, agent) for t in kn.TOOL_GROUPS[g].tools)
     on_the_way = (kn.STOP_TOOL,) if moving else ()
-    for name in kn.TOOLS_ALWAYS + on_the_way + _driven(drive) + kn.ALOUD_TOOLS + kn.HANDOFF_TOOLS + grouped:
+    driven = _driven(drive, follow_named(text))
+    for name in kn.TOOLS_ALWAYS + on_the_way + driven + kn.ALOUD_TOOLS + kn.HANDOFF_TOOLS + grouped:
         if name in kn.MOTION_TOOLS and not drive:
             continue
         if name in allowed and name not in names and len(names) < kn.TOOLS_VISIBLE_MAX:
@@ -399,7 +421,7 @@ def stop_slice(offered: Sequence[ToolCatalogEntry], snapshot: SessionSnapshot,
     return tuple(get_tool(name) for name in names)
 
 
-__all__ = ["asked_groups", "available_tools", "catalogs_asked", "command_groups", "face_asked", "groups_for",
+__all__ = ["asked_groups", "available_tools", "catalogs_asked", "command_groups", "face_asked", "follow_named", "groups_for",
            "library_asked", "motion_led", "motion_named", "motion_refusal", "music_asked", "needs_words", "requested_groups",
            "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "stop_slice", "voice_asked",
            "voice_named", "widen_for"]

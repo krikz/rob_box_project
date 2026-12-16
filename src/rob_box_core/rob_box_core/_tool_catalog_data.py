@@ -569,6 +569,49 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                           'additionalProperties': False},
         'signature': {'params': ['map_name'], 'required': [], 'accepts_kwargs': False},
         'skill': ('mapping',)},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'follow_person',
+        'description': 'Ехать за человеком, которого робот видит передней камерой, '
+                       'держа дистанцию, пока не скажут «стой» или человек не пропадёт '
+                       'из кадра. Звать на «за мной», «иди за мной», «езжай за Машей». '
+                       'name - имя или кличка знакомого в именительном падеже; «за '
+                       'мной» - без имени: ближайший в кадре.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'name': {   'type': 'string',
+                                                        'description': 'Имя или кличка '
+                                                                       'знакомого '
+                                                                       'человека в '
+                                                                       'именительном '
+                                                                       'падеже. Пусто '
+                                                                       '- ближайший '
+                                                                       'человек в '
+                                                                       'кадре.',
+                                                        'default': ''},
+                                            'distance': {   'type': 'number',
+                                                            'description': 'На каком '
+                                                                           'расстоянии '
+                                                                           'держаться '
+                                                                           'за '
+                                                                           'человеком, '
+                                                                           'м (по '
+                                                                           'умолчанию '
+                                                                           '1.2).',
+                                                            'default': 1.2,
+                                                            'minimum': 0.9,
+                                                            'maximum': 3.0}},
+                          'required': [],
+                          'additionalProperties': False},
+        'signature': {   'params': ['name', 'distance'],
+                         'required': [],
+                         'accepts_kwargs': False},
+        'skill': ()},
     {   'llm_visible': True,
         'operator_visible': False,
         'read_only': False,

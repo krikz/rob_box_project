@@ -345,6 +345,18 @@ approach.failed.person_unknown: ["Не знаю человека по имени
 approach.failed.people_unavailable: ["Не могу узнать лица: служба лиц не отвечает."]
 approach.failed.vision_silent: ["Камера сейчас ничего не присылает."]
 approach.failed.range_unknown: ["Вижу человека, но не понимаю, как до него далеко."]
+# Слежение за человеком (rob_box_project#6036, knowledge.FOLLOW_TOOL_PHRASES): обещание по аргументу name вызова,
+# итог по данным исхода тула. {name} - имя в именительном (обращение). Конец по своему стопу молчит; отказы до старта -
+# фразы подъезда approach.failed.*.
+follow.started: ["Еду за тобой."]
+follow.started_named: ["Еду следом: {name}."]
+follow.stopped: ["Больше не еду следом — остановился."]
+follow.lost: ["Потерял тебя из виду — стою."]
+follow.lost_named: ["{name}, потерял тебя из виду — стою."]
+follow.timeout: ["Долго еду следом — остановился."]
+follow.broken.aborted: ["Не могу ехать следом: навигация прервалась — стою."]
+follow.broken.unknown_status: ["Перестал ехать следом: навигация не сказала почему."]
+follow.broken.localization_guard: ["Перестал ехать следом: потерял, где нахожусь на карте, — стою."]
 # Стоп навигации (#3789, knowledge.STOP_TOOL_PHRASES): по виду отмены из данных тула, а не «Приехал.» класса.
 motion.stop.confirmed: ["Останавливаюсь."]
 motion.stop.idle: ["Я и так стою."]

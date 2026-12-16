@@ -73,6 +73,7 @@ from .registry import MCPToolRegistry
 from .topic_publish import execute_as
 from .tools import (
     ApproachPersonTool,
+    FollowPersonTool,
     NavigateToWaypointTool,
     NavigateToCoordinatesTool,
     MoveDirectionTool,
@@ -894,6 +895,8 @@ class MCPServer(Node):
         self.registry.register(GetCurrentPoseTool(self, self.map_pose_source))
         # #6035: подъехать к человеку в кадре; поза - тот же сеанс TF, что у «где ты». Ядро знает тул с 0.7.102
         self.registry.register(ApproachPersonTool(self, self.map_pose_source))
+        # #6036: ехать за человеком, пока не скажут «стой» или он не пропадёт; ядро знает тул с 0.7.105
+        self.registry.register(FollowPersonTool(self, self.map_pose_source))
 
         # System tools
         self.registry.register(SetVolumeTool(self))
