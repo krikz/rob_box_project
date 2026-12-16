@@ -1144,3 +1144,25 @@ def test_bridge_takes_operator_voice_from_provider_state_and_sends_agent() -> No
     assert json.loads(svp.published[-1])["agent"] == "operator"
     bridge.set_voice("alena", None)
     assert "agent" not in json.loads(svp.published[-1])
+
+
+def test_bridge_active_voice_is_robot_voice_after_tars_reply() -> None:
+    """После реплики ТАРС своим голосом ``provider_state.voice`` — голос ТАРС: личности консоль берёт ``robot_voice``."""
+    bridge, _svp, _ = _make_voice_picker_bridge()
+    bridge.on_voices_message(_string_msg(json.dumps(_VOICES_5827)))
+    bridge.on_provider_state_message(
+        _string_msg(
+            json.dumps(
+                {
+                    "provider": "yandex",
+                    "voice": "filipp",
+                    "robot_voice": "alena",
+                    "operator_voice": "filipp",
+                    "reason": "synthesis_ok",
+                }
+            )
+        )
+    )
+    snapshot = bridge.list_voices_snapshot()
+    assert snapshot["active_voice"] == "alena"
+    assert snapshot["operator_voice"] == "filipp"
