@@ -86,6 +86,8 @@ from_robot_latched:
   - /navigation/localization_guard
   # Режим «наедине» ТАРС (#5972): {on, until, ts} супервизора, только на смену; десятки байт.
   - /avatar/alone_mode
+  # Режим «наедине» Личности (#5972): та же форма от dialog_node.
+  - /dialog/alone_mode
 
 # «Защёлкнутые» темы с большими сообщениями: история площадке запрещена, приходят только новые публикации.
 from_robot_latched_no_history:
