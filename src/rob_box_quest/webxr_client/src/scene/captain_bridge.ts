@@ -110,7 +110,9 @@ import {
   markTextureDirty,
   warmSceneTextures,
   watchLateUploads,
-  type TextureUploadStats
+  type FlushTiming,
+  type TextureUploadStats,
+  type UploadSourceCount
 } from "./texture_uploads";
 
 // Фронтальная камера робота — выводится на большой экран-стену перед
@@ -414,6 +416,11 @@ export interface BridgeUploadStats extends TextureUploadStats {
   totalUploads: number;
 }
 
+/** Время кадра за окно (#5977): заливки (`flush`) и самая долгая работа кадра до `renderer.render()`, мс. */
+export interface FrameTiming extends FlushTiming {
+  prepMaxMs: number;
+}
+
 export interface CaptainBridgeHandle {
   scene: THREE.Scene;
   renderer: THREE.WebGLRenderer;
@@ -558,6 +565,10 @@ export interface CaptainBridgeHandle {
   isTtsPickerOpen(): boolean;
   /** Счётчики заливок текстур: сколько залито и сколько — посреди кадра (#5539). */
   uploadStats(): BridgeUploadStats;
+  /** Заливки по панелям (`texture.name`) с прошлого вызова; счётчики начинаются заново (#5977). */
+  uploadSources(): UploadSourceCount[];
+  /** Время заливок и подготовки кадра с прошлого вызова; счётчики начинаются заново (#5977). */
+  frameTiming(): FrameTiming;
   /** Сеанс XR сейчас: частота дисплея, фовеация, буфер кадра. Вне VR — `{ active: false }`. */
   xrSnapshot(): XrSnapshot;
   /**
@@ -1016,6 +1027,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     throw new Error("captain_bridge: failed to acquire arm HUD 2D context");
   }
   const armTexture = new THREE.CanvasTexture(armCanvas);
+  armTexture.name = "arm-hud";
   armTexture.minFilter = THREE.LinearFilter;
   armTexture.magFilter = THREE.LinearFilter;
   const armSprite = new THREE.Sprite(
@@ -1635,6 +1647,9 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
    * затем все заливки, и только потом отрисовка — внутри `render()`
    * текстуры уже не заливаются.
    */
+  /** Самая долгая работа кадра до `renderer.render()` с прошлого `frameTiming()`, мс. */
+  let prepMaxMs = 0;
+
   function renderFrame(_time?: number, xrFrame?: unknown): void {
     const now = performance.now();
     // В сеансе XR кадр рисует только цикл XR — он зовёт с кадром XR, и только
@@ -1665,6 +1680,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     uploads.flush(renderer);
     lateUploads.beginRender();
     const renderStart = performance.now();
+    prepMaxMs = Math.max(prepMaxMs, renderStart - now);
     try {
       renderer.render(scene, camera);
     } finally {
@@ -1776,6 +1792,16 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     };
   }
 
+  function uploadSources(): UploadSourceCount[] {
+    return uploads.takeSources();
+  }
+
+  function frameTiming(): FrameTiming {
+    const timing = { ...uploads.takeFlushTiming(), prepMaxMs };
+    prepMaxMs = 0;
+    return timing;
+  }
+
   function xrSnapshot(): XrSnapshot {
     return readXrSnapshot(renderer.xr.isPresenting ? renderer.xr.getSession() : null, renderer.xr.getBaseLayer());
   }
@@ -1868,6 +1894,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     setRobotStatus,
     setVoiceState,
     uploadStats,
+    uploadSources,
+    frameTiming,
     xrSnapshot,
     shaderPrograms,
     start,

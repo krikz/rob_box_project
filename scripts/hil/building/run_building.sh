@@ -9,13 +9,14 @@
 #   scripts/hil/building/run_building.sh prep          копия частей репо на песочнице (без Depot), CRLF
 #   BUILDING_OWNER=… scripts/hil/building/run_building.sh all    map route loc [voice] report — HIL уже включён
 #   BUILDING_OWNER=… scripts/hil/building/run_building.sh map|route|loc|voice   один блок
-#   scripts/hil/building/run_building.sh stop          остановить рекордер поз и скачать raw (после map|route|loc)
+#   scripts/hil/building/run_building.sh stop          остановить рекордер поз и сервер шагов, скачать raw (после map|route|loc)
 #   scripts/hil/building/run_building.sh report [OUT]  вердикты и анимации по скачанному каталогу
 #
 # Что решает код (rob_box_sim.building_run и building_survey): маршрут съёмки и руление «оператора», порядок целей,
 # старты, похищения и вердикты «съёмка пройдена / карта покрывает точки / доехал / нашёл себя / ложный скачок».
 # Скрипт только исполняет шаги и собирает raw: шаги в контейнере gazebo песочницы
-# (scripts/hil/video/building_step.py через building_remote.sh), рестарт стека — hil.sh restart на Main Pi,
+# (scripts/hil/video/building_step.py через building_remote.sh; по умолчанию — один процесс-сервер на блок, #5317:
+# процесс ROS на каждый шаг задерживал сканы у робота на 0.2–0.75 с), рестарт стека — hil.sh restart на Main Pi,
 # карта и точки в HIL-реестре — тулы start_mapping / finish_mapping / save_waypoint напрямую, мимо LLM
 # (scripts/music/live_check_mcp_call.py, sender harness) на Sound Pi.
 #
@@ -48,6 +49,7 @@ fi
 : "${BUILDING_VOICE:=0}"               # 1 — голосовой сценарий (нужен BUILDING_REGISTRY=1 на route)
 : "${BUILDING_VOICE_TARGETS:=dean=Робот, поезжай в деканат.|canteen=Робот, поезжай в столовую.|room_205=Робот, поезжай в аудиторию двести пять.}"
 : "${BUILDING_STEP_TIMEOUT_S:=7200}"   # потолок ожидания одного шага, с стены
+: "${BUILDING_STEP_MODE:=server}"      # server — шаги исполняет один процесс ROS на блок (#5317); process — процесс на шаг
 : "${PY:=python}"
 
 OUT="$BUILDING_OUT"
@@ -71,9 +73,10 @@ br() {  # br <аргументы rob_box_sim.building_run>: план и верд
     PYTHONPATH="$(pypath "$REPO_ROOT/src/rob_box_sim")${PYTHONPATH:+$PYSEP$PYTHONPATH}" "$PY" -X utf8 \
         -m rob_box_sim.building_run "$@" | tr -d '\r'
 }
-remote() { rsh "$HIL_SANDBOX_HOST" "BUILDING_DIR=$D G=$GZ bash $D/building_remote.sh $*"; }
+remote() { rsh "$HIL_SANDBOX_HOST" "BUILDING_DIR=$D G=$GZ BUILDING_STEP_MODE=$BUILDING_STEP_MODE bash $D/building_remote.sh $*"; }
 
-# step <метка> <аргументы building_step.py>: шаг в фоне на песочнице (обрыв ssh его не убивает), ждём .rc
+# step <метка> <аргументы building_step.py>: шаг в фоне на песочнице (обрыв ssh его не убивает), ждём .rc.
+# В режиме server шаг — команда серверу шагов в контейнере; SIGINT по таймауту прерывает шаг, сервер живёт дальше.
 step() {
     local label t0=$SECONDS t_end rc
     LABEL_N=$((LABEL_N + 1))
@@ -293,6 +296,7 @@ cmd_all() {
     block_loc
     block_voice
     remote maprec_stop
+    remote server_down
     fetch
     block_report
 }
@@ -318,7 +322,7 @@ case "${1:-}" in
     route) preflight localization; block_route ;;
     loc) preflight localization; block_loc ;;
     voice) preflight localization; BUILDING_VOICE=1 block_voice ;;
-    stop) remote maprec_stop; fetch ;;
+    stop) remote maprec_stop; remote server_down; fetch ;;
     report) block_report "${2:-$OUT}" ;;
     *) sed -n '2,12p' "$0"; exit 2 ;;
 esac

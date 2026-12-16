@@ -8,7 +8,8 @@
 //   idle       — цикл завершён
 //
 // Контракт события от моста: JSON_EVENT
-//   {type:"tars_state", stage, request_id?, text?, ts_ms}
+//   {type:"tars_state", stage, request_id?, text?, reason?, ts_ms}
+// reason — у idle: почему ход закончен (done, no_speech, barge_in, ошибка синтеза).
 //
 // Маппинг stage → цвет/лейбл — в файле, чтобы можно было подменить
 // стилистику без правки парсера. Чистая функция — тестируется без
@@ -27,7 +28,18 @@ export interface TarsStateEvent {
   stage: TarsStage;
   requestId?: string;
   text?: string;
+  /** Почему ход закончен (у idle): `done`, `no_speech` (ход без реплики в шлем), `barge_in`, ошибка синтеза. */
+  reason?: string;
   tsMs: number;
+}
+
+/**
+ * Строка консоли ТАРС 1 о ходе, закончившемся без слов, или `null`. 16.12 в пяти из шестнадцати ходов ТАРС ответил
+ * только действием или ничем (`idle reason=no_speech` от супервизора): фигура мигнула «ДУМАЕТ» и вернулась в «ЖДЁТ»,
+ * а владелец не понял, был ли ответ вообще.
+ */
+export function tarsIdleNote(event: TarsStateEvent): string | null {
+  return event.stage === "idle" && event.reason === "no_speech" ? "ТАРС не ответил словами" : null;
 }
 
 export interface TarsStatePresentation {
@@ -78,7 +90,7 @@ export function formatTarsStatePresentation(stage: TarsStage): TarsStatePresenta
   }
 }
 
-/** Парсер payload JSON_EVENT {type:"tars_state", stage, request_id, text, ts_ms}. */
+/** Парсер payload JSON_EVENT {type:"tars_state", stage, request_id, text, reason, ts_ms}. */
 export function parseTarsStateEvent(payload: unknown): TarsStateEvent | null {
   if (!payload || typeof payload !== "object") return null;
   const obj = payload as Record<string, unknown>;
@@ -86,7 +98,8 @@ export function parseTarsStateEvent(payload: unknown): TarsStateEvent | null {
   const stage = normalizeTarsStage(obj.stage);
   const requestId = typeof obj.request_id === "string" ? obj.request_id : undefined;
   const text = typeof obj.text === "string" ? obj.text : undefined;
+  const reason = typeof obj.reason === "string" && obj.reason ? obj.reason : undefined;
   const tsMs =
     typeof obj.ts_ms === "number" && Number.isFinite(obj.ts_ms) ? obj.ts_ms : 0;
-  return { stage, requestId, text, tsMs };
+  return reason ? { stage, requestId, text, reason, tsMs } : { stage, requestId, text, tsMs };
 }

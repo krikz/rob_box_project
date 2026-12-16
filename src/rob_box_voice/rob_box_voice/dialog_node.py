@@ -113,6 +113,7 @@ from rob_box_dialog_msgs.msg import Utterance as UtteranceMsg
 from rob_box_dialog_msgs.srv import DialogControl
 from rob_box_llm.provider import LLMSettings
 from rob_box_mcp_tools.voice_request import REQUEST_TOPIC as VOICE_REQUEST_TOPIC
+from rob_box_voice.core import alone_feed
 from rob_box_voice.core.sound_answer import (
     ModeOutcome,
     SpeechAsClip,
@@ -729,6 +730,10 @@ class DialogNode(Node):
         self._startup_greeting = parity.arm_startup_greeting(self)
         self.create_service(DialogControl, "/dialog/control", self._on_control)
         self.create_timer(1.0, self._session.expire)
+        # «наедине» Личности (#5972): защёлкнутая тема режима для мостика (core/alone_feed.py); вышедший срок
+        # снимает expire строкой выше - лента издаёт «выключен» по событию сессии
+        alone_pub = self.create_publisher(String, alone_feed.PERSONALITY_TOPIC, alone_feed.latched_qos())
+        alone_feed.follow(self._session, alone_feed.to_topic(alone_pub, String))
         self.create_timer(5.0, self._chats.tick)
         self.create_timer(2.0, self._reporter.tick)
         self.add_on_set_parameters_callback(self._on_params)
@@ -1102,7 +1107,7 @@ def main(args: Optional[List[str]] = None) -> None:
     finally:
         node.shutdown()
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()  # SIGINT launch уже закрыл контекст: без RCLError и «exit code 1» на штатной остановке
 
 
 if __name__ == "__main__":

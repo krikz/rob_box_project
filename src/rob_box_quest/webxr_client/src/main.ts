@@ -18,6 +18,7 @@ import { createCaptainBridge, MAIN_SCREEN_TOPIC, type BridgeUploadStats } from "
 import { surroundingsFromSearch } from "./scene/bridge_backdrop";
 import { parseStreamWidthOverride } from "./scene/video_lod";
 import { buildClientReport, RenderReportCollector, REPORT_INTERVAL_MS } from "./diag/render_report";
+import { slowWindowLine } from "./diag/upload_sources";
 import {
   SubscriptionManager,
   videoPlaceholderLines,
@@ -67,7 +68,14 @@ import { createToast, type Toast } from "./ui/toast";
 import { formatClock } from "./state/tars1_layout";
 import { floorsLine, linkWord, modeTitle, pttTitle } from "./state/bridge_words";
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
-import { ALONE_OFF, aloneTransitionText, aloneWakeText, parseAloneMode, type AloneMode } from "./state/alone_mode";
+import {
+  ALONE_OFF,
+  aloneNearbyText,
+  aloneTransitionText,
+  aloneWakeText,
+  parseAloneMode,
+  type AloneMode
+} from "./state/alone_mode";
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
 import { parseTaskDraft } from "./state/task_draft";
@@ -122,6 +130,7 @@ import { isPageStale, readPageBuild } from "./diag/page_build";
 import { StaleReloader, type ReloadDeps } from "./state/stale_reload";
 import {
   parseTarsStateEvent,
+  tarsIdleNote,
   type TarsStage,
   type TarsStateEvent
 } from "./ui/tars_state_indicator";
@@ -792,8 +801,14 @@ export function bootstrap(opts: BootstrapOptions): {
       programs: () => bridge.shaderPrograms()
     });
     // Окно закрывается каждые десять секунд и без связи: иначе первый отчёт
-    // после переподключения описывал бы всё время разрыва.
-    if (report) sendCmd(report);
+    // после переподключения описывал бы всё время разрыва. Источники заливок — за то же окно.
+    const sources = bridge.uploadSources();
+    const timing = bridge.frameTiming();
+    if (report) {
+      sendCmd(report);
+      const slowWindow = slowWindowLine(report, sources, timing);
+      if (slowWindow) journal.note(slowWindow);
+    }
     flushJournal();
   }, REPORT_INTERVAL_MS);
 
@@ -961,12 +976,15 @@ export function bootstrap(opts: BootstrapOptions): {
   let tarsStatus: TarsStatusFields = {};
   // #5972: режим «наедине» (ТАРС слушает фразы шлема без позывного) — тоже из tars_status.
   let aloneMode: AloneMode = ALONE_OFF;
+  // #5972: режим «наедине» Личности (отвечает людям у робота без вейка) — строка «рядом».
+  let personalityAlone: AloneMode = ALONE_OFF;
   function syncTarsInfo(): void {
     const sup = supervisorState;
     bridge.tars1Panel.setInfo({
       ...tarsStatus,
       // Пока режим «наедине» включён, позывной не нужен — строка «зовут» говорит об этом вместо списка слов.
       wake: aloneWakeText(aloneMode, formatClock) ?? tarsStatus.wake,
+      nearby: aloneNearbyText(tarsStatus.nearby, personalityAlone, formatClock),
       link: linkWord(tarsLinkText),
       floor: sup
         ? floorsLine(floorLabel(sup, "teleop", supervisorMyClientId), floorLabel(sup, "voice", supervisorMyClientId))
@@ -1325,6 +1343,7 @@ export function bootstrap(opts: BootstrapOptions): {
         operatorAudioSink.stop();
         tarsActivity.noteTarsStage("idle", Date.now());
         syncTarsActivity();
+        bridge.tars1Panel.endReply();
         if (currentTarsStage !== "idle") {
           currentTarsStage = "idle";
           lastTarsEvent = {
@@ -1340,6 +1359,7 @@ export function bootstrap(opts: BootstrapOptions): {
         operatorAudioSink.error(e.reason);
         tarsActivity.noteTarsStage("idle", Date.now());
         syncTarsActivity();
+        bridge.tars1Panel.endReply();
         if (currentTarsStage !== "idle") {
           currentTarsStage = "idle";
           lastTarsEvent = {
@@ -1370,6 +1390,10 @@ export function bootstrap(opts: BootstrapOptions): {
           bridge.tars1Panel.setStreaming(true);
         } else if (parsed.stage === "idle") {
           bridge.tars1Panel.setStreaming(false);
+          bridge.tars1Panel.endReply();
+          // Ход без реплики в шлем — иначе на консоли пусто, и не понять, был ли ответ.
+          const idleNote = tarsIdleNote(parsed);
+          if (idleNote) bridge.tars1Panel.appendLine("event", idleNote);
         } else if (parsed.stage === "accepted") {
           toast.show("✓ ТАРС принял", { level: "info", autoHideMs: 2000 });
         } else if (parsed.stage === "thinking") {
@@ -1950,6 +1974,7 @@ export function bootstrap(opts: BootstrapOptions): {
           if (tarsStatusEvent !== null) {
             tarsStatus = tarsStatusEvent;
             noteAloneMode(parseAloneMode(event) ?? ALONE_OFF);
+            personalityAlone = parseAloneMode(event, "personality_alone") ?? ALONE_OFF;
             syncTarsInfo();
             return;
           }

@@ -267,6 +267,7 @@ export function createVoiceStateIndicator(
   }
   const ctx: CanvasRenderingContext2D = ctx2d;
   const texture = new THREE.CanvasTexture(canvas);
+  texture.name = "voice-state";
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
 

@@ -240,15 +240,32 @@ describe("tars1_text_panel — рамка, персонаж, setInfo (#3253 Ш1)
     expect(segment.scale.y).not.toBeCloseTo(heightBefore, 6);
   });
 
-  it("THINKING: перерисовывается только подпись со спиннером, не чаще 9 раз в секунду", () => {
+  it("THINKING: точки бегут мешами — подпись не перерисовывается, после ответа скрыты (#5977)", () => {
     const fills = countFills();
     try {
       const p = createTars1TextPanel({ canvasWidth: 256, canvasHeight: 96 });
       p.setActivity("thinking");
       p.tick(9_990);
+      const dots = [0, 1, 2].map((i) => p.mesh.getObjectByName(`tars1-spinner-${i}`) as THREE.Mesh | undefined);
+      if (dots.some((dot) => !dot)) throw new Error("нет точек спиннера");
+      const brightest = (): number => {
+        const levels = dots.map((dot) => ((dot as THREE.Mesh).material as THREE.MeshBasicMaterial).color.g);
+        return levels.indexOf(Math.max(...levels));
+      };
+      const seen = new Set<number>();
+      seen.add(brightest());
       const frames = redrawFrames(p, fills);
-      expect(frames).toBeGreaterThan(0); // спиннер крутится
-      expect(frames).toBeLessThanOrEqual(9); // кадр спиннера — 120 мс
+      // Раньше подпись перерисовывалась с каждым кадром спиннера — 8 раз в секунду.
+      expect(frames).toBe(0);
+      expect(dots.every((dot) => dot?.visible)).toBe(true);
+      for (let t = 11_000; t < 11_500; t += 50) {
+        p.tick(t);
+        seen.add(brightest());
+      }
+      expect(seen.size).toBe(3);
+      p.setActivity("speaking");
+      p.tick(11_600);
+      expect(dots.some((dot) => dot?.visible)).toBe(false);
     } finally {
       fills.restore();
     }

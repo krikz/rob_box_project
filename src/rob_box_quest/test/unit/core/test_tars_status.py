@@ -13,6 +13,7 @@ from rob_box_quest.core.tars_status import (
     TarsStatusAggregator,
     TarsStatusRelay,
     format_tts,
+    tars_voice,
 )
 
 
@@ -35,6 +36,16 @@ def test_format_tts() -> None:
     assert format_tts("yandex", "alena") == "yandex · alena"
     assert format_tts("yandex", None) == "yandex"
     assert format_tts(None, "alena") is None
+
+
+def test_tars_voice_is_own_voice_else_personality_voice() -> None:
+    # 16.12: ТАРС говорил Russian_ReliableMan, а «синтез» на ТАРС 1 показывал голос личности.
+    assert tars_voice("English_Jovialman", "Russian_ReliableMan") == "Russian_ReliableMan"
+    # "" — ТАРС своего голоса не выбирал, None — робот голоса агентов не различает: голос личности.
+    assert tars_voice("English_Jovialman", "") == "English_Jovialman"
+    assert tars_voice("English_Jovialman", None) == "English_Jovialman"
+    assert tars_voice("English_Jovialman", "   ") == "English_Jovialman"
+    assert tars_voice("", None) == ""
 
 
 def test_dj_topic_from_music_state() -> None:
@@ -213,3 +224,28 @@ def test_relay_routes_alone_mode_and_sends_the_change() -> None:
     relay._agg._last_sent_at -= MIN_INTERVAL_S  # смена уходит не раньше MIN_INTERVAL_S после прошлого события
     relay.on_timer()
     assert sent[-1]["alone"] is True and sent[-1]["alone_until_ms"] == 1797400000000
+
+
+def test_personality_alone_mode_has_its_own_fields() -> None:
+    """#5972: «наедине» Личности — /dialog/alone_mode той же формы, поля personality_alone*."""
+    agg = TarsStatusAggregator()
+    agg.note_alone_mode({"on": True, "until": 100, "ts": 1})
+    agg.note_personality_alone({"on": True, "until": 200, "ts": 1})
+    assert agg.snapshot(0.0, None, None) == {
+        "alone": True,
+        "alone_until_ms": 100000,
+        "personality_alone": True,
+        "personality_alone_until_ms": 200000,
+    }
+    agg.note_personality_alone({"on": False, "until": None, "ts": 2})
+    assert agg.snapshot(0.0, None, None) == {"alone": True, "alone_until_ms": 100000}
+
+
+def test_relay_routes_personality_alone() -> None:
+    from types import SimpleNamespace
+
+    sent: list = []
+    relay = TarsStatusRelay(lambda: (None, None), sent.append, lambda _t: None)
+    relay.on_personality_alone(SimpleNamespace(data=json.dumps({"on": True, "until": None, "ts": 1})))
+    relay.on_timer()
+    assert sent[-1]["personality_alone"] is True and "personality_alone_until_ms" not in sent[-1]

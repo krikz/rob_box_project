@@ -6,7 +6,10 @@
 («Клод …» из Telegram). Голое «робот» после неуслышанной просьбы (В12) берёт все свежие фразы бэклога
 (и куски того же рассказа) как текст хода (``pickup`` — от кого бы они ни были, кто сказал — метка каждой
 фразы); бэклог пуст — только рефлекс «слушаю», 0 вызовов LLM. Окна
-адресации без вейка нет (§17 Ж); фразы без вейка, которые робот берёт, — ответ на его собственный вопрос
+адресации без вейка нет (§17 Ж), кроме режима «наедине»: его включает и выключает сам человек («роббокс, мы
+наедине» / «мы не одни», 10 минут без реплик — кончается сам; rob_box_project#5972) — в живом кадре режима фраза без
+вейка, которую не взяло окно ответа, — ход (:data:`ALONE_PHRASE`). Другие фразы без вейка, которые робот берёт, —
+ответ на его собственный вопрос
 об имени ≤ 15 с, если она по грамматике похожа на ответ — имя, да/нет, отказ (В17(б), решение Шифу 21.10,
 ``speaker_adapter.answer_to_question``; DOA не условие), ответ приветствованному в окне 15 с после
 приветствия при встрече (``speaker_adapter.answer_to_greeting``), «да»/«нет» в окне 15 с после вопроса
@@ -28,7 +31,7 @@ from rob_box_dialog.doa import phrase_direction
 from rob_box_dialog.heard import repair
 from rob_box_dialog.reply_grammar import NO, YES, classify_reply
 from rob_box_dialog.session import SceneFrame
-from rob_box_dialog import stop_talk
+from rob_box_dialog import alone, stop_talk
 from rob_box_dialog.speaker_adapter import (
     answer_to_greeting,
     answer_to_question,
@@ -38,6 +41,7 @@ from rob_box_dialog.speaker_adapter import (
 )
 from rob_box_dialog.knowledge import (
     ADDRESS_FILLER_WORDS,
+    ALONE_SCENE,
     COORDINATOR_NAMES,
     STOP_REPLY_SOURCE,
     STOP_TALK_SCENE,
@@ -68,6 +72,8 @@ MUSIC_STOP_UNWOKEN = "music_stop_unwoken"
 #: Фраза без вейка в окне ответа на остановке маршрута (rob_box_project#5756 шаг 2б): робот там что-то сказал, и
 #: человек отвечает ему, а не зовёт по имени.
 STOP_REPLY = STOP_REPLY_SOURCE
+#: Фраза без вейка в режиме «наедине» (rob_box_project#5972): человек сам сказал «роббокс, мы наедине», кадр режима жив.
+ALONE_PHRASE = "alone_phrase"
 #: ``NotAddressed.reason``.
 NO_WAKE, COORDINATOR, EMPTY = "no_wake", "coordinator", "empty"
 #: Оператор держит личность (``OperatorHold``, ТАРС работает): голос не слушаем и в бэклог не копим (§6.3).
@@ -182,16 +188,18 @@ def _held(heard: Heard, hold: Optional[SceneFrame]) -> bool:
 def decide(heard: Heard, backlog: Optional[Backlog], wake_words: Sequence[str],
            question: Optional[SceneFrame] = None, greeting: Optional[SceneFrame] = None,
            ask: Optional[SceneFrame] = None, hold: Optional[SceneFrame] = None, *,
-           music_playing: bool = False, talk: Optional[SceneFrame] = None) -> Decision:
+           music_playing: bool = False, talk: Optional[SceneFrame] = None,
+           alone_frame: Optional[SceneFrame] = None) -> Decision:
     """Адресована ли реплика роботу и какой у хода текст (§4.2, В12). ``question`` — живой кадр ``Identity``
     (робот спросил имя), `greeting` — окно после приветствия, ``ask`` — окно вопроса выступления
     ``PerformAsk`` (О9′): фраза без вейка, похожая на ответ, — ход. ``hold`` — кадр ``OperatorHold``: пока он
     есть, голос с микрофона не адресован никому (Telegram и оператор — другие агенты, их кадр не касается).
     ``music_playing`` — играет ли музыка: под ней искажённый вейк пропускает и правку музыки («роботы ускорь темп»,
     ворота ``under_music`` в ``knowledge.WAKE_SLIP_GATES``). ``talk`` — кадр ``StopTalk``: робот на остановке
-    маршрута сказал слова и ждёт ответа — фраза без вейка в его окне — ход (:data:`STOP_REPLY`). Ход из самой фразы
-    помнит её id (``Addressed.utterance_id``, :func:`_of_phrase`)."""
-    decision = _decide(heard, backlog, wake_words, question, greeting, ask, hold, music_playing, talk)
+    маршрута сказал слова и ждёт ответа — фраза без вейка в его окне — ход (:data:`STOP_REPLY`). ``alone_frame`` —
+    кадр режима «наедине» (:func:`_alone_phrase`). Ход из самой фразы помнит её id (``Addressed.utterance_id``,
+    :func:`_of_phrase`)."""
+    decision = _decide(heard, backlog, wake_words, question, greeting, ask, hold, music_playing, talk, alone_frame)
     _note_answered(decision, heard, backlog)
     return _of_phrase(decision, heard, wake_words)
 
@@ -226,7 +234,8 @@ def _of_phrase(decision: Decision, heard: Heard, wake_words: Sequence[str]) -> D
 
 def _decide(heard: Heard, backlog: Optional[Backlog], wake_words: Sequence[str], question: Optional[SceneFrame],
             greeting: Optional[SceneFrame], ask: Optional[SceneFrame], hold: Optional[SceneFrame],
-            music_playing: bool, talk: Optional[SceneFrame] = None) -> Decision:
+            music_playing: bool, talk: Optional[SceneFrame] = None,
+            alone_frame: Optional[SceneFrame] = None) -> Decision:
     """Тело :func:`decide`: адресована ли реплика и какой у хода текст."""
     text = (heard.text or "").strip()
     if _held(heard, hold):
@@ -240,13 +249,26 @@ def _decide(heard: Heard, backlog: Optional[Backlog], wake_words: Sequence[str],
     rest = (strip_wake_word(text, wake_words) if woken
             else slipped_wake_rest(text, wake_words, music_playing=music_playing))
     if rest is None:
-        return _wakeless_reply(text, heard, question, greeting, ask, music_playing, wake_words, talk)
+        reply = _wakeless_reply(text, heard, question, greeting, ask, music_playing, wake_words, talk)
+        return _alone_phrase(reply, text, heard, backlog, alone_frame)
     if woken:
         rest = _collapse_repeated_wake(rest, wake_words)
     # «Робот, да» — ответ на вопрос, не голый вейк
     if is_bare(rest) and _yes_no_in_window(ask, rest, heard.t, wake_words):
         return Addressed(rest, PERFORM_ANSWER)
     return _greeting_wake(_woken(rest, heard, backlog, _command(text, rest, wake_words) if woken else ""), greeting)
+
+
+def _alone_phrase(reply: Decision, text: str, heard: Heard, backlog: Optional[Backlog],
+                  frame: Optional[SceneFrame]) -> Decision:
+    """Режим «наедине» (rob_box_project#5972): фраза без вейка, которую не взяло окно ответа (имя, приветствие,
+    «да»/«нет», стоп музыки, остановка маршрута — у них свой разбор, они раньше), — ход с фоном, как фраза с вейком,
+    пока кадр режима жив на конец фразы (``alone.open_at``; часы сессии Личности - ``time.time``, как ``heard.t``).
+    Ход - любая непустая фраза, и «да», и «ну» (как у ТАРС в шлеме), но без подхвата бэклога: тот - только по
+    голому вейку."""
+    if not isinstance(reply, NotAddressed) or not text or not alone.open_at(frame, heard.t):
+        return reply
+    return _with_background(text, heard, backlog, source=ALONE_PHRASE)
 
 
 def _greeting_wake(decision: Addressed, greeting: Optional[SceneFrame]) -> Addressed:
@@ -266,13 +288,14 @@ def _command(text: str, rest: str, wake_words: Sequence[str]) -> str:
 def decide_in_session(heard: Heard, backlog: Optional[Backlog], wake_words: Sequence[str], snap: Any,
                       greeting: Optional[SceneFrame] = None) -> Decision:
     """:func:`decide` для сессии Личности: окна ответа (``Identity``, ``PerformAsk``, ``StopTalk`` — разговор на
-    остановке маршрута) и удержание оператором (``OperatorHold``) и «музыка играет» (ворота правки музыки искажённого
-    вейка) — из снимка; ``greeting`` — окно после приветствия (живёт у хоста, не в снимке).
+    остановке маршрута), удержание оператором (``OperatorHold``), режим «наедине» (``Alone``, #5972) и «музыка
+    играет» (ворота правки музыки искажённого вейка) — из снимка; ``greeting`` — окно после приветствия (живёт у хоста,
+    не в снимке).
     Единственная точка, где ROS-хост ``dialog_node`` и сухой стенд (``scripts/dialog/dry_marathon.py``)
     решают «адресована ли реплика» одинаково."""
     return decide(heard, backlog, wake_words, question=snap.top("Identity"), greeting=greeting,
                   ask=snap.top("PerformAsk"), hold=snap.top("OperatorHold"), music_playing=snap.music_playing,
-                  talk=snap.top(STOP_TALK_SCENE))
+                  talk=snap.top(STOP_TALK_SCENE), alone_frame=snap.top(ALONE_SCENE))
 
 
 def _woken(rest: str, heard: Heard, backlog: Optional[Backlog], command: str = "") -> Addressed:
@@ -280,12 +303,7 @@ def _woken(rest: str, heard: Heard, backlog: Optional[Backlog], command: str = "
     ``command`` — команда после вейка для Tier-1 (``Addressed.command``). Начало фразы и команды чинится по таблице
     известных искажений STT (``heard.repair``) — до Tier-1 и до модели."""
     if not is_bare(rest):
-        said, after_wake = repair(rest), repair(command)
-        recent = backlog.recent_unaddressed(heard) if backlog is not None else None
-        since = backlog.background_since_reply(heard) if backlog is not None else []
-        return Addressed(said.text, VOICE, recent=(recent,) if recent else (), background=tuple(since),
-                         background_summary=backlog.background_summary(heard) if backlog is not None else {},
-                         command=after_wake.text, stt_fixes=said.fixes + after_wake.fixes)
+        return _with_background(rest, heard, backlog, command)
     taken = backlog.pickup(heard) if backlog is not None else []
     if not taken:
         return Addressed("", BARE_WAKE)
@@ -295,6 +313,18 @@ def _woken(rest: str, heard: Heard, backlog: Optional[Backlog], command: str = "
                      tuple(Backlog.label(e, heard) for e in taken),
                      background=tuple(backlog.background_since_reply(heard)),
                      background_summary=backlog.background_summary(heard))
+
+
+def _with_background(rest: str, heard: Heard, backlog: Optional[Backlog], command: str = "",
+                     source: str = VOICE) -> Addressed:
+    """Ход с фразой ``rest``: фоновая фраза того же собеседника (§7.3), весь фон с последнего ответа (В23) и его
+    сводка; начало фразы и команды Tier-1 чинится по таблице известных искажений STT (``heard.repair``)."""
+    said, after_wake = repair(rest), repair(command)
+    recent = backlog.recent_unaddressed(heard) if backlog is not None else None
+    since = backlog.background_since_reply(heard) if backlog is not None else []
+    return Addressed(said.text, source, recent=(recent,) if recent else (), background=tuple(since),
+                     background_summary=backlog.background_summary(heard) if backlog is not None else {},
+                     command=after_wake.text, stt_fixes=said.fixes + after_wake.fixes)
 
 
 def _seconds(stamp: Any) -> float:

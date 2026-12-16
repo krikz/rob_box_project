@@ -191,6 +191,7 @@ function createCancelButton(): { mesh: THREE.Mesh; texture: THREE.Texture | null
     ctx.textBaseline = "middle";
     ctx.fillText("✕ ОТМЕНА НАВ", 256, 66);
     texture = new THREE.CanvasTexture(canvas);
+    texture.name = "nav-cancel";
     material.map = texture;
   } else {
     material.color.set(PATH_COLOR);

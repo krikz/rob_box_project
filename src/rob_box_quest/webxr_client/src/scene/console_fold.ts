@@ -233,6 +233,7 @@ function labelMesh(key: ConsoleKey, action: ConsoleFoldAction): THREE.Mesh {
   canvas.height = Math.round((canvas.width * CONSOLE_FOLD_H_M) / widthM);
   drawLabel(canvas, consoleFoldLabel(key, action), action);
   const texture = new THREE.CanvasTexture(canvas);
+  texture.name = "console-fold";
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
   // Подпись не меняется: текстура заливается один раз, при прогреве сцены.

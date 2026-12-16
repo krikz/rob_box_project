@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 import uuid
 from dataclasses import dataclass
@@ -69,6 +70,22 @@ def address_source(transport: str) -> str:
     «да, отправляй», задание не ушло. Шлем и консоль - это оператор.
     """
     return SOURCE_OPERATOR if (transport or "") in OPERATOR_TRANSPORTS else transport
+
+
+#: Первое слово команды и знаки после него: «тарс, мы наедине» → («тарс», «мы наедине»).
+_LEADING_WORD = re.compile(r"^\s*([\w-]+)[\s,.:;!?—–-]*")
+
+
+def without_wake(text: str, wake_words: Sequence[str]) -> str:
+    """Текстовая команда ТАРС без ведущего слова вызова (#5972, проверка после выкатки №17, 16.12.2026 11:35Z):
+    фразы шлема его срезает stt_node (``core.operator_wake``), а текст с консоли и пробы шёл в ход как есть -
+    «тарс, мы наедине» не узнавал Tier-1 (фраза целиком: «тарс» в ней лишнее слово) и уходил модели. Срезается
+    только слово в начале; голое «тарс» - текст как был (пустой команды нет), «тарс» в середине фразы - смысл."""
+    match = _LEADING_WORD.match(text or "")
+    words = {word.lower().replace("ё", "е") for word in wake_words}
+    if match is None or match.group(1).lower().replace("ё", "е") not in words:
+        return text
+    return text[match.end():].strip() or text
 
 
 def tool_call(result: ActionResult) -> Dict[str, Any]:
@@ -174,8 +191,9 @@ class OperatorHost:
     """Ходы ТАРС по очереди в своём asyncio-цикле (поток): обещания ``say`` ждут ``SpeechEvent`` и после команды."""
 
     def __init__(self, engine: Any, ports: OperatorPorts, executor: Any, log: Callable[[str], None] = _LOG.info,
-                 loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
+                 loop: Optional[asyncio.AbstractEventLoop] = None, wake_words: Sequence[str] = ()) -> None:
         self.engine = engine
+        self._wake_words = tuple(wake_words)  # слова вызова ТАРС (профиль ``wake_operator``) - :func:`without_wake`
         self.ports = ports
         self._log = log
         self._promises = ChatTurns(lambda _channel: engine, (), log)  # только сроки и итоги обещаний речи
@@ -194,7 +212,8 @@ class OperatorHost:
         self._lock = self._lock or asyncio.Lock()
         async with self._lock:
             self.ports.begin(request_id)
-            agg = await self.engine.run(Addressed(text=text, source=address_source(source)))
+            agg = await self.engine.run(Addressed(text=without_wake(text, self._wake_words),
+                                                  source=address_source(source)))
             reply = self.ports.reply(agg.status)
             self._log(f"{LOG_MARK} request={request_id} status={agg.status} latency_ms={agg.latency_ms} "
                       f"llm_calls={agg.llm_calls} tools={[c['name'] for c in reply.tool_calls]}")
@@ -316,7 +335,7 @@ def build_host(node: Any) -> Tuple[Any, Any]:
                         events=mind)
     wire_late(base, engine, ports)  # поздний итог - журналу хода и оператору (#5824)
     alone_feed = wire_alone_mode(node, session)  # «наедине» (#5972): тема режима для stt_node и мостика
-    host = OperatorHost(engine, ports, base.executor, log)
+    host = OperatorHost(engine, ports, base.executor, log, wake_words=profile.wake_operator)
     ports.on_late = lambda rid, result, text: node._publish_command_result(
         rid or uuid.uuid4().hex, {"ok": result.status == "done", "summary": text, "tool_calls": [tool_call(result)]})
     node.create_subscription(SpeechEvent, "/voice/speech/event",
@@ -328,19 +347,14 @@ def build_host(node: Any) -> Tuple[Any, Any]:
 
 
 def wire_alone_mode(node: Any, session: Any) -> Any:
-    """Тема режима «наедине» (#5972, ``alone_mode.TOPIC``, защёлкнутая): издатель по кадру сессии ТАРС. Сразу -
-    «выключен»: после перезапуска супервизора stt_node не держит прежний «включён»."""
-    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+    """Тема режима «наедине» ТАРС (#5972, ``alone_feed.TARS_TOPIC``, защёлкнутая): издатель по кадру сессии ТАРС.
+    Сразу - «выключен»: после перезапуска супервизора stt_node не держит прежний «включён»."""
     from std_msgs.msg import String  # noqa: PLC0415
 
-    from rob_box_supervisor.alone_mode import TOPIC, AloneFeed  # noqa: PLC0415
+    from rob_box_voice.core import alone_feed  # noqa: PLC0415
 
-    latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-    publisher = node.create_publisher(String, TOPIC, latched)
-    feed = AloneFeed(session, lambda data: publisher.publish(String(data=data)))
-    session.subscribe(feed.update)
-    feed.update()
-    return feed
+    publisher = node.create_publisher(String, alone_feed.TARS_TOPIC, alone_feed.latched_qos())
+    return alone_feed.follow(session, alone_feed.to_topic(publisher, String))
 
 
 def watch_robot_tasks(node: Any) -> Any:
@@ -379,4 +393,4 @@ def _safe_build(node: Any) -> Tuple[Any, Any]:
 
 
 __all__ = ["LOG_MARK", "NO_REPLY", "OPERATOR", "OperatorHost", "OperatorPorts", "OperatorReply", "agent_path",
-           "build_host", "reply_of", "tool_call", "watch_robot_tasks", "wire_alone_mode"]
+           "build_host", "reply_of", "tool_call", "watch_robot_tasks", "wire_alone_mode", "without_wake"]

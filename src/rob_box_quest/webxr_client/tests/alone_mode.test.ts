@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   ALONE_EXPIRY_SLACK_MS,
   ALONE_OFF,
+  aloneNearbyText,
   aloneTransitionText,
   aloneWakeText,
   parseAloneMode
@@ -71,5 +72,26 @@ describe("проводка main.ts", () => {
   it("tars_status несёт режим: тост на смену и строка «зовут» на ТАРС 1", () => {
     expect(main).toContain("noteAloneMode(parseAloneMode(event) ?? ALONE_OFF);");
     expect(main).toContain("wake: aloneWakeText(aloneMode, formatClock) ?? tarsStatus.wake,");
+  });
+
+  it("режим Личности — строка «рядом», без тоста", () => {
+    expect(main).toContain('personalityAlone = parseAloneMode(event, "personality_alone") ?? ALONE_OFF;');
+    expect(main).toContain("nearby: aloneNearbyText(tarsStatus.nearby, personalityAlone, formatClock),");
+  });
+});
+
+describe("«наедине» Личности — строка «рядом» (#5972)", () => {
+  it("поле Личности читается отдельно от поля ТАРС", () => {
+    const event = { type: "tars_status", alone: true, personality_alone: true, personality_alone_until_ms: 7 };
+    expect(parseAloneMode(event, "personality_alone")).toEqual({ on: true, untilMs: 7 });
+    expect(parseAloneMode({ type: "tars_status", alone: true }, "personality_alone")).toEqual(ALONE_OFF);
+  });
+
+  it("узнанный по голосу и срок режима; без узнанного — только срок; режим выключен — как было", () => {
+    expect(aloneNearbyText("Борис", { on: true, untilMs: 5 }, clock)).toBe("Борис · наедине до T5");
+    expect(aloneNearbyText(undefined, { on: true, untilMs: 5 }, clock)).toBe("наедине до T5");
+    expect(aloneNearbyText("Борис", { on: true, untilMs: null }, clock)).toBe("Борис · наедине");
+    expect(aloneNearbyText("Борис", ALONE_OFF, clock)).toBe("Борис");
+    expect(aloneNearbyText(undefined, ALONE_OFF, clock)).toBeUndefined();
   });
 });

@@ -45,6 +45,7 @@ import {
   plainReplyText,
   type ConsoleLineKind
 } from "../state/tars_console_lines";
+import { ReplyEcho, echoKey } from "../state/reply_echo";
 import {
   INFO_DASH,
   INFO_LABEL_SAMPLE,
@@ -96,6 +97,11 @@ export interface Tars1TextPanelHandle {
   appendLine(kind: ConsoleLineKind, text: string): void;
   clear(): void;
   setStreaming(streaming: boolean): void;
+  /**
+   * Ход ТАРС закончен (tars_state idle, конец озвучки). Если голос сказал только начало ответа «≡», это начало
+   * печатается строкой «>»; повтор ответа целиком не печатается (#3296).
+   */
+  endReply(): void;
   /** Состояние ТАРС для строки статуса на консоли (СЛУШАЕТ/ДУМАЕТ/ГОВОРИТ). */
   setActivity(activity: TarsActivity): void;
   /**
@@ -140,6 +146,7 @@ export function createTars1TextPanel(
   }
 
   const texture = new THREE.CanvasTexture(canvas);
+  texture.name = "tars1";
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -169,6 +176,8 @@ export function createTars1TextPanel(
   // чтобы setStreaming индикатор рисовался корректно даже до первого
   // append.
   const buffer = new ConsoleBuffer(maxLines);
+  // Голос, повторяющий строку «≡» слово в слово, второй раз не печатается (#3296).
+  const echo = new ReplyEcho();
   let streaming = false;
 
   // Хакерская палитра: зелёный/циановый фосфор на почти чёрном.
@@ -239,6 +248,7 @@ export function createTars1TextPanel(
   badgeCanvas.height = Math.max(1, badgeRect.h);
   const badgeCtx = badgeCanvas.getContext("2d");
   const badgeTexture = new THREE.CanvasTexture(badgeCanvas);
+  badgeTexture.name = "tars1-badge";
   badgeTexture.minFilter = THREE.LinearFilter;
   badgeTexture.magFilter = THREE.LinearFilter;
   badgeTexture.colorSpace = THREE.SRGBColorSpace;
@@ -248,6 +258,23 @@ export function createTars1TextPanel(
   placeLayer(badgeMesh, badgeRect, LAYER_Z);
   mesh.add(badgeMesh);
   let badgeKey = "";
+
+  // «ДУМАЕТ» — три точки-меша за подписью, яркая бежит по кругу. Подпись при этом не перерисовывается: раньше каждый
+  // кадр спиннера («| / - \») перерисовывал и заливал её — до 8 раз в секунду, пока ТАРС думал (#5977).
+  const SPINNER_DOTS = 3;
+  const spinnerDot = Math.max(3, Math.round(labelFont * 0.22));
+  const spinnerGap = Math.round(spinnerDot * 0.9);
+  const spinnerW = SPINNER_DOTS * spinnerDot + (SPINNER_DOTS - 1) * spinnerGap;
+  const spinnerDots: THREE.Mesh[] = [];
+  for (let i = 0; i < SPINNER_DOTS; i += 1) {
+    const dot = new THREE.Mesh(unitPlane, new THREE.MeshBasicMaterial({ toneMapped: false }));
+    dot.name = `tars1-spinner-${i}`;
+    dot.visible = false;
+    mesh.add(dot);
+    spinnerDots.push(dot);
+  }
+  /** Где начинаются точки, пиксели основы; ставит отрисовка подписи. */
+  let spinnerOrigin = { x: 0, y: 0 };
 
   // Консоль: строка = узкая текстура. Полоса на ROW_TOP_PAD px выше текста,
   // чтобы свечение букв не обрезалось верхним краем.
@@ -274,6 +301,7 @@ export function createTars1TextPanel(
     rowCanvas.width = canvasWidth;
     rowCanvas.height = lineHeight;
     const rowTexture = new THREE.CanvasTexture(rowCanvas);
+    rowTexture.name = "tars1-row";
     rowTexture.minFilter = THREE.LinearFilter;
     rowTexture.magFilter = THREE.LinearFilter;
     rowTexture.colorSpace = THREE.SRGBColorSpace;
@@ -402,10 +430,16 @@ export function createTars1TextPanel(
       material.color.set(view.color).multiplyScalar(0.2 + 0.8 * s.glow);
     }
     // Пульс подписи — множителем цвета материала; текстура меняется только
-    // вместе с текстом (ЖДЁТ → ДУМАЕТ, кадр спиннера).
+    // вместе с текстом (ЖДЁТ → ДУМАЕТ); спиннер — точки-меши.
     badgeMaterial.color.setScalar(view.pulse);
-    const text = `${view.label}${view.glyph ? " " + view.glyph : ""}`;
-    const key = `${text}|${view.color}`;
+    const spinning = view.glyph !== "";
+    drawBadge(view.label, view.color, spinning);
+    updateSpinner(spinning, nowMs, view.color);
+  }
+
+  /** Подпись состояния; перерисовка — только при смене слова, цвета или появлении точек. */
+  function drawBadge(label: string, color: string, spinning: boolean): void {
+    const key = `${label}|${color}|${spinning ? 1 : 0}`;
     if (key === badgeKey || !badgeCtx) return;
     badgeKey = key;
     const c = badgeCtx;
@@ -413,14 +447,36 @@ export function createTars1TextPanel(
     c.fillRect(0, 0, badgeCanvas.width, badgeCanvas.height);
     c.font = `bold ${labelFont}px monospace`;
     c.textBaseline = "top";
-    const textW = c.measureText(text).width;
-    c.fillStyle = view.color;
-    c.shadowColor = view.color;
+    const textW = c.measureText(label).width;
+    // Подпись с точками — по центру вместе: место под точки оставлено справа от слова.
+    const total = textW + (spinning ? spinnerGap * 2 + spinnerW : 0);
+    const x0 = Math.round((badgeCanvas.width - total) / 2);
+    c.fillStyle = color;
+    c.shadowColor = color;
     c.shadowBlur = 8;
-    c.fillText(text, Math.round((badgeCanvas.width - textW) / 2), 6);
+    c.fillText(label, x0, 6);
     c.shadowBlur = 0;
     drawScanlines(c, badgeRect.y, badgeCanvas.width, badgeCanvas.height);
     markTextureDirty(badgeTexture);
+    spinnerOrigin = {
+      x: badgeRect.x + x0 + textW + spinnerGap * 2,
+      y: badgeRect.y + 6 + Math.round(labelFont * 0.62) - Math.round(spinnerDot / 2)
+    };
+  }
+
+  /** Точки «ДУМАЕТ»: яркая бежит раз в 150 мс — цветом материала, без заливок. */
+  function updateSpinner(spinning: boolean, nowMs: number, color: string): void {
+    const active = Math.floor(nowMs / 150) % SPINNER_DOTS;
+    spinnerDots.forEach((dot, i) => {
+      dot.visible = spinning;
+      if (!spinning) return;
+      placeLayer(
+        dot,
+        { x: spinnerOrigin.x + i * (spinnerDot + spinnerGap), y: spinnerOrigin.y, w: spinnerDot, h: spinnerDot },
+        LAYER_Z * 2
+      );
+      (dot.material as THREE.MeshBasicMaterial).color.set(color).multiplyScalar(i === active ? 1 : 0.3);
+    });
   }
 
   // ── Консоль ─────────────────────────────────────────────────────────
@@ -601,6 +657,12 @@ export function createTars1TextPanel(
 
   function append(text: string): void {
     if (!text) return;
+    print(echo.feed(text));
+  }
+
+  /** Реплика ТАРС на консоль: typewriter или сразу. */
+  function print(text: string): void {
+    if (!text) return;
     if (typewriterCps > 0) {
       pending += text;
       // Раскладка — сразу с хвостом: в ближайшем кадре строка рисуется целиком и дальше только открывается.
@@ -620,11 +682,19 @@ export function createTars1TextPanel(
       // Ответ ТАРС многострочный: переводы строк сохраняем (#3296).
       const lines = plainReplyText(text);
       if (lines.length === 0) return;
+      const reply = lines.join("\n");
+      // Голос пришёл раньше ответа и уже напечатал тот же текст — второй строки не нужно.
+      if (echoKey(spokenTail()) === echoKey(reply)) {
+        echo.reset();
+        return;
+      }
+      print(echo.finish());
       if (pending.length > 0) {
         buffer.appendTars(pending);
         pending = "";
       }
-      buffer.pushBlock("reply", lines.join("\n"));
+      buffer.pushBlock("reply", reply);
+      echo.noteReply(reply);
       invalidateConsole(true);
       return;
     }
@@ -633,6 +703,11 @@ export function createTars1TextPanel(
     if (kind === "tars") {
       append(clean);
       return;
+    }
+    // Новая фраза оператора: начало прошлого ответа, сказанное вслух и придержанное, — на консоль, эхо забыто.
+    if (kind === "operator") {
+      print(echo.finish());
+      echo.reset();
     }
     // Фраза оператора — сразу: недопечатанный хвост ТАРС дописываем мгновенно.
     if (pending.length > 0) {
@@ -643,8 +718,17 @@ export function createTars1TextPanel(
     invalidateConsole(true);
   }
 
+  /** Реплика ТАРС после последней строки другого вида, вместе с недопечатанным хвостом. */
+  function spokenTail(): string {
+    const rows = buffer.lines;
+    let start = rows.length;
+    while (start > 0 && rows[start - 1].kind === "tars") start -= 1;
+    return rows.slice(start).map((row) => row.text).join(" ") + pending;
+  }
+
   function clear(): void {
     buffer.clear();
+    echo.reset();
     pending = "";
     streaming = false;
     invalidateConsole(true);
@@ -653,6 +737,11 @@ export function createTars1TextPanel(
   function setStreaming(value: boolean): void {
     // На картинку не влияет: признак «ТАРС ещё говорит» читает getStats().
     streaming = value;
+  }
+
+  function endReply(): void {
+    // Голос замолчал, сказав только начало ответа «≡», — это начало печатается строкой «>» (#3296).
+    print(echo.finish());
   }
 
   function getStats(): { lineCount: number; streaming: boolean; pending: number } {
@@ -667,6 +756,7 @@ export function createTars1TextPanel(
     for (const segment of segmentMeshes) (segment.material as THREE.Material).dispose();
     badgeMaterial.dispose();
     badgeTexture.dispose();
+    for (const dot of spinnerDots) (dot.material as THREE.Material).dispose();
     for (const row of consoleRows) {
       (row.mesh.material as THREE.Material).dispose();
       row.texture.dispose();
@@ -686,6 +776,7 @@ export function createTars1TextPanel(
     appendLine,
     clear,
     setStreaming,
+    endReply,
     setActivity,
     setInfo,
     tick,

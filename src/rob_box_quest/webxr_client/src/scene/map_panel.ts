@@ -366,6 +366,7 @@ export function createMapPanel(opts: MapPanelOptions): MapPanelHandle {
       ctx = canvas.getContext("2d");
       if (ctx) {
         texture = new THREE.CanvasTexture(canvas);
+        texture.name = "map-strip";
         texture.generateMipmaps = false;
         texture.minFilter = THREE.LinearFilter;
         texture.magFilter = THREE.LinearFilter;

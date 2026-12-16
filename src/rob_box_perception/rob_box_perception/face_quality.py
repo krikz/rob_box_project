@@ -8,8 +8,10 @@
 кропов в час; 05-06Z, светает - ``dark`` 1,8 и 1,6 тыс., ``blurry`` 4,4 и 5,6 тыс.: тот же кадр стал ярче порога
 яркости и отбит уже «резкостью». Какая у него резкость на самом деле, из журнала узнать было нельзя.
 
-Здесь - только измерение: что получили ворота у последнего годного кропа и у последнего отброшенного по каждой
-причине. Решение ворот не меняется. Модуль без ROS и без cv2: резкость считает тот, кто зовёт.
+Здесь - измерение: что получили ворота у последнего годного кропа и у последнего отброшенного по каждой причине.
+Решают ворота в ``FaceRecognizer``; кроп, отбитый резкостью и прошедший второй взгляд по «детали» (#5828 шаг 4,
+``face_recognition._second_look``), здесь - последний годный с отметкой (:meth:`CropSamples.rescue`). Модуль без
+ROS и без cv2: резкость считает тот, кто зовёт.
 """
 
 from __future__ import annotations
@@ -39,6 +41,8 @@ class CropSample:
     side_px: int
     detail: Optional[float] = None
     input_mean: Optional[float] = None
+    #: Кроп отбит резкостью, но прошёл второй взгляд по «детали» выровненного входа (#5828 шаг 4).
+    rescued: bool = False
 
 
 def judge(crop: Any, mean: float, contrast: float, min_mean: float, min_contrast: float, min_sharpness: float,
@@ -61,6 +65,8 @@ class CropSamples:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._last: Dict[str, Tuple[float, CropSample]] = {}
+        #: Сколько кропов, отбитых резкостью, прошли второй взгляд по «детали» (#5828 шаг 4).
+        self.rescued_total = 0
 
     def note(self, sample: CropSample) -> None:
         self._last[sample.reason or PASSED] = (self._clock(), sample)
@@ -72,6 +78,14 @@ class CropSamples:
         last = self._last.get(key)
         if last is not None and measured is not None:
             self._last[key] = (last[0], replace(last[1], detail=float(measured[0]), input_mean=float(measured[1])))
+
+    def rescue(self, key: str) -> None:
+        """Последний кроп отказа ``key`` прошёл второй взгляд: он теперь последний годный (с отметкой ``rescued``,
+        тот же момент), отказа этого вида в сводке больше нет; счётчик + 1."""
+        self.rescued_total += 1
+        last = self._last.pop(key, None)
+        if last is not None:
+            self._last[PASSED] = (last[0], replace(last[1], reason=None, rescued=True))
 
     def view(self) -> Dict[str, Tuple[float, CropSample]]:
         """Ключ (``ok`` или причина отказа) -> (сколько секунд назад, выборка)."""
@@ -88,7 +102,7 @@ def measure_detail(samples: CropSamples, key: str, aligned: Any,
 
 
 def _words(key: str, sample: CropSample) -> str:
-    head = 'годный' if key == PASSED else f'отказ {key}'
+    head = ('годный по детали' if sample.rescued else 'годный') if key == PASSED else f'отказ {key}'
     sharp = '' if sample.sharpness is None else f' резкость={sample.sharpness:.0f}'
     detail = '' if sample.detail is None else f' деталь={sample.detail:.1f} яркость_входа={sample.input_mean:.0f}'
     return f'{head} яркость={sample.mean:.0f} контраст={sample.contrast:.0f}{sharp}{detail} сторона={sample.side_px}px'

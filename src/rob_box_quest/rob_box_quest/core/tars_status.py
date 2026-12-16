@@ -12,6 +12,9 @@ llm и wake приходят latched-топиками dialog_node (Ш3б); по�
 Режим «наедине» (#5972): ``/avatar/alone_mode`` — защёлкнутая тема супервизора ``{"on", "until", "ts"}``
 (секунды unix платы Sound). Включён — в событии ``alone: true`` и ``alone_until_ms``; выключен или не слышали —
 ключей нет.
+
+У Личности свой режим «наедине» (``/dialog/alone_mode`` от dialog_node, та же форма): включён — в событии
+``personality_alone: true`` и ``personality_alone_until_ms``.
 """
 
 from __future__ import annotations
@@ -44,6 +47,16 @@ def format_tts(provider: Optional[str], voice: Optional[str]) -> Optional[str]:
     if not p:
         return None
     return f"{p} · {v}" if v else p
+
+
+def tars_voice(active_voice: Optional[str], operator_voice: Optional[str]) -> Optional[str]:
+    """Голос, которым говорит ТАРС: свой ``operator_voice`` (#5827), а без него — голос личности ``active_voice``.
+
+    ``operator_voice`` ``""`` — ТАРС своего голоса не выбирал, ``None`` — робот голоса агентов не различает; в обоих
+    случаях ТАРС говорит голосом личности. Строка «синтез» на ТАРС 1 — про ТАРС: 16.12 она показывала голос личности
+    (English_Jovialman), пока ТАРС говорил Russian_ReliableMan.
+    """
+    return _clean(operator_voice) or active_voice
 
 
 def format_llm(payload: Any) -> Optional[str]:
@@ -82,6 +95,8 @@ class TarsStatusAggregator:
         self._nearby_at: float = 0.0
         self._alone_until_ms: Optional[int] = None
         self._alone = False
+        self._personality_alone_until_ms: Optional[int] = None
+        self._personality_alone = False
         self._last_sent: Optional[dict[str, Any]] = None
         self._last_sent_at: float = 0.0
 
@@ -111,6 +126,13 @@ class TarsStatusAggregator:
         if parsed is None:
             return
         self._alone, self._alone_until_ms = parsed
+
+    def note_personality_alone(self, payload: Any) -> None:
+        """``/dialog/alone_mode``: режим «наедине» Личности, та же форма ``{on, until, ts}``."""
+        parsed = parse_alone_mode(payload)
+        if parsed is None:
+            return
+        self._personality_alone, self._personality_alone_until_ms = parsed
 
     def note_speaker(self, payload: Any, now: float) -> None:
         """``/voice/speaker/result``: узнанный по голосу человек.
@@ -155,6 +177,10 @@ class TarsStatusAggregator:
             snap["alone"] = True
             if self._alone_until_ms is not None:
                 snap["alone_until_ms"] = self._alone_until_ms
+        if self._personality_alone:
+            snap["personality_alone"] = True
+            if self._personality_alone_until_ms is not None:
+                snap["personality_alone_until_ms"] = self._personality_alone_until_ms
         return snap
 
     def _should_send(self, snap: dict[str, Any], now: float) -> bool:
@@ -218,6 +244,10 @@ class TarsStatusRelay:
     def on_alone_mode(self, msg: Any) -> None:
         """Колбэк ``/avatar/alone_mode`` (режим «наедине», #5972)."""
         self._agg.note_alone_mode(self._parse(msg))
+
+    def on_personality_alone(self, msg: Any) -> None:
+        """Колбэк ``/dialog/alone_mode`` (режим «наедине» Личности, #5972)."""
+        self._agg.note_personality_alone(self._parse(msg))
 
     def on_speaker_result(self, msg: Any) -> None:
         """Колбэк ``/voice/speaker/result`` (``SpeakerResult``, ADR-0150 PR-2)."""

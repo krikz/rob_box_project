@@ -239,6 +239,15 @@ DEFAULT_MAX_TOP_CLIP_FRAC = 0.05
 #: не пропускать явную мазню.
 DEFAULT_MIN_SHARPNESS = 50.0
 
+#: Второй взгляд ворот по «детали» выровненного входа сети (#5828 шаг 4, ``face_embedding.aligned_detail``): кроп,
+#: отбитый одной резкостью (лапласиан ниже ``DEFAULT_MIN_SHARPNESS``), годный, если «деталь» не ниже этого порога.
+#: Робот 15-16.12.2026 (сводка ``[лицо] кроп``, 711 минут): ночная сцена, отбитая резкостью (579 выборок), -
+#: «деталь» 3,2-3,6 - отказ остаётся; 6 из 9 дневных отказов у порога резкости (36-47) - «деталь» 5,7-49,4 -
+#: возвращаются; из 133 годных порог 5 отбил бы 5, но здесь он новых отказов не даёт - смотрит только отбитое.
+#: Опыт на ПК 15.12: «деталь» отделяет годный вектор от негодного с площадью под ROC 0,90, лапласиан - 0,58.
+#: 0 - второго взгляда нет (мера всё равно идёт в сводку).
+DEFAULT_MIN_DETAIL = 5.0
+
 #: Окно, внутри которого голосовое опознание считается относящимся к
 #: лицу в кадре (ADR-0123 §6 «в окне встречи»). Шире — и робот привяжет
 #: имя к тому, кто зашёл следом.
@@ -295,6 +304,8 @@ class FaceRecognizer:
             (variance-of-Laplacian); НЕ путать со слагаемым скоринга
             лучшего кадра трека в ``face_tracker`` (issue #2774, см.
             ``DEFAULT_MIN_SHARPNESS``).
+        min_detail: второй взгляд ворот по «детали» выровненного входа для кропа, отбитого резкостью (#5828,
+            ``DEFAULT_MIN_DETAIL``); 0 - второго взгляда нет.
         voice_merge_window_sec: окно слияния с голосом (ADR-0123 §6).
         voice_merge_min_frames / voice_merge_min_mouth_spread / voice_merge_confirmations: доказательство
             «говорит это лицо» (issue #4357, :mod:`face_voice_binding`).
@@ -321,6 +332,7 @@ class FaceRecognizer:
         min_crop_coverage: float = DEFAULT_MIN_CROP_COVERAGE,
         max_top_clip_frac: float = DEFAULT_MAX_TOP_CLIP_FRAC,
         min_sharpness: float = DEFAULT_MIN_SHARPNESS,
+        min_detail: float = DEFAULT_MIN_DETAIL,
         voice_merge_window_sec: float = DEFAULT_VOICE_MERGE_WINDOW_SEC,
         voice_merge_min_frames: int = fvb.DEFAULT_MIN_FRAMES,
         voice_merge_min_mouth_spread: float = fvb.DEFAULT_MIN_MOUTH_SPREAD,
@@ -341,6 +353,7 @@ class FaceRecognizer:
         self._min_crop_coverage = float(min_crop_coverage)
         self._max_top_clip_frac = float(max_top_clip_frac)
         self._min_sharpness = float(min_sharpness)
+        self._min_detail = float(min_detail)
         self._voice_merge_window_sec = float(voice_merge_window_sec)
         self._max_embeds_per_frame = max(1, int(max_embeds_per_frame))
         self._store_snapshots = bool(store_snapshots)
@@ -575,14 +588,15 @@ class FaceRecognizer:
                 snapshot_crops.append(None)
                 continue
 
-            reason = self._pixel_quality_reject_reason(snap)
             landmarks = detections[idx].get('landmarks')
+            # Кроп, отбитый одной резкостью, - второй взгляд по «детали» выровненного входа (#5828 шаг 4).
+            reason = _second_look(self._crop_samples, self._pixel_quality_reject_reason(snap), image, landmarks,
+                                  self._min_detail)
             if reason is not None:
                 # Ворота качества (issue #2749/#2774): кроп живой, но
                 # почти чёрный/плоский/смазанный — не эмбеддим и не
                 # кладём в снимок, трактуем как отсутствующий кроп (тот
                 # же путь, что и бюджетный/геометрический пропуск выше).
-                _rejected_detail(self._crop_samples, reason, image, landmarks)
                 self._reject_crop(reason)
                 embed_crops.append(None)
                 snapshot_crops.append(None)
@@ -1054,6 +1068,8 @@ class FaceRecognizer:
             # Issue #2774 — разбивка причин, тем же аргументом, что и
             # voice_merge_skip_* выше: «отклонено=N» не говорит, ПОЧЕМУ.
             'crop_rejected_by_reason': dict(self._crop_rejected_by_reason),
+            # Issue #5828 шаг 4 — отбитые резкостью, но годные по «детали» выровненного входа.
+            'crop_rescued_by_detail': self._crop_samples.rescued_total,
             # Issue #4544 — лица у края кадра, пропущенные по точкам (глаза в кадре).
             'crop_kept_by_landmarks': self._crop_kept_by_landmarks,
             # Измеренные яркость, контраст и резкость последнего годного и последнего отброшенного кропа.
@@ -1077,17 +1093,25 @@ def _passed_detail(samples: CropSamples, embed_crop: Any, snapshot_crop: Any) ->
     measure_detail(samples, PASSED, None if embed_crop is snapshot_crop else embed_crop, aligned_detail)
 
 
-def _rejected_detail(samples: CropSamples, reason: str, image: Any, landmarks: Any) -> None:
-    """Кроп отбит резкостью: какая «деталь» была у его выровненного входа - в выборку сводки (#5828). По этим
-    числам и выбирается порог новой меры: что ворота отбивают сейчас и было ли это размытием. Отказ по яркости и
-    контрасту не меряется (до резкости дело не дошло), без точек лица выравнивать нечем. Измерение кадр не роняет."""
+def _second_look(samples: CropSamples, reason: Optional[str], image: Any, landmarks: Any,
+                 min_detail: float) -> Optional[str]:
+    """Кроп, отбитый резкостью, - второй взгляд по «детали» его выровненного входа сети (#5828 шаг 4): «деталь» не
+    ниже ``min_detail`` - кроп годный (:meth:`CropSamples.rescue`: отметка в сводке и счётчик), иначе отказ
+    остаётся. Мера уходит в выборку сводки в любом случае. Отказ по яркости и контрасту не смотрится (до резкости
+    дело не дошло), без точек лица выравнивать нечем, ``min_detail`` 0 - второго взгляда нет. Битые точки лица кадр
+    не роняют: остаётся решение ворот. Спасённый кроп путь годного выравнивает заново (редко, кроп 112x112)."""
     if reason != 'blurry' or landmarks is None or align_face is None:
-        return
+        return reason
     try:
         aligned = align_face(image, landmarks)
     except Exception:  # noqa: BLE001 - битые точки лица: без меры, ворота уже решили
-        return
-    measure_detail(samples, reason, aligned, aligned_detail)
+        return reason
+    measured = None if aligned is None else aligned_detail(aligned)
+    samples.detail(reason, measured)
+    if min_detail <= 0 or measured is None or measured[0] < min_detail:
+        return reason
+    samples.rescue(reason)
+    return None
 
 
 def _json_with_track(raw: Any, track_id: int) -> Optional[str]:

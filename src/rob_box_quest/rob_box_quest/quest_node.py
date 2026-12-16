@@ -67,7 +67,7 @@ from rob_box_core.speech_segmentation import (
 from .core.nav_goal import NACK_EMERGENCY, NACK_NAV2_UNAVAILABLE, NavGoalRequest, pose_with_age  # noqa: E402
 from .core.safety import Watchdog
 from .core.service_watch import ServiceWatch
-from .core.tars_status import TarsStatusRelay  # noqa: E402
+from .core.tars_status import TarsStatusRelay, tars_voice  # noqa: E402
 from .core.waypoints import WaypointsRelay  # noqa: E402
 from .core.mind_feed import MindRelay  # noqa: E402
 from .core.mind_tasks import MindTasks  # noqa: E402
@@ -1932,8 +1932,9 @@ class QuestNode(Node):
         # issue #3253 Ш3 — служебная информация экрана ТАРС 1: DJ-режим/тема
         # и узнанный по голосу собеседник сводятся в событие tars_status
         # (core/tars_status.py); клиент кладёт его в tars1Panel.setInfo.
+        # «синтез» на ТАРС 1 — голос ТАРС: свой, если выбран, иначе голос личности (#5827).
         self._tars_status = TarsStatusRelay(
-            lambda: (self.bridge._active_provider, self.bridge._active_voice),
+            lambda: (self.bridge._active_provider, tars_voice(self.bridge._active_voice, self.bridge._operator_voice)),
             lambda event: self.ws_server.broadcast_json_event(event),
             lambda text: self.get_logger().debug(text),
         )
@@ -1960,6 +1961,10 @@ class QuestNode(Node):
         # #5972 — режим «наедине»: супервизор держит защёлкнутую тему {on, until, ts}; шлем пишет его в строке ТАРС 1.
         self._alone_mode_sub = self.create_subscription(
             String, "/avatar/alone_mode", self._tars_status.on_alone_mode, _tars_latched
+        )
+        # У Личности свой режим «наедине» (dialog_node, та же форма) — шлем пишет его в строке «рядом» на ТАРС 1.
+        self._personality_alone_sub = self.create_subscription(
+            String, "/dialog/alone_mode", self._tars_status.on_personality_alone, _tars_latched
         )
         self._tars_status_timer = self.create_timer(1.0, self._tars_status.on_timer)
         # issue #5698 — сохранённые точки навигации на карте мостика: реестр активной карты приходит

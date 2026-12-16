@@ -7,8 +7,9 @@
 LLM): разбор - :func:`command` (фраза ЦЕЛИКОМ из просьбы и служебных слов, ``knowledge.ALONE_ON``/``ALONE_OFF``),
 исполнение - :func:`apply`, фраза кода - ``knowledge.ALONE_PHRASES``.
 
-Слово вызова в режиме снимает хост канала, а не ядро: у ТАРС фразы шлема маршрутизирует stt_node робота, он читает
-защёлкнутую тему режима, которую ставит супервизор по кадру этой сессии. Чистый модуль: часы - у сессии.
+Слово вызова в режиме снимает: у Личности - ``address.decide_in_session`` ядра (фраза микрофона робота без вейка в
+живом кадре - ход, :func:`open_at`), у ТАРС - stt_node робота: фразы шлема он маршрутизирует по защёлкнутой теме
+режима, которую ставит супервизор по кадру этой сессии. Чистый модуль: часы - у сессии.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from __future__ import annotations
 from typing import Optional
 
 from rob_box_dialog import knowledge as kn
-from rob_box_dialog.session import Session, SessionSnapshot
+from rob_box_dialog.session import SceneFrame, Session, SessionSnapshot
 from rob_box_dialog.words import name_tokens
 
 
@@ -35,11 +36,15 @@ def asked(text: str, words: kn.RepeatWords) -> bool:
     return found
 
 
+def open_at(frame: Optional[SceneFrame], now: Optional[float] = None) -> bool:
+    """Кадр «наедине» есть и (если даны часы) его срок на ``now`` не вышел."""
+    return frame is not None and (now is None or frame.ttl_until is None or frame.ttl_until > now)
+
+
 def active(snapshot: SessionSnapshot, now: Optional[float] = None) -> bool:
     """Режим включён: в сессии есть кадр «наедине» и (если даны часы) его срок не вышел. Хост ТАРС ``Session.expire``
     не зовёт - срок проверяется здесь, по часам сессии."""
-    frame = snapshot.top(kn.ALONE_SCENE)
-    return frame is not None and (now is None or frame.ttl_until is None or frame.ttl_until > now)
+    return open_at(snapshot.top(kn.ALONE_SCENE), now)
 
 
 def until(snapshot: SessionSnapshot, now: Optional[float] = None) -> Optional[float]:
@@ -73,4 +78,4 @@ def touch(session: Session) -> None:
         session.pop_scene(kn.ALONE_SCENE)
 
 
-__all__ = ["active", "apply", "asked", "command", "touch", "until"]
+__all__ = ["active", "apply", "asked", "command", "open_at", "touch", "until"]

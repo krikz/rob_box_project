@@ -179,6 +179,57 @@ describe("TextureUploadScheduler", () => {
       pending: 0
     });
   });
+
+  it("takeSources: заливки по имени текстуры за окно, потом с нуля (#5977)", () => {
+    const scheduler = new TextureUploadScheduler({ maxBytesPerFrame: 10_000 });
+    const renderer = fakeRenderer();
+    const video = textureOfSize(10, 10);
+    video.name = "video";
+    const row = textureOfSize(10, 10);
+    row.name = "tars1-row";
+    const unnamed = textureOfSize(10, 10);
+    const skipped = textureOfSize(10, 10);
+    skipped.name = "skipped";
+    scheduler.request(video, 400);
+    scheduler.request(row, 100);
+    scheduler.request(unnamed, 50);
+    // Подготовка сказала «заливать нечего» — заливки не было, источник не считается.
+    scheduler.request(skipped, 50, () => false);
+    scheduler.flush(renderer);
+    scheduler.request(video, 400);
+    scheduler.flush(renderer);
+
+    expect(scheduler.takeSources()).toEqual([
+      { name: "video", uploads: 2, bytes: 800 },
+      { name: "tars1-row", uploads: 1, bytes: 100 },
+      { name: "?", uploads: 1, bytes: 50 }
+    ]);
+    expect(scheduler.takeSources()).toEqual([]);
+  });
+
+  it("takeFlushTiming: время flush с заливками и медленные кадры за окно, потом с нуля (#5977)", () => {
+    let clock = 0;
+    const scheduler = new TextureUploadScheduler({ maxBytesPerFrame: 10_000, now: () => clock });
+    const costs = new Map<THREE.Texture, number>();
+    const renderer = {
+      initTexture: (texture: THREE.Texture) => {
+        clock += costs.get(texture) ?? 0;
+      }
+    };
+    const slow = textureOfSize(10, 10);
+    costs.set(slow, 6);
+    const quick = textureOfSize(10, 10);
+    costs.set(quick, 1);
+    scheduler.request(slow, 400);
+    scheduler.flush(renderer); // 6 мс — дольше SLOW_FLUSH_MS
+    scheduler.request(quick, 100);
+    scheduler.flush(renderer); // 1 мс
+    clock += 50;
+    scheduler.flush(renderer); // заливать нечего — не считается
+
+    expect(scheduler.takeFlushTiming()).toEqual({ maxMs: 6, totalMs: 7, slow: 1 });
+    expect(scheduler.takeFlushTiming()).toEqual({ maxMs: 0, totalMs: 0, slow: 0 });
+  });
 });
 
 describe("markTextureDirty / requestTextureUpload", () => {
@@ -523,5 +574,29 @@ describe("сторож #5539: needsUpdate текстур — только чер
     expect(hits("    e.texture.needsUpdate = true;")).toBe(true);
     expect(hits("    mapMaterial.needsUpdate = true;")).toBe(false);
     expect(hits("    this.positionAttr.needsUpdate = true;")).toBe(false);
+  });
+});
+
+describe("сторож #5977: у текстур мостика есть имя", () => {
+  it("за созданием текстуры в следующих двух строках стоит `.name =`", () => {
+    const creation = /new THREE\.(CanvasTexture|DataTexture|VideoTexture|Texture)\(/;
+    const missing: string[] = [];
+    const files = [
+      ...GUARDED_DIRS.flatMap((dir) => listSources(join(SOURCE_ROOT, dir))),
+      join(SOURCE_ROOT, "main.ts")
+    ];
+    for (const file of files) {
+      const rel = relative(SOURCE_ROOT, file);
+      const lines = readFileSync(file, "utf-8").split("\n");
+      lines.forEach((line, index) => {
+        if (!creation.test(line.replace(/\/\/.*$/, ""))) return;
+        const next = lines.slice(index + 1, index + 3).join("\n");
+        if (!/\.name\s*=/.test(next)) missing.push(`${rel}:${index + 1}: ${line.trim()}`);
+      });
+    }
+    expect(
+      missing,
+      'назови текстуру (texture.name = "панель"): по имени журнал клиента показывает, кто заливает в окна долгих кадров (#5977)'
+    ).toEqual([]);
   });
 });

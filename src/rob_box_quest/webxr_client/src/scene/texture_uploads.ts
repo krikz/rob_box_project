@@ -57,9 +57,33 @@ export interface TextureUploadStats {
   pending: number;
 }
 
+/** Заливки одного источника за окно (`TextureUploadScheduler.takeSources`). */
+export interface UploadSourceCount {
+  /** `texture.name` — панель, которой принадлежит текстура; безымянная — «?». */
+  name: string;
+  uploads: number;
+  /** Байт (оценка, как в `bytes` сводки). */
+  bytes: number;
+}
+
+/** Время заливок за окно (`TextureUploadScheduler.takeFlushTiming`): сколько кадр тратит на `flush`. */
+export interface FlushTiming {
+  /** Самый долгий `flush` с заливками, мс. */
+  maxMs: number;
+  /** Сумма времени `flush` с заливками, мс. */
+  totalMs: number;
+  /** Кадров, в которых `flush` шёл дольше `SLOW_FLUSH_MS`. */
+  slow: number;
+}
+
+/** Заливка дольше этого — заметная доля кадра 90 Гц (11,1 мс). */
+export const SLOW_FLUSH_MS = 4;
+
 export interface TextureUploadSchedulerOptions {
   /** Бюджет заливки на кадр, байт. По умолчанию `DEFAULT_UPLOAD_BUDGET_BYTES`. */
   maxBytesPerFrame?: number;
+  /** Часы для замера заливок, мс. По умолчанию `performance.now`. */
+  now?: () => number;
 }
 
 /**
@@ -91,9 +115,15 @@ export class TextureUploadScheduler {
   private totalBytes = 0;
   private framesWithUploads = 0;
   private worstFrameBytes = 0;
+  /** Заливки по источникам с прошлого `takeSources` (#5977: что именно заливается в окна долгих кадров). */
+  private readonly sources = new Map<string, UploadSourceCount>();
+  /** Время `flush` с прошлого `takeFlushTiming` (#5977: сколько стоят заливки кадру). */
+  private timing: FlushTiming = { maxMs: 0, totalMs: 0, slow: 0 };
+  private readonly now: () => number;
 
   constructor(opts: TextureUploadSchedulerOptions = {}) {
     this.maxBytesPerFrame = Math.max(1, opts.maxBytesPerFrame ?? DEFAULT_UPLOAD_BUDGET_BYTES);
+    this.now = opts.now ?? (() => performance.now());
   }
 
   /**
@@ -120,6 +150,8 @@ export class TextureUploadScheduler {
    * Залить накопленное. Зовётся один раз за кадр, ДО `renderer.render()`.
    */
   flush(renderer: UploadRenderer): UploadFlushResult {
+    if (this.queue.size === 0) return { uploaded: 0, bytes: 0, pending: 0 };
+    const started = this.now();
     let uploaded = 0;
     let bytes = 0;
     for (const item of [...this.queue.values()]) {
@@ -132,19 +164,53 @@ export class TextureUploadScheduler {
       renderer.initTexture(item.texture);
       uploaded += 1;
       // После prepare источник мог смениться (кадр другого размера).
-      bytes += item.prepare !== null ? textureBytes(item.texture) || item.bytes : item.bytes;
+      const itemBytes = item.prepare !== null ? textureBytes(item.texture) || item.bytes : item.bytes;
+      bytes += itemBytes;
+      this.countSource(item.texture.name, itemBytes);
     }
     if (uploaded > 0) {
       this.totalUploaded += uploaded;
       this.totalBytes += bytes;
       this.framesWithUploads += 1;
       this.worstFrameBytes = Math.max(this.worstFrameBytes, bytes);
+      this.noteFlushTime(this.now() - started);
     }
     return { uploaded, bytes, pending: this.queue.size };
   }
 
   pendingCount(): number {
     return this.queue.size;
+  }
+
+  /** Заливки по источникам с прошлого вызова — больше заливок раньше; счётчики начинаются заново. */
+  takeSources(): UploadSourceCount[] {
+    const rows = [...this.sources.values()].sort((a, b) => b.uploads - a.uploads || b.bytes - a.bytes);
+    this.sources.clear();
+    return rows;
+  }
+
+  /** Время заливок с прошлого вызова; счётчики начинаются заново. */
+  takeFlushTiming(): FlushTiming {
+    const timing = this.timing;
+    this.timing = { maxMs: 0, totalMs: 0, slow: 0 };
+    return timing;
+  }
+
+  private noteFlushTime(spentMs: number): void {
+    this.timing.maxMs = Math.max(this.timing.maxMs, spentMs);
+    this.timing.totalMs += spentMs;
+    if (spentMs > SLOW_FLUSH_MS) this.timing.slow += 1;
+  }
+
+  private countSource(name: string, bytes: number): void {
+    const key = name || "?";
+    const row = this.sources.get(key);
+    if (row) {
+      row.uploads += 1;
+      row.bytes += bytes;
+      return;
+    }
+    this.sources.set(key, { name: key, uploads: 1, bytes });
   }
 
   stats(): TextureUploadStats {
