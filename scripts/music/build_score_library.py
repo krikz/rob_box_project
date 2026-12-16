@@ -53,7 +53,8 @@ LIBRARY_FILE = "LIBRARY.json"
 #: Версия — дата сборки и номер за день. Без «-<hex>» в конце: такой тег cleanup_registry.sh --keep счёл бы
 #: SHA-версией образа и удалил бы при ротации (docker/build/scripts/cleanup_registry.sh, sha_re).
 VERSION_RE = re.compile(r"\d{4}\.\d{2}\.\d{2}\.\d+")
-CLEANUP_SHA_RE = re.compile(r"^(.*)-([0-9a-f]{7,40})$")  # копия sha_re из cleanup_registry.sh — для теста
+# копия sha_re из cleanup_registry.sh — для теста
+CLEANUP_SHA_RE = re.compile(r"^(.*)-([0-9a-f]{7,40})(-(?:amd64|arm64))?$")
 REPOSITORY = "krikz/rob_box_resources"
 ROBOT_REGISTRY = "http://192.168.2.122:5000"
 PUSH_REGISTRY = "http://localhost:5000"
