@@ -3,9 +3,9 @@
 # supercollider тега здесь нет: compose берёт supercollider-${IMAGE_TAG} (манифест: image_versions: false).
 # PERCEPTION_TAG — для sensor-bridge (profile sensors); образ perception собирает Main-сборка.
 
-VOICE_ASSISTANT_TAG=dev-ec70d04
-TELEGRAM_BOT_TAG=dev-ec70d04
-SUPERVISOR_TAG=dev-ec70d04
-QUEST_TAG=dev-ec70d04
+VOICE_ASSISTANT_TAG=dev-dc54435
+TELEGRAM_BOT_TAG=dev-dc54435
+SUPERVISOR_TAG=dev-dc54435
+QUEST_TAG=dev-dc54435
 # ↓ пишет Main-сборка (perception), ↑ — Sound-сборка. Строка-разделитель: их параллельные коммиты (Build All) правят этот файл без конфликта rebase.
 PERCEPTION_TAG=dev-dc54435
