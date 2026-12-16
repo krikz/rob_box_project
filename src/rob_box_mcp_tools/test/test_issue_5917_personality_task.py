@@ -143,3 +143,61 @@ def test_the_description_says_the_personality_speaks_for_itself():
     assert "без твоего имени" in task_param.description
     for name in ("ТАРС", "РОББОКС"):
         assert name not in made.description and name not in task_param.description
+
+
+# --- уточнение к отправленному заданию (amend): стенд 16.12.2026 - пять «да, отправляй» за сеанс -----------------------
+
+
+class _Clock:
+    def __init__(self, now=100.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def timed(tool):
+    tool._clock = _Clock()
+    return tool
+
+
+def test_an_amendment_after_a_sent_task_goes_at_once_without_a_question(timed):
+    assert timed.execute(task=TASK, confirm=True).success
+    timed._clock.now += 600
+    result = timed.execute(task="Пусть ещё похвастается хвостом в каждом кабинете.", amend=True)
+    assert result.success and result.data["amend"] is True
+    sent = timed.publisher.sent[-1]
+    assert sent.text == pt.AMEND_PREFIX + "Пусть ещё похвастается хвостом в каждом кабинете." and sent.source == "operator"
+    assert result.data["summary"] == "Отправил личности уточнение к заданию (49 знаков)."
+
+
+@pytest.mark.parametrize("before", [None, "long ago"])
+def test_without_a_recent_task_an_amendment_is_a_draft_with_the_question(timed, before):
+    if before:
+        timed.execute(task=TASK, confirm=True)
+        timed._clock.now += pt.AMEND_WINDOW_S + 1
+    sent_before = len(timed.publisher.sent)
+    result = timed.execute(task="Пусть ещё споёт.", amend=True)
+    assert not result.success and result.data["reason"] == pt.NEEDS_CONFIRMATION
+    assert len(timed.publisher.sent) == sent_before
+
+
+def test_a_long_amendment_is_a_new_task_draft(timed):
+    timed.execute(task=TASK, confirm=True)
+    result = timed.execute(task="я" * (pt.AMEND_MAX + 1), amend=True)
+    assert not result.success and result.data["reason"] == pt.NEEDS_CONFIRMATION
+
+
+def test_an_amendment_does_not_extend_its_own_window(timed):
+    """Окно уточнений считается от задания целиком: цепочка уточнений не держит его вечно."""
+    timed.execute(task=TASK, confirm=True)
+    timed._clock.now += pt.AMEND_WINDOW_S - 10
+    assert timed.execute(task="Добавь шутку.", amend=True).success
+    timed._clock.now += 20
+    assert not timed.execute(task="И ещё одну.", amend=True).success
+
+
+def test_amend_as_a_string_from_the_transport_counts(timed):
+    timed.execute(task=TASK, confirm=True)
+    assert timed.execute(task="Добавь шутку.", amend="true").success
