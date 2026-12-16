@@ -6,7 +6,8 @@
 
 Кадр детекций — события с одним ``stamp``: детектор публикует детекции кадра подряд. Кадр уходит шлему, когда пришло
 событие со следующим ``stamp`` или по таймеру узла через :data:`FRAME_LINGER_S` после последнего события; не чаще
-:data:`MIN_PERIOD_S` (5 Гц). После :data:`SILENCE_S` без событий уходит один пустой кадр — шлем гасит рамки. События
+:data:`MIN_PERIOD_S` (5 Гц). Детектор сказал «в кадре никого» (``/vision/frame_clear``, реальный пустой кадр) — пустой
+кадр уходит сразу, рамки гаснут; на случай тишины без этого сигнала — пустой кадр после :data:`SILENCE_S`. События
 ``stub`` (заглушка без кадра) и без рамки (``scene``) не рисуются.
 
 Формат — контракт ``person_detections`` (meta-quest-api.md §4), MessagePack
@@ -111,6 +112,13 @@ class DetectionFrames:
             if detection is not None:
                 self._pending.append(detection)
 
+    def on_clear(self, _msg: Any = None) -> None:
+        """Колбэк ``/vision/frame_clear``: в реальном кадре никого — рамки гаснут сразу, а не через :data:`SILENCE_S`."""
+        self._pending, self._stamp = [], None
+        self._last_event_at = self._clock()
+        if self._shown:
+            self._send([])
+
     def tick(self) -> None:
         """Таймер узла: кадр без продолжения — шлему; долгая тишина — пустой кадр."""
         if self._last_event_at is None:
@@ -137,6 +145,24 @@ class DetectionFrames:
 
 #: Очередь подписки: как у издателя (``vision_hailo_node``, depth 10, reliable, volatile).
 VISION_EVENTS_DEPTH = 10
+#: Служебный ключ спроса: подписка на «пустой кадр» живёт, пока смотрят рамки (``detections_demand``).
+FRAME_CLEAR_DEMAND = "person_detections:frame_clear"
+
+
+def detections_demand(has_demand: Callable[[str], bool]) -> Callable[[str], bool]:
+    """Спрос для ``DemandDrivenSubscriptions``: «пустой кадр» нужен, пока смотрят поток рамок."""
+
+    def demand(ui_name: str) -> bool:
+        return has_demand("person_detections" if ui_name == FRAME_CLEAR_DEMAND else ui_name)
+
+    return demand
+
+
+def subscribe_frame_clear(node: Any, callback: Callable[[Any], None]) -> Any:
+    """Подписка на «в кадре никого» детектора (``std_msgs/String`` JSON; содержимое не нужно — важен сам факт)."""
+    from std_msgs.msg import String  # noqa: PLC0415
+
+    return node.create_subscription(String, "/vision/frame_clear", callback, VISION_EVENTS_DEPTH)
 
 
 def subscribe_vision_events(node: Any, callback: Callable[[Any], None]) -> Any:

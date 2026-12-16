@@ -96,3 +96,24 @@ def test_subscription_names_the_topic_for_the_gateway_whitelist() -> None:
     import inspect
 
     assert '"/vision/hailo/events"' in inspect.getsource(det.subscribe_vision_events)
+
+
+def test_frame_clear_switches_boxes_off_at_once() -> None:
+    frames, sent, clock = make()
+    frames.on_event(event(sec=1))
+    clock.now += det.FRAME_LINGER_S
+    frames.tick()
+    assert len(sent[-1]["detections"]) == 1
+    clock.now += 0.05
+    frames.on_clear()
+    assert sent[-1]["detections"] == []
+    frames.on_clear()
+    assert len(sent) == 2, "повтор «никого» без рамок на экране — без кадра"
+
+
+def test_frame_clear_demand_follows_the_boxes_stream() -> None:
+    asked = []
+    demand = det.detections_demand(lambda name: asked.append(name) or name == "person_detections")
+    assert demand(det.FRAME_CLEAR_DEMAND) is True
+    assert demand("nav_path") is False
+    assert asked == ["person_detections", "nav_path"]

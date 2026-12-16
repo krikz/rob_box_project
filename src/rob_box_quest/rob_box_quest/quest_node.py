@@ -121,7 +121,13 @@ from .streams.voice_picker import (
 )
 from .streams.wifi import read_wifi_rssi
 from .faces_relay import FacesRelay  # noqa: E402
-from .streams.detections import DetectionFrames, subscribe_vision_events  # noqa: E402
+from .streams.detections import (  # noqa: E402
+    FRAME_CLEAR_DEMAND,
+    DetectionFrames,
+    detections_demand,
+    subscribe_frame_clear,
+    subscribe_vision_events,
+)
 
 #: Таймер кадров рамок (#6037): кадр без продолжения и пустой кадр после тишины.
 DETECTIONS_TICK_S = 0.1
@@ -2209,6 +2215,8 @@ class QuestNode(Node):
             "camera_oak_depth": _camera_oak_depth_sub,
             "nav_path": _nav_path_sub,
             "person_detections": lambda: subscribe_vision_events(self, self._detections.on_event),
+            # Служебная: «в кадре никого» детектора — рамки гаснут сразу; держится, пока смотрят рамки.
+            FRAME_CLEAR_DEMAND: lambda: subscribe_frame_clear(self, self._detections.on_clear),
             "costmap_local": lambda: self.create_subscription(
                 OccupancyGrid, "/local_costmap/costmap", self._local_nav.on_costmap, _RE
             ),
@@ -2344,7 +2352,7 @@ class QuestNode(Node):
             )
         )
         self._camera_subs = DemandDrivenSubscriptions(
-            self, self._camera_factories, local_layers_demand(self.ws_server.has_subscribers)
+            self, self._camera_factories, detections_demand(local_layers_demand(self.ws_server.has_subscribers))
         )
         self._camera_demand_timer = self.create_timer(1.0, self._camera_subs.tick)
         if log_pin:
