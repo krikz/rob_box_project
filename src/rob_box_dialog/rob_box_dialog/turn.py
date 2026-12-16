@@ -586,11 +586,25 @@ def speaks_aloud(snapshot: SessionSnapshot) -> bool:
     return agent_spec(snapshot.agent).sink == Sink.SPEAKERS and snapshot.top("Silence") is None
 
 
+#: Голосовые выходы агентов: реплика звучит динамиками (Личность) или в шлеме оператора (ТАРС). Текстовый канал (чат
+#: Telegram, ``sink=None``) сюда не входит: его молчание после чтения ловит :func:`read_owed`.
+VOICE_SINKS = (Sink.SPEAKERS, Sink.HEADSET)
+
+
+def answers_by_voice(snapshot: SessionSnapshot) -> bool:
+    """Агент отвечает голосом (динамики или шлем) и не тишина: голый ответ лицом такому агенту - молчание.
+
+    Шлем - с rob_box_project#5917: сеанс владельца 16.12.2026 12:20-12:23Z, на «у на экране ничего нет», «тарс»,
+    «давай добавим спецэффекты» ТАРС отвечал одной анимацией лица робота - пять ходов без слов (``no_speech``), в шлеме
+    тишина. Лицо робота оператор в шлеме может и не видеть."""
+    return agent_spec(snapshot.agent).sink in VOICE_SINKS and snapshot.top("Silence") is None
+
+
 def words_owed(snapshot: SessionSnapshot, text: str, cmd: Command, wake_words: Optional[Sequence[str]] = None) -> bool:
-    """Команда модели не слышна, а человек ждёт слов: :func:`speaks_aloud` (и при подхвате бэклога), и
-    сама команда без слов (``tools_view.needs_words``: голая анимация, которую словами не просили). ``wake_words`` -
-    таблица вейков хода: ей снимают вейк перед разбором просьбы о тишине (#5105)."""
-    return speaks_aloud(snapshot) and needs_words(text, cmd, wake_words)
+    """Команда модели не слышна, а человек ждёт слов: :func:`answers_by_voice` (Личность, в том числе при подхвате
+    бэклога, и оператор в шлеме), и сама команда без слов (``tools_view.needs_words``: голая анимация, которую словами
+    не просили). ``wake_words`` - таблица вейков хода: ей снимают вейк перед разбором просьбы о тишине (#5105)."""
+    return answers_by_voice(snapshot) and needs_words(text, cmd, wake_words)
 
 
 def read_owed(snapshot: SessionSnapshot, turn: "_Turn", cmd: Command) -> bool:
