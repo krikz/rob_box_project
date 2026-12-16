@@ -220,3 +220,15 @@ def test_bridge_without_faces_answers_unavailable() -> None:
     asyncio.run(json_cmd_face_photo(server, "ws1", None, {"cmd": "face_photo", "person_id": 7}))
     reasons = [(body["type"], body["reason"]) for _, body in server.sent]
     assert reasons == [("face_list", "unavailable"), ("face_photo", "unavailable")]
+
+
+def test_node_hands_faces_relay_to_the_server_bridge() -> None:
+    """Мост сервера — QuestBridge, не узел: обработчики face_* ищут ``server.bridge.faces`` (консоль площадки 16.12 18:41Z
+    отвечала «unavailable», пока узел держал FacesRelay только у себя)."""
+    from pathlib import Path
+
+    # Текстом: узел без ROS-сообщений не импортируется.
+    source = (Path(fr.__file__).parent / "quest_node.py").read_text(encoding="utf-8")
+    assert "self.faces = FacesRelay(self)" in source
+    assert "self.bridge.faces = self.faces" in source
+    assert source.index("self.bridge.faces = self.faces") > source.index("self.ws_server.bridge = self.bridge")
