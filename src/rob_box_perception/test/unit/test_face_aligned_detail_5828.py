@@ -266,6 +266,17 @@ def test_line_stays_as_it_was_for_a_crop_without_detail():
         '[лицо] кроп: отказ blurry яркость=24 контраст=31 резкость=12 деталь=0.0 яркость_входа=128 сторона=342px')
 
 
+
+def test_rescue_moves_the_last_rejected_sample_to_the_good_one_with_a_mark():
+    """``CropSamples.rescue``: последний отбитый резкостью - теперь последний годный, тот же момент, отказа в сводке нет."""
+    clock = iter([10.0, 12.0]).__next__
+    samples = quality.CropSamples(clock=clock)
+    samples.note(quality.CropSample('blurry', 125.0, 160.0, 43.0, 166))
+    samples.rescue('blurry')
+    view = samples.view()
+    assert set(view) == {'ok'} and view['ok'][1].rescued and view['ok'][1].reason is None and view['ok'][0] == 2.0
+    assert samples.rescued_total == 1
+
 # ============================================================================
 # 3. FaceRecognizer: когда мера считается; решение ворот от неё не зависит
 # ============================================================================
@@ -306,7 +317,7 @@ class _Probe:
     """Подмены модуля узнавания: что ворота «измерили», чем выровняли и что отдали мере."""
 
     def __init__(self, monkeypatch, mean: float, contrast: float, sharp: float, detail: Any = (6.9, 34.0),
-                 align: Any = 'ok') -> None:
+                 align: Any = 'ok', **recognizer: Any) -> None:
         self.aligned_calls: List[Any] = []
         self.measured: List[Any] = []
         monkeypatch.setattr(face_recognition_mod, 'crop_brightness_contrast', lambda crop: (mean, contrast))
@@ -314,7 +325,7 @@ class _Probe:
         monkeypatch.setattr(face_recognition_mod, 'aligned_detail', self._measure(detail))
         monkeypatch.setattr(face_recognition_mod, 'align_face', None if align is None else self._align(align))
         self.embedder = _Embedder()
-        self.recognizer = FaceRecognizer(embedder=self.embedder, store=_Store())
+        self.recognizer = FaceRecognizer(embedder=self.embedder, store=_Store(), **recognizer)
 
     def _measure(self, detail: Any):
         def measure(aligned: Any) -> Any:
@@ -359,11 +370,11 @@ def test_good_crop_whose_alignment_failed_has_no_detail(monkeypatch):
     assert samples['ok'].detail is None and probe.measured == []
 
 
-def test_crop_rejected_as_blurry_is_aligned_only_to_be_measured(monkeypatch):
-    """Главное для выбора порога: какая «деталь» у кропов, которые ворота отбивают сейчас. В сеть такой кроп не идёт."""
-    probe = _Probe(monkeypatch, 24.0, 69.0, 49.3, detail=(6.86, 33.6))
+def test_crop_rejected_as_blurry_with_little_detail_stays_rejected_and_measured(monkeypatch):
+    """Ночная сцена робота 16.12: резкость 12, «деталь» 3,4 - отказ остаётся, мера в сводке. В сеть кроп не идёт."""
+    probe = _Probe(monkeypatch, 22.0, 52.0, 12.0, detail=(3.4, 27.0))
     samples = probe.run()
-    assert set(samples) == {'blurry'} and (samples['blurry'].detail, samples['blurry'].input_mean) == (6.86, 33.6)
+    assert set(samples) == {'blurry'} and (samples['blurry'].detail, samples['blurry'].input_mean) == (3.4, 27.0)
     assert probe.measured == [ALIGNED] and probe.embedder.seen == []
     stats = probe.recognizer.stats()
     assert stats['crop_rejected_by_reason']['blurry'] == 1 and stats['crop_rejected_total'] == 1
@@ -408,11 +419,36 @@ def test_measure_that_could_not_be_taken_leaves_the_sample_without_detail(monkey
     assert probe.run()['ok'].detail is None and len(probe.measured) == 1
 
 
-@pytest.mark.parametrize('sharp,detail,reason', [(60.0, 0.01, 'ok'), (40.0, 500.0, 'blurry')])
-def test_the_gates_still_decide_by_sharpness_alone(monkeypatch, sharp, detail, reason):
-    """Только измерение: кроп с резкостью выше порога и почти без «детали» проходит, с резкостью ниже порога и
-    огромной «деталью» - отбит. Порог по новой мере - отдельной правкой, после чисел с робота."""
+@pytest.mark.parametrize('sharp,detail,reason', [
+    (60.0, 0.01, 'ok'),     # резкость выше порога: второго взгляда нет - и новых отказов нет
+    (43.0, 49.4, 'ok'),     # робот 15.12 12:19Z: резкость 43 у порога, «деталь» 49,4 - годный по детали
+    (40.0, 5.0, 'ok'),      # порог включительно
+    (40.0, 4.99, 'blurry'),
+    (12.0, 3.4, 'blurry'),  # ночная сцена 16.12: обе меры низкие
+])
+def test_second_look_by_detail_rescues_only_what_the_laplacian_rejected(monkeypatch, sharp, detail, reason):
+    """#5828 шаг 4: кроп, отбитый одной резкостью, годный, если «деталь» выровненного входа не ниже 5; кроп,
+    прошедший резкость, «деталью» не отбивается."""
     probe = _Probe(monkeypatch, 131.0, 182.0, sharp, detail=(detail, 120.0))
     samples = probe.run()
     assert set(samples) == {reason} and samples[reason].detail == detail
     assert len(probe.embedder.seen) == (1 if reason == 'ok' else 0)
+
+
+def test_rescued_crop_goes_to_the_network_with_a_mark_and_a_count_not_as_a_rejection(monkeypatch):
+    probe = _Probe(monkeypatch, 125.0, 160.0, 43.0, detail=(49.4, 67.0))
+    samples = probe.run()
+    stats = probe.recognizer.stats()
+    assert samples['ok'].rescued and samples['ok'].reason is None
+    assert stats['crop_rescued_by_detail'] == 1
+    assert stats['crop_rejected_total'] == 0 and stats['crop_rejected_by_reason'].get('blurry', 0) == 0
+    assert probe.embedder.seen == [ALIGNED]
+    line = quality.samples_line(probe.recognizer.stats()['crop_samples'], 60.0)
+    assert line.startswith('[лицо] кроп: годный по детали яркость=125 контраст=160 резкость=43 деталь=49.4')
+
+
+def test_zero_min_detail_turns_the_second_look_off_but_still_measures(monkeypatch):
+    probe = _Probe(monkeypatch, 125.0, 160.0, 43.0, detail=(49.4, 67.0), min_detail=0.0)
+    samples = probe.run()
+    assert set(samples) == {'blurry'} and samples['blurry'].detail == 49.4 and probe.embedder.seen == []
+    assert probe.recognizer.stats()['crop_rescued_by_detail'] == 0
