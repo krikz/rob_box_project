@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -127,3 +128,35 @@ def test_verdict():
 def test_main_requires_command():
     with pytest.raises(SystemExit):
         gate.main([])
+
+
+def test_ssh_timeout_is_a_code_not_an_exception(monkeypatch):
+    def hanging_tool(arguments, timeout=60, stdin_text=None):
+        raise subprocess.TimeoutExpired(arguments, timeout)
+
+    monkeypatch.setattr(gate, "run_tool", hanging_tool)
+    code, out, err = gate.ssh("main", "true", timeout=60)
+    assert code == gate.SSH_TIMEOUT_CODE
+    assert out == ""
+    assert err == "ssh ros2@10.1.1.10: нет ответа за 60 с"
+
+
+def test_check_boards_reports_every_board_when_one_hangs(monkeypatch, capsys):
+    answer = (
+        "@@ lock\n@@ ps\nvoice-assistant|Up 2 minutes (healthy)\n"
+        "@@ df\n/dev/mmcblk0p2  114G   34G   76G  32% /\n"
+    )
+
+    def tool(arguments, timeout=60, stdin_text=None):
+        if "ros2@10.1.1.12" in arguments:
+            raise subprocess.TimeoutExpired(arguments, timeout)
+        return 0, answer, ""
+
+    monkeypatch.setattr(gate, "run_tool", tool)
+    problems = []
+    gate.check_boards(problems)
+    printed = capsys.readouterr().out
+    assert problems == ["sound: плата не ответила (код 124)"]
+    assert "main: контейнеров 1, healthy 1" in printed
+    assert "vision: контейнеров 1, healthy 1" in printed
+    assert "sound: код 124: ssh ros2@10.1.1.12: нет ответа за 60 с" in printed
