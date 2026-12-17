@@ -43,6 +43,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -61,6 +62,8 @@ CHANNEL_VAR = "IMAGE_TAG"
 #: Роутер zenoh платы (`zenoh-router` на Main, `zenoh-router` в проектах vision/sound — имя сервиса то же).
 ROUTER_PREFIX = "zenoh-router"
 DEFAULT_MAX_AGE_HOURS = 24.0
+#: Файл рядом с compose: какие файлы из git под томами служб не повод их пересоздавать (стек их не читает).
+IGNORE_FILE = ".recreate-ignore"
 #: Сколько ждать скачивания одного образа. Тот же образ под новым тегом — секунды (слои уже на плате);
 #: новый образ compose всё равно скачал бы позже, время выкатки от этого не растёт.
 PULL_TIMEOUT_S = 600.0
@@ -305,13 +308,38 @@ def collect(project_dir: Path) -> State:
     if inside:
         relative = [str(Path(source).relative_to(top)) for source in inside]
         listed = _run(["git", "-C", str(top), "ls-files", "-z", "--", *relative]).split("\0")
+        ignored = read_ignore(project_dir)
         for name in filter(None, listed):
             path = top / name
+            if _ignored(path, project_dir, ignored):
+                continue
             try:
                 tracked_mtimes[str(path)] = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
             except OSError:
                 continue
     return State(project, images, raw_images, bind_sources, containers, image_ids, tracked_mtimes)
+
+
+def read_ignore(project_dir: Path) -> list[str]:
+    """Шаблоны из ``.recreate-ignore`` проекта (путь от каталога проекта, fnmatch: ``*`` совпадает и с ``/``).
+
+    Зачем: у служб Main том ``./config:/config`` целиком, а в ``config/site_gateway/`` лежат настройки шлюза площадки —
+    отдельного проекта compose. Их правка (#6172) пересоздала 10 служб Main вместе с rtabmap и лидаром (выкатка
+    №56, 17.12.2026). Файла нет — пусто.
+    """
+    try:
+        text = (project_dir / IGNORE_FILE).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    return [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
+
+
+def _ignored(path: Path, project_dir: Path, patterns: list[str]) -> bool:
+    try:
+        relative = path.relative_to(project_dir).as_posix()
+    except ValueError:
+        return False
+    return any(fnmatch.fnmatchcase(relative, pattern) for pattern in patterns)
 
 
 def _image_id(reference: str) -> str | None:
