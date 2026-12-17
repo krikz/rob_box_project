@@ -2,7 +2,8 @@ import { MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC, type CaptainBridgeOptions } fr
 import { detectionLabel, DETECTIONS_STALE_MS, type Detection } from "../state/detections";
 import { jpegStampSeconds } from "../state/frame_stamp";
 import {
-  DEPTH_FRAMES_KEPT, DEPTH_OPACITY_DEFAULT, DEPTH_PAIR_KEEP_GAP_S, pickDepthFrame, snapOpacity, type StampedFrame
+  DEPTH_FRAMES_KEPT, DEPTH_OPACITY_DEFAULT, DEPTH_PAIR_KEEP_GAP_S, DEPTH_PAIR_MAX_GAP_S,
+  pickDepthFrame, snapOpacity, type StampedFrame
 } from "../state/depth_pairing";
 import { DEPTH_COLOR_STALE_MS, DEPTH_OVERLAY_TOPIC as depth } from "../scene/depth_overlay";
 import { PROFILE_IDS, PROFILE_LABELS, type SubscriptionsView } from "../state/subscription_manager";
@@ -68,6 +69,7 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
   let opacity = DEPTH_OPACITY_DEFAULT;
   let lastColorAt = -Infinity;
   let shown: StampedFrame<ImageBitmap> | null = null;
+  let previousColor: StampedFrame<ImageBitmap> | null = null;
   let change = (_on: boolean, _opacity: number) => {};
   const range = get<HTMLInputElement>("d-opacity");
   const map = createMap(opts, input, () => choose("map"));
@@ -119,9 +121,17 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
   get("d-overlay").onclick = () => { setOverlay(!overlay); change(overlay, opacity); };
   range.oninput = () => { opacity = snapOpacity(+range.value / 100); change(overlay, opacity); sync(); };
 
+  function releaseColor() {
+    previousColor?.frame.close();
+    previousColor = null;
+  }
+
   function clear(topic: string, feed: Feed) {
     feed.generation++;
-    if (topic === depth || topic === MAIN_SCREEN_TOPIC) shown = null;
+    if (topic === depth || topic === MAIN_SCREEN_TOPIC) {
+      shown = null;
+      releaseColor();
+    }
     if (topic === depth) {
       for (const item of paired) if (item.frame !== feed.frame) item.frame.close();
       paired.length = 0;
@@ -141,7 +151,13 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
     const stamp = jpegStampSeconds(jpeg);
     void createImageBitmap(new Blob([jpeg as BlobPart], { type: "image/jpeg" })).then(bitmap => {
       if (feed.generation !== generation || ticket < feed.last) return bitmap.close();
-      if (feed.frame && !paired.some(item => item.frame === feed.frame)) feed.frame.close();
+      if (topic === MAIN_SCREEN_TOPIC) releaseColor();
+      if (topic === MAIN_SCREEN_TOPIC && overlay && feed.frame && feed.stamp !== null && stamp !== null &&
+          stamp > feed.stamp && stamp - feed.stamp <= DEPTH_PAIR_MAX_GAP_S) {
+        previousColor = { stampS: feed.stamp, frame: feed.frame };
+      } else if (feed.frame && !paired.some(item => item.frame === feed.frame)) {
+        feed.frame.close();
+      }
       feed.last = ticket;
       feed.frame = bitmap;
       feed.stamp = stamp;
@@ -170,13 +186,21 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
     if (!feed) { shown = null; return; }
     view.hidden = !feed.frame;
     put("d-placeholder", feed.frame ? "" : feed.message || "Ожидаю изображение…");
-    const frame = feed.frame;
+    let frame = feed.frame;
     // The bridge allows one late depth frame at 5 Hz only after a close pair was found.
     const holding = shown && paired.includes(shown) && feed.stamp !== null &&
       Math.abs(shown.stampS - feed.stamp) <= DEPTH_PAIR_KEEP_GAP_S;
     shown = current === MAIN_SCREEN_TOPIC && frame && overlay && !stale
       ? pickDepthFrame(paired, feed.stamp, holding ? DEPTH_PAIR_KEEP_GAP_S : undefined)
       : null;
+    // Do not mix the previous viewpoint with a newer one during a turn. Never wait for a frame,
+    // go back once live video has been shown, or fall behind by more than the pairing window.
+    if (shown && previousColor && feed.stamp !== null &&
+        Math.abs(previousColor.stampS - shown.stampS) < Math.abs(feed.stamp - shown.stampS)) {
+      frame = previousColor.frame;
+    } else {
+      releaseColor();
+    }
     if (overlay && current === MAIN_SCREEN_TOPIC) {
       const absent = subscriptions?.streams.find(s => s.topic === depth)?.noSource;
       put("d-depth-note", shown ? "" : absent ? "Нет источника глубины" : "Жду парный кадр");

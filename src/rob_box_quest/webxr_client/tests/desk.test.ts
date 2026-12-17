@@ -50,7 +50,7 @@ describe("одностраничное представление", () => {
   function mount() {
     // The test only needs DOM semantics. Allow the shared navigation and
     // faces models to allocate their internal 2D text labels.
-    const context = new Proxy({ measureText: () => ({ width: 10 }) }, {
+    const context = new Proxy({ measureText: () => ({ width: 10 }), drawImage: vi.fn() }, {
       get: (target, key) => Reflect.get(target, key) ?? (() => {})
     });
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
@@ -64,7 +64,7 @@ describe("одностраничное представление", () => {
     const desk = createDesk({ canvas: document.createElement("canvas"), onNavCommand }, {
       state: () => state, drive, release, floor: vi.fn(), microphone: async () => {}, wake: vi.fn(), talk: () => true
     });
-    return { desk, state, drive, release, onNavCommand };
+    return { desk, state, drive, release, onNavCommand, drawImage: context.drawImage };
   }
 
   it("aligns simulated depth with the main camera without a second clock or robot status", () => {
@@ -105,6 +105,37 @@ describe("одностраничное представление", () => {
       desk.draw();
       expect(note()).toBe("Жду парный кадр");
     } finally { desk.dispose(); vi.unstubAllGlobals(); vi.restoreAllMocks(); }
+  });
+
+  it("mixes depth with its matching camera frame during a turn, then returns to live video", async () => {
+    const { desk, drawImage } = mount();
+    const images = Array.from({ length: 4 }, () => ({ width: 640, height: 360, close: vi.fn() }));
+    let index = 0;
+    vi.stubGlobal("createImageBitmap", async () => images[index++]);
+    async function frame(topic: string, time: number) {
+      desk.ingestPanelFrame(topic, stampJpeg(new Uint8Array([255, 216, 255, 217]), time));
+      await Promise.resolve();
+      drawImage.mockClear();
+      desk.draw();
+    }
+    try {
+      desk.depthOverlay.setEnabled(true);
+      await frame("camera_rear", 10);
+      await frame("camera_oak_depth", 10);
+      await frame("camera_rear", 10.1);
+      expect(drawImage.mock.calls[0][0]).toBe(images[0]);
+      expect(drawImage.mock.calls[1][0]).toBe(images[1]);
+      expect(images[0].close).not.toHaveBeenCalled();
+      await frame("camera_oak_depth", 10.1);
+      expect(drawImage.mock.calls[0][0]).toBe(images[2]);
+      expect(drawImage.mock.calls[1][0]).toBe(images[3]);
+      expect(images[0].close).toHaveBeenCalledOnce();
+      desk.depthOverlay.setEnabled(false);
+      drawImage.mockClear();
+      desk.draw();
+      expect(drawImage).toHaveBeenCalledExactlyOnceWith(images[2], 0, 0);
+    } finally { desk.dispose(); vi.unstubAllGlobals(); vi.restoreAllMocks(); }
+    for (const image of images) expect(image.close).toHaveBeenCalledOnce();
   });
 
   it("uses the bridge figure and its current activity on the TARS panel", () => {
