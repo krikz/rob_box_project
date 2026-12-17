@@ -278,6 +278,18 @@ def follow_named(text: str) -> bool:
             or has_form(said, kn.FOLLOW_FORMS))
 
 
+def trip_amended(text: str) -> bool:
+    """Поправляет ли реплика идущую поездку без глагола движения (rob_box_project#6052): слово замены или дополнения
+    (``knowledge.TRIP_AMEND_WORDS``: «лучше в 208», «и там ещё спроси …») или оборот «не …, а …»
+    (``TRIP_AMEND_PAIR``: «не с патрулём, а троллить»). Судит только слова; едет ли робот, решает вызывающий
+    (:func:`available_tools`, ``moving``)."""
+    tokens = name_tokens(text or "")
+    if set(tokens) & set(kn.TRIP_AMEND_WORDS):
+        return True
+    negation, contrast = kn.TRIP_AMEND_PAIR
+    return negation in tokens and contrast in tokens[tokens.index(negation) + 1:]
+
+
 def motion_led(text: str) -> bool:
     """Начинается ли обращённая реплика формой глагола езды, которой распознаватель подменяет повелительное
     (``knowledge.MOTION_LEAD_FORMS``: «едь в точку зал» → «едет в точку зал», rob_box_project#5691). Только головой
@@ -384,13 +396,15 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     Глагол движения в реплике (:func:`motion_named`) ставит тулы движения своей группы туда же, перед группами: на
     «поезжай к лестнице, потом включи музыку» группа музыки (6 схем) занимала срез целиком, поездки в нём не было, и
     музыка заиграла на месте (стенд этажа 14.12.2026, 12:34:56Z, rob_box_project#5756). Слежение за человеком - туда
-    же, только по просьбе ехать следом (:func:`follow_named`, rob_box_project#6036).
+    же, только по просьбе ехать следом (:func:`follow_named`, rob_box_project#6036). В пути поправка поездки без
+    глагола («не с патрулём, а троллить», «лучше в 208» - :func:`trip_amended`) открывает тулы движения так же, как
+    глагол (rob_box_project#6052).
     """
     if snapshot.top("Silence") is not None or (caps is not None and not getattr(caps, "tools", True)):
         return ()
     allowed = set(tools_for(agent_spec(agent), snapshot.owners)) | set(kn.SPEECH_CHANNEL_TOOLS)
     names: List[str] = []
-    drive = motion_named(text)
+    drive = motion_named(text) or (moving and trip_amended(text))
     grouped = tuple(t for g in groups_for(snapshot, text, carry, asked, agent) for t in kn.TOOL_GROUPS[g].tools)
     on_the_way = (kn.STOP_TOOL,) if moving else ()
     driven = _driven(drive, follow_named(text))
@@ -423,5 +437,5 @@ def stop_slice(offered: Sequence[ToolCatalogEntry], snapshot: SessionSnapshot,
 
 __all__ = ["asked_groups", "available_tools", "catalogs_asked", "command_groups", "face_asked", "follow_named", "groups_for",
            "library_asked", "motion_led", "motion_named", "motion_refusal", "music_asked", "needs_words", "requested_groups",
-           "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "stop_slice", "voice_asked",
+           "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "stop_slice", "trip_amended", "voice_asked",
            "voice_named", "widen_for"]
