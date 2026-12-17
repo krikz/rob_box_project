@@ -46,6 +46,7 @@ class FaceScene:
     feat: Optional[str] = None
     duration_s: Optional[float] = None  # не задано - время по умолчанию ``expression.show_seconds``
     feedback: Optional[str] = None
+    vibe: Optional[str] = None  # анимация вайбом на минуты (#6099); ``off`` - снять
 
     def slots(self) -> Dict[str, str]:
         """Заданные слоты (без длительности), в порядке таблицы."""

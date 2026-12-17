@@ -1940,7 +1940,13 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                        'praise - '
                                                                        'похвалили, '
                                                                        'blame - '
-                                                                       'отругали.',
+                                                                       'отругали.'
+                                                                       ' vibe - анимация фоном на минуты, когда её просят держать: '
+                                                                       '«на постоянку», «как основную», «включи вайб …» (hypnotoad, '
+                                                                       'police_lights, fire_truck, ambulance, road_service, '
+                                                                       'roadworks_beacon, happy, sad, angry, victory); off - снять, '
+                                                                       'когда просят обычное лицо или убрать эту анимацию. Показать '
+                                                                       'на время - без vibe.',
                                                         'properties': {   'eyes': {   'type': 'string',
                                                                                       'description': 'Слот '
                                                                                                      'лица '
@@ -2058,6 +2064,21 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
                                                                                                          '«feedback»',
                                                                                           'enum': [   'praise',
                                                                                                       'blame']},
+                                                                          'vibe': {   'type': 'string',
+                                                                                      'description': 'Слот '
+                                                                                                     'лица '
+                                                                                                     '«vibe»',
+                                                                                      'enum': [   'off',
+                                                                                                      'hypnotoad',
+                                                                                                      'police_lights',
+                                                                                                      'fire_truck',
+                                                                                                      'ambulance',
+                                                                                                      'road_service',
+                                                                                                      'roadworks_beacon',
+                                                                                                      'happy',
+                                                                                                      'sad',
+                                                                                                      'angry',
+                                                                                                      'victory']},
                                                                           'duration_s': {   'type': 'number',
                                                                                             'description': 'Сколько '
                                                                                                            'держать '

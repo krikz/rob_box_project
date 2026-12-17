@@ -16,6 +16,7 @@ from led_matrix_effects import lamps as R
 from rob_box_animations.face import dsl
 from rob_box_animations.face.face import SHADES_L, TINTS, tint_of, to_wire
 from rob_box_animations.face_director import FaceDirector
+from rob_box_animations.face_vibe import VIBE_SLOT
 
 T0 = 1_800_000_000.0
 # Двадцать сцен - контракт с ядром: файл данных пакета rob_box_dialog, который стоит в окружении (пин ядра,
@@ -52,7 +53,10 @@ def clip(slots, seconds=6.0, speaking=False):
 BASE = clip({})
 
 
-@pytest.mark.parametrize('slot, value', [(s, v) for s, vs in kn.FACE_SCENE_SLOTS.items() for v in vs])
+# Слот vibe — просьба шару вайба (#6099), не рисунок сцены DSL: его картинка — сама анимация
+# (test_face_vibe_animation_6099).
+@pytest.mark.parametrize('slot, value', [(s, v) for s, vs in kn.FACE_SCENE_SLOTS.items() if s != VIBE_SLOT
+                                         for v in vs])
 def test_every_slot_value_changes_the_picture_unless_it_is_the_default(slot, value):
     shown = clip({slot: value})
     assert (shown == BASE) is ((slot, value) in SAME_AS_BASE), (slot, value)
