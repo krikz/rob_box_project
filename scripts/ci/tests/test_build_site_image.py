@@ -46,17 +46,24 @@ GOOD_SMOKE = "\n".join(
 
 
 def test_pinned_tag_is_the_last_line_with_the_key() -> None:
-    text = "# комментарий\nVOICE_ASSISTANT_TAG=dev-1111111\nQUEST_TAG=dev-2222222\nQUEST_TAG=dev-3333333\n"
+    text = "# комментарий\nSUPERVISOR_TAG=dev-1111111\nVOICE_ASSISTANT_TAG=dev-2222222\nVOICE_ASSISTANT_TAG=dev-3333333\n"
     assert site.pinned_tag(text) == "dev-3333333"
-    assert site.pinned_tag(text, "VOICE_ASSISTANT_TAG") == "dev-1111111"
+    assert site.pinned_tag(text, "SUPERVISOR_TAG") == "dev-1111111"
 
 
 @pytest.mark.parametrize(
     "text",
-    ["", "QUEST_TAG=\n", "SUPERVISOR_TAG=dev-1111111\n", "# QUEST_TAG=dev-1111111\n"],
+    [
+        "",
+        "VOICE_ASSISTANT_TAG=\n",
+        "SUPERVISOR_TAG=dev-1111111\n",
+        "# VOICE_ASSISTANT_TAG=dev-1111111\n",
+        # Прежний пин консоли (до site_only, #5848) тег робота больше не задаёт.
+        "QUEST_TAG=dev-1111111\n",
+    ],
 )
 def test_pin_file_without_the_tag_is_refused(text: str) -> None:
-    with pytest.raises(site.SiteImageError, match="QUEST_TAG"):
+    with pytest.raises(site.SiteImageError, match="VOICE_ASSISTANT_TAG"):
         site.pinned_tag(text)
 
 
@@ -312,9 +319,13 @@ def test_smoke_script_falls_back_to_the_last_line_when_there_is_no_python_error(
 
 def test_constants_match_the_build_manifest() -> None:
     manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
-    quest = manifest["pis"]["sound"]["services"][site.SERVICE]
+    sound = manifest["pis"]["sound"]["services"]
+    quest = sound[site.SERVICE]
     assert quest["base"]["family"] == site.BASE_FAMILY
-    assert quest["image_versions"] == site.PIN_KEY
+    # Своего пина у образа площадки нет (site_only, #5848): тег робота — пин образа той же сборки Sound.
+    assert quest["site_only"] is True
+    assert quest.get("image_versions", False) is False
+    assert sound["voice-assistant"]["image_versions"] == site.PIN_KEY
     assert (
         quest["msgs_image"] is True
     ), "образ сообщений входит в цепочку: его теги тоже под охраной"

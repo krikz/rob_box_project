@@ -159,10 +159,10 @@
 | `ZENOH_SITE_IP` | адрес katana в сети площадки | `ip -4 -br addr` на katana |
 | `SITE_ROBOT_ADDRS` | адрес роутера робота в сети площадки: с него приходит соединение шлюза. Несколько роботов — через пробел | `docs/runbooks/katana-address-move.md` |
 | `ROBOT_ID` | ID робота | `docker/sound/.env` на Sound Pi |
-| `QUEST_TAG` | тег образа `quest` | `QUEST_TAG` в `docker/sound/.image-versions.dev` (его пишет сборка; консоли на роботе с #5848 нет) |
+| `QUEST_TAG` | тег образа `quest` под площадку, с хвостом `-amd64` | итог запуска «L: Build Site Image», см. ниже. Сборка робота образ `quest` не собирает (`site_only`, #5848) и тег `quest` в `docker/sound/.image-versions.*` не пишет |
 | `SERVICE_IMAGE_PREFIX` | реестр образов. На katana — `localhost:5000/krikz/rob_box`: реестр работает на ней же, а по адресу `192.168.2.122:5000` её Docker образ не берёт («server gave HTTP response to HTTPS client») | — |
 | `QUEST_PIN` | PIN входа в консоль | назначает владелец; в репозиторий не записывать |
-| `QUEST_PLATFORM` | платформа образа `quest`; необязательна. Без неё — `linux/arm64` под эмуляцией (только проба линка). Для сеанса — `linux/amd64` и тег родного образа в `QUEST_TAG` | итог запуска «L: Build Site Image», см. ниже |
+| `QUEST_PLATFORM` | платформа образа `quest`: `linux/amd64`. Без неё compose берёт `linux/arm64` под эмуляцией (только проба линка). Новых образов `quest` под `linux/arm64` сборка робота не делает | итог запуска «L: Build Site Image», см. ниже |
 
 Значения удобно держать в файле вне репозитория с правами 600 (`~/rob_box_site/site.env`) и подставлять
 перед командами: `set -a; . ~/rob_box_site/site.env; set +a`.
@@ -170,7 +170,8 @@
 ### Родной образ `quest` под `linux/amd64`
 
 1. Откройте в GitHub: Actions → «L: Build Site Image» → Run workflow, ветка `develop`.
-2. Оставьте поле `docker_tag` пустым. Сборка возьмёт тег образа робота из `docker/sound/.image-versions.dev`.
+2. Оставьте поле `docker_tag` пустым. Сборка возьмёт тег образа робота из `docker/sound/.image-versions.dev`
+   (строка `VOICE_ASSISTANT_TAG`).
    Нужен образ под другой тег робота — впишите этот тег без хвоста платформы, например `dev-b8462e5`.
 3. Дождитесь зелёного запуска. Сборка с кешем идёт 2–3 минуты, первая сборка — около 15 минут.
 4. Откройте итог запуска (Summary). В нём две строки для `site.env`: `QUEST_TAG=…-amd64` и

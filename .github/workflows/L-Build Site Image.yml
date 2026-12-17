@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       docker_tag:
-        description: 'Тег образа робота, например dev-b8462e5. Пусто — QUEST_TAG из docker/sound/.image-versions.dev'
+        description: 'Тег образа робота, например dev-b8462e5. Пусто — VOICE_ASSISTANT_TAG из docker/sound/.image-versions.dev'
         required: false
         type: string
         default: ''

@@ -34,10 +34,13 @@ import urllib.request
 from pathlib import Path
 
 SERVICE = "quest"
-# База образа quest и ключ его тега — как в docker/build-manifest.yaml (pis.sound.services.quest); сверяет тест.
+# База образа quest — как в docker/build-manifest.yaml (pis.sound.services.quest); сверяет тест.
 BASE_FAMILY = "ros2-zenoh"
 PIN_FILE = "docker/sound/.image-versions.dev"
-PIN_KEY = "QUEST_TAG"
+# Тег образа робота — пин сборки Sound. Своего пина у quest нет: сборка робота его не собирает
+# (site_only, #5848), а коммит образа площадки — коммит образов робота. Ключ сверяет тест с манифестом
+# (pis.sound.services.voice-assistant.image_versions).
+PIN_KEY = "VOICE_ASSISTANT_TAG"
 PLATFORM = "linux/amd64"
 REPOSITORY = "krikz/rob_box"
 BASE_REPOSITORY = "krikz/rob_box_base"

@@ -439,13 +439,19 @@ def test_compose_tag_vars_of_manifest_images_are_declared_for_that_pi(compose_pi
         )
 
 
-def test_quest_is_sha_pinned_not_bare_humble_dev():
-    """Сборка пишет SHA-тег консоли quest в .image-versions (QUEST_TAG): по нему build_site_image.py называет
-    образ площадки. Консоль на роботе с #5848 нет (ADR-0178 Э3), стек площадки берёт тег из site.env — без
+def test_quest_is_a_site_only_image():
+    """Консоли на роботе с #5848 нет (ADR-0178 Э3): образ quest нужен только площадке (linux/amd64,
+    build_site_image.py). Сборка робота его не собирает (site_only) и пина в .image-versions.* не держит:
+    17.12.2026 этот шаг стоил каждой сборке Sound 287 с. Стек площадки берёт тег из site.env — без
     умолчания: голый quest-humble-dev молча взял бы старый образ.
     """
+    manifest = gen_build_matrix.load_manifest(MANIFEST_PATH)
     quest = _services("sound")["quest"]
-    assert quest.get("image_versions") == "QUEST_TAG"
+    assert quest.get("site_only") is True
+    assert quest.get("image_versions", False) is False
+    robot = gen_build_matrix.for_platform(manifest, _services("sound"), None)
+    assert "quest" not in robot
+    assert "quest" in gen_build_matrix.for_platform(manifest, _services("sound"), "linux/amd64")
     sound_compose = (REPO_ROOT / "docker" / "sound" / "docker-compose.yaml").read_text(encoding="utf-8")
     assert "quest-${ROS_DISTRO" not in sound_compose, "консоль quest вернулась в стек Sound Pi (#5848)"
     site_compose = (REPO_ROOT / "docker" / "site" / "compose.site.yaml").read_text(encoding="utf-8")
@@ -454,7 +460,7 @@ def test_quest_is_sha_pinned_not_bare_humble_dev():
     assert "${IMAGE_TAG" not in image, image
     for suffix in ("dev", "test", "latest"):
         text = (REPO_ROOT / "docker" / "sound" / f".image-versions.{suffix}").read_text(encoding="utf-8")
-        assert re.search(r"^QUEST_TAG=\S+$", text, re.M), suffix
+        assert not re.search(r"^QUEST_TAG=", text, re.M), suffix
 
 
 # --- 9. соседние поля .image-versions.* пишет одна сборка ------------------
@@ -507,7 +513,14 @@ def test_single_service_can_build_every_manifest_service(pi: str):
         "options"
     ]
     body = SINGLE_WF.read_text(encoding="utf-8")
+    manifest = gen_build_matrix.load_manifest(MANIFEST_PATH)
     for name, spec in _services(pi).items():
+        if spec.get("site_only"):
+            # Образ площадки (#5848): одиночная сборка робота его не собирает — его собирает
+            # "L: Build Site Image" под linux/amd64.
+            assert name not in options, f"{pi}/{name}: site_only, а есть в выборе одиночной сборки робота"
+            continue
+        assert name in gen_build_matrix.for_platform(manifest, _services(pi), None)
         assert name in options, f"{pi}/{name}: нет в выборе service одиночной сборки"
         assert re.search(
             rf'^\s*"{re.escape(name)}"(\|"[a-z0-9_]+")?\)\s*$', body, re.MULTILINE
