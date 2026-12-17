@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 import sys
 
+from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.tag_relocalization import RelocalizerConfig, TagRelocalizer, Transform, parse_tags
 
 
@@ -61,7 +62,7 @@ def main(argv=None) -> int:
     if not p["enabled"]:
         log.info("tag_relocalization выключен (enabled=false): ничего не публикую")
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)
         return 0
     reloc = TagRelocalizer(
         RelocalizerConfig(
@@ -123,7 +124,7 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         pass
     node.destroy_node()
-    rclpy.shutdown()
+    shutdown_rclpy(rclpy)
     return 0
 
 

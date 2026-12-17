@@ -29,6 +29,7 @@ from rob_box_perception.ceiling_relocalization import (
     relative2d,
     tag_id_from_frame,
 )
+from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.tag_relocalization import Transform
 
 LAYOUT_TOPIC = "/ceiling_tags/layout"
@@ -177,7 +178,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
     if not bool(declare("enabled", False).value):
         node.get_logger().info("ceiling_relocalization выключен (enabled=false): ничего не публикую")
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)
         return 0
     buffer = Buffer(cache_time=Duration(seconds=10.0))
     TransformListener(buffer, node)
@@ -226,8 +227,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy(rclpy)
     return 0
 
 
