@@ -58,6 +58,26 @@ def payload(now: float, ids: tuple) -> str:
     return json.dumps({"t": round(now, 3), "ids": list(ids)}, separators=(",", ":"))
 
 
+#: Причина отказа rcl, когда контекст уже закрыл обработчик SIGINT (``RCL_RET_ALREADY_SHUTDOWN``).
+ALREADY_SHUT_DOWN = "rcl_shutdown already called"
+
+
+def shutdown_rclpy(ros) -> None:
+    """Закрыть контекст rclpy, если его ещё не закрыл обработчик SIGINT (остановка контейнера ceiling-camera).
+
+    ``if rclpy.ok(): rclpy.shutdown()`` и ``try_shutdown`` гонку не закрывают: на ``ok()`` контекст жив, к
+    ``shutdown()`` его закрыл поток обработчика (rmw_zenoh закрывает сессию не мгновенно) - журнал робота
+    16-17.12.2026, последний раз
+    01:13:10Z: ``RCLError: failed to shutdown: rcl_shutdown already called`` трассой на каждой остановке (тот же разбег,
+    что у узлов голоса, #6050; пакета инструментов в образе нет). Отказ ровно с этой причиной - штатная остановка.
+    """
+    try:
+        ros.try_shutdown()
+    except Exception as exc:  # noqa: BLE001 - тип RCLError лежит в приватном rclpy._rclpy_pybind11
+        if ALREADY_SHUT_DOWN not in str(exc):
+            raise
+
+
 def main(argv: Optional[list] = None) -> int:  # pragma: no cover — нужен ROS
     import time
 
@@ -97,8 +117,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover — нужен
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy(rclpy)
     return 0
 
 
