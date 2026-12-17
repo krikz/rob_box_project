@@ -23,6 +23,7 @@ import { createFacesPanel, type FacesPanelHandle } from "./faces_panel";
 import { DEPTH_OVERLAY_TOPIC, createDepthOverlay, type DepthOverlayHandle } from "./depth_overlay";
 import { createDetectionOverlay, type DetectionOverlayHandle } from "./detection_overlay";
 import { createFrontPersonCard, type FrontPersonCardHandle } from "./front_person_card";
+import { createObservePanel, type ObservePanelHandle } from "./observe_panel";
 import { liftOverFloor } from "./wing_render_order";
 import { PanelManager } from "./panel_manager";
 import {
@@ -550,6 +551,11 @@ export interface CaptainBridgeHandle {
    * лиц на роботе через консоль (`face_list` / `face_photo`). API: bind / open / close / setList / setPhoto.
    */
   faces: FacesPanelHandle;
+  /**
+   * Панель «НАБЛЮДЕНИЕ» (#6158) на крыле ТАРС 2: итог «понаблюдай» — вопрос, ответ, объяснение модели, решающая мозаика
+   * кадров, история. Итоги и мозаику держит main.ts (`state/observe.ts`); API: show / available.
+   */
+  observe: ObservePanelHandle;
   /**
    * Рамки детекций поверх главного экрана (#6037) и галочка «РАМКИ». API: onToggle / setEnabled / update (кадр
    * потока person_detections).
@@ -1118,7 +1124,12 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   facesPanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
   facesPanel.object.rotation.y = -TARS_FLARE_RAD;
   scene.add(facesPanel.object);
-  const wing = createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel);
+  // Панель «НАБЛЮДЕНИЕ» (#6158): вкладка в общем ряду, доступна с первого итога; целей луча нет.
+  const observePanel = createObservePanel({ size: TARS_PANEL_SIZE });
+  observePanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
+  observePanel.object.rotation.y = -TARS_FLARE_RAD;
+  scene.add(observePanel.object);
+  const wing = createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel, observePanel);
   scene.add(wing.root);
   for (const t of [...wing.buttons, ...facesPanel.targets()]) {
     if (t.object === facesPanel.tab) continue;
@@ -1127,6 +1138,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   // Крылья — поверх слоёв пола (#5913): карта этажа за крылом больше не светится поверх его нижней части.
   for (const wing of [tars1Panel.mesh, tars2Panel.mesh, mindPanel.object, taskDraftPanel.object]) liftOverFloor(wing);
   liftOverFloor(facesPanel.object);
+  liftOverFloor(observePanel.object);
 
   // Arm-state HUD: правый слот HUD-полосы над экраном-стеной.
   // Sprite всегда повёрнут к камере — читается из любой позы оператора.
@@ -2002,6 +2014,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     wing.dispose();
     mindPanel.dispose();
     taskDraftPanel.dispose();
+    observePanel.dispose();
     facesPanel.dispose();
     detectionOverlay.dispose();
     depthOverlay.dispose();
@@ -2045,6 +2058,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     wing,
     mind: mindPanel,
     taskDraft: taskDraftPanel,
+    observe: observePanel,
     faces: facesPanel,
     detections: detectionOverlay,
     depthOverlay,

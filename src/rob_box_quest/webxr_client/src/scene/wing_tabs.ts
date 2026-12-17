@@ -2,26 +2,35 @@ import { createWingStrip } from "./wing_strip";
 import type { MindPanelHandle } from "./mind_panel";
 import type { FacesPanelHandle } from "./faces_panel";
 import type { TaskDraftPanelHandle } from "./task_draft_panel";
+import type { ObservePanelHandle } from "./observe_panel";
 
 const tabs = [
-  ["mind", "ГОЛОВА"], ["metrics", "ГРАФИКИ"], ["faces", "ЛИЦА"], ["task", "ЗАДАНИЕ"]
+  ["mind", "ГОЛОВА"], ["metrics", "ГРАФИКИ"], ["faces", "ЛИЦА"], ["task", "ЗАДАНИЕ"], ["observe", "НАБЛЮДЕНИЕ"]
 ] as const;
 type Page = (typeof tabs)[number][0];
 type Layer = { visible: boolean };
+/** Вкладки, которые доступны не всегда: задание — пока жив черновик, наблюдение — с первого итога (#6158). */
+export interface WingAvailability {
+  task: boolean;
+  observe: boolean;
+}
 
 export function wingSelection(
   mind: { object: Layer; setOpen(on: boolean): void; isOpen(): boolean },
   metrics: Layer,
   faces: { object: Layer; open(): void; close(): void },
   draft: { object: Layer; view(): unknown },
-  change?: (page: Page, available: boolean) => void
+  observe: { object: Layer; available(): boolean },
+  change?: (page: Page, available: WingAvailability) => void
 ) {
   let page: Page = "mind";
-  let painted: Page | null = null;
-  let available = false;
+  let painted: string | null = null;
+
+  const availability = (): WingAvailability => ({ task: !!draft.view(), observe: observe.available() });
 
   function open(next: Page) {
     if (next === "task" && !draft.view()) return;
+    if (next === "observe" && !observe.available()) return;
     if (page === "faces" && next !== "faces") faces.close();
     page = next;
     mind.setOpen(page === "mind");
@@ -29,8 +38,8 @@ export function wingSelection(
     sync();
   }
   function sync() {
-    const hasDraft = !!draft.view();
-    if ((page === "task" && !hasDraft) || (page === "metrics" && mind.isOpen())) {
+    const now = availability();
+    if ((page === "task" && !now.task) || (page === "observe" && !now.observe) || (page === "metrics" && mind.isOpen())) {
       open("mind");
       return;
     }
@@ -39,26 +48,32 @@ export function wingSelection(
     metrics.visible = page === "metrics";
     faces.object.visible = page === "faces";
     draft.object.visible = page === "task";
-    if (page !== painted || available !== hasDraft) {
-      change?.(page, hasDraft);
-      available = hasDraft;
-      painted = page;
+    observe.object.visible = page === "observe";
+    const key = `${page}|${now.task}|${now.observe}`;
+    if (key !== painted) {
+      change?.(page, now);
+      painted = key;
     }
   }
   open("mind");
-  return { open, sync, toggle: () => open(page === "mind" ? "metrics" : "mind") };
+  return { open, sync, page: () => page, toggle: () => open(page === "mind" ? "metrics" : "mind") };
 }
 
 export function createWingTabs(
-  mind: MindPanelHandle, metrics: Layer, faces: FacesPanelHandle, draft: TaskDraftPanelHandle
+  mind: MindPanelHandle,
+  metrics: Layer,
+  faces: FacesPanelHandle,
+  draft: TaskDraftPanelHandle,
+  observe: ObservePanelHandle
 ) {
   for (const screen of [mind, faces, draft]) screen.tab.visible = false;
   const items = tabs.map(([name, label]) => ({ id: "wing:" + name, label }));
   const strip = createWingStrip(mind.object, "right", items);
-  const selection = wingSelection(mind, metrics, faces, draft, (page, available) => {
+  const selection = wingSelection(mind, metrics, faces, draft, observe, (page, available) => {
     strip.buttons.forEach((button, i) => {
       const [name] = tabs[i];
-      button.paint({ ...items[i], active: page === name, disabled: name === "task" && !available });
+      const disabled = (name === "task" && !available.task) || (name === "observe" && !available.observe);
+      button.paint({ ...items[i], active: page === name, disabled });
     });
   });
   return {

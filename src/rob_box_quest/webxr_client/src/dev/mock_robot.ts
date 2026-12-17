@@ -58,6 +58,7 @@ import { cameraKindForTopic, type CameraRenderer } from "./sim_camera";
 import { stampJpeg } from "../state/frame_stamp";
 import { SimNavigator } from "./sim_nav";
 import { SimMind } from "./sim_mind";
+import { SimObserve } from "./sim_observe";
 import { SimTaskDraft } from "./sim_task_draft";
 import { SimCeilingTags } from "./sim_ceiling_tags";
 import { encodeCostmapLocal, encodeLocalPath, encodeNavPath } from "./sim_encoders";
@@ -394,6 +395,8 @@ export class MockRobot {
   lastTeleopMs = -Infinity;
   /** События хода для экрана «ГОЛОВА» (sim_mind.ts, issue #5895). */
   readonly mind: SimMind;
+  /** Итоги «понаблюдай» для панели «НАБЛЮДЕНИЕ» (sim_observe.ts, #6158). */
+  readonly observe: SimObserve;
   /** Задание личности от ТАРС: черновик и «отправлено» (sim_task_draft.ts, issue #5917). */
   readonly taskDraft: SimTaskDraft;
   /** Метки потолка для пола и плана (sim_ceiling_tags.ts, issue #5888). */
@@ -423,6 +426,7 @@ export class MockRobot {
     this.physicsStepMs = opts.physicsStepMs ?? 20;
     this.supervisorSinceMs = this.now();
     this.mind = new SimMind(this.now());
+    this.observe = new SimObserve(this.now());
     this.taskDraft = new SimTaskDraft(this.now());
     this.ceilingTags = new SimCeilingTags(this.world);
     this.lastScan = scanLidar(this.world, this.state);
@@ -515,6 +519,9 @@ export class MockRobot {
     const snapshot = this.mind.snapshot(this.now());
     if (snapshot) session.sendEvent(snapshot);
     session.sendEvent(this.mind.tasks(this.now()));
+    // Как core/observe_feed.py: вошедшему — последние итоги «понаблюдай» и мозаика.
+    const observed = this.observe.snapshot(this.now());
+    if (observed) session.sendEvent(observed);
   }
 
   isEmergency(): boolean {
@@ -680,6 +687,7 @@ export class MockRobot {
     }
     for (const event of this.mind.due(now)) this.broadcastEvent(event);
     for (const event of this.taskDraft.due(now)) this.broadcastEvent(event);
+    for (const event of this.observe.due(now)) this.broadcastEvent(event);
     const tasks = this.mind.takeTasks(now);
     if (tasks) this.broadcastEvent(tasks);
     const tags = this.sessions.size > 0 ? this.ceilingTags.poll(this.state, now) : null;

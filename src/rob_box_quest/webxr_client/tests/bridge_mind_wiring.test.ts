@@ -27,7 +27,7 @@ const main = codeOnly("main.ts");
 
 describe("экран «ГОЛОВА» в сцене мостика", () => {
   it("основной вид правого крыла (ТАРС 2): все разделы подключены к одному ряду вкладок", () => {
-    expect(bridge).toContain("createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel)");
+    expect(bridge).toContain("createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel, observePanel)");
     expect(bridge).toMatch(/mindPanel\.object\.position\.set\(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z\);/);
     expect(bridge).toMatch(/mindPanel\.object\.rotation\.y = -TARS_FLARE_RAD;/);
     expect(bridge).toMatch(/scene\.add\(mindPanel\.object\);/);

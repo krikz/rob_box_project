@@ -207,6 +207,13 @@ body.desk[data-desk-theme="light"] {
 }
 #d-feed, #d-placeholder { position: absolute; width: 100%; height: 100%; object-fit: contain; }
 #d-placeholder { display: grid; place-items: center; color: #cbd4e5; text-align: center; padding: 2em; }
+/* «Наблюдение» (#6158): ответ крупно цветом, мозаика кадров во всю ширину панели. */
+.d-observe-answer { font-size: 34px; font-weight: 700; letter-spacing: .04em; margin: 6px 0 10px; }
+.d-observe-answer.tone-yes { color: var(--mint); }
+.d-observe-answer.tone-no { color: var(--cyan); }
+.d-observe-answer.tone-unclear { color: var(--warn); }
+.d-observe-answer.tone-refused { color: var(--danger); }
+.d-mosaic { display: block; width: 100%; height: auto; border-radius: 8px; margin: 8px 0 4px; background: #000; }
 /* Карточка «кто перед роботом» (#5767): левый нижний угол видео, цвет рамки лица. */
 #d-front {
   position: absolute; left: 12px; bottom: 12px; display: flex; gap: 12px; align-items: center;

@@ -52,7 +52,10 @@ export function createWingStrip(wing: THREE.Object3D, side: "left" | "right", it
       if (active) ctx.fillRect(0, 100, w, 12);
       ctx.fillStyle = disabled ? "#799198" : active ? "#ffe0a6" : "#d4f5ff";
       ctx.textAlign = "center";
+      // Пять вкладок над крылом (#6158) — уже четырёх: длинную подпись («НАБЛЮДЕНИЕ») уменьшаем шрифтом, а не сплющиваем.
       ctx.font = "bold 54px Arial, sans-serif";
+      const fit = Math.max(36, Math.min(54, Math.floor((54 * (w - 32)) / Math.max(1, ctx.measureText(label).width))));
+      if (fit < 54) ctx.font = `bold ${fit}px Arial, sans-serif`;
       ctx.fillText(label, w / 2, 73, w - 32);
       markTextureDirty(texture);
     }
