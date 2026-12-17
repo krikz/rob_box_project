@@ -72,7 +72,28 @@ MODEL_EXTRA_BODY: Dict[str, Dict[str, Any]] = {
 }
 
 DEFAULT_TIMEOUT_SEC = 20.0
-MAX_TOKENS = 400
+#: Потолок токенов ответа — рассуждение M4 (``reasoning_content``) и JSON вместе. Было 400: за сутки 16–17.12 из 78
+#: вызовов кличек 14 вернули пустой ``content`` и 12 — JSON, оборванный посреди строки (``{"appearance":"Светлые
+#: прямые волосы до плеч, … Видна тёмно-бор``), — 33 % ответов съел лимит. Платим за сказанные токены, не за потолок.
+MAX_TOKENS = 1200
+
+
+class TruncatedAnswer(RuntimeError):
+    """Ответ модели оборван лимитом токенов (``finish_reason: length``): не JSON, а обрезок — честная строка лога
+    вместо «не JSON», с расходом токенов."""
+
+
+def _content(payload: Mapping[str, Any]) -> str:
+    """Текст ответа; оборванный лимитом — :class:`TruncatedAnswer` с расходом токенов (рассуждение отдельно)."""
+    choice = payload['choices'][0]
+    if choice.get('finish_reason') == 'length':
+        usage = payload.get('usage') or {}
+        reasoning = (usage.get('completion_tokens_details') or {}).get('reasoning_tokens')
+        raise TruncatedAnswer(
+            f'ответ оборван лимитом {MAX_TOKENS} токенов: completion={usage.get("completion_tokens")}, '
+            f'рассуждение={reasoning}, текста {len(str(choice["message"].get("content") or ""))} знаков'
+        )
+    return str(choice['message']['content'] or '')
 
 
 def make_describer(
@@ -110,7 +131,7 @@ def make_describer(
         )
         with opener(request, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode('utf-8'))
-        return str(payload['choices'][0]['message']['content'] or '')
+        return _content(payload)
 
     return describe
 
@@ -154,6 +175,7 @@ __all__ = [
     'MODEL_EXTRA_BODY',
     'PROVIDER_PRESETS',
     'ProviderPreset',
+    'TruncatedAnswer',
     'budget_from_env',
     'describer_from_env',
     'make_describer',

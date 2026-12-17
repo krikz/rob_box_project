@@ -418,6 +418,50 @@ def test_minimax_m3_request_disables_thinking():
     assert seen['body']['response_format'] == {'type': 'json_object'}
 
 
+def _answer(payload):
+    """Описатель MiniMax M4 с подставным ответом ``payload`` (тело ответа API)."""
+    def opener(request, timeout):
+        return _Resp(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+
+    describer, note = vl.describer_from_env({'MINIMAX_API_KEY': 'mm'}, opener=opener)
+    assert describer is not None, note
+    return describer
+
+
+def test_answer_cut_by_the_token_limit_is_an_honest_error_not_bad_json():
+    """16–17.12: 26 из 78 ответов кличек — пустые или оборванные посреди строки (лимит 400 съело рассуждение M4).
+    Обрезок — не «не JSON», а :class:`TruncatedAnswer` с расходом токенов; кличка остаётся прежней."""
+    cut = ('{"appearance":"Светлые прямые волосы до плеч, открытое лицо с выраженными скулами, тёмные брови. '
+           'Видна тёмно-бор')
+    describer = _answer({
+        'choices': [{'finish_reason': 'length', 'message': {'content': cut}}],
+        'usage': {'completion_tokens': 400, 'completion_tokens_details': {'reasoning_tokens': 310}},
+    })
+    with pytest.raises(vl.TruncatedAnswer) as caught:
+        describer(JPEG, 'опиши', persona.PROPOSAL_SCHEMA)
+    assert 'completion=400' in str(caught.value) and 'рассуждение=310' in str(caught.value)
+
+
+def test_empty_answer_cut_by_the_limit_without_usage_is_still_named():
+    describer = _answer({'choices': [{'finish_reason': 'length', 'message': {'content': ''}}]})
+    with pytest.raises(vl.TruncatedAnswer, match='оборван лимитом'):
+        describer(JPEG, 'опиши', persona.PROPOSAL_SCHEMA)
+
+
+def test_complete_answer_passes_and_the_limit_leaves_room_for_reasoning():
+    describer = _answer({'choices': [{'finish_reason': 'stop', 'message': {'content': GOOD_ANSWER}}]})
+    assert describer(JPEG, 'опиши', persona.PROPOSAL_SCHEMA) == GOOD_ANSWER
+    seen, _ = _capture({'MINIMAX_API_KEY': 'mm'})
+    assert seen['body']['max_tokens'] == vl.MAX_TOKENS >= 1000
+
+
+def test_truncated_answer_keeps_the_old_epithet_with_an_honest_line(tmp_path):
+    store = _store(tmp_path)
+    namer, log = _namer(store, Describer(vl.TruncatedAnswer('ответ оборван лимитом 1200 токенов')))
+    _new_face(store, namer)
+    assert 'оборван лимитом' in log.text()
+
+
 def test_minimax_m4_request_asks_the_lowest_depth_not_disabled():
     """16.12: M4 на ``thinking: disabled`` отвечает 400 - вместо него минимальная глубина."""
     seen, _ = _capture({'MINIMAX_API_KEY': 'mm'})
