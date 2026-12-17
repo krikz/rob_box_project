@@ -7,8 +7,8 @@
 ждёт итог: запрос ``/perception/observe/request``, итог ``/perception/observe/result`` (JSON с ``request_id``, как
 ``/mcp/execute``), имя - в id записей лиц через службу ``/perception/people``.
 
-Поля итога (``answer``: ``yes``/``no``/``unclear``, ``evidence``, ``at_s``, ``video``) - для фраз ядра диалога;
-пока ядро тул не знает, личности он не виден (``llm_visible=False``) и исполняется по ``/mcp/execute``.
+Поля итога (``answer``: ``yes``/``no``/``unclear``, ``evidence``, ``at_s``, ``video``, ``id``) - для фраз ядра
+диалога: с ядра 0.7.133 тул знает класс ``query``, обещание «Понаблюдаю.» и группу ``observe`` - личности виден.
 """
 
 from __future__ import annotations
@@ -122,12 +122,6 @@ class ObserveTool(MCPTool):
     @property
     def name(self) -> str:
         return "observe"
-
-    @property
-    def llm_visible(self) -> bool:
-        # Ядро диалога пока не знает тул (класс, обещание «Понаблюдаю.», фразы по answer - vector3, #6158):
-        # личности не виден, исполняется по /mcp/execute (стенд HIL).
-        return False
 
     @property
     def description(self) -> str:

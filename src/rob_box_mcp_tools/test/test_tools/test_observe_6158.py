@@ -141,7 +141,8 @@ def test_empty_question_is_refused(observe):
 @pytest.mark.unit
 def test_tool_contract(observe):
     tool = _tool(observe, _Vision(None))
-    assert tool.name == "observe" and tool.slice == "personality" and tool.llm_visible is False
+    assert tool.name == "observe" and tool.slice == "personality"
+    assert tool.llm_visible is True, "ядро 0.7.133 знает observe - личности виден"
     params = {p.name: p for p in tool.parameters}
     assert set(params) == {"question", "who", "seconds"} and params["question"].required
     assert (params["seconds"].default, params["seconds"].minimum, params["seconds"].maximum) == (45.0, 10.0, 90.0)
