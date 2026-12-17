@@ -2644,6 +2644,7 @@ async def brief_at_stop(engine: "TurnEngine", chain_run: ChainRun, step: "action
     turn = _Turn(engine._new_id(), parent.epoch, stop_note(step), kn.STOP_SOURCE,
                  TurnDeadline(engine._deadline_s, clock=engine._clock), speaker=parent.speaker,
                  wake_words=parent.wake_words)
+    identity_ask.met(engine.session.identity_asked)  # приехал на остановку - перед роботом новые люди (A29)
     engine.log.begin(turn.turn_id, turn.epoch, turn.text)
     engine._log.info(f"{LOG_MARK} вереница: ход остановки {step.call.tool} «{turn.text[:120]}» turn={turn.turn_id} "
                      f"вереница={parent.turn_id}")
@@ -3425,6 +3426,7 @@ class TurnEngine:
             self._event("action", turn, data={"tool": result.tool, "status": result.status, "reason": result.reason,
                                               "cls": result.cls})
         self._note_asked(turn, actions, results)
+        identity_ask.note_results(results, self.session.identity_asked)  # подъехал к человеку - новый собеседник
         return results
 
     def _note_asked(self, turn: _Turn, actions: Sequence[ToolCall], results: Sequence[ActionResult]) -> None:
