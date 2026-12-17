@@ -39,7 +39,7 @@ WSS protocol contract: [`docs/architecture/meta-quest-api.md`](../../../docs/arc
   picker. Only the PIN form is HTML — all panels live in the 3D scene.
 - **Teleop**: XR controllers (oculus-touch-v2 mapping) — left stick movement,
   right stick click arm/disarm toggle, B/Y emergency stop. Desktop fallback
-  WASD + Space + E. Arm-state visible in HUD on the front wall.
+  Space + arrows and E. Arm-state visible in HUD on the front wall.
 - **Voice PTT**: left grip = robot_voice (STT→LLM→TTS via supervisor),
   right grip = radio (passthrough to robot speaker). Microphone is shared
   between modes; PTT is edge-triggered.
@@ -115,16 +115,18 @@ Trigger свободен намеренно: grip'ы заняты голосом
 | Click on canvas | Capture mouse (look around, crosshair = pointer, click = select) | Desktop |
 | WASD (+ Shift) | Walk around the bridge (run) — the operator, not the robot | Desktop |
 | Space + arrows | Drive the robot (Space = deadman; arrows alone do nothing) | Desktop |
-| E | Emergency stop | Desktop |
-| L stick | Move (forward/back/strafe) | WebXR |
+| E / СТОП | Emergency stop | Desktop |
+| L stick | Drive forward/back and turn | WebXR |
 | R stick click | Arm / disarm toggle | WebXR |
-| L grip | Voice: radio (рация) | WebXR |
-| R grip | Voice: robot_voice (STT→LLM→TTS) | WebXR |
-| B / Y | Emergency stop | WebXR |
+| L grip | Voice: robot_voice (STT→LLM→TTS) | WebXR |
+| R grip | Voice: radio (рация) | WebXR |
+| B / Y / СТОП | Emergency stop | WebXR |
 | H | Показать / скрыть help overlay | Global |
 | Esc | Отпустить мышь / закрыть overlay / exit VR | Global |
 
-Press H in the client to see this list interactively.
+H (Р) opens help and stops manual driving on desktop. Press Space again after closing it.
+Losing an XR controller, leaving the headset or ending the session disarms teleoperation.
+Release and click the right stick again to request control.
 
 ### Симулятор без шлема
 

@@ -21,6 +21,22 @@ describe("createHelpOverlay", () => {
     vi.useRealTimers();
   });
 
+  it("opens on the physical H in Russian without stealing Ctrl+H or repeating", () => {
+    const press = (mods: KeyboardEventInit) =>
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "р", code: "KeyH", ...mods }));
+    press({ ctrlKey: true });
+    expect(help.isVisible).toBe(false);
+    press({});
+    press({ repeat: true });
+    expect(help.isVisible).toBe(true);
+  });
+
+  it("shows which grip talks to the robot and which transmits directly", () => {
+    const grip = (key: string) => DEFAULT_HOTKEYS.find((h) => h.key === key)?.description;
+    expect(grip("L grip")).toContain("голос робота");
+    expect(grip("R grip")).toContain("рация");
+  });
+
   it("starts hidden", () => {
     expect(help.isVisible).toBe(false);
     const root = parent.querySelector("[data-help-overlay]") as HTMLElement;

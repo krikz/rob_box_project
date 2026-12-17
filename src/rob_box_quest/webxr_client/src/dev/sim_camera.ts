@@ -19,7 +19,7 @@ export interface CameraFrameContext {
   topic: string;
   kind: SimCameraKind;
   nowMs: number;
-  /** Строка режима для HUD (idle / teleop / emergency_stop). */
+  /** Строка режима для HUD (idle / teleop / emergency). */
   mode: string;
   /** SUBSCRIBE.max_width (issue #5788): кадр шире уменьшается; `null` или нет поля — как есть. */
   maxWidth?: number | null;
@@ -239,8 +239,8 @@ function drawHud(c: Ctx2D, w: number, h: number, f: CameraFrameContext): void {
   c.fillText(time, w - fs * 0.5, fs * 0.3);
   c.textAlign = "left";
   const yawDeg = ((robot.yaw * 180) / Math.PI).toFixed(0);
-  c.fillStyle = f.mode === "emergency_stop" ? "#ff6b6b" : robot.bumped ? "#ffd24a" : "#cfd8e3";
-  const status = f.mode === "emergency_stop" ? "E-STOP" : robot.bumped ? "BUMP" : f.mode;
+  c.fillStyle = f.mode === "emergency" ? "#ff6b6b" : robot.bumped ? "#ffd24a" : "#cfd8e3";
+  const status = f.mode === "emergency" ? "E-STOP" : robot.bumped ? "BUMP" : f.mode;
   c.fillText(
     `x ${robot.x.toFixed(2)}  y ${robot.y.toFixed(2)}  θ ${yawDeg}°  v ${robot.v.toFixed(2)}  ω ${robot.w.toFixed(2)}  ${status}`,
     fs * 0.5,

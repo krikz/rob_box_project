@@ -210,12 +210,18 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
   let textureSize = { width: 0, height: 0 };
   let disposed = false;
 
+  function compact(): boolean {
+    return width < 2 * (MARGIN_M + TOGGLE_W_M + GAP_M + STEP_W_M) + VALUE_W_M;
+  }
+
   function layout(): void {
     mesh.scale.set(width, height, 1);
     const top = height / 2 - TOGGLE_H_M / 2 - MARGIN_M;
     // Первая в ряду — галочка «РАМКИ»; «ГЛУБИНА» — вторая, за ней «◂ 60 % ▸».
-    const toggleX = -(width / 2 - TOGGLE_W_M / 2 - MARGIN_M) + TOGGLE_W_M + GAP_M;
-    toggle.mesh.position.set(toggleX, top, CONTROL_Z);
+    // На миниатюре плана под «РАМКИ» оставляем только галочку, сохраняя значение прозрачности.
+    const left = -width / 2 + TOGGLE_W_M / 2 + MARGIN_M;
+    const toggleX = compact() ? left : left + TOGGLE_W_M + GAP_M;
+    toggle.mesh.position.set(toggleX, compact() ? -top : top, CONTROL_Z);
     const lessX = toggleX + TOGGLE_W_M / 2 + GAP_M + STEP_W_M / 2;
     less.mesh.position.set(lessX, top, CONTROL_Z);
     const valueX = lessX + STEP_W_M / 2 + VALUE_W_M / 2;
@@ -228,7 +234,7 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
     less.draw("◂", false);
     value.draw(opacityWords(opacity), false);
     more.draw("▸", false);
-    for (const item of [less, value, more]) item.mesh.visible = on;
+    for (const item of [less, value, more]) item.mesh.visible = on && !compact();
     uniforms.opacity.value = opacity;
   }
 
@@ -356,6 +362,7 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
       width = newWidth;
       height = newHeight;
       layout();
+      drawControls();
     },
     tick(nowMs: number): void {
       if (nowMs - lastColorMs <= DEPTH_COLOR_STALE_MS) return;
@@ -372,7 +379,7 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
         return true;
       }
       if (id === DEPTH_LESS_TARGET_ID || id === DEPTH_MORE_TARGET_ID) {
-        if (on) {
+        if (on && !compact()) {
           opacity = stepOpacity(opacity, id === DEPTH_MORE_TARGET_ID ? 1 : -1);
           drawControls();
           notify();

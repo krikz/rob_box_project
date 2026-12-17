@@ -134,7 +134,7 @@ export function createTars1TextPanel(
   const canvasWidth = opts.canvasWidth ?? 1280;
   const canvasHeight = opts.canvasHeight ?? 720;
   const maxLines = opts.maxLines ?? 32;
-  const fontSize = opts.fontSize ?? 22;
+  const fontSize = opts.fontSize ?? 25;
   const typewriterCps = opts.typewriterCps ?? 0;
 
   const canvas = document.createElement("canvas");
@@ -217,9 +217,11 @@ export function createTars1TextPanel(
     for (let y = first; y < h; y += 4) c.fillRect(0, y, w, 1);
   }
 
-  const small = Math.round(fontSize * 0.7);
+  // В служебной колонке должна остаться последняя строка со словами вызова ТАРС.
+  const small = Math.min(15, Math.round(fontSize * 0.7));
   const pad = layout.console.x;
-  const lineHeight = Math.round(fontSize * 1.25);
+  // Шаг кратен периоду сканлайнов: при прокрутке не меняется фаза уже загруженных строк.
+  const lineHeight = 4 * Math.ceil((fontSize * 1.25) / 4);
   const consoleFont = `${fontSize}px monospace`;
   const unitPlane = new THREE.PlaneGeometry(1, 1);
 

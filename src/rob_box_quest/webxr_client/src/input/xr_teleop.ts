@@ -8,12 +8,12 @@
 // window.requestAnimationFrame заморожен браузером, поэтому pollXrInput()
 // вызывается из XR-кадрового цикла (session.requestAnimationFrame).
 
-import type { TeleopFSM } from "./teleop_fsm";
 import { DEFAULT_BINDINGS, type TeleopBindings } from "./teleop_config";
 
 export interface XrTeleopHandle {
   destroy(): void;
   isActive(): boolean;
+  armEdge(pressed: boolean): boolean;
 }
 
 /** Результат поллинга одного XRInputSource (FSM не мутируем — агрегация в main.ts). */
@@ -64,22 +64,48 @@ function applySign(v: number, invert: boolean): number {
   return invert ? -v : v;
 }
 
-export function createXrTeleop(opts: { fsm: TeleopFSM; session: XRSession }): XrTeleopHandle {
-  // Поллинг и FSM-агрегацию делает main.ts в XR-кадровом цикле; здесь лишь
-  // отслеживаем наличие контроллеров для isActive().
-  let active = opts.session.inputSources.length > 0;
-  const handler = (_ev: XRInputSourcesChangeEvent) => {
-    void _ev;
-    active = opts.session.inputSources.length > 0;
-  };
-  opts.session.addEventListener("inputsourceschange", handler);
+export function createXrTeleop(opts: { session: XRSession; onInterrupt(): void }): XrTeleopHandle {
+  const { session, onInterrupt } = opts;
+  // Состав рук задаёт XRSession. У активного XR-геймпада connected бывает false (в том числе в IWER).
+  const sources = () => Array.from(session.inputSources).filter((s) => s.gamepad);
+  let controllers = sources();
+  let ended = false;
+  // После пропажи руки нужен отсчёт с отпущенной кнопкой, иначе возврат выглядит как новый клик.
+  let armHeld = true;
+
+  function interrupt(): void {
+    armHeld = true;
+    onInterrupt();
+  }
+  function onSources(): void {
+    const next = sources();
+    const lost = controllers.some((s) => !next.includes(s));
+    controllers = next;
+    if (lost) interrupt();
+  }
+  function onVisibility(): void {
+    if (session.visibilityState !== "visible") interrupt();
+  }
+  function onEnd(): void {
+    ended = true;
+    interrupt();
+  }
+  session.addEventListener("inputsourceschange", onSources);
+  session.addEventListener("visibilitychange", onVisibility);
+  session.addEventListener("end", onEnd);
   return {
-    destroy(): void {
-      opts.session.removeEventListener("inputsourceschange", handler);
-      active = false;
+    destroy() {
+      session.removeEventListener("inputsourceschange", onSources);
+      session.removeEventListener("visibilitychange", onVisibility);
+      session.removeEventListener("end", onEnd);
+      ended = true;
     },
-    isActive(): boolean {
-      return active;
+    isActive: () => !ended && session.visibilityState === "visible" && controllers.length > 0,
+    armEdge(pressed) {
+      if (!controllers.some((s) => s.handedness === DEFAULT_BINDINGS.armHandedness)) return false;
+      const edge = pressed && !armHeld;
+      armHeld = pressed;
+      return edge;
     }
   };
 }

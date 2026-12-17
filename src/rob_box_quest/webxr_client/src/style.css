@@ -155,6 +155,27 @@ body {
 
 /* ---------- Help toggle button (HUD) ---------- */
 
+#emergency-stop {
+  position: absolute;
+  top: 16px;
+  right: 64px;
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid #ffb6bc;
+  border-radius: 8px;
+  color: #fff;
+  background: #b41324;
+  font: bold 16px system-ui, sans-serif;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+#emergency-stop:hover,
+#emergency-stop:focus-visible {
+  background: #d0182d;
+  outline: 2px solid #fff;
+}
+
 .help-toggle {
   position: absolute;
   top: 16px;
@@ -496,8 +517,8 @@ body {
 .sim-badge {
   position: absolute;
   top: 16px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 176px;
+  max-width: calc(100vw - 364px);
   padding: 5px 14px;
   border-radius: 999px;
   background: rgba(246, 211, 45, 0.14);
@@ -510,6 +531,15 @@ body {
   pointer-events: auto;
   cursor: help;
   box-shadow: 0 0 18px rgba(246, 211, 45, 0.25);
+}
+
+@media (max-width: 1160px) {
+  .sim-badge {
+    top: auto;
+    bottom: 52px;
+    left: 12px;
+    max-width: calc(100vw - 24px);
+  }
 }
 
 .walk-crosshair {

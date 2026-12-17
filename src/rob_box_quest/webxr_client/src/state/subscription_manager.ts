@@ -158,7 +158,7 @@ export function clockText(ms: number): string {
  * «ПОТОК ВЫКЛЮЧЕН» — поток выключен на пульте. «НЕТ КАДРОВ» — включён и подписан, но молчит дольше
  * `SILENT_PLACEHOLDER_AFTER_MS` (issue #5889). Выключенный поток важнее: его тишина ожидаема.
  */
-export function videoPlaceholderLines(view: SubscriptionsView, topic: string): string[] | null {
+export function videoPlaceholderLines(view: SubscriptionsView, topic: string, linkLost = false): string[] | null {
   const s = view.streams.find((x) => x.topic === topic);
   if (!s || !s.video) return null;
   if (!s.enabled) {
@@ -169,6 +169,7 @@ export function videoPlaceholderLines(view: SubscriptionsView, topic: string): s
       "включить: панель «ПОТОКИ» (клавиша P)"
     ];
   }
+  if (linkLost) return ["СВЯЗЬ ПОТЕРЯНА", streamTitle(topic), "ждём новый кадр"];
   // issue #5752: консоль сказала, что у потока нет источника, — кадров не будет, и ждать их незачем.
   if (s.noSource) return ["НЕТ ИСТОЧНИКА", streamTitle(topic), "у консоли нет этого потока", "кадров не будет"];
   const since = s.silentSinceMs ?? null;
