@@ -94,8 +94,8 @@ TOOL_OWNERS: Mapping[str, Tuple[str, ...]] = MappingProxyType(
             "delete_map",
         ),
         "battery": ("get_robot_status", "get_battery_level"),
-        # восприятие: камера, люди в кадре, интернет
-        "perception": ("get_perception_context",),
+        # восприятие: камера, люди в кадре, интернет; наблюдение серией кадров (rob_box_project#6158) - узел на Vision
+        "perception": ("get_perception_context", "observe"),
         # FAQ мероприятия
         "faq": ("faq_search",),
         # пульт: Prometheus/cAdvisor, логи, граф ROS, VESC

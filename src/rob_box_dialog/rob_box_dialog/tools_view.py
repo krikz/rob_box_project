@@ -453,15 +453,17 @@ def stop_slice(offered: Sequence[ToolCatalogEntry], snapshot: SessionSnapshot,
                agent: str = "personality") -> Tuple[ToolCatalogEntry, ...]:
     """Срез хода остановки маршрута (``knowledge.STOP_SOURCE``, rob_box_project#5756 шаг 2) из среза хода
     ``offered``: тулы зрения ``knowledge.STOP_TURN_TOOLS`` стоят сразу за всегда-видимыми (поручение «глянь, там ли
-    …» по словам их не открывает), за ними - подъезд к человеку ``knowledge.STOP_MOTION_TOOLS`` (rob_box_project#6035);
-    других тулов движения нет при любых словах поручения: дальше везёт маршрут, а не этот ход. Не больше ``TOOLS_VISIBLE_MAX``: лишнее уходит с хвоста. Пустой срез (тишина, провайдер без тулов) остаётся
+    …» по словам их не открывает), за ними - наблюдение ``knowledge.STOP_WATCH_TOOLS`` (rob_box_project#6158) и подъезд
+    к человеку ``knowledge.STOP_MOTION_TOOLS`` (rob_box_project#6035), если они есть у агента; других тулов движения нет
+    при любых словах поручения: дальше везёт маршрут, а не этот ход. Не больше ``TOOLS_VISIBLE_MAX``: лишнее уходит с
+    хвоста. Пустой срез (тишина, провайдер без тулов) остаётся
     пустым. Отдельная функция, а не параметр :func:`available_tools`: его подпись - шов, который подменяют стенды
     вариантов понимания (``scripts/dialog/understanding_variants.py`` робота)."""
     if not offered:
         return ()
     allowed = set(tools_for(agent_spec(agent), snapshot.owners))
     still = [tool.name for tool in offered if tool.name not in kn.MOTION_TOOLS]
-    seeing = [name for name in kn.STOP_TURN_TOOLS + kn.STOP_MOTION_TOOLS if name in allowed]
+    seeing = [name for name in kn.STOP_TURN_TOOLS + kn.STOP_WATCH_TOOLS + kn.STOP_MOTION_TOOLS if name in allowed]
     head = [name for name in still if name in kn.TOOLS_ALWAYS]
     rest = [name for name in still if name not in kn.TOOLS_ALWAYS and name not in seeing]
     names = (head + seeing + rest)[:kn.TOOLS_VISIBLE_MAX]
