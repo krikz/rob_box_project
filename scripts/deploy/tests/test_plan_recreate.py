@@ -232,6 +232,33 @@ def test_notes_cannot_break_out_of_their_comment_line():
     assert "\nexport EVIL" not in rendered
 
 
+# ── недостающие образы работающих сервисов (--pull-missing) ───────────────────────────────────
+
+
+def test_only_missing_images_of_running_pinned_services_are_pulled():
+    """Скачать стоит только то, что даёт плану решение: образ сервиса с пином, сервис работает, образа нет."""
+    state = _state()
+    del state.image_ids[_ref("voice-assistant", "dev-new")]
+    state.images["zenoh-router"] = f"{PREFIX}:zenoh-router-1.10.3"
+    state.images["health-agent"] = _ref("health-agent", "dev-new")
+    state.raw_images["health-agent"] = _raw("health-agent", "HEALTH_AGENT_TAG")
+    state.containers["health-agent"] = _container("health-agent", "health-agent", "dev-old", "sha256:ha", running=False)
+    assert plan_recreate.references_to_pull(state) == [_ref("voice-assistant", "dev-new")]
+
+
+def test_pull_that_takes_too_long_is_reported_and_skipped(monkeypatch):
+    state = _state()
+    del state.image_ids[_ref("voice-assistant", "dev-new")]
+
+    def slow(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+
+    monkeypatch.setattr(plan_recreate.subprocess, "run", slow)
+    notes = plan_recreate.pull_missing(state, timeout_s=5)
+    assert notes == [f"образ {_ref('voice-assistant', 'dev-new')} не скачан за 5 с — сверка без него"]
+    assert state.image_ids.get(_ref("voice-assistant", "dev-new")) is None
+
+
 # ── чтение платы: подставной docker, настоящий git ────────────────────────────────────────────
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
@@ -246,6 +273,12 @@ case "$*" in
     if grep -qxF "$ref" "$FAKE_DIR/missing" 2>/dev/null; then exit 1; fi
     case "$ref" in *voice-assistant*dev-new) echo sha256:va-new ;; *voice-assistant*) echo sha256:va-old ;; *) echo sha256:nav2 ;; esac ;;
   "tag "*) ;;
+  "pull --quiet "*)
+    ref="${*: -1}"
+    if grep -qxF "$ref" "$FAKE_DIR/unpullable" 2>/dev/null; then echo "manifest unknown" >&2; exit 1; fi
+    grep -vxF "$ref" "$FAKE_DIR/missing" > "$FAKE_DIR/missing.new" 2>/dev/null
+    mv "$FAKE_DIR/missing.new" "$FAKE_DIR/missing"
+    echo "$ref" ;;
   *) echo "fake docker: $*" >&2; exit 9 ;;
 esac
 """
@@ -377,6 +410,39 @@ def test_board_read_restores_a_removed_old_tag_only_when_asked(tmp_path):
 
 
 @needs_posix
+def test_board_read_pulls_a_missing_image_of_a_running_service_before_comparing(tmp_path):
+    """Выкатка №46: образа perception под новым тегом на Sound не было (профиль sensors вне preflight) —
+    план счёл образ сменившимся. С --pull-missing образ скачивается до сверки, и тег остаётся."""
+    project, env = _board(tmp_path, nav2_created=datetime.now(timezone.utc) - timedelta(hours=1))
+    (tmp_path / "fake" / "missing").write_text(_ref("nav2", "dev-new") + "\n", encoding="utf-8")
+
+    without = _run_planner(project, env)
+    assert without.returncode == 0, without.stderr
+    assert "export NAV2_TAG" not in without.stdout
+    assert "NAV2_TAG: образ сменился" in without.stdout
+    assert "docker pull" not in (tmp_path / "docker.log").read_text(encoding="utf-8"), "без флага план ничего не качает"
+
+    result = _run_planner(project, env, "--pull-missing")
+    assert result.returncode == 0, result.stderr
+    assert "export NAV2_TAG=dev-old" in result.stdout
+    assert f"# скачан образ {_ref('nav2', 'dev-new')}" in result.stdout
+    calls = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
+    assert [call for call in calls if call.startswith("docker pull")] == [f"docker pull --quiet {_ref('nav2', 'dev-new')}"]
+
+
+@needs_posix
+def test_failed_pull_leaves_the_plan_as_without_the_flag(tmp_path):
+    project, env = _board(tmp_path, nav2_created=datetime.now(timezone.utc) - timedelta(hours=1))
+    for name in ("missing", "unpullable"):
+        (tmp_path / "fake" / name).write_text(_ref("nav2", "dev-new") + "\n", encoding="utf-8")
+    result = _run_planner(project, env, "--pull-missing")
+    assert result.returncode == 0, result.stderr
+    assert "export NAV2_TAG" not in result.stdout
+    assert f"# образ {_ref('nav2', 'dev-new')} не скачан (код 1: manifest unknown) — сверка без него" in result.stdout
+    assert "NAV2_TAG: образ сменился" in result.stdout
+
+
+@needs_posix
 def test_failed_board_read_is_exit_1_and_prints_no_plan(tmp_path):
     project, env = _board(tmp_path, nav2_created=NOW)
     (tmp_path / "fake" / "resolved.json").write_text("not json", encoding="utf-8")
@@ -414,7 +480,11 @@ def _deploy_dir(tmp_path: Path, plan_output: str, plan_rc: int = 0) -> tuple[Pat
     shutil.copy(UP_CHANGED, scripts / "up_changed.sh")
     shutil.copy(STOP_REPORT, scripts / "stop_report.sh")
     (scripts / "plan_recreate.py").write_text(
-        f"import sys\nsys.stdout.write({plan_output!r})\nsys.exit({plan_rc})\n", encoding="utf-8"
+        "import os, sys\n"
+        "with open(os.environ['FAKE_LOG'], 'a', encoding='utf-8') as log:\n"
+        "    log.write('plan ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+        f"sys.stdout.write({plan_output!r})\nsys.exit({plan_rc})\n",
+        encoding="utf-8",
     )
     (scripts / "deployed_env.sh").write_text('echo "record NAV2_TAG=${NAV2_TAG:-}" >> "$FAKE_LOG"\n', encoding="utf-8")
     project = tmp_path / "docker" / "main"
@@ -465,9 +535,10 @@ def test_up_changed_records_the_kept_tags_then_lets_compose_decide_then_forces_t
     calls = [
         line
         for line in (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
-        if line.startswith(("record", "docker compose"))
+        if line.startswith(("plan", "record", "docker compose"))
     ]
     assert calls == [
+        "plan env --restore-tags --pull-missing",
         "record NAV2_TAG=dev-old",
         "docker compose --dry-run up -d --pull never --remove-orphans",
         "docker compose --profile * up -d --force-recreate --no-deps --pull never voice-assistant",

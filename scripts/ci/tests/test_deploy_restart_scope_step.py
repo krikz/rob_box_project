@@ -129,7 +129,7 @@ def test_changed_scope_starts_through_up_changed_only(tmp_path, board):
     assert rc == 0, output
     assert calls[0] == f"up_changed.sh --label {board}"
     assert not [call for call in calls if "--force-recreate" in call or "rm -f" in call or "compose down" in call], calls
-    assert not [call for call in calls if call.startswith("deployed_env.sh")], "окружение записывает сам up_changed.sh"
+    assert not [call for call in calls if call.startswith("deployed_env.sh record")], "окружение записывает сам up_changed.sh"
 
 
 @needs_bash
@@ -152,6 +152,16 @@ def test_all_scope_starts_as_before_without_up_changed(tmp_path, board):
     assert not [call for call in calls if call.startswith("up_changed.sh")]
     assert calls[0] == "deployed_env.sh record"
     assert any(call.startswith("docker compose up -d --force-recreate --pull never") for call in calls), calls
+
+
+@needs_bash
+@pytest.mark.parametrize("scope", ["all", "changed"])
+def test_sound_sensor_bridge_starts_in_the_recorded_environment(tmp_path, scope):
+    """№46: мост поднимался голым `compose up` с новым тегом и пересоздавался, хотя up_changed.sh оставил прежний."""
+    rc, calls, output = _run(tmp_path, "Sound Pi", "Start Containers", scope)
+    assert rc == 0, output
+    assert "deployed_env.sh exec docker compose --profile sensors up -d sensor-bridge" in calls
+    assert not [call for call in calls if call.startswith("docker compose --profile sensors")], calls
 
 
 def test_deploy_start_time_is_recorded_before_any_container_is_touched() -> None:

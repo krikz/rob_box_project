@@ -1117,6 +1117,10 @@ jobs:
           # снимаем на случай, если daemon держит её после неудачного recreate.
           # container_name'ы (zenoh-router-sound, supercollider, voice-assistant,
           # ...) в списке не хардкодим — фильтр по compose-label.
+          # sensor-bridge (profile sensors) поднимается через `deployed_env.sh exec` — в окружении, которое
+          # записала выкатка. При restart_scope=changed там прежний PERCEPTION_TAG, если образ под новым тегом
+          # тот же (up_changed.sh): голый `compose up` с новым тегом пересоздавал мост без нужды (выкатка №46,
+          # 17.12.2026). При restart_scope=all запись совпадает с окружением оболочки — порядок прежний.
           START_CMD="cd ~/rob_box_project/docker/sound && \
              export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
@@ -1134,8 +1138,8 @@ jobs:
              fi; \
              echo '📈 #3300: агенты мониторинга (profile monitoring) — best-effort, образы cadvisor/promtail тянутся из сети'; \
              docker compose --profile monitoring up -d cadvisor promtail || echo '::warning::monitoring agents не поднялись (нет сети/образов?)'; \
-             echo '🌡 #5611: мост платы датчиков (profile sensors) — best-effort; плату мост ждёт сам'; \
-             docker compose --profile sensors up -d sensor-bridge || echo '::warning title=sensor-bridge (#5611)::мост платы датчиков не поднялся'; \
+             echo '🌡 #5611: мост платы датчиков (profile sensors) — best-effort; плату мост ждёт сам; окружение — записанное выкаткой'; \
+             bash ~/rob_box_project/scripts/deploy/deployed_env.sh exec docker compose --profile sensors up -d sensor-bridge || echo '::warning title=sensor-bridge (#5611)::мост платы датчиков не поднялся'; \
              exit \$rc"
 
           # Issue #4102 (деплой 27.10, run 40563273615): шаг упал ДО `compose up` на самом SSH —
