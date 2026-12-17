@@ -2,8 +2,8 @@
 
 17.12.2026 выкатка снимала и поднимала все 36 контейнеров трёх плат, даже когда менялись 2 образа из 15. С ключом
 ``changed`` шаг остановки стек не снимает, а шаг старта зовёт на плате ``scripts/deploy/up_changed.sh``. Не прошёл
-он — шаг снимает стек (с отчётом об остановке) и поднимает его целиком, как раньше. Ключ ``all`` (умолчание) —
-прежний порядок без изменений.
+он — шаг снимает стек (с отчётом об остановке) и поднимает его целиком, как раньше. Ключ ``all`` — прежний порядок
+без изменений. Умолчание — ``changed`` (с 17.12.2026, после выкаток №46–№50).
 
 Шаги исполняются через bash как написаны в workflow; ``sshpass``, ``docker`` и скрипты платы — подставные.
 """
@@ -48,11 +48,11 @@ def _step(name: str) -> dict:
     return found[0]
 
 
-def test_key_defaults_to_the_old_full_restart() -> None:
+def test_key_defaults_to_changed_and_the_full_restart_stays_available() -> None:
     key = _workflow()[True]["workflow_dispatch"]["inputs"]["restart_scope"]
     assert key["type"] == "choice"
-    assert key["options"] == ["all", "changed"]
-    assert key["default"] == "all", "без ключа выкатка перезапускает стек целиком, как раньше"
+    assert key["options"] == ["all", "changed"], "полный перезапуск остаётся ключом all"
+    assert key["default"] == "changed", "без ключа выкатка пересоздаёт только изменившиеся контейнеры"
 
 
 @pytest.mark.parametrize("board", sorted(BOARDS))
