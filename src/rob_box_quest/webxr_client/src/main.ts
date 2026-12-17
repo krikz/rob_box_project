@@ -2424,7 +2424,7 @@ export function bootstrap(opts: BootstrapOptions): {
             onFacePhoto(facePhoto);
             return;
           }
-          // #6051 — склейка «ОДИН ЧЕЛОВЕК»: итог владельца лиц на экран и в журнал страницы.
+          // #6051, #6103 — склейка «ОБЪЕДИНИТЬ»: итог владельца лиц на экран и в журнал страницы.
           const faceMerge = parseFaceMerge(event);
           if (faceMerge !== null) {
             const outcome = faceMerge.ok ? `влито ${faceMerge.merged}` : `отказ ${faceMerge.reason}`;
