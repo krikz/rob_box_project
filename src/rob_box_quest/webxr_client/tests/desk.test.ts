@@ -165,6 +165,17 @@ describe("одностраничное представление", () => {
     for (const image of images) expect(image.close).toHaveBeenCalledOnce();
   });
 
+  it("keeps the desk header free of music controls and leaves operator audio available", () => {
+    const { desk } = mount();
+    try {
+      expect(document.querySelector("#hud .d-audio, #hud .bridge-sound")).toBeNull();
+      expect(document.querySelector("#hud #d-theme")).toBeTruthy();
+      for (const id of ["d-mic", "d-radio", "d-robot", "d-wake"]) {
+        expect(document.getElementById(id)).toBeInstanceOf(HTMLButtonElement);
+      }
+    } finally { desk.dispose(); vi.restoreAllMocks(); }
+  });
+
   it("uses the bridge figure and its current activity on the TARS panel", () => {
     const { desk } = mount();
     try {

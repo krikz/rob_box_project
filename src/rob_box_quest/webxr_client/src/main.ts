@@ -490,7 +490,7 @@ export function bootstrap(opts: BootstrapOptions): {
   };
 
   let switchingRoom = false;
-  const music = createBridgeMusic();
+  const music = opts.desk ? null : createBridgeMusic();
   const rooms: RoomControls = {
     room: () => opts.simRooms?.index() ?? null,
     switchRoom(index) {
@@ -499,7 +499,7 @@ export function bootstrap(opts: BootstrapOptions): {
       releaseFloorAndDisarm();
       applyVoicePtt(false, false);
       operatorAudioSink.stop();
-      music.cue.reset();
+      music?.cue.reset();
       bridge.wallPlan.setOpen(false);
       bridge.taskDraft.dismiss();
       bridge.tars2Panel.clear();
@@ -515,19 +515,19 @@ export function bootstrap(opts: BootstrapOptions): {
       switchingRoom = true;
       opts.simRooms.switchTo(index);
     },
-    music: music.status,
+    music: () => music?.status() ?? "",
     toggleMusic() {
-      void music.toggle().catch(() => {
+      void music?.toggle().catch(() => {
         toast.show("Не удалось включить музыку", { level: "warn", autoHideMs: 3000 });
       });
     }
   };
-  const musicMenu = mountMusicMenu(opts.statusEl.parentElement ?? opts.body, music, rooms);
+  const musicMenu = music && mountMusicMenu(opts.statusEl.parentElement ?? opts.body, music, rooms);
   const makeBridge = (config: CaptainBridgeOptions) =>
     opts.desk ? opts.desk(config, deskInput()) : createCaptainBridge(config);
   const bridge = makeBridge({
     rooms,
-    onRobotYaw: yaw => music.cue.sample(yaw, performance.now()),
+    onRobotYaw: music ? yaw => music.cue.sample(yaw, performance.now()) : undefined,
     canvas: opts.canvas,
     enableXr: true,
     onStreamWidth: (topic, maxWidth) => applyStreamWidth(topic, maxWidth),
@@ -735,7 +735,7 @@ export function bootstrap(opts: BootstrapOptions): {
       }
     };
   }
-  musicMenu.menu.addEventListener("toggle", () => { if (musicMenu.menu.open) resetDesktop(); });
+  musicMenu?.menu.addEventListener("toggle", () => { if (musicMenu.menu.open) resetDesktop(); });
   window.addEventListener("pagehide", resetDesktop);
   help.onChange((visible) => {
     if (!visible) return;
@@ -1034,16 +1034,15 @@ export function bootstrap(opts: BootstrapOptions): {
     }
   }
 
-  let lastMusic = music.status();
-  const updateMusic = () => {
+  let lastMusic = music?.status();
+  const musicTicker = music && musicMenu ? setInterval(() => {
     music.guard(disconnected || operatorStop.active || document.hidden || (xr.isActive() && xrVisibility !== "visible"),
       voicePttMode !== "none" || currentTarsStage !== "idle" || utterance.stage !== "idle");
     if (music.status() !== lastMusic) {
       musicMenu.refresh();
       lastMusic = music.status();
     }
-  };
-  const musicTicker = setInterval(updateMusic, 150);
+  }, 150) : undefined;
 
   const utteranceTicker = setInterval(() => {
     dispatchUtterance({ kind: "tick", atMs: Date.now() });
@@ -2655,7 +2654,7 @@ export function bootstrap(opts: BootstrapOptions): {
   function emergencyStop(source: "ui_button" | "controller_b"): void {
     // Один путь для клавиатуры, панели и B/Y. Стоп опережает следующий twist, даже без руля.
     sendCmd(fsm.triggerEmergency(source));
-    music.guard(true, false);
+    music?.guard(true, false);
     resetDesktop();
     armed = false;
     armRequestedAtMs = null;
@@ -2933,8 +2932,8 @@ export function bootstrap(opts: BootstrapOptions): {
       // (раньше не закрывался — утечка контекста на каждом reconnect'е).
       operatorAudioSink.dispose();
       clearInterval(musicTicker);
-      musicMenu.menu.remove();
-      music.dispose();
+      musicMenu?.menu.remove();
+      music?.dispose();
       acceptTonePlayer.dispose();
       conn?.close();
       bridge.dispose();
