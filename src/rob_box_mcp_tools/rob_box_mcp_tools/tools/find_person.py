@@ -48,19 +48,20 @@ MIN_TRIP_BUDGET_S = 20.0
 #: Поворот на месте для второго взгляда, с.
 TURN_TIMEOUT_S = 20.0
 
-# Виды исхода (поле ``outcome``) - контракт с ядром диалога; пока ядро их не знает, значения - здесь.
-FIND_NEVER_SEEN = getattr(kn, "FIND_NEVER_SEEN", "person_never_seen")
-FIND_NOT_FOUND = getattr(kn, "FIND_NOT_FOUND", "person_not_found")
+# Виды исхода (поле ``outcome``) и поля данных - контракт с ядром диалога: фразы исхода строит ядро по ним
+# (``kn.FIND_TOOL_PHRASES``, rob_box_dialog_core 0.7.130), значения берутся оттуда.
+FIND_NEVER_SEEN = kn.FIND_NEVER_SEEN
+FIND_NOT_FOUND = kn.FIND_NOT_FOUND
 #: Поле данных: где нашёл - :data:`FOUND_HERE` (в кадре сразу) или :data:`FOUND_PLACE` (на месте из журнала).
-FOUND_AT_FIELD = "found_at"
-FOUND_HERE = "here"
-FOUND_PLACE = "place"
-#: Поле данных: что с журналом встреч.
-JOURNAL_FIELD = "journal"
+FOUND_AT_FIELD = kn.FIND_FOUND_AT_FIELD
+FOUND_HERE = kn.FIND_HERE
+FOUND_PLACE = kn.FIND_AT_PLACE
+#: Поле данных: что с журналом встреч (``ok`` - прочитан и в нём есть встречи; во фразы не идёт).
+JOURNAL_FIELD = kn.FIND_JOURNAL_FIELD
 JOURNAL_OK = "ok"
-JOURNAL_EMPTY = "empty"
-JOURNAL_NO_MAP = "no_map"
-JOURNAL_ERROR = "error"
+JOURNAL_EMPTY = kn.FIND_JOURNAL_EMPTY
+JOURNAL_NO_MAP = kn.FIND_JOURNAL_NO_MAP
+JOURNAL_ERROR = kn.FIND_JOURNAL_ERROR
 #: Поля данных поиска поверх полей подъезда и Nav2 (для фраз ядра и журнала стенда).
 FIND_FIELDS: Tuple[str, ...] = (
     FOUND_AT_FIELD, JOURNAL_FIELD, "places_known", "places_checked", "searched_s", "place",
@@ -150,16 +151,10 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         return "find_person"
 
     @property
-    def llm_visible(self) -> bool:
-        # Ядро диалога пока не знает тул (класс, владелец, поздний итог, фразы - rob_box_dialog_core, vector3):
-        # личности не виден, исполняется по /mcp/execute (стенд HIL). Открыть - вместе с пином ядра.
-        return False
-
-    @property
     def description(self) -> str:
         return (
-            "Найти знакомого человека по имени и подъехать к нему. Звать на «найди Максима», «где Маша?», "
-            "«поищи Петра Сергеевича», «привези меня к Ольге». "
+            "Найти знакомого человека по имени и подъехать к нему. Звать на «найди Максима», «поищи Петра "
+            "Сергеевича», «разыщи Ольгу». "
             "Сначала смотрит в кадр; нет - едет туда, где встречал этого человека раньше (журнал встреч), начиная с "
             "самого вероятного места, и смотрит там. Не нашёл - скажет, когда и где видел его последний раз. "
             "Человек уже перед роботом («подъедь к Маше») - approach_person."
