@@ -19,7 +19,7 @@ from typing import Optional
 
 from rob_box_dialog_host.music_player_state import MUSIC_STATE_TOPIC, parse_music_state
 from .core.playback_tap import DEFAULT_DIR as PLAYBACK_TAP_DIR, NO_TAP, tap_for
-from .core.speech_split import publish_speech_chunks
+from .core import speech_split
 from .utils.audio_utils import find_respeaker_device, list_audio_devices, calculate_rms, calculate_db
 from .utils.respeaker_interface import ReSpeakerInterface
 from .utils.stderr_silence import ignore_stderr
@@ -152,6 +152,9 @@ class AudioNode(Node):
         # Publishers
         self.audio_pub = self.create_publisher(AudioData, '/audio/audio', audio_qos)
         self.speech_audio_pub = self.create_publisher(AudioData, '/audio/speech_audio', audio_qos)
+        # Метки кусков одной речи (#6125): stt_node отдаёт длинную речь в диалог одной репликой
+        marks_pub = self.create_publisher(String, speech_split.CHUNK_MARK_TOPIC, 50)
+        speech_split.attach(self, marks_pub, AudioData, String)
         self.vad_pub = self.create_publisher(Bool, '/audio/vad', 10)
         self.direction_pub = self.create_publisher(Int32, '/audio/direction', 10)
         self.state_pub = self.create_publisher(String, '/audio/state', 10)
@@ -763,11 +766,8 @@ class AudioNode(Node):
 
             # Буферизация для speech_audio
             if self.is_speeching:
-                # Во время речи - добавляем в speech buffer
-                if len(self.speech_audio_buffer) == 0:
-                    # Первый чанк - добавляем prefetch
-                    self.speech_audio_buffer = self.speech_prefetch_buffer
-                self.speech_audio_buffer += audio_bytes
+                # Во время речи - добавляем в speech buffer (первый чанк - с prefetch), под замком резки кусков (#6125)
+                speech_split.append_speech(self, audio_bytes)
             else:
                 # Вне речи - обновляем prefetch buffer
                 self.speech_prefetch_buffer += audio_bytes
@@ -1013,6 +1013,8 @@ class AudioNode(Node):
             if vad_eff:
                 # Речь обнаружена - обновляем время остановки
                 self.speech_stopped_time = now
+                # Длинная речь - кусок в STT по ходу, не после паузы (#6125)
+                speech_split.emit_running_chunk(self)
 
             # Проверяем время с момента окончания речи
             time_since_stop = (now - self.speech_stopped_time).nanoseconds / 1e9
@@ -1044,9 +1046,8 @@ class AudioNode(Node):
                         self.get_logger().info(f'{pre_roll_msg})')
                 self.is_speeching = True
             elif self.is_speeching:
-                # Речь закончилась - публикуем накопленный буфер
-                buf = self.speech_audio_buffer
-                self.speech_audio_buffer = b""
+                # Речь закончилась - публикуем накопленный буфер (под замком резки; метка конца речи, #6125)
+                buf = speech_split.take_speech_buffer(self)
                 self.is_speeching = False
 
                 # Вычисляем длительность
@@ -1065,9 +1066,8 @@ class AudioNode(Node):
                     )
                     # Публикуем speech_audio; речь длиннее speech_max_duration
                     # режется на куски, а не выбрасывается (issue #3762).
-                    publish_speech_chunks(
-                        buf, self.speech_audio_pub, AudioData, self.get_logger(),
-                        self.sample_rate, self.speech_max_duration, self.speech_min_duration)
+                    # Хвост речи, от которой куски ушли по ходу, - последним куском с меткой (#6125).
+                    speech_split.publish_phrase_end(self, buf)
                     # Issue #2701: первая успешная фраза сбрасывает счётчик
                     # empty-speech детектора — захват точно живой. Вынесено
                     # в отдельный метод (ADR-0021 R1 CC-budget guard, см.
