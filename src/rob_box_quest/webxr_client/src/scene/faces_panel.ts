@@ -15,7 +15,8 @@
 //
 // Вкладки по кругу одной кнопкой слева вверху: «СЕГОДНЯ» → «ВСЯ БАЗА» → «КАНДИДАТЫ» (#6103, слово владельца 17.12:
 // «добавить таб, в котором мне предложат кандидатов»). Кандидаты — группы похожих лиц по всей базе, их собирает владелец
-// лиц (`face_list` с фильтром `candidates`); на снимке — номер группы, в подписи — сходство «87 % · 4 встречи».
+// лиц (`face_list` с фильтром `candidates`); на снимке — номер группы, в подписи — сходство «87 % · 4 встречи». Группа
+// не рвётся между страницами (`facePages`): все записи одного человека видны разом, когда их отмечают.
 //
 // Склейка (слово владельца 17.12: «выбрать какое-то количество лиц по списку и нажать на кнопку объединить»). Луч на
 // лицо — отметка (жёлтая рамка, ✓), можно на разных страницах; две и больше — кнопка «ОБЪЕДИНИТЬ (N)», затем вопрос со
@@ -36,11 +37,14 @@ import {
   applyFaceMerge,
   faceCaption,
   facePageCount,
+  facePages,
   faceReasonWords,
   facesOnPage,
+  facesOnPages,
   mergePlan,
   type FaceList,
   type FaceMergeResult,
+  type FacePages,
   type FaceRow,
   type MergePlan
 } from "../state/faces";
@@ -313,6 +317,26 @@ function knownRows(state: PanelState): number {
   return pageable(list, state) ? Math.max(list.total, list.people.length) : list.people.length;
 }
 
+/** Раскладка «КАНДИДАТОВ» (#6103): группа не рвётся между страницами; у остальных списков — `null`, по шесть подряд. */
+function candidatePages(state: PanelState): FacePages | null {
+  const list = state.list;
+  if (!list || !list.ok || list.filter !== "candidates") return null;
+  return facePages(list.people, knownRows(state), true);
+}
+
+/** Страниц у списка на экране. */
+function panelPageCount(state: PanelState): number {
+  return candidatePages(state)?.count ?? facePageCount(knownRows(state));
+}
+
+/** Лица страницы на экране. */
+function panelPageRows(state: PanelState): FaceRow[] {
+  const list = state.list;
+  if (!list || !list.ok) return [];
+  const pages = candidatePages(state);
+  return pages ? facesOnPages(list.people, pages, state.page) : facesOnPage(list.people, state.page);
+}
+
 function currentPlan(state: PanelState): MergePlan | null {
   return mergePlan([...state.selected.values()], state.confirm?.chosenName ?? null);
 }
@@ -340,7 +364,7 @@ function statusLine(state: PanelState, nowMs: number): string {
   const rows = knownRows(state);
   const candidates = state.list.filter === "candidates";
   if (rows === 0) return candidates ? `${which}: похожих лиц не нашёл` : `${which}: никого не встречал`;
-  const pages = facePageCount(rows);
+  const pages = panelPageCount(state);
   const page = pages > 1 ? ` · стр. ${state.page + 1}/${pages}` : "";
   const count = state.list.groups;
   const groups = candidates && count !== null ? `${count} ${plural(count, "группа", "группы", "групп")}, ` : "";
@@ -503,7 +527,7 @@ function drawScreen(ctx: CanvasRenderingContext2D, state: PanelState, nowMs: num
   if (state.confirm) {
     drawConfirm(ctx, state, nowMs);
   } else {
-    const people = state.list && state.list.ok ? facesOnPage(state.list.people, state.page) : [];
+    const people = panelPageRows(state);
     people.forEach((row, index) => {
       const x = PAD + (index % COLS) * CELL_W;
       const y = GRID_TOP + Math.floor(index / COLS) * CELL_H;
@@ -614,8 +638,8 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
   let dirty = false;
   let lastDrawMs = -Infinity;
 
-  const pageCount = (): number => facePageCount(knownRows(state));
-  const pageRows = (): FaceRow[] => (state.list && state.list.ok ? facesOnPage(state.list.people, state.page) : []);
+  const pageCount = (): number => panelPageCount(state);
+  const pageRows = (): FaceRow[] => panelPageRows(state);
 
   function redraw(nowMs: number): void {
     dirty = false;

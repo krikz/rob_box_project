@@ -29,8 +29,10 @@ import {
   applyFaceMerge,
   faceCaption,
   facePageCount,
+  facePages,
   faceReasonWords,
   facesOnPage,
+  facesOnPages,
   mergePlan,
   parseFaceList,
   parseFaceMerge,
@@ -662,6 +664,54 @@ describe("вкладка «КАНДИДАТЫ» (#6103)", () => {
     );
     expect(requested).toEqual(["candidates@0"]);
     expect(panel.view()).toMatchObject({ filter: "candidates", selected: [], status: "ОБЪЕДИНЕНО: 2 → Вася" });
+    panel.dispose();
+  });
+
+  it("страницы кандидатов: группа не рвётся, не влезла — с новой страницы; больше страницы — подряд", () => {
+    const sizes = [4, 4, 3, 3, 2, 2, 2, 8, 1];
+    const rowsOf = (groupSizes: number[]) =>
+      parseFaceList(
+        listEvent(
+          groupSizes.flatMap((size, g) => Array.from({ length: size }, (_, i) => candidate(g * 10 + i, g + 1, 0.5))),
+          { filter: "candidates", groups: groupSizes.length }
+        )
+      )!.people;
+    const people = rowsOf(sizes);
+    const pages = facePages(people, people.length, true);
+    expect(pages.starts).toEqual([0, 4, 8, 14, 20, 26]);
+    expect(pages.count).toBe(6);
+    expect(facesOnPages(people, pages, 2).map((p) => p.group)).toEqual([3, 3, 3, 4, 4, 4]);
+    expect(facesOnPages(people, pages, 3).map((p) => p.group)).toEqual([5, 5, 6, 6, 7, 7]);
+    // Группа из восьми: шесть на одной странице, остаток — со следующей группой.
+    expect(facesOnPages(people, pages, 5).map((p) => p.group)).toEqual([8, 8, 9]);
+    // Незагруженный хвост — по шесть; обычный список — как раньше, по шесть подряд.
+    expect(facePages(people, people.length + 7, true).count).toBe(8);
+    const plain = facePages(people, 42, false);
+    expect(plain.starts).toEqual([0, 6, 12, 18, 24]);
+    expect(plain.count).toBe(7);
+    expect(facesOnPages(people, plain, 1)).toEqual(facesOnPage(people, 1));
+    expect(facesOnPages(people, plain, 6)).toEqual([]);
+  });
+
+  it("экран кандидатов листает группами: на странице — все записи группы, «стр. 1/2»", () => {
+    const panel = createFacesPanel({ size: SIZE });
+    panel.present(
+      parseFaceList(
+        listEvent(
+          [
+            ...Array.from({ length: 4 }, (_, i) => candidate(10 + i, 1, 0.7)),
+            ...Array.from({ length: 4 }, (_, i) => candidate(20 + i, 2, 0.6)),
+            ...Array.from({ length: 2 }, (_, i) => candidate(30 + i, 3, 0.5))
+          ],
+          { filter: "candidates", groups: 3 }
+        )
+      )!
+    );
+    expect(panel.view()).toMatchObject({ pageCount: 2, status: "КАНДИДАТЫ: 3 группы, 10 лиц · стр. 1/2" });
+    expect(panel.view().details).toHaveLength(4);
+    expect(panel.cells.map((c) => c.visible)).toEqual([true, true, true, true, false, false]);
+    panel.select(FACES_NEXT_TARGET_ID);
+    expect(panel.view().details).toEqual([...Array(4).fill("60 % · 1 встреча"), ...Array(2).fill("50 % · 1 встреча")]);
     panel.dispose();
   });
 
