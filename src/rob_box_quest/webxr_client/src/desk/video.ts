@@ -1,8 +1,10 @@
 import { MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC, type CaptainBridgeOptions } from "../scene/captain_bridge";
 import { detectionLabel, DETECTIONS_STALE_MS, type Detection } from "../state/detections";
 import { jpegStampSeconds } from "../state/frame_stamp";
-import { DEPTH_FRAMES_KEPT, pickDepthFrame, snapOpacity, type StampedFrame } from "../state/depth_pairing";
-import { DEPTH_OVERLAY_TOPIC as depth } from "../scene/depth_overlay";
+import {
+  DEPTH_FRAMES_KEPT, DEPTH_OPACITY_DEFAULT, DEPTH_PAIR_KEEP_GAP_S, pickDepthFrame, snapOpacity, type StampedFrame
+} from "../state/depth_pairing";
+import { DEPTH_COLOR_STALE_MS, DEPTH_OVERLAY_TOPIC as depth } from "../scene/depth_overlay";
 import { PROFILE_IDS, PROFILE_LABELS, type SubscriptionsView } from "../state/subscription_manager";
 import { streamTitle } from "../state/bridge_words";
 import { get, icon, button, put } from "./ui";
@@ -63,7 +65,9 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
   let toggle = (_on: boolean) => {};
   const paired: StampedFrame<ImageBitmap>[] = [];
   let overlay = false;
-  let opacity = 0.6;
+  let opacity = DEPTH_OPACITY_DEFAULT;
+  let lastColorAt = -Infinity;
+  let shown: StampedFrame<ImageBitmap> | null = null;
   let change = (_on: boolean, _opacity: number) => {};
   const range = get<HTMLInputElement>("d-opacity");
   const map = createMap(opts, input, () => choose("map"));
@@ -117,6 +121,7 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
 
   function clear(topic: string, feed: Feed) {
     feed.generation++;
+    if (topic === depth || topic === MAIN_SCREEN_TOPIC) shown = null;
     if (topic === depth) {
       for (const item of paired) if (item.frame !== feed.frame) item.frame.close();
       paired.length = 0;
@@ -140,6 +145,7 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
       feed.last = ticket;
       feed.frame = bitmap;
       feed.stamp = stamp;
+      if (topic === MAIN_SCREEN_TOPIC) lastColorAt = performance.now();
       if (topic === depth && stamp !== null) {
         paired.push({ stampS: stamp, frame: bitmap });
         if (paired.length > DEPTH_FRAMES_KEPT) paired.shift()?.frame.close();
@@ -157,17 +163,23 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
   function draw() {
     map.draw();
     if (detections.length && performance.now() > until) { detections = []; dirty = true; }
-    if (!dirty) return;
+    const stale = performance.now() - lastColorAt > DEPTH_COLOR_STALE_MS;
+    if (!dirty && !(shown && stale)) return;
     dirty = false;
     const feed = feeds.get(current);
-    if (!feed) return;
+    if (!feed) { shown = null; return; }
     view.hidden = !feed.frame;
     put("d-placeholder", feed.frame ? "" : feed.message || "Ожидаю изображение…");
     const frame = feed.frame;
-    const match = current === MAIN_SCREEN_TOPIC && frame && overlay && pickDepthFrame(paired, feed.stamp);
+    // The bridge allows one late depth frame at 5 Hz only after a close pair was found.
+    const holding = shown && paired.includes(shown) && feed.stamp !== null &&
+      Math.abs(shown.stampS - feed.stamp) <= DEPTH_PAIR_KEEP_GAP_S;
+    shown = current === MAIN_SCREEN_TOPIC && frame && overlay && !stale
+      ? pickDepthFrame(paired, feed.stamp, holding ? DEPTH_PAIR_KEEP_GAP_S : undefined)
+      : null;
     if (overlay && current === MAIN_SCREEN_TOPIC) {
       const absent = subscriptions?.streams.find(s => s.topic === depth)?.noSource;
-      put("d-depth-note", match ? "" : absent ? "Нет источника глубины" : "Жду парный кадр");
+      put("d-depth-note", shown ? "" : absent ? "Нет источника глубины" : "Жду парный кадр");
     }
     if (!frame) return;
     const { width: w, height: h } = frame;
@@ -175,9 +187,9 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
     if (view.height !== h) view.height = h;
     ctx.drawImage(frame, 0, 0);
     if (current !== MAIN_SCREEN_TOPIC) return;
-    if (match) {
+    if (shown) {
       ctx.globalAlpha = opacity;
-      ctx.drawImage(match.frame, 0, 0, w, h);
+      ctx.drawImage(shown.frame, 0, 0, w, h);
       ctx.globalAlpha = 1;
     }
     if (!boxes) return;

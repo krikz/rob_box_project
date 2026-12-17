@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { simCameraLayout } from "../src/dev/sim_camera";
+import { stampJpeg } from "../src/state/frame_stamp";
 import { createDesk } from "../src/desk";
 import { parseFaceList } from "../src/state/faces";
 import { bindHold, projectGrid, mayDrive } from "../src/desk/controls";
@@ -64,6 +66,46 @@ describe("одностраничное представление", () => {
     });
     return { desk, state, drive, release, onNavCommand };
   }
+
+  it("aligns simulated depth with the main camera without a second clock or robot status", () => {
+    const color = simCameraLayout("color", true);
+    const depth = simCameraLayout("depth", true);
+    expect(depth.size).toEqual(color.size);
+    expect(depth.hfov).toBe(color.hfov);
+    expect(depth.watermarkOnly).toBe(true);
+    expect(color.watermarkOnly).toBe(false);
+    expect(simCameraLayout("depth").watermarkOnly).toBe(false);
+  });
+
+  it("keeps a late depth pair for one 5 Hz frame and drops stale or mismatched depth", async () => {
+    const { desk } = mount();
+    let now = 100;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.stubGlobal("createImageBitmap", async () => ({ width: 640, height: 360, close: vi.fn() }));
+    async function frame(topic: string, time: number) {
+      desk.ingestPanelFrame(topic, stampJpeg(new Uint8Array([255, 216, 255, 217]), time));
+      await Promise.resolve();
+      desk.draw();
+    }
+    const note = () => document.getElementById("d-depth-note")!.textContent;
+    try {
+      desk.depthOverlay.setEnabled(true);
+      await frame("camera_rear", 10);
+      await frame("camera_oak_depth", 9);
+      expect(note()).toBe("Жду парный кадр");
+      await frame("camera_oak_depth", 10);
+      expect(note()).toBe("");
+      await frame("camera_rear", 10.2);
+      expect(note()).toBe("");
+      await frame("camera_rear", 10.4);
+      expect(note()).toBe("Жду парный кадр");
+      await frame("camera_oak_depth", 10.4);
+      expect(note()).toBe("");
+      now += 1600;
+      desk.draw();
+      expect(note()).toBe("Жду парный кадр");
+    } finally { desk.dispose(); vi.unstubAllGlobals(); vi.restoreAllMocks(); }
+  });
 
   it("uses the bridge figure and its current activity on the TARS panel", () => {
     const { desk } = mount();

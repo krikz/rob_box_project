@@ -85,7 +85,7 @@ export function startSim(
   opts: Omit<BootstrapOptions, "WebSocketCtor" | "url" | "pin" | "pageBuild">,
   simOpts: { latencyMs?: number; stale?: boolean; serviceMissing?: boolean } = {}
 ): SimHandle {
-  const cameraRenderer = createCanvasCameraRenderer();
+  const cameraRenderer = createCanvasCameraRenderer({ alignDepth: !!opts.desk });
   if (!cameraRenderer) {
     // Без canvas видеопанели останутся пустыми — говорим об этом в консоли.
     console.warn("[sim] canvas недоступен — камеры симулятора выключены");
