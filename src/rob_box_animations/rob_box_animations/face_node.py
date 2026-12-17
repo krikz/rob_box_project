@@ -131,6 +131,8 @@ class FaceNode(Node):
             'doa_front_deg': 0.0, 'doa_ccw': True, 'rear_theme': 'default', 'metrics_period_s': 10.0,
             'cmd_vel_topic': '/cmd_vel', 'battery_topic': '/battery_state', 'battery_percent_scale': 100.0,
             'tz_offset_h': 3.0,
+            # Темы вайба от обстановки (#6099): ночь, сезон, компания, разговор, музыка; false — лицо без них.
+            'vibe_themes': True,
         }
         for name, default in p.items():
             self.declare_parameter(name, default)
@@ -139,13 +141,17 @@ class FaceNode(Node):
             time.time(), mouth_design=g['mouth_design'], thinking_design=g['thinking_design'],
             idle_bored_every_s=g['idle_bored_every_s'], voice_timeout_s=g['voice_timeout_s'],
             rear_theme=g['rear_theme'], test_pattern=g['test_pattern'],
-            gaze=GazeTrack(front_deg=g['doa_front_deg'], ccw=g['doa_ccw']), tz_offset_h=g['tz_offset_h'])
+            gaze=GazeTrack(front_deg=g['doa_front_deg'], ccw=g['doa_ccw']), tz_offset_h=g['tz_offset_h'],
+            themes=bool(g['vibe_themes']))
         self._battery_scale = g['battery_percent_scale']
         self.panels = PanelPublisher(self)
         self._event_pub = self.create_publisher(ExpressionEvent, '/voice/expression/event', 10)
         self._graph_present: Optional[bool] = None
         #: слот оттенка, уже показанный в строке смены ключа; повтор строку не плодит (#5143)
         self._logged_tint: Optional[str] = None
+        #: Кадр зрения, чьих людей сейчас считаем (метка времени детекций), и сколько их в нём (#6099: компания).
+        self._people_stamp: Optional[tuple] = None
+        self._people_count = 0
         self._subscribe(g['cmd_vel_topic'], g['battery_topic'])
         self._metrics_period = g['metrics_period_s']
         self._reset_metrics(time.time())
@@ -201,18 +207,27 @@ class FaceNode(Node):
         self.director.gaze.on_vad(bool(msg.data), time.time())
 
     def _on_utterance(self, msg) -> None:
-        """Реплика с микрофона — кто-то обратился. Чат и пустой текст не будят."""
+        """Реплика с микрофона — кто-то обратился (и ход разговора для темы). Чат и пустой текст не будят."""
         if msg.source == Utterance.SOURCE_RESPEAKER and (msg.text or '').strip():
-            self.director.note_someone(time.time())
+            self.director.note_utterance(time.time())
 
     def _on_frame_clear(self, msg) -> None:
         """Факт «кадр пуст» (/vision/frame_clear). Не детекция и не выдумка."""
         self.director.note_frame(True, time.time())
 
     def _on_frame_event(self, msg) -> None:
-        """Лицо или человек в кадре будит. Выдумка заглушки кадр не заполняет."""
+        """Лицо или человек в кадре будит. Выдумка заглушки кадр не заполняет.
+
+        Людей одного кадра (одна метка времени детекций ``person``) считаем для темы компании (#6099)."""
         if msg.event_type in PRESENCE_TYPES and msg.source_camera != 'stub' and msg.event_type != 'stub':
-            self.director.note_frame(False, time.time())
+            now = time.time()
+            self.director.note_frame(False, now)
+            if msg.event_type == 'person':
+                stamp = (getattr(msg.stamp, 'sec', 0), getattr(msg.stamp, 'nanosec', 0))
+                if stamp != self._people_stamp:
+                    self._people_stamp, self._people_count = stamp, 0
+                self._people_count += 1
+                self.director.note_people(self._people_count, now)
 
     def _on_music_state(self, msg) -> None:
         if not self.director.on_music_state(msg.data, time.time()):
