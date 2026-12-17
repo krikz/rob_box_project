@@ -39,8 +39,9 @@ from .face.face import Frame, tint_of
 from .face.scene import FaceContext, Scene
 from .face.sides import sides_frame
 from .face.states import SCENES, resolve
-from .face_vibe import ACCESSORY, ASK, VIBE_SLOT, accessory_of, animation_of, held_animation, worn
-from .outside import BatteryWatch, DriveTracker, calendar_rear, calendar_scene
+from .face_theme import ALONE_AFTER_S, ThemeTrack
+from .face_vibe import ACCESSORY, ASK, VIBE_SLOT, accessory_of, animation_of, held_animation, slots_of, worn
+from .outside import BatteryWatch, DriveTracker, calendar_rear, calendar_scene, local_datetime
 
 #: A requested emotion while the robot speaks becomes the tone of the talking
 #: face (the mouth keeps following the voice).
@@ -181,6 +182,17 @@ def _num(v) -> Optional[float]:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
+#: Фон темы обстановки включается с этой доли уровня темы: палитра растёт плавно, фон не мигает на старте.
+THEME_BG_LEVEL = 0.5
+
+
+def _faded(tint: Optional[Tuple[float, float, float]], level: float) -> Optional[Tuple[float, float, float]]:
+    """Множитель палитры на долю ``level``: 0 — без оттенка (1, 1, 1), 1 — полный."""
+    if tint is None or level >= 1.0:
+        return tint
+    return tuple(1.0 + (channel - 1.0) * max(0.0, level) for channel in tint)
+
+
 #: Стиль вайба по первым границам ``MUSIC_SCENE_BPM`` (последняя — ``inf``, не порог).
 _VIBE_STYLE = ('plasma', 'rainbow', 'fire')
 
@@ -232,7 +244,7 @@ class FaceDirector:
     def __init__(self, now: float, *, mouth_design: str = 'jaw', thinking_design: str = 'thinking_teeth',
                  idle_bored_every_s: float = 60.0, voice_timeout_s: float = 10.0, crossfade_s: float = 0.12,
                  speaking_hang_s: float = 0.6, rear_theme: str = 'default', test_pattern: bool = False,
-                 gaze: Optional[GazeTrack] = None, tz_offset_h: float = 3.0) -> None:
+                 gaze: Optional[GazeTrack] = None, tz_offset_h: float = 3.0, themes: bool = True) -> None:
         self.mouth_design, self.thinking_design = mouth_design, thinking_design
         self.idle_bored_every_s, self.voice_timeout_s = idle_bored_every_s, voice_timeout_s
         self.crossfade_s, self.speaking_hang_s = crossfade_s, speaking_hang_s
@@ -244,6 +256,10 @@ class FaceDirector:
         # часы наблюдателя — время директора (epoch, как у огибающей), ими отсекается потерянный конец реплики
         self._now = now
         self.vibe = VibeBall(clock=lambda: self._now)
+        # Темы обстановки (#6099 шаг 2): уровень от фактов, которые держатся; шар — для просьб. ``themes=False`` —
+        # без тем (параметр узла ``vibe_themes``): лицо без событий обычное, как до шага 2.
+        self.theme = ThemeTrack()
+        self.themes = themes
         self._vibe_facts: dict = {}
         self._feedback_at: dict = {}
         self._speech = SpeakingWatch(ANY_AGENT, clock=lambda: self._now)
@@ -271,8 +287,18 @@ class FaceDirector:
 
     def note_someone(self, now: float) -> None:
         """A face in the frame or an utterance: the quiet count starts over. Wakes a social sleep."""
+        self.theme.note_arrival(now, local_datetime(now, self.tz_offset_h), now - self._someone_at)
         self._someone_at = now
         self._vibe_fact('present', 'boot', now)
+
+    def note_utterance(self, now: float) -> None:
+        """Человек сказал реплику в микрофон: кто-то есть, и это ход разговора (тема «живой разговор»)."""
+        self.note_someone(now)
+        self.theme.note_voice('human', now)
+
+    def note_people(self, count: int, now: float) -> None:
+        """Сколько людей в одном кадре зрения: компания — тема вечеринки."""
+        self.theme.note_people(count, now)
 
     def note_frame(self, clear: bool, now: float) -> None:
         """One camera frame ran. ``clear`` — nobody in it (not «the camera is down»)."""
@@ -291,6 +317,8 @@ class FaceDirector:
         self.voice_seen(now)
         self._now = now
         edge = self._speech.on_event(event)
+        if edge is True:
+            self.theme.note_voice('robot', now)
         if event_outcome(event)[0] == 'cancelled':
             self.mouth.cancel(str(getattr(event, 'speech_id', '') or ''))
             if not self._speech.speaking:
@@ -306,8 +334,10 @@ class FaceDirector:
         ok = self.music.on_state(raw, now)
         if ok and self.music.playing:
             self._vibe_fact('music', _music_style(self.music.bpm), now)
+            self.theme.hold('music', _music_style(self.music.bpm), now)
         elif ok:
             self._vibe_facts.pop('music', None)
+            self.theme.drop('music')
         return ok
 
     def on_cmd_vel(self, linear_x: float, angular_z: float, now: float) -> None:
@@ -373,12 +403,14 @@ class FaceDirector:
         return {'fx': pulse, **slots}
 
     def note_praise(self, now: float) -> None:
-        """Похвала — структурный факт, не разбор текста. Толчок разогрева, один раз за приход."""
+        """Похвала — структурный факт, не разбор текста. Толчок разогрева, один раз за приход; тема — огонь на 30 с."""
+        self.theme.note_feedback(True, now)
         if not self._ask_holds(now):
             self.vibe.hint('fire', now, self._feedback_at)
 
     def note_blame(self, now: float) -> None:
-        """Ругань — структурный факт. Толчок сбоя, один раз за приход."""
+        """Ругань — структурный факт. Толчок сбоя, один раз за приход; тема — дождь на 30 с."""
+        self.theme.note_feedback(False, now)
         if not self._ask_holds(now):
             self.vibe.hint('glitch', now, self._feedback_at)
 
@@ -479,17 +511,29 @@ class FaceDirector:
         return DSL_KEY, self._dsl_context(slots, gaze, rear, now)
 
     def _with_vibe(self, ctx: FaceContext, now: float) -> FaceContext:
-        """Auto background only on music and idle. An explicit rear theme keeps its own lights."""
+        """Auto background only on music and idle. An explicit rear theme keeps its own lights.
+
+        Шар (просьба) — полный стиль; нет его — тема обстановки (#6099): палитра растёт с уровнем темы, фон — с половины
+        уровня (волна фона — шаг 3)."""
         if ctx.tint is not None:
             return ctx
-        style = worn(self.vibe.at(now))
+        style, level = worn(self.vibe.at(now)), 1.0
+        if not style.get('tint') and self.themes:
+            theme, level = self.theme_at(now)
+            style = slots_of(theme)
         tint = style.get('tint')
         if not tint:
             return ctx
         face = ctx.face
-        if 'bg' in style and ctx.rear_theme == 'default' and face is None:
+        if 'bg' in style and ctx.rear_theme == 'default' and face is None and level >= THEME_BG_LEVEL:
             face = {'bg': style['bg']}
-        return replace(ctx, tint=tint_of(tint, now), tint_slot=tint, face=face)
+        return replace(ctx, tint=_faded(tint_of(tint, now), level), tint_slot=tint, face=face)
+
+    def theme_at(self, now: float) -> Tuple[str, float]:
+        """Тема обстановки сейчас: пересчитать ночь, сезон и «никого», потом уровень."""
+        alone = self._frame_clear and now - self._someone_at >= ALONE_AFTER_S
+        self.theme.ambient(now, local_datetime(now, self.tz_offset_h), alone)
+        return self.theme.at(now)
 
     def _vibe_fact(self, kind: str, style: str, now: float) -> None:
         """Один толчок на приход факта. Повтор того же факта шар не дёргает (кадр музыки — не новое событие)."""

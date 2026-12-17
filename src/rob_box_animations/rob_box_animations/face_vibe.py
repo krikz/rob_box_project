@@ -40,6 +40,11 @@ STYLE_SLOTS: Mapping[str, Mapping[str, str]] = {
     "plasma": {"tint": "purple", "tempo": "slow", "bg": "plasma"},
     "rain": {"tint": "blue", "tempo": "slow", "bg": "rain"},
     "slash": {"tempo": "fast"},
+    # Темы обстановки (#6099, шаг 2, ``face_theme``): эффекты пачки 16.12 под чертами.
+    "snow": {"tint": "cold", "tempo": "slow", "bg": "snow"},
+    "stars": {"tint": "blue", "tempo": "slow", "bg": "stars"},
+    "aurora": {"tint": "warm", "bg": "aurora"},
+    "heartbeat": {"tint": "warm", "bg": "heartbeat"},
 }
 
 

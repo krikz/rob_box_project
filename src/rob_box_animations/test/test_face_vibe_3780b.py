@@ -16,7 +16,9 @@ AWAKE = T0 + 8.0
 
 
 def awake(**kw) -> FaceDirector:
-    """Директор после стартового пробуждения, голосовой стек на месте."""
+    """Директор после стартового пробуждения, голосовой стек на месте. Тесты шара — без тем обстановки (#6099):
+    T0 — январь, иначе тема «снег» ложится на «обычное лицо без событий»; темы — test_face_theme_6099."""
+    kw.setdefault("themes", False)
     d = FaceDirector(T0, voice_timeout_s=3 * VIBE_DECAY_S, **kw)
     d.voice_seen(AWAKE)
     d._wake_until = AWAKE
