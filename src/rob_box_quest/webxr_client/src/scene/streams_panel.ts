@@ -96,10 +96,10 @@ export interface StreamsLayout {
  * текста — от 20 dmm, это 19 px.
  */
 export const STREAMS_FONT_PX = {
-  title: 26,
-  total: 22,
-  button: 20,
-  stats: 19
+  title: 28,
+  total: 24,
+  button: 21,
+  stats: 20
 } as const;
 
 /** Раскладка в пикселях канваса. Чистая функция — тестируется без Three.js. */
@@ -123,10 +123,10 @@ export function computeStreamsLayout(topics: readonly string[], w = CANVAS_W, h 
   // кнопка (шаг минус зазор) уже ниже нормы цели, поэтому цель — весь шаг.
   const rowH = topics.length > 0 ? Math.min(64, (h - rowsTop - pad) / topics.length) : 0;
   const rowGap = pad / 2;
-  // Ширины: имя потока с меткой (самое длинное — «● препятствия рядом», 19 знаков жирным 20 px), частота
-  // («15 Гц»), остальное — цифрам трафика: «12.3 Мбит/с» шрифтом 19 px.
-  const toggleW = Math.round(w * 0.5);
-  const rateW = Math.round(w * 0.17);
+  // Ширины: имя потока с меткой (самое длинное — «● цветная камера OAK», 20 знаков жирным 21 px), частота
+  // («15 Гц»), остальное — цифрам трафика: «12.3 Мбит/с» шрифтом 20 px.
+  const toggleW = Math.round(w * (268 / CANVAS_W));
+  const rateW = Math.round(w * (79 / CANVAS_W));
   const rows = topics.map((topic, i) => {
     const y = rowsTop + i * rowH;
     const inner = rowH - rowGap;
@@ -277,7 +277,7 @@ export function createStreamsPanel(): StreamsPanelHandle {
       drawButton(row.toggle, `${s.enabled ? "●" : "○"} ${streamTitle(s.topic)}`, false, !s.enabled);
       drawButton(row.rate, formatRate(s.maxHz), false, !s.enabled);
       ctx.fillStyle = s.enabled ? COLORS.text : COLORS.mute;
-      // Две строки по 19 px в кнопке 57 px: трафик и частота кадров потока.
+      // Две строки по 20 px в кнопке 57 px: трафик и частота кадров потока.
       ctx.font = `${STREAMS_FONT_PX.stats}px monospace`;
       ctx.fillText(formatKbps(s.kbps), row.stats.x, row.stats.y + row.stats.h * 0.28, row.stats.w);
       ctx.fillText(formatFrameRate(s.fps), row.stats.x, row.stats.y + row.stats.h * 0.74, row.stats.w);

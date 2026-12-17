@@ -275,6 +275,33 @@ export const HUD_STRIP_SLOTS = {
 } as const;
 
 // ── Плитка TELEOP: канвас и кегли ──────────────────────────────────────
+function createStopButton() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 384;
+  canvas.height = 180;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#b41324";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = ctx.fillStyle = "#fff";
+  ctx.lineWidth = 6;
+  ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = "bold 110px sans-serif";
+  ctx.fillText("СТОП", 192, 96, 346);
+  const map = new THREE.CanvasTexture(canvas);
+  map.name = "emergency-stop";
+  map.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.8, 0.375),
+    new THREE.MeshBasicMaterial({ map, transparent: true, depthTest: false, depthWrite: false })
+  );
+  mesh.name = "emergency:stop";
+  mesh.renderOrder = 14;
+  mesh.visible = false;
+  return mesh;
+}
+
 /** Канвас плитки TELEOP, px; спрайт — HUD_STRIP_SLOTS.arm. Пропорции те же, что у индикатора голоса. */
 export const ARM_HUD_CANVAS_W = 512;
 export const ARM_HUD_CANVAS_H = 240;
@@ -367,6 +394,7 @@ export interface CaptainBridgeOptions {
    * Сцена транспорта не знает — как у остальных панелей.
    */
   onNavCommand?(cmd: NavGoalCmd | NavCancelCmd): boolean;
+  onEmergencyStop?(): void;
   /** #3151: короткое уведомление навигационного слоя (тост). */
   onNavNotify?(text: string, level: "info" | "warn"): void;
   /**
@@ -746,6 +774,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     handlers: {
       onHover: () => refreshHighlights(),
       onSelect: (id) => {
+        if (id === "emergency:stop") {
+          opts.onEmergencyStop?.();
+          return;
+        }
         // #3151: кнопка отмены nav-цели (nav:*).
         if (id.startsWith("nav:")) {
           navLayer.handleSelect(id);
@@ -1094,6 +1126,12 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   armSprite.scale.set(HUD_STRIP_SLOTS.arm.width, HUD_STRIP_SLOTS.arm.height, 1);
   armSprite.renderOrder = 14; // поверх карты/лидара, как статус
   scene.add(armSprite);
+
+  // В шлеме DOM-кнопки не видно. Дублируем её справа от состояния управления.
+  const stopButton = createStopButton();
+  stopButton.position.set(HUD_STRIP_SLOTS.arm.x + 0.9, HUD_STRIP_Y, HUD_STRIP_Z);
+  scene.add(stopButton);
+  pointer.addTarget({ id: stopButton.name, object: stopButton, draggable: false });
 
   // Три состояния плитки (#5594): взвод стика и руль — разные вещи. «ЖДУ РУЛЬ» — стик взведён, арбитр руль
   // ещё не подтвердил, twist не идёт. Пояснение note под состоянием — почему руль не выдан или снят: в шлеме
@@ -1811,6 +1849,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     // оконный запускался заново и весь сеанс рисовал в буфер шлема второй
     // раз, вне кадра XR (issue #5539). Свой десктопный цикл останавливается
     // там же: второй render() в буфер XR не нужен ни от кого (#2144).
+    stopButton.visible = Boolean(opts.onEmergencyStop);
+    session.addEventListener("end", () => { stopButton.visible = false; }, { once: true });
     await handRenderLoopToXr(renderer, session, renderFrame, desktopLoop);
 
     // Контроллеры: добавляем по одному разу (повторный вход в VR не дублирует).
@@ -1895,6 +1935,9 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     hoverFrame.dispose();
     environment?.dispose();
     armTexture.dispose();
+    stopButton.geometry.dispose();
+    stopButton.material.map?.dispose();
+    stopButton.material.dispose();
     shell.dispose();
     backdrop?.dispose();
     statusHud.dispose();

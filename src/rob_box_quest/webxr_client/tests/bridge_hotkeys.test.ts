@@ -5,6 +5,14 @@ import { WALK_KEYS } from "../src/input/desktop_walk";
 const ev = (key: string, code: string, mods: Record<string, boolean> = {}) => ({ key, code, ...mods });
 
 describe("bridgeHotkey", () => {
+  it("uses physical R and V and respects browser shortcuts", () => {
+    expect(bridgeHotkey(ev("к", "KeyR"))).toBe("reset_layout");
+    expect(bridgeHotkey(ev("м", "KeyV"))).toBe("tts_picker");
+    expect(bridgeHotkey(ev("r", "KeyR", { ctrlKey: true }))).toBeNull();
+    expect(bridgeHotkey(ev("v", "KeyV", { metaKey: true }))).toBeNull();
+    expect(bridgeHotkey(ev("g", "KeyG", { altKey: true }))).toBeNull();
+  });
+
   it("maps R / V / G / Shift+G / P / K", () => {
     expect(bridgeHotkey(ev("r", "KeyR"))).toBe("reset_layout");
     expect(bridgeHotkey(ev("V", "KeyV"))).toBe("tts_picker");

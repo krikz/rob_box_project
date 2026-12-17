@@ -174,6 +174,15 @@ describe("layout reset (R) — setVideoTopics", () => {
 });
 
 describe("videoPlaceholderLines", () => {
+  it("covers the last frame immediately on link loss, preserving disabled labels", () => {
+    const m = make();
+    m.applyProfile("lan");
+    expect(videoPlaceholderLines(m.view(), "camera_rear", true)?.[0]).toBe("СВЯЗЬ ПОТЕРЯНА");
+    expect(videoPlaceholderLines(m.view(), "camera_rear", false)).toBeNull();
+    m.applyProfile("minimum");
+    expect(videoPlaceholderLines(m.view(), "camera_rear", true)?.[0]).toBe("ПОТОК ВЫКЛЮЧЕН");
+  });
+
   it("only for disabled video streams; names the profile and the stream in the operator's words (#5837)", () => {
     const m = make();
     m.applyProfile("minimum");

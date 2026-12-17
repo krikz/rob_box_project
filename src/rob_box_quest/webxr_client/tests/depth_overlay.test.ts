@@ -118,6 +118,21 @@ function fakeBitmaps(): { closed: number } {
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("createDepthOverlay", () => {
+  it("keeps depth on the inset and restores opacity controls on the main screen", () => {
+    const overlay = createDepthOverlay({ size: SIZE });
+    overlay.select(DEPTH_TOGGLE_TARGET_ID);
+    overlay.setSize(1.44, 0.81);
+    expect(Math.abs(overlay.toggle.position.x) + 0.45).toBeLessThan(0.72);
+    expect(overlay.toggle.position.y).toBeLessThan(0);
+    expect(Math.abs(overlay.toggle.position.y) + 0.08).toBeLessThan(0.405);
+    expect(overlay.more.visible || overlay.less.visible).toBe(false);
+    overlay.select(DEPTH_LESS_TARGET_ID);
+    expect(overlay.opacity()).toBe(DEPTH_OPACITY_DEFAULT);
+    overlay.setSize(SIZE.width, SIZE.height);
+    expect(overlay.more.visible && overlay.less.visible).toBe(true);
+    overlay.dispose();
+  });
+
   it("галочка за «РАМКИ», прозрачность видна только при включённом слое, изменения уходят наружу", () => {
     const overlay = createDepthOverlay({ size: SIZE });
     const detections = createDetectionOverlay({ size: SIZE });

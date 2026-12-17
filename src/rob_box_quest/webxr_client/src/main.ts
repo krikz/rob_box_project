@@ -294,7 +294,10 @@ export function bootstrap(opts: BootstrapOptions): {
     language: DEFAULT_VOICE_LANGUAGE
   };
   const modeManager: ClientModeManager = createModeManager(undefined, voiceDefaults);
-  const watchdog: DisconnectWatchdog = createDisconnectWatchdog(errorOverlay);
+  const watchdog: DisconnectWatchdog = createDisconnectWatchdog(errorOverlay, {
+    headline: "Связь потеряна",
+    detailTemplate: "Нет ответа уже {seconds} с"
+  });
   // AV-17: короткие уведомления о supervisor-событиях (потерял руль,
   // floor занят другим клиентом). Создаём сразу, чтобы не пропустить
   // первый STATE_UPDATE в гонке с инициализацией UI.
@@ -444,7 +447,10 @@ export function bootstrap(opts: BootstrapOptions): {
 
   // HUD: подключаем help-toggle кнопку (если есть) к help overlay.
   if (opts.helpToggle) {
-    opts.helpToggle.addEventListener("click", () => help.toggle());
+    opts.helpToggle.addEventListener("click", () => {
+      opts.helpToggle?.blur();
+      help.toggle();
+    });
   }
   // Mode-manager → voice/teleop состояние. Сейчас в HUD напрямую не
   // показываем (Phase 2.3 не делал voice picker UI — голос управляется
@@ -491,6 +497,7 @@ export function bootstrap(opts: BootstrapOptions): {
     // полу, кнопка отмены, Shift+G). sendCmd объявлен ниже — вызов только
     // по действию оператора, к тому времени bootstrap уже прошёл.
     onNavCommand: (cmd) => sendCmd(cmd),
+    onEmergencyStop: () => emergencyStop("ui_button"),
     onNavNotify: (text, level) => toast.show(text, { level, autoHideMs: 4000 }),
     // Клик по панели голосового пайплайна (W6-2 / спека §3.6).
     onPipelineAction: (action) => {
@@ -560,8 +567,31 @@ export function bootstrap(opts: BootstrapOptions): {
   });
 
   const fsm = new TeleopFSM();
-  const desktopTeleop = createDesktopTeleop({ fsm });
   const xr: XrBootstrap = createXrBootstrap();
+  const desktopTeleop = createDesktopTeleop({
+    fsm,
+    canDrive: () => !xr.isActive() && !help.isVisible && !document.hidden && !disconnected && fsm.hasFloor(),
+    onEmergency: () => emergencyStop("ui_button"),
+    onRelease: () => disarmLocally(null)
+  });
+  const stopButton = document.createElement("button");
+  stopButton.id = "emergency-stop";
+  stopButton.type = "button";
+  stopButton.textContent = "СТОП · E";
+  stopButton.title = "Аварийная остановка робота";
+  stopButton.onclick = () => {
+    emergencyStop("ui_button");
+    stopButton.blur();
+  };
+  opts.helpToggle?.before(stopButton);
+
+  const resetDesktop = (): void => desktopTeleop.reset();
+  window.addEventListener("pagehide", resetDesktop);
+  help.onChange((visible) => {
+    if (!visible) return;
+    resetDesktop();
+    if (document.pointerLockElement) document.exitPointerLock();
+  });
   // Десктоп: WASD/мышь водят оператора по мостику (#3149); в VR выключено.
   const desktopWalk = createDesktopWalk({
     canvas: opts.canvas,
@@ -724,11 +754,12 @@ export function bootstrap(opts: BootstrapOptions): {
     serviceTopics: SERVICE_TOPICS,
     storage: browserStorage()
   });
+  let videoLinkLost = false;
   const renderSubs = (): void => {
     const view = subs.view();
     bridge.renderStreams(view);
     // Выключенный видеопоток — заглушка на его экранах, а не замёрзший кадр.
-    for (const t of bridge.videoTopics()) bridge.setVideoPlaceholder(t, videoPlaceholderLines(view, t));
+    for (const t of bridge.videoTopics()) bridge.setVideoPlaceholder(t, videoPlaceholderLines(view, t, videoLinkLost));
   };
   subs.onChange(renderSubs);
   renderSubs();
@@ -745,6 +776,7 @@ export function bootstrap(opts: BootstrapOptions): {
   const presence = new ViewerPresence();
   let xrVisibility: XrVisibility = null;
   const syncPresence = (): void => {
+    if (document.hidden && !xr.isActive()) resetDesktop();
     const standby = presence.update(
       { documentHidden: document.visibilityState === "hidden", xr: xrVisibility },
       Date.now()
@@ -1542,9 +1574,13 @@ export function bootstrap(opts: BootstrapOptions): {
   function noteTeleopFloor(heldBy: string | null, known: boolean): void {
     teleopFloorKnown = known;
     teleopFloorHeldBy = known ? heldBy : null;
-    if (!known) return;
+    if (!known) {
+      resetDesktop();
+      return;
+    }
     const claim = teleopFloorClaim(heldBy, mySessionId, true);
     const weHold = claim === "my";
+    if (!weHold) resetDesktop();
     fsm.setHasFloor(weHold);
     // Оверлей «руль у другого оператора» и такое же пояснение на плитке остаются только пока это правда.
     if (claim !== "other") setFloorBlocked(false);
@@ -1675,10 +1711,12 @@ export function bootstrap(opts: BootstrapOptions): {
             // issue #3150: новая сессия сервера — менеджер подписывает
             // включённые потоки с их max_hz.
             const c = conn!;
+            videoLinkLost = false;
             subs.attach({
               subscribe: (topic, maxHz, maxWidth) => c.subscribe(topic, undefined, { maxHz, maxWidth }),
               unsubscribe: (topic) => c.unsubscribe(topic)
             });
+            renderSubs();
             // AV-27: если picker открыт (например, разрыв случился при
             // открытом меню) — перезапрашиваем список: провайдер мог
             // смениться, а старый список после реконнекта не факт.
@@ -1716,6 +1754,8 @@ export function bootstrap(opts: BootstrapOptions): {
             voicePipelineAwaiting = 0;
             setStatus("RECONNECTING…", "connecting");
             subs.detach();
+            videoLinkLost = true;
+            renderSubs();
             // #3151: статус nav-цели после разрыва — не факт (ADR-0018).
             bridge.nav.onDisconnected();
             // Старый RTT после разрыва — враньё: обнуляем до первого pong.
@@ -1757,6 +1797,8 @@ export function bootstrap(opts: BootstrapOptions): {
           } else if (state === "closed") {
             setStatus("CLOSED", "lost");
             subs.detach();
+            videoLinkLost = true;
+            renderSubs();
             bridge.nav.onDisconnected(); // #3151
             bridge.statusHud.setRtt(null);
             noteRobotStatus(null);
@@ -1770,7 +1812,7 @@ export function bootstrap(opts: BootstrapOptions): {
             else syncArmHud();
             // "closed" — окончательно (не reconnect). Прямо сейчас
             // показываем overlay без 5-секундного порога.
-            errorOverlay.show("Disconnected", "Connection closed by server");
+            errorOverlay.show("Связь потеряна", "Сервер закрыл соединение");
             // Очищаем alert'ы — соединения нет, оператору не показываем
             // устаревшие «Батарея 12%».
             alertToast.clear();
@@ -2308,6 +2350,7 @@ export function bootstrap(opts: BootstrapOptions): {
     const tag = target?.tagName?.toLowerCase();
     if (tag === "input" || tag === "textarea" || target?.isContentEditable) return;
     // Раскладка клавиш — input/bridge_hotkeys.ts (сверяется с help_overlay).
+    if (help.isVisible) return;
     const action = bridgeHotkey(ev);
     if (!action) return;
     ev.preventDefault();
@@ -2351,7 +2394,6 @@ export function bootstrap(opts: BootstrapOptions): {
   // B/Y = любой нажат. Arm/disarm: клик правого стика тогглит активацию
   // телеопа. DISARM по умолчанию.
   let armed = false;
-  let xrArmWasPressed = false;
   // Когда ушла заявка на руль, которую арбитр ещё не подтвердил; null — заявки нет.
   let armRequestedAtMs: number | null = null;
   // Пояснение на плитке TELEOP (почему руль не выдан или снят); гаснет само через ARM_NOTE_MS.
@@ -2373,7 +2415,7 @@ export function bootstrap(opts: BootstrapOptions): {
   /** Плитка TELEOP показывает взвод и руль как есть: DISARM / ЖДУ РУЛЬ / ARM. */
   function syncArmHud(): void {
     if (armNote && Date.now() >= armNoteUntilMs) armNote = "";
-    const state = armHudState(armed, fsm.hasFloor());
+    const state = armHudState(armed || fsm.getState() === "armed", fsm.hasFloor());
     const cue = armedCue(shownArmHudState, state);
     shownArmHudState = state;
     if (cue !== null) hapticCue(cue);
@@ -2418,12 +2460,30 @@ export function bootstrap(opts: BootstrapOptions): {
     if (floorIsOursOrRequested) sendCmd({ cmd: "avatar_release_floor", ts_ms: Date.now(), kind: "teleop" });
   }
 
+  function emergencyStop(source: "ui_button" | "controller_b"): void {
+    // Один путь для клавиатуры, панели и B/Y. Стоп опережает следующий twist, даже без руля.
+    sendCmd(fsm.triggerEmergency(source));
+    resetDesktop();
+    armed = false;
+    armRequestedAtMs = null;
+    bridge.setControllerActive(false);
+    modeManager.setTeleopState("disarmed");
+    setFloorBlocked(false);
+    syncArmHud();
+  }
+
+  function interruptXr(): void {
+    // Обработчик события, а не кадра: после end/hidden следующего кадра может не быть.
+    if (armed || armRequestedAtMs !== null) releaseFloorAndDisarm();
+    applyVoicePtt(false, false);
+    xrPointer.reset();
+    xrEmergencyWasPressed = false;
+  }
+
   function pollXrControllers(): void {
-    if (!xr.isActive() || xrInputSources.length === 0) {
-      xrEmergencyWasPressed = false;
-      xrArmWasPressed = false;
-      applyVoicePtt(false, false);
-      bridge.setControllerActive(false);
+    if (!xr.isActive()) return;
+    if (!xrTeleopHandle?.isActive() || xrInputSources.length === 0) {
+      if (armed) interruptXr();
       return;
     }
     let armPress = false;
@@ -2448,7 +2508,10 @@ export function bootstrap(opts: BootstrapOptions): {
     }
     // Edge-triggered: нажал стик → ARM (свободный руль берём сами),
     // нажал ещё раз → DISARM. Чужой руль не берём и twist не шлём.
-    if (armPress && !xrArmWasPressed) {
+    const armClick = xrTeleopHandle.armEdge(armPress);
+    if (emergency && !xrEmergencyWasPressed) emergencyStop("controller_b");
+    xrEmergencyWasPressed = emergency;
+    if (armClick && !emergency && !disconnected) {
       const claim = teleopFloorClaim(teleopFloorHeldBy, mySessionId, teleopFloorKnown);
       const decision = armStickDecision(claim, fsm.hasFloor());
       if (armed) {
@@ -2472,34 +2535,17 @@ export function bootstrap(opts: BootstrapOptions): {
         syncArmHud();
       }
     }
-    xrArmWasPressed = armPress;
     fsm.setDeadman(armed);
     fsm.setLinear(linear);
     fsm.setAngular(angular);
     bridge.setControllerActive(armed);
-    if (emergency && !xrEmergencyWasPressed && conn && !disconnected) {
-      sendCmd(fsm.triggerEmergency("controller_b"));
-      // B/Y — жёсткий стоп: локально дизармимся, HUD отражает реальность.
-      armed = false;
-      armRequestedAtMs = null;
-      modeManager.setTeleopState("disarmed");
-      setFloorBlocked(false);
-      syncArmHud();
-    }
-    xrEmergencyWasPressed = emergency;
     applyVoicePtt(ptt, robotPtt);
   }
 
-  // Один тик teleop: desktop-emergency + FSM-tick + XR-контроллеры.
-  // Вызывается из двух циклов: window.rAF (desktop) и session.rAF (VR).
+  // Сначала проверяем актуальный ввод и B/Y. Старый ход не должен уйти перед стопом.
   function tickTeleop(): void {
+    pollXrControllers();
     if (conn && !disconnected) {
-      const teleopHandle = (
-        window as unknown as { __questDesktopTeleop?: { consumeEmergency(): boolean } }
-      ).__questDesktopTeleop;
-      if (teleopHandle?.consumeEmergency()) {
-        sendCmd(fsm.triggerEmergency("ui_button"));
-      }
       const out = fsm.tick(Date.now());
       if (out) sendCmd(out.cmd);
       // AV-19: relay teleop_heartbeat 10 Гц пока FSM в armed (== ARM+floor).
@@ -2509,7 +2555,6 @@ export function bootstrap(opts: BootstrapOptions): {
       const hb = fsm.heartbeatCmd(Date.now());
       if (hb) sendCmd(hb);
     }
-    pollXrControllers();
     // Стик взведён, а руля нет: либо заявка ждёт ответа, либо руль пропал без объяснения. Ждём подтверждения
     // ограниченное время и снимаем взвод — плитка не должна висеть в «ЖДУ РУЛЬ».
     if (armed && !fsm.hasFloor()) {
@@ -2542,13 +2587,13 @@ export function bootstrap(opts: BootstrapOptions): {
   function teleopLoop(): void {
     requestAnimationFrame(teleopLoop);
     const now = performance.now();
-    if (now - lastTickTs >= 33) {
+    if (!xr.isActive() && now - lastTickTs >= 33) {
       lastTickTs = now;
       inputGuards.teleop.run(tickTeleop);
     }
     // В immersive-vr этот цикл заморожен, указатель там тикает из
     // XR-кадра (ниже) — здесь только desktop-мышь.
-    if (!xr.isActive()) inputGuards.pointer.run(() => bridge.updatePointer(desktopPointer.poll()));
+    if (!xr.isActive() && !help.isVisible) inputGuards.pointer.run(() => bridge.updatePointer(desktopPointer.poll()));
   }
   requestAnimationFrame(teleopLoop);
 
@@ -2556,10 +2601,15 @@ export function bootstrap(opts: BootstrapOptions): {
   async function enterVr(): Promise<void> {
     try {
       const session = await xr.requestSession("immersive-vr");
+      resetDesktop();
+      help.hide();
+      xr.bindSession(session);
+      xrTeleopHandle = createXrTeleop({ session, onInterrupt: interruptXr });
       journal.note("XR: сеанс начат");
       xrVisibility = (session.visibilityState as XrVisibility) ?? "visible";
       syncPresence();
       session.addEventListener("end", () => {
+        finishVr();
         journal.note("XR: сеанс закончен");
         xrVisibility = null;
         syncPresence();
@@ -2569,14 +2619,13 @@ export function bootstrap(opts: BootstrapOptions): {
         xrVisibility = (session.visibilityState as XrVisibility) ?? "visible";
         syncPresence();
       });
-      xr.bindSession(session);
       // refetch input sources каждый раз при добавлении/удалении контроллеров.
       session.addEventListener("inputsourceschange", () => {
         xrInputSources = Array.from(session.inputSources);
       });
       xrInputSources = Array.from(session.inputSources);
       await bridge.attachXrSession(session);
-      xrTeleopHandle = createXrTeleop({ fsm, session });
+      if (!xr.isActive()) return;
       // window.requestAnimationFrame в immersive-vr заморожен браузером,
       // поэтому teleop тикаем в XR-кадровом цикле (session.requestAnimationFrame).
       xrRafSession = session;
@@ -2588,6 +2637,7 @@ export function bootstrap(opts: BootstrapOptions): {
         // Следующий кадр — до шагов (см. inputGuards).
         xrRafId = session.requestAnimationFrame(xrFrame);
         inputGuards.teleop.run(tickTeleop);
+        if (!xrTeleopHandle?.isActive()) return;
         inputGuards.navAim.run(pollXrNavAim);
         // Луч указателя — из targetRaySpace активного контроллера.
         inputGuards.pointer.run(() =>
@@ -2608,25 +2658,22 @@ export function bootstrap(opts: BootstrapOptions): {
     if (xrNavAimEdge(navAimPressed(xrInputSources))) bridge.nav.toggleAim();
   }
 
+  function finishVr(): void {
+    interruptXr();
+    if (xrRafSession && xrRafId) xrRafSession.cancelAnimationFrame(xrRafId);
+    xrRafSession = null;
+    xrRafId = 0;
+    xrTeleopHandle?.destroy();
+    xrTeleopHandle = null;
+    xrInputSources = [];
+    vrRequested = false;
+  }
+
   async function exitVr(): Promise<void> {
     try {
       await xr.endSession();
     } finally {
-      if (xrRafSession && xrRafId) {
-        xrRafSession.cancelAnimationFrame(xrRafId);
-      }
-      xrRafSession = null;
-      xrRafId = 0;
-      xrEmergencyWasPressed = false;
-      xrPointer.reset();
-      xrArmWasPressed = false;
-      // Выход из VR снимает взвод и отпускает руль: без контроллеров им управлять нечем.
-      releaseFloorAndDisarm();
-      applyVoicePtt(false, false);
-      xrTeleopHandle?.destroy();
-      xrTeleopHandle = null;
-      xrInputSources = [];
-      vrRequested = false;
+      if (xrTeleopHandle) finishVr();
     }
   }
 
@@ -2660,7 +2707,9 @@ export function bootstrap(opts: BootstrapOptions): {
     uploadStats: () => bridge.uploadStats(),
     shaderPrograms: () => bridge.shaderPrograms(),
     dispose(): void {
-        stopRender();
+      stopRender();
+      stopButton.remove();
+      window.removeEventListener("pagehide", resetDesktop);
       desktopTeleop.destroy();
       desktopWalk.destroy();
       if (xrRafSession && xrRafId) {
