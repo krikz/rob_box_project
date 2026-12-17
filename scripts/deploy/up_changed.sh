@@ -19,10 +19,11 @@
 #      (файлы из git под их bind-томами новее контейнера; контейнер старше суток);
 #   2. deployed_env.sh record — окружение с прежними тегами: после перезагрузки
 #      юнит robbox-<роль> тоже ничего лишнего не пересоздаст;
-#   3. под stop_report.sh: `docker compose up -d --pull never --remove-orphans`
-#      (сменился образ или настройки — compose пересоздаёт сам), затем
-#      `--force-recreate --no-deps` для списка из п. 1;
-#   4. отчёт: какие контейнеры пересозданы, сколько не тронуто.
+#   3. роутер zenoh платы пересоздаётся — пересоздать все службы платы;
+#   4. под stop_report.sh: `--force-recreate --no-deps` для списка, затем
+#      `docker compose up -d --pull never --remove-orphans` (сменился образ или
+#      настройки — compose пересоздаёт сам);
+#   5. отчёт: какие контейнеры пересозданы, сколько не тронуто.
 #
 # Коды возврата: 0 — стек поднят; 3 — план не составлен, контейнеры не
 # трогались (выкатка тогда перезапускает стек целиком, как раньше); иначе —
@@ -41,7 +42,7 @@ while [ $# -gt 0 ]; do
             shift 2
             ;;
         -h | --help)
-            sed -n '2,33p' "$0"
+            sed -n '2,35p' "$0"
             exit 0
             ;;
         *)
@@ -70,13 +71,24 @@ bash "$here/deployed_env.sh" record \
 
 before="$(docker ps --no-trunc --filter "label=com.docker.compose.project=$project" --format '{{.ID}} {{.Names}}' 2> /dev/null)" || before=""
 
+# Роутер zenoh платы compose пересоздаст сам (сменились его настройки) — тогда пересоздать все службы платы:
+# узлы без перезапуска ждали бы переподключения сессии (`vector`, 17.12.2026). Образ и тома роутера план уже сверил.
+if docker compose --dry-run up -d --pull never --remove-orphans 2>&1 | grep -Eq 'Container zenoh-router[^ ]* +Recreate'; then
+    running="$(docker ps --filter "label=com.docker.compose.project=$project" --format '{{.Label "com.docker.compose.service"}}' 2> /dev/null | sort -u | tr '\n' ' ')"
+    echo "# роутер zenoh пересоздаётся (настройки compose) — вместе с ним все службы платы: $running"
+    ROBBOX_FORCE_RECREATE="$running"
+    export ROBBOX_FORCE_RECREATE
+fi
+
+# Сначала принудительный список, потом compose сам: пересозданный по списку контейнер compose уже не тронет,
+# и ни один контейнер не пересоздаётся дважды.
 # shellcheck disable=SC2016  # переменные раскрывает внутренний bash
 bash "$here/stop_report.sh" --label "$label" run bash -c '
-    docker compose up -d --pull never --remove-orphans || exit $?
-    if [ -n "${ROBBOX_FORCE_RECREATE:-}" ]; then
+    if [ -n "${ROBBOX_FORCE_RECREATE// /}" ]; then
         # shellcheck disable=SC2086  # список сервисов через пробел
         docker compose --profile "*" up -d --force-recreate --no-deps --pull never $ROBBOX_FORCE_RECREATE || exit $?
-    fi'
+    fi
+    docker compose up -d --pull never --remove-orphans'
 rc=$?
 
 after="$(docker ps --no-trunc --filter "label=com.docker.compose.project=$project" --format '{{.ID}} {{.Names}}' 2> /dev/null)" || after=""

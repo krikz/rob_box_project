@@ -179,11 +179,29 @@ def test_bind_source_prefix_does_not_match_a_sibling_directory():
 
 def test_container_older_than_the_limit_is_recreated():
     state = _state()
-    state.containers["zenoh-router"].created = NOW - timedelta(hours=30)
+    state.containers["nav2"].created = NOW - timedelta(hours=30)
     plan = _plan(state)
-    assert list(plan.force) == ["zenoh-router"]
-    assert "30 ч" in plan.force["zenoh-router"][0]
+    assert list(plan.force) == ["nav2"]
+    assert "30 ч" in plan.force["nav2"][0]
     assert _plan(state, max_age_hours=0).force == {}
+
+
+def test_recreated_router_takes_every_service_of_the_board_with_it():
+    """Роутер zenoh пересоздаётся (новый образ или повод из плана) — узлы платы пересоздаются вместе с ним."""
+    state = _state()
+    state.images["zenoh-router"] = f"{PREFIX}:zenoh-router-1.10.3"
+    state.image_ids[f"{PREFIX}:zenoh-router-1.10.3"] = "sha256:z2"
+    plan = _plan(state)
+    assert sorted(plan.force) == ["nav2", "voice-assistant", "zenoh-router"]
+    assert any("роутер zenoh-router пересоздаётся" in note for note in plan.notes)
+
+    aged = _state()
+    aged.containers["zenoh-router"].created = NOW - timedelta(hours=30)
+    assert sorted(_plan(aged).force) == ["nav2", "voice-assistant", "zenoh-router"]
+
+
+def test_router_with_the_same_image_keeps_the_board_running():
+    assert _plan().force == {}
 
 
 def test_render_env_is_safe_for_eval():
@@ -373,6 +391,11 @@ def test_failed_board_read_is_exit_1_and_prints_no_plan(tmp_path):
 FAKE_COMPOSE_DOCKER = r"""#!/usr/bin/env bash
 echo "docker $*" >> "$FAKE_LOG"
 case "$*" in
+  "compose --dry-run up -d --pull never --remove-orphans")
+    echo " Container nav2 Running"
+    if [ -n "${FAKE_DRY_ROUTER:-}" ]; then echo " Container zenoh-router  Recreate"; else echo " Container zenoh-router Running"; fi ;;
+  "ps --filter label=com.docker.compose.project=main --format {{.Label \"com.docker.compose.service\"}}")
+    printf 'nav2\nvoice-assistant\nzenoh-router\n' ;;
   "ps --no-trunc --filter label=com.docker.compose.project=main --format {{.ID}} {{.Names}}")
     if [ -f "$FAKE_STATE/upped" ]; then printf 'id-nav2 nav2\nid-va-2 voice-assistant\nid-z zenoh-router\n';
     else printf 'id-nav2 nav2\nid-va-1 voice-assistant\nid-z zenoh-router\n'; fi ;;
@@ -416,7 +439,7 @@ PLAN = textwrap.dedent(
     # plan_recreate: проект main
     # тег NAV2_TAG=dev-old остаётся: под dev-new тот же образ — nav2
     export NAV2_TAG=dev-old
-    export ROBBOX_FORCE_RECREATE='zenoh-router'
+    export ROBBOX_FORCE_RECREATE='voice-assistant'
     export ROBBOX_COMPOSE_PROJECT='main'
     """
 )
@@ -446,11 +469,25 @@ def test_up_changed_records_the_kept_tags_then_lets_compose_decide_then_forces_t
     ]
     assert calls == [
         "record NAV2_TAG=dev-old",
+        "docker compose --dry-run up -d --pull never --remove-orphans",
+        "docker compose --profile * up -d --force-recreate --no-deps --pull never voice-assistant",
         "docker compose up -d --pull never --remove-orphans",
-        "docker compose --profile * up -d --force-recreate --no-deps --pull never zenoh-router",
     ]
     assert "# тег NAV2_TAG=dev-old остаётся" in result.stdout
     assert "up_changed [Main Pi]: пересозданы: voice-assistant; не тронуто: 2" in result.stdout
+
+
+@needs_posix
+def test_up_changed_recreates_the_whole_board_when_compose_would_recreate_the_router(tmp_path):
+    project, env = _deploy_dir(tmp_path, PLAN.replace("'voice-assistant'", "''"))
+    env["FAKE_DRY_ROUTER"] = "1"
+    result = _up(project, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [line for line in (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines() if "--force-recreate" in line]
+    assert calls == [
+        "docker compose --profile * up -d --force-recreate --no-deps --pull never nav2 voice-assistant zenoh-router"
+    ]
+    assert "роутер zenoh пересоздаётся (настройки compose)" in result.stdout
 
 
 @needs_posix
@@ -465,7 +502,7 @@ def test_up_changed_without_a_plan_touches_nothing_and_says_so(tmp_path):
 
 @needs_posix
 def test_up_changed_returns_the_compose_code(tmp_path):
-    project, env = _deploy_dir(tmp_path, PLAN.replace("'zenoh-router'", "''"))
+    project, env = _deploy_dir(tmp_path, PLAN.replace("'voice-assistant'", "''"))
     env["FAKE_UP_RC"] = "17"
     result = _up(project, env)
     assert result.returncode == 17

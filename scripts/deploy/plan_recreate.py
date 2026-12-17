@@ -50,6 +50,8 @@ SERVICE_NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
 VAR_REFERENCE = re.compile(r"\$\{([A-Z][A-Z0-9_]*)")
 #: Общий тег канала, а не пин сервиса: по нему тег не сохраняется.
 CHANNEL_VAR = "IMAGE_TAG"
+#: Роутер zenoh платы (`zenoh-router` на Main, `zenoh-router` в проектах vision/sound — имя сервиса то же).
+ROUTER_PREFIX = "zenoh-router"
 DEFAULT_MAX_AGE_HOURS = 24.0
 
 
@@ -183,6 +185,22 @@ def plan_for(state: State, env: dict[str, str], now: datetime, max_age_hours: fl
             reasons.append(f"работает {age / 3600:.0f} ч (> {max_age_hours:g} ч)")
         if reasons and SERVICE_NAME.fullmatch(service):
             plan.force[service] = reasons
+
+    # Роутер zenoh платы пересоздаётся — пересоздать вместе с ним все службы платы: узлы, оставшиеся без
+    # перезапуска, ждут переподключения сессии, при полном перезапуске это было незаметно (`vector`, 17.12.2026).
+    for service, container in sorted(state.containers.items()):
+        if not container.running or not service.startswith(ROUTER_PREFIX):
+            continue
+        desired = state.images.get(service, "")
+        desired_id = state.image_ids.get(desired)
+        router_changes = service in plan.force or desired_id is None or desired_id != container.image_id
+        if router_changes:
+            note = f"роутер {service} пересоздаётся — вместе с ним все службы платы"
+            plan.notes.append(note)
+            for other, other_container in sorted(state.containers.items()):
+                if other_container.running and SERVICE_NAME.fullmatch(other):
+                    plan.force.setdefault(other, []).append(note)
+            break
     return plan
 
 
