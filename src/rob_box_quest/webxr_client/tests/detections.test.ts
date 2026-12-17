@@ -1,6 +1,7 @@
 // Рамки детекций на главном экране (#6037): кадр потока, подписи, словарь классов, наложение и проводка.
 
 import { beforeAll, describe, expect, it } from "vitest";
+import * as THREE from "three";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,6 +79,22 @@ describe("createDetectionOverlay", () => {
     expect(overlay.select(DETECTIONS_TOGGLE_TARGET_ID)).toBe(true);
     expect(toggled).toEqual([true, false]);
     expect(overlay.select("faces:toggle")).toBe(false);
+    overlay.dispose();
+  });
+
+  it("у плашки подписи карта с самого начала — программа шейдера собирается заранее, не в кадре первой рамки (#5805)", () => {
+    const overlay = createDetectionOverlay({ size: { width: 4.8, height: 2.7 } });
+    const materials = overlay.object.children
+      .filter((o) => o.name === "detection_label")
+      .map((o) => (o as THREE.Mesh).material as THREE.MeshBasicMaterial);
+    expect(materials.length).toBeGreaterThan(0);
+    expect(materials.every((m) => m.map?.name === "detection-label-placeholder")).toBe(true);
+    const versions = materials.map((m) => m.version);
+    overlay.setEnabled(true);
+    overlay.update(parseDetections(frame([person, { ...person, cls: "cup" }]))!, 0);
+    expect(materials.slice(0, 2).map((m) => m.map?.name)).toEqual(["detection-label", "detection-label"]);
+    // Меняется только картинка: вариант шейдера тот же, пересборку материала подпись не просит.
+    expect(materials.map((m) => m.version)).toEqual(versions);
     overlay.dispose();
   });
 
