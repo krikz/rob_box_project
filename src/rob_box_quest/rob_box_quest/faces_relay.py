@@ -1,11 +1,11 @@
 """Лица для экрана «ЛИЦА» на мостике (ADR-0135, #6033): список и снимки у владельца лиц ``/perception/people``.
 
 Владелец данных — ``FaceStore`` на Vision Pi (``vision_face_node``, служба ``People.srv`` — та же, что у пульта
-Telegram). Консоль площадки спрашивает ``OP_LIST`` (сегодня, все или без имени — страницами по 30, #6051) и
-``OP_PHOTO`` (лучший снимок лица), а склейку дублей ``OP_MERGE`` передаёт, когда оператор подтвердил её на экране
-(«ОДИН ЧЕЛОВЕК», #6051). Ответы уходят шлему событиями ``face_list`` / ``face_photo`` / ``face_merge``. Служба стоит в
-белом списке шлюза робота (``docker/main/config/site_gateway/whitelist.yaml``): без строки там вызов с площадки ответа
-не получает.
+Telegram). Консоль площадки спрашивает ``OP_LIST`` (сегодня, все, без имени или кандидаты на склейку — группы похожих
+лиц, #6103; страницами по 30, #6051) и ``OP_PHOTO`` (лучший снимок лица), а склейку дублей ``OP_MERGE`` передаёт, когда
+оператор подтвердил её на экране («ОБЪЕДИНИТЬ», #6051, #6103). Ответы уходят шлему событиями ``face_list`` /
+``face_photo`` / ``face_merge``. Служба стоит в белом списке шлюза робота
+(``docker/main/config/site_gateway/whitelist.yaml``): без строки там вызов с площадки ответа не получает.
 
 Вызов не держит цикл сервера: обработчик команды (``server/faces_cmd.py``) зовёт :meth:`FacesRelay.request_list`,
 :meth:`FacesRelay.request_photo` или :meth:`FacesRelay.request_merge` и сразу возвращается; ответ приходит в поток ROS и
@@ -28,8 +28,9 @@ from typing import Any, Callable, Optional
 OP_LIST = 0
 OP_PHOTO = 1
 OP_MERGE = 4
-#: Фильтры списка: экран листает «сегодня» и «вся база»; «без имени» — список, который открыл ТАРС (``people_list``).
-FILTERS = ("today", "all", "unnamed")
+#: Фильтры списка: экран листает «сегодня», «вся база» и «кандидаты» (группы похожих лиц по всей базе, #6103);
+#: «без имени» — список, который открыл ТАРС (``people_list``).
+FILTERS = ("today", "all", "unnamed", "candidates")
 #: Страница владельца — код в фильтре ``<фильтр>@<смещение>`` (``people_service.split_page``, #6051), ``.srv`` тот же.
 PAGE_SEPARATOR = "@"
 #: Смещение страницы не больше: шесть цифр, как принимает владелец.
@@ -72,7 +73,7 @@ def face_list_event(ok: bool, reason: str, data: Any, flt: str, offset: int = 0)
     payload = data if isinstance(data, dict) else {}
     people = payload.get("people")
     event["people"] = [row for row in people if isinstance(row, dict)] if isinstance(people, list) else []
-    for key in ("total", "shown", "offset"):
+    for key in ("total", "shown", "offset", "groups"):
         value = _int(payload.get(key))
         if value is not None:
             event[key] = value

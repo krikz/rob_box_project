@@ -1,6 +1,6 @@
-// Мок экрана «ЛИЦА» для симулятора (#6033, #6051): сегодня — восемь лиц на две страницы, вся база — 42 лица
-// (две страницы владельца по 30: экран листает и дозапрашивает), склейка «ОДИН ЧЕЛОВЕК» меняет эту базу до
-// перезагрузки страницы.
+// Мок экрана «ЛИЦА» для симулятора (#6033, #6051, #6103): сегодня — восемь лиц на две страницы, вся база — 42 лица
+// (две страницы владельца по 30: экран листает и дозапрашивает), кандидаты — три группы похожих лиц, «ОБЪЕДИНИТЬ»
+// меняет эту базу до перезагрузки страницы.
 //
 // Снимок — один и тот же силуэт 96×96 (JPEG base64): в симуляторе важно, как лягут сетка, подписи и страницы, а не
 // чьё лицо. У третьего лица снимка нет — ячейка «нет снимка». В старой части базы есть дубли («Вася», «в очках») —
@@ -93,10 +93,40 @@ export function simFaceRows(nowS: number, filter: string = "today"): Array<Recor
   return faces.map((face) => ownerRow(face, nowS));
 }
 
+/**
+ * Группы кандидатов симулятора (#6103), как у владельца (`face_candidates.candidate_groups`): тёзки «Вася», двое «в
+ * очках» и первые трое «в капюшоне»; в группе первым — кого встречали чаще. Группа из одного лица (после объединения)
+ * пропадает.
+ */
+const SIM_CANDIDATE_GROUPS: Array<{ similarity: number; sameName: boolean; matches: (face: SimFace) => boolean }> = [
+  { similarity: 0.71, sameName: true, matches: (face) => face.name === "Вася" },
+  { similarity: 0.64, sameName: false, matches: (face) => face.epithet === "в очках" },
+  { similarity: 0.52, sameName: false, matches: (face) => face.epithet === "в капюшоне" }
+];
+
+/** Строки кандидатов: строки списка с `group`, `similarity`, `same_name`. */
+export function simCandidateRows(nowS: number): { rows: Array<Record<string, unknown>>; groups: number } {
+  const rows: Array<Record<string, unknown>> = [];
+  let groups = 0;
+  for (const spec of SIM_CANDIDATE_GROUPS) {
+    const members = simBase()
+      .filter(spec.matches)
+      .slice(0, 3)
+      .sort((a, b) => b.encounters - a.encounters);
+    if (members.length < 2) continue;
+    groups += 1;
+    for (const face of members) {
+      rows.push({ ...ownerRow(face, nowS), group: groups, similarity: spec.similarity, same_name: spec.sameName });
+    }
+  }
+  return { rows, groups };
+}
+
 /** Ответ на `face_list`: страница с `offset` по `SIM_OWNER_PAGE` строк. */
 export function simFaceList(filter: unknown, nowMs: number, offset = 0): Record<string, unknown> {
-  const flt = filter === "all" || filter === "unnamed" ? filter : "today";
-  const rows = simFaceRows(nowMs / 1000, flt);
+  const flt = filter === "all" || filter === "unnamed" || filter === "candidates" ? filter : "today";
+  const candidates = flt === "candidates" ? simCandidateRows(nowMs / 1000) : null;
+  const rows = candidates ? candidates.rows : simFaceRows(nowMs / 1000, flt);
   const from = Number.isInteger(offset) && offset > 0 ? offset : 0;
   const people = rows.slice(from, from + SIM_OWNER_PAGE);
   return {
@@ -107,6 +137,7 @@ export function simFaceList(filter: unknown, nowMs: number, offset = 0): Record<
     total: rows.length,
     shown: people.length,
     offset: from,
+    ...(candidates ? { groups: candidates.groups } : {}),
     ts_ms: nowMs
   };
 }

@@ -759,12 +759,13 @@ COMMANDS: tuple[CommandSpec, ...] = (
         payload=_p({
             "cmd": "face_list",
             "ts_ms": "int",
-            "filter": {"type": "literal", "values": ["today", "all", "unnamed"], "optional": True},
+            "filter": {"type": "literal", "values": ["today", "all", "unnamed", "candidates"], "optional": True},
             "offset": "int?",
         }),
         subprotocol="any",
         description=(
-            "Список лиц у владельца лиц (`People.srv` OP_LIST): сегодня (по умолчанию), все или без имени. "
+            "Список лиц у владельца лиц (`People.srv` OP_LIST): сегодня (по умолчанию), все, без имени или "
+            "кандидаты на склейку — группы похожих лиц по всей базе (candidates, rob_box_project#6103). "
             "offset — номер первой строки страницы (0, 30, 60…; страница — 30 строк владельца, "
             "rob_box_project#6051). Ответ — событие face_list, когда служба ответит (или срок 8 с)."
         ),
@@ -916,6 +917,7 @@ EVENTS: tuple[EventSpec, ...] = (
             "total": "int?",
             "shown": "int?",
             "offset": "int?",
+            "groups": "int?",
             "ts_ms": "int",
         }),
         subprotocol="any",
@@ -923,7 +925,9 @@ EVENTS: tuple[EventSpec, ...] = (
         description=(
             "Ответ на face_list (ADR-0135, rob_box_project#6033). people — строки владельца лиц: id (8 hex), name, "
             "epithet, last_encounter, last_encounter_ts, encounters, voice_linked, has_snapshot; offset — номер "
-            "первой строки страницы (#6051). ok=false — reason: причина владельца (bad_filter, exhibition_mode, …) "
+            "первой строки страницы (#6051). У candidates (#6103) строки идут группами похожих лиц: ещё group (номер "
+            "группы с 1), similarity (наибольшее сходство лиц с другими в группе, 0…1) и same_name (тёзка в группе); "
+            "groups — сколько групп всего. ok=false — reason: причина владельца (bad_filter, exhibition_mode, …) "
             "или консоли (unavailable, busy, timeout, call_failed)."
         ),
     ),

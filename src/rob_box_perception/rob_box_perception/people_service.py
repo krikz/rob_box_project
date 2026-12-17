@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from .face_candidates import candidate_groups
 from .face_collage import TARGET_MARK, Tile, build_collage
 from .face_misses import MissJournal, default_journal_path
 from .face_merge import MERGE_MAX, SIMILAR_K_MAX, merge_people, similar_people
@@ -34,6 +35,9 @@ OP_LIST, OP_PHOTO, OP_SET_NAME, OP_SIMILAR, OP_MERGE, OP_COLLAGE, OP_CARD = 0, 1
 #: (rob_box_project#5895: «найди Васю» у ТАРС и на экране «ЛИЦА» - по всей базе, а не по 30 последним).
 FILTERS = ("all", "unnamed", "today")
 NAME_FILTER_PREFIX = "name:"
+#: Кандидаты на склейку по всей базе - группы похожих лиц (вкладка «КАНДИДАТЫ» экрана «ЛИЦА», rob_box_project#6103):
+#: те же строки списка страницами, плюс ``group``, ``similarity``, ``same_name``; ``.srv`` не меняется.
+CANDIDATES_FILTER = "candidates"
 #: Сколько лиц в одном ответе: сообщение Telegram ограничено 4096 знаками.
 LIST_MAX = 30
 #: Страница списка - ``<фильтр>@<смещение>`` (``all@30``, ``today@60``, ``name:вася@30``; rob_box_project#6051): экран
@@ -138,6 +142,27 @@ def page_reply(people: List[Dict[str, Any]], offset: int, head: Dict[str, Any]) 
     return Reply(True, "", {"people": rows, "total": len(people), "shown": len(rows), "offset": offset, **head})
 
 
+def candidates_reply(store: FaceStore, offset: int = 0) -> Reply:
+    """Кандидаты на склейку страницей (``candidates@<смещение>``): группы похожих лиц (``face_candidates``), в группе -
+    сначала кого встречали чаще (останется при склейке), затем по сходству; ``groups`` - сколько групп всего."""
+    groups = candidate_groups(store)
+    people = {p["person_id"]: p for p in store.people()}
+    rows: List[Dict[str, Any]] = []
+    for number, members in enumerate(groups, 1):
+        ordered = sorted(members, key=lambda m: (-int(people.get(m.person_id, {}).get("encounter_count") or 0),
+                                                 -m.similarity, m.person_id))
+        for member in ordered:
+            person = people.get(member.person_id)
+            if person is None:
+                continue  # запись исчезла между чтениями (склеили)
+            row = _row(person)
+            row.update({"group": number, "similarity": round(member.similarity, 3), "same_name": member.same_name})
+            rows.append(row)
+    page = rows[offset:offset + LIST_MAX]
+    return Reply(True, "", {"people": page, "total": len(rows), "shown": len(page), "offset": offset,
+                            "filter": CANDIDATES_FILTER, "groups": len(groups)})
+
+
 def name_search_reply(people: List[Dict[str, Any]], query: str, offset: int = 0) -> Reply:
     """Поиск по имени и кличке (часть, без регистра) по всей базе: ``name:<запрос>`` в фильтре ``OP_LIST``. Пустой или
     длиннее :data:`NAME_MAX` запрос - ``bad_filter``. Свежие встречи первыми, страница - :data:`LIST_MAX` строк."""
@@ -189,6 +214,8 @@ class PeopleService:
         flt, offset = page
         if flt.startswith(NAME_FILTER_PREFIX):
             return name_search_reply(self._store.people(), flt[len(NAME_FILTER_PREFIX):], offset)
+        if flt == CANDIDATES_FILTER:
+            return candidates_reply(self._store, offset)
         if flt not in FILTERS:
             return _refuse("bad_filter")
         people = self._store.people()
@@ -377,6 +404,7 @@ def serve(service: PeopleService, request: Any, response: Any) -> Any:
     return response
 
 
-__all__ = ["FILTERS", "LIST_MAX", "NAME_MAX", "OP_CARD", "OP_COLLAGE", "OP_LIST", "OP_MERGE", "OP_PHOTO",
-           "OP_SET_NAME", "OP_SIMILAR", "PAGE_SEPARATOR", "PeopleService", "REASONS", "Reply",
-           "PHOTO_MAX_BYTES", "card_reply", "day_start", "fit_jpeg", "serve", "split_page", "valid_name"]
+__all__ = ["CANDIDATES_FILTER", "FILTERS", "LIST_MAX", "NAME_MAX", "OP_CARD", "OP_COLLAGE", "OP_LIST", "OP_MERGE",
+           "OP_PHOTO", "OP_SET_NAME", "OP_SIMILAR", "PAGE_SEPARATOR", "PeopleService", "REASONS", "Reply",
+           "PHOTO_MAX_BYTES", "candidates_reply", "card_reply", "day_start", "fit_jpeg", "serve", "split_page",
+           "valid_name"]
