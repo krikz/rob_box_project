@@ -243,11 +243,21 @@ def test_face_observation_has_candidate_but_no_name(msgs):
 def test_object_class_gets_no_observation(msgs):
     node = _bare_node()
     node._publish_event(
-        _event(event_type='object', class_name='cup', class_id=41), _frame(),
+        _event(event_type='object', class_name='fork', class_id=42), _frame(),
     )
     [ve] = node._publisher.published
     assert ve.distance_m == -1.0
     assert node._observation_publisher.published == []
+
+
+def test_followable_object_gets_an_observation(msgs):
+    """#6074: мяч - предмет, за которым робот едет: наблюдение есть, как у человека."""
+    node = _bare_node()
+    node._publish_event(
+        _event(event_type='object', class_name='sports ball', class_id=32), _frame(),
+    )
+    [obs] = node._observation_publisher.published
+    assert obs.class_name == 'sports ball'
 
 
 def test_stub_event_untouched_and_not_observed(msgs):

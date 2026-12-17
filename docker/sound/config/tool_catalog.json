@@ -644,6 +644,49 @@
       ]
     },
     {
+      "llm_visible": false,
+      "operator_visible": false,
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "starts_music": false,
+      "execution_type": "long",
+      "event_source": "action:/navigate_to_pose",
+      "name": "follow_object",
+      "description": "Ехать за предметом, который робот видит передней камерой, держа дистанцию, пока не скажут «стой» или предмет не пропадёт из кадра. Звать на «езжай за мячом», «следуй за мишкой», «за собакой». what - что это: мяч, мишка, бутылка, кружка, рюкзак, сумка, чемодан, зонт, телефон, книга, фрисби, змей, ракетка, скейт, собака, кошка. За человеком - follow_person.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "what": {
+            "type": "string",
+            "description": "Что за предмет, одним словом в именительном падеже: «мяч», «мишка», «собака»."
+          },
+          "distance": {
+            "type": "number",
+            "description": "На каком расстоянии держаться за предметом, м (по умолчанию 1.2).",
+            "default": 1.2,
+            "minimum": 0.9,
+            "maximum": 3.0
+          }
+        },
+        "required": [
+          "what"
+        ],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [
+          "what",
+          "distance"
+        ],
+        "required": [
+          "what"
+        ],
+        "accepts_kwargs": false
+      },
+      "skill": []
+    },
+    {
       "llm_visible": true,
       "operator_visible": false,
       "read_only": false,

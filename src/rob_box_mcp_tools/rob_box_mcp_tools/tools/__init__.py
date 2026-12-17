@@ -16,6 +16,7 @@ tools - Коллекция MCP инструментов для Rob Box
 from .animation import *
 from .approach import ApproachPersonTool  # #6035: подъехать к человеку в кадре
 from .follow import FollowPersonTool  # #6036: ехать за человеком
+from .follow_object import FollowObjectTool  # #6074: ехать за предметом
 from .chimera import ChimeraPerformTool  # ADR-0175 §2.1: mcp_server импортирует из .tools
 from .dialogue import *
 from .mapping import *
@@ -53,6 +54,7 @@ __all__ = [
     "GetCurrentPoseTool",
     "ApproachPersonTool",  # #6035
     "FollowPersonTool",  # #6036
+    "FollowObjectTool",  # #6074
     # System tools
     "SetVolumeTool",
     "SetPitchTool",

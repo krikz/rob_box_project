@@ -114,6 +114,8 @@ slices:
     - approach_person
     # #6036: ехать за человеком
     - follow_person
+    # #6074: ехать за предметом (мяч, мишка, собака…)
+    - follow_object
     - stop_navigation
     - save_waypoint
     - delete_waypoint
