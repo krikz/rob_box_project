@@ -2244,9 +2244,8 @@ export function bootstrap(opts: BootstrapOptions): {
               bridge.tars2Panel.setState("error");
             }
             // #5895: «ГОЛОВА» — основной вид ТАРС 2; ТАРС показал графики — экран уступает крыло на время.
+            bridge.wing.open("metrics");
             bridge.mind.yieldFor(MIND_YIELD_TO_METRICS_MS);
-            // #5917: последнее, о чём просил оператор, — графики: экран задания личности уходит.
-            bridge.taskDraft.dismiss();
             return;
           }
           // issue #2184 — TARS 2 panel DATA: ряды точек из Prometheus или
@@ -2261,20 +2260,22 @@ export function bootstrap(opts: BootstrapOptions): {
                 typeof bridge.tars2Panel.setPanelData
               >[0]
             );
+            bridge.wing.open("metrics");
             bridge.mind.yieldFor(MIND_YIELD_TO_METRICS_MS);
-            bridge.taskDraft.dismiss();
             return;
           }
           // #5917 — задание личности от ТАРС: черновик целиком, «отправлено» или отказ — на крыле ТАРС 2 поверх
           // «ГОЛОВЫ» (итог хода ТАРС, quest_node: /avatar/command_result, тул personality_task).
           // #6033 — «ТАРС, выведи лица»: тул people_list в итоге хода открывает экран «ЛИЦА» с его списком.
           const tarsFaces = parseTarsFaceList(event);
-          if (tarsFaces !== null) bridge.faces.present(tarsFaces);
+          if (tarsFaces !== null) {
+            bridge.faces.present(tarsFaces);
+            bridge.wing.open("faces");
+          }
           const taskDraft = parseTaskDraft(event);
           if (taskDraft !== null) {
             bridge.taskDraft.show(taskDraft);
-            // Черновик ТАРС ждёт «да, отправляй» — экран лиц его не заслоняет.
-            bridge.faces.close();
+            bridge.wing.open("task");
             return;
           }
           // #6033 — экран «ЛИЦА»: список и снимки от владельца лиц через консоль.
@@ -2423,7 +2424,7 @@ export function bootstrap(opts: BootstrapOptions): {
         break;
       // #5895: экран «ГОЛОВА» на крыле ТАРС 2 (клавиша U, в русской раскладке «Г»); в VR — вкладка в углу крыла.
       case "mind_panel":
-        bridge.mind.toggle();
+        bridge.wing.toggle();
         break;
     }
   });

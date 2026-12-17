@@ -288,17 +288,18 @@ describe("проводка", () => {
   const bridge = code(join("scene", "captain_bridge.ts"));
   const main = code("main.ts");
 
-  it("сцена: экран на правом крыле, поднят над полом, его вкладка — раньше вкладки «ГОЛОВЫ», тикает", () => {
+  it("сцена: экран на правом крыле, поднят над полом, с общей вкладкой вместо кнопки закрытия, тикает", () => {
     expect(bridge).toMatch(/taskDraftPanel\.object\.position\.set\(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z\);/);
     expect(bridge).toMatch(/taskDraftPanel\.object\.rotation\.y = -TARS_FLARE_RAD;/);
     expect(bridge).toMatch(/mindPanel\.object, taskDraftPanel\.object\]\) liftOverFloor\(wing\);/);
-    expect(bridge.indexOf("taskDraftPanel.select(id)")).toBeLessThan(bridge.indexOf("mindPanel.select(id)"));
+    expect(bridge).toContain("if (t.object === taskDraftPanel.tab) continue;");
     expect(bridge).toMatch(/taskDraftPanel\.tick\(now\);/);
     expect(bridge).toMatch(/taskDraft: taskDraftPanel,/);
   });
 
   it("страница: итог хода ТАРС — на экран; графики ТАРС закрывают экран задания", () => {
     expect(main).toMatch(/const taskDraft = parseTaskDraft\(event\);\s*if \(taskDraft !== null\) \{\s*bridge\.taskDraft\.show\(taskDraft\);/);
-    expect(main.match(/bridge\.taskDraft\.dismiss\(\);/g)).toHaveLength(2);
+    expect(main).not.toContain("bridge.taskDraft.dismiss()");
+    expect(main).toContain('bridge.wing.open("task")');
   });
 });

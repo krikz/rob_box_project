@@ -270,8 +270,8 @@ describe("проводка", () => {
     );
     expect(main).toContain("bridge.faces.setList(faceList)");
     expect(main).toContain("bridge.faces.setMergeResult(faceMerge)");
-    expect(main).toContain("if (tarsFaces !== null) bridge.faces.present(tarsFaces);");
-    expect(main).toMatch(/bridge\.taskDraft\.show\(taskDraft\);\s*\/\/[^\n]*\n\s*bridge\.faces\.close\(\);/);
+    expect(main).toContain('bridge.wing.open("faces")');
+    expect(main).toContain('bridge.wing.open("task")');
   });
 });
 
