@@ -1911,12 +1911,12 @@ export function bootstrap(opts: BootstrapOptions): {
             // Связи нет с этой строки и до WELCOME: команды не уходят (sendCmd). Раньше флаг поднимался только в
             // `closed`, и всё время переподключения мостик считал сокет живым (issue #5672).
             disconnected = true;
-            stopDeskMic();
             // Первым делом — строка на полосе статуса и толчок в руку: в шлеме больше ничто о разрыве не скажет.
             // Взведённому стику толчок даст снятие взвода ниже.
             linkStatus.noteLost(Date.now());
             syncHudAlert();
             if (!armed) hapticCue("lost");
+            stopDeskMic();
             // Ответы прежнего сеанса на voice_pipeline уже не придут.
             voicePipelineAwaiting = 0;
             if (switchingRoom) setStatus("СМЕНА SIM…", "connecting");
