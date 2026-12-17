@@ -20,6 +20,17 @@ if TYPE_CHECKING:  # rclpy нужен только для аннотаций: м
 #: Нода диалога: после PR-15 (#3711, v1 удалён) и #4354 A5 она одна, ``/dialog_node``.
 DIALOG_NODE = '/dialog_node'
 
+#: Стенд HIL (#5551): ``scripts/hil/hil.sh on`` останавливает драйверы камеры и лидара, их данные даёт симулятор.
+#: Ожидаемая нода жива, если в графе есть она сама или любой её заменитель. Без этого на стенде здоровье -
+#: «DEGRADED: Упавшие ноды: /camera/camera, /lslidar_driver_node», и модель честно говорит «камера сбоит»
+#: (стенд 17.12.2026 21:15Z). Кадры OAK-D в HIL - декодер JPEG сима на Vision
+#: (``scripts/hil/vision/camera_decoder.py``), скан - мост Gazebo на песочнице (``sim.launch.py``, ``bridge_hil``:
+#: ``parameter_bridge`` без имени). В бою заменителей в графе нет - поведение прежнее.
+HIL_SUBSTITUTES: Dict[str, Tuple[str, ...]] = {
+    '/camera/camera': ('/hil_camera_decoder',),
+    '/lslidar_driver_node': ('/ros_gz_bridge',),
+}
+
 
 def full_node_names(names_and_namespaces: Iterable[Tuple[str, str]]) -> List[str]:
     """
@@ -52,7 +63,12 @@ class NodeAvailabilityMonitor:
 
     """
 
-    def __init__(self, node: 'Node', expected_nodes: Optional[List[str]] = None):
+    def __init__(
+        self,
+        node: 'Node',
+        expected_nodes: Optional[List[str]] = None,
+        substitutes: Optional[Dict[str, Tuple[str, ...]]] = None,
+    ):
         """
         Инициализация монитора.
 
@@ -62,6 +78,8 @@ class NodeAvailabilityMonitor:
             ROS2 нода для логирования
         expected_nodes : List[str], optional
             Список ожидаемых нод (опционально)
+        substitutes : Dict[str, Tuple[str, ...]], optional
+            Заменители ожидаемых нод (по умолчанию :data:`HIL_SUBSTITUTES`)
 
         """
         self.node = node
@@ -77,6 +95,9 @@ class NodeAvailabilityMonitor:
             # RTAB-Map SLAM node (rtabmap container, namespaced)
             '/rtabmap/rtabmap',
         ]
+        self.substitutes: Dict[str, Tuple[str, ...]] = dict(
+            HIL_SUBSTITUTES if substitutes is None else substitutes
+        )
         self.node_status: Dict[str, Dict] = {}
 
         # Периодическая проверка (каждые 5 секунд)
@@ -102,7 +123,7 @@ class NodeAvailabilityMonitor:
             return
 
         for expected_node in self.expected_nodes:
-            if expected_node in active_nodes:
+            if self._alive(expected_node, active_nodes):
                 # Нода активна
                 prev_status = (
                     self.node_status.get(expected_node, {}).get('status')
@@ -130,6 +151,12 @@ class NodeAvailabilityMonitor:
                     self.node.get_logger().error(
                         f'❌ Нода упала: {expected_node}'
                     )
+
+    def _alive(self, expected_node: str, active_nodes: set) -> bool:
+        """Нода в графе - или её работу делает заменитель (стенд HIL, :data:`HIL_SUBSTITUTES`)."""
+        if expected_node in active_nodes:
+            return True
+        return any(name in active_nodes for name in self.substitutes.get(expected_node, ()))
 
     def get_active_nodes(self) -> List[str]:
         """
