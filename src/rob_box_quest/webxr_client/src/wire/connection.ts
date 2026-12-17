@@ -311,6 +311,25 @@ export class Connection {
   }
 
   /**
+   * Войти заново сейчас, не дожидаясь назначенной паузы (#6086): оператор вернулся к шлему, сеть вернулась. Пауза
+   * между попытками растёт до `reconnectMaxMs` (30 с), и шлем, проспавший обрыв, ждал бы её конца со строкой «нет
+   * связи» — в сеансах владельца 16.12 он перезагружал страницу сам. Действует, только когда попытка назначена;
+   * счёт пауз начинается заново (следующая — 2 с).
+   *
+   * @returns `true` — попытка пошла сейчас.
+   */
+  retryNow(reason: string): boolean {
+    if (this.reconnectTimer === null || this.closedByUser || this.state !== "reconnecting") return false;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.notifyError("RECONNECT", `${reason}: вход сейчас, без паузы (была попытка ${this.reconnectAttempt})`);
+    // Не ноль: состояние остаётся «reconnecting» (строка «нет связи»), а не «connecting» первого входа.
+    this.reconnectAttempt = 1;
+    this.openSocket();
+    return true;
+  }
+
+  /**
    * JSON_CMD. `false` — сокет не открыт, команда не ушла.
    *
    * Раньше здесь было исключение `connection not open`. Сокет не открыт не только после разрыва: пока сервер

@@ -166,6 +166,11 @@ export class MockSession {
     return this.closed;
   }
 
+  /** Оборвать вкладку со стороны «консоли» (обрыв связи, #6086). */
+  drop(code: number, reason: string): void {
+    this.closeSocket(code, reason);
+  }
+
   markClosed(): void {
     this.closed = true;
     this.subscriptions.clear();
@@ -366,6 +371,11 @@ export class MockRobot {
    * прислал список голосов»: `__robBoxSim.robot.voiceListKnown = false`.
    */
   voiceListKnown = true;
+  /**
+   * Связи с «консолью» нет (#6086): открытые вкладки рвутся с кодом 1006, новые не открываются, пока связь не вернут.
+   * Так симулятор показывает обрыв и вход заново: `__robBoxSim.robot.setLinkDown(true)`.
+   */
+  linkDown = false;
 
   /** Последний скан лидара (обновляется в `tick` на 10 Гц). */
   lastScan: SimScan;
@@ -463,6 +473,12 @@ export class MockRobot {
 
   sessionCount(): number {
     return this.sessions.size;
+  }
+
+  /** Пропала или вернулась связь «консоли» со страницей (#6086). */
+  setLinkDown(down: boolean): void {
+    this.linkDown = down;
+    if (down) for (const session of [...this.sessions]) session.drop(1006, "link down");
   }
 
   /** Событие nav_waypoints: сохранённые точки помещения, в `map` (issue #5698). */
@@ -1157,6 +1173,10 @@ export function createMockWebSocketCtor(
       );
       setTimeout(() => {
         if (this.readyState !== 0) return;
+        if (robot.linkDown) {
+          this.finish(1006, "link down");
+          return;
+        }
         this.readyState = 1;
         // Сервер выбирает v2, если клиент его предложил (как ws_server).
         this.protocol = requested.includes("robbox-quest-v2")
