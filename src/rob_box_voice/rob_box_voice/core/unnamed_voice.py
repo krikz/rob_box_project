@@ -55,6 +55,22 @@ def enroll_skip_reason(
     return None
 
 
+def _skip_reason(node: Any, match: Optional[_se.SpeakerMatch], duration_sec: float) -> Optional[str]:
+    """:func:`enroll_skip_reason` по состоянию ноды биометрии."""
+    return enroll_skip_reason(
+        enabled=node._unnamed_profiles_enabled,
+        voiced_sec=duration_sec,
+        min_voiced_sec=_se.MIN_REGISTER_AUDIO_DURATION_SEC,
+        recognised=match is not None,
+        growth_session_open=getattr(node, "_growth_session", None) is not None,
+    )
+
+
+def would_enroll(node: Any, match: Optional[_se.SpeakerMatch], duration_sec: float) -> bool:
+    """Фраза завела бы профиль без имени (незнакомый голос, речь не короче гейта): решение #6122 ждёт её текста."""
+    return _skip_reason(node, match, duration_sec) is None
+
+
 def enroll(
     node: Any,
     embedding: Any,
@@ -67,13 +83,7 @@ def enroll(
     голос уже опознан, идёт growth-сессия): профиль не заводится, результат прежний. ``node`` -- ``SpeakerIdNode``
     (БД, параметры, кличка); вынесено из класса ради бюджета (ADR-0145).
     """
-    reason = enroll_skip_reason(
-        enabled=node._unnamed_profiles_enabled,
-        voiced_sec=duration_sec,
-        min_voiced_sec=_se.MIN_REGISTER_AUDIO_DURATION_SEC,
-        recognised=match is not None,
-        growth_session_open=getattr(node, "_growth_session", None) is not None,
-    )
+    reason = _skip_reason(node, match, duration_sec)
     if reason is not None:
         node.get_logger().debug(f"[issue #3858] профиль без имени не заводим: {reason}")
         return None

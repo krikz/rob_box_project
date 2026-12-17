@@ -34,6 +34,9 @@ speaker_id_node:
     # MIN_REGISTER_AUDIO_DURATION_SEC (3 с); безымянных не больше unnamed_profiles_max, старейшие вытесняются (#2779).
     unnamed_profiles_enabled: true
     unnamed_profiles_max: 20
+    # Issue #6122 (вариант Б) — профиль без имени только голосу, который звал робота (слово вызова в фразе; в длинной
+    # фразе — в начале или конце): голоса из видео и разговоры рядом профилей не заводят. false — любому, как раньше.
+    unnamed_profiles_addressed_only: true
     # Issue #2440 — harness-БД фактов для склейки профилей через шов
     # идентичности (тот же файл, что sqlite_db_path у dialogue_node).
     memory_db_path: "/data/harness_voice.db"
