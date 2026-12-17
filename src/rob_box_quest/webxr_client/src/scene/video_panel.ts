@@ -115,11 +115,12 @@ export function drawPlaceholder(
   const big = Math.round(h / 9);
   const small = Math.round(h / 18);
   const total = big + (lines.length - 1) * small * 1.5;
-  let y = h / 2 - total / 2 + big / 2;
+  // Через середину камеры проходят метки мест. Ниже верхних кнопок оставляем место трём строкам.
+  let y = h * 0.32 - total / 2 + big / 2;
   lines.forEach((line, i) => {
     ctx.fillStyle = i === 0 ? "#8b98a5" : "#5d6b7a";
     ctx.font = `bold ${i === 0 ? big : small}px monospace`;
-    ctx.fillText(line, w / 2, y);
+    ctx.fillText(line, w / 2, y, w * 0.88);
     y += i === 0 ? big * 0.6 + small * 1.1 : small * 1.5;
   });
   ctx.textAlign = "start";

@@ -828,7 +828,10 @@ export function bootstrap(opts: BootstrapOptions): {
     const view = subs.view();
     bridge.renderStreams(view);
     // Выключенный видеопоток — заглушка на его экранах, а не замёрзший кадр.
-    for (const t of bridge.videoTopics()) bridge.setVideoPlaceholder(t, videoPlaceholderLines(view, t, videoLinkLost));
+    for (const t of bridge.videoTopics()) {
+      const lines = switchingRoom ? ["СМЕНА КОМНАТЫ", "ждём новый кадр"] : videoPlaceholderLines(view, t, videoLinkLost);
+      bridge.setVideoPlaceholder(t, lines);
+    }
   };
   subs.onChange(renderSubs);
   renderSubs();
