@@ -165,8 +165,21 @@ def note_xlink_error(log_path: str, offset: int, marker_path: str) -> int:
     return offset + len(chunk)
 
 
+def close_ros(rclpy_module, node) -> None:
+    """Погасить узел и контекст rclpy в конце ``run``.
+
+    На ``docker stop`` (SIGTERM от start_oak_d.sh) контекст уже погасил обработчик сигнала rclpy - отсюда
+    ``ExternalShutdownException`` в ``spin_once``. Второй ``rclpy.shutdown()`` падал ``RCLError: rcl_shutdown already
+    called`` трассой в журнале контейнера (остановка 16.12.2026 22:26:56Z; тот же разбег, что у узлов голоса, #6050).
+    ``try_shutdown`` гасит только живой контекст.
+    """
+    node.destroy_node()
+    rclpy_module.try_shutdown()
+
+
 def run() -> int:  # pragma: no cover - нужен rclpy и камера
     import rclpy
+    from rclpy.executors import ExternalShutdownException
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import CameraInfo
 
@@ -212,9 +225,10 @@ def run() -> int:  # pragma: no cover - нужен rclpy и камера
             if state == STALE:
                 node.get_logger().error("кадр старше порога или X_LINK_ERROR — выходим, контейнер перезапустится")
                 return 1
+    except (KeyboardInterrupt, ExternalShutdownException):
+        return 0  # остановка контейнера: сигнал уже погасил контекст, это не сбой камеры
     finally:
-        node.destroy_node()
-        rclpy.shutdown()
+        close_ros(rclpy, node)
     return 0
 
 
