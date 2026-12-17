@@ -12,6 +12,7 @@
         --out src/rob_box_sim/worlds/local/building_people.sdf --list people.json
 
 Флаг ``--recess`` включает перемену. Пять студентов ходят между аудиториями, столовой и библиотекой.
+Остальные работают за столами, едят, осматриваются или переминаются с ноги на ногу.
 Флаг ``--interior`` оформляет этаж для камеры, сохраняя физику и контур стен и мебели на высоте лидара.
 Флаг ``--new-year`` включает этот интерьер с ёлкой в холле и украшениями во всех комнатах.
 Флаг ``--ceiling-tags`` включает интерьер с AprilTag, раскладка рядом с миром в ``<имя>.tags.json``.
@@ -613,18 +614,26 @@ def main(argv: Optional[list[str]] = None) -> int:
         parser.error("файл раскладки .tags.json совпадает с другим файлом")
     figures = default_figures(args.close_up)
     source = args.world.read_text(encoding="utf-8")
+    active_desks = set()
     if args.recess:
-        from rob_box_sim import recess
+        from rob_box_sim import recess, stage_activity
 
         figures = recess.standing(figures)
         stationary = [f for f in figures if f.name not in recess.TRIPS]
+        active_desks = {f.room for f in stationary if stage_activity.activity_for(f) == "desk"}
     else:
         stationary = figures
     text = overlay(source, stationary)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     if args.interior or args.new_year or args.ceiling_tags:
         text = stage_interior.decorate(
-            text, args.world.parent / "interior", args.out, stationary, new_year=args.new_year, tag_layout=layout
+            text,
+            args.world.parent / "interior",
+            args.out,
+            stationary,
+            new_year=args.new_year,
+            tag_layout=layout,
+            active_desks=active_desks,
         )
     stage_mesh.write_assets(args.world, args.out.parent / "people", figures, REFERENCE_HEIGHT - SIT_TOP)
     if args.recess:

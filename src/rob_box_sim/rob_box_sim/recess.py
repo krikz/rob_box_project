@@ -9,7 +9,7 @@ from dataclasses import replace
 from rob_box_sim.geometry2d import ROBOT_FOOTPRINT
 
 from rob_box_sim import building_floor as bf
-from rob_box_sim import stage_mesh, stage_people
+from rob_box_sim import stage_activity, stage_mesh, stage_people
 
 # Студенты уже встали перед первым рядом. Места в столовой и библиотеке
 # разные, иначе первый пришедший навсегда перекроет цель следующего.
@@ -87,10 +87,13 @@ def populate(text, figures, folder):
     world = root.find("world")
     if world.get("name") != "building" or world.find("model[@name='building_walls']") is None:
         raise ValueError("--recess требует мир building")
-    world.append(scene(figures))
+    plugin = scene(figures)
+    world.append(plugin)
     for f in figures:
         if f.name in TRIPS:
             stage_mesh.walking_parts(folder, f)
             _student(world, f)
+        else:
+            stage_activity.add(world, plugin, folder, f)
     ET.indent(root)
     return ET.tostring(root, encoding="unicode") + "\n"

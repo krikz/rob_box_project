@@ -1,5 +1,6 @@
 // Fortress world system. All motion and pauses use physics time, never wall time.
 #include "recess.hpp"
+#include "resident.hpp"
 
 #include <ignition/gazebo/Model.hh>
 #include <ignition/gazebo/System.hh>
@@ -61,6 +62,8 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
   std::optional<Grid> floor;
   std::vector<Student> students;
   std::vector<Body> bodies;
+  std::vector<Resident> residents;
+  unsigned tick = 0;
   Robot bot{};
   bool bound = false;
   double last = -1, elapsed = 0;
@@ -78,6 +81,9 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
       std::istringstream params(e->Get<std::string>());
       students.emplace_back(params);
       bodies.emplace_back(e->Get<std::string>("name"));
+    }
+    for (auto e = config->FindElement("resident"); e; e = e->GetNextElement("resident")) {
+      residents.emplace_back(e->Get<std::string>("name"),e->Get<std::string>("activity"),e->Get<std::string>());
     }
     if (students.empty()) throw std::invalid_argument("no students");
     ignmsg << "[recess] " << students.size() << " students, waiting for rob_box\n";
@@ -113,6 +119,13 @@ class Recess : public sim::System, public sim::ISystemConfigure, public sim::ISy
     }
     last = now;
     elapsed += dt;
+    ++tick;
+    for (auto &resident : residents) {
+      if (!resident.render(world,ecm,elapsed,tick)) {
+        floor.reset();
+        return;
+      }
+    }
     bot.velocity = (pos-bot.pos)*(1./dt);
     if (distance(pos, bot.pos) > 2*dt) bot.velocity = {};  // spawn or teleport
     bot.pos = pos;

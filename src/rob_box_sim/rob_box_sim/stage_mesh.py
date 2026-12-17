@@ -417,7 +417,7 @@ def _wrist(sign, seated):
     return 54 + 18 * sign, 214, 857, 0.19
 
 
-def _arm(mesh, outfit, sign, drop):
+def _arm(mesh, outfit, sign, drop, forearm=None):
     _, _, collar, _, _ = _OUTFITS[outfit]
     shoulder = 179 if outfit % 2 == 0 else 158
     elbow = shoulder + 26
@@ -437,7 +437,7 @@ def _arm(mesh, outfit, sign, drop):
     )
     wrist_x, wrist_y, wrist_z, tilt = _wrist(sign, drop)
     _garment(
-        mesh,
+        forearm if forearm is not None else mesh,
         outfit,
         [
             (wrist_x, sign * wrist_y, wrist_z, 40, 35, uv, cuff - 3, 6),

@@ -1,6 +1,7 @@
 """Перемена. Проверяем мир, который загрузит Fortress, и реальный планировщик без ROS."""
 
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from rob_box_sim import building_floor as bf
 from rob_box_sim import stage_people as sp
 
 SIM = Path(__file__).resolve().parents[3] / "src" / "rob_box_sim"
@@ -39,6 +41,34 @@ def test_recess_keeps_cast_and_replaces_exactly_five_seated_students(tmp_path):
         assert body.find("link/visual[@name='head']") is not None
         for part in ("arm_l", "arm_r", "thigh_l", "thigh_r", "shin_l", "shin_r"):
             assert world.find(f"model[@name='{name}_{part}']/link/visual") is not None
+    residents = {e.get("name"): e.get("activity") for e in plugin.findall("resident")}
+    assert len(residents) == 36
+    assert residents["person_wc_1"] == "plumber"
+    assert residents["person_room_207_2"] == "desk"
+    assert residents["person_canteen_2"] == residents["person_canteen_3"] == "eat"
+    for name in residents:
+        base = world.find(f"model[@name='{name}']")
+        assert base.find("link/collision") is not None
+        assert base.find("link/visual[@name='head']") is None
+        head = world.find(f"model[@name='{name}_head']/link/visual[@name='head']")
+        assert head.findtext("geometry/mesh/uri") == f"people/head_{cast[name].portrait}.obj"
+        if cast[name].sits:
+            assert base.find("link/visual[@name='chair_seat']") is not None
+    # Ни клавиатура, ни миска не должны свешиваться с края стола.
+    for name, kind in residents.items():
+        if kind not in ("eat", "desk"):
+            continue
+        prop, half = ("bowl", 0.105) if kind == "eat" else ("keyboard", 0.065)
+        f = cast[name]
+        pose = world.findtext(f"model[@name='{name}']/link/visual[@name='{prop}']/pose")
+        distance = float(pose.split()[0])
+        x, y = f.x + distance * math.cos(f.yaw), f.y + distance * math.sin(f.yaw)
+        assert any(
+            abs(b.cx - x) + 0.195 <= b.sx / 2 and abs(b.cy - y) + half <= b.sy / 2 and b.height == 0.8
+            for b in bf.floor_boxes()
+        ), name
+    for part in ("cap", "wrench", "cigarette", "ember", "smoke", "spoon", "bowl", "keyboard"):
+        assert world.find(f".//visual[@name='{part}']") is not None
     assert all((tmp_path / uri.text).is_file() for uri in world.findall(".//mesh/uri"))
     assert "rob_box::Recess" not in sp.overlay(WORLD.read_text(encoding="utf-8"), sp.default_figures())
 

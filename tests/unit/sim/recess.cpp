@@ -1,5 +1,6 @@
 // Run the same controller as Fortress against the grid emitted by stage_people.
 #include "recess.hpp"
+#include "activity.hpp"
 #include <cassert>
 #include <iostream>
 #include <sstream>
@@ -7,6 +8,25 @@
 using namespace rob_box;
 
 int main() {
+  // Sample an entire cycle and check the visible actions, not the clock constants.
+  int down = 0, smoking = 0, bites = 0;
+  double turn = 0, nod = 0, tap = 0, sway = 0;
+  for (int i = 0; i < 600; ++i) {
+    auto t = .1*i;
+    Rhythm a(t, 11), b(t, 41);
+    down += a.squat > .95;
+    if (a.puff > .8) {
+      assert(a.squat > .95);
+      ++smoking;
+    }
+    bites += a.bite > .9;
+    turn = std::max(turn, std::abs(a.turn-b.turn));
+    nod = std::max(nod, std::abs(a.nod));
+    tap = std::max(tap, std::abs(a.tap(1)-a.tap(-1)));
+    sway = std::max(sway, std::abs(a.sway));
+  }
+  assert(smoking > 4 && down > smoking && down < 240);
+  assert(bites > 15 && bites < 300 && turn > .15 && nod > .035 && tap > .01 && sway > .025);
   Grid floor(std::cin);
   std::vector<Student> cast;
   for (int i = 0; i < 5; ++i) cast.emplace_back(std::cin);

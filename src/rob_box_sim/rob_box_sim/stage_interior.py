@@ -196,13 +196,14 @@ def _mug(s, x, y, z, tone):
     s.box(tone, x + 0.06, y, z + 0.07, 0.04, 0.018, 0.05)
 
 
-def _monitor(s, x, y, z):
+def _monitor(s, x, y, z, *, keyboard=True):
     s.box("graphite", x, y, z + 0.013, 0.27, 0.15, 0.026)
     s.box("steel", x, y, z + 0.138, 0.057, 0.044, 0.23)
     s.box("graphite", x, y, z + 0.332, 0.57, 0.055, 0.345)
     s.box("rubber", x, y, z + 0.339, 0.54, 0.06, 0.298)
     facing = 1 if y > 0 else -1
-    s.box("seat", x, y + facing * 0.175, z + 0.014, 0.42, 0.133, 0.028)
+    if keyboard:
+        s.box("seat", x, y + facing * 0.175, z + 0.014, 0.42, 0.133, 0.028)
     s.panel(20, x, y + facing * 0.032, z + 0.34, 0.515, 0.21, 0, facing)
     s.panel("steel", x, y - facing * 0.032, z + 0.34, 0.08, 0.025, 0, -facing)
     s.tile("shade", x, y, z + 0.002, 0.66, 0.35)
@@ -216,7 +217,7 @@ def _books(s, x, y, z):
         z += 0.027
 
 
-def _desk(s, b, kind):
+def _desk(s, b, kind, active=False):
     x, y, w, d, h = b.cx, b.cy, b.sx, b.sy, b.height
     # Цельный подстольный экран пересекает горизонтальный луч на исходном контуре стола.
     s.box("oak", x, y, h - 0.036, w, d, 0.072)
@@ -226,7 +227,10 @@ def _desk(s, b, kind):
         for end in (-1, 1):
             s.box("graphite", x + sign * (w / 2 - 0.06), y + end * (d / 2 - 0.06), 0.225, 0.059, 0.059, 0.45)
     if kind == "desk":
-        if int(x / 4) % 3 == 0:
+        if active:
+            # В режиме перемены клавиатура закреплена перед руками сидящего.
+            _monitor(s, x, y, h, keyboard=False)
+        elif int(x / 4) % 3 == 0:
             s.box("paper", x, y, h + 0.01, 0.44, 0.28, 0.02)
             s.box("blue", x - 0.06, y - 0.02, h + 0.026, 0.017, 0.16, 0.013)
             _plant(s, x + 0.49, y + 0.09, h, 0.85)
@@ -328,10 +332,10 @@ def _fixtures(s, b, kind):
             s.box("steel", x + 0.35, y, h + 0.16, 0.052, 0.045, 0.22)
 
 
-def _furniture(s, b, kind):
+def _furniture(s, b, kind, *, active_desk=False):
     s.tile("shade", b.cx, b.cy, 0.006, b.sx * 1.35 + 0.53, b.sy * 1.35 + 0.53)
     if kind in ("desk", "desks", "table"):
-        _desk(s, b, kind)
+        _desk(s, b, kind, active_desk)
     elif kind in ("shelf", "cabinet"):
         _shelves(s, b)
     elif kind in ("reception", "counter"):
@@ -371,7 +375,9 @@ def _walls_link(root):
     return link
 
 
-def decorate(text: str, source: Path, out: Path, figures, *, new_year=False, tag_layout: Path | None = None) -> str:
+def decorate(
+    text: str, source: Path, out: Path, figures, *, new_year=False, tag_layout: Path | None = None, active_desks=()
+) -> str:
     """Заменяет только визуалы building_walls. Коллизии и исходный SDF остаются без изменений."""
     root = ET.fromstring(text)
     link = _walls_link(root)
@@ -391,7 +397,7 @@ def decorate(text: str, source: Path, out: Path, figures, *, new_year=False, tag
         if new_year:
             stage_new_year.room_decor(s, room, side)
         for item, b in zip(room.items, bf.room_items(room)):
-            _furniture(s, b, item.name.split("_")[0])
+            _furniture(s, b, item.name.split("_")[0], active_desk=room.id in active_desks)
     for f in figures:
         ahead = 0.19 if f.sits else 0.03
         s.tile("shade", f.x + ahead * math.cos(f.yaw), f.y + ahead * math.sin(f.yaw), 0.007, 1.16, 1.24)
