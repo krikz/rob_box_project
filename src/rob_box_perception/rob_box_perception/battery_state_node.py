@@ -33,6 +33,7 @@ from rclpy.callback_groups import CallbackGroup
 from rclpy.node import Node
 
 from rob_box_core.message_gate import gated_callback_group
+from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.battery_state import (
     battery_fields,
     DEFAULT_SMOOTHING_TAU_S,
@@ -123,7 +124,7 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == '__main__':

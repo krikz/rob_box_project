@@ -30,6 +30,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 from rob_box_nav_common.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, HaltTwist
 from rob_box_teleop import followpath_orphan as fo
+from rob_box_teleop.ros_exit import shutdown_rclpy
 from rob_box_teleop.localization_guard_runner import LocalizationGuardRunner
 from rob_box_teleop.yaw_at_goal_node import YawAtGoal
 
@@ -188,8 +189,7 @@ def main(args=None) -> None:
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == "__main__":

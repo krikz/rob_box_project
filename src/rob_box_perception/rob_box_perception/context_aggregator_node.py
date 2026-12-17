@@ -42,6 +42,7 @@ import rclpy
 from rclpy.node import Node
 
 from rob_box_perception.battery_state import voltage_from_battery_state
+from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.apriltag_view import VisibleTags
 from rob_box_perception.core.robot_speech import SPEECH_REQUEST_TOPIC, robot_said
 from rob_box_perception.motion_state import MotionEstimator
@@ -728,7 +729,7 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == '__main__':

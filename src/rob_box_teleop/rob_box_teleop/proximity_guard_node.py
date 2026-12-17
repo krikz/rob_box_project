@@ -50,6 +50,7 @@ from rob_box_core.utterance import Utterance
 from rob_box_nav_common.tf_lookup import stop_listening
 
 from rob_box_teleop import proximity as px
+from rob_box_teleop.ros_exit import shutdown_rclpy
 
 EMERGENCY_TOPIC = "cmd_vel_emergency"
 SOUND_TRIGGER_TOPIC = "/voice/sound/trigger"
@@ -290,8 +291,7 @@ def main(args=None) -> None:
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == "__main__":

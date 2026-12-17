@@ -27,6 +27,7 @@ from typing import Any, Dict, Optional
 import rclpy
 from rclpy.node import Node
 from rob_box_perception.sensor_hub import messages as hub
+from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.sensor_hub.session import HubSession
 from rob_box_perception.sensor_hub.snapshot import build_snapshot
 from std_msgs.msg import String
@@ -392,7 +393,7 @@ def main(args=None) -> None:
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == '__main__':
