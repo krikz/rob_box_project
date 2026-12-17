@@ -130,8 +130,8 @@ from rob_box_dialog.window_reset import WindowGuard, reset_if_idle, reset_window
 from rob_box_dialog.words import (asks_own_memory_condition, asks_question, asks_to_listen, has_form,
                                   music_stop_claimed, same_stop_rest)
 from rob_box_dialog.tools_view import (abilities_asked, asked_trip_tools, available_tools, catalogs_asked,
-                                       library_asked, music_asked, needs_words, robot_asked, show_asked, speech_asked,
-                                       stop_slice, voice_asked, voice_named)
+                                       find_named, library_asked, music_asked, needs_words, report_named, robot_asked,
+                                       show_asked, speech_asked, stop_slice, voice_asked, voice_named)
 from rob_box_dialog.turn_log import (PERFORM_STARTED, SPEECH_OVER, SPEECH_SOUNDING, TOOL, USER, TurnAggregate,
                                      TurnLog, note_started, pending_fillers, phrase_label, results_of, speaker_label,
                                      speech_state)
@@ -1085,15 +1085,26 @@ def proposed_trips(turn: "_Turn", offered: Sequence[Any], snap: SessionSnapshot)
     """Поездка без глагола движения - предложением (rob_box_project#6159, шаг 2). Стенд HIL 17.12.2026 21:15Z: на «из
     санузла сигаретами тянет - разберись и доложи начальнику» тулов поездки в срезе не было, и модель не пробовала ехать
     - сразу «доложила» начальнику выдуманный запах. В ход, что может предложить поездку (:func:`trips_offered`), без
-    тулов движения в срезе код ставит ``knowledge.TRIP_OFFER_TOOL`` в конец среза, если есть место: группы, что назвали
-    слова («спой про енота» - музыка), он не вытесняет. Позвала - команда идёт вопросом «Поехать: …?»
+    тулов движения в срезе (:func:`_driving_in`: поиск начальника по словам доклада не в счёт) код ставит
+    ``knowledge.TRIP_OFFER_TOOL`` в конец среза, если есть место: группы, что назвали слова («спой про енота» - музыка),
+    он не вытесняет. Позвала - команда идёт вопросом «Поехать: …?»
     (:func:`unasked_by_words`, :func:`offer_trip`)."""
     names = [tool.name for tool in offered]
-    if not offered or not trips_offered(turn, snap) or set(names) & set(kn.MOTION_TOOLS):
+    if not offered or not trips_offered(turn, snap) or _driving_in(names, slice_text(turn)):
         return offered
     if kn.TRIP_OFFER_TOOL not in tools_for(agent_spec(snap.agent), snap.owners):
         return offered
     return tuple(get_tool(name) for name in (names + [kn.TRIP_OFFER_TOOL])[:kn.TOOLS_VISIBLE_MAX])
+
+
+def _driving_in(names: Sequence[str], text: str) -> bool:
+    """Есть ли в срезе тул движения, что открыли слова езды или поиска (тогда поездка предложением не нужна). Поиск
+    знакомого по словам доклада (``tools_view.report_named``: «разберись и доложи начальнику», стенд HIL 17.12.2026) -
+    не он: до начальника доведёт поиск, а до санузла - только поездка к точке."""
+    moving = set(names) & set(kn.MOTION_TOOLS)
+    if report_named(text) and not find_named(text):
+        moving.discard(kn.FIND_TOOL)
+    return bool(moving)
 
 
 def unasked_by_words(engine: "TurnEngine", turn: "_Turn", result: Any, snap: SessionSnapshot) -> Any:

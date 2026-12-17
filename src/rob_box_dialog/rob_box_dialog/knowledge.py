@@ -1095,6 +1095,14 @@ FOLLOW_FORMS: Tuple[str, ...] = ("следовать", "последовать")
 #: строчные, без «ё».
 FIND_FORMS: Tuple[str, ...] = ("найди", "найдите", "найти", "поищи", "поищите", "поискать", "ищи", "ищите",
                                "разыщи", "разыщите", "отыщи", "отыщите")
+#: Просьба доложить или передать кому-то (стенд HIL 17.12.2026 23:08Z, «съезди в санузел — там, кажется, курят.
+#: Разберись и доложи Петру Сергеевичу»): начальник не здесь, и дойти до него - дело поиска знакомого
+#: (:data:`FIND_TOOL`: смотрит вокруг, потом едет туда, где человека встречали). Без него в срезе модель взяла подъезд
+#: :data:`APPROACH_TOOL` - он подъезжает только к тому, кто в кадре, и поручение «доложи» пропало с «не в кадре».
+#: Срез ставит поиск по этим словам перед группами (``tools_view.report_named``); ехать они не просят - поездка
+#: без глагола движения по-прежнему идёт вопросом «Поехать: …?» (rob_box_project#6159). Слова - целые, строчные.
+REPORT_FORMS: Tuple[str, ...] = ("доложи", "доложите", "доложить", "отчитайся", "отчитайтесь", "отчитаться",
+                                 "передай", "передайте", "передать", "сообщи", "сообщите", "сообщить")
 #: «Едь» распознаватель отдаёт и словом «есть»: в промежуточных гипотезах «теперь едет на кафедру», в итоге - «теперь
 #: есть на кафедру и спроси какое домашнее задание нужно задать» (rob_box_project#5691, сеанс владельца на стенде этажа
 #: 14.12.2026, 15:33:33Z: тулов движения в срезе нет, модель ответила «Еду на кафедру.» - ``done_claim``, прозвучало
@@ -4820,6 +4828,18 @@ VIOLATION_STOP_BRIEF = "stop_brief_alone"
 #: Нарушение: в ходе остановки подъезд к человеку (:data:`STOP_MOTION_TOOLS`) не одним действием - рядом другие
 #: действия, речь, слова или поручение после него.
 VIOLATION_STOP_TRIP = "stop_trip_not_alone"
+#: Нарушение: подъезд к человеку по имени (:data:`APPROACH_TOOL` с ``name``) шагом после поездки в той же команде, когда
+#: у агента есть поиск знакомого (:data:`FIND_TOOL`). Подъезд видит только тех, кто в кадре в эту секунду: после
+#: поездки в санузел начальника в кадре нет, шаг кончился «не в кадре», а поручение «доложи» пропало (стенд HIL
+#: 17.12.2026 23:13Z). Поиск сначала смотрит вокруг, потом едет туда, где человека встречали, - на месте он тот же
+#: подъезд. Подсказка :data:`APPROACH_AWAY_HINT`.
+VIOLATION_APPROACH_AWAY = "approach_after_trip"
+#: Шаги, после которых робот в другом месте (:data:`VIOLATION_APPROACH_AWAY`): поездки к точке и поиск знакомого.
+#: Поворот (``move_direction``) - не другое место: «повернись и подъедь к Маше» законно, Маша могла быть за спиной.
+APPROACH_AWAY_AFTER: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates", FIND_TOOL)
+APPROACH_AWAY_HINT = (f"после поездки человека по имени ищи тулом {FIND_TOOL} (сначала смотрит вокруг, потом едет "
+                      f"туда, где человека встречали), с тем же поручением then: {APPROACH_TOOL} подъезжает только к "
+                      f"тому, кто в кадре сейчас")
 STOP_TRIP_HINT = ("на остановке подъезд к человеку — одно действие approach_person в команде, без speech и без слов или "
                   "поручения после него: итог подъезда вернётся тебе следующим ответом, тогда и скажи человеку, что нужно")
 STOP_BRIEF_HINT = (f"поручение по приезде (поле {STOP_BRIEF_FIELD}) — короткая заметка до {STOP_BRIEF_MAX_CHARS}"
@@ -5675,8 +5695,10 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                "What to say at a stop depends on who or what you find there («глянь, там ли Фёдор Иванович, и передай"
                " …», «посмотри, кто в кабинете, и доложи») → give that trip a `then` note instead of ready words; to"
                " come back and report, end the route with a trip back that has its own `then`; a report to a person in"
-               " another place («доложи начальнику») is likewise the `then` of the last trip — to their point or"
-               " `approach_person` with their name; a stop's `then` cannot drive. A turn that starts with"
+               " another place («доложи начальнику») is likewise the `then` of the last trip — to their point, or"
+               " the tool that finds a known person by name (it looks around, then drives to where they were met):"
+               " `approach_person` reaches only someone in view right now; a stop's `then` cannot drive. A turn that"
+               " starts with"
                " «[приехал: …» is not a person speaking: you have arrived, and the note is your own task. Look first"
                " (`get_perception_context`; what one glance cannot tell — is someone smoking, lying on the floor —"
                " the observation tool with that closed question, its answer comes back to you), then say what the"

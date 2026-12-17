@@ -394,27 +394,44 @@ def _driven(drive: bool, follow: bool = False) -> Tuple[str, ...]:
     return group + ((kn.FOLLOW_OBJECT_TOOL,) if follow else ())
 
 
+def report_named(text: str) -> bool:
+    """Просил ли человек доложить или передать кому-то (``knowledge.REPORT_FORMS``: «доложи Петру Сергеевичу»,
+    «передай Маше»): адресат может быть не здесь, и дойти до него - дело поиска знакомого (стенд HIL 17.12.2026
+    23:08Z). По этим словам срез ставит поиск перед группами (:func:`_motion_opened`); ехать они не просят
+    (:func:`asked_trip_tools`)."""
+    return has_form(text or "", kn.REPORT_FORMS)
+
+
+def _drive(text: str, moving: bool) -> bool:
+    """Открыли ли слова движение: глагол движения (:func:`motion_named`) или поправка идущей поездки."""
+    return motion_named(text) or (moving and trip_amended(text))
+
+
 def _motion_opened(text: str, moving: bool) -> Tuple[bool, Tuple[str, ...], Tuple[str, ...]]:
     """Открыла ли реплика движение и какие тулы движения встают перед группами и после них (:func:`available_tools`):
     глагол движения или поправка идущей поездки (``drive``) - тулы движения своей группы (:func:`_driven`) перед
     группами; просьба найти человека (:func:`find_named`) - поиск знакомого ``knowledge.FIND_TOOL``, и без глагола
     движения: перед группами, если слова реплики групп не назвали («найди Максима»), иначе после них. «Найди похожих
     на …» (группа лиц чата) и «найди трек» (музыка) - не поиск человека: поиск впереди вытеснял из среза последний тул
-    группы (``TOOLS_VISIBLE_MAX``; склейку лиц ``merge_people`` у чата, тесты каталога робота 17.12.2026)."""
-    drive = motion_named(text) or (moving and trip_amended(text))
-    head = _driven(drive, follow_named(text))
-    find = (kn.FIND_TOOL,) if find_named(text) else ()
+    группы (``TOOLS_VISIBLE_MAX``; склейку лиц ``merge_people`` у чата, тесты каталога робота 17.12.2026). Просьба
+    доложить или передать (:func:`report_named`) ставит поиск перед группами всегда: с глаголом движения и словами
+    наблюдения («съезди в санузел — там курят, доложи Петру Сергеевичу») срез полон, и после групп поиск не влез бы."""
+    drive = _drive(text, moving)
+    head = _driven(drive, follow_named(text)) + ((kn.FIND_TOOL,) if report_named(text) else ())
+    find = (kn.FIND_TOOL,) if find_named(text) and kn.FIND_TOOL not in head else ()
     if find and _named(text, "stems"):
         return drive, head, find
     return drive, head + find, ()
 
 
 def asked_trip_tools(text: str, moving: bool = False) -> FrozenSet[str]:
-    """Тулы поездки, которые открыли сами слова человека (:func:`_motion_opened`): глагол движения или поправка идущей
-    поездки - все тулы движения; просьба найти человека - поиск знакомого; иначе - ничего. Поездка другим тулом в таком
-    ходе - предложение «Поехать: …?» (``turn.unasked_by_words``, rob_box_project#6159)."""
-    drive, head, after = _motion_opened(text, moving)
-    return frozenset(kn.MOTION_TOOLS) if drive else frozenset(head + after)
+    """Тулы поездки, которые открыли сами слова человека: глагол движения или поправка идущей поездки - все тулы
+    движения; просьба найти человека (:func:`find_named`) - поиск знакомого; иначе - ничего. Слова доклада
+    (:func:`report_named`) ставят поиск в срез, но ехать не просят. Поездка другим тулом в таком ходе - предложение
+    «Поехать: …?» (``turn.unasked_by_words``, rob_box_project#6159)."""
+    if _drive(text, moving):
+        return frozenset(kn.MOTION_TOOLS)
+    return frozenset((kn.FIND_TOOL,) if find_named(text) else ())
 
 
 def _handoff(agent: str) -> Tuple[str, ...]:
@@ -481,6 +498,7 @@ def stop_slice(offered: Sequence[ToolCatalogEntry], snapshot: SessionSnapshot,
 __all__ = ["asked_groups", "asked_trip_tools",
            "available_tools", "catalogs_asked", "command_groups", "face_asked", "find_named", "follow_named",
            "groups_for",
-           "library_asked", "motion_led", "motion_named", "motion_refusal", "music_asked", "needs_words", "requested_groups",
+           "library_asked", "motion_led", "motion_named", "motion_refusal", "music_asked", "needs_words",
+           "report_named", "requested_groups",
            "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "stop_slice", "trip_amended", "voice_asked",
            "voice_named", "widen_for"]
