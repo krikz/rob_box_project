@@ -120,7 +120,7 @@ from rob_box_voice.observability import (
     start_metrics_server,
 )
 
-from .core import echo_window, unnamed_voice
+from .core import addressed_voice, echo_window, unnamed_voice
 from .core.utterance_id import compute_utterance_id
 from .utils import speaker_embeddings as _se_mod
 from .utils.speaker_embeddings import SpeakerDatabase, SpeakerMatch
@@ -362,9 +362,26 @@ def _change_profiles(
     # распределения пересекаются целиком на реальных данных робота). Якорь — непрерывность growth-сессии,
     # открытой в _do_register().
     node._apply_growth_session(embedding, match)
-    enrolled = unnamed_voice.enroll(
-        node, embedding, match, duration_sec
-    )  # узнанному (и спорному) — нет
+    enroll = functools.partial(_enroll_unnamed, node, embedding, match, duration_sec, utterance_id, elapsed)
+    # #6122 — профиль без имени только голосу, который звал робота: решение ждёт текста фразы (core/addressed_voice)
+    deferred = unnamed_voice.would_enroll(node, match, duration_sec) and addressed_voice.defer(
+        node, utterance_id or "", enroll
+    )
+    if deferred:
+        return None
+    return enroll()
+
+
+def _enroll_unnamed(
+    node: "SpeakerIdNode",
+    embedding: np.ndarray,
+    match: Optional[SpeakerMatch],
+    duration_sec: float,
+    utterance_id: Optional[str],
+    elapsed: float,
+) -> Optional[SpeakerMatch]:
+    """Профиль без имени незнакомому голосу и его результат ``enroll`` (узнанному и спорному — нет)."""
+    enrolled = unnamed_voice.enroll(node, embedding, match, duration_sec)
     if enrolled is not None:
         node.get_logger().info(_verdict_line(match, None, elapsed, enrolled))
         node._publish_result(enrolled, source=SOURCE_ENROLL, utterance_id=utterance_id)
@@ -1104,6 +1121,9 @@ class SpeakerIdNode(Node):
         # (#2779: не засорять speakers.db). 20 — запас на «день гостей» в мастерской, а не замеренное число.
         self.declare_parameter("unnamed_profiles_enabled", True)
         self.declare_parameter("unnamed_profiles_max", _se_mod.UNNAMED_PROFILES_MAX)
+        # #6122 (вариант Б) — профиль без имени только голосу, который звал робота: решение ждёт текста фразы
+        # (core/addressed_voice.py). false — любому незнакомому голосу, как раньше.
+        self.declare_parameter("unnamed_profiles_addressed_only", True)
         self.declare_parameter("sample_rate", 16000)
         self.declare_parameter("enabled", True)
         # Issue #1160 — Prometheus metrics endpoint. 9112 — speaker_id_node.
@@ -1384,6 +1404,9 @@ class SpeakerIdNode(Node):
         # меняет только после вердикта stt_node «человек» (/voice/stt/utterance; /voice/stt/echo — эхо, нет вердикта
         # за срок — тоже не меняет), решение одно у stt_node.
         self._echo_verdicts = echo_window.listen(self, submit=self._submit)
+        addressed_voice.install(
+            self, enabled=bool(self.get_parameter("unnamed_profiles_addressed_only").value), submit=self._submit
+        )
         self.get_logger().info("🎙️ speaker_id_node ready")
 
     # ── Callbacks ─────────────────────────────────────────────────────────────
