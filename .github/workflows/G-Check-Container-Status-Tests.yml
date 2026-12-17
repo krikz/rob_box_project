@@ -100,6 +100,7 @@ jobs:
             scripts/ci/tests/test_deployment_issue_dedup.py \
             scripts/ci/tests/test_deployment_issue_dedup_card_noise.py \
             scripts/ci/tests/test_deployment_issue_dedup_monitoring_noise.py \
+            scripts/ci/tests/test_deployment_issue_dedup_rmw_zenoh.py \
             scripts/ci/tests/test_deployment_issue_dedup_telegram.py \
             scripts/ci/tests/test_deployment_issue_dedup_vesc_segfault.py \
             scripts/ci/tests/test_deployment_issue_dedup_zenoh_router_container.py \
