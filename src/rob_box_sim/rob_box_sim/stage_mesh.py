@@ -12,6 +12,10 @@ import math
 import shutil
 from pathlib import Path
 
+from rob_box_sim import stage_plumber
+
+PLUMBER = 42
+
 
 def _normal(rings, row, i):
     """Единичная нормаль по касательным поверхности. Ogre2 импортирует UV вместе с нормалями."""
@@ -141,7 +145,12 @@ _DETAILS = {
     5: (1286, 207, 2.81, 3.31, 0.94, 1.0, 6),
     9: (269, 711, 3.20, 3.40, 0.95, 1.03, -6),
 }
-_PROFILES = {**_HOSTS, **_OTHERS, **_DETAILS}
+_PROFILES = {**_HOSTS, **_OTHERS, **_DETAILS, PLUMBER: (462, 390, 5.86, 6.27, 1.09, 1.20, 0)}
+
+
+def crown(portrait: int) -> float:
+    """От линии глаз до макушки, включая кепку. Рост и коллизия не меняются."""
+    return 0.145 if portrait == PLUMBER else 0.123
 
 
 def glance(portrait: int) -> float:
@@ -150,7 +159,10 @@ def glance(portrait: int) -> float:
 
 class _Portrait(_Mesh):
     def __init__(self, portrait):
-        if portrait in _HOSTS:
+        if portrait == PLUMBER:
+            super().__init__("plumber", 1536, 1024)
+            row_height = 1024
+        elif portrait in _HOSTS:
             super().__init__("hosts", 1774, 887)
             row_height = 295
         elif portrait in _DETAILS:
@@ -281,7 +293,7 @@ _OUTFITS = (
     (1235, 1238, 78, 220, 241),
     (1422, 1426, 101, 205, 205),
 )
-OUTFIT_NAMES = ("suit", "cardigan", "overshirt", "sweater", "lab_coat", "blazer", "plaid", "blouse")
+OUTFIT_NAMES = ("suit", "cardigan", "overshirt", "sweater", "lab_coat", "blazer", "plaid", "blouse", "plumber")
 
 
 def _garment(mesh, outfit, sections, tilt=0.0):
@@ -494,6 +506,10 @@ def _hand(mesh, sign, seated):
 
 
 def _body(outfit: int, sits: bool, drop: float) -> _Mesh:
+    if OUTFIT_NAMES[outfit] == "plumber":
+        mesh = _Mesh("plumber", 1536, 1024)
+        stage_plumber.uniform(mesh)
+        return mesh
     mesh = _Mesh("clothes", 1536, 1024)
     _torso(mesh, outfit, drop)
     for sign in (-1, 1):
@@ -513,7 +529,10 @@ def hands_name(portrait: int, sits: bool) -> str:
 def write_assets(world: Path, folder: Path, figures, seat_drop: float) -> None:
     """Рядом с выходным SDF оставляем самодостаточную папку OBJ + MTL + PNG."""
     folder.mkdir(parents=True, exist_ok=True)
-    for texture in ("faces", "clothes", "hosts", "details"):
+    textures = ["faces", "clothes", "hosts", "details"]
+    if any(f.portrait == PLUMBER or OUTFIT_NAMES[f.look] == "plumber" for f in figures):
+        textures.append("plumber")
+    for texture in textures:
         source = world.parent / "people" / f"{texture}.png"
         target = folder / source.name
         if source.resolve() != target.resolve():
@@ -525,7 +544,10 @@ def write_assets(world: Path, folder: Path, figures, seat_drop: float) -> None:
     for portrait, sits in sorted({(f.portrait, f.sits) for f in figures}):
         hands = _Portrait(portrait)
         for sign in (-1, 1):
-            _hand(hands, sign, sits)
+            if portrait == PLUMBER and sign == 1:
+                stage_plumber.grip(hands)
+            else:
+                _hand(hands, sign, sits)
         hands.save(folder / f"{hands_name(portrait, sits)}.obj")
     for outfit, sits in sorted({(f.look, f.sits) for f in figures}):
         drop_mm = round(seat_drop * 1000) if sits else 0

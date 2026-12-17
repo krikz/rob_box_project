@@ -90,8 +90,8 @@ VIEW_MARGIN = 0.05
 #: y 2,14).
 STOP_SHORT_M = 0.25
 STOP_YAW_RAD = 0.22
-#: Кабинеты без собеседника в кадре: прямо за точкой лестничный марш и кабинки, поставить человека в 3,5 м негде.
-ROOMS_WITHOUT_VIEW = ("stairs", "wc")
+#: За точкой лестницы сразу марш. Перед кабинками санузла стоящий сантехник уже помещается в кадр.
+ROOMS_WITHOUT_VIEW = ("stairs",)
 
 CHAIR_COLOR = "0.19 0.22 0.25 1"
 
@@ -118,7 +118,7 @@ CAST = {
     "person_dean_2": (17, "suit"),
     "person_library_1": (12, "sweater"),
     "person_library_2": (19, "lab_coat"),
-    "person_wc_1": (20, "sweater"),
+    "person_wc_1": (stage_mesh.PLUMBER, "plumber"),
     "person_room_201_1": (21, "sweater"),
     "person_room_207_1": (22, "overshirt"),
     "person_room_207_2": (23, "sweater"),
@@ -257,7 +257,7 @@ ROOM_SPOTS: dict[str, tuple[Spot, ...]] = {
         Spot(1.15, 5.2, "библиотекарь"),
         Spot(3.3, 3.2, "читатель", faces=(4.0, 3.2)),
     ),
-    "wc": (Spot(3.4, 1.25, "человек у раковины", faces=(3.4, 2.0)),),
+    "wc": (Spot(1.38, 3.80, "сантехник с гаечным ключом"),),
     **{room.id: _east_spots(index) for index, room in enumerate(r for r in bf.ROOMS if r.id.startswith("room_"))},
 }
 
@@ -323,7 +323,7 @@ def default_figures(close_up: bool = False) -> list[Figure]:
         for number, spot in enumerate(ROOM_SPOTS.get(room.id, ()), start=1):
             at = _room_xy(room, spot.u, spot.v)
             sits = spot.sits
-            if close_up and number == 1 and room.id not in ROOMS_WITHOUT_VIEW:
+            if close_up and number == 1 and room.id not in ROOMS_WITHOUT_VIEW and room.id != "wc":
                 # В аудиториях сдвигаем стул к оси кадра, иначе при недовороте робот не увидит плечо.
                 u = {"aud_101": 1.02, "aud_102": 0.84}.get(room.id, spot.u)
                 height = next_height()
@@ -535,7 +535,13 @@ def figure_model(figure: Figure) -> str:
     parts = [
         _mesh("clothes", stage_mesh.body_name(figure.look, figure.sits), k, 0),
         _mesh("hands", stage_mesh.hands_name(figure.portrait, figure.sits), k, 0),
-        _mesh("head", f"head_{figure.portrait}", k, figure.top - 0.123 * k, stage_mesh.glance(figure.portrait)),
+        _mesh(
+            "head",
+            f"head_{figure.portrait}",
+            k,
+            figure.top - stage_mesh.crown(figure.portrait) * k,
+            stage_mesh.glance(figure.portrait),
+        ),
     ]
     if figure.sits:
         parts.append(_chair(k))
