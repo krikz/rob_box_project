@@ -13,8 +13,7 @@
 // (desktop_walk.ts), стрелки+Space и E — телеоп (desktop_teleop.ts),
 // H/Esc — справка (help_overlay.ts). M свободна: пульт «РЕЖИМЫ» убран (#5844).
 //
-// G, P, K и U — по `ev.code` (физическая клавиша: в русской раскладке это «П»,
-// «З», «Л» и «Г»), R и V — исторически по `ev.key`.
+// Используем физические клавиши во всех раскладках.
 
 export type BridgeHotkey =
   | "reset_layout"
@@ -36,12 +35,12 @@ export interface HotkeyEventLike {
 }
 
 export function bridgeHotkey(ev: HotkeyEventLike): BridgeHotkey | null {
-  if (ev.repeat) return null;
-  if (ev.key === "r" || ev.key === "R") return "reset_layout";
-  if (ev.key === "v" || ev.key === "V") return "tts_picker";
+  if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return null;
+  if (ev.code === "KeyR") return "reset_layout";
+  if (ev.code === "KeyV") return "tts_picker";
   if (ev.code === "KeyG") return ev.shiftKey ? "nav_cancel" : "nav_aim";
-  if (ev.code === "KeyP" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) return "streams_panel";
-  if (ev.code === "KeyK" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) return "floor_plan";
-  if (ev.code === "KeyU" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) return "mind_panel";
+  if (ev.code === "KeyP") return "streams_panel";
+  if (ev.code === "KeyK") return "floor_plan";
+  if (ev.code === "KeyU") return "mind_panel";
   return null;
 }

@@ -56,12 +56,12 @@ const LOWER_TITLE_H = 36;
 const LOWER_H = 234;
 const TASKS_W = 740;
 
-const BODY_FONT = 22;
-const BODY_LINE = 28;
-const NOTE_FONT = 20;
-const LIST_FONT = 22;
-const LIST_LINE = 30;
-const SUMMARY_FONT = 24;
+const BODY_FONT = 26;
+const BODY_LINE = 32;
+const NOTE_FONT = 23;
+const LIST_FONT = 25;
+const LIST_LINE = 32;
+const SUMMARY_FONT = 26;
 const INNER = 12;
 const HIGHLIGHT_PX = 5;
 /** Слои перерисовываются не чаще, мс. */

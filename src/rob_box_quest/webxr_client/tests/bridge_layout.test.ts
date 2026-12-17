@@ -316,9 +316,10 @@ describe("consoles (issue #5550)", () => {
     expect(sightAngles(topRight).azimuthDeg).toBeLessThan(-20);
   });
 
-  it("speech is on the left under TARS1, streams on the right side (#5844: nothing front right)", () => {
+  it("speech is on the left under TARS1, streams on the right within a comfortable turn", () => {
     expect(VOICE_PIPELINE_ANGLE_DEG).toBeLessThan(0);
-    expect(STREAMS_PANEL_ANGLE_DEG).toBeGreaterThan(90);
+    expect(STREAMS_PANEL_ANGLE_DEG).toBeGreaterThan(0);
+    expect(STREAMS_PANEL_ANGLE_DEG).toBeLessThanOrEqual(55);
     const wing = tarsWingSectorDeg();
     expect(Math.abs(VOICE_PIPELINE_ANGLE_DEG)).toBeGreaterThan(wing.min);
     expect(Math.abs(VOICE_PIPELINE_ANGLE_DEG)).toBeLessThan(wing.max);
