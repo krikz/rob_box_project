@@ -331,6 +331,23 @@ class FaceNode(Node):
         self._reset_metrics(now)
 
 
+#: Причина отказа rcl, когда контекст уже закрыл обработчик SIGINT (``RCL_RET_ALREADY_SHUTDOWN``) - как в
+#: ``rob_box_mcp_tools.ros_exit`` (в образе led-matrix пакета инструментов нет).
+ALREADY_SHUT_DOWN = "rcl_shutdown already called"
+
+
+def shutdown_rclpy(ros=rclpy) -> None:
+    """Закрыть контекст rclpy, если его ещё не закрыл обработчик SIGINT. ``if rclpy.ok(): rclpy.shutdown()`` гонку не
+    закрывает: на ``ok()`` контекст жив, к ``shutdown()`` его закрыл поток обработчика (rmw_zenoh закрывает сессию не
+    мгновенно) - журнал робота на каждой выкатке, 16.12.2026 22:18Z и 17.12 00:34:49Z: ``RCLError: failed to shutdown:
+    rcl_shutdown already called``, «process has died … exit code 1» (тот же разбег, что у голоса, #6050)."""
+    try:
+        ros.try_shutdown()
+    except Exception as exc:  # noqa: BLE001 - тип RCLError лежит в приватном rclpy._rclpy_pybind11
+        if ALREADY_SHUT_DOWN not in str(exc):
+            raise
+
+
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = FaceNode()
@@ -340,8 +357,7 @@ def main(args=None) -> None:
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy()
 
 
 if __name__ == '__main__':

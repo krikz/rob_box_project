@@ -38,6 +38,8 @@ DEFAULT_HEARTBEAT_PATH = "/tmp/oak_frame_heartbeat"
 DEFAULT_STARTED_PATH = "/tmp/oak_watchdog_started"
 DEFAULT_XLINK_PATH = "/tmp/oak_xlink_error"
 DEFAULT_DRIVER_LOG = "/tmp/oak_driver.log"
+#: Причина отказа rcl, когда контекст уже закрыл обработчик сигнала (``RCL_RET_ALREADY_SHUTDOWN``).
+ALREADY_SHUT_DOWN = "rcl_shutdown already called"
 # Строка, которую depthai_ros_driver пишет каждую секунду на мёртвом XLink (issue #4532).
 X_LINK_ERROR = "X_LINK_ERROR"
 
@@ -171,10 +173,16 @@ def close_ros(rclpy_module, node) -> None:
     На ``docker stop`` (SIGTERM от start_oak_d.sh) контекст уже погасил обработчик сигнала rclpy - отсюда
     ``ExternalShutdownException`` в ``spin_once``. Второй ``rclpy.shutdown()`` падал ``RCLError: rcl_shutdown already
     called`` трассой в журнале контейнера (остановка 16.12.2026 22:26:56Z; тот же разбег, что у узлов голоса, #6050).
-    ``try_shutdown`` гасит только живой контекст.
+    ``try_shutdown`` гасит только живой контекст, но и он не закрывает гонку целиком: на ``ok()`` контекст жив, к
+    ``shutdown()`` его закрыл поток обработчика (rmw_zenoh закрывает сессию не мгновенно) - отказ ровно с этой причиной
+    тоже штатная остановка (как ``rob_box_mcp_tools.ros_exit``; в образе oak-d пакета инструментов нет).
     """
     node.destroy_node()
-    rclpy_module.try_shutdown()
+    try:
+        rclpy_module.try_shutdown()
+    except Exception as exc:  # noqa: BLE001 - тип RCLError лежит в приватном rclpy._rclpy_pybind11
+        if ALREADY_SHUT_DOWN not in str(exc):
+            raise
 
 
 def run() -> int:  # pragma: no cover - нужен rclpy и камера

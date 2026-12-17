@@ -213,6 +213,20 @@ def test_close_after_docker_stop_does_not_shut_the_context_down_twice() -> None:
     assert node.destroyed and ros.calls == ["try_shutdown"]
 
 
+class _RacedRos(_StoppedRos):
+    """``try_shutdown`` застал контекст живым, а к ``shutdown()`` его закрыл поток обработчика сигнала."""
+
+    def try_shutdown(self) -> None:
+        self.calls.append("try_shutdown")
+        raise RuntimeError(f"failed to shutdown: {wd.ALREADY_SHUT_DOWN} on the given context")
+
+
+def test_close_survives_the_race_inside_try_shutdown() -> None:
+    ros, node = _RacedRos(), _Node()
+    wd.close_ros(ros, node)
+    assert node.destroyed and ros.calls == ["try_shutdown"]
+
+
 def test_run_ends_quietly_when_the_signal_stopped_ros() -> None:
     """``run`` без rclpy не запустить - сверка исходника: внешний останов ловится, контекст гасит ``close_ros``."""
     source = (OAK / "oak_frame_watchdog.py").read_text(encoding="utf-8")

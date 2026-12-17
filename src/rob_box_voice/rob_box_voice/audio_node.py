@@ -5,7 +5,7 @@ AudioNode - захват аудио с ReSpeaker Mic Array v2.0
 """
 
 import rclpy
-from rob_box_mcp_tools.ros_exit import shutdown_rclpy
+from rob_box_mcp_tools.ros_exit import publish_on_exit, shutdown_rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from std_msgs.msg import Bool, Int32, String
@@ -1155,7 +1155,8 @@ class AudioNode(Node):
                 f'⚠️ Не удалось отключить ReSpeaker: {exc!r}'
             )
 
-        self.publish_state('stopped')
+        # обработчик SIGINT мог закрыть контекст раньше: публиковать некуда, узел не падает (ros_exit)
+        publish_on_exit(lambda: self.publish_state('stopped'))
         self.get_logger().info('✓ AudioNode остановлен')
 
 

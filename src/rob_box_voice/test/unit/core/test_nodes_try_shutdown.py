@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from rob_box_mcp_tools.ros_exit import ALREADY_SHUT_DOWN, shutdown_rclpy
+from rob_box_mcp_tools.ros_exit import ALREADY_SHUT_DOWN, CONTEXT_INVALID, publish_on_exit, shutdown_rclpy
 
 SRC = Path(__file__).resolve().parents[4]
 MAINS = [f"rob_box_voice/rob_box_voice/{name}.py" for name in (
@@ -77,3 +77,44 @@ def test_an_open_context_is_closed_and_other_failures_still_fly():
     assert calm.calls == 1
     with pytest.raises(RuntimeError, match="rmw_shutdown failed"):
         shutdown_rclpy(_Rclpy(RuntimeError("failed to shutdown: rmw_shutdown failed")))
+
+
+# --- последняя публикация на остановке (audio_node, журнал 16.12.2026 22:27Z, 23:06Z; 17.12 00:16Z) --------------
+
+
+def _publish(error=None):
+    sent = []
+
+    def publish():
+        if error is not None:
+            raise error
+        sent.append("stopped")
+
+    return publish, sent
+
+
+def test_last_publish_into_a_closed_context_is_a_normal_stop():
+    error = RuntimeError(f"Failed to publish: publisher's {CONTEXT_INVALID}, at ./src/rcl/publisher.c:389")
+    publish, sent = _publish(error)
+    assert publish_on_exit(publish) is False and sent == []
+
+
+def test_last_publish_into_an_open_context_goes_out_and_other_failures_fly():
+    publish, sent = _publish()
+    assert publish_on_exit(publish) is True and sent == ["stopped"]
+    failing, _ = _publish(RuntimeError("Failed to publish: rmw_publish failed"))
+    with pytest.raises(RuntimeError, match="rmw_publish failed"):
+        publish_on_exit(failing)
+
+
+def test_audio_node_publishes_its_stopped_state_through_the_helper():
+    """``AudioNode.shutdown`` публиковал ``stopped`` напрямую: при закрытом контексте - трасса и «exit code 1»."""
+    tree = ast.parse((SRC / "rob_box_voice/rob_box_voice/audio_node.py").read_text(encoding="utf-8"))
+    node_class = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "AudioNode")
+    shutdown = next(n for n in node_class.body if isinstance(n, ast.FunctionDef) and n.name == "shutdown")
+    calls = [c for c in ast.walk(shutdown) if isinstance(c, ast.Call)]
+    helper = [c for c in calls if isinstance(c.func, ast.Name) and c.func.id == "publish_on_exit"]
+    assert len(helper) == 1
+    direct = [c for c in calls if isinstance(c.func, ast.Attribute) and c.func.attr == "publish_state"]
+    inside = set(map(id, ast.walk(helper[0])))
+    assert all(id(c) in inside for c in direct), "publish_state - только внутри помощника"
