@@ -1171,7 +1171,8 @@ class STTNode(Node):
         spoken = self._echo.journal.sounded(operator_wake.FOLLOWUP_S)  # речь робота, что мог услышать шлем
         during = operator_wake.heard_during(  # речь робота во время самой фразы (#5972)
             self._echo.journal, getattr(self, "_phrase_started_at", 0), duration, time.monotonic())
-        routed = operator_wake.route(self, text, time.monotonic(), spoken, wall=time.time(), during=during)
+        began = operator_wake.phrase_began(getattr(self, "_phrase_started_at", 0), duration)  # окно — по голосу (#6116)
+        routed = operator_wake.route(self, text, time.monotonic(), spoken, wall=time.time(), during=during, began=began)
         if routed.command is None:
             # ADR-0076: side-channel для эмпирического сбора STT-семплов
             # шлема. Никак не меняет маршрутизацию — это side-channel.

@@ -7,6 +7,10 @@
   ``malformed_input: missing 'text' field``), а следующая фраза шлема в течение :data:`FOLLOWUP_S` идёт ТАРС и без
   слова вызова. Сеанс владельца 15.12.2026 15:51Z: «тарс» - пауза - команда, и команда терялась; владелец
   повторял её со словом вызова через 7-8 с.
+- Окно сверяется с началом голоса следующей фразы, а не с концом её распознавания (#6116, стенд HIL 17.12.2026
+  10:49Z): «чарс» - и задание на 8,78 с, начатое через 0,6 с после открытия окна, распознанное ещё 2,77 с; к
+  маршрутизации окно истекло, и задание ушло в «Нет operator-вейка». Доступ не шире: та же одна фраза после
+  одиночного слова вызова, только длинная.
 - Ни того ни другого - фраза не ТАРС (разговор рядом, слово личности): не маршрутизируем, как раньше.
 - Фраза в окне, которая повторяет речь робота (шлем рядом с роботом слышит его динамик: 15.12.2026 15:50:25Z
   «понял битбокс сочетаю прямо в аудитории когда доедем» - это сказал робот), командой ТАРС не становится и окно
@@ -63,6 +67,13 @@ def watch_alone_mode(node: Any) -> None:
     node.create_subscription(String, ALONE_TOPIC, lambda msg: on_alone_mode(node, msg.data), latched)
 
 
+def phrase_began(started: float, duration: float) -> Optional[float]:
+    """Когда начался голос фразы шлема (монотонные часы ``stt_node``): сегмент приходит, когда фраза кончилась
+    (``started`` - момент прихода), начало - на ``duration`` раньше. Прихода нет (0 - узел без фразы, тесты) -
+    ``None``: окно после слова вызова сверяется с моментом маршрутизации, как до #6116."""
+    return started - duration if started > 0 else None
+
+
 def heard_during(journal: Any, started: float, duration: float, now: float) -> Tuple[Any, ...]:
     """Реплики робота, звучавшие во время фразы шлема и пока её распознавали (``SpeechJournal.sounded``): от начала
     фразы (сегмент приходит, когда она кончилась, - ``started`` минус ``duration``) до ``now``. Начала нет -
@@ -105,18 +116,20 @@ def _alone(node: Any, text: str, wall: Optional[float], spoken: Sequence[Any],
 
 
 def route(node: Any, text: str, now: float, spoken: Sequence[Any] = (), wall: Optional[float] = None,
-          during: Sequence[Any] = ()) -> Routed:
+          during: Sequence[Any] = (), began: Optional[float] = None) -> Routed:
     """Куда идёт фраза wake-потока шлема (см. модуль). Окно после одиночного слова вызова живёт на узле
     (``node._operator_followup_until``, часы ``now`` - монотонные); первая фраза человека его закрывает.
     ``spoken`` - реплики робота, звучавшие рядом (``SpeechJournal.sounded``): фраза-эхо их в окне не берётся.
     ``wall`` - часы платы (unix): по ним срок режима «наедине» (:func:`_alone`, тема :data:`ALONE_TOPIC`).
     ``during`` - реплики робота, звучавшие во время самой фразы (и пока её распознавали): «наедине» такая фраза без
-    слова вызова - не ТАРС."""
+    слова вызова - не ТАРС. ``began`` - когда начался голос фразы (:func:`phrase_began`, те же часы): с окном
+    сверяется он (#6116); ``None`` - момент маршрутизации ``now``."""
     alone = _alone(node, text, wall, spoken, during)
     if alone is not None:
         return alone
     words = node.operator_wake_words
     until = getattr(node, "_operator_followup_until", 0.0)
+    voiced = now if began is None else began
     if has_wake_word(text.lower(), words):
         command = strip_wake_word(text, words)
         node._operator_followup_until = 0.0 if command else now + FOLLOWUP_S
@@ -124,13 +137,14 @@ def route(node: Any, text: str, now: float, spoken: Sequence[Any] = (), wall: Op
             return Routed(command, f"(was {text[:40]!r})", True)
         return Routed(None, f"🎯 [wake] {text.strip()!r} без команды — следующая фраза шлема "
                             f"{FOLLOWUP_S:.0f} с идёт ТАРС (#5891)", True)
-    if until and now <= until and echo_of(text, spoken) is not None:
+    if until and voiced <= until and echo_of(text, spoken) is not None:
         return Routed(None, f"🔁 [wake] в окне после слова вызова — речь робота, услышанная шлемом: {text[:40]!r}, "
                             "жду команду дальше (#5891)", False)
-    if until and now <= until:
+    if until and voiced <= until:
         node._operator_followup_until = 0.0
         return Routed(text.strip(), "(фраза после одиночного слова вызова, #5891)", False)
     return Routed(None, f"🔇 [wake] Нет operator-вейка в {text[:40]!r} — не маршрутизирую", False)
 
 
-__all__ = ["ALONE_TOPIC", "FOLLOWUP_S", "Routed", "heard_during", "on_alone_mode", "route", "watch_alone_mode"]
+__all__ = ["ALONE_TOPIC", "FOLLOWUP_S", "Routed", "heard_during", "on_alone_mode", "phrase_began", "route",
+           "watch_alone_mode"]
