@@ -306,6 +306,7 @@ _SRC_WAKE = "wake"  # /audio/quest_wake → /avatar/stt/result (агент оп�
 from rob_box_dialog import address  # noqa: E402 — как соседние импорты после констант
 from rob_box_dialog import knowledge as kn  # noqa: E402
 from rob_box_voice.core import operator_wake  # noqa: E402 — #5891, фраза шлема → ТАРС
+from rob_box_voice.core import speech_chunks  # noqa: E402 — #6125, длинная речь — одной репликой
 
 
 def _run_recognition(node, audio_bytes: bytes, *, yandex_language=None, minimax_language=None, only=None):
@@ -708,6 +709,8 @@ class STTNode(Node):
         self.avatar_stt_result_pub = self.create_publisher(String, "/avatar/stt/result", 10)
         # #5972: режим «наедине» ТАРС - защёлкнутая тема супервизора; в режиме фраза шлема идёт ТАРС без «тарс»
         operator_wake.watch_alone_mode(self)
+        # #6125: куски одной длинной речи (метки audio_node) уходят в диалог одной репликой после последнего
+        speech_chunks.watch(self, String)
         self.state_pub = self.create_publisher(String, "/voice/stt/state", 10)
         # Issue #1077 — speaker_tag Yandex едет полем Utterance.speaker_tag; отдельный топик
         # /voice/stt/speaker читал только dialog_node v1 — снят (#4354 A2).
@@ -1060,11 +1063,13 @@ class STTNode(Node):
                 # /audio/speech_audio — id совпадёт без координации нод.
                 # ADR-0150 PR-2: id едет в том же Utterance, что и текст, гонки
                 # двух топиков (#2862) больше нет.
-                self.publish_result(
+                # #6125: кусок длинной речи ждёт её конца, последний отдаёт всю речь одной репликой
+                speech_chunks.publish(
+                    self,
                     _dialog_text(self, text, admission),
-                    utterance_id=self._active_utterance_id,
-                    duration_s=duration,
-                    provider=final_provider(attempts),
+                    self._active_utterance_id,
+                    duration,
+                    final_provider(attempts),
                 )
                 self.publish_state("ready")
             elif source == _SRC_PTT:
@@ -1076,7 +1081,8 @@ class STTNode(Node):
                 self._route_wake_result(text, duration)
             self._active_source = _SRC_RESPEAKER
         else:
-            self._handle_rejected_text(text, source, duration, admission)
+            # #6125: кусок идущей речи без слов молчит, последний отдаёт накопленное
+            speech_chunks.rejected(self, text, source, duration, admission)
 
     def _handle_rejected_text(self, text: str, source: str, duration: float, admission: echo_window.Admission) -> None:
         """Ветка «текста нет / текст слишком короткий»: лог + решение молчать.
