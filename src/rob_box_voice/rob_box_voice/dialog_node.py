@@ -170,6 +170,9 @@ def declare_params(node: Any) -> None:
     # Стартовая фраза (#1003, перенос v1 #3912): через N с после старта; 0 — выкл; пустой текст — случайная фраза.
     node.declare_parameter("startup_greeting_sec", kn.STARTUP_GREETING_DELAY_S)
     node.declare_parameter("startup_greeting_text", "")
+    # Память встреч лицом (rob_box_dialog.meeting, seen_file): «когда видели» знакомых переживает перезапуск ноды.
+    # Пустой путь - память только в процессе: каждый перезапуск - «давно не виделись» каждому знакомому.
+    node.declare_parameter("meeting_seen_file", "")
     # «Робот помнит собеседника» (#3919, core/speaker_memory.py): профиль - harness_voice.db (шов note_seen, как у v1),
     # факты - voice_facts БД инструментов, куда пишет memory_save; в e2e - e2e-БД фактов MCP. Пути фактов по умолчанию -
     # из rob_box_core.tools_db, те же, что у mcp_server (#4082); в YAML их нет. Пустой путь - этой части нет.

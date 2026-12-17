@@ -23,7 +23,9 @@ from rob_box_dialog.meeting import (
     MeetingGreeter,
     MeetingMarker,
     greet_on_meeting,
+    load_seen,
     parse_meeting_marker,
+    save_seen,
     time_of_day_greeting,
     unprompted_quiet,
 )
@@ -149,6 +151,11 @@ class _Clock:
         return self.now
 
 
+def _one_day(_at: float) -> time.struct_time:
+    """Местное время без смены дня: тесты порога 20 ч не зависят от часового пояса машины и часа старта."""
+    return time.gmtime(12 * 3600)
+
+
 def _marker(name: str = 'Денис', person_id: str = 'p1', is_new: bool = False, count: int = 3) -> MeetingMarker:
     return MeetingMarker(person_id=person_id, name=name, is_new=is_new, similarity=0.9,
                          encounter_count=count, face_px=100.0, privacy_mode='workshop')
@@ -160,7 +167,7 @@ class _Meet:
     def __init__(self, hour: int = 10, idle: bool = True, allowed: bool = True) -> None:
         self.clock = _Clock()
         wall = time.struct_time((2026, 10, 21, hour, 0, 0, 2, 294, 0))
-        self.greeter = MeetingGreeter(clock=self.clock, wall_clock=lambda: wall)
+        self.greeter = MeetingGreeter(clock=self.clock, wall_clock=lambda: wall, local_time=_one_day)
         self.said: list = []
         self.idle = idle
         self.allowed = allowed
@@ -304,3 +311,180 @@ class TestEpithetOnMarker:
         phrase = m.meet(MeetingMarker(encounter_count=3, **base))
         assert phrase is not None and 'Денис' in phrase
         assert 'Бородач' not in phrase
+
+
+
+class TestMemorySurvivesRestart:
+    """15.12.2026: «Сколько лет, сколько зим» Денчику после каждого перезапуска ``voice-assistant`` (07:49, 09:24, 12:19,
+    13:47 — через 1,5–3 ч). Память «когда видели» — в файле ``seen_file``, новый процесс читает её."""
+
+    WALL = time.struct_time((2026, 12, 15, 10, 0, 0, 1, 349, 0))
+
+    def _process(self, clock: _Clock, path) -> MeetingGreeter:
+        return MeetingGreeter(clock=clock, wall_clock=lambda: self.WALL, seen_file=str(path), local_time=_one_day)
+
+    @staticmethod
+    def _meet(greeter: MeetingGreeter, marker: MeetingMarker):
+        return greet_on_meeting(greeter, marker, idle=True, allowed=lambda met: True, speak=lambda phrase: None)
+
+    def test_restart_after_hour_and_half_is_silent_and_20_hours_greets(self, tmp_path) -> None:
+        clock = _Clock()
+        path = tmp_path / "meeting_seen.json"
+        assert self._meet(self._process(clock, path), _marker(count=440)) is not None  # памяти ещё нет
+        clock.now += 1.5 * HOUR
+        assert self._meet(self._process(clock, path), _marker(count=441)) is None  # перезапуск: помнит
+        clock.now += 20 * HOUR
+        assert self._meet(self._process(clock, path), _marker(count=442)) is not None
+
+    def test_silent_sighting_is_remembered_too(self, tmp_path) -> None:
+        clock = _Clock()
+        path = tmp_path / "meeting_seen.json"
+        first = self._process(clock, path)
+        assert self._meet(first, _marker(count=5)) is not None
+        clock.now += 19 * HOUR
+        assert self._meet(first, _marker(count=6)) is None  # видели, молча
+        clock.now += 2 * HOUR  # 21 ч от приветствия, 2 ч от встречи молча
+        assert self._meet(self._process(clock, path), _marker(count=7)) is None
+
+    def test_file_holds_wall_time_of_each_person(self, tmp_path) -> None:
+        clock = _Clock()
+        path = tmp_path / "meeting_seen.json"
+        greeter = self._process(clock, path)
+        self._meet(greeter, _marker(count=5))
+        clock.now += 60
+        self._meet(greeter, _marker(name='', person_id='stranger', count=1))
+        assert load_seen(str(path)) == {'p1': 1000.0, 'stranger': 1060.0}
+        assert not (tmp_path / "meeting_seen.json.tmp").exists()
+
+    @pytest.mark.parametrize('content', [None, '', 'не json', '[1, 2]', '{"seen": [1]}',
+                                         '{"seen": {"p1": "вчера"}}', '{"seen": {"p1": true}}',
+                                         '{"seen": {"p1": -5}}'])
+    def test_no_memory_keeps_rule_without_memory(self, tmp_path, content) -> None:
+        path = tmp_path / "meeting_seen.json"
+        if content is not None:
+            path.write_text(content, encoding="utf-8")
+        greeter = self._process(_Clock(), path)
+        assert self._meet(greeter, _marker(count=1)) is None
+        assert self._meet(greeter, _marker(name='Ольга', person_id='p2', count=5)) is not None
+
+    def test_clock_behind_record_means_unknown_absence(self, tmp_path) -> None:
+        clock = _Clock()
+        path = tmp_path / "meeting_seen.json"
+        save_seen(str(path), {'p1': clock.now + HOUR})  # часы платы ушли назад (#5349)
+        assert self._meet(self._process(clock, path), _marker(count=5)) is not None
+
+    def test_write_failure_does_not_stop_the_greeting(self, tmp_path) -> None:
+        clock = _Clock()
+        path = tmp_path / "нет_каталога" / "meeting_seen.json"
+        said: list = []
+        greeter = self._process(clock, path)
+        phrase = greet_on_meeting(greeter, _marker(count=5), idle=True, allowed=lambda met: True, speak=said.append)
+        assert phrase is not None and said == [phrase]
+        assert save_seen(str(path), {'p1': clock.now}) is False
+
+    def test_file_keeps_most_recent_people(self, tmp_path) -> None:
+        path = tmp_path / "meeting_seen.json"
+        assert save_seen(str(path), {'old': 10.0, 'mid': 20.0, 'new': 30.0}, keep=2) is True
+        assert load_seen(str(path)) == {'new': 30.0, 'mid': 20.0}
+        assert kn.MEETING_SEEN_MAX_PEOPLE >= 100
+
+    def test_without_file_restart_forgets_as_before(self) -> None:
+        clock = _Clock()
+        made = [MeetingGreeter(clock=clock, wall_clock=lambda: self.WALL, local_time=_one_day) for _ in range(2)]
+        assert self._meet(made[0], _marker(count=5)) is not None
+        clock.now += 60
+        assert self._meet(made[1], _marker(count=6)) is not None
+
+
+
+class TestPhraseOfOccasion:
+    """Слова о разлуке — только когда разлуку знаем: память есть и в ней ``long_absence_sec`` и больше."""
+
+    ABSENCE_WORDS = ('Сколько лет', 'Давно', 'забыл')
+
+    def test_unknown_absence_greets_without_absence_words(self) -> None:
+        m = _Meet()
+        for seed in range(20):
+            m.greeter._rng.seed(seed)
+            assert m.greeter.occasion(_marker(count=5)) == 'hello'
+            phrase = m.greeter.compose(_marker(count=5), 'hello')
+            assert 'Денис' in phrase and not any(word in phrase for word in self.ABSENCE_WORDS), phrase
+
+    def test_known_long_absence_says_so(self) -> None:
+        m = _Meet()
+        m.meet(_marker(count=1))
+        m.clock.now += 21 * HOUR
+        assert m.greeter.occasion(_marker()) == 'long_absence'
+        phrases_said = set()
+        for seed in range(20):
+            m.greeter._rng.seed(seed)
+            phrases_said.add(m.greeter.compose(_marker(), 'long_absence'))
+        assert all(any(word in phrase for word in self.ABSENCE_WORDS) for phrase in phrases_said)
+
+    def test_greet_on_meeting_speaks_the_phrase_of_its_occasion(self) -> None:
+        m = _Meet()
+        phrase = m.meet(_marker(count=5))  # первая встреча в запуске без памяти
+        assert phrase is not None and not any(word in phrase for word in self.ABSENCE_WORDS)
+
+    def test_silent_cases_have_no_occasion(self) -> None:
+        m = _Meet()
+        assert m.greeter.occasion(_marker(name='', count=9)) == ''
+        assert m.greeter.occasion(_marker(count=1)) == ''
+        m.meet(_marker(count=5))
+        m.clock.now += HOUR
+        assert m.greeter.occasion(_marker(count=6)) == ''
+
+
+
+class TestNewDay:
+    """Первая встреча знакомого в новом дне робота (с ``MEETING_DAY_START_HOUR`` местного) — приветствие без слов о
+    разлуке: 16.12 Денчика видели в 20:19Z, 17.12 в 07:33Z — 11 ч, меньше порога 20 ч, но это утро нового дня."""
+
+    @staticmethod
+    def _at(day: int, hour: float) -> float:
+        return (day * 24 + hour) * HOUR  # местное время теста — UTC (``local_time=time.gmtime``)
+
+    @staticmethod
+    def _greeter(clock: _Clock) -> MeetingGreeter:
+        morning = time.struct_time((2026, 12, 17, 8, 0, 0, 3, 351, 0))
+        return MeetingGreeter(clock=clock, wall_clock=lambda: morning, local_time=time.gmtime)
+
+    def test_evening_then_morning_greets_once_without_absence_words(self) -> None:
+        clock = _Clock()
+        clock.now = self._at(10, 20.3)
+        greeter = self._greeter(clock)
+        greeter.note_seen(_marker())
+        clock.now = self._at(11, 7.55)
+        said: list = []
+        phrase = greet_on_meeting(greeter, _marker(), idle=True, allowed=lambda met: True, speak=said.append)
+        assert phrase is not None and 'Доброе утро' in phrase and 'Денис' in phrase
+        assert not any(word in phrase for word in TestPhraseOfOccasion.ABSENCE_WORDS)
+        clock.now = self._at(11, 9.0)
+        assert greet_on_meeting(greeter, _marker(), idle=True, allowed=lambda met: True, speak=said.append) is None
+        assert said == [phrase]
+
+    @pytest.mark.parametrize('seen,again,occasion', [
+        ((10, 23.0), (11, 2.0), ''),  # после полуночи до 05:00 — тот же день робота
+        ((10, 23.0), (11, 4.99), ''),
+        ((11, 4.5), (11, 5.5), 'hello'),  # граница дня — 05:00
+        ((11, 6.0), (11, 22.0), ''),
+        ((10, 6.0), (11, 2.5), 'long_absence'),  # 20,5 ч в одном дне робота — разлука
+        ((10, 6.0), (11, 6.5), 'long_absence'),  # и разлука, и новый день — слова о разлуке
+    ])
+    def test_day_boundary_is_five_in_the_morning(self, seen, again, occasion) -> None:
+        assert kn.MEETING_DAY_START_HOUR == 5
+        clock = _Clock()
+        clock.now = self._at(*seen)
+        greeter = self._greeter(clock)
+        greeter.note_seen(_marker())
+        clock.now = self._at(*again)
+        assert greeter.occasion(_marker()) == occasion
+
+    def test_new_day_survives_restart_through_the_file(self, tmp_path) -> None:
+        clock = _Clock()
+        path = str(tmp_path / "meeting_seen.json")
+        clock.now = self._at(10, 20.3)
+        first = MeetingGreeter(clock=clock, local_time=time.gmtime, seen_file=path)
+        first.note_seen(_marker())
+        clock.now = self._at(11, 7.55)
+        assert MeetingGreeter(clock=clock, local_time=time.gmtime, seen_file=path).occasion(_marker()) == 'hello'
