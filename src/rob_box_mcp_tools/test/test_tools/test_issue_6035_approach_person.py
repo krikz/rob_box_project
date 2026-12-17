@@ -11,6 +11,7 @@
      видно, зрение молчит, расстояние не определить, поза неизвестна. Цель при отказе не уходит.
 """
 
+import contextlib
 import importlib.util
 import math
 import sys
@@ -571,3 +572,151 @@ def test_outcome_kinds_and_fields_are_the_cores(approach):
     res = _tool(tool_module, _Sensors(sightings=[_sighting(base=(3.0, 0.0, 0.5))])).execute()
     assert res.success, res.error
     assert res.data[kn.APPROACH_NAME_FIELD] is None and res.data[kn.APPROACH_TURN_ONLY_FIELD] is False
+
+
+# ---------------------------------------------------------------- #6053: цель подъезда должна быть достижима
+#
+# Стенд 16.12.2026, аудитория 101: люди сидят за столами, цель на прямой за 1.2 м до человека легла в препятствие
+# костмапа. Nav2 50 с крутил восстановления и оставил робота спиной к людям. Теперь тул спрашивает планировщик и берёт
+# запасную цель (вокруг человека, дальше от него), а не достал ни одну - только поворачивается к человеку.
+
+
+def _bearing_to(plan, person):
+    return math.atan2(person[1] - plan.goal[1], person[0] - plan.goal[0])
+
+
+@pytest.mark.unit
+def test_options_start_with_the_direct_line_and_end_with_a_turn():
+    robot, person = (0.0, 0.0), (3.0, 0.0)
+    options = ap.approach_options(robot, 0.0, person)
+    assert options[0] == ap.plan_approach(robot, 0.0, person) and options[0].option == ap.OPTION_DIRECT
+    assert options[-1].turn_only and options[-1].goal == robot and options[-1].option == ap.OPTION_TURN
+    around = [p for p in options if p.option == ap.OPTION_AROUND]
+    farther = [p for p in options if p.option == ap.OPTION_FARTHER]
+    assert len(around) == len(ap.AROUND_DEG) and len(farther) == len(ap.AROUND_DEG) + 1
+    assert options.index(around[-1]) < options.index(farther[0]), "сначала вокруг человека, потом дальше от него"
+    for plan in around:
+        assert math.dist(plan.goal, person) == pytest.approx(_AIM)
+    for plan in farther:
+        assert math.dist(plan.goal, person) == pytest.approx(ap.STOP_DISTANCE_M + ap.FARTHER_M[0] - ap.ARRIVE_SLACK_M)
+    offsets = sorted(round(math.degrees(ap.wrap(math.atan2(p.goal[1], p.goal[0] - 3.0) - math.pi))) for p in around)
+    assert offsets == sorted(round(d) for d in ap.AROUND_DEG)
+    for plan in options[:-1]:
+        assert plan.heading == pytest.approx(_bearing_to(plan, person)), "каждая цель - курсом на человека"
+        assert not plan.turn_only and plan.travel_m >= ap.TURN_ONLY_M
+
+
+@pytest.mark.unit
+def test_options_never_back_away_from_the_person():
+    """Человек в 1.6 м: остановка в 1.8 м - это ехать от него, таких целей нет."""
+    options = ap.approach_options((0.0, 0.0), 0.0, (1.6, 0.0))
+    assert [p.option for p in options if p.option == ap.OPTION_FARTHER] == []
+    assert options[0].option == ap.OPTION_DIRECT and options[-1].option == ap.OPTION_TURN
+
+
+@pytest.mark.unit
+def test_close_person_is_only_a_turn():
+    assert [p.option for p in ap.approach_options((0.0, 0.0), 0.0, (1.3, 0.0))] == [ap.OPTION_TURN]
+
+
+@pytest.mark.unit
+def test_detour_and_path_length():
+    assert ap.path_length([(0.0, 0.0), (3.0, 0.0), (3.0, 4.0)]) == pytest.approx(7.0)
+    assert ap.path_length([(1.0, 1.0)]) == 0.0
+    assert ap.detour_ok((0.0, 0.0), (2.0, 0.0), 2.0 * ap.DETOUR_FACTOR + ap.DETOUR_SLACK_M)
+    assert not ap.detour_ok((0.0, 0.0), (2.0, 0.0), 2.0 * ap.DETOUR_FACTOR + ap.DETOUR_SLACK_M + 0.01)
+
+
+class _PathCheck:
+    """Фейк планировщика: ответы по порядку вопросов; вопросы и сеансы запоминает."""
+
+    def __init__(self, verdicts):
+        self.verdicts = list(verdicts)
+        self.asked = []
+        self.sessions = 0
+
+    @contextlib.contextmanager
+    def session(self):
+        self.sessions += 1
+
+        def ask(goal, heading, frame_id):
+            self.asked.append((goal, heading, frame_id))
+            return self.verdicts.pop(0)
+
+        yield ask
+
+
+def _person_ahead(approach, verdicts):
+    """Робот в (1, 2) курсом 0, человек в 3.2 м впереди - в (4.2, 2) карты."""
+    tool = _tool(approach.approach, _Sensors([_sighting(base=(3.2, 0.0, 0.5))]))
+    tool._path_check = _PathCheck([approach.approach.PathVerdict(*v) for v in verdicts])
+    return tool, ap.approach_options((1.0, 2.0), 0.0, (4.2, 2.0))
+
+
+@pytest.mark.unit
+def test_blocked_direct_goal_takes_the_first_reachable_option(approach):
+    tool, options = _person_ahead(approach, [(False,), (True, 2.6)])
+    res = tool.execute()
+    assert res.success is True
+    _frame, x, y, yaw = _goal(tool)
+    assert (x, y) == pytest.approx(options[1].goal) and yaw == pytest.approx(options[1].heading)
+    assert res.data["goal_option"] == ap.OPTION_AROUND and res.data["goal_checks"] == 2 and res.data["path_m"] == 2.6
+    assert [goal for goal, _heading, _frame in tool._path_check.asked] == [options[0].goal, options[1].goal]
+    assert tool._path_check.sessions == 1 and tool._path_check.asked[0][2] == "map"
+    assert res.message == "Подъехал к человеку"
+
+
+@pytest.mark.unit
+def test_no_reachable_goal_turns_to_the_person_in_place(approach):
+    tool, options = _person_ahead(approach, [(False,)] * 20)
+    res = tool.execute()
+    assert res.success is True
+    _frame, x, y, yaw = _goal(tool)
+    assert (x, y) == pytest.approx((1.0, 2.0)) and yaw == pytest.approx(0.0)
+    assert res.data["goal_option"] == approach.approach.GOAL_BLOCKED
+    assert res.data["goal_checks"] == len(options) - 1, "поворот на месте планировщика не спрашивает"
+    assert res.data[kn.APPROACH_TURN_ONLY_FIELD] is True and res.data["travel_m"] == 0.0
+    assert res.message == "Ближе не проехать (путь занят). Повернулся к человеку"
+
+
+@pytest.mark.unit
+def test_detour_is_not_an_approach(approach):
+    """Путь до прямой цели - 20 м вокруг комнаты: это объезд, берётся следующая цель."""
+    tool, options = _person_ahead(approach, [(True, 20.0), (True, 2.4)])
+    res = tool.execute()
+    _frame, x, y, _yaw = _goal(tool)
+    assert (x, y) == pytest.approx(options[1].goal) and res.data["goal_checks"] == 2
+
+
+@pytest.mark.unit
+def test_silent_planner_keeps_the_direct_goal(approach):
+    """Спросить не у кого (сервер планировщика молчит) - прямая, как до #6053: пусть решает Nav2."""
+    tool, options = _person_ahead(approach, [(None,)])
+    res = tool.execute()
+    _frame, x, y, _yaw = _goal(tool)
+    assert (x, y) == pytest.approx(options[0].goal)
+    assert res.data["goal_option"] == ap.OPTION_DIRECT and res.data["goal_check"] == "unavailable"
+    assert len(tool._path_check.asked) == 1
+
+
+@pytest.mark.unit
+def test_planner_silent_midway_turns_to_the_person(approach):
+    tool, _options = _person_ahead(approach, [(False,), (None,)])
+    res = tool.execute()
+    _frame, x, y, _yaw = _goal(tool)
+    assert (x, y) == pytest.approx((1.0, 2.0)) and res.data["goal_option"] == approach.approach.GOAL_BLOCKED
+
+
+@pytest.mark.unit
+def test_close_person_turn_does_not_ask_the_planner(approach):
+    tool = _tool(approach.approach, _Sensors([_sighting(base=(1.3, 0.0, 0.5))]))
+    tool._path_check = _PathCheck([])
+    res = tool.execute()
+    assert res.success is True and res.data["goal_option"] == ap.OPTION_TURN and tool._path_check.sessions == 0
+
+
+@pytest.mark.unit
+def test_constructor_wires_the_path_check(approach):
+    node = MagicMock()
+    tool = approach.approach.ApproachPersonTool(node)
+    assert isinstance(tool._path_check, approach.approach.RosPathCheck)

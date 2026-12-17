@@ -11,13 +11,18 @@
 
 Темы, ``camera_info``, скан лидара и TF тул слушает только на время вызова (:class:`RosSensors`): постоянный
 слушатель в узле mcp_server жёг CPU (``map_pose``, mcp-server-cpu-loop-2026-08-22).
+
+Цель подъезда сначала проверяется планировщиком Nav2 (#6053, :class:`RosPathCheck`): прямая к человеку может упереться
+в мебель, и тогда тул берёт запасную цель или только поворачивается к человеку (``core.approach.approach_options``).
 """
 
 from __future__ import annotations
 
 import math
 import threading
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+import time
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 from rclpy.action import ActionClient
 from nav2_msgs.action import NavigateToPose
@@ -25,8 +30,9 @@ from nav2_msgs.action import NavigateToPose
 from rob_box_dialog import knowledge as kn
 
 from .. import waypoint_names
-from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
+from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, wait_future
 from ..core import approach as ap
+from ..core.action_outcome import GOAL_STATUS_SUCCEEDED
 from ..localization_watch import LocalizationWatch
 from ..map_pose import BASE_FRAME, MapPose, MapPoseSource, OnDemandTf
 from .navigation import (
@@ -58,6 +64,16 @@ APPROACH_TRIP_TIMEOUT_S = 60.0
 
 #: Цель словами, когда имени не назвали (слот ``{target}`` фраз исхода).
 PERSON_WORD = "человек"
+
+#: Действие планировщика Nav2: строится ли путь до цели подъезда - робота не трогая (#6053).
+COMPUTE_PATH_ACTION = "compute_path_to_pose"
+PLANNER_SERVER_WAIT_S = 1.0
+PLANNER_ANSWER_S = 3.0
+#: Весь перебор целей не дольше, с: дальше - поворот к человеку. Вместе с ожиданиями до цели и сроком поездки тул
+#: остаётся в сроке класса движения ядра (120 с).
+PLANNER_BUDGET_S = 8.0
+#: ``goal_option`` данных, когда планировщик не достал ни одну цель и робот только повернулся к человеку.
+GOAL_BLOCKED = "blocked"
 
 # Виды отказа до поездки (поле ``outcome`` данных) и поля данных - контракт с ядром диалога: фразы исхода строит ядро
 # по ним (``kn.APPROACH_TOOL_PHRASES``, rob_box_dialog_core 0.7.102), значения берутся оттуда.
@@ -213,6 +229,60 @@ class RosSensors:
         return found
 
 
+class PathVerdict(NamedTuple):
+    """Ответ планировщика о цели: путь есть (``True``), нет (``False``), спросить не у кого (``None``); длина, м."""
+
+    reachable: Optional[bool]
+    length_m: float = 0.0
+
+
+class RosPathCheck:
+    """Строит ли планировщик Nav2 путь до цели (``nav2_msgs/action/ComputePathToPose``), робота не трогая.
+
+    Клиент действия живёт только на время перебора целей (:meth:`session`): постоянный клиент в узле mcp_server слушал
+    бы статусы и обратную связь планировщика всю поездку любого тула (#5473). Планировщик берёт старт из позы робота
+    (``use_start=False``) и тот же глобальный костмап, что у поездки: цель в препятствии он отвергнет сразу.
+    """
+
+    def __init__(self, node: Any) -> None:
+        self._node = node
+
+    @contextmanager
+    def session(self) -> Iterator[Callable[[ap.Vec2, float, str], PathVerdict]]:
+        from nav2_msgs.action import ComputePathToPose  # noqa: PLC0415 - ROS-типы только в рантайме ноды
+
+        client = ActionClient(self._node, ComputePathToPose, COMPUTE_PATH_ACTION)
+        try:
+            yield lambda goal, heading, frame_id: self._ask(client, ComputePathToPose, goal, heading, frame_id)
+        finally:
+            client.destroy()
+
+    def _ask(self, client: Any, action: Any, goal: ap.Vec2, heading: float, frame_id: str) -> PathVerdict:
+        if not client.wait_for_server(timeout_sec=PLANNER_SERVER_WAIT_S):
+            return PathVerdict(None)
+        request = action.Goal()
+        request.goal.header.frame_id = frame_id
+        request.goal.header.stamp = self._node.get_clock().now().to_msg()
+        request.goal.pose.position.x = float(goal[0])
+        request.goal.pose.position.y = float(goal[1])
+        request.goal.pose.orientation.z = math.sin(heading / 2.0)
+        request.goal.pose.orientation.w = math.cos(heading / 2.0)
+        request.use_start = False
+        sent = client.send_goal_async(request)
+        if not wait_future(sent, PLANNER_ANSWER_S) or sent.result() is None or not sent.result().accepted:
+            return PathVerdict(None)
+        handle = sent.result()
+        answer = handle.get_result_async()
+        if not wait_future(answer, PLANNER_ANSWER_S) or answer.result() is None:
+            handle.cancel_goal_async()
+            return PathVerdict(None)
+        outcome = answer.result()
+        poses = list(outcome.result.path.poses) if outcome.status == GOAL_STATUS_SUCCEEDED else []
+        if not poses:
+            return PathVerdict(False)
+        return PathVerdict(True, ap.path_length([(p.pose.position.x, p.pose.position.y) for p in poses]))
+
+
 # ============================================================
 # ApproachPersonTool
 # ============================================================
@@ -231,6 +301,7 @@ class ApproachPersonTool(MCPTool):
         pose_source: Optional[Callable[[], MapPose]] = None,
         people_call: Optional[people_tools.PeopleCall] = None,
         sensors: Optional[RosSensors] = None,
+        path_check: Optional[RosPathCheck] = None,
     ) -> None:
         super().__init__(node)
         self.nav_client = ActionClient(node, NavigateToPose, "navigate_to_pose")
@@ -241,6 +312,7 @@ class ApproachPersonTool(MCPTool):
         self._pose_source = pose_source if pose_source is not None else MapPoseSource(lambda: OnDemandTf(node))
         self._people = people_call if people_call is not None else people_tools.ros_people_call(node)
         self._sensors = sensors if sensors is not None else RosSensors(node)
+        self._path_check = path_check if path_check is not None else RosPathCheck(node)
 
     @property
     def name(self) -> str:
@@ -307,7 +379,9 @@ class ApproachPersonTool(MCPTool):
         if isinstance(located, MCPToolResult):
             return located
         pose, person, source = located
-        plan = ap.plan_approach((pose.x, pose.y), pose.theta or 0.0, person, stop_m)
+        robot = (pose.x, pose.y)
+        options = ap.approach_options(robot, pose.theta or 0.0, person, stop_m)
+        plan, choice = self._choose(options, robot, pose.frame_id, target)
         fields = {
             kn.APPROACH_NAME_FIELD: person_name,
             "person_id": sighting.candidate_id[:8] or None,
@@ -318,8 +392,42 @@ class ApproachPersonTool(MCPTool):
             "travel_m": round(plan.travel_m, 3),
             "stop_distance_m": stop_m,
             kn.APPROACH_TURN_ONLY_FIELD: plan.turn_only,
+            **choice,
         }
         return self._drive(plan, pose.frame_id, target, fields)
+
+    def _choose(self, options: Sequence[ap.ApproachPlan], robot: ap.Vec2, frame_id: str, target: str):
+        """``(план, поля данных)``: первый план, до цели которого планировщик Nav2 строит путь без объезда
+        (:func:`core.approach.detour_ok`); не строит ни до одной - поворот к человеку на месте (#6053).
+
+        Один план (человек рядом, только поворот) - проверять нечего. Спросить не у кого (проверки нет, сервер
+        планировщика молчит на первой же цели) - прямая, как до #6053: пусть решает Nav2. Перебор не дольше
+        :data:`PLANNER_BUDGET_S`.
+        """
+        check = getattr(self, "_path_check", None)
+        first = options[0]
+        if check is None or first.turn_only:
+            return first, {"goal_option": first.option}
+        started = time.monotonic()
+        checks = 0
+        with check.session() as ask:
+            for plan in options[:-1]:
+                if checks and time.monotonic() - started > PLANNER_BUDGET_S:
+                    break
+                verdict = ask(plan.goal, plan.heading, frame_id)
+                checks += 1
+                self.log_info(
+                    f"🧭 {target}: цель {plan.option} ({plan.goal[0]:.2f}, {plan.goal[1]:.2f}) - "
+                    f"{'путь ' + format(verdict.length_m, '.2f') + ' м' if verdict.reachable else verdict.reachable}"
+                )
+                if verdict.reachable is None:
+                    if checks == 1:
+                        return first, {"goal_option": first.option, "goal_check": "unavailable"}
+                    break
+                if verdict.reachable and ap.detour_ok(robot, plan.goal, verdict.length_m):
+                    fields = {"goal_option": plan.option, "goal_checks": checks, "path_m": round(verdict.length_m, 2)}
+                    return plan, fields
+        return options[-1], {"goal_option": GOAL_BLOCKED, "goal_checks": checks}
 
     def _find(self, said: str, target: str):
         """Кого объезжать: ``(наблюдение, имя записи лица или None, все наблюдения окна)`` или отказ."""
@@ -413,12 +521,15 @@ class ApproachPersonTool(MCPTool):
         goal = {"x": round(plan.goal[0], 3), "y": round(plan.goal[1], 3), "theta": round(plan.heading, 3)}
         _with_target(result, target, goal=goal, **fields)
         if result.success:
-            result.message = _arrival_message(plan.turn_only, fields.get(kn.APPROACH_NAME_FIELD))
+            result.message = _arrival_message(
+                plan.turn_only, fields.get(kn.APPROACH_NAME_FIELD), fields.get("goal_option") == GOAL_BLOCKED
+            )
             self.log_info(f"✅ Подъезд ({target}) завершён: {result.data.get(kn.NAV_ARRIVAL_FIELD)}")
         return result
 
 
-def _arrival_message(turn_only: bool, person_name: Optional[str]) -> str:
-    """Подсказка модели по успеху: доехал или только повернулся, и к кому."""
+def _arrival_message(turn_only: bool, person_name: Optional[str], blocked: bool = False) -> str:
+    """Подсказка модели по успеху: доехал или только повернулся, и к кому; ``blocked`` - ближе не проехать."""
     verb = "Повернулся" if turn_only else "Подъехал"
-    return f"{verb}: {person_name} передо мной" if person_name else f"{verb} к человеку"
+    said = f"{verb}: {person_name} передо мной" if person_name else f"{verb} к человеку"
+    return f"Ближе не проехать (путь занят). {said}" if blocked else said
