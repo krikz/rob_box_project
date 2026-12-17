@@ -169,6 +169,19 @@ def generate_launch_description():
         arguments=['--ros-args', '--log-level', 'info']
     )
 
+    # === Журнал встреч («кто, где, когда» - для «найди человека», слово владельца 17.12) ===
+    # Пишет в базу реестра карт и точек (WAYPOINT_DB_PATH, как mcp_server): у стенда HIL свой реестр.
+    face_sightings_node = Node(
+        package='rob_box_mcp_tools',
+        executable='face_sightings_node',
+        name='face_sightings',
+        namespace=namespace,
+        output='screen',
+        respawn=True,
+        respawn_delay=5.0,
+        arguments=['--ros-args', '--log-level', 'info']
+    )
+
     return LaunchDescription([
         config_dir_arg,
         namespace_arg,
@@ -180,5 +193,6 @@ def generate_launch_description():
         sound_node,
         command_node,
         speaker_id_node,
-        mcp_server
+        mcp_server,
+        face_sightings_node,
     ])

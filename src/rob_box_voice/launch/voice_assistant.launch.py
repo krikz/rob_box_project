@@ -182,6 +182,16 @@ def generate_launch_description():
         respawn_delay=5.0
     )
 
+    # === Журнал встреч («кто, где, когда» - для «найди человека», слово владельца 17.12) ===
+    # Как mcp_server - модулем: пишет в базу реестра карт и точек (WAYPOINT_DB_PATH).
+    face_sightings_node = ExecuteProcess(
+        cmd=['python3', '-m', 'rob_box_mcp_tools.face_sightings_node', '--ros-args', '--log-level', 'info'],
+        name='face_sightings',
+        output='screen',
+        respawn=True,
+        respawn_delay=5.0
+    )
+
     # === Command Node (Phase 5: TODO) ===
     # sound_node = Node(
     #     package='rob_box_voice',
@@ -219,4 +229,5 @@ def generate_launch_description():
         command_node,   # ✅ Phase 5: Command Recognition
         speaker_id_node,  # ✅ Phase 6: Speaker ID (issue #1077, resemblyzer)
         mcp_server,     # ✅ MCP Tools: Agentive LLM Integration
+        face_sightings_node,  # журнал встреч «кто, где, когда» («найди человека», 17.12)
     ])
