@@ -39,6 +39,40 @@ body {
   z-index: 5;
 }
 
+.sim-door {
+  color: #8adcd9;
+  text-align: center;
+  font-size: 14px;
+}
+
+.bridge-sound {
+  position: absolute;
+  top: 62px;
+  left: 16px;
+  padding: 6px 12px;
+  background: #10191fee;
+  border: 1px solid #496377;
+  border-radius: 8px;
+  font: 13px system-ui, sans-serif;
+  color: #d4f5ff;
+  pointer-events: auto;
+}
+.bridge-sound[open] { top: 108px; width: min(250px, 80vw); }
+.bridge-sound summary, .bridge-sound button { cursor: pointer; }
+.bridge-sound label, .bridge-sound button, .bridge-sound input, .bridge-sound output {
+  display: block;
+  width: 100%;
+  margin: 8px 0;
+}
+.bridge-sound button {
+  background: #173c47;
+  color: #d4f5ff;
+  border: 1px solid #7bcace;
+  border-radius: 4px;
+  padding: 6px;
+}
+.bridge-sound output { color: #ffc56c; }
+
 .status {
   position: absolute;
   top: 16px;

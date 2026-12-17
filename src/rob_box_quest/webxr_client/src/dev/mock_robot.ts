@@ -1176,7 +1176,7 @@ type Listener = (ev: unknown) => void;
  * addEventListener(open|message|close|error).
  */
 export function createMockWebSocketCtor(
-  robot: MockRobot
+  source: MockRobot | (() => MockRobot)
 ): new (url: string, protocols?: string | string[]) => WebSocket {
   class MockRobotSocket {
     readyState = 0;
@@ -1185,8 +1185,10 @@ export function createMockWebSocketCtor(
     readonly url: string;
     private readonly listeners = new Map<string, Set<Listener>>();
     private readonly session: MockSession;
+    private readonly robot: MockRobot;
 
     constructor(url: string, protocols?: string | string[]) {
+      const robot = this.robot = typeof source === "function" ? source() : source;
       this.url = url;
       const requested = Array.isArray(protocols) ? protocols : protocols ? [protocols] : [];
       this.session = new MockSession(
@@ -1241,7 +1243,7 @@ export function createMockWebSocketCtor(
     private finish(code: number, reason: string): void {
       if (this.readyState === 3) return;
       this.readyState = 3;
-      robot.detach(this.session);
+      this.robot.detach(this.session);
       this.emit("close", { type: "close", code, reason, wasClean: true });
     }
 
@@ -1255,7 +1257,7 @@ export function createMockWebSocketCtor(
     }
 
     private later(fn: () => void): void {
-      if (robot.latencyMs > 0) setTimeout(fn, robot.latencyMs);
+      if (this.robot.latencyMs > 0) setTimeout(fn, this.robot.latencyMs);
       else queueMicrotask(fn);
     }
 

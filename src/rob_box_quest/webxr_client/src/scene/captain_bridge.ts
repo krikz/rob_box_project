@@ -15,6 +15,7 @@ import {
 import { VideoPanel } from "./video_panel";
 import { MAP_AREA_TARGET_ID } from "./map_panel";
 import { createWallPlan, type WallPlanHandle } from "./wall_plan";
+import { createRoomDock, type RoomControls } from "./room_dock";
 import { createWingTabs } from "./wing_tabs";
 import { createMindPanel, type MindPanelHandle } from "./mind_panel";
 import { createTaskDraftPanel, type TaskDraftPanelHandle } from "./task_draft_panel";
@@ -403,6 +404,8 @@ export interface CaptainBridgeOptions {
    */
   onNavCommand?(cmd: NavGoalCmd | NavCancelCmd): boolean;
   onEmergencyStop?(): void;
+  rooms?: RoomControls;
+  onRobotYaw?(yaw: number): void;
   onStopAction?(action: StopAction): void;
   /** #3151: короткое уведомление навигационного слоя (тост). */
   onNavNotify?(text: string, level: "info" | "warn"): void;
@@ -811,6 +814,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           refreshHighlights();
           return;
         }
+        if (roomDock?.select(id)) {
+          refreshHighlights();
+          return;
+        }
         if (wing.select(id)) {
           refreshHighlights();
           return;
@@ -1066,6 +1073,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   tars1Panel.mesh.scale.set(TARS_PANEL_SIZE.width, TARS_PANEL_SIZE.height, 1);
   tars1Panel.mesh.rotation.y = TARS_FLARE_RAD;
   scene.add(tars1Panel.mesh);
+  const roomDock = opts.rooms && createRoomDock(tars1Panel.mesh, opts.rooms);
+  if (roomDock) {
+    scene.add(roomDock.root);
+    for (const t of roomDock.buttons) pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
 
 
   // Правое крыло (TARS 2) — зеркально левому: разворот −50°.
@@ -1077,7 +1089,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
 
   // Экран «ГОЛОВА» (issue #5895) — основной вид правого крыла (слово владельца 15.12: «может, голову перенести на
   // ТАРС 2?»). Под ним — графики ТАРС 2: открыт экран — графики спрятаны, и наоборот; ТАРС показал графики — экран
-  // уступает крыло на время (`yieldFor`, main.ts). Вкладка — в левом верхнем углу крыла, у шарнира. Шейдеры — в
+  // уступает крыло на время (`yieldFor`, main.ts). Вкладки вынесены над крылом. Шейдеры — в
   // precompileHidden.
   const mindPanel = createMindPanel({ size: TARS_PANEL_SIZE, tabSide: "left" });
   mindPanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
@@ -1630,7 +1642,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     // #3151: поза робота → навигационный слой. Только из НОВОГО кадра:
     // битый кадр не должен освежать старую позу.
     const after = floorOverlay.lastMapFrame();
-    if (after && after !== before) navLayer.setPose(after.robot);
+    if (after && after !== before) {
+      navLayer.setPose(after.robot);
+      if (after.robot) opts.onRobotYaw?.(after.robot.yaw);
+    }
     return ok;
   }
 
@@ -1698,6 +1713,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     taskDraftPanel.tick(now);
     facesPanel.tick(now);
     wing.sync();
+    roomDock?.tick(now);
     detectionOverlay.tick(now);
     depthOverlay.tick(now);
     fpsMeter.push(now);
@@ -1968,6 +1984,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     streamsPanel.dispose();
     voiceIndicator.dispose();
     tars1Panel.dispose();
+    roomDock?.dispose();
     wing.dispose();
     mindPanel.dispose();
     taskDraftPanel.dispose();
