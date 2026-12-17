@@ -57,8 +57,10 @@ class OperatorReply:
 
 #: Поля данных тула, что уходят оператору в ``command_result.tool_calls`` сверх имени, статуса и причины: черновик
 #: задания личности для экрана ТАРС 2 (#5917, ``personality_task``: ``task`` до 3000 знаков, ``chars``, ``outcome``,
-#: ``question``, ``summary``). Только эти ключи этих тулов: параметры и данные остальных на шлем не идут.
-TOOL_CALL_DATA: Mapping[str, Tuple[str, ...]] = {"personality_task": ("task", "chars", "outcome", "question", "summary")}
+#: ``question``, ``summary``, ``amend``). Только эти ключи этих тулов: параметры и данные остальных на шлем не идут.
+TOOL_CALL_DATA: Mapping[str, Tuple[str, ...]] = {
+    "personality_task": ("task", "chars", "outcome", "question", "summary", "amend"),
+}
 
 
 def address_source(transport: str) -> str:
@@ -92,6 +94,8 @@ def tool_call(result: ActionResult) -> Dict[str, Any]:
     call: Dict[str, Any] = {"name": result.tool, "status": result.status, "reason": result.reason or ""}
     data = result.data or {}
     for key in TOOL_CALL_DATA.get(result.tool, ()):
+        if key == "amend" and not isinstance(data.get(key), bool):
+            continue
         if data.get(key) is not None:
             call[key] = data[key]
     return call
