@@ -73,6 +73,7 @@ from .core.mind_feed import MindRelay  # noqa: E402
 from .core.mind_tasks import MindTasks  # noqa: E402
 from .core.ceiling_tags import CeilingTagsRelay  # noqa: E402
 from .core.localization_guard import LocalizationGuardRelay  # noqa: E402
+from .core.observe_feed import ObserveRelay  # noqa: E402
 from .server.stream_sources import ROS_STREAMS_ALWAYS, StreamSources  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
@@ -2026,6 +2027,21 @@ class QuestNode(Node):
             String, "/navigation/localization_guard", self._localization_guard.on_message, _tars_latched
         )
         self._localization_guard_timer = self.create_timer(1.0, self._localization_guard.on_timer)
+        # issue #6158 — панель «НАБЛЮДЕНИЕ»: итог «понаблюдай» (JSON) и решающая мозаика кадров (JPEG ≤150 КБ, frame_id —
+        # id наблюдения) — клиентам событиями observe_result / observe_mosaic, вошедшему позже — снимком
+        # (core/observe_feed.py). Наблюдений не было — событий нет.
+        self._observe = ObserveRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda: tuple(self.ws_server._sessions),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._observe_result_sub = self.create_subscription(
+            String, "/perception/observe/result", self._observe.on_result, 10
+        )
+        self._observe_mosaic_sub = self.create_subscription(
+            CompressedImage, "/perception/observe/mosaic", self._observe.on_mosaic, 2
+        )
+        self._observe_timer = self.create_timer(1.0, self._observe.on_timer)
         self._tars_panel_url_sub = self.create_subscription(
             String,
             "/avatar/tars/panel_url",

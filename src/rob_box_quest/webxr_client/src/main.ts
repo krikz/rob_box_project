@@ -86,6 +86,13 @@ import { parseTaskDraft } from "./state/task_draft";
 import { parseFaceList, parseFaceMerge, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
 import { FacePhotoQueue, transientPhotoFailure } from "./state/face_photo_queue";
 import { FrontPersonModel } from "./state/front_person";
+import {
+  addObserveResult,
+  parseObserveMosaic,
+  parseObserveResult,
+  parseObserveSnapshot,
+  type ObserveResult
+} from "./state/observe";
 import { DEPTH_OVERLAY_STORAGE_KEY, parseDepthOverlaySettings } from "./state/depth_pairing";
 import { DEPTH_OVERLAY_TOPIC } from "./scene/depth_overlay";
 import { parseDetections } from "./state/detections";
@@ -514,6 +521,7 @@ export function bootstrap(opts: BootstrapOptions): {
         bridge.resetRoom();
       } else bridge.wing.open("mind");
       frontPerson.reset();
+      resetObserve();
       linkStatus.reset();
       switchingRoom = true;
       opts.simRooms.switchTo(index);
@@ -1386,17 +1394,22 @@ export function bootstrap(opts: BootstrapOptions): {
     pumpFacePhotos();
   }
 
-  /** Снимок base64 → картинка для холста; не разобрался — «нет снимка». */
-  async function decodeFacePhoto(photo: FacePhoto): Promise<CanvasImageSource | null> {
-    if (!photo.ok || photo.jpegB64 === null || typeof createImageBitmap !== "function") return null;
+  /** JPEG base64 → картинка для холста; не разобрался — `null`. */
+  async function decodeJpegBase64(jpegB64: string): Promise<CanvasImageSource | null> {
+    if (typeof createImageBitmap !== "function") return null;
     try {
-      const binary = atob(photo.jpegB64);
+      const binary = atob(jpegB64);
       const bytes = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
       return await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
     } catch {
       return null;
     }
+  }
+
+  /** Снимок лица → картинка для холста; не разобрался — «нет снимка». */
+  async function decodeFacePhoto(photo: FacePhoto): Promise<CanvasImageSource | null> {
+    return photo.ok && photo.jpegB64 !== null ? decodeJpegBase64(photo.jpegB64) : null;
   }
 
   function onFacePhoto(photo: FacePhoto): void {
@@ -1419,6 +1432,39 @@ export function bootstrap(opts: BootstrapOptions): {
   }
 
   bridge.faces.bind({ onRequest: requestFaces, onPage: requestFacePhotos, onMerge: requestFaceMerge });
+
+  // Панель «НАБЛЮДЕНИЕ» (#6158): итоги «понаблюдай» (новый первым) и картинка решающей мозаики держит страница; сцена и
+  // пульт только рисуют. Мозаика приходит своим событием (бывает и раньше итога); картинка в памяти одна — последняя.
+  let observeResults: ObserveResult[] = [];
+  let observeMosaic: { id: string; image: CanvasImageSource } | null = null;
+  const showObserve = (): void => bridge.observe.show({ results: observeResults, mosaic: observeMosaic });
+
+  function closeObserveMosaic(): void {
+    const image = observeMosaic?.image;
+    if (image && "close" in image) image.close();
+    observeMosaic = null;
+  }
+
+  function setObserveMosaic(id: string, jpegB64: string): void {
+    if (observeMosaic?.id === id) return; // снимок вошедшему позже — та же мозаика ещё раз
+    const room = rooms.room();
+    void decodeJpegBase64(jpegB64).then((image) => {
+      if (image === null) return;
+      if (rooms.room() !== room) {
+        if ("close" in image) image.close();
+        return;
+      }
+      closeObserveMosaic();
+      observeMosaic = { id, image };
+      showObserve();
+    });
+  }
+
+  function resetObserve(): void {
+    observeResults = [];
+    closeObserveMosaic();
+    showObserve();
+  }
 
   function requestVoiceList(): void {
     if (!sendCmd({ cmd: "list_voices", ts_ms: Date.now() })) {
@@ -2474,6 +2520,28 @@ export function bootstrap(opts: BootstrapOptions): {
           const facePhoto = parseFacePhoto(event);
           if (facePhoto !== null) {
             onFacePhoto(facePhoto);
+            return;
+          }
+          // #6158 — панель «НАБЛЮДЕНИЕ»: итог «понаблюдай» открывает её сам (если оператор не на «ЛИЦАХ»); мозаика —
+          // своим событием; вошедшему позже — снимок последних.
+          const observed = parseObserveResult(event);
+          if (observed !== null) {
+            observeResults = addObserveResult(observeResults, observed);
+            showObserve();
+            journal.note(`наблюдение: ${observed.ok ? observed.answer : `отказ ${observed.reason}`} — ${observed.question}`);
+            if (!bridge.faces.isOpen()) bridge.wing.open("observe");
+            return;
+          }
+          const observeMosaicEvent = parseObserveMosaic(event);
+          if (observeMosaicEvent !== null) {
+            setObserveMosaic(observeMosaicEvent.id, observeMosaicEvent.jpegB64);
+            return;
+          }
+          const observeSnapshot = parseObserveSnapshot(event);
+          if (observeSnapshot !== null) {
+            observeResults = [...observeSnapshot.results].reverse();
+            showObserve();
+            if (observeSnapshot.mosaic) setObserveMosaic(observeSnapshot.mosaic.id, observeSnapshot.mosaic.jpegB64);
             return;
           }
           // #6051, #6103 — склейка «ОБЪЕДИНИТЬ»: итог владельца лиц на экран и в журнал страницы.

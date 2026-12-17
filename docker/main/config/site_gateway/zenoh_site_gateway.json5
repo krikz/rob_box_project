@@ -157,6 +157,8 @@
           "robots/*/0/ceiling_tags/seen/*/*",
           "robots/*/0/vision/hailo/events/*/*",
           "robots/*/0/vision/frame_clear/*/*",
+          "robots/*/0/perception/observe/result/*/*",
+          "robots/*/0/perception/observe/mosaic/*/*",
           "robots/*/0/avatar/state/*/*",
           "robots/*/0/voice/music/state/*/*",
           "robots/*/0/voice/llm_status/*/*",

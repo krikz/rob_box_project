@@ -814,6 +814,22 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 // этажа, видимые — ромбом.
 { "type": "ceiling_tags", "tags": [ { "id": 100, "x": 0.0, "y": 0.5, "yaw": 1.571 } ], "seen": [100],
   "size": 0.119, "source": "sim", "ts_ms": 1234567890 }
+
+// issue #6158: панель «НАБЛЮДЕНИЕ» — итог «понаблюдай» из темы робота /perception/observe/result (std_msgs/String,
+// JSON; издаёт observe_node на Vision), broadcast всем. Узел консоли пропускает поля по белому списку
+// (core/observe_feed.py): пути файлов на роботе не пересылаются, вместо ролика — признак video. answer: yes | no |
+// unclear (null у отказа); reason — код отказа (busy, privacy_mode, camera_silent, vlm_unavailable, vlm_budget, …);
+// id — имя папки архива наблюдения (null, если до архива не дошло); question до 200 знаков, evidence до 400.
+{ "type": "observe_result", "id": "20261217T211300Z_washroom", "ok": true, "reason": "",
+  "question": "Курит ли человек?", "answer": "yes", "at_s": 6.0, "evidence": "У лица дым, в руке сигарета.",
+  "frames": 16, "batches": 2, "video": true, "ts_ms": 1234567890 }
+// Решающая мозаика того же наблюдения из /perception/observe/mosaic (sensor_msgs/CompressedImage, header.frame_id —
+// id): JPEG до 160 КБ base64, broadcast всем. Может прийти раньше итога.
+{ "type": "observe_mosaic", "id": "20261217T211300Z_washroom", "jpeg_b64": "/9j/…", "ts_ms": 1234567890 }
+// Новый сеанс у узла — всем уходят последние 5 итогов (от старых к новым) и последняя мозаика; наблюдений не было —
+// события нет.
+{ "type": "observe_snapshot", "results": [ /* observe_result … */ ],
+  "mosaic": { "id": "20261217T211300Z_washroom", "jpeg_b64": "/9j/…" }, "ts_ms": 1234567890 }
 ```
 
 `robot_alert` codes (Phase 1): `BATTERY_LOW (<20%)`, `WIFI_WEAK (<-75 dBm)`,
@@ -1260,3 +1276,4 @@ architect, issue #2196):
 | 2026-12-15 | issue #5888 | Событие `ceiling_tags`: метки потолка (раскладка в `map` из `/ceiling_tags/layout` и видимые сейчас из `/ceiling_tags/seen`) для пола и плана этажа мостика (§6). Команд и ответов нет; на руль, цели и робота не влияет. |
 | 2026-12-17 | issue #6103 | `face_list`: фильтр `candidates` — группы похожих лиц по всей базе у владельца лиц (вкладка «КАНДИДАТЫ» экрана «ЛИЦА»); в строках необязательные `group`, `similarity`, `same_name`, в событии — `groups` (каталог ядра 0.7.119). Остальные фильтры и `face_merge` не менялись. |
 | 2026-12-17 | issue #5767 | `person_detections`: у узнанного лица новое необязательное поле `pid` — id человека в базе лиц (`embedding_id`); по нему мостик показывает карточку «кто перед роботом» и спрашивает снимок (`face_photo` полным id) и список (`face_list`) прежними командами. Остальные поля и команды не менялись. |
+| 2026-12-18 | issue #6158 | События `observe_result`, `observe_mosaic` и `observe_snapshot`: итог «понаблюдай» и решающая мозаика кадров с робота (`/perception/observe/result`, `/perception/observe/mosaic`) для панели «НАБЛЮДЕНИЕ» на крыле ТАРС 2 (§6). Команд и ответов нет; на руль, цели и робота не влияет. |

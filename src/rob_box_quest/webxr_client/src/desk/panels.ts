@@ -8,6 +8,8 @@ import { buildInfoRows, type Tars1Info } from "../state/tars1_layout";
 import { tarsActivityView, type TarsActivity } from "../state/tars_activity";
 import { TARS_SEGMENTS, tarsFigurePose } from "../state/tars_figure";
 import { button, get, icon, line, put, type Section } from "./ui";
+import { observeAnswerWords, observeDetails, type ObserveResult } from "../state/observe";
+import { observeHistoryLine, type ObserveView } from "../scene/observe_panel";
 
 export const panelsMarkup = `
   <section id="d-tars">
@@ -31,6 +33,7 @@ export const panelsMarkup = `
   <section id="d-mind" hidden><h2>Голова</h2><div id="d-steps"></div></section>
   <section id="d-faces" hidden><h2>Лица</h2>
     <div id="d-people"></div></section>
+  <section id="d-observe" hidden><h2>Наблюдение</h2><div id="d-observation"></div></section>
   <section id="d-metrics" hidden><h2>Графики</h2><div id="d-charts"></div></section>
   <section id="d-streams" hidden><div class="d-title"><h2>Потоки</h2><span id="d-total"></span></div>
     <div class="d-row" id="d-profiles"></div><div id="d-subscriptions"></div></section>`;
@@ -104,6 +107,40 @@ function createPeople() {
     root.replaceChildren();
   }
   return { panel, render, reset };
+}
+
+/** «Наблюдение» (#6158): последний итог «понаблюдай» — ответ, вопрос, объяснение, мозаика кадров и история. */
+function createObservation() {
+  const root = get("d-observation");
+  let results: readonly ObserveResult[] = [];
+  function show(view: ObserveView) {
+    results = view.results;
+    const latest = results[0];
+    if (!latest) {
+      root.replaceChildren(line("Наблюдений ещё не было", "Скажите роботу «понаблюдай…» — здесь появится его итог."));
+      return;
+    }
+    const answer = observeAnswerWords(latest);
+    const head = document.createElement("div");
+    head.className = "d-observe-answer tone-" + answer.tone;
+    head.textContent = answer.word;
+    root.replaceChildren(line(latest.question || "Вопрос не передан", observeDetails(latest)), head);
+    if (latest.ok && latest.evidence) root.append(line("Почему", latest.evidence));
+    if (latest.id !== null && view.mosaic?.id === latest.id) {
+      const image = view.mosaic.image as ImageBitmap;
+      const mosaic = document.createElement("canvas");
+      mosaic.className = "d-mosaic";
+      mosaic.width = Number(image.width) || 640;
+      mosaic.height = Number(image.height) || 360;
+      mosaic.getContext("2d")?.drawImage(view.mosaic.image, 0, 0);
+      root.append(mosaic, line("Мозаика", "Кадры, на которых решила модель; в углу плитки — секунда наблюдения."));
+    } else if (latest.ok && latest.id !== null) {
+      root.append(line("Мозаика", "Загружается…"));
+    }
+    for (const item of results.slice(1, 4)) root.append(line("Раньше", observeHistoryLine(item)));
+  }
+  show({ results: [], mosaic: null });
+  return { show, available: () => results.length > 0 };
 }
 
 function createMetrics() {
@@ -180,6 +217,7 @@ export function createPanels() {
   const figure = createFigure();
   const people = createPeople();
   const tars2Panel = createMetrics();
+  const observe = createObservation();
   let feed = new MindFeed();
   const draft = new TaskDraftState();
   const log = get("d-log");
@@ -225,7 +263,7 @@ export function createPanels() {
     }
   };
   return {
-    faces: people.panel, tars1Panel, tars2Panel,
+    faces: people.panel, tars1Panel, tars2Panel, observe,
     taskDraft: { show(d: TaskDraft) { draft.apply(d, Date.now()); showDraft(); }, dismiss },
     mind: {
       push(event: MindEvent) { feed.apply(event, Date.now()); },
@@ -245,6 +283,7 @@ export function createPanels() {
       people.reset();
       dismiss();
       tars2Panel.clear();
+      observe.show({ results: [], mosaic: null });
     },
     tick(active: Section) {
       if (draft.tick(Date.now())) showDraft();
