@@ -44,6 +44,40 @@ const markup = `
     </aside>
   </div>`;
 
+const themeKey = "robbox.desk.theme";
+
+function mountTheme(anchor: HTMLElement) {
+  const toggle = document.createElement("button");
+  toggle.id = "d-theme";
+  toggle.type = "button";
+  toggle.className = "d-theme";
+  anchor.before(toggle);
+  const login = toggle.cloneNode() as HTMLButtonElement;
+  login.id = "d-login-theme";
+  document.getElementById("pin-overlay")?.append(login);
+
+  function apply(light: boolean) {
+    document.body.dataset.deskTheme = light ? "light" : "dark";
+    for (const key of [toggle, login]) {
+      key.innerHTML = icon(light ? "moon" : "sun");
+      key.title = light ? "Включить тёмную тему" : "Включить светлую тему";
+      key.setAttribute("aria-label", key.title);
+    }
+  }
+  let light = false;
+  try { light = localStorage.getItem(themeKey) === "light"; } catch { /* Storage may be disabled. */ }
+  apply(light);
+  toggle.onclick = login.onclick = () => {
+    apply(document.body.dataset.deskTheme !== "light");
+    try { localStorage.setItem(themeKey, document.body.dataset.deskTheme!); } catch { /* Session only. */ }
+  };
+  return () => {
+    toggle.remove();
+    login.remove();
+    delete document.body.dataset.deskTheme;
+  };
+}
+
 function mount(opts: CaptainBridgeOptions) {
   const hud = get("hud");
   const help = document.querySelector(".help-overlay__title");
@@ -77,11 +111,13 @@ function mount(opts: CaptainBridgeOptions) {
   audio.className = "d-audio";
   if (music) audio.append(music);
   telemetry.after(audio);
+  const removeTheme = mountTheme(audio);
   const root = document.createElement("main");
   root.id = "desk";
   root.innerHTML = markup;
   hud.after(root);
   return () => {
+    removeTheme();
     if (music) hud.append(music);
     for (const el of [root, brand, room, telemetry, audio]) el.remove();
   };

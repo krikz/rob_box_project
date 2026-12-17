@@ -5,25 +5,22 @@ import { taskDraftView } from "../scene/task_draft_panel";
 import type { Tars2PanelData, Tars2PanelState } from "../scene/tars2_metrics_panel";
 import type { ConsoleLineKind } from "../state/tars_console_lines";
 import { buildInfoRows, type Tars1Info } from "../state/tars1_layout";
-import { TARS_ACTIVITY_WORDS, type TarsActivity } from "../state/tars_activity";
+import { tarsActivityView, type TarsActivity } from "../state/tars_activity";
+import { TARS_SEGMENTS, tarsFigurePose } from "../state/tars_figure";
 import { button, get, icon, line, put, type Section } from "./ui";
 
 export const panelsMarkup = `
   <section id="d-tars">
-    <div class="d-orbit"><div class="d-star"></div>
-      <svg viewBox="0 0 120 148" aria-hidden="true">
-        <defs>
-          <linearGradient id="t-metal" x2="0.3" y2="1"><stop stop-color="#dfdeff"/><stop offset=".36" stop-color="#605d87"/><stop offset="1" stop-color="#151526"/></linearGradient>
-          <g id="t-bar"><path fill="url(#t-metal)" stroke="#d3d4ff" stroke-width=".5" d="M0 0h19v113H0z"/>
-          <path fill="#343250" d="M19 0l6-4v112l-6 5z"/><path fill="#ece6ff" d="M0 0l6-4h19l-6 4z"/>
-          <path stroke="#181932" d="M0 27h19M0 82h19"/></g>
-        </defs>
-        <g transform="translate(15 21) skewY(-6)"><use href="#t-bar"/><use href="#t-bar" x="21" y="-2"/>
-          <use href="#t-bar" x="42" y="-2"/><use href="#t-bar" x="63"/>
-          <path fill="#0b1123" d="M22 18h39v18H22z"/><path stroke="#8beaff" stroke-width="2" d="M25 22h12m4 0h3m-19 4h27m-27 4h17"/></g>
-      </svg>
+    <div class="d-terminal">
+      <h2>TARS</h2>
+      <div class="d-avatar">
+        <svg id="d-figure" viewBox="0 0 120 86" aria-hidden="true">
+          ${'<rect width="16"/>'.repeat(TARS_SEGMENTS)}
+        </svg>
+        <div class="d-badge"><span id="d-activity" role="status"></span><span id="d-thinking" aria-hidden="true">···</span></div>
+      </div>
+      <div id="d-service"></div>
     </div>
-    <div class="d-title"><h2>ТАРС</h2><span id="d-activity"></span></div>
     <div class="d-line" id="d-nearby"></div>
     <details><summary>Состояние робота</summary><div id="d-info"></div></details>
     <h3>${icon("messages")}Журнал <span id="d-streaming"></span></h3>
@@ -142,7 +139,45 @@ function createMetrics() {
   };
 }
 
+// Same four bars, timing, spacing and activity cues as the TARS 1 panel.
+function createFigure() {
+  const figure = get("d-figure");
+  const segments = figure.querySelectorAll("rect");
+  const badge = get("d-activity");
+  const thinking = get("d-thinking");
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  let activity: TarsActivity = "idle";
+  function paint() {
+    const now = reduced?.matches ? 0 : performance.now();
+    const view = tarsActivityView(activity, now);
+    const pose = tarsFigurePose(activity, now);
+    const width = 16, height = width * 4, step = width * 1.55;
+    const left = (120 - width - (TARS_SEGMENTS - 1) * step) / 2;
+    segments.forEach((rect, i) => {
+      const { dx, dy, h, glow } = pose[i];
+      rect.setAttribute("x", String(left + step * i + dx * width));
+      rect.setAttribute("y", String(43 + height * (dy - h / 2)));
+      rect.setAttribute("height", String(height * h));
+      rect.setAttribute("opacity", String(0.5 + 0.5 * glow));
+    });
+    badge.style.opacity = String(0.75 + 0.25 * view.pulse);
+    if (!thinking.hidden) thinking.textContent = ["·  ", "·· ", "···"][Math.floor(now / 150) % 3];
+  }
+  function setActivity(next: TarsActivity) {
+    activity = next;
+    const view = tarsActivityView(activity, 0);
+    figure.dataset.activity = activity;
+    figure.style.setProperty("--signal", view.color);
+    put("d-activity", view.label);
+    thinking.hidden = !view.glyph;
+    paint();
+  }
+  setActivity("idle");
+  return { setActivity, paint };
+}
+
 export function createPanels() {
+  const figure = createFigure();
   const people = createPeople();
   const tars2Panel = createMetrics();
   let feed = new MindFeed();
@@ -177,12 +212,14 @@ export function createPanels() {
     },
     endReply() { reply = null; },
     setStreaming(value: boolean) { put("d-streaming", value ? "Печатает…" : ""); },
-    setActivity(activity: TarsActivity) { put("d-activity", TARS_ACTIVITY_WORDS[activity]); },
+    setActivity: figure.setActivity,
     setInfo(info: Tars1Info) {
       const key = JSON.stringify(info);
       if (key === lastInfo) return;
       lastInfo = key;
       const { service, context } = buildInfoRows(info);
+      get("d-service").replaceChildren(line("Связь", info.link || "—"), line("Режим", info.mode || "—"),
+        line("Микрофон", info.ptt || "—"));
       get("d-info").replaceChildren(...service.concat(context).map(r => line(r.label, r.value)));
       put("d-nearby", [info.topic, info.nearby].filter(Boolean).join(" · "));
     }
@@ -211,6 +248,7 @@ export function createPanels() {
     },
     tick(active: Section) {
       if (draft.tick(Date.now())) showDraft();
+      if (active === "tars" && !document.body.classList.contains("d-wide")) figure.paint();
       if (active === "faces") people.render();
       if (active !== "mind") return;
       const view = feed.view(Date.now());

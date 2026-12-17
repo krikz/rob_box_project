@@ -65,6 +65,61 @@ describe("одностраничное представление", () => {
     return { desk, state, drive, release, onNavCommand };
   }
 
+  it("uses the bridge figure and its current activity on the TARS panel", () => {
+    const { desk } = mount();
+    try {
+      const bars = document.querySelectorAll("#d-figure rect");
+      expect(bars).toHaveLength(4);
+      for (const [phase, label] of [["listening", "СЛУШАЕТ"], ["thinking", "ДУМАЕТ"], ["speaking", "ГОВОРИТ"]] as const) {
+        desk.tars1Panel.setActivity(phase);
+        expect(document.getElementById("d-activity")!.textContent).toBe(label);
+        expect(document.getElementById("d-figure")!.dataset.activity).toBe(phase);
+      }
+      desk.resetRoom();
+      expect(document.getElementById("d-activity")!.textContent).toBe("ЖДЁТ");
+    } finally { desk.dispose(); vi.restoreAllMocks(); }
+  });
+
+  it("switches the desk theme without resetting the current panel or teleoperation", () => {
+    const { desk, drive, release } = mount();
+    try {
+      desk.wing.open("mind");
+      document.getElementById("d-theme")!.click();
+      expect(document.body.dataset.deskTheme).toBe("light");
+      expect(document.getElementById("d-mind")!.hidden).toBe(false);
+      expect(drive).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+      desk.resetRoom();
+      expect(document.body.dataset.deskTheme).toBe("light");
+      document.getElementById("d-theme")!.click();
+      expect(document.body.dataset.deskTheme).toBe("dark");
+    } finally { desk.dispose(); vi.restoreAllMocks(); }
+  });
+
+  it("keeps depth only as an adjustable overlay and retains the depth subscription", () => {
+    const { desk } = mount();
+    try {
+      const tabs = Array.from(document.querySelectorAll(".d-cameras button[id^=d-cam-]"));
+      expect(tabs.map(tab => tab.textContent)).toEqual(["Камера", "Потолок", "План"]);
+      expect(desk.videoTopics()).toContain("camera_oak_depth");
+      const change = vi.fn();
+      desk.depthOverlay.onChange(change);
+      document.getElementById("d-overlay")!.click();
+      const slider = document.getElementById("d-opacity") as HTMLInputElement;
+      expect(slider.hidden).toBe(false);
+      slider.value = "100";
+      slider.dispatchEvent(new Event("input"));
+      expect(change).toHaveBeenLastCalledWith(true, 1);
+      expect(document.getElementById("d-depth-value")!.textContent).toBe("100%");
+      (tabs[1] as HTMLElement).click();
+      expect(slider.hidden).toBe(true);
+      (tabs[0] as HTMLElement).click();
+      expect(slider.hidden).toBe(false);
+      document.getElementById("d-overlay")!.click();
+      expect(change).toHaveBeenLastCalledWith(false, 1);
+    } finally { desk.dispose(); vi.restoreAllMocks(); }
+  });
+
   it("uses the bridge inputs, shows one tab, and requires a separate navigation action", () => {
     const { desk, state, drive, release, onNavCommand } = mount();
     try {

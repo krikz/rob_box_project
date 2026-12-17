@@ -1,21 +1,23 @@
 import { MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC, type CaptainBridgeOptions } from "../scene/captain_bridge";
 import { detectionLabel, DETECTIONS_STALE_MS, type Detection } from "../state/detections";
 import { jpegStampSeconds } from "../state/frame_stamp";
-import { pickDepthFrame, snapOpacity, type StampedFrame } from "../state/depth_pairing";
+import { DEPTH_FRAMES_KEPT, pickDepthFrame, snapOpacity, type StampedFrame } from "../state/depth_pairing";
+import { DEPTH_OVERLAY_TOPIC as depth } from "../scene/depth_overlay";
 import { PROFILE_IDS, PROFILE_LABELS, type SubscriptionsView } from "../state/subscription_manager";
 import { streamTitle } from "../state/bridge_words";
 import { get, icon, button, put } from "./ui";
 import { createMap, mapMarkup } from "./map";
 import type { DeskInput } from "./controls";
 
-const depth = "camera_oak_depth";
-const channels = [MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC, depth, "map"];
-const options = [
-  icon("camera") + "Камера", icon("ceiling") + "Потолок", icon("layers") + "Глубина", icon("map") + "План"
+const cameras = [MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC];
+const channels = [
+  { topic: MAIN_SCREEN_TOPIC, id: "d-cam-0", title: icon("camera") + "Камера" },
+  { topic: CEILING_SCREEN_TOPIC, id: "d-cam-1", title: icon("ceiling") + "Потолок" },
+  { topic: "map", id: "d-cam-3", title: icon("map") + "План" }
 ];
 export const screenMarkup = `
   <div class="d-screen">
-    <div class="d-cameras d-row">${options.map((v, i) => '<button id="d-cam-' + i + '">' + v + '</button>').join("")}
+    <div class="d-cameras d-row">${channels.map(({ id, title }) => '<button id="' + id + '">' + title + '</button>').join("")}
       <button id="d-expand" title="Развернуть изображение" aria-label="Развернуть изображение">${icon("expand")}</button>
     </div>
     <div class="d-viewport" id="d-viewport">
@@ -27,7 +29,11 @@ export const screenMarkup = `
       <span id="d-fps"></span>
       <button id="d-boxes">${icon("scan")}Рамки</button>
       <button id="d-overlay">${icon("layers")}Слой глубины</button>
-      <input id="d-opacity" type="range" min="20" max="100" step="20" aria-label="Видимость глубины">
+      <div id="d-depth-settings" hidden>
+        <input id="d-opacity" type="range" min="20" max="100" step="20" aria-label="Видимость глубины">
+        <output for="d-opacity" id="d-depth-value"></output>
+        <span id="d-depth-note"></span>
+      </div>
       <span id="d-route"></span><button id="d-cancel" hidden>Отменить цель</button>
     </div>
   </div>`;
@@ -45,7 +51,7 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
   const view = get<HTMLCanvasElement>("d-feed");
   const ctx = view.getContext("2d")!;
   const feeds = new Map<string, Feed>();
-  for (const id of channels.slice(0, -1)) {
+  for (const id of [...cameras, depth]) {
     feeds.set(id, { frame: null, stamp: null, message: "", generation: 0, last: 0 });
   }
   let sequence = 0;
@@ -70,7 +76,9 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
     get("d-boxes").hidden = get("d-overlay").hidden = !color;
     get("d-boxes").classList.toggle("active", boxes);
     get("d-overlay").classList.toggle("active", overlay);
-    range.hidden = !color || !overlay;
+    get("d-overlay").setAttribute("aria-pressed", String(overlay));
+    get("d-depth-settings").hidden = range.hidden = !color || !overlay;
+    put("d-depth-value", Math.round(opacity * 100) + "%");
     range.value = String(opacity * 100);
     const stream = subscriptions?.streams.find(s => s.topic === (current === "map" ? "map_2d" : current));
     put("d-fps", !stream?.enabled ? "Поток выключен" : stream.noSource ? "Нет источника" :
@@ -87,10 +95,10 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
     else get("d-mini").append(grid, tools);
     get("d-mini").hidden = full;
     map.setOpen(full);
-    channels.forEach((topic, i) => get("d-cam-" + i).setAttribute("aria-pressed", String(topic === id)));
+    channels.forEach(item => get(item.id).setAttribute("aria-pressed", String(item.topic === id)));
     sync();
   }
-  channels.forEach((topic, i) => { get("d-cam-" + i).onclick = () => choose(topic); });
+  channels.forEach(({ topic, id }) => { get(id).onclick = () => choose(topic); });
   get("d-expand").onclick = () => document.body.classList.toggle("d-wide");
   const wallPlan = {
     setOpen(open: boolean) { choose(open ? "map" : MAIN_SCREEN_TOPIC); },
@@ -99,7 +107,12 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
   choose(current);
 
   get("d-boxes").onclick = () => { toggle(boxes = !boxes); sync(); };
-  get("d-overlay").onclick = () => { change(overlay = !overlay, opacity); sync(); };
+  function setOverlay(on: boolean) {
+    overlay = on;
+    if (!on) clear(depth, feeds.get(depth)!);
+    sync();
+  }
+  get("d-overlay").onclick = () => { setOverlay(!overlay); change(overlay, opacity); };
   range.oninput = () => { opacity = snapOpacity(+range.value / 100); change(overlay, opacity); sync(); };
 
   function clear(topic: string, feed: Feed) {
@@ -117,6 +130,8 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
   function ingestPanelFrame(topic: string, jpeg: Uint8Array) {
     const feed = feeds.get(topic);
     if (!feed || !jpeg.length) return false;
+    // The LAN profile can keep publishing depth while the layer is off.
+    if (topic === depth && !overlay) return true;
     const generation = feed.generation, ticket = ++sequence;
     const stamp = jpegStampSeconds(jpeg);
     void createImageBitmap(new Blob([jpeg as BlobPart], { type: "image/jpeg" })).then(bitmap => {
@@ -127,7 +142,7 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
       feed.stamp = stamp;
       if (topic === depth && stamp !== null) {
         paired.push({ stampS: stamp, frame: bitmap });
-        if (paired.length > 4) paired.shift()?.frame.close();
+        if (paired.length > DEPTH_FRAMES_KEPT) paired.shift()?.frame.close();
       }
       dirty = true;
     }, () => {
@@ -149,13 +164,17 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
     view.hidden = !feed.frame;
     put("d-placeholder", feed.frame ? "" : feed.message || "Ожидаю изображение…");
     const frame = feed.frame;
+    const match = current === MAIN_SCREEN_TOPIC && frame && overlay && pickDepthFrame(paired, feed.stamp);
+    if (overlay && current === MAIN_SCREEN_TOPIC) {
+      const absent = subscriptions?.streams.find(s => s.topic === depth)?.noSource;
+      put("d-depth-note", match ? "" : absent ? "Нет источника глубины" : "Жду парный кадр");
+    }
     if (!frame) return;
     const { width: w, height: h } = frame;
     if (view.width !== w) view.width = w;
     if (view.height !== h) view.height = h;
     ctx.drawImage(frame, 0, 0);
     if (current !== MAIN_SCREEN_TOPIC) return;
-    const match = overlay && pickDepthFrame(paired, feed.stamp);
     if (match) {
       ctx.globalAlpha = opacity;
       ctx.drawImage(match.frame, 0, 0, w, h);
@@ -201,8 +220,12 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
         row.append(key, document.createElement("small"), button("", () => opts.onStreamsAction?.({ kind: "rate", topic })));
         container.append(row);
       }
-      row.children[0].classList.toggle("active", s.enabled);
-      row.children[1].textContent = s.noSource ? "Нет данных" : s.enabled ? Math.round(s.kbps) + " кбит/с" : "Выкл";
+      const required = topic === depth && overlay;
+      const key = row.children[0] as HTMLButtonElement;
+      key.disabled = required;
+      key.title = required ? "Нужен для слоя глубины на камере" : topic;
+      key.classList.toggle("active", s.enabled || required);
+      row.children[1].textContent = s.noSource ? "Нет данных" : s.enabled || required ? Math.round(s.kbps) + " кбит/с" : "Выкл";
       row.children[2].textContent = s.maxHz === null ? "Макс." : s.maxHz + " Гц";
     }
   }
@@ -213,6 +236,10 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
     setVideoPlaceholder(topic: string, lines: readonly string[] | null) {
       const feed = feeds.get(topic);
       if (!feed) return;
+      // A required depth stream may be off in the selected bandwidth profile.
+      // Its standalone placeholder must not invalidate live frame pairs.
+      if (topic === depth && overlay && input.state().connected &&
+          subscriptions?.streams.some(s => s.topic === depth && !s.enabled && !s.noSource)) return;
       feed.message = lines?.join(" · ") || "";
       if (lines) clear(topic, feed);
     },
@@ -226,7 +253,7 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
     },
     depthOverlay: {
       setOpacity(value: number) { opacity = value; sync(); },
-      setEnabled(value: boolean) { overlay = value; sync(); },
+      setEnabled: setOverlay,
       onChange(fn: typeof change) { change = fn; }
     },
     draw,
