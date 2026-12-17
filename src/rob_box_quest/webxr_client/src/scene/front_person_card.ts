@@ -121,6 +121,9 @@ export function createFrontPersonCard(opts: FrontPersonCardOptions): FrontPerson
   mesh.visible = false;
 
   let shown: FrontPersonView | null = null;
+  // Что нарисовано на холсте сейчас. Детектор теряет лицо на секунды (стенд 18.12: карточка уходила и возвращалась раз
+  // в минуту-две) — вернулся тот же человек с тем же снимком: холст не перерисовываем и заново не заливаем (#5539).
+  let drawn: { key: string; photo: CanvasImageSource | null } | null = null;
 
   function fits(): boolean {
     return width >= FRONT_CARD_MIN_SCREEN_W_M;
@@ -141,8 +144,12 @@ export function createFrontPersonCard(opts: FrontPersonCardOptions): FrontPerson
     show(view: FrontPersonView | null): void {
       shown = view;
       if (view !== null && ctx) {
-        drawCard(ctx, view);
-        markTextureDirty(texture);
+        const key = [view.personId, view.title, view.epithet ?? "", view.details, view.photoPending].join("|");
+        if (drawn === null || drawn.key !== key || drawn.photo !== view.photo) {
+          drawCard(ctx, view);
+          markTextureDirty(texture);
+          drawn = { key, photo: view.photo };
+        }
       }
       mesh.visible = view !== null && fits();
     },
