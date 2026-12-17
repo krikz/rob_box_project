@@ -2,8 +2,8 @@
 """follow.py - тул ``follow_person``: ехать за человеком, пока не скажут «стой» или он не пропадёт (#6036).
 
 Слово владельца 16.12.2026: «фичу фоллоу - если человек возьмёт жёлтый мяч и пойдёт, чтобы робот ехал за ним, ну или за
-человеком целиком»; 17:14Z: «не только за мячом, за объектом в общем». Первая часть - человек; предметы - когда детектор
-станет давать им точку (``OBSERVATION_CLASSES``, ADR-0130 §2.2).
+человеком целиком»; 17:14Z: «не только за мячом, за объектом в общем». Здесь - человек; предметы - тул
+``follow_object`` (#6074, ``tools/follow_object.py``) на той же машине слежения.
 
 Как едет. Кого и где - как подъезд (``tools.approach``: имя или ближайший, глубина, а без неё бокс + лидар). Дальше одна
 цель ``NavigateToPose`` с деревом ``follow_person.xml`` (``docker/main/config/nav2/behavior_trees``): путь к свежей цели
@@ -303,9 +303,13 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
 
     # ------------------------------------------------------------------ шаг слежения
 
+    def _wanted(self, sighting: ap.Sighting) -> bool:
+        """Кадр того, за кем едем: человек передней камеры (``follow_object`` - свой предмет)."""
+        return ap.is_person(sighting)
+
     def _candidates(self, feed, sightings: List[ap.Sighting], pose: MapPose) -> List[fl.Candidate]:
         """Точки людей в карте из новых кадров (глубина, иначе бокс + лидар)."""
-        people = [s for s in sightings if ap.is_person(s)]
+        people = [s for s in sightings if self._wanted(s)]
         robot, yaw = (pose.x, pose.y), pose.theta or 0.0
         candidates = []
         for sighting in people:
@@ -342,7 +346,7 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         Счётчики шага (``self._counts``) уходят в данные исхода: сколько кадров с людьми пришло, сколько точек
         посчитано, сколько совпало - по ним видно, почему слежение потеряло человека (стенд, журнал).
         """
-        sightings = [s for s in feed.drain() if ap.is_person(s)]
+        sightings = [s for s in feed.drain() if self._wanted(s)]
         counts = self._counts
         counts["frames"] += len(sightings)
         if not sightings:
