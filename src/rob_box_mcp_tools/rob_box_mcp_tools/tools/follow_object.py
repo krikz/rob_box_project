@@ -137,7 +137,8 @@ class FollowObjectTool(FollowPersonTool, MCPTool):
             return _with_target(refusal, target, **fields)
         found = self._find_object(target)
         if isinstance(found, MCPToolResult):
-            return found
+            # Предмет узнан - падежи и в отказе: «Не вижу мишку перед собой.» (фраза ядра по ``object_acc``).
+            return _with_target(found, target, **fields)
         pose, point, sighting = found
         feed = self._open_feed()
         try:

@@ -22,6 +22,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from rob_box_dialog import knowledge as kn
+from rob_box_dialog.respond import ActionResult, phrase_from_result
 from rob_box_mcp_tools import map_pose as mp
 from rob_box_mcp_tools.core import action_outcome as ao
 from rob_box_mcp_tools.core import approach as ap
@@ -301,6 +302,7 @@ def test_object_not_in_view_names_what_is_seen(follow, monkeypatch):
     res = tool.execute(what="мишку")
     assert res.data[kn.NAV_OUTCOME_FIELD] == follow.follow_object.OBJECT_NOT_IN_VIEW
     assert res.data["seen"] == ["person"] and res.data["object"] == "мишка" and tool.nav_client.goals == []
+    assert res.data[kn.FOLLOW_OBJECT_ACC_FIELD] == "мишку", "«Не вижу мишку перед собой.» - фраза ядра с падежом"
 
 
 @pytest.mark.unit
@@ -345,14 +347,45 @@ def test_tool_contract(follow, monkeypatch):
         ap.STOP_DISTANCE_M, ap.STOP_DISTANCE_MIN_M, ap.STOP_DISTANCE_MAX_M
     )
 
+
 @pytest.mark.unit
 def test_outcomes_and_cases_are_the_contract_with_the_dialog_core(follow):
     """Фразы исхода строит ядро диалога (``kn.FOLLOW_OBJECT_TOOL_PHRASES``) по видам отказа и падежам предмета, что
     кладёт тул: строки - те же."""
     module = follow.follow_object
-    assert (module.OBJECT_UNKNOWN, module.OBJECT_NOT_IN_VIEW) == (kn.FOLLOW_OBJECT_UNKNOWN, kn.FOLLOW_OBJECT_NOT_IN_VIEW)
+    assert (module.OBJECT_UNKNOWN, module.OBJECT_NOT_IN_VIEW) == (
+        kn.FOLLOW_OBJECT_UNKNOWN, kn.FOLLOW_OBJECT_NOT_IN_VIEW
+    )
     assert (module.OBJECT_INSTRUMENTAL_FIELD, module.OBJECT_ACCUSATIVE_FIELD) == (
         kn.FOLLOW_OBJECT_INS_FIELD, kn.FOLLOW_OBJECT_ACC_FIELD
     )
     assert kn.FOLLOW_OBJECT_TOOL == "follow_object" and kn.FOLLOW_OBJECT_ARG == "what"
     assert kn.FOLLOW_OBJECT_TOOL in kn.TOOL_PHRASES and kn.FOLLOW_OBJECT_TOOL in kn.LATE_SPOKEN_TOOLS
+    phrases = kn.FOLLOW_OBJECT_FAILED.keys
+    for kind in (*module.OBJECT_FAILURES, follow.follow.FOLLOW_LOST, kn.FOLLOW_TIMEOUT):
+        assert (kind, True) in phrases and (kind, False) in phrases, f"{kind}: фраза ядра с падежом и без"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("frames, sightings, said, phrase", [
+    ([], [_sighting(class_name="person")], "мишку", "Не вижу мишку перед собой."),
+    ([[_sighting(2.6, 0.0, stamp=100.25)]], [_sighting()], "мячом", "Потерял мяч из виду — стою."),
+], ids=["not_in_view", "lost"])
+def test_refusal_after_the_object_is_known_is_said_with_its_case(follow, monkeypatch, frames, sightings, said, phrase):
+    """Предмет узнан - падежи и в отказе: ядро говорит «Не вижу мишку перед собой.», а не «Не вижу этого предмета
+    перед собой.» (фраза без ``object_acc``)."""
+    tool, _publisher = _tool(follow, _Feed(frames), sightings, monkeypatch)
+    res = tool.execute(what=said)
+    assert res.success is False
+    told = phrase_from_result(ActionResult(
+        "turn-1", 0, "personality", "follow_object", kn.TOOL_CLASSES["follow_object"], "rejected",
+        res.data[kn.NAV_OUTCOME_FIELD], res.data,
+    ))
+    assert told is not None and told.text == phrase
+
+
+@pytest.mark.unit
+def test_registered_in_mcp_server():
+    """Тул на сервере - с тем же сеансом позы, что у подъезда и слежения за человеком."""
+    source = (_PKG / "mcp_server.py").read_text(encoding="utf-8")
+    assert "self.registry.register(FollowObjectTool(self, self.map_pose_source))" in source
