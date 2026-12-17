@@ -2261,6 +2261,9 @@ TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     FOLLOW_OBJECT_TOOL: FOLLOW_OBJECT_TOOL_PHRASES,
     # стоп (#3789): «Останавливаюсь.» / «Я и так стою.» по виду отмены, а не «Приехал.» класса
     STOP_TOOL: STOP_TOOL_PHRASES,
+    # поворот на месте (rob_box_project#6137): «Повернулся.» по данным исхода (``kind=turn``, тул #6138), а не
+    # «Приехал.» класса; езда вперёд-назад и отказы - ключи класса, как раньше
+    MOVE_DIRECTION_TOOL: MappingProxyType({"done": ByData(("kind",), {("turn",): "motion.turned"})}),
     "memory_save": MappingProxyType({"done": "memory.saved"}),
     # имя лицу (#4469): «Готово: лицо fff371fe теперь Кирилл.» - шаблон по данным владельца лиц (``id``, ``stored_name`` -
     # имя, прочитанное из базы после записи, ``previous_name``), а не слова модели
