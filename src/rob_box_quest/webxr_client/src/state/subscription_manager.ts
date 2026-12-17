@@ -95,6 +95,8 @@ export interface StreamView {
   silentSinceMs?: number | null;
   /** Консоль отказала в подписке: у потока нет источника (issue #5752). До нового соединения. */
   noSource?: boolean;
+  /** Поток нужен слою (глубина на экране-стене, #5785): подписан, хотя на пульте выключен. */
+  required?: boolean;
 }
 
 export interface SubscriptionsView {
@@ -112,6 +114,12 @@ export interface SubscriptionManagerOptions {
   mainVideoTopic: string;
   /** Служебные потоки: подписаны всегда, на пульте не показываются (см. шапку модуля). */
   serviceTopics?: readonly string[];
+  /**
+   * Слои поверх других экранов (глубина на экране-стене, #5785): в любом профиле выключены и подписываются, пока
+   * слой нужен (`setRequired`). Отдельной панели у них нет, поэтому «включён на пульте» значило бы тянуть поток
+   * с робота впустую. Руками на пульте включить можно, но сохранённая настройка «Своего» профиля их не включает.
+   */
+  layerTopics?: readonly string[];
   /** `null` — без персиста (тесты). */
   storage?: SubscriptionStorage | null;
   /** Вес нового замера в EMA (0..1]. */
@@ -252,6 +260,7 @@ export class SubscriptionManager {
   private readonly listeners = new Set<() => void>();
   private readonly mainVideoTopic: string;
   private readonly service: ReadonlySet<string>;
+  private readonly layers: ReadonlySet<string>;
   private readonly storage: SubscriptionStorage | null;
   private readonly alpha: number;
   private transport: SubscriptionTransport | null = null;
@@ -265,6 +274,7 @@ export class SubscriptionManager {
   constructor(opts: SubscriptionManagerOptions) {
     this.mainVideoTopic = opts.mainVideoTopic;
     this.service = new Set(opts.serviceTopics ?? []);
+    this.layers = new Set(opts.layerTopics ?? []);
     this.storage = opts.storage ?? null;
     this.alpha = opts.emaAlpha ?? 0.5;
     for (const t of opts.topics) this.addTopic(t);
@@ -301,7 +311,8 @@ export class SubscriptionManager {
           fps: m.fps,
           silentMs: m.silentMs,
           silentSinceMs: m.silentSinceMs,
-          noSource: this.noSource.has(topic)
+          noSource: this.noSource.has(topic),
+          required: this.required.has(topic)
         };
       });
     let totalKbps = 0;
@@ -503,10 +514,11 @@ export class SubscriptionManager {
     this.meters.set(topic, { bytes: 0, frames: 0, kbps: 0, fps: 0, silentMs: 0, silentSinceMs: null });
   }
 
-  /** Конфиг потока в профиле; служебный поток от профиля не зависит. */
+  /** Конфиг потока в профиле; служебный поток от профиля не зависит, слой выключен в любом профиле. */
   private configFor(profile: Exclude<ProfileId, "custom">, topic: string): StreamConfig {
     if (this.service.has(topic)) return { ...SERVICE_CONFIG };
-    return profileConfig(profile, topic, this.mainVideoTopic);
+    const config = profileConfig(profile, topic, this.mainVideoTopic);
+    return this.layers.has(topic) ? { ...config, enabled: false } : config;
   }
 
   private addVideoTopicAfter(topic: string, after: string | undefined): void {
@@ -619,7 +631,8 @@ export class SubscriptionManager {
     for (const t of this.order) {
       // Сохранённую настройку служебного потока не берём: раньше у него были
       // кнопки, и выключенный тогда статус остался бы выключенным навсегда.
-      const c = this.service.has(t) ? undefined : saved.custom[t];
+      // Слоя (глубина, #5785) — тоже: до него у глубины была своя панель, и «включено» тянуло бы поток зря.
+      const c = this.service.has(t) || this.layers.has(t) ? undefined : saved.custom[t];
       if (c) this.configs.set(t, c);
     }
   }

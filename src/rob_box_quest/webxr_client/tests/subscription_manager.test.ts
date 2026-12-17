@@ -830,3 +830,51 @@ describe("нет источника: «НЕТ ИСТОЧНИКА» (issue #5752)
     expect(m.view().streams.every((s) => s.topic !== "нет такого")).toBe(true);
   });
 });
+
+describe("слой: глубина только поверх экрана-стены, своей панели нет (#5785)", () => {
+  function makeLayered(storage: SubscriptionStorage | null = null): SubscriptionManager {
+    return new SubscriptionManager({
+      topics: TOPICS,
+      mainVideoTopic: "camera_rear",
+      layerTopics: ["camera_oak_depth"],
+      storage
+    });
+  }
+
+  it("в любом профиле слой выключен — с робота не тянется, пока галочка снята", () => {
+    const m = makeLayered();
+    for (const profile of ["lan", "internet", "minimum"] as const) {
+      m.applyProfile(profile);
+      expect(m.config("camera_oak_depth")?.enabled).toBe(false);
+    }
+    m.applyProfile("lan");
+    expect(m.config("camera_rear")?.enabled).toBe(true);
+    const t = new FakeTransport();
+    m.attach(t);
+    expect(t.calls.some((call) => call.includes("camera_oak_depth"))).toBe(false);
+  });
+
+  it("галочка «ГЛУБИНА» — подписка; снята — отписка; строка пульта знает, что поток нужен слою", () => {
+    const m = makeLayered();
+    const t = new FakeTransport();
+    m.attach(t);
+    t.calls = [];
+    m.setRequired("camera_oak_depth", true);
+    expect(t.calls).toEqual(["sub camera_oak_depth -"]);
+    expect(m.view().streams.find((s) => s.topic === "camera_oak_depth")).toMatchObject({ enabled: false, required: true });
+    m.setRequired("camera_oak_depth", false);
+    expect(t.calls).toEqual(["sub camera_oak_depth -", "unsub camera_oak_depth"]);
+    expect(m.view().streams.find((s) => s.topic === "camera_oak_depth")?.required).toBe(false);
+  });
+
+  it("сохранённый «Свой» профиль слой не включает: до #5785 у глубины была панель и «включено»", () => {
+    const storage = new MemStorage();
+    const before = make(storage);
+    before.setEnabled("camera_ceiling", false); // «Свой»: глубина в нём сохранилась включённой
+    expect(before.config("camera_oak_depth")?.enabled).toBe(true);
+    const after = makeLayered(storage);
+    expect(after.profile()).toBe("custom");
+    expect(after.config("camera_ceiling")?.enabled).toBe(false);
+    expect(after.config("camera_oak_depth")?.enabled).toBe(false);
+  });
+});

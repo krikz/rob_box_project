@@ -916,6 +916,8 @@ export function bootstrap(opts: BootstrapOptions): {
     topics: [...bridge.videoTopics(), ...NON_VIDEO_TOPICS],
     mainVideoTopic: MAIN_SCREEN_TOPIC,
     serviceTopics: SERVICE_TOPICS,
+    // Глубина — только слой экрана-стены (#5785): подписка, пока стоит галочка «ГЛУБИНА».
+    layerTopics: [DEPTH_OVERLAY_TOPIC],
     storage: browserStorage()
   });
   let videoLinkLost = false;
