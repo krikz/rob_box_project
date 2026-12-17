@@ -114,7 +114,7 @@ from rob_box_dialog_msgs.msg import Utterance as UtteranceMsg
 from rob_box_dialog_msgs.srv import DialogControl
 from rob_box_llm.provider import LLMSettings
 from rob_box_mcp_tools.voice_request import REQUEST_TOPIC as VOICE_REQUEST_TOPIC
-from rob_box_voice.core import alone_feed
+from rob_box_voice.core import alone_feed, long_speech_face
 from rob_box_voice.core.sound_answer import (
     ModeOutcome,
     SpeechAsClip,
@@ -652,6 +652,7 @@ class DialogNode(Node):
         # Окно ответа на остановке маршрута (#5756): без события stt_node отсеет короткий ответ сразу за словами
         # робота как их эхо. Кадр StopTalk кладёт и снимает вереница ядра.
         stop_talk.watch(self._session, self.announce_reply_window)
+        long_speech_face.watch(self, String)  # лицо «слушаю», пока человек рассказывает роботу длинное (#6125 шаг 5)
         self._scenes = SceneDirector(self._session, self._restore_voice, robot_default_voice())
         self._backlog = Backlog()
         self._speakers = UtteranceSpeakerRegistry()

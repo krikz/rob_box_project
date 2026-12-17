@@ -14,6 +14,9 @@
 
 Каждый кусок проходит те же ворота, что любая фраза (эхо-окно, срез слов робота перед вейком #5522): копится текст,
 который ушёл бы в диалог.
+
+Пока речь идёт, после каждого её куска с текстом в :data:`PARTIAL_TOPIC` уходит всё распознанное с её начала (шаг 5):
+по нему ``dialog_node`` показывает лицо «слушаю», если рассказ — роботу (``core.long_speech_face``).
 """
 
 from __future__ import annotations
@@ -34,6 +37,9 @@ PENDING_TIMEOUT_S = 45.0
 MARKS_KEPT = 128
 #: Как часто узел проверяет просроченные речи.
 TICK_S = 1.0
+#: Текст идущей длинной речи с её начала (``std_msgs/String``, JSON :func:`partial_payload`): после каждого куска,
+#: за которым речь продолжается. Читает ``dialog_node`` (``core.long_speech_face``, #6125 шаг 5).
+PARTIAL_TOPIC = "/voice/stt/partial"
 
 
 @dataclass(frozen=True)
@@ -45,6 +51,11 @@ class ChunkMark:
     phrase: str
     index: int
     final: bool
+
+
+def partial_payload(mark: ChunkMark, text: str) -> str:
+    """JSON темы :data:`PARTIAL_TOPIC`: id речи, номер куска, текст речи с её начала."""
+    return json.dumps({"phrase": mark.phrase, "index": mark.index, "text": text}, ensure_ascii=False)
 
 
 def parse_mark(data: str) -> Optional[ChunkMark]:
@@ -116,6 +127,17 @@ class SpeechChunks:
             del self._phrases[mark.phrase]
         return WHOLE, _joined(phrase)
 
+    def mark_of(self, chunk_id: str) -> Optional[ChunkMark]:
+        """Метка куска ``chunk_id``, не снимая её (снимает :meth:`take`); метки нет — ``None``."""
+        with self._lock:
+            return self._marks.get(chunk_id)
+
+    def so_far(self, phrase_id: str) -> str:
+        """Текст идущей речи ``phrase_id`` с её начала; речи нет или слов ещё не было — пусто."""
+        with self._lock:
+            phrase = self._phrases.get(phrase_id)
+            return _joined(phrase) if phrase is not None else ""
+
     def flush(self, phrase_id: str) -> Tuple[str, float]:
         """Отдать накопленное речи ``phrase_id`` (конец без звука): (текст, секунды); речи нет — ("", 0)."""
         with self._lock:
@@ -147,6 +169,8 @@ def watch(node: Any, string_type: Any) -> SpeechChunks:
     """Подписать ``stt_node`` на метки кусков (``std_msgs/String``) и таймер просроченных речей."""
     chunks = SpeechChunks()
     node._speech_chunks = chunks
+    partial_pub = node.create_publisher(string_type, PARTIAL_TOPIC, 10)
+    node._speech_partial = lambda data: partial_pub.publish(string_type(data=data))
     node.create_subscription(string_type, CHUNK_MARK_TOPIC, lambda msg: _on_mark(node, msg.data), 50)
     node.create_timer(TICK_S, lambda: _flush_expired(node))
     return chunks
@@ -160,13 +184,22 @@ def _chunks_of(node: Any) -> Optional[SpeechChunks]:
 def publish(node: Any, text: str, utterance_id: str, duration_s: float, provider: str) -> None:
     """Реплика ReSpeaker в диалог: кусок длинной речи ждёт её конца, последний отдаёт всю речь (#6125)."""
     chunks = _chunks_of(node)
+    mark = None if chunks is None else chunks.mark_of(utterance_id)
     verdict, whole = (SOLO, text) if chunks is None else chunks.take(utterance_id, text, duration_s)
     if verdict == HOLD:
         node.get_logger().info(f"🧵 [#6125] кусок речи принят, речь продолжается — жду конец ({len(text)} знаков)")
+        _send_partial(node, mark, chunks)
         return
     if verdict == WHOLE:
         node.get_logger().info(f"🧵 [#6125] речь из нескольких кусков — одной репликой ({len(whole)} знаков)")
     node.publish_result(whole, utterance_id=utterance_id, duration_s=duration_s, provider=provider)
+
+
+def _send_partial(node: Any, mark: Optional[ChunkMark], chunks: SpeechChunks) -> None:
+    """Текст идущей речи с её начала — в :data:`PARTIAL_TOPIC`; у узла из тестов темы нет — молчим."""
+    send = getattr(node, "_speech_partial", None)
+    if send is not None and mark is not None:
+        send(partial_payload(mark, chunks.so_far(mark.phrase)))
 
 
 def rejected(node: Any, text: str, source: str, duration: float, admission: Any) -> None:
