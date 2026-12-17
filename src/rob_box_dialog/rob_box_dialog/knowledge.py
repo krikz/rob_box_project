@@ -2949,7 +2949,7 @@ PHRASE_KEYS: Tuple[str, ...] = (
     *(f"{channel}.volume.{intent}" for channel in ("music", "voice") for intent in VOLUME_INTENTS),
     "music.volume_fail", "voice.volume_fail",
     # встреча лицом и стартовая фраза (перенос v1)
-    "meeting.long_absence", *(f"meeting.tod.{part}" for part in ("morning", "day", "evening", "night")),
+    "meeting.long_absence", "meeting.hello", *(f"meeting.tod.{part}" for part in ("morning", "day", "evening", "night")),
     # исход по результату тула: «говори нормально», отказ без регулировки (причина тула
     # ``speed_unsupported``/``pitch_unsupported``), звукоподражание
     PROSODY_NORMAL_PHRASE, "local.rejected.speed_unsupported", "local.rejected.pitch_unsupported",
@@ -3433,6 +3433,12 @@ GREETING_REPLY_MAX_WORDS = 6
 #: Встреча лицом (``rob_box_dialog.meeting``, перенос v1): знакомого по имени, которого не видели столько, робот
 #: приветствует сам — исключение Шифу 21.10 из В12′ («приветствие после 20 ч»). Ниже — тот же день, молчим.
 MEETING_LONG_ABSENCE_S = 20 * 3600.0
+#: Файл памяти встреч (``meeting.MeetingGreeter(seen_file=...)``) хранит столько самых свежих лиц: в базе лиц
+#: десятки людей, незнакомцы тоже отмечаются виденными — им имя могут дать позже.
+MEETING_SEEN_MAX_PEOPLE = 256
+#: День робота начинается в этот час местного времени (как утро ``meeting.time_of_day_greeting``): первая встреча
+#: знакомого в новом дне — повод поздороваться без слов о разлуке, даже если не видели меньше 20 ч (вечер → утро).
+MEETING_DAY_START_HOUR = 5
 #: Кадры, при которых робот сам не заговаривает (ни приветствие встречи, ни стартовая фраза): тишина «замолчи» и
 #: оператор держит личность — в v1 оба были состоянием SILENCED автомата диалога.
 UNPROMPTED_QUIET_SCENES: Tuple[str, ...] = ("Silence", "OperatorHold")

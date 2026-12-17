@@ -76,8 +76,10 @@ def turn_busy(node: Any) -> bool:
 
 def subscribe_meeting(node: Any) -> bool:
     """Подписка на ``/vision/hailo/events`` — источник Встречи и журнал лиц в кадре (``FaceSightings``). Импорт
-    сообщения защищён, как в v1: без лицевых сообщений в образе диалог работает, робот просто не здоровается первым."""
-    node._meeting_greeter = MeetingGreeter()
+    сообщения защищён, как в v1: без лицевых сообщений в образе диалог работает, робот просто не здоровается первым.
+    Память «когда видели» — файл параметра ``meeting_seen_file`` (на роботе в томе ``/data``): без него каждый
+    перезапуск ``voice-assistant`` давал знакомому «Сколько лет, сколько зим»."""
+    node._meeting_greeter = MeetingGreeter(seen_file=str(node.get_parameter("meeting_seen_file").value or ""))
     node._faces = FaceSightings()
     try:
         from rob_box_perception_msgs.msg import VisionEvent  # noqa: PLC0415
