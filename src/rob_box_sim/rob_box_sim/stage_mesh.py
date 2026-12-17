@@ -343,7 +343,7 @@ def _torso(mesh, outfit, drop):
     )
 
 
-def _leg(mesh, outfit, sign, sits):
+def _leg(mesh, outfit, sign, sits, thigh=None):
     # Бедро в положении сидя идёт от колена к тазу. Стопы остаются на полу.
     x = 349 if sits else -12
     y = 93 * sign
@@ -382,6 +382,10 @@ def _leg(mesh, outfit, sign, sits):
             math.pi / 2,
         )
     else:
+        if thigh is not None:
+            _garment(mesh, outfit, shin + [(x, y, 526, 45, 50, u, 344, 10)])
+            shin = [(x, y, 458, 52, 50, u, 355, 10), shin[-1]]
+            mesh = thigh
         _garment(
             mesh,
             outfit,
@@ -526,3 +530,21 @@ def write_assets(world: Path, folder: Path, figures, seat_drop: float) -> None:
     for outfit, sits in sorted({(f.look, f.sits) for f in figures}):
         drop_mm = round(seat_drop * 1000) if sits else 0
         _body(outfit, sits, drop_mm).save(folder / f"{body_name(outfit, sits)}.obj")
+
+
+def walking_parts(folder: Path, figure):
+    """Отдельные OBJ с общей системой координат. Плечо, таз и колено вращает Recess."""
+
+    def clothes():
+        return _Mesh("clothes", 1536, 1024)
+
+    torso = clothes()
+    _torso(torso, figure.look, 0)
+    torso.save(folder / f"{figure.name}_torso.obj")
+    for side, sign in (("l", 1), ("r", -1)):
+        arm, hand, shin, thigh = clothes(), _Portrait(figure.portrait), clothes(), clothes()
+        _arm(arm, figure.look, sign, 0)
+        _hand(hand, sign, False)
+        _leg(shin, figure.look, sign, False, thigh)
+        for part, mesh in (("arm", arm), ("hand", hand), ("shin", shin), ("thigh", thigh)):
+            mesh.save(folder / f"{figure.name}_{part}_{side}.obj")

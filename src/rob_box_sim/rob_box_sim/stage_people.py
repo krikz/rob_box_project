@@ -11,6 +11,7 @@
     python3 -m rob_box_sim.stage_people --world src/rob_box_sim/worlds/building.sdf \
         --out src/rob_box_sim/worlds/local/building_people.sdf --list people.json
 
+Флаг ``--recess`` включает перемену. Пять студентов ходят между аудиториями, столовой и библиотекой.
 Флаг ``--interior`` оформляет этаж для камеры, сохраняя физику и контур стен и мебели на высоте лидара.
 Флаг ``--new-year`` включает этот интерьер с ёлкой в холле и украшениями во всех комнатах.
 Флаг ``--ceiling-tags`` включает интерьер с AprilTag, раскладка рядом с миром в ``<имя>.tags.json``.
@@ -597,6 +598,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--interior", action="store_true", help="оформить помещения учебного корпуса для камеры")
     parser.add_argument("--new-year", action="store_true", help="новогоднее оформление этажа (включает --interior)")
     parser.add_argument("--ceiling-tags", action="store_true", help="AprilTag и <имя>.tags.json (включает --interior)")
+    parser.add_argument("--recess", action="store_true", help="перемена: пять студентов идут из 101/102")
     args = parser.parse_args(argv)
     if args.out.resolve() == args.world.resolve():
         raise SystemExit("--out совпадает с --world: исходный мир не переписываем")
@@ -604,13 +606,23 @@ def main(argv: Optional[list[str]] = None) -> int:
     if layout and layout.resolve() in {p.resolve() for p in (args.world, args.out, args.list) if p}:
         parser.error("файл раскладки .tags.json совпадает с другим файлом")
     figures = default_figures(args.close_up)
-    text = overlay(args.world.read_text(encoding="utf-8"), figures)
+    source = args.world.read_text(encoding="utf-8")
+    if args.recess:
+        from rob_box_sim import recess
+
+        figures = recess.standing(figures)
+        stationary = [f for f in figures if f.name not in recess.TRIPS]
+    else:
+        stationary = figures
+    text = overlay(source, stationary)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     if args.interior or args.new_year or args.ceiling_tags:
         text = stage_interior.decorate(
-            text, args.world.parent / "interior", args.out, figures, new_year=args.new_year, tag_layout=layout
+            text, args.world.parent / "interior", args.out, stationary, new_year=args.new_year, tag_layout=layout
         )
     stage_mesh.write_assets(args.world, args.out.parent / "people", figures, REFERENCE_HEIGHT - SIT_TOP)
+    if args.recess:
+        text = recess.populate(text, figures, args.out.parent / "people")
     args.out.write_bytes(text.encode("utf-8"))
     if args.list is not None:
         args.list.parent.mkdir(parents=True, exist_ok=True)
