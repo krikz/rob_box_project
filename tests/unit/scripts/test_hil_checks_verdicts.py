@@ -772,6 +772,18 @@ def test_move_ahead_pass():
     assert "1.000 м" in v.line()
 
 
+def test_move_ahead_pass_with_a_drive_on_heading_step():
+    """#6137: «вперёд на метр» - шаг действием behavior_server, строки цели NavigateToPose нет."""
+    rows = [
+        dk(0.0, "[INFO] [1.0] [dialog_node]: 📤 Отправлен запрос a1b2c3d4: move_direction"),
+        dk(7.0, "[INFO] [1.0] [mcp_server]: #6137 [drive_on_heading] итог: succeeded за 6.81 с"),
+        dk(7.1, "[INFO] [1.0] [mcp_server]: ✅ Инструмент move_direction выполнен успешно"),
+    ]
+    v = vd.v_move_ahead(vd.parse_docker(rows), vd.parse_probe(_tracks(1.80, 0.06, 2.81, 0.06)))
+    assert v.status == vd.PASS, v.line()
+    assert "drive_on_heading" in v.line() and "1.010 м" in v.line()
+
+
 def test_move_ahead_not_triggered_when_tool_silent():
     voice = vd.parse_docker([dk(0.0, "[INFO] [1.0] [dialog_node]: tier1 kind=stop_all")])
     probe = vd.parse_probe(_tracks(1.80, 0.06, 2.80, 0.06))

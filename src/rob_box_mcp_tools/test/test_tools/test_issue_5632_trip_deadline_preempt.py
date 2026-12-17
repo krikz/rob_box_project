@@ -639,7 +639,8 @@ def test_move_direction_keeps_its_fixed_deadline_but_can_be_preempted(nav, monke
     calls = _recorded_send(nav, monkeypatch)
     tool = nav.MoveDirectionTool(MagicMock(), pose_source=lambda: nav.MapPose("ok", "map", x=0.0, y=0.0, theta=0.0))
     tool.twist_locks = types.SimpleNamespace(block=lambda: None)
-    assert tool.execute("вперёд", 1.0).success
+    # #6137: шаг до 1,5 м идёт действием behavior_server; цель NavigateToPose у move_direction - длинный проезд.
+    assert tool.execute("вперёд", 3.0).success
     assert calls[0]["timeout"] == 60.0 and "ceiling" not in calls[0]
     assert calls[0]["watch"] is tool.goal_watch
 
