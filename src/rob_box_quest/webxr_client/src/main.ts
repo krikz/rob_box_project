@@ -757,8 +757,14 @@ export function bootstrap(opts: BootstrapOptions): {
       else subscribeDetections();
     }
     journal.note(standby ? "ожидание: оператор не смотрит 15 с — потоки сняты" : "оператор вернулся — потоки возвращены");
+    // #6086: связь оборвалась, пока шлем спал, — входим сразу, а не после паузы до 30 с.
+    if (!standby) conn?.retryNow("оператор вернулся");
   };
   document.addEventListener("visibilitychange", syncPresence);
+  const onOnline = (): void => {
+    conn?.retryNow("сеть вернулась");
+  };
+  window.addEventListener("online", onOnline);
   // issue #5735: устаревшая страница перезагружается сама — только пока оператор не смотрит, связь есть и стик не
   // взведён, и только убедившись, что консоль уже отдаёт новую сборку (state/stale_reload.ts). Сверка идёт по тику:
   // и WELCOME новой консоли, и вход в ожидание, и снятие взвода она увидит не позже чем через секунду.
@@ -2675,6 +2681,7 @@ export function bootstrap(opts: BootstrapOptions): {
       window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onDocumentVisibility);
       document.removeEventListener("visibilitychange", syncPresence);
+      window.removeEventListener("online", onOnline);
       journal.flush();
       clearInterval(tarsActivityTicker);
       clearApplyTimeout();
