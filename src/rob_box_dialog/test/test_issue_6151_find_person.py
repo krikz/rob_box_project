@@ -235,6 +235,32 @@ def test_with_the_tool_visible_find_offers_only_the_search_without_a_motion_verb
     assert FIND not in other
 
 
+def _chat():
+    return SessionSnapshot(agent="telegram", session_id="t", epoch=0, started_at=0.0, owners=OWNERS)
+
+
+@pytest.mark.parametrize("snap, agent, text, group", [
+    (_chat(), "telegram", "найди похожих на 71cda108", kn.FACES_GROUP),
+    (_chat(), "telegram", "найди дубли", kn.FACES_GROUP),
+    (_snap(), "personality", "найди трек про енота", "music"),
+], ids=["similar_faces", "duplicates", "track"])
+def test_find_with_words_of_a_group_does_not_push_the_group_out_of_the_slice(search_visible, snap, agent, text, group):
+    """«Найди похожих» у чата (лица) и «найди трек» (музыка) - глагол поиска, но не поиск человека: поиск впереди
+    вытеснял из среза последний тул группы (каталог робота 17.12.2026: склейка лиц ``merge_people``). Тул поиска -
+    после групп, если влезает."""
+    offered = [tool.name for tool in available_tools(snap, None, agent, text)]
+    allowed = set(tools_view.tools_for(tools_view.agent_spec(agent), OWNERS))
+    members = [name for name in kn.TOOL_GROUPS[group].tools if name in allowed]
+    assert members and set(members) <= set(offered), "группа в срезе целиком"
+    if FIND in offered:
+        assert offered.index(FIND) > max(offered.index(name) for name in members), "поиск - после группы"
+
+
+def test_find_without_words_of_a_group_still_stands_before_the_groups(search_visible):
+    offered = [tool.name for tool in available_tools(_snap(), text="Робот, поищи Петра Сергеевича")]
+    assert offered.index(FIND) == len(kn.TOOLS_ALWAYS)
+
+
 def test_find_maxim_promises_at_once_and_says_the_end_when_it_happens(search_visible):
     async def scenario():
         ports = Ports([_answer(MAXIM)], {FIND: ("rejected", NOT_FOUND)}, held=(FIND,))

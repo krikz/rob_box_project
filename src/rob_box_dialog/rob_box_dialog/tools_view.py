@@ -281,8 +281,9 @@ def follow_named(text: str) -> bool:
 def find_named(text: str) -> bool:
     """Просил ли человек найти кого-то (rob_box_project#6151): глагол поиска точной формой ``knowledge.FIND_FORMS``
     («найди Максима», «поищи Петра Сергеевича»). По нему срез ставит поиск знакомого перед группами, как глагол
-    движения - тулы движения (:func:`available_tools`). «Найди трек» сюда тоже попадёт - лишний тул в срезе не
-    страшен; «где Маша?» - нет: «где туалет?» открыл бы поиск человека на вопрос о месте."""
+    движения - тулы движения (:func:`available_tools`). «Найди трек» и «найди похожих» сюда тоже попадут - тогда поиск
+    встаёт после групп, которые назвали слова (:func:`_motion_opened`); «где Маша?» - нет: «где туалет?» открыл бы
+    поиск человека на вопрос о месте."""
     return has_form(text or "", kn.FIND_FORMS)
 
 
@@ -393,13 +394,19 @@ def _driven(drive: bool, follow: bool = False) -> Tuple[str, ...]:
     return group + ((kn.FOLLOW_OBJECT_TOOL,) if follow else ())
 
 
-def _motion_opened(text: str, moving: bool) -> Tuple[bool, Tuple[str, ...]]:
-    """Открыла ли реплика движение и какие тулы движения встают перед группами (:func:`available_tools`): глагол
-    движения или поправка идущей поездки (``drive``) - тулы движения своей группы (:func:`_driven`); просьба найти
-    человека (:func:`find_named`) - поиск знакомого ``knowledge.FIND_TOOL``, и без глагола движения."""
+def _motion_opened(text: str, moving: bool) -> Tuple[bool, Tuple[str, ...], Tuple[str, ...]]:
+    """Открыла ли реплика движение и какие тулы движения встают перед группами и после них (:func:`available_tools`):
+    глагол движения или поправка идущей поездки (``drive``) - тулы движения своей группы (:func:`_driven`) перед
+    группами; просьба найти человека (:func:`find_named`) - поиск знакомого ``knowledge.FIND_TOOL``, и без глагола
+    движения: перед группами, если слова реплики групп не назвали («найди Максима»), иначе после них. «Найди похожих
+    на …» (группа лиц чата) и «найди трек» (музыка) - не поиск человека: поиск впереди вытеснял из среза последний тул
+    группы (``TOOLS_VISIBLE_MAX``; склейку лиц ``merge_people`` у чата, тесты каталога робота 17.12.2026)."""
     drive = motion_named(text) or (moving and trip_amended(text))
+    head = _driven(drive, follow_named(text))
     find = (kn.FIND_TOOL,) if find_named(text) else ()
-    return drive, _driven(drive, follow_named(text)) + find
+    if find and _named(text, "stems"):
+        return drive, head, find
+    return drive, head + find, ()
 
 
 def _handoff(agent: str) -> Tuple[str, ...]:
@@ -424,17 +431,18 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     же, только по просьбе ехать следом (:func:`follow_named`, rob_box_project#6036). В пути поправка поездки без
     глагола («не с патрулём, а троллить», «лучше в 208» - :func:`trip_amended`) открывает тулы движения так же, как
     глагол (rob_box_project#6052). Просьба найти человека («найди Максима», :func:`find_named`) ставит туда же поиск
-    знакомого ``knowledge.FIND_TOOL`` - без глагола движения, только его (rob_box_project#6151).
+    знакомого ``knowledge.FIND_TOOL`` - без глагола движения, только его (rob_box_project#6151); если слова назвали
+    группу («найди похожих», «найди трек») - после групп.
     """
     if snapshot.top("Silence") is not None or (caps is not None and not getattr(caps, "tools", True)):
         return ()
     allowed = set(tools_for(agent_spec(agent), snapshot.owners)) | set(kn.SPEECH_CHANNEL_TOOLS)
     names: List[str] = []
-    drive, driven = _motion_opened(text, moving)
+    drive, driven, after = _motion_opened(text, moving)
     grouped = tuple(t for g in groups_for(snapshot, text, carry, asked, agent) for t in kn.TOOL_GROUPS[g].tools)
     on_the_way = (kn.STOP_TOOL,) if moving else ()
-    for name in kn.TOOLS_ALWAYS + on_the_way + driven + kn.ALOUD_TOOLS + _handoff(agent) + grouped:
-        if name in kn.MOTION_TOOLS and not drive and name not in driven:
+    for name in kn.TOOLS_ALWAYS + on_the_way + driven + kn.ALOUD_TOOLS + _handoff(agent) + grouped + after:
+        if name in kn.MOTION_TOOLS and not drive and name not in driven + after:
             continue
         if name in allowed and name not in names and len(names) < kn.TOOLS_VISIBLE_MAX:
             names.append(name)
