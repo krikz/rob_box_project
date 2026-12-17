@@ -40,7 +40,11 @@ check_container_status.sh.
   * строки «Нода упала: /…» в этом окне — переход, не critical: ноду пересоздала эта
     выкатка в соседнем контейнере (17.12.2026: health_monitor в `perception` на Main Pi
     увидел, как `stt_node` на Sound Pi пропал на минуту). Настоящее падение ноды видно в
-    журнале и статусе её собственного контейнера. В отчёте — блок DEPLOY TRANSIENT.
+    журнале и статусе её собственного контейнера. В отчёте — блок DEPLOY TRANSIENT;
+  * сводка health_monitor («--- Recent Errors ---») каждый период печатает последние ошибки
+    заново, с возрастом «(Ns ago)». Возраст больше окна выкатки — событие было до выкатки:
+    блок BEFORE DEPLOY, без счётчиков (17.12.2026, выкатка №47: «proximity_guard (1369s ago):
+    нет свежих скана…» — с конца стенда HIL, за 19 минут до выкатки).
 
 Окружение: PI_HOST, PI_USER, PI_PASSWORD, PI_COMPOSE_DIR, PI_SSH_OPTS, SCOPE
 (main|vision|sound), ENVIRONMENT, FINDINGS_FILE, LOGS_FILE (по умолчанию
@@ -57,7 +61,7 @@ import re
 import shlex
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -76,6 +80,11 @@ REPORT_LINE_MARK = " …[обрезано, {n} символов]"
 # У не пересозданного выкаткой контейнера в окне выкатки это переход (#6130).
 NODE_DOWN_RE = re.compile(r"нода упала: /", re.IGNORECASE)
 DEPLOY_TRANSIENT_LINES_LIMIT = 5
+# Возраст события в сводке health_monitor: «[ERROR] proximity_guard (1369s ago): …».
+AGE_RE = re.compile(r"\((\d+)s ago\)")
+# Запас к окну, секунды: сводку печатают раз в период, возраст в ней округлён.
+AGE_MARGIN_SEC = 30
+BEFORE_DEPLOY_LINES_LIMIT = 5
 
 _DEDUP_PATH = Path(__file__).resolve().parent / "deployment_issue_dedup.py"
 _spec = importlib.util.spec_from_file_location("deployment_issue_dedup", _DEDUP_PATH)
@@ -251,10 +260,30 @@ def split_deploy_transients(logs: str) -> tuple[str, list[str]]:
     return "\n".join(kept), transient
 
 
+def split_before_window(logs: str, window_seconds: float) -> tuple[str, list[str]]:
+    """Строки сводки о событиях старше окна — отдельно: у не пересозданного контейнера это до выкатки (#6130)."""
+    kept: list[str] = []
+    before: list[str] = []
+    for line in logs.splitlines():
+        match = AGE_RE.search(line)
+        (before if match and int(match.group(1)) > window_seconds else kept).append(line)
+    return "\n".join(kept), before
+
+
 def check_logs(
-    run: RemoteRunner, *, scope: str, environment: str, compose_dir: str, deploy_started_at: str | None = None
+    run: RemoteRunner,
+    *,
+    scope: str,
+    environment: str,
+    compose_dir: str,
+    deploy_started_at: str | None = None,
+    now: Callable[[], datetime] | None = None,
 ) -> dict:
-    """Чистая часть: возвращает {critical, warning, report, findings}."""
+    """Чистая часть: возвращает {critical, warning, report, findings}.
+
+    ``now`` — часы раннера (тесты подставляют свои); по ним же записан DEPLOY_STARTED_AT.
+    """
+    clock = now or (lambda: datetime.now(timezone.utc))
     critical_count = warning_count = 0
     report: list[str] = []
     findings: list[dict] = []
@@ -264,6 +293,7 @@ def check_logs(
     # собственной строки ноды, а она лежит в дампе контейнера proximity-guard.
     dumps = []
     transients: dict[str, list[str]] = {}
+    before_deploy: dict[str, list[str]] = {}
     for container in list_containers(run, compose_dir):
         start = inspect_start(run, container)
         since = start[0] if start else None
@@ -274,6 +304,11 @@ def check_logs(
         logs_start, logs_end = fetch_logs(run, container, since=since)
         logs = f"{logs_start}\n{SEPARATOR}\n{logs_end}"
         if kept:
+            # Строка напечатана до чтения журнала: возраст больше «сейчас − начало выкатки» — событие до выкатки.
+            window_start = _parse_started_at(since)
+            window = (clock() - window_start).total_seconds() + AGE_MARGIN_SEC if window_start else float("inf")
+            logs, before_deploy[container] = split_before_window(logs, window)
+            logs_start, _ = split_before_window(logs_start, window)
             logs, transients[container] = split_deploy_transients(logs)
             logs_start, _ = split_deploy_transients(logs_start)
         dumps.append((container, start, since, logs_start, logs))
@@ -281,6 +316,16 @@ def check_logs(
     for container, start, since, logs_start, logs in dumps:
         print(f"Checking logs for: {container}")
         siblings = "\n".join(other_logs for other, _start, _since, _head, other_logs in dumps if other != container)
+        before = list(dict.fromkeys(line.strip() for line in before_deploy.get(container, []) if line.strip()))
+        if before:
+            print(f"  ⏮ {container}: не пересоздавался; в сводке health_monitor события до выкатки ({len(before)})")
+            report.append(
+                f"=== {container} BEFORE DEPLOY (не пересоздавался; событие старше окна выкатки, since {since}) ==="
+            )
+            report.extend(_clip_report(before[:BEFORE_DEPLOY_LINES_LIMIT]))
+            if len(before) > BEFORE_DEPLOY_LINES_LIMIT:
+                report.append(f"... ещё {len(before) - BEFORE_DEPLOY_LINES_LIMIT} строк")
+            report.append("")
         transient = list(dict.fromkeys(line.strip() for line in transients.get(container, []) if line.strip()))
         if transient:
             print(f"  ↻ {container}: не пересоздавался; «Нода упала» в окне выкатки — переход ({len(transient)})")
