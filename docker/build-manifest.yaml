@@ -265,8 +265,8 @@ pis:
         # под linux/amd64 его собирает scripts/ci/build_site_image.py (`build.py service quest
         # --platform linux/amd64`), стек площадки берёт тег из site.env. Сборка робота (arm64)
         # quest не собирает (site_only): 17.12.2026 это был самый долгий шаг Sound — 287 с.
-        # Пина в .image-versions.* нет: коммит образа площадки — тег образа робота
-        # (VOICE_ASSISTANT_TAG), см. build_site_image.py.
+        # Пина в .image-versions.* нет: коммит образа площадки — `--tag dev-<коммит>`, без него —
+        # последний коммит ветки (см. build_site_image.py).
         site_only: true
         image_versions: false
 
