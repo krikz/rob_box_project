@@ -258,6 +258,8 @@ export class SubscriptionManager {
   private lastTickMs: number | null = null;
   /** Оператор не смотрит: подписаны только служебные потоки (issue #5718). */
   private standby = false;
+  /** Потоки, нужные слою поверх другой панели независимо от пульта (наложение глубины, #5785). */
+  private readonly required = new Set<string>();
 
   constructor(opts: SubscriptionManagerOptions) {
     this.mainVideoTopic = opts.mainVideoTopic;
@@ -386,6 +388,19 @@ export class SubscriptionManager {
       lastVideo = t;
     }
     if (changed) this.commit();
+  }
+
+  /**
+   * Поток нужен слою поверх другой панели (глубина на экране-стене, #5785), даже если на пульте «ПОТОКИ» он
+   * выключен: подписан с частотой и шириной из пульта, пока нужен. Ожидание (#5718) его всё равно снимает; настройки
+   * пульта не меняются и не сохраняются.
+   */
+  setRequired(topic: string, required: boolean): void {
+    if (!this.configs.has(topic) || this.required.has(topic) === required) return;
+    if (required) this.required.add(topic);
+    else this.required.delete(topic);
+    this.sync();
+    this.emit();
   }
 
   /**
@@ -526,10 +541,10 @@ export class SubscriptionManager {
     this.emit();
   }
 
-  /** Нужна ли подписка прямо сейчас: поток включён на пульте и не снят ожиданием. */
+  /** Нужна ли подписка прямо сейчас: поток включён на пульте (или нужен слою) и не снят ожиданием. */
   private wanted(topic: string): boolean {
     const c = this.configs.get(topic);
-    if (!c || !c.enabled) return false;
+    if (!c || !(c.enabled || this.required.has(topic))) return false;
     return !this.standby || this.service.has(topic);
   }
 
