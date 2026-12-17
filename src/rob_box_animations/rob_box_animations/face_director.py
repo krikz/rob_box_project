@@ -39,7 +39,7 @@ from .face.face import Frame, tint_of
 from .face.scene import FaceContext, Scene
 from .face.sides import sides_frame
 from .face.states import SCENES, resolve
-from .face_vibe import ACCESSORY, ASK, accessory_of, worn
+from .face_vibe import ACCESSORY, ASK, VIBE_SLOT, accessory_of, animation_of, held_animation, worn
 from .outside import BatteryWatch, DriveTracker, calendar_rear, calendar_scene
 
 #: A requested emotion while the robot speaks becomes the tone of the talking
@@ -335,14 +335,18 @@ class FaceDirector:
 
         An accessory ask («надень очки» → ``eyes=shades``, «сними» → ``eyes=open``) is a strong push of the vibe
         ball, not a 30 s scene: the accessory then stays for the ball's curve (minutes), and a take-off drops it
-        at once. The overlay itself still expires by ``FACE_SCENE_MAX_S``.
+        at once. The overlay itself still expires by ``FACE_SCENE_MAX_S``. An animation ask («гипножабу на постоянку» →
+        ``vibe=hypnotoad``, #6099) is the same strong push: the animation then runs as the idle face for the ball's
+        curve; ``vibe=off`` drops it at once.
         """
         seconds = min(max(float(seconds), 0.0), FACE_SCENE_MAX_S)
         slots = self._feedback(slots, now)
         asked = self._ask_accessory(slots, now)
+        self._ask_animation(slots, now)
         # Аксессуар живёт на шаре. Сцена LLM с тем же слотом глаз перекрыла бы и «сними», и минуты после 30 с.
+        # Слот vibe — просьба шару, не рисунок: оверлеем не показывается.
         # Пустая сцена (нет слотов) — по-прежнему оверлей: её ждут тесты DSL как «сцену покоя».
-        shown = {k: v for k, v in slots.items() if not (asked and k == ACCESSORY)}
+        shown = {k: v for k, v in slots.items() if not (asked and k == ACCESSORY) and k != VIBE_SLOT}
         self._overlay = (shown, now + seconds) if shown or not slots else None
         self._replay = True                 # a new scene replays from its start (a wink, the sunglasses drop)
         if slots.get('rear'):
@@ -370,11 +374,13 @@ class FaceDirector:
 
     def note_praise(self, now: float) -> None:
         """Похвала — структурный факт, не разбор текста. Толчок разогрева, один раз за приход."""
-        self.vibe.hint('fire', now, self._feedback_at)
+        if not self._ask_holds(now):
+            self.vibe.hint('fire', now, self._feedback_at)
 
     def note_blame(self, now: float) -> None:
         """Ругань — структурный факт. Толчок сбоя, один раз за приход."""
-        self.vibe.hint('glitch', now, self._feedback_at)
+        if not self._ask_holds(now):
+            self.vibe.hint('glitch', now, self._feedback_at)
 
     def set_silenced(self, silenced: bool) -> bool:
         """Silence scene is on the session stack (#3984): the face is the taped mouth until it ends; entering it takes
@@ -452,12 +458,18 @@ class FaceDirector:
             name, bpm, beats = music
             ctx = FaceContext(bpm=bpm, beat_phase=beats, rear_theme=rear)
         else:
-            accessory = self._vibe_accessory(gaze, rear, now)
+            accessory = self._vibe_accessory(gaze, rear, now) or self._vibe_animation(gaze, rear, now)
             if accessory is not None:
                 return accessory
             ctx = FaceContext(gaze_deg=gaze, rear_theme=rear)
             name = self._idle(now)
         return name, self._with_vibe(ctx, now)
+
+    def _vibe_animation(self, gaze: Optional[float], rear: str, now: float) -> Optional[Tuple[str, FaceContext]]:
+        """Анимация, которую шар держит вайбом (#6099), — сцена покоя, пока шар не вернётся к нейтрали."""
+        held = held_animation(self.vibe.at(now))
+        scene = resolve(held, self.mouth_design, self.thinking_design) if held else None
+        return (scene, FaceContext(gaze_deg=gaze, rear_theme=rear)) if scene else None
 
     def _vibe_accessory(self, gaze: Optional[float], rear: str, now: float) -> Optional[Tuple[str, FaceContext]]:
         """Аксессуар шара — своя сцена DSL. Палитра и темп сцену не подменяют: их кладёт ``_with_vibe``."""
@@ -482,10 +494,17 @@ class FaceDirector:
     def _vibe_fact(self, kind: str, style: str, now: float) -> None:
         """Один толчок на приход факта. Повтор того же факта шар не дёргает (кадр музыки — не новое событие)."""
         self._now = now
-        if self._vibe_facts.get(kind) == style:
+        if self._vibe_facts.get(kind) == style or self._ask_holds(now):
             return
         self._vibe_facts[kind] = style
         self.vibe.push(style, VIBE_HINT_STRENGTH, now)
+
+    def _ask_holds(self, now: float) -> bool:
+        """Явная просьба (очки, анимация вайбом) ещё держит шар: подсказки окружения её не перебивают — просьба
+        сильнее подсказки. Факт, пропущенный так, не запоминается: следующий снимок толкнёт, когда просьба отпустит."""
+        asked = self._vibe_facts.get('ask')
+        vibe = self.vibe.at(now)
+        return bool(asked) and asked != NEUTRAL and vibe.style == asked and not vibe.neutral()
 
     def _ask_accessory(self, slots: Mapping[str, str], now: float) -> bool:
         """Явная просьба про аксессуар — сильный толчок. Снять — стиль домой, слот уходит сразу.
@@ -498,6 +517,16 @@ class FaceDirector:
         self._now = now
         self._vibe_facts['ask'] = asked
         self.vibe.push(NEUTRAL if asked == NEUTRAL else asked, ASK, now)
+        return True
+
+    def _ask_animation(self, slots: Mapping[str, str], now: float) -> bool:
+        """«Гипножабу на постоянку» (слот ``vibe``) — сильный толчок шара к анимации; ``off`` — домой, сразу."""
+        asked = animation_of(slots, holding=held_animation(self.vibe.at(now)) is not None)
+        if asked is None:
+            return False
+        self._now = now
+        self._vibe_facts['ask'] = asked
+        self.vibe.push(asked, ASK, now)
         return True
 
     def _dsl_context(self, slots: Mapping[str, str], gaze: Optional[float], rear: str, now: float) -> FaceContext:

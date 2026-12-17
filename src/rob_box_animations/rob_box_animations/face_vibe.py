@@ -5,12 +5,15 @@
 
 Одна таблица, одно место. Стиль вне таблицы — не вайб: лицо остаётся обычным (нет выдуманного).
 Явная просьба про аксессуар («надень» / «сними») — структурный вход, не разбор текста ответа.
+Анимация вайбом (#6099, «гипножабу на постоянку») — слот сцены ``vibe``: шар держит саму анимацию
+(``knowledge.VIBE_ANIMATIONS``), лицо крутит её фоном, пока шар не вернётся к нейтрали; ``off`` — снять.
 """
 
 from __future__ import annotations
 
 from typing import Mapping, Optional, Tuple
 
+from rob_box_dialog import knowledge as kn
 from rob_box_dialog.vibe import NEUTRAL, Vibe
 
 #: Длительный стиль никогда не перезапускает разовые импульсы.
@@ -19,6 +22,8 @@ VIBE_FACE_SLOTS: Tuple[str, ...] = ("eyes", "tint", "tempo", "bg")
 ACCESSORY = "eyes"
 #: Явная просьба — сильный толчок. Музыка, человек, реплика, похвала — подсказка, не сцена.
 ASK = 1.0
+#: Слот сцены лица, которым просят анимацию вайбом: имя из ``knowledge.VIBE_ANIMATIONS`` или ``knowledge.VIBE_OFF``.
+VIBE_SLOT = "vibe"
 
 #: Стиль шара → слоты лица. Значения — только из ``FACE_SCENE_SLOTS``.
 #: Очки — единственный аксессуар слота ``eyes``. Остальное — палитра и темп уже рисуемых черт:
@@ -50,11 +55,35 @@ def worn(vibe: Vibe) -> Mapping[str, str]:
     аксессуар с такого снимка не носится. Пока шар едет к стилю или просто держит его —
     слоты таблицы.
     """
+    return slots_of(_held(vibe))
+
+
+def _held(vibe: Vibe) -> str:
+    """Стиль, который шар держит сейчас; нейтраль и путь домой после «сними» / «off» — пусто."""
     if vibe.neutral() or vibe.style == NEUTRAL:
-        return {}
+        return ""
     if vibe.speed < 0.0 and vibe.previous == vibe.style:
-        return {}
-    return slots_of(vibe.style)
+        return ""
+    return vibe.style
+
+
+def held_animation(vibe: Vibe) -> Optional[str]:
+    """Анимация, которую лицо крутит вайбом сейчас (``knowledge.VIBE_ANIMATIONS``); иначе ``None``."""
+    style = _held(vibe)
+    return style if style in kn.VIBE_ANIMATIONS else None
+
+
+def animation_of(slots: Mapping[str, str], holding: bool = False) -> Optional[str]:
+    """Анимация явной просьбы «на постоянку»: имя из ``VIBE_ANIMATIONS`` — держать; ``off`` — снять, и только если уже
+    держит (``NEUTRAL``). Нет слота или чужое значение — не просьба (``None``)."""
+    if VIBE_SLOT not in slots:
+        return None
+    kind = str(slots.get(VIBE_SLOT) or "").strip().lower()
+    if kind in kn.VIBE_ANIMATIONS:
+        return kind
+    if holding and kind == kn.VIBE_OFF:
+        return NEUTRAL
+    return None
 
 
 #: Глаза, которые носят, а не просто открывают. Сейчас в слоте ``eyes`` такой один — очки.
@@ -82,7 +111,10 @@ __all__ = [
     "ASK",
     "STYLE_SLOTS",
     "VIBE_FACE_SLOTS",
+    "VIBE_SLOT",
     "accessory_of",
+    "animation_of",
+    "held_animation",
     "slots_of",
     "worn",
 ]

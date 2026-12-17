@@ -3150,6 +3150,14 @@ GESTURES: Tuple[str, ...] = ("wink", "wakeup", "victory", "surprised")
 #: Earcon'ы рефлексов: «услышал» (сегодняшний ранний клик ``boop → button_click``), «готово», «не вышло».
 EARCONS: Tuple[str, ...] = ("heard", "done", "fail")
 
+#: Анимации, которые лицо держит вайбом (#6099, Шифу 17.12: «вайб переключится на гипножабу и он будет её какое-то
+#: время крутить»): слот сцены ``vibe`` толкает шар вайба (``vibe.VibeBall``) к анимации — она идёт фоном минуты,
+#: пока шар не вернётся к нейтрали; ``VIBE_OFF`` — снять сразу. Каждое имя - из ``KNOWN_ANIMATIONS`` (тест); сцены
+#: движения, системы, покоя и короткие реакции вайбом не бывают.
+VIBE_ANIMATIONS: Tuple[str, ...] = ("hypnotoad", "police_lights", "fire_truck", "ambulance", "road_service",
+                                   "roadworks_beacon", "happy", "sad", "angry", "victory")
+VIBE_OFF = "off"
+
 #: DSL сцены лица для LLM (§5.5.9): только enum-слоты, без цветов, форм и кода. ``speaker`` — взгляд по DOA,
 #: ``talk`` — рот по огибающей TTS. ``bg`` — фон под глазами и ртом, ``fx`` — разовый импульс в начале сцены, ``feat`` —
 #: замена самих черт (рендер — ``rob_box_animations/face/effects.py``).
@@ -3166,6 +3174,7 @@ FACE_SCENE_SLOTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "fx": ("slash", "glitch", "boot", "power_down", "shockwave", "flash", "sparkle", "wipe", "charge"),
     "feat": ("loading_eyes", "pixel_eyes", "spiral_eyes", "heart_eyes", "star_eyes", "dollar_eyes", "tear"),
     "feedback": ("praise", "blame"),
+    "vibe": (VIBE_OFF, *VIBE_ANIMATIONS),
 })
 FACE_SCENE_MAX_S = 30.0
 #: Показ по просьбе человека (Шифу 27.10: «показывает анимации не микросекунды, а полноценно, хотя бы 5–10
@@ -3253,7 +3262,10 @@ FACE_SCENE_HINT = ("Слоты лица; всё, что не задано, бе�
                    " Эффекты - когда уместно к смыслу реплики, не в каждом ответе. bg (фон под глазами и ртом): "
                    f"{_effects_when('bg')}. fx (разовый импульс в начале сцены): {_effects_when('fx')}. "
                    f"feat (замена черт): {_effects_when('feat')}. tint=rainbow - тоже праздник."
-                   " feedback только при прямой оценке робота собеседником: praise - похвалили, blame - отругали.")
+                   " feedback только при прямой оценке робота собеседником: praise - похвалили, blame - отругали."
+                   " vibe - анимация фоном на минуты, когда её просят держать: «на постоянку», «как основную»,"
+                   f" «включи вайб …» ({', '.join(VIBE_ANIMATIONS)}); off - снять, когда просят обычное лицо"
+                   " или убрать эту анимацию. Показать на время - без vibe.")
 #: Стадии хода, чьи сцены лица снимают сцену LLM (``failed``/``silenced``: «радостно» о провале не бывает).
 FACE_SCENE_CANCEL_STAGES: Tuple[str, ...] = ("failed", "silenced")
 
