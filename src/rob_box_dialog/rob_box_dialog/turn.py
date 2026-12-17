@@ -3048,7 +3048,7 @@ def replace_timeout_outcome(engine: "TurnEngine", turn: Any, results: Sequence[A
 
 def progress_due(engine: "TurnEngine", turn: _Turn) -> Optional[str]:
     """Промежуточная фраза хода (В31) или ``None``: ход ещё молчит, речь идёт в динамики, не тишина. Ключ — по тому,
-    чего ход ждёт (``knowledge.PROGRESS_PHRASES``: ответ LLM, старт музыки). Ход ждёт окно старта поездки
+    чего ход ждёт (``knowledge.PROGRESS_PHRASES``: ответ LLM, старт музыки, движение). Ход ждёт окно старта поездки
     (``_Turn.promising``) - фразы нет: через секунды прозвучит её исход или обещание «Еду к точке …»."""
     snap = engine.session.snapshot
     if turn.said or turn.promising or agent_spec(snap.agent).sink != Sink.SPEAKERS or snap.top("Silence") is not None:
