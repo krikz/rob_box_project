@@ -39,7 +39,7 @@ from .face.face import Frame, tint_of
 from .face.scene import FaceContext, Scene
 from .face.sides import sides_frame
 from .face.states import SCENES, resolve
-from .face_theme import ALONE_AFTER_S, ThemeTrack
+from .face_theme import ALONE_AFTER_S, ThemeTrack, wave
 from .face_vibe import ACCESSORY, ASK, VIBE_SLOT, accessory_of, animation_of, held_animation, slots_of, worn
 from .outside import BatteryWatch, DriveTracker, calendar_rear, calendar_scene, local_datetime
 
@@ -180,10 +180,6 @@ class MusicTrack:
 
 def _num(v) -> Optional[float]:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
-
-
-#: Фон темы обстановки включается с этой доли уровня темы: палитра растёт плавно, фон не мигает на старте.
-THEME_BG_LEVEL = 0.5
 
 
 def _faded(tint: Optional[Tuple[float, float, float]], level: float) -> Optional[Tuple[float, float, float]]:
@@ -513,21 +509,22 @@ class FaceDirector:
     def _with_vibe(self, ctx: FaceContext, now: float) -> FaceContext:
         """Auto background only on music and idle. An explicit rear theme keeps its own lights.
 
-        Шар (просьба) — полный стиль; нет его — тема обстановки (#6099): палитра растёт с уровнем темы, фон — с половины
-        уровня (волна фона — шаг 3)."""
+        Шар (просьба) — полный стиль; нет его — тема обстановки (#6099): палитра растёт с уровнем темы, фон дышит
+        волной (``face_theme.wave``) в доле уровня — накатывает и отпускает, а не горит ровно."""
         if ctx.tint is not None:
             return ctx
-        style, level = worn(self.vibe.at(now)), 1.0
+        style, level, gain = worn(self.vibe.at(now)), 1.0, None
         if not style.get('tint') and self.themes:
             theme, level = self.theme_at(now)
             style = slots_of(theme)
+            gain = level * wave(now)
         tint = style.get('tint')
         if not tint:
             return ctx
         face = ctx.face
-        if 'bg' in style and ctx.rear_theme == 'default' and face is None and level >= THEME_BG_LEVEL:
+        if 'bg' in style and ctx.rear_theme == 'default' and face is None:
             face = {'bg': style['bg']}
-        return replace(ctx, tint=_faded(tint_of(tint, now), level), tint_slot=tint, face=face)
+        return replace(ctx, tint=_faded(tint_of(tint, now), level), tint_slot=tint, face=face, bg_gain=gain)
 
     def theme_at(self, now: float) -> Tuple[str, float]:
         """Тема обстановки сейчас: пересчитать ночь, сезон и «никого», потом уровень."""

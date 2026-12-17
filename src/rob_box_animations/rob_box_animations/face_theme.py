@@ -52,6 +52,14 @@ RISE_S, FALL_S, SWITCH_S = 8.0, 60.0, 3.0
 LEVEL_REST = 0.05
 #: Факт обстановки (ночь, сезон, никого) живёт столько после последнего пересчёта: директор пересчитывает каждый кадр.
 AMBIENT_TTL_S = 2.0
+#: Волна (шаг 3, Шифу 17.12: «шёл по синусоиде»): фон темы дышит медленной синусоидой — период и нижняя доля уровня.
+WAVE_PERIOD_S = 90.0
+WAVE_FLOOR = 0.6
+
+
+def wave(now: float) -> float:
+    """Доля уровня фона темы в момент ``now``: от :data:`WAVE_FLOOR` до 1 и обратно за :data:`WAVE_PERIOD_S`."""
+    return WAVE_FLOOR + (1.0 - WAVE_FLOOR) * (0.5 + 0.5 * math.sin(2.0 * math.pi * now / WAVE_PERIOD_S))
 
 
 def is_night(local: dt.datetime) -> bool:
@@ -141,4 +149,4 @@ class ThemeTrack:
         return (self._style, self._level) if self._level > LEVEL_REST else ("", 0.0)
 
 
-__all__ = ["FACT_STYLE", "PRIORITY", "ThemeTrack", "is_morning", "is_night"]
+__all__ = ["FACT_STYLE", "PRIORITY", "ThemeTrack", "is_morning", "is_night", "wave"]
