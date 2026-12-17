@@ -412,6 +412,40 @@ def test_board_read_ignores_a_bind_of_the_whole_disk(tmp_path):
 
 
 @needs_posix
+def test_board_read_skips_files_the_stack_does_not_read(tmp_path):
+    """Выкатка №56: правка config/site_gateway/ (шлюз — отдельный проект) пересоздала службы Main с томом ./config."""
+    project, env = _board(tmp_path, nav2_created=datetime.now(timezone.utc) - timedelta(hours=1))
+    (project / "config" / "nav2" / "gateway_only.yaml").write_text("x: 1\n", encoding="utf-8")
+    _git(project.parents[1], "add", "docker/main/config/nav2/gateway_only.yaml")
+    (project / plan_recreate.IGNORE_FILE).write_text("# комментарий\n\nconfig/nav2/gateway_only.yaml\n", encoding="utf-8")
+    result = _run_planner(project, env)
+    assert result.returncode == 0, result.stderr
+    assert "export ROBBOX_FORCE_RECREATE=''" in result.stdout, "файл, который стек не читает, — не повод"
+
+    (project / "config" / "nav2" / "nav2_params.yaml").write_text("a: 2\n", encoding="utf-8")
+    result = _run_planner(project, env)
+    assert "export ROBBOX_FORCE_RECREATE='nav2'" in result.stdout
+    assert "gateway_only.yaml" not in result.stdout
+
+
+def test_ignore_patterns_match_nested_paths_from_the_project_dir(tmp_path):
+    (tmp_path / plan_recreate.IGNORE_FILE).write_text("config/site_gateway/*\n", encoding="utf-8")
+    patterns = plan_recreate.read_ignore(tmp_path)
+    assert plan_recreate._ignored(tmp_path / "config" / "site_gateway" / "whitelist.yaml", tmp_path, patterns)
+    assert plan_recreate._ignored(tmp_path / "config" / "site_gateway" / "sub" / "a.json5", tmp_path, patterns)
+    assert not plan_recreate._ignored(tmp_path / "config" / "nav2" / "nav2_params.yaml", tmp_path, patterns)
+    assert not plan_recreate._ignored(Path("/elsewhere/config/site_gateway/x"), tmp_path, patterns)
+    assert plan_recreate.read_ignore(tmp_path / "missing") == []
+
+
+def test_main_stack_ignores_the_site_gateway_settings():
+    patterns = plan_recreate.read_ignore(REPO_ROOT / "docker" / "main")
+    main = REPO_ROOT / "docker" / "main"
+    assert plan_recreate._ignored(main / "config" / "site_gateway" / "whitelist.yaml", main, patterns)
+    assert not plan_recreate._ignored(main / "config" / "nav2" / "nav2_params.yaml", main, patterns)
+
+
+@needs_posix
 def test_board_read_restores_a_removed_old_tag_only_when_asked(tmp_path):
     project, env = _board(tmp_path, nav2_created=datetime.now(timezone.utc) - timedelta(hours=1))
     (tmp_path / "fake" / "missing").write_text(_ref("nav2", "dev-old") + "\n", encoding="utf-8")
