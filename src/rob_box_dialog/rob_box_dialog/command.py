@@ -796,6 +796,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
         lambda: _check_stop_trip(cmd, form),
         lambda: _check_stop_speech(cmd),
         lambda: _check_stop_brief(cmd),
+        lambda: _check_approach_away(cmd, available),
         lambda: _check_speech_with_actions(cmd, agent),
         lambda: _check_promises(cmd, agent, form),
         lambda: _check_done_claim(cmd, agent, busy, form),
@@ -1503,6 +1504,22 @@ def _check_stop_trip(cmd: Command, form: Form) -> None:
         raise _Bad(kn.VIOLATION_STOP_TRIP, f"actions[{moves[0]}]")
 
 
+def _check_approach_away(cmd: Command, available: Collection[str]) -> None:
+    """Подъезд к человеку по имени шагом после поездки в другое место (``knowledge.APPROACH_AWAY_AFTER``), когда у
+    агента есть поиск знакомого (``knowledge.FIND_TOOL``), - нарушение ``VIOLATION_APPROACH_AWAY`` (стенд HIL 17.12.2026
+    23:13Z: «доложи Петру Сергеевичу» после санузла кончилось «не в кадре»). Подъезд видит только тех, кто в кадре в эту
+    секунду; поиск сначала смотрит вокруг, потом едет туда, где человека встречали. Поиска у агента нет - подъезд
+    остаётся: другого пути к человеку нет. Подъезд без имени («подъедь ко мне» в конце маршрута) - к тому, кто перед
+    роботом."""
+    if kn.FIND_TOOL not in available:
+        return
+    away = False
+    for i, call in enumerate(cmd.actions):
+        if away and call.tool == kn.APPROACH_TOOL and str(call.args.get("name") or "").strip():
+            raise _Bad(kn.VIOLATION_APPROACH_AWAY, f"actions[{i}]")
+        away = away or call.tool in kn.APPROACH_AWAY_AFTER
+
+
 def _check_stop_speech(cmd: Command) -> None:
     """Реплики остановки (``ToolCall.say``, rob_box_project#5756): каждая звучит как речь — предел и знаки те же
     (:func:`_check_spoken`); и сказать их есть кому — команда идёт вереницей (``action_chain.runs_as_chain``). Рядом
@@ -1889,6 +1906,7 @@ HINTS: Mapping[str, str] = MappingProxyType({
     kn.VIOLATION_STOP_SPEECH: kn.STOP_SPEECH_HINT,
     kn.VIOLATION_STOP_BRIEF: kn.STOP_BRIEF_HINT,
     kn.VIOLATION_STOP_TRIP: kn.STOP_TRIP_HINT,
+    kn.VIOLATION_APPROACH_AWAY: kn.APPROACH_AWAY_HINT,
     kn.VIOLATION_SOUND_ANSWER: "на вопрос звук не отвечает",
     "too_many_actions": f"действий не больше {kn.ACTIONS_ACCEPT_MAX}",
     "bad_args": "аргументы действия не по схеме тула",

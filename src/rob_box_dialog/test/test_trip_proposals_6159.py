@@ -60,7 +60,9 @@ def test_a_reply_without_a_motion_word_gets_the_trip_as_an_offer_at_the_end_of_t
     names = _offered(HEARD)
     assert names[-1] == kn.TRIP_OFFER_TOOL == "navigate_to_waypoint"
     assert len(names) <= kn.TOOLS_VISIBLE_MAX
-    assert not set(names) & (set(kn.MOTION_TOOLS) - {kn.TRIP_OFFER_TOOL}), "шаг на метр и слежение - только глаголом"
+    # поиск знакомого ставят слова доклада («доложи начальнику», test_report_find_6159), когда тул виден агенту
+    others = set(kn.MOTION_TOOLS) - {kn.TRIP_OFFER_TOOL, kn.FIND_TOOL}
+    assert not set(names) & others, "шаг на метр и слежение - только глаголом"
 
 
 @pytest.mark.parametrize("text, source, pickup", [
@@ -100,9 +102,11 @@ def test_what_the_words_of_the_person_open(text, asked):
 
 
 def _errand():
+    """План модели: санузел с поручением, потом поиск начальника с докладом (подъезд видит только тех, кто в кадре, -
+    к человеку в другом месте ведёт поиск знакомого, ``test_report_find_6159``)."""
     return parse({"speech": "Загляну в санузел, потом доложу.", "actions": [
         trip("санузел", BRIEF),
-        {"tool": kn.APPROACH_TOOL, "args": {"name": "Пётр Сергеевич"}, kn.STOP_BRIEF_FIELD: REPORT},
+        {"tool": kn.FIND_TOOL, "args": {"name": "Пётр Сергеевич"}, kn.STOP_BRIEF_FIELD: REPORT},
     ]})
 
 
