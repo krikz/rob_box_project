@@ -13,12 +13,15 @@
 #   up_changed.sh [--label "Sound Pi"]
 #
 # Порядок:
-#   1. plan_recreate.py env --restore-tags: для образов, у которых под новым
-#      тегом тот же ID, переменной-пину возвращается прежний тег (compose такой
-#      контейнер не трогает); список сервисов, которые пересоздать принудительно
-#      (файлы из git под их bind-томами новее контейнера; контейнер старше суток);
+#   1. plan_recreate.py env --restore-tags --pull-missing: недостающие образы
+#      работающих сервисов (профиль вне preflight, sensor-bridge на Sound)
+#      скачиваются до сверки; для образов, у которых под новым тегом тот же ID,
+#      переменной-пину возвращается прежний тег (compose такой контейнер не
+#      трогает); список сервисов, которые пересоздать принудительно (файлы из git
+#      под их bind-томами новее контейнера; контейнер старше суток);
 #   2. deployed_env.sh record — окружение с прежними тегами: после перезагрузки
-#      юнит robbox-<роль> тоже ничего лишнего не пересоздаст;
+#      юнит robbox-<роль> тоже ничего лишнего не пересоздаст; сервисы других
+#      профилей выкатка поднимает через `deployed_env.sh exec` в нём же;
 #   3. роутер zenoh платы пересоздаётся — пересоздать все службы платы;
 #   4. под stop_report.sh: `--force-recreate --no-deps` для списка, затем
 #      `docker compose up -d --pull never --remove-orphans` (сменился образ или
@@ -42,7 +45,7 @@ while [ $# -gt 0 ]; do
             shift 2
             ;;
         -h | --help)
-            sed -n '2,35p' "$0"
+            sed -n '2,36p' "$0"
             exit 0
             ;;
         *)
@@ -56,7 +59,7 @@ prefix="up_changed"
 [ -z "$label" ] || prefix="up_changed [$label]"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-if ! plan="$(python3 "$here/plan_recreate.py" env --restore-tags)"; then
+if ! plan="$(python3 "$here/plan_recreate.py" env --restore-tags --pull-missing)"; then
     echo "$prefix: план не составлен — контейнеры не тронуты, выкатка перезапустит стек целиком"
     exit 3
 fi

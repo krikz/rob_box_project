@@ -10,7 +10,7 @@
 Что делает. Запуск на плате, из каталога compose-проекта (`docker/<роль>`), в окружении выкатки
 (IMAGE_TAG, SERVICE_IMAGE_PREFIX и *_TAG из .image-versions уже экспортированы):
 
-    plan_recreate.py env [--restore-tags] [--max-age-hours 24]
+    plan_recreate.py env [--restore-tags] [--pull-missing] [--max-age-hours 24]
 
 Печатает строки для `eval` в оболочке выкатки:
 
@@ -27,7 +27,14 @@
 пересоздают контейнеры мимо выкатки.
 
 --restore-tags: если прежнего тега на плате нет (уборка образов его сняла), ставит его на тот же образ —
-иначе `compose up --pull never` не найдёт образ по строке. Без флага скрипт ничего не меняет.
+иначе `compose up --pull never` не найдёт образ по строке.
+
+--pull-missing: у работающего сервиса с пином тега образа под новой строкой на плате нет — скачать его
+(`docker pull`) до сверки. Так бывает у сервисов профилей, которые preflight выкатки не тянет: sensor-bridge
+(профиль sensors) на Sound. Без образа ID сверить не с чем, и план пересоздавал контейнер, хотя образ тот же
+(выкатка №46, 17.12.2026). Не скачался — сверка как без флага: compose пересоздаст.
+
+Без этих двух флагов скрипт ничего не меняет на плате.
 
 Код возврата: 0 — план напечатан; 1 — план составить не удалось (выкатка тогда перезапускает всё, как раньше).
 """
@@ -53,6 +60,9 @@ CHANNEL_VAR = "IMAGE_TAG"
 #: Роутер zenoh платы (`zenoh-router` на Main, `zenoh-router` в проектах vision/sound — имя сервиса то же).
 ROUTER_PREFIX = "zenoh-router"
 DEFAULT_MAX_AGE_HOURS = 24.0
+#: Сколько ждать скачивания одного образа. Тот же образ под новым тегом — секунды (слои уже на плате);
+#: новый образ compose всё равно скачал бы позже, время выкатки от этого не растёт.
+PULL_TIMEOUT_S = 600.0
 
 
 class PlanError(Exception):
@@ -283,13 +293,7 @@ def collect(project_dir: Path) -> State:
 
     image_ids: dict[str, str | None] = {}
     for reference in sorted({*images.values(), *(c.config_image for c in containers.values())} - {""}):
-        result = subprocess.run(  # noqa: S603
-            ["docker", "image", "inspect", "--format", "{{.Id}}", reference],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
-        image_ids[reference] = result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
+        image_ids[reference] = _image_id(reference)
 
     tracked_mtimes: dict[str, datetime] = {}
     top = Path(_run(["git", "rev-parse", "--show-toplevel"], project_dir).strip())
@@ -306,12 +310,63 @@ def collect(project_dir: Path) -> State:
     return State(project, images, raw_images, bind_sources, containers, image_ids, tracked_mtimes)
 
 
+def _image_id(reference: str) -> str | None:
+    """ID образа на плате по строке образа; None — такого образа нет."""
+    result = subprocess.run(  # noqa: S603
+        ["docker", "image", "inspect", "--format", "{{.Id}}", reference],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
+
+
 def _is_inside(source: str, top: Path) -> bool:
     try:
         Path(source).relative_to(top)
     except ValueError:
         return False
     return True
+
+
+def references_to_pull(state: State) -> list[str]:
+    """Строки образов, которые стоит скачать до сверки: образа нет на плате, сервис работает, у него пин тега.
+
+    Только пин даёт плану решение «тег остаётся»; остальные образы (роутер с постоянным тегом, cadvisor из сети)
+    скачивать незачем — их решает compose.
+    """
+    wanted = set()
+    for service, container in state.containers.items():
+        desired = state.images.get(service, "")
+        if not container.running or not desired or pin_variable(state.raw_images.get(service, "")) is None:
+            continue
+        if state.image_ids.get(desired) is None:
+            wanted.add(desired)
+    return sorted(wanted)
+
+
+def pull_missing(state: State, timeout_s: float = PULL_TIMEOUT_S) -> list[str]:
+    """Скачать образы из `references_to_pull` и обновить их ID в `state`; что сделано — заметками плана."""
+    notes = []
+    for reference in references_to_pull(state):
+        try:
+            result = subprocess.run(  # noqa: S603
+                ["docker", "pull", "--quiet", reference],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=timeout_s,
+            )
+        except subprocess.TimeoutExpired:
+            notes.append(f"образ {reference} не скачан за {timeout_s:g} с — сверка без него")
+            continue
+        if result.returncode != 0:
+            error = _one_line(result.stderr.strip()[-200:])
+            notes.append(f"образ {reference} не скачан (код {result.returncode}: {error}) — сверка без него")
+            continue
+        state.image_ids[reference] = _image_id(reference)
+        notes.append(f"скачан образ {reference}: его не было на плате (профиль вне preflight)")
+    return notes
 
 
 def restore_tags(plan: Plan) -> list[str]:
@@ -329,10 +384,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project-dir", default=".")
     parser.add_argument("--max-age-hours", type=float, default=DEFAULT_MAX_AGE_HOURS)
     parser.add_argument("--restore-tags", action="store_true")
+    parser.add_argument("--pull-missing", action="store_true")
     args = parser.parse_args(argv)
     try:
         state = collect(Path(args.project_dir).resolve())
+        pulled = pull_missing(state) if args.pull_missing else []
         plan = plan_for(state, dict(os.environ), datetime.now(timezone.utc), args.max_age_hours)
+        plan.notes[:0] = pulled
         restored = restore_tags(plan) if args.restore_tags else []
     except (PlanError, OSError, ValueError, json.JSONDecodeError) as error:
         print(f"plan_recreate: план не составлен: {error}", file=sys.stderr)

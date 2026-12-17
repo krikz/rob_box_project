@@ -6,7 +6,11 @@
 условия «плата подключена» в шаге нет: с ним мост после деплоя без платы не поднимался бы вовсе, и
 воткнутая позже плата ждала бы следующего деплоя.
 
-Тест читает workflow как текст, а саму строку запускает через bash с подставным docker.
+Команда идёт через ``deployed_env.sh exec`` — в окружении, которое записала выкатка: при
+``restart_scope=changed`` там прежний PERCEPTION_TAG, если образ тот же, и мост не пересоздаётся зря
+(выкатка №46, 17.12.2026).
+
+Тест читает workflow как текст, а саму строку запускает через bash с подставными docker и deployed_env.sh.
 """
 
 from __future__ import annotations
@@ -22,11 +26,18 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "L-Deploy and Verify.yml"
 START = "docker compose --profile sensors up -d sensor-bridge"
+ENV_EXEC = "bash ~/rob_box_project/scripts/deploy/deployed_env.sh exec "
 needs_bash = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 echo "docker $*" >> "$FAKE_LOG"
 exit "${FAKE_DOCKER_RC:-0}"
+"""
+# Выбор окружения проверяют тесты deployed_env.sh; здесь — только что команда идёт через него.
+FAKE_DEPLOYED_ENV = r"""#!/usr/bin/env bash
+echo "deployed_env.sh $1" >> "$FAKE_LOG"
+shift
+exec "$@"
 """
 
 
@@ -48,7 +59,7 @@ def _sensor_line() -> str:
 
 def test_bridge_starts_whether_or_not_the_board_is_plugged_in() -> None:
     line = _sensor_line()
-    assert line.startswith(START), line
+    assert line.startswith(ENV_EXEC + START), line
     assert "/dev/sensor_hub" not in _sound_start(), "шаг не смотрит, воткнута ли плата: мост ждёт её сам"
 
 
@@ -72,12 +83,16 @@ def _run(tmp_path: Path, docker_rc: int = 0) -> tuple[subprocess.CompletedProces
     fake_bin.mkdir()
     (fake_bin / "docker").write_text(FAKE_DOCKER, encoding="utf-8")
     (fake_bin / "docker").chmod(0o755)
+    scripts = tmp_path / "rob_box_project" / "scripts" / "deploy"
+    scripts.mkdir(parents=True)
+    (scripts / "deployed_env.sh").write_text(FAKE_DEPLOYED_ENV, encoding="utf-8")
     log = tmp_path / "docker.log"
     log.write_text("", encoding="utf-8")
     result = subprocess.run(
         ["bash", "-c", _sensor_line()],
         env={
             "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
+            "HOME": str(tmp_path),
             "FAKE_LOG": str(log),
             "FAKE_DOCKER_RC": str(docker_rc),
         },
@@ -94,7 +109,7 @@ def test_bridge_is_started_by_one_compose_call(tmp_path):
     result, calls = _run(tmp_path)
 
     assert result.returncode == 0, result.stderr
-    assert calls == ["docker compose --profile sensors up -d sensor-bridge"]
+    assert calls == ["deployed_env.sh exec", "docker compose --profile sensors up -d sensor-bridge"]
     assert "::warning" not in result.stdout
 
 
@@ -103,5 +118,5 @@ def test_failed_bridge_start_is_a_warning_not_a_failed_deploy(tmp_path):
     result, calls = _run(tmp_path, docker_rc=1)
 
     assert result.returncode == 0, "сбой моста не должен ронять деплой остального стека"
-    assert calls == ["docker compose --profile sensors up -d sensor-bridge"]
+    assert calls == ["deployed_env.sh exec", "docker compose --profile sensors up -d sensor-bridge"]
     assert "::warning title=sensor-bridge (#5611)::" in result.stdout
