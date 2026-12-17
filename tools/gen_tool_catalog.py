@@ -684,6 +684,8 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
         "move_direction",
         "approach_person",
         "find_person",
+        # #6158 «понаблюдай»: доехать, посмотреть, доложить - в одном срезе с поездкой и поиском человека.
+        "observe",
         "follow_person",
         "follow_object",
         "stop_navigation",
