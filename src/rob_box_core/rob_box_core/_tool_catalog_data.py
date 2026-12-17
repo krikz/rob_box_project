@@ -577,6 +577,44 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'starts_music': False,
         'execution_type': 'long',
         'event_source': 'action:/navigate_to_pose',
+        'name': 'follow_object',
+        'description': 'Ехать за предметом, который робот видит передней камерой (мяч, '
+                       'мишка, собака…), держа дистанцию, пока не скажут «стой» или '
+                       'предмет не пропадёт из кадра. Звать на «езжай за мячом», «следуй '
+                       'за собакой». what - предмет словом из реплики, в любом падеже.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'what': {   'type': 'string',
+                                                        'description': 'Предмет словом '
+                                                                       'из реплики, в '
+                                                                       'любом падеже: '
+                                                                       '«мяч», «мишку», '
+                                                                       '«за собакой».'},
+                                            'distance': {   'type': 'number',
+                                                            'description': 'На каком '
+                                                                           'расстоянии '
+                                                                           'держаться '
+                                                                           'за '
+                                                                           'предметом, '
+                                                                           'м (по '
+                                                                           'умолчанию '
+                                                                           '1.2).',
+                                                            'default': 1.2,
+                                                            'minimum': 0.9,
+                                                            'maximum': 3.0}},
+                          'required': ['what'],
+                          'additionalProperties': False},
+        'signature': {   'params': ['what', 'distance'],
+                         'required': ['what'],
+                         'accepts_kwargs': False},
+        'skill': ()},
+    {   'llm_visible': False,
+        'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
         'name': 'follow_person',
         'description': 'Ехать за человеком, которого робот видит передней камерой, '
                        'держа дистанцию, пока не скажут «стой» или человек не пропадёт '

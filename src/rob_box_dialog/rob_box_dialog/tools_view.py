@@ -374,13 +374,15 @@ def _ordered(names: set) -> Tuple[str, ...]:
 
 def _driven(drive: bool, follow: bool = False) -> Tuple[str, ...]:
     """Тулы движения группы навигации в её порядке, когда человек назвал движение глаголом (:func:`motion_named`);
-    иначе ``()``. Слежение (``knowledge.FOLLOW_TOOL``) - только когда человек просил ехать следом (``follow``,
-    :func:`follow_named`); иначе оно остаётся в хвосте своей группы. Место этих тулов в срезе - перед группами
-    (:func:`available_tools`)."""
+    иначе ``()``. Слежение (``knowledge.FOLLOW_TOOLS``) - только когда человек просил ехать следом (``follow``,
+    :func:`follow_named`); иначе слежение за человеком остаётся в хвосте своей группы. Слежения за предметом в группе
+    нет (группа - не больше шести тулов, rob_box_project#6074): оно встаёт за тулами группы только по просьбе ехать
+    следом («езжай за мячом»). Место этих тулов в срезе - перед группами (:func:`available_tools`)."""
     if not drive:
         return ()
-    return tuple(t for t in kn.TOOL_GROUPS[kn.MOTION_GROUP].tools
-                 if t in kn.MOTION_TOOLS and (follow or t != kn.FOLLOW_TOOL))
+    group = tuple(t for t in kn.TOOL_GROUPS[kn.MOTION_GROUP].tools
+                  if t in kn.MOTION_TOOLS and (follow or t not in kn.FOLLOW_TOOLS))
+    return group + ((kn.FOLLOW_OBJECT_TOOL,) if follow else ())
 
 
 def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent: str = "personality",

@@ -237,8 +237,8 @@ def test_turn_budget_grows_by_the_start_window_and_the_step_budget_by_the_whole_
 
 def test_only_trips_to_a_goal_are_long_and_everything_waits_for_them_long_enough(monkeypatch):
     monkeypatch.undo()  # числа прода, а не окно тестов
-    # слежение за человеком (rob_box_project#6036) - тоже минуты: едет, пока не скажут «стой»
-    assert set(kn.LATE_SPOKEN_TOOLS) == {"navigate_to_waypoint", "navigate_to_coordinates", kn.FOLLOW_TOOL}
+    # слежение за человеком (rob_box_project#6036) и за предметом (#6074) - тоже минуты: едет, пока не скажут «стой»
+    assert set(kn.LATE_SPOKEN_TOOLS) == {"navigate_to_waypoint", "navigate_to_coordinates", *kn.FOLLOW_TOOLS}
     assert set(kn.LATE_SPOKEN_TOOLS) <= set(kn.MOTION_TOOLS)
     assert {kn.TOOL_CLASSES[tool] for tool in kn.LATE_SPOKEN_TOOLS} == {"action.motion"}
     assert "action.motion" not in kn.LATE_SPOKEN_CLASSES, "стоп навигации, шаг на метр и карта итог говорят в ходе"

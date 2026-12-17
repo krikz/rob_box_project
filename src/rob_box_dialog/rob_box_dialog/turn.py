@@ -169,10 +169,11 @@ def trips_in_flight(ports: Any) -> Tuple[Any, ...]:
 def trip_view(trips: Sequence[Any]) -> Optional[Mapping[str, Any]]:
     """Раздел ``trip`` снимка хода: робот в пути и куда. ``trips`` - запросы поездок в порядке отправки; цель называют
     слова вызова последнего (прежнюю цель он вытеснил, rob_box_project#5632): точка или координаты. Слежение за
-    человеком (rob_box_project#6036) - за кем: имя вызова или ``knowledge.FOLLOW_ANYONE``. Не едет - ``None``."""
+    человеком (rob_box_project#6036) - за кем: имя вызова или ``knowledge.FOLLOW_ANYONE``; за предметом
+    (rob_box_project#6074) - слово предмета из вызова. Не едет - ``None``."""
     if not trips:
         return None
-    if getattr(trips[-1], "tool", None) == kn.FOLLOW_TOOL:
+    if getattr(trips[-1], "tool", None) in kn.FOLLOW_TOOLS:
         return {"driving": True, "following": _followed(trips[-1].args)}
     args = trips[-1].args
     waypoint = args.get(kn.NAV_WAYPOINT_ARG)
@@ -184,8 +185,9 @@ def trip_view(trips: Sequence[Any]) -> Optional[Mapping[str, Any]]:
 
 
 def _followed(args: Mapping[str, Any]) -> str:
-    """За кем едет слежение: имя аргумента вызова или ``knowledge.FOLLOW_ANYONE`` («за мной» - без имени)."""
-    name = args.get(kn.APPROACH_NAME_FIELD)
+    """За кем или за чем едет слежение: имя аргумента вызова, слово предмета (``knowledge.FOLLOW_OBJECT_ARG``) или
+    ``knowledge.FOLLOW_ANYONE`` («за мной» - без имени)."""
+    name = args.get(kn.APPROACH_NAME_FIELD) or args.get(kn.FOLLOW_OBJECT_ARG)
     return name.strip() if isinstance(name, str) and name.strip() else kn.FOLLOW_ANYONE
 
 

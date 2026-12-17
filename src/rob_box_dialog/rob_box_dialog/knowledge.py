@@ -764,7 +764,13 @@ LATE_SPOKEN_CLASSES: Tuple[str, ...] = ("action.media",)
 #: из кадра, - итог через минуты. Срок слежения у тула (600 с) короче потолка поездки (:data:`TRIP_TOOL_CEILING_S`):
 #: ждут его так же.
 FOLLOW_TOOL = "follow_person"
-LATE_SPOKEN_TOOLS: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates", FOLLOW_TOOL)
+#: Слежение за предметом (rob_box_project#6074, контракт vector 17.12.2026 05:35Z): «езжай за мячом», «следуй за
+#: собакой» - тот же тул слежения, цель - предмет в кадре; итог тоже через минуты. Аргумент :data:`FOLLOW_OBJECT_ARG`
+#: - слово предмета, как в реплике, в любом падеже (класс детектора тул находит сам).
+FOLLOW_OBJECT_TOOL = "follow_object"
+FOLLOW_OBJECT_ARG = "what"
+FOLLOW_TOOLS: Tuple[str, ...] = (FOLLOW_TOOL, FOLLOW_OBJECT_TOOL)
+LATE_SPOKEN_TOOLS: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates", *FOLLOW_TOOLS)
 #: Окно старта поездки, с: дольше немедленных отказов тула (замок руля на холодном старте - до 2 с, сервер Nav2 - 1 с),
 #: короче промежуточной фразы хода (``PROGRESS_AFTER_S``): «Секунду, думаю.» перед «Еду к точке …» не звучит.
 TRIP_START_WINDOW_S = 3.0
@@ -839,8 +845,9 @@ TOOL_CLASSES: Mapping[str, str] = MappingProxyType({
     )},
     # долгие операции навигационного стека (Nav2/картирование): тот же дедлайн 120 с и непрерываемость
     **{t: "action.motion" for t in (
-        "approach_person", "continue_mapping", "finish_mapping", "follow_person", "load_map", "move_direction",
-        "navigate_to_coordinates", "navigate_to_waypoint", "optimize_map", "start_mapping", "stop_navigation",
+        "approach_person", "continue_mapping", "finish_mapping", "follow_object", "follow_person", "load_map",
+        "move_direction", "navigate_to_coordinates", "navigate_to_waypoint", "optimize_map", "start_mapping",
+        "stop_navigation",
     )},
     "register_speaker": "action.identity",
     "say": "action.speak_aloud",
@@ -938,7 +945,8 @@ CONTEXT_BUDGET_TOKENS: Mapping[str, int] = MappingProxyType({
 #: с фразой-итогом кода; только когда человек спрашивает о смене (``shift_log.shift_asked``: ``SHIFT_ASK_*``).
 #: ``operator_journal`` — журнал ТАРС (§7.4): записи моложе своего ``ttl`` и сводка за сутки с датой.
 #: ``trip`` — робот в пути (rob_box_project#5524): ``driving`` и ``to`` — куда, словами вызова тула поездки (точка или
-#: координаты), или ``following`` — за кем едет слежение (rob_box_project#6036: имя вызова или :data:`FOLLOW_ANYONE`).
+#: координаты), или ``following`` — за кем едет слежение (rob_box_project#6036: имя вызова или :data:`FOLLOW_ANYONE`;
+#: за предметом - слово предмета из вызова, rob_box_project#6074).
 #: Есть, только пока тул поездки этого агента не ответил (``turn.trip_view``); робот стоит — раздела нет.
 #: ``robot_tasks`` — что делает Личность робота сейчас, для ТАРС (rob_box_project#5895, слово владельца 15.12.2026:
 #: «вывести текущие задачи»): маршрут (тип, точки, сколько шагов сделано, какая следующая) и действия в работе (тул,
@@ -1120,9 +1128,9 @@ MOVE_DIRECTION_TOOL = "move_direction"
 APPROACH_TOOL = "approach_person"
 #: Слежение за человеком (:data:`FOLLOW_TOOL`, rob_box_project#6036): «за мной», «иди за мной», «следуй за Машей» - тоже
 #: езда по слову человека, но не поездка к цели (:data:`CHAIN_TRIP_TOOLS`): приезда нет, слов и поручения по приезде
-#: у него не бывает.
+#: у него не бывает. Слежение за предметом (:data:`FOLLOW_OBJECT_TOOL`, rob_box_project#6074) - так же.
 MOTION_TOOLS: Tuple[str, ...] = (MOVE_DIRECTION_TOOL, "navigate_to_waypoint", "navigate_to_coordinates", APPROACH_TOOL,
-                                 FOLLOW_TOOL)
+                                 *FOLLOW_TOOLS)
 #: Полная короткая команда после адресации. Она направляет ровно на метр вперёд без выбора цели моделью.
 FORWARD_METER_WORDS = ("вперед", "на", "метр")
 
@@ -2123,6 +2131,35 @@ FOLLOW_STARTED = ByData((APPROACH_NAME_FIELD,), {(True,): "follow.started_named"
 FOLLOW_TOOL_PHRASES: Mapping[str, Any] = MappingProxyType({
     "done": FOLLOW_DONE, "rejected": FOLLOW_FAILED, "pending": FOLLOW_STARTED,
 })
+#: Итог слежения за предметом (:data:`FOLLOW_OBJECT_TOOL`, rob_box_project#6074; контракт vector 17.12.2026 05:35Z):
+#: исходы - как у слежения за человеком (:data:`FOLLOW_STOPPED`, :data:`FOLLOW_LOST`, :data:`FOLLOW_TIMEOUT`, отказы
+#: Nav2 на ходу :data:`FOLLOW_BROKEN_OUTCOMES`). Падежи предмета даёт тул: :data:`FOLLOW_OBJECT_INS_FIELD` -
+#: творительный («мячом», «воздушным змеем»), :data:`FOLLOW_OBJECT_ACC_FIELD` - винительный («мяч», «мишку»); склонять
+#: ядру нечем. Свои отказы до старта: :data:`FOLLOW_OBJECT_UNKNOWN` - слово предмета не узнано,
+#: :data:`FOLLOW_OBJECT_NOT_IN_VIEW` - предмета нет в кадре; общие с подъездом - камера молчит
+#: (:data:`APPROACH_VISION_SILENT`), дальность неизвестна (:data:`APPROACH_NO_RANGE`, фраза про предмет, а не про
+#: человека); замок руля и поза - фраза класса ``motion.rejected.<вид>``. Обещание ``pending`` по окну старта - по
+#: данным: в данных вызова только слово модели в любом падеже - «Еду следом.»; творительный от тула - «Еду за мячом.».
+FOLLOW_OBJECT_INS_FIELD = "object_ins"
+FOLLOW_OBJECT_ACC_FIELD = "object_acc"
+FOLLOW_OBJECT_UNKNOWN = "unknown_object"
+FOLLOW_OBJECT_NOT_IN_VIEW = "object_not_in_view"
+FOLLOW_OBJECT_FAILED = ByData((NAV_OUTCOME_FIELD, FOLLOW_OBJECT_ACC_FIELD), {
+    **{(FOLLOW_OBJECT_UNKNOWN, named): "follow_object.failed.unknown_object" for named in (True, False)},
+    (FOLLOW_OBJECT_NOT_IN_VIEW, True): "follow_object.failed.not_in_view",
+    (FOLLOW_OBJECT_NOT_IN_VIEW, False): "follow_object.failed.not_in_view_unnamed",
+    **{(APPROACH_VISION_SILENT, named): "approach.failed.vision_silent" for named in (True, False)},
+    **{(APPROACH_NO_RANGE, named): "follow_object.failed.range_unknown" for named in (True, False)},
+    (FOLLOW_LOST, True): "follow_object.lost", (FOLLOW_LOST, False): "follow_object.lost_unnamed",
+    **{(FOLLOW_TIMEOUT, named): "follow.timeout" for named in (True, False)},
+    **{(kind, named): f"follow.broken.{kind}" for kind in FOLLOW_BROKEN_OUTCOMES for named in (True, False)},
+}, present=(FOLLOW_OBJECT_ACC_FIELD,))
+FOLLOW_OBJECT_STARTED = ByData((FOLLOW_OBJECT_INS_FIELD,), {
+    (True,): "follow_object.started_named", (False,): "follow_object.started",
+}, present=(FOLLOW_OBJECT_INS_FIELD,))
+FOLLOW_OBJECT_TOOL_PHRASES: Mapping[str, Any] = MappingProxyType({
+    "done": FOLLOW_DONE, "rejected": FOLLOW_OBJECT_FAILED, "pending": FOLLOW_OBJECT_STARTED,
+})
 #: Исходы поездки, которую кончил стоп (rob_box_project#5524): поздний итог поездки или слежения после стопа того же
 #: агента не звучит (``execute.Executor``) - о стопе сказал стоп. Отменённая поездка - :data:`NAV_CANCELED`,
 #: слежение - :data:`FOLLOW_STOPPED` (успех: «стой» и есть его конец).
@@ -2220,6 +2257,8 @@ TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     # слежение за человеком (rob_box_project#6036): «Еду за тобой.» обещанием, «Потерял тебя из виду — стою.» по данным
     # исхода; конец по своему стопу молчит
     FOLLOW_TOOL: FOLLOW_TOOL_PHRASES,
+    # слежение за предметом (rob_box_project#6074): «Еду за мячом.», «Потерял мяч из виду — стою.» - падежи от тула
+    FOLLOW_OBJECT_TOOL: FOLLOW_OBJECT_TOOL_PHRASES,
     # стоп (#3789): «Останавливаюсь.» / «Я и так стою.» по виду отмены, а не «Приехал.» класса
     STOP_TOOL: STOP_TOOL_PHRASES,
     "memory_save": MappingProxyType({"done": "memory.saved"}),
@@ -4339,10 +4378,11 @@ CHAIN_EXPECTED_S: Mapping[str, float] = MappingProxyType({})
 CHAIN_PLAN_SOURCES: Tuple[str, ...] = ("model", "code")
 CHAIN_PLAN_BY = "model"
 #: Поездка - шаг, который везёт робота к цели; по их числу код отличает маршрут от поручения. Прочие тулы
-#: ``action.motion`` (карта, остановка навигации) поездкой не считаются. Слежение за человеком (:data:`FOLLOW_TOOL`) -
-#: тоже нет: цели и приезда у него нет, слов и поручения по приезде - тоже (``command._check_stop_brief``), а рядом с
-#: поездкой это два действия движения в одной команде (``single_action_class``).
-CHAIN_TRIP_TOOLS: Tuple[str, ...] = tuple(tool for tool in MOTION_TOOLS if tool != FOLLOW_TOOL)
+#: ``action.motion`` (карта, остановка навигации) поездкой не считаются. Слежение за человеком и за предметом
+#: (:data:`FOLLOW_TOOLS`) - тоже нет: цели и приезда у него нет, слов и поручения по приезде - тоже
+#: (``command._check_stop_brief``), а рядом с поездкой это два действия движения в одной команде
+#: (``single_action_class``).
+CHAIN_TRIP_TOOLS: Tuple[str, ...] = tuple(tool for tool in MOTION_TOOLS if tool not in FOLLOW_TOOLS)
 
 
 @dataclass(frozen=True)
@@ -5390,7 +5430,8 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                "«Что играет?» — from `music_state` (`get_music_state` only when `playing` there is `unknown`);"
                " «что за трек / про что он» → `music_library(action=\"info\")`."),
     PromptRule("trip", (AGENTS[0],),
-               "`trip` in the snapshot — you are driving right now: to that point, or after that person (`following`);"
+               "`trip` in the snapshot — you are driving right now: to that point, or after that person or object"
+               " (`following`);"
                " «куда едешь?» — answer from it."
                " The person wants you to stop, wait or drop the trip, in any words («подожди», «тормози», «отбой»,"
                " «не надо») → `stop_navigation`."),
