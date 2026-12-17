@@ -111,6 +111,9 @@ import {
   type FloorLabel,
   type SupervisorState
 } from "./state/supervisor_state";
+import { createBridgeMusic } from "./ui/bridge_music";
+import { mountMusicMenu } from "./ui/music_menu";
+import type { RoomControls } from "./scene/room_dock";
 import { createPreviewAudioSink, type PreviewAudioSink } from "./ui/preview_audio_sink";
 import { createOperatorAudioSink, type OperatorAudioSink } from "./ui/operator_audio_sink";
 import {
@@ -207,6 +210,7 @@ interface BootstrapOptions {
    * сюда мок-робота. В проде не задаётся: Connection берёт globalThis.WebSocket.
    */
   WebSocketCtor?: ConnectionOptions["WebSocketCtor"];
+  simRooms?: { index(): 0 | 1; switchTo(index: 0 | 1): void };
   /**
    * Имя сборки страницы (#5721). Не задано — берётся из документа (`<meta name="rob-box-build">`, его ставит
    * vite). Симулятор подставляет своё, чтобы показать ячейку «СБОРКА старая» без второй сборки клиента.
@@ -473,7 +477,36 @@ export function bootstrap(opts: BootstrapOptions): {
     streamWidthsWaiting.set(topic, maxWidth);
   };
 
+  let switchingRoom = false;
+  const music = createBridgeMusic();
+  const rooms: RoomControls = {
+    room: () => opts.simRooms?.index() ?? null,
+    switchRoom(index) {
+      if (!opts.simRooms || disconnected || index === opts.simRooms.index()) return;
+      resetDesktop();
+      releaseFloorAndDisarm();
+      applyVoicePtt(false, false);
+      operatorAudioSink.stop();
+      music.cue.reset();
+      bridge.wallPlan.setOpen(false);
+      bridge.taskDraft.dismiss();
+      bridge.tars2Panel.clear();
+      bridge.wing.open("mind");
+      linkStatus.reset();
+      switchingRoom = true;
+      opts.simRooms.switchTo(index);
+    },
+    music: music.status,
+    toggleMusic() {
+      void music.toggle().catch(() => {
+        toast.show("Не удалось включить музыку", { level: "warn", autoHideMs: 3000 });
+      });
+    }
+  };
+  const musicMenu = mountMusicMenu(opts.statusEl.parentElement ?? opts.body, music, rooms);
   const bridge = createCaptainBridge({
+    rooms,
+    onRobotYaw: yaw => music.cue.sample(yaw, performance.now()),
     canvas: opts.canvas,
     enableXr: true,
     onStreamWidth: (topic, maxWidth) => applyStreamWidth(topic, maxWidth),
@@ -621,6 +654,7 @@ export function bootstrap(opts: BootstrapOptions): {
   }
 
   const resetDesktop = (): void => desktopTeleop.reset();
+  musicMenu.menu.addEventListener("toggle", () => { if (musicMenu.menu.open) resetDesktop(); });
   window.addEventListener("pagehide", resetDesktop);
   help.onChange((visible) => {
     if (!visible) return;
@@ -640,7 +674,7 @@ export function bootstrap(opts: BootstrapOptions): {
   let conn: Connection | null = null;
   let disconnected = true;
   // Разрыв связи глазами оператора в шлеме: строка на полосе статуса (issue #5672).
-  const linkStatus = createLinkStatus();
+  const linkStatus = createLinkStatus(() => switchingRoom);
   // AV-19 (issue #1911, ADR-0028 §4.4): session_id нашей сессии.
   // WELCOME.teleop_floor_held_by — server_client_id ``quest:<uuid>``
   // (issue #2190), не голый session_id. Сверка — sameFloorClient.
@@ -794,7 +828,10 @@ export function bootstrap(opts: BootstrapOptions): {
     const view = subs.view();
     bridge.renderStreams(view);
     // Выключенный видеопоток — заглушка на его экранах, а не замёрзший кадр.
-    for (const t of bridge.videoTopics()) bridge.setVideoPlaceholder(t, videoPlaceholderLines(view, t, videoLinkLost));
+    for (const t of bridge.videoTopics()) {
+      const lines = switchingRoom ? ["СМЕНА КОМНАТЫ", "ждём новый кадр"] : videoPlaceholderLines(view, t, videoLinkLost);
+      bridge.setVideoPlaceholder(t, lines);
+    }
   };
   subs.onChange(renderSubs);
   renderSubs();
@@ -915,6 +952,17 @@ export function bootstrap(opts: BootstrapOptions): {
       journal.confirm(batch.through);
     }
   }
+
+  let lastMusic = music.status();
+  const updateMusic = () => {
+    music.guard(disconnected || operatorStop.active || document.hidden || (xr.isActive() && xrVisibility !== "visible"),
+      voicePttMode !== "none" || currentTarsStage !== "idle" || utterance.stage !== "idle");
+    if (music.status() !== lastMusic) {
+      musicMenu.refresh();
+      lastMusic = music.status();
+    }
+  };
+  const musicTicker = setInterval(updateMusic, 150);
 
   const utteranceTicker = setInterval(() => {
     dispatchUtterance({ kind: "tick", atMs: Date.now() });
@@ -1741,6 +1789,7 @@ export function bootstrap(opts: BootstrapOptions): {
             disconnected = false;
             linkStatus.noteRestored(Date.now());
             syncHudAlert();
+            switchingRoom = false;
             setStatus("CONNECTED", "connected");
             // Phase 2.3: ошибка прячется при восстановлении коннекта.
             watchdog.markConnected();
@@ -1788,7 +1837,8 @@ export function bootstrap(opts: BootstrapOptions): {
             if (!armed) hapticCue("lost");
             // Ответы прежнего сеанса на voice_pipeline уже не придут.
             voicePipelineAwaiting = 0;
-            setStatus("RECONNECTING…", "connecting");
+            if (switchingRoom) setStatus("СМЕНА SIM…", "connecting");
+            else setStatus("RECONNECTING…", "connecting");
             subs.detach();
             videoLinkLost = true;
             renderSubs();
@@ -2244,9 +2294,8 @@ export function bootstrap(opts: BootstrapOptions): {
               bridge.tars2Panel.setState("error");
             }
             // #5895: «ГОЛОВА» — основной вид ТАРС 2; ТАРС показал графики — экран уступает крыло на время.
+            bridge.wing.open("metrics");
             bridge.mind.yieldFor(MIND_YIELD_TO_METRICS_MS);
-            // #5917: последнее, о чём просил оператор, — графики: экран задания личности уходит.
-            bridge.taskDraft.dismiss();
             return;
           }
           // issue #2184 — TARS 2 panel DATA: ряды точек из Prometheus или
@@ -2261,20 +2310,22 @@ export function bootstrap(opts: BootstrapOptions): {
                 typeof bridge.tars2Panel.setPanelData
               >[0]
             );
+            bridge.wing.open("metrics");
             bridge.mind.yieldFor(MIND_YIELD_TO_METRICS_MS);
-            bridge.taskDraft.dismiss();
             return;
           }
           // #5917 — задание личности от ТАРС: черновик целиком, «отправлено» или отказ — на крыле ТАРС 2 поверх
           // «ГОЛОВЫ» (итог хода ТАРС, quest_node: /avatar/command_result, тул personality_task).
           // #6033 — «ТАРС, выведи лица»: тул people_list в итоге хода открывает экран «ЛИЦА» с его списком.
           const tarsFaces = parseTarsFaceList(event);
-          if (tarsFaces !== null) bridge.faces.present(tarsFaces);
+          if (tarsFaces !== null) {
+            bridge.faces.present(tarsFaces);
+            bridge.wing.open("faces");
+          }
           const taskDraft = parseTaskDraft(event);
           if (taskDraft !== null) {
             bridge.taskDraft.show(taskDraft);
-            // Черновик ТАРС ждёт «да, отправляй» — экран лиц его не заслоняет.
-            bridge.faces.close();
+            bridge.wing.open("task");
             return;
           }
           // #6033 — экран «ЛИЦА»: список и снимки от владельца лиц через консоль.
@@ -2394,6 +2445,11 @@ export function bootstrap(opts: BootstrapOptions): {
     if (tag === "input" || tag === "textarea" || target?.isContentEditable) return;
     // Раскладка клавиш — input/bridge_hotkeys.ts (сверяется с help_overlay).
     if (help.isVisible) return;
+    if (opts.simRooms && !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.repeat &&
+        (ev.code === "Digit1" || ev.code === "Digit2")) {
+      rooms.switchRoom(ev.code === "Digit1" ? 0 : 1);
+      return;
+    }
     const action = bridgeHotkey(ev);
     if (!action) return;
     ev.preventDefault();
@@ -2423,7 +2479,7 @@ export function bootstrap(opts: BootstrapOptions): {
         break;
       // #5895: экран «ГОЛОВА» на крыле ТАРС 2 (клавиша U, в русской раскладке «Г»); в VR — вкладка в углу крыла.
       case "mind_panel":
-        bridge.mind.toggle();
+        bridge.wing.toggle();
         break;
     }
   });
@@ -2452,6 +2508,7 @@ export function bootstrap(opts: BootstrapOptions): {
    * Вне шлема и без привода в контроллере ничего не происходит.
    */
   function hapticCue(cue: HapticCue): void {
+    if (switchingRoom && cue === "lost") return;
     playHaptic(xrInputSources, cue, DEFAULT_BINDINGS.armHandedness);
   }
 
@@ -2507,6 +2564,7 @@ export function bootstrap(opts: BootstrapOptions): {
   function emergencyStop(source: "ui_button" | "controller_b"): void {
     // Один путь для клавиатуры, панели и B/Y. Стоп опережает следующий twist, даже без руля.
     sendCmd(fsm.triggerEmergency(source));
+    music.guard(true, false);
     resetDesktop();
     armed = false;
     armRequestedAtMs = null;
@@ -2783,6 +2841,9 @@ export function bootstrap(opts: BootstrapOptions): {
       // ADR-0078: operatorAudioSink.dispose() теперь закрывает AudioContext
       // (раньше не закрывался — утечка контекста на каждом reconnect'е).
       operatorAudioSink.dispose();
+      clearInterval(musicTicker);
+      musicMenu.menu.remove();
+      music.dispose();
       acceptTonePlayer.dispose();
       conn?.close();
       bridge.dispose();

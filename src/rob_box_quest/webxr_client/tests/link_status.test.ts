@@ -12,6 +12,19 @@ import {
 /** Сколько знаков помещается в строку тревоги полосы статуса (тот же расчёт, что в supervisor_state.test.ts). */
 const HUD_ALERT_CHARS = Math.floor((1536 - 40) / 21.6);
 
+it("переход между комнатами не выдаёт тревогу, следующий обрыв показывает сразу", () => {
+  let switching = true;
+  const status = createLinkStatus(() => switching);
+  status.noteLost(100);
+  status.noteAttempt(200);
+  expect(status.alert(250)).toBeNull();
+  switching = false;
+  status.noteRestored(1000);
+  expect(status.alert(1100)).toBeNull();
+  status.noteLost(1500);
+  expect(status.alert(1501)?.level).toBe("error");
+});
+
 describe("link status: texts", () => {
   it("says there is no link, that the console is trying again, for how long and which attempt", () => {
     expect(linkLostText(7400, 3)).toBe("Нет связи с консолью — вхожу заново: 7 с, попытка 3");

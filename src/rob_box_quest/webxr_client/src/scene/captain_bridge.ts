@@ -15,6 +15,8 @@ import {
 import { VideoPanel } from "./video_panel";
 import { MAP_AREA_TARGET_ID } from "./map_panel";
 import { createWallPlan, type WallPlanHandle } from "./wall_plan";
+import { createRoomDock, type RoomControls } from "./room_dock";
+import { createWingTabs } from "./wing_tabs";
 import { createMindPanel, type MindPanelHandle } from "./mind_panel";
 import { createTaskDraftPanel, type TaskDraftPanelHandle } from "./task_draft_panel";
 import { createFacesPanel, type FacesPanelHandle } from "./faces_panel";
@@ -402,6 +404,8 @@ export interface CaptainBridgeOptions {
    */
   onNavCommand?(cmd: NavGoalCmd | NavCancelCmd): boolean;
   onEmergencyStop?(): void;
+  rooms?: RoomControls;
+  onRobotYaw?(yaw: number): void;
   onStopAction?(action: StopAction): void;
   /** #3151: короткое уведомление навигационного слоя (тост). */
   onNavNotify?(text: string, level: "info" | "warn"): void;
@@ -536,6 +540,7 @@ export interface CaptainBridgeHandle {
    * pushSnapshot / toggle / yieldFor.
    */
   mind: MindPanelHandle;
+  wing: ReturnType<typeof createWingTabs>;
   /**
    * Задание личности от ТАРС (issue #5917) — поверх «ГОЛОВЫ» на крыле ТАРС 2: черновик целиком, «отправлено» или
    * отказ, из итога хода ТАРС (`avatar_command_result`, тул `personality_task`). API: show / dismiss.
@@ -809,18 +814,19 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           refreshHighlights();
           return;
         }
-        // Экран «ЛИЦА» — ближе всех на крыле ТАРС 2: его вкладка и «ДАЛЕЕ ▶» — первыми (faces:*, #6033).
+        if (roomDock?.select(id)) {
+          refreshHighlights();
+          return;
+        }
+        if (wing.select(id)) {
+          refreshHighlights();
+          return;
+        }
         if (facesPanel.select(id)) {
           refreshHighlights();
           return;
         }
-        // Вкладка «ГОЛОВА» / «ТЕКСТ ТАРС» на крыле ТАРС 1 (mind:toggle, issue #5895).
-        // Экран задания личности лежит поверх неё: его вкладка «✕ К ГОЛОВЕ» — раньше (task_draft:close, #5917).
         if (taskDraftPanel.select(id)) {
-          refreshHighlights();
-          return;
-        }
-        if (mindPanel.select(id)) {
           refreshHighlights();
           return;
         }
@@ -1067,6 +1073,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   tars1Panel.mesh.scale.set(TARS_PANEL_SIZE.width, TARS_PANEL_SIZE.height, 1);
   tars1Panel.mesh.rotation.y = TARS_FLARE_RAD;
   scene.add(tars1Panel.mesh);
+  const roomDock = opts.rooms && createRoomDock(tars1Panel.mesh, opts.rooms);
+  if (roomDock) {
+    scene.add(roomDock.root);
+    for (const t of roomDock.buttons) pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
 
 
   // Правое крыло (TARS 2) — зеркально левому: разворот −50°.
@@ -1078,38 +1089,31 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
 
   // Экран «ГОЛОВА» (issue #5895) — основной вид правого крыла (слово владельца 15.12: «может, голову перенести на
   // ТАРС 2?»). Под ним — графики ТАРС 2: открыт экран — графики спрятаны, и наоборот; ТАРС показал графики — экран
-  // уступает крыло на время (`yieldFor`, main.ts). Вкладка — в левом верхнем углу крыла, у шарнира. Шейдеры — в
+  // уступает крыло на время (`yieldFor`, main.ts). Вкладки вынесены над крылом. Шейдеры — в
   // precompileHidden.
-  const mindPanel = createMindPanel({
-    size: TARS_PANEL_SIZE,
-    tabSide: "left",
-    tabLabels: { open: "◂ ГРАФИКИ ТАРС", closed: "ГОЛОВА ▸" },
-    onOpenChange: (open) => {
-      tars2Panel.mesh.visible = !open;
-    }
-  });
+  const mindPanel = createMindPanel({ size: TARS_PANEL_SIZE, tabSide: "left" });
   mindPanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
   mindPanel.object.rotation.y = -TARS_FLARE_RAD;
   scene.add(mindPanel.object);
-  for (const t of mindPanel.targets()) {
-    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
-  }
-  mindPanel.setOpen(true);
 
-  // Задание личности от ТАРС (issue #5917) — поверх «ГОЛОВЫ» на том же крыле, закрыт, пока черновика нет.
+  // Вкладка задания доступна, пока жив черновик или ответ ТАРС.
   const taskDraftPanel = createTaskDraftPanel({ size: TARS_PANEL_SIZE });
   taskDraftPanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
   taskDraftPanel.object.rotation.y = -TARS_FLARE_RAD;
   scene.add(taskDraftPanel.object);
   for (const t of taskDraftPanel.targets()) {
+    if (t.object === taskDraftPanel.tab) continue;
     pointer.addTarget({ id: t.id, object: t.object, draggable: false });
   }
-  // Экран «ЛИЦА» (ADR-0135, #6033) — то же крыло, ближе экрана задания; вкладка «ЛИЦА ▸» в правом верхнем углу.
+  // Экран «ЛИЦА» (ADR-0135, #6033) использует общий ряд вкладок.
   const facesPanel = createFacesPanel({ size: TARS_PANEL_SIZE });
   facesPanel.object.position.set(TARS_WING_X, TARS_PANEL_Y, TARS_WING_Z);
   facesPanel.object.rotation.y = -TARS_FLARE_RAD;
   scene.add(facesPanel.object);
-  for (const t of facesPanel.targets()) {
+  const wing = createWingTabs(mindPanel, tars2Panel.mesh, facesPanel, taskDraftPanel);
+  scene.add(wing.root);
+  for (const t of [...wing.buttons, ...facesPanel.targets()]) {
+    if (t.object === facesPanel.tab) continue;
     pointer.addTarget({ id: t.id, object: t.object, draggable: false });
   }
   // Крылья — поверх слоёв пола (#5913): карта этажа за крылом больше не светится поверх его нижней части.
@@ -1638,7 +1642,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     // #3151: поза робота → навигационный слой. Только из НОВОГО кадра:
     // битый кадр не должен освежать старую позу.
     const after = floorOverlay.lastMapFrame();
-    if (after && after !== before) navLayer.setPose(after.robot);
+    if (after && after !== before) {
+      navLayer.setPose(after.robot);
+      if (after.robot) opts.onRobotYaw?.(after.robot.yaw);
+    }
     return ok;
   }
 
@@ -1705,6 +1712,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     mindPanel.tick(now);
     taskDraftPanel.tick(now);
     facesPanel.tick(now);
+    wing.sync();
+    roomDock?.tick(now);
     detectionOverlay.tick(now);
     depthOverlay.tick(now);
     fpsMeter.push(now);
@@ -1890,11 +1899,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       // луч один, общий, и рисует его pointerBeam — по реальному
       // попаданию активной руки (см. interaction/pointer_beam.ts).
       const grip = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.02, 0.02, 0.14, 12),
-        new THREE.MeshBasicMaterial({ color: GRIP_IDLE_COLOR })
+        new THREE.CylinderGeometry(0.009, 0.009, 0.07, 12),
+        new THREE.MeshBasicMaterial({ color: GRIP_IDLE_COLOR, transparent: true, opacity: 0.42, depthWrite: false })
       );
       grip.rotation.x = Math.PI / 2; // цилиндр вдоль -Z (направление ray)
-      grip.position.set(0, 0, -0.07);
+      grip.position.set(0, 0, -0.035);
       root.add(grip);
       scene.add(root);
       controllerGrips[i] = grip;
@@ -1975,6 +1984,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     streamsPanel.dispose();
     voiceIndicator.dispose();
     tars1Panel.dispose();
+    roomDock?.dispose();
+    wing.dispose();
     mindPanel.dispose();
     taskDraftPanel.dispose();
     facesPanel.dispose();
@@ -2016,6 +2027,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     isConsoleVisible: (key: ConsoleKey) => consoleFolds.isVisible(key),
     setVideoPlaceholder,
     tars1Panel,
+    wing,
     mind: mindPanel,
     taskDraft: taskDraftPanel,
     faces: facesPanel,

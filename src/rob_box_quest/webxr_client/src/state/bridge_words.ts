@@ -86,6 +86,7 @@ export const LINK_WORDS: Readonly<Record<string, string>> = Object.freeze({
   CONNECTED: "есть",
   "CONNECTING…": "подключаюсь…",
   "RECONNECTING…": "подключаюсь заново…",
+  "СМЕНА SIM…": "меняю комнату…",
   "WRONG PIN": "неверный PIN",
   CLOSED: "закрыта"
 });
