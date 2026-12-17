@@ -33,9 +33,10 @@ def _model_call(confirm=True):
     return Command(actions=(ToolCall(TOOL, args),))
 
 
-def test_the_tool_is_in_the_catalog_for_the_operator_only():
+def test_the_tool_is_in_the_catalog_for_the_operator_and_the_chat():
+    """ТАРС и агент чата Telegram (чат 17.12.2026: «передай это личности»); сама личность заданий себе не ставит."""
     entry = next(t for t in TOOL_CATALOG if t.name == TOOL)
-    assert entry.operator_visible and not entry.llm_visible and not entry.telegram_visible
+    assert entry.operator_visible and entry.telegram_visible and not entry.llm_visible
     assert kn.TOOL_CLASSES[TOOL] == "action.local"
 
 

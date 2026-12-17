@@ -385,6 +385,12 @@ def _driven(drive: bool, follow: bool = False) -> Tuple[str, ...]:
     return group + ((kn.FOLLOW_OBJECT_TOOL,) if follow else ())
 
 
+def _handoff(agent: str) -> Tuple[str, ...]:
+    """Задание личности всегда в срезе - только у ТАРС (``knowledge.HANDOFF_ALWAYS_AGENTS``); у чата его открывают
+    слова группы ``task``."""
+    return kn.HANDOFF_TOOLS if agent in kn.HANDOFF_ALWAYS_AGENTS else ()
+
+
 def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent: str = "personality",
                     text: str = "", carry: Sequence[str] = (),
                     asked: Sequence[str] = (), moving: bool = False) -> Tuple[ToolCatalogEntry, ...]:
@@ -410,7 +416,7 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     grouped = tuple(t for g in groups_for(snapshot, text, carry, asked, agent) for t in kn.TOOL_GROUPS[g].tools)
     on_the_way = (kn.STOP_TOOL,) if moving else ()
     driven = _driven(drive, follow_named(text))
-    for name in kn.TOOLS_ALWAYS + on_the_way + driven + kn.ALOUD_TOOLS + kn.HANDOFF_TOOLS + grouped:
+    for name in kn.TOOLS_ALWAYS + on_the_way + driven + kn.ALOUD_TOOLS + _handoff(agent) + grouped:
         if name in kn.MOTION_TOOLS and not drive:
             continue
         if name in allowed and name not in names and len(names) < kn.TOOLS_VISIBLE_MAX:

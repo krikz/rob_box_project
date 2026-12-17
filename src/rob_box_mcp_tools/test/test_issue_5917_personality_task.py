@@ -115,10 +115,12 @@ def test_a_transport_failure_is_an_honest_refusal(tool):
     assert not result.success and result.data["reason"] == pt.PUBLISH_FAILED
 
 
-def test_the_tool_is_the_operators_only():
+def test_the_tool_is_the_operators_and_the_chats():
+    """ТАРС и агент чата Telegram (17.12.2026 15:40-15:44Z: владелец восемь раз просил агента чата «передай это
+    личности», канала не было); сама личность заданий себе не ставит."""
     made = PersonalityTaskTool(node=None)
     assert made.name == "personality_task" and made.slice == "operator.speech"
-    assert made.operator_visible and not made.llm_visible and not made.telegram_visible
+    assert made.operator_visible and made.telegram_visible and not made.llm_visible
 
 
 def test_the_server_registers_the_tool_and_the_slice_lists_it():
@@ -129,6 +131,8 @@ def test_the_server_registers_the_tool_and_the_slice_lists_it():
     policy = (PKG / "rob_box_mcp_tools" / "data" / "slice_policy.yaml").read_text(encoding="utf-8")
     speech = policy.split("  operator.speech:", 1)[1].split("\n\n", 1)[0]
     assert "- personality_task" in speech
+    chat = policy.split("  telegram:", 1)[1].split("\n\n", 1)[0]
+    assert "- personality_task" in chat, "агент чата вызывает тул своим срезом telegram, без operator.speech"
 
 
 def test_the_description_says_the_personality_speaks_for_itself():

@@ -336,12 +336,13 @@ motion.not_reached.localization_guard: ["Не доехал до точки {targ
 motion.not_reached.lock_held: ["Руль занят, не поеду к точке {target}."]
 motion.not_reached.lock_unknown: ["Не вижу замок, не поеду к точке {target}."]
 # Подъезд к человеку в кадре (rob_box_project#6035, knowledge.APPROACH_TOOL_PHRASES): по данным исхода тула. {name} - имя
-# записи лица в именительном (им же робот обращается к человеку), {target} - имя словом вызова. Отказы Nav2 и замка -
-# фразы класса motion.rejected.<вид>.
+# записи лица в именительном, {target} - имя словом вызова. Отказы Nav2 и замка - фразы класса motion.rejected.<вид>.
+# Подъезд к названному - доклад тому, кто просил, а не обращение к подъехавшему: на стенде HIL 17.12 14:26Z после
+# «Подъехал, Пётр Сергеевич.» модель приняла следующий, неопознанный голос владельца за Петра Сергеевича.
 approach.arrived: ["Подъехал."]
-approach.arrived_named: ["Подъехал, {name}."]
+approach.arrived_named: ["Подъехал: передо мной {name}."]
 approach.turned: ["Повернулся: ты и так рядом."]
-approach.turned_named: ["Повернулся, {name}: ты и так рядом."]
+approach.turned_named: ["Повернулся: {name} и так рядом."]
 approach.failed.no_person_in_view: ["Не вижу перед собой человека."]
 approach.failed.person_not_in_view: ["{name} сейчас не в кадре."]
 approach.failed.person_not_in_view_unnamed: ["Не вижу в кадре: {target}."]
