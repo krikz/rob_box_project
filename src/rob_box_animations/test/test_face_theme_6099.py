@@ -8,9 +8,9 @@
 import datetime as dt
 import math
 
-from rob_box_animations.face_director import THEME_BG_LEVEL, FaceDirector, _faded
+from rob_box_animations.face_director import FaceDirector, _faded
 from rob_box_animations.face_theme import (ALONE_AFTER_S, FALL_S, LEVEL_REST, MORNING_GAP_S, PRIORITY, RISE_S,
-                                           ThemeTrack, is_night)
+                                           WAVE_FLOOR, WAVE_PERIOD_S, ThemeTrack, is_night, wave)
 from rob_box_animations.face_vibe import STYLE_SLOTS
 
 from rob_box_dialog.knowledge import FACE_SCENE_SLOTS, VIBE_DECAY_S
@@ -154,15 +154,50 @@ def test_themes_off_keeps_the_ordinary_face():
     assert ctx.face is None and ctx.tint is None
 
 
-def test_palette_grows_with_the_level_and_the_background_waits_for_half():
+def test_palette_and_background_grow_with_the_level():
     assert _faded((1.0, 0.8, 0.5), 0.0) == (1.0, 1.0, 1.0)
     assert _faded((1.0, 0.8, 0.5), 1.0) == (1.0, 0.8, 0.5)
     assert _faded((1.0, 0.6, 0.2), 0.5) == (1.0, 0.8, 0.6)
     d = awake(DEC_NOON)
-    first = DEC_NOON + 0.5
-    _, ctx = d.choose(first)
-    style, level = d.theme.at(first)
-    assert level < THEME_BG_LEVEL and ctx.face is None  # фон ещё не включился
+    for later in (6.0, 120.0):  # первые ~5 с — толчок «человек пришёл» шара (boot), дальше тема
+        now = DEC_NOON + later
+        _, ctx = d.choose(now)
+        assert ctx.face == {"bg": "snow"}
+        # фон — в доле уровня темы и волны: накатывает с уровнем, а не включается разом
+        assert abs(ctx.bg_gain - d.theme._level * wave(now)) < 1e-9
+
+
+def test_background_breathes_with_the_wave():
+    """Шаг 3 («шёл по синусоиде»): фон темы от WAVE_FLOOR до полного уровня и обратно за WAVE_PERIOD_S."""
+    crest = WAVE_PERIOD_S / 4
+    trough = 3 * WAVE_PERIOD_S / 4
+    assert abs(wave(crest) - 1.0) < 1e-9 and abs(wave(trough) - WAVE_FLOOR) < 1e-9
+    assert all(WAVE_FLOOR - 1e-9 <= wave(t / 10.0) <= 1.0 + 1e-9 for t in range(0, int(WAVE_PERIOD_S * 10)))
+    base = math.floor(DEC_NOON / WAVE_PERIOD_S) * WAVE_PERIOD_S + 10 * WAVE_PERIOD_S
+    d = awake(base - 600.0)
+    gains = [d.choose(base + crest + k * WAVE_PERIOD_S)[1].bg_gain for k in range(2)]
+    lows = [d.choose(base + trough + k * WAVE_PERIOD_S)[1].bg_gain for k in range(2)]
+    assert min(gains) > 0.95 and max(lows) < WAVE_FLOOR + 0.05
+
+
+def test_gain_dims_the_background_and_none_is_full():
+    from rob_box_animations.face import effects as E
+    from rob_box_animations.face.face import Frame
+
+    def lit(gain):
+        frame = E.layers(Frame(), 3.0, {"bg": "snow"}, gain=gain)
+        return sum(float(panel.sum()) for panel in frame.panels().values())
+
+    assert lit(None) == lit(1.0) > lit(WAVE_FLOOR) > lit(0.1) > 0.0
+    assert lit(0.0) == 0.0
+
+
+def test_ask_keeps_its_background_at_full_level():
+    d = awake(JULY_NOON)
+    d.apply_face({"vibe": "hypnotoad"}, 8.0, JULY_NOON)
+    d.apply_face({"eyes": "shades"}, 3.0, JULY_NOON + 1.0)
+    _, ctx = d.choose(JULY_NOON + 60.0)
+    assert ctx.bg_gain is None
 
 
 def test_track_rises_switches_through_zero_and_falls():
@@ -177,4 +212,4 @@ def test_track_rises_switches_through_zero_and_falls():
     style, level = track.at(RISE_S + 30.0)
     assert style == "rain"
     assert list(PRIORITY).index("feedback") < list(PRIORITY).index("music") < list(PRIORITY).index("season")
-    assert LEVEL_REST < THEME_BG_LEVEL
+    assert 0.0 < LEVEL_REST < 0.5

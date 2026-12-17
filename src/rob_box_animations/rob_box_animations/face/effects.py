@@ -116,10 +116,14 @@ BACKGROUNDS: Mapping[str, Callable[[float], Frame]] = {
 }
 
 
-def under(f: Frame, bg: Frame) -> Frame:
+def under(f: Frame, bg: Frame, gain: Optional[float] = None) -> Frame:
     """Background through the canvas, features on top. A lit feature pixel keeps its level (the brightest channel)
     and takes the background's hue by :data:`THROUGH` of the background's strength there — the wave passes through
-    the eyes too, they stay the brightest; elsewhere the background, dimmed next to the features."""
+    the eyes too, they stay the brightest; elsewhere the background, dimmed next to the features.
+
+    ``gain`` — доля яркости фона 0..1 (волна темы вайба, #6099): фон гаснет, черты — нет; None — фон как нарисован."""
+    if gain is not None:
+        bg = CANVAS.split(CANVAS.flat(bg) * min(max(float(gain), 0.0), 1.0))
     return _under(CANVAS, f, bg, level=BG_LV, dim=UNDER_FEATURES, lit_level=LIT_LV, through=THROUGH)
 
 
@@ -193,16 +197,17 @@ def features(f: Frame, t: float, slots: Optional[Mapping[str, str]]) -> None:
 
 
 def layers(f: Frame, t: float, slots: Optional[Mapping[str, str]], *,
-           beats: Optional[float] = None, level: Optional[float] = None) -> Frame:
-    """Slots ``bg`` and ``fx`` over a finished (tinted) frame: background under, then the pulse."""
+           beats: Optional[float] = None, level: Optional[float] = None, gain: Optional[float] = None) -> Frame:
+    """Slots ``bg`` and ``fx`` over a finished (tinted) frame: background under (at ``gain`` of its level), then
+    the pulse."""
     slots = slots or {}
     name = slots.get('bg')
     if name == 'heartbeat':
-        f = under(f, _sky.heartbeat(t, beats))
+        f = under(f, _sky.heartbeat(t, beats), gain)
     elif name == 'equalizer':
-        f = under(f, _sky.equalizer(t, beats, level))
+        f = under(f, _sky.equalizer(t, beats, level), gain)
     elif name in BACKGROUNDS:
-        f = under(f, BACKGROUNDS[name](t))
+        f = under(f, BACKGROUNDS[name](t), gain)
     fx = PULSES.get(slots.get('fx') or '')
     return f if fx is None else fx(t - PULSE_LEAD_S, f)
 
