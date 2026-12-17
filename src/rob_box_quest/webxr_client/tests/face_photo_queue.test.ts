@@ -64,6 +64,30 @@ describe("FacePhotoQueue", () => {
     expect(queue.view()).toEqual({ pending: [], inFlight: ["p1c0", "p1c1", "p1c2"] });
   });
 
+  it("снимок карточки «кто перед роботом» (#5767) — первым; листание страниц и новый список его не отбрасывают", () => {
+    const queue = new FacePhotoQueue();
+    const sent: string[] = [];
+    const send = (id: string): boolean => sent.push(id) > 0;
+    queue.request(page(1));
+    queue.pump(send, () => undefined); // три в полёте — карточке ждать места
+    queue.requestFirst("5a1f0000-7c2d");
+    queue.requestFirst("5A1F0000-7C2D "); // второй раз не встаёт
+    queue.request(page(2));
+    queue.clearPending();
+    expect(queue.view().pending).toEqual(["5a1f0000-7c2d"]);
+    queue.request(page(3));
+    queue.done("p1c0");
+    queue.pump(send, () => undefined);
+    expect(sent.slice(3)).toEqual(["5a1f0000-7c2d"]);
+    queue.requestFirst("5a1f0000-7c2d"); // в полёте — второй раз не просится
+    queue.done("p1c1");
+    queue.pump(send, () => undefined);
+    expect(sent.slice(4)).toEqual(["p3c0"]);
+    queue.requestFirst("x1");
+    queue.reset();
+    expect(queue.view()).toEqual({ pending: [], inFlight: [] });
+  });
+
   it("сбой связи — не «нет снимка»", () => {
     for (const reason of ["timeout", "busy", "unavailable", "offline", "call_failed"]) {
       expect(transientPhotoFailure(reason)).toBe(true);

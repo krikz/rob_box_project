@@ -85,6 +85,7 @@ import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_
 import { parseTaskDraft } from "./state/task_draft";
 import { parseFaceList, parseFaceMerge, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
 import { FacePhotoQueue, transientPhotoFailure } from "./state/face_photo_queue";
+import { FrontPersonModel } from "./state/front_person";
 import { DEPTH_OVERLAY_STORAGE_KEY, parseDepthOverlaySettings } from "./state/depth_pairing";
 import { DEPTH_OVERLAY_TOPIC } from "./scene/depth_overlay";
 import { parseDetections } from "./state/detections";
@@ -512,6 +513,7 @@ export function bootstrap(opts: BootstrapOptions): {
         ttsState = INITIAL_TTS_PICKER_STATE;
         bridge.resetRoom();
       } else bridge.wing.open("mind");
+      frontPerson.reset();
       linkStatus.reset();
       switchingRoom = true;
       opts.simRooms.switchTo(index);
@@ -998,6 +1000,8 @@ export function bootstrap(opts: BootstrapOptions): {
     subs.tick(Date.now());
     syncPresence();
     considerReload();
+    // #5767: человека перед роботом давно не видно — карточка уходит.
+    frontPerson.tick(Date.now());
   }, 1000);
   // Строка о связи на полосе статуса меняется со временем (секунды разрыва, срок «связь вернулась»):
   // перерисовываем её по таймеру, пока она есть, и ещё раз, когда её не стало. В сеансе XR таймеры страницы идут.
@@ -1314,8 +1318,12 @@ export function bootstrap(opts: BootstrapOptions): {
       // приватный режим — выбор живёт до перезагрузки
     }
     journal.note(`рамки детекций: ${on ? "включены" : "выключены"}`);
-    if (on) subscribeDetections();
-    else conn?.unsubscribe("person_detections");
+    if (on) {
+      subscribeDetections();
+    } else {
+      conn?.unsubscribe("person_detections");
+      frontPerson.hide(); // #5767: карточка «кто перед роботом» живёт на кадрах рамок
+    }
   });
 
   // Глубина поверх главного экрана (#5785): галочка и прозрачность живут в localStorage; поток глубины подписан, пока
@@ -1338,6 +1346,17 @@ export function bootstrap(opts: BootstrapOptions): {
   // страницы на экране, первыми и не больше трёх в полёте (state/face_photo_queue.ts, #6119); склейка «ОБЪЕДИНИТЬ» —
   // по подтверждению оператора. Ответы — события face_list / face_photo / face_merge.
   const facePhotos = new FacePhotoQueue();
+  // Карточка «кто перед роботом» (#5767): кого показать — по кадрам рамок (state/front_person.ts); снимок и сводку она
+  // спрашивает теми же командами, что экран «ЛИЦА»: снимок — вне очереди страницы, список «сегодня» — пока экран закрыт.
+  const frontPerson = new FrontPersonModel({
+    askPhoto: (personId) => {
+      facePhotos.requestFirst(personId);
+      pumpFacePhotos();
+      return true;
+    },
+    askRows: () => !bridge.faces.isOpen() && sendCmd({ cmd: "face_list", ts_ms: Date.now(), filter: "today", offset: 0 }),
+    show: (view) => bridge.frontPerson.show(view)
+  });
 
   function requestFaces(filter: "today" | "all" | "unnamed" | "candidates", offset: number): void {
     if (offset === 0) facePhotos.clearPending();
@@ -1358,7 +1377,7 @@ export function bootstrap(opts: BootstrapOptions): {
   function pumpFacePhotos(): void {
     facePhotos.pump(
       (id) => sendCmd({ cmd: "face_photo", ts_ms: Date.now(), person_id: id }),
-      (id) => bridge.faces.setPhoto(id, null)
+      (id) => (frontPerson.ownsPhoto(id) ? frontPerson.photoFailed(id) : bridge.faces.setPhoto(id, null))
     );
   }
 
@@ -1383,12 +1402,19 @@ export function bootstrap(opts: BootstrapOptions): {
   function onFacePhoto(photo: FacePhoto): void {
     facePhotos.done(photo.personId);
     pumpFacePhotos();
+    // #5767: снимок, который спросила карточка «кто перед роботом», — ей, а не экрану «ЛИЦА».
+    const forCard = frontPerson.ownsPhoto(photo.personId);
     // Сбой связи — не «нет снимка»: ячейка ждёт, снимок спросят снова при следующем показе страницы (#6119).
-    if (!photo.ok && transientPhotoFailure(photo.reason)) return;
+    if (!photo.ok && transientPhotoFailure(photo.reason)) {
+      if (forCard) frontPerson.photoFailed(photo.personId);
+      return;
+    }
     const room = rooms.room();
     void decodeFacePhoto(photo).then((image) => {
-      if (rooms.room() === room) bridge.faces.setPhoto(photo.personId, image);
-      else if (image && "close" in image) image.close();
+      if (rooms.room() !== room) {
+        if (image && "close" in image) image.close();
+      } else if (forCard) frontPerson.setPhoto(photo.personId, image, Date.now());
+      else bridge.faces.setPhoto(photo.personId, image);
     });
   }
 
@@ -2033,6 +2059,7 @@ export function bootstrap(opts: BootstrapOptions): {
           // #6119: ответы на снимки лиц в полёте ушли с прежним сокетом — счёт заново, недостающие снимки — снова.
           facePhotos.reset();
           bridge.faces.retryPhotos();
+          frontPerson.connectionReset();
           // AV-19: session_id — uuid; держатель floor — ``quest:<uuid>``.
           operatorStop = new EmergencyLock(); // сервер сразу после WELCOME присылает действующий стоп
           mySessionId = sessionId;
@@ -2082,7 +2109,10 @@ export function bootstrap(opts: BootstrapOptions): {
           if (topic === "person_detections") {
             // #6037: кадр детектора — рамки поверх главного экрана (часы — те же, что у цикла кадров).
             const detections = parseDetections(payload);
-            if (detections !== null) bridge.detections.update(detections, performance.now());
+            if (detections === null) return;
+            bridge.detections.update(detections, performance.now());
+            // #5767: кто перед роботом — по тем же кадрам; рамки выключили, а кадр ещё летел — карточку не показываем.
+            if (bridge.detections.enabled()) frontPerson.update(detections, Date.now());
             return;
           }
           if (topic === "nav_path") {
@@ -2426,6 +2456,7 @@ export function bootstrap(opts: BootstrapOptions): {
           if (tarsFaces !== null) {
             bridge.faces.present(tarsFaces);
             bridge.wing.open("faces");
+            frontPerson.noteRows(tarsFaces.people, Date.now());
           }
           const taskDraft = parseTaskDraft(event);
           if (taskDraft !== null) {
@@ -2436,7 +2467,8 @@ export function bootstrap(opts: BootstrapOptions): {
           // #6033 — экран «ЛИЦА»: список и снимки от владельца лиц через консоль.
           const faceList = parseFaceList(event);
           if (faceList !== null) {
-            bridge.faces.setList(faceList);
+            // #5767: строки — и в сводку карточки «кто перед роботом»; её собственный список экран не спрашивал.
+            if (!frontPerson.takeList(faceList, Date.now())) bridge.faces.setList(faceList);
             return;
           }
           const facePhoto = parseFacePhoto(event);

@@ -1,6 +1,7 @@
 import { MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC, type CaptainBridgeOptions } from "../scene/captain_bridge";
 import { detectionLabel, DETECTIONS_STALE_MS, type Detection } from "../state/detections";
 import { jpegStampSeconds } from "../state/frame_stamp";
+import type { FrontPersonView } from "../state/front_person";
 import {
   DEPTH_FRAMES_KEPT, DEPTH_OPACITY_DEFAULT, DEPTH_PAIR_KEEP_GAP_S, DEPTH_PAIR_MAX_GAP_S,
   pickDepthFrame, snapOpacity, type StampedFrame
@@ -26,6 +27,11 @@ export const screenMarkup = `
     <div class="d-viewport" id="d-viewport">
       <canvas id="d-feed" aria-label="Изображение робота"></canvas>
       <span id="d-placeholder"></span>
+      <div id="d-front" hidden aria-live="polite">
+        <canvas id="d-front-photo" width="144" height="144" aria-hidden="true"></canvas>
+        <div><small>Перед роботом</small><b id="d-front-name"></b><span id="d-front-epithet"></span>
+          <span id="d-front-details"></span></div>
+      </div>
     </div>
     <div id="d-plan-slot"></div>
     <div class="d-tools d-row">
@@ -77,8 +83,34 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
   const tools = get("d-plan-tools");
   let subscriptions: SubscriptionsView | null = null;
   const badge = get("d-fps");
+  // Карточка «кто перед роботом» (#5767): кого показать — решает main.ts; на пульте — только на цветной камере.
+  let front: FrontPersonView | null = null;
+  function showFront(next: FrontPersonView | null) {
+    front = next;
+    get("d-front").hidden = !front || current !== MAIN_SCREEN_TOPIC;
+    if (!front) return;
+    put("d-front-name", front.title);
+    put("d-front-epithet", front.epithet ?? "");
+    put("d-front-details", front.details);
+    const photo = get<HTMLCanvasElement>("d-front-photo");
+    const pctx = photo.getContext("2d");
+    if (!pctx) return;
+    pctx.clearRect(0, 0, photo.width, photo.height);
+    if (front.photo) {
+      const source = front.photo as { width?: number; height?: number };
+      const w = Number(source.width) || photo.width, h = Number(source.height) || photo.height;
+      const side = Math.min(w, h);
+      pctx.drawImage(front.photo, (w - side) / 2, (h - side) / 2, side, side, 0, 0, photo.width, photo.height);
+      return;
+    }
+    pctx.fillStyle = "#7f97a0";
+    pctx.font = "18px sans-serif";
+    pctx.textAlign = "center";
+    pctx.fillText(front.photoPending ? "снимок…" : "нет снимка", photo.width / 2, photo.height / 2 + 6);
+  }
   function sync() {
     const color = current === MAIN_SCREEN_TOPIC;
+    get("d-front").hidden = !front || !color;
     get("d-boxes").hidden = get("d-overlay").hidden = !color;
     get("d-boxes").classList.toggle("active", boxes);
     get("d-overlay").classList.toggle("active", overlay);
@@ -287,6 +319,7 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
         detections = data; until = now + DETECTIONS_STALE_MS; dirty = true;
       }
     },
+    frontPerson: { show: showFront },
     depthOverlay: {
       setOpacity(value: number) { opacity = value; sync(); },
       setEnabled: setOverlay,

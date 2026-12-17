@@ -6,6 +6,8 @@
 // снимки всех пролистанных — в ячейках висело «снимок…». Теперь страница, на которую смотрит оператор, — первой:
 // просьба новой страницы заменяет ещё не отправленные просьбы прежних (листнёт назад — экран попросит снова).
 //
+// Карточка «кто перед роботом» (#5767) спрашивает снимок одного человека вне очереди страницы (`requestFirst`).
+//
 // Ответ на снимок приходит событием по сокету; при разрыве ответы на снимки в полёте теряются. Новый сеанс
 // сбрасывает и очередь, и счёт «в полёте» — иначе после разрыва с тремя снимками в полёте новые не уходили бы до
 // перезагрузки страницы.
@@ -31,6 +33,8 @@ function key(id: string): string {
 
 export class FacePhotoQueue {
   private pending: string[] = [];
+  /** Просьбы карточки (`requestFirst`): уходят первыми, просьбы страниц их не заменяют. */
+  private urgent: string[] = [];
   /** Ключи `key(id)` снимков в полёте. */
   private readonly inFlight = new Set<string>();
 
@@ -40,15 +44,26 @@ export class FacePhotoQueue {
   request(ids: readonly string[]): void {
     const fresh: string[] = [];
     for (const id of ids) {
-      if (!this.inFlight.has(key(id)) && !fresh.some((other) => key(other) === key(id))) fresh.push(id);
+      const known = this.inFlight.has(key(id)) || this.urgent.some((other) => key(other) === key(id));
+      if (!known && !fresh.some((other) => key(other) === key(id))) fresh.push(id);
     }
     this.pending = fresh;
   }
 
+  /**
+   * Снимок карточки «кто перед роботом» (#5767) — первым и без замены просьб страницы: карточка спрашивает одного
+   * человека, а экран «ЛИЦА» может быть открыт и ждать свои снимки.
+   */
+  requestFirst(id: string): void {
+    if (this.inFlight.has(key(id)) || this.urgent.some((other) => key(other) === key(id))) return;
+    this.urgent.push(id);
+    this.pending = this.pending.filter((other) => key(other) !== key(id));
+  }
+
   /** Отправить, сколько позволяют места в полёте. `send` вернул `false` — снимка не будет (`failed`). */
   pump(send: (id: string) => boolean, failed: (id: string) => void): void {
-    while (this.inFlight.size < this.maxInFlight && this.pending.length > 0) {
-      const id = this.pending.shift() as string;
+    while (this.inFlight.size < this.maxInFlight && this.urgent.length + this.pending.length > 0) {
+      const id = (this.urgent.length > 0 ? this.urgent.shift() : this.pending.shift()) as string;
       if (send(id)) this.inFlight.add(key(id));
       else failed(id);
     }
@@ -67,11 +82,12 @@ export class FacePhotoQueue {
   /** Новый сеанс: ответы на снимки в полёте потеряны вместе с сокетом. */
   reset(): void {
     this.pending = [];
+    this.urgent = [];
     this.inFlight.clear();
   }
 
   /** Для тестов и журнала: ждут и в полёте. */
   view(): { pending: string[]; inFlight: string[] } {
-    return { pending: [...this.pending], inFlight: [...this.inFlight] };
+    return { pending: [...this.urgent, ...this.pending], inFlight: [...this.inFlight] };
   }
 }
