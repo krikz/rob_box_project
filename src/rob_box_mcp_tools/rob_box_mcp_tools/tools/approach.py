@@ -377,9 +377,24 @@ class ApproachPersonTool(MCPTool):
         if isinstance(found, MCPToolResult):
             return found
         sighting, person_name, sightings = found
+        return self._approach_seen(sighting, person_name, sightings, target, stop_m)
+
+    def _approach_seen(
+        self,
+        sighting: ap.Sighting,
+        person_name: Optional[str],
+        sightings: Sequence[ap.Sighting],
+        target: str,
+        stop_m: float,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> MCPToolResult:
+        """Подъезд к увиденному: точка человека на карте → цель (проверка планировщиком) → поездка.
+
+        ``extra`` - поля данных поверх полей подъезда (``find_person``: где нашёл, сколько мест объехал).
+        """
         located = self._locate(sighting, target, sightings)
         if isinstance(located, MCPToolResult):
-            return located
+            return _with_target(located, target, **(extra or {}))
         pose, person, source = located
         robot = (pose.x, pose.y)
         options = ap.approach_options(robot, pose.theta or 0.0, person, stop_m)
@@ -395,6 +410,7 @@ class ApproachPersonTool(MCPTool):
             "stop_distance_m": stop_m,
             kn.APPROACH_TURN_ONLY_FIELD: plan.turn_only,
             **choice,
+            **(extra or {}),
         }
         return self._drive(plan, pose.frame_id, target, fields)
 

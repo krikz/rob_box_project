@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""find_person.py - тул ``find_person``: найти знакомого человека по имени («найди Максима», «где Маша?»).
+
+Владелец 17.12.2026: «робот при каждой встрече ведёт журнал, где он встречал лицо, чтобы иметь какую-то карту
+распределения вероятностей, где искать это лицо». Журнал пишет узел ``face_sightings`` (#6146) в базу реестра карт,
+места с вероятностью считает ``core.sightings.places``.
+
+Как ищет:
+
+1. Имя → записи лиц службы ``/perception/people`` (как ``approach_person``: имя в падеже, кличка).
+2. Смотрит в кадр: человек здесь - подъезжает к нему (тот же подъезд, что у ``approach_person``).
+3. Нет в кадре - места из журнала встреч на активной карте по убыванию вероятности (не больше ``places``): едет в
+   точку обзора места (оттуда робот его уже видел), смотрит, поворачивается на ±40° и смотрит ещё. Увидел -
+   подъезжает. Место не достать (Nav2 не построил путь) - следующее; стоп, руль, потеря карты - конец поиска.
+4. Не нашёл - исход ``person_not_found`` с тем, когда и где видел последний раз (словами и ближайшей точкой
+   реестра); в журнале его нет - ``person_never_seen``.
+
+Фразы исхода строит ядро диалога по данным (поля - :data:`FIND_FIELDS`), как у подъезда; успех - поля подъезда
+(``turn_only``, ``name``) плюс где нашёл (``found_at``).
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from rob_box_dialog import knowledge as kn
+
+from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
+from ..core import approach as ap
+from ..core import find_person as fp
+from ..core import sightings as sg
+from ..core.action_outcome import NAV_ABORTED, NAV_REJECTED, trip_ceiling_s
+from ..sightings_store import SightingsStore
+from . import approach as approach_tools
+from .approach import APPROACH_UNKNOWN_NAME, APPROACH_VISION_SILENT, LOOK_S, PERSON_WORD, _failure
+from .navigation import _lock_refusal, _pose_failure, _send_nav_goal, _with_target
+
+FIND_TOOL = "find_person"
+
+#: Сколько смотреть на точке обзора, с: лицо узнаётся не с первого кадра (5 кадров в секунду).
+LOOK_PLACE_S = 2.5
+#: Весь поиск не дольше, с: ядро ждёт тул поездки до своего потолка (``kn.TRIP_WAIT_S``), а после поиска ещё подъезд.
+FIND_BUDGET_S = 480.0
+#: Меньше этого в запасе - к следующему месту не едем, с.
+MIN_TRIP_BUDGET_S = 20.0
+#: Поворот на месте для второго взгляда, с.
+TURN_TIMEOUT_S = 20.0
+
+# Виды исхода (поле ``outcome``) - контракт с ядром диалога; пока ядро их не знает, значения - здесь.
+FIND_NEVER_SEEN = getattr(kn, "FIND_NEVER_SEEN", "person_never_seen")
+FIND_NOT_FOUND = getattr(kn, "FIND_NOT_FOUND", "person_not_found")
+#: Поле данных: где нашёл - :data:`FOUND_HERE` (в кадре сразу) или :data:`FOUND_PLACE` (на месте из журнала).
+FOUND_AT_FIELD = "found_at"
+FOUND_HERE = "here"
+FOUND_PLACE = "place"
+#: Поле данных: что с журналом встреч.
+JOURNAL_FIELD = "journal"
+JOURNAL_OK = "ok"
+JOURNAL_EMPTY = "empty"
+JOURNAL_NO_MAP = "no_map"
+JOURNAL_ERROR = "error"
+#: Поля данных поиска поверх полей подъезда и Nav2 (для фраз ядра и журнала стенда).
+FIND_FIELDS: Tuple[str, ...] = (
+    FOUND_AT_FIELD, JOURNAL_FIELD, "places_known", "places_checked", "searched_s", "place",
+    "last_seen_t", "last_seen_ago_s", "last_seen_words", "last_seen_point", "last_seen_place", "last_seen_place_m",
+)
+#: Исходы поездки к месту, после которых ищем дальше: место не достать. Остальные (стоп, руль, карта) - конец поиска.
+SKIP_PLACE_OUTCOMES: Tuple[str, ...] = (NAV_ABORTED, NAV_REJECTED)
+
+#: ``вид -> (ошибка для журнала, подсказка модели)``; ``{target}`` - имя.
+FIND_FAILURES: Dict[str, Tuple[str, str]] = {
+    FIND_NEVER_SEEN: ("В журнале встреч на этой карте нет этого человека", "Не встречал на этой карте: {target}"),
+    FIND_NOT_FOUND: ("Человека нет ни в кадре, ни на местах из журнала встреч", "Не нашёл: {target}"),
+}
+_JOURNAL_HINTS = {
+    JOURNAL_NO_MAP: "Не знаю, где искать: {target} - карта не выбрана",
+    JOURNAL_ERROR: "Не могу прочитать журнал встреч - не знаю, где искать: {target}",
+}
+
+
+def _find_failure(kind: str, target: str, fields: Dict[str, Any]) -> MCPToolResult:
+    """Неуспех поиска: вид - в данных (по нему фраза ядра), подсказка модели - готовая строка."""
+    error, message = FIND_FAILURES[kind]
+    name = fields.get(kn.APPROACH_NAME_FIELD) or target
+    hint = _JOURNAL_HINTS.get(str(fields.get(JOURNAL_FIELD)), message).format(target=name)
+    if kind == FIND_NOT_FOUND and fields.get("last_seen_words"):
+        hint += f". Последний раз видел {fields['last_seen_words']}"
+        if fields.get("last_seen_place"):
+            hint += f" у точки «{fields['last_seen_place']}»"
+    data = {kn.NAV_OUTCOME_FIELD: kind, "reason": kind, kn.NAV_TARGET_FIELD: target, **fields}
+    return MCPToolResult(success=False, error=error, message=hint, data=data)
+
+
+@dataclass
+class _Search:
+    """Ход поиска: кого ищем, сколько мест знаем и объехали, сколько времени осталось."""
+
+    target: str
+    person_name: Optional[str]
+    ids: List[str]
+    stop_m: float
+    started: float = field(default_factory=time.monotonic)
+    budget_s: float = FIND_BUDGET_S
+    places_known: int = 0
+    places_checked: int = 0
+    journal: str = JOURNAL_OK
+
+    def remaining(self) -> float:
+        return self.budget_s - (time.monotonic() - self.started)
+
+    def fields(self) -> Dict[str, Any]:
+        return {
+            kn.APPROACH_NAME_FIELD: self.person_name,
+            JOURNAL_FIELD: self.journal,
+            "places_known": self.places_known,
+            "places_checked": self.places_checked,
+            "searched_s": round(time.monotonic() - self.started, 1),
+        }
+
+
+class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
+    """Найти знакомого по имени: кадр → места из журнала встреч → подъезд.
+
+    Поиск человека в кадре, точка и подъезд - от ``approach_person`` (наследование). ``MCPTool`` в базах и свойства
+    каталога в теле класса - для генератора каталога (tools/gen_tool_catalog.py читает исходник, наследованное он
+    не видит), как у ``follow_person``.
+    """
+
+    event_source = "action:/navigate_to_pose"
+
+    def __init__(
+        self,
+        node: Any,
+        pose_source: Optional[Callable[[], Any]] = None,
+        waypoint_store: Any = None,
+        people_call: Any = None,
+        sensors: Any = None,
+        path_check: Any = None,
+        journal_factory: Optional[Callable[[], Any]] = None,
+    ) -> None:
+        super().__init__(node, pose_source=pose_source, people_call=people_call, sensors=sensors, path_check=path_check)
+        self._waypoints = waypoint_store
+        self._journal_factory = journal_factory if journal_factory is not None else SightingsStore
+        self._journal: Any = None
+
+    @property
+    def name(self) -> str:
+        return "find_person"
+
+    @property
+    def llm_visible(self) -> bool:
+        # Ядро диалога пока не знает тул (класс, владелец, поздний итог, фразы - rob_box_dialog_core, vector3):
+        # личности не виден, исполняется по /mcp/execute (стенд HIL). Открыть - вместе с пином ядра.
+        return False
+
+    @property
+    def description(self) -> str:
+        return (
+            "Найти знакомого человека по имени и подъехать к нему. Звать на «найди Максима», «где Маша?», "
+            "«поищи Петра Сергеевича», «привези меня к Ольге». "
+            "Сначала смотрит в кадр; нет - едет туда, где встречал этого человека раньше (журнал встреч), начиная с "
+            "самого вероятного места, и смотрит там. Не нашёл - скажет, когда и где видел его последний раз. "
+            "Человек уже перед роботом («подъедь к Маше») - approach_person."
+        )
+
+    @property
+    def parameters(self) -> List[MCPToolParameter]:
+        return [
+            MCPToolParameter(
+                name="name",
+                type="string",
+                description="Имя или кличка знакомого человека в именительном падеже («Максим», а не «Максима»).",
+                required=True,
+            ),
+            # Числа - литералами: каталог тулов строится разбором исходника (tools/gen_tool_catalog.py).
+            MCPToolParameter(
+                name="places",
+                type="integer",
+                description="Сколько мест из журнала встреч объехать, самое вероятное первым (по умолчанию 3).",
+                required=False,
+                default=3,
+                minimum=1,
+                maximum=5,
+            ),
+            MCPToolParameter(
+                name="distance",
+                type="number",
+                description="На каком расстоянии от человека остановиться, м (по умолчанию 1.2).",
+                required=False,
+                default=1.2,
+                minimum=0.9,
+                maximum=3.0,
+            ),
+        ]
+
+    @property
+    def slice(self) -> str:
+        return "personality"
+
+    @property
+    def execution_type(self) -> ToolExecutionType:
+        return ToolExecutionType.LONG
+
+    def execute(self, name: str = "", places: int = fp.DEFAULT_PLACES, distance: float = ap.STOP_DISTANCE_M):
+        said = (name or "").strip()
+        target = said or PERSON_WORD
+        if not said:
+            return _failure(APPROACH_UNKNOWN_NAME, target)
+        self.log_info(f"🔎 Ищу: {target}")
+        refusal = _lock_refusal(self, f"Поиск ({target}) не начат")
+        if refusal is not None:
+            return _with_target(refusal, target)
+        named = self._ids_for(said)
+        if isinstance(named, MCPToolResult):
+            return named
+        person_name, ids = named
+        search = _Search(target, person_name, ids, ap.clamp_stop_distance(distance), budget_s=FIND_BUDGET_S)
+        seen = self._look(search, LOOK_S)
+        if isinstance(seen, MCPToolResult):
+            return seen
+        if seen is not None:
+            return self._found(search, seen, FOUND_HERE)
+        return self._search_journal(search, fp.clamp_places(places))
+
+    # ---------------------------------------------------------------- взгляд и подъезд
+
+    def _look(self, search: _Search, seconds: float):
+        """Человек в кадре: ``(наблюдение, все наблюдения окна)``; нет - ``None``; зрение молчит - отказ."""
+        sightings, heard = self._sensors.observations(seconds)
+        sighting = ap.pick_target(sightings, search.ids)
+        if sighting is not None:
+            return sighting, sightings
+        if not heard:
+            return _failure(APPROACH_VISION_SILENT, search.target, **search.fields())
+        return None
+
+    def _found(self, search: _Search, seen: Tuple[ap.Sighting, Sequence[ap.Sighting]], found_at: str,
+               goal: Optional[fp.SearchGoal] = None) -> MCPToolResult:
+        sighting, sightings = seen
+        extra: Dict[str, Any] = {**search.fields(), FOUND_AT_FIELD: found_at}
+        if goal is not None:
+            extra["place"] = goal.place.as_dict()
+        self.log_info(f"👀 {search.target}: вижу ({found_at}, мест объехал {search.places_checked}) - подъезжаю")
+        return self._approach_seen(sighting, search.person_name, sightings, search.target, search.stop_m, extra)
+
+    # ---------------------------------------------------------------- журнал встреч
+
+    def _journal_store(self) -> Any:
+        """Журнал встреч открывается при первом поиске: база реестра могла быть недоступна при старте сервера."""
+        if self._journal is None:
+            try:
+                self._journal = self._journal_factory()
+            except Exception as exc:  # noqa: BLE001 - нет журнала = не знаю, где искать, а не падение тула
+                self.log_warning(f"🔎 журнал встреч не открыт: {exc}")
+                return None
+        return self._journal
+
+    def _journal_rows(self, search: _Search) -> List[Dict[str, Any]]:
+        """Встречи этого человека на активной карте; что с журналом - в ``search.journal``."""
+        store = self._journal_store()
+        if store is None:
+            search.journal = JOURNAL_ERROR
+            return []
+        try:
+            map_id = store.active_map_id()
+            rows = store.visits(map_id, search.ids) if map_id else []
+        except Exception as exc:  # noqa: BLE001
+            self.log_warning(f"🔎 журнал встреч не прочитан: {exc}")
+            search.journal = JOURNAL_ERROR
+            return []
+        if not map_id:
+            search.journal = JOURNAL_NO_MAP
+        else:
+            search.journal = JOURNAL_OK if rows else JOURNAL_EMPTY
+        return rows
+
+    def _waypoint_list(self) -> List[Dict[str, Any]]:
+        if self._waypoints is None:
+            return []
+        try:
+            return list(self._waypoints.list_waypoints())
+        except Exception as exc:  # noqa: BLE001 - без точек «где видел» - только словами времени
+            self.log_warning(f"🔎 точки реестра не прочитаны: {exc}")
+            return []
+
+    def _search_journal(self, search: _Search, limit: int) -> MCPToolResult:
+        rows = self._journal_rows(search)
+        if not rows:
+            return self._give_up(search, FIND_NEVER_SEEN, rows)
+        pose = self._pose_source()
+        if not pose.ok:
+            failure = _pose_failure(pose, "Не поехал искать: не знаю, где стою на карте")
+            return _with_target(failure, search.target, **search.fields())
+        places = sg.places(rows, time.time())
+        search.places_known = len(places)
+        for goal in fp.search_goals(places, (pose.x, pose.y, pose.theta or 0.0), limit):
+            if search.remaining() < MIN_TRIP_BUDGET_S:
+                self.log_warning(f"🔎 {search.target}: время поиска вышло, мест объехал {search.places_checked}")
+                break
+            outcome = self._visit(search, goal, pose.frame_id)
+            if outcome is not None:
+                return outcome
+        return self._give_up(search, FIND_NOT_FOUND, rows)
+
+    def _give_up(self, search: _Search, kind: str, rows: Sequence[Dict[str, Any]]) -> MCPToolResult:
+        fields = {**search.fields(), **fp.last_seen(rows, time.time(), self._waypoint_list())}
+        self.log_info(f"🔎 {search.target}: {kind} ({search.journal}, мест объехал {search.places_checked})")
+        return _find_failure(kind, search.target, fields)
+
+    # ---------------------------------------------------------------- осмотр места
+
+    def _visit(self, search: _Search, goal: fp.SearchGoal, frame_id: str) -> Optional[MCPToolResult]:
+        """Съездить в точку обзора и осмотреться: исход поиска или ``None`` - здесь нет (или место не достать)."""
+        self.log_info(
+            f"🧭 {search.target}: место {search.places_checked + 1} (вероятность {goal.place.probability:.2f}, "
+            f"{goal.source}) - еду в ({goal.x:.2f}, {goal.y:.2f})"
+        )
+        failed = self._drive_to(search, (goal.x, goal.y, goal.yaw), frame_id, turn=False)
+        search.places_checked += 1
+        if failed is not None:
+            return self._after_failed_trip(search, failed)
+        return self._look_around(search, goal, frame_id)
+
+    def _look_around(self, search: _Search, goal: fp.SearchGoal, frame_id: str) -> Optional[MCPToolResult]:
+        """Взгляд по курсу точки обзора, затем повороты :data:`core.find_person.GLANCE_OFFSETS_RAD`."""
+        for index, heading in enumerate([goal.yaw, *fp.glance_headings(goal.yaw)]):
+            if index:
+                failed = self._turn(search, goal, heading, frame_id)
+                if failed is not None:
+                    return self._after_failed_trip(search, failed)
+            seen = self._look(search, LOOK_PLACE_S)
+            if isinstance(seen, MCPToolResult):
+                return seen
+            if seen is not None:
+                return self._found(search, seen, FOUND_PLACE, goal)
+        return None
+
+    def _turn(self, search: _Search, goal: fp.SearchGoal, heading: float, frame_id: str) -> Optional[MCPToolResult]:
+        """Повернуться на месте: цель - где робот стоит сейчас (а не точка обзора), курс - ``heading``."""
+        pose = self._pose_source()
+        x, y = (pose.x, pose.y) if pose.ok else (goal.x, goal.y)
+        return self._drive_to(search, (x, y, heading), frame_id, turn=True)
+
+    def _drive_to(self, search: _Search, target: Tuple[float, float, float], frame_id: str,
+                  turn: bool) -> Optional[MCPToolResult]:
+        """Цель Nav2 тем же путём, что поездка по координатам: ``None`` - доехал, иначе исход Nav2."""
+        remaining = max(1.0, search.remaining())
+        result = _send_nav_goal(
+            self.nav_client,
+            self.node,
+            target[0],
+            target[1],
+            target[2],
+            frame_id=frame_id,
+            timeout=min(TURN_TIMEOUT_S, remaining) if turn else remaining,
+            halt=self.controller_halt,
+            localization=self.localization_watch,
+            ceiling=None if turn else min(trip_ceiling_s(), remaining),
+            watch=getattr(self, "goal_watch", None),
+        )
+        return None if result.success else result
+
+    def _after_failed_trip(self, search: _Search, failed: MCPToolResult) -> Optional[MCPToolResult]:
+        """Место не достать - ищем дальше (``None``); стоп, руль, потеря карты - исход поиска."""
+        outcome = (failed.data or {}).get(kn.NAV_OUTCOME_FIELD)
+        if outcome in SKIP_PLACE_OUTCOMES:
+            self.log_warning(f"🧭 {search.target}: место пропущено - {outcome}")
+            return None
+        return _with_target(failed, search.target, **search.fields())
