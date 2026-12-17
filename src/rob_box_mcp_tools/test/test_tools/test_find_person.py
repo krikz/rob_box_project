@@ -5,7 +5,7 @@
   2. Человек в кадре сразу - подъезд, ``found_at=here``, мест не объезжает.
   3. Нет в кадре - места журнала по убыванию вероятности: цель Nav2 в точку обзора места, взгляд, повороты ±40° и
      ещё взгляд; увидел - подъезд, ``found_at=place``.
-  4. Место не достать (``aborted``) - следующее; стоп/руль/карта - конец поиска с исходом Nav2.
+  4. Место не достать (``aborted``, ``timeout``) - следующее; стоп/руль/карта - конец поиска с исходом Nav2.
   5. Не нашёл - ``person_not_found`` с тем, когда и где видел последний раз; в журнале нет - ``person_never_seen``.
 """
 
@@ -482,6 +482,30 @@ def test_far_unknown_person_is_approached_and_then_recognized(tools, clock):
     closer_goal = tool.nav_client.goals[0]
     assert closer_goal[1:3] == pytest.approx((5.5 - fp.CLOSER_STOP_M + ap.ARRIVE_SLACK_M, 0.0), abs=0.01)
     assert res.data["places_checked"] == 0, "журнал не понадобился"
+
+
+@pytest.mark.unit
+def test_timed_out_trip_is_skipped_not_the_end_of_the_search(tools, clock, monkeypatch):
+    """Стенд 17.12 22:59Z: подъезд к далёкому незнакомцу вышел за срок - поиск дальше, итог «не нашёл», а не ошибка."""
+    module = tools.find_person
+    original = module._send_nav_goal
+    goals = []
+
+    def closer_trip_times_out(*args, **kwargs):
+        goals.append((args[2], args[3]))
+        if len(goals) == 1:
+            data = {kn.NAV_OUTCOME_FIELD: ao.NAV_TIMEOUT}
+            return module.MCPToolResult(success=False, error="Навигация превысила таймаут", data=data)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, "_send_nav_goal", closer_trip_times_out)
+    sensors = _Sensors([[_body(base=(5.5, 0.0, 0.9))]])
+    tool = _tool(module, sensors, rows=[_visit(4.0, 0.0, (2.0, 0.0, 0.0))])
+    res = tool.execute(name="Максим", places=1)
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == module.FIND_NOT_FOUND
+    assert res.data["closer"] == 1 and res.data["places_checked"] == 1, "после таймаута - место из журнала"
+    assert goals[1] == pytest.approx((2.0, 0.0)), "вторая цель - точка обзора места"
+    assert res.message.startswith("Не нашёл: Максим")
 
 
 @pytest.mark.unit
