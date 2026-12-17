@@ -145,11 +145,11 @@ export const DECK_TINT = 0x5c6670;
 /** Потолок metalness рамки (IBL выключен — см. placeHeroProps). */
 const SCREEN_FRAME_MAX_METALNESS = 0.35;
 
-// Боковые панели (Wave 3.A). Экран-стена занимает фронт, потолочная
-// камера — верх, поэтому на свободную панель остаётся OAK-D depth.
-// `camera_oak_color` сюда не берём — это тот же сенсор, что и на
-// экране-стене (registry: 0x1001 через ROS vs 0x1003 через depthai).
-export const SIDE_PANEL_TOPICS = ["camera_oak_depth"] as const;
+// Боковые панели (Wave 3.A). Экран-стена занимает фронт, потолочная камера — верх; последней боковой была панель
+// глубины OAK-D за крылом ТАРС 2. Её убрали (#5785, слово владельца 17.12.2026: «отдельную панель глубины можно
+// убрать, она лишняя»): глубина — только слоем поверх экрана-стены (`depth_overlay.ts`, галочка «ГЛУБИНА»).
+// Механика боковых панелей (перетаскивание, раскладка в localStorage) осталась — новых панелей по умолчанию нет.
+export const SIDE_PANEL_TOPICS: readonly string[] = [];
 
 /**
  * Потоки, которые могли остаться в сохранённой раскладке боковых панелей (issue #5750): до 14.12.2026 панель
@@ -164,16 +164,14 @@ export const STORED_PANEL_TOPICS: ReadonlySet<string> = new Set([
   "camera_ceiling"
 ]);
 
-// Углы боковых панелей. Фронт до ±88° занят экраном-стеной и крыльями
-// TARS (tarsWingSectorDeg), поэтому depth стоит справа ЗА крылом TARS2:
-// на −75° она закрывала крыло TARS1 (панель 1.2 м на радиусе 2 м —
-// ±16.7°, сектор 91°…125°).
+// Углы боковых панелей по умолчанию. Фронт до ±88° занят экраном-стеной и крыльями TARS (tarsWingSectorDeg); панель
+// глубины стояла справа ЗА крылом TARS2 на 108° (панель 1.2 м на радиусе 2 м — ±16.7°, сектор 91°…125°) до #5785.
 //
 // Панели управления — не на флангах, а на пультах внизу, в 1,2 м от глаз
 // (issue #5550, console_layout.ts):
 //   слева  −38° «ГОЛОС» (под TARS1 — речью);
-//   справа +98° «ПОТОКИ» (под depth). Пульт «РЕЖИМЫ» (+38°) убран (#5844).
-export const SIDE_PANEL_ANGLES_DEG = [108];
+//   справа +98° «ПОТОКИ» (там, где стояла панель глубины). Пульт «РЕЖИМЫ» (+38°) убран (#5844).
+export const SIDE_PANEL_ANGLES_DEG: readonly number[] = [];
 
 // ── Потолочный экран ────────────────────────────────────────────────────
 //
@@ -1631,7 +1629,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   }
 
   function videoTopics(): string[] {
-    const topics = new Set<string>([MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC]);
+    // Поток глубины — слой экрана-стены (#5785): строка пульта «ПОТОКИ» есть, подписка — пока стоит галочка.
+    const topics = new Set<string>([MAIN_SCREEN_TOPIC, CEILING_SCREEN_TOPIC, DEPTH_OVERLAY_TOPIC]);
     for (const s of panelMgr.list()) topics.add(s.topic);
     return [...topics];
   }
@@ -1744,6 +1743,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   function* streamPanels(): Generator<StreamPanelView> {
     for (const panel of [mainScreen, ceilingScreen, ...videoPanels.values()]) {
       yield { topic: panel.topic, widthM: panel.widthM, distanceM: panel.distanceFrom(headPosition) };
+    }
+    // Слой глубины (#5785) — «панель» своего потока: без неё подписка шла бы без max_width и кадр приходил как есть
+    // (#5788). Слой полупрозрачный, поэтому ему хватает половины ширины экрана-стены.
+    if (depthOverlay.enabled()) {
+      yield { topic: DEPTH_OVERLAY_TOPIC, widthM: mainScreen.widthM / 2, distanceM: mainScreen.distanceFrom(headPosition) };
     }
   }
 

@@ -274,9 +274,11 @@ export function createStreamsPanel(): StreamsPanelHandle {
     for (const row of layout.rows) {
       const s = view.streams.find((x) => x.topic === row.topic);
       if (!s) continue;
-      drawButton(row.toggle, `${s.enabled ? "●" : "○"} ${streamTitle(s.topic)}`, false, !s.enabled);
-      drawButton(row.rate, formatRate(s.maxHz), false, !s.enabled);
-      ctx.fillStyle = s.enabled ? COLORS.text : COLORS.mute;
+      // Слой (глубина на экране-стене, #5785) подписан, пока стоит его галочка, хоть на пульте и выключен.
+      const on = s.enabled || s.required === true;
+      drawButton(row.toggle, `${on ? "●" : "○"} ${streamTitle(s.topic)}`, false, !on);
+      drawButton(row.rate, formatRate(s.maxHz), false, !on);
+      ctx.fillStyle = on ? COLORS.text : COLORS.mute;
       // Две строки по 20 px в кнопке 57 px: трафик и частота кадров потока.
       ctx.font = `${STREAMS_FONT_PX.stats}px monospace`;
       ctx.fillText(formatKbps(s.kbps), row.stats.x, row.stats.y + row.stats.h * 0.28, row.stats.w);
