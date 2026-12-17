@@ -1607,3 +1607,25 @@ __all__ = [
     'refine_gallery',
     'refine_snapshot',
 ]
+
+
+def previous_face_snapshot(store: "FaceStore", person_id: str, before_ts: float) -> Optional[Tuple[float, bytes]]:
+    """Снимок лица последней встречи записи не позже ``before_ts``: ``(время, JPEG)`` или ``None``.
+
+    Для реплики о перемене во внешности (rob_box_project#6101): «было» — прошлая встреча, достаточно давняя, чтобы было
+    чему меняться. Ротация (``keep_encounters``) могла его уже удалить — тогда ``None``. Функция модуля, а не метод:
+    класс хранилища не растёт (ADR-0145).
+    """
+    with store._lock:
+        rec = store._records.get(person_id)
+        entries = list(rec.encounters) if rec is not None else []
+    for entry in reversed(entries):
+        name = entry.get('face_snapshot')
+        ts = float(entry.get('ts') or 0.0)
+        if not name or ts <= 0.0 or ts > before_ts:
+            continue
+        try:
+            return ts, (store._encounters_dir(person_id) / name).read_bytes()
+        except OSError:
+            return None
+    return None

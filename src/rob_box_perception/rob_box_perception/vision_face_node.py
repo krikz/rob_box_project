@@ -212,13 +212,9 @@ class RecognizingFaceLoader(HEFLoader):
 
     def infer(self, frame_id: str, image: Any) -> List[Dict[str, Any]]:
         detections = self._inner.infer(frame_id=frame_id, image=image)
-        if not detections:
-            # Пустая комната — треки всё равно надо состарить, иначе
-            # ушедший человек останется «живым» и следующая Встреча
-            # не поднимется.
-            self._recognizer.process([], image)
-            return detections
-        return self._recognizer.process(detections, image)
+        # Пустая комната — треки всё равно надо состарить, иначе ушедший человек останется «живым» и следующая
+        # Встреча не поднимется. Узнавание возвращает и готовые маркеры реплик о перемене (#6101) — и в пустом кадре.
+        return self._recognizer.process(list(detections or []), image)
 
     @property
     def recognizer(self) -> Any:

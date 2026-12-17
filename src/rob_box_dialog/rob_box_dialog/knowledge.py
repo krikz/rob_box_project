@@ -2949,7 +2949,8 @@ PHRASE_KEYS: Tuple[str, ...] = (
     *(f"{channel}.volume.{intent}" for channel in ("music", "voice") for intent in VOLUME_INTENTS),
     "music.volume_fail", "voice.volume_fail",
     # встреча лицом и стартовая фраза (перенос v1)
-    "meeting.long_absence", "meeting.hello", *(f"meeting.tod.{part}" for part in ("morning", "day", "evening", "night")),
+    "meeting.long_absence", "meeting.hello", "meeting.look_remark",
+    *(f"meeting.tod.{part}" for part in ("morning", "day", "evening", "night")),
     # исход по результату тула: «говори нормально», отказ без регулировки (причина тула
     # ``speed_unsupported``/``pitch_unsupported``), звукоподражание
     PROSODY_NORMAL_PHRASE, "local.rejected.speed_unsupported", "local.rejected.pitch_unsupported",
@@ -3451,6 +3452,22 @@ MEETING_SEEN_MAX_PEOPLE = 256
 #: День робота начинается в этот час местного времени (как утро ``meeting.time_of_day_greeting``): первая встреча
 #: знакомого в новом дне — повод поздороваться без слов о разлуке, даже если не видели меньше 20 ч (вечер → утро).
 MEETING_DAY_START_HOUR = 5
+#: Реплика о перемене во внешности знакомого (rob_box_project#6101, Шифу 17.12: «оценивал, в чём я пришёл… когда что-то
+#: поменялось — причёска, очки, усы сбрил»): маркер ``encounter: "remark"`` от vision-face звучит продолжением
+#: приветствия, только если приветствие этому человеку прозвучало не раньше этого срока; позже — молчим (В12′).
+LOOK_REMARK_WINDOW_S = 20.0
+#: Длиннее — не реплика, а рассказ: маркер отбрасывается.
+LOOK_REMARK_MAX_CHARS = 90
+#: Про кожу, вес и здоровье робот не говорит (реплику слышат все знакомые, гостю обидно; решение 17.12 в #6101):
+#: реплика, где слово начинается с основы из ``LOOK_REMARK_TABOO_STEMS`` или равно слову из ``LOOK_REMARK_TABOO_WORDS``,
+#: отбрасывается. Основы узкие: «кожаная куртка», «худи», «весёлый», «более» — не повод молчать.
+LOOK_REMARK_TABOO_STEMS: Tuple[str, ...] = (
+    "прыщ", "сыпь", "кожн", "толст", "полнов", "полнее", "похуд", "поправил", "постройн", "худощ", "худее",
+    "бледн", "болезн", "приболе", "заболе", "болеешь", "больн", "устал", "уставш", "морщин", "синяк", "шрам", "живот",
+    "лишн",
+)
+LOOK_REMARK_TABOO_WORDS: Tuple[str, ...] = ("кожа", "кожи", "коже", "кожу", "кожей", "вес", "весом", "худой",
+                                          "худая", "худым")
 #: Кадры, при которых робот сам не заговаривает (ни приветствие встречи, ни стартовая фраза): тишина «замолчи» и
 #: оператор держит личность — в v1 оба были состоянием SILENCED автомата диалога.
 UNPROMPTED_QUIET_SCENES: Tuple[str, ...] = ("Silence", "OperatorHold")

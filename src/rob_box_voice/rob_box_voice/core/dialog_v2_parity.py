@@ -15,7 +15,8 @@ from typing import Any, Callable, Optional, Tuple
 
 from rob_box_core import expression_client
 from rob_box_dialog import knowledge as kn
-from rob_box_dialog.meeting import MeetingGreeter, MeetingMarker, greet_on_meeting, parse_meeting_marker
+from rob_box_dialog.meeting import LookRemark, MeetingGreeter, MeetingMarker, greet_on_meeting, parse_meeting_marker
+from rob_box_dialog.meeting import parse_look_remark, remark_on_meeting
 from rob_box_dialog.meeting import unprompted_quiet
 from rob_box_dialog.shift_log import FACE
 from rob_box_dialog.speaker_adapter import FaceSightings
@@ -102,7 +103,9 @@ def on_vision_event(node: Any, msg: Any) -> Optional[str]:
                                   attributes_json=getattr(msg, "attributes_json", "") or "",
                                   source_camera=camera)
     if marker is None:
-        return None
+        remark = parse_look_remark(getattr(msg, "event_type", "") or "", getattr(msg, "attributes_json", "") or "",
+                                   source_camera=camera)
+        return _remark(node, remark) if remark is not None else None
     node._shift.seen(marker.name if marker.is_named else None, FACE)
     try:
         return _greet(node, marker)
@@ -140,6 +143,31 @@ def _greet(node: Any, marker: MeetingMarker) -> Optional[str]:
         # #3776: после приветствия окно 15 с — «привет» в ответ без «робот» (кадр ждёт конца речи).
         open_window(node, marker.person_id, marker.name.strip(), str(spoken.get("speech_id") or ""), text=phrase)
         node.get_logger().info(f"🗣 [встреча] {marker.name} (person={marker.person_id[:8]}): {phrase!r}")
+    return phrase
+
+
+def _remark(node: Any, remark: LookRemark) -> Optional[str]:
+    """Реплика о перемене во внешности (rob_box_project#6101) — продолжение приветствия: только в окне после него,
+    один раз, и не поверх хода; правило — ``meeting.remark_on_meeting``. Ошибка не роняет колбэк."""
+    spoken = {}
+
+    def speak(text: str) -> None:
+        epoch = node._session.snapshot.epoch
+        speech_id = node._ports.say("", epoch, text, emotion="happy")
+        spoken["speech_id"] = speech_id
+        from rob_box_dialog.turn_log import note_proactive  # noqa: PLC0415
+
+        note_proactive(node._engine.log, speech_id, epoch, speech_id, text)
+
+    try:
+        quiet = unprompted_quiet(node._session.snapshot, turn_busy(node))
+        phrase = remark_on_meeting(node._meeting_greeter, remark, idle=not quiet,
+                                   allowed=lambda _remark: not quiet_start.read().quiet, speak=speak)
+    except Exception as exc:  # noqa: BLE001
+        node.get_logger().warning(f"⚠️ [встреча] реплика о перемене упала: {exc!r}")
+        return None
+    state = "сказал" if phrase else "молчу (нет приветствия в окне, занят или тишина)"
+    node.get_logger().info(f"🗣 [встреча] перемена у {remark.name or remark.person_id[:8]}: «{remark.remark}» — {state}")
     return phrase
 
 
