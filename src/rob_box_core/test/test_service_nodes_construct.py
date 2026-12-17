@@ -35,6 +35,7 @@ from pathlib import Path
 import pytest
 
 CONSTRUCTS_IN_CI = (
+    ("rob_box_mcp_tools.face_sightings_node", "FaceSightingsNode"),
     ("rob_box_mcp_tools.mcp_server", "MCPServer"),
     ("rob_box_perception.context_aggregator_node", "ContextAggregatorNode"),
     ("rob_box_perception.health_monitor", "HealthMonitor"),
