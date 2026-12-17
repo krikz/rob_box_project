@@ -84,12 +84,14 @@ function rgb(color: number, k: number): string {
   return `rgb(${r},${g},${b})`;
 }
 
-/** Шкала «turbo»-подобная для глубины: близко — тёплое, далеко — холодное. */
+/**
+ * Шкала глубины как у консоли (#5785, `streams/depth.py`): JET по метрам — 0,3 м и ближе синий, 5 м и дальше
+ * красный; «нет данных» — чёрный (фон выше горизонта).
+ */
 function depthColor(d: number): string {
-  const t = Math.max(0, Math.min(1, d / DEPTH_MAX_M));
-  const hue = 10 + t * 230;
-  const light = 55 - t * 25;
-  return `hsl(${hue.toFixed(0)},90%,${light.toFixed(0)}%)`;
+  const t = Math.max(0, Math.min(1, (d - 0.3) / (5 - 0.3)));
+  const hue = 240 - t * 240;
+  return `hsl(${hue.toFixed(0)},100%,50%)`;
 }
 
 interface Hit {
@@ -107,7 +109,7 @@ function drawForward(c: Ctx2D, w: number, h: number, f: CameraFrameContext): voi
 
   // Пол и потолок.
   if (depth) {
-    c.fillStyle = "#05070a";
+    c.fillStyle = "#000000";
     c.fillRect(0, 0, w, h);
     const g = c.createLinearGradient(0, horizon, 0, h);
     g.addColorStop(0, depthColor(DEPTH_MAX_M));

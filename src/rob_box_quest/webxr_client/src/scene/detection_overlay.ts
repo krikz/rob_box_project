@@ -135,7 +135,8 @@ export function createDetectionOverlay(opts: DetectionOverlayOptions): Detection
   geometry.setDrawRange(0, 0);
   const boxes = new THREE.Mesh(
     geometry,
-    new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, toneMapped: false, depthWrite: false })
+    // Глубину пишут (#5785): слой глубины на экране рисуется позже и под рамками гаснет, а не закрывает их.
+    new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, toneMapped: false })
   );
   boxes.name = "detection_boxes";
   boxes.position.z = OVERLAY_Z;

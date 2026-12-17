@@ -55,6 +55,7 @@ import {
   type SimWorld
 } from "./sim_world";
 import { cameraKindForTopic, type CameraRenderer } from "./sim_camera";
+import { stampJpeg } from "../state/frame_stamp";
 import { SimNavigator } from "./sim_nav";
 import { SimMind } from "./sim_mind";
 import { SimTaskDraft } from "./sim_task_draft";
@@ -921,15 +922,21 @@ function cameraStream(topicId: number, source: string, description: string): Moc
     produce(robot, sub) {
       const kind = cameraKindForTopic(sub.topic);
       if (!robot.cameraRenderer || !kind) return null;
-      return robot.cameraRenderer({
-        world: robot.world,
-        robot: robot.state,
-        topic: sub.topic,
-        kind,
-        nowMs: robot.now(),
-        mode: robot.mode(),
-        maxWidth: sub.maxWidth
-      });
+      const nowMs = robot.now();
+      // Время съёмки в JPEG, как у консоли (#5785): цвет и глубина «сняты» в одну десятую секунды — наложение
+      // глубины на экран-стену подбирает их в пару.
+      const stampS = Math.floor(nowMs / 100) / 10;
+      return robot
+        .cameraRenderer({
+          world: robot.world,
+          robot: robot.state,
+          topic: sub.topic,
+          kind,
+          nowMs,
+          mode: robot.mode(),
+          maxWidth: sub.maxWidth
+        })
+        .then((jpeg) => (jpeg ? stampJpeg(jpeg, stampS) : null));
     }
   };
 }

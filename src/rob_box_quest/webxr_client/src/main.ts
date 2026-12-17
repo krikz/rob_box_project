@@ -81,6 +81,8 @@ import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
 import { parseTaskDraft } from "./state/task_draft";
 import { parseFaceList, parseFaceMerge, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
+import { DEPTH_OVERLAY_STORAGE_KEY, parseDepthOverlaySettings } from "./state/depth_pairing";
+import { DEPTH_OVERLAY_TOPIC } from "./scene/depth_overlay";
 import { parseDetections } from "./state/detections";
 import { LocalizationGuardTracker, parseLocalizationGuard } from "./state/localization_guard";
 
@@ -1097,6 +1099,22 @@ export function bootstrap(opts: BootstrapOptions): {
     journal.note(`рамки детекций: ${on ? "включены" : "выключены"}`);
     if (on) subscribeDetections();
     else conn?.unsubscribe("person_detections");
+  });
+
+  // Глубина поверх главного экрана (#5785): галочка и прозрачность живут в localStorage; поток глубины подписан, пока
+  // слой включён, даже если на пульте «ПОТОКИ» он выключен (ожидание его снимает, как остальные).
+  const depthSettings = parseDepthOverlaySettings(browserStorage()?.getItem(DEPTH_OVERLAY_STORAGE_KEY) ?? null);
+  bridge.depthOverlay.setOpacity(depthSettings.opacity);
+  bridge.depthOverlay.setEnabled(depthSettings.on);
+  subs.setRequired(DEPTH_OVERLAY_TOPIC, depthSettings.on);
+  bridge.depthOverlay.onChange((on, opacity) => {
+    try {
+      window.localStorage?.setItem(DEPTH_OVERLAY_STORAGE_KEY, JSON.stringify({ on, opacity }));
+    } catch {
+      // приватный режим — выбор живёт до перезагрузки
+    }
+    journal.note(`глубина поверх экрана: ${on ? `включена, ${Math.round(opacity * 100)} %` : "выключена"}`);
+    subs.setRequired(DEPTH_OVERLAY_TOPIC, on);
   });
 
   // Экран «ЛИЦА» (ADR-0135, #6033, #6051): список — по открытию экрана и страницами по 30 со смещением, снимки — по

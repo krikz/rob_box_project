@@ -17,6 +17,7 @@ import { createWallPlan, type WallPlanHandle } from "./wall_plan";
 import { createMindPanel, type MindPanelHandle } from "./mind_panel";
 import { createTaskDraftPanel, type TaskDraftPanelHandle } from "./task_draft_panel";
 import { createFacesPanel, type FacesPanelHandle } from "./faces_panel";
+import { DEPTH_OVERLAY_TOPIC, createDepthOverlay, type DepthOverlayHandle } from "./depth_overlay";
 import { createDetectionOverlay, type DetectionOverlayHandle } from "./detection_overlay";
 import { liftOverFloor } from "./wing_render_order";
 import { PanelManager } from "./panel_manager";
@@ -514,6 +515,11 @@ export interface CaptainBridgeHandle {
    */
   detections: DetectionOverlayHandle;
   /**
+   * Глубина поверх главного экрана (#5785): галочка «ГЛУБИНА» и прозрачность. API: onChange / setEnabled /
+   * setOpacity; кадры — через ingestPanelFrame (цвет и глубина подбираются по штампам съёмки).
+   */
+  depthOverlay: DepthOverlayHandle;
+  /**
    * TARS 2 — дашборд метрик (issue #2113, quest #2112). Справа от
    * FRONT CAM, симметрично TARS 1. URL Grafana-панели (Prometheus /
    * Loki) приходит через `/avatar/tars/panel_url` и рисуется ТЕКСТОМ на
@@ -755,6 +761,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
           refreshHighlights();
           return;
         }
+        // «ГЛУБИНА» и её прозрачность (depth:*, #5785).
+        if (depthOverlay.select(id)) {
+          refreshHighlights();
+          return;
+        }
         // Экран «ЛИЦА» — ближе всех на крыле ТАРС 2: его вкладка и «ДАЛЕЕ ▶» — первыми (faces:*, #6033).
         if (facesPanel.select(id)) {
           refreshHighlights();
@@ -925,6 +936,12 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   for (const t of detectionOverlay.targets()) {
     pointer.addTarget({ id: t.id, object: t.object, draggable: false });
   }
+  // Глубина поверх видео главного экрана (#5785): галочка «ГЛУБИНА» и «◂ 40 % ▸» — в ряду за «РАМКИ».
+  const depthOverlay = createDepthOverlay({ size: MAIN_SCREEN_SIZE });
+  mainScreen.mesh.add(depthOverlay.object);
+  for (const t of depthOverlay.targets()) {
+    pointer.addTarget({ id: t.id, object: t.object, draggable: false });
+  }
 
   // Экран-стена в двух видах (issue #5766): камера во всю стену или план этажа, а камера вставкой в углу.
   // План показывает ту же текстуру карты, что лежит на полу, и те же подписи точек — второй заливки нет.
@@ -942,6 +959,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
         selected: false
       });
       detectionOverlay.setSize(rect.width, rect.height);
+      depthOverlay.setSize(rect.width, rect.height);
     },
     onGo: (goal) => navLayer.sendGoalMap(goal),
     onCancelGoal: () => navLayer.cancel()
@@ -1577,7 +1595,12 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   }
 
   function ingestPanelFrame(topic: string, jpeg: Uint8Array): boolean {
-    if (topic === MAIN_SCREEN_TOPIC) return mainScreen.ingestJpeg(jpeg);
+    if (topic === MAIN_SCREEN_TOPIC) {
+      // #5785: к кадру цвета — глубина, снятая почти одновременно (штампы в JPEG).
+      depthOverlay.noteColor(jpeg, performance.now());
+      return mainScreen.ingestJpeg(jpeg);
+    }
+    if (topic === DEPTH_OVERLAY_TOPIC) depthOverlay.ingestDepth(jpeg);
     if (topic === CEILING_SCREEN_TOPIC) return ceilingScreen.ingestJpeg(jpeg);
     for (const vp of videoPanels.values()) {
       if (vp.topic === topic) return vp.ingestJpeg(jpeg);
@@ -1621,6 +1644,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     taskDraftPanel.tick(now);
     facesPanel.tick(now);
     detectionOverlay.tick(now);
+    depthOverlay.tick(now);
     fpsMeter.push(now);
     if (!fpsMeter.shouldUpdate(500, now)) return;
     const v = fpsMeter.value();
@@ -1883,6 +1907,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     taskDraftPanel.dispose();
     facesPanel.dispose();
     detectionOverlay.dispose();
+    depthOverlay.dispose();
     tars2Panel.dispose();
     renderer.dispose();
   }
@@ -1923,6 +1948,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     taskDraft: taskDraftPanel,
     faces: facesPanel,
     detections: detectionOverlay,
+    depthOverlay,
     tars2Panel,
     renderTtsPicker,
     openTtsPicker,
