@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 
 from rob_box_mcp_tools.core import sightings as sg
-from rob_box_mcp_tools.face_sightings_node import SightingsRunner, yaw_from_quaternion
+from rob_box_mcp_tools.sightings_runner import LazyStore, SightingsRunner, yaw_from_quaternion
 from rob_box_mcp_tools.sightings_store import SightingsStore
 
 PETR = "98518eae-1755-4abe-800f-6a0b33a0a6d3"
@@ -272,3 +272,27 @@ def test_runner_without_active_map_warns_once_and_skips():
 
 def test_yaw_from_quaternion():
     assert yaw_from_quaternion(0.0, 0.0, math.sin(0.4), math.cos(0.4)) == pytest.approx(0.8)
+
+
+def test_lazy_store_opens_on_first_use_and_survives_bad_path(tmp_path):
+    logs = []
+    opened = []
+
+    def factory():
+        opened.append(1)
+        return SightingsStore(str(tmp_path / "missing_dir" / "x.db"))
+
+    lazy = LazyStore(factory, lambda level, line: logs.append((level, line)))
+    assert opened == []  # создание узла базу не трогает
+    assert lazy.active_map_id() is None
+    lazy.add("map-a", {"person_id": PETR, "t_start": 0, "t_end": 1.0, "samples": 2})
+    assert len(opened) == 1 and any("не открылась" in line for _, line in logs)
+
+
+def test_lazy_store_delegates(tmp_path):
+    db = tmp_path / "registry.db"
+    make_registry(db)
+    lazy = LazyStore(lambda: SightingsStore(str(db)), lambda *a: None)
+    assert lazy.active_map_id() == "map-a"
+    lazy.add("map-a", {"person_id": PETR, "t_start": 0, "t_end": 1.0, "samples": 2})
+    assert SightingsStore(str(db)).count("map-a") == 1
