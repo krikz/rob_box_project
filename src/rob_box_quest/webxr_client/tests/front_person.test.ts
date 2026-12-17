@@ -313,6 +313,25 @@ describe("createFrontPersonCard", () => {
     card.dispose();
   });
 
+  it("тот же человек вернулся после потери лица — холст не перерисовывается и не заливается заново (#5539)", () => {
+    const card = createFrontPersonCard({ size: { width: 4.8, height: 2.7 } });
+    const texture = (card.object.material as THREE.MeshBasicMaterial).map as THREE.Texture;
+    const photo = { width: 256, height: 256 } as unknown as ImageBitmap;
+    card.show({ ...view, photo, photoPending: false });
+    const drawnOnce = texture.version;
+    card.show(null);
+    card.show({ ...view, photo, photoPending: false });
+    expect(texture.version).toBe(drawnOnce);
+    expect(card.object.visible).toBe(true);
+    card.show({ ...view, photo, photoPending: false, details: "4 встречи" });
+    expect(texture.version).toBeGreaterThan(drawnOnce);
+    const other = { width: 256, height: 256 } as unknown as ImageBitmap;
+    const before = texture.version;
+    card.show({ ...view, photo: other, photoPending: false, details: "4 встречи" });
+    expect(texture.version).toBeGreaterThan(before);
+    card.dispose();
+  });
+
   it("материал — как у галочки «РАМКИ»: программа шейдера та же, карта с самого начала (#5805)", () => {
     const card = createFrontPersonCard({ size: { width: 4.8, height: 2.7 } });
     const overlay = createDetectionOverlay({ size: { width: 4.8, height: 2.7 } });
