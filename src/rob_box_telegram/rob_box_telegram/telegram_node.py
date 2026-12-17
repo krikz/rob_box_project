@@ -71,6 +71,7 @@ from .observability import (
 # Phase 1 живёт в monitor-режиме (только локальный grant), Phase 2
 # переключается параметром ``supervisor_mode=active``.
 from .supervisor_client import Floor, SupervisorClient
+from rob_box_supervisor.ros_exit import shutdown_rclpy
 
 _BE = QoSProfile(
     reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=1
@@ -769,7 +770,7 @@ def main(args=None):
             except Exception as exc:  # noqa: BLE001
                 node.get_logger().warning(f"supervisor shutdown failed: {exc!r}")
         node.destroy_node()
-        rclpy.try_shutdown()
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «failure 1» (ros_exit)
 
 
 if __name__ == "__main__":

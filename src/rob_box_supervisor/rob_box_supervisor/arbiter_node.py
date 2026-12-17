@@ -115,6 +115,7 @@ from rob_box_supervisor.core.state import (
 )
 from rob_box_supervisor.core.fsm import Mode  # noqa: WPS433 — для статической таблицы переходов в _floors_to_release_after_transition
 from rob_box_supervisor.core.locks import Floor  # noqa: WPS433 — для статической таблицы release в _floors_to_release_after_transition
+from rob_box_supervisor.ros_exit import shutdown_rclpy
 
 
 # AV-14 (issue #1906) — ``/avatar/state`` wire format lives in
@@ -1501,8 +1502,7 @@ def main(args: Optional[list] = None) -> None:
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «failure 1» (ros_exit)
 
 
 if __name__ == "__main__":
