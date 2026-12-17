@@ -997,6 +997,27 @@ class NavigateToCoordinatesTool(MCPTool):
 # ============================================================
 
 
+#: #6137: поворот на месте ``move_direction`` - угол по умолчанию и пределы, градусы.
+DEFAULT_TURN_DEG = 90.0
+MIN_TURN_DEG = 5.0
+MAX_TURN_DEG = 180.0
+#: Поле данных исхода ``move_direction``: поворот на месте или проезд (фраза ядра по нему).
+MOVE_KIND_FIELD = "kind"
+MOVE_KIND_TURN = "turn"
+MOVE_KIND_MOVE = "move"
+
+
+def clamp_turn_degrees(value: Any) -> float:
+    """Угол поворота из аргумента модели: не число - 90°, знак отбрасывается (сторону задаёт направление), в [5, 180]."""
+    try:
+        degrees = abs(float(value))
+    except (TypeError, ValueError):
+        return DEFAULT_TURN_DEG
+    if math.isnan(degrees):
+        return DEFAULT_TURN_DEG
+    return min(MAX_TURN_DEG, max(MIN_TURN_DEG, degrees))
+
+
 class MoveDirectionTool(MCPTool):
     """Инструмент для движения в направлении."""
 
@@ -1011,6 +1032,9 @@ class MoveDirectionTool(MCPTool):
         "налево": {"x": 0.0, "y": 0.0, "theta": math.pi / 2},
         "направо": {"x": 0.0, "y": 0.0, "theta": -math.pi / 2},
     }
+    #: #6137: поворот на месте - на ``angle`` градусов (по умолчанию прежние 90). Стенд 17.12: «повернись налево на
+    #: пятьдесят градусов» - угол модели девать было некуда, робот повернул на 81° и сказал «Приехал.».
+    TURN_DIRECTIONS = ("налево", "направо")
 
     def __init__(self, node, pose_source: Optional[Callable[[], MapPose]] = None):
         super().__init__(node)
@@ -1036,7 +1060,11 @@ class MoveDirectionTool(MCPTool):
 
     @property
     def description(self) -> str:
-        return "Движение робота в указанном направлении. Используй для команд 'вперёд', 'назад', 'поверни налево'."
+        return (
+            "Движение робота: вперёд/назад на N метров или поворот на месте налево/направо на N градусов "
+            "(по умолчанию 90). Используй для команд 'вперёд', 'назад', 'поверни налево', "
+            "'повернись направо на 45 градусов'."
+        )
 
     @property
     def parameters(self) -> List[MCPToolParameter]:
@@ -1055,6 +1083,16 @@ class MoveDirectionTool(MCPTool):
                 required=False,
                 default=1.0,
             ),
+            MCPToolParameter(
+                name="angle",
+                type="number",
+                description=(
+                    "Угол поворота в градусах (по умолчанию 90, от 5 до 180). Только для налево/направо: "
+                    "«повернись налево на 45 градусов» - 45, «развернись» - 180."
+                ),
+                required=False,
+                default=DEFAULT_TURN_DEG,
+            ),
         ]
 
     @property
@@ -1066,9 +1104,14 @@ class MoveDirectionTool(MCPTool):
     def execution_type(self) -> ToolExecutionType:
         return ToolExecutionType.LONG
 
-    def execute(self, direction: str, distance: float = 1.0) -> MCPToolResult:
+    def execute(self, direction: str, distance: float = 1.0, angle: Any = DEFAULT_TURN_DEG) -> MCPToolResult:
         """Выполнить движение в направлении."""
-        self.log_info(f"Движение: {direction}, дистанция: {distance}м")
+        turning = direction in self.TURN_DIRECTIONS
+        turn_deg = clamp_turn_degrees(angle) if turning else None
+        if turning:
+            self.log_info(f"Поворот: {direction} на {turn_deg:.0f}°")
+        else:
+            self.log_info(f"Движение: {direction}, дистанция: {distance}м")
 
         if direction not in self.DIRECTIONS:
             return MCPToolResult(success=False, error=f"Неизвестное направление: {direction}")
@@ -1076,6 +1119,8 @@ class MoveDirectionTool(MCPTool):
         coords = self.DIRECTIONS[direction].copy()
         if direction in ["вперёд", "назад"]:
             coords["x"] *= distance
+        if turning:
+            coords["theta"] = math.copysign(math.radians(turn_deg), coords["theta"])
 
         # До цели и до запроса позы: при занятом руле робот не поедет, считать точку незачем (#5643).
         refusal = _lock_refusal(self, f"Движение {direction} не начато")
@@ -1118,8 +1163,14 @@ class MoveDirectionTool(MCPTool):
                 "goal_frame_id": frame_id,
                 "goal_x": goal_x,
                 "goal_y": goal_y,
+                # #6137: вид движения для фразы исхода ядра («Повернулся.», а не «Приехал.»).
+                MOVE_KIND_FIELD: MOVE_KIND_TURN if turning else MOVE_KIND_MOVE,
             }
-            result.message = f"Приехал: {direction} {distance}м"
+            if turning:
+                result.data["turn_deg"] = turn_deg
+                result.message = f"Повернулся: {direction} на {turn_deg:.0f}°"
+            else:
+                result.message = f"Приехал: {direction} {distance}м"
             self.log_info(f"✅ Движение {direction} завершено")
         return result
 
