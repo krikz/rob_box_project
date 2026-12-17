@@ -1155,20 +1155,21 @@ export function bootstrap(opts: BootstrapOptions): {
     subs.setRequired(DEPTH_OVERLAY_TOPIC, on);
   });
 
-  // Экран «ЛИЦА» (ADR-0135, #6033, #6051): список — по открытию экрана и страницами по 30 со смещением, снимки — по
-  // странице, не больше трёх в полёте (консоль держит не больше четырёх вызовов службы лиц); склейка «ОДИН ЧЕЛОВЕК» —
+  // Экран «ЛИЦА» (ADR-0135, #6033, #6051, #6103): список — по открытию экрана и страницами по 30 со смещением, снимки —
+  // по странице, не больше трёх в полёте (консоль держит не больше четырёх вызовов службы лиц); склейка «ОБЪЕДИНИТЬ» —
   // по подтверждению оператора. Ответы — события face_list / face_photo / face_merge.
   const FACE_PHOTOS_IN_FLIGHT = 3;
   const facePhotoQueue: string[] = [];
   let facePhotosInFlight = 0;
 
-  function requestFaces(filter: "today" | "all" | "unnamed", offset: number): void {
+  function requestFaces(filter: "today" | "all" | "unnamed" | "candidates", offset: number): void {
     if (offset === 0) facePhotoQueue.length = 0;
     if (sendCmd({ cmd: "face_list", ts_ms: Date.now(), filter, offset })) {
       if (offset === 0) bridge.faces.showLoading();
       return;
     }
-    bridge.faces.setList({ ok: false, reason: "offline", filter, people: [], total: 0, query: null, offset });
+    const offline = { ok: false, reason: "offline", filter, people: [], total: 0, query: null, offset, groups: null };
+    bridge.faces.setList(offline);
   }
 
   function requestFaceMerge(targetId: string, sourceIds: string[]): void {

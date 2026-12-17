@@ -270,6 +270,18 @@ def test_first_page_keeps_the_plain_filter_and_unnamed_is_allowed() -> None:
     assert [request.filter for request, _ in node.client.calls] == ["unnamed", "today"]
 
 
+def test_candidates_go_to_the_owner_in_pages_and_bring_back_the_group_count() -> None:
+    """Вкладка «КАНДИДАТЫ» (#6103): тот же OP_LIST с фильтром candidates, страницы тем же кодом; число групп — шлему."""
+    relay, node = make_relay()
+    replies = []
+    relay.request_list("candidates", replies.append)
+    relay.request_list("candidates", replies.append, 30)
+    assert [request.filter for request, _ in node.client.calls] == ["candidates", "candidates@30"]
+    rows = [{"id": "a1b2c3d4", "group": 1, "similarity": 0.62, "same_name": False}]
+    node.client.calls[0][1].complete(response(data={"people": rows, "total": 7, "shown": 1, "groups": 3}))
+    assert (replies[0]["filter"], replies[0]["groups"], replies[0]["people"]) == ("candidates", 3, rows)
+
+
 def test_refused_page_still_names_its_offset() -> None:
     """Старый владелец лиц (до #6051) отвечает на «all@30» отказом bad_filter: шлем по offset понимает, что это
     отказ страницы, а не всего списка, и не стирает уже показанные лица."""

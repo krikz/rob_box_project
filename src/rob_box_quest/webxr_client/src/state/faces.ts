@@ -1,5 +1,5 @@
-// Экран «ЛИЦА» на мостике (ADR-0135, #6033, #6051): разбор событий консоли face_list / face_photo / face_merge,
-// страницы всей базы, план склейки «ОДИН ЧЕЛОВЕК» и подписи — чистая логика.
+// Экран «ЛИЦА» на мостике (ADR-0135, #6033, #6051, #6103): разбор событий консоли face_list / face_photo / face_merge,
+// страницы всей базы, кандидаты на склейку (группы похожих лиц), план склейки «ОБЪЕДИНИТЬ» и подписи — чистая логика.
 //
 // Данные — у владельца лиц на роботе (служба `/perception/people`, та же, что у пульта Telegram). Консоль площадки
 // спрашивает её по команде шлема и отвечает событием, когда служба ответит (или по сроку). Здесь — только разбор и
@@ -15,6 +15,12 @@ export interface FaceRow {
   /** Последняя встреча, мс эпохи; `null` — неизвестно. */
   lastSeenMs: number | null;
   hasSnapshot: boolean;
+  /** Номер группы похожих лиц (вкладка «КАНДИДАТЫ», #6103); вне неё — `null`. */
+  group: number | null;
+  /** Наибольшее сходство с другими в группе, 0…1; вне «КАНДИДАТОВ» — `null`. */
+  similarity: number | null;
+  /** В группе есть тёзка (то же имя). */
+  sameName: boolean;
 }
 
 export interface FaceList {
@@ -29,6 +35,8 @@ export interface FaceList {
   query: string | null;
   /** Номер первой строки этой страницы владельца (0, 30, 60…; #6051). */
   offset: number;
+  /** Сколько групп похожих лиц у «КАНДИДАТОВ» (#6103); у других списков — `null`. */
+  groups: number | null;
 }
 
 /** Ответ консоли на склейку (`face_merge`). */
@@ -88,7 +96,13 @@ function faceRow(value: unknown): FaceRow | null {
     epithet: text(row.epithet),
     encounters: typeof row.encounters === "number" && row.encounters > 0 ? Math.floor(row.encounters) : 0,
     lastSeenMs: seconds === null ? null : Math.round(seconds * 1000),
-    hasSnapshot: row.has_snapshot === true
+    hasSnapshot: row.has_snapshot === true,
+    group: typeof row.group === "number" && Number.isInteger(row.group) && row.group > 0 ? row.group : null,
+    similarity:
+      typeof row.similarity === "number" && Number.isFinite(row.similarity)
+        ? Math.min(1, Math.max(0, row.similarity))
+        : null,
+    sameName: row.same_name === true
   };
 }
 
@@ -104,7 +118,8 @@ export function parseFaceList(event: unknown): FaceList | null {
     people,
     total: typeof e.total === "number" && e.total >= people.length ? e.total : people.length,
     query: text(e.query),
-    offset: typeof e.offset === "number" && e.offset > 0 ? Math.floor(e.offset) : 0
+    offset: typeof e.offset === "number" && e.offset > 0 ? Math.floor(e.offset) : 0,
+    groups: typeof e.groups === "number" && e.groups >= 0 ? Math.floor(e.groups) : null
   };
 }
 
@@ -245,11 +260,20 @@ function encountersWord(n: number): string {
   return "встреч";
 }
 
-/** Подпись ячейки: имя (или прозвище, или «незнакомец») и строка «N встреч · когда». */
+/**
+ * Подпись ячейки: имя (или прозвище, или «незнакомец») и строка «N встреч · когда»; у кандидата (#6103) — «87 % ·
+ * N встреч», тёзке — ещё «· тёзка». Номер группы кандидата — значком на снимке, не в подписи: в симуляторе подписи
+ * соседних ячеек с ним сливались в одну строку.
+ */
 export function faceCaption(row: FaceRow, nowMs: number): { title: string; detail: string } {
   // Незнакомец — с полным id: по нему оператор назовёт лицо (пульт Telegram, ТАРС), а начала id совпадают.
   const title = row.name ?? (row.epithet ? `«${row.epithet}»` : `незнакомец ${row.id}`);
-  return { title, detail: `${row.encounters} ${encountersWord(row.encounters)} · ${seenWords(row.lastSeenMs, nowMs)}` };
+  const met = `${row.encounters} ${encountersWord(row.encounters)}`;
+  if (row.group !== null) {
+    const percent = row.similarity === null ? "" : `${Math.round(row.similarity * 100)} % · `;
+    return { title, detail: `${percent}${met}${row.sameName ? " · тёзка" : ""}` };
+  }
+  return { title, detail: `${met} · ${seenWords(row.lastSeenMs, nowMs)}` };
 }
 
 const REASON_WORDS: Record<string, string> = {
@@ -268,7 +292,7 @@ const REASON_WORDS: Record<string, string> = {
   bad_ids: "неверный выбор лиц",
   same_person: "это одна и та же запись",
   ambiguous_id: "id подходит к нескольким записям",
-  merge_failed: "склейка на роботе не удалась"
+  merge_failed: "объединение на роботе не удалось"
 };
 
 /** Причина отказа словами оператора; неизвестная — как есть. */

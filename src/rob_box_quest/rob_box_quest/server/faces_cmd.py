@@ -23,7 +23,7 @@ def _replier(server: Any, ws: Any) -> Callable[[dict], None]:
 
 
 async def json_cmd_face_list(server: Any, ws: Any, session: ClientSession, payload: Mapping[str, Any]) -> None:
-    """``JSON_CMD{cmd: "face_list", filter?: "today" | "all" | "unnamed", offset?: int}`` → ``face_list``."""
+    """``JSON_CMD{cmd: "face_list", filter?: "today" | "all" | "unnamed" | "candidates", offset?: int}`` → ``face_list``."""
     flt = payload.get("filter") or "today"
     flt = flt if isinstance(flt, str) else "bad"
     # Нет смещения — первая страница; не целое — отказ ``bad_offset`` у FacesRelay (-1 вне диапазона).
