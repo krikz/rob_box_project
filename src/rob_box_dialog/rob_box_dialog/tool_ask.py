@@ -86,6 +86,17 @@ class Reply:
     yes: bool
 
 
+def direct_request(text: str, phrases: Sequence[str], wake_words: Optional[Sequence[str]] = None) -> bool:
+    """Согласие даёт явная команда оператора отправить сейчас. Указания внутри задания её не заменяют."""
+    if not phrases:
+        return False
+    words = _TOKEN.findall(_norm(text or ""))
+    if words and words[0] in _forms(wake_words or ()):
+        words = words[1:]
+    command = " ".join(words) + " "
+    return any(command.startswith(phrase + " ") for phrase in phrases)
+
+
 def pending(session: Session) -> Optional[Asked]:
     """Открытый вопрос тула или ``None``: кадра нет, срок вышел (по часам сессии — кадр снимает ``Session.expire``
     хоста раз в секунду, а срок здесь проверяется сам) или причины нет в ``TOOL_QUESTIONS``."""

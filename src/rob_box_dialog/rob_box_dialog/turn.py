@@ -1355,11 +1355,12 @@ def unconfirmed_by_model(log: Any, turn: "_Turn", cmd: Command) -> Command:
     for (tool, _), question in kn.TOOL_QUESTIONS.items():
         confirm_keys.setdefault(tool, set()).update(question.confirm)
         direct.setdefault(tool, set()).update(question.direct)
-    said = (getattr(turn, "text", "") or "").lower().replace("ё", "е")
+    said = getattr(turn, "text", "")
+    wake_words = getattr(turn, "wake_words", None)
     fixed, changed = [], False
     for call in cmd.actions:
         keys = confirm_keys.get(call.tool, set()) & set(call.args)
-        if keys and any(phrase in said for phrase in direct.get(call.tool, ())):
+        if keys and tool_ask.direct_request(said, direct.get(call.tool, ()), wake_words):
             log.info(f"{LOG_MARK} confirm оставлен: {call.tool} - человек сам сказал отправить сразу turn={turn.turn_id}")
             keys = set()
         if keys:
