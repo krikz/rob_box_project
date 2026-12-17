@@ -1,6 +1,7 @@
 // Captain Bridge scene: пол, освещение, сетка, рендерер, анимация loop.
 
 import * as THREE from "three";
+import type { StopAction } from "../state/emergency_lock";
 import { LidarOverlay } from "./lidar_overlay";
 import { createFloorOverlay, type FloorOverlayHandle } from "./floor_overlay";
 import {
@@ -275,12 +276,13 @@ export const HUD_STRIP_SLOTS = {
 } as const;
 
 // ── Плитка TELEOP: канвас и кегли ──────────────────────────────────────
-function createStopButton() {
+
+function createStopButton(action: StopAction | "stop") {
   const canvas = document.createElement("canvas");
   canvas.width = 384;
   canvas.height = 180;
   const ctx = canvas.getContext("2d")!;
-  ctx.fillStyle = "#b41324";
+  ctx.fillStyle = action === "stop" ? "#b41324" : "#604600";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.strokeStyle = ctx.fillStyle = "#fff";
   ctx.lineWidth = 6;
@@ -288,15 +290,20 @@ function createStopButton() {
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.font = "bold 110px sans-serif";
-  ctx.fillText("СТОП", 192, 96, 346);
+  if (action === "stop") ctx.fillText("СТОП", 192, 96, 346);
+  else {
+    ctx.font = "bold 74px sans-serif";
+    ctx.fillText(action === "reset" ? "СНЯТЬ" : "ВЗЯТЬ", 192, 52, 346);
+    ctx.fillText(action === "reset" ? "СТОП" : "РУЛЬ", 192, 135, 346);
+  }
   const map = new THREE.CanvasTexture(canvas);
-  map.name = "emergency-stop";
+  map.name = `emergency-${action}`;
   map.colorSpace = THREE.SRGBColorSpace;
   const mesh = new THREE.Mesh(
     new THREE.PlaneGeometry(0.8, 0.375),
     new THREE.MeshBasicMaterial({ map, transparent: true, depthTest: false, depthWrite: false })
   );
-  mesh.name = "emergency:stop";
+  mesh.name = `emergency:${action}`;
   mesh.renderOrder = 14;
   mesh.visible = false;
   return mesh;
@@ -395,6 +402,7 @@ export interface CaptainBridgeOptions {
    */
   onNavCommand?(cmd: NavGoalCmd | NavCancelCmd): boolean;
   onEmergencyStop?(): void;
+  onStopAction?(action: StopAction): void;
   /** #3151: короткое уведомление навигационного слоя (тост). */
   onNavNotify?(text: string, level: "info" | "warn"): void;
   /**
@@ -489,6 +497,7 @@ export interface CaptainBridgeHandle {
   /** Arm-state HUD на стене (справа вверху): true=ARM, false=DISARM. */
   /** Плитка TELEOP: состояние взвода и руля и строка-пояснение (почему руль не выдан или снят). */
   setArmState(state: ArmHudState, note?: string): void;
+  setStopAction(action: StopAction | null): void;
   /** Status HUD на стене (слева вверху): battery / Wi-Fi / speed / RTT. */
   statusHud: StatusHud;
   /**
@@ -774,8 +783,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     handlers: {
       onHover: () => refreshHighlights(),
       onSelect: (id) => {
-        if (id === "emergency:stop") {
-          opts.onEmergencyStop?.();
+        if (id.startsWith("emergency:")) {
+          if (id === "emergency:stop") opts.onEmergencyStop?.();
+          if (id === "emergency:reset") opts.onStopAction?.("reset");
+          if (id === "emergency:acquire") opts.onStopAction?.("acquire");
           return;
         }
         // #3151: кнопка отмены nav-цели (nav:*).
@@ -1128,10 +1139,23 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   scene.add(armSprite);
 
   // В шлеме DOM-кнопки не видно. Дублируем её справа от состояния управления.
-  const stopButton = createStopButton();
+  const stopButton = createStopButton("stop");
+  const resetButton = createStopButton("reset");
+  const acquireButton = createStopButton("acquire");
   stopButton.position.set(HUD_STRIP_SLOTS.arm.x + 0.9, HUD_STRIP_Y, HUD_STRIP_Z);
-  scene.add(stopButton);
-  pointer.addTarget({ id: stopButton.name, object: stopButton, draggable: false });
+  resetButton.position.set(-2.95, HUD_STRIP_Y, HUD_STRIP_Z);
+  acquireButton.position.set(-3.85, HUD_STRIP_Y, HUD_STRIP_Z);
+  const stopControls = [stopButton, resetButton, acquireButton];
+  for (const button of stopControls) {
+    scene.add(button);
+    pointer.addTarget({ id: button.name, object: button, draggable: false });
+  }
+  let stopAction: StopAction | null = null;
+  function setStopAction(action: StopAction | null): void {
+    stopAction = action;
+    resetButton.visible = stopButton.visible && action === "reset";
+    acquireButton.visible = stopButton.visible && action === "acquire";
+  }
 
   // Три состояния плитки (#5594): взвод стика и руль — разные вещи. «ЖДУ РУЛЬ» — стик взведён, арбитр руль
   // ещё не подтвердил, twist не идёт. Пояснение note под состоянием — почему руль не выдан или снят: в шлеме
@@ -1850,7 +1874,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     // раз, вне кадра XR (issue #5539). Свой десктопный цикл останавливается
     // там же: второй render() в буфер XR не нужен ни от кого (#2144).
     stopButton.visible = Boolean(opts.onEmergencyStop);
-    session.addEventListener("end", () => { stopButton.visible = false; }, { once: true });
+    setStopAction(stopAction);
+    session.addEventListener("end", () => {
+      for (const button of stopControls) button.visible = false;
+    }, { once: true });
     await handRenderLoopToXr(renderer, session, renderFrame, desktopLoop);
 
     // Контроллеры: добавляем по одному разу (повторный вход в VR не дублирует).
@@ -1935,9 +1962,11 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     hoverFrame.dispose();
     environment?.dispose();
     armTexture.dispose();
-    stopButton.geometry.dispose();
-    stopButton.material.map?.dispose();
-    stopButton.material.dispose();
+    for (const button of stopControls) {
+      button.geometry.dispose();
+      button.material.map?.dispose();
+      button.material.dispose();
+    }
     shell.dispose();
     backdrop?.dispose();
     statusHud.dispose();
@@ -2001,6 +2030,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     attachXrSession,
     setControllerActive,
     setArmState,
+    setStopAction,
     statusHud,
     videoTopics,
     ingestPanelFrame,

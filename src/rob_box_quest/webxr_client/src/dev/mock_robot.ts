@@ -126,9 +126,6 @@ export interface MockRobotOptions {
   supervisorService?: "ok" | "missing" | "unknown";
 }
 
-/** Сколько держится E-STOP в симуляторе (у робота — до нового HELLO). */
-export const SIM_EMERGENCY_HOLD_MS = 3000;
-
 /** Команды супервизору, как их различает мок. */
 export type SimSupervisorOp = "set_mode" | "acquire_floor" | "release_floor" | "get_state";
 
@@ -270,6 +267,7 @@ export class MockSession {
     // Как узел: поле есть, только когда консоль знает сборку, которую отдаёт.
     if (this.robot.clientBuild !== null) welcome.client_build = this.robot.clientBuild;
     this.sendJson(FrameType.WELCOME, 0, welcome);
+    if (this.robot.isEmergency()) this.sendEvent(this.robot.stopEvent());
     this.robot.sendSupervisorState(this);
   }
 
@@ -381,7 +379,8 @@ export class MockRobot {
   lastScan: SimScan;
   batteryPct = 87;
   voiceState: "idle" | "listening" | "thinking" | "speaking" = "idle";
-  emergencyUntilMs = 0;
+  private stopSequence = 0;
+  private stopOwner: string | null = null;
   supervisorMode = "avatar_present";
   supervisorVersion = 1;
   supervisorSinceMs: number;
@@ -499,8 +498,6 @@ export class MockRobot {
   }
 
   onSessionHello(session: MockSession): void {
-    // Как bridge.reset() сервера на HELLO: новая сессия снимает E-STOP.
-    this.emergencyUntilMs = 0;
     // Как узел консоли (core/mind_feed.py): вошедшему — последние события хода снимком, потом доска задач.
     const snapshot = this.mind.snapshot(this.now());
     if (snapshot) session.sendEvent(snapshot);
@@ -508,7 +505,7 @@ export class MockRobot {
   }
 
   isEmergency(): boolean {
-    return this.now() < this.emergencyUntilMs;
+    return this.stopOwner !== null;
   }
 
   mode(): string {
@@ -555,10 +552,33 @@ export class MockRobot {
     return this.now() - this.lastTeleopMs <= TELEOP_MUX_TIMEOUT_MS;
   }
 
-  emergencyStop(): void {
+  stopEvent(): Record<string, unknown> {
+    return {
+      type: "emergency_lock",
+      active: this.isEmergency(),
+      stop_id: this.isEmergency() ? String(this.stopSequence) : "",
+      owner: this.stopOwner ?? ""
+    };
+  }
+
+  resetStop(session: MockSession, stopId: unknown): void {
+    const client = `quest:${session.sessionId}`;
+    if (!this.isEmergency() || stopId !== String(this.stopSequence)) {
+      session.sendEvent({ ...this.stopEvent(), reason: "stale" });
+    } else if (this.stopOwner !== client && this.teleopHolderFor(session) !== client) {
+      session.sendEvent({ ...this.stopEvent(), reason: "forbidden" });
+    } else {
+      this.stopOwner = null;
+      this.broadcastEvent(this.stopEvent());
+    }
+  }
+
+  emergencyStop(session: MockSession): void {
     // quest_node.emergency_stop (#3151): аварийный стоп отменяет и nav-цель.
     this.nav.cancel(this.now());
-    this.emergencyUntilMs = this.now() + SIM_EMERGENCY_HOLD_MS;
+    this.stopOwner ??= `quest:${session.sessionId}`;
+    this.stopSequence++;
+    this.broadcastEvent(this.stopEvent());
     this.state.cmdV = 0;
     this.state.cmdW = 0;
     this.state.v = 0;
@@ -572,7 +592,9 @@ export class MockRobot {
    * таблица статуса симулятора писала «РУЛЬ ЗАНЯТ» при своём руле.
    */
   teleopHolderFor(session: MockSession): string | null {
-    return this.floorFree ? null : `quest:${session.sessionId}`;
+    // У подключённых к одному симулятору зрителей только один руль.
+    const driver = [...this.sessions].find((s) => s.authenticated) ?? session;
+    return this.floorFree ? null : `quest:${driver.sessionId}`;
   }
 
   sendSupervisorState(session: MockSession): void {
@@ -803,7 +825,8 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
     else robot.teleopCommand(num(lin.x), num(ang.z));
   },
   teleop_heartbeat: () => undefined,
-  stop_emergency: ({ robot }) => robot.emergencyStop(),
+  stop_emergency: ({ robot, session }) => robot.emergencyStop(session),
+  reset_emergency: ({ robot, session, cmd }) => robot.resetStop(session, cmd.stop_id),
   list_voices: ({ robot, session }) => {
     // «Консоль» списка от «робота» не получила (issue #5831): пусто и причина, как у настоящего узла.
     if (!robot.voiceListKnown) {

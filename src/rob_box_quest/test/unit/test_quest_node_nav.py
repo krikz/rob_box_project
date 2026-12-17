@@ -66,7 +66,7 @@ def test_emergency_lock_blocks_nav_goal_and_cancels_active(quest_node_mod):
     nav2.cancel.assert_called_once_with()
     assert bridge.nav_goal("quest:x", REQ) == "emergency_active"
     nav2.send_goal.assert_not_called()
-    bridge.reset()  # новый HELLO снимает lock
+    bridge.reset()  # оператор явно снял стоп
     assert bridge.nav_goal("quest:x", REQ) is None
 
 

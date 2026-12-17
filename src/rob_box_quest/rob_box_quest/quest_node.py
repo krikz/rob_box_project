@@ -1317,7 +1317,7 @@ class QuestBridge:
         return self._watchdog.consume_trip(now_monotonic)
 
     def reset(self) -> None:
-        """Operator ack или новый HELLO — снимаем lock и edge-флаги."""
+        """Подтверждение снятия стопа или вход без ручной блокировки. Обнуляем ход и сторож."""
         self._teleop.reset()
         self._watchdog.reset()
         self._emergency_published = False

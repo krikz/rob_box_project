@@ -396,6 +396,12 @@ COMMANDS: tuple[CommandSpec, ...] = (
         description="Аварийная остановка — всегда в обход гейта floor (§5).",
     ),
     CommandSpec(
+        name="reset_emergency",
+        payload=_p({"cmd": "reset_emergency", "ts_ms": "int", "stop_id": "str"}),
+        subprotocol="any",
+        description="Снять актуальный ручной стоп кнопкой. Сервер проверяет владельца стопа или руля (#5812).",
+    ),
+    CommandSpec(
         name="voice_ptt_start",
         # АНОМАЛИЯ (voice-vr 08): _bridge_protocol_data.py не имел
         # ``client_id``. Канон до voice-vr 08 держал его в optional_fields
@@ -804,6 +810,20 @@ COMMANDS: tuple[CommandSpec, ...] = (
 
 
 EVENTS: tuple[EventSpec, ...] = (
+    EventSpec(
+        name="emergency_lock",
+        payload=_p({
+            "type": "emergency_lock",
+            "active": "bool",
+            "stop_id": "str",
+            "owner": "str",
+            "reason": "str?",
+        }),
+        description=(
+            "Ручной стоп (#5812). При каждом стопе stop_id меняется, owner — сеанс первого нажатия. "
+            "После снятия оба поля пусты. При отказе reason = stale или forbidden."
+        ),
+    ),
     EventSpec(
         name="subscribe_ack",
         payload=_p({"type": "subscribe_ack",

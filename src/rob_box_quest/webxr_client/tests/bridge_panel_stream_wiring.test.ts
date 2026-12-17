@@ -71,7 +71,7 @@ describe("мостик: у видеопанели нет выбора поток
       (match) => match[1] ?? match[2]
     );
     expect(handled).toEqual([
-      'id === "emergency:stop"',
+      'id.startsWith("emergency:")',
       'id.startsWith("nav:")',
       "wallPlan.select(id)",
       "detectionOverlay.select(id)",
