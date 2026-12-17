@@ -15,6 +15,8 @@ docker/build-manifest.yaml.
 
     load_manifest(path)             -> dict, распарсенный и провалидированный
     services_for_pi(manifest, pi)   -> {имя_сервиса: описание}
+    for_platform(manifest, services, platform) -> сервисы, которые собираются под платформу:
+                                        под платформу робота — без `site_only` (#5848)
     topo_layers(services)           -> [[уровень0], [уровень1], ...] — алгоритм
                                         Кана; уровни = волны сборки
     dependents_of(services, name)   -> [имя, ...] — кто строится поверх сервиса
@@ -169,6 +171,19 @@ def _validate_services(pi_name: str, services: dict[str, Any]) -> None:
 
         _validate_sources(pi_name, name, svc)
 
+        # site_only (#5848, ADR-0178 Э3): образ нужен только площадке (консоль quest под linux/amd64),
+        # сборка робота его не собирает и не пишет в .image-versions.*.
+        site_only = svc.get("site_only", False)
+        if not isinstance(site_only, bool):
+            raise ManifestError(
+                f"pis.{pi_name}.services.{name}: site_only={site_only!r} — ожидалось true или false"
+            )
+        if site_only and svc.get("image_versions", False) is not False:
+            raise ManifestError(
+                f"pis.{pi_name}.services.{name}: site_only и image_versions={svc['image_versions']!r} — "
+                f"сборка робота этот образ не собирает, пин в .image-versions.* устареет"
+            )
+
         # Зависимость только внутри своего Pi (ADR-0159 PR-3): "L: Build All
         # Services" собирает Pi ПАРАЛЛЕЛЬНО, порядок между Pi не задан — ребро
         # в чужой Pi означало бы сборку FROM старого образа (гонка 09.09.2026,
@@ -178,6 +193,11 @@ def _validate_services(pi_name: str, services: dict[str, Any]) -> None:
                 raise ManifestError(
                     f"pis.{pi_name}.services.{name}: depends_on references unknown "
                     f"service {dep!r} (зависимость обязана быть в pis.{pi_name})"
+                )
+            if not site_only and services[dep].get("site_only", False):
+                raise ManifestError(
+                    f"pis.{pi_name}.services.{name}: depends_on {dep!r} — образ только площадки "
+                    f"(site_only), сборка робота его не собирает"
                 )
 
 
@@ -238,6 +258,22 @@ def services_for_pi(manifest: dict[str, Any], pi: str) -> dict[str, Any]:
             f"manifest has no pis.{pi} (known: {sorted(manifest.get('pis', {}))})"
         ) from exc
     return dict((pi_data or {}).get("services") or {})
+
+
+def for_platform(
+    manifest: dict[str, Any], services: dict[str, Any], platform: str | None
+) -> dict[str, Any]:
+    """Сервисы, которые собираются под платформу `platform`.
+
+    Под платформу робота (`defaults.platform`, или `platform` не задана) — все, кроме `site_only`:
+    образ консоли quest нужен только площадке (ADR-0178 Э3, #5848), сборка робота тратила на него
+    ~5 мин (17.12.2026: 287 с, самый долгий шаг Sound). Под другую платформу (сборка площадки
+    `build_site_image.py`, локальная проба `build.py --platform linux/amd64`) — все, как раньше.
+    """
+    default = (manifest.get("defaults") or {}).get("platform")
+    if platform and platform != default:
+        return dict(services)
+    return {name: svc for name, svc in services.items() if not svc.get("site_only", False)}
 
 
 def topo_layers(services: dict[str, Any]) -> list[list[str]]:
@@ -814,7 +850,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if not args.pi:
             raise ManifestError(f"--mode {args.mode} requires --pi")
-        services = services_for_pi(manifest, args.pi)
+        services = for_platform(manifest, services_for_pi(manifest, args.pi), args.platform)
         only = [name for name in re.split(r"[\s,]+", args.only) if name]
 
         if args.mode == "dependents":

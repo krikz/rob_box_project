@@ -45,21 +45,6 @@ GOOD_SMOKE = "\n".join(
 # ── чистые функции ────────────────────────────────────────────────────────────────────────────
 
 
-def test_pinned_tag_is_the_last_line_with_the_key() -> None:
-    text = "# комментарий\nVOICE_ASSISTANT_TAG=dev-1111111\nQUEST_TAG=dev-2222222\nQUEST_TAG=dev-3333333\n"
-    assert site.pinned_tag(text) == "dev-3333333"
-    assert site.pinned_tag(text, "VOICE_ASSISTANT_TAG") == "dev-1111111"
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["", "QUEST_TAG=\n", "SUPERVISOR_TAG=dev-1111111\n", "# QUEST_TAG=dev-1111111\n"],
-)
-def test_pin_file_without_the_tag_is_refused(text: str) -> None:
-    with pytest.raises(site.SiteImageError, match="QUEST_TAG"):
-        site.pinned_tag(text)
-
-
 def test_commit_comes_from_the_robot_tag() -> None:
     assert site.commit_of("dev-b8462e5") == "b8462e5"
     assert site.commit_of("test-" + COMMIT) == COMMIT
@@ -314,7 +299,9 @@ def test_constants_match_the_build_manifest() -> None:
     manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
     quest = manifest["pis"]["sound"]["services"][site.SERVICE]
     assert quest["base"]["family"] == site.BASE_FAMILY
-    assert quest["image_versions"] == site.PIN_KEY
+    # Пина в .image-versions.* у образа площадки нет (site_only, #5848): тег по умолчанию — последний коммит ветки.
+    assert quest["site_only"] is True
+    assert quest.get("image_versions", False) is False
     assert (
         quest["msgs_image"] is True
     ), "образ сообщений входит в цепочку: его теги тоже под охраной"
@@ -322,11 +309,6 @@ def test_constants_match_the_build_manifest() -> None:
         manifest["defaults"]["platform"] != site.PLATFORM
     ), "платформа площадки — не платформа робота"
     assert site.BASE_FAMILY in manifest["base_images"]["images"]
-
-
-def test_pin_file_names_a_tag_the_script_accepts() -> None:
-    tag = site.pinned_tag((REPO_ROOT / site.PIN_FILE).read_text(encoding="utf-8"))
-    assert site.commit_of(tag)
 
 
 # ── реестр на 127.0.0.1 ───────────────────────────────────────────────────────────────────────
@@ -521,11 +503,20 @@ def test_rebuild_flag_builds_over_an_existing_tag(flow, registry: Registry) -> N
     assert "`sha256:site-quest`" in summary.read_text(encoding="utf-8")
 
 
-def test_without_a_tag_the_robot_pin_is_built(flow) -> None:
+def test_without_a_tag_the_head_of_the_branch_is_built(
+    flow, monkeypatch: pytest.MonkeyPatch
+) -> None:
     run, calls, _behaviour, _summary = flow
-    pinned = site.pinned_tag((REPO_ROOT / site.PIN_FILE).read_text(encoding="utf-8"))
+    roots: list[Path] = []
+
+    def fake_head_tag(repo_root: Path) -> str:
+        roots.append(repo_root)
+        return ROBOT_TAG
+
+    monkeypatch.setattr(site, "head_tag", fake_head_tag)
     assert run() == 0
-    assert [call["tag"] for call in calls["build"]] == [pinned]
+    assert roots == [REPO_ROOT]
+    assert [call["tag"] for call in calls["build"]] == [ROBOT_TAG]
 
 
 @pytest.mark.parametrize(
@@ -659,6 +650,27 @@ def repo(tmp_path: Path) -> tuple[Path, str, Path]:
 
 def _entries(log: Path) -> list[dict]:
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def test_default_tag_is_the_last_commit_of_the_branch(repo) -> None:
+    """Правка только консоли сборку робота не запускает (site_only, #5848): тег по умолчанию — HEAD, а не пин робота."""
+    root, first, _log = repo
+    head = _git(root, "rev-parse", "HEAD")
+    assert head != first
+    tag = site.head_tag(root)
+    assert tag == "dev-" + _git(root, "rev-parse", "--short=7", "HEAD")
+    assert site.resolve_commit(root, site.commit_of(tag)) == head
+
+
+def test_default_tag_outside_a_clone_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path / "not-a-clone"
+    outside.mkdir()
+    # git не ищет репозиторий выше tmp_path, даже если тест запущен внутри чужого клона.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    with pytest.raises(site.SiteImageError, match="--tag dev-<коммит>"):
+        site.head_tag(outside)
 
 
 def test_commit_is_found_by_its_short_name_and_a_missing_one_is_refused(repo) -> None:

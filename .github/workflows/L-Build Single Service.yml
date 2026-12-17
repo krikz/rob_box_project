@@ -74,9 +74,9 @@ on:
           - voice-assistant
           - supercollider
           - supervisor
-          # Волна 2 (PR-7, В9): telegram-bot и quest — Sound Pi
+          # Волна 2 (PR-7, В9): telegram-bot — Sound Pi. quest здесь нет: с 17.12.2026 это образ
+          # только площадки (site_only, #5848) — его собирает "L: Build Site Image" под linux/amd64.
           - telegram-bot
-          - quest
           # Vision Pi services
           - oak-d
           - led-matrix
@@ -277,23 +277,6 @@ jobs:
                   SERVICE_NAME="telegram_bot"
                   IMAGE_NAME="telegram-bot"
                   DOCKERFILE="docker/sound/telegram_bot/Dockerfile"
-                  BUILD_CONTEXT="."
-                  BASE_IMAGE="localhost:5000/krikz/rob_box_base:ros2-zenoh-${ROS_DISTRO}"
-                  ;;
-                "quest")
-                  # Phase 1.6 (ADR-0027): Meta Quest WebXR-консоль. Тег
-                  # компонента в реестре/деплое — "quest" (см.
-                  # docker/sound/docker-compose.yaml: image: ...:quest-${ROS_DISTRO}-...),
-                  # НЕ "rob-box-quest" (это только container_name). Разъедешься
-                  # в имени тега здесь — deploy молча возьмёт старый образ.
-                  #
-                  # ARCH-quest (#2278): Dockerfile наследует
-                  # rob_box_base:ros2-zenoh (FROM ${BASE_IMAGE}), НЕ
-                  # voice-assistant. База тянется из локального registry
-                  # (в ghcr тега ros2-zenoh-humble без -latest нет).
-                  SERVICE_NAME="quest"
-                  IMAGE_NAME="quest"
-                  DOCKERFILE="docker/sound/quest/Dockerfile"
                   BUILD_CONTEXT="."
                   BASE_IMAGE="localhost:5000/krikz/rob_box_base:ros2-zenoh-${ROS_DISTRO}"
                   ;;
@@ -574,25 +557,6 @@ jobs:
               echo "HAILO_INSTALL_BINDING=whl"
             fi
 
-            # quest: hash Python-исходников rob_box_quest И TS/JSON/HTML
-            # исходников webxr_client (шлем-клиент — часть образа, копируется
-            # Dockerfile'ом на стадии webxr-builder). Формула — общая
-            # scripts/ci/source_hash.sh (та же, что использует matrix-job
-            # Vision Pi через docker/build-manifest.yaml source_hash.groups),
-            # группы путей — те же, что у build-quest. Issue #5559:
-            # rob_box_supervisor — кодек /avatar/state, собирается в образ.
-            # Ядра (src/rob_box_core, было с #2314) в хеше нет: в образе оно —
-            # пакет пина rob-box-dialog-core (#4932), его смену ловит Dockerfile.
-            if [ "$SERVICE_NAME" = "quest" ]; then
-              QUEST_SPEC="$(printf '%s\t%s\n%s\t%s\n%s\t%s\n' \
-                "src/rob_box_quest/rob_box_quest" "*.py" \
-                "src/rob_box_quest/webxr_client" "*.ts *.json *.html" \
-                "src/rob_box_supervisor/rob_box_supervisor" "*.py")"
-              SOURCE_HASH="$(bash scripts/ci/source_hash.sh "$QUEST_SPEC")"
-              echo "SOURCE_HASH=${SOURCE_HASH}"
-              echo "  SOURCE_HASH (quest, rob_box_quest+webxr_client+rob_box_supervisor): ${SOURCE_HASH}" >&2
-            fi
-
             # supervisor (AV-9): hash Python-исходников rob_box_supervisor.
             # Совпадает с build-supervisor. Ядро (avatar_command и др., #2314)
             # приходит пакетом пина из базы voice-assistant (#4932) — не в хеше.
@@ -813,7 +777,6 @@ jobs:
           echo "  - led-matrix (led_matrix)"
           echo "  - ceiling-camera"
           echo "  - apriltag"
-          echo "  - quest"
           echo ""
           echo "Base images:"
           echo "  - ros2-zenoh"

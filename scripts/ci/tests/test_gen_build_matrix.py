@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "ci" / "gen_build_matrix.py"
@@ -611,7 +612,8 @@ def test_cli_waves_emits_single_line_json(capsys):
     assert "\n" not in out
     waves = json.loads(out)
     manifest = gen_build_matrix.load_manifest(REAL_MANIFEST)
-    services = gen_build_matrix.services_for_pi(manifest, "sound")
+    services = gen_build_matrix.for_platform(manifest, gen_build_matrix.services_for_pi(manifest, "sound"), None)
+    assert "quest" not in services  # образ площадки (site_only, #5848): сборка робота его не собирает
     assert [[e["name"] for e in w] for w in waves] == gen_build_matrix.topo_layers(services)
 
 
@@ -647,9 +649,9 @@ def test_cli_tags_shell_format_prints_var_and_tag(capsys):
     assert not any(line.startswith("MICRO_ROS_AGENT_TAG") for line in lines)
 
 
-def test_sound_tags_include_quest_sha_not_bare_humble_dev(capsys):
-    """Голый quest-humble-dev, если манифест держит image_versions: false
-    (как teleop до TELEOP_TAG): сборка не пишет SHA-тег, deploy его не берёт.
+def test_sound_tags_skip_the_site_only_quest(capsys):
+    """quest — образ площадки (site_only, #5848): сборка робота его не собирает и QUEST_TAG не пишет.
+    Остальные сервисы Sound получают SHA-теги, как раньше.
     """
     rc = gen_build_matrix.main(
         [
@@ -662,7 +664,7 @@ def test_sound_tags_include_quest_sha_not_bare_humble_dev(capsys):
     )
     assert rc == 0
     lines = capsys.readouterr().out.strip().splitlines()
-    assert "QUEST_TAG quest-humble-dev" in lines
+    assert not any(line.startswith("QUEST_TAG") for line in lines)
     assert "VOICE_ASSISTANT_TAG voice-assistant-humble-dev" in lines
 
 
@@ -1117,7 +1119,7 @@ def test_malformed_platform_is_refused(platform):
     [
         ["--mode", "base"],
         ["--mode", "msgs"],
-        ["--pi", "sound", "--mode", "waves", "--docker-tag", "dev", "--only", "quest"],
+        ["--pi", "sound", "--mode", "waves", "--docker-tag", "dev", "--only", "telegram-bot"],
     ],
     ids=["base", "msgs", "waves"],
 )
@@ -1147,7 +1149,8 @@ def test_cli_tags_for_image_versions_follow_the_platform(capsys):
     arguments = ["--manifest", str(REAL_MANIFEST), "--pi", "sound", "--mode", "tags", "--format", "shell"]
     assert gen_build_matrix.main([*arguments, "--docker-tag", "dev-abc1234", "--platform", _AMD64]) == 0
     rows = dict(line.split(" ", 1) for line in capsys.readouterr().out.splitlines())
-    assert rows["QUEST_TAG"].endswith("-dev-abc1234-amd64")
+    assert rows["VOICE_ASSISTANT_TAG"].endswith("-dev-abc1234-amd64")
+    assert "QUEST_TAG" not in rows  # site_only: пина в .image-versions.* нет
 
 
 def test_cli_malformed_platform_fails_with_a_message(capsys):
@@ -1178,7 +1181,8 @@ def test_local_build_passes_the_platform_to_the_generator():
 
     robot = {entry["name"]: entry for entry in build_py.pi_entries("sound", "dev", None, "linux/arm64")}
     assert robot == {entry["name"]: entry for entry in build_py.pi_entries("sound", "dev", None)}
-    assert not robot["quest"]["tags"].endswith("-amd64")
+    assert "quest" not in robot  # образ площадки (site_only, #5848): под платформу робота не собирается
+    assert not robot["telegram-bot"]["tags"].endswith("-amd64")
 
 
 def test_local_build_dry_run_shows_the_platform_and_its_tags(capsys):
@@ -1187,3 +1191,63 @@ def test_local_build_dry_run_shows_the_platform_and_its_tags(capsys):
     assert code == 0
     assert "BUILD_PLATFORM=linux/amd64" in shown
     assert "ros2-zenoh-humble-amd64" in shown and "ros2-zenoh-humble-latest-amd64" in shown
+
+
+# --- site_only (#5848): образ только площадки ----------------------------------------------
+
+
+def _site_only_manifest(**quest_overrides):
+    common = {"build_context": ".", "base": None, "tag": {"ros_distro": True}}
+    quest = {**common, "dockerfile": "q/Dockerfile", "site_only": True, "image_versions": False}
+    quest.update(quest_overrides)
+    return {
+        "version": 1,
+        "defaults": {"platform": "linux/arm64"},
+        "pis": {
+            "sound": {
+                "services": {
+                    "voice": {**common, "dockerfile": "v/Dockerfile", "image_versions": "VOICE_TAG"},
+                    "quest": quest,
+                }
+            }
+        },
+    }
+
+
+def _load_site_only(tmp_path, manifest):
+    path = tmp_path / "build-manifest.yaml"
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    return gen_build_matrix.load_manifest(path)
+
+
+def test_site_only_service_is_skipped_only_on_the_robot_platform(tmp_path):
+    manifest = _load_site_only(tmp_path, _site_only_manifest())
+    services = gen_build_matrix.services_for_pi(manifest, "sound")
+    assert sorted(gen_build_matrix.for_platform(manifest, services, None)) == ["voice"]
+    assert sorted(gen_build_matrix.for_platform(manifest, services, "linux/arm64")) == ["voice"]
+    assert sorted(gen_build_matrix.for_platform(manifest, services, "linux/amd64")) == ["quest", "voice"]
+
+
+def test_site_only_with_a_pin_is_refused(tmp_path):
+    with pytest.raises(gen_build_matrix.ManifestError, match="site_only"):
+        _load_site_only(tmp_path, _site_only_manifest(image_versions="QUEST_TAG"))
+
+
+def test_robot_service_cannot_depend_on_a_site_only_one(tmp_path):
+    manifest = _site_only_manifest()
+    manifest["pis"]["sound"]["services"]["voice"].update({"base": {"service": "quest"}, "depends_on": ["quest"]})
+    with pytest.raises(gen_build_matrix.ManifestError, match="site_only"):
+        _load_site_only(tmp_path, manifest)
+
+
+def test_site_only_must_be_a_bool(tmp_path):
+    with pytest.raises(gen_build_matrix.ManifestError, match="site_only"):
+        _load_site_only(tmp_path, _site_only_manifest(site_only="yes"))
+
+
+def test_real_manifest_builds_quest_only_for_the_site():
+    manifest = gen_build_matrix.load_manifest(REAL_MANIFEST)
+    sound = gen_build_matrix.services_for_pi(manifest, "sound")
+    assert sound["quest"].get("site_only") is True
+    assert "quest" not in gen_build_matrix.for_platform(manifest, sound, None)
+    assert "quest" in gen_build_matrix.for_platform(manifest, sound, _AMD64)

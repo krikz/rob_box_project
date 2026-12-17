@@ -244,7 +244,10 @@ def main(argv: list[str] | None = None) -> int:
         plan = bases + [e for pi in PIS for e in by_pi[pi]]
         unknown = set()
     if unknown:
-        p.error(f"неизвестные имена: {' '.join(sorted(unknown))} (см. `build.py list`)")
+        p.error(
+            f"неизвестные имена: {' '.join(sorted(unknown))} (см. `build.py list`). Образ только площадки "
+            "(site_only в docker/build-manifest.yaml, например quest) собирается с --platform linux/amd64"
+        )
     plan = with_msgs(plan, args.ros_distro, args.platform)
 
     do_push = args.push
