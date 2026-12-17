@@ -1,0 +1,174 @@
+"""Поиск человека по журналу встреч - чистое ядро без ROS («найди Максима», слово владельца 17.12.2026).
+
+Владелец: «робот при каждой встрече ведёт журнал, где он встречал лицо, чтобы иметь какую-то карту распределения
+вероятностей, где искать это лицо». Журнал пишет узел ``face_sightings`` (#6146), места с вероятностью считает
+:func:`rob_box_mcp_tools.core.sightings.places`. Здесь - что с ними делает тул ``find_person``:
+
+* :func:`search_goals` - места по убыванию вероятности → куда встать, чтобы посмотреть: точка обзора места (поза
+  робота на самой свежей встрече там, развёрнутая на место), а без неё - на прямой к месту за ``stop_m`` до него;
+* :func:`glance_headings` - куда ещё повернуться на точке обзора, если в первом взгляде человека нет;
+* :func:`last_seen` - не нашёл: когда и где видел последний раз - словами (МСК) и ближайшей точкой реестра.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+from .sightings import Place, Point2, Pose2, row_point
+
+#: Часовой пояс слов «сегодня в 19:32», ч: МСК, как у «того же времени дня» мест (``sightings.hour_of_day``).
+LOCAL_UTC_OFFSET_H = 3.0
+#: Свежее этого, с, - «только что».
+JUST_NOW_S = 120.0
+#: Точка реестра называет место встречи, если до неё не дальше, м.
+NEAR_WAYPOINT_M = 3.0
+#: Место без точки обзора: встать на прямой к нему, не доезжая, м.
+VIEW_STOP_M = 1.5
+#: Повороты на точке обзора после первого взгляда, рад (±40°): с полем зрения OAK-D 69° - около 150° обзора.
+GLANCE_OFFSETS_RAD: Tuple[float, ...] = (0.7, -0.7)
+#: Сколько мест объезжать по умолчанию и пределы аргумента.
+DEFAULT_PLACES = 3
+PLACES_RANGE = (1, 5)
+
+VIEW_SOURCE_JOURNAL = "journal"
+VIEW_SOURCE_LINE = "line"
+
+_MONTHS_GENITIVE = (
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+)
+
+
+@dataclass(frozen=True)
+class SearchGoal:
+    """Куда встать и куда смотреть, чтобы проверить место."""
+
+    x: float
+    y: float
+    yaw: float
+    place: Place
+    source: str
+
+    def as_dict(self) -> Dict[str, object]:
+        return {
+            "x": round(self.x, 3),
+            "y": round(self.y, 3),
+            "yaw": round(self.yaw, 3),
+            "source": self.source,
+            "place": self.place.as_dict(),
+        }
+
+
+def clamp_places(value: object) -> int:
+    """Сколько мест объезжать: целое в :data:`PLACES_RANGE`; мусор - :data:`DEFAULT_PLACES`."""
+    try:
+        number = int(round(float(value)))
+    except (TypeError, ValueError):
+        return DEFAULT_PLACES
+    low, high = PLACES_RANGE
+    return min(high, max(low, number))
+
+
+def line_view(robot: Pose2, place: Point2, stop_m: float = VIEW_STOP_M) -> Pose2:
+    """Точка обзора без журнала: на прямой от робота к месту за ``stop_m`` до него, лицом к месту."""
+    dx, dy = place[0] - robot[0], place[1] - robot[1]
+    distance = math.hypot(dx, dy)
+    if distance <= 1e-6:
+        return robot
+    heading = math.atan2(dy, dx)
+    if distance <= stop_m:
+        return robot[0], robot[1], heading
+    travel = distance - stop_m
+    return robot[0] + dx / distance * travel, robot[1] + dy / distance * travel, heading
+
+
+def search_goals(places: Sequence[Place], robot: Pose2, limit: int = DEFAULT_PLACES,
+                 stop_m: float = VIEW_STOP_M) -> List[SearchGoal]:
+    """Места (уже по убыванию вероятности) → цели осмотра, не больше ``limit``."""
+    goals: List[SearchGoal] = []
+    for place in list(places)[:max(0, int(limit))]:
+        if place.view is not None:
+            x, y, yaw = place.view
+            goals.append(SearchGoal(x, y, yaw, place, VIEW_SOURCE_JOURNAL))
+        else:
+            x, y, yaw = line_view(robot, (place.x, place.y), stop_m)
+            goals.append(SearchGoal(x, y, yaw, place, VIEW_SOURCE_LINE))
+    return goals
+
+
+def glance_headings(yaw: float, offsets: Iterable[float] = GLANCE_OFFSETS_RAD) -> List[float]:
+    """Курсы взглядов после первого: ``yaw`` + сдвиги, в пределах ±π."""
+    return [math.atan2(math.sin(yaw + offset), math.cos(yaw + offset)) for offset in offsets]
+
+
+def _plural(number: int, one: str, few: str, many: str) -> str:
+    tail = number % 100
+    if 11 <= tail <= 14:
+        return many
+    last = number % 10
+    if last == 1:
+        return one
+    if 2 <= last <= 4:
+        return few
+    return many
+
+
+def when_words(t: float, now: float, utc_offset_h: float = LOCAL_UTC_OFFSET_H) -> str:
+    """Когда - словами: «только что», «5 минут назад», «сегодня в 19:32», «вчера в 18:05», «15 декабря в 10:20»."""
+    age = max(0.0, now - t)
+    if age < JUST_NOW_S:
+        return "только что"
+    if age < 3600.0:
+        minutes = int(age // 60)
+        return f"{minutes} {_plural(minutes, 'минуту', 'минуты', 'минут')} назад"
+    offset = utc_offset_h * 3600.0
+    seen = time.gmtime(t + offset)
+    today = time.gmtime(now + offset)
+    clock = f"{seen.tm_hour}:{seen.tm_min:02d}"
+    day_gap = (int((now + offset) // 86400) - int((t + offset) // 86400))
+    if day_gap == 0:
+        return f"сегодня в {clock}"
+    if day_gap == 1:
+        return f"вчера в {clock}"
+    date = f"{seen.tm_mday} {_MONTHS_GENITIVE[seen.tm_mon - 1]}"
+    if seen.tm_year != today.tm_year:
+        date += f" {seen.tm_year} года"
+    return f"{date} в {clock}"
+
+
+def nearest_waypoint(point: Optional[Point2], waypoints: Iterable[Dict[str, object]],
+                     radius_m: float = NEAR_WAYPOINT_M) -> Tuple[Optional[str], Optional[float]]:
+    """Ближайшая точка реестра не дальше ``radius_m``: ``(имя, расстояние)`` или ``(None, None)``."""
+    if point is None:
+        return None, None
+    best: Tuple[Optional[str], Optional[float]] = (None, None)
+    for waypoint in waypoints:
+        try:
+            distance = math.hypot(float(waypoint["x"]) - point[0], float(waypoint["y"]) - point[1])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if distance <= radius_m and (best[1] is None or distance < best[1]):
+            best = (str(waypoint.get("name") or "") or None, distance)
+    return best
+
+
+def last_seen(rows: Sequence[Dict[str, object]], now: float,
+              waypoints: Iterable[Dict[str, object]] = ()) -> Dict[str, object]:
+    """Последняя встреча словами: поля данных исхода «не нашёл». Журнал пуст - пустой словарь."""
+    if not rows:
+        return {}
+    latest = max(rows, key=lambda row: float(row["t_end"]))
+    t_end = float(latest["t_end"])
+    point = row_point(latest)
+    place, distance = nearest_waypoint(point, waypoints)
+    return {
+        "last_seen_t": round(t_end, 1),
+        "last_seen_ago_s": round(max(0.0, now - t_end), 1),
+        "last_seen_words": when_words(t_end, now),
+        "last_seen_point": None if point is None else [round(point[0], 3), round(point[1], 3)],
+        "last_seen_place": place,
+        "last_seen_place_m": None if distance is None else round(distance, 2),
+    }

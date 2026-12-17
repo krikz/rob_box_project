@@ -42,6 +42,11 @@ ENGINE_TOOLS = TOOLS_DIR.parent / "engine" / "engine_tools.py"
 #: должна (ADR-0051 §6, #2001/#2113).
 _TARS_ONLY_HIDDEN_TOOLS: frozenset[str] = frozenset({"show_metrics"})
 
+#: Тулы, которых ядро диалога ещё не знает (класс действия, владелец, фразы исхода - пин rob_box_dialog_core):
+#: зарегистрированы на mcp_server и исполняются по /mcp/execute (стенд HIL), личности скрыты ``llm_visible=False``
+#: до пина ядра. Тул уходит отсюда вместе с ``llm_visible``.
+_AWAITING_CORE_TOOLS: frozenset[str] = frozenset({"find_person"})
+
 pytestmark = pytest.mark.skipif(
     not GENERATOR.exists() or not MCP_SERVER.exists(),
     reason="running outside a source checkout (installed package): sources unavailable",
@@ -294,7 +299,7 @@ def test_registered_tools_are_not_hidden_from_the_llm(catalog) -> None:
         if not by_name[name].llm_visible
         and not by_name[name].operator_visible
         and not by_name[name].telegram_visible
-        and name not in _TARS_ONLY_HIDDEN_TOOLS
+        and name not in _TARS_ONLY_HIDDEN_TOOLS | _AWAITING_CORE_TOOLS
     )
     assert not hidden, (
         "registered tools hidden from the LLM without an explicit reason: "
