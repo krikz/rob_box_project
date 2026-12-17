@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from . import approach as ap
 from .sightings import Place, Point2, Pose2, row_point
 
 #: Часовой пояс слов «сегодня в 19:32», ч: МСК, как у «того же времени дня» мест (``sightings.hour_of_day``).
@@ -35,6 +36,15 @@ PLACES_RANGE = (1, 5)
 
 VIEW_SOURCE_JOURNAL = "journal"
 VIEW_SOURCE_LINE = "line"
+#: Встреча во время самого поиска (журнал записал человека, пока робот ехал или смотрел): съездить туда ещё раз.
+VIEW_SOURCE_FRESH = "fresh"
+
+#: Подъехать посмотреть на далёкого человека без узнанного лица (стенд 17.12: Максим в кадре в 5,8 м - лицо ≈26 px при
+#: пороге узнавания 48): дальше :data:`CLOSER_MIN_M` - подъехать до :data:`CLOSER_STOP_M` и взглянуть ещё раз; за поиск
+#: не больше :data:`CLOSER_MAX` таких подъездов.
+CLOSER_MIN_M = 3.0
+CLOSER_STOP_M = 2.0
+CLOSER_MAX = 2
 
 _MONTHS_GENITIVE = (
     "января", "февраля", "марта", "апреля", "мая", "июня",
@@ -172,3 +182,40 @@ def last_seen(rows: Sequence[Dict[str, object]], now: float,
         "last_seen_place": place,
         "last_seen_place_m": None if distance is None else round(distance, 2),
     }
+
+
+def _inside(bbox: Tuple[float, float, float, float], u: float, v: float) -> bool:
+    cx, cy, w, h = bbox
+    return abs(u - cx) <= w / 2.0 and abs(v - cy) <= h / 2.0
+
+
+def unknown_people(sightings: Sequence[ap.Sighting], ids: Sequence[str]) -> List[ap.Sighting]:
+    """Люди в кадре, которые могут оказаться искомым: свежие тела передней камеры, в чьём боксе нет лица другого
+    узнанного знакомого. Самый высокий бокс (ближний) - первым."""
+    people = ap.fresh([s for s in sightings if ap.is_person(s)])
+    wanted = tuple(i for i in ids if i)
+    others = [
+        s for s in people
+        if s.class_name == "face" and s.candidate_id and not any(s.candidate_id.startswith(i) for i in wanted)
+    ]
+    bodies = [
+        s for s in people
+        if s.class_name == "person" and not any(_inside(s.bbox, f.bbox[0], f.bbox[1]) for f in others)
+    ]
+    return sorted(bodies, key=lambda s: -s.bbox[3])
+
+
+def fresh_rows(rows: Sequence[Dict[str, object]], since: float) -> List[Dict[str, object]]:
+    """Встречи, закрытые после ``since`` (время unix): человека видели, пока искали."""
+    return [row for row in rows if float(row["t_end"]) >= since]
+
+
+def fresh_goal(row: Dict[str, object], robot: Pose2, stop_m: float = VIEW_STOP_M) -> Optional[SearchGoal]:
+    """Цель «съездить туда, где только что видели»: на прямой к точке встречи за ``stop_m`` до неё, лицом к ней."""
+    point = row_point(row)
+    if point is None:
+        return None
+    x, y, yaw = line_view(robot, point, stop_m)
+    place = Place(x=point[0], y=point[1], weight=1.0, probability=1.0, visits=1, last_seen=float(row["t_end"]),
+                  view=(x, y, yaw))
+    return SearchGoal(x, y, yaw, place, VIEW_SOURCE_FRESH)

@@ -458,3 +458,92 @@ def test_outcome_kinds_and_fields_are_the_cores(tools):
     assert module.JOURNAL_FIELD == kn.FIND_JOURNAL_FIELD
     assert {module.JOURNAL_EMPTY, module.JOURNAL_NO_MAP, module.JOURNAL_ERROR} == set(kn.FIND_JOURNAL_STATES)
     assert "last_seen_words" == kn.FIND_SEEN_WORDS_FIELD and "last_seen_place" == kn.FIND_SEEN_PLACE_FIELD
+
+
+# ---------------------------------------------------------------- v2: подъехать к далёкому, догнать по свежей встрече
+
+
+def _body(base, bbox=(640.0, 400.0, 120.0, 380.0), **overrides):
+    values = dict(
+        class_name="person", source="oak_d", stamp=time.time(), frame_id="oak_rgb_camera_optical_frame",
+        bbox=bbox, image=(1280, 720), confidence=0.9, candidate_id="", base=base,
+    )
+    values.update(overrides)
+    return ap.Sighting(**values)
+
+
+@pytest.mark.unit
+def test_far_unknown_person_is_approached_and_then_recognized(tools, clock):
+    """Стенд 17.12: Максим в кадре в 5,8 м, лицо не узнать - подъехать до 2 м и взглянуть ещё раз."""
+    sensors = _Sensors([[_body(base=(5.5, 0.0, 0.9))], [_maxim(base=(2.0, 0.0, 1.5))]])
+    tool = _tool(tools.find_person, sensors, rows=[_visit(9.0, 9.0, (8.0, 8.0, 0.0))])
+    res = tool.execute(name="Максим")
+    assert res.success is True and res.data["found_at"] == "here" and res.data["closer"] == 1
+    closer_goal = tool.nav_client.goals[0]
+    assert closer_goal[1:3] == pytest.approx((5.5 - fp.CLOSER_STOP_M + ap.ARRIVE_SLACK_M, 0.0), abs=0.01)
+    assert res.data["places_checked"] == 0, "журнал не понадобился"
+
+
+@pytest.mark.unit
+def test_near_unknown_person_is_not_chased(tools, clock):
+    sensors = _Sensors([[_body(base=(2.5, 0.0, 0.9))]])
+    tool = _tool(tools.find_person, sensors, rows=[_visit(4.0, 0.0, (2.0, 0.0, 0.0))])
+    res = tool.execute(name="Максим", places=1)
+    assert res.data["closer"] == 0
+    assert tool.nav_client.goals[0][1:3] == pytest.approx((2.0, 0.0)), "сразу к месту журнала"
+
+
+@pytest.mark.unit
+def test_body_with_someone_elses_face_is_not_chased(tools, clock):
+    sofia = _maxim(candidate_id="bbbb2222ffff", bbox=(640.0, 260.0, 40.0, 48.0), base=None)
+    sensors = _Sensors([[_body(base=(5.5, 0.0, 0.9)), sofia]])
+    tool = _tool(tools.find_person, sensors, rows=[_visit(4.0, 0.0, (2.0, 0.0, 0.0))])
+    res = tool.execute(name="Максим", places=1)
+    assert res.data["closer"] == 0
+
+
+@pytest.mark.unit
+def test_unknown_people_skips_bodies_with_known_faces_and_sorts_by_height():
+    far = _body(base=None, bbox=(300.0, 400.0, 60.0, 200.0))
+    near = _body(base=None, bbox=(900.0, 400.0, 150.0, 450.0))
+    owned = _body(base=None, bbox=(600.0, 400.0, 150.0, 500.0))
+    face = _maxim(candidate_id="bbbb2222ffff", bbox=(600.0, 250.0, 40.0, 48.0))
+    assert fp.unknown_people([far, near, owned, face], ["aaaa1111"]) == [near, far]
+    assert fp.unknown_people([owned, face], ["bbbb2222"]) == [owned], "лицо искомого - не помеха"
+
+
+class _JournalSequence(_Journal):
+    """Журнал, который меняется между чтениями: встреча появилась, пока робот искал."""
+
+    def __init__(self, reads):
+        super().__init__(reads[0])
+        self.reads = list(reads)
+
+    def visits(self, map_id, ids):
+        rows = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
+        self.rows = rows
+        return super().visits(map_id, ids)
+
+
+@pytest.mark.unit
+def test_fresh_sighting_during_the_search_is_caught_up(tools, clock):
+    """Стенд 17.12: «не нашёл… последний раз видел только что» - студент ходит. Догнать по свежей встрече."""
+    old = _visit(4.0, 0.0, (2.0, 0.0, 0.0), t_end=_NOW - 3600)
+    fresh = _visit(10.0, 3.0, (9.0, 1.0, 0.0), t_end=_NOW + 5)
+    journal = _JournalSequence([[old], [old, fresh]])
+    sensors = _Sensors([[], [], [], [], [_maxim()]])  # здесь, место прямо/±40° - пусто, у свежей встречи - он
+    tool = _tool(tools.find_person, sensors, journal=journal)
+    res = tool.execute(name="Максим", places=1)
+    assert res.success is True and res.data["caught_up"] is True and res.data["found_at"] == "place"
+    trip = tool.nav_client.goals[3]
+    x, y, yaw = fp.line_view((0.0, 0.0, 0.0), (10.0, 3.0))
+    assert trip[1:3] == pytest.approx((x, y), abs=0.01) and trip[3] == pytest.approx(yaw, abs=0.01)
+
+
+@pytest.mark.unit
+def test_fresh_rows_and_goal():
+    rows = [_visit(1.0, 1.0, (0.0, 0.0, 0.0), t_end=_NOW - 10), _visit(5.0, 0.0, (3.0, 0.0, 0.0), t_end=_NOW + 1)]
+    assert fp.fresh_rows(rows, _NOW) == rows[1:]
+    goal = fp.fresh_goal(rows[1], (0.0, 0.0, 0.0))
+    assert goal.source == fp.VIEW_SOURCE_FRESH and (goal.x, goal.y) == pytest.approx((3.5, 0.0))
+    assert fp.fresh_goal({"t_end": 1.0}, (0.0, 0.0, 0.0)) is None

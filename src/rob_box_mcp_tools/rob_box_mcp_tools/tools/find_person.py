@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -107,6 +108,14 @@ class _Search:
     places_known: int = 0
     places_checked: int = 0
     journal: str = JOURNAL_OK
+    #: Время начала поиска по часам unix: свежие встречи журнала - после него.
+    started_wall: float = field(default_factory=lambda: time.time())
+    #: Сколько раз подъезжали посмотреть на далёкого человека без узнанного лица.
+    closer: int = 0
+    #: Съездили ли туда, где человека видели во время поиска.
+    caught_up: bool = False
+    #: Наблюдения последнего взгляда (для подъезда к далёкому человеку).
+    last_sightings: List[ap.Sighting] = field(default_factory=list)
 
     def remaining(self) -> float:
         return self.budget_s - (time.monotonic() - self.started)
@@ -118,6 +127,8 @@ class _Search:
             "places_known": self.places_known,
             "places_checked": self.places_checked,
             "searched_s": round(time.monotonic() - self.started, 1),
+            "closer": self.closer,
+            "caught_up": self.caught_up,
         }
 
 
@@ -212,7 +223,7 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
             return named
         person_name, ids = named
         search = _Search(target, person_name, ids, ap.clamp_stop_distance(distance), budget_s=FIND_BUDGET_S)
-        seen = self._look(search, LOOK_S)
+        seen = self._glance(search, LOOK_S)
         if isinstance(seen, MCPToolResult):
             return seen
         if seen is not None:
@@ -224,12 +235,45 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
     def _look(self, search: _Search, seconds: float):
         """Человек в кадре: ``(наблюдение, все наблюдения окна)``; нет - ``None``; зрение молчит - отказ."""
         sightings, heard = self._sensors.observations(seconds)
+        search.last_sightings = list(sightings)
         sighting = ap.pick_target(sightings, search.ids)
         if sighting is not None:
             return sighting, sightings
         if not heard:
             return _failure(APPROACH_VISION_SILENT, search.target, **search.fields())
         return None
+
+    def _glance(self, search: _Search, seconds: float):
+        """Взгляд, а нет искомого - подъезд к далёкому человеку без узнанного лица и ещё взгляд."""
+        seen = self._look(search, seconds)
+        if seen is not None:
+            return seen
+        return self._look_closer(search)
+
+    def _look_closer(self, search: _Search):
+        """Далёкий человек в кадре (> ``CLOSER_MIN_M``), лица не узнать - подъехать до ``CLOSER_STOP_M`` и взглянуть.
+
+        Стенд 17.12: Максим стоял в кадре в 5,8 м, но лицо ≈26 px при пороге 48 - тул уехал по журналу и не нашёл.
+        """
+        if search.closer >= fp.CLOSER_MAX or search.remaining() < MIN_TRIP_BUDGET_S:
+            return None
+        candidates = fp.unknown_people(search.last_sightings, search.ids)
+        if not candidates:
+            return None
+        located = self._locate(candidates[0], search.target, search.last_sightings)
+        if isinstance(located, MCPToolResult):
+            return None
+        pose, person, _source = located
+        robot = (pose.x, pose.y)
+        if math.hypot(person[0] - robot[0], person[1] - robot[1]) < fp.CLOSER_MIN_M:
+            return None
+        plan = ap.plan_approach(robot, pose.theta or 0.0, person, stop_m=fp.CLOSER_STOP_M)
+        search.closer += 1
+        self.log_info(f"🔎 {search.target}: далёкий человек ({person[0]:.1f}; {person[1]:.1f}) - подъезжаю посмотреть")
+        failed = self._drive_to(search, (plan.goal[0], plan.goal[1], plan.heading), pose.frame_id, turn=plan.turn_only)
+        if failed is not None:
+            return self._after_failed_trip(search, failed)
+        return self._look(search, LOOK_PLACE_S)
 
     def _found(self, search: _Search, seen: Tuple[ap.Sighting, Sequence[ap.Sighting]], found_at: str,
                goal: Optional[fp.SearchGoal] = None) -> MCPToolResult:
@@ -297,7 +341,29 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
             outcome = self._visit(search, goal, pose.frame_id)
             if outcome is not None:
                 return outcome
-        return self._give_up(search, FIND_NOT_FOUND, rows)
+        caught = self._catch_up(search)
+        if caught is not None:
+            return caught
+        return self._give_up(search, FIND_NOT_FOUND, self._journal_rows(search) or rows)
+
+    def _catch_up(self, search: _Search) -> Optional[MCPToolResult]:
+        """Человека видели, пока искали (свежая встреча журнала) - съездить туда, где видели, и посмотреть ещё раз.
+
+        Стенд 17.12: «найди Максима» - не нашёл, а журнал сказал «последний раз видел только что»: студент ходит.
+        """
+        if search.caught_up or search.remaining() < MIN_TRIP_BUDGET_S:
+            return None
+        fresh = fp.fresh_rows(self._journal_rows(search), search.started_wall)
+        pose = self._pose_source()
+        if not fresh or not pose.ok:
+            return None
+        newest = max(fresh, key=lambda row: float(row["t_end"]))
+        goal = fp.fresh_goal(newest, (pose.x, pose.y, pose.theta or 0.0))
+        if goal is None:
+            return None
+        search.caught_up = True
+        self.log_info(f"🔎 {search.target}: видели во время поиска - еду туда ещё раз")
+        return self._visit(search, goal, pose.frame_id)
 
     def _give_up(self, search: _Search, kind: str, rows: Sequence[Dict[str, Any]]) -> MCPToolResult:
         fields = {**search.fields(), **fp.last_seen(rows, time.time(), self._waypoint_list())}
@@ -325,7 +391,7 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
                 failed = self._turn(search, goal, heading, frame_id)
                 if failed is not None:
                     return self._after_failed_trip(search, failed)
-            seen = self._look(search, LOOK_PLACE_S)
+            seen = self._glance(search, LOOK_PLACE_S)
             if isinstance(seen, MCPToolResult):
                 return seen
             if seen is not None:
