@@ -14,6 +14,9 @@
 Цель Nav2 - на прямой «робот - человек», за :data:`STOP_DISTANCE_M` до человека, курсом на него
 (:func:`plan_approach`). Ехать меньше :data:`TURN_ONLY_M` незачем - только поворот на месте. Назад робот не сдаёт:
 человек ближе дистанции остановки - тоже только поворот.
+
+Прямая может упереться в мебель (#6053): тогда запасные цели - та же дистанция под углом к прямой, потом дальше от
+человека, последним - поворот на месте (:func:`approach_options`). Какую из них достаёт планировщик Nav2, решает тул.
 """
 
 from __future__ import annotations
@@ -46,6 +49,23 @@ ARRIVE_SLACK_M = 0.25
 MIN_GOAL_GAP_M = 0.7
 #: Наблюдения старше самого свежего на столько - уже другой кадр: человек мог уйти.
 FRESH_S = 1.0
+
+#: Запасные цели подъезда (#6053). Стенд 16.12.2026, аудитория 101: люди сидят за столами, и цель на прямой «робот -
+#: человек» за 1.2 м до человека легла в препятствие глобального костмапа (стоимость 253). Nav2 не построил путь, 50 с
+#: крутил восстановления (ожидание, отъезд назад, дважды поворот на 90°), бросил цель и оставил робота спиной к людям.
+#: Поэтому перебираются запасные: та же дистанция под этими углами к прямой (точка на окружности вокруг человека),
+#: потом остановка дальше на :data:`FARTHER_M` - на прямой и под теми же углами; последним - поворот на месте.
+AROUND_DEG: Tuple[float, ...] = (35.0, -35.0, 70.0, -70.0)
+FARTHER_M: Tuple[float, ...] = (0.6,)
+#: Путь планировщика до цели длиннее прямой во столько раз (плюс запас, м) - это объезд комнаты, а не подъезд.
+DETOUR_FACTOR = 2.0
+DETOUR_SLACK_M = 1.0
+
+#: Какая цель выбрана (поле данных тула ``goal_option``): прямая, вокруг человека, дальше от него, только поворот.
+OPTION_DIRECT = "direct"
+OPTION_AROUND = "around"
+OPTION_FARTHER = "farther"
+OPTION_TURN = "turn"
 
 #: Сектор лидара вокруг направления на человека - эта доля ширины бокса: края бокса - уже фон по бокам.
 BBOX_CORE_FRACTION = 0.8
@@ -132,13 +152,14 @@ class Bearing(NamedTuple):
 
 
 class ApproachPlan(NamedTuple):
-    """Цель Nav2 в кадре карты и то, как она получена."""
+    """Цель Nav2 в кадре карты и то, как она получена (``option`` - одна из ``OPTION_*``)."""
 
     goal: Vec2
     heading: float
     distance_m: float
     travel_m: float
     turn_only: bool
+    option: str = OPTION_DIRECT
 
 
 def wrap(angle: float) -> float:
@@ -296,10 +317,57 @@ def plan_approach(robot: Vec2, robot_yaw: float, person: Vec2, stop_m: float = S
     heading = math.atan2(dy, dx) if distance > 1e-6 else robot_yaw
     travel = distance - stop_m
     if travel < turn_only_m:
-        return ApproachPlan(robot, heading, distance, 0.0, True)
+        return ApproachPlan(robot, heading, distance, 0.0, True, OPTION_TURN)
     reach = distance - max(stop_m - slack_m, MIN_GOAL_GAP_M)
     goal = (robot[0] + dx / distance * reach, robot[1] + dy / distance * reach)
-    return ApproachPlan(goal, heading, distance, travel, False)
+    return ApproachPlan(goal, heading, distance, travel, False, OPTION_DIRECT)
+
+
+def approach_options(robot: Vec2, robot_yaw: float, person: Vec2, stop_m: float = STOP_DISTANCE_M,
+                     turn_only_m: float = TURN_ONLY_M, slack_m: float = ARRIVE_SLACK_M) -> List[ApproachPlan]:
+    """Планы подъезда по порядку предпочтения; последний - всегда поворот к человеку на месте.
+
+    Первый - :func:`plan_approach` (прямая к человеку). За ним - та же дистанция остановки под углами
+    :data:`AROUND_DEG` к прямой (точка на окружности вокруг человека), потом остановка дальше на :data:`FARTHER_M` - на
+    прямой и под теми же углами. Пропускаются цели, до которых ехать меньше ``turn_only_m``, и остановки не ближе к
+    человеку, чем робот сейчас (назад от человека робот не едет). Цель - ближе остановки на ``slack_m``, как у прямой.
+    Человек ближе дистанции остановки - один план: поворот.
+    """
+    direct = plan_approach(robot, robot_yaw, person, stop_m, turn_only_m, slack_m)
+    turn = ApproachPlan(robot, direct.heading, direct.distance_m, 0.0, True, OPTION_TURN)
+    if direct.turn_only:
+        return [turn]
+    away = math.atan2(robot[1] - person[1], robot[0] - person[0])
+    plans = [direct]
+    for extra in (0.0,) + FARTHER_M:
+        stop = stop_m + extra
+        if stop > direct.distance_m - turn_only_m:
+            break
+        aim = max(stop - slack_m, MIN_GOAL_GAP_M)
+        offsets = AROUND_DEG if extra == 0.0 else (0.0,) + AROUND_DEG
+        for offset_deg in offsets:
+            angle = away + math.radians(offset_deg)
+            stop_point = (person[0] + stop * math.cos(angle), person[1] + stop * math.sin(angle))
+            travel = math.hypot(stop_point[0] - robot[0], stop_point[1] - robot[1])
+            if travel < turn_only_m:
+                continue
+            goal = (person[0] + aim * math.cos(angle), person[1] + aim * math.sin(angle))
+            heading = math.atan2(person[1] - goal[1], person[0] - goal[0])
+            option = OPTION_AROUND if extra == 0.0 else OPTION_FARTHER
+            plans.append(ApproachPlan(goal, heading, direct.distance_m, travel, False, option))
+    plans.append(turn)
+    return plans
+
+
+def path_length(points: Sequence[Vec2]) -> float:
+    """Длина ломаной по точкам пути, м."""
+    return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:]))
+
+
+def detour_ok(robot: Vec2, goal: Vec2, length_m: float) -> bool:
+    """Путь планировщика длиной ``length_m`` до ``goal`` - ещё подъезд, а не объезд (:data:`DETOUR_FACTOR`)."""
+    straight = math.hypot(goal[0] - robot[0], goal[1] - robot[1])
+    return length_m <= DETOUR_FACTOR * straight + DETOUR_SLACK_M
 
 
 def clamp_stop_distance(value: Optional[float]) -> float:
