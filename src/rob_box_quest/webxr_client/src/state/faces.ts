@@ -237,6 +237,58 @@ export function facesOnPage(people: readonly FaceRow[], page: number): FaceRow[]
   return people.slice(page * FACES_PER_PAGE, (page + 1) * FACES_PER_PAGE);
 }
 
+/** Раскладка списка по страницам: с какой строки начинается каждая загруженная страница и сколько страниц всего. */
+export interface FacePages {
+  /** Индексы первых строк загруженных страниц. */
+  starts: number[];
+  /** Страниц всего: загруженные и незагруженный хвост по шесть. */
+  count: number;
+}
+
+/** Сколько строк подряд с индекса `from` у одной группы кандидатов (строка без группы — одна). */
+function groupRun(people: readonly FaceRow[], from: number): number {
+  const group = people[from].group;
+  let end = from + 1;
+  while (group !== null && end < people.length && people[end].group === group) end += 1;
+  return end - from;
+}
+
+/**
+ * Страницы списка. Обычный список — по шесть подряд. У кандидатов (`keepGroups`, #6103) группа похожих лиц не рвётся
+ * между страницами: группа, которой не хватает места на странице, начинает следующую (ячейки остаются пустыми), — чтобы
+ * все записи одного человека были видны разом, когда их отмечают для «ОБЪЕДИНИТЬ». Группа больше страницы занимает
+ * несколько страниц подряд. Незагруженный хвост (`total` больше загруженного) считается по шесть.
+ */
+export function facePages(people: readonly FaceRow[], total: number, keepGroups: boolean): FacePages {
+  const starts: number[] = [];
+  if (!keepGroups) {
+    for (let start = 0; start < people.length; start += FACES_PER_PAGE) starts.push(start);
+    return { starts, count: facePageCount(Math.max(total, people.length)) };
+  }
+  let index = 0;
+  while (index < people.length) {
+    starts.push(index);
+    let used = 0;
+    while (index < people.length && used < FACES_PER_PAGE) {
+      const run = groupRun(people, index);
+      if (used > 0 && used + run > FACES_PER_PAGE) break;
+      const take = Math.min(run, FACES_PER_PAGE - used);
+      used += take;
+      index += take;
+    }
+  }
+  const rest = Math.max(0, total - people.length);
+  return { starts, count: Math.max(1, starts.length + Math.ceil(rest / FACES_PER_PAGE)) };
+}
+
+/** Лица страницы `page` по раскладке `pages`; страница незагруженного хвоста — пустая. */
+export function facesOnPages(people: readonly FaceRow[], pages: FacePages, page: number): FaceRow[] {
+  const start = pages.starts[page];
+  if (start === undefined) return [];
+  const end = pages.starts[page + 1] ?? Math.min(people.length, start + FACES_PER_PAGE);
+  return people.slice(start, end);
+}
+
 const pad = (n: number): string => String(n).padStart(2, "0");
 
 /** Когда встречали: «сегодня 18:41», «вчера 09:05», «14.12 18:41»; по часам шлема. */
