@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import array
 import collections
 import json
 import os
@@ -34,6 +35,11 @@ from . import vision_llm
 REQUEST_TOPIC = "/perception/observe/request"
 RESULT_TOPIC = "/perception/observe/result"
 OBSERVATIONS_TOPIC = "/perception/observations"
+#: Решающая мозаика итога - картинкой для мостика (слово vector4 17.12 20:13Z): ``header.frame_id`` - id наблюдения.
+MOSAIC_TOPIC = "/perception/observe/mosaic"
+MOSAIC_MAX_BYTES = 150 * 1024
+#: Ролик и мозаика по id наблюдения - для бота ТГ (слово vector2 17.12 20:13Z), тип ``People.srv`` без сборки msgs.
+CLIP_SERVICE = "/perception/observe/clip"
 #: Сколько ждать первый кадр камеры, с.
 FIRST_FRAME_WAIT_S = 5.0
 #: Наблюдения детектора к кадру: не дальше по времени, с.
@@ -83,16 +89,65 @@ class ObserveNode(Node):
         self._root = orun.observations_root(env)
         self._busy = threading.Lock()
         self._results = self.create_publisher(String, RESULT_TOPIC, 10)
+        self._mosaics = self._mosaic_publisher()
+        self._clip_srv = self._serve_clips()
         self.create_subscription(String, REQUEST_TOPIC, self._on_request, 10)
         self.get_logger().info(
             f"#6158 наблюдение: {REQUEST_TOPIC} → {RESULT_TOPIC}; {why}; потолок {budget_per_hour(env)}/ч; "
             f"архив {self._root} (неделя, ≤500 МБ)"
         )
 
+    def _mosaic_publisher(self) -> Any:
+        from sensor_msgs.msg import CompressedImage  # noqa: PLC0415 - ROS-типы только в рантайме ноды
+
+        return self.create_publisher(CompressedImage, MOSAIC_TOPIC, 2)
+
+    def _serve_clips(self) -> Any:
+        """Сервис ролика и мозаики по id наблюдения: ``person_id`` - id, ``op`` 0 - ролик, 1 - мозаика."""
+        try:
+            from rob_box_perception_msgs.srv import People  # noqa: PLC0415
+        except ImportError:  # pragma: no cover - вне ROS-окружения
+            return None
+        return self.create_service(People, CLIP_SERVICE, self._on_clip)
+
+    def _on_clip(self, request: Any, response: Any) -> Any:
+        if self._privacy == "exhibition":
+            ok, reason, data, payload = False, orun.REASON_PRIVACY, {}, b""
+        else:
+            try:
+                ok, reason, data, payload = orun.clip_reply(self._root, str(request.person_id), int(request.op))
+            except Exception as exc:  # noqa: BLE001 - клиент получает причину, узел не падает
+                ok, reason, data, payload = False, "error", {"error": str(exc)[:200]}, b""
+        response.ok, response.reason = ok, reason
+        response.data_json = json.dumps(data, ensure_ascii=False)
+        response.jpeg = array.array("B", payload)
+        return response
+
     def _publish(self, request_id: str, result: Dict[str, Any]) -> None:
         message = String()
         message.data = json.dumps({"request_id": request_id, **result}, ensure_ascii=False)
         self._results.publish(message)
+        self._publish_mosaic(result)
+
+    def _publish_mosaic(self, result: Dict[str, Any]) -> None:
+        """Решающая мозаика - картинкой (≤150 КБ), ``frame_id`` - id наблюдения; нет мозаики - ничего."""
+        from sensor_msgs.msg import CompressedImage  # noqa: PLC0415
+
+        from .people_service import fit_jpeg  # noqa: PLC0415
+
+        path = result.get("mosaic")
+        if not path or not os.path.isfile(path):
+            return
+        with open(path, "rb") as handle:
+            data = fit_jpeg(handle.read(), limit=MOSAIC_MAX_BYTES)
+        if not data:
+            return
+        message = CompressedImage()
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.header.frame_id = str(result.get("id") or "")
+        message.format = "jpeg"
+        message.data = array.array("B", data)
+        self._mosaics.publish(message)
 
     def _on_request(self, message: Any) -> None:
         try:

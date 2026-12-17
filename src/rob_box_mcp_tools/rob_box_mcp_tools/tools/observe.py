@@ -220,7 +220,8 @@ class ObserveTool(MCPTool):
                                  message="Не получилось понаблюдать: зрение не ответило",
                                  data={**base, "reason": REASON_NO_ANSWER})
         fields = {key: payload.get(key) for key in (
-            "answer", "evidence", "at_s", "frames", "batches", "video", "best_jpeg", "dir", "reason", "kinds",
+            "answer", "evidence", "at_s", "frames", "batches", "video", "best_jpeg", "dir", "reason", "kinds", "id",
+            "mosaic",
         )}
         data = {**base, **fields}
         if not payload.get("ok"):
