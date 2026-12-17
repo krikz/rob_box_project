@@ -60,6 +60,28 @@ def test_turn_events_failure_has_no_error_text() -> None:
     assert "sk-123" not in json.dumps(evs)
 
 
+def test_failed_turn_reports_a_sent_task_without_leaking_arguments_or_error() -> None:
+    call = {"name": "personality_task", "status": "done", "task": "PRIVATE", "summary": "PRIVATE"}
+    result = {"request_id": "r4", "ok": False, "summary": "SECRET", "tool_calls": [call]}
+    events = tc.turn_events(result)
+    assert events[-1]["text"] == "Ошибка хода ТАРС. Задание отправлено Личности."
+    assert all(e["request_id"] == "r4" and e["kind"] == "event" for e in events)
+    assert "PRIVATE" not in json.dumps(events) and "SECRET" not in json.dumps(events)
+    call["amend"] = True
+    assert tc.turn_events(result)[-1]["text"] == "Ошибка хода ТАРС. Уточнение отправлено Личности."
+
+
+def test_failed_turn_does_not_claim_a_draft_or_another_tool_was_sent() -> None:
+    for call in (
+        {"name": "personality_task", "status": "rejected", "reason": "needs_task_confirmation"},
+        {"name": "personality_task", "status": "failed"},
+        {"name": "other", "status": "done"},
+        "personality_task",
+    ):
+        events = tc.turn_events({"ok": False, "tool_calls": [call]})
+        assert events[-1]["text"] == "ошибка хода"
+
+
 def test_turn_events_summary_becomes_reply_event() -> None:
     full = "**Prometheus:**\n- `cpu` — общий CPU\n- `up` — статус"
     evs = tc.turn_events({"request_id": "r3", "ok": True, "summary": f"  {full}  ", "tool_calls": []})

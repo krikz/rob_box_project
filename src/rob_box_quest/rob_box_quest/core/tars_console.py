@@ -77,6 +77,17 @@ def _reply_event(payload: dict, request_id: str) -> Optional[dict]:
     return _event("reply", text[:MAX_REPLY_TEXT], request_id)
 
 
+def _failure_notice(calls: Any) -> str:
+    """Ошибка всего хода не отменяет публикацию, которую уже подтвердил инструмент."""
+    for call in reversed(calls) if isinstance(calls, (list, tuple)) else ():
+        if not isinstance(call, dict) or call.get("name") != "personality_task" or call.get("status") != "done":
+            continue
+        if call.get("amend") is True:
+            return "Ошибка хода ТАРС. Уточнение отправлено Личности."
+        return "Ошибка хода ТАРС. Задание отправлено Личности."
+    return "ошибка хода"
+
+
 def turn_events(payload: Any) -> list[dict]:
     """События хода из /avatar/command_result: tool-вызовы, ответ и ошибка."""
     if not isinstance(payload, dict):
@@ -92,7 +103,7 @@ def turn_events(payload: Any) -> list[dict]:
     if reply is not None:
         out.append(reply)
     if payload.get("ok") is False:
-        out.append(_event("event", "ошибка хода", request_id))
+        out.append(_event("event", _failure_notice(calls), request_id))
     return out
 
 
