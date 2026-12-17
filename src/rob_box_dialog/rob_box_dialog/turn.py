@@ -2356,8 +2356,9 @@ def command_tools(result: Any) -> List[str]:
 def start_chain(engine: "TurnEngine", turn: _Turn, cmd: Command, actions: Sequence[ToolCall],
                 snap: SessionSnapshot) -> None:
     """Вереница (ADR-0165 §3): фраза плана - речь модели, если она есть и ничего не утверждает сделанным, иначе план
-    кода; ход на этом закрыт (новые реплики принимаются), шаги идут задачей :func:`run_chain`. Вереница за лимитом
-    своего типа задачи не начинается - фраза кода (§5)."""
+    кода; ход на этом закрыт (новые реплики принимаются), шаги идут задачей :func:`run_chain`. План звучит сразу, а у
+    вереницы задания оператора с первой поездкой - после окна старта, если шаг не отказал (:func:`open_plan`).
+    Вереница за лимитом своего типа задачи не начинается - фраза кода (§5)."""
     import asyncio  # noqa: PLC0415 — asyncio тянет socket: импорт пакета чистый (test_purity)
 
     chain = action_chain.chain_of(actions)
@@ -2375,9 +2376,8 @@ def start_chain(engine: "TurnEngine", turn: _Turn, cmd: Command, actions: Sequen
                      f"план {source} {[s.call.tool for s in chain.steps]}"
                      f"{f', реплик остановок {stops}' if stops else ''}"
                      f"{f', поручений по приезде {briefs}' if briefs else ''} turn={turn.turn_id}")
-    engine._say(turn, text, cmd.voice, cmd.expression.emotion)
-    chain_event(engine, turn, "plan", text, task=chain.task, steps=chain_steps(chain))
     chain_run = ChainRun(turn)
+    open_plan(engine, chain_run, chain, ChainPlan(text, cmd.voice, cmd.expression.emotion))
     task = asyncio.ensure_future(run_chain(engine, chain_run, chain, snap))
     engine.chains[task] = chain_run
     task.add_done_callback(lambda done: chain_over(engine, done))
@@ -2387,6 +2387,48 @@ def chain_steps(chain: "action_chain.Chain") -> List[str]:
     """Шаги вереницы для события ``chain`` (лента «что в голове у робота», rob_box_project#5895): имя точки шага, у
     шага без точки - имя тула. Без аргументов."""
     return [action_chain.step_label(step.call) or step.call.tool for step in chain.steps]
+
+
+def open_plan(engine: "TurnEngine", chain_run: "ChainRun", chain: "action_chain.Chain", plan: "ChainPlan") -> None:
+    """Фраза плана вереницы в начале (:func:`start_chain`): звучит сразу; у вереницы, чей план ждёт окно старта
+    первого шага (:func:`holds_plan`), - откладывается до :func:`release_plan`."""
+    if not holds_plan(chain_run.turn, chain):
+        voice_plan(engine, chain_run.turn, chain, plan)
+        return
+    chain_run.plan = plan
+    engine._log.info(f"{LOG_MARK} вереница задания оператора: план ждёт окно старта {chain.steps[0].call.tool} "
+                     f"{kn.TRIP_START_WINDOW_S:.0f} с turn={chain_run.turn.turn_id}")
+
+
+def holds_plan(turn: _Turn, chain: "action_chain.Chain") -> bool:
+    """План ждёт окно старта первого шага (``knowledge.CHAIN_PLAN_HOLD_TOOLS``): вереница задания оператора - её итог
+    молчит (``knowledge.CHAIN_QUIET_SOURCES``), и немедленный отказ никто бы не поправил, - а первый шаг - поездка к
+    цели, подъезд или слежение. У ходов людей план звучит сразу (rob_box_project#5789)."""
+    return (turn.source in kn.CHAIN_QUIET_SOURCES and bool(chain.steps)
+            and chain.steps[0].call.tool in kn.CHAIN_PLAN_HOLD_TOOLS)
+
+
+def voice_plan(engine: "TurnEngine", turn: _Turn, chain: "action_chain.Chain", plan: "ChainPlan") -> None:
+    """Фраза плана владельцу речи и событие ``plan`` вереницы (лента «что в голове у робота»)."""
+    engine._say(turn, plan.text, plan.voice, plan.emotion)
+    chain_event(engine, turn, "plan", plan.text, task=chain.task, steps=chain_steps(chain))
+
+
+def release_plan(engine: "TurnEngine", chain_run: "ChainRun", chain: "action_chain.Chain", refused: bool) -> None:
+    """План, что ждал окно старта первого шага (:func:`_opening_step`): звучит, если шаг за окно не отказал
+    (``refused``), вереницу не погасили (:func:`_halted`) и не тишина (В4); иначе - строка журнала и событие
+    ``plan`` без слов: обещать уже нечего, что не вышло - знают итог вереницы и ход продолжения задания."""
+    plan, chain_run.plan = chain_run.plan, None
+    if plan is None:
+        return
+    turn = chain_run.turn
+    unsaid = refused or _halted(engine, chain_run) or engine.session.snapshot.top("Silence") is not None
+    engine._log.info(f"{LOG_MARK} вереница задания оператора: план {'не звучит' if unsaid else 'звучит'} после "
+                     f"окна старта{' - первый шаг отказал' if refused else ''} turn={turn.turn_id}")
+    if unsaid:
+        chain_event(engine, turn, "plan", "", task=chain.task, steps=chain_steps(chain))
+        return
+    voice_plan(engine, turn, chain, plan)
 
 
 def chain_event(engine: "TurnEngine", turn: _Turn, phase: str, text: str = "", **data: Any) -> None:
@@ -2404,6 +2446,15 @@ def chain_over(engine: "TurnEngine", done: Any) -> None:
         engine._log.error(f"{LOG_MARK} вереница упала: {done.exception()!r}")
 
 
+@dataclass(frozen=True)
+class ChainPlan:
+    """Фраза плана вереницы (:func:`start_chain`): текст, голос и эмоция команды."""
+
+    text: str
+    voice: Optional[str] = None
+    emotion: Optional[str] = None
+
+
 @dataclass(eq=False)
 class ChainRun:
     """Идущая вереница движка (ADR-0165 §6): ход её плана (его эпоха - эпоха вереницы) и эпоха стопа Tier-1, что её
@@ -2418,6 +2469,8 @@ class ChainRun:
     begun: int = 0
     ended: int = 0
     answered: Tuple[str, ...] = ()
+    #: Фраза плана, что ждёт окно старта первого шага (:func:`open_plan`); прозвучала или снята - ``None``.
+    plan: Optional[ChainPlan] = None
 
 
 def steer_chains(engine: "TurnEngine", kind: str, old: int, new: int) -> None:
@@ -2466,7 +2519,8 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
             timed_out = timed_out or overdue
             outcomes.append(action_chain.StepOutcome(step, kn.CHAIN_STEP_SKIPPED))
             continue
-        outcome = await _chain_step(engine, turn, step, replace(snap, epoch=turn.epoch), f"{turn.turn_id}/c{k}")
+        outcome = await _run_step(engine, chain_run, chain, step, replace(snap, epoch=turn.epoch),
+                                  f"{turn.turn_id}/c{k}")
         cut = _halted(engine, chain_run)
         arrived = outcome.status == "done" and not cut
         said = await say_at_stop(engine, chain_run, step) if arrived else ()
@@ -2775,6 +2829,34 @@ async def continue_task(engine: "TurnEngine", chain_run: ChainRun, summary: str)
         await _paced(engine, turn, understand(engine, turn, replace(engine.session.snapshot, epoch=turn.epoch)))
     finally:
         engine._finish(turn)
+
+
+async def _run_step(engine: "TurnEngine", chain_run: ChainRun, chain: action_chain.Chain, step: "action_chain.Step",
+                    snap: SessionSnapshot, ref: str) -> "action_chain.StepOutcome":
+    """Шаг вереницы (:func:`_chain_step`); первый шаг, чей план ждёт окно старта (``ChainRun.plan``), -
+    :func:`_opening_step`."""
+    if chain_run.plan is None:
+        return await _chain_step(engine, chain_run.turn, step, snap, ref)
+    return await _opening_step(engine, chain_run, chain, step, snap, ref)
+
+
+async def _opening_step(engine: "TurnEngine", chain_run: ChainRun, chain: action_chain.Chain,
+                        step: "action_chain.Step", snap: SessionSnapshot, ref: str) -> "action_chain.StepOutcome":
+    """Первый шаг вереницы, чей план ждёт окно старта (:func:`holds_plan`): шаг уходит сразу, план - когда окно
+    старта (``knowledge.TRIP_START_WINDOW_S``) прошло без исхода шага или шаг за окно сделан (:func:`release_plan`).
+    Отказ за окно - плана нет: вереница на этом кончилась (провал поездки гасит остаток). Погасили вереницу, пока
+    окно шло (отмена задачи), - шаг гасится с ней, как без ожидания плана."""
+    import asyncio  # noqa: PLC0415 — asyncio тянет socket: импорт пакета чистый (test_purity)
+
+    running = asyncio.ensure_future(_chain_step(engine, chain_run.turn, step, snap, ref))
+    try:
+        await asyncio.wait({running}, timeout=kn.TRIP_START_WINDOW_S)
+    except asyncio.CancelledError:
+        running.cancel()
+        raise
+    early = running.result() if running.done() else None
+    release_plan(engine, chain_run, chain, refused=early is not None and early.status not in ("done", "pending"))
+    return await running
 
 
 async def _chain_step(engine: "TurnEngine", turn: _Turn, step: "action_chain.Step", snap: SessionSnapshot,
