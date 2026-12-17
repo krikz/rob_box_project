@@ -424,7 +424,8 @@ def test_search_stops_when_the_budget_runs_out(tools, clock, monkeypatch):
 def test_tool_contract(tools):
     tool = _tool(tools.find_person, _Sensors())
     assert tool.name == "find_person" == tools.find_person.FIND_TOOL and tool.slice == "personality"
-    assert tool.llm_visible is False, "пока ядро не знает тул - личности не виден"
+    assert tool.llm_visible is True, "ядро 0.7.130 знает тул: класс, владелец, поздний итог, фразы"
+    assert kn.TOOL_CLASSES["find_person"] == "action.motion" and "find_person" in kn.LATE_SPOKEN_TOOLS
     assert tool.event_source == "action:/navigate_to_pose"
     params = {p.name: p for p in tool.parameters}
     assert set(params) == {"name", "places", "distance"} and params["name"].required
@@ -444,3 +445,16 @@ def test_constructor_opens_the_journal_lazily(tools):
     tool = tools.find_person.FindPersonTool(node, journal_factory=lambda: opened.append(1) or _Journal())
     assert opened == [] and tool._waypoints is None
     assert tool.twist_locks is tools.navigation.twist_mux_locks(node)
+
+
+@pytest.mark.unit
+def test_outcome_kinds_and_fields_are_the_cores(tools):
+    """Виды исхода и поля данных - контракт с ядром диалога: фразы строит ядро (``kn.FIND_TOOL_PHRASES``)."""
+    module = tools.find_person
+    assert (module.FIND_NOT_FOUND, module.FIND_NEVER_SEEN) == (kn.FIND_NOT_FOUND, kn.FIND_NEVER_SEEN)
+    assert (module.FOUND_AT_FIELD, module.FOUND_HERE, module.FOUND_PLACE) == (
+        kn.FIND_FOUND_AT_FIELD, kn.FIND_HERE, kn.FIND_AT_PLACE
+    )
+    assert module.JOURNAL_FIELD == kn.FIND_JOURNAL_FIELD
+    assert {module.JOURNAL_EMPTY, module.JOURNAL_NO_MAP, module.JOURNAL_ERROR} == set(kn.FIND_JOURNAL_STATES)
+    assert "last_seen_words" == kn.FIND_SEEN_WORDS_FIELD and "last_seen_place" == kn.FIND_SEEN_PLACE_FIELD

@@ -683,6 +683,7 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
         "navigate_to_coordinates",
         "move_direction",
         "approach_person",
+        "find_person",
         "follow_person",
         "follow_object",
         "stop_navigation",
