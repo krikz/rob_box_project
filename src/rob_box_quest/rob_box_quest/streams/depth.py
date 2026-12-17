@@ -1,5 +1,9 @@
 """compressedDepth payload: 16-битный PNG (мм) → цветной JPEG.
 
+С 17.12.2026 (#5785) цвет — по шкале в метрах (0,3–5 м, одна на все кадры), а «нет данных» — чёрный: глубина
+накладывается на видео экрана-стены, и одна и та же стена не должна менять цвет от кадра к кадру. Нормировка по 2/98
+перцентилям кадра (ниже по тексту — как было до этого) осталась у ``/photo_depth`` пульта Telegram.
+
 Источник истины: продолжение диагностики #2138.B (2026-09-08).
 
 Контекст. ``image_transport compressedDepth`` для формата ``16UC1`` кладёт
@@ -59,6 +63,13 @@ DEFAULT_JPEG_QUALITY = 80
 # даунскейла (используется в тестах, где важна геометрия исходного PNG).
 DEFAULT_MAX_WIDTH = 640
 
+# Шкала глубины в метрах, одна на все кадры (#5785): наложение глубины на
+# экран-стену требует, чтобы одна и та же стена не меняла цвет от кадра к
+# кадру, как было при нормировке по перцентилям кадра. Ближе 0,3 м — синий
+# край шкалы, дальше 5 м — красный.
+DEPTH_NEAR_MM = 300.0
+DEPTH_FAR_MM = 5000.0
+
 
 def depth_compressed_to_jpeg(
     png_bytes: bytes,
@@ -66,7 +77,7 @@ def depth_compressed_to_jpeg(
     quality: int = DEFAULT_JPEG_QUALITY,
     max_width: Optional[int] = DEFAULT_MAX_WIDTH,
 ) -> bytes:
-    """16-битный grayscale PNG (мм) → цветной JPEG (синий=близко, красный=далеко).
+    """16-битный grayscale PNG (мм) → цветной JPEG: синий — 0,3 м и ближе, красный — 5 м и дальше, нет данных — чёрный.
 
     Args:
         png_bytes: PNG-байты БЕЗ ConfigHeader compressedDepth (см.
@@ -97,25 +108,19 @@ def depth_compressed_to_jpeg(
         raise ValueError(f"ожидался grayscale (2D) массив, получено shape={arr.shape}")
 
     depth = arr.astype(np.float32)
-    # 0 в 16UC1 depth = «нет данных» (не «глубина 0 мм») — исключаем из
-    # статистики нормализации, иначе дыры без данных перетягивают
-    # перцентили и валидные пиксели теряют контраст.
+    # 0 в 16UC1 depth = «нет данных» (не «глубина 0 мм»).
     valid = arr > 0
-    if valid.any():
-        lo = float(np.percentile(depth[valid], 2))
-        hi = float(np.percentile(depth[valid], 98))
-    else:
-        lo, hi = 0.0, 1.0
-    span = max(hi - lo, 1e-6)
-    norm = np.clip((depth - lo) / span * 255.0, 0.0, 255.0).astype(np.uint8)
-    # Невалидные пиксели красим в 0 (край colormap'а — тёмно-синий), чтобы
-    # «нет данных» не выглядело случайным цветом с середины шкалы.
-    norm[~valid] = 0
+    # Шкала в метрах (#5785), а не перцентили кадра: цвет — функция расстояния.
+    span = DEPTH_FAR_MM - DEPTH_NEAR_MM
+    norm = np.clip((depth - DEPTH_NEAR_MM) / span * 255.0, 0.0, 255.0).astype(np.uint8)
 
-    # JET: низкое значение (близко, после нормализации) → синий; высокое
-    # (далеко) → красный. Тот же порядок цвета, что и в
-    # rob_box_telegram._depth_compressed_to_jpeg.
+    # JET: низкое значение (близко) → синий; высокое (далеко) → красный. Тот
+    # же порядок цвета, что и в rob_box_telegram._depth_compressed_to_jpeg.
     colored = cv2.applyColorMap(norm, cv2.COLORMAP_JET)
+    # «Нет данных» — чёрный: у JET нет чёрного, поэтому на наложении глубины
+    # (экран-стена, #5785) страница делает чёрное прозрачным, а на панели
+    # глубины дыра видна дырой, а не синей стеной.
+    colored[~valid] = 0
 
     if max_width is not None and colored.shape[1] > max_width:
         scale = max_width / colored.shape[1]

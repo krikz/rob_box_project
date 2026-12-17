@@ -102,6 +102,7 @@ from .streams.nav_path import (  # noqa: E402
     path_msg_points,
 )
 from .streams.depth import depth_compressed_to_jpeg
+from .streams.frame_stamp import stamp_jpeg, stamp_seconds
 from .streams.local_nav import LOCAL_POSE_DEMAND, LocalNavStreams, local_layers_demand
 from .streams.occupancy import encode_map_2d, grid_to_png
 from .streams.provider import CameraFrame, CameraProvider
@@ -2493,7 +2494,8 @@ class QuestNode(Node):
         """
         if not msg.data:
             return
-        self.bridge.publish_frame("camera_rear", bytes(msg.data))
+        # #5785: время съёмки — комментарием в JPEG (наложение глубины берёт пару «цвет + глубина» по нему).
+        self.bridge.publish_frame("camera_rear", stamp_jpeg(bytes(msg.data), stamp_seconds(msg.header.stamp)))
 
     def _on_ceiling_image(self, msg: CompressedImage) -> None:
         """ROS /ceiling_camera/image_raw/compressed → WS (camera_ceiling)."""
@@ -2544,7 +2546,7 @@ class QuestNode(Node):
                 "camera_oak_depth: depth→JPEG encode failed (%s) — кадр пропущен", exc
             )
             return
-        self.bridge.publish_frame("camera_oak_depth", jpeg)
+        self.bridge.publish_frame("camera_oak_depth", stamp_jpeg(jpeg, stamp_seconds(msg.header.stamp)))
 
     def _on_map(self, msg: OccupancyGrid) -> None:
         """ROS /rtabmap/map (или ответ get_map, #5657) → map_2d (0x1103): PNG решётки + поза робота."""

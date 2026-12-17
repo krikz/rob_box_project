@@ -25,6 +25,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from ..streams.frame_stamp import restamp
+
 # Уже 160 точек кадр камеры не читается, шире 4096 потоков мостика нет:
 # значение вне границ — опечатка клиента, трактуем как «поля нет».
 MIN_MAX_WIDTH = 160
@@ -217,7 +219,8 @@ class JpegResizer:
         elapsed_ms = (self._clock() - started) * 1000.0
         if resized is None:
             return ResizeOutcome(payload=payload, source=source, elapsed_ms=elapsed_ms, failed=True)
-        return ResizeOutcome(payload=resized, source=source, target=target, elapsed_ms=elapsed_ms)
+        # Время съёмки (#5785) — комментарий исходного JPEG; перекодирование его теряет.
+        return ResizeOutcome(payload=restamp(payload, resized), source=source, target=target, elapsed_ms=elapsed_ms)
 
     def _transcode(
         self,
