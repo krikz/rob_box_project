@@ -715,6 +715,29 @@ describe("вкладка «КАНДИДАТЫ» (#6103)", () => {
     panel.dispose();
   });
 
+  it("кандидатов подгружает сразу целиком (до 180 строк) — «стр. N/M» не уточняется на ходу", () => {
+    const requested: string[] = [];
+    const panel = createFacesPanel({ size: SIZE, onRequest: (f, o) => requested.push(`${f}@${o}`) });
+    // Пары подряд: строки from…from+count-1, группа — по две строки.
+    const pairs = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => candidate(from + i, Math.floor((from + i) / 2) + 1, 0.5));
+    const chunk = (from: number, count: number, total: number) =>
+      parseFaceList(listEvent(pairs(from, count), { filter: "candidates", groups: total / 2, total, offset: from }))!;
+    panel.present(chunk(0, 30, 68));
+    expect(requested).toEqual(["candidates@30"]);
+    panel.setList(chunk(30, 30, 68));
+    expect(requested).toEqual(["candidates@30", "candidates@60"]);
+    panel.setList(chunk(60, 8, 68));
+    expect(requested).toHaveLength(2);
+    expect(panel.view()).toMatchObject({ page: 0, pageCount: 12, status: "КАНДИДАТЫ: 34 группы, 68 лиц · стр. 1/12" });
+    // Больше 180 строк — сразу не тянет: дальше, как у остальных вкладок, по мере листания.
+    requested.length = 0;
+    panel.present(chunk(0, 30, 400));
+    for (const from of [30, 60, 90, 120, 150]) panel.setList(chunk(from, 30, 400));
+    expect(requested).toEqual(["candidates@30", "candidates@60", "candidates@90", "candidates@120", "candidates@150"]);
+    panel.dispose();
+  });
+
   it("симулятор: три группы, в группе первым — кого встречали чаще; объединённая группа пропадает", () => {
     resetSimFaces();
     const list = parseFaceList(simFaceList("candidates", NOW))!;
