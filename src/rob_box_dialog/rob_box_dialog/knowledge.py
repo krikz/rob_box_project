@@ -841,7 +841,8 @@ TOOL_CLASSES: Mapping[str, str] = MappingProxyType({
         "container_status", "estimate_tts_duration", "faq_search", "get_battery_level", "get_current_pose",
         "get_current_time", "get_music_state", "get_perception_context", "get_robot_status", "get_sound_info",
         "list_maps", "list_tts_voices", "list_waypoints", "listen_for_response", "lookup_melody", "memory_context",
-        "memory_search", "people_list", "person_photo", "read_logs", "ros2_node_status", "ros_list", "search_melody",
+        "memory_search", "observe", "people_list", "person_photo", "read_logs", "ros2_node_status", "ros_list",
+        "search_melody",
         "search_web", "show_metrics", "topic_echo", "topic_stats", "vesc_telemetry",
     )},
     **{t: "action.local" for t in (
@@ -1532,6 +1533,9 @@ FACES_STEMS: Tuple[str, ...] = (
 FACE_ID_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{8}(?![0-9a-f])", re.IGNORECASE)
 #: Группа пульта по лицам; у голоса её тулов нет (``llm_visible=False``).
 FACES_GROUP = "faces"
+#: Слова наблюдения (группа ``observe``, rob_box_project#6158): «понаблюдай за ним», «последи, что он делает», «курит
+#: ли он», «откуда дым» - одним кадром не ответить (:data:`OBSERVE_TOOL`).
+OBSERVE_STEMS: Tuple[str, ...] = ("понаблюд", "наблюд", "последи", "курит", "курят", "куре", "курил", "сигарет", "дым")
 
 #: Слова про граф ROS (группа ``ros_graph``, #4516): топики, сервисы, замер частоты и полосы. «сервис» общее слово
 #: (группа ``containers``) и сюда не входит: сервисы ROS открывают только пары «сервисы ros».
@@ -1662,6 +1666,9 @@ TOOL_GROUPS: Mapping[str, ToolGroup] = MappingProxyType({
     # ``get_perception_context`` и опрос целей Prometheus (``show_metrics``: ``services_up``, задержки LLM/STT/TTS).
     # Wi-Fi и роутера нет ни в одном (``STATE_CLAIMS["wifi"]``): утверждение о них код вырезает (``state_claim``)
     "network": ToolGroup(WIFI_STEMS + INTERNET_STEMS + NETWORK_STEMS, ("get_perception_context", "show_metrics")),
+    # наблюдение (rob_box_project#6158): ответ по серии кадров («курит ли он?»), рядом - снимок кадра (кто перед
+    # роботом)
+    "observe": ToolGroup(OBSERVE_STEMS, ("observe", "get_perception_context")),
     # статус - после групп оператора (#4286): слово «статус» общее, предмет («контейнеров», «нод») важнее
     "status": ToolGroup(
         ("батар", "заряд", "статус", "видишь", "перед тобой", "слышишь", "как ты", "самочувств", "здоровье", "здоровья", "подожди"),
@@ -4765,9 +4772,29 @@ STOP_PLACE_UNNAMED = "точка маршрута"
 #: Виды слов о сделанном (:data:`DONE_CLAIMS`), что в ходе остановки правда и без тула в команде: робот только что
 #: приехал («Приехал на кафедру, Фёдора Ивановича нет.») - его привезла вереница, а не этот ход.
 STOP_TRUE_CLAIMS: Tuple[str, ...] = ("motion",)
+#: Наблюдение (rob_box_project#6158, тул и узел на Vision - vector, #6160; слово владельца 17.12.2026 19:06-19:29Z:
+#: «серия кадров → визуальная модель с вопросом курит или не курит», «вырезать кадр по рамке с запасом», «наблюдение
+#: записать видеофайлом»). Робот стоит и смотрит до ``seconds`` (по умолчанию 45, не больше
+#: :data:`OBSERVE_SECONDS_MAX`), серию вырезок разбирает визуальная модель. Итог - данные модели хода (класс ``query``):
+#: ``answer`` (:data:`OBSERVE_ANSWERS`), ``evidence`` (что видно, словами визуальной модели), ``at_s``, ``frames``,
+#: ``video``; отказ - ``reason`` (``person_unknown``, ``camera_silent``, ``vlm_unavailable``, ``busy``, …). Ждёт
+#: исполнитель окно + запас тула (:data:`OBSERVE_RESULT_SLACK_S`), а не срок ``query`` (:data:`LONG_QUERY_TOOLS`).
+#: Перед наблюдением код говорит обещание :data:`OBSERVE_PROMISE` («Понаблюдаю.»): минуту ход молчал бы, а
+#: промежуточная фраза «Секунду, думаю.» - неправда.
+OBSERVE_TOOL = "observe"
+OBSERVE_SECONDS_MAX = 90.0
+OBSERVE_RESULT_SLACK_S = 40.0
+OBSERVE_ANSWERS: Tuple[str, ...] = ("yes", "no", "unclear")
+OBSERVE_PROMISE = "observe.promise"
+PHRASE_KEYS = PHRASE_KEYS + (OBSERVE_PROMISE,)
+#: Долгие тулы чтения: сколько исполнитель ждёт итог, с (``execute.wait_s``), вместо срока класса ``query``.
+LONG_QUERY_TOOLS: Mapping[str, float] = MappingProxyType({OBSERVE_TOOL: OBSERVE_SECONDS_MAX + OBSERVE_RESULT_SLACK_S})
 #: Тулы зрения, что ход остановки видит всегда: кто в кадре (лица с именем, если узнаны). По словам поручения срез
 #: их не открывает, а «глянь, там ли …» без них не исполнить.
 STOP_TURN_TOOLS: Tuple[str, ...] = ("get_perception_context",)
+#: Наблюдение в ходе остановки - сразу за камерой (``tools_view.stop_slice``), когда тул есть у агента: «глянь, курит
+#: ли там кто» одним кадром не понять (rob_box_project#6158).
+STOP_WATCH_TOOLS: Tuple[str, ...] = (OBSERVE_TOOL,)
 #: Движение, которое ход остановки делает сам (rob_box_project#6035, согласовано с vector 16.12.2026 20:07Z): подъехать к
 #: человеку на точке («объехать точки, подъехать к людям, поговорить» - задание владельца личности). Остальные тулы
 #: движения ход остановки не видит: дальше везёт маршрут. Подъезд - одним действием, без вереницы
@@ -5633,11 +5660,15 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
     PromptRule("stop", (AGENTS[0],),
                "What to say at a stop depends on who or what you find there («глянь, там ли Фёдор Иванович, и передай"
                " …», «посмотри, кто в кабинете, и доложи») → give that trip a `then` note instead of ready words; to"
-               " come back and report, end the route with a trip back that has its own `then`. A turn that starts with"
+               " come back and report, end the route with a trip back that has its own `then`; a report to a person in"
+               " another place («доложи начальнику») is likewise the `then` of the last trip — to their point or"
+               " `approach_person` with their name; a stop's `then` cannot drive. A turn that starts with"
                " «[приехал: …» is not a person speaking: you have arrived, and the note is your own task. Look first"
-               " (`get_perception_context`), then say what the task asks to the people there, as the robot; nobody you"
-               " need is there → `passed`. To talk to a person you see there, you may first drive up to them:"
-               " `approach_person` as the only action of the command (`name` only from the camera data); its outcome"
+               " (`get_perception_context`; what one glance cannot tell — is someone smoking, lying on the floor —"
+               " the observation tool with that closed question, its answer comes back to you), then say what the"
+               " task asks to the people there, as the robot; nobody you need is there → `passed`. To talk to a person"
+               " you see there, you may first drive up to them: `approach_person` as the only action of the command"
+               " (`name` only from the camera data); its outcome"
                " comes back to you, then speak. Call a person by a name only when the camera data gives that name. Asked"
                " in the note to report — tell what you saw and said at the earlier stops (they are in the conversation"
                " above); that is a report, not a false claim. Do not start trips in that turn: the route goes on by"
@@ -5650,6 +5681,10 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " place before (`memory_search`) — use it in your words; what is worth knowing at the next visit (who"
                " bought, who refused and why, who was rude) → `memory_save` with the place and the person in the"
                " fact. The notes are experience, not a ban: the task still stands for everyone there."),
+    PromptRule("observe", (AGENTS[0],),
+               "«Понаблюдай», «посмотри, курит ли он», «не упал ли кто» → the observation tool with a closed question;"
+               " the robot watches up to a minute and the answer comes back to you: `yes` — say it and act as asked,"
+               " politely; `no` or `unclear` — say you did not see it, never accuse."),
     PromptRule("register", (AGENTS[0],),
                "A person introduces themselves («давай знакомиться», «меня зовут Саша», «я Борис», «запомни меня как"
                " …») → `register_speaker(name=\"<имя из реплики>\")` FIRST, then greet. Take the name from the"

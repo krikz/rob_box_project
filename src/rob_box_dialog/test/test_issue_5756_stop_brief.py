@@ -184,7 +184,8 @@ def test_camera_already_in_the_slice_moves_forward_and_is_not_doubled():
     assert LOOK in usual and usual.index(LOOK) > len(kn.TOOLS_ALWAYS), "зрение в обычном срезе есть, но не впереди"
     seen = names(stop_slice(available_tools(snap, None, "personality", "привет"), snap, "personality"))
     assert seen.count(LOOK) == 1, "тул зрения, уже бывший в срезе, не двоится"
-    assert set(seen) - set(usual) <= set(kn.STOP_MOTION_TOOLS), "нового в срезе - только подъезд к человеку (#6035)"
+    # нового в срезе - только подъезд к человеку (#6035) и наблюдение (#6158, если тул виден агенту)
+    assert set(seen) - set(usual) <= set(kn.STOP_MOTION_TOOLS) | set(kn.STOP_WATCH_TOOLS)
     assert seen.index(LOOK) == len([name for name in seen if name in kn.TOOLS_ALWAYS])
 
 
