@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "check_container_logs.py"
@@ -389,6 +390,10 @@ DEPLOY_STARTED_AT = "2026-12-17T13:56:41Z"
 ECHO = "[health_monitor-3]   [ERROR] context_aggregator (104s ago): ❌ Нода упала: /stt_node"
 
 
+# Журнал читается через 4 минуты после начала выкатки: окно 240 с (+ запас AGE_MARGIN_SEC).
+CHECKED_AT = datetime(2026, 12, 17, 13, 56, 41, tzinfo=timezone.utc) + timedelta(seconds=240)
+
+
 def run_changed(containers, inspect, scope="main"):
     pi = FakePi(containers, inspect=inspect)
     result = MODULE.check_logs(
@@ -397,6 +402,7 @@ def run_changed(containers, inspect, scope="main"):
         environment="staging",
         compose_dir="~/rob_box_project/docker/" + scope,
         deploy_started_at=DEPLOY_STARTED_AT,
+        now=lambda: CHECKED_AT,
     )
     return pi, result
 
@@ -431,6 +437,55 @@ def test_without_deploy_start_time_nothing_changes():
     pi = FakePi({"perception": ECHO}, inspect={"perception": "2026-12-17T13:32:27.1Z 0"})
     result = MODULE.check_logs(pi, scope="main", environment="staging", compose_dir="~/rob_box_project/docker/main")
     assert result["critical"] == 1
+
+
+BLIND_ECHO = "[health_monitor-3]   [ERROR] proximity_guard ({age}s ago): 🛡️ нет свежих скана или одометрии (> 0.5 с) — зона НЕ контро"
+
+
+def _health_report(*lines: str) -> str:
+    """Сводка health_monitor, как в журнале `perception`: последние ошибки печатаются заново каждый период."""
+    return "\n".join(
+        [
+            "[health_monitor-3] 🏥 HEALTH REPORT",
+            "[health_monitor-3] Status: ✅ HEALTHY",
+            "[health_monitor-3] --- Recent Errors ---",
+            *lines,
+        ]
+    )
+
+
+def test_health_report_echo_of_an_event_before_the_deploy_is_not_critical():
+    """17.12.2026, выкатка №47: «proximity_guard (1369s ago)» — слепота с конца стенда HIL, за 19 мин до выкатки."""
+    old_node_down = "[health_monitor-3]   [ERROR] context_aggregator (1344s ago): ❌ Нода упала: /stt_node"
+    logs = _health_report(BLIND_ECHO.format(age=1369), old_node_down)
+    _, result = run_changed({"perception": logs}, {"perception": "2026-12-17T13:32:27.1Z 0"})
+    assert result["critical"] == 0 and result["warning"] == 0
+    assert result["findings"] == []
+    report = "\n".join(result["report"])
+    assert "=== perception BEFORE DEPLOY" in report
+    assert "proximity_guard (1369s ago)" in report
+    assert "DEPLOY TRANSIENT" not in report, "старое «Нода упала» — тоже до выкатки, а не переход этой выкатки"
+
+
+def test_health_report_echo_of_an_event_during_the_deploy_still_counts():
+    """Слепота proximity_guard после начала выкатки (возраст меньше окна) — critical, как раньше."""
+    _, result = run_changed({"perception": _health_report(BLIND_ECHO.format(age=120))}, {"perception": "2026-12-17T13:32:27.1Z 0"})
+    assert result["critical"] == 1
+    assert "BEFORE DEPLOY" not in "\n".join(result["report"])
+
+
+def test_recreated_container_does_not_split_by_age():
+    """Пересозданный выкаткой контейнер — правила прежние: возраст в сводке не разбирается."""
+    _, result = run_changed({"perception": _health_report(BLIND_ECHO.format(age=1369))}, {"perception": "2026-12-17T13:58:31.4Z 0"})
+    assert result["critical"] == 1
+    assert "BEFORE DEPLOY" not in "\n".join(result["report"])
+
+
+def test_split_before_window_is_strict_and_ignores_lines_without_age():
+    logs = "\n".join(["a (271s ago): x", "b (270s ago): y", "c без возраста", "d (5m ago): z"])
+    rest, before = MODULE.split_before_window(logs, 270)
+    assert before == ["a (271s ago): x"]
+    assert rest.splitlines() == ["b (270s ago): y", "c без возраста", "d (5m ago): z"]
 
 
 def test_kept_by_deploy_compares_start_times():
