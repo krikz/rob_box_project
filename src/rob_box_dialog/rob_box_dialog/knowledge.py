@@ -1153,6 +1153,14 @@ APPROACH_TOOL = "approach_person"
 #: (:data:`FIND_TOOL`, rob_box_project#6151) - поездка к цели, как подъезд: кончается подъездом к найденному.
 MOTION_TOOLS: Tuple[str, ...] = (MOVE_DIRECTION_TOOL, "navigate_to_waypoint", "navigate_to_coordinates", APPROACH_TOOL,
                                  *FOLLOW_TOOLS, FIND_TOOL)
+#: Поездка к цели, которой человек не просил глаголом движения (стенд HIL 17.12.2026 18:25Z: «из санузла сигаретами
+#: тянет — разберись и доложи начальнику» - план модели «загляну в санузел, потом доложу» был верный, а тулов езды в
+#: срезе не было; слово владельца в ТГ 18:51Z: «думаю да, но лучше в таком случае он переспросит и ждёт
+#: подтверждения», rob_box_project#6159). Модель позвала такую поездку вне среза - команда не исполняется и не
+#: повторяется, а предлагается (``trip_ask``, ``Command.unasked``): «Поехать: санузел, потом холл? Скажи «да» —
+#: поеду.»; «да» - ту же команду (поездки, поручения по приезде, слова) исполняет КОД, «нет» - не едет. Задание
+#: оператора едет без вопроса (``turn.offer_trip``). Шаг на метр и слежение - только по глаголу.
+TRIP_ASK_TOOLS: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates", APPROACH_TOOL, FIND_TOOL)
 #: Полная короткая команда после адресации. Она направляет ровно на метр вперёд без выбора цели моделью.
 FORWARD_METER_WORDS = ("вперед", "на", "метр")
 
@@ -3471,7 +3479,7 @@ CALENDAR: Tuple[CalendarTheme, ...] = (
 
 #: Кадры стека сцен сессии.
 SCENE_KINDS: Tuple[str, ...] = ("Silence", "Persona", "DJ", "OperatorHold", "Identity", "GreetingReply", "PerformAsk",
-                                "ToolAsk", "StopTalk", ALONE_SCENE)
+                                "ToolAsk", "StopTalk", ALONE_SCENE, "TripAsk")
 #: Кадры вопроса робота: их истечение снимает и ``pending_ask`` сессии (имя; «выключить и зачитать?», О9′).
 ASK_SCENES: Tuple[str, ...] = ("Identity", "PerformAsk")
 #: Кто кладёт кадр ``Silence``/``OperatorHold``: пользовательскую тишину снимает не оператор, и наоборот.
@@ -3510,9 +3518,37 @@ TOOL_ASK_SCENE = "ToolAsk"
 TOOL_ASK_TTL_S = 60.0
 #: Кадры, которые снимают окно вопроса тула, когда их кладут (``Session.push_scene``): «да» после них -
 #: ответ не тулу. Новый вопрос робота (``Identity`` «это ты, Саша?», ``GreetingReply``, ``PerformAsk`` «выключить и
-#: зачитать?»), тишина (робот молчит, необратимое не подтверждается), оператор взял личность. Окно снимают и вопрос
-#: модели (``Session.set_pending_ask``), и стоп (``Session.replace_epoch``), и новая сессия.
-TOOL_ASK_CLOSED_BY: Tuple[str, ...] = ("Silence", "OperatorHold", "Identity", "GreetingReply", "PerformAsk")
+#: зачитать?», ``TripAsk`` «Поехать: санузел?»), тишина (робот молчит, необратимое не подтверждается), оператор взял
+#: личность. Окно снимают и вопрос модели (``Session.set_pending_ask``), и стоп (``Session.replace_epoch``), и новая
+#: сессия.
+TOOL_ASK_CLOSED_BY: Tuple[str, ...] = ("Silence", "OperatorHold", "Identity", "GreetingReply", "PerformAsk", "TripAsk")
+#: Окно ответа на предложение поехать (:data:`TRIP_ASK_TOOLS`, ``trip_ask``): кадр с командой, которую робот
+#: предложил, и id реплики вопроса. Кладёт его ход с этой командой, пока вопрос ещё звучит (``asked_at`` нет); вопрос
+#: отзвучал (``TurnEngine.speech_ended``) - кадру ставится ``asked_at`` (конец вопроса + :data:`IDENTITY_MIC_GRACE_S`)
+#: и срок :data:`REPLY_WINDOW_S`: «да»/«нет» без вейка в окне - ход-ответ (``address.decide_in_session``, как у вопроса
+#: выступления), с вейком - тоже. Вопрос не прозвучал - кадр снят. Другая реплика человека снимает кадр: предложение
+#: не принято. Конец вопроса кадр ждёт не дольше :data:`TRIP_ASK_QUESTION_WAIT_S` (событие конца потерялось).
+TRIP_ASK_SCENE = "TripAsk"
+TRIP_ASK_QUESTION_WAIT_S = 20.0
+TRIP_ASK_QUESTION = "trip_ask.question"
+TRIP_ASK_DECLINED = "trip_ask.declined"
+#: Цель поездки без имени в вызове (координаты; подъезд к человеку в кадре без имени) и связка целей в вопросе:
+#: «Поехать: санузел, потом Пётр Сергеевич?».
+TRIP_ASK_PLACE = "точка на карте"
+TRIP_ASK_PERSON = "к человеку"
+TRIP_ASK_JOIN = ", потом "
+PHRASE_KEYS = PHRASE_KEYS + (TRIP_ASK_QUESTION, TRIP_ASK_DECLINED)
+#: Ответ на предложение поехать - закрытая грамматика, как у вопроса тула (``trip_ask.answer``): реплика целиком из
+#: слов :data:`TOOL_ANSWER_YES` / :data:`TOOL_ANSWER_NO` / :data:`TOOL_ANSWER_FILLER`, основ согласия ехать
+#: :data:`TRIP_ASK_VERBS`, связок :data:`TRIP_ASK_LINKS` (целым словом) и слов целей вопроса («да, в санузел», «к Петру
+#: Сергеевичу»). Есть «нет» - отказ; иначе «да» или глагол - согласие; лишнее слово - не ответ. Езда обратима (стоп
+#: Tier-1 её гасит), поэтому согласие шире, чем на удаление: «давай», «конечно», «поезжай», «съезди», «поехали».
+TRIP_ASK_VERBS: Tuple[str, ...] = ("поезж", "езжай", "едь", "съезд", "сгоня", "поехал", "погнал", "заглян", "дава",
+                                   "конечн", "точно", "верно", "хорошо", "ладно", "окей")
+TRIP_ASK_LINKS: Tuple[str, ...] = ("в", "во", "к", "ко", "на", "до", "сначала", "потом", "туда")
+#: Окна ответа на вопрос кода - тула (:data:`TOOL_ASK_SCENE`) и поездки (:data:`TRIP_ASK_SCENE`): их снимают кадры
+#: :data:`TOOL_ASK_CLOSED_BY`, вопрос модели и стоп (``Session``).
+CODE_ASK_SCENES: Tuple[str, ...] = (TOOL_ASK_SCENE, TRIP_ASK_SCENE)
 #: Окно 15 с идёт от КОНЦА речи самого вопроса (``SpeechEvent finished``), а не от конца хода (В17′).
 #: Пока вопрос не договорён, кадр ждёт; это страховка, если событие конца потерялось (кадр снимается без ответа).
 IDENTITY_WAIT_QUESTION_S = 180

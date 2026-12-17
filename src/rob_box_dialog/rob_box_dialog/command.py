@@ -114,7 +114,12 @@ class Command:
     ``expression`` в ``expression.face`` (§5.5.9: DeepSeek кладёт их на уровень выше) и ``edit_pending`` из
     ``perform`` в команду (DeepSeek кладёт флаг правки внутрь выступления).
 
-    ``voice`` — голос реплики ``speech``/``ask`` (не голос робота: его меняет ``set_voice``)."""
+    ``voice`` — голос реплики ``speech``/``ask`` (не голос робота: его меняет ``set_voice``).
+
+    ``unasked`` — поездки к цели (``knowledge.TRIP_ASK_TOOLS``), которых срез хода не дал: человек не назвал движение
+    глаголом, а модель решила ехать (rob_box_project#6159). Такую команду ход не исполняет, а предлагает
+    (``trip_ask``): «да» исполняет её код. Ставит мост команд (``command_bridge.trip_offer``) только в ходе, где форма
+    это разрешает (``Form.trip_offer``); разбор ответа модели поле не читает."""
 
     speech: Optional[str] = None
     voice: Optional[str] = None
@@ -127,6 +132,7 @@ class Command:
     passed: Optional[str] = None
     dropped: Tuple[str, ...] = ()
     moved: Tuple[str, ...] = ()
+    unasked: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -241,6 +247,11 @@ class Form:
     #: вереница - «приехал» и «еду дальше» в его словах правда и без тула движения в команде
     #: (``knowledge.STOP_TRUE_CLAIMS``). Не в ``FORM_FIELDS``: схему не закрывает.
     on_route: bool = False
+    #: Ход может предложить поездку, которой человек не просил глаголом (``Command.unasked``, ``trip_ask``): мост
+    #: команд не повторяет запрос с ``tool_not_available``, а отдаёт команду ходу - тот спросит «Поехать: …?». Ставит
+    #: ход (``turn.trips_offered``): адресованная реплика Личности не на остановке маршрута и не подхват бэклога. Не в
+    #: ``FORM_FIELDS``: схему не закрывает. Вне хода закрыто.
+    trip_offer: bool = False
 
     def closed(self) -> Tuple[str, ...]:
         """Поля команды, которых в этом ходе нет (порядок ``knowledge.FORM_FIELDS``)."""

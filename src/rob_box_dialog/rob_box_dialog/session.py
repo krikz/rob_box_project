@@ -171,7 +171,8 @@ class Session:
     def push_scene(self, kind: str, set_by: str, ttl_s: Optional[float] = None,
                    payload: Optional[Mapping[str, Any]] = None) -> SceneFrame:
         """Положить кадр; TTL по умолчанию — из :mod:`.knowledge` (тишина пользователя, вопрос личности). Кадр из
-        ``knowledge.TOOL_ASK_CLOSED_BY`` (новый вопрос робота, тишина, оператор) снимает окно вопроса тула."""
+        ``knowledge.TOOL_ASK_CLOSED_BY`` (новый вопрос робота, тишина, оператор) снимает окна вопроса кода (тула и
+        поездки, ``knowledge.CODE_ASK_SCENES``)."""
         if kind not in kn.SCENE_KINDS or set_by not in kn.SCENE_SETTERS:
             raise ValueError(f"push_scene: unknown kind/set_by {kind!r}/{set_by!r}")
         ttl = _DEFAULT_TTL_S.get((kind, set_by)) if ttl_s is None else ttl_s
@@ -232,7 +233,7 @@ class Session:
     def replace_epoch(self) -> int:
         """Перебивание стопом (REPLACE, §6.2, ``interrupt.py``): эпоха + 1 — речь, ответ LLM и исходы действий
         прошлой эпохи больше не исполняются; сцены, вопрос и всё остальное — как были (это не новая сессия), кроме
-        окна вопроса тула: после «стоп» «да» необратимое не подтверждает."""
+        окон вопроса кода: после «стоп» «да» не подтверждает ни необратимое, ни предложенную поездку."""
         self._commit("replace_epoch", epoch=self._snap.epoch + 1, scenes=_without_tool_ask(self._snap.scenes))
         return self._snap.epoch
 
@@ -255,8 +256,8 @@ class Session:
         self._commit("set_music", music=music)
 
     def set_pending_ask(self, ask: Optional[Ask]) -> None:
-        """Вопрос робота словами модели. Новый вопрос снимает окно вопроса тула: «да» после него — ответ ему, а не
-        подтверждение удаления."""
+        """Вопрос робота словами модели. Новый вопрос снимает окна вопроса кода (тула и поездки): «да» после него —
+        ответ ему, а не подтверждение удаления или поездки."""
         scenes = _without_tool_ask(self._snap.scenes) if ask is not None else self._snap.scenes
         self._commit("set_pending_ask", pending_ask=ask, scenes=scenes)
 
@@ -268,5 +269,6 @@ class Session:
 
 
 def _without_tool_ask(scenes: Tuple[SceneFrame, ...]) -> Tuple[SceneFrame, ...]:
-    """Стек без окна вопроса тула (``knowledge.TOOL_ASK_SCENE``, ``tool_ask``)."""
-    return tuple(f for f in scenes if f.kind != kn.TOOL_ASK_SCENE)
+    """Стек без окон вопроса кода (``knowledge.CODE_ASK_SCENES``): вопроса тула (``tool_ask``) и предложения поехать
+    (``trip_ask``, rob_box_project#6159)."""
+    return tuple(f for f in scenes if f.kind not in kn.CODE_ASK_SCENES)

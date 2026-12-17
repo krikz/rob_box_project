@@ -329,7 +329,8 @@ def test_schema_fields_match_the_dataclasses():
     def names(cls):
         return {f.name for f in dataclasses.fields(cls)}
 
-    assert set(schema) == names(cm.Command) - {"dropped", "moved"}
+    # поездки вне среза помечает мост, а не модель (#6159)
+    assert set(schema) == names(cm.Command) - {"dropped", "moved", "unasked"}
     assert set(schema["ask"]["properties"]) == names(cm.Ask) - {"key"}
     # с какого сегмента править и голоса сегментов выбирает код (#3700, #4084)
     assert set(schema["perform"]["properties"]) == names(cm.Performance) - {"from_segment", "voice_per_segment"}

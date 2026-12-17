@@ -45,6 +45,7 @@ from rob_box_dialog.knowledge import (
     COORDINATOR_NAMES,
     STOP_REPLY_SOURCE,
     STOP_TALK_SCENE,
+    TRIP_ASK_SCENE,
 )
 from rob_box_dialog.words import (
     forward_meter_asked,
@@ -66,7 +67,8 @@ GREETING_REPLY = "greeting_reply"
 GREETING_WAKE = "greeting_wake"
 #: Ходы без слов человека: текст хода не из фразы, у хода нет её ``utterance_id``.
 WORDLESS: Tuple[str, ...] = (BARE_WAKE, GREETING_WAKE)
-#: «Да»/«нет» без вейка в окне вопроса выступления о смене музыки (О9′).
+#: «Да»/«нет» без вейка в окне вопроса выступления о смене музыки (О9′) и предложения поехать («Поехать: санузел?»,
+#: ``trip_ask``, rob_box_project#6159).
 PERFORM_ANSWER = "perform_answer"
 #: Стоп музыки без вейка, пока музыка играет (М11 n511, #4030: вейк под музыкой теряется): ход - только этот стоп.
 MUSIC_STOP_UNWOKEN = "music_stop_unwoken"
@@ -299,14 +301,15 @@ def _command(text: str, rest: str, wake_words: Sequence[str]) -> str:
 
 def decide_in_session(heard: Heard, backlog: Optional[Backlog], wake_words: Sequence[str], snap: Any,
                       greeting: Optional[SceneFrame] = None) -> Decision:
-    """:func:`decide` для сессии Личности: окна ответа (``Identity``, ``PerformAsk``, ``StopTalk`` — разговор на
-    остановке маршрута), удержание оператором (``OperatorHold``), режим «наедине» (``Alone``, #5972) и «музыка
-    играет» (ворота правки музыки искажённого вейка) — из снимка; ``greeting`` — окно после приветствия (живёт у хоста,
-    не в снимке).
+    """:func:`decide` для сессии Личности: окна ответа (``Identity``, ``PerformAsk``, ``TripAsk`` — предложение поехать,
+    ``StopTalk`` — разговор на остановке маршрута), удержание оператором (``OperatorHold``), режим «наедине» (``Alone``,
+    #5972) и «музыка играет» (ворота правки музыки искажённого вейка) — из снимка; ``greeting`` — окно после приветствия
+    (живёт у хоста, не в снимке).
     Единственная точка, где ROS-хост ``dialog_node`` и сухой стенд (``scripts/dialog/dry_marathon.py``)
     решают «адресована ли реплика» одинаково."""
     return decide(heard, backlog, wake_words, question=snap.top("Identity"), greeting=greeting,
-                  ask=snap.top("PerformAsk"), hold=snap.top("OperatorHold"), music_playing=snap.music_playing,
+                  ask=snap.top("PerformAsk") or snap.top(TRIP_ASK_SCENE), hold=snap.top("OperatorHold"),
+                  music_playing=snap.music_playing,
                   talk=snap.top(STOP_TALK_SCENE), alone_frame=snap.top(ALONE_SCENE))
 
 
