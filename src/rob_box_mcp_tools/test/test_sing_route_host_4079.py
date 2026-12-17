@@ -197,7 +197,8 @@ def test_generation_words_require_the_generation_tool_in_the_turn():
 
 def test_play_on_the_synth_without_singing_keeps_the_turn_form_open():
     form, tools = _form_of("Робот, сыграй на синтезаторе бит")
-    assert form == Form(passed=False, voice=False) and "request_music" in tools
+    # реплика Личности может предложить поездку вопросом (trip_offer, ядро 0.7.131, #6159) - пения это не касается
+    assert form == Form(passed=False, voice=False, trip_offer=True) and "request_music" in tools
 
 
 @pytest.mark.parametrize("text", ["Робот, сгенерируй песню на Ренардо", "Робот, сочини песню на синтезаторе"])
