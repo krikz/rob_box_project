@@ -21,6 +21,7 @@ EXPECTED_JSON_COMMANDS = {
     "teleop_twist",
     "teleop_heartbeat",
     "stop_emergency",
+    "reset_emergency",
     "voice_ptt_start",
     "voice_ptt_stop",
     "voice_mode",

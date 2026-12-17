@@ -470,7 +470,7 @@ class Bridge(Protocol):
         ...
 
     def reset(self) -> None:
-        """Новый HELLO / operator ack — снять emergency lock и edge-флаги."""
+        """Снять блокировку после явного подтверждения или сбросить сторож при входе без ручного стопа."""
         ...
 
     def emergency_stop(self) -> None:
@@ -972,6 +972,8 @@ class WSSServer:
         self._static_build: Optional[str] = normalize_build(static_build)
         # Текущие сессии (session_id → ClientSession) для отладки/healthcheck.
         self._sessions: dict[str, ClientSession] = {}
+        # #5812. Only explicit operator stops persist across HELLO. Watchdog stops are separate.
+        self._operator_stop = OperatorStop()
         # session_id → активный ws (для broadcast_frame из capture-loops).
         # Хранится ОТДЕЛЬНО от ClientSession чтобы можно было отвязать
         # (без race на is_open() во время unregister).
@@ -1959,9 +1961,8 @@ class WSSServer:
             capabilities = []
         session.mark_authenticated(client_version, capabilities)
 
-        # Новый HELLO: снять emergency lock от прошлой сессии / stop_emergency
-        # и взвести bridge-watchdog (дальше его кормит клиентский ping).
-        self.bridge.reset()
+        # HELLO может снять блокировку сторожа, но никогда — стоп оператора.
+        self._operator_stop.on_hello(self.bridge)
         self.bridge.feed_client_alive()
 
         # AV-19: попытаться взять teleop_floor от имени новой сессии.
@@ -1993,6 +1994,7 @@ class WSSServer:
         }
         # #5721: страница сверит имя сборки со своим; не совпало — она открыта до замены консоли и устарела.
         await self._send(ws, FrameType.WELCOME, 0, with_client_build(welcome, self._static_build))
+        await self._operator_stop.sync_session(self, ws)
         log.info(
             "quest: WELCOME session_id=%s client=%s caps=%s %s",
             session.session_id,
@@ -2803,9 +2805,63 @@ def _json_cmd_ts_seq(payload: dict[str, Any]) -> tuple[int, int]:
     return ts_ms, seq
 
 
+class OperatorStop:
+    """Ручной стоп принадлежит сеансу. Каждое нажатие делает старые кнопки сброса недействительными."""
+
+    def __init__(self) -> None:
+        self.stop_id: str | None = None
+        self.owner: str | None = None
+
+    def on_hello(self, bridge) -> None:
+        if self.stop_id is None:
+            bridge.reset()
+
+    def event(self) -> dict:
+        return {
+            "type": "emergency_lock",
+            "active": self.stop_id is not None,
+            "stop_id": self.stop_id or "",
+            "owner": self.owner or "",
+        }
+
+    async def sync_session(self, server, ws) -> None:
+        if self.stop_id is not None:
+            await server._send(ws, FrameType.JSON_EVENT, 0, self.event())
+
+    def engage(self, session: ClientSession) -> None:
+        if self.stop_id is None:
+            self.owner = session.server_client_id
+        self.stop_id = secrets.token_hex(12)
+
+    def reset_error(self, server, session: ClientSession, stop_id: object) -> str | None:
+        if self.stop_id is None or stop_id != self.stop_id:
+            return "stale"
+        client = session.server_client_id
+        # Не используем _session_holds_teleop_floor: тот может сам взять свободный руль.
+        # Как в WELCOME: реальный арбитр имеет приоритет над первой локальной сессией.
+        holder = server._arbiter_floor.holder_hint(server._avatar_arbiter.floor_holder)
+        if not client or client not in (self.owner, holder):
+            return "forbidden"
+        return None
+
+
 async def _json_cmd_stop_emergency(server, ws, session, payload):
+    server._operator_stop.engage(session)
     server.bridge.publish_emergency()
     server.bridge.emergency_stop()
+    server.broadcast_json_event(server._operator_stop.event())
+
+
+async def _json_cmd_reset_emergency(server, ws, session, payload):
+    lock = server._operator_stop
+    reason = lock.reset_error(server, session, payload.get("stop_id"))
+    if reason:
+        await server._send(ws, FrameType.JSON_EVENT, 0, {**lock.event(), "reason": reason})
+        return
+    server.bridge.reset()
+    server.bridge.feed_client_alive()
+    server._operator_stop = OperatorStop()
+    server.broadcast_json_event(server._operator_stop.event())
 
 
 async def _json_cmd_voice_ptt_start(server, ws, session, payload):
@@ -3102,6 +3158,7 @@ JSON_CMD_HANDLERS.update(
         "teleop_twist": _json_cmd_teleop_twist,
         "teleop_heartbeat": _json_cmd_teleop_heartbeat,
         "stop_emergency": _json_cmd_stop_emergency,
+        "reset_emergency": _json_cmd_reset_emergency,
         "voice_ptt_start": _json_cmd_voice_ptt_start,
         "voice_ptt_stop": _json_cmd_voice_ptt_stop,
         "voice_mode": _json_cmd_voice_mode,

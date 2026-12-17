@@ -56,6 +56,15 @@ from rob_box_core.bridge_protocol import (
 )
 
 
+def test_explicit_stop_reset_is_bound_to_the_current_stop():
+    reset = get_command("reset_emergency")
+    assert reset is not None and reset.server_dispatched
+    assert "stop_id" in reset.required_fields
+    state = get_event("emergency_lock")
+    assert state is not None and state.server_emitted
+    assert {"active", "stop_id", "owner"} <= set(state.required_fields)
+
+
 # --- 1. Catalog basics -----------------------------------------------------
 
 
