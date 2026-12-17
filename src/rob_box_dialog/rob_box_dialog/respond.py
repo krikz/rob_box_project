@@ -110,9 +110,9 @@ def reconcile_stops(stopped: bool, results: Sequence[ActionResult]) -> Tuple[boo
 
 def _tool_key(result: ActionResult) -> Optional[str]:
     """Особый ключ тула (``knowledge.TOOL_PHRASES``): готовый или выбранный по данным результата
-    (``knowledge.ByData``)."""
+    (``knowledge.ByData``, ``knowledge.ByAction`` - по полю данных, у поиска человека - по виду исхода)."""
     entry = kn.TOOL_PHRASES.get(result.tool, {}).get(result.status)
-    return entry.key(result.data) if isinstance(entry, kn.ByData) else entry
+    return entry.key(result.data) if isinstance(entry, (kn.ByData, kn.ByAction)) else entry
 
 
 def _imitation_key(result: ActionResult) -> Optional[str]:

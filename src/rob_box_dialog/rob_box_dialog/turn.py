@@ -170,11 +170,15 @@ def trip_view(trips: Sequence[Any]) -> Optional[Mapping[str, Any]]:
     """Раздел ``trip`` снимка хода: робот в пути и куда. ``trips`` - запросы поездок в порядке отправки; цель называют
     слова вызова последнего (прежнюю цель он вытеснил, rob_box_project#5632): точка или координаты. Слежение за
     человеком (rob_box_project#6036) - за кем: имя вызова или ``knowledge.FOLLOW_ANYONE``; за предметом
-    (rob_box_project#6074) - слово предмета из вызова. Не едет - ``None``."""
+    (rob_box_project#6074) - слово предмета из вызова. Поиск знакомого (rob_box_project#6151) - кого ищет: имя
+    вызова. Не едет - ``None``."""
     if not trips:
         return None
-    if getattr(trips[-1], "tool", None) in kn.FOLLOW_TOOLS:
+    tool = getattr(trips[-1], "tool", None)
+    if tool in kn.FOLLOW_TOOLS:
         return {"driving": True, "following": _followed(trips[-1].args)}
+    if tool == kn.FIND_TOOL:
+        return {"driving": True, "searching": _followed(trips[-1].args)}
     args = trips[-1].args
     waypoint = args.get(kn.NAV_WAYPOINT_ARG)
     if isinstance(waypoint, str) and waypoint.strip():

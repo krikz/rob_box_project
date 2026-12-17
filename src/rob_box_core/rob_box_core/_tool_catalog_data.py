@@ -520,6 +520,63 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'skill': ('knowledge',)},
     {   'llm_visible': False,
         'operator_visible': False,
+        'read_only': False,
+        'destructive': True,
+        'idempotent': False,
+        'starts_music': False,
+        'execution_type': 'long',
+        'event_source': 'action:/navigate_to_pose',
+        'name': 'find_person',
+        'description': 'Найти знакомого человека по имени и подъехать к нему. Звать на '
+                       '«найди Максима», «где Маша?», «поищи Петра Сергеевича», '
+                       '«привези меня к Ольге». Сначала смотрит в кадр; нет - едет '
+                       'туда, где встречал этого человека раньше (журнал встреч), '
+                       'начиная с самого вероятного места, и смотрит там. Не нашёл - '
+                       'скажет, когда и где видел его последний раз. Человек уже перед '
+                       'роботом («подъедь к Маше») - approach_person.',
+        'parameters': {   'type': 'object',
+                          'properties': {   'name': {   'type': 'string',
+                                                        'description': 'Имя или кличка '
+                                                                       'знакомого '
+                                                                       'человека в '
+                                                                       'именительном '
+                                                                       'падеже '
+                                                                       '(«Максим», а '
+                                                                       'не '
+                                                                       '«Максима»).'},
+                                            'places': {   'type': 'integer',
+                                                          'description': 'Сколько мест '
+                                                                         'из журнала '
+                                                                         'встреч '
+                                                                         'объехать, '
+                                                                         'самое '
+                                                                         'вероятное '
+                                                                         'первым (по '
+                                                                         'умолчанию '
+                                                                         '3).',
+                                                          'default': 3,
+                                                          'minimum': 1,
+                                                          'maximum': 5},
+                                            'distance': {   'type': 'number',
+                                                            'description': 'На каком '
+                                                                           'расстоянии '
+                                                                           'от '
+                                                                           'человека '
+                                                                           'остановиться, '
+                                                                           'м (по '
+                                                                           'умолчанию '
+                                                                           '1.2).',
+                                                            'default': 1.2,
+                                                            'minimum': 0.9,
+                                                            'maximum': 3.0}},
+                          'required': ['name'],
+                          'additionalProperties': False},
+        'signature': {   'params': ['name', 'places', 'distance'],
+                         'required': [],
+                         'accepts_kwargs': False},
+        'skill': ()},
+    {   'llm_visible': False,
+        'operator_visible': False,
         'read_only': True,
         'destructive': True,
         'idempotent': False,

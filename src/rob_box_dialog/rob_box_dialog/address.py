@@ -52,6 +52,7 @@ from rob_box_dialog.words import (
     music_stop_unwoken,
     slipped_wake_rest,
     strip_wake_word,
+    wake_addresses,
     wake_command,
 )
 
@@ -76,6 +77,9 @@ STOP_REPLY = STOP_REPLY_SOURCE
 ALONE_PHRASE = "alone_phrase"
 #: ``NotAddressed.reason``.
 NO_WAKE, COORDINATOR, EMPTY = "no_wake", "coordinator", "empty"
+#: Вейк есть, но только посреди длинной фразы (rob_box_project#6124, ``words.wake_addresses``): рассказ о роботе в
+#: третьем лице, не обращение — фон бэклога, как фраза без вейка; своя причина — для строки бэклога в журнале.
+WAKE_MID_STORY = "wake_mid_story"
 #: Оператор держит личность (``OperatorHold``, ТАРС работает): голос не слушаем и в бэклог не копим (§6.3).
 HELD = "operator_hold"
 #: Запас окна фразы на хвост VAD для направления (тот же, что у stt_node).
@@ -245,18 +249,26 @@ def _decide(heard: Heard, backlog: Optional[Backlog], wake_words: Sequence[str],
             return NotAddressed(COORDINATOR)
         rest = strip_wake_word(text, wake_words)
         return Addressed(rest, heard.source) if rest else NotAddressed(EMPTY)
-    woken = has_wake_word(text, wake_words)
+    woken = wake_addresses(text, wake_words)
     rest = (strip_wake_word(text, wake_words) if woken
             else slipped_wake_rest(text, wake_words, music_playing=music_playing))
     if rest is None:
         reply = _wakeless_reply(text, heard, question, greeting, ask, music_playing, wake_words, talk)
-        return _alone_phrase(reply, text, heard, backlog, alone_frame)
+        return _mid_story(_alone_phrase(reply, text, heard, backlog, alone_frame), text, wake_words)
     if woken:
         rest = _collapse_repeated_wake(rest, wake_words)
     # «Робот, да» — ответ на вопрос, не голый вейк
     if is_bare(rest) and _yes_no_in_window(ask, rest, heard.t, wake_words):
         return Addressed(rest, PERFORM_ANSWER)
     return _greeting_wake(_woken(rest, heard, backlog, _command(text, rest, wake_words) if woken else ""), greeting)
+
+
+def _mid_story(decision: Decision, text: str, wake_words: Sequence[str]) -> Decision:
+    """Не обращение, а вейк во фразе есть — значит, он посреди длинной фразы (rob_box_project#6124): причина
+    :data:`WAKE_MID_STORY` вместо «нет вейка». Окна ответа и режим «наедине» уже разобрали фразу раньше."""
+    if isinstance(decision, NotAddressed) and decision.reason == NO_WAKE and has_wake_word(text, wake_words):
+        return NotAddressed(WAKE_MID_STORY)
+    return decision
 
 
 def _alone_phrase(reply: Decision, text: str, heard: Heard, backlog: Optional[Backlog],
