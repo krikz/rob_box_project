@@ -1,8 +1,8 @@
 """За каким предметом ехать (#6074): слово человека → класс детектора, и как далеко предмет без глубины.
 
 Модуль без ROS. Слово владельца 16.12.2026 17:14Z: «не только за мячом, за объектом в общем». Классы - предметы, за
-которыми робот умеет ехать (``rob_box_core.object_classes.FOLLOWABLE_CLASSES``): vision-hailo считает им точку по
-глубине OAK-D так же, как людям, и тул ``follow_object`` держит её, как ``follow_person`` держит человека.
+которыми робот умеет ехать (``rob_box_perception.observation_geometry.FOLLOWABLE_CLASSES``): vision-hailo считает им
+точку по глубине OAK-D так же, как людям, и тул ``follow_object`` держит её, как ``follow_person`` держит человека.
 
 Слово - в любом падеже («за мячом», «за мишкой»): сопоставление форм то же, что у точек маршрута
 (:func:`rob_box_mcp_tools.waypoint_names.resolve`).
@@ -33,7 +33,7 @@ class FollowObject(NamedTuple):
 
 
 #: Предметы слежения: класс COCO → имена по-русски и типичный размер (наибольшая сторона), м. Те же классы и в том же
-#: порядке, что ``FOLLOWABLE_CLASSES`` (сверяет тест #6074).
+#: порядке, что ``FOLLOWABLE_CLASSES`` детектора (сверяет tests/unit/perception/test_followable_classes_6074.py).
 OBJECTS: Dict[str, FollowObject] = {
     item.class_name: item
     for item in (

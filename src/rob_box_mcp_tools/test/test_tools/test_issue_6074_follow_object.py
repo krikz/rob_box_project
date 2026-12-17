@@ -4,7 +4,7 @@
 
 Контракт:
   1. Слово в любом падеже → класс детектора (``core.objects``); предметы - те же, что получают точку у детектора
-     (``FOLLOWABLE_CLASSES``). Не узнано - отказ ``unknown_object`` со списком слов.
+     (``observation_geometry.FOLLOWABLE_CLASSES``). Не узнано - отказ ``unknown_object`` со списком слов.
   2. За предметом - как за человеком (``follow_person``): та же цель Nav2 и машина слежения; в кадрах - только
      свой класс.
   3. Точка - глубина (``base``/``map`` наблюдения), без неё - видимый размер предмета.
@@ -20,7 +20,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from rob_box_core.object_classes import FOLLOWABLE_CLASSES
 from rob_box_dialog import knowledge as kn
 from rob_box_mcp_tools import map_pose as mp
 from rob_box_mcp_tools.core import action_outcome as ao
@@ -39,8 +38,9 @@ _OPTICAL = RigidTransform(translation=(0.0, 0.0, 0.5), rotation=(-0.5, 0.5, -0.5
 
 
 @pytest.mark.unit
-def test_objects_are_the_detector_followable_classes():
-    assert tuple(objects.OBJECTS) == FOLLOWABLE_CLASSES
+def test_objects_table_is_complete():
+    """Список классов сверяет с детектором tests/unit/perception/test_followable_classes_6074.py."""
+    assert len(objects.OBJECTS) == 16 and all(item.class_name == key for key, item in objects.OBJECTS.items())
     assert all(item.size_m > 0 and item.names and item.instrumental and item.accusative
                for item in objects.OBJECTS.values())
     assert objects.known_words()[0] == "мяч"
