@@ -84,12 +84,24 @@ class Archive:
     def close(self, result: Dict[str, Any]) -> None:
         if self._writer:
             self._writer.release()
+            self._writer = None
         (self.dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
 
     @property
     def video(self) -> Optional[str]:
+        if self._writer:
+            self._writer.release()
+            self._writer = None
         path = self.dir / "video.mp4"
-        return str(path) if path.exists() else None
+        return str(path) if path.exists() and path.stat().st_size > 0 else None
+
+
+def _decisive(run: ob.Observation) -> int:
+    """Номер решающей пачки: первая «да», иначе последняя; пачек нет - -1."""
+    for verdict in run.verdicts:
+        if verdict.answer == ob.ANSWER_YES:
+            return verdict.batch
+    return run.verdicts[-1].batch if run.verdicts else -1
 
 
 class ObserveRunner:
@@ -128,7 +140,7 @@ class ObserveRunner:
         ids = [str(i) for i in request.get("ids") or [] if i]
         best: Dict[int, bytes] = {}
         refusal = self._loop(run, ids, archive, best)
-        result = {"ok": refusal is None, "reason": refusal or "", **run.result()}
+        result = {"ok": refusal is None, "reason": refusal or "", **run.result(), "decisive_batch": _decisive(run)}
         self._attach_files(result, archive, best)
         return result
 
@@ -192,9 +204,54 @@ class ObserveRunner:
         key = int(round(at)) if at is not None else (max(best) if best else None)
         if key is not None and key in best:
             result["best_jpeg"] = archive.save("best.jpg", best[key])
-        archive.close(result)
+        result["id"] = archive.dir.name
+        mosaic = archive.dir / f"mosaic_{result.get('decisive_batch', -1)}.jpg"
+        result["mosaic"] = str(mosaic) if mosaic.exists() else None
         result["video"] = archive.video
         result["dir"] = str(archive.dir)
+        archive.close(result)
+
+
+#: Выдача ролика и мозаики по id наблюдения (сервис ``/perception/observe/clip``, слово vector2 17.12 20:13Z).
+CLIP_VIDEO = 0
+CLIP_MOSAIC = 1
+REASON_NO_CLIP = "no_clip"
+REASON_BAD_ID = "bad_id"
+
+
+def _clip_folder(root: str, observation_id: str) -> Optional[Path]:
+    """Папка наблюдения по id: только имя внутри архива и с итогом; иначе ``None``."""
+    name = (observation_id or "").strip()
+    if not name or "/" in name or "\\" in name or name.startswith("."):
+        return None
+    folder = Path(root) / name
+    return folder if (folder / "result.json").is_file() else None
+
+
+def _clip_file(folder: Path, result: Dict[str, Any], op: int) -> Optional[Tuple[str, Path]]:
+    """``(вид, файл)``: ролик по ``op=0``, если он есть, иначе решающая мозаика; ничего - ``None``."""
+    video = folder / "video.mp4"
+    if op == CLIP_VIDEO and video.is_file() and video.stat().st_size > 0:
+        return "video", video
+    mosaic = folder / Path(str(result.get("mosaic") or "")).name if result.get("mosaic") else None
+    if mosaic is not None and mosaic.is_file():
+        return "mosaic", mosaic
+    return None
+
+
+def clip_reply(root: str, observation_id: str, op: int) -> Tuple[bool, str, Dict[str, Any], bytes]:
+    """``(ok, причина, данные, байты)`` по id наблюдения: ``op=0`` - ролик (нет - мозаика), ``op=1`` - мозаика."""
+    folder = _clip_folder(root, observation_id)
+    if folder is None:
+        return False, REASON_BAD_ID, {}, b""
+    result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    found = _clip_file(folder, result, op)
+    if found is None:
+        return False, REASON_NO_CLIP, {}, b""
+    kind, path = found
+    data = path.read_bytes()
+    info = {key: result.get(key) for key in ("question", "answer", "evidence", "at_s")}
+    return True, "", {"kind": kind, "bytes": len(data), "id": folder.name, **info}, data
 
 
 def _size(path: Path) -> int:

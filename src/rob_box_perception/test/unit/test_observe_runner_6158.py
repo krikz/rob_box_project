@@ -82,6 +82,30 @@ def test_yes_in_the_second_batch_ends_the_watch_early(tmp_path):
     assert result["kinds"] == ["person"] and result["frames"] >= 20
     saved = json.loads((archive.dir / "result.json").read_text(encoding="utf-8"))
     assert saved["answer"] == "yes" and (archive.dir / "mosaic_0.jpg").exists() and result["best_jpeg"]
+    assert result["id"] == archive.dir.name and result["decisive_batch"] == 1
+    assert result["mosaic"].endswith("mosaic_1.jpg"), "решающая мозаика - пачка с «да»"
+
+
+@pytest.mark.unit
+def test_clip_gives_the_video_or_the_mosaic_by_id(tmp_path):
+    clock = _Clock()
+    runner = _runner(clock, [_answer("no", 3, "стоит")])
+    archive = orun.Archive(str(tmp_path), "Марио", 1_000.0)
+    result = runner.run({"question": "Курит ли?", "seconds": 12}, archive)
+    ok, reason, data, payload = orun.clip_reply(str(tmp_path), result["id"], orun.CLIP_MOSAIC)
+    assert ok and data["kind"] == "mosaic" and data["answer"] == "no" and payload[:2] == b"\xff\xd8"
+    ok, reason, data, payload = orun.clip_reply(str(tmp_path), result["id"], orun.CLIP_VIDEO)
+    assert ok and data["kind"] in ("video", "mosaic") and data["bytes"] == len(payload) > 0
+    (archive.dir / "video.mp4").unlink(missing_ok=True)
+    ok, reason, data, payload = orun.clip_reply(str(tmp_path), result["id"], orun.CLIP_VIDEO)
+    assert ok and data["kind"] == "mosaic", "нет ролика - мозаика"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad", ["", "../etc", "a/b", ".hidden", "нет_такого"])
+def test_clip_refuses_bad_ids(tmp_path, bad):
+    ok, reason, data, payload = orun.clip_reply(str(tmp_path), bad, orun.CLIP_VIDEO)
+    assert ok is False and reason == orun.REASON_BAD_ID and payload == b""
 
 
 @pytest.mark.unit
