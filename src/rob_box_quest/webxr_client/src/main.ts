@@ -36,6 +36,7 @@ import { createDesktopWalk, type WalkPose } from "./input/desktop_walk";
 import { bridgeHotkey } from "./input/bridge_hotkeys";
 import { createXrTeleop, pollXrInput } from "./input/xr_teleop";
 import { armedCue, playHaptic, refusalCue, type HapticCue } from "./input/xr_haptics";
+import { AUTOPILOT_NOTE, AUTOPILOT_TOAST, autopilotGoalLive, autopilotHandover } from "./input/nav_autopilot";
 import { DEFAULT_BINDINGS } from "./input/teleop_config";
 import { createVoiceCapture } from "./input/voice_capture";
 import { createXrBootstrap, type XrBootstrap } from "./xr_bootstrap";
@@ -661,6 +662,7 @@ export function bootstrap(opts: BootstrapOptions): {
     const client = mySessionId && questServerClientId(mySessionId);
     if (!action || disconnected || action !== operatorStop.action(client, currentClaim())) return;
     const command = operatorStop.command(client, currentClaim());
+    if (action === "acquire") cancelAutopilotGoal();
     if (command) sendCmd(command);
   }
 
@@ -705,8 +707,10 @@ export function bootstrap(opts: BootstrapOptions): {
         if (!state().connected) return;
         resetDesktop();
         if (currentClaim() === "my") releaseFloorAndDisarm();
-        else if (currentClaim() === "free" && !operatorStop.active)
+        else if (currentClaim() === "free" && !operatorStop.active) {
+          cancelAutopilotGoal();
           sendCmd({ cmd: "avatar_acquire_floor", kind: "teleop", ts_ms: Date.now() });
+        }
       },
       drive(linear, angular) {
         if (padHeld || !mayDrive(state())) return false;
@@ -2148,7 +2152,11 @@ export function bootstrap(opts: BootstrapOptions): {
           // обоим — picker'у и панели пресетов AV-28.
           handleVoiceEvent(event as JsonEvent);
           // #3151: nav_goal_ack / nav_goal_nack / nav_status / nav_cancel_ack.
-          if (bridge.nav.handleEvent(event)) return;
+          if (bridge.nav.handleEvent(event)) {
+            // #5761: цель ушла в Nav2, а руль у нас — замок руля глушил бы Nav2: руль отдаётся автопилоту.
+            handOverToAutopilot(event);
+            return;
+          }
           // Ответы на заявку и отпускание руля по стику (avatar_acquire_floor / avatar_release_floor). Состояние
           // руля приходит в STATE_UPDATE, ack ничего не добавляет; отказ показываем тостом. До #5844 оба ответа
           // рисовал пульт «РЕЖИМЫ» — его убрали.
@@ -2592,6 +2600,29 @@ export function bootstrap(opts: BootstrapOptions): {
 
   // Что плитка TELEOP показывала в прошлый раз: по переходу в ARM рука получает отклик (input/xr_haptics.ts).
   let shownArmHudState: ArmHudState = "disarmed";
+  // Цель, которую ведёт автопилот (#5761): её номер, пока она жива; null — автопилот не ведёт.
+  let autopilotSeq: number | null = null;
+
+  /** Цель ушла в Nav2, а руль у этого сеанса: отпустить руль, чтобы робот поехал (#5761, input/nav_autopilot.ts). */
+  function handOverToAutopilot(event: unknown): void {
+    const seq = autopilotHandover(event, bridge.nav.state(), {
+      armed,
+      requested: armRequestedAtMs !== null,
+      floorMine: currentClaim() === "my"
+    });
+    if (seq === null) return;
+    autopilotSeq = seq;
+    resetDesktop();
+    releaseFloorAndDisarm();
+    toast.show(AUTOPILOT_TOAST, { level: "info", autoHideMs: ARM_NOTE_MS });
+  }
+
+  /** Руль берут, пока автопилот ведёт цель: цель отменяется, иначе она проснётся, когда руль отпустят (#5761). */
+  function cancelAutopilotGoal(): void {
+    if (!autopilotGoalLive(autopilotSeq, bridge.nav.state())) return;
+    autopilotSeq = null;
+    bridge.nav.cancel();
+  }
 
   /**
    * Толчок контроллера той руки, что щёлкает стиком (#5550): о руле оператор узнаёт, не отрывая глаз от видео.
@@ -2605,12 +2636,13 @@ export function bootstrap(opts: BootstrapOptions): {
   /** Плитка TELEOP показывает взвод и руль как есть: DISARM / ЖДУ РУЛЬ / ARM. */
   function syncArmHud(): void {
     if (armNote && Date.now() >= armNoteUntilMs) armNote = "";
+    if (!autopilotGoalLive(autopilotSeq, bridge.nav.state())) autopilotSeq = null;
     const state = armHudState(armed || fsm.getState() === "armed", fsm.hasFloor());
     const cue = armedCue(shownArmHudState, state);
     shownArmHudState = state;
     if (cue !== null) hapticCue(cue);
     syncStopButton();
-    bridge.setArmState(state, operatorStop.active ? "СТОП" : armNote);
+    bridge.setArmState(state, operatorStop.active ? "СТОП" : autopilotSeq !== null ? AUTOPILOT_NOTE : armNote);
   }
 
   /**
@@ -2714,6 +2746,8 @@ export function bootstrap(opts: BootstrapOptions): {
         if (claim === "other") setFloorBlocked(true);
         explainArm(armBlockNote(claim, arbiterSilent));
       } else {
+        // Руль берут, пока автопилот ведёт цель, — цель отменяется (#5761).
+        cancelAutopilotGoal();
         if (decision.action === "acquire_then_arm") {
           // Заявка на свободный руль. hasFloor не поднимаем: twist ждёт подтверждения арбитра
           // (STATE_UPDATE), плитка до него показывает «ЖДУ РУЛЬ». require_teleop_floor не трогаем.

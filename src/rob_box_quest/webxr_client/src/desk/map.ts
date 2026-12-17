@@ -248,6 +248,8 @@ export function createMap(opts: CaptainBridgeOptions, input: DeskInput, open: ()
     nav: {
       toggleAim() { selected = null; open(); },
       cancel: () => cancel.click(),
+      // Состояние цели — автопилоту (#5761): цель ушла в Nav2, руль отдаётся; взять руль — отменить цель.
+      state: () => active.state(),
       handleEvent: (ev: unknown) => active.handleEvent(ev),
       ingestPathPayload: (data: Uint8Array) => active.ingestPathPayload(data),
       ingestLocalPath: local.ingestLocalPath,
