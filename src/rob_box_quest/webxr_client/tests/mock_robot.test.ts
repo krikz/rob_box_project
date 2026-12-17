@@ -377,7 +377,7 @@ describe("MockRobot over the real Connection", () => {
     await until(() => conn!.getState() === "connected");
     conn!.send({ cmd: "stop_emergency", ts_ms: Date.now(), source: "ui_button" });
     await until(() => robot!.isEmergency());
-    expect(robot!.mode()).toBe("emergency_stop");
+    expect(robot!.mode()).toBe("emergency");
     conn!.send({ cmd: "teleop_twist", ts_ms: Date.now(), linear: { x: 0.5, y: 0, z: 0 }, angular: { x: 0, y: 0, z: 0 }, deadman: true });
     await sleep(100);
     expect(robot!.state.v).toBe(0);

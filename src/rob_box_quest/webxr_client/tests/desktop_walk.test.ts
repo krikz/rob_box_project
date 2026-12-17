@@ -26,7 +26,7 @@ describe("desktop teleop keys", () => {
 
   it("WASD no longer drives the robot", () => {
     const fsm = new TeleopFSM();
-    const t = createDesktopTeleop({ fsm });
+    const t = createDesktopTeleop({ fsm, onEmergency: () => fsm.triggerEmergency("ui_button") });
     destroy = t.destroy;
     key("keydown", "Space");
     key("keydown", "KeyW");
@@ -40,7 +40,7 @@ describe("desktop teleop keys", () => {
 
   it("arrows drive only with Space (deadman) held", () => {
     const fsm = new TeleopFSM();
-    const t = createDesktopTeleop({ fsm });
+    const t = createDesktopTeleop({ fsm, onEmergency: () => fsm.triggerEmergency("ui_button") });
     destroy = t.destroy;
     key("keydown", "ArrowUp");
     expect(fsm.tick(1000, true)).toBeNull(); // без deadman — тишина
