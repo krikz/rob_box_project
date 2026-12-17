@@ -86,6 +86,19 @@ def test_batches_every_twelve_seconds_or_twelve_frames():
 
 
 @pytest.mark.unit
+def test_backlog_over_a_mosaic_is_spread_over_time_not_cut_to_the_tail():
+    """Модель думала 15 с: в пачке 12 из 15 вырезок - с первой по последнюю, без повторов (стенд 17.12 21:35Z)."""
+    run = ob.Observation("курит?", seconds=45.0)
+    for t in range(12, 27):
+        run.add(_sample(t))
+    batch = run.take_batch(27.0)
+    times = [s.t for s in batch]
+    assert len(times) == ob.BATCH_MAX and times[0] == 12.0 and times[-1] == 26.0
+    assert times == sorted(set(times)) and max(b - a for a, b in zip(times, times[1:])) <= 2.0
+    assert run.pending() == []
+
+
+@pytest.mark.unit
 def test_end_of_window_sends_the_rest_and_then_is_done():
     run = ob.Observation("курит?", seconds=20.0)
     for t in range(0, 15):

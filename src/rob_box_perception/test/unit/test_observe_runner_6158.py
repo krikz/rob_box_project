@@ -1,6 +1,7 @@
 """#6158 «понаблюдай»: ход наблюдения - шаги раз в секунду, пачки для модели, ранний выход, архив и отказы."""
 
 import json
+import time
 
 import pytest
 
@@ -12,16 +13,42 @@ pytest.importorskip("cv2")
 
 
 class _Clock:
-    """Часы наблюдения: ``sleep`` двигает время, кадры не ждут."""
+    """Часы наблюдения: ``sleep`` двигает время, кадры не ждут; ``ticks`` - что делать после шага времени."""
 
     def __init__(self):
         self.t = 0.0
+        self.ticks = []
 
     def now(self):
         return self.t
 
     def sleep(self, seconds):
         self.t += max(seconds, 0.001)
+        for tick in self.ticks:
+            tick()
+
+
+def _at_once(work):
+    """Модель отвечает мгновенно - в том же шаге, что и пачка."""
+    work()
+
+
+class _Thinking:
+    """Модель думает ``latency`` секунд по часам наблюдения: ответ готов на шаге после этого срока."""
+
+    def __init__(self, clock, latency):
+        self.clock = clock
+        self.latency = latency
+        self.queue = []
+        clock.ticks.append(self.tick)
+
+    def spawn(self, work):
+        self.queue.append((self.clock.t + self.latency, work))
+
+    def tick(self):
+        for item in [item for item in self.queue if item[0] <= self.clock.t + 1e-9]:
+            self.queue.remove(item)
+            item[1]()
 
 
 class _Budget:
@@ -45,7 +72,7 @@ def _person():
     return [{"class_name": "person", "bbox": (640.0, 360.0, 200.0, 500.0), "candidate_id": ""}]
 
 
-def _runner(clock, answers, frame=_frame, budget=None, observations=None):
+def _runner(clock, answers, frame=_frame, budget=None, observations=None, spawn=_at_once):
     asked = []
 
     def describe(jpeg, prompt, schema):
@@ -61,9 +88,16 @@ def _runner(clock, answers, frame=_frame, budget=None, observations=None):
         sleep=clock.sleep,
         wall=lambda: 1_000.0,
         log=lambda line: None,
+        spawn=spawn,
     )
     runner.asked = asked
     return runner
+
+
+def _marks(prompt):
+    """Метки плиток из подсказки модели - секунды, что ушли в пачку."""
+    inside = prompt.split("секунда наблюдения (", 1)[1].split(")", 1)[0]
+    return [int(mark) for mark in inside.split(", ")]
 
 
 def _answer(answer, frame=-1, evidence=""):
@@ -84,6 +118,67 @@ def test_yes_in_the_second_batch_ends_the_watch_early(tmp_path):
     assert saved["answer"] == "yes" and (archive.dir / "mosaic_0.jpg").exists() and result["best_jpeg"]
     assert result["id"] == archive.dir.name and result["decisive_batch"] == 1
     assert result["mosaic"].endswith("mosaic_1.jpg"), "решающая мозаика - пачка с «да»"
+
+
+@pytest.mark.unit
+def test_frames_keep_coming_while_the_model_thinks():
+    """Стенд 17.12 21:35Z: модель думает 12 с - шаги всё это время идут, ни одна секунда окна не выпадает."""
+    clock = _Clock()
+    thinking = _Thinking(clock, latency=12.0)
+    runner = _runner(clock, [_answer("no", -1, "держит гаечный ключ")], spawn=thinking.spawn)
+    result = runner.run({"question": "Курит ли человек?", "seconds": 45}, None)
+    assert result["ok"] is True and result["answer"] == "no"
+    assert result["frames"] == 45, "вырезка каждую секунду, и пока модель думает"
+    sent = sorted(mark for _, prompt in runner.asked for mark in _marks(prompt))
+    assert sent == list(range(45)), "каждая секунда окна ушла модели ровно раз"
+    assert result["batches"] == len(runner.asked) == 4
+    assert clock.t <= 45 + orun.FINISH_SLACK_S
+
+
+@pytest.mark.unit
+def test_smoke_during_the_first_call_is_caught_by_the_second_batch():
+    """Перекур на 14-20 с, пока модель думает над первой пачкой: раньше эти секунды выпадали - «нет» вместо «да»."""
+    clock = _Clock()
+    thinking = _Thinking(clock, latency=12.0)
+
+    def describe(jpeg, prompt, schema):
+        marks = _marks(prompt)
+        smoking = [mark for mark in marks if 14 <= mark <= 20]
+        if smoking:
+            return _answer("yes", smoking[0], "подносит сигарету ко рту, дым")
+        return _answer("no", marks[0], "держит гаечный ключ")
+
+    runner = orun.ObserveRunner(
+        frame=_frame, observations=lambda s: _person(), describe=describe, budget=_Budget(),
+        clock=clock.now, sleep=clock.sleep, wall=lambda: 0.0, log=lambda line: None, spawn=thinking.spawn,
+    )
+    result = runner.run({"question": "Курит ли человек?", "seconds": 45}, None)
+    assert result["answer"] == "yes" and result["at_s"] == 14.0 and result["batches"] == 2
+    assert clock.t < 45.0, "«да» - конец наблюдения, окно не дожидаемся"
+
+
+@pytest.mark.unit
+def test_a_silent_model_is_dropped_and_the_tail_is_bounded():
+    clock = _Clock()
+    thinking = _Thinking(clock, latency=1_000.0)
+    runner = _runner(clock, [_answer("yes", 3, "курит")], spawn=thinking.spawn)
+    result = runner.run({"question": "курит?", "seconds": 45}, None)
+    assert result["ok"] is True and result["answer"] == "unclear", "молчание модели - не «да»"
+    assert result["batches"] >= 1 and runner.asked == [], "ответ после срока не считается"
+    assert clock.t <= 45 + orun.FINISH_SLACK_S + 1.0, "тул MCP ждёт окно + 40 с"
+
+
+@pytest.mark.unit
+def test_answer_from_a_real_thread_is_picked_up():
+    clock = _Clock()
+    clock.ticks.append(lambda: time.sleep(0.002))
+    runner = orun.ObserveRunner(
+        frame=_frame, observations=lambda s: _person(),
+        describe=lambda jpeg, prompt, schema: _answer("yes", 5, "курит"),
+        budget=_Budget(), clock=clock.now, sleep=clock.sleep, wall=lambda: 0.0, log=lambda line: None,
+    )
+    result = runner.run({"question": "курит?", "seconds": 45}, None)
+    assert result["answer"] == "yes" and result["at_s"] == 5.0 and result["batches"] == 1
 
 
 @pytest.mark.unit
@@ -160,7 +255,7 @@ def test_model_failure_is_an_unclear_batch_not_a_crash():
 
     runner = orun.ObserveRunner(
         frame=_frame, observations=lambda s: _person(), describe=broken, budget=_Budget(),
-        clock=clock.now, sleep=clock.sleep, wall=lambda: 0.0, log=lambda line: None,
+        clock=clock.now, sleep=clock.sleep, wall=lambda: 0.0, log=lambda line: None, spawn=_at_once,
     )
     result = runner.run({"question": "курит?", "seconds": 12}, None)
     assert result["ok"] is True and result["answer"] == "unclear" and result["batches"] >= 1
