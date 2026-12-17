@@ -57,6 +57,11 @@
     ts_ms: number;
     source?: "controller_b" | "ui_button" | "client_lost";
   }
+  export interface ResetEmergencyCmd {
+    cmd: "reset_emergency";
+    ts_ms: number;
+    stop_id: string;
+  }
   export interface VoicePttStartCmd {
     cmd: "voice_ptt_start";
     ts_ms: number;
@@ -236,6 +241,13 @@
   }
 
 // JSON_EVENT — server → client (meta-quest-api.md §6)
+  export interface EmergencyLockEvent {
+    type: "emergency_lock";
+    active: boolean;
+    stop_id: string;
+    owner: string;
+    reason?: string;
+  }
   export interface SubscribeAckEvent {
     type: "subscribe_ack";
     topic: string;
@@ -449,16 +461,16 @@
   }
 
 /** Discriminated union — every JSON_CMD the server accepts. */
-export type JsonCmdGenerated = PingCmd | StreamListCmd | StreamSelectCmd | TeleopTwistCmd | TeleopHeartbeatCmd | StopEmergencyCmd | VoicePttStartCmd | VoicePttStopCmd | VoiceModeCmd | VoiceListenStartCmd | VoiceListenStopCmd | SupervisorSetModeCmd | SupervisorAcquireFloorCmd | SupervisorReleaseFloorCmd | SupervisorGetStateCmd | ListVoicesCmd | SetVoiceCmd | VoicePipelineCmd | PreviewVoiceCmd | AvatarSetModeCmd | AvatarAcquireFloorCmd | AvatarReleaseFloorCmd | SetPanelTopicCmd | UiButtonCmd | AdminLogsCmd | AdminLogsStopCmd | NavGoalCmd | NavCancelCmd | ClientReportCmd | ClientJournalCmd | FaceListCmd | FacePhotoCmd | FaceMergeCmd;
+export type JsonCmdGenerated = PingCmd | StreamListCmd | StreamSelectCmd | TeleopTwistCmd | TeleopHeartbeatCmd | StopEmergencyCmd | ResetEmergencyCmd | VoicePttStartCmd | VoicePttStopCmd | VoiceModeCmd | VoiceListenStartCmd | VoiceListenStopCmd | SupervisorSetModeCmd | SupervisorAcquireFloorCmd | SupervisorReleaseFloorCmd | SupervisorGetStateCmd | ListVoicesCmd | SetVoiceCmd | VoicePipelineCmd | PreviewVoiceCmd | AvatarSetModeCmd | AvatarAcquireFloorCmd | AvatarReleaseFloorCmd | SetPanelTopicCmd | UiButtonCmd | AdminLogsCmd | AdminLogsStopCmd | NavGoalCmd | NavCancelCmd | ClientReportCmd | ClientJournalCmd | FaceListCmd | FacePhotoCmd | FaceMergeCmd;
 
 /** Discriminated union — every JSON_EVENT the server emits. */
-export type JsonEventGenerated = SubscribeAckEvent | SubscribeNackEvent | HeartbeatEvent | PingEvent | PongEvent | StreamListEvent | StreamSelectAckEvent | VoiceStateEvent | VoiceModeAckEvent | VoiceListenAckEvent | FaceListEvent | FacePhotoEvent | FaceMergeEvent | VoiceListEvent | VoiceSetAckEvent | VoiceSetNackEvent | VoicePipelineAckEvent | VoicePipelineNackEvent | PreviewVoiceAudioEvent | PreviewVoiceDoneEvent | PreviewVoiceErrorEvent | SupervisorStateEvent | SafetyStopEvent | RobotAlertEvent | FloorLostEvent | ArbiterSilentEvent | AdminLogsChunkEvent | AdminLogsEndEvent | NavGoalAckEvent | NavGoalNackEvent | NavStatusEvent | NavCancelAckEvent;
+export type JsonEventGenerated = EmergencyLockEvent | SubscribeAckEvent | SubscribeNackEvent | HeartbeatEvent | PingEvent | PongEvent | StreamListEvent | StreamSelectAckEvent | VoiceStateEvent | VoiceModeAckEvent | VoiceListenAckEvent | FaceListEvent | FacePhotoEvent | FaceMergeEvent | VoiceListEvent | VoiceSetAckEvent | VoiceSetNackEvent | VoicePipelineAckEvent | VoicePipelineNackEvent | PreviewVoiceAudioEvent | PreviewVoiceDoneEvent | PreviewVoiceErrorEvent | SupervisorStateEvent | SafetyStopEvent | RobotAlertEvent | FloorLostEvent | ArbiterSilentEvent | AdminLogsChunkEvent | AdminLogsEndEvent | NavGoalAckEvent | NavGoalNackEvent | NavStatusEvent | NavCancelAckEvent;
 
 /** All ``cmd`` discriminant values the server knows. */
-export type CommandName = "ping" | "stream_list" | "stream_select" | "teleop_twist" | "teleop_heartbeat" | "stop_emergency" | "voice_ptt_start" | "voice_ptt_stop" | "voice_mode" | "voice_listen_start" | "voice_listen_stop" | "supervisor_set_mode" | "supervisor_acquire_floor" | "supervisor_release_floor" | "supervisor_get_state" | "list_voices" | "set_voice" | "voice_pipeline" | "preview_voice" | "avatar_set_mode" | "avatar_acquire_floor" | "avatar_release_floor" | "set_panel_topic" | "ui_button" | "admin_logs" | "admin_logs_stop" | "nav_goal" | "nav_cancel" | "client_report" | "client_journal" | "face_list" | "face_photo" | "face_merge";
+export type CommandName = "ping" | "stream_list" | "stream_select" | "teleop_twist" | "teleop_heartbeat" | "stop_emergency" | "reset_emergency" | "voice_ptt_start" | "voice_ptt_stop" | "voice_mode" | "voice_listen_start" | "voice_listen_stop" | "supervisor_set_mode" | "supervisor_acquire_floor" | "supervisor_release_floor" | "supervisor_get_state" | "list_voices" | "set_voice" | "voice_pipeline" | "preview_voice" | "avatar_set_mode" | "avatar_acquire_floor" | "avatar_release_floor" | "set_panel_topic" | "ui_button" | "admin_logs" | "admin_logs_stop" | "nav_goal" | "nav_cancel" | "client_report" | "client_journal" | "face_list" | "face_photo" | "face_merge";
 
 /** All ``type`` discriminant values the server emits. */
-export type EventName = "subscribe_ack" | "subscribe_nack" | "heartbeat" | "ping" | "pong" | "stream_list" | "stream_select_ack" | "voice_state" | "voice_mode_ack" | "voice_listen_ack" | "face_list" | "face_photo" | "face_merge" | "voice_list" | "voice_set_ack" | "voice_set_nack" | "voice_pipeline_ack" | "voice_pipeline_nack" | "preview_voice_audio" | "preview_voice_done" | "preview_voice_error" | "supervisor_state" | "safety_stop" | "robot_alert" | "floor_lost" | "arbiter_silent" | "admin_logs_chunk" | "admin_logs_end" | "nav_goal_ack" | "nav_goal_nack" | "nav_status" | "nav_cancel_ack";
+export type EventName = "emergency_lock" | "subscribe_ack" | "subscribe_nack" | "heartbeat" | "ping" | "pong" | "stream_list" | "stream_select_ack" | "voice_state" | "voice_mode_ack" | "voice_listen_ack" | "face_list" | "face_photo" | "face_merge" | "voice_list" | "voice_set_ack" | "voice_set_nack" | "voice_pipeline_ack" | "voice_pipeline_nack" | "preview_voice_audio" | "preview_voice_done" | "preview_voice_error" | "supervisor_state" | "safety_stop" | "robot_alert" | "floor_lost" | "arbiter_silent" | "admin_logs_chunk" | "admin_logs_end" | "nav_goal_ack" | "nav_goal_nack" | "nav_status" | "nav_cancel_ack";
 
 // Catalog tuples — single source of truth for whitelists.
   export const MODES = ["off", "telegram_active", "avatar_present", "mixed", "teleop_only", "voice_only"] as const;

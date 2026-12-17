@@ -7,7 +7,6 @@ import { Connection } from "../src/wire/connection";
 import {
   createMockWebSocketCtor,
   MockRobot,
-  SIM_EMERGENCY_HOLD_MS,
   SIM_VOICES,
   type MockRobotOptions
 } from "../src/dev/mock_robot";
@@ -372,8 +371,9 @@ describe("MockRobot over the real Connection", () => {
     expect(Math.abs(robot!.state.v)).toBeLessThan(0.01);
   });
 
-  it("stop_emergency latches for the sim hold time and ignores twists", async () => {
-    connect();
+  it("stop_emergency stays locked until a current button press, even across a new HELLO", async () => {
+    let now = Date.now();
+    const h = connect("000000", null, { now: () => now });
     await until(() => conn!.getState() === "connected");
     conn!.send({ cmd: "stop_emergency", ts_ms: Date.now(), source: "ui_button" });
     await until(() => robot!.isEmergency());
@@ -381,7 +381,28 @@ describe("MockRobot over the real Connection", () => {
     conn!.send({ cmd: "teleop_twist", ts_ms: Date.now(), linear: { x: 0.5, y: 0, z: 0 }, angular: { x: 0, y: 0, z: 0 }, deadman: true });
     await sleep(100);
     expect(robot!.state.v).toBe(0);
-    expect(SIM_EMERGENCY_HOLD_MS).toBeGreaterThan(1000);
+    now += 60_000;
+    expect(robot!.isEmergency()).toBe(true);
+    const lock = h.events.find((event) => event.type === "emergency_lock");
+    expect(lock?.stop_id).toBeTruthy();
+    const other = new Connection({
+      url: "sim://viewer", clientVersion: "test", pin: "000000", autoReconnect: false,
+      WebSocketCtor: createMockWebSocketCtor(robot!)
+    }, {});
+    other.connect();
+    try {
+      await until(() => other.getState() === "connected");
+      expect(robot!.isEmergency()).toBe(true);
+      const stop_id = String(lock!.stop_id);
+      conn!.send({ cmd: "reset_emergency", stop_id: "old", ts_ms: now });
+      await sleep(50);
+      expect(robot!.isEmergency()).toBe(true);
+      conn!.send({ cmd: "reset_emergency", stop_id, ts_ms: now });
+      await until(() => !robot!.isEmergency());
+      expect(robot!.state.cmdV).toBe(0);
+    } finally {
+      other.close();
+    }
   });
 
   it("costmap_local: окно вокруг робота в кадре odom с позой в нём (issue #5660)", async () => {

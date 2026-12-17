@@ -155,6 +155,24 @@ body {
 
 /* ---------- Help toggle button (HUD) ---------- */
 
+#stop-action {
+  position: absolute;
+  top: 16px;
+  right: 190px;
+  padding: 6px 12px;
+  min-height: 36px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  font: bold 15px system-ui, sans-serif;
+  color: var(--warn);
+  background: #101419;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+/* Захват руля и снятие стопа требуют двух кликов по разным местам. */
+#stop-action[data-action="acquire"] { top: 62px; }
+
 #emergency-stop {
   position: absolute;
   top: 16px;

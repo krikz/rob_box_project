@@ -29,6 +29,7 @@ import { parseRobotStatus, type RobotStatus } from "./scene/status_hud";
 import { serviceMissing } from "./scene/status_cells";
 import { createAlertToast, alertText } from "./scene/alert_toast";
 import { TeleopFSM } from "./input/teleop_fsm";
+import { EmergencyLock, type StopAction } from "./state/emergency_lock";
 import { createDesktopTeleop } from "./input/desktop_teleop";
 import { createDesktopWalk, type WalkPose } from "./input/desktop_walk";
 import { bridgeHotkey } from "./input/bridge_hotkeys";
@@ -498,6 +499,7 @@ export function bootstrap(opts: BootstrapOptions): {
     // по действию оператора, к тому времени bootstrap уже прошёл.
     onNavCommand: (cmd) => sendCmd(cmd),
     onEmergencyStop: () => emergencyStop("ui_button"),
+    onStopAction: pressStopAction,
     onNavNotify: (text, level) => toast.show(text, { level, autoHideMs: 4000 }),
     // Клик по панели голосового пайплайна (W6-2 / спека §3.6).
     onPipelineAction: (action) => {
@@ -568,9 +570,10 @@ export function bootstrap(opts: BootstrapOptions): {
 
   const fsm = new TeleopFSM();
   const xr: XrBootstrap = createXrBootstrap();
+  let operatorStop = new EmergencyLock();
   const desktopTeleop = createDesktopTeleop({
     fsm,
-    canDrive: () => !xr.isActive() && !help.isVisible && !document.hidden && !disconnected && fsm.hasFloor(),
+    canDrive: () => !operatorStop.active && !xr.isActive() && !help.isVisible && !document.hidden && !disconnected && fsm.hasFloor(),
     onEmergency: () => emergencyStop("ui_button"),
     onRelease: () => disarmLocally(null)
   });
@@ -584,6 +587,38 @@ export function bootstrap(opts: BootstrapOptions): {
     stopButton.blur();
   };
   opts.helpToggle?.before(stopButton);
+  const unlockButton = document.createElement("button");
+  unlockButton.id = "stop-action";
+  unlockButton.type = "button";
+  unlockButton.hidden = true;
+  stopButton.before(unlockButton);
+  unlockButton.onclick = () => {
+    pressStopAction(shownStopAction);
+    unlockButton.blur();
+  };
+  let shownStopAction: StopAction | null = null;
+
+  function currentClaim() {
+    return teleopFloorClaim(teleopFloorHeldBy, mySessionId, teleopFloorKnown);
+  }
+
+  function pressStopAction(action: StopAction | null): void {
+    const client = mySessionId && questServerClientId(mySessionId);
+    if (!action || disconnected || action !== operatorStop.action(client, currentClaim())) return;
+    const command = operatorStop.command(client, currentClaim());
+    if (command) sendCmd(command);
+  }
+
+  function syncStopButton(): void {
+    const client = mySessionId && questServerClientId(mySessionId);
+    const action = disconnected ? null : operatorStop.action(client, currentClaim());
+    if (action === shownStopAction) return;
+    shownStopAction = action;
+    unlockButton.hidden = !action;
+    unlockButton.dataset.action = action ?? "";
+    unlockButton.textContent = action === "reset" ? "Снять стоп" : "Взять руль";
+    bridge.setStopAction(action);
+  }
 
   const resetDesktop = (): void => desktopTeleop.reset();
   window.addEventListener("pagehide", resetDesktop);
@@ -1848,6 +1883,7 @@ export function bootstrap(opts: BootstrapOptions): {
           // #6037: рамки детекций включены — подписка на кадры детектора заново (сокет новый); в ожидании — нет.
           if (bridge.detections.enabled() && !subs.isStandby()) subscribeDetections();
           // AV-19: session_id — uuid; держатель floor — ``quest:<uuid>``.
+          operatorStop = new EmergencyLock(); // сервер сразу после WELCOME присылает действующий стоп
           mySessionId = sessionId;
           supervisorMyClientId = questServerClientId(sessionId);
           if (welcomeArbiterSilent) {
@@ -1964,6 +2000,12 @@ export function bootstrap(opts: BootstrapOptions): {
           else explainArm(note);
         },
         onJsonEvent: (event) => {
+          if (operatorStop.receive(event)) {
+            // Ни после входа другого зрителя, ни после снятия стопа не оживлять старую позу стика.
+            resetDesktop();
+            disarmLocally(null);
+            return;
+          }
           // AV-27: voice_list / voice_set_ack / voice_set_nack /
           // preview_voice_audio / _done / _error → TTS picker.
           // Диспетчер сам игнорирует чужие типы, поэтому зовём его
@@ -2420,7 +2462,8 @@ export function bootstrap(opts: BootstrapOptions): {
     const cue = armedCue(shownArmHudState, state);
     shownArmHudState = state;
     if (cue !== null) hapticCue(cue);
-    bridge.setArmState(state, armNote);
+    syncStopButton();
+    bridge.setArmState(state, operatorStop.active ? "СТОП" : armNote);
   }
 
   /**
@@ -2512,7 +2555,7 @@ export function bootstrap(opts: BootstrapOptions): {
     const armClick = xrTeleopHandle.armEdge(armPress);
     if (emergency && !xrEmergencyWasPressed) emergencyStop("controller_b");
     xrEmergencyWasPressed = emergency;
-    if (armClick && !emergency && !disconnected) {
+    if (armClick && !emergency && !disconnected && !operatorStop.active) {
       const claim = teleopFloorClaim(teleopFloorHeldBy, mySessionId, teleopFloorKnown);
       const decision = armStickDecision(claim, fsm.hasFloor());
       if (armed) {
@@ -2709,6 +2752,7 @@ export function bootstrap(opts: BootstrapOptions): {
     shaderPrograms: () => bridge.shaderPrograms(),
     dispose(): void {
       stopRender();
+      unlockButton.remove();
       stopButton.remove();
       window.removeEventListener("pagehide", resetDesktop);
       desktopTeleop.destroy();

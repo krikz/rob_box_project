@@ -304,6 +304,7 @@ payload. Он не является частью текущего wire-прот�
 | `teleop_twist` | implemented | Phase 1 | публикует `cmd_vel_quest` при доступном floor |
 | `teleop_heartbeat` | implemented | Phase 1 / AV-19 | relay в `/teleop_heartbeat` |
 | `stop_emergency` | implemented | Phase 1 | аварийная остановка вне floor-gate |
+| `reset_emergency` | implemented | #5812 | явное снятие ручной блокировки для текущего stop_id |
 | `voice_ptt_start` / `voice_ptt_stop` | implemented | Phase 2.1+ | voice floor и audio routing |
 | `voice_mode` | implemented | Phase 2.1+ | `voice_mode_ack` |
 | `voice_listen_start` / `voice_listen_stop` | implemented | Phase 2.1+ / ADR-0071 | `voice_listen_ack` |
@@ -537,8 +538,21 @@ seq, total}` + `BINARY_FRAME`. Финал — `preview_voice_done` или
 }
 ```
 
-Публикует в `/safety/emergency_stop`. `source=client_lost` отправляется
-сервером автоматически через Wi-Fi watchdog (§3.3 ADR-0027).
+Узел консоли публикует нулевую скорость в `cmd_vel_emergency` и отменяет цель Nav2.
+Стоп от кнопки переживает повторный вход. Сервер хранит его в памяти процесса.
+
+При ручном стопе и при снятии сервер рассылает `JSON_EVENT` с полями `type="emergency_lock"`,
+`active`, `owner` и `stop_id`. Вошедшему во время блокировки он сразу после WELCOME отправляет текущее
+состояние. `owner` — серверный идентификатор сеанса первого нажатия. При повторном стопе `stop_id`
+меняется, владелец сохраняется. Снятие обнуляет скорость и очищает обе строки.
+
+```json
+{"cmd":"reset_emergency","ts_ms":1234567890,"stop_id":"идентификатор из последнего emergency_lock"}
+```
+
+Снять блокировку может владелец стопа или текущий держатель руля. Идентификатор клиента из тела
+команды не используется. При отказе только отправитель получает состояние с `reason="forbidden"`
+или `reason="stale"` (стоп сменился или уже снят). Запрос не захватывает свободный руль.
 
 ```json
 {
@@ -568,7 +582,7 @@ Phase 2 (R10). Сервер отвечает `JSON_EVENT{type: "stream_list", it
 - Гейт — тот же, что у `teleop_twist`: при `require_teleop_floor=true`
   цель принимается только от держателя `teleop_floor`
   (`nav_goal_nack{reason:"floor_held"}`); плюс emergency lock после
-  `stop_emergency` / watchdog (`emergency_active`) до нового HELLO.
+  `stop_emergency` до явного снятия, после срабатывания сторожа — до нового HELLO (`emergency_active`).
 - Сервер → Nav2 action `navigate_to_pose` (`nav2_msgs/NavigateToPose`,
   bt_navigator). Не `/goal_pose`: у топика нет ни ответа «принял/отверг»,
   ни feedback, ни отмены. Нет action-сервера / `nav2_msgs` в образе →
