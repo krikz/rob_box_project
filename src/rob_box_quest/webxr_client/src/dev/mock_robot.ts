@@ -114,6 +114,8 @@ export interface MockRobotOptions {
   now?: () => number;
   /** Рендер камер; `null` — видеокадров нет (jsdom). */
   cameraRenderer?: CameraRenderer | null;
+  /** На пульте цвет и глубина с одинаковым штампом снимаются в одной позе. */
+  alignDepth?: boolean;
   /** Если задан — HELLO с другим PIN получает AUTH_FAIL. По умолчанию любой. */
   pin?: string | null;
   /** Задержка доставки кадров в одну сторону, мс (для правдоподобного RTT). */
@@ -343,6 +345,8 @@ export class MockRobot {
   readonly latencyMs: number;
   readonly now: () => number;
   cameraRenderer: CameraRenderer | null;
+  private readonly alignDepth: boolean;
+  private exposure?: { stampS: number; pose: SimRobotState };
   /**
    * Имя сборки клиента, которую «отдаёт консоль» (#5721). Поле можно менять на ходу: следующий WELCOME назовёт
    * новое — так симулятор показывает замену консоли при открытой странице.
@@ -412,6 +416,7 @@ export class MockRobot {
     this.pin = opts.pin ?? null;
     this.latencyMs = opts.latencyMs ?? 0;
     this.cameraRenderer = opts.cameraRenderer ?? null;
+    this.alignDepth = !!opts.alignDepth;
     this.clientBuild = opts.clientBuild ?? null;
     this.supervisorService = opts.supervisorService ?? "ok";
     this.floorFree = this.supervisorService === "missing";
@@ -449,6 +454,13 @@ export class MockRobot {
     return [...this.streams.keys()];
   }
 
+  // Подписки работают с разным сдвигом. Оба датчика берут снимок первого из них в этом такте.
+  cameraPose(stampS: number): SimRobotState {
+    if (!this.alignDepth) return this.state;
+    if (this.exposure?.stampS !== stampS) this.exposure = { stampS, pose: { ...this.state } };
+    return this.exposure.pose;
+  }
+
   // ── жизненный цикл ──
   start(): void {
     if (this.timer) return;
@@ -457,6 +469,7 @@ export class MockRobot {
   }
 
   stop(): void {
+    this.exposure = undefined;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
@@ -979,7 +992,7 @@ function cameraStream(topicId: number, source: string, description: string, lagM
       return robot
         .cameraRenderer({
           world: robot.world,
-          robot: robot.state,
+          robot: kind === "ceiling" ? robot.state : robot.cameraPose(stampS),
           topic: sub.topic,
           kind,
           nowMs,

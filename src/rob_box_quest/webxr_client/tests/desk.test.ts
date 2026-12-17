@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { DEFAULT_STREAMS, MockRobot } from "../src/dev/mock_robot";
 import { simCameraLayout } from "../src/dev/sim_camera";
 import { stampJpeg } from "../src/state/frame_stamp";
 import { createDesk } from "../src/desk";
@@ -66,6 +67,32 @@ describe("одностраничное представление", () => {
     });
     return { desk, state, drive, release, onNavCommand, drawImage: context.drawImage };
   }
+
+  it("samples both desk sensors at the same pose even when the robot is turning", async () => {
+    let now = 1001;
+    const poses: number[] = [];
+    const robot = new MockRobot({
+      now: () => now, alignDepth: true,
+      cameraRenderer: async frame => { poses.push(frame.robot.yaw); return null; }
+    });
+    function capture(topic: string) {
+      return DEFAULT_STREAMS[topic].produce!(robot, {
+        topic, streamId: 1, quality: "med", request: {}, maxHz: null, maxWidth: null,
+        nextDueMs: 0, busy: false, memo: {}
+      });
+    }
+    robot.state.yaw = 0.1;
+    await capture("camera_rear");
+    now += 60;
+    robot.state.yaw = 0.16;
+    await capture("camera_oak_depth");
+    now += 50;
+    await capture("camera_oak_depth");
+    robot.state.yaw = 0.21;
+    await capture("camera_rear");
+    expect(poses).toEqual([0.1, 0.1, 0.16, 0.16]);
+    expect(robot.state.yaw).toBe(0.21);
+  });
 
   it("aligns simulated depth with the main camera without a second clock or robot status", () => {
     const color = simCameraLayout("color", true);
