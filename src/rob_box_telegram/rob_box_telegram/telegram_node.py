@@ -197,7 +197,7 @@ async def _dispatch(
     elif kind == PHOTO_KIND:
         await sender.send_person_photo(chat_id, text, fetch)
     elif kind == observe_video.VIDEO_KIND:  # #6158: ролик наблюдения - байты у узла наблюдения на Vision
-        await sender.send_observation_video(chat_id, text, clip_fetch)
+        await observe_video.deliver(sender, chat_id, text, clip_fetch)
     elif ref:
         await sender.deliver(chat_id, text, role, ref)
     else:

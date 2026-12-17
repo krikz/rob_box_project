@@ -60,7 +60,7 @@ class Owner:
 
 
 def _send(bot, owner, payload):
-    asyncio.run(ChatSender(bot, rich=False).send_observation_video(7, payload, owner))
+    asyncio.run(observe_video.deliver(ChatSender(bot, rich=False), 7, payload, owner))
 
 
 def _payload(caption="Курит ли человек? - нет"):
@@ -129,7 +129,7 @@ def test_failed_send_video_says_it_did_not_go(monkeypatch):
         return None
 
     monkeypatch.setattr(asyncio, "sleep", no_wait)
-    asyncio.run(sender.send_observation_video(7, _payload(), Owner((True, "", "video", b"mp4"))))
+    asyncio.run(observe_video.deliver(sender, 7, _payload(), Owner((True, "", "video", b"mp4"))))
 
     assert bot.videos == [] and bot.messages[-1] == {"chat_id": 7, "text": observe_video.SEND_FAILED}
 

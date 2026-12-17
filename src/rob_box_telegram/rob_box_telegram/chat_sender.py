@@ -36,7 +36,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from . import chat_refs, chat_render, observe_video, person_photo
+from . import chat_refs, chat_render, person_photo
 
 _LOG = logging.getLogger(__name__)
 
@@ -281,32 +281,6 @@ class ChatSender:
             await self._say_plain(chat_id, person_photo.failed_phrase())
             return
         await self._say_plain(chat_id, person_photo.sent_phrase(parsed[1]))
-
-    async def send_observation_video(self, chat_id: int, payload: str, fetch: Any) -> None:
-        """Ролик наблюдения в чат (#6158, ``DialogOutput.kind=video``): индикатор хода снят, байты берёт ``fetch`` у
-        узла наблюдения на Vision. Ролика нет - мозаика снимком; отказ узла - честная строка с его причиной."""
-        await self._end(chat_id)
-        parsed = observe_video.parse_payload(payload)
-        if parsed is None:
-            ok, reason, kind, data = False, "bad_id", "", b""
-        else:
-            ok, reason, kind, data = await asyncio.to_thread(fetch, parsed[0], observe_video.OP_CLIP)
-        if not (ok and data):
-            self._log.warning("ролик наблюдения не отправлен chat=%s: %s", chat_id, reason or "пустой ответ")
-            await self._say_plain(chat_id, observe_video.refusal(reason))
-            return
-        caption = parsed[1] or None
-        if kind == observe_video.KIND_VIDEO:
-            name, send = "send_video", lambda: self.bot.send_video(
-                chat_id=chat_id, video=data, caption=caption, supports_streaming=True
-            )
-        else:
-            name, send = "send_photo(мозаика)", lambda: self.bot.send_photo(chat_id=chat_id, photo=data, caption=caption)
-        try:
-            await self._retry(name, send)
-        except Exception as exc:  # noqa: BLE001 - отказ Bot API не «отправил»
-            self._log.warning("%s chat=%s не ушёл: %r", name, chat_id, exc)
-            await self._say_plain(chat_id, observe_video.SEND_FAILED)
 
     async def close(self) -> None:
         for chat_id in list(self._turns):

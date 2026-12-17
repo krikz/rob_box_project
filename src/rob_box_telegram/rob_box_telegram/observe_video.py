@@ -8,6 +8,7 @@ Id приходит в ``DialogOutput(kind=video)`` текстом JSON ``{"id",
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import threading
@@ -58,6 +59,42 @@ def parse_payload(text: str) -> Optional[Tuple[str, str]]:
 
 def refusal(reason: str) -> str:
     return REFUSALS.get(reason, REFUSAL_DEFAULT)
+
+
+async def deliver(sender: Any, chat_id: int, payload: str, fetch: Fetch) -> None:
+    """Ролик наблюдения в чат через отправщик чата (``ChatSender``): индикатор хода снят, байты берёт ``fetch`` у узла
+    наблюдения на Vision. Ролика нет - мозаика снимком; отказ узла - честная строка с его причиной.
+
+    Отдельной функцией, а не методом ``ChatSender``: класс у предела размера (ADR-0145).
+    """
+    await sender._end(chat_id)
+    parsed = parse_payload(payload)
+    if parsed is None:
+        ok, reason, kind, data = False, "bad_id", "", b""
+    else:
+        ok, reason, kind, data = await asyncio.to_thread(fetch, parsed[0], OP_CLIP)
+    if not (ok and data):
+        sender._log.warning("ролик наблюдения не отправлен chat=%s: %s", chat_id, reason or "пустой ответ")
+        await sender._say_plain(chat_id, refusal(reason))
+        return
+    caption = parsed[1] or None
+    if kind == KIND_VIDEO:
+        name = "send_video"
+
+        def send() -> Any:
+            return sender.bot.send_video(chat_id=chat_id, video=data, caption=caption, supports_streaming=True)
+
+    else:
+        name = "send_photo(мозаика)"
+
+        def send() -> Any:
+            return sender.bot.send_photo(chat_id=chat_id, photo=data, caption=caption)
+
+    try:
+        await sender._retry(name, send)
+    except Exception as exc:  # noqa: BLE001 - отказ Bot API не «отправил»
+        sender._log.warning("%s chat=%s не ушёл: %r", name, chat_id, exc)
+        await sender._say_plain(chat_id, SEND_FAILED)
 
 
 def ros_fetch(node: Any) -> Fetch:
