@@ -1165,6 +1165,10 @@ MOTION_TOOLS: Tuple[str, ...] = (MOVE_DIRECTION_TOOL, "navigate_to_waypoint", "n
 #: поеду.»; «да» - ту же команду (поездки, поручения по приезде, слова) исполняет КОД, «нет» - не едет. Задание
 #: оператора едет без вопроса (``turn.offer_trip``). Шаг на метр и слежение - только по глаголу.
 TRIP_ASK_TOOLS: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates", APPROACH_TOOL, FIND_TOOL)
+#: Тул поездки, который реплика Личности без глагола движения получает в срез предложением (``turn.proposed_trips``;
+#: стенд HIL 17.12.2026 21:15Z: без тула в срезе модель и не пробовала ехать - сразу «доложила» начальнику выдуманный
+#: запах). Позвала - команда идёт вопросом «Поехать: …?», как поездка вне среза.
+TRIP_OFFER_TOOL = "navigate_to_waypoint"
 #: Полная короткая команда после адресации. Она направляет ровно на метр вперёд без выбора цели моделью.
 FORWARD_METER_WORDS = ("вперед", "на", "метр")
 
@@ -4259,6 +4263,12 @@ GOING_PROMISE_HEADS: Tuple[str, ...] = ("поеду", "поедем", "съез�
                                         "отправлюсь", "направлюсь", "выдвинусь")
 GOING_PROMISE_AFTER: Tuple[str, ...] = ("в", "во", "на", "к", "ко", "до", "за", "туда", "сюда", "обратно", "домой",
                                         "назад", "и")
+#: Обещание подъехать к человеку на остановке маршрута (стенд HIL 17.12.2026 21:20Z, санузел: «Подойду к человеку и
+#: спрошу лично.» при ``actions=[]`` - вереница поехала дальше без подъезда). Слова о езде в ходе остановки - правда
+#: (:data:`STOP_TRUE_CLAIMS`), а подъезд делает только тул (:data:`APPROACH_TOOL`): обещание без него - нарушение
+#: (``command._check_stop_approach``). Голова части предложения и слово за ней - как у :data:`GOING_PROMISE_HEADS`.
+APPROACH_PROMISE_HEADS: Tuple[str, ...] = ("подойду", "подъеду", "подойдем", "подъедем")
+APPROACH_PROMISE_AFTER: Tuple[str, ...] = ("к", "ко", "поближе", "ближе", "и")
 #: Предложение с этими словами поездку не обещает: условие и предложение («скажи «поезжай в зал» - и поеду», «если
 #: хочешь, поеду в зал», «давай съезжу на кухню», «поеду, когда освободится руль»). Вопрос («Поеду в зал?») - тоже.
 GOING_PROMISE_UNLESS: Tuple[str, ...] = (
@@ -4785,6 +4795,8 @@ OBSERVE_TOOL = "observe"
 OBSERVE_SECONDS_MAX = 90.0
 OBSERVE_RESULT_SLACK_S = 40.0
 OBSERVE_ANSWERS: Tuple[str, ...] = ("yes", "no", "unclear")
+#: Ответ наблюдения словами - подпись ролика в чате (``chats.observation_videos``): «Курит ли человек? — да».
+OBSERVE_ANSWER_WORDS: Mapping[str, str] = MappingProxyType({"yes": "да", "no": "нет", "unclear": "не разглядел"})
 OBSERVE_PROMISE = "observe.promise"
 PHRASE_KEYS = PHRASE_KEYS + (OBSERVE_PROMISE,)
 #: Долгие тулы чтения: сколько исполнитель ждёт итог, с (``execute.wait_s``), вместо срока класса ``query``.
@@ -5649,7 +5661,9 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " command format). Compose those words yourself, in the role you were given (a pitch, a story, a"
                " greeting), each stop its own; they are not a performance. Point names — only those you know from"
                " `list_waypoints` or the request; you do not know them → `list_waypoints` alone first, the route in"
-               " the next command."),
+               " the next command. The request has no word to drive but needs you elsewhere («из санузла сигаретами"
+               " тянет — разберись») → still put the trips into the command: the robot first asks «Поехать: …?» and"
+               " drives only after «да»; do not tell what you have not seen there."),
     PromptRule("operator_task", (AGENTS[0],),
                "A turn «Задание от оператора: …» is a script from the operator, not words of a person nearby: play"
                " it, do not retell or announce it. Trips between points — ONE command: the trips in the task's order,"

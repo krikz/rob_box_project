@@ -18,7 +18,7 @@ sound (таблицы — ``knowledge``). Открытый вопрос тула
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, FrozenSet, List, Optional, Sequence, Tuple
 
 from rob_box_core.tool_catalog import ToolCatalogEntry, get_tool
 from rob_box_dialog import knowledge as kn
@@ -409,6 +409,14 @@ def _motion_opened(text: str, moving: bool) -> Tuple[bool, Tuple[str, ...], Tupl
     return drive, head + find, ()
 
 
+def asked_trip_tools(text: str, moving: bool = False) -> FrozenSet[str]:
+    """Тулы поездки, которые открыли сами слова человека (:func:`_motion_opened`): глагол движения или поправка идущей
+    поездки - все тулы движения; просьба найти человека - поиск знакомого; иначе - ничего. Поездка другим тулом в таком
+    ходе - предложение «Поехать: …?» (``turn.unasked_by_words``, rob_box_project#6159)."""
+    drive, head, after = _motion_opened(text, moving)
+    return frozenset(kn.MOTION_TOOLS) if drive else frozenset(head + after)
+
+
 def _handoff(agent: str) -> Tuple[str, ...]:
     """Задание личности всегда в срезе - только у ТАРС (``knowledge.HANDOFF_ALWAYS_AGENTS``); у чата его открывают
     слова группы ``task``."""
@@ -470,7 +478,8 @@ def stop_slice(offered: Sequence[ToolCatalogEntry], snapshot: SessionSnapshot,
     return tuple(get_tool(name) for name in names)
 
 
-__all__ = ["asked_groups", "available_tools", "catalogs_asked", "command_groups", "face_asked", "find_named", "follow_named",
+__all__ = ["asked_groups", "asked_trip_tools",
+           "available_tools", "catalogs_asked", "command_groups", "face_asked", "find_named", "follow_named",
            "groups_for",
            "library_asked", "motion_led", "motion_named", "motion_refusal", "music_asked", "needs_words", "requested_groups",
            "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "stop_slice", "trip_amended", "voice_asked",

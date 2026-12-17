@@ -14,6 +14,8 @@ from typing import Any, Dict, FrozenSet, Mapping, Optional, Sequence, Set, Tuple
 
 from rob_box_dialog import knowledge as _kn
 from rob_box_dialog.knowledge import (
+    APPROACH_PROMISE_AFTER,
+    APPROACH_PROMISE_HEADS,
     ASK_LEAD_SKIP,
     CHAT_REFERENCE_LEADS,
     CHAT_ROBOT_ACT_VERBS,
@@ -501,14 +503,27 @@ def going_promised(text: str) -> bool:
     «Поеду в аудиторию двести семь и поздравлю всех.», «Хорошо, съезжу.». Вопрос и предложение со словами
     ``GOING_PROMISE_UNLESS`` («скажи - и поеду», «если хочешь, поеду») не обещают; «поеду кататься», «никуда не
     поеду» - тоже."""
+    return _head_promised(text, GOING_PROMISE_HEADS, GOING_PROMISE_AFTER)
+
+
+def approach_promised(text: str) -> bool:
+    """Обещает ли речь подъехать к человеку (``knowledge.APPROACH_PROMISE_HEADS``, стенд HIL 17.12.2026 21:20Z):
+    «Подойду к человеку и спрошу лично.», «Подъеду поближе.». Вопрос и условие («если хочешь, подойду») не обещают -
+    как у :func:`going_promised`."""
+    return _head_promised(text, APPROACH_PROMISE_HEADS, APPROACH_PROMISE_AFTER)
+
+
+def _head_promised(text: str, heads: Sequence[str], after: Sequence[str]) -> bool:
+    """Глагол из ``heads`` - голова части утвердительного предложения (после ``CLAIM_HEAD_LEADS``), за ним конец части
+    либо слово из ``after``."""
     for sentence in _CLAIM_SENTENCE.findall(text or ""):
         if sentence.rstrip().endswith("?") or set(name_tokens(sentence)) & set(GOING_PROMISE_UNLESS):
             continue
         for part in _CLAIM_PART.split(sentence):
             tokens = name_tokens(part)
             head = next((index for index, token in enumerate(tokens) if token not in CLAIM_HEAD_LEADS), len(tokens))
-            if tokens[head:head + 1] and tokens[head] in GOING_PROMISE_HEADS and (
-                    len(tokens) == head + 1 or tokens[head + 1] in GOING_PROMISE_AFTER):
+            if tokens[head:head + 1] and tokens[head] in heads and (
+                    len(tokens) == head + 1 or tokens[head + 1] in after):
                 return True
     return False
 

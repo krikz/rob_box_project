@@ -76,13 +76,13 @@ def test_only_a_done_approach_means_a_new_person(tool, status, cleared):
     assert (asked == {}) is cleared
 
 
-def _turns(session, *answers):
+def _turns(session, *answers, text="робот привет"):
     ports = Ports([Answer(cmd, "deepseek") for cmd in answers])
 
     async def main():
         engine = TurnEngine(session, ports, system_prompt="Ты робот.")
         for _ in answers:
-            await engine.run(Addressed("робот привет", VOICE))
+            await engine.run(Addressed(text, VOICE))
 
     asyncio.run(main())
     return ports
@@ -94,7 +94,8 @@ def test_after_approaching_a_person_the_name_may_be_asked_again():
     assert first.said == ["Здравствуйте! Я РОББОКС. Как тебя зовут?"]
     again = _turns(session, NAME_ASK)
     assert again.said == ["Здравствуйте! Я РОББОКС."], "тот же собеседник - второй раз не спрашиваем"
-    later = _turns(session, Command(actions=(APPROACH,)), NAME_ASK)
+    # подъезд - по просьбе подъехать: без глагола движения поездку робот только предлагает (rob_box_project#6159)
+    later = _turns(session, Command(actions=(APPROACH,)), NAME_ASK, text="робот, подъедь ко мне")
     assert later.executed == [[(kn.APPROACH_TOOL, {})]]
     assert later.said[-1] == "Здравствуйте! Я РОББОКС. Как тебя зовут?", "подъехал к человеку - новый собеседник"
 
