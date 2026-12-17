@@ -18,8 +18,9 @@
                                               (ID совпал): переменной возвращается прежний тег, и
                                               `compose up -d` контейнер не трогает;
     export ROBBOX_FORCE_RECREATE='nav2 …'     пересоздать принудительно: файлы из git под bind-томами
-                                              сервиса новее контейнера (содержимое томов compose не
-                                              видит) или контейнер старше --max-age-hours;
+                                              сервиса внутри репозитория новее контейнера (содержимое
+                                              томов compose не видит) или контейнер старше
+                                              --max-age-hours;
     # …                                       отчёт: что и почему.
 
 Остальное решает сам `docker compose up -d`: сменился образ или настройки сервиса — пересоздаёт, нет —
@@ -297,7 +298,10 @@ def collect(project_dir: Path) -> State:
 
     tracked_mtimes: dict[str, datetime] = {}
     top = Path(_run(["git", "rev-parse", "--show-toplevel"], project_dir).strip())
-    inside = sorted({source for sources in bind_sources.values() for source in sources if _is_inside(source, top)})
+    # Повод пересоздать — файлы из git под томом сервиса; том вне репозитория — не настройки из git. `/:/rootfs:ro`
+    # у cadvisor видит весь диск: любая правка настроек соседей пересоздавала его (выкатка №48, 17.12.2026).
+    bind_sources = {name: [source for source in sources if _is_inside(source, top)] for name, sources in bind_sources.items()}
+    inside = sorted({source for sources in bind_sources.values() for source in sources})
     if inside:
         relative = [str(Path(source).relative_to(top)) for source in inside]
         listed = _run(["git", "-C", str(top), "ls-files", "-z", "--", *relative]).split("\0")
