@@ -82,6 +82,7 @@ import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
 import { parseTaskDraft } from "./state/task_draft";
 import { parseFaceList, parseFaceMerge, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
+import { FacePhotoQueue, transientPhotoFailure } from "./state/face_photo_queue";
 import { DEPTH_OVERLAY_STORAGE_KEY, parseDepthOverlaySettings } from "./state/depth_pairing";
 import { DEPTH_OVERLAY_TOPIC } from "./scene/depth_overlay";
 import { parseDetections } from "./state/detections";
@@ -1239,14 +1240,12 @@ export function bootstrap(opts: BootstrapOptions): {
   });
 
   // Экран «ЛИЦА» (ADR-0135, #6033, #6051, #6103): список — по открытию экрана и страницами по 30 со смещением, снимки —
-  // по странице, не больше трёх в полёте (консоль держит не больше четырёх вызовов службы лиц); склейка «ОБЪЕДИНИТЬ» —
+  // страницы на экране, первыми и не больше трёх в полёте (state/face_photo_queue.ts, #6119); склейка «ОБЪЕДИНИТЬ» —
   // по подтверждению оператора. Ответы — события face_list / face_photo / face_merge.
-  const FACE_PHOTOS_IN_FLIGHT = 3;
-  const facePhotoQueue: string[] = [];
-  let facePhotosInFlight = 0;
+  const facePhotos = new FacePhotoQueue();
 
   function requestFaces(filter: "today" | "all" | "unnamed" | "candidates", offset: number): void {
-    if (offset === 0) facePhotoQueue.length = 0;
+    if (offset === 0) facePhotos.clearPending();
     if (sendCmd({ cmd: "face_list", ts_ms: Date.now(), filter, offset })) {
       if (offset === 0) bridge.faces.showLoading();
       return;
@@ -1262,18 +1261,14 @@ export function bootstrap(opts: BootstrapOptions): {
   }
 
   function pumpFacePhotos(): void {
-    while (facePhotosInFlight < FACE_PHOTOS_IN_FLIGHT && facePhotoQueue.length > 0) {
-      const id = facePhotoQueue.shift() as string;
-      if (!sendCmd({ cmd: "face_photo", ts_ms: Date.now(), person_id: id })) {
-        bridge.faces.setPhoto(id, null);
-        continue;
-      }
-      facePhotosInFlight += 1;
-    }
+    facePhotos.pump(
+      (id) => sendCmd({ cmd: "face_photo", ts_ms: Date.now(), person_id: id }),
+      (id) => bridge.faces.setPhoto(id, null)
+    );
   }
 
   function requestFacePhotos(ids: string[]): void {
-    for (const id of ids) if (!facePhotoQueue.includes(id)) facePhotoQueue.push(id);
+    facePhotos.request(ids);
     pumpFacePhotos();
   }
 
@@ -1291,8 +1286,10 @@ export function bootstrap(opts: BootstrapOptions): {
   }
 
   function onFacePhoto(photo: FacePhoto): void {
-    facePhotosInFlight = Math.max(0, facePhotosInFlight - 1);
+    facePhotos.done(photo.personId);
     pumpFacePhotos();
+    // Сбой связи — не «нет снимка»: ячейка ждёт, снимок спросят снова при следующем показе страницы (#6119).
+    if (!photo.ok && transientPhotoFailure(photo.reason)) return;
     void decodeFacePhoto(photo).then((image) => bridge.faces.setPhoto(photo.personId, image));
   }
 
@@ -1932,6 +1929,9 @@ export function bootstrap(opts: BootstrapOptions): {
           }
           // #6037: рамки детекций включены — подписка на кадры детектора заново (сокет новый); в ожидании — нет.
           if (bridge.detections.enabled() && !subs.isStandby()) subscribeDetections();
+          // #6119: ответы на снимки лиц в полёте ушли с прежним сокетом — счёт заново, недостающие снимки — снова.
+          facePhotos.reset();
+          bridge.faces.retryPhotos();
           // AV-19: session_id — uuid; держатель floor — ``quest:<uuid>``.
           operatorStop = new EmergencyLock(); // сервер сразу после WELCOME присылает действующий стоп
           mySessionId = sessionId;

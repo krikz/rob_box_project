@@ -222,6 +222,23 @@ describe("createFacesPanel", () => {
     panel.dispose();
   });
 
+  it("новый сеанс консоли: недостающие снимки страницы на экране — снова; закрытый экран не спрашивает (#6119)", () => {
+    const asked: string[][] = [];
+    const panel = createFacesPanel({ size: SIZE, onPage: (ids) => asked.push(ids) });
+    panel.retryPhotos();
+    expect(asked).toEqual([]);
+    panel.open();
+    panel.setList(parseFaceList(listEvent([row(1), row(2), row(3)]))!);
+    expect(asked).toEqual([["a1b2c301", "a1b2c302", "a1b2c303"]]);
+    panel.setPhoto("a1b2c301", null);
+    panel.retryPhotos();
+    expect(asked[1]).toEqual(["a1b2c302", "a1b2c303"]);
+    panel.close();
+    panel.retryPhotos();
+    expect(asked).toHaveLength(2);
+    panel.dispose();
+  });
+
   it("отказ консоли — словами на экране, без снимков", () => {
     const asked: string[][] = [];
     const panel = createFacesPanel({ size: SIZE, onPage: (ids) => asked.push(ids) });
@@ -272,6 +289,14 @@ describe("проводка", () => {
     expect(main).toContain("bridge.faces.setMergeResult(faceMerge)");
     expect(main).toContain('bridge.wing.open("faces")');
     expect(main).toContain('bridge.wing.open("task")');
+  });
+
+  it("main: снимки через очередь страницы на экране (#6119), новый сеанс — счёт заново и снимки снова", () => {
+    expect(main).toContain("const facePhotos = new FacePhotoQueue();");
+    expect(main).toContain("facePhotos.request(ids);");
+    expect(main).toContain("facePhotos.done(photo.personId);");
+    expect(main).toContain("if (!photo.ok && transientPhotoFailure(photo.reason)) return;");
+    expect(main).toMatch(/facePhotos\.reset\(\);\s*\n\s*bridge\.faces\.retryPhotos\(\);/);
   });
 });
 
