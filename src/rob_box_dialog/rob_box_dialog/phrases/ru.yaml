@@ -373,6 +373,22 @@ follow_object.failed.unknown_object: ["Не умею ехать за таким 
 follow_object.failed.not_in_view: ["Не вижу {object_acc} перед собой."]
 follow_object.failed.not_in_view_unnamed: ["Не вижу этого предмета перед собой."]
 follow_object.failed.range_unknown: ["Вижу предмет, но не понимаю, как до него далеко."]
+# Поиск знакомого (rob_box_project#6151, knowledge.FIND_TOOL_PHRASES): обещание по аргументу name вызова, итог по
+# данным исхода тула. {name} - имя записи лица в именительном; {last_seen_words} - когда видел последний раз (слова
+# тула, МСК: «сегодня в 16:33», «вчера в 23:33»); {last_seen_place} - точка реестра рядом. Нашёл в кадре - фразы
+# подъезда approach.*; отказы до поиска - approach.failed.*; отказы Nav2 и замка - фразы класса motion.rejected.<вид>.
+find.started: ["Ищу."]
+find.started_named: ["Ищу: {name}."]
+find.found: ["Нашёл."]
+find.found_named: ["Нашёл: {name}."]
+find.not_found: ["Не нашёл: {name}."]
+find.not_found_unnamed: ["Не нашёл, кого искал."]
+find.not_found.seen: ["Не нашёл: {name}. Последний раз видел {last_seen_words}."]
+find.not_found.seen_at: ["Не нашёл: {name}. Последний раз видел {last_seen_words} у точки {last_seen_place}."]
+find.never_seen.empty: ["Не встречал на этой карте: {name}."]
+find.never_seen.empty_unnamed: ["Не встречал такого человека на этой карте."]
+find.never_seen.no_map: ["Не могу искать: карта не выбрана."]
+find.never_seen.error: ["Не могу искать: журнал встреч не читается."]
 # Стоп навигации (#3789, knowledge.STOP_TOOL_PHRASES): по виду отмены из данных тула, а не «Приехал.» класса.
 motion.stop.confirmed: ["Останавливаюсь."]
 motion.stop.idle: ["Я и так стою."]

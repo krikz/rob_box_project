@@ -134,6 +134,24 @@ def strip_wake_word(text: str, wake_words: Optional[Sequence[str]] = None) -> st
     return _pattern(words, _RIGHT + r"[.,!?\s]*").sub("", text or "", count=1).strip()
 
 
+def wake_addresses(text: str, wake_words: Optional[Sequence[str]] = None) -> bool:
+    """Зовёт ли вейк робота (rob_box_project#6124): во фразе короче ``knowledge.WAKE_EDGE_PHRASE_WORDS`` слов - вейк
+    где угодно (:func:`has_wake_word`); в длинной - только вейк, задевающий первые или последние
+    ``knowledge.WAKE_EDGE_WORDS`` слов: «…и робот впервые испытал одиночество…» посреди рассказа - не обращение.
+    Пустая таблица вейков - режим «без вейка»: всё адресовано."""
+    tokens = _TOKEN.findall(text or "")
+    words = _wake_table(wake_words)
+    if not words or len(tokens) < _kn.WAKE_EDGE_PHRASE_WORDS:
+        return has_wake_word(text, wake_words)
+    joined = " ".join(tokens)
+    tail = len(tokens) - _kn.WAKE_EDGE_WORDS
+    for match in _pattern(words, _RIGHT).finditer(joined):
+        first, last = joined.count(" ", 0, match.start()), joined.count(" ", 0, match.end())
+        if first < _kn.WAKE_EDGE_WORDS or last >= tail:
+            return True
+    return False
+
+
 def forward_meter_asked(text: str, wake_words: Sequence[str]) -> bool:
     """Точная команда с настоящим вейком в начале исходной фразы. Кавычки и вопрос сохраняются."""
     text = text.lstrip()

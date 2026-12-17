@@ -257,8 +257,7 @@ def test_tier1_stop_with_a_stale_playing_snapshot_writes_the_truth_to_the_window
 
 def test_every_window_note_is_a_phrase_key_of_the_outcome_table():
     """Слова метки берутся по ключу фразы исхода (одна таблица ``TOOL_PHRASES`` по данным) - ключ обязан быть в ней."""
-    keys = {k for entries in kn.TOOL_PHRASES.values() for entry in entries.values()
-            for k in (entry.all_keys() if isinstance(entry, kn.ByData) else (entry,))}
+    keys = {k for entries in kn.TOOL_PHRASES.values() for entry in entries.values() for k in kn.phrase_keys(entry)}
     assert set(kn.WINDOW_OUTCOME_NOTES) <= keys
     assert set(kn.WINDOW_ACTION_DETAILS) <= set(kn.TOOL_CLASSES)
 

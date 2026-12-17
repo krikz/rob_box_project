@@ -278,6 +278,14 @@ def follow_named(text: str) -> bool:
             or has_form(said, kn.FOLLOW_FORMS))
 
 
+def find_named(text: str) -> bool:
+    """Просил ли человек найти кого-то (rob_box_project#6151): глагол поиска точной формой ``knowledge.FIND_FORMS``
+    («найди Максима», «поищи Петра Сергеевича»). По нему срез ставит поиск знакомого перед группами, как глагол
+    движения - тулы движения (:func:`available_tools`). «Найди трек» сюда тоже попадёт - лишний тул в срезе не
+    страшен; «где Маша?» - нет: «где туалет?» открыл бы поиск человека на вопрос о месте."""
+    return has_form(text or "", kn.FIND_FORMS)
+
+
 def trip_amended(text: str) -> bool:
     """Поправляет ли реплика идущую поездку без глагола движения (rob_box_project#6052): слово замены или дополнения
     (``knowledge.TRIP_AMEND_WORDS``: «лучше в 208», «и там ещё спроси …») или оборот «не …, а …»
@@ -385,6 +393,15 @@ def _driven(drive: bool, follow: bool = False) -> Tuple[str, ...]:
     return group + ((kn.FOLLOW_OBJECT_TOOL,) if follow else ())
 
 
+def _motion_opened(text: str, moving: bool) -> Tuple[bool, Tuple[str, ...]]:
+    """Открыла ли реплика движение и какие тулы движения встают перед группами (:func:`available_tools`): глагол
+    движения или поправка идущей поездки (``drive``) - тулы движения своей группы (:func:`_driven`); просьба найти
+    человека (:func:`find_named`) - поиск знакомого ``knowledge.FIND_TOOL``, и без глагола движения."""
+    drive = motion_named(text) or (moving and trip_amended(text))
+    find = (kn.FIND_TOOL,) if find_named(text) else ()
+    return drive, _driven(drive, follow_named(text)) + find
+
+
 def _handoff(agent: str) -> Tuple[str, ...]:
     """Задание личности всегда в срезе - только у ТАРС (``knowledge.HANDOFF_ALWAYS_AGENTS``); у чата его открывают
     слова группы ``task``."""
@@ -406,18 +423,18 @@ def available_tools(snapshot: SessionSnapshot, caps: Optional[Any] = None, agent
     музыка заиграла на месте (стенд этажа 14.12.2026, 12:34:56Z, rob_box_project#5756). Слежение за человеком - туда
     же, только по просьбе ехать следом (:func:`follow_named`, rob_box_project#6036). В пути поправка поездки без
     глагола («не с патрулём, а троллить», «лучше в 208» - :func:`trip_amended`) открывает тулы движения так же, как
-    глагол (rob_box_project#6052).
+    глагол (rob_box_project#6052). Просьба найти человека («найди Максима», :func:`find_named`) ставит туда же поиск
+    знакомого ``knowledge.FIND_TOOL`` - без глагола движения, только его (rob_box_project#6151).
     """
     if snapshot.top("Silence") is not None or (caps is not None and not getattr(caps, "tools", True)):
         return ()
     allowed = set(tools_for(agent_spec(agent), snapshot.owners)) | set(kn.SPEECH_CHANNEL_TOOLS)
     names: List[str] = []
-    drive = motion_named(text) or (moving and trip_amended(text))
+    drive, driven = _motion_opened(text, moving)
     grouped = tuple(t for g in groups_for(snapshot, text, carry, asked, agent) for t in kn.TOOL_GROUPS[g].tools)
     on_the_way = (kn.STOP_TOOL,) if moving else ()
-    driven = _driven(drive, follow_named(text))
     for name in kn.TOOLS_ALWAYS + on_the_way + driven + kn.ALOUD_TOOLS + _handoff(agent) + grouped:
-        if name in kn.MOTION_TOOLS and not drive:
+        if name in kn.MOTION_TOOLS and not drive and name not in driven:
             continue
         if name in allowed and name not in names and len(names) < kn.TOOLS_VISIBLE_MAX:
             names.append(name)
@@ -443,7 +460,8 @@ def stop_slice(offered: Sequence[ToolCatalogEntry], snapshot: SessionSnapshot,
     return tuple(get_tool(name) for name in names)
 
 
-__all__ = ["asked_groups", "available_tools", "catalogs_asked", "command_groups", "face_asked", "follow_named", "groups_for",
+__all__ = ["asked_groups", "available_tools", "catalogs_asked", "command_groups", "face_asked", "find_named", "follow_named",
+           "groups_for",
            "library_asked", "motion_led", "motion_named", "motion_refusal", "music_asked", "needs_words", "requested_groups",
            "robot_asked", "show_asked", "silence_asked", "silent_asked", "speech_asked", "stop_slice", "trip_amended", "voice_asked",
            "voice_named", "widen_for"]
