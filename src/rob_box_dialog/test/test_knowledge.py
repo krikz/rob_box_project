@@ -183,7 +183,8 @@ def test_session_budgets():
     assert kn.IDENTITY_TTL_S == 15
     assert kn.REPLY_WINDOW_S == 15 == kn.IDENTITY_TTL_S  # одна константа окна ответа (Identity и приветствие)
     assert set(kn.SCENE_KINDS) == {"Silence", "Persona", "DJ", "OperatorHold", "Identity", "GreetingReply",
-                                   "PerformAsk", "ToolAsk", "StopTalk", "Alone"}  # «наедине» - rob_box_project#5972
+                                   "PerformAsk", "ToolAsk", "StopTalk", "Alone",  # «наедине» - rob_box_project#5972
+                                   "TripAsk"}  # предложение поехать - rob_box_project#6159
     assert kn.ALONE_IDLE_S == 600  # владелец 16.12.2026: «давай десять минут»
 
 

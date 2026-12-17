@@ -134,6 +134,7 @@ def _open(session: Session, call: ToolCall, result: ActionResult) -> Asked:
     question = kn.TOOL_QUESTIONS[(result.tool, str(result.reason))]
     args = {k: v for k, v in call.args.items() if k not in question.confirm}
     session.pop_scene(kn.TOOL_ASK_SCENE)
+    session.pop_scene(kn.TRIP_ASK_SCENE)  # новый вопрос тула снимает предложение поехать (trip_ask, #6159)
     session.push_scene(kn.TOOL_ASK_SCENE, "code", ttl_s=kn.TOOL_ASK_TTL_S,
                        payload={_TOOL: result.tool, _REASON: str(result.reason), _ARGS: args})
     return Asked(result.tool, str(result.reason), MappingProxyType(args))

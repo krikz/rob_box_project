@@ -203,6 +203,10 @@ local.rejected.needs_merge_confirmation: ["{question}"]
 publish.done: ["{summary}"]
 publish.kept: ["Не публикую, ничего не отправлено."]
 local.rejected.needs_publish_confirmation: ["{question}"]
+# Поездка, которой человек не просил глаголом движения (knowledge.TRIP_ASK_TOOLS, trip_ask): робот предлагает её
+# и едет только после «да». {targets} - цели поездок по порядку («санузел, потом холл»).
+trip_ask.question: ["Поехать: {targets}? Скажи «да» — поеду."]
+trip_ask.declined: ["Хорошо, не еду."]
 # задание личности от ТАРС (#5917): «Отправил личности задание (N знаков).», вопрос и отказы строит код тула
 task.sent: ["{summary}"]
 task.kept: ["Не отправляю, задание личности не ушло."]

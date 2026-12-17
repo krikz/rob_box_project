@@ -107,6 +107,7 @@ from rob_box_dialog import theme_switch
 from rob_box_dialog import phrases
 from rob_box_dialog import tool_ask
 from rob_box_dialog import track_ref
+from rob_box_dialog import trip_ask
 from rob_box_dialog import action_chain
 from rob_box_dialog.address import GREETING_REPLY, GREETING_WAKE, VOICE, WORDLESS, Addressed
 from rob_box_dialog.agents import agent_spec, allows_tier1, tools_for
@@ -146,6 +147,10 @@ UNKEPT = "unkept"
 PICKUP_MARK = "🗒️ [backlog] pickup"
 #: Метка строк лога окна вопроса тула: «открыт» после вопроса, «ответ» на реплику в окне.
 ASK_MARK = "❓ [tool-ask]"
+#: Метка строк лога предложения поехать (``trip_ask``, rob_box_project#6159): вопрос, ответ, задание оператора.
+TRIP_ASK_MARK = "❓ [trip-ask]"
+#: ``_Turn.reason`` хода с предложением поехать и ходов-ответов на него.
+TRIP_ASKED, TRIP_CONFIRMED, TRIP_DECLINED = "trip_ask:asked", "trip_ask:confirmed", "trip_ask:declined"
 #: Раздел снимка с исходами действий прошлых ходов (окно ``turn_log``: ``tool`` — структурой, не в тексте реплик).
 RECENT_ACTIONS = "recent_actions"
 #: Раздел снимка хода с фразой: фоновая фраза того же собеседника (``Backlog.recent_unaddressed``, §7.3).
@@ -533,7 +538,7 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
     на остановке маршрута (по приезде или ответ человеку там): слова о приезде в нём правда
     (``knowledge.STOP_TRUE_CLAIMS``).
     ``abilities`` — реплика спрашивает, что робот умеет (``tools_view.abilities_asked``, #5538): рассказ об умениях
-    гарды обещаний не судят.
+    гарды обещаний не судят. ``trip_offer`` — ход может предложить поездку вне среза (:func:`trips_offered`, #6159).
     Имена — только голосов звучащего провайдера (``grammar.own_voices``): голос реплики модель берёт из его каталога, а
     имя голоса другого провайдера («Антон» — и голос Яндекса, и человек) форму не открывает."""
     names = tuple(name for entry in own_voices(voices) for name in entry if name)
@@ -548,7 +553,15 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
         on_route=turn.source in kn.STOP_SOURCES,
         abilities=abilities_asked(turn.text),
         text=turn.text,
+        trip_offer=trips_offered(turn, snapshot),
     )
+
+
+def trips_offered(turn: "_Turn", snapshot: SessionSnapshot) -> bool:
+    """Может ли ход предложить поездку, которой человек не просил глаголом (``Form.trip_offer``, rob_box_project#6159):
+    реплика Личности (её слышат динамики - спросить вслух есть кому), не подхват бэклога (фразу говорили не роботу) и
+    не ход на остановке маршрута (дальше везёт маршрут, ``stop_slice``)."""
+    return snapshot.agent == kn.AGENTS[0] and not turn.pickup and turn.source not in kn.STOP_SOURCES
 
 
 #: Путь пения хода от хоста: ``(реплика, прошлые реплики человека в окне, играет ли музыка) -> id кандидата``
@@ -1060,9 +1073,32 @@ async def read_memory_condition(engine: "TurnEngine", turn: "_Turn", snap: Sessi
 
 async def act_on_result(engine: "TurnEngine", turn: "_Turn", result: Any, snap: SessionSnapshot,
                         last: bool) -> Optional[str]:
+    if isinstance(result, Command) and result.unasked:
+        return await offer_trip(engine, turn, result, snap, last)
     if isinstance(result, Command):
         return await engine._act(turn, result, snap, last=last)
     return await _close_invalid(engine, turn, result, snap, last=last)
+
+
+async def offer_trip(engine: "TurnEngine", turn: "_Turn", cmd: Command, snap: SessionSnapshot,
+                     last: bool) -> Optional[str]:
+    """Поездка, которой человек не просил глаголом (``Command.unasked``, rob_box_project#6159; слово владельца
+    17.12.2026: «лучше в таком случае он переспросит и ждёт подтверждения»): команда не исполняется, код спрашивает
+    «Поехать: санузел, потом Пётр Сергеевич? Скажи «да» — поеду.» и кладёт кадр предложения (``trip_ask.offer``);
+    «да» исполнит её целиком (:func:`answer_trip`). Слова модели не звучат: план прозвучит после «да». Задание
+    оператора (``knowledge.TASK_SOURCES``) едет без вопроса: подтверждать вслух некому, слово оператора и есть
+    согласие."""
+    if turn.source in kn.TASK_SOURCES:
+        engine._log.info(f"{LOG_MARK} {TRIP_ASK_MARK} задание оператора - еду без вопроса: {trip_ask.describe(cmd)} "
+                         f"turn={turn.turn_id}")
+        return await engine._act(turn, replace(cmd, unasked=()), snap, last=last)
+    turn.stage, turn.reason = "done", TRIP_ASKED
+    speech_id = engine._say(turn, trip_ask.question(cmd))
+    if speech_id is not None:
+        trip_ask.offer(engine.session, cmd, speech_id)
+    engine._log.info(f"{LOG_MARK} {TRIP_ASK_MARK} предложено: {trip_ask.describe(cmd)} вне среза={list(cmd.unasked)} "
+                     f"окно={'да' if speech_id else 'нет'} turn={turn.turn_id}")
+    return None
 
 
 def outcome_phrase(results: Sequence[ActionResult]) -> Optional[str]:
@@ -2972,7 +3008,11 @@ def turn_work(engine: "TurnEngine", turn: _Turn, snap: SessionSnapshot) -> Await
     вопрос робота или модели, тишина и стоп окно снимают (``Session``, ``knowledge.TOOL_ASK_CLOSED_BY``).
 
     Ясный стоп Tier-1 при расхождении гипотез STT (#4017 C2, :func:`should_reask_stop`) — структурный переспрос
-    кодом, без исполнения стопа и без «выполнил»."""
+    кодом, без исполнения стопа и без «выполнил». Ответ на предложение поехать (``trip_ask.reply``, #6159) — раньше
+    всего: реплика человека его снимает, «да»/«нет» решает код (:func:`answer_trip`)."""
+    trip = trip_ask.reply(engine.session, turn.text, turn.source)
+    if trip is not None:
+        return answer_trip(engine, turn, trip, snap)
     reply = tool_ask.reply(engine.session, turn.text, turn.source)
     if reply is not None:
         return answer_tool(engine, turn, reply, snap)
@@ -3019,6 +3059,21 @@ async def answer_tool(engine: "TurnEngine", turn: _Turn, reply: tool_ask.Reply, 
     emotion = outcome_emotion(results)  # тул спросил снова - эмоция вопроса, не грусть
     said = outcome_phrase(results) or phrases.text("local.rejected" if emotion == "sad" else "local.done")
     engine._say(turn, said, None, emotion)  # на ответ не молчим
+
+
+async def answer_trip(engine: "TurnEngine", turn: _Turn, reply: trip_ask.Reply, snap: SessionSnapshot) -> None:
+    """Ответ человека на предложение поехать (rob_box_project#6159; 0 вызовов LLM). «Да» - предложенную команду
+    целиком (поездки, поручения по приезде, слова плана - ``TurnEngine._act``) исполняет код, как исполнил бы её ход
+    с глаголом. «Нет» - фраза кода ``TRIP_ASK_DECLINED``, робот не едет."""
+    turn.stage = "done"
+    engine._log.info(f"{LOG_MARK} {TRIP_ASK_MARK} ответ {'да' if reply.yes else 'нет'}: "
+                     f"{trip_ask.describe(reply.command)} text={turn.text[:60]!r} turn={turn.turn_id}")
+    if not reply.yes:
+        turn.reason = TRIP_DECLINED
+        engine._say(turn, phrases.text(kn.TRIP_ASK_DECLINED))
+        return
+    turn.reason = TRIP_CONFIRMED
+    await engine._act(turn, reply.command, snap, last=True)
 
 
 def provider_in_flight(ports: Any) -> str:
@@ -3253,6 +3308,7 @@ class TurnEngine:
         """Реплика отзвучала (``finished``/``cancelled``/``rejected``): в окно — только озвученная часть."""
         said = self.log.speech(speech_id)
         part = self.log.spoken(speech_id, spoken_chars)
+        trip_ask.spoken(self.session, speech_id, spoken_chars)  # вопрос «Поехать: …?» отзвучал - окно ответа (#6159)
         if said is not None and part:
             self._event_raw("speech_spoken", said[0], text=part, data={"spoken_chars": int(spoken_chars)})
 
@@ -3522,4 +3578,5 @@ __all__ = ["ASK_MARK", "Answer", "ChainRun", "chain_event", "chain_steps", "clos
            "foreign_keys", "invalid_emotion", "outcome_phrase", "over_ordered_music", "owed_reason", "query_answer",
            "music_promise_key", "start_unasked", "query_fallback", "recent_results", "considered", "owed_now", "read_calls", "reread_reason", "unbacked_claims", "unclaimed_without_retry",
            "unnamed_without_retry", "unreread", "robot_owed", "show_queue_phrase", "stop_performance", "tier1_actions", "tier1_face", "tier1_for",
-           "tier1_phrase", "turn_kept", "turn_work", "answer_tool", "unrepeated", "voices_passed", "words_owed"]
+           "tier1_phrase", "turn_kept", "turn_work", "answer_tool", "unrepeated", "voices_passed", "words_owed",
+           "TRIP_ASK_MARK", "answer_trip", "offer_trip", "trips_offered"]
