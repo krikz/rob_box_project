@@ -176,6 +176,8 @@ export interface FacesPanelHandle {
   present(list: FaceList): void;
   /** Пришёл снимок лица (`null` — снимка нет). */
   setPhoto(id: string, image: CanvasImageSource | null): void;
+  /** Новый сеанс консоли (#6119): снимки страницы на экране, на которые ответ не пришёл, — спросить снова. */
+  retryPhotos(): void;
   /** Ответ на склейку. */
   setMergeResult(result: FaceMergeResult): void;
   /** Кто спрашивает консоль: сцена создаёт экран раньше соединения (main.ts). */
@@ -892,6 +894,9 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
     setPhoto(id: string, image: CanvasImageSource | null): void {
       state.photos.set(id, image);
       dirty = opened;
+    },
+    retryPhotos(): void {
+      if (opened) askPhotos();
     },
     setMergeResult,
     bind(handlers): void {
