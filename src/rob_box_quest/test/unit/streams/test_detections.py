@@ -9,7 +9,7 @@ import msgpack
 from rob_box_quest.streams import detections as det
 
 
-def event(sec=1, nanosec=0, cls="person", event_type="object", w=0.2, h=0.4, conf=0.87, distance=2.4, name=""):
+def event(sec=1, nanosec=0, cls="person", event_type="object", w=0.2, h=0.4, conf=0.87, distance=2.4, name="", pid=""):
     return SimpleNamespace(
         stamp=SimpleNamespace(sec=sec, nanosec=nanosec),
         event_type=event_type,
@@ -21,6 +21,7 @@ def event(sec=1, nanosec=0, cls="person", event_type="object", w=0.2, h=0.4, con
         bbox_h=h,
         distance_m=distance,
         display_name=name,
+        embedding_id=pid,
     )
 
 
@@ -117,3 +118,13 @@ def test_frame_clear_demand_follows_the_boxes_stream() -> None:
     assert demand(det.FRAME_CLEAR_DEMAND) is True
     assert demand("nav_path") is False
     assert asked == ["person_detections", "nav_path"]
+
+
+def test_recognized_face_carries_the_person_id_for_the_card() -> None:
+    """#5767: у узнанного лица в кадре — id человека в базе лиц; у остального и у пустого id поля нет."""
+    face = det.detection_of(event(event_type="face", cls="", name="Вася", pid="a659ddab"), 0)
+    assert face["pid"] == "a659ddab" and face["name"] == "Вася"
+    assert "pid" not in det.detection_of(event(event_type="face", cls=""), 0)
+    assert "pid" not in det.detection_of(event(cls="person", pid="a659ddab"), 0), "id человека — только у лица"
+    long_id = "f" * 100
+    assert det.detection_of(event(event_type="face", cls="", pid=long_id), 0)["pid"] == "f" * det.PERSON_ID_MAX

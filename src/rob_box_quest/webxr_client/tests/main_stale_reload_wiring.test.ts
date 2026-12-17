@@ -88,6 +88,7 @@ describe("main.ts: какие признаки видит правило", () =>
   it("сверка идёт по тику, после сверки присутствия: вход в ожидание она видит той же секундой", () => {
     const ticker = codeLines(bracedBlock(source, /const subsTicker = setInterval\(\(\) => \{/));
 
-    expect(ticker).toEqual(["subs.tick(Date.now());", "syncPresence();", "considerReload();"]);
+    // Последним — такт карточки «кто перед роботом» (#5767): к сверке сборки не относится.
+    expect(ticker).toEqual(["subs.tick(Date.now());", "syncPresence();", "considerReload();", "frontPerson.tick(Date.now());"]);
   });
 });

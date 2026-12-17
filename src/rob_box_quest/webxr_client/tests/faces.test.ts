@@ -297,7 +297,10 @@ describe("проводка", () => {
     expect(main).toContain("const facePhotos = new FacePhotoQueue();");
     expect(main).toContain("facePhotos.request(ids);");
     expect(main).toContain("facePhotos.done(photo.personId);");
-    expect(main).toContain("if (!photo.ok && transientPhotoFailure(photo.reason)) return;");
+    // Сбой связи — не «нет снимка»; снимок карточки «кто перед роботом» (#5767) она спросит снова сама.
+    expect(main).toMatch(
+      /if \(!photo\.ok && transientPhotoFailure\(photo\.reason\)\) \{\s*if \(forCard\) frontPerson\.photoFailed\(photo\.personId\);\s*return;\s*\}/
+    );
     expect(main).toMatch(/facePhotos\.reset\(\);\s*\n\s*bridge\.faces\.retryPhotos\(\);/);
   });
 });

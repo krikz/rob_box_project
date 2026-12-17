@@ -1,7 +1,7 @@
 // Рамки детекций на главном экране (#6037): кадр потока person_detections и подписи — чистая логика.
 //
 // Консоль собирает события детектора робота (`/vision/hailo/events`) в кадры не чаще 5 Гц (`streams/detections.py`):
-// MessagePack `{ts_ms, detections: [{id, cls, x, y, z, w, h, conf, name?}]}`, рамка — доли кадра камеры главного
+// MessagePack `{ts_ms, detections: [{id, cls, x, y, z, w, h, conf, name?, pid?}]}`, рамка — доли кадра камеры главного
 // экрана (центр и размер). Подписи — по-русски, словарь классов как у личности
 // (`rob_box_mcp_tools/perception_projection.py`, `COCO_RU`; сверку держит тест).
 
@@ -20,6 +20,8 @@ export interface Detection {
   distanceM: number | null;
   /** Узнанное лицо — имя. */
   name: string | null;
+  /** Узнанное лицо — id человека в базе лиц (`embedding_id`): по нему карточка «кто перед роботом» (#5767). */
+  personId: string | null;
 }
 
 /** Рамки старше этого без нового кадра — гаснут, мс (консоль шлёт пустой кадр через 1 с тишины, это — страховка). */
@@ -136,7 +138,8 @@ export function parseDetections(payload: Uint8Array): Detection[] | null {
       h: Math.min(1, h),
       conf: Math.min(1, Math.max(0, num(d.conf, 0))),
       distanceM: z > 0 ? z : null,
-      name: typeof d.name === "string" && d.name ? d.name : null
+      name: typeof d.name === "string" && d.name ? d.name : null,
+      personId: typeof d.pid === "string" && /^[0-9a-f][0-9a-f-]{7,63}$/.test(d.pid) ? d.pid : null
     });
     if (out.length >= DETECTIONS_MAX) break;
   }

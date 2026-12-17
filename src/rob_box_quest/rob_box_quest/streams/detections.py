@@ -13,7 +13,9 @@
 Формат — контракт ``person_detections`` (meta-quest-api.md §4), MessagePack
 ``{ts_ms, detections: [{id, cls, x, y, z, w, h, conf}]}``: ``x, y`` — центр, ``w, h`` — размер (доли кадра), ``z`` —
 расстояние, м (−1 — неизвестно), ``cls`` — класс детектора (COCO, англ.; ``face`` — лицо, с ``name``, если узнано),
-``id`` — номер детекции в кадре. Подписка ROS — по требованию: пока шлем смотрит поток (``ros_demand.py``).
+``id`` — номер детекции в кадре. У узнанного лица ещё ``pid`` — id человека в базе лиц (``embedding_id``): по нему
+шлем показывает карточку «кто перед роботом» (#5767) — снимок и сводку берёт у владельца лиц своими командами.
+Подписка ROS — по требованию: пока шлем смотрит поток (``ros_demand.py``).
 
 Отдельный модуль, а не методы ``QuestNode``: класс-бюджет ADR-0145.
 """
@@ -34,6 +36,8 @@ FRAME_LINGER_S = 0.15
 SILENCE_S = 1.0
 #: Детекций в кадре не больше: рамки читаются, сообщение маленькое.
 MAX_DETECTIONS = 24
+#: id человека в кадре не длиннее (``embedding_id`` хранилища лиц — hex; длиннее — мусор, кадр не раздуваем).
+PERSON_ID_MAX = 64
 #: События без кадра за ними (ADR-0089 §2.2) и без рамки.
 _SKIP_TYPES = frozenset({"stub", "scene"})
 
@@ -72,6 +76,9 @@ def detection_of(msg: Any, index: int) -> Optional[dict]:
     name = str(getattr(msg, "display_name", "") or "")
     if name:
         detection["name"] = name
+    person_id = str(getattr(msg, "embedding_id", "") or "") if cls == "face" else ""
+    if person_id:
+        detection["pid"] = person_id[:PERSON_ID_MAX]
     return detection
 
 

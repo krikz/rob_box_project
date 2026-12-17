@@ -22,6 +22,7 @@ import { createTaskDraftPanel, type TaskDraftPanelHandle } from "./task_draft_pa
 import { createFacesPanel, type FacesPanelHandle } from "./faces_panel";
 import { DEPTH_OVERLAY_TOPIC, createDepthOverlay, type DepthOverlayHandle } from "./depth_overlay";
 import { createDetectionOverlay, type DetectionOverlayHandle } from "./detection_overlay";
+import { createFrontPersonCard, type FrontPersonCardHandle } from "./front_person_card";
 import { liftOverFloor } from "./wing_render_order";
 import { PanelManager } from "./panel_manager";
 import {
@@ -560,6 +561,11 @@ export interface CaptainBridgeHandle {
    */
   depthOverlay: DepthOverlayHandle;
   /**
+   * Карточка «кто перед роботом» (#5767) в левом нижнем углу видео: снимок, имя, кличка, встречи. Кого показать —
+   * решает main.ts (`state/front_person.ts`) по кадрам рамок; API: show / setSize.
+   */
+  frontPerson: FrontPersonCardHandle;
+  /**
    * TARS 2 — дашборд метрик (issue #2113, quest #2112). Справа от
    * FRONT CAM, симметрично TARS 1. URL Grafana-панели (Prometheus /
    * Loki) приходит через `/avatar/tars/panel_url` и рисуется ТЕКСТОМ на
@@ -989,6 +995,9 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   for (const t of depthOverlay.targets()) {
     pointer.addTarget({ id: t.id, object: t.object, draggable: false });
   }
+  // Карточка «кто перед роботом» (#5767): левый нижний угол видео, поверх рамок; лучом не выбирается.
+  const frontPersonCard = createFrontPersonCard({ size: MAIN_SCREEN_SIZE });
+  mainScreen.mesh.add(frontPersonCard.object);
 
   // Экран-стена в двух видах (issue #5766): камера во всю стену или план этажа, а камера вставкой в углу.
   // План показывает ту же текстуру карты, что лежит на полу, и те же подписи точек — второй заливки нет.
@@ -1007,6 +1016,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
       });
       detectionOverlay.setSize(rect.width, rect.height);
       depthOverlay.setSize(rect.width, rect.height);
+      frontPersonCard.setSize(rect.width, rect.height);
     },
     onGo: (goal) => navLayer.sendGoalMap(goal),
     onCancelGoal: () => navLayer.cancel()
@@ -1995,6 +2005,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     facesPanel.dispose();
     detectionOverlay.dispose();
     depthOverlay.dispose();
+    frontPersonCard.dispose();
     tars2Panel.dispose();
     renderer.dispose();
   }
@@ -2037,6 +2048,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
     faces: facesPanel,
     detections: detectionOverlay,
     depthOverlay,
+    frontPerson: frontPersonCard,
     tars2Panel,
     renderTtsPicker,
     openTtsPicker,

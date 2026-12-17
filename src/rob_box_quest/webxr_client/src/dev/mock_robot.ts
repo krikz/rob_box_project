@@ -25,7 +25,7 @@
 //     исходное сообщение целиком).
 
 import { encodeMsgpackMap } from "../wire/msgpack";
-import { simFaceList, simFaceMerge, simFacePhoto } from "./sim_faces";
+import { SIM_VASYA_PERSON_ID, simFaceList, simFaceMerge, simFacePhoto } from "./sim_faces";
 import {
   decodeFrame,
   encodeFrame,
@@ -1093,6 +1093,8 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
       })
   },
   // Рамки детекций (#6037): человек ходит по кадру главного экрана, чашка стоит на месте; 5 Гц, как консоль.
+  // У лица — `pid`, полный id человека в базе лиц, как `embedding_id` у робота (#5767): по нему карточка «кто перед
+  // роботом» берёт снимок и сводку «Васи» из базы симулятора (`sim_faces.ts`, id строки — первые 8 знаков).
   person_detections: {
     topicId: 0x1301,
     kind: "ros_topic",
@@ -1107,7 +1109,18 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
         detections: [
           { id: 0, cls: "person", x: 0.5 + 0.25 * Math.sin(t / 3), y: 0.55, z: 2.4, w: 0.16, h: 0.62, conf: 0.91 },
           { id: 1, cls: "cup", x: 0.22, y: 0.78, z: 1.1, w: 0.07, h: 0.1, conf: 0.66 },
-          { id: 2, cls: "face", x: 0.5 + 0.25 * Math.sin(t / 3), y: 0.33, z: 2.4, w: 0.05, h: 0.08, conf: 0.8, name: "Вася" }
+          {
+            id: 2,
+            cls: "face",
+            x: 0.5 + 0.25 * Math.sin(t / 3),
+            y: 0.33,
+            z: 2.4,
+            w: 0.05,
+            h: 0.08,
+            conf: 0.8,
+            name: "Вася",
+            pid: SIM_VASYA_PERSON_ID
+          }
         ]
       });
     }
