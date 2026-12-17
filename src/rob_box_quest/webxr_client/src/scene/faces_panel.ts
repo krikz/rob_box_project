@@ -185,6 +185,8 @@ export interface FacesPanelHandle {
   select(id: string): boolean;
   tick(nowMs: number): void;
   view(): FacesView;
+  resetRoom(): void;
+  pagePhotos(): { id: string; title: string; image: CanvasImageSource | null }[];
   dispose(): void;
 }
 
@@ -921,6 +923,20 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
       }
       if (dirty && opened && nowMs - lastDrawMs >= REDRAW_MIN_MS) redraw(nowMs);
     },
+    resetRoom() {
+      close();
+      filter = "today";
+      state.photos.clear();
+      state.selected.clear();
+      state.list = state.pendingOffset = state.pagingStop = state.merging = state.note = state.confirm = null;
+      state.page = 0;
+      state.loading = false;
+    },
+    pagePhotos: () => (state.confirm ? [...state.selected.values()] : pageRows()).map(row => ({
+      id: row.id,
+      title: faceCaption(row, Date.now()).title,
+      image: state.photos.get(row.id) ?? null
+    })),
     view: () => ({
       status: statusLine(state, Date.now()),
       hint: hintLine(state),

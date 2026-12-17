@@ -121,6 +121,22 @@ describe("MockRobot over the real Connection", () => {
     expect(h.supervisorMode).toBe("avatar_present");
   });
 
+  it("desk: release frees the wheel and rejects motion until a fresh acquire", async () => {
+    const h = connect();
+    await until(() => h.teleopHolder !== undefined);
+    const mine = h.teleopHolder;
+    expect(mine).toBeTruthy();
+    robot!.teleopCommand(0.3, 0);
+    conn!.send({ cmd: "avatar_release_floor", ts_ms: Date.now(), kind: "teleop" });
+    await until(() => h.teleopHolder === null);
+    expect(robot!.state.cmdV).toBe(0);
+    conn!.send({ cmd: "teleop_twist", ts_ms: Date.now(), linear: { x: 0.5, y: 0, z: 0 },
+      angular: { x: 0, y: 0, z: 0 }, deadman: true });
+    conn!.send({ cmd: "avatar_acquire_floor", ts_ms: Date.now(), kind: "teleop" });
+    await until(() => h.teleopHolder === mine);
+    expect(robot!.state.cmdV).toBe(0);
+  });
+
   it("wrong PIN → auth_failed when the robot has a PIN", async () => {
     const h = connect("111111", "222222");
     await until(() => conn!.getState() === "auth_failed");

@@ -627,6 +627,10 @@ export class MockRobot {
     }
     if (op === "set_mode" && mode !== undefined) this.setSupervisorMode(mode);
     if (op === "acquire_floor") this.floorFree = false;
+    if (op === "release_floor" && this.teleopHolderFor(session) === `quest:${session.sessionId}`) {
+      this.floorFree = true;
+      this.teleopCommand(0, 0);
+    }
     this.sendSupervisorState(session);
   }
 
@@ -817,7 +821,8 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
       kind: src.kind
     });
   },
-  teleop_twist: ({ robot, cmd }) => {
+  teleop_twist: ({ robot, session, cmd }) => {
+    if (robot.teleopHolderFor(session) !== `quest:${session.sessionId}`) return;
     const lin = (cmd.linear ?? {}) as Record<string, unknown>;
     const ang = (cmd.angular ?? {}) as Record<string, unknown>;
     // deadman=false → стоп (FSM шлёт такой twist при отпускании Space).
@@ -928,7 +933,7 @@ function navGoalCmd({ robot, session, cmd }: MockCommandContext): void {
   if (cmd.frame !== "map") return nack(NAV_NACK.badFrame);
   const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
   if (seq === null || !finite(cmd.x) || !finite(cmd.y) || !finite(cmd.yaw)) return nack(NAV_NACK.badPayload);
-  if (robot.teleopHolderFor(session) === null) return nack(NAV_NACK.floorHeld);
+  if (robot.teleopHolderFor(session) !== `quest:${session.sessionId}`) return nack(NAV_NACK.floorHeld);
   if (robot.isEmergency()) return nack(NAV_NACK.emergency);
   const yaw = Math.atan2(Math.sin(cmd.yaw), Math.cos(cmd.yaw));
   robot.nav.start({ seq, x: cmd.x, y: cmd.y, yaw: yaw === -Math.PI ? Math.PI : yaw }, robot.now());
