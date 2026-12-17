@@ -106,6 +106,13 @@ class PersonalityTaskTool(MCPTool):
         return False  # личность заданий себе не ставит; оператор видит тул через срез operator.speech
 
     @property
+    def telegram_visible(self) -> bool:
+        # Чат Telegram 17.12 15:40-15:44Z: владелец восемь раз просил агента чата «передай это личности», канала не
+        # было, и агент соврал «Передаю дословно». Задание личности из чата - тот же тул с тем же «Отправляю?»
+        # (срез ``telegram`` в slice_policy.yaml)
+        return True
+
+    @property
     def slice(self) -> str:
         return "operator.speech"
 

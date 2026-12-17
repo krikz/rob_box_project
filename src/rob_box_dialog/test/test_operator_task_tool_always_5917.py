@@ -59,7 +59,16 @@ def test_task_tool_survives_a_full_music_slice():
     assert len(names) <= kn.TOOLS_VISIBLE_MAX
 
 
-@pytest.mark.parametrize("agent", [a for a in kn.AGENTS if a != "operator"])
 @pytest.mark.parametrize("text", ("давай придумаем задание для личности", "запускаем"))
-def test_other_agents_never_get_the_task_tool(agent, text):
-    assert TASK_TOOL not in _names(agent, text)
+def test_the_personality_never_gets_the_task_tool(text):
+    assert TASK_TOOL not in _names("personality", text)
+
+
+def test_the_chat_gets_the_task_tool_by_the_words_only():
+    """Чат Telegram 17.12.2026 15:40-15:44Z: «передай это личности» восемь раз, канала не было. Тул чату дан каталогом,
+    но всегда в срезе он только у ТАРС: у чата его открывают слова «задание»/«личность», иначе он вытеснял бы тулы
+    лиц из среза чата."""
+    assert kn.HANDOFF_ALWAYS_AGENTS == ("operator",)
+    assert TASK_TOOL in _names("telegram", "передай это личности: Гой еси, Духъ Машинный")
+    assert TASK_TOOL in _names("telegram", "давай придумаем задание для личности")
+    assert TASK_TOOL not in _names("telegram", "найди похожих на 71cda108")

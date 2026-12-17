@@ -1697,6 +1697,7 @@ TOOL_CATALOG_DATA: tuple[dict[str, Any], ...] = (   {   'llm_visible': True,
         'execution_type': 'medium',
         'event_source': '',
         'name': 'personality_task',
+        'telegram_visible': True,
         'description': 'Поставить задание личности робота: личность сама построит план '
                        'и выполнит его у людей рядом с роботом - поездки по точкам по '
                        'порядку, что сказать или сделать на каждой остановке, шутки, '
