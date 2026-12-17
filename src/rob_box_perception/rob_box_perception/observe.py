@@ -182,7 +182,12 @@ class Observation:
         return len(waiting) >= BATCH_MAX or now_s - self._last_batch_t >= self.batch_s or now_s >= self.seconds
 
     def take_batch(self, now_s: float) -> List[Sample]:
-        batch = self.pending()[-BATCH_MAX:]
+        """Всё накопленное с прошлой пачки; больше мозаики (модель думала дольше шага пачки) - равномерно по
+        времени, первая и последняя вырезки - в пачке: хвост не теряет начало."""
+        batch = self.pending()
+        if len(batch) > BATCH_MAX:
+            last = len(batch) - 1
+            batch = [batch[round(i * last / (BATCH_MAX - 1))] for i in range(BATCH_MAX)]
         self._sent = len(self.samples)
         self._last_batch_t = now_s
         return batch

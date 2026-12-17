@@ -9,6 +9,10 @@
 
 Шаг - :data:`observe.SAMPLE_PERIOD_S`: вырезка по рамке цели и кадр ролика; пачка - мозаика модели, ранний выход на
 «да». Итог - словарь для темы результата (:meth:`ObserveRunner.run`).
+
+Модель думает 10-15 с, и всё это время шаги идут: вызов уходит в свой поток (один в полёте), ответ забирается на
+ближайшем шаге. Стенд 17.12 21:35Z: пока съёмка стояла на время вызова, перекур сантехника пропал в «слепых» окнах
+12-21 и 24-36 с - «нет» вместо «да».
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -37,7 +42,42 @@ REASON_BUSY = "busy"
 REASON_PRIVACY = "privacy_mode"
 REASON_BAD_REQUEST = "bad_request"
 
+#: Вызов модели в полёте дольше этого - пачка «не видно», наблюдение идёт дальше (поток бросается).
+MODEL_WAIT_S = 30.0
+#: Хвост после окна (последний вызов и остаток вырезок) - не дольше этого: тул MCP ждёт итог окно + 40 с.
+FINISH_SLACK_S = 32.0
+#: Опрос ответа модели после окна, когда шагов съёмки уже нет.
+POLL_S = 0.2
+
 Frame = Tuple[Any, Tuple[int, int], float]
+Describe = Callable[[bytes, str, Dict[str, Any]], str]
+
+
+def _spawn_daemon(work: Callable[[], None]) -> None:
+    threading.Thread(target=work, name="observe-vlm", daemon=True).start()
+
+
+class _Call:
+    """Вызов модели в полёте: пачка ушла (метки плиток, секунда отправки), ответ - когда ``finished``."""
+
+    def __init__(self, marks: List[int], sent_at: float) -> None:
+        self.marks = marks
+        self.sent_at = sent_at
+        self.text = ""
+        self.error = ""
+        self._done = threading.Event()
+
+    @property
+    def finished(self) -> bool:
+        return self._done.is_set()
+
+    def answer(self, describe: Describe, mosaic: bytes, prompt: str) -> None:
+        try:
+            self.text = describe(mosaic, prompt, ob.SCHEMA) or ""
+        except Exception as exc:  # noqa: BLE001 - сеть/модель упала: пачка «не видно», наблюдение идёт
+            self.error = str(exc) or type(exc).__name__
+        finally:
+            self._done.set()
 
 
 class Archive:
@@ -111,12 +151,13 @@ class ObserveRunner:
         self,
         frame: Callable[[], Optional[Frame]],
         observations: Callable[[float], Sequence[Dict[str, Any]]],
-        describe: Optional[Callable[[bytes, str, Dict[str, Any]], str]],
+        describe: Optional[Describe],
         budget: Any,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         wall: Callable[[], float] = time.time,
         log: Callable[[str], None] = print,
+        spawn: Callable[[Callable[[], None]], None] = _spawn_daemon,
     ) -> None:
         self._frame = frame
         self._observations = observations
@@ -126,6 +167,7 @@ class ObserveRunner:
         self._sleep = sleep
         self._wall = wall
         self._log = log
+        self._spawn = spawn
 
     def run(self, request: Dict[str, Any], archive: Optional[Archive]) -> Dict[str, Any]:
         """Наблюдать по запросу ``{question, ids, seconds}``; итог - словарь для темы результата."""
@@ -147,16 +189,24 @@ class ObserveRunner:
     def _loop(self, run: ob.Observation, ids: List[str], archive: Optional[Archive],
               best: Dict[int, bytes]) -> Optional[str]:
         started = self._clock()
+        deadline = run.seconds + FINISH_SLACK_S
+        call: Optional[_Call] = None
         while True:
             now = self._clock() - started
             self._step(run, ids, archive, best, now)
-            if run.batch_due(now):
-                refusal = self._ask(run, archive, now)
+            call = self._collect(run, call, now)
+            if call is None and not run.done(now) and run.batch_due(now):
+                refusal, call = self._send(run, archive, now)
                 if refusal is not None:
                     return refusal
-            if run.done(now):
+                call = self._collect(run, call, now)
+            if call is None and run.done(now):
                 return None
-            self._sleep(max(0.0, ob.SAMPLE_PERIOD_S - ((self._clock() - started) - now)))
+            if now >= deadline:
+                self._log(f"#6158 хвост после окна вышел ({FINISH_SLACK_S:.0f} с): ответ и остаток не ждём")
+                return None
+            period = ob.SAMPLE_PERIOD_S if now < run.seconds else POLL_S
+            self._sleep(max(0.0, period - ((self._clock() - started) - now)))
 
     def _step(self, run: ob.Observation, ids: List[str], archive: Optional[Archive], best: Dict[int, bytes],
               now: float) -> None:
@@ -176,23 +226,40 @@ class ObserveRunner:
         if archive is not None:
             archive.video_frame(rgb)
 
-    def _ask(self, run: ob.Observation, archive: Optional[Archive], now: float) -> Optional[str]:
+    def _send(self, run: ob.Observation, archive: Optional[Archive],
+              now: float) -> Tuple[Optional[str], Optional[_Call]]:
+        """Пачка - модели в своём потоке; отказ бюджета - причина, мозаики нет - ничего не ушло."""
         batch = run.take_batch(now)
         marks = ob.labels(batch)
         mosaic = ob.build_mosaic(batch)
         if mosaic is None:
-            return None
+            return None, None
         if archive is not None:
             archive.save(f"mosaic_{len(run.verdicts)}.jpg", mosaic)
         if not self._budget.try_acquire(self._wall()):
-            return REASON_BUDGET
-        try:
-            text = self._describe(mosaic, ob.prompt(run.question, marks), ob.SCHEMA)
-        except Exception as exc:  # noqa: BLE001 - сеть/модель упала: пачка «не видно», наблюдение идёт
-            self._log(f"#6158 модель не ответила: {exc}")
+            return REASON_BUDGET, None
+        call = _Call(marks, now)
+        prompt = ob.prompt(run.question, marks)
+        describe = self._describe
+        self._spawn(lambda: call.answer(describe, mosaic, prompt))
+        return None, call
+
+    def _collect(self, run: ob.Observation, call: Optional[_Call], now: float) -> Optional[_Call]:
+        """Ответ пришёл - вердикт пачки; молчит дольше :data:`MODEL_WAIT_S` - пачка «не видно»; иначе ждём дальше."""
+        if call is None:
+            return None
+        if not call.finished:
+            if now - call.sent_at < MODEL_WAIT_S:
+                return call
+            self._log(f"#6158 модель молчит {MODEL_WAIT_S:.0f} с - пачка «не видно»")
             text = ""
-        verdict = ob.parse_verdict(text, marks, len(run.verdicts))
-        self._log(f"#6158 пачка {verdict.batch}: {verdict.answer} {verdict.frame_t} «{verdict.evidence}»")
+        else:
+            text = call.text
+            if call.error:
+                self._log(f"#6158 модель не ответила: {call.error}")
+        verdict = ob.parse_verdict(text, call.marks, len(run.verdicts))
+        self._log(f"#6158 пачка {verdict.batch}: {verdict.answer} {verdict.frame_t} «{verdict.evidence}» "
+                  f"(думала {now - call.sent_at:.0f} с)")
         run.record(verdict)
         return None
 
