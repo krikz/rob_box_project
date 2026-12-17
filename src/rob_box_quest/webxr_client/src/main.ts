@@ -677,6 +677,16 @@ export function bootstrap(opts: BootstrapOptions): {
     bridge.setStopAction(action);
   }
 
+  /**
+   * Пульт держит руль без нажатой стрелки (#6123): взвод у пульта — только пока нажата стрелка, а арбитр робота
+   * снимает руль, если 0,5 с нет heartbeat (сторож `dead_man_trip`, стенд 17.12.2026 18:48Z: «Взять руль» → руль
+   * слетал через 0,55 с). Пока руль у пульта и вкладка на экране, heartbeat идёт и без движения — как во взводе в
+   * шлеме. Вкладка скрыта — heartbeat нет, и руль отпускает сторож.
+   */
+  function deskHoldsFloor(): boolean {
+    return Boolean(opts.desk) && !document.hidden && currentClaim() === "my";
+  }
+
   function resetDesktop(): void {
     desktopTeleop.reset();
     if (padHeld) {
@@ -2778,7 +2788,7 @@ export function bootstrap(opts: BootstrapOptions): {
       // Источник живости — клиент; сервер не генерирует heartbeat-ы сам
       // (иначе dead-man теряет смысл). Шлём через общий tick, чтобы
       // пользоваться одним event-loop и не плодить setInterval.
-      const hb = fsm.heartbeatCmd(Date.now());
+      const hb = fsm.heartbeatCmd(Date.now(), deskHoldsFloor());
       if (hb) sendCmd(hb);
     }
     // Стик взведён, а руля нет: либо заявка ждёт ответа, либо руль пропал без объяснения. Ждём подтверждения
