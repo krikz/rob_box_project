@@ -22,9 +22,13 @@ from rob_box_dialog import knowledge as kn
 from rob_box_dialog.meeting import (
     MeetingGreeter,
     MeetingMarker,
+    LookRemark,
     greet_on_meeting,
     load_seen,
+    look_remark_ok,
+    parse_look_remark,
     parse_meeting_marker,
+    remark_on_meeting,
     save_seen,
     time_of_day_greeting,
     unprompted_quiet,
@@ -488,3 +492,90 @@ class TestNewDay:
         first.note_seen(_marker())
         clock.now = self._at(11, 7.55)
         assert MeetingGreeter(clock=clock, local_time=time.gmtime, seen_file=path).occasion(_marker()) == 'hello'
+
+
+
+class TestLookRemark:
+    """rob_box_project#6101 (Шифу 17.12 10:07Z): «когда что-то поменялось — причёска, очки, усы сбрил» — реплика модели
+    зрения продолжением приветствия; про кожу, вес и здоровье робот молчит."""
+
+    @staticmethod
+    def _payload(**overrides) -> str:
+        import json
+
+        payload = {"encounter": "remark", "person_id": "p1", "name": "Денис", "remark": "Новая стрижка — тебе идёт!"}
+        payload.update(overrides)
+        return json.dumps(payload, ensure_ascii=False)
+
+    def test_marker_parses(self) -> None:
+        remark = parse_look_remark("face", self._payload(), source_camera="oak_d")
+        assert remark == LookRemark(person_id="p1", name="Денис", remark="Новая стрижка — тебе идёт!")
+
+    @pytest.mark.parametrize("event_type,camera,overrides", [
+        ("person", "oak_d", {}),
+        ("face", "stub", {}),
+        ("face", "unknown", {}),
+        ("face", "oak_d", {"encounter": "start"}),
+        ("face", "oak_d", {"person_id": ""}),
+        ("face", "oak_d", {"remark": ""}),
+        ("face", "oak_d", {"remark": "А" * 91}),
+        ("face", "oak_d", {"remark": "Новые очки!\nИ ещё"}),
+        ("face", "oak_d", {"remark": "Кажется, прыщ вылез на лбу"}),
+    ])
+    def test_garbage_stub_and_bad_remarks_are_dropped(self, event_type, camera, overrides) -> None:
+        assert parse_look_remark(event_type, self._payload(**overrides), source_camera=camera) is None
+
+    @pytest.mark.parametrize("remark,ok", [
+        ("Усы сбрил — молодеешь!", True),
+        ("Новая кожаная куртка — стильно!", True),
+        ("Худи новое? Классное!", True),
+        ("Очки сменил — более строгий вид.", True),
+        ("Весёлый свитер!", True),
+        ("Ты похудел!", False),
+        ("Кожа сияет!", False),
+        ("Выглядишь уставшим.", False),
+        ("Немного поправился?", False),
+        ("Бледноват сегодня.", False),
+    ])
+    def test_taboo_is_narrow(self, remark, ok) -> None:
+        assert look_remark_ok(remark) is ok
+
+    def _greeted(self):
+        m = _Meet()
+        assert m.meet(_marker(count=5)) is not None  # приветствие прозвучало
+        return m
+
+    def _remark(self, m, **kw):
+        remark = LookRemark(person_id=kw.get("person_id", "p1"), name="Денис", remark="Новые очки — отлично!")
+        return remark_on_meeting(m.greeter, remark, idle=kw.get("idle", True),
+                                 allowed=lambda r: kw.get("allowed", True), speak=m.said.append)
+
+    def test_remark_follows_the_greeting_once(self) -> None:
+        m = self._greeted()
+        m.clock.now += 5.0
+        assert self._remark(m) == "Новые очки — отлично!"
+        assert m.said[-1] == "Новые очки — отлично!"
+        m.clock.now += 1.0
+        assert self._remark(m) is None
+        assert len(m.said) == 2
+
+    def test_no_greeting_no_remark(self) -> None:
+        m = _Meet()
+        assert self._remark(m) is None and m.said == []
+
+    def test_late_remark_is_dropped(self) -> None:
+        m = self._greeted()
+        m.clock.now += kn.LOOK_REMARK_WINDOW_S + 0.1
+        assert self._remark(m) is None
+        assert len(m.said) == 1
+
+    def test_busy_or_gated_remark_is_lost_not_retried(self) -> None:
+        m = self._greeted()
+        m.clock.now += 3.0
+        assert self._remark(m, idle=False) is None
+        assert self._remark(m) is None  # упущена: позже — уже не продолжение приветствия
+        assert len(m.said) == 1
+
+    def test_remark_for_someone_else_is_dropped(self) -> None:
+        m = self._greeted()
+        assert self._remark(m, person_id="p2") is None

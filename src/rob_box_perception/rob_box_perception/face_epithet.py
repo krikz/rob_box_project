@@ -30,7 +30,8 @@ from typing import Any, Callable, Dict, Iterable, Optional
 
 from rob_box_core import persona
 
-from rob_box_perception.face_store import EPITHET_POLICY_NONE, EPITHET_POLICY_VISION
+from rob_box_perception.face_look import LOOK_MIN_GAP_S, LOOK_PROMPT, LOOK_SCHEMA, before_after_jpeg, parse_look
+from rob_box_perception.face_store import EPITHET_POLICY_NONE, EPITHET_POLICY_VISION, previous_face_snapshot
 
 #: ``describer(jpeg, prompt, schema) -> ответ модели`` (строка JSON или dict).
 Describer = Callable[[bytes, str, Dict[str, Any]], Any]
@@ -110,7 +111,14 @@ class FaceEpithetNamer:
             f'epithet_skip_{SKIP_QUALITY}': 0,
             f'epithet_skip_{SKIP_UNCONFIGURED}': 0,
             f'epithet_skip_{SKIP_BUDGET}': 0,
+            # Перемена во внешности (rob_box_project#6101): вызовы, реплики, отказы.
+            'look_calls': 0,
+            'look_remarks': 0,
+            'look_errors': 0,
+            'look_skip_budget': 0,
         }
+        #: Реплики о перемене, готовые к публикации: ``(person_id, name, remark)``; забирает ``FaceRecognizer``.
+        self._remarks: list = []
 
     # ------------------------------------------------------------------
 
@@ -167,6 +175,10 @@ class FaceEpithetNamer:
                     match.person_id, snapshot=snapshot, landmarks=landmarks,
                     face_px=float(getattr(encounter, 'max_face_px', 0.0)),
                     encounter_count=int(match.encounter_count),
+                )
+                self.on_known_look(
+                    match.person_id, str(getattr(match, 'name', '') or ''), snapshot=snapshot, landmarks=landmarks,
+                    face_px=float(getattr(encounter, 'max_face_px', 0.0)),
                 )
                 return self._current(match.person_id) or getattr(match, 'epithet', None) or ''
             label = self.on_new_face(
@@ -243,6 +255,64 @@ class FaceEpithetNamer:
         material = self._material(person_id, encounter_count, has_snapshot=True)
         self._runner(lambda: self._describe(person_id, snapshot, material))
         return True
+
+    def on_known_look(
+        self,
+        person_id: str,
+        name: str,
+        *,
+        snapshot: Optional[bytes],
+        landmarks: Any,
+        face_px: float,
+    ) -> bool:
+        """Встреча знакомого по имени: сравнить прошлый снимок лица (не моложе ``LOOK_MIN_GAP_S``) с нынешним
+        (rob_box_project#6101). Вызов модели — в фоне, один на встречу; режим, снимок, потолок — как у клички.
+
+        Returns:
+            ``True`` — вызов модели запрошен.
+        """
+        if not name or self._describer is None or self._store.epithet_policy != EPITHET_POLICY_VISION:
+            return False
+        if not snapshot_quality_ok(snapshot, landmarks, face_px, self._min_face_px):
+            return False
+        before = previous_face_snapshot(self._store, person_id, self._clock() - LOOK_MIN_GAP_S)
+        if before is None:
+            self._log('info', f'наряд {person_id[:8]}: снимка давностью от {LOOK_MIN_GAP_S / 3600:.0f} ч нет — '
+                              'не сравниваю')
+            return False
+        if not self._budget.try_acquire(self._clock()):
+            self._count('look_skip_budget')
+            return False
+        self._runner(lambda: self._look(person_id, name, before[1], snapshot))
+        return True
+
+    def _look(self, person_id: str, name: str, before: bytes, now_jpeg: bytes) -> None:
+        """Фон: «было | сейчас» → vision-LLM → проверка → реплика в очередь. Ошибка — без реплики, строка в лог."""
+        image = before_after_jpeg(before, now_jpeg)
+        if image is None:
+            self._log('warn', f'наряд {person_id[:8]}: картинку «было | сейчас» собрать не вышло')
+            return
+        self._count('look_calls')
+        try:
+            raw = self._describer(image, LOOK_PROMPT, LOOK_SCHEMA)
+        except Exception as exc:  # noqa: BLE001 — сеть/деньги/таймаут: без реплики
+            self._count('look_errors')
+            self._log('warn', f'наряд {person_id[:8]}: vision-LLM не ответила ({exc!r})')
+            return
+        remark = parse_look(raw)
+        if remark is None:
+            self._log('info', f'наряд {person_id[:8]}: перемены нет или реплика отклонена ({str(raw)[:120]!r})')
+            return
+        with self._lock:
+            self._remarks.append((person_id, name, remark))
+        self._count('look_remarks')
+        self._log('info', f'наряд {person_id[:8]} ({name}): «{remark}»')
+
+    def drain_remarks(self) -> list:
+        """Забрать готовые реплики о перемене (``(person_id, name, remark)``) — для публикации маркера."""
+        with self._lock:
+            ready, self._remarks = self._remarks, []
+        return ready
 
     def _describe(self, person_id: str, snapshot: bytes, material: Any) -> None:
         """Фон: vision-LLM по снимку → проверка → решение → запись. Ошибка — прежняя кличка остаётся."""
