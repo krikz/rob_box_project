@@ -14,7 +14,7 @@ navigation.py - Инструменты навигации и движения р
 - GetCurrentPoseTool: Получить текущую позицию робота
 """
 
-from typing import Any, Callable, List, Optional, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 import math
 import threading
 import time
@@ -61,6 +61,7 @@ from rob_box_dialog import knowledge as kn
 from rob_box_nav_common.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
 from .. import waypoint_names
 from ..localization_watch import LocalizationWatch
+from . import nav_behaviors as nb
 from ..map_pose import LEGACY_WAYPOINT_FRAME, MapPose, MapPoseSource, OnDemandTf
 
 _CANCEL_ALL_LABEL = "Nav2 cancel_goal"
@@ -1053,6 +1054,10 @@ class MoveDirectionTool(MCPTool):
         self._pose_source = (
             pose_source if pose_source is not None else MapPoseSource(lambda: OnDemandTf(node))
         )
+        # #6137: поворот и короткий шаг — действиями behavior_server (spin, drive_on_heading, backup) до самого угла и
+        # пути; перед ними снимается идущая поездка (две цепочки команд в cmd_vel_nav разом нельзя).
+        self.behaviors = nb.BehaviorRunner(node)
+        self.nav_cancel_client = node.create_client(CancelGoal, "/navigate_to_pose/_action/cancel_goal")
 
     @property
     def name(self) -> str:
@@ -1127,6 +1132,11 @@ class MoveDirectionTool(MCPTool):
         if refusal is not None:
             return refusal
 
+        # #6137: поворот и шаг до nb.STRAIGHT_MAX_M — действием behavior_server, без допуска цели Nav2.
+        behaved = self._behave(direction, distance, turn_deg)
+        if behaved is not None:
+            return behaved
+
         # #5160: один раз base_footprint → map в момент отправки. Дальше цель не
         # пересчитывается ни при одном перепланировании: штамп цели Nav2
         # больше не нужен.
@@ -1154,23 +1164,52 @@ class MoveDirectionTool(MCPTool):
             localization=getattr(self, "localization_watch", None),
             watch=getattr(self, "goal_watch", None),
         )
+        goal = {"relative_coords": coords, "goal_frame_id": frame_id, "goal_x": goal_x, "goal_y": goal_y}
+        return self._finish(result, direction, distance, turn_deg, goal)
+
+    def _behave(self, direction: str, distance: float, turn_deg: Optional[float]) -> Optional[MCPToolResult]:
+        """#6137: поворот — ``spin``, шаг до :data:`nav_behaviors.STRAIGHT_MAX_M` — ``drive_on_heading``/``backup``.
+
+        ``None`` — движение не для действия (длинный проезд) или тул собран в обход конструктора: тогда цель
+        ``NavigateToPose``, как до #6137.
+        """
+        runner = getattr(self, "behaviors", None)
+        turning = turn_deg is not None
+        if runner is None or (not turning and abs(float(distance)) > nb.STRAIGHT_MAX_M):
+            return None
+        self._clear_navigation(direction)
+        if turning:
+            sign = 1.0 if direction == "налево" else -1.0
+            result = runner.spin(nb.turn_yaw(sign, turn_deg))
+        else:
+            result = runner.straight(abs(float(distance)), backward=direction == "назад")
+        return self._finish(result, direction, distance, turn_deg, {"via": (result.data or {}).get("behavior")})
+
+    def _clear_navigation(self, direction: str) -> None:
+        """Снять идущую поездку перед действием: контроллер и behavior_server не должны вести робота разом."""
+        client = getattr(self, "nav_cancel_client", None)
+        if client is None:
+            return
+        call, response = _cancel_all_goals(client, _CANCEL_ALL_LABEL, _CANCEL_ALL_TIMEOUT_SEC)
+        if call.success and classify_cancel_response(response).kind == CANCEL_CONFIRMED:
+            self.log_warning(f"#6137 {direction}: шла поездка — снял её перед поворотом/шагом")
+            self.controller_halt("move_direction", rounds=1)
+
+    def _finish(self, result: MCPToolResult, direction: str, distance: float, turn_deg: Optional[float],
+                extra: Dict[str, Any]) -> MCPToolResult:
+        """Данные исхода и подсказка модели: вид движения (#6137: «Повернулся.», а не «Приехал.»), угол или путь."""
+        turning = turn_deg is not None
+        result.data = {
+            **(result.data or {}),
+            "direction": direction,
+            "distance": distance,
+            MOVE_KIND_FIELD: MOVE_KIND_TURN if turning else MOVE_KIND_MOVE,
+            **extra,
+        }
+        if turning:
+            result.data["turn_deg"] = turn_deg
         if result.success:
-            result.data = {
-                **(result.data or {}),
-                "direction": direction,
-                "distance": distance,
-                "relative_coords": coords,
-                "goal_frame_id": frame_id,
-                "goal_x": goal_x,
-                "goal_y": goal_y,
-                # #6137: вид движения для фразы исхода ядра («Повернулся.», а не «Приехал.»).
-                MOVE_KIND_FIELD: MOVE_KIND_TURN if turning else MOVE_KIND_MOVE,
-            }
-            if turning:
-                result.data["turn_deg"] = turn_deg
-                result.message = f"Повернулся: {direction} на {turn_deg:.0f}°"
-            else:
-                result.message = f"Приехал: {direction} {distance}м"
+            result.message = f"Повернулся: {direction} на {turn_deg:.0f}°" if turning else f"Приехал: {direction} {distance}м"
             self.log_info(f"✅ Движение {direction} завершено")
         return result
 
@@ -1189,6 +1228,8 @@ class StopNavigationTool(MCPTool):
         super().__init__(node)
         self.cancel_client = node.create_client(CancelGoal, "/navigate_to_pose/_action/cancel_goal")
         self.controller_halt = ControllerHalt(node)
+        # #6137: поворот и шаг move_direction идут действиями behavior_server — «стой» снимает и их.
+        self.behavior_halt = nb.BehaviorHalt(node)
 
     @property
     def name(self) -> str:
@@ -1217,6 +1258,9 @@ class StopNavigationTool(MCPTool):
         call, response = _cancel_all_goals(self.cancel_client, _CANCEL_ALL_LABEL, _CANCEL_ALL_TIMEOUT_SEC)
         # #4435: контроллер гасим всегда — «сирота» FollowPath едет и без активной NavigateToPose.
         halt_kind = self.controller_halt("stop_navigation", rounds=1)
+        # #6137: поворот и шаг move_direction — действия behavior_server, их снимает своя отмена.
+        behavior_halt = getattr(self, "behavior_halt", None)
+        behavior_kind = behavior_halt("stop_navigation") if behavior_halt is not None else None
 
         # Успех — только по ответу сервера отмены (#3789, ADR-0148): фразу строит код.
         if not call.success:
@@ -1236,10 +1280,13 @@ class StopNavigationTool(MCPTool):
             )
         self.log_info(f"Отмена подтверждена: {outcome.kind}")
         kind, message = outcome.kind, outcome.message
-        if kind == CANCEL_NO_ACTIVE_GOAL and halt_kind == CANCEL_CONFIRMED:
-            # Цели навигации не было, а контроллер ещё вёл робота (#4435): это остановка, не «и так стою».
+        if kind == CANCEL_NO_ACTIVE_GOAL and CANCEL_CONFIRMED in (halt_kind, behavior_kind):
+            # Цели навигации не было, а контроллер (#4435) или поворот/шаг (#6137) ещё вёл робота: это остановка.
             kind, message = CANCEL_CONFIRMED, "Останавливаюсь"
-        return MCPToolResult(success=True, message=message, data={"outcome": kind, "controller_halt": halt_kind})
+        data = {"outcome": kind, "controller_halt": halt_kind}
+        if behavior_kind is not None:
+            data["behavior_halt"] = behavior_kind
+        return MCPToolResult(success=True, message=message, data=data)
 
 
 # ============================================================
