@@ -8,6 +8,11 @@
 // детекций, текстур нет (линии в 1 пиксель в шлеме мерцают — полосы шириной `BAR_M` нет). Подписи — плашки с
 // текстурой на каждую разную подпись: текстура рисуется и заливается один раз (через планировщик, #5539), потом
 // переиспользуется. Галочка «РАМКИ» — кнопка в левом верхнем углу экрана; выбор хранит шлем (main.ts).
+//
+// Программы шейдеров (#5805). У материала плашки карта есть с самого начала — заглушка в пиксель: вариант шейдера
+// «с картой» сцена собирает заранее, в фоне (`precompileHidden`), а подпись меняет только картинку. Без заглушки
+// карта появлялась с первой подписью и программа собиралась посреди сеанса, в кадре: в сеансе владельца 16.12 при
+// включении «РАМКИ» программ стало 27 из 26 (повторено в симуляторе).
 
 import * as THREE from "three";
 import { markTextureDirty } from "./texture_uploads";
@@ -83,6 +88,15 @@ function labelTexture(text: string, faceColor: boolean): { texture: THREE.Canvas
   return { texture, aspect: width / LABEL_CANVAS_H };
 }
 
+/** Заглушка подписи до первой детекции: прозрачный пиксель (см. шапку модуля). */
+function labelPlaceholder(): THREE.DataTexture {
+  const texture = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
+  texture.name = "detection-label-placeholder";
+  texture.colorSpace = THREE.SRGBColorSpace;
+  markTextureDirty(texture);
+  return texture;
+}
+
 function toggleCanvasTexture(): { canvas: HTMLCanvasElement; texture: THREE.CanvasTexture } {
   const canvas = document.createElement("canvas");
   canvas.width = 384;
@@ -147,10 +161,17 @@ export function createDetectionOverlay(opts: DetectionOverlayOptions): Detection
   const labelCache = new Map<string, { texture: THREE.CanvasTexture; aspect: number }>();
   const labelPool: THREE.Mesh[] = [];
   const labelGeometry = new THREE.PlaneGeometry(1, 1);
+  const placeholder = labelPlaceholder();
   for (let i = 0; i < DETECTIONS_MAX; i += 1) {
     const mesh = new THREE.Mesh(
       labelGeometry,
-      new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({
+        map: placeholder,
+        transparent: true,
+        depthWrite: false,
+        toneMapped: false,
+        side: THREE.DoubleSide
+      })
     );
     mesh.name = "detection_label";
     mesh.visible = false;
@@ -240,11 +261,9 @@ export function createDetectionOverlay(opts: DetectionOverlayOptions): Detection
       const text = detectionLabel(d);
       shownLabels.push(text);
       const art = label(text, face);
+      // Шейдер тот же, что с заглушкой: меняется только картинка, пересборка материала не нужна.
       const material = mesh.material as THREE.MeshBasicMaterial;
-      if (material.map !== art.texture) {
-        material.map = art.texture;
-        material.needsUpdate = true;
-      }
+      if (material.map !== art.texture) material.map = art.texture;
       const labelW = LABEL_H_M * art.aspect;
       mesh.scale.set(labelW, LABEL_H_M, 1);
       // Над левым верхним углом рамки; у верхнего края кадра — внутри рамки.
@@ -301,6 +320,7 @@ export function createDetectionOverlay(opts: DetectionOverlayOptions): Detection
       labelGeometry.dispose();
       for (const mesh of labelPool) (mesh.material as THREE.Material).dispose();
       for (const entry of labelCache.values()) entry.texture.dispose();
+      placeholder.dispose();
       toggleArt.texture.dispose();
       toggle.geometry.dispose();
       (toggle.material as THREE.Material).dispose();
