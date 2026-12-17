@@ -112,6 +112,8 @@ const GRID_TOP = 104;
 const GRID_BOTTOM = REF_H - 72;
 const COLS = 3;
 const ROWS = FACES_PER_PAGE / COLS;
+/** Кандидатов подгружаем сразу целиком, но не больше шести страниц владельца (по 30): «стр. N/M» не прыгает. */
+const CANDIDATES_PREFETCH_ROWS = 180;
 const PHOTO = 184;
 const CELL_W = (REF_W - PAD * 2) / COLS;
 const CELL_H = (GRID_BOTTOM - GRID_TOP) / ROWS;
@@ -683,11 +685,16 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
     if (ids.length > 0) onPage?.(ids);
   }
 
-  /** Строк загружено меньше, чем нужно этой и следующей странице, — попросить следующие 30 у владельца. */
+  /**
+   * Строк загружено меньше, чем нужно этой и следующей странице, — попросить следующие 30 у владельца. Кандидатов —
+   * сразу до `CANDIDATES_PREFETCH_ROWS`: их страницы — группами, и без всего списка число страниц только оценка.
+   */
   function ensureRows(): void {
     const list = state.list;
     if (!opened || !list || state.pendingOffset !== null || state.pagingStop !== null || !pageable(list, state)) return;
-    const needed = Math.min(list.total, (state.page + 2) * FACES_PER_PAGE);
+    const ahead = (state.page + 2) * FACES_PER_PAGE;
+    const wanted = list.filter === "candidates" ? Math.max(ahead, CANDIDATES_PREFETCH_ROWS) : ahead;
+    const needed = Math.min(list.total, wanted);
     if (list.people.length >= needed) return;
     state.pendingOffset = list.people.length;
     onRequest?.(list.filter as FacesFilter, list.people.length);
