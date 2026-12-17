@@ -45,7 +45,7 @@ _TARS_ONLY_HIDDEN_TOOLS: frozenset[str] = frozenset({"show_metrics"})
 #: Тулы, которых ядро диалога ещё не знает (класс действия, владелец, фразы исхода - пин rob_box_dialog_core):
 #: зарегистрированы на mcp_server и исполняются по /mcp/execute (стенд HIL), личности скрыты ``llm_visible=False``
 #: до пина ядра. Тул уходит отсюда вместе с ``llm_visible``.
-_AWAITING_CORE_TOOLS: frozenset[str] = frozenset()  # find_person открыт с ядром 0.7.130
+_AWAITING_CORE_TOOLS: frozenset[str] = frozenset({"observe"})  # #6158: ждёт ядро
 
 pytestmark = pytest.mark.skipif(
     not GENERATOR.exists() or not MCP_SERVER.exists(),

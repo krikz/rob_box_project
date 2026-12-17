@@ -74,6 +74,7 @@ from .topic_publish import execute_as
 from .tools import (
     ApproachPersonTool,
     FindPersonTool,
+    ObserveTool,
     FollowObjectTool,
     FollowPersonTool,
     NavigateToWaypointTool,
@@ -899,6 +900,8 @@ class MCPServer(Node):
         self.registry.register(ApproachPersonTool(self, self.map_pose_source))
         # «найди Максима»: кадр, затем места из журнала встреч (#6146) и подъезд; ядро знает тул с 0.7.130
         self.registry.register(FindPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
+        # #6158: «понаблюдай» - вопрос по серии кадров (узел observe_node на Vision); личности пока не виден
+        self.registry.register(ObserveTool(self))
         # #6036: ехать за человеком, пока не скажут «стой» или он не пропадёт; ядро знает тул с 0.7.105
         self.registry.register(FollowPersonTool(self, self.map_pose_source))
         # #6074: ехать за предметом (мяч, мишка, собака…); ядро знает тул с 0.7.114
