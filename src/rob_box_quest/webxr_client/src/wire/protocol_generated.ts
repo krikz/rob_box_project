@@ -220,7 +220,7 @@
   export interface FaceListCmd {
     cmd: "face_list";
     ts_ms: number;
-    filter?: "today" | "all" | "unnamed";
+    filter?: "today" | "all" | "unnamed" | "candidates";
     offset?: number;
   }
   export interface FacePhotoCmd {
@@ -302,6 +302,7 @@
     total?: number;
     shown?: number;
     offset?: number;
+    groups?: number;
     ts_ms: number;
   }
   export interface FacePhotoEvent {

@@ -1,5 +1,5 @@
-// Экран «ЛИЦА» на крыле ТАРС 2 (ADR-0135, #6033, #6051): кого робот встречал — снимок, имя или «незнакомец», сколько
-// встреч и когда; вся база страницами и склейка дублей «ОДИН ЧЕЛОВЕК».
+// Экран «ЛИЦА» на крыле ТАРС 2 (ADR-0135, #6033, #6051, #6103): кого робот встречал — снимок, имя или «незнакомец»,
+// сколько встреч и когда; вся база страницами, кандидаты на склейку и склейка дублей «ОБЪЕДИНИТЬ».
 //
 // Владелец в прогоне 16.12 просил ТАРС «выведи лица — на каком экране»: экрана лиц в шлеме не было. Данные — у
 // владельца лиц на роботе (`/perception/people`, те же, что в пульте Telegram); консоль отвечает событиями
@@ -13,10 +13,15 @@
 // строк; экран листает по шесть и заранее, за страницу до конца загруженного, просит следующие 30 (`onRequest` со
 // смещением). Внизу — «◀ НАЗАД» и «ДАЛЕЕ ▶».
 //
-// Склейка («…чтобы я выбрал несколько и нажал на кнопку один человек»). Луч на лицо — отметка (жёлтая рамка, ✓), можно
-// на разных страницах; две и больше — кнопка «ОДИН ЧЕЛОВЕК (N)», затем вопрос со снимками отмеченных: «ДА, СКЛЕИТЬ»
-// слева, «НЕТ» — на месте «ОДИН ЧЕЛОВЕК», чтобы двойное нажатие отменило, а не склеило. Имена разные — «ИМЯ ▸»
-// выбирает, какое оставить. Решает оператор, склеивает владелец лиц (`OP_MERGE`, бэкап записей до склейки).
+// Вкладки по кругу одной кнопкой слева вверху: «СЕГОДНЯ» → «ВСЯ БАЗА» → «КАНДИДАТЫ» (#6103, слово владельца 17.12:
+// «добавить таб, в котором мне предложат кандидатов»). Кандидаты — группы похожих лиц по всей базе, их собирает владелец
+// лиц (`face_list` с фильтром `candidates`); на снимке — номер группы, в подписи — сходство «87 % · 4 встречи».
+//
+// Склейка (слово владельца 17.12: «выбрать какое-то количество лиц по списку и нажать на кнопку объединить»). Луч на
+// лицо — отметка (жёлтая рамка, ✓), можно на разных страницах; две и больше — кнопка «ОБЪЕДИНИТЬ (N)», затем вопрос со
+// снимками отмеченных: «ДА, ОБЪЕДИНИТЬ» слева, «НЕТ» — на месте «ОБЪЕДИНИТЬ», чтобы двойное нажатие отменило, а не
+// объединило. Имена разные — «ИМЯ ▸» выбирает, какое оставить. Решает оператор, объединяет владелец лиц (`OP_MERGE`,
+// бэкап записей до склейки). После объединения во вкладке «КАНДИДАТЫ» группы спрашиваются заново.
 //
 // Заливки. Холст 960×540 перерисовывается по событию (список, снимок, страница, отметка), а не по кадрам; снимки
 // страницы приходят пачкой — перерисовка не чаще раза в `REDRAW_MIN_MS` (одна заливка через планировщик до кадра,
@@ -46,23 +51,37 @@ export const FACES_TOGGLE_TARGET_ID = "faces:toggle";
 export const FACES_NEXT_TARGET_ID = "faces:next";
 /** Цель луча: «◀ НАЗАД» — предыдущая страница (с первой — последняя загруженная). */
 export const FACES_PREV_TARGET_ID = "faces:prev";
-/** Цель луча: «ВСЯ БАЗА ▸» / «◂ СЕГОДНЯ» — какие лица показывать (слово владельца 16.12: «посмотреть базу»). */
+/** Цель луча: вкладки по кругу «ВСЯ БАЗА ▸» → «КАНДИДАТЫ ▸» → «◂ СЕГОДНЯ» (слово владельца 16.12 и 17.12). */
 export const FACES_FILTER_TARGET_ID = "faces:filter";
 /** Цель луча: «СБРОС ✕» — снять все отметки. */
 export const FACES_CLEAR_TARGET_ID = "faces:clear";
-/** Цель луча: «ОДИН ЧЕЛОВЕК (N)» — вопрос о склейке отмеченных. */
+/** Цель луча: «ОБЪЕДИНИТЬ (N)» — вопрос о склейке отмеченных. */
 export const FACES_MERGE_TARGET_ID = "faces:merge";
-/** Цель луча: «ДА, СКЛЕИТЬ» на вопросе. */
+/** Цель луча: «ДА, ОБЪЕДИНИТЬ» на вопросе. */
 export const FACES_YES_TARGET_ID = "faces:yes";
-/** Цель луча: «НЕТ» на вопросе — на месте «ОДИН ЧЕЛОВЕК». */
+/** Цель луча: «НЕТ» на вопросе — на месте «ОБЪЕДИНИТЬ». */
 export const FACES_NO_TARGET_ID = "faces:no";
 /** Цель луча: «ИМЯ: … ▸» на вопросе — какое из разных имён оставить. */
 export const FACES_NAME_TARGET_ID = "faces:name";
 /** Цели луча ячеек сетки: `faces:cell:0` … `faces:cell:5` — отметить лицо для склейки. */
 export const FACES_CELL_TARGET_PREFIX = "faces:cell:";
 
-/** Какие лица на экране: встреченные сегодня, вся база; «без имени» — когда список открыл ТАРС. */
-export type FacesFilter = "today" | "all" | "unnamed";
+/** Какие лица на экране: встреченные сегодня, вся база, кандидаты на склейку; «без имени» — когда список открыл ТАРС. */
+export type FacesFilter = "today" | "all" | "unnamed" | "candidates";
+
+/** Следующая вкладка по кругу: сегодня → вся база → кандидаты → сегодня. */
+export function nextFacesFilter(filter: FacesFilter): FacesFilter {
+  if (filter === "today") return "all";
+  if (filter === "all") return "candidates";
+  return "today";
+}
+
+/** Надпись кнопки вкладок — куда она переключит. */
+export function facesFilterButtonWords(filter: FacesFilter): string {
+  if (filter === "today") return "ВСЯ БАЗА ▸";
+  if (filter === "all") return "КАНДИДАТЫ ▸";
+  return "◂ СЕГОДНЯ";
+}
 /** Перерисовка холста не чаще, мс: снимки страницы приходят по одному в течение доли секунды. */
 export const REDRAW_MIN_MS = 200;
 /** Итог склейки и подсказки держатся в строке состояния, мс. */
@@ -117,11 +136,15 @@ export interface FacesView {
   status: string;
   hint: string;
   titles: string[];
+  /** Вторые строки подписей страницы: «N встреч · когда» или у кандидата «группа 2 · 87 % · …». */
+  details: string[];
+  /** Открытая вкладка. */
+  filter: FacesFilter;
   page: number;
   pageCount: number;
   /** Отмеченные для склейки id, в порядке отметки. */
   selected: string[];
-  /** Открыт вопрос «ОДИН ЧЕЛОВЕК?» (или склейка уже ушла). */
+  /** Открыт вопрос «ОБЪЕДИНИТЬ?» (или склейка уже ушла). */
   confirming: boolean;
   /** План склейки на вопросе: цель, источники, имя. */
   plan: MergePlan | null;
@@ -262,7 +285,7 @@ interface PanelState {
   pagingStop: { words: string; retry: boolean } | null;
   /** Отмеченные для склейки, по id в порядке отметки (копии строк: отмечают и на других страницах). */
   selected: Map<string, FaceRow>;
-  /** Вопрос «ОДИН ЧЕЛОВЕК?» открыт; `chosenName` — имя, которое выбрал оператор (`null` — по умолчанию). */
+  /** Вопрос «ОБЪЕДИНИТЬ?» открыт; `chosenName` — имя, которое выбрал оператор (`null` — по умолчанию). */
   confirm: { chosenName: string | null } | null;
   /** Склейка ушла — ждём ответ (кнопки вопроса спрятаны: второй раз не отправить). */
   merging: MergePlan | null;
@@ -275,7 +298,7 @@ function pageable(list: FaceList | null, state: PanelState): boolean {
     list !== null &&
     list.ok &&
     (state.pagingStop === null || state.pagingStop.retry) &&
-    (list.filter === "today" || list.filter === "all" || list.filter === "unnamed")
+    (list.filter === "today" || list.filter === "all" || list.filter === "unnamed" || list.filter === "candidates")
   );
 }
 
@@ -293,12 +316,13 @@ function currentPlan(state: PanelState): MergePlan | null {
 function filterWords(filter: string): string {
   if (filter === "all") return "ВСЯ БАЗА";
   if (filter === "unnamed") return "БЕЗ ИМЕНИ";
+  if (filter === "candidates") return "КАНДИДАТЫ";
   return "СЕГОДНЯ";
 }
 
 function statusLine(state: PanelState, nowMs: number): string {
-  if (state.merging) return "СКЛЕИВАЮ…";
-  if (state.confirm) return "ОДИН ЧЕЛОВЕК?";
+  if (state.merging) return "ОБЪЕДИНЯЮ…";
+  if (state.confirm) return "ОБЪЕДИНИТЬ?";
   if (state.note && nowMs < state.note.untilMs) return state.note.text;
   if (state.loading && state.list === null) return "спрашиваю у робота…";
   if (state.list === null) return "списка ещё нет";
@@ -310,10 +334,13 @@ function statusLine(state: PanelState, nowMs: number): string {
   }
   const which = filterWords(state.list.filter);
   const rows = knownRows(state);
-  if (rows === 0) return `${which}: никого не встречал`;
+  const candidates = state.list.filter === "candidates";
+  if (rows === 0) return candidates ? `${which}: похожих лиц не нашёл` : `${which}: никого не встречал`;
   const pages = facePageCount(rows);
   const page = pages > 1 ? ` · стр. ${state.page + 1}/${pages}` : "";
-  return `${which}: ${rows} ${facesWord(rows)}${page}${marked}`;
+  const count = state.list.groups;
+  const groups = candidates && count !== null ? `${count} ${plural(count, "группа", "группы", "групп")}, ` : "";
+  return `${which}: ${groups}${rows} ${facesWord(rows)}${page}${marked}`;
 }
 
 function hintLine(state: PanelState): string {
@@ -322,9 +349,13 @@ function hintLine(state: PanelState): string {
     return `дальше не листается: ${state.pagingStop.words}${state.pagingStop.retry ? " — листни ещё раз" : ""}`;
   }
   const n = state.selected.size;
-  if (n === 0) return "луч на лицо — отметить дубли одного человека, потом «ОДИН ЧЕЛОВЕК»";
+  if (n === 0) {
+    return state.list.filter === "candidates"
+      ? "номер на снимке — группа похожих, % — сходство; отметь записи одного человека и «ОБЪЕДИНИТЬ»"
+      : "луч на лицо — отметить дубли одного человека, потом «ОБЪЕДИНИТЬ»";
+  }
   if (n === 1) return "отмечено 1 — отметь ещё запись того же человека (можно на другой странице)";
-  return `отмечено ${n} — «ОДИН ЧЕЛОВЕК» склеит их в одну запись`;
+  return `отмечено ${n} — «ОБЪЕДИНИТЬ» сольёт их в одну запись`;
 }
 
 function drawCell(
@@ -351,6 +382,15 @@ function drawCell(
     ctx.textAlign = "center";
     ctx.fillText(photo === null || !row.hasSnapshot ? "нет снимка" : "снимок…", x + CELL_W / 2, y + PHOTO / 2);
   }
+  if (row.group !== null) {
+    // Номер группы кандидатов (#6103) — в левом углу снимка, отметка — в правом.
+    ctx.fillStyle = CYAN;
+    ctx.fillRect(photoX, y, 44, 44);
+    ctx.fillStyle = BG;
+    ctx.font = "bold 30px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(String(row.group), photoX + 22, y + 23, 40);
+  }
   if (marked) {
     // Отметка — жёлтый квадрат с галочкой в углу снимка: видна и на тёмном снимке.
     ctx.fillStyle = AMBER;
@@ -370,7 +410,7 @@ function drawCell(
   ctx.fillText(caption.detail, x + CELL_W / 2, y + PHOTO + 66, CELL_W - 12);
 }
 
-/** Вопрос «ОДИН ЧЕЛОВЕК?»: снимки отмеченных, кто остаётся и что перейдёт к нему. */
+/** Вопрос «ОБЪЕДИНИТЬ?»: снимки отмеченных, кто остаётся и что перейдёт к нему. */
 function drawConfirm(ctx: CanvasRenderingContext2D, state: PanelState, nowMs: number): void {
   const plan = currentPlan(state);
   const rows = [...state.selected.values()];
@@ -383,7 +423,7 @@ function drawConfirm(ctx: CanvasRenderingContext2D, state: PanelState, nowMs: nu
   ctx.fillStyle = AMBER;
   ctx.font = "bold 38px monospace";
   const records = plural(rows.length, "ЗАПИСЬ", "ЗАПИСИ", "ЗАПИСЕЙ");
-  ctx.fillText(`СКЛЕИТЬ ${rows.length} ${records} В ОДНУ?`, REF_W / 2, GRID_TOP + 36);
+  ctx.fillText(`ОБЪЕДИНИТЬ ${rows.length} ${records} В ОДНУ?`, REF_W / 2, GRID_TOP + 36);
   const gap = 12;
   const size = Math.min(PHOTO, Math.floor((REF_W - PAD * 4 - gap * (rows.length - 1)) / Math.max(1, rows.length)));
   const rowWidth = rows.length * size + (rows.length - 1) * gap;
@@ -421,7 +461,7 @@ function drawConfirm(ctx: CanvasRenderingContext2D, state: PanelState, nowMs: nu
   ctx.fillText("встречи, снимки и голос перейдут к ней; бэкап записей — на роботе", REF_W / 2, textTop + 38);
   if (state.merging) {
     ctx.fillStyle = AMBER;
-    ctx.fillText("склеиваю — служба лиц на роботе…", REF_W / 2, textTop + 74);
+    ctx.fillText("объединяю — служба лиц на роботе…", REF_W / 2, textTop + 74);
   } else if (plan && plan.names.length > 1) {
     ctx.fillStyle = AMBER;
     ctx.fillText(`имена разные (${plan.names.join(", ")}) — «ИМЯ ▸» выбирает, какое оставить`, REF_W / 2, textTop + 74,
@@ -439,7 +479,7 @@ function drawScreen(ctx: CanvasRenderingContext2D, state: PanelState, nowMs: num
   ctx.strokeRect(1, 1, REF_W - 2, REF_H - 2);
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
-  // Слева вверху лежит кнопка «ВСЯ БАЗА ▸», справа — вкладка «✕ ЛИЦА»: заголовок — между ними.
+  // Слева вверху лежит кнопка вкладок («ВСЯ БАЗА ▸» …), справа — вкладка «✕ ЛИЦА»: заголовок — между ними.
   const headLeft = Math.round((TAB_W_M + TAB_MARGIN_M * 2) * HEAD_PX_PER_M);
   ctx.fillStyle = CYAN;
   ctx.font = "bold 34px monospace";
@@ -511,7 +551,7 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
   const tab = button(TAB_W_M, TAB_H_M, FACES_TOGGLE_TARGET_ID);
   place(tab, outerX, topY).visible = true;
   tab.draw("ЛИЦА ▸");
-  // «ВСЯ БАЗА ▸» — левый верхний угол, ровно поверх вкладки «ГОЛОВЫ»: открытый экран её закрывает, и луч не должен
+  // Кнопка вкладок — левый верхний угол, ровно поверх вкладки «ГОЛОВЫ»: открытый экран её закрывает, и луч не должен
   // попасть в неё сквозь экран.
   const filterButton = button(TAB_W_M, TAB_H_M, FACES_FILTER_TARGET_ID);
   place(filterButton, -outerX, topY);
@@ -523,14 +563,14 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
   place(mergeButton, innerX, bottomY);
   const next = button(TAB_W_M, TAB_H_M, FACES_NEXT_TARGET_ID);
   place(next, outerX, bottomY);
-  // Вопрос: «ДА» — слева (где «◀ НАЗАД»), «НЕТ» — где «ОДИН ЧЕЛОВЕК»: двойное нажатие отменяет, а не склеивает.
+  // Вопрос: «ДА» — слева (где «◀ НАЗАД»), «НЕТ» — где «ОБЪЕДИНИТЬ»: двойное нажатие отменяет, а не объединяет.
   const yesButton = button(TAB_W_M, TAB_H_M, FACES_YES_TARGET_ID, AMBER);
   place(yesButton, -outerX, bottomY);
   const nameButton = button(TAB_W_M, TAB_H_M, FACES_NAME_TARGET_ID);
   place(nameButton, -innerX, bottomY);
   const noButton = button(TAB_W_M, TAB_H_M, FACES_NO_TARGET_ID);
   place(noButton, innerX, bottomY);
-  yesButton.draw("ДА, СКЛЕИТЬ");
+  yesButton.draw("ДА, ОБЪЕДИНИТЬ");
   noButton.draw("НЕТ");
   clearButton.draw("СБРОС ✕");
   prev.draw("◀ НАЗАД");
@@ -587,14 +627,14 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
     mesh.visible = opened;
     tab.draw(opened ? "✕ ЛИЦА" : "ЛИЦА ▸");
     filterButton.mesh.visible = browsing;
-    filterButton.draw(filter === "today" ? "ВСЯ БАЗА ▸" : "◂ СЕГОДНЯ");
+    filterButton.draw(facesFilterButtonWords(filter));
     const pages = pageCount();
     prev.mesh.visible = browsing && pages > 1;
     next.mesh.visible = browsing && pages > 1;
     if (pages > 1) next.draw(state.page >= pages - 1 ? "↺ В НАЧАЛО" : "ДАЛЕЕ ▶");
     clearButton.mesh.visible = browsing && state.selected.size > 0;
     mergeButton.mesh.visible = browsing && state.selected.size >= 2;
-    mergeButton.draw(`ОДИН ЧЕЛОВЕК (${state.selected.size})`);
+    mergeButton.draw(`ОБЪЕДИНИТЬ (${state.selected.size})`);
     const rows = pageRows();
     cells.forEach((cell, index) => {
       cell.visible = browsing && index < rows.length;
@@ -745,7 +785,12 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
       state.selected.clear();
       state.page = Math.min(state.page, pageCount() - 1);
       const keeps = result.name ?? (target ? faceCaption(target, Date.now()).title : plan.targetId);
-      note(`СКЛЕЕНО: ${result.merged + 1} → ${keeps}`, false);
+      note(`ОБЪЕДИНЕНО: ${result.merged + 1} → ${keeps}`, false);
+      if (state.list?.filter === "candidates") {
+        // Группы после объединения другие (в группе осталось одно лицо — группы нет): спросить заново.
+        requestFirstPage();
+        return;
+      }
       sync();
       askPhotos();
       ensureRows();
@@ -758,13 +803,13 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
       requestFirstPage();
       return;
     }
-    note(`НЕ СКЛЕИЛ: ${faceReasonWords(result.reason)}`, true);
+    note(`НЕ ОБЪЕДИНИЛ: ${faceReasonWords(result.reason)}`, true);
     sync();
   }
 
   function selectBrowsing(id: string): boolean {
     if (id === FACES_FILTER_TARGET_ID) {
-      filter = filter === "today" ? "all" : "today";
+      filter = nextFacesFilter(filter);
       requestFirstPage();
       return true;
     }
@@ -839,7 +884,7 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
     },
     setList,
     present(list: FaceList): void {
-      filter = list.filter === "today" ? "today" : "all";
+      filter = list.filter === "today" || list.filter === "candidates" ? list.filter : "all";
       opened = true;
       state.confirm = null;
       setList({ ...list, offset: 0 });
@@ -875,6 +920,8 @@ export function createFacesPanel(opts: FacesPanelOptions): FacesPanelHandle {
       status: statusLine(state, Date.now()),
       hint: hintLine(state),
       titles: pageRows().map((row) => faceCaption(row, Date.now()).title),
+      details: pageRows().map((row) => faceCaption(row, Date.now()).detail),
+      filter,
       page: state.page,
       pageCount: pageCount(),
       selected: [...state.selected.keys()],
