@@ -33,9 +33,19 @@ check_container_status.sh.
     ::warning:: с именем контейнера и кодом (раньше `set -e` обрывал весь шаг
     на первом `No such container`).
 
+Контейнеры, которых выкатка не пересоздавала (restart_scope=changed, #6110, #6130):
+  * их StartedAt раньше начала выкатки (DEPLOY_STARTED_AT). Окно журнала — с начала
+    выкатки: раньше такие контейнеры пересоздавались всегда, и их журнал до выкатки
+    не проверялся вовсе;
+  * строки «Нода упала: /…» в этом окне — переход, не critical: ноду пересоздала эта
+    выкатка в соседнем контейнере (17.12.2026: health_monitor в `perception` на Main Pi
+    увидел, как `stt_node` на Sound Pi пропал на минуту). Настоящее падение ноды видно в
+    журнале и статусе её собственного контейнера. В отчёте — блок DEPLOY TRANSIENT.
+
 Окружение: PI_HOST, PI_USER, PI_PASSWORD, PI_COMPOSE_DIR, PI_SSH_OPTS, SCOPE
 (main|vision|sound), ENVIRONMENT, FINDINGS_FILE, LOGS_FILE (по умолчанию
-<SCOPE>_logs.txt), GITHUB_OUTPUT (опционально).
+<SCOPE>_logs.txt), GITHUB_OUTPUT (опционально), DEPLOY_STARTED_AT (опционально,
+UTC вида 2026-12-17T13:56:41Z — начало выкатки).
 """
 
 from __future__ import annotations
@@ -43,6 +53,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -61,6 +72,10 @@ RECOVERED_LINES_LIMIT = 5
 # сам лог и сырой текст finding не трогаем.
 REPORT_LINE_LIMIT = 500
 REPORT_LINE_MARK = " …[обрезано, {n} символов]"
+# Нода пропала из графа: собственная строка context_aggregator и эхо health_monitor.
+# У не пересозданного выкаткой контейнера в окне выкатки это переход (#6130).
+NODE_DOWN_RE = re.compile(r"нода упала: /", re.IGNORECASE)
+DEPLOY_TRANSIENT_LINES_LIMIT = 5
 
 _DEDUP_PATH = Path(__file__).resolve().parent / "deployment_issue_dedup.py"
 _spec = importlib.util.spec_from_file_location("deployment_issue_dedup", _DEDUP_PATH)
@@ -178,7 +193,8 @@ def _parse_started_at(started_at: str):
             if not ch.isdigit():
                 break
             digits.append(ch)
-        text = f"{head}.{''.join(digits[:6])}{rest[len(digits):]}"
+        # До 6 знаков и дополнить нулями: fromisoformat в Python 3.10 берёт только 3 или 6 знаков.
+        text = f"{head}.{''.join(digits[:6]).ljust(6, '0')}{rest[len(digits):]}"
     try:
         return datetime.fromisoformat(text)
     except ValueError:
@@ -217,7 +233,27 @@ def finding(environment: str, scope: str, container: str, kind: str, severity: s
     }
 
 
-def check_logs(run: RemoteRunner, *, scope: str, environment: str, compose_dir: str) -> dict:
+def kept_by_deploy(started_at: str | None, deploy_started_at: str | None) -> bool:
+    """Контейнер работает с прежней выкатки: эта его не пересоздавала (restart_scope=changed)."""
+    if not started_at or not deploy_started_at:
+        return False
+    started = _parse_started_at(started_at)
+    deploy = _parse_started_at(deploy_started_at)
+    return started is not None and deploy is not None and started < deploy
+
+
+def split_deploy_transients(logs: str) -> tuple[str, list[str]]:
+    """Строки «Нода упала» — отдельно: у не пересозданного контейнера это переход (#6130)."""
+    kept: list[str] = []
+    transient: list[str] = []
+    for line in logs.splitlines():
+        (transient if NODE_DOWN_RE.search(line) else kept).append(line)
+    return "\n".join(kept), transient
+
+
+def check_logs(
+    run: RemoteRunner, *, scope: str, environment: str, compose_dir: str, deploy_started_at: str | None = None
+) -> dict:
     """Чистая часть: возвращает {critical, warning, report, findings}."""
     critical_count = warning_count = 0
     report: list[str] = []
@@ -227,15 +263,34 @@ def check_logs(run: RemoteRunner, *, scope: str, environment: str, compose_dir: 
     # Эхо health_monitor (контейнер perception) о слепоте proximity_guard — дубль
     # собственной строки ноды, а она лежит в дампе контейнера proximity-guard.
     dumps = []
+    transients: dict[str, list[str]] = {}
     for container in list_containers(run, compose_dir):
         start = inspect_start(run, container)
         since = start[0] if start else None
+        kept = kept_by_deploy(since, deploy_started_at)
+        if kept:
+            # Окно с начала выкатки: до неё такие контейнеры раньше не проверялись вовсе (#6130).
+            since = deploy_started_at
         logs_start, logs_end = fetch_logs(run, container, since=since)
-        dumps.append((container, start, since, logs_start, f"{logs_start}\n{SEPARATOR}\n{logs_end}"))
+        logs = f"{logs_start}\n{SEPARATOR}\n{logs_end}"
+        if kept:
+            logs, transients[container] = split_deploy_transients(logs)
+            logs_start, _ = split_deploy_transients(logs_start)
+        dumps.append((container, start, since, logs_start, logs))
 
     for container, start, since, logs_start, logs in dumps:
         print(f"Checking logs for: {container}")
         siblings = "\n".join(other_logs for other, _start, _since, _head, other_logs in dumps if other != container)
+        transient = list(dict.fromkeys(line.strip() for line in transients.get(container, []) if line.strip()))
+        if transient:
+            print(f"  ↻ {container}: не пересоздавался; «Нода упала» в окне выкатки — переход ({len(transient)})")
+            report.append(
+                f"=== {container} DEPLOY TRANSIENT (не пересоздавался; ноды пересоздала эта выкатка, since {since}) ==="
+            )
+            report.extend(transient[:DEPLOY_TRANSIENT_LINES_LIMIT])
+            if len(transient) > DEPLOY_TRANSIENT_LINES_LIMIT:
+                report.append(f"... ещё {len(transient) - DEPLOY_TRANSIENT_LINES_LIMIT} строк")
+            report.append("")
 
         critical = dedup.extract_relevant_log_line(
             logs, scope=scope, severity="critical", container=container, sibling_logs=siblings
@@ -297,7 +352,13 @@ def main() -> int:
     env = os.environ
     scope = env["SCOPE"]
     run = make_ssh_runner(env["PI_HOST"], env["PI_USER"], env["PI_PASSWORD"], env["PI_SSH_OPTS"])
-    result = check_logs(run, scope=scope, environment=env.get("ENVIRONMENT", ""), compose_dir=env["PI_COMPOSE_DIR"])
+    result = check_logs(
+        run,
+        scope=scope,
+        environment=env.get("ENVIRONMENT", ""),
+        compose_dir=env["PI_COMPOSE_DIR"],
+        deploy_started_at=env.get("DEPLOY_STARTED_AT") or None,
+    )
 
     logs_file = Path(env.get("LOGS_FILE") or f"{scope}_logs.txt")
     text = "\n".join(result["report"])
