@@ -165,8 +165,8 @@ def test_site_console_environment_is_pinned() -> None:
     """Набор переменных консоли закреплён списком: на роботе консоли больше нет, сверять не с чем (#5848)."""
     site_quest = _services()["quest"]
     assert site_quest["command"] == ["/ros_scripts/ros_with_namespace.sh", "/bin/bash", "/scripts/start_quest.sh"]
-    # По умолчанию — образ под эмуляцией arm64 (проба линка); для сеанса платформу задаёт QUEST_PLATFORM.
-    assert site_quest["platform"] == "${QUEST_PLATFORM:-linux/arm64}"
+    # По умолчанию — родной образ площадки: новых образов quest под arm64 сборка робота не делает (site_only, #5848).
+    assert site_quest["platform"] == "${QUEST_PLATFORM:-linux/amd64}"
     site_environment = _environment(site_quest)
     assert set(site_environment) == set(SITE_CONSOLE_ENVIRONMENT), (
         f"нет {sorted(set(SITE_CONSOLE_ENVIRONMENT) - set(site_environment))}, "

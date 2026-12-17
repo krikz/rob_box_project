@@ -6,7 +6,7 @@
 #   cd <каталог стека>/docker/site
 #   export ZENOH_SITE_IP=<адрес katana в сети площадки> SITE_ROBOT_ADDRS=<адрес роутера робота в сети площадки>
 #   export ROBOT_ID=<ID робота> QUEST_PIN=<PIN>
-#   export SERVICE_IMAGE_PREFIX=<реестр>/krikz/rob_box QUEST_TAG=<тег образа quest из «L: Build Site Image»>
+#   export SERVICE_IMAGE_PREFIX=<реестр>/krikz/rob_box QUEST_TAG=<тег образа quest под площадку, dev-<коммит>-amd64>
 #   docker compose -p site -f compose.site.yaml up -d zenoh-site-gate zenoh-site-watchdog   # роутер, ворота, сторож
 #   docker compose -p site -f compose.site.yaml up -d quest                  # затем консоль
 #   docker compose -p site -f compose.site.yaml down
@@ -20,13 +20,13 @@
 #   ROBOT_ID              ID робота: пространство имён zenoh, в котором работает консоль
 #   QUEST_PIN             PIN входа в консоль. Умолчания из стека робота здесь нет намеренно
 #   SERVICE_IMAGE_PREFIX  откуда брать образ quest
-#   QUEST_TAG             тег образа quest под площадку (итог «L: Build Site Image», хвост -amd64). Сборка робота
-#                         quest не собирает (site_only, #5848), в docker/sound/.image-versions.* его тега нет
+#   QUEST_TAG             тег образа quest под площадку: dev-<коммит>-amd64. Его называет итог «L: Build Site Image»
+#                         или ручная сборка на katana: python3 scripts/ci/build_site_image.py --tag dev-<коммит>.
+#                         Сборка робота quest не собирает (site_only, #5848), в docker/sound/.image-versions.* его тега нет
 #
 # Необязательные:
-#   QUEST_PLATFORM        платформа образа quest. По умолчанию linux/arm64 — образ робота под эмуляцией (только проба
-#                         линка; новых таких образов сборка робота не делает). Для сеанса в шлеме — linux/amd64
-#                         и тег родного образа в QUEST_TAG
+#   QUEST_PLATFORM        платформа образа quest. По умолчанию linux/amd64 — родной образ площадки. linux/arm64 —
+#                         старый образ робота под эмуляцией (только проба линка); новых таких образов нет (#5848)
 #   QUEST_ARBITER_STATE_MAX_AGE_S  срок свежести снимка арбитра, с. По умолчанию 3.5: арбитр робота не слышен дольше —
 #                         руль неизвестен, взвод у оператора снят (#5621). 0 — срока нет, как у консоли на роботе
 #   SITE_WATCHDOG_MODE    restart (по умолчанию) — сторож перезапускает ворота или роутер (сервис zenoh-site-watchdog
@@ -144,14 +144,15 @@ services:
       retries: 3
       start_period: 15s
 
-  # Консоль Quest. В Э1 это образ робота (linux/arm64) под эмуляцией: задержка завышена, это проба, а не сервис.
+  # Консоль Quest. Родной образ площадки (linux/amd64, «L: Build Site Image»). В Э1 здесь был образ робота
+  # (linux/arm64) под эмуляцией: задержка завышена, это проба, а не сервис.
   # Окружение и команда повторяют сервис quest из docker/sound/docker-compose.yaml; отличия подписаны.
   quest:
     image: ${SERVICE_IMAGE_PREFIX:?задай реестр образов}:quest-humble-${QUEST_TAG:?задай тег образа quest}
-    # По умолчанию — образ робота под эмуляцией: годится для пробы линка, но не для сеанса в шлеме
-    # (12.12.2026 на katana Caddy под qemu упал за 8 минут, сторож сеанса сработал ложно, #5408).
-    # Для сеанса — родной образ: QUEST_PLATFORM=linux/amd64 и его тег в QUEST_TAG.
-    platform: ${QUEST_PLATFORM:-linux/arm64}
+    # По умолчанию — родной образ площадки. Образ робота под эмуляцией (QUEST_PLATFORM=linux/arm64) годится
+    # только для пробы линка: 12.12.2026 на katana Caddy под qemu упал за 8 минут, сторож сеанса сработал
+    # ложно (#5408). Новых образов quest под arm64 сборка робота не делает (site_only, #5848).
+    platform: ${QUEST_PLATFORM:-linux/amd64}
     container_name: rob-box-quest-site
     logging:
       driver: json-file
