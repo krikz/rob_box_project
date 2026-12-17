@@ -293,7 +293,7 @@ def _git(root: Path, *arguments: str) -> None:
     )
 
 
-def _board(tmp_path: Path, nav2_created: datetime) -> tuple[Path, dict[str, str]]:
+def _board(tmp_path: Path, nav2_created: datetime, voice_volumes: list | None = None) -> tuple[Path, dict[str, str]]:
     repo = tmp_path / "repo"
     project = repo / "docker" / "main"
     (project / "config" / "nav2").mkdir(parents=True)
@@ -320,7 +320,7 @@ def _board(tmp_path: Path, nav2_created: datetime) -> tuple[Path, dict[str, str]
                     {"type": "volume", "source": "maps", "target": "/maps"},
                 ],
             },
-            "voice-assistant": {"image": _ref("voice-assistant", "dev-new")},
+            "voice-assistant": {"image": _ref("voice-assistant", "dev-new"), "volumes": voice_volumes or []},
         },
     }
     raw = {
@@ -342,7 +342,8 @@ def _board(tmp_path: Path, nav2_created: datetime) -> tuple[Path, dict[str, str]
 
     inspect = [
         item("c1", "nav2", "dev-old", "sha256:nav2", nav2_created),
-        item("c2", "voice-assistant", "dev-old", "sha256:va-old", NOW - timedelta(hours=1)),
+        # От настоящих часов: план меряет возраст контейнера по ним (старше суток — пересоздать).
+        item("c2", "voice-assistant", "dev-old", "sha256:va-old", datetime.now(timezone.utc) - timedelta(hours=1)),
     ]
     (fake / "resolved.json").write_text(json.dumps(resolved), encoding="utf-8")
     (fake / "raw.json").write_text(json.dumps(raw), encoding="utf-8")
@@ -397,6 +398,17 @@ def test_board_read_forces_a_service_whose_tracked_config_changed(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "export ROBBOX_FORCE_RECREATE='nav2'" in result.stdout
     assert "nav2_params.yaml" in result.stdout
+
+
+@needs_posix
+def test_board_read_ignores_a_bind_of_the_whole_disk(tmp_path):
+    """Выкатка №48: cadvisor с томом `/:/rootfs:ro` пересоздавался из-за правки настроек соседнего сервиса."""
+    rootfs = [{"type": "bind", "source": "/", "target": "/rootfs", "read_only": True}]
+    project, env = _board(tmp_path, nav2_created=datetime.now(timezone.utc) - timedelta(hours=1), voice_volumes=rootfs)
+    (project / "config" / "nav2" / "nav2_params.yaml").write_text("a: 2\n", encoding="utf-8")
+    result = _run_planner(project, env)
+    assert result.returncode == 0, result.stderr
+    assert "export ROBBOX_FORCE_RECREATE='nav2'" in result.stdout, "свой файл настроек — повод, том диска — нет"
 
 
 @needs_posix
