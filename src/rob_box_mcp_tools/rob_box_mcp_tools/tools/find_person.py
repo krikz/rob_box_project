@@ -11,7 +11,8 @@
 2. Смотрит в кадр: человек здесь - подъезжает к нему (тот же подъезд, что у ``approach_person``).
 3. Нет в кадре - места из журнала встреч на активной карте по убыванию вероятности (не больше ``places``): едет в
    точку обзора места (оттуда робот его уже видел), смотрит, поворачивается на ±40° и смотрит ещё. Увидел -
-   подъезжает. Место не достать (Nav2 не построил путь) - следующее; стоп, руль, потеря карты - конец поиска.
+   подъезжает. Место не достать (Nav2 не построил путь, не доехал в срок) - следующее; стоп, руль, потеря карты -
+   конец поиска.
 4. Не нашёл - исход ``person_not_found`` с тем, когда и где видел последний раз (словами и ближайшей точкой
    реестра); в журнале его нет - ``person_never_seen``.
 
@@ -32,7 +33,7 @@ from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from ..core import approach as ap
 from ..core import find_person as fp
 from ..core import sightings as sg
-from ..core.action_outcome import NAV_ABORTED, NAV_REJECTED, trip_ceiling_s
+from ..core.action_outcome import NAV_ABORTED, NAV_REJECTED, NAV_TIMEOUT, trip_ceiling_s
 from ..sightings_store import SightingsStore
 from . import approach as approach_tools
 from .approach import APPROACH_UNKNOWN_NAME, APPROACH_VISION_SILENT, LOOK_S, PERSON_WORD, _failure
@@ -68,8 +69,11 @@ FIND_FIELDS: Tuple[str, ...] = (
     FOUND_AT_FIELD, JOURNAL_FIELD, "places_known", "places_checked", "searched_s", "place",
     "last_seen_t", "last_seen_ago_s", "last_seen_words", "last_seen_point", "last_seen_place", "last_seen_place_m",
 )
-#: Исходы поездки к месту, после которых ищем дальше: место не достать. Остальные (стоп, руль, карта) - конец поиска.
-SKIP_PLACE_OUTCOMES: Tuple[str, ...] = (NAV_ABORTED, NAV_REJECTED)
+#: Исходы поездки к месту, после которых ищем дальше: место не достать или не доехали в срок (цель снята, контроллер
+#: погашен - робот стоит). Стенд 17.12 22:59Z: подъезд к далёкому незнакомцу вышел за срок 125 с, и весь поиск
+#: кончился «Навигация превысила таймаут» вместо «не нашёл, последний раз видел…». Остальные (стоп, руль, карта) -
+#: конец поиска.
+SKIP_PLACE_OUTCOMES: Tuple[str, ...] = (NAV_ABORTED, NAV_REJECTED, NAV_TIMEOUT)
 
 #: ``вид -> (ошибка для журнала, подсказка модели)``; ``{target}`` - имя.
 FIND_FAILURES: Dict[str, Tuple[str, str]] = {
