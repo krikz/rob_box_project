@@ -51,7 +51,7 @@ function mountTheme(anchor: HTMLElement) {
   toggle.id = "d-theme";
   toggle.type = "button";
   toggle.className = "d-theme";
-  anchor.before(toggle);
+  anchor.after(toggle);
   const login = toggle.cloneNode() as HTMLButtonElement;
   login.id = "d-login-theme";
   document.getElementById("pin-overlay")?.append(login);
@@ -106,20 +106,14 @@ function mount(opts: CaptainBridgeOptions) {
     <span>${icon("battery")}<span id="d-battery">—</span></span><span id="d-mode"></span>`;
   hud.prepend(brand, room);
   get("status").after(telemetry);
-  const music = hud.querySelector(".bridge-sound");
-  const audio = document.createElement("div");
-  audio.className = "d-audio";
-  if (music) audio.append(music);
-  telemetry.after(audio);
-  const removeTheme = mountTheme(audio);
+  const removeTheme = mountTheme(telemetry);
   const root = document.createElement("main");
   root.id = "desk";
   root.innerHTML = markup;
   hud.after(root);
   return () => {
     removeTheme();
-    if (music) hud.append(music);
-    for (const el of [root, brand, room, telemetry, audio]) el.remove();
+    for (const el of [root, brand, room, telemetry]) el.remove();
   };
 }
 

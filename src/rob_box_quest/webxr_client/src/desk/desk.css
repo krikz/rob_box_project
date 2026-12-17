@@ -112,28 +112,12 @@ body.desk[data-desk-theme="light"] {
   border-bottom: 1px solid var(--line);
 }
 .desk #hud > * { position: static; flex-shrink: 0; }
-.desk #hud .d-audio { position: relative; width: 90px; height: 34px; }
-.desk .bridge-sound {
-  position: absolute;
-  inset: 0 0 auto auto;
-  border: 1px solid var(--line);
-  padding: 6px 10px;
-  min-width: 90px;
-  color: var(--text);
-  background: var(--soft);
-  font: 600 13px/20px "Segoe UI", sans-serif;
-}
-.desk .bridge-sound summary { list-style: none; text-align: center; cursor: pointer; }
-.desk .bridge-sound[open] { padding: 12px; box-shadow: 0 10px 24px #0007; }
-.desk .bridge-sound[open] summary { text-align: right; }
 .desk #emergency-stop { background: #d33749; border-color: #fa5965; padding: 0 19px; min-height: 40px; }
 .desk #emergency-stop:hover { background: #ed4256; }
 .desk #emergency-stop::before { content: ""; display: inline-block; height: 11px; width: 11px; background: white; margin-right: 9px; border-radius: 2px; }
 .desk #stop-action { background: var(--surface); }
 .desk .help-overlay__key, .desk #pin-input { background: var(--soft); }
 .desk .toast__card { background: var(--surface); }
-.desk .bridge-sound button { background: var(--selected); color: var(--selected-text); border-color: var(--lavender); }
-.desk .bridge-sound output { color: var(--warn); }
 .desk .status { background: transparent; padding: 0; border: 0; color: var(--warn); letter-spacing: 0; font-size: 13px; }
 .desk .status--connected { color: var(--mint); font-size: 0; }
 .desk .status--connected::after { content: "На связи"; font-size: 13px; }
@@ -383,7 +367,7 @@ body.desk[data-desk-theme="light"] {
 @media (max-width: 840px) {
   .desk #hud { flex-wrap: wrap; }
   .desk #hud > #d-room { margin-right: auto; }
-  .desk #hud > .status, .desk #hud .d-telemetry, .desk #hud .d-audio, .desk #hud .d-theme, .desk #hud .help-toggle { order: 2; }
+  .desk #hud > .status, .desk #hud .d-telemetry, .desk #hud .d-theme, .desk #hud .help-toggle { order: 2; }
   .desk #hud .d-telemetry > span:first-child { display: flex; }
   .desk #hud:has(#stop-action:not([hidden])) .d-telemetry > span { display: flex; }
   .desk #hud .status { flex-basis: 30%; }
@@ -403,8 +387,8 @@ body.desk[data-desk-theme="light"] {
 @media (max-width: 600px) {
   .desk #hud {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto 36px 78px 36px;
-    grid-template-areas: "room room room stop stop" "link signal theme audio help";
+    grid-template-columns: minmax(0, 1fr) auto repeat(3, 36px);
+    grid-template-areas: "room room stop stop stop" "link signal signal theme help";
     gap: 6px;
     padding: 8px 10px;
   }
@@ -413,7 +397,6 @@ body.desk[data-desk-theme="light"] {
   .desk #hud #status { grid-area: link; }
   .desk #hud .d-telemetry { grid-area: signal; margin-right: 4px; }
   .desk #hud .d-theme { grid-area: theme; }
-  .desk #hud .d-audio { grid-area: audio; }
   .desk #hud .help-toggle { grid-area: help; }
   .desk #hud:has(#stop-action:not([hidden])) #status { display: none; }
   #d-service { padding: 12px; }
@@ -425,8 +408,6 @@ body.desk[data-desk-theme="light"] {
   .desk #hud .status { flex-basis: auto; margin-right: auto; }
   .desk #hud .d-telemetry { gap: 8px; font-size: 12px; }
   .desk #hud .d-telemetry > span { gap: 4px; }
-  .desk #hud > .d-audio { width: 78px; }
-  .desk .bridge-sound { min-width: 78px; padding: 6px; }
   #desk .d-cameras button svg, .d-speeds svg { display: none; }
   #desk .d-cameras button, #desk .d-tools button { font-size: 12px; padding: 6px; }
   #desk .d-cameras, #desk .d-tools { padding: 6px; }
@@ -455,7 +436,6 @@ body.desk[data-desk-theme="light"] {
 @media (max-width: 840px) {
   .desk .help-overlay { padding-top: 123px; }
   .desk .toast { top: 124px; }
-  .desk .bridge-sound[open] { position: fixed; top: 110px; right: 12px; max-height: calc(100dvh - 120px); overflow: auto; }
   #desk #d-plan-tools button { min-height: 32px; }
 }
 @media (max-width: 395px) {
