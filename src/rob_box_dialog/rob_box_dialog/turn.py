@@ -129,9 +129,9 @@ from rob_box_dialog.speaker_adapter import asks_recognized, known_voice_register
 from rob_box_dialog.window_reset import WindowGuard, reset_if_idle, reset_window
 from rob_box_dialog.words import (asks_own_memory_condition, asks_question, asks_to_listen, has_form,
                                   music_stop_claimed, same_stop_rest)
-from rob_box_dialog.tools_view import (abilities_asked, available_tools, catalogs_asked, library_asked, music_asked,
-                                       needs_words, robot_asked, show_asked, speech_asked, stop_slice, voice_asked,
-                                       voice_named)
+from rob_box_dialog.tools_view import (abilities_asked, asked_trip_tools, available_tools, catalogs_asked,
+                                       library_asked, music_asked, needs_words, robot_asked, show_asked, speech_asked,
+                                       stop_slice, voice_asked, voice_named)
 from rob_box_dialog.turn_log import (PERFORM_STARTED, SPEECH_OVER, SPEECH_SOUNDING, TOOL, USER, TurnAggregate,
                                      TurnLog, note_started, pending_fillers, phrase_label, results_of, speaker_label,
                                      speech_state)
@@ -1073,11 +1073,39 @@ async def read_memory_condition(engine: "TurnEngine", turn: "_Turn", snap: Sessi
 
 async def act_on_result(engine: "TurnEngine", turn: "_Turn", result: Any, snap: SessionSnapshot,
                         last: bool) -> Optional[str]:
+    result = unasked_by_words(engine, turn, result, snap)
     if isinstance(result, Command) and result.unasked:
         return await offer_trip(engine, turn, result, snap, last)
     if isinstance(result, Command):
         return await engine._act(turn, result, snap, last=last)
     return await _close_invalid(engine, turn, result, snap, last=last)
+
+
+def proposed_trips(turn: "_Turn", offered: Sequence[Any], snap: SessionSnapshot) -> Sequence[Any]:
+    """Поездка без глагола движения - предложением (rob_box_project#6159, шаг 2). Стенд HIL 17.12.2026 21:15Z: на «из
+    санузла сигаретами тянет - разберись и доложи начальнику» тулов поездки в срезе не было, и модель не пробовала ехать
+    - сразу «доложила» начальнику выдуманный запах. В ход, что может предложить поездку (:func:`trips_offered`), без
+    тулов движения в срезе код ставит ``knowledge.TRIP_OFFER_TOOL`` в конец среза, если есть место: группы, что назвали
+    слова («спой про енота» - музыка), он не вытесняет. Позвала - команда идёт вопросом «Поехать: …?»
+    (:func:`unasked_by_words`, :func:`offer_trip`)."""
+    names = [tool.name for tool in offered]
+    if not offered or not trips_offered(turn, snap) or set(names) & set(kn.MOTION_TOOLS):
+        return offered
+    if kn.TRIP_OFFER_TOOL not in tools_for(agent_spec(snap.agent), snap.owners):
+        return offered
+    return tuple(get_tool(name) for name in (names + [kn.TRIP_OFFER_TOOL])[:kn.TOOLS_VISIBLE_MAX])
+
+
+def unasked_by_words(engine: "TurnEngine", turn: "_Turn", result: Any, snap: SessionSnapshot) -> Any:
+    """Поездки к цели в команде хода, которых слова человека не открыли (``tools_view.asked_trip_tools``: глагол
+    движения открывает все, «найди …» - поиск знакомого), - пометка ``Command.unasked``: ход их предложит вопросом, а не
+    исполнит. Касается хода, что может предлагать поездку (:func:`trips_offered`); остальное - как есть."""
+    if not isinstance(result, Command) or not trips_offered(turn, snap):
+        return result
+    asked = asked_trip_tools(slice_text(turn), bool(trips_in_flight(engine._ports)))
+    trips = tuple(dict.fromkeys(call.tool for call in result.actions if call.tool in kn.TRIP_ASK_TOOLS
+                                and call.tool not in asked and call.tool not in result.unasked))
+    return replace(result, unasked=result.unasked + trips) if trips else result
 
 
 async def offer_trip(engine: "TurnEngine", turn: "_Turn", cmd: Command, snap: SessionSnapshot,
@@ -3381,6 +3409,7 @@ class TurnEngine:
                                   asked=tool_ask.asked_tools(self.session),
                                   moving=bool(trips_in_flight(self._ports)))
         offered = stop_tools(turn, offered, snap)  # ход остановки: зрение есть всегда, движения нет (#5756)
+        offered = proposed_trips(turn, offered, snap)  # без глагола движения - поездка предложением (#6159)
         tools = form_tools(offered, current_form(), snap.agent, snap.owners)
         messages: List[Any] = self._messages(turn, snap)
         if await read_memory_condition(self, turn, snap, messages):
@@ -3589,4 +3618,4 @@ __all__ = ["ASK_MARK", "Answer", "ChainRun", "chain_event", "chain_steps", "clos
            "music_promise_key", "start_unasked", "query_fallback", "recent_results", "considered", "owed_now", "read_calls", "reread_reason", "unbacked_claims", "unclaimed_without_retry",
            "unnamed_without_retry", "unreread", "robot_owed", "show_queue_phrase", "stop_performance", "tier1_actions", "tier1_face", "tier1_for",
            "tier1_phrase", "turn_kept", "turn_work", "answer_tool", "unrepeated", "voices_passed", "words_owed",
-           "TRIP_ASK_MARK", "answer_trip", "offer_trip", "trips_offered"]
+           "TRIP_ASK_MARK", "answer_trip", "offer_trip", "proposed_trips", "trips_offered", "unasked_by_words"]

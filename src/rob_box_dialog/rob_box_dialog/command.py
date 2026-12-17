@@ -38,7 +38,8 @@ from rob_box_dialog import phrases
 from rob_box_dialog.cast import Role
 from rob_box_dialog.expression import shows
 from rob_box_dialog.face_scene import FIELDS as FACE_FIELDS, FaceScene, problem as face_problem
-from rob_box_dialog.words import done_claims, going_claims, music_promises, search_promises, voice_promises
+from rob_box_dialog.words import (approach_promised, done_claims, going_claims, music_promises, search_promises,
+                                  voice_promises)
 
 #: Поля команды и экспрессии — из той же схемы, что видит LLM (:func:`knowledge.command_schema`).
 _COMMAND_FIELDS: Tuple[str, ...] = tuple(kn.command_schema("json")["properties"])
@@ -798,6 +799,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
         lambda: _check_speech_with_actions(cmd, agent),
         lambda: _check_promises(cmd, agent, form),
         lambda: _check_done_claim(cmd, agent, busy, form),
+        lambda: _check_stop_approach(cmd, agent, form),
         lambda: _check_chain_mixed(cmd),
         lambda: _check_args_without_action(cmd),
         lambda: _check_perform(cmd, busy),
@@ -1419,6 +1421,19 @@ def _check_done_claim(cmd: Command, agent: str, busy: Busy = Busy(), form: Form 
         tools = tuple(dict.fromkeys(t for kind in broken for t in kn.DONE_CLAIMS[kind].tools))
         where = "в плане до шагов" if chain else "без тула"
         raise _Bad(kn.VIOLATION_DONE_CLAIM, f"speech утверждает {', '.join(broken)} {where}", tools)
+
+
+def _check_stop_approach(cmd: Command, agent: str, form: Form = Form()) -> None:
+    """Ход остановки маршрута (``Form.on_route``) обещает подъехать к человеку («Подойду к человеку и спрошу лично.»,
+    ``words.approach_promised``), а подъезда (``knowledge.APPROACH_TOOL``) в команде нет: стенд HIL 17.12.2026 21:20Z,
+    санузел - вереница поехала дальше без подъезда. Слова о езде на остановке - правда (``STOP_TRUE_CLAIMS``), обещание
+    подъезда без тула - нет: нарушение ``VIOLATION_DONE_CLAIM`` с подсказкой тула подъезда. Речь, что не прозвучит
+    (:func:`_speech_is_dropped`), ничего не обещает."""
+    if not form.on_route or _speech_is_dropped(cmd, agent) or any(a.tool == kn.APPROACH_TOOL for a in cmd.actions):
+        return
+    if approach_promised(cmd.speech or ""):
+        raise _Bad(kn.VIOLATION_DONE_CLAIM, "speech обещает подъехать к человеку без approach_person",
+                   (kn.APPROACH_TOOL,))
 
 
 def _check_chain_mixed(cmd: Command) -> None:
