@@ -397,9 +397,11 @@ def _call_parts(call: Any) -> Tuple[str, Any]:
 def _from_tool_calls(calls: Sequence[Any]) -> Command:
     base: Optional[Mapping[str, Any]] = None
     extra: List[ToolCall] = []
+    fix = _Repairs()
     for name, args in (_call_parts(c) for c in calls):
         if name != kn.COMMAND_TOOL:
-            extra.append(ToolCall(name, MappingProxyType(dict(args))))
+            own, then = _lift_brief(args, None, fix)
+            extra.append(ToolCall(name, MappingProxyType(own), then=then))
         elif base is not None:
             raise _Bad("several_commands", "больше одного вызова command")
         else:
@@ -407,7 +409,7 @@ def _from_tool_calls(calls: Sequence[Any]) -> Command:
     if base is None and not extra:
         raise _Bad("no_command", "пустой список tool_calls")
     cmd = _command(base or {})
-    return replace(cmd, actions=cmd.actions + tuple(extra))
+    return replace(cmd, actions=cmd.actions + tuple(extra), moved=cmd.moved + tuple(fix.moved))
 
 
 def _get(data: Mapping[str, Any], key: str, kind: Union[type, Tuple[type, ...]], default: Any = None) -> Any:
@@ -503,7 +505,7 @@ def _ask(data: Any, fix: _Repairs) -> Optional[Ask]:
     return Ask(expects=_get(data, "expects", str, "free") or "free", text=_text(data, "text", fix, "ask.text"))
 
 
-def _actions(data: Any) -> Tuple[ToolCall, ...]:
+def _actions(data: Any, fix: Optional[_Repairs] = None) -> Tuple[ToolCall, ...]:
     if data is None:
         return ()
     if not isinstance(data, list):
@@ -513,11 +515,30 @@ def _actions(data: Any) -> Tuple[ToolCall, ...]:
         if not isinstance(item, Mapping):
             raise _Bad("bad_type", "actions[]")
         _only(item, ("tool", "args", kn.STOP_BRIEF_FIELD), "actions[]")
-        tool, args = _get(item, "tool", str), _args(item.get("args"))
+        tool = _get(item, "tool", str)
         if not tool:
             raise _Bad("bad_type", "actions[].tool")
-        out.append(ToolCall(tool, MappingProxyType(dict(args)), then=_brief(item)))
+        args, then = _lift_brief(_args(item.get("args")), _brief(item), fix or _Repairs())
+        out.append(ToolCall(tool, MappingProxyType(args), then=then))
     return _stop_speech(out)
+
+
+def _lift_brief(args: Mapping[str, Any], then: Optional[str], fix: _Repairs) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Поручение на остановке в аргументах тула (``knowledge.STOP_BRIEF_FIELD``) - на уровень действия. Сеанс владельца
+    16.12.2026 14:53:23Z (задание «кот Бегемот»): модель позвала ``navigate_to_waypoint`` прямым вызовом тула с
+    ``{"waypoint": …, "then": …}`` - ``bad_args`` («лишнее поле»), повтор с нарушением, ответ на 1,7 с позже. В схемах
+    тулов поля с таким именем нет: оно - поручение, а не аргумент. Своё поручение действия главнее (``dropped``);
+    переезд - ``moved`` (:data:`BRIEF_IN_ARGS`). Остальное (у поездки ли поручение, длина) судит
+    ``_check_stop_brief``, как раньше."""
+    own = dict(args)
+    if kn.STOP_BRIEF_FIELD not in own:
+        return own, then
+    stray = own.pop(kn.STOP_BRIEF_FIELD)
+    if then is not None:
+        fix.dropped.append(BRIEF_IN_ARGS)
+        return own, then
+    fix.moved.append(BRIEF_IN_ARGS)
+    return own, _brief({kn.STOP_BRIEF_FIELD: stray})
 
 
 def _brief(item: Mapping[str, Any]) -> Optional[str]:
@@ -656,6 +677,9 @@ def _lift_edit(data: Mapping[str, Any], fix: _Repairs) -> Mapping[str, Any]:
 
 #: Запись в ``dropped``: ``args`` на уровне команды выброшены целиком (нет единственного действия, куда их положить).
 STRAY_ARGS = "command.args"
+#: Запись в ``moved``: поручение на остановке (``knowledge.STOP_BRIEF_FIELD``) лежало в аргументах тула и переехало
+#: на уровень действия (:func:`_lift_brief`).
+BRIEF_IN_ARGS = f"actions[].args.{kn.STOP_BRIEF_FIELD}"
 
 
 def _lift_args(data: Mapping[str, Any], fix: _Repairs) -> Mapping[str, Any]:
@@ -692,7 +716,7 @@ def _command(data: Mapping[str, Any]) -> Command:
     _only(data, _COMMAND_FIELDS, "command")
     cmd = Command(
         speech=_text(data, "speech", fix), voice=_text(data, "voice", fix), ask=_ask(data.get("ask"), fix),
-        actions=_actions(data.get("actions")),
+        actions=_actions(data.get("actions"), fix),
         perform=_perform(data.get("perform"), fix), when=_get(data, "when", str, "after_current") or "after_current",
         edit_pending=bool(_get(data, "edit_pending", bool, False)),
         expression=_expression(data.get("expression"), "expression", fix), passed=_passed(data.get("passed")),
