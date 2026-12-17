@@ -312,8 +312,8 @@ def test_place_out_of_the_camera_frame_stops_the_staging(world_text, figures):
 
 
 def test_rooms_where_nobody_can_stand_in_the_frame_are_named():
-    """За точками лестницы и санузла сразу марш и кабинки: человека в 3,5 м прямо по курсу поставить негде."""
-    assert sp.ROOMS_WITHOUT_VIEW == ("stairs", "wc")
+    """За точкой лестницы сразу марш, перед кабинками санузла место есть."""
+    assert sp.ROOMS_WITHOUT_VIEW == ("stairs",)
     for room_id in sp.ROOMS_WITHOUT_VIEW:
         point = bf.room_point(_room(room_id))
         ahead = Pose2D(point.x + 3.5 * math.cos(point.yaw), point.y + 3.5 * math.sin(point.yaw))
@@ -394,7 +394,8 @@ def test_portable_mesh_bundle_with_textures(bundle):
             refs = model.findall("link/visual/geometry/mesh/uri")
             assert len(refs) == 3
             meshes.update(node.text for node in refs)
-    for name in ("faces.png", "clothes.png", "hosts.png", "details.png"):
+    textures = ("faces.png", "clothes.png", "hosts.png", "details.png", "plumber.png")
+    for name in textures:
         assert (bundle / "people" / name).read_bytes() == (BUILDING.parent / "people" / name).read_bytes()
     for uri in meshes:
         assert Path(uri).parent == Path("people")
@@ -405,7 +406,7 @@ def test_portable_mesh_bundle_with_textures(bundle):
         assert lines[1].split()[1] == mtl[0].split()[1]
         png = library.parent / next(line.split()[1] for line in mtl if line.startswith("map_Kd "))
         assert png.is_file()
-        assert png.name in ("faces.png", "clothes.png", "hosts.png", "details.png")
+        assert png.name in textures
         uv = [tuple(map(float, line.split()[1:])) for line in lines if line.startswith("vt ")]
         normals = [tuple(map(float, line.split()[1:])) for line in lines if line.startswith("vn ")]
         assert len(_vertices(obj)) == len(uv) == len(normals)
@@ -451,6 +452,24 @@ def test_actual_mesh_fits_collision_and_crosses_lidar(bundle, close):
             assert _lidar_hits(bundle / uri, LIDAR_Z / k) == {-1, 1}
 
 
+def test_restroom_plumber_has_a_cap_and_holds_an_open_wrench(bundle, figures):
+    (plumber,) = (person for person in figures if person.room == "wc")
+    assert not plumber.sits and sp.stage_mesh.OUTFIT_NAMES[plumber.look] == "plumber"
+    assert plumber == _figure(sp.default_figures(close_up=True), plumber.name)
+    link = _model(ET.parse(bundle / "normal.sdf"), plumber)
+    uniform = _vertices(bundle / link.findtext("visual[@name='clothes']/geometry/mesh/uri"))
+    hands = _vertices(bundle / link.findtext("visual[@name='hands']/geometry/mesh/uri"))
+    # Козырёк выступает над глазами, верхняя головка ключа открыта между двумя губками.
+    assert any(z > 1.60 and x > 0.15 for x, y, z in uniform)
+    jaws = [y for x, y, z in uniform if x > 0.10 and y > 0.17 and z > 1.48]
+    assert min(jaws) < 0.20 and max(jaws) > 0.25
+    assert not any(0.21 < y < 0.24 for y in jaws)
+    # Пальцы обхватывают рукоятку спереди и сзади.
+    grip = [x for x, y, z in hands if 0.14 < y < 0.23 and 1.19 < z < 1.28]
+    shaft = [x for x, y, z in uniform if 0.16 < y < 0.21 and 1.21 < z < 1.24 and x > 0.11]
+    assert min(grip) < min(shaft) < max(shaft) < max(grip)
+
+
 def _lidar_hits(obj, height):
     """Есть ли по обе стороны от оси треугольники, которые пересекает горизонтальная плоскость лидара."""
     points = _vertices(obj)
@@ -481,7 +500,7 @@ def test_different_portraits_on_curved_heads_looking_along_positive_x(bundle, fi
         atlas = obj.read_text().splitlines()[0].split()[1]
         hands = bundle / _model(root, f).findtext("visual[@name='hands']/geometry/mesh/uri")
         assert hands.read_text().splitlines()[0] == f"mtllib {atlas}"
-        cols, rows = {"hosts.mtl": (6, 3), "faces.mtl": (6, 4), "details.mtl": (3, 2)}[atlas]
+        cols, rows = {"hosts.mtl": (6, 3), "faces.mtl": (6, 4), "details.mtl": (3, 2), "plumber.mtl": (1, 1)}[atlas]
         tile = int(u * cols), int((1 - v) * rows)
         for line in hands.read_text().splitlines():
             if line.startswith("vt "):
@@ -503,7 +522,7 @@ def test_close_up_keeps_cast_and_paths_but_brings_faces_into_view(figures, bundl
         if room.id in sp.ROOMS_WITHOUT_VIEW:
             continue
         talker = next(f for f in close if f.room == room.id)
-        assert talker.sits
+        assert talker.sits == (room.id != "wc")
         uri = _model(root, talker).findtext("visual[@name='head']/geometry/mesh/uri")
         # Поперечник сетки у глаз (без затылка и ушей). Это проекция, детектор проверяется отдельно.
         width = 2 * max(y for x, y, z in _vertices(bundle / uri) if x > 0.02 and abs(z) < 0.03)
