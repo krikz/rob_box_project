@@ -53,7 +53,7 @@ from .update_routing import register_handlers
 
 # AV-23 (issue #1915, P8): per-chat /radio mode — голосовые из Telegram
 # как рация → /avatar/voice_in. См. radio.py + voice_transcode.py.
-from . import chat_refs, person_photo
+from . import chat_refs, observe_video, person_photo
 from .chat_sender import KIND_BEGIN, KIND_STOP, ChatSender
 from .radio import RadioPublisher
 from .speech_receipts import SpeechReceipts
@@ -181,7 +181,9 @@ def _sender_of(app, sender, last_incoming=None):
     return ChatSender(app.bot) if last_incoming is None else ChatSender(app.bot, last_incoming=last_incoming)
 
 
-async def _dispatch(sender, chat_id: int, text: str, role: str, kind: str, fetch=None, ref: str = "") -> None:
+async def _dispatch(
+    sender, chat_id: int, text: str, role: str, kind: str, fetch=None, ref: str = "", clip_fetch=None
+) -> None:
     """Начало, конец и остановка хода и подпись шага - в индикатор процесса, остальное - ответ в чат с оформлением.
     Фраза «остановил» (``kind=stopped``) - обычная реплика."""
     if kind == KIND_BEGIN:
@@ -194,6 +196,8 @@ async def _dispatch(sender, chat_id: int, text: str, role: str, kind: str, fetch
         sender.set_progress(chat_id, text)
     elif kind == PHOTO_KIND:
         await sender.send_person_photo(chat_id, text, fetch)
+    elif kind == observe_video.VIDEO_KIND:  # #6158: ролик наблюдения - байты у узла наблюдения на Vision
+        await sender.send_observation_video(chat_id, text, clip_fetch)
     elif ref:
         await sender.deliver(chat_id, text, role, ref)
     else:
@@ -638,7 +642,16 @@ class TelegramNode(Node):
                 if sender is None:
                     continue
                 try:
-                    await _dispatch(sender, chat_id, text, role, kind, person_photo.ros_fetch(self), ref)
+                    await _dispatch(
+                        sender,
+                        chat_id,
+                        text,
+                        role,
+                        kind,
+                        person_photo.ros_fetch(self),
+                        ref,
+                        clip_fetch=observe_video.ros_fetch(self),
+                    )
                 except Exception as exc:  # noqa: BLE001
                     self.get_logger().warning(f"Failed to echo LLM reply to chat {chat_id}: {exc!r}")
         except asyncio.CancelledError:
