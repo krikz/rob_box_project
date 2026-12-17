@@ -9,6 +9,7 @@ import { jpegStampSeconds, stampJpeg } from "../src/state/frame_stamp";
 import {
   DEPTH_OPACITY_DEFAULT,
   DEPTH_OVERLAY_STORAGE_KEY,
+  depthJoinsColor,
   opacityWords,
   parseDepthOverlaySettings,
   pickDepthFrame,
@@ -79,6 +80,15 @@ describe("пара «цвет + глубина» и прозрачность", (
     expect(pickDepthFrame(frames, 10.31)?.frame).toBe("c");
     expect(pickDepthFrame(frames, 10.65)).toBeNull();
     expect(pickDepthFrame(frames, null)).toBeNull();
+  });
+
+  it("глубина пришла позже своего цвета — ложится к цвету на экране; к чужому — только ближе показанной и в запасе", () => {
+    expect(depthJoinsColor(99.998, 100.0, null)).toBe(true); // пара кадру на экране
+    expect(depthJoinsColor(99.8, 100.0, null)).toBe(false); // отстала на кадр, слой не виден — не встаёт
+    expect(depthJoinsColor(99.8, 100.0, 99.6)).toBe(true); // слой виден со старой — новая ближе и в запасе 250 мс
+    expect(depthJoinsColor(99.8, 100.0, 99.9)).toBe(false); // показанная ближе
+    expect(depthJoinsColor(99.7, 100.0, 99.6)).toBe(false); // дальше запаса
+    expect(depthJoinsColor(100.0, null, null)).toBe(false); // цвета на экране нет
   });
 
   it("«ползунок» — ступени 20…100 %, края держатся; сохранённое битое — выключено и 60 %", () => {
@@ -173,6 +183,31 @@ describe("createDepthOverlay", () => {
     overlay.dispose();
   });
 
+  it("глубина приходит на 80 мс позже своего цвета, как на роботе (замер 17.12): слой встаёт и не мигает", async () => {
+    fakeBitmaps();
+    const overlay = createDepthOverlay({ size: SIZE });
+    overlay.setEnabled(true);
+    const visible: boolean[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const colorS = 100 + i * 0.2; // 5 кадров в секунду
+      overlay.noteColor(jpegAt(colorS), i * 200);
+      visible.push(overlay.view().visible);
+      overlay.ingestDepth(jpegAt(colorS - 0.002)); // штамп пары — на 2 мс раньше, приходит позже
+      await flush();
+      overlay.tick(i * 200 + 80);
+      visible.push(overlay.view().visible);
+      expect(overlay.view().gapMs).toBe(2);
+    }
+    // До первой глубины слоя нет; дальше между приходом цвета и его глубины держится прошлая пара (200 мс < 250).
+    expect(visible).toEqual([false, ...Array<boolean>(11).fill(true)]);
+    overlay.tick(1000 + 1500 + 1); // камера замолчала
+    expect(overlay.view().visible).toBe(false);
+    overlay.ingestDepth(jpegAt(101.2)); // запоздавшая глубина к замолчавшему цвету не ложится
+    await flush();
+    expect(overlay.view().visible).toBe(false);
+    overlay.dispose();
+  });
+
   it("кадр глубины без штампа не берётся — пары с ним не подобрать", async () => {
     fakeBitmaps();
     const overlay = createDepthOverlay({ size: SIZE });
@@ -229,6 +264,12 @@ describe("проводка", () => {
     expect(bridge).toContain("depthOverlay.setSize(rect.width, rect.height);");
     expect(bridge).toContain("depthOverlay.tick(now);");
     expect(bridge.indexOf("detectionOverlay.select(id)")).toBeLessThan(bridge.indexOf("depthOverlay.select(id)"));
+  });
+
+  it("симулятор: глубина доезжает позже своего кадра цвета, как на роботе", () => {
+    const mock = readFileSync(join(here, "../src/dev/mock_robot.ts"), "utf8");
+    expect(mock).toContain('cameraStream(0x1004, "/camera/camera/depth/image_rect_raw", "глубина OAK-D", SIM_DEPTH_LAG_MS)');
+    expect(mock).toContain("export const SIM_DEPTH_LAG_MS = 80;");
   });
 
   it("main: настройки в localStorage, поток глубины по требованию слоя", () => {

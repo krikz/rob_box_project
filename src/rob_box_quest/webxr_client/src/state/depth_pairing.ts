@@ -4,6 +4,12 @@
 // могут запаздывать?» Могут: потоки цвета и глубины идут отдельно. Поэтому поверх кадра цвета ложится только кадр
 // глубины, снятый не дальше `DEPTH_PAIR_MAX_GAP_S` от него (по штампам съёмки, `state/frame_stamp.ts`); пары нет —
 // слой гаснет, а не показывает глубину от другого положения робота. Чистая логика; рисует `scene/depth_overlay.ts`.
+//
+// Кадр глубины приходит позже своего кадра цвета: замер на настоящей консоли 17.12 — штампы пары совпадают до 2 мс, а
+// глубина доезжает на 60–130 мс позже (консоль перекодирует PNG глубины в JPEG). Поэтому пару ищут с обеих сторон:
+// пришёл цвет — среди кадров глубины в запасе (`pickDepthFrame`), пришла глубина — к кадру цвета на экране
+// (`depthJoinsColor`). Иначе на 5 кадрах в секунду пары не находилось никогда: к приходу цвета его глубины ещё нет, а
+// прошлая отстаёт на 200 мс.
 
 /** Разница штампов пары «цвет + глубина», с: при 5 кадрах в секунду соседние кадры — 200 мс. */
 export const DEPTH_PAIR_MAX_GAP_S = 0.12;
@@ -39,6 +45,20 @@ export function pickDepthFrame<T>(
     if (gap <= maxGapS && (best === null || gap < Math.abs(best.stampS - colorStampS))) best = item;
   }
   return best;
+}
+
+/**
+ * Пришёл кадр глубины: ложится ли он поверх кадра цвета, что уже на экране. Да — если он пара этому кадру (не дальше
+ * `DEPTH_PAIR_MAX_GAP_S`) или слой уже виден, а новый кадр к цвету ближе показанного и в пределах запаса
+ * `DEPTH_PAIR_KEEP_GAP_S`. Штампа цвета нет (или камера замолчала) — нет.
+ *
+ * @param shownStampS штамп показанного кадра глубины; слой не виден — `null`.
+ */
+export function depthJoinsColor(depthStampS: number, colorStampS: number | null, shownStampS: number | null): boolean {
+  if (colorStampS === null) return false;
+  const gap = Math.abs(depthStampS - colorStampS);
+  if (gap <= DEPTH_PAIR_MAX_GAP_S) return true;
+  return shownStampS !== null && gap <= DEPTH_PAIR_KEEP_GAP_S && gap < Math.abs(shownStampS - colorStampS);
 }
 
 function nearestStepIndex(value: number): number {

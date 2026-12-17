@@ -911,7 +911,13 @@ function supervisorCmd({ robot, session, cmd }: MockCommandContext): void {
 
 // ────────────────────────── таблица стримов ──────────────────────────
 
-function cameraStream(topicId: number, source: string, description: string): MockStreamSource {
+/**
+ * Глубина в симуляторе доезжает позже своего кадра цвета, как на роботе: замер на консоли 17.12 — на 60–130 мс
+ * (консоль перекодирует PNG глубины в JPEG). Наложение глубины на экран-стену (#5785) обязано это переживать.
+ */
+export const SIM_DEPTH_LAG_MS = 80;
+
+function cameraStream(topicId: number, source: string, description: string, lagMs = 0): MockStreamSource {
   return {
     topicId,
     kind: "ros_topic",
@@ -936,7 +942,10 @@ function cameraStream(topicId: number, source: string, description: string): Moc
           mode: robot.mode(),
           maxWidth: sub.maxWidth
         })
-        .then((jpeg) => (jpeg ? stampJpeg(jpeg, stampS) : null));
+        .then((jpeg) => (jpeg ? stampJpeg(jpeg, stampS) : null))
+        .then((jpeg) =>
+          jpeg && lagMs > 0 ? new Promise<Uint8Array | null>((resolve) => setTimeout(() => resolve(jpeg), lagMs)) : jpeg
+        );
     }
   };
 }
@@ -975,7 +984,7 @@ export const DEFAULT_STREAMS: Readonly<Record<string, MockStreamSource>> = Objec
   // У настоящей консоли этих двух потоков нет (#5752): передней камеры на роботе нет, depthai в образе — тоже.
   camera_front: { ...cameraStream(0x1002, "/camera/front/image_raw", "передняя камера"), noSource: true },
   camera_oak_color: { ...cameraStream(0x1003, "oak:color", "OAK-D color (depthai)"), noSource: true },
-  camera_oak_depth: cameraStream(0x1004, "/camera/camera/depth/image_rect_raw", "глубина OAK-D"),
+  camera_oak_depth: cameraStream(0x1004, "/camera/camera/depth/image_rect_raw", "глубина OAK-D", SIM_DEPTH_LAG_MS),
   camera_ceiling: cameraStream(0x1005, "/ceiling_camera/image_raw/compressed", "потолочная камера"),
   lidar_2d: {
     topicId: 0x1101,

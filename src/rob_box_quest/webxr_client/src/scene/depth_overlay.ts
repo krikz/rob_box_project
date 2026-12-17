@@ -4,7 +4,8 @@
 // видеопоток и менять прозрачность глубины». Глубина OAK-D выровнена по цветному кадру той же камеры, поэтому слой —
 // плоскость размером с экран, кадр поверх кадра. Поверх кадра цвета ложится только кадр глубины, снятый почти
 // одновременно (штампы съёмки, `state/depth_pairing.ts`); пары нет — слой гаснет. Чёрное («нет данных», консоль
-// красит глубину по шкале 0,3–5 м) — прозрачно.
+// красит глубину по шкале 0,3–5 м) — прозрачно. Глубина приходит позже своего кадра цвета (на роботе — на 60–130 мс),
+// поэтому пара подбирается и на приходе цвета, и на приходе глубины.
 //
 // Заливки (#5539): кадр глубины декодируется вне главного потока (`createImageBitmap`), в текстуру его ставит
 // планировщик в начале кадра, и только когда сменилась пара. Выключенный слой ничего не декодирует и не заливает.
@@ -15,6 +16,7 @@ import {
   DEPTH_FRAMES_KEPT,
   DEPTH_OPACITY_DEFAULT,
   DEPTH_PAIR_KEEP_GAP_S,
+  depthJoinsColor,
   opacityWords,
   pickDepthFrame,
   snapOpacity,
@@ -198,9 +200,13 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
   let handler: ((on: boolean, opacity: number) => void) | null = null;
   let frames: StampedFrame<ImageBitmap>[] = [];
   let shown: StampedFrame<ImageBitmap> | null = null;
+  // Выбранный для показа кадр: в текстуру его ставит планировщик в начале кадра (тогда он и станет `shown`).
+  let chosen: StampedFrame<ImageBitmap> | null = null;
   let shownGapMs: number | null = null;
   let decoding = false;
   let lastColorMs = -Infinity;
+  // Штамп кадра цвета на экране; камера замолчала — `null`.
+  let colorStampS: number | null = null;
   let textureSize = { width: 0, height: 0 };
   let disposed = false;
 
@@ -234,6 +240,7 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
   function release(): void {
     for (const item of frames) if (item !== shown) item.frame.close();
     frames = [];
+    chosen = null;
     hide();
   }
 
@@ -246,6 +253,7 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
   }
 
   function show(item: StampedFrame<ImageBitmap>): void {
+    chosen = item;
     const bitmap = item.frame;
     requestTextureUpload(texture, bitmap.width * bitmap.height * 4, () => {
       if (disposed || !on || (!frames.includes(item) && item !== shown)) return false;
@@ -259,6 +267,13 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
       if (previous && previous !== item && !frames.includes(previous)) previous.frame.close();
       return true;
     });
+  }
+
+  /** Кадр глубины `item` — поверх кадра цвета со штампом `colorS`. */
+  function pair(item: StampedFrame<ImageBitmap>, colorS: number): void {
+    shownGapMs = Math.round(Math.abs(item.stampS - colorS) * 1000);
+    if (item !== chosen) show(item);
+    mesh.visible = true;
   }
 
   function notify(): void {
@@ -306,7 +321,12 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
             bitmap.close();
             return;
           }
-          keep({ stampS, frame: bitmap });
+          const item = { stampS, frame: bitmap };
+          keep(item);
+          // Глубина обычно приходит позже своего кадра цвета — пара подбирается и здесь, к цвету на экране.
+          if (colorStampS !== null && depthJoinsColor(stampS, colorStampS, mesh.visible && chosen ? chosen.stampS : null)) {
+            pair(item, colorStampS);
+          }
         },
         () => {
           decoding = false;
@@ -315,18 +335,17 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
     },
     noteColor(jpeg: Uint8Array, nowMs: number): void {
       lastColorMs = nowMs;
-      if (!on) return;
       const colorS = jpegStampSeconds(jpeg);
+      colorStampS = colorS;
+      if (!on) return;
       const match = pickDepthFrame(frames, colorS);
       if (match !== null && colorS !== null) {
-        shownGapMs = Math.round(Math.abs(match.stampS - colorS) * 1000);
-        if (match !== shown) show(match);
-        mesh.visible = true;
+        pair(match, colorS);
         return;
       }
-      // Новой пары нет: показанная держится, пока не отстала больше запаса (поток глубины отстал на кадр-два).
-      const keepGapS = shown && colorS !== null ? Math.abs(shown.stampS - colorS) : Infinity;
-      if (mesh.visible && keepGapS <= DEPTH_PAIR_KEEP_GAP_S) {
+      // Новой пары нет (глубина этого кадра ещё в пути): показанная держится, пока не отстала больше запаса.
+      const keepGapS = mesh.visible && chosen && colorS !== null ? Math.abs(chosen.stampS - colorS) : Infinity;
+      if (keepGapS <= DEPTH_PAIR_KEEP_GAP_S) {
         shownGapMs = Math.round(keepGapS * 1000);
         return;
       }
@@ -339,7 +358,10 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
       layout();
     },
     tick(nowMs: number): void {
-      if (mesh.visible && nowMs - lastColorMs > DEPTH_COLOR_STALE_MS) hide();
+      if (nowMs - lastColorMs <= DEPTH_COLOR_STALE_MS) return;
+      // Камера замолчала: слой гаснет, и запоздавшая глубина к старому кадру цвета уже не ляжет.
+      colorStampS = null;
+      if (mesh.visible) hide();
     },
     select(id: string): boolean {
       if (id === DEPTH_TOGGLE_TARGET_ID) {
