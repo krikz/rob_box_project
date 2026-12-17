@@ -65,13 +65,14 @@ TOOL_OWNERS: Mapping[str, Tuple[str, ...]] = MappingProxyType(
         "speaker_id": ("register_speaker",),
         # лица из камеры - FaceStore ноды vision_face (сервис /perception/people)
         "people": ("people_list", "person_photo", "name_person", "find_similar", "merge_people"),
-        # движение базы и точки маршрута - Nav2; подъезд к человеку в кадре (rob_box_project#6035) и слежение за ним
-        # (rob_box_project#6036) - тоже цели Nav2
+        # движение базы и точки маршрута - Nav2; подъезд к человеку в кадре (rob_box_project#6035), слежение за ним
+        # (rob_box_project#6036) и за предметом (rob_box_project#6074) - тоже цели Nav2
         "navigation": (
             "navigate_to_waypoint",
             "navigate_to_coordinates",
             "move_direction",
             "approach_person",
+            "follow_object",
             "follow_person",
             "stop_navigation",
             "get_current_pose",

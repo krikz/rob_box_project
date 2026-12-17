@@ -11,8 +11,8 @@
   глубины - по видимому размеру предмета (``core.objects.distance_by_size``). Лидар предмету не помощник: мяч в руке
   выше его плоскости, мяч на полу - ниже.
 
-Тул «спящий» (``llm_visible`` - ``False``, в mcp_server не зарегистрирован), пока ядро диалога не знает его класс и
-фразы - так же вливался ``follow_person``.
+Ядро диалога знает тул с 0.7.114 (класс ``action.motion``, обещание по окну старта, фразы исхода по падежам
+предмета, ``kn.FOLLOW_OBJECT_*``): модель его видит, mcp_server регистрирует - как ``follow_person`` с 0.7.105.
 """
 
 from __future__ import annotations
@@ -30,16 +30,16 @@ from . import approach as approach_tools
 from .follow import FollowPersonTool
 from .navigation import _lock_refusal, _pose_failure, _with_target
 
-#: Отказы до старта (поле ``outcome``). Своих фраз у ядра для них пока нет - тул спящий; камера молчит и «не понять,
-#: как далеко» - общие с подъездом (``kn.APPROACH_*``).
-OBJECT_UNKNOWN = "unknown_object"
-OBJECT_NOT_IN_VIEW = "object_not_in_view"
+#: Отказы до старта (поле ``outcome``) - контракт с ядром диалога (``kn.FOLLOW_OBJECT_TOOL_PHRASES`` строит фразы);
+#: камера молчит и «не понять, как далеко» - общие с подъездом (``kn.APPROACH_*``).
+OBJECT_UNKNOWN = kn.FOLLOW_OBJECT_UNKNOWN
+OBJECT_NOT_IN_VIEW = kn.FOLLOW_OBJECT_NOT_IN_VIEW
 #: Поля данных: что это словами (первое имя предмета, именительный), класс детектора и то же имя в творительном
 #: («еду за мячом») и винительном («потерял мяч») падежах - для фраз ядра.
 OBJECT_FIELD = "object"
 OBJECT_CLASS_FIELD = "object_class"
-OBJECT_INSTRUMENTAL_FIELD = "object_ins"
-OBJECT_ACCUSATIVE_FIELD = "object_acc"
+OBJECT_INSTRUMENTAL_FIELD = kn.FOLLOW_OBJECT_INS_FIELD
+OBJECT_ACCUSATIVE_FIELD = kn.FOLLOW_OBJECT_ACC_FIELD
 #: Предмет словами, когда слово не узнано.
 OBJECT_WORD = "предмет"
 
@@ -77,9 +77,8 @@ class FollowObjectTool(FollowPersonTool, MCPTool):
 
     @property
     def llm_visible(self) -> bool:
-        # Пока ядро диалога не знает тул (класс, обещание «Еду за мячом», поздний итог), модели его не показываем и на
-        # сервере не регистрируем - как follow_person до 0.7.105 (#6062).
-        return False
+        # Ядро 0.7.114 знает тул: класс, срез по «езжай за мячом», обещание и фразы исхода (#6074)
+        return True
 
     @property
     def description(self) -> str:

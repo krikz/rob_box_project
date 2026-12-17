@@ -8,7 +8,8 @@
   2. За предметом - как за человеком (``follow_person``): та же цель Nav2 и машина слежения; в кадрах - только
      свой класс.
   3. Точка - глубина (``base``/``map`` наблюдения), без неё - видимый размер предмета.
-  4. Тул спящий (``llm_visible`` - ``False``), пока ядро не знает его.
+  4. Тул видим: ядро диалога знает его с 0.7.114 (класс, срез, обещание, фразы исхода); виды отказов и поля падежей
+     - контракт с ядром (``kn.FOLLOW_OBJECT_*``).
 """
 
 import importlib.util
@@ -335,7 +336,7 @@ def test_nearest_ball_by_depth_is_the_target(follow, monkeypatch):
 def test_tool_contract(follow, monkeypatch):
     tool, _publisher = _tool(follow, _Feed([]), [], monkeypatch)
     assert tool.name == "follow_object" and tool.slice == "personality"
-    assert tool.llm_visible is False, "спящий до ядра с классом и фразами"
+    assert tool.llm_visible is True, "ядро 0.7.114 знает тул: класс, срез по «езжай за мячом», обещание и фразы исхода"
     assert tool.event_source == "action:/navigate_to_pose"
     params = {p.name: p for p in tool.parameters}
     assert set(params) == {"what", "distance"} and params["what"].required is True
@@ -343,3 +344,15 @@ def test_tool_contract(follow, monkeypatch):
     assert (distance.default, distance.minimum, distance.maximum) == (
         ap.STOP_DISTANCE_M, ap.STOP_DISTANCE_MIN_M, ap.STOP_DISTANCE_MAX_M
     )
+
+@pytest.mark.unit
+def test_outcomes_and_cases_are_the_contract_with_the_dialog_core(follow):
+    """Фразы исхода строит ядро диалога (``kn.FOLLOW_OBJECT_TOOL_PHRASES``) по видам отказа и падежам предмета, что
+    кладёт тул: строки - те же."""
+    module = follow.follow_object
+    assert (module.OBJECT_UNKNOWN, module.OBJECT_NOT_IN_VIEW) == (kn.FOLLOW_OBJECT_UNKNOWN, kn.FOLLOW_OBJECT_NOT_IN_VIEW)
+    assert (module.OBJECT_INSTRUMENTAL_FIELD, module.OBJECT_ACCUSATIVE_FIELD) == (
+        kn.FOLLOW_OBJECT_INS_FIELD, kn.FOLLOW_OBJECT_ACC_FIELD
+    )
+    assert kn.FOLLOW_OBJECT_TOOL == "follow_object" and kn.FOLLOW_OBJECT_ARG == "what"
+    assert kn.FOLLOW_OBJECT_TOOL in kn.TOOL_PHRASES and kn.FOLLOW_OBJECT_TOOL in kn.LATE_SPOKEN_TOOLS

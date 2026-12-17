@@ -644,7 +644,7 @@
       ]
     },
     {
-      "llm_visible": false,
+      "llm_visible": true,
       "operator_visible": false,
       "read_only": false,
       "destructive": true,
@@ -684,7 +684,9 @@
         ],
         "accepts_kwargs": false
       },
-      "skill": []
+      "skill": [
+        "navigation"
+      ]
     },
     {
       "llm_visible": true,

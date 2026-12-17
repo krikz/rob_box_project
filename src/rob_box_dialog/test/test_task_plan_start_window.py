@@ -227,6 +227,6 @@ def test_cancelled_chain_cancels_its_first_step_while_the_plan_waits():
 
 def test_hold_tools_are_the_trips_to_a_goal_the_approach_and_following():
     assert set(kn.CHAIN_PLAN_HOLD_TOOLS) == {"navigate_to_waypoint", "navigate_to_coordinates", kn.APPROACH_TOOL,
-                                             kn.FOLLOW_TOOL}
+                                             *kn.FOLLOW_TOOLS}
     assert set(kn.CHAIN_PLAN_HOLD_TOOLS) <= set(kn.MOTION_TOOLS)
     assert kn.MOVE_DIRECTION_TOOL not in kn.CHAIN_PLAN_HOLD_TOOLS, "метр вперёд - секунды, план до шага"

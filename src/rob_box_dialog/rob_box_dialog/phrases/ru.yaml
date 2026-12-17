@@ -359,6 +359,17 @@ follow.timeout: ["Долго еду следом — остановился."]
 follow.broken.aborted: ["Не могу ехать следом: навигация прервалась — стою."]
 follow.broken.unknown_status: ["Перестал ехать следом: навигация не сказала почему."]
 follow.broken.localization_guard: ["Перестал ехать следом: потерял, где нахожусь на карте, — стою."]
+# Слежение за предметом (rob_box_project#6074, knowledge.FOLLOW_OBJECT_TOOL_PHRASES): падежи предмета даёт тул -
+# {object_ins} творительный («мячом»), {object_acc} винительный («мишку»). Конец по стопу, срок, отказы Nav2 на ходу -
+# фразы слежения follow.*; камера молчит - фраза подъезда.
+follow_object.started: ["Еду следом."]
+follow_object.started_named: ["Еду за {object_ins}."]
+follow_object.lost: ["Потерял {object_acc} из виду — стою."]
+follow_object.lost_unnamed: ["Потерял предмет из виду — стою."]
+follow_object.failed.unknown_object: ["Не умею ехать за таким предметом."]
+follow_object.failed.not_in_view: ["Не вижу {object_acc} перед собой."]
+follow_object.failed.not_in_view_unnamed: ["Не вижу этого предмета перед собой."]
+follow_object.failed.range_unknown: ["Вижу предмет, но не понимаю, как до него далеко."]
 # Стоп навигации (#3789, knowledge.STOP_TOOL_PHRASES): по виду отмены из данных тула, а не «Приехал.» класса.
 motion.stop.confirmed: ["Останавливаюсь."]
 motion.stop.idle: ["Я и так стою."]
