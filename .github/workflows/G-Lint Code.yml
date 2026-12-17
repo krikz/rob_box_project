@@ -302,6 +302,9 @@ jobs:
       # docker и sudo подставные; test_deploy_quiet_start_step.py — шаги деплоя, которые её ставят и о ней
       # отчитываются, исполняются как написаны в workflow, с подставным sshpass.
       # test_deploy_prepare_before_stop.py — подготовка и Pull всех трёх Pi до первой остановки контейнеров (#3660).
+      # test_plan_recreate.py — выкатка пересоздаёт только изменившиеся контейнеры (plan_recreate.py, up_changed.sh):
+      # docker подставной, git настоящий во временном каталоге; test_deploy_restart_scope_step.py — шаги остановки и
+      # старта с ключом restart_scope исполняются как написаны в workflow, с подставными sshpass и скриптами платы.
       - name: Release delivery self-tests (ADR-0168, #4375)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
@@ -317,6 +320,8 @@ jobs:
             scripts/setup/tests/test_main_piboot_layout.py \
             scripts/deploy/tests/test_sync_host_files.py \
             scripts/deploy/tests/test_pin_checkout.py \
+            scripts/deploy/tests/test_plan_recreate.py \
+            scripts/ci/tests/test_deploy_restart_scope_step.py \
             scripts/deploy/tests/test_quiet_start_marker.py \
             scripts/ci/tests/test_deploy_quiet_start_step.py \
             scripts/ci/tests/test_deploy_host_files_step.py \
@@ -971,6 +976,8 @@ jobs:
         run: |
           bash scripts/deploy/tests/test_stop_report.sh
           shellcheck scripts/deploy/stop_report.sh scripts/deploy/tests/test_stop_report.sh
+          # restart_scope=changed: up_changed.sh идёт на плате под stop_report.sh — замечание shellcheck блокирует.
+          shellcheck scripts/deploy/up_changed.sh
 
       # Issue #5324: юнит автозапуска после перезагрузки поднимает стек с окружением
       # деплоя (запись .deployed.env или .image-versions чекаута), а не с голым тегом
