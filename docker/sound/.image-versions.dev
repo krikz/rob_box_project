@@ -1,7 +1,7 @@
 # Sound Pi image versions — staging (develop branch)
 # Managed automatically by CI (L-Build Single Service workflow)
 # supercollider тега здесь нет: compose берёт supercollider-${IMAGE_TAG} (манифест: image_versions: false).
-# quest тега здесь нет: консоль — образ площадки (site_only, #5848); build_site_image.py берёт тег робота из VOICE_ASSISTANT_TAG.
+# quest тега здесь нет: консоль — образ площадки (site_only, #5848), его собирает «L: Build Site Image» (build_site_image.py).
 # PERCEPTION_TAG — для sensor-bridge (profile sensors); образ perception собирает Main-сборка.
 
 VOICE_ASSISTANT_TAG=dev-5d5bce6
