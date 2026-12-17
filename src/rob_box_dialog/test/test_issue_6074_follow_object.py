@@ -72,7 +72,7 @@ def test_following_an_object_is_a_motion_by_the_persons_words_with_a_late_outcom
     tool = get_tool(OBJECT)
     assert tool.parameters["properties"].keys() == {kn.FOLLOW_OBJECT_ARG, "distance"}
     assert tool.parameters["required"] == [kn.FOLLOW_OBJECT_ARG]
-    assert tool.llm_visible is False, "в каталоге пакета - скрытая запись до пина робота"
+    # видимость модели - данные продукта (каталог робота включает тул вместе с пином ядра), не правило ядра
     assert wait_s(OBJECT, "action.motion", promise=True) == kn.TRIP_START_WINDOW_S
     assert wait_s(OBJECT, "action.motion") == kn.TRIP_WAIT_S
 

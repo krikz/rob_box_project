@@ -9,7 +9,7 @@ from rob_box_core.tool_catalog import TOOL_CATALOG, llm_visible_tools
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog.command import Ask, Command, Expression, Performance, ToolCall
 from rob_box_dialog.session import MusicStateRef, SceneFrame, SessionSnapshot
-from rob_box_dialog.tools_view import available_tools, face_asked, groups_for, needs_words, requested_groups
+from rob_box_dialog.tools_view import _driven, available_tools, face_asked, groups_for, needs_words, requested_groups
 
 
 def _snap(**kw):
@@ -67,11 +67,21 @@ def test_groups_are_small_and_point_into_the_catalog():
 
 def test_every_llm_visible_tool_is_reachable_or_code_only():
     """Никакой тул не пропадает молча: либо всегда виден, либо в группе, либо его требует форма хода (кодом добавляет
-    ``turn.form_tools``: ``edit_music`` — путь «правка играющего», #4029), либо явно «только кодом»."""
+    ``turn.form_tools``: ``edit_music`` — путь «правка играющего», #4029), либо его ставит просьба ехать следом
+    (``tools_view._driven``: слежение за предметом вне группы навигации, rob_box_project#6074), либо явно «только
+    кодом». Видимость модели - данные продукта: каталог робота включает ``follow_object``, пакета - нет."""
     reachable = set(kn.TOOLS_ALWAYS) | {t for g in kn.TOOL_GROUPS.values() for t in g.tools}
+    reachable |= set(_driven(True, follow=True))
     by_form = {form.needs_tool for form in kn.SING_FORMS.values() if form.needs_tool}
     missing = {t.name for t in llm_visible_tools()} - reachable - by_form - set(kn.TOOLS_CODE_ONLY)
     assert missing == set()
+
+
+def test_follow_object_is_reachable_by_the_request_to_follow():
+    """Слежение за предметом нет ни в одной группе (группа навигации - шесть тулов), до модели его доводит только
+    просьба ехать следом (rob_box_project#6074)."""
+    assert kn.FOLLOW_OBJECT_TOOL not in {t for g in kn.TOOL_GROUPS.values() for t in g.tools}
+    assert kn.FOLLOW_OBJECT_TOOL in _driven(True, follow=True)
 
 
 def test_sing_request_sees_generation_not_only_the_library():

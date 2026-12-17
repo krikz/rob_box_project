@@ -73,6 +73,7 @@ from .registry import MCPToolRegistry
 from .topic_publish import execute_as
 from .tools import (
     ApproachPersonTool,
+    FollowObjectTool,
     FollowPersonTool,
     NavigateToWaypointTool,
     NavigateToCoordinatesTool,
@@ -897,6 +898,8 @@ class MCPServer(Node):
         self.registry.register(ApproachPersonTool(self, self.map_pose_source))
         # #6036: ехать за человеком, пока не скажут «стой» или он не пропадёт; ядро знает тул с 0.7.105
         self.registry.register(FollowPersonTool(self, self.map_pose_source))
+        # #6074: ехать за предметом (мяч, мишка, собака…); ядро знает тул с 0.7.114
+        self.registry.register(FollowObjectTool(self, self.map_pose_source))
 
         # System tools
         self.registry.register(SetVolumeTool(self))
