@@ -521,7 +521,7 @@ services:
       - FACE_PERSONA_VLM_MODEL=${FACE_PERSONA_VLM_MODEL:-}
       - FACE_PERSONA_VLM_MAX_PER_HOUR=${FACE_PERSONA_VLM_MAX_PER_HOUR:-}
       # #6158: наблюдение «понаблюдай» (узел observe_node в этом контейнере): потолок вызовов модели в час и
-      # архив роликов и мозаик (хранит последние 30 наблюдений).
+      # архив роликов и мозаик (узел чистит сам: старше недели и сверх 500 МБ).
       - OBSERVE_VLM_MAX_PER_HOUR=${OBSERVE_VLM_MAX_PER_HOUR:-}
       - OBSERVE_DIR=/data/observations
     env_file:

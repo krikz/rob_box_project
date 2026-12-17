@@ -25,8 +25,10 @@ from . import observe as ob
 #: Ролик наблюдения: размер кадра и частота (кадр ролика - каждый шаг вырезки, т. е. 1 к/с × ускорение плеера).
 VIDEO_SIZE = (640, 360)
 VIDEO_FPS = 5
-#: Сколько наблюдений держим в архиве (старые удаляются).
-KEEP_RUNS = 30
+#: Ротация архива после каждого наблюдения (слово vector2, доска 17.12 19:43Z): старше недели - долой, потом самые
+#: старые, пока архив больше 500 МБ (≈250-500 роликов). Отдельного cron нет.
+KEEP_DAYS = 7.0
+KEEP_BYTES = 500 * 1024 * 1024
 #: Отказы до наблюдения (поле ``reason`` итога).
 REASON_CAMERA_SILENT = "camera_silent"
 REASON_NO_MODEL = "vlm_unavailable"
@@ -41,19 +43,26 @@ Frame = Tuple[Any, Tuple[int, int], float]
 class Archive:
     """Каталог одного наблюдения: ``<корень>/<UTC>_<слово>/`` - ролик, мозаики, лучший кадр, итог."""
 
-    def __init__(self, root: str, slug: str, now: float, keep: int = KEEP_RUNS) -> None:
+    def __init__(self, root: str, slug: str, now: float, keep_days: float = KEEP_DAYS,
+                 keep_bytes: int = KEEP_BYTES) -> None:
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
         safe = "".join(ch if ch.isalnum() else "_" for ch in slug)[:24] or "scene"
         self.dir = Path(root) / f"{stamp}_{safe}"
         self.dir.mkdir(parents=True, exist_ok=True)
         self._writer: Any = None
-        self._prune(Path(root), keep)
+        self._prune(Path(root), now, keep_days, keep_bytes)
 
-    @staticmethod
-    def _prune(root: Path, keep: int) -> None:
-        runs = sorted(p for p in root.iterdir() if p.is_dir())
-        for old in runs[:-keep] if keep > 0 else []:
+    def _prune(self, root: Path, now: float, keep_days: float, keep_bytes: int) -> None:
+        """Старше ``keep_days`` - долой; потом самые старые, пока архив больше ``keep_bytes``. Своё - не трогаем."""
+        runs = sorted((p for p in root.iterdir() if p.is_dir() and p != self.dir), key=lambda p: p.name)
+        sizes = {p: _size(p) for p in runs}
+        total = sum(sizes.values())
+        for old in runs:
+            too_old = now - old.stat().st_mtime > keep_days * 86400.0
+            if not too_old and total <= keep_bytes:
+                continue
             shutil.rmtree(old, ignore_errors=True)
+            total -= sizes[old]
 
     def video_frame(self, rgb: Any) -> None:
         """Кадр в ролик (cv2 лениво; без него ролика нет, наблюдение идёт)."""
@@ -186,6 +195,10 @@ class ObserveRunner:
         archive.close(result)
         result["video"] = archive.video
         result["dir"] = str(archive.dir)
+
+
+def _size(path: Path) -> int:
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
 
 
 def observations_root(env: Optional[Dict[str, str]] = None) -> str:

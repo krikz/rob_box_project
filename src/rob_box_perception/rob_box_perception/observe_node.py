@@ -86,7 +86,7 @@ class ObserveNode(Node):
         self.create_subscription(String, REQUEST_TOPIC, self._on_request, 10)
         self.get_logger().info(
             f"#6158 наблюдение: {REQUEST_TOPIC} → {RESULT_TOPIC}; {why}; потолок {budget_per_hour(env)}/ч; "
-            f"архив {self._root}"
+            f"архив {self._root} (неделя, ≤500 МБ)"
         )
 
     def _publish(self, request_id: str, result: Dict[str, Any]) -> None:

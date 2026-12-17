@@ -143,9 +143,18 @@ def test_model_failure_is_an_unclear_batch_not_a_crash():
 
 
 @pytest.mark.unit
-def test_archive_keeps_the_last_runs(tmp_path):
-    for second in range(5):
-        orun.Archive(str(tmp_path), f"r{second}", 1_000.0 + second, keep=3)
-    assert len([p for p in tmp_path.iterdir() if p.is_dir()]) == 3
+def test_archive_drops_week_old_runs_then_the_oldest_over_the_size_cap(tmp_path):
+    import os
+
+    now = 2_000_000_000.0
+    for second in range(4):
+        run = orun.Archive(str(tmp_path), f"r{second}", now + second)
+        (run.dir / "video.mp4").write_bytes(b"x" * 400)
+        os.utime(run.dir, (now - (8 * 86400 if second == 0 else 0), now - (8 * 86400 if second == 0 else 0)))
+    names = sorted(p.name.split("_", 1)[1] for p in tmp_path.iterdir() if p.is_dir())
+    assert names == ["r1", "r2", "r3"], "неделя - долой"
+    orun.Archive(str(tmp_path), "r4", now + 10, keep_bytes=900)
+    names = sorted(p.name.split("_", 1)[1] for p in tmp_path.iterdir() if p.is_dir())
+    assert names == ["r2", "r3", "r4"], "больше 900 байт - самые старые долой, своё - нет"
     assert orun.observations_root({"OBSERVE_DIR": "/tmp/obs"}) == "/tmp/obs"
     assert orun.observations_root({}) == "/data/observations"
