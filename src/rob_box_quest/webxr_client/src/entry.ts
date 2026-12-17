@@ -1,5 +1,6 @@
 // HTML-entry: bootstrap после загрузки DOM.
 
+import "./desk/desk.css";
 import { bootstrap } from "./main";
 import { isSimRequested, isSimServiceMissingRequested, isSimStaleRequested, simLatencyMs } from "./dev/sim_flag";
 
@@ -9,7 +10,7 @@ function findEl<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
-window.addEventListener("DOMContentLoaded", () => {
+window.addEventListener("DOMContentLoaded", async () => {
   const canvas = findEl<HTMLCanvasElement>("scene");
   const pinOverlay = findEl<HTMLDivElement>("pin-overlay");
   const pinForm = findEl<HTMLFormElement>("pin-form");
@@ -23,7 +24,21 @@ window.addEventListener("DOMContentLoaded", () => {
   const body = document.body;
   const helpToggle = document.getElementById("help-toggle");
 
-  const common = { canvas, pinOverlay, pinForm, pinInput, pinError, statusEl, body, helpToggle };
+  const desk = new URLSearchParams(location.search).get("desk") === "1"
+    ? (await import("./desk")).createDesk : undefined;
+  if (desk) {
+    body.classList.add("desk");
+    document.documentElement.lang = "ru";
+    document.title = "Rob Box · Пульт";
+    pinForm.querySelector("h1")!.textContent = "Пульт Rob Box";
+    const door = findEl<HTMLAnchorElement>("surface-door");
+    door.href = "?";
+    door.textContent = "Перейти на мостик VR";
+    const sim = findEl<HTMLAnchorElement>("sim-door");
+    sim.href = "?desk=1&sim=1";
+    sim.textContent = "Попробовать на двух виртуальных роботах";
+  }
+  const common = { desk, canvas, pinOverlay, pinForm, pinInput, pinError, statusEl, body, helpToggle };
 
   // `?sim=1` — симулятор мостика без шлема и робота (#3149). Код мока
   // грузится отдельным чанком только по флагу; без флага путь прежний.

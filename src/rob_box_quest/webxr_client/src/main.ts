@@ -14,7 +14,8 @@
 
 import type * as THREE from "three";
 import { Connection, type ConnectionOptions } from "./wire/connection";
-import { createCaptainBridge, MAIN_SCREEN_TOPIC, type BridgeUploadStats } from "./scene/captain_bridge";
+import { mayDrive, type DeskInput } from "./desk/controls";
+import { createCaptainBridge, MAIN_SCREEN_TOPIC, type CaptainBridgeOptions, type BridgeUploadStats } from "./scene/captain_bridge";
 import { surroundingsFromSearch } from "./scene/bridge_backdrop";
 import { parseStreamWidthOverride } from "./scene/video_lod";
 import { buildClientReport, RenderReportCollector, REPORT_INTERVAL_MS } from "./diag/render_report";
@@ -194,6 +195,7 @@ function browserStorage(): SubscriptionStorage | null {
 }
 
 interface BootstrapOptions {
+  desk?: typeof import("./desk").createDesk;
   url?: string;
   pin: string;
   canvas: HTMLCanvasElement;
@@ -293,7 +295,16 @@ export function bootstrap(opts: BootstrapOptions): {
   // чтобы loading-screen сразу перекрыл экран пока грузятся CC0 GLB.
   const loading = createLoadingScreen(opts.body, "Loading environment…");
   const errorOverlay: ErrorOverlay = createErrorOverlay(opts.body);
-  const help: HelpOverlay = createHelpOverlay(opts.body);
+  const help: HelpOverlay = createHelpOverlay(opts.body, opts.desk ? [
+    { key: "Пульт", description: "Возьмите руль и удерживайте кнопку направления." },
+    { key: "Space + стрелки", description: "Движение с клавиатуры" },
+    { key: "E", description: "Аварийный стоп. Возврат только по кнопке «Снять стоп»." },
+    { key: "K / G", description: "План / выбор цели с подтверждением" },
+    { key: "Shift + G", description: "Отменить навигацию" },
+    { key: "V / P / U", description: "Голоса / потоки / голова и графики" },
+    { key: "R", description: "Вернуться к камере и ТАРС" },
+    { key: "H / Esc", description: "Справка / закрыть" }
+  ] : undefined);
   // AV-28 §P7: defaults UI = voice_presets.yaml default_preset / default_language.
   const voiceDefaults: ClientModeDefaults = {
     preset: DEFAULT_VOICE_PRESET,
@@ -492,7 +503,14 @@ export function bootstrap(opts: BootstrapOptions): {
       bridge.wallPlan.setOpen(false);
       bridge.taskDraft.dismiss();
       bridge.tars2Panel.clear();
-      bridge.wing.open("mind");
+      if ("resetRoom" in bridge) {
+        stopDeskMic();
+        tarsStatus = {};
+        tarsLastReplyAtMs = null;
+        aloneMode = personalityAlone = ALONE_OFF;
+        ttsState = INITIAL_TTS_PICKER_STATE;
+        bridge.resetRoom();
+      } else bridge.wing.open("mind");
       linkStatus.reset();
       switchingRoom = true;
       opts.simRooms.switchTo(index);
@@ -505,7 +523,9 @@ export function bootstrap(opts: BootstrapOptions): {
     }
   };
   const musicMenu = mountMusicMenu(opts.statusEl.parentElement ?? opts.body, music, rooms);
-  const bridge = createCaptainBridge({
+  const makeBridge = (config: CaptainBridgeOptions) =>
+    opts.desk ? opts.desk(config, deskInput()) : createCaptainBridge(config);
+  const bridge = makeBridge({
     rooms,
     onRobotYaw: yaw => music.cue.sample(yaw, performance.now()),
     canvas: opts.canvas,
@@ -596,7 +616,7 @@ export function bootstrap(opts: BootstrapOptions): {
   // (см. XR-цикл ниже). Панели наводятся, выбираются и перетаскиваются.
   // lockOnClick: клик захватывает мышь для ходьбы (#3149), дальше луч из
   // центра экрана под прицелом.
-  const desktopPointer = createDesktopPointer({
+  const desktopPointer = opts.desk ? null : createDesktopPointer({
     canvas: opts.canvas,
     camera: bridge.camera,
     lockOnClick: true
@@ -605,9 +625,10 @@ export function bootstrap(opts: BootstrapOptions): {
   const fsm = new TeleopFSM();
   const xr: XrBootstrap = createXrBootstrap();
   let operatorStop = new EmergencyLock();
+  let padHeld = false;
   const desktopTeleop = createDesktopTeleop({
     fsm,
-    canDrive: () => !operatorStop.active && !xr.isActive() && !help.isVisible && !document.hidden && !disconnected && fsm.hasFloor(),
+    canDrive: () => !padHeld && !operatorStop.active && !xr.isActive() && !help.isVisible && !document.hidden && !disconnected && fsm.hasFloor(),
     onEmergency: () => emergencyStop("ui_button"),
     onRelease: () => disarmLocally(null)
   });
@@ -654,7 +675,66 @@ export function bootstrap(opts: BootstrapOptions): {
     bridge.setStopAction(action);
   }
 
-  const resetDesktop = (): void => desktopTeleop.reset();
+  function resetDesktop(): void {
+    desktopTeleop.reset();
+    if (padHeld) {
+      padHeld = false;
+      disarmLocally(null);
+    }
+  }
+
+  // Read lazily: the surface mounts before the connection starts.
+  let micGeneration = 0;
+  function stopDeskMic() {
+    if (!opts.desk) return;
+    micGeneration++;
+    applyVoicePtt(false, false);
+    setWakeListen(false);
+    voiceCapture.stop();
+  }
+
+  function deskInput(): DeskInput {
+    const state = () => ({
+      connected: !disconnected && !switchingRoom, floor: currentClaim(), stop: operatorStop.active,
+      blocked: document.hidden || help.isVisible || !fsm.hasFloor(),
+      mic: voiceCapture.isCapturing(), wake: wakeListenEnabled
+    });
+    return {
+      state,
+      floor() {
+        if (!state().connected) return;
+        resetDesktop();
+        if (currentClaim() === "my") releaseFloorAndDisarm();
+        else if (currentClaim() === "free" && !operatorStop.active)
+          sendCmd({ cmd: "avatar_acquire_floor", kind: "teleop", ts_ms: Date.now() });
+      },
+      drive(linear, angular) {
+        if (padHeld || !mayDrive(state())) return false;
+        desktopTeleop.reset();
+        padHeld = true;
+        fsm.setLinear(linear);
+        fsm.setAngular(angular);
+        fsm.setDeadman(true);
+        return true;
+      },
+      release: resetDesktop,
+      async microphone() {
+        if (voiceCapture.isCapturing()) {
+          stopDeskMic();
+        } else if (state().connected) {
+          const generation = micGeneration;
+          await voiceCapture.start();
+          if (!state().connected || generation !== micGeneration) voiceCapture.stop();
+        }
+      },
+      wake() { if (state().mic && state().connected) setWakeListen(!wakeListenEnabled); },
+      talk(channel) {
+        if (channel && (!state().connected || !state().mic || voicePttMode !== "none" || help.isVisible)) return false;
+        applyVoicePtt(channel === "radio", channel === "robot");
+        return true;
+      }
+    };
+  }
   musicMenu.menu.addEventListener("toggle", () => { if (musicMenu.menu.open) resetDesktop(); });
   window.addEventListener("pagehide", resetDesktop);
   help.onChange((visible) => {
@@ -663,7 +743,7 @@ export function bootstrap(opts: BootstrapOptions): {
     if (document.pointerLockElement) document.exitPointerLock();
   });
   // Десктоп: WASD/мышь водят оператора по мостику (#3149); в VR выключено.
-  const desktopWalk = createDesktopWalk({
+  const desktopWalk = opts.desk ? null : createDesktopWalk({
     canvas: opts.canvas,
     camera: bridge.camera,
     isXrActive: () => xr.isActive()
@@ -741,7 +821,7 @@ export function bootstrap(opts: BootstrapOptions): {
   // voiceCapture (см. setWakeGate ниже). Это позволяет оператору не лезть
   // в панель каждый раз — микрофон «всегда слышит», wake-фильтр гонит
   // только речь через VAD.
-  voiceCapture.setWakeGate({ enabled: true, suppressed: false });
+  voiceCapture.setWakeGate({ enabled: !opts.desk, suppressed: !!opts.desk });
   // issue #1992 — БАГ: до этой правки этот комментарий был неправдой.
   // "Включается автоматически" описывало намерение, а единственный вызов
   // voiceCapture.start() во всём файле жил внутри applyVoicePtt() и
@@ -754,12 +834,12 @@ export function bootstrap(opts: BootstrapOptions): {
   // независимый от грипа. applyVoicePtt() больше не глушит capture на
   // отпускание (см. комментарий там) — вместо этого только выключает
   // ptt-канал и снимает wake-suppression.
-  void voiceCapture.start();
+  if (!opts.desk) void voiceCapture.start();
   // Edge-состояние PTT. Робот-голос приоритетнее рации, если зажаты оба.
   let voicePttMode: "none" | "radio" | "robot_voice" = "none";
   // ADR-0071 §2.2: панель тумблера управляет wake-каналом (UI — отдельная
   // маленькая карточка; здесь — связка). По умолчанию включён (set выше).
-  let wakeListenEnabled = true;
+  let wakeListenEnabled = !opts.desk;
   function setWakeListen(on: boolean): void {
     if (on === wakeListenEnabled) return;
     wakeListenEnabled = on;
@@ -1290,7 +1370,11 @@ export function bootstrap(opts: BootstrapOptions): {
     pumpFacePhotos();
     // Сбой связи — не «нет снимка»: ячейка ждёт, снимок спросят снова при следующем показе страницы (#6119).
     if (!photo.ok && transientPhotoFailure(photo.reason)) return;
-    void decodeFacePhoto(photo).then((image) => bridge.faces.setPhoto(photo.personId, image));
+    const room = rooms.room();
+    void decodeFacePhoto(photo).then((image) => {
+      if (rooms.room() === room) bridge.faces.setPhoto(photo.personId, image);
+      else if (image && "close" in image) image.close();
+    });
   }
 
   bridge.faces.bind({ onRequest: requestFaces, onPage: requestFacePhotos, onMerge: requestFaceMerge });
@@ -1832,6 +1916,7 @@ export function bootstrap(opts: BootstrapOptions): {
             linkStatus.noteLost(Date.now());
             syncHudAlert();
             if (!armed) hapticCue("lost");
+            stopDeskMic();
             // Ответы прежнего сеанса на voice_pipeline уже не придут.
             voicePipelineAwaiting = 0;
             if (switchingRoom) setStatus("СМЕНА SIM…", "connecting");
@@ -1886,6 +1971,7 @@ export function bootstrap(opts: BootstrapOptions): {
             bridge.statusHud.setRtt(null);
             noteRobotStatus(null);
             disconnected = true;
+            stopDeskMic();
             // AV-19: сброс FSM-state и тостов; взвод снимается вместе с сеансом.
             mySessionId = null;
             noteTeleopFloor(null, false);
@@ -2431,7 +2517,7 @@ export function bootstrap(opts: BootstrapOptions): {
     openConnection();
     // WebXR requestSession требует user-activation — вызываем сразу из submit,
     // пока активация ещё действительна.
-    void autoEnterVr();
+    if (!opts.desk) void autoEnterVr();
   });
 
   // ---- AV-25: глобальные хоткеи мостика ----
@@ -2442,7 +2528,12 @@ export function bootstrap(opts: BootstrapOptions): {
   document.addEventListener("keydown", (ev) => {
     const target = ev.target as HTMLElement | null;
     const tag = target?.tagName?.toLowerCase();
-    if (tag === "input" || tag === "textarea" || target?.isContentEditable) return;
+    if (opts.desk && (tag === "input" || tag === "select") && ev.code === "KeyE" && !ev.repeat && !disconnected) {
+      ev.preventDefault();
+      emergencyStop("ui_button");
+      return;
+    }
+    if (tag === "input" || tag === "select" || tag === "textarea" || target?.isContentEditable) return;
     // Раскладка клавиш — input/bridge_hotkeys.ts (сверяется с help_overlay).
     if (help.isVisible) return;
     if (opts.simRooms && !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.repeat &&
@@ -2695,7 +2786,7 @@ export function bootstrap(opts: BootstrapOptions): {
     }
     // В immersive-vr этот цикл заморожен, указатель там тикает из
     // XR-кадра (ниже) — здесь только desktop-мышь.
-    if (!xr.isActive() && !help.isVisible) inputGuards.pointer.run(() => bridge.updatePointer(desktopPointer.poll()));
+    if (desktopPointer && !xr.isActive() && !help.isVisible) inputGuards.pointer.run(() => bridge.updatePointer(desktopPointer.poll()));
   }
   requestAnimationFrame(teleopLoop);
 
@@ -2803,8 +2894,8 @@ export function bootstrap(opts: BootstrapOptions): {
      * локально. Idempotent.
      */
     setWakeListen,
-    setWalkPose: (pose) => desktopWalk.setPose(pose),
-    getWalkPose: () => desktopWalk.getPose(),
+    setWalkPose: (pose) => desktopWalk?.setPose(pose),
+    getWalkPose: () => desktopWalk?.getPose() ?? { x: 0, z: 0, yaw: 0, pitch: 0 },
     scene: bridge.scene,
     uploadStats: () => bridge.uploadStats(),
     shaderPrograms: () => bridge.shaderPrograms(),
@@ -2814,12 +2905,12 @@ export function bootstrap(opts: BootstrapOptions): {
       stopButton.remove();
       window.removeEventListener("pagehide", resetDesktop);
       desktopTeleop.destroy();
-      desktopWalk.destroy();
+      desktopWalk?.destroy();
       if (xrRafSession && xrRafId) {
         xrRafSession.cancelAnimationFrame(xrRafId);
       }
       xrTeleopHandle?.destroy();
-      desktopPointer.destroy();
+      desktopPointer?.destroy();
       voiceCapture.stop();
       // ADR-0071: при выходе из сессии — wake выключаем, чтобы не лить
       // PCM в мост после dispose.

@@ -114,6 +114,8 @@ export interface MockRobotOptions {
   now?: () => number;
   /** Рендер камер; `null` — видеокадров нет (jsdom). */
   cameraRenderer?: CameraRenderer | null;
+  /** На пульте цвет и глубина с одинаковым штампом снимаются в одной позе. */
+  alignDepth?: boolean;
   /** Если задан — HELLO с другим PIN получает AUTH_FAIL. По умолчанию любой. */
   pin?: string | null;
   /** Задержка доставки кадров в одну сторону, мс (для правдоподобного RTT). */
@@ -343,6 +345,8 @@ export class MockRobot {
   readonly latencyMs: number;
   readonly now: () => number;
   cameraRenderer: CameraRenderer | null;
+  private readonly alignDepth: boolean;
+  private exposure?: { stampS: number; pose: SimRobotState };
   /**
    * Имя сборки клиента, которую «отдаёт консоль» (#5721). Поле можно менять на ходу: следующий WELCOME назовёт
    * новое — так симулятор показывает замену консоли при открытой странице.
@@ -412,6 +416,7 @@ export class MockRobot {
     this.pin = opts.pin ?? null;
     this.latencyMs = opts.latencyMs ?? 0;
     this.cameraRenderer = opts.cameraRenderer ?? null;
+    this.alignDepth = !!opts.alignDepth;
     this.clientBuild = opts.clientBuild ?? null;
     this.supervisorService = opts.supervisorService ?? "ok";
     this.floorFree = this.supervisorService === "missing";
@@ -449,6 +454,13 @@ export class MockRobot {
     return [...this.streams.keys()];
   }
 
+  // Подписки работают с разным сдвигом. Оба датчика берут снимок первого из них в этом такте.
+  cameraPose(stampS: number): SimRobotState {
+    if (!this.alignDepth) return this.state;
+    if (this.exposure?.stampS !== stampS) this.exposure = { stampS, pose: { ...this.state } };
+    return this.exposure.pose;
+  }
+
   // ── жизненный цикл ──
   start(): void {
     if (this.timer) return;
@@ -457,6 +469,7 @@ export class MockRobot {
   }
 
   stop(): void {
+    this.exposure = undefined;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
@@ -627,6 +640,10 @@ export class MockRobot {
     }
     if (op === "set_mode" && mode !== undefined) this.setSupervisorMode(mode);
     if (op === "acquire_floor") this.floorFree = false;
+    if (op === "release_floor" && this.teleopHolderFor(session) === `quest:${session.sessionId}`) {
+      this.floorFree = true;
+      this.teleopCommand(0, 0);
+    }
     this.sendSupervisorState(session);
   }
 
@@ -817,7 +834,8 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
       kind: src.kind
     });
   },
-  teleop_twist: ({ robot, cmd }) => {
+  teleop_twist: ({ robot, session, cmd }) => {
+    if (robot.teleopHolderFor(session) !== `quest:${session.sessionId}`) return;
     const lin = (cmd.linear ?? {}) as Record<string, unknown>;
     const ang = (cmd.angular ?? {}) as Record<string, unknown>;
     // deadman=false → стоп (FSM шлёт такой twist при отпускании Space).
@@ -928,7 +946,7 @@ function navGoalCmd({ robot, session, cmd }: MockCommandContext): void {
   if (cmd.frame !== "map") return nack(NAV_NACK.badFrame);
   const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
   if (seq === null || !finite(cmd.x) || !finite(cmd.y) || !finite(cmd.yaw)) return nack(NAV_NACK.badPayload);
-  if (robot.teleopHolderFor(session) === null) return nack(NAV_NACK.floorHeld);
+  if (robot.teleopHolderFor(session) !== `quest:${session.sessionId}`) return nack(NAV_NACK.floorHeld);
   if (robot.isEmergency()) return nack(NAV_NACK.emergency);
   const yaw = Math.atan2(Math.sin(cmd.yaw), Math.cos(cmd.yaw));
   robot.nav.start({ seq, x: cmd.x, y: cmd.y, yaw: yaw === -Math.PI ? Math.PI : yaw }, robot.now());
@@ -974,7 +992,7 @@ function cameraStream(topicId: number, source: string, description: string, lagM
       return robot
         .cameraRenderer({
           world: robot.world,
-          robot: robot.state,
+          robot: kind === "ceiling" ? robot.state : robot.cameraPose(stampS),
           topic: sub.topic,
           kind,
           nowMs,
