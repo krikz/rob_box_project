@@ -381,3 +381,61 @@ def test_logs_of_every_container_are_read_once_before_classification():
 
     log_commands = [command for command in pi.commands if "docker logs" in command]
     assert len(log_commands) == 4  # по два чтения (начало и хвост) на контейнер, без повторов
+
+
+# --- restart_scope=changed: контейнеры, которых выкатка не пересоздавала (#6130) ---------------
+
+DEPLOY_STARTED_AT = "2026-12-17T13:56:41Z"
+ECHO = "[health_monitor-3]   [ERROR] context_aggregator (104s ago): ❌ Нода упала: /stt_node"
+
+
+def run_changed(containers, inspect, scope="main"):
+    pi = FakePi(containers, inspect=inspect)
+    result = MODULE.check_logs(
+        pi,
+        scope=scope,
+        environment="staging",
+        compose_dir="~/rob_box_project/docker/" + scope,
+        deploy_started_at=DEPLOY_STARTED_AT,
+    )
+    return pi, result
+
+
+def test_node_down_echo_in_a_kept_container_is_a_deploy_transient_not_critical():
+    """17.12.2026, выкатка №46: голос на Sound Pi пересоздан, `perception` на Main Pi — нет и видит пропажу ноды."""
+    pi, result = run_changed({"perception": f"[INFO] perception up\n{ECHO}"}, {"perception": "2026-12-17T13:32:27.1Z 0"})
+    assert result["critical"] == 0 and result["warning"] == 0
+    assert result["findings"] == []
+    report = "\n".join(result["report"])
+    assert "=== perception DEPLOY TRANSIENT" in report
+    assert "Нода упала: /stt_node" in report
+    assert any(f"--since {DEPLOY_STARTED_AT}" in command for command in pi.commands), pi.commands
+
+
+def test_real_error_in_a_kept_container_is_still_critical():
+    real = "[ERROR] [rtabmap]: Memory allocation failed: out of memory"
+    _, result = run_changed({"perception": f"{ECHO}\n{real}"}, {"perception": "2026-12-17T13:32:27.1Z 0"})
+    assert result["critical"] == 1
+    assert result["findings"][0]["raw_text"] == real
+
+
+def test_container_recreated_by_this_deploy_keeps_the_old_rules():
+    """Пересозданный выкаткой контейнер: окно — с его старта, «Нода упала» решает дедуп, как раньше."""
+    pi, result = run_changed({"perception": ECHO}, {"perception": "2026-12-17T13:58:31.4Z 0"})
+    assert result["critical"] == 1
+    assert any("--since 2026-12-17T13:58:31.4Z" in command for command in pi.commands), pi.commands
+    assert "DEPLOY TRANSIENT" not in "\n".join(result["report"])
+
+
+def test_without_deploy_start_time_nothing_changes():
+    pi = FakePi({"perception": ECHO}, inspect={"perception": "2026-12-17T13:32:27.1Z 0"})
+    result = MODULE.check_logs(pi, scope="main", environment="staging", compose_dir="~/rob_box_project/docker/main")
+    assert result["critical"] == 1
+
+
+def test_kept_by_deploy_compares_start_times():
+    assert MODULE.kept_by_deploy("2026-12-17T13:32:27.123456789Z", DEPLOY_STARTED_AT) is True
+    assert MODULE.kept_by_deploy("2026-12-17T13:58:31.4Z", DEPLOY_STARTED_AT) is False
+    assert MODULE.kept_by_deploy(None, DEPLOY_STARTED_AT) is False
+    assert MODULE.kept_by_deploy("2026-12-17T13:32:27Z", None) is False
+    assert MODULE.kept_by_deploy("garbage", DEPLOY_STARTED_AT) is False

@@ -117,6 +117,11 @@ jobs:
         # (при ручном gh workflow run без -f triggered_by_* — defaults).
         run: |
           echo "🔧 Triggered by: ${{ inputs.triggered_by_script }} / agent=${{ inputs.triggered_by_agent }} / card=${{ inputs.triggered_by_card }} / reason=${{ inputs.triggered_by_reason }}"
+      # #6130: метка начала выкатки (UTC, часы раннера). Проверка журналов отличает по ней контейнеры, которых
+      # выкатка не пересоздавала (restart_scope=changed): их окно журнала — с этой метки, «Нода упала» в нём —
+      # переход от пересоздания соседей, а не critical.
+      - name: "Deploy start time (#6130)"
+        run: echo "DEPLOY_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
       # #5459: раннер и три платы берут один коммит — тот, на котором создан запуск (github.sha), а не голову
       # ветки на момент своего шага. Повтор запуска кнопкой Re-run выкатывает тот же коммит.
       - name: Checkout repository

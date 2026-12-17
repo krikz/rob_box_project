@@ -152,3 +152,14 @@ def test_all_scope_starts_as_before_without_up_changed(tmp_path, board):
     assert not [call for call in calls if call.startswith("up_changed.sh")]
     assert calls[0] == "deployed_env.sh record"
     assert any(call.startswith("docker compose up -d --force-recreate --pull never") for call in calls), calls
+
+
+def test_deploy_start_time_is_recorded_before_any_container_is_touched() -> None:
+    """#6130: проверка журналов отличает не пересозданные контейнеры по метке начала выкатки."""
+    steps = _workflow()["jobs"]["deploy-and-verify"]["steps"]
+    names = [step.get("name") for step in steps]
+    marker = names.index("Deploy start time (#6130)")
+    first_touch = min(names.index(f"[{board}] {step}") for board in BOARDS for step in ("Stop Containers", "Start Containers"))
+    assert marker < first_touch
+    assert "if" not in steps[marker], "метка ставится и в сухом прогоне: шаг ничего не трогает"
+    assert steps[marker]["run"].strip() == 'echo "DEPLOY_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"'
