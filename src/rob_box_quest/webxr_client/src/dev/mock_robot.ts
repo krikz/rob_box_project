@@ -795,7 +795,7 @@ export const SIM_VOICES: ReadonlyArray<{
 export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Object.freeze({
   ping: ({ session, cmd }) => session.sendEvent({ type: "pong", ts_ms: cmd.ts_ms ?? null }),
   // Экран «ЛИЦА» (#6033, #6051): сегодня — восемь лиц, вся база — 42 (страницы по 30), у третьего снимка нет;
-  // склейка отвечает через 0,6 с — видно «СКЛЕИВАЮ…» (dev/sim_faces.ts).
+  // склейка отвечает через 0,6 с — видно «ОБЪЕДИНЯЮ…» (dev/sim_faces.ts).
   face_list: ({ session, cmd }) =>
     session.sendEvent(simFaceList(cmd.filter, Date.now(), typeof cmd.offset === "number" ? cmd.offset : 0)),
   face_photo: ({ session, cmd }) => session.sendEvent(simFacePhoto(String(cmd.person_id ?? ""), Date.now())),

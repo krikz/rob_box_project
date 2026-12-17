@@ -250,7 +250,7 @@ def test_node_hands_faces_relay_to_the_server_bridge() -> None:
     assert source.index("self.bridge.faces = self.faces") > source.index("self.ws_server.bridge = self.bridge")
 
 
-# --- #6051: страницы всей базы и склейка «ОДИН ЧЕЛОВЕК» ---------------------------------------------------------------
+# --- #6051: страницы всей базы и склейка «ОБЪЕДИНИТЬ» -----------------------------------------------------------------
 
 
 def test_list_page_goes_to_the_owner_as_filter_code_and_comes_back_with_its_offset() -> None:
