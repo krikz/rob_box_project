@@ -101,10 +101,19 @@ def test_short_answer_right_after_the_question_is_heard_while_the_stop_window_is
     assert admission.keeps(ANSWER, WAKE) and admission.echo(ANSWER, WAKE, 1.0) is None
 
 
-def test_without_the_stop_window_the_same_answer_is_dropped_as_echo(window, clock):
-    """Так было до правки: ответ в эхо-окне молчит, диалог о нём не знает."""
+def test_without_the_stop_window_an_answer_after_the_echo_tail_still_passes(window, clock):
+    """До правки ответ в эхо-окне молчал. С #6111 ответ, начатый позже хвоста эха (0,8 с), — человек и без окна:
+    обычная фраза (:data:`PASS`), слова сверяются с речью робота — «нет спасибо» не её эхо."""
     _pitch(window, clock)
     admission = _voice(window, clock, 3.8, 4.8)
+    assert admission.verdict == ew.PASS
+    assert admission.keeps(ANSWER, WAKE) and admission.echo(ANSWER, WAKE, 1.0) is None
+
+
+def test_without_the_stop_window_an_answer_in_the_echo_tail_is_dropped_as_echo(window, clock):
+    """Начатый в хвосте эха (0,2 с) — без окна ответа молчит, как до правки: только стоп с вейком."""
+    _pitch(window, clock)
+    admission = _voice(window, clock, 3.2, 4.2)
     assert admission.verdict == ew.STOP_ONLY
     assert not admission.keeps(ANSWER, WAKE) and admission.echo(ANSWER, WAKE, 1.0) is not None
 
@@ -130,11 +139,14 @@ def test_stop_window_is_open_for_the_window_and_the_recognition_lag_then_closes(
     assert not window.reply_open(), "событие закрытия потерялось - окно истекает по своему сроку"
 
 
-def test_reply_turn_or_stop_takes_the_frame_and_the_echo_window_is_back(window, clock, session):
+def test_reply_turn_or_stop_takes_the_frame_and_the_reply_window_closes(window, clock, session):
+    """Окно закрыто — решают общие правила эхо-окна: голос через 1,2 с после речи робота — обычная фраза со сверкой
+    слов (#6111), а не :data:`REPLY_AFTER` окна ответа."""
     _pitch(window, clock)
     _open_stop_window(session, clock, kn.STOP_REPLY_WINDOW_S)
     clock.at(4.0)
     session.pop_scene(kn.STOP_TALK_SCENE)  # ход-ответ начался (``turn.heard_by_chains``) или вереницу погасили
     assert not window.reply_open()
     admission = _voice(window, clock, 4.2, 5.2)
-    assert admission.verdict == ew.STOP_ONLY, "пока робот отвечает и после - защита от эха прежняя"
+    assert admission.verdict == ew.PASS, "окно ответа закрыто - вердикт общий, не окна ответа"
+    assert admission.echo("печенье к чаю не желаете", WAKE, 1.0) is not None
