@@ -15,8 +15,10 @@
 // делает на самом деле, даже когда цель дал не диалог или диалог свою уже закрыл (замечание владельца 18.12). Чья цель —
 // там же: «с пульта» (сказала консоль), «от диалога» (у диалога идёт поездка или вереница), иначе «не от диалога».
 //
-// Адресат вереницы (`addressee`) — имя из шага встречи с человеком (`PERSON_TOOLS`): по нему карточка «кто перед
-// роботом» отличает адресата от прохожего в кадре (запись шлема 18.12.2026, разбор bridgeqa).
+// Адресат (`addressee`) — имя из шага встречи с человеком (`PERSON_TOOLS`): по нему карточка «кто перед роботом»
+// отличает адресата от прохожего в кадре (запись шлема 18.12.2026, разбор bridgeqa). Шаг вереницы подписан ядром; тул
+// встречи без вереницы («доложи Петру Сергеевичу…» → один `find_person`) — подписью `label` события тула и доски
+// (стенд 18.12.2026: такой поиск шёл три минуты, а адресата у карточки не было).
 //
 // Правило ADR-0018: нет источника — нет данных. Пустой блок рисуется прочерком.
 
@@ -71,7 +73,8 @@ export interface MindTasksRoute {
 export interface MindTasks {
   agent: string;
   route: MindTasksRoute | null;
-  acting: { tool: string; cls: string; ageS: number }[];
+  /** `label` — только у тула встречи с человеком (`PERSON_TOOLS`): имя, к кому он. */
+  acting: { tool: string; cls: string; ageS: number; label?: string }[];
 }
 
 export const MIND_BLOCKS = ["heard", "addressee", "decided", "doing", "says"] as const;
@@ -212,8 +215,17 @@ export function parseMindTasks(raw: unknown): MindTasks | null {
   }
   const acting = raw.acting
     .filter((item): item is Record<string, unknown> => isRecord(item) && isText(item.tool) && isAge(item.age_s))
-    .map((item) => ({ tool: item.tool as string, cls: typeof item.cls === "string" ? item.cls : "", ageS: item.age_s as number }));
+    .map((item) => {
+      const tool = item.tool as string;
+      const label = personLabel(tool, item.label);
+      return { tool, cls: typeof item.cls === "string" ? item.cls : "", ageS: item.age_s as number, ...(label ? { label } : {}) };
+    });
   return { agent: raw.agent, route, acting };
+}
+
+/** Подпись тула встречи с человеком (имя); у прочих тулов подписи нет — это их параметр. */
+function personLabel(tool: string, label: unknown): string {
+  return PERSON_TOOLS.has(tool) && isText(label) ? label : "";
 }
 
 const word = (table: Record<string, string>, code: unknown): string =>
@@ -285,6 +297,8 @@ interface ToolRun {
   agent: string;
   /** Класс действия у ядра (`action.motion` — поездка); нет — пусто. */
   cls: string;
+  /** Имя человека у тула встречи (`PERSON_TOOLS`, поле `label`); у прочих — пусто. */
+  label: string;
   /** Был ли «start»: у шага вереницы ядро шлёт только итог — длительности тогда нет. */
   started: boolean;
   startedAtMs: number;
@@ -310,6 +324,11 @@ export class MindFeed {
   private board: { tasks: MindTasks; atMs: number } | null = null;
   /** Поездка Nav2 в работе (`nav_activity`) и когда пришла весть о ней; null — цели нет. */
   private nav: { activity: NavActivity; atMs: number } | null = null;
+  /**
+   * Последний законченный тул встречи вне вереницы: адресат держится, пока робот докладывает (`CHAIN_SHOW_MS`, как у
+   * законченной вереницы); новая поездка или вереница его снимает.
+   */
+  private personDone: { label: string; atMs: number } | null = null;
 
   /** Сколько событий принято (для отладки и тестов). */
   get seq(): number {
@@ -324,6 +343,7 @@ export class MindFeed {
     this.oldTurns.length = 0;
     this.runs.clear();
     this.chains.clear();
+    this.personDone = null;
   }
 
   apply(event: MindEvent, nowMs: number): boolean {
@@ -370,11 +390,30 @@ export class MindFeed {
   }
 
   /**
-   * Адресат вереницы — к кому робот едет или с кем говорит по заданию: подпись идущего шага, если доска говорит, что
-   * в работе встреча с человеком (`PERSON_TOOLS`), иначе последнего сделанного такого шага. Законченная вереница держит
-   * адресата, пока видна в «ЗАДАЧАХ». Нет такого шага — null.
+   * Адресат — к кому робот едет или с кем говорит по заданию: идущий тул встречи с человеком (`PERSON_TOOLS`) со своей
+   * подписью; иначе шаг встречи вереницы (`chainAddressee`); иначе только что законченный тул встречи вне вереницы.
+   * Нет ничего — null.
    */
   addressee(): string | null {
+    return this.runningPersonLabel() ?? this.chainAddressee() ?? this.personDone?.label ?? null;
+  }
+
+  /** Подпись идущего тула встречи: из событий (последний начатый), иначе с доски (шлем вошёл посреди поиска). */
+  private runningPersonLabel(): string | null {
+    let latest: ToolRun | null = null;
+    for (const run of this.runs.values()) {
+      if (run.status !== null || !run.label || this.lostByBoard(run)) continue;
+      if (latest === null || run.startedAtMs > latest.startedAtMs) latest = run;
+    }
+    if (latest !== null) return latest.label;
+    return this.board?.tasks.acting.find((item) => item.label)?.label ?? null;
+  }
+
+  /**
+   * Адресат вереницы: подпись идущего шага, если доска говорит, что в работе встреча с человеком (`PERSON_TOOLS`),
+   * иначе последнего сделанного такого шага. Законченная вереница держит адресата, пока видна в «ЗАДАЧАХ».
+   */
+  private chainAddressee(): string | null {
     const ended = [...this.chains.values()].filter((chain) => chain.ended).sort((a, b) => b.startedAtMs - a.startedAtMs);
     const chain = this.liveChains()[0] ?? ended[0];
     if (chain === undefined) return null;
@@ -494,6 +533,7 @@ export class MindFeed {
     const cls = typeof event.data.cls === "string" ? event.data.cls : "";
     if (!tool || !status) return;
     const key = `${event.turn}|${tool}`;
+    const label = personLabel(tool, event.data.label);
     if (status === "start") {
       // Новый запуск того же тула вытесняет прежний (новая цель Nav2 отменяет старую): итога у прежнего не будет.
       for (const [other, run] of this.runs) {
@@ -501,24 +541,36 @@ export class MindFeed {
           this.runs.set(other, { ...run, status: "replaced", endedAtMs: nowMs });
         }
       }
-      const run = { tool, turn: event.turn, agent: event.agent, cls, started: true, startedAtMs: nowMs, status: null, endedAtMs: 0 };
+      // Новая поездка — прежний адресат одиночного поиска больше не тот, к кому робот едет.
+      if (cls === MOTION_CLASS) this.personDone = null;
+      const run = { tool, turn: event.turn, agent: event.agent, cls, label, started: true, startedAtMs: nowMs, status: null, endedAtMs: 0 };
       this.runs.set(key, run);
       return;
     }
-    this.finishRun(key, { tool, turn: event.turn, agent: event.agent }, status, nowMs);
+    this.finishRun(key, { tool, turn: event.turn, agent: event.agent }, status, nowMs, label);
   }
 
-  private finishRun(key: string, who: { tool: string; turn: string; agent: string }, status: string, nowMs: number): void {
+  private finishRun(
+    key: string,
+    who: { tool: string; turn: string; agent: string },
+    status: string,
+    nowMs: number,
+    label = ""
+  ): void {
     const run = this.runs.get(key);
     const started = run !== undefined && run.status === null && run.started;
     const cls = run?.cls ?? "";
-    this.runs.set(key, { ...who, cls, started, startedAtMs: started ? run.startedAtMs : nowMs, status, endedAtMs: nowMs });
+    const named = run?.label || label;
+    this.runs.set(key, { ...who, cls, label: named, started, startedAtMs: started ? run.startedAtMs : nowMs, status, endedAtMs: nowMs });
+    if (named && status === "ok") this.personDone = { label: named, atMs: nowMs };
   }
 
   private trackChain(event: MindEvent, nowMs: number): boolean {
     const data = event.data;
     const phase = data.phase;
     let chain = this.chains.get(event.turn);
+    // Новая вереница — адресат теперь её (или его нет), а не одиночного поиска до неё.
+    if (phase === "plan") this.personDone = null;
     if (phase === "plan" || chain === undefined) {
       const steps = phase === "plan" && Array.isArray(data.steps) ? data.steps.filter(isText) : [];
       chain = {
@@ -591,6 +643,10 @@ export class MindFeed {
         this.runs.delete(key);
         changed = true;
       }
+    }
+    if (this.personDone !== null && nowMs - this.personDone.atMs > CHAIN_SHOW_MS) {
+      this.personDone = null;
+      changed = true;
     }
     return changed;
   }
@@ -707,10 +763,10 @@ export class MindFeed {
     }
     const runs = [...this.runs.values()].sort((a, b) => b.startedAtMs - a.startedAtMs);
     for (const run of runs) {
-      if (run.status === null && !this.lostByBoard(run)) lines.push(`▶ ${run.tool} · ${formatSeconds(nowMs - run.startedAtMs)}`);
+      if (run.status === null && !this.lostByBoard(run)) lines.push(`▶ ${named(run)} · ${formatSeconds(nowMs - run.startedAtMs)}`);
     }
     for (const item of this.boardOnlyActing()) {
-      lines.push(`▶ ${item.tool} · ${formatSeconds(nowMs - item.startedAtMs)}`);
+      lines.push(`▶ ${named(item)} · ${formatSeconds(nowMs - item.startedAtMs)}`);
     }
     for (const run of runs) {
       if (run.status === null) continue;
@@ -731,12 +787,12 @@ export class MindFeed {
   }
 
   /** Действия доски, которых нет среди идущих тулов из событий (шлем вошёл позже их запуска). */
-  private boardOnlyActing(): { tool: string; startedAtMs: number }[] {
+  private boardOnlyActing(): { tool: string; label: string; startedAtMs: number }[] {
     const board = this.board;
     if (board === null) return [];
     const runs = [...this.runs.values()];
     const running = runs.filter((run) => run.status === null).map((run) => run.tool);
-    const out: { tool: string; startedAtMs: number }[] = [];
+    const out: { tool: string; label: string; startedAtMs: number }[] = [];
     for (const item of board.tasks.acting) {
       const at = running.indexOf(item.tool);
       if (at >= 0) {
@@ -745,10 +801,15 @@ export class MindFeed {
       }
       // Итог пришёл событием позже доски — доска о нём ещё не знает.
       if (runs.some((run) => run.tool === item.tool && run.status !== null && run.endedAtMs >= board.atMs)) continue;
-      out.push({ tool: item.tool, startedAtMs: board.atMs - item.ageS * 1000 });
+      out.push({ tool: item.tool, label: item.label ?? "", startedAtMs: board.atMs - item.ageS * 1000 });
     }
     return out;
   }
+}
+
+/** Тул строкой «ИСПОЛНЯЕТСЯ»: у тула встречи — с именем человека («find_person: Пётр Сергеевич»). */
+function named(item: { tool: string; label: string }): string {
+  return item.label ? `${item.tool}: ${item.label}` : item.tool;
 }
 
 /** Дотянуть подписи, тулы и итоги вереницы до `length` шагов (шаг или итог пришёл раньше плана). */

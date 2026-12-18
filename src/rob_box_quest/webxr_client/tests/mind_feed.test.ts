@@ -14,6 +14,7 @@ import {
   formatSeconds,
   parseMindEvent,
   parseMindSnapshot,
+  parseMindTasks,
   wrapText,
   type MindEvent,
   type MindKind
@@ -323,6 +324,53 @@ describe("MindFeed: ход по приезде и адресат верениц�
     expect(feed.addressee()).toBe("Пётр Сергеевич");
     feed.expire(40_000 + CHAIN_SHOW_MS + 1);
     expect(feed.addressee()).toBeNull();
+  });
+
+  it("поиск человека без вереницы — адресат из подписи тула, строка «▶ find_person: имя»; доложил — держится, пока виден", () => {
+    // Стенд 18.12.2026: «доложи Петру Сергеевичу…» → «Поехать: Пётр Сергеевич?» → «да» → один find_person на 3 минуты.
+    const feed = new MindFeed();
+    const data = { tool: "find_person", cls: "action.motion", label: "Пётр Сергеевич" };
+    feed.apply(ev("action", { turn: "yes", data: { ...data, status: "start" } }), 1_000);
+    expect(feed.addressee()).toBe("Пётр Сергеевич");
+    expect(feed.view(13_000).running[0]).toBe("▶ find_person: Пётр Сергеевич · 12 с");
+    feed.apply(ev("action", { turn: "yes", data: { ...data, status: "ok" } }), 160_000);
+    expect(feed.addressee()).toBe("Пётр Сергеевич"); // идёт доклад — адресат тот же
+    feed.expire(160_000 + FINISHED_SHOW_MS + 1);
+    expect(feed.addressee()).toBe("Пётр Сергеевич"); // строка «✓ find_person» ушла, адресат ещё нужен карточке
+    feed.expire(160_000 + CHAIN_SHOW_MS + 1);
+    expect(feed.addressee()).toBeNull();
+  });
+
+  it("подпись есть только у тулов встречи; новая поездка снимает адресата законченного поиска", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("action", { turn: "go", data: { tool: "navigate_to_waypoint", cls: "action.motion", status: "start", label: "деканат" } }), 1_000);
+    expect(feed.addressee()).toBeNull();
+    expect(feed.view(1_000).running[0]).toBe("▶ navigate_to_waypoint · 0 с");
+    feed.apply(ev("action", { turn: "find", data: { tool: "approach_person", cls: "action.motion", status: "start", label: "Маша" } }), 2_000);
+    feed.apply(ev("action", { turn: "find", data: { tool: "approach_person", cls: "action.motion", status: "ok" } }), 9_000);
+    expect(feed.addressee()).toBe("Маша"); // подпись — со старта, итог её не несёт
+    feed.apply(ev("action", { turn: "back", data: { tool: "navigate_to_waypoint", cls: "action.motion", status: "start" } }), 12_000);
+    expect(feed.addressee()).toBeNull();
+  });
+
+  it("шлем вошёл посреди поиска — адресат и строка с доски; подпись не тула встречи доска не берёт", () => {
+    const board = parseMindTasks({
+      type: "mind_tasks",
+      agent: "personality",
+      route: null,
+      acting: [
+        { tool: "find_person", cls: "action.motion", age_s: 20, label: "Пётр Сергеевич" },
+        { tool: "observe", cls: "action.look", age_s: 1, label: "кухня" }
+      ]
+    });
+    expect(board?.acting).toEqual([
+      { tool: "find_person", cls: "action.motion", ageS: 20, label: "Пётр Сергеевич" },
+      { tool: "observe", cls: "action.look", ageS: 1 }
+    ]);
+    const feed = new MindFeed();
+    feed.applyTasks(board!, 5_000);
+    expect(feed.addressee()).toBe("Пётр Сергеевич");
+    expect(feed.view(5_000).running).toContain("▶ find_person: Пётр Сергеевич · 20 с");
   });
 
   it("маршрут по точкам — адресата нет", () => {

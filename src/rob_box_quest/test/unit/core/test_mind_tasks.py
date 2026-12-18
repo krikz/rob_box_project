@@ -43,6 +43,22 @@ def test_board_is_parsed_and_sent_with_ages() -> None:
     }
 
 
+def test_person_tool_on_board_keeps_label_other_tools_do_not() -> None:
+    acting = [
+        {"tool": "find_person", "cls": "action.motion", "since": T - 12, "label": "Пётр Сергеевич"},
+        {"tool": "navigate_to_waypoint", "cls": "action.motion", "since": T - 5, "label": "деканат"},
+        {"tool": "approach_person", "cls": "action.motion", "since": T - 3, "label": "строка\nвторая"},
+    ]
+    board, note = mt.parse_tasks(_board(route=None, acting=acting))
+    assert note is None
+    event = mt.tasks_event(board, received_at=T, now=T)
+    assert event["acting"] == [
+        {"tool": "find_person", "cls": "action.motion", "age_s": 12.0, "label": "Пётр Сергеевич"},
+        {"tool": "navigate_to_waypoint", "cls": "action.motion", "age_s": 5.0},
+        {"tool": "approach_person", "cls": "action.motion", "age_s": 3.0},
+    ]
+
+
 def test_idle_board_has_no_route_and_no_acting() -> None:
     board, note = mt.parse_tasks(_board(route=None, acting=[]))
     assert note is None

@@ -26,8 +26,11 @@
 Параметры тулов могут нести подписи и секреты, текст ошибки не пересылается. Поле ``data`` собирается по белому
 списку полей своего вида; значение, не похожее на код или имя, отбрасывается целиком, а не обрезается; пустое
 (``None``, ``""``) — просто не передаётся. Исключение — подписи шагов вереницы (``steps``, ``place``): это короткие
-имена точек, которые робот называет вслух («208», «деканат»), до 60 знаков. Текст есть только у ``heard``, ``user``,
-``speech`` и ``chain`` — это сказанное вслух. Неизвестный ``kind`` — без события.
+имена точек, которые робот называет вслух («208», «деканат»), до 60 знаков. Так же подписан тул встречи с человеком
+(:data:`PERSON_TOOLS`) — ``label`` у ``action``: имя, к кому робот едет («Нашёл: Пётр Сергеевич» он скажет вслух);
+по нему мостик знает адресата и без вереницы (#5767, стенд 18.12.2026). У прочих тулов ``label`` отбрасывается.
+Текст есть только у ``heard``, ``user``, ``speech`` и ``chain`` — это сказанное вслух. Неизвестный ``kind`` — без
+события.
 """
 
 from __future__ import annotations
@@ -52,6 +55,8 @@ MAX_STEPS = 16
 MAX_LABEL = 60
 # Сколько последних событий получает клиент, вошедший позже.
 KEEP_EVENTS = 30
+# Тулы встречи с человеком: у них подпись (``label``) — имя человека, у прочих тулов подпись — параметр и не идёт.
+PERSON_TOOLS = frozenset({"find_person", "approach_person", "follow_person"})
 # Больше событий в секунду — это сбой издателя, а не разговор: лишние не рассылаются.
 MAX_EVENTS_PER_S = 20
 
@@ -136,7 +141,7 @@ DATA_FIELDS: dict[str, dict[str, str]] = {
     "heard": {"reason": "code"},
     "user": {"source": "code"},
     "command": {"valid": "bool", "reason": "code", "provider": "name", "tools": "names"},
-    "action": {"tool": "name", "status": "code", "reason": "code", "cls": "code"},
+    "action": {"tool": "name", "status": "code", "reason": "code", "cls": "code", "label": "label"},
     "speech": {"speech_id": "id"},
     "turn": {
         "latency_ms": "num",
@@ -172,6 +177,8 @@ def _data(kind: str, raw: Any) -> tuple[dict[str, Any], int]:
     for field, check in DATA_FIELDS[kind].items():
         if raw.get(field) in (None, ""):
             continue  # пустое — «нет значения», а не мусор: ядро шлёт reason=None у годной команды
+        if field == "label" and raw.get("tool") not in PERSON_TOOLS:
+            continue  # подпись не тула встречи — его параметр: на шлем не идёт и мусором не считается
         value = _CHECKS[check](raw[field])
         if value is None:
             dropped += 1

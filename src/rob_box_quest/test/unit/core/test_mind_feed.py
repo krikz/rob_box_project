@@ -70,6 +70,33 @@ def test_action_passes_tool_name_and_codes_only() -> None:
     assert "отброшено" in note
 
 
+def test_person_tool_label_passes_other_tools_label_does_not() -> None:
+    # Стенд 18.12.2026: «доложи Петру Сергеевичу…» → один find_person без вереницы; мостик знал тул, но не человека.
+    event, note = _parse(
+        kind="action",
+        data={"tool": "find_person", "status": "start", "cls": "action.motion", "label": "  Пётр   Сергеевич "},
+    )
+    assert note is None
+    assert event["data"] == {"tool": "find_person", "status": "start", "cls": "action.motion", "label": "Пётр Сергеевич"}
+    for tool in sorted(mf.PERSON_TOOLS):
+        event, _ = _parse(kind="action", data={"tool": tool, "status": "start", "label": "Маша"})
+        assert event["data"]["label"] == "Маша", tool
+    # У прочих тулов подпись — их параметр: не идёт и мусором не считается (замечания нет).
+    event, note = _parse(kind="action", data={"tool": "navigate_to_waypoint", "status": "start", "label": "деканат"})
+    assert note is None
+    assert event["data"] == {"tool": "navigate_to_waypoint", "status": "start"}
+    event, note = _parse(kind="action", data={"tool": "say", "status": "start", "label": "key=sk-123\nсекрет"})
+    assert note is None
+    assert "label" not in event["data"]
+
+
+def test_person_tool_bad_label_is_dropped_whole() -> None:
+    for bad in ("строка\nвторая", "я" * (mf.MAX_LABEL + 1), 7):
+        event, note = _parse(kind="action", data={"tool": "find_person", "status": "start", "label": bad})
+        assert event["data"] == {"tool": "find_person", "status": "start"}, bad
+        assert "отброшено" in note
+
+
 def test_command_tools_are_names_without_params() -> None:
     event, note = _parse(
         kind="command",
