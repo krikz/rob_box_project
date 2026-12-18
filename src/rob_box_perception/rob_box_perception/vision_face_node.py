@@ -257,6 +257,10 @@ class VisionFaceNode(VisionHailoNode):
         if self._recognizer is not None:
             self._subscribe_speaker_result()
             self._people_srv = self._serve_people()
+            # Имена знакомых темой: ядро сверяет имена find_person/approach_person до плана (доска 18.12 01:58Z).
+            from rob_box_perception import people_names_topic
+
+            self._people_names = people_names_topic.attach(self, self._face_store.people)
             self._stats_timer = self.create_timer(
                 STATS_LOG_PERIOD_SEC, self._log_stats
             )
