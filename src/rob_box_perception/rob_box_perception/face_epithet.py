@@ -31,7 +31,8 @@ from typing import Any, Callable, Dict, Iterable, Optional
 from rob_box_core import persona
 
 from rob_box_perception.face_look import LOOK_MIN_GAP_S, LOOK_PROMPT, LOOK_SCHEMA, before_after_jpeg, parse_look
-from rob_box_perception.face_store import EPITHET_POLICY_NONE, EPITHET_POLICY_VISION, previous_face_snapshot
+from rob_box_perception import face_deeds
+from rob_box_perception.face_store import EPITHET_POLICY_NONE, EPITHET_POLICY_VISION, previous_face_snapshot, record_dir
 
 #: ``describer(jpeg, prompt, schema) -> ответ модели`` (строка JSON или dict).
 Describer = Callable[[bytes, str, Dict[str, Any]], Any]
@@ -116,6 +117,9 @@ class FaceEpithetNamer:
             'look_remarks': 0,
             'look_errors': 0,
             'look_skip_budget': 0,
+            # Дела человека с темы face_deeds.DEED_TOPIC (слово владельца 18.12.2026: кличка по делам).
+            'deed_saved': 0,
+            'deed_dropped': 0,
         }
         #: Реплики о перемене, готовые к публикации: ``(person_id, name, remark)``; забирает ``FaceRecognizer``.
         self._remarks: list = []
@@ -149,9 +153,28 @@ class FaceEpithetNamer:
         return persona.taken_union(own.values(), self._foreign_taken())
 
     def _material(self, person_id: str, encounter_count: int, has_snapshot: bool) -> Any:
+        # Дела человека (face_deeds) — факты материала: по ним persona.decide(anneal=True) меняет кличку и поздно.
         return persona.collect_material(
             person_id, self._session_id, has_snapshot=has_snapshot, encounter_count=encounter_count,
+            facts=face_deeds.load_deeds(record_dir(self._store, person_id)),
         )
+
+    def on_deed(self, payload: Any) -> Optional[str]:
+        """Факт о делах человека с темы ``face_deeds.DEED_TOPIC`` — в файл дел его записи.
+
+        Пишем только в режиме ``workshop`` (как и описание по снимку, ADR-0164 §4.1 «Приватность»). Дела идут в
+        материал следующего описания (``_material``): кличка по делам проходит отжиг и на поздней встрече.
+
+        Returns:
+            Полный id записи, куда легло дело, или ``None`` — причина в строке лога и счётчике ``deed_dropped``.
+        """
+        person_id, note = face_deeds.save_deed(
+            payload, self._epithets(), lambda pid: record_dir(self._store, pid),
+            allowed=self._store.epithet_policy == EPITHET_POLICY_VISION,
+        )
+        self._count('deed_saved' if person_id else 'deed_dropped')
+        self._log('info', f'дело {person_id[:8]}: «{note}»' if person_id else f'дело не записано ({note})')
+        return person_id
 
     def _vision_skip(self, policy: str, quality_ok: bool) -> Optional[str]:
         if policy != EPITHET_POLICY_VISION:
@@ -366,6 +389,10 @@ class _NoNamer:
 
     def on_encounter(self, match: Any, encounter: Any, snapshot: Optional[bytes]) -> str:
         return getattr(match, 'epithet', None) or ''
+
+    def on_deed(self, payload: Any) -> Optional[str]:
+        """Кличек нет — и дела для них не копим."""
+        return None
 
     def stats(self) -> Dict[str, int]:
         return {}
