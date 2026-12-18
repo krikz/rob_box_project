@@ -602,6 +602,56 @@ def test_known_face_epithet_anneals_then_holds(tmp_path):
     assert 'кличка остыла' in log.text()
 
 
+def _deed(person_id: str, text: str = 'курил в санузле') -> str:
+    return json.dumps({'person_id': person_id[:8], 'text': text, 'ts': 1797594825.0}, ensure_ascii=False)
+
+
+def test_deed_lets_a_cold_epithet_change_by_what_the_person_does(tmp_path):
+    """Слово владельца 18.12.2026: кличка «по смыслу взаимодействия — что говорит, что делает».
+
+    Остывшая кличка по внешности не меняется от нового снимка, а дело человека (итог «понаблюдай» — курит)
+    ложится в материал описания, и кличка по делам проходит отжиг на поздней встрече.
+    """
+    store, describer = _store(tmp_path), Describer()
+    namer, log = _namer(store, describer)
+    pid, _ = _new_face(store, namer)
+    for _ in range(4):
+        _meeting(namer, store)  # встречи 2–5: та же кличка, остывает
+
+    describer.answer = json.dumps({'appearance': 'Кепка', 'speech': '', 'epithet': 'Красный усач'},
+                                  ensure_ascii=False)
+    match, _ = _meeting(namer, store)
+    assert match.encounter_count == 6 and _ep(store, pid) == 'Тёмный бородач'  # остыла
+
+    assert namer.on_deed(_deed(pid)) == pid
+    assert (Path(tmp_path) / pid / 'deeds.json').exists()
+    assert namer.stats()['deed_saved'] == 1
+
+    describer.answer = json.dumps({'appearance': 'Кепка', 'speech': 'Курил в санузле', 'epithet': 'Курильщик'},
+                                  ensure_ascii=False)
+    match, _ = _meeting(namer, store)
+    assert match.encounter_count == 7
+    assert 'курил в санузле' in describer.calls[-1]['prompt']  # дело ушло модели в материал
+    assert _ep(store, pid) == 'Курильщик'
+    assert _meta(tmp_path, pid)['epithet_history'][-1]['reason'] == persona.REASON_PERSONA_DEEDS
+    assert f'дело {pid[:8]}: «курил в санузле»' in log.text()
+
+
+def test_deed_is_not_kept_outside_workshop_or_for_unknown_person(tmp_path):
+    store = _store(tmp_path, fs.MODE_EXHIBITION)
+    namer, log = _namer(store, Describer())
+    pid = store.record_encounter(_vec(0), snapshot=JPEG).person_id
+    assert namer.on_deed(_deed(pid)) is None
+    assert not (Path(tmp_path) / pid / 'deeds.json').exists()
+    assert 'дело не записано (mode)' in log.text()
+
+    workshop = _store(tmp_path / 'w')
+    namer2, log2 = _namer(workshop, Describer())
+    assert namer2.on_deed(_deed('00000000-unknown')) is None
+    assert namer2.stats()['deed_dropped'] == 1
+    assert 'unknown_person' in log2.text()
+
+
 @pytest.mark.parametrize('raw, expected', [
     ('', persona.VISION_CALLS_PER_HOUR), ('5', 5), ('мусор', persona.VISION_CALLS_PER_HOUR), ('-3', 0),
 ])

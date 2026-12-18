@@ -1611,6 +1611,7 @@ __all__ = [
     'REFINE_REPLACED',
     'best_snapshot_bytes',
     'card_snapshot_bytes',
+    'record_dir',
     'refine_gallery',
     'refine_snapshot',
 ]
@@ -1636,3 +1637,9 @@ def previous_face_snapshot(store: "FaceStore", person_id: str, before_ts: float)
         except OSError:
             return None
     return None
+
+
+def record_dir(store: "FaceStore", person_id: str) -> Path:
+    """Папка записи лица на диске (файл дел ``face_deeds.DEEDS_FILE`` живёт в ней). Функция модуля, а не метод:
+    класс хранилища не растёт (ADR-0145). Записи может не быть на диске (не сохранена) — папки тогда нет."""
+    return store._person_dir(person_id)

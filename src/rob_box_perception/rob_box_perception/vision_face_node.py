@@ -262,6 +262,11 @@ class VisionFaceNode(VisionHailoNode):
             from rob_box_perception import people_names_topic
 
             self._people_names = people_names_topic.attach(self, self._face_store.people)
+            # Дела человека от ядра диалога (/perception/face/deed) → файл дел записи → материал клички (отжиг,
+            # слово владельца 18.12.2026: кличка «по смыслу взаимодействия — что говорит, что делает»).
+            from rob_box_perception import face_deeds
+
+            self._deed_sub = face_deeds.attach(self, self._namer.on_deed)
             self._stats_timer = self.create_timer(
                 STATS_LOG_PERIOD_SEC, self._log_stats
             )
@@ -407,6 +412,7 @@ class VisionFaceNode(VisionHailoNode):
         )
         embedder = ArcFaceEmbedder(hef_path=arcface_hef)
         namer = self._build_namer(store, min_face_px)
+        self._namer = namer
 
         recognizer = FaceRecognizer(
             embedder=embedder,
