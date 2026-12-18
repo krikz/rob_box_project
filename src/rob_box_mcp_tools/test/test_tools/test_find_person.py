@@ -9,6 +9,7 @@
   5. Не нашёл - ``person_not_found`` с тем, когда и где видел последний раз; в журнале нет - ``person_never_seen``.
 """
 
+import contextlib
 import importlib.util
 import math
 import sys
@@ -457,6 +458,83 @@ def test_not_seen_from_where_it_stopped_goes_to_the_view(tools, clock):
     assert res.success is True and res.data["places_checked"] == 1
     view_trips = [goal for goal in nav.goals if goal[1:3] == pytest.approx((0.0, 0.0))]
     assert view_trips, "не видно с места остановки - точка обзора"
+
+
+class _PathCheck:
+    """Фейк планировщика Nav2 (``ComputePathToPose``): ответы по порядку вопросов, дальше - путь есть."""
+
+    def __init__(self, tools, verdicts):
+        self.verdict = tools.find_person.approach_tools.PathVerdict
+        self.verdicts = [self.verdict(*v) for v in verdicts]
+        self.asked = []
+
+    @contextlib.contextmanager
+    def session(self):
+        def ask(goal, heading, frame_id):
+            self.asked.append(tuple(goal))
+            return self.verdicts.pop(0) if self.verdicts else self.verdict(True, 1.0)
+
+        yield ask
+
+
+def _from_the_toilet(tools, verdicts, sensors=None):
+    rows = [_visit(3.0, 1.0, (0.0, 0.0, 0.3), t_end=_NOW - 300)]
+    pose = mp.MapPose(mp.POSE_STATUS_OK, "map", x=25.0, y=-2.0, theta=math.pi)
+    tool = _tool(tools.find_person, sensors or _Sensors([[], [_maxim()]]), rows=rows, pose=pose)
+    tool._path_check = _PathCheck(tools, verdicts)
+    return tool
+
+
+@pytest.mark.unit
+def test_front_options_start_on_the_line_and_face_the_place():
+    place = _place(3.0, 1.0, 1.0, view=(0.0, 0.0, 0.3))
+    goal = fp.SearchGoal(0.0, 0.0, 0.0, place, fp.VIEW_SOURCE_FRONT)
+    options = fp.front_options((25.0, -2.0, math.pi), goal)
+    assert len(options) == len(fp.FRONT_STOPS_M) * len(fp.FRONT_SWINGS_RAD)
+    (first,) = fp.search_goals([place], (25.0, -2.0, math.pi))
+    assert (options[0].x, options[0].y) == pytest.approx((first.x, first.y)), "первая - точка search_goals"
+    assert math.hypot(options[1].x - 3.0, options[1].y - 1.0) == pytest.approx(fp.FRONT_STOPS_M[1])
+    for option in options:
+        assert option.yaw == pytest.approx(math.atan2(1.0 - option.y, 3.0 - option.x))
+
+
+@pytest.mark.unit
+def test_taken_front_point_is_replaced_by_the_first_free_option(tools, clock):
+    """Стенд 18.12.2026, №81: (4,87; 0,78) у украшения холла - планировщик не строит путь. Следующий кандидат -
+    дальше по той же прямой."""
+    tool = _from_the_toilet(tools, [(False,), (True, 21.5)])
+    res = tool.execute(name="Максим")
+    assert res.success is True and res.data["found_at"] == "place"
+    trip = tool.nav_client.goals[0]
+    assert math.hypot(trip[1] - 3.0, trip[2] - 1.0) == pytest.approx(fp.FRONT_STOPS_M[1], abs=0.05)
+    assert trip[1] > 3.0, "перед местом со стороны робота"
+
+
+@pytest.mark.unit
+def test_no_free_front_point_goes_straight_to_the_view(tools, clock):
+    count = len(fp.FRONT_STOPS_M) * len(fp.FRONT_SWINGS_RAD)
+    tool = _from_the_toilet(tools, [(False,)] * count)
+    res = tool.execute(name="Максим")
+    assert res.success is True and res.data["places_checked"] == 1
+    assert tool.nav_client.goals[0][1:3] == pytest.approx((0.0, 0.0)), "без минуты попыток у занятой клетки"
+    assert len(tool._path_check.asked) >= count
+
+
+@pytest.mark.unit
+def test_detour_front_option_is_skipped(tools, clock):
+    """Кандидат за стеной: путь втрое длиннее прямой - не «перед местом», а объезд."""
+    tool = _from_the_toilet(tools, [(True, 80.0), (True, 21.5)])
+    tool.execute(name="Максим")
+    trip = tool.nav_client.goals[0]
+    assert math.hypot(trip[1] - 3.0, trip[2] - 1.0) == pytest.approx(fp.FRONT_STOPS_M[1], abs=0.05)
+
+
+@pytest.mark.unit
+def test_silent_planner_keeps_the_front_point(tools, clock):
+    tool = _from_the_toilet(tools, [(None,)])
+    tool.execute(name="Максим")
+    trip = tool.nav_client.goals[0]
+    assert math.hypot(trip[1] - 3.0, trip[2] - 1.0) == pytest.approx(fp.FRONT_STOP_M, abs=0.05)
 
 
 @pytest.mark.unit
