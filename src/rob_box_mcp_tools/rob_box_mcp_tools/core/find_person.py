@@ -6,7 +6,8 @@
 
 * :func:`search_goals` - места по убыванию вероятности → куда встать, чтобы посмотреть: точка обзора места (поза
   робота на самой свежей встрече там, развёрнутая на место), если она не за местом; иначе - перед местом на прямой от
-  робота (точка обзора - запасная, :func:`view_goal`); без точки обзора - на прямой к месту за ``stop_m`` до него;
+  робота (не встать - :func:`here_goal`, осмотр с места остановки; точка обзора - запасная, :func:`view_goal`); без
+  точки обзора - на прямой к месту за ``stop_m`` до него;
 * :func:`glance_headings` - куда ещё повернуться на точке обзора, если в первом взгляде человека нет;
 * :func:`last_seen` - не нашёл: когда и где видел последний раз - словами (МСК) и ближайшей точкой реестра.
 """
@@ -16,7 +17,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import approach as ap
 from .sightings import Place, Point2, Pose2, row_point
@@ -45,6 +46,11 @@ VIEW_SOURCE_FRONT = "front"
 OVERSHOOT_MARGIN_M = 0.5
 #: Перед местом встать за столько, м: лицо стоящего взрослого в кадре наклонной камеры (подъезд - за 1,75 м, #6215).
 FRONT_STOP_M = 2.0
+#: Перед местом не встать (цель на препятствии) - осмотреться с места остановки, если до места не дальше, м. Стенд
+#: 18.12.2026, №79: цель (4,86; 0,77) у украшения холла, Nav2 минуту не строил к ней путь; робот стоял в 3,2 м от
+#: Петра Сергеевича лицом к нему, а поехал в запасную точку обзора за ним.
+LOOK_FROM_HERE_M = 5.0
+VIEW_SOURCE_HERE = "here"
 #: Встреча во время самого поиска (журнал записал человека, пока робот ехал или смотрел): съездить туда ещё раз.
 VIEW_SOURCE_FRESH = "fresh"
 
@@ -130,6 +136,16 @@ def search_goals(places: Sequence[Place], robot: Pose2, limit: int = DEFAULT_PLA
             x, y, yaw = line_view(robot, point, stop_m)
             goals.append(SearchGoal(x, y, yaw, place, VIEW_SOURCE_LINE))
     return goals
+
+
+def here_goal(pose: Any, goal: SearchGoal, reach_m: float = LOOK_FROM_HERE_M) -> Optional[SearchGoal]:
+    """Осмотр с места остановки ``pose`` (``ok``, ``x``, ``y``) курсом на место; дальше ``reach_m`` - ``None``."""
+    if not getattr(pose, "ok", False):
+        return None
+    dx, dy = goal.place.x - pose.x, goal.place.y - pose.y
+    if math.hypot(dx, dy) > reach_m:
+        return None
+    return SearchGoal(pose.x, pose.y, math.atan2(dy, dx), goal.place, VIEW_SOURCE_HERE)
 
 
 def view_goal(goal: SearchGoal) -> Optional[SearchGoal]:
