@@ -124,6 +124,11 @@ export const CHAIN_FORGET_MS = 1_800_000;
 const OLD_TURNS_KEPT = 20;
 const ACTIONS_KEPT = 8;
 const RUNNING_LINES = 4;
+/**
+ * Тул шага вереницы стартует тем же мгновением, что и шаг: ядро 0.7.156 начинает шаг событием тула (`pending` →
+ * `start` в ленте, #6245). Запас — на порядок событий: тул мог прийти чуть раньше плана или итога прошлого шага.
+ */
+export const STEP_RUN_SLACK_MS = 1500;
 /** Сколько шагов вереницы помещается в «ЗАДАЧИ» под заголовком. */
 const TASK_STEP_LINES = 5;
 /** Тул, запущенный раньше прихода доски меньше чем на столько, доской не судится: она могла ещё не догнать. */
@@ -766,18 +771,25 @@ export class MindFeed {
       const line = navActivityLine(nav.activity, formatSeconds(ageMs), this.navSource(nav.activity, ageMs));
       if (line !== null) lines.push(line);
     }
-    // Шаг идущей вереницы: ядро шлёт итог шага только в конце, поэтому «идёт» — отсюда, от плана или прошлого шага.
-    // Начало шага, известное только по доске (вошли посреди маршрута), не выдумываем.
+    // Шаг идущей вереницы — «идёт» от плана или прошлого шага. С ядра 0.7.156 шаг начинается событием своего тула
+    // (#6245): этот тул и есть шаг — отдельной строкой его не повторяем (стенд 18.12.2026: одна поездка занимала три
+    // строки из четырёх — «едет → санузел», «шаг 1 из 2: санузел», «navigate_to_waypoint»), а тул встречи с именем
+    // идёт в строку шага: «▶ шаг 2 из 2: find_person: Пётр Сергеевич». Начало шага, известное только по доске (вошли
+    // посреди маршрута), не выдумываем.
+    const stepRuns = new Set<ToolRun>();
     for (const chain of this.liveChains()) {
       const index = chain.results.findIndex((result) => result === null);
       if (index < 0) continue;
-      const label = chain.steps[index] || `шаг ${index + 1}`;
+      const run = this.stepRun(chain);
+      if (run?.status === null) stepRuns.add(run);
+      const label = run?.label ? named(run) : chain.steps[index] || `шаг ${index + 1}`;
       const since = Number.isFinite(chain.stepSinceMs) ? ` · ${formatSeconds(nowMs - chain.stepSinceMs)}` : "";
       lines.push(`▶ шаг ${index + 1} из ${chain.steps.length}: ${label}${since}`);
     }
     const runs = [...this.runs.values()].sort((a, b) => b.startedAtMs - a.startedAtMs);
     for (const run of runs) {
-      if (run.status === null && !this.lostByBoard(run)) lines.push(`▶ ${named(run)} · ${formatSeconds(nowMs - run.startedAtMs)}`);
+      if (run.status !== null || stepRuns.has(run) || this.lostByBoard(run)) continue;
+      lines.push(`▶ ${named(run)} · ${formatSeconds(nowMs - run.startedAtMs)}`);
     }
     for (const item of this.boardOnlyActing()) {
       lines.push(`▶ ${named(item)} · ${formatSeconds(nowMs - item.startedAtMs)}`);
@@ -790,6 +802,20 @@ export class MindFeed {
       lines.push(run.started ? `${outcome} ${named(run)} · ${formatDuration(run.endedAtMs - run.startedAtMs)}` : `${outcome} ${named(run)}`);
     }
     return lines.length > 0 ? lines.slice(0, RUNNING_LINES) : [MIND_DASH];
+  }
+
+  /**
+   * Тул, которым начался идущий шаг вереницы: самый ранний тул её хода, начатый не раньше шага (с запасом
+   * `STEP_RUN_SLACK_MS`). Тулы, позванные внутри шага позже (осмотр на месте: `memory_search`, `observe`), — не он.
+   * Без события начала (ядро до 0.7.156) такого тула нет — `null`.
+   */
+  private stepRun(chain: ChainState): ToolRun | null {
+    let first: ToolRun | null = null;
+    for (const run of this.runs.values()) {
+      if (run.turn !== chain.turn || !run.started || run.startedAtMs < chain.stepSinceMs - STEP_RUN_SLACK_MS) continue;
+      if (first === null || run.startedAtMs < first.startedAtMs) first = run;
+    }
+    return first;
   }
 
   /** Тул агента доски, которого нет среди её действий, хотя доска пришла позже его запуска: итог не дошёл. */
