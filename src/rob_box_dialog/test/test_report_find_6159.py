@@ -138,6 +138,13 @@ def test_the_stop_rule_sends_a_report_elsewhere_to_the_search_not_to_the_drive_u
     assert f"`{FIND}" not in stop.text, "тул скрыт в каталоге пакета - правило называет его словами"
 
 
+def test_the_route_notebook_holds_only_what_has_happened():
+    """Стенд HIL 18.12.2026 00:27Z (ядро 0.7.134): в санузле модель записала в заметки маршрута «… о курении доложено
+    начальнику» - до доклада. Следующая остановка читает заметки и могла бы решить, что докладывать уже нечего."""
+    [stop] = [rule for rule in kn.PROMPT_RULES if rule.key == "stop"]
+    assert "only what has already happened" in stop.text and "«доложено»" in stop.text
+
+
 # -- маршрут: поиск несёт поручение «доложи» до хода остановки ---------------------------------------------------------
 
 
