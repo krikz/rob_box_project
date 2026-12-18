@@ -464,6 +464,124 @@ class TestSavedEventAndOneTable:
 
 
 # ---------------------------------------------------------------------------
+# Канал «дела -> лицо» (слово владельца 18.12.2026 13:38Z, стенд №72): факт о человеке в кадре - и к его лицу
+# ---------------------------------------------------------------------------
+
+face_notes_mod = sys.modules[f"{_TOOLS_NAME}.face_notes"]
+SMOKER = "8de909a7"
+SMOKING = "В санузле курил, над головой дым; попросил потушить сигарету"
+
+
+class _Deeds:
+    def __init__(self, ok=True) -> None:
+        self.sent, self.ok = [], ok
+
+    def send(self, face_id, text):
+        self.sent.append((face_id, text))
+        return self.ok
+
+
+class TestMemorySaveAboutFace:
+    def test_a_fact_about_a_face_is_kept_under_the_face_too_and_goes_to_the_face_owner(self):
+        """Остановка маршрута: книжка маршрута (как раньше) и копия под лицом, дело - владельцу лиц на Vision."""
+        node, deeds = _FakeNode(), _Deeds()
+        result = MemorySaveTool(node, deeds=deeds).execute(fact=SMOKING, speaker_id="route_notes", about=SMOKER)
+        assert result.success and result.data["fact_id"] == 1
+        assert [f["speaker_id"] for f in node.voice_memory._facts] == ["route_notes", f"face:{SMOKER}"]
+        assert (result.data["about"], result.data["face_fact_id"], result.data["deed_sent"]) == (SMOKER, 2, True)
+        assert deeds.sent == [(SMOKER, SMOKING)]
+
+    def test_the_face_id_forgives_case_and_spaces(self):
+        node, deeds = _FakeNode(), _Deeds()
+        result = MemorySaveTool(node, deeds=deeds).execute(fact="x", speaker_id="spk", about=" 8DE909A7 ")
+        assert result.data["about"] == SMOKER and deeds.sent == [(SMOKER, "x")]
+
+    def test_not_a_face_id_saves_as_before_and_says_why_the_face_got_nothing(self):
+        node, deeds = _FakeNode(), _Deeds()
+        result = MemorySaveTool(node, deeds=deeds).execute(fact="x", speaker_id="spk", about="Красный усач")
+        assert result.success and result.data["about_ignored"] == "Красный усач" and "about" not in result.data
+        assert [f["speaker_id"] for f in node.voice_memory._facts] == ["spk"]
+        assert deeds.sent == []
+
+    def test_without_about_nothing_changes(self):
+        node, deeds = _FakeNode(), _Deeds()
+        result = MemorySaveTool(node, deeds=deeds).execute(fact="x", speaker_id="spk")
+        assert set(result.data) == {"event", "fact_id", "fact", "category", "speaker_id"} and deeds.sent == []
+
+    def test_no_owner_is_still_refused_even_about_a_face(self):
+        node, deeds = _FakeNode(), _Deeds()
+        result = MemorySaveTool(node, deeds=deeds).execute(fact="x", about=SMOKER)
+        assert not result.success and result.data["reason"] == "no_person"
+        assert node.voice_memory._facts == [] and deeds.sent == []
+
+    def test_without_ros_the_fact_is_still_kept_under_the_face(self):
+        """Нода без издателей (тесты, CI без ROS): тема молчит, память лица - есть."""
+        node = _FakeNode()
+        result = MemorySaveTool(node).execute(fact="x", speaker_id="spk", about=SMOKER)
+        assert result.success and result.data["deed_sent"] is False
+        assert [f["speaker_id"] for f in node.voice_memory._facts] == ["spk", f"face:{SMOKER}"]
+
+    def test_the_about_field_is_in_the_tool_schema_and_not_required(self):
+        about = next(p for p in MemorySaveTool(_FakeNode(), deeds=_Deeds()).parameters if p.name == "about")
+        assert not about.required and "faces" in about.description and "notes" in about.description
+
+
+class _Facts:
+    """Память с порядком «свежее первым», как ``VoiceMemory.get_facts``: строки владельца и старые общие (None)."""
+
+    def __init__(self, rows, fail=False) -> None:
+        self.rows, self.fail = rows, fail
+
+    def get_facts(self, category=None, limit=20, *, speaker_id=None):
+        if self.fail:
+            raise RuntimeError("БД занята")
+        return [r for r in self.rows if r["speaker_id"] in (speaker_id, None)][:limit]
+
+
+def _row(fact, owner):
+    return {"fact": fact, "speaker_id": owner}
+
+
+class TestFaceNotes:
+    def test_notes_are_only_the_face_own_facts_newest_first_and_capped(self):
+        owner = f"face:{SMOKER}"
+        rows = [_row("курил   в санузле\n18.12", owner), _row("старый общий факт", None),
+                _row("чужое лицо", "face:aaaaaaaa"), _row("чинил кран", owner), _row("б", owner), _row("в", owner)]
+        notes = face_notes_mod.face_notes(_Facts(rows), SMOKER)
+        assert notes == ["курил в санузле 18.12", "чинил кран", "б"]
+        assert len(face_notes_mod.face_notes(_Facts([_row("я" * 500, owner)]), SMOKER)[0]) == 200
+
+    def test_faces_in_view_get_notes_others_stay_as_they_are(self):
+        context = {"vision_context": "в кадре: незнакомое лицо", "faces": [
+            {"id": SMOKER, "name": None}, {"id": "bbbbbbbb", "name": "Пётр Сергеевич"}, {"id": None, "name": None}]}
+        memory = _Facts([_row("курил в санузле", f"face:{SMOKER}")])
+        out = face_notes_mod.with_face_notes(context, memory)
+        assert out["faces"] == [{"id": SMOKER, "name": None, "notes": ["курил в санузле"]},
+                                {"id": "bbbbbbbb", "name": "Пётр Сергеевич"}, {"id": None, "name": None}]
+        assert "notes" not in context["faces"][0], "снимок агрегатора не портим"
+
+    def test_no_memory_or_a_failing_one_leaves_the_context_unchanged(self):
+        context = {"faces": [{"id": SMOKER}]}
+        assert face_notes_mod.with_face_notes(context, None) is context
+        assert face_notes_mod.with_face_notes(context, _Facts([], fail=True))["faces"] == [{"id": SMOKER}]
+
+    def test_the_deed_message_is_the_contract_with_the_face_owner(self):
+        import json
+
+        sent = []
+        channel = face_notes_mod.DeedChannel(None, publish=sent.append, clock=lambda: 1797594825.12345)
+        assert channel.send(SMOKER, "курил") is True
+        assert json.loads(sent[0]) == {"person_id": SMOKER, "text": "курил", "ts": 1797594825.123}
+        assert face_notes_mod.DEED_TOPIC == "/perception/face/deed"
+
+    def test_a_failing_publish_is_not_a_failed_save(self):
+        def broken(_data):
+            raise RuntimeError("нет транспорта")
+
+        assert face_notes_mod.DeedChannel(None, publish=broken).send(SMOKER, "курил") is False
+
+
+# ---------------------------------------------------------------------------
 # #3890 — hint при пустой выдаче на многословный запрос
 # ---------------------------------------------------------------------------
 

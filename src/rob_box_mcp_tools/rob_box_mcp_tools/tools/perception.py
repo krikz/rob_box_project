@@ -11,6 +11,7 @@ from typing import Callable, List, Optional
 import time
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
+from .face_notes import with_face_notes
 
 #: Агрегатор шлёт контекст 2 раза в секунду. Снимок старше этого - восприятие молчит (issue #4352).
 CONTEXT_STALE_S = 5.0
@@ -59,7 +60,8 @@ class GetPerceptionContextTool(MCPTool):
             "(лица с именем, если узнаны, силуэты, метки AprilTag; «нет данных», если данных нет) — "
             "говори о кадре только по ней. faces — лица в кадре: id — запись в базе лиц (null — записи нет), "
             "name — её имя (null — запись есть, но без имени: лицо в базе, просто не названо); лицо в кадре — "
-            "не обязательно тот, кто с тобой говорит: кто говорит — раздел speaker хода. Ещё: "
+            "не обязательно тот, кто с тобой говорит: кто говорит — раздел speaker хода; notes — что ты раньше "
+            "записал об этом человеке (memory_save с about), свежее первым. Ещё: "
             "время суток, заряд батареи, температура, движение (is_moving), здоровье системы, "
             "режим картографирования, сводка недавних событий. Вызывай на «что ты видишь», "
             "«кто перед тобой», «видишь меня»."
@@ -90,7 +92,9 @@ class GetPerceptionContextTool(MCPTool):
             data["vision_context"] = f"камера: нет данных (восприятие молчит {age:.0f} с)"
             return MCPToolResult(success=True, data=data, message=view_phrase(data))
 
-        return MCPToolResult(success=True, data=self.last_context, message=view_phrase(self.last_context))
+        # Канал «дела -> лицо»: у лица в кадре - последние записанные о нём факты (``face_notes``).
+        data = with_face_notes(self.last_context, getattr(self.node, "voice_memory", None))
+        return MCPToolResult(success=True, data=data, message=view_phrase(data))
 
     def update_context(self, context: dict):
         """Обновить кэш контекста (вызывается из MCP сервера при получении данных)."""
