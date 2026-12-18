@@ -1,5 +1,14 @@
 import { createFacesPanel, facesFilterButtonWords } from "../scene/faces_panel";
-import { MindFeed, MIND_BLOCKS, MIND_BLOCK_TITLES, type MindEvent, type MindSnapshot, type MindTasks } from "../state/mind_feed";
+import {
+  MindFeed,
+  MIND_BLOCKS,
+  MIND_BLOCK_TITLES,
+  MIND_RUNNING_TITLE,
+  MIND_TASKS_TITLE,
+  type MindEvent,
+  type MindSnapshot,
+  type MindTasks
+} from "../state/mind_feed";
 import type { NavActivity } from "../state/nav_activity";
 import { TaskDraftState, type TaskDraft } from "../state/task_draft";
 import { taskDraftView } from "../scene/task_draft_panel";
@@ -301,12 +310,14 @@ export function createPanels() {
       const key = JSON.stringify(view);
       if (key === previous) return;
       previous = key;
+      // «ИСПОЛНЯЕТСЯ» и «ЗАДАЧИ» — как в шлеме: один заголовок на список, строки под ним. Было по заголовку на строку
+      // («В работе» ×4, «Задание» ×3 — стенд 18.12.2026), а «Задание» путали с вкладкой черновика задания.
       get("d-steps").replaceChildren(line("Сейчас", view.summary), ...MIND_BLOCKS.map(id => {
         const block = view.blocks[id];
         const node = line(MIND_BLOCK_TITLES[id], [block.text, block.note].filter(Boolean).join(" · "));
         node.classList.toggle("current", view.current === id);
         return node;
-      }), ...view.running.map(s => line("В работе", s)), ...view.tasks.map(s => line("Задание", s)));
+      }), line(MIND_RUNNING_TITLE, view.running.join("\n")), line(MIND_TASKS_TITLE, view.tasks.join("\n")));
     }
   };
 }

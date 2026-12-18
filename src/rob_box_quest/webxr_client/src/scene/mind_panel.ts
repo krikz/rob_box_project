@@ -21,6 +21,8 @@ import { fitToWidth, type Rect } from "../state/tars1_layout";
 import {
   MIND_BLOCKS,
   MIND_BLOCK_TITLES,
+  MIND_RUNNING_TITLE,
+  MIND_TASKS_TITLE,
   MIND_DASH,
   MIND_NO_CHAIN,
   MindFeed,
@@ -246,9 +248,9 @@ function drawBase(ctx: CanvasRenderingContext2D, layout: MindLayout, titleSide: 
     ctx.fill();
   });
   frame(layout.tasks, FG_DIM);
-  title(layout.tasks, "ЗАДАЧИ", AMBER, LOWER_TITLE_H);
+  title(layout.tasks, MIND_TASKS_TITLE, AMBER, LOWER_TITLE_H);
   frame(layout.running, FG_DIM);
-  title(layout.running, "ИСПОЛНЯЕТСЯ", AMBER, LOWER_TITLE_H);
+  title(layout.running, MIND_RUNNING_TITLE, AMBER, LOWER_TITLE_H);
   ctx.restore();
 }
 
