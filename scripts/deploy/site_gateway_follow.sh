@@ -19,8 +19,12 @@
 #       шлюза (ZENOH_RENDER_ONLY=1) с окружением работающего контейнера и
 #       сравнивается по sha256 с /tmp/zenoh_site_gateway.json5 в контейнере.
 #       Время файлов не сравнивается: оно меняется и без правки (клон, checkout).
-#       Конфиг другой и сеансов 0 — шлюз пересоздаётся с прежним окружением,
-#       потом проверка: healthy и в контейнере конфиг из чекаута.
+#       Образ из чекаута (`docker compose ... config --images`) сравнивается с
+#       образом контейнера: шлюз переводили со штатного zenoh на образ роутера
+#       платы (#6211), конфиг при этом тот же. Образ из чекаута не прочитан —
+#       сверяется только конфиг.
+#       Конфиг или образ другой и сеансов 0 — шлюз пересоздаётся с прежним
+#       окружением, потом проверка: healthy, в контейнере конфиг и образ из чекаута.
 #       Сеанс есть или число неизвестно — шлюз ждёт: пересоздание рвёт связь
 #       консоли площадки с роботом на 10–15 с.
 #
@@ -99,6 +103,7 @@ short_hash() {
 follow() {
     local sessions="$1"
     local status envs endpoint listen_ip workdir new_hash old_hash after_hash health waited
+    local image_now image_want image_after changes
 
     if ! status="$(docker inspect -f '{{.State.Status}}' "$CONTAINER" 2> /dev/null)"; then
         note "контейнера $CONTAINER нет — не трогаю (на этапе Э1 шлюз включают руками)"
@@ -134,24 +139,37 @@ follow() {
     fi
     new_hash="$(short_hash "$workdir/new.json5")"
     old_hash="$(short_hash "$workdir/running.json5")"
-    if [ "$new_hash" = "$old_hash" ]; then
-        note "конфиг тот же ($new_hash) — не трогаю"
+    image_now="$(docker inspect -f '{{.Config.Image}}' "$CONTAINER" 2> /dev/null)" || image_now=""
+    image_want="$(cd "$project_dir" \
+        && ZENOH_SITE_ENDPOINT="$endpoint" ZENOH_LISTEN_IP="$listen_ip" \
+            docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" config --images 2> /dev/null | sed -n '1p')" || image_want=""
+    changes=""
+    [ "$new_hash" = "$old_hash" ] || changes="конфиг $old_hash → $new_hash"
+    if [ -n "$image_want" ] && [ "$image_want" != "$image_now" ]; then
+        changes="${changes:+$changes, }образ ${image_now:-?} → $image_want"
+    fi
+    if [ -z "$changes" ]; then
+        if [ -n "$image_want" ]; then
+            note "конфиг тот же ($new_hash), образ тот же ($image_want) — не трогаю"
+        else
+            note "конфиг тот же ($new_hash) — не трогаю (образ из чекаута не прочитан, сверен только конфиг)"
+        fi
         return 0
     fi
 
     case "$sessions" in
         0) ;;
         '' | *[!0-9]*)
-            warn "шлюз ждёт: число сеансов консоли площадки неизвестно; конфиг $old_hash → $new_hash. Пересоздаст следующая выкатка или человек руками (docs/deployment/DEPLOYMENT_WORKFLOW.md)"
+            warn "шлюз ждёт: число сеансов консоли площадки неизвестно; $changes. Пересоздаст следующая выкатка или человек руками (docs/deployment/DEPLOYMENT_WORKFLOW.md)"
             return 0
             ;;
         *)
-            warn "шлюз ждёт: в консоли площадки сеансов: $sessions (шлем); конфиг $old_hash → $new_hash. Пересоздаст следующая выкатка или человек руками (docs/deployment/DEPLOYMENT_WORKFLOW.md)"
+            warn "шлюз ждёт: в консоли площадки сеансов: $sessions (шлем); $changes. Пересоздаст следующая выкатка или человек руками (docs/deployment/DEPLOYMENT_WORKFLOW.md)"
             return 0
             ;;
     esac
 
-    note "конфиг сменился ($old_hash → $new_hash), сеансов в консоли площадки нет — пересоздаю"
+    note "сменилось: $changes; сеансов в консоли площадки нет — пересоздаю"
     if ! (cd "$project_dir" \
         && ZENOH_SITE_ENDPOINT="$endpoint" ZENOH_LISTEN_IP="$listen_ip" \
             docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" up -d --force-recreate --pull never); then
@@ -181,7 +199,12 @@ follow() {
         warn "пересоздан и healthy, но конфиг в контейнере $after_hash, а из чекаута $new_hash"
         return 0
     fi
-    note "пересоздан: конфиг $old_hash → $new_hash, healthy за $waited с"
+    image_after="$(docker inspect -f '{{.Config.Image}}' "$CONTAINER" 2> /dev/null)" || image_after=""
+    if [ -n "$image_want" ] && [ "$image_after" != "$image_want" ]; then
+        warn "пересоздан и healthy, но образ в контейнере ${image_after:-?}, а из чекаута $image_want"
+        return 0
+    fi
+    note "пересоздан: $changes, healthy за $waited с"
 }
 
 command="${1:-}"
