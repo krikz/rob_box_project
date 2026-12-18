@@ -637,6 +637,18 @@ def test_deed_lets_a_cold_epithet_change_by_what_the_person_does(tmp_path):
     assert f'дело {pid[:8]}: «курил в санузле»' in log.text()
 
 
+def test_deed_reaches_the_model_without_old_epithet_and_face_id(tmp_path):
+    store, describer = _store(tmp_path), Describer()
+    namer, _ = _namer(store, describer)
+    pid, _ = _new_face(store, namer)  # «Тёмный бородач»
+    text = f'В санузле застал курящего человека без имени (Тёмный бородач), id {pid[:8]}, попросил потушить'
+    assert namer.on_deed(_deed(pid, text)) == pid
+    _meeting(namer, store)
+    prompt = describer.calls[-1]['prompt']
+    assert 'застал курящего человека без имени, попросил потушить' in prompt
+    assert f'id {pid[:8]}' not in prompt and '(Тёмный бородач)' not in prompt
+
+
 def test_deed_is_not_kept_outside_workshop_or_for_unknown_person(tmp_path):
     store = _store(tmp_path, fs.MODE_EXHIBITION)
     namer, log = _namer(store, Describer())

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -88,6 +89,28 @@ def resolve_person(person_ref: str, person_ids: Iterable[str]) -> Tuple[Optional
     if len(matches) == 1:
         return matches[0], None
     return None, (REJECT_AMBIGUOUS if matches else REJECT_UNKNOWN)
+
+
+#: id лица в тексте записи («…, id 8de909a7, …» — так модель пишет книжку маршрута, правило ``stop``).
+_FACE_ID_RE = re.compile(r",?\s*\(?\bid\s*[0-9a-f]{8}(?:-[0-9a-f-]+)?\)?", re.IGNORECASE)
+
+
+def neutral_deeds(deeds: Iterable[str], *, epithet: Optional[str] = None) -> Tuple[str, ...]:
+    """Дела для запроса клички без якоря на прежнюю: id лица убран, прежняя кличка — «этот человек».
+
+    Стенд 18.12.2026: в тексте дела стояло «…без имени (Красный усач), id 8de909a7…», и модель вернула ту же кличку
+    (наблюдение ``vector3``). Описанию нужен смысл дела, а не прежняя метка.
+    """
+    out = []
+    for text in deeds:
+        cleaned = _FACE_ID_RE.sub("", str(text))
+        if epithet:
+            cleaned = re.sub(r"\(\s*" + re.escape(epithet) + r"\s*\)", "", cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(re.escape(epithet), "этот человек", cleaned, flags=re.IGNORECASE)
+        cleaned = " ".join(cleaned.split()).replace(" ,", ",")
+        if cleaned:
+            out.append(cleaned)
+    return tuple(out)
 
 
 def load_deeds(record_dir: Path) -> Tuple[str, ...]:
@@ -171,6 +194,7 @@ __all__ = [
     "append_deed",
     "attach",
     "load_deeds",
+    "neutral_deeds",
     "parse_deed",
     "resolve_person",
     "save_deed",

@@ -156,7 +156,9 @@ class FaceEpithetNamer:
         # Дела человека (face_deeds) — факты материала: по ним persona.decide(anneal=True) меняет кличку и поздно.
         return persona.collect_material(
             person_id, self._session_id, has_snapshot=has_snapshot, encounter_count=encounter_count,
-            facts=face_deeds.load_deeds(record_dir(self._store, person_id)),
+            facts=face_deeds.neutral_deeds(
+                face_deeds.load_deeds(record_dir(self._store, person_id)), epithet=self._current(person_id),
+            ),
         )
 
     def on_deed(self, payload: Any) -> Optional[str]:
