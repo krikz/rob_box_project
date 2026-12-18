@@ -138,7 +138,14 @@ import {
 } from "./ui/accept_tone";
 import { createTarsActivityTracker } from "./state/tars_activity";
 import { createLinkStatus } from "./state/link_status";
-import { ViewerPresence, type XrVisibility } from "./state/viewer_presence";
+import {
+  FlatActivity,
+  OPERATOR_INPUT_EVENTS,
+  ViewerPresence,
+  standbyNote,
+  type PresenceSignals,
+  type XrVisibility
+} from "./state/viewer_presence";
 import { StandbyParking } from "./state/standby_parking";
 import {
   initialVoiceStyle,
@@ -962,13 +969,18 @@ export function bootstrap(opts: BootstrapOptions): {
   // issue #5718: оператор не смотрит (шлем снят, страница в фоне) дольше 15 с — потоки для глаз не тянем с робота.
   // Признаки приходят событиями, ожидание наступает по времени — поэтому сверка идёт и по событию, и по тику.
   const presence = new ViewerPresence();
+  // #6221: браузер Quest не прячет плоскую страницу, когда шлем засыпает, — давно не трогали, значит, никого нет.
+  const flatActivity = new FlatActivity(Date.now());
   let xrVisibility: XrVisibility = null;
   const syncPresence = (): void => {
     if (document.hidden && !xr.isActive()) resetDesktop();
-    const standby = presence.update(
-      { documentHidden: document.visibilityState === "hidden", xr: xrVisibility },
-      Date.now()
-    );
+    const nowMs = Date.now();
+    const signals: PresenceSignals = {
+      documentHidden: document.visibilityState === "hidden",
+      xr: xrVisibility,
+      flatIdle: !opts.desk && flatActivity.update({ xr: xrVisibility, armed }, nowMs)
+    };
+    const standby = presence.update(signals, nowMs);
     if (standby === subs.isStandby()) return;
     subs.setStandby(standby);
     // #6037: рамки детекций — тоже поток для глаз (подписка мимо менеджера, по галочке «РАМКИ»): в ожидании не тянем.
@@ -976,7 +988,7 @@ export function bootstrap(opts: BootstrapOptions): {
       if (standby) conn?.unsubscribe("person_detections");
       else subscribeDetections();
     }
-    journal.note(standby ? "ожидание: оператор не смотрит 15 с — потоки сняты" : "оператор вернулся — потоки возвращены");
+    journal.note(standby ? standbyNote(signals) : "оператор вернулся — потоки возвращены");
     // #6221: связь, отпущенная в ожидании, возвращается сразу. #6086: оборвалась, пока шлем спал, — входим сразу,
     // а не после паузы до 30 с.
     if (!standby && !conn?.resume("оператор вернулся")) conn?.retryNow("оператор вернулся");
@@ -988,6 +1000,12 @@ export function bootstrap(opts: BootstrapOptions): {
     if (parking.update({ standby: !opts.desk && subs.isStandby(), armed }, Date.now())) conn?.park("оператор не смотрит");
   };
   document.addEventListener("visibilitychange", syncPresence);
+  // #6221: указка или клавиша у плоской страницы — оператор здесь; из ожидания выходим сразу, не ждём тика.
+  const onOperatorInput = (): void => {
+    flatActivity.touch(Date.now());
+    if (subs.isStandby()) syncPresence();
+  };
+  for (const type of OPERATOR_INPUT_EVENTS) window.addEventListener(type, onOperatorInput, { capture: true, passive: true });
   const onOnline = (): void => {
     conn?.retryNow("сеть вернулась");
   };
@@ -3171,6 +3189,7 @@ export function bootstrap(opts: BootstrapOptions): {
       window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onDocumentVisibility);
       document.removeEventListener("visibilitychange", syncPresence);
+      for (const type of OPERATOR_INPUT_EVENTS) window.removeEventListener(type, onOperatorInput, { capture: true });
       window.removeEventListener("online", onOnline);
       journal.flush();
       clearInterval(tarsActivityTicker);
