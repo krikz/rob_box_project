@@ -973,6 +973,21 @@ def _note_speech_failures(dead_cache: Optional[ProviderDeadCache], attempts: Seq
         dead_cache.note_speech_failure(name)
 
 
+def _heard_nothing(provider: STTProvider, attempts: Sequence[STTAttempt], fallback_on_empty: bool) -> bool:
+    """Провайдер ответил и речи не услышал (``empty``), а фолбек на пустом ответе выключен — цепочка дальше не идёт.
+
+    Сутки робота 17–18.12.2026: 185 фраз с ``yandex:empty``. Дальше MiniMax «распознал» 38 из них — и все 38 мусор
+    (``You.`` 20 раз, ``Thank you.``, ``[sneeze]``, английская речь ролика рядом, эхо реплик робота ``Приехал.`` и
+    ``Уезжаю.``), остальное — снова пусто у MiniMax и у Vosk. Пустой ответ — не отказ провайдера: шум, эхо или музыку
+    фолбек лучше не распознает, а квоту MiniMax (429) и секунды фразы тратит и мусор кладёт в бэклог диалога. Отказ
+    (таймаут, ошибка, квота) по-прежнему идёт следующему провайдеру.
+    """
+    if fallback_on_empty or not attempts:
+        return False
+    last = attempts[-1]
+    return last.provider == provider.name and last.reason == "empty"
+
+
 def _skip_for_budget(
     provider: STTProvider,
     attempts: List[STTAttempt],
@@ -1035,6 +1050,7 @@ def select_recognition(
     max_total_s: Optional[float] = DEFAULT_MAX_TOTAL_BUDGET_S,
     clock: Callable[[], float] = time.monotonic,
     guard: Optional[HangGuard] = None,
+    fallback_on_empty: bool = True,
 ) -> tuple[Optional[str], List[STTAttempt]]:
     """Прогнать цепочку провайдеров по приоритету, с retry и фолбеком.
 
@@ -1043,6 +1059,8 @@ def select_recognition(
         * Каждый получает свой бюджет (:class:`ProviderPolicy`): таймаут,
           число повторов, backoff.
         * Первый ``reason == "ok"`` завершает цепочку.
+        * ``reason == "empty"`` (провайдер ответил, речи не услышал) при
+          ``fallback_on_empty=False`` тоже завершает её (:func:`_heard_nothing`).
         * Отказ (timeout/error) помечает провайдера мёртвым в кэше.
         * Вызов, не вернувшийся за предел своей политики
           (``ProviderPolicy.hang_limit_s``: худший случай вызова + запас),
@@ -1075,6 +1093,10 @@ def select_recognition(
         guard: Сторож зависаний (#4135). Нода держит один на всё время жизни —
             он помнит брошенные вызовы между фразами; ``None`` — свежий на
             этот вызов (брошенное не помнится).
+        fallback_on_empty: Звать ли следующего провайдера после пустого
+            ответа (``empty``). ``True`` — прежнее поведение; микрофон
+            диалога его выключает (параметр ``stt_fallback_on_empty``
+            stt_node): пустой ответ — шум, эхо или музыка, а не отказ.
 
     Returns:
         ``(text, attempts)``. ``text`` — первый непустой НЕ-короткий результат
@@ -1127,6 +1149,8 @@ def select_recognition(
         if text is not None:
             _note_speech_failures(dead_cache, attempts)
             return text, attempts
+        if _heard_nothing(provider, attempts, fallback_on_empty):
+            break
 
     # Сюда дошли, если ни один провайдер не дал "ok".
     # Возвращаем последний непустой текст (даже если он слишком короткий —
