@@ -3568,6 +3568,18 @@ PHRASE_KEYS = PHRASE_KEYS + (TRIP_ASK_QUESTION, TRIP_ASK_DECLINED)
 TRIP_ASK_VERBS: Tuple[str, ...] = ("поезж", "езжай", "едь", "съезд", "сгоня", "поехал", "погнал", "заглян", "дава",
                                    "конечн", "точно", "верно", "хорошо", "ладно", "окей")
 TRIP_ASK_LINKS: Tuple[str, ...] = ("в", "во", "к", "ко", "на", "до", "сначала", "потом", "туда")
+#: Подъезд к знакомому, которого нет в кадре, - вопросом «Поискать?» (``search_offer``, rob_box_project#6159;
+#: договорённость с vector 17.12.2026 23:39Z): «Пётр Сергеевич сейчас не в кадре. Поискать?», с последней встречей,
+#: если её дал тул (поля :data:`FIND_SEEN_WORDS_FIELD`, :data:`FIND_SEEN_PLACE_FIELD` - как у поиска). «Да» исполняет
+#: поиск :data:`FIND_TOOL` кодом, как «да» на «Поехать: …?»; «нет» - :data:`TRIP_ASK_DECLINED_SEARCH`.
+SEARCH_OFFER = "approach.search_offer"
+SEARCH_OFFER_SEEN = "approach.search_offer.seen"
+SEARCH_OFFER_SEEN_AT = "approach.search_offer.seen_at"
+TRIP_ASK_DECLINED_SEARCH = "trip_ask.declined_search"
+PHRASE_KEYS = PHRASE_KEYS + (SEARCH_OFFER, SEARCH_OFFER_SEEN, SEARCH_OFFER_SEEN_AT, TRIP_ASK_DECLINED_SEARCH)
+#: Согласие на «Поискать?» глаголом поиска («поищи», «найди его») - только у предложения одного поиска
+#: (``trip_ask.answer``): на «Поехать: санузел?» слово «найди» - не ответ.
+TRIP_ASK_SEARCH_VERBS: Tuple[str, ...] = ("поищ", "ищи", "найд", "разыщ", "отыщ")
 #: Окна ответа на вопрос кода - тула (:data:`TOOL_ASK_SCENE`) и поездки (:data:`TRIP_ASK_SCENE`): их снимают кадры
 #: :data:`TOOL_ASK_CLOSED_BY`, вопрос модели и стоп (``Session``).
 CODE_ASK_SCENES: Tuple[str, ...] = (TOOL_ASK_SCENE, TRIP_ASK_SCENE)

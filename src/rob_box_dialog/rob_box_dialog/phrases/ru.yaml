@@ -207,6 +207,7 @@ local.rejected.needs_publish_confirmation: ["{question}"]
 # и едет только после «да». {targets} - цели поездок по порядку («санузел, потом холл»).
 trip_ask.question: ["Поехать: {targets}? Скажи «да» — поеду."]
 trip_ask.declined: ["Хорошо, не еду."]
+trip_ask.declined_search: ["Хорошо, не ищу."]
 # Наблюдение серией кадров (knowledge.OBSERVE_TOOL, #6158): обещание перед ним - робот стоит и смотрит до минуты.
 observe.promise: ["Понаблюдаю."]
 # задание личности от ТАРС (#5917): «Отправил личности задание (N знаков).», вопрос и отказы строит код тула
@@ -352,6 +353,11 @@ approach.turned_named: ["Повернулся: {name} и так рядом."]
 approach.failed.no_person_in_view: ["Не вижу перед собой человека."]
 approach.failed.person_not_in_view: ["{name} сейчас не в кадре."]
 approach.failed.person_not_in_view_unnamed: ["Не вижу в кадре: {target}."]
+# Подъезд к знакомому, которого нет в кадре, - вопросом (search_offer, rob_box_project#6159): «да» исполнит поиск
+# find_person. {last_seen_words}, {last_seen_place} - последняя встреча из журнала, если её дал тул подъезда.
+approach.search_offer: ["{name} сейчас не в кадре. Поискать?"]
+approach.search_offer.seen: ["{name} сейчас не в кадре. Последний раз видел {last_seen_words}. Поискать?"]
+approach.search_offer.seen_at: ["{name} сейчас не в кадре. Последний раз видел {last_seen_words} у точки {last_seen_place}. Поискать?"]
 approach.failed.person_unknown: ["Не знаю человека по имени {target}."]
 approach.failed.people_unavailable: ["Не могу узнать лица: служба лиц не отвечает."]
 approach.failed.vision_silent: ["Камера сейчас ничего не присылает."]

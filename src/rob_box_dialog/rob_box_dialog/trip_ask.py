@@ -126,14 +126,30 @@ def close(session: Session) -> None:
 def answer(text: str, cmd: Command, wake_words: Optional[Sequence[str]] = None) -> Optional[bool]:
     """Ответ на предложение по закрытой грамматике (``knowledge.TRIP_ASK_VERBS``): реплика без вейка целиком из «да» /
     «нет», согласия ехать, связок и слов целей вопроса. Есть «нет» - ``False``; иначе «да» или глагол - ``True``; лишнее
-    слово или ни «да», ни глагола - ``None`` (не ответ)."""
-    stems = _target_stems(cmd)
-    kinds = [_kind(_norm(w), stems) for w in _TOKEN.findall(strip_wake_word(text or "", wake_words))]
+    слово или ни «да», ни глагола - ``None`` (не ответ). У предложения одного поиска (:func:`search_only`, «Поискать?»)
+    согласие и глагол поиска (``knowledge.TRIP_ASK_SEARCH_VERBS``: «поищи», «найди его»)."""
+    stems, verbs = _target_stems(cmd), _verbs(cmd)
+    kinds = [_kind(_norm(w), stems, verbs) for w in _TOKEN.findall(strip_wake_word(text or "", wake_words))]
     if not kinds or None in kinds:
         return None
     if "no" in kinds:
         return False
     return True if "yes" in kinds else None
+
+
+def search_only(cmd: Command) -> bool:
+    """Предложение - один поиск знакомого («Поискать?», ``search_offer``), а не поездка."""
+    return bool(cmd.actions) and all(call.tool == kn.FIND_TOOL for call in cmd.actions)
+
+
+def declined(cmd: Command) -> str:
+    """Ключ фразы на «нет»: «Хорошо, не ищу.» у предложения поиска, иначе «Хорошо, не еду.»."""
+    return kn.TRIP_ASK_DECLINED_SEARCH if search_only(cmd) else kn.TRIP_ASK_DECLINED
+
+
+def _verbs(cmd: Command) -> Tuple[str, ...]:
+    search = tuple(_norm(stem) for stem in kn.TRIP_ASK_SEARCH_VERBS) if search_only(cmd) else ()
+    return _VERBS + search
 
 
 def _target_stems(cmd: Command) -> Tuple[str, ...]:
@@ -142,11 +158,11 @@ def _target_stems(cmd: Command) -> Tuple[str, ...]:
     return tuple(w[:max(_STEM_MIN, len(w) - 2)] for w in words if len(w) >= _STEM_MIN)
 
 
-def _kind(word: str, stems: Sequence[str]) -> Optional[str]:
+def _kind(word: str, stems: Sequence[str], verbs: Tuple[str, ...] = _VERBS) -> Optional[str]:
     """Роль слова в ответе: ``no``, ``yes`` (согласие или глагол езды), ``filler`` (связка, слово цели) или ``None``."""
     if word in _NO:
         return "no"
-    if word in _YES or word.startswith(_VERBS):
+    if word in _YES or word.startswith(verbs):
         return "yes"
     if word in _LINKS or word.startswith(tuple(stems)):
         return "filler"
@@ -171,5 +187,5 @@ def describe(cmd: Command) -> str:
     return f"{' '.join(trips)} действий={len(cmd.actions)}"
 
 
-__all__ = ["ANSWER_SOURCES", "Reply", "answer", "close", "describe", "offer", "pending", "question", "reply",
-           "spoken", "target_of", "targets"]
+__all__ = ["ANSWER_SOURCES", "Reply", "answer", "close", "declined", "describe", "offer", "pending", "question",
+           "reply", "search_only", "spoken", "target_of", "targets"]
