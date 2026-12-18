@@ -14,6 +14,21 @@ from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 
 #: Агрегатор шлёт контекст 2 раза в секунду. Снимок старше этого - восприятие молчит (issue #4352).
 CONTEXT_STALE_S = 5.0
+#: Фраза тула, когда в контексте нет фразы о кадре (поле ``vision_context`` пустое).
+NO_VIEW_PHRASE = "Не знаю, что в кадре: данных камеры нет."
+
+
+def view_phrase(context: dict) -> str:
+    """Фраза тула о кадре (ADR-0148: фразу строит код) - готовая фраза ``vision_context`` предложением.
+
+    Её говорит ядро, когда ответ модели по данным не прошёл проверку и после повтора (``turn.query_fallback`` →
+    ``MCPToolResult.message``). Стенд HIL 17.12.2026 14:28Z: модель после запроса пообещала подъезд без тула
+    (``done_claim``), и робот сказал вслух служебное «Контекст восприятия получен» вместо того, что видит.
+    """
+    view = " ".join(str(context.get("vision_context") or "").split()).rstrip(".")
+    if not view:
+        return NO_VIEW_PHRASE
+    return f"{view[0].upper()}{view[1:]}."
 
 
 class GetPerceptionContextTool(MCPTool):
@@ -73,9 +88,9 @@ class GetPerceptionContextTool(MCPTool):
             # Старый снимок не выдаём за «сейчас»: кадр и метки обнуляются честной фразой.
             data = dict(self.last_context, faces=[], apriltag_ids=[], perception_age_s=round(age, 1))
             data["vision_context"] = f"камера: нет данных (восприятие молчит {age:.0f} с)"
-            return MCPToolResult(success=True, data=data, message="Контекст восприятия устарел")
+            return MCPToolResult(success=True, data=data, message=view_phrase(data))
 
-        return MCPToolResult(success=True, data=self.last_context, message="Контекст восприятия получен")
+        return MCPToolResult(success=True, data=self.last_context, message=view_phrase(self.last_context))
 
     def update_context(self, context: dict):
         """Обновить кэш контекста (вызывается из MCP сервера при получении данных)."""
