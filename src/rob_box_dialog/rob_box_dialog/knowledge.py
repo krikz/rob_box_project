@@ -4900,6 +4900,11 @@ VIOLATION_UNKNOWN_PERSON = "unknown_person"
 UNKNOWN_PERSON_HINT = ("такого имени у знакомых нет: человека ищи по имени из перечня ниже; роль («начальник») - имя "
                        "из памяти, не знаешь - спроси, кто это; незнакомого по имени не найти")
 PERSON_NAME_TOOLS: Tuple[str, ...] = (APPROACH_TOOL, FIND_TOOL)
+#: Тулы встречи с человеком: событие хода ``action`` у них несёт ``label`` - имя человека по правилу подписи шага
+#: (``action_chain.step_label``, ``turn.action_data``). Экран «ГОЛОВА» мостика показывает по нему адресата и у
+#: одиночного поиска, не только у шага вереницы (просьба vector4, KEK 18.12.2026 12:23Z/12:54Z: «Роббокс, доложи
+#: Петру Сергеевичу…» 11:59Z - три минуты поиска без адресата на карточке).
+MEETING_TOOLS: Tuple[str, ...] = (*PERSON_NAME_TOOLS, FOLLOW_TOOL)
 #: Имя точки в аргументах: куда ехать (``navigate_to_waypoint``) и какую точку сохранить в той же команде
 #: (``save_waypoint``: её реестр ещё не показал, а поездка к ней законна).
 WAYPOINT_ARG = "waypoint"
@@ -5764,11 +5769,15 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " оператора идёт: …» — do the next part, or `passed` when the task is done or cannot be done."),
     PromptRule("stop", (AGENTS[0],),
                "What to say at a stop depends on who or what you find there («глянь, там ли Фёдор Иванович, и передай"
-               " …», «посмотри, кто в кабинете, и доложи») → give that trip a `then` note instead of ready words; to"
-               " come back and report, end the route with a trip back that has its own `then`; a report to a person in"
-               " another place («доложи начальнику») is likewise the `then` of the last trip — to their point, or"
-               " the tool that finds a known person by name (it looks around, then drives to where they were met):"
-               " `approach_person` reaches only someone in view right now; a stop's `then` cannot drive. Both need the"
+               " …») → give that trip a `then` note instead of ready words. A `then` holds only what to do at that"
+               " place: it cannot drive, so whatever the request wants done with someone elsewhere is one more step"
+               " of the route after that trip, with its own `then`. A report to a person in another place («проверь,"
+               " курит ли там кто, и доложи начальнику») is a step to that person — a trip to their point or the tool"
+               " that finds a known person by name (it looks around, then drives to where they were met) — whose"
+               " `then` says what to report; to report back to the one who asked («посмотри, кто в кабинете, и"
+               " доложи»), end the route with a trip back that has its own `then`. A trip to a person always has a"
+               " `then` with what to say there: without it the robot only says that it found them. `approach_person`"
+               " reaches only someone in view right now. Both need the"
                " person's name, not a role: «начальник», «охранник» → the name you know from memory or the"
                " conversation (`memory_search`); you do not know it → ask who it is before driving. A turn that"
                " starts with"
@@ -5894,7 +5903,9 @@ def prompt_fragment(schema: Optional[Mapping[str, Any]] = None) -> str:
                     f" поездки, поручение себе своими словами (до {STOP_BRIEF_MAX_CHARS} знаков): {{\"tool\":"
                     f" \"{LATE_SPOKEN_TOOLS[0]}\", \"args\": {{…}}, \"{STOP_BRIEF_FIELD}\": \"глянь, там ли Фёдор"
                     " Иванович; если там — скажи ему зайти в деканат\"}. По приезде код даст тебе ход с этим"
-                    " поручением: в нём ты смотришь камерой и говоришь."),
+                    " поручением: в нём ты смотришь камерой и говоришь. Поручение — только про это место: уехать"
+                    " из него нельзя; что просят сделать с человеком в другом месте («…и доложи Петру"
+                    " Сергеевичу») — следующий шаг к нему со своим поручением, что сказать."),
         ("perform", f"- perform: выступление kind ∈ {_set(kinds)}, {SEGMENTS_MIN}–{SEGMENTS_MAX} сегментов"
                     f" по ≤ {SEGMENT_MAX_CHARS} символов (куплет или абзац на сегмент), backing ∈ {_set(backings)};"
                     " вместо speech (speech при нём не пиши, даже с actions). Звучит и при actions: ответ по сути (сказка, стих, анекдот), не"

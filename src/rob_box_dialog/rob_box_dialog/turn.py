@@ -1313,6 +1313,16 @@ def _runnable(actions: Sequence[ToolCall], last: bool) -> Tuple[ToolCall, ...]:
     return tuple(a for a in actions if not last or kn.call_class(a.tool, a.args) != _QUERY)
 
 
+def action_data(call: ToolCall, result: ActionResult) -> Dict[str, Any]:
+    """Данные события хода ``action``: тул, статус, причина, класс; у тулов встречи (``knowledge.MEETING_TOOLS``) с
+    именем - ещё ``label``, имя по правилу подписи шага (``action_chain.step_label``): экран «ГОЛОВА» видит адресата
+    и у одиночного поиска, не только у шага вереницы. Без имени (подъезд «ко мне») поля нет."""
+    data: Dict[str, Any] = {"tool": result.tool, "status": result.status, "reason": result.reason,
+                            "cls": result.cls}
+    label = action_chain.step_label(call) if call.tool in kn.MEETING_TOOLS else ""
+    return {**data, "label": label} if label else data
+
+
 def acted_calls(actions: Sequence[ToolCall], results: Sequence[ActionResult]) -> Tuple[ToolCall, ...]:
     """Вызовы, исполненные действием (не ``query``): их исход сказан кодом, повтор в том же ходе не исполняется
     (:func:`unrepeated`). Результаты исполнителя - в порядке вызовов (:func:`execute_for_speaker`)."""
@@ -3611,11 +3621,10 @@ class TurnEngine:
         turn.acted += acted_calls(actions, results)  # повтор в этом ходе не исполняется
         turn.read += read_calls(actions, results)  # повтор чтения в этом ходе не исполняется
         owner = memory.memory_owner(snap)  # чья память у хода при исполнении: исход - только ей в окне
-        for result in results:
+        for call, result in zip(actions, results):  # результаты - в порядке вызовов (:func:`acted_calls`)
             self.log.result(turn.turn_id, result, owner)
             turn.acted_tools += (result.tool,)
-            self._event("action", turn, data={"tool": result.tool, "status": result.status, "reason": result.reason,
-                                              "cls": result.cls})
+            self._event("action", turn, data=action_data(call, result))
         self._note_asked(turn, actions, results)
         identity_ask.note_results(results, self.session.identity_asked)  # подъехал к человеку - новый собеседник
         return results
