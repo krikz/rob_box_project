@@ -71,6 +71,21 @@ def test_long_text_is_cut():
     assert len(json.loads(sent[0])["text"]) == mind_feed.TEXT_MAX
 
 
+def test_the_person_of_a_meeting_tool_reaches_the_topic_and_no_name_adds_no_field():
+    """Ядро 0.7.153 (``turn.action_data``): у тулов встречи событие ``action`` несёт ``label`` - имя человека, к кому
+    робот едет. Лента его пропускает: мостик видит адресата одиночного поиска (стенд №72, 18.12: «▶ find_person» без
+    имени). Нет имени у события - нет и поля, как раньше."""
+    mind, sent = feed()
+    mind.write("action", turn_id="t5", epoch=1, agent="personality",
+               data={"tool": "find_person", "status": "pending", "reason": None, "cls": "action.motion",
+                     "label": "Пётр Сергеевич"})
+    mind.write("action", turn_id="t5", epoch=1, agent="personality",
+               data={"tool": "navigate_to_waypoint", "status": "pending", "reason": None, "cls": "action.motion"})
+    meeting, trip = (json.loads(message)["data"] for message in sent)
+    assert meeting["label"] == "Пётр Сергеевич"
+    assert "label" not in trip
+
+
 def test_heard_but_not_addressed():
     mind, sent = feed()
     mind.heard("ну что там с отчётом", "no_wake")

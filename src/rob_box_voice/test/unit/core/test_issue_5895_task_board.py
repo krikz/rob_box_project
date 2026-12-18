@@ -88,6 +88,29 @@ def test_a_promise_without_an_outcome_is_dropped_after_the_ttl():
     assert json.loads(sent[-1])["acting"] == []
 
 
+def test_the_person_of_a_meeting_tool_is_on_the_board_and_in_the_tars_section():
+    """Ядро 0.7.153: ``label`` у ``find_person`` - имя человека. Доска держит его в ``acting``, ТАРС видит, к кому
+    робот едет (не просто «ищу», а «ищу Петра Сергеевича»). У действия без имени поля нет, как раньше."""
+    clock = Clock()
+    board, sent = _board(clock)
+    board.feed("action", "t8", {"tool": "find_person", "status": "pending", "cls": "action.motion",
+                                "label": "Пётр Сергеевич"})
+    board.feed("action", "t8", {"tool": "navigate_to_waypoint", "status": "pending", "cls": "action.motion"})
+    clock.now += 7
+    snapshot = json.loads(sent[-1])
+    assert [item.get("label") for item in snapshot["acting"]] == ["Пётр Сергеевич", None]
+    assert section(snapshot, clock.now)["acting"] == [
+        {"tool": "find_person", "cls": "action.motion", "for_s": 7, "label": "Пётр Сергеевич"},
+        {"tool": "navigate_to_waypoint", "cls": "action.motion", "for_s": 7}]
+
+
+def test_a_long_name_is_cut_like_every_name_on_the_board():
+    board, sent = _board()
+    board.feed("action", "t9", {"tool": "find_person", "status": "pending", "cls": "action.motion",
+                                "label": "я" * 500})
+    assert len(json.loads(sent[-1])["acting"][0]["label"]) == task_board.NAME_MAX
+
+
 def test_other_kinds_do_not_touch_the_board():
     board, sent = _board()
     board.feed("user", "t5", {"source": "voice"})

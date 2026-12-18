@@ -100,7 +100,7 @@ class TaskBoard:
         key = (turn_id, _name(data.get("tool")))
         if data.get("status") == PENDING:
             if len(self._acting) < ACTING_MAX or key in self._acting:
-                self._acting[key] = {"tool": key[1], "cls": _name(data.get("cls")), "since": self._clock()}
+                self._acting[key] = _acting_entry(key[1], data, self._clock())
         else:
             self._acting.pop(key, None)
 
@@ -110,6 +110,21 @@ class TaskBoard:
             route = {key: self._route[key] for key in ("task", "steps", "statuses", "since")}
         acting = [dict(item) for item in sorted(self._acting.values(), key=lambda item: item["since"])]
         return {"route": route, "acting": acting}
+
+
+def _acting_entry(tool: str, data: Mapping[str, Any], since: float) -> Dict[str, Any]:
+    """Запись «действие идёт»: тул, класс, с какого момента; у тулов встречи - ``label``, имя человека (ядро 0.7.153,
+    ``turn.action_data``): мостик и ТАРС видят, к кому робот едет. Нет имени - поля нет."""
+    entry: Dict[str, Any] = {"tool": tool, "cls": _name(data.get("cls")), "since": since}
+    label = _name(data.get("label"))
+    return {**entry, "label": label} if label else entry
+
+
+def _acting_line(item: Mapping[str, Any], now: float) -> Dict[str, Any]:
+    """Действие в работе для раздела ``robot_tasks`` ТАРС: тул, класс, сколько секунд и имя человека, если есть."""
+    for_s = max(0, int(now - float(item.get("since") or now)))
+    line = {"tool": item.get("tool"), "cls": item.get("cls"), "for_s": for_s}
+    return {**line, "label": item["label"]} if item.get("label") else line
 
 
 def section(snapshot: Optional[Mapping[str, Any]], now: float) -> Optional[Dict[str, Any]]:
@@ -126,8 +141,7 @@ def section(snapshot: Optional[Mapping[str, Any]], now: float) -> Optional[Dict[
         out["route"] = {"task": route.get("task") or "", "steps": steps, "done": done,
                         "next": steps[done] if done < len(steps) else None,
                         "for_s": max(0, int(now - float(route.get("since") or now)))}
-    acting = [{"tool": item.get("tool"), "cls": item.get("cls"), "for_s": max(0, int(now - float(item.get("since") or now)))}
-              for item in snapshot.get("acting") or []]
+    acting = [_acting_line(item, now) for item in snapshot.get("acting") or []]
     if acting:
         out["acting"] = acting
     return out or {"idle": True}
