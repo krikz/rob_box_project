@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Connection } from "../src/wire/connection";
+import { Connection, RETURN_RETRY_MS, RETURN_RETRY_WINDOW_MS } from "../src/wire/connection";
 
 /** Сокет, который никогда не открывается: `fail()` закрывает его, как спящий Wi-Fi шлема (код 1006). */
 class DeadSocket {
@@ -90,6 +90,33 @@ describe("Connection.retryNow (#6086)", () => {
     expect(DeadSocket.made.length).toBe(before + 1);
     await vi.advanceTimersByTimeAsync(1);
     expect(DeadSocket.made.length).toBe(before + 2);
+    conn.close();
+  });
+
+  it("минуту после возвращения пауза не растёт: разбуженный шлем поднимает Wi-Fi не сразу (сеанс 17.12)", async () => {
+    const errors: string[] = [];
+    const conn = makeConnection(errors);
+    conn.connect();
+    for (const pauseMs of [1000, 2000, 4000, 8000, 16000]) {
+      lastSocket().fail();
+      await vi.advanceTimersByTimeAsync(pauseMs);
+    }
+    lastSocket().fail();
+    expect(errors.at(-1)).toContain("next 30000ms");
+
+    expect(conn.retryNow("оператор вернулся")).toBe(true);
+    // Сети ещё нет: попытки падают сразу, а следующая каждый раз — через RETURN_RETRY_MS, а не 4, 8, 16, 30 с.
+    let elapsed = 0;
+    while (elapsed + RETURN_RETRY_MS < RETURN_RETRY_WINDOW_MS) {
+      lastSocket().fail();
+      expect(errors.at(-1)).toContain(`next ${RETURN_RETRY_MS}ms`);
+      await vi.advanceTimersByTimeAsync(RETURN_RETRY_MS);
+      elapsed += RETURN_RETRY_MS;
+    }
+    // Минута прошла — паузы снова растут, как без возвращения.
+    await vi.advanceTimersByTimeAsync(RETURN_RETRY_WINDOW_MS - elapsed);
+    lastSocket().fail();
+    expect(errors.at(-1)).toContain("next 30000ms");
     conn.close();
   });
 

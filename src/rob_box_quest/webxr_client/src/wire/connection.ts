@@ -148,6 +148,8 @@ export class Connection {
   private watchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
+  /** До какого времени пауза между попытками не растёт (`retryNow`, RETURN_RETRY_WINDOW_MS); 0 — окна нет. */
+  private returnRetryUntilMs = 0;
   private closedByUser = false;
   /**
    * Номер текущего сокета. Обработчики каждого сокета помнят свой номер и
@@ -313,8 +315,9 @@ export class Connection {
   /**
    * Войти заново сейчас, не дожидаясь назначенной паузы (#6086): оператор вернулся к шлему, сеть вернулась. Пауза
    * между попытками растёт до `reconnectMaxMs` (30 с), и шлем, проспавший обрыв, ждал бы её конца со строкой «нет
-   * связи» — в сеансах владельца 16.12 он перезагружал страницу сам. Действует, только когда попытка назначена;
-   * счёт пауз начинается заново (следующая — 2 с).
+   * связи» — в сеансах владельца 16.12 он перезагружал страницу сам. Действует, только когда попытка назначена.
+   * Следующую минуту (RETURN_RETRY_WINDOW_MS) пауза между попытками не растёт — RETURN_RETRY_MS: разбуженный шлем
+   * поднимает Wi-Fi не сразу, и вход должен случиться вскоре после сети, а не через 16–30 с паузы.
    *
    * @returns `true` — попытка пошла сейчас.
    */
@@ -325,6 +328,7 @@ export class Connection {
     this.notifyError("RECONNECT", `${reason}: вход сейчас, без паузы (была попытка ${this.reconnectAttempt})`);
     // Не ноль: состояние остаётся «reconnecting» (строка «нет связи»), а не «connecting» первого входа.
     this.reconnectAttempt = 1;
+    this.returnRetryUntilMs = Date.now() + RETURN_RETRY_WINDOW_MS;
     this.openSocket();
     return true;
   }
@@ -641,6 +645,7 @@ export class Connection {
     console.log("[quest] WELCOME received", obj);
     this.setState("connected");
     this.reconnectAttempt = 0;
+    this.returnRetryUntilMs = 0;
     const heldBy = typeof obj.teleop_floor_held_by === "string" ? obj.teleop_floor_held_by : null;
     // Ping — до слушателя: сторож сеанса на сервере уже отсчитывает свой срок от
     // HELLO, и сбой в коде слушателя не должен оставить сеанс без ping.
@@ -905,10 +910,11 @@ export class Connection {
     // Переподключение уже назначено: второй повод (закрытие того же сокета)
     // не должен ни ставить второй таймер, ни удлинять паузу.
     if (this.reconnectTimer !== null) return;
-    const delay = Math.min(
-      this.opts.reconnectMaxMs,
-      this.opts.reconnectInitialMs * Math.pow(2, this.reconnectAttempt)
-    );
+    // В окне после возвращения оператора пауза не растёт (RETURN_RETRY_WINDOW_MS), дальше — как обычно.
+    const returning = Date.now() < this.returnRetryUntilMs;
+    const delay = returning
+      ? Math.min(this.opts.reconnectMaxMs, RETURN_RETRY_MS)
+      : Math.min(this.opts.reconnectMaxMs, this.opts.reconnectInitialMs * Math.pow(2, this.reconnectAttempt));
     this.reconnectAttempt += 1;
     // Таймер — раньше слушателей: что бы ни случилось в их коде, попытка войти заново уже назначена (#5672).
     this.reconnectTimer = setTimeout(() => {
@@ -1012,6 +1018,12 @@ export const SESSION_WATCHDOG_MS = 1500;
 export const RX_WATCHDOG_MS = 600;
 // Срок на открытие сокета: хватает на два ожидания mDNS по 2 с и вход после них (см. startConnectTimer).
 export const CONNECT_TIMEOUT_MS = 10_000;
+// Окно частых попыток после возвращения оператора или сети (`retryNow`): шлем, разбуженный после сна, поднимает
+// Wi-Fi не сразу. Сеанс владельца 17.12.2026: вернулся в 16:41:03Z, попытки через 2, 4 и 8 с упали (сети ещё нет),
+// следующая встала бы через 16 и 30 с; новая страница смогла загрузиться только к 16:41:52Z. В окне пауза между
+// попытками не растёт: страница входит не позже чем через RETURN_RETRY_MS после того, как сеть поднялась.
+export const RETURN_RETRY_MS = 2000;
+export const RETURN_RETRY_WINDOW_MS = 60_000;
 const DEFAULT_PING_INTERVAL_MS = 200;
 /** Сколько последних тиков ping помнить для строки о входе заново: 16 тиков — около трёх секунд. */
 const PING_TICKS_KEPT = 16;
