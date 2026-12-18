@@ -30,6 +30,83 @@ def test_classify_containers_sorts_statuses():
     assert [line.split(":")[0] for line in groups["bad"]] == ["nav2", "rtabmap", "loop"]
 
 
+@pytest.mark.parametrize(
+    ("path", "image", "checkout"),
+    [
+        ("src/rob_box_mcp_tools/rob_box_mcp_tools/tools/memory.py", True, False),
+        ("docker/build-manifest.yaml", True, False),
+        ("docker/sound/Dockerfile.voice", True, False),
+        ("docker/vision/requirements-hailo.txt", True, False),
+        ("docker/sound/config/tool_catalog.json", False, True),
+        ("docker/main/docker-compose.yaml", False, True),
+        ("docker/main/scripts/teleop/start_teleop.sh", False, True),
+        ("docker/sound/.image-versions.dev", False, False),
+        ("docker/build/scripts/cleanup_registry.sh", False, False),
+        ("scripts/deploy/plan_recreate.py", False, False),
+    ],
+)
+def test_image_and_checkout_paths(path, image, checkout):
+    assert gate.is_image_path(path) is image
+    assert gate.is_checkout_path(path) is checkout
+
+
+def test_parse_name_only_log():
+    raw = (
+        "@@9b3f766 Merge pull request #6235 from krikz/vector3/face-deeds\n"
+        "\n"
+        "docker/sound/config/tool_catalog.json\n"
+        "src/rob_box_mcp_tools/rob_box_mcp_tools/tools/memory.py\n"
+        "@@5a93448 ci: sound SHA tags → dev-0d53398 [skip ci]\n"
+        "\n"
+        "docker/sound/.image-versions.dev\n"
+    )
+    assert gate.parse_name_only_log(raw) == [
+        (
+            "9b3f766 Merge pull request #6235 from krikz/vector3/face-deeds",
+            [
+                "docker/sound/config/tool_catalog.json",
+                "src/rob_box_mcp_tools/rob_box_mcp_tools/tools/memory.py",
+            ],
+        ),
+        (
+            "5a93448 ci: sound SHA tags → dev-0d53398 [skip ci]",
+            ["docker/sound/.image-versions.dev"],
+        ),
+    ]
+
+
+def test_split_changes_flags_code_and_checkout_files_in_one_commit():
+    """18.12.2026: после сборки №75 влит #6235 — код mcp и tool_catalog.json одним PR; №75 выкатывать было нельзя."""
+    commits = [
+        (
+            "180afd8 Merge pull request #6237",
+            [
+                "scripts/deploy/plan_recreate.py",
+                "docs/deployment/DEPLOYMENT_WORKFLOW.md",
+            ],
+        ),
+        (
+            "9b3f766 Merge pull request #6235",
+            [
+                "docker/sound/config/tool_catalog.json",
+                "src/rob_box_mcp_tools/rob_box_mcp_tools/tools/memory.py",
+            ],
+        ),
+        (
+            "0d53398 Merge pull request #6236",
+            ["src/rob_box_perception/rob_box_perception/face_deeds.py"],
+        ),
+        ("1111111 config only", ["docker/main/config/nav2/nav2_params.yaml"]),
+        ("5a93448 ci: sound SHA tags", ["docker/sound/.image-versions.dev"]),
+    ]
+    found = gate.split_changes(commits)
+    assert len(found) == 1, found
+    assert found[0].startswith(
+        "9b3f766 Merge pull request #6235 — код образа (1: src/rob_box_mcp_tools/"
+    ), found
+    assert "из чекаута (1: docker/sound/config/tool_catalog.json)" in found[0], found
+
+
 def test_pick_ci_commit_skips_image_tag_commits():
     commits = [
         {
