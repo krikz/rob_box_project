@@ -167,25 +167,10 @@ def last_seen_fields(tool: Any, ids: Sequence[str]) -> Dict[str, Any]:
     return dict(fp.last_seen(rows, time.time(), waypoint_list(tool)))
 
 
-#: Список лиц службы ``/perception/people`` идёт страницами (``people_service.LIST_MAX`` = 30, ``all@<смещение>``):
-#: имя ищется по всей базе, а не в 30 последних встреченных. Не больше :data:`PEOPLE_PAGES_MAX` страниц за вызов.
-PEOPLE_PAGES_MAX = 20
-
-
-def all_people(call: people_tools.PeopleCall) -> Tuple[bool, str, List[Dict[str, Any]]]:
-    """Все строки списка лиц (``OP_LIST``, фильтр ``all``) по страницам: ``(ok, причина, строки)``. Первая страница не
-    пришла - отказ; оборвалась на следующей - что успели (имя могло быть в первых)."""
-    rows: List[Dict[str, Any]] = []
-    for page in range(PEOPLE_PAGES_MAX):
-        flt = "all" if not rows else f"all{people_tools.PAGE_SEPARATOR}{len(rows)}"
-        ok, reason, data = call(people_tools.OP_LIST, flt, "", "")
-        if not ok:
-            return (False, reason, []) if page == 0 else (True, "", rows)
-        chunk = list((data or {}).get("people", []))
-        rows.extend(chunk)
-        if not chunk or len(rows) >= int((data or {}).get("total") or 0):
-            break
-    return True, "", rows
+#: Список лиц по всем страницам - в модуле ``people`` (им пользуется и ``observe``); имена здесь - для тестов
+#: и старых вызовов.
+PEOPLE_PAGES_MAX = people_tools.PEOPLE_PAGES_MAX
+all_people = people_tools.all_people
 
 
 # ============================================================

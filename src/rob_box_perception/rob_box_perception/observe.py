@@ -137,13 +137,30 @@ def choose_target(observations: Sequence[Dict[str, Any]], ids: Sequence[str] = (
     return KIND_FRAME, None
 
 
+def face_of_target(observations: Sequence[Dict[str, Any]], box: Optional[Box]) -> str:
+    """Id записи лица цели на кадре: узнанное лицо (``candidate_id``), чей центр внутри рамки цели - лица или тела
+    (несколько - самое крупное); рамки нет или лица не узнаны - пусто. Нужен итогу: за кем наблюдал (стенд 18.12
+    04:15Z: доклад «лицо есть в базе, но без имени» - кличку узнать было неоткуда)."""
+    if box is None:
+        return ""
+    inside = [
+        o for o in observations
+        if o.get("class_name") == KIND_FACE and o.get("candidate_id")
+        and abs(float(o["bbox"][0]) - box.cx) <= box.w / 2.0 and abs(float(o["bbox"][1]) - box.cy) <= box.h / 2.0
+    ]
+    if not inside:
+        return ""
+    return str(max(inside, key=lambda o: float(o["bbox"][3]))["candidate_id"])
+
+
 @dataclass
 class Sample:
-    """Вырезка наблюдения: секунда от начала, JPEG, чья рамка."""
+    """Вырезка наблюдения: секунда от начала, JPEG, чья рамка, id записи лица цели (если лицо узнано)."""
 
     t: float
     jpeg: bytes
     kind: str
+    face_id: str = ""
 
 
 @dataclass
@@ -212,7 +229,19 @@ class Observation:
             "frames": len(self.samples),
             "batches": len(self.verdicts),
             "kinds": sorted({s.kind for s in self.samples}),
+            **self.face(),
         }
+
+    def face(self) -> Dict[str, Any]:
+        """За кем наблюдал: самое частое узнанное лицо цели (``face_id``) и на скольких вырезках оно было."""
+        counts: Dict[str, int] = {}
+        for sample in self.samples:
+            if sample.face_id:
+                counts[sample.face_id] = counts.get(sample.face_id, 0) + 1
+        if not counts:
+            return {"face_id": None, "face_samples": 0}
+        face_id = max(sorted(counts), key=lambda key: counts[key])
+        return {"face_id": face_id, "face_samples": counts[face_id]}
 
 
 def labels(batch: Sequence[Sample]) -> List[int]:

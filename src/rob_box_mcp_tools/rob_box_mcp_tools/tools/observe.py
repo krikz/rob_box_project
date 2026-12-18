@@ -194,12 +194,12 @@ class ObserveTool(MCPTool):
 
     def _ids_for(self, said: str):
         """Имя → ``(имя записи, id записей лиц)``; не знаем - отказ."""
-        ok, reason, data = self._people(people_tools.OP_LIST, "all", "", "")
+        ok, reason, people = people_tools.all_people(self._people)
         if not ok:
             return MCPToolResult(success=False, error="Служба лиц /perception/people не ответила",
                                  message="Не могу узнать лица: служба лиц молчит",
                                  data={"reason": REASON_PEOPLE_UNAVAILABLE, "owner_reason": reason, "who": said})
-        rows = [row for row in (data or {}).get("people", []) if row.get("id")]
+        rows = [row for row in people if row.get("id")]
         for field in ("name", "epithet"):
             labels = sorted({str(row[field]) for row in rows if row.get(field)})
             match = waypoint_names.resolve(said, labels)
@@ -208,6 +208,17 @@ class ObserveTool(MCPTool):
         return MCPToolResult(success=False, error="Такого имени нет среди знакомых лиц",
                              message=f"Не знаю человека по имени {said}",
                              data={"reason": REASON_UNKNOWN_NAME, "who": said})
+
+    def _person(self, face_id: Any) -> Dict[str, Any]:
+        """За кем наблюдал: ``face_id`` итога → строка списка лиц → id, имя, кличка; не узнан или служба молчит -
+        пусто (итог тот же, без имени). Стенд 18.12 04:15Z: доклад «лицо есть в базе, но без имени»."""
+        if not face_id:
+            return {}
+        ok, _reason, people = people_tools.all_people(self._people)
+        row = people_tools.person_of_face(people, str(face_id)) if ok else None
+        if row is None:
+            return {}
+        return {"person_id": row.get("id"), "person_name": row.get("name"), "person_epithet": row.get("epithet")}
 
     def _result(self, payload: Optional[Dict[str, Any]], question: str, who: str, window: float) -> MCPToolResult:
         base = {"question": question, "who": who or None, "seconds": window}
@@ -218,9 +229,9 @@ class ObserveTool(MCPTool):
                                  data={**base, "reason": REASON_NO_ANSWER})
         fields = {key: payload.get(key) for key in (
             "answer", "evidence", "at_s", "frames", "batches", "video", "best_jpeg", "dir", "reason", "kinds", "id",
-            "mosaic",
+            "mosaic", "face_id", "face_samples",
         )}
-        data = {**base, **fields}
+        data = {**base, **fields, **self._person(payload.get("face_id"))}
         if not payload.get("ok"):
             reason = str(payload.get("reason") or "error")
             return MCPToolResult(success=False, error=f"Наблюдение не вышло: {reason}",
@@ -229,5 +240,8 @@ class ObserveTool(MCPTool):
         evidence = str(payload.get("evidence") or "").strip()
         hint = _HINTS.get(answer, _HINTS[ANSWER_UNCLEAR])
         message = f"{hint}: {evidence}" if evidence else hint
+        watched = data.get("person_name") or data.get("person_epithet")
+        if watched:
+            message += f". Наблюдал за: {watched}"
         self.log_info(f"👁 итог: {answer} ({payload.get('at_s')} с) «{evidence}»")
         return MCPToolResult(success=True, message=message, data=data)

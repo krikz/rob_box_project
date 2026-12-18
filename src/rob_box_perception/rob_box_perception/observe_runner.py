@@ -216,12 +216,14 @@ class ObserveRunner:
         if frame is None:
             return
         rgb, size, stamp = frame
-        kind, box = ob.choose_target(self._observations(stamp), ids)
+        observations = self._observations(stamp)
+        kind, box = ob.choose_target(observations, ids)
         rect = ob.crop_rect(box, size, kind) if box is not None else None
         crop = ob.encode_crop(rgb, rect)
         if crop is None:
             return
-        run.add(ob.Sample(t=now, jpeg=crop, kind=kind if rect is not None else ob.KIND_FRAME))
+        face_id = ob.face_of_target(observations, box) if rect is not None else ""
+        run.add(ob.Sample(t=now, jpeg=crop, kind=kind if rect is not None else ob.KIND_FRAME, face_id=face_id))
         best[int(round(now))] = crop
         if archive is not None:
             archive.video_frame(rgb)
