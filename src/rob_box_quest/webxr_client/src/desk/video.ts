@@ -30,7 +30,7 @@ export const screenMarkup = `
       <div id="d-front" hidden aria-live="polite">
         <canvas id="d-front-photo" width="144" height="144" aria-hidden="true"></canvas>
         <div><small id="d-front-heading">Перед роботом</small><b id="d-front-name"></b><span id="d-front-epithet"></span>
-          <span id="d-front-details"></span></div>
+          <span id="d-front-details"></span><span id="d-front-look"></span></div>
       </div>
     </div>
     <div id="d-plan-slot"></div>
@@ -94,6 +94,9 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
     put("d-front-name", front.title);
     put("d-front-epithet", front.epithet ?? "");
     put("d-front-details", front.details);
+    // Приметы из базы лиц (#6256): «каким его видели», до двух строк; целиком — во всплывающей подсказке.
+    put("d-front-look", front.look ? `приметы: ${front.look}` : "");
+    get("d-front-look").title = front.look ?? "";
     const photo = get<HTMLCanvasElement>("d-front-photo");
     const pctx = photo.getContext("2d");
     if (!pctx) return;

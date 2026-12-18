@@ -28,7 +28,17 @@ interface SimFace {
   ageS: number;
   encounters: number;
   hasSnapshot: boolean;
+  /** Приметы (#6256), как `people_service._row`: у кого описания нет — `null`. */
+  look: string | null;
 }
+
+/** Приметы лиц «сегодня» по именам и кличкам — как пишет vision-LLM, давая кличку. */
+const SIM_LOOKS: Record<string, string> = {
+  Вася: "короткая тёмная стрижка, серая толстовка с капюшоном",
+  "в очках": "круглые очки в тонкой оправе, синий свитер, короткая борода",
+  Шифу: "бритая голова, седые усы, тёмно-зелёная куртка",
+  Маша: "длинные рыжие волосы в хвосте, жёлтый дождевик"
+};
 
 function buildBase(): SimFace[] {
   const today: Array<[string | null, string | null, number]> = [
@@ -47,7 +57,8 @@ function buildBase(): SimFace[] {
     epithet,
     ageS: index * 7 * MINUTE_S,
     encounters,
-    hasSnapshot: index !== 2
+    hasSnapshot: index !== 2,
+    look: SIM_LOOKS[name ?? epithet ?? ""] ?? null
   }));
   for (let i = 0; i < OLDER_COUNT; i += 1) {
     rows.push({
@@ -56,7 +67,8 @@ function buildBase(): SimFace[] {
       epithet: i === 7 ? "в очках" : i % 5 === 0 ? "в капюшоне" : null,
       ageS: 26 * HOUR_S + i * 3 * HOUR_S,
       encounters: 1 + (i % 4),
-      hasSnapshot: true
+      hasSnapshot: true,
+      look: null
     });
   }
   return rows;
@@ -82,7 +94,8 @@ function ownerRow(face: SimFace, nowS: number): Record<string, unknown> {
     last_encounter_ts: nowS - face.ageS,
     encounters: face.encounters,
     voice_linked: face.name !== null,
-    has_snapshot: face.hasSnapshot
+    has_snapshot: face.hasSnapshot,
+    look: face.look
   };
 }
 

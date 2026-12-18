@@ -170,11 +170,13 @@ function plural(n: number, one: string, few: string, many: string): string {
   return many;
 }
 
-/** Что написано на карточке: имя крупно, кличка, сколько встреч. */
+/** Что написано на карточке: имя крупно, кличка, сколько встреч, приметы. */
 export interface FrontCardText {
   title: string;
   epithet: string | null;
   details: string;
+  /** Приметы из базы лиц (`FaceRow.look`, #6256); нет — `null`. */
+  look: string | null;
 }
 
 /** Тексты карточки; без имени — кличка или «незнакомец <id>», как в ячейке экрана «ЛИЦА». */
@@ -186,7 +188,8 @@ export function frontCardText(face: FrontFace, row: FaceRow | null): FrontCardTe
   return {
     title,
     epithet: name !== null && epithet !== null ? `«${epithet}»` : null,
-    details: encounters > 0 ? `${encounters} ${plural(encounters, "встреча", "встречи", "встреч")}` : "узнал по лицу"
+    details: encounters > 0 ? `${encounters} ${plural(encounters, "встреча", "встречи", "встреч")}` : "узнал по лицу",
+    look: row?.look ?? null
   };
 }
 
@@ -199,6 +202,8 @@ export interface FrontPersonView {
   title: string;
   epithet: string | null;
   details: string;
+  /** Приметы из базы лиц (слово владельца 18.12.2026 18:13Z: «приметы, во что одет, усы, причёска»); нет — `null`. */
+  look: string | null;
   /** Снимок из базы лиц; `null` — нет (или ещё не пришёл, см. `photoPending`). */
   photo: CanvasImageSource | null;
   /** Снимок спросили, ответа ещё нет. */
@@ -374,7 +379,7 @@ export class FrontPersonModel {
   private keyOf(view: FrontPersonView): string {
     const kept = this.photos.get(key(view.personId));
     const photo = kept !== undefined ? `снимок ${kept.serial}` : view.photoPending ? "ждём" : "—";
-    return [view.personId, view.heading, view.title, view.epithet ?? "", view.details, photo].join("|");
+    return [view.personId, view.heading, view.title, view.epithet ?? "", view.details, view.look ?? "", photo].join("|");
   }
 
   private ask(face: FrontFace, nowMs: number): void {

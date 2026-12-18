@@ -14,6 +14,7 @@
 
 import * as THREE from "three";
 import { markTextureDirty } from "./texture_uploads";
+import { wrapText } from "../state/mind_feed";
 import type { FrontPersonView, FrontRole } from "../state/front_person";
 
 /** Ширина карточки — доля ширины видео. */
@@ -53,6 +54,8 @@ export interface FrontPersonCardView {
   title: string | null;
   epithet: string | null;
   details: string | null;
+  /** Приметы (`FaceRow.look`); нет — `null`. */
+  look: string | null;
   /** Снимок на карточке: есть / ждём / нет. */
   photo: "есть" | "ждём" | "нет" | null;
 }
@@ -75,6 +78,50 @@ function drawCover(ctx: CanvasRenderingContext2D, image: CanvasImageSource, x: n
   const h = Number(source.height) || size;
   const side = Math.min(w, h);
   ctx.drawImage(image, (w - side) / 2, (h - side) / 2, side, side, x, y, size, size);
+}
+
+/** Строка текста карточки: что, каким шрифтом и цветом, на какой высоте (базовая линия, px холста). */
+export interface FrontCardRow {
+  text: string;
+  font: string;
+  color: string;
+  y: number;
+}
+
+/** Высота холста карточки, px (для тестов раскладки). */
+export const FRONT_CARD_CANVAS_H = CANVAS_H;
+/** Ширина колонки текста, px. */
+export const FRONT_CARD_TEXT_W = TEXT_W;
+const LOOK_FONT = "24px monospace";
+const LOOK_LINE = 30;
+
+/**
+ * Строки текста карточки. Без примет — как было: шапка, имя, кличка, нижняя строка. С приметами (#6256, слово
+ * владельца 18.12.2026: «приметы, во что одет, усы, причёска») имя и кличка чуть мельче, а под ними — «приметы: …»:
+ * строка, если есть кличка, и две, если её нет; не поместилось — «…». `measure(text, font)` — ширина строки.
+ */
+export function frontCardRows(view: FrontPersonView, measure: (text: string, font: string) => number): FrontCardRow[] {
+  const rows: FrontCardRow[] = [{ text: view.heading, font: "bold 26px monospace", color: HEADING_COLORS[view.role], y: PAD + 30 }];
+  const look = view.look;
+  if (look === null) {
+    rows.push({ text: view.title, font: "bold 50px monospace", color: "#f4fffb", y: PAD + 96 });
+    if (view.epithet !== null) rows.push({ text: view.epithet, font: "34px monospace", color: EDGE, y: PAD + 150 });
+  } else {
+    rows.push({ text: view.title, font: "bold 46px monospace", color: "#f4fffb", y: PAD + 86 });
+    let y = PAD + 128;
+    if (view.epithet !== null) {
+      rows.push({ text: view.epithet, font: "30px monospace", color: EDGE, y });
+      y += 38;
+    }
+    const lines = wrapText(`приметы: ${look}`, TEXT_W, view.epithet !== null ? 1 : 2, (s) => measure(s, LOOK_FONT));
+    for (const line of lines) {
+      rows.push({ text: line, font: LOOK_FONT, color: "#cfe3dc", y });
+      y += LOOK_LINE;
+    }
+  }
+  // В кадре не адресат — в нижней строке имя адресата, янтарным, как шапка.
+  rows.push({ text: view.details, font: "30px monospace", color: view.role === "other" ? EDGE : "#b8d4cc", y: PAD + PHOTO - 14 });
+  return rows;
 }
 
 function drawCard(ctx: CanvasRenderingContext2D, view: FrontPersonView): void {
@@ -100,21 +147,15 @@ function drawCard(ctx: CanvasRenderingContext2D, view: FrontPersonView): void {
 
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
-  ctx.fillStyle = HEADING_COLORS[view.role];
-  ctx.font = "bold 26px monospace";
-  ctx.fillText(view.heading, TEXT_X, PAD + 30, TEXT_W);
-  ctx.fillStyle = "#f4fffb";
-  ctx.font = "bold 50px monospace";
-  ctx.fillText(view.title, TEXT_X, PAD + 96, TEXT_W);
-  if (view.epithet !== null) {
-    ctx.fillStyle = EDGE;
-    ctx.font = "34px monospace";
-    ctx.fillText(view.epithet, TEXT_X, PAD + 150, TEXT_W);
+  const measure = (text: string, font: string): number => {
+    ctx.font = font;
+    return ctx.measureText(text).width;
+  };
+  for (const row of frontCardRows(view, measure)) {
+    ctx.fillStyle = row.color;
+    ctx.font = row.font;
+    ctx.fillText(row.text, TEXT_X, row.y, TEXT_W);
   }
-  // В кадре не адресат — в нижней строке имя адресата, янтарным, как шапка.
-  ctx.fillStyle = view.role === "other" ? EDGE : "#b8d4cc";
-  ctx.font = "30px monospace";
-  ctx.fillText(view.details, TEXT_X, PAD + PHOTO - 14, TEXT_W);
 }
 
 export function createFrontPersonCard(opts: FrontPersonCardOptions): FrontPersonCardHandle {
@@ -159,7 +200,7 @@ export function createFrontPersonCard(opts: FrontPersonCardOptions): FrontPerson
     show(view: FrontPersonView | null): void {
       shown = view;
       if (view !== null && ctx) {
-        const key = [view.personId, view.heading, view.title, view.epithet ?? "", view.details, view.photoPending].join("|");
+        const key = [view.personId, view.heading, view.title, view.epithet ?? "", view.details, view.look ?? "", view.photoPending].join("|");
         if (drawn === null || drawn.key !== key || drawn.photo !== view.photo) {
           drawCard(ctx, view);
           markTextureDirty(texture);
@@ -181,6 +222,7 @@ export function createFrontPersonCard(opts: FrontPersonCardOptions): FrontPerson
       title: shown?.title ?? null,
       epithet: shown?.epithet ?? null,
       details: shown?.details ?? null,
+      look: shown?.look ?? null,
       photo: shown === null ? null : shown.photo !== null ? "есть" : shown.photoPending ? "ждём" : "нет"
     }),
     dispose(): void {
