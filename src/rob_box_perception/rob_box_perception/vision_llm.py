@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 import urllib.request
 from typing import Any, Callable, Dict, Mapping, NamedTuple, Optional, Tuple
 
@@ -78,6 +79,41 @@ DEFAULT_TIMEOUT_SEC = 20.0
 MAX_TOKENS = 1200
 
 
+#: Цена моделей за 1 млн токенов, $: (вход, выход). Платформа MiniMax, прайс на 18.12.2026
+#: (https://platform.minimax.io/docs/pricing/overview). Модели нет в таблице - строка расхода без цены.
+PRICE_PER_MTOK: Dict[str, Tuple[float, float]] = {
+    'minimax-m4': (0.80, 3.10),
+}
+
+
+def usage_line(model: str, payload: Mapping[str, Any], seconds: float) -> str:
+    """Строка расхода вызова (вопрос владельца 18.12.2026 19:07Z «сколько стоит наблюдать»): модель, токены
+    входа и выхода (из них рассуждение), время ответа и цена по :data:`PRICE_PER_MTOK`, если модель в таблице."""
+    usage = payload.get('usage') or {}
+    prompt = int(usage.get('prompt_tokens') or 0)
+    completion = int(usage.get('completion_tokens') or 0)
+    reasoning = (usage.get('completion_tokens_details') or {}).get('reasoning_tokens')
+    line = f'vision-LLM расход: {model} вход={prompt} выход={completion}'
+    if reasoning is not None:
+        line += f' (рассуждение {reasoning})'
+    line += f' {seconds:.1f} с'
+    price = PRICE_PER_MTOK.get(model.strip().lower())
+    if price is not None:
+        line += f' ≈{(prompt * price[0] + completion * price[1]) / 1e4:.2f} ¢'
+    return line
+
+
+def _report_usage(on_usage: Optional[Callable[[str], None]], model: str, payload: Mapping[str, Any],
+                  seconds: float) -> None:
+    """Строка расхода - тому, кто её ждёт (лог узла); её сбой вызов модели не роняет."""
+    if on_usage is None:
+        return
+    try:
+        on_usage(usage_line(model, payload, seconds))
+    except Exception:  # noqa: BLE001 — журнал вторичен: ответ модели важнее строки о расходе
+        pass
+
+
 class TruncatedAnswer(RuntimeError):
     """Ответ модели оборван лимитом токенов (``finish_reason: length``): не JSON, а обрезок — честная строка лога
     вместо «не JSON», с расходом токенов."""
@@ -103,8 +139,10 @@ def make_describer(
     *,
     timeout: float = DEFAULT_TIMEOUT_SEC,
     opener: Callable[..., Any] = urllib.request.urlopen,
+    on_usage: Optional[Callable[[str], None]] = None,
 ) -> Callable[[bytes, str, Dict[str, Any]], str]:
-    """Вернуть ``describer(jpeg, prompt, schema) -> текст ответа модели``. Ошибки сети — исключением."""
+    """Вернуть ``describer(jpeg, prompt, schema) -> текст ответа модели``. Ошибки сети — исключением. ``on_usage`` —
+    строка расхода каждого ответа (:func:`usage_line`), в том числе оборванного лимитом: за него тоже платим."""
     url = base_url.rstrip('/') + '/chat/completions'
 
     def describe(jpeg: bytes, prompt: str, schema: Dict[str, Any]) -> str:
@@ -129,8 +167,10 @@ def make_describer(
             headers={'Content-Type': 'application/json', 'Authorization': f'Bearer {api_key}'},
             method='POST',
         )
+        started = time.monotonic()
         with opener(request, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode('utf-8'))
+        _report_usage(on_usage, model, payload, time.monotonic() - started)
         return _content(payload)
 
     return describe
@@ -140,8 +180,10 @@ def describer_from_env(
     env: Mapping[str, str],
     *,
     opener: Callable[..., Any] = urllib.request.urlopen,
+    on_usage: Optional[Callable[[str], None]] = None,
 ) -> Tuple[Optional[Callable[[bytes, str, Dict[str, Any]], str]], str]:
-    """``(describer, пояснение)``; без ключа, адреса или модели — ``(None, почему)`` для честного лога."""
+    """``(describer, пояснение)``; без ключа, адреса или модели — ``(None, почему)`` для честного лога. ``on_usage``
+    — строка расхода каждого вызова (:func:`usage_line`)."""
     provider = (env.get(ENV_PROVIDER) or '').strip().lower() or DEFAULT_PROVIDER
     preset = PROVIDER_PRESETS.get(provider)
     if preset is None:
@@ -153,7 +195,8 @@ def describer_from_env(
     if not key:
         return None, (f'vision-LLM не настроена (провайдер {provider}: нет ключа, '
                       f'пусто {ENV_API_KEY} и {preset.key_env}) — только словарные клички')
-    return make_describer(base, key, model, opener=opener), f'vision-LLM: {provider} {model} @ {base}'
+    describer = make_describer(base, key, model, opener=opener, on_usage=on_usage)
+    return describer, f'vision-LLM: {provider} {model} @ {base}'
 
 
 def budget_from_env(env: Mapping[str, str]) -> persona.CallBudget:
@@ -173,10 +216,12 @@ __all__ = [
     'ENV_MODEL',
     'ENV_PROVIDER',
     'MODEL_EXTRA_BODY',
+    'PRICE_PER_MTOK',
     'PROVIDER_PRESETS',
     'ProviderPreset',
     'TruncatedAnswer',
     'budget_from_env',
     'describer_from_env',
     'make_describer',
+    'usage_line',
 ]

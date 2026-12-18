@@ -453,7 +453,7 @@ class VisionFaceNode(VisionHailoNode):
         from rob_box_perception.face_epithet import FaceEpithetNamer
         from rob_box_perception.vision_llm import budget_from_env, describer_from_env
 
-        describer, note = describer_from_env(os.environ)
+        describer, note = describer_from_env(os.environ, on_usage=self.get_logger().info)  # расход каждого вызова
         budget = budget_from_env(os.environ)
         self.get_logger().info(
             f'[лицо] клички: режим={store.epithet_policy}, {note}, '

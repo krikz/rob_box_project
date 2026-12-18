@@ -669,3 +669,47 @@ def test_deed_is_not_kept_outside_workshop_or_for_unknown_person(tmp_path):
 ])
 def test_budget_from_env(raw, expected):
     assert vl.budget_from_env({vl.ENV_MAX_PER_HOUR: raw}).per_window == expected
+
+
+def _priced(payload, model_env=None, on_usage=None):
+    """Описатель с подставным телом ответа и строками расхода в ``on_usage``."""
+    def opener(request, timeout):
+        return _Resp(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+
+    env = {'MINIMAX_API_KEY': 'mm', **({vl.ENV_MODEL: model_env} if model_env else {})}
+    describer, note = vl.describer_from_env(env, opener=opener, on_usage=on_usage)
+    assert describer is not None, note
+    return describer
+
+
+def test_every_call_reports_tokens_reasoning_time_and_price():
+    """Вопрос владельца 18.12.2026 19:07Z «сколько стоит наблюдать»: расход каждого вызова - строкой лога узла."""
+    lines = []
+    answer = {'choices': [{'message': {'content': GOOD_ANSWER}}],
+              'usage': {'prompt_tokens': 2000, 'completion_tokens': 400,
+                        'completion_tokens_details': {'reasoning_tokens': 300}}}
+    _priced(answer, on_usage=lines.append)(JPEG, 'опиши', persona.PROPOSAL_SCHEMA)
+    (line,) = lines
+    assert 'MiniMax-M4 вход=2000 выход=400 (рассуждение 300)' in line
+    assert f'≈{(2000 * 0.80 + 400 * 3.10) / 1e4:.2f} ¢' in line and ' с ' in line
+
+
+def test_unknown_model_has_no_price_and_a_broken_log_does_not_break_the_call():
+    lines = []
+    answer = {'choices': [{'message': {'content': GOOD_ANSWER}}], 'usage': {'prompt_tokens': 10}}
+    _priced(answer, model_env='other-vlm', on_usage=lines.append)(JPEG, 'опиши', persona.PROPOSAL_SCHEMA)
+    assert lines and '¢' not in lines[0] and 'вход=10 выход=0' in lines[0]
+
+    def broken(line):
+        raise RuntimeError('log down')
+
+    assert _priced(answer, on_usage=broken)(JPEG, 'опиши', persona.PROPOSAL_SCHEMA) == GOOD_ANSWER
+
+
+def test_a_cut_answer_still_reports_what_it_cost():
+    lines = []
+    cut = {'choices': [{'finish_reason': 'length', 'message': {'content': '{"appearance":"Свет'}}],
+           'usage': {'prompt_tokens': 1500, 'completion_tokens': 1200}}
+    with pytest.raises(vl.TruncatedAnswer):
+        _priced(cut, on_usage=lines.append)(JPEG, 'опиши', persona.PROPOSAL_SCHEMA)
+    assert lines and 'выход=1200' in lines[0]

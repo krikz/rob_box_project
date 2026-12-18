@@ -84,7 +84,7 @@ class ObserveNode(Node):
     def __init__(self) -> None:
         super().__init__("observe_node")
         env = dict(os.environ)
-        self._describe, why = vision_llm.describer_from_env(env)
+        self._describe, why = vision_llm.describer_from_env(env, on_usage=self.get_logger().info)
         self._budget = persona.CallBudget(per_window=budget_per_hour(env))
         self._privacy = (env.get("FACE_PRIVACY_MODE") or "").strip().lower()
         self._root = orun.observations_root(env)
