@@ -68,6 +68,33 @@ def test_anyone_is_the_tallest_person_then_a_face_then_the_frame():
     assert ob.choose_target([_obs("chair", (1, 1, 5, 5))]) == (ob.KIND_FRAME, None)
 
 
+@pytest.mark.unit
+def test_face_of_the_target_is_the_recognized_face_inside_its_box():
+    """Стенд 18.12 04:15Z: «лицо есть в базе, но без имени» - итогу нужен id лица цели, чтобы назвать её."""
+    body = _obs("person", (300, 400, 200, 600))
+    own_face = _obs("face", (310, 160, 60, 70), "bbbb2222ffff")
+    other_face = _obs("face", (900, 200, 50, 60), "aaaa1111ffff")
+    unknown_face = _obs("face", (290, 150, 90, 100))
+    kind, box = ob.choose_target([body, own_face, other_face, unknown_face])
+    items = [body, own_face, other_face, unknown_face]
+    assert kind == ob.KIND_PERSON and ob.face_of_target(items, box) == "bbbb2222ffff"
+    named_kind, named_box = ob.choose_target([other_face], ["aaaa1111"])
+    assert ob.face_of_target([other_face], named_box) == "aaaa1111ffff"
+    assert ob.face_of_target([body], box) == "" and ob.face_of_target([own_face], None) == ""
+
+
+@pytest.mark.unit
+def test_result_names_the_most_frequent_face():
+    run = ob.Observation("курит?", seconds=45.0)
+    for t, face in enumerate(["bbbb2222ffff", "", "bbbb2222ffff", "aaaa1111ffff", "bbbb2222ffff"]):
+        run.add(ob.Sample(t=float(t), jpeg=b"x", kind=ob.KIND_PERSON, face_id=face))
+    result = run.result()
+    assert result["face_id"] == "bbbb2222ffff" and result["face_samples"] == 3
+    empty = ob.Observation("курит?", seconds=45.0)
+    empty.add(ob.Sample(t=0.0, jpeg=b"x", kind=ob.KIND_FRAME))
+    assert empty.result()["face_id"] is None and empty.result()["face_samples"] == 0
+
+
 # ---------------------------------------------------------------- пачки и итог
 
 

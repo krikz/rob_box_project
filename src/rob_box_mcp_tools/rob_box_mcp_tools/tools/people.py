@@ -76,6 +76,38 @@ FACE_ID = re.compile(r"[0-9a-f]{8}")
 PeopleCall = Callable[[int, str, str, str], Tuple[bool, str, Any]]
 
 
+#: Список лиц службы ``/perception/people`` идёт страницами (``people_service.LIST_MAX`` = 30, ``all@<смещение>``):
+#: имя ищется по всей базе, а не в 30 последних встреченных. Не больше :data:`PEOPLE_PAGES_MAX` страниц за вызов.
+PEOPLE_PAGES_MAX = 20
+
+
+def all_people(call: PeopleCall) -> Tuple[bool, str, List[Dict[str, Any]]]:
+    """Все строки списка лиц (``OP_LIST``, фильтр ``all``) по страницам: ``(ok, причина, строки)``. Первая страница не
+    пришла - отказ; оборвалась на следующей - что успели (имя могло быть в первых)."""
+    rows: List[Dict[str, Any]] = []
+    for page in range(PEOPLE_PAGES_MAX):
+        flt = "all" if not rows else f"all{PAGE_SEPARATOR}{len(rows)}"
+        ok, reason, data = call(OP_LIST, flt, "", "")
+        if not ok:
+            return (False, reason, []) if page == 0 else (True, "", rows)
+        chunk = list((data or {}).get("people", []))
+        rows.extend(chunk)
+        if not chunk or len(rows) >= int((data or {}).get("total") or 0):
+            break
+    return True, "", rows
+
+
+def person_of_face(rows: Sequence[Dict[str, Any]], face_id: str) -> Optional[Dict[str, Any]]:
+    """Строка списка лиц, чей ``id`` - начало ``face_id`` (``candidate_id`` наблюдения); нет - ``None``."""
+    if not face_id:
+        return None
+    for row in rows:
+        row_id = str(row.get("id") or "")
+        if row_id and face_id.startswith(row_id):
+            return row
+    return None
+
+
 def ros_people_call(node: Any) -> PeopleCall:
     """Вызов сервиса владельца по ROS: клиент один на ноду; не готов или не ответил - ``owner_unavailable``."""
 

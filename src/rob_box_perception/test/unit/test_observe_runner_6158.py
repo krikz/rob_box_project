@@ -182,6 +182,21 @@ def test_answer_from_a_real_thread_is_picked_up():
 
 
 @pytest.mark.unit
+def test_result_carries_the_face_of_the_watched_person():
+    clock = _Clock()
+
+    def observations(stamp):
+        return [
+            {"class_name": "person", "bbox": (640.0, 360.0, 200.0, 500.0), "candidate_id": ""},
+            {"class_name": "face", "bbox": (640.0, 200.0, 60.0, 70.0), "candidate_id": "bbbb2222ffff"},
+        ]
+
+    runner = _runner(clock, [_answer("yes", 3, "сигарета")], observations=observations)
+    result = runner.run({"question": "Курит ли?", "seconds": 12}, None)
+    assert result["answer"] == "yes" and result["face_id"] == "bbbb2222ffff" and result["face_samples"] >= 1
+
+
+@pytest.mark.unit
 def test_clip_gives_the_video_or_the_mosaic_by_id(tmp_path):
     clock = _Clock()
     runner = _runner(clock, [_answer("no", 3, "стоит")])

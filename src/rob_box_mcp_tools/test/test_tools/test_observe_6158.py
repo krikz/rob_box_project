@@ -93,6 +93,28 @@ def test_yes_with_evidence_and_video(observe):
 
 
 @pytest.mark.unit
+def test_watched_person_is_named_by_the_face_of_the_target(observe):
+    """Стенд 18.12 04:15Z: доклад «лицо есть в базе, но без имени». Узел отдаёт ``face_id`` цели - тул называет её."""
+    vision = _Vision({"ok": True, "answer": "yes", "evidence": "сигарета и дым", "face_id": "bbbb2222ffff0000",
+                      "face_samples": 7})
+    res = _tool(observe, vision).execute("Курит ли человек?")
+    assert res.success is True and res.data["face_id"] == "bbbb2222ffff0000" and res.data["face_samples"] == 7
+    assert res.data["person_id"] == "bbbb2222" and res.data["person_epithet"] == "Седой усач"
+    assert res.data["person_name"] is None
+    assert res.message == "Да: сигарета и дым. Наблюдал за: Седой усач"
+
+
+@pytest.mark.unit
+def test_unknown_face_or_silent_people_keep_the_plain_result(observe):
+    vision = _Vision({"ok": True, "answer": "no", "evidence": "работает ключом", "face_id": "ffff9999"})
+    res = _tool(observe, vision).execute("Курит ли человек?")
+    assert res.success is True and "person_id" not in res.data and res.message == "Нет: работает ключом"
+    vision = _Vision({"ok": True, "answer": "no", "evidence": "работает ключом", "face_id": "aaaa1111ffff"})
+    res = _tool(observe, vision, people=_people(ok=False)).execute("Курит ли человек?")
+    assert res.success is True and "person_id" not in res.data
+
+
+@pytest.mark.unit
 def test_anyone_by_epithet_and_without_name(observe):
     vision = _Vision({"ok": True, "answer": "no", "evidence": "работает ключом"})
     tool = _tool(observe, vision)
