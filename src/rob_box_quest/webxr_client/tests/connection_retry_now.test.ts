@@ -136,7 +136,8 @@ describe("проводка (#6086)", () => {
   const main = readFileSync(join(here, "../src/main.ts"), "utf8");
 
   it("выход из ожидания и событие online — вход сразу", () => {
-    expect(main).toContain('if (!standby) conn?.retryNow("оператор вернулся");');
+    // #6221: связь, отпущенная в ожидании, возвращается resume; оборвавшаяся сама — retryNow, как раньше.
+    expect(main).toContain('if (!standby && !conn?.resume("оператор вернулся")) conn?.retryNow("оператор вернулся");');
     expect(main).toContain('conn?.retryNow("сеть вернулась");');
     expect(main).toContain('window.addEventListener("online", onOnline);');
     expect(main).toContain('window.removeEventListener("online", onOnline);');

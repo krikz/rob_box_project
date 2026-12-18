@@ -151,6 +151,8 @@ export class Connection {
   /** До какого времени пауза между попытками не растёт (`retryNow`, RETURN_RETRY_WINDOW_MS); 0 — окна нет. */
   private returnRetryUntilMs = 0;
   private closedByUser = false;
+  /** Связь отпущена, пока оператор не смотрит (`park`, #6221): входа заново нет до `resume`. */
+  private parked = false;
   /**
    * Номер текущего сокета. Обработчики каждого сокета помнят свой номер и
    * молчат, если он уже не текущий: закрытие и сообщения брошенного сокета
@@ -302,11 +304,13 @@ export class Connection {
 
   connect(): void {
     this.closedByUser = false;
+    this.parked = false;
     this.openSocket();
   }
 
   close(): void {
     this.closedByUser = true;
+    this.parked = false;
     this.clearTimers();
     this.dropSocket(1000, "client_close");
     this.setState("closed");
@@ -331,6 +335,46 @@ export class Connection {
     this.returnRetryUntilMs = Date.now() + RETURN_RETRY_WINDOW_MS;
     this.openSocket();
     return true;
+  }
+
+  /**
+   * Отпустить связь, пока оператор не смотрит (#6221). Спящий шлем держал сеанс консоли часами: таймеры спящей
+   * страницы заторможены, сторож моста закрывал сеанс, страница входила заново раз в 30–60 с — а выкатка и замена
+   * консоли ждут 0 сеансов. Сокет закрывается штатно (1000, «standby»), попытка входа не назначается.
+   * Состояние — «reconnecting» с пометкой PARKED_INFO: мостик снимает руль и потоки, как при разрыве, но без тревоги.
+   *
+   * @returns `true` — связь отпущена сейчас.
+   */
+  park(reason: string): boolean {
+    if (this.parked || this.closedByUser || this.state === "idle" || this.state === "auth_failed") return false;
+    this.parked = true;
+    this.clearTimers();
+    this.dropSocket(1000, "standby");
+    this.notifyError("PARKED", `${reason}: связь отпущена до возвращения оператора`);
+    this.setState("reconnecting", PARKED_INFO);
+    return true;
+  }
+
+  /**
+   * Вернуть связь после `park` (#6221): вход сейчас, следующую минуту пауза между попытками не растёт — как у
+   * `retryNow`: разбуженный шлем поднимает Wi-Fi не сразу.
+   *
+   * @returns `true` — попытка пошла сейчас.
+   */
+  resume(reason: string): boolean {
+    if (!this.parked || this.closedByUser) return false;
+    this.parked = false;
+    // Не RECONNECT: мостик не пишет «нет связи · попытка», пока идёт вход после ожидания — разрыва не было.
+    this.notifyError("RESUME", `${reason}: вход после ожидания`);
+    this.reconnectAttempt = 1;
+    this.returnRetryUntilMs = Date.now() + RETURN_RETRY_WINDOW_MS;
+    this.openSocket();
+    return true;
+  }
+
+  /** Связь отпущена до возвращения оператора (`park`). */
+  isParked(): boolean {
+    return this.parked;
   }
 
   /**
@@ -905,7 +949,7 @@ export class Connection {
   // ----------------------------------------------------------------
 
   private scheduleReconnect(reason: string): void {
-    if (!this.opts.autoReconnect || this.closedByUser) return;
+    if (!this.opts.autoReconnect || this.closedByUser || this.parked) return;
     if (this.state === "auth_failed" || this.state === "closed") return;
     // Переподключение уже назначено: второй повод (закрытие того же сокета)
     // не должен ни ставить второй таймер, ни удлинять паузу.
@@ -1024,6 +1068,8 @@ export const CONNECT_TIMEOUT_MS = 10_000;
 // попытками не растёт: страница входит не позже чем через RETURN_RETRY_MS после того, как сеть поднялась.
 export const RETURN_RETRY_MS = 2000;
 export const RETURN_RETRY_WINDOW_MS = 60_000;
+/** Пометка состояния «reconnecting» у отпущенной связи (`park`, #6221): мостик молчит о разрыве. */
+export const PARKED_INFO = "parked";
 const DEFAULT_PING_INTERVAL_MS = 200;
 /** Сколько последних тиков ping помнить для строки о входе заново: 16 тиков — около трёх секунд. */
 const PING_TICKS_KEPT = 16;

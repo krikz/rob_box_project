@@ -91,9 +91,10 @@ describe("main.ts: the operator in the headset sees that the link is lost", () =
   it("reconnecting puts the line on the status strip before anything else can fail", () => {
     const branch = codeLines(bracedBlock(source, /\} else if \(state === "reconnecting"\) \{/));
 
-    expect(branch.slice(1, 3)).toEqual(["linkStatus.noteLost(Date.now());", "syncHudAlert();"]);
+    // Связь, отпущенная в ожидании (#6221), — не разрыв: строки и толчка нет (main_standby_park_wiring.test.ts).
+    expect(branch.slice(1, 3)).toEqual(["if (!parked) linkStatus.noteLost(Date.now());", "syncHudAlert();"]);
     // Стик не взведён — толчок в руку здесь; взведённому его даёт снятие взвода.
-    expect(branch).toContain('if (!armed) hapticCue("lost");');
+    expect(branch).toContain('if (!armed && !parked) hapticCue("lost");');
   });
 
   it("reconnecting and closed blank what the console said about the robot (issue #5768)", () => {
