@@ -26,6 +26,9 @@ START_SCRIPT = REPO_ROOT / "docker" / "common" / "scripts" / "zenoh-router" / "s
 CONFIG_SRC = PROJECT_DIR / "config" / "site_gateway" / "zenoh_site_gateway.json5"
 ENDPOINT = "ws/site.example:7448"
 LISTEN_IP = "10.1.1.10"
+# Образ шлюза в чекауте (`compose config --images`) — как роутер платы (#6211); прежний — штатный zenoh.
+IMAGE = "registry.example/krikz/rob_box:zenoh-router-1.10.2-pr2835"
+STOCK_IMAGE = "eclipse/zenoh:1.10.2"
 
 pytestmark = pytest.mark.skipif(
     os.name != "posix" or shutil.which("bash") is None or shutil.which("sh") is None,
@@ -37,7 +40,10 @@ pytestmark = pytest.mark.skipif(
 #   env      — Config.Env, строка на переменную;
 #   config   — /tmp/zenoh_site_gateway.json5 в контейнере;
 #   health   — State.Health.Status;
-# FAKE_COMPOSE_RC — код `docker compose up`; FAKE_START_CONFIG=broken — старт кладёт в контейнер не тот конфиг.
+#   image    — Config.Image;
+# FAKE_COMPOSE_RC — код `docker compose up`; FAKE_START_CONFIG=broken — старт кладёт в контейнер не тот конфиг;
+# FAKE_COMPOSE_IMAGE — что печатает `docker compose config --images` и с каким образом встаёт контейнер (пусто — compose
+# образ не назвал); FAKE_START_IMAGE — с каким образом контейнер встал на самом деле (по умолчанию — из compose).
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 state="$FAKE_STATE"
 echo "docker $* | cwd=$PWD | ZENOH_SITE_ENDPOINT=${ZENOH_SITE_ENDPOINT:-} ZENOH_LISTEN_IP=${ZENOH_LISTEN_IP:-}" >> "$FAKE_LOG"
@@ -47,6 +53,7 @@ case "$1" in
         case "$3" in
             *State.Status*) cat "$state/status" ;;
             *Config.Env*) cat "$state/env" ;;
+            *Config.Image*) cat "$state/image" ;;
             *State.Health*) cat "$state/health" 2> /dev/null || true ;;
             *) exit 1 ;;
         esac
@@ -57,12 +64,19 @@ case "$1" in
         cat "$state/config"
         ;;
     compose)
+        case " $* " in
+            *" config --images "*)
+                [ -n "$FAKE_COMPOSE_IMAGE" ] && echo "$FAKE_COMPOSE_IMAGE"
+                exit 0
+                ;;
+        esac
         rc="${FAKE_COMPOSE_RC:-0}"
         [ "$rc" = 0 ] || exit "$rc"
         ZENOH_SITE_GATEWAY_CONFIG=config/site_gateway/zenoh_site_gateway.json5 \
             ZENOH_SITE_GATEWAY_CONFIG_OUT="$state/config" ZENOH_RENDER_ONLY=1 \
             sh ../common/scripts/zenoh-router/start_zenoh_site_gateway.sh > /dev/null || exit 1
         [ "${FAKE_START_CONFIG:-}" != broken ] || echo "// не тот конфиг" >> "$state/config"
+        echo "${FAKE_START_IMAGE:-$FAKE_COMPOSE_IMAGE}" > "$state/image"
         ;;
     *)
         exit 1
@@ -105,14 +119,21 @@ class Gateway:
             "FAKE_LOG": str(self.log),
             "SITE_GATEWAY_HEALTH_TIMEOUT_S": "0",
             "SITE_GATEWAY_POLL_S": "0",
+            "FAKE_COMPOSE_IMAGE": IMAGE,
         }
         self.current = _render(tmp_path / "current.json5")
 
-    def running(self, config: bytes, env: str = f"ZENOH_SITE_ENDPOINT={ENDPOINT}\nZENOH_LISTEN_IP={LISTEN_IP}\nRUST_LOG=zenoh=info\n") -> None:
+    def running(
+        self,
+        config: bytes,
+        env: str = f"ZENOH_SITE_ENDPOINT={ENDPOINT}\nZENOH_LISTEN_IP={LISTEN_IP}\nRUST_LOG=zenoh=info\n",
+        image: str = IMAGE,
+    ) -> None:
         (self.state / "status").write_text("running\n", encoding="utf-8")
         (self.state / "env").write_text(env, encoding="utf-8")
         (self.state / "config").write_bytes(config)
         (self.state / "health").write_text("healthy\n", encoding="utf-8")
+        (self.state / "image").write_text(f"{image}\n", encoding="utf-8")
 
     def run(self, *args: str, **extra: str) -> tuple[int, str, list[str]]:
         done = subprocess.run(
@@ -128,7 +149,8 @@ class Gateway:
 
 
 def _compose_calls(calls: list[str]) -> list[str]:
-    return [call for call in calls if call.startswith("docker compose")]
+    """Пересоздания шлюза (`docker compose ... up`); чтение образа из чекаута (`config --images`) — не они."""
+    return [call for call in calls if call.startswith("docker compose") and " up " in call]
 
 
 @pytest.fixture
@@ -156,7 +178,7 @@ def test_same_config_is_left_alone(gateway):
     gateway.running(gateway.current)
     rc, output, calls = gateway.run("follow", "--headset-sessions", "0")
     assert rc == 0, output
-    assert f"конфиг тот же ({_short(gateway.current)})" in output
+    assert f"конфиг тот же ({_short(gateway.current)}), образ тот же ({IMAGE})" in output
     assert _compose_calls(calls) == []
 
 
@@ -296,3 +318,37 @@ def test_no_proc_files_is_unknown(tmp_path, gateway):
     rc, output, _ = gateway.run("sessions", SITE_SESSIONS_PROC_FILES=str(tmp_path / "missing"))
     assert rc == 0, output
     assert output.strip() == "unknown"
+
+
+def test_same_config_new_image_without_sessions_recreates(gateway):
+    """Шлюз переводят на образ роутера платы (#6211): конфиг тот же, образ другой — пересоздать при 0 сеансов."""
+    gateway.running(gateway.current, image=STOCK_IMAGE)
+    rc, output, calls = gateway.run("follow", "--headset-sessions", "0")
+    assert rc == 0, output
+    assert len(_compose_calls(calls)) == 1, calls
+    assert f"образ {STOCK_IMAGE} → {IMAGE}" in output
+    assert "пересоздан:" in output and "::warning" not in output
+    assert any("config --images" in call and f"cwd={PROJECT_DIR}" in call for call in calls), "образ — из compose чекаута"
+
+
+def test_new_image_with_a_headset_session_waits(gateway):
+    gateway.running(gateway.current, image=STOCK_IMAGE)
+    rc, output, calls = gateway.run("follow", "--headset-sessions", "1")
+    assert rc == 0, output
+    assert _compose_calls(calls) == []
+    assert "шлюз ждёт: в консоли площадки сеансов: 1" in output and f"образ {STOCK_IMAGE} → {IMAGE}" in output
+
+
+def test_image_not_named_by_compose_checks_config_only(gateway):
+    gateway.running(gateway.current, image=STOCK_IMAGE)
+    rc, output, calls = gateway.run("follow", "--headset-sessions", "0", FAKE_COMPOSE_IMAGE="")
+    assert rc == 0, output
+    assert _compose_calls(calls) == []
+    assert "образ из чекаута не прочитан, сверен только конфиг" in output
+
+
+def test_recreated_with_another_image_is_a_warning(gateway):
+    gateway.running(gateway.current, image=STOCK_IMAGE)
+    rc, output, _calls = gateway.run("follow", "--headset-sessions", "0", FAKE_START_IMAGE=STOCK_IMAGE)
+    assert rc == 0, output
+    assert f"::warning title=Шлюз площадки (#6207)::пересоздан и healthy, но образ в контейнере {STOCK_IMAGE}" in output
