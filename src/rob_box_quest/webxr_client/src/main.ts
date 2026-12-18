@@ -84,6 +84,7 @@ import {
 } from "./state/alone_mode";
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
+import { parseNavActivity } from "./state/nav_activity";
 import { parseTaskDraft } from "./state/task_draft";
 import { parseFaceList, parseFaceMerge, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
 import { FacePhotoQueue, transientPhotoFailure } from "./state/face_photo_queue";
@@ -2469,6 +2470,12 @@ export function bootstrap(opts: BootstrapOptions): {
           const mindTasks = parseMindTasks(event);
           if (mindTasks !== null) {
             bridge.mind.pushTasks(mindTasks);
+            return;
+          }
+          // Куда робот едет на самом деле — цель Nav2 от любого источника (core/nav_activity.py): «ИСПОЛНЯЕТСЯ».
+          const navActivity = parseNavActivity(event);
+          if (navActivity !== null) {
+            bridge.mind.pushNavActivity(navActivity);
             return;
           }
           if ((event as { type?: string }).type === "tars1_text") {

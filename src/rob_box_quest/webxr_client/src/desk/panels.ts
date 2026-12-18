@@ -1,5 +1,6 @@
 import { createFacesPanel, facesFilterButtonWords } from "../scene/faces_panel";
 import { MindFeed, MIND_BLOCKS, MIND_BLOCK_TITLES, type MindEvent, type MindSnapshot, type MindTasks } from "../state/mind_feed";
+import type { NavActivity } from "../state/nav_activity";
 import { TaskDraftState, type TaskDraft } from "../state/task_draft";
 import { taskDraftView } from "../scene/task_draft_panel";
 import type { Tars2PanelData, Tars2PanelState } from "../scene/tars2_metrics_panel";
@@ -269,6 +270,7 @@ export function createPanels() {
       push(event: MindEvent) { feed.apply(event, Date.now()); },
       pushSnapshot(event: MindSnapshot) { feed.applySnapshot(event, Date.now()); },
       pushTasks(event: MindTasks) { feed.applyTasks(event, Date.now()); },
+      pushNavActivity(activity: NavActivity) { feed.applyNavActivity(activity, Date.now()); },
       yieldFor(_ms: number) { /* Separate tabs keep metrics visible. */ }
     },
     reset() {

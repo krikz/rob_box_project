@@ -33,6 +33,7 @@ import {
   type MindTone,
   type MindView
 } from "../state/mind_feed";
+import type { NavActivity } from "../state/nav_activity";
 
 /** Цель луча: вкладка «ГОЛОВА» / «ТЕКСТ ТАРС». */
 export const MIND_TOGGLE_TARGET_ID = "mind:toggle";
@@ -153,6 +154,8 @@ export interface MindPanelHandle {
   pushSnapshot(snapshot: MindSnapshot): void;
   /** Доска задач (`mind_tasks`): маршрут и действия в работе по словам робота. */
   pushTasks(tasks: MindTasks): void;
+  /** Поездка Nav2 от любого источника (`nav_activity`): первая строка «ИСПОЛНЯЕТСЯ». */
+  pushNavActivity(activity: NavActivity): void;
   /** Шаг кадра: перерисовать изменившиеся слои (если экран открыт и пора). */
   tick(nowMs: number): void;
   /** Что сейчас на экране (для тестов и отладки со шлема). */
@@ -480,6 +483,9 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
     },
     pushTasks(tasks: MindTasks): void {
       if (feed.applyTasks(tasks, Date.now())) dirty = true;
+    },
+    pushNavActivity(activity: NavActivity): void {
+      if (feed.applyNavActivity(activity, Date.now())) dirty = true;
     },
     tick(nowMs: number): void {
       if (!open && returnAtMs !== null && Date.now() >= returnAtMs) {
