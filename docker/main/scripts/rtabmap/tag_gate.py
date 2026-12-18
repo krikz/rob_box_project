@@ -42,7 +42,10 @@
 на поворот робота по одометрии. Кадр, разошедшийся с опорой больше порога (3.5°), в rtabmap не идёт: это и
 перевёрнутые кадры, и кадры посреди перенастройки автофокуса, где ориентация метки гуляет на 3.5–5°. Опоры нет (первый
 показ метки, пропуск дольше ``POSE_ANCHOR_AGE_S``) — нужны два согласных кадра подряд. ``POSE_CONFIRM_FRAMES``
-согласных между собой кадров, несогласных с опорой, меняют опору: метку перевесили или соврала одометрия.
+согласных между собой кадров, несогласных с опорой, меняют опору: метку перевесили или соврала одометрия. Но только
+у робота, который с последнего принятого кадра повернулся: у стоящего (``POSE_STILL_RAD``) опора не меняется и не
+стареет до ``POSE_STILL_AGE_S`` — метка в кадре неподвижной камеры повернуться не может, а перевёрнутое решение
+держится сериями до 13 с (робот 18.12.2026, метка 21 в 1.29 м: дважды за день ложная опора и ложная поза).
 
 Позу метки обвязка берёт там же, где rtabmap: в ``/tf``, по кадру ``семейство:номер`` и штампу снимка. Детектор
 шлёт обнаружения раньше TF того же кадра, поэтому сообщение ждёт свою позу и курс робота на момент снимка — не
@@ -103,10 +106,21 @@ POSE_BLEND = 0.25
 #: Первый кадр после перезапуска камеры 14.12.2026 был перевёрнут — он и дал скачок.
 POSE_FIRST_FRAMES = 2
 #: Сколько согласных между собой кадров подряд, несогласных с опорой, меняют опору. Секунда при пяти кадрах
-#: в секунду: одно обновление узла rtabmap без метки. Перевёрнутых кадров подряд на роботе было не больше двух.
+#: в секунду: одно обновление узла rtabmap без метки. Только у робота, который с последнего принятого кадра
+#: повернулся (``POSE_STILL_RAD``): у стоящего перевёрнутое решение держится и по 13 с подряд (робот 18.12.2026).
 POSE_CONFIRM_FRAMES = 5
 #: Опора старше этого забывается.
 POSE_ANCHOR_AGE_S = 10.0
+#: Робот по одометрии с последнего принятого кадра метки повернулся не больше чем на столько — стоит: метка в кадре
+#: камеры повернуться не могла (её ориентацию в кадре меняет только поворот камеры, сдвиг — нет). Тогда опора не
+#: меняется по серии несогласных кадров и не стареет за ``POSE_ANCHOR_AGE_S``. Живой робот 18.12.2026, на кирпичах,
+#: метка 21 в 1.29 м: перевёрнутое решение (на 65–82° в стороне) приходило сериями до 13 с, дважды за день пять
+#: кадров подряд сменили опору (10:03:28Z и 16:17:37Z) — rtabmap повернул позу вокруг метки на 1.7–1.8 м и 72–78°
+#: и в ложной позе отвергал привязку раз в секунду (связь «метка — узел» расходилась на 13 см при σ 1 см).
+POSE_STILL_RAD = math.radians(2.0)
+#: Потолок для стоящего робота: столько секунд без единого принятого кадра — и опора всё же забывается (робота
+#: переставили руками, метку перевесили). Перевёрнутое решение на роботе дольше 13 с подряд не держалось.
+POSE_STILL_AGE_S = 120.0
 #: Сколько сообщение детектора ждёт позу метки из /tf и курс робота на момент снимка. Не меньше срока, который
 #: узел rtabmap сам ждёт эту позу (``wait_for_transform:=0.5`` в команде сервиса): кадр, отпущенный без проверки
 #: раньше, узел ещё мог бы дождаться в TF — и взять перевёрнутым.
@@ -356,12 +370,16 @@ class PoseCheck:
         first: int = POSE_FIRST_FRAMES,
         confirm: int = POSE_CONFIRM_FRAMES,
         anchor_age_s: float = POSE_ANCHOR_AGE_S,
+        still_rad: float = POSE_STILL_RAD,
+        still_age_s: float = POSE_STILL_AGE_S,
     ) -> None:
         self._limit_rad = limit_rad
         self._blend = blend
         self._first = first
         self._confirm = confirm
         self._anchor_age_s = anchor_age_s
+        self._still_rad = still_rad
+        self._still_age_s = still_age_s
         self._anchors: Dict[str, _Seen] = {}
         self._streaks: Dict[str, List[_Seen]] = {}
         #: Счётчики для журнала: кадров проверено, не пущено как перевёрнутые, придержано без опоры.
@@ -419,10 +437,15 @@ class PoseCheck:
             return Verdict(True, "unknown")
         seen = _Seen(unit, yaw, stamp_s)
         anchor = self._anchors.get(key)
-        if anchor is not None and not 0.0 <= stamp_s - anchor.stamp <= self._anchor_age_s:
+        # Стоящий робот (курс с последнего принятого кадра почти тот же) видеть метку повернувшейся не может:
+        # его опора не стареет за обычный срок и не сменяется серией несогласных кадров (POSE_STILL_RAD).
+        still = anchor is not None and abs(angle_between(anchor.yaw, yaw)) <= self._still_rad
+        age_limit_s = self._still_age_s if still else self._anchor_age_s
+        if anchor is not None and not 0.0 <= stamp_s - anchor.stamp <= age_limit_s:
             # Опора устарела — или часы пошли назад (перезапуск сима).
             self.forget(key)
             anchor = None
+            still = False
         extra = 0.0
         if anchor is not None:
             extra = self._extra_turn(anchor, unit, yaw, camera)
@@ -438,8 +461,9 @@ class PoseCheck:
             and 0.0 <= stamp_s - streak[-1].stamp <= self._anchor_age_s
             and self._extra_turn(streak[-1], unit, yaw, camera) <= self._limit_rad
         )
-        streak = streak + [seen] if agrees else [seen]
-        if len(streak) >= (self._confirm if anchor is not None else self._first):
+        streak = (streak + [seen])[-max(self._confirm, self._first):] if agrees else [seen]
+        needed = self._first if anchor is None else self._confirm
+        if len(streak) >= needed and not still:
             self._anchors[key] = seen
             self._streaks.pop(key, None)
             return Verdict(True, "anchored", extra)
