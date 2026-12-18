@@ -454,10 +454,12 @@ class ApproachPersonTool(MCPTool):
         target: str,
         stop_m: float,
         extra: Optional[Dict[str, Any]] = None,
+        timeout: float = APPROACH_TRIP_TIMEOUT_S,
     ) -> MCPToolResult:
         """Подъезд к увиденному: точка человека на карте → цель (проверка планировщиком) → поездка.
 
-        ``extra`` - поля данных поверх полей подъезда (``find_person``: где нашёл, сколько мест объехал).
+        ``extra`` - поля данных поверх полей подъезда (``find_person``: где нашёл, сколько мест объехал); ``timeout`` -
+        срок поездки (у ``find_person`` дольше: поиск - поздний итог, потолок класса движения на него не действует).
         """
         located = self._locate(sighting, target, sightings)
         if isinstance(located, MCPToolResult):
@@ -479,7 +481,7 @@ class ApproachPersonTool(MCPTool):
             **choice,
             **(extra or {}),
         }
-        return self._drive(plan, pose.frame_id, target, fields)
+        return self._drive(plan, pose.frame_id, target, fields, timeout)
 
     def _choose(self, options: Sequence[ap.ApproachPlan], robot: ap.Vec2, frame_id: str, target: str):
         """``(план, поля данных)``: первый план, до цели которого планировщик Nav2 строит путь без объезда
@@ -591,7 +593,8 @@ class ApproachPersonTool(MCPTool):
             return None, f"нет лучей лидара на {math.degrees(bearing.angle):.0f}°"
         return ap.point_on_bearing(bearing, distance), ""
 
-    def _drive(self, plan: ap.ApproachPlan, frame_id: str, target: str, fields: Dict[str, Any]) -> MCPToolResult:
+    def _drive(self, plan: ap.ApproachPlan, frame_id: str, target: str, fields: Dict[str, Any],
+               timeout: float = APPROACH_TRIP_TIMEOUT_S) -> MCPToolResult:
         """Цель Nav2 по плану - тем же путём, что поездка по координатам."""
         self.log_info(
             f"🧍 {target}: {plan.distance_m:.2f} м, {'поворот' if plan.turn_only else f'еду {plan.travel_m:.2f} м'}"
@@ -604,7 +607,7 @@ class ApproachPersonTool(MCPTool):
             plan.goal[1],
             plan.heading,
             frame_id=frame_id,
-            timeout=APPROACH_TRIP_TIMEOUT_S,
+            timeout=timeout,
             halt=self.controller_halt,
             localization=self.localization_watch,
             watch=getattr(self, "goal_watch", None),

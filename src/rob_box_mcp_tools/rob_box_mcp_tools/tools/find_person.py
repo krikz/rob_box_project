@@ -33,10 +33,18 @@ from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from ..core import approach as ap
 from ..core import find_person as fp
 from ..core import sightings as sg
-from ..core.action_outcome import NAV_ABORTED, NAV_REJECTED, NAV_TIMEOUT, trip_ceiling_s
+from ..core.action_outcome import NAV_ABORTED, NAV_REJECTED, NAV_SUCCEEDED, NAV_TIMEOUT, trip_ceiling_s
 from ..sightings_store import SightingsStore
 from . import approach as approach_tools
-from .approach import APPROACH_UNKNOWN_NAME, APPROACH_VISION_SILENT, LOOK_S, PERSON_WORD, _failure
+from .approach import (
+    APPROACH_NO_RANGE,
+    APPROACH_TRIP_TIMEOUT_S,
+    APPROACH_UNKNOWN_NAME,
+    APPROACH_VISION_SILENT,
+    LOOK_S,
+    PERSON_WORD,
+    _failure,
+)
 from .navigation import _lock_refusal, _pose_failure, _send_nav_goal, _with_target
 
 FIND_TOOL = "find_person"
@@ -49,6 +57,15 @@ FIND_BUDGET_S = 480.0
 MIN_TRIP_BUDGET_S = 20.0
 #: Поворот на месте для второго взгляда, с.
 TURN_TIMEOUT_S = 20.0
+#: Срок подъезда к найденному, с: дольше, чем у ``approach_person`` (60 с под потолок класса движения ядра 120 с) -
+#: поиск в ``kn.LATE_SPOKEN_TOOLS``, его итог ждут дольше. Стенд 18.12 00:34Z: Максим найден в 5 м, путь 5,3 м, на
+#: темпе стенда 0,09 м/с подъезд вышел за 60 с.
+FOUND_APPROACH_TIMEOUT_S = 120.0
+#: Исходы подъезда к найденному на месте из журнала, после которых итог всё равно «нашёл» (успех с ``approached``
+#: ``False`` и видом исхода в ``approach_outcome``): человек ушёл, путь занят, срок вышел, дальность не измерить.
+#: Стоп, руль, карта - неуспех, как раньше. Найденный сразу в кадре (``here``) - как раньше: фраза ядра для него -
+#: «Подъехал…».
+FOUND_NOT_REACHED_OUTCOMES: Tuple[str, ...] = (NAV_TIMEOUT, NAV_ABORTED, NAV_REJECTED, APPROACH_NO_RANGE)
 
 # Виды исхода (поле ``outcome``) и поля данных - контракт с ядром диалога: фразы исхода строит ядро по ним
 # (``kn.FIND_TOOL_PHRASES``, rob_box_dialog_core 0.7.130), значения берутся оттуда.
@@ -68,6 +85,7 @@ JOURNAL_ERROR = kn.FIND_JOURNAL_ERROR
 FIND_FIELDS: Tuple[str, ...] = (
     FOUND_AT_FIELD, JOURNAL_FIELD, "places_known", "places_checked", "searched_s", "place",
     "last_seen_t", "last_seen_ago_s", "last_seen_words", "last_seen_point", "last_seen_place", "last_seen_place_m",
+    "approached", "approach_outcome",
 )
 #: Исходы поездки к месту, после которых ищем дальше: место не достать или не доехали в срок (цель снята, контроллер
 #: погашен - робот стоит). Стенд 17.12 22:59Z: подъезд к далёкому незнакомцу вышел за срок 125 с, и весь поиск
@@ -97,6 +115,26 @@ def _find_failure(kind: str, target: str, fields: Dict[str, Any]) -> MCPToolResu
             hint += f" у точки «{fields['last_seen_place']}»"
     data = {kn.NAV_OUTCOME_FIELD: kind, "reason": kind, kn.NAV_TARGET_FIELD: target, **fields}
     return MCPToolResult(success=False, error=error, message=hint, data=data)
+
+
+def found_result(result: MCPToolResult, target: str, found_at: str) -> MCPToolResult:
+    """Итог поиска после подъезда к найденному: доехал - успех с ``approached=True``; на месте из журнала подъезд не
+    дошёл (:data:`FOUND_NOT_REACHED_OUTCOMES`) - всё равно «нашёл»: успех с ``approached=False`` и исходом подъезда
+    в ``approach_outcome`` (стенд 18.12 00:35Z: Максим найден, подъезд вышел за срок - ядро сказало «Не доехал — время
+    вышло» вместо «Нашёл: Максим»). Остальное - как вернул подъезд."""
+    data = dict(result.data or {})
+    if result.success:
+        data["approached"] = True
+        result.data = data
+        return result
+    outcome = data.get(kn.NAV_OUTCOME_FIELD)
+    if found_at != FOUND_PLACE or outcome not in FOUND_NOT_REACHED_OUTCOMES:
+        return result
+    name = data.get(kn.APPROACH_NAME_FIELD) or target
+    data.update({"approached": False, "approach_outcome": outcome, kn.NAV_OUTCOME_FIELD: NAV_SUCCEEDED})
+    return MCPToolResult(
+        success=True, message=f"Нашёл: {name}, но подъехать не вышло ({outcome}) - мог уйти", data=data,
+    )
 
 
 @dataclass
@@ -287,7 +325,11 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         if goal is not None:
             extra["place"] = goal.place.as_dict()
         self.log_info(f"👀 {search.target}: вижу ({found_at}, мест объехал {search.places_checked}) - подъезжаю")
-        return self._approach_seen(sighting, search.person_name, sightings, search.target, search.stop_m, extra)
+        timeout = max(APPROACH_TRIP_TIMEOUT_S, min(FOUND_APPROACH_TIMEOUT_S, search.remaining()))
+        result = self._approach_seen(
+            sighting, search.person_name, sightings, search.target, search.stop_m, extra, timeout=timeout,
+        )
+        return found_result(result, search.target, found_at)
 
     # ---------------------------------------------------------------- журнал встреч
 
