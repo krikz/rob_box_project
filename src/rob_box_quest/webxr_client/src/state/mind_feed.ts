@@ -260,6 +260,20 @@ export function formatDuration(ms: number): string {
   return `${(Math.max(0, ms) / 1000).toFixed(1).replace(".", ",")} с`;
 }
 
+const NBSP = "\u00a0";
+
+/**
+ * Неразрывные пробелы в числах с единицей и в «·» перед числом: «Сергеевич · 4 с», «2 мин 05 с», «4,2 м».
+ * Перенос строки (wrapText) не отрывает «с» от числа и счётчик — от слова перед ним; счётчик тикает, а строка
+ * не перескакивает обрывком единицы на новую.
+ */
+export function bindUnits(line: string): string {
+  return line
+    .replace(/ · (?=\d)/g, `${NBSP}·${NBSP}`)
+    .replace(/(\d) (?=(?:мин|мс|с|м)(?![\p{L}\d]))/gu, `$1${NBSP}`)
+    .replace(/мин (?=\d)/g, `мин${NBSP}`);
+}
+
 interface TurnState {
   id: string;
   agent: string;
@@ -773,7 +787,7 @@ export class MindFeed {
       // Удача — галочкой, без слова; отказ, ошибка и вытесненный — словом.
       const outcome = run.status === "ok" ? "✓" : `✗ ${word(ACTION_WORDS, run.status)}:`;
       // Без «start» начало неизвестно — длительность не выдумываем.
-      lines.push(run.started ? `${outcome} ${run.tool} · ${formatDuration(run.endedAtMs - run.startedAtMs)}` : `${outcome} ${run.tool}`);
+      lines.push(run.started ? `${outcome} ${named(run)} · ${formatDuration(run.endedAtMs - run.startedAtMs)}` : `${outcome} ${named(run)}`);
     }
     return lines.length > 0 ? lines.slice(0, RUNNING_LINES) : [MIND_DASH];
   }
@@ -807,7 +821,7 @@ export class MindFeed {
   }
 }
 
-/** Тул строкой «ИСПОЛНЯЕТСЯ»: у тула встречи — с именем человека («find_person: Пётр Сергеевич»). */
+/** Тул строкой «ИСПОЛНЯЕТСЯ», идущий и законченный: у тула встречи — с именем человека («find_person: Пётр Сергеевич»). */
 function named(item: { tool: string; label: string }): string {
   return item.label ? `${item.tool}: ${item.label}` : item.tool;
 }
@@ -954,7 +968,8 @@ export function wrapText(text: string, maxWidth: number, maxLines: number, measu
   const all: string[] = [];
   for (const paragraph of text.split("\n")) {
     let line = "";
-    for (const piece of paragraph.split(/\s+/).filter(Boolean)) {
+    // Неразрывный пробел (bindUnits) переносом не рвётся.
+    for (const piece of paragraph.split(/[^\S\u00a0]+/).filter(Boolean)) {
       const candidate = line ? `${line} ${piece}` : piece;
       if (measure(candidate) <= maxWidth) {
         line = candidate;
