@@ -395,6 +395,48 @@ def test_unnamed_face_by_its_epithet_in_another_case(approach):
 
 
 @pytest.mark.unit
+def test_name_is_found_beyond_the_first_page_of_people(approach):
+    """Список лиц - страницами по 30 (``all@30``…): давно не встречавшийся знакомый - не в первой странице."""
+    strangers = [{"id": f"{index:08x}", "name": None} for index in range(30)]
+    old_friend = {"id": "feedbeef", "name": "Шифу"}
+    pages = {"all": strangers, "all@30": [old_friend]}
+    asked = []
+
+    def call(op, flt, person_id, name):
+        asked.append(flt)
+        return True, "", {"people": pages.get(flt, []), "total": 31}
+
+    shifu = _sighting(class_name="face", candidate_id="feedbeef0000", base=(2.2, 0.0, 1.6))
+    tool = _tool(approach.approach, _Sensors([shifu]), people=call)
+    res = tool.execute(name="Шифу")
+    assert res.success is True and res.data["name"] == "Шифу" and asked == ["all", "all@30"]
+
+
+@pytest.mark.unit
+def test_people_pages_stop_at_total_and_survive_a_later_failure(approach):
+    calls = []
+
+    def call(op, flt, person_id, name):
+        calls.append(flt)
+        if flt == "all":
+            return True, "", {"people": [{"id": "abcd1234", "name": "Маша"}], "total": 1}
+        return False, "owner_unavailable", None
+
+    ok, reason, rows = approach.approach.all_people(call)
+    assert ok and rows == [{"id": "abcd1234", "name": "Маша"}] and calls == ["all"], "одна страница - один запрос"
+
+    def flaky(op, flt, person_id, name):
+        if flt == "all":
+            return True, "", {"people": [{"id": f"{i:08x}"} for i in range(30)], "total": 90}
+        return False, "owner_unavailable", None
+
+    ok, reason, rows = approach.approach.all_people(flaky)
+    assert ok and len(rows) == 30, "вторая страница не пришла - ищем в первой"
+    ok, reason, rows = approach.approach.all_people(lambda *args: (False, "owner_unavailable", None))
+    assert not ok and reason == "owner_unavailable" and rows == []
+
+
+@pytest.mark.unit
 def test_unknown_name_is_refused_before_looking(approach):
     sensors = _Sensors([_sighting(base=(2.0, 0.0, 0.5))])
     tool = _tool(approach.approach, sensors)
