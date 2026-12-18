@@ -65,6 +65,14 @@ CRITICAL_DEMOTED_TO_WARNING = [
     # Main Pi таких строк две, обе в эту выкатку (proximity-guard и rtabmap). Узко: только это сообщение
     # слоя rmw; остальные ошибки rmw_zenoh_cpp остаются critical.
     r"\[rmw_zenoh_cpp\]: SubscriberCallback triggered over \S+",
+    # Выкатка №79 (run 50351263623, 18.12.2026): rtabmap уровнем WARN раз в секунду отвергал замыкание на метку
+    # («Rejecting localization (5430 <-> -21) … wrong loop closure … abs error=0.133272 m»). Слово «error» в тексте
+    # делало строку critical: выкатка краснела и заводила карточку #6247, хотя rtabmap она не пересоздавала. Робот в
+    # ложной позе — дело заслонки меток (docker/main/scripts/rtabmap/tag_gate.py) и сторожа здоровья, не гейта выкатки
+    # (решение хозяина навигации, 18.12.2026). Узко: только эта строка Rtabmap.cpp::process(); ERROR и FATAL rtabmap
+    # остаются critical.
+    r"Rtabmap\.cpp:\d+::process\(\) Rejecting localization \(\d+ <-> -?\d+\) in this iteration because a wrong loop "
+    r"closure has been detected after graph optimization",
 ]
 
 # Окно «proximity_guard стартовал слепым»: нода при старте первым тиком пишет ERROR «нет свежих
