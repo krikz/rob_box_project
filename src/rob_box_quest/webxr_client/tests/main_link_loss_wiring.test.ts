@@ -212,13 +212,15 @@ describe("main.ts: the page journal reaches the server (issue #5672, part 2)", (
 });
 
 describe("main.ts: оператор не смотрит — потоки сняты (issue #5718)", () => {
-  it("признаки берутся из сеанса XR и вкладки; сверка идёт по событию и раз в секунду", () => {
+  it("признаки берутся из сеанса XR, вкладки и простоя плоской страницы (#6221); сверка — по событию и раз в секунду", () => {
     const sync = bracedBlock(source, /const syncPresence = \(\): void => \{/);
     expect(sync).toContain('documentHidden: document.visibilityState === "hidden"');
     expect(sync).toContain("xr: xrVisibility");
+    expect(sync).toContain("flatIdle: !opts.desk && flatActivity.update(");
     expect(sync).toContain("if (standby === subs.isStandby()) return;");
     expect(sync).toContain("subs.setStandby(standby);");
-    expect(sync).toMatch(/journal\.note\(standby \? "ожидание: [^"]+" : "оператор вернулся[^"]+"\)/);
+    // Строка ожидания называет причину (standbyNote, viewer_presence.test.ts).
+    expect(sync).toMatch(/journal\.note\(standby \? standbyNote\(signals\) : "оператор вернулся[^"]+"\)/);
 
     expect(source).toContain('document.addEventListener("visibilitychange", syncPresence);');
     expect(source).toContain('document.removeEventListener("visibilitychange", syncPresence);');

@@ -1,4 +1,5 @@
-// Шлем в ожидании отпускает связь с консолью: проводка main.ts (issue #6221).
+// Шлем в ожидании отпускает связь с консолью: проводка main.ts (issue #6221). Плоская страница, которую давно не
+// трогали, — тоже ожидание: браузер Quest не прячет её, когда шлем засыпает (правило — viewer_presence.test.ts).
 //
 // main.ts — один bootstrap() без обвязки для запуска в тесте (приём main_stale_reload_wiring.test.ts): тест читает
 // исходник. Само правило — connection_park.test.ts (Connection.park/resume, StandbyParking), сверка сборки без
@@ -70,5 +71,32 @@ describe("main.ts: отпущенная связь — не разрыв", () =>
     expect(at).toBeGreaterThanOrEqual(0);
     expect(onError.slice(at + 1, at + 3)).toEqual(["journal.note(message);", "return;"]);
     expect(at).toBeLessThan(onError.indexOf('if (code === "RECONNECT") {'));
+  });
+});
+
+describe("main.ts: плоскую страницу давно не трогали — тоже ожидание (#6221)", () => {
+  const presence = codeLines(bracedBlock(source, /const syncPresence = \(\): void => \{/));
+
+  it("простой плоской страницы — признак присутствия; у пульта его нет; сцена XR и взвод стика — оператор здесь", () => {
+    expect(presence).toContain("flatIdle: !opts.desk && flatActivity.update({ xr: xrVisibility, armed }, nowMs)");
+    expect(presence).toContain("const standby = presence.update(signals, nowMs);");
+  });
+
+  it("строка журнала называет причину ожидания", () => {
+    expect(presence).toContain('journal.note(standby ? standbyNote(signals) : "оператор вернулся — потоки возвращены");');
+  });
+
+  it("указка и клавиши: касание, а в ожидании — сверка сразу; слушатели снимаются вместе со страницей", () => {
+    expect(codeLines(bracedBlock(source, /const onOperatorInput = \(\): void => \{/))).toEqual([
+      "flatActivity.touch(Date.now());",
+      "if (subs.isStandby()) syncPresence();"
+    ]);
+    const code = source.split("\n").map((line) => line.trim());
+    expect(code).toContain(
+      "for (const type of OPERATOR_INPUT_EVENTS) window.addEventListener(type, onOperatorInput, { capture: true, passive: true });"
+    );
+    expect(code).toContain(
+      "for (const type of OPERATOR_INPUT_EVENTS) window.removeEventListener(type, onOperatorInput, { capture: true });"
+    );
   });
 });
