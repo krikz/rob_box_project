@@ -26,6 +26,7 @@ from rob_box_dialog.deadline import TurnDeadline
 from rob_box_dialog.owners import OWNERS
 from rob_box_dialog.session import Session
 from rob_box_dialog.turn import Answer, _Turn, mark_reply, settle, slice_text
+from rob_box_dialog_host.command_bridge import for_turn
 from stop_stand import Ports, engine_for, trip  # noqa: E402
 
 FIND = kn.FIND_TOOL
@@ -73,6 +74,22 @@ def test_the_answer_sees_the_search_by_the_words_of_the_question_and_the_trip_is
     assert kn.TRIP_OFFER_TOOL in ports.asked[1][1], "и поездку предложением - до санузла"
     assert ("say", QUESTION) in ports.log and not [row for row in ports.log if row[0] == "go"], \
         "глагола езды не было ни в просьбе, ни в ответе - сначала «Поехать: …?»"
+
+
+def test_a_question_that_reached_the_turn_as_bare_speech_keeps_the_words_too():
+    """Живой путь: вопрос ``ask`` без лица мост отдаёт ходу голой речью (``command_bridge.for_turn``) - ``Command.ask``
+    в ходе нет, и 0.7.141 его не видел (на стенде 02:56Z вопрос дошёл только потому, что модель дала и лицо)."""
+    asked = for_turn(parse({"ask": {"expects": "name", "text": "А как зовут начальника, которому доложить?"}}))
+    assert asked.ask is None and asked.speech.endswith("?")
+    ports = Ports([Answer(asked, "stub"), errand()])
+    run_turns(ports, HEARD, ANSWER)
+    assert FIND in ports.asked[1][1]
+
+
+def test_a_question_in_the_speech_keeps_the_words_too():
+    ports = Ports([Answer(parse({"speech": "Доложу. А кто у вас начальник?"}), "stub"), errand()])
+    run_turns(ports, HEARD, ANSWER)
+    assert FIND in ports.asked[1][1]
 
 
 def test_without_a_question_the_next_turn_has_only_its_own_words():
