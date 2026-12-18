@@ -472,6 +472,7 @@ class ApproachPersonTool(MCPTool):
             return _with_target(located, target, **(extra or {}))
         pose, person, source = located
         robot = (pose.x, pose.y)
+        stop_m, view = self._stop_for_view(sighting, pose, person, stop_m, target)
         options = ap.approach_options(robot, pose.theta or 0.0, person, stop_m)
         plan, choice = self._choose(options, robot, pose.frame_id, target)
         fields = {
@@ -482,12 +483,38 @@ class ApproachPersonTool(MCPTool):
             "person": {"x": round(person[0], 3), "y": round(person[1], 3), "frame_id": pose.frame_id},
             "distance_before_m": round(plan.distance_m, 3),
             "travel_m": round(plan.travel_m, 3),
-            "stop_distance_m": stop_m,
+            "stop_distance_m": round(stop_m, 2),
             kn.APPROACH_TURN_ONLY_FIELD: plan.turn_only,
+            **view,
             **choice,
             **(extra or {}),
         }
         return self._drive(plan, pose.frame_id, target, fields, timeout)
+
+    def _stop_for_view(
+        self, sighting: ap.Sighting, pose: MapPose, person: ap.Vec2, stop_m: float, target: str
+    ) -> Tuple[float, Dict[str, Any]]:
+        """``(дистанция остановки, поля данных)``: не ближе той, где лицо (верх бокса) ещё в кадре (#6151).
+
+        Запись шлема 18.12.2026: ``find_person`` встал в 1,2 м от стоящего Петра Сергеевича, и лицо ушло выше кадра -
+        ни узнавания, ни карточки на мостике. Ограничение дальше ``stop_m`` - остановка на нём, но не дальше
+        :data:`core.approach.STOP_DISTANCE_MAX_M`. Нет ``camera_info`` или TF камеры - ``stop_m`` как есть.
+        """
+        camera = self._sensors.camera(CAMERA_INFO_WAIT_S)
+        frames = self._sensors.transforms(BASE_FRAME, (sighting.frame_id,)) if camera is not None else {}
+        transform = frames.get(sighting.frame_id)
+        if camera is None or transform is None:
+            return stop_m, {"view_check": "unavailable"}
+        person_base = ap.map_to_base(person, (pose.x, pose.y), pose.theta or 0.0)
+        need = ap.stop_for_view(sighting, camera, transform, person_base)
+        if need is None:
+            return stop_m, {}
+        fields: Dict[str, Any] = {"stop_for_view_m": round(need, 2)}
+        if need <= stop_m:
+            return stop_m, fields
+        used = min(ap.STOP_DISTANCE_MAX_M, need)
+        self.log_info(f"🙂 {target}: лицо в кадре только с {need:.2f} м - встану в {used:.2f} м, а не в {stop_m:.2f} м")
+        return used, {**fields, "stop_requested_m": stop_m}
 
     def _choose(self, options: Sequence[ap.ApproachPlan], robot: ap.Vec2, frame_id: str, target: str):
         """``(план, поля данных)``: первый план, до цели которого планировщик Nav2 строит путь без объезда
