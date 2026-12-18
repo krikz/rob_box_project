@@ -242,6 +242,6 @@ class ObserveTool(MCPTool):
         message = f"{hint}: {evidence}" if evidence else hint
         watched = data.get("person_name") or data.get("person_epithet")
         if watched:
-            message += f". Наблюдал за: {watched}"
+            message = f"{message.rstrip('. ')}. Наблюдал за: {watched}"
         self.log_info(f"👁 итог: {answer} ({payload.get('at_s')} с) «{evidence}»")
         return MCPToolResult(success=True, message=message, data=data)
