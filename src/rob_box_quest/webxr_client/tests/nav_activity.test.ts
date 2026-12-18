@@ -157,6 +157,37 @@ describe("MindFeed: поездка — первой строкой «ИСПОЛ�
     expect(feed.view(1_000).running).toEqual(["▶ шаг 1 из 2: едет → Санузел · 4,2 м · 35 с · выручался ×2"]);
   });
 
+  it("путь ещё не пришёл (имени точки нет), шаг начат поездкой к точке — сразу одна строка с точкой шага", () => {
+    const feed = new MindFeed();
+    feed.apply(plan(["столовая", "аудитория 101"]), 1_000);
+    feed.apply(
+      {
+        seq: 2,
+        agent: "personality",
+        turn: "r1",
+        kind: "action",
+        text: "",
+        t: 1,
+        data: { tool: "navigate_to_waypoint", status: "start", cls: "action.motion" }
+      },
+      1_000
+    );
+    feed.applyNavActivity(parseNavActivity({ ...RIDE, target: null, age_s: 1 })!, 1_000);
+    expect(feed.view(1_000).running).toEqual(["▶ шаг 1 из 2: едет → столовая · 4,2 м · 1 с"]);
+    // Nav2 назвал точку — та же строка.
+    feed.applyNavActivity(parseNavActivity({ ...RIDE, target: "столовая", age_s: 3 })!, 3_000);
+    expect(feed.view(3_000).running).toEqual(["▶ шаг 1 из 2: едет → столовая · 4,2 м · 3 с"]);
+  });
+
+  it("имени точки нет и шаг не начат поездкой (ядро до 0.7.156) — две строки, как было", () => {
+    const feed = new MindFeed();
+    feed.apply(plan(["столовая"]), 1_000);
+    feed.applyNavActivity(parseNavActivity({ ...RIDE, target: null })!, 1_000);
+    const lines = feed.view(1_000).running;
+    expect(lines[0]).toBe("▶ едет к точке на карте · 4,2 м · 35 с · от диалога");
+    expect(lines[1]).toMatch(/^▶ шаг 1 из 1: столовая/);
+  });
+
   it("не в точку шага или цель с пульта — две строки, как было", () => {
     const meeting = new MindFeed();
     meeting.apply(plan(["Пётр Сергеевич"]), 1_000);

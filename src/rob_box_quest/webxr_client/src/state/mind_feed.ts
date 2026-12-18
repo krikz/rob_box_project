@@ -202,9 +202,20 @@ interface RunningStep {
   line: string;
   place: string | null;
   position: string;
+  /** Шаг начат поездкой к точке (его тул — `navigate_to_waypoint`, ещё идёт). */
+  drive: boolean;
 }
+/** Тул поездки к точке реестра по имени: подпись его шага у ядра — имя этой точки. */
+const WAYPOINT_TOOL = "navigate_to_waypoint";
 /** Одна ли это точка: подпись шага у ядра и имя точки реестра у консоли — без учёта регистра и краевых пробелов. */
 const samePlace = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+/**
+ * Поездка Nav2 — это шаг вереницы: везёт в точку шага, а пока имени точки у конца пути нет (путь ещё не пришёл) — шаг
+ * начат поездкой к точке (стенд HIL 18.12.2026: первые ~2 с каждой поездки — две строки, «едет к точке на карте» и
+ * «шаг 1 из 3: столовая», потом одна).
+ */
+const stepDrives = (step: RunningStep, target: string | null): boolean =>
+  step.place !== null && (target !== null ? samePlace(step.place, target) : step.drive);
 const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 
 /** Событие `mind_event` (или элемент снимка) → MindEvent; чужое/битое → null. */
@@ -816,7 +827,8 @@ export class MindFeed {
       const label = run?.label ? named(run) : place ?? `шаг ${index + 1}`;
       const since = Number.isFinite(chain.stepSinceMs) ? ` · ${formatSeconds(nowMs - chain.stepSinceMs)}` : "";
       const position = `шаг ${index + 1} из ${chain.steps.length}`;
-      steps.push({ line: `▶ ${position}: ${label}${since}`, place, position });
+      const drive = run !== null && run.status === null && run.tool === WAYPOINT_TOOL;
+      steps.push({ line: `▶ ${position}: ${label}${since}`, place, position, drive });
     }
     // Куда робот едет на самом деле — первой строкой, кто бы ни дал цель (замечание владельца 18.12). Едет в точку
     // идущего шага — одна строка «▶ шаг 1 из 2: едет → санузел · 1,8 м · 3 мин 13 с» вместо двух (стенд HIL 18.12.2026:
@@ -825,10 +837,12 @@ export class MindFeed {
     const nav = this.nav;
     if (nav !== null && nowMs - nav.atMs <= NAV_ACTIVITY_STALE_MS) {
       const ageMs = nav.activity.ageS * 1000 + (nowMs - nav.atMs);
-      const target = nav.activity.fromConsole ? null : nav.activity.target;
-      const same = target === null ? -1 : steps.findIndex((step) => step.place !== null && samePlace(step.place, target));
-      const who = same >= 0 ? "" : this.navSource(nav.activity, ageMs);
-      const line = navActivityLine(nav.activity, formatSeconds(ageMs), who);
+      const activity = nav.activity;
+      const same = activity.fromConsole ? -1 : steps.findIndex((step) => stepDrives(step, activity.target));
+      // Имени точки у конца пути ещё нет — пишем точку шага: туда и едет (через пару секунд Nav2 назовёт её сам).
+      const shown = same >= 0 && activity.target === null ? { ...activity, target: steps[same].place } : activity;
+      const who = same >= 0 ? "" : this.navSource(activity, ageMs);
+      const line = navActivityLine(shown, formatSeconds(ageMs), who);
       if (line !== null && same >= 0) {
         lines.push(line.replace(/^▶ /, `▶ ${steps[same].position}: `));
         steps.splice(same, 1);
