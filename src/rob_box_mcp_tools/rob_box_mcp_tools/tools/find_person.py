@@ -106,7 +106,7 @@ _JOURNAL_HINTS = {
 
 def planned_goal(check: Any, goal: fp.SearchGoal, pose: Any, frame_id: str,
                  log: Callable[[str], None]) -> Optional[fp.SearchGoal]:
-    """Цель поездки к месту: «перед местом» - первая из :func:`core.find_person.front_options`, до которой планировщик
+    """Цель поездки к месту: «перед лицом» - первая из :func:`core.find_person.front_options`, до которой планировщик
     Nav2 строит путь без объезда (:func:`core.approach.detour_ok`); ни одной - сразу запасная точка обзора
     (:func:`core.find_person.view_goal`, может быть ``None``), без минуты попыток Nav2 у занятой клетки (стенд
     18.12.2026, №81). Не «перед местом», проверки или позы нет, сервер планировщика молчит на первой цели - как есть.
@@ -117,7 +117,7 @@ def planned_goal(check: Any, goal: fp.SearchGoal, pose: Any, frame_id: str,
     robot = (pose.x, pose.y, pose.theta or 0.0)
     started = time.monotonic()
     with check.session() as ask:
-        for index, option in enumerate(fp.front_options(robot, goal)):
+        for index, option in enumerate(fp.front_options(goal)):
             if index and time.monotonic() - started > approach_tools.PLANNER_BUDGET_S:
                 break
             verdict = ask((option.x, option.y), option.yaw, frame_id)

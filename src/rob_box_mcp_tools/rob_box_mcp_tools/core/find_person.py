@@ -5,9 +5,9 @@
 :func:`rob_box_mcp_tools.core.sightings.places`. Здесь - что с ними делает тул ``find_person``:
 
 * :func:`search_goals` - места по убыванию вероятности → куда встать, чтобы посмотреть: точка обзора места (поза
-  робота на самой свежей встрече там, развёрнутая на место), если она не за местом; иначе - перед местом на прямой от
-  робота (не встать - :func:`here_goal`, осмотр с места остановки; точка обзора - запасная, :func:`view_goal`); без
-  точки обзора - на прямой к месту за ``stop_m`` до него;
+  робота на самой свежей встрече там, оттуда видно лицо): встать перед лицом за 2 м в её сторону (не встать -
+  :func:`here_goal`, осмотр с места остановки; точка обзора - запасная, :func:`view_goal`); без точки обзора - на
+  прямой к месту за ``stop_m`` до него;
 * :func:`glance_headings` - куда ещё повернуться на точке обзора, если в первом взгляде человека нет;
 * :func:`last_seen` - не нашёл: когда и где видел последний раз - словами (МСК) и ближайшей точкой реестра.
 """
@@ -38,12 +38,15 @@ PLACES_RANGE = (1, 5)
 
 VIEW_SOURCE_JOURNAL = "journal"
 VIEW_SOURCE_LINE = "line"
-#: Встать перед местом на прямой от робота: точка обзора лежит за местом (стенд 18.12.2026: из санузла к Петру
-#: Сергеевичу робот проехал мимо него в (0; 0), откуда видел его утром, и вернулся на 1,6 м; владелец: «робот же
-#: знает, где он был»). Точка обзора остаётся запасной (:func:`view_goal`).
+#: Встать перед человеком - со стороны лица: на прямой от места к точке обзора журнала (оттуда робот видел его лицо),
+#: за :data:`FRONT_STOP_M` от места, а не в самой точке обзора. Стенд 18.12.2026: из санузла к Петру Сергеевичу робот
+#: ехал в (0; 0), откуда видел его утром (владелец 16:08Z: «едет в холл, а потом к Сергеичу»). Подъезд со стороны робота
+#: (#6244, #6258, #6261) не помог: Пётр Сергеевич стоит лицом к холлу (сим: «начальник… лицом к роботу» на старте), и из
+#: (5,48; 0,69) и (4,82; 1,67) со стороны коридора робот видел затылок - лицо не узнал, ехал в точку обзора. Узнаёт
+#: робот по лицу, поэтому встаёт перед лицом. Точка обзора остаётся запасной (:func:`view_goal`).
 VIEW_SOURCE_FRONT = "front"
-#: Точка обзора «за местом»: от робота до неё дальше, чем до места, больше чем на столько, м.
-OVERSHOOT_MARGIN_M = 0.5
+#: Точка обзора не дальше ``FRONT_STOP_M`` + столько, м, от места - она сама и есть «перед лицом».
+FRONT_VIEW_SLACK_M = 0.5
 #: Перед местом встать за столько, м: лицо стоящего взрослого в кадре наклонной камеры (подъезд - за 1,75 м, #6215).
 FRONT_STOP_M = 2.0
 #: Перед местом не встать (цель на препятствии) - осмотреться с места остановки, если до места не дальше, м. Стенд
@@ -51,8 +54,8 @@ FRONT_STOP_M = 2.0
 #: Петра Сергеевича лицом к нему, а поехал в запасную точку обзора за ним.
 LOOK_FROM_HERE_M = 5.0
 VIEW_SOURCE_HERE = "here"
-#: Кандидаты «перед местом», если точка на прямой от робота занята: с поворотом вокруг места, рад, и дальше от места,
-#: м. Стенд 18.12.2026, №81: (4,87; 0,78) у украшения холла - Nav2 с самого старта не строил путь, «Goal failed»
+#: Кандидаты «перед лицом», если точка на прямой к точке обзора занята: с поворотом вокруг места, рад, и дальше от
+#: места, м. Стенд 18.12.2026, №81: (4,87; 0,78) у украшения холла - Nav2 с самого старта не строил путь, «Goal failed»
 #: через 52 с у санузла. Какой кандидат годится, решает планировщик Nav2 до поездки (как цель подъезда, #6053).
 FRONT_STOPS_M = (FRONT_STOP_M, 2.6, 3.2)
 FRONT_SWINGS_RAD = (0.0, 0.45, -0.45, 0.9, -0.9)
@@ -115,24 +118,30 @@ def line_view(robot: Pose2, place: Point2, stop_m: float = VIEW_STOP_M) -> Pose2
     return robot[0] + dx / distance * travel, robot[1] + dy / distance * travel, heading
 
 
-def overshoots(robot: Pose2, place: Point2, view: Pose2, margin_m: float = OVERSHOOT_MARGIN_M) -> bool:
-    """Точка обзора за местом: ехать к ней - проехать мимо человека и вернуться."""
-    to_view = math.hypot(view[0] - robot[0], view[1] - robot[1])
-    return to_view > math.hypot(place[0] - robot[0], place[1] - robot[1]) + margin_m
+def face_front(place: Point2, view: Pose2, stop_m: float = FRONT_STOP_M, swing: float = 0.0) -> Pose2:
+    """Точка за ``stop_m`` от места в сторону точки обзора ``view`` (с поворотом вокруг места на ``swing``), лицом к
+    месту."""
+    toward_face = math.atan2(view[1] - place[1], view[0] - place[0]) + swing
+    x, y = place[0] + stop_m * math.cos(toward_face), place[1] + stop_m * math.sin(toward_face)
+    return x, y, math.atan2(place[1] - y, place[0] - x)
 
 
 def search_goals(places: Sequence[Place], robot: Pose2, limit: int = DEFAULT_PLACES,
                  stop_m: float = VIEW_STOP_M) -> List[SearchGoal]:
     """Места (уже по убыванию вероятности) → цели осмотра, не больше ``limit``.
 
-    Точка обзора места из журнала (поза робота на свежей встрече) - если она не за местом; иначе встать перед местом
-    на прямой от робота (:data:`VIEW_SOURCE_FRONT`). Без точки обзора - на прямой к месту за ``stop_m``.
+    Есть точка обзора из журнала (поза робота на свежей встрече, оттуда видно лицо) - встать перед лицом за
+    :data:`FRONT_STOP_M` в её сторону (:data:`VIEW_SOURCE_FRONT`), а если она сама не дальше - в ней. Без точки обзора -
+    на прямой к месту за ``stop_m``.
     """
     goals: List[SearchGoal] = []
     for place in list(places)[:max(0, int(limit))]:
         point = (place.x, place.y)
-        if place.view is not None and overshoots(robot, point, place.view):
-            x, y, yaw = line_view(robot, point, FRONT_STOP_M)
+        far_view = place.view is not None and (
+            math.hypot(place.view[0] - place.x, place.view[1] - place.y) > FRONT_STOP_M + FRONT_VIEW_SLACK_M
+        )
+        if far_view:
+            x, y, yaw = face_front(point, place.view)
             goals.append(SearchGoal(x, y, yaw, place, VIEW_SOURCE_FRONT))
         elif place.view is not None:
             x, y, yaw = place.view
@@ -143,24 +152,22 @@ def search_goals(places: Sequence[Place], robot: Pose2, limit: int = DEFAULT_PLA
     return goals
 
 
-def front_options(robot: Pose2, goal: SearchGoal) -> List[SearchGoal]:
-    """Цели «перед местом» по порядку: на :data:`FRONT_STOP_M` - на прямой от робота, затем сбоку (поворот вокруг места
-    на :data:`FRONT_SWINGS_RAD`); потом так же дальше от места (:data:`FRONT_STOPS_M`). Каждая лицом к месту; первая -
-    та же точка, что у :func:`search_goals`.
+def front_options(goal: SearchGoal) -> List[SearchGoal]:
+    """Цели «перед лицом» по порядку: на :data:`FRONT_STOP_M` - на прямой к точке обзора, затем сбоку (поворот вокруг
+    места на :data:`FRONT_SWINGS_RAD`); потом так же дальше от места (:data:`FRONT_STOPS_M`). Каждая лицом к месту;
+    первая - та же точка, что у :func:`search_goals`. Без точки обзора у места - только ``goal``.
 
-    Сначала сбоку, а не дальше по той же прямой: если точка на прямой занята, препятствие стоит на прямой, и дальше по
-    ней оно заслонит человека. Стенд 18.12.2026, №83: (4,87; 0,78) занята украшением холла, робот встал в (5,48; 0,69)
-    за ним - Петра Сергеевича из-за украшения не увидел и поехал в точку обзора за ним.
+    Сначала сбоку, а не дальше по той же прямой: если точка на прямой занята, препятствие стоит на прямой и дальше по
+    ней заслонит человека (стенд 18.12.2026, №83).
     """
+    view = goal.place.view
+    if view is None:
+        return [goal]
     place = (goal.place.x, goal.place.y)
-    toward_robot = math.atan2(robot[1] - place[1], robot[0] - place[0])
-    options: List[SearchGoal] = []
-    for stop in FRONT_STOPS_M:
-        for swing in FRONT_SWINGS_RAD:
-            x = place[0] + stop * math.cos(toward_robot + swing)
-            y = place[1] + stop * math.sin(toward_robot + swing)
-            options.append(SearchGoal(x, y, math.atan2(place[1] - y, place[0] - x), goal.place, VIEW_SOURCE_FRONT))
-    return options
+    return [
+        SearchGoal(*face_front(place, view, stop, swing), goal.place, VIEW_SOURCE_FRONT)
+        for stop in FRONT_STOPS_M for swing in FRONT_SWINGS_RAD
+    ]
 
 
 def here_goal(pose: Any, goal: SearchGoal, reach_m: float = LOOK_FROM_HERE_M) -> Optional[SearchGoal]:
