@@ -586,8 +586,10 @@ def test_without_depth_direction_from_box_and_range_from_lidar(approach):
     _frame, x, y, yaw = _goal(tool)
     angle = math.radians(20.0)
     assert res.data["distance_before_m"] == pytest.approx(3.2, abs=0.06)
-    reach = res.data["distance_before_m"] - _AIM
-    assert (x, y) == pytest.approx((1.0 + reach * math.cos(angle), 2.0 + reach * math.sin(angle)), abs=0.01)
+    # Бокс в 400 px от строки 160 - верх на 1.07 м над камерой: остановка дальше 1.2 м, чтобы он остался в кадре (#6151).
+    assert res.data["stop_distance_m"] == pytest.approx(res.data["stop_for_view_m"]) and res.data["stop_distance_m"] > 1.2
+    reach = res.data["distance_before_m"] - (res.data["stop_distance_m"] - ap.ARRIVE_SLACK_M)
+    assert (x, y) == pytest.approx((1.0 + reach * math.cos(angle), 2.0 + reach * math.sin(angle)), abs=0.02)
     assert yaw == pytest.approx(angle, abs=0.02)
 
 
@@ -836,3 +838,122 @@ def test_constructor_wires_the_path_check(approach):
     node = MagicMock()
     tool = approach.approach.ApproachPersonTool(node)
     assert isinstance(tool._path_check, approach.approach.RosPathCheck)
+
+
+
+# ---------------------------------------------------------------- #6151: лицо в кадре по приезде
+
+#: Камера робота (``rob_box.xacro``): на базе в (-0.108, 0, 0.457) м, поднята на 15°; кадр 1280×720, фокус 1006 px.
+_ROBOT_CAMERA = ap.Intrinsics(fx=1006.0, fy=1006.0, cx=640.0, cy=360.0, width=1280, height=720)
+_TILT = math.radians(15.0)
+
+
+def _quat_mul(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return (
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    )
+
+
+def _tilted_camera(x=-0.108, z=0.457, tilt=_TILT):
+    """База ← оптический кадр камеры, поднятой на ``tilt`` (pitch в URDF - минус ``tilt``)."""
+    pitch = (0.0, math.sin(-tilt / 2.0), 0.0, math.cos(-tilt / 2.0))
+    return RigidTransform(translation=(x, 0.0, z), rotation=_quat_mul(pitch, _OPTICAL))
+
+
+def _row_for(rise_m, reach_m, camera=_ROBOT_CAMERA, tilt=_TILT):
+    """Строка кадра, в которой виден верх, поднятый на ``rise_m`` над камерой в ``reach_m`` по полу (столбец - центр)."""
+    return camera.cy - camera.fy * math.tan(math.atan2(rise_m, reach_m) - tilt)
+
+
+@pytest.mark.unit
+def test_standing_face_keeps_the_robot_farther_than_1_2_m():
+    """Запись шлема 18.12: Пётр Сергеевич стоит в 3.11 м, верх лица на 1.71 м от пола (1.14 м над камерой).
+
+    Верх кадра по центру - 15° + 19.7° = 34.7° над горизонтом, с запасом 3° - 31.7°: верх лица остаётся в кадре, пока
+    камера не ближе 1.14 / tan 31.7° = 1.85 м; центр базы - на 0.108 м ближе камеры.
+    """
+    camera_in_base = _tilted_camera()
+    reach = 3.11 + 0.108
+    face = _sighting(class_name="face", bbox=(640.0, _row_for(1.14, reach) + 25.0, 40.0, 50.0))
+    need = ap.stop_for_view(face, _ROBOT_CAMERA, camera_in_base, (3.11, 0.0))
+    top = _TILT + math.atan2(360.0, 1006.0) - ap.FRAME_TOP_MARGIN_RAD
+    assert need == pytest.approx(1.14 / math.tan(top) - 0.108, abs=0.005)
+    assert need == pytest.approx(1.74, abs=0.01)
+
+
+@pytest.mark.unit
+def test_seated_face_allows_the_usual_1_2_m():
+    """Сидящий: верх лица на 1.25 м от пола (0.68 м над камерой) - в кадре и с 1 м, остановка 1.2 м не мешает."""
+    reach = 2.5 + 0.108
+    face = _sighting(class_name="face", bbox=(640.0, _row_for(0.68, reach) + 25.0, 40.0, 50.0))
+    need = ap.stop_for_view(face, _ROBOT_CAMERA, _tilted_camera(), (2.5, 0.0))
+    assert need == pytest.approx(0.99, abs=0.01) and need < ap.STOP_DISTANCE_M
+
+
+@pytest.mark.unit
+def test_box_top_below_the_camera_sets_no_limit():
+    """Верх бокса ниже камеры (ребёнок, лежащий) - ближе он вверх из кадра не уйдёт."""
+    reach = 2.0 + 0.108
+    low = _sighting(class_name="person", bbox=(640.0, _row_for(-0.1, reach) + 100.0, 80.0, 200.0))
+    assert ap.stop_for_view(low, _ROBOT_CAMERA, _tilted_camera(), (2.0, 0.0)) is None
+
+
+@pytest.mark.unit
+def test_map_to_base_inverts_base_to_map():
+    robot, yaw = (1.0, 2.0), math.radians(30.0)
+    point = ap.base_to_map((2.5, -0.4), robot, yaw)
+    assert ap.map_to_base(point, robot, yaw) == pytest.approx((2.5, -0.4))
+
+
+def _tilted_sensors(sightings, scan):
+    return _Sensors(
+        sightings,
+        camera=_ROBOT_CAMERA,
+        scan=scan,
+        frames={
+            "oak_rgb_camera_optical_frame": _tilted_camera(x=0.0),
+            "laser": RigidTransform(translation=(0.0, 0.0, 0.2), rotation=_IDENTITY),
+        },
+    )
+
+
+@pytest.mark.unit
+def test_named_standing_person_is_approached_only_until_the_face_would_leave_the_frame(approach):
+    """Лицо стоящего на 1.14 м над камерой в 3.2 м: цель - не 1.2 м, а там, где лицо ещё в кадре."""
+    face = _sighting(class_name="face", candidate_id="98518eae0000", bbox=(640.0, _row_for(1.14, 3.2) + 25.0, 40.0, 50.0))
+    tool = _tool(approach.approach, _tilted_sensors([face], _scan(0, 3.2)))
+    res = tool.execute(name="Седой усач")
+    assert res.success is True and res.data["position_source"] == ap.SOURCE_LIDAR
+    stop = res.data["stop_distance_m"]
+    # Лидар меряет кучку лучей (3.2-3.25 м); верх лица - на 1.14 м над камерой в 3.2 м, то есть под тем же углом дальше.
+    rise = 1.14 * res.data["distance_before_m"] / 3.2
+    top = _TILT + math.atan2(360.0, 1006.0) - ap.FRAME_TOP_MARGIN_RAD
+    assert stop == pytest.approx(rise / math.tan(top), abs=0.01) and stop > 1.8
+    assert res.data["stop_requested_m"] == ap.STOP_DISTANCE_M
+    _frame, x, y, _yaw = _goal(tool)
+    assert (x, y) == pytest.approx((1.0 + res.data["distance_before_m"] - (stop - ap.ARRIVE_SLACK_M), 2.0), abs=0.02)
+    assert res.message.startswith("Подъехал")
+
+
+@pytest.mark.unit
+def test_person_already_at_the_view_limit_gets_only_a_turn(approach):
+    """Стоящий уже в 1.6 м: ближе лицо уйдёт из кадра - только поворот, назад робот не сдаёт."""
+    face = _sighting(class_name="face", candidate_id="98518eae0000", bbox=(640.0, _row_for(1.14, 1.6) + 25.0, 40.0, 50.0))
+    tool = _tool(approach.approach, _tilted_sensors([face], _scan(0, 1.6)))
+    res = tool.execute(name="Седой усач")
+    assert res.success is True and res.data["turn_only"] is True
+    assert res.data["stop_for_view_m"] > 1.6
+
+
+@pytest.mark.unit
+def test_without_camera_info_the_requested_stop_stays(approach):
+    """Глубина есть, а ``camera_info``/TF камеры нет - остановка как просили, проверка помечена."""
+    tool = _tool(approach.approach, _Sensors([_sighting(base=(3.2, 0.0, 0.5))]))
+    res = tool.execute()
+    assert res.success is True and res.data["stop_distance_m"] == ap.STOP_DISTANCE_M
+    assert res.data["view_check"] == "unavailable" and "stop_requested_m" not in res.data

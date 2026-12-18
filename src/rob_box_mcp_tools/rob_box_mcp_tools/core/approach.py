@@ -49,6 +49,12 @@ ARRIVE_SLACK_M = 0.25
 MIN_GOAL_GAP_M = 0.7
 #: Наблюдения старше самого свежего на столько - уже другой кадр: человек мог уйти.
 FRESH_S = 1.0
+#: Лицо в кадре по приезде (#6151, запись шлема 18.12.2026): камера на 0,57 м поднята на 15°, верх кадра - 34,7° над
+#: горизонтом, и лицо стоящего (≈1,6 м) в кадре только дальше ≈1,5 м; подъезд на 1,2 м увёл его вверх из кадра.
+#: Остановка - не ближе той, где верх бокса (верх лица, у тела - макушка) ниже верхнего края кадра на этот угол, рад:
+#: у самого края детектор лицо режет и теряет, а Nav2 может довезти робота и до самой цели - на
+#: :data:`ARRIVE_SLACK_M` ближе остановки.
+FRAME_TOP_MARGIN_RAD = math.radians(3.0)
 
 #: Запасные цели подъезда (#6053). Стенд 16.12.2026, аудитория 101: люди сидят за столами, и цель на прямой «робот -
 #: человек» за 1.2 м до человека легла в препятствие глобального костмапа (стоимость 253). Nav2 не построил путь, 50 с
@@ -234,6 +240,35 @@ def _ray_angle(transform, ray: Vec3) -> float:
     return math.atan2(tip[1] - origin[1], tip[0] - origin[0])
 
 
+def _ray_elevation(transform, ray: Vec3) -> float:
+    """Угол луча над полом в кадре базы: ``transform`` - база ← оптический кадр камеры."""
+    tip = transform.apply(ray)
+    origin = transform.translation
+    return math.atan2(tip[2] - origin[2], math.hypot(tip[0] - origin[0], tip[1] - origin[1]))
+
+
+def stop_for_view(sighting: Sighting, camera: Intrinsics, camera_in_base, person_base: Vec2,
+                  margin_rad: float = FRAME_TOP_MARGIN_RAD) -> Optional[float]:
+    """Ближайшая дистанция остановки (центр базы - человек, как ``stop_m``), на которой верх бокса ещё в кадре.
+
+    Высота верха бокса над камерой - из угла его верхней кромки и дальности по полу от камеры до человека
+    (``person_base`` - точка человека в кадре базы на момент наблюдения). По приезде робот смотрит на человека:
+    человек - на оси камеры, сама камера - на своём ``x`` от центра базы. ``None`` - ограничения нет: верх бокса не
+    выше камеры (ближе лицо вверх не уйдёт) или верх кадра не выше горизонта.
+    """
+    cam = camera.scaled(*sighting.image)
+    cx, cy, _w, h = sighting.bbox
+    origin = camera_in_base.translation
+    reach = math.hypot(person_base[0] - origin[0], person_base[1] - origin[1])
+    rise = reach * math.tan(_ray_elevation(camera_in_base, _pixel_ray(cx, cy - h / 2.0, cam)))
+    if rise <= 0.0:
+        return None
+    top = _ray_elevation(camera_in_base, _pixel_ray(cam.cx, 0.0, cam)) - margin_rad
+    if top <= 0.0:
+        return None
+    return rise / math.tan(top) + float(origin[0])
+
+
 def bbox_bearing(sighting: Sighting, camera: Intrinsics, camera_in_base) -> Bearing:
     """Направление на центр бокса и полуширина бокса по углу - в кадре базы.
 
@@ -302,6 +337,12 @@ def base_to_map(point: Vec2, robot: Vec2, yaw: float) -> Vec2:
     """Точка базы робота → карта по позе робота ``robot``, ``yaw`` в карте."""
     x, y = point
     return (robot[0] + x * math.cos(yaw) - y * math.sin(yaw), robot[1] + x * math.sin(yaw) + y * math.cos(yaw))
+
+
+def map_to_base(point: Vec2, robot: Vec2, yaw: float) -> Vec2:
+    """Точка карты → кадр базы робота по позе ``robot``, ``yaw`` в карте (обратное :func:`base_to_map`)."""
+    dx, dy = point[0] - robot[0], point[1] - robot[1]
+    return (dx * math.cos(yaw) + dy * math.sin(yaw), -dx * math.sin(yaw) + dy * math.cos(yaw))
 
 
 def plan_approach(robot: Vec2, robot_yaw: float, person: Vec2, stop_m: float = STOP_DISTANCE_M,
