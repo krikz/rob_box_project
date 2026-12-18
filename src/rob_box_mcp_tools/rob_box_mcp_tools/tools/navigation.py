@@ -59,7 +59,7 @@ from ..core.action_outcome import (
 )
 from rob_box_dialog import knowledge as kn
 from rob_box_nav_common.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
-from .. import waypoint_names
+from .. import hil_pace, waypoint_names
 from ..localization_watch import LocalizationWatch
 from . import nav_behaviors as nb
 from ..map_pose import LEGACY_WAYPOINT_FRAME, MapPose, MapPoseSource, OnDemandTf
@@ -614,6 +614,7 @@ def _wait_trip(result_future, distances: List[float], started: float, timeout: f
     result_future.add_done_callback(lambda _: done.set())
     while True:
         deadline = timeout if ceiling is None else trip_deadline_s(start_distance(distances), ceiling)
+        deadline *= hil_pace.PACE.factor()  # стенд HIL: сим медленнее стены - срок длиннее (в бою множитель 1)
         remaining = deadline - (time.monotonic() - started)
         if remaining <= 0.0:
             return False, deadline
