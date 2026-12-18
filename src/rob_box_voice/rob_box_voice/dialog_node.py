@@ -100,6 +100,7 @@ from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports, assemble_l
 from rob_box_dialog_host.music_player_state import MUSIC_EVENT_TOPIC, MUSIC_STATE_TOPIC, parse_music_state
 from rob_box_dialog_host.speaker_memory import SpeakerMemory
 from rob_box_dialog_host.tts_voice_registry import robot_default_voice
+from rob_box_dialog_host.waypoint_registry import WaypointRegistry
 from rob_box_dialog_msgs.msg import DialogOutput
 from rob_box_dialog_msgs.msg import Intent as IntentMsg
 from rob_box_dialog_msgs.msg import (
@@ -129,6 +130,7 @@ from . import robot_profile
 from .core import chat_reply
 from .core import dialog_v2_parity as parity
 from .core import echo_window, greeting_window, identity_question, mind_feed, plan_host, task_board
+from .core import waypoints_feed
 from .core.backlog_voice import note_backlog_voice
 from .core.dialog_metrics import llm_metrics, record_interrupt
 from .core.provider_reporter import ProviderStateReporter, on_provider_states, reporter_context
@@ -689,6 +691,10 @@ class DialogNode(Node):
             voices=voices,
             send=self._chat_send,
         )
+        # реестр точек карты (#6159): ход сверяет точки поездок по теме /navigation/waypoints (core/waypoints_feed.py)
+        self._waypoints = WaypointRegistry()
+        self.create_subscription(String, waypoints_feed.TOPIC, waypoints_feed.feeder(self._waypoints),
+                                 waypoints_feed.latched_qos())
         self._ports = V2Ports(
             self,
             llm,
@@ -699,6 +705,7 @@ class DialogNode(Node):
             epoch=lambda: self._session.snapshot.epoch,
             performer=functools.partial(plan_host.performer, self),
             on_ask=llm_metrics(llm),
+            waypoints=self._waypoints.names,
         )
         self._sound_answer = wire_sound_answer(self)
         self._reporter = ProviderStateReporter(

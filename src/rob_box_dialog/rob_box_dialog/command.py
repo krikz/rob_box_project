@@ -35,6 +35,7 @@ from rob_box_dialog import action_chain
 from rob_box_dialog import cast as perform_cast
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog import phrases
+from rob_box_dialog import waypoint_names
 from rob_box_dialog.cast import Role
 from rob_box_dialog.expression import shows
 from rob_box_dialog.face_scene import FIELDS as FACE_FIELDS, FaceScene, problem as face_problem
@@ -253,6 +254,10 @@ class Form:
     #: ход (``turn.trips_offered``): адресованная реплика Личности не на остановке маршрута и не подхват бэклога. Не в
     #: ``FORM_FIELDS``: схему не закрывает. Вне хода закрыто.
     trip_offer: bool = False
+    #: Имена точек активной карты (порт хода ``waypoints``: тема ``/navigation/waypoints``, rob_box_project#6159):
+    #: поездка к точке не из них - нарушение ``VIOLATION_UNKNOWN_WAYPOINT`` (:func:`_check_waypoints`). ``None`` -
+    #: реестр неизвестен (вне хода, хост без темы, карты нет): точки не сверяются. Не в ``FORM_FIELDS``.
+    waypoints: Optional[Tuple[str, ...]] = None
 
     def closed(self) -> Tuple[str, ...]:
         """Поля команды, которых в этом ходе нет (порядок ``knowledge.FORM_FIELDS``)."""
@@ -797,6 +802,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
         lambda: _check_stop_speech(cmd),
         lambda: _check_stop_brief(cmd),
         lambda: _check_approach_away(cmd, available),
+        lambda: _check_waypoints(cmd, form),
         lambda: _check_speech_with_actions(cmd, agent),
         lambda: _check_promises(cmd, agent, form),
         lambda: _check_done_claim(cmd, agent, busy, form),
@@ -1520,6 +1526,26 @@ def _check_approach_away(cmd: Command, available: Collection[str]) -> None:
         away = away or call.tool in kn.APPROACH_AWAY_AFTER
 
 
+def _check_waypoints(cmd: Command, form: Form) -> None:
+    """Поездка к точке, которой нет в реестре карты (``Form.waypoints``), - нарушение ``VIOLATION_UNKNOWN_WAYPOINT`` с
+    точками реестра в перечне (rob_box_project#6159, стенд HIL 18.12.2026 00:22Z: «кабинет начальника»). Падежи и
+    порядок слов - как у тула (``waypoint_names.resolve``: «в столовую» - «столовая»); две подошедшие точки - тоже
+    нарушение, тул бы отказал. Точка, которую та же команда сохраняет раньше (``save_waypoint``), известна. Реестр
+    неизвестен - не сверяет."""
+    if form.waypoints is None:
+        return
+    known = list(form.waypoints)
+    for i, call in enumerate(cmd.actions):
+        if call.tool == kn.WAYPOINT_SAVE_TOOL:
+            known.append(str(call.args.get(kn.WAYPOINT_SAVE_ARG) or ""))
+        elif call.tool == kn.TRIP_OFFER_TOOL and not _known_point(call.args.get(kn.WAYPOINT_ARG), known):
+            raise _Bad(kn.VIOLATION_UNKNOWN_WAYPOINT, f"actions[{i}].args.{kn.WAYPOINT_ARG}", tuple(form.waypoints))
+
+
+def _known_point(said: Any, known: Sequence[str]) -> bool:
+    return waypoint_names.resolve(str(said or ""), known).name is not None
+
+
 def _check_stop_speech(cmd: Command) -> None:
     """Реплики остановки (``ToolCall.say``, rob_box_project#5756): каждая звучит как речь — предел и знаки те же
     (:func:`_check_spoken`); и сказать их есть кому — команда идёт вереницей (``action_chain.runs_as_chain``). Рядом
@@ -1907,6 +1933,7 @@ HINTS: Mapping[str, str] = MappingProxyType({
     kn.VIOLATION_STOP_BRIEF: kn.STOP_BRIEF_HINT,
     kn.VIOLATION_STOP_TRIP: kn.STOP_TRIP_HINT,
     kn.VIOLATION_APPROACH_AWAY: kn.APPROACH_AWAY_HINT,
+    kn.VIOLATION_UNKNOWN_WAYPOINT: kn.UNKNOWN_WAYPOINT_HINT,
     kn.VIOLATION_SOUND_ANSWER: "на вопрос звук не отвечает",
     "too_many_actions": f"действий не больше {kn.ACTIONS_ACCEPT_MAX}",
     "bad_args": "аргументы действия не по схеме тула",
