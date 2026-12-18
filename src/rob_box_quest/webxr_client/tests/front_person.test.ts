@@ -414,7 +414,7 @@ describe("проводка карточки в main.ts и сцене", () => {
     expect(main).toContain("} else if (forCard) frontPerson.setPhoto(photo.personId, image, Date.now());");
     expect(main).toContain("(id) => (frontPerson.ownsPhoto(id) ? frontPerson.photoFailed(id) : bridge.faces.setPhoto(id, null))");
     expect(main).toMatch(/facePhotos\.reset\(\);\s*bridge\.faces\.retryPhotos\(\);\s*frontPerson\.connectionReset\(\);/);
-    expect(main).toMatch(/frontPerson\.reset\(\);\s*resetObserve\(\);\s*linkStatus\.reset\(\);/);
+    expect(main).toMatch(/frontPerson\.reset\(\);\s*resetObserve\(\);\s*applyHil\(null\);\s*linkStatus\.reset\(\);/);
     expect(main).toContain("frontPerson.noteRows(tarsFaces.people, Date.now());");
   });
 

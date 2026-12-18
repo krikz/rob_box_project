@@ -159,6 +159,7 @@
           "robots/*/0/vision/frame_clear/*/*",
           "robots/*/0/perception/observe/result/*/*",
           "robots/*/0/perception/observe/mosaic/*/*",
+          "robots/*/0/hil/state/*/*",
           "robots/*/0/avatar/state/*/*",
           "robots/*/0/voice/music/state/*/*",
           "robots/*/0/voice/llm_status/*/*",

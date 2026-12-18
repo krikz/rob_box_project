@@ -86,6 +86,7 @@ import { parseTaskDraft } from "./state/task_draft";
 import { parseFaceList, parseFaceMerge, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
 import { FacePhotoQueue, transientPhotoFailure } from "./state/face_photo_queue";
 import { FrontPersonModel } from "./state/front_person";
+import { hilActive, hilText, parseHilState, type HilState } from "./state/hil";
 import {
   addObserveResult,
   parseObserveMosaic,
@@ -522,6 +523,7 @@ export function bootstrap(opts: BootstrapOptions): {
       } else bridge.wing.open("mind");
       frontPerson.reset();
       resetObserve();
+      applyHil(null);
       linkStatus.reset();
       switchingRoom = true;
       opts.simRooms.switchTo(index);
@@ -1018,6 +1020,8 @@ export function bootstrap(opts: BootstrapOptions): {
     const showing = linkStatus.alert(Date.now()) !== null;
     if (showing || linkAlertShown) syncHudAlert();
     linkAlertShown = showing;
+    // ADR-0178 §4: «включён» со стенда давно не приходил — стенда нет (событие «выключен» могло не дойти).
+    if (hilState !== null && !hilActive(hilState, Date.now())) applyHil(null);
   }, 500);
 
   // Длинные задачи главного потока — для строки журнала о плохом окне (#5977).
@@ -1874,6 +1878,19 @@ export function bootstrap(opts: BootstrapOptions): {
   }
 
   /**
+   * «Замок HIL» (ADR-0178 §4, Э2): робот на стенде — колёса стоят, руль и цели идут в симулятор. Шлем — ячейка
+   * «РОБОТ: СТЕНД HIL», пульт — строка в шапке; в журнал — включение и выключение.
+   */
+  let hilState: HilState | null = null;
+  function applyHil(next: HilState | null): void {
+    const was = hilActive(hilState, Date.now());
+    hilState = next !== null && next.on ? next : null;
+    const now = hilActive(hilState, Date.now());
+    bridge.statusHud.setHil(now && hilState !== null ? hilText(hilState) : null);
+    if (was !== now) journal.note(now && hilState !== null ? `стенд HIL: ${hilText(hilState)}` : "стенд HIL: выключен");
+  }
+
+  /**
    * Новый robot_status (или `null` — консоль больше не слышно). Вместе с таблицей обновляет тревогу «служба руля
    * не видна» (#5817): она встаёт и гаснет по слову узла консоли.
    */
@@ -2520,6 +2537,12 @@ export function bootstrap(opts: BootstrapOptions): {
           const facePhoto = parseFacePhoto(event);
           if (facePhoto !== null) {
             onFacePhoto(facePhoto);
+            return;
+          }
+          // ADR-0178 §4 — «замок HIL»: стенд включён (раз в 2 с) или выключен.
+          const hil = parseHilState(event, Date.now());
+          if (hil !== null) {
+            applyHil(hil);
             return;
           }
           // #6158 — панель «НАБЛЮДЕНИЕ»: итог «понаблюдай» открывает её сам (если оператор не на «ЛИЦАХ»); мозаика —

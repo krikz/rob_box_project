@@ -99,6 +99,8 @@ export interface StatusCellsInput {
   navLine: StatusLine | null;
   /** Страница устарела (#5721). */
   pageStale: boolean;
+  /** Робот на стенде HIL (ADR-0178 §4, Э2): колёса стоят, руль и цели идут в симулятор. */
+  hil?: boolean;
 }
 
 function wheelCell(input: StatusCellsInput): StatusLine {
@@ -161,12 +163,14 @@ function speedCell(status: RobotStatus | null): StatusLine {
  * площадки это сигнал площадки, а не робота (#5768), а «СВЯЗЬ» рядом — задержка шлем — консоль. О линке до робота
  * таблица не говорила ничего.
  */
-function robotCell(status: RobotStatus | null): StatusLine {
+function robotCell(status: RobotStatus | null, hil = false): StatusLine {
   // Меньше нуля — узел одометрию ещё не получал или поля нет (узел старше #5768).
   if (!status || !Number.isFinite(status.robot_age_ms) || status.robot_age_ms < 0) {
     return { label: "РОБОТ", value: "—", level: "unknown" };
   }
   const age = status.robot_age_ms;
+  // На связи, но на стенде HIL: колёса стоят, руль и цели — в симуляторе (ADR-0178 §4). Молчание робота важнее.
+  if (age < ROBOT_AGE_WARN_MS && hil) return { label: "РОБОТ", value: HIL_ROBOT_VALUE, level: "warn" };
   if (age < ROBOT_AGE_WARN_MS) return { label: "РОБОТ", value: "НА СВЯЗИ", level: "ok" };
   const level = age >= ROBOT_AGE_BAD_MS ? "bad" : "warn";
   // Секунды целиком: таблица получает robot_status раз в секунду. Дольше ста секунд счёт уже не важен.
@@ -203,9 +207,12 @@ export function serviceMissing(status: RobotStatus | null): boolean {
   return status?.supervisor_service === "missing";
 }
 
+/** Ячейка «РОБОТ» на стенде HIL (ADR-0178 §4, Э2). */
+export const HIL_ROBOT_VALUE = "СТЕНД HIL";
+
 /** Уровень ячейки «РОБОТ» — чтобы таблица знала, когда он сменился (рисуется сразу). */
-export function robotLinkLevel(status: RobotStatus | null): StatusLine["level"] {
-  return robotCell(status).level;
+export function robotLinkLevel(status: RobotStatus | null, hil = false): StatusLine["level"] {
+  return robotCell(status, hil).level;
 }
 
 /**
@@ -226,7 +233,7 @@ export function formatStatusCells(input: StatusCellsInput): StatusLine[] {
   return [
     wheelCell(input),
     linkCell(input.rttMs),
-    robotCell(input.status),
+    robotCell(input.status, input.hil ?? false),
     batteryCell(input.status),
     speedCell(input.status),
     sixthCell(input)
