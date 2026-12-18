@@ -149,6 +149,11 @@ export interface StatusHud {
   setNav(line: StatusLine | null): void;
   /** #5721: страница устарела — шестая ячейка «СБОРКА старая», если её не занимает цель. */
   setPageStale(stale: boolean): void;
+  /**
+   * Робот на стенде HIL (ADR-0178 §4, Э2): ячейка «РОБОТ» — «СТЕНД HIL», пока робот на связи. `text` — пояснение
+   * («колёса стоят, руль и цели — в симуляторе»); таблице хватает факта, пульт пишет пояснение строкой.
+   */
+  setHil(text: string | null): void;
   /** Сколько раз таблица перерисована (для тестов и замеров). */
   redrawCount(): number;
   dispose(): void;
@@ -201,6 +206,7 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
   let plaqueTimer: ReturnType<typeof setTimeout> | null = null;
   let navLine: StatusLine | null = null;
   let pageStale = false;
+  let hil = false;
 
   /** Шесть ячеек таблицы в том порядке, в каком они рисуются. */
   function currentLines(): StatusLine[] {
@@ -212,7 +218,8 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
       supervisorDegraded,
       teleopLabel,
       navLine,
-      pageStale
+      pageStale,
+      hil
     });
   }
 
@@ -322,7 +329,7 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
       // Смена режима (аварийный стоп), связи с роботом (на связи → молчит) и видимости службы руля (#5817) —
       // сразу; цифры — по темпу.
       const modeChanged = (next?.mode ?? null) !== (status?.mode ?? null);
-      const linkChanged = robotLinkLevel(next) !== robotLinkLevel(status);
+      const linkChanged = robotLinkLevel(next, hil) !== robotLinkLevel(status, hil);
       const serviceChanged = serviceMissing(next) !== serviceMissing(status);
       status = next;
       invalidate(modeChanged || linkChanged || serviceChanged);
@@ -360,6 +367,12 @@ export function createStatusHud(opts: StatusHudOptions = {}): StatusHud {
     setPageStale(next: boolean): void {
       const changed = next !== pageStale;
       pageStale = next;
+      invalidate(changed);
+    },
+    setHil(text: string | null): void {
+      const next = text !== null;
+      const changed = next !== hil;
+      hil = next;
       invalidate(changed);
     },
     setAlert(next: { text: string; level: "warn" | "error" } | null): void {

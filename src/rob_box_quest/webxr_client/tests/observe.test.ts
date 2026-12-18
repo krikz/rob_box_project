@@ -217,7 +217,7 @@ describe("проводка «НАБЛЮДЕНИЯ» в main.ts и сцене", (
     expect(main).toContain("setObserveMosaic(observeMosaicEvent.id, observeMosaicEvent.jpegB64);");
     expect(main).toContain("observeResults = [...observeSnapshot.results].reverse();");
     expect(main).toContain("const showObserve = (): void => bridge.observe.show({ results: observeResults, mosaic: observeMosaic });");
-    expect(main).toMatch(/frontPerson\.reset\(\);\s*resetObserve\(\);\s*linkStatus\.reset\(\);/);
+    expect(main).toMatch(/frontPerson\.reset\(\);\s*resetObserve\(\);\s*applyHil\(null\);\s*linkStatus\.reset\(\);/);
   });
 
   it("сцена: панель на позе крыла ТАРС 2, вкладка в общем ряду, над слоями пола", () => {

@@ -417,6 +417,13 @@ export class MockRobot {
   readonly taskDraft: SimTaskDraft;
   /** Метки потолка для пола и плана (sim_ceiling_tags.ts, issue #5888). */
   readonly ceilingTags: SimCeilingTags;
+  /**
+   * Стенд HIL (ADR-0178 §4, Э2): мир, как его называет узел сима; `null` — робот не на стенде. Включить на ходу:
+   * `__robBoxSim.robot.hilWorld = "building_recess"` — «консоль» шлёт `hil_state` раз в 2 с, как настоящая.
+   */
+  hilWorld: string | null = null;
+  private hilSentMs = Number.NEGATIVE_INFINITY;
+  private hilSinceS: number | null = null;
 
   private readonly sessions = new Set<MockSession>();
   private readonly commands = new Map<string, MockCommandHandler>();
@@ -729,7 +736,23 @@ export class MockRobot {
     if (tasks) this.broadcastEvent(tasks);
     const tags = this.sessions.size > 0 ? this.ceilingTags.poll(this.state, now) : null;
     if (tags) this.broadcastEvent(tags);
+    this.pumpHil(now);
     for (const session of this.sessions) this.pumpStreams(session, now);
+  }
+
+  /** Стенд HIL: «включён» раз в 2 с, пока задан мир; сняли — одно «выключен» (как core/hil_state.py). */
+  private pumpHil(now: number): void {
+    if (this.hilWorld === null) {
+      if (this.hilSinceS === null) return;
+      this.hilSinceS = null;
+      this.hilSentMs = Number.NEGATIVE_INFINITY;
+      this.broadcastEvent({ type: "hil_state", on: false, world: null, since: null, rtf: null });
+      return;
+    }
+    if (now - this.hilSentMs < 2000) return;
+    this.hilSentMs = now;
+    this.hilSinceS ??= Math.round(now / 100) / 10;
+    this.broadcastEvent({ type: "hil_state", on: true, world: this.hilWorld, since: this.hilSinceS, rtf: 0.91 });
   }
 
   private pumpStreams(session: MockSession, now: number): void {

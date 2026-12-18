@@ -14,7 +14,7 @@ const directions = [
   ["Вперёд", 1, 0], ["Влево", 0, 1], ["Назад", -1, 0], ["Вправо", 0, -1]
 ] as const;
 const markup = `
-  <div id="d-warnings" role="alert"><span id="d-alert"></span><span id="d-stale"></span><span id="d-degraded"></span></div>
+  <div id="d-warnings" role="alert"><span id="d-alert"></span><span id="d-hil"></span><span id="d-stale"></span><span id="d-degraded"></span></div>
   <div class="d-work">
     <article class="d-main">
       ${screenMarkup}
@@ -170,7 +170,7 @@ export function createDesk(opts: CaptainBridgeOptions, input: DeskInput) {
     for (const key of keys) key.disabled = !ready;
   }
 
-  const statusHud: Pick<StatusHud, "setAlert" | "setRtt" | "setSupervisor" | "setPageStale"> = {
+  const statusHud: Pick<StatusHud, "setAlert" | "setRtt" | "setSupervisor" | "setPageStale" | "setHil"> = {
     setAlert(alert) {
       put("d-alert", alert?.text || "");
       get("d-alert").classList.toggle("danger", alert?.level === "error");
@@ -180,7 +180,9 @@ export function createDesk(opts: CaptainBridgeOptions, input: DeskInput) {
       put("d-degraded", options?.degraded ? "Связь с диспетчером нестабильна" : "");
       put("d-mode", state ? modeTitle(state.mode) : "");
     },
-    setPageStale(stale) { put("d-stale", stale ? "Доступно обновление страницы" : ""); }
+    setPageStale(stale) { put("d-stale", stale ? "Доступно обновление страницы" : ""); },
+    // ADR-0178 §4: робот на стенде HIL — пояснение строкой в шапке, пока стенд включён.
+    setHil(text) { put("d-hil", text ?? ""); }
   };
   function setRobotStatus(status: RobotStatus | null) {
     put("d-battery", status && status.battery_pct >= 0 ? Math.round(status.battery_pct) + "%" :
