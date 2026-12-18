@@ -1317,8 +1317,20 @@ def action_data(call: ToolCall, result: ActionResult) -> Dict[str, Any]:
     """Данные события хода ``action``: тул, статус, причина, класс; у тулов встречи (``knowledge.MEETING_TOOLS``) с
     именем - ещё ``label``, имя по правилу подписи шага (``action_chain.step_label``): экран «ГОЛОВА» видит адресата
     и у одиночного поиска, не только у шага вереницы. Без имени (подъезд «ко мне») поля нет."""
-    data: Dict[str, Any] = {"tool": result.tool, "status": result.status, "reason": result.reason,
-                            "cls": result.cls}
+    return _labelled(call, {"tool": result.tool, "status": result.status, "reason": result.reason,
+                            "cls": result.cls})
+
+
+def step_started(call: ToolCall) -> Dict[str, Any]:
+    """Данные события хода ``action`` в начале шага вереницы: статус ``pending``, как у обещания одиночного вызова
+    (rob_box_project#6159, запись шлема 18.12.2026: пока шёл шаг ``find_person``, мостик не знал, что это встреча, -
+    у шага было одно событие, итоговое, после приезда: шаг ждёт настоящего итога, ``execute.full_wait``). Доска задач
+    хоста открывает по нему «действие идёт» с адресатом (``label``), итог шага тем же ходом её закрывает."""
+    return _labelled(call, {"tool": call.tool, "status": "pending", "reason": None,
+                            "cls": kn.call_class(call.tool, call.args)})
+
+
+def _labelled(call: ToolCall, data: Dict[str, Any]) -> Dict[str, Any]:
     label = action_chain.step_label(call) if call.tool in kn.MEETING_TOOLS else ""
     return {**data, "label": label} if label else data
 
@@ -3040,11 +3052,14 @@ async def _chain_step(engine: "TurnEngine", turn: _Turn, step: "action_chain.Ste
     """Один шаг вереницы через исполнитель хода (``TurnEngine._execute``: окно, события, вопрос тула) со своим ``ref``
     запроса. Срок хода шагу не мешает: шаг получает срок своего класса (``TurnDeadline.grant``). Поездку шаг ждёт до
     настоящего итога (``execute.full_wait``, rob_box_project#5632): обещание «Еду к точке …» пустило бы следующий шаг
-    в пути."""
+    в пути. Начало шага - событием ``action`` со статусом ``pending`` (:func:`step_started`); вышел срок - событие
+    ``timeout`` закрывает его: итога владельца может не быть вовсе."""
+    engine._event("action", turn, data=step_started(step.call))
     try:
         with full_wait():
             [result] = await engine._execute(turn, (step.call,), snap, ref=ref)
     except DeadlineExpired:
+        engine._event("action", turn, data={**step_started(step.call), "status": "timeout"})
         return action_chain.StepOutcome(step, "timeout")
     status = action_chain.step_status(result.status, result.reason, result.data)
     told = phrase_from_result(result) if status not in ("done", "pending") else None
