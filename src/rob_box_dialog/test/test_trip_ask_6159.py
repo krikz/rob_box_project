@@ -218,7 +218,7 @@ def test_the_offer_expires():
     session = Session("personality", clock=clock)
     trip_ask.offer(session, one_trip(), "sp1")
     trip_ask.spoken(session, "sp1", 20)
-    clock.now += kn.IDENTITY_MIC_GRACE_S + kn.REPLY_WINDOW_S + 0.1
+    clock.now += kn.IDENTITY_MIC_GRACE_S + kn.TRIP_ASK_KEEP_S + 0.1  # ответ с вейком - дольше окна без вейка
     assert trip_ask.pending(session) is None and trip_ask.reply(session, "да", VOICE) is None
 
 

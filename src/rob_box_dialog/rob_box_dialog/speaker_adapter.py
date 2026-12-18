@@ -321,19 +321,22 @@ def question_frame(person_ref: str, kind: str, name: Optional[str], azimuth_deg:
             "speech_id": speech_id}
 
 
-def in_reply_window(asked_at: Any, t: Any, *, in_grace: bool = False) -> bool:
+def in_reply_window(asked_at: Any, t: Any, *, in_grace: bool = False, window_s: Optional[float] = None) -> bool:
     """Фраза, кончившаяся в ``t``, — в окне ответа на вопрос робота: от ``asked_at`` (конец вопроса + грейс микрофона
     ``IDENTITY_MIC_GRACE_S`` против эха вопроса) до ``asked_at + REPLY_WINDOW_S``. ``asked_at`` ``None`` — вопрос
     ещё звучит, окна нет.
 
     ``in_grace`` — окно начинается с КОНЦА вопроса (``asked_at - IDENTITY_MIC_GRACE_S``): для ответа, который эхом
     вопроса быть не может (целое «да»/«нет» из таблицы на «выключить и зачитать?»: «да» за 25 мс до
-    ``asked_at`` уходило в бэклог, окно истекало молчаливым «нет»). Окно имени и приветствия — без него (В17)."""
+    ``asked_at`` уходило в бэклог, окно истекало молчаливым «нет»). Окно имени и приветствия — без него (В17).
+
+    ``window_s`` — своя длина окна вместо ``REPLY_WINDOW_S``: ответ С вейком на предложение поехать
+    (``knowledge.TRIP_ASK_KEEP_S``, ``address._decide``)."""
     if asked_at is None:
         return False
     age = float(t or 0.0) - float(asked_at)
     opens = -kn.IDENTITY_MIC_GRACE_S if in_grace else 0.0
-    return opens <= age <= kn.REPLY_WINDOW_S
+    return opens <= age <= (kn.REPLY_WINDOW_S if window_s is None else window_s)
 
 
 def question_open(frame: Optional[SceneFrame]) -> bool:
