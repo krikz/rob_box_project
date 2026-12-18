@@ -6,10 +6,15 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { MindFeed, NAV_ACTIVITY_STALE_MS, NAV_SOURCE_GRACE_MS } from "../src/state/mind_feed";
+import { MindFeed, NAV_ACTIVITY_STALE_MS, NAV_SOURCE_GRACE_MS, type MindEvent } from "../src/state/mind_feed";
 import { navActivityLine, parseNavActivity } from "../src/state/nav_activity";
 
 const RIDE = { type: "nav_activity", active: true, target: "холл", x: 0.1, y: 0, distance_m: 4.24, recoveries: 0, age_s: 35 };
+
+/** План вереницы (событие `chain`) — шаги по подписям ядра. */
+function plan(steps: string[]): MindEvent {
+  return { seq: 1, agent: "personality", turn: "r1", kind: "chain", text: "", t: 1, data: { phase: "plan", task: "route", steps } };
+}
 
 describe("parseNavActivity: событие консоли", () => {
   it("цель в работе: имя точки, остаток, выручки, сколько идёт", () => {
@@ -100,9 +105,18 @@ describe("MindFeed: поездка — первой строкой «ИСПОЛ�
     byBoard.applyNavActivity(parseNavActivity(RIDE)!, 1_000);
     expect(byBoard.view(1_000).running[0]).toBe("▶ едет → холл · 4,2 м · 35 с · от диалога");
 
+    // Шаг вереницы — встреча с человеком, а Nav2 везёт к холлу: не точка шага, источник — словом.
     const byChain = new MindFeed();
     byChain.apply(
-      { seq: 1, agent: "personality", turn: "t1", kind: "chain", text: "", t: 1, data: { phase: "plan", task: "route", steps: ["холл"] } },
+      {
+        seq: 1,
+        agent: "personality",
+        turn: "t1",
+        kind: "chain",
+        text: "",
+        t: 1,
+        data: { phase: "plan", task: "errand", steps: ["Пётр Сергеевич"] }
+      },
       1_000
     );
     byChain.applyNavActivity(parseNavActivity(RIDE)!, 1_000);
@@ -134,6 +148,29 @@ describe("MindFeed: поездка — первой строкой «ИСПОЛ�
     expect(feed.view(2_000).running.some((line) => line.startsWith("▶ едет"))).toBe(false);
     expect(feed.applyNavActivity(off, 3_000)).toBe(false);
     expect(feed.needsClock()).toBe(false);
+  });
+
+  it("едет в точку идущего шага — одна строка «▶ шаг N из M: едет → …», отдельной строки шага нет (стенд HIL 18.12.2026)", () => {
+    const feed = new MindFeed();
+    feed.apply(plan(["санузел", "Пётр Сергеевич"]), 1_000);
+    feed.applyNavActivity(parseNavActivity({ ...RIDE, target: "Санузел", recoveries: 2 })!, 1_000);
+    expect(feed.view(1_000).running).toEqual(["▶ шаг 1 из 2: едет → Санузел · 4,2 м · 35 с · выручался ×2"]);
+  });
+
+  it("не в точку шага или цель с пульта — две строки, как было", () => {
+    const meeting = new MindFeed();
+    meeting.apply(plan(["Пётр Сергеевич"]), 1_000);
+    meeting.applyNavActivity(parseNavActivity(RIDE)!, 1_000);
+    const lines = meeting.view(1_000).running;
+    expect(lines[0]).toBe("▶ едет → холл · 4,2 м · 35 с · от диалога");
+    expect(lines[1]).toMatch(/^▶ шаг 1 из 1: Пётр Сергеевич/);
+
+    const own = new MindFeed();
+    own.apply(plan(["холл"]), 1_000);
+    own.applyNavActivity(parseNavActivity({ ...RIDE, source: "console" })!, 1_000);
+    const ownLines = own.view(1_000).running;
+    expect(ownLines[0]).toBe("▶ едет → холл · 4,2 м · 35 с · с пульта");
+    expect(ownLines[1]).toMatch(/^▶ шаг 1 из 1: холл/);
   });
 
   it("консоль замолчала — старую поездку не показываем", () => {
