@@ -83,14 +83,20 @@ def _trips(steps: Sequence[Step]) -> int:
 
 def step_label(call: "ToolCall") -> str:
     """Чем шаг назвать человеку: первое непустое строковое значение аргументов не из перечня схемы тула (имя точки,
-    слова запроса музыки; ``intent=track`` и ``action=louder`` - коды, не слова) и не длиннее
-    ``CHAIN_LABEL_MAX_CHARS`` (текст озвучки целиком - не имя). Нет такого - ``""``: шаг назовёт слово класса."""
+    слова запроса музыки; ``intent=track`` и ``action=louder`` - коды, не слова), не код по имени аргумента
+    (``id``, ``speaker_id`` - ``CHAIN_LABEL_CODE_SUFFIX``) и не длиннее ``CHAIN_LABEL_MAX_CHARS`` (текст озвучки
+    целиком - не имя). Нет такого - ``""``: шаг назовёт слово тула или класса."""
     props = get_tool(call.tool).parameters.get("properties", {})
     for name, value in call.args.items():
         text = value.strip() if isinstance(value, str) else ""
-        if text and "enum" not in props.get(name, {}) and len(text) <= kn.CHAIN_LABEL_MAX_CHARS:
+        if text and _wordy(name, props.get(name, {})) and len(text) <= kn.CHAIN_LABEL_MAX_CHARS:
             return text
     return ""
+
+
+def _wordy(name: str, prop: Mapping[str, Any]) -> bool:
+    """Аргумент несёт слова, а не код: не перечень схемы и не ``id``/``*_id`` (``CHAIN_LABEL_CODE_SUFFIX``)."""
+    return "enum" not in prop and not f"_{name}".endswith(kn.CHAIN_LABEL_CODE_SUFFIX)
 
 
 def expected_s(cls: str, call: "ToolCall") -> float:
