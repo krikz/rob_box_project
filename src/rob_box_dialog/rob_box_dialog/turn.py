@@ -98,6 +98,7 @@ from rob_box_dialog import identity_ask
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog import memory
 from rob_box_dialog import pickup_parties
+from rob_box_dialog import report_step
 from rob_box_dialog import siren_ask
 from rob_box_dialog import speech_show
 from rob_box_dialog.voice_warmth import no_warm_voices
@@ -1118,11 +1119,36 @@ async def read_memory_condition(engine: "TurnEngine", turn: "_Turn", snap: Sessi
 async def act_on_result(engine: "TurnEngine", turn: "_Turn", result: Any, snap: SessionSnapshot,
                         last: bool) -> Optional[str]:
     result = unasked_by_words(engine, turn, result, snap)
+    retry = report_retry(engine, turn, result, snap, last)  # доклад знакомому - шагом к нему (#6159)
+    if retry is not None:
+        return retry
     if isinstance(result, Command) and result.unasked:
         return await offer_trip(engine, turn, result, snap, last)
     if isinstance(result, Command):
         return await engine._act(turn, result, snap, last=last)
     return await _close_invalid(engine, turn, result, snap, last=last)
+
+
+def report_retry(engine: "TurnEngine", turn: "_Turn", result: Any, snap: SessionSnapshot,
+                 last: bool) -> Optional[str]:
+    """Доклад знакомому из просьбы без шага к нему после поездки (``report_step.missing``,
+    ``VIOLATION_REPORT_STEP``): повтор есть - нарушение с подсказкой модели вместо исполнения и вопроса «Поехать:
+    …?»; повтора нет - команда как есть: часть плана лучше «Не понял» (стенд HIL 18.12.2026 11:49Z: «доложи Петру
+    Сергеевичу» ушло в поручение по приезде, доклада не было). Ход остановки и продолжение задания оператора не
+    судятся: на остановке ехать нельзя, а продолжение могло доложить в прошлой части."""
+    if not isinstance(result, Command) or turn.source in kn.STOP_SOURCES or turn.source == kn.TASK_SOURCE:
+        return None
+    who = report_step.missing(slice_text(turn), result.actions, known_people(engine._ports), snap)
+    if not who:
+        return None
+    if not retry_left(turn, last):
+        engine._log.warning(f"{LOG_MARK} {kn.VIOLATION_REPORT_STEP}: доклад {who} без шага к нему и после повтора "
+                            f"→ команда как есть turn={turn.turn_id}")
+        return None
+    turn.retried += 1
+    engine._log.warning(f"{LOG_MARK} {kn.VIOLATION_REPORT_STEP}: доклад {who} - шага к нему после поездки нет → "
+                        f"повтор с подсказкой turn={turn.turn_id}")
+    return explain(Invalid(kn.VIOLATION_REPORT_STEP, f"доклад: {who}"), after_query=bool(turn.queried))
 
 
 def proposed_trips(turn: "_Turn", offered: Sequence[Any], snap: SessionSnapshot) -> Sequence[Any]:
