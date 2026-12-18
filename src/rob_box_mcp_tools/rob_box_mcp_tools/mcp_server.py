@@ -167,6 +167,7 @@ from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
 from . import hil_pace, waypoints_topic
 from .mapping_state import MappingState
+from . import motion_owner
 from .map_pose import MapPoseSource, OnDemandTf
 from rob_box_core.provider_publisher import ProviderStatePublisher
 from .engine.gen.provider import gen_provider_states
@@ -623,6 +624,8 @@ class MCPServer(Node):
         # проверки любой пир исполняет инструменты в обход LLM и
         # confirmation gate. См. mcp_auth.py.
         self.authenticator = RequestAuthenticator.from_env(logger=self.get_logger())
+        # Скрипт (harness) не снимает чужую поездку: разбор записи шлема 18.12.2026, motion_owner.py.
+        self.motion_owner = motion_owner.MotionOwner(self._is_motion_tool)
 
         # Issue #1998 §6.2 — sender → slice → tool allowlist (ADR-0052).
         # Стоит после auth (HMAC подпись) и до FSM-гарда картографирования:
@@ -1408,9 +1411,29 @@ class MCPServer(Node):
                 return
             # ────────────────────────────────────────────────────────────
 
+            # ── Motion Guard: скрипт не снимает чужую поездку (motion_owner.py, запись шлема 18.12) ──
+            ticket, busy = self.motion_owner.admit(
+                sender, tool_name, request_id, takeover=request.get(motion_owner.TAKEOVER_FIELD) is True
+            )
+            if busy is not None:
+                busy_s = self.motion_owner.busy_for(busy)
+                _busy_msg = motion_owner.refusal_message(busy, busy_s)
+                self.get_logger().warning(f"🚫 Motion guard '{tool_name}' для sender='{sender}': {_busy_msg}")
+                from .base import MCPToolResult
+                _result = MCPToolResult(success=False, error=_busy_msg, data=motion_owner.refusal_data(busy, busy_s))
+                _resp = {"tool_name": tool_name, "request_id": request_id, "result": _result.to_dict()}
+                _msg_out = String()
+                _msg_out.data = json.dumps(_resp, ensure_ascii=False)
+                self.result_pub.publish(_msg_out)
+                return
+            # ────────────────────────────────────────────────────────────
+
             # Выполнить инструмент
             # автор журнала записи в топики (#4516) - подписанный sender, не слова модели
-            result = execute_as(self.registry, sender, tool_name, parameters)
+            try:
+                result = execute_as(self.registry, sender, tool_name, parameters)
+            finally:
+                self.motion_owner.release(ticket)
 
             # Опубликовать результат
             response = {"tool_name": tool_name, "request_id": request_id, "result": result.to_dict()}
@@ -1439,6 +1462,11 @@ class MCPServer(Node):
         except Exception as e:
             self.get_logger().error(f"❌ Ошибка выполнения запроса: {e}")
             self._publish_error(f"Внутренняя ошибка: {str(e)}", "")
+
+    def _is_motion_tool(self, tool_name: str) -> bool:
+        """Тул ставит цель Nav2 (``event_source`` ``action:/navigate_to_pose``): новая цель снимает прежнюю."""
+        tool = self.registry.get_tool(tool_name) if isinstance(tool_name, str) else None
+        return getattr(tool, "event_source", "") == motion_owner.NAV_ACTION_SOURCE
 
     def on_perception_update(self, msg):
         """Обработка обновления контекста восприятия.
