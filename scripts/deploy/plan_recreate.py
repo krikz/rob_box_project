@@ -195,7 +195,10 @@ def plan_for(state: State, env: dict[str, str], now: datetime, max_age_hours: fl
             shown = ", ".join(newer[:3]) + (f" и ещё {len(newer) - 3}" if len(newer) > 3 else "")
             reasons.append(f"файлы томов новее контейнера: {shown}")
         age = (now - container.created).total_seconds()
-        if max_age_seconds > 0 and age > max_age_seconds:
+        # Роутер zenoh платы по возрасту не пересоздаётся: за ним пересоздаются все службы платы (ниже), и правило
+        # «старше суток» раз в сутки перезапускало плату целиком, с rtabmap и nav2 (выкатка №74, 18.12.2026: 36 из
+        # 36). Роутер пересоздаётся, когда сменились его образ, настройки compose или файлы под его томами.
+        if max_age_seconds > 0 and age > max_age_seconds and not service.startswith(ROUTER_PREFIX):
             reasons.append(f"работает {age / 3600:.0f} ч (> {max_age_hours:g} ч)")
         if reasons and SERVICE_NAME.fullmatch(service):
             plan.force[service] = reasons
