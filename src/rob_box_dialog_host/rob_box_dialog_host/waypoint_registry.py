@@ -15,10 +15,10 @@ import json
 import time
 from typing import Any, Callable, Optional, Tuple
 
+from .latched_registry import STALE_S, LatchedRegistry
+
 #: Тема реестра точек (публикует ``mcp_server``, rob_box_project#5694).
 TOPIC = "/navigation/waypoints"
-#: Тема повторяет список не реже раза в 5 с; молчит дольше - реестр устарел (издатель упал или перезапускается).
-STALE_S = 15.0
 
 
 def parse(text: Any) -> Optional[Tuple[str, ...]]:
@@ -38,24 +38,11 @@ def _name(point: Any) -> str:
     return str(point.get("name") or "").strip() if isinstance(point, dict) else ""
 
 
-class WaypointRegistry:
-    """Имена точек из последнего сообщения темы и когда оно пришло (часы хоста ``clock``)."""
+class WaypointRegistry(LatchedRegistry):
+    """Имена точек из последнего сообщения темы и когда оно пришло (часы хоста ``clock``); без карты - «не знаю»."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self._clock = clock
-        self._names: Optional[Tuple[str, ...]] = None
-        self._at: Optional[float] = None
-
-    def feed(self, text: Any) -> None:
-        """Сообщение темы (``msg.data``): неразобранное или без карты - реестр «не знаю», а не прежний список."""
-        self._names = parse(text)
-        self._at = self._clock()
-
-    def names(self) -> Optional[Tuple[str, ...]]:
-        """Имена точек активной карты или ``None`` - не знает (см. модуль)."""
-        if self._at is None or self._clock() - self._at > STALE_S:
-            return None
-        return self._names
+        super().__init__(parse, clock)
 
 
 __all__ = ["STALE_S", "TOPIC", "WaypointRegistry", "parse"]
