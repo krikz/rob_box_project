@@ -123,7 +123,10 @@ export function createDesk(opts: CaptainBridgeOptions, input: DeskInput) {
   const video = createVideo(opts, input);
   const voice = createVoice(opts, input, () => show("voice"));
   let active: Section = "tars";
+  /** Раздел, открытый событием (итог «понаблюдай»), а не оператором; как `auto` у крыла шлема (wing_tabs.ts). */
+  let auto: Section | null = null;
   function show(id: Section) {
+    auto = null;
     if (id !== "faces") panels.faces.close();
     if (id !== "voice" && voice.isTtsPickerOpen()) opts.onTtsPickerAction?.({ kind: "close" });
     active = id;
@@ -145,6 +148,14 @@ export function createDesk(opts: CaptainBridgeOptions, input: DeskInput) {
     open(id: Section) {
       document.body.classList.remove("d-wide");
       show(id);
+    },
+    openAuto(id: Section) {
+      wing.open(id);
+      auto = id;
+    },
+    /** Робот снова поехал: раздел, открытый событием, уступает «Голове»; выбранный оператором — нет. */
+    release(id: Section) {
+      if (auto === id && active === id) show("mind");
     },
     toggle() { show(active === "mind" ? "metrics" : "mind"); }
   };
