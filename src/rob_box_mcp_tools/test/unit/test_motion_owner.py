@@ -122,18 +122,56 @@ def test_motion_is_every_tool_that_sets_a_nav2_goal_and_stop_is_not():
     assert "stop_navigation" in sources and "stop_navigation" not in motion
 
 
+def test_run_refuses_without_executing_and_releases_after_any_end():
+    owner, _clock = _owner()
+    voice, _ = owner.admit("dialogue_node", "find_person", "voice")
+    executed = []
+
+    def refuse(message, data):
+        return ("refused", data["reason"], message)
+
+    refused = owner.run("harness", "navigate_to_waypoint", "stand", False, lambda: executed.append(1), refuse)
+    assert refused[:2] == ("refused", mo.MOTION_BUSY) and executed == []
+    owner.release(voice)
+
+    def boom():
+        raise RuntimeError("nav2 down")
+
+    with pytest.raises(RuntimeError):
+        owner.run("dialogue_node", "find_person", "voice-2", False, boom, refuse)
+    assert owner.run("harness", "navigate_to_waypoint", "stand-2", False, lambda: "done", refuse) == "done"
+
+
+class _Registry:
+    def __init__(self, sources):
+        self._tools = {name: type("Tool", (), {"event_source": source})() for name, source in sources.items()}
+
+    def get_tool(self, name):
+        return self._tools.get(name)
+
+
+def test_nav_goal_tools_reads_event_source_from_the_registry():
+    is_motion = mo.nav_goal_tools(_Registry({
+        "navigate_to_waypoint": mo.NAV_ACTION_SOURCE,
+        "stop_navigation": "srv:/navigate_to_pose/_action/cancel_goal",
+        "speak_text": "/voice/speech/event",
+    }))
+    assert is_motion("navigate_to_waypoint") is True
+    assert not is_motion("stop_navigation") and not is_motion("speak_text") and not is_motion("unknown")
+    assert is_motion(None) is False
+
+
 def _method(name):
     tree = ast.parse((PKG / "mcp_server.py").read_text(encoding="utf-8"))
     server = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "MCPServer")
     return next(n for n in server.body if isinstance(n, ast.FunctionDef) and n.name == name)
 
 
-def test_server_guards_before_executing_and_always_releases():
-    handler = _method("on_execute_request")
-    source = ast.unparse(handler)
-    assert source.index("self.mapping_state.is_tool_allowed") < source.index("self.motion_owner.admit")
-    assert source.index("self.motion_owner.admit") < source.index("execute_as(")
-    tries = [n for n in ast.walk(handler) if isinstance(n, ast.Try) and n.finalbody]
-    guarded = [t for t in tries if "execute_as(" in ast.unparse(t.body[0])]
-    assert guarded and "self.motion_owner.release(ticket)" in ast.unparse(guarded[0].finalbody[0])
-    assert f"request.get(motion_owner.TAKEOVER_FIELD) is True" in source
+def test_server_executes_every_tool_through_the_owner_after_the_other_guards():
+    source = ast.unparse(_method("on_execute_request"))
+    assert source.index("self.mapping_state.is_tool_allowed") < source.index("self.motion_owner.run(")
+    run_call = source[source.index("self.motion_owner.run("):]
+    assert "lambda: execute_as(self.registry, sender, tool_name, parameters)" in run_call
+    assert "request.get(motion_owner.TAKEOVER_FIELD) is True" in run_call
+    assert source.count("execute_as(") == 1
+    assert "motion_owner.nav_goal_tools(self.registry)" in ast.unparse(_method("__init__"))

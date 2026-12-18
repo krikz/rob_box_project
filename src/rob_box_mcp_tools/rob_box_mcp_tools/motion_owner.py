@@ -19,7 +19,7 @@ import itertools
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, Dict, FrozenSet, Iterable, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Optional, Tuple
 
 #: Отправители-скрипты: подпись ``harness`` (``scripts/ci/e2e/e2e_voice_lib.sh``, проверки и стенд HIL).
 SCRIPTED_SENDERS: FrozenSet[str] = frozenset({"harness"})
@@ -76,6 +76,28 @@ class MotionOwner:
             self._trips[ticket] = Trip(sender, tool, request_id, self._clock())
         return ticket, None
 
+    def run(
+        self,
+        sender: str,
+        tool: str,
+        request_id: str,
+        takeover: bool,
+        execute: Callable[[], Any],
+        refuse: Callable[[str, Dict[str, object]], Any],
+    ) -> Any:
+        """Исполнить тул под учётом поездок: мешает чужая поездка - ``refuse(причина, данные)`` вместо исполнения.
+
+        Поездка снимается с учёта, как бы тул ни кончился: успех, отказ, вытеснение, исключение.
+        """
+        ticket, busy = self.admit(sender, tool, request_id, takeover)
+        if busy is not None:
+            busy_s = self.busy_for(busy)
+            return refuse(refusal_message(busy, busy_s), refusal_data(busy, busy_s))
+        try:
+            return execute()
+        finally:
+            self.release(ticket)
+
     def release(self, ticket: Optional[int]) -> None:
         """Поездка по билету закончилась (успех, отказ, вытеснение - всё равно)."""
         if ticket is None:
@@ -91,6 +113,16 @@ class MotionOwner:
         """Самая свежая живая поездка не-скрипта."""
         foreign = [trip for trip in self._trips.values() if trip.sender not in self._scripted]
         return max(foreign, key=lambda trip: trip.started) if foreign else None
+
+
+def nav_goal_tools(registry: Any) -> Callable[[str], bool]:
+    """«Тул движения» по реестру тулов: ``event_source`` - action-сервер Nav2 (:data:`NAV_ACTION_SOURCE`)."""
+
+    def is_motion(tool: str) -> bool:
+        found = registry.get_tool(tool) if isinstance(tool, str) else None
+        return getattr(found, "event_source", "") == NAV_ACTION_SOURCE
+
+    return is_motion
 
 
 def refusal_message(trip: Trip, busy_s: float) -> str:
