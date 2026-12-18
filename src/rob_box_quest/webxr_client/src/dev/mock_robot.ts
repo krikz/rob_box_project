@@ -127,7 +127,15 @@ export interface MockRobotOptions {
   clientBuild?: string | null;
   /** Что «узел консоли» говорит о службе руля и режимов (#5817); по умолчанию она видна. */
   supervisorService?: "ok" | "missing" | "unknown";
+  /**
+   * Сторож руля арбитра (`dead_man_timeout_ms` настоящего, 500 мс); 0 — без сторожа. Взводится явной заявкой руля:
+   * руль держится, пока держатель шлёт `teleop_heartbeat` или `teleop_twist`.
+   */
+  deadManTimeoutMs?: number;
 }
+
+/** Сторож руля настоящего арбитра (`arbiter_node.py`, параметр `dead_man_timeout_ms`), мс. */
+export const SIM_DEAD_MAN_TIMEOUT_MS = 500;
 
 /** Команды супервизору, как их различает мок. */
 export type SimSupervisorOp = "set_mode" | "acquire_floor" | "release_floor" | "get_state";
@@ -393,6 +401,14 @@ export class MockRobot {
   readonly nav: SimNavigator;
   /** Последний teleop_twist — телеоп перебивает навигацию (twist_mux 90 > 10). */
   lastTeleopMs = -Infinity;
+  /**
+   * Сторож руля (как `dead_man_trip` у арбитра робота): когда держатель последний раз подал признак жизни. `null` —
+   * сторож не взведён: руль свободен или «наш с начала сеанса» (удобство симулятора, у настоящего узла руль сначала
+   * свободен). Взводит явная заявка руля — так пульт без heartbeat терял руль через 0,55 с на стенде 17.12 (#6155), а в
+   * симуляторе этого не было видно.
+   */
+  private deadManLifeMs: number | null = null;
+  private readonly deadManTimeoutMs: number;
   /** События хода для экрана «ГОЛОВА» (sim_mind.ts, issue #5895). */
   readonly mind: SimMind;
   /** Итоги «понаблюдай» для панели «НАБЛЮДЕНИЕ» (sim_observe.ts, #6158). */
@@ -423,6 +439,7 @@ export class MockRobot {
     this.clientBuild = opts.clientBuild ?? null;
     this.supervisorService = opts.supervisorService ?? "ok";
     this.floorFree = this.supervisorService === "missing";
+    this.deadManTimeoutMs = opts.deadManTimeoutMs ?? SIM_DEAD_MAN_TIMEOUT_MS;
     this.physicsStepMs = opts.physicsStepMs ?? 20;
     this.supervisorSinceMs = this.now();
     this.mind = new SimMind(this.now());
@@ -646,12 +663,31 @@ export class MockRobot {
       return;
     }
     if (op === "set_mode" && mode !== undefined) this.setSupervisorMode(mode);
-    if (op === "acquire_floor") this.floorFree = false;
+    if (op === "acquire_floor") {
+      this.floorFree = false;
+      this.deadManLifeMs = this.deadManTimeoutMs > 0 ? this.now() : null;
+    }
     if (op === "release_floor" && this.teleopHolderFor(session) === `quest:${session.sessionId}`) {
       this.floorFree = true;
+      this.deadManLifeMs = null;
       this.teleopCommand(0, 0);
     }
     this.sendSupervisorState(session);
+  }
+
+  /** Признак жизни держателя руля (`teleop_heartbeat` или `teleop_twist`, как у узла консоли): сторож ждёт дальше. */
+  noteTeleopLife(session: MockSession): void {
+    if (this.deadManLifeMs === null || this.teleopHolderFor(session) !== `quest:${session.sessionId}`) return;
+    this.deadManLifeMs = this.now();
+  }
+
+  /** Держатель молчит дольше срока — руль свободен, колёса стоят, всем — новое состояние (как `dead_man_trip`). */
+  private checkDeadMan(now: number): void {
+    if (this.deadManLifeMs === null || this.floorFree || now - this.deadManLifeMs <= this.deadManTimeoutMs) return;
+    this.floorFree = true;
+    this.deadManLifeMs = null;
+    this.teleopCommand(0, 0);
+    for (const session of this.sessions) if (session.authenticated) this.sendSupervisorState(session);
   }
 
   applySupervisorFrame(session: MockSession, type: FrameType, body: Record<string, unknown>): void {
@@ -671,6 +707,7 @@ export class MockRobot {
     const now = this.now();
     const dt = Math.min(0.1, Math.max(0, (now - this.lastTickMs) / 1000));
     this.lastTickMs = now;
+    this.checkDeadMan(now);
     if (this.isEmergency()) {
       this.state.cmdV = 0;
       this.state.cmdW = 0;
@@ -844,13 +881,14 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
   },
   teleop_twist: ({ robot, session, cmd }) => {
     if (robot.teleopHolderFor(session) !== `quest:${session.sessionId}`) return;
+    robot.noteTeleopLife(session);
     const lin = (cmd.linear ?? {}) as Record<string, unknown>;
     const ang = (cmd.angular ?? {}) as Record<string, unknown>;
     // deadman=false → стоп (FSM шлёт такой twist при отпускании Space).
     if (cmd.deadman === false) robot.teleopCommand(0, 0);
     else robot.teleopCommand(num(lin.x), num(ang.z));
   },
-  teleop_heartbeat: () => undefined,
+  teleop_heartbeat: ({ robot, session }) => robot.noteTeleopLife(session),
   stop_emergency: ({ robot, session }) => robot.emergencyStop(session),
   reset_emergency: ({ robot, session, cmd }) => robot.resetStop(session, cmd.stop_id),
   list_voices: ({ robot, session }) => {
