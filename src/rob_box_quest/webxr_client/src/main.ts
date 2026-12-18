@@ -27,7 +27,7 @@ import {
   type SubscriptionStorage
 } from "./state/subscription_manager";
 import { parseRobotStatus, type RobotStatus } from "./scene/status_hud";
-import { serviceMissing } from "./scene/status_cells";
+import { serviceMissing, steadyShown } from "./scene/status_cells";
 import { createAlertToast, alertText } from "./scene/alert_toast";
 import { TeleopFSM } from "./input/teleop_fsm";
 import { EmergencyLock, type StopAction } from "./state/emergency_lock";
@@ -86,7 +86,7 @@ import { parseTaskDraft } from "./state/task_draft";
 import { parseFaceList, parseFaceMerge, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
 import { FacePhotoQueue, transientPhotoFailure } from "./state/face_photo_queue";
 import { FrontPersonModel } from "./state/front_person";
-import { hilActive, hilText, parseHilState, type HilState } from "./state/hil";
+import { HIL_RTF_STEP, hilActive, hilText, parseHilState, type HilState } from "./state/hil";
 import {
   addObserveResult,
   parseObserveMosaic,
@@ -1884,7 +1884,9 @@ export function bootstrap(opts: BootstrapOptions): {
   let hilState: HilState | null = null;
   function applyHil(next: HilState | null): void {
     const was = hilActive(hilState, Date.now());
-    hilState = next !== null && next.on ? next : null;
+    // Темп сима — прежний, пока новый не ушёл на шаг: строка пульта не дёргается каждые 2 с.
+    const rtf = next !== null ? steadyShown(hilState?.rtf ?? null, next.rtf, HIL_RTF_STEP) : null;
+    hilState = next !== null && next.on ? { ...next, rtf } : null;
     const now = hilActive(hilState, Date.now());
     bridge.statusHud.setHil(now && hilState !== null ? hilText(hilState) : null);
     if (was !== now) journal.note(now && hilState !== null ? `стенд HIL: ${hilText(hilState)}` : "стенд HIL: выключен");
