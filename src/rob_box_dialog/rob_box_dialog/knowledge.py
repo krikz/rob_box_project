@@ -5839,8 +5839,9 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " poems: every line of a verse on its own row (a newline)."),
     PromptRule("people_in_speech", (AGENTS[0],),
                "Speak of people the way a person would: by name; without a name - by a nickname you know or by"
-               " what you saw: clothes, hair, moustache, glasses («мужчина в синей куртке, с усами»), and «я его"
-               " уже встречал» when you have met them before. Face"
+               " their look: clothes, hair, moustache, glasses («мужчина в синей куртке, с усами»), taken from the"
+               " face's `look` in `faces` or from what you see now - never an invented one; and «я его уже"
+               " встречал» when you have met them before. Face"
                " records are your memory, not words for people: never say «база лиц», «в базе», «запись», «id» or"
                " «профиль» aloud."),
     PromptRule("remote", (TEXT_CHANNEL_AGENT,),
