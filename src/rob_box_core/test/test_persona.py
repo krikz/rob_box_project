@@ -315,3 +315,84 @@ def test_description_epithet_falls_back_to_previous_and_keeps_appearance(face_ma
 
 def test_voice_epithet_rules_unchanged():
     assert ep.check_llm_epithet("Мужчина в тёмной одежде")[0] == "Мужчина в тёмной одежде"
+
+
+# ── «Отжиг» клички (слово владельца 18.12.2026) ──────────────────────────────
+
+
+def _met(encounter_count, **kwargs):
+    return ps.collect_material("face-1", "s1", has_snapshot=True, encounter_count=encounter_count, **kwargs)
+
+
+def test_anneal_threshold_cools_with_each_meeting():
+    thresholds = [ps.anneal_threshold(n) for n in range(1, 6)]
+    assert thresholds == sorted(thresholds, reverse=True)
+    assert thresholds[0] == ps.ANNEAL_T0
+    lateral = ps.change_cost(ps.REASON_PERSONA, ps.REASON_PERSONA)
+    # Равноценная смена: на 1–3-й встрече ещё проходит, с 4-й — нет.
+    assert [lateral <= t for t in thresholds] == [True, True, True, False, False]
+
+
+def test_look_epithet_still_changes_while_hot():
+    verdict = ps.check_proposal(_proposal("кепка, усы", epithet="Красный усач"), _met(2))
+    decision = ps.decide(
+        _met(2), verdict, current="Аркадный герой", anneal=True, current_reason=ps.REASON_PERSONA,
+    )
+    assert decision.epithet == "Красный усач" and decision.reason == ps.REASON_PERSONA
+
+
+def test_look_epithet_holds_once_cooled():
+    """Запись шлема 18.12: сантехник «Аркадный герой» → «Красный усач» на 12-й встрече — так больше нельзя."""
+    verdict = ps.check_proposal(_proposal("кепка, усы", epithet="Красный усач"), _met(12))
+    decision = ps.decide(
+        _met(12), verdict, current="Аркадный герой", anneal=True, current_reason=ps.REASON_PERSONA,
+    )
+    assert decision.epithet == "Аркадный герой" and not decision.changed
+    assert decision.description is not None and decision.description.appearance == "кепка, усы"
+    assert "остыла" in decision.note and "встреча 12" in decision.note
+
+
+def test_deeds_win_over_a_look_epithet_even_when_cold():
+    material = _met(30, facts=["курил в санузле"])
+    verdict = ps.check_proposal(_proposal("кепка", epithet="Курильщик"), material)
+    decision = ps.decide(material, verdict, current="Аркадный герой", anneal=True, current_reason=ps.REASON_PERSONA)
+    assert decision.epithet == "Курильщик" and decision.reason == ps.REASON_PERSONA_DEEDS
+
+
+def test_deeds_epithet_never_yields_to_a_look():
+    verdict = ps.check_proposal(_proposal("кепка", epithet="Красный усач"), _met(2))
+    decision = ps.decide(_met(2), verdict, current="Курильщик", anneal=True, current_reason=ps.REASON_PERSONA_DEEDS)
+    assert decision.epithet == "Курильщик" and not decision.changed
+
+
+def test_cold_deeds_epithet_holds_against_other_deeds():
+    material = _met(9, facts=["курил в санузле", "чинил кран"])
+    verdict = ps.check_proposal(_proposal("кепка", epithet="Ночной сантехник"), material)
+    decision = ps.decide(material, verdict, current="Курильщик", anneal=True, current_reason=ps.REASON_PERSONA_DEEDS)
+    assert decision.epithet == "Курильщик" and not decision.changed
+
+
+def test_dictionary_epithet_gives_way_to_a_description_at_any_meeting():
+    verdict = ps.check_proposal(_proposal("борода"), _met(40))
+    decision = ps.decide(_met(40), verdict, current="Тихий-5", anneal=True, current_reason=ep.REASON_FIRST_SEEN)
+    assert decision.epithet == "Тёмный бородач" and decision.reason == ps.REASON_PERSONA
+    no_history = ps.decide(_met(40), verdict, current="Тихий-5", anneal=True, current_reason=None)
+    assert no_history.epithet == "Тёмный бородач"
+
+
+def test_user_given_epithet_is_never_replaced():
+    verdict = ps.check_proposal(_proposal("борода"), _met(1))
+    decision = ps.decide(_met(1), verdict, current="Дед Мороз", anneal=True, current_reason=ep.REASON_USER_OVERRIDE)
+    assert decision.epithet == "Дед Мороз" and not decision.changed
+
+
+def test_same_epithet_is_no_change_when_cold():
+    verdict = ps.check_proposal(_proposal("борода"), _met(50))
+    decision = ps.decide(_met(50), verdict, current="Тёмный бородач", anneal=True, current_reason=ps.REASON_PERSONA)
+    assert decision.epithet == "Тёмный бородач" and not decision.changed and decision.note == "по описанию"
+
+
+def test_without_anneal_the_old_rule_stands():
+    verdict = ps.check_proposal(_proposal("борода"), _met(50))
+    decision = ps.decide(_met(50), verdict, current="Странник", current_reason=ps.REASON_PERSONA)
+    assert decision.epithet == "Тёмный бородач" and decision.reason == ps.REASON_PERSONA

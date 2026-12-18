@@ -572,6 +572,36 @@ def test_known_meeting_rejected_candidate_keeps_previous_epithet(tmp_path):
     assert _meta(tmp_path, pid)['persona']['appearance'] == 'Другая одежда'
 
 
+def test_known_face_epithet_anneals_then_holds(tmp_path):
+    """«Отжиг» клички (слово владельца 18.12.2026): на 2–3-й встрече кличка ещё может смениться, с 4-й — держится.
+
+    Запись шлема 18.12: сантехник «Аркадный герой» стал «Красным усачом» на 12-й встрече — так больше нельзя.
+    """
+    store, describer = _store(tmp_path), Describer()
+    namer, log = _namer(store, describer)
+    pid, _ = _new_face(store, namer)  # встреча 1: словарная → «Тёмный бородач»
+
+    def answer(epithet: str, appearance: str) -> None:
+        describer.answer = json.dumps(
+            {'appearance': appearance, 'speech': '', 'epithet': epithet}, ensure_ascii=False,
+        )
+
+    answer('Красный усач', 'Кепка, усы')
+    match, _ = _meeting(namer, store)
+    assert match.encounter_count == 2 and _ep(store, pid) == 'Красный усач'  # ещё горячо
+
+    match, _ = _meeting(namer, store)
+    assert match.encounter_count == 3 and _ep(store, pid) == 'Красный усач'  # та же кличка — не смена
+
+    answer('Аркадный герой', 'Кепка, усы, джинсовка')
+    match, _ = _meeting(namer, store)
+    assert match.encounter_count == 4 and _ep(store, pid) == 'Красный усач'  # остыла
+    meta = _meta(tmp_path, pid)
+    assert meta['persona']['appearance'] == 'Кепка, усы, джинсовка'  # описание при этом свежее
+    assert [h['reason'] for h in meta['epithet_history']] == ['first_seen', 'persona', 'persona']
+    assert 'кличка остыла' in log.text()
+
+
 @pytest.mark.parametrize('raw, expected', [
     ('', persona.VISION_CALLS_PER_HOUR), ('5', 5), ('мусор', persona.VISION_CALLS_PER_HOUR), ('-3', 0),
 ])

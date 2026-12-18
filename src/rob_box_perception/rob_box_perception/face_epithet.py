@@ -140,6 +140,10 @@ class FaceEpithetNamer:
     def _current(self, person_id: str) -> Optional[str]:
         return self._epithets().get(person_id)
 
+    def _current_reason(self, person_id: str) -> Optional[str]:
+        """Причина последней смены клички записи (``FaceStore.people()['epithet_reason']``)."""
+        return next((p.get('epithet_reason') for p in self._store.people() if p['person_id'] == person_id), None)
+
     def _taken(self, person_id: str) -> list:
         own = {pid: label for pid, label in self._epithets().items() if pid != person_id}
         return persona.taken_union(own.values(), self._foreign_taken())
@@ -238,7 +242,9 @@ class FaceEpithetNamer:
         """Новая Встреча уже известного лица: один вызов модели, освежить описание (Шифу 05.11).
 
         Зовётся из ``on_encounter`` ровно один раз на Встречу (не на кадр и не на узнавание внутри неё).
-        Кличку меняет только ``persona.decide`` (принятая > прежняя > словарь). Нет облака, режим не
+        Кличку меняет только ``persona.decide`` (принятая > прежняя > словарь) с «отжигом»: на первых встречах
+        кличка ещё может смениться, потом остывает и уступает только лучше обоснованной (дела и слова вместо
+        внешности, ``persona.change_cost``/``anneal_threshold``). Нет облака, режим не
         ``workshop``, снимок негоден или потолок выбран — модель не зовём, причина в счётчике.
 
         Returns:
@@ -331,7 +337,12 @@ class FaceEpithetNamer:
         verdict = persona.check_proposal(
             raw, material, taken=self._taken(person_id), now=self._clock(),
         )
-        decision = persona.decide(material, verdict, current=current, taken=self._taken(person_id))
+        # Кличка «запекается» отжигом (слово владельца 18.12.2026): порог смены остывает со встречами,
+        # поздно сменить её может только лучше обоснованная кличка (persona.change_cost / anneal_threshold).
+        decision = persona.decide(
+            material, verdict, current=current, taken=self._taken(person_id),
+            anneal=True, current_reason=self._current_reason(person_id),
+        )
         self._count('epithet_vision_accepted' if verdict.epithet else 'epithet_vision_rejected')
         description = decision.description.to_meta() if decision.description else None
         if self._store.set_epithet(person_id, decision.epithet, decision.reason,
