@@ -276,6 +276,73 @@ gh workflow run "L: Deploy and Verify" --ref develop \
 **Снять отметку раньше срока** (на Sound Pi): `docker exec voice-assistant rm -f /data/quiet_start.json`.
 **Посмотреть отметку** (на Sound Pi): `bash ~/rob_box_project/scripts/deploy/quiet_start_marker.sh show`.
 
+### `restart_scope` (optional, #6109)
+
+Какие контейнеры выкатка пересоздаёт.
+
+- `changed` (default с 17.12.2026, #6153) - только изменившиеся. Стек платы не снимается.
+- `all` - весь стек платы, как раньше: `compose down`, потом `up --force-recreate`.
+
+**Зачем.** Каждая сборка даёт всем образам новый тег `dev-<коммит>`. Раньше выкатка снимала и поднимала все 36
+контейнеров трёх плат, даже когда менялись 2 образа. Вместе с ними перезапускались `rtabmap` (после перезапуска
+локализация прыгает, #5882), лидар, моторы и роутеры zenoh.
+
+**Как выкатка решает, что пересоздать** (`scripts/deploy/plan_recreate.py`, на плате, из каталога `docker/<роль>`).
+Сверка идёт с работающими контейнерами, а не с прежним чекаутом.
+
+1. Образ. Если под новым тегом тот же образ (тот же ID), переменной-пину возвращается прежний тег, и compose
+   контейнер не трогает. Если образа под новым тегом на плате нет, план сначала его скачивает (`--pull-missing`).
+2. Файлы из git под bind-томами сервиса внутри репозитория. Файл новее контейнера - контейнер пересоздаётся. Тома
+   вне репозитория (`/:/rootfs:ro` у cadvisor) не считаются.
+3. Возраст. Контейнер старше 24 ч пересоздаётся.
+4. Роутер zenoh платы. Если он пересоздаётся, пересоздаются все службы платы.
+
+Остальное решает `docker compose up -d`: сменились образ или настройки сервиса - он пересоздаёт контейнер.
+
+**Файлы, которые стек не читает** - в `docker/<роль>/.recreate-ignore` (путь от каталога проекта, шаблон
+`fnmatch`). Их правка не повод пересоздавать. Пример: `docker/main/.recreate-ignore` - `config/site_gateway/*`.
+У служб Main том `./config:/config` целиком, а эти файлы читает только шлюз площадки.
+
+**Как читать отчёт.** Шаг `[<плата>] Start Containers` пишет план (строки с `#`) и итог:
+
+```
+up_changed [Main Pi]: пересозданы: perception; не тронуто: 14
+```
+
+Если план не составлен, выкатка снимает стек и поднимает его целиком (предупреждение
+`restart_scope=changed`). Сервисы других профилей (`sensor-bridge`, профиль `sensors`) поднимаются в записанном
+окружении выкатки (`deployed_env.sh exec`).
+
+**Проверка журналов для контейнеров, которые выкатка не пересоздала** (`scripts/ci/check_container_logs.py`).
+Окно журнала - с начала выкатки (`DEPLOY_STARTED_AT`). В отчёте два блока без счётчиков:
+
+- `DEPLOY TRANSIENT` - «Нода упала» в окне выкатки: ноду пересоздала эта выкатка в соседнем контейнере.
+- `BEFORE DEPLOY` - сводка health_monitor о событии старше окна выкатки (возраст `(Ns ago)`).
+
+**Полный перезапуск.** Передайте ключ явно:
+
+```bash
+gh workflow run "L: Deploy and Verify" --ref develop \
+  -f environment=staging -f registry_source=local \
+  -f restart_scope=all \
+  -f triggered_by_agent=<кто запускает> -f triggered_by_reason="<почему нужен полный перезапуск>"
+```
+
+**Чего выкатка не делает.** Шлюз площадки на Main (`docker/main/compose.site-gateway.yaml`, проект
+`site-gateway`) выкатка не поднимает и не перезапускает. После правки `config/site_gateway/` перезапустите его
+на Main Pi с тем же окружением:
+
+```bash
+cd ~/rob_box_project/docker/main
+ENVS=$(docker inspect zenoh-site-gateway --format '{{range .Config.Env}}{{println .}}{{end}}')
+ZENOH_SITE_ENDPOINT=$(printf '%s\n' "$ENVS" | sed -n 's/^ZENOH_SITE_ENDPOINT=//p') \
+ZENOH_LISTEN_IP=$(printf '%s\n' "$ENVS" | sed -n 's/^ZENOH_LISTEN_IP=//p') \
+  docker compose -p site-gateway -f compose.site-gateway.yaml up -d --force-recreate
+```
+
+Проверка: `docker inspect zenoh-site-gateway --format '{{.State.Health.Status}}'` - `healthy`; новые темы есть в
+`/tmp/zenoh_site_gateway.json5` внутри контейнера.
+
 ## Процесс деплоя
 
 ### 1. Setup (подготовка)
@@ -359,10 +426,14 @@ Solutions:
 ```
 🕒 Sync System Time
 🛑 Stop Containers
-   └─> docker compose down --remove-orphans
+   ├─> restart_scope=changed (default): стек не снимается
+   └─> restart_scope=all: docker compose down --remove-orphans
 🚀 Start Containers
-   └─> docker compose up -d
+   ├─> restart_scope=changed: scripts/deploy/up_changed.sh - только изменившиеся контейнеры
+   └─> restart_scope=all: docker compose up -d --force-recreate
 ```
+
+Подробно - раздел «`restart_scope`» в параметрах workflow.
 
 Каждая плата запускается до остановки следующей. Перед остановкой Sound Pi ставится отметка тихого старта
 (`quiet_start_minutes`, #5725), перед остановкой Main Pi удаляется `mapping_state.json` (#5045).
