@@ -195,13 +195,26 @@ def test_recreated_router_takes_every_service_of_the_board_with_it():
     assert sorted(plan.force) == ["nav2", "voice-assistant", "zenoh-router"]
     assert any("роутер zenoh-router пересоздаётся" in note for note in plan.notes)
 
-    aged = _state()
-    aged.containers["zenoh-router"].created = NOW - timedelta(hours=30)
-    assert sorted(_plan(aged).force) == ["nav2", "voice-assistant", "zenoh-router"]
 
 
 def test_router_with_the_same_image_keeps_the_board_running():
     assert _plan().force == {}
+
+
+def test_aged_router_does_not_restart_the_board():
+    """Выкатка №74 (18.12.2026): роутеры «работает 25 ч (> 24 ч)» — и все 36 контейнеров трёх плат пересозданы."""
+    aged = _state()
+    aged.containers["zenoh-router"].created = NOW - timedelta(hours=30)
+    plan = _plan(aged)
+    assert plan.force == {}
+    assert not any("роутер zenoh-router пересоздаётся" in note for note in plan.notes)
+
+
+def test_aged_service_next_to_an_aged_router_is_recreated_alone():
+    aged = _state()
+    aged.containers["zenoh-router"].created = NOW - timedelta(hours=30)
+    aged.containers["nav2"].created = NOW - timedelta(hours=30)
+    assert list(_plan(aged).force) == ["nav2"]
 
 
 def test_render_env_is_safe_for_eval():
