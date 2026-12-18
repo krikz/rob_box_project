@@ -61,31 +61,31 @@ def test_search_goals_use_the_journal_view_then_the_line():
     assert (goals[0].x, goals[0].y, goals[0].yaw) == (3.0, 1.0, -0.4)
     assert (goals[1].x, goals[1].y) == pytest.approx((0.0, 2.5)) and goals[1].yaw == pytest.approx(math.pi / 2)
     assert goals[0].as_dict()["place"]["probability"] == 0.6
-
-
 @pytest.mark.unit
-def test_view_behind_the_place_is_replaced_by_a_stop_in_front_of_it():
-    """Стенд 18.12.2026: из санузла (25; -2) к Петру Сергеевичу в (3; 1) робот ехал в утреннюю точку обзора (0; 0) -
-    мимо него - и возвращался. Теперь встаёт перед местом на прямой от робота, лицом к нему."""
+def test_far_view_is_replaced_by_a_stop_in_front_of_the_face():
+    """Стенд 18.12.2026: из санузла (25; -2) к Петру Сергеевичу в (3; 1) робот ехал в утреннюю точку обзора (0; 0).
+    Он стоит лицом к холлу: с коридора робот видел затылок (№83, №86). Теперь - за 2 м перед лицом, в сторону точки
+    обзора, лицом к нему; сама точка обзора - запасная."""
     robot = (25.0, -2.0, math.pi)
     place = _place(3.0, 1.0, 1.0, view=(0.0, 0.0, 0.3))
-    assert fp.overshoots(robot, (3.0, 1.0), place.view)
     (goal,) = fp.search_goals([place], robot)
     assert goal.source == fp.VIEW_SOURCE_FRONT
     assert math.hypot(goal.x - 3.0, goal.y - 1.0) == pytest.approx(fp.FRONT_STOP_M)
-    assert goal.x > 3.0, "перед местом со стороны робота, а не за ним"
+    direction = math.atan2(0.0 - 1.0, 0.0 - 3.0)
+    assert (goal.x, goal.y) == pytest.approx((3.0 + 2.0 * math.cos(direction), 1.0 + 2.0 * math.sin(direction)))
+    assert goal.x < 3.0, "перед лицом - со стороны точки обзора, не со стороны робота"
     assert goal.yaw == pytest.approx(math.atan2(1.0 - goal.y, 3.0 - goal.x))
     fallback = fp.view_goal(goal)
     assert fallback.source == fp.VIEW_SOURCE_JOURNAL and (fallback.x, fallback.y, fallback.yaw) == (0.0, 0.0, 0.3)
 
 
 @pytest.mark.unit
-def test_view_on_the_robot_side_is_kept():
+def test_near_view_is_kept():
     robot = (-5.0, 0.0, 0.0)
-    place = _place(3.0, 1.0, 1.0, view=(0.0, 0.0, 0.3))
-    assert not fp.overshoots(robot, (3.0, 1.0), place.view)
+    place = _place(3.0, 1.0, 1.0, view=(1.5, 0.5, 0.3))
     (goal,) = fp.search_goals([place], robot)
     assert goal.source == fp.VIEW_SOURCE_JOURNAL and fp.view_goal(goal) is None
+    assert (goal.x, goal.y) == (1.5, 0.5)
 
 
 @pytest.mark.unit
@@ -394,7 +394,8 @@ def test_stops_in_front_of_the_person_instead_of_driving_past(tools, clock):
     assert res.success is True and res.data["found_at"] == "place" and res.data["places_checked"] == 1
     trip = tool.nav_client.goals[0]
     assert math.hypot(trip[1] - 3.0, trip[2] - 1.0) == pytest.approx(fp.FRONT_STOP_M, abs=0.05)
-    assert trip[1] > 3.0, "встал перед ним, а не в утренней точке обзора (0; 0)"
+    assert trip[1:3] != pytest.approx((0.0, 0.0)), "встал перед лицом, а не в утренней точке обзора (0; 0)"
+    assert trip[1] < 3.0, "со стороны лица"
 
 
 @pytest.mark.unit
@@ -420,7 +421,8 @@ def test_not_seen_in_front_of_the_place_looks_from_the_view(tools, clock):
     res = tool.execute(name="Максим")
     assert res.success is True and res.data["found_at"] == "place" and res.data["places_checked"] == 1
     goals = tool.nav_client.goals
-    assert goals[0][1] > 3.0, "сначала - перед местом"
+    first_stop = math.hypot(goals[0][1] - 3.0, goals[0][2] - 1.0)
+    assert first_stop == pytest.approx(fp.FRONT_STOP_M, abs=0.05), "сначала - перед лицом"
     assert goals[glances_in_front][1:3] == pytest.approx((0.0, 0.0)), "потом - точка обзора из журнала"
 
 
@@ -489,7 +491,7 @@ def _from_the_toilet(tools, verdicts, sensors=None):
 def test_front_options_start_on_the_line_and_face_the_place():
     place = _place(3.0, 1.0, 1.0, view=(0.0, 0.0, 0.3))
     goal = fp.SearchGoal(0.0, 0.0, 0.0, place, fp.VIEW_SOURCE_FRONT)
-    options = fp.front_options((25.0, -2.0, math.pi), goal)
+    options = fp.front_options(goal)
     assert len(options) == len(fp.FRONT_STOPS_M) * len(fp.FRONT_SWINGS_RAD)
     (first,) = fp.search_goals([place], (25.0, -2.0, math.pi))
     assert (options[0].x, options[0].y) == pytest.approx((first.x, first.y)), "первая - точка search_goals"
@@ -512,7 +514,7 @@ def test_taken_front_point_is_replaced_by_a_side_one_at_the_same_distance(tools,
     assert math.hypot(trip[1] - 3.0, trip[2] - 1.0) == pytest.approx(fp.FRONT_STOP_M, abs=0.05)
     (on_line,) = fp.search_goals([_place(3.0, 1.0, 1.0, view=(0.0, 0.0, 0.3))], (25.0, -2.0, math.pi))
     assert math.hypot(trip[1] - on_line.x, trip[2] - on_line.y) > 0.5, "не на занятой прямой"
-    assert trip[1] > 3.0, "перед местом со стороны робота"
+    assert trip[1] < 3.0, "перед лицом - со стороны точки обзора"
 
 
 @pytest.mark.unit
@@ -531,7 +533,7 @@ def test_detour_front_option_is_skipped(tools, clock):
     tool = _from_the_toilet(tools, [(True, 80.0), (True, 21.5)])
     tool.execute(name="Максим")
     trip = tool.nav_client.goals[0]
-    second = fp.front_options((25.0, -2.0, math.pi), fp.search_goals(
+    second = fp.front_options(fp.search_goals(
         [_place(3.0, 1.0, 1.0, view=(0.0, 0.0, 0.3))], (25.0, -2.0, math.pi))[0])[1]
     assert trip[1:3] == pytest.approx((second.x, second.y), abs=0.05)
 
