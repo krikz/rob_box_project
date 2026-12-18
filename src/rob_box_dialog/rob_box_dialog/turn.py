@@ -520,7 +520,8 @@ def may_pass(turn: "_Turn") -> bool:
     return turn.pickup or turn.source in kn.STOP_SOURCES or turn.source == kn.TASK_SOURCE
 
 
-def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), sing: str = "") -> Form:
+def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), sing: str = "",
+                 waypoints: Optional[Tuple[str, ...]] = None) -> Form:
     """Форма команды хода (ADR-0148 п.2): ``passed`` — только при подхвате бэклога и в ходе остановки маршрута
     (:func:`may_pass`; адресованную реплику
     молчанием не закрыть: схема его не содержит, валидатор моста шлёт нарушение); голос реплики — только когда человек
@@ -539,6 +540,7 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
     (``knowledge.STOP_TRUE_CLAIMS``).
     ``abilities`` — реплика спрашивает, что робот умеет (``tools_view.abilities_asked``, #5538): рассказ об умениях
     гарды обещаний не судят. ``trip_offer`` — ход может предложить поездку вне среза (:func:`trips_offered`, #6159).
+    ``waypoints`` — имена точек активной карты (:func:`known_waypoints`): поездка к точке не из них - нарушение.
     Имена — только голосов звучащего провайдера (``grammar.own_voices``): голос реплики модель берёт из его каталога, а
     имя голоса другого провайдера («Антон» — и голос Яндекса, и человек) форму не открывает."""
     names = tuple(name for entry in own_voices(voices) for name in entry if name)
@@ -554,7 +556,17 @@ def command_form(turn: "_Turn", snapshot: SessionSnapshot, voices: Voices = (), 
         abilities=abilities_asked(turn.text),
         text=turn.text,
         trip_offer=trips_offered(turn, snapshot),
+        waypoints=waypoints,
     )
+
+
+def known_waypoints(ports: Any) -> Optional[Tuple[str, ...]]:
+    """Имена точек активной карты по необязательному порту ``waypoints`` (хост - тема ``/navigation/waypoints``,
+    rob_box_project#6159) для ``Form.waypoints``. ``None`` - реестр неизвестен (порта нет, тема молчит, карты нет):
+    точки поездок не сверяются, ответит тул."""
+    ask = getattr(ports, "waypoints", None)
+    names = ask() if callable(ask) else None
+    return tuple(names) if names else None
 
 
 def trips_offered(turn: "_Turn", snapshot: SessionSnapshot) -> bool:
@@ -1043,7 +1055,8 @@ async def understand(engine: "TurnEngine", turn: "_Turn", snap: SessionSnapshot)
     схема и валидатор моста видят её на время вызовов LLM этого хода."""
     if hold_silence(engine, turn) or answer_listen_only(engine, turn) or await answer_recognized(engine, turn, snap):
         return
-    form = command_form(turn, snap, engine._voices(), await sing_route(engine, turn, snap))
+    form = command_form(turn, snap, engine._voices(), await sing_route(engine, turn, snap),
+                        known_waypoints(engine._ports))
     over = " поверх играющего" if form.sing_over else ""
     kinds = "" if form.backing else " подложка=песня,рэп"  # сказка, анекдот, стих - без бита, музыку не просили
     tools = list(form.closed_tools()) or "-"
