@@ -141,6 +141,9 @@ const COLOR = {
   ceilingTagSeen: 0xffc94d
 } as const;
 
+/** Непрозрачность ромба видимой метки потолка: он лежит поверх стрелки робота, и стрелка видна сквозь него. */
+export const SEEN_TAG_OPACITY = 0.6;
+
 /** Слой панели над слоями пола и под пультами. */
 const RENDER_ORDER = 13;
 /** Слои панели снизу вверх: у каждого свой `renderOrder` между 13 и 14. */
@@ -157,7 +160,9 @@ const LAYER = {
   goal: 8,
   candidateRing: 9,
   candidate: 10,
-  robot: 11
+  robot: 11,
+  // Видимая метка потолка — поверх стрелки робота (#5888).
+  ceilingSeen: 12
 } as const;
 
 function layerOrder(layer: number): number {
@@ -292,7 +297,7 @@ export function createMapPanel(opts: MapPanelOptions): MapPanelHandle {
   const tagMesh = new THREE.Mesh(tagGeometry, basic(COLOR.ceilingTag, 0.75));
   tagMesh.name = "map_panel_ceiling_tags";
   const seenGeometry = quadGeometry(MAX_CEILING_TAGS, false);
-  const seenMesh = new THREE.Mesh(seenGeometry, basic(COLOR.ceilingTagSeen, 0.95));
+  const seenMesh = new THREE.Mesh(seenGeometry, basic(COLOR.ceilingTagSeen, SEEN_TAG_OPACITY));
   seenMesh.name = "map_panel_ceiling_tags_seen";
   for (const mesh of [tagMesh, seenMesh]) {
     mesh.renderOrder = layerOrder(LAYER.ceilingTags);
@@ -301,7 +306,11 @@ export function createMapPanel(opts: MapPanelOptions): MapPanelHandle {
     mesh.position.z = 0.0045;
     mapSpace.add(mesh);
   }
-  seenMesh.renderOrder = layerOrder(LAYER.ceilingTags) + 0.001;
+  // Видимую метку робот видит над собой — на плане она почти всегда под стрелкой робота, и стрелка её закрывала
+  // (стенд 18.12.2026 04:33Z: на полу ромб есть, на плане — нет). Поэтому ромб рисуется поверх стрелки, полупрозрачным:
+  // курс робота читается сквозь него.
+  seenMesh.renderOrder = layerOrder(LAYER.ceilingSeen);
+  seenMesh.position.z = 0.009;
   // Метка меньше точки навигации (у той 7 dmm), видимая — крупнее неё: её и ищут глазами.
   const tagHalf = 4 * unit;
   const seenHalf = 8 * unit;
