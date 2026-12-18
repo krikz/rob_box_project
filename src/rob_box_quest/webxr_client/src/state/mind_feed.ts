@@ -87,6 +87,9 @@ export const MIND_BLOCK_TITLES: Record<MindBlockId, string> = {
   doing: "ДЕЛАЕТ",
   says: "ГОВОРИТ"
 };
+/** Нижние списки экрана — одни слова в шлеме (`mind_panel`) и на пульте (`desk/panels`). */
+export const MIND_RUNNING_TITLE = "ИСПОЛНЯЕТСЯ";
+export const MIND_TASKS_TITLE = "ЗАДАЧИ";
 
 export type MindTone = "normal" | "ok" | "bad" | "dim";
 
