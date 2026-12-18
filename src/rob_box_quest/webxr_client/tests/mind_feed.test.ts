@@ -16,6 +16,7 @@ import {
   parseMindEvent,
   parseMindSnapshot,
   parseMindTasks,
+  stopNoteText,
   wrapText,
   type MindEvent,
   type MindKind
@@ -313,6 +314,30 @@ describe("MindFeed: ход по приезде и адресат верениц�
     expect(feed.view(1_000).blocks.addressee.text).toBe("ЛИЧНОСТЬ\nпо приезде");
   });
 
+  it("«УСЛЫШАЛ» у хода по приезде — без скобок: куда приехал и что поручил себе (стенд HIL 18.12.2026)", () => {
+    const feed = new MindFeed();
+    const note = "[приехал: санузел. Поручение себе по приезде: посмотри камерой, есть ли в санузле люди]";
+    feed.apply(ev("user", { turn: "arrive", text: note, data: { source: "stop" } }), 1_000);
+    const heard = feed.view(1_000).blocks.heard;
+    expect(heard.text).toBe("приехал: санузел\nпоручение себе: посмотри камерой, есть ли в санузле люди");
+    expect(heard.tone).toBe("normal");
+  });
+
+  it("поручение, обрезанное лентой (300 знаков, без скобки), кончается «…»; без поручения — одно место", () => {
+    const long = `[приехал: каб. 208. Поручение себе по приезде: ${"посмотри, кто там; ".repeat(30)}`.slice(0, 300);
+    const shown = stopNoteText(long);
+    expect(shown.startsWith("приехал: каб. 208\nпоручение себе: посмотри, кто там;")).toBe(true);
+    expect(shown.endsWith("…")).toBe(true);
+    expect(stopNoteText("[приехал: санузел]")).toBe("приехал: санузел");
+    expect(stopNoteText("иди сюда")).toBe("иди сюда");
+  });
+
+  it("реплика человека в скобках — как есть: пометку разбирает только ход по приезде", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("user", { turn: "voice", text: "[приехал: санузел]", data: { source: "voice" } }), 1_000);
+    expect(feed.view(1_000).blocks.heard.text).toBe("[приехал: санузел]");
+  });
+
   it("поиск человека в работе (доска) — адресат: подпись идущего шага", () => {
     const feed = new MindFeed();
     expect(PERSON_TOOLS.has("find_person")).toBe(true);
@@ -451,5 +476,26 @@ describe("MindFeed: «ДЕЛАЕТ» хода, запустившего вере
     feed.apply(ev("user", { turn: "chat", text: "как дела?", data: { source: "voice" } }), 1_000);
     feed.apply(ev("turn", { turn: "chat", data: { latency_ms: 900, llm_calls: 1, status: "ok" } }), 1_500);
     expect(feed.view(2_000).blocks.doing).toEqual({ text: "без действий", note: "", tone: "dim" });
+  });
+});
+
+describe("MindFeed: итог хода словами (стенд HIL 18.12.2026: «итог: done»)", () => {
+  function summaryOf(data: Record<string, unknown>): string {
+    const feed = new MindFeed();
+    feed.apply(ev("user", { turn: "t1", text: "привет", data: { source: "voice" } }), 0);
+    feed.apply(ev("turn", { turn: "t1", data: { llm_calls: 1, ...data } }), 0);
+    return feed.view(0).summary;
+  }
+
+  it("готово, обещано и не исполнено, провал и отмена — с причиной; незнакомое — кодом", () => {
+    expect(summaryOf({ status: "done" })).toBe("ход t1 · личность · вызовов модели: 1 · итог: готово");
+    expect(summaryOf({ status: "finished" })).toMatch(/ · итог: готово$/);
+    expect(summaryOf({ status: "unkept" })).toMatch(/ · итог: обещано, не исполнено$/);
+    expect(summaryOf({ status: "failed", reason: "provider" })).toMatch(/ · итог: не вышло — модель не ответила$/);
+    expect(summaryOf({ status: "cancelled", reason: "interrupt" })).toMatch(/ · итог: отменён — перебили$/);
+    expect(summaryOf({ status: "failed", reason: "budget" })).toMatch(/ · итог: не вышло — budget$/);
+    // Причина у удачного хода — не итог: её не пишем.
+    expect(summaryOf({ status: "done", reason: "provider" })).toMatch(/ · итог: готово$/);
+    expect(summaryOf({ status: "weird" })).toMatch(/ · итог: weird$/);
   });
 });

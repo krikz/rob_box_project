@@ -51,7 +51,7 @@ describe("«ГОЛОВА» на прогоне коммивояжёра 15.12.20
     expect(view.blocks.heard.text).toMatch(/^ты коммивояжёр/);
     expect(view.blocks.decided.text).toBe("✓ ПРИНЯТО\nnavigate_to_waypoint, navigate_to_waypoint, navigate_to_waypoint\nмодель: deepseek");
     expect(view.blocks.says.text).toBe("Еду: столовая, аудитория 101, холл.");
-    expect(view.summary).toBe("ход ffe19ca3 · личность · 4,8 с · вызовов модели: 3 · токенов: 19119 · итог: done");
+    expect(view.summary).toBe("ход ffe19ca3 · личность · 4,8 с · вызовов модели: 3 · токенов: 19119 · итог: готово");
     expect(view.tasks).toEqual(["МАРШРУТ · личность · шаг 1 из 3", "▶ столовая", "· аудитория 101", "· холл"]);
     expect(view.running[0]).toMatch(/^▶ шаг 1 из 3: столовая · 2\d с$/);
   });
