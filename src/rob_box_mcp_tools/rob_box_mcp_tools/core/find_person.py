@@ -51,6 +51,11 @@ FRONT_STOP_M = 2.0
 #: Петра Сергеевича лицом к нему, а поехал в запасную точку обзора за ним.
 LOOK_FROM_HERE_M = 5.0
 VIEW_SOURCE_HERE = "here"
+#: Кандидаты «перед местом», если точка на прямой от робота занята: дальше по прямой, м, и с поворотом вокруг места,
+#: рад. Стенд 18.12.2026, №81: (4,87; 0,78) у украшения холла - Nav2 с самого старта не строил путь, «Goal failed»
+#: через 52 с у санузла. Какой кандидат годится, решает планировщик Nav2 до поездки (как цель подъезда, #6053).
+FRONT_STOPS_M = (FRONT_STOP_M, 2.6, 3.2)
+FRONT_SWINGS_RAD = (0.0, 0.45, -0.45, 0.9, -0.9)
 #: Встреча во время самого поиска (журнал записал человека, пока робот ехал или смотрел): съездить туда ещё раз.
 VIEW_SOURCE_FRESH = "fresh"
 
@@ -136,6 +141,20 @@ def search_goals(places: Sequence[Place], robot: Pose2, limit: int = DEFAULT_PLA
             x, y, yaw = line_view(robot, point, stop_m)
             goals.append(SearchGoal(x, y, yaw, place, VIEW_SOURCE_LINE))
     return goals
+
+
+def front_options(robot: Pose2, goal: SearchGoal) -> List[SearchGoal]:
+    """Цели «перед местом» по порядку: на прямой от робота за :data:`FRONT_STOPS_M`, затем с поворотом вокруг места на
+    :data:`FRONT_SWINGS_RAD`; каждая лицом к месту. Первая - та же точка, что у :func:`search_goals`."""
+    place = (goal.place.x, goal.place.y)
+    toward_robot = math.atan2(robot[1] - place[1], robot[0] - place[0])
+    options: List[SearchGoal] = []
+    for swing in FRONT_SWINGS_RAD:
+        for stop in FRONT_STOPS_M:
+            x = place[0] + stop * math.cos(toward_robot + swing)
+            y = place[1] + stop * math.sin(toward_robot + swing)
+            options.append(SearchGoal(x, y, math.atan2(place[1] - y, place[0] - x), goal.place, VIEW_SOURCE_FRONT))
+    return options
 
 
 def here_goal(pose: Any, goal: SearchGoal, reach_m: float = LOOK_FROM_HERE_M) -> Optional[SearchGoal]:

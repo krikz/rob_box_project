@@ -104,6 +104,34 @@ _JOURNAL_HINTS = {
 }
 
 
+def planned_goal(check: Any, goal: fp.SearchGoal, pose: Any, frame_id: str,
+                 log: Callable[[str], None]) -> Optional[fp.SearchGoal]:
+    """Цель поездки к месту: «перед местом» - первая из :func:`core.find_person.front_options`, до которой планировщик
+    Nav2 строит путь без объезда (:func:`core.approach.detour_ok`); ни одной - сразу запасная точка обзора
+    (:func:`core.find_person.view_goal`, может быть ``None``), без минуты попыток Nav2 у занятой клетки (стенд
+    18.12.2026, №81). Не «перед местом», проверки или позы нет, сервер планировщика молчит на первой цели - как есть.
+    Функция модуля: класс тула не растёт (ADR-0145, class_budget).
+    """
+    if check is None or goal.source != fp.VIEW_SOURCE_FRONT or not getattr(pose, "ok", False):
+        return goal
+    robot = (pose.x, pose.y, pose.theta or 0.0)
+    started = time.monotonic()
+    with check.session() as ask:
+        for index, option in enumerate(fp.front_options(robot, goal)):
+            if index and time.monotonic() - started > approach_tools.PLANNER_BUDGET_S:
+                break
+            verdict = ask((option.x, option.y), option.yaw, frame_id)
+            if verdict.reachable is None:
+                return goal if index == 0 else fp.view_goal(goal)
+            if verdict.reachable and ap.detour_ok(robot[:2], (option.x, option.y), verdict.length_m):
+                if index:
+                    log(f"🧭 перед местом занято - встану в ({option.x:.2f}, {option.y:.2f}), "
+                        f"путь {verdict.length_m:.1f} м")
+                return option
+    log("🧭 перед местом встать негде - смотрю оттуда, откуда видел в прошлый раз")
+    return fp.view_goal(goal)
+
+
 def _nav_outcome(result: MCPToolResult) -> Any:
     """Исход Nav2 в данных неуспешной поездки (``None`` - не сказан)."""
     return (result.data or {}).get(kn.NAV_OUTCOME_FIELD)
@@ -407,6 +435,9 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
 
     def _visit(self, search: _Search, goal: fp.SearchGoal, frame_id: str) -> Optional[MCPToolResult]:
         """Съездить в точку обзора и осмотреться: исход поиска или ``None`` - здесь нет (или место не достать)."""
+        goal = planned_goal(getattr(self, "_path_check", None), goal, self._pose_source(), frame_id, self.log_info)
+        if goal is None:
+            return None
         self.log_info(
             f"🧭 {search.target}: место {search.places_checked + 1} (вероятность {goal.place.probability:.2f}, "
             f"{goal.source}) - еду в ({goal.x:.2f}, {goal.y:.2f})"
