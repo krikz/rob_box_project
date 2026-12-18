@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HIL_STALE_MS, hilActive, hilText, hilWorldWords, parseHilState } from "../src/state/hil";
-import { HIL_ROBOT_VALUE, formatStatusCells, robotLinkLevel } from "../src/scene/status_cells";
+import { HIL_RTF_STEP, HIL_STALE_MS, hilActive, hilText, hilWorldWords, parseHilState } from "../src/state/hil";
+import { HIL_ROBOT_VALUE, formatStatusCells, robotLinkLevel, steadyShown } from "../src/scene/status_cells";
 import type { RobotStatus } from "../src/scene/status_hud";
 import { MockRobot } from "../src/dev/mock_robot";
 import { createDesk } from "../src/desk";
@@ -129,5 +129,17 @@ describe("проводка «замка HIL» в main.ts", () => {
     expect(main).toContain("bridge.statusHud.setHil(now && hilState !== null ? hilText(hilState) : null);");
     expect(main).toContain("if (hilState !== null && !hilActive(hilState, Date.now())) applyHil(null);");
     expect(main).toMatch(/resetObserve\(\);\s*applyHil\(null\);\s*linkStatus\.reset\(\);/);
+  });
+
+  it("темп сима на пульте не дёргается: прежний, пока новый не ушёл на 0,05 (стенд 18.12: 0,84–0,89 каждые 2 с)", () => {
+    expect(HIL_RTF_STEP).toBe(0.05);
+    expect(main).toContain("const rtf = next !== null ? steadyShown(hilState?.rtf ?? null, next.rtf, HIL_RTF_STEP) : null;");
+    let shown: number | null = null;
+    const seen: Array<number | null> = [];
+    for (const rtf of [0.89, 0.86, 0.85, 0.88, 0.84, 0.86, 0.9]) {
+      shown = steadyShown(shown, rtf, HIL_RTF_STEP);
+      seen.push(shown);
+    }
+    expect(seen).toEqual([0.89, 0.89, 0.89, 0.89, 0.84, 0.84, 0.9]);
   });
 });
