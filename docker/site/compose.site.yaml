@@ -36,7 +36,11 @@ services:
   # Роутер zenoh площадки. В сеть не слушает: tcp/127.0.0.1:7447 — сервисам этой машины,
   # ws/127.0.0.1:7450 — шлюзам роботов от ворот (zenoh-site-gate).
   zenoh-site-router:
-    image: eclipse/zenoh:1.10.2
+    # Тот же рецепт, что у роутеров плат и шлюза на Main Pi: zenoh 1.10.2 с исправлением возврата ExprId (ADR-0179),
+    # собранный под amd64 (workflow «L: Build Zenoh Router», #6219). Штатный `eclipse/zenoh:1.10.2` рос ~1,5 МиБ/ч
+    # (97,7 из 256 МиБ за 2,8 сут, 18.12.2026): лимит — за неделю, убийство рвёт связь шлемов с роботами. Точка входа
+    # и пути образа — штатные: в нём заменены только zenohd и два плагина.
+    image: ${SERVICE_IMAGE_PREFIX:?задай реестр образов}:zenoh-router-1.10.2-pr2835-amd64
     container_name: zenoh-site-router
     logging:
       driver: json-file

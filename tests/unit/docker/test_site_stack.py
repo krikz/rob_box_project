@@ -139,18 +139,19 @@ def _zenoh_version(image: str) -> str:
     """Версия zenoh из имени образа роутера: штатного `eclipse/zenoh:<версия>` или своего
     `…:zenoh-router-<версия>-pr<номер>` (ADR-0179)."""
     match = re.fullmatch(r"eclipse/zenoh:(\d+\.\d+\.\d+)", image) or re.search(
-        r":zenoh-router-(\d+\.\d+\.\d+)-pr\d+$", image
+        r":zenoh-router-(\d+\.\d+\.\d+)-pr\d+(?:-amd64)?$", image
     )
     assert match, f"имя образа роутера не называет версию zenoh: {image}"
     return match.group(1)
 
 
 def test_site_router_runs_the_same_zenoh_version_as_the_robot() -> None:
-    """Роутер платы — свой образ с исправлением (ADR-0179). Роутер площадки до результата на роботе штатный,
-    той же версии."""
+    """Роутер площадки — тот же рецепт с исправлением возврата ExprId, что у роутера платы (ADR-0179), собранный под
+    amd64 (#6219): штатный `eclipse/zenoh` на площадке рос ~1,5 МиБ/ч к лимиту 256 МиБ."""
     main_router = yaml.safe_load(MAIN_COMPOSE.read_text(encoding="utf-8"))["services"]["zenoh-router"]
     router = _services()["zenoh-site-router"]
-    assert router["image"].startswith("eclipse/zenoh:"), router["image"]
+    board_tag = main_router["image"].rsplit(":", 1)[1]
+    assert router["image"] == f"${{SERVICE_IMAGE_PREFIX:?задай реестр образов}}:{board_tag}-amd64", router["image"]
     assert _zenoh_version(router["image"]) == _zenoh_version(main_router["image"])
     assert router["init"] is True, "zenohd сам SIGTERM не ловит (#5340)"
     assert router["network_mode"] == "host"
