@@ -677,12 +677,16 @@ def _zenoh_version(image: str) -> str:
     return match.group(1)
 
 
-def test_gateway_runs_the_same_zenoh_version_as_the_board_router() -> None:
-    """Роутер платы — свой образ с исправлением (ADR-0179). Шлюз до результата на роботе штатный, той же версии."""
+def test_gateway_runs_the_same_image_as_the_board_router() -> None:
+    """Шлюз — на том же образе, что роутер платы: zenoh с исправлением возврата ExprId (ADR-0179, #5242).
+
+    Штатный `eclipse/zenoh:1.10.2` на шлюзе рос ~20 МиБ/ч и 18.12.2026 был убит по лимиту 128 МиБ посреди сеанса в
+    шлеме, как роутеры плат до исправления. Образ платы на Main Pi уже есть — шлюзу его тянуть не нужно.
+    """
     main_router = yaml.safe_load(MAIN_COMPOSE.read_text(encoding="utf-8"))["services"]["zenoh-router"]
     image = _service()["image"]
-    assert image.startswith("eclipse/zenoh:"), image
-    assert _zenoh_version(image) == _zenoh_version(main_router["image"])
+    assert image == main_router["image"], image
+    assert _zenoh_version(image) == "1.10.2"
 
 
 def test_gateway_service_is_bounded_and_stoppable() -> None:
