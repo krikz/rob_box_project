@@ -24,7 +24,7 @@ from rob_box_dialog.command import HINTS, Command, Form, Invalid, parse, validat
 from rob_box_dialog.deadline import TurnDeadline
 from rob_box_dialog.owners import OWNERS
 from rob_box_dialog.session import Session
-from rob_box_dialog.turn import Answer, _Turn, command_form, known_people, settle
+from rob_box_dialog.turn import Answer, _Turn, command_form, known_people, registry_label, settle
 from stop_stand import TRIP, Checked, engine_for, trip  # noqa: E402
 
 FIND, APPROACH = kn.FIND_TOOL, kn.APPROACH_TOOL
@@ -97,6 +97,12 @@ class _Ports:
 ], ids=["names", "empty", "unknown", "no_port"])
 def test_the_turn_takes_the_names_from_the_port(ports, known):
     assert known_people(ports) == known
+
+
+def test_the_form_line_of_the_log_says_how_many_points_and_names_the_turn_knows():
+    """По строке «форма команды» видно, дошли ли темы реестров до хоста: «?» - не знает."""
+    assert registry_label(Form(waypoints=("холл", "санузел"), people=PEOPLE)) == " точки=2 имена=3"
+    assert registry_label(Form()) == " точки=? имена=?"
 
 
 def test_the_command_form_carries_the_names():

@@ -1078,10 +1078,20 @@ async def understand(engine: "TurnEngine", turn: "_Turn", snap: SessionSnapshot)
     abilities = " умения=вопрос" if form.abilities else ""  # рассказ об умениях гарды обещаний не судят (#5538)
     engine._log.info(
         f"{LOG_MARK} форма команды: закрыты={list(form.closed()) or '-'} пение={sing_label(form)}{over}"
-        f"{kinds} тулы={tools}{speech}{abilities} turn={turn.turn_id}"
+        f"{kinds} тулы={tools}{speech}{abilities}{registry_label(form)} turn={turn.turn_id}"
     )
     with turn_form(form):
         await engine._understand(turn, snap)
+
+
+def registry_label(form: Form) -> str:
+    """Сколько точек карты и имён знакомых знает ход (``Form.waypoints``, ``Form.people``, rob_box_project#6159) - для
+    строки лога формы: по ней видно, дошли ли темы реестров до хоста; «?» - не знает (тема молчит, пусто)."""
+    return f" точки={_count(form.waypoints)} имена={_count(form.people)}"
+
+
+def _count(names: Optional[Tuple[str, ...]]) -> str:
+    return "?" if names is None else str(len(names))
 
 
 async def read_memory_condition(engine: "TurnEngine", turn: "_Turn", snap: SessionSnapshot,

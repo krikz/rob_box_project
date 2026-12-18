@@ -156,6 +156,10 @@ def test_stop_phrase_next_to_a_query_is_a_violation_not_a_silent_loss():
     checked = validate(parse({"actions": [{"tool": "list_waypoints"}, trip("лестница"), speak("привет")]}), TOOLS)
     assert isinstance(checked, Invalid) and kn.VIOLATION_STOP_SPEECH in [v.reason for v in checked.all]
     assert kn.STOP_SPEECH_HINT in cm.explain(checked)
+    # где слова - тулом речи после поездки, как их пишет модель; внутреннего поля ``say`` модель не видит: на стенде
+    # HIL 18.12.2026 02:57Z подсказка «(actions[0].say)» кончилась повтором с ``say`` в действии - unknown_field
+    assert f"({SPEAK} после navigate_to_waypoint «лестница»)" in cm.explain(checked)
+    assert ".say" not in cm.explain(checked)
 
 
 def test_stop_phrase_next_to_a_performance_is_chain_mixed():
@@ -171,7 +175,9 @@ def test_stop_phrase_longer_than_speech_is_judged_as_speech_and_fitted_by_code()
     long_words = "Купите пылесос. " * 40
     cmd = parse({"actions": [trip("лестница"), speak(long_words)]})
     checked = validate(cmd, TOOLS)
-    assert isinstance(checked, Invalid) and cm.overlong_only(checked) and "actions[0].say" in checked.detail
+    # подробность - словами модели (тул речи после поездки), не внутреннее поле ``say`` (стенд HIL 18.12.2026 02:57Z)
+    assert isinstance(checked, Invalid) and cm.overlong_only(checked)
+    assert f"{SPEAK} после navigate_to_waypoint «лестница»" in checked.detail and ".say" not in checked.detail
     fitted = cm.fit_speech(cmd)
     assert len(fitted.actions[0].say) <= kn.SPEECH_ACCEPT_MAX_CHARS and fitted.actions[0].say.startswith("Купите")
     assert isinstance(validate(fitted, TOOLS), Command)

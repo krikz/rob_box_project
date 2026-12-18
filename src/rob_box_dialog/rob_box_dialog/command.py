@@ -1570,11 +1570,21 @@ def _check_stop_speech(cmd: Command) -> None:
     (:func:`_check_spoken`); и сказать их есть кому — команда идёт вереницей (``action_chain.runs_as_chain``). Рядом
     запрос данных, вопрос тула или действие, что шагом не бывает, — нарушение ``VIOLATION_STOP_SPEECH``: слова по
     приезде пропали бы молча."""
-    spoken = [(i, a.say) for i, a in enumerate(cmd.actions) if a.say]
-    for i, text in spoken:
-        _check_spoken(text, f"actions[{i}].say")
+    spoken = [call for call in cmd.actions if call.say]
+    for call in spoken:
+        _check_spoken(call.say, _said_after(call))
     if spoken and not action_chain.runs_as_chain(cmd.actions):
-        raise _Bad(kn.VIOLATION_STOP_SPEECH, f"actions[{spoken[0][0]}].say")
+        raise _Bad(kn.VIOLATION_STOP_SPEECH, _said_after(spoken[0]))
+
+
+def _said_after(call: ToolCall) -> str:
+    """Где реплика остановки в команде модели - для подробности нарушения: тул речи после поездки к её цели. Не
+    внутреннее поле ``ToolCall.say``: подробность «actions[0].say» модель приняла за поле схемы и на повторе вписала
+    ``say`` в действие - ``unknown_field``, план выпал до одной поездки (стенд HIL 18.12.2026 02:57Z)."""
+    targets = (call.args.get(kn.WAYPOINT_ARG), call.args.get(kn.APPROACH_NAME_FIELD))
+    target = next((str(value).strip() for value in targets if str(value or "").strip()), "")
+    where = f" «{target}»" if target else ""
+    return f"{kn.SPEECH_CHANNEL_TOOLS[0]} после {call.tool}{where}"
 
 
 def _check_stop_brief(cmd: Command) -> None:
