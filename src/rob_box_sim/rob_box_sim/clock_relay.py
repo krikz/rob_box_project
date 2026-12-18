@@ -109,9 +109,12 @@ def main(argv: list[str] | None = None) -> int:
     since = time.time()
 
     import rclpy
+    from rclpy.executors import ExternalShutdownException
     from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
     from rosgraph_msgs.msg import Clock
     from std_msgs.msg import String
+
+    from rob_box_sim.ros_exit import publish_on_exit, shutdown_rclpy
 
     rclpy.init()
     # use_sim_time False: узел сам источник времени, на /clock подписываться ему нельзя.
@@ -163,15 +166,13 @@ def main(argv: list[str] | None = None) -> int:
     node.create_timer(STATE_PERIOD_S, publish_state)
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        try:
-            hil_pub.publish(String(data=state_payload(world, since, None, on=False)))
-        except Exception:  # noqa: BLE001 - контекст уже закрыт: консоль погасит «стенд» по молчанию
-            pass
+        # Контекст уже закрыт - не беда: консоль погасит «стенд» по молчанию дольше 6 с.
+        publish_on_exit(lambda: hil_pub.publish(String(data=state_payload(world, since, None, on=False))))
         node.destroy_node()
-        rclpy.try_shutdown()
+        shutdown_rclpy(rclpy)
     return 0
 
 

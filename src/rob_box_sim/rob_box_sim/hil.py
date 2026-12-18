@@ -159,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
 
     import rclpy
 
+    from rob_box_sim.ros_exit import shutdown_rclpy
+
     rclpy.init()
     node = rclpy.create_node("hil_guard", namespace=f"/{SIM_NAMESPACE}")
     try:
@@ -192,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
             names = _snapshot(node, args.interval)
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == "__main__":
