@@ -493,20 +493,25 @@ def test_front_options_start_on_the_line_and_face_the_place():
     assert len(options) == len(fp.FRONT_STOPS_M) * len(fp.FRONT_SWINGS_RAD)
     (first,) = fp.search_goals([place], (25.0, -2.0, math.pi))
     assert (options[0].x, options[0].y) == pytest.approx((first.x, first.y)), "первая - точка search_goals"
-    assert math.hypot(options[1].x - 3.0, options[1].y - 1.0) == pytest.approx(fp.FRONT_STOPS_M[1])
+    swings = len(fp.FRONT_SWINGS_RAD)
+    for option in options[:swings]:
+        assert math.hypot(option.x - 3.0, option.y - 1.0) == pytest.approx(fp.FRONT_STOP_M), "сначала сбоку, не дальше"
+    assert math.hypot(options[swings].x - 3.0, options[swings].y - 1.0) == pytest.approx(fp.FRONT_STOPS_M[1])
     for option in options:
         assert option.yaw == pytest.approx(math.atan2(1.0 - option.y, 3.0 - option.x))
 
 
 @pytest.mark.unit
-def test_taken_front_point_is_replaced_by_the_first_free_option(tools, clock):
-    """Стенд 18.12.2026, №81: (4,87; 0,78) у украшения холла - планировщик не строит путь. Следующий кандидат -
-    дальше по той же прямой."""
+def test_taken_front_point_is_replaced_by_a_side_one_at_the_same_distance(tools, clock):
+    """Стенд 18.12.2026: (4,87; 0,78) у украшения холла - планировщик не строит путь (№81); дальше по той же прямой
+    украшение заслонило Петра Сергеевича (№83). Следующий кандидат - сбоку, на том же расстоянии от места."""
     tool = _from_the_toilet(tools, [(False,), (True, 21.5)])
     res = tool.execute(name="Максим")
     assert res.success is True and res.data["found_at"] == "place"
     trip = tool.nav_client.goals[0]
-    assert math.hypot(trip[1] - 3.0, trip[2] - 1.0) == pytest.approx(fp.FRONT_STOPS_M[1], abs=0.05)
+    assert math.hypot(trip[1] - 3.0, trip[2] - 1.0) == pytest.approx(fp.FRONT_STOP_M, abs=0.05)
+    (on_line,) = fp.search_goals([_place(3.0, 1.0, 1.0, view=(0.0, 0.0, 0.3))], (25.0, -2.0, math.pi))
+    assert math.hypot(trip[1] - on_line.x, trip[2] - on_line.y) > 0.5, "не на занятой прямой"
     assert trip[1] > 3.0, "перед местом со стороны робота"
 
 
@@ -526,7 +531,9 @@ def test_detour_front_option_is_skipped(tools, clock):
     tool = _from_the_toilet(tools, [(True, 80.0), (True, 21.5)])
     tool.execute(name="Максим")
     trip = tool.nav_client.goals[0]
-    assert math.hypot(trip[1] - 3.0, trip[2] - 1.0) == pytest.approx(fp.FRONT_STOPS_M[1], abs=0.05)
+    second = fp.front_options((25.0, -2.0, math.pi), fp.search_goals(
+        [_place(3.0, 1.0, 1.0, view=(0.0, 0.0, 0.3))], (25.0, -2.0, math.pi))[0])[1]
+    assert trip[1:3] == pytest.approx((second.x, second.y), abs=0.05)
 
 
 @pytest.mark.unit
