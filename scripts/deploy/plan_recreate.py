@@ -61,6 +61,10 @@ VAR_REFERENCE = re.compile(r"\$\{([A-Z][A-Z0-9_]*)")
 CHANNEL_VAR = "IMAGE_TAG"
 #: Роутер zenoh платы (`zenoh-router` на Main, `zenoh-router` в проектах vision/sound — имя сервиса то же).
 ROUTER_PREFIX = "zenoh-router"
+#: Службы, которых правило возраста не касается: пересоздаются, когда сменились образ, настройки compose или файлы
+#: под их томами. `rtabmap`: суточный перезапуск ему ничего не даёт, а на ходу рвёт локализацию и вместе с ней
+#: поездку (`vector`, 18.12.2026, #5882).
+AGE_EXEMPT = frozenset({"rtabmap"})
 DEFAULT_MAX_AGE_HOURS = 24.0
 #: Файл рядом с compose: какие файлы из git под томами служб не повод их пересоздавать (стек их не читает).
 IGNORE_FILE = ".recreate-ignore"
@@ -197,8 +201,10 @@ def plan_for(state: State, env: dict[str, str], now: datetime, max_age_hours: fl
         age = (now - container.created).total_seconds()
         # Роутер zenoh платы по возрасту не пересоздаётся: за ним пересоздаются все службы платы (ниже), и правило
         # «старше суток» раз в сутки перезапускало плату целиком, с rtabmap и nav2 (выкатка №74, 18.12.2026: 36 из
-        # 36). Роутер пересоздаётся, когда сменились его образ, настройки compose или файлы под его томами.
-        if max_age_seconds > 0 and age > max_age_seconds and not service.startswith(ROUTER_PREFIX):
+        # 36). Роутер пересоздаётся, когда сменились его образ, настройки compose или файлы под его томами. Так же
+        # не трогаются службы из AGE_EXEMPT.
+        age_exempt = service.startswith(ROUTER_PREFIX) or service in AGE_EXEMPT
+        if max_age_seconds > 0 and age > max_age_seconds and not age_exempt:
             reasons.append(f"работает {age / 3600:.0f} ч (> {max_age_hours:g} ч)")
         if reasons and SERVICE_NAME.fullmatch(service):
             plan.force[service] = reasons

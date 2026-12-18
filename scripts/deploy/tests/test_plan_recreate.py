@@ -217,6 +217,45 @@ def test_aged_service_next_to_an_aged_router_is_recreated_alone():
     assert list(_plan(aged).force) == ["nav2"]
 
 
+def _with_rtabmap(state, created):
+    """Плата с `rtabmap`: образ тот же под новым тегом, как после сборки без изменений в нём."""
+    state.images["rtabmap"] = _ref("rtabmap", "dev-new")
+    state.raw_images["rtabmap"] = _raw("rtabmap", "RTABMAP_TAG")
+    state.bind_sources["rtabmap"] = ["/repo/docker/main/config/rtabmap"]
+    state.containers["rtabmap"] = _container("rtabmap", "rtabmap", "dev-old", "sha256:rtab", created=created)
+    state.image_ids[_ref("rtabmap", "dev-new")] = "sha256:rtab"
+    state.image_ids[_ref("rtabmap", "dev-old")] = "sha256:rtab"
+    return state
+
+
+def test_aged_rtabmap_keeps_running():
+    """`rtabmap` по возрасту не пересоздаётся: суточный перезапуск рвёт локализацию на ходу (`vector`, 18.12.2026)."""
+    state = _with_rtabmap(_state(), created=NOW - timedelta(hours=30))
+    state.containers["nav2"].created = NOW - timedelta(hours=30)
+    plan = _plan(state, env={**ENV, "RTABMAP_TAG": "dev-new"})
+    assert list(plan.force) == ["nav2"]
+    assert plan.keep["RTABMAP_TAG"] == "dev-old"
+
+
+def test_aged_rtabmap_is_recreated_when_its_files_change():
+    state = _with_rtabmap(
+        _state(tracked_mtimes={"/repo/docker/main/config/rtabmap/rtabmap.yaml": NOW}),
+        created=NOW - timedelta(hours=30),
+    )
+    plan = _plan(state, env={**ENV, "RTABMAP_TAG": "dev-new"})
+    assert list(plan.force) == ["rtabmap"]
+    assert "rtabmap.yaml" in plan.force["rtabmap"][0]
+    assert not any("работает" in reason for reason in plan.force["rtabmap"])
+
+
+def test_recreated_router_still_takes_rtabmap_with_it():
+    state = _with_rtabmap(_state(), created=CREATED)
+    state.images["zenoh-router"] = f"{PREFIX}:zenoh-router-1.10.3"
+    state.image_ids[f"{PREFIX}:zenoh-router-1.10.3"] = "sha256:z2"
+    plan = _plan(state, env={**ENV, "RTABMAP_TAG": "dev-new"})
+    assert "rtabmap" in plan.force
+
+
 def test_render_env_is_safe_for_eval():
     state = _state(tracked_mtimes={"/repo/docker/main/config/nav2/a.yaml": NOW})
     text = plan_recreate.render_env(_plan(state), "main")
