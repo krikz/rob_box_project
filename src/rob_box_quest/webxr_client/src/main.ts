@@ -13,7 +13,7 @@
 // Debug-панелей (lil-gui) больше нет — вход только через PIN-форму.
 
 import type * as THREE from "three";
-import { Connection, type ConnectionOptions } from "./wire/connection";
+import { Connection, PARKED_INFO, type ConnectionOptions } from "./wire/connection";
 import { mayDrive, type DeskInput } from "./desk/controls";
 import { createCaptainBridge, MAIN_SCREEN_TOPIC, type CaptainBridgeOptions, type BridgeUploadStats } from "./scene/captain_bridge";
 import { surroundingsFromSearch } from "./scene/bridge_backdrop";
@@ -139,6 +139,7 @@ import {
 import { createTarsActivityTracker } from "./state/tars_activity";
 import { createLinkStatus } from "./state/link_status";
 import { ViewerPresence, type XrVisibility } from "./state/viewer_presence";
+import { StandbyParking } from "./state/standby_parking";
 import {
   initialVoiceStyle,
   llmStageHint,
@@ -152,7 +153,7 @@ import {
 import { createLoopGuard } from "./diag/loop_guard";
 import { createClientJournal } from "./diag/client_journal";
 import { isPageStale, readPageBuild } from "./diag/page_build";
-import { StaleReloader, type ReloadDeps } from "./state/stale_reload";
+import { StaleReloader, type ParkedSignals, type ReloadDeps } from "./state/stale_reload";
 import {
   parseTarsStateEvent,
   tarsIdleNote,
@@ -976,8 +977,15 @@ export function bootstrap(opts: BootstrapOptions): {
       else subscribeDetections();
     }
     journal.note(standby ? "ожидание: оператор не смотрит 15 с — потоки сняты" : "оператор вернулся — потоки возвращены");
-    // #6086: связь оборвалась, пока шлем спал, — входим сразу, а не после паузы до 30 с.
-    if (!standby) conn?.retryNow("оператор вернулся");
+    // #6221: связь, отпущенная в ожидании, возвращается сразу. #6086: оборвалась, пока шлем спал, — входим сразу,
+    // а не после паузы до 30 с.
+    if (!standby && !conn?.resume("оператор вернулся")) conn?.retryNow("оператор вернулся");
+  };
+  // #6221: шлем, пробывший в ожидании PARK_AFTER_STANDBY_MS, отпускает связь — спящий не держит сеанс консоли
+  // (выкатка и замена консоли ждут 0 сеансов). Пульт ?desk=1 — не отпускает.
+  const parking = new StandbyParking();
+  const syncParking = (): void => {
+    if (parking.update({ standby: !opts.desk && subs.isStandby(), armed }, Date.now())) conn?.park("оператор не смотрит");
   };
   document.addEventListener("visibilitychange", syncPresence);
   const onOnline = (): void => {
@@ -999,7 +1007,13 @@ export function bootstrap(opts: BootstrapOptions): {
     note: (text) => journal.note(text),
     flushJournal: () => journal.flush()
   });
+  // #6221: связь отпущена в ожидании — WELCOME со сборкой консоли не придёт, страница сама спрашивает свой адрес.
+  const parkedSignals = (): ParkedSignals => ({ standby: subs.isStandby(), armed, pageBuild });
   const considerReload = (): void => {
+    if (conn?.isParked()) {
+      void staleReloader.considerParked(parkedSignals, Date.now());
+      return;
+    }
     void staleReloader.consider(
       () => ({
         stale: pageStale,
@@ -1015,6 +1029,7 @@ export function bootstrap(opts: BootstrapOptions): {
   const subsTicker = setInterval(() => {
     subs.tick(Date.now());
     syncPresence();
+    syncParking();
     considerReload();
     // #5767: адресат задания (имя из шага встречи с человеком на «ГОЛОВЕ») — карточке; человека перед роботом давно не
     // видно — карточка уходит.
@@ -1980,6 +1995,8 @@ export function bootstrap(opts: BootstrapOptions): {
       {
         onStateChange: (state, info) => {
           journal.note(info ? `связь: ${state} — ${info}` : `связь: ${state}`);
+          // #6221: связь отпущена в ожидании (park) — оператор не смотрит: тревога и толчок в руку не нужны.
+          const parked = info === PARKED_INFO;
           if (state === "connected") {
             disconnected = false;
             linkStatus.noteRestored(Date.now());
@@ -2027,13 +2044,14 @@ export function bootstrap(opts: BootstrapOptions): {
             disconnected = true;
             // Первым делом — строка на полосе статуса и толчок в руку: в шлеме больше ничто о разрыве не скажет.
             // Взведённому стику толчок даст снятие взвода ниже.
-            linkStatus.noteLost(Date.now());
+            if (!parked) linkStatus.noteLost(Date.now());
             syncHudAlert();
-            if (!armed) hapticCue("lost");
+            if (!armed && !parked) hapticCue("lost");
             stopDeskMic();
             // Ответы прежнего сеанса на voice_pipeline уже не придут.
             voicePipelineAwaiting = 0;
             if (switchingRoom) setStatus("СМЕНА SIM…", "connecting");
+            else if (parked) setStatus("STANDBY", "connecting");
             else setStatus("RECONNECTING…", "connecting");
             subs.detach();
             videoLinkLost = true;
@@ -2071,8 +2089,8 @@ export function bootstrap(opts: BootstrapOptions): {
             // «обрабатываю…» соврало бы, что робот ещё работает над ней.
             dispatchUtterance({ kind: "disconnected" });
             // Disconnect-watchdog начинает отсчёт; если > 5s без успеха —
-            // покажем error overlay (см. createDisconnectWatchdog).
-            watchdog.markDisconnected();
+            // покажем error overlay (см. createDisconnectWatchdog). Отпущенная связь (#6221) — не разрыв.
+            if (!parked) watchdog.markDisconnected();
             // Сервер ещё может быть жив (например, Wi-Fi дёрнулся) → держим
             // существующие alert'ы; они вернутся в onJsonEvent после reconnect.
           } else if (state === "connecting") {
@@ -2645,6 +2663,11 @@ export function bootstrap(opts: BootstrapOptions): {
           }
           if (code === "UNKNOWN_COMMAND" && message.includes("client_journal")) {
             journalAccepted = false;
+            return;
+          }
+          // #6221: связь отпущена в ожидании и возвращена — не ошибки, строка журнала.
+          if (code === "PARKED" || code === "RESUME") {
+            journal.note(message);
             return;
           }
           if (code === "INTERNAL") noteClientError(`ошибка клиента: ${message}`);
