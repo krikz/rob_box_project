@@ -673,7 +673,7 @@ export class MindFeed {
         heard: this.heardBlock(turn),
         addressee: addresseeBlock(turn),
         decided: decidedBlock(turn),
-        doing: this.late(turn, doingBlock(turn), lastAction),
+        doing: this.late(turn, doingBlock(turn, turn !== null ? this.chains.get(turn.id) : undefined), lastAction),
         says: this.late(turn, saysBlock(turn), turn?.speech ?? undefined)
       },
       current: this.currentBlock(nowMs),
@@ -919,8 +919,9 @@ function decidedBlock(turn: TurnState | null): MindBlockView {
   return { text: lines.filter(Boolean).join("\n"), note, tone: "ok" };
 }
 
-function doingBlock(turn: TurnState | null): MindBlockView {
+function doingBlock(turn: TurnState | null, chain?: ChainState): MindBlockView {
   if (turn === null || turn.actions.length === 0) {
+    if (turn !== null && chain !== undefined) return chainDoingBlock(chain);
     const idle = turn !== null && turn.summary !== null && turn.id !== "";
     return idle ? { text: "без действий", note: "", tone: "dim" } : DASH_BLOCK;
   }
@@ -935,6 +936,32 @@ function doingBlock(turn: TurnState | null): MindBlockView {
   const text = [tool, [word(ACTION_WORDS, status), reason].filter(Boolean).join(": "), count].filter(Boolean);
   const tone: MindTone = status === "ok" ? "ok" : status === "error" || status === "rejected" ? "bad" : "normal";
   return { text: text.join("\n"), note: formatDelay(previousT(turn, last), last.t), tone };
+}
+
+/**
+ * «ДЕЛАЕТ» хода, который запустил вереницу. Тулы шагов идут после хода (ядро шлёт их итоги позже), и в самом ходе
+ * действий нет — раньше блок писал «без действий», хотя робот уже ехал (запись шлема 18.12.2026: «съезди в санузел…
+ * и доложи Петру Сергеевичу»). Теперь — вереница: сколько шагов и какой идёт; законченная — сколько сделано.
+ */
+function chainDoingBlock(chain: ChainState): MindBlockView {
+  const total = chain.steps.length;
+  const head = `${(TASK_WORDS[chain.task] ?? "ВЕРЕНИЦА").toLowerCase()}: ${total} ${plural(total, "шаг", "шага", "шагов")}`;
+  if (chain.ended) {
+    const done = chain.results.filter((result) => result === "done" || result === "pending").length;
+    return { text: `${head}\nсделано ${done} из ${total}`, note: "", tone: done === total ? "ok" : "bad" };
+  }
+  const current = chain.results.findIndex((result) => result === null);
+  const label = current >= 0 ? chain.steps[current] || `шаг ${current + 1}` : "";
+  return { text: label ? `${head}\n▶ ${label}` : head, note: "", tone: "normal" };
+}
+
+function plural(n: number, one: string, few: string, many: string): string {
+  const tens = n % 100;
+  const units = n % 10;
+  if (tens >= 11 && tens <= 14) return many;
+  if (units === 1) return one;
+  if (units >= 2 && units <= 4) return few;
+  return many;
 }
 
 function saysBlock(turn: TurnState | null): MindBlockView {

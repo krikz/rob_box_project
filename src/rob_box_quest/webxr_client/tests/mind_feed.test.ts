@@ -407,3 +407,49 @@ describe("MindFeed: ход по приезде и адресат верениц�
     expect(feed.addressee()).toBeNull();
   });
 });
+
+describe("MindFeed: «ДЕЛАЕТ» хода, запустившего вереницу (запись шлема 18.12.2026)", () => {
+  /** «съезди в санузел, проверь, курит ли там кто-нибудь, и доложи Петру Сергеевичу» — ход кончился, вереница пошла. */
+  function chainTurn(feed: MindFeed, turn = "c3fe37902454"): void {
+    feed.apply(ev("user", { turn, text: "съезди в санузел… и доложи Петру Сергеевичу", data: { source: "voice" } }), 1_000);
+    feed.apply(
+      ev("command", { turn, data: { valid: true, provider: "deepseek", tools: ["navigate_to_waypoint", "find_person"] } }),
+      1_100
+    );
+    feed.apply(ev("chain", { turn, data: { phase: "plan", task: "route", steps: ["санузел", "Пётр Сергеевич"] } }), 1_200);
+    feed.apply(ev("turn", { turn, data: { latency_ms: 2300, llm_calls: 1, status: "ok", source: "voice" } }), 1_300);
+  }
+
+  it("действий в ходе нет — не «без действий», а вереница: сколько шагов и какой идёт", () => {
+    const feed = new MindFeed();
+    chainTurn(feed);
+    expect(feed.view(2_000).blocks.doing).toEqual({ text: "маршрут: 2 шага\n▶ санузел", note: "", tone: "normal" });
+    feed.apply(
+      ev("chain", { turn: "c3fe37902454", data: { phase: "step", n: 1, tool: "navigate_to_waypoint", place: "санузел", status: "done" } }),
+      260_000
+    );
+    expect(feed.view(260_000).blocks.doing.text).toBe("маршрут: 2 шага\n▶ Пётр Сергеевич");
+  });
+
+  it("вереница кончилась — сколько сделано; не всё — тоном ошибки", () => {
+    const feed = new MindFeed();
+    chainTurn(feed);
+    feed.apply(
+      ev("chain", { turn: "c3fe37902454", data: { phase: "end", statuses: ["done", "done"], stopped: false, timed_out: false } }),
+      540_000
+    );
+    expect(feed.view(540_000).blocks.doing).toEqual({ text: "маршрут: 2 шага\nсделано 2 из 2", note: "", tone: "ok" });
+
+    const other = new MindFeed();
+    chainTurn(other, "stopped01");
+    other.apply(ev("chain", { turn: "stopped01", data: { phase: "end", statuses: ["done", "cancelled"], stopped: true } }), 9_000);
+    expect(other.view(9_000).blocks.doing.tone).toBe("bad");
+  });
+
+  it("ход без вереницы и без действий — по-прежнему «без действий»", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("user", { turn: "chat", text: "как дела?", data: { source: "voice" } }), 1_000);
+    feed.apply(ev("turn", { turn: "chat", data: { latency_ms: 900, llm_calls: 1, status: "ok" } }), 1_500);
+    expect(feed.view(2_000).blocks.doing).toEqual({ text: "без действий", note: "", tone: "dim" });
+  });
+});
