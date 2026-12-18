@@ -289,6 +289,10 @@ export function createPanels() {
       observe.show({ results: [], mosaic: null });
     },
     tick(active: Section) {
+      // Законченные тулы, вереницы и адресат после доклада уходят по сроку, как в шлеме (`mind_panel.redraw`), и при
+      // любой вкладке: адресат нужен карточке «кто перед роботом». Без этого пульт держал «✓ approach_person» в
+      // «В работе» пять минут и «адресат — …» после доклада (стенд 18.12.2026).
+      feed.expire(Date.now());
       if (draft.tick(Date.now())) showDraft();
       if (active === "tars" && !document.body.classList.contains("d-wide")) figure.paint();
       if (active === "faces") people.render();
