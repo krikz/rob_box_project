@@ -5799,8 +5799,10 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " place before (`memory_search`) — use it in your words; what is worth knowing at the next visit (who"
                " bought, who refused and why, who was rude) → `memory_save` with the place and the person in the"
                " fact — only what has already happened, not what you are going to do («доложу начальнику» is not"
-               " «доложено»: the next stop reads the note). The notes are experience, not a ban: the task still"
-               " stands for everyone there."),
+               " «доложено»: the next stop reads the note). About someone the camera sees, put the id of their"
+               " face from `faces` in `about` (the name or nickname stays in the fact): the note then lands on"
+               " that person too and comes back in their `notes` when you meet them again. The notes are"
+               " experience, not a ban: the task still stands for everyone there."),
     PromptRule("observe", (AGENTS[0],),
                "«Понаблюдай», «посмотри, курит ли он», «не упал ли кто» → the observation tool with a closed question;"
                " the robot watches up to a minute and the answer comes back to you: `yes` — say it and act as asked,"
