@@ -87,6 +87,43 @@ describe("«ИСПОЛНЯЕТСЯ»: шаг вереницы и его тул (
     expect(feed.view(12_000).running).toEqual(["▶ шаг 1 из 2: санузел · 12 с"]);
   });
 
+  it("вошедший посреди маршрута (плана в снимке уже нет) — тул шага в строке шага, а не отдельно (стенд HIL 18.12.2026)", () => {
+    const route = ["столовая", "аудитория 101", "аудитория 102", "деканат", "кафедра"];
+    const feed = new MindFeed();
+    // Последние события: итоги шагов 1–4 и старт тула шага 5; доска — весь маршрут.
+    route.slice(0, 4).forEach((place, index) => feed.apply(step(index + 1, "navigate_to_waypoint", place), 0));
+    feed.apply(start("navigate_to_waypoint", { cls: "action.motion" }), 0);
+    feed.applyTasks(
+      {
+        agent: "personality",
+        route: { task: "route", steps: route, statuses: ["done", "done", "done", "done"], ageS: 380 },
+        acting: [{ tool: "navigate_to_waypoint", cls: "action.motion", ageS: 0 }]
+      },
+      0
+    );
+
+    expect(feed.view(9_000).running).toEqual(["▶ шаг 5 из 5: кафедра · 9 с"]);
+    expect(feed.view(9_000).tasks[0]).toBe("МАРШРУТ · личность · шаг 5 из 5");
+  });
+
+  it("известные шаги не совпадают с доской — это другая вереница, доска сама по себе", () => {
+    const feed = new MindFeed();
+    feed.apply(step(1, "navigate_to_waypoint", "холл"), 0);
+    feed.apply(start("navigate_to_waypoint"), 0);
+    feed.applyTasks(
+      {
+        agent: "personality",
+        route: { task: "route", steps: ["столовая", "кафедра"], statuses: ["done"], ageS: 60 },
+        acting: [{ tool: "navigate_to_waypoint", cls: "action.motion", ageS: 0 }]
+      },
+      0
+    );
+
+    const running = feed.view(5_000).running;
+    expect(running[0]).toBe("▶ шаг 2 из 2: кафедра");
+    expect(running).toContain("▶ navigate_to_waypoint · 5 с");
+  });
+
   it("тул другого хода во время шага — своей строкой", () => {
     const feed = new MindFeed();
     feed.apply(plan(["санузел", "холл"]), 0);
