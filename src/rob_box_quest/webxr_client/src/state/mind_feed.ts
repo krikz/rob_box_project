@@ -770,7 +770,8 @@ export class MindFeed {
     const others = live.filter((chain) => chain.agent !== tasks.agent);
     const route = tasks.route;
     if (route === null) return others;
-    const same = live.find((chain) => chain.agent === tasks.agent && sameRoute(chain, route));
+    const mine = live.filter((chain) => chain.agent === tasks.agent);
+    const same = mine.find((chain) => sameRoute(chain, route)) ?? mine.find((chain) => partOfRoute(chain, route));
     return [chainOfBoard(tasks.agent, route, atMs, same), ...others];
   }
 
@@ -929,6 +930,21 @@ function sameRoute(chain: ChainState, route: MindTasksRoute): boolean {
     chain.task === route.task &&
     chain.steps.length === route.steps.length &&
     chain.steps.every((label, index) => label === route.steps[index])
+  );
+}
+
+/**
+ * Вереница из событий у вошедшего посреди маршрута: плана в последних событиях уже нет, её собрали итоги шагов — без
+ * задачи и не до конца. Это тот же маршрут доски, если известные шаги совпадают с ним по местам: её ход и начало шага
+ * нужны, чтобы тул шага шёл в строку шага (стенд HIL 18.12.2026: пульт, открытый посреди коммивояжёра, писал его
+ * отдельно — «▶ navigate_to_waypoint · 9 с» под «▶ шаг 5 из 5: …»).
+ */
+function partOfRoute(chain: ChainState, route: MindTasksRoute): boolean {
+  return (
+    (chain.task === "" || chain.task === route.task) &&
+    chain.steps.length <= route.steps.length &&
+    chain.steps.some((label) => label !== "") &&
+    chain.steps.every((label, index) => label === "" || label === route.steps[index])
   );
 }
 
