@@ -195,7 +195,7 @@ RUN pip3 install --no-cache-dir --retries 5 --timeout 300 \
 # отбрасывает direct-URL («metadata has 'unknown'», #4940). Как в telegram-bot — сначала свежий pip, отдельным слоем.
 RUN pip3 install --no-cache-dir --upgrade pip
 RUN pip3 install --no-cache-dir \
-    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.155"
+    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.156"
 
 # IDL-пакеты rob_box_supervisor_msgs и rob_box_dialog_msgs — готовые из общего
 # образа msgs (stage `msgs` в шапке), а не компиляцией здесь. Нужны оба:
