@@ -442,6 +442,11 @@ def _epithet_fields(data: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def last_epithet_reason(history: List[Dict[str, Any]]) -> Optional[str]:
+    """Причина последней смены клички из ``epithet_history`` (``None`` — клички не меняли)."""
+    return next((entry.get('reason') for entry in reversed(history or []) if isinstance(entry, dict)), None)
+
+
 def _apply_epithet(
     rec: _Record, epithet: str, reason: Optional[str],
     persona_meta: Optional[Dict[str, Any]], ts: float,
@@ -1339,6 +1344,8 @@ class FaceStore:
                     'last_encounter_ts': rec.last_encounter_ts,
                     'has_snapshot': rec.has_reference_snapshot,
                     'epithet': rec.epithet,
+                    # Причина последней смены клички — для её «отжига» (persona.change_cost, слово владельца 18.12).
+                    'epithet_reason': last_epithet_reason(rec.epithet_history),
                     'is_stranger': rec.name is None,
                     'persisted': rec.persisted,
                     'embeddings': len(rec.embeddings),
