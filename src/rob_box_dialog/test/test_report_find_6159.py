@@ -138,6 +138,14 @@ def test_the_stop_rule_sends_a_report_elsewhere_to_the_search_not_to_the_drive_u
     assert f"`{FIND}" not in stop.text, "тул скрыт в каталоге пакета - правило называет его словами"
 
 
+def test_the_search_needs_a_name_not_a_role():
+    """Стенд HIL 18.12.2026 01:3xZ (ядро 0.7.137, `vector`): план «Поехать: санузел, потом начальник?» -
+    ``find_person(name="начальник")`` → «Не знаю человека по имени начальник», доклада нет. Роль - не имя: имя из
+    памяти или разговора, не знаешь - спроси до поездки."""
+    [stop] = [rule for rule in kn.PROMPT_RULES if rule.key == "stop"]
+    assert "not a role" in stop.text and "«начальник»" in stop.text and "ask who it is" in stop.text
+
+
 def test_the_route_notebook_holds_only_what_has_happened():
     """Стенд HIL 18.12.2026 00:27Z (ядро 0.7.134): в санузле модель записала в заметки маршрута «… о курении доложено
     начальнику» - до доклада. Следующая остановка читает заметки и могла бы решить, что докладывать уже нечего."""
