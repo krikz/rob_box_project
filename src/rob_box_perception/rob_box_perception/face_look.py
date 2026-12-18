@@ -30,15 +30,20 @@ LOOK_SCHEMA: Dict[str, Any] = {
         "changed": {"type": "boolean"},
         "what": {"type": "string", "enum": list(LOOK_WHAT)},
         "remark": {"type": "string"},
+        "sure": {"type": "boolean"},
     },
-    "required": ["changed", "what", "remark"],
+    "required": ["changed", "what", "remark", "sure"],
 }
 
 LOOK_PROMPT = (
     "На картинке два снимка лица одного человека: слева — прошлая встреча, справа — сегодня. "
     "Сравни только то, что человек меняет сам: причёску, очки, бороду или усы, одежду у ворота, головной убор, "
     "украшения. Никогда не пиши про кожу, вес, здоровье, усталость, возраст. "
-    "Если заметной перемены нет или снимки плохие — changed=false, what=\"нет\", remark=\"\". "
+    "Перемена — только то, что видно без сомнений: очки или головной убор появились или пропали, борода или усы "
+    "отросли или сбриты, совсем другая длина или цвет волос, другая одежда. Другой свет, ракурс, резкость, обрезка "
+    "кадра, оттенок камеры, выражение лица — не перемена. Сомневаешься — перемены нет. "
+    "Если заметной перемены нет или снимки плохие — changed=false, what=\"нет\", remark=\"\", sure=false. "
+    "sure=true — только если перемену увидел бы любой, кто сравнит эти два снимка. "
     "Если перемена есть — remark: одна короткая доброжелательная фраза робота этому человеку, до 60 знаков, по-русски, "
     "без имени и без вопроса, например «Новая стрижка — тебе идёт!» или «Очки новые? Отлично смотрятся!». "
     "Ответ — только JSON по схеме, без пояснений."
@@ -65,14 +70,14 @@ def before_after_jpeg(before: bytes, now: bytes, height: int = LOOK_HEIGHT_PX) -
 
 
 def parse_look(raw: Any) -> Optional[str]:
-    """Ответ модели (строка JSON или dict) → реплика или ``None``: перемены нет, ответ не по схеме, реплика не прошла
-    ``look_remark_ok`` (длина, одна строка, темы кожи, веса и здоровья)."""
+    """Ответ модели (строка JSON или dict) → реплика или ``None``: перемены нет, модель не уверена (``sure``), ответ
+    не по схеме, реплика не прошла ``look_remark_ok`` (длина, одна строка, темы кожи, веса и здоровья)."""
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
         except ValueError:
             return None
-    if not isinstance(raw, dict) or raw.get("changed") is not True:
+    if not isinstance(raw, dict) or raw.get("changed") is not True or raw.get("sure") is not True:
         return None
     if raw.get("what") not in LOOK_WHAT or raw.get("what") == "нет":
         return None

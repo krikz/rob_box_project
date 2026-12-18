@@ -117,12 +117,15 @@ class FaceEpithetNamer:
             'look_remarks': 0,
             'look_errors': 0,
             'look_skip_budget': 0,
+            'look_skip_compared': 0,
             # Дела человека с темы face_deeds.DEED_TOPIC (слово владельца 18.12.2026: кличка по делам).
             'deed_saved': 0,
             'deed_dropped': 0,
         }
         #: Реплики о перемене, готовые к публикации: ``(person_id, name, remark)``; забирает ``FaceRecognizer``.
         self._remarks: list = []
+        #: С каким снимком «было» (время встречи) запись уже сравнивали: тот же снимок второй раз не сравниваем.
+        self._compared: Dict[str, float] = {}
 
     # ------------------------------------------------------------------
 
@@ -311,15 +314,36 @@ class FaceEpithetNamer:
             self._log('info', f'наряд {person_id[:8]}: снимка давностью от {LOOK_MIN_GAP_S / 3600:.0f} ч нет — '
                               'не сравниваю')
             return False
+        if not self._claim_baseline(person_id, before[0]):
+            self._count('look_skip_compared')
+            return False
         if not self._budget.try_acquire(self._clock()):
+            self._release_baseline(person_id, before[0])
             self._count('look_skip_budget')
             return False
-        self._runner(lambda: self._look(person_id, name, before[1], snapshot))
+        self._runner(lambda: self._look(person_id, name, before, snapshot))
         return True
 
-    def _look(self, person_id: str, name: str, before: bytes, now_jpeg: bytes) -> None:
-        """Фон: «было | сейчас» → vision-LLM → проверка → реплика в очередь. Ошибка — без реплики, строка в лог."""
-        image = before_after_jpeg(before, now_jpeg)
+    def _claim_baseline(self, person_id: str, baseline_ts: float) -> bool:
+        """Снимок «было» этой записи ещё не сравнивали — занять его (стенд HIL 17–18.12.2026: «было» — последняя
+        встреча старше 6 ч, весь день одна и та же, и каждая встреча звала модель заново: «Без шапки…» у Денчика 7 раз,
+        «Новая причёска» у Максима 9 раз за полтора дня). Новый снимок «было» появится через 6 ч — сравним снова."""
+        with self._lock:
+            if self._compared.get(person_id) == baseline_ts:
+                return False
+            self._compared[person_id] = baseline_ts
+            return True
+
+    def _release_baseline(self, person_id: str, baseline_ts: float) -> None:
+        """Сравнение не состоялось (потолок, ошибка сети или модели) — снимок «было» сравним на следующей встрече."""
+        with self._lock:
+            if self._compared.get(person_id) == baseline_ts:
+                del self._compared[person_id]
+
+    def _look(self, person_id: str, name: str, before: Any, now_jpeg: bytes) -> None:
+        """Фон: «было | сейчас» → vision-LLM → проверка → реплика в очередь. ``before`` - ``(время встречи, JPEG)``.
+        Ошибка — без реплики, строка в лог, снимок «было» освобождается для следующей встречи."""
+        image = before_after_jpeg(before[1], now_jpeg)
         if image is None:
             self._log('warn', f'наряд {person_id[:8]}: картинку «было | сейчас» собрать не вышло')
             return
@@ -327,6 +351,7 @@ class FaceEpithetNamer:
         try:
             raw = self._describer(image, LOOK_PROMPT, LOOK_SCHEMA)
         except Exception as exc:  # noqa: BLE001 — сеть/деньги/таймаут: без реплики
+            self._release_baseline(person_id, before[0])
             self._count('look_errors')
             self._log('warn', f'наряд {person_id[:8]}: vision-LLM не ответила ({exc!r})')
             return
