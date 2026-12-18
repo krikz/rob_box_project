@@ -423,6 +423,54 @@ def test_not_seen_in_front_of_the_place_looks_from_the_view(tools, clock):
     assert goals[glances_in_front][1:3] == pytest.approx((0.0, 0.0)), "потом - точка обзора из журнала"
 
 
+
+@pytest.mark.unit
+def test_front_of_the_place_unreachable_looks_from_where_it_stopped(tools, clock):
+    """Стенд 18.12.2026, №79: цель «перед местом» у украшения холла - Nav2 не строил путь, а робот стоял в 3,2 м от
+    Петра Сергеевича лицом к нему. Сначала осмотреться оттуда; точка обзора за ним - только если не видно."""
+    rows = [_visit(3.0, 1.0, (0.0, 0.0, 0.3), t_end=_NOW - 300)]
+    nav = _NavClient(statuses=[ao.GOAL_STATUS_ABORTED])
+    sensors = _Sensors([[], [_maxim()]])
+    tool = _tool(tools.find_person, sensors, rows=rows, nav=nav)
+    far = mp.MapPose(mp.POSE_STATUS_OK, "map", x=25.0, y=-2.0, theta=math.pi)
+    near = mp.MapPose(mp.POSE_STATUS_OK, "map", x=6.4, y=0.0, theta=math.pi)
+    tool._pose_source = lambda: far if not nav.goals else near
+    res = tool.execute(name="Максим")
+    assert res.success is True and res.data["found_at"] == "place" and res.data["places_checked"] == 1
+    _frame, x, y, yaw = nav.goals[1]
+    assert (x, y) == pytest.approx((6.4, 0.0)), "поворот там, где встал"
+    assert yaw == pytest.approx(math.atan2(1.0, 3.0 - 6.4)), "лицом к месту"
+    assert all(goal[1:3] != pytest.approx((0.0, 0.0)) for goal in nav.goals), "в точку обзора за ним не ездил"
+
+
+@pytest.mark.unit
+def test_not_seen_from_where_it_stopped_goes_to_the_view(tools, clock):
+    rows = [_visit(3.0, 1.0, (0.0, 0.0, 0.3), t_end=_NOW - 300)]
+    nav = _NavClient(statuses=[ao.GOAL_STATUS_ABORTED])
+    glances_here = 1 + len(fp.GLANCE_OFFSETS_RAD)
+    sensors = _Sensors([[]] + [[]] * glances_here + [[_maxim()]])
+    tool = _tool(tools.find_person, sensors, rows=rows, nav=nav)
+    far = mp.MapPose(mp.POSE_STATUS_OK, "map", x=25.0, y=-2.0, theta=math.pi)
+    near = mp.MapPose(mp.POSE_STATUS_OK, "map", x=6.4, y=0.0, theta=math.pi)
+    tool._pose_source = lambda: far if not nav.goals else near
+    res = tool.execute(name="Максим")
+    assert res.success is True and res.data["places_checked"] == 1
+    view_trips = [goal for goal in nav.goals if goal[1:3] == pytest.approx((0.0, 0.0))]
+    assert view_trips, "не видно с места остановки - точка обзора"
+
+
+@pytest.mark.unit
+def test_here_goal_faces_the_place_and_keeps_its_reach():
+    place = _place(3.0, 1.0, 1.0, view=(0.0, 0.0, 0.3))
+    goal = fp.SearchGoal(4.9, 0.8, math.pi, place, fp.VIEW_SOURCE_FRONT)
+    near = mp.MapPose(mp.POSE_STATUS_OK, "map", x=6.4, y=0.0, theta=0.0)
+    here = fp.here_goal(near, goal)
+    assert here.source == fp.VIEW_SOURCE_HERE and (here.x, here.y) == (6.4, 0.0)
+    assert here.yaw == pytest.approx(math.atan2(1.0, -3.4))
+    far = mp.MapPose(mp.POSE_STATUS_OK, "map", x=25.0, y=-2.0, theta=0.0)
+    assert fp.here_goal(far, goal) is None
+    assert fp.here_goal(mp.MapPose(mp.POSE_STATUS_NO_TRANSFORM, "map"), goal) is None
+
 @pytest.mark.unit
 def test_cancelled_trip_ends_the_search(tools, clock):
     rows = [_visit(6.0, 2.0, (4.5, 2.0, 0.0)), _visit(-3.0, 0.0, (-1.5, 0.0, math.pi))]

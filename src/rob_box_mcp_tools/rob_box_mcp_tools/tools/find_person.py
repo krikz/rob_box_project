@@ -416,12 +416,25 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         fallback = fp.view_goal(goal)
         if failed is not None and (fallback is None or _nav_outcome(failed) not in SKIP_PLACE_OUTCOMES):
             return self._after_failed_trip(search, failed)
-        outcome = None if failed is not None else self._look_around(search, goal, frame_id)
+        if failed is None:
+            outcome = self._look_around(search, goal, frame_id)
+        else:
+            outcome = self._look_from_here(search, goal, frame_id)
         if outcome is not None or fallback is None or search.remaining() < MIN_TRIP_BUDGET_S:
             return outcome
         # Перед местом не встать (стол, стена) или оттуда не видно - посмотреть оттуда, откуда видели в прошлый раз.
         search.places_checked -= 1
         return self._visit(search, fallback, frame_id)
+
+    def _look_from_here(self, search: _Search, goal: fp.SearchGoal, frame_id: str) -> Optional[MCPToolResult]:
+        """Перед местом не встать: повернуться к месту там, где робот остановился, и осмотреться (стенд 18.12.2026)."""
+        here = fp.here_goal(self._pose_source(), goal)
+        if here is None:
+            return None
+        failed = self._turn(search, here, here.yaw, frame_id)
+        if failed is not None:
+            return self._after_failed_trip(search, failed)
+        return self._look_around(search, here, frame_id)
 
     def _look_around(self, search: _Search, goal: fp.SearchGoal, frame_id: str) -> Optional[MCPToolResult]:
         """Взгляд по курсу точки обзора, затем повороты :data:`core.find_person.GLANCE_OFFSETS_RAD`."""
