@@ -276,6 +276,8 @@ if args[:1] == ["logs"]:
     path = os.environ.get("FAKE_DOCKER_LOGS", "")
     if path and os.path.exists(path):
         sys.stdout.write(open(path, encoding="utf-8").read())
+        if os.environ.get("FAKE_DOCKER_LOGS_ONCE"):
+            open(path, "w", encoding="utf-8").close()
     sys.exit(0)
 if args[:1] == ["run"]:
     print("manifest eligible for deletion: sha256:" + "a" * 64)
@@ -415,14 +417,42 @@ def test_gc_stops_the_registry_and_runs_with_delete_untagged(tmp_path, storage):
     assert "реестр снова отвечает" in out, out
 
 
+PUT_LINE = '127.0.0.1 - - [16/Dec/2026:01:18:07 +0000] "PUT /v2/krikz/rob_box/manifests/x HTTP/1.1" 201 0\n'
+
+
 @needs_shell
 def test_gc_is_skipped_while_the_registry_is_being_written(tmp_path, storage):
-    put = '127.0.0.1 - - [16/Dec/2026:01:18:07 +0000] "PUT /v2/krikz/rob_box/manifests/x HTTP/1.1" 201 0\n'
-    result, order, _ = run_cleanup(tmp_path, storage, logs=put)
+    result, order, _ = run_cleanup(tmp_path, storage, logs=PUT_LINE, GC_WAIT_MINUTES="0")
     out = result.stdout + result.stderr
     assert result.returncode == 0, out
     assert order == [], out
     assert "сборку мусора пропускаю до следующего запуска" in out, out
+
+
+@needs_shell
+def test_gc_waits_for_the_registry_to_go_quiet(tmp_path, storage):
+    """18.12.2026: в 04:00 МСК шла заливка — сборка мусора пропала на сутки. Теперь она ждёт тишины."""
+    storage.image("krikz/rob_box", "svc v1")
+    result, order, recorded = run_cleanup(
+        tmp_path, storage, logs=PUT_LINE, FAKE_DOCKER_LOGS_ONCE="1", GC_RETRY_SECONDS="0"
+    )
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert order == ["stop", "run", "start"], out
+    assert "жду тишины (прошло 0 из 60 мин)" in out, out
+    assert [call[0] for call in recorded].count("logs") == 2, out
+
+
+@needs_shell
+def test_gc_gives_up_when_the_registry_stays_busy(tmp_path, storage):
+    result, order, recorded = run_cleanup(
+        tmp_path, storage, logs=PUT_LINE, GC_WAIT_MINUTES="20", GC_RETRY_SECONDS="0"
+    )
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert order == [], out
+    assert "тишины за 20 мин не было" in out, out
+    assert [call[0] for call in recorded].count("logs") == 3, out
 
 
 @needs_shell
