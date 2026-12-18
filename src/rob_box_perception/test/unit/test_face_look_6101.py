@@ -26,7 +26,7 @@ fr = importlib.import_module('rob_box_perception.face_recognition')
 
 LANDMARKS = [0.4, 0.4, 0.6, 0.4, 0.5, 0.5, 0.42, 0.6, 0.58, 0.6]
 HOUR = 3600.0
-CHANGED = json.dumps({"changed": True, "what": "очки", "remark": "Новые очки — отлично смотрятся!"},
+CHANGED = json.dumps({"changed": True, "what": "очки", "remark": "Новые очки — отлично смотрятся!", "sure": True},
                      ensure_ascii=False)
 
 
@@ -103,6 +103,10 @@ def test_known_meeting_after_six_hours_queues_one_remark(tmp_path, stitched):
     assert namer.drain_remarks() == [(pid, 'Денис', 'Новые очки — отлично смотрятся!')]
     assert namer.drain_remarks() == []
     assert any('наряд' in line and 'Новые очки' in line for line in lines)
+    clock.now += HOUR
+    assert not namer.on_known_look(pid, 'Денис', snapshot=b'jpeg-later', landmarks=LANDMARKS, face_px=120.0)
+    assert len(describer.calls) == 1, 'тот же снимок «было» второй раз не сравниваем'
+    assert namer._counts['look_skip_compared'] == 1
 
 
 def test_too_recent_unnamed_bad_snapshot_or_no_cloud_is_no_call(tmp_path, stitched):
@@ -139,6 +143,27 @@ def test_no_change_taboo_broken_or_failed_answer_gives_no_remark(tmp_path, stitc
     assert namer.drain_remarks() == []
 
 
+def test_a_new_baseline_is_compared_again_and_a_failed_call_is_retried(tmp_path, stitched):
+    """Снимок «было» сравнивается один раз (стенд HIL 17–18.12.2026: «Без шапки…» у Денчика 7 раз за день). Новый
+    снимок «было» (прошлая встреча старше 6 ч сменилась) — сравниваем снова; сеть или модель упала — повтор на
+    следующей встрече."""
+    clock = Clock()
+    store, pid = _known(tmp_path, clock)
+    clock.now += 7 * HOUR
+    store.record_encounter(_vec(), snapshot=b'jpeg-day-two')
+    failing = Describer(RuntimeError('quota'))
+    namer, _ = _namer(store, clock, failing)
+    assert namer.on_known_look(pid, 'Денис', snapshot=b'jpeg-day-two', landmarks=LANDMARKS, face_px=120.0)
+    namer._describer = Describer()
+    assert namer.on_known_look(pid, 'Денис', snapshot=b'jpeg-day-two', landmarks=LANDMARKS, face_px=120.0), \
+        'после ошибки снимок «было» свободен'
+    assert not namer.on_known_look(pid, 'Денис', snapshot=b'jpeg-day-two', landmarks=LANDMARKS, face_px=120.0)
+    clock.now += 7 * HOUR
+    assert namer.on_known_look(pid, 'Денис', snapshot=b'jpeg-day-three', landmarks=LANDMARKS, face_px=120.0)
+    assert [call['jpeg'] for call in namer._describer.calls] == [b'jpeg-before|jpeg-day-two',
+                                                                   b'jpeg-day-two|jpeg-day-three']
+
+
 def test_recognizer_publishes_the_remark_as_a_marker_without_a_box():
     class Namer:
         def __init__(self) -> None:
@@ -159,7 +184,10 @@ def test_recognizer_publishes_the_remark_as_a_marker_without_a_box():
 
 def test_parse_and_prompt_say_no_skin_weight_health():
     assert fl.parse_look(CHANGED) == 'Новые очки — отлично смотрятся!'
-    assert fl.parse_look({"changed": True, "what": "причёска", "remark": "Новая стрижка — тебе идёт!"})
+    assert fl.parse_look({"changed": True, "what": "причёска", "remark": "Новая стрижка — тебе идёт!", "sure": True})
+    assert fl.parse_look({"changed": True, "what": "причёска", "remark": "Новая стрижка — тебе идёт!"}) is None
+    assert fl.parse_look({"changed": True, "what": "причёска", "remark": "Стрижка!", "sure": False}) is None
+    assert fl.LOOK_SCHEMA["required"][-1] == "sure" and "Сомневаешься — перемены нет" in fl.LOOK_PROMPT
     assert fl.parse_look({"changed": True, "what": "нет", "remark": "Ничего"}) is None
     assert fl.parse_look({"changed": "yes", "what": "очки", "remark": "Очки!"}) is None
     assert "кожу, вес, здоровье" in fl.LOOK_PROMPT and fl.LOOK_MIN_GAP_S == 6 * HOUR
