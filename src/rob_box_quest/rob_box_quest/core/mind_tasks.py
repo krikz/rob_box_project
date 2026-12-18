@@ -8,7 +8,8 @@
      "acting": [{"tool": "navigate_to_waypoint", "cls": "action.motion", "since": 1797364690.0}]}
 
 ``route`` — вереница (``null`` — её нет): тип, подписи шагов (имена точек или тулов), итоги законченных шагов по
-порядку и с какого момента она идёт. ``acting`` — действия, обещанные и ещё без итога. Лента ``/dialog/mind``
+порядку и с какого момента она идёт. ``acting`` — действия, обещанные и ещё без итога; у тула встречи с человеком
+(``mind_feed.PERSON_TOOLS``) — ещё ``label``, имя человека (у прочих тулов подпись не идёт). Лента ``/dialog/mind``
 (core/mind_feed.py) показывает то же событиями, но клиент, вошедший посреди маршрута (план уже выпал из последних
 событий), или консоль после перезапуска начала маршрута не застанут; доска защёлкнута и даёт «сейчас» сразу.
 
@@ -25,7 +26,7 @@ import json
 import time
 from typing import Any, Callable, Optional
 
-from .mind_feed import MAX_STEPS, SUPPORTED_VERSION, _code, _label, _name, _robot_time
+from .mind_feed import MAX_STEPS, PERSON_TOOLS, SUPPORTED_VERSION, _code, _label, _name, _robot_time
 
 TOPIC = "/dialog/tasks"
 # Больше действий ядро на доску не кладёт (task_board.ACTING_MAX).
@@ -73,7 +74,11 @@ def _acting(raw: Any) -> tuple[list[dict[str, Any]], int]:
         if tool is None or since is None:
             dropped += 1
             continue
-        acting.append({"tool": tool, "cls": _code(item.get("cls")) or "", "since": since})
+        entry = {"tool": tool, "cls": _code(item.get("cls")) or "", "since": since}
+        label = _label(item.get("label")) if tool in PERSON_TOOLS else None
+        if label is not None:
+            entry["label"] = label
+        acting.append(entry)
     return acting, dropped
 
 
@@ -103,6 +108,14 @@ def parse_tasks(text: Any) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     return board, (f"отброшено действий без имени тула или времени: {dropped}" if dropped else None)
 
 
+def _acting_out(item: dict[str, Any], age_s: float) -> dict[str, Any]:
+    """Действие доски клиенту: возраст вместо времени робота, подпись — если есть."""
+    out = {"tool": item["tool"], "cls": item["cls"], "age_s": age_s}
+    if "label" in item:
+        out["label"] = item["label"]
+    return out
+
+
 def tasks_event(board: dict[str, Any], received_at: float, now: float) -> dict[str, Any]:
     """Событие ``mind_tasks`` клиенту: доска с возрастом вместо времени робота, на момент ``now`` (часы консоли)."""
     lag = min(max(received_at - board["t"], 0.0), MAX_LAG_S) + max(now - received_at, 0.0)
@@ -125,7 +138,7 @@ def tasks_event(board: dict[str, Any], received_at: float, now: float) -> dict[s
                 "age_s": age(route["since"]),
             }
         ),
-        "acting": [{"tool": item["tool"], "cls": item["cls"], "age_s": age(item["since"])} for item in board["acting"]],
+        "acting": [_acting_out(item, age(item["since"])) for item in board["acting"]],
         "ts_ms": int(now * 1000),
     }
 
