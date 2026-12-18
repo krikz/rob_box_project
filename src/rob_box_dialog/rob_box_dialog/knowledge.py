@@ -3576,6 +3576,9 @@ SEARCH_OFFER = "approach.search_offer"
 SEARCH_OFFER_SEEN = "approach.search_offer.seen"
 SEARCH_OFFER_SEEN_AT = "approach.search_offer.seen_at"
 TRIP_ASK_DECLINED_SEARCH = "trip_ask.declined_search"
+#: Сколько ход-ответ на вопрос модели («Как зовут начальника?») выбирает срез и по словам хода, что спросил
+#: (``turn.mark_reply``, rob_box_project#6159): ответ дольше - уже другой разговор.
+ASKED_WORDS_TTL_S = 120.0
 PHRASE_KEYS = PHRASE_KEYS + (SEARCH_OFFER, SEARCH_OFFER_SEEN, SEARCH_OFFER_SEEN_AT, TRIP_ASK_DECLINED_SEARCH)
 #: Согласие на «Поискать?» глаголом поиска («поищи», «найди его») - только у предложения одного поиска
 #: (``trip_ask.answer``): на «Поехать: санузел?» слово «найди» - не ответ.

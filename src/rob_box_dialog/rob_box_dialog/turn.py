@@ -347,6 +347,8 @@ class _Turn:
     #: Слова задания оператора с уточнениями (:func:`mark_task`); у продолжения - как у задания; не задание - ``""``.
     #: По ним ход задания выбирает срез тулов (:func:`slice_text`).
     task_text: str = ""
+    #: Слова среза хода, что кончился вопросом модели, - у хода-ответа (:func:`mark_reply`, :func:`slice_text`).
+    asked_text: str = ""
     #: Ход - ответ на приветствие при встрече (``address.GREETING_REPLY``): имя, которым робот только что назвал
     #: человека, узнав его по лицу (кадр ``GreetingReply``); иначе ``""``. Раздел ``speaker`` хода и страж чужих имён
     #: его принимают (:func:`greeting_sections`, :func:`foreign_keys`).
@@ -2908,11 +2910,31 @@ def slice_text(turn: _Turn) -> str:
     оператора - слова задания (``_Turn.task_text``) и реплика. Ход продолжения задания (``knowledge.TASK_SOURCE``) -
     пометка кода ``knowledge.TASK_NOTE``: глаголов и предметов задания в ней нет, тулы движения (только по глаголу
     человека, ``tools_view.motion_named``) в срез не попадали, и продолжение «объезжай точки, находи людей» ехать не
-    могло - видно было случайно, когда итогом стояло «все точки пройдены» (основа «пройд»)."""
-    words = turn.task_text
+    могло - видно было случайно, когда итогом стояло «все точки пройдены» (основа «пройд»). Ход-ответ на вопрос
+    модели - ещё и слова хода, что спросил (``_Turn.asked_text``, :func:`mark_reply`): «доложи начальнику» → «Как
+    зовут начальника?» → «Пётр Сергеевич» видит поиск знакомого, как видел его вопрос (rob_box_project#6159)."""
+    words = "\n".join(part for part in (turn.asked_text, turn.task_text) if part)
     if not words:
         return turn.text
     return words if turn.text in words else f"{words}\n{turn.text}"
+
+
+def remember_question(engine: "TurnEngine", turn: _Turn, cmd: Command) -> None:
+    """Ход кончился вопросом модели (``Command.ask`` без действий): его слова среза (:func:`slice_text`) ждут ответа
+    (:func:`mark_reply`). Стенд HIL 18.12.2026 02:56Z: «из санузла сигаретами тянет - разберись и доложи начальнику» →
+    «А как зовут начальника?» → «начальника зовут Пётр Сергеевич» - в срезе ответа поиска знакомого не было (слов
+    доклада в ответе нет), и доклад ушёл словами остановки в пустой санузел."""
+    if cmd.ask is not None and not cmd.actions:
+        engine.asked_words = (slice_text(turn), engine._clock())
+
+
+def mark_reply(engine: "TurnEngine", turn: _Turn) -> None:
+    """Ход после вопроса модели, не позже ``knowledge.ASKED_WORDS_TTL_S``: срез выбирается и по словам хода, что
+    спросил (``_Turn.asked_text``). Слова отдаются одному ходу: дальше разговор идёт своими словами."""
+    words, at = engine.asked_words
+    engine.asked_words = ("", 0.0)
+    if words and engine._clock() - at <= kn.ASKED_WORDS_TTL_S:
+        turn.asked_text = words
 
 
 def task_goes_on(engine: "TurnEngine", chain_run: ChainRun) -> bool:
@@ -3328,6 +3350,8 @@ class TurnEngine:
         self.task_gen = 0
         #: Слова последнего задания оператора с уточнениями (:func:`mark_task`).
         self.task_words = ""
+        #: Слова среза хода, что кончился вопросом модели, и когда (:func:`remember_question`, :func:`mark_reply`).
+        self.asked_words: Tuple[str, float] = ("", 0.0)
 
     def reset_window(self, reason: str) -> None:
         """Сброс окна по смене режима e2e (#4258); хост зовёт в потоке цикла ходов."""
@@ -3354,6 +3378,7 @@ class TurnEngine:
                      greeted=greeted_name(snap, addressed.source))
         self.log.begin(turn.turn_id, turn.epoch, turn.text, speaker_label(snap.speaker, snap.agent), turn.heard)
         mark_task(self, turn)
+        mark_reply(self, turn)  # ответ на вопрос модели: срез и по словам хода, что спросил (#6159)
         log_pickup(self._log, addressed, turn)
         log_stt_fixes(self._log, addressed, turn)
         self._event("user", turn, text=turn.text, data={"source": turn.source})
@@ -3530,6 +3555,7 @@ class TurnEngine:
             self._say(turn, text, voice or None, cmd.expression.emotion)
         if cmd.ask is not None and not cmd.actions:
             self.session.set_pending_ask(cmd.ask)
+        remember_question(self, turn, cmd)  # слова хода - срезу ответа (#6159)
         if unread and not lines and not owned:  # модель ещё читала (query сверх лимита) или повторила исполненное
             said, emotion = _close_unread(turn, results)
             self._say(turn, said, None, emotion)
