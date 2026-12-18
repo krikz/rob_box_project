@@ -7,6 +7,7 @@ import {
   MIND_DASH,
   MIND_NO_CHAIN,
   MindFeed,
+  PERSON_TOOLS,
   TURN_ACTIVE_MS,
   formatDelay,
   formatDuration,
@@ -284,5 +285,58 @@ describe("тексты", () => {
     // Имя тула переносится по «_», а не посреди слова.
     expect(wrapText("navigate_to_waypoint", 160, 3, measure)).toEqual(["navigate_to_", "waypoint"]);
     expect(wrapText("что угодно", 200, 0, measure)).toEqual([]);
+  });
+});
+
+describe("MindFeed: ход по приезде и адресат вереницы (запись шлема 18.12.2026, разбор bridgeqa)", () => {
+  it("«КОМУ» у хода по приезде — «по приезде», а не «стоп» (его путали с кнопкой СТОП)", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("user", { turn: "arrive", text: "[приехал: санузел]", data: { source: "stop" } }), 1_000);
+    expect(feed.view(1_000).blocks.addressee.text).toBe("ЛИЧНОСТЬ\nпо приезде");
+  });
+
+  it("поиск человека в работе (доска) — адресат: подпись идущего шага", () => {
+    const feed = new MindFeed();
+    expect(PERSON_TOOLS.has("find_person")).toBe(true);
+    feed.apply(ev("chain", { turn: "report", data: { phase: "plan", task: "errand", steps: ["Пётр Сергеевич", "speak_text"] } }), 1_000);
+    expect(feed.addressee()).toBeNull(); // какой тул у шага — ещё неизвестно: «холл» адресатом не станет
+    feed.applyTasks(
+      {
+        agent: "personality",
+        route: { task: "errand", steps: ["Пётр Сергеевич", "speak_text"], statuses: [], ageS: 2 },
+        acting: [{ tool: "find_person", cls: "action.motion", ageS: 2 }]
+      },
+      1_500
+    );
+    expect(feed.addressee()).toBe("Пётр Сергеевич");
+  });
+
+  it("человек найден, идёт доклад — адресат тот же; вереница кончилась — держится, пока видна", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("chain", { turn: "report", data: { phase: "plan", task: "errand", steps: ["Пётр Сергеевич", "speak_text"] } }), 1_000);
+    feed.apply(
+      ev("chain", { turn: "report", data: { phase: "step", n: 1, tool: "find_person", place: "Пётр Сергеевич", status: "done" } }),
+      30_000
+    );
+    expect(feed.addressee()).toBe("Пётр Сергеевич");
+    feed.apply(ev("chain", { turn: "report", data: { phase: "end", statuses: ["done", "done"], stopped: false, timed_out: false } }), 40_000);
+    expect(feed.addressee()).toBe("Пётр Сергеевич");
+    feed.expire(40_000 + CHAIN_SHOW_MS + 1);
+    expect(feed.addressee()).toBeNull();
+  });
+
+  it("маршрут по точкам — адресата нет", () => {
+    const feed = new MindFeed();
+    feed.apply(ev("chain", { turn: "route", data: { phase: "plan", task: "route", steps: ["холл", "деканат"] } }), 1_000);
+    feed.apply(ev("chain", { turn: "route", data: { phase: "step", n: 1, tool: "navigate_to_waypoint", place: "холл", status: "done" } }), 9_000);
+    feed.applyTasks(
+      {
+        agent: "personality",
+        route: { task: "route", steps: ["холл", "деканат"], statuses: ["done"], ageS: 9 },
+        acting: [{ tool: "navigate_to_waypoint", cls: "action.motion", ageS: 1 }]
+      },
+      9_500
+    );
+    expect(feed.addressee()).toBeNull();
   });
 });

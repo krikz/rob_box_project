@@ -156,6 +156,8 @@ export interface MindPanelHandle {
   pushTasks(tasks: MindTasks): void;
   /** Поездка Nav2 от любого источника (`nav_activity`): первая строка «ИСПОЛНЯЕТСЯ». */
   pushNavActivity(activity: NavActivity): void;
+  /** Адресат вереницы (`MindFeed.addressee`): для карточки «кто перед роботом». */
+  addressee(): string | null;
   /** Шаг кадра: перерисовать изменившиеся слои (если экран открыт и пора). */
   tick(nowMs: number): void;
   /** Что сейчас на экране (для тестов и отладки со шлема). */
@@ -487,6 +489,7 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
     pushNavActivity(activity: NavActivity): void {
       if (feed.applyNavActivity(activity, Date.now())) dirty = true;
     },
+    addressee: () => feed.addressee(),
     tick(nowMs: number): void {
       if (!open && returnAtMs !== null && Date.now() >= returnAtMs) {
         returnAtMs = null;

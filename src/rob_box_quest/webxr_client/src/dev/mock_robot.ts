@@ -426,6 +426,8 @@ export class MockRobot {
   private hilSinceS: number | null = null;
   /** Поездка для «ГОЛОВЫ» (`nav_activity`, core/nav_activity.py): какая цель в работе, с какого момента, когда слали. */
   private navActivityGoal: object | null = null;
+  /** Цель, которую дала консоль (`nav_goal`): у `nav_activity` она «с пульта» (`source: "console"`). */
+  consoleNavGoal: object | null = null;
   private navActivitySinceMs = 0;
   private navActivitySentMs = Number.NEGATIVE_INFINITY;
 
@@ -772,7 +774,8 @@ export class MockRobot {
       x: goal.x,
       y: goal.y,
       distance_m: Math.round(Math.hypot(goal.x - this.state.x, goal.y - this.state.y) * 10) / 10,
-      age_s: Math.round((now - this.navActivitySinceMs) / 100) / 10
+      age_s: Math.round((now - this.navActivitySinceMs) / 100) / 10,
+      ...(goal === this.consoleNavGoal ? { source: "console" } : {})
     });
   }
 
@@ -1055,6 +1058,7 @@ function navGoalCmd({ robot, session, cmd }: MockCommandContext): void {
   if (robot.isEmergency()) return nack(NAV_NACK.emergency);
   const yaw = Math.atan2(Math.sin(cmd.yaw), Math.cos(cmd.yaw));
   robot.nav.start({ seq, x: cmd.x, y: cmd.y, yaw: yaw === -Math.PI ? Math.PI : yaw }, robot.now());
+  robot.consoleNavGoal = robot.nav.activeGoal();
   session.sendEvent({ type: "nav_goal_ack", seq });
 }
 

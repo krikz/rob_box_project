@@ -16,7 +16,9 @@
 Через шлюз площадки эти темы уже идут: действие ``/navigate_to_pose`` в белом списке целиком (``_action/**``).
 
 Клиентам — событие ``nav_activity``: при смене цели сразу, пока цель в работе — не реже раза в :data:`HEARTBEAT_S`
-(остаток пути), и одно ``active: false``, когда целей не осталось. Чистая логика без ROS: поля сообщений читаются через
+(остаток пути), и одно ``active: false``, когда целей не осталось. Цель, которую дала сама консоль (план мостика, руль
+автопилоту: ``nav2_goal.Nav2GoalBridge``), помечена ``source: "console"`` — на «ГОЛОВЕ» она «с пульта» (разбор записи
+шлема 18.12.2026, bridgeqa: «показывать текущую цель и источник»). Чистая логика без ROS: поля сообщений читаются через
 ``getattr``, тесты подсовывают простые объекты. Отдельный модуль, а не методы ``QuestNode``: класс-бюджет ADR-0145.
 """
 
@@ -117,6 +119,9 @@ class NavActivityRelay:
         self._plan_at: Optional[float] = None
         self._sent: Optional[dict[str, Any]] = None
         self._sent_at = 0.0
+        #: Идентификатор цели консоли, принятой Nav2 (``Nav2GoalBridge.active_goal_key``); мост к Nav2 узел заводит
+        #: позже этого объекта, поэтому — атрибут, а не параметр конструктора.
+        self.own_goal: Optional[Callable[[], Optional[str]]] = None
 
     def on_status(self, message: Any) -> None:
         """Колбэк ``_action/status``: сменилась цель в работе — событие сразу."""
@@ -168,6 +173,8 @@ class NavActivityRelay:
             return {"active": False}
         now = self._now()
         state: dict[str, Any] = {"active": True, "age_s": round(max(0.0, now - self._goal_since), 1)}
+        if self.own_goal is not None and self.own_goal() == self._goal:
+            state["source"] = "console"
         end = self._plan_end
         if end is not None and self._plan_at is not None and self._plan_at >= self._goal_since - PLAN_SLACK_S:
             state["x"] = round(end[0], 2)

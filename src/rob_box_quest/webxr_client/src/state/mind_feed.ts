@@ -12,7 +12,11 @@
 // (план уже выпал из последних событий), видит маршрут; вереница или тул, чей итог потерялся, не висят «идущими».
 //
 // Поездка Nav2 от любого источника (`nav_activity`, core/nav_activity.py) — первой строкой «ИСПОЛНЯЕТСЯ»: что робот
-// делает на самом деле, даже когда цель дал не диалог или диалог свою уже закрыл (замечание владельца 18.12).
+// делает на самом деле, даже когда цель дал не диалог или диалог свою уже закрыл (замечание владельца 18.12). Чья цель —
+// там же: «с пульта» (сказала консоль), «от диалога» (у диалога идёт поездка или вереница), иначе «не от диалога».
+//
+// Адресат вереницы (`addressee`) — имя из шага встречи с человеком (`PERSON_TOOLS`): по нему карточка «кто перед
+// роботом» отличает адресата от прохожего в кадре (запись шлема 18.12.2026, разбор bridgeqa).
 //
 // Правило ADR-0018: нет источника — нет данных. Пустой блок рисуется прочерком.
 
@@ -20,6 +24,13 @@ import { navActivityLine, type NavActivity } from "./nav_activity";
 
 /** Поездка без вестей от консоли дольше этого не показывается: консоль шлёт её раз в секунду, пока цель в работе. */
 export const NAV_ACTIVITY_STALE_MS = 5000;
+/**
+ * Тулы, чей шаг вереницы — встреча с человеком. Подпись шага у ядра — первый строковый аргумент вызова
+ * (`action_chain.step_label`), у этих тулов — имя человека.
+ */
+export const PERSON_TOOLS: ReadonlySet<string> = new Set(["find_person", "approach_person", "follow_person"]);
+/** Класс действия «поездка» у ядра (`knowledge.TOOL_CLASSES`): `navigate_to_waypoint`, `find_person` и другие. */
+const MOTION_CLASS = "action.motion";
 
 export type MindKind = "heard" | "user" | "command" | "action" | "speech" | "turn" | "chain";
 
@@ -117,7 +128,9 @@ const UNKNOWN_RESULT = "?";
 const AGENT_WORDS: Record<string, string> = { personality: "ЛИЧНОСТЬ", tars: "ТАРС" };
 const SOURCE_WORDS: Record<string, string> = {
   voice: "голосом",
-  stop: "«стоп»",
+  // Ход по приезде (ядро: `STOP_SOURCE`, робот доехал до точки и исполняет поручение), а не аварийный стоп: «стоп» на
+  // «ГОЛОВЕ» путали с кнопкой СТОП (запись шлема 18.12.2026, разбор bridgeqa).
+  stop: "по приезде",
   stop_reply: "ответ на остановке",
   greeting_reply: "ответ на приветствие",
   text: "текстом",
@@ -250,6 +263,8 @@ interface ChainState {
   stepSinceMs: number;
   /** Подписи шагов: имя точки, у шага без точки — имя тула. */
   steps: string[];
+  /** Тул шага, когда он известен (событие шага, доска для идущего); иначе null. */
+  tools: (string | null)[];
   /** Итог шага (`done`, `pending`, `timeout` …) или null — ещё не кончился. */
   results: (string | null)[];
   ended: boolean;
@@ -263,6 +278,8 @@ interface ToolRun {
   tool: string;
   turn: string;
   agent: string;
+  /** Класс действия у ядра (`action.motion` — поездка); нет — пусто. */
+  cls: string;
   /** Был ли «start»: у шага вереницы ядро шлёт только итог — длительности тогда нет. */
   started: boolean;
   startedAtMs: number;
@@ -345,6 +362,35 @@ export class MindFeed {
   hasRunning(): boolean {
     for (const run of this.runs.values()) if (run.status === null) return true;
     return false;
+  }
+
+  /**
+   * Адресат вереницы — к кому робот едет или с кем говорит по заданию: подпись идущего шага, если доска говорит, что
+   * в работе встреча с человеком (`PERSON_TOOLS`), иначе последнего сделанного такого шага. Законченная вереница держит
+   * адресата, пока видна в «ЗАДАЧАХ». Нет такого шага — null.
+   */
+  addressee(): string | null {
+    const ended = [...this.chains.values()].filter((chain) => chain.ended).sort((a, b) => b.startedAtMs - a.startedAtMs);
+    const chain = this.liveChains()[0] ?? ended[0];
+    if (chain === undefined) return null;
+    const current = chain.ended ? -1 : chain.results.findIndex((result) => result === null);
+    const board = this.board?.tasks;
+    const meeting = board !== undefined && board.agent === chain.agent && board.acting.some((item) => PERSON_TOOLS.has(item.tool));
+    if (current >= 0 && meeting && chain.steps[current]) return chain.steps[current];
+    for (let index = (current >= 0 ? current : chain.steps.length) - 1; index >= 0; index -= 1) {
+      const tool = chain.tools[index];
+      if (tool != null && PERSON_TOOLS.has(tool) && chain.steps[index]) return chain.steps[index];
+    }
+    return null;
+  }
+
+  /** Чья поездка Nav2: консоли — «с пульта»; у диалога идёт поездка или вереница — «от диалога»; иначе — «не от диалога». */
+  private navSource(activity: NavActivity): string {
+    if (activity.fromConsole) return "с пульта";
+    const board = this.board?.tasks;
+    if (board !== undefined && board.acting.some((item) => item.cls === MOTION_CLASS)) return "от диалога";
+    for (const run of this.runs.values()) if (run.status === null && run.cls === MOTION_CLASS) return "от диалога";
+    return this.liveChains().length > 0 ? "от диалога" : "не от диалога";
   }
 
   /** Есть ли что-то, что меняется само со временем (счётчики «ИСПОЛНЯЕТСЯ», шаг вереницы, её уход). */
@@ -436,6 +482,7 @@ export class MindFeed {
     if (event.kind !== "action") return;
     const tool = typeof event.data.tool === "string" ? event.data.tool : "";
     const status = typeof event.data.status === "string" ? event.data.status : "";
+    const cls = typeof event.data.cls === "string" ? event.data.cls : "";
     if (!tool || !status) return;
     const key = `${event.turn}|${tool}`;
     if (status === "start") {
@@ -445,7 +492,7 @@ export class MindFeed {
           this.runs.set(other, { ...run, status: "replaced", endedAtMs: nowMs });
         }
       }
-      const run = { tool, turn: event.turn, agent: event.agent, started: true, startedAtMs: nowMs, status: null, endedAtMs: 0 };
+      const run = { tool, turn: event.turn, agent: event.agent, cls, started: true, startedAtMs: nowMs, status: null, endedAtMs: 0 };
       this.runs.set(key, run);
       return;
     }
@@ -455,7 +502,8 @@ export class MindFeed {
   private finishRun(key: string, who: { tool: string; turn: string; agent: string }, status: string, nowMs: number): void {
     const run = this.runs.get(key);
     const started = run !== undefined && run.status === null && run.started;
-    this.runs.set(key, { ...who, started, startedAtMs: started ? run.startedAtMs : nowMs, status, endedAtMs: nowMs });
+    const cls = run?.cls ?? "";
+    this.runs.set(key, { ...who, cls, started, startedAtMs: started ? run.startedAtMs : nowMs, status, endedAtMs: nowMs });
   }
 
   private trackChain(event: MindEvent, nowMs: number): boolean {
@@ -470,6 +518,7 @@ export class MindFeed {
         task: typeof data.task === "string" ? data.task : "",
         stepSinceMs: nowMs,
         steps,
+        tools: steps.map(() => null),
         results: steps.map(() => null),
         ended: false,
         stopped: false,
@@ -483,10 +532,10 @@ export class MindFeed {
     chain.lastAtMs = nowMs;
     if (phase === "step" && typeof data.n === "number" && data.n >= 1 && data.n <= 64) {
       const index = data.n - 1;
-      while (chain.steps.length <= index) chain.steps.push("");
-      while (chain.results.length < chain.steps.length) chain.results.push(null);
+      padChain(chain, index + 1);
       const label = isText(data.place) ? data.place : isText(data.tool) ? data.tool : "";
       if (!chain.steps[index]) chain.steps[index] = label;
+      if (isText(data.tool)) chain.tools[index] = data.tool;
       const status = isText(data.status) ? data.status : "done";
       chain.results[index] = status;
       chain.stepSinceMs = nowMs;
@@ -502,8 +551,7 @@ export class MindFeed {
       const statuses = Array.isArray(data.statuses) ? data.statuses : [];
       statuses.forEach((status, index) => {
         if (!isText(status)) return;
-        while (chain!.steps.length <= index) chain!.steps.push("");
-        while (chain!.results.length < chain!.steps.length) chain!.results.push(null);
+        padChain(chain!, index + 1);
         chain!.results[index] = status;
       });
     }
@@ -635,7 +683,8 @@ export class MindFeed {
     // Куда робот едет на самом деле — первой строкой, кто бы ни дал цель (замечание владельца 18.12).
     const nav = this.nav;
     if (nav !== null && nowMs - nav.atMs <= NAV_ACTIVITY_STALE_MS) {
-      const line = navActivityLine(nav.activity, formatSeconds(nav.activity.ageS * 1000 + (nowMs - nav.atMs)));
+      const since = formatSeconds(nav.activity.ageS * 1000 + (nowMs - nav.atMs));
+      const line = navActivityLine(nav.activity, since, this.navSource(nav.activity));
       if (line !== null) lines.push(line);
     }
     // Шаг идущей вереницы: ядро шлёт итог шага только в конце, поэтому «идёт» — отсюда, от плана или прошлого шага.
@@ -693,6 +742,13 @@ export class MindFeed {
   }
 }
 
+/** Дотянуть подписи, тулы и итоги вереницы до `length` шагов (шаг или итог пришёл раньше плана). */
+function padChain(chain: ChainState, length: number): void {
+  while (chain.steps.length < length) chain.steps.push("");
+  while (chain.tools.length < chain.steps.length) chain.tools.push(null);
+  while (chain.results.length < chain.steps.length) chain.results.push(null);
+}
+
 function sameRoute(chain: ChainState, route: MindTasksRoute): boolean {
   return (
     chain.task === route.task &&
@@ -708,6 +764,7 @@ function sameRoute(chain: ChainState, route: MindTasksRoute): boolean {
 function chainOfBoard(agent: string, route: MindTasksRoute, atMs: number, same: ChainState | undefined): ChainState {
   const total = Math.max(route.steps.length, route.statuses.length);
   const steps = Array.from({ length: total }, (_, index) => route.steps[index] || same?.steps[index] || "");
+  const tools = steps.map((_, index) => same?.tools[index] ?? null);
   const fromBoard = (index: number): string | null =>
     index < route.statuses.length ? route.statuses[index] || UNKNOWN_RESULT : null;
   const results = steps.map((_, index) => same?.results[index] ?? fromBoard(index));
@@ -718,6 +775,7 @@ function chainOfBoard(agent: string, route: MindTasksRoute, atMs: number, same: 
     task: route.task,
     stepSinceMs: same !== undefined && !filledByBoard ? same.stepSinceMs : Number.NaN,
     steps,
+    tools,
     results,
     ended: false,
     stopped: false,

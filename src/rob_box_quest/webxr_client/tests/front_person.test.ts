@@ -10,6 +10,7 @@ import { encodeMsgpackMap } from "../src/wire/msgpack";
 import { parseDetections, type Detection } from "../src/state/detections";
 import type { FaceList, FaceRow } from "../src/state/faces";
 import {
+  FRONT_ADDRESSEE_HOLD_MS,
   FRONT_KEEP_RATIO,
   FRONT_LINGER_MS,
   FRONT_LIST_GAP_MS,
@@ -18,13 +19,16 @@ import {
   FrontPersonModel,
   FrontPersonTracker,
   frontCardText,
+  frontHeading,
   pickFrontFace,
   recognizedFaces,
   rowForPerson,
+  sameName,
   type FrontPersonView
 } from "../src/state/front_person";
 import {
   FRONT_CARD_ASPECT,
+  FRONT_CARD_BOTTOM_FRACTION,
   FRONT_CARD_MIN_SCREEN_W_M,
   FRONT_CARD_WIDTH_FRACTION,
   createFrontPersonCard
@@ -277,6 +281,8 @@ describe("FrontPersonModel: снимок, сводка, перерисовка",
 describe("createFrontPersonCard", () => {
   const view: FrontPersonView = {
     personId: VASYA,
+    role: "front",
+    heading: "ПЕРЕД РОБОТОМ",
     title: "Вася",
     epithet: "«в очках»",
     details: "3 встречи",
@@ -284,13 +290,14 @@ describe("createFrontPersonCard", () => {
     photoPending: true
   };
 
-  it("левый нижний угол видео, 0,3 его ширины, поверх рамок; на миниатюре плана — нет", () => {
+  it("левый край видео, низ — на трети высоты (не в углу), 0,3 ширины, поверх рамок; на миниатюре плана — нет", () => {
     const card = createFrontPersonCard({ size: { width: 4.8, height: 2.7 } });
     expect(card.object.visible).toBe(false);
     card.show(view);
     expect(card.view()).toEqual({
       visible: true,
       personId: VASYA,
+      heading: "ПЕРЕД РОБОТОМ",
       title: "Вася",
       epithet: "«в очках»",
       details: "3 встречи",
@@ -299,7 +306,8 @@ describe("createFrontPersonCard", () => {
     const cardW = 4.8 * FRONT_CARD_WIDTH_FRACTION;
     const box = new THREE.Box3().setFromObject(card.object);
     expect(box.min.x).toBeCloseTo(-2.4 + 0.05, 6);
-    expect(box.min.y).toBeCloseTo(-1.35 + 0.05, 6);
+    expect(FRONT_CARD_BOTTOM_FRACTION).toBe(0.3);
+    expect(box.min.y).toBeCloseTo(-1.35 + 2.7 * FRONT_CARD_BOTTOM_FRACTION, 6);
     expect(box.max.x - box.min.x).toBeCloseTo(cardW, 6);
     expect(box.max.y - box.min.y).toBeCloseTo(cardW / FRONT_CARD_ASPECT, 6);
     expect(card.object.position.z).toBeGreaterThan(0.014);
@@ -375,11 +383,22 @@ describe("пульт ?desk=1: карточка на цветной камере"
     const card = document.getElementById("d-front")!;
     expect(card.hidden).toBe(true);
     const photo = { width: 256, height: 256 } as unknown as ImageBitmap;
-    desk.frontPerson.show({ personId: VASYA, title: "Вася", epithet: "«в очках»", details: "3 встречи", photo, photoPending: false });
+    desk.frontPerson.show({
+      personId: VASYA,
+      role: "other",
+      heading: "В КАДРЕ · НЕ АДРЕСАТ",
+      title: "Вася",
+      epithet: "«в очках»",
+      details: "адресат — Пётр Сергеевич",
+      photo,
+      photoPending: false
+    });
     expect(card.hidden).toBe(false);
+    expect(document.getElementById("d-front-heading")!.textContent).toBe("В КАДРЕ · НЕ АДРЕСАТ");
+    expect(document.getElementById("d-front-heading")!.dataset.role).toBe("other");
     expect(document.getElementById("d-front-name")!.textContent).toBe("Вася");
     expect(document.getElementById("d-front-epithet")!.textContent).toBe("«в очках»");
-    expect(document.getElementById("d-front-details")!.textContent).toBe("3 встречи");
+    expect(document.getElementById("d-front-details")!.textContent).toBe("адресат — Пётр Сергеевич");
     expect(context.drawImage).toHaveBeenCalledWith(photo, 0, 0, 256, 256, 0, 0, 144, 144);
     (document.getElementById("d-cam-1") as HTMLButtonElement).click();
     expect(card.hidden).toBe(true);
@@ -418,9 +437,83 @@ describe("проводка карточки в main.ts и сцене", () => {
     expect(main).toContain("frontPerson.noteRows(tarsFaces.people, Date.now());");
   });
 
+  it("адресат задания — карточке раз в секунду, тем же тактом", () => {
+    expect(main).toMatch(
+      /frontPerson\.setAddressee\(bridge\.mind\.addressee\(\), Date\.now\(\)\);\s*frontPerson\.tick\(Date\.now\(\)\);\n\s*\}, 1000\);/
+    );
+  });
+
   it("сцена: карточка — дочерняя к видео и едет с ним в угол плана", () => {
     expect(bridge).toContain("mainScreen.mesh.add(frontPersonCard.object);");
     expect(bridge).toMatch(/depthOverlay\.setSize\(rect\.width, rect\.height\);\s*frontPersonCard\.setSize\(rect\.width, rect\.height\);/);
     expect(bridge).toContain("frontPerson: frontPersonCard,");
+  });
+});
+
+const PETR = "7c3e0000-1111-4222-8333-444455556666";
+
+describe("адресат и «в кадре» (запись шлема 18.12.2026: доклад Петру Сергеевичу, мимо прошёл Максим)", () => {
+  it("одно имя: без регистра и «ё»; короткое — частью длинного", () => {
+    expect(sameName("Пётр Сергеевич", "петр сергеевич")).toBe(true);
+    expect(sameName("Пётр", "Пётр Сергеевич")).toBe(true);
+    expect(sameName("Пётр Сергеевич", "Максим")).toBe(false);
+    expect(sameName(null, "Максим")).toBe(false);
+    expect(sameName("  ", "Максим")).toBe(false);
+  });
+
+  it("шапка по роли", () => {
+    expect(frontHeading("front")).toBe("ПЕРЕД РОБОТОМ");
+    expect(frontHeading("addressee")).toBe("АДРЕСАТ · ПЕРЕД РОБОТОМ");
+    expect(frontHeading("other")).toBe("В КАДРЕ · НЕ АДРЕСАТ");
+  });
+
+  it("адресат в кадре — карточка его, даже если рядом лицо крупнее", () => {
+    const tracker = new FrontPersonTracker();
+    tracker.setAddressee("Пётр Сергеевич");
+    const picked = tracker.update([face(MASHA, 0.2, "Максим"), face(PETR, 0.05, "Пётр Сергеевич")], 0);
+    expect(picked?.personId).toBe(PETR);
+    expect(tracker.role()).toBe("addressee");
+  });
+
+  it("адресат моргнул — держится до 1,5 с; дольше — карточка другого, шапка называет адресата", () => {
+    const tracker = new FrontPersonTracker();
+    tracker.setAddressee("Пётр Сергеевич");
+    tracker.update([face(PETR, 0.05, "Пётр Сергеевич")], 0);
+    expect(tracker.update([face(MASHA, 0.2, "Максим")], FRONT_ADDRESSEE_HOLD_MS)?.personId).toBe(PETR);
+    expect(tracker.update([face(MASHA, 0.2, "Максим")], FRONT_ADDRESSEE_HOLD_MS + 1)?.personId).toBe(MASHA);
+    expect(tracker.role()).toBe("other");
+    expect(tracker.addresseeName()).toBe("Пётр Сергеевич");
+  });
+
+  it("адресата нет — как раньше: самый крупный, шапка «ПЕРЕД РОБОТОМ»", () => {
+    const tracker = new FrontPersonTracker();
+    expect(tracker.setAddressee("  ")).toBe(false);
+    expect(tracker.update([face(MASHA, 0.2, "Максим"), face(PETR, 0.05, "Пётр Сергеевич")], 0)?.personId).toBe(MASHA);
+    expect(tracker.role()).toBe("front");
+  });
+
+  it("модель: адресат сменился — шапка и нижняя строка перерисовываются сразу; тот же — без перерисовки", () => {
+    const { card, shown } = model();
+    card.update([face(MASHA, 0.2, "Максим")], 0);
+    expect(shown.at(-1)).toMatchObject({ role: "front", heading: "ПЕРЕД РОБОТОМ", details: "узнал по лицу" });
+    card.setAddressee("Пётр Сергеевич", 100);
+    expect(shown.at(-1)).toMatchObject({
+      personId: MASHA,
+      role: "other",
+      heading: "В КАДРЕ · НЕ АДРЕСАТ",
+      details: "адресат — Пётр Сергеевич"
+    });
+    const redraws = shown.length;
+    card.setAddressee("Пётр Сергеевич", 200);
+    expect(shown).toHaveLength(redraws);
+    card.update([face(MASHA, 0.2, "Максим"), face(PETR, 0.05, "Пётр Сергеевич")], 300);
+    expect(shown.at(-1)).toMatchObject({
+      personId: PETR,
+      role: "addressee",
+      heading: "АДРЕСАТ · ПЕРЕД РОБОТОМ",
+      details: "узнал по лицу"
+    });
+    card.setAddressee(null, 400);
+    expect(shown.at(-1)).toMatchObject({ personId: PETR, role: "front", heading: "ПЕРЕД РОБОТОМ" });
   });
 });

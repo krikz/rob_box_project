@@ -15,6 +15,8 @@ export interface NavActivity {
   recoveries: number | null;
   /** Сколько цель уже идёт, с — на момент события. */
   ageS: number;
+  /** Цель дала сама консоль (план мостика, руль автопилоту): `source: "console"` у события. */
+  fromConsole: boolean;
 }
 
 const finite = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
@@ -23,7 +25,7 @@ const finite = (value: unknown): number | null => (typeof value === "number" && 
 export function parseNavActivity(raw: unknown): NavActivity | null {
   const event = raw as Record<string, unknown> | null;
   if (!event || event.type !== "nav_activity" || typeof event.active !== "boolean") return null;
-  if (!event.active) return { active: false, target: null, distanceM: null, recoveries: null, ageS: 0 };
+  if (!event.active) return { active: false, target: null, distanceM: null, recoveries: null, ageS: 0, fromConsole: false };
   const target = typeof event.target === "string" && event.target.trim() ? event.target.trim() : null;
   const distance = finite(event.distance_m);
   const recoveries = finite(event.recoveries);
@@ -32,7 +34,8 @@ export function parseNavActivity(raw: unknown): NavActivity | null {
     target,
     distanceM: distance !== null && distance >= 0 ? distance : null,
     recoveries: recoveries !== null && recoveries >= 0 ? Math.round(recoveries) : null,
-    ageS: Math.max(0, finite(event.age_s) ?? 0)
+    ageS: Math.max(0, finite(event.age_s) ?? 0),
+    fromConsole: event.source === "console"
   };
 }
 
@@ -42,15 +45,16 @@ function metres(value: number): string {
 }
 
 /**
- * Строка «ИСПОЛНЯЕТСЯ» на «ГОЛОВЕ»: «▶ едет → холл · 4,2 м · 35 с». Без имени точки — «к точке на карте».
- * `since` — уже готовая подпись длительности; цели нет — null.
+ * Строка «ИСПОЛНЯЕТСЯ» на «ГОЛОВЕ»: «▶ едет → холл · 4,2 м · 35 с · от диалога». Без имени точки — «к точке на карте».
+ * `since` — уже готовая подпись длительности, `who` — чья цель (пусто — не писать); цели нет — null.
  */
-export function navActivityLine(activity: NavActivity | null, since: string): string | null {
+export function navActivityLine(activity: NavActivity | null, since: string, who = ""): string | null {
   if (activity === null || !activity.active) return null;
   const where = activity.target !== null ? `→ ${activity.target}` : "к точке на карте";
   const parts = [`▶ едет ${where}`];
   if (activity.distanceM !== null) parts.push(metres(activity.distanceM));
   parts.push(since);
+  if (who) parts.push(who);
   if (activity.recoveries !== null && activity.recoveries > 0) parts.push(`выручался ×${activity.recoveries}`);
   return parts.join(" · ");
 }

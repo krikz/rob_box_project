@@ -156,3 +156,22 @@ def test_subscriptions_on_nav2_topics_or_a_warning_without_ros() -> None:
         assert [topic for topic, _cb, _qos in node.subscriptions] == [na.STATUS_TOPIC, na.FEEDBACK_TOPIC, na.PLAN_TOPIC]
     else:
         assert node.warnings and "без подписок на Nav2" in node.warnings[-1]
+
+
+def test_console_goal_is_marked_source_console() -> None:
+    """Цель консоли (план мостика, руль автопилоту) — «с пульта» на «ГОЛОВЕ»: ``source: console`` (разбор bridgeqa 18.12)."""
+    box = _Box()
+    own: dict[str, str | None] = {"goal": GOAL_A.hex()}
+    box.relay.own_goal = lambda: own["goal"]
+    box.relay.on_status(_status((GOAL_A, 2)))
+    assert box.sent[-1]["source"] == "console"
+    box.relay.on_status(_status((GOAL_A, 5), (GOAL_B, 2)))  # чужая цель вытеснила нашу
+    assert "source" not in box.sent[-1]
+    own["goal"] = None
+    assert "source" not in box.relay.state()
+
+
+def test_without_console_bridge_no_source() -> None:
+    box = _Box()
+    box.relay.on_status(_status((GOAL_A, 2)))
+    assert box.relay.own_goal is None and "source" not in box.sent[-1]

@@ -12,6 +12,13 @@
 // и свои, итог тула `people_list`), снимок — `face_photo` полным id из детектора; команды те же, что у экрана «ЛИЦА»,
 // новых в протоколе нет. Расстояния на карточке нет: оно меняется каждый кадр рамок (холст перерисовывался бы пять раз
 // в секунду), а подпись рамки его уже показывает. Чистая логика без three.js и сокета: спрашивает и рисует main.ts.
+//
+// Адресат (запись шлема 18.12.2026, разбор bridgeqa): во время доклада Петру Сергеевичу его лицо ушло выше кадра,
+// мимо прошёл Максим — и карточка «перед роботом» показала Максима. Адресат — к кому робот едет или с кем говорит по
+// заданию: имя из шага встречи с человеком в веренице (`MindFeed.addressee`, «ГОЛОВА»). Адресат в кадре — карточка
+// его, даже если рядом лицо крупнее (шапка «АДРЕСАТ»); моргнул детектор — держится `FRONT_ADDRESSEE_HOLD_MS`. В кадре
+// другой — карточка его, шапка «В КАДРЕ · НЕ АДРЕСАТ», а нижняя строка (крупнее шапки, читается в шлеме) называет
+// адресата: «адресат — Пётр Сергеевич».
 
 import type { Detection } from "./detections";
 import type { FaceList, FaceRow } from "./faces";
@@ -26,6 +33,33 @@ export const FRONT_PHOTOS_KEPT = 8;
 export const FRONT_LIST_GAP_MS = 15000;
 /** Сколько раз спросить сводку о человеке, которого нет в списке (новое лицо: встреча ещё не записана). */
 export const FRONT_LIST_TRIES = 3;
+/** Адресат держится на карточке, пока его лица нет в кадре не дольше, мс: детектор моргает, а рядом кто-то крупнее. */
+export const FRONT_ADDRESSEE_HOLD_MS = 1500;
+
+/** Кто человек на карточке для робота: перед роботом (адресата нет), адресат, в кадре другой (адресат есть). */
+export type FrontRole = "front" | "addressee" | "other";
+
+/** Слова имени: строчные, «ё» как «е», без знаков. */
+function nameWords(value: string): string[] {
+  return value.toLowerCase().replace(/ё/g, "е").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+/** Одно имя: без регистра, «ё» как «е»; или все слова короткого есть в длинном («Пётр» и «Пётр Сергеевич»). */
+export function sameName(a: string | null, b: string | null): boolean {
+  if (a === null || b === null) return false;
+  const left = nameWords(a);
+  const right = nameWords(b);
+  if (left.length === 0 || right.length === 0) return false;
+  const [short, long] = left.length <= right.length ? [left, right] : [right, left];
+  return short.every((word) => long.includes(word));
+}
+
+/** Шапка карточки: кто это для робота сейчас. */
+export function frontHeading(role: FrontRole): string {
+  if (role === "addressee") return "АДРЕСАТ · ПЕРЕД РОБОТОМ";
+  if (role === "other") return "В КАДРЕ · НЕ АДРЕСАТ";
+  return "ПЕРЕД РОБОТОМ";
+}
 
 /** Узнанное лицо кадра. */
 export interface FrontFace {
@@ -56,19 +90,56 @@ export function pickFrontFace(faces: readonly FrontFace[], currentId: string | n
   return biggest;
 }
 
-/** Кто на карточке сейчас: кадры рамок и время; сам ничего не рисует и не спрашивает. */
+/** Кто на карточке сейчас: кадры рамок, адресат задания и время; сам ничего не рисует и не спрашивает. */
 export class FrontPersonTracker {
   private current: FrontFace | null = null;
   private seenAtMs = Number.NEGATIVE_INFINITY;
+  private addressee: string | null = null;
+  private addresseeSeenAtMs = Number.NEGATIVE_INFINITY;
+
+  /** Адресат задания (`null` — нет). Возвращает, сменился ли. */
+  setAddressee(name: string | null): boolean {
+    const next = name !== null && name.trim() ? name.trim() : null;
+    if (next === this.addressee) return false;
+    this.addressee = next;
+    this.addresseeSeenAtMs = Number.NEGATIVE_INFINITY;
+    return true;
+  }
+
+  addresseeName(): string | null {
+    return this.addressee;
+  }
+
+  /** Кто человек на карточке для робота. */
+  role(): FrontRole {
+    if (this.current === null || this.addressee === null) return "front";
+    return this.isAddressee(this.current) ? "addressee" : "other";
+  }
 
   /** Кадр рамок. Возвращает, кто на карточке после него (`null` — никого). */
   update(detections: readonly Detection[], nowMs: number): FrontFace | null {
-    const picked = pickFrontFace(recognizedFaces(detections), this.current?.personId ?? null);
+    const picked = this.pick(recognizedFaces(detections), nowMs);
     if (picked !== null) {
       this.current = picked;
       this.seenAtMs = nowMs;
     }
     return this.tick(nowMs);
+  }
+
+  private isAddressee(face: FrontFace): boolean {
+    return sameName(face.name, this.addressee);
+  }
+
+  /** Адресат в кадре — он, даже мелкий; моргнул — держим его; иначе — как без адресата. `null` — карточку не менять. */
+  private pick(faces: readonly FrontFace[], nowMs: number): FrontFace | null {
+    const target = faces.find((face) => this.isAddressee(face));
+    if (target !== undefined) {
+      this.addresseeSeenAtMs = nowMs;
+      return target;
+    }
+    const holding = this.current !== null && this.isAddressee(this.current);
+    if (holding && nowMs - this.addresseeSeenAtMs <= FRONT_ADDRESSEE_HOLD_MS) return null;
+    return pickFrontFace(faces, this.current?.personId ?? null);
   }
 
   /** Такт: узнанного лица давно нет — карточка уходит. */
@@ -122,6 +193,9 @@ export function frontCardText(face: FrontFace, row: FaceRow | null): FrontCardTe
 /** Что показать на карточке (`null` у `show` — карточки нет). */
 export interface FrontPersonView {
   personId: string;
+  /** Кто это для робота сейчас и шапка карточки по этому. */
+  role: FrontRole;
+  heading: string;
   title: string;
   epithet: string | null;
   details: string;
@@ -190,6 +264,11 @@ export class FrontPersonModel {
     this.apply(this.tracker.tick(nowMs), nowMs);
   }
 
+  /** Адресат задания («ГОЛОВА», `MindFeed.addressee`); сменился — шапка карточки сразу, выбор лица — с кадром рамок. */
+  setAddressee(name: string | null, nowMs: number): void {
+    if (this.tracker.setAddressee(name)) this.apply(this.tracker.tick(nowMs), nowMs);
+  }
+
   /**
    * Ответ `face_list`: строки — в сводку карточки. `true` — это ответ на просьбу карточки (filter «today», первая
    * страница): экрану «ЛИЦА» его не отдавать, он его не спрашивал.
@@ -252,6 +331,7 @@ export class FrontPersonModel {
   /** Другая комната симулятора: всё прежнее — чужое. */
   reset(): void {
     this.tracker.reset();
+    this.tracker.setAddressee(null);
     this.rows.clear();
     for (const kept of this.photos.values()) closeImage(kept.image);
     this.photos.clear();
@@ -266,9 +346,16 @@ export class FrontPersonModel {
     if (face === null) return null;
     const id = key(face.personId);
     const kept = this.photos.get(id);
+    const role = this.tracker.role();
+    const text = frontCardText(face, rowForPerson(this.rows.values(), id));
+    const addressee = this.tracker.addresseeName();
     return {
       personId: face.personId,
-      ...frontCardText(face, rowForPerson(this.rows.values(), id)),
+      role,
+      heading: frontHeading(role),
+      ...text,
+      // В кадре не адресат — нижняя строка называет адресата вместо числа встреч.
+      details: role === "other" && addressee !== null ? `адресат — ${addressee}` : text.details,
       photo: kept?.image ?? null,
       photoPending: kept === undefined && this.photosAsked.has(id)
     };
@@ -287,7 +374,7 @@ export class FrontPersonModel {
   private keyOf(view: FrontPersonView): string {
     const kept = this.photos.get(key(view.personId));
     const photo = kept !== undefined ? `снимок ${kept.serial}` : view.photoPending ? "ждём" : "—";
-    return [view.personId, view.title, view.epithet ?? "", view.details, photo].join("|");
+    return [view.personId, view.heading, view.title, view.epithet ?? "", view.details, photo].join("|");
   }
 
   private ask(face: FrontFace, nowMs: number): void {

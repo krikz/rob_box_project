@@ -29,7 +29,7 @@ export const screenMarkup = `
       <span id="d-placeholder"></span>
       <div id="d-front" hidden aria-live="polite">
         <canvas id="d-front-photo" width="144" height="144" aria-hidden="true"></canvas>
-        <div><small>Перед роботом</small><b id="d-front-name"></b><span id="d-front-epithet"></span>
+        <div><small id="d-front-heading">Перед роботом</small><b id="d-front-name"></b><span id="d-front-epithet"></span>
           <span id="d-front-details"></span></div>
       </div>
     </div>
@@ -89,6 +89,8 @@ export function createVideo(opts: CaptainBridgeOptions, input: DeskInput) {
     front = next;
     get("d-front").hidden = !front || current !== MAIN_SCREEN_TOPIC;
     if (!front) return;
+    put("d-front-heading", front.heading);
+    get("d-front-heading").dataset.role = front.role;
     put("d-front-name", front.title);
     put("d-front-epithet", front.epithet ?? "");
     put("d-front-details", front.details);

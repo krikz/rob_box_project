@@ -2377,16 +2377,18 @@ class QuestNode(Node):
         self.bridge.faces = self.faces
         # issue #3151: nav-цели из VR → Nav2 NavigateToPose; nav_status —
         # broadcast всем сессиям, по завершении цели гасим путь на полу.
-        self.bridge.attach_nav2(
-            create_nav2_goal_bridge(
-                self,
-                emit=self.ws_server.broadcast_json_event,
-                on_terminal=self.bridge.publish_nav_path_clear,
-                # #5741: ответ Nav2 «доехал» сверяется с тем, где робот на самом деле. Поле с позой
-                # узел заводит ниже, поэтому getattr: до первой локализации позы нет.
-                robot_pose=lambda: pose_with_age(getattr(self, "_latest_map_pose", None), time.monotonic()),
-            )
+        nav2 = create_nav2_goal_bridge(
+            self,
+            emit=self.ws_server.broadcast_json_event,
+            on_terminal=self.bridge.publish_nav_path_clear,
+            # #5741: ответ Nav2 «доехал» сверяется с тем, где робот на самом деле. Поле с позой
+            # узел заводит ниже, поэтому getattr: до первой локализации позы нет.
+            robot_pose=lambda: pose_with_age(getattr(self, "_latest_map_pose", None), time.monotonic()),
         )
+        self.bridge.attach_nav2(nav2)
+        # «ГОЛОВА»: цель консоли в nav_activity — «с пульта» (core/nav_activity.py). Без nav2_msgs моста нет — и своих
+        # целей нет.
+        self._nav_activity.own_goal = getattr(nav2, "active_goal_key", None)
         self._camera_subs = DemandDrivenSubscriptions(
             self, self._camera_factories, detections_demand(local_layers_demand(self.ws_server.has_subscribers))
         )
