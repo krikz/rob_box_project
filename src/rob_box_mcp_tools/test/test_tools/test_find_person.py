@@ -508,6 +508,53 @@ def test_timed_out_trip_is_skipped_not_the_end_of_the_search(tools, clock, monke
     assert res.message.startswith("Не нашёл: Максим")
 
 
+def _approach_answers(tools, monkeypatch, outcome):
+    """Подъезд (``approach._send_nav_goal``) отвечает исходом ``outcome``; сроки подъездов - в списке."""
+    timeouts = []
+
+    def answer(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        data = {kn.NAV_OUTCOME_FIELD: outcome}
+        return tools.approach.MCPToolResult(success=False, error=f"подъезд: {outcome}", data=data)
+
+    monkeypatch.setattr(tools.approach, "_send_nav_goal", answer)
+    return timeouts
+
+
+@pytest.mark.unit
+def test_found_at_a_place_but_not_reached_is_still_found(tools, clock, monkeypatch):
+    """Стенд 18.12 00:35Z: Максим найден на месте журнала, подъезд вышел за срок - итог «нашёл», а не «не доехал»."""
+    timeouts = _approach_answers(tools, monkeypatch, ao.NAV_TIMEOUT)
+    sensors = _Sensors([[], [_maxim(base=(3.0, 0.0, 1.5))]])
+    tool = _tool(tools.find_person, sensors, rows=[_visit(6.0, 0.0, (4.0, 0.0, 0.0))])
+    res = tool.execute(name="Максим")
+    assert res.success is True and res.data["found_at"] == "place"
+    assert res.data["approached"] is False and res.data["approach_outcome"] == ao.NAV_TIMEOUT
+    assert res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_SUCCEEDED and res.data[kn.APPROACH_NAME_FIELD] == "Максим"
+    assert res.message.startswith("Нашёл: Максим, но подъехать не вышло")
+    assert timeouts == [tools.find_person.FOUND_APPROACH_TIMEOUT_S], "подъезд к найденному - 120 с, не 60"
+
+
+@pytest.mark.unit
+def test_found_and_reached_says_approached(tools, clock):
+    sensors = _Sensors([[], [_maxim(base=(1.5, 0.0, 1.5))]])
+    tool = _tool(tools.find_person, sensors, rows=[_visit(6.0, 2.0, (4.5, 2.0, 0.0))])
+    res = tool.execute(name="Максим")
+    assert res.success is True and res.data["approached"] is True and "approach_outcome" not in res.data
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("found_here, outcome", [(True, ao.NAV_TIMEOUT), (False, ao.NAV_CANCELED)])
+def test_other_failed_approaches_stay_failures(tools, clock, monkeypatch, found_here, outcome):
+    """В кадре сразу (фраза ядра - «Подъехал…») и «стой» во время подъезда - неуспех, как раньше."""
+    _approach_answers(tools, monkeypatch, outcome)
+    looks = [[_maxim()]] if found_here else [[], [_maxim(base=(3.0, 0.0, 1.5))]]
+    tool = _tool(tools.find_person, _Sensors(looks), rows=[_visit(6.0, 0.0, (4.0, 0.0, 0.0))])
+    res = tool.execute(name="Максим")
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == outcome
+    assert "approached" not in res.data
+
+
 @pytest.mark.unit
 def test_near_unknown_person_is_not_chased(tools, clock):
     sensors = _Sensors([[_body(base=(2.5, 0.0, 0.9))]])
