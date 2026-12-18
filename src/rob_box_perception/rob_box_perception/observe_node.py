@@ -31,6 +31,7 @@ from rob_box_core import persona
 
 from . import observe_runner as orun
 from . import vision_llm
+from .ros_exit import shutdown_rclpy
 
 REQUEST_TOPIC = "/perception/observe/request"
 RESULT_TOPIC = "/perception/observe/result"
@@ -223,8 +224,7 @@ def main(args: Optional[List[str]] = None) -> None:
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == "__main__":

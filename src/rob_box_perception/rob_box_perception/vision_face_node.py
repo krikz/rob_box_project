@@ -54,6 +54,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Sequence
 
 from rob_box_perception.face_quality import log_samples
+from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.vision_face_loader import make_face_loader
 from rob_box_perception.vision_hailo_loader import HEFLoader
 from rob_box_perception.vision_hailo_node import VisionHailoNode
@@ -681,7 +682,7 @@ def main(args: Optional[List[str]] = None) -> None:
         pass
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == '__main__':

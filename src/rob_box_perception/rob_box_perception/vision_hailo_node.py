@@ -77,6 +77,7 @@ from rob_box_perception.observation_geometry import (
     OBSERVATION_FIELDS,
     build_observation,
 )
+from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.utils.heartbeat import (
     FileHeartbeat,
     default_heartbeat_path,
@@ -733,7 +734,7 @@ def main(args: Optional[List[str]] = None) -> None:
         pass
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()
+        shutdown_rclpy(rclpy)
 
 
 if __name__ == '__main__':
