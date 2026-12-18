@@ -167,6 +167,7 @@ from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
 from . import hil_pace, waypoints_topic
 from .mapping_state import MappingState
+from . import motion_owner
 from .map_pose import MapPoseSource, OnDemandTf
 from rob_box_core.provider_publisher import ProviderStatePublisher
 from .engine.gen.provider import gen_provider_states
@@ -186,6 +187,13 @@ except ImportError:
 # Второй бэкенд фактов (``VoiceMemoryAdapter`` за флагом
 # ``MCP_USE_HARNESS_VOICE_MEMORY``) удалён: флаг нигде не ставился, на роботе
 # всегда работал ``VoiceMemory``, а e2e-изоляции у адаптера не было.
+
+
+def _motion_refusal(message: str, data: Dict[str, Any]) -> Any:
+    """Отказ скрипту, который снял бы чужую поездку (``motion_owner``): тот же ``MCPToolResult``, что у тулов."""
+    from .base import MCPToolResult
+
+    return MCPToolResult(success=False, error=message, data=data)
 
 
 def _string_publisher(publisher: Any) -> Any:
@@ -623,6 +631,8 @@ class MCPServer(Node):
         # проверки любой пир исполняет инструменты в обход LLM и
         # confirmation gate. См. mcp_auth.py.
         self.authenticator = RequestAuthenticator.from_env(logger=self.get_logger())
+        # Скрипт (harness) не снимает чужую поездку: разбор записи шлема 18.12.2026, motion_owner.py.
+        self.motion_owner = motion_owner.MotionOwner(motion_owner.nav_goal_tools(self.registry))
 
         # Issue #1998 §6.2 — sender → slice → tool allowlist (ADR-0052).
         # Стоит после auth (HMAC подпись) и до FSM-гарда картографирования:
@@ -1409,8 +1419,12 @@ class MCPServer(Node):
             # ────────────────────────────────────────────────────────────
 
             # Выполнить инструмент
-            # автор журнала записи в топики (#4516) - подписанный sender, не слова модели
-            result = execute_as(self.registry, sender, tool_name, parameters)
+            # автор журнала записи в топики (#4516) - подписанный sender, не слова модели; тул движения от скрипта
+            # при чужой поездке - отказ motion_busy вместо исполнения (motion_owner.py, запись шлема 18.12)
+            result = self.motion_owner.run(
+                sender, tool_name, request_id, request.get(motion_owner.TAKEOVER_FIELD) is True,
+                lambda: execute_as(self.registry, sender, tool_name, parameters), _motion_refusal,
+            )
 
             # Опубликовать результат
             response = {"tool_name": tool_name, "request_id": request_id, "result": result.to_dict()}
