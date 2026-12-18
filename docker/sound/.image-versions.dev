@@ -4,8 +4,8 @@
 # quest тега здесь нет: консоль — образ площадки (site_only, #5848), его собирает «L: Build Site Image» (build_site_image.py).
 # PERCEPTION_TAG — для sensor-bridge (profile sensors); образ perception собирает Main-сборка.
 
-VOICE_ASSISTANT_TAG=dev-f41d6b2
-TELEGRAM_BOT_TAG=dev-f41d6b2
-SUPERVISOR_TAG=dev-f41d6b2
+VOICE_ASSISTANT_TAG=dev-a1bfa68
+TELEGRAM_BOT_TAG=dev-a1bfa68
+SUPERVISOR_TAG=dev-a1bfa68
 # ↓ пишет Main-сборка (perception), ↑ — Sound-сборка. Строка-разделитель: их параллельные коммиты (Build All) правят этот файл без конфликта rebase.
 PERCEPTION_TAG=dev-a1bfa68
