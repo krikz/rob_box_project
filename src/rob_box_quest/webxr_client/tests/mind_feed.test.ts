@@ -9,6 +9,7 @@ import {
   MindFeed,
   PERSON_TOOLS,
   TURN_ACTIVE_MS,
+  bindUnits,
   formatDelay,
   formatDuration,
   formatSeconds,
@@ -287,6 +288,22 @@ describe("тексты", () => {
     expect(wrapText("navigate_to_waypoint", 160, 3, measure)).toEqual(["navigate_to_", "waypoint"]);
     expect(wrapText("что угодно", 200, 0, measure)).toEqual([]);
   });
+
+  it("bindUnits: число не отрывается от единицы и «·» перед ним; перенос не рвёт неразрывный пробел", () => {
+    const nb = "\u00a0";
+    expect(bindUnits("▶ find_person: Пётр Сергеевич · 4 с")).toBe(`▶ find_person: Пётр Сергеевич${nb}·${nb}4${nb}с`);
+    expect(bindUnits("✓ find_person · 2 мин 05 с")).toBe(`✓ find_person${nb}·${nb}2${nb}мин${nb}05${nb}с`);
+    expect(bindUnits("▶ едет → холл · 4,2 м · 35 с · от диалога")).toBe(
+      `▶ едет → холл${nb}·${nb}4,2${nb}м${nb}·${nb}35${nb}с · от диалога`
+    );
+    // Слово на ту же букву — не единица; «·» в начале строки (шаг вереницы) не трогается.
+    expect(bindUnits("через 5 мостов")).toBe("через 5 мостов");
+    expect(bindUnits("· 208")).toBe("· 208");
+    // Запись шлема в симуляторе 18.12.2026: «· 4» в конце строки, «с» — одна на следующей.
+    const lines = wrapText(bindUnits("▶ find_person: Пётр Сергеевич · 4 с"), 300, 2, measure);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toBe(`Сергеевич${nb}·${nb}4${nb}с`);
+  });
 });
 
 describe("MindFeed: ход по приезде и адресат вереницы (запись шлема 18.12.2026, разбор bridgeqa)", () => {
@@ -335,6 +352,7 @@ describe("MindFeed: ход по приезде и адресат верениц�
     expect(feed.view(13_000).running[0]).toBe("▶ find_person: Пётр Сергеевич · 12 с");
     feed.apply(ev("action", { turn: "yes", data: { ...data, status: "ok" } }), 160_000);
     expect(feed.addressee()).toBe("Пётр Сергеевич"); // идёт доклад — адресат тот же
+    expect(feed.view(161_000).running[0]).toBe("✓ find_person: Пётр Сергеевич · 2 мин 39 с"); // кого нашёл — и в итоге
     feed.expire(160_000 + FINISHED_SHOW_MS + 1);
     expect(feed.addressee()).toBe("Пётр Сергеевич"); // строка «✓ find_person» ушла, адресат ещё нужен карточке
     feed.expire(160_000 + CHAIN_SHOW_MS + 1);
@@ -349,6 +367,7 @@ describe("MindFeed: ход по приезде и адресат верениц�
     feed.apply(ev("action", { turn: "find", data: { tool: "approach_person", cls: "action.motion", status: "start", label: "Маша" } }), 2_000);
     feed.apply(ev("action", { turn: "find", data: { tool: "approach_person", cls: "action.motion", status: "ok" } }), 9_000);
     expect(feed.addressee()).toBe("Маша"); // подпись — со старта, итог её не несёт
+    expect(feed.view(9_000).running).toContain("✓ approach_person: Маша · 7,0 с");
     feed.apply(ev("action", { turn: "back", data: { tool: "navigate_to_waypoint", cls: "action.motion", status: "start" } }), 12_000);
     expect(feed.addressee()).toBeNull();
   });

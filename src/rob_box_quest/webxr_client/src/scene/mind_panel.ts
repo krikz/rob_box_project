@@ -24,6 +24,7 @@ import {
   MIND_DASH,
   MIND_NO_CHAIN,
   MindFeed,
+  bindUnits,
   wrapText,
   type MindBlockId,
   type MindBlockView,
@@ -415,7 +416,7 @@ export function createMindPanel(opts: MindPanelOptions): MindPanelHandle {
       ctx.font = `${LIST_FONT}px monospace`;
       ctx.fillStyle = color;
       const capacity = Math.max(1, Math.floor((h - INNER) / LIST_LINE));
-      const wrapped = lines.flatMap((line) => wrapText(line, w - INNER * 2, 2, measureWith(ctx)));
+      const wrapped = lines.flatMap((line) => wrapText(bindUnits(line), w - INNER * 2, 2, measureWith(ctx)));
       wrapped.slice(0, capacity).forEach((line, index) => ctx.fillText(line, INNER, INNER + index * LIST_LINE));
     });
   }
