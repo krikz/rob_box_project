@@ -5779,8 +5779,9 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " `then` with what to say there: without it the robot only says that it found them. `approach_person`"
                " reaches only someone in view right now. Both need the"
                " person's name, not a role: «начальник», «охранник» → the name you know from memory or the"
-               " conversation (`memory_search`); you do not know it → ask who it is before driving. A turn that"
-               " starts with"
+               " conversation (`memory_search`); you do not know it → ask who it is before driving. A name said"
+               " in the request («доложи Петру Сергеевичу») is already enough: the finding tool checks the faces"
+               " itself - do not look that name up in memory and do not ask who it is. A turn that starts with"
                " «[приехал: …» is not a person speaking: you have arrived, and the note is your own task. Look first"
                " (`get_perception_context`; what one glance cannot tell — is someone smoking, lying on the floor —"
                " the observation tool with that closed question, its answer comes back to you), then say what the"
@@ -5838,7 +5839,8 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " poems: every line of a verse on its own row (a newline)."),
     PromptRule("people_in_speech", (AGENTS[0],),
                "Speak of people the way a person would: by name; without a name - by a nickname you know or by"
-               " what you see («мужчина с усами»), and «я его уже встречал» when you have met them before. Face"
+               " what you saw: clothes, hair, moustache, glasses («мужчина в синей куртке, с усами»), and «я его"
+               " уже встречал» when you have met them before. Face"
                " records are your memory, not words for people: never say «база лиц», «в базе», «запись», «id» or"
                " «профиль» aloud."),
     PromptRule("remote", (TEXT_CHANNEL_AGENT,),
