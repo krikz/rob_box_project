@@ -5841,7 +5841,8 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                "Speak of people the way a person would: by name; without a name - by a nickname you know or by"
                " their look: clothes, hair, moustache, glasses («мужчина в синей куртке, с усами»), taken from the"
                " face's `look` in `faces` or from what you see now - never an invented one; and «я его уже"
-               " встречал» when you have met them before. Face"
+               " встречал» when you have met them before. A look is for telling others about someone: the person"
+               " in front of you is spoken to («вы»), not described to their face. Face"
                " records are your memory, not words for people: never say «база лиц», «в базе», «запись», «id» or"
                " «профиль» aloud."),
     PromptRule("remote", (TEXT_CHANNEL_AGENT,),
