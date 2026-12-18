@@ -63,6 +63,31 @@ def test_search_goals_use_the_journal_view_then_the_line():
 
 
 @pytest.mark.unit
+def test_view_behind_the_place_is_replaced_by_a_stop_in_front_of_it():
+    """Стенд 18.12.2026: из санузла (25; -2) к Петру Сергеевичу в (3; 1) робот ехал в утреннюю точку обзора (0; 0) -
+    мимо него - и возвращался. Теперь встаёт перед местом на прямой от робота, лицом к нему."""
+    robot = (25.0, -2.0, math.pi)
+    place = _place(3.0, 1.0, 1.0, view=(0.0, 0.0, 0.3))
+    assert fp.overshoots(robot, (3.0, 1.0), place.view)
+    (goal,) = fp.search_goals([place], robot)
+    assert goal.source == fp.VIEW_SOURCE_FRONT
+    assert math.hypot(goal.x - 3.0, goal.y - 1.0) == pytest.approx(fp.FRONT_STOP_M)
+    assert goal.x > 3.0, "перед местом со стороны робота, а не за ним"
+    assert goal.yaw == pytest.approx(math.atan2(1.0 - goal.y, 3.0 - goal.x))
+    fallback = fp.view_goal(goal)
+    assert fallback.source == fp.VIEW_SOURCE_JOURNAL and (fallback.x, fallback.y, fallback.yaw) == (0.0, 0.0, 0.3)
+
+
+@pytest.mark.unit
+def test_view_on_the_robot_side_is_kept():
+    robot = (-5.0, 0.0, 0.0)
+    place = _place(3.0, 1.0, 1.0, view=(0.0, 0.0, 0.3))
+    assert not fp.overshoots(robot, (3.0, 1.0), place.view)
+    (goal,) = fp.search_goals([place], robot)
+    assert goal.source == fp.VIEW_SOURCE_JOURNAL and fp.view_goal(goal) is None
+
+
+@pytest.mark.unit
 def test_glances_wrap_around_pi():
     assert fp.glance_headings(3.0) == pytest.approx([3.7 - 2 * math.pi, 2.3])
 
@@ -356,6 +381,46 @@ def test_unreachable_place_is_skipped(tools, clock):
     res = tool.execute(name="Максим")
     assert res.success is True and res.data["places_checked"] == 2
     assert nav.goals[1][1:3] == pytest.approx((-1.5, 0.0)), "второе место после недоступного первого"
+
+
+@pytest.mark.unit
+def test_stops_in_front_of_the_person_instead_of_driving_past(tools, clock):
+    rows = [_visit(3.0, 1.0, (0.0, 0.0, 0.3), t_end=_NOW - 300)]
+    sensors = _Sensors([[], [_maxim()]])
+    pose = mp.MapPose(mp.POSE_STATUS_OK, "map", x=25.0, y=-2.0, theta=math.pi)
+    tool = _tool(tools.find_person, sensors, rows=rows, pose=pose)
+    res = tool.execute(name="Максим")
+    assert res.success is True and res.data["found_at"] == "place" and res.data["places_checked"] == 1
+    trip = tool.nav_client.goals[0]
+    assert math.hypot(trip[1] - 3.0, trip[2] - 1.0) == pytest.approx(fp.FRONT_STOP_M, abs=0.05)
+    assert trip[1] > 3.0, "встал перед ним, а не в утренней точке обзора (0; 0)"
+
+
+@pytest.mark.unit
+def test_front_of_the_place_unreachable_falls_back_to_the_view(tools, clock):
+    rows = [_visit(3.0, 1.0, (0.0, 0.0, 0.3), t_end=_NOW - 300)]
+    nav = _NavClient(statuses=[ao.GOAL_STATUS_ABORTED])
+    sensors = _Sensors([[], [_maxim()]])
+    pose = mp.MapPose(mp.POSE_STATUS_OK, "map", x=25.0, y=-2.0, theta=math.pi)
+    tool = _tool(tools.find_person, sensors, rows=rows, nav=nav, pose=pose)
+    res = tool.execute(name="Максим")
+    assert res.success is True and res.data["places_checked"] == 1
+    assert nav.goals[1][1:3] == pytest.approx((0.0, 0.0)), "перед местом не встать - точка обзора из журнала"
+
+
+@pytest.mark.unit
+def test_not_seen_in_front_of_the_place_looks_from_the_view(tools, clock):
+    """Перед местом встал, но человека не видно (стена, шкаф) - посмотреть оттуда, откуда видели в прошлый раз."""
+    rows = [_visit(3.0, 1.0, (0.0, 0.0, 0.3), t_end=_NOW - 300)]
+    glances_in_front = 1 + len(fp.GLANCE_OFFSETS_RAD)
+    sensors = _Sensors([[]] + [[]] * glances_in_front + [[_maxim()]])
+    pose = mp.MapPose(mp.POSE_STATUS_OK, "map", x=25.0, y=-2.0, theta=math.pi)
+    tool = _tool(tools.find_person, sensors, rows=rows, pose=pose)
+    res = tool.execute(name="Максим")
+    assert res.success is True and res.data["found_at"] == "place" and res.data["places_checked"] == 1
+    goals = tool.nav_client.goals
+    assert goals[0][1] > 3.0, "сначала - перед местом"
+    assert goals[glances_in_front][1:3] == pytest.approx((0.0, 0.0)), "потом - точка обзора из журнала"
 
 
 @pytest.mark.unit

@@ -5,7 +5,8 @@
 :func:`rob_box_mcp_tools.core.sightings.places`. Здесь - что с ними делает тул ``find_person``:
 
 * :func:`search_goals` - места по убыванию вероятности → куда встать, чтобы посмотреть: точка обзора места (поза
-  робота на самой свежей встрече там, развёрнутая на место), а без неё - на прямой к месту за ``stop_m`` до него;
+  робота на самой свежей встрече там, развёрнутая на место), если она не за местом; иначе - перед местом на прямой от
+  робота (точка обзора - запасная, :func:`view_goal`); без точки обзора - на прямой к месту за ``stop_m`` до него;
 * :func:`glance_headings` - куда ещё повернуться на точке обзора, если в первом взгляде человека нет;
 * :func:`last_seen` - не нашёл: когда и где видел последний раз - словами (МСК) и ближайшей точкой реестра.
 """
@@ -36,6 +37,14 @@ PLACES_RANGE = (1, 5)
 
 VIEW_SOURCE_JOURNAL = "journal"
 VIEW_SOURCE_LINE = "line"
+#: Встать перед местом на прямой от робота: точка обзора лежит за местом (стенд 18.12.2026: из санузла к Петру
+#: Сергеевичу робот проехал мимо него в (0; 0), откуда видел его утром, и вернулся на 1,6 м; владелец: «робот же
+#: знает, где он был»). Точка обзора остаётся запасной (:func:`view_goal`).
+VIEW_SOURCE_FRONT = "front"
+#: Точка обзора «за местом»: от робота до неё дальше, чем до места, больше чем на столько, м.
+OVERSHOOT_MARGIN_M = 0.5
+#: Перед местом встать за столько, м: лицо стоящего взрослого в кадре наклонной камеры (подъезд - за 1,75 м, #6215).
+FRONT_STOP_M = 2.0
 #: Встреча во время самого поиска (журнал записал человека, пока робот ехал или смотрел): съездить туда ещё раз.
 VIEW_SOURCE_FRESH = "fresh"
 
@@ -95,18 +104,40 @@ def line_view(robot: Pose2, place: Point2, stop_m: float = VIEW_STOP_M) -> Pose2
     return robot[0] + dx / distance * travel, robot[1] + dy / distance * travel, heading
 
 
+def overshoots(robot: Pose2, place: Point2, view: Pose2, margin_m: float = OVERSHOOT_MARGIN_M) -> bool:
+    """Точка обзора за местом: ехать к ней - проехать мимо человека и вернуться."""
+    to_view = math.hypot(view[0] - robot[0], view[1] - robot[1])
+    return to_view > math.hypot(place[0] - robot[0], place[1] - robot[1]) + margin_m
+
+
 def search_goals(places: Sequence[Place], robot: Pose2, limit: int = DEFAULT_PLACES,
                  stop_m: float = VIEW_STOP_M) -> List[SearchGoal]:
-    """Места (уже по убыванию вероятности) → цели осмотра, не больше ``limit``."""
+    """Места (уже по убыванию вероятности) → цели осмотра, не больше ``limit``.
+
+    Точка обзора места из журнала (поза робота на свежей встрече) - если она не за местом; иначе встать перед местом
+    на прямой от робота (:data:`VIEW_SOURCE_FRONT`). Без точки обзора - на прямой к месту за ``stop_m``.
+    """
     goals: List[SearchGoal] = []
     for place in list(places)[:max(0, int(limit))]:
-        if place.view is not None:
+        point = (place.x, place.y)
+        if place.view is not None and overshoots(robot, point, place.view):
+            x, y, yaw = line_view(robot, point, FRONT_STOP_M)
+            goals.append(SearchGoal(x, y, yaw, place, VIEW_SOURCE_FRONT))
+        elif place.view is not None:
             x, y, yaw = place.view
             goals.append(SearchGoal(x, y, yaw, place, VIEW_SOURCE_JOURNAL))
         else:
-            x, y, yaw = line_view(robot, (place.x, place.y), stop_m)
+            x, y, yaw = line_view(robot, point, stop_m)
             goals.append(SearchGoal(x, y, yaw, place, VIEW_SOURCE_LINE))
     return goals
+
+
+def view_goal(goal: SearchGoal) -> Optional[SearchGoal]:
+    """Запасная цель «перед местом» (не встать или не видно оттуда): точка обзора места из журнала, иначе ``None``."""
+    if goal.source != VIEW_SOURCE_FRONT or goal.place.view is None:
+        return None
+    x, y, yaw = goal.place.view
+    return SearchGoal(x, y, yaw, goal.place, VIEW_SOURCE_JOURNAL)
 
 
 def glance_headings(yaw: float, offsets: Iterable[float] = GLANCE_OFFSETS_RAD) -> List[float]:

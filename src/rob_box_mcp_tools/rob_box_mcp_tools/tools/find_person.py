@@ -104,6 +104,11 @@ _JOURNAL_HINTS = {
 }
 
 
+def _nav_outcome(result: MCPToolResult) -> Any:
+    """Исход Nav2 в данных неуспешной поездки (``None`` - не сказан)."""
+    return (result.data or {}).get(kn.NAV_OUTCOME_FIELD)
+
+
 def _find_failure(kind: str, target: str, fields: Dict[str, Any]) -> MCPToolResult:
     """Неуспех поиска: вид - в данных (по нему фраза ядра), подсказка модели - готовая строка."""
     error, message = FIND_FAILURES[kind]
@@ -408,9 +413,15 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         )
         failed = self._drive_to(search, (goal.x, goal.y, goal.yaw), frame_id, turn=False)
         search.places_checked += 1
-        if failed is not None:
+        fallback = fp.view_goal(goal)
+        if failed is not None and (fallback is None or _nav_outcome(failed) not in SKIP_PLACE_OUTCOMES):
             return self._after_failed_trip(search, failed)
-        return self._look_around(search, goal, frame_id)
+        outcome = None if failed is not None else self._look_around(search, goal, frame_id)
+        if outcome is not None or fallback is None or search.remaining() < MIN_TRIP_BUDGET_S:
+            return outcome
+        # Перед местом не встать (стол, стена) или оттуда не видно - посмотреть оттуда, откуда видели в прошлый раз.
+        search.places_checked -= 1
+        return self._visit(search, fallback, frame_id)
 
     def _look_around(self, search: _Search, goal: fp.SearchGoal, frame_id: str) -> Optional[MCPToolResult]:
         """Взгляд по курсу точки обзора, затем повороты :data:`core.find_person.GLANCE_OFFSETS_RAD`."""
@@ -453,7 +464,7 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
 
     def _after_failed_trip(self, search: _Search, failed: MCPToolResult) -> Optional[MCPToolResult]:
         """Место не достать - ищем дальше (``None``); стоп, руль, потеря карты - исход поиска."""
-        outcome = (failed.data or {}).get(kn.NAV_OUTCOME_FIELD)
+        outcome = _nav_outcome(failed)
         if outcome in SKIP_PLACE_OUTCOMES:
             self.log_warning(f"🧭 {search.target}: место пропущено - {outcome}")
             return None
