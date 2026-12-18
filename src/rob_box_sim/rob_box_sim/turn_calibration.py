@@ -36,6 +36,8 @@ import sys
 import time
 from dataclasses import asdict, dataclass, replace
 
+from rob_box_sim.ros_exit import shutdown_rclpy
+
 CMD_TOPIC = "/diff_drive_controller/cmd_vel_unstamped"
 ODOM_TOPIC = "/diff_drive_controller/odom"
 TRUTH_TOPIC = "/sim/ground_truth/odom"
@@ -317,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         _spin_for(rclpy, node, 0.5, pub, Twist())
         node.destroy_node()
-        rclpy.shutdown()
+        shutdown_rclpy(rclpy)
     return 0 if results and all(v.ok for v in results) else 1
 
 
