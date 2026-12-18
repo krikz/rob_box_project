@@ -1,7 +1,6 @@
 {
   "version": 1,
   "publishers_without_local_subscriber": {
-    "/perception/people/names": "ВРЕМЕННО (доска 18.12.2026 01:58Z/02:03Z): имена знакомых лиц для ядра диалога - сверка имён find_person/approach_person до плана, как точек по /navigation/waypoints. Издатель - vision_face_node (src/rob_box_perception/rob_box_perception/people_names_topic.py). Подписчик - хост ядра dialog_node (vector3, ядро 0.7.139+), ещё не влит. Запись удалить в PR с подписчиком.",
     "/diff_drive_controller/cmd_vel_unstamped": "Подписчик — diff_drive_controller (ros2_controllers, внешний C++), вход моторов; на роботе в него пишет twist_mux (docker/main/scripts/twist_mux/start_twist_mux.sh). Публикует ещё замер привода сима src/rob_box_sim/rob_box_sim/turn_calibration.py (#4495): только в контейнере gazebo, где контроллер — Gazebo.",
     "/cmd_vel_voice": "Потребитель — twist_mux (внешний скомпилированный ROS2-узел, не Python/не в src/), арбитрирует источники скорости. Конфиг: docker/main/config/twist_mux/twist_mux.yaml.",
     "/cmd_vel_web": "Потребитель — twist_mux, см. /cmd_vel_voice. Конфиг: docker/main/config/twist_mux/twist_mux.yaml (topic: cmd_vel_web).",

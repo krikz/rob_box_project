@@ -258,6 +258,10 @@ class Form:
     #: поездка к точке не из них - нарушение ``VIOLATION_UNKNOWN_WAYPOINT`` (:func:`_check_waypoints`). ``None`` -
     #: реестр неизвестен (вне хода, хост без темы, карты нет): точки не сверяются. Не в ``FORM_FIELDS``.
     waypoints: Optional[Tuple[str, ...]] = None
+    #: Имена и клички знакомых лиц (порт хода ``people``: тема ``/perception/people/names``, rob_box_project#6159):
+    #: поиск или подъезд по имени не из них - нарушение ``VIOLATION_UNKNOWN_PERSON`` (:func:`_check_people`). ``None`` -
+    #: имён не знаем: не сверяются. Не в ``FORM_FIELDS``.
+    people: Optional[Tuple[str, ...]] = None
 
     def closed(self) -> Tuple[str, ...]:
         """Поля команды, которых в этом ходе нет (порядок ``knowledge.FORM_FIELDS``)."""
@@ -803,6 +807,7 @@ def _validate_form(cmd: Command, available_tools: Collection[str], session: Any,
         lambda: _check_stop_brief(cmd),
         lambda: _check_approach_away(cmd, available),
         lambda: _check_waypoints(cmd, form),
+        lambda: _check_people(cmd, form),
         lambda: _check_speech_with_actions(cmd, agent),
         lambda: _check_promises(cmd, agent, form),
         lambda: _check_done_claim(cmd, agent, busy, form),
@@ -1538,11 +1543,25 @@ def _check_waypoints(cmd: Command, form: Form) -> None:
     for i, call in enumerate(cmd.actions):
         if call.tool == kn.WAYPOINT_SAVE_TOOL:
             known.append(str(call.args.get(kn.WAYPOINT_SAVE_ARG) or ""))
-        elif call.tool == kn.TRIP_OFFER_TOOL and not _known_point(call.args.get(kn.WAYPOINT_ARG), known):
+        elif call.tool == kn.TRIP_OFFER_TOOL and not _known(call.args.get(kn.WAYPOINT_ARG), known):
             raise _Bad(kn.VIOLATION_UNKNOWN_WAYPOINT, f"actions[{i}].args.{kn.WAYPOINT_ARG}", tuple(form.waypoints))
 
 
-def _known_point(said: Any, known: Sequence[str]) -> bool:
+def _check_people(cmd: Command, form: Form) -> None:
+    """Поиск или подъезд к человеку по имени, которого нет у знакомых лиц (``Form.people``), - нарушение
+    ``VIOLATION_UNKNOWN_PERSON`` с именами в перечне (rob_box_project#6159, стенд HIL 18.12.2026 01:40Z: «начальник»).
+    Падежи - как у тула (``waypoint_names.resolve``). Подъезд без имени - к тому, кто перед роботом. Имён не знаем - не
+    сверяет."""
+    if form.people is None:
+        return
+    for i, call in enumerate(cmd.actions):
+        name = call.args.get(kn.APPROACH_NAME_FIELD) if call.tool in kn.PERSON_NAME_TOOLS else None
+        if str(name or "").strip() and not _known(name, form.people):
+            raise _Bad(kn.VIOLATION_UNKNOWN_PERSON, f"actions[{i}].args.{kn.APPROACH_NAME_FIELD}", tuple(form.people))
+
+
+def _known(said: Any, known: Sequence[str]) -> bool:
+    """Назвала ли модель одно из имён реестра (падежи и порядок слов - как у тула)."""
     return waypoint_names.resolve(str(said or ""), known).name is not None
 
 
@@ -1934,6 +1953,7 @@ HINTS: Mapping[str, str] = MappingProxyType({
     kn.VIOLATION_STOP_TRIP: kn.STOP_TRIP_HINT,
     kn.VIOLATION_APPROACH_AWAY: kn.APPROACH_AWAY_HINT,
     kn.VIOLATION_UNKNOWN_WAYPOINT: kn.UNKNOWN_WAYPOINT_HINT,
+    kn.VIOLATION_UNKNOWN_PERSON: kn.UNKNOWN_PERSON_HINT,
     kn.VIOLATION_SOUND_ANSWER: "на вопрос звук не отвечает",
     "too_many_actions": f"действий не больше {kn.ACTIONS_ACCEPT_MAX}",
     "bad_args": "аргументы действия не по схеме тула",
