@@ -41,6 +41,12 @@ HEARTBEAT_S = 1.0
 FEEDBACK_STALE_S = 5.0
 #: Путь, пришедший раньше цели больше чем на столько, — от прошлой цели: имени по нему не даём, с.
 PLAN_SLACK_S = 2.0
+#: Остаток пути новой цели не показываем, пока не пришла обратная связь после её пути, но не дольше, с: первая обратная
+#: связь Nav2 считает остаток по прошлому пути (стенд 18.12.2026: «едет → холл · 0,2 м» на первой секунде, потом 17,2 м).
+#: Без темы /plan остаток покажется по этому сроку.
+FEEDBACK_SETTLE_S = 5.0
+#: Остаток не больше этого, м, — «пути нет»: во время выручки Nav2 шлёт 0 («едет → деканат · 0,0 м», стенд 18.12.2026).
+DISTANCE_NO_PATH_M = 0.01
 _UUID_BYTES = 16
 _MAP_FRAMES = ("map", "/map")
 
@@ -143,7 +149,7 @@ class NavActivityRelay:
         feedback = getattr(message, "feedback", None)
         distance = _finite(getattr(feedback, "distance_remaining", None))
         recoveries = getattr(feedback, "number_of_recoveries", None)
-        self._distance = distance if distance is not None and distance >= 0 else None
+        self._distance = distance if distance is not None and distance > DISTANCE_NO_PATH_M else None
         self._recoveries = recoveries if isinstance(recoveries, int) and not isinstance(recoveries, bool) else None
         self._feedback_at = self._now()
 
@@ -181,11 +187,21 @@ class NavActivityRelay:
             state["y"] = round(end[1], 2)
             state["target"] = nearest_waypoint(end[0], end[1], self._waypoints() or ())
         if self._feedback_at is not None and now - self._feedback_at <= FEEDBACK_STALE_S:
-            if self._distance is not None:
+            if self._distance is not None and self._distance_settled(now):
                 state["distance_m"] = round(self._distance, 1)
             if self._recoveries is not None:
                 state["recoveries"] = self._recoveries
         return state
+
+    def _distance_settled(self, now: float) -> bool:
+        """Остатку новой цели можно верить: обратная связь пришла после пути этой цели или цель идёт дольше срока."""
+        since = self._goal_since
+        if since is None:
+            return False
+        plan_at = self._plan_at
+        fresh_plan = plan_at is not None and plan_at >= since - PLAN_SLACK_S
+        after_plan = fresh_plan and self._feedback_at is not None and self._feedback_at >= plan_at
+        return after_plan or now - since >= FEEDBACK_SETTLE_S
 
     def _send_if_due(self, force: bool) -> None:
         state = self.state()

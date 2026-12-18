@@ -31,6 +31,11 @@ export const NAV_ACTIVITY_STALE_MS = 5000;
 export const PERSON_TOOLS: ReadonlySet<string> = new Set(["find_person", "approach_person", "follow_person"]);
 /** Класс действия «поездка» у ядра (`knowledge.TOOL_CLASSES`): `navigate_to_waypoint`, `find_person` и другие. */
 const MOTION_CLASS = "action.motion";
+/**
+ * Первые столько мс новой цели «не от диалога» не пишем: событие хода о поездке приходит позже статуса Nav2 (стенд
+ * 18.12.2026: голосовая цель 2 с значилась «не от диалога», потом «от диалога»). Консоль и диалог узнаются раньше.
+ */
+export const NAV_SOURCE_GRACE_MS = 4000;
 
 export type MindKind = "heard" | "user" | "command" | "action" | "speech" | "turn" | "chain";
 
@@ -384,13 +389,17 @@ export class MindFeed {
     return null;
   }
 
-  /** Чья поездка Nav2: консоли — «с пульта»; у диалога идёт поездка или вереница — «от диалога»; иначе — «не от диалога». */
-  private navSource(activity: NavActivity): string {
+  /**
+   * Чья поездка Nav2: консоли — «с пульта»; у диалога идёт поездка или вереница — «от диалога»; иначе — «не от диалога»,
+   * но не раньше `NAV_SOURCE_GRACE_MS` от начала цели (до того — пусто: источник ещё не известен).
+   */
+  private navSource(activity: NavActivity, ageMs: number): string {
     if (activity.fromConsole) return "с пульта";
     const board = this.board?.tasks;
     if (board !== undefined && board.acting.some((item) => item.cls === MOTION_CLASS)) return "от диалога";
     for (const run of this.runs.values()) if (run.status === null && run.cls === MOTION_CLASS) return "от диалога";
-    return this.liveChains().length > 0 ? "от диалога" : "не от диалога";
+    if (this.liveChains().length > 0) return "от диалога";
+    return ageMs < NAV_SOURCE_GRACE_MS ? "" : "не от диалога";
   }
 
   /** Есть ли что-то, что меняется само со временем (счётчики «ИСПОЛНЯЕТСЯ», шаг вереницы, её уход). */
@@ -683,8 +692,8 @@ export class MindFeed {
     // Куда робот едет на самом деле — первой строкой, кто бы ни дал цель (замечание владельца 18.12).
     const nav = this.nav;
     if (nav !== null && nowMs - nav.atMs <= NAV_ACTIVITY_STALE_MS) {
-      const since = formatSeconds(nav.activity.ageS * 1000 + (nowMs - nav.atMs));
-      const line = navActivityLine(nav.activity, since, this.navSource(nav.activity));
+      const ageMs = nav.activity.ageS * 1000 + (nowMs - nav.atMs);
+      const line = navActivityLine(nav.activity, formatSeconds(ageMs), this.navSource(nav.activity, ageMs));
       if (line !== null) lines.push(line);
     }
     // Шаг идущей вереницы: ядро шлёт итог шага только в конце, поэтому «идёт» — отсюда, от плана или прошлого шага.

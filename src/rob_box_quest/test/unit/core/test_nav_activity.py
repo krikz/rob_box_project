@@ -72,6 +72,7 @@ def test_heartbeat_once_a_second_while_active() -> None:
 def test_feedback_of_another_goal_and_stale_feedback_are_not_shown() -> None:
     box = _Box()
     box.relay.on_status(_status((GOAL_A, 2)))
+    box.relay.on_plan(_plan(6.1, -2.3))
     box.relay.on_feedback(_feedback(GOAL_B, 3.0))
     assert "distance_m" not in box.relay.state()
     box.relay.on_feedback(_feedback(GOAL_A, 3.0))
@@ -83,6 +84,7 @@ def test_feedback_of_another_goal_and_stale_feedback_are_not_shown() -> None:
 def test_newest_of_several_goals_and_one_off_event_when_done() -> None:
     box = _Box()
     box.relay.on_status(_status((GOAL_A, 2), (GOAL_B, 1)))
+    box.relay.on_plan(_plan(6.1, -2.3))
     box.relay.on_feedback(_feedback(GOAL_B, 2.5))
     assert box.relay.state()["distance_m"] == 2.5
     box.relay.on_status(_status((GOAL_A, 5), (GOAL_B, 4)))
@@ -175,3 +177,38 @@ def test_without_console_bridge_no_source() -> None:
     box = _Box()
     box.relay.on_status(_status((GOAL_A, 2)))
     assert box.relay.own_goal is None and "source" not in box.sent[-1]
+
+
+def test_first_feedback_before_the_new_plan_is_not_shown() -> None:
+    """Стенд 18.12.2026: на первой секунде новой цели Nav2 считал остаток по прошлому пути — «0,2 м», потом 17,2 м."""
+    box = _Box()
+    box.relay.on_status(_status((GOAL_A, 2)))
+    box.relay.on_feedback(_feedback(GOAL_A, 0.2))
+    assert "distance_m" not in box.relay.state()
+    box.clock += 0.8
+    box.relay.on_plan(_plan(0.1, 0.0))
+    assert "distance_m" not in box.relay.state(), "обратная связь старше пути этой цели"
+    box.clock += 0.1
+    box.relay.on_feedback(_feedback(GOAL_A, 17.2))
+    assert box.relay.state()["distance_m"] == 17.2
+
+
+def test_without_plan_topic_distance_shows_after_settle_time() -> None:
+    box = _Box()
+    box.relay.on_status(_status((GOAL_A, 2)))
+    box.clock += na.FEEDBACK_SETTLE_S - 0.1
+    box.relay.on_feedback(_feedback(GOAL_A, 9.0))
+    assert "distance_m" not in box.relay.state()
+    box.clock += 0.2
+    box.relay.on_feedback(_feedback(GOAL_A, 8.9))
+    assert box.relay.state()["distance_m"] == 8.9
+
+
+def test_zero_distance_during_recovery_means_no_path() -> None:
+    """Во время выручки Nav2 шлёт остаток 0 — это «пути нет», а не «доехал» (стенд 18.12.2026: «деканат · 0,0 м»)."""
+    box = _Box()
+    box.relay.on_status(_status((GOAL_A, 2)))
+    box.relay.on_plan(_plan(6.1, -2.3))
+    box.relay.on_feedback(_feedback(GOAL_A, 0.0, recoveries=1))
+    state = box.relay.state()
+    assert "distance_m" not in state and state["recoveries"] == 1
