@@ -211,8 +211,9 @@ def generate_launch_description():
         remappings=[("/clock", CLOCK_RAW_TOPIC)],
         condition=IfCondition(hil),
     )
+    # Он же - «замок HIL» для мостика: /hil/state раз в 2 с с именем мира (ADR-0178 §4, Э2).
     clock_relay = ExecuteProcess(
-        cmd=["python3", "-m", "rob_box_sim.clock_relay", "--hz", LaunchConfiguration("clock_hz")],
+        cmd=["python3", "-m", "rob_box_sim.clock_relay", "--hz", LaunchConfiguration("clock_hz"), "--world", world],
         output="screen",
         condition=IfCondition(hil),
     )
