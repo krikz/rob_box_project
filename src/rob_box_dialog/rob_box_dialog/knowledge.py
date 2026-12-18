@@ -5836,6 +5836,11 @@ PROMPT_RULES: Tuple[PromptRule, ...] = (
                " is the end of a sentence, a new line or a new segment. A hero's words in `perform` are a segment of"
                " their own, without the hero's name and a colon in front: who speaks is `role_per_segment`. Rap and"
                " poems: every line of a verse on its own row (a newline)."),
+    PromptRule("people_in_speech", (AGENTS[0],),
+               "Speak of people the way a person would: by name; without a name - by a nickname you know or by"
+               " what you see («мужчина с усами»), and «я его уже встречал» when you have met them before. Face"
+               " records are your memory, not words for people: never say «база лиц», «в базе», «запись», «id» or"
+               " «профиль» aloud."),
     PromptRule("remote", (TEXT_CHANNEL_AGENT,),
                "A request to act ON the robot («спой», «покажи анимацию», «покекай роботом», «через робота»,"
                " «развлекай народ», «скажи всем, какой прекрасный день») is done through the ROBOT outlets in this"
