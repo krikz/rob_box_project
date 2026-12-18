@@ -230,6 +230,11 @@ body.desk[data-desk-theme="light"] {
 #d-front-epithet { color: var(--warn); font-size: 14px; }
 #d-front-epithet:empty { display: none; }
 #d-front-details { color: var(--secondary); font-size: 13px; }
+#d-front-look {
+  color: var(--secondary); font-size: 12px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+#d-front-look:empty { display: none; }
 #d-fps { font-variant-numeric: tabular-nums; color: var(--secondary); font-size: 13px; margin-right: 6px; }
 #d-fps.on::before { color: var(--mint); }
 #d-depth-settings { display: inline-flex; gap: 7px; align-items: center; font-size: 12px; }

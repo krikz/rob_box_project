@@ -21,7 +21,15 @@ export interface FaceRow {
   similarity: number | null;
   /** В группе есть тёзка (то же имя). */
   sameName: boolean;
+  /**
+   * Приметы — раздел «внешность» описания персонажа, который vision-LLM пишет, давая кличку (#6256), не длиннее
+   * `FACE_LOOK_MAX`; нет описания — `null`. Одежда с тех пор могла смениться: это «каким его видели», а не «какой сейчас».
+   */
+  look: string | null;
 }
+
+/** Приметы в строке лица не длиннее (`persona.SECTION_MAX_LEN` владельца, #6256); длиннее — обрезаем с «…». */
+export const FACE_LOOK_MAX = 240;
 
 export interface FaceList {
   ok: boolean;
@@ -85,6 +93,10 @@ function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
 }
 
+function clipped(value: string | null, max: number): string | null {
+  return value === null || value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+}
+
 function faceRow(value: unknown): FaceRow | null {
   const row = record(value);
   const id = row ? text(row.id) : null;
@@ -102,7 +114,8 @@ function faceRow(value: unknown): FaceRow | null {
       typeof row.similarity === "number" && Number.isFinite(row.similarity)
         ? Math.min(1, Math.max(0, row.similarity))
         : null,
-    sameName: row.same_name === true
+    sameName: row.same_name === true,
+    look: clipped(text(row.look), FACE_LOOK_MAX)
   };
 }
 

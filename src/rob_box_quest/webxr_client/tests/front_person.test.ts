@@ -74,6 +74,7 @@ function row(id: string, patch: Partial<FaceRow> = {}): FaceRow {
     group: null,
     similarity: null,
     sameName: false,
+    look: null,
     ...patch
   };
 }
@@ -127,14 +128,16 @@ describe("кто перед роботом", () => {
     expect(frontCardText(vasya, row("5a1f0000", { name: "Вася", epithet: "в очках", encounters: 3 }))).toEqual({
       title: "Вася",
       epithet: "«в очках»",
-      details: "3 встречи"
+      details: "3 встречи",
+      look: null
     });
-    expect(frontCardText(vasya, null)).toEqual({ title: "Вася", epithet: null, details: "узнал по лицу" });
+    expect(frontCardText(vasya, null)).toEqual({ title: "Вася", epithet: null, details: "узнал по лицу", look: null });
     const stranger = { personId: MASHA, name: null, area: 0.01 };
     expect(frontCardText(stranger, row("5a1f0007", { epithet: "в красной куртке", encounters: 21 }))).toEqual({
       title: "«в красной куртке»",
       epithet: null,
-      details: "21 встреча"
+      details: "21 встреча",
+      look: null
     });
     expect(frontCardText(stranger, row("5a1f0007", { encounters: 11 })).details).toBe("11 встреч");
     expect(frontCardText(stranger, null).title).toBe("незнакомец 5a1f0007");
@@ -286,6 +289,7 @@ describe("createFrontPersonCard", () => {
     title: "Вася",
     epithet: "«в очках»",
     details: "3 встречи",
+    look: null,
     photo: null,
     photoPending: true
   };
@@ -301,6 +305,7 @@ describe("createFrontPersonCard", () => {
       title: "Вася",
       epithet: "«в очках»",
       details: "3 встречи",
+      look: null,
       photo: "ждём"
     });
     const cardW = 4.8 * FRONT_CARD_WIDTH_FRACTION;
@@ -390,6 +395,7 @@ describe("пульт ?desk=1: карточка на цветной камере"
       title: "Вася",
       epithet: "«в очках»",
       details: "адресат — Пётр Сергеевич",
+      look: "круглые очки, синий свитер",
       photo,
       photoPending: false
     });
@@ -399,6 +405,9 @@ describe("пульт ?desk=1: карточка на цветной камере"
     expect(document.getElementById("d-front-name")!.textContent).toBe("Вася");
     expect(document.getElementById("d-front-epithet")!.textContent).toBe("«в очках»");
     expect(document.getElementById("d-front-details")!.textContent).toBe("адресат — Пётр Сергеевич");
+    // Приметы (#6256) — строкой под нижней, целиком — в подсказке.
+    expect(document.getElementById("d-front-look")!.textContent).toBe("приметы: круглые очки, синий свитер");
+    expect(document.getElementById("d-front-look")!.title).toBe("круглые очки, синий свитер");
     expect(context.drawImage).toHaveBeenCalledWith(photo, 0, 0, 256, 256, 0, 0, 144, 144);
     (document.getElementById("d-cam-1") as HTMLButtonElement).click();
     expect(card.hidden).toBe(true);
