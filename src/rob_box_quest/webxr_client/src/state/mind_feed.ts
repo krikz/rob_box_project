@@ -197,6 +197,14 @@ const STEP_WORDS: Record<string, string> = {
 export const MIND_NO_CHAIN = "вереницы нет — команды по одной";
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+/** Строка шага вереницы в «ИСПОЛНЯЕТСЯ»: место шага (у встречи с человеком — нет) и «шаг N из M». */
+interface RunningStep {
+  line: string;
+  place: string | null;
+  position: string;
+}
+/** Одна ли это точка: подпись шага у ядра и имя точки реестра у консоли — без учёта регистра и краевых пробелов. */
+const samePlace = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 
 /** Событие `mind_event` (или элемент снимка) → MindEvent; чужое/битое → null. */
@@ -792,28 +800,43 @@ export class MindFeed {
 
   private runningLines(nowMs: number): string[] {
     const lines: string[] = [];
-    // Куда робот едет на самом деле — первой строкой, кто бы ни дал цель (замечание владельца 18.12).
-    const nav = this.nav;
-    if (nav !== null && nowMs - nav.atMs <= NAV_ACTIVITY_STALE_MS) {
-      const ageMs = nav.activity.ageS * 1000 + (nowMs - nav.atMs);
-      const line = navActivityLine(nav.activity, formatSeconds(ageMs), this.navSource(nav.activity, ageMs));
-      if (line !== null) lines.push(line);
-    }
     // Шаг идущей вереницы — «идёт» от плана или прошлого шага. С ядра 0.7.156 шаг начинается событием своего тула
     // (#6245): этот тул и есть шаг — отдельной строкой его не повторяем (стенд 18.12.2026: одна поездка занимала три
     // строки из четырёх — «едет → санузел», «шаг 1 из 2: санузел», «navigate_to_waypoint»), а тул встречи с именем
     // идёт в строку шага: «▶ шаг 2 из 2: find_person: Пётр Сергеевич». Начало шага, известное только по доске (вошли
     // посреди маршрута), не выдумываем.
     const stepRuns = new Set<ToolRun>();
+    const steps: RunningStep[] = [];
     for (const chain of this.liveChains()) {
       const index = chain.results.findIndex((result) => result === null);
       if (index < 0) continue;
       const run = this.stepRun(chain);
       if (run?.status === null) stepRuns.add(run);
-      const label = run?.label ? named(run) : chain.steps[index] || `шаг ${index + 1}`;
+      const place = run?.label ? null : chain.steps[index] || null;
+      const label = run?.label ? named(run) : place ?? `шаг ${index + 1}`;
       const since = Number.isFinite(chain.stepSinceMs) ? ` · ${formatSeconds(nowMs - chain.stepSinceMs)}` : "";
-      lines.push(`▶ шаг ${index + 1} из ${chain.steps.length}: ${label}${since}`);
+      const position = `шаг ${index + 1} из ${chain.steps.length}`;
+      steps.push({ line: `▶ ${position}: ${label}${since}`, place, position });
     }
+    // Куда робот едет на самом деле — первой строкой, кто бы ни дал цель (замечание владельца 18.12). Едет в точку
+    // идущего шага — одна строка «▶ шаг 1 из 2: едет → санузел · 1,8 м · 3 мин 13 с» вместо двух (стенд HIL 18.12.2026:
+    // «едет → санузел · … · от диалога» и «шаг 1 из 2: санузел»). Шаг — впереди: на узком «ИСПОЛНЯЕТСЯ» шлема хвост
+    // строки обрезается.
+    const nav = this.nav;
+    if (nav !== null && nowMs - nav.atMs <= NAV_ACTIVITY_STALE_MS) {
+      const ageMs = nav.activity.ageS * 1000 + (nowMs - nav.atMs);
+      const target = nav.activity.fromConsole ? null : nav.activity.target;
+      const same = target === null ? -1 : steps.findIndex((step) => step.place !== null && samePlace(step.place, target));
+      const who = same >= 0 ? "" : this.navSource(nav.activity, ageMs);
+      const line = navActivityLine(nav.activity, formatSeconds(ageMs), who);
+      if (line !== null && same >= 0) {
+        lines.push(line.replace(/^▶ /, `▶ ${steps[same].position}: `));
+        steps.splice(same, 1);
+      } else if (line !== null) {
+        lines.push(line);
+      }
+    }
+    lines.push(...steps.map((step) => step.line));
     const runs = [...this.runs.values()].sort((a, b) => b.startedAtMs - a.startedAtMs);
     for (const run of runs) {
       if (run.status !== null || stepRuns.has(run) || this.lostByBoard(run)) continue;
