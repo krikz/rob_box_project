@@ -203,6 +203,39 @@ describe("пульт ?desk=1: раздел «Наблюдение»", () => {
     desk.dispose();
     vi.restoreAllMocks();
   });
+
+  it("раздел, открытый итогом сам, уступает «Голове», когда робот поехал; выбранный оператором — нет", () => {
+    const context = new Proxy({ measureText: () => ({ width: 10 }), drawImage: vi.fn() }, {
+      get: (target, key) => Reflect.get(target, key) ?? (() => {})
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      (() => context) as unknown as typeof HTMLCanvasElement.prototype.getContext
+    );
+    document.body.innerHTML = '<div id="hud"><span id="status"></span></div>';
+    const state = { connected: true, floor: "my", stop: false, blocked: false, mic: false, wake: false };
+    const desk = createDesk({ canvas: document.createElement("canvas") }, {
+      state: () => state, drive: vi.fn(() => true), release: vi.fn(), floor: vi.fn(), microphone: async () => {},
+      wake: vi.fn(), talk: () => true
+    });
+    const shown = (): boolean => !document.getElementById("d-observe")!.hidden;
+    desk.wing.openAuto("observe");
+    expect(shown()).toBe(true);
+    desk.wing.release("observe");
+    expect(shown()).toBe(false);
+    expect(document.getElementById("d-mind")!.hidden).toBe(false);
+    // Оператор сам выбрал «Наблюдение» — поездка робота его не уводит.
+    desk.wing.openAuto("observe");
+    document.getElementById("d-tab-observe")!.click();
+    desk.wing.release("observe");
+    expect(shown()).toBe(true);
+    // Открыто итогом, но оператор ушёл на другой раздел — release его не трогает.
+    desk.wing.openAuto("observe");
+    document.getElementById("d-tab-faces")!.click();
+    desk.wing.release("observe");
+    expect(document.getElementById("d-faces")!.hidden).toBe(false);
+    desk.dispose();
+    vi.restoreAllMocks();
+  });
 });
 
 describe("проводка «НАБЛЮДЕНИЯ» в main.ts и сцене", () => {
@@ -213,7 +246,11 @@ describe("проводка «НАБЛЮДЕНИЯ» в main.ts и сцене", (
     expect(main).toMatch(
       /const observed = parseObserveResult\(event\);\s*if \(observed !== null\) \{\s*observeResults = addObserveResult\(observeResults, observed\);\s*showObserve\(\);/
     );
-    expect(main).toContain('if (!bridge.faces.isOpen()) bridge.wing.open("observe");');
+    expect(main).toContain('if (!bridge.faces.isOpen()) bridge.wing.openAuto("observe");');
+    // Робот снова поехал — открытая итогом вкладка уступает «ГОЛОВЕ» (state/wing_return.ts, стенд 18.12.2026).
+    expect(main).toMatch(
+      /bridge\.mind\.push\(mindEvent\);\s*\/\/[^\n]*\n\s*if \(startsRobotMove\(mindEvent\)\) bridge\.wing\.release\("observe"\);/
+    );
     expect(main).toContain("setObserveMosaic(observeMosaicEvent.id, observeMosaicEvent.jpegB64);");
     expect(main).toContain("observeResults = [...observeSnapshot.results].reverse();");
     expect(main).toContain("const showObserve = (): void => bridge.observe.show({ results: observeResults, mosaic: observeMosaic });");

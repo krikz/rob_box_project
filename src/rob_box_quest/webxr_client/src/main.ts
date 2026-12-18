@@ -84,6 +84,7 @@ import {
 } from "./state/alone_mode";
 import { parseConsoleEvent } from "./state/tars_console_lines";
 import { parseMindEvent, parseMindSnapshot, parseMindTasks } from "./state/mind_feed";
+import { startsRobotMove } from "./state/wing_return";
 import { parseNavActivity } from "./state/nav_activity";
 import { parseTaskDraft } from "./state/task_draft";
 import { parseFaceList, parseFaceMerge, parseFacePhoto, parseTarsFaceList, type FacePhoto } from "./state/faces";
@@ -2461,6 +2462,8 @@ export function bootstrap(opts: BootstrapOptions): {
           const mindEvent = parseMindEvent(event);
           if (mindEvent !== null) {
             bridge.mind.push(mindEvent);
+            // Робот снова поехал — «НАБЛЮДЕНИЕ», открытое итогом само, уступает крыло «ГОЛОВЕ» (state/wing_return.ts).
+            if (startsRobotMove(mindEvent)) bridge.wing.release("observe");
             return;
           }
           const mindSnapshot = parseMindSnapshot(event);
@@ -2564,14 +2567,14 @@ export function bootstrap(opts: BootstrapOptions): {
             applyHil(hil);
             return;
           }
-          // #6158 — панель «НАБЛЮДЕНИЕ»: итог «понаблюдай» открывает её сам (если оператор не на «ЛИЦАХ»); мозаика —
-          // своим событием; вошедшему позже — снимок последних.
+          // #6158 — панель «НАБЛЮДЕНИЕ»: итог «понаблюдай» открывает её сам (если оператор не на «ЛИЦАХ»), до новой
+          // поездки робота (state/wing_return.ts); мозаика — своим событием; вошедшему позже — снимок последних.
           const observed = parseObserveResult(event);
           if (observed !== null) {
             observeResults = addObserveResult(observeResults, observed);
             showObserve();
             journal.note(`наблюдение: ${observed.ok ? observed.answer : `отказ ${observed.reason}`} — ${observed.question}`);
-            if (!bridge.faces.isOpen()) bridge.wing.open("observe");
+            if (!bridge.faces.isOpen()) bridge.wing.openAuto("observe");
             return;
           }
           const observeMosaicEvent = parseObserveMosaic(event);

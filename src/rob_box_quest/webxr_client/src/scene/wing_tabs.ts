@@ -25,6 +25,8 @@ export function wingSelection(
 ) {
   let page: Page = "mind";
   let painted: string | null = null;
+  /** Вкладка, которую открыло событие, а не оператор (итог «понаблюдай»); оператор выбрал сам — null. */
+  let auto: Page | null = null;
 
   const availability = (): WingAvailability => ({ task: !!draft.view(), observe: observe.available() });
 
@@ -32,6 +34,7 @@ export function wingSelection(
     if (next === "task" && !draft.view()) return;
     if (next === "observe" && !observe.available()) return;
     if (page === "faces" && next !== "faces") faces.close();
+    auto = null;
     page = next;
     mind.setOpen(page === "mind");
     if (page === "faces") faces.open();
@@ -55,8 +58,20 @@ export function wingSelection(
       painted = key;
     }
   }
+  /** Открыть по событию: такая вкладка уступит «ГОЛОВЕ» по `release` (оператор её не выбирал). */
+  function openAuto(next: Page) {
+    open(next);
+    if (page === next) auto = next;
+  }
+  /**
+   * Робот снова поехал: открытая событием вкладка `next` уступает крыло «ГОЛОВЕ», где видно, что он делает. Открытая
+   * оператором (или он уже ушёл на другую) — не трогаем.
+   */
+  function release(next: Page) {
+    if (auto === next && page === next) open("mind");
+  }
   open("mind");
-  return { open, sync, page: () => page, toggle: () => open(page === "mind" ? "metrics" : "mind") };
+  return { open, openAuto, release, sync, page: () => page, toggle: () => open(page === "mind" ? "metrics" : "mind") };
 }
 
 export function createWingTabs(

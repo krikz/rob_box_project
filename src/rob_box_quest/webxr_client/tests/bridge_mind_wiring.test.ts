@@ -51,7 +51,7 @@ describe("экран «ГОЛОВА» в сцене мостика", () => {
   });
 
   it("страница отдаёт экрану события узла и клавишу U", () => {
-    expect(main).toMatch(/const mindEvent = parseMindEvent\(event\);\s*if \(mindEvent !== null\) \{\s*bridge\.mind\.push\(mindEvent\);\s*return;/);
+    expect(main).toMatch(/const mindEvent = parseMindEvent\(event\);\s*if \(mindEvent !== null\) \{\s*bridge\.mind\.push\(mindEvent\);\s*if \(startsRobotMove\(mindEvent\)\) bridge\.wing\.release\("observe"\);\s*return;/);
     expect(main).toMatch(/const mindSnapshot = parseMindSnapshot\(event\);\s*if \(mindSnapshot !== null\) \{\s*bridge\.mind\.pushSnapshot\(mindSnapshot\);\s*return;/);
     expect(main).toMatch(/case "mind_panel":\s*bridge\.wing\.toggle\(\);/);
     expect(DEFAULT_HOTKEYS.find((hotkey) => hotkey.key === "U")?.description).toMatch(/ГОЛОВА/);
