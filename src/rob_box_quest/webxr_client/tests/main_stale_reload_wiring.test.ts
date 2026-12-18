@@ -89,6 +89,12 @@ describe("main.ts: какие признаки видит правило", () =>
     const ticker = codeLines(bracedBlock(source, /const subsTicker = setInterval\(\(\) => \{/));
 
     // Последним — такт карточки «кто перед роботом» (#5767): к сверке сборки не относится.
-    expect(ticker).toEqual(["subs.tick(Date.now());", "syncPresence();", "considerReload();", "frontPerson.tick(Date.now());"]);
+    expect(ticker).toEqual([
+      "subs.tick(Date.now());",
+      "syncPresence();",
+      "considerReload();",
+      "frontPerson.setAddressee(bridge.mind.addressee(), Date.now());",
+      "frontPerson.tick(Date.now());"
+    ]);
   });
 });

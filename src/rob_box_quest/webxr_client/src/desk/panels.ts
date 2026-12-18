@@ -271,6 +271,7 @@ export function createPanels() {
       pushSnapshot(event: MindSnapshot) { feed.applySnapshot(event, Date.now()); },
       pushTasks(event: MindTasks) { feed.applyTasks(event, Date.now()); },
       pushNavActivity(activity: NavActivity) { feed.applyNavActivity(activity, Date.now()); },
+      addressee: () => feed.addressee(),
       yieldFor(_ms: number) { /* Separate tabs keep metrics visible. */ }
     },
     reset() {

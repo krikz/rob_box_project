@@ -1,5 +1,10 @@
-// Карточка «кто перед роботом» (#5767) в левом нижнем углу видео главного экрана: снимок из базы лиц, имя, кличка и
-// сколько раз робот его встречал. Кого показать и когда — решает `state/front_person.ts` (main.ts), здесь — рисунок.
+// Карточка «кто перед роботом» (#5767) у левого края видео главного экрана: снимок из базы лиц, имя, кличка и
+// сколько раз робот его встречал; шапка — кто это для робота сейчас (перед роботом / адресат / в кадре, а адресат
+// другой). Кого показать и когда — решает `state/front_person.ts` (main.ts), здесь — рисунок.
+//
+// Место: низ карточки — на трети высоты видео, а не в углу. В углу её резал край поля зрения, когда оператор смотрел
+// на лицо у верхнего края кадра (запись шлема 18.12.2026, разбор bridgeqa), и на ней лежала строка кадра снизу. Над
+// слоями пола её (и всё видео) поднимает сцена — `liftWallScreenOverFloor` (`wing_render_order.ts`).
 //
 // Один меш с холстом, дочерний к мешу главного экрана (как рамки детекций): карточка ложится на видео и уезжает вместе
 // с ним в угол плана этажа. Холст перерисовывается, только когда меняется содержимое карточки (человек, сводка,
@@ -9,7 +14,7 @@
 
 import * as THREE from "three";
 import { markTextureDirty } from "./texture_uploads";
-import type { FrontPersonView } from "../state/front_person";
+import type { FrontPersonView, FrontRole } from "../state/front_person";
 
 /** Ширина карточки — доля ширины видео. */
 export const FRONT_CARD_WIDTH_FRACTION = 0.3;
@@ -17,6 +22,11 @@ export const FRONT_CARD_WIDTH_FRACTION = 0.3;
 export const FRONT_CARD_ASPECT = 3;
 /** Видео уже этого, м (миниатюра в углу плана этажа), — карточки нет. */
 export const FRONT_CARD_MIN_SCREEN_W_M = 2.4;
+/**
+ * Низ карточки — на этой доле высоты видео от нижнего края. Экран-стена 4,8 × 2,7 м в 3,9 м, глаза на 1,6 м: середина
+ * карточки ~5° ниже взгляда прямо (в углу было ~15°) — видна, и когда оператор поднял голову к лицу у верха кадра.
+ */
+export const FRONT_CARD_BOTTOM_FRACTION = 0.3;
 /** Над видео, м: выше рамок (0,01), подписей (0,012) и галочек (0,014). */
 const CARD_Z = 0.016;
 const MARGIN_M = 0.05;
@@ -27,6 +37,8 @@ const PHOTO = CANVAS_H - 2 * PAD;
 const TEXT_X = PAD + PHOTO + 22;
 const TEXT_W = CANVAS_W - TEXT_X - PAD;
 const EDGE = "#ffc94d"; // цвет рамки лица на видео (detection_overlay.ts): карточка — про то же лицо
+/** Цвет шапки: адресат в кадре — зелёный, в кадре не адресат — янтарный, как рамка лица; адресата нет — как раньше. */
+const HEADING_COLORS: Record<FrontRole, string> = { front: "#7ee8c8", addressee: "#39ff88", other: EDGE };
 
 export interface FrontPersonCardOptions {
   /** Размер видео, м. */
@@ -36,6 +48,8 @@ export interface FrontPersonCardOptions {
 export interface FrontPersonCardView {
   visible: boolean;
   personId: string | null;
+  /** Шапка: «ПЕРЕД РОБОТОМ», «АДРЕСАТ · ПЕРЕД РОБОТОМ» или «В КАДРЕ · НЕ АДРЕСАТ». */
+  heading: string | null;
   title: string | null;
   epithet: string | null;
   details: string | null;
@@ -86,9 +100,9 @@ function drawCard(ctx: CanvasRenderingContext2D, view: FrontPersonView): void {
 
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
-  ctx.fillStyle = "#7ee8c8";
-  ctx.font = "bold 24px monospace";
-  ctx.fillText("ПЕРЕД РОБОТОМ", TEXT_X, PAD + 30, TEXT_W);
+  ctx.fillStyle = HEADING_COLORS[view.role];
+  ctx.font = "bold 26px monospace";
+  ctx.fillText(view.heading, TEXT_X, PAD + 30, TEXT_W);
   ctx.fillStyle = "#f4fffb";
   ctx.font = "bold 50px monospace";
   ctx.fillText(view.title, TEXT_X, PAD + 96, TEXT_W);
@@ -97,7 +111,8 @@ function drawCard(ctx: CanvasRenderingContext2D, view: FrontPersonView): void {
     ctx.font = "34px monospace";
     ctx.fillText(view.epithet, TEXT_X, PAD + 150, TEXT_W);
   }
-  ctx.fillStyle = "#b8d4cc";
+  // В кадре не адресат — в нижней строке имя адресата, янтарным, как шапка.
+  ctx.fillStyle = view.role === "other" ? EDGE : "#b8d4cc";
   ctx.font = "30px monospace";
   ctx.fillText(view.details, TEXT_X, PAD + PHOTO - 14, TEXT_W);
 }
@@ -133,7 +148,7 @@ export function createFrontPersonCard(opts: FrontPersonCardOptions): FrontPerson
     const cardW = width * FRONT_CARD_WIDTH_FRACTION;
     mesh.scale.set(cardW, cardW, 1);
     const cardH = cardW / FRONT_CARD_ASPECT;
-    mesh.position.set(-width / 2 + cardW / 2 + MARGIN_M, -height / 2 + cardH / 2 + MARGIN_M, CARD_Z);
+    mesh.position.set(-width / 2 + cardW / 2 + MARGIN_M, -height / 2 + height * FRONT_CARD_BOTTOM_FRACTION + cardH / 2, CARD_Z);
     mesh.visible = shown !== null && fits();
   }
 
@@ -144,7 +159,7 @@ export function createFrontPersonCard(opts: FrontPersonCardOptions): FrontPerson
     show(view: FrontPersonView | null): void {
       shown = view;
       if (view !== null && ctx) {
-        const key = [view.personId, view.title, view.epithet ?? "", view.details, view.photoPending].join("|");
+        const key = [view.personId, view.heading, view.title, view.epithet ?? "", view.details, view.photoPending].join("|");
         if (drawn === null || drawn.key !== key || drawn.photo !== view.photo) {
           drawCard(ctx, view);
           markTextureDirty(texture);
@@ -162,6 +177,7 @@ export function createFrontPersonCard(opts: FrontPersonCardOptions): FrontPerson
     view: () => ({
       visible: mesh.visible,
       personId: shown?.personId ?? null,
+      heading: shown?.heading ?? null,
       title: shown?.title ?? null,
       epithet: shown?.epithet ?? null,
       details: shown?.details ?? null,

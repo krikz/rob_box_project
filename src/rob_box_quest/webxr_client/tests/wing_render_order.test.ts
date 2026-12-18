@@ -11,7 +11,17 @@ import { fileURLToPath } from "node:url";
 import { createMindPanel } from "../src/scene/mind_panel";
 import { createTars1TextPanel } from "../src/scene/tars1_text_panel";
 import { createTars2MetricsPanel } from "../src/scene/tars2_metrics_panel";
-import { WING_RENDER_ORDER, liftOverFloor } from "../src/scene/wing_render_order";
+import {
+  WALL_SCREEN_LEVEL_STEP,
+  WALL_SCREEN_RENDER_ORDER,
+  WING_RENDER_ORDER,
+  liftOverFloor,
+  liftWallScreenOverFloor
+} from "../src/scene/wing_render_order";
+import { VideoPanel } from "../src/scene/video_panel";
+import { createDetectionOverlay } from "../src/scene/detection_overlay";
+import { createDepthOverlay } from "../src/scene/depth_overlay";
+import { createFrontPersonCard } from "../src/scene/front_person_card";
 
 beforeAll(() => {
   HTMLCanvasElement.prototype.getContext = function () {
@@ -104,6 +114,58 @@ describe("liftOverFloor", () => {
   });
 });
 
+describe("liftWallScreenOverFloor: экран-стена над слоями пола (запись шлема 18.12.2026, #5767)", () => {
+  /** План этажа на той же стене — 13…13,12 (map_panel.ts); вкладка «ПЛАН ЭТАЖА» — 13,5 (wall_plan.ts). */
+  const PLAN_TOP = 13.12;
+  const PLAN_TAB = 13.5;
+
+  function mainScreen() {
+    const size = { width: 4.8, height: 2.7 };
+    const video = new VideoPanel(
+      { id: "main_screen", topic: "camera_rear", position: { x: 0, y: 1.5, z: -3.9 }, facing: { x: 0, z: 1 }, size, selected: false },
+      { showLabel: false, canvasWidth: 1280, canvasHeight: 720 }
+    );
+    const detections = createDetectionOverlay({ size });
+    const depth = createDepthOverlay({ size });
+    const card = createFrontPersonCard({ size });
+    video.mesh.add(detections.object, depth.object, card.object);
+    return { video, detections, depth, card };
+  }
+
+  it("видео, глубина, рамки, подписи, галочки, карточка — по порядку, выше пола и плана, ниже вкладки и пультов", () => {
+    const { video, detections, card } = mainScreen();
+    const levels = liftWallScreenOverFloor(video.mesh);
+    expect(levels).toBeGreaterThanOrEqual(5);
+    expect(video.mesh.renderOrder).toBe(WALL_SCREEN_RENDER_ORDER);
+    for (const mesh of meshesOf(video.mesh)) {
+      expect(mesh.renderOrder, mesh.name).toBeGreaterThan(FLOOR_RENDER_ORDER_MAX - 2); // пол — до 12
+      expect(mesh.renderOrder, mesh.name).toBeGreaterThan(PLAN_TOP);
+      expect(mesh.renderOrder, mesh.name).toBeLessThan(PLAN_TAB);
+      for (const material of materialsOf(mesh)) expect(material.transparent, mesh.name).toBe(true);
+    }
+    const order = (name: string): number => meshesOf(video.mesh).find((mesh) => mesh.name === name)!.renderOrder;
+    expect(order("depth_overlay_layer")).toBeGreaterThan(video.mesh.renderOrder);
+    expect(order("detection_boxes")).toBeGreaterThan(order("depth_overlay_layer"));
+    expect(order("detection_label")).toBeGreaterThan(order("detection_boxes"));
+    expect(detections.toggle.renderOrder).toBeGreaterThan(order("detection_label"));
+    expect(card.object.renderOrder).toBeGreaterThan(detections.toggle.renderOrder);
+    expect(card.object.renderOrder).toBeCloseTo(WALL_SCREEN_RENDER_ORDER + (levels - 1) * WALL_SCREEN_LEVEL_STEP, 9);
+  });
+
+  it("непрозрачное (видео, рамки) — без смешивания и пишет глубину: на вид как было, сменилась только очередь", () => {
+    const { video } = mainScreen();
+    liftWallScreenOverFloor(video.mesh);
+    const material = video.mesh.material as THREE.MeshBasicMaterial;
+    expect(material.blending).toBe(THREE.NoBlending);
+    expect(material.depthWrite).toBe(true);
+    expect(material.forceSinglePass).toBe(true);
+    const boxes = meshesOf(video.mesh).find((mesh) => mesh.name === "detection_boxes")!;
+    expect((boxes.material as THREE.Material).blending).toBe(THREE.NoBlending);
+    const card = meshesOf(video.mesh).find((mesh) => mesh.name === "front_person_card")!;
+    expect((card.material as THREE.Material).blending).toBe(THREE.NormalBlending);
+  });
+});
+
 describe("проводка в сцене мостика", () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const bridge = readFileSync(join(here, "..", "src", "scene", "captain_bridge.ts"), "utf-8")
@@ -121,6 +183,24 @@ describe("проводка в сцене мостика", () => {
     expect(lift).toBeGreaterThan(bridge.indexOf("scene.add(taskDraftPanel.object);"));
     expect(lift).toBeGreaterThan(bridge.indexOf("scene.add(tars1Panel.mesh);"));
     expect(lift).toBeGreaterThan(bridge.indexOf("scene.add(tars2Panel.mesh);"));
+  });
+
+  it("экран-стена поднят над полом, когда к нему добавлены рамки, глубина и карточка", () => {
+    const lift = bridge.indexOf("liftWallScreenOverFloor(mainScreen.mesh);");
+    expect(lift).toBeGreaterThan(0);
+    expect(lift).toBeGreaterThan(bridge.indexOf("mainScreen.mesh.add(detectionOverlay.object);"));
+    expect(lift).toBeGreaterThan(bridge.indexOf("mainScreen.mesh.add(depthOverlay.object);"));
+    expect(lift).toBeGreaterThan(bridge.indexOf("mainScreen.mesh.add(frontPersonCard.object);"));
+  });
+
+  it("слои пола — ниже экрана-стены: ни один renderOrder пола не доходит до его порядка", () => {
+    const floorModules = ["floor_overlay.ts", "lidar_overlay.ts", "nav_overlay.ts", "costmap_overlay.ts", "ceiling_tag_marks.ts", "waypoint_marks.ts"];
+    for (const file of floorModules) {
+      const source = readFileSync(join(here, "..", "src", "scene", file), "utf-8");
+      for (const match of source.matchAll(/renderOrder = (\d+(?:\.\d+)?)/g)) {
+        expect(Number(match[1]), `${file}: renderOrder = ${match[1]}`).toBeLessThan(WALL_SCREEN_RENDER_ORDER);
+      }
+    }
   });
 
   it("слои пола — ниже крыльев: ни один renderOrder пола не доходит до порядка крыла", () => {

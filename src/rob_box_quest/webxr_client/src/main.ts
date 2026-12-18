@@ -1015,7 +1015,9 @@ export function bootstrap(opts: BootstrapOptions): {
     subs.tick(Date.now());
     syncPresence();
     considerReload();
-    // #5767: человека перед роботом давно не видно — карточка уходит.
+    // #5767: адресат задания (имя из шага встречи с человеком на «ГОЛОВЕ») — карточке; человека перед роботом давно не
+    // видно — карточка уходит.
+    frontPerson.setAddressee(bridge.mind.addressee(), Date.now());
     frontPerson.tick(Date.now());
   }, 1000);
   // Строка о связи на полосе статуса меняется со временем (секунды разрыва, срок «связь вернулась»):

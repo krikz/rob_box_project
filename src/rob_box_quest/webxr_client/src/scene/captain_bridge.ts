@@ -24,7 +24,7 @@ import { DEPTH_OVERLAY_TOPIC, createDepthOverlay, type DepthOverlayHandle } from
 import { createDetectionOverlay, type DetectionOverlayHandle } from "./detection_overlay";
 import { createFrontPersonCard, type FrontPersonCardHandle } from "./front_person_card";
 import { createObservePanel, type ObservePanelHandle } from "./observe_panel";
-import { liftOverFloor } from "./wing_render_order";
+import { liftOverFloor, liftWallScreenOverFloor } from "./wing_render_order";
 import { PanelManager } from "./panel_manager";
 import {
   applyLayout,
@@ -1001,9 +1001,12 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   for (const t of depthOverlay.targets()) {
     pointer.addTarget({ id: t.id, object: t.object, draggable: false });
   }
-  // Карточка «кто перед роботом» (#5767): левый нижний угол видео, поверх рамок; лучом не выбирается.
+  // Карточка «кто перед роботом» (#5767): левый край видео, поверх рамок; лучом не выбирается.
   const frontPersonCard = createFrontPersonCard({ size: MAIN_SCREEN_SIZE });
   mainScreen.mesh.add(frontPersonCard.object);
+  // Экран-стена со всем дочерним — над слоями пола: лидар и подписи точек на полу за экраном светились поверх нижней
+  // половины видео и карточки (запись шлема 18.12.2026, #5767). Порядок — ниже вкладки плана и пультов.
+  liftWallScreenOverFloor(mainScreen.mesh);
 
   // Экран-стена в двух видах (issue #5766): камера во всю стену или план этажа, а камера вставкой в углу.
   // План показывает ту же текстуру карты, что лежит на полу, и те же подписи точек — второй заливки нет.

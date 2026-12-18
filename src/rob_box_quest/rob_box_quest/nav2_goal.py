@@ -65,6 +65,7 @@ from .core.nav_goal import (
     state_from_goal_status,
     yaw_to_quaternion_zw,
 )
+from .core.nav_activity import goal_key
 
 log = logging.getLogger(__name__)
 
@@ -188,6 +189,13 @@ class Nav2GoalBridge:
     def has_active_goal(self) -> bool:
         with self._lock:
             return self._active is not None
+
+    def active_goal_key(self) -> Optional[str]:
+        """Идентификатор цели консоли, которую Nav2 принял (``goal_id.uuid`` строкой, как у ``nav_activity``);
+        цели нет или ответа Nav2 ещё нет — ``None``. По нему «ГОЛОВА» называет цель «с пульта»."""
+        with self._lock:
+            handle = self._active.handle if self._active is not None else None
+        return goal_key(handle) if handle is not None else None
 
     def check_timeout(self) -> None:
         """Дёргать периодически (host timer): честно оборвать зависшую цель.

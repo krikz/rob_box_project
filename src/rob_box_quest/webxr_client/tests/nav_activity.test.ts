@@ -13,7 +13,19 @@ const RIDE = { type: "nav_activity", active: true, target: "холл", x: 0.1, y
 
 describe("parseNavActivity: событие консоли", () => {
   it("цель в работе: имя точки, остаток, выручки, сколько идёт", () => {
-    expect(parseNavActivity(RIDE)).toEqual({ active: true, target: "холл", distanceM: 4.24, recoveries: 0, ageS: 35 });
+    expect(parseNavActivity(RIDE)).toEqual({
+      active: true,
+      target: "холл",
+      distanceM: 4.24,
+      recoveries: 0,
+      ageS: 35,
+      fromConsole: false
+    });
+  });
+
+  it("цель консоли — `source: \"console\"`; иное значение — не консоль", () => {
+    expect(parseNavActivity({ ...RIDE, source: "console" })?.fromConsole).toBe(true);
+    expect(parseNavActivity({ ...RIDE, source: "dialog" })?.fromConsole).toBe(false);
   });
 
   it("целей нет — одно «не едет»", () => {
@@ -22,7 +34,8 @@ describe("parseNavActivity: событие консоли", () => {
       target: null,
       distanceM: null,
       recoveries: null,
-      ageS: 0
+      ageS: 0,
+      fromConsole: false
     });
   });
 
@@ -32,13 +45,14 @@ describe("parseNavActivity: событие консоли", () => {
     expect(parseNavActivity(null)).toBeNull();
     expect(
       parseNavActivity({ type: "nav_activity", active: true, target: "  ", distance_m: -1, recoveries: "2", age_s: -5 })
-    ).toEqual({ active: true, target: null, distanceM: null, recoveries: null, ageS: 0 });
+    ).toEqual({ active: true, target: null, distanceM: null, recoveries: null, ageS: 0, fromConsole: false });
   });
 });
 
 describe("navActivityLine: строка «ИСПОЛНЯЕТСЯ»", () => {
-  it("с именем точки и остатком пути", () => {
+  it("с именем точки и остатком пути; чья цель — после длительности", () => {
     expect(navActivityLine(parseNavActivity(RIDE), "35 с")).toBe("▶ едет → холл · 4,2 м · 35 с");
+    expect(navActivityLine(parseNavActivity(RIDE), "35 с", "с пульта")).toBe("▶ едет → холл · 4,2 м · 35 с · с пульта");
   });
 
   it("без имени — «к точке на карте»; выручки — словом", () => {
@@ -57,8 +71,46 @@ describe("MindFeed: поездка — первой строкой «ИСПОЛ�
     const feed = new MindFeed();
     expect(feed.applyNavActivity(parseNavActivity(RIDE)!, 1_000)).toBe(true);
     expect(feed.needsClock()).toBe(true);
-    expect(feed.view(1_000).running[0]).toBe("▶ едет → холл · 4,2 м · 35 с");
-    expect(feed.view(3_500).running[0]).toBe("▶ едет → холл · 4,2 м · 37 с");
+    expect(feed.view(1_000).running[0]).toBe("▶ едет → холл · 4,2 м · 35 с · не от диалога");
+    expect(feed.view(3_500).running[0]).toBe("▶ едет → холл · 4,2 м · 37 с · не от диалога");
+  });
+
+  it("чья цель: консоли — «с пульта»; у диалога поездка на доске или вереница — «от диалога»", () => {
+    const own = new MindFeed();
+    own.applyNavActivity(parseNavActivity({ ...RIDE, source: "console" })!, 1_000);
+    expect(own.view(1_000).running[0]).toBe("▶ едет → холл · 4,2 м · 35 с · с пульта");
+
+    const byBoard = new MindFeed();
+    byBoard.applyTasks(
+      { agent: "personality", route: null, acting: [{ tool: "navigate_to_waypoint", cls: "action.motion", ageS: 3 }] },
+      1_000
+    );
+    byBoard.applyNavActivity(parseNavActivity(RIDE)!, 1_000);
+    expect(byBoard.view(1_000).running[0]).toBe("▶ едет → холл · 4,2 м · 35 с · от диалога");
+
+    const byChain = new MindFeed();
+    byChain.apply(
+      { seq: 1, agent: "personality", turn: "t1", kind: "chain", text: "", t: 1, data: { phase: "plan", task: "route", steps: ["холл"] } },
+      1_000
+    );
+    byChain.applyNavActivity(parseNavActivity(RIDE)!, 1_000);
+    expect(byChain.view(1_000).running[0]).toBe("▶ едет → холл · 4,2 м · 35 с · от диалога");
+
+    const byTool = new MindFeed();
+    byTool.apply(
+      {
+        seq: 1,
+        agent: "personality",
+        turn: "t2",
+        kind: "action",
+        text: "",
+        t: 1,
+        data: { tool: "navigate_to_waypoint", status: "start", cls: "action.motion" }
+      },
+      1_000
+    );
+    byTool.applyNavActivity(parseNavActivity(RIDE)!, 1_000);
+    expect(byTool.view(1_000).running[0]).toBe("▶ едет → холл · 4,2 м · 35 с · от диалога");
   });
 
   it("цели не стало — строка уходит; повторное «не едет» перерисовки не просит", () => {

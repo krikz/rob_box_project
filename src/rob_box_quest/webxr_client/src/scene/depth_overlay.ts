@@ -185,6 +185,7 @@ export function createDepthOverlay(opts: DepthOverlayOptions): DepthOverlayHandl
   mesh.position.z = OVERLAY_Z;
   // Прозрачные объекты three.js сортирует по расстоянию до центра: центр слоя ближе к оператору, чем углы экрана с
   // кнопками, и без порядка слой ложился бы поверх кнопок и подписей. Рамки детекций пишут глубину — слой под ними.
+  // На экране-стене порядок по уровню глубины ставит сцена (`liftWallScreenOverFloor`): слой — сразу за видео.
   mesh.renderOrder = -1;
   mesh.visible = false;
   group.add(mesh);
