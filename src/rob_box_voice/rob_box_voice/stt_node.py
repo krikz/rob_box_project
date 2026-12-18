@@ -309,8 +309,12 @@ from rob_box_voice.core import operator_wake  # noqa: E402 — #5891, фраза
 from rob_box_voice.core import speech_chunks  # noqa: E402 — #6125, длинная речь — одной репликой
 
 
-def _run_recognition(node, audio_bytes: bytes, *, yandex_language=None, minimax_language=None, only=None):
-    """Прогон цепочки. Язык подменяется на вызов и возвращается."""
+def _run_recognition(
+    node, audio_bytes: bytes, *, yandex_language=None, minimax_language=None, only=None, fallback_on_empty=True
+):
+    """Прогон цепочки. Язык подменяется на вызов и возвращается. ``fallback_on_empty`` — звать ли фолбек после
+    пустого ответа провайдера (``stt_fallback.select_recognition``): микрофон диалога передаёт параметр ноды,
+    грип шлема (``grip_stt_language``) — прежнее поведение."""
     providers = node._build_provider_chain()
     if only is not None:
         allowed = set(only)
@@ -338,6 +342,7 @@ def _run_recognition(node, audio_bytes: bytes, *, yandex_language=None, minimax_
             dead_cache=node._provider_dead_cache,
             max_total_s=node.stt_phrase_budget_s,
             guard=node._hang_guard,
+            fallback_on_empty=fallback_on_empty,
         )
     finally:
         node.yandex_language = saved_yandex
@@ -497,6 +502,10 @@ class STTNode(Node):
         self.declare_parameter("yandex_max_retries", DEFAULT_YANDEX_MAX_RETRIES)
         self.declare_parameter("retry_backoff_s", 1.0)
         self.declare_parameter("min_text_chars", DEFAULT_MIN_TEXT_CHARS)
+        # Пустой ответ провайдера (речи не услышал) — не отказ: фолбек на нём только тратит квоту MiniMax и
+        # секунды фразы и даёт мусор («You.», эхо робота) в бэклог (stt_fallback._heard_nothing). Отказ (таймаут,
+        # ошибка, квота) идёт следующему провайдеру как прежде. True — звать фолбек и на пустом ответе.
+        self.declare_parameter("stt_fallback_on_empty", False)
 
         # ===== Цепочка STT-провайдеров (issue #2365 Phase 2, ADR-0124) =====
         # Порядок = приоритет. [0] — primary, дальше фолбеки. Vosk
@@ -585,6 +594,7 @@ class STTNode(Node):
         self.yandex_max_retries: int = int(self.get_parameter("yandex_max_retries").value)
         self.retry_backoff_s: float = float(self.get_parameter("retry_backoff_s").value)
         self.min_text_chars: int = int(self.get_parameter("min_text_chars").value)
+        self.stt_fallback_on_empty: bool = bool(self.get_parameter("stt_fallback_on_empty").value)
         # ── Issue #2365 Phase 2: цепочка провайдеров + кэш «мёртвых» ──
         # Вынесено в хелпер: ADR-0021 держит __init__ в CC-бюджете 20,
         # а одних только `or`-дефолтов у цепочки набирается на полтора
@@ -1467,9 +1477,11 @@ class STTNode(Node):
         vosk, issue #2866), бюджеты — из ``_provider_policies``, пропуск лежащих
         облаков — через кэш «мёртвых».
 
+        Пустой ответ провайдера фолбеку не отдаётся, если ``stt_fallback_on_empty`` выключен (по умолчанию).
+
         Возвращает ``(text, attempts)``.
         """
-        return _run_recognition(self, audio_bytes)
+        return _run_recognition(self, audio_bytes, fallback_on_empty=getattr(self, "stt_fallback_on_empty", False))
 
     # ── Issue #2365 Phase 2: фактический провайдер + персистентный кэш ────
 

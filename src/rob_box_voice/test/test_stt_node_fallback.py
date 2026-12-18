@@ -725,6 +725,7 @@ class TestRecognizeWithFallback:
         """
         stt_node.yandex_stub = MagicMock()
         stt_node.recognizer = MagicMock()
+        stt_node.stt_fallback_on_empty = True  # #6214: фолбек на пустом ответе включён — проверяем саму склейку
 
         # Yandex — пусто (empty, без retry — issue #2767)
         stt_node._recognize_yandex = MagicMock(return_value=None)
@@ -738,6 +739,20 @@ class TestRecognizeWithFallback:
         assert attempts[1].provider == "vosk"
         assert attempts[1].reason == "ok"
 
+    def test_no_vosk_after_an_empty_yandex_by_default(self, stt_node):
+        """#6214: пустой ответ Яндекса — шум/эхо, не отказ; по умолчанию фолбек на нём не зовут (параметр
+        ``stt_fallback_on_empty`` выключен) — без «You.» и эха робота в бэклоге, без квоты MiniMax."""
+        stt_node.yandex_stub = MagicMock()
+        stt_node.recognizer = MagicMock()
+        stt_node._recognize_yandex = MagicMock(return_value=None)
+        stt_node._recognize_vosk = MagicMock(return_value="расскажи ещё раз")
+
+        assert stt_node.stt_fallback_on_empty is False
+        text, attempts = stt_node._recognize_with_fallback(b"\x00" * 1000)
+        assert text is None
+        assert [(a.provider, a.reason) for a in attempts] == [("yandex", "empty")]
+        stt_node._recognize_vosk.assert_not_called()
+
     def test_vosk_short_garbage_rejected(self, stt_node):
         """Короткий Vosk-мусор (1 char) → text=«а» (rejected(short), не None).
 
@@ -747,6 +762,7 @@ class TestRecognizeWithFallback:
         """
         stt_node.yandex_stub = MagicMock()
         stt_node.recognizer = MagicMock()
+        stt_node.stt_fallback_on_empty = True  # #6214: фолбек на пустом ответе включён — проверяем склейку
         stt_node._recognize_yandex = MagicMock(return_value=None)
         stt_node._recognize_vosk = MagicMock(return_value="а")  # 1 char мусор
 
@@ -762,6 +778,7 @@ class TestRecognizeWithFallback:
         stt_node.min_text_chars = 5
         stt_node.yandex_stub = MagicMock()
         stt_node.recognizer = MagicMock()
+        stt_node.stt_fallback_on_empty = True  # #6214: фолбек на пустом ответе включён — проверяем склейку
         stt_node._recognize_yandex = MagicMock(return_value=None)
         stt_node._recognize_vosk = MagicMock(return_value="стоп")  # 4 chars
 
@@ -842,9 +859,11 @@ class TestSpeakUnclear:
         assert stt_node._speech_client_pubs["request"].publish.call_count == 1
 
     def test_speech_audio_callback_vosk_garbage_asks_once_outside_greeting(self, stt_node):
-        """#4501: Yandex empty → Vosk «не» вне окна приветствия — одна фраза, не Utterance."""
+        """#4501: Yandex empty → Vosk «не» вне окна приветствия — одна фраза, не Utterance. Фолбек на пустом ответе
+        здесь включён (#6214: по умолчанию выключен) — проверяется ветка мусора Vosk, а не цепочка."""
         stt_node.yandex_stub = MagicMock()
         stt_node.recognizer = MagicMock()
+        stt_node.stt_fallback_on_empty = True
         stt_node._recognize_yandex = MagicMock(return_value=None)  # empty x2
         stt_node._recognize_vosk = MagicMock(return_value="не")  # 2 chars мусор
         stt_node._speech_client_pubs = {"request": MagicMock()}
@@ -1820,6 +1839,7 @@ class TestDeadCacheTtlOnRealRobotErrors:
 
         node = self._chain(stt_node)
         node.minimax_stt_max_retries = 0
+        node.stt_fallback_on_empty = True  # #6214: путь 21.09 до Vosk через пустой Яндекс — проверяем TTL 429
         provider = MagicMock()
         provider.transcribe.side_effect = MiniMaxSTTRateLimitError(
             "minimax STT: rate-limited (HTTP 429)"
