@@ -120,6 +120,10 @@ class WaypointsRelay:
         self._snapshot = snapshot
         self._received_at = self._now()
 
+    def points(self) -> list[dict[str, Any]]:
+        """Точки активной карты сейчас (``[]`` — нет): по ним цель Nav2 получает имя на «ГОЛОВЕ» (core/nav_activity.py)."""
+        return list(self._snapshot["points"]) if self._snapshot is not None else []
+
     def poll(self, ts_ms: int) -> Optional[dict[str, Any]]:
         """Событие ``nav_waypoints`` к отправке или None. Вызывать по таймеру."""
         now = self._now()

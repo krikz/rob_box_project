@@ -11,7 +11,15 @@
 // маршрут личности и её действия в работе. Она поправляет собранное из событий: шлем, вошедший посреди маршрута
 // (план уже выпал из последних событий), видит маршрут; вереница или тул, чей итог потерялся, не висят «идущими».
 //
+// Поездка Nav2 от любого источника (`nav_activity`, core/nav_activity.py) — первой строкой «ИСПОЛНЯЕТСЯ»: что робот
+// делает на самом деле, даже когда цель дал не диалог или диалог свою уже закрыл (замечание владельца 18.12).
+//
 // Правило ADR-0018: нет источника — нет данных. Пустой блок рисуется прочерком.
+
+import { navActivityLine, type NavActivity } from "./nav_activity";
+
+/** Поездка без вестей от консоли дольше этого не показывается: консоль шлёт её раз в секунду, пока цель в работе. */
+export const NAV_ACTIVITY_STALE_MS = 5000;
 
 export type MindKind = "heard" | "user" | "command" | "action" | "speech" | "turn" | "chain";
 
@@ -278,6 +286,8 @@ export class MindFeed {
   private readonly chains = new Map<string, ChainState>();
   /** Последняя доска задач и когда пришла (часы шлема); событий она не сбрасывает и сбросом не стирается. */
   private board: { tasks: MindTasks; atMs: number } | null = null;
+  /** Поездка Nav2 в работе (`nav_activity`) и когда пришла весть о ней; null — цели нет. */
+  private nav: { activity: NavActivity; atMs: number } | null = null;
 
   /** Сколько событий принято (для отладки и тестов). */
   get seq(): number {
@@ -325,6 +335,13 @@ export class MindFeed {
     return true;
   }
 
+  /** Поездка Nav2 от любого источника (`nav_activity`): строка «ИСПОЛНЯЕТСЯ», пока цель в работе. `true` — перерисовать. */
+  applyNavActivity(activity: NavActivity, nowMs: number): boolean {
+    const shown = this.nav !== null;
+    this.nav = activity.active ? { activity, atMs: nowMs } : null;
+    return activity.active || shown;
+  }
+
   hasRunning(): boolean {
     for (const run of this.runs.values()) if (run.status === null) return true;
     return false;
@@ -334,7 +351,7 @@ export class MindFeed {
   needsClock(): boolean {
     const board = this.board?.tasks;
     const boardBusy = board !== undefined && (board.route !== null || board.acting.length > 0);
-    return this.runs.size > 0 || this.chains.size > 0 || boardBusy;
+    return this.runs.size > 0 || this.chains.size > 0 || boardBusy || this.nav !== null;
   }
 
   private turnActive(nowMs: number): boolean {
@@ -615,6 +632,12 @@ export class MindFeed {
 
   private runningLines(nowMs: number): string[] {
     const lines: string[] = [];
+    // Куда робот едет на самом деле — первой строкой, кто бы ни дал цель (замечание владельца 18.12).
+    const nav = this.nav;
+    if (nav !== null && nowMs - nav.atMs <= NAV_ACTIVITY_STALE_MS) {
+      const line = navActivityLine(nav.activity, formatSeconds(nav.activity.ageS * 1000 + (nowMs - nav.atMs)));
+      if (line !== null) lines.push(line);
+    }
     // Шаг идущей вереницы: ядро шлёт итог шага только в конце, поэтому «идёт» — отсюда, от плана или прошлого шага.
     // Начало шага, известное только по доске (вошли посреди маршрута), не выдумываем.
     for (const chain of this.liveChains()) {

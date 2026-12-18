@@ -75,6 +75,7 @@ from .core.ceiling_tags import CeilingTagsRelay  # noqa: E402
 from .core.localization_guard import LocalizationGuardRelay  # noqa: E402
 from .core.observe_feed import ObserveRelay  # noqa: E402
 from .core.hil_state import HilStateRelay  # noqa: E402
+from .core.nav_activity import NavActivityRelay, subscribe_nav_activity  # noqa: E402
 from .server.stream_sources import ROS_STREAMS_ALWAYS, StreamSources  # noqa: E402
 from .core import tars_console  # noqa: E402
 from .core.teleop import TeleopController
@@ -2051,6 +2052,15 @@ class QuestNode(Node):
         )
         self._hil_state_sub = self.create_subscription(String, "/hil/state", self._hil_state.on_message, 10)
         self._hil_state_timer = self.create_timer(1.0, self._hil_state.on_timer)
+        # «ГОЛОВА»: куда робот едет на самом деле — цель Nav2 от любого источника (диалог, скрипт, тул, мостик), имя —
+        # по точке реестра у конца пути; клиентам событием nav_activity (core/nav_activity.py, замечание владельца 18.12).
+        self._nav_activity = NavActivityRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+            self._waypoints.points,
+        )
+        self._nav_activity_subs = subscribe_nav_activity(self, self._nav_activity)
+        self._nav_activity_timer = self.create_timer(1.0, self._nav_activity.on_timer)
         self._tars_panel_url_sub = self.create_subscription(
             String,
             "/avatar/tars/panel_url",

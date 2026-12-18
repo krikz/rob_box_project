@@ -424,6 +424,10 @@ export class MockRobot {
   hilWorld: string | null = null;
   private hilSentMs = Number.NEGATIVE_INFINITY;
   private hilSinceS: number | null = null;
+  /** Поездка для «ГОЛОВЫ» (`nav_activity`, core/nav_activity.py): какая цель в работе, с какого момента, когда слали. */
+  private navActivityGoal: object | null = null;
+  private navActivitySinceMs = 0;
+  private navActivitySentMs = Number.NEGATIVE_INFINITY;
 
   private readonly sessions = new Set<MockSession>();
   private readonly commands = new Map<string, MockCommandHandler>();
@@ -737,7 +741,39 @@ export class MockRobot {
     const tags = this.sessions.size > 0 ? this.ceilingTags.poll(this.state, now) : null;
     if (tags) this.broadcastEvent(tags);
     this.pumpHil(now);
+    this.pumpNavActivity(now);
     for (const session of this.sessions) this.pumpStreams(session, now);
+  }
+
+  /**
+   * Куда робот едет (как core/nav_activity.py): цель в работе — раз в секунду имя точки у цели и остаток по прямой;
+   * цели не стало — одно «не едет». Консоль шлёт то же для цели от любого источника.
+   */
+  private pumpNavActivity(now: number): void {
+    const goal = this.nav.activeGoal();
+    if (goal === null) {
+      if (this.navActivityGoal === null) return;
+      this.navActivityGoal = null;
+      this.broadcastEvent({ type: "nav_activity", active: false });
+      return;
+    }
+    if (goal !== this.navActivityGoal) {
+      this.navActivityGoal = goal;
+      this.navActivitySinceMs = now;
+      this.navActivitySentMs = Number.NEGATIVE_INFINITY;
+    }
+    if (now - this.navActivitySentMs < 1000) return;
+    this.navActivitySentMs = now;
+    const near = (this.world.waypoints ?? []).find((point) => Math.hypot(point.x - goal.x, point.y - goal.y) <= 0.75);
+    this.broadcastEvent({
+      type: "nav_activity",
+      active: true,
+      target: near?.name ?? null,
+      x: goal.x,
+      y: goal.y,
+      distance_m: Math.round(Math.hypot(goal.x - this.state.x, goal.y - this.state.y) * 10) / 10,
+      age_s: Math.round((now - this.navActivitySinceMs) / 100) / 10
+    });
   }
 
   /** Стенд HIL: «включён» раз в 2 с, пока задан мир; сняли — одно «выключен» (как core/hil_state.py). */
