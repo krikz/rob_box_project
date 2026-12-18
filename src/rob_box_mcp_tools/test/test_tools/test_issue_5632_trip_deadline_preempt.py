@@ -260,6 +260,18 @@ def test_wait_without_ceiling_keeps_the_fixed_timeout(nav, monkeypatch):
 
 
 @pytest.mark.unit
+def test_hil_pace_stretches_the_deadline_on_the_stand(nav, monkeypatch):
+    """Стенд HIL (``/hil/state`` rtf 0,8): срок 60 с → 75 с; путь 30 м (315 с) → 393,75 с. В бою множитель 1."""
+    monkeypatch.setattr(nav.hil_pace, "PACE", types.SimpleNamespace(factor=lambda: 1.25))
+    clock, waits = _scripted_time(nav, monkeypatch)
+    finished, deadline = nav._wait_trip(_Future(None, done=False), [], clock.now, 60.0, None)
+    assert (finished, deadline) == (False, 75.0) and waits == [75.0]
+    clock, _ = _scripted_time(nav, monkeypatch)
+    finished, deadline = nav._wait_trip(_Future(None, done=False), [30.0], clock.now, 120.0, 900.0)
+    assert (finished, deadline) == (False, pytest.approx(393.75))
+
+
+@pytest.mark.unit
 def test_wait_without_feedback_ends_at_the_old_deadline(nav, monkeypatch):
     clock, waits = _scripted_time(nav, monkeypatch)
     started = clock.now
