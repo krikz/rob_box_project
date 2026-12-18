@@ -52,6 +52,18 @@ def test_prompt_forbids_appearance_without_snapshot():
     assert "Бородач" in ps.build_proposal_prompt(ps.collect_material("a", "s", has_snapshot=True))
 
 
+def test_prompt_lets_deeds_shape_the_epithet_only_when_there_are_deeds():
+    """Стенд 18.12.2026: дело «курил в санузле» дошло до модели, а поле речи осталось пустым и кличка — по внешности."""
+    deeds = ps.build_proposal_prompt(
+        ps.collect_material("a", "s", has_snapshot=True, facts=["курил в санузле"]), current_epithet="Красный усач",
+    )
+    assert "курил в санузле" in deeds and "что делал" in deeds
+    assert "дела говорят о человеке больше внешности" in deeds
+    assert "Нынешняя кличка: Красный усач." in deeds
+    look = ps.build_proposal_prompt(ps.collect_material("a", "s", has_snapshot=True), current_epithet="Красный усач")
+    assert "дела говорят о человеке больше внешности" not in look
+
+
 # ── Схема ────────────────────────────────────────────────────────────────────
 
 

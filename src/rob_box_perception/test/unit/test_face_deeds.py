@@ -86,3 +86,15 @@ def test_save_deed_reports_each_refusal(tmp_path):
     assert fd.save_deed(_msg(person_id='00000000'), [PID], folder_of, allowed=True) == (None, fd.REJECT_UNKNOWN)
     assert fd.save_deed('мусор', [PID], folder_of, allowed=True) == (None, fd.REJECT_JSON)
     assert fd.save_deed(_msg(person_id=OTHER[:8]), [OTHER], folder_of, allowed=True) == (None, fd.REJECT_NOT_PERSISTED)
+
+
+def test_neutral_deeds_drop_face_id_and_old_epithet():
+    """Наблюдение vector3 18.12: «…без имени (Красный усач), id 8de909a7…» — якорь на прежнюю кличку."""
+    raw = ('В санузле около 18:43 застал курящего человека из базы без имени (Красный усач), id 8de909a7, '
+           'попросил потушить сигарету')
+    assert fd.neutral_deeds([raw], epithet='Красный усач') == (
+        'В санузле около 18:43 застал курящего человека из базы без имени, попросил потушить сигарету',
+    )
+    assert fd.neutral_deeds(['красный усач снова курил'], epithet='Красный усач') == ('этот человек снова курил',)
+    assert fd.neutral_deeds([f'id {PID} курил'], epithet=None) == ('курил',)
+    assert fd.neutral_deeds(['  ', 'id 8de909a7'], epithet=None) == ()
