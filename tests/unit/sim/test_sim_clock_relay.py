@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -68,3 +69,46 @@ def test_launch_hil_routes_raw_clock_away_from_robot():
     assert cr.RAW_TOPIC != cr.OUT_TOPIC
     # обычный мост (без HIL) — только при hil != true
     assert re.search(r"condition=UnlessCondition\(hil\)", text)
+
+
+# ---------------------------------------------------------------- «замок HIL» для мостика (/hil/state)
+
+
+@pytest.mark.parametrize("path, label", [
+    ("/ws/install/rob_box_sim/share/rob_box_sim/worlds/local/building_recess.sdf", "building_recess"),
+    ("local/building_recess", "building_recess"),
+    ("building.world", "building"),
+    ("", None),
+    (None, None),
+    ("/worlds/перемена.sdf", None),
+])
+def test_world_label_is_the_short_ascii_file_name(path, label):
+    assert cr.world_label(path) == label
+
+
+def test_rtf_is_sim_seconds_per_wall_second():
+    assert cr.rtf((100.0, 50.0), (102.0, 51.6)) == pytest.approx(0.8)
+    assert cr.rtf((100.0, 50.0), (100.2, 50.2)) is None, "окно короче 0,5 с"
+    assert cr.rtf((100.0, 50.0), (102.0, 10.0)) is None, "сим назад - сброс"
+    assert cr.rtf(None, (102.0, 51.6)) is None
+
+
+def test_state_payload_matches_the_console_contract():
+    """Контракт с консолью мостика (``rob_box_quest.core.hil_state.parse_hil_state``, доска 18.12 01:01Z)."""
+    on = json.loads(cr.state_payload("building_recess", 1797550000.04, 0.914))
+    assert on == {"v": 1, "on": True, "world": "building_recess", "since": 1797550000.0, "rtf": 0.91}
+    no_rate = json.loads(cr.state_payload(None, 1797550000.0, None))
+    assert no_rate == {"v": 1, "on": True, "since": 1797550000.0}
+    assert json.loads(cr.state_payload("building_recess", 1.0, 0.9, on=False)) == {"v": 1, "on": False}
+    assert cr.STATE_TOPIC == "/hil/state" and cr.STATE_PERIOD_S == 2.0
+
+
+def test_console_parses_what_the_relay_sends():
+    hil_state = pytest.importorskip("rob_box_quest.core.hil_state")
+    parsed, remark = hil_state.parse_hil_state(cr.state_payload("building_recess", 1797550000.0, 0.91))
+    assert remark is None and parsed == {"on": True, "world": "building_recess", "since": 1797550000.0, "rtf": 0.91}
+
+
+def test_launch_passes_the_world_to_the_relay():
+    text = LAUNCH.read_text(encoding="utf-8")
+    assert re.search(r'"rob_box_sim\.clock_relay", "--hz", LaunchConfiguration\("clock_hz"\), "--world", world', text)
