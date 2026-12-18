@@ -9,27 +9,35 @@
 уже из ``Context.try_shutdown``: на ``ok()`` контекст жив, к ``shutdown()`` его закрыл поток обработчика сигнала
 (rmw_zenoh закрывает сессию не мгновенно). Теперь ``rob_box_mcp_tools.ros_exit.shutdown_rclpy`` глотает ровно этот
 отказ.
+
+Узлы под проверкой - не перечнем, а все ``main`` пакетов голоса с ``rclpy.init``: ``face_sightings_node`` (17.12) прошёл
+мимо перечня и падал той же трассой на каждой остановке voice-assistant (журнал 17.12 20:00Z - 18.12 04:45Z, 26 раз).
 """
 
 import ast
 from pathlib import Path
+from typing import Optional
 
 import pytest
 
 from rob_box_mcp_tools.ros_exit import ALREADY_SHUT_DOWN, CONTEXT_INVALID, publish_on_exit, shutdown_rclpy
 
 SRC = Path(__file__).resolve().parents[4]
-MAINS = [f"rob_box_voice/rob_box_voice/{name}.py" for name in (
-    "audio_node", "command_node", "dialog_node", "led_node", "sound_node", "speaker_id_node", "stt_node", "tts_node",
-)] + ["rob_box_mcp_tools/rob_box_mcp_tools/mcp_server.py"]
+#: Пакеты контейнера voice-assistant: их узлы закрывают rclpy помощником ``rob_box_mcp_tools.ros_exit``.
+PACKAGES = ("rob_box_voice", "rob_box_mcp_tools")
+#: Узлы на 18.12.2026 - проверка, что поиск их видит (сам перечень под проверкой собирается поиском).
+KNOWN = {
+    "audio_node.py", "command_node.py", "dialog_node.py", "led_node.py", "sound_node.py", "speaker_id_node.py",
+    "stt_node.py", "tts_node.py", "mcp_server.py", "face_sightings_node.py",
+}
 
 
-def _main(path: Path) -> ast.FunctionDef:
+def _main(path: Path) -> Optional[ast.FunctionDef]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    return next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+    return next((node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main"), None)
 
 
-def _rclpy_shutdowns(main: ast.FunctionDef) -> list:
+def _rclpy_calls(main: ast.FunctionDef) -> list:
     return [
         call.func.attr
         for call in ast.walk(main)
@@ -37,8 +45,25 @@ def _rclpy_shutdowns(main: ast.FunctionDef) -> list:
         and isinstance(call.func, ast.Attribute)
         and isinstance(call.func.value, ast.Name)
         and call.func.value.id == "rclpy"
-        and call.func.attr in ("shutdown", "try_shutdown")
     ]
+
+
+def _rclpy_shutdowns(main: ast.FunctionDef) -> list:
+    return [name for name in _rclpy_calls(main) if name in ("shutdown", "try_shutdown")]
+
+
+def _ros_mains() -> list:
+    """Модули пакетов, чей ``main`` поднимает rclpy (``rclpy.init``), - пути от ``src``."""
+    found = []
+    for package in PACKAGES:
+        for path in sorted((SRC / package / package).rglob("*.py")):
+            main = _main(path)
+            if main is not None and "init" in _rclpy_calls(main):
+                found.append(path.relative_to(SRC).as_posix())
+    return found
+
+
+MAINS = _ros_mains()
 
 
 def _helper_calls(main: ast.FunctionDef) -> int:
@@ -46,6 +71,10 @@ def _helper_calls(main: ast.FunctionDef) -> int:
         1 for call in ast.walk(main)
         if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "shutdown_rclpy"
     )
+
+
+def test_the_search_sees_every_known_node():
+    assert KNOWN <= {Path(relative).name for relative in MAINS}
 
 
 @pytest.mark.parametrize("relative", MAINS)

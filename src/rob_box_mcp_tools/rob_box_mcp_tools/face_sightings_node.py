@@ -25,6 +25,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rob_box_perception_msgs.msg import Observation
 
 from rob_box_mcp_tools.core.sightings import CAMERA_HFOV_DEG, VISIT_GAP_S, VISIT_MAX_S, VISIT_MIN_SAMPLES, VisitTracker
+from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 from rob_box_mcp_tools.sightings_runner import (
     FACE_CLASS,
     FRONT_SOURCES,
@@ -103,8 +104,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        shutdown_rclpy(rclpy)
     return 0
 
 
