@@ -97,14 +97,16 @@ def offer(session: Session, cmd: Command, speech_id: str) -> None:
 
 def spoken(session: Session, speech_id: str, spoken_chars: int) -> None:
     """Реплика отзвучала (``TurnEngine.speech_ended``). Это вопрос предложения: прозвучал хоть частью - окно ответа от
-    его конца (``asked_at`` - конец + грейс микрофона, срок - грейс и ``REPLY_WINDOW_S``); не прозвучал - кадр снят."""
+    его конца (``asked_at`` - конец + грейс микрофона); не прозвучал - кадр снят. Кадр живёт грейс и
+    ``TRIP_ASK_KEEP_S``: столько на вопрос отвечают с вейком («Роббокс, да»), а «да» без вейка - только в окне
+    ``REPLY_WINDOW_S`` (``address``)."""
     frame = session.snapshot.top(kn.TRIP_ASK_SCENE)
     if frame is None or frame.payload.get(_SPEECH_ID) != speech_id or frame.payload.get(_ASKED_AT) is not None:
         return
     if spoken_chars <= 0:
         session.pop_scene(kn.TRIP_ASK_SCENE)
         return
-    session.arm_scene(kn.TRIP_ASK_SCENE, kn.IDENTITY_MIC_GRACE_S + kn.REPLY_WINDOW_S,
+    session.arm_scene(kn.TRIP_ASK_SCENE, kn.IDENTITY_MIC_GRACE_S + kn.TRIP_ASK_KEEP_S,
                       {_ASKED_AT: session.now() + kn.IDENTITY_MIC_GRACE_S})
 
 

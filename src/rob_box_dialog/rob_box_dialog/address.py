@@ -46,6 +46,7 @@ from rob_box_dialog.knowledge import (
     COORDINATOR_NAMES,
     STOP_REPLY_SOURCE,
     STOP_TALK_SCENE,
+    TRIP_ASK_KEEP_S,
     TRIP_ASK_SCENE,
 )
 from rob_box_dialog.words import (
@@ -158,14 +159,23 @@ def _collapse_repeated_wake(rest: str, wake_words: Sequence[str]) -> str:
     return "" if left != rest and is_bare(left) else rest
 
 
-def _yes_no_in_window(frame: Optional[SceneFrame], text: str, t: float, wake_words: Sequence[str]) -> bool:
+def _yes_no_in_window(frame: Optional[SceneFrame], text: str, t: float, wake_words: Sequence[str],
+                      window_s: Optional[float] = None) -> bool:
     """Окно вопроса да/нет открыто и фраза — «да» или «нет». Окно — с конца вопроса, грейс микрофона включён
     (``in_grace``): целое «да»/«нет» эхом «Сейчас играет …, выключить и зачитать?» не бывает, а кадр
-    открыт только после ``SpeechEvent finished`` вопроса."""
-    if frame is None or not in_reply_window(frame.payload.get("asked_at"), t, in_grace=True):
+    открыт только после ``SpeechEvent finished`` вопроса. ``window_s`` — длина окна (``in_reply_window``): у ответа с
+    вейком на предложение поехать она дольше (``knowledge.TRIP_ASK_KEEP_S``)."""
+    if frame is None or not in_reply_window(frame.payload.get("asked_at"), t, in_grace=True, window_s=window_s):
         return False
     reply = classify_reply(text or "", asks_name=False, wake_words=wake_words)
     return reply is not None and reply.kind in (YES, NO)
+
+
+def _woken_window(ask: Optional[SceneFrame]) -> Optional[float]:
+    """Окно ответа С вейком («робот, да») на вопрос да/нет: на предложение поехать (кадр ``TripAsk``) -
+    ``TRIP_ASK_KEEP_S``, дольше окна без вейка (стенд HIL 18.12.2026 10:43Z: «Роббокс, да.» через 2 мин стало
+    подхватом и «Не понял»); на вопрос выступления - окно без вейка, как было (``None`` - ``REPLY_WINDOW_S``)."""
+    return TRIP_ASK_KEEP_S if ask is not None and ask.kind == TRIP_ASK_SCENE else None
 
 
 def _wakeless_reply(text: str, heard: Heard, question: Optional[SceneFrame],
@@ -268,8 +278,8 @@ def _decide(heard: Heard, backlog: Optional[Backlog], wake_words: Sequence[str],
         return _mid_story(_alone_phrase(reply, text, heard, backlog, alone_frame), text, wake_words)
     if woken:
         rest = _collapse_repeated_wake(rest, wake_words)
-    # «Робот, да» — ответ на вопрос, не голый вейк
-    if is_bare(rest) and _yes_no_in_window(ask, rest, heard.t, wake_words):
+    # «Робот, да» — ответ на вопрос, не голый вейк (на «Поехать: …?» — и позже окна без вейка, :func:`_woken_window`)
+    if is_bare(rest) and _yes_no_in_window(ask, rest, heard.t, wake_words, window_s=_woken_window(ask)):
         return Addressed(rest, PERFORM_ANSWER)
     return _greeting_wake(_woken(rest, heard, backlog, _command(text, rest, wake_words) if woken else ""), greeting)
 
