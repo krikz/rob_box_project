@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { MindFeed, NAV_ACTIVITY_STALE_MS } from "../src/state/mind_feed";
+import { MindFeed, NAV_ACTIVITY_STALE_MS, NAV_SOURCE_GRACE_MS } from "../src/state/mind_feed";
 import { navActivityLine, parseNavActivity } from "../src/state/nav_activity";
 
 const RIDE = { type: "nav_activity", active: true, target: "холл", x: 0.1, y: 0, distance_m: 4.24, recoveries: 0, age_s: 35 };
@@ -73,6 +73,18 @@ describe("MindFeed: поездка — первой строкой «ИСПОЛ�
     expect(feed.needsClock()).toBe(true);
     expect(feed.view(1_000).running[0]).toBe("▶ едет → холл · 4,2 м · 35 с · не от диалога");
     expect(feed.view(3_500).running[0]).toBe("▶ едет → холл · 4,2 м · 37 с · не от диалога");
+  });
+
+  it("новая цель без диалога: первые 4 с источника нет (событие хода может прийти позже), потом «не от диалога»", () => {
+    expect(NAV_SOURCE_GRACE_MS).toBe(4000);
+    const feed = new MindFeed();
+    feed.applyNavActivity(parseNavActivity({ ...RIDE, age_s: 1 })!, 1_000);
+    expect(feed.view(1_000).running[0]).toBe("▶ едет → холл · 4,2 м · 1 с");
+    expect(feed.view(3_999).running[0]).toBe("▶ едет → холл · 4,2 м · 3 с");
+    expect(feed.view(4_000).running[0]).toBe("▶ едет → холл · 4,2 м · 4 с · не от диалога");
+    const own = new MindFeed();
+    own.applyNavActivity(parseNavActivity({ ...RIDE, age_s: 0, source: "console" })!, 1_000);
+    expect(own.view(1_000).running[0]).toBe("▶ едет → холл · 4,2 м · 0 с · с пульта");
   });
 
   it("чья цель: консоли — «с пульта»; у диалога поездка на доске или вереница — «от диалога»", () => {
