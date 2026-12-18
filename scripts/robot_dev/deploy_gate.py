@@ -13,8 +13,10 @@
   3. На Main Pi нет /tmp/hil.lock (идёт стенд HIL — выкатка запрещена).
   4. На трёх платах нет контейнеров unhealthy, starting, Restarting, Dead, Paused.
   5. Живого диалога нет: за 5 минут робот не начинал говорить (Loki, `SpeechEvent started`).
-  6. Справка: какой код образов влит в develop после сборки образов. Выкатка берёт вершину develop целиком,
+  6. Какой код образов влит в develop после сборки образов (справка). Выкатка берёт вершину develop целиком,
      но код в образах — от коммита сборки (теги dev-<sha>); такой код попадёт на робота только с новой сборкой.
+     Причина отказа — коммит, где вместе правлены код образа и файлы платы из чекаута (конфиги, compose): выкатка
+     привезла бы только вторую половину (18.12.2026: `about` в tool_catalog.json без mcp, который его знает).
 Итог — «МОЖНО» (код 0) или «НЕЛЬЗЯ» с причинами (код 1).
 
 «post» по каждой плате печатает коммит чекаута, контейнеры не в норме; Sound Pi — приветствие при старте;
@@ -67,6 +69,8 @@ IMAGE_PATHS = (
     ":(glob)docker/**/Dockerfile*",
     ":(glob)docker/**/requirements*.txt",
 )
+#: Каталоги плат: файлы под ними, кроме Dockerfile, requirements и тегов образов, приезжают на плату чекаутом.
+BOARD_DIRS = ("docker/main/", "docker/vision/", "docker/sound/")
 TAG_SUBJECT = re.compile(r"^ci:\s*(?P<pi>\w+) SHA tags → dev-(?P<sha>[0-9a-f]{7,40})")
 REPO_DIR = Path(__file__).resolve().parents[2]
 
@@ -113,6 +117,54 @@ def image_commits_from_subjects(subjects: list[str]) -> dict[str, str]:
         match = TAG_SUBJECT.match(subject.strip())
         if match:
             found.setdefault(match.group("pi"), match.group("sha"))
+    return found
+
+
+def is_image_path(path: str) -> bool:
+    """Правка этого файла меняет образ — те же пути, что IMAGE_PATHS."""
+    name = path.rsplit("/", 1)[-1]
+    in_docker = path.startswith("docker/")
+    return (
+        path.startswith("src/")
+        or path == "docker/build-manifest.yaml"
+        or (in_docker and name.startswith("Dockerfile"))
+        or (in_docker and name.startswith("requirements") and name.endswith(".txt"))
+    )
+
+
+def is_checkout_path(path: str) -> bool:
+    """Файл платы, который выкатка привозит чекаутом: конфиги и скрипты под томами, compose."""
+    name = path.rsplit("/", 1)[-1]
+    return (
+        path.startswith(BOARD_DIRS)
+        and not is_image_path(path)
+        and not name.startswith(".image-versions")
+    )
+
+
+def parse_name_only_log(raw: str) -> list[tuple[str, list[str]]]:
+    """Вывод `git log --name-only --format=@@%h %s` → [(«коммит тема», [файлы])]."""
+    commits: list[tuple[str, list[str]]] = []
+    for line in raw.splitlines():
+        if line.startswith("@@"):
+            commits.append((line[2:].strip(), []))
+        elif line.strip() and commits:
+            commits[-1][1].append(line.strip())
+    return commits
+
+
+def split_changes(commits: list[tuple[str, list[str]]]) -> list[str]:
+    """Коммиты, где вместе правлены код образа и файлы платы из чекаута: без новой сборки выкатка привезёт только
+    файлы из чекаута (18.12.2026: #6235 — `about` в docker/sound/config/tool_catalog.json, а mcp в образе №75 его
+    не знает)."""
+    found = []
+    for header, files in commits:
+        image = [path for path in files if is_image_path(path)]
+        checkout = [path for path in files if is_checkout_path(path)]
+        if image and checkout:
+            found.append(
+                f"{header[:90]} — код образа ({len(image)}: {image[0]}) и из чекаута ({len(checkout)}: {checkout[0]})"
+            )
     return found
 
 
@@ -427,6 +479,19 @@ def check_images_vs_checkout(problems: list[str]) -> None:
         )
         for line in lines[:12]:
             print(f"    {line[:120]}")
+        raw = git(
+            "log",
+            "--first-parent",
+            "--diff-merges=first-parent",
+            "--name-only",
+            "--format=@@%h %s",
+            f"{sha}..origin/develop",
+        )
+        for item in split_changes(parse_name_only_log(raw)):
+            problems.append(
+                f"рассинхрон после сборки dev-{sha}: {item} — пересобери образы"
+            )
+            print(f"  РАССИНХРОН: {item}")
 
 
 def command_pre(numbers: list[int]) -> int:
@@ -439,7 +504,7 @@ def command_pre(numbers: list[int]) -> int:
         ("2. CI на вершине develop", lambda: check_develop_runs(problems)),
         ("3-4. платы: hil.lock и контейнеры", lambda: check_boards(problems)),
         ("5. живой диалог", lambda: check_dialog(problems)),
-        ("6. образы и чекаут (справка)", lambda: check_images_vs_checkout(problems)),
+        ("6. образы и чекаут", lambda: check_images_vs_checkout(problems)),
     )
     for title, step in steps:
         print(title)
