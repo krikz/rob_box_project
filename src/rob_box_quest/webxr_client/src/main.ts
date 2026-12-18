@@ -37,6 +37,8 @@ import { bridgeHotkey } from "./input/bridge_hotkeys";
 import { createXrTeleop, pollXrInput } from "./input/xr_teleop";
 import { armedCue, playHaptic, refusalCue, type HapticCue } from "./input/xr_haptics";
 import { AUTOPILOT_NOTE, AUTOPILOT_TOAST, autopilotGoalLive, autopilotHandover } from "./input/nav_autopilot";
+import { GoalFloorGate, goalCanceled, goalRefusal } from "./input/goal_floor";
+import type { NavCancelCmd, NavGoalCmd } from "./wire/protocol_generated";
 import { DEFAULT_BINDINGS } from "./input/teleop_config";
 import { createVoiceCapture } from "./input/voice_capture";
 import { createXrBootstrap, type XrBootstrap } from "./xr_bootstrap";
@@ -562,9 +564,9 @@ export function bootstrap(opts: BootstrapOptions): {
     // здесь остаётся то, что требует сокета и стора.
     onTtsPickerAction: (action) => handleTtsPickerAction(action),
     // #3151: nav_goal / nav_cancel из навигационного слоя (жест лучом по
-    // полу, кнопка отмены, Shift+G). sendCmd объявлен ниже — вызов только
-    // по действию оператора, к тому времени bootstrap уже прошёл.
-    onNavCommand: (cmd) => sendCmd(cmd),
+    // полу, план этажа, кнопка отмены, Shift+G). submitNavCommand объявлен ниже — вызов только
+    // по действию оператора, к тому времени bootstrap уже прошёл. Цель при свободном руле ждёт его выдачи (#5766).
+    onNavCommand: (cmd) => submitNavCommand(cmd),
     onEmergencyStop: () => emergencyStop("ui_button"),
     onStopAction: pressStopAction,
     onNavNotify: (text, level) => toast.show(text, { level, autoHideMs: 4000 }),
@@ -638,6 +640,8 @@ export function bootstrap(opts: BootstrapOptions): {
   const fsm = new TeleopFSM();
   const xr: XrBootstrap = createXrBootstrap();
   let operatorStop = new EmergencyLock();
+  // Цель с плана или жестом при свободном руле (#5766): заявка на руль, цель уходит после выдачи (input/goal_floor.ts).
+  const goalFloor = new GoalFloorGate<NavGoalCmd>();
   let padHeld = false;
   const desktopTeleop = createDesktopTeleop({
     fsm,
@@ -2030,7 +2034,8 @@ export function bootstrap(opts: BootstrapOptions): {
             subs.detach();
             videoLinkLost = true;
             renderSubs();
-            // #3151: статус nav-цели после разрыва — не факт (ADR-0018).
+            // #3151: статус nav-цели после разрыва — не факт (ADR-0018). Цель, ждавшая руля, не уйдёт (#5766).
+            goalFloor.drop();
             bridge.nav.onDisconnected();
             // Старый RTT после разрыва — враньё: обнуляем до первого pong.
             bridge.statusHud.setRtt(null);
@@ -2073,6 +2078,7 @@ export function bootstrap(opts: BootstrapOptions): {
             subs.detach();
             videoLinkLost = true;
             renderSubs();
+            goalFloor.drop(); // #5766
             bridge.nav.onDisconnected(); // #3151
             bridge.statusHud.setRtt(null);
             noteRobotStatus(null);
@@ -2260,6 +2266,8 @@ export function bootstrap(opts: BootstrapOptions): {
           handleVoiceEvent(event as JsonEvent);
           // #3151: nav_goal_ack / nav_goal_nack / nav_status / nav_cancel_ack.
           if (bridge.nav.handleEvent(event)) {
+            // #5766: отказ цели, под которую страница брала свободный руль, — руль отпустить.
+            if (goalFloor.settle(event)) releaseGoalFloor();
             // #5761: цель ушла в Nav2, а руль у нас — замок руля глушил бы Nav2: руль отдаётся автопилоту.
             handOverToAutopilot(event);
             return;
@@ -2740,6 +2748,31 @@ export function bootstrap(opts: BootstrapOptions): {
   // Цель, которую ведёт автопилот (#5761): её номер, пока она жива; null — автопилот не ведёт.
   let autopilotSeq: number | null = null;
 
+  /**
+   * Команда слоя навигации (#5766). Консоль площадки пропускает цель только от держателя руля: при свободном руле
+   * цель ждёт его выдачи, а после `nav_goal_ack` руль отдаётся автопилоту. Отмена снимает и ждущую цель.
+   */
+  function submitNavCommand(cmd: NavGoalCmd | NavCancelCmd): boolean {
+    if (cmd.cmd === "nav_cancel") {
+      const dropped = goalFloor.drop();
+      if (dropped.waiting) bridge.nav.handleEvent(goalCanceled(dropped.waiting));
+      if (dropped.claimed) releaseGoalFloor();
+      return sendCmd(cmd);
+    }
+    // При стопе консоль откажет сама («аварийный стоп»), без связи цель не уйдёт — руль под неё не берём.
+    const claim: FloorLabel = operatorStop.active || disconnected ? "unknown" : currentClaim();
+    if (goalFloor.submit(cmd, claim, Date.now()) === "send") return sendCmd(cmd);
+    if (sendCmd({ cmd: "avatar_acquire_floor", kind: "teleop", ts_ms: Date.now() })) return true;
+    goalFloor.drop();
+    return false;
+  }
+
+  /** Руль, взятый под цель, больше не нужен: отпустить, если оператор за это время не взвёл стик. */
+  function releaseGoalFloor(): void {
+    if (armed || armRequestedAtMs !== null) return;
+    sendCmd({ cmd: "avatar_release_floor", ts_ms: Date.now(), kind: "teleop" });
+  }
+
   /** Цель ушла в Nav2, а руль у этого сеанса: отпустить руль, чтобы робот поехал (#5761, input/nav_autopilot.ts). */
   function handOverToAutopilot(event: unknown): void {
     const seq = autopilotHandover(event, bridge.nav.state(), {
@@ -2823,6 +2856,9 @@ export function bootstrap(opts: BootstrapOptions): {
   function emergencyStop(source: "ui_button" | "controller_b"): void {
     // Один путь для клавиатуры, панели и B/Y. Стоп опережает следующий twist, даже без руля.
     sendCmd(fsm.triggerEmergency(source));
+    // Цель, ждавшая руля, не уходит (#5766): на плане — «НЕ ПРИНЯТО: аварийный стоп».
+    const droppedGoal = goalFloor.drop().waiting;
+    if (droppedGoal) bridge.nav.handleEvent(goalRefusal(droppedGoal.seq, "emergency_active"));
     music?.guard(true, false);
     resetDesktop();
     armed = false;
@@ -2911,11 +2947,17 @@ export function bootstrap(opts: BootstrapOptions): {
     if (conn && !disconnected) {
       const out = fsm.tick(Date.now());
       if (out) sendCmd(out.cmd);
+      // #5766: цель, ждущая руля: выдан — уходит; отказан — «НЕ ПРИНЯТО», заявка отпускается.
+      const goalStep = goalFloor.tick(currentClaim(), Date.now());
+      if (goalStep.send) sendCmd(goalStep.send);
+      if (goalStep.refuse) bridge.nav.handleEvent(goalStep.refuse);
+      if (goalStep.release) releaseGoalFloor();
       // AV-19: relay teleop_heartbeat 10 Гц пока FSM в armed (== ARM+floor).
       // Источник живости — клиент; сервер не генерирует heartbeat-ы сам
       // (иначе dead-man теряет смысл). Шлём через общий tick, чтобы
       // пользоваться одним event-loop и не плодить setInterval.
-      const hb = fsm.heartbeatCmd(Date.now(), deskHoldsFloor());
+      // Руль без взвода держат пульт (#6123) и цель, ждущая ответа консоли (#5766).
+      const hb = fsm.heartbeatCmd(Date.now(), deskHoldsFloor() || goalFloor.holding());
       if (hb) sendCmd(hb);
     }
     // Стик взведён, а руля нет: либо заявка ждёт ответа, либо руль пропал без объяснения. Ждём подтверждения

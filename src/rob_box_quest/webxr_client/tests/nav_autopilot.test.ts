@@ -90,7 +90,7 @@ function codeLines(block: string): string[] {
 describe("main.ts: проводка автопилота (#5761)", () => {
   it("событие навигации — сначала слою навигации, затем решение об автопилоте по его новому состоянию", () => {
     const block = codeLines(bracedBlock(source, /if \(bridge\.nav\.handleEvent\(event\)\) \{/));
-    expect(block).toEqual(["handOverToAutopilot(event);", "return;"]);
+    expect(block).toEqual(["if (goalFloor.settle(event)) releaseGoalFloor();", "handOverToAutopilot(event);", "return;"]);
   });
 
   it("автопилот отпускает руль тем же путём, что DISARM оператора, и сбрасывает пульт", () => {

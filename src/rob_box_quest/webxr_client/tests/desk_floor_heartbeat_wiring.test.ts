@@ -36,11 +36,12 @@ function codeLines(block: string): string[] {
 }
 
 describe("main.ts: пульт держит руль heartbeat-ом (#6123)", () => {
-  it("цикл ввода шлёт heartbeat с признаком «руль у пульта», и только там", () => {
+  it("цикл ввода шлёт heartbeat с признаком «руль у пульта» (или руль держится под цель, #5766), и только там", () => {
     const tick = codeLines(bracedBlock(source, /function tickTeleop\(\): void \{/));
-    expect(tick).toContain("const hb = fsm.heartbeatCmd(Date.now(), deskHoldsFloor());");
+    const call = "const hb = fsm.heartbeatCmd(Date.now(), deskHoldsFloor() || goalFloor.holding());";
+    expect(tick).toContain(call);
     const calls = codeLines(source).filter((line) => line.includes("fsm.heartbeatCmd("));
-    expect(calls).toEqual(["const hb = fsm.heartbeatCmd(Date.now(), deskHoldsFloor());"]);
+    expect(calls).toEqual([call]);
   });
 
   it("«руль у пульта» — только пульт, только на экране и только свой руль", () => {
