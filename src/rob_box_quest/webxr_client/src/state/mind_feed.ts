@@ -150,6 +150,33 @@ const SOURCE_WORDS: Record<string, string> = {
   telegram: "из Telegram"
 };
 const REASON_WORDS: Record<string, string> = { no_wake: "нет слова вызова" };
+/**
+ * Итог хода словом (`turn.status` ядра: `finished`/`done` — сделано, `unkept` — принятый тул не отчитался, `failed`,
+ * `cancelled`): строка «Сейчас» писала код — «итог: done» (стенд HIL 18.12.2026). Незнакомый — кодом.
+ */
+const TURN_STATUS_WORDS: Record<string, string> = {
+  ok: "ок",
+  finished: "готово",
+  done: "готово",
+  unkept: "обещано, не исполнено",
+  failed: "не вышло",
+  cancelled: "отменён"
+};
+/** Почему ход не вышел или отменён (`turn.reason` ядра); незнакомая причина — кодом. */
+const TURN_REASON_WORDS: Record<string, string> = {
+  deadline: "не уложился в срок",
+  provider: "модель не ответила",
+  nothing_to_do: "делать нечего",
+  interrupt: "перебили",
+  stale_epoch: "устарел"
+};
+/** Источник хода по приезде (ядро: `STOP_SOURCE`): его реплика — пометка ядра себе, а не слова человека. */
+const STOP_SOURCE = "stop";
+/**
+ * Пометка хода по приезде (ядро: `STOP_NOTE`) — «[приехал: {место}. Поручение себе по приезде: {что}]». Лента режет
+ * текст до 300 знаков: длинное поручение приходит без закрывающей скобки.
+ */
+const STOP_NOTE_RE = /^\[приехал: (.+?)(?:\. Поручение себе по приезде: ([\s\S]*?))?(\]?)$/;
 const ACTION_WORDS: Record<string, string> = {
   start: "выполняет…",
   ok: "готово",
@@ -700,7 +727,8 @@ export class MindFeed {
     if (heard === null) return background ? { text: MIND_DASH + background, note: "", tone: "dim" } : DASH_BLOCK;
     // Время — внизу блока; как пришла фраза (голосом, ответ на остановке) — в «КОМУ».
     const note = formatRobotClock(heard.t);
-    return { text: (heard.text || MIND_DASH) + background, note, tone: heard.kind === "heard" ? "dim" : "normal" };
+    const said = heard.data.source === STOP_SOURCE ? stopNoteText(heard.text) : heard.text;
+    return { text: (said || MIND_DASH) + background, note, tone: heard.kind === "heard" ? "dim" : "normal" };
   }
 
   private currentBlock(nowMs: number): MindBlockId | null {
@@ -1008,8 +1036,28 @@ function summaryLine(turn: TurnState | null, active: boolean): string {
   if (typeof data.latency_ms === "number") parts.push(`${(data.latency_ms / 1000).toFixed(1).replace(".", ",")} с`);
   if (typeof data.llm_calls === "number") parts.push(`вызовов модели: ${data.llm_calls}`);
   if (typeof data.tokens === "number") parts.push(`токенов: ${data.tokens}`);
-  if (typeof data.status === "string") parts.push(data.status === "ok" ? "итог: ок" : `итог: ${data.status}`);
+  if (typeof data.status === "string") parts.push(`итог: ${turnOutcome(data.status, data.reason)}`);
   return parts.join(" · ");
+}
+
+/** Итог хода словами: «готово», «не вышло — модель не ответила»; причина — только у провала и отмены. */
+function turnOutcome(status: string, reason: unknown): string {
+  const what = word(TURN_STATUS_WORDS, status);
+  const why = status === "failed" || status === "cancelled" ? word(TURN_REASON_WORDS, reason) : "";
+  return why ? `${what} — ${why}` : what;
+}
+
+/**
+ * Пометка хода по приезде для «УСЛЫШАЛ»: без скобок — куда приехал и что поручил себе, строками (стенд HIL 18.12.2026:
+ * «[приехал: санузел. Поручение себе по приезде: посмотри камерой…» читалась фразой человека). Обрезанное лентой
+ * поручение кончается «…»; незнакомый вид пометки — как есть.
+ */
+export function stopNoteText(text: string): string {
+  const match = STOP_NOTE_RE.exec(text);
+  if (match === null) return text;
+  const [, place, brief, closed] = match;
+  if (brief === undefined) return `приехал: ${place}`;
+  return `приехал: ${place}\nпоручение себе: ${brief.trim()}${closed ? "" : "…"}`;
 }
 
 /**
