@@ -64,6 +64,16 @@ def test_prompt_lets_deeds_shape_the_epithet_only_when_there_are_deeds():
     assert "дела говорят о человеке больше внешности" not in look
 
 
+def test_prompt_asks_for_the_person_not_the_picture():
+    """Стенд HIL 18.12.2026 (№83): в приметах «Крупный план лица:», «лицо снято вполоборота», «Руки в кадр не попали» -
+    о снимке, а не о человеке; «что в руках» подсказка звала безусловно."""
+    prompt = ps.build_proposal_prompt(ps.collect_material("a", "s", has_snapshot=True))
+    assert "Опиши приметы человека" in prompt and "усы и борода" in prompt and "одежда" in prompt
+    assert "что в руках, если это видно" in prompt
+    assert "Только о человеке, не о снимке" in prompt and "что в кадр не попало" in prompt
+    assert "Только о человеке" not in ps.build_proposal_prompt(ps.collect_material("a", "s"))
+
+
 # ── Схема ────────────────────────────────────────────────────────────────────
 
 
