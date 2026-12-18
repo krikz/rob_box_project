@@ -107,7 +107,7 @@ from rob_box_dialog import theme_switch
 from rob_box_dialog import phrases
 from rob_box_dialog import tool_ask
 from rob_box_dialog import track_ref
-from rob_box_dialog import trip_ask
+from rob_box_dialog import search_offer, trip_ask
 from rob_box_dialog import action_chain
 from rob_box_dialog.address import GREETING_REPLY, GREETING_WAKE, VOICE, WORDLESS, Addressed
 from rob_box_dialog.agents import agent_spec, allows_tier1, tools_for
@@ -3118,7 +3118,7 @@ async def answer_trip(engine: "TurnEngine", turn: _Turn, reply: trip_ask.Reply, 
                      f"{trip_ask.describe(reply.command)} text={turn.text[:60]!r} turn={turn.turn_id}")
     if not reply.yes:
         turn.reason = TRIP_DECLINED
-        engine._say(turn, phrases.text(kn.TRIP_ASK_DECLINED))
+        engine._say(turn, phrases.text(trip_ask.declined(reply.command)))  # «не еду» / «не ищу» (search_offer)
         return
     turn.reason = TRIP_CONFIRMED
     await engine._act(turn, reply.command, snap, last=True)
@@ -3485,8 +3485,11 @@ class TurnEngine:
         outcome = _spoken_outcome(cmd, unsaid_trips(turn, unsaid_stops(turn, results)), self.session.snapshot.agent,
                                   self.log.performing(), turn.text)
         outcome = replace_timeout_outcome(self, turn, results, outcome)  # прежний сет звучит - не «не заиграла» (#4479)
-        if outcome:  # провал - грустно, вопрос тула («Удалить «X»?») - эмоцией вопроса, иначе лицом модели
-            self._say(turn, outcome, None, outcome_emotion(results, cmd.expression.emotion))
+        # провал - грустно, вопрос тула («Удалить «X»?») - эмоцией вопроса, иначе лицом модели; подъезд к знакомому не в
+        # кадре - вопрос «Поискать?» и кадр поиска (search_offer, #6159); пустая фраза не звучит (_say)
+        outcome, emotion, search = search_offer.ask(self.session.snapshot, turn.source, results, outcome,
+                                                    outcome_emotion(results, cmd.expression.emotion))
+        search_offer.arm(self.session, search, self._say(turn, outcome or "", None, emotion))
         cmd = count_edit(self, turn, cmd)  # правка звучащего счёта: продолжение, а не счёт с начала (#4207)
         speaker = turn_speaker(self.session.snapshot, turn)
         cmd = identity_ask.limited(cmd, self.session.identity_asked, speaker)
