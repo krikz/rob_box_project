@@ -42,16 +42,28 @@ def answers(talk: Optional[SceneFrame], t: Any) -> bool:
     return 0.0 <= age <= float(talk.payload.get("window_s") or 0.0)
 
 
+def _window_frame(snapshot: Any) -> Optional[SceneFrame]:
+    """Окно ответа, о котором знать владельцу микрофона: разговор на остановке маршрута или вопрос робота
+    (``knowledge.ASK_REPLY_SCENE``, rob_box_project#6125) - когда вопрос отзвучал (``asked_at``; пока он звучит, окна
+    нет)."""
+    talk = snapshot.top(kn.STOP_TALK_SCENE)
+    if talk is not None:
+        return talk
+    asked = snapshot.top(kn.ASK_REPLY_SCENE)
+    return asked if asked is not None and asked.payload.get("asked_at") is not None else None
+
+
 def watch(session: Any, announce: Callable[[float], None]) -> None:
-    """Хосту: объявлять окно ответа остановки владельцу микрофона. Кадр ``StopTalk`` положен - ``announce(сколько
-    секунд ждём: окно и запас на распознавание)``; снят (человек заговорил, срок вышел, стоп, новая сессия) -
-    ``announce(0.0)``. На роботе это событие ``/dialog/reply_window`` для ``stt_node``, то же, что у окна после
-    приветствия: без него фраза, прозвучавшая сразу за словами робота, отсеивается как их эхо - а короткий ответ
-    человека («Нет, спасибо») именно такой. Другие перемены сессии, пока кадр тот же, события не шлют."""
+    """Хосту: объявлять окно ответа владельцу микрофона - остановки маршрута и вопроса робота (:func:`_window_frame`).
+    Кадр окна положен - ``announce(сколько секунд ждём: окно и запас на распознавание)``; снят (человек заговорил, срок
+    вышел, стоп, новая сессия) - ``announce(0.0)``. На роботе это событие ``/dialog/reply_window`` для ``stt_node``,
+    то же, что у окна после приветствия: без него фраза, прозвучавшая сразу за словами робота, отсеивается как их
+    эхо - а короткий ответ человека («Нет, спасибо») именно такой. Другие перемены сессии, пока кадр тот же, события
+    не шлют."""
     seen: Dict[str, Optional[SceneFrame]] = {"frame": None}
 
     def on_change(event: Any) -> None:
-        talk = event.snapshot.top(kn.STOP_TALK_SCENE)
+        talk = _window_frame(event.snapshot)
         if talk is seen["frame"]:
             return
         seen["frame"] = talk

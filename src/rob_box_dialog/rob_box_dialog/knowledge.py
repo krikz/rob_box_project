@@ -3507,7 +3507,8 @@ CALENDAR: Tuple[CalendarTheme, ...] = (
 
 #: Кадры стека сцен сессии.
 SCENE_KINDS: Tuple[str, ...] = ("Silence", "Persona", "DJ", "OperatorHold", "Identity", "GreetingReply", "PerformAsk",
-                                "ToolAsk", "StopTalk", ALONE_SCENE, "TripAsk")
+                                "ToolAsk", "StopTalk", ALONE_SCENE, "TripAsk",
+                                "AskReply")  # окно ответа на вопрос робота - :data:`ASK_REPLY_SCENE`, #6125
 #: Кадры вопроса робота: их истечение снимает и ``pending_ask`` сессии (имя; «выключить и зачитать?», О9′).
 ASK_SCENES: Tuple[str, ...] = ("Identity", "PerformAsk")
 #: Кто кладёт кадр ``Silence``/``OperatorHold``: пользовательскую тишину снимает не оператор, и наоборот.
@@ -3592,6 +3593,16 @@ TRIP_ASK_SEARCH_VERBS: Tuple[str, ...] = ("поищ", "ищи", "найд", "р�
 #: Окна ответа на вопрос кода - тула (:data:`TOOL_ASK_SCENE`) и поездки (:data:`TRIP_ASK_SCENE`): их снимают кадры
 #: :data:`TOOL_ASK_CLOSED_BY`, вопрос модели и стоп (``Session``).
 CODE_ASK_SCENES: Tuple[str, ...] = (TOOL_ASK_SCENE, TRIP_ASK_SCENE)
+#: Окно ответа на вопрос робота (rob_box_project#6125, шаг 6; правило владельца 13.12.2026 10:01Z: «юзаем всегда вейк
+#: за исключением когда робот сам что-то сказал и ждёт ответа»). Ход кончился вопросом робота - вопрос модели без
+#: действий (``Command.ask`` или «?» в речи) или фраза кода с «?» («Не понял, как это сделать. Скажи ещё раз?»), - и
+#: других окон вопроса кода (:data:`CODE_ASK_SCENES`) нет. Вопрос отзвучал - фраза БЕЗ вейка в окне
+#: :data:`REPLY_WINDOW_S` от его конца - ход-ответ (``address.ASK_REPLY``), если она не с другой стороны и не другим
+#: узнанным голосом (``ask_reply.answers``): телевизор и разговор рядом в окно не попадают. Кадр снимает следующий
+#: адресованный ход (``turn.mark_reply``) и срок.
+ASK_REPLY_SCENE = "AskReply"
+#: Сколько кадр окна ждёт конца вопроса: событие конца потерялось - окна нет.
+ASK_REPLY_QUESTION_WAIT_S = TRIP_ASK_QUESTION_WAIT_S
 #: Окно 15 с идёт от КОНЦА речи самого вопроса (``SpeechEvent finished``), а не от конца хода (В17′).
 #: Пока вопрос не договорён, кадр ждёт; это страховка, если событие конца потерялось (кадр снимается без ответа).
 IDENTITY_WAIT_QUESTION_S = 180

@@ -88,6 +88,7 @@ from rob_box_core.speaker_wire import NAME_CONFIRMED
 from rob_box_core.tool_catalog import get_tool
 from rob_box_core.utterance import Sink, Utterance
 from rob_box_dialog import alone
+from rob_box_dialog import ask_reply
 from rob_box_dialog import counting
 from rob_box_dialog import fact_dictation
 from rob_box_dialog import face_group
@@ -2081,7 +2082,9 @@ async def _close_invalid(engine: "TurnEngine", turn: _Turn, invalid: Invalid, sn
         return more
     turn.stage, turn.status, turn.reason = "done", "done", f"invalid_salvaged:{why}"[:60]
     if not read:  # прочитанное, но не отданное модели - озвученный отказ памяти: его фразу уже сказал query_more
-        engine._say(turn, _salvaged_phrase(engine, turn, invalid, results), None, invalid_emotion(invalid, results))
+        phrase = _salvaged_phrase(engine, turn, invalid, results)
+        said = engine._say(turn, phrase, None, invalid_emotion(invalid, results))
+        ask_reply.question_said(engine.session, phrase, said, turn.source)  # «Скажи ещё раз?» - окно (#6125)
     return None
 
 
@@ -2935,16 +2938,17 @@ def slice_text(turn: _Turn) -> str:
     return words if turn.text in words else f"{words}\n{turn.text}"
 
 
-def remember_question(engine: "TurnEngine", turn: _Turn, cmd: Command) -> None:
-    """Ход кончился вопросом модели без действий - ``Command.ask`` или реплика с «?» (``stop_talk.asks``): его слова
-    среза (:func:`slice_text`) ждут ответа (:func:`mark_reply`). Стенд HIL 18.12.2026 02:56Z: «из санузла сигаретами
-    тянет - разберись и доложи начальнику» → «А как зовут начальника?» → «начальника зовут Пётр Сергеевич» - в срезе
-    ответа поиска знакомого не было (слов доклада в ответе нет), и доклад ушёл словами остановки в пустой санузел.
-    Вопрос ``ask`` без лица и вопрос словами речи мост отдаёт ходу голой речью (``command_bridge.for_turn``):
-    ``Command.ask`` в ходе тогда нет, и вопрос виден только по «?»."""
-    asked = cmd.ask is not None or stop_talk.asks(cmd.speech)
-    if asked and not cmd.actions:
+def remember_question(engine: "TurnEngine", turn: _Turn, cmd: Command, said: Sequence[Optional[str]] = ()) -> None:
+    """Ход кончился вопросом модели без действий - ``Command.ask`` или реплика с «?» (``ask_reply.asked``): его слова
+    среза (:func:`slice_text`) ждут ответа (:func:`mark_reply`), а последняя реплика хода ``said`` - вопрос, после
+    которого ответ без вейка - ход (окно ``ask_reply``, rob_box_project#6125). Стенд HIL 18.12.2026 02:56Z: «из
+    санузла сигаретами тянет - разберись и доложи начальнику» → «А как зовут начальника?» → «начальника зовут Пётр
+    Сергеевич» - в срезе ответа поиска знакомого не было (слов доклада в ответе нет), и доклад ушёл словами остановки в
+    пустой санузел. Вопрос ``ask`` без лица и вопрос словами речи мост отдаёт ходу голой речью
+    (``command_bridge.for_turn``): ``Command.ask`` в ходе тогда нет, и вопрос виден только по «?»."""
+    if ask_reply.asked(cmd):
         engine.asked_words = (slice_text(turn), engine._clock())
+        ask_reply.offer(engine.session, said[-1] if said else None, turn.source)
 
 
 def mark_reply(engine: "TurnEngine", turn: _Turn) -> None:
@@ -3398,6 +3402,7 @@ class TurnEngine:
         self.log.begin(turn.turn_id, turn.epoch, turn.text, speaker_label(snap.speaker, snap.agent), turn.heard)
         mark_task(self, turn)
         mark_reply(self, turn)  # ответ на вопрос модели: срез и по словам хода, что спросил (#6159)
+        ask_reply.close(self.session)  # окно ответа без вейка: этот ход - ответ или новый разговор (#6125)
         log_pickup(self._log, addressed, turn)
         log_stt_fixes(self._log, addressed, turn)
         self._event("user", turn, text=turn.text, data={"source": turn.source})
@@ -3426,6 +3431,7 @@ class TurnEngine:
         said = self.log.speech(speech_id)
         part = self.log.spoken(speech_id, spoken_chars)
         trip_ask.spoken(self.session, speech_id, spoken_chars)  # вопрос «Поехать: …?» отзвучал - окно ответа (#6159)
+        ask_reply.spoken(self.session, speech_id, spoken_chars)  # вопрос робота отзвучал - окно ответа (#6125)
         if said is not None and part:
             self._event_raw("speech_spoken", said[0], text=part, data={"spoken_chars": int(spoken_chars)})
 
@@ -3570,11 +3576,10 @@ class TurnEngine:
         self._say(turn, refusal, None, "sad")  # отказ владельца выступления — фраза кода, а не тишина ("" — нет)
         lines = _content_lines(
             cmd, self.session.snapshot.agent, segments=not owned, text=turn.text, results=results)
-        for text, voice in lines:
-            self._say(turn, text, voice or None, cmd.expression.emotion)
+        said = [self._say(turn, text, voice or None, cmd.expression.emotion) for text, voice in lines]
         if cmd.ask is not None and not cmd.actions:
             self.session.set_pending_ask(cmd.ask)
-        remember_question(self, turn, cmd)  # слова хода - срезу ответа (#6159)
+        remember_question(self, turn, cmd, said)  # слова хода - срезу ответа (#6159), окно ответа без вейка (#6125)
         if unread and not lines and not owned:  # модель ещё читала (query сверх лимита) или повторила исполненное
             said, emotion = _close_unread(turn, results)
             self._say(turn, said, None, emotion)
