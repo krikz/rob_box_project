@@ -148,7 +148,10 @@ def _row_line(row: Dict[str, Any]) -> str:
     seen = row.get("last_encounter") or "нет данных"
     voice = "да" if row.get("voice_linked") else "нет"
     epithet = f" ({row['epithet']})" if row.get("name") and row.get("epithet") else ""
-    return f"{row['id']} - {_who(row)}{epithet}; встреч {row.get('encounters', 0)}; последняя {seen}; голос: {voice}"
+    # Приметы записи лица (слово владельца 18.12.2026: описать человека без имени - во что одет, усы, причёска).
+    look = f"; приметы: {row['look']}" if row.get("look") else ""
+    return (f"{row['id']} - {_who(row)}{epithet}; встреч {row.get('encounters', 0)}; последняя {seen}; "
+            f"голос: {voice}{look}")
 
 
 def _offset(value: Any) -> int:

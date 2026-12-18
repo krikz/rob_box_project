@@ -510,6 +510,31 @@ def test_track_id_survives_encounter_marker():
     assert 'незнакомое лицо' not in ctx['vision_context']
 
 
+def test_encounter_marker_look_stays_with_the_track():
+    """Приметы записи лица едут в маркере Встречи (слово владельца 18.12.2026: описать человека без имени) и не
+    теряются в следующих кадрах того же трека, где маркера нет."""
+    look = 'Рыжие усы, красная кепка, синяя куртка'
+    payload = json.dumps([
+        _face_track(
+            1_699_999_999, 600_000_000, 7, '', '8de909a7',
+            attrs={'encounter': 'start', 'person_id': '8de909a7', 'name': '', 'epithet': 'Красный усач', 'look': look},
+        ),
+        _face_track(1_700_000_000, 0, 7, '', '8de909a7', distance=1.4),
+    ], ensure_ascii=False)
+    ctx = project_perception_event(_FakePerceptionEvent(vision_events_json=payload, apriltag_ids=[]))
+    assert ctx['faces'] == [
+        {'id': '8de909a7', 'name': None, 'distance_m': pytest.approx(1.4), 'age_s': 0.5, 'look': look},
+    ]
+
+
+def test_face_without_look_has_no_look_key():
+    payload = json.dumps([
+        _face_track(1_700_000_000, 0, 7, 'Литвин', '566331d3', attrs={'encounter': 'start', 'look': '  '}),
+    ], ensure_ascii=False)
+    ctx = project_perception_event(_FakePerceptionEvent(vision_events_json=payload, apriltag_ids=[]))
+    assert 'look' not in ctx['faces'][0]
+
+
 def test_two_track_ids_stay_two_faces():
     """Два трека — два человека, даже на одной дистанции."""
     payload = json.dumps([

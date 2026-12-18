@@ -195,10 +195,11 @@ def _object_key(item: Dict[str, Any], entry: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def _keep_name(entry: Dict[str, Any], kept: Any) -> Dict[str, Any]:
-    """Свежая детекция того же объекта не стирает уже узнанное имя (issue #4388) и id лица в базе (#5895)."""
+    """Свежая детекция того же объекта не стирает уже узнанное имя (issue #4388), id лица в базе (#5895) и приметы
+    из маркера Встречи (они едут только в его кадре)."""
     if kept is None or entry['kind'] != 'face':
         return entry
-    keep = {key: kept[key] for key in ('name', 'person_id') if not entry.get(key) and kept.get(key)}
+    keep = {key: kept[key] for key in ('name', 'person_id', 'look') if not entry.get(key) and kept.get(key)}
     return dict(entry, **keep) if keep else entry
 
 
@@ -217,16 +218,19 @@ def _track_id(item: Dict[str, Any]) -> str:
     return '' if text in ('', '0', 'None') else text
 
 
-def _attr_track(raw: Any) -> Any:
+def _attrs(raw: Any) -> Dict[str, Any]:
+    """``attributes_json`` детекции -> словарь; пусто, мусор и не словарь - ``{}``."""
     if not isinstance(raw, str) or not raw:
-        return None
+        return {}
     try:
         parsed = json.loads(raw)
     except (TypeError, ValueError):
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    return parsed.get('track_id')
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _attr_track(raw: Any) -> Any:
+    return _attrs(raw).get('track_id')
 
 
 #: Безымянное лицо ближе этого (м) к именованному в другом кадре окна - то же лицо (issue #4388), когда bbox нет.
@@ -343,6 +347,10 @@ def _vision_entry(item: Dict[str, Any], now: float) -> Dict[str, Any]:
     }
     if entry['kind'] == 'face':
         entry['person_id'] = _short_person_id(item)
+        # Приметы записи лица едут в маркере Встречи (vision_face, ``look``): описать человека без имени.
+        look = _attrs(item.get('attributes_json')).get('look')
+        if isinstance(look, str) and look.strip():
+            entry['look'] = look.strip()
     return entry
 
 
@@ -431,11 +439,16 @@ def describe_view(vision_events: List[Dict[str, Any]], apriltag_ids: List[int]) 
 
 def _faces(vision_events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Лица в кадре сейчас: id в базе лиц (None - лица в базе нет), имя (None - не узнано), дистанция, возраст
-    детекции."""
-    return [
-        {'id': e.get('person_id'), 'name': e['name'], 'distance_m': e['distance_m'], 'age_s': e['age_s']}
-        for e in vision_events if e['kind'] == 'face' and in_view(e)
-    ]
+    детекции; ``look`` - приметы записи лица, если они описаны (слово владельца 18.12.2026)."""
+    return [_face_row(e) for e in vision_events if e['kind'] == 'face' and in_view(e)]
+
+
+def _face_row(entry: Dict[str, Any]) -> Dict[str, Any]:
+    row = {'id': entry.get('person_id'), 'name': entry['name'], 'distance_m': entry['distance_m'],
+           'age_s': entry['age_s']}
+    if entry.get('look'):
+        row['look'] = entry['look']
+    return row
 
 
 def _event_age(stamp: Any, now: float) -> Any:

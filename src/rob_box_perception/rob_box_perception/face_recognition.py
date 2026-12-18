@@ -147,6 +147,7 @@ except ImportError:
 from rob_box_perception import face_voice_binding as fvb
 from rob_box_perception.face_epithet import NO_NAMER
 from rob_box_perception.face_frontality import encounter_gate, estimate_pose, frame_identity
+from rob_box_perception.face_store import look_fields_of
 from rob_box_perception.face_refine import TrackRefiner, refine_for, resnap_for
 from rob_box_perception.face_tracker import FaceObservation, FaceTracker
 
@@ -954,6 +955,9 @@ class FaceRecognizer:
                 'privacy_mode': getattr(self._store, 'mode', ''),
                 # ADR-0164 §4.1: кличка — метка для рассказа о человеке другим, не обращение к нему.
                 'epithet': epithet,
+                # Приметы записи (раздел «внешность» описания персонажа) — чтобы описать человека без имени
+                # (слово владельца 18.12.2026); описаны до этой Встречи, новая кличка их обновит позже.
+                **look_fields_of(self._store, match.person_id),
             },
             ensure_ascii=False,
         )
