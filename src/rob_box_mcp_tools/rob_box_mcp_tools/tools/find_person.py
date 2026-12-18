@@ -293,7 +293,7 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
 
     def _journal_rows(self, search: _Search) -> List[Dict[str, Any]]:
         """Встречи этого человека на активной карте; что с журналом - в ``search.journal``."""
-        store = self._journal_store()
+        store = approach_tools.journal_store(self)
         if store is None:
             search.journal = JOURNAL_ERROR
             return []
@@ -352,7 +352,7 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         return self._visit(search, goal, pose.frame_id)
 
     def _give_up(self, search: _Search, kind: str, rows: Sequence[Dict[str, Any]]) -> MCPToolResult:
-        fields = {**search.fields(), **fp.last_seen(rows, time.time(), self._waypoint_list())}
+        fields = {**search.fields(), **fp.last_seen(rows, time.time(), approach_tools.waypoint_list(self))}
         self.log_info(f"🔎 {search.target}: {kind} ({search.journal}, мест объехал {search.places_checked})")
         return _find_failure(kind, search.target, fields)
 

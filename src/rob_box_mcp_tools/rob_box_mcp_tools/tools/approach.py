@@ -121,6 +121,53 @@ def seen_hint(fields: Dict[str, Any]) -> str:
 
 
 # ============================================================
+# Журнал встреч (#6146) и точки реестра: «где видел последний раз» (функции модуля - бюджет класса, ADR-0145)
+# ============================================================
+
+
+def journal_store(tool: Any) -> Any:
+    """Журнал встреч тула (``_journal_factory``): открывается при первом чтении - база реестра могла быть недоступна
+    при старте сервера. Нет фабрики или не открылся - ``None``."""
+    if getattr(tool, "_journal", None) is None:
+        factory = getattr(tool, "_journal_factory", None)
+        if factory is None:
+            return None
+        try:
+            tool._journal = factory()
+        except Exception as exc:  # noqa: BLE001 - нет журнала = не знаю, где видел, а не падение тула
+            tool.log_warning(f"🔎 журнал встреч не открыт: {exc}")
+            return None
+    return tool._journal
+
+
+def waypoint_list(tool: Any) -> List[Dict[str, Any]]:
+    """Точки реестра тула (``_waypoints``); нет или не прочитались - пусто: «где видел» - только словами времени."""
+    waypoints = getattr(tool, "_waypoints", None)
+    if waypoints is None:
+        return []
+    try:
+        return list(waypoints.list_waypoints())
+    except Exception as exc:  # noqa: BLE001
+        tool.log_warning(f"🔎 точки реестра не прочитаны: {exc}")
+        return []
+
+
+def last_seen_fields(tool: Any, ids: Sequence[str]) -> Dict[str, Any]:
+    """Когда и где журнал встреч видел этих людей последний раз на активной карте (поля
+    ``core.find_person.last_seen``); журнала, карты или встреч нет - пусто, отказ как раньше."""
+    store = journal_store(tool)
+    if store is None or not ids:
+        return {}
+    try:
+        map_id = store.active_map_id()
+        rows = store.visits(map_id, list(ids)) if map_id else []
+    except Exception as exc:  # noqa: BLE001
+        tool.log_warning(f"🔎 журнал встреч не прочитан: {exc}")
+        return {}
+    return dict(fp.last_seen(rows, time.time(), waypoint_list(tool)))
+
+
+# ============================================================
 # Сообщения ROS -> core.approach
 # ============================================================
 
@@ -486,49 +533,10 @@ class ApproachPersonTool(MCPTool):
             return _failure(APPROACH_NO_PERSON, target, seen=seen, **{kn.APPROACH_NAME_FIELD: person_name})
         # Стенд 17.12 23:13Z: «доложи Петру Сергеевичу» из санузла - «не в кадре», и только. Где видел последний раз -
         # в данных (фраза ядра 0.7.136 «…последний раз видел его в холле пять минут назад. Поискать?») и в подсказке.
-        last = self._last_seen(ids or [])
+        last = last_seen_fields(self, ids or [])
         failure = _failure(APPROACH_NOT_IN_VIEW, target, seen=seen, **{kn.APPROACH_NAME_FIELD: person_name}, **last)
         failure.message += seen_hint(last)
         return failure
-
-    # ---------------------------------------------------------------- журнал встреч и точки реестра
-
-    def _journal_store(self) -> Any:
-        """Журнал встреч открывается при первом чтении: база реестра могла быть недоступна при старте сервера."""
-        if getattr(self, "_journal", None) is None:
-            factory = getattr(self, "_journal_factory", None)
-            if factory is None:
-                return None
-            try:
-                self._journal = factory()
-            except Exception as exc:  # noqa: BLE001 - нет журнала = не знаю, где видел, а не падение тула
-                self.log_warning(f"🔎 журнал встреч не открыт: {exc}")
-                return None
-        return self._journal
-
-    def _waypoint_list(self) -> List[Dict[str, Any]]:
-        waypoints = getattr(self, "_waypoints", None)
-        if waypoints is None:
-            return []
-        try:
-            return list(waypoints.list_waypoints())
-        except Exception as exc:  # noqa: BLE001 - без точек «где видел» - только словами времени
-            self.log_warning(f"🔎 точки реестра не прочитаны: {exc}")
-            return []
-
-    def _last_seen(self, ids: Sequence[str]) -> Dict[str, Any]:
-        """Когда и где журнал встреч видел этих людей последний раз на активной карте (поля
-        ``core.find_person.last_seen``); журнала, карты или встреч нет - пусто, отказ как раньше."""
-        store = self._journal_store()
-        if store is None or not ids:
-            return {}
-        try:
-            map_id = store.active_map_id()
-            rows = store.visits(map_id, list(ids)) if map_id else []
-        except Exception as exc:  # noqa: BLE001
-            self.log_warning(f"🔎 журнал встреч не прочитан: {exc}")
-            return {}
-        return dict(fp.last_seen(rows, time.time(), self._waypoint_list()))
 
     def _ids_for(self, said: str):
         """Имя -> ``(имя записи, id записей лиц с ним)`` по списку службы лиц или отказ.
