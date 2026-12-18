@@ -116,6 +116,8 @@ def _row(person: Dict[str, Any]) -> Dict[str, Any]:
         "id": str(person["person_id"])[:8],
         "name": person.get("name"),
         "epithet": person.get("epithet"),
+        # приметы (раздел «внешность» описания персонажа, FaceStore.people()['look']) - описать человека без имени
+        "look": person.get("look"),
         # «последняя встреча по лицу»: не last_seen шва «Знакомый» (ADR-0106), счётчик самого хранилища
         "last_encounter": _iso(ts),
         "last_encounter_ts": ts,

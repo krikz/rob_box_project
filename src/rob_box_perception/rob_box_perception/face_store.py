@@ -447,6 +447,31 @@ def last_epithet_reason(history: List[Dict[str, Any]]) -> Optional[str]:
     return next((entry.get('reason') for entry in reversed(history or []) if isinstance(entry, dict)), None)
 
 
+#: Приметы лица для чужих глаз (слово владельца 18.12.2026: «описать его, как он выглядит: приметы, во что одет,
+#: усы, причёска»): раздел «внешность» описания персонажа (``persona``), который даёт кличке vision-LLM. Он и так не
+#: длиннее ``persona.SECTION_MAX_LEN`` (длиннее - отказ модели, а не обрезка); здесь - тот же потолок на старые записи.
+LOOK_MAX_LEN = persona.SECTION_MAX_LEN
+
+
+def persona_look(persona_meta: Optional[Dict[str, Any]]) -> Tuple[Optional[str], float]:
+    """Приметы из описания персонажа записи: (одна строка раздела ``appearance`` или ``None``, когда описано)."""
+    if not isinstance(persona_meta, dict):
+        return None, 0.0
+    look = " ".join(str(persona_meta.get(persona.SECTION_APPEARANCE) or "").split())
+    if not look or len(look) > LOOK_MAX_LEN:
+        return None, 0.0
+    try:
+        return look, float(persona_meta.get("ts") or 0.0)
+    except (TypeError, ValueError):
+        return look, 0.0
+
+
+def look_fields(persona_meta: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Поля примет для строки лица: ``look`` (или ``None``) и ``look_ts`` (0.0 - когда, неизвестно)."""
+    look, ts = persona_look(persona_meta)
+    return {'look': look, 'look_ts': ts}
+
+
 def _apply_epithet(
     rec: _Record, epithet: str, reason: Optional[str],
     persona_meta: Optional[Dict[str, Any]], ts: float,
@@ -1346,6 +1371,8 @@ class FaceStore:
                     'epithet': rec.epithet,
                     # Причина последней смены клички — для её «отжига» (persona.change_cost, слово владельца 18.12).
                     'epithet_reason': last_epithet_reason(rec.epithet_history),
+                    # Приметы (раздел «внешность» описания персонажа) и когда описан — для рассказа о человеке.
+                    **look_fields(rec.persona),
                     'is_stranger': rec.name is None,
                     'persisted': rec.persisted,
                     'embeddings': len(rec.embeddings),
@@ -1429,6 +1456,18 @@ class FaceStore:
             rec.has_reference_snapshot = False
             if rec.persisted:
                 self._persist_record(rec)
+
+
+def look_fields_of(store: Any, person_id: str) -> Dict[str, Any]:
+    """Приметы записи ``person_id`` для маркера Встречи (:func:`look_fields`); примет нет, записи нет или это не
+    хранилище лиц (подставное в тестах) - ``{}``. Функция модуля, как :func:`best_snapshot_bytes`: класс не растёт."""
+    records, lock = getattr(store, '_records', None), getattr(store, '_lock', None)
+    if not isinstance(records, dict) or lock is None:
+        return {}
+    with lock:
+        rec = records.get(person_id)
+        fields = look_fields(rec.persona) if rec is not None else {}
+    return fields if fields.get('look') else {}
 
 
 def best_snapshot_bytes(store: FaceStore, person_id: str) -> Optional[bytes]:

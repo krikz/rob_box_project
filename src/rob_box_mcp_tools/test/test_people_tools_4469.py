@@ -67,6 +67,18 @@ def test_list_passes_filter_and_builds_text_from_owner_data():
     assert "a1b2c3d4 - Кирилл (Очкарик); встреч 9; последняя нет данных; голос: да" in result.message
 
 
+def test_list_line_tells_the_look_when_the_owner_has_it():
+    """Приметы записи лица (слово владельца 18.12.2026): «описать его, как он выглядит» - строкой списка."""
+    row = {"id": "8de909a7", "name": None, "epithet": "Упрямый курильщик", "encounters": 16, "voice_linked": False,
+           "last_encounter": "2026-12-18T18:17:48Z", "look": "Рыжие усы, красная кепка, синяя куртка"}
+    tool, _owner = make(people.PeopleListTool, (True, "", {"people": [row], "total": 1, "shown": 1, "filter": "all"}))
+
+    result = tool.execute()
+
+    assert ("8de909a7 - Упрямый курильщик; встреч 16; последняя 2026-12-18T18:17:48Z; голос: нет; "
+            "приметы: Рыжие усы, красная кепка, синяя куртка") in result.message
+
+
 def test_list_filter_defaults_to_all_and_empty_list_is_said_plainly():
     tool, owner = make(people.PeopleListTool, (True, "", {"people": [], "total": 0, "shown": 0, "filter": "all"}))
 
