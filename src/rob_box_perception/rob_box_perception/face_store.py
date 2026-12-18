@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import os
 import shutil
 import statistics
@@ -453,12 +454,54 @@ def last_epithet_reason(history: List[Dict[str, Any]]) -> Optional[str]:
 LOOK_MAX_LEN = persona.SECTION_MAX_LEN
 
 
+#: Слова о снимке, а не о человеке. Мостик 18.12.2026 (стенд №83): «Крупный план лица…», «лицо снято вполоборота»,
+#: «Руки в кадр не попали» съедали половину двух строк примет на карточке шлема. Предложение примет с ними выпадает.
+_SHOT_SENTENCE = re.compile(
+    r'крупн\w*\s+план|ракурс|вполоборота|в\s+три\s+четверти|в\s+профиль|анфас|лиц\w*\s+снят'
+    r'|(?:рук|кист|ног)\w*[^.;!?,]*\bне\s+(?:вид|попал)|не\s+попал\w*\s+в\s+кадр|в\s+кадр\w*\s+не\s+попал'
+    r'|за\s+кадром|кра\w*\s+кадра|обрез\w*\s+(?:кадр|снимк)',
+    re.IGNORECASE,
+)
+#: «Крупный план лица: короткие волосы…» - приставка о снимке перед самими приметами.
+_SHOT_PREFIX = re.compile(r'^\s*крупн\w*\s+план\w*(?:\s+лица)?\s*:\s*', re.IGNORECASE)
+
+
+def _without_shot(sentence: str, starts: bool) -> str:
+    """Часть примет (до точки или точки с запятой) без кусков о снимке (куски - через запятую); не осталось ничего -
+    ''. ``starts`` - часть начинает предложение: тогда первый оставшийся кусок с прописной буквы."""
+    end = sentence[-1] if sentence[-1:] in '.;!?' else ''
+    parts = [part.strip() for part in sentence.rstrip('.;!?').split(',')]
+    kept = [part for part in parts if part and not _SHOT_SENTENCE.search(part)]
+    if not kept:
+        return ''
+    text = ", ".join(kept)
+    if starts and kept[0] != parts[0]:
+        text = text[:1].upper() + text[1:]
+    return text + end
+
+
+def clean_look(text: str) -> str:
+    """Приметы без слов о снимке: приставка «Крупный план…:», куски о кадре, ракурсе и руках вне кадра."""
+    body = _SHOT_PREFIX.sub('', " ".join(str(text or "").split()))
+    body = body[:1].upper() + body[1:]
+    kept: List[str] = []
+    for part in (piece.strip() for piece in re.findall(r'[^.;!?]+[.;!?]?', body)):
+        starts = not kept or kept[-1][-1:] in '.!?'
+        cleaned = _without_shot(part, starts) if part else ''
+        if cleaned:
+            kept.append(cleaned)
+    look = " ".join(kept)
+    return look[:-1] + '.' if look.endswith(';') else look
+
+
 def persona_look(persona_meta: Optional[Dict[str, Any]]) -> Tuple[Optional[str], float]:
-    """Приметы из описания персонажа записи: (одна строка раздела ``appearance`` или ``None``, когда описано)."""
+    """Приметы из описания персонажа записи: (раздел ``appearance`` одной строкой без слов о снимке (:func:`clean_look`)
+    или ``None``, когда описано)."""
     if not isinstance(persona_meta, dict):
         return None, 0.0
-    look = " ".join(str(persona_meta.get(persona.SECTION_APPEARANCE) or "").split())
-    if not look or len(look) > LOOK_MAX_LEN:
+    raw = " ".join(str(persona_meta.get(persona.SECTION_APPEARANCE) or "").split())
+    look = clean_look(raw) if len(raw) <= LOOK_MAX_LEN else ''
+    if not look:
         return None, 0.0
     try:
         return look, float(persona_meta.get("ts") or 0.0)

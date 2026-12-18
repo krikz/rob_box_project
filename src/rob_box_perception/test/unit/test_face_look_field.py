@@ -61,7 +61,7 @@ def test_persona_look_normalizes_and_refuses_overlong_text():
     assert fs.persona_look({'appearance': 'х' * (persona.SECTION_MAX_LEN + 1)}) == (None, 0.0)
     assert fs.persona_look({'appearance': ''}) == (None, 0.0)
     assert fs.persona_look(None) == (None, 0.0)
-    assert fs.persona_look({'appearance': 'очки', 'ts': 'вчера'}) == ('очки', 0.0)
+    assert fs.persona_look({'appearance': 'очки', 'ts': 'вчера'}) == ('Очки', 0.0)
 
 
 def test_look_fields_of_a_record_and_of_a_fake_store(tmp_path):
@@ -104,3 +104,27 @@ def test_encounter_marker_without_description_has_no_look_key(tmp_path):
     )
     fr.FaceRecognizer._mark_encounter_start(recognizer, encounter, detections, match, '')
     assert 'look' not in json.loads(detections[0]['attributes_json'])
+
+
+def test_look_drops_words_about_the_shot():
+    """Мостик 18.12.2026 (стенд №83): «Крупный план лица…», «Руки в кадр не попали» съедали половину двух строк
+    примет на карточке шлема. Это слова о снимке, а не о человеке. Примеры - описания живого робота и сима."""
+    cases = {
+        'Крупный план лица в три четверти. Длинные волосы отведены назад. Надета тёмная одежда с высоким воротом; '
+        'руки и предметы в них не видны.': 'Длинные волосы отведены назад. Надета тёмная одежда с высоким воротом.',
+        'Крупный план лица вполоборота. Короткие тёмно-русые волосы, лёгкая щетина. Очков нет. Руки в кадр не попали.':
+            'Короткие тёмно-русые волосы, лёгкая щетина. Очков нет.',
+        'Крупный план: короткие тёмные волосы, усы, красная кепка.': 'Короткие тёмные волосы, усы, красная кепка.',
+        'Носит тёмную куртку с капюшоном, в руках ничего не видно.': 'Носит тёмную куртку с капюшоном.',
+        'Лицо снято вполоборота, рыжие усы, синяя куртка.': 'Рыжие усы, синяя куртка.',
+        'Светлые волосы, короткая стрижка; лицо частично закрыто; в руках белый лист.':
+            'Светлые волосы, короткая стрижка; лицо частично закрыто; в руках белый лист.',
+        'В кадре мужчина в красной куртке, шапка снята.': 'В кадре мужчина в красной куртке, шапка снята.',
+    }
+    for raw, clean in cases.items():
+        assert fs.clean_look(raw) == clean, raw
+
+
+def test_look_of_only_shot_words_is_none():
+    assert fs.persona_look({'appearance': 'Крупный план лица. Руки не видны.', 'ts': 1.0}) == (None, 0.0)
+    assert fs.persona_look({'appearance': 'Крупный план: усы, очки', 'ts': 2.0}) == ('Усы, очки', 2.0)
