@@ -396,3 +396,6 @@ def test_without_anneal_the_old_rule_stands():
     verdict = ps.check_proposal(_proposal("борода"), _met(50))
     decision = ps.decide(_met(50), verdict, current="Странник", current_reason=ps.REASON_PERSONA)
     assert decision.epithet == "Тёмный бородач" and decision.reason == ps.REASON_PERSONA
+    with_deeds = _met(50, facts=["курил в санузле"])
+    old_rule = ps.decide(with_deeds, ps.check_proposal(_proposal("кепка"), with_deeds), current="Странник")
+    assert old_rule.reason == ps.REASON_PERSONA  # метка дел — только при отжиге
