@@ -95,13 +95,13 @@ def test_yes_with_evidence_and_video(observe):
 @pytest.mark.unit
 def test_watched_person_is_named_by_the_face_of_the_target(observe):
     """Стенд 18.12 04:15Z: доклад «лицо есть в базе, но без имени». Узел отдаёт ``face_id`` цели - тул называет её."""
-    vision = _Vision({"ok": True, "answer": "yes", "evidence": "сигарета и дым", "face_id": "bbbb2222ffff0000",
+    vision = _Vision({"ok": True, "answer": "yes", "evidence": "сигарета и дым.", "face_id": "bbbb2222ffff0000",
                       "face_samples": 7})
     res = _tool(observe, vision).execute("Курит ли человек?")
     assert res.success is True and res.data["face_id"] == "bbbb2222ffff0000" and res.data["face_samples"] == 7
     assert res.data["person_id"] == "bbbb2222" and res.data["person_epithet"] == "Седой усач"
     assert res.data["person_name"] is None
-    assert res.message == "Да: сигарета и дым. Наблюдал за: Седой усач"
+    assert res.message == "Да: сигарета и дым. Наблюдал за: Седой усач", "точка модели не удваивается (стенд 05:45Z)"
 
 
 @pytest.mark.unit
