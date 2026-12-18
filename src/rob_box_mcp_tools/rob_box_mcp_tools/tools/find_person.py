@@ -156,10 +156,11 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         path_check: Any = None,
         journal_factory: Optional[Callable[[], Any]] = None,
     ) -> None:
-        super().__init__(node, pose_source=pose_source, people_call=people_call, sensors=sensors, path_check=path_check)
-        self._waypoints = waypoint_store
-        self._journal_factory = journal_factory if journal_factory is not None else SightingsStore
-        self._journal: Any = None
+        super().__init__(
+            node, pose_source=pose_source, people_call=people_call, sensors=sensors, path_check=path_check,
+            waypoint_store=waypoint_store,
+            journal_factory=journal_factory if journal_factory is not None else SightingsStore,
+        )
 
     @property
     def name(self) -> str:
@@ -290,19 +291,9 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
 
     # ---------------------------------------------------------------- журнал встреч
 
-    def _journal_store(self) -> Any:
-        """Журнал встреч открывается при первом поиске: база реестра могла быть недоступна при старте сервера."""
-        if self._journal is None:
-            try:
-                self._journal = self._journal_factory()
-            except Exception as exc:  # noqa: BLE001 - нет журнала = не знаю, где искать, а не падение тула
-                self.log_warning(f"🔎 журнал встреч не открыт: {exc}")
-                return None
-        return self._journal
-
     def _journal_rows(self, search: _Search) -> List[Dict[str, Any]]:
         """Встречи этого человека на активной карте; что с журналом - в ``search.journal``."""
-        store = self._journal_store()
+        store = approach_tools.journal_store(self)
         if store is None:
             search.journal = JOURNAL_ERROR
             return []
@@ -318,15 +309,6 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         else:
             search.journal = JOURNAL_OK if rows else JOURNAL_EMPTY
         return rows
-
-    def _waypoint_list(self) -> List[Dict[str, Any]]:
-        if self._waypoints is None:
-            return []
-        try:
-            return list(self._waypoints.list_waypoints())
-        except Exception as exc:  # noqa: BLE001 - без точек «где видел» - только словами времени
-            self.log_warning(f"🔎 точки реестра не прочитаны: {exc}")
-            return []
 
     def _search_journal(self, search: _Search, limit: int) -> MCPToolResult:
         rows = self._journal_rows(search)
@@ -370,7 +352,7 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         return self._visit(search, goal, pose.frame_id)
 
     def _give_up(self, search: _Search, kind: str, rows: Sequence[Dict[str, Any]]) -> MCPToolResult:
-        fields = {**search.fields(), **fp.last_seen(rows, time.time(), self._waypoint_list())}
+        fields = {**search.fields(), **fp.last_seen(rows, time.time(), approach_tools.waypoint_list(self))}
         self.log_info(f"🔎 {search.target}: {kind} ({search.journal}, мест объехал {search.places_checked})")
         return _find_failure(kind, search.target, fields)
 

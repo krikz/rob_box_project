@@ -32,9 +32,11 @@ from rob_box_dialog import knowledge as kn
 from .. import waypoint_names
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, wait_future
 from ..core import approach as ap
+from ..core import find_person as fp
 from ..core.action_outcome import GOAL_STATUS_SUCCEEDED
 from ..localization_watch import LocalizationWatch
 from ..map_pose import BASE_FRAME, MapPose, MapPoseSource, OnDemandTf
+from ..sightings_store import SightingsStore
 from .navigation import (
     ControllerHalt,
     _lock_refusal,
@@ -106,6 +108,63 @@ def _failure(kind: str, target: str, **extra: Any) -> MCPToolResult:
     error, message = APPROACH_FAILURES[kind]
     data = {kn.NAV_OUTCOME_FIELD: kind, "reason": kind, kn.NAV_TARGET_FIELD: target, **extra}
     return MCPToolResult(success=False, error=error, message=message.format(target=target), data=data)
+
+
+def seen_hint(fields: Dict[str, Any]) -> str:
+    """Хвост подсказки модели: «. Последний раз видел <когда> у точки «<точка>»» по полям
+    ``core.find_person.last_seen``; встреч нет - пусто."""
+    words = fields.get(kn.FIND_SEEN_WORDS_FIELD)
+    if not words:
+        return ""
+    place = fields.get(kn.FIND_SEEN_PLACE_FIELD)
+    return f". Последний раз видел {words}" + (f" у точки «{place}»" if place else "")
+
+
+# ============================================================
+# Журнал встреч (#6146) и точки реестра: «где видел последний раз» (функции модуля - бюджет класса, ADR-0145)
+# ============================================================
+
+
+def journal_store(tool: Any) -> Any:
+    """Журнал встреч тула (``_journal_factory``): открывается при первом чтении - база реестра могла быть недоступна
+    при старте сервера. Нет фабрики или не открылся - ``None``."""
+    if getattr(tool, "_journal", None) is None:
+        factory = getattr(tool, "_journal_factory", None)
+        if factory is None:
+            return None
+        try:
+            tool._journal = factory()
+        except Exception as exc:  # noqa: BLE001 - нет журнала = не знаю, где видел, а не падение тула
+            tool.log_warning(f"🔎 журнал встреч не открыт: {exc}")
+            return None
+    return tool._journal
+
+
+def waypoint_list(tool: Any) -> List[Dict[str, Any]]:
+    """Точки реестра тула (``_waypoints``); нет или не прочитались - пусто: «где видел» - только словами времени."""
+    waypoints = getattr(tool, "_waypoints", None)
+    if waypoints is None:
+        return []
+    try:
+        return list(waypoints.list_waypoints())
+    except Exception as exc:  # noqa: BLE001
+        tool.log_warning(f"🔎 точки реестра не прочитаны: {exc}")
+        return []
+
+
+def last_seen_fields(tool: Any, ids: Sequence[str]) -> Dict[str, Any]:
+    """Когда и где журнал встреч видел этих людей последний раз на активной карте (поля
+    ``core.find_person.last_seen``); журнала, карты или встреч нет - пусто, отказ как раньше."""
+    store = journal_store(tool)
+    if store is None or not ids:
+        return {}
+    try:
+        map_id = store.active_map_id()
+        rows = store.visits(map_id, list(ids)) if map_id else []
+    except Exception as exc:  # noqa: BLE001
+        tool.log_warning(f"🔎 журнал встреч не прочитан: {exc}")
+        return {}
+    return dict(fp.last_seen(rows, time.time(), waypoint_list(tool)))
 
 
 # ============================================================
@@ -302,6 +361,8 @@ class ApproachPersonTool(MCPTool):
         people_call: Optional[people_tools.PeopleCall] = None,
         sensors: Optional[RosSensors] = None,
         path_check: Optional[RosPathCheck] = None,
+        waypoint_store: Any = None,
+        journal_factory: Optional[Callable[[], Any]] = None,
     ) -> None:
         super().__init__(node)
         self.nav_client = ActionClient(node, NavigateToPose, "navigate_to_pose")
@@ -313,6 +374,11 @@ class ApproachPersonTool(MCPTool):
         self._people = people_call if people_call is not None else people_tools.ros_people_call(node)
         self._sensors = sensors if sensors is not None else RosSensors(node)
         self._path_check = path_check if path_check is not None else RosPathCheck(node)
+        #: Точки реестра и журнал встреч (#6146): «где видел последний раз» в отказе «не в кадре» и поиск
+        #: ``find_person``. Журнал открывается при первом чтении: база реестра могла быть недоступна при старте.
+        self._waypoints = waypoint_store
+        self._journal_factory = journal_factory if journal_factory is not None else SightingsStore
+        self._journal: Any = None
 
     @property
     def name(self) -> str:
@@ -325,7 +391,8 @@ class ApproachPersonTool(MCPTool):
             "Звать на «подъедь ко мне», «подъезжай к человеку», «подойди к Маше». "
             "name - имя или кличка знакомого человека; «ко мне», «к человеку», «к нему» - без имени: тогда ближайший "
             "в кадре. "
-            "Человека не видно - тул так и скажет, сам не ищет. "
+            "Человека не видно - тул так и скажет (и когда и где видел его последний раз), сам не ищет: искать - "
+            "find_person. "
             "Человек на другой точке («поезжай в аудиторию 101 и подъедь к человеку») - одной командой: сначала "
             "поездка к точке, следом approach_person - он поедет по приезде."
         )
@@ -462,8 +529,14 @@ class ApproachPersonTool(MCPTool):
         if not heard:
             return _failure(APPROACH_VISION_SILENT, target)
         seen = sorted({s.class_name for s in sightings})
-        kind = APPROACH_NOT_IN_VIEW if said else APPROACH_NO_PERSON
-        return _failure(kind, target, seen=seen, **{kn.APPROACH_NAME_FIELD: person_name})
+        if not said:
+            return _failure(APPROACH_NO_PERSON, target, seen=seen, **{kn.APPROACH_NAME_FIELD: person_name})
+        # Стенд 17.12 23:13Z: «доложи Петру Сергеевичу» из санузла - «не в кадре», и только. Где видел последний раз -
+        # в данных (фраза ядра 0.7.136 «…последний раз видел его в холле пять минут назад. Поискать?») и в подсказке.
+        last = last_seen_fields(self, ids or [])
+        failure = _failure(APPROACH_NOT_IN_VIEW, target, seen=seen, **{kn.APPROACH_NAME_FIELD: person_name}, **last)
+        failure.message += seen_hint(last)
+        return failure
 
     def _ids_for(self, said: str):
         """Имя -> ``(имя записи, id записей лиц с ним)`` по списку службы лиц или отказ.

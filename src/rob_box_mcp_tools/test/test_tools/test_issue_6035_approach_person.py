@@ -420,6 +420,80 @@ def test_named_person_not_in_view(approach):
     assert res.data["seen"] == ["person"] and tool.nav_client.goals == []
 
 
+class _Journal:
+    """Фейк журнала встреч (#6146) на активной карте."""
+
+    def __init__(self, rows=(), map_id="map-1", fail=False):
+        self.rows, self.map_id, self.fail = list(rows), map_id, fail
+        self.asked = []
+
+    def active_map_id(self):
+        if self.fail:
+            raise RuntimeError("database is locked")
+        return self.map_id
+
+    def visits(self, map_id, ids):
+        self.asked.append((map_id, tuple(ids)))
+        return [row for row in self.rows if any(str(row["person_id"]).startswith(i) for i in ids)]
+
+
+class _Waypoints:
+    def __init__(self, points=()):
+        self.points = list(points)
+
+    def list_waypoints(self):
+        return list(self.points)
+
+
+def _with_journal(tool, journal, waypoints=()):
+    tool._journal_factory = lambda: journal
+    tool._journal = None
+    tool._waypoints = _Waypoints(waypoints)
+    return tool
+
+
+@pytest.mark.unit
+def test_named_person_not_in_view_tells_when_and_where_last_seen(approach, monkeypatch):
+    """Стенд 17.12 23:13Z: «доложи Петру Сергеевичу» из санузла - «не в кадре», и только. Теперь - и где видел."""
+    now = 1_765_989_200.0
+    monkeypatch.setattr(approach.approach.time, "time", lambda: now)
+    visit = {
+        "person_id": "77777777ffff", "t_start": now - 330, "t_end": now - 300, "samples": 8,
+        "robot_x": 0.4, "robot_y": 0.0, "robot_yaw": 0.0, "person_x": 3.4, "person_y": 1.3, "person_source": "depth",
+    }
+    journal = _Journal([visit])
+    tool = _with_journal(
+        _tool(approach.approach, _Sensors([_sighting(base=(2.0, 0.0, 0.5))])),
+        journal,
+        [{"name": "холл", "x": 3.0, "y": 1.0, "theta": 0.0}],
+    )
+    res = tool.execute(name="Шифу")
+    assert res.success is False and res.data["reason"] == approach.approach.APPROACH_NOT_IN_VIEW
+    assert res.data[kn.FIND_SEEN_WORDS_FIELD] == "5 минут назад" and res.data[kn.FIND_SEEN_PLACE_FIELD] == "холл"
+    assert res.data["last_seen_ago_s"] == 300.0 and res.data["last_seen_point"] == [3.4, 1.3]
+    assert res.message == "Не вижу перед собой: Шифу. Последний раз видел 5 минут назад у точки «холл»"
+    assert journal.asked == [("map-1", ("77777777",))] and tool.nav_client.goals == []
+
+
+@pytest.mark.unit
+def test_broken_or_empty_journal_keeps_the_plain_refusal(approach):
+    for journal in (_Journal(fail=True), _Journal(), _Journal(map_id=None)):
+        tool = _with_journal(_tool(approach.approach, _Sensors([_sighting(base=(2.0, 0.0, 0.5))])), journal)
+        res = tool.execute(name="Шифу")
+        assert res.data["reason"] == approach.approach.APPROACH_NOT_IN_VIEW
+        assert kn.FIND_SEEN_WORDS_FIELD not in res.data and res.message == "Не вижу перед собой: Шифу"
+
+
+@pytest.mark.unit
+def test_nobody_in_view_does_not_read_the_journal(approach):
+    opened = []
+    tool = _tool(approach.approach, _Sensors([_sighting(class_name="chair")]))
+    tool._journal_factory = lambda: opened.append(1) or _Journal()
+    tool._journal = None
+    res = tool.execute()
+    assert res.data[kn.NAV_OUTCOME_FIELD] == "no_person_in_view" and opened == []
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("heard, kind", [(True, "no_person_in_view"), (False, "vision_silent")])
 def test_nobody_in_view(approach, heard, kind):
