@@ -95,7 +95,7 @@ from .log_setup import configure_package_logging
 from .map_start_fetch import MapStartFetcher
 from .supervisor_call import call_supervisor, report_service_visibility
 from .streams.battery import parse_battery_json, voltage_to_pct
-from .streams.lidar import scan_to_payload
+from .streams.lidar import LidarScanRelay
 from .nav2_goal import Nav2GoalBridge, create_nav2_goal_bridge  # noqa: E402
 from .streams.nav_path import (  # noqa: E402
     NAV_PATH_FRAME,
@@ -511,6 +511,8 @@ class QuestBridge:
         self._map_png: Optional[bytes] = None
         self._map_png_encoded_ts: float = 0.0
         self._map_png_sent_ts: float = 0.0
+        # lidar_2d: скан кодирует и отдаёт LidarScanRelay; битый скан он пропускает, узел не падает.
+        self._lidar_relay = LidarScanRelay(lambda payload: self.publish_frame("lidar_2d", payload))
         # ── AV-27 voices-cache ────────────────────────────────────────────
         # Кэш последнего /voice/tts/voices (latched, TRANSIENT_LOCAL). tts_node издаёт список вслед за каждым
         # provider_state (старт, смена провайдера или голоса, удачная реплика); по расписанию не повторяет.
@@ -1113,19 +1115,8 @@ class QuestBridge:
         self.publish_frame(ui_name, frame.data)
 
     def on_lidar_scan(self, msg: LaserScan) -> None:
-        """Hook из ROS subscription /scan → encode → broadcast."""
-        payload = scan_to_payload(
-            angle_min=msg.angle_min,
-            angle_max=msg.angle_max,
-            angle_increment=msg.angle_increment,
-            range_min=msg.range_min,
-            range_max=msg.range_max,
-            time_increment=msg.time_increment,
-            scan_time=msg.scan_time,
-            ranges=list(msg.ranges),
-            intensities=list(msg.intensities),
-        )
-        self.publish_frame("lidar_2d", payload)
+        """Hook из ROS subscription /scan → encode → broadcast (битый скан пропускается, см. ``LidarScanRelay``)."""
+        self._lidar_relay.on_scan(msg)
 
     def on_map(self, msg, pose: Optional[tuple[float, float, float]]) -> None:
         """Hook из ROS subscription /rtabmap/map → map_2d (0x1103).
