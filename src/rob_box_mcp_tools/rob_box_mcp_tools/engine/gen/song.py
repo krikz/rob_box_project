@@ -342,14 +342,34 @@ def spoken_lines(text: str) -> str:
     return "\n".join(lines)
 
 
+#: Знаки конца клаузы для названия песни (:func:`song_title`).
+_TITLE_CLAUSE_END = ",.;:!?…—"
+
+
+def song_title(theme: str) -> str:
+    """Название песни из темы: не длиннее ``TITLE_MAX`` и без обрыва слова (#4973, живьём 19.12: тема — сами слова
+    песни, и робот сказал «Песня «Зима пришла в наш тихий город, снег ложи» готова»). Длинная тема — её первая клауза,
+    если влезает («Зима пришла в наш тихий город»), иначе целые слова до предела; знак на конце снимается."""
+    text = " ".join((theme or "").split())
+    if len(text) <= TITLE_MAX:
+        return text
+    cut = next((i for i, char in enumerate(text) if char in _TITLE_CLAUSE_END), len(text))
+    first = text[:cut].strip()
+    if first and len(first) <= TITLE_MAX:
+        return first
+    head = text[: TITLE_MAX + 1]
+    words = head.rsplit(" ", 1)[0] if " " in head else head[:TITLE_MAX]  # одно длинное слово — режем по пределу
+    return words.rstrip(" " + _TITLE_CLAUSE_END + "-") or text[:TITLE_MAX]
+
+
 def given_song(request: SongRequest) -> Song:
     """Песня из дословных слов человека: LLM её не пишет, :func:`check_song` не обходится (#4973).
 
-    Название — тема, обрезанная до ``TITLE_MAX``; пустая тема — «Песня». Слова, сказанные вслух
-    одной строкой («спой песню с этими словами: …» голосом), бьются на строки по клаузам
+    Название — тема в пределах ``TITLE_MAX`` без обрыва слова (:func:`song_title`); пустая тема — «Песня». Слова,
+    сказанные вслух одной строкой («спой песню с этими словами: …» голосом), бьются на строки по клаузам
     (:func:`spoken_lines`): у речи после STT переводов строк нет, и :func:`check_song` отвечал «строк мало»
     вместо песни. Не проходит проверку — ``SongFailed("lyrics")`` с названной причиной, как и текст от LLM."""
-    title = request.theme.strip()[:TITLE_MAX] or "Песня"
+    title = song_title(request.theme) or "Песня"
     lyrics = spoken_lines(request.lyrics.strip())
     language = text_language(lyrics) or ROBOT_LANGUAGE
     problem = check_song(title, lyrics, language)
