@@ -4636,9 +4636,17 @@ CHAIN_CLASSES: Mapping[str, ChainClass] = MappingProxyType({
     "action.media": ChainClass(step=True, alongside=True, single=True),
     "action.motion": ChainClass(step=True, alongside=True, stops_rest=True),
     "action.identity": ChainClass(step=False, alongside=False),
-    "action.speak_aloud": ChainClass(step=True, alongside=True, single=True),
+    "action.speak_aloud": ChainClass(step=True, alongside=True),
     "action.perform": ChainClass(step=False, alongside=False),
 })
+#: Классы, чей шаг вереницы ждёт КОНЦА действия, а не только начала (rob_box_project#3868, стенд HIL 19.12.2026
+#: 10:58Z): озвучка ``say_aloud`` отвечает ``pending`` в начале реплики, итог («Озвучил (N с)») приходит событием конца.
+#: Агент чата на «объедь столовую и аудиторию 101 и в каждой скажи вслух: купите слона!» собрал верный план
+#: ``[поездка, say_aloud, поездка, say_aloud]``, а озвучка была «одна на вереницу» - две поездки отбило
+#: ``single_action_class``, робот не поехал; и шаг озвучки уехал бы с точки, не договорив. Теперь озвучек в веренице
+#: сколько угодно, шаг ждёт событие конца (``execute.end_wait_s``: реплика по длине текста и запас); не дождался -
+#: ``pending``, итог придёт поздно, как у хода.
+CHAIN_END_WAIT_CLASSES: Tuple[str, ...] = ("action.speak_aloud",)
 #: Фраза плана звучит, только если вереница займёт дольше стольких секунд (решение Шифу В1, 05.11); короче —
 #: короткая команда: действия, потом фраза итога, как сейчас.
 CHAIN_PLAN_AFTER_S = 5.0
@@ -4719,6 +4727,9 @@ CHAIN_VERBS: Mapping[str, ChainVerb] = MappingProxyType({
     # поиск знакомого кончается подъездом к нему (rob_box_project#6151): «Готово. Подъехал: Максим.»
     FIND_TOOL: _chain_verb("approach"),
     "request_music": _chain_verb("music"),
+    # озвучка на точках маршрута из чата (rob_box_project#3868): «Скажу вслух: Купите слона!», а не «Делаю: …»
+    ALOUD_TOOL: _chain_verb("aloud"),
+    "say": _chain_verb("aloud"),
 })
 #: Итог вереницы (§7): начало фразы по исходу, дальше - сделанные и не сделанные шаги фразами :data:`CHAIN_VERBS`.
 CHAIN_DONE_PHRASE = "chain.done"

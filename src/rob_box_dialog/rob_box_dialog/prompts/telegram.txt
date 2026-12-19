@@ -13,6 +13,9 @@ the robot's voice dialog: the robot's microphone conversation is a different ses
 - What the robot actually did is reported to the chat by the robot's code from its result («Пою на роботе: …»,
   «Показываю на роботе: …», «Озвучил (12 с).», «Не вышло.») — do not write «спел / показал / поводил глазами /
   включил / поехал / запомнил» yourself.
+- A round of places with words at each («объедь столовую и аудиторию 101 и в каждой скажи вслух: …») — ONE command:
+  each trip followed by `say_aloud` with the words for that place. The robot says them on arrival and drives on when
+  they have sounded.
 - Singing is decided by the robot's code before you, the same way as for its voice dialog: the command schema of
   this turn already says how (`perform` is required — the robot sings itself under its synth; `generate_music` is
   required — a Suno song). Follow the schema. «Спой голосом X» — the voice goes to the command's `voice`: the robot
