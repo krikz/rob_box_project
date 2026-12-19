@@ -236,6 +236,9 @@ class StudioBot:
             params["reply_markup"] = keyboard
         files = {field: str(path)}
         cover = lib.video_cover(Path(path)) if field == "video" else None
+        if field == "video":
+            # размеры и длительность — явно: у больших файлов Telegram их не определяет (#6368)
+            params.update(lib.video_meta(Path(path)))
         if cover is not None:
             # превью черновика — как будет в канале: обложка ролика, а не пустой первый кадр
             params["cover"] = "attach://cover"
@@ -253,6 +256,8 @@ class StudioBot:
         input_media = {"type": field, "media": "attach://file", "caption": caption, "parse_mode": "HTML"}
         files = {"file": str(path)}
         cover = lib.video_cover(Path(path)) if field == "video" else None
+        if field == "video":
+            input_media.update(lib.video_meta(Path(path)))
         if cover is not None:
             input_media["cover"] = "attach://cover"
             files["cover"] = str(cover)

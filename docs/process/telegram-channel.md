@@ -42,7 +42,7 @@
 | Подпись к медиа | 0–1024 знаков после разбора сущностей | то же, лимит 1024 при `media` |
 | Фото `sendPhoto` | ≤ 10 МБ; ширина+высота ≤ 10000; соотношение сторон ≤ 20:1 | `media_problems` |
 | Анимация `sendAnimation` | ≤ 50 МБ; в проекте GIF ≤ 2 МБ | `media_problems` |
-| Видео `sendVideo` (`.mp4`) | ≤ 50 МБ | `media_problems` |
+| Видео `sendVideo` (`.mp4`) | ≤ 50 МБ; `width`, `height`, `duration` и `supports_streaming` передаём сами (ffprobe): у больших файлов Telegram их не определяет, ролик приходит квадратом 320×320 с «0:00» (#6368) | `media_problems`, `video_meta` |
 | Альбом `sendMediaGroup` (пост с `extra_media`) | 2–10 элементов, подпись 0–1024 на первом; только photo/video/document/audio, поэтому GIF уходит как MP4 (ffmpeg, h264, yuv420p, без звука, чётные стороны) | `build_album_request`, `gif_to_mp4` |
 | Удаление `deleteMessage` | только сообщения моложе 48 ч; `channel_post.py --republish-from N [--extra-ids N:ID]` останавливается на первой ошибке | `republish_from` |
 | Название канала | 1–128 знаков | `channel_setup.plan` |
