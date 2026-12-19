@@ -9,6 +9,7 @@ import {
   goalCountText,
   goalMoreText,
   parseGoal,
+  parseMindTasks,
   type MindEvent,
   type MindKind
 } from "../src/state/mind_feed";
@@ -261,5 +262,59 @@ describe("MindFeed: маршрут с целью", () => {
     step(feed, "r1", 2, "a2", "done", 2_000);
     const lines = feed.view(2_100).tasks;
     expect(lines).toEqual(["МАРШРУТ · личность · шаг 3 из 7", "ЦЕЛЬ · продано 0 из 3 (газета)", "✓ a2", "▶ a3", "· a4", "… ещё шагов: 3"]);
+  });
+});
+
+describe("MindFeed: цель маршрута на доске задач", () => {
+  it("шлем вошёл посреди маршрута: плана и счёта в событиях нет — цель и счёт с доски", () => {
+    const tasks = parseMindTasks({
+      type: "mind_tasks",
+      agent: "personality",
+      route: {
+        task: "route",
+        steps: ["столовая", "аудитория 101", "холл"],
+        statuses: ["done"],
+        age_s: 90,
+        goal: { kind: "sell", target: 3, item: "газета", done: 2 }
+      },
+      acting: [{ tool: "navigate_to_waypoint", cls: "action.motion", age_s: 4 }]
+    });
+    expect(tasks?.route?.goal).toEqual({ kind: "sell", target: 3, item: "газета", done: 2 });
+    const feed = new MindFeed();
+    feed.applyTasks(tasks!, 1_000);
+    expect(feed.view(1_000).tasks).toEqual([
+      "МАРШРУТ · личность · шаг 2 из 3",
+      "ЦЕЛЬ · продано 2 из 3 (газета)",
+      "✓ столовая",
+      "▶ аудитория 101",
+      "· холл"
+    ]);
+  });
+
+  it("негодная цель доски — маршрут без цели, а не без маршрута", () => {
+    const tasks = parseMindTasks({
+      type: "mind_tasks",
+      agent: "personality",
+      route: { task: "route", steps: ["столовая"], statuses: [], age_s: 3, goal: { kind: "sell", target: 0 } },
+      acting: []
+    });
+    expect(tasks?.route).toEqual({ task: "route", steps: ["столовая"], statuses: [], ageS: 3 });
+  });
+
+  it("план хода «куда ещё» без счёта, а доска счёт уже продолжила — счёт доски", () => {
+    const feed = new MindFeed();
+    plan(feed, "g1", ["библиотека", "холл"], 0);
+    feed.applyTasks(
+      {
+        agent: "personality",
+        route: { task: "route", steps: ["библиотека", "холл"], statuses: [], ageS: 1, goal: { ...GOAL, done: 1 } },
+        acting: []
+      },
+      1_000
+    );
+    expect(feed.view(1_000).tasks[1]).toBe("ЦЕЛЬ · продано 1 из 3 (газета)");
+    // Счёт из событий свежее — он и показывается.
+    sold(feed, "g1", 2, 2_000);
+    expect(feed.view(2_000).tasks[1]).toBe("ЦЕЛЬ · продано 2 из 3 (газета)");
   });
 });

@@ -4,6 +4,9 @@
 маршрут Личности ему не виден. Доска собирает его по событиям хода ``TurnEngine`` (через :class:`mind_feed.MindFeed`):
 
 * вереница — ``chain``: план (тип, точки шагов), шаг кончился, итог (ядро 0.7.77). Идущий шаг — первый несделанный;
+  цель маршрута (#6270, ядро 0.7.163: «продай пять газет») — ``goal`` плана, новый счёт — фаза ``goal``. План хода
+  «куда ещё» (реплика ``user`` с ``source: goal``) несёт цель без счёта, а счёт продолжает прежний — доска берёт его у
+  маршрута, который этот план сменил;
 * действия в работе — ``action``: ``pending`` (обещание: «Еду к точке …») открывает, итог в ходе или поздний
   (``turn.note_late``, ядро 0.7.81) закрывает. Запись, что не закрылась за :data:`ACTING_TTL_S`, снимается.
 
@@ -32,10 +35,33 @@ STEPS_MAX = 16
 NAME_MAX = 60
 #: Статус действия, что ещё идёт (обещание владельца); любой другой статус — итог.
 PENDING = "pending"
+#: Поля цели маршрута на доске (#6270): вид, сколько, предмет, сколько сделано.
+GOAL_FIELDS = ("kind", "target", "item", "done")
+#: Источник хода «куда ещё» (ядро: ``knowledge.GOAL_SOURCE``): его вереница продолжает цель прежней со счётом.
+GOAL_SOURCE = "goal"
+#: Сколько последних ходов «куда ещё» помнить.
+GOAL_TURNS_MAX = 8
 
 
 def _name(value: Any) -> str:
     return str(value or "")[:NAME_MAX]
+
+
+def _goal(value: Any) -> Optional[Dict[str, Any]]:
+    """Цель маршрута из события ``chain`` (#6270): только свои поля, строки — до :data:`NAME_MAX`; не объект, без вида
+    или числа больше нуля — ``None``."""
+    if not isinstance(value, Mapping) or not value.get("kind"):
+        return None
+    target = value.get("target")
+    if isinstance(target, bool) or not isinstance(target, int) or target < 1:
+        return None
+    return {key: _name(value[key]) if isinstance(value[key], str) else value[key]
+            for key in GOAL_FIELDS if value.get(key) not in (None, "")}
+
+
+def _same_goal(a: Optional[Mapping[str, Any]], b: Mapping[str, Any]) -> bool:
+    """Одна ли цель: вид, число и предмет (счёт не в счёт)."""
+    return a is not None and all(a.get(key) == b.get(key) for key in ("kind", "target", "item"))
 
 
 class TaskBoard:
@@ -49,11 +75,18 @@ class TaskBoard:
         self._clock = clock
         self._route: Optional[Dict[str, Any]] = None
         self._acting: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        self._goal_turns: List[str] = []
         self._sent = ""
         self._lock = threading.Lock()  # событие хода (поток движка) и таймер узла (flush) — разные потоки
 
     def feed(self, kind: str, turn_id: str, data: Optional[Mapping[str, Any]]) -> None:
-        """Событие хода ядра: ``chain`` и ``action`` меняют доску, прочие — нет."""
+        """Событие хода ядра: ``chain`` и ``action`` меняют доску; реплика хода «куда ещё» (``user`` с ``source: goal``)
+        запоминается — его вереница продолжит счёт цели; прочие — без следа."""
+        if kind == "user":
+            if dict(data or {}).get("source") == GOAL_SOURCE:
+                with self._lock:
+                    self._goal_turns = [*self._goal_turns, turn_id][-GOAL_TURNS_MAX:]
+            return
         if kind not in ("chain", "action"):
             return
         with self._lock:
@@ -89,8 +122,17 @@ class TaskBoard:
         phase = data.get("phase")
         if phase == "plan":
             steps = [_name(step) for step in list(data.get("steps") or [])[:STEPS_MAX]]
+            goal = _goal(data.get("goal"))
+            prev = self._route
+            if (goal is not None and "done" not in goal and turn_id in self._goal_turns and prev is not None
+                    and _same_goal(prev.get("goal"), goal)):
+                goal["done"] = prev["goal"].get("done", 0)  # ход «куда ещё» продолжает счёт прежнего маршрута
             self._route = {"turn": turn_id, "task": _name(data.get("task")), "steps": steps, "statuses": [],
-                           "since": self._clock()}
+                           "since": self._clock(), "goal": goal}
+        elif phase == "goal" and self._route is not None and self._route["turn"] == turn_id:
+            goal = _goal(data.get("goal"))
+            if goal is not None:
+                self._route["goal"] = goal
         elif phase == "step" and self._route is not None and self._route["turn"] == turn_id:
             self._route["statuses"].append(_name(data.get("status")))
         elif phase == "end" and self._route is not None and self._route["turn"] == turn_id:
@@ -108,6 +150,8 @@ class TaskBoard:
         route = None
         if self._route is not None:
             route = {key: self._route[key] for key in ("task", "steps", "statuses", "since")}
+            if self._route.get("goal"):
+                route["goal"] = dict(self._route["goal"])
         acting = [dict(item) for item in sorted(self._acting.values(), key=lambda item: item["since"])]
         return {"route": route, "acting": acting}
 
@@ -129,8 +173,9 @@ def _acting_line(item: Mapping[str, Any], now: float) -> Dict[str, Any]:
 
 def section(snapshot: Optional[Mapping[str, Any]], now: float) -> Optional[Dict[str, Any]]:
     """Раздел ``robot_tasks`` снимка хода ТАРС (ядро 0.7.82) из снимка доски: маршрут — тип, точки, сколько шагов
-    сделано, какая точка следующая (идёт), сколько секунд; действия в работе — тул, класс, сколько секунд; ничего —
-    ``{"idle": true}``. Снимка нет (лента Личности молчит) — ``None``: раздела нет, ТАРС скажет «данных нет»."""
+    сделано, какая точка следующая (идёт), сколько секунд, цель маршрута со счётом (если есть: «сколько продал?»);
+    действия в работе — тул, класс, сколько секунд; ничего — ``{"idle": true}``. Снимка нет (лента Личности молчит) —
+    ``None``: раздела нет, ТАРС скажет «данных нет»."""
     if not snapshot:
         return None
     out: Dict[str, Any] = {}
@@ -141,6 +186,8 @@ def section(snapshot: Optional[Mapping[str, Any]], now: float) -> Optional[Dict[
         out["route"] = {"task": route.get("task") or "", "steps": steps, "done": done,
                         "next": steps[done] if done < len(steps) else None,
                         "for_s": max(0, int(now - float(route.get("since") or now)))}
+        if route.get("goal"):
+            out["route"]["goal"] = dict(route["goal"])
     acting = [_acting_line(item, now) for item in snapshot.get("acting") or []]
     if acting:
         out["acting"] = acting
