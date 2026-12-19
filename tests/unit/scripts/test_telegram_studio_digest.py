@@ -122,7 +122,11 @@ def test_story_goes_through_the_same_pipeline_without_marking_a_draft_published(
     assert '--ledger "$LEDGER"' in script, "сюжет выбирается с учётом показанного"
     digest_call = script[script.index("feedstudio.cli digest"): script.index("else", script.index("feedstudio.cli digest"))]
     assert '--ledger "$LEDGER"' in digest_call and '"${MEDIA_ARGS[@]}"' in digest_call, "дайджест — на клипах, без повторов"
-    assert '"$code" = "3"' in script, "пустая неделя — слот без черновика, а не авария крона"
+    assert "|| code=$?" in digest_call
+    skip_at = script.index('if [ "$code" = "3" ]')
+    assert script.index('feedstudio.cli "${STORY_ARGS[@]}"') < skip_at < script.index("RENDER_ARGS="), (
+        "оба пустых выпуска пропускаются до рендера и без аварии крона"
+    )
     post_at = script.index('channel_studio.py" post')
     dry_run_at = script.index("STUDIO_DIGEST_DRY_RUN:-0")
     assert dry_run_at < post_at

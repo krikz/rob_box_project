@@ -97,26 +97,24 @@ MEDIA_ARGS=()
 if [ -n "$MEDIA_ROOT" ] && [ -d "$MEDIA_ROOT" ]; then
     MEDIA_ARGS=(--media "$MEDIA_ROOT")
 else
-    log "медиатеки нет ($MEDIA_ROOT) — сцены без клипов, со схемами"
+    log "медиатеки нет ($MEDIA_ROOT) — сцены по ленте без клипов"
 fi
+code=0
 if [ "$KIND" = "digest" ]; then
     # Дайджест: сцены сюжетов — на клипах медиатеки, где они есть; показанные клипы не повторяются (журнал).
     python3 -m feedstudio.cli digest --profile "$PROFILE" --since "$SINCE" --until "$UNTIL" \
-        --out "$OUT/board.json" --events "$EVENTS" --ledger "$LEDGER" "${MEDIA_ARGS[@]}" --write
+        --out "$OUT/board.json" --events "$EVENTS" --ledger "$LEDGER" "${MEDIA_ARGS[@]}" --write || code=$?
 else
     # Сюжет: сильнейший с учётом журнала показанного; клипы — из медиатеки (privacy ok, звук не берётся).
     STORY_ARGS=(story --profile "$PROFILE" --since "$SINCE" --until "$UNTIL" --out "$OUT/board.json" --events "$EVENTS"
         --ledger "$LEDGER" "${MEDIA_ARGS[@]}" --write)
-    set +e
-    python3 -m feedstudio.cli "${STORY_ARGS[@]}"
-    code=$?
-    set -e
-    if [ "$code" = "3" ]; then
-        log "в ленте нет сюжета с находками — слот без черновика"
-        exit 0
-    fi
-    [ "$code" = "0" ] || exit "$code"
+    python3 -m feedstudio.cli "${STORY_ARGS[@]}" || code=$?
 fi
+if [ "$code" = "3" ]; then
+    log "в окне нет данных для выпуска — слот без черновика"
+    exit 0
+fi
+[ "$code" = "0" ] || exit "$code"
 
 # 4. Музыка — треки, которые Шифу прислал студии (только его чат, docker/studio/run/media/inbox):
 #    движок чередует их по ключу ролика (неделя или день сюжета) и сам берёт самый громкий
