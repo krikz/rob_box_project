@@ -121,22 +121,29 @@ class TaskBoard:
     def _chain(self, turn_id: str, data: Dict[str, Any]) -> None:
         phase = data.get("phase")
         if phase == "plan":
-            steps = [_name(step) for step in list(data.get("steps") or [])[:STEPS_MAX]]
-            goal = _goal(data.get("goal"))
-            prev = self._route
-            if (goal is not None and "done" not in goal and turn_id in self._goal_turns and prev is not None
-                    and _same_goal(prev.get("goal"), goal)):
-                goal["done"] = prev["goal"].get("done", 0)  # ход «куда ещё» продолжает счёт прежнего маршрута
-            self._route = {"turn": turn_id, "task": _name(data.get("task")), "steps": steps, "statuses": [],
-                           "since": self._clock(), "goal": goal}
-        elif phase == "goal" and self._route is not None and self._route["turn"] == turn_id:
-            goal = _goal(data.get("goal"))
-            if goal is not None:
-                self._route["goal"] = goal
-        elif phase == "step" and self._route is not None and self._route["turn"] == turn_id:
-            self._route["statuses"].append(_name(data.get("status")))
-        elif phase == "end" and self._route is not None and self._route["turn"] == turn_id:
+            self._plan(turn_id, data)
+            return
+        route = self._route
+        if route is None or route["turn"] != turn_id:
+            return  # шаги и итог чужой вереницы маршрут не трогают
+        if phase == "goal":
+            route["goal"] = _goal(data.get("goal")) or route.get("goal")
+        elif phase == "step":
+            route["statuses"].append(_name(data.get("status")))
+        elif phase == "end":
             self._route = None
+
+    def _plan(self, turn_id: str, data: Dict[str, Any]) -> None:
+        """План вереницы — новый маршрут доски. План хода «куда ещё» несёт цель без счёта, а счёт продолжает прежний:
+        он — у маршрута, который этот план сменил (та же цель)."""
+        steps = [_name(step) for step in list(data.get("steps") or [])[:STEPS_MAX]]
+        goal = _goal(data.get("goal"))
+        prev = self._route
+        if goal is not None and "done" not in goal and turn_id in self._goal_turns and prev is not None:
+            if _same_goal(prev.get("goal"), goal):
+                goal["done"] = prev["goal"].get("done", 0)
+        self._route = {"turn": turn_id, "task": _name(data.get("task")), "steps": steps, "statuses": [],
+                       "since": self._clock(), "goal": goal}
 
     def _action(self, turn_id: str, data: Dict[str, Any]) -> None:
         key = (turn_id, _name(data.get("tool")))
