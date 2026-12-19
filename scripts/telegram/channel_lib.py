@@ -148,6 +148,7 @@ class Post:
     pending: list = field(
         default_factory=list
     )  # чего ещё не хватает (media_pending, extra_pending): блокирует публикацию
+    feed_studio: str = ""  # необязательная привязка ролика; для публикации не используется
 
     @property
     def name(self) -> str:
@@ -188,6 +189,7 @@ def parse_post(path: Path) -> Post:
         extra_media=meta.get("extra_media", ""),
         extra_message_ids=[int(x) for x in meta.get("extra_message_ids", "").replace(",", " ").split()],
         pending=[meta[k] for k in ("media_pending", "extra_pending") if meta.get(k)],
+        feed_studio=meta.get("feed_studio", ""),
     )
 
 

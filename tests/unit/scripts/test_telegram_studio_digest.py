@@ -115,7 +115,7 @@ def test_digest_and_story_are_scheduled_and_installed():
     assert "studio_digest.sh" in install and "studio_story.sh" in install
 
 
-def test_story_goes_through_the_same_pipeline_and_marks_the_ledger_only_after_delivery():
+def test_story_goes_through_the_same_pipeline_without_marking_a_draft_published():
     wrapper = (REPO / "scripts" / "telegram" / "studio_story.sh").read_text(encoding="utf-8")
     assert 'studio_digest.sh" story' in wrapper
     script = (REPO / "scripts" / "telegram" / "studio_digest.sh").read_text(encoding="utf-8")
@@ -124,8 +124,10 @@ def test_story_goes_through_the_same_pipeline_and_marks_the_ledger_only_after_de
     assert '--ledger "$LEDGER"' in digest_call and '"${MEDIA_ARGS[@]}"' in digest_call, "дайджест — на клипах, без повторов"
     assert '"$code" = "3"' in script, "пустая неделя — слот без черновика, а не авария крона"
     post_at = script.index('channel_studio.py" post')
-    ledger_at = script.index("feedstudio.cli ledger add")
     dry_run_at = script.index("STUDIO_DIGEST_DRY_RUN:-0")
-    assert dry_run_at < post_at < ledger_at, "в журнал — только то, что ушло Шифу; dry-run журнал не трогает"
+    assert dry_run_at < post_at
+    assert "feedstudio.cli ledger add" not in script
+    assert script.index("studio_feed_ledger.py") < script.index("feedstudio.cli digest")
+    assert 'mktemp -d "$PERIOD_DIR/run-XXXXXXXX"' in script
     config = json.loads((REPO / "docker" / "studio" / "feed-studio.json").read_text(encoding="utf-8"))
     assert config["media"].startswith("/") and config["ledger"].endswith(".json")

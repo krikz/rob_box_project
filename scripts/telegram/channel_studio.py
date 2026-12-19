@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Optional
 
 import channel_lib as lib
+import studio_feed_ledger as feed_ledger
 import studio_media as smedia
 import studio_state as st
 
@@ -486,8 +487,11 @@ def queue_post(post: dict, queue_dir: Path, now: Optional[datetime] = None) -> O
         "message_id:",
         f"hashtags: {' '.join(tags)}",
         "posted_at:",
-        "---",
     ]
+    manifest = feed_ledger.bound_manifest(post.get("feed_studio"), media)
+    if manifest:
+        head.append("feed_studio: " + json.dumps(manifest, ensure_ascii=False))
+    head.append("---")
     path.write_text("\n".join(head) + "\n" + body.strip() + "\n", encoding="utf-8")
     return path
 
@@ -1270,6 +1274,10 @@ def send_post(bot: StudioBot, post: dict, chat_id: int, out=print) -> int:
     message_id = (result.get("result") or {}).get("message_id")
     if message_id:
         post["message_id"] = message_id
+    if isinstance(message_id, int) and message_id > 0 and path is not None and chat_id == SHIFU_CHAT_ID:
+        manifest = feed_ledger.bound_manifest(post.get("feed_studio"), str(path))
+        if manifest:
+            post["feed_studio_delivered"] = {"at": st.now_iso(), "media": manifest["media"]}
     post["message_kind"] = kind
     post["active_at"] = time.time()  # «черновик трогали»: studio_intent.target выбирает свежий
     out(f"черновик {post_id} отправлен ({kind})")
@@ -1387,6 +1395,8 @@ POST_FIELDS = (
     "message_id",
     "message_kind",
     "active_at",
+    "feed_studio",
+    "feed_studio_delivered",
 )
 
 
