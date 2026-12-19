@@ -3,7 +3,9 @@
 Просьба ``vector3`` после пробы гида на стенде 19.12.2026: слепой разворот на 180° не знает, где гости. Контракт:
 
   1. люди - точки скана там, где на карте свободно (стены и мебель карты людьми не считаются), две ноги - один человек;
-  2. разворот - к середине группы, ``expected`` - к стольким ближайшим, люди со всех сторон - к ближнему;
+  2. люди - группами по направлению; разворот - к середине группы у следа робота (она шла следом), следа нет - к самой
+     большой; ``expected`` - к стольким ближайшим из группы, люди со всех сторон - к ближнему (стенд №92: у аудитории
+     101 среднее всех повернуло робота к трём студентам, а гость стоял позади);
   3. людей не видно (или нечем смотреть) - разворот на 180°, ``source=default``; уже смотрим на них - не поворачиваемся;
   4. ``turn=false`` - только счёт и где они, без поворота; поворот - действием ``spin``, как у ``move_direction``.
 """
@@ -74,10 +76,11 @@ def _cast(origin, angle, legs, boxes):
     return best
 
 
-def _scan(people=(), boxes=(), robot=ROBOT, beams=720):
+def _scan(people=(), boxes=(), robot=ROBOT, beams=720, yaw=0.0):
+    """Скан в кадре лидара робота курсом ``yaw``: луч ``a`` идёт в карте под углом ``a + yaw``."""
     legs = [leg for person in people for leg in _legs(*person)]
     increment = 2 * math.pi / beams
-    ranges = [_cast(robot, -math.pi + k * increment, legs, boxes) for k in range(beams)]
+    ranges = [_cast(robot, -math.pi + k * increment + yaw, legs, boxes) for k in range(beams)]
     return ap.Scan(frame_id="laser", angle_min=-math.pi, angle_increment=increment, range_min=0.1, range_max=12.0,
                    ranges=ranges)
 
@@ -147,6 +150,44 @@ def test_too_close_or_too_far_is_not_near():
     assert people == []  # 0,4 м - корпус робота, 5,5 м - уже не рядом
 
 
+#: Стенд №92 в комнате: двое гостей позади (шли следом), трое студентов справа впереди.
+GUESTS = [(4.4, 4.2), (3.7, 3.7)]
+STUDENTS = [(7.0, 2.9), (7.9, 2.6), (8.6, 3.0)]
+
+
+@pytest.mark.unit
+def test_people_split_into_groups_by_direction_across_the_back():
+    people = fg.people(_points(_scan(people=GUESTS + STUDENTS)), _grid(), ROBOT)
+    assert len(people) == 5
+    found = sorted(sorted(person.x for person in group) for group in fg.groups(people))
+    # Гости по обе стороны от 180° - одна группа через ±180°.
+    assert found == [pytest.approx([3.7, 4.4], abs=0.15), pytest.approx([7.0, 7.9, 8.6], abs=0.15)]
+
+
+@pytest.mark.unit
+def test_the_group_on_the_trail_wins_over_a_bigger_group_of_bystanders():
+    people = fg.people(_points(_scan(people=GUESTS + STUDENTS)), _grid(), ROBOT)
+    # След позади: робот приехал с -X, гости шли за ним.
+    turn = fg.facing(people, 0.0, trail=math.pi)
+    assert abs(turn) > math.radians(170)
+    assert sorted(person.x for person in fg.choose(people, math.pi)) == pytest.approx([3.7, 4.4], abs=0.15)
+    # Без следа - к самой большой группе: студенты справа.
+    assert math.radians(-50) < fg.facing(people, 0.0) < math.radians(-25)
+
+
+@pytest.mark.unit
+def test_nobody_by_the_trail_falls_back_to_the_biggest_group():
+    people = fg.people(_points(_scan(people=STUDENTS)), _grid(), ROBOT)
+    assert math.radians(-50) < fg.facing(people, 0.0, trail=math.pi) < math.radians(-25)
+
+
+@pytest.mark.unit
+def test_trail_point_is_where_the_robot_was_one_and_a_half_metres_ago():
+    way = [(0.1 * step, 0.0) for step in range(31)]  # проехал 3 м по +X
+    assert fg.trail_point(way, (3.0, 0.0)) == pytest.approx((1.5, 0.0))
+    assert fg.trail_point(way[:11], (1.0, 0.0)) is None  # отъехал на 1 м - следа ещё нет
+
+
 # ---------------------------------------------------------------- тул
 
 
@@ -202,12 +243,21 @@ class _Spin:
         return MCPToolResult(success=True, data={"behavior": "spin"})
 
 
-def _tool(tools, scan, grid, robot=ROBOT, yaw=0.0):
+class _Trail:
+    def __init__(self, relative):
+        self._relative = relative
+
+    def relative(self):
+        return self._relative
+
+
+def _tool(tools, scan, grid, robot=ROBOT, yaw=0.0, trail=None):
     tool = object.__new__(tools.face_group.FaceGroupTool)
     tool.node = MagicMock()
     tool._pose_source = lambda: mp.MapPose(status=mp.POSE_STATUS_OK, x=robot[0], y=robot[1], theta=yaw)
     tool._sensors = _Sensors(scan)
     tool._map = _Map(grid)
+    tool._trail = _Trail(trail)
     tool.behaviors = _Spin()
     tool.nav_cancel_client = None
     return tool
@@ -270,6 +320,51 @@ def test_map_message_becomes_a_grid(tools):
     grid = tools.face_group.grid_from_message(message)
     assert (grid.resolution, grid.origin_x, grid.origin_y, grid.width, grid.height) == (0.05, -1.0, 2.0, 3, 2)
     assert grid.value(-0.96, 2.01) == 0 and grid.value(-0.91, 2.01) == 100 and grid.value(5.0, 5.0) == -1
+
+
+@pytest.mark.unit
+def test_tool_turns_to_the_guests_that_followed_not_to_the_students(tools):
+    # Робот курсом на +Y (как у двери аудитории), след позади-слева: приехал с -X.
+    scan = _scan(people=GUESTS + STUDENTS, yaw=math.pi / 2)
+    tool = _tool(tools, scan, _grid(), yaw=math.pi / 2, trail=math.pi / 2)
+    res = tool.execute()
+    (yaw,) = tool.behaviors.calls
+    assert yaw == pytest.approx(math.pi / 2, abs=math.radians(12))  # к гостям на -X: налево на 90°
+    assert res.data["people"] == 5 and res.data["group"] == 2 and res.data["trail_deg"] == 90
+    assert sorted(res.data["group_deg"]) == [pytest.approx(83, abs=4), pytest.approx(98, abs=4)]
+    assert "налево" in res.message and "вижу 5, в группе 2" in res.message
+
+
+@pytest.mark.unit
+def test_tool_counts_the_group_without_turning(tools):
+    tool = _tool(tools, _scan(people=GUESTS + STUDENTS), _grid(), trail=math.pi)
+    res = tool.execute(turn=False, expected=2)
+    assert tool.behaviors.calls == [] and res.message == "Рядом вижу 5, в группе 2 из 2"
+
+
+def _odom(x, y, yaw=0.0, covariance=0.01):
+    position = types.SimpleNamespace(x=x, y=y, z=0.0)
+    orientation = types.SimpleNamespace(x=0.0, y=0.0, z=math.sin(yaw / 2), w=math.cos(yaw / 2))
+    return types.SimpleNamespace(
+        pose=types.SimpleNamespace(
+            covariance=[covariance] + [0.0] * 35, pose=types.SimpleNamespace(position=position, orientation=orientation)
+        )
+    )
+
+
+@pytest.mark.unit
+def test_odom_trail_points_back_the_way_the_robot_came(tools):
+    trail = tools.face_group.OdomTrail()
+    assert trail.relative() is None
+    for step in range(31):
+        trail.on_odom(_odom(0.1 * step, 0.0))  # проехал 3 м по +X
+    assert trail.relative() == pytest.approx(math.pi, abs=0.01)  # след позади
+    trail.on_odom(_odom(3.0, 0.0, yaw=math.pi / 2))  # развернулся налево на месте
+    assert trail.relative() == pytest.approx(math.pi / 2, abs=0.01)  # след теперь слева
+    trail.on_odom(_odom(0.0, 0.0, covariance=9999.0))  # кадр без лидарной привязки не пишется
+    assert trail.relative() == pytest.approx(math.pi / 2, abs=0.01)
+    trail.on_odom(_odom(9.0, 0.0))  # скачок одометрии - след заново
+    assert trail.relative() is None
 
 
 @pytest.mark.unit
