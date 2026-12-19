@@ -158,6 +158,50 @@ def test_chain_plan_step_end() -> None:
     assert "отброшено" in note
 
 
+def test_chain_route_goal_and_handover() -> None:
+    """Цель маршрута (#6270, ядро 0.7.163–0.7.165): ``goal`` объектом своих полей у плана, счёта и итога, ``handed``
+    у итога вереницы, что отдала цель ходу «куда ещё»; статусы шага ``goal_met``/``goal_more`` — коды."""
+    goal = {"kind": "sell", "target": 3, "item": "газета"}
+    plan, note = _parse(
+        kind="chain", data={"phase": "plan", "task": "route", "steps": ["столовая", "холл"], "goal": goal}
+    )
+    assert note is None
+    assert plan["data"]["goal"] == goal
+    count, note = _parse(kind="chain", data={"phase": "goal", "goal": {**goal, "done": 2, "secret": "x"}})
+    assert note is None
+    assert count["data"] == {"phase": "goal", "goal": {**goal, "done": 2}}, "лишние поля цели не идут"
+    met, note = _parse(kind="chain", data={"phase": "step", "n": 2, "place": "холл", "status": "goal_met"})
+    assert note is None and met["data"]["status"] == "goal_met"
+    end, note = _parse(
+        kind="chain",
+        data={"phase": "end", "statuses": ["done"], "stopped": False, "timed_out": False, "handed": True,
+              "goal": {**goal, "done": 1, "item": None}},
+    )
+    assert note is None
+    assert end["data"]["handed"] is True
+    assert end["data"]["goal"] == {"kind": "sell", "target": 3, "done": 1}, "пустой предмет — просто без поля"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "продай три",
+        {"target": 3},
+        {"kind": "sell"},
+        {"kind": "sell", "target": 0},
+        {"kind": "sell", "target": True},
+        {"kind": "Продажа", "target": 3},
+        {"kind": "sell", "target": 3, "done": -1},
+        {"kind": "sell", "target": 3, "item": "строка\nвторая"},
+        {"kind": "sell", "target": 3, "item": "г" * 61},
+    ],
+)
+def test_broken_goal_is_dropped_whole(bad) -> None:
+    event, note = _parse(kind="chain", data={"phase": "goal", "goal": bad})
+    assert event["data"] == {"phase": "goal"}
+    assert "отброшено" in note
+
+
 def test_turn_summary_keeps_provider_and_reason_code() -> None:
     event, note = _parse(kind="turn", data={"llm_provider": "deepseek", "reason": "no_answer", "status": "failed"})
     assert note is None
@@ -327,6 +371,53 @@ def test_contract_with_robot_feed() -> None:
             "personality",
             "Объехал.",
             {"phase": "end", "statuses": ["done", "done"], "stopped": False, "timed_out": False},
+        ),
+        (
+            "chain",
+            "t1",
+            "personality",
+            "Пошёл продавать газеты.",
+            {
+                "phase": "plan",
+                "task": "route",
+                "steps": ["столовая", "холл"],
+                "goal": {"kind": "sell", "target": 3, "item": "газета"},
+            },
+        ),
+        (
+            "chain",
+            "t1",
+            "personality",
+            "",
+            {"phase": "goal", "goal": {"kind": "sell", "target": 3, "item": "газета", "done": 1}},
+        ),
+        (
+            "chain",
+            "t1",
+            "personality",
+            "",
+            {"phase": "step", "n": 2, "tool": "navigate_to_waypoint", "place": "холл", "status": "goal_more"},
+        ),
+        (
+            "chain",
+            "t1",
+            "personality",
+            "",
+            {
+                "phase": "end",
+                "statuses": ["done"],
+                "stopped": False,
+                "timed_out": False,
+                "handed": True,
+                "goal": {"kind": "sell", "target": 3, "item": "газета", "done": 1},
+            },
+        ),
+        (
+            "user",
+            "g1",
+            "personality",
+            "[цель маршрута не выполнена: продать 3 (газета), сделано 1. Уже был: столовая.]",
+            {"source": "goal"},
         ),
         ("heard", "", "personality", "чай будешь?", {"reason": "no_wake"}),
     ]

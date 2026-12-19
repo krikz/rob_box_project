@@ -64,7 +64,9 @@ const BODY_FONT = 26;
 const BODY_LINE = 32;
 const NOTE_FONT = 23;
 const LIST_FONT = 25;
-const LIST_LINE = 32;
+// Шесть строк в нижних списках: «ЗАДАЧИ» — заголовок, строка цели маршрута и четыре шага (окно `mind_feed`). При 32
+// влезало пять — последний шаг («холл») срезался (отрисовка шлема 19.12.2026).
+const LIST_LINE = 30;
 const SUMMARY_FONT = 26;
 const INNER = 12;
 const HIGHLIGHT_PX = 5;
