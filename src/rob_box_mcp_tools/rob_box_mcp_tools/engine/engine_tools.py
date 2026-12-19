@@ -54,7 +54,7 @@ from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from rob_box_music.request_slots import RequestSlots
 from rob_box_music.source import (CACHE, COVER_AND_VOCAL, GEN_KINDS, GENERATE, SYNTH, Route, SourceAsk, ask_engine,
                                   blank_engine, cache_text, cover_and_vocal_text, decline_text, engine_route,
-                                  gen_kind, route_note, settle_engine, source_ask)
+                                  engine_words, gen_kind, route_note, settle_engine, source_ask)
 from rob_box_music.works import RTTTL, SCORE, key_slot
 
 from .brief import split_brief, unsupported, unsupported_note
@@ -116,6 +116,9 @@ SOURCE_DECLINED = "music_source"
 #: ``generate_music``: что просили (``kind`` — ``source.GEN_KINDS``, одна таблица видов) и в каком жанре (``style``,
 #: ключи ``knowledge.GEN_STYLES``).
 GEN_STYLE_CHOICES = ("", *kn.GEN_STYLES)
+#: Предлог перед словом движка в названии пьесы: «к Элизе **на** синтезаторе», «**на** Ренардо» — уходит вместе с ним
+#: (:func:`title_without_engine`); «на синте» ``source.engine_words`` уже отдаёт с предлогом.
+ENGINE_PREPOSITIONS = ("на",)
 
 
 def set_refusal(heard_text: Optional[str], running: bool) -> Optional[Dict[str, Any]]:
@@ -135,6 +138,23 @@ def lead_for(*texts: Optional[str]) -> Optional[LeadChoice]:
     from rob_box_voice.core.media_command_grammar import instrument_in
 
     return next((lead_choice(key) for key in map(instrument_in, filter(None, texts)) if key), None)
+
+
+def title_without_engine(title: str) -> str:
+    """Название пьесы без слов движка (#3609): «к элизе на синтезаторе» → «к элизе». Движок — путь заказа, а не слово
+    названия (``source.engine_words``: «на синтезаторе», «на синте», «синтезатором», «на Ренардо», «вживую»; решение
+    Шифу 27.10, #4090 D). В названии оно — непонятое слово, и разбор слотов ждёт LLM до ``REQUEST_SLOTS_WAIT_MS``
+    (замер 11.12: «сыграй к Элизе на синтезаторе» — 1,5 с на опоздавшую LLM, до звука 4,7 с). Предлог движка уходит
+    вместе с ним (:data:`ENGINE_PREPOSITIONS`); «не на синтезаторе» движок не называет — остаётся. Кроме слов движка
+    ничего нет («сыграй на синтезаторе») — название как было."""
+    out = title or ""
+    for _key, start, end in reversed(engine_words(out)):
+        head, tail = out[:start].rstrip(), out[end:].lstrip()
+        last = head.split()[-1:]
+        if last and last[0].lower() in ENGINE_PREPOSITIONS:
+            head = head[: -len(last[0])].rstrip()
+        out = f"{head} {tail}"
+    return " ".join(out.split()) or title
 
 
 def club_theme(text: str) -> str:
@@ -1050,7 +1070,8 @@ class RequestMusicTool(MCPTool):
         """Мелодия по названию: песня v2 (одна пьеса, один проход формы) — собрана, не запущена.
 
         Название берёт грамматика заказа по имени («поставь калинку» → «калинку»); не разобрала — слова целиком.
-        Тональность («ре минор») — слот, не слова поиска (:func:`works.key_slot`). Кандидаты — ``engine.piece``;
+        Тональность («ре минор») — слот, не слова поиска (:func:`works.key_slot`); слова движка («на синтезаторе») —
+        путь, не слова названия (:func:`title_without_engine`, #3609). Кандидаты — ``engine.piece``;
         ``not_found`` — только когда кандидатов нет вовсе (ADR-0157 R5). ``more`` («продолжай играть Вагнера», #3599) —
         только то, чего недавно не играло; всё сыграно — ``no_more`` с фразой кода, не повтор и не подмена.
         """
@@ -1058,7 +1079,7 @@ class RequestMusicTool(MCPTool):
 
         command = parse_media_command(text)
         query = command.name if command.intent is MediaIntent.PLAY_NAMED else text
-        work, key = key_slot(query)
+        work, key = key_slot(title_without_engine(query))  # «на синтезаторе» — путь, не слово названия (#3609)
         slots, slot_lead = self._request_slots(text, work, command, lead)
         if slots.doubt:  # непонятых слов больше понятых, на слух не нашлось (#4016): не играть по обрывку «хилл»
             return _doubt_refusal(slots.doubt)
