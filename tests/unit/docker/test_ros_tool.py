@@ -51,6 +51,9 @@ def _run(tmp_path: Path, *arguments: str, session: str | None = "ready", **extra
         # Запас памяти (#5743) скрипт читает из cgroup. Каталога нет — проверки нет: тесты не зависят от лимита
         # памяти машины, на которой идут. Тесты проверки запаса подставляют свой каталог.
         "ROS_TOOL_CGROUP_ROOT": (tmp_path / "нет-cgroup").as_posix(),
+        # Окружение ROS скрипт подключает из /opt/ros и /ws/install. Каталога нет — подключать нечего: тесты не
+        # зависят от того, стоит ли ROS на машине, на которой идут. Тесты окружения подставляют свой каталог.
+        "ROS_TOOL_SETUP_ROOT": (tmp_path / "нет-ros").as_posix(),
     }
     if session == "ready":
         config = tmp_path / "session.json5"
@@ -253,6 +256,86 @@ def test_old_rmw_zenoh_is_reported_and_the_command_still_runs(tmp_path: Path) ->
     library.write_bytes(b"\x7fELF ZENOH_SESSION_CONFIG_URI ZENOH_CONFIG_OVERRIDE")
     res = _run(tmp_path, "echo", "ok", ROS_TOOL_RMW_LIBRARY=library.as_posix())
     assert res.returncode == 0
+    assert res.stderr == ""
+
+
+def _ros_image(tmp_path: Path, distro: str) -> tuple[dict[str, str], Path]:
+    """Подставные setup.bash образа: как настоящие, дописывают свой префикс в AMENT_PREFIX_PATH. След — в журнале."""
+    root = tmp_path / "образ"
+    journal = tmp_path / "подключено.log"
+    files = ((f"opt/ros/{distro}/setup.bash", f"/opt/ros/{distro}"), ("ws/install/setup.bash", "/ws/install"))
+    for relative, prefix in files:
+        setup = root / relative
+        setup.parent.mkdir(parents=True)
+        setup.write_text(
+            f'echo "{prefix}" >> "{journal.as_posix()}"\n'
+            f'export AMENT_PREFIX_PATH="{prefix}${{AMENT_PREFIX_PATH:+:$AMENT_PREFIX_PATH}}"\n',
+            encoding="utf-8",
+        )
+    return {"ROS_TOOL_SETUP_ROOT": root.as_posix()}, journal
+
+
+def _cli_wrapper_in_path(tmp_path: Path) -> str:
+    """PATH образа Lyrical: обёртка ros2 в нём есть всегда (#6392), а без окружения ROS она не находит ros2cli."""
+    directory = tmp_path / "robbox-venv" / "bin"
+    directory.mkdir(parents=True)
+    wrapper = directory / "ros2"
+    wrapper.write_text(
+        "#!/bin/bash\n"
+        'case ":${AMENT_PREFIX_PATH:-}:" in\n'
+        '    *:/opt/ros/*) echo "ros2 $*"; exit 0 ;;\n'
+        "esac\n"
+        "echo \"ModuleNotFoundError: No module named 'ros2cli'\" >&2\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    return f"{directory.as_posix()}{os.pathsep}{os.environ.get('PATH', '')}"
+
+
+@needs_bash
+@linux_only
+def test_ros_environment_is_sourced_when_the_cli_wrapper_is_already_in_path(tmp_path: Path) -> None:
+    """Образ Lyrical, `docker exec <контейнер> /ros_scripts/ros_tool.sh ros2 topic list`: окружение подключает скрипт.
+
+    Признаком «окружение есть» раньше служил `ros2` в PATH. В образах на базах с #6392 он там всегда, окружение
+    не подключалось, и проба деплоя получала `ModuleNotFoundError: No module named 'ros2cli'` (19.12.2026).
+    """
+    image, journal = _ros_image(tmp_path, "lyrical")
+    res = _run(tmp_path, "ros2", "topic", "list", "--no-daemon", PATH=_cli_wrapper_in_path(tmp_path), **image)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == "ros2 topic list --no-daemon\n"
+    assert res.stderr == ""
+    assert journal.read_text(encoding="utf-8").split() == ["/opt/ros/lyrical", "/ws/install"]
+
+
+@needs_bash
+@pytest.mark.parametrize("distro,variables", [("lyrical", {}), ("humble", {"ROS_DISTRO": "humble"})])
+def test_ros_environment_is_sourced_for_the_distro_of_the_image(distro: str, variables: dict, tmp_path: Path) -> None:
+    """Дистрибутив — из ROS_DISTRO образа; переменной нет — lyrical. Рабочее пространство подключается вторым."""
+    image, journal = _ros_image(tmp_path, distro)
+    res = _run(tmp_path, *_print_variable("AMENT_PREFIX_PATH"), **image, **variables)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == f"/ws/install:/opt/ros/{distro}"
+    assert journal.read_text(encoding="utf-8").split() == [f"/opt/ros/{distro}", "/ws/install"]
+
+
+@needs_bash
+def test_ros_environment_of_the_caller_is_left_as_is(tmp_path: Path) -> None:
+    """Вызывающий уже подключил окружение (скрипт службы, `bash -c 'source …; ros_tool.sh …'`): второй раз не надо."""
+    image, journal = _ros_image(tmp_path, "lyrical")
+    sourced = "/ws/install:/opt/ros/lyrical"
+    res = _run(tmp_path, *_print_variable("AMENT_PREFIX_PATH"), AMENT_PREFIX_PATH=sourced, **image)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == sourced
+    assert not journal.exists()
+
+
+@needs_bash
+def test_image_without_ros_setup_files_still_runs_the_command(tmp_path: Path) -> None:
+    res = _run(tmp_path, *_print_variable("AMENT_PREFIX_PATH"))
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == ""
     assert res.stderr == ""
 
 
