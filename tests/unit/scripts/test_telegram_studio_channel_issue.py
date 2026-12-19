@@ -78,7 +78,8 @@ class Bot:
 
     def send_media(self, chat_id, path, caption="", keyboard=None, above=False):
         self.media.append({"chat_id": chat_id, "path": Path(path), "caption": caption, "keyboard": keyboard})
-        return {"ok": self.send_ok, "result": {"message_id": 500 + len(self.media)}, "description": "Bad Gateway"}
+        shown = {"width": 1080, "height": 1920, "duration": 22}
+        return {"ok": self.send_ok, "result": {"message_id": 500 + len(self.media), "video": shown}, "description": "Bad Gateway"}
 
     def send_message(self, chat_id, text, keyboard=None, parse_mode="HTML", reply_to=None):
         self.said.append(text)
@@ -174,6 +175,9 @@ def test_draft_goes_to_the_owner_with_channel_buttons_and_a_delivered_ledger_ent
     assert record["status"] == "proposed" and record["channel"] == "ski" and record["message_id"] == 501
     assert state["posts"] == {"p1": {"status": "proposed", "body_html": "РОББОКС"}}, "черновики РОББОКСа не тронуты"
     assert engine.ledger() == ["delivered"]
+    log = []
+    issue.run_issue(Bot(), CFG, ski, tmp_path / "other-state.json", 42, now=NOW, run=Engine(), out=log.append)
+    assert log[-1] == "[studio-issue] Telegram принял ролик: 1080×1920, 22 с", "как Telegram принял ролик — в журнале"
     # вторая сборка в ту же неделю — новый номер попытки, прежний черновик остаётся
     assert issue.run_issue(bot, CFG, ski, state_path, 42, now=NOW, run=Engine(), **QUIET) == "ski-2026W51-2"
 
@@ -225,14 +229,17 @@ def test_publish_button_sends_the_reel_to_the_channel_once_and_marks_it_publishe
 def test_refused_publication_keeps_the_draft_and_explains_the_missing_rights(ski, tmp_path):
     state_path, bot, engine, issue_id = _proposed(ski, tmp_path)
     refusal = {"ok": False, "message_id": None, "description": "Forbidden: bot is not a member of the channel chat"}
-    channel = Channel(refusal, {"ok": True, "message_id": 77, "description": ""})
-    common = {"transport": channel, "cfg": CFG, "run": engine, **QUIET}
+    squashed = {"ok": True, "message_id": 77, "description": "", "video": {"width": 320, "height": 320, "duration": 0}}
+    channel = Channel(refusal, squashed)
+    log = []
+    common = {"transport": channel, "cfg": CFG, "run": engine, "out": log.append}
     assert not issue.button_job(bot, state_path, issue_id, "publish", 42, 501, **common)
     assert st.load_state(state_path)["issues"][issue_id]["status"] == "proposed", "черновик остаётся, кнопка рабочая"
     assert "не администратор" in bot.said[-1] and "@SkiSchool" in bot.said[-1] and "нажми кнопку ещё раз" in bot.said[-1]
     assert engine.ledger() == ["delivered"] and not bot.captions
     assert issue.button_job(bot, state_path, issue_id, "publish", 42, 501, **common)
     assert st.load_state(state_path)["issues"][issue_id]["published_message_id"] == 77
+    assert log[-1].startswith("[studio-issue] ВНИМАНИЕ: Telegram показывает ролик как 320×320, 0 с"), log
 
 
 def test_interrupted_publication_asks_the_owner_to_check_the_channel_before_a_second_try(ski, tmp_path):
