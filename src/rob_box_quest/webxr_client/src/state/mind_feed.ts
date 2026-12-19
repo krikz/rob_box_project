@@ -761,12 +761,14 @@ export class MindFeed {
       chain.timedOut = data.timed_out === true;
       chain.handed = data.handed === true;
       chain.asking = null;
-      // Итоги ядра — по шагам, что ехали: остановки, куда робот не поехал из-за цели (`goal_met`, дорога обратно
-      // `goal_more`), в них не стоят — итог ложится на следующий шаг после такой остановки.
+      // Ядро 0.7.163–0.7.176 клало в итоги только шаги, что ехали: остановки, куда робот не поехал из-за цели
+      // (`goal_met`, дорога обратно `goal_more`), в них не стоят — итог ложится на следующий шаг после такой остановки.
+      // С 0.7.177 (rob_box_dialog_core#215) итоги — по порядку плана, `goal_met` на своих местах: такие — по номерам.
       const statuses = Array.isArray(data.statuses) ? data.statuses : [];
+      const inPlace = statuses.length >= chain.steps.length || statuses.some((s) => isText(s) && GOAL_STEP_STATUSES.has(s));
       let index = 0;
       for (const status of statuses) {
-        while (GOAL_STEP_STATUSES.has(chain.results[index] ?? "")) index += 1;
+        while (!inPlace && GOAL_STEP_STATUSES.has(chain.results[index] ?? "")) index += 1;
         if (isText(status)) {
           padChain(chain, index + 1);
           chain.results[index] = status;
