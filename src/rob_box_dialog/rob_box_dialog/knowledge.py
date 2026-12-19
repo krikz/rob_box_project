@@ -2374,6 +2374,14 @@ MAP_TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
         "timeout": MAP_TIMEOUT_KEY,
     }),
 })
+#: Отказ поворота или шага ``move_direction``, прерванного препятствием: тул кладёт в данные ``blocked=true``
+#: (rob_box_project#6294, ``nav_behaviors._blocked``: прерван задолго до срока), направление - аргумент вызова поверх
+#: данных. Фраза - что помешало, а не «Не доехал: навигация прервалась.» класса (стенд 19.12.2026 09:10:12Z: разворот
+#: к гостям у двери, «Collision Ahead - Exiting Spin» через 1 с). Без ``blocked`` - ключ класса ``motion.rejected.*``.
+MOTION_BLOCKED = ByData(("blocked", "direction"), {
+    (True, "налево"): "motion.blocked_turn", (True, "направо"): "motion.blocked_turn",
+    (True, "вперёд"): "motion.blocked_ahead", (True, "назад"): "motion.blocked_behind",
+})
 #: Ключи фраз, особые для тула (поверх ключа класса): «Запомнил: …» строится по событию saved владельца памяти.
 TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     **MAP_TOOL_PHRASES,
@@ -2397,14 +2405,16 @@ TOOL_PHRASES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
     # стоп (#3789): «Останавливаюсь.» / «Я и так стою.» по виду отмены, а не «Приехал.» класса
     STOP_TOOL: STOP_TOOL_PHRASES,
     # поворот на месте (rob_box_project#6137): «Повернулся.» по данным исхода (``kind=turn``, тул #6138), а не
-    # «Приехал.» класса; езда вперёд-назад и отказы - ключи класса, как раньше
-    MOVE_DIRECTION_TOOL: MappingProxyType({"done": ByData(("kind",), {("turn",): "motion.turned"})}),
+    # «Приехал.» класса; езда вперёд-назад - ключи класса, как раньше; отказ из-за препятствия - :data:`MOTION_BLOCKED`
+    MOVE_DIRECTION_TOOL: MappingProxyType({"done": ByData(("kind",), {("turn",): "motion.turned"}),
+                                           "rejected": MOTION_BLOCKED}),
     # разворот к людям рядом (rob_box_project#6270): «Повернулся к вам.» / «Развернулся: людей рядом не вижу.» по
     # источнику направления; без поворота (``turn=false``) - счёт: «Рядом вижу людей: 2.»; отказ - о повороте, а не
     # «Не доехал: …» класса
     FACE_GROUP_TOOL: MappingProxyType({"done": ByData(("kind", "source"), {
         ("turn", "lidar"): "face_group.turned", ("turn", "default"): "face_group.turned_blind",
-    }, "face_group.counted"), "rejected": "face_group.failed"}),
+    }, "face_group.counted"), "rejected": ByData(("blocked",), {(True,): "face_group.blocked"},
+                                                  "face_group.failed")}),
     "memory_save": MappingProxyType({"done": "memory.saved"}),
     # имя лицу (#4469): «Готово: лицо fff371fe теперь Кирилл.» - шаблон по данным владельца лиц (``id``, ``stored_name`` -
     # имя, прочитанное из базы после записи, ``previous_name``), а не слова модели

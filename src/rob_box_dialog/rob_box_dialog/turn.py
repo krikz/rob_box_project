@@ -2588,7 +2588,8 @@ def start_chain(engine: "TurnEngine", turn: _Turn, cmd: Command, actions: Sequen
         engine._log.info(f"{LOG_MARK} вереница с целью: {chain_run.goal.kind} {chain_run.goal.target}"
                          f"{f' ({chain_run.goal.item})' if chain_run.goal.item else ''}, {goal_count(chain_run)}"
                          f" turn={turn.turn_id}")
-    open_plan(engine, chain_run, chain, ChainPlan(text, cmd.voice, cmd.expression.emotion, chain_run.goal))
+    done = chain_run.done if chain_run.goal is not None else None
+    open_plan(engine, chain_run, chain, ChainPlan(text, cmd.voice, cmd.expression.emotion, chain_run.goal, done))
     task = asyncio.ensure_future(run_chain(engine, chain_run, chain, snap))
     engine.chains[task] = chain_run
     task.add_done_callback(lambda done: chain_over(engine, done))
@@ -2622,7 +2623,8 @@ def holds_plan(turn: _Turn, chain: "action_chain.Chain") -> bool:
 def voice_plan(engine: "TurnEngine", turn: _Turn, chain: "action_chain.Chain", plan: "ChainPlan") -> None:
     """Фраза плана владельцу речи и событие ``plan`` вереницы (лента «что в голове у робота»)."""
     engine._say(turn, plan.text, plan.voice, plan.emotion)
-    chain_event(engine, turn, "plan", plan.text, task=chain.task, steps=chain_steps(chain), **goal_data(plan.goal))
+    chain_event(engine, turn, "plan", plan.text, task=chain.task, steps=chain_steps(chain),
+                **goal_data(plan.goal, plan.done))
 
 
 def release_plan(engine: "TurnEngine", chain_run: "ChainRun", chain: "action_chain.Chain", refused: bool) -> None:
@@ -2637,7 +2639,8 @@ def release_plan(engine: "TurnEngine", chain_run: "ChainRun", chain: "action_cha
     engine._log.info(f"{LOG_MARK} вереница задания оператора: план {'не звучит' if unsaid else 'звучит'} после "
                      f"окна старта{' - первый шаг отказал' if refused else ''} turn={turn.turn_id}")
     if unsaid:
-        chain_event(engine, turn, "plan", "", task=chain.task, steps=chain_steps(chain), **goal_data(plan.goal))
+        chain_event(engine, turn, "plan", "", task=chain.task, steps=chain_steps(chain),
+                    **goal_data(plan.goal, plan.done))
         return
     voice_plan(engine, turn, chain, plan)
 
@@ -2839,8 +2842,18 @@ def hand_goal(engine: "TurnEngine", chain_run: "ChainRun", chain: "action_chain.
                     status=kn.GOAL_MORE_STEP)
     engine._log.info(f"{LOG_MARK} вереница отдала цель дальше ({goal_count(chain_run)}): "
                      f"{[(o.step.call.tool, o.status) for o in outcomes]} turn={turn.turn_id}")
-    chain_event(engine, turn, "end", "", statuses=[o.status for o in outcomes], stopped=False, timed_out=False,
+    chain_event(engine, turn, "end", "", statuses=end_statuses(chain_run, outcomes), stopped=False, timed_out=False,
                 handed=True, **goal_data(chain_run.goal, chain_run.done))
+
+
+def end_statuses(chain_run: "ChainRun", outcomes: Sequence["action_chain.StepOutcome"]) -> List[str]:
+    """Статусы шагов для события ``end`` в порядке плана: остановки, что вереница проехала мимо (цель выполнена,
+    ``ChainRun.met``), - ``knowledge.GOAL_MET_STEP`` на своих местах, а не выпадают: номера итогов в ленте мостика
+    не съезжают на следующий шаг (rob_box_project#6270, vector4 19.12.2026 09:41Z). Исходы шагов - в порядке плана
+    без проеханных мимо, пропущенные (``skipped``) в них есть."""
+    rest = iter([o.status for o in outcomes])
+    total = len(outcomes) + len(chain_run.met)
+    return [kn.GOAL_MET_STEP if k in chain_run.met else next(rest) for k in range(total)]
 
 
 @dataclass(frozen=True)
@@ -2852,6 +2865,9 @@ class ChainPlan:
     emotion: Optional[str] = None
     #: Цель маршрута (``Command.goal``, rob_box_project#6270) - в событие ``plan`` ленты.
     goal: Optional[Goal] = None
+    #: Сколько по цели уже сделано к началу вереницы: у вереницы хода «куда ещё» - счёт прежней (:func:`goal_run`), у
+    #: новой цели - 0; цели нет - ``None``. Лента мостика берёт счёт из плана, а не ищет прежнюю вереницу (vector4).
+    done: Optional[int] = None
 
 
 @dataclass(eq=False)
@@ -2879,6 +2895,9 @@ class ChainRun:
     goal_round: int = 0
     #: Вереница отдала цель веренице хода «куда ещё» (:func:`goal_run`): сама кончается молча (:func:`hand_goal`).
     handed: bool = False
+    #: Номера шагов, что вереница проехала мимо - цель уже выполнена (:func:`passes_by`): в исходы шагов они не входят,
+    #: а в ``statuses`` события ``end`` встают на свои места (:func:`end_statuses`).
+    met: Tuple[int, ...] = ()
 
 
 def steer_chains(engine: "TurnEngine", kind: str, old: int, new: int) -> None:
@@ -2937,6 +2956,7 @@ async def run_chain(engine: "TurnEngine", chain_run: ChainRun, chain: action_cha
                              f"{action_chain.step_label(step.call) or step.call.tool} - мимо turn={turn.turn_id}")
             chain_event(engine, turn, "step", n=k + 1, tool=step.call.tool,
                         place=action_chain.step_label(step.call), status=kn.GOAL_MET_STEP)
+            chain_run.met += (k,)
             continue
         outcome = await chain_step(engine, chain_run, chain, k, snap)
         outcomes.append(outcome)
@@ -3192,7 +3212,7 @@ def close_chain(engine: "TurnEngine", chain_run: ChainRun, outcomes: Sequence[ac
     turn, now = chain_run.turn, engine.session.snapshot.epoch
     said = action_chain.summary(outcomes, stopped=chain_run.stop_epoch is not None, timed_out=timed_out)
     said = " ".join(part for part in (said, goal_result(chain_run)) if part)  # «Продано 4 из 5.» (#6270)
-    chain_event(engine, turn, "end", said, statuses=[o.status for o in outcomes],
+    chain_event(engine, turn, "end", said, statuses=end_statuses(chain_run, outcomes),
                 stopped=chain_run.stop_epoch is not None, timed_out=timed_out,
                 **goal_data(chain_run.goal, chain_run.done))
     if chain_run.stop_epoch == now:

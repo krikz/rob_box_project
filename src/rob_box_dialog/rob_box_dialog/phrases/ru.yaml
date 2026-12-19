@@ -311,6 +311,11 @@ motion.progress: ["Еду.", "Еду, секунду."]
 motion.done: ["Приехал."]
 # move_direction - поворот на месте (rob_box_project#6137, knowledge.TOOL_PHRASES): по данным исхода kind=turn
 motion.turned: ["Повернулся."]
+# поворот или шаг move_direction, прерванный препятствием (тул: blocked=true, rob_box_project#6294) - не «Не доехал:
+# навигация прервалась.» класса: стенд 19.12.2026 09:10:12Z, «Collision Ahead - Exiting Spin» через 1 с
+motion.blocked_turn: ["Не развернулся: тесно, в развороте препятствие."]
+motion.blocked_ahead: ["Не проехал: впереди препятствие."]
+motion.blocked_behind: ["Не отъехал: сзади препятствие."]
 # face_group - разворот к людям рядом (rob_box_project#6270, knowledge.TOOL_PHRASES): по источнику направления;
 # без поворота (turn=false) - счёт людей вокруг
 face_group.turned: ["Повернулся к вам."]
@@ -319,6 +324,7 @@ face_group.counted: ["Рядом вижу людей: {people}."]
 # отказ разворота (Nav2 прервал, руль занят, время вышло) - о повороте, а не «Не доехал: …» класса движения (стенд
 # 19.12.2026 09:10:13Z: «Не доехал: навигация прервалась.» после разворота к гостям)
 face_group.failed: ["Не получилось повернуться к людям."]
+face_group.blocked: ["Не повернулся к людям: тесно, в развороте препятствие."]
 motion.rejected: ["Не могу поехать."]
 motion.rejected.mapping_active: ["Идёт картографирование. Сначала скажи «заверши картографирование»."]
 motion.rejected.no_motors: ["Не могу поехать — моторы выключены."]
