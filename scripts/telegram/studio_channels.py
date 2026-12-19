@@ -11,6 +11,9 @@
     отдельными сообщениями, подпись есть только у первого;
   * «для роббокса» снимает цель; файл с подписью про РОББОКС или ответом на черновик и в окне другого
     канала остаётся файлом РОББОКСа;
+  * ответ на черновик выпуска другого канала относится к этому каналу: файл (трек, видео) идёт в его
+    медиатеку, слова записываются в ``requests.jsonl`` канала — сам бот такие просьбы пока не выполняет
+    и честно об этом говорит; так же записывается просьба или вопрос с приметой канала;
   * материал другого канала не ставится в черновик РОББОКСа и не попадает в его ящик и музыку.
 
 Нет реестра или примет в сообщении — студия ведёт себя как раньше.
@@ -105,6 +108,17 @@ def _target(channel_id: str, now: float, group: str = "", count: int = 0, notice
     return {"channel": channel_id, "at": now, "group": group, "count": count, "notice": notice}
 
 
+def issue_channel(state: dict, message: dict) -> str:
+    """Канал, на черновик выпуска которого отвечает сообщение (studio_channel_issue пишет их в state.issues)."""
+    replied = (message.get("reply_to_message") or {}).get("message_id")
+    if not replied:
+        return ""
+    for record in (state.get("issues") or {}).values():
+        if isinstance(record, dict) and record.get("message_id") == replied:
+            return str(record.get("channel") or "")
+    return ""
+
+
 def decide(state: dict, message: dict, media: Optional[dict], channels: Optional[list] = None,
            now: Optional[float] = None) -> Optional[dict]:
     """Решение по сообщению Шифу, если оно про другой канал; None — обычный маршрут РОББОКСа.
@@ -118,6 +132,7 @@ def decide(state: dict, message: dict, media: Optional[dict], channels: Optional
     group = str(message.get("media_group_id") or "")
     base = {"message_id": message.get("message_id"), "note": text}
     named = mentioned(channels, text)
+    replied = find(channels, issue_channel(state, message))  # ответ на черновик выпуска — про его канал
     stored = state.get(STATE_KEY) if isinstance(state.get(STATE_KEY), dict) else None
     live = bool(stored) and now - float(stored.get("at") or 0) <= TARGET_TTL
     if media is None:
@@ -132,9 +147,15 @@ def decide(state: dict, message: dict, media: Optional[dict], channels: Optional
         if stored and HOME_BACK_RE.search(text):
             state.pop(STATE_KEY, None)
             return dict(base, kind="channel_target", channel="", answer="Понял: файлы снова принимаю для РОББОКСа.")
+        asked = replied or (named if REQUEST_RE.search(text) else None)
+        if asked and text:
+            # просьба или вопрос про другой канал: модель-мост знает только черновики РОББОКСа и ответила бы не о том
+            return dict(base, kind="channel_request", channel=asked["id"])
         return None
     same_album = bool(group) and bool(stored) and stored.get("group") == group
-    if named is None:
+    if named is None and replied is not None:
+        channel = replied  # файл ответом на черновик выпуска: трек или видео для этого канала
+    elif named is None:
         if HOME_RE.search(text) or message.get("reply_to_message") or not (live or same_album):
             # подпись про РОББОКС, ответ на сообщение (черновик) или окна другого канала нет — файл РОББОКСа
             return None
@@ -150,8 +171,11 @@ def decide(state: dict, message: dict, media: Optional[dict], channels: Optional
         count=int(stored.get("count") or 0) if keep else 0,
         notice=stored.get("notice") if keep else None,
     )  # fmt: skip
-    caption = clip_caption(channel, text) if named else " ".join(text.split())[:320]
-    return dict(base, kind="channel_upload", channel=channel["id"], media=media, caption=caption)
+    # подписью клипа становится только явная форма «лыжи: что на записи»; попутные слова («вот ещё», «держи»)
+    # на экран не идут — они сохраняются рядом заметкой для того, кто собирает выпуск
+    caption = clip_caption(channel, text) if named else ""
+    return dict(base, kind="channel_upload", channel=channel["id"], media=media, caption=caption,
+                remark="" if caption else " ".join(text.split())[:320])
 
 
 def extension(media: dict) -> str:
@@ -169,8 +193,11 @@ def extension(media: dict) -> str:
     return ""
 
 
-def store(bot, channel: dict, media: dict, caption: str, message_id: int) -> tuple:
-    """Скачать файл в папку канала. Возвращает (путь или None, «received» / «duplicate» / причина отказа)."""
+def store(bot, channel: dict, media: dict, caption: str, message_id: int, remark: str = "") -> tuple:
+    """Скачать файл в папку канала. Возвращает (путь или None, «received» / «duplicate» / причина отказа).
+
+    `caption` — подпись клипа (файл-спутник `.txt`, её покажет ролик); `remark` — попутные слова Шифу о файле
+    (`.note.txt`, в ролик не идут)."""
     suffix = extension(media)
     if not suffix or not isinstance(message_id, int) or message_id <= 0 or not media.get("file_id"):
         return None, "такой файл для канала не беру: только фото, видео и музыка"
@@ -199,6 +226,8 @@ def store(bot, channel: dict, media: dict, caption: str, message_id: int) -> tup
     if caption and suffix not in AUDIO_EXT:
         # подпись клипа: её читает движок (файл-спутник с тем же именем)
         final.with_suffix(".txt").write_text(caption + "\n", encoding="utf-8")
+    elif remark:
+        final.with_name(stem + ".note.txt").write_text(remark + "\n", encoding="utf-8")
     return final, "received"
 
 
@@ -211,7 +240,38 @@ def notice_text(channel: dict, count: int, last: Path) -> str:
     )
 
 
-def job(bot, state_path: Path, chat_id: int, channel_id: str, media: dict, caption: str, message_id: int, out=print) -> bool:
+def request_job(bot, chat_id: int, channel_id: str, text: str, message_id: int, out=print) -> bool:
+    """Записать слова Шифу про другой канал и честно сказать, что сам бот их пока не выполняет."""
+    channel = find(load(), channel_id)
+    if channel is None:
+        bot.send_message(chat_id, f"Канала {channel_id} нет в реестре студии — просьбу не записал.", parse_mode=None)
+        return False
+    line = json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "message_id": message_id, "text": text[:2000]},
+                      ensure_ascii=False)  # fmt: skip
+    try:
+        with (channel["media"] / "requests.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError as exc:
+        out(f"[studio-channels] просьба не записана: {type(exc).__name__}")
+        bot.send_message(
+            chat_id, f"Не смог записать просьбу к каналу {channel['title']} — напиши её Визуалу напрямую.",
+            parse_mode=None, reply_to=message_id,
+        )  # fmt: skip
+        return False
+    bot.send_message(
+        chat_id,
+        f"Записал для канала {channel['title']}. Сам бот такие просьбы пока не выполняет — её разберёт Визуал "
+        "и пришлёт новый черновик. Кнопки под черновиком работают как обычно; файл (трек, видео) можно прислать "
+        "ответом на черновик.",
+        parse_mode=None,
+        reply_to=message_id,
+    )
+    out(f"[studio-channels] {channel_id}: записана просьба из сообщения {message_id}")
+    return True
+
+
+def job(bot, state_path: Path, chat_id: int, channel_id: str, media: dict, caption: str, message_id: int, out=print,
+        remark: str = "") -> bool:
     """Принять файл для канала и обновить одно сообщение-счётчик: альбом не засыпает чат ответами."""
     import studio_state as st
 
@@ -220,7 +280,7 @@ def job(bot, state_path: Path, chat_id: int, channel_id: str, media: dict, capti
         bot.send_message(chat_id, f"Канала {channel_id} нет в реестре студии — файл не принял.", parse_mode=None)
         return False
     try:
-        path, result = store(bot, channel, media, caption, message_id)
+        path, result = store(bot, channel, media, caption, message_id, remark)
     except OSError as exc:
         out(f"[studio-channels] не принял файл: {type(exc).__name__}")
         path, result = None, "не получилось сохранить файл на хосте студии"

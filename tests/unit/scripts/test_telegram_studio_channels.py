@@ -96,6 +96,18 @@ def test_a_captioned_file_for_another_channel_never_reaches_the_live_draft(regis
     assert messages.decide(draft_state(), 7, stranger) == {"kind": "skip"}
 
 
+def test_a_broken_route_falls_back_to_the_usual_path_instead_of_dropping_the_message(registry, monkeypatch, capsys):
+    def broken(*_args, **_kwargs):
+        raise KeyError("at")
+
+    monkeypatch.setattr(channels, "decide", broken)
+    state = draft_state()
+    assert messages.decide(state, 4, message(caption="лыжи: первый спуск"))["kind"] == "file", "файл не потерян"
+    assert messages.decide(state, 5, message(video=False, text="как дела?"))["kind"] == "talk"
+    assert state["offset"] == 6
+    assert "[studio-channels] маршрут не разобран" in capsys.readouterr().err
+
+
 def test_words_about_material_open_a_window_for_files_without_captions(registry):
     state = draft_state()
     known = channels.load()
@@ -105,10 +117,12 @@ def test_words_about_material_open_a_window_for_files_without_captions(registry)
         media = inbox.media_of(message(20 + index))
         decision = channels.decide(state, message(20 + index), media, known, NOW + 600 * (index + 1))
         assert decision["kind"] == "channel_upload" and decision["channel"] == "ski" and decision["caption"] == ""
-    # подпись без приметы внутри окна — подпись клипа этого канала
+    # попутные слова без приметы внутри окна — заметка к файлу, а не подпись на экране
     media = inbox.media_of(message(30))
-    described = channels.decide(state, message(30, caption="Первый раз на подъёмнике"), media, known, NOW + 1900)
-    assert described["caption"] == "Первый раз на подъёмнике"
+    described = channels.decide(state, message(30, caption="вот ещё, держи"), media, known, NOW + 1900)
+    assert described["channel"] == "ski" and described["caption"] == "" and described["remark"] == "вот ещё, держи"
+    explicit = channels.decide(state, message(34, caption="лыжи: Первый раз на подъёмнике"), inbox.media_of(message(34)), known, NOW + 1905)
+    assert explicit["caption"] == "Первый раз на подъёмнике" and explicit["remark"] == ""
     # файл с подписью про РОББОКС и в окне другого канала остаётся его файлом
     assert channels.decide(state, message(31, caption="для роббокса: стенд"), inbox.media_of(message(31)), known, NOW + 1950) is None
     # ответ файлом на черновик — тоже РОББОКС, а с приметой канала в подписи — канал
@@ -134,10 +148,15 @@ def test_album_items_follow_the_captioned_one_even_after_the_window(registry):
 
 def test_questions_and_requests_do_not_open_the_window_and_home_words_close_it(registry):
     known = channels.load()
-    for text in ("как там ролик про лыжи?", "сделай ролик для лыж покороче", "лыжи это здорово", "покажи видео для лыж"):
+    expected = {
+        "как там ролик про лыжи?": "channel_request", "сделай ролик для лыж покороче": "channel_request",
+        "покажи видео для лыж": "channel_request", "лыжи это здорово": None,
+    }
+    for text, kind in expected.items():
         state = {}
-        assert channels.decide(state, message(video=False, text=text), None, known, NOW) is None, text
-        assert channels.STATE_KEY not in state
+        decision = channels.decide(state, message(video=False, text=text), None, known, NOW)
+        assert (decision or {}).get("kind") == kind, text
+        assert channels.STATE_KEY not in state, "вопрос или просьба окно приёма не открывают"
     state = {}
     assert channels.decide(state, message(video=False, text="скину музыку для лыж"), None, known, NOW)["channel"] == "ski"
     closed = channels.decide(state, message(video=False, text="теперь файлы для роббокса"), None, known, NOW + 5)
@@ -145,6 +164,34 @@ def test_questions_and_requests_do_not_open_the_window_and_home_words_close_it(r
     assert channels.decide(state, message(60), inbox.media_of(message(60)), known, NOW + 10) is None
     # без открытого окна слова про РОББОКС — обычный разговор
     assert channels.decide({}, message(video=False, text="файлы для роббокса"), None, known, NOW) is None
+
+
+def test_reply_to_an_issue_draft_belongs_to_its_channel(registry, tmp_path):
+    known = channels.load()
+    state = dict(draft_state(), issues={"ski-2026W51-1": {"channel": "ski", "message_id": 321, "status": "proposed"}})
+    # слова ответом на черновик выпуска — просьба к каналу, а не разговор о черновиках РОББОКСа
+    words = message(110, video=False, text="сделай покороче", reply_to_message={"message_id": 321})
+    asked = messages.decide(state, 1, words)
+    assert asked["kind"] == "channel_request" and asked["channel"] == "ski" and asked["note"] == "сделай покороче"
+    assert state.get("messages") is None and state["posts"] == draft_state()["posts"]
+    # просьба и вопрос с приметой канала — туда же; фраза без просьбы остаётся обычным разговором
+    assert channels.decide(state, message(111, video=False, text="сделай ролик для лыж покороче"), None, known, NOW)["kind"] == "channel_request"
+    assert channels.decide(state, message(112, video=False, text="как там ролик про лыжи?"), None, known, NOW)["channel"] == "ski"
+    assert channels.decide(state, message(113, video=False, text="лыжи это здорово"), None, known, NOW) is None
+    # трек ответом на черновик выпуска идёт каналу без приметы и без окна; ответ на черновик РОББОКСа — нет
+    track = message(114, video=False, reply_to_message={"message_id": 321})
+    track["audio"] = {"file_id": "song", "file_size": 4096, "file_name": "song.mp3"}
+    routed = messages.decide(state, 2, track)
+    assert routed["kind"] == "channel_upload" and routed["channel"] == "ski" and routed["media"]["kind"] == "audio"
+    other = message(115, reply_to_message={"message_id": 5})
+    assert channels.decide(dict(state, intake_target=None), other, inbox.media_of(other), known, NOW + 5000) is None
+    # запись просьбы и честный ответ
+    bot = FakeBot()
+    assert channels.request_job(bot, cs.SHIFU_CHAT_ID, "ski", "сделай покороче", 110, out=lambda *_: None)
+    saved = [json.loads(line) for line in (registry / "requests.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert saved[0]["text"] == "сделай покороче" and saved[0]["message_id"] == 110 and saved[0]["at"].endswith("Z")
+    assert "Записал для канала @SkiSchool" in bot.sent[-1] and "пока не выполняет" in bot.sent[-1]
+    assert not channels.request_job(bot, cs.SHIFU_CHAT_ID, "нет-такого", "текст", 111, out=lambda *_: None)
 
 
 class FakeBot:
@@ -182,10 +229,13 @@ def test_store_puts_video_into_incoming_and_music_into_music(registry):
     assert status == "received" and song == registry / "music" / "telegram-71.mp3"
     assert not song.with_suffix(".txt").exists()
     photo = {"kind": "photo", "file_id": "p", "size": 100, "name": "", "mime": ""}
-    assert channels.store(bot, ski, photo, "", 72)[0] == registry / "incoming" / "telegram-72.jpg"
+    assert channels.store(bot, ski, photo, "", 72, remark="вот ещё, держи")[0] == registry / "incoming" / "telegram-72.jpg"
     assert sorted(item.name for item in (registry / "incoming").iterdir()) == [
-        "telegram-70.mp4", "telegram-70.txt", "telegram-72.jpg",
+        "telegram-70.mp4", "telegram-70.txt", "telegram-72.jpg", "telegram-72.note.txt",
     ], "временных папок загрузки не остаётся"
+    assert (registry / "incoming" / "telegram-72.note.txt").read_text(encoding="utf-8") == "вот ещё, держи\n"
+    assert not (registry / "incoming" / "telegram-72.txt").exists(), "заметка не становится подписью клипа"
+    assert channels.store(bot, ski, photo, "", 72) == (registry / "incoming" / "telegram-72.jpg", "duplicate"), "заметка не мешает узнать повтор"
 
 
 def test_store_refuses_what_it_cannot_take_and_says_why(registry):
