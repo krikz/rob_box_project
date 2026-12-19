@@ -452,6 +452,41 @@ docker compose -f docker/sim/compose.yaml logs -f gazebo | grep --line-buffered 
 их камерой и GPU-лидаром. Система симуляции не командует колёсами. При телепортации робота или
 наезде в тесном проходе исключить контакт нельзя. Обычный `route12` проверяй на штатном мире.
 
+#### Гости для гида (#6270)
+
+Флаг `--guests` (включает `--recess`) добавляет двух гостей: «рыжая в кардигане» и «рыжебородый в клетчатой», лица из
+свободных ячеек `people/faces.png` — у жителей этажа таких нет. Сетка гостей — весь этаж с тамбуром.
+
+```bash
+PYTHONPATH=src/rob_box_sim python3 -m rob_box_sim.stage_people --guests --new-year --ceiling-tags \
+  --world src/rob_box_sim/worlds/building.sdf \
+  --out src/rob_box_sim/worlds/local/new_year_guests/building_new_year_guests.sdf
+```
+
+Образ сима нужен с плагином гостей (`src/rob_box_sim/src/recess.*` с develop после #6274/#6276). Для стенда HIL
+`HIL_SIM_WORLD=local/new_year_guests/building_new_year_guests` и свой `HIL_SIM_IMAGE` (на katana — `rob_box_sim:hil-guests-*`).
+
+- Через 20 и 21 с после появления `rob_box` гости входят из тамбура и встают ждать в холле сбоку от входа, в 4,8 и
+  5,4 м от старта стенда, лицом к роботу.
+- Пойдут, когда робот подъедет к ним ближе 4 м, а потом отъедет на 0,4 м. Идут по его следу в 1,6 и 2,4 м: с 1,6 м
+  развернувшийся робот видит лицо.
+- Робота, едущего на них (развернулся у точки и выезжает), пропускают — отходят с его полосы вправо по ходу робота.
+- Пока робот стоит у точки кабинета, гость, чьё место на следу пришлось на дверной проём или в 0,8 м от него, встаёт
+  рядом вне проёма, в 1,6 м и дальше, в поле камеры: Nav2 не строит путь сквозь человека в двери.
+- Робот простоял у них 3 мин — экскурсия кончилась, гости остаются.
+
+Команды — тема Gazebo `/rob_box/guests`, всем гостям или одному по имени:
+
+```bash
+docker exec rob-box-hil-gazebo ign topic -t /rob_box/guests -m ignition.msgs.StringMsg -p 'data: "reset"'
+docker exec rob-box-hil-gazebo ign topic -t /rob_box/guests -m ignition.msgs.StringMsg -p 'data: "stay person_guest_2"'
+```
+
+`reset` — снова в тамбур, войдут через свою задержку; `enter` — войти сейчас; `wait` — снова ждать робота там, где
+стоят; `follow` — идти за роботом; `stay` — остаться (отставший). Переходы и команды — в журнале `[recess]`
+(`person_guest_1 waiting -> following …`). Правила движения — `src/rob_box_sim/src/recess.hpp` (`visit`, `gather`),
+проверка — `tests/unit/sim/guests.cpp`.
+
 ### 10.2 Что видит камера робота
 
 Передняя камера стоит на высоте 0,57 м и смотрит вверх на 15° (#5790). Половина кадра по высоте — 19,7°.
