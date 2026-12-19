@@ -11,7 +11,8 @@
 #
 # Что делает:
 #   fetch origin develop → сравнить с HEAD → если отстал: fast-forward
-#   (git merge --ff-only) → перезапуск studio-watch (только если код изменился).
+#   (git merge --ff-only) → перезапуск studio-watch (только если изменился код
+#   студии — пути STUDIO_CODE_PATHS, #6306).
 #
 # Чего НЕ делает и почему:
 #   * git stash — stash прячет несохранённую работу и потом требует ручного
@@ -44,6 +45,13 @@ RESTART_CMD="${STUDIO_SYNC_RESTART_CMD:-systemctl --user restart studio-watch.se
 STATE_DIR="${STUDIO_SYNC_STATE_DIR:-$STUDIO_REPO/docker/studio/run}"
 LOCK_FILE="${STUDIO_SYNC_LOCK_FILE:-/tmp/studio-sync.lock}"
 STATE_FILE="$STATE_DIR/studio_sync.json"
+
+# Что исполняет studio-watch в своём процессе. Рестарт нужен, только если
+# изменились эти пути (#6306): в develop ~90 влитых PR в сутки, и рестарт на
+# каждый коммит (85–133 в сутки на 15–18.12) рвал long-poll и убивал идущую
+# работу кнопки — сборку ролика, текст модели. scripts/hil/video — оттуда
+# studio_render.py грузит рисование кадров (pose_anim.py) в тот же процесс.
+STUDIO_CODE_PATHS=(scripts/telegram scripts/studio scripts/hil/video docker/studio assets/fonts)
 
 # --------------------------------------------------------------------------
 # Самозащита: скрипт обновляет репозиторий, в котором сам лежит.
@@ -185,26 +193,62 @@ if [ -n "$DIRTY" ]; then
     exit 2
 fi
 
+# Клон ушёл с линии ветки: HEAD не предок $REMOTE_REF (локальный коммит, ручной перевод клона на другую ветку).
+# Fast-forward так не пройдёт никогда, и untracked-файлы тут ни при чём. 09.12 клон вручную перевели на tip main,
+# и полтора часа журнал писал «конфликт с локальным untracked-файлом» (#5322) — причину называем как есть.
+# Клон не трогаем: вернуть его в линию ветки — решение человека (runbook channel-studio.md).
+if ! git merge-base --is-ancestor HEAD "$REMOTE_REF"; then
+    MERGE_BASE="$(git merge-base HEAD "$REMOTE_REF" 2>/dev/null || true)"
+    BASE_SHORT="${MERGE_BASE:0:9}"
+    log "fast-forward невозможен: клон ушёл с линии $SYNC_REMOTE/$SYNC_BRANCH — HEAD ${COMMIT_BEFORE:0:9} не её предок" \
+        "(общий предок: ${BASE_SHORT:-нет}); клон не трогаю, вернуть в линию ветки — вручную"
+    write_state "diverged" "$COMMIT_BEFORE" "$COMMIT_BEFORE" "$BEHIND_BEFORE" "$BEHIND_BEFORE" false \
+        "клон ушёл с линии $SYNC_BRANCH: HEAD ${COMMIT_BEFORE:0:9} не предок $REMOTE_REF, общий предок ${BASE_SHORT:-нет}"
+    exit 3
+fi
+
 # Fast-forward. Если develop принёс файл, который в клоне есть как
 # untracked, git сам откажется сливать (untracked-файл would be overwritten)
-# и НЕ удалит его — мы только честно пишем причину.
-if ! git merge --ff-only "$REMOTE_REF" 2>&1 | sed 's/^/[studio-sync] /'; then
-    log "fast-forward не удался: конфликт (например, develop принёс файл с тем же путём, что есть в клоне как untracked)"
-    write_state "merge-conflict" "$COMMIT_BEFORE" "$COMMIT_BEFORE" "$BEHIND_BEFORE" "$BEHIND_BEFORE" false \
-        "fast-forward не удался: конфликт с локальным untracked-файлом"
+# и НЕ удалит его — мы только честно пишем причину и имя файла.
+MERGE_OUT=""
+if ! MERGE_OUT="$(git merge --ff-only "$REMOTE_REF" 2>&1)"; then
+    if [ -n "$MERGE_OUT" ]; then
+        printf '%s\n' "$MERGE_OUT" | sed 's/^/[studio-sync] /'
+    fi
+    # git перечисляет мешающие файлы строками с табуляцией в начале.
+    BLOCKER="$(printf '%s\n' "$MERGE_OUT" | sed -n 's/^\t//p' | head -n 1)"
+    if [ -n "$BLOCKER" ]; then
+        REASON="fast-forward не удался: untracked-файл $BLOCKER — $SYNC_BRANCH принёс файл с тем же путём"
+    else
+        REASON="fast-forward не удался: причина — в выводе git в журнале"
+    fi
+    log "$REASON; клон не трогаю"
+    write_state "merge-conflict" "$COMMIT_BEFORE" "$COMMIT_BEFORE" "$BEHIND_BEFORE" "$BEHIND_BEFORE" false "$REASON"
     exit 3
+fi
+if [ -n "$MERGE_OUT" ]; then
+    printf '%s\n' "$MERGE_OUT" | sed 's/^/[studio-sync] /'
 fi
 
 COMMIT_AFTER="$(git rev-parse HEAD)"
 BEHIND_AFTER="$(git rev-list --count "HEAD..$REMOTE_REF")"
 log "обновлено: ${COMMIT_BEFORE:0:9} → ${COMMIT_AFTER:0:9}, отставание теперь $BEHIND_AFTER"
 
-# Перезапуск ТОЛЬКО если код реально изменился: сервис загружает модули
-# Python один раз на старте, а длиннополлер студии рвать каждые пять минут
-# без причины — тоже плохо.
+# Перезапуск ТОЛЬКО если изменился код студии: сервис загружает модули
+# Python один раз на старте, а длиннополлер студии рвать на каждый чужой
+# коммит без причины нельзя — рвётся и идущая работа кнопки (#6306).
+# Список файлов берём целиком и режем sed, а не head: head под pipefail
+# уронил бы скрипт по SIGPIPE на длинном списке.
 RESTARTED=false
+STUDIO_CHANGED=""
 if [ "$COMMIT_AFTER" != "$COMMIT_BEFORE" ]; then
-    log "код изменился — перезапускаю studio-watch"
+    STUDIO_CHANGED="$(git diff --name-only "$COMMIT_BEFORE" "$COMMIT_AFTER" -- "${STUDIO_CODE_PATHS[@]}")"
+fi
+if [ -z "$STUDIO_CHANGED" ]; then
+    log "код студии не изменился (${STUDIO_CODE_PATHS[*]}) — studio-watch не перезапускаю"
+else
+    log "код студии изменился — перезапускаю studio-watch:"
+    printf '%s\n' "$STUDIO_CHANGED" | sed -n '1,20p' | sed 's/^/[studio-sync]   /'
     if bash -c "$RESTART_CMD" >/dev/null 2>&1; then
         RESTARTED=true
         log "studio-watch перезапущен"

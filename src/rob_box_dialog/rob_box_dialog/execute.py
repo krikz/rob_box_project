@@ -144,6 +144,46 @@ def wait_s(tool: str, cls: str, promise: bool = False) -> float:
     return float(kn.LONG_QUERY_TOOLS.get(tool, deadline_s(cls)))
 
 
+def end_wait_s(cls: str, args: Mapping[str, Any]) -> float:
+    """Сколько шаг вереницы ждёт конец действия после его начала (``knowledge.CHAIN_END_WAIT_CLASSES``, озвучка
+    ``say_aloud``, rob_box_project#3868): реплика по длине текста (``SPEECH_CHARS_PER_S_GUESS``) с запасом конца
+    реплики остановки (``STOP_SPEECH_SLACK_S``: голос медленнее оценки). Начало ждёт срок класса (:func:`wait_s`).
+    Другим классам - 0."""
+    if cls not in kn.CHAIN_END_WAIT_CLASSES:
+        return 0.0
+    chars = sum(len(value) for value in args.values() if isinstance(value, str))
+    return chars / kn.SPEECH_CHARS_PER_S_GUESS + kn.STOP_SPEECH_SLACK_S
+
+
+async def _until_end(executor: "Executor", request: ActionRequest, event: OwnerEvent) -> OwnerEvent:
+    """Шаг вереницы (:func:`full_wait`), чьё действие ответило ``pending`` с ``event_ref`` (озвучка: реплика
+    зазвучала), ждёт его конца - класс из ``knowledge.CHAIN_END_WAIT_CLASSES`` (rob_box_project#3868): событие конца
+    приходит в ожидание шага, а не поздним итогом (``on_late``), и следующая поездка начинается, когда робот
+    договорил. Не пришло за :func:`end_wait_s` - ``pending``, как раньше: запрос остаётся обещанием, итог придёт
+    поздно. Ход (не шаг вереницы) и другие классы - событие как есть. Функция модуля, а не метод: класс исполнителя на
+    пороге бюджета (``class_budget``)."""
+    import asyncio  # noqa: PLC0415
+
+    ref = event.event_ref
+    if event.status != "pending" or not ref or promising() or request.cls not in kn.CHAIN_END_WAIT_CLASSES:
+        return event
+    loop = asyncio.get_running_loop()
+    until = loop.time() + end_wait_s(request.cls, request.args)
+    while True:
+        future: "asyncio.Future[OwnerEvent]" = loop.create_future()
+        executor._waiting[ref] = future
+        try:
+            final = await asyncio.wait_for(asyncio.shield(future), max(0.0, until - loop.time()))
+        except asyncio.TimeoutError:
+            executor._log.info(f"⏱ [execute] {request.tool} {request.turn_id}: конца {ref} шаг не дождался - обещание")
+            return event
+        finally:
+            executor._waiting.pop(ref, None)
+        if final.status in _FINAL:
+            executor._requests.pop(ref, None)
+            return final
+
+
 def transport_timeouts() -> Mapping[str, float]:
     """Сколько транспорт тула (MCP-вызов v2, ``ROSMCPToolProvider``) ждёт его итог, по тулам: не меньше срока класса +
     ``ACTION_GRACE_S``, чтобы итог тула решал исполнитель, а не обрыв транспорта. Транспорт ждал 10 с
@@ -312,6 +352,7 @@ class Executor:
         if event.status == "pending" and event.event_ref:
             self._requests[event.event_ref] = request
         self._requests.pop(request.turn_id, None)
+        event = await _until_end(self, request, event)  # шаг вереницы с озвучкой ждёт её конца (#3868)
         if self._stale_epoch(request, event):  # исход владельца до подмены - вереница засчитает доживший шаг честно
             honest = {kn.STALE_OUTCOME_KEY: _result(request, event).status}
             return _result(request, OwnerEvent(request.turn_id, "cancelled", "stale_epoch", MappingProxyType(honest)))
@@ -415,5 +456,5 @@ def _result(request: ActionRequest, event: OwnerEvent) -> ActionResult:
     )
 
 
-__all__ = ["ActionRequest", "Executor", "OwnerEvent", "deadline_s", "full_wait", "promising", "transport_timeouts",
-           "wait_s"]
+__all__ = ["ActionRequest", "Executor", "OwnerEvent", "deadline_s", "end_wait_s", "full_wait", "promising",
+           "transport_timeouts", "wait_s"]

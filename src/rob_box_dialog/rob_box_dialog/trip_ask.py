@@ -36,8 +36,9 @@ from rob_box_dialog.words import strip_wake_word
 
 _TOKEN = re.compile(r"\w+")
 #: Поля данных кадра (``SceneFrame.payload``; ``/dialog/session`` отдаёт их JSON-ом): команда в полях схемы
-#: (``command.to_args``), цели вопроса, id реплики вопроса и начало окна ответа.
-_COMMAND, _TARGETS, _SPEECH_ID, _ASKED_AT = "command", "targets", "speech_id", "asked_at"
+#: (``command.to_args``), цели вопроса, id реплики вопроса, начало окна ответа и слова просьбы, на которую робот
+#: предложил поехать.
+_COMMAND, _TARGETS, _SPEECH_ID, _ASKED_AT, _WORDS = "command", "targets", "speech_id", "asked_at", "words"
 #: Кто отвечает на предложение: голос с вейком, «да»/«нет» без вейка в окне вопроса (``address``), фраза режима
 #: «наедине». Не отвечают ответы на другие вопросы робота (имя, приветствие), ход на остановке маршрута, подхват
 #: бэклога и голый вейк.
@@ -61,10 +62,12 @@ _VERBS = tuple(_norm(stem) for stem in kn.TRIP_ASK_VERBS)
 
 @dataclass(frozen=True)
 class Reply:
-    """Ответ человека на предложение поехать: команда предложения и ``yes`` - согласие."""
+    """Ответ человека на предложение поехать: команда предложения, ``yes`` - согласие и ``words`` - слова просьбы, на
+    которую робот предложил поехать (ход продолжения просьбы после её вереницы видит их, а не «да»)."""
 
     command: Command
     yes: bool
+    words: str = ""
 
 
 def target_of(call: ToolCall) -> str:
@@ -86,13 +89,13 @@ def question(cmd: Command) -> str:
     return phrases.text(kn.TRIP_ASK_QUESTION, targets=kn.TRIP_ASK_JOIN.join(targets(cmd)))
 
 
-def offer(session: Session, cmd: Command, speech_id: str) -> None:
-    """Кадр предложения: команда без пометки ``unasked`` (её исполнит «да»), цели и id реплики вопроса. Окна ответа
-    ещё нет - вопрос звучит; срок - ожидание конца вопроса и окно."""
+def offer(session: Session, cmd: Command, speech_id: str, words: str = "") -> None:
+    """Кадр предложения: команда без пометки ``unasked`` (её исполнит «да»), цели, id реплики вопроса и слова просьбы
+    ``words``. Окна ответа ещё нет - вопрос звучит; срок - ожидание конца вопроса и окно."""
     session.pop_scene(kn.TRIP_ASK_SCENE)
     session.push_scene(kn.TRIP_ASK_SCENE, "code", ttl_s=kn.TRIP_ASK_QUESTION_WAIT_S + kn.REPLY_WINDOW_S,
                        payload={_COMMAND: to_args(replace(cmd, unasked=())), _TARGETS: list(targets(cmd)),
-                                _SPEECH_ID: speech_id, _ASKED_AT: None})
+                                _SPEECH_ID: speech_id, _ASKED_AT: None, _WORDS: words})
 
 
 def spoken(session: Session, speech_id: str, spoken_chars: int) -> None:
@@ -178,9 +181,11 @@ def reply(session: Session, text: str, source: str) -> Optional[Reply]:
     cmd = pending(session) if source in ANSWER_SOURCES else None
     if cmd is None:
         return None
+    frame = session.snapshot.top(kn.TRIP_ASK_SCENE)
+    words = str(frame.payload.get(_WORDS) or "") if frame is not None else ""
     close(session)
     verdict = answer(text, cmd, session.snapshot.wake_words)
-    return Reply(cmd, verdict) if verdict is not None else None
+    return Reply(cmd, verdict, words) if verdict is not None else None
 
 
 def describe(cmd: Command) -> str:

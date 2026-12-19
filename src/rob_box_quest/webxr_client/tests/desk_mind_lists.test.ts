@@ -29,4 +29,15 @@ describe("«ГОЛОВА»: нижние списки на пульте и в ш
     expect(desk).not.toContain('"В работе"');
     expect(desk).not.toContain('line("Задание"');
   });
+
+  it("пульт: списки — сразу под «Сейчас», схема хода — под ними (внизу панели списки срезал край экрана)", () => {
+    const now = desk.indexOf('line("Сейчас", view.summary)');
+    const running = desk.indexOf('line(MIND_RUNNING_TITLE, view.running.join("\\n"))');
+    const tasks = desk.indexOf('line(MIND_TASKS_TITLE, view.tasks.join("\\n"))');
+    const scheme = desk.indexOf("...MIND_BLOCKS.map(");
+    expect(now).toBeGreaterThan(0);
+    expect(now).toBeLessThan(running);
+    expect(running).toBeLessThan(tasks);
+    expect(tasks).toBeLessThan(scheme);
+  });
 });

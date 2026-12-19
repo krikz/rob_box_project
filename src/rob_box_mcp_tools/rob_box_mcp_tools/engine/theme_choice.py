@@ -38,7 +38,8 @@ from rob_box_music.theme import match_style_text
 
 from .search import _PART_RE, content_stems
 from .theme_grounding import (_heard_slots, confirmed_by_words, continued, grounded_theme, guessed_theme, heard_theme,
-                              named_by_human, names_theme, request_theme, set_slots, set_theme, theme_support)
+                              named_by_human, names_theme, request_theme, set_slots, set_theme, theme_support,
+                              title_without_engine)
 
 _LOG = logging.getLogger(__name__)
 NONE_ID = "none"
@@ -194,7 +195,10 @@ def _ask(chooser: Chooser, question: ChoiceQuestion) -> Choice:
 
 def choose_theme(llm_theme: Optional[str], heard_text: Optional[str], known: Sequence[KnownTheme], chooser: Chooser,
                  log: Any = _LOG) -> ThemePick:
-    """Тема сета выбором чойсера (:func:`theme_question`); выбор не прошёл :func:`valid_theme` — «без темы»."""
+    """Тема сета выбором чойсера (:func:`theme_question`); выбор не прошёл :func:`valid_theme` — «без темы». Тема LLM —
+    без слов движка, как и слова реплики (:func:`request_words`): «Моцарт на синтезаторе» — тема «Моцарт», синтезатор —
+    путь заказа (#3546: со словом движка поиск партитур темы не находил ничего)."""
+    llm_theme = title_without_engine(llm_theme) if llm_theme else llm_theme
     question, themes = theme_question(heard_text, llm_theme, known)
     choice = _ask(chooser, question)
     text = themes.get(choice.id, "")

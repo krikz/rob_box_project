@@ -49,7 +49,7 @@ describe("«ГОЛОВА» на прогоне коммивояжёра 15.12.20
     const { feed, now } = playUntil(30);
     const view = feed.view(now);
     expect(view.blocks.heard.text).toMatch(/^ты коммивояжёр/);
-    expect(view.blocks.decided.text).toBe("✓ ПРИНЯТО\nnavigate_to_waypoint, navigate_to_waypoint, navigate_to_waypoint\nмодель: deepseek");
+    expect(view.blocks.decided.text).toBe("✓ ПРИНЯТО\nпоездка\u00a0×3\nмодель: deepseek");
     expect(view.blocks.says.text).toBe("Еду: столовая, аудитория 101, холл.");
     expect(view.summary).toBe("ход ffe19ca3 · личность · 4,8 с · вызовов модели: 3 · токенов: 19119 · итог: готово");
     expect(view.tasks).toEqual(["МАРШРУТ · личность · шаг 1 из 3", "▶ столовая", "· аудитория 101", "· холл"]);
@@ -78,7 +78,7 @@ describe("«ГОЛОВА» на прогоне коммивояжёра 15.12.20
     expect(view.tasks).toEqual(["МАРШРУТ · итог: сделано 3 из 3", "✓ столовая", "✓ аудитория 101", "✓ холл"]);
     expect(view.blocks.says.text).toBe("Вернулся в холл. Спасибо за внимание!");
     expect(view.running.some((line) => line.startsWith("▶"))).toBe(false);
-    expect(view.running).toContain("✓ navigate_to_waypoint");
+    expect(view.running).toContain("✓ поездка");
     expect(feed.hasRunning()).toBe(false);
   });
 });

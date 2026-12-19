@@ -316,6 +316,15 @@ class _SpinBlocked:
 
 
 @pytest.mark.unit
+def test_one_guest_of_two_and_a_bystander_is_not_both_guests(tools):
+    # Стенд 19.12.2026 11:06Z, аудитория 101: у следа один гость, второй человек - посторонний в стороне.
+    tool = _tool(tools, _scan(people=[(4.4, 4.2), (7.0, 2.9)]), _grid(), trail=math.pi)
+    res = tool.execute(turn=False, expected=2)
+    assert res.data["people"] == 2 and res.data["group"] == 1
+    assert res.message == "Рядом вижу 1 из 2 и ещё 1 в стороне"
+
+
+@pytest.mark.unit
 def test_tool_says_it_is_too_tight_to_turn_and_still_counts(tools):
     # Стенд 19.12.2026 09:10Z: после подъезда к человеку у двери разворот к гостям прерван «Collision Ahead».
     tool = _tool(tools, _scan(people=[(4.3, 4.4), (4.2, 3.5)]), _grid())
@@ -373,14 +382,15 @@ def test_tool_turns_to_the_guests_that_followed_not_to_the_students(tools):
     assert yaw == pytest.approx(math.pi / 2, abs=math.radians(12))  # к гостям на -X: налево на 90°
     assert res.data["people"] == 5 and res.data["group"] == 2 and res.data["trail_deg"] == 90
     assert sorted(res.data["group_deg"]) == [pytest.approx(83, abs=4), pytest.approx(98, abs=4)]
-    assert "налево" in res.message and "вижу 5, в группе 2" in res.message
+    assert "налево" in res.message and res.message.endswith("вижу 2 и ещё 3 в стороне")
 
 
 @pytest.mark.unit
 def test_tool_counts_the_group_without_turning(tools):
     tool = _tool(tools, _scan(people=GUESTS + STUDENTS), _grid(), trail=math.pi)
     res = tool.execute(turn=False, expected=2)
-    assert tool.behaviors.calls == [] and res.message == "Рядом вижу 5, в группе 2 из 2"
+    # Стенд 19.12.2026 11:06Z: «вижу 2, в группе 1 из 2» модель прочла как «оба на месте» - первыми гости.
+    assert tool.behaviors.calls == [] and res.message == "Рядом вижу 2 из 2 и ещё 3 в стороне"
 
 
 def _odom(x, y, yaw=0.0, covariance=0.01):

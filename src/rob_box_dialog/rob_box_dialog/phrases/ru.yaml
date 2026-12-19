@@ -138,6 +138,7 @@ chain.plan.save: ["Запоминаю: {items}."]
 chain.plan.trip: ["Еду: {items}."]
 chain.plan.approach: ["Подъезжаю: {items}."]
 chain.plan.music: ["Включаю: {items}."]
+chain.plan.aloud: ["Скажу вслух: {items}."]
 # Итог — по исходам шагов: сделано / не сделано (причину говорит фраза владельца) / не начинал.
 chain.did.generic: ["Сделал: {items}."]
 chain.did.delete: ["Удалил: {items}."]
@@ -145,12 +146,14 @@ chain.did.save: ["Запомнил: {items}."]
 chain.did.trip: ["Доехал: {items}."]
 chain.did.approach: ["Подъехал: {items}."]
 chain.did.music: ["Включил: {items}."]
+chain.did.aloud: ["Сказал вслух: {items}."]
 chain.missed.generic: ["Не вышло: {items}."]
 chain.missed.delete: ["Не удалил: {items}."]
 chain.missed.save: ["Не запомнил: {items}."]
 chain.missed.trip: ["Не доехал: {items}."]
 chain.missed.approach: ["Не подъехал: {items}."]
 chain.missed.music: ["Не включил: {items}."]
+chain.missed.aloud: ["Не сказал вслух: {items}."]
 chain.skipped: ["Не стал: {items}."]
 # итог цели маршрута (rob_box_project#6270, knowledge.GOAL_RESULT_PHRASES): сколько сделано из скольких
 goal.result.sell: ["Продано {done} из {target}."]
@@ -311,6 +314,11 @@ motion.progress: ["Еду.", "Еду, секунду."]
 motion.done: ["Приехал."]
 # move_direction - поворот на месте (rob_box_project#6137, knowledge.TOOL_PHRASES): по данным исхода kind=turn
 motion.turned: ["Повернулся."]
+# поворот или шаг move_direction, прерванный препятствием (тул: blocked=true, rob_box_project#6294) - не «Не доехал:
+# навигация прервалась.» класса: стенд 19.12.2026 09:10:12Z, «Collision Ahead - Exiting Spin» через 1 с
+motion.blocked_turn: ["Не развернулся: тесно, в развороте препятствие."]
+motion.blocked_ahead: ["Не проехал: впереди препятствие."]
+motion.blocked_behind: ["Не отъехал: сзади препятствие."]
 # face_group - разворот к людям рядом (rob_box_project#6270, knowledge.TOOL_PHRASES): по источнику направления;
 # без поворота (turn=false) - счёт людей вокруг
 face_group.turned: ["Повернулся к вам."]
@@ -319,6 +327,9 @@ face_group.counted: ["Рядом вижу людей: {people}."]
 # отказ разворота (Nav2 прервал, руль занят, время вышло) - о повороте, а не «Не доехал: …» класса движения (стенд
 # 19.12.2026 09:10:13Z: «Не доехал: навигация прервалась.» после разворота к гостям)
 face_group.failed: ["Не получилось повернуться к людям."]
+face_group.blocked: ["Не повернулся к людям: тесно, в развороте препятствие."]
+# фраза ожидания, пока разворот к людям идёт (knowledge.PROGRESS_TOOL_PHRASES), - не «Еду, секунду.» класса движения
+face_group.progress: ["Поворачиваюсь.", "Поворачиваюсь к вам."]
 motion.rejected: ["Не могу поехать."]
 motion.rejected.mapping_active: ["Идёт картографирование. Сначала скажи «заверши картографирование»."]
 motion.rejected.no_motors: ["Не могу поехать — моторы выключены."]

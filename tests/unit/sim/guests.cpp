@@ -196,6 +196,15 @@ int main() {
     assert(s.pos.x < tour.bot.pos.x);
     assert(distance(s.pos, tour.bot.pos) < s.gap + 1.5);
   }
+  // Parked in the corridor, the guests do not stay single file behind it: the second one steps out from behind
+  // the first, and the robot's lidar sees both (stand 19.12.2026 11:06Z: face_group counted one of two).
+  {
+    Point a = tour.people[0].pos - tour.bot.pos, b = tour.people[1].pos - tour.bot.pos;
+    double apart = std::abs(std::remainder(std::atan2(a.y, a.x) - std::atan2(b.y, b.x), 2*M_PI));
+    std::cout << "guests apart as seen from the robot " << apart << " rad" << std::endl;
+    // The guest takes the nearest spot past guide::apart; 0.2 rad is already two separate people for the lidar.
+    assert(apart > .2);
+  }
 
   // A straggler: the second guest stops, the first one keeps following; then it catches up.
   assert(command(tour.people, "stay person_guest_2", tour.t) == 1);

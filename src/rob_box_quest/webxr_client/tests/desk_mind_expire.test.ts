@@ -56,7 +56,7 @@ describe("пульт: срок законченного на «ГОЛОВЕ»", 
     });
     feed.apply(action("start"), 0);
     feed.apply(action("ok"), 20_000);
-    expect(feed.view(20_000 + FINISHED_SHOW_MS).running[0]).toMatch(/^✓ approach_person: Пётр Сергеевич/);
+    expect(feed.view(20_000 + FINISHED_SHOW_MS).running[0]).toMatch(/^✓ подъезд: Пётр Сергеевич/);
     feed.expire(20_000 + FINISHED_SHOW_MS + 1);
     expect(feed.view(20_000 + FINISHED_SHOW_MS + 1).running).toEqual(["—"]);
     expect(feed.addressee()).toBe("Пётр Сергеевич");

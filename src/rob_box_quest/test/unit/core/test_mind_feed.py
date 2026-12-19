@@ -202,6 +202,23 @@ def test_broken_goal_is_dropped_whole(bad) -> None:
     assert "отброшено" in note
 
 
+
+def test_action_guest_count_of_the_turn_to_people() -> None:
+    """Ядро 0.7.183: у итога ``face_group`` — ``group`` {seen, expected} целыми; негодный — отбрасывается целиком."""
+    event, note = _parse(
+        kind="action", data={"tool": "face_group", "status": "ok", "group": {"seen": 1, "expected": 2, "x": 5}}
+    )
+    assert note is None
+    assert event["data"]["group"] == {"seen": 1, "expected": 2}, "лишние поля не идут"
+    event, note = _parse(
+        kind="action", data={"tool": "face_group", "status": "ok", "group": {"seen": 2, "expected": None}}
+    )
+    assert note is None and event["data"]["group"] == {"seen": 2, "expected": None}
+    for bad in ({"expected": 2}, {"seen": -1}, {"seen": 1, "expected": 0}, {"seen": "1"}, "1 из 2"):
+        event, note = _parse(kind="action", data={"tool": "face_group", "status": "ok", "group": bad})
+        assert "group" not in event["data"] and "отброшено" in note, bad
+
+
 def test_turn_summary_keeps_provider_and_reason_code() -> None:
     event, note = _parse(kind="turn", data={"llm_provider": "deepseek", "reason": "no_answer", "status": "failed"})
     assert note is None
@@ -418,6 +435,13 @@ def test_contract_with_robot_feed() -> None:
             "personality",
             "[цель маршрута не выполнена: продать 3 (газета), сделано 1. Уже был: столовая.]",
             {"source": "goal"},
+        ),
+        (
+            "action",
+            "t1",
+            "personality",
+            "",
+            {"tool": "face_group", "status": "done", "cls": "action.motion", "group": {"seen": 1, "expected": 2}},
         ),
         ("heard", "", "personality", "чай будешь?", {"reason": "no_wake"}),
     ]

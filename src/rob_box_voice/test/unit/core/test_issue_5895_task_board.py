@@ -189,3 +189,59 @@ def test_dialog_node_sends_the_first_snapshot_at_start():
     tree = ast.parse((PKG / "rob_box_voice" / "dialog_node.py").read_text(encoding="utf-8"))
     flushes = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "self._tasks.flush"]
     assert flushes, "dialog_node должен сразу отправить снимок доски"
+
+
+GOAL = {"kind": "sell", "target": 3, "item": "газета"}
+
+
+def test_the_route_goal_and_its_count_are_on_the_board_and_in_the_tars_section():
+    """Цель маршрута (#6270, ядро 0.7.163): у маршрута доски - цель со счётом. Мостик, открытый посреди маршрута
+    (план уже выпал из последних событий ленты), видит цель сразу, а ТАРС знает, сколько продано."""
+    clock = Clock()
+    board, sent = _board(clock)
+    board.feed("chain", "t1", {"phase": "plan", "task": "route", "steps": STEPS, "goal": GOAL})
+    assert json.loads(sent[-1])["route"]["goal"] == GOAL
+    board.feed("chain", "t1", {"phase": "goal", "goal": {**GOAL, "done": 2}})
+    board.feed("chain", "t9", {"phase": "goal", "goal": {**GOAL, "done": 3}})
+    snapshot = json.loads(sent[-1])
+    assert snapshot["route"]["goal"] == {**GOAL, "done": 2}, "счёт чужой вереницы маршрут не трогает"
+    assert section(snapshot, clock.now)["route"]["goal"] == {**GOAL, "done": 2}
+
+
+def test_a_route_without_a_goal_has_no_goal_field():
+    board, sent = _board()
+    _plan(board)
+    board.feed("chain", "t1", {"phase": "goal", "goal": "продай три"})
+    assert "goal" not in json.loads(sent[-1])["route"]
+    assert "goal" not in section(json.loads(sent[-1]), 1000.0)["route"]
+
+
+def test_the_plan_of_the_where_else_turn_keeps_the_count_of_the_route_it_replaces():
+    """Ход «куда ещё» (ядро 0.7.165): его план несёт цель без счёта, а продолжает счёт прежней вереницы. Доска берёт
+    счёт у маршрута, который этот план сменил; новая цель после законченной - с нуля, у обычного хода - без счёта."""
+    board, sent = _board()
+    board.feed("chain", "t1", {"phase": "plan", "task": "route", "steps": STEPS, "goal": GOAL})
+    board.feed("chain", "t1", {"phase": "goal", "goal": {**GOAL, "done": 1}})
+    board.feed("user", "g1", {"source": "goal"})
+    board.feed("chain", "g1", {"phase": "plan", "task": "route", "steps": ["библиотека", "холл"], "goal": GOAL})
+    assert json.loads(sent[-1])["route"]["goal"] == {**GOAL, "done": 1}
+    board.feed("chain", "g1", {"phase": "end", "statuses": ["done", "done"]})
+    board.feed("chain", "t2", {"phase": "plan", "task": "route", "steps": STEPS, "goal": GOAL})
+    assert json.loads(sent[-1])["route"]["goal"] == GOAL, "новая цель - без счёта прежней"
+
+
+def test_a_broken_goal_is_left_out_and_long_names_are_cut():
+    board, sent = _board()
+    for bad in ({"target": 3}, {"kind": "sell"}, {"kind": "sell", "target": 0}, {"kind": "sell", "target": True}):
+        board.feed("chain", "t1", {"phase": "plan", "task": "route", "steps": STEPS, "goal": bad})
+        assert "goal" not in json.loads(sent[-1])["route"], bad
+    board.feed("chain", "t1", {"phase": "plan", "task": "route", "steps": STEPS,
+                               "goal": {**GOAL, "item": "г" * 500, "secret": 1}})
+    goal = json.loads(sent[-1])["route"]["goal"]
+    assert len(goal["item"]) == task_board.NAME_MAX and "secret" not in goal
+
+
+def test_the_where_else_reply_alone_sends_nothing():
+    board, sent = _board()
+    board.feed("user", "g1", {"source": "goal"})
+    assert sent == []

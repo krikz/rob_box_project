@@ -23,7 +23,7 @@ from rob_box_dialog.session import Session, SpeakerRef
 from rob_box_dialog.turn import Answer, settle
 from rob_box_dialog_host.command_bridge import for_turn
 from robot_wake_fixture import ROBOT_WAKE  # noqa: E402 - тестовый профиль робота
-from stop_stand import Ports, engine_for, trip, words  # noqa: E402
+from stop_stand import Ports, engine_for, trip, without_continuation, words  # noqa: E402
 
 HEARD = "Роббокс, из санузла сигаретами тянет - разберись и доложи начальнику"
 QUESTION = "А как зовут начальника, которому доложить?"
@@ -183,7 +183,8 @@ def test_the_owners_scene_the_answer_in_the_window_offers_the_whole_plan(monkeyp
     assert decided(session, ANSWER, session.now() + 1) == Addressed(ANSWER, ASK_REPLY, utterance_id="u1")
     run(ports, (ANSWER, ASK_REPLY), ("да", PERFORM_ANSWER), session=session)
     offer = "Поехать: санузел, потом Пётр Сергеевич? Скажи «да» — поеду."
-    assert ports.log[ports.log.index(("say", offer)) + 1:] == [
+    log = without_continuation(ports.log)  # после вереницы - ход продолжения просьбы (rob_box_project#6270)
+    assert log[log.index(("say", offer)) + 1:] == [
         ("say", "Загляну в санузел, потом доложу."), ("go", "санузел"),
         ("ask", kn.STOP_NOTE.format(place="санузел", brief=brief)), ("say", "Здесь не курят."),
         ("go", kn.FIND_TOOL), ("ask", kn.STOP_NOTE.format(place=ANSWER, brief=report)),

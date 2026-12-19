@@ -85,13 +85,26 @@ def step_label(call: "ToolCall") -> str:
     """Чем шаг назвать человеку: первое непустое строковое значение аргументов не из перечня схемы тула (имя точки,
     слова запроса музыки; ``intent=track`` и ``action=louder`` - коды, не слова), не код по имени аргумента
     (``id``, ``speaker_id`` - ``CHAIN_LABEL_CODE_SUFFIX``) и не длиннее ``CHAIN_LABEL_MAX_CHARS`` (текст озвучки
-    целиком - не имя). Нет такого - ``""``: шаг назовёт слово тула или класса."""
+    целиком - не имя). Нет такого - ``""``: шаг назовёт слово тула или класса. Шаг озвучки
+    (``knowledge.CHAIN_QUOTED_TOOLS``) - цитата своих слов (:func:`quoted`)."""
+    if call.tool in kn.CHAIN_QUOTED_TOOLS:
+        return quoted(call)
     props = get_tool(call.tool).parameters.get("properties", {})
     for name, value in call.args.items():
         text = value.strip() if isinstance(value, str) else ""
         if text and _wordy(name, props.get(name, {})) and len(text) <= kn.CHAIN_LABEL_MAX_CHARS:
             return text
     return ""
+
+
+def quoted(call: "ToolCall") -> str:
+    """Цитата слов шага озвучки: «Купите слона!»; длиннее ``CHAIN_LABEL_MAX_CHARS`` - начало целыми словами и «…»;
+    слов нет - ``""``."""
+    text = " ".join(str(call.args.get("text") or "").split())
+    if len(text) > kn.CHAIN_LABEL_MAX_CHARS:
+        head = text[:kn.CHAIN_LABEL_MAX_CHARS]
+        text = (head.rsplit(" ", 1)[0] if " " in head else head).rstrip(" ,.;:!?—-") + "…"
+    return f"«{text}»" if text else ""
 
 
 def turns_in_place(call: "ToolCall") -> bool:
@@ -397,6 +410,7 @@ __all__ = [
     "past_term",
     "plan",
     "plan_claims",
+    "quoted",
     "runs_as_chain",
     "speaks_at_stops",
     "step_label",
