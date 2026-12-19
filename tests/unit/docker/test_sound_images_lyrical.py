@@ -104,12 +104,20 @@ def test_ros2_cli_runs_in_the_environment() -> None:
         "проверка идёт после source: setup-скрипт ROS не должен вернуть /opt/ros/<дистрибутив>/bin вперёд окружения"
     )
     assert check < _index(VOICE_BASE, r"\bpip3 install\b"), "проверка ros2 стоит до тяжёлых слоёв pip"
-    launch = _instructions(VOICE_ASSISTANT)[_index(VOICE_ASSISTANT, r"ros2 launch /tmp/voice_assistant_headless\.launch\.py")]
-    assert "--show-args" in launch and ". /ws/install/setup.sh" in launch, launch
-    assert 'test "$(command -v ros2)" = "${VIRTUAL_ENV}/bin/ros2"' in launch, launch
-    copied = _index(VOICE_ASSISTANT, r"^COPY docker/sound/config/voice_assistant/voice_assistant_headless\.launch\.py /tmp/")
-    built = _index(VOICE_ASSISTANT, r"colcon build")
-    assert built < copied < _index(VOICE_ASSISTANT, r"ros2 launch /tmp/"), "файл запуска читается после сборки узлов"
+    start_script = (SOUND / "scripts" / "voice_assistant" / "start_voice_assistant.sh").read_text(encoding="utf-8")
+    launch_files = set(re.findall(r"^\s*exec ros2 launch (\S+)", start_script, re.M))
+    assert launch_files == {"/config/voice_assistant/voice_assistant_headless.launch.py"}, (
+        f"стартовый скрипт запускает другой файл - сторож в Dockerfile обязан смениться с ним: {launch_files}"
+    )
+    launch_file = launch_files.pop()
+    guard = _instructions(VOICE_ASSISTANT)[_index(VOICE_ASSISTANT, rf"ros2 launch {re.escape(launch_file)} --show-args")]
+    assert guard.startswith("RUN --mount=type=bind,source=docker/sound/config/voice_assistant,target=/config/voice_assistant "), (
+        f"файл запуска на роботе приходит томом /config - сборка подключает его из контекста по тому же пути: {guard}"
+    )
+    assert ". /ws/install/setup.sh" in guard and 'test "$(command -v ros2)" = "${VIRTUAL_ENV}/bin/ros2"' in guard, guard
+    assert _index(VOICE_ASSISTANT, r"colcon build") < _index(VOICE_ASSISTANT, r"--show-args"), (
+        "файл запуска читается после сборки узлов"
+    )
     assert (SOUND / "config" / "voice_assistant" / "voice_assistant_headless.launch.py").is_file()
 
 
