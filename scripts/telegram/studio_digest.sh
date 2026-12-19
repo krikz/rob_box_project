@@ -41,6 +41,10 @@ DEVELOP="${STUDIO_DEVELOP_WORKTREE:-$(dirname "$REPO_ROOT")/rob_box_develop}"
 
 log() { printf '[studio-%s] %s\n' "$KIND" "$*"; }
 
+# Системный Python хоста, а не интерпретатор крона Hermes (studio_env.sh).
+# shellcheck source=scripts/telegram/studio_env.sh
+. "$REPO_ROOT/scripts/telegram/studio_env.sh"
+
 # Сбой слота — не тишина: Шифу ждёт черновик к слоту и должен знать, почему его нет (#6310).
 # Пустая неделя (код 3 движка) — не сбой: выход 0 без сообщения. Сухой прогон никому не пишет.
 OUT=""
@@ -58,14 +62,14 @@ notify_failure() {
         detail="$(head -c 800 "$OUT/problems.txt")"
     fi
     log "сбой (код $code): сообщаю Шифу"
-    python3 "$REPO_ROOT/scripts/telegram/channel_studio.py" say \
+    "$STUDIO_PYTHON" "$REPO_ROOT/scripts/telegram/channel_studio.py" say \
         "Студия: ${what} не собран (код ${code}).${detail:+ Текст не прошёл проверку:
 ${detail}}
 Черновика с кнопкой не будет — Визуал разберёт." >/dev/null 2>&1 || log "сообщить Шифу не удалось"
 }
 trap notify_failure EXIT
 
-cfg() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get(sys.argv[2], ""))' "$CONFIG" "$1"; }
+cfg() { "$STUDIO_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get(sys.argv[2], ""))' "$CONFIG" "$1"; }
 
 FS_REPO="$(cfg repo)"
 FS_REF="$(cfg ref)"
@@ -113,7 +117,7 @@ log "окно: $SINCE … $UNTIL → $OUT"
 
 cd "$FS_DIR"
 LEDGER="$OUT/${LEDGER_NAME:-feed-studio-ledger.json}"
-python3 "$REPO_ROOT/scripts/telegram/studio_feed_ledger.py" \
+"$STUDIO_PYTHON" "$REPO_ROOT/scripts/telegram/studio_feed_ledger.py" \
     --queue "${STUDIO_QUEUE_DIR:-$REPO_ROOT/docs/channel/queue}" \
     --state "${STUDIO_STATE:-$REPO_ROOT/docker/studio/state.json}" --profile "$PROFILE" --out "$LEDGER"
 EVENTS="$OUT/events-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
@@ -126,13 +130,13 @@ fi
 code=0
 if [ "$KIND" = "digest" ]; then
     # Дайджест: сцены сюжетов — на клипах медиатеки, где они есть; показанные клипы не повторяются (журнал).
-    python3 -m feedstudio.cli digest --profile "$PROFILE" --since "$SINCE" --until "$UNTIL" \
+    "$STUDIO_PYTHON" -m feedstudio.cli digest --profile "$PROFILE" --since "$SINCE" --until "$UNTIL" \
         --out "$OUT/board.json" --events "$EVENTS" --ledger "$LEDGER" "${MEDIA_ARGS[@]}" --write || code=$?
 else
     # Сюжет: сильнейший с учётом журнала показанного; клипы — из медиатеки (privacy ok, звук не берётся).
     STORY_ARGS=(story --profile "$PROFILE" --since "$SINCE" --until "$UNTIL" --out "$OUT/board.json" --events "$EVENTS"
         --ledger "$LEDGER" "${MEDIA_ARGS[@]}" --write)
-    python3 -m feedstudio.cli "${STORY_ARGS[@]}" || code=$?
+    "$STUDIO_PYTHON" -m feedstudio.cli "${STORY_ARGS[@]}" || code=$?
 fi
 if [ "$code" = "3" ]; then
     log "в окне нет данных для выпуска — слот без черновика"
@@ -148,7 +152,7 @@ MUSIC=""
 if ls "$RUN_DIR/media/inbox/"*.mp3 >/dev/null 2>&1; then
     MUSIC="$RUN_DIR/media/inbox"
 else
-    MUSIC="$(python3 - "$RUN_DIR/../state.json" <<'PY'
+    MUSIC="$("$STUDIO_PYTHON" - "$RUN_DIR/../state.json" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -167,13 +171,13 @@ if [ -n "$MUSIC" ]; then
 else
     log "трека нет — ролик без звука"
 fi
-python3 -m feedstudio.cli "${RENDER_ARGS[@]}"
+"$STUDIO_PYTHON" -m feedstudio.cli "${RENDER_ARGS[@]}"
 
 # 5. Черновик студии: проверка валидатором публикатора, затем Шифу с кнопками.
-python3 "$REPO_ROOT/scripts/telegram/studio_digest_post.py" "$OUT/board.json" "$OUT/$KIND.mp4" --out "$OUT/post.json"
+"$STUDIO_PYTHON" "$REPO_ROOT/scripts/telegram/studio_digest_post.py" "$OUT/board.json" "$OUT/$KIND.mp4" --out "$OUT/post.json"
 if [ "${STUDIO_DIGEST_DRY_RUN:-0}" = "1" ]; then
     log "dry-run: не отправляю и не меняю состояние, черновик — $OUT/post.json"
     exit 0
 fi
-python3 "$REPO_ROOT/scripts/telegram/channel_studio.py" post "$OUT/post.json"
+"$STUDIO_PYTHON" "$REPO_ROOT/scripts/telegram/channel_studio.py" post "$OUT/post.json"
 log "готово: черновик у Шифу; публикация ещё не подтверждена"

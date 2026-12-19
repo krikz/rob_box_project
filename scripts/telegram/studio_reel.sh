@@ -25,4 +25,7 @@ set -a
 set +a
 
 cd "$REPO_ROOT"
-exec python3 scripts/telegram/studio_channel_issue.py run "$@"
+# Системный Python хоста, а не интерпретатор крона Hermes (studio_env.sh).
+# shellcheck source=scripts/telegram/studio_env.sh
+. scripts/telegram/studio_env.sh
+exec "$STUDIO_PYTHON" scripts/telegram/studio_channel_issue.py run "$@"
