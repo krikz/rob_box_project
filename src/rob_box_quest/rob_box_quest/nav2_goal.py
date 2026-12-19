@@ -91,6 +91,9 @@ class _ActiveGoal:
     token: int
     handle: Any = None
     cancel_requested: bool = False
+    #: Клиенту уже ушло «принято». Его шлёт тот, кто пришёл первым: ответ Nav2 на цель или обратная связь по ней
+    #: (см. ``_on_feedback``).
+    accepted_emitted: bool = False
     #: monotonic-время последнего прогресса (send/accept/feedback) — основа
     #: для check_timeout().
     last_progress_at: float = 0.0
@@ -248,7 +251,10 @@ class Nav2GoalBridge:
             active.handle = handle
             active.last_progress_at = self._clock()
             cancel_now = active.cancel_requested
-        self._emit_state(active.req, STATE_ACCEPTED)
+            announce = not active.accepted_emitted
+            active.accepted_emitted = True
+        if announce:
+            self._emit_state(active.req, STATE_ACCEPTED)
         handle.get_result_async().add_done_callback(lambda f: self._on_result(token, f))
         if cancel_now:
             handle.cancel_goal_async()
@@ -267,6 +273,13 @@ class Nav2GoalBridge:
             if pose_xy is not None:
                 active.last_pose_xy = pose_xy
                 active.last_pose_at = now
+            announce = not active.accepted_emitted
+            active.accepted_emitted = True
+        if announce:
+            # Обратная связь обогнала ответ Nav2 на саму цель: это разные каналы, порядок между ними не обещан
+            # (проба линка 19.12.2026 — у 3 целей из 12). Шлёт её только сервер, принявший цель, поэтому
+            # «принято» уходит клиенту сейчас, первым: иначе строка NAV шла бы «ЕДЕТ → ПРИНЯТО → ЕДЕТ».
+            self._emit_state(active.req, STATE_ACCEPTED)
         # Робот жив — таймаут отложен, даже если emit ниже дросселируется.
         if not self._feedback_gate.admit(now):
             return
