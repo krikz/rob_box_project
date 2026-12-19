@@ -118,6 +118,7 @@ from rob_box_dialog.context import build_context
 from rob_box_dialog.deadline import TIMEOUT_PHRASE, DeadlineExpired, ProviderFailed, TurnDeadline, latency_line
 from rob_box_dialog.execute import end_wait_s, full_wait, promising, wait_s
 from rob_box_dialog.expression import face_label, show_seconds, shown_scene, shows
+from rob_box_dialog.given_words import sung_as_given
 from rob_box_dialog.grammar import Tier1Command, Voices, match, own_voices
 from rob_box_dialog.heard import (HEARD_MARK, STOP_REASK_REASON, should_reask_stop,
                                   stop_reask_phrase)
@@ -1310,6 +1311,17 @@ def hand_perform(ports: Ports, turn_id: str, epoch: int, cmd: Command, log: Any 
     return True, phrases.text(str(key))
 
 
+def given_song(engine: "TurnEngine", turn: "_Turn", cmd: Command) -> Command:
+    """Песня или рэп со словами, которые дал человек («спой песню с этими словами: …», rob_box_project#6327): сегменты
+    - его строки по куплетам (``given_words.sung_as_given``), не текст модели; строка лога - сколько строк человека и
+    сколько сегментов было у модели."""
+    sung, counts = sung_as_given(cmd, turn.text)
+    if counts is not None:
+        engine._log.info(f"{LOG_MARK} слова песни - человека: строк {counts[0]}, куплетов {len(sung.perform.segments)} "
+                         f"(у модели было сегментов {counts[1]}) turn={turn.turn_id}")
+    return sung
+
+
 def asked_voice(cmd: Command) -> Command:
     """Голос, которым человек просил выступить («спой голосом Алисы», решение Шифу 28.10): поле ``voice``
     команды форма хода открывает только по просьбе о голосе в этой реплике (``Form.voice``), валидатор сверяет его с
@@ -1352,9 +1364,24 @@ def _runnable(actions: Sequence[ToolCall], last: bool) -> Tuple[ToolCall, ...]:
 def action_data(call: ToolCall, result: ActionResult) -> Dict[str, Any]:
     """Данные события хода ``action``: тул, статус, причина, класс; у тулов встречи (``knowledge.MEETING_TOOLS``) с
     именем - ещё ``label``, имя по правилу подписи шага (``action_chain.step_label``): экран «ГОЛОВА» видит адресата
-    и у одиночного поиска, не только у шага вереницы. Без имени (подъезд «ко мне») поля нет."""
-    return _labelled(call, {"tool": result.tool, "status": result.status, "reason": result.reason,
+    и у одиночного поиска, не только у шага вереницы. Без имени (подъезд «ко мне») поля нет. У разворота к людям -
+    ещё ``group``, счёт гостей (:func:`group_count`)."""
+    data = _labelled(call, {"tool": result.tool, "status": result.status, "reason": result.reason,
                             "cls": result.cls})
+    return {**data, **group_count(call, result)}
+
+
+def group_count(call: ToolCall, result: ActionResult) -> Dict[str, Any]:
+    """Поле ``group`` события разворота к людям (``knowledge.FACE_GROUP_TOOL``): сколько людей в группе он насчитал
+    (``seen`` - ``group`` его данных) и скольких ждали (``expected`` - из вызова, не задано - ``None``).
+    rob_box_project#6270, мостик `vector4` 19.12.2026 14:50Z: экскурсия на «ГОЛОВЕ» видна шагами, а «дошли ли все» -
+    нет; так «поворот к людям - 2 из 2». Счёта нет (отказ разворота, тул без поля) - поля нет."""
+    seen = result.data.get("group") if result.tool == kn.FACE_GROUP_TOOL else None
+    if not isinstance(seen, int) or isinstance(seen, bool):
+        return {}
+    expected = result.data.get("expected", call.args.get("expected"))
+    return {"group": {"seen": seen,
+                      "expected": expected if isinstance(expected, int) and not isinstance(expected, bool) else None}}
 
 
 def step_started(call: ToolCall) -> Dict[str, Any]:
@@ -3960,6 +3987,7 @@ class TurnEngine:
         speaker = turn_speaker(self.session.snapshot, turn)
         cmd = identity_ask.limited(cmd, self.session.identity_asked, speaker)
         identity_ask.note(cmd, self.session.identity_asked, speaker)
+        cmd = given_song(self, turn, cmd)  # слова песни, которые дал человек, - сегменты кода (#6327)
         asked = over_ordered_music(asked_voice(cmd), results)  # голос и подложка, о которых просил человек
         owned, refusal = hand_perform(self._ports, turn.turn_id, turn.epoch, asked, self._log)
         note_perform_start(self.log, turn.turn_id, cmd, owned and not refusal)
