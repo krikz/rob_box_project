@@ -146,7 +146,15 @@ int main() {
   tour.wait(30);
   tour.report("room");
   assert(tour.all(Visit::following));
-  for (const auto &s : tour.people) assert(distance(s.pos, tour.bot.pos) < s.gap + 1);
+  for (const auto &s : tour.people) {
+    assert(distance(s.pos, tour.bot.pos) < s.gap + 1);
+    // Nobody waits in the doorway: Nav2 would find no way out of the room.
+    assert(!floor.narrow(s.pos));
+    // The robot turned to the group sees every face: in the camera field and far enough.
+    Point rel = s.pos - tour.bot.pos;
+    double bearing = std::remainder(std::atan2(rel.y, rel.x) - tour.bot.yaw, 2*M_PI);
+    assert(std::abs(bearing) < .5 && distance(s.pos, tour.bot.pos) > 1.5);
+  }
   assert(tour.people[0].pos.y < tour.people[1].pos.y);
 
   // Back out through the door the guests stand in: they clear the lane.
